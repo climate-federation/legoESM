@@ -31,25 +31,9 @@ from legoesm.core.williamson_sw_analytic import (
 )
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm import constants
-
-
-def _project_velocity_to_edges(u_east, v_north, mesh):
-    """Project (u_east, v_north) at cell centers onto edge normals.
-
-    For each edge, the normal velocity is:
-        u_n(e) = u_east(e_mid) * cos(angleEdge) + v_north(e_mid) * sin(angleEdge)
-
-    We interpolate cell-center fields to edge midpoints via simple averaging.
-    """
-    c1 = mesh.cellsOnEdge[0]
-    c2 = mesh.cellsOnEdge[1]
-
-    u_e = 0.5 * (u_east[c1] + u_east[c2])
-    v_e = 0.5 * (v_north[c1] + v_north[c2])
-
-    # Project onto edge normal direction
-    u_normal = u_e * jnp.cos(mesh.angleEdge) + v_e * jnp.sin(mesh.angleEdge)
-    return u_normal
+from legoesm.atmosphere.idealized.colliding_modons import (
+    project_velocity_to_edges as _project_velocity_to_edges,
+)
 
 
 def williamson_test2_mpas(mesh: VoronoiMesh) -> MPASShallowWaterState:

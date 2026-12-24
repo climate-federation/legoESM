@@ -16,6 +16,8 @@ from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis, sh_synthesis
 from legoesm import constants
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # 6a  Gradient operator convergence on cubed-sphere
@@ -148,7 +150,7 @@ class TestWilliamsonTC2Convergence:
         cos_lat = jnp.cos(lat_corner)
         u_geo = u_0 * cos_lat
         u_d_init = u_geo * cdgrid.cos_angle_corner
-        v_d_init = u_geo * cdgrid.sin_angle_corner
+        v_d_init = -u_geo * cdgrid.sin_angle_corner
 
         h_s = jnp.zeros_like(h_init)
 

@@ -24,7 +24,9 @@ def test_declaration():
     assert condensate_mass_species("p3") == ("q_c", "q_r", "q_i")
     assert condensate_mass_slots("p3") == (1, 2, 3)
     for s in ("kessler", "morrison", "thompson", "none"):
-        assert condensate_mass_species(s) == CONDENSATE_TRACERS
+        # Named hail is option-only; it has no standard packed slot.
+        assert condensate_mass_species(s) == tuple(
+            n for n in CONDENSATE_TRACERS if n != "q_h")
     for bad in ("p4", "scheme"):          # "scheme" is the selector field, not a scheme
         with pytest.raises(ValueError):
             condensate_mass_species(bad)
@@ -34,7 +36,7 @@ def test_density_temperature_ignores_rime_slots():
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         moist_density_temperature)
     T = jnp.full((2, 3), 280.0)
-    q = {k: jnp.full((2, 3), 1e-3) for k in ("q_v",) + CONDENSATE_TRACERS}
+    q = {k: jnp.full((2, 3), 1e-3) for k in ("q_v",) + CONDENSATE_TRACERS if k != "q_h"}
     p3 = moist_density_temperature(T, q, condensate_mass_species("p3"))
     rime_free = moist_density_temperature(
         T, {**q, "q_s": jnp.zeros((2, 3)), "q_g": jnp.zeros((2, 3))})
@@ -73,7 +75,7 @@ def _p3_step_budget(species, fix):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
     mesh = create_voronoi_mesh(subdivision_level=1)
     sigma = create_sigma_coordinate(10, dtype=jnp.float64)
@@ -84,7 +86,7 @@ def _p3_step_budget(species, fix):
         **st.tracers, "q_c": qc.replace(data=jnp.full_like(qc.data, 1e-3)),
         **{k: qc.replace(data=jnp.zeros_like(qc.data), name=k)
            for k in ("q_i", "q_s", "q_g")}})
-    assert all(k in st.tracers for k in ("q_v",) + CONDENSATE_TRACERS)
+    assert all(k in st.tracers for k in ("q_v",) + CONDENSATE_TRACERS if k != "q_h")
     model = MPASPrimitiveEquationModel(mesh, sigma, MPASPrimitiveEquationConfig(
         fix_mass=fix, anchor_mass_to_initial=False, condensate_species=species))
     area = np.asarray(mesh.areaCell, dtype=np.float64)
@@ -121,6 +123,20 @@ def test_standard_species_count_rime_as_mass(fix):
     resolves the defect."""
     dm, _, m0, _ = _p3_step_budget(CONDENSATE_TRACERS, fix)
     assert abs(dm) > 1e-8 * m0, dm / m0
+
+
+def test_plane_and_les_refuse_p3():
+    """A P3 adapter still refuses a core left at the standard mass slots."""
+    from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
+        make_les_microphysics_fn)
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.microphysics.integration import (
+        make_microphysics_physics)
+    cfg = MicrophysicsConfig(scheme="p3")
+    with pytest.raises(ValueError, match="rime"):
+        make_microphysics_physics(cfg, model_type="plane", dt=10.0)
+    with pytest.raises(ValueError, match="rime"):
+        make_les_microphysics_fn(cfg, None, 50.0, 10.0)
 
 
 def test_fv3_moist_update_excludes_rime_slots():

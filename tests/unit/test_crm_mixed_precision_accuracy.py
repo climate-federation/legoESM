@@ -78,3 +78,18 @@ def test_time_gate_needs_equal_times_of_at_least_one_hour():
     assert not acc.time_gate(3600.0, 3594.0)       # different times
     assert not acc.time_gate(1800.0, 1800.0)       # short of 1 h
     assert not acc.time_gate(None, 3600.0)          # no time recorded
+
+
+def test_declared_mass_budget_includes_stamped_hail():
+    ckpt = _ckpt()
+    tr = ckpt["tracers"]
+    tr[...] = 0.0
+    tr[..., 0] = 0.01
+    tr[..., 3] = 2e-4
+    tr[..., 4] = 1e-4  # P3 rime mass, already inside ice
+    tr[..., 5] = 3e-7  # rime volume
+    tr[..., 9] = 4e-4  # optional mass, discovered by its checkpoint stamp
+    ckpt["tracer_slot_9"] = np.asarray("q_h")
+    result = acc.budgets(ckpt, np.ones(3), np.ones(3), mass_slots=(1, 2, 3))
+    expected = ((1.0 + ckpt["rho_prime"]) * (0.01 + 2e-4 + 4e-4)).sum()
+    np.testing.assert_allclose(result["water"], expected, rtol=1e-12, atol=0)

@@ -44,17 +44,7 @@ def test_card_pins_the_converged_nemo_baseline():
     }
     got = {k: getattr(cfg, k) for k in expected}
     assert got == expected, f"card drifted off the reviewed baseline: {got}"
-    # THREE MORE WERE WIRED AND THEN REVERTED (codex 9405307). Pinned OFF so
-    # they cannot be re-wired without re-reading why:
-    #   veros_dz_slots  -- discards the partial-cell bottom metric, and
-    #                      collides with nemo_z0 over dz_surface (2x).
-    #   n2_mode         -- RESOLVED 2026-08-14: was S-EOS-only, now paired
-    #                      with n2_eos_form="teos10".
-    #   nemo_z0         -- right placement, wrong metric: dz_surface is the
-    #                      top-cell midpoint where NEMO's jk=2 needs e3t(1).
-    # And MPAS shares this card: mpas_integration.py fail-loud rejects both
-    # n2_mode != 'insitu' and veros_dz_slots=True, so wiring them breaks the
-    # three-grid comparison outright.
+    # Veros slots discard the partial-cell bottom metric.
     assert cfg.veros_dz_slots is False
     # n2_mode WAS pinned to "insitu" here after codex 9405307 refuted an
     # earlier attempt. That refutation was specific and has now been
@@ -66,7 +56,8 @@ def test_card_pins_the_converged_nemo_baseline():
     # TestProductionWiring pins that.
     assert cfg.n2_mode == "nemo_bn2"
     assert cfg.n2_eos_form == "teos10"
-    assert cfg.tke_surface_bc_level == "interior_pinned"
+    # The virtual surface now has its own full-cell face distance (#1690).
+    assert cfg.tke_surface_bc_level == "nemo_z0"
     assert cfg.tke_shear_production == "squared_centered", (
         "tke_shear_production was enabled without a grid-level test; the "
         "offline probe cannot supply the C-grid face state it needs.")
@@ -222,6 +213,7 @@ def test_the_pin_is_load_bearing_sqrt2():
     assert float(jnp.min(KH_nemo)) > c_nemo.kappaH_min
 
 
+@pytest.mark.usefixtures("float64")
 def test_the_nn_mxl_length_really_carries_the_sqrt2():
     """The OTHER half of the double-count argument, which the ratio test
     ASSUMES rather than shows (codex 9400815 #5: the fixture above supplies

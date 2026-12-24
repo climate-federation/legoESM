@@ -386,6 +386,14 @@ class CloudConfig(NamedTuple):
     # RH_liquid 0.662 against an rh_crit of 0.85.  "liquid" is retained for
     # byte-identical reproduction of earlier runs.
     saturation_scheme: str = "mixed_phase"
+    # Radiative droplet / ice effective radii (compute_cloud_properties):
+    # "repo" = the radii computed below (default, unchanged); "icon_nwp" = ICON's
+    # mo_reff_main for icalc_reff 1/2 (microphysics/icon_effective_radius.py
+    # icon_nwp_cloud_reff), including ICON's 30 / 99 um cap on the radiative water.
+    # Unknown => raise.  icon_reff_hard_limit selects ICON's hard switches (oracle
+    # form) instead of the RULE 5 smooth default.
+    r_eff_scheme: str = "repo"
+    icon_reff_hard_limit: bool = False
     # --- CAM6 cloud macrophysics (scheme="cam6_clubb"; CESM2.1
     # cam_cesm2_1_rel_60): cloud_frac = min(max(alst, aist) + deepcu, 1) with
     # alst = the CLUBB PDF liquid fraction (``cloud_fraction_override``),
@@ -458,6 +466,13 @@ class CloudConfig(NamedTuple):
     # REL sees ncnst/rho * max(alst, mincld)/max(ast, mincld) per kg.
     # Scheme "cam6_clubb" only; ncnst is the microphysics Nc_0.
     cam6_rad_specified_nc: bool = False
+    # Radiation droplet radius under the PROGNOSTIC grid-mean droplet number
+    # (legoESM prognostic_droplet_number True, no aerosol-CCN field), as CAM6:
+    # REL from ncic = NUMLIQ / max(ast, mincld) on the MG2 droplet PSD
+    # (micro_mg_cam.F90:2534-2554; cesm-jax micro_mg_cam.py ncic), and MG2's ice
+    # radius effi.  False (default) = the older M2005/Martin radius from the
+    # grid-mean tracer, as before.  Scheme "cam6_clubb" only.  Opt-in: vote A/A/A.
+    cam6_rad_prognostic_nc: bool = False
     # RULE 5 width, in ln space, of every threshold in the CAM6 convective
     # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
     # ports: a quantity within a factor exp(width) above its CAM6 threshold
@@ -505,6 +520,8 @@ def build_cloud_config(
     clubb_cf_override_strength: float | None = None,
     clubb_cf_override_floor: float | None = None,
     saturation_scheme: str | None = None,
+    r_eff_scheme: str | None = None,
+    icon_reff_hard_limit: bool | None = None,
     cover_condensate_q_ref: float | None = None,
     cap_floor_on: bool | None = None,
     cap_floor_lat_deg: float | None = None,
@@ -521,6 +538,7 @@ def build_cloud_config(
     cam6_snow_in_rad: bool | None = None,
     cam6_snow_optics_file: str | None = None,
     cam6_rad_specified_nc: bool | None = None,
+    cam6_rad_prognostic_nc: bool | None = None,
     cam6_rad_gate_log_width: float | None = None,
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
@@ -574,6 +592,10 @@ def build_cloud_config(
         overrides["clubb_cf_override_floor"] = clubb_cf_override_floor
     if saturation_scheme is not None:
         overrides["saturation_scheme"] = saturation_scheme
+    if r_eff_scheme is not None:
+        overrides["r_eff_scheme"] = r_eff_scheme
+    if icon_reff_hard_limit is not None:
+        overrides["icon_reff_hard_limit"] = icon_reff_hard_limit
     if cover_condensate_q_ref is not None:
         overrides["cover_condensate_q_ref"] = cover_condensate_q_ref
     for _name, _val in (("cam6_rhmini", cam6_rhmini), ("cam6_rhmaxi", cam6_rhmaxi),
@@ -584,6 +606,7 @@ def build_cloud_config(
                         ("cam6_snow_in_rad", cam6_snow_in_rad),
                         ("cam6_snow_optics_file", cam6_snow_optics_file),
                         ("cam6_rad_specified_nc", cam6_rad_specified_nc),
+                        ("cam6_rad_prognostic_nc", cam6_rad_prognostic_nc),
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
                         ("mf_cldfrac_fac", mf_cldfrac_fac)):

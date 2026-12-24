@@ -159,6 +159,25 @@ def test_halo_equiv_vertical_sgs(closure):
     _serial_vs_halo(state, grid, hc, tm, cfg, layout, rtol=1e-11, atol=1e-11)
 
 
+@pytest.mark.parametrize("acoustic_moist_buoyancy", [False, True])
+def test_halo_equiv_hail_loading(acoustic_moist_buoyancy):
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
+    from legoesm.core.tracers import option_tracer_slots
+
+    slots = option_tracer_slots(MicrophysicsConfig(
+        scheme="seifert_beheng", seifert_beheng=SeifertBehengConfig(variant="icon_2mom")))
+    grid, hc, tm, cfg, state, layout = _setup(
+        with_tracers=True, scheme="van_leer", halo=2, n_tracers=max(slots.values()) + 1)
+    cfg = cfg._replace(
+        smagorinsky_cs=0.19, smagorinsky_prandtl=1.0,
+        smagorinsky_wall_damping=False, smagorinsky_delta_max=1000.0,
+        sgs_vertical_diffusion=True, acoustic_moist_buoyancy=acoustic_moist_buoyancy,
+        hail_slot=slots["q_h"])
+    _serial_vs_halo(state, grid, hc, tm, cfg, layout, rtol=1e-11, atol=1e-11)
+
+
 def test_halo_vertical_sgs_is_not_inert():
     """Control for the test above: the vertical SGS leg changes the halo
     tendency (so matching serial with it on is not a no-op comparison)."""

@@ -428,13 +428,13 @@ def test_idealized_lanes_record_the_kessler_config_they_run(
     config as ``_spectral_micro_config`` resolves it, and nothing else."""
     from legoesm.driver.model_driver import _spectral_micro_config
     write_run_manifest(tmp_path, ExperimentConfig())
-    cfg = ExperimentConfig(microphysics="kessler",
-                           hard_saturation_adjustment=True)
+    cfg = ExperimentConfig(microphysics="kessler", kessler_variant="icon")
     d = _driver_at(tmp_path)
     d.config = cfg
     d._record_idealized_kessler_physics("FV3-duo Kessler")
     rec = read_run_manifest(tmp_path)["config"]["resolved_physics"]
     want = _spectral_micro_config(cfg, lane="FV3-duo Kessler").kessler
+    assert want.variant == "icon"
     assert rec["microphysics"] == resolved_physics_record({"m": want})["m"]
     assert rec == _full_record(microphysics=want)
 

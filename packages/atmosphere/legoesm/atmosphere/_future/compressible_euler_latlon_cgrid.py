@@ -98,13 +98,14 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.field import Field
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
-    sponge_profile,
     acoustic_substeps,
     acoustic_substeps_semi_implicit,
     compute_exner_perturbation,
 )
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import moist_density_temperature
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.core.state import NonHydrostaticState, NonHydrostaticTendencies
 from legoesm.grids.latlon import LatLonGrid
@@ -173,6 +174,16 @@ class CGridLatLonCompressibleEulerConfig(NamedTuple):
 # ==============================================================================
 # Helpers (shape-agnostic; reused from the hydrostatic C-grid module)
 # ==============================================================================
+
+
+def _theta_rho_fn(tracers, cfg):
+    """``theta -> theta_rho`` from the state's water (frozen over the step's
+    acoustic loop), or ``None`` when ``cfg.moist_buoyancy`` is off.  Uses the
+    shared ``moist_density_temperature`` (returns its argument itself when the
+    state carries no water: the dry path is bit for bit)."""
+    if not cfg.moist_buoyancy:
+        return None
+    return lambda theta: moist_density_temperature(theta, tracers)
 
 
 def _apply_pole_wall(v: jnp.ndarray) -> jnp.ndarray:
@@ -276,12 +287,20 @@ def cgrid_latlon_nh_slow_tendencies(
     # returns pi' alone (the reference Exner is z-only and is
     # subtracted analytically inside the function), so the gradient
     # below is the full horizontal PGF.
-    pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
+    # Moisture enters buoyancy (user rule): with water in ``state.tracers``
+    # (mass fractions, total density) the EOS and the PGF coefficient take the
+    # density potential temperature theta_rho (shared
+    # ``moist_density_temperature``); dry states keep theta, bit for bit.
+    theta_rho_fn = _theta_rho_fn(state.tracers, cfg)
+    theta_pgf = theta_total if theta_rho_fn is None else theta_rho_fn(theta_total)
+    pi_p = compute_exner_perturbation(
+        rho_p, theta_p if theta_pgf is theta_total else theta_p + (theta_pgf - theta_total),
+        height_coord)
     dpi_p_dx = gradient_x_cgrid(pi_p, grid)   # (n_lat, n_lon+1, nlev)
     dpi_p_dy = gradient_y_cgrid(pi_p, grid)   # (n_lat+1, n_lon, nlev)
 
-    theta_u = interp_cell_to_uface(theta_total)
-    theta_v = interp_cell_to_vface(theta_total)
+    theta_u = interp_cell_to_uface(theta_pgf)
+    theta_v = interp_cell_to_vface(theta_pgf)
 
     pgf_u = -c_p * theta_u * dpi_p_dx
     pgf_v = -c_p * theta_v * dpi_p_dy
@@ -422,8 +441,8 @@ def cgrid_latlon_nh_slow_tendencies(
             data=jnp.zeros_like(state.phis),
             name="dphis_dt", dims=dims_2, units="m^2/s^2/s",
         ),
-        # Tracer tendencies are zero in v0; multi-tracer transport is
-        # wired in a v2 follow-up alongside the hybrid coordinate.
+        # Tracer tendencies are zero: no tracer transport on this lane yet
+        # (``cgrid_latlon_nh_step`` refuses water-carrying states, #2900).
         dtracers_dt=Field(
             data=jnp.zeros((0,), dtype=u.dtype),
             name="dtracers_dt", dims=(), units="",
@@ -475,6 +494,18 @@ def cgrid_latlon_nh_step(
         Updated state after one outer step.
     """
     cfg = config.euler
+    # This lane has NO tracer transport yet: the step returns the input
+    # tracers while density moves, so a water-carrying state would not
+    # conserve water mass sum(J rho q dV) (and, with moist_buoyancy, stale
+    # water would drive the EOS/PGF/buoyancy).  Refuse it (static key check,
+    # independent of moist_buoyancy) until conservative transport is wired.
+    from legoesm.core.conservation import CONDENSATE_TRACERS
+    water = [nm for nm in ("q_v",) + tuple(CONDENSATE_TRACERS) if nm in (state.tracers or {})]
+    if water:
+        raise ValueError(
+            f"lat-lon C-grid CE step does not transport tracers, so water "
+            f"{water} would not be conserved; run it dry (tracers without "
+            f"water species) until tracer transport is implemented (#2900)")
 
     # 1. Slow tendency
     slow = cgrid_latlon_nh_slow_tendencies(
@@ -519,12 +550,14 @@ def cgrid_latlon_nh_step(
             state_for_acoustic, slow, dt_s, n_acoustic,
             SplitExplicitConfig(),
             height_coord, terrain_metric, cfg,
+            theta_rho_fn=_theta_rho_fn(state.tracers, cfg),
         )
     else:
         state_post_acoustic = acoustic_substeps(
             state_for_acoustic, slow, dt_s, n_acoustic,
             SplitExplicitConfig(),
             height_coord, terrain_metric, cfg,
+            theta_rho_fn=_theta_rho_fn(state.tracers, cfg),
         )
 
     return _from_shared_state(state_post_acoustic, c_grid_proto=state, u=u_new, v=v_new)

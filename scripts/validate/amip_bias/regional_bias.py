@@ -223,13 +223,20 @@ def bin_to_model(arr, rlat, rlon, mlat, mlon, label="reference",
     return (num / den).reshape(mlat.size, mlon.size)
 
 
-def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False):
+def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False,
+              strict_time=False):
     """Reference monthly climatology BINNED onto the model grid, >=REF_MIN_YEAR.
 
     ``src`` overrides the default dataset directory for ``var`` (``_SOURCE``),
     so a caller can score the SAME variable against a different observational
     dataset -- e.g. ESACCI-CLOUD rather than ERA5 for ``clt`` -- without a
     second copy of this loader.
+
+    ``strict_time=True`` (opt-in; default keeps xarray's NaN-skipping mean):
+    a time slice with NO valid sample anywhere (a missing month) is dropped,
+    and a cell's climatology is the mean over the years that have data there,
+    NaN unless at least half of the remaining years do -- never a cell filled
+    from one or two surviving years.
     """
     src = _SOURCE.get(var) if src is None else src
     if src is None:
@@ -253,7 +260,16 @@ def _ref_clim(var, months, mlat, mlon, src=None, allow_gaps=False):
     if lo is not None or hi is not None:
         v = v.where((v >= (lo if lo is not None else -np.inf))
                     & (v <= (hi if hi is not None else np.inf)))
-    clim = v.groupby("time.month").mean("time").sel(month=months).mean("month")
+    if strict_time:
+        v = v.isel(time=np.flatnonzero(
+            np.asarray(v.notnull().any([d for d in v.dims if d != "time"]))))
+        g = v.groupby("time.month")
+        n_yr = v["time"].dt.month.groupby("time.month").count()
+        clim = g.mean("time").where(g.count("time") >= 0.5 * n_yr)
+        clim = clim.sel(month=months).mean("month", skipna=False)
+    else:
+        clim = (v.groupby("time.month").mean("time")
+                .sel(month=months).mean("month"))
     clim = clim.load()
 
     rlat = np.asarray(clim["lat"], dtype=np.float64)

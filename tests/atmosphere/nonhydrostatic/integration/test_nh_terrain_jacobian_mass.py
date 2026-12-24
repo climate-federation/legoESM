@@ -64,11 +64,14 @@ def _mpas_setup(mesh_level: int, terrain: dict):
     )
 
     mesh = create_voronoi_mesh(mesh_level)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(
+    state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=10, params=terrain,
     )
-    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=10, fix_mass=False)
-    model = MPASCompressibleEulerModel(mesh, hcoord, tmetric, cfg)
+    # The explicit sponge needs rate * dt < 2.5 (default 0.05 1/s, dt = 60 s: 3).
+    cfg = MPASCompressibleEulerConfig(
+        n_acoustic_substeps=10, fix_mass=False, sponge_coeff=0.02)
+    model = MPASCompressibleEulerModel(
+        mesh, hcoord, tmetric, cfg, base_state=base_state)
     return mesh, state, hcoord, tmetric, model
 
 
@@ -108,7 +111,8 @@ def test_mpas_terrain_dry_mass_drift():
 @pytest.mark.parametrize("terrain", [FLAT, HILL], ids=["flat", "mountain"])
 def test_mpas_rest_state_is_stationary(terrain):
     _, state, _, _, model = _mpas_setup(3, terrain)
-    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)))
+    state = state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+                           w=state.w.replace(data=jnp.zeros_like(state.w.data)))
 
     stepped = model.step(state, 60.0)
     assert jnp.array_equal(stepped.u.data, state.u.data)

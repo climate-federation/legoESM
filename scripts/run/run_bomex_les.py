@@ -47,6 +47,7 @@ if not _F32:
 import jax.numpy as jnp  # noqa: E402
 
 from legoesm import constants  # noqa: E402
+from legoesm.core.tracers import option_tracers  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
     LagrangianSDMSegmentDiagnostics,
@@ -59,8 +60,10 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
+    SeifertBehengConfig,
     MorrisonConfig,
     condensate_mass_slots,
+    KesslerConfig,
 )
 from legoesm.atmosphere.physics.microphysics.sdm import (  # noqa: E402
     SDMConfig,
@@ -82,6 +85,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import les_record  # noqa: E402
 
 from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir  # noqa: E402
+from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES  # noqa: E402
 from legoesm.atmosphere.les_suite.scm_coupling import liquid_water_theta  # noqa: E402
 
 
@@ -131,6 +135,14 @@ def parse_args():
     p.add_argument("--dt-max", type=float, default=2.0)
     p.add_argument("--max-wind", type=float, default=12.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison",
                    help="any MicrophysicsConfig scheme (swappable; morrison "
                         "default, SAM flavor).")
@@ -268,7 +280,7 @@ def parse_args():
     return p.parse_args()
 
 
-def build(args, dtype):
+def build(args, dtype, *, microphysics_config=None):
     """Grid + reference column + IC + forcing profiles from the gSAM deck."""
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
@@ -285,7 +297,7 @@ def build(args, dtype):
         scalar_advection=args.scalar_advection,
         filter_monotone_qv=args.filter_monotone_qv,
         filter_monotone_scalars=args.filter_monotone_scalars)
-    g = sl.make_grid(cfg, dtype=dtype)
+    g = sl.make_grid(cfg, dtype=dtype, microphysics_config=microphysics_config)
     case = Path(args.case_dir)
     if not case.is_dir():
         # The BOMEX forcing (snd/lsf/sfc) is read from a gSAM CASES checkout that
@@ -345,7 +357,7 @@ def build(args, dtype):
           * seed)
     w3 = jnp.zeros((ny, nx, nz + 1), dtype)
     u3, v3, w3 = sl.project(u3, v3, w3, dt=args.dt, g=g)
-    tr = jnp.zeros((ny, nx, nz, args.n_tracers), dtype)
+    tr = jnp.zeros((ny, nx, nz, g.cfg.n_tracers), dtype)
     tr = tr.at[..., 0].set(jnp.asarray(qv_prof, dtype)[None, None, :])
     st = sl.SpectralLESState(
         u=u3, v=v3, w=w3, rhs_u_prev=jnp.zeros_like(u3),
@@ -739,6 +751,19 @@ def run_lagrangian_sdm(args, dtype, g, st, ref, forc):
 
 def main():
     args = parse_args()
+    if args.kessler_variant != "escomp" and args.microphysics != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if ((args.icon_2mom_lprogmelt or args.icon_2mom_luse_mu_Dm_rain)
+            and args.seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --seifert-beheng-variant icon_2mom.")
+    options = option_tracers(args)
+    if args.lagrangian_sdm and (args.kessler_variant == "icon"
+                               or args.microphysics == "icon_cloudice" or options):
+        raise ValueError("--lagrangian-sdm replaces the Eulerian ICON microphysics selection.")
+    if options and args.positive_mode == "clip":
+        raise ValueError("BOMEX option tracers require --positive-mode conserving.")
     if args.micro_substeps < 1:
         raise ValueError("--micro-substeps must be >= 1")
     if args.micro_relax_factor <= 0.0:
@@ -749,7 +774,7 @@ def main():
         raise ValueError("--sdm-segment-steps must be >= 1")
     dtype = jnp.float32 if args.f32 else jnp.float64
     args.output.mkdir(parents=True, exist_ok=True)
-    g, st, ref, forc, th_prof = build(args, dtype)
+    g, st, ref, forc, th_prof = build(args, dtype, microphysics_config=args)
     if args.lagrangian_sdm:
         return run_lagrangian_sdm(args, dtype, g, st, ref, forc)
     if args.microphysics == "morrison":
@@ -763,14 +788,23 @@ def main():
         micro_cfg = MicrophysicsConfig(scheme="sdm", sdm=SDMConfig(
             column_do_coalescence=True, column_n_sd=64, column_seed=0))
     else:
-        micro_cfg = MicrophysicsConfig(scheme=args.microphysics)
+        micro_cfg = MicrophysicsConfig(
+            scheme=args.microphysics,
+            kessler=KesslerConfig(variant=args.kessler_variant),
+            seifert_beheng=SeifertBehengConfig(
+                variant=args.seifert_beheng_variant,
+                icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+                icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+            ))
     dt0 = (select_dt(g.dx, max_wind_safe=args.max_wind, cfl_safe=args.cfl,
                      dt_cap=args.dt_max) if args.adaptive_dt
            else float(args.dt))
     micro_dt = (
         dt0 * args.micro_every / args.micro_substeps
         * args.micro_relax_factor)
-    micro = make_les_microphysics_fn(micro_cfg, ref, g.dz, micro_dt,
+    micro = make_les_microphysics_fn(
+        micro_cfg, ref, g.dz, micro_dt, z_f=g.z_f,
+        latitude_deg=SAM_SCM_CASES["bomex"].latitude_deg,
         condensate_slots=g.cfg.condensate_slots)
     forcing = make_forcing_fn(g, ref, forc, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
@@ -785,7 +819,7 @@ def main():
     spf = jnp.where(zf > z_sp, 0.5 * (1.0 - jnp.cos(
         jnp.pi * (zf - z_sp) / (args.Lz - z_sp))), 0.0).astype(dtype)
 
-    def _positive(tr):
+    def _positive(tr, theta):
         if args.positive_mode == "clip":
             q = jnp.clip(tr[..., :6], 0.0, None)
             numbers = jnp.clip(tr[..., 6:], 0.0, None)
@@ -793,23 +827,24 @@ def main():
                                if k < tr.shape[-1]])          # water mass
             created = jnp.sum(jnp.clip(-tr[..., _ws], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
-            return jnp.concatenate([q, numbers], axis=-1), created
-        return conserving_positive(tr, rho_c, g.dz,
+            return jnp.concatenate([q, numbers], axis=-1), created, theta
+        return conserving_positive(tr, rho_c, g.dz, theta=theta, exner=ref.exner_c,
+                                   microphysics_config=micro_cfg,
                                    mass_slots=g.cfg.condensate_slots)
 
     def _apply_micro(state, dt):
         created_tot = jnp.asarray(0.0, state.theta.dtype)
         dt_sub = dt * args.micro_every / args.micro_substeps
         for _ in range(args.micro_substeps):
-            dth, dtr, _pr = micro(state.theta, state.tracers)
+            dth, dtr, _pr = micro(state.theta, state.tracers, w_half=state.w)
             tr = state.tracers + dt_sub * dtr
             # MASS-CONSERVING positivity (NOT a plain clip): the non-monotone
             # spectral scalar transport undershoots at the moisture inversion;
             # a plain clip would convert those undershoots into spurious water
             # and drive runaway whole-column condensation. Borrow instead.
-            tr, created = _positive(tr)
+            tr, created, theta = _positive(tr, state.theta + dt_sub * dth)
             state = state._replace(
-                theta=state.theta + dt_sub * dth, tracers=tr)
+                theta=theta, tracers=tr)
             created_tot = created_tot + created
         return state, created_tot
 
@@ -825,10 +860,15 @@ def main():
                             first=first, force=(0.0, 0.0),
                             sfc_theta_flux=forc["th_flux"],
                             sfc_qv_flux=forc["qv_flux"])
+        if options:
+            tracers, transport_created, theta = _positive(state.tracers, state.theta)
+            state = state._replace(tracers=tracers, theta=theta)
         if args.micro_order == "post":
             state = forcing(state, dt)
             if do_micro:
                 state, created = _apply_micro(state, dt)
+        if options:
+            created = created + transport_created
         rc = (dt / tau_sp) * spc
         rf = (dt / tau_sp) * spf
         u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))

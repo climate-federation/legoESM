@@ -156,7 +156,8 @@ def test_step_ledger_water_ignores_rime():
     assert float(jnp.max(jnp.abs(led_std[..., 0].sum(axis=1)))) > 1e-6
 
 
-def test_energy_frozen_condensate_ignores_rime():
+@pytest.mark.parametrize("hail", [0.0, 4e-4])
+def test_energy_frozen_condensate_ignores_rime(hail):
     from types import SimpleNamespace
     from legoesm.core.field import Field
     from legoesm.driver.diagnostics import _frozen_condensate
@@ -164,9 +165,10 @@ def test_energy_frozen_condensate_ignores_rime():
     f = lambda a, k: Field(data=a, name=k, dims=("c", "l"), units="kg/kg")  # noqa: E731
     st = SimpleNamespace(tracers={"q_i": f(2e-4 * one, "q_i"),
                                   "q_s": f(1e-4 * one, "q_s"),
-                                  "q_g": f(3e-7 * one, "q_g")})
+                                  "q_g": f(3e-7 * one, "q_g"),
+                                  "q_h": f(hail * one, "q_h")})
     np.testing.assert_array_equal(
-        _frozen_condensate(st, condensate_mass_species("p3")), 2e-4 * one)
+        _frozen_condensate(st, condensate_mass_species("p3")), (2e-4 + hail) * one)
     assert float(_frozen_condensate(st)[0, 0]) > 3e-4  # control: standard
 
 
@@ -189,3 +191,127 @@ def test_rce_snapshot_condensate_reads_declaration():
     import scripts.run.rce_snapshot as snap
     assert snap._condensate_slots(9, P3_SLOTS) == ([1, 3], [2])
     assert snap._condensate_slots(9) == ([1, 3], [2, 4, 5])
+
+
+@pytest.mark.parametrize("slots", [(1, 2, 3), (1, 2, 3, 4, 5)])
+def test_declared_condensate_and_optional_hail_both_load(slots):
+    """Hail adds its own mass while the declaration alone decides rime loading."""
+    from legoesm.atmosphere.dynamics.les.spectral_les_plane import virtual_theta
+    from legoesm.atmosphere.dynamics.les.pseudo_incompressible_plane import (
+        PseudoIncompressibleConfig, _theta_rho)
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
+    from legoesm.core.tracers import option_tracer_slots
+    from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
+    from legoesm import constants
+    micro = MicrophysicsConfig(scheme="seifert_beheng", seifert_beheng=
+                               SeifertBehengConfig(variant="icon_2mom"))
+    options = option_tracer_slots(micro)
+    hail = options["q_h"]
+    tr = jnp.pad(_tracers((2, 2, 6)), ((0, 0), (0, 0), (0, 0),
+                                     (0, max(options.values()) + 1 - 9)))
+    tr = _rimed(tr).at[..., hail].set(4e-4)
+    theta = jnp.full(tr.shape[:-1], 300.0)
+    # Independent ordered sum retains the established default arithmetic.
+    expected = 1.0 + (1.0 / constants.epsilon - 1.0) * tr[..., 0]
+    for k in slots:
+        expected = expected - tr[..., k]
+    expected = theta * (expected - tr[..., hail])
+    np.testing.assert_array_equal(
+        virtual_theta(theta, tr, hail, condensate_slots=slots), expected)
+    cfg = PseudoIncompressibleConfig(
+        nx=2, ny=2, nz=6, Lx=200.0, Ly=200.0, Lz=600.0,
+        n_tracers=tr.shape[-1], condensate_slots=slots)
+    np.testing.assert_array_equal(
+        _theta_rho(theta, tr, cfg, tuple(options.items())),
+        moist_theta_factors(theta, tr, 0, slots + (hail,), density="dry")[1])
+    # Removing a nonzero hail input is a planted violation for both consumers.
+    assert float(jnp.max(jnp.abs(expected - virtual_theta(
+        theta, tr, condensate_slots=slots)))) > 1e-3
+
+
+def test_p3_positivity_never_pays_rime_from_vapour():
+    """Negative rime is a passenger deficit, with zero water/heat payment."""
+    from legoesm.atmosphere.dynamics.les.spectral_les_moist import conserving_positive
+    tr = _tracers((2, 2, 6)).at[..., 4].set(-1e-4).at[..., 5].set(-1e-7)
+    theta = jnp.full(tr.shape[:-1], 290.0)
+    rho = jnp.ones(6)
+
+    def repair(q):
+        return conserving_positive(q, rho, 40.0, theta=theta, exner=rho,
+                                   microphysics_config=P3, mass_slots=P3_SLOTS)
+
+    out, created, heat = repair(tr)
+    for eager, compiled in zip((out, created, heat), jax.jit(repair)(tr)):
+        np.testing.assert_array_equal(eager, compiled)
+    np.testing.assert_array_equal(out[..., :4], tr[..., :4])
+    np.testing.assert_array_equal(heat, theta)
+    assert float(created) == 0.0
+    # The former six-mass-slot payment demonstrably spends vapour and heat.
+    wrong, _, wrong_heat = conserving_positive(
+        tr, rho, 40.0, theta=theta, exner=rho, mass_slots=(1, 2, 3, 4, 5))
+    assert float(jnp.max(tr[..., 0] - wrong[..., 0])) > 1e-5
+    assert float(jnp.max(jnp.abs(wrong_heat - theta))) > 1e-3
+
+
+def test_p3_profiles_and_snapshots_keep_optional_hail(tmp_path):
+    from legoesm.atmosphere.dynamics.crm.rce_diagnostics import crm_comparison_profiles_plane
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import make_rest_state
+    from legoesm.grids.plane import create_plane_grid
+    from legoesm.grids.vertical import create_height_coordinate
+    import scripts.run.rce_snapshot as snap
+    grid = create_plane_grid(nx=2, ny=2, nlev=6, dx=1000.0, dy=1000.0)
+    hc = create_height_coordinate(6, H=6000.0)
+    state = make_rest_state(grid, hc)
+    tr = jnp.pad(_rimed(_tracers((2, 2, 6))),
+                 ((0, 0), (0, 0), (0, 0), (0, 3))).at[..., 11].set(4e-4)
+    state = state._replace(tracers=state.tracers.replace(data=tr))
+    fields = snap._fields(state, grid, hc, hail_slot=11, mass_slots=P3_SLOTS)
+    prof = crm_comparison_profiles_plane(state, hc, hail_slot=11,
+                                         condensate_slots=P3_SLOTS)
+    expected = tr[..., 1] + tr[..., 3] + tr[..., 2] + tr[..., 11]
+    np.testing.assert_array_equal(fields["cond"], expected)
+    np.testing.assert_array_equal(prof.q_total, expected.mean((0, 1)))
+    import scripts.run.run_rcemip_plane as runner
+    runner._emit_profile_npz(tmp_path, 1, 60.0, state, hc,
+                             condensate_slots=P3_SLOTS, hail_slot=11)
+    with np.load(tmp_path / "profile_step_00000001.npz") as saved:
+        np.testing.assert_array_equal(saved["q_precip_mean"],
+                                      (tr[..., 2] + tr[..., 11]).mean((0, 1)))
+    # Nonzero rime makes the unfiltered path a decisive negative control.
+    assert float(jnp.max(jnp.abs(snap._fields(
+        state, grid, hc, hail_slot=11)["cond"] - expected))) > 1e-4
+
+
+@pytest.mark.parametrize("hail_rate", [0.0, 1e-7])
+def test_spectral_module_ledger_counts_mass_not_rime(monkeypatch, hail_rate):
+    from legoesm.atmosphere.physics import combined as cb
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.core.field import Field
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.diagnostics.process_ledger import ROW_MICROPHYSICS, column_mass_integral
+    grid = create_gaussian_grid(4)
+    sigma = create_sigma_coordinate(6)
+    shape = (grid.n_lat, grid.n_lon, 6)
+    one = jnp.ones(shape)
+    state = isothermal_rest_state_spectral(grid, sigma, perturbation_amplitude=0.0,
+                                          tracers={"q_v": one * 0.01})
+    zero = jax.tree.map(jnp.zeros_like, state)
+    rates = {"q_c": -1e-7, "q_i": 1e-7, "q_s": 1e-7,
+             "q_g": 2.5e-10, "q_h": hail_rate}
+    tendency = zero._replace(tracers={
+        k: Field(one * v, name=k) for k, v in rates.items()})
+
+    def fake_factory(*args, **kwargs):
+        return lambda *args, **kwargs: tendency
+
+    monkeypatch.setattr(cb, "make_microphysics_physics", fake_factory)
+    cfg = cb.PhysicsConfig(microphysics=P3)
+    physics = cb.make_physics(cfg, "spectral_pe", dt=60.0, budget_ledger=True)
+    _, _, ledger = physics(state, grid, sigma)
+    # Positive ledger water is an input to the atmospheric store (+down into column).
+    expected = column_mass_integral(
+        jnp.full((grid.n_lat * grid.n_lon, 6), hail_rate),
+        jnp.full((grid.n_lat * grid.n_lon,), 1e5), sigma.dsigma)
+    np.testing.assert_allclose(ledger[:, ROW_MICROPHYSICS, 0], expected,
+                               rtol=1e-12, atol=1e-15)

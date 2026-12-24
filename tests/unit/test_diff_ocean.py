@@ -47,8 +47,8 @@ class TestCubedSphereOcean:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
-        n, nlev = 4, 3
-        grid = create_cubed_sphere(n)
+        n, nlev = 8, 3   # the duo barotropic halo (ng=3) needs n > 6
+        grid = create_cubed_sphere(n, gnomonic="ed")
         z_coord = create_ocean_z_star(nlev, H_max=500.0)
         config = OceanConfig(
             use_conservation_fixer=False,
@@ -108,8 +108,8 @@ class TestCubedSphereOcean:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
-        n, nlev = 4, 3
-        grid = create_cubed_sphere(n)
+        n, nlev = 8, 3   # the duo barotropic halo (ng=3) needs n > 6
+        grid = create_cubed_sphere(n, gnomonic="ed")
         z_coord = create_ocean_z_star(nlev, H_max=500.0)
         config = OceanConfig(
             use_conservation_fixer=False,
@@ -489,8 +489,8 @@ class TestBarotropicSolver:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
-        n, nlev = 4, 3
-        grid = create_cubed_sphere(n)
+        n, nlev = 8, 3   # the duo barotropic halo (ng=3) needs n > 6
+        grid = create_cubed_sphere(n, gnomonic="ed")
         z_coord = create_ocean_z_star(nlev, H_max=500.0)
         config = OceanConfig(
             use_conservation_fixer=False,
@@ -643,8 +643,8 @@ class TestOceanPhysics:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
-        n, nlev = 4, 3
-        grid = create_cubed_sphere(n)
+        n, nlev = 8, 3   # the duo barotropic halo (ng=3) needs n > 6
+        grid = create_cubed_sphere(n, gnomonic="ed")
         z_coord = create_ocean_z_star(nlev, H_max=500.0)
         config = OceanConfig(
             use_conservation_fixer=False,
@@ -680,8 +680,8 @@ class TestOceanPhysics:
         from legoesm.ocean.state import OceanConfig
         from legoesm.ocean.dynamics.ocean_model import OceanModel
 
-        n, nlev = 4, 3
-        grid = create_cubed_sphere(n)
+        n, nlev = 8, 3   # the duo barotropic halo (ng=3) needs n > 6
+        grid = create_cubed_sphere(n, gnomonic="ed")
         z_coord = create_ocean_z_star(nlev, H_max=500.0)
         config = OceanConfig(
             use_conservation_fixer=False,

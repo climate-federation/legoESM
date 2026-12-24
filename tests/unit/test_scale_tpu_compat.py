@@ -18,6 +18,8 @@ import numpy as np
 from legoesm.driver.compiled_segments import SegmentCarry, compute_segment_length
 from legoesm.core.field import Field
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # SegmentCarry: pure JAX pytree (no Python side effects)
@@ -30,6 +32,7 @@ class TestSegmentCarryPytree:
         shape = (6, n, n, nlev)
         shape2d = (6, n, n)
         return SegmentCarry(
+            icon_turb_state=None, qc_sgs=None,
             u=jnp.zeros(shape),
             v=jnp.zeros(shape),
             T=jnp.zeros(shape),
@@ -73,6 +76,9 @@ class TestSegmentCarryPytree:
             tke=jnp.zeros((6 * n * n, nlev)),
             qke=jnp.zeros((6 * n * n, nlev)),
             gwd_spectrum=jnp.zeros((6 * n * n, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
             conv_precip_prev=jnp.zeros(shape2d),
             w_land=jnp.zeros(shape2d),
         )

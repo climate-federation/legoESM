@@ -39,15 +39,16 @@ import functools
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.conservation import apply_packed_option_positivity
 
 from legoesm.atmosphere.dynamics.les import plane_operators as _plane_ops
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
     acoustic_column_kernel,
     semi_implicit_acoustic_column_kernel,
-    sponge_profile,
     precompute_si_tridiag_bands,
 )
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2 as _lasd_cs2
 from legoesm.atmosphere.physics.turbulence.vreman import (
@@ -956,6 +957,8 @@ def sgs_brunt_vaisala_sq(
     height_coord: HeightCoordinate,
     phase_blend_width_K: float = 20.0,
     sat_blend_rel_width: float = 0.02,
+    *,
+    hail_slot: int | None = None,
     condensate_slots: tuple = CONDENSATE_SLOTS,
 ) -> jax.Array:
     """Sub-grid Brunt–Väisälä frequency ``N²`` for the SAM ``dosmagor``
@@ -1074,6 +1077,8 @@ def sgs_brunt_vaisala_sq(
         q_cond = jnp.sum(tracers[..., jnp.asarray(_cs)], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
+    if hail_slot is not None:
+        q_cond = q_cond + tracers[..., hail_slot]
     q_w = q_v + q_cond                         # total water mixing ratio
 
     # Cloud condensate (cloud water slot 1, cloud ice slot 3) sets the
@@ -1777,6 +1782,8 @@ def moisture_buoyancy_w_half(
     theta_prime: jax.Array,
     height_coord: HeightCoordinate,
     hmean_fn,
+    *,
+    hail_slot: int | None = None,
     condensate_slots: tuple = CONDENSATE_SLOTS,
 ) -> jax.Array:
     """SAM moist buoyancy on ``w`` at half levels (``buoyancy.f90``).
@@ -1866,6 +1873,8 @@ def moisture_buoyancy_w_half(
         q_cond = jnp.sum(tracers[..., jnp.asarray(_cs)], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
+    if hail_slot is not None:
+        q_cond = q_cond + tracers[..., hail_slot]
 
     eps_v = 1.0 / constants.epsilon - 1.0
     qv_bar = hmean_fn(q_v)                     # (1,1,nlev) — SAM qv0
@@ -1927,7 +1936,8 @@ def _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout=None):
             return jnp.mean(f, axis=(0, 1), keepdims=True)
     return moisture_buoyancy_w_half(
         state.tracers.data, state.theta_prime.data, height_coord, _hmean,
-        condensate_slots=euler_config.condensate_slots)
+        condensate_slots=euler_config.condensate_slots,
+        hail_slot=getattr(euler_config, "hail_slot", None))
 
 
 # Valid SGS turbulence closures — single source shared by validate_plane_config()
@@ -2183,6 +2193,7 @@ def plane_compressible_euler_slow_tendencies(
             state.tracers.data, theta_p, height_coord,
             lambda f: jnp.mean(f, axis=(0, 1), keepdims=True),
             condensate_slots=config.condensate_slots,
+            hail_slot=getattr(config, "hail_slot", None),
         )
 
     # 9. Rayleigh sponge layer (top-of-model damping). Zero when
@@ -2342,6 +2353,7 @@ def plane_compressible_euler_slow_tendencies(
             n2_sgs = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
                 condensate_slots=config.condensate_slots,
+                hail_slot=getattr(config, "hail_slot", None),
             )
             # DYNAMIC Smagorinsky (Germano/Lilly): replace the fixed
             # config.smagorinsky_cs with a plane-averaged C_s(z) diagnosed from
@@ -2664,6 +2676,44 @@ def plane_acoustic_substeps_semi_implicit(
     )
 
 
+def _substep_vertical_acoustic_leg(
+    w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g, euler_config,
+    tri_bands,
+):
+    """Vertical leg of one full-split acoustic substep: ``w`` forward,
+    vertical continuity, vertical theta advection (shared column kernels).
+
+    ``semi_implicit_acoustic=True``: vertically implicit (the tridiagonal
+    ``semi_implicit_acoustic_column_kernel``, CM1 ``psolver=3`` / WRF);
+    ``False``: vertically explicit forward-backward
+    (``acoustic_column_kernel``, the Klemp-Wilhelmson 1978 / CM1
+    ``psolver=2`` split).  Off-centering is passed as 0 in both: the SI
+    caller applies it once to the full (vertical + horizontal) divergence;
+    the explicit split runs without it (``validate_plane_config`` refuses
+    beta > 0 there).  The explicit leg's stability bound is the COMBINED
+    substep Courant number ``c_s dt_s sqrt(dx^-2 + dy^-2 + dz^-2) < 1``
+    (flat, constant-coefficient limit), not each direction separately.
+    ``implicit_buoyancy`` / ``si_w_vertical_filter_nu`` are SI-only (as in
+    the vertical-only explicit path).
+    """
+    theta_vvl = (getattr(euler_config, "acoustic_theta_advection", "centered")
+                 == "van_leer")
+    if not euler_config.semi_implicit_acoustic:
+        return acoustic_column_kernel(
+            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, 0.0, g,
+            theta_vert_van_leer=theta_vvl,
+        )
+    return semi_implicit_acoustic_column_kernel(
+        w_c, theta_p_c, rho_p_c,
+        height_coord, J, dt_s, 0.0, g,
+        implicit_buoyancy=euler_config.implicit_buoyancy,
+        precomputed_tridiag=tri_bands,
+        si_w_vertical_filter_nu=float(getattr(
+            euler_config, "si_w_vertical_filter_nu", 0.0)),
+        theta_vert_van_leer=theta_vvl,
+    )
+
+
 def plane_acoustic_substeps_si_horizontal(
     state: PlaneNonHydrostaticState,
     slow_tend: PlaneNonHydrostaticTendencies,
@@ -2692,16 +2742,25 @@ def plane_acoustic_substeps_si_horizontal(
       2. u,v forward update by the horizontal pressure gradient
          ``-c_p * theta_face * grad(pi')`` (the term removed from the
          slow tendency when ``substep_horizontal_acoustic=True``).
-      3. w vertical implicit solve + vertical continuity + vertical theta
-         advection via the shared column kernel (SI in the vertical).
+      3. w vertical update + vertical continuity + vertical theta
+         advection via the shared column kernel: implicit in the vertical
+         with ``semi_implicit_acoustic=True``, explicit forward-backward
+         (Klemp-Wilhelmson 1978; CM1 ``psolver=2``) with ``False`` — see
+         :func:`_substep_vertical_acoustic_leg`.
       4. rho' backward update with the HORIZONTAL mass-flux divergence
          using the just-updated u,v (the vertical part is already in the
          column kernel).
 
-    This lowers the horizontal-acoustic CFL from ``c_s*dt/dx`` (unstable
-    at fine dx when the PG sits in the slow tendency) to
-    ``c_s*dt/(n_substeps*dx)``. Requires the caller to pass ``grid`` for
-    the horizontal C-grid operators.
+    This lowers the horizontal-acoustic CFL from ``c_s*dt/dx`` to
+    ``c_s*dt/(n_substeps*dx)``.  More fundamentally, it is the stable
+    split: with the horizontal PG + divergence held in the slow tendency
+    while the vertical acoustics are substepped
+    (``substep_horizontal_acoustic=False``), grid-scale modes with both
+    horizontal and vertical structure grow at every dt tested (0.1-0.5 s
+    on a 200 m grid; growth rate per unit time ~proportional to dt), so
+    the 2 K warm bubble NaNs within ~20-60 s (#82; the nh_plane probe).
+    Requires the caller to pass ``grid`` for the horizontal C-grid
+    operators.
 
     ``slow_tend`` is unused here: the slow forcing is applied once per
     RK3 stage (``_rk_stage_with_acoustics``) before the substep loop, the
@@ -2715,9 +2774,6 @@ def plane_acoustic_substeps_si_horizontal(
     c_p = _c_pd_constant()
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
-    si_w_filter_nu = float(getattr(
-        euler_config, "si_w_vertical_filter_nu", 0.0,
-    ))
 
     u = state.u.data
     v = state.v.data
@@ -2725,10 +2781,10 @@ def plane_acoustic_substeps_si_horizontal(
     theta_p = state.theta_prime.data
     rho_p = state.rho_prime.data
 
-    tri_bands = precompute_si_tridiag_bands(
+    tri_bands = (precompute_si_tridiag_bands(
         height_coord, J, dt_s, g, implicit_buoyancy,
         nlev=theta_p.shape[-1],
-    )
+    ) if euler_config.semi_implicit_acoustic else None)
 
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
@@ -2759,15 +2815,9 @@ def plane_acoustic_substeps_si_horizontal(
         #    below, so both legs receive consistent acoustic damping
         #    (cavecrew review: asymmetric off-centering between the
         #    vertical and horizontal continuity breaks the f-b stencil).
-        w_new, theta_p_new, rho_p_vert = semi_implicit_acoustic_column_kernel(
-            w_c, theta_p_c, rho_p_c,
-            height_coord, J, dt_s, 0.0, g,
-            implicit_buoyancy=implicit_buoyancy,
-            precomputed_tridiag=tri_bands,
-            si_w_vertical_filter_nu=si_w_filter_nu,
-            theta_vert_van_leer=(
-                getattr(euler_config, "acoustic_theta_advection", "centered")
-                == "van_leer"),
+        w_new, theta_p_new, rho_p_vert = _substep_vertical_acoustic_leg(
+            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g,
+            euler_config, tri_bands,
         )
         # 3b. Frozen SAM moist buoyancy (vapour-virtual + condensate loading) on
         #     w, applied EACH substep so the condensate-loading drag balances the
@@ -2999,9 +3049,6 @@ def plane_acoustic_substeps_si_horizontal_halo(
     c_p = _c_pd_constant()
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
-    si_w_filter_nu = float(getattr(
-        euler_config, "si_w_vertical_filter_nu", 0.0,
-    ))
     h = layout.halo
 
     u = state.u.data
@@ -3010,10 +3057,10 @@ def plane_acoustic_substeps_si_horizontal_halo(
     theta_p = state.theta_prime.data
     rho_p = state.rho_prime.data
 
-    tri_bands = precompute_si_tridiag_bands(
+    tri_bands = (precompute_si_tridiag_bands(
         height_coord, J, dt_s, g, implicit_buoyancy,
         nlev=theta_p.shape[-1],
-    )
+    ) if euler_config.semi_implicit_acoustic else None)
 
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
@@ -3055,15 +3102,9 @@ def plane_acoustic_substeps_si_horizontal_halo(
         #    Klemp off-centering is applied ONCE on the combined
         #    vertical+horizontal divergence below, exactly like the
         #    serial si_horizontal substep.
-        w_new, theta_p_new, rho_p_vert = semi_implicit_acoustic_column_kernel(
-            w_c, theta_p_c, rho_p_c,
-            height_coord, J, dt_s, 0.0, g,
-            implicit_buoyancy=implicit_buoyancy,
-            precomputed_tridiag=tri_bands,
-            si_w_vertical_filter_nu=si_w_filter_nu,
-            theta_vert_van_leer=(
-                getattr(euler_config, "acoustic_theta_advection", "centered")
-                == "van_leer"),
+        w_new, theta_p_new, rho_p_vert = _substep_vertical_acoustic_leg(
+            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g,
+            euler_config, tri_bands,
         )
         # 3b. Frozen SAM moist buoyancy on w, each substep (layout-aware
         #     global mean inside the helper when configured).
@@ -3170,19 +3211,26 @@ def validate_plane_config(config: CompressibleEulerConfig) -> None:
     # exponential growth — almost certainly a user error — so reject
     # them up front rather than silently treating them as off.
     # substep_horizontal_acoustic moves the horizontal PG + continuity
-    # OUT of the slow tendency; only the SI-horizontal acoustic substep
-    # integrates them. With semi_implicit_acoustic=False the explicit
-    # vertical substep would run instead and the horizontal PG would be
-    # integrated NOWHERE — silent physics loss. Refuse the combination.
+    # OUT of the slow tendency into the full-split acoustic substep
+    # (plane_acoustic_substeps_si_horizontal), whose vertical leg is
+    # implicit (semi_implicit_acoustic=True) or explicit forward-backward
+    # (False, Klemp-Wilhelmson / CM1 psolver=2). Both combinations are
+    # supported; the step dispatch routes every substep_horizontal_acoustic
+    # config there, so the horizontal PG is never dropped.
+    # In the explicit full split the Skamarock-Klemp (1+beta) blend of the
+    # divergence update damps nothing (the forward-backward amplification
+    # matrix keeps determinant 1) and only shrinks the stability limit by
+    # 1/sqrt(1+beta), so refuse beta > 0 there (it is a vertically-implicit
+    # damping; the explicit KW split uses none).
     if (getattr(config, "substep_horizontal_acoustic", False)
-            and not config.semi_implicit_acoustic):
+            and not config.semi_implicit_acoustic
+            and config.acoustic_off_centering != 0.0):
         raise ValueError(
-            "substep_horizontal_acoustic=True requires "
-            "semi_implicit_acoustic=True: the horizontal pressure "
-            "gradient and mass-continuity divergence are removed from "
-            "the slow tendency and integrated only by the SI-horizontal "
-            "acoustic substep. Enable semi_implicit_acoustic, or turn "
-            "substep_horizontal_acoustic off."
+            f"acoustic_off_centering={config.acoustic_off_centering!r} with "
+            "substep_horizontal_acoustic=True and semi_implicit_acoustic="
+            "False: off-centering damps nothing in the explicit full split "
+            "and narrows its stability limit. Use 0.0, or "
+            "semi_implicit_acoustic=True."
         )
     for name, value in (
         ("hyperdiff_coeff", config.hyperdiff_coeff),
@@ -3516,8 +3564,8 @@ class PlaneCompressibleEulerModel:
         # exchanges (θ', ρ') + the mass fluxes on EVERY acoustic substep
         # (two packed rounds/substep) and the halo slow tendency drops
         # the horizontal PG + continuity so nothing is double-counted.
-        # validate_plane_config guarantees semi_implicit_acoustic=True
-        # whenever this flag is set.
+        # The vertical leg is implicit or explicit per
+        # semi_implicit_acoustic (_substep_vertical_acoustic_leg).
         substep_horiz = getattr(
             self.config, "substep_horizontal_acoustic", False,
         )
@@ -3565,21 +3613,22 @@ class PlaneCompressibleEulerModel:
                 tracers=s.tracers.replace(data=tend.dtracers_dt.data),
             )
 
-        if self.config.semi_implicit_acoustic:
-            if substep_horiz:
-                def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                    return plane_acoustic_substeps_si_horizontal_halo(
-                        s, slow_tend, dt_s, n_sub, cfg,
-                        self.height_coord, self.terrain_metric, self.config,
-                        self.grid, layout, return_mass_flux=conservative,
-                    )
-            else:
-                def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                    return plane_acoustic_substeps_semi_implicit(
-                        s, slow_tend, dt_s, n_sub, cfg,
-                        self.height_coord, self.terrain_metric, self.config,
-                        layout=layout,  # enables exact global moist-mean when configured
-                    )
+        if substep_horiz:
+            # Full split (horizontal + vertical acoustics substepped); the
+            # vertical leg is implicit or explicit per semi_implicit_acoustic.
+            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
+                return plane_acoustic_substeps_si_horizontal_halo(
+                    s, slow_tend, dt_s, n_sub, cfg,
+                    self.height_coord, self.terrain_metric, self.config,
+                    self.grid, layout, return_mass_flux=conservative,
+                )
+        elif self.config.semi_implicit_acoustic:
+            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
+                return plane_acoustic_substeps_semi_implicit(
+                    s, slow_tend, dt_s, n_sub, cfg,
+                    self.height_coord, self.terrain_metric, self.config,
+                    layout=layout,  # enables exact global moist-mean when configured
+                )
         else:
             def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
                 return plane_acoustic_substeps(
@@ -3724,6 +3773,10 @@ class PlaneCompressibleEulerModel:
         target_mass: jax.Array | None,
         physics_fn=None,
     ) -> PlaneNonHydrostaticState:
+        options = getattr(physics_fn, "option_tracer_slots", {})
+        config = self.config
+        if "q_h" in options:
+            config = config._replace(hail_slot=options["q_h"])
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
@@ -3734,7 +3787,7 @@ class PlaneCompressibleEulerModel:
         def slow_tendency_fn(s: PlaneNonHydrostaticState):
             tend = plane_compressible_euler_slow_tendencies(
                 s, self.grid, self.height_coord, self.terrain_metric,
-                self.config, conservative_tracers=conservative,
+                config, conservative_tracers=conservative,
             )
             if physics_fn is not None:
                 phys = physics_fn(
@@ -3779,25 +3832,26 @@ class PlaneCompressibleEulerModel:
                 tracers=s.tracers.replace(data=tend.dtracers_dt.data),
             )
 
-        if self.config.semi_implicit_acoustic:
-            if getattr(self.config, "substep_horizontal_acoustic", False):
-                def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                    return plane_acoustic_substeps_si_horizontal(
-                        s, slow_tend, dt_s, n_sub, cfg,
-                        self.height_coord, self.terrain_metric, self.config,
-                        self.grid, return_mass_flux=conservative,
-                    )
-            else:
-                def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                    return plane_acoustic_substeps_semi_implicit(
-                        s, slow_tend, dt_s, n_sub, cfg,
-                        self.height_coord, self.terrain_metric, self.config,
-                    )
+        if getattr(config, "substep_horizontal_acoustic", False):
+            # Full split (horizontal + vertical acoustics substepped); the
+            # vertical leg is implicit or explicit per semi_implicit_acoustic.
+            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
+                return plane_acoustic_substeps_si_horizontal(
+                    s, slow_tend, dt_s, n_sub, cfg,
+                    self.height_coord, self.terrain_metric, config,
+                    self.grid, return_mass_flux=conservative,
+                )
+        elif config.semi_implicit_acoustic:
+            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
+                return plane_acoustic_substeps_semi_implicit(
+                    s, slow_tend, dt_s, n_sub, cfg,
+                    self.height_coord, self.terrain_metric, config,
+                )
         else:
             def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
                 return plane_acoustic_substeps(
                     s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
+                    self.height_coord, self.terrain_metric, config,
                 )
 
         tracer_mass = self._tracer_mass_hooks() if conservative else None
@@ -3820,5 +3874,14 @@ class PlaneCompressibleEulerModel:
             if conservative:
                 state_new = _hold_tracer_mass(
                     state_new, rho_before, self.height_coord)
+        centered = (config.horizontal_advection_scheme == "centered"
+                    or config.vertical_tracer_advection == "centered")
+        if options and ("q_h" in options or centered):
+            mass = plane_total_density(state_new, self.height_coord) * self.height_coord.dz
+            tracers = apply_packed_option_positivity(
+                state_new.tracers.data, options, mass,
+                width_rel=(physics_fn.icon_2mom_lwf_bound_width_rel
+                           if "qgl" in options or "qhl" in options else None))
+            state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
         return (_cast_like(state_new, state) if self.config.mixed_precision
                 else state_new)

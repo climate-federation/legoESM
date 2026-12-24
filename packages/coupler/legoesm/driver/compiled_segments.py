@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import math
 import logging
+from collections import namedtuple
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple
@@ -46,14 +47,18 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.conservation import (
     WATER_MASS_SPECIES,
-    conservative_positive_clip, energy_consistent_moisture_floor,
+    bound_particle_liquid, conservative_positive_clip, energy_consistent_moisture_floor,
+    shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
 # #1028: the D-grid -> cell-centre wind view used wherever the column physics
 # reads winds while the run carries FV3 D-staggered cube winds.
 from legoesm.core.operators_cdgrid import center_to_dgrid_vector, dgrid_to_center_vector
-from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import face_to_cell_winds
-from legoesm.core.tracers import make_full_moisture_registry
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+    face_to_cell_winds, facewind_to_cgrid,
+)
+from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
+from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.forcing.time_utils import day_to_calendar
 
@@ -135,8 +140,8 @@ def _sqrt_checkpointed_scan(step_fn, carry, n_steps):
 class SegmentCarry(NamedTuple):
     """All mutable arrays threaded through the compiled segment.
 
-    Every field is a JAX array.  No Python objects, no file handles,
-    no host-side state — only data that can live inside ``lax.scan``.
+    The leaves are JAX arrays, including the values of optional named
+    tracer dictionaries. All state can live inside ``lax.scan``.
 
     Attributes
     ----------
@@ -234,12 +239,14 @@ class SegmentCarry(NamedTuple):
         SFNO-training radiation gets droplet-number-aware effective radii and
         (b) a double-moment microphysics (Morrison / Thompson / P3 …) evolves
         its FULL state without silent truncation. Cloud ice / snow / graupel
-        mixing ratio [kg/kg]; cloud-droplet N_c + rain N_r per-VOLUME [#/m³];
-        ice N_i per-MASS [#/kg]. Radiation r_eff uses only q_i/N_c/N_i; the
+        mixing ratio [kg/kg]; cloud-droplet N_c, rain N_r, and ice N_i
+        per mass [#/kg]. Radiation r_eff uses only q_i/N_c/N_i; the
         remaining fields complete the microphysics prognostic state. ``None``
         for warm-rain runs (kessler / diagnostic clouds) — then byte-identical
         to the legacy carry. Evolved each step from the matching
         ``PhysicsOutput.dq_*_dt`` / ``dN_*_dt`` like q_c/q_r.
+    option_moisture : dict[str, jax.Array] or None
+        Tracers selected by ``option_tracers``, stored per mass.
     tke, qke, gwd_spectrum : jax.Array or None
         Stateful-physics carries (issue #413), flattened-column layout
         like ``conv_prog``: prognostic turbulent energy ``(ncol, nlev)``
@@ -348,6 +355,18 @@ class SegmentCarry(NamedTuple):
     # (the driver seeds zeros then) => byte-identical legacy carry.
     turb_dq_v_prev: jax.Array = None
     evap_sfc_prev: jax.Array = None
+    # Sundqvist (Zhao-Carr gscond) previous-step state: post-gscond T [K] and
+    # q_v [kg/kg] (T shape) and p_s [Pa] (p_s shape).  None unless
+    # microphysics is sundqvist (the driver seeds zeros = the scheme's fresh
+    # start then) => byte-identical legacy carry.
+    zc_T_prev: jax.Array = None
+    zc_q_v_prev: jax.Array = None
+    zc_p_s_prev: jax.Array = None
+    # Zhang-McFarlane's lagged PBL height [m] (p_s shape; CAM pbuf ``pblh``):
+    # the last physics step's turbulence ``h_pbl``.  None unless convection
+    # is zhang_mcfarlane (the driver seeds zeros = CAM's cold start then)
+    # => byte-identical legacy carry.
+    zm_pblh_prev: jax.Array = None
     # FROZEN part of the surface precip [kg/m²/s] (review 2026-10-10 F29):
     # ``precip_frozen_prev`` lags it one step (like ``conv_precip_prev``) for
     # the radiation-step multilayer land tile's snowfall;
@@ -356,6 +375,20 @@ class SegmentCarry(NamedTuple):
     # has such a consumer (the driver seeds zeros then) => byte-identical
     # legacy carry; a seeded carry with physics that publishes no frozen
     # flux refuses at trace time.
+    # ICON TTE and thermal variance (ncol, 2, nlev), and the optional
+    # multilayer land response held at the radiation cadence (ncol, 6).
+    icon_vdiff_state: jax.Array = None
+    icon_vdiff_land: jax.Array = None
+    option_moisture: dict[str, jax.Array] | None = None
+    icon_turb_state: jax.Array = None
+    # Option-only KOE carry in L1 row order, as in PhysicsState.qc_sgs.
+    qc_sgs: jax.Array = None
+
+
+# Keep the original NamedTuple pytree when lightning is off. The extra
+# field integrates each diagnostic over the segment's calendar days.
+_ConvectiveSegmentCarry = namedtuple(
+    "_ConvectiveSegmentCarry", (*SegmentCarry._fields, "convective_sums"))
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -379,7 +412,10 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None):
+               ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
+               zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
+               icon_vdiff_land=None, option_moisture=None,
+               icon_turb_state=None, qc_sgs=None, convective_sums=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -479,7 +515,9 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                else state.u_f if hasattr(state, "u_f") else state.u)
     _v_leaf = (state.v_d if hasattr(state, "v_d")
                else state.v_f if hasattr(state, "v_f") else state.v)
-    return SegmentCarry(
+    carry = SegmentCarry(
+        option_moisture=(None if not option_moisture else
+                         {k: _promote(v, storage) for k, v in option_moisture.items()}),
         u=_promote(_u_leaf.data, storage),
         v=_promote(_v_leaf.data, storage),
         T=_promote(state.T.data, storage),
@@ -526,6 +564,10 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         # schemes (identical legacy carry).
         tke=None if tke is None else _promote(tke, storage),
         qke=None if qke is None else _promote(qke, storage),
+        icon_vdiff_state=(None if icon_vdiff_state is None
+                         else _promote(icon_vdiff_state, storage)),
+        icon_vdiff_land=(None if icon_vdiff_land is None
+                        else _promote(icon_vdiff_land, storage)),
         gwd_spectrum=(None if gwd_spectrum is None
                       else _promote(gwd_spectrum, storage)),
         cloud_fraction=(None if cloud_fraction is None
@@ -553,7 +595,21 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        zm_pblh_prev=(None if zm_pblh_prev is None
+                      else _promote(zm_pblh_prev, storage)),
+        zc_T_prev=(None if zc_T_prev is None
+                   else _promote(zc_T_prev, storage)),
+        zc_q_v_prev=(None if zc_q_v_prev is None
+                     else _promote(zc_q_v_prev, storage)),
+        zc_p_s_prev=(None if zc_p_s_prev is None
+                     else _promote(zc_p_s_prev, storage)),
+        icon_turb_state=(None if icon_turb_state is None
+                         else _promote(icon_turb_state, storage)),
+        qc_sgs=None if qc_sgs is None else _promote(qc_sgs, storage),
     )
+    if convective_sums is not None:
+        return _ConvectiveSegmentCarry(*carry, convective_sums)
+    return carry
 
 
 def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
@@ -576,6 +632,44 @@ def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
             "evap_sfc_prev": jnp.zeros_like(p_s)}
 
 
+def zm_pblh_seeds(convection, p_s, prev=None):
+    """``pack_carry`` kwargs seeding Zhang-McFarlane's lagged PBL height:
+    ``prev`` (persisted from the previous segment / checkpoint) when given,
+    else zeros shaped like ``p_s`` (CAM's cold start, physpkg.F90:419-424, as
+    ``init_physics_state`` on the column lanes); ``{}`` for any other
+    convection scheme (carry pytree unchanged)."""
+    if convection != "zhang_mcfarlane":
+        return {}
+    if prev is not None:
+        return {"zm_pblh_prev": prev}
+    return {"zm_pblh_prev": jnp.zeros_like(getattr(p_s, "data", p_s))}
+
+
+_SUNDQVIST_CARRY = ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev")
+
+
+def sundqvist_carry_seeds(microphysics, q_v, p_s, prev=None):
+    """``pack_carry`` kwargs seeding Sundqvist's gscond carry: ``prev`` (a
+    ``(zc_T_prev, zc_q_v_prev, zc_p_s_prev)`` triple persisted from the
+    previous segment / checkpoint) when given, else zeros shaped like ``q_v``
+    (= the T shape) / ``p_s`` (the scheme's fresh start); ``{}`` for any other microphysics
+    (carry pytree unchanged)."""
+    if microphysics != "sundqvist":
+        return {}
+    if prev is not None and any(x is None for x in prev) and not all(
+            x is None for x in prev):
+        raise ValueError(
+            "sundqvist carry: restored set has only some of "
+            "(zc_T_prev, zc_q_v_prev, zc_p_s_prev); a checkpoint carries all "
+            "three or none")
+    if prev is not None and prev[0] is not None:
+        return dict(zip(_SUNDQVIST_CARRY, prev))
+    q_v = getattr(q_v, "data", q_v)
+    p_s = getattr(p_s, "data", p_s)
+    return {"zc_T_prev": jnp.zeros_like(q_v), "zc_q_v_prev": jnp.zeros_like(q_v),
+            "zc_p_s_prev": jnp.zeros_like(p_s)}
+
+
 def unpack_carry(carry, state_template):
     """Unpack a SegmentCarry back into driver state objects.
 
@@ -595,8 +689,9 @@ def unpack_carry(carry, state_template):
     The segment-mean radiation / T_low accumulators (``sw_up_toa_accum``,
     ``lw_up_toa_accum``, ``sw_down_toa_accum``, ``sw_net_sfc_accum``,
     ``lw_net_sfc_accum``, ``t_low_accum``) are NOT part of this tuple —
-    read them directly off the carry (like ``q_i`` / ``tke``) to keep the
-    long-standing 10-tuple signature stable.
+    read them directly off the carry (like ``q_i``, ``option_moisture``, ``tke`` or
+    ``icon_vdiff_state``). Read the optional ``convective_sums`` directly too.
+    The long-standing 10-tuple signature stays stable.
     """
     # #1028: mirror of pack_carry -- restore onto u_d/v_d when the template
     # is the D-staggered cube state, onto u/v otherwise.
@@ -612,6 +707,12 @@ def unpack_carry(carry, state_template):
         p_s=state_template.p_s.replace(data=carry.p_s),
         phis=state_template.phis.replace(data=carry.phis),
     )
+    if carry.option_moisture is not None:
+        units = {t.name: t.units for t in make_full_moisture_registry().tracers}
+        units.update(option_tracer_units())
+        new_state = new_state._replace(tracers={
+            k: Field(v, name=k, units=units[k], dims=new_state.T.dims)
+            for k, v in carry_moist(carry).items() if v is not None})
     held_tuple = (
         carry.held_dT_rad, carry.held_sw_net_sfc, carry.held_lw_net_sfc,
         carry.held_sw_up_toa, carry.held_lw_up_toa, carry.held_sw_down_toa,
@@ -780,6 +881,14 @@ def _match_dtype(new_val, ref_val):
     return new_val
 
 
+class ConvectiveIntervalWeights(NamedTuple):
+    """Device schedule of calendar overlaps, indexed by segment-local step."""
+
+    step0: jax.Array
+    day_indices: jax.Array
+    seconds: jax.Array
+
+
 class SegmentForcing(NamedTuple):
     """Per-segment external forcing arrays.
 
@@ -890,6 +999,10 @@ class SegmentForcing(NamedTuple):
     aerosol_sw_volc: jax.Array | None = None
 
 
+_ConvectiveSegmentForcing = namedtuple(
+    "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
+
+
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
 # are present only when the GHG file carries them (else RRTMGP's fixed means);
 # a key missing here is silently dropped from every compiled lane.
@@ -946,6 +1059,7 @@ def pack_forcing(
     aerosol_ccn_aod=None,
     o3_top_vmr=None,
     aerosol_sw_volc=None,
+    convective_intervals=None,
 ) -> SegmentForcing:
     """Pack per-segment forcing into a SegmentForcing pytree.
 
@@ -1009,7 +1123,7 @@ def pack_forcing(
         _aer_lw_od = jnp.zeros_like(_aer_od)
     else:
         _aer_lw_od = jnp.asarray(aerosol_lw_od)
-    return SegmentForcing(
+    forcing = SegmentForcing(
         sst=jnp.asarray(sst),
         sic=jnp.asarray(sic),
         day_of_year=jnp.asarray(day_of_year),
@@ -1076,6 +1190,9 @@ def pack_forcing(
             None if aerosol_sw_volc is None else jnp.asarray(aerosol_sw_volc)
         ),
     )
+    if convective_intervals is not None:
+        return _ConvectiveSegmentForcing(*forcing, convective_intervals)
+    return forcing
 
 
 # The SegmentForcing fields that are GRID-shaped (face-plane on cubed-sphere,
@@ -1196,6 +1313,7 @@ class _SplitStepStatics:
     qv_smooth_coeff: object
     fric_decay: object
     hyperdiffusion_3d: object
+    icon_2mom_lwf_bound_width_rel: float | None
     # Clear-sky diagnostic (#843): the PhysicsPipeline (for the 2nd,
     # clouds-off compute_radiation_core pass) and the freshness mode for THIS
     # step variant — "hold" (no clear-sky compute: feature off OR the no-rad
@@ -1216,6 +1334,8 @@ class _SplitStepStatics:
     # Water-MASS species of the run's microphysics (q_v + its declared
     # condensate, microphysics.config.condensate_mass_species): the budgets.
     water_names: tuple = WATER_MASS_SPECIES
+    # Global at the SPMD build, band-local inside the sharded physics step.
+    icon_mtnmask: object = None
 
 
 def build_operator_split_statics(
@@ -1225,8 +1345,9 @@ def build_operator_split_statics(
     hs_newtonian_relax, energy_consistent_moisture_clip,
     do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
     owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
+    icon_2mom_lwf_bound_width_rel,
     pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
-    water_names=WATER_MASS_SPECIES,
+    water_names=WATER_MASS_SPECIES, icon_mtnmask=None,
 ):
     """Bundle the operator-split closure statics (the frozen ``_SplitStepStatics``).
 
@@ -1255,8 +1376,10 @@ def build_operator_split_statics(
         sigma_full=sigma_full, dsigma=dsigma, grid=grid,
         owned_mask=owned_mask, qv_smooth_coeff=qv_smooth_coeff,
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
+        icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel,
         pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
         budget_ledger=budget_ledger, water_names=tuple(water_names),
+        icon_mtnmask=icon_mtnmask,
     )
 
 
@@ -1322,6 +1445,8 @@ class _SplitStepLocals(NamedTuple):
     phys_qke: object
     phys_gwd: object
     phys_cloud_fraction: object = None
+    phys_icon_vdiff_state: object = None
+    phys_icon_vdiff_land: object = None
     # Per-step (N_LEDGER, 2) budget ledger with the physics + dynamics +
     # state-update-clips rows filled; the finalizer adds the tail's clip
     # delta and accumulates ``*dt`` into the carry.  ``None`` when the
@@ -1333,6 +1458,12 @@ class _SplitStepLocals(NamedTuple):
     ice_T_skin_new: object = None
     phys_turb_dq_v: object = None
     phys_evap_sfc: object = None
+    phys_sundqvist_carry: object = None
+    phys_pblh: object = None
+    option_moisture: dict | None = None
+    phys_icon_turb: object = None
+    phys_qc_sgs: object = None
+    convective_diagnostics: dict | None = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1340,7 +1471,8 @@ MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
 
 def carry_moist(carry):
     """``{name: array | None}`` of a carry's moisture fields (``MOIST_FIELDS``)."""
-    return {_nm: getattr(carry, _nm) for _nm in MOIST_FIELDS}
+    return {**{name: getattr(carry, name) for name in MOIST_FIELDS},
+            **(carry.option_moisture or {})}
 
 
 def _layers(dsigma):
@@ -1398,7 +1530,9 @@ def segment_physics_water(moist, phys_out, p_s, dt, dsigma, *,
     re-weighted column masses)."""
     from legoesm.core.conservation import apply_physics_water_mass
     tr = {k: v for k, v in moist.items() if v is not None}
-    tend = {k: getattr(phys_out, f"d{k}_dt") for k in tr}
+    option_tends = getattr(phys_out, "option_tendencies", None) or {}
+    tend = {k: option_tends[k] if k in option_tends else getattr(phys_out, f"d{k}_dt")
+            for k in tr}
     tr_new, p_s_new = apply_physics_water_mass(
         tr, tend, p_s, _layers(dsigma), dt, water_names=water_names)
     return {k: tr_new.get(k) for k in moist}, p_s_new
@@ -1421,8 +1555,8 @@ def moist_change_with_mass(old, new, p_s, dsigma, dt, *, water_names=WATER_MASS_
     return {k: tr.get(k) for k in old}, p_s
 
 
-def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent, *,
-                          water_names=WATER_MASS_SPECIES):
+def floor_moist_with_mass(raw, T, p_s, dsigma, energy_consistent, *,
+                          width_rel, water_names=WATER_MASS_SPECIES):
     """The split step's water positivity floors on the post-physics fields
     ``raw`` (``{name: array | None}`` over ``MOIST_FIELDS``): every species is
     floored by the column-conserving borrow on the ``dsigma`` weights, the
@@ -1437,10 +1571,22 @@ def floor_moist_with_mass(raw, T, p_s, dsigma, dt, energy_consistent, *,
     floored = {"q_v": q_v, **{
         k: (None if raw[k] is None
             else conservative_positive_clip(raw[k], dsigma, axis=-1)[0])
-        for k in MOIST_FIELDS[1:]}}
-    floored, p_s = moist_change_with_mass(raw, floored, p_s, dsigma, dt,
-                                          water_names=water_names)
+        for k in raw if k != "q_v"}}
+    floored, p_s = replace_moist_with_mass(
+        raw, floored, p_s, dsigma, width_rel=width_rel, water_names=water_names)
     return floored, T, p_s
+
+
+def replace_moist_with_mass(raw, floored, p_s, dsigma, *, water_names, width_rel):
+    """Shift pressure by the water change and reweight every replacement.
+    A round trip through tendencies can turn an exact zero negative."""
+    layers = _layers(dsigma)
+    tr = bound_particle_liquid(
+        {k: v for k, v in floored.items() if v is not None}, width_rel=width_rel)
+    delta = sum(tr[k] - raw[k] for k in water_names if k in tr)
+    correction = jnp.sum(layers.layer_thickness_dp(p_s) * delta, axis=-1)
+    p_s, tr = shift_ps_keep_tracer_mass(p_s, tr, layers, correction)
+    return {k: tr.get(k) for k in floored}, p_s
 
 
 def fix_segment_dry_mass(p_s, moist, target_dry_mass, grid, dsigma,
@@ -1571,7 +1717,7 @@ def _clear_sky_toa_pass(clear_sky_fresh, need_rad,
 def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
                                need_rad, doy_step, sod_step, statics,
                                moist=None, u_cc=None, v_cc=None,
-                               lift_wind_increment=None):
+                               lift_wind_increment=None, host_omega=None):
     """The single-rank (``owned_face_ids is None``) operator-split physics body:
     ``step_unified`` on the whole column set, then the Euler write-back +
     accumulators.  Extraction of the former ``_single_step`` ``else`` body
@@ -1587,7 +1733,10 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     moisture.  ``tke/qke/gwd_spectrum`` are physics carries (not advected) and
     always ride the carry."""
     if moist is None:
-        moist = {_nm: getattr(carry, _nm) for _nm in MOIST_FIELDS}
+        moist = carry_moist(carry)
+    water_names = statics.water_names
+    if "q_h" in moist and "q_h" not in water_names:
+        water_names = (*water_names, "q_h")
     # #1028: physics is a COLUMN closure and reads winds at cell centres.  On
     # the persistent-D cube lane the carried winds sit at D-grid corners, so
     # the caller passes a cell-centre VIEW here, while ``u_new``/``v_new`` stay
@@ -1604,23 +1753,31 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # water/dry enthalpy to the (global-mean) column store.
     if statics.budget_ledger:
         from legoesm.diagnostics.process_ledger import column_store_snapshot
-        # water MASS only: P3's rime slots (q_s, q_g) are not
+        # Water mass only: P3's rime slots (q_s, q_g) are not mass.
         _led_q_names = tuple(n for n in ("q_v", "q_c", "q_r", "q_i", "q_s",
-                                         "q_g") if n in statics.water_names)
+                                         "q_g") if n in water_names)
+        _before_moist = carry_moist(carry)
         _led_before = column_store_snapshot(
             carry.p_s, statics.dsigma, carry.T,
-            *(getattr(carry, _n) for _n in _led_q_names),
+            *(_before_moist[_n] for _n in _led_q_names),
+            *([_before_moist["q_h"]] if "q_h" in _before_moist else []),
             area=statics.grid.grid_area)
         _led_after = column_store_snapshot(
             p_s_new, statics.dsigma, T_new,
             *(moist[_n] for _n in _led_q_names),
+            *([moist["q_h"]] if "q_h" in moist else []),
             area=statics.grid.grid_area)
         _led_dynamics = (_led_after - _led_before) / statics.dt
     _dm_in = {}
+    if carry.option_moisture is not None:
+        _dm_in["option_moisture"] = {k: moist[k] for k in carry.option_moisture}
+    if host_omega is not None:
+        _dm_in["host_omega"] = host_omega
     for _nm in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i"):
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
-    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction"):
+    for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction",
+                "icon_vdiff_state", "icon_vdiff_land", "icon_turb_state", "qc_sgs"):
         _fld = getattr(carry, _nm)
         if _fld is not None:
             _dm_in[_nm] = _fld
@@ -1630,6 +1787,15 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         _dm_in["dq_v_dt_dyn"] = (moist["q_v"] - carry.q_v) / statics.dt
         _dm_in["turb_dq_v_prev"] = carry.turb_dq_v_prev
         _dm_in["evap_sfc_prev"] = carry.evap_sfc_prev
+    if carry.zm_pblh_prev is not None:
+        # Zhang-McFarlane: the previous step's PBL height (CAM pbuf pblh).
+        _dm_in["zm_pblh_prev"] = carry.zm_pblh_prev
+    if carry.zc_T_prev is not None:
+        # Sundqvist gscond: the previous step's post-condensation state.
+        for _nm in _SUNDQVIST_CARRY:
+            _dm_in[_nm] = getattr(carry, _nm)
+    if statics.icon_mtnmask is not None:
+        _dm_in["icon_mtnmask"] = statics.icon_mtnmask
     _ret = statics.step_unified(
         need_rad,
         T_new, p_s_new,
@@ -1750,14 +1916,17 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # the column water change and every moisture field is re-weighted.
     _raw, p_s_phys = segment_physics_water(
         moist, phys_out, p_s_new, statics.dt, statics.dsigma,
-        water_names=statics.water_names)
+        water_names=water_names)
     # Positivity floors: column-conserving borrow for every species (the
     # opt-in vapour floor also books each cell's latent heat); see
     # floor_moist_with_mass.
+    width = statics.icon_2mom_lwf_bound_width_rel
+    if width is None and (_raw.get("qgl") is not None or _raw.get("qhl") is not None):
+        width = statics.step_unified.icon_2mom_lwf_bound_width_rel
     _floored, T_upd, p_s_phys = floor_moist_with_mass(
-        _raw, T_upd, p_s_phys, statics.dsigma, statics.dt,
+        _raw, T_upd, p_s_phys, statics.dsigma,
         statics.energy_consistent_moisture_clip,
-        water_names=statics.water_names)
+        width_rel=width, water_names=water_names)
     (q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
      N_c_upd, N_r_upd, N_i_upd) = (_floored[k] for k in MOIST_FIELDS)
     conv_prog_upd = phys_out.conv_prog
@@ -1790,6 +1959,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
             else moist["q_s"] + statics.dt * phys_out.dq_s_dt,
             None if moist["q_g"] is None or "q_g" not in statics.water_names
             else moist["q_g"] + statics.dt * phys_out.dq_g_dt,
+            *([moist["q_h"] + statics.dt * phys_out.option_tendencies["q_h"]]
+              if "q_h" in moist else []),
             area=statics.grid.grid_area)
         # Post-floor store at the POST-physics layer masses (F13): water
         # matches the raw Euler store above exactly (the mass rides p_s), so
@@ -1800,6 +1971,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
             q_v_upd, q_c_upd, q_r_upd, q_i_upd,
             q_s_upd if "q_s" in statics.water_names else None,
             q_g_upd if "q_g" in statics.water_names else None,
+            *([_floored["q_h"]] if "q_h" in _floored else []),
             area=statics.grid.grid_area)
         _led_clips = (_led_clipped - _led_raw) / statics.dt
         _led_step = phys_out.budget_ledger.astype(_led_clips.dtype)
@@ -1807,6 +1979,25 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         _led_step = _led_step.at[ROW_CLIPS].set(_led_clips)
     else:
         _led_step = None
+
+    # Physics momentum tendencies (turbulence surface stress, GWD, ...): the
+    # same Euler increment the per-step lane adds before Rayleigh friction.
+    # Cell-centre INCREMENTS; ``lift_wind_increment(du, dv, u_face, v_face,
+    # u_cc, v_cc, p_s) -> (du', dv', dT | None)`` maps them onto the carried
+    # staggering (persistent-D cube / C-grid lat-lon), identity otherwise.
+    # The lat-lon C-grid lift returns the heating that closes energy against
+    # the carried face KE (#2862); it is a cell->face representation term,
+    # added after the ledger snapshots (not a scheme row).
+    if phys_out.du_dt is not None:
+        _du = statics.dt * phys_out.du_dt
+        _dv = statics.dt * phys_out.dv_dt
+        if lift_wind_increment is not None:
+            _du, _dv, _dT_lift = lift_wind_increment(
+                _du, _dv, u_new, v_new, u_cc, v_cc, p_s_new)
+            if _dT_lift is not None:
+                T_upd = T_upd + _dT_lift.astype(T_upd.dtype)
+        u_new = u_new + _du
+        v_new = v_new + _dv
 
     # --- Accumulate precipitation ---
     precip_step = phys_out.precip if hasattr(phys_out, 'precip') else jnp.zeros_like(p_s_new)
@@ -1838,21 +2029,12 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     sw_up_toa_clr_accum = carry.sw_up_toa_clr_accum + held_new[6] * statics.dt
     lw_up_toa_clr_accum = carry.lw_up_toa_clr_accum + held_new[7] * statics.dt
 
-    # Physics momentum tendencies (turbulence surface stress, GWD, ...): the
-    # same Euler increment the per-step lane adds before Rayleigh friction.
-    # Cell-centre tendencies; ``lift_wind_increment`` maps them onto the
-    # carried staggering (persistent-D cube lane), identity otherwise.
-    if phys_out.du_dt is not None:
-        _du, _dv = phys_out.du_dt, phys_out.dv_dt
-        if lift_wind_increment is not None:
-            _du, _dv = lift_wind_increment(_du, _dv)
-        u_new = u_new + statics.dt * _du
-        v_new = v_new + statics.dt * _dv
-
     return _SplitStepLocals(
         u_new=u_new, v_new=v_new, p_s_new=p_s_phys,
         T_upd=T_upd, q_v_upd=q_v_upd, q_c_upd=q_c_upd, q_r_upd=q_r_upd,
         q_i_upd=q_i_upd, q_s_upd=q_s_upd, q_g_upd=q_g_upd,
+        option_moisture=(None if carry.option_moisture is None else
+                         {k: _floored[k] for k in carry.option_moisture}),
         N_c_upd=N_c_upd, N_r_upd=N_r_upd, N_i_upd=N_i_upd,
         conv_prog_upd=conv_prog_upd, held_new=held_new,
         precip_accum=precip_accum, conv_precip_prev_new=conv_precip_prev_new,
@@ -1867,12 +2049,19 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         T_land_new=T_land_new, land_ml_new=land_ml_new,
         w_land_new=w_land_new, snow_new=snow_new,
         phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+        phys_icon_turb=phys_out.icon_turb_state,
+        phys_qc_sgs=phys_out.qc_sgs,
         phys_gwd=phys_out.gwd_spectrum,
         phys_cloud_fraction=phys_out.cloud_fraction,
+        phys_icon_vdiff_state=phys_out.icon_vdiff_state,
+        phys_icon_vdiff_land=phys_out.icon_vdiff_land,
         budget_ledger_step=_led_step,
         ice_T_skin_new=ice_T_skin_new,
         phys_turb_dq_v=getattr(phys_out, "turb_dq_v_dt", None),
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
+        phys_pblh=getattr(phys_out, "pblh", None),
+        phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
+        convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
     )
 
 
@@ -1904,12 +2093,28 @@ def finalize_split_step(carry, lz, statics):
     the single-rank and MPI-owned-face branches from ONE source.  Reads the
     branch outputs off ``lz`` and closure statics off ``statics``."""
     from legoesm.core.conservation import fix_moisture_hydrostatic
+    icon_turb_state = carry.icon_turb_state
+    if icon_turb_state is not None:
+        if lz.phys_icon_turb is not None:
+            icon_turb_state = _match_dtype(lz.phys_icon_turb, icon_turb_state)
+        elif icon_turb_state.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON turbulence "
+                "carry but did not return icon_turb_state")
+    qc_sgs = carry.qc_sgs
+    if qc_sgs is not None:
+        if lz.phys_qc_sgs is not None:
+            qc_sgs = _match_dtype(lz.phys_qc_sgs, qc_sgs)
+        elif qc_sgs.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON KOE carry "
+                "but did not return qc_sgs")
     T_upd = lz.T_upd
     q_v_upd = lz.q_v_upd
     p_s_new = lz.p_s_new
     _other = {"q_c": lz.q_c_upd, "q_r": lz.q_r_upd, "q_i": lz.q_i_upd,
               "q_s": lz.q_s_upd, "q_g": lz.q_g_upd, "N_c": lz.N_c_upd,
-              "N_r": lz.N_r_upd, "N_i": lz.N_i_upd}
+              "N_r": lz.N_r_upd, "N_i": lz.N_i_upd, **(lz.option_moisture or {})}
 
     # Budget ledger: snapshot the tail's entry (T, q_v) store so the tail's
     # water/enthalpy changes (saturation adjustment, moisture fixer, q_v
@@ -1989,12 +2194,23 @@ def finalize_split_step(carry, lz, statics):
 
     # Cast all arrays back to carry input dtypes to prevent float32→float64
     # promotion from Python float constants breaking jax.lax.scan.
+    icon_vdiff_state = carry.icon_vdiff_state
+    if icon_vdiff_state is not None:
+        if lz.phys_icon_vdiff_state is None:
+            raise ValueError("The physics step dropped icon_vdiff_state")
+        icon_vdiff_state = _match_dtype(lz.phys_icon_vdiff_state, icon_vdiff_state)
     new_carry = SegmentCarry(
+        option_moisture=(None if carry.option_moisture is None else
+                         {k: _match_dtype(_other[k], v)
+                          for k, v in carry.option_moisture.items()}),
         u=_match_dtype(u_upd, carry.u),
         v=_match_dtype(v_upd, carry.v),
         T=_match_dtype(T_upd, carry.T),
         p_s=_match_dtype(p_s_new, carry.p_s),
         phis=carry.phis,
+        icon_vdiff_state=icon_vdiff_state,
+        icon_vdiff_land=(None if carry.icon_vdiff_land is None else
+                         _match_dtype(lz.phys_icon_vdiff_land, carry.icon_vdiff_land)),
         q_v=_match_dtype(q_v_upd, carry.q_v),
         q_c=_match_dtype(_other["q_c"], carry.q_c),
         q_r=_match_dtype(_other["q_r"], carry.q_r),
@@ -2091,16 +2307,34 @@ def finalize_split_step(carry, lz, statics):
                        else _match_dtype(_required_lag(
                            lz.phys_evap_sfc, "surface water flux evap_sfc"),
                            carry.evap_sfc_prev)),
+        zm_pblh_prev=(None if carry.zm_pblh_prev is None
+                      else _match_dtype(_required_lag(
+                          lz.phys_pblh, "PBL height pblh"),
+                          carry.zm_pblh_prev)),
+        **({} if carry.zc_T_prev is None else sundqvist_carry_update(
+            lz.phys_sundqvist_carry,
+            {k: getattr(carry, k) for k in _SUNDQVIST_CARRY})),
+        icon_turb_state=icon_turb_state,
+        qc_sgs=qc_sgs,
     )
     return new_carry
+
+
+def sundqvist_carry_update(value, previous):
+    """Require the published gscond state and preserve each storage dtype."""
+    if value is None:
+        raise ValueError(
+            "the carry holds Sundqvist's gscond state, but this step's physics "
+            "published none (microphysics is not sundqvist?)")
+    return {k: _match_dtype(value[k], ref) for k, ref in previous.items()}
 
 
 def _required_lag(value, what):
     if value is None:
         raise ValueError(
-            f"convection='tiedtke' carries the previous step's {what}, but "
-            "this step's physics published none (no turbulence scheme / "
-            "surface flux?)")
+            f"the carry holds the previous step's {what} (convection="
+            "'tiedtke' / 'zhang_mcfarlane'), but this step's physics "
+            "published none (no turbulence scheme / surface flux?)")
     return value
 
 
@@ -2329,6 +2563,10 @@ def build_segment_fn(
     from legoesm.atmosphere.physics.microphysics.config import (
         condensate_mass_species)
     _water_names = ("q_v",) + condensate_mass_species(microphysics)
+    lwf_bound_width = (pipeline.micro_config.icon_2mom_lwf_bound_width_rel
+                       if pipeline is not None and any(
+                           tracer.name == "qgl" for tracer in getattr(pipeline, "option_tracers", ()))
+                       else None)
 
     # Convert static scalars to JAX arrays once (these don't change per segment).
     _dt = jnp.asarray(dt)
@@ -2377,13 +2615,13 @@ def build_segment_fn(
     # fixer is strictly stronger (anchored to ``carry.target_mass``).
     _dynamics_model = dycore_without_inner_mass_fixer(model) if fix_mass else model
 
-    def _lift_cgrid_increment(du_cell, dv_cell):
-        # The dycore's own physics-increment lift (interpolators + polar
-        # filter) and pole wall; walling the increment walls the sum because
-        # the carried pole v-faces are already zero.
-        du_f, dv_f = _dynamics_model.lift_wind_increment(
-            du_cell, dv_cell, own_polar_masks=True)
-        return du_f, _dynamics_model.wall_v(dv_f)
+    def _lift_cgrid_increment(du_cell, dv_cell, u_f, v_f, u_c, v_c, p_s):
+        # The dycore's own physics-increment lift (mass-weighted, polar
+        # filter, pole wall, face-KE heating; #2862); walling the increment
+        # walls the sum because the carried pole v-faces are already zero.
+        return _dynamics_model.lift_wind_increment(
+            du_cell, dv_cell, u_f, v_f, p_s, u_cell=u_c, v_cell=v_c,
+            own_polar_masks=True)
 
     def _make_single_step(forcing: SegmentForcing, step_fn=None):
         """Create the scan body closed over a specific forcing pytree.
@@ -2421,7 +2659,7 @@ def build_segment_fn(
         )
         if not _clr_on or _clr_is_no_rad_variant:
             _clr_fresh = "hold"
-        elif step_unified_no_rad is not None:
+        elif step_unified_no_rad is not None and _step_unified is step_unified:
             _clr_fresh = "always"
         else:
             _clr_fresh = "cond"
@@ -2453,6 +2691,7 @@ def build_segment_fn(
             qv_smooth_coeff=qv_smooth_coeff,
             fric_decay=fric_decay,
             hyperdiffusion_3d=hyperdiffusion_3d,
+            icon_2mom_lwf_bound_width_rel=lwf_bound_width,
             pipeline=pipeline, clear_sky_fresh=_clr_fresh,
             budget_ledger=budget_ledger, water_names=_water_names,
         )
@@ -2462,9 +2701,9 @@ def build_segment_fn(
             step_idx = carry.step_index
 
             # --- Dynamics ---
-            # P4 increment 1b: ``tiled_step_fn`` (built by the driver via
-            # ``make_tiled_cc_step`` when enable_tiled_dycore + sub-face
-            # tiling) replaces ONLY the dynamics core — same cc
+            # ``tiled_step_fn`` (optional; no driver lane passes one since
+            # the tiled C/D-grid core was retired, #2775) replaces ONLY the
+            # dynamics core — same cc
             # HydrostaticState contract as ``_dynamics_model.step`` (dt is
             # baked into the tiled stage at build; the driver passes the
             # SAME dt to both).  Physics / fixers / tracers in this scan
@@ -2513,7 +2752,7 @@ def build_segment_fn(
             # With the flag off these aliases are exactly the carry fields, so
             # every downstream line is byte-identical to the legacy
             # column-locked behaviour.
-            if advect_moisture:
+            if advect_moisture or carry.option_moisture is not None:
                 _adv = dyn_state.tracers
                 q_v_dyn = _adv["q_v"].data
                 q_c_dyn = _adv["q_c"].data
@@ -2534,6 +2773,10 @@ def build_segment_fn(
                 q_i_dyn, q_s_dyn, q_g_dyn = carry.q_i, carry.q_s, carry.q_g
                 N_c_dyn, N_r_dyn, N_i_dyn = carry.N_c, carry.N_r, carry.N_i
 
+            option_dyn = (None if carry.option_moisture is None else
+                          {k: _adv[k].data for k in carry.option_moisture})
+            water_names = _water_names + (("q_h",) if "q_h" in (option_dyn or {}) else ())
+
             # --- Dry mass fixer (target-anchored, DRY integral: F13) ---
             # The added/removed mass is dry air: every moisture field is
             # re-weighted so its column mass is untouched.  The target is
@@ -2544,9 +2787,10 @@ def build_segment_fn(
                     p_s_new,
                     {"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
                      "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
-                     "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn},
+                     "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
+                     **(option_dyn or {})},
                     carry.target_mass, grid, dsigma, owned_mask=_owned_mask,
-                    water_names=_water_names)
+                    water_names=water_names)
                 p_s_new, _fxm = _fx
                 q_v_dyn, q_c_dyn, q_r_dyn = (
                     _fxm["q_v"], _fxm["q_c"], _fxm["q_r"])
@@ -2554,6 +2798,8 @@ def build_segment_fn(
                     _fxm["q_i"], _fxm["q_s"], _fxm["q_g"])
                 N_c_dyn, N_r_dyn, N_i_dyn = (
                     _fxm["N_c"], _fxm["N_r"], _fxm["N_i"])
+                if option_dyn is not None:
+                    option_dyn = {k: _fxm[k] for k in option_dyn}
                 _dT_mf = mass_fixer_energy_dT(
                     _dynamics_model, T_new, u_cc, v_cc, carry.phis,
                     _p_s_pre_mf, p_s_new, grid, owned_mask=_owned_mask,
@@ -2596,6 +2842,16 @@ def build_segment_fn(
                         "convection='tiedtke' is wired on the single-rank compiled "
                         "segment only; the MPI owned-face physics does not thread its "
                         "dynamics / lagged turbulence inputs")
+                if carry.zm_pblh_prev is not None:
+                    raise NotImplementedError(
+                        "convection='zhang_mcfarlane' is wired on the single-rank "
+                        "compiled segment only; the MPI owned-face physics does not "
+                        "thread its lagged PBL-height carry")
+                if carry.zc_T_prev is not None:
+                    raise NotImplementedError(
+                        "microphysics='sundqvist' is wired on the single-rank "
+                        "compiled segment only; the MPI owned-face physics does "
+                        "not thread its gscond carry")
                 # MPI replicated dynamics: physics on owned faces only.
                 # Dynamics state is full (6, n, n, ...) but physics inputs
                 # (forcing, lat/lon) are rank-local.  Extract owned faces
@@ -2614,6 +2870,8 @@ def build_segment_fn(
                 # step_unified wrappers (which parse the positional tail by
                 # length) route them through **kwargs unchanged.
                 _dm_in = {}
+                if option_dyn is not None:
+                    _dm_in["option_moisture"] = {k: v[_ofi] for k, v in option_dyn.items()}
                 for _nm, _dyn in (("q_i", q_i_dyn), ("q_s", q_s_dyn),
                                   ("q_g", q_g_dyn), ("N_c", N_c_dyn),
                                   ("N_r", N_r_dyn), ("N_i", N_i_dyn)):
@@ -2623,7 +2881,8 @@ def build_segment_fn(
                 # owned-column layout like conv_prog — passed whole,
                 # by keyword (None fields omitted; legacy wrappers
                 # route unknown keywords through **kwargs unchanged).
-                for _nm in ("tke", "qke", "gwd_spectrum"):
+                for _nm in ("tke", "qke", "gwd_spectrum",
+                            "icon_vdiff_state", "icon_vdiff_land", "icon_turb_state", "qc_sgs"):
                     _fld = getattr(carry, _nm)
                     if _fld is not None:
                         _dm_in[_nm] = _fld
@@ -2735,18 +2994,23 @@ def build_segment_fn(
                 # Physics water carries its MASS on the owned columns (F13).
                 _moist_dyn = {"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
                               "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
-                              "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn}
+                              "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
+                     **(option_dyn or {})}
                 _raw_owned, _ps_owned = segment_physics_water(
                     {k: (None if v is None else v[_ofi])
                      for k, v in _moist_dyn.items()},
                     phys_out, p_s_new[_ofi], _dt, dsigma,
-                    water_names=_water_names)
+                    water_names=water_names)
                 # Same floors as the single-rank body, on the owned columns
                 # (rows are whole columns: the borrow is rank-local).
+                width = lwf_bound_width
+                if width is None and (_raw_owned.get("qgl") is not None
+                                      or _raw_owned.get("qhl") is not None):
+                    width = step_unified.icon_2mom_lwf_bound_width_rel
                 _fl_owned, _T_owned, _ps_owned = floor_moist_with_mass(
-                    _raw_owned, _T_owned, _ps_owned, dsigma, _dt,
+                    _raw_owned, _T_owned, _ps_owned, dsigma,
                     energy_consistent_moisture_clip,
-                    water_names=_water_names)
+                    width_rel=width, water_names=water_names)
                 T_upd = T_new.at[_ofi].set(_T_owned)
                 q_v_upd = q_v_dyn.at[_ofi].set(_fl_owned["q_v"])
                 # Base = the (possibly advected) _dyn alias so non-owned
@@ -2866,6 +3130,8 @@ def build_segment_fn(
                     T_upd=T_upd, q_v_upd=q_v_upd,
                     q_c_upd=q_c_upd, q_r_upd=q_r_upd,
                     q_i_upd=q_i_upd, q_s_upd=q_s_upd, q_g_upd=q_g_upd,
+                    option_moisture=(None if option_dyn is None else
+                                     {k: _dm_upd_owned(k) for k in option_dyn}),
                     N_c_upd=N_c_upd, N_r_upd=N_r_upd, N_i_upd=N_i_upd,
                     conv_prog_upd=conv_prog_upd, held_new=held_new,
                     precip_accum=precip_accum,
@@ -2885,31 +3151,66 @@ def build_segment_fn(
                     T_land_new=T_land_new, land_ml_new=land_ml_new,
                     w_land_new=w_land_new, snow_new=snow_new,
                     phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+                    phys_icon_turb=phys_out.icon_turb_state,
+                    phys_qc_sgs=phys_out.qc_sgs,
                     phys_gwd=phys_out.gwd_spectrum,
                     phys_cloud_fraction=phys_out.cloud_fraction,
+                    phys_icon_vdiff_state=phys_out.icon_vdiff_state,
+                    phys_icon_vdiff_land=phys_out.icon_vdiff_land,
                     ice_T_skin_new=ice_T_skin_new,
+                    convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
                 )
             else:
                 # Single-rank (single-controller / lat-band-SPMD) operator-split
                 # physics — the module-scope body the SPMD lane reuses verbatim.
                 # ``moist`` passes the post-advection aliases (issue #771); with
                 # advect_moisture off they ARE carry.q_* -> byte-identical.
+                moist = {"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
+                         "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
+                         "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
+                         **(option_dyn or {})}
+                host_omega = None
+                if (option_dyn is not None and persistent_cgrid and isinstance(
+                        _dynamics_model.sigma_coord, HybridSigmaPressureCoordinate)):
+                    physics_state = facewind_to_cgrid(dyn_state)._replace(
+                        T=T_new, p_s=p_s_new,
+                        tracers={k: v for k, v in moist.items() if v is not None})
+                    host_omega = _dynamics_model.host_pressure_velocity(physics_state, _dt)
                 lz = split_physics_single_rank(
                     carry, T_new, u_new, v_new, p_s_new,
                     need_rad, _doy_step, _sod_step, _split_statics,
-                    moist={"q_v": q_v_dyn, "q_c": q_c_dyn, "q_r": q_r_dyn,
-                           "q_i": q_i_dyn, "q_s": q_s_dyn, "q_g": q_g_dyn,
-                           "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn},
+                    moist=moist, host_omega=host_omega,
                     u_cc=u_cc, v_cc=v_cc,
                     lift_wind_increment=(
-                        (lambda du, dv: center_to_dgrid_vector(
-                            du, dv, _dynamics_model.cdgrid))
+                        (lambda du, dv, *_: (*center_to_dgrid_vector(
+                            du, dv, _dynamics_model.cdgrid), None))
                         if persistent_dgrid else
                         _lift_cgrid_increment if persistent_cgrid else None))
 
             # Shared operator-split TAIL (sat-adjust, moisture fixer/smoothing,
             # Rayleigh, carry pack) — ONE source for both branches.
-            return finalize_split_step(carry, lz, _split_statics), None
+            updated = finalize_split_step(carry, lz, _split_statics)
+            if isinstance(carry, _ConvectiveSegmentCarry):
+                intervals = forcing.convective_intervals
+                offset = carry.step_index - intervals.step0
+                days = intervals.day_indices[offset]
+                seconds = intervals.seconds[offset]
+                fields = lz.convective_diagnostics
+                if fields is None or fields.keys() != carry.convective_sums.keys():
+                    raise ValueError("ICON convection did not publish all enabled diagnostics")
+                sums = {}
+                for name, total in carry.convective_sums.items():
+                    increments = jnp.where(
+                        seconds > 0,
+                        fields[name].astype(total.dtype)[..., None] * seconds,
+                        0)
+                    if owned_face_ids is None:
+                        sums[name] = total.at[..., days].add(increments)
+                    else:
+                        owned = total[_ofi].at[..., days].add(increments)
+                        sums[name] = total.at[_ofi].set(owned)
+                updated = _ConvectiveSegmentCarry(*updated, sums)
+            return updated, None
         return _single_step
 
     # Subcycling is only safe when both step_unified variants are
@@ -2988,14 +3289,25 @@ def build_segment_fn(
 
     def _run_single(carry: SegmentCarry, n_steps: int,
                     forcing: SegmentForcing) -> SegmentCarry:
-        """Legacy single-scan body.
+        """Single-scan body (also used by ``.raw`` for AD / training).
 
-        Used when ``step_unified_no_rad`` is not provided, when
-        ``rad_update_steps <= 1`` (always-rad, no subcycle benefit
-        beyond what the rad-only variant already gives), or when
-        ``n_steps`` does not divide evenly by ``rad_update_steps``.
+        When ``step_unified_no_rad`` is supplied with ``rad_update_steps > 1``,
+        ``step_unified`` has ``static_need_rad=True`` (which ignores ``need_rad``
+        and runs radiation every step).  Dispatch via ``jax.lax.cond(need_rad, ...)``
+        between ``step_unified`` and ``step_unified_no_rad`` so ``.raw`` matches
+        the subcycled radiation cadence identically.
         """
-        _step_fn = _make_single_step(forcing)
+        if step_unified_no_rad is not None and rad_update_steps > 1:
+            def _dynamic_step_unified(need_rad, *args, **kwargs):
+                return jax.lax.cond(
+                    need_rad,
+                    lambda _: step_unified(need_rad, *args, **kwargs),
+                    lambda _: step_unified_no_rad(need_rad, *args, **kwargs),
+                    None,
+                )
+            _step_fn = _make_single_step(forcing, step_fn=_dynamic_step_unified)
+        else:
+            _step_fn = _make_single_step(forcing)
         if _resolve_checkpoint(gradient_checkpoint, n_steps):
             # Long differentiated rollout -> nested (sqrt-N) checkpointing so the
             # reverse-mode carry storage is O(sqrt(n_steps)), not O(n_steps) which
@@ -3065,6 +3377,8 @@ def build_segment_fn(
         ``owned_face_ids``; on the single-rank path the whole grid is
         owned.
         """
+        koe_inputs = ({"qc_sgs": carry.qc_sgs}
+                      if pipeline._cloud_scheme == "icon_koe" else {})
         # Reconstruct GHG VMR dict from the forcing array + static keys,
         # exactly as ``_make_single_step`` does (keys captured in closure;
         # values dynamic).
@@ -3104,6 +3418,16 @@ def build_segment_fn(
                     "convection='tiedtke' is wired on the single-rank compiled "
                     "segment only; the MPI owned-face physics does not thread its "
                     "dynamics / lagged turbulence inputs")
+            if carry.zm_pblh_prev is not None:
+                raise NotImplementedError(
+                    "convection='zhang_mcfarlane' is wired on the single-rank "
+                    "compiled segment only; the MPI owned-face physics does not "
+                    "thread its lagged PBL-height carry")
+            if carry.zc_T_prev is not None:
+                raise NotImplementedError(
+                    "microphysics='sundqvist' is wired on the single-rank "
+                    "compiled segment only; the MPI owned-face physics does "
+                    "not thread its gscond carry")
             _ofi = owned_face_ids
             _T_land_in = (carry.T_land[_ofi]
                           if carry.T_land is not None else None)
@@ -3122,10 +3446,7 @@ def build_segment_fn(
             # the norad scan — so capture it; discarding it froze the soil
             # (serial too).  The clear-sky second pass below discards its 8th
             # (diagnostic re-run, must not re-advance).
-            (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-             sw_up_toa, lw_up_toa, sw_down_toa, T_land_new_local,
-             land_ml_new) = \
-                pipeline.compute_radiation_core(
+            rad_result = pipeline.compute_radiation_core(
                     carry.T[_ofi], carry.p_s[_ofi], carry.q_v[_ofi],
                     forcing.sst, forcing.sic, lat, lon,
                     _doy_step, _sod_step,
@@ -3141,7 +3462,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=_own(carry.q_c), q_i=_own(carry.q_i),
                     N_c=_own(carry.N_c), N_i=_own(carry.N_i),
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=carry.u[_ofi], v=carry.v[_ofi], dt=_dt,
                     T_land=_T_land_in, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,
@@ -3155,7 +3476,11 @@ def build_segment_fn(
                     conv_precip_frozen=_own(carry.precip_frozen_prev),
                     w_land=_w_land_in, snow=_snow_in,
                     T_ice_skin=(carry.ice_T_skin[_ofi] if carry.ice_T_skin is not None else None),
+                    **({"icon_vdiff_land": carry.icon_vdiff_land}
+                       if carry.icon_vdiff_land is not None else {}),
                 )
+            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+             lw_up_toa, sw_down_toa, T_land_new_local, land_ml_new) = rad_result[:8]
             # Clear-sky second pass (#843): same owned-face state, clouds OFF.
             if _clr_on_rr:
                 (_c0, _c1, _c2, _sw_clr, _lw_clr, _c5, _c6, _c7) = \
@@ -3212,9 +3537,7 @@ def build_segment_fn(
             # branch above): the unfused-radiation split advances the land tile
             # ONLY in this radiation/surface core, so capture it — discarding it
             # froze the soil.  land_ml is None for slab-land runs (else-carry).
-            (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-             sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = \
-                pipeline.compute_radiation_core(
+            rad_result = pipeline.compute_radiation_core(
                     carry.T, carry.p_s, carry.q_v,
                     forcing.sst, forcing.sic, lat, lon,
                     _doy_step, _sod_step,
@@ -3230,7 +3553,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=carry.q_c, q_i=carry.q_i,
                     N_c=carry.N_c, N_i=carry.N_i,
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=_u_phys, v=_v_phys, dt=_dt,
                     T_land=carry.T_land, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,
@@ -3244,7 +3567,11 @@ def build_segment_fn(
                     conv_precip_frozen=carry.precip_frozen_prev,
                     w_land=carry.w_land, snow=carry.snow,
                     T_ice_skin=carry.ice_T_skin,
+                    **({"icon_vdiff_land": carry.icon_vdiff_land}
+                       if carry.icon_vdiff_land is not None else {}),
                 )
+            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+             lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = rad_result[:8]
             # Clear-sky second pass (#843): whole grid, clouds OFF.
             if _clr_on_rr:
                 (_c0, _c1, _c2, _sw_clr, _lw_clr, _c5, _c6, _c7) = \
@@ -3309,6 +3636,7 @@ def build_segment_fn(
             # unfused-radiation path never wrote the stepped soil back and the
             # Richards state froze across the whole run.
             land_ml=land_ml_new,
+            icon_vdiff_land=(None if carry.icon_vdiff_land is None else rad_result[8]),
         )
 
     @partial(jax.jit, static_argnums=(1, 3), donate_argnums=(0,))
@@ -3842,19 +4170,20 @@ def _rebuild_state(carry: SegmentCarry, model, advect_moisture: bool = False,
     p_s_f = Field(carry.p_s, name="p_s", dims=_d2, units="Pa")
     phis_f = Field(carry.phis, name="phis", dims=_d2, units="m2/s2")
 
-    if advect_moisture:
+    if advect_moisture or carry.option_moisture is not None:
         # Only the tracer-capable dycore states reach this branch (the
         # driver gates on cubed_sphere+cdgrid); a state type without a
         # ``tracers`` field fails loudly here rather than silently
         # dropping the moisture.
         _units = {t.name: t.units for t in make_full_moisture_registry().tracers}
         tracers = {
-            nm: Field(getattr(carry, nm), name=nm,
-                      dims=_d3,
-                      units=_units.get(nm, "kg/kg"))
-            for nm in _ADVECTED_TRACER_NAMES
-            if getattr(carry, nm) is not None
+            nm: Field(getattr(carry, nm), name=nm, dims=_d3, units=_units[nm])
+            for nm in _ADVECTED_TRACER_NAMES if getattr(carry, nm) is not None
         }
+        if carry.option_moisture is not None:
+            units = option_tracer_units()
+            tracers.update({nm: Field(value, name=nm, dims=_d3, units=units[nm])
+                            for nm, value in carry.option_moisture.items()})
         return StateType(**{_wname: u_f, _vname: v_f},
                          T=T_f, p_s=p_s_f, phis=phis_f,
                          tracers=tracers)

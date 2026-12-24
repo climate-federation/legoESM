@@ -41,6 +41,7 @@ import os
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
@@ -538,3 +539,145 @@ def test_numpy_substep_equals_its_own_stage_chain(ctx, state_np):
         got = np.stack([np.asarray(src[t][nm]) for t in range(6)])
         assert_real(want, f"spec substep {nm}")
         cmp_fields(got, want, f"numpy chain vs spec substep {nm}", 1e-12)
+
+
+# ---------------------------------------------------------------------
+# FV3 d_con: dyn_core's dissipative-heating closure (dyn_core.F90:
+# 1754-1777) -- del2_cubed smoothing then pt += heat/(cp*delp*pkz)
+# ---------------------------------------------------------------------
+
+def _heat_fixture(jctx, km, seed=9):
+    rng = np.random.default_rng(seed)
+    heat = jnp.asarray(rng.normal(0.0, 50.0, (6, N, N, km)))
+    pkz = jnp.asarray(2.0 + 0.1 * rng.random((6, N, N, km)))
+    st = state_3d_to_jax(_seeded(km))
+    return heat, pkz, st
+
+
+def test_dissipative_heating_adds_exactly_the_heat_to_enthalpy(jctx):
+    """Budget: sum_area cp*delp*dT == sum_area heat, T = pt*pkz, up to
+    del2_cubed's seam residual: the duo halo is INTERPOLATED, so the two
+    faces of a seam see different fluxes and FV3's smoothing is not
+    exactly conservative on the duo grid (a known reference property,
+    kept).  MEASURED 2026-12-01 on this grid-scale-noise heat field:
+    5.67e-4 of sum|heat|; bound 1e-3."""
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    heat, pkz, st = _heat_fixture(jctx, KM)
+    cfg = SWConfig(damp_v=0.2, nord=1, d_con=1.0)
+    out = jac.apply_dissipative_heating_3d(jctx, st, heat, pkz, KM,
+                                           cfg=cfg, cp_air=CP_AIR,
+                                           bdt=DT_ATMOS)
+    w = slice(NG, NG + N)
+    area = np.stack([np.asarray(jctx.gs6[t]["area"])[w, w] for t in range(6)])
+    dT = (np.asarray(out["pt"]) - np.asarray(st["pt"]))[:, w, w, :] \
+        * np.asarray(pkz)
+    got = np.sum(area[..., None] * CP_AIR
+                 * np.asarray(st["delp"])[:, w, w, :] * dT)
+    want = np.sum(area[..., None] * np.asarray(heat))
+    scale = np.sum(area[..., None] * np.abs(np.asarray(heat)))
+    assert abs(got - want) <= 1e-3 * scale, (got, want, scale)
+    # pt changes only inside the compute window
+    np.testing.assert_array_equal(np.asarray(out["pt"])[:, :NG],
+                                  np.asarray(st["pt"])[:, :NG])
+
+
+def test_del2_cubed_3d_constant_field_is_a_fixed_point(jctx):
+    """A spatially constant field has zero flux everywhere (the duo
+    exchange reproduces a constant), so del2_cubed leaves it unchanged."""
+    q = jnp.full((6, MA, MA, KM), 3.5)
+    out = jac.del2_cubed_3d(jctx, q, KM, cd=0.2 * float(jctx.flags6[0].da_min),
+                            nmax=2)
+    np.testing.assert_allclose(np.asarray(out)[:, NG:NG + N, NG:NG + N],
+                               3.5, rtol=1e-13)
+
+
+def test_dissipative_heating_gradient_is_live_at_zero_heat(jctx):
+    """The k >= 3 delt_max limiter is the identity near zero, so
+    d(pt)/d(heat) must not vanish there on any level (a sign()*min()
+    form zeroes it)."""
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    _, pkz, st = _heat_fixture(jctx, KM)
+    cfg = SWConfig(damp_v=0.2, nord=1, d_con=1.0)
+
+    def f(h):
+        out = jac.apply_dissipative_heating_3d(jctx, st, h, pkz, KM, cfg=cfg,
+                                               cp_air=CP_AIR, bdt=DT_ATMOS)
+        return jnp.sum(out["pt"], axis=(0, 1, 2))[KM - 1]
+    g = jax.grad(f)(jnp.zeros((6, N, N, KM)))
+    assert float(jnp.sum(jnp.abs(g[..., KM - 1]))) > 0.0
+
+
+def test_del2_cubed_3d_stencil_interior_and_across_a_seam(jctx):
+    """One pass (nmax=1, compute window): a unit spike at an interior
+    cell spreads exactly by the flux form; a spike on a face's last
+    compute column reaches the NEIGHBOUR face through the exchange
+    (so the smoothing is not an identity and does cross seams)."""
+    cd = 0.2 * float(jctx.flags6[0].da_min)
+    i0 = j0 = NG + N // 2
+    q = jnp.zeros((6, MA, MA, 1)).at[0, i0, j0, 0].set(1.0)
+    out = np.asarray(jac.del2_cubed_3d(jctx, q, 1, cd=cd, nmax=1))[..., 0]
+    g = jctx.gs6[0]
+    d6v, d6u = np.asarray(g["del6_v"]), np.asarray(g["del6_u"])
+    ra = np.asarray(g["rarea"])
+    want_c = 1.0 - cd * ra[i0, j0] * (d6v[i0, j0] + d6v[i0 + 1, j0]
+                                      + d6u[i0, j0] + d6u[i0, j0 + 1])
+    np.testing.assert_allclose(out[0, i0, j0], want_c, rtol=1e-13)
+    np.testing.assert_allclose(out[0, i0 + 1, j0],
+                               cd * ra[i0 + 1, j0] * d6v[i0 + 1, j0],
+                               rtol=1e-13)
+    np.testing.assert_allclose(out[0, i0, j0 - 1],
+                               cd * ra[i0, j0 - 1] * d6u[i0, j0], rtol=1e-13)
+    assert out[0, i0 + 1, j0] > 0.0
+    qe = jnp.zeros((6, MA, MA, 1)).at[0, NG + N - 1, j0, 0].set(1.0)
+    oe = np.asarray(jac.del2_cubed_3d(jctx, qe, 1, cd=cd, nmax=1))[..., 0]
+    w = slice(NG, NG + N)
+    assert np.abs(oe[1:, w, w]).max() > 0.0
+
+
+def test_acoustic_loop_sums_every_substep_heat_and_uses_final_pkz(
+        jctx, jstate, monkeypatch):
+    """dyn_core accumulates heat_s over ALL sub-steps (peeled first,
+    scanned middle, peeled last) and closes with the remap step's pkz."""
+    from legoesm.core.fv3_duo_stepper import SWConfig
+    cfg = SWConfig(damp_v=0.2, nord=1, d_con=1.0)
+    km = KM
+
+    def fake_sub(ctx, state, dt, km_, *, first_substep, remap_step,
+                 **kw):
+        tag = 1.0 if first_substep else (100.0 if remap_step else 10.0)
+        pkz = jnp.full((6, N, N, km_), 2.0 if remap_step else 1.0)
+        return {"state": state, "nh": kw.get("nh"),
+                "flux_cap": kw.get("flux_cap"), "pg": None,
+                "press": {"pkz": pkz}, "stages": {},
+                "heat_s": jnp.full((6, N, N, km_), tag)}
+    seen = {}
+
+    def fake_apply(ctx, state, heat, pkz, km_, *, cfg, cp_air, bdt):
+        seen["heat"], seen["pkz"] = np.asarray(heat), np.asarray(pkz)
+        return state
+    monkeypatch.setattr(jac, "acoustic_substep_3d", fake_sub)
+    monkeypatch.setattr(jac, "apply_dissipative_heating_3d", fake_apply)
+    for n_split, want in ((3, 111.0), (4, 121.0)):
+        seen.clear()
+        jac.acoustic_loop_3d(jctx, jstate, DT_ATMOS, km, n_split=n_split,
+                             ptop=PTOP, akap=AKAP, cp_air=CP_AIR, cfg=cfg)
+        np.testing.assert_array_equal(seen["heat"], want)
+        np.testing.assert_array_equal(seen["pkz"], 2.0)
+
+
+def test_del2_cubed_3d_two_passes_equal_two_single_passes_inside(jctx):
+    """The production schedule (nmax=2: one exchange, a pass on the
+    window extended by one cell, then the compute window) equals two
+    single passes on cells away from the seams -- catches stopping after
+    one pass or a wrong extended window."""
+    cd = 0.2 * float(jctx.flags6[0].da_min)
+    rng = np.random.default_rng(4)
+    q = jnp.asarray(rng.normal(size=(6, MA, MA, 1)))
+    two = np.asarray(jac.del2_cubed_3d(jctx, q, 1, cd=cd, nmax=2))
+    one = jac.del2_cubed_3d(jctx, q, 1, cd=cd, nmax=1)
+    twice = np.asarray(jac.del2_cubed_3d(jctx, one, 1, cd=cd, nmax=1))
+    inner = slice(NG + 2, NG + N - 2)
+    np.testing.assert_allclose(two[:, inner, inner], twice[:, inner, inner],
+                               rtol=1e-12, atol=1e-13)
+    once = np.asarray(one)
+    assert np.abs(two[:, inner, inner] - once[:, inner, inner]).max() > 1e-6

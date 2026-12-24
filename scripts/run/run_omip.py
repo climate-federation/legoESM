@@ -510,8 +510,21 @@ def apply_run_precision(args) -> None:
     point. The canonical bridge sets the global policy + x64 and installs the
     mixed-mode per-module overrides; unknown modes raise (dispatch-hardening).
     """
+    from legoesm.core.precision import resolve_dtype, set_module_override
     from legoesm.runtime.precision import apply_precision
     apply_precision(args.precision)
+    if args.precision == "fp32" and not args.no_conservation_fixer:
+        # RULE 0 (#2985): fp32 sums of the global totals (~1e19 K m^3) leak
+        # heat, so the fixer's budgets accumulate in fp64; state and kernels
+        # stay fp32.  Check the RESOLVED dtype: it is fp32 when x64 is off.
+        set_module_override("ocean_diagnostics", accumulate="fp64")
+        if resolve_dtype("ocean_diagnostics", "accumulate") != jnp.float64:
+            raise SystemExit(
+                "--precision fp32 with the conservation fixer needs fp64 "
+                "budget sums, but float64 is not available (JAX x64 is off, or "
+                "the backend has none), and fp32 sums leak heat and salt "
+                "(#2985). Enable x64 (JAX_ENABLE_X64=1), use another "
+                "--precision, or pass --no-conservation-fixer.")
 
 
 # ===========================================================================
@@ -610,7 +623,8 @@ def parse_args(argv: list[str] | None = None):
                    choices=["fp32", "fp64", "mixed"],
                    help=(
                        "Precision policy (default fp64 = prior OMIP behavior): "
-                       "fp32 (storage+compute float32), fp64 (all float64), or "
+                       "fp32 (storage+compute float32; the conservation fixer "
+                       "still sums its budgets in fp64), fp64 (all float64), or "
                        "mixed (fp32 storage/compute, fp64 accumulate/control + "
                        "fp64 overrides on the precision-sensitive ocean kernels "
                        "barotropic_solver/pressure_gradient/equation_of_state/"
@@ -1925,12 +1939,9 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.dynamics.ocean_model import OceanModel
         from legoesm.ocean.state import OceanConfig
-        # Register the FV3 shallow-water barotropic core provider (fv3sw/fv3edge)
-        # so the cube ocean can use the FV3-faithful C-D barotropic solver below
-        # instead of the forbidden a_grid solver (never-A-grid directive).
-        import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid  # noqa: F401
-
-        grid = create_cubed_sphere(params["n"])
+        # The cube ocean runs its barotropic on the FV3 duo core, whose cells
+        # are FV3's gnomonic_ed cube: the ocean grid must be that cube.
+        grid = create_cubed_sphere(params["n"], gnomonic="ed")
         # Cubed-sphere OMIP-stability tuning.
         #
         # The cubed-sphere ``OceanModel`` exhibits a slow exponential
@@ -1969,11 +1980,10 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             barotropic_diffusion_alpha=0.3,
             use_conservation_fixer=use_conservation_fixer,
             physics=None,
-            # FV3-faithful C-D barotropic (vector-invariant absolute-vorticity
-            # flux + RK3 + div-damp/hyperdiff); replaces the a_grid solver whose
-            # computational pressure mode grows a ~40% non-zonal eta artifact
-            # (a_grid forbidden by the never-A-grid / FV3-faithfulness directive).
-            barotropic_staggering="fv3sw",
+            # Barotropic on the FV3 duo core (the only cube SW core; the
+            # a_grid solver grows a ~40% non-zonal eta artifact and is
+            # forbidden by the never-A-grid / FV3-faithfulness directive).
+            barotropic_staggering="fv3_duo",
         )
         # FV3 C-D grid baroclinic backend (the only cube ocean backend; the
         # deprecated FC-Gram A-grid spectral backend was removed).  The
@@ -2910,7 +2920,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         if _ice_dynamics != "none" and grid_type not in ("latlon", "mpas"):
             raise SystemExit(
                 f"--ice-dynamics {_ice_dynamics!r} is not supported on "
-                f"--grid {grid_type!r} (rheology.strain_rates has no branch "
+                f"--grid {grid_type!r} (strain_rates has no branch "
                 "for it); use --grid latlon or mpas, or --ice-dynamics none."
             )
         _ice_kw = dict(
@@ -7691,36 +7701,45 @@ def main():
         print(f"  Physics: {args.physics}")
         print(f"  Precision: {args.precision}")
 
-    for grid_type in grids:
-        try:
-            run_omip_single(grid_type, args)
-        except SystemExit:
-            # A refused configuration (SystemExit) can be raised INSIDE the
-            # host-side build context, and SystemExit is not an Exception, so
-            # the handler below would not run: the CPU would stay the default
-            # device for the next grid and for anything else in this process.
-            _exit_build_ctx()
-            raise
-        except Exception:
-            _exit_build_ctx()      # never leave the CPU as default for the next grid
-            print(f"\n  !! ERROR running {grid_type}:")
-            traceback.print_exc()
-            ALL_RESULTS.append({
-                "grid_type": grid_type,
-                "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
-                "status": "ERROR",
-                "wall_time_s": 0.0,
-                "final_SST": None,
-                "final_SSS": None,
-                "final_SSH": None,
-            })
-        finally:
-            if getattr(args, "enable_mpas_spmd", False):
-                # The MPAS SPMD layout arms a process-global "spmd" halo backend
-                # + device mesh; a following grid / serial run in this process
-                # must not inherit it (psum outside shard_map).
-                from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
-                disarm_mpas_ocean_spmd()
+    import contextlib
+    from legoesm.core.numerics_mode import current_numerics, numerics_scope
+
+    _num_ctx = (
+        numerics_scope("nemo_fast")
+        if current_numerics() is None and os.environ.get("LEGOESM_NEMO_EXACT", "0") != "1"
+        else contextlib.nullcontext()
+    )
+    with _num_ctx:
+        for grid_type in grids:
+            try:
+                run_omip_single(grid_type, args)
+            except SystemExit:
+                # A refused configuration (SystemExit) can be raised INSIDE the
+                # host-side build context, and SystemExit is not an Exception, so
+                # the handler below would not run: the CPU would stay the default
+                # device for the next grid and for anything else in this process.
+                _exit_build_ctx()
+                raise
+            except Exception:
+                _exit_build_ctx()      # never leave the CPU as default for the next grid
+                print(f"\n  !! ERROR running {grid_type}:")
+                traceback.print_exc()
+                ALL_RESULTS.append({
+                    "grid_type": grid_type,
+                    "resolution": args.resolution or GRID_DEFAULTS[grid_type]["resolution"],
+                    "status": "ERROR",
+                    "wall_time_s": 0.0,
+                    "final_SST": None,
+                    "final_SSS": None,
+                    "final_SSH": None,
+                })
+            finally:
+                if getattr(args, "enable_mpas_spmd", False):
+                    # The MPAS SPMD layout arms a process-global "spmd" halo backend
+                    # + device mesh; a following grid / serial run in this process
+                    # must not inherit it (psum outside shard_map).
+                    from legoesm.parallel.voronoi_spmd_ocean import disarm_mpas_ocean_spmd
+                    disarm_mpas_ocean_spmd()
 
     if _root:
         print_summary()

@@ -15,9 +15,12 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -200,3 +203,26 @@ def test_evap_readout_converts_watts_to_mm_per_day(camp):
 
 def test_absent_surface_flux_reads_zero(camp):
     assert float(camp.applied_evap_mm_day(_tend(None), _LikeState())) == 0.0
+
+
+@pytest.mark.parametrize("microphysics", ["none", "kessler"])
+@pytest.mark.parametrize("convection_substeps", [1, 10])
+def test_adjustment_convection_rain_is_reported(camp, microphysics,
+                                                convection_substeps):
+    """#2855: sbm's column drying now leaves the column as surface rain
+    straight from the convection bridge (it no longer passes through q_c), so
+    the campaign must read it from the bridge's precip on every path: split
+    and unsplit convection, with and without microphysics.  Measured before
+    this readout was added: 0.000 mm/day on all four paths while the column
+    evaporated ~5.8 mm/day; after: 0.82-0.88 of evaporation (1 day, x64)."""
+    sys.path.insert(0, str(REPO_ROOT / "tests" / "atmosphere" / "hydrostatic" / "unit"))
+    from test_scm_microphysics_substeps import _synthetic_campaign_ref
+
+    cfg = camp.make_physics_config(convection="sbm", microphysics=microphysics)
+    r = camp.run_scm_rce(
+        cfg, _synthetic_campaign_ref(), label="i2855", days=1.0, dt=600.0,
+        analysis_days=0.5, require_equilibrium=False, require_realism=False,
+        equil_T_tol_K=1e9, equil_qv_tol=1e9, equil_qcond_tol=1e9,
+        scm_convection_substeps=convection_substeps)
+    assert r.evap_mm_day > 1.0, "fixture must evaporate or the test is vacuous"
+    assert r.precip_mm_day > 0.5 * r.evap_mm_day, (r.precip_mm_day, r.evap_mm_day)

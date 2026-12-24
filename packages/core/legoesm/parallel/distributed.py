@@ -32,19 +32,22 @@ import warnings
 import jax
 
 from legoesm.parallel.comm import CommTopology, build_comm_topology
+from legoesm.parallel.early_init import pin_gloo_interface, resolve_coordinator_port
 from legoesm.parallel.layout import (
     DistributedLayout,
     SingleRankLayout,
     make_layout,
-    scatter_pytree as layout_scatter_pytree,
-    gather_pytree as layout_gather_pytree,
 )
+from legoesm.parallel.layout import gather_pytree as layout_gather_pytree
+from legoesm.parallel.layout import scatter_pytree as layout_scatter_pytree
 from legoesm.parallel.mesh import (
     DeviceConfig,
     create_device_mesh,
+    get_active_config,
     set_active_config,
 )
 from legoesm.parallel.reductions import require_mpi_stack
+from legoesm.runtime.backend import tpu_pod_process_count
 
 _active_topology: CommTopology | None = None
 _active_layout: DistributedLayout | SingleRankLayout | None = None
@@ -134,6 +137,11 @@ def initialize_jax_distributed_multiprocess(
     if _launcher_size is not None and _launcher_size <= 1:
         return 0, 1
     if _launcher_size is None:
+        _tpu_nproc = tpu_pod_process_count()
+        if _tpu_nproc > 1:
+            if not jax.distributed.is_initialized():
+                jax.distributed.initialize(local_device_ids=local_device_ids)
+            return int(jax.process_index()), int(jax.process_count())
         # NO launcher env at all (codex Medium): overwhelmingly a plain
         # ``python script.py`` — honour the documented no-optional-dep
         # single-process contract when mpi4py is absent.  When mpi4py IS
@@ -167,7 +175,6 @@ def initialize_jax_distributed_multiprocess(
         # Env override / crc32(job-id)-derived / legacy fixed port: two jobs
         # sharing a node must not collide on the rendezvous socket
         # (EADDRINUSE on the second job's rank 0).
-        from legoesm.parallel.early_init import resolve_coordinator_port
 
         coordinator_port = resolve_coordinator_port(
             default=_JAX_DIST_COORDINATOR_PORT)
@@ -211,7 +218,6 @@ def initialize_jax_distributed_multiprocess(
             f"{coordinator_port} is free and every rank can reach "
             f"{coordinator_address}. Original error: {e}"
         ) from e
-    from legoesm.parallel.early_init import pin_gloo_interface
     pin_gloo_interface()
 
     # Validate JAX agrees with MPI (same check as initialize_distributed).
@@ -294,7 +300,6 @@ def initialize_distributed(
                     n_ranks=_active_topology.n_processes,
                     global_n=global_n,
                 )
-        from legoesm.parallel.mesh import get_active_config
         config = get_active_config()
         result = [config]
         if return_topology:

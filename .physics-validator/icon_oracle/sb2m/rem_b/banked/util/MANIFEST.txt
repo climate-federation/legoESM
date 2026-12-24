@@ -1,0 +1,69 @@
+ICON SB2M rem_b util bank
+slurm_job 11902674  node g165
+worktree_sha f0ed885b7634ed27742a9952d3d273bbdcd7b747
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+ldd (GNU libc) 2.28
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+flags -O0 -ffp-contract=off
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+712787bece445e3f27e9939968d28688ac6784ce99039185822d3735ee297e1f  libaccess.so
+build recipe scripts/cluster/icon_physics/build_run_sb2m_rem_b_oracle.sbatch: check_icon, build_libraries, generate_fixtures
+section fixtures: two generations compared with cmp
+access transform (the shared sbatch applies this to all three modules)
+sed -e '0,/^\s*PRIVATE\s*$/s//  PUBLIC/' -e 's/\bMODULE \(mo_2mom_mcrph_[a-z_]*\)\b/MODULE \1_acc/I'
+b368743967258febb9aed6bd3c2523da670462539ad23e0eaf72b5c6c513d017  mo_2mom_mcrph_util_acc.f90
+--- mo_2mom_mcrph_util.f90
++++ mo_2mom_mcrph_util_acc.f90
+@@ -11,7 +11,7 @@
+ ! Provides various subroutines and functions for the two-moment microphysics
+ !
+ 
+-MODULE mo_2mom_mcrph_util
++MODULE mo_2mom_mcrph_util_acc
+ 
+   USE mo_kind,               ONLY: wp
+   USE mo_exception,          ONLY: finish, message, txt => message_text
+@@ -29,7 +29,7 @@
+ 
+   IMPLICIT NONE
+ 
+-  PRIVATE
++  PUBLIC
+ 
+   PUBLIC :: init_dmin_wetgrowth
+ 
+@@ -2312,4 +2312,4 @@
+   END FUNCTION set_qnh_expPSD_N0const
+ 
+ 
+-END MODULE mo_2mom_mcrph_util
++END MODULE mo_2mom_mcrph_util_acc
+fixture inputs reused from the S2 ICON bank
+7a25040aa10b97a8a105f62e3cd424c8b114033f5be6c66740a3ad2b5a42bcbf  s2_dmin.npz
+c20bf6720efc002270841c35293a2904e53a971c450812f6a507e55dbc7b3da5  s2_gamtab.npz
+fixture SHA-256
+14e42f5245cdce5eb827cc12228c8154a79cd41b37d6039cf59478132f3e9f18  util_dmin_wetgrowth_fit_check.npz
+67f9a93b8c54da66e91153155a9fb275f1e7f3fdca680dd8ad11cc964bbe9653  util_dmin_wetgrowth_fun.npz
+1adc7d0359c98e0261050988b52a440d44491eb3f6d5d32256f9f1f022a5ecda  util_dmin_wetgrowth_graupel.npz
+6452c5c5e6a9b30edd3def91b9fc3b95c8b8b4fc9a17953d3b7fc8489025c17c  util_e_stick_0.npz
+d13546bbaf036f11ceb0b71085e6b7feb7619b548ed17d83dcf766f188655fd1  util_e_stick_1.npz
+e584ea69f49f398cbc5489019b2125cccadc1eb2b5030079aa642da2e2365495  util_e_stick_10.npz
+407d8cf604e2731a307b0bee4a1a6700d67a457ab30d0ad7b3c794a43de71e63  util_e_stick_2.npz
+c18d4ae161e450a03550644bf234f5b372ae606639da55b564de8c6a25047ce7  util_e_stick_3.npz
+797a7114e9fb8b2fe3576786fec035ef7c13c6fd6dad8e65cf3c4fa98a119d37  util_e_stick_4.npz
+64e6a8efc1f21135c5bb91e3057bec664a45848d493e689ca478f4d2e37e85b5  util_e_stick_5.npz
+2de205cfc6d313f5004e98736aa989be1f947aadfab7d29a9715196aab1728c2  util_e_stick_6.npz
+19fa0892eeea8cbfd1b4a3083043ce322932ff2a75a785a92d8dff7fdd43a6bc  util_e_stick_7.npz
+14ce8f71a1ff0588b8d084716604df852d45b64ca7fe1df24eb85f3b344a43b4  util_e_stick_8.npz
+1ddac06401e1ca9433df1c8495a76fbe8ed40dc32aaaa0e851c4aab4d247d61b  util_e_stick_9.npz
+03c15066e59f4825cee34e81fb1789ac6ebee76e3cdda0f51284b0fec3299c1d  util_gamma.npz
+6105ea1ec0a7f47712a24c4c242a1903bb6ea904b55241fe8a6dde63a524768b  util_parabolic_graupel_ltable1.npz
+9797333192cdc0a04b55efe63ffbfd251035f33d80f20d3d1bd139f93b6efaef  util_parabolic_graupel_ltable2.npz
+6105ea1ec0a7f47712a24c4c242a1903bb6ea904b55241fe8a6dde63a524768b  util_parabolic_rain_ltable1.npz
+9797333192cdc0a04b55efe63ffbfd251035f33d80f20d3d1bd139f93b6efaef  util_parabolic_rain_ltable2.npz
+22b71127fc30d7a80c1623d1df0516017a1aab269cad8b4a3dece324ecaccb0f  util_parabolic_rain_ltable3.npz
+c8ab677a3396f101dac72ef557c2a732d63c41f2b5eb942ab45e243c550d4800  util_rat2do3.npz
+c911ef19388d4baa6fe99a5da696092d21727db8f496bfe904b0c49f437d1434  util_set_qnh_Dmean.npz
+b6b08d6cdf56c2e99f0eed55125767ad0c6f0cb3d7553dd37fbb53f8f1ae588a  util_transport.npz

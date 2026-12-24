@@ -123,6 +123,35 @@ def test_resolved_cloud_config_reads_every_key_not_defaults(cl):
     assert cfg.cloud_inhomogeneity_factor == 0.7 != CloudConfig().cloud_inhomogeneity_factor
 
 
+def test_resolved_cloud_config_reads_later_settings(cl):
+    settings = dict(r_eff_scheme="icon_nwp", icon_reff_hard_limit=True,
+                    cam6_rhmini=0.76, cam6_rhmaxi=0.99, cam6_rhminis=0.92,
+                    cam6_rhmaxis=0.98, cam6_do_subgrid_growth=True,
+                    cam6_conv_water_frac_limit=0.02, cam6_snow_optics_file="snow.nc",
+                    cam6_rad_gate_log_width=0.03, cap_floor_on=True,
+                    cap_floor_lat_deg=75., cap_floor_p_max_pa=75000.,
+                    cap_floor_cf=0.6, cap_floor_q_c=6e-5)
+    exp = {**_EXP, **{f"cloud_{k}": v for k, v in settings.items()},
+           "cloud_clubb_mf_cldfrac_fac": 7., "clubb_mf": False}
+    cfg = cl.resolved_cloud_config(exp)
+    assert {k: getattr(cfg, k) for k in settings} == settings
+    assert cfg.mf_cldfrac_fac == 7. and not cfg.clubb_mf_cloud
+    assert cl.resolved_cloud_config(dict(_EXP, cloud_cam6_rhmini=None)) == cl.resolved_cloud_config(_EXP)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("clubb_mf", True),
+    ("cloud_cam6_snow_in_rad", True),
+    ("cloud_cam6_rad_prognostic_nc", True),
+    ("cloud_cam6_rad_specified_nc", True),
+    ("cloud_cam6_conv_water_in_rad", 1),
+    ("cloud_scheme", "cam6_clubb"),
+])
+def test_resolved_cloud_config_refuses_missing_radiation_state(cl, key, value):
+    with pytest.raises(SystemExit, match=value if key == "cloud_scheme" else key):
+        cl.resolved_cloud_config({**_EXP, key: value})
+
+
 def test_resolved_cloud_config_covers_every_cloud_key_the_run_records(cl):
     """Every ExperimentConfig field that build_cloud_config can consume must
     be read from the run; a new cloud knob added to one side and not the other
@@ -167,3 +196,34 @@ def test_analyse_checkpoint_refuses_resolved_scheme_without_condensate(cl, tmp_p
              trc_q_v=np.full((n, nlev), 1e-3))
     with pytest.raises(SystemExit, match="resolved"):
         cl.analyse_checkpoint(tmp_path / "ck.npz", CloudConfig(scheme="resolved"), n)
+
+
+def test_analyse_checkpoint_applies_cap_floor_only_in_northern_low_layers(cl, tmp_path):
+    cfg = cl.resolved_cloud_config(dict(_EXP, cloud_cap_floor_on=True,
+                                        cloud_cap_floor_cf=0.6))
+    path = tmp_path / "dry.npz"
+    lat = np.array([80., -80., cfg.cap_floor_lat_deg - 0.1])
+    n = lat.size
+    np.savez(path, physstate_col_index=np.arange(n), p_s=np.full(n, 1.e5),
+             meta_vgrid=np.array([[0., 0., 0.], [0.1, 0.6, 1.]]),
+             T=np.full((n, 2), 280.), trc_q_v=np.zeros((n, 2)))
+    with pytest.raises(SystemExit, match="latitudes"):
+        cl.analyse_checkpoint(path, cfg, n)
+    result = cl.analyse_checkpoint(path, cfg, n, lat)
+    np.testing.assert_allclose(result["cf"], [[0., 0.6], [0., 0.], [0., 0.]], atol=1e-7)
+
+
+def test_polar_dlw_arms_preserve_run_floor_outside_experimental_cap(cl):
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import CloudProperties
+
+    polar = _load("polar_dlw_arms")
+    cfg = cl.resolved_cloud_config(dict(_EXP, cloud_cap_floor_on=True,
+                                        cloud_cap_floor_lat_deg=70., cloud_cap_floor_cf=0.6))
+    args = SimpleNamespace(cap_floor_lat=80., cap_floor_p=70000., cap_floor_cf=0.9)
+    lat = np.array([69.9, 75., 85.])
+    zeros = np.zeros((3, 1))
+    props = CloudProperties(zeros, zeros, zeros, zeros, zeros)
+    for qc, expected in ((None, 0.6), (1e-4, 0.9)):
+        out = polar._apply_cap_floors(props, cfg, lat, zeros + 80000., zeros + 10000., args, qc)
+        np.testing.assert_allclose(out.cloud_fraction, [[0.], [0.6], [expected]], atol=1e-7)
+        assert out.lwp[0, 0] == 0 and out.lwp[1, 0] > 0

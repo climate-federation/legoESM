@@ -220,50 +220,36 @@ def test_format_per_level_report_degenerate_all_nan_fraction_no_flag_no_crash():
 
 
 def test_build_ck_atm_config_matches_the_campaign_grid_type(tmp_path):
-    """The C_K-sensitivity twin's config carries the SAME grid family as the campaign (iter
-    493) — the inline config was hardcoded latlon, so a cubed-sphere/Gaussian campaign's
-    go/no-go was measured on the WRONG grid. Pure (no model run), so the grid-type threading
-    + the C_K override are unit-testable; each builds + validate_strict-passes."""
     from scripts.experiment.ck_sensitivity_vs_era5 import (
         _build_arg_parser,
         _build_ck_atm_config,
     )
 
-    for gt in ("latlon", "cubed_sphere"):
-        cfg = _build_ck_atm_config(0.7, resolution=4, nlev=5, days=1, radiation="gray",
-                                   land_mask_path="", grid_type=gt)
-        cfg.validate_strict()                              # builds a schema-valid config
-        assert cfg.grid.grid_type == gt                   # the campaign's grid family
-        assert cfg.turbulence == "clubb_lite"
-        assert float(cfg.turbulence_override.clubb_lite.C_K) == 0.7   # the C_K under test
-    # gaussian is REJECTED (iter 494): clubb_lite physics state is not threaded by the
-    # spectral loop gaussian forces (issue #405) — a config that validates but fails the build.
+    kwargs = dict(resolution=4, nlev=5, days=1, radiation="gray", land_mask_path="")
+    cfg = _build_ck_atm_config(0.7, grid_type="latlon", **kwargs)
+    cfg.validate_strict()
+    assert cfg.grid.grid_type == "latlon"
+    assert cfg.turbulence == "clubb_lite"
+    assert float(cfg.turbulence_override.clubb_lite.C_K) == 0.7
+    with pytest.raises(ValueError, match="cubed_sphere finite_volume.*retired"):
+        _build_ck_atm_config(0.7, grid_type="cubed_sphere", **kwargs)
     with pytest.raises(ValueError, match="unsupported for the clubb_lite"):
-        _build_ck_atm_config(0.7, resolution=4, nlev=5, days=1, radiation="gray",
-                             land_mask_path="", grid_type="gaussian")
+        _build_ck_atm_config(0.7, grid_type="gaussian", **kwargs)
     # the CLI exposes --grid-type and defaults to latlon (back-compat); gaussian is not a choice
     p = _build_arg_parser()
     base = ["--local-era5-dir", str(tmp_path), "--local-era5-date", "20200101"]
     assert p.parse_args(base).grid_type == "latlon"
-    assert p.parse_args(base + ["--grid-type", "cubed_sphere"]).grid_type == "cubed_sphere"
-    with pytest.raises(SystemExit):                        # argparse rejects gaussian
-        p.parse_args(base + ["--grid-type", "gaussian"])
+    for grid in ("cubed_sphere", "gaussian"):
+        with pytest.raises(SystemExit):
+            p.parse_args(base + ["--grid-type", grid])
 
 
 @pytest.mark.slow
-def test_run_model_state_builds_and_runs_on_cubed_sphere():
-    """REGRESSION (iter 493/494): the non-lat-lon ck-sensitivity EXECUTION. iter 494 found
-    that the DRY-RUN does NOT build the model, so it missed that GAUSSIAN fails the build
-    (clubb_lite carries prognostic physics state the spectral loop does not thread, issue
-    #405) — gaussian was removed. CUBED-SPHERE (finite_volume; the per-step loop DOES thread
-    the state, ocean_grid=None ⇒ the driver's own atm grid) is the remaining non-lat-lon
-    option: this BUILDS + RUNS the tiny coupled model and asserts a finite (6,n,n,nlev) state
-    + the (6,n,n) land fraction — a build break (the gaussian class) would fail here, not on a
-    multi-day HPC run."""
+def test_run_model_state_builds_and_runs_on_latlon():
     from scripts.experiment.ck_sensitivity_vs_era5 import _run_model_state
 
     m, grid, sigma, fland = _run_model_state(
-        0.4, resolution=4, nlev=3, days=1, radiation="gray", grid_type="cubed_sphere")
-    assert tuple(np.asarray(m.T).shape) == (6, 4, 4, 3)   # cubed-sphere column shape
-    assert tuple(fland.shape) == (6, 4, 4)                 # static land fraction, grid-shaped
+        0.4, resolution=4, nlev=3, days=1, radiation="gray", grid_type="latlon")
+    assert tuple(np.asarray(m.T).shape) == (4, 8, 3)
+    assert tuple(fland.shape) == (4, 8)
     assert bool(np.all(np.isfinite(np.asarray(m.T))))     # coupled run produced finite state

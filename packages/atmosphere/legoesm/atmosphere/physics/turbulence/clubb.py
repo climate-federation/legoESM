@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7599)
+Table of contents (sections, in order; flag reference table at line 7605)
 -----------------------------------------------------------------------------
   1. [line  372] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  493] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -21,36 +21,36 @@ Table of contents (sections, in order; flag reference table at line 7599)
       ``calc_brunt_vaisala_freq_sqd``)
   6. [line  1388] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  1836] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  1948] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  1839] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  1951] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2129] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2132] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2317] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2398] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2320] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2401] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2720] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2723] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3081] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3084] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4046] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4049] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4111] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4114] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4783] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4786] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5077] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5080] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5492] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5495] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6294] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6297] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -1415,6 +1415,9 @@ def _bounded_while(cond_fn, body_fn, init_state, max_iters):
     ``while_loop`` final state bit-exactly when ``max_iters >= true trip count``;
     unlike ``while_loop`` it supports ``jax.grad``.
     """
+    # Remat per iteration: reverse mode stores the state, not each
+    # iteration's residuals, across all ``max_iters`` (values unchanged).
+    @jax.checkpoint
     def step(state, _):
         run = cond_fn(state)
         new = body_fn(state)
@@ -7345,6 +7348,9 @@ def clubb_turbulence_prognostic(
         _liq_on = q_c is not None
         qc_init = q_c if _liq_on else jnp.zeros_like(q_v)
 
+        # Remat per sub-step: reverse mode stores the carry and recomputes the
+        # sub-step, not every sub-step's residuals (forward values unchanged).
+        @jax.checkpoint
         def _sub(carry, _):
             u_c, v_c, T_c, q_c_col, ql_c, m_c = carry
             # HOST density on every sub-step (CAM: rho_ds once, before the nadv

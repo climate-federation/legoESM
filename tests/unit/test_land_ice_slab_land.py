@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.land.slab_land import step_land
 from legoesm.land.config import LandConfig
 from legoesm.land.state import LandState
+from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.field import Field
 from legoesm import constants
@@ -121,6 +123,9 @@ class Test1a_SmokeSlab:
         # TileResponse fields
         for name in TileResponse._fields:
             arr = getattr(response, name)
+            if arr is None:
+                assert name in {"ice_concentration_thermo", "ice_concentration_precip", "lhflx_exchange"}
+                continue
             assert jnp.all(jnp.isfinite(arr)), f"TileResponse.{name} has non-finite values"
 
     def test_T_soil_bounded(self):
@@ -156,7 +161,8 @@ class Test1b_EnergyBalance:
         """dT/dt should equal (Q_net - melt_energy) / (C * d)."""
         state = make_state(T_soil=280.0, W_bucket=50.0, snow_depth=0.0)
         forcing = make_forcing()
-        config = CONFIG
+        # SimpleSEB uses the old slab temperature as the radiating surface.
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
 
         new_state, response, _ = step_land(state, forcing, config, U_min=1.0, dt=DT)
 
@@ -311,9 +317,10 @@ class Test1f_StefanBoltzmann:
         forcing = make_forcing()
         new_state, resp, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
 
-        T_sfc = new_state.T_soil.data
-        eps = CONFIG.emissivity_land
-        lw_emit = eps * constants.sigma_sb * T_sfc ** 4
+        # The two-leaf canopy emits at the radiometric temperature.
+        assert resp.T_rad is not None
+        eps = resp.emissivity
+        lw_emit = eps * constants.sigma_sb * resp.T_rad ** 4
         lw_reflect = (1.0 - eps) * forcing.lw_down
         expected_lw_up = lw_emit + lw_reflect
 
@@ -336,8 +343,9 @@ class Test1g_MultiStepStability:
         forcing = make_forcing()
 
         T_history = []
-        for _ in range(100):
-            state, _, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
+        step = jax.jit(lambda s: step_land(s, forcing, CONFIG, U_min=1.0, dt=DT)[0])
+        for _ in range(100):  # eager canopy steps exhaust the CPU compiler
+            state = step(state)
             T_history.append(float(state.T_soil.data[0]))
 
         T_arr = jnp.array(T_history)
@@ -355,8 +363,9 @@ class Test1g_MultiStepStability:
     def test_100_steps_W_bounded(self):
         state = make_state(T_soil=280.0, W_bucket=75.0)
         forcing = make_forcing(precip_total=1e-5)
-        for _ in range(100):
-            state, _, _ = step_land(state, forcing, CONFIG, U_min=1.0, dt=DT)
+        step = jax.jit(lambda s: step_land(s, forcing, CONFIG, U_min=1.0, dt=DT)[0])
+        for _ in range(100):  # eager canopy steps exhaust the CPU compiler
+            state = step(state)
         W = state.W_bucket.data
         assert jnp.all(W >= 0.0)
         assert jnp.all(W <= CONFIG.W_max)
@@ -396,7 +405,7 @@ class TestPostStepAlbedoBaseMap:
         import equinox as eqx
         from legoesm.land.surface_params import default_land_surface_params
 
-        config = LandConfig(snow_albedo_feedback=True)
+        config = LandConfig(surface_scheme=SimpleSEBConfig(), snow_albedo_feedback=True)
         pft_albedo = 0.40  # deliberately != config.albedo_land (0.2 veg default)
         lp0 = default_land_surface_params(SHAPE[0], config)
         lp = eqx.tree_at(
@@ -419,7 +428,7 @@ class TestPostStepAlbedoBaseMap:
     def test_post_step_albedo_differs_from_veg_default_without_map(self):
         """Sanity that the assertion above is non-vacuous: with NO land_params
         the snow-free post-step albedo is the veg-default band, NOT 0.40."""
-        config = LandConfig(snow_albedo_feedback=True)
+        config = LandConfig(surface_scheme=SimpleSEBConfig(), snow_albedo_feedback=True)
         state = make_state(snow_depth=0.0, snow_age=0.0)
         forcing = make_forcing(precip_total=0.0, precip_snow=0.0)
         lat = jnp.zeros(SHAPE, dtype=jnp.float64)
@@ -483,6 +492,22 @@ class TestScanCarryDtypeStability:
         assert mismatched == [], (
             f"leaves changed dtype under x64 (scan-carry unsafe): {mismatched}"
         )
+
+    def test_canopy_matching_fp64_is_bitwise_unchanged(self):
+        from legoesm.land import slab_land
+        from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+
+        state = make_state(snow_depth=1.0)._replace(runoff=jnp.zeros(SHAPE, jnp.float64))
+        forcing = make_forcing(precip_total=1e-4, precip_snow=5e-5)
+        config = LandConfig(surface_scheme=TwoLeafCanopyConfig())
+        args = (state, forcing, config, 1.0, DT, None, None, 0.0, None)
+        raw = slab_land._step_land_canopy(*args)
+        restored = slab_land.step_land_with_diagnostics(*args)
+        assert jax.tree.structure(restored) == jax.tree.structure(raw)
+        for a, b in zip(jax.tree.leaves(restored), jax.tree.leaves(raw), strict=True):
+            a, b = np.asarray(a), np.asarray(b)
+            assert (a.shape, a.dtype) == (b.shape, b.dtype)
+            assert a.tobytes() == b.tobytes()
 
     def test_legacy_none_runoff_input_still_steps(self):
         """A legacy caller passes ``runoff=None`` (the LandState default); the

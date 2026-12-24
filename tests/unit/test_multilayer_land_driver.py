@@ -12,6 +12,7 @@ is offline + portable (no NetCDF, no network, no /tmp dependence).
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver
+
+jax.config.update("jax_enable_x64", True)
 
 
 _LOADER_HEADS = []   # the air-entry head each load_clm_surface call received
@@ -540,8 +543,10 @@ if __name__ == "__main__":
 def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
     """#746: a spun-up land restart (land_ic_path) REPLACES the cold-start
     multilayer soil column at setup — the driver loads the equilibrated state
-    bit-for-bit and skips init_multilayer_land_state.  Regresses the day-0
-    cold-start shock behind the land cloud-albedo cold trap."""
+    and preserves its snow inventory instead of the cold-start template's.
+    B5/#2172 retains offline spin-up snow: daily-mean snow cannot establish
+    what was loaded at initialization. Regresses the day-0 cold-start shock
+    behind the land cloud-albedo cold trap."""
     from legoesm.land.restart import save_land_restart
 
     _patch_land_loaders(monkeypatch)
@@ -558,6 +563,10 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
     spun = seed._replace(
         T_soil=jnp.asarray(np.asarray(seed.T_soil) + 7.5),      # +7.5 K deep soil
         theta_soil=jnp.asarray(np.asarray(seed.theta_soil) * 0.6),
+        # Exactly representable, nonuniform SWE [kg/m2] and ages [s], distinct
+        # from cold start; includes snow-free cells as well as a nonzero pack.
+        snow_depth=jnp.asarray(np.arange(ncol) % 32, dtype=seed.snow_depth.dtype),
+        snow_age=jnp.asarray(86400 + np.arange(ncol), dtype=seed.snow_age.dtype),
     )
     ic = tmp_path / "land_ic.npz"
     # Stamped with the column it was spun up on, as any real producer now is:
@@ -587,6 +596,16 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
         np.asarray(spun.theta_soil), rtol=1e-6, atol=1e-6)
     assert float(np.max(np.abs(
         np.asarray(dst._land_ml_state.T_soil) - np.asarray(seed.T_soil)))) > 5.0
+
+    # Initialization has no snowfall, melt or sublimation: positive SWE is
+    # stored water. File -> loaded state must have zero source PER COLUMN,
+    # so spatial cancellation cannot conceal a lost or replaced snowpack.
+    loaded_snow = np.asarray(dst._land_ml_state.snow_depth)
+    saved_snow = np.asarray(spun.snow_depth)
+    assert np.any(saved_snow != np.asarray(seed.snow_depth))
+    np.testing.assert_array_equal(loaded_snow - saved_snow, np.zeros(ncol))
+    np.testing.assert_array_equal(
+        np.asarray(dst._land_ml_state.snow_age), np.asarray(spun.snow_age))
 
     # The skin carry T_land must ALSO seed from the spun-up TOP-SOIL (not the
     # cold-start air temp), so the first step's land turbulent fluxes are

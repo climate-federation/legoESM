@@ -195,28 +195,22 @@ def test_every_physics_build_site_receives_the_band():
     so 47 of every 48 steps ran a SECOND, unbanded physics function and the
     ledger rows came out a 2%-banded, 98%-unbanded blend that looked plausible
     and partitioned nowhere."""
-    import inspect, re
+    import ast
+    import inspect
     from legoesm.driver import model_driver
-    src = inspect.getsource(model_driver)
-    calls = [m.start() for m in re.finditer(r"\bmake_physics\(", src)]
-    assert calls, "no make_physics call found — test cannot fail"
-    for pos in calls:
-        tail = src[pos:pos + 1200]
-        depth, end = 0, None
-        for i, ch in enumerate(tail):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    end = i
-                    break
-        assert end is not None, "unbalanced make_physics call"
-        call = tail[:end]
-        if "budget_ledger=" in call:
-            assert "budget_ledger_level_weight=" in call, (
-                "a make_physics call passes the ledger flag but not the band:\n"
-                + call)
+
+    tree = ast.parse(inspect.getsource(model_driver))
+    ledger_calls = [
+        call for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and ast.unparse(call.func).split(".")[-1] == "make_physics"
+        and any(kw.arg == "budget_ledger" for kw in call.keywords)
+    ]
+    assert ledger_calls, "no ledger-enabled make_physics call found"
+    for call in ledger_calls:
+        assert any(kw.arg == "budget_ledger_level_weight" for kw in call.keywords), (
+            f"missing ledger band at model_driver.py line {call.lineno}"
+        )
 
 
 # ---- pressure_band_weight (moved from the deleted test_qc_band_budget.py) ----

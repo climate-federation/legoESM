@@ -77,8 +77,9 @@ import jax.numpy as jnp
 
 from legoesm.atmosphere.dynamics.les import plane_operators_halo as oh
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-    CompressibleEulerConfig, sponge_profile, compute_exner_perturbation,
+    CompressibleEulerConfig, compute_exner_perturbation,
 )
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     centered_advection, full_level_centred_d_dz, moisture_buoyancy_w_half,
     plane_total_density, safe_sqrt_strain, sgs_brunt_vaisala_sq,
@@ -685,6 +686,7 @@ def plane_compressible_euler_slow_tendencies_halo(
             state.tracers.data, theta_p, height_coord,
             lambda f: _global_hmean_plane(f, layout),
             condensate_slots=config.condensate_slots,
+            hail_slot=getattr(config, "hail_slot", None),
         )
 
     # 9. Rayleigh sponge (column-local).
@@ -795,6 +797,7 @@ def plane_compressible_euler_slow_tendencies_halo(
             n2_sgs_h = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
                 condensate_slots=config.condensate_slots,
+                hail_slot=getattr(config, "hail_slot", None),
             )
             K_m_int = _compute_smagorinsky_K_m_plane_halo(
                 u_pad, v_pad, w_pad_half, grid, height_coord,

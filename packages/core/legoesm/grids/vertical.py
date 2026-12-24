@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 
 from legoesm import constants
+from legoesm.thermo import inverse_poisson_power, poisson_power
 
 
 class SigmaCoordinate(NamedTuple):
@@ -483,6 +484,26 @@ def pressure_from_sigma(
     return p_s[..., None] * sigma
 
 
+def _simmons_burridge_geopotential(T, phis, ln_ratio, alpha):
+    """Simmons-Burridge (1981) full-level geopotential, the ONE body shared by
+    the sigma (:func:`compute_geopotential`) and hybrid
+    (:func:`compute_geopotential_hybrid`) coordinates (only ``ln_ratio`` /
+    ``alpha`` differ: precomputed per level vs from the hybrid pressure).
+
+    ``dPhi_k = R_d T_k ln(p_{k+1/2}/p_{k-1/2})``; interface geopotentials by
+    a bottom-up cumulative sum from ``phis``; full level
+    ``Phi_k = Phi_{k+1/2} + alpha_k R_d T_k``.  Level 0 is the top."""
+    R_d = constants.R_d
+    dPhi = R_d * T * ln_ratio  # (..., nlev)
+    # cumsum[k] = sum_{k'=k}^{nlev-1} dPhi_{k'} (built from the bottom)
+    cumsum = jnp.cumsum(dPhi[..., ::-1], axis=-1)[..., ::-1]
+    Phi_above = phis[..., None] + cumsum            # top interface of each layer
+    Phi_below = jnp.concatenate(                    # bottom interface of each layer
+        [Phi_above[..., 1:], phis[..., None]], axis=-1
+    )
+    return Phi_below + alpha * R_d * T
+
+
 def compute_geopotential(
     T: jax.Array,
     p_s: jax.Array,
@@ -528,40 +549,7 @@ def compute_geopotential(
     jax.Array
         Geopotential at full levels, shape (6, n, n, nlev).
     """
-    R_d = constants.R_d
-
-    # Use precomputed log ratios and alpha coefficients
-    ln_ratio = sigma_coord.ln_ratio  # (nlev,)
-    alpha = sigma_coord.alpha  # (nlev,)
-
-    # Geopotential thickness of each full layer (interface to interface):
-    # ΔΦ_k = R_d · T_k · ln(σ_{k+1/2} / σ_{k-1/2})
-    dPhi = R_d * T * ln_ratio  # (...,nlev)
-
-    # Geopotential at the BOTTOM interface of each layer:
-    # Φ_bottom_interface[k] = phis + Σ_{k'=k}^{nlev-1} ΔΦ_{k'}
-    # (i.e., the interface ABOVE layer k, which is the bottom of layer k-1)
-    # Build from bottom: cumulative sum from k to nlev-1
-    dPhi_reversed = dPhi[..., ::-1]
-    cumsum_reversed = jnp.cumsum(dPhi_reversed, axis=-1)
-    cumsum = cumsum_reversed[..., ::-1]  # cumsum[k] = sum from k to nlev-1
-
-    # Interface geopotentials: Φ_interface[k] = phis + Σ_{k'=k}^{nlev-1} ΔΦ_{k'}
-    Phi_above = phis[..., None] + cumsum  # (6,n,n,nlev) — top of each layer
-
-    # Full-level geopotential using Simmons-Burridge:
-    # Φ_k = Φ_interface[k+1] + α_k · R_d · T_k
-    # where Φ_interface[k+1] is the BOTTOM interface of layer k.
-    #
-    # Φ_interface[k+1] for k=0..nlev-2 is Phi_above[k+1]
-    # Φ_interface[nlev] (surface) = phis
-    Phi_below = jnp.concatenate(
-        [Phi_above[..., 1:], phis[..., None]], axis=-1
-    )  # (6,n,n,nlev) — bottom interface of each layer
-
-    Phi_full = Phi_below + alpha * R_d * T  # (...,nlev)
-
-    return Phi_full
+    return _simmons_burridge_geopotential(T, phis, sigma_coord.ln_ratio, sigma_coord.alpha)
 
 
 def compute_sigma_dot(
@@ -1408,7 +1396,6 @@ def vertical_advection_theta(
         return vertical_advection_theta_hybrid(
             T, p_s[..., None] * sigma_dot, p_s, sigma_as_hybrid(sigma_coord),
             conservative=True)
-    kappa = constants.kappa
     sigma_full = sigma_coord.sigma_full  # (nlev,)
     P_0 = constants.p_ref
 
@@ -1416,13 +1403,13 @@ def vertical_advection_theta(
     p_full = sigma_full * p_s[..., None]  # (..., nlev)
 
     # Potential temperature: θ = T · (p₀/p)^κ
-    theta = T * (P_0 / jnp.maximum(p_full, 1.0)) ** kappa
+    theta = T * poisson_power(P_0 / jnp.maximum(p_full, 1.0))
 
     # Advect θ: -σ̇ · ∂θ/∂σ  (using the selected scheme)
     adv_theta = vertical_advection(theta, sigma_dot, sigma_coord, scheme=scheme)
 
     # Convert back: tendency_T = (p/p₀)^κ · adv_θ
-    exner = (p_full / P_0) ** kappa  # (p/p₀)^κ
+    exner = poisson_power(p_full / P_0)  # (p/p₀)^κ
     return exner * adv_theta
 
 
@@ -1869,7 +1856,7 @@ def make_cam6_l32_levels(p_ref: float = CAM6_L32_P0) -> HybridSigmaPressureCoord
 DCMIP2012_TRANSPORT_P0 = 1.0e5
 DCMIP2012_TRANSPORT_ZTOP = 12000.0
 DCMIP2012_TRANSPORT_T0 = 300.0
-DCMIP2012_TRANSPORT_RD = 287.0
+DCMIP2012_TRANSPORT_RD = 287.0  # const-ok: DCMIP 2012 transport specification
 
 
 def dcmip2012_transport_eta_table(km: int = 30):
@@ -2434,7 +2421,6 @@ def gw_1d(
     """
     g = constants.g
     cp = constants.c_pd
-    kappa = constants.kappa
 
     if isothermal:
         n2 = g * g / (cp * t0)
@@ -2451,7 +2437,7 @@ def gw_1d(
 
     # pe[k] = p0·((1 - s0/T0) + s0/T0·exp(-N²·ze[k]/g))^(1/κ)
     base = (1.0 - s0 / t0) + (s0 / t0) * jnp.exp(-n2 * ze / g)
-    pe1 = p0 * base ** (1.0 / kappa)
+    pe1 = p0 * inverse_poisson_power(base)
 
     ptop = pe1[0]
 
@@ -2469,7 +2455,7 @@ def gw_1d(
     bk = bk.at[km].set(1.0)
 
     # pk and pt1
-    pk1 = pe1 ** kappa
+    pk1 = poisson_power(pe1)
     pt1 = g * dz1 / (cp * (pk1[1:] - pk1[:-1]))
     return ak, bk, ptop, pt1
 
@@ -2764,7 +2750,7 @@ def as83_layer_exner(coord, p_s):
     """
     kappa = constants.kappa
     p_half = pressure_from_hybrid(coord, p_s, full=False)          # (..., nlev+1)
-    P = (p_half / coord.p_ref) ** kappa
+    P = poisson_power(p_half / coord.p_ref)
     dp = jnp.diff(p_half, axis=-1)
     pi = jnp.diff(p_half * P, axis=-1) / ((1.0 + kappa) * dp)
     B = coord.B_half.astype(p_half.dtype)
@@ -2998,29 +2984,8 @@ def compute_geopotential_hybrid(
     jax.Array
         Geopotential at full levels, shape (..., nlev).
     """
-    R_d = constants.R_d
-
-    # Half-level construction shared with the hybrid PGF correction (#1029)
     _, ln_ratio, alpha = sb81_halflevel_construction(coord, p_s)
-
-    # Geopotential thickness of each full layer
-    dPhi = R_d * T * ln_ratio  # (..., nlev)
-
-    # Cumulative sum from bottom: Phi_above[k] = sum from k to nlev-1
-    dPhi_reversed = dPhi[..., ::-1]
-    cumsum_reversed = jnp.cumsum(dPhi_reversed, axis=-1)
-    cumsum = cumsum_reversed[..., ::-1]
-
-    Phi_above = phis[..., None] + cumsum
-
-    # Bottom interface of each layer
-    Phi_below = jnp.concatenate(
-        [Phi_above[..., 1:], phis[..., None]], axis=-1
-    )
-
-    Phi_full = Phi_below + alpha * R_d * T
-
-    return Phi_full
+    return _simmons_burridge_geopotential(T, phis, ln_ratio, alpha)
 
 
 def compute_mass_flux_from_cumsum(
@@ -3790,7 +3755,7 @@ def cam_fv_pkz(p_half):
     ``(pe_{k+1}^kappa - pe_k^kappa) / (kappa (ln pe_{k+1} - ln pe_k))``
     (the pkz that te_map multiplies pt by), on edges (..., km+1) [Pa]."""
     kappa = constants.kappa
-    pk = p_half ** kappa
+    pk = poisson_power(p_half)
     return (pk[..., 1:] - pk[..., :-1]) / (
         kappa * (jnp.log(p_half[..., 1:]) - jnp.log(p_half[..., :-1])))
 
@@ -3952,14 +3917,13 @@ def vertical_advection_theta_hybrid(
     jax.Array
         Combined tendency: -F·∂T/∂p + κ·T·F/p, shape (..., nlev).
     """
-    kappa = constants.kappa
     P_0 = constants.p_ref
 
     # Pressure at full levels; single exner used both directions so the
     # θ round-trip is exact even where p_full < 1 Pa (matches the sigma
     # sibling's ``jnp.maximum(p_full, 1.0)`` floor).
     p_full = pressure_from_hybrid(coord, p_s, full=True)  # (..., nlev)
-    exner = (jnp.maximum(p_full, 1.0) / P_0) ** kappa  # (p/p₀)^κ
+    exner = poisson_power(jnp.maximum(p_full, 1.0) / P_0)  # (p/p₀)^κ
 
     # Potential temperature θ = T / exner = T·(p₀/p)^κ
     theta = T / exner
@@ -4686,4 +4650,86 @@ def compute_terrain_metric(
         jacobian=jacobian,
         z_full_3d=z_full_3d,
         z_half_3d=z_half_3d,
+    )
+
+
+class BaseState3D(NamedTuple):
+    """Column-dependent hydrostatic base state on physical height.
+
+    MPAS-A design (``init_atm_case_mtn_wave``, MPAS-Model v8.4.2): the base
+    potential temperature is a function of PHYSICAL height, and the base
+    Exner is integrated hydrostatically down each column from one common
+    value aloft, so the base state is horizontally uniform at constant
+    physical z and the terrain slope term only needs the perturbation.
+
+    Fields, shape ``z_s.shape + (nlev,)`` at full levels:
+    theta, rho, exner.
+    """
+    theta: jax.Array
+    rho: jax.Array
+    exner: jax.Array
+
+
+def compute_base_state_3d(
+    height_coord: HeightCoordinate,
+    terrain_metric: TerrainMetric,
+    theta_ref_fn: Callable[[jax.Array], jax.Array] | None = None,
+    p_sfc: float | None = None,
+) -> BaseState3D:
+    """Hydrostatic base state on each column's physical full levels.
+
+    Every column is integrated by ``compute_reference_state`` (top-down
+    mode) from the common anchor height ``height_coord.z_full[0]`` -- the
+    anchor of the 1-D reference -- down through its own physical heights
+    ``terrain_metric.z_full_3d``.  On flat terrain (every ``z_s == 0``) it
+    returns the 1-D reference itself, broadcast.
+
+    ``theta_ref_fn``/``p_sfc`` must be the ones ``height_coord`` was built
+    with (checked: they must reproduce its reference exactly).  The surface-pressure-anchored (bottom-up) reference anchors at
+    z = 0, which lies below terrain, so it is refused with terrain.
+    """
+    if theta_ref_fn is None:
+        theta_ref_fn = _default_theta_ref
+    z_cols = terrain_metric.z_full_3d
+    spatial = z_cols.shape[:-1]
+    # Static check on the (concrete) height coordinate, also under jit.
+    with jax.ensure_compile_time_eval():
+        ref_1d = compute_reference_state(
+            height_coord.z_full, theta_ref_fn, p_sfc=p_sfc)
+        same = all(bool(jnp.all(a == b)) for a, b in zip(
+            ref_1d, (height_coord.rho_ref, height_coord.theta_ref,
+                     height_coord.exner_ref)))
+    if not same:
+        raise ValueError(
+            "compute_base_state_3d: theta_ref_fn/p_sfc do not reproduce "
+            "height_coord's reference; pass the ones it was built with.")
+    # Traced z_s (e.g. differentiating w.r.t. terrain): the column path,
+    # which is differentiable; concrete flat z_s: the exact 1-D reference.
+    has_terrain = (isinstance(terrain_metric.z_s, jax.core.Tracer)
+                   or bool(np.any(np.asarray(terrain_metric.z_s) != 0.0)))
+    if p_sfc is not None or not has_terrain:
+        # Flat: the 1-D reference itself (bit-for-bit; re-integrating from
+        # the prepended anchor changes the cumulative-sum rounding).
+        if has_terrain:
+            raise ValueError(
+                "compute_base_state_3d: a surface-pressure-anchored (p_sfc) "
+                "reference anchors at z=0, which lies below the terrain; "
+                "only the top-anchored reference supports terrain.")
+        rho, theta, exner = ref_1d
+        return BaseState3D(
+            theta=jnp.broadcast_to(theta, spatial + theta.shape),
+            rho=jnp.broadcast_to(rho, spatial + rho.shape),
+            exner=jnp.broadcast_to(exner, spatial + exner.shape),
+        )
+    flat = z_cols.reshape(-1, z_cols.shape[-1])
+    anchor = jnp.full((flat.shape[0], 1), height_coord.z_full[0],
+                      dtype=flat.dtype)
+    z_ext = jnp.concatenate([anchor, flat], axis=-1)
+    rho, theta, exner = jax.vmap(
+        lambda z: compute_reference_state(z, theta_ref_fn))(z_ext)
+    shape = z_cols.shape
+    return BaseState3D(
+        theta=theta[:, 1:].reshape(shape),
+        rho=rho[:, 1:].reshape(shape),
+        exner=exner[:, 1:].reshape(shape),
     )

@@ -1,0 +1,1228 @@
+        -:    0:Source:/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_schemes/mo_adjust.f90
+        -:    0:Graph:/burg/glab/users/pg2328/_icon_tb_oracle_build/build/cov/obj/mo_adjust.gcno
+        -:    0:Data:/burg/glab/users/pg2328/_icon_tb_oracle_build/build/cov/obj/mo_adjust.gcda
+        -:    0:Runs:1
+        -:    0:Programs:1
+        -:    1:! (C) Copyright 1989- ECMWF.
+        -:    2:!
+        -:    3:! This software is licensed under the terms of the Apache Licence Version 2.0
+        -:    4:! which can be obtained at http://www.apache.org/licenses/LICENSE-2.0.
+        -:    5:!
+        -:    6:! In applying this licence, ECMWF does not waive the privileges and immunities
+        -:    7:! granted to it by virtue of its status as an intergovernmental organisation
+        -:    8:! nor does it submit to any jurisdiction.
+        -:    9:!
+        -:   10:! This file has been modified for the use in ICON
+        -:   11:!-------------------------------------------------------------------------------
+        -:   12:! SPDX-License-Identifier: Apache-2.0
+        -:   13:!-------------------------------------------------------------------------------
+        -:   14:
+        -:   15:MODULE mo_adjust
+        -:   16:
+        -:   17:  USE mo_kind   ,ONLY: jprb=>wp     , &
+        -:   18:    & jpim=>i4
+        -:   19:
+        -:   20:!  USE yomhook   ,ONLY : lhook,   dr_hook
+        -:   21:
+        -:   22:   USE mo_cufunctions, ONLY: foealfa, foeewmcu, foeewm,     &
+        -:   23:     & foeldcpmcu, foeewmcu,foedem,   &
+        -:   24:     & foealfcu,foedemcu, foeldcpm,   &
+        -:   25:     & foeles_v,foeies_v, foeewmcu_v, &
+        -:   26:     & foeewm_v , foeewl, foeewi
+        -:   27:
+        -:   28:   !  USE YOMCST   , ONLY : RETV     ,RLVTT    ,RLSTT    ,RTT
+        -:   29:
+        -:   30:   !  USE YOETHF   , ONLY : R2ES     ,R3LES    ,R3IES    ,R4LES    ,&
+        -:   31:   !&                       R4IES    ,R5LES    ,R5IES    ,R5ALVCP  ,&
+        -:   32:   !&                       R5ALSCP  ,RALVDCP  ,RALSDCP  ,RTWAT    ,&
+        -:   33:   !&                       RTICE    ,RTICECU  ,RTWAT_RTICE_R      ,&
+        -:   34:   !&                       RTWAT_RTICECU_R
+        -:   35:
+        -:   36:   USE mo_cuparameters, ONLY : r2es     ,r3les    ,r3ies    ,r4les    ,&
+        -:   37:     &                         r4ies    ,r5alvcp                      ,&
+        -:   38:     &                         r5alscp  ,ralvdcp  ,ralsdcp            ,&
+        -:   39:     &                         lphylin  ,rlptrc   ,rlpal1   ,rlpal2   ,&
+        -:   40:     &                         retv     ,rtt                          ,&
+        -:   41:     &                         lhook    ,dr_hook                      ,&
+        -:   42:     &                         vdiv     ,vexp     ,vrec
+        -:   43:
+        -:   44:   IMPLICIT NONE
+        -:   45:
+        -:   46:   PRIVATE
+        -:   47:
+        -:   48:
+        -:   49:
+        -:   50:   !     ------------------------------------------------------------
+        -:   51:
+        -:   52:   PUBLIC :: satur, cuadjtq, cuadjtqs
+        -:   53:
+        -:   54:
+        -:   55:
+        -:   56: CONTAINS
+        -:   57:
+function __mo_adjust_MOD_satur called 36 returned 100% blocks executed 53%
+       36:   58:   SUBROUTINE satur ( kidia , kfdia , klon, ktdia  , klev,&
+       36:   59:     & paprsf, pt, pqv, pqsat , kflag)
+        -:   60:
+        -:   61:     !$ACC ROUTINE GANG
+        -:   62:
+        -:   63:     !>
+        -:   64:     !! Description:
+        -:   65:
+        -:   66:     !! **   *SATUR* -  COMPUTES SPECIFIC HUMIDITY AT SATURATION
+        -:   67:     !!       J.F. MAHFOUF       E.C.M.W.F.     15/05/96
+        -:   68:     !!       Modified J. HAGUE          13/01/03 MASS Vector Functions
+        -:   69:
+        -:   70:     !!       PURPOSE.
+        -:   71:     !!       --------
+        -:   72:
+        -:   73:     !!       SPECIFIC HUMIDITY AT SATURATION IS USED BY THE
+        -:   74:     !!       DIAGNOSTIC CLOUD SCHEME TO COMPUTE RELATIVE HUMIDITY
+        -:   75:     !!       AND LIQUID WATER CONTENT
+        -:   76:
+        -:   77:     !!
+        -:   78:     !! Code Description:
+        -:   79:     !!       PARAMETER     DESCRIPTION                                 UNITS
+        -:   80:     !!       ---------     -----------                                 -----
+        -:   81:     !!       INPUT PARAMETERS (INTEGER):
+        -:   82:
+        -:   83:     !!      *KIDIA*        START POINT
+        -:   84:     !!      *KFDIA*        END POINT
+        -:   85:     !!      *KLON*         NUMBER OF GRID POINTS PER PACKET
+        -:   86:     !!      *KTDIA*        START OF THE VERTICAL LOOP
+        -:   87:     !!      *KLEV*         NUMBER OF LEVELS
+        -:   88:
+        -:   89:     !!       INPUT PARAMETERS (REAL):
+        -:   90:
+        -:   91:     !!      *PAPRSF*        PRESSURE ON FULL LEVELS                      PA
+        -:   92:     !!      *PT*            TEMPERATURE AT T-DT                          K
+        -:   93:     !!      *PQV*           specific humidity AT T-DT                          K
+        -:   94:
+        -:   95:     !!       INPUT PARAMETERS (INTEGER):
+        -:   96:
+        -:   97:     !!      *KFLAG*         FLAG TO DETECT CALL FROM
+        -:   98:
+        -:   99:     !!                      CONVECTION  KFLAG=1
+        -:  100:     !!                      OTHER       KFLAG=2
+        -:  101:
+        -:  102:     !!       OUTPUT PARAMETER (REAL):
+        -:  103:
+        -:  104:     !!      *PQSAT*         SATURATION SPECIFIC HUMIDITY                 KG/KG
+        -:  105:
+        -:  106:     !-------------------------------------------------------------------------
+        -:  107:
+        -:  108:     !USE PARKIND1  ,ONLY : JPIM     ,JPRB
+        -:  109:     !USE YOMHOOK   ,ONLY : LHOOK,   DR_HOOK
+        -:  110:
+        -:  111:     !USE YOMCST   , ONLY : RETV     ,RLVTT    ,RLSTT    ,RTT
+        -:  112:     !USE YOETHF   , ONLY : R2ES     ,R3LES    ,R3IES    ,R4LES    ,&
+        -:  113:     ! & R4IES    ,R5LES    ,R5IES    ,R5ALVCP  ,R5ALSCP  ,&
+        -:  114:     ! & RALVDCP  ,RALSDCP  ,RTWAT    ,RTICE    ,RTICECU  ,&
+        -:  115:     ! & RTWAT_RTICE_R      ,RTWAT_RTICECU_R
+        -:  116:
+        -:  117:     !USE YOEPHLI  , ONLY : LPHYLIN
+        -:  118:     !USE YOMJFH   , ONLY : N_VMASS
+        -:  119:
+        -:  120:     IMPLICIT NONE
+        -:  121:
+        -:  122:     INTEGER(KIND=jpim),INTENT(in)    :: klon
+        -:  123:     INTEGER(KIND=jpim),INTENT(in)    :: klev
+        -:  124:     INTEGER(KIND=jpim),INTENT(in)    :: kidia
+        -:  125:     INTEGER(KIND=jpim),INTENT(in)    :: kfdia
+        -:  126:     INTEGER(KIND=jpim),INTENT(in)    :: ktdia
+        -:  127:     REAL(KIND=jprb)   ,INTENT(in)    :: paprsf(klon,klev)
+        -:  128:     REAL(KIND=jprb)   ,INTENT(in)    :: pt(klon,klev)
+        -:  129:     REAL(KIND=jprb)   ,INTENT(in)    :: pqv(klon,klev)
+        -:  130:     REAL(KIND=jprb)   ,INTENT(inout) :: pqsat(klon,klev)
+        -:  131:     INTEGER(KIND=jpim),INTENT(in)    :: kflag
+        -:  132:
+        -:  133:     INTEGER(KIND=jpim) :: jk, jl, jlen
+        -:  134:
+        -:  135:     REAL(KIND=jprb) :: zcor, zew, zfoeew, zqmax, zqs, ztarg
+        -:  136:     REAL(KIND=jprb) :: zalfa !, zfoeewl, zfoeewi
+        -:  137:     REAL(KIND=jprb) :: z_exparg1(kidia:kfdia)
+        -:  138:     REAL(KIND=jprb) :: z_exparg2(kidia:kfdia)
+        -:  139:     REAL(KIND=jprb) :: z_expout1(kidia:kfdia)
+        -:  140:     REAL(KIND=jprb) :: z_expout2(kidia:kfdia)
+        -:  141:     REAL(KIND=jprb) :: zhook_handle
+        -:  142:
+        -:  143:     !#include "fcttre.h"
+        -:  144:
+        -:  145:     !----------------------------------------------------------------------
+        -:  146:
+        -:  147:     !>*    1.           DEFINE CONSTANTS
+        -:  148:     !!                  ----------------
+        -:  149:
+        -:  150:#ifndef _OPENACC
+      36*:  151:     IF (lhook) CALL dr_hook('SATUR',0,zhook_handle)
+branch  0 taken 0 (fallthrough)
+branch  1 taken 36
+call    2 never executed
+        -:  152:#endif
+       36:  153:     zqmax=0.5_JPRB
+        -:  154:
+        -:  155:     !     *
+        -:  156:     !----------------------------------------------------------------------
+        -:  157:
+        -:  158:     !!     *    2.           CALCULATE SATURATION SPECIFIC HUMIDITY
+        -:  159:     !!                       --------------------------------------
+        -:  160:
+       36:  161:     IF (lphylin) THEN     ! linear physics: set to .FALSE. in mo_cuparameters.f90
+branch  0 taken 0 (fallthrough)
+branch  1 taken 36
+        -:  162:
+        -:  163:       !$ACC LOOP SEQ
+    #####:  164:       DO jk=ktdia,klev
+branch  0 never executed
+branch  1 never executed
+        -:  165:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(ztarg, zalfa, zfoeew, zqs, zcor)
+    #####:  166:         DO jl=kidia, kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  167:           ztarg = pt(jl,jk)
+    #####:  168:           zalfa = foealfa(ztarg)
+        -:  169:
+        -:  170:           !> KF use functions
+        -:  171:           !     ZFOEEWL = R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  172:           !      ZFOEEWI = R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  173:           !      ZFOEEW = ZALFA*ZFOEEWL+(1.0_JPRB-ZALFA)*ZFOEEWI
+    #####:  174:           zfoeew = zalfa*foeewl(ztarg)+(1.0_JPRB-zalfa)*foeewi(ztarg)
+        -:  175:           !<KF
+        -:  176:
+    #####:  177:           zqs    = zfoeew/paprsf(jl,jk)
+    #####:  178:           IF (zqs > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  179:             zqs=zqmax
+        -:  180:           ENDIF
+    #####:  181:           zcor = 1.0_JPRB/(1.0_JPRB-retv*pqv(jl,jk))
+    #####:  182:           pqsat(jl,jk)=zqs*zcor
+        -:  183:         ENDDO
+        -:  184:       ENDDO
+        -:  185:
+        -:  186:     ELSE
+        -:  187:
+        -:  188:       !$ACC LOOP SEQ
+     2024:  189:       DO jk=ktdia,klev
+branch  0 taken 1988 (fallthrough)
+branch  1 taken 36
+        -:  190:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zew, zqs, zcor)
+    15060:  191:         DO jl=kidia, kfdia
+branch  0 taken 13036 (fallthrough)
+branch  1 taken 1988
+    13036:  192:           IF(kflag == 1) THEN
+branch  0 taken 13036 (fallthrough)
+branch  1 taken 0
+    13036:  193:             zew  = foeewmcu(pt(jl,jk))
+        -:  194:           ELSE
+    #####:  195:             zew  = foeewm(pt(jl,jk))
+        -:  196:           ENDIF
+    13036:  197:           zqs  = zew/paprsf(jl,jk)
+    13036:  198:           zqs  = MIN(zqmax,zqs)
+branch  0 taken 12844 (fallthrough)
+branch  1 taken 192
+        -:  199:           ! Modification, GZ (2014-07-23): define qv_sat as qv/RH, implying that the qv_sat in the
+        -:  200:           ! denominator needs to be replaced with qv
+    13036:  201:           zcor = 1.0_JPRB/(1.0_JPRB-retv*pqv(jl,jk))
+    15024:  202:           pqsat(jl,jk)=zqs*zcor
+        -:  203:         ENDDO
+        -:  204:       ENDDO
+        -:  205:
+        -:  206:     ENDIF
+        -:  207:
+        -:  208:#ifndef _OPENACC
+      36*:  209:     IF (lhook) CALL dr_hook('SATUR',1,zhook_handle)
+branch  0 taken 0 (fallthrough)
+branch  1 taken 36
+call    2 never executed
+        -:  210:#endif
+        -:  211:
+       36:  212:   END SUBROUTINE satur
+        -:  213:
+        -:  214:
+        -:  215:   !!#ifdef RS6K
+        -:  216:   !!@PROCESS HOT NOSTRICT
+        -:  217:   !!#endif
+        -:  218:   !
+function __mo_adjust_MOD_cuadjtq called 7289 returned 100% blocks executed 40%
+     7289:  219:   SUBROUTINE cuadjtq &
+        -:  220:     & (kidia,    kfdia,    klon,    klev,&
+        -:  221:     & kk,&
+     7289:  222:     & psp,      pt,       pq,       ldflag,   kcall)
+        -:  223:
+        -:  224:     !$ACC ROUTINE GANG
+        -:  225:
+        -:  226:     !!
+        -:  227:     !! Description:
+        -:  228:     !!          M.TIEDTKE         E.C.M.W.F.     12/89
+        -:  229:
+        -:  230:     !!          MODIFICATIONS
+        -:  231:     !!          -------------
+        -:  232:     !!          D.SALMOND         CRAY(UK))      12/8/91
+        -:  233:     !!          J.J. MORCRETTE    ECMWF          92-09-18   Update to Cy44
+        -:  234:     !!          J.F. MAHFOUF      ECMWF          96-06-11   Smoothing option
+        -:  235:     !!          D.SALMOND & M.HAMRUD ECMWF       99-06-04   Optimisation
+        -:  236:     !!          J.HAGUE                          03-01-13   MASS Vector Functions
+        -:  237:     !!          J.HAGUE                          03-07-07   More MASS V.F.
+        -:  238:     !!        M.Hamrud              01-Oct-2003 CY28 Cleaning
+        -:  239:     !!        J.Hague & D.Salmond   22-Nov-2005 Optimisations
+        -:  240:
+        -:  241:     !!          PURPOSE.
+        -:  242:     !!          --------
+        -:  243:     !!          TO PRODUCE T,Q AND L VALUES FOR CLOUD ASCENT
+        -:  244:     !!
+        -:  245:     !!          INPUT ARE UNADJUSTED T AND Q VALUES,
+        -:  246:     !!         IT RETURNS ADJUSTED VALUES OF T AND Q
+        -:  247:     !!
+        -:  248:     !! Code Description:
+        -:  249:     !!     PARAMETER     DESCRIPTION                                   UNITS
+        -:  250:     !!     ---------     -----------                                   -----
+        -:  251:     !!     INPUT PARAMETERS (INTEGER):
+        -:  252:
+        -:  253:     !!    *KIDIA*        START POINT
+        -:  254:     !!    *KFDIA*        END POINT
+        -:  255:     !!    *KLON*         NUMBER OF GRID POINTS PER PACKET
+        -:  256:     !!   *KLEV*         NUMBER OF LEVELS
+        -:  257:     !!    *KK*           LEVEL
+        -:  258:     !!    *KCALL*        DEFINES CALCULATION AS
+        -:  259:     !!                     KCALL=0  ENV. T AND QS IN*CUINI*
+        -:  260:     !!                      KCALL=1  CONDENSATION IN UPDRAFTS  (E.G. CUBASE, CUASC)
+        -:  261:     !!                      KCALL=2  EVAPORATION IN DOWNDRAFTS (E.G. CUDLFS,CUDDRAF)
+        -:  262:
+        -:  263:     !!    INPUT PARAMETERS (LOGICAL):
+        -:  264:
+        -:  265:     !!    *LDLAND*       LAND-SEA MASK (.TRUE. FOR LAND POINTS)
+        -:  266:
+        -:  267:     !!     INPUT PARAMETERS (REAL):
+        -:  268:
+        -:  269:     !!    *PSP*          PRESSURE                                        PA
+        -:  270:
+        -:  271:     !!     UPDATED PARAMETERS (REAL):
+        -:  272:
+        -:  273:     !!    *PT*           TEMPERATURE                                     K
+        -:  274:     !!    *PQ*           SPECIFIC HUMIDITY                             KG/KG
+        -:  275:
+        -:  276:     !!          EXTERNALS
+        -:  277:     !!          ---------
+        -:  278:     !!          3 LOOKUP TABLES ( TLUCUA, TLUCUB, TLUCUC )
+        -:  279:     !!         FOR CONDENSATION CALCULATIONS.
+        -:  280:     !!         THE TABLES ARE INITIALISED IN *SUPHEC*.
+        -:  281:     !
+        -:  282:     !----------------------------------------------------------------------
+        -:  283:
+        -:  284:     !USE PARKIND1  ,ONLY : JPIM     ,JPRB
+        -:  285:     !USE YOMHOOK   ,ONLY : LHOOK,   DR_HOOK
+        -:  286:
+        -:  287:     !USE YOMCST   , ONLY : RETV     ,RLVTT    ,RLSTT    ,RTT
+        -:  288:     !USE YOETHF   , ONLY : R2ES     ,R3LES    ,R3IES    ,R4LES    ,&
+        -:  289:     ! & R4IES    ,R5LES    ,R5IES    ,R5ALVCP  ,R5ALSCP  ,&
+        -:  290:     ! & RALVDCP  ,RALSDCP  ,RTWAT    ,RTICE    ,RTICECU  ,&
+        -:  291:     ! & RTWAT_RTICE_R      ,RTWAT_RTICECU_R
+        -:  292:     !USE YOEPHLI  , ONLY : LPHYLIN  ,RLPTRC   ,RLPAL1   ,RLPAL2
+        -:  293:     !USE YOMJFH   , ONLY : N_VMASS
+        -:  294:
+        -:  295:     IMPLICIT NONE
+        -:  296:
+        -:  297:     INTEGER(KIND=jpim),INTENT(in)    :: klon
+        -:  298:     INTEGER(KIND=jpim),INTENT(in)    :: klev
+        -:  299:     INTEGER(KIND=jpim),INTENT(in)    :: kidia
+        -:  300:     INTEGER(KIND=jpim),INTENT(in)    :: kfdia
+        -:  301:     INTEGER(KIND=jpim),INTENT(in)    :: kk
+        -:  302:     REAL(KIND=jprb)   ,INTENT(in)    :: psp(klon)
+        -:  303:     REAL(KIND=jprb)   ,INTENT(inout) :: pt(klon,klev)
+        -:  304:     REAL(KIND=jprb)   ,INTENT(inout) :: pq(klon,klev)
+        -:  305:     LOGICAL           ,INTENT(in)    :: ldflag(klon)
+        -:  306:     INTEGER(KIND=jpim),INTENT(in)    :: kcall
+        -:  307:     INTEGER(KIND=jpim) :: jl, jlen
+        -:  308:
+        -:  309:     REAL(KIND=jprb) :: z1s, z2s, zcond,zcond1, zcor,      &
+        -:  310:       &                zoealfa, zqmax, zqsat, ztarg, zqp
+        -:  311:     REAL(KIND=jprb) :: pt1, pq1
+        -:  312:!     REAL(KIND=jprb) :: zfoeewi, zfoeewl
+        -:  313:
+        -:  314:     REAL(KIND=jprb) :: zl, zi, zf
+        -:  315:
+        -:  316:     !#include "fcttre.h"
+        -:  317:
+        -:  318:     !     STATEMENT FUNCTIONS
+        -:  319:     !REAL_B :: FOEALFAJ,FOEDEMJ,FOELDCPMJ,FOEEWMJ
+        -:  320:
+        -:  321:     REAL(KIND=jprb) :: minj, x, y
+        -:  322:     REAL(KIND=jprb) :: zhook_handle
+        -:  323:
+        -:  324:     minj(x,y) = y - 0.5_JPRB*(ABS(x-y)-(x-y))
+        -:  325:
+        -:  326:     !----------------------------------------------------------------------
+        -:  327:
+        -:  328:     !     1.           DEFINE CONSTANTS
+        -:  329:     !                  ----------------
+        -:  330:
+        -:  331:#ifndef _OPENACC
+    7289*:  332:     IF (lhook) CALL dr_hook('CUADJTQ',0,zhook_handle)
+branch  0 taken 0 (fallthrough)
+branch  1 taken 7289
+call    2 never executed
+        -:  333:#endif
+        -:  334:
+     7289:  335:     zqmax=0.5_JPRB
+        -:  336:
+        -:  337:
+        -:  338:     !*********************************************
+     7289:  339:     IF (.NOT.lphylin) THEN
+branch  0 taken 7289 (fallthrough)
+branch  1 taken 0
+        -:  340:     !*********************************************
+        -:  341:
+        -:  342:       !     2.           CALCULATE CONDENSATION AND ADJUST T AND Q ACCORDINGLY
+        -:  343:       !                  -----------------------------------------------------
+        -:  344:
+        -:  345:
+     7289:  346:       IF (kcall == 1 ) THEN
+branch  0 taken 3672 (fallthrough)
+branch  1 taken 3617
+        -:  347:
+        -:  348:!DIR$ IVDEP
+        -:  349:!$NEC sparse
+        -:  350:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zl, zi, zqsat, zcor, zf, zcond, zcond1)
+    29000:  351:         DO jl=kidia,kfdia
+branch  0 taken 25328 (fallthrough)
+branch  1 taken 3672
+    29000:  352:           IF(ldflag(jl)) THEN
+branch  0 taken 14033 (fallthrough)
+branch  1 taken 11295
+    14033:  353:             zqp    =1.0_JPRB/psp(jl)
+        -:  354:             !       ZQSAT=FOEEWMCU(PT(JL,KK))*ZQP
+        -:  355:             ! FOEEWMCU ( PTARE ) = R2ES *&
+        -:  356:             !  &(FOEALFCU(PTARE)*EXP(R3LES*(PTARE-RTT)/(PTARE-R4LES))+&
+        -:  357:             !  &(1.0_JPRB-FOEALFCU(PTARE))*EXP(R3IES*(PTARE-RTT)/(PTARE-R4IES)))
+    14033:  358:             zl=1.0_JPRB/(pt(jl,kk)-r4les)
+    14033:  359:             zi=1.0_JPRB/(pt(jl,kk)-r4ies)
+        -:  360:             zqsat=r2es *(foealfcu(pt(jl,kk))*EXP(r3les*(pt(jl,kk)-rtt)*zl)+&
+    14033:  361:               & (1.0_JPRB-foealfcu(pt(jl,kk)))*EXP(r3ies*(pt(jl,kk)-rtt)*zi))
+    14033:  362:             zqsat=zqsat*zqp
+    14033:  363:             zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 taken 13781 (fallthrough)
+branch  1 taken 252
+    14033:  364:             zcor=1.0_JPRB-retv*zqsat
+        -:  365:             !       ZCOND=(PQ(JL,KK)*ZCOR**2-ZQSAT*ZCOR)/(ZCOR**2+ZQSAT*FOEDEMCU(PT(JL,KK)))
+        -:  366:             ! FOEDEMCU ( PTARE )=FOEALFCU(PTARE)*R5ALVCP*(1.0_JPRB/(PTARE-R4LES)**2)+&
+        -:  367:             !   &(1.0_JPRB-FOEALFCU(PTARE))*R5ALSCP*(1.0_JPRB/(PTARE-R4IES)**2)
+        -:  368:             zf=foealfcu(pt(jl,kk))*r5alvcp*zl**2 + &
+    14033:  369:               & (1.0_JPRB-foealfcu(pt(jl,kk)))*r5alscp*zi**2
+    14033:  370:             zcond=(pq(jl,kk)*zcor**2-zqsat*zcor)/(zcor**2+zqsat*zf)
+        -:  371:             !       ZCOND=MAX(ZCOND,0.0_JPRB)
+    14033:  372:             IF(zcond > 0.0_JPRB)THEN
+branch  0 taken 4278 (fallthrough)
+branch  1 taken 9755
+     4278:  373:               pt(jl,kk)=pt(jl,kk)+foeldcpmcu(pt(jl,kk))*zcond
+     4278:  374:               pq(jl,kk)=pq(jl,kk)-zcond
+        -:  375:               !         ZQSAT=FOEEWMCU(PT(JL,KK))*ZQP
+     4278:  376:               zl=1.0_JPRB/(pt(jl,kk)-r4les)
+     4278:  377:               zi=1.0_JPRB/(pt(jl,kk)-r4ies)
+        -:  378:               zqsat=r2es *(foealfcu(pt(jl,kk))*EXP(r3les*(pt(jl,kk)-rtt)*zl)+&
+     4278:  379:                 & (1.0_JPRB-foealfcu(pt(jl,kk)))*EXP(r3ies*(pt(jl,kk)-rtt)*zi))
+     4278:  380:               zqsat=zqsat*zqp
+     4278:  381:               zqsat=minj(0.5_JPRB,zqsat)
+     4278:  382:               zcor=1.0_JPRB-retv*zqsat
+        -:  383:               !         ZCOND1=(PQ(JL,KK)*ZCOR**2-ZQSAT*ZCOR)/(ZCOR**2+ZQSAT*FOEDEMCU(PT(JL,KK)))
+        -:  384:               zf=foealfcu(pt(jl,kk))*r5alvcp*zl**2 + &
+     4278:  385:                 & (1.0_JPRB-foealfcu(pt(jl,kk)))*r5alscp*zi**2
+     4278:  386:               zcond1=(pq(jl,kk)*zcor**2-zqsat*zcor)/(zcor**2+zqsat*zf)
+    4278*:  387:               IF(zcond ==  0.0_JPRB)zcond1=0.0_JPRB
+branch  0 taken 0 (fallthrough)
+branch  1 taken 4278
+     4278:  388:               pt(jl,kk)=pt(jl,kk)+foeldcpmcu(pt(jl,kk))*zcond1
+     4278:  389:               pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  390:             ENDIF
+        -:  391:           ENDIF
+        -:  392:         ENDDO
+        -:  393:       ENDIF  ! kcall == 1
+        -:  394:
+     7289:  395:       IF(kcall == 2) THEN
+branch  0 taken 1773 (fallthrough)
+branch  1 taken 5516
+        -:  396:
+        -:  397:!DIR$ IVDEP
+        -:  398:!OCL NOVREC
+        -:  399:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zqsat, zcor, zcond, zcond1)
+    13756:  400:         DO jl=kidia,kfdia
+branch  0 taken 11983 (fallthrough)
+branch  1 taken 1773
+    13756:  401:           IF(ldflag(jl)) THEN
+branch  0 taken 7753 (fallthrough)
+branch  1 taken 4230
+     7753:  402:             zqp    =1.0_JPRB/psp(jl)
+     7753:  403:             zqsat=foeewmcu(pt(jl,kk))*zqp
+     7753:  404:             zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 taken 7501 (fallthrough)
+branch  1 taken 252
+     7753:  405:             zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+     7753:  406:             zqsat=zqsat*zcor
+     7753:  407:             zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedemcu(pt(jl,kk)))
+     7753:  408:             zcond=MIN(zcond,0.0_JPRB)
+branch  0 taken 1584 (fallthrough)
+branch  1 taken 6169
+     7753:  409:             pt(jl,kk)=pt(jl,kk)+foeldcpmcu(pt(jl,kk))*zcond
+     7753:  410:             pq(jl,kk)=pq(jl,kk)-zcond
+     7753:  411:             zqsat=foeewmcu(pt(jl,kk))*zqp
+     7753:  412:             zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 taken 7569 (fallthrough)
+branch  1 taken 184
+     7753:  413:             zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+     7753:  414:             zqsat=zqsat*zcor
+     7753:  415:             zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedemcu(pt(jl,kk)))
+     7753:  416:             IF(zcond == 0.0_JPRB)zcond1=MIN(zcond1,0.0_JPRB)
+branch  0 taken 1584 (fallthrough)
+branch  1 taken 6169
+branch  2 taken 1584 (fallthrough)
+branch  3 taken 0
+     7753:  417:             pt(jl,kk)=pt(jl,kk)+foeldcpmcu(pt(jl,kk))*zcond1
+     7753:  418:             pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  419:           ENDIF
+        -:  420:         ENDDO
+        -:  421:       ENDIF  ! kcall == 2
+        -:  422:
+     7289:  423:       IF(kcall == 0) THEN
+branch  0 taken 0 (fallthrough)
+branch  1 taken 7289
+        -:  424:
+        -:  425:!DIR$ IVDEP
+        -:  426:!OCL NOVREC
+        -:  427:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zqsat, zcor, zcond1)
+    #####:  428:         DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  429:           zqp    =1.0_JPRB/psp(jl)
+    #####:  430:           zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  431:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  432:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  433:           zqsat=zqsat*zcor
+    #####:  434:           zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  435:           pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond1
+    #####:  436:           pq(jl,kk)=pq(jl,kk)-zcond1
+    #####:  437:           zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  438:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  439:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  440:           zqsat=zqsat*zcor
+    #####:  441:           zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  442:           pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond1
+    #####:  443:           pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  444:         ENDDO
+        -:  445:       ENDIF  ! kcall == 0
+        -:  446:
+     7289:  447:       IF(kcall == 4 )THEN
+branch  0 taken 0 (fallthrough)
+branch  1 taken 7289
+        -:  448:
+        -:  449:!DIR$ IVDEP
+        -:  450:!OCL NOVREC
+        -:  451:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zqsat, zcor, zcond, zcond1)
+    #####:  452:         DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  453:           IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  454:             zqp    =1.0_JPRB/psp(jl)
+    #####:  455:             zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  456:             zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  457:             zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  458:             zqsat=zqsat*zcor
+    #####:  459:             zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  460:             pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond
+    #####:  461:             pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  462:             zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  463:             zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  464:             zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  465:             zqsat=zqsat*zcor
+    #####:  466:             zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  467:             pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond1
+    #####:  468:             pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  469:           ENDIF
+        -:  470:         ENDDO
+        -:  471:       ENDIF  ! kcall == 4
+        -:  472:
+     7289:  473:       IF(kcall == 5) THEN  ! Same as 4 but with LDFLAG all true
+branch  0 taken 0 (fallthrough)
+branch  1 taken 7289
+        -:  474:
+        -:  475:!DIR$ IVDEP
+        -:  476:!OCL NOVREC
+        -:  477:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zqsat, zcor, zcond, zcond1)
+    #####:  478:         DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  479:           zqp    =1.0_JPRB/psp(jl)
+    #####:  480:           zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  481:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  482:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  483:           zqsat=zqsat*zcor
+    #####:  484:           zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  485:           pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond
+    #####:  486:           pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  487:           zqsat=foeewm(pt(jl,kk))*zqp
+    #####:  488:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  489:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  490:           zqsat=zqsat*zcor
+    #####:  491:           zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedem(pt(jl,kk)))
+    #####:  492:           pt(jl,kk)=pt(jl,kk)+foeldcpm(pt(jl,kk))*zcond1
+    #####:  493:           pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  494:         ENDDO
+        -:  495:
+        -:  496:       ENDIF     ! kcall == 5
+        -:  497:
+     7289:  498:       IF(kcall == 3) THEN
+branch  0 taken 1844 (fallthrough)
+branch  1 taken 5445
+        -:  499:
+        -:  500:!DIR$ IVDEP
+        -:  501:!OCL NOVREC
+        -:  502:         !$ACC LOOP GANG(STATIC: 1) VECTOR PRIVATE(zqp, zqsat, zcor, zcond1, pt1, pq1)
+    13872:  503:         DO jl=kidia,kfdia
+branch  0 taken 12028 (fallthrough)
+branch  1 taken 1844
+    12028:  504:           zqp    =1.0_JPRB/psp(jl)
+    12028:  505:           zqsat=foeewmcu(pt(jl,kk))*zqp
+    12028:  506:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 taken 11836 (fallthrough)
+branch  1 taken 192
+    12028:  507:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    12028:  508:           zqsat=zqsat*zcor
+    12028:  509:           zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*foedemcu(pt(jl,kk)))
+    12028:  510:           pt1=pt(jl,kk)+foeldcpmcu(pt(jl,kk))*zcond1
+    12028:  511:           pq1=pq(jl,kk)-zcond1
+    12028:  512:           zqsat=foeewmcu(pt1)*zqp
+    12028:  513:           zqsat=MIN(0.5_JPRB,zqsat)
+branch  0 taken 11888 (fallthrough)
+branch  1 taken 140
+    12028:  514:           zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    12028:  515:           zqsat=zqsat*zcor
+    12028:  516:           zcond1=(pq1-zqsat)/(1.0_JPRB+zqsat*zcor*foedemcu(pt1))
+    12028:  517:           pt(jl,kk)=pt1+foeldcpmcu(pt1)*zcond1
+    13872:  518:           pq(jl,kk)=pq1-zcond1
+        -:  519:         ENDDO
+        -:  520:
+        -:  521:       ENDIF     ! kcall == 3
+        -:  522:
+        -:  523:     !*********************************************
+        -:  524:     ELSE   ! lphylin
+        -:  525:     !*********************************************
+        -:  526:     ! US not ported to GPUs, because lphylin is set to .FALSE.
+        -:  527:
+        -:  528:      !     2.           CALCULATE CONDENSATION AND ADJUST T AND Q ACCORDINGLY
+        -:  529:      !                  -----------------------------------------------------
+        -:  530:
+    #####:  531:      IF (kcall == 1 ) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  532:
+        -:  533:!DIR$ IVDEP
+        -:  534:!OCL NOVREC
+    #####:  535:        DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  536:          IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  537:            zqp    =1.0_JPRB/psp(jl)
+    #####:  538:            ztarg=pt(jl,kk)
+    #####:  539:            zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  540:            !> KF use available functions
+        -:  541:            !       ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  542:            !        ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  543:            !       ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  544:            zqsat=zqp    *(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  545:            !<KF
+        -:  546:
+    #####:  547:            z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  548:            zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  549:
+    #####:  550:            zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  551:            zqsat=zqsat*zcor
+        -:  552:
+        -:  553:            z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  554:              & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  555:            zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  556:
+    #####:  557:            zcond=MAX(zcond,0.0_JPRB)
+branch  0 never executed
+branch  1 never executed
+        -:  558:
+    #####:  559:            IF(zcond /= 0.0_JPRB) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  560:
+        -:  561:              pt(jl,kk)=pt(jl,kk)+&
+    #####:  562:                & (zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond
+    #####:  563:              pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  564:              ztarg=pt(jl,kk)
+    #####:  565:              zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  566:              !> KF use available functions
+        -:  567:              !          ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  568:              !          ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  569:              !          ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  570:              zqsat=zqp    *(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  571:              !<KF
+    #####:  572:              z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  573:              zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  574:
+    #####:  575:              zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  576:              zqsat=zqsat*zcor
+        -:  577:
+        -:  578:              z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  579:                & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  580:              zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  581:
+    #####:  582:              pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond1
+        -:  583:
+    #####:  584:              pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  585:            ENDIF
+        -:  586:          ENDIF
+        -:  587:        ENDDO
+        -:  588:
+        -:  589:      ENDIF
+        -:  590:
+    #####:  591:      IF(kcall == 2) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  592:
+        -:  593:!DIR$ IVDEP
+        -:  594:!OCL NOVREC
+    #####:  595:        DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  596:          IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  597:            zqp    =1.0_JPRB/psp(jl)
+        -:  598:
+    #####:  599:            ztarg=pt(jl,kk)
+    #####:  600:            zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  601:            !>KF
+        -:  602:            !        ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  603:            !        ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  604:            !        ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  605:            zqsat=zqp *(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  606:            !<KF
+    #####:  607:            z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  608:            zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  609:
+    #####:  610:            zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  611:            zqsat=zqsat*zcor
+        -:  612:
+        -:  613:            z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  614:              & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  615:            zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  616:
+    #####:  617:            zcond=MIN(zcond,0.0_JPRB)
+branch  0 never executed
+branch  1 never executed
+        -:  618:
+    #####:  619:            IF(zcond /= 0.0_JPRB) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  620:
+        -:  621:              pt(jl,kk)=pt(jl,kk)+&
+    #####:  622:                & (zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond
+    #####:  623:              pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  624:              ztarg=pt(jl,kk)
+    #####:  625:              zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  626:              !>KF
+        -:  627:              !          ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  628:              !          ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  629:              !          ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  630:              zqsat=zqp*(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  631:              !<KF
+    #####:  632:              z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  633:              zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  634:
+    #####:  635:              zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  636:              zqsat=zqsat*zcor
+        -:  637:
+        -:  638:              z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  639:                & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  640:              zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  641:
+    #####:  642:              pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond1
+        -:  643:
+    #####:  644:              pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  645:            ENDIF
+        -:  646:          ENDIF
+        -:  647:        ENDDO
+        -:  648:
+        -:  649:      ENDIF
+        -:  650:
+    #####:  651:      IF(kcall == 0) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  652:
+        -:  653:!DIR$ IVDEP
+        -:  654:!OCL NOVREC
+    #####:  655:        DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  656:          zqp    =1.0_JPRB/psp(jl)
+        -:  657:
+    #####:  658:          ztarg=pt(jl,kk)
+    #####:  659:          zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  660:          !>KF
+        -:  661:          !      ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  662:          !      ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  663:          !      ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  664:          zqsat=zqp*(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  665:          !>KF
+    #####:  666:          z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  667:          zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  668:
+    #####:  669:          zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  670:          zqsat=zqsat*zcor
+        -:  671:
+        -:  672:          z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  673:            & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  674:          zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  675:
+    #####:  676:          pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond1
+        -:  677:
+    #####:  678:          pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  679:
+    #####:  680:          ztarg=pt(jl,kk)
+    #####:  681:          zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  682:          !>KF
+        -:  683:          !      ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  684:          !      ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  685:          !      ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  686:          zqsat=zqp*(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  687:          !KF
+    #####:  688:          z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  689:          zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  690:
+    #####:  691:          zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  692:          zqsat=zqsat*zcor
+        -:  693:
+        -:  694:          z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  695:            & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  696:          zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  697:
+    #####:  698:          pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond1
+        -:  699:
+    #####:  700:          pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  701:        ENDDO
+        -:  702:
+        -:  703:      ENDIF
+        -:  704:
+    #####:  705:      IF(kcall == 4) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  706:
+        -:  707:!DIR$ IVDEP
+        -:  708:!OCL NOVREC
+    #####:  709:        DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  710:          IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  711:            zqp    =1.0_JPRB/psp(jl)
+        -:  712:
+    #####:  713:            ztarg=pt(jl,kk)
+    #####:  714:            zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  715:            !>KF
+        -:  716:            !        ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  717:            !        ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  718:            !        ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  719:            zqsat=zqp *(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  720:            !KF
+    #####:  721:            z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  722:            zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  723:
+    #####:  724:            zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  725:            zqsat=zqsat*zcor
+        -:  726:
+        -:  727:            z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  728:              & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  729:            zcond=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  730:
+    #####:  731:            pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond
+        -:  732:
+    #####:  733:            pq(jl,kk)=pq(jl,kk)-zcond
+        -:  734:
+    #####:  735:            ztarg=pt(jl,kk)
+    #####:  736:            zoealfa=0.5_JPRB*(TANH(rlpal1*(ztarg-rlptrc))+1.0_JPRB)
+        -:  737:            !>KF
+        -:  738:            !        ZFOEEWL=R2ES*EXP(R3LES*(ZTARG-RTT)/(ZTARG-R4LES))
+        -:  739:            !        ZFOEEWI=R2ES*EXP(R3IES*(ZTARG-RTT)/(ZTARG-R4IES))
+        -:  740:            !        ZQSAT=ZQP    *(ZOEALFA*ZFOEEWL+(1.0_JPRB-ZOEALFA)*ZFOEEWI)
+    #####:  741:            zqsat=zqp *(zoealfa*foeewl(ztarg)+(1.0_JPRB-zoealfa)*foeewi(ztarg))
+        -:  742:            !KF
+    #####:  743:            z1s=TANH(rlpal2*(zqsat-zqmax))
+    #####:  744:            zqsat=0.5_JPRB*((1.0_JPRB-z1s)*zqsat+(1.0_JPRB+z1s)*zqmax)
+        -:  745:
+    #####:  746:            zqsat=MIN(zqmax,zqsat)
+branch  0 never executed
+branch  1 never executed
+    #####:  747:            zcor=1.0_JPRB/(1.0_JPRB-retv  *zqsat)
+    #####:  748:            zqsat=zqsat*zcor
+        -:  749:
+        -:  750:            z2s=    zoealfa *r5alvcp*(1.0_JPRB/(ztarg-r4les)**2)+&
+    #####:  751:              & (1.0_JPRB-zoealfa)*r5alscp*(1.0_JPRB/(ztarg-r4ies)**2)
+    #####:  752:            zcond1=(pq(jl,kk)-zqsat)/(1.0_JPRB+zqsat*zcor*z2s)
+        -:  753:
+    #####:  754:            pt(jl,kk)=pt(jl,kk)+(zoealfa*ralvdcp+(1.0_JPRB-zoealfa)*ralsdcp)*zcond1
+        -:  755:
+    #####:  756:            pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  757:          ENDIF
+        -:  758:        ENDDO
+        -:  759:
+        -:  760:      ENDIF
+        -:  761:
+        -:  762:     !*********************************************
+        -:  763:     ENDIF  ! lphylin
+        -:  764:     !*********************************************
+        -:  765:
+        -:  766:#ifndef _OPENACC
+    7289*:  767:     IF (lhook) CALL dr_hook('CUADJTQ',1,zhook_handle)
+branch  0 taken 0 (fallthrough)
+branch  1 taken 7289
+call    2 never executed
+        -:  768:#endif
+        -:  769:
+     7289:  770:  END SUBROUTINE cuadjtq
+        -:  771:
+        -:  772:  !!KF  NOTE: The following routine is only called in case of linearized Physics.
+        -:  773:  !! Therefore no modifications for DWD purposes are made there
+        -:  774:  !! And also no GPU port
+        -:  775:
+        -:  776:  !
+function __mo_adjust_MOD_cuadjtqs called 0 returned 0% blocks executed 0%
+    #####:  777:  SUBROUTINE cuadjtqs &
+        -:  778:    & (kidia,    kfdia,    klon,    klev,&
+        -:  779:    & kk,&
+    #####:  780:    & psp,      pt,       pq,       ldflag,   kcall)
+        -:  781:    !
+        -:  782:    !! Description:
+        -:  783:    !!**   *CUADJTQS* - SIMPLIFIED VERSION OF MOIST ADJUSTMENT
+        -:  784:    !!     J.F. MAHFOUF      ECMWF
+        -:  785:    !!
+        -:  786:    !!     PURPOSE.
+        -:  787:    !!     --------
+        -:  788:    !!     TO PRODUCE T,Q AND L VALUES FOR CLOUD ASCENT
+        -:  789:
+        -:  790:    !! History:
+        -:  791:    !!          MODIFICATIONS
+        -:  792:    !!          -------------
+        -:  793:    !!         D.SALMOND & M.HAMRUD ECMWF       99-06-04   Optimisation
+        -:  794:    !!        M.Hamrud      01-Oct-2003 CY28 Cleaning
+        -:  795:
+        -:  796:    !!     INPUT ARE UNADJUSTED T AND Q VALUES,
+        -:  797:    !!     IT RETURNS ADJUSTED VALUES OF T AND Q
+        -:  798:
+        -:  799:    !!     PARAMETER     DESCRIPTION                                   UNITS
+        -:  800:    !!     ---------     -----------                                   -----
+        -:  801:    !!     INPUT PARAMETERS (INTEGER):
+        -:  802:
+        -:  803:    !!    *KIDIA*        START POINT
+        -:  804:    !!    *KFDIA*        END POINT
+        -:  805:    !!    *KLON*         NUMBER OF GRID POINTS PER PACKET
+        -:  806:    !!   *KLEV*         NUMBER OF LEVELS
+        -:  807:    !!    *KK*           LEVEL
+        -:  808:    !!    *KCALL*        DEFINES CALCULATION AS
+        -:  809:    !!                      KCALL=0  ENV. T AND QS IN*CUINI*
+        -:  810:    !!                      KCALL=1  CONDENSATION IN UPDRAFTS  (E.G. CUBASE, CUASC)
+        -:  811:    !!                      KCALL=2  EVAPORATION IN DOWNDRAFTS (E.G. CUDLFS,CUDDRAF)
+        -:  812:
+        -:  813:    !!     INPUT PARAMETERS (LOGICAL):
+        -:  814:
+        -:  815:    !!    *LDLAND*       LAND-SEA MASK (.TRUE. FOR LAND POINTS)
+        -:  816:
+        -:  817:    !!     INPUT PARAMETERS (REAL):
+        -:  818:
+        -:  819:    !!    *PSP*          PRESSURE                                        PA
+        -:  820:
+        -:  821:    !!     UPDATED PARAMETERS (REAL):
+        -:  822:
+        -:  823:    !!    *PT*           TEMPERATURE                                     K
+        -:  824:    !!    *PQ*           SPECIFIC HUMIDITY                             KG/KG
+        -:  825:
+        -:  826:    !!          MODIFICATIONS
+        -:  827:    !!          -------------
+        -:  828:    !!         D.SALMOND & M.HAMRUD ECMWF       99-06-04   Optimisation
+        -:  829:    !!        M.Hamrud      01-Oct-2003 CY28 Cleaning
+        -:  830:
+        -:  831:    !----------------------------------------------------------------------
+        -:  832:
+        -:  833:    !USE PARKIND1  ,ONLY : JPIM     ,JPRB
+        -:  834:    !USE YOMHOOK   ,ONLY : LHOOK,   DR_HOOK
+        -:  835:
+        -:  836:    !USE YOMCST   , ONLY : RETV     ,RLVTT    ,RLSTT    ,RTT
+        -:  837:    !USE YOETHF   , ONLY : R2ES     ,R3LES    ,R3IES    ,R4LES    ,&
+        -:  838:    ! & R4IES    ,R5LES    ,R5IES    ,R5ALVCP  ,R5ALSCP  ,&
+        -:  839:    ! & RALVDCP  ,RALSDCP  ,RTWAT    ,RTICE    ,RTICECU  ,&
+        -:  840:    ! & RTWAT_RTICE_R      ,RTWAT_RTICECU_R
+        -:  841:
+        -:  842:    IMPLICIT NONE
+        -:  843:
+        -:  844:    INTEGER(KIND=jpim),INTENT(in)    :: klon
+        -:  845:    INTEGER(KIND=jpim),INTENT(in)    :: klev
+        -:  846:    INTEGER(KIND=jpim),INTENT(in)    :: kidia
+        -:  847:    INTEGER(KIND=jpim),INTENT(in)    :: kfdia
+        -:  848:    INTEGER(KIND=jpim),INTENT(in)    :: kk
+        -:  849:    REAL(KIND=jprb)   ,INTENT(in)    :: psp(klon)
+        -:  850:    REAL(KIND=jprb)   ,INTENT(inout) :: pt(klon,klev)
+        -:  851:    REAL(KIND=jprb)   ,INTENT(inout) :: pq(klon,klev)
+        -:  852:    LOGICAL ,INTENT(in)    :: ldflag(klon)
+        -:  853:    INTEGER(KIND=jpim),INTENT(in)    :: kcall
+    #####:  854:    REAL(KIND=jprb) ::     z3es(klon),             z4es(klon),&
+    #####:  855:      & z5alcp(klon),           zaldcp(klon)
+        -:  856:
+        -:  857:    INTEGER(KIND=jpim) :: jl
+        -:  858:
+        -:  859:    REAL(KIND=jprb) :: zfoeew
+        -:  860:    REAL(KIND=jprb) :: zqmax, zqp, zcond, zcond1, ztarg, zcor, zqsat,  z2s
+        -:  861:    REAL(KIND=jprb) :: zhook_handle
+        -:  862:
+        -:  863:    !#include "fcttre.h"
+        -:  864:    !----------------------------------------------------------------------
+        -:  865:
+        -:  866:    !     1.           DEFINE CONSTANTS
+        -:  867:    !                  ----------------
+        -:  868:
+    #####:  869:    IF (lhook) CALL dr_hook('CUADJTQS',0,zhook_handle)
+branch  0 never executed
+branch  1 never executed
+call    2 never executed
+    #####:  870:    zqmax=0.5_JPRB
+        -:  871:
+        -:  872:    !     2.           CALCULATE CONDENSATION AND ADJUST T AND Q ACCORDINGLY
+        -:  873:    !                  -----------------------------------------------------
+        -:  874:
+        -:  875:    !*    ICE-WATER THERMODYNAMICAL FUNCTIONS
+        -:  876:
+    #####:  877:    DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  878:      IF (pt(jl,kk) > rtt) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  879:        z3es(jl)=r3les
+    #####:  880:        z4es(jl)=r4les
+    #####:  881:        z5alcp(jl)=r5alvcp
+    #####:  882:        zaldcp(jl)=ralvdcp
+        -:  883:      ELSE
+    #####:  884:        z3es(jl)=r3ies
+    #####:  885:        z4es(jl)=r4ies
+    #####:  886:        z5alcp(jl)=r5alscp
+    #####:  887:        zaldcp(jl)=ralsdcp
+        -:  888:      ENDIF
+        -:  889:    ENDDO
+        -:  890:
+    #####:  891:    IF (kcall == 1 ) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  892:
+        -:  893:!DIR$ IVDEP
+        -:  894:!OCL NOVREC
+    #####:  895:      DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  896:        IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  897:          zqp    =1.0_JPRB/psp(jl)
+    #####:  898:          ztarg    =pt(jl,kk)
+    #####:  899:          zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  900:          zqsat    =zqp    *zfoeew
+    #####:  901:          IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  902:            zqsat    =zqmax
+        -:  903:          ENDIF
+    #####:  904:          zcor    =1.0_JPRB/(1.0_JPRB-retv*zqsat    )
+    #####:  905:          zqsat    =zqsat    *zcor
+    #####:  906:          z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  907:          zcond    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  908:          zcond    =MAX(zcond    ,0.0_JPRB)
+branch  0 never executed
+branch  1 never executed
+        -:  909:          !     IF(ZCOND /= _ZERO_) THEN
+    #####:  910:          pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond
+    #####:  911:          pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  912:          ztarg    =pt(jl,kk)
+    #####:  913:          zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  914:          zqsat    =zqp    *zfoeew
+    #####:  915:          IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  916:            zqsat    =zqmax
+        -:  917:          ENDIF
+    #####:  918:          zcor    =1.0_JPRB/(1.0_JPRB-retv*zqsat    )
+    #####:  919:          zqsat    =zqsat    *zcor
+    #####:  920:          z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  921:          zcond1    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  922:          IF(zcond ==  0.0_JPRB)zcond1=0.0_JPRB
+branch  0 never executed
+branch  1 never executed
+    #####:  923:          pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond1
+    #####:  924:          pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  925:          !     ENDIF
+        -:  926:        ENDIF
+        -:  927:      ENDDO
+        -:  928:
+        -:  929:    ENDIF
+        -:  930:
+    #####:  931:    IF(kcall == 2) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  932:
+        -:  933:!DIR$ IVDEP
+        -:  934:!OCL NOVREC
+    #####:  935:      DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  936:        IF(ldflag(jl)) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  937:          zqp    =1.0_JPRB/psp(jl)
+    #####:  938:          ztarg    =pt(jl,kk)
+    #####:  939:          zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  940:          zqsat    =zqp    *zfoeew
+    #####:  941:          IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  942:            zqsat    =zqmax
+        -:  943:          ENDIF
+    #####:  944:          zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####:  945:          zqsat    =zqsat    *zcor
+    #####:  946:          z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  947:          zcond    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  948:          zcond    =MIN(zcond    ,0.0_JPRB)
+branch  0 never executed
+branch  1 never executed
+        -:  949:          !     IF(ZCOND /= _ZERO_) THEN
+    #####:  950:          pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond
+    #####:  951:          pq(jl,kk)=pq(jl,kk)-zcond
+    #####:  952:          ztarg    =pt(jl,kk)
+    #####:  953:          zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  954:          zqsat    =zqp    *zfoeew
+    #####:  955:          IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  956:            zqsat    =zqmax
+        -:  957:          ENDIF
+    #####:  958:          zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####:  959:          zqsat    =zqsat    *zcor
+    #####:  960:          z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  961:          zcond1    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  962:          IF(zcond ==  0.0_JPRB)zcond1=0.0_JPRB
+branch  0 never executed
+branch  1 never executed
+    #####:  963:          pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond1
+    #####:  964:          pq(jl,kk)=pq(jl,kk)-zcond1
+        -:  965:          !     ENDIF
+        -:  966:        ENDIF
+        -:  967:      ENDDO
+        -:  968:
+        -:  969:    ENDIF
+        -:  970:
+    #####:  971:    IF(kcall == 0) THEN
+branch  0 never executed
+branch  1 never executed
+        -:  972:
+        -:  973:!DIR$ IVDEP
+        -:  974:!OCL NOVREC
+    #####:  975:      DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####:  976:        zqp    =1.0_JPRB/psp(jl)
+    #####:  977:        ztarg    =pt(jl,kk)
+    #####:  978:        zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  979:        zqsat    =zqp    *zfoeew !(JL)
+    #####:  980:        IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  981:          zqsat    =zqmax
+        -:  982:        ENDIF
+    #####:  983:        zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####:  984:        zqsat    =zqsat    *zcor
+    #####:  985:        z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  986:        zcond1    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  987:        pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond1
+    #####:  988:        pq(jl,kk)=pq(jl,kk)-zcond1
+    #####:  989:        ztarg    =pt(jl,kk)
+    #####:  990:        zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####:  991:        zqsat    =zqp    *zfoeew
+    #####:  992:        IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####:  993:          zqsat    =zqmax
+        -:  994:        ENDIF
+    #####:  995:        zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####:  996:        zqsat    =zqsat    *zcor
+    #####:  997:        z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####:  998:        zcond1    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####:  999:        pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond1
+    #####: 1000:        pq(jl,kk)=pq(jl,kk)-zcond1
+        -: 1001:      ENDDO
+        -: 1002:
+        -: 1003:    ENDIF
+        -: 1004:
+    #####: 1005:    IF(kcall == 4) THEN
+branch  0 never executed
+branch  1 never executed
+        -: 1006:
+        -: 1007:!DIR$ IVDEP
+        -: 1008:!OCL NOVREC
+    #####: 1009:      DO jl=kidia,kfdia
+branch  0 never executed
+branch  1 never executed
+    #####: 1010:        zqp    =1.0_JPRB/psp(jl)
+    #####: 1011:        ztarg    =pt(jl,kk)
+    #####: 1012:        zfoeew    =r2es*EXP(z3es(jl)*(ztarg    -rtt)/(ztarg    -z4es(jl)))
+    #####: 1013:        zqsat    =zqp    *zfoeew!(JL)
+    #####: 1014:        IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####: 1015:          zqsat    =zqmax
+        -: 1016:        ENDIF
+    #####: 1017:        zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####: 1018:        zqsat    =zqsat    *zcor
+    #####: 1019:        z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####: 1020:        zcond    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####: 1021:        pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond
+    #####: 1022:        pq(jl,kk)=pq(jl,kk)-zcond
+    #####: 1023:        ztarg    =pt(jl,kk)
+    #####: 1024:        zqsat    =zqp    *zfoeew
+    #####: 1025:        IF (zqsat     > zqmax) THEN
+branch  0 never executed
+branch  1 never executed
+    #####: 1026:          zqsat    =zqmax
+        -: 1027:        ENDIF
+    #####: 1028:        zcor    =1.0_JPRB/(1.0_JPRB-retv  *zqsat    )
+    #####: 1029:        zqsat    =zqsat    *zcor
+    #####: 1030:        z2s    =z5alcp(jl)/(ztarg    -z4es(jl))**2
+    #####: 1031:        zcond1    =(pq(jl,kk)-zqsat    )/(1.0_JPRB+zqsat    *zcor    *z2s    )
+    #####: 1032:        pt(jl,kk)=pt(jl,kk)+zaldcp(jl)*zcond1
+    #####: 1033:        pq(jl,kk)=pq(jl,kk)-zcond1
+        -: 1034:      ENDDO
+        -: 1035:
+        -: 1036:    ENDIF
+        -: 1037:
+    #####: 1038:    IF (lhook) CALL dr_hook('CUADJTQS',1,zhook_handle)
+branch  0 never executed
+branch  1 never executed
+call    2 never executed
+    #####: 1039:  END SUBROUTINE cuadjtqs
+        -: 1040:
+        -: 1041:
+        -: 1042:END MODULE mo_adjust

@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.ice.itd import (
     aggregate_state,
     category_bounds,
@@ -45,6 +46,8 @@ from legoesm.ice.shortwave import (
 from legoesm.ice.ponds import step_ponds
 from legoesm.ice.transport import advect_ice_tracers
 from legoesm.grids.latlon import create_latlon_grid
+
+jax.config.update("jax_enable_x64", True)
 
 
 # ==============================================================================
@@ -951,7 +954,6 @@ class TestLatLonEVP:
         return create_latlon_grid(n_lat=36, n_lon=72)
 
     def test_strain_rates_uniform_velocity_is_zero(self):
-        from legoesm.ice.rheology import strain_rates
         grid = self._make_grid()
         shape = (36, 72)
         u = jnp.full(shape, 0.1)
@@ -963,7 +965,6 @@ class TestLatLonEVP:
         assert jnp.all(jnp.abs(e22[5:-5]) < 1e-9)
 
     def test_strain_rates_linear_u_produces_nonzero_eps11(self):
-        from legoesm.ice.rheology import strain_rates
         grid = self._make_grid()
         n_lat, n_lon = 36, 72
         # Linear u in lon direction
@@ -1116,7 +1117,6 @@ class TestMPASVoronoi:
         assert h_new.shape == shape
 
     def test_strain_rates_uniform_velocity_near_zero(self):
-        from legoesm.ice.rheology import strain_rates
         mesh = self._make_mesh()
         n = mesh.nCells
         u = jnp.full((n,), 0.1)
@@ -1129,7 +1129,6 @@ class TestMPASVoronoi:
         assert jnp.all(jnp.abs(e22) < 1e-6)
 
     def test_strain_rates_linear_u_gradient(self):
-        from legoesm.ice.rheology import strain_rates
         mesh = self._make_mesh()
         n = mesh.nCells
         # u = 1e-6 · x_cell (m/s) → ∂u/∂x ≈ 1e-6

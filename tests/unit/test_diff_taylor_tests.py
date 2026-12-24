@@ -25,6 +25,8 @@ import pytest
 from legoesm import constants
 from legoesm.core.field import Field
 
+jax.config.update("jax_enable_x64", True)
+
 
 _TAYLOR_HS = (1e-1, 1e-2, 1e-3, 1e-4)
 
@@ -52,6 +54,7 @@ def taylor_test_full(loss_fn, x0, hs=_TAYLOR_HS):
     first-order-wrong gradient gives r1 ~ C' h, whose ratio GROWS like
     1/h, which is exactly what the decrease check below catches.
     """
+    loss_fn = jax.jit(loss_fn)
     J0 = loss_fn(x0)
     grad = jax.grad(loss_fn)(x0)
     dx = grad / jnp.linalg.norm(grad)

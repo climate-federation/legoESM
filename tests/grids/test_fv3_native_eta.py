@@ -183,3 +183,86 @@ def test_l40_probe_reads_unmodified_source(tmp_path):
         stream.write("\n! planted source provenance violation\n")
     with pytest.raises(ValueError, match="source differs from pinned archive"):
         probe.generate(altered, source.parents[1] / "code.zip")
+
+
+def _l64_gfs_header_columns():
+    """a64gfs/b64gfs as printed in the pinned header, independent of the fixture."""
+    import re
+    header = Path("/scratch/b/b381103/fv3_zenodo_8327578/src/"
+                  "atmos_cubed_sphere-symmetryclean/tools/fv_eta.h")
+    if not header.is_file():
+        pytest.skip("pinned FV3 source not on this machine")
+    text = header.read_text()
+    out = []
+    for name in ("a64gfs", "b64gfs"):
+        body = re.search(rf"data {name}/(.*?)/", text, re.S).group(1)
+        out.append(np.array([float(tok) for tok in re.findall(
+            r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?", body)]))
+    return out
+
+
+def test_fv3_l64_gfs_matches_source_data_and_closes_column_mass():
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoConfig, duo_eta_table)
+    from legoesm.core.fv3_native_eta import FV3_L64_GFS_KS
+    source = json.loads(
+        (Path(__file__).parent / "fixtures/fv3_l64_gfs_oracle.json").read_text())
+    assert source["km"] == 64 and source["npz_type"] == "gfs"
+    ak, bk, ptop = duo_eta_table("fv3_l64_gfs", 64)
+    assert ak.dtype == bk.dtype == np.float64
+    assert ak.tobytes() == np.asarray(source["ak"], dtype=np.float64).tobytes()
+    assert bk.tobytes() == np.asarray(source["bk"], dtype=np.float64).tobytes()
+    assert ptop == source["ptop"] == 20.0 and FV3_L64_GFS_KS == source["ks"] == 23
+    assert ak.shape == bk.shape == (65,)
+    # pure pressure above the hybrid region, then strictly increasing sigma part
+    assert (bk[:FV3_L64_GFS_KS + 1] == 0).all()
+    assert (np.diff(bk[FV3_L64_GFS_KS:]) > 0).all()
+    assert bk[-1] == 1.0 and ak[-1] == 0.0
+    assert (np.diff(ak[:FV3_L64_GFS_KS + 1]) > 0).all()
+    ps = np.array([5.0e4, 9.0e4, 1.0e5, 1.1e5, 1.05e5])
+    pe = interface_pressure(ak, bk, ps)
+    dp = layer_thickness(ak, bk, ps)
+    assert (dp > 0).all()
+    np.testing.assert_array_equal(pe[:, -1], ps)
+    np.testing.assert_allclose(dp.sum(axis=-1), ps - ptop, rtol=1e-15, atol=0.0)
+    # the purpose of the table: ERA5's top pressure level (1 hPa) is inside
+    # the model, below the top layer
+    assert pe[0, 1] < 100.0 < pe[0, 2]
+    assert FV3DuoConfig().eta == "analytic" and FV3DuoConfig().km == 5
+    for km in (40, 63, 65, 127):
+        with pytest.raises(ValueError, match="64-level"):
+            duo_eta_table("fv3_l64_gfs", km)
+    with pytest.raises(ValueError, match="fv3_l64_gfs"):
+        duo_eta_table("fv3_l64", 64)
+
+
+def test_fv3_l64_gfs_equals_the_printed_header_table():
+    """Independent of the generator: the header's own decimals, exactly."""
+    from legoesm.core.fv3_native_eta import FV3_L64_GFS_AK, FV3_L64_GFS_BK
+    a_hdr, b_hdr = _l64_gfs_header_columns()
+    np.testing.assert_array_equal(np.asarray(FV3_L64_GFS_AK), a_hdr)
+    np.testing.assert_array_equal(np.asarray(FV3_L64_GFS_BK), b_hdr)
+
+
+def test_l64_gfs_probe_reads_unmodified_source():
+    import importlib.util
+    import os
+    import shutil
+    root = Path(__file__).resolve().parents[2]
+    source = Path("/scratch/b/b381103/fv3_zenodo_8327578/src/atmos_cubed_sphere-symmetryclean")
+    archive = source.parents[1] / "code.zip"
+    if not (os.environ.get("SLURM_JOB_ID") and source.is_dir() and archive.is_file()
+            and shutil.which("gfortran")):
+        pytest.skip("source regeneration requires the pinned archive on a SLURM node")
+    spec = importlib.util.spec_from_file_location(
+        "gen_eta_l40_oracle", root / "scripts/validate/fv3_native/gen_eta_l40_oracle.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    actual = probe.generate(source, archive, 64, "gfs")
+    recorded = json.loads(
+        (Path(__file__).parent / "fixtures/fv3_l64_gfs_oracle.json").read_text())
+    for key in ("ak", "bk", "ptop", "ks", "km", "npz_type", "archive_md5", "source_sha256"):
+        assert actual[key] == recorded[key], key
+    for km, npz_type in ((0, ""), (64, "gfs'; stop"), (64, "x" * 25)):
+        with pytest.raises(ValueError, match="bad set_eta selection"):
+            probe.generate(source, archive, km, npz_type)

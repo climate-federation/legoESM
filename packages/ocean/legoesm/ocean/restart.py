@@ -279,6 +279,8 @@ _SLOT_POLICY: dict[str, str] = {
     # --- ocean prognostics -------------------------------------------------
     "u": _SLOT_PROGNOSTIC, "v": _SLOT_PROGNOSTIC,
     "T": _SLOT_PROGNOSTIC, "S": _SLOT_PROGNOSTIC, "eta": _SLOT_PROGNOSTIC,
+    # Cube frictional heat not yet resolved by T's storage dtype [K m].
+    "heat_residual": _SLOT_PROGNOSTIC,
     # NEMO key_RK3's separately prognostic depth-mean velocity (restart.F90:
     # 175-182 writes Kbb uu_n/vv_n; :304-314 reads it).  This is live input to
     # the next external-mode window and S-21 transport, never diagnostic.
@@ -292,6 +294,10 @@ _SLOT_POLICY: dict[str, str] = {
     "tke_avm": _SLOT_PROGNOSTIC, "tke_avt": _SLOT_PROGNOSTIC,
     "tke_dissl": _SLOT_PROGNOSTIC, "tke_avm_surface": _SLOT_PROGNOSTIC,
     "dtke": _SLOT_PROGNOSTIC, "eke_diss": _SLOT_PROGNOSTIC,
+    # MPAS depth-dependent tracer step's explicit heat/salt sink (RULE 0):
+    # cumulative per column; a resume that cold-started it at zero would
+    # drop the run's whole prior acceleration content from the budget.
+    "accel_heat": _SLOT_PROGNOSTIC, "accel_salt": _SLOT_PROGNOSTIC,
     # NEMO zdftke closure memory read by the NEXT step's matrix (avm_k/avt_k
     # under carried_previous_step, SAVE'd dissl, surface avm_k): carried
     # state, not a diagnostic -- dropping it changes the first restarted step.

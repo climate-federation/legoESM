@@ -1,0 +1,12 @@
+worktree_sha b651fd7dcb42711dc5ace09e1c0d47c06f9a5621
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+iconmath_sha a66ba16b446d4e816613532b14694368d2fc57b7
+GNU Fortran (GCC) 10.2.0
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g001
+lib_oracle a7e0fc355e013dab9bf03a478f84f7d045af8ea1905e9b100010f9bea643ddbf
+lib_r8 a7e0fc355e013dab9bf03a478f84f7d045af8ea1905e9b100010f9bea643ddbf
+lib_cov 42fb296a5f41230a03dd3fbe11b38e3b6ef06c2d4d0f183b623cdb023e0984a4

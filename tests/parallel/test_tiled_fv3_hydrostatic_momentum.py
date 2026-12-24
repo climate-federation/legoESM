@@ -95,7 +95,7 @@ def _global_momentum(u_d, v_d, T, p_s, phis, cdgrid, coord, hybrid):
     ln_ps = jnp.log(p_s)
     inv_T = 1.0 / T
     _pg_dt = jnp.result_type(
-        ln_ps.dtype, resolve_dtype("atm_pressure_gradient", "compute"))
+        ln_ps.dtype, resolve_dtype(None, "compute"))
     ln_ps_hi = ln_ps.astype(_pg_dt)
     dln_dx_hi, dln_dy_perp_hi = arakawa_lamb_gradient(ln_ps_hi, cdgrid)
     T_corner = 1.0 / interp_center_to_corner(inv_T, cdgrid)
@@ -167,7 +167,7 @@ def test_momentum_compose_host_body(cdg, hybrid):
     ln_ps = jnp.log(p_s)
     inv_T = 1.0 / T
     _pg_dt = jnp.result_type(
-        ln_ps.dtype, resolve_dtype("atm_pressure_gradient", "compute"))
+        ln_ps.dtype, resolve_dtype(None, "compute"))
     ln_ps_3d = ln_ps.astype(_pg_dt)[..., None]
 
     def _pad(field):  # (6, n, n[, C]) -> (6, n+2, n+2[, C]) face-replicated

@@ -638,8 +638,14 @@ def compute_overlap_weights(
 
 def _apply_2d(field_2d: jnp.ndarray, weights: ConservativeRegridWeights) -> jnp.ndarray:
     """Apply weights to a single 2-D ``(n_src_lat, n_src_lon)`` field."""
+    from legoesm.runtime.backend import supports_float64
     src_flat = field_2d.reshape(-1)
-    contributions = src_flat[weights.src_idx_flat] * weights.weights
+    w = (
+        weights.weights
+        if supports_float64()
+        else weights.weights.astype(jnp.float32)
+    )
+    contributions = src_flat[weights.src_idx_flat] * w
     dst_flat = jax.ops.segment_sum(
         contributions, weights.dst_idx_flat,
         num_segments=weights.n_dst_cells,
@@ -685,3 +691,127 @@ def apply_conservative_regrid(
     flat = field.reshape((-1,) + tuple(weights.src_shape))
     out = jax.vmap(_apply_2d, in_axes=(0, None))(flat, weights)
     return out.reshape(leading + tuple(weights.dst_shape))
+
+
+def slice_regrid_weights_dst_rows(
+    weights: ConservativeRegridWeights,
+    row_start: int,
+    row_end: int,
+) -> ConservativeRegridWeights:
+    """Slice ``weights`` to destination latitude rows ``[row_start, row_end)``.
+
+    Preserves every overlap pair targeting the selected destination latitude
+    band with identical source indices and float64 overlap weights while
+    rebasing ``dst_idx_flat`` to ``[0, (row_end - row_start) * n_dst_lon)``.
+    Concatenating band outputs along destination latitude axis 0 is therefore
+    IEEE-754 bit-identical to :func:`apply_conservative_regrid` on the global
+    weights and preserves global flux integrals to machine precision.
+    """
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "slice_regrid_weights_dst_rows requires a 2-D (n_dst_lat, n_dst_lon) "
+            f"destination grid; got dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat, n_dst_lon = int(weights.dst_shape[0]), int(weights.dst_shape[1])
+    s = int(row_start)
+    e = int(row_end)
+    if s < 0 or e < s or e > n_dst_lat:
+        raise ValueError(
+            f"invalid destination row slice [{s}:{e}] for n_dst_lat={n_dst_lat}"
+        )
+    flat_lo = s * n_dst_lon
+    flat_hi = e * n_dst_lon
+    src_np = np.asarray(weights.src_idx_flat, dtype=np.int32)
+    dst_np = np.asarray(weights.dst_idx_flat, dtype=np.int32)
+    w_np = np.asarray(weights.weights)
+    mask = (dst_np >= flat_lo) & (dst_np < flat_hi)
+    n_band_rows = e - s
+    return ConservativeRegridWeights(
+        src_idx_flat=jnp.asarray(src_np[mask], dtype=jnp.int32),
+        dst_idx_flat=jnp.asarray(dst_np[mask] - flat_lo, dtype=jnp.int32),
+        weights=jnp.asarray(w_np[mask], dtype=weights.weights.dtype),
+        src_shape=weights.src_shape,
+        dst_shape=(n_band_rows, n_dst_lon),
+        n_dst_cells=n_band_rows * n_dst_lon,
+    )
+
+
+def slice_regrid_weights_dst_tile(
+    weights: ConservativeRegridWeights,
+    row_start: int,
+    row_end: int,
+    col_start: int,
+    col_end: int,
+) -> ConservativeRegridWeights:
+    """Slice ``weights`` to a 2-D destination tile ``[row_start:row_end, col_start:col_end)``.
+
+    Preserves every overlap pair targeting the selected ``(lat, lon)``
+    destination tile with identical source indices and float64 overlap weights
+    while rebasing ``dst_idx_flat`` into ``[0, n_tile_lat * n_tile_lon)``.
+    Assembling all tiles into the global ``(n_dst_lat, n_dst_lon)`` array is
+    IEEE-754 bit-identical to :func:`apply_conservative_regrid` and preserves
+    global flux conservation to machine precision.
+    """
+    if len(weights.dst_shape) != 2:
+        raise ValueError(
+            "slice_regrid_weights_dst_tile requires a 2-D (n_dst_lat, n_dst_lon) "
+            f"destination grid; got dst_shape={weights.dst_shape!r}"
+        )
+    n_dst_lat, n_dst_lon = int(weights.dst_shape[0]), int(weights.dst_shape[1])
+    rs, re = int(row_start), int(row_end)
+    cs, ce = int(col_start), int(col_end)
+    if rs < 0 or re < rs or re > n_dst_lat:
+        raise ValueError(
+            f"invalid destination row slice [{rs}:{re}] for n_dst_lat={n_dst_lat}"
+        )
+    if cs < 0 or ce < cs or ce > n_dst_lon:
+        raise ValueError(
+            f"invalid destination col slice [{cs}:{ce}] for n_dst_lon={n_dst_lon}"
+        )
+    src_np = np.asarray(weights.src_idx_flat, dtype=np.int32)
+    dst_np = np.asarray(weights.dst_idx_flat, dtype=np.int32)
+    w_np = np.asarray(weights.weights)
+    dst_row = dst_np // n_dst_lon
+    dst_col = dst_np % n_dst_lon
+    mask = (dst_row >= rs) & (dst_row < re) & (dst_col >= cs) & (dst_col < ce)
+    n_t_lat = re - rs
+    n_t_lon = ce - cs
+    rebased_dst = (dst_row[mask] - rs) * n_t_lon + (dst_col[mask] - cs)
+    return ConservativeRegridWeights(
+        src_idx_flat=jnp.asarray(src_np[mask], dtype=jnp.int32),
+        dst_idx_flat=jnp.asarray(rebased_dst, dtype=jnp.int32),
+        weights=jnp.asarray(w_np[mask], dtype=weights.weights.dtype),
+        src_shape=weights.src_shape,
+        dst_shape=(n_t_lat, n_t_lon),
+        n_dst_cells=n_t_lat * n_t_lon,
+    )
+
+
+def source_area_deposition_weights(src_xyz, src_area, dst_xyz, dst_area):
+    """Conservative first-order point-catchment transfer, host-side.
+
+    Assign each source cell's entire area to its nearest destination centre.
+    Divide by destination area, so signed integrals close to roundoff without
+    global flux rescaling. Areas can be land areas (cell area x land fraction).
+    Zero-area sources are excluded; zero-area destinations receive zero.
+    Destination cells with no source catchment also receive zero. This method
+    preserves integrals, not constants, and approximates geometry by source
+    centres rather than polygon intersections. Use only with that explicit
+    coverage contract; source resolution must resolve target catchments.
+    """
+    from legoesm.grids.regridding import inverse_distance_weights
+
+    sa = np.asarray(src_area, dtype=np.float64).reshape(-1)
+    da = np.asarray(dst_area, dtype=np.float64).reshape(-1)
+    if (not np.all(np.isfinite(sa)) or not np.all(np.isfinite(da))
+            or np.any(sa < 0) or np.any(da < 0)):
+        raise ValueError("remap areas must be finite and nonnegative")
+    si, di = np.flatnonzero(sa > 0), np.flatnonzero(da > 0)
+    if not si.size or not di.size:
+        raise ValueError("source and destination must both have positive land area")
+    nearest, _ = inverse_distance_weights(
+        np.asarray(dst_xyz)[di], np.asarray(src_xyz)[si], 1)
+    dest = di[nearest[:, 0]]
+    return ConservativeRegridWeights(
+        jnp.asarray(si, dtype=jnp.int32), jnp.asarray(dest, dtype=jnp.int32),
+        jnp.asarray(sa[si] / da[dest]), (sa.size,), (da.size,), da.size)

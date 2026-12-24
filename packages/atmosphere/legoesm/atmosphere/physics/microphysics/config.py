@@ -27,10 +27,15 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from legoesm import constants
-from legoesm.core.conservation import CONDENSATE_TRACERS
+from legoesm.core.conservation import CONDENSATE_TRACERS, CONDENSATE_SLOTS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
+from legoesm.atmosphere.physics.microphysics._icon_2mom import Icon2momConfig
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
 from legoesm.atmosphere.physics.microphysics.fast_sbm.config import FastSBMConfig
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import IconAesGraupelConfig
+from legoesm.atmosphere.physics.microphysics.icon_cloudice import IconCloudiceConfig
+from legoesm.atmosphere.physics.microphysics.icon_cloudice2mom import IconCloudice2momConfig
+from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig
 from legoesm.atmosphere.physics.microphysics.ifs_cloudsc import IFSCloudscConfig
 from legoesm.atmosphere.physics.microphysics.sdm.config import SDMConfig
 
@@ -73,7 +78,9 @@ def condensate_mass_species(scheme: str) -> tuple[str, ...]:
     if scheme != "none" and (scheme == "scheme" or scheme not in MicrophysicsConfig._fields):
         raise ValueError(f"Unknown microphysics scheme {scheme!r}")
     drop = _NOT_CONDENSATE_MASS.get(scheme, ())
-    return tuple(n for n in CONDENSATE_TRACERS if n not in drop)
+    # The standard layout has no hail slot. Hosts that carry hail append
+    # its option name or its by-name packed index to this standard layout.
+    return tuple(n for n in CONDENSATE_TRACERS if n != "q_h" and n not in drop)
 
 
 def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
@@ -87,7 +94,7 @@ def require_condensate_slots(scheme: str, condensate_slots, where: str) -> None:
     slots 1-5) are ``scheme``'s declared condensate-mass slots (vote
     2026-12-03 V2: author/GLM/codex a, a, a), so a P3 run cannot load its
     rime slots as mass on a core left at the default."""
-    have = (tuple(1 + i for i in range(len(CONDENSATE_TRACERS)))
+    have = (CONDENSATE_SLOTS
             if condensate_slots is None else tuple(condensate_slots))
     want = condensate_mass_slots(scheme)
     if have != want:
@@ -145,13 +152,10 @@ HARD_SAT_GUARD_EXEMPT = {
         "resolved spectrum and break the WRF FSBM-2 oracle match."
     ),
     "kessler": (
-        "Kessler is the faithful port of ESCOMP atmos_phys0_31_000 "
-        "kessler_run (user decision 2026-10-19: the scheme named Kessler must "
-        "BE the oracle). The oracle has no hard-adjustment guard: its own "
-        "Durran-Klemp (1983) adjustment max(prod, -q_c) removes the full "
-        "linearised supersaturation in every CFL subcycle. KesslerConfig keeps "
-        "the three guard fields only so an old deck fails loudly: "
-        "kessler.py::_require_oracle_defaults raises on any non-default value."
+        "Kessler offers ESCOMP kessler_run (default) and ICON 2026.10 "
+        "kessler_run (variant='icon'). ESCOMP does saturation adjustment inside "
+        "its CFL subcycles. The ICON variant wraps the rain kernel in the "
+        "repository GSAM saturation adjustment."
     ),
     "ifs_cloudsc": (
         "Faithful OpenIFS 49r1 CLOUDSC port (oracle-matched, numerics "
@@ -182,6 +186,36 @@ HARD_SAT_GUARD_EXEMPT = {
         "2026-10-20; the guard fields stay on SeifertBehengConfig at their "
         "standard defaults)."
     ),
+    "icon_graupel": (
+        "icon_graupel.py::icon_graupel_microphysics calls "
+        "saturation_adjustment_gsam (gSAM's satadj_liquid, a Newton solve onto "
+        "the liquid saturation curve that condenses AND evaporates) after the "
+        "graupel scheme, as ICON's driver runs its own satad after "
+        "graupel_run, so the state never leaves the call super-saturated "
+        "w.r.t. liquid well above the adjustment's 5000 Pa gate at the default "
+        "gate width (a sigmoid of "
+        "width gsam_satadj_p_min_width_pa: half weight at 5000 Pa, fading out "
+        "below, so supersaturation can remain there). IconGraupelConfig carries "
+        "no guard fields (user "
+        "2026-12-15: the repo adjustment, no second one)."
+    ),
+    "icon_cloudice": (
+        "icon_cloudice.py::icon_cloudice_microphysics applies the repository "
+        "saturation_adjustment_gsam before and after cloudice, with the same "
+        "5000 Pa gate caveat as icon_graupel."
+    ),
+    "icon_cloudice2mom": (
+        "icon_cloudice2mom.py::icon_cloudice2mom_microphysics applies the repository "
+        "saturation_adjustment_gsam before and after cloudice2mom, with the same "
+        "5000 Pa gate caveat as icon_graupel."
+    ),
+    "icon_aes_graupel": (
+        "icon_aes_graupel.py::icon_aes_graupel_microphysics calls "
+        "saturation_adjustment_gsam after graupel_run, as ICON's cloud_mig runs "
+        "its own saturation_adjustment after it (repo adjustment, user "
+        "2026-12-15; same 5000 Pa gate caveat as icon_graupel). "
+        "IconAesGraupelConfig carries no guard fields."
+    ),
     "none": (
         "microphysics='none' has NO scheme function at all -- "
         "_get_microphysics_fn returns (name, None, None) and the physics "
@@ -195,7 +229,18 @@ __param_spec__ = {
     "KesslerConfig": {
         "scheme_key": "atm.micro.KesslerConfig",
         "excluded": {
+            "tune_mu_rain": "ICON tuning namelist; static coefficient initialization",
+            "tune_rain_n0_factor": "ICON tuning namelist; static coefficient initialization",
+            "qc0": "ICON driver input, unused by the reachable iautocon=1 arm",
+            "presence_width": "RULE 5 smoothing width (numerics)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics)",
+            "gsam_satadj_excess_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_qc_floor_sharpness": "GSAM smoothing sharpness (numerics)",
+            "gsam_satadj_p_min_width_pa": "GSAM smoothing width (numerics)",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
+            "autoconversion_rel_width": "RULE 5 smoothing width (numerics)",
             "evaporation_coeff": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "rain_fall_speed": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
             "hard_sat_adjust_threshold": "not in the oracle (ESCOMP atmos_phys0_31_000 kessler_run): a non-default or traced value raises",
@@ -265,6 +310,7 @@ __param_spec__ = {
             "lamr_min": "numerics: solver/smoothing/tolerance/iteration parameter",
             "lams_min": "numerics: solver/smoothing/tolerance/iteration parameter",
             "melt_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
+            "mg2_slope_floor_rel_width": "numerics: RULE 5 slope-argument floor width",
             "mg2_ice_slope_log_width": "numerics: solver/smoothing/tolerance/iteration parameter",
             "mg2_qi_limit_width": "numerics: solver/smoothing/tolerance/iteration parameter",
             "mg2_presence_ramp_top": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -393,6 +439,8 @@ __param_spec__ = {
     "SeifertBehengConfig": {
         "scheme_key": "atm.micro.SeifertBehengConfig",
         "excluded": {
+            "icon_2mom_lwf_bound_width_rel": "RULE 5 smoothing width for the host liquid subset bound",
+            "icon_2mom_turb_len": "supplied by the caller's turbulence scheme, with ICON's 300 m reference scale as default",
             "gsam_satadj_excess_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
             "gsam_satadj_qc_floor_sharpness": "numerics: smooth-switch sharpness (RULE 5), value approved by user 2026-10-21",
             "gsam_satadj_p_min_width_pa": "numerics: smooth-switch width (RULE 5), value approved by user 2026-10-21",
@@ -464,7 +512,10 @@ class KesslerConfig(NamedTuple):
     accretion_coeff: float = 2.2                # Collection coefficient
     evaporation_coeff: float = 1.0              # Evaporation coefficient
     rain_fall_speed: float = 5.0                # Terminal velocity [m/s]
-    saturation_sharpness: float = 100.0         # Smooth switch sharpness
+    saturation_sharpness: float = 100.0         # k [-], band q_vs/k, math.inf = oracle
+    # Only legal form for saturation_sharpness. Omitted in pre-2026-12-21 softplus records.
+    saturation_form: str = "c2_taper"
+    autoconversion_rel_width: float = 0.01      # w [-], band w*thr; 0 = oracle max
     # --- Hard (iterated) saturation-adjustment guard (opt-in) ---
     # Iterated (bracketed-bisection) saturation adjustment that lands q_v ON liquid
     # saturation curve where q_v > hard_sat_adjust_threshold * q_sat, draining
@@ -479,6 +530,22 @@ class KesslerConfig(NamedTuple):
     # spacing, which reports 1.4-33 % more surface rain than leaves the
     # column (fixture columns).  Static.
     conserving_sedimentation: bool = True
+
+    # ICON variant only. Defaults match the ICON one-moment ports.
+    variant: str = "escomp"
+    tune_mu_rain: float = 0.0
+    tune_rain_n0_factor: float = 1.0
+    itype_satpres: int = 1
+    qc0: float = 0.0
+    l_cv: bool = False
+    ldass_lhn: bool = False
+    presence_width: float = 1.0e-9
+    limiter_rel_width: float = 0.01
+    positive_part_rel_width: float = 0.01
+    comparison_rel_width: float = 0.01
+    gsam_satadj_excess_sharpness: float = 1.0e4
+    gsam_satadj_qc_floor_sharpness: float = 1.0e4
+    gsam_satadj_p_min_width_pa: float = 100.0
 
 
 class SundqvistConfig(NamedTuple):
@@ -541,12 +608,14 @@ class SundqvistConfig(NamedTuple):
 
 
 class SeifertBehengConfig(NamedTuple):
-    """Configuration for Seifert-Beheng two-moment warm rain.
+    """Configuration for Seifert-Beheng two-moment microphysics.
 
-    The scheme is gSAM 1.8.8 M2005 (liquid only, SB2001 warm rain, specified
-    droplet number), which reads ONLY ``Nc_0`` (gSAM's NDCNST, per-volume).
-    Every other field belonged to the former proxy rates and has no gSAM
-    counterpart: ``seifert_beheng_microphysics`` raises if one is set.
+    The default ``gsam_m2005`` variant is gSAM 1.8.8 M2005 (liquid
+    only, SB2001 warm rain, specified droplet number). The ``icon_2mom``
+    variant reads the nested smoothing widths and ICON's static warm-rain,
+    CCN, ice nucleation, and sedimentation selectors. Its Onishi enhancement
+    uses half-level TKE supplied to the tendency call and the length scale in
+    metres. Leave fields unused by the selected variant at their defaults.
     """
     k_au: float = 6e2                # Autoconversion rate [1/(kg*s)]
     x_star: float = 2.6e-10          # Separation mass [kg]
@@ -590,6 +659,23 @@ class SeifertBehengConfig(NamedTuple):
     # 2026-10-30, #2262; KNOWN DIFFERENCE in _warm_rain.accretion_sb2001).
     sb2001_accretion_qr_ramp_top: float = 2.0e-8
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
+    variant: str = "gsam_m2005"
+    icon_2mom: Icon2momConfig = Icon2momConfig()
+    icon_2mom_auto_typ: int = 3
+    icon_2mom_nuc_c_typ: int = 7
+    icon_2mom_nuc_typ: int = 6
+    icon_2mom_i2mom_solver: int = 1
+    icon_2mom_lturb_enhc: bool = False
+    icon_2mom_turb_len: float = 300.0  # m, ICON mo_2mom_mcrph_config_default.f90:96
+    icon_2mom_lprogmelt: bool = False
+    icon_2mom_luse_mu_Dm_rain: bool = False
+    icon_2mom_lwf_bound_width_rel: float = 0.01
+
+    def validate_lwf_bound_width(self):
+        from legoesm.core.smooth import validate_smoothing_width
+
+        validate_smoothing_width("SeifertBehengConfig.icon_2mom_lwf_bound_width_rel",
+                                 self.icon_2mom_lwf_bound_width_rel)
 
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,
@@ -1179,6 +1265,8 @@ class MorrisonConfig(NamedTuple):
     # LogSumExp width of the ice-slope clamp in ln(lami) (mg2_ice_slope) and
     # of the qi-conservation factor (mg2_qi_conservation_ratio).
     mg2_ice_slope_log_width: float = 0.01
+    # Compact C1 floor in the cube-root argument; zero restores the hard floor.
+    mg2_slope_floor_rel_width: float = 0.1
     mg2_qi_limit_width: float = 1.0e-2
 
     # CAM6 prognostic cloud-droplet number (MG2's nc budget on this scheme's
@@ -1270,6 +1358,13 @@ class MorrisonConfig(NamedTuple):
     # 0.11): smoothstep width in cloud fraction; 0 = the published hard jump
     # (KNOWN DIFFERENCE in _warm_rain.boutle2014_fsd).
     boutle_overcast_ramp_width: float = 0.01
+    # CAM6 MG2 accrete_cloud_ice_snow (micro_mg_utils.F90:1372-1414,
+    # prai/nprai; APPENDED AT THE TUPLE END, positional ABI): snow collects
+    # cloud ice (mass to snow, the collected crystals lost), collection
+    # efficiency snow_aggregation_eii.  Read ONLY in the CAM6 MG2 mode
+    # (warm_rain_incloud=True with a prognostic snow number).  True (default)
+    # = MG2; False explicitly disables this ice-to-snow transfer.
+    mg2_snow_accretes_ice: bool = True
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1397,7 +1492,7 @@ class MicrophysicsConfig(NamedTuple):
     scheme : str
         Active scheme: "kessler", "sundqvist", "seifert_beheng",
         "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-        "ifs_cloudsc", or "none".
+        "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel", or "none".
     kessler : KesslerConfig
     sundqvist : SundqvistConfig
     seifert_beheng : SeifertBehengConfig
@@ -1417,6 +1512,17 @@ class MicrophysicsConfig(NamedTuple):
     ifs_cloudsc : IFSCloudscConfig
         OpenIFS 49r1 CLOUDSC (prognostic cloud fraction; MPAS column lane,
         with the faithful IFS convection).
+    icon_graupel : IconGraupelConfig
+        ICON NWP one-moment graupel (gscp_graupel, release-2026.10) between
+        two repo saturation adjustments (icon_graupel_microphysics).
+    icon_cloudice : IconCloudiceConfig
+        ICON NWP one-moment cloud ice between two repository saturation adjustments.
+    icon_cloudice2mom : IconCloudice2momConfig
+        ICON dust-free NWP cloud ice with a prognostic ice number and activated nuclei.
+    icon_aes_graupel : IconAesGraupelConfig
+        ICON AES muphys one-moment graupel (mo_aes_graupel, release-2026.10)
+        between two repo saturation adjustments, as ICON's cloud_mig
+        (icon_aes_graupel_microphysics).
     """
     scheme: str = "none"
     kessler: KesslerConfig = KesslerConfig()
@@ -1429,12 +1535,21 @@ class MicrophysicsConfig(NamedTuple):
     fast_sbm: FastSBMConfig = FastSBMConfig()
     ml_emulator: MicrophysicsMLEmulatorConfig = MicrophysicsMLEmulatorConfig()
     ifs_cloudsc: IFSCloudscConfig = IFSCloudscConfig()
+    icon_graupel: IconGraupelConfig = IconGraupelConfig()
+    icon_aes_graupel: IconAesGraupelConfig = IconAesGraupelConfig()
+    icon_cloudice: IconCloudiceConfig = IconCloudiceConfig()
+    icon_cloudice2mom: IconCloudice2momConfig = IconCloudice2momConfig()
 
 
 def apply_microphysics_experiment_flags(
     scheme_config,
     scheme: str,
     *,
+    kessler_variant: str = "escomp",
+    seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
+    icon_2mom_lwf_bound_width_rel: float | None = None,
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1454,6 +1569,7 @@ def apply_microphysics_experiment_flags(
     morrison_specified_nc_droplet_sedimentation: bool | None = None,
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
+    morrison_mg2_snow_accretes_ice: bool | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1492,6 +1608,30 @@ def apply_microphysics_experiment_flags(
         unchanged when all switches are False).
     """
     fields = getattr(scheme_config, "_fields", ())
+    if kessler_variant != "escomp":
+        if scheme != "kessler":
+            raise ValueError("The Kessler variant requires microphysics='kessler'")
+        scheme_config = scheme_config._replace(variant=kessler_variant)
+    if seifert_beheng_variant != "gsam_m2005":
+        if scheme != "seifert_beheng":
+            raise ValueError("The Seifert-Beheng variant requires microphysics='seifert_beheng'")
+        scheme_config = scheme_config._replace(variant=seifert_beheng_variant)
+    if not isinstance(icon_2mom_lprogmelt, bool) or not isinstance(icon_2mom_luse_mu_Dm_rain, bool):
+        raise ValueError("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain must be static booleans")
+    if icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain:
+        if scheme != "seifert_beheng" or scheme_config.variant != "icon_2mom":
+            raise ValueError("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain require "
+                             "microphysics='seifert_beheng' with variant='icon_2mom'")
+        scheme_config = scheme_config._replace(
+            icon_2mom_lprogmelt=icon_2mom_lprogmelt,
+            icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain)
+    if icon_2mom_lwf_bound_width_rel is not None:
+        if scheme != "seifert_beheng":
+            raise ValueError("icon_2mom_lwf_bound_width_rel requires microphysics='seifert_beheng'")
+        scheme_config = scheme_config._replace(
+            icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel)
+    if scheme == "seifert_beheng":
+        scheme_config.validate_lwf_bound_width()
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(
@@ -1656,6 +1796,16 @@ def apply_microphysics_experiment_flags(
                 f"morrison scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             specified_nc_droplet_sedimentation=morrison_specified_nc_droplet_sedimentation)
+    if morrison_mg2_snow_accretes_ice is not None:
+        if not isinstance(morrison_mg2_snow_accretes_ice, bool):
+            raise TypeError("morrison_mg2_snow_accretes_ice must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_ice!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_ice is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

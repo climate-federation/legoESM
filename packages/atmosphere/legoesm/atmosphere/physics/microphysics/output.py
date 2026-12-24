@@ -9,6 +9,7 @@ code can be backend-agnostic.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import equinox as eqx
@@ -71,6 +72,10 @@ class HydrometeorState(NamedTuple):
     # (ρ·q_g))^¼); an array ⇒ double-moment graupel (LAMG=(π·ρ_g·N_g/q_g)^⅓).
     # Carried in tracer slot [10] by the plane CRM when allocated with ≥11 slots.
     N_g: jax.Array | None = None
+    q_h: jax.Array | None = None    # hail [kg/kg]
+    N_h: jax.Array | None = None    # hail number [1/kg]
+    qgl: jax.Array | None = None    # liquid subset of q_g [kg/kg]
+    qhl: jax.Array | None = None    # liquid subset of q_h [kg/kg]
 
 
 class MicrophysicsOutput(NamedTuple):
@@ -120,6 +125,11 @@ class MicrophysicsOutput(NamedTuple):
     # species fell slower than its terminal speed).  None when the sub-
     # stepping is off.
     sed_substeps_required: jax.Array | None = None
+    # MG2 snow-number limiter: per-column count of cells where the limiter
+    # triggered on a ZERO aggregation sink and was skipped
+    # (``mg2_snow_number_limiter``).  Non-zero = a negative snow-number source
+    # upstream.  None when the MG2 snow path is off.
+    snow_number_limiter_skipped: jax.Array | None = None
     # FROZEN part of ``precipitation`` [kg/m^2/s, +into surface, (ncol,)]: the
     # ice + snow + graupel surface fluxes.  The land must receive the
     # atmosphere's OWN phase partition, or the latent heat of fusion the
@@ -142,6 +152,28 @@ class MicrophysicsOutput(NamedTuple):
     # Scheme state the next call reads (Sundqvist: the gscond previous-step
     # state, keyed by PhysicsState field name); None for stateless schemes.
     carry: dict | None = None
+    # Appended optional diagnostics preserve older positional constructors.
+    # Optional SEDIMENTATION mass fluxes at half levels, step-mean, positive
+    # DOWNWARD [kg m-2 s-1], shape (ncol, nlev+1, 6) in
+    # ``conservation.WATER_MASS_SPECIES`` order (q_v, q_c, q_r, q_i, q_s, q_g;
+    # the q_v slot stays zero): half level 0 is the model top (0), half level
+    # nlev the surface (= that species' surface precipitation).  The flux
+    # divergence is the species' sedimentation mass change, so a coupler can
+    # move momentum and enthalpy with the falling water.  None = the scheme
+    # does not report it (the coupling then keeps winds and enthalpy in place).
+    sed_flux_half: jax.Array | None = None
+    # Activated ice nuclei [1/(kg·s)], present for schemes carrying n_inact.
+    dn_inact_dt: jax.Array | None = None
+    dq_h_dt: jax.Array | None = None
+    dN_h_dt: jax.Array | None = None
+    # ICON 2mom native new-time bottom fluxes [kg/m^2/s], shape (ncol,).
+    prec_r: jax.Array | None = None
+    prec_i: jax.Array | None = None
+    prec_s: jax.Array | None = None
+    prec_g: jax.Array | None = None
+    prec_h: jax.Array | None = None
+    dqgl_dt: jax.Array | None = None
+    dqhl_dt: jax.Array | None = None
 
 
 def make_zero_hydrometeors(
@@ -320,6 +352,11 @@ def _required_substeps(V_t, dz, dt, cfl_speed, dz_floor=True):
     return 1 + jnp.floor(cfl).astype(jnp.int32)
 
 
+# Compiled once per (shapes, flags): called eagerly, the loop closures below
+# are new objects each call, so every call compiled fresh loop executables that
+# are never freed, until LLVM section memory ran out after a few hundred calls.
+@functools.partial(jax.jit, static_argnames=(
+    "return_surface_flux", "n_max", "return_substeps", "dz_floor"))
 def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
                               extra_sink, n_max, cfl_speed, return_substeps,
                               dz_floor=True):
@@ -373,6 +410,10 @@ def _sedimentation_substepped(q_pos, rho, V_t, dz, dt, return_surface_flux,
     # cond + static-length loops keep reverse-mode AD.
     n_run = jnp.max(nstep, initial=0)  # empty column batch: no passes
 
+    # Remat per chunk: reverse mode stores each chunk's input carry and
+    # recomputes its sub-steps, instead of stacking every sub-step's
+    # residuals up to the n_max cap (forward values unchanged).
+    @jax.checkpoint
     def chunk(c, carry):
         return jax.lax.cond(
             c * _SED_CHUNK < n_run,

@@ -11,6 +11,7 @@ References
 
 from __future__ import annotations
 
+import numbers
 from typing import NamedTuple
 
 import jax
@@ -25,10 +26,13 @@ def _tiny(x=None):
 # causing 0*Inf=NaN in the backward pass when jnp.maximum clamps KE_target to 0.
 _EPS_ENERGY = 1e-20
 
+from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
-from legoesm.core.operators_voronoi import kinetic_energy_cell
+from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
+from legoesm.grids.halo import get_halo_backend, get_mpi_topology, get_spmd_mesh
 from legoesm.core.precision import resolve_dtype, get_policy
+from legoesm.core.smooth import smooth_min_c1, stable_div
 from legoesm.core.state import ShallowWaterState, HydrostaticState
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.vertical import compute_geopotential
@@ -79,7 +83,8 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
     differentiable.  Returns ``(q_v_out, T_out)``.
     """
     q_v_out = conservative_positive_clip(q_v_raw, weight, axis=-1)[0]
-    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    T_out = T - (constants.L_v / constants.c_pd) * (q_v_out - q_v_raw)  # latent-ok: deferred #2973
     return q_v_out, T_out
 
 
@@ -96,14 +101,68 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 #: parallel one importing an atmosphere module broke the "legoesm-core member
 #: imports nothing above it" contract.
 BORROW_ELIGIBLE_TRACERS = frozenset(
-    {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g",
-     "N_c", "N_r", "N_i", "N_s", "N_g",
-     "o3_ifs"})
+    {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h",
+     "N_c", "N_r", "N_i", "N_s", "N_g", "N_h",
+     "o3_ifs", N_INACT_TRACER} | {liquid for liquid, _ in PARTICLE_LIQUID_PARENTS})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:
     """True for a per-mass tracer, tolerating a ``trc_`` prefix."""
     return str(name).removeprefix("trc_") in BORROW_ELIGIBLE_TRACERS
+
+
+def _bound_liquid(ql, q, width_rel):
+    if width_rel is None:
+        raise ValueError("Liquid-on-ice tracers require a configured bound width")
+    cap = jnp.maximum(q, 0.0)
+    static_width = isinstance(width_rel, numbers.Real)
+    if static_width and width_rel == 0:
+        return jnp.clip(ql, 0.0, cap)
+    width = width_rel * cap
+    half_width = 0.5 * width
+    # Work in excess coordinates to preserve the joins for small parent masses.
+    upper = cap + smooth_min_c1(ql - cap, half_width, width)
+    lower = -smooth_min_c1(-ql, half_width, width)
+    bounded = jnp.where(ql > cap, upper, jnp.where(ql < 0.0, lower, ql))
+    bounded = jnp.where(q > 0.0, bounded, 0.0)
+    if static_width:
+        return bounded
+    return jnp.where(width_rel == 0, jnp.clip(ql, 0.0, cap), bounded)
+
+
+def bound_particle_liquid(tracers, *, width_rel):
+    """Bound liquid subsets after independent updates at fixed parent mass.
+
+    KNOWN DIFFERENCE. For positive parent mass q the hard path clips to
+    [0, q]. The default preserves that interval exactly and maps exterior
+    values with C1 joins, allowing up to 0.5% of the parent beyond either
+    endpoint. Both paths return zero for nonpositive parent mass.
+    At the default width the measured max difference from the hard clip
+    was zero on corrected kernel columns, 3.37e-14 kg/kg on short host
+    runs, and 8.33e-7 kg/kg in the existing parent-borrow control.
+    Set icon_2mom_lwf_bound_width_rel to zero for the bitwise hard clip.
+    """
+    out = tracers
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        ql, q = tracers.get(liquid), tracers.get(parent)
+        if ql is None or q is None:
+            continue
+        bounded = _bound_liquid(
+            ql.data if hasattr(ql, "replace") else ql,
+            q.data if hasattr(q, "replace") else q, width_rel)
+        out = {**out, liquid: ql.replace(data=bounded) if hasattr(ql, "replace") else bounded}
+    return out
+
+
+def bound_packed_particle_liquid(tracers, slots, *, width_rel):
+    """Apply the subset bounds in the standard packed moisture layout."""
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in slots:
+            q = tracers[..., 5 if parent == "q_g" else slots[parent]]
+            slot = slots[liquid]
+            tracers = tracers.at[..., slot].set(
+                _bound_liquid(tracers[..., slot], q, width_rel))
+    return tracers
 
 
 #: Per-species latent-heat coefficient in the frozen moist static energy
@@ -113,18 +172,21 @@ def is_borrow_eligible_tracer(name: str) -> bool:
 #: fixed needs ``dT = -(coef_X / c_pd) * deficit``:
 #:   q_v          -> −L_v/c_pd * d   (cool: undo the phantom condensation heat)
 #:   q_c, q_r     -> 0               (liquid is the reference phase)
-#:   q_i,q_s,q_g  -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
+#:   q_i,q_s,q_g,q_h -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
 #: Signs confirmed 2026-08-25 (codex + GLM), against this exact h.  This is the
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
 _FLOOR_LATENT_COEF = {
-    "q_v": constants.L_v,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_v": constants.L_v,  # latent-ok: deferred #2973
     "q_c": 0.0, "q_r": 0.0,
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
+    "q_i": -constants.L_f, "q_s": -constants.L_f,  # latent-ok: deferred #2973
+    **dict.fromkeys(("q_g", "q_h"), -constants.L_f),  # latent-ok: deferred #2973
 }
 
 
-def energy_consistent_water_floor(tracers, T, *, condensate=None):
+def energy_consistent_water_floor(tracers, T, *, condensate=None, width_rel=None):
     """Hard-floor every water tracer to zero, conserving frozen MSE.
 
     The hard-floor, all-species form of the per-cell MSE bookkeeping in
@@ -162,11 +224,11 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None):
         out[name] = f.replace(data=floored) if hasattr(f, "replace") else floored
     T_out = (T.replace(data=T_data + dT) if hasattr(T, "replace")
              else T_data + dT)
-    return out, T_out
+    return bound_particle_liquid(out, width_rel=width_rel), T_out
 
 
-CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g")
-#: their standard tracer-slot indices (slot 0 = q_v)
+CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+#: Standard packed indices; optional hail is located by option_tracers.
 CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
 
 
@@ -231,7 +293,10 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
          for x in cond}
     D_tot = sum(D.values())
     has_d = D_tot > 0.0
-    f = jnp.where(has_d, jnp.minimum(1.0, V / jnp.where(has_d, D_tot, 1.0)), 0.0)
+    # every ratio below is <= 1 and goes through stable_div: a debt or negative
+    # mass near 1e-200 squares to 0 in the derivative of a plain divide (NaN)
+    short = D_tot > V
+    f = jnp.where(has_d, jnp.where(short, stable_div(V, jnp.where(short, D_tot, 1.0)), 1.0), 0.0)
     out = dict(tracers)
     pay = {}
     for x in cond:
@@ -241,19 +306,19 @@ def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):
         pay[x] = f * D[x]
         # D_x > 0 implies N_x > 0; guard the division before it happens
         has_n = N > 0.0
-        out[x] = put(tracers[x], q + jnp.where(has_n, pay[x] / jnp.where(has_n, N, 1.0), 0.0) * neg)
+        out[x] = put(tracers[x], q + jnp.where(has_n, stable_div(pay[x], jnp.where(has_n, N, 1.0)), 0.0) * neg)
     has_v = V > 0.0
     V_s = jnp.where(has_v, V, 1.0)
-    out["q_v"] = put(tracers["q_v"], qv - vpos * (sum(pay.values()) / V_s))
-    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)
+    out["q_v"] = put(tracers["q_v"], qv - vpos * stable_div(sum(pay.values()), V_s))
+    heat = sum((constants.L_v - _FLOOR_LATENT_COEF[x]) * pay[x] for x in cond)  # latent-ok: deferred #2973
     T_data = raw(T)
-    dT = vpos / V_s * heat / constants.c_pd
+    dT = stable_div(vpos, V_s) * heat / constants.c_pd
     return out, put(T, T_data + dT.astype(T_data.dtype))
 
 
 def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                            area, area_ref=None, sum_fn=None,
-                           condensate_from_vapour=True, condensate=None):
+                           condensate_from_vapour=True, condensate=None, width_rel=None):
     """Single positivity stage for every atmospheric dycore (MPAS/cube/spectral/
     lat-lon), so the three grids stay bit-equivalent by construction.
 
@@ -283,6 +348,7 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
     temperature is not grid-point, e.g. spectral, the FV3 duo column) keep
     the legacy borrow.
 
+    ``width_rel`` supplies the configured subset bound for liquid-on-ice tracers.
     Returns ``(tracers_out, T_out)``.
     """
     if condensate_from_vapour and conservative and T is not None:
@@ -301,16 +367,31 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                 clipped = jnp.maximum(data, 0.0)
             out[name] = (f.replace(data=clipped) if hasattr(f, "replace")
                          else clipped)
-        return out, T
+        return bound_particle_liquid(out, width_rel=width_rel), T
     if energy_consistent:
-        return energy_consistent_water_floor(tracers, T, condensate=condensate)
+        return energy_consistent_water_floor(tracers, T, condensate=condensate, width_rel=width_rel)
     out = {
         name: (f.replace(data=jnp.maximum(f.data, 0.0))
                if hasattr(f, "replace")
                else jnp.maximum(f, 0.0))
         for name, f in tracers.items()
     }
-    return out, T
+    return bound_particle_liquid(out, width_rel=width_rel), T
+
+
+def apply_packed_option_positivity(tracers, slots, layer_mass, *, width_rel, area=None,
+                                   sum_fn=None):
+    """Borrow for packed option tracers and any parents they depend on."""
+    if "qgl" in slots:
+        # Graupel occupies slot 5 in the shared packed layout.
+        slots = {**slots, "q_g": 5}
+    fixed, _ = apply_water_positivity(
+        {name: tracers[..., slot] for name, slot in slots.items()},
+        None, layer_mass, conservative=True, energy_consistent=False, area=area,
+        sum_fn=sum_fn, width_rel=width_rel)
+    for name, slot in slots.items():
+        tracers = tracers.at[..., slot].set(fixed[name])
+    return tracers
 
 
 def after_convection_positivity(tracers, T, dp, *, condensate=None):
@@ -341,7 +422,6 @@ def after_convection_positivity(tracers, T, dp, *, condensate=None):
     Ported from I. Di Carlo's ENSO fork (iadicarlo/legoESM-enso 3e01d6be43,
     360591d5b3) without its isotope-passenger branch.
     """
-    from legoesm import constants
     data = {k: (f.data if hasattr(f, "data") else f) for k, f in tracers.items()}
     eligible = [k for k in data if is_borrow_eligible_tracer(k)]
     water_names = (WATER_MASS_SPECIES if condensate is None
@@ -623,7 +703,7 @@ def _accumulation_dtype():
     return target
 
 
-def conservation_accumulator():
+def conservation_accumulator(ref=None):
     """Accumulator dtype for *budget* sums (mass, energy, tracer).
 
     Distinct from :func:`_accumulation_dtype` — promotes to ``float64``
@@ -636,6 +716,12 @@ def conservation_accumulator():
     precision and lets the "skip per-stage ``zero_mean_tendency`` when
     end-step fixer is on" scaling optimisation be lossless even in
     float32 storage/compute mode.
+
+    When *ref* (a JAX/NumPy array) is provided, float64 capability is
+    checked against *ref*'s dtype and placement device first so that
+    CPU-placed 64-bit computations on hosts whose default backend lacks
+    float64 (e.g., Apple Silicon MPS with CPU spectral fallback) keep
+    their full float64/complex128 accuracy.
 
     Returns f64 whenever x64 is enabled — a higher dtype than fp32 storage. The
     mass fixers KEEP the correction in f64 and add it to ``p_s`` WITHOUT rounding
@@ -658,8 +744,19 @@ def conservation_accumulator():
       boundary by :func:`core.precision.finalize_to_storage`, which re-casts
       bulk state to storage while leaving ``p_s`` at accumulate.
     """
+    from legoesm.runtime.backend import supports_float64
     if jax.config.read("jax_enable_x64"):
-        return jnp.float64
+        if supports_float64():
+            return jnp.float64
+        if ref is not None:
+            dt = getattr(ref, "dtype", None)
+            if isinstance(ref, jax.core.Tracer):
+                if dt in (jnp.float64, jnp.complex128):
+                    return jnp.float64
+            elif getattr(ref, "committed", False):
+                dev = getattr(ref, "device", None)
+                if dev is not None and supports_float64(getattr(dev, "platform", None)):
+                    return jnp.float64
     return _accumulation_dtype()
 
 
@@ -674,7 +771,6 @@ def cube_faces_are_whole_on_shards() -> bool:
     decomposition-invariant.  Read only Python module state (the halo backend +
     SPMD mesh shape) → a static trace-time branch, never traced control flow.
     """
-    from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
     if get_halo_backend() != "spmd":
         return True  # serial / single-device: whole faces
     mesh = get_spmd_mesh()
@@ -820,7 +916,6 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
     MPI/local path (cube fields are never lat-band-sharded). Inert for the
     serial and MPI backends (``get_halo_backend() != "spmd"``).
     """
-    from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
     if get_halo_backend() != "spmd":
         return None
     mesh = get_spmd_mesh()
@@ -832,8 +927,8 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
         raise RuntimeError(
             "_spmd_lat_psum_or_none: halo backend is 'spmd' but no SPMD mesh "
             "is set; arm it via activate_latlon_spmd_halo(mesh).")
+    from legoesm.parallel.reductions import batch_psum_spmd
     if "lat" in tuple(mesh.axis_names):
-        from legoesm.parallel.reductions import batch_psum_spmd
         if ("lon" in tuple(mesh.axis_names)
                 and int(mesh.shape["lon"]) > 1):
             # 2-D ("lat", "lon") tile mesh (M3a): every TILE holds a partial
@@ -854,7 +949,6 @@ def _spmd_lat_psum_or_none(local_sums: list[jax.Array]) -> list[jax.Array] | Non
         # explicit :func:`tiled_reduction_scope` context keeps a reduction
         # that merely RUNS while a tiled mesh is armed — but outside the
         # tiled shard_map body — from emitting an out-of-scope psum.
-        from legoesm.parallel.reductions import batch_psum_spmd
         return batch_psum_spmd(local_sums, ("face", "tile_i", "tile_j"))
     return None
 
@@ -1004,7 +1098,6 @@ def global_face_sum_if_scattered(
     ``differentiable_broadcast``: no longer changes anything (see
     :func:`global_area_sum`; #1814).
     """
-    from legoesm.grids.halo import get_halo_backend, get_mpi_topology
 
     if get_halo_backend() == "mpi":
         topo = get_mpi_topology()
@@ -1147,7 +1240,14 @@ def fix_energy_shallow_water(
 
     KE_target = E_old - PE_new
     KE_target = jnp.maximum(KE_target, _EPS_ENERGY)
-    scale = jnp.where(KE_new > _tiny(KE_new), jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _tiny(KE_new)
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     u_fixed = state_new.u.replace(data=u_new * scale)
     v_fixed = state_new.v.replace(data=v_new * scale)
@@ -1381,7 +1481,8 @@ def fix_moisture_hydrostatic(
     jax.Array : Moisture-conserving q_v with same shape as input.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return q_v * scale
 
 
@@ -1411,7 +1512,8 @@ def diagnose_moisture_correction(
     tracking finding.
     """
     current = compute_global_moisture(q_v, p_s, dsigma, grid, owned_mask=owned_mask)
-    scale = jnp.where(current > _tiny(current), target_moisture / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_moisture / jnp.where(_live, current, 1.0), 1.0)
     return {
         "current_mass": current,
         "target_mass": target_moisture,
@@ -1424,7 +1526,7 @@ def diagnose_moisture_correction(
 #: column (vapour, warm-rain and ice-phase condensate).  Number
 #: concentrations and passengers are per-mass tracers that ride the layer
 #: mass but add none.
-WATER_MASS_SPECIES = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+WATER_MASS_SPECIES = ("q_v",) + CONDENSATE_TRACERS
 
 
 def _d(x):
@@ -1614,6 +1716,8 @@ def fix_total_water(
     dsigma: jax.Array,
     grid,
     water_names: tuple[str, ...] = ("q_v", "q_c", "q_r"),
+    *,
+    width_rel,
 ) -> dict[str, jax.Array]:
     """Fix total water (vapor + condensate) conservation.
 
@@ -1623,7 +1727,8 @@ def fix_total_water(
     Parameters
     ----------
     tracers : dict[str, jax.Array]
-        Tracer dict; only entries whose keys are in *water_names* are scaled.
+        Tracer dict. Each tracer in *water_names* and its liquid subset,
+        when present, are scaled together.
     target_total_water : jax.Array
         Target global total water integral [kg].
     p_s : jax.Array
@@ -1633,6 +1738,8 @@ def fix_total_water(
     grid : CubedSphereGrid or similar
     water_names : tuple[str, ...]
         Names of water-species tracers to include.
+    width_rel : float
+        Configured relative width of the liquid subset bound.
 
     Returns
     -------
@@ -1640,13 +1747,17 @@ def fix_total_water(
     """
     total_q = sum(tracers[n] for n in water_names if n in tracers)
     current = compute_global_moisture(total_q, p_s, dsigma, grid)
-    scale = jnp.where(current > _tiny(current), target_total_water / current, 1.0)
+    _live = current > _tiny(current)
+    scale = jnp.where(_live, target_total_water / jnp.where(_live, current, 1.0), 1.0)
 
     result = dict(tracers)
     for name in water_names:
         if name in result:
             result[name] = result[name] * scale
-    return result
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in result and parent in tracers and parent in water_names:
+            result[liquid] = tracers[liquid] * scale
+    return bound_particle_liquid(result, width_rel=width_rel)
 
 
 def fix_mass_hydrostatic_target(
@@ -2109,7 +2220,6 @@ def voronoi_energy_fixer_dT(state_pre, state_post, mesh, sigma_coord, area,
     (``global_sum_mpi`` on the MPI lane, ``None`` serial).  Every weighted
     cell's edges must hold valid winds (exchange the halo first under MPI).
     """
-    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
     if state_pre.v is not None or state_post.v is not None:
         raise ValueError(
             "voronoi_energy_fixer_dT: the MPAS hydrostatic state carries "
@@ -2184,10 +2294,7 @@ def fix_mass_mpas(state_new, state_old, mesh, target_mass=None):
         # multi-controller SPMD the sum above is already global via GSPMD;
         # mpi4jax here would arm the forbidden mixed stack and over-count
         # by the world size (#751 latent-bug class).
-        from legoesm.parallel.reductions import is_multi_process
-        if is_multi_process():
-            from legoesm.parallel.reductions import global_sum_mpi
-            local = global_sum_mpi(local)
+        local = _sum_mpi_partitions(local)
         mass_new, total_area = local[0], local[1]
         mass_old = target_mass
     else:
@@ -2200,10 +2307,7 @@ def fix_mass_mpas(state_new, state_old, mesh, target_mass=None):
             axis=-1,
         ) * area[..., None]
         local = jnp.sum(_h_stack, axis=tuple(range(area.ndim)))
-        from legoesm.parallel.reductions import is_multi_process
-        if is_multi_process():  # route-A local partitions only (see above)
-            from legoesm.parallel.reductions import global_sum_mpi
-            local = global_sum_mpi(local)
+        local = _sum_mpi_partitions(local)
         mass_old, mass_new, total_area = local[0], local[1], local[2]
     correction = (mass_old - mass_new) / total_area
     # No cast-back: the fp64 correction promotes the add — load-bearing for the
@@ -2284,6 +2388,26 @@ def fix_mass_nonhydrostatic_mpas(
     return state._replace(rho_prime=rho_fixed)
 
 
+def nh_energy_fixer_dT_mpas(deficit, mass, mesh) -> jax.Array:
+    """Uniform increment [K] of ``T_m = theta_m pi`` that returns a
+    non-hydrostatic step's energy deficit as heat at fixed density and water
+    (:func:`energy_fixer_dT` with ``c_vd``).
+
+    ``deficit`` [J/m^2] and dry ``mass`` [kg/m^2] per column; the deficit is
+    formed per cell before the sum, so it is not rounded against the total.
+    ``mesh`` must be the whole mesh, not one rank's Voronoi partition.
+    """
+    lost, total = _batch_global_area_sums_voronoi([deficit, mass], mesh)
+    return lost / (constants.c_vd * total)
+
+
+def _sum_mpi_partitions(local):
+    """Combine rank-local partials only. GSPMD already returns global sums."""
+    from legoesm.parallel.reductions import global_sum_mpi, is_multi_process
+
+    return global_sum_mpi(local) if is_multi_process() else local
+
+
 def _batch_global_area_sums_voronoi(
     arrays: list[jax.Array],
     mesh,
@@ -2347,15 +2471,19 @@ def fix_energy_mpas(state_new, state_old, mesh, g=constants.g):
     local = jnp.stack([KE_old, PE_old, KE_new, PE_new])
     # Route-A local-partition reduce only — NOT under multi-controller SPMD
     # (GSPMD already made the sums global; #751 latent-bug class).
-    from legoesm.parallel.reductions import is_multi_process
-    if is_multi_process():
-        from legoesm.parallel.reductions import global_sum_mpi
-        local = global_sum_mpi(local)
+    local = _sum_mpi_partitions(local)
     KE_old, PE_old, KE_new, PE_new = local[0], local[1], local[2], local[3]
     E_old = KE_old + PE_old
 
     KE_target = jnp.maximum(E_old - PE_new, 0.0)
-    scale = jnp.where(KE_new > _TINY, jnp.sqrt(KE_target / KE_new), 1.0)
+    _live_ke = KE_new > _TINY
+    _ke_ratio = KE_target / jnp.where(_live_ke, KE_new, 1.0)
+    _pos_ke_ratio = _live_ke & (_ke_ratio > 0.0)
+    scale = jnp.where(
+        _live_ke,
+        jnp.where(_pos_ke_ratio, jnp.sqrt(jnp.where(_pos_ke_ratio, _ke_ratio, 1.0)), 0.0),
+        1.0,
+    )
 
     # ``scale`` is dimensionless — cast back so ``u`` keeps its storage dtype.
     scale = scale.astype(state_new.u.data.dtype)

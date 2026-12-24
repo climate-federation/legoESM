@@ -43,6 +43,7 @@ from legoesm import constants
 from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.core.bulk_flux import (  # canonical MOST stability functions
     MOST_ZETA_CAP_WIDTH, psi_h, psi_m)
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.atmosphere.physics._shared import (
     brunt_vaisala_n_squared_from_gradient,
     lilly_buoyancy_factor,
@@ -298,6 +299,7 @@ class SpectralLESGrid(NamedTuple):
     dealias_mask: jax.Array        # (ny, nkx) 2/3 truncation mask
     filter_mask: jax.Array         # (ny, nkx) smooth high-k low-pass σ(k)
     layout: SpectralLESLayout | None = None  # None ⇒ serial (global rfft2)
+    hail_slot: int | None = None            # derived from option_tracers
 
 
 class SpectralLESState(NamedTuple):
@@ -316,7 +318,11 @@ class SpectralLESState(NamedTuple):
 
 
 def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
-              layout: SpectralLESLayout | None = None) -> SpectralLESGrid:
+              layout: SpectralLESLayout | None = None, *,
+              microphysics_config=None) -> SpectralLESGrid:
+    options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
+    if options:
+        cfg = cfg._replace(n_tracers=max(options.values()) + 1)
     # SGS constants must be non-negative or ν_t can go negative (anti-diffusion,
     # blow-up). The shared vreman/Smagorinsky cores trust these — validate here,
     # the single point where a config becomes a runnable grid.
@@ -428,7 +434,7 @@ def make_grid(cfg: SpectralLESConfig, dtype=jnp.float64,
         mask, fmask = _slice(mask), _slice(fmask)
     return SpectralLESGrid(cfg=cfg, dx=dx, dy=dy, dz=dz, z_c=z_c, z_f=z_f,
                            kx=kx, ky=ky, k2=k2, dealias_mask=mask,
-                           filter_mask=fmask, layout=layout)
+                           filter_mask=fmask, layout=layout, hail_slot=options.get("q_h"))
 
 
 # --------------------------------------------------------------------------- #
@@ -736,7 +742,8 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
     runs when ``sgs_buoyancy`` is on.
     """
     (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g, hg)
-    theta_v = (virtual_theta(theta, tracers, g.cfg.condensate_slots)
+    theta_v = (virtual_theta(theta, tracers, g.hail_slot,
+                             condensate_slots=g.cfg.condensate_slots)
                if tracers is not None else theta)
     theta_v = jnp.clip(theta_v, 1.0, None)                  # keep g/θ_v finite
     # ∂θ_v/∂z at centres: 2nd-order central interior + one-sided edges (uniform
@@ -1139,11 +1146,11 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     return -adv + Hsgs + Vsgs
 
 
-def virtual_theta(theta, tracers, condensate_slots=CONDENSATE_SLOTS):
+def virtual_theta(theta, tracers, hail_slot=None, *, condensate_slots=CONDENSATE_SLOTS):
     """Virtual potential temperature with condensate loading:
     ``θ_v = θ·(1 + (1/ε−1)·q_v − q_c − q_r − q_i − q_s − q_g)`` (slots 0-5 of
     the standard microphysics layout; absent slots are absent species, slots
-    >= 6 are number concentrations and carry no mass).
+    >= 6 are treated as number concentrations except for optional hail).
 
     ``(1/ε−1) ≈ 0.608`` from the shared ``constants.epsilon`` (R_d/R_v) — no
     re-derived 0.61 literal. A warm (≤ 3-slot) state is bit-identical to the
@@ -1156,6 +1163,8 @@ def virtual_theta(theta, tracers, condensate_slots=CONDENSATE_SLOTS):
     for k in condensate_slots:                # carried condensate slots
         if tracers.shape[-1] > k:
             factor = factor - tracers[..., k]
+    if hail_slot is not None:
+        factor = factor - tracers[..., hail_slot]
     return theta * factor
 
 
@@ -1163,7 +1172,8 @@ def buoyancy_w_moist(theta, tracers, g: SpectralLESGrid):
     """Moist Boussinesq buoyancy on the w-faces:
     ``b = (g/θ_ref0)·(θ_v − ⟨θ_v⟩_xy)`` (same anomaly form as :func:`buoyancy_w`
     — the planar mean is absorbed by the pressure projection)."""
-    th_v = virtual_theta(theta, tracers, g.cfg.condensate_slots)
+    th_v = virtual_theta(theta, tracers, g.hail_slot,
+                         condensate_slots=g.cfg.condensate_slots)
     g_over_th = constants.g / g.cfg.theta_ref0
     b_c = g_over_th * (th_v - _planar_mean(th_v, g, keepdims=True))
     return jnp.pad(c2f(b_c), ((0, 0), (0, 0), (1, 1)))      # faces, 0 at walls
@@ -1296,7 +1306,7 @@ def _divergence_damping(u, v, w, g: SpectralLESGrid, hg=None):
 
 def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         theta=None, sfc_theta_flux=0.0, t_sfc=None,
-        tracers=None, sfc_qv_flux=0.0):
+        tracers=None, sfc_qv_flux=0.0, thl_gamma=None):
     """Momentum RHS = -advection + SGS force + Coriolis + a constant body force.
 
     ``f_cor``≠0 drives a geostrophic/Ekman balance toward ``u_geo=(ug,vg)``; a
@@ -1422,6 +1432,26 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
                 [tracer_fn(tracers[..., k], flx[k]) for k in range(nt)],
                 axis=-1,
             )
+    if thl_gamma is not None:
+        # #2698 PROBE (opt-in, default None = unchanged): transport the CONSERVED
+        # pair theta_l = theta - gamma*q_c and q_t = q_v + q_c, as SAM does, instead
+        # of theta and q_v separately.  gamma = L_v/(c_pd*Pi(z)), shape (nz,).
+        # q_c keeps its own transport R_qc; theta and q_v are then recovered as
+        # R_theta = R(theta_l) + gamma*R_qc and R_qv = R(q_t) - R_qc, so the mean
+        # theta_l and q_t tendencies are exactly R(theta_l) and R(q_t): the same
+        # operator theta and q_v get on the default path, so the same budget
+        # properties (flux form + its free-stream correction).  The SGS term of gamma*q_c differs from
+        # gamma*SGS(q_c) only by the vertical variation of gamma (Pi, ~1e-4/m).
+        if theta is None or tracers is None or tracers.shape[-1] < 2:
+            raise ValueError("thl_gamma needs theta and >=2 water tracers")
+        if g.cfg.theta_hyperdiff_coeff > 0.0 or g.layout is not None:
+            raise ValueError("thl_gamma probe: serial, no theta hyperdiffusion")
+        q_c = tracers[..., 1]
+        R_qc = Rtracers[..., 1]
+        R_qt = tracer_fn(tracers[..., 0] + q_c, sfc_qv_flux)
+        Rtracers = Rtracers.at[..., 0].set(R_qt - R_qc)
+        Rtheta = scalar_fn(theta - thl_gamma * q_c, u, v, w, nu_t, g,
+                           sfc_flux) + thl_gamma * R_qc
     Rw = Rw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return Ru, Rv, Rw, u_star, Rtheta, Rtracers
 
@@ -1481,7 +1511,7 @@ def _filt_state(u, v, w, th, tr, g):
 
 def step(state: SpectralLESState, g: SpectralLESGrid, dt,
          u_geo, f_cor: float, first: bool = False, force=(0.0, 0.0),
-         sfc_theta_flux=0.0, t_sfc=None, sfc_qv_flux=0.0):
+         sfc_theta_flux=0.0, t_sfc=None, sfc_qv_flux=0.0, thl_gamma=None):
     """One time step + pressure projection.
 
     ``time_scheme`` selects the integrator. The RK options ("rk3"=SSP-RK3,
@@ -1498,7 +1528,8 @@ def step(state: SpectralLESState, g: SpectralLESGrid, dt,
         Ru, Rv, Rw, u_star, Rth, Rtr = rhs(u, v, w, g, u_geo, f_cor, force=force,
                                            theta=th, sfc_theta_flux=sfc_theta_flux,
                                            t_sfc=t_sfc, tracers=tr,
-                                           sfc_qv_flux=sfc_qv_flux)
+                                           sfc_qv_flux=sfc_qv_flux,
+                                           thl_gamma=thl_gamma)
         if first:
             au, av, aw, ath, atr = Ru, Rv, Rw, Rth, Rtr
         else:
@@ -1526,7 +1557,8 @@ def step(state: SpectralLESState, g: SpectralLESGrid, dt,
                                        force=force, theta=s.theta,
                                        sfc_theta_flux=sfc_theta_flux,
                                        t_sfc=t_sfc, tracers=s.tracers,
-                                       sfc_qv_flux=sfc_qv_flux)
+                                       sfc_qv_flux=sfc_qv_flux,
+                                       thl_gamma=thl_gamma)
         # History leaves zeroed from the INPUT state's structure (not the RHS):
         # if the caller passed rhs_*_prev=None with an active field, mirroring
         # Rth/Rtr here would change the pytree structure mid-integration and

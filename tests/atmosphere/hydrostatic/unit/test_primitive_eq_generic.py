@@ -148,8 +148,10 @@ def test_latlon_unchanged_terms_match(kind, ppm, damp):
 def test_mpas_unchanged_terms_match(kind, damp):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
     mesh, coord = _mesh(), _coord(kind)
+    # ps_del4_t_ref_K=0: the legacy body diffuses raw p_s, so compare like with like
     extra = dict(nu_del2=1.0e5, nu_del4=1.0e15, nu_del4_ps=1.0e14, K_h=1.0e4,
-                 nu_div4=1.0e15, nu_vert4_T=1e-5, apvm_scale=0.5) if damp else {}
+                 nu_div4=1.0e15, nu_vert4_T=1e-5, apvm_scale=0.5,
+                 ps_del4_t_ref_K=0.0) if damp else {}
     cfg = MPASPrimitiveEquationConfig(**extra)
     old, new = _mpas_pair(_mpas_state(mesh), mesh, coord, cfg)
     same = [("dps", new.dp_s_dt.data, old.dp_s_dt.data),
@@ -184,7 +186,7 @@ def test_changed_terms_on_smooth_jw_state():
         hydrostatic_to_cgrid,
     )
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
-    from tests.test_cases.baroclinic_wave import (
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
         baroclinic_wave_init_latlon,
         baroclinic_wave_init_mpas,
     )
@@ -206,7 +208,7 @@ def test_changed_terms_on_smooth_jw_state():
 
 def _rest_ll(coord):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import hydrostatic_to_cgrid
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         rest_state_topography_init_latlon,
     )
     grid = _ll_grid()
@@ -214,7 +216,7 @@ def _rest_ll(coord):
 
 
 def _rest_mpas(coord):
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         rest_state_topography_init_mpas,
     )
     mesh = _mesh()
@@ -322,7 +324,7 @@ def _energy_ll(s, coord, area):
 def _run_ll(generic, n_steps, dt):
     import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as pl
     from legoesm.grids.latlon import create_latlon_grid
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
     grid, coord = create_latlon_grid(32, 64), _coord("sigma", 15)
     cfg = pl.CGridLatLonPrimitiveEquationConfig(
         use_polar_filter=True, vertical_form="sb81_theta" if generic else "legacy")
@@ -343,7 +345,7 @@ def _run_mpas(generic, n_steps, dt):
     from legoesm.core.conservation import dycore_column_energy
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
     mesh, coord = create_voronoi_mesh(4, lloyd_iterations=5), _coord("sigma", 15)
     model = pm.MPASPrimitiveEquationModel(mesh, coord, pm.MPASPrimitiveEquationConfig(
         nu_del4=1e15, vertical_form="sb81_theta" if generic else "legacy"))
@@ -435,7 +437,7 @@ def test_mass_and_energy_tendency_budgets():
     from legoesm.atmosphere.dynamics.gcm.shallow_water_generic import kinetic_energy_cgrid
     from legoesm.core.conservation import dycore_column_energy
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
-    from tests.test_cases.baroclinic_wave import (
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
         baroclinic_wave_init_latlon,
         baroclinic_wave_init_mpas,
     )
@@ -654,7 +656,7 @@ def _jw_case(grid_kind, form="sb81_theta", nlev=_E_NLEV):
     if grid_kind == "latlon":
         import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as pl
         from legoesm.grids.latlon import create_latlon_grid
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
         grid = create_latlon_grid(32, 64)
         cfg = pl.CGridLatLonPrimitiveEquationConfig()
         s = pl.hydrostatic_to_cgrid(baroclinic_wave_init_latlon(grid, coord), grid)
@@ -669,7 +671,7 @@ def _jw_case(grid_kind, form="sb81_theta", nlev=_E_NLEV):
                 (grid, cfg, s))
     import legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas as pm
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
     mesh = create_voronoi_mesh(3, lloyd_iterations=5)
     cfg = pm.MPASPrimitiveEquationConfig()
     s = baroclinic_wave_init_mpas(mesh, coord)

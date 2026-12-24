@@ -42,7 +42,10 @@ def budgets(ckpt, rho_ref: np.ndarray, dz: np.ndarray,
     """``mass_slots``: the microphysics scheme's condensate-MASS slots."""
     rho = rho_ref + np.asarray(ckpt["rho_prime"], np.float64)
     tr = np.asarray(ckpt["tracers"], np.float64)
-    water = tr[..., 0] + tr[..., [k for k in mass_slots
+    hail = tuple(int(key.removeprefix("tracer_slot_")) for key in ckpt
+                 if key.startswith("tracer_slot_") and str(ckpt[key]) == "q_h")
+    slots = tuple(mass_slots) + tuple(k for k in hail if k not in mass_slots)
+    water = tr[..., 0] + tr[..., [k for k in slots
                                    if k < tr.shape[-1]]].sum(-1)
     return {"dry_mass": float((rho * dz).sum()),
             "water": float((rho * water * dz).sum())}

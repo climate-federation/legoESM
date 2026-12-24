@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import sys
 import time
 from pathlib import Path
@@ -418,14 +419,32 @@ def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     a driver-level invariant on the materialized f_land -- tracked separately,
     not smuggled into a CLI helper.
     """
-    from legoesm.land.config import LandConfig
-
     if runoff_scheme is None:
         return coupled_cfg                     # never requested
+    land_cfg = _require_slab_land(
+        coupled_cfg, f"--land-runoff-scheme {runoff_scheme!r}",
+        "it selects LandConfig.runoff_scheme; the multilayer model resolves "
+        "runoff through its Richards soil column and has no such field",
+        "--land-runoff-scheme")
+    return coupled_cfg._replace(
+        land_config=land_cfg._replace(runoff_scheme=runoff_scheme))
+
+
+def _require_slab_land(coupled_cfg, flag_text, why, flag):
+    """The EFFECTIVE slab LandConfig a slab-only flag applies to, or SystemExit.
+
+    Shared guard of the slab-land flags (apply_land_runoff_scheme,
+    apply_land_two_layer_soil): refuses a configuration with NO land area
+    (f_land_mode 'zero' or land_mode 'none') or a non-slab land model.  See
+    apply_land_runoff_scheme for why both land-area predicates are needed and
+    for the runtime f_land == 0 residue this config-level guard cannot see.
+    """
+    from legoesm.land.config import LandConfig
+
     if (getattr(coupled_cfg, "f_land_mode", None) == "zero"
             or getattr(coupled_cfg, "land_mode", None) == "none"):
         raise SystemExit(
-            f"--land-runoff-scheme {runoff_scheme!r} cannot take effect: the "
+            f"{flag_text} cannot take effect: the "
             f"resolved configuration has NO land area (f_land_mode="
             f"{getattr(coupled_cfg, 'f_land_mode', None)!r}, land_mode="
             f"{getattr(coupled_cfg, 'land_mode', None)!r} -> the driver builds "
@@ -435,14 +454,36 @@ def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     land_cfg = getattr(coupled_cfg, "land_config", None)
     if not isinstance(land_cfg, LandConfig):
         raise SystemExit(
-            f"--land-runoff-scheme {runoff_scheme!r} applies to the SLAB land "
-            f"model only (it selects LandConfig.runoff_scheme); the resolved "
-            f"land model is {type(land_cfg).__name__}, which resolves runoff "
-            f"through its Richards soil column and has no such field. Use "
-            f"--land-scheme slab, or drop --land-runoff-scheme."
+            f"{flag_text} applies to the SLAB land model only ({why}); the "
+            f"resolved land model is {type(land_cfg).__name__}. Use "
+            f"--land-scheme slab, or drop {flag}."
         )
+    return land_cfg
+
+
+def apply_land_two_layer_soil(coupled_cfg, two_layer_soil):
+    """Select LandConfig.two_layer_soil on the EFFECTIVE slab land config.
+
+    Same doctrine as apply_land_runoff_scheme: ``None`` (flag not given) is the
+    only no-op; an explicit choice is honoured on a slab land model or refused
+    (no land area, multilayer land), never ignored.  The lower layer depth and
+    conductivity (``LandConfig.d_top`` / ``k_soil``) are ``__param_spec__``
+    floats set through ``--params`` (``land.slab.d_top``, ``land.slab.k_soil``).
+    """
+    if two_layer_soil is None:
+        return coupled_cfg                     # never requested
+    flag = "--land-two-layer-soil" if two_layer_soil else "--no-land-two-layer-soil"
+    if getattr(coupled_cfg, "atm_owns_surface", False):
+        # That driver branch never calls the coupler's slab land step.
+        raise SystemExit(
+            f"{flag} cannot take effect with atm_owns_surface=True: the "
+            f"atmosphere steps its own land surface, not the slab land model.")
+    land_cfg = _require_slab_land(
+        coupled_cfg, flag,
+        "it selects LandConfig.two_layer_soil; the multilayer model has its "
+        "own layered soil thermal column", flag)
     return coupled_cfg._replace(
-        land_config=land_cfg._replace(runoff_scheme=runoff_scheme))
+        land_config=land_cfg._replace(two_layer_soil=bool(two_layer_soil)))
 
 #: Max atm-ocean coupling interval [days] for the dynamic 3D ocean.  diag_days
 #: sets the integration segment length and the coupler fires once per segment,
@@ -500,7 +541,7 @@ def _alias(parser, dest, *option_strings, store_true=False, store_false=False):
 # decks and launchers were written against these; changing any is a run
 # decision, not a refactor (CLAUDE.md RULE 3).
 _COUPLED_PARSER_DEFAULTS = dict(
-    grid_type="cubed_sphere",
+    grid_type="latlon",         # user decision 2026-12-05 (#2782): cube refused
     nlev=20,
     dt=450.0,
     days=30,
@@ -643,6 +684,69 @@ def _find_latest_checkpoint(output_dir):
             best, best_day = p, d
     return best, best_day
 
+
+def _atm_lane_counts_days_this_job(atm_config):
+    """True when ``ModelDriver.run`` dispatches to ``_run_column`` (the MPAS
+    loop and the column lane), whose ``days`` is days THIS job advances from
+    the loaded state; the other lanes read ``days`` as the total.  Mirrors
+    the dispatch order in ``ModelDriver.run``."""
+    if atm_config.dycore.column_lane:
+        return True
+    return (atm_config.dycore.discretization != "fv3_duo"
+            and atm_config.grid.grid_type == "mpas")
+
+
+def _resume_days_this_job(target_days, elapsed_days, dt,
+                          counts_days_this_job):
+    """``--days`` on run_coupled is the ABSOLUTE target (days since the
+    atmosphere's start day) on every lane.  Return the ``days`` the
+    atmosphere config must carry for a resume ``elapsed_days`` after the start
+    day (counted from the checkpoint's day; each lane's own clock check still
+    refuses a checkpoint written at another ``dt``):
+    the target itself on total-days lanes, the days left on the MPAS/column
+    loop.  A checkpoint AT the target leaves zero steps, so the run still
+    passes through the lane's clock checks and end-of-run finalization (a
+    chain killed after its last checkpoint completes there).  A checkpoint past
+    the target raises: a launcher still passing days REMAINING (the old
+    run_coupled convention on MPAS) must fail loudly, not end its chain."""
+    steps_left = (int(target_days * 86400.0 / dt)
+                  - round(elapsed_days * 86400.0 / dt))
+    if steps_left < 0:
+        raise ValueError(
+            f"--resume: the checkpoint (elapsed day {elapsed_days:g}) is "
+            f"past --days {target_days}.  run_coupled "
+            f"--days is the ABSOLUTE target day on every lane; a launcher "
+            f"passing days remaining (the old MPAS convention) must pass the "
+            f"target instead.")
+    if not counts_days_this_job:
+        return target_days
+    # _run_column takes int(days * 86400 / dt) steps: nudge the float up until
+    # that truncation gives exactly steps_left (a one-step shortfall would
+    # leave the next link a fraction of a step that truncates to zero).
+    days = steps_left * dt / 86400.0
+    while int(days * 86400.0 / dt) < steps_left:
+        days = math.nextafter(days, math.inf)
+    return days
+
+
+def _resume_from_checkpoint(driver, args, ckpt, atm_start_day):
+    """Load ``ckpt`` (atmosphere + coupled state) into a set-up ``driver`` and
+    set the atmosphere's ``days`` for this job from the absolute ``args.days``.
+    Returns the loaded ``(step, day)``."""
+    import os
+    step, day = driver._atm.load_checkpoint(ckpt)
+    elapsed = day - atm_start_day
+    driver.load_coupled_checkpoint(float(elapsed), checkpoint_dir=args.output,
+                                   required=True, atm_step=step)
+    logger.info("  RESUME from %s: step=%d, day=%.1f (elapsed %.1f) -> "
+                "integrating to day %d", os.path.basename(ckpt),
+                step, day, elapsed, args.days)
+    acfg = driver._atm.config
+    driver._atm.config = acfg._replace(days=_resume_days_this_job(
+        args.days, elapsed, acfg.dycore.dt,
+        _atm_lane_counts_days_this_job(acfg)))
+    return step, day
+
 def build_parser():
     """Build the run_coupled argument parser (exposed for CLI round-trip tests)."""
 
@@ -658,12 +762,20 @@ def build_parser():
     # branches are keyed on them); run_amip's other spellings stay refused.
     next(a for a in parser._actions if a.dest == "grid_type").choices = list(
         _COUPLED_DISCRETIZATION)
+    next(a for a in parser._actions if a.dest == "days").help = (
+        "ABSOLUTE target day (days since the start day) on every grid, also "
+        "with --resume: a resumed link runs only the days left (none at the "
+        "target) and refuses a checkpoint past it.  Do not pass days "
+        "remaining.")
     _alias(parser, "resolution", "-n")
     _alias(parser, "output", "-o")
     _alias(parser, "use_polar_filter", "--polar-filter", "--no-polar-filter")
     _alias(parser, "conv_cloud_max", "--conv-cloud-max")
     _alias(parser, "rrtmgp_gpoint_checkpoint", "--rrtmgp-gpoint-checkpoint",
            store_true=True)
+    _alias(parser, "physics_module_checkpoint", "--physics-module-checkpoint",
+           store_true=True)
+    _alias(parser, "mpas_rrtmgp_fp32", "--mpas-rrtmgp-fp32", store_true=True)
     _alias(parser, "unfused_radiation", "--no-unfused-radiation", store_false=True)
     acts = {a.dest: a for a in parser._actions}
     for dest, extra in _COUPLED_EXTRA_CHOICES.items():
@@ -818,6 +930,16 @@ def build_parser():
                              "--land-scheme slab, or --ocean woa's implicit "
                              "slab. Refused (never ignored) on the multilayer "
                              "land model or a run with no land area.")
+    parser.add_argument("--land-two-layer-soil", dest="land_two_layer_soil",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="Slab-land soil: two layers (a thin top layer the "
+                             "surface sees over the rest of the slab, set by "
+                             "--params land.slab.d_top / land.slab.k_soil, "
+                             "which needs --land-params analytical) or, "
+                             "with --no-land-two-layer-soil, the single slab "
+                             "(LandConfig default). Unset keeps the preset's "
+                             "choice. Refused (never ignored) on the "
+                             "multilayer land model or a run with no land area.")
     parser.add_argument("--land-scheme", choices=_LAND_SCHEMES,
                         default=None,
                         help="Override the preset's land surface model. 'slab' = "
@@ -893,13 +1015,29 @@ def build_parser():
     parser.add_argument("--ocean-H-max", type=float, default=5500.0,
                         help="Max ocean depth [m] (--ocean dynamic)")
     parser.add_argument("--ocean-ic", default="rest",
-                        choices=["rest", "woa", "qobs"],
+                        choices=["rest", "woa", "qobs", "deepmip_eocene"],
                         help="3D ocean initial condition (--ocean dynamic): "
                              "'rest' = idealized aquaplanet rest state; 'qobs' = "
-                             "rest with the APE Qobs SST profile (MPAS ocean); 'woa' = "
+                             "rest with the APE Qobs SST profile (MPAS ocean); "
+                             "'deepmip_eocene' = DeepMIP Eocene warm deep ocean "
+                             "(Lunt et al. 2026 Sect. 2.4; MPAS ocean); 'woa' = "
                              "WOA18 reanalysis T/S + WOA-derived continents "
                              "(realistic cold start; f_land co-derived from the "
                              "same ocean mask, land tile enabled)")
+    parser.add_argument("--ocean-vertical-mixing", default=None,
+                        choices=["kpp", "tke"],
+                        help="3D ocean vertical mixing (--ocean dynamic --grid "
+                             "voronoi only). Unset = the lane's own closure "
+                             "(KPP on MPAS); 'tke' = the OMIP MPAS production "
+                             "NEMO ORCA1 zdftke card (prognostic TKE)")
+    parser.add_argument("--ocean-tracer-dt-level-ratio", type=float, nargs="+",
+                        default=None,
+                        help="Depth-dependent tracer time step (--ocean dynamic "
+                             "--grid voronoi only; MITgcm dTtracerLev): one "
+                             "ratio per ocean level, tracer dt = ocean dt x "
+                             "ratio; first value 1, all >= 1. Unset = off. "
+                             "Spin-up only: not conservative where the ratio "
+                             "varies between levels")
     parser.add_argument("--woa-t-path",
                         default="data/woa18/woa18_decav_t00_01.nc",
                         help="WOA18 temperature file (--ocean-ic woa)")
@@ -977,7 +1115,8 @@ def build_parser():
 # bare-scheme compile; the full nlev=20 stack crashes). Warm-rain kessler
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
-    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm"})
+    {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
+     "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
@@ -1035,12 +1174,22 @@ def main(argv=None, *, build_only=False):
             renamed_keys=_COUPLED_RENAMED_KEYS))
 
     args = parser.parse_args(argv)
+    if args.turbulence == "icon_vdiff":
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
     ignored = [d for d in main_only if getattr(args, d) != base_defaults[d]]
     if ignored:
         raise SystemExit(
             f"run_amip-only option(s) {ignored} have no effect on the coupled "
             "lane (their handling lives in run_amip's own main / post-parse "
             "step); drop them or spell the setting out.")
+
+    if not build_only:
+        # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off
+        # unless LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via
+        # LEGOESM_JIT_CACHE_DIR="").  Idempotent; runs before any JIT compile.
+        from legoesm.runtime.backend import enable_persistent_compile_cache
+        enable_persistent_compile_cache()
 
     # --minimal-physics: collapse the full-physics defaults to a cheap
     # idealized atmosphere (gray radiation + SBM convection only).  Applied
@@ -1197,8 +1346,16 @@ def main(argv=None, *, build_only=False):
             f"latlon:48). The {args.grid_type} atmosphere couples to the lat-lon 3-D "
             "ocean via the conservative cross-grid remap; a co-located 3-D "
             f"ocean dycore for --grid {args.grid_type} does not exist.")
-    if args.ocean != "dynamic" and args.ocean_ic == "qobs":
-        raise SystemExit("--ocean-ic qobs starts the 3-D ocean; it needs --ocean dynamic.")
+    if args.ocean_vertical_mixing is not None and not (
+            args.ocean == "dynamic" and args.grid_type == "voronoi"):
+        raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
+                         "ocean only (--ocean dynamic --grid voronoi).")
+    if args.ocean_tracer_dt_level_ratio is not None and not (
+            args.ocean == "dynamic" and args.grid_type == "voronoi"):
+        raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
+                         "dynamic ocean only (--ocean dynamic --grid voronoi).")
+    if args.ocean != "dynamic" and args.ocean_ic in ("qobs", "deepmip_eocene"):
+        raise SystemExit(f"--ocean-ic {args.ocean_ic} starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
         # Prognostic 3D LatLonCGridOceanModel.  Grid configurations:
         #   * SHARED lat-lon (default): the ocean lives on the atmosphere's
@@ -1247,13 +1404,13 @@ def main(argv=None, *, build_only=False):
             # cold start is wired (a WOA cold start on the unstructured mesh —
             # woa_ocean_mask/partial cells — is a follow-up).  ocean_config and
             # ocean_ic='woa' are lat-lon-only.
-            if args.ocean_ic not in ("rest", "qobs"):
+            if args.ocean_ic not in ("rest", "qobs", "deepmip_eocene"):
                 raise SystemExit(
                     "--ocean dynamic --grid voronoi is wired for the stratified "
-                    "rest cold starts only (--ocean-ic rest|qobs); the WOA cold "
+                    "rest cold starts only (--ocean-ic rest|qobs|deepmip_eocene); the WOA cold "
                     "start on the MPAS Voronoi mesh is a follow-up.")
-        elif args.ocean_ic == "qobs":
-            raise SystemExit("--ocean-ic qobs is wired for the MPAS ocean "
+        elif args.ocean_ic in ("qobs", "deepmip_eocene"):
+            raise SystemExit(f"--ocean-ic {args.ocean_ic} is wired for the MPAS ocean "
                              "(--grid voronoi) only.")
         else:
             from legoesm.ocean.state import LatLonCGridOceanConfig
@@ -1262,6 +1419,10 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_dt_s"] = args.ocean_dt
         overrides["ocean_H_max_m"] = args.ocean_H_max
         overrides["ocean_ic"] = args.ocean_ic
+        overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
+        if args.ocean_tracer_dt_level_ratio is not None:
+            overrides["ocean_tracer_dt_level_ratio"] = tuple(
+                args.ocean_tracer_dt_level_ratio)
         # WOA surface restoring (coupled spin-up anchor); 0 => off => unchanged.
         overrides["ocean_restore_sst_tau_days"] = args.ocean_restore_sst_tau_days
         overrides["ocean_restore_sss_tau_days"] = args.ocean_restore_sss_tau_days
@@ -1361,6 +1522,7 @@ def main(argv=None, *, build_only=False):
     coupled_cfg = PRESETS[args.preset](**overrides)
     # Runoff resolves against the EFFECTIVE land config (preset OR --land-scheme).
     coupled_cfg = apply_land_runoff_scheme(coupled_cfg, args.land_runoff_scheme)
+    coupled_cfg = apply_land_two_layer_soil(coupled_cfg, args.land_two_layer_soil)
 
     # Land snow-albedo feedback + lat-varying vegetation albedo (opt-in): the
     # presets build the land config with snow_albedo_feedback=False, which holds
@@ -1525,20 +1687,12 @@ def main(argv=None, *, build_only=False):
     # as it was.
     start_step, start_day = 0, None
     if getattr(args, "resume", False):
-        import os
         if ckpt is None:
             logger.info("  --resume: no checkpoint in %s; starting fresh",
                         args.output)
         else:
-            step, day = driver._atm.load_checkpoint(ckpt)
-            elapsed = day - getattr(atm_config, "start_day", 0.0)
-            driver.load_coupled_checkpoint(float(elapsed),
-                                           checkpoint_dir=args.output,
-                                           required=True, atm_step=step)
-            start_step, start_day = step, day
-            logger.info("  RESUME from %s: step=%d, day=%.1f (elapsed %.1f) -> "
-                        "integrating to day %d", os.path.basename(ckpt),
-                        step, day, elapsed, args.days)
+            start_step, start_day = _resume_from_checkpoint(
+                driver, args, ckpt, getattr(atm_config, "start_day", 0.0))
 
     # Coupled run manifest, written after setup so it records the component
     # configs the driver resolved there (config.resolved_physics), with every

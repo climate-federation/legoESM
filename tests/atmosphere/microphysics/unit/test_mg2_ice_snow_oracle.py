@@ -501,6 +501,24 @@ def test_mg2_qi_ratio_smooth_default_gaps():
     assert np.all(rs <= rmin)
 
 
+def test_mg2_qi_ratio_smooth_never_negative():
+    """No stock and no source (hard ratio 0): the smooth factor is exactly 0,
+    not the LogSumExp undershoot -3.7e-46, so a limited sink never flips sign
+    (MG2's ratio is >= 0).  The negative factor made ice-autoconversion number
+    a negative snow-number source and the snow-number limiter then divided by
+    a zero aggregation sink (NaN in the T31 CAM6 spectral run)."""
+    if not jax.config.jax_enable_x64:
+        pytest.skip("the -3.7e-46 undershoot rounds to 0 in fp32; needs x64")
+    from legoesm.atmosphere.physics.microphysics import _warm_rain as W
+    from legoesm.atmosphere.physics.microphysics.morrison import MG2_CAP_SHARPNESS
+    snk = jnp.asarray([1.0e-12, 1.0e-6, 3.0], dtype=jnp.float64)
+    zero = jnp.zeros_like(snk)
+    for width in (_QI_W, 1.0 / MG2_CAP_SHARPNESS):
+        r = np.asarray(W.mg2_qi_conservation_ratio(zero, zero, snk, 600.0,
+                                                   1.0 - 1.0e-5, width))
+        np.testing.assert_array_equal(r, 0.0)
+
+
 def test_mg2_qi_ratio_gradient_at_default():
     from jax.test_util import check_grads
     from legoesm.atmosphere.physics.microphysics import _warm_rain as W

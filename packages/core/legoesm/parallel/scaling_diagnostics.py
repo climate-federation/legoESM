@@ -44,6 +44,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from legoesm.parallel.reductions import global_sum_mpi
 
 
 # ======================================================================
@@ -678,6 +679,8 @@ def profile_reductions(
 
     results = {}
 
+    from legoesm.core.conservation import conservation_accumulator
+    _prof_dtype = conservation_accumulator()
     for label, shape in [
         ("scalar", ()),
         ("1d_nlev", (nlev,)),
@@ -685,7 +688,7 @@ def profile_reductions(
         ("3d_volume", (n, n, nlev)),
     ]:
         data = jax.random.normal(jax.random.PRNGKey(rank), shape or (1,),
-                                 dtype=jnp.float64)
+                                 dtype=_prof_dtype)
         if not shape:
             data = data.squeeze()
         data_bytes = data.nbytes
@@ -702,7 +705,6 @@ def profile_reductions(
         mpi_mean_us = None
         if world_size > 1:
             try:
-                from legoesm.parallel.reductions import global_sum_mpi
                 # Warmup
                 for _ in range(5):
                     _ = global_sum_mpi(data)

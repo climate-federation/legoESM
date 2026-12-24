@@ -19,6 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.core.physics_output import CONVECTIVE_DIAGNOSTIC_UNITS
 from legoesm.core.state import (
     HydrostaticState,
     HydrostaticTendencies,
@@ -31,8 +32,8 @@ from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     SigmaCoordinate,
     TerrainMetric,
-    compute_sigma_dot_and_total,
     compute_pressure_velocity,
+    compute_sigma_dot_and_total,
 )
 
 logger = logging.getLogger("legoesm.atmosphere.convection")
@@ -95,55 +96,58 @@ def land_fraction_for_columns(grid, ncol, scheme_config=None):
             "everywhere, land included")
     return None
 
-from legoesm import constants
-
-from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
 )
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
-    compute_rho,
     compute_moisture_convergence,
+    compute_rho,
     diagnose_grid_w_from_omega,
     moisture_convergence_supported,
     zero_like_tracers,
 )
-from legoesm.core.operators_3d import divergence_3d as _div3_cs
-from legoesm.core.operators_voronoi import cell_to_edge_avg, divergence_cell_3d
-from legoesm.core.operators_latlon_3d import divergence_3d as _div3_latlon
-from legoesm.grids.gaussian import (
-    sh_analysis_3d, vordiv_from_uv_3d, vordiv_from_uv_exact_3d,
+from legoesm.atmosphere.physics.convection.bechtold import (
+    bechtold_convection,
 )
-from legoesm.atmosphere.physics.convection.sbm import sbm_convection
+from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.convection.dca import dca_convection
+from legoesm.atmosphere.physics.convection.emanuel import (
+    emanuel_convection,
+)
+from legoesm.atmosphere.physics.convection.kain_fritsch import (
+    kain_fritsch_convection,
+)
 from legoesm.atmosphere.physics.convection.kuo import kuo_convection
 from legoesm.atmosphere.physics.convection.mass_flux import (
     edmf_convection,
     mass_flux_convection,
 )
-from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
-    CONVTRAN1_TRACERS,
-    zhang_mcfarlane_convection,
-)
-from legoesm.atmosphere.physics.convection.kain_fritsch import (
-    kain_fritsch_convection,
-)
-from legoesm.atmosphere.physics.convection.emanuel import (
-    emanuel_convection,
-)
+from legoesm.atmosphere.physics.convection.sbm import sbm_convection
 from legoesm.atmosphere.physics.convection.tiedtke import (
     tiedtke_convection,
 )
-from legoesm.atmosphere.physics.convection.bechtold import (
-    bechtold_convection,
+from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+    CONVTRAN1_TRACERS,
+    zhang_mcfarlane_convection,
 )
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.core.operators_3d import divergence_3d as _div3_cs
+from legoesm.core.operators_latlon_3d import divergence_3d as _div3_latlon
+from legoesm.core.operators_voronoi import cell_to_edge_avg, divergence_cell_3d
+from legoesm.grids.gaussian import (
+    sh_analysis_3d,
+    vordiv_from_uv_3d,
+    vordiv_from_uv_exact_3d,
+)
+from legoesm.grids.voronoi import cell_vector_to_edge_normal, reconstruct_cell_velocity
+
+from legoesm import constants
 
 
 def _convtran1_columns(tracers, ncol, nlev):
@@ -394,6 +398,9 @@ def make_convection_physics(
     *,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
+    koe_config=None,
+    icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
@@ -429,12 +436,20 @@ def make_convection_physics(
         (``dq_c_conv_dt``) and detrained rain/snow (``dq_r_detr_dt``,
         ``dq_s_detr_dt``) are NOT booked into q_c/q_r/q_s (CLOUDSC takes
         them).  A scheme that publishes no ``ifs_cloudsc_conv`` raises.
+    icon_mtnmask : array, optional
+        Build-time ICON mountain mask in the grid's local cell order, from
+        ``build_icon_mountain_mask`` on the global surface geopotential.
+        Required for ICON, including a zero mask for explicitly flat terrain.
 
     Returns
     -------
     Callable
         Physics function with the correct signature for the model.
     """
+    if (icon_koe and convection_config.scheme == "bechtold"
+            and convection_config.bechtold.ifs_variant == "icon"):
+        raise ValueError("ICON Bechtold requires a KOE plume mapping")
+
     # ``model_type="mpas"`` reuses the hydrostatic factory: the column
     # physics bridge in ``_make_hydrostatic_convection`` reshapes
     # ``(*shape_2d, nlev)`` to ``(ncol, nlev)`` and never touches grid
@@ -447,7 +462,8 @@ def make_convection_physics(
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
             defer_to_cloudsc=defer_to_cloudsc,
-            detrained_snow_species=detrained_snow_species)
+            detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
+            icon_mtnmask=icon_mtnmask)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -459,7 +475,8 @@ def make_convection_physics(
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_convection(convection_config, dt)
     elif model_type == "spectral_pe":
-        return _make_spectral_pe_convection(convection_config, dt)
+        return _make_spectral_pe_convection(
+            convection_config, dt, icon_koe=icon_koe, koe_config=koe_config)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -497,6 +514,9 @@ def _make_hydrostatic_convection(
     dt: float,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
+    koe_config=None,
+    icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
@@ -513,9 +533,16 @@ def _make_hydrostatic_convection(
     PRs) use the full profile.
     """
     scheme_name, conv_fn, scheme_config = _get_convection_fn(convection_config)
+    icon = scheme_name == "bechtold" and scheme_config.ifs_variant == "icon"
+    if defer_to_cloudsc and icon:
+        raise ValueError("microphysics='ifs_cloudsc' requires Bechtold ifs_variant='openifs'")
+    if icon and icon_mtnmask is None:
+        raise ValueError("ICON convection requires icon_mtnmask built from explicit phis.")
+
     # Static plumbing traits — single source of truth shared with the
     # unified driver pipeline (see :func:`convection_scheme_traits`).
     _tr = convection_scheme_traits(scheme_name)
+    rain_is_net_flux = _tr.rain_is_net_flux or icon
     is_scalar_prognostic = _tr.is_scalar_prognostic
     is_profile_prognostic = _tr.is_profile_prognostic
     is_cmt_capable = _tr.is_cmt_capable
@@ -612,7 +639,6 @@ def _make_hydrostatic_convection(
                 if bool(getattr(convection_config, "mpas_cmt", False)):
                     # MPAS: the prognostic wind is the edge-normal velocity
                     # (nEdges, nlev); rebuild cell-centred (u, v) for CMT.
-                    from legoesm.grids.voronoi import reconstruct_cell_velocity
 
                     u_col, v_col = reconstruct_cell_velocity(_u_data, grid)
                     u_col = u_col.astype(_state_dtype)
@@ -840,6 +866,23 @@ def _make_hydrostatic_convection(
                 _dyn_qv_col = (None if _dyn_qv is None
                                else _dyn_qv.reshape(ncol, nlev))
                 _land_frac = land_fraction_for_columns(grid, ncol, scheme_config)
+                icon_inputs = {}
+                if icon:
+                    def condensate_column(name):
+                        tracer = (state.tracers or {}).get(name)
+                        if tracer is None:
+                            return jnp.zeros_like(T_col)
+                        data = tracer.data if isinstance(tracer, Field) else tracer
+                        return data.reshape(ncol, nlev)
+
+                    if _land_frac is None:
+                        _land_frac = jnp.zeros(ncol, dtype=_state_dtype)
+                    icon_inputs = dict(
+                        latitude_deg=jnp.degrees(jnp.asarray(grid.grid_lat)).reshape(ncol),
+                        mtnmask=jnp.asarray(icon_mtnmask).reshape(ncol),
+                        q_c=condensate_column("q_c"),
+                        q_i=condensate_column("q_i"),
+                    )
                 conv_out, prog_new_profile, stoch_new = conv_fn(
                     T=T_col, q_v=q_v_col,
                     p_full=p_full_col, p_half=p_half_col,
@@ -854,11 +897,14 @@ def _make_hydrostatic_convection(
                     land_frac=_land_frac,
                     shf_w_m2=_shf,
                     lhf_w_m2=_lhf,
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                     # GLOBAL column ids for the decomposition-invariant
                     # per-column draw (a lat-band SPMD shard's carry chunk
                     # holds its own global ids); None => leaf arange.
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
+                    **icon_inputs,
                 )
                 # Multi-field carry update — return as dict so the
                 # orchestrator can ``update`` both PhysicsState slots.
@@ -926,6 +972,8 @@ def _make_hydrostatic_convection(
                     dq_v_dt_pbl=phys_state.turb_tendency_qv.reshape(ncol, nlev),
                     surface_moisture_flux=phys_state.evap_sfc.reshape(ncol),
                     land_frac=land_fraction_for_columns(grid, ncol, scheme_config),
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                     sigma=jnp.broadcast_to(
                         sigma_coord.sigma_full, (ncol, nlev)).astype(_state_dtype),
                 )
@@ -1043,11 +1091,8 @@ def _make_hydrostatic_convection(
         # ``detrains_to_cloud=False``) this column-net drying is convective
         # PRECIPITATION, not lingering cloud water — routing it to q_c is what
         # overwhelmed microphysics and drove the coupled cold drift.  The
-        # ``PhysicsPipeline`` (coupled production) path now precipitates it
-        # directly; this standalone dycore-integrated bridge has no surface-
-        # precip accumulator so it RETAINS the q_c route (fine for idealized /
-        # AMIP, where the implied precip simply leaves the prescribed surface;
-        # a convective-precip path here is a tracked follow-up).
+        # ``PhysicsPipeline`` (coupled production) path precipitates it
+        # directly, and so does this bridge since #2855 (``_adj_precip``).
         tracer_tends = None
         _precip_conv = None
         _precip_conv_frozen = None
@@ -1063,7 +1108,7 @@ def _make_hydrostatic_convection(
                     raise ValueError(
                         "defer_to_cloudsc (microphysics='ifs_cloudsc') needs "
                         "the faithful IFS convection's raw CUMASTRN fields "
-                        "(convection='bechtold' with use_ifs_ascent=True); "
+                        "(convection='bechtold' with use_ifs_ascent=True and ifs_variant='openifs'); "
                         f"scheme {scheme_name!r} publishes none")
                 dq_c_conv_dt = jnp.zeros_like(dq_c_conv_dt)
             # #929 in-updraft rain split: mass-flux schemes (bechtold/tiedtke)
@@ -1093,7 +1138,20 @@ def _make_hydrostatic_convection(
             # booking it into q_r/q_c would create condensate sinks in layers
             # holding none.  Its column integral IS the surface rain, so it
             # takes the surface route regardless of ``rain_to_surface``.
-            _to_sfc = _to_sfc or _tr.rain_is_net_flux
+            _to_sfc = _to_sfc or rain_is_net_flux
+            # #2855: an ADJUSTMENT scheme's (sbm/dca/kuo) column drying is
+            # convective PRECIPITATION (the PhysicsPipeline convention), not
+            # cloud water.  Booked into q_c it never left the column with
+            # microphysics='none' (MPAS ico5 gray deck: ~18 kg/m2 condensate
+            # by day 20).  It now leaves as surface precip (published below);
+            # q_c receives nothing.
+            _adj_precip = not _tr.detrains_to_cloud
+            if _adj_precip:
+                if _dq_r_conv is not None:
+                    raise ValueError(
+                        f"adjustment convection {scheme_name!r} emitted a "
+                        "rain split (dq_r_conv_dt); only mass-flux schemes do")
+                dq_c_conv_dt = jnp.zeros_like(dq_c_conv_dt)
             if _dq_r_conv is not None and not _has_qr and not _to_sfc:
                 dq_c_conv_dt = dq_c_conv_dt + _dq_r_conv.reshape(shape_3d)
             # CAM6: ZM's own physics_update carries no cloud water; the CLUBB
@@ -1180,7 +1238,7 @@ def _make_hydrostatic_convection(
             if _dq_r_conv is not None:
                 _p_conv_diag = _convective_surface_precip(
                     _dq_r_conv.reshape(ncol, nlev), p_half_col,
-                    _tr.rain_is_net_flux)
+                    rain_is_net_flux)
                 if _to_sfc:
                     # Column water removed == this flux (the q_r/q_c hand-off
                     # above is skipped); latent heat already booked by the plume.
@@ -1204,6 +1262,29 @@ def _make_hydrostatic_convection(
                                      "conv_precip": _p_conv_diag}
                 else:
                     conv_prog_out = {"conv_precip": _p_conv_diag}
+            if _adj_precip:
+                # The column-net vapour sink [kg/m^2/s, +down], UNFLOORED so
+                # it equals exactly the column water the q_v tendency removes
+                # (q_c gets nothing): a net-moistening column (Kuo with
+                # divergence) publishes a negative value instead of creating
+                # water (vote: codex/author B, GLM A; the PhysicsPipeline's
+                # max(.,0) floor does create it).  ENERGY: the condensation
+                # heat is already in dT_dt.
+                _p_adj = -jnp.sum(
+                    dq_v_dt.reshape(ncol, nlev)
+                    * (p_half_col[:, 1:] - p_half_col[:, :-1]),
+                    axis=-1) / constants.g
+                _precip_conv = Field(
+                    data=_p_adj.reshape(shape_2d).astype(_ps_dtype),
+                    name="precip_conv", dims=dims_2d, units="kg/m^2/s")
+                # frozen part within [0, max(P, 0)]: a negative P is not snow
+                _snow = _convective_surface_snow(conv_out,
+                                                 jnp.maximum(_p_adj, 0.0))
+                if _snow is not None:
+                    _precip_conv_frozen = Field(
+                        data=_snow.reshape(shape_2d).astype(_ps_dtype),
+                        name="precip_frozen_conv", dims=dims_2d,
+                        units="kg/m^2/s")
             # Publish the TOTAL convective heating [K/s] (ncol, nlev) into the
             # ``PhysicsState.conv_heating`` lag carry: the E3SM/CAM Beres
             # convective gravity-wave source reads it next step (CAM feeds
@@ -1226,6 +1307,9 @@ def _make_hydrostatic_convection(
                     "together (the CAM6 deepcu consumer refuses one without "
                     f"the other); got mass_flux_up={conv_out.mass_flux_up is not None}, "
                     f"icwmr={conv_out.icwmr is not None}.")
+            if conv_out.icon_koe_convection is not None:
+                conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                      conv_out.dq_c_conv_dt)
             if _defer:
                 conv_prog_out = {**conv_prog_out, "conv_dlf": _dlf_pub}
             if _cloudsc_pub is not None:
@@ -1263,7 +1347,6 @@ def _make_hydrostatic_convection(
             if state.v is None and hasattr(grid, "cellsOnEdge"):
                 # MPAS: project the cell-centred (du, dv) onto the edge
                 # normals (the turbulence bridge's projection, shared).
-                from legoesm.grids.voronoi import cell_vector_to_edge_normal
 
                 _dv_conv = (conv_out.dv_dt_conv if conv_out.dv_dt_conv is not None
                             else jnp.zeros_like(conv_out.du_dt_conv))
@@ -1289,6 +1372,8 @@ def _make_hydrostatic_convection(
                 dims=state.v.dims, units="m/s^2",
             )
 
+        diagnostics = (conv_out.lightning_diagnostics(
+            lpi=scheme_config.icon_lpi, lfd=scheme_config.icon_lfd) if icon else None)
         tendencies = HydrostaticTendencies(
             du_dt=Field(
                 data=du_dt, name="du_dt_conv",
@@ -1313,6 +1398,12 @@ def _make_hydrostatic_convection(
             # the same flux under its own name: the lean MPAS loop publishes
             # it as CMOR prc after the modules' precip are summed
             precip_conv_sfc=_precip_conv,
+            **{
+                name: Field(data=value.reshape(state.p_s.data.shape), name=name,
+                            dims=state.p_s.dims,
+                            units=CONVECTIVE_DIAGNOSTIC_UNITS[name])
+                for name, value in (diagnostics or {}).items()
+            },
         )
         return tendencies, conv_prog_out
 
@@ -1776,6 +1867,7 @@ def _make_nonhydrostatic_convection(
 def _make_spectral_pe_convection(
     convection_config: ConvectionConfig,
     dt: float,
+    *, icon_koe: bool = False, koe_config=None,
 ) -> Callable:
     """Create convection physics_fn for SpectralPEModel.
 
@@ -2030,6 +2122,8 @@ def _make_spectral_pe_convection(
                     # holds its own global ids); None => leaf arange.
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                 )
                 conv_prog_out = {
                     "conv_prog_profile": prog_new_profile,
@@ -2158,6 +2252,10 @@ def _make_spectral_pe_convection(
                                      **_mf_pub}
                 else:
                     conv_prog_out = _mf_pub
+
+        if icon_koe and scheme_name == "bechtold" and conv_out.icon_koe_convection is not None:
+            conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                   conv_out.dq_c_conv_dt)
 
         # Transform T tendency to spectral space.
         dT_hat = sh_analysis_3d(grid, dT_dt)
