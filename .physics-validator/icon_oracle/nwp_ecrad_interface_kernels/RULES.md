@@ -8,7 +8,7 @@ effective radii, gas inputs with tanh profiles for CH4 and N2O, the McICA seed, 
 ecRad's fluxes to transmissivities and diffuse fractions, a 3-D diffuse correction under low cloud,
 and the Tegen aerosol band mixing.
 
-**Status: stages A (compiled oracle), B (hard-form JAX port, bitwise) and C (smooth default, tests, records) are done; stage D
+**Status: stages A (compiled oracle), B (hard-form JAX port) and C (smooth default, tests, records) are done; stage D
 (review by codex and GLM, pull request) ends when the pull request is open.** Read `## HANDOFF` at the end first.
 
 The port is `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py`, the comparison
@@ -130,6 +130,12 @@ pressure. Evidence for all of them: job 11932181 (commit 574e61c4e3) and job 119
 default in the code and its widths set to 0): `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL
 BITWISE`. The column "mutant" names the changed operation that the comparison was shown to catch, in that kernel and in no
 other (same jobs, `RESULT mutants: ALL CAUGHT`).
+
+**What "bitwise" means here**: all widths 0, double precision, glibc's `exp`, `log`, `tanh`, `cos`, `pow` in place of JAX's and
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. Measured without them (job 11937533, hard form, node g011): with JAX's
+own functions and default XLA flags the port differs from ICON by at most 2.65e-15 relative and 16 ulp (both in the 3-D correction of `bands_own`); seeds, unit
+codes and flags are equal, NaN sit in the same places, and the kernels `single_level` and `store_fluxes` stay bitwise. With the fixed flags and
+JAX's functions only the CH4 and N2O profiles differ (at most 2.67e-15, 20 ulp). The default form differs from ICON by the gaps under "RULE 5 switches".
 
 | id | Fortran pattern | JAX emission | known failure conditions | mutant |
 |---|---|---|---|---|
@@ -447,6 +453,23 @@ Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo wi
 | D4 integer pressure (gases) cut every mixing ratio to 0; the same type of input also broke the single-column latitude and the half-level temperature: a) JAX's own promotion to a floating type, b) an error | a | a | a | a |
 | D5 test of the rounding left in d(diffuse fraction) / d(cosmu0), times `cosmu0`: a) at most 4 machine epsilons, b) 2, c) no test | a | a | a | a |
 
+Vote T (settings of the committed tests and of the comparison, put to a vote at the end of stage D, after they had been written: a) keep, b) change).
+Text `vote_T_body.txt`; codex `vote_T_codex.out`, job 11937600; GLM `vote_T_glm_answer.txt`. The measured values are from job 11937534 on ba9260b591.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| T1 gradient through each of the 21 switch sites: `check_grads`, first order, both modes, step 1e-6, atol 1e-6, rtol 1e-4 (measured: 1.1e-6 of the largest derivative) | a | b (atol 1e-5: "measured 1.1e-6 already exceeds the 1e-6 floor"; the measured value is relative to the derivative and rtol 1e-4 covers it) | a | a |
+| T2 same test: cotangent `default_rng(0)`, uniform 0.5 to 1.5; derivative above 1e-6 and changed by more than 1e-3 of itself with that width at 0 (measured: at least 0.21 and 0.058) | a | a | a | a |
+| T3 jit against eager: rtol 1e-12, atol 1e-14 (measured 3.7e-14, 1.4e-16) | a | a | a | a |
+| T4 `check_grads` away from the switches: fluxes step 1e-6, tolerances 1e-6; half-level temperature 1e-7, 1e-5; CH4 profile, second order, 1e-4, 1e-5; aerosol optics 1e-5, 1e-6; the last three on two columns of `default` | a | a | a | a |
+| T5 bounds at the default: fractions exact; radii and diffuse <= total with 1e-15 relative slack (measured excess 0) | a | a | a | a |
+| T6 radius clamps: 20,001 points from 0.97 to 1.03 of each clamp, extremes equal to the clamps | a | a | a | a |
+| T7 input types and grazing sun: rtol 1e-6 in single, 1e-12 in double precision; probe values `cosmu0` 2**-70, water 0, -1e-8, 0.1, 10 g/m^3, droplet number 0, 2e-32, 1e-30, 1e8 per m^3 | a | a | a | a |
+| T8 gap table: per column relative to the maximum of the array, per site cell by cell, divisor at least 1e-300, no `edge_*` cases (tolerance 1e-6 / 1e-12: CLAUDE.md RULE 5) | a | a | a | a |
+| T9 comparison: cells below the smallest normal number on both sides are excused and counted (count: 0), NaN by position, not payload | a | a | a | a |
+| T10 seed always int32; level scan in the common type of `cosmu0` and the overlap factor; EPSILON of the type of the band sums | a | a | a | a |
+| T11 nine one-operation controls, each must break its own kernel and no other; time limit 1800 s | a | a | a | a |
+
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
@@ -517,11 +540,19 @@ folder and in the pull request.
 | 7 | 3c56ba4cde | codex, job 11936157, `review_D7_codex.out` | FIX | "Round 6 findings are resolved. Hard formulas and defaults are unchanged." (1) single precision, `cosmu0` = 2**-70: the derivative of the transmissivities to `cosmu0` overflows although it is a float32 number: `stable_div` at the three divisions by `cosmu0`, test; (2), (3) wording of the previous row: corrected |
 | 7 | 3c56ba4cde | GLM, `review_D7_glm_answer.txt` | SHIP | "No wrong value or derivative found for float32/float64/mixed input under the documented options and voted domain." Two NITs taken over: `qc` or `qi` = `None` raises `ValueError` like every other missing input (vote B1-Q12), test; docstring of `_limit` |
 | 8 | 248ba780b6 | GLM, `review_D8_glm_answer.txt` | SHIP | "the bit-exact hard form is untouched ... Sign and magnitude match the tests in both modes." NIT, no change: `clc` or `temp` = `None` stops with a `TypeError`, which is loud enough |
-| 8 | 248ba780b6 | codex, job 11937205, `review_D8_codex.out` | FIX | "The round 7 findings are resolved. Hard formulas and defaults remain unchanged." (1) at fixed fluxes the diffuse fraction does not depend on `cosmu0`, yet a derivative of 2**46 is left at `cosmu0` = 2**-70: REFUTED as a defect, it is the rounding of two terms of size 1 / `cosmu0` that cancel: `cosmu0` times the derivative is at most 1.6 machine epsilons (job 11937308, 24,000 derivatives, `cosmu0` from 2**-70 to 1, both precisions, both modes, hard and default); the test codex asked for is added (vote D5); (2) name of the failing rule check: corrected |
+| 8 | 248ba780b6 | codex, job 11937205, `review_D8_codex.out` | FIX | "The round 7 findings are resolved. Hard formulas and defaults remain unchanged." (1) at fixed fluxes the diffuse fraction does not depend on `cosmu0` (above the EPSILON floor, see round 9), yet a derivative of 2**46 is left at `cosmu0` = 2**-70: REFUTED as a defect, it is the rounding of two terms of size 1 / `cosmu0` that cancel: `cosmu0` times the derivative is at most 1.6 machine epsilons (job 11937308, 24,000 derivatives, `cosmu0` from 2**-70 to 1, both precisions, both modes, hard and default); the test codex asked for is added (vote D5); (2) name of the failing rule check: corrected |
+| 9 | ba9260b591 | GLM, `review_D9_glm_answer.txt` | SHIP | "Refutation is right. ... No realistic false pass." NIT: the new test wrote `2.0**-70` where it means the `cosmu0` it uses: changed |
+| 9 | ba9260b591 | codex, job 11937440, `review_D9_codex.out` | SHIP | "Round 8 refutation accepted. ... No remaining substantive defect, vacuous test or changed existing default found." NIT: the diffuse fraction is independent of `cosmu0` only while the band total is above the EPSILON floor (total eps / 4, direct eps / 8, `cosmu0` 0.5: derivative 0.5, as the formula says): said so in the test and here |
+| after 9 | ba9260b591 | author, jobs 11937533 and 11937534 | - | difference of the port without the glibc functions and fixed flags measured (above); margins of the test tolerances measured and put to vote T; no line of code changed, one line in the module docstring |
+
+Remarks that stay open, without a change: single precision, forward mode, droplet number in (0, 1e-14) per m^3 can give a NaN tangent (vote D3, docstring); the cap
+at the total keeps ICON's kink where the total is exactly 0 (switch table); `clc` or `temp` = `None` stops with a `TypeError`, not a `ValueError` (round 8, GLM);
+a duplicated case name in `fixtures.py` would lose a case unseen (round 5, GLM; not the case, and the comparison requires the 23 names); a commit that banks only a
+manifest fails the oracle job (round 5, GLM); `pres_ifc` of the `pres_frac` fixture column is older than its pressure, no kernel of that case reads it (round 5, GLM).
 
 ## Choices made in stages B, C and D
 
-Every choice is in the vote tables B1, C1, C2, C3 and D (VOTED). UNASKED: none.
+Every choice is in the vote tables B1, C1, C2, C3, D and T (VOTED); the test settings of table T were voted after they had been written. UNASKED: none.
 
 ## Choices made in stage A
 
@@ -558,16 +589,19 @@ complete when `verdicts.txt` in the log folder names the head of this branch wit
 
 - Oracle: job 11933435 on ef68639e82 (`oracle_11933435.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8 build,
   coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since 574e61c4e3.
-- Port against the oracle: job 11936835 on bbf9c1e51d (`D12_compare_11936835.log`):
+- The runs on the final commit are listed in `verdicts.txt`. The runs below are on ba9260b591; what changed after it is text, one docstring line of the module and
+  one factor in one test.
+- Port against the oracle (all widths 0, glibc functions, fixed XLA flags): job 11937437 (`D14_compare_11937437.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
-  (nine mutants, one per kernel plus `pow` and `NINT`).
+  (nine mutants, one per kernel plus `pow` and `NINT`). Without the glibc functions and flags: job 11937533 (`D15_asshipped_11937533.log`), at most 2.7e-15 relative.
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11936795 on bbf9c1e51d (`D12_mutants_11936795.log`,
-  `stageD_mutants.py`): nineteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
-- Both test files: job 11936836 on bbf9c1e51d (`D12_tests_11936836.log`): `101 passed`.
-- Rule checks (the ten files of PORT_BRIEF section 4): job 11936838 on bbf9c1e51d (`D12_rules_11936838.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
-  `test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
-  `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11937369 (`D14_mutants_11937369.log`,
+  `stageD_mutants.py`): twenty changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
+- Both test files: job 11937438 (`D14_tests_11937438.log`): `103 passed`.
+- Rule checks (the ten files of PORT_BRIEF section 4): job 11937439 (`D14_rules_11937439.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
+  `test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637). Three tests of
+  `tests/unit/test_param_collector.py` fail here because of the branch's old base (they fail on 5aee8e3658, same job: `4 failed, 61 passed`); they are
+  green on newer main (fce314a316; job 11935994, run by the audit of the scheme `nwp_radheat_zenith`).
 - Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
 - Changed files that existed before: `packages/ml/legoesm/training/param_collector.py` (one line, after `icon_graupel`).
 

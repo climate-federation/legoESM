@@ -19,7 +19,8 @@ through the ``_exp`` ... ``_pow`` hooks the oracle compare swaps for glibc's; ev
 divides is read from the traced ``consts`` pytree (XLA folds ``x / literal`` into ``x * (1 / literal)``).
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1).  Three widths, 0.01 each; ``cfg._replace(
-**ICON_ECRAD_INTERFACE_HARD_LIMIT)`` (all 0) is ICON bit for bit on the 23 banked cases (glibc hooks, fixed XLA flags):
+**ICON_ECRAD_INTERFACE_HARD_LIMIT)`` (all 0) is ICON bit for bit on the 23 banked cases with the glibc hooks and fixed XLA
+flags; with JAX's own functions and default XLA flags the largest difference measured there is 2.7e-15 relative:
 
 * ``comparison_rel_width``, a one-sided ramp above the threshold: cloud cover > ``clc_min`` (cloud fraction and
   in-cloud water), large hydrometeor > 5e-5 kg/kg (cloud fraction 1), pressure > 0.75 of the lowest level;

@@ -20,7 +20,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); surface and sun fields plus the McICA seed; SCM coordinates; ICON's OpenACC stop in SCM mode is not relevant"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; surface and sun fields plus the McICA seed; SCM coordinates; ICON's OpenACC stop in SCM mode is not relevant"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -30,7 +30,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); half-level temperature and copies; ecRad's calc_saturation_wrt_liquid and out_of_physical_bounds, which ICON calls here, are ecRad code and not ported; no branch on model state"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; half-level temperature and copies; ecRad's calc_saturation_wrt_liquid and out_of_physical_bounds, which ICON calls here, are ecRad code and not ported; no branch on model state"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -40,7 +40,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); all branches (general cloud optics or not, own or external radii, SCM, fsd, ecrad_check_input clamp); cloud threshold, large-hydrometeor threshold, radius clamps and the clamp at 1 are smooth by default (gaps recorded per site); ecRad's set_overlap_param is not ported here; operand order of the MIN / MAX sites taken from the disassembly, not observable in the fixtures (the droplet clamp is, see reff_droplet)"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; all branches (general cloud optics or not, own or external radii, SCM, fsd, ecrad_check_input clamp); cloud threshold, large-hydrometeor threshold, radius clamps and the clamp at 1 are smooth by default (gaps recorded per site); ecRad's set_overlap_param is not ported here; operand order of the MIN / MAX sites taken from the disassembly, not observable in the fixtures (the droplet clamp is, see reff_droplet)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -50,7 +50,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); returns the mixing ratios, units and well-mixed flags are static (ecrad_gas_units); every irad_* value; an unknown value raises ValueError where ICON stops; ecRad's unit conversion is not ported"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; returns the mixing ratios, units and well-mixed flags are static (ecrad_gas_units); every irad_* value; an unknown value raises ValueError where ICON stops; ecRad's unit conversion is not ported"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -60,7 +60,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); transmissivities, diffuse fractions, optional 3-D fluxes; direct / total cap and EPSILON floor smooth by default; band weights are inputs (ecRad's get_sw_weights is outside)"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; transmissivities, diffuse fractions, optional 3-D fluxes; direct / total cap and EPSILON floor smooth by default; band weights are inputs (ecRad's get_sw_weights is outside)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -70,7 +70,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); through ecrad_store_fluxes; the branch without nbands (:1009) is dead in ICON and not ported"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_store_fluxes; the branch without nbands (:1009) is dead in ICON and not ported"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -80,7 +80,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); port name add_3d_diffuse_rad; pressure cutoff, overlap factors and caps smooth by default, cosmu0 > 0.05 exact (sun position)"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; port name add_3d_diffuse_rad; pressure cutoff, overlap factors and caps smooth by default, cosmu0 > 0.05 exact (sun position)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -90,7 +90,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); integer, no derivative"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; integer, no derivative"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -100,7 +100,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); integer, no derivative; NINT is the repo's icon_turb_transfer.nint, ties of both signs in the fixtures"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; integer, no derivative; NINT is the repo's icon_turb_transfer.nint, ties of both signs in the fixtures"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -110,7 +110,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); through ecrad_set_clouds; clamps smooth by default; repo's mo_reff_main RRTM formula differs by up to 5.8e-7 relative, so it is not reused"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_clouds; clamps smooth by default; repo's mo_reff_main RRTM formula differs by up to 5.8e-7 relative, so it is not reused"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -120,7 +120,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); through ecrad_set_clouds; clamps smooth by default; droplet number 0 without water gives NaN as in ICON; repo's mo_reff_main RRTM formula differs by up to 8 ulp, so it is not reused"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_clouds; clamps smooth by default; droplet number 0 without water gives NaN as in ICON; repo's mo_reff_main RRTM formula differs by up to 8 ulp, so it is not reused"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -130,7 +130,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); through ecrad_set_gas (CH4 and N2O, ICON's default); no branch"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_gas (CH4 and N2O, ICON's default); no branch"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -160,7 +160,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); ICON's own band table and a synthetic one; zero optical depth gives NaN as in ICON; do_lw / do_sw false only in a unit test; no branch on model state"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; ICON's own band table and a synthetic one; zero optical depth gives NaN as in ICON; do_lw / do_sw false only in a unit test; no branch on model state"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
