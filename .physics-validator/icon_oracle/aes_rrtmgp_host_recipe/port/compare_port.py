@@ -40,6 +40,7 @@ glibc_hook = _aes.glibc_hook
 
 SENTINEL = -7777.0                       # run_oracle.py: cell not written by ICON
 MISMATCH_EXIT = 4
+HARD = host.ICON_AES_RAD_HOST_HARD_LIMIT
 HOOKS = {"_pow": ("pow", 2), "_log": ("log", 1), "_tanh": ("tanh", 1), "_atan2": ("atan2", 2)}
 RADII = ("radliq_lwr", "radliq_upr", "radice_lwr", "radice_upr")
 XVMR = {"vap": "h2o", "co2": "co2", "o3": "o3", "o2": "o2", "ch4": "ch4", "n2o": "n2o"}
@@ -73,10 +74,10 @@ def chain_names(fixdir):
     return sorted(p.stem for p in Path(fixdir).glob("chain_*.npz") if p.stem != "chain_inputs")
 
 
-def config(z):
+def config(z, widths=HARD):
     fields = host.IconAesRadHostConfig._fields
     st = {k[4:]: v for k, v in z.items() if k.startswith("set_") and k[4:] in fields}
-    return host.IconAesRadHostConfig(**{k: int(v) if k.startswith("irad_") else float(v) for k, v in st.items()})
+    return host.IconAesRadHostConfig(**{k: int(v) if k.startswith("irad_") else float(v) for k, v in st.items()}, **widths)
 
 
 def spectral(z):
@@ -173,13 +174,14 @@ def run_leaf(tag, i, dim, cfg, jit=jax.jit):
             a["pp_hl"], a["pp_fl"], a["tk_fl"], a["tk_sfc"])))
     if tag.startswith("clamp_"):
         clamp = host.clamp_pressure if tag.startswith("clamp_p") else host.clamp_temperature
-        return {"tgt": jit(lambda x: clamp(x, c["low"], c["high"]))(a["src"])}
+        return {"tgt": jit(lambda x: clamp(cfg, x, c["low"], c["high"]))(a["src"])}
     if tag == "cloud_mass":
-        return dict(zip(("zlwp", "ziwp"), jit(host.prepare_cloud_mass_for_optics)(a["xm_liq"], a["xm_ice"])))
+        return dict(zip(("zlwp", "ziwp"), jit(lambda x, y: host.prepare_cloud_mass_for_optics(cfg, x, y))(
+            a["xm_liq"], a["xm_ice"])))
     if tag.startswith("particle_size"):
         lim = tuple(c[k] for k in ("relmin", "relmax", "reimin", "reimax"))
         return dict(zip(("re_drop", "re_cryst"), jit(lambda a, m: host.prepare_cloud_particle_size_for_optics(
-            lim, a["zlwp"], a["ziwp"], a["cdnc"], a["reff_ice"], a["dz"], **m))(a, masks)))
+            cfg, lim, a["zlwp"], a["ziwp"], a["cdnc"], a["reff_ice"], a["dz"], **m))(a, masks)))
     if tag.startswith("inhomogeneity"):
         cfg = cfg._replace(**{k: v for k, v in c.items() if k.startswith("cinhom")})
         return dict(zip(("zlwp", "ziwp", "cinhoml", "lts"), jit(
@@ -286,7 +288,7 @@ def compare(fixdir, jit=jax.jit, verbose=True, stop_at_first=False):
     tables = {k[4:]: v for k, v in np.load(fixdir / "tables.npz").items()}
     t.check("tables", {k: np.array([v]) for k, v in table_constants().items()}
             | {"ssi_cmip6_picontrol": np.array(host.SSI_CMIP6_PICONTROL)}, tables)
-    default = host.IconAesRadHostConfig()
+    default = host.IconAesRadHostConfig(**HARD)
     for name in ("leaf_default", "leaf_edge"):
         z = dict(np.load(fixdir / f"{name}.npz"))
         for tag, (i, dim, ref) in leaf_fixtures(z).items():
@@ -316,11 +318,10 @@ MUTANTS = {
     "half_level_top_index": ("calculate_temperature_pressure", "(p_full[:, 0] - p_half[:, 1])",
                              "(p_full[:, 0] - p_half[:, 0])"),
     "tanh_order": ("tanh_profile", "* gas_profile * zx_p * 0.5", "* (gas_profile * zx_p * 0.5)"),
-    "gas_floor_operands": ("gas_profiles", "fmax_gf10(0.0, vmr * getattr(cfg, f\"frad_{gas}\"))",
-                           "fmax_gf10(vmr * getattr(cfg, f\"frad_{gas}\"), 0.0)"),
-    "cloud_mask_strict": ("cloud_profiles", "qc + qi >= cfg.cqx", "qc + qi > cfg.cqx"),
-    "cloud_mass_unscaled": ("cloud_profiles", "q * m_air * frad", "q * m_air"),
-    "cloud_floor_operands": ("cloud_profiles", "fmax_gf10(0.0, q * m_air * frad)", "fmax_gf10(q * m_air * frad, 0.0)"),
+    "gas_floor_operands": ("gas_profiles", "fmax_gf10(0.0, vmr)", "fmax_gf10(vmr, 0.0)"),
+    "cloud_mask_strict": ("cloud_profiles", "q_cloud >= cfg.cqx", "q_cloud > cfg.cqx"),
+    "cloud_mass_unscaled": ("cloud_profiles", "x = q * m_air * frad", "x = q * m_air"),
+    "cloud_floor_operands": ("cloud_profiles", "fmax_gf10(0.0, x)", "fmax_gf10(x, 0.0)"),
     "clamp_no_offsets": ("clamp_pressure", "low + j * eps", "low + 0 * j * eps"),
     "clamp_p_operands": ("clamp_pressure", "fmax_gf10(src, tgt_min)", "fmax_gf10(tgt_min, src)"),
     "clamp_t_operands": ("clamp_temperature", "fmax_gf10(src, low)", "fmax_gf10(low, src)"),
@@ -339,10 +340,10 @@ MUTANTS = {
     "surface_at_top": ("reduce_icon", "(0, -1) if top_at_1", "(-1, 0) if top_at_1"),
     "diffuse_is_total": ("surface_flux_partition", "gpt_dn - gpt_dn_dir", "gpt_dn"),
     "radii_from_scaled_path": ("icon_aes_radiation_inputs", "sw_radii = radii(spectral.sw_radius_limits)",
-                               "sw_radii = prepare_cloud_particle_size_for_optics(spectral.sw_radius_limits, "
+                               "sw_radii = prepare_cloud_particle_size_for_optics(cfg, spectral.sw_radius_limits, "
                                "zlwp * cfg.cinhoml_cfo, ziwp * cfg.cinhomi, cdnc, reff_ice, dz, land, glacier)"),
     "surface_temperature_clamped": ("icon_aes_radiation_inputs", "tsfc=T_sfc",
-                                    "tsfc=clamp_temperature(T_sfc, spectral.temp_min, spectral.temp_max)"),
+                                    "tsfc=clamp_temperature(cfg, T_sfc, spectral.temp_min, spectral.temp_max)"),
 }
 
 

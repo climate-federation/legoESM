@@ -72,6 +72,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.ocean.physics.ice_shelf",
     "legoesm.ocean.physics.lateral_mixing.backscatter",
     "legoesm.ocean.physics.lateral_mixing.config",
+    "legoesm.atmosphere.physics.radiation.icon_aes_rad_host",
     "legoesm.ocean.physics.lateral_mixing.eke",
     "legoesm.ocean.physics.lateral_mixing.mle",
     "legoesm.ocean.physics.surface_forcing.config",

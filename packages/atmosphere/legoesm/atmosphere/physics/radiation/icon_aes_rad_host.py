@@ -34,7 +34,85 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import as_weight, fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, as_weight, fmax_gf10, fmin_gf10, if_
+from legoesm.core.smooth import (
+    max_c1,
+    max_rel,
+    min_c1,
+    min_rel,
+    positive_part_rel,
+    smooth_max_c1,
+    smooth_min_c1,
+    validate_smoothing_width,
+)
+
+__physics_contract__ = {
+    "summary": (
+        "ICON AES radiation host layer (release-2026.10): prepares the inputs of RTE+RRTMGP (half-level temperature, "
+        "gases, 0/1 clouds with paths, radii and inhomogeneity factors, table limits, band albedo, solar source per "
+        "band) and turns its fluxes into top / surface fluxes, a visible / PAR / near-infrared split and heating. "
+        "No radiative transfer here."
+    ),
+    "inputs": {
+        "p_half/p_full/p_sfc": "Pa (index 0 = model top)", "T_full/T_sfc": "K", "m_air": "kg/m^2 (per layer)",
+        "dz": "m", "qv/qc/qi/q_co2/q_o3": "kg/kg (mass fractions)", "o3_vmr/ghg_vmr": "mol/mol", "cdnc": "1/m^3",
+        "reff_ice": "m", "land/glacier": "bool", "cos_zenith/alb_*/emissivity": "1",
+        "ssi_radt": "W/m^2 per shortwave band at the actual sun distance", "flux_*": "W/m^2",
+    },
+    "outputs": {
+        "vmr": "mol/mol", "play/plev": "Pa", "tlay/tlev/tsfc": "K", "zlwp/ziwp": "g/m^2", "re_drop/re_cryst": "micron",
+        "mu0/cinhoml": "1", "toa_flux": "W/m^2 per g-point", "lts": "K", "*_toa/*_sfc": "W/m^2", "q_rlw/q_rsw/q_rad": "W/m^2",
+    },
+    "sign_convention": (
+        "Level 0 = model top. Upward and downward fluxes are both positive; net = down - up; heating of a layer = "
+        "net flux at its top minus net flux at its bottom, positive = the layer gains energy."
+    ),
+    "conserves": ["energy"],
+    "differentiable": True,
+    "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_rte_rrtmgp; Martin et al. (1994) breadth parameters",
+    "idealized_test": (
+        "tests/atmosphere/test_icon_aes_rad_host.py: bitwise vs the compiled ICON routines at the hard limit, isothermal "
+        "column, column energy budget; test_icon_aes_rad_host_smooth.py: recorded smooth gaps and gradients."
+    ),
+}
+
+__param_spec__ = {
+    "IconAesRadHostConfig": {
+        "scheme_key": "atm.radiation.IconAesRadHostConfig",
+        "excluded": {
+            "vmr_co2": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "vmr_ch4": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "vmr_o2": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "vmr_n2o": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "vmr_cfc11": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "vmr_cfc12": "ICON namelist (aes_rad_nml): prescribed gas concentration, a forcing",
+            "frad_h2o": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_co2": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_ch4": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_o2": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_o3": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_n2o": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_cfc11": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "frad_cfc12": "ICON namelist (aes_rad_nml): experiment factor on the gas in radiation",
+            "cqx": "ICON namelist (aes_cov_nml cqx); tier/bounds pending (port only, vote V38)",
+            "cinhomi": "ICON namelist (aes_cop_nml cinhomi); tier/bounds pending (port only, vote V38)",
+            "cinhoml_cfl": "ICON namelist (aes_cop_nml cinhoml_cfl); tier/bounds pending (port only, vote V38)",
+            "cinhoml_cfo": "ICON namelist (aes_cop_nml cinhoml_cfo); tier/bounds pending (port only, vote V38)",
+            "cinhoml_sf": "ICON namelist (aes_cop_nml cinhoml_sf); tier/bounds pending (port only, vote V38)",
+            "cinhoml_del1": "ICON namelist (aes_cop_nml cinhoml_del1); tier/bounds pending (port only, vote V38)",
+            "cinhoml_del2": "ICON namelist (aes_cop_nml cinhoml_del2); tier/bounds pending (port only, vote V38)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable",
+            "pressure_width_Pa": "RULE 5 smoothing width (numerics), not trainable",
+            "cos_zenith_width": "RULE 5 smoothing width (numerics), not trainable",
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "vmr_width": "RULE 5 smoothing width (numerics), not trainable",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+        },
+        "params": {},
+    },
+}
 
 # --- gases, in the order of mo_cloud_gas_profiles.f90:77-133 ---
 GASES = ("h2o", "co2", "ch4", "o2", "o3", "n2o", "cfc11", "cfc12")
@@ -109,6 +187,26 @@ class IconAesRadHostConfig(NamedTuple):
     cinhoml_sf: float = 0.80                 # liquid, stratiform limit [1]
     cinhoml_del1: float = 2.0                # width of the stability blend [K]
     cinhoml_del2: float = 20.0               # centre of the stability blend [K]
+    # --- widths of the smooth switches (RULE 5), 0 = ICON's hard form (ICON_AES_RAD_HOST_HARD_LIMIT) ---
+    limiter_rel_width: float = 0.01          # table limits of play and of the particle radii, cap of plev [1]
+    temperature_width_K: float = 0.1         # table limits of tlay, tlev
+    pressure_width_Pa: float = 0.01          # floor of plev at 0 Pa
+    cos_zenith_width: float = 1.0e-3         # floor and cap of mu0, day / night factor [1]
+    presence_width: float = 1.0e-9           # cloud mask [kg/kg]
+    positive_part_rel_width: float = 0.01    # negative cloud liquid or ice, relative to their sum [1]
+    vmr_width: float = 1.0e-9                # negative gas concentration from tracers or ozone input [mol/mol]
+    comparison_rel_width: float = 0.01       # cloud path threshold, ice radius gate [1]
+
+
+WIDTH_FIELDS = ("limiter_rel_width", "temperature_width_K", "pressure_width_Pa", "cos_zenith_width", "presence_width",
+                "positive_part_rel_width", "vmr_width", "comparison_rel_width")
+ICON_AES_RAD_HOST_HARD_LIMIT = {k: 0.0 for k in WIDTH_FIELDS}
+
+
+def _switches(cfg: IconAesRadHostConfig) -> Switches:
+    for k in WIDTH_FIELDS:
+        validate_smoothing_width(f"IconAesRadHostConfig.{k}", getattr(cfg, k))
+    return Switches({k: getattr(cfg, k) for k in WIDTH_FIELDS})
 
 
 class IconAesSpectral(NamedTuple):
@@ -173,8 +271,12 @@ def tanh_profile(pressure, vpp, gas_profile):
 def gas_profiles(cfg: IconAesRadHostConfig, p_full, qv, *, q_co2=None, q_o3=None, o3_vmr=None, ghg_vmr=None):
     """gas_profiles:141-332: volume mixing ratio [mol/mol] of the eight gases, ``{gas: (ncol, nlev)}``.
 
+    ``MAX(vmr * frad, 0)`` is smooth (``vmr_width``) for gases read from a tracer or the ozone input; a constant or
+    scenario gas has the sign of its setting, its floor does not depend on the state and stays exact.
+
     ``q_*`` tracer mass fractions [kg/kg] (``irad = 1``), ``o3_vmr`` ozone on model levels (``irad_o3``
     4, 5, 6), ``ghg_vmr`` ``{gas: value}`` of the greenhouse-gas scenario (``irad`` 3, 13)."""
+    width = _switches(cfg).w["vmr_width"]
     tracer = {"h2o": qv, "co2": q_co2, "o3": q_o3}
     out = {}
     for gas in GASES:
@@ -193,7 +295,9 @@ def gas_profiles(cfg: IconAesRadHostConfig, p_full, qv, *, q_co2=None, q_o3=None
             vmr = jnp.full_like(p_full, value)
             if irad >= _IRAD_TANH:
                 vmr = tanh_profile(p_full, _TANH_VPP[gas], vmr)
-        out[gas] = fmax_gf10(0.0, vmr * getattr(cfg, f"frad_{gas}"))
+        vmr = vmr * getattr(cfg, f"frad_{gas}")
+        from_state = irad in (1, 4, 5, 6)
+        out[gas] = positive_part_rel(vmr, 1.0, width) if from_state and width else fmax_gf10(0.0, vmr)
     return out
 
 
@@ -205,35 +309,61 @@ def _given(x, message):
 
 def cloud_profiles(cfg: IconAesRadHostConfig, qc, qi, m_air, k_cloudy: int):
     """gas_profiles:334-408: cloud liquid and ice mass per layer [kg/m^2], ``(xm_liq, xm_ice)``: all or
-    nothing per cell (``qc + qi >= cqx``), none above level ``k_cloudy`` (ICON ``jks_cloudy - 1``)."""
+    nothing per cell (``qc + qi >= cqx``), none above level ``k_cloudy`` (ICON ``jks_cloudy - 1``).
+
+    Smooth: the mask falls to 0 over ``presence_width`` BELOW ``cqx`` (exactly 1 from ``cqx`` on); a phase below
+    ``positive_part_rel_width`` of the cell's total is tapered to 0 at ``q = 0``."""
     if cfg.irad_h2o == 0:
         return jnp.zeros_like(qc), jnp.zeros_like(qi)
+    sw = _switches(cfg)
     frad = cfg.frad_h2o
     xrad = 0.0 if frad == 0.0 else 1.0
-    xc_frc = xrad * as_weight(qc + qi >= cfg.cqx, qc.dtype)
+    q_cloud = qc + qi
+    xc_frc = xrad * as_weight(sw.le("presence_width", q_cloud >= cfg.cqx, cfg.cqx - q_cloud, 1.0), qc.dtype)
     allowed = np.arange(qc.shape[1]) >= k_cloudy
-    return tuple(jnp.where(allowed, xc_frc * fmax_gf10(0.0, q * m_air * frad), 0.0) for q in (qc, qi))
+
+    def phase(q):
+        x = q * m_air * frad
+        return jnp.where(allowed, xc_frc * sw.pos(fmax_gf10(0.0, x), x, jnp.abs(q_cloud * m_air * frad)), 0.0)
+
+    return phase(qc), phase(qi)
 
 
 # ------------------------------------------------------------------ mo_rte_rrtmgp_interface.f90
-def clamp_pressure(src, low, high):
-    """interface:517-546: ``low <= p <= high``, the limits offset by one machine epsilon per level."""
+def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
+    """interface:517-546: ``low <= p <= high``, the limits offset by one machine epsilon per level.
+
+    Smooth: band ``limiter_rel_width`` around each limit; at ``low = 0``, where a relative band is empty,
+    ``pressure_width_Pa`` above it (exactly ``low`` for ``p <= low``)."""
+    w = _switches(cfg).w
     n = src.shape[1]
     eps = float(jnp.finfo(src.dtype).eps)
     j = np.arange(n)
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
-    return fmin_gf10(tgt_max, fmax_gf10(src, tgt_min))
+    floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
+    if floor == 0:
+        p = fmax_gf10(src, tgt_min)
+    else:
+        p = max_c1(src, tgt_min, 1.0 / floor) if low == 0.0 else max_rel(src, tgt_min, floor)
+    return min_rel(tgt_max, p, cap) if cap else fmin_gf10(tgt_max, p)
 
 
-def clamp_temperature(src, low, high):
-    """interface:555-563."""
-    return fmin_gf10(fmax_gf10(src, low), high)
+def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
+    """interface:555-563; smooth within half ``temperature_width_K`` of each limit."""
+    w = _switches(cfg).w["temperature_width_K"]
+    if w == 0:
+        return fmin_gf10(fmax_gf10(src, low), high)
+    return smooth_min_c1(smooth_max_c1(src, low, w), high, w)
 
 
-def limit_cos_zenith(cos_zenith):
-    """interface:880: ``mu0`` for ``rte_sw`` (never 0: the night flux is removed in the source)."""
-    return fmax_gf10(_MU0_MIN, fmin_gf10(cos_zenith, _MU0_MAX))
+def limit_cos_zenith(cfg: IconAesRadHostConfig, cos_zenith):
+    """interface:880: ``mu0`` for ``rte_sw`` (never 0: the night flux is removed in the source).
+    Smooth over ``cos_zenith_width`` above the floor and below the cap."""
+    w = _switches(cfg).w["cos_zenith_width"]
+    if w == 0:
+        return fmax_gf10(_MU0_MIN, fmin_gf10(cos_zenith, _MU0_MAX))
+    return max_c1(min_c1(cos_zenith, _MU0_MAX, 1.0 / w), _MU0_MIN, 1.0 / w)
 
 
 def band_albedo(alb_vis, alb_nir, frc_vis):
@@ -242,16 +372,18 @@ def band_albedo(alb_vis, alb_nir, frc_vis):
     return alb_vis * frc + alb_nir * (1.0 - frc)
 
 
-def solar_source(spectral: IconAesSpectral, ssi_radt, cos_zenith):
+def solar_source(cfg: IconAesRadHostConfig, spectral: IconAesSpectral, ssi_radt, cos_zenith):
     """interface:1138-1174: incident flux ``(ncol, ngpt)`` [W/m^2]: the library's default source rescaled to
-    the band irradiance ``ssi_radt`` (RRTMGP band order), exactly 0 where the sun is below the horizon."""
+    the band irradiance ``ssi_radt`` (RRTMGP band order), exactly 0 where the sun is below the horizon.
+    Smooth: the day / night factor rises over ``0 < cos_zenith < cos_zenith_width``."""
     band = _band_of_gpoint(spectral.sw_band2gpt)
     ssrc_bnd = np.zeros(spectral.sw_band2gpt.shape[1])
     for gpt, b in enumerate(band):
         ssrc_bnd[b] += spectral.sw_solar_source[gpt]
     scale_gpt = (jnp.asarray(ssi_radt) / jnp.asarray(ssrc_bnd, cos_zenith.dtype))[band]
     toa = jnp.asarray(spectral.sw_solar_source, cos_zenith.dtype)
-    return toa * scale_gpt * as_weight(cos_zenith > 0.0, cos_zenith.dtype)[:, None]
+    day = _switches(cfg).gt("cos_zenith_width", cos_zenith > 0.0, cos_zenith, 1.0)
+    return toa * scale_gpt * as_weight(day, cos_zenith.dtype)[:, None]
 
 
 def _band_of_gpoint(band2gpt):
@@ -274,26 +406,41 @@ def rearrange_bands2rrtmgp(field):
     return jnp.roll(field, 1, axis=2)
 
 
-def prepare_cloud_mass_for_optics(xm_liq, xm_ice):
-    """interface:1795-1808: cloud paths ``(zlwp, ziwp)`` [g/m^2], 0 up to the threshold 1e-7 kg/m^2."""
-    return tuple(jnp.where(xm > _CCWMIN, xm * _G_PER_KG, 0.0) for xm in (xm_liq, xm_ice))
+def prepare_cloud_mass_for_optics(cfg: IconAesRadHostConfig, xm_liq, xm_ice):
+    """interface:1795-1808: cloud paths ``(zlwp, ziwp)`` [g/m^2], 0 up to the threshold 1e-7 kg/m^2.
+    Smooth: the step rises over ``comparison_rel_width`` above the threshold."""
+    sw = _switches(cfg)
+    return tuple(if_(sw.cgt(xm > _CCWMIN, xm, _CCWMIN), xm * _G_PER_KG, 0.0) for xm in (xm_liq, xm_ice))
 
 
-def prepare_cloud_particle_size_for_optics(radius_limits, zlwp, ziwp, cdnc, reff_ice, dz, land, glacier):
+def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_limits, zlwp, ziwp, cdnc, reff_ice, dz, land, glacier):
     """interface:1812-1859: ``(re_drop, re_cryst)`` [micron] within the cloud-optics table limits.
 
     ``radius_limits`` = (liquid min, liquid max, ice min, ice max) [micron]; ``cdnc`` [1/m^3], ``reff_ice``
-    [m], ``dz`` [m]; ``land``, ``glacier`` boolean masks.  Cells without cloud get the table minimum."""
+    [m], ``dz`` [m]; ``land``, ``glacier`` boolean masks.  Cells without cloud get the table minimum.
+
+    Smooth: both limits of both radii (``limiter_rel_width``) and the test ``ziwp > 0``, whose weight rises to 1
+    over ``comparison_rel_width`` times the path threshold.  ``zlwp > 0`` needs no width: the droplet radius goes
+    to 0 with the path and is already at its lower limit there, so both arms give the same value (vote V35)."""
+    sw = _switches(cfg)
+    width = sw.w["limiter_rel_width"]
+
+    def limit(radius, low, high, hard):
+        return max_rel(min_rel(radius, high, width), low, width) if width else hard
+
     relmin, relmax, reimin, reimax = radius_limits
     if relmax < relmin or reimax < reimin:
         raise ValueError(f"cloud particle minimum size above the maximum size: {radius_limits}")
-    re_cryst = jnp.where(ziwp > 0.0, fmax_gf10(fmin_gf10(_UM_PER_M * reff_ice, reimax), reimin), reimin)
+    r_ice = _UM_PER_M * reff_ice
+    r_ice = limit(r_ice, reimin, reimax, fmax_gf10(fmin_gf10(r_ice, reimax), reimin))
+    re_cryst = if_(sw.gt("comparison_rel_width", ziwp > 0.0, ziwp, _CCWMIN * _G_PER_KG), r_ice, reimin)
     zkap = jnp.where(land & ~glacier, _ZKAP_CONT, _ZKAP_MRTM)[:, None]
     liquid = zlwp > 0.0
-    ratio = jnp.where(liquid, zlwp / dz / cdnc, 1.0)             # masked: no 0**(-2/3) in the derivative
-    radius = _DROPLET_PREFACTOR * zkap * _pow(ratio, _THIRD)
-    re_drop = jnp.where(liquid, fmax_gf10(relmin, fmin_gf10(relmax, radius)), relmin)
-    return re_drop, re_cryst
+    ratio = zlwp / dz / jnp.where(liquid, cdnc, 1.0)
+    liquid = liquid & (ratio > 0.0)                    # a ratio flushed to 0 would give relmin as well
+    radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(liquid, ratio, 1.0), _THIRD)     # no 0**(-2/3) in the derivative
+    radius = limit(radius, relmin, relmax, fmax_gf10(relmin, fmin_gf10(relmax, radius)))
+    return jnp.where(liquid, radius, relmin), re_cryst
 
 
 def modify_hydrometeor_conc_by_inhomogeneity(cfg: IconAesRadHostConfig, zlwp, ziwp, T_full, T_sfc, p_full, p_sfc,
@@ -303,10 +450,16 @@ def modify_hydrometeor_conc_by_inhomogeneity(cfg: IconAesRadHostConfig, zlwp, zi
     ``cinhoml`` blends the cumuliform value (land or ocean) to ``cinhoml_sf`` with the lower tropospheric
     stability ``lts`` = potential temperature at level ``k_lts`` (ICON ``cinhoml_jk - 1``, at most the lowest
     layer) minus the surface's.  Returns ``(zlwp, ziwp, cinhoml, lts)``; ``lts`` is ``None`` when the blend
-    is off (``cinhoml_sf == cinhoml_cfo``), where ICON leaves it unwritten."""
+    is off (``cinhoml_sf == cinhoml_cfo``), where ICON leaves it unwritten.
+
+    The blend ``ATAN2(del1, lts - del2)`` is smooth in ``lts``, except for ``del1 = 0`` where it is a step: refused
+    unless all smoothing widths are 0 (vote V36)."""
     cinhoml = jnp.where(land & ~glacier, cfg.cinhoml_cfl, cfg.cinhoml_cfo).astype(T_sfc.dtype)
     lts = None
     if cfg.cinhoml_sf != cfg.cinhoml_cfo:
+        if cfg.cinhoml_del1 == 0.0 and _switches(cfg).diff:
+            raise ValueError("IconAesRadHostConfig.cinhoml_del1 = 0 makes the stability blend a step; use a non-zero "
+                             "width or ICON_AES_RAD_HOST_HARD_LIMIT")
         k = min(k_lts, T_full.shape[1] - 1)
         lts = (T_full[:, k] * _pow(_P0REF / p_full[:, k], _RD_O_CPD)
                - T_sfc * _pow(_P0REF / p_sfc, _RD_O_CPD))
@@ -370,24 +523,24 @@ def icon_aes_radiation_inputs(cfg: IconAesRadHostConfig, spectral: IconAesSpectr
     ``cdnc`` [1/m^3], ``reff_ice`` [m], ``ssi_radt`` band irradiance at the actual sun distance [W/m^2]."""
     p_sfc, T_half = calculate_temperature_pressure(p_half, p_full, T_full, T_sfc)
     vmr = gas_profiles(cfg, p_full, qv, q_co2=q_co2, q_o3=q_o3, o3_vmr=o3_vmr, ghg_vmr=ghg_vmr)
-    zlwp, ziwp = prepare_cloud_mass_for_optics(*cloud_profiles(cfg, qc, qi, m_air, k_cloudy))
+    zlwp, ziwp = prepare_cloud_mass_for_optics(cfg, *cloud_profiles(cfg, qc, qi, m_air, k_cloudy))
     _, frc_vis, _ = set_fractions(spectral.sw_band_lims_wvn)
 
     def radii(limits):
-        return prepare_cloud_particle_size_for_optics(limits, zlwp, ziwp, cdnc, reff_ice, dz, land, glacier)
+        return prepare_cloud_particle_size_for_optics(cfg, limits, zlwp, ziwp, cdnc, reff_ice, dz, land, glacier)
 
     lw_cloud = IconAesCloudInputs(zlwp, ziwp, *radii(spectral.lw_radius_limits))
     sw_radii = radii(spectral.sw_radius_limits)          # before the paths are scaled
     sw_zlwp, sw_ziwp, cinhoml, lts = modify_hydrometeor_conc_by_inhomogeneity(
         cfg, zlwp, ziwp, T_full, T_sfc, p_full, p_sfc, land, glacier, k_lts)
     return IconAesRadInputs(
-        vmr=vmr, play=clamp_pressure(p_full, spectral.press_min, spectral.press_max),
-        plev=clamp_pressure(p_half, _PLEV_MIN_PA, _PLEV_MAX_PA),
-        tlay=clamp_temperature(T_full, spectral.temp_min, spectral.temp_max),
-        tlev=clamp_temperature(T_half, spectral.temp_min, spectral.temp_max), tsfc=T_sfc,
+        vmr=vmr, play=clamp_pressure(cfg, p_full, spectral.press_min, spectral.press_max),
+        plev=clamp_pressure(cfg, p_half, _PLEV_MIN_PA, _PLEV_MAX_PA),
+        tlay=clamp_temperature(cfg, T_full, spectral.temp_min, spectral.temp_max),
+        tlev=clamp_temperature(cfg, T_half, spectral.temp_min, spectral.temp_max), tsfc=T_sfc,
         lw_sfc_emis=jnp.broadcast_to(emissivity, (spectral.nbndlw, *emissivity.shape)),
         lw_cloud=lw_cloud, sw_cloud=IconAesCloudInputs(sw_zlwp, sw_ziwp, *sw_radii),
-        mu0=limit_cos_zenith(cos_zenith), toa_flux=solar_source(spectral, ssi_radt, cos_zenith),
+        mu0=limit_cos_zenith(cfg, cos_zenith), toa_flux=solar_source(cfg, spectral, ssi_radt, cos_zenith),
         albdir=band_albedo(alb_vis_dir, alb_nir_dir, frc_vis), albdif=band_albedo(alb_vis_dif, alb_nir_dif, frc_vis),
         cinhoml=cinhoml, lts=lts)
 
