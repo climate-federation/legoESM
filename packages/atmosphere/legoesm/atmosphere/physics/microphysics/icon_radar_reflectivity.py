@@ -36,15 +36,19 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1 to C17), three widths:
 * ``limiter_rel_width`` (0.01): the droplet-number floor, the crystal-number cap, the limits of the
   snow N0 and both limits of the six mean masses, C1 within about 1 %.
 
-KNOWN DIFFERENCE, default against ICON's hard form (job 11934720; every fixture cell with a
-difference is stored in ``tests/atmosphere/icon_radar_reflectivity_smooth_gaps.json``):
+KNOWN DIFFERENCE, default against ICON's hard form.  Every fixture cell with a difference is stored in
+``tests/atmosphere/icon_radar_reflectivity_smooth_gaps.json``; ``port/smooth_gaps.py --sweep`` scans the
+switches at ICON's default constants, at the drop sizes and temperatures the fixtures do not hold
+(numbers and jobs: RULES.md, switch table):
 
-* ``q_crit <= q rho < q_crit + 1e-9`` kg/m^3: the term is smaller, by all of it at ``q_crit``.  Where
-  only the cloud water is in that band, two-moment rain takes a value between ICON's two shapes: at
-  most 56 % below ICON's (-3.6 dB) in the fixtures;
-* the 0.1 K below ``t_melt``: ice, snow, graupel and hail count for more, up to 4.44 times ICON's
-  value (+6.5 dB) just below ``t_melt``;
-* within the bands of the limits: at most 0.251 % of the term, 0.153 % for the snow temperature clamps.
+* ``q_crit <= q rho < q_crit + 1e-9`` kg/m^3: the term is smaller, by all of it at ``q_crit``;
+* only the cloud water in that band: two-moment rain lies between ICON's two shapes.  At ICON's default
+  constants the scan found 0.44 times ICON's value (-3.6 dB, mean drop diameter 5.0 mm) to 2.97 times
+  (+4.7 dB, 1.1 mm); the fixtures range from 56 % below ICON (-3.6 dB) to 40 % above (+1.5 dB);
+* the 0.1 K below ``t_melt``: ice, snow, graupel and hail count for more, up to 4.45 times ICON's
+  value (+6.5 dB) just below ``t_melt``, in the fixtures and in the scan;
+* within the bands of the limits: up to 0.25 % of the term, in the fixtures and in the scan; for snow at
+  ``t_melt``, where the temperature clamp and a limit of N0 act together, the scan found 0.30 %.
 
 In all other cells of the fixtures the difference is exactly 0, and the default is 0 where ICON is
 0.  Nothing is conserved by a diagnostic, so no budget changes.
