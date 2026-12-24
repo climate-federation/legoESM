@@ -41,11 +41,11 @@ recovers ICON:
 
 No bound of ICON is crossed: the reference pressure stays at or above 0.95 of the surface pressure, the organics at or
 above the background, humidity, stability and growth factors and the stratosphere factor within their limits, CAMS
-values within the range of the file's column.  A NaN input gives NaN; ICON hides some (a NaN humidity counts as
-saturated air, a NaN pressure gives a CAMS value of 0), and so does the hard limit.  Selections by latitude,
-longitude, ``k850`` and options do not depend on model state and are ICON's exactly.  At ``k850 = nlev - 1`` ICON
-divides 0 by 0 and its MAX returns 0, neutral air: both forms return that, without the division, so that the
-derivative is finite.
+values within the range of the file's column (both divided by the rescaling).  A NaN gives NaN in every layer that uses
+it; ICON hides some (a NaN humidity counts as saturated air, a NaN pressure gives a CAMS value of 0), and so does the
+hard limit.  Selections by latitude, longitude, ``k850`` and options do not depend on model state and are ICON's
+exactly.  At ``k850 = nlev - 1`` ICON divides 0 by 0 and its MAX returns 0, neutral air: both forms return that,
+without the division, so that the derivative is finite.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
@@ -376,10 +376,12 @@ def vinterp_cams(pres, sfcpres, cams_pres_in, cams, *, config: IconTegenAerosolC
     """CAMS mixing ratio [kg/kg] on the model levels, ``(ncol, nlev)``.
 
     ``pres`` ``(ncol, nlev)``, ``sfcpres`` ``(ncol,)``: model pressure [Pa]; ``cams_pres_in``, ``cams`` ``(ncol, nk)``:
-    mid-level pressure [Pa] (strictly increasing with the index) and mixing ratio of the CAMS file, nk = 21, 60 or 137.
+    mid-level pressure [Pa] (strictly increasing with the index, also after the scaling in the precision used) and
+    mixing ratio of the CAMS file, nk = 21, 60 or 137.
     The CAMS pressures are scaled to the model's surface pressure and the mixing ratios divided by the same factor,
-    which keeps the column mass; beyond the first and last CAMS level the end value holds.  Where a pressure is NaN no
-    ICON branch applies: the result is NaN, at the hard limit 0, the value ICON's caller puts there beforehand."""
+    which keeps the column mass; beyond the first and last CAMS level (and the arcs there) the end value holds.  Where a
+    pressure is NaN no ICON branch applies: the result is NaN, at the hard limit 0, the value ICON's caller puts there
+    beforehand."""
     width = _switch_widths(config)["cams_level"]
     nk = cams_pres_in.shape[1]
     if nk not in _CAMS_HALF_SIGMA:

@@ -6,21 +6,21 @@
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 105,
    "name": "init_aerosol_props_tegen_rrtm",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A): the three 30 x 5 tables, compiled values equal to the Fortran literals"
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py): the three 30 x 5 tables; constants, no input to differentiate"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 193,
    "name": "init_aerosol_props_tegen_ecrad",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A): copy of the tables (RRTM bands) or product with a supplied band mapping matrix; ecRad's mapping routine itself is an input (coordinator note)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py) for the copy arm and, for the product with the band mapping matrix, vs ICON's matmul as gfortran inlines it (library matmul: up to 2 ulp); no switch on state; ecRad's mapping routine itself is an input (coordinator note)"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
@@ -96,11 +96,11 @@
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 717,
    "name": "tune_dust",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py); no switch on state (latitude, longitude and band only), gradient tested in its strength tune_dust_abs"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
@@ -176,11 +176,11 @@
    "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
    "line": 607,
    "name": "calc_aod550_kinne",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py); a column sum, no switch"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
@@ -216,21 +216,21 @@
    "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
    "line": 858,
    "name": "vinterp_cams",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py) for 21, 60 and 137 CAMS levels; RULE 5 smooth default: corners at the CAMS levels rounded, 3 tests"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
    "line": 933,
    "name": "nwp_aerosol_tegen",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B); compiled oracle and fixtures banked (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_tegen_aerosol.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py) for the 8 combinations of the 2-D aerosol switches and both saturation coefficient sets; RULE 5 smooth default, 3 tests for each of the 8 switches; only combination 000 has an input in this repository (prognostic 2-D aerosol not ported)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_aerosol.f90",
