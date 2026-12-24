@@ -136,8 +136,17 @@ def _called(node):
 
 
 # every MAX, MIN, test and selection written without a switch helper: guards that cannot act on a state of the scheme, or that act at
-# TKE = 0 only (RULES.md, "Kept exact", vote G9), selections that keep unused values finite, and choices by level, height, mask, option
+# TKE = 0 only (RULES.md, "Kept exact", vote G9), selections that keep unused values finite, choices by level, height, mask, option;
+# and in the helpers of the module (first five) the hard forms
 WITHOUT_HELPER = {
+    "_max": ["w == 0", "fmax(a, b)", "sw.max(a, b)"],
+    "_min": ["sw.w['limiter_rel_width'] == 0", "fmin(a, b)", "sw.min(a, b)"],
+    "_floored": ["w != 0", "jnp.where(x >= w * scale, x, root * root)"],
+    "_theta_v_variance": ["sw.w[_CMP] != 0", "pt < _SMALL", "jnp.where(low, _SMALL, pt)", "jnp.abs(th_l_th_v) > _SMALL",
+                          "jnp.where(split, th_l_th_v, 1.0)", "jnp.where(low, jnp.where(split, th_l_low, 0.0), th_l_th_v)",
+                          "jnp.where(low, jnp.where(split, q_t_th_v * th_l_low / th_l_safe, pt / wet_part), q_t_th_v)"],
+    "_cleared": ["sw.w['presence_width'] != 0", "cld < _SMALL", "q_l < _SMALL", "jnp.where(clear, 0.0, cld)",
+                 "jnp.where(clear, 0.0, q_l)"],
     "_pressure": ["fmax(exner, _SMALL)"],
     "sgscld_b95": ["rcld <= _SMALL", "jnp.copysign(1.0, svar)", "jnp.where(no_sigma, 1.0, rcld)",
                    "jnp.where(nonzero(not_(pos)), q1, 0.0)", "jnp.where(no_sigma, cld_01, cld)",
@@ -148,7 +157,7 @@ WITHOUT_HELPER = {
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, z - _STRAT_BASE))",
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_TROP - z))",
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_INNERTROP - z))", "fmin(x4, x4i)"],
-    "turb_tkesv": ["k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld", "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
+    "turb_tkesv": ["max(kstart_moist, _K_ST)", "k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld", "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
                    "jnp.where(moist[:-1], x, 0.0)", "fmax(_SMALL, sqrt_tke)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
                    "fmax(s2, _SMALL)", "fmin(1.0, _HSHR_HGT_FAC * dz)"],
     "init_turb_tkesv": ["fmin(1.0, _half(as_weight(sw.pres(qc > _SMALL, qc, _SMALL), qc.dtype), w))",
@@ -157,14 +166,15 @@ WITHOUT_HELPER = {
 
 
 def test_no_other_choice_without_a_helper():
-    """a MAX, a comparison or a ``where`` added next to the helpers would have no row in the table and no gradient test"""
+    """a comparison, or a call named as below, that is added next to the helpers would have no row in the table and no gradient test"""
     hard_form = {"gt": 1, "pres": 0, "cgt": 0, "pos": 0, "sqrt_pos": 0, "clip_q": 1}     # argument that holds ICON's own form
     found = {}
 
     def look(node, function):
         name = _called(node)
-        if isinstance(node, ast.Compare) or name in {"fmax", "fmin", "where", "select", "maximum", "minimum", "clip", "sign",
-                                                     "copysign", "heaviside", "floor", "ceil", "round"}:
+        if isinstance(node, ast.Compare) or name in {
+                "fmax", "fmin", "max", "min", "maximum", "minimum", "where", "select", "cond", "switch", "clip", "clamp", "sign",
+                "copysign", "heaviside", "relu", "floor", "ceil", "round"}:
             found.setdefault(function, []).append(ast.unparse(node))
             return
         skip = node.args[hard_form[name]] if name in hard_form else None
@@ -172,7 +182,7 @@ def test_no_other_choice_without_a_helper():
             if child is not skip:
                 look(child, function)
     for f in ast.parse(inspect.getsource(tk)).body:
-        if isinstance(f, ast.FunctionDef) and f.name not in sg.ATOMS:
+        if isinstance(f, ast.FunctionDef):
             look(f, f.name)
     assert found == WITHOUT_HELPER
 
@@ -358,13 +368,23 @@ def test_shear_makes_turbulence_and_stratification_damps_it():
     assert bool((unstable.tt_new[:, inner] > 1.0e-6).all())
 
 
-def test_vanishing_orographic_drag_has_one_derivative():
-    """MAX(drag, 0) where both terms of the work go through 0 together, here u = 1 m/s and v = 0: slopes to either side approach the
-    same derivative"""
-    a = dict(_column(), u=jnp.ones((2, 20)))
+# (tendency of u, output): all terms of the drag vanish together; one of them vanishes inside the band; calm and neutral, where
+# both operands of the MAX of tet_flux vanish with the change of the temperature gradient
+@pytest.mark.parametrize("change, out, start", [("sso", "tke_new", 0.0), ("sso", "tke_new", -1.0e-6), ("lapse", "tet_flux", 0.0)])
+def test_vanishing_terms_leave_one_derivative(change, out, start):
+    """slopes to either side approach the same derivative where a term goes through 0"""
+    a = _column()
+    z = 0.5 * (a["hhl"][:, :-1] + a["hhl"][:, 1:])
+    wind = jnp.ones_like(z)
 
     def f(e):
-        return _step(dict(a, ut_sso=-e * a["u"])).tke_new[:, 1:-1]
+        if change == "lapse":
+            b = dict(a, t=300.0 + e * z)
+        elif start == 0.0:
+            b = dict(a, u=wind, ut_sso=-e * wind)
+        else:
+            b = dict(a, u=wind, v=wind, ut_sso=start * wind, vt_sso=-e * wind)
+        return getattr(_step(b), out)[:, 1:-1]
     base, slope = jax.jvp(f, (0.0,), (1.0,))
     full = float(jnp.abs(f(1.0e-3) - base).max()) / 1.0e-3       # outside the band
     q = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / full for e in (1.0e-8, 1.0e-9) for s in (1, -1)}
@@ -385,8 +405,10 @@ def test_cloud_cover_and_variance_split_keep_their_bounds():
     qq = tt * ratio * (1.01 / wet) ** 2                          # heat and moisture parts nearly cancel: inside the band
     th, q, pt = tk._theta_v_variance(tk.switches(cfg), tt, qq, cor * jnp.sqrt(tt * qq), 1.01, wet)
     size = 1.01 ** 2 * tt * (1.0 + ratio + 2.0 * jnp.abs(cor) * jnp.sqrt(ratio))
-    assert bool((pt >= 1.0e-25).all()) and bool(((pt > 1.0e-25) & (pt < 0.01 * size)).any())
+    floor = np.asarray(pt == 1.0e-25)
+    assert bool((pt >= 1.0e-25).all()) and floor.any() and bool(((pt > 1.0e-25) & (pt < 0.01 * size)).any())
     np.testing.assert_allclose(th * 1.01 + q * wet, pt, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose((th * 1.01 + q * wet)[floor], 1.0e-25, rtol=1e-9)
 
 
 def test_water_stays_non_negative_at_the_default():

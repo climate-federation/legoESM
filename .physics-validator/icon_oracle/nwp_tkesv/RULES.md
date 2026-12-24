@@ -488,6 +488,29 @@ says that the port must divide; the third was the letter `dt` used twice in the 
 Its RISK lines were checked: `d_m` is `REAL(wp)` (:793), the source writes `EXP(cpd_o_rd*LOG(..))`, Python reproduces the folded `c_tke`, `c_m`
 and `b_m` bit for bit, and `c_eps_var`, `l2N2` do not change inside the iteration loop (:4574-4589). Re-check with these answers: **SHIP**.
 
+## Review record of the pull request (stage D)
+
+Prompts and answers: `review_D<round>_codex_prompt.md`, `review_D<round>_codex.out`, `review_D<round>_glm*.md`, `review_D<round>_glm*.out` in the log directory of the scheme.
+
+Round 1 at 6167fcfb88. Codex (job 11938162): **FIX**. GLM in two parts, module (queue file `nwp_tkesv_reviewD1_1`): **SHIP** with four NIT lines; tests and record
+(`nwp_tkesv_reviewD1_2`): **FIX**.
+
+| finding | measurement | action |
+|---|---|---|
+| codex BUG: the size of the positive part of the orographic drag vanishes with the drag, so a kink stays where the wind or the tendency goes through 0 | right, read from the formula; with the old size the new test fails (`drag_size_of_two_terms`, job 11938497) | size = the two terms plus the dissipation `tke/tau` (J1); gap of the switch alone 3.1e-4 -> 1.1e-2 |
+| codex BUG: in float32 the derivative of the cold start with respect to the wind is not finite in calm air (1e-25 squared underflows) | right: `init_ri` columns 2, 10, 12 and all of `init_aligned`; every other call finite in all columns except `sweep` 8 and `edge` 4, whose values overflow (job 11938246) | `stable_div`, same value; float32 test (J3) |
+| codex BUG: the harness left `compare_port`, `fixtures`, `run_oracle` in `sys.modules`, so another scheme's test in the same session got the wrong module | right: `test_cumastrn_invariants_can_fail` fails after `test_icon_tkesv_smooth.py` (job 11938247) | loaded by path under own names (J4); a test checks that no generic name and no path entry stays |
+| codex RISK: "the scheme keeps TKE >= 5e-5" does not hold after a cold start next to a surface TKE of 0, or for a caller who passes 0 | right: 3.75e-5 from the 1-2-1 filter (arithmetic) | reason rewritten here and in the docstring |
+| codex RISK: a direct call of `sgscld_b95` still jumps at a standard deviation of 1e-25 | right; `turb_tkesv` never passes less than 3.2e-13 | said in `nwp_tkesv.json` |
+| codex NIT: "every column" of the derivative test leaves out the option variants | right | text names the calls |
+| GLM RISK: the default widths of the module are not compared with the recorded ones | refuted: `smooth_gaps.DEFAULT` is read from `IconTkesvConfig`; a changed default fails (`width_limiter`, job 11936236) | none |
+| GLM RISK: a MAX or `where` written without a helper would escape the list of switches | right | test with the list of all such expressions (J5) |
+| GLM NIT: no test of the cover range and of the `Pt` identity | right | test on 4000 random states (J6) |
+| GLM NIT: at an exact tie the step takes the other side than ICON's `<=` and `.NOT. <` | right, measure zero | recorded under "Switches" |
+| GLM NIT: docstring: minima hold for `turb_tkesv` only; `MAX(S2, 1e-25)` and the `gz0` blend were missing | right | added |
+| GLM NIT: no job named for "red on main" | job 11932861 (82d235ac1b, log `mainC4-11932861.log` of `nwp_slowphys_interface_postproc`) | named under Evidence |
+| own: the docstring gave 5.8 as the largest gap; it is 79 (`tke_tens`, `step_30 5`) | gap table | corrected |
+
 ## Evidence (stage A)
 
 Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, build output in
@@ -550,6 +573,10 @@ jobs of the table ran again on it (`compare`, `tests`, `testo`, `checks` logs wi
 | 11935382, 11935780 | b0982a4a95, b081f9cb62 | finite differences against the derivative per input: on the join of a C1 step the error falls linearly with the step size; a kink (slopes 1 % apart at any step size) led to vote H1 |
 
 Not done: ICON's own answer on the planted columns, single precision at the default.
+
+## Evidence (stage D)
+
+@@EVID@@
 
 ## HANDOFF
 

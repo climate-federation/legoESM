@@ -42,7 +42,6 @@ more than 1 %; the large ones are layers whose stratification is inside the band
   the largest value of a nearly steady column); ``comparison_rel_width``.
 * TKE source of the subgrid orography: fades out below 1 % of its two terms plus the dissipation (``tke_tens`` 0.011);
   ``positive_part_rel_width``.
-* The diagnostic ``tet_flux`` keeps a kink in exactly calm, exactly neutral air, where both operands of its MAX are 0.
 
 Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the initialisation has none), cover in
 [0, 1], qv and qc >= 0, condensation conserves qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27
@@ -94,7 +93,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
-from legoesm.core.smooth import sqrt_rel, stable_div, validate_smoothing_width
+from legoesm.core.smooth import smooth_min_c1, sqrt_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
@@ -286,9 +285,19 @@ def switches(cfg):
     return Switches(w)
 
 
-def _max(sw, a, b):
-    """``MAX(a, b)`` with the limiter width; hard form = gfortran 10.2's (T4)."""
-    return fmax(a, b) if sw.w["limiter_rel_width"] == 0 else sw.max(a, b)
+def _size(sw, *terms):
+    """What a result is judged against: the root of the sum of squares.  A sum of magnitudes has a kink where one term goes
+    through 0, and the kink reaches the result if that happens inside the band."""
+    return sw.sqrt(sum(x * x for x in terms))
+
+
+def _max(sw, a, b, *more):
+    """``MAX(a, b)`` with the limiter width; hard form = gfortran 10.2's (T4).  The band closes where both operands are 0,
+    unless a further quantity ``more`` counts in its size."""
+    w = sw.w["limiter_rel_width"]
+    if w == 0:
+        return fmax(a, b)
+    return -smooth_min_c1(-a, -b, w * _size(sw, a, b, *more)) if more else sw.max(a, b)
 
 
 def _min(sw, a, b):
@@ -446,11 +455,10 @@ def _buoyancy_weights(col, q_t, th, temp, q_l, cover):
 
 def _stratification(sw, cl, col, dry_part, wet_part):
     """Minus the squared buoyancy frequency [s-2] (:1196), the size its sign is judged against, and the dissipation
-    constant, which depends on that sign (:1226).  The size has no kink where one of the gradients vanishes."""
+    constant, which depends on that sign (:1226)."""
     heat, water = col.grad_th_l * dry_part, col.grad_q_t * wet_part
     bvf = col.beta * (heat + water)
-    floor = _XRI_S2_MIN + col.s2
-    size = jnp.sqrt(col.beta * col.beta * (heat * heat + water * water) + floor * floor)
+    size = _size(sw, col.beta * heat, col.beta * water, _XRI_S2_MIN + col.s2)
     return bvf, size, if_(sw.gt(_CMP, -bvf > 0.0, -bvf, size), cl.c_eps_ssl, cl.c_eps)
 
 
@@ -751,12 +759,13 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     shear_prod = -u_w * col.grad_u - v_w * col.grad_v
     buoy_prod = -beta * w_th_v
     source = shear_prod - beta * w_th_v
-    work, work_size = ut_sso * u + vt_sso * v, jnp.abs(ut_sso * u) + jnp.abs(vt_sso * v)
+    work_u, work_v = ut_sso * u, vt_sso * v
+    work = work_u + work_v
     dp_up, dp_dn = dp0[:, :-1], dp0[:, 1:]
     drag = (-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn)
-    # judged against its two terms and the dissipation: they alone vanish with the drag, which would leave a kink there
-    source = source + sw.pos(fmax(drag, 0.0), drag, (work_size[:, 1:] * dp_up + work_size[:, :-1] * dp_dn)
-                             / (dp_up + dp_dn) + tke_h / tau)
+    # judged against its four terms and the dissipation, which keeps the band open where the drag vanishes with its terms
+    source = source + sw.pos(fmax(drag, 0.0), drag, _size(
+        sw, *(x / (dp_up + dp_dn) for y in (work_u, work_v) for x in (y[:, 1:] * dp_up, y[:, :-1] * dp_dn)), tke_h / tau))
     sm_0 = (cl.b_m - cl.d_4 / cfg.d_mom) / cl.d_2
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]
@@ -774,7 +783,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
                    _pow(c_eps_var[:, -1], -_TWO_THIRDS) * sw.sqrt(umfl_s * umfl_s + vmfl_s * vmfl_s) / rho_s)
     y = tridiag(*coef_tridiag(1, dt, hhl, diff_tke, tke_h, source, -1.0 / tau, rho, rho_hl, low_tke, _TKEMIN,
                               grid=1, low_bc_type="Dirichlet"))
-    tke_new = _floored(sw, y, tke_h + dt * jnp.abs(source))
+    tke_new = _floored(sw, y, _size(sw, tke_h, dt * source))
     tau_e_new = length * jnp.sqrt(tke_new) / c_eps_var
     tkvm = _with_top(_max(sw, val1, tau_e_new * stab_mom))
     tkvh = _with_top(_max(sw, val2, tau_e_new * stab_sclr))
@@ -805,18 +814,18 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     u_new, v_new = wind(u), wind(v)
 
     # --- limits, dissipation heating, condensation (:2476-2586) ---
-    # scale of a positive part of a solve: old value + one time step of its source
-    tt_new = _min(sw, _TTVARMAX, _floored(sw, tt_new, jnp.abs(tt[:, 1:-1]) + dt * jnp.abs(tt_src)))
-    qq_new = _floored(sw, qq_new, jnp.abs(qq[:, 1:-1]) + dt * jnp.abs(qq_src))
+    # size of a positive part of a solve: old value and one time step of its source
+    tt_new = _min(sw, _TTVARMAX, _floored(sw, tt_new, _size(sw, tt[:, 1:-1], dt * tt_src)))
+    qq_new = _floored(sw, qq_new, _size(sw, qq[:, 1:-1], dt * qq_src))
     tke_s = tke[:, -1:]
     if ltmpcor:
         heat = (tke_new[:, :-1] + tke_new[:, 1:]) * dt / ((tau[:, :-1] + tau[:, 1:]) * _CPD)
         heat_s = 0.5 * (tke_new[:, -1:] + tke_s) * dt / (tau[:, -1:] * _CPD)
         heat = jnp.concatenate([heat, heat_s], axis=1)
     tke_new = _min(sw, _TKEMAX, _max(sw, tke_new, _TKEMIN))
-    qv_new = clip_q(sw, fmax(0.0, qv_new), qv_new, jnp.abs(qv[:, 1:]) + dt * jnp.abs(div_qv) + jnp.abs(qv_new))
-    q_t_new = qv_new[:, kc - 1:] + clip_q(sw, fmax(qc_new, 0.0), qc_new, jnp.abs(qc[:, kc:])
-                                          + dt * jnp.abs(div_qc[:, kc - 1:]) + jnp.abs(qc_new))
+    qv_new = clip_q(sw, fmax(0.0, qv_new), qv_new, _size(sw, qv[:, 1:], dt * div_qv, qv_new))
+    q_t_new = qv_new[:, kc - 1:] + clip_q(sw, fmax(qc_new, 0.0), qc_new,
+                                          _size(sw, qc[:, kc:], dt * div_qc[:, kc - 1:], qc_new))
     t_l_new = th_l_new[:, kc - 1:] * epr[:, kc:]
     q_s, dqsdt = saturation(cl, t_l_new, p_full[:, kc:])
     excess, size = ((q_t_new + x) / (1.0 + _ALVDCP * dqsdt) for x in (-q_s, q_s))
@@ -831,7 +840,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
         return jnp.concatenate([zero, (new - old[:, 1:]) / dt], axis=1)
 
     # --- diagnostics (:2622-2635) ---
-    tet_flux = _max(sw, buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0))
+    tet_flux = _max(sw, buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0), tke_h / tau)
     up, dn = _with_top(tke_new[:, :-1]), jnp.concatenate([tke_new[:, 1:], tke_new[:, -1:]], axis=1)
     rdz_up = _with_top(rdz_full[:, 1:-1])
     k_dn = jnp.concatenate([diff_tke[:, 2:], diff_tke[:, -1:]], axis=1)
