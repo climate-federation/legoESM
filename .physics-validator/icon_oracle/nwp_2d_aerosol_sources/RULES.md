@@ -236,6 +236,9 @@ slot of the two-block layout could pass where NaN is right. Every layout now run
 Votes asked in round 2 (Claude / GLM / codex): V1 the second filling is the number -7e77: A / A / A. V2 the added columns and the added diffusion case: A / A / A. V3 the mirror's grouping stays as it is and is
 documented (B: rewrite it operation by operation): A / A / A.
 
+Votes asked after the fixtures were written, because the choices had not been put to the voters before (codex job 11942322; Claude / GLM / codex): V4 the second values of the run constants (time step 150 and 900 s,
+`rcucov` 0.2 and 0.17, averaging levels 13-17, soil layer 0.02 and 0.05 m, the GLC2000 class set): A / A / A. V5 the job fails when the list of unreached code differs from the banked one, in either direction: A / A / A.
+
 Round 3, the difference since round 2, on `353a8117cf` (codex job 11942291; GLM): SHIP / SHIP, no new finding. After it only this file changed, and origin/main was merged (below).
 
 ## HANDOFF
@@ -248,7 +251,7 @@ Stage A done:
 - the final harness ran in job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached",
   three times "BITWISE (540 arrays)" (r8, cov, chk), the bank reproduced from its own inputs ("banked vs replay_banked: BITWISE (540 arrays)"),
   "RESULT uncovered list equals the banked one", one bit changed on purpose reported ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ"), "ORACLE_JOB_DONE".
-  The `.npz` files were first written by job 11942226 and have the same sha256 in job 11942259.
+  The `.npz` files were first written by job 11942226 and have the same sha256 in job 11942259. Job 11942313 repeated the run after the merge of origin/main, on `05a35fb330`, with the same result; later commits change this file only.
 - harness review by codex and GLM: three rounds, above; both SHIP.
 
 Next, stage B (hard port):
