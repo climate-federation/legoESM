@@ -268,7 +268,8 @@ def closure(files):
     """Series over all steps: water residual [kg m-2, since the start] and energy residual [W m-2, per step].
 
     The energy expectation is the same for every arm: what physically crosses the top and the surface. What a form
-    of TMX leaves out by design (ICON's fixed air mass, its latent heat constant) is part of the residual."""
+    of TMX leaves out by design (ICON's fixed air mass, its latent heat constant) is part of the residual. The
+    stress has no term: the surface is at rest, so the kinetic energy that drag takes stays in the air as heat."""
     dt = float(files[0]["dt"])
     v = {k: np.concatenate([f[k] for f in files]) for k in files[0].files if files[0][k].ndim and not k.startswith("mean_")}
     first = {k[6:]: float(files[0][k]) for k in files[0].files if k.startswith("start_")}
@@ -299,12 +300,16 @@ def series(run, last):
     finite = all(np.isfinite(x).all() for x in v.values()) and all(np.isfinite(f[k]).all() for f in files for k in f.files if k.startswith("mean_"))
     good = [report("GATE finite", finite, f"{len(files)} days, {len(dry)} steps")]
     good.append(report("GATE dry mass", np.abs(dry).max() < DRY_MASS_GATE, f"largest relative change {np.abs(dry).max():.3e} (gate {DRY_MASS_GATE:.0e})"))
+    if (json.loads((run / "runtime.json").read_text())["tmx"] or {}).get("icon_exact"):
+        left = v["m_dry"] - first["m_dry"] + np.cumsum(b["dt"] * v["evap_sfc"])
+        print(f"     ICON's form keeps the air mass, so evaporation pushes out dry air and this gate is missed by design; "
+              f"the rest is {np.abs(left / first['m_dry']).max():.3e}")
     rel = np.abs(b["water"] / v["m_water"]).max()
     good.append(report("GATE water budget", rel < WATER_GATE, f"largest residual / water in the air {rel:.3e} (gate {WATER_GATE:.0e})"))
     lows = {k: float(v[k].min()) for k in MIN_WATER if k in v}
     good.append(report("GATE negative water", min(lows.values()) >= NEGATIVE_WATER, f"minima {lows} (gate {NEGATIVE_WATER:.0e})"))
     if "tmx_A_max" in v:
-        # B is the gate (vote P6). A is the plan's wording taken literally: it is left by right physics, because air
+        # B is the gate (vote P6, second round 3 of 3). A is the plan's wording taken literally: it is left by right physics, because air
         # that is mixed down warms by g/c_p. C is the exact bound of an implicit solve, which reaches the whole column.
         for kind, text in (("A", "temperature, neighbours"), ("B", "height-corrected, neighbours"), ("C", "height-corrected, columns")):
             x = v[f"tmx_{kind}_max"]
