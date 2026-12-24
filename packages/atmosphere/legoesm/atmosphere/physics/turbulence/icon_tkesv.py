@@ -31,7 +31,7 @@ more than 1 %; the large ones are layers whose stratification is inside the band
   (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.71, ``tkvh`` by 0.50; in a nearly steady column
   ``u_tens`` by 5.8 times and ``tke_tens`` by 79 times the column's largest value; ``comparison_rel_width``.
 * Variance of virtual potential temperature near 0: ICON switches the non-gradient flux off at a threshold, here it
-  fades (``tke_tens`` 0.23); ``comparison_rel_width``.
+  fades (``tt_new`` 0.042); ``comparison_rel_width``.
 * Grid-scale condensation starts smoothly within 1 % of saturation (``qc_tens`` 0.25); ``positive_part_rel_width``.
 * Standard deviation ``rcld`` where the terms of the variance cancel to within 1 %: 0.06 in the time steps, 1.0 where
   they cancel to round-off; ``positive_part_rel_width``.
@@ -47,7 +47,7 @@ more than 1 %; the large ones are layers whose stratification is inside the band
 Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the initialisation has none), cover in
 [0, 1], qv and qc >= 0, condensation conserves qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27
 of the band (1 % of the root of the sum of squares of old value, source and result) from a value inside it, at most
-5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
+3.4e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
 non-gradient flux divergence is not weighted with density, :1982).
 
 Kept exact, because they cannot act on states the scheme produces, or at TKE = 0 only (vote G9): ``MAX(Exner, 1e-25)``,

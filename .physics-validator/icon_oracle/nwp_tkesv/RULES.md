@@ -75,11 +75,13 @@ Every test, MAX and MIN on the model state that can act (68) has a C1 smooth for
 `comparison_rel_width` 0.01 (relative, as in the ported ICON turbdiff), `presence_width` 1e-9 kg/kg (as in the ICON microphysics ports).
 Forms, all from `core.smooth` / `icon_switches`; outside its band every one returns ICON's value exactly:
 
-* **max, min**: `max_rel`, `min_rel`, band `|a-b| < 0.01*(|a|+|b|)/2`; at a tie MAX is 0.25 % high, MIN 0.25 % low.
+* **max, min**: `max_rel`, `min_rel`, band `|a-b| < 0.01*(|a|+|b|)/2`; at a tie MAX is 0.25 % high, MIN 0.25 % low. MIN of two zeros is its first operand, with that operand's
+  derivative (`icon_switches.min_tie_first`, J11): vapour added to dry air stays vapour.
 * **step**: weight 0 for `x <= 0`, 1 above `0.01*size`, cubic between; the two sides are blended with it. Without another entry in the table the size
   is the sum of the magnitudes of both sides. **S** = `|bvf_T, bvf_q, 1e-6 s-2 + S2|`, the two parts of `bvf` and the shear, in s-2.
 * **size of a sum** (`_size`, votes H1, J7): the root of the sum of the squares of its terms, written `|a, b, ..|` in the table. A sum of magnitudes has a kink where one
-  term goes through 0, which reaches the result if it happens inside the band. The other sizes are sums of magnitudes (variance of the saturation deficit, Pt, `|q1| + q_crit`,
+  term goes through 0, which reaches the result if it happens inside the band. It is scaled by its largest term, so that squares of small numbers do not underflow in float32
+  (J12). The other sizes are sums of magnitudes (variance of the saturation deficit, `|q1| + q_crit`,
   the two Richardson-number tests, both sides of a comparison, MAX or MIN): there a term that can change sign is 0 only outside the band or at its lower end, where the size
   has no influence.
 * **positive part**: 0 for `x <= 0`, `x` above `0.01*size`, `x*t*(2-t)` between, `t = x/(0.01*size)`.
@@ -89,7 +91,7 @@ Forms, all from `core.smooth` / `icon_switches`; outside its band every one retu
 One row per switch, i.e. per call of a switch helper in the module (68). The gap is the largest `|smooth - hard|` over the levels of a column, relative
 to the column's largest `|hard|`, with only this switch smooth; columns are those of the calls `init`, `init_ri`, `init_aligned`, `step_01`,
 `step_02`, `step_30`, `sweep`, `edge` and 2304 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input, or a small group of inputs, varied, for the
-switches the bank does not reach inside their band; ICON itself was not run on them). Source: job 11938885, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
+switches the bank does not reach inside their band; ICON itself was not run on them). Source: job 11938966, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
 
 | lines | ICON form | smooth form | width field | largest gap with this switch alone (column, output) |
 |---|---|---|---|---|
@@ -107,7 +109,7 @@ switches the bank does not reach inside their band; ICON itself was not run on t
 | 1170 | `MIN(f_ng*cover, 1)` | min | limiter | 2.1e-02 (step_30 18, `tke_tens`) |
 | 1226, 3090 | `-bvf > 0`: dissipation constant 0.219 or 0.165 | step, size S | comparison | 8.4e+00 (step_30 5, `tke_tens`) |
 | 1283 | `SQRT(MAX(-bvf, 0))` | C1 root of the positive part, size S | positive part | 2.3e+00 (step_30 5, `tke_tens`) |
-| 1442, 1447 | `Pt < 1e-25`: Pt and both covariances reset | step, size of the three terms of Pt | comparison | 2.3e-01 (step_30 13, `tke_tens`) |
+| 1442, 1447 | `Pt < 1e-25`: Pt and both covariances reset | step of `Pt - 1e-25`, size `\|three terms of Pt\|` | comparison | 4.2e-02 (cloud 56, `tt_new`) |
 | 4589 | `MAX(tkemin, tke2)` | max | limiter | 4.9e-08 (step_30 6, `tt_new`) |
 | 4610 | `MAX(tke, tke2)` | max | limiter | 1.0e-03 (sweep 20, `tkvh`) |
 | 4611 | `MIN(tke/tke2, 1)` | min | limiter | 8.4e-04 (sweep 20, `tkvh`) |
@@ -131,7 +133,7 @@ switches the bank does not reach inside their band; ICON itself was not run on t
 | 1954 | interpolated cloud water `< 1e-25` | step, 1e-25 .. 1e-9 kg/kg | presence | 4.1e-01 (edge 5, `qv_tens`) |
 | 1999 | `Ri > 0`: momentum times 0.4 | step, size S | comparison | 6.6e+01 (step_30 5, `tke_tens`) |
 | 2003 | `MAX(val1, ..)` | max | limiter | 6.8e-04 (reduction 25, `tet_flux`) |
-| 2066 | `MAX(0, SSO work)` | positive part, `\|four products, tke/tau\|` (vote J1) | positive part | 9.9e-03 (step_30 5, `tke_tens`) |
+| 2066 | `MAX(0, SSO work)` | positive part, `\|four products, tke/tau, 1e-6 s-2 * tkvm\|` (votes J1, J10) | positive part | 9.9e-03 (step_30 5, `tke_tens`) |
 | 2091 | `MAX(0.01, ..)` | max | limiter | 3.9e-06 (shear 188, `tket_hshr`) |
 | 2091 | `MIN(5, ..)` | min | limiter | 7.0e-04 (step_01 12, `tket_hshr`) |
 | 2091 | `MAX(1, 0.2*tke)` | max | limiter | 1.9e-03 (step_02 12, `tket_hshr`) |
@@ -148,7 +150,7 @@ switches the bank does not reach inside their band; ICON itself was not run on t
 | 2566 | `MAX(qc, 0)` | positive part, `\|qc, dt*div, result\|` | positive part | 5.0e-04 (cloud 73, `t_tens`) |
 | 2580 | `MAX((qt-qs)/(1+..), 0)` | positive part, `(qt+qs)/(1+..)` | positive part | 2.5e-01 (step_01 13, `qc_tens`) |
 | 2580 | `MIN(.., qt)` | min | limiter | 2.2e-03 (sweep 8, `qv_tens`) |
-| 2632 | `MAX(tet_flux, ..)`, diagnostic | max, band `0.01*\|a, b, 1e-6 s-2 * tkvm\|` (votes J2, J9) | limiter | 8.2e-04 (step_02 20, `tet_flux`) |
+| 2632 | `MAX(tet_flux, ..)`, diagnostic | max, band `\|a-b\| < 0.01*\|a, b, 1e-6 s-2 * tkvm\|/2` (votes J2, J9) | limiter | 8.2e-04 (step_02 20, `tet_flux`) |
 | 3038 | `qc > 1e-25`: cover 1 | step, 1e-25 .. 1e-9 kg/kg | presence | 1.0e+00 (thin cloud 0, `tke`) |
 | 3106 | `MAX(S2, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
 | 3147 | `Ri > 0.95`: no turbulence | step in `0.95*S2 + bvf` (below 0.95), blends TKE | comparison | 4.6e-01 (init_ri 20, `tke`) |
@@ -200,15 +202,16 @@ where its weight is not 0, because it has a pole at Ri = 0.955. Reset of Pt: all
 
 Invariants: diffusivities stay above their minima (`max_rel >= max`), cover in [0, 1] and `Pt = dry*thlthv + wet*qtthv` (both tested on 4000 random states), qv and
 qc >= 0 (tested on the columns of `step_*`, `sweep`, `edge` and the planted ones), and condensation conserves qv + qc. Weakened: inside its band the positive part of qv or qc removes up to 4/27 of the band. Column water after one step minus
-what the surface flux leaves (job 11938885, `RESULT water`): ICON's hard form up to -9.4e-3 kg/m2 of 48 in the time steps (`step_02`, column 18), 2.6 kg/m2 of 2.6 in `sweep`
+what the surface flux leaves (job 11938966, `RESULT water`): ICON's hard form up to -9.4e-3 kg/m2 of 48 in the time steps (`step_02`, column 18), 2.6 kg/m2 of 2.6 in `sweep`
 (column 17, random covariances) and -16 of 17 in `edge` (column 4, TKE = 1e60); the default differs from it by at most
-5.0e-5 kg/m2 in the three time steps, 6.0e-4 in `sweep`, and 0.89 in `edge` column 5 (qc = 1e-25 everywhere, where ICON's `MAX(qc, 0)` creates 1.5 kg/m2).
+3.4e-5 kg/m2 in the three time steps, 6.0e-4 in `sweep`, and 0.89 in `edge` column 5 (qc = 1e-25 everywhere, where ICON's `MAX(qc, 0)` creates 1.5 kg/m2).
 
 Tests (`tests/atmosphere/test_icon_tkesv_smooth.py`; the hard limit is `test_icon_tkesv_oracle.py`): the recorded gaps are measured again under fixed XLA flags, per
 call, output and column (each field alone on 8 calls, all fields on 22) and per switch; `check_grads` (order 2, both modes) of each switch at up to 6 points
 of these columns inside its band; `check_grads` of both routines on two calls each; finite reverse-mode derivatives with respect to every input in every column of `init`,
 `init_ri`, `init_aligned`, `step_*`, `sweep`, `edge` and the planted ones (default options; the option variants have no derivative test); one-sided slopes of an exactly
-neutral layer, of the orographic drag where all its terms or one of them vanish, and of `tet_flux` in calm neutral air; float32 state on four calls (type kept, values and derivatives finite); jit against eager; budgets, signs, rest state.
+neutral layer, of the orographic drag where all its terms or one of them vanish (with and without TKE at the level), of `tet_flux` in calm neutral air and of Pt where the
+covariance changes sign; vapour added to dry air; float32 state on five calls and in a dry column without TKE (type kept, values and derivatives finite); jit against eager; budgets, signs, rest state.
 The set of switches is found by running the port with instrumented helpers, and compared with a count of the helper calls in the source. Every comparison in the module, and every
 call named `fmax`, `max`, `maximum`, `where`, `clip`, `sign`, `cond` or the like (names in the test) outside a helper's hard form, is compared with a list in the test. A new switch
 therefore fails a test unless it is written with a function of another name.
@@ -455,13 +458,18 @@ Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `re
 |---|---|---|---|
 | J1 | size of the positive part of the orographic drag: its two terms plus the dissipation `tke/tau` (a) / the two terms alone, with a kink where the wind or the tendency goes through 0 (b) / plus a constant (c) | a/a/a | done |
 | J2 | the kink of the diagnostic `tet_flux` in exactly calm and neutral air is recorded (a) / removed (b) | a/b/b | removed |
-| J3 | Richardson number of the cold start through the repository's `stable_div`; a float32 test of type and finiteness on `init`, `init_ri`, `step_01`, `step_30` (a) / no statement on float32 (b) | a/a/a | done |
+| J3 | Richardson number of the cold start through the repository's `stable_div`; a float32 test of type and finiteness on `init`, `init_ri`, `step_01`, `step_30`, later `init_aligned` too (a) / no statement on float32 (b) | a/a/a | done |
 | J4 | the harness files are loaded by path under names of their own, `run_oracle.py` imports `prepare` only where it uses it (a) / generic names (b) | a/a/a | done |
 | J5 | a list in the test of the choices written without a switch helper (a) / a weaker sentence here (b) | a/a/a | done; GLM: a longer list needs a review |
 | J6 | settings of the new tests: slopes where a term vanishes with the bounds of I3 (0.02, 0.2, 1e-6 at steps 1e-8, 1e-9; measured 2.0e-3 and a ratio of 0.1); 4000 random states, seed 3, `Pt` identity to rtol 1e-9, atol 1e-12 (measured (open)), rtol 1e-9 alone where Pt is at its floor | a/a/a | kept; codex: add the crossing of one term, done |
-| J7 | sizes with a term of either sign: root of the sum of squares (a) / sum of magnitudes (b); replaces the form voted in G4 | a/a/(open) | done |
-| J8 | cusp of the stress vector's length at zero stress and zero surface TKE: recorded (a) / replaced (b) | a/a/(open) | recorded |
-| J9 | the further quantity in the size of `tet_flux`: 1e-6 s-2 times `tkvm`, the production by the smallest shear the scheme distinguishes (a) / the dissipation `tke/tau`, as first built (b). Measured: with (b) the gap of `tet_flux` is 1.3e5 in `sweep 9` (TKE 1e3 to 1e7 m2 s-2; job 11938830), with (a) 8.2e-4 (`step_02 20`) | a/(open)/(open) | (a) |
+| J7 | sizes with a term of either sign: root of the sum of squares (a) / sum of magnitudes (b); replaces the form voted in G4 | a/a/a | done; codex: Pt too, done; GLM: scale it for float32, done (J12) |
+| J8 | cusp of the stress vector's length at zero stress and zero surface TKE: recorded (a) / replaced (b) | a/a/a | recorded |
+| J9 | the further quantity in the size of `tet_flux`: 1e-6 s-2 times `tkvm`, the production by the smallest shear the scheme distinguishes (a) / the dissipation `tke/tau`, as first built (b). Measured: with (b) the gap of `tet_flux` is 1.3e5 in `sweep 9` (TKE 1e3 to 1e7 m2 s-2; job 11938830), with (a) 8.2e-4 (`step_02 20`) | a/a/a | (a) |
+
+| J10 | the size of the drag counts 1e-6 s-2 times `tkvm` too, because the dissipation is 0 at a level without TKE (a) / it does not (b) | a/(open)/(open) | done |
+| J11 | smooth MIN of two zeros: the first operand, as the ICON microphysics ports do (a) / the second, as the compiled MIN (b); same value | a/(open)/(open) | done |
+| J12 | `_size` scaled by its largest term, length scale through `stable_div` (a) / plain (b); same values to the last bits, bitwise at the hard limit | a/(open)/(open) | done |
+| J13 | settings of the tests of round 3: slopes at steps 1e-11 and 1e-12 m s-2 for the level without TKE, Pt with variances of 5.025e-26 at steps 1e-6 and 1e-7 of 1e-25, bounds of J6; dry float32 column with a surface flux of 1e-24 kg m-2 s-1; cloud slope exactly 0 | a/(open)/(open) | |
 
 ### Choices of this branch
 
@@ -529,6 +537,20 @@ Round 2 at 974cf27988. Codex (job 11938506): **FIX**, findings 2 to 6 of round 1
 | codex RISK: the list of choices without a helper misses the module's own helpers and functions of other names | right | helpers included, more names, the sentence here says what the test finds |
 | codex NIT: Richardson interval of :3149 | right | corrected |
 | codex vote J2: `tet_flux` should be C1 too | GLM the same | done; the first size (dissipation) made a gap of 1.3e5 in `sweep 9`, replaced (J9) |
+
+Round 3 at 1b247e8fa4. Codex (job 11938934): **FIX**; votes J7 to J9. GLM (`nwp_tkesv_reviewD3_1`): **FIX** for one RISK, refuted; the earlier
+findings settled; vote J9.
+
+| finding | measurement | action |
+|---|---|---|
+| codex BUG: the size of the Pt test was still a sum of magnitudes; with variances of 5e-26 the covariance changes sign inside the band | right; with the sum the new test fails (`pt_size_of_magnitudes`, job (open3)) | root of squares there too |
+| codex BUG: MIN(cloud, total water) at 0, 0 hands the derivative to the total water, so vapour added to dry air would become cloud | right for a dry column without TKE (with TKE a non-gradient flux of order 1e-27 keeps the total water off 0); the new test fails without the rule (`min_of_two_zeros`, job (open3)) | `min_tie_first` (J11) |
+| codex BUG: the squares in `_size` underflow in float32; a solved vapour of -1e-25 then stays negative | right; the new test fails with plain squares (`plain_squares`, job (open3)) | scaled by the largest term (J12) |
+| codex RISK: at zero interior TKE the dissipation is 0 and the drag keeps its kink; the denominator of the length scale is 1e-23 there | right; `drag_without_shear_floor`, `plain_length_quotient`, job (open3) | J10, J12 |
+| codex NIT: docstring sizes, half width of the `tet_flux` band | right | corrected |
+| GLM RISK: the test of `tet_flux` cannot fail, because T = 300 K at all heights is stable, not neutral | refuted: the made-up column has Exner function 1 everywhere, so the potential temperature is T; the test fails without the third quantity (`tet_flux_band_closes`, job 11938922) | none |
+| GLM NIT: `init_aligned` is missing in the float32 test | right | added |
+| GLM NIT: a new size written with `abs` would escape | right | `abs` is in the name list now |
 
 ## Evidence (stage A)
 

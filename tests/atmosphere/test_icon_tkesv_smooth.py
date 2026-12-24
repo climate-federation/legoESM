@@ -137,7 +137,8 @@ def _called(node):
 
 # every MAX, MIN, test and selection written without a switch helper: guards that cannot act on a state of the scheme, or that act at
 # TKE = 0 only (RULES.md, "Kept exact", vote G9), selections that keep unused values finite, choices by level, height, mask, option;
-# and in the helpers of the module (first six) the hard forms and the scaling of a norm
+# in the helpers of the module (first six) the hard forms and the scaling of a norm; magnitudes in the size of a sum whose terms of
+# either sign are 0 only where the size has no influence
 WITHOUT_HELPER = {
     "_size": ["jnp.maximum(top, jnp.abs(jax.lax.stop_gradient(x)))", "jnp.where(top > 0.0, top, 1.0)"],
     "_max": ["w == 0", "fmax(a, b)", "sw.max(a, b)"],
@@ -149,8 +150,9 @@ WITHOUT_HELPER = {
     "_cleared": ["sw.w['presence_width'] != 0", "cld < _SMALL", "q_l < _SMALL", "jnp.where(clear, 0.0, cld)",
                  "jnp.where(clear, 0.0, q_l)"],
     "_pressure": ["fmax(exner, _SMALL)"],
-    "sgscld_b95": ["rcld <= _SMALL", "jnp.copysign(1.0, svar)", "jnp.where(no_sigma, 1.0, rcld)",
-                   "jnp.where(nonzero(not_(pos)), q1, 0.0)", "jnp.where(no_sigma, cld_01, cld)",
+    "_deficit_variance": ["jnp.abs(qq)", "jnp.abs(tt)", "jnp.abs(p_th * qt)"],
+    "sgscld_b95": ["rcld <= _SMALL", "jnp.abs((jnp.copysign(1.0, svar) + 1.0) * 0.5)", "jnp.where(no_sigma, 1.0, rcld)",
+                   "jnp.abs(q1)", "jnp.abs(q1)", "jnp.where(nonzero(not_(pos)), q1, 0.0)", "jnp.where(no_sigma, cld_01, cld)",
                    "jnp.where(no_sigma, cld_01 * svar, q_l)"],
     "stabfun_tkesv_light": ["fmax(0.0, discr)"],
     "coef_tridiag": ["grid == 1", "grid == 2", "low_bc_type == 'Neumann'", "low_bc_type != 'Dirichlet'", "grid == 1"],
@@ -159,10 +161,11 @@ WITHOUT_HELPER = {
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_TROP - z))",
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_INNERTROP - z))", "fmin(x4, x4i)"],
     "turb_tkesv": ["max(kstart_moist, _K_ST)", "k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld", "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
-                   "jnp.where(moist[:-1], x, 0.0)", "fmax(_SMALL, sqrt_tke)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
+                   "jnp.where(moist[:-1], x, 0.0)", "jnp.abs(q1)", "fmax(_SMALL, sqrt_tke)",
+                   "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
                    "fmax(s2, _SMALL)", "fmin(1.0, _HSHR_HGT_FAC * dz)"],
     "init_turb_tkesv": ["fmin(1.0, _half(as_weight(sw.pres(qc > _SMALL, qc, _SMALL), qc.dtype), w))",
-                        "jnp.where(used, -bvf, 0.0)", "jnp.where(used, s2_pos, 1.0)", "fmax(x * c_eps_var * c_eps_var, _SMALL)",
+                        "jnp.abs(bvf)", "jnp.abs(bvf)", "jnp.where(used, -bvf, 0.0)", "jnp.where(used, s2_pos, 1.0)", "fmax(x * c_eps_var * c_eps_var, _SMALL)",
                         "fmax(jnp.sqrt(tke), _SMALL)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)", "fmax(tke, _TKEMIN)"]}
 
 
@@ -174,8 +177,8 @@ def test_no_other_choice_without_a_helper():
     def look(node, function):
         name = _called(node)
         if isinstance(node, ast.Compare) or name in {
-                "fmax", "fmin", "max", "min", "maximum", "minimum", "where", "select", "cond", "switch", "clip", "clamp", "sign",
-                "copysign", "heaviside", "relu", "floor", "ceil", "round"}:
+                "fmax", "fmin", "max", "min", "maximum", "minimum", "abs", "where", "select", "cond", "switch", "clip", "clamp",
+                "sign", "copysign", "heaviside", "relu", "floor", "ceil", "round"}:
             found.setdefault(function, []).append(ast.unparse(node))
             return
         skip = node.args[hard_form[name]] if name in hard_form else None
@@ -278,10 +281,11 @@ def test_derivatives_are_finite_in_every_column(kind):
     assert all(np.abs(np.asarray(g[k])).max() > 0.0 for k in STATE[kind])
 
 
-@pytest.mark.parametrize("kind, call", [("init", "init"), ("init", "init_ri"), ("step", "step_01"), ("step", "step_30")])
+@pytest.mark.parametrize("kind, call", [("init", "init"), ("init", "init_ri"), ("init", "init_aligned"), ("step", "step_01"),
+                                        ("step", "step_30")])
 def test_single_precision_keeps_its_type_and_finite_derivatives(kind, call):
     """float32 state: 1e-25 squared is 0 there, so the derivative of a plain quotient by a floored S2 is not a number in the calm
-    columns of ``init_ri``"""
+    columns of ``init_ri`` and ``init_aligned``"""
     a = {k: jnp.asarray(v, jnp.float32) for k, v in cp.inputs(sg.BANK, sg.META, call).items()}
     if kind == "init":
         a["tke_sfc"] = a.pop("tke")[:, -1]
@@ -411,8 +415,9 @@ def test_covariance_through_zero_leaves_one_derivative_of_pt():
 
 
 def test_vapour_added_to_dry_air_stays_vapour():
-    """MIN(cloud, total water) where both are 0"""
+    """MIN(cloud, total water) where both are 0; without TKE, because a non-gradient flux of 1e-27 would make the water not quite 0"""
     a = _column()
+    a["tke"] = 0.0 * a["tke"]
     change = jnp.zeros_like(a["qv"]).at[:, 10].set(1.0)
     _, slope = jax.jvp(lambda e: _step(dict(a, qv=a["qv"] + e * change)), (0.0,), (1.0,))
     assert float(jnp.abs(slope.qc_tens).max()) == 0.0 and float(jnp.abs(slope.qv_tens).max()) > 0.0
