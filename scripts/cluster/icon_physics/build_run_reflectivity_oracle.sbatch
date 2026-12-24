@@ -17,7 +17,9 @@
 #   r8k    : r8 flags; in a copy of mo_2mom_mcrph_main.f90 the literal 0.333333 on 7 lines of the particle table
 #            carries an explicit kind 4 -> must be bitwise equal to oracle: the literal list is complete for what
 #            the fixtures exercise (vote R6)
-# (-fdefault-double-8 keeps ICON's D-exponent literals double, as in the two-moment oracle.)
+# (-fdefault-double-8 keeps ICON's D-exponent literals double, as in the two-moment oracle; its generic
+# real2string is then ambiguous in the fortran-support library, which is framework code without any arithmetic used
+# here, so that library is built with the oracle flags in every build.)
 set -euo pipefail
 
 WT=${WT:?WT (pinned job worktree) not set}
@@ -98,7 +100,7 @@ build() {  # build <name> <flags> <two-moment main source>
   local name=$1 flags=$2 main=$3 O=$OUT/build_$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   $CMAKE -S "$FS" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
-    -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$flags" -DCMAKE_C_FLAGS="-O0" \
+    -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$FLAGS_ORACLE" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 1 > "$O/fs_build.log"
