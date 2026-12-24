@@ -1,7 +1,9 @@
 # ICON MACv2-SP simple plumes: compiled oracle and ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A done** (compiled oracle, banked fixtures, routine table). There is no JAX port yet.
-Read `## HANDOFF` at the end first.
+Status: **stages A, B and C done**: compiled oracle and banked fixtures; the JAX port
+`packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py`, byte-identical to compiled ICON at the
+hard limit; its smooth default with recorded gaps and gradient tests. Not wired into any model.
+Read the section HANDOFF at the end first.
 
 The scheme is ICON's analytic anthropogenic aerosol, "MACv2-SP" (Stevens et al. 2017, GMD 10, 433-452): nine
 plumes, each two rotated Gaussians in longitude and latitude, a beta-function vertical profile below 15 km, a
@@ -14,7 +16,9 @@ operations and in the week they select for a date, so they are two oracles.
 Oracle: ICON release-2026.10-public `7de853356c97db40d9f57105c58e72c3bf822cb0`, gfortran 10.2.0
 `-O0 -ffp-contract=off`, glibc 2.28, working precision `wp` = radiation precision `rp` = 64 bit, no OpenACC, no MPI.
 Harness: `prepare.py`, `shims.f90`, `oracle_wrapper.f90`, `fixtures.py`, `run_oracle.py`,
-`scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch`. Banked: `banked/` (1.8 MB).
+`scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch`. Banked: `banked/` (2.2 MB).
+Port scripts: `port/compare_port.py` (hard limit against the bank, mutants), `port/smooth_gaps.py` (gaps of the
+default). Tests: `tests/atmosphere/test_icon_macv2sp_oracle.py`, `tests/atmosphere/test_icon_macv2sp_smooth.py`.
 Routine table: `docs/icon_port/schemes/macv2_sp_simple_plumes.json`.
 
 ## Scope: the 17 routines of the two files (vote D9)
@@ -62,9 +66,9 @@ Twomey ratio exists in `packages/`.
 | O7 | wrapper | BIND(C) entries that pass arrays through: kernels (`oracle_nwp_time_weight`, `_plume`, `_wavelength`, `oracle_aes_time_weight`, `_precalc`, `_profile`) and public interfaces (`oracle_nwp_add`, `_cloud_num`, `oracle_aes_add`). No arithmetic of the scheme is repeated. | `oracle_wrapper.f90` |
 | O8 | builds | `oracle` (`-O0 -ffp-contract=off`), `r8` (`+ -fdefault-real-8`, the control), `cov` (`+ --coverage`). | sbatch |
 
-## Fixture design (votes D4-D7, F1-F4)
+## Fixture design (votes D4-D7, F1-F4, S3)
 
-Three parameter tables, one process per table:
+Four parameter tables, one process per table:
 - `real`: ICON's `data/MACv2.0-SP_v1.nc` (sha256 `57a68b18...`, 18960 bytes, licence CC-BY-4.0 per ICON's
   `REUSE.toml`). **Its `year_weight` is data for 167 years, 1850-2016, and the netCDF fill value 9.96921e36 for the
   84 years 2017-2100.** All dates of this table stay inside the years with data.
@@ -75,8 +79,14 @@ Three parameter tables, one process per table:
   The years 2017-2100 get a linear ramp, so the year index is exercised up to 2100.
 - `clamp`: designed and unphysical (a plume of negative optical depth). It makes the guards of
   `cloud_num_scaling_factor` bind; only cloud-number outputs are banked from it.
+- `switch` (added in stage C, vote S3): inputs inside the smoothing bands of the port, which the first three tables
+  miss (their lowest level is 234 m above the surface). The synthetic table with no background plume depth, with
+  `beta_b = 1.5` for plume 4 (infinite slope of its profile at 15 km) and with plume 1 turned into one feature of
+  negative optical depth that is alone in 1850-1865: its yearly weights set `dNovrN` at its centre to 1, 1/3, 0.1 and
+  1e-6, the last three at -1.5 %, -0.4 %, 0, +0.4 % and +1.5 %, so that `cloud_num_fac` lies next to 3, next to 0.1
+  and next to the floor. The realised factors agree with the designed ones to 3e-9 relative (asserted to 1e-6).
 
-Geometry, the same for every table: 36 columns, 16 levels, half levels `z_sfc + (30 km - z_sfc) (k/16)^1.5`
+Geometry of the tables `real`, `synthetic`, `clamp`: 36 columns, 16 levels, half levels `z_sfc + (30 km - z_sfc) (k/16)^1.5`
 (the upper levels lie above 15 km), surfaces 0, 300, 1500, 5000 and -400 m.
 - columns 0-8: the nine plume centres (longitude offset exactly 0 for the own plume);
 - 9-12: offset from plume 1 exactly +260 and -260 degrees and the first longitude beyond each (plume 1 wraps at
@@ -88,9 +98,16 @@ Geometry, the same for every table: 36 columns, 16 levels, half levels `z_sfc + 
   the other -400 m columns (4, 9, 14, 19, 29, 34) have a lowest level with `z < 0`.
 Every intended longitude offset is asserted on the realised floating-point values.
 
+Geometry of the table `switch`: 16 columns, 16 levels, surface 0 m. Column 0: centre of plume 1. Column 1: on the
+longitude of plume 4 (offset exactly 0) and 4 degrees north of it: the only column that shows on which side a zero
+offset falls (T10). Columns 2-15 lie near plume 4. Columns 2-6: lowest level at 2, 5, 20, 60, 120 m. Columns 7-10: a
+level 2, 6, 60, 140 m below 15 km. Columns 11-14: lowest level 2, 5, 50, 140 m below the orography argument. Column
+15: lowest level 1 mm above sea level.
+
 Dates: 12 edge dates and every day of 2005 and of 2012 at 00:00 (743 banked dates for AES, 744 for NWP; one of
 them, 2012-12-24 00:00, is both an edge date and a day of the sweep and is banked twice; the synthetic
-table adds three dates in 2024 and 2100, and 2100-12-31 for NWP). Edge dates include 1851-01-01, 2000-02-29,
+table adds three dates in 2024 and 2100, and 2100-12-31 for NWP; the table `switch` has the 12 edge dates for AES and
+one more for NWP). Edge dates include 1851-01-01, 2000-02-29,
 2012-12-24 (AES week 52), 2012-12-31 23:59:59 (AES reads week 1 of 2013), 2016-12-30 23:59:59, and
 2005-04-01 05:59:59 / 06:00:00 (the AES week index changes between them: (91 + 0.25) / 365 = 0.25 exactly).
 Profiles at kernel level are banked for 2005-07-01 12:00, 1851-01-01 and 2012-12-24; interface optics for
@@ -119,9 +136,10 @@ The NWP exit status 1 is the stand-in's; the AES `STOP` exits with status 0.
 
 ## Bank layout (vote D8)
 
-`banked/{real,synthetic,clamp}.npz`. Prefix `par_` = parameter table, `in_` = inputs, `out_` = what compiled
+`banked/{real,synthetic,clamp,switch}.npz`. Prefix `par_` = parameter table, `in_` = inputs, `out_` = what compiled
 ICON returned. Shapes are ICON's Fortran index order: `par_*` per plume `(9,)`, per feature `(2, 9)`,
-`par_year_weight (251, 9)` (year index 0 = 1850), `par_ann_cycle (2, 52, 9)`.
+`par_year_weight (251, 9)` (year index 0 = 1850), `par_ann_cycle (2, 52, 9)`. The table lists the 36 columns of the
+first three tables; `switch` has the same arrays with 16 columns, 13 NWP and 12 AES dates.
 
 | array | shape | orientation / meaning |
 |---|---|---|
@@ -144,9 +162,17 @@ ICON returned. Shapes are ICON's Fortran index order: `par_*` per plume `(9,)`, 
 
 Other banked files: `manifest.txt` (all source shas, compiler, flags, glibc, CPU, library sha256, input-file
 sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `coverage.txt`, `abort_cases.txt`,
-`libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 947982, `clamp.npz` 17072 bytes; 1.8 MB in all.
+`libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 947982, `clamp.npz` 17072, `switch.npz` 390858 bytes;
+2.2 MB in all.
 
-## Results
+## Results of the oracle
+
+`switch.npz` was written by job 11932157 (commit 5e4daed5bd, `FIRST_BANK=1`), in which the other three files came out
+byte-identical to the bank (`cmp`). Proof that a fresh build reproduces all four: job 11932200 (commit f473eabe7a, log
+`oracle_11932200.log`): `banked: RESULT compare BITWISE (239 arrays, 4 files)`, the same line for the control build and
+the coverage build, `RESULT aborts ALL STOPPED: 9 cases` three times, `ORACLE_JOB_DONE`; coverage, stop cases and libm
+call sites unchanged. `banked/manifest.txt` is the manifest of that job. The rest of this section is stage A's record of
+the first three tables.
 
 The bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
@@ -185,16 +211,17 @@ the bank; the proof job is named in HANDOFF.
 - Coverage (`banked/coverage.txt`): every line of the nine ported routines is executed; all branches of the five
   NWP routines are taken; the AES routines have 12 never-taken branches, listed under UNCOVERED.
 
-## Translation rules found so far
+## Translation rules
 
-Read off the Fortran and the disassembly (`banked/libm_sites.txt`; constants identified by reading `.rodata`).
-None is tested by a port yet: stage B tests them on the bank and revises them on the first mismatch.
+Read off the Fortran and the disassembly (`banked/libm_sites.txt`; constants identified by reading `.rodata`) in stage
+A and tested by the port in stage B. On its first run (job 11931968, commit 65040e9657) the port matched every banked
+value except 20 subnormal ones (rule T23): no rule T1-T22 had to be revised. The audit record is in the next section.
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | T1 | `eta**(beta_a-1._wp)`, `(1._wp-eta)**(beta_b-1._wp)` | real exponent, real(8), -O0: two `pow` calls per level (`pow pow` in both profile routines) | glibc `pow` hook; form the exponent first |
 | T2 | `(lon1)**2`, `sig**2` | integer exponent 2: no call in the routine | `x * x` |
-| T3 | `lfactor**4` | integer exponent 4: one `__powidf2` call per occurrence, two per evaluation of `ssa` (NWP: once per plume; AES: inside the column loop, per column and plume) | `(x*x)*(x*x)`. UNVERIFIED: libgcc's squaring order is recalled, not read; the wavelength fixtures decide |
+| T3 | `lfactor**4` | integer exponent 4: one `__powidf2` call per occurrence, two per evaluation of `ssa` (NWP: once per plume; AES: inside the column loop, per column and plume) | `(x*x)*(x*x)`. libgcc's source was not read; the wavelength fixtures decide: this order is bitwise, `((x*x)*x)*x` is not (mutant `pow4`) |
 | T4 | `EXP`, `LOG`, `SIN`, `COS`; `SQRT(lfactor)` | glibc calls; `sqrtsd` inline | glibc hooks for `exp`, `log`, `sin`, `cos` in the compare; `jnp.sqrt` |
 | T5 | `MIN`/`MAX` (one `minsd`/`maxsd` per call; which operand wins a tie or a NaN is per site) | gfortran 10.2 -O0 | NWP :313 `eta = (0.0 > q) ? 0.0 : q`, then `(1.0 < eta) ? 1.0 : eta`, `q = z/15000`; AES :314 `m = (1.0 < q) ? 1.0 : q`, then `(0.0 > m) ? 0.0 : m`. Both give `-0.0` for `z = -0.0` (pinned by 3 negative zeros in the synthetic `out_nwp_aod_550`). NWP :433 and AES :376 `lfactor = (q < 1.0) ? q : 1.0`, `q = 700/lambda`. NWP :773 `(x_ref > 1e-6) ? x_ref : 1e-6`; :774 `v = (fac > 0.1) ? fac : 0.1`, then `(3.0 < v) ? 3.0 : v` |
 | T6 | NWP week: `iyear = INT(year) - 1849`; `iweek = 1 + FLOOR(REAL(doy-1)/REAL(ndays)*ntimes)` | stop unless `1 <= iweek <= 52` and `1 <= iyear <= nyears`; `nyears` is the file's dimension | integer index from static inputs; out of range raises |
@@ -215,12 +242,103 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 | T21 | mixing: `asy = asy*ssa*aod + sp_asy*sp_ssa*sp_aod`; `ssa = ssa*aod + sp_ssa*sp_aod`; `aod = aod + sp_aod`; `asy = asy/ssa` if `ssa > TINY`; `ssa = ssa/aod` if `aod > TINY` | else branches keep the un-normalised value; nothing happens for `year <= 1850` | same order |
 | T22 | `cloud_num_fac = x_cdnc/MAX(1e-6, x_cdnc_ref)`; `= MIN(MAX(0.1, fac), 3)` | no year test in this routine | T5 forms |
 
-## Switches for stage C (RULE 5)
+## Audit record of the rules (stage B)
 
-Depend on model state if the level heights are traced: the `eta` clip at 0 and 15 km (T5), the `z >= oro` mask
-(T15), the `TINY` tests (T19, T21), the floor and the limits of the cloud-number factor (T22).
-State independent (ported exactly): longitude wrap and east/west widths (T9, T10), year and week index (T6, T7),
+Evidence common to all rules: `port/compare_port.py`, last run job 11932512 (commit 0a308abb9b, log `cmp_11932512.log`):
+`RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as zero, ALL BITWISE`. 89 of the 92
+are compiled-ICON outputs; the other three compare the port's fractional year with the harness's `in_aes_year_fr`,
+which the AES interface confirms date by date. A mutant changes one operation in the source text of the port; each must end
+`NOT ALL BITWISE` with exit status 4 (same log). Common assumptions: real(8), glibc 2.28 functions through host
+callbacks, no fused multiply-add, columns independent.
+
+| rule | source span (NWP; AES) | arrays that test it | mutant and number of arrays it breaks | known failure conditions |
+|---|---|---|---|---|
+| T1 | :314; :343 | `nwp_aod_550`, `aes_wl_*` | `pow` as `exp(y log x)`: 50 | `0**negative` (K3) |
+| T2 | :342-345, :357-360; :488-491, :503-506 | `aes_f1..f4` | none | |
+| T3 | :434; :377 | `*_wl_ssa`, `*_add_ssa` | `pow4`: 12 | |
+| T4 | libm call sites | all | none | without the callbacks XLA's functions differ by about one unit in the last place |
+| T5 | :313, :433, :773-774; :314, :376 | `nwp_aod_550` (signed zeros), `cloud_num_fac` | `eta_zero_tie`: 1 (the sign of three zeros) | NaN inputs: operand order kept, not banked |
+| T6 | :209-212 | `nwp_time_weight*`, 1505 dates | none; the stop cases raise `ValueError` | the calendar numbers are the caller's |
+| T7 | :218-219, :582-585 | `aes_time_weight*`, 1501 dates, `aes_add_*` | `aes_doy_minus_one`: 27 | 31 December 2100 (K6) |
+| T8 | :220-223; :224-227 | as T6, T7 | none | fill values after 2016 (K1) |
+| T9 | :337-340; :483-486 | `aes_f1..f4` | `wrap`: 51 | longitudes more than one turn away |
+| T10 | :342-345; :488-491 | `aes_f1..f4` of `switch` | `width_ge`: 24, all in the table `switch` | zero widths (K4) |
+| T11 | :349-352; :495-498 | `aes_f1..f4` | none | |
+| T12 | :357-360 | `nwp_aod_550` | `f_order`: 24 | |
+| T13 | :503-506; :365-368 | `aes_f1..f4`, `aes_wl_*` | none | the cache test is the caller's (vote H7) |
+| T14 | :363-364; :371-372 | `nwp_aod_550`, `*_dnovrn` | none | |
+| T15 | :315, :323-327; :344, :352 | `nwp_aod_550`, `aes_wl_*` | `sum_reverse`: 52 | no level between 0 and 15 km (K2) |
+| T16 | :290-291, :371-373; :322-323, :389-392 | `*_dnovrn` | `caod_bg`: 14 | |
+| T17 | :381; :429 | `*_dnovrn`, `cloud_num_fac` | none | |
+| T18 | :433-435, :441; :376-378, :385, :390 | `*_wl_*` | none | |
+| T19 | :442-466; :393-420 | `*_wl_*` | none | |
+| T20 | :562-573, :602; :594-603, :623 | `*_add_*`, `aes_add_f1..f4` | none | |
+| T21 | :620-635; :633-648 | `*_add_*` | none | |
+| T22 | :773-774 | `cloud_num_fac` | none | |
+| T23 (new) | subnormal results | `aes_f1..f4`, `aes_add_f1..f4` | - | below |
+
+T23, subnormal numbers (vote S1): XLA on CPU flushes them to zero, compiled ICON keeps them. 24 geometry factors of the
+bank are subnormal (16 in `real`, 4 in `synthetic`, 4 in `switch`; largest 2.3e-317). The comparison replaces exactly the
+oracle values with `0 < |x| < 2.2250738585072014e-308` by a zero of their sign, counts them and has no tolerance; the test
+pins the count. No downstream array differs.
+
+**Search before building (stage B).** `packages`, `src`: `seqsum` (sequential sum) reused from
+`radiation/ecrad_ifs/mcica_solvers.py`; `fmax_gf10`, `fmin_gf10`, `if_`, `as_weight` from
+`microphysics/icon_switches.py`; `step_rel`, `max_rel`, `min_rel`, `stable_div`, `validate_smoothing_width` from
+`legoesm/core/smooth.py`; `constants.RAD_TO_DEG`; the glibc callback of `aes_muphys/port/compare_port.py`; the fixture
+`icon_gaps` of `tests/atmosphere/conftest.py`. No plume kernel exists in the packages (searches of stage A above).
+
+## Smooth default (stage C, RULE 5)
+
+`MACv2SPConfig` holds five widths; `ICON_MACV2SP_HARD_LIMIT` sets all to 0 = ICON. Gaps are measured by
+`port/smooth_gaps.py` (job 11932199, commit f473eabe7a) with one field at its default, relative to the largest value of
+the output array, and stored per table, output group and column in `tests/atmosphere/icon_macv2sp_smooth_gaps.json`.
+
+| site | ICON form | smooth form | field, default | largest recorded gap | invariant broken |
+|---|---|---|---|---|---|
+| `eta` at 0 (NWP :313-314, AES :314, :343) | `MAX(0, q)**(beta_a-1)`, `q = z/15000` | `q**(beta_a-1) * step(q)`; the C1 ramp is 0 for `q <= 0` and 1 for `q >= width` | `sea_level_rel_width` 5e-4 (7.5 m) | 2.6e-2 plume, 4.4e-2 mixed optics, 1.2e-2 scattering moments (`switch` column 2, level at 2 m); 0 in `real`, `synthetic` | none: column optical depth kept to rounding |
+| `eta` at 1 (same lines) | `(1 - MIN(q, 1))**(beta_b-1)` | `(1-q)**(beta_b-1) * step(1-q)` | `plume_top_rel_width` 5e-4 | 2.2e-2 plume, 1.1e-2 mixed (`switch` column 7, 2 m below 15 km, `beta_b = 1.5`); 0 in `real`, `synthetic` | none: as above |
+| `z >= oro` (NWP :323, AES :313) | 1 or 0 | 1 for `z >= oro`, C1 ramp to 0 below it | `orography_rel_width` 5e-4 | 9.8e-1 plume (albedo of a level ICON leaves empty), 8.9e-2 mixed, 4.4e-3 number (`switch` column 11, 2 m below) | below the orography the column keeps part of the depth ICON drops |
+| `ssa_prof > TINY`, `aod_prof > TINY` (NWP :456-466, AES :409-420), `ssa > TINY`, `aod > TINY` (NWP :625-635, AES :638-648) | ratio, or 0, 1, the un-normalised value | C1 blend of the two over `TINY < x < TINY + width` | `presence_width` 1e-9 (optical depth) | 1.0 plume, 9.3e-1 mixed (albedo and asymmetry of levels with optical depth below 1e-9), 2.9e-10 scattering moments | none |
+| `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3] |
+
+The normalisation `prof/beta_sum` uses the ramped values, so the first two rows move optical depth between levels only.
+A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`; for `beta_a <= 1` ICON gives a finite or
+infinite value there (K3) and the smooth form 0 (no such table exists). K2 is kept: a column without a level between 0
+and 15 km is NaN in both forms (vote W8).
+
+Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite for `beta_a < 2` (six of the nine plumes of
+`real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`; the test
+`test_hard_height_clip_has_an_infinite_slope` shows it for both.
+
+Hard operations that remain in the smooth form and why they do no harm: the clip of `q` to [0, 1] is still evaluated,
+but the ramp and its slope are 0 where the clip acts; the masks `x > 0` and `x > TINY` only protect the power and the
+division, and the blend weight and its slope are 0 on their other side.
+
+State independent, exact in both forms: longitude wrap and east/west widths (T9, T10), year and week index (T6, T7),
 `MIN(1, 700/lambda)` per band, the `year > 1850` test, the AES cache test.
+
+Mutants of the smooth form and of the other tests (throwaway tree, one change each; the tests named must fail):
+
+| job | change in the port | tests that fail |
+|---|---|---|
+| 11932343 (commit 122b22ff48) | ramp of the height clips removed | gradient, continuity, infinite-slope and finite-gradient tests: 12 |
+| | mask inside the power removed | finite gradients, `real` and `synthetic`, both precisions: 4 |
+| | orography test hard | gradient and continuity `orography`: 2 |
+| | orography ramp above instead of below | 4, among them the column optical depth |
+| | TINY tests hard | gradient and continuity of both presence probes: 4 |
+| | `stable_div` replaced by a plain division | finite gradients in single precision: 2 |
+| | floor and limits hard | gradient of floor, lower and upper limit: 3 |
+| | width check removed | illegal widths: 25 |
+| | unchanged | none, 53 passed |
+| 11932758 (commit 0a308abb9b) | sea-level width 6e-4 | recorded gaps `sea_level_rel_width`, `all_default` |
+| | gradient to `year_weight` stopped | gradient to the plume table |
+| | Python branch on an array | jit equals eager |
+| | range check of the dates removed | the nine stop cases |
+| | test `year > 1850` removed | no plumes up to 1850 |
+| | supplied geometry factors ignored | cached geometry factors |
+| | shipped `exp` wrong by 1e-9 | shipped math functions |
+| | profile not normalised | column optical depth at a plume centre |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -256,6 +374,10 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
 - The wavelength kernels and the interfaces of the two variants on the SAME time weights: they are banked for
   2005-07-01 12:00, where the variants select different weeks. (`dNovrN` is banked for 1851-01-01, where both
   select week 1 of 1851.)
+- The port on a GPU, and its bitwise equality in single precision (gradients are tested in both precisions).
+- The port's hard form with XLA's own `exp`, `log`, `pow`, `sin`, `cos` is compared on the table `switch` to 1e-11
+  relative only (test `test_hard_form_with_the_shipped_math_functions`).
+- Rules without a mutant (table above, "none") are shown by the bitwise run alone.
 
 ## Votes (author Claude, GLM, codex; majority)
 
@@ -281,6 +403,43 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | F4 | padding, prefill and "active columns only": (a) accept | a | a | a | a |
 | F5 | banked files: (a) accept | a | a | a | a |
 | F6 | UNCOVERED list: (a) accept, (b) cover more | a | a | b | a; codex's stop case `year_fr = -2**-55` adopted (it corrected the claim that AES `iweek > ntimes` is unreachable) |
+
+### Votes of stages B and C
+
+H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
+GLM through the `ask_glm` tool on 2026-12-24.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| H1 | module: (a) `radiation/icon_macv2sp.py` | a | a | a | a |
+| H2 | one function per ICON routine, prefix `nwp_` / `aes_` | a | a | a | a |
+| H3 | parameter table: (a) NamedTuple `MACv2SPTable` in ICON's index order | a | a | a | a |
+| H4 | dates: (a) four static Python integers, a date outside the table raises `ValueError` | a | a | a | a |
+| H5 | AES kernel: (a) takes the time weights, not the fractional year | a | a | a | a |
+| H6 | AES `x_cdnc` for `year <= 1850`: (a) `None` | a | a | a | a |
+| H7 | AES geometry cache: (a) argument `f`, computed when `None`, returned | a | a | a | a |
+| H8 | sequential sums: (a) repo `seqsum` with the Fortran start value prepended | a | a | a | a |
+| H9 | libm: (a) hooks `_exp`, `_log`, `_pow`, `_sin`, `_cos` | a | a | a | a |
+| H10 | MIN/MAX: (a) `fmax_gf10`, `fmin_gf10` in the operand order of T5 | a | a | a | a |
+| H11 | constants: (a) `RAD_TO_DEG` from the repo, the rest module constants with the ICON line | a | a | a | a |
+| H12 | bands: (a) wavelength as scalar or trailing axis, band-independent part once | a | a | a | a |
+| H13 | mutants: seven proposed | a | b | b | b: `aes_doy_minus_one` and `eta_zero_tie` added |
+| H14 | criterion: (a) byte equality, no tolerance | a | a | a | a |
+| H15 | test file `tests/atmosphere/test_icon_macv2sp_oracle.py` | a | a | a | a |
+| H16 | claims C1-C4 (same Gaussian argument in both files; band-independent part; same wavelength expression; order of `x**4`) | true | true | true | true; then confirmed by the bitwise run |
+| S1 | subnormals: (a) oracle subnormals compare as zero, counted, no other tolerance | a | a | a | a |
+| S2 | mutants by replacing one piece of source text instead of patching helpers | a | a | a | a |
+| S3 | (a) fourth oracle table `switch`, (b) port-only points | a | a | a | a |
+| W1 | widths: (a) three fields, (b) five, one per height switch | a, then b | b | b | b (Claude changed its vote on codex's reason: each switch is measured and set alone) |
+| W2 | height clips: (a) power times C1 ramp | a | a | a | a |
+| W3 | default height width: (a) 5e-4 = 7.5 m, (b) 0.01 = 150 m | a | a | a | a: at `z = 20 m` and `beta_a = 1.2` a 150 m ramp takes 95 % off the optical depth of the lowest level (computed from the formula, not a run) |
+| W4 | `z >= oro`: (a) ramp below the orography, (b) above | a | a | a | a |
+| W5 | `x > TINY`: (a) C1 blend over 1e-9 of optical depth | a | a | a | a. The codex prompt called the bound on the scattering depth measured when it was only derived; job 11932199 then measured 2.9e-10 |
+| W6 | floor and limits: (a) `max_rel` / `min_rel`, 0.01 | a | a | a | a |
+| W7 | gap records per field, table, group, column | a | b (absolute gap too, for zero columns) | a | a; GLM's case does not arise: the divisor is the largest value of the whole array, and an array that is zero everywhere is not normalised |
+| W8 | column without a level in 0-15 km: (a) NaN as ICON, (b) guard | a | a | a | a |
+| W9 | names | a | b (`_HARD_FORM` instead of `_HARD_LIMIT`) | a | a (`_HARD_LIMIT` is the name in all ICON ports) |
+| W10 | widths excluded from training, the plume table is input data | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -327,13 +486,18 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 6 | K3: `0**negative` needs the matching end (`beta_a < 1` at `eta = 0`, `beta_b < 1` at `eta = 1`) | confirmed; reworded |
 | codex review 6 | the handoff counted four codex rounds | confirmed; corrected |
 
+| codex check of the hard port (job 11932141, commit cb0cfa017d, `voteW_codex.out`: `VERDICT: SHIP` for the hard form) | `width_ge` (T10) undetected by the bank | confirmed (job 11931987: 62/62 arrays bitwise with the mutant); the table `switch` has a zero-offset column and detects it (job 11932512) |
+| codex check | the comparison replaces the production math functions, a broken default binding could pass | confirmed as possible; `test_hard_form_with_the_shipped_math_functions` compares the table `switch` without the callbacks to 1e-11 relative |
+| codex check | removing the 1850 skip or ignoring supplied cached factors could pass the comparison | true of the comparison, not of the test file: `test_no_plumes_up_to_1850` and `test_cached_geometry_factors_are_used_as_given` cover both (mutants above) |
+| codex check | the arrays counted include Python-generated year fractions | confirmed; stated in the audit record |
+| GLM check of the hard port (2026-12-24, formulas pasted from commit 0a308abb9b): SHIP for NaN-free inputs, otherwise FIX | it assumed that `MIN(1, q)` and `MAX(1e-6, ref)` compare their first argument first, so a NaN wavelength or reference would differ | refuted by the object code of job 11932200 (`objdump.txt`): `movsd ref,%xmm1; maxsd %xmm0,%xmm1` is `(ref > 1e-6) ? ref : 1e-6`, and `minsd %xmm1,%xmm0` with `xmm0 = 700/lambda` is `(q < 1) ? q : 1`, as rule T5 and the port have it. Shown the object code, GLM withdrew the point: `VERDICT: SHIP` (answer in `glm_hard_check.txt` of the log directory) |
+| Gemini | - | agy: not available on 2026-12-24 |
+
 ## OPEN FOR COORDINATOR
 
 1. **Existing code of the same lineage.** `scripts/data/adapt_cmip6_aerosol.py` (NumPy, column form, offline) and
-   its oracle `scripts/validate/macv2sp_oracle.F90` already port the reference MACv2-SP routine. RULE 4 asks to
-   extend rather than to write a second implementation; this conversion may not change existing code. Stage B
-   needs a ruling: a new JAX kernel in `packages/` next to the script (the script later calls the kernel, in its
-   own change), or something else.
+   its oracle `scripts/validate/macv2sp_oracle.F90` already port the reference MACv2-SP routine. The port is a new JAX
+   kernel in `packages/`; the script is unchanged. Making the script call the kernel would be a change of its own.
 2. **Years 2017-2100.** ICON's file has no data there and ICON would multiply with the fill value (K1). A port
    that is equal to ICON in its hard form does the same; refusing those years (what the repo script does) makes
    the port differ from ICON. Scenario weights after 2016 would be a new data source.
@@ -345,7 +509,9 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 5. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
    the droplet factor an external droplet-number climatology (ICON multiplies `ext_data%atm%cdnc`).
 
-## Choices of stage A
+## Choices
+
+Stages B and C: every choice is in the vote tables H, S and W; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -373,28 +539,21 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
 ## HANDOFF
 
 - Branch `feat/icon2-macv2_sp_simple_plumes`; trees `_icon2_macv2_sp_simple_plumes_edit` (edit) and
-  `_icon2_macv2_sp_simple_plumes_job` (jobs); logs `icon_port_jobs/scope2/macv2_sp_simple_plumes/`;
-  build output `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
-- Done: oracle harness, three builds, banked fixtures, coverage, stop cases, routine table (all flags false).
-  Bank written by job 11922773 (commit 27ea2803a0), lines quoted under "Results".
-  Proof that a fresh build reproduces the committed bank: job 11922821 (commit 51d1e0a11b, the last commit
-  that changes the harness; log `oracle_11922821.log`): `banked: RESULT compare BITWISE (170 arrays, 3 files)`,
-  `RESULT compare BITWISE (170 arrays, 3 files)` twice (control build, coverage build), `RESULT aborts ALL
-  STOPPED: 9 cases`, `ORACLE_JOB_DONE`. Jobs 11922782 and 11922806 showed the same on the two commits before.
-  `banked/manifest.txt` is the manifest of job 11922821 (it lists the sha256 of the three banked files).
-- Rerun: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its HEAD>
-  scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch` (about 4 minutes). It rebuilds, regenerates and
-  fails if the banked arrays or stop cases are missing or move (`FIRST_BANK=1` skips that, for re-banking only).
-- Reviews: codex six rounds (the limit), each `VERDICT: FIX`, every finding acted on (table above); no round
-  found a wrong banked value; rounds 4 to 6 found wording and job-hardening points only. The three findings of
-  round 6 are corrected in the commit that adds this line and are not re-reviewed. GLM voted in all three vote
-  rounds, reviewed the fixture design (vote round 2) and answered `VERDICT: SHIP` on the wrapper and its caller
-  as of commit 02293aac30 (wrapper unchanged since). Stage A is therefore NOT at "codex and GLM both SHIP on one
-  commit": not converged within six rounds.
-- Next (stage B): one JAX module with BOTH variants at the hard limit, compared bitwise on `real.npz`,
-  `synthetic.npz` and `clamp.npz`, entry by entry (time weights, `aod_550`, `dNovrN`, wavelength profiles,
-  geometry factors, interfaces, cloud-number factor); a one-site mutant; then RULE 5 for the switches listed above.
-  Start from the rules table; T3 is unverified. The compare needs glibc hooks for `pow`, `exp`, `log`, `sin`, `cos`
-  and the strict XLA flags.
-- Open votes: none.
-- OPEN FOR COORDINATOR: items 1-5 above. Item 1 should be answered before stage B chooses a file location.
+  `_icon2_macv2_sp_simple_plumes_job` (jobs); logs `icon_port_jobs/scope2/macv2_sp_simple_plumes/` (`jobids.txt`;
+  `sync.sh` pushes and moves the job tree, `go.sh <tag> "<command>"` submits); build output
+  `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
+- Stage A done: oracle, bank, coverage, stop cases, routine table. codex ended its sixth round with FIX on wording and
+  job-hardening points, all acted on and not re-reviewed: stage A is not at "both SHIP on one commit".
+- Stages B and C done. Commit 0a308abb9b is the last one that changes code or tests; proofs on it:
+  - hard form: job 11932512, `RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as
+    zero, ALL BITWISE`, and each of the nine mutants ends `NOT ALL BITWISE` with exit status 4;
+  - oracle tests: job 11932510, `16 passed`; smooth tests: job 11932509, `60 passed`;
+  - rule checks of the brief: job 11932513, `1 failed, 15526 passed, 4 skipped`; the failure is
+    `test_no_formula_reimpl[exner_potential_temperature]`, which the brief lists as failing on `origin/main` (not re-run
+    there by this stage);
+  - mutants of the smooth form and of the tests: jobs 11932343 and 11932758 (table under "Smooth default").
+  Oracle rebuild with the four tables: job 11932200 (commit f473eabe7a; the harness is unchanged since),
+  `banked: RESULT compare BITWISE (239 arrays, 4 files)`.
+- Next: stage D, a fresh agent: adversarial review of the whole diff by codex and GLM, then the pull request. The
+  smooth form has been voted on (W1-W10) but not reviewed as code. GLM answers HTTP 429 often; repeat the call.
+- Open votes: none. OPEN FOR COORDINATOR: items 1-5 above.
