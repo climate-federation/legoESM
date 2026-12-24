@@ -120,6 +120,10 @@ M_gas_ecrad = {
     "o3": 47.9982, "co2": 44.011, "ch4": 16.043, "n2o": 44.013,
     "cfc11": 137.3686, "cfc12": 120.914, "hcfc22": 86.469, "ccl4": 153.823,
 }
+# ICON release-2026.10-public mo_physical_constants.f90:54, :58 [g/mol].  ICON's dry air, CO2, CH4, N2O, O3
+# and CFC masses (:51-57, :67) equal the ecRad ones above.
+M_o2_icon = 31.9988             # amo2
+M_h2o_icon = 18.0154            # amw
 
 # ==============================================================================
 # Moisture Parameters
