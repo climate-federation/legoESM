@@ -342,11 +342,11 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         # the two MAX(., 0) stay hard: their kinks do not reach Z (module docstring)
         q[sp] = fmax_gf10(mass, 0.0) * rho
         den, x_max = fmax_gf10(number, 0.0) * rho + _EPS2, c[f"{sp}_x_max"]
-        # From 4 x_max on, the limits give exactly x_max at every legal width.  The quotient is not formed there:
-        # in float32 its forward derivative by a number below 1e-20 overflows (vote D1).
-        capped = q[sp] > 4.0 * x_max * den
-        mean = jnp.where(capped, 4.0 * x_max, stable_div(q[sp], jnp.where(capped, 1.0, den)))
-        x[sp] = _min(sw, _max(sw, mean, c[f"{sp}_x_min"]), x_max)
+        if sw.diff:
+            # Quotient at most 4 x_max, where the limits give exactly x_max at every legal width; else its forward
+            # derivative by a number below 1e-20 overflows in float32 (vote D1).  This maximum never reaches Z.
+            den = jnp.maximum(den, q[sp] / (4.0 * x_max))
+        x[sp] = _min(sw, _max(sw, stable_div(q[sp], den), c[f"{sp}_x_min"]), x_max)
         on[sp] = sw.pres(q[sp] >= q_crit, q[sp], q_crit)
 
     def term(sp):                       # one species, 0 below the threshold
