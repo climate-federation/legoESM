@@ -27,7 +27,7 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "tke_explicit_below": ("terrain", 8, dict(below_seed=80), dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
     # exactly neutral columns (uniform flat layers), cells without TKE, a step long enough for negative TKE
     "tke_edges": ("flat", 9, dict(edges=True), dict(inwp_turb=IPROG, km_min=0.5, dt=60.0)),
-    "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=40.0)),
+    "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=52.5)),
 }
 
 _C, _E, _V, _K, _H = "c", "e", "v", NLEV, NLEV + 1
@@ -173,7 +173,7 @@ def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=Fal
     # as in ICON, the cell winds are the RBF reconstruction of vn: ddt_u = (rbf(vn_new) - u) / dt then is the diffusion only
     u, v = (np.einsum("ck,ckl->cl", g[f"rbf_vec_coeff_c{i}"], vn[g["c2e2c2e"]]) for i in (1, 2))
     st = dict(w=w, vn=vn, rho=rho, exner=exner, u=u, v=v, temp=temp, tempv=tempv, qv=qv, qc=qc,
-              umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=60.0 + field(40.0, 1), lhfl_s=100.0 + field(60.0, 1),   # fluxes positive upward
+              umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=60.0 + field(40.0, 1), lhfl_s=100.0 + field(60.0, 1),   # positive upward: added to the lowest level (:3092)
               profiles=np.random.default_rng(seed + 2000).normal(0.0, 1.0, (NLEV + 1, 5)) * np.array([0.1, 0.1, 50.0, 100.0, 1.0]))
     if rest:
         for k in ("u", "v", "w", "vn", "umfl_s", "vmfl_s"):
