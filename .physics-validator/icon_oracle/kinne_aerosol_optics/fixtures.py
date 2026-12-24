@@ -190,6 +190,35 @@ def nan_piz0():
     return base(rs, zf, dz, [(2020, 4, 10, 0, 0, 0, 0)], files=fs)
 
 
+def ramp_heights(delta_z):
+    """Heights in and around the lookup ramps of the port's smooth default (centred on the bin edges
+    (n - 1/2) delta_z, 0.01 delta_z wide; vote 8 E2): at both ends, inside, just outside; the table top is
+    n = 41.  16249.999999999998 m is one ulp below edge 33: ICON's ``z*rdz_clim + 0.5`` rounds up to 33
+    there, ``z/dz_clim + 0.5`` does not (vote 8 E1)."""
+    z = [5000.0, 26000.0]
+    for n, offsets in ((1, (-1.0, 1.0)), (2, (-2.5, -1.0, 0.5, 2.5)), (7, (-3.0, -2.5, -1.0, 0.5, 2.5, 3.0)),
+                       (20, (-2.5, -1.0, 0.5, 2.5)), (33, (1.0,)), (41, (-3.0, -2.5, -1.0, 0.5, 2.5, 3.0))):
+        z += [(n - 0.5) * delta_z + d for d in offsets]
+    return np.sort(np.array(z + [np.nextafter(32.5 * delta_z, -np.inf)]))[::-1]
+
+
+def ramps():
+    """Inputs inside the ramps of the port's smooth default (vote 8 E2); for ICON an ordinary case.
+    Columns: 0 heights of ``ramp_heights``; 1, 2 surface just below the table top (small profile integral);
+    3 shortwave optical depths 1e-8..1e-4; 4 single-scattering albedos 1e-7..1e-3."""
+    rs = np.random.RandomState(20261231)
+    zf, dz = columns([(0.0, 20.0, 1.27), (20100.0, 50.0, 1.20), (20150.0, 50.0, 1.20), (0.0, 20.0, 1.27),
+                      (400.0, 22.0, 1.26)])
+    zf[0] = ramp_heights(500.0)
+    dz[0] = rs.uniform(10.0, 900.0, size=KLEV)
+    fs = files(rs, 5, flat=(0, 1, 2))
+    decades = np.array([1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5])
+    for f in (fs[0], fs[2]):                             # coarse and fine shortwave files
+        f["aod"][3] = rs.uniform(1.0, 10.0, size=(NSW, 12)) * decades[rs.randint(0, 4, size=(NSW, 1))]
+        f["ssa"][4] = rs.uniform(1.0, 10.0, size=(NSW, 12)) * 10.0 * decades[rs.randint(0, 4, size=(NSW, 1))]
+    return base(rs, zf, dz, [(2020, 6, 8, 0, 0, 0, 0)], files=fs)
+
+
 def month_days(calendar, year, month):
     if calendar == DAYS360:
         return 30
@@ -226,4 +255,5 @@ def tiw_360():
 
 
 CASES = dict(clim=clim, transient=transient, coupler=coupler, subrange=subrange, bands53=bands53, blocks=blocks,
-             short=short, nan_piz0=nan_piz0, tiw_gregorian=tiw_gregorian, tiw_365=tiw_365, tiw_360=tiw_360)
+             short=short, nan_piz0=nan_piz0, ramps=ramps, tiw_gregorian=tiw_gregorian, tiw_365=tiw_365,
+             tiw_360=tiw_360)

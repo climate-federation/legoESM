@@ -4,7 +4,7 @@ Oracle: the compiled ICON routine, banked in
 ``.physics-validator/icon_oracle/kinne_aerosol_optics/banked`` (``RULES.md`` there).
 
 * BITWISE: ``port/compare_port.py`` in a subprocess under the XLA flags of the bank: every
-  kernel case, every date, jitted and un-jitted.
+  kernel case, jitted on every date, un-jitted on the first date.
 * The comparison can fail: one-site mutants of the port's source (``compare_port.MUTANTS``),
   each seen or not seen by the bank as recorded there.
 * Direct, exact checks of the kernel's branches on a small column (no tolerance).
@@ -41,7 +41,7 @@ def _compare(*args):
 def test_hard_form_is_bitwise_with_the_compiled_oracle():
     r = _compare()
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert ("RESULT hard port: 8/8 kernel cases BITWISE (32/32 arrays, 188292 elements, jitted on every "
+    assert ("RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, jitted on every "
             "date and un-jitted on the first date of each case); 3 weights-only cases not compared"
             ) in r.stdout, r.stdout[-3000:]
     # ICON's unguarded 0/0 (mo_bc_aeropt_kinne.f90:663-665) is reproduced, and only there.
@@ -53,7 +53,7 @@ def test_hard_form_is_bitwise_with_the_compiled_oracle():
 def test_a_one_site_mutant_fails_the_comparison():
     r = _compare("--mutant", "no_half")
     assert r.returncode == 4, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT mutant no_half: 0/8 kernel cases BITWISE" in r.stdout, r.stdout[-3000:]
+    assert "RESULT mutant no_half: 0/9 kernel cases BITWISE" in r.stdout, r.stdout[-3000:]
 
 
 def test_every_mutant_is_seen_or_not_seen_as_recorded():
@@ -73,7 +73,7 @@ ZF = jnp.asarray([[30000.0, 12000.0, 3000.0, 200.0], [30000.0, 12000.0, 3000.0, 
 DZ = jnp.asarray([[5000.0, 3000.0, 1000.0, 400.0], [5000.0, 3000.0, 1000.0, 400.0]])
 
 
-def _tables(n_month, levels=40):
+def _tables(n_month):
     rng = np.random.RandomState(7)
 
     def table(low, high, n):
@@ -83,7 +83,7 @@ def _tables(n_month, levels=40):
         aod_c_s=table(0.01, 0.3, N_SW), ssa_c_s=table(0.8, 0.99, N_SW), asy_c_s=table(0.6, 0.8, N_SW),
         aod_f_s=table(0.01, 0.3, N_SW), ssa_f_s=table(0.8, 0.99, N_SW), asy_f_s=table(0.6, 0.8, N_SW),
         aod_c_f=table(0.01, 0.1, N_LW), ssa_c_f=table(0.2, 0.7, N_LW),
-        z_km_aer_c_mo=table(0.1, 1.0, levels), z_km_aer_f_mo=table(0.1, 1.0, levels))
+        z_km_aer_c_mo=table(0.1, 1.0, 40), z_km_aer_f_mo=table(0.1, 1.0, 40))
 
 
 def _file_path(tables, month1=0, month2=1, weight1=0.25, weight2=0.75):
@@ -91,17 +91,33 @@ def _file_path(tables, month1=0, month2=1, weight1=0.25, weight2=0.75):
                                      from_coupler=False)
 
 
-def test_results_are_reversed_and_a_layer_above_the_table_is_empty():
-    out = _file_path(_tables(2))
-    assert out.tau_sw_vr.shape == out.piz_sw_vr.shape == out.cg_sw_vr.shape == (2, 4, N_SW)
-    assert out.tau_lw_vr.shape == (2, 4, N_LW)
-    # Reversed order: the model top (30 km, above the 20 km table) is the LAST level.
-    assert np.all(np.asarray(out.tau_sw_vr[:, -1]) == 0.0)
-    assert np.all(np.asarray(out.piz_sw_vr[:, -1]) == 1.0)
-    assert np.all(np.asarray(out.cg_sw_vr[:, -1]) == 0.0)
-    assert np.all(np.asarray(out.tau_lw_vr[:, -1]) == 0.0)
-    assert np.all(np.asarray(out.tau_sw_vr[:, :-1]) > 0.0)
-    assert np.all(np.asarray(out.tau_lw_vr[:, :-1]) > 0.0)
+def test_hand_computed_column():
+    """Every number below is exact in binary.  Lowest level first, the layers lie in climatology levels
+    1, 6 and 24 and above the table; thickness * profile sums to 4096 in both modes."""
+    dz = jnp.asarray([[5000.0, 2048.0, 1024.0, 512.0]])  # index 0 = model top
+    coarse = np.full((1, 40, 1), 99.0)                   # 99: a level that must not be read
+    fine = coarse.copy()
+    coarse[0, [0, 5, 23], 0] = 2.0, 0.5, 1.25            # weights 0.25, 0.125, 0.625
+    fine[0, [0, 5, 23], 0] = 1.0, 2.0, 0.75              # weights 0.125, 0.5, 0.375
+
+    def bands(*values):
+        return jnp.asarray(values)[None, :, None]
+
+    # SW bands: coarse mode only, fine mode only, no aerosol.
+    tables = kinne.IconKinneTables(
+        aod_c_s=bands(0.5, 0.0, 0.0), ssa_c_s=bands(0.5, 0.5, 0.5), asy_c_s=bands(0.75, 0.75, 0.75),
+        aod_f_s=bands(0.0, 2.0, 0.0), ssa_f_s=bands(0.875, 0.875, 0.875), asy_f_s=bands(0.625, 0.625, 0.625),
+        aod_c_f=bands(4.0, 1.0), ssa_c_f=bands(0.5, 0.25),
+        z_km_aer_c_mo=jnp.asarray(coarse), z_km_aer_f_mo=jnp.asarray(fine))
+    out = kinne.set_bc_aeropt_kinne(ZF[:1], dz, tables, DZ_CLIM_M, 0, 0, 1.0, 0.0, from_coupler=False)
+    w_c, w_f = np.array([0.25, 0.125, 0.625, 0.0]), np.array([0.125, 0.5, 0.375, 0.0])
+    in_table = np.array([1.0, 1.0, 1.0, 0.0])
+    zero = np.zeros(4)
+    np.testing.assert_array_equal(out.tau_sw_vr[0], np.stack([0.5 * w_c, 2.0 * w_f, zero], axis=1))
+    np.testing.assert_array_equal(
+        out.piz_sw_vr[0], np.stack([[0.5] * 3 + [1.0], [0.875] * 3 + [1.0], [1.0] * 4], axis=1))
+    np.testing.assert_array_equal(out.cg_sw_vr[0], np.stack([0.75 * in_table, 0.625 * in_table, zero], axis=1))
+    np.testing.assert_array_equal(out.tau_lw_vr[0], np.stack([2.0 * w_c, 0.75 * w_c], axis=1))
 
 
 def test_coupler_path_reads_its_single_month_and_ignores_the_weights():
@@ -110,10 +126,10 @@ def test_coupler_path_reads_its_single_month_and_ignores_the_weights():
     def coupler(*months_and_weights):
         return kinne.set_bc_aeropt_kinne(ZF, DZ, tables, DZ_CLIM_M, *months_and_weights, from_coupler=True)
 
-    a, b = coupler(0, 0, 1.0, 0.0), coupler(7, 8, 0.3, 0.7)
-    for x, y in zip(a, b, strict=True):
-        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
-    assert np.all(np.isfinite(np.asarray(a.tau_sw_vr)))
+    one_month = _file_path(tables, month1=0, month2=0, weight1=1.0, weight2=0.0)
+    for got in (coupler(0, 0, 1.0, 0.0), coupler(7, 8, 0.3, 0.9)):
+        for x, y in zip(got, one_month, strict=True):
+            np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 
 
 @pytest.mark.parametrize("month1, month2", [(2, 1), (0, 2), (-1, 1), (0, -1)])
@@ -123,9 +139,11 @@ def test_month_position_outside_the_table_gives_nan_not_another_month(month1, mo
         assert np.all(np.isnan(np.asarray(x)))
 
 
-def test_profile_tables_must_have_40_levels():
-    with pytest.raises(ValueError, match="must have 40 levels"):
-        _file_path(_tables(2, levels=39))
+@pytest.mark.parametrize("name", ["z_km_aer_c_mo", "z_km_aer_f_mo"])
+def test_profile_tables_must_have_40_levels(name):
+    tables = _tables(2)
+    with pytest.raises(ValueError, match=f"{name} must have 40 levels"):
+        _file_path(tables._replace(**{name: getattr(tables, name)[:, :39]}))
 
 
 def test_gradient_is_finite_where_the_optical_depth_is_zero():

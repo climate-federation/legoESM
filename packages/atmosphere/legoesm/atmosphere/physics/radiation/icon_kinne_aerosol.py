@@ -29,8 +29,8 @@ bitwise equal to the compiled routine on every banked kernel case under the fixe
 flags (``port/compare_port.py``; other precisions follow the inputs and are not
 compared).  It keeps ICON's switches as they are: the lookup is piecewise constant in
 height, the table top and the ``sum <= 0`` and ``tau == 0`` tests are hard, and, like
-ICON, the asymmetry factor is NaN where the blended single-scattering albedo is 0
-while the optical depth is not (ICON has no guard, :663-665).  The smooth
+ICON, it divides by the blended single-scattering albedo without a guard (:663-665): for
+non-negative tables the asymmetry factor is NaN where that albedo is 0 and tau is not.  The smooth
 differentiable default (CLAUDE.md RULE 5) is not in this module yet.
 
 NOT PORTED: the file reader and its month bookkeeping, and
@@ -65,7 +65,7 @@ __physics_contract__ = {
         "tau_lw_vr": "1 (layer absorption optical depth per LW band)",
     },
     "sign_convention": (
-        "Optical depths are non-negative for non-negative tables. Inputs run from the "
+        "Optical depths are non-negative for non-negative tables (LW: albedo <= 1). Inputs run from the "
         "model top downward, results from the lowest level upward, as in ICON."
     ),
     "conserves": ["none"],
@@ -118,8 +118,8 @@ def _month_blend(table, month1, month2, weight1, weight2, from_coupler):
     if from_coupler:
         return table[..., 0]
     n_month = table.shape[-1]
-    x1 = jnp.take(table, jnp.where(month1 < 0, n_month, month1), axis=-1)
-    x2 = jnp.take(table, jnp.where(month2 < 0, n_month, month2), axis=-1)
+    x1 = jnp.take(table, jnp.where(month1 < 0, n_month, month1), axis=-1, mode="fill")
+    x2 = jnp.take(table, jnp.where(month2 < 0, n_month, month2), axis=-1, mode="fill")
     return weight1 * x1 + weight2 * x2
 
 

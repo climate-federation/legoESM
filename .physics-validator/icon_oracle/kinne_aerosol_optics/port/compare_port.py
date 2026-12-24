@@ -23,6 +23,7 @@ import argparse
 import functools
 import importlib
 import pathlib
+import sys
 import types
 
 import jax
@@ -30,7 +31,7 @@ import jax.numpy as jnp
 import numpy as np
 
 PORT = "legoesm.atmosphere.physics.radiation.icon_kinne_aerosol"
-KERNEL_CASES = ("clim", "transient", "coupler", "subrange", "bands53", "blocks", "short", "nan_piz0")
+KERNEL_CASES = ("clim", "transient", "coupler", "subrange", "bands53", "blocks", "short", "nan_piz0", "ramps")
 WEIGHT_CASES = ("tiw_gregorian", "tiw_365", "tiw_360")
 RESULTS = ("tau_sw", "piz_sw", "cg_sw", "tau_lw")  # out_<name> in the bank, <name>_vr in the port
 NAN_ALLOWED = {("nan_piz0", "cg_sw")}
@@ -59,6 +60,12 @@ MUTANTS = {
 }
 
 
+def refuse(message):
+    """The bank or a mutant is not what is expected: exit status 2."""
+    print(f"REFUSED: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def load_port(mutant=None):
     port = importlib.import_module(PORT)
     if mutant is None:
@@ -66,7 +73,7 @@ def load_port(mutant=None):
     old, new, _ = MUTANTS[mutant]
     source = pathlib.Path(port.__file__).read_text()
     if source.count(old) != 1:
-        raise SystemExit(f"mutant {mutant}: {old!r} occurs {source.count(old)} times in the port, not once")
+        refuse(f"mutant {mutant}: {old!r} occurs {source.count(old)} times in the port, not once")
     module = types.ModuleType(f"icon_kinne_aerosol_mutant_{mutant}")
     exec(compile(source.replace(old, new), f"<mutant {mutant}>", "exec"), module.__dict__)
     return module
@@ -75,12 +82,29 @@ def load_port(mutant=None):
 def load_bank(directory):
     found = sorted(p.stem for p in directory.glob("*.npz"))
     if found != sorted(KERNEL_CASES + WEIGHT_CASES):
-        raise SystemExit(f"bank {directory} holds {found}, expected {sorted(KERNEL_CASES + WEIGHT_CASES)}")
+        refuse(f"bank {directory} holds {found}, expected {sorted(KERNEL_CASES + WEIGHT_CASES)}")
     bank = {}
     for name in KERNEL_CASES:
         with np.load(directory / f"{name}.npz") as z:
             bank[name] = dict(z)
+        check_case(name, bank[name])
     return bank
+
+
+def check_case(name, z):
+    """Facts the comparison rests on: at least one active column per block, ICON's reciprocal
+    ``rdz_clim`` is the ``1/dz_clim`` the port forms (K3), ICON's NaN sit exactly at piz = 0, tau /= 0."""
+    per_block, rest = divmod(z["in_zf"].shape[0], int(z["set_nblks"]))
+    if rest or not 1 <= int(z["set_jcs"]) <= int(z["set_jce"]) <= per_block:
+        refuse(f"{name}: columns {z['set_jcs']}..{z['set_jce']} of blocks of {per_block} (rest {rest})")
+    if 1.0 / float(z["out_dz_clim"]) != float(z["out_rdz_clim"]):
+        refuse(f"{name}: 1/dz_clim is not ICON's rdz_clim")
+    for result in RESULTS:
+        expected = np.zeros(z[f"out_{result}"].shape, bool)
+        if (name, result) in NAN_ALLOWED:
+            expected = (z["out_tau_sw"] != 0.0) & (z["out_piz_sw"] == 0.0)
+        if not np.array_equal(np.isnan(z[f"out_{result}"]), expected):
+            refuse(f"{name}: NaN of the oracle in {result} where none is expected, or missing")
 
 
 def active_columns(z):
@@ -110,12 +134,10 @@ def run_port(port, z, dates, *, jit=True):
 def differences(case, name, got, ref):
     """Boolean array, True where the port is not the oracle (see BITWISE above)."""
     if got.shape != ref.shape or got.dtype != ref.dtype:
-        raise SystemExit(f"{case} {name}: port {got.dtype}{got.shape}, oracle {ref.dtype}{ref.shape}")
+        refuse(f"{case} {name}: port {got.dtype}{got.shape}, oracle {ref.dtype}{ref.shape}")
     same = np.ascontiguousarray(got).view(np.uint64) == np.ascontiguousarray(ref).view(np.uint64)
     if (case, name) in NAN_ALLOWED:
         same |= np.isnan(got) & np.isnan(ref)
-    elif np.isnan(ref).any():
-        raise SystemExit(f"{case} {name}: the oracle holds a NaN where none is allowed")
     return ~same
 
 
@@ -164,7 +186,7 @@ def main():
     group.add_argument("--mutants", action="store_true")
     args = parser.parse_args()
     if not jax.config.read("jax_enable_x64"):
-        raise SystemExit("JAX_ENABLE_X64=1 is required: the oracle is real(8)")
+        refuse("JAX_ENABLE_X64=1 is required: the oracle is real(8)")
     bank = load_bank(args.bank)
     n_arrays = len(bank) * len(RESULTS)
 
