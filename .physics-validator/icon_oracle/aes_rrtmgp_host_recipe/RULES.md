@@ -574,4 +574,11 @@ disassembly; any use with the repo's own RTE+RRTMGP kernel.
   (`/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/aes_rrtmgp_host_recipe_reviewB_1.answer` when it arrives; request:
   `reviewB2_glm_prompt.txt`). Its last verdict on record is FIX, with three findings (one refuted, two fixed, see
   "Review record"); there is no GLM SHIP on the hard form yet. Stage D reads that answer first.
-- Open votes: none. Open for the coordinator: the three items above.
+- Codex has not seen the fixes to its stage B findings; its verdict on record is FIX as well.
+- UNASKED so far (made by the author alone in stages B and C, none changes a value of the hard form; put them to the
+  vote with the first review round): the tolerances of the new tests (`check_grads` eps 1e-4, atol 1e-6, rtol 1e-5 or
+  1e-6; jit against eager 1e-12; continuity at the band ends 1e-5 in value, 1e-4 in slope); the four probe points per
+  band (0.2, 0.4, 0.6, 0.8); a `ValueError` for non-contiguous g-point limits; returning the four fluxes ICON keeps
+  local; keeping ICON's result for a NaN cloud mass (path 0) at the smooth default; the names of the test and gap files.
+  V42 was decided by two of three (codex not asked).
+- Open votes: the list above. Open for the coordinator: the three items above.
