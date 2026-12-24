@@ -78,7 +78,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, Switches, and_, as_weight, clip_q, fmax_gf10, fmin_gf10, if_, nonzero, switch_widths,
     tetens_vapor_pressure)
 from legoesm.core.profile_metrics import safe_sqrt_nan
-from legoesm.core.smooth import positive_part_rel, smooth_min_c1
+from legoesm.core.smooth import positive_part_rel, smooth_min_c1, stable_div
 
 __physics_contract__ = {
     "summary": (
@@ -186,19 +186,23 @@ def _min(sw, a, b):
 
 def _split(sw, hard_pos, hard_neg, x, *terms):
     """``(MAX(0, x), MIN(0, x))`` of the balance ``x`` of ``terms``; ``pos + neg = x`` at every width, so what
-    is clipped reaches its payer.  Smooth: the C1 minimum over ``|x| < width/2 * scale`` and the remainder,
-    ``neg <= MIN(0, x)`` and ``pos >= MAX(0, x)``: nothing turns negative and rain and snow never gain
-    (votes B1, T1).  ``scale`` is the Euclidean norm of the terms, differentiable where a single term is 0
-    (a sum of magnitudes is not).  All terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`.  A NaN in
-    ``x`` stays in ``pos`` and is not booked, ICON's MAX / MIN rule."""
+    is clipped reaches its payer.  Smooth: both move away from ``x`` or 0 by ``(W/2 - |x|)**2 / (2 W)`` inside
+    ``|x| < W/2``, the C1 minimum :func:`smooth_min_c1` written so that rounding keeps ``neg <= MIN(0, x)`` and
+    ``pos >= MAX(0, x)``: nothing turns negative and rain and snow never gain (votes B1, T1).  ``W`` = width * the
+    Euclidean norm of the terms, differentiable where a single term is 0 (a sum of magnitudes is not).  All
+    terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`.  A NaN in ``x`` stays in ``pos``, unbooked."""
     w = sw.w["positive_part_rel_width"]
     if w == 0:
         return hard_pos, hard_neg
     # largest term taken out: no square underflows in float32; a constant for AD, the norm does not depend on it
     big = jax.lax.stop_gradient(functools.reduce(jnp.maximum, map(jnp.abs, terms)))
     unit = [t / jnp.where(big > 0.0, big, 1.0) for t in terms]
-    scale = big * safe_sqrt_nan(sum(u * u for u in unit))
-    neg = jnp.where(scale > 0.0, jnp.minimum(smooth_min_c1(x, 0.0, w * scale), 0.0), jnp.where(x < 0.0, x, 0.0))
+    band = w * big * safe_sqrt_nan(sum(u * u for u in unit))
+    low = x < 0.0
+    h = 0.5 * band - jnp.where(low, -x, x)
+    live = h > 0.0
+    h = jnp.where(live, h, 0.0)
+    neg = jnp.where(low, x, 0.0) - 0.5 * h * stable_div(h, jnp.where(live, band, 1.0))
     return x - neg, neg
 
 
@@ -378,7 +382,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     corrected rain and snow = the same before + ``dz tend`` + ``water_residual`` [ncol, kg/m^2/s],
     the water created (> 0) where rain and snow could not pay and by the last clip of the other
     mass tracers (< 0 where its smooth form removes water).  ICON does not report it (vote D1).
-    The number clips and the spectral bins, a second description of the same water, are not in it."""
+    Not in it: numbers, and the spectral bins (99 describe the same water a second time, 33 are CCN)."""
     s, sw = setup, _switches(cfg)
     _validate_setup(s)
     hard = sw.w["positive_part_rel_width"] == 0

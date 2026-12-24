@@ -284,8 +284,8 @@ def test_water_closes_wherever_it_closes_in_icon(name):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_booked_clip_parts(dtype):
     """``_split`` alone: the booked part is never above MIN(0, x) and the kept part never below MAX(0, x), also one
-    rounding error inside the joins of the band; at exact cancellation the derivative is 1/2 (less the change of the
-    band) at every magnitude of the terms, far below the square root of the smallest number too."""
+    rounding error inside the joins of the band, and the derivative there is that of the parabola; at exact cancellation
+    it is 1/2 (less the change of the band) at every magnitude of the terms, also where their squares underflow."""
     sw, eps = nup._switches(DEFAULT), float(jnp.finfo(dtype).eps)
     scale = jnp.asarray(10.0 ** np.random.default_rng(3).uniform(-6.0, 0.0, 20000), dtype)
     edge = jnp.asarray(np.random.default_rng(4).choice([-1.0, 1.0], 20000), dtype)
@@ -293,15 +293,59 @@ def test_booked_clip_parts(dtype):
     pos, neg = nup._split(sw, None, None, x, scale)
     assert pos.dtype == neg.dtype == dtype
     assert (neg <= jnp.minimum(0.0, x)).all() and (pos >= jnp.maximum(0.0, x)).all()
+    x = 0.5 - jnp.asarray(eps ** np.random.default_rng(6).uniform(0.2, 0.8, 1000), dtype)    # just below the upper join
+    slope = jax.jvp(lambda t: nup._split(sw, None, None, t, jnp.full_like(x, 100.0))[1], (x,), (jnp.ones_like(x),))[1]
+    np.testing.assert_allclose(slope, 0.5 - x, rtol=0.0, atol=4.0 * eps)      # W = 1: d(neg)/dx = W/2 - x
     a = jnp.asarray(10.0 ** np.arange(-30.0, 0.0), dtype)
     slope = jax.jvp(lambda t: nup._split(sw, None, None, a + t, a, t)[0], (-a,), (jnp.ones_like(a),))[1]
     np.testing.assert_allclose(slope, 0.5 - 0.01 / 8.0 / np.sqrt(2.0), rtol=1e-5)
 
 
-def test_gradient_with_every_payer_near_exhaustion():
-    """All five clips, the vapour deficit, rain and snow inside their bands at once: ``check_grads`` in the tendency of
-    each species, the incoming rates and the tracers, on outputs normalised by the column's size."""
-    fx, st = _near_exhaustion(6, seed=11)
+def _every_payer_in_its_band(n=12):
+    """Near-exhaustion columns whose rain and snow are both within 0.3 % of what is asked of them (the residual of a run
+    without them), so that all steps of the chain sit inside their bands at once."""
+    fx, st = _near_exhaustion(n, seed=11)
+    fx["rain_con_rate"], fx["snow_con_rate"], e = np.zeros(n), np.zeros(n), np.linspace(-0.003, 0.003, n)
+    for k, off in (("rain_con_rate", e), ("snow_con_rate", e[::-1])):
+        fx[k] = np.asarray(cp.run_phytend(DEFAULT, fx, st)[1]["water_residual"]) * (1.0 + off)
+    return fx, st
+
+
+def test_slope_of_every_clip_inside_its_band():
+    """One clip at a time, element by element: the slope of a condensate is the derivative of ``x^2/2W + x/2 + W/8``,
+    ``W`` = 1 % of the norm; vapour, rain and snow have slopes strictly between ICON's 0 and 1."""
+    fx, st = _every_payer_in_its_band()
+    dt, n = float(st["pdtime"]), len(fx["rho"])
+    j = {k: jnp.asarray(v) for k, v in fx.items() if k != "group"}
+    m, d = fx["rho"][..., None] * fx["tracer"][..., :5], dt * fx["ddt_tracer_pconv"][..., :5]
+    x, norm = m + d, np.hypot(m, d)
+    band = 0.01 * norm
+    slope = x / band + 0.5 + (0.125 - 0.5 * (x / band) ** 2) * 0.01 * d / norm
+
+    def run(key, tangent):
+        f = lambda v: cp.run_phytend(DEFAULT, dict(j, **{key: v}), st)[1]  # noqa: E731
+        return jax.jvp(f, (j[key],), (jnp.asarray(tangent),))[1]
+    for i in range(5):
+        one = np.zeros_like(m)
+        one[..., i] = 1.0 / dt
+        got = np.asarray(run("ddt_tracer_pconv", one)["tracer"])[..., i] * fx["rho"]
+        inside = np.abs(x[..., i]) < 0.49 * band[..., i]
+        if i == 0:                                           # vapour also pays: its balance is x + the others' clips
+            pays = (np.where(np.abs(x) < 0.5 * band, -(0.5 * band - np.abs(x)) ** 2 / (2.0 * band), 0.0)
+                    + np.minimum(0.0, x))[..., 1:].sum(-1)
+            inside = np.abs(x[..., 0] + pays) < 0.0045 * norm[..., 0]
+            assert ((got > 0.02) & (got < 0.98))[inside].all()
+        else:
+            np.testing.assert_allclose(got[inside], slope[..., i][inside], rtol=1e-9)
+        assert inside.sum() >= 20
+    for k, out in (("rain_con_rate", "rain_con_rate_corr"), ("snow_con_rate", "snow_con_rate_corr")):
+        got = np.asarray(run(k, np.ones(n))[out])
+        assert ((got > 0.05) & (got < 0.95)).all(), (k, got)
+
+
+def test_gradient_with_every_clip_inside_its_band():
+    """``check_grads`` in the tendencies, tracers and incoming rates of such columns, outputs over the column's size."""
+    fx, st = _every_payer_in_its_band(6)
     size = (np.abs(fx["rho"][..., None] * fx["tracer"][..., :5]) * fx["ddqz_z_full"][..., None]).sum((1, 2)) / 600.0
     w = (fx["rho"] * fx["ddqz_z_full"])[..., None] / 600.0
 
@@ -309,26 +353,23 @@ def test_gradient_with_every_payer_near_exhaustion():
         a = dict(fx, ddt_tracer_pconv=fx["ddt_tracer_pconv"] * tend, tracer=fx["tracer"] * tracer,
                  rain_con_rate=fx["rain_con_rate"] * rain, snow_con_rate=fx["snow_con_rate"] * snow)
         out = cp.run_phytend(DEFAULT, {k: jnp.asarray(v) for k, v in a.items()}, st)[1]
-        col = [jnp.sum(w * out["tracer"], axis=1)[:, i] for i in range(5)]
+        col = jnp.sum(w * out["tracer"], axis=1)[:, :5].T
         return jnp.stack([*col, out["rain_con_rate_corr"], out["snow_con_rate_corr"], out["water_residual"]]) / size
     one = (jnp.ones((6, 1, 5)), jnp.ones((6, 1, fx["tracer"].shape[2])), jnp.ones(6), jnp.ones(6))
-    g = jax.jacfwd(f)(*one)
-    for i in range(5):                                       # each species moves with its own tendency
-        assert (np.abs(np.asarray(g[i, np.arange(6), np.arange(6), 0, i])) > 1e-6).all()
     check_grads(f, one, order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-5, rtol=1e-5)
 
 
 def test_last_clip_is_the_same_for_every_kind_of_tracer():
-    """The smooth last clip of a mass tracer, a number and a spectral bin at 0.3 of its band: value and slope of the C1
-    positive part ``x t (2 - t)`` with ``t = x / 1e-9``."""
+    """The smooth last clip of a mass tracer, two spectral bins and a number at 0.2 to 0.5 of its band: value and slope
+    of the C1 positive part ``x t (2 - t)`` with ``t = x / 1e-9``."""
     fx, st, _ = bank("phytend_sbm_l2moment_noconv")
-    where, x = [int(st["iqm_max"]) - 1, int(st["iqbin"][0]) - 1, int(st["iqbin"][-1]) - 1, int(st["iqni"]) - 1], 3e-10
+    where = jnp.array([int(st["iqm_max"]), int(st["iqbin"][0]), int(st["iqbin"][-1]), int(st["iqni"])]) - 1
+    t = jnp.array([0.2, 0.3, 0.4, 0.5])
     f = lambda v: cp.run_phytend(  # noqa: E731
-        DEFAULT, dict(fx, tracer=jnp.asarray(fx["tracer"]).at[:, 10, jnp.array(where)].set(v)), st)[1]["tracer"][
-            :, 10, jnp.array(where)]
-    y, dy = jax.jvp(f, (x,), (1.0,))
-    np.testing.assert_allclose(y, x * 0.3 * 1.7, rtol=1e-12)
-    np.testing.assert_allclose(dy, 4 * 0.3 - 3 * 0.3 ** 2, rtol=1e-12)
+        DEFAULT, dict(fx, tracer=jnp.asarray(fx["tracer"]).at[:, 10, where].set(v)), st)[1]["tracer"][:, 10, where]
+    y, dy = jax.jvp(f, (1e-9 * t,), (jnp.ones(4),))
+    np.testing.assert_allclose(y, np.broadcast_to(1e-9 * t * t * (2.0 - t), y.shape), rtol=1e-12)
+    np.testing.assert_allclose(dy, np.broadcast_to(4.0 * t - 3.0 * t ** 2, y.shape), rtol=1e-12)
 
 
 @pytest.mark.parametrize("name", ["phytend_gscp1_detrain", "phytend_twomom_detrain_dt1", "band_phytend"])

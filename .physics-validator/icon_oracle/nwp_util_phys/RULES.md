@@ -508,15 +508,31 @@ found" and the entrainment base need separate weights (B5): done.
    HELD. The largest term is taken out of the norm. (`jnp.hypot` was tried first and gives NaN gradients in float32
    below 1e-19: job 11933332.) New test: slope at exact cancellation for terms from 1e-30 to 1e-1, float32 and float64.
 4. The booked part can round to a positive number one rounding error inside the upper join. HELD, clipped at 0, test.
-5. "NaN is silently excluded from the booked deficit." True, and it is ICON's own rule: `MIN(0, NaN)` compiled by
-   gfortran 10.2 returns 0 and `MAX(0, NaN)` returns NaN; the default does the same. NOT changed, said in `_split`.
-6. No gradient test had ice, snow or a spectral bin inside its band. HELD: `check_grads` with all five species, rain
-   and snow near exhaustion at once; the last clip of a mass tracer, a number and two bins against the formula.
+5. "NaN is silently excluded from the booked deficit." True. For the five tracers ICON's compiled code does the same
+   (`MIN(x, 0)` with a NaN first operand returns 0, `MAX(0, x)` returns NaN). For the payers it does not (round 2: ICON's
+   MIN there hands the NaN on to rain and snow, and its last MAX turns a NaN vapour into 0). NaN input is outside what
+   ICON defines; the default keeps a NaN visible in the quantity itself and books nothing. NOT changed, said in `_split`.
+6. No gradient test had ice, snow or a spectral bin inside its band. HELD: tests with all five species, rain and snow
+   inside their bands at once (sharpened in round 2); the last clip of a mass tracer, a number and two bins against the
+   formula.
 7. "Four comparisons" of the inversion search are five. HELD, corrected.
 codex confirmed: no C1 form is non-negative and conserving at the exhaustion of the last payer; only one line of an
 existing file changes; units; the logs of stage C.
 The author's own finding: the import-boundary check had been listed as passed; it is SKIPPED in this environment
 (`import-linter not installed`, job 11933238).
+
+### Round 2 (codex, commit 8a3ea685d0, job 11933757): FIX; round 1 closed except the points below
+
+1. The guard of round 1 (`jnp.minimum(neg, 0)`) halves the derivative where the booked part rounds to exactly 0, just
+   below the upper join (float32, 2^-14 of the band). HELD. `_split` now writes the parabola from the join,
+   `(W/2 - |x|)^2 / (2 W)`; test: slope of the parabola down to 1e-6 (float32) and 1e-13 (float64) of the join.
+2. NaN rule stated too broadly. HELD, text corrected (round 1, point 5).
+3. The new gradient test could miss a hard clip of ice (a hard clip passes finite differences away from its kink), rain
+   and snow were not in their bands together, and two swapped bins went unseen. HELD. The slope of every clip is now
+   tested element by element inside the band (`test_slope_of_every_clip_inside_its_band`, condensates against the
+   closed formula), rain and snow are built inside their bands, the bins get different values.
+4. Of the 132 spectral bins 33 are condensation nuclei, not water. HELD, corrected.
+codex found units, signs, level ranges, the bound and all other kernels right.
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -541,7 +557,7 @@ columns of that switch, "all" the largest on the 28 stage A files.
 | `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
 | `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
 | `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
-| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`; the norm has its largest term taken out, so nothing underflows in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`: `neg = MIN(0, x) - (W/2 - |x|)^2 / (2 W)`; the norm has its largest term taken out, so nothing underflows in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
 | vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.2e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
 | rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same, norm of rate and clip | positive_part_rel_width | 3.6e-7 kg/m2/s, taken from snow | 1.5e-5 kg/m2/s; 2.9e-4 for a time step of 1 s |
 | snow :665 | `MAX(0, snow + rest)` | same | positive_part_rel_width | 1.8e-7 kg/m2/s, created | 1.6e-5 kg/m2/s; 3.8e-4 for a time step of 1 s |
@@ -590,8 +606,9 @@ What the smoothing does to invariants:
   recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
   1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; for the mass tracers `water_residual` contains it
-  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers are not water; the spectral bins describe the
-  same water a second time (ICON clips them separately) and are left out of the residual.
+  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers are not water. Of the 132 spectral
+  bins 99 describe the same water a second time and 33 are condensation nuclei; ICON clips them separately, and what
+  that creates in the bins is not in the residual.
 - Energy: moving clipped cloud water, rain or snow into vapour changes no temperature, in ICON and here. ICON hands this
   routine no temperature; the latent heat of the clipped mass is therefore not booked anywhere (OPEN 6).
 - ICON accumulates the UNcorrected convective rates (:800-812): accumulated precipitation is larger than what the
