@@ -23,6 +23,32 @@ Facts of the ICON code kept as they are (RULES.md "Findings"): the inhomogeneity
 SHORTWAVE cloud paths only; both particle radii come from the unscaled paths; the surface temperature
 goes to the longwave gas optics unclamped; the PAR fractions sit on band indices 9-11, one band lower
 in the RRTMGP band order than in the RRTMG order they were written for.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): every branch on the model state is a C1 function whose band is a width
+field of :class:`IconAesRadHostConfig`; ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON, bitwise on the
+banked fixtures.  Exact in both (no model state involved): the band shares of the spectral ranges, the land / glacier
+masks, the floor of constant and scenario gases, level limits, every option of the configuration.
+
+KNOWN DIFFERENCES of the smooth default, nonzero only inside the band.  Gap = largest difference relative to
+the largest ICON value of the column; per fixture case and column in
+``tests/atmosphere/icon_aes_rad_host_smooth_gaps.json``:
+
+* ``limiter_rel_width`` 0.01: ``play``, both particle radii within 1 % of a table limit, ``plev`` within 1 % of
+  1e6 Pa; at the limit itself 2.5e-3.
+* ``temperature_width_K`` 0.1: ``tlay``, ``tlev`` within 0.05 K of a table limit; at most 0.0125 K.
+* ``pressure_width_Pa`` 0.01: half-level pressure between 0 and 0.01 Pa; at most 1.5e-3 Pa low.
+* ``cos_zenith_width`` 1e-3: for 0 < cos(zenith) < 1e-3 the incident flux rises from 0 where ICON has the full
+  flux (gap up to 1; the flux through a horizontal surface is below 1e-3 of it there, 3e-7 of the global mean
+  insolation), and ``mu0`` is up to 1.5e-4 off within 1e-3 of 0 and of 1.
+* ``presence_width`` 1e-9 kg/kg: clouds of 0.9e-8 to 1e-8 kg/kg, which ICON drops, are kept in part.
+* ``positive_part_rel_width`` 0.01: liquid (ice) that is less than 1 % of the cell's cloud water loses up to
+  0.15 % of that cloud water (5.1e-3 of the column's largest ice path in one fixture column).
+* ``vmr_width`` 1e-9: tracer or ozone-input gases between 0 and 1e-9 mol/mol, at most 1.5e-10 low.
+* ``comparison_rel_width`` 0.01: cloud paths rise from 0 over 1.00e-7 to 1.02e-7 kg/m^2 where ICON jumps, and the ice
+  radius leaves the table minimum over ice paths of 0 to 1e-6 g/m^2 (gap up to 0.94 of the radius).
+
+What still holds: pressures, temperatures and radii inside the table limits, cloud paths >= 0, zero flux at
+night, heating = flux convergence.  A NaN pressure or temperature stays NaN (ICON's compiled MIN / MAX return a limit).
 """
 from __future__ import annotations
 

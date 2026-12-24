@@ -339,7 +339,7 @@ MUTANTS = {
     "solar_scale_order": ("solar_source", "toa * scale_gpt", "(toa / jnp.asarray(ssrc_bnd)[band]) * jnp.asarray(ssi_radt)[band]"),
     "albedo_exchanged": ("band_albedo", "alb_vis * frc + alb_nir * (1.0 - frc)", "alb_nir * frc + alb_vis * (1.0 - frc)"),
     "threshold_not_strict": ("prepare_cloud_mass_for_optics", "xm > _CCWMIN", "xm >= _CCWMIN"),
-    "droplet_order": ("prepare_cloud_particle_size_for_optics", "zlwp / dz / cdnc", "zlwp / (dz * cdnc)"),
+    "droplet_order": ("prepare_cloud_particle_size_for_optics", "dz / jnp.where(liquid, cdnc, 1.0)", "(dz * jnp.where(liquid, cdnc, 1.0))"),
     "glacier_ignored": ("prepare_cloud_particle_size_for_optics", "land & ~glacier", "land"),
     "lts_surface_pressure": ("modify_hydrometeor_conc_by_inhomogeneity", "_P0REF / p_sfc", "_P0REF / p_full[:, -1]"),
     "blend_order": ("modify_hydrometeor_conc_by_inhomogeneity", "lts - cfg.cinhoml_del2) / math.pi",

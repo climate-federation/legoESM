@@ -1,0 +1,179 @@
+"""RULE 5 tests of the ICON-AES radiation host layer (radiation/icon_aes_rad_host.py).
+
+Every branch on the model state has three tests: the hard limit is bitwise ICON (test_icon_aes_rad_host.py, all
+banked fixtures); the gap of the smooth default per fixture case, width field, output and column is the recorded one
+(icon_aes_rad_host_smooth_gaps.json, written by port/smooth_gaps.py); the derivative at the default inside the
+switch's band agrees with finite differences and is not zero.  The switches and their bands are SWITCHES of
+port/smooth_gaps.py.
+"""
+import importlib.util
+import json
+from pathlib import Path
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+from jax.test_util import check_grads  # noqa: E402
+from legoesm.atmosphere.physics.radiation import icon_aes_rad_host as host  # noqa: E402
+
+PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "aes_rrtmgp_host_recipe"
+SCRIPT = PV / "port" / "smooth_gaps.py"
+GAPS = json.loads(Path(__file__).with_name("icon_aes_rad_host_smooth_gaps.json").read_text())
+
+_spec = importlib.util.spec_from_file_location("rad_host_smooth_gaps", SCRIPT)
+sg = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sg)
+
+DEFAULT = host.IconAesRadHostConfig()
+HARD = DEFAULT._replace(**host.ICON_AES_RAD_HOST_HARD_LIMIT)
+WIDTHS = {"limiter_rel_width": 0.01, "temperature_width_K": 0.1, "pressure_width_Pa": 0.01, "cos_zenith_width": 1e-3,
+          "presence_width": 1e-9, "positive_part_rel_width": 0.01, "vmr_width": 1e-9, "comparison_rel_width": 0.01}
+
+
+@pytest.fixture(scope="module")
+def measured(icon_gaps):
+    return icon_gaps.measure(SCRIPT, PV / "banked")
+
+
+def test_defaults_and_hard_limit():
+    assert {k: getattr(DEFAULT, k) for k in host.WIDTH_FIELDS} == WIDTHS
+    assert host.ICON_AES_RAD_HOST_HARD_LIMIT == dict.fromkeys(WIDTHS, 0.0)
+    assert set(GAPS) == {*WIDTHS, "all"}
+    assert {field for field, *_ in sg.SWITCHES.values()} == set(WIDTHS)
+
+
+@pytest.mark.parametrize("arm", [*WIDTHS, "all"])
+def test_default_gap_per_case_and_column_is_the_recorded_one(arm, measured, icon_gaps):
+    assert measured[arm].keys() == GAPS[arm].keys()
+    for case, recorded in GAPS[arm].items():
+        assert measured[arm][case].keys() == recorded.keys(), case
+        for output, columns in recorded.items():
+            icon_gaps.check(measured[arm][case][output], columns)
+
+
+@pytest.mark.parametrize("name", sorted(sg.SWITCHES))
+def test_gap_of_every_switch_is_recorded_inside_its_band(name):
+    """Non-vacuous: the four probe points differ from the hard form under the switch's own width field, and under
+    no other."""
+    field = sg.SWITCHES[name][0]
+    assert set(GAPS[field][f"probe_{name}"]["value"]) == {"0", "1", "2", "3"}
+    for other in set(WIDTHS) - {field}:
+        assert GAPS[other][f"probe_{name}"] == {}, other
+
+
+def _in_band(name, cfg):
+    """The switch as a function of the position in its band (0, 1 = the joins), scaled to O(1)."""
+    fn = sg.SWITCHES[name][3]
+    ends = [np.asarray(fn(DEFAULT, sg.band_points(name, np.full(4, t)))) for t in (0.0, 1.0)]
+    scale = np.abs(ends[1] - ends[0]).max()
+    assert scale > 0.0
+    return lambda t: fn(cfg, sg.band_points(name, t)) / scale
+
+
+@pytest.mark.parametrize("name", sorted(sg.SWITCHES))
+def test_gradient_through_every_switch(name):
+    t = jnp.asarray(sg.POINTS)
+    smooth, hard = _in_band(name, DEFAULT), _in_band(name, HARD)
+    check_grads(smooth, (t,), order=2, modes=("fwd", "rev"), eps=1e-4, atol=1e-6, rtol=1e-5)
+    slope, slope_hard = (np.asarray(jax.grad(lambda t, f=f: f(t).sum())(t)) for f in (smooth, hard))
+    assert np.isfinite(slope).all() and (np.abs(slope) > 1e-2).all(), slope
+    assert (np.abs(slope - slope_hard) > 1e-2).all(), (slope, slope_hard)      # the switch itself carries it
+
+
+@pytest.mark.parametrize("name", sorted(sg.SWITCHES))
+def test_switch_is_continuous_and_exact_at_the_joins(name):
+    """Just outside the band the default is the hard form; across each join value and slope do not jump."""
+    smooth, hard = _in_band(name, DEFAULT), _in_band(name, HARD)
+    outside = jnp.asarray([-1e-3, -1e-3, 1.0 + 1e-3, 1.0 + 1e-3])
+    np.testing.assert_allclose(smooth(outside), hard(outside), rtol=1e-9, atol=1e-9)
+    slope = jax.grad(lambda t: smooth(t).sum())
+    for join in (0.0, 1.0):
+        below, above = (jnp.full(4, join + d) for d in (-1e-6, 1e-6))
+        np.testing.assert_allclose(smooth(below), smooth(above), atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(slope(below), slope(above), atol=1e-4, rtol=1e-4)
+
+
+def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
+    """Vote V35: ``IF (zlwp > 0)`` needs no width, the two arms meet, and the 1/3 power has a finite derivative."""
+    x = jnp.asarray([0.0, 1e-300, 1e-12, 1e-6])[:, None]
+    for cfg in (DEFAULT, HARD):
+        np.testing.assert_array_equal(sg._radii(cfg, zlwp=x)[0], sg.RADII[0])
+        np.testing.assert_array_equal(jax.grad(lambda x, c=cfg: sg._radii(c, zlwp=x)[0].sum())(x), 0.0)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_gradients_of_the_whole_input_preparation_are_finite(dtype):
+    """All state inputs at once on the driver columns (clear and cloudy cells, night, table limits, negative
+    tracers): finite everywhere, not zero for any input."""
+    z = sg.cp.load_case(PV / "banked", "chain_ozone4")
+    a, static = sg.cp.chain_arguments(z)
+    a = jax.tree.map(lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x, a)
+    state = {k: a.pop(k) for k in ("p_half", "p_full", "T_full", "T_sfc", "m_air", "dz", "qv", "qc", "qi", "cdnc", "reff_ice",
+                                   "cos_zenith", "o3_vmr", "ssi_radt", "emissivity", "alb_vis_dir")}
+    cfg, spec = sg.cp.config(z, WIDTHS), sg.cp.spectral(z)
+
+    def total(state):
+        out = host.icon_aes_radiation_inputs(cfg, spec, **state, **a, **static)
+        leaves = jax.tree.leaves(out)
+        assert all(x.dtype == dtype for x in leaves)
+        return sum(jnp.sum(x / jnp.maximum(jnp.max(jnp.abs(jax.lax.stop_gradient(x))), 1e-30)) for x in leaves)
+
+    for name, g in jax.jit(jax.grad(total))(state).items():
+        assert np.isfinite(np.asarray(g)).all(), name
+        assert np.any(np.asarray(g) != 0.0), name
+
+
+def test_jit_equals_eager_at_the_default():
+    z = sg.cp.load_case(PV / "banked", "chain_gas_tracer")
+    a, static = sg.cp.chain_arguments(z)
+    cfg, spec = sg.cp.config(z, WIDTHS), sg.cp.spectral(z)
+
+    def run(a):
+        return host.icon_aes_radiation_inputs(cfg, spec, **a, **static)
+
+    for eager, jitted in zip(jax.tree.leaves(run(a)), jax.tree.leaves(jax.jit(run)(a)), strict=True):
+        np.testing.assert_allclose(jitted, eager, rtol=1e-12, atol=1e-12 * float(jnp.max(jnp.abs(eager))))
+
+
+def test_widths_are_validated_and_the_step_blend_is_refused():
+    x = jnp.ones((2, 3))
+    with pytest.raises(ValueError, match="vmr_width"):
+        host.gas_profiles(DEFAULT._replace(vmr_width=-1.0), x, x)
+    no = jnp.zeros(2, bool)
+    args = (x, x, 250.0 * x, 250.0 * x[:, 0], 9e4 * x, 1e5 * x[:, 0], no, no, 1)
+    with pytest.raises(ValueError, match="cinhoml_del1"):
+        host.modify_hydrometeor_conc_by_inhomogeneity(DEFAULT._replace(cinhoml_del1=0.0), *args)
+    host.modify_hydrometeor_conc_by_inhomogeneity(HARD._replace(cinhoml_del1=0.0), *args)
+
+
+def test_nan_state_surfaces_at_the_default():
+    """ICON's compiled MAX / MIN replace a NaN pressure or temperature by a table limit (operand order of
+    port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN.  A NaN cloud mass gives path 0 in
+    both (ICON's MERGE)."""
+    nan = jnp.full((1, 1), jnp.nan)
+    for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),
+                      (lambda c: host.clamp_pressure(c, nan, 0.0, 1.0e6), 0.0),
+                      (lambda c: host.clamp_temperature(c, nan, *sg.TEMP), sg.TEMP[0])):
+        assert np.isnan(fn(DEFAULT)).all()
+        assert float(fn(HARD)[0, 0]) == limit
+    for cfg in (DEFAULT, HARD):
+        assert np.isnan(sg._gas("h2o", cfg, nan)).all()
+        assert float(host.prepare_cloud_mass_for_optics(cfg, nan, nan)[0][0, 0]) == 0.0
+
+
+def test_stability_blend_gradient():
+    """``lts`` and the liquid factor: smooth without a width (ICON's ATAN2 blend)."""
+    x = jnp.full((3, 4), 50.0)
+    T = jnp.asarray([[250.0, 280.0, 285.0, 290.0], [250.0, 290.0, 291.0, 291.0], [250.0, 300.0, 292.0, 292.0]])
+    p = jnp.broadcast_to(jnp.asarray([2e4, 7e4, 9e4, 9.9e4]), (3, 4))
+    no = jnp.zeros(3, bool)
+
+    def factor(dT):
+        return host.modify_hydrometeor_conc_by_inhomogeneity(DEFAULT, x, x, T.at[:, 1].add(dT), T[:, 3], p, jnp.full(3, 1e5),
+                                                             no, no, 1)[2]
+
+    check_grads(factor, (jnp.zeros(3),), order=2, modes=("fwd", "rev"), eps=1e-4, atol=1e-6, rtol=1e-6)
+    assert (np.asarray(jax.grad(lambda d: factor(d).sum())(jnp.zeros(3))) > 0.0).all()     # more stable -> closer to sf = 0.8
