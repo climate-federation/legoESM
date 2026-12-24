@@ -467,7 +467,7 @@ def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_lim
     zkap = jnp.where(land & ~glacier, _ZKAP_CONT, _ZKAP_MRTM)[:, None]
     liquid = zlwp > 0.0
     ratio = zlwp / dz / jnp.where(liquid, cdnc, 1.0)
-    liquid = liquid & (ratio > 0.0)                    # a ratio flushed to 0 would give relmin as well
+    liquid = liquid & (ratio != 0.0)                   # a ratio flushed to 0 would give relmin as well
     radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(liquid, ratio, 1.0), _THIRD)     # no 0**(-2/3) in the derivative
     radius = limit(radius, relmin, relmax, fmax_gf10(relmin, fmin_gf10(relmax, radius)))
     return jnp.where(liquid, radius, relmin), re_cryst
@@ -490,6 +490,8 @@ def modify_hydrometeor_conc_by_inhomogeneity(cfg: IconAesRadHostConfig, zlwp, zi
         if cfg.cinhoml_del1 == 0.0 and _switches(cfg).diff:
             raise ValueError("IconAesRadHostConfig.cinhoml_del1 = 0 makes the stability blend a step; use a non-zero "
                              "width or ICON_AES_RAD_HOST_HARD_LIMIT")
+        if k_lts < 0:
+            raise ValueError(f"the stability blend needs a level k_lts >= 0, got {k_lts}")
         k = min(k_lts, T_full.shape[1] - 1)
         lts = (T_full[:, k] * _pow(_P0REF / p_full[:, k], _RD_O_CPD)
                - T_sfc * _pow(_P0REF / p_sfc, _RD_O_CPD))

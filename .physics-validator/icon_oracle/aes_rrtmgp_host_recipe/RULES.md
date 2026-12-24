@@ -1,7 +1,8 @@
 # ICON-AES radiation host layer around RTE+RRTMGP — ForTress rules (CLAUDE.md RULE 6)
 
-Scheme key `aes_rrtmgp_host_recipe`. Status: **stage A done** (compiled oracle, banked fixtures,
-routine table). No JAX code exists yet; stages B-E follow (see HANDOFF at the end).
+Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise) and C
+(smooth default, tests, records) done; review and pull request follow (see HANDOFF at the end).
+Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_aes_rad_host.py`. Nothing calls it.
 
 What this scheme is. ICON-AES computes radiation with the external RTE+RRTMGP library. Six ICON
 files prepare the library's inputs and post-process its fluxes: half-level temperatures, gas volume
@@ -118,7 +119,7 @@ Read from the source and confirmed by the banked call logs (`log` in every `chai
 
 Rules of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md`, `../aes_tmx/RULES.md` T1, T2:
 every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operand order of each
-`MAX`/`MIN` per call site). Scheme-specific rules, to be confirmed bitwise in stage B:
+`MAX`/`MIN` per call site). Scheme-specific rules, each confirmed in stage B (audit record after the table):
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
@@ -141,9 +142,82 @@ every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operan
 | H17 | unsuffixed literals (`droplet_scale = 1.0e2`, `wavenum2 = (/3250., .../)`, `frc_par = 0.0`) | all exactly representable | no single-precision constant: the `-fdefault-real-8` build is bitwise equal |
 | H18 | aerosol hand-over: `rearrange_bands2rrtmgp` then `reorient_3d_wrt2` | SW arrays only get the band rotation; LW and SW get the flip | `x[:, ::-1, :]`, and `jnp.roll(x, 1, axis=2)` for SW (verified element by element with index-coded arrays) |
 
-## Switches for RULE 5 (stage C)
+### Audit record of the rules (stage B)
 
-Branches on TRACED model state (to be smoothed behind a width field, hard limit = ICON):
+Evidence for all: `port/compare_port.py` on the 19 output files of the bank, job 11932357 (jit) and job
+11932117 (`--eager`, first version of the port): every array bitwise except one cell (rule R16 below). "Control" = the
+one-operation mutant of `compare_port.py MUTANTS` that the bank catches, job 11932232 (24 of 24).
+
+| rule | status and evidence | known failure conditions |
+|---|---|---|
+| H1 | confirmed; controls `half_level_reciprocal`, `half_level_top_index` | a single-layer column extrapolates its top from the surface value (radiation:371 assigns it first): port follows, analytic test, no oracle fixture (codex, stage B review). The order of the product in the top level cannot be seen in the bank (absorbed in the last bit of T); read from the source |
+| H2 | confirmed; control `clamp_no_offsets` | - |
+| H3 | confirmed. All operand orders are now read from the compiled library (`port/minmax_sites.txt`, vote V24): one `maxsd` / `minsd` per site. Controls `clamp_p_operands`, `clamp_t_operands`, `gas_floor_operands`, `cloud_floor_operands` (the last two caught by `chain_frad_h2o_0`: negative tracer times 0 gives -0.0, ICON returns -0.0), `mu0_uncapped` | at the other sites no fixture can tell the orders apart (no NaN fixtures, V6; positive bounds) |
+| H4 | confirmed; controls `cloud_mask_strict`, `threshold_not_strict`, `night_not_strict` | - |
+| H5 | confirmed: the module constant equals the double in the library's `.rodata`, 0x40b83b8141b740b4 | - |
+| H6, H7 | confirmed with glibc `pow`, `log`, `tanh`, `atan2` as hooks; controls `tanh_order`, `droplet_order`, `lts_surface_pressure`, `blend_order`. With XLA's own functions 12 of 1354 arrays differ, all of the tanh gas profile, by at most 2.1e-14 relative (job 11932155) | (p_sfc/1e5)**(-kappa) instead of (1e5/p_sfc)**kappa is not visible in the bank |
+| H8 | confirmed: `lax.scan` over the g-points in ICON's order; controls `diffuse_is_total`, `solar_scale_order` | g-points of the bands must be contiguous (the port raises) |
+| H9 | confirmed; control `solar_scale_order` | the irradiance must have the table's number of bands (vote V41) |
+| H10 | confirmed; control `albedo_exchanged`; set-up in NumPy, not traced | - |
+| H11 | confirmed; control `heating_order` | - |
+| H12 | confirmed; control `cloud_mass_unscaled` | `q*m*frad` left to right is read from source and disassembly: the fixtures have `frad_h2o` 0, 0.5 and 1, with which every order gives the same bits |
+| H13 | confirmed for every `irad` value ICON accepts; others raise (test) | - |
+| H14 | confirmed; control `tanh_order` | - |
+| H15 | confirmed; level arguments of the port are 0-based (`k_cloudy`, `k_lts`) | - |
+| H16 | confirmed: 156 banked arrays hold only the "unwritten" value and the port returns nothing there (vote V25) | - |
+| H17 | confirmed (r8 control build, stage A) | - |
+| H18 | confirmed element by element | - |
+| R16 (earlier ICON ports) | the input 4.94e-324 Pa at the 0 Pa limit of `clamp_pressure` returns 0 from XLA, 4.94e-324 from ICON: XLA on x86 flushes subnormal numbers. The compare script names and counts such cells, the test pins their number to 1 (vote V40) | any subnormal state value |
+
+Helpers of the repo measured on the fixtures and left unchanged (vote V11, job 11932118):
+`ecrad_ifs/lane.py half_level_temperature` differs in 109 of 400 cells by at most 5.7e-14 K (reciprocal multiply
+instead of a division); the formula of `tools/forcing/external.py _expand_bands_to_gpoints` differs in 71 of 112
+g-points by at most 4.4e-16 relative. The port keeps ICON's own operation order in both cases.
+
+Search before building (RULE 4) for the port, on 8817e0aea4: `icon_switches.fmax_gf10 / fmin_gf10 / if_ / as_weight /
+Switches` and `core.smooth` reused; molar masses from `constants.M_air_ecrad`, `M_gas_ecrad`, two added
+(`M_h2o_icon`, `M_o2_icon`, vote V22); `R_d_icon`, `c_pd`, `p0ref_icon`, `rho_water` checked bitwise against `tables.npz`.
+
+## Switches for RULE 5
+
+| switch (site) | ICON form | smooth form (default) | width field | largest recorded gap, fixtures / band probes |
+|---|---|---|---|---|
+| floor of `plev` (interface:855) | `MAX(j eps, p)` | `max_c1`: ICON's floor for p <= 0, p from 0.01 Pa on | `pressure_width_Pa` 0.01 | 7.5e-3 / 0.64 |
+| cap of `plev` | `MIN(1e6, .)` | `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 / 1.6e-3 |
+| limits of `play` (:865) | `MIN(MAX)` | `max_rel`, `min_rel` | `limiter_rel_width` | 2.5e-3 / 1.6e-3 |
+| limits of `tlay`, `tlev` (:870-871) | `MIN(MAX)` | `smooth_max_c1`, `smooth_min_c1` | `temperature_width_K` 0.1 | 5.5e-5 / 8.0e-5 |
+| `mu0` floor and cap (:880) | `MAX(1e-10, MIN(1, .))` | `max_c1`, `min_c1` | `cos_zenith_width` 1e-3 | 1e-14 / 0.64 (floor), 1.4e-4 (cap) |
+| day / night factor (:1174) | `mu > 0` | `step_rel`, 0 for mu <= 0, 1 from 1e-3 on | `cos_zenith_width` | 1.0 / 0.90 |
+| cloud mask (gas_profiles:394) | `qc + qi >= cqx` | `1 - step_rel` BELOW cqx, 1 from cqx on | `presence_width` 1e-9 kg/kg | 2.1e-5 / 8.8e-7 kg/m^2 (absolute: ICON has 0) |
+| cloud liquid, ice >= 0 (:397-398) | `MAX(q m frad, 0)` | `positive_part_rel`, scale = the cell's total cloud water | `positive_part_rel_width` 0.01 | 5.1e-3 / 0.64 |
+| gas >= 0, vapour, CO2, ozone from tracers, ozone input (:300) | `MAX(vmr frad, 0)` | `positive_part_rel`, absolute band | `vmr_width` 1e-9 mol/mol | 0 / 0.64 |
+| path threshold (interface:1805-1806) | `xm > 1e-7` | `step_rel` above the threshold | `comparison_rel_width` 0.01 | 1.0e-3 / 0.89 |
+| ice radius gate (:1838) | `ziwp > 0` | blend from the table minimum, `step_rel` over 1e-6 g/m^2 | `comparison_rel_width` | 0.94 / 0.67 |
+| limits of the ice radius (:1838) and droplet radius (:1851) | `MAX(MIN)` | `max_rel`, `min_rel` | `limiter_rel_width` | 2.5e-3 / 1.7e-3 |
+
+Gap = max|default - hard| / max|hard| over a column (plain difference where the hard column is 0), vote V37; from
+`port/smooth_gaps.py`, job 11932358, per case, output, column and width field in
+`tests/atmosphere/icon_aes_rad_host_smooth_gaps.json` (each width alone, and all together). "Fixtures": the banked
+oracle cases, where the hard form is bitwise ICON. "Band probes": four points inside the band of every switch
+(`SWITCHES` in the script), because no fixture point lies in the band of the pressure floor, the middle of the
+`mu0` bands, the gas floors and the liquid floor; the reference there is the hard form of the port.
+
+Three tests per switch: hard limit bitwise (`test_icon_aes_rad_host.py`); recorded gap
+(`test_default_gap_per_case_and_column_is_the_recorded_one`, through `icon_gaps`); derivative at the default inside the
+band against finite differences, not zero, and different from the hard form's (`test_gradient_through_every_switch`).
+Also: value and slope continuous across both ends of every band, exact outside.
+
+Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
+>= 0, night flux exactly 0, cloud ties at `cqx` as in ICON, heating = flux convergence. Changed: a phase below 1 % of the
+cell's cloud water loses up to 0.15 % of that cloud water in radiation; the incident flux below cos(zenith) = 1e-3
+(3e-7 of the global mean insolation).
+
+Not smoothed, with reason: `zlwp > 0` for the droplet radius (vote V35): both arms return the table minimum as the path
+goes to 0; only the argument of the 1/3 power is masked so that the derivative stays finite. NaN: at the hard limit a NaN
+pressure or temperature becomes a table limit, as in ICON's binary (operand order); the default returns NaN. A NaN cloud
+mass gives path 0 in both.
+
+Branches on the model state as listed in stage A:
 `clamp_pressure` (`plev`, `play`), `clamp_temperature` (`tlev`, `tlay`), `mu0` floor and cap, the
 day/night factor, the cloud mask `qc + qi >= cqx`, `MAX(q m frad, 0)` for liquid and ice, the path
 threshold `xm > 1e-7`, the droplet radius (`zlwp > 0` and both clamps), the ice radius (`ziwp > 0`
@@ -334,6 +408,26 @@ arrays in 20 files)`, `ORACLE_JOB_DONE`. A closing codex round was requested on 
 (`review5_codex_answer.txt`; verdict in the coordinator report). Since review round 2 no harness file and no banked
 fixture has changed: commits after c6af55f701 touch RULES.md and, once, the bank (the output of job 11922848).
 
+Stage B, hard form on commit 4fb90efecf (codex job 11932328, `reviewB_codex_answer.txt`: FIX). Its verdict on the
+arithmetic: "the hard arithmetic, signs, thresholds, operand orders, units and index conversions agree".
+
+| codex finding | check | outcome |
+|---|---|---|
+| BUG: a single-layer column fails (ICON assigns the surface half level before extrapolating the top) | radiation:371-377 | accepted, fixed, analytic test |
+| BUG: the fixture passes 14 irradiances for 12 bands, the compare script cuts the array for the port | mo_radiation_general: ICON's own arrays have 14 = the table's bands; the 12-band layout is synthetic (V5) | the port raises on a mismatch instead of cutting silently (vote V41); the cut is stated in the script |
+| RISK: `0/0` in clear cells with `cdnc = 0` reaches the derivative | interface:1847-1854 | accepted: `cdnc` is masked in clear cells |
+| RISK: four fluxes ICON keeps local are returned by the port and not compared | finding F5 | accepted: compared with the library's own values; an output without reference fails the script |
+| NIT: docstring claims ICON's call order; `fsolrad` missing in a comment | - | fixed |
+| V40 A | - | - |
+
+GLM on the hard form (`reviewB_glm_answer.txt`: FIX; four earlier calls hit a 429 rate limit).
+
+| GLM finding | check | outcome |
+|---|---|---|
+| BUG: MAX / MIN operands swapped against the source text (gases, clouds, clamps, `mu0`, radii); NaN and -0.0 behave differently | the port follows the compiled code, not the text (vote V24, 3/3): `port/minmax_sites.txt`; ICON's banked `chain_frad_h2o_0` holds the -0.0 the source order would not give, and the swapped-operand mutants are caught | refuted. A NaN cos(zenith) does become `mu0` = 1 in ICON's binary; the smooth default returns NaN (test) |
+| RISK: the guard `ratio > 0` hides a negative layer thickness, where ICON returns NaN | interface:1851 | accepted: `ratio != 0`, NaN reaches the result (test) |
+| NIT: `k_lts = -1` would silently take the lowest level | ICON's `cinhoml_jk` is 0 only without the blend | accepted: raises (V42) |
+
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
 | id | decision | author | GLM | codex |
@@ -358,6 +452,33 @@ fixture has changed: commits after c6af55f701 touch RULES.md and, once, the bank
 | V18 | half-level pressures of -1e-3 Pa (top) and 1.05e6 Pa (surface) in two driver columns, so the `plev` clamp binds at its call site | A | A | A |
 | V19 | extra cases: `chain_cinhomi_0`; `cloud_profiles` with `jks_cloudy` = 1, nlev, nlev+1; gas-table variants; one negative vapour cell (A = all) | A | C | A |
 | V20 | `ATAN2(0, 0)` (del1 = 0 together with lts - del2 = 0) is kept OUT of the fixtures: undefined in Fortran (A) / banked (B) | A | B | A |
+
+Stages B and C (2026-12-24; `vote3_*`, `vote4_*`, `reviewB_codex_answer.txt` in the log directory):
+
+| id | decision | author | GLM | codex |
+|---|---|---|---|---|
+| V21 | one module `radiation/icon_aes_rad_host.py`, one function per ICON routine, two composing functions | A | A | A |
+| V22 | reuse `M_air_ecrad` / `M_gas_ecrad` (equal to ICON's), add `M_h2o_icon`, `M_o2_icon` next to them (A) / a full ICON table (B) | A | B | A |
+| V23 | tracers as named arrays, ICON's tracer indices not ported, a selected but missing array raises | A | A | A |
+| V24 | MAX / MIN operand order per site from the disassembly | A | A | A |
+| V25 | outputs ICON leaves unwritten are absent / `None` | A | A | A |
+| V26 | `ValueError` for rejected `irad_*`, missing arrays, table minimum above maximum, fewer than 11 SW bands | A | A | A |
+| V27 | ICON's `(band, column)` layout for emissivity and albedo, 0-based level arguments | A | A | A |
+| V28 | `limiter_rel_width` for `play` and the radii, `temperature_width_K` for `tlay`, `tlev` | A | A | A |
+| V29 | absolute one-sided `pressure_width_Pa` = 0.01 at the 0 Pa floor, `limiter_rel_width` at the cap | A | A | A |
+| V30 | `cos_zenith_width` = 1e-3 for `mu0` and the day / night factor (A) / 0.01 (B) / keep hard, astronomy (C) | A | C | A |
+| V31 | cloud mask ramp below `cqx`, ties stay cloudy | A | A | A |
+| V32 | liquid / ice floor relative to the cell's total cloud water | A | A | A |
+| V33 | `vmr_width` = 1e-9 mol/mol (A) / 1e-10 (B) / hard (C) | A | A | B |
+| V34 | `comparison_rel_width` for the path threshold and the ice radius gate | A | A | A |
+| V35 | no width for `zlwp > 0` (A) / a width (B) | A | A | B |
+| V36 | `cinhoml_del1 = 0` (a step) refused unless all widths are 0 | A | A | A |
+| V37 | gaps per case, field, column, relative to the column maximum; band probes with the hard port as reference | A | A | A |
+| V38 | ICON namelist values excluded from tuning, tiers and bounds pending | A | A | A |
+| V39 | of the solar tables carry only `ssi_cmip6_picontrol`, the one ICON reads | B | B | B |
+| V40 | the subnormal cell is named, counted and pinned (rule R16) | A | A | A |
+| V41 | a band-count mismatch of the irradiance raises (A) / cut silently (B) | A | A | B |
+| V42 | a negative `k_lts` with the blend on raises (proposed by GLM) | A | A | not asked, 2 of 3 |
 
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex

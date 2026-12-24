@@ -6,21 +6,21 @@
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_radiation.f90",
    "line": 42,
    "name": "rte_rrtmgp_radiation",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - call sequence of the input preparation only (half-level temperature, gas profiles, ozone copy to xv_ozn, cloud paths; vote V12); no arithmetic of its own; whole-driver oracle cases chain_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py::icon_aes_radiation_inputs - call sequence of the input preparation, no arithmetic of its own (vote V12); bitwise vs compiled ICON 2026.10 at the hard limit on the 16 whole-driver cases"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_radiation.f90",
    "line": 314,
    "name": "calculate_temperature_pressure",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - exact ICON operation order (vote V11); repo radiation/ecrad_ifs/lane.py::half_level_temperature is the same formula with a reciprocal multiply, to be measured on the banked fixtures in stage B, repo code unchanged"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; no switch; the repo's IFS form (ecrad_ifs/lane.py::half_level_temperature) differs by up to 5.7e-14 K on the fixtures and is unchanged (vote V11)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
@@ -36,31 +36,31 @@
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 517,
    "name": "clamp_pressure",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit except one input of 4.9e-324 Pa (XLA flushes subnormals); RULE 5 smooth default (limiter_rel_width, pressure_width_Pa)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 555,
    "name": "clamp_temperature",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (temperature_width_K)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 575,
    "name": "rte_rrtmgp_interface_onBlock",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - host arithmetic between the library calls and their order (mu0 floor and cap :880, emissivity per band :887-891, band albedo :902-913, solar band scaling with day/night factor :1151-1176, heating as flux differences :1338-1344; vote V12); exact ICON form of the solar scaling (vote V11; repo tools/forcing/external.py::_expand_bands_to_gpoints to be measured in stage B); the library calls (gas optics, cloud optics, rte_lw, rte_sw) are not part of this scheme and come from the repo RTE+RRTMGP kernel when wired"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py::icon_aes_radiation_inputs / _outputs, limit_cos_zenith, band_albedo, solar_source, radiative_heating - the host arithmetic between the library calls (vote V12), bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (cos_zenith_width); the library calls (gas optics, cloud optics, rte_lw, rte_sw) are not part of this scheme"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
@@ -76,81 +76,81 @@
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 1734,
    "name": "reorient_3d_wrt2",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - index helper (vote V9): vertical flip of the aerosol arrays"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - index helper (vote V9): levels reversed; bitwise vs compiled ICON 2026.10 at the hard limit"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 1761,
    "name": "rearrange_bands2rrtmgp",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - index helper (vote V9): last band moved first (RRTMG to RRTMGP band order); the OpenACC branch is not compiled"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - index helper (vote V9): last band moved first; bitwise vs compiled ICON 2026.10 at the hard limit; the OpenACC branch is not compiled"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 1795,
    "name": "prepare_cloud_mass_for_optics",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (comparison_rel_width)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 1812,
    "name": "prepare_cloud_particle_size_for_optics",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port; repo microphysics/icon_effective_radius.py is the NWP lineage (other breadth weighting and clamps), not a replacement"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (limiter_rel_width, comparison_rel_width); repo microphysics/icon_effective_radius.py is the NWP lineage (other breadth weighting and clamps), not a replacement"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90",
    "line": 1863,
    "name": "modify_hydrometeor_conc_by_inhomogeneity",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; the stability blend is smooth in ICON itself"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_cloud_gas_profiles.f90",
    "line": 70,
    "name": "init_gas_profiles",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "port - static gas table (mmr2vmr = amd/am_x, tanh parameters of CH4 and N2O, ozone source 5/6 -> 4 when coupled; vote V12)"
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - IconAesRadHostConfig fields plus the constants _MMR2VMR and _TANH_VPP, compared bitwise with the compiled table; tracer indices and the ozone source 5/6 -> 4 when coupled are bookkeeping, not ported (vote V23); static values, no derivative"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_cloud_gas_profiles.f90",
    "line": 141,
    "name": "gas_profiles",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port; ozone on model levels for irad_o3 = 4/5/6 is a plain input (o3_pl2ml / o3_timeint belong to scheme nwp_ozone_gems_macc_climatology; vote V4)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (vmr_width); ozone on model levels for irad_o3 = 4/5/6 is a plain input (vote V4)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_cloud_gas_profiles.f90",
    "line": 334,
    "name": "cloud_profiles",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; RULE 5 smooth default (presence_width, positive_part_rel_width)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_cloud_gas_profiles.f90",
@@ -166,31 +166,31 @@
    "file": "src/atm_phy_rte_rrtmgp/mo_cloud_gas_profiles.f90",
    "line": 448,
    "name": "tanh_profile",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; no switch"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_fluxes_icon.f90",
    "line": 46,
    "name": "set_fractions",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "port - PAR fractions sit at band indices 9-11 of the RRTMGP band order exactly as in ICON (see RULES.md, finding F1)"
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py - bitwise vs compiled ICON 2026.10 at the hard limit; static values, no derivative; PAR fractions at band indices 9-11 as in ICON (RULES.md finding F1)"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_fluxes_icon.f90",
    "line": 83,
    "name": "reduce_icon",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "port - TOA / surface picks and the VIS / PAR / NIR surface partition; the parent's spectral sum is the library's; the top_at_1 = .false. branch is in the oracle (vote V10), the host constant is .true."
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_aes_rad_host.py::reduce_icon and surface_flux_partition - bitwise vs compiled ICON 2026.10 at the hard limit, both level orders; the parent's spectral sum is the library's"
   },
   {
    "file": "src/atm_phy_rte_rrtmgp/mo_fluxes_icon.f90",

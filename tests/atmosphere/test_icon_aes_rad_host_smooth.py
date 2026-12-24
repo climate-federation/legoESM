@@ -147,6 +147,8 @@ def test_widths_are_validated_and_the_step_blend_is_refused():
     with pytest.raises(ValueError, match="cinhoml_del1"):
         host.modify_hydrometeor_conc_by_inhomogeneity(DEFAULT._replace(cinhoml_del1=0.0), *args)
     host.modify_hydrometeor_conc_by_inhomogeneity(HARD._replace(cinhoml_del1=0.0), *args)
+    with pytest.raises(ValueError, match="k_lts"):
+        host.modify_hydrometeor_conc_by_inhomogeneity(DEFAULT, *args[:-1], -1)
 
 
 def test_nan_state_surfaces_at_the_default():
@@ -156,12 +158,45 @@ def test_nan_state_surfaces_at_the_default():
     nan = jnp.full((1, 1), jnp.nan)
     for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),
                       (lambda c: host.clamp_pressure(c, nan, 0.0, 1.0e6), 0.0),
-                      (lambda c: host.clamp_temperature(c, nan, *sg.TEMP), sg.TEMP[0])):
+                      (lambda c: host.clamp_temperature(c, nan, *sg.TEMP), sg.TEMP[0]),
+                      (lambda c: host.limit_cos_zenith(c, nan), 1.0)):
         assert np.isnan(fn(DEFAULT)).all()
         assert float(fn(HARD)[0, 0]) == limit
     for cfg in (DEFAULT, HARD):
         assert np.isnan(sg._gas("h2o", cfg, nan)).all()
         assert float(host.prepare_cloud_mass_for_optics(cfg, nan, nan)[0][0, 0]) == 0.0
+        assert np.isnan(sg._radii(cfg, zlwp=-nan)[0]).sum() == 0           # NaN > 0 is false: no liquid
+        assert np.isnan(sg._radii(cfg, cdnc=-1.0e8)[0]).all()              # invalid droplet number: NaN as in ICON
+
+
+def _switch_free():
+    """Routines without a switch: ``{ICON routine: (function, state)}``."""
+    rng = np.random.default_rng(1)
+    p_half = jnp.asarray(np.linspace(0.1, 1.0, 5) * np.array([[1.0], [0.9]]))                    # [1e5 Pa]
+    p_full, T = 0.5 * (p_half[:, 1:] + p_half[:, :-1]), jnp.asarray(2.0 + rng.random((2, 4)))     # [100 K]
+    g, flux = (jnp.asarray(rng.random((3, 2, n))) for n in (14, 5))
+    lims, field = sg.cp.load_case(PV / "banked", "chain_default")["spec_sw_band_lims_wvn"], jnp.asarray(rng.random((2, 3, 4)))
+    b2g = np.stack([np.arange(1, 15)] * 2)
+    order = jnp.asarray(1.0 + np.arange(24.0).reshape(2, 3, 4))
+    return {
+        "calculate_temperature_pressure": (lambda t, s: host.calculate_temperature_pressure(p_half, p_full, t, s)[1], (T, T[:, -1])),
+        "tanh_profile": (lambda p, v: host.tanh_profile(p * 1.0e3, host._TANH_VPP["ch4"], v), (p_full, T)),
+        "reduce_icon": (lambda u, d: jnp.stack(list(host.reduce_icon(u, d).values())), (flux[0], flux[1])),
+        "reduce_icon, partition": (lambda u, d, s: jnp.stack(list(host.surface_flux_partition(lims, b2g, u, d, s).values())),
+                                   (g[0], g[1], g[2])),
+        "heating": (host.radiative_heating, (flux[0], flux[1])),
+        "band_albedo": (lambda v, n: host.band_albedo(v, n, np.linspace(0.0, 1.0, 3)), (T[:, 0], T[:, 1])),
+        "reorient_3d_wrt2": (lambda x: host.reorient_3d_wrt2(x) ** 2 * order, (field,)),
+        "rearrange_bands2rrtmgp": (lambda x: host.rearrange_bands2rrtmgp(x) ** 2 * order, (field,)),
+    }
+
+
+@pytest.mark.parametrize("name", list(_switch_free()))
+def test_gradient_of_the_routines_without_a_switch(name):
+    fn, state = _switch_free()[name]
+    check_grads(fn, state, order=2, modes=("fwd", "rev"), eps=1e-4, atol=1e-6, rtol=1e-6)
+    for g in jax.grad(lambda *a: (fn(*a) ** 2).sum(), argnums=tuple(range(len(state))))(*state):
+        assert np.isfinite(np.asarray(g)).all() and np.any(np.asarray(g) != 0.0)
 
 
 def test_stability_blend_gradient():
