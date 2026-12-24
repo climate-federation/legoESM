@@ -500,8 +500,9 @@ def _dust(sw, c, hhl, hhl1, aer_dust):
     return sw.max(sw.min(ncn, _DUST_MAX), _DUST_MIN)
 
 
-def _snow_n0(sw, c, t, rho, q, w):
-    """``one_mom_calculate_ncn`` snow n0, ``isnow_n0temp = 2`` (vote E4)."""
+def icon_snow_n0(sw, c, t, rho, q, w):
+    """``one_mom_calculate_ncn`` snow n0, ``isnow_n0temp = 2`` (vote E4); also the snow n0 of
+    ``icon_radar_reflectivity.py``."""
     wt = sw.w["temperature_width_K"]
     if wt == 0:
         ztc = fmax(fmin(t - c["t0"], c["tc_max"]), c["tc_min"])
@@ -552,7 +553,7 @@ def icon_calculate_ncn(calc: IconReffCalc, consts, weight, *, q, qtot=None, ncn3
         elif h in (2, 4):
             val = c["ncn_c1"] * _exp(c["ncn_c2"] * _log(sw.safe(rho * qq, weight)))
         else:
-            zn0s = _snow_n0(sw, c, t, rho, qq, weight)
+            zn0s = icon_snow_n0(sw, c, t, rho, qq, weight)
             val = (c["ncn_c1"] * _exp(c["ncn_c3"] * _log(zn0s))
                    * _exp(c["ncn_c2"] * _log(sw.safe(rho * qq, weight))))
     elif p in (4, 5, 6, 7, 8, 9, _NCN_EXTERNAL):

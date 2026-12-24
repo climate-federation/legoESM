@@ -55,6 +55,10 @@ L_f = 3.337e5                   # Latent heat of fusion at 0C [J/kg]
 L_s = L_v + L_f                 # Latent heat of sublimation at 0C [J/kg] (2.8347e6)
 rho_water = 1000.0              # Density of liquid water [kg/m^3]
 rho_ice = 917.0                 # Density of ice [kg/m^3]
+# ICON 2026.10 mo_physical_constants.f90:124, :172, :173 (used by the radar reflectivity port)
+rho_ice_icon = 916.7            # rhoice [kg/m^3]
+K_w_icon = 0.93                 # K_w_0, dielectric factor |K|^2 of liquid water [-]
+K_ice_icon = 0.176              # K_i_0, dielectric factor |K|^2 of ice [-]
 rho_snow = 330.0                # Density of dry snow on sea ice [kg/m^3] (CICE default)
 rho_snow_land = 250.0           # Bulk density of seasonal LAND snow [kg/m^3]: SWE -> depth for
                                 # the CLM5 burial of short plants (user-chosen 2026-10-03)

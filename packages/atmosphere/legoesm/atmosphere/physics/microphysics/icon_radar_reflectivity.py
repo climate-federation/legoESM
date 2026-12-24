@@ -1,0 +1,229 @@
+"""ICON NWP radar reflectivity of the one-moment and two-moment microphysics.
+
+ORACLE.  ICON release-2026.10-public (7de853356c) ``src/atm_phy_nwp/mo_opt_nwp_reflectivity.f90``,
+compiled with gfortran 10.2 ``-O0 -ffp-contract=off``; harness, banked fixtures, translation rules
+and votes: ``.physics-validator/icon_oracle/nwp_radar_reflectivity/`` (RULES.md).
+
+WHAT.  The equivalent radar reflectivity factor Z [mm^6/m^3] of every grid cell, in linear units
+(dBZ is 10 log10 Z): Rayleigh scattering, no attenuation, Debye approximation for ice-air
+mixtures.  Z is the sixth moment of the drop size distribution, (6 / (pi rho_w))^2 times the second
+mass moment; ice, snow, graupel and hail count with the factor (rho_w/rho_ice)^2 K_ice/K_w = 0.225
+below ``t_melt`` and as water (factor 1) from ``t_melt`` upwards.  A diagnostic: nothing feeds back
+on the model state, and nothing calls this module yet.
+
+* :func:`icon_compute_field_dbz_1mom` (``compute_field_dbz_1mom``): cloud, rain, ice, snow for
+  ICON's inwp_gscp 1 and 3, graupel in addition for 2;
+* :func:`icon_compute_field_dbz_2mom` (``compute_field_dbz_2mom``): cloud, rain, ice, snow, graupel,
+  hail (inwp_gscp 4 to 8);
+* :func:`icon_dbz_1mom_constants`, :func:`icon_dbz_2mom_constants`: what ICON computes at its first
+  call and keeps in SAVE variables, plus the scalar arguments, as Python floats.  Pass the dict
+  TRACED (a jit argument), so that XLA cannot fold a division by a literal.
+
+STATUS.  This is ICON's HARD form: every IF on the state is a ``where``, and MIN / MAX keep the
+operand order gfortran emitted.  The smooth differentiable default (CLAUDE.md RULE 5) is not here
+yet: do not differentiate through this version.
+
+As in ICON:
+
+* ``q_graupel`` is ignored for inwp_gscp 1 and 3; the liquid on graupel and hail counts only when
+  both are given;
+* the rain arm of the two-moment routine tests ``q_c > q_crit``, every other threshold is ``>=``;
+* one-moment cloud ice has no lower limit of the crystal number (below one crystal per m^3 from
+  5.3 K above ``t_melt``), so its Z grows without bound in warm air.
+
+Not ported: the messages; ICON's block, column and level ranges (every cell is computed, slice the
+arrays instead); the arms a PARAMETER switches off (``isnow_n0temp`` 1 and the constant snow N0,
+``lsuper_coolw = .FALSE.``).
+
+Conventions: arrays ``[..., nlev]``, per-column droplet number ``[...]``; the routines work cell by
+cell, so the level order does not matter.  An OPTIONAL Fortran argument that is absent is ``None``.
+"""
+from __future__ import annotations
+
+import math
+
+import jax.numpy as jnp
+
+from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._icon_2mom_setup_ext import rain_mue_dm_relation
+from legoesm.atmosphere.physics.microphysics._icon_2mom_tables import fortran_gamma, moment_gamma
+from legoesm.atmosphere.physics.microphysics.icon_effective_radius import icon_snow_n0
+from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_1mom_coefficients
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    SWITCH_WIDTH_FIELDS,
+    Switches,
+    fmax_gf10,
+    fmin_gf10,
+)
+
+_CONVFAC = 1.0e18                       # m^6/m^3 -> mm^6/m^3
+_Q_CRIT_RADAR = 1.0e-8                  # threshold of ICON's only caller [kg/m^3]
+# --- compute_field_dbz_1mom: cloud droplets ---
+_N_CLOUD_MIN = 1.0e7                    # smallest droplet number used [1/kg]
+_D_C_FIX = 2.0e-5                       # mean-mass diameter without a droplet number [m]
+_CLOUD_MU = 1.0                         # second shape parameter of the droplet mass distribution
+# --- cloud ice: crystal number, Cooper (1986) ---
+_COOPER_A, _COOPER_B = 5.0, 0.304       # [1/m^3], [1/K]
+# --- rain: N0 = a exp(b mu) base^(-mu); GAMMA arguments of the 6th and 3rd diameter moments ---
+_RAIN_N0_A, _RAIN_N0_B, _RAIN_N0_BASE = 8.0e6, 3.2, 0.01
+_RAIN_M6, _RAIN_M3 = 7.0, 4.0
+# --- graupel: m = amg D^bmg and N0 ---
+_AMG, _BMG, _NOG = 169.6, 3.1, 4.0e6
+# --- snow N0: this routine's limits; the rest of the formula is icon_snow_n0's ---
+_N0S_LO, _N0S_HI, _N0S_MAX, _N0S_MIN = 0.5, 1.0e2, 1.0e9, 8.0e5
+# --- compute_field_dbz_2mom ---
+_EPS2 = 1.0e-20                         # added to the number in the mean mass [1/m^3]
+_SPECIES = ("cloud", "rain", "ice", "snow", "graupel", "hail")
+
+_HARD = Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0))   # icon_snow_n0 without smoothing
+_exp, _log = jnp.exp, jnp.log           # hooks: the oracle comparison swaps in glibc's
+
+
+def _shared_constants(rho_w, rho_ice, k_w, k_ice, t_melt, q_crit_radar):
+    """Scalars of both routines, in Fortran operation order."""
+    m, r = 6.0 / (math.pi * rho_w), rho_w / rho_ice
+    return dict(mom_fac=m * m, z_fac_ice_dry=r * r * k_ice / k_w, t_melt=t_melt,
+                q_crit=q_crit_radar)
+
+
+def icon_dbz_1mom_constants(config, *, igscp: int, rho_w: float = constants.rho_water,
+                            rho_ice: float = constants.rho_ice_icon,
+                            k_w: float = constants.K_w_icon, k_ice: float = constants.K_ice_icon,
+                            t_melt: float = constants.T_freeze,
+                            q_crit_radar: float = _Q_CRIT_RADAR) -> dict:
+    """Constants of :func:`icon_compute_field_dbz_1mom` for ICON's inwp_gscp ``igscp`` (1, 2, 3).
+
+    ``config`` is the run's one-moment configuration (``IconCloudiceConfig``,
+    ``IconGraupelConfig``, ``IconCloudice2momConfig``), the source of ``mu_rain``.  The defaults
+    are what ICON's only caller passes.  The kernel adds graupel when the dict holds its constants
+    (``igscp = 2``)."""
+    if igscp not in (1, 2, 3):
+        raise ValueError(f"inwp_gscp = {igscp!r} not implemented for DBZ calculation!")
+    g = icon_1mom_coefficients(config, igscp=igscp)     # get_params_for_dbz_calculation
+    c = _shared_constants(rho_w, rho_ice, k_w, k_ice, t_melt, q_crit_radar)
+    mom_fac, mu, gam = c["mom_fac"], g["mu_rain"], fortran_gamma
+    nor = _RAIN_N0_A * math.exp(_RAIN_N0_B * mu) * _RAIN_N0_BASE ** (-mu)
+    p_r = (_RAIN_M6 + mu) / (_RAIN_M3 + mu)
+    ams, bms = g["zams_gr"] if igscp == 2 else g["zams_ci"], g["zbms"]
+    p_s = (2.0 * bms + 1.0) / (bms + 1.0)
+    c.update(
+        n_cloud_min=_N_CLOUD_MIN,
+        x_c_fix=math.pi * rho_w / 6.0 * (_D_C_FIX * (_D_C_FIX * _D_C_FIX)),
+        z_fac_c=moment_gamma(dict(nu=g["zcnue"], mu=_CLOUD_MU), 2) * mom_fac,
+        znimax=g["znimax"], cooper_a=_COOPER_A, cooper_b=_COOPER_B,
+        p_r=p_r,
+        z_r=(nor * gam(_RAIN_M6 + mu)
+             * (math.pi * rho_w * nor * gam(_RAIN_M3 + mu) / 6.0) ** (-p_r)),
+        p_s=p_s,
+        z_s=mom_fac * (ams * ams) * gam(2.0 * bms + 1.0) * (ams * gam(bms + 1.0)) ** (-p_s),
+        snow=dict(
+            t0=t_melt, tc_max=g["n0s_tc_max"], tc_min=g["n0s_tc_min"], nnr=g["n0s_nnr"],
+            mma=[g[f"mma{i}"] for i in range(1, 11)], mmb=[g[f"mmb{i}"] for i in range(1, 11)],
+            zlog_10=g["zlog_10"], ageo_snow=ams, zn0s1=g["zn0s1"], zn0s2=g["zn0s2"],
+            n0s_fac=g["n0s_fac"], n0s_lo=_N0S_LO, n0s_hi=_N0S_HI, n0s_max=_N0S_MAX,
+            n0s_min=_N0S_MIN),
+    )
+    if igscp == 2:
+        p_g = (2.0 * _BMG + 1.0) / (_BMG + 1.0)
+        c.update(p_g=p_g, z_g=(mom_fac * (_AMG * _AMG) * _NOG * gam(2.0 * _BMG + 1.0)
+                               * (_AMG * _NOG * gam(_BMG + 1.0)) ** (-p_g)))
+    return c
+
+
+def icon_compute_field_dbz_1mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_graupel=None,
+                                igscpaer: int | None = None, n_cloud_s=None, n_cloud=None):
+    """Z [mm^6/m^3] of ICON's one-moment schemes; ``c`` from :func:`icon_dbz_1mom_constants`.
+
+    ``t`` [K], ``rho`` [kg/m^3], ``q_*`` [kg/kg] are ``[..., nlev]``.  Droplet number [1/kg]: the
+    3-D ``n_cloud`` for ``igscpaer`` (ICON's icpl_aero_gscp) 2, else the surface value ``n_cloud_s``
+    ``[...]``; when the selected one is absent, a constant droplet mass (diameter 20 um)."""
+    if "z_g" in c and q_graupel is None:
+        raise ValueError("optional argument q_graupel needed for inwp_gscp = 2 but is not present!")
+    q_crit = c["q_crit"]
+    melt = jnp.where(t < c["t_melt"], c["z_fac_ice_dry"], 1.0)
+    rho_c, rho_r, rho_i, rho_s = q_cloud * rho, q_rain * rho, q_ice * rho, q_snow * rho
+    # cloud droplets: gamma distribution of the mass
+    if igscpaer == 2:
+        number = n_cloud
+    else:
+        number = None if n_cloud_s is None else n_cloud_s[..., None]
+    x_c = c["x_c_fix"] if number is None else q_cloud / fmax_gf10(number, c["n_cloud_min"])
+    z = jnp.where(rho_c >= q_crit, c["z_fac_c"] * rho_c * x_c * _CONVFAC, 0.0)
+    # rain: gamma distribution of the diameter
+    z_rain = c["z_r"] * _exp(c["p_r"] * _log(rho_r))
+    z = jnp.where(rho_r >= q_crit, z + z_rain * _CONVFAC, z)
+    # cloud ice: all crystals have the same mass
+    n_i = fmin_gf10(c["znimax"], c["cooper_a"] * _exp(c["cooper_b"] * (c["t_melt"] - t)))
+    z_ice = melt * c["mom_fac"] * rho_i * (rho_i / n_i)
+    z = jnp.where(rho_i >= q_crit, z + z_ice * _CONVFAC, z)
+    # snow: exponential distribution, N0 of Field et al. (2005)
+    snow = rho_s >= q_crit
+    zn0s = icon_snow_n0(_HARD, c["snow"], t, rho, q_snow, snow)
+    hlp = c["z_s"] * _exp((1.0 - c["p_s"]) * _log(zn0s))
+    z_snow = hlp * _exp(c["p_s"] * _log(rho_s)) * melt
+    z = jnp.where(snow, z + z_snow * _CONVFAC, z)
+    if "z_g" in c:                      # graupel: exponential distribution with a constant N0
+        rho_g = q_graupel * rho
+        z_grau = c["z_g"] * _exp(c["p_g"] * _log(rho_g)) * melt
+        z = jnp.where(rho_g >= q_crit, z + z_grau * _CONVFAC, z)
+    return z
+
+
+def icon_dbz_2mom_constants(coefficients, *, rho_w: float = constants.rho_water,
+                            rho_ice: float = constants.rho_ice_icon,
+                            k_w: float = constants.K_w_icon, k_ice: float = constants.K_ice_icon,
+                            t_melt: float = constants.T_freeze,
+                            q_crit_radar: float = _Q_CRIT_RADAR) -> dict:
+    """Constants of :func:`icon_compute_field_dbz_2mom`.
+
+    ``coefficients`` is the flat dict of the two-moment setup: ``_icon_2mom_tables.COEFFICIENTS``
+    (ICON's defaults, inwp_gscp 4) or ``two_moment_mcrph_init(...)["coefficients"]`` of the run; its
+    ``<species>_coeffs_c_z`` is ICON's ``moment_gamma(<species>, 2)``.  The other defaults are what
+    ICON's only caller passes."""
+    c = _shared_constants(rho_w, rho_ice, k_w, k_ice, t_melt, q_crit_radar)
+    for sp in _SPECIES:
+        c.update({f"{sp}_x_min": coefficients[f"{sp}_x_min"],
+                  f"{sp}_x_max": coefficients[f"{sp}_x_max"],
+                  f"{sp}_z_fac": coefficients[f"{sp}_coeffs_c_z"] * c["mom_fac"]})
+    c.update({k: coefficients[k] for k in ("rain_a_geo", "rain_b_geo")})
+    c.update({k: coefficients[f"rain_coeffs_{k}"]
+              for k in ("cmu0", "cmu1", "cmu2", "cmu3", "cmu4")})
+    return c
+
+
+def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_graupel, q_hail,
+                                n_cloud, n_rain, n_ice, n_snow, n_graupel, n_hail,
+                                luse_mu_dm_rain: bool, ql_graupel=None, ql_hail=None):
+    """Z [mm^6/m^3] of ICON's two-moment scheme; ``c`` from :func:`icon_dbz_2mom_constants`.
+
+    ``t`` [K], ``rho`` [kg/m^3], ``q_*`` [kg/kg] and ``n_*`` [1/kg] are ``[..., nlev]``; ``ql_*``
+    [kg/kg] is the liquid water on graupel and hail (inwp_gscp 7).  ``luse_mu_dm_rain``: outside
+    cloud water the rain shape follows the mu-D relation of Seifert (2008)."""
+    q_crit = c["q_crit"]
+    if ql_graupel is not None and ql_hail is not None:
+        q_graupel, q_hail = q_graupel + ql_graupel, q_hail + ql_hail
+    q, x = {}, {}
+    for sp, mass, number in zip(_SPECIES,
+                                (q_cloud, q_rain, q_ice, q_snow, q_graupel, q_hail),
+                                (n_cloud, n_rain, n_ice, n_snow, n_graupel, n_hail)):
+        q[sp] = fmax_gf10(mass, 0.0) * rho
+        n = fmax_gf10(number, 0.0) * rho
+        x[sp] = fmin_gf10(fmax_gf10(q[sp] / (n + _EPS2), c[f"{sp}_x_min"]), c[f"{sp}_x_max"])
+
+    def term(sp, z_fac):                # one species, 0 below the threshold
+        return z_fac * q[sp] * jnp.where(q[sp] < q_crit, 0.0, x[sp])
+
+    z = term("cloud", c["cloud_z_fac"])
+    z_fac_r = c["rain_z_fac"]
+    if luse_mu_dm_rain:
+        d_r = c["rain_a_geo"] * _exp(c["rain_b_geo"] * _log(x["rain"]))
+        mu = rain_mue_dm_relation(c, d_r, None)
+        # M6 M0 / M3^2 of a gamma distribution of the diameter with shape mu
+        num = c["mom_fac"] * (mu + 6.0) * (mu + 5.0) * (mu + 4.0)  # coeff-ok: moment ratio
+        z_fac_mu = num / ((mu + 3.0) * (mu + 2.0) * (mu + 1.0))
+        z_fac_r = jnp.where(q["cloud"] > q_crit, z_fac_r, z_fac_mu)
+    z = z + term("rain", z_fac_r)
+    melt = jnp.where(t < c["t_melt"], c["z_fac_ice_dry"], 1.0)
+    for sp in _SPECIES[2:]:
+        z = z + term(sp, c[f"{sp}_z_fac"]) * melt
+    return z * _CONVFAC
