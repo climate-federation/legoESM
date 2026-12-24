@@ -78,7 +78,8 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 | Q5 | With more than 31501 numbers per scale (nend = 250 and nstart < 18; or 178 or more Fourier modes) init writes past the end of its local array (:119, :295). | read: arithmetic; not run |
 | Q6 | A uniform of exactly 0 in the FIRST position of a Box-Muller pair gives log(0): both normals of the pair become infinite or NaN, and so does every coefficient that uses them, for the rest of the run (0 in the second position is harmless, and so is a pair whose normals are not used, Q4). RANDOM_NUMBER may return 0 (values are multiples of 2**-24). | bank: `kernel_box_muller`, 15 infinities and 1 NaN from the 8 pairs with first value 0 |
 | Q7 | The Fourier sum skips a mode unless its real OR imaginary part is larger than +1e-16 (:464): the test has no absolute value, so every mode with two negative parts is left out, a quarter of them on average. | bank: `fou_tall_box` 109 of 450, `fou_two_patterns_two_scales` 346 of 1350 |
-| Q8 | The variance of the map is far below the namelist's "variance in grid point space": with spherical harmonics it is variance * R / (8 pi), R = the share of the spectrum, summed over degrees 1 to 250, that lies in the band kept (standard deviation 0.20 for a variance of 1 and R = 1); with Fourier modes variance * 0.75 / (64 pi^2) (0.034), the 0.75 from Q7. | arithmetic: sum over m of P^2 = (2n+1)/(4 pi), which the banked degree-60 values satisfy to 4e-14, and the 2 of :227; :218 and the mean 1/2 of the products of sines and cosines. Bank, rms over cells and calls, variance 1: 0.17 to 0.20 in the five spherical cases with a wide band, 0.08 in `sph_short_capped` (cut at 250), 0.018 and 0.032 with Fourier modes |
+| Q8 | The variance of the map is far below the namelist's "variance in grid point space": with spherical harmonics it is variance * R / (8 pi), R = the share of the spectrum, summed over degrees 1 to 250, that lies in the band kept (standard deviation 0.20 for a variance of 1 and R = 1); with Fourier modes the mean square over the box and over many draws is variance * 0.75 / (64 pi^2) (root 0.034), where the 0.75 comes from Q7 as long as few coefficients are as small as 1e-16. At a single
+point it differs from that mean (twice as large at the corner where the phases are 0), and because modes with two negative parts are left out the map does not have mean zero either. | arithmetic: sum over m of P^2 = (2n+1)/(4 pi), which the banked degree-60 values satisfy to 4e-14, and the 2 of :227; :218 and the mean 1/2 of the products of sines and cosines. Bank, rms over cells and calls, variance 1: 0.17 to 0.20 in the five spherical cases with a wide band, 0.08 in `sph_short_capped` (cut at 250), 0.018 and 0.032 with Fourier modes |
 | Q9 | A second init (ICON's incremental analysis update calls it twice) draws new coefficients but does not reset `ntime`, so the calling interval keeps its phase. | bank: `sph_reinit` |
 | Q10 | :308 reads `gcoeff(m,n,j)` where :305 wrote `gcoeff(m,n,jj)`. Harmless: the value depends on the scale only, so all patterns of a scale hold the same number (the scouting report called this wrong for more than one pattern; it is not). | read; `fou_two_patterns_two_scales` |
 | Q11 | `rcoeff` is allocated down to the smallest `nstart(1:spg_num)`, which includes entries never set when there are fewer scales than patterns (:266). Only the array's extent depends on it. | bank keeps the rows of the set scales |
@@ -110,9 +111,11 @@ every init and step and the pattern after every synthesis. 12 cases with spheric
 Cells: 36 on the globe (both poles, equator, both sides of the date line, 1e-7 rad from a pole; 16 with five scales, 12 with the wide bands), 36 in the box (four
 corners first). Kernels: `kernel_box_muller` (all 64 pairs of 0, 2**-24, 2**-23, 0.25, 0.5, 0.75, 1-2**-23, 1-2**-24, then 400 values; and one packing of 100 uniforms),
 `kernel_plmon` (degree 0, 1, 2, 10, 60 at 12 arguments, 250 at 3; the two options ICON does not use; four error codes; the index for degree <= 12).
-File layout: see the head of `run_oracle.py`. The uniforms are banked because a gate proves they are ICON's: after each drawing call the generator is set back, the
-same number of values is drawn, and the end state must equal the state ICON left (same start, same number: the same stream, in stream order). That every value sits
-where the layout says is checked for each init: the signs of all coefficients, real and imaginary, equal the signs of ICON's own Box-Muller normals of the banked uniforms. The seed is the one ICON prints (`iseed = ...`, message level above 5, therefore
+File layout: see the head of `run_oracle.py`. `rcoeff`, `sigma` and `gcoeff` are 0 outside the band of their scale (ICON sets the whole arrays to 0 first, :275-276, :282-283); `set_messages` counts ICON's messages
+with init at level 6 or more, whatever `set_msg_level` says. The uniforms are banked because a gate proves they are ICON's: after each drawing call the generator is set back, the
+same number of values is drawn, and the end state must equal the state ICON left (same start, same number: the same stream, in stream order). The layout
+(block by block, n then m, real parts first) is checked for each init by signs: every non-zero real and imaginary part has the sign of the ICON Box-Muller normal at its place. This is a consistency check:
+it does not look at the numbers drawn but not used (Q4), and values of the same sign could be exchanged unseen; the bitwise port (stage B) settles that. The seed is the one ICON prints (`iseed = ...`, message level above 5, therefore
 init always runs with level 6 or more).
 
 ## Evidence
@@ -125,8 +128,10 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_pattern_g
   library has the same sha256 as the oracle (`lib_oracle`, `lib_r8` in the manifest): no result depends on the kind of a default-real number. "chk" has all run-time
   checks and signalling-NaN initialisation of local reals.
 - Visibility flag: `[plain] RESULT compare BITWISE: 17 arrays of 19 cases equal, 0 differ (arrays out_spg* only)`: the module compiled without `-DPRIVATE=PUBLIC` gives the same 17 series of patterns.
-- `-fdefault-real-8` alone (information, not a gate): 16 of 682 arrays differ, only Legendre values (at most 1.5e-12 at degree 250) and patterns made from them (at most 1.3e-14):
+- `-fdefault-real-8` alone (information, not a gate): 16 of 682 arrays differ, only Legendre values (at most 1.5e-12 at degree 250) and patterns made from them (at most 1.9e-14):
   that flag turns `DBLE()` in `mo_math_legendre.f90` into REAL(16).
+- The runner's own refusals can fail (job 11942251, `planted_gates.sh` in the log directory, one planted error each in a copy of `run_oracle.py`): imaginary parts read one place late, one pair of uniforms too few,
+  a band one degree too narrow, a held pattern taken as computed, a cell range one off: each ends with rc=1 and no file; the unchanged copy writes its file.
 - The gates can fail: see the bank gate above; and in the first run (job 11941978, 937ccd5781) the packing fixture was not seeded and every control reported it, `RESULT compare FAILED: 642 arrays of 18 cases
   equal, 3 differ`, `GATE FAILED: compare cov`, `ORACLE_JOB_FAILED`.
 
@@ -161,23 +166,23 @@ Stage A, prompt `vote_A_body.md`, answers `vote_A_glm.out`, `vote_A_codex.out` (
 | D10 | contents of the bank (a) / other (b) | a | a | b | a; codex's two additions (initial pattern array, only the scales that are set) were adopted |
 | D11 | measure `_compute_legendre`, port `PlmON` if not bitwise (a) / other (b) | a | a | a | a |
 
-Closing vote, details chosen while building (prompt `review_A_body.md`; answers `review_A_codex.out` job 11942118, `review_A2_glm.out`):
+Closing vote, details chosen while building (prompt `review_A2_body.md`; answers `review_A_codex.out` job 11942118, `review_A2_codex.out` job 11942150, `review_A2_glm.out`):
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| U1 | input ranges, seeds, cells, boxes as in `fixtures.py`: keep (a) / change (b) | a | pending | a | pending |
-| U2 | init runs at message level 6 or more, the printed seed is read back: keep (a) / change (b) | a | pending | a | pending |
-| U3 | `fou_threshold` with variance 1e-28 instead of 1e-30: keep (a) / change (b) | a | pending | a | pending |
-| U4 | extra case with the settings of ICON's own test: keep (a) / drop (b) | a | pending | a | pending |
-| U5 | extra builds "chk" (gate) and "r8q" (information): keep (a) / change (b) | a | pending | a | pending |
-| U6 | the runner's own refusals (band, finite, range, held pattern, generator state): keep (a) / change (b) | a | pending | a | pending |
-| U7 | coefficients banked for the rows of the scales that are set: keep (a) / change (b) | a | pending | a | pending |
-| U8 | names, contents, 2.4 MB: keep (a) / change (b) | a | pending | b | pending |
-| U9 | the case with subnormal coefficients stays (a) / drop (b) | a | pending | a | pending |
+| U1 | input ranges, seeds, cells, boxes as in `fixtures.py`: keep (a) / change (b) | a | a | a | a |
+| U2 | init runs at message level 6 or more, the printed seed is read back: keep (a) / change (b) | a | a | a | a |
+| U3 | `fou_threshold` with variance 1e-28 instead of 1e-30: keep (a) / change (b) | a | a | a | a |
+| U4 | extra case with the settings of ICON's own test: keep (a) / drop (b) | a | a | a | a |
+| U5 | extra builds "chk" (gate) and "r8q" (information): keep (a) / change (b) | a | a | a | a |
+| U6 | the runner's own refusals (band, finite, range, held pattern, generator state): keep (a) / change (b) | a | a | a | a |
+| U7 | coefficients banked for the rows of the scales that are set: keep (a) / change (b) | a | a | a | a |
+| U8 | names, contents, 2.4 MB: keep (a) / change (b) | a | a | a | a |
+| U9 | the case with subnormal coefficients stays (a) / drop (b) | a | a | a | a |
 
-codex's U8 = b asked for one correction, the message count, which is done.
+codex first voted U8 = b, asking for one correction of the bank (the message count); after it was made codex voted a.
 
-Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. UNASKED: none.
+Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
 ## Review record
 
@@ -186,10 +191,16 @@ do, corrected; (3) Q6: only the first value of a pair can poison, corrected; (4)
 corrected; (6) the replay proves the stream but not the layout: a check of the signs of all first coefficients against ICON's normals was added; (7) the census counted mixed signs as negative: fixed (185 to 180,
 347 to 346); (8) drifted line numbers corrected. GLM's copy of round 1 was withdrawn unsent.
 
+Round 2 at 60e9c032bc, codex (job 11942150): FIX, three texts: the largest pattern difference of `-fdefault-real-8` alone is 1.9e-14, not 1.3e-14; Q8 for Fourier modes holds in the mean over the box, not at a point;
+the sign check is a consistency check, not a proof of the layout. All three corrected. "No oracle or bank defect found."
+Round 2, GLM: SHIP, on condition that :305 writes `gcoeff(m,n,jj)`: it does (`gcoeff(m,n,jj) = fzero(j)*EXP(...)`, and :308 reads `gcoeff(m,n,j)`), so Q10 stands. Its other remarks: `sigma` and `gcoeff` are zero outside a
+scale's band because ICON sets the whole arrays to zero (:275-276, :282-283), not by chance, the same holds for `rcoeff`; `oracle_box` runs in a fresh process, so no message level is left over from another case; the
+constants come from the real `mo_math_constants` and `mo_physical_constants`, not from stubs, and are banked as `const_*`; the cases of its UNCOVERED list are listed. No change of code needed.
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done: harness, bank, controls, coverage (jobs above), review below.
+- Stage A done: harness, bank, controls, coverage (jobs above), two review rounds (above). Harness and bank unchanged since 39bc4c2f9f, the commit of the last oracle job 11942137.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Next, stage B: the hard port. Inputs: namelist values, box, latitudes and longitudes (static), uniforms (array). Carry: `rcoeff`, `ntime`. Watch T2 (two kinds of `phi`), T3 (complex products), T5 (order of
   sums), T8 (subnormal numbers: measure whether XLA flushes them), Q4 (length of the draw). glibc's single-precision `expf`, `cosf`, `sinf`, `logf` and double `exp` have to be swapped in for a bitwise comparison.
@@ -197,7 +208,7 @@ corrected; (6) the replay proves the stream but not the layout: a check of the s
 - Open votes: none.
 
 OPEN FOR COORDINATOR:
-1. Q8: the realised variance is about 25 times (spherical harmonics) and 850 times (Fourier) smaller than the namelist's; a user of the kernel has to know. The hard form stays ICON's.
+1. Q8: the realised variance is about 25 times smaller than the namelist's with spherical harmonics (whole spectrum kept), and with Fourier modes about 840 times smaller in the mean over the box; a user of the kernel has to know. The hard form stays ICON's.
 2. Q6: a uniform of exactly 0 can poison a run in ICON (about one step in 27000 with the default 631 pairs per step: arithmetic, 631 / 2**24). The port's uniforms are an input; whether the
    default form should guard against 0 is a decision for stage C.
 3. Q5 and Q3 are defects of ICON (write past an array; test of a variable never set); worth a note to the ICON developers, not our port.
