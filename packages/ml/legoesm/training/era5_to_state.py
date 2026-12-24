@@ -2051,6 +2051,90 @@ def era5_to_mpas_carry(
     )
 
 
+def pressure_level_inventory(plev, q, p_s, area, *, p_top=0.0):
+    """Diagnostic dry-air/vapour [kg] between p_top and p_s.
+
+    Reference convention: q linear in pressure between supplied levels,
+    held beyond their range; boundary q uses the ingestion's log-p sampler.
+    Integrates trapezoids via column_mass_integral, excluding underground
+    levels. This is a pressure-level reconstruction, not ERA5 model-level
+    truth; no condensate is supplied by ERA5Slice.
+    """
+    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.diagnostics.water_budget import area_integral
+    p_s, q = jnp.asarray(p_s), jnp.asarray(q)
+    top = jnp.broadcast_to(jnp.asarray(p_top), p_s.shape)
+    levels = jnp.asarray(plev)
+    nodes = jnp.clip(jnp.broadcast_to(levels, q.shape), top[..., None], p_s[..., None])
+    nodes = jnp.concatenate([top[..., None], nodes, p_s[..., None]], axis=-1)
+    values = interp_pressure_to_sigma(q, levels, p_s, None, p_full=nodes)
+    dp = jnp.diff(nodes, axis=-1)
+    water = column_mass_integral(0.5 * (values[..., :-1] + values[..., 1:]),
+                                 p_s, None, dp=dp)
+    air = column_mass_integral(jnp.ones_like(dp), p_s, None, dp=dp)
+    area = jnp.asarray(area)
+    return {"dry_air_kg": float(area_integral(air - water, area)),
+            "water_vapour_kg": float(area_integral(water, area))}
+
+
+def era5_icon_inventory(era5, grid, metrics, native, tracer_names, *, moist):
+    """Read-only startup inventories and telescoping attribution for ICON-NH.
+
+    Source and regridded references span p=0 to their own terrain. The
+    finite-lid reference uses the model's interface heights. Its remaining
+    difference from native rho*dz combines height-point humidity sampling,
+    hypsometric approximation and discrete hydrostatic adjustment; it is
+    NOT an isolated estimate of any one of these. Water here is vapour in
+    the source, all named water-mass species in the model (condensates zero
+    at this start). Dry runs intentionally discard source humidity.
+    """
+    from legoesm.core.conservation import WATER_MASS_SPECIES
+    from legoesm.grids.conservative_regrid import cell_edges_1d
+    from legoesm.grids.regridding import (
+        cell_edges_from_centers, compute_latlon_to_voronoi_weights, regrid_scalar)
+    from legoesm.atmosphere.dynamics.gcm.icon_nh import total_mass, tracer_mass
+    lat_edges = np.clip(cell_edges_from_centers(era5.lat), -np.pi / 2, np.pi / 2)
+    # ERA5Slice is a global source; include the polar caps for Gaussian rows too.
+    orientation = np.sign(era5.lat[-1] - era5.lat[0])
+    lat_edges[0], lat_edges[-1] = -orientation*np.pi/2, orientation*np.pi/2
+    lon_order = np.argsort(era5.lon)
+    lon_edges = cell_edges_1d(np.asarray(era5.lon)[lon_order], periodic_lon=True)
+    source_area = (grid.radius ** 2 * np.abs(np.diff(np.sin(lat_edges)))[:, None]
+                   * np.diff(lon_edges)[np.argsort(lon_order)][None, :])
+    weights = compute_latlon_to_voronoi_weights(
+        era5.lat, era5.lon, np.asarray(grid.cell_lat), np.asarray(grid.cell_lon))
+    q = np.asarray(regrid_scalar(jnp.asarray(era5.q), weights))
+    ps = np.asarray(regrid_scalar(jnp.asarray(era5.p_s), weights))
+    interfaces = era5_to_height_columns(
+        era5, grid.cell_lat, grid.cell_lon, metrics.topography, metrics.z_ifc, moist=moist)
+    area = np.asarray(grid.cell_area)
+    stages = {"source_full": pressure_level_inventory(
+                  era5.plev_Pa, era5.q, era5.p_s, source_area),
+              "horizontal": pressure_level_inventory(era5.plev_Pa, q, ps, area),
+              "humidity_floor": pressure_level_inventory(
+                  era5.plev_Pa, np.maximum(q, 0), ps, area),
+              "terrain": pressure_level_inventory(
+                  era5.plev_Pa, np.maximum(q, 0), interfaces["p"][:, -1], area),
+              "finite_lid": pressure_level_inventory(
+                  era5.plev_Pa, np.maximum(q, 0), interfaces["p"][:, -1], area,
+                  p_top=interfaces["p"][:, 0])}
+    masses = np.asarray(tracer_mass(native, grid, metrics)) if native.tracers is not None else []
+    water = sum(float(masses[i]) for i, name in enumerate(tracer_names)
+                if name in WATER_MASS_SPECIES)
+    stages["model"] = {"dry_air_kg": float(total_mass(native, grid, metrics)) - water,
+                        "water_vapour_kg": water}
+    differences = {}
+    previous = stages["source_full"]
+    for name in ("horizontal", "humidity_floor", "terrain", "finite_lid", "model"):
+        differences[name] = {key: stages[name][key] - previous[key] for key in previous}
+        previous = stages[name]
+    return {"reference": "global midpoint-cell areas; pressure-linear-q; log-p boundary sampling; source p_top=0; vapour only",
+            "moist": moist, "nlev": metrics.nlev, "n_cells": grid.n_cells,
+            "area_m2": float(area.sum()), "stages": stages, "increments_kg": differences,
+            "model_minus_source_kg": {key: stages["model"][key] - stages["source_full"][key]
+                                      for key in previous}}
+
+
 def era5_to_height_columns(era5: ERA5Slice, lat, lon, z_s, z_target, *,
                            moist: bool) -> dict:
     """ERA5 pressure levels -> columns on HEIGHT levels (a height-based core,

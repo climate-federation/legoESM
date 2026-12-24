@@ -800,7 +800,7 @@ def fill_missing_nearest_valid(
     return filled
 
 
-def _cell_edges(centers):
+def cell_edges_from_centers(centers):
     """Cell edges (n+1) from 1-D cell centres (works for ascending or descending)."""
     c = np.asarray(centers, dtype=np.float64)
     mid = 0.5 * (c[:-1] + c[1:])
@@ -837,9 +837,9 @@ def _latlon_overlap_weights(src_lat, src_lon, tgt_lat, tgt_lon):
     :func:`conservative_latlon_regrid_weights`.
     """
     def _sin_lat_edges(lat):
-        return np.sin(np.deg2rad(np.clip(_cell_edges(lat), -90.0, 90.0)))
+        return np.sin(np.deg2rad(np.clip(cell_edges_from_centers(lat), -90.0, 90.0)))
     w_lat = _overlap_matrix(_sin_lat_edges(src_lat), _sin_lat_edges(tgt_lat))
-    w_lon = _overlap_matrix(_cell_edges(src_lon), _cell_edges(tgt_lon), periodic_span=360.0)
+    w_lon = _overlap_matrix(cell_edges_from_centers(src_lon), cell_edges_from_centers(tgt_lon), periodic_span=360.0)
     return w_lat, w_lon
 
 

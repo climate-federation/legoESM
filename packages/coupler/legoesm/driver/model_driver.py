@@ -13702,10 +13702,10 @@ class ModelDriver:
         cfg = self.config
         if not cfg.ic_path:
             raise ValueError("ic='era5' needs ic_path")
-        col = era5_to_height_columns(
-            load_era5_ic(cfg.ic_path, cfg.start_year,
-                         allow_flat_phis=cfg.era5_allow_flat_phis),
-            lat, lon, z_s, z_target, moist=moist)
+        source = load_era5_ic(cfg.ic_path, cfg.start_year,
+                              allow_flat_phis=cfg.era5_allow_flat_phis)
+        col = era5_to_height_columns(source, lat, lon, z_s, z_target, moist=moist)
+        col["era5_source"] = source
         logger.info(
             "  ERA5 IC on height levels: %s year %s; %d of %d points above the "
             "store's top level (held constant); lowest-level p [%.0f, %.0f] Pa",
