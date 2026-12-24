@@ -4,8 +4,8 @@
   the oracle XLA flags and glibc's ``exp``; seven one-site mutants of the port are noticed.
 * GAP: each width at its default (the other 0) against the hard form, per fixture column,
   stored in ``icon_aes_droplet_number_smooth_gaps.json`` (``port/smooth_gaps.py --write``).
-* GRADIENT: ``check_grads`` inside each smoothing band at the default, finite everywhere, no
-  jump of value or slope across a band.
+* GRADIENT: ``check_grads`` inside each smoothing band at the default, finite at 12 pressures
+  including 0 and both switch points, no jump of value or slope across a band.
 """
 import inspect
 import json
@@ -150,8 +150,8 @@ def test_gradient_through_each_switch(p_band, cfg, scale, land):
 @pytest.mark.parametrize("lo, hi, cfg", [(78000.0, 80500.0, DEFAULT), (9890.0, 10110.0, EDGES._replace(cn1sea=0.0))])
 @pytest.mark.parametrize("land", [True, False])
 def test_default_is_c1_across_both_bands(lo, hi, cfg, land):
-    """No jump of value or slope inside a band or at its edges (78415.8, 80000; 9900.5, 10100.5 Pa):
-    between two grid points the slope changes by 0.14 % of its maximum or less, at a kink by 26 % or more."""
+    """No jump of value or slope inside a band or at its edges (about 78416, 80000; 9900.5, 10100.5 Pa):
+    between two grid points the slope changes by less than 0.15 % of its maximum, at a kink by more than 25 %."""
     p = jnp.linspace(lo, hi, 4001)
     n = np.asarray(_column(p, land, cfg))
     g = np.asarray(jax.grad(lambda p: _column(p, land, cfg).sum())(p))
@@ -160,8 +160,9 @@ def test_default_is_c1_across_both_bands(lo, hi, cfg, land):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_gradient_is_finite_at_every_pressure(dtype):
-    """Including p = 0, both switch points and their neighbours in ``dtype``."""
+def test_gradient_is_finite_at_twelve_pressures(dtype):
+    """p = 0 and next to it, both switch points with their neighbours in ``dtype``, one point
+    inside each band, sea level."""
     edge = [np.nextafter(dtype(x), dtype(y)) for x in (1e4, 8e4) for y in (0.0, x, 1e6)]
     p = jnp.array([0.0, np.finfo(dtype).tiny, 1e-3, *edge, 9990.0, 79000.0, 101325.0], dtype)
     for cfg in (DEFAULT, EDGES):

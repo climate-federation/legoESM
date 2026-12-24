@@ -13,7 +13,9 @@ scheme or radiation path of this repo calls it.
 Hard form.  Both widths 0 (:data:`ICON_AES_DROPLET_NUMBER_HARD_LIMIT`) is ICON's expression in
 ICON's evaluation order, bitwise equal to the compiled routine on the banked fixtures with
 glibc's ``exp`` (hook ``_exp``) and the XLA flags of the oracle test
-(``.physics-validator/icon_oracle/aes_phy_diag_helpers/RULES.md``).
+(``.physics-validator/icon_oracle/aes_phy_diag_helpers/RULES.md``).  With JAX's own ``exp``,
+which is what a caller gets, and default XLA flags, 228 of the 7680 fixture cells differ from
+ICON, by at most 7.25e-16 relative (job 11936434).
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Pressure is traced, so both switches on it are
 smooth; the land / glacier selection is a static surface mask and stays exact.
@@ -23,7 +25,7 @@ smooth; the land / glacier selection is a static surface mask and stays exact.
 * ``limiter_rel_width``: ``MIN(8, 80000/p)`` is written ``80000 / max(p, 10000)``, the same
   number for ``p > 0``, with a C1 max; value and derivative are finite at ``p = 0``.
 
-KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, table
+KNOWN DIFFERENCES of the default from the hard form (relative, per cell; job 11932081, table
 ``tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json``):
 
 * ``comparison_rel_width``: up to 0.94 % more droplets over land and 0.79 % over sea with
@@ -32,12 +34,12 @@ KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, ta
 * ``limiter_rel_width``: no bit changes with ICON's numbers, because the capped term is
   4e-28 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (9.6e-20 m-3 on land in
   ``dn_edges``) and it is up to 37.5 % larger, at 10000 Pa; zero
-  outside 9900.5-10100.5 Pa.
+  outside 9900.49-10100.51 Pa.
 * A negative pressure takes the cap here; ICON squares the negative ratio (kept at width 0).
 * Non-finite pressure: NaN and +inf give ``cn2``, as in ICON; -inf gives NaN, where ICON gives
   ``1e6 (cn1 + (cn2 - cn1) e)`` (job 11932966).
-* The result still lies between ``cn1`` and ``cn2`` and still never decreases with pressure when
-  ``cn2 > cn1``.
+* Except at -inf, the result still lies between ``cn1`` and ``cn2`` and, when ``cn2 > cn1``, still
+  never decreases with pressure (to rounding).
 """
 from __future__ import annotations
 

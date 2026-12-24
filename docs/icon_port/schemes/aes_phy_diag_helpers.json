@@ -20,7 +20,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "icon_aes_droplet_number.icon_aes_droplet_number: prescribed cloud droplet number (land / sea numbers at p >= 800 hPa, exp(1 - min(8, 80000/p)^2) decay aloft); hard limit bitwise on 4 fixture cases (7680 cells), smooth default with recorded gaps for both switches on pressure; standalone kernel, not wired"
+   "note": "icon_aes_droplet_number.icon_aes_droplet_number: prescribed cloud droplet number (land / sea numbers at p >= 800 hPa, exp(1 - min(8, 80000/p)^2) decay aloft); hard limit bitwise on 4 fixture cases (7680 cells) with glibc's exp and fixed XLA flags, smooth default with recorded gaps for both switches on pressure; standalone kernel, not wired"
   },
   {
    "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
