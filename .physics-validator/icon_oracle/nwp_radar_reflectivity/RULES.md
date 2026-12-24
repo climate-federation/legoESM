@@ -228,9 +228,9 @@ codex, second look: six of the seven fixes hold; FIX for these, all changed in a
 
 codex, third look (job 11933291 on dba248ac66, answer `reviewA3_codex.out`): the other fixes hold; FIX for three details, all changed in
 the next commit: the manifest check now compares the harness file names too, the claim about the init build is limited to what it
-tests, and the largest fixture value is corrected.
+tests, and the largest fixture value is corrected. codex, closing look (job 11933345 on d45e11036f, answer `reviewA4_codex.out`): SHIP.
 
-GLM: SHIP, no bug. Its points:
+GLM: SHIP on 9a5be81dde, no bug; the later harness edits were not sent to it again. Its points:
 
 | finding | answer |
 |---|---|
@@ -247,7 +247,9 @@ Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/p
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
 
 Done: stage A. The bank comes from job 11933320. A later normal run compares itself with the committed bank:
-@VERIFY@
+job 11933344 on d45e11036f: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`, `banked manifest: fixture, harness, ICON
+file and oracle library hashes agree with this run`, `0 of 5 banked listings differ from this run`, `ORACLE_JOB_DONE`. Later commits touch only
+this file.
 
 Next: stage B, the hard-form port.
 1. Where: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/` (both routines read the constants of the ICON schemes there).
