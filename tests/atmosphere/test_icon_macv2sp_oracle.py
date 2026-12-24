@@ -181,6 +181,17 @@ def test_interfaces_select_the_week_icon_selects(variant, table, bank):
             np.testing.assert_allclose(got_ratio, ratio, rtol=1e-11, err_msg=str(date))
 
 
+def test_nwp_week_ignores_the_time_of_day(table, bank):
+    """ICON's NWP variant takes the day of the year only (:209-212): one second before its end each day has the
+    weights that compiled ICON returned for its start.  (The AES variant counts the seconds.)"""
+    z = bank["synthetic"]
+    days = [(k, cp.date(d)) for k, d in enumerate(z["in_dates_nwp"]) if d[0] == 2005 and d[3] == 0]
+    assert len(days) == 365
+    for k, day in days:
+        for got, name in zip(sp.nwp_set_time_weight(table, (*day[:3], 86399)), ("", "_bg"), strict=True):
+            np.testing.assert_array_equal(got, z[f"out_nwp_time_weight{name}"][k], err_msg=str(day))
+
+
 def test_background_factors_enter_only_the_background(table, bank):
     """f3, f4 are ICON's copies of f1, f2, equal in every ICON call.  With f3 = f4 = 0 the background column is
     0.02 and the ratio is LOG(1000 (plumes + 0.02) + 1) / LOG(21); with f1 = f2 = 0 there are no plumes.  The

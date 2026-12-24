@@ -182,7 +182,8 @@ def main():
     a = ap.parse_args()
     m = load_mutant(a.mutant) if a.mutant else port
     use_glibc(m)
-    sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    sha = subprocess.run(["git", "-C", str(HERE), "describe", "--always", "--abbrev=40", "--exclude=*", "--dirty=-dirty"],
+                         capture_output=True, text=True, check=True).stdout.strip()   # "-dirty": not the commit's own files
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"glibc {platform.libc_ver()[1]} node {platform.node()}")
     if a.mutant:
