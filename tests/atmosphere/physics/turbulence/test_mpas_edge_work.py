@@ -96,7 +96,7 @@ def test_mass_neutral_hybrid_and_jit_grad(native):
     with patch.object(bridge,'get_turbulence_fn',lambda cfg:('louis',kernel,cfg.louis)):
         fn=bridge.make_turbulence_physics(TurbulenceConfig(scheme='louis'),'mpas',dt=dt)
         out,_=fn(s,mesh,coord)
-        compiled,_=jax.jit(fn)(s,mesh,coord)
+        compiled,_=jax.jit(lambda state:fn(state,mesh,coord))(s)
     # Reuse the production adjoint's mass projection, not a second formula.
     expected=cell_vector_to_edge_normal(du,dv,mesh,dp_cell=mass)
     np.testing.assert_allclose(out.du_dt.data,expected,rtol=1e-14,atol=1e-15)
