@@ -372,6 +372,20 @@ def test_level_weights():
     np.testing.assert_array_equal(cp._first((test > 0.3).astype(float), 4), jax.nn.one_hot(one_hot, 5))
 
 
+@pytest.mark.parametrize("widths", [sg.DEFAULT, {}], ids=["default", "hard"])
+def test_snowfall_limit_of_two_equally_warm_levels(widths):
+    """ICON interpolates between the first warm level and the one above it.  If the first level searched and the one above it are
+    equally warm that is a division by 0, and the default gives ICON's -Inf too, not a plausible height.  Equally cold levels
+    inside the band give the height of the level."""
+    t, p, q = jnp.array([290.0, 290.0, 280.0]), jnp.array([8.0e4, 8.0e4, 9.0e4]), jnp.array([8.0e-3, 8.0e-3, 4.0e-3])
+    hhl = jnp.array([3000.0, 2000.0, 1000.0, 0.0])
+    config = cp.IconCapeParcelConfig(**{**HARD, **widths})
+    wet = float(cp._wet_bulb_C(t, p, q, config)[1])
+    assert np.isneginf(cp.icon_snowfall_limit(t, p, q, hhl, hhl, config._replace(wbl_C=wet - 1.0)))
+    just_below = cp.icon_snowfall_limit(t, p, q, hhl, hhl, config._replace(wbl_C=wet + 0.05))
+    assert just_below == (1500.0 if widths else cp.ICON_MISSING_SNOWLMT)
+
+
 LCL_GAP = {"T = T_dew": [0.0033312333770254554, 0.0014273214886770802],            # [K] at 0.3 and 0.7 of the band
            "T_dew = 57 K": [0.014640711256781458, 0.006273515089063153]}
 
