@@ -118,10 +118,10 @@ __param_spec__ = {
         },
         "params": {
             # --- Lott & Miller closure (sugwd.F90) ---
-            "gkdrag": {"units": "1", "bounds": (0.05, 0.5), "tunable_tier": 1, "transform": "sigmoid", "category": "wave_drag", "reference": "Lott & Miller (1997); OpenIFS 49r1 sugwd GKDRAG", "shape": None},
-            "gkwake": {"units": "1", "bounds": (0.5, 6.0), "tunable_tier": 1, "transform": "sigmoid", "category": "blocking", "reference": "Lott & Miller (1997) Cd; OpenIFS 49r1 sugwd GKWAKE", "shape": None},
-            "grcrit": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "wave_drag", "reference": "OpenIFS 49r1 sugwd GRCRIT (critical Richardson number)", "shape": None},
-            "gfrcrit": {"units": "1", "bounds": (0.2, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "blocking", "reference": "OpenIFS 49r1 sugwd GFRCRIT (critical Froude number)", "shape": None},
+            "gkdrag": {"units": "1", "bounds": (0.05, 0.5), "tunable_tier": 1, "transform": "sigmoid", "category": "wave_drag", "reference": "Lott & Miller (1997); OpenIFS 49r1 sugwd GKDRAG", "shape": None, "explicit_only": True},
+            "gkwake": {"units": "1", "bounds": (0.5, 6.0), "tunable_tier": 1, "transform": "sigmoid", "category": "blocking", "reference": "Lott & Miller (1997) Cd; OpenIFS 49r1 sugwd GKWAKE", "shape": None, "explicit_only": True},
+            "grcrit": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "wave_drag", "reference": "OpenIFS 49r1 sugwd GRCRIT (critical Richardson number)", "shape": None, "explicit_only": True},
+            "gfrcrit": {"units": "1", "bounds": (0.2, 1.0), "tunable_tier": 2, "transform": "sigmoid", "category": "blocking", "reference": "OpenIFS 49r1 sugwd GFRCRIT (critical Froude number)", "shape": None, "explicit_only": True},
         },
     },
 }
