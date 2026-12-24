@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from legoesm import constants
 from legoesm.atmosphere.physics.radiation import icon_macv2sp as sp
 
 jax.config.update("jax_enable_x64", True)
@@ -122,6 +123,39 @@ def test_cached_geometry_factors_are_used_as_given(table, bank):
     np.testing.assert_array_equal(none[0], optics[2])
     np.testing.assert_array_equal(none[3], 1.0)
     assert float(jnp.max(first[0] - optics[2])) > 1e-3 and float(jnp.max(first[3])) > 1.01
+
+
+@pytest.mark.parametrize("variant", ["nwp", "aes"])
+def test_interfaces_select_the_week_icon_selects(variant, table, bank):
+    """The banked optics of the interfaces are of one date in July.  On the other edge dates (leap years, last
+    days of the year, 06:00) an interface must give what the kernel gives with the time weights that compiled
+    ICON returned for that date."""
+    z = bank["synthetic"]
+    host, wavenumber = _host_inputs(z), jnp.array([1.0e7 / 550.0])
+    z_vr, dz, oro = (jnp.asarray(z[f"in_{k}"]) for k in ("z", "dz", "oro"))
+    lon, lat = host[0] * constants.RAD_TO_DEG, host[1] * constants.RAD_TO_DEG
+    none = [jnp.zeros((36, 16, 1))] * 3
+    f = sp.aes_precalc_sp_aop_profile(table, lon, lat)
+
+    def kernel(k):                                       # 550 nm optical depth per level and dNovrN
+        weights = [jnp.asarray(z[f"out_{variant}_time_weight{s}"][k]) for s in ("", "_bg")]
+        if variant == "nwp":
+            aod, ratio = sp.nwp_sp_plume_profile_550(table, *weights, z_vr, dz, oro, lon, lat)
+            return aod.sum(axis=-1), ratio
+        return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z_vr, dz)[1::-1]
+
+    dates = [cp.date(d) for d in z[f"in_dates_{variant}"][:len(fx.EDGE_DATES)]]
+    assert tuple(dates) == fx.EDGE_DATES and dates[0] == fx.FULL_DATE
+    for k, date in enumerate(dates):
+        if date[0] > 1850:
+            aod, ratio = kernel(k)
+            if variant == "nwp":
+                got = sp.nwp_add_bc_aeropt_splumes(table, date, *host, wavenumber, wavenumber, *none)
+                got_ratio = sp.nwp_cloud_num_scaling_factor(table, dates[0], date, *host) * kernel(0)[1]
+            else:
+                *got, got_ratio, _ = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, wavenumber, wavenumber, *none)
+            np.testing.assert_allclose(got[0][..., 0], aod, rtol=1e-11, atol=1e-15, err_msg=str(date))
+            np.testing.assert_allclose(got_ratio, ratio, rtol=1e-11, err_msg=str(date))
 
 
 def test_background_factors_enter_only_the_background(table, bank):

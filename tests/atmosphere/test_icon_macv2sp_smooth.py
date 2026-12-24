@@ -179,13 +179,12 @@ def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
     assert np.isfinite(jax.jacfwd(_probe(name, table, bank, DEFAULT))(0.0))
 
 
-@pytest.mark.parametrize("variant", ["nwp", "aes"])
+@pytest.mark.parametrize("variant", ["nwp", "aes", "droplet_factor"])
 def test_default_gradient_to_the_state(variant, table, bank):
     """Each interface as a whole against finite differences in the heights, thicknesses, surface heights and
     background optics, one at a time: a gradient stopped anywhere on the way shows.  Columns 2-15 (levels inside
     the height bands; columns 0 and 1 have no background aerosol)."""
     z = bank["switch"]
-    fn = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
     lon, lat, zf, dz, z_sfc, aod, ssa, asy = (jnp.asarray(z[f"in_{k}"])[2:] for k in (
         "lon_rad", "lat_rad", "zf", "dz_td", "oro", "bg_aod", "bg_ssa", "bg_asy"))
     wv1, wv2, date = jnp.asarray(z["in_wv1"]), jnp.asarray(z["in_wv2"]), cp.date(z["in_full_date"])
@@ -193,12 +192,15 @@ def test_default_gradient_to_the_state(variant, table, bank):
 
     @jax.jit
     def total(v):                         # changes: heights in units of 100 m, the others relative
-        out = fn(table, date, lon, lat, zf + 100.0 * v[0], dz * (1.0 + v[1]), z_sfc + 100.0 * v[2], wv1, wv2,
-                 aod * (1.0 + v[3]), ssa * (1.0 + v[4]), asy * (1.0 + v[5]))
+        host = (lon, lat, zf + 100.0 * v[0], dz * (1.0 + v[1]), z_sfc + 100.0 * v[2])
+        if variant == "droplet_factor":
+            return jnp.mean(weight[:, 0, 0] * sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host))
+        fn = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
+        out = fn(table, date, *host, wv1, wv2, aod * (1.0 + v[3]), ssa * (1.0 + v[4]), asy * (1.0 + v[5]))
         return sum(jnp.mean(weight * a) for a in out[:3])
 
     zero = [jnp.zeros_like(a) for a in (zf, dz, z_sfc, aod, ssa, asy)]
-    for i in range(6):
+    for i in range(3 if variant == "droplet_factor" else 6):
         def one(v, i=i):
             return total(zero[:i] + [v] + zero[i + 1:])
         assert float(jnp.abs(jax.grad(one)(zero[i])).max()) > 1e-6, i
@@ -222,6 +224,7 @@ def test_default_gradients_are_finite_on_every_column(name, dtype, bank):
         fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, lon, lat, zf, dz, z_sfc)
         return sum(jnp.sum(a) for a in (*nwp, *aes, fac))
 
+    assert jax.eval_shape(total, zf, dz, z_sfc, *optics).dtype == dtype         # no output is promoted
     grads = jax.jit(jax.grad(total, argnums=tuple(range(6))))(zf, dz, z_sfc, *optics)
     for g, what in zip(grads, ("zf", "dz", "z_sfc", "aod", "ssa", "asy")):
         assert g.dtype == dtype and bool(jnp.all(jnp.isfinite(g))), what
@@ -317,6 +320,12 @@ def test_nan_height_is_not_hidden(config, table, bank):
 
 @pytest.mark.parametrize("field", FIELDS)
 @pytest.mark.parametrize("bad", [-0.01, float("nan"), float("inf"), True, 1e-30])
-def test_illegal_width_raises(field, bad):
-    with pytest.raises(ValueError, match=field):
-        sp.nwp_cloud_num_limits(1.0, 1.0, DEFAULT._replace(**{field: bad}))
+def test_illegal_width_raises(field, bad, table):
+    """At every public function that takes the widths (the interfaces hand them on)."""
+    config, one, w = DEFAULT._replace(**{field: bad}), jnp.ones((1, 1)), jnp.ones((2, 9))
+    for call in (lambda: sp.nwp_cloud_num_limits(1.0, 1.0, config),
+                 lambda: sp.nwp_sp_plume_profile_550(table, w, w, one, one, one[0], one[0], one[0], config),
+                 lambda: sp.nwp_sp_aop_profile_wavelength(table, 550.0, jnp.ones((1, 1, 9)), config),
+                 lambda: sp.aes_sp_aop_profile(table, 550.0, one[0], w, w, *4 * [jnp.ones((1, 9))], one, one, config)):
+        with pytest.raises(ValueError, match=field):
+            call()

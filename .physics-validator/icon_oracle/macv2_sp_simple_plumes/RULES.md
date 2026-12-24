@@ -2,7 +2,8 @@
 
 Status: **stages A to D done** (D: adversarial review by codex and GLM, pull request): compiled oracle and banked fixtures; the JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py`, byte-identical to compiled ICON at the
-hard limit; its smooth default with recorded gaps and gradient tests. Not wired into any model.
+hard limit (with glibc's math functions called back, two XLA flags, and subnormal numbers counted as zero; with XLA's own
+functions equal to about 1e-11 relative); its smooth default with recorded gaps and gradient tests. Not wired into any model.
 Read the section HANDOFF at the end first.
 
 The scheme is ICON's analytic anthropogenic aerosol, "MACv2-SP" (Stevens et al. 2017, GMD 10, 433-452): nine
@@ -315,8 +316,8 @@ the default there only from 7.5 m below on. Single precision, measured on column
 ab6569af3b): values agree with double precision to 8e-7 and gradients to 6e-5 relative for lowest levels up to 10 km;
 at 12 and 13 km the values were right and the gradients NaN, which `stable_div` cures; from 14 km on the profile of the
 plume with `beta_b = 35` underflows at every level and the result is NaN. No surface on Earth is above 9 km. The same
-follows from the formula for a column whose levels below 14 km all lie within a few centimetres of sea level
-(`beta_a = 7`: `q**6` times the ramp is below 1.2e-38); such a column does not exist in a model.
+follows from the formula, for the default only, if the levels below 14 km all lie within a few centimetres of sea level
+(`beta_a = 7`: `q**6` times the ramp is below 1.2e-38, `q**6` alone is not); such a column does not exist in a model.
 
 Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite for `beta_a < 2` (six of the nine plumes of
 `real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`; the test
@@ -562,6 +563,11 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D3 5 | the checkout check of compare_port.py accepted a nested checkout and was not used by smooth_gaps.py | confirmed; the exact file is required, at import |
 | codex D3 6 | the oracle job did not check the committed manifest against the committed files | confirmed as possible; it does now |
 | codex D3 7 | a job number out of date; `verdicts.txt` not there yet | reworded; the file is written when both reviewers have answered on one head |
+| codex D4 (job 11934136, commit e67881da8f: FIX) 1 | the test against finite differences left out the droplet-factor interface | confirmed; added, with a mutant |
+| codex D4 2 | the interfaces are compared with ICON on one date of an ordinary year, so a wrong year length in the interface alone would pass | confirmed; `test_interfaces_select_the_week_icon_selects` runs the nine edge dates after 1850, with mutants |
+| codex D4 3 | the manifest check counted lines, so one file named twice would pass | confirmed as possible; each file must have its own line |
+| codex D4 4, 5 | "byte-identical" in the summary and the routine table without its conditions; the centimetre case of the float32 underflow holds for the default only | confirmed; reworded |
+| author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested | both added |
 
 ## OPEN FOR COORDINATOR
 

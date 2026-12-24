@@ -82,7 +82,8 @@ In both forms:
 * A column without a level between 0 and 15 km is outside the scheme: ICON divides 0 by 0 and the
   port keeps the NaN (ICON's NWP variant writes 0 below the orography; the default is NaN up to
   7.5 m below it).  In float32 the profile underflows at every level, with the same result, if
-  all levels lie above about 14 km or within a few centimetres of sea level.
+  no level lies below about 14 km, or, at the default widths, if those that do lie within a few
+  centimetres of sea level.
 * ICON's AES geometry factors are cached in model memory and recomputed only while
   ``f1(jcs, 1) < 0``; here the caller keeps them (``f`` argument, vote H7).
 * For ``year <= 1850`` ICON's AES interface leaves ``x_cdnc`` undefined; the port returns
