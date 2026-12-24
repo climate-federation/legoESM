@@ -1,0 +1,607 @@
+{
+ "g1m0_params": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "params",
+  "sp": []
+ },
+ "g1m0_verbose": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_mix": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_single": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_edges": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_subrange": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_other_constants": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_edges_low_threshold": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_aer2_3d": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_aer2_3d_edges": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_aer2_no3d": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_aer1_no2d": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_noaer_2d": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m0_noaer_only3d": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m0_params": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "params",
+  "sp": []
+ },
+ "g2m0_verbose": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m0_mix": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m0_single": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m0_edges": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m0_subrange": {
+  "set": "g2m0",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g3m0_params": {
+  "set": "g3m0",
+  "init": {
+   "kind": 1,
+   "igscp": 3,
+   "mu_rain": 0.0
+  },
+  "entry": "params",
+  "sp": []
+ },
+ "g3m0_mix": {
+  "set": "g3m0",
+  "init": {
+   "kind": 1,
+   "igscp": 3,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g3m0_single": {
+  "set": "g3m0",
+  "init": {
+   "kind": 1,
+   "igscp": 3,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g3m0_edges": {
+  "set": "g3m0",
+  "init": {
+   "kind": 1,
+   "igscp": 3,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m5_params": {
+  "set": "g1m5",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.5
+  },
+  "entry": "params",
+  "sp": []
+ },
+ "g1m5_mix": {
+  "set": "g1m5",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m5_single": {
+  "set": "g1m5",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g1m5_edges": {
+  "set": "g1m5",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m5_params": {
+  "set": "g2m5",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.5
+  },
+  "entry": "params",
+  "sp": []
+ },
+ "g2m5_mix": {
+  "set": "g2m5",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m5_single": {
+  "set": "g2m5",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "g2m5_edges": {
+  "set": "g2m5",
+  "init": {
+   "kind": 1,
+   "igscp": 2,
+   "mu_rain": 0.5
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
+ "t4_params": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "params",
+  "sp": [
+   "part",
+   "geo"
+  ]
+ },
+ "t4_mue": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "mue",
+  "sp": []
+ },
+ "t4_verbose": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_mix": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_mix_mudm": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_single": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_edges": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_subrange": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4_other_constants": {
+  "set": "t4",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4x_params": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "params",
+  "sp": [
+   "part",
+   "geo"
+  ]
+ },
+ "t4x_mue": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "mue",
+  "sp": []
+ },
+ "t4x_mix": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4x_mix_mudm": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4x_single": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t4x_edges": {
+  "set": "t4x",
+  "init": {
+   "kind": 2,
+   "gscp": 4,
+   "nml": "&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cmu3=0.9e-3 cfg%rain_cmu4=0.5 cfg%nu_i=1.0 cfg%mu_i=0.5 cfg%nu_s=1.0 cfg%mu_s=0.6 cfg%nu_g=0.5 cfg%mu_g=0.4 cfg%nu_h=2.0 cfg%mu_h=0.5 cfg%xmax_h=1.0e-3 /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_params": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "params",
+  "sp": [
+   "part",
+   "geo"
+  ]
+ },
+ "t7_mue": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "mue",
+  "sp": []
+ },
+ "t7_mix": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_mix_mudm": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_single": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_edges": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_lwf": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_lwf_only_graupel": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ },
+ "t7_lwf_only_hail": {
+  "set": "t7",
+  "init": {
+   "kind": 2,
+   "gscp": 7,
+   "nml": "&cfg_nml /"
+  },
+  "entry": "dbz_2mom",
+  "sp": [
+   "z"
+  ]
+ }
+}
