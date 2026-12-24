@@ -43,6 +43,53 @@ from legoesm import constants
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig, icon_cloud_cover_constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, tetens_vapor_pressure
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON 2026.10 aerosol input to NWP radiation: Tegen monthly 550-nm optical depths of five species spread over "
+        "the model layers, factors to radiation bands, CAMS mixing ratios on model levels, regional dust factor."
+    ),
+    "inputs": {
+        "temp": "K", "pres": "Pa", "pres_ifc": "Pa (interfaces)", "dpres_mc": "Pa (layer thickness, positive)",
+        "qv": "kg/kg (specific humidity)", "aer_mo1, aer_mo2, aerosol, aercl": "1 (column optical depth at 550 nm)",
+        "pref_aerdis": "Pa (reference pressure of the vertical profile)", "latitude, lat, lon": "rad",
+        "time_weight": "1", "k850": "1-based level index", "sfcpres, cams_pres_in": "Pa", "cams": "kg/kg",
+        "od_sw_band10": "1 (layer optical depth)", "mapping_lw, mapping_sw": "1 (weights, RRTM band x ecRad band)",
+    },
+    "outputs": {
+        "zaeq": "1 (layer optical depth at 550 nm, five aerosol types)", "vinterp_cams": "kg/kg",
+        "calc_aod550_kinne": "1 (column optical depth)", "tune_dust": "1 (factor on dust longwave absorption)",
+        "init_aerosol_props_tegen_*": "1 (band factors; asymmetry factor)",
+    },
+    "sign_convention": (
+        "Level 0 = model top, pressure increases with the index; optical depths, factors and mixing ratios are "
+        "non-negative for non-negative inputs; no tendencies and no fluxes."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_nwp_aerosol.f90:607-641, 858-1123 and mo_aerosol_util.f90:40-297, "
+        "717-736; Tegen et al. (1997)."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_tegen_aerosol_oracle.py: bitwise equal to the compiled ICON routines at the hard "
+        "limit; test_icon_tegen_aerosol_smooth.py: stored gap and gradient of every switch at the default."
+    ),
+}
+
+__param_spec__ = {
+    "IconTegenAerosolConfig": {
+        "scheme_key": "atm.radiation.IconTegenAerosolConfig",
+        "excluded": {
+            "tune_dust_abs": "ICON namelist tuning; not trainable until a radiation driver reads tune_dust",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MIN and MAX",
+            "positive_part_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MAX(0, x)",
+            "level_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's linear interpolation",
+        },
+        "params": {},
+    },
+}
 
 _exp, _log, _sin = jnp.exp, jnp.log, jnp.sin          # libm hooks: the oracle compare swaps in glibc's
 
@@ -159,6 +206,24 @@ class IconTegenAerosolConfig(NamedTuple):
     i2daero_anthro: int = 0       # ... organics, black carbon, sulphate; also switches on the humidity growth
     itype_satpres: int = 1        # ICON itype_satpres_coeffs: 1 = DWD, 2 = IFS
     tune_dust_abs: float = 0.0    # strength of the regional dust factor in the longwave
+    # RULE 5 widths (field names of the other ICON ports), at most 1; 0 = ICON's hard form
+    limiter_rel_width: float = 0.01         # MIN, MAX: C1 where |a - b| < width (|a| + |b|) / 2
+    positive_part_rel_width: float = 0.01   # MAX(0, x): C1 for x between 0 and width times the range of x
+    level_rel_width: float = 0.01           # CAMS levels: corners rounded over this share of the thinner layer
+
+
+ICON_TEGEN_AEROSOL_HARD_LIMIT = dict(limiter_rel_width=0.0, positive_part_rel_width=0.0, level_rel_width=0.0)
+_SWITCHES = {               # switch on model state -> its width field
+    "reference_pressure": "limiter_rel_width",
+    "stability_floor": "positive_part_rel_width",
+    "stability_cap": "limiter_rel_width",
+    "saturation": "limiter_rel_width",
+    "growth_cap": "limiter_rel_width",
+    "background": "limiter_rel_width",
+    "tropopause": "positive_part_rel_width",
+    "stratosphere": "limiter_rel_width",
+    "cams_level": "level_rel_width",
+}
 
 
 class IconTegenBandFactors(NamedTuple):
@@ -174,6 +239,25 @@ class IconTegenAerosol(NamedTuple):
     #                               black carbon, sulphate with the stratospheric background
     aerosol: jax.Array            # (ncol, 5) column optical depth used: prognostic where its switch is 1
     aercl: jax.Array | None       # (ncol, 5) the argument, with the climatology where the switch is 1
+
+
+def _switch_widths(config):
+    """The width of every switch (:data:`_SWITCHES`)."""
+    for name in ICON_TEGEN_AEROSOL_HARD_LIMIT:
+        width = getattr(config, name)
+        validate_smoothing_width(f"IconTegenAerosolConfig.{name}", width)
+        if width > 1.0:
+            raise ValueError(f"IconTegenAerosolConfig.{name} must be at most 1, got {width!r}")
+    return {switch: getattr(config, field) for switch, field in _SWITCHES.items()}
+
+
+def _max(a, b, width):
+    """Fortran ``MAX(a, b)`` in gfortran 10.2's operand order; C1 for ``width > 0``."""
+    return fmax_gf10(a, b) if width == 0 else max_rel(a, b, width)
+
+
+def _min(a, b, width):
+    return fmin_gf10(a, b) if width == 0 else min_rel(a, b, width)
 
 
 def _prognostic_species(config):
@@ -246,14 +330,32 @@ def calc_aod550_kinne(od_sw_band10):
     return _sum_from_zero(od_sw_band10.T)
 
 
-def vinterp_cams(pres, sfcpres, cams_pres_in, cams):
+def _round_level_corners(out, pres, scaled, cams, rescale, layer, width):
+    """The interpolation ``out`` with the corner at each CAMS level replaced by a parabola tangent to both lines.
+
+    It spans ``h = width/2`` times the thinner adjacent ``layer`` on either side of the level.  Such an arc lies in the
+    triangle of the corner and its two ends, so the result stays within the range of the CAMS values."""
+    def at(x, index):
+        return jnp.take_along_axis(x, index, axis=1)
+
+    slope = jnp.pad((cams[:, 1:] - cams[:, :-1]) / (scaled[:, 1:] - scaled[:, :-1]), ((0, 0), (1, 1)))
+    layer = jnp.pad(layer, ((0, 0), (1, 1)), mode="edge")
+    half_width = 0.5 * width * rescale * jnp.minimum(layer[:, :-1], layer[:, 1:])
+    level = jnp.argmin(jnp.abs(pres[:, :, None] - scaled[:, None, :]), axis=-1)
+    above, below, h, d = at(slope, level), at(slope, level + 1), at(half_width, level), pres - at(scaled, level)
+    arc = at(cams, level) + above * d + (below - above) * ((d + h) * (d + h)) / (4.0 * h)
+    return jnp.where(jnp.abs(d) < h, arc / rescale, out)
+
+
+def vinterp_cams(pres, sfcpres, cams_pres_in, cams, *, config: IconTegenAerosolConfig = IconTegenAerosolConfig()):
     """CAMS mixing ratio [kg/kg] on the model levels, ``(ncol, nlev)``.
 
     ``pres`` ``(ncol, nlev)``, ``sfcpres`` ``(ncol,)``: model pressure [Pa]; ``cams_pres_in``, ``cams`` ``(ncol, nk)``:
     mid-level pressure [Pa] (strictly increasing with the index) and mixing ratio of the CAMS file, nk = 21, 60 or 137.
     The CAMS pressures are scaled to the model's surface pressure and the mixing ratios divided by the same factor,
     which keeps the column mass; beyond the first and last CAMS level the end value holds.  Where a pressure is NaN no
-    ICON branch applies and the result is 0, the value ICON's caller puts there beforehand."""
+    ICON branch applies: the result is NaN, at the hard limit 0, the value ICON's caller puts there beforehand."""
+    width = _switch_widths(config)["cams_level"]
     nk = cams_pres_in.shape[1]
     if nk not in _CAMS_HALF_SIGMA:
         raise ValueError(f"vinterp_cams: a CAMS climatology with {nk} levels is not supported "
@@ -267,9 +369,12 @@ def vinterp_cams(pres, sfcpres, cams_pres_in, cams):
     k = jnp.maximum(interval, 0)
     (p1, c1), (p2, c2) = ([jnp.take_along_axis(x, i, axis=1) for x in (scaled, cams)] for i in (k, k + 1))
     between = (c1 + (pres - p1) * (c2 - c1) / (p2 - p1)) / rescale
-    out = jnp.where(pres > scaled[:, -1:], cams[:, -1:] / rescale, 0.0)
+    out = jnp.where(pres > scaled[:, -1:], cams[:, -1:] / rescale, 0.0 if width == 0 else jnp.nan)
     out = jnp.where(interval >= 0, between, out)
-    return jnp.where(pres <= scaled[:, :1], cams[:, :1] / rescale, out)
+    out = jnp.where(pres <= scaled[:, :1], cams[:, :1] / rescale, out)
+    if width == 0:
+        return out
+    return _round_level_corners(out, pres, scaled, cams, rescale, jnp.diff(cams_pres_in, axis=1), width)
 
 
 def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, latitude, dpres_mc, time_weight, k850,
@@ -280,12 +385,12 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ``temp`` [K], ``pres``, ``dpres_mc`` [Pa], ``qv`` [kg/kg] ``(ncol, nlev)``; ``pres_ifc`` [Pa] ``(ncol, nlev + 1)``;
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
     weight of the second; ``pref_aerdis`` [Pa]: reference pressure of the profile; ``latitude`` [rad]; ``k850``: ICON's
-    1-based index of the 850-hPa level, 2..nlev (nlev-1 gives 0/0, which ICON turns into neutral stratification).
+    1-based index of the 850-hPa level, 2..nlev.
 
     ``aerosol``, ``aercl`` ``(ncol, 5)`` are ICON's INOUT arrays, needed only if an ``i2daero_*`` is 1.  The
     time-interpolated climatology of a species goes into ``aercl`` if its switch is 1 (``aerosol`` then keeps the
     prognostic value), else into ``aerosol`` (``aercl`` keeps its value).  The profile always uses ``aerosol``."""
-    prognostic = _prognostic_species(config)
+    prognostic, width = _prognostic_species(config), _switch_widths(config)
     c = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=config.itype_satpres))    # raises on others
     for name, x in (("aer_mo1", aer_mo1), ("aer_mo2", aer_mo2), ("aerosol", aerosol), ("aercl", aercl)):
         if x is not None and x.shape[-1] != _NSPECIES:
@@ -300,18 +405,25 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ss, org, bc, so4, du = (aerosol[:, i, None] for i in range(_NSPECIES))
 
     # optical depth above each layer's lower interface, then per layer (nothing above the top layer)
-    log_eta = _log(pres_ifc[:, 1:] / fmax_gf10(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis)[:, None])
+    p_ref = _max(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis, width["reference_pressure"])
+    log_eta = _log(pres_ifc[:, 1:] / p_ref[:, None])
     zvdaes, zvdaed = _exp(_ZHSS * log_eta), _exp(_ZHSD * log_eta)
 
     def per_layer(cumulative):
         return cumulative - jnp.concatenate([jnp.zeros_like(cumulative[:, :1]), cumulative[:, :-1]], axis=1)
 
-    # stratification between level k850 and level nlev-1
+    # stratification between level k850 and level nlev-1; for k850 = nlev-1 ICON's MAX turns 0/0 into 0 (neutral)
+    same_level = k850 == temp.shape[1] - 1
     t_850, p_850 = (jnp.take_along_axis(x, k850[:, None] - 1, axis=1)[:, 0] for x in (temp, pres))
     t_low, p_low = temp[:, -2], pres[:, -2]
-    zdtdz = (t_850 - t_low) / (-constants.R_d_icon / constants.g_icon * (t_850 + t_low) * (p_850 - p_low)
-                               / (p_850 + p_low))
-    stability = fmin_gf10(_STAB_SLOPE * fmax_gf10(zdtdz + constants.g_icon / constants.c_pd, 0.0), _STAB_MAX)
+    zdtdz = (t_850 - t_low) / (-constants.R_d_icon / constants.g_icon * (t_850 + t_low)
+                               * jnp.where(same_level, 1.0, p_850 - p_low) / (p_850 + p_low))
+    stability = jnp.where(same_level, 0.0, zdtdz + constants.g_icon / constants.c_pd)
+    if width["stability_floor"] == 0:
+        stability = fmax_gf10(stability, 0.0)
+    else:
+        stability = positive_part_rel(stability, _STAB_MAX / _STAB_SLOPE, width["stability_floor"])
+    stability = _min(_STAB_SLOPE * stability, _STAB_MAX, width["stability_cap"])
 
     # tropopause pressure, latitude factor of the tropospheric background
     sin_lat = _sin(latitude)
@@ -324,19 +436,24 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
         tunefac_pbl = _TUNEFAC_MIN + _TUNEFAC_ADD * fmax_gf10(
             fmin_gf10(1.0, (deglat - _TUNEFAC_LAT0) / _TUNEFAC_DLAT), 0.0)
         e_sat = tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], temp)
-        rh = fmin_gf10(qv * pres / ((c["rdv"] + c["one_m_rdv"] * qv) * e_sat), 1.0)
+        rh = _min(qv * pres / ((c["rdv"] + c["one_m_rdv"] * qv) * e_sat), 1.0, width["saturation"])
         a3, a2, a1, a0 = _RH_CUBIC
-        humidity_fac = 1.0 / fmin_gf10(2.0, a3 * (rh * (rh * rh)) + a2 * (rh * rh) + a1 * rh + a0)
+        humidity_fac = 1.0 / _min(2.0, a3 * (rh * (rh * rh)) + a2 * (rh * rh) + a1 * rh + a0, width["growth_cap"])
     else:
         tunefac_pbl, humidity_fac = 1.0, 1.0
     zpblfac = (1.0 + tunefac_pbl * stability)[:, None] * humidity_fac
 
     # 1 in the stratosphere, 0 in the troposphere
-    zstrfac = fmin_gf10(1.0, fmax_gf10(0.0, _STRATO_SLOPE * (zptrop - pres) / zptrop))
+    zstrfac = _STRATO_SLOPE * (zptrop - pres) / zptrop
+    if width["tropopause"] == 0:
+        zstrfac = fmax_gf10(0.0, zstrfac)
+    else:
+        zstrfac = positive_part_rel(zstrfac, 1.0, width["tropopause"])
+    zstrfac = _min(1.0, zstrfac, width["stratosphere"])
     tropo = 1.0 - zstrfac
     background = _ZTRBGA * zlatfac[:, None] * dpres_mc
     zaeq = (
-        tropo * fmax_gf10(background, zpblfac * per_layer(zvdaes * org)),
+        tropo * _max(background, zpblfac * per_layer(zvdaes * org), width["background"]),
         tropo * per_layer(zvdaes * ss),
         tropo * per_layer(zvdaed * du),
         tropo * zpblfac * per_layer(zvdaes * bc),

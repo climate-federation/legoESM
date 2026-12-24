@@ -110,6 +110,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.turbulence.icon_tmx",
     "legoesm.atmosphere.physics.turbulence.icon_vdiff",
     "legoesm.atmosphere.physics.radiation.config",
+    "legoesm.atmosphere.physics.radiation.icon_tegen_aerosol",
     "legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics",
     "legoesm.atmosphere.physics.ml_parameterization",
 )

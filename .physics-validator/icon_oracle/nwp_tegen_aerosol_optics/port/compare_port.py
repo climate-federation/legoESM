@@ -1,4 +1,4 @@
-"""Compare the JAX port radiation/icon_tegen_aerosol.py with the banked output of the compiled ICON routines.
+"""Compare the hard limit of radiation/icon_tegen_aerosol.py with the banked output of the compiled ICON routines.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANKED_DIR [--libm] [--mutants]
@@ -8,9 +8,10 @@
             rerun the cases of its routine; exit 0 only if every change is seen.  Refused unless the unchanged port is
             bitwise under the same settings
 
-The port runs jitted.  Bitwise = same shape, dtype and bytes; a NaN must sit where ICON has one (payloads are not
-compared).  Every out_* array of every case must be compared or named in HARNESS (records of the oracle harness).  The
-mapped band cases are compared with ICON's inlined matmul (out_*_inline); the distance to the library matmul is printed.
+The port runs jitted, with all smoothing widths 0.  Bitwise = same shape, dtype and bytes; a NaN must sit where ICON has
+one (payloads are not compared).  Every out_* array of every case must be compared or named in HARNESS (records of the
+oracle harness).  The mapped band cases are compared with ICON's inlined matmul (out_*_inline); the distance to the
+library matmul is printed.
 Verdict lines start with RESULT.
 """
 import argparse
@@ -77,17 +78,19 @@ def run_aod550(fx):
     return {"aod_550nm": jax.jit(ita.calc_aod550_kinne)(fx["od_sw_band10"])}
 
 
-def run_vinterp(fx):
-    out = jax.jit(ita.vinterp_cams)(*(jnp.asarray(fx[k]) for k in ("pres", "pres_sfc", "cams_pres", "cams")))
+def run_vinterp(fx, widths=ita.ICON_TEGEN_AEROSOL_HARD_LIMIT, jit=jax.jit):
+    cfg = ita.IconTegenAerosolConfig(**widths)
+    out = jit(lambda *a: ita.vinterp_cams(*a, config=cfg))(
+        *(jnp.asarray(fx[k]) for k in ("pres", "pres_sfc", "cams_pres", "cams")))
     return {"camsaermr": out}
 
 
-def run_tegen(fx):
+def run_tegen(fx, widths=ita.ICON_TEGEN_AEROSOL_HARD_LIMIT, jit=jax.jit):
     cfg = ita.IconTegenAerosolConfig(**{k: int(fx[k]) for k in ("i2daero_dust", "i2daero_seas", "i2daero_anthro",
-                                                               "itype_satpres")})
+                                                               "itype_satpres")}, **widths)
     names = ("temp", "pres", "pres_ifc", "qv", "aer_mo1", "aer_mo2", "pref_aerdis", "latitude", "dpres_mc",
              "time_weight", "k850", "aerosol", "aercl")
-    out = jax.jit(lambda *a: ita.nwp_aerosol_tegen(*a, config=cfg))(*(jnp.asarray(fx[k]) for k in names))
+    out = jit(lambda *a: ita.nwp_aerosol_tegen(*a, config=cfg))(*(jnp.asarray(fx[k]) for k in names))
     return {"zaeq": jnp.stack(out.zaeq, axis=-1), "aerosol": out.aerosol, "aercl": out.aercl}
 
 
@@ -111,18 +114,16 @@ MUTANTS = {
     # operand order of MIN / MAX, visible to a NaN only.  No control where no output can show it: latitude factor (a NaN
     # latitude makes every zaeq NaN), caps 1.5 and 2 (their argument is never NaN); nor for the purely geographic terms
     # (latitude ramp, tune_dust), which have no NaN probe
-    "MAX(pref)": ("tegen", "fmax_gf10(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis)",
-                  "fmax_gf10(pref_aerdis, _PREF_MIN_FRAC * pres_ifc[:, -1])"),
-    "MAX(stability)": ("tegen", "fmax_gf10(zdtdz + constants.g_icon / constants.c_pd, 0.0)",
-                       "fmax_gf10(0.0, zdtdz + constants.g_icon / constants.c_pd)"),
-    "MIN(rh)": ("tegen", "rh = fmin_gf10(qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat), 1.0)",
-                "rh = fmin_gf10(1.0, qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat))"),
-    "MAX(stratosphere)": ("tegen", "fmax_gf10(0.0, _STRATO_SLOPE * (zptrop - pres) / zptrop)",
-                          "fmax_gf10(_STRATO_SLOPE * (zptrop - pres) / zptrop, 0.0)"),
-    "MIN(stratosphere)": ("tegen", "zstrfac = fmin_gf10(1.0, fmax_gf10(0.0, _STRATO_SLOPE * (zptrop - pres) / zptrop))",
-                          "zstrfac = fmin_gf10(fmax_gf10(0.0, _STRATO_SLOPE * (zptrop - pres) / zptrop), 1.0)"),
-    "MAX(organics)": ("tegen", "fmax_gf10(background, zpblfac * per_layer(zvdaes * org))",
-                      "fmax_gf10(zpblfac * per_layer(zvdaes * org), background)"),
+    "MAX(pref)": ("tegen", "_max(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis,",
+                  "_max(pref_aerdis, _PREF_MIN_FRAC * pres_ifc[:, -1],"),
+    "MAX(stability)": ("tegen", "fmax_gf10(stability, 0.0)", "fmax_gf10(0.0, stability)"),
+    "MIN(rh)": ("tegen", "_min(qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat), 1.0,",
+                "_min(1.0, qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat),"),
+    "MAX(stratosphere)": ("tegen", "fmax_gf10(0.0, zstrfac)", "fmax_gf10(zstrfac, 0.0)"),
+    "MIN(stratosphere)": ("tegen", "_min(1.0, zstrfac,", "_min(zstrfac, 1.0,"),
+    "MAX(organics)": ("tegen", "_max(background, zpblfac * per_layer(zvdaes * org),",
+                      "_max(zpblfac * per_layer(zvdaes * org), background,"),
+    "k850=nlev-1": ("tegen", "jnp.where(same_level, 0.0, zdtdz", "jnp.where(same_level, 0.01, zdtdz"),
 }
 
 

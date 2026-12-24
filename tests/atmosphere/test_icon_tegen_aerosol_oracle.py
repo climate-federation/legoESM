@@ -35,7 +35,7 @@ def test_every_banked_output_is_bitwise():
 def test_one_changed_operation_is_seen():
     r = _compare("--mutants")
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    assert "RESULT mutants: ALL 14 SEEN" in r.stdout
+    assert "RESULT mutants: ALL 15 SEEN" in r.stdout
 
 
 def _column(ncol=2, nlev=6):
