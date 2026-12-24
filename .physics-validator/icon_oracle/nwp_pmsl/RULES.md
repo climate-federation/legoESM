@@ -1,12 +1,13 @@
 # ICON mean sea level pressure (nwp_pmsl) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done** (compiled oracle, bitwise hard port, smooth default with its tests).
-Stage D (final review, pull request) is next. The section `## HANDOFF` at the end is what the next stage
-reads first.
+Status: **stages A, B and C done for the three pressure kernels** (compiled oracle, bitwise hard port, smooth
+default with its tests); **stages A and B done for the three routines that make their level indices and weights**
+(added by the coordinator's vote of 2026-12-24). Stage C of those three is next, then stage D (final review, pull
+request). The section `## HANDOFF` at the end is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_nh_diagnose_pmsl.f90`
 (sha256 `c7e025d4…218336`), compiled WHOLE with gfortran 10.2.0 `-O0 -ffp-contract=off`. It holds the
-three routines of the scheme. The level indices and weights two of them need are produced in ICON by
+three pressure routines. The level indices and weights two of them need are produced in ICON by
 three routines of another file, `src/atm_dyn_iconam/mo_nh_vert_interp.f90`, which cannot be compiled
 alone; they are copied byte for byte with a sha256 per span (`extract.py`,
 `banked/extract_manifest.txt`) and compiled too, so ICON's own code makes the coefficients.
@@ -26,24 +27,26 @@ What ICON does with these routines: they run only when the output field `pres_ms
 | `diagnose_pmsl_ifs` (:199) | `itype_pres_msl = 3` (IFS), `4` (IFS_CORR), `5` (DWD): IFS `ppmer` reduction from a temperature interpolated to a start height above ground | `icon_pmsl_ifs(..., method)` |
 | `diagnose_pmsl` (:332) | `itype_pres_msl = 2` (SAI): three analytical integrations of the hydrostatic equation through `zpbl1` and `zpbl2` above the lowest level | `icon_pmsl_sai` |
 
-Not rows of this scheme (other file), but compiled in the oracle and banked as outputs:
-`start_idx_diff_threshold` (mo_nh_vert_interp.f90:89), `prepare_extrap` (:1040),
-`prepare_extrap_ifspp` (:1151). They turn height fields into the level index and weight per column
-(`kextrap`, `wfac_extrap`, `zextrap` for the IFS family; `kpbl1`, `wfacpbl1`, `kpbl2`, `wfacpbl2` for
-SAI). Whether they are ported with this scheme is OPEN FOR COORDINATOR (vote Q10: all three voters
-recommend porting them); the oracle supports both answers. Until it is answered the port takes indices and
-weights as inputs.
+| `prepare_extrap_ifspp` (mo_nh_vert_interp.f90:1151) | for methods 3, 4, 5: the start height above ground (150 m; method 5: 10 m, blended to 150 m over terrain between 1500 and 2000 m), the level above it, its weight | `icon_pmsl_ifs_levels(z, z_sfc, method)` |
+| `prepare_extrap` (mo_nh_vert_interp.f90:1040) | for SAI: the levels above `zpbl1` and `zpbl2` over the lowest full level, and their weights | `icon_pmsl_sai_levels(z, config)` |
+| `start_idx_diff_threshold` (mo_nh_vert_interp.f90:89) | the level at which the search loops of the two routines above start, one number per block of columns | `icon_pmsl_scan_start(z, z_ref, threshold)`; the port's own search does not use it (P14) |
 
-Outside the kernels: ICON's caller smooths the result horizontally (`cell_avg` with `c_bln_avg`,
-`mo_pp_tasks.f90:1210`) before it becomes `pres_msl`. That is a grid operator of the caller, not part
-of these routines, and is not in the oracle.
+The last three routines read heights only. The other routines of `mo_nh_vert_interp.f90` (vertical interpolation of
+analyses and output) are not part of this scheme.
 
-RULE 4 search (repeated for the port on 2026-12-24, `packages` and `src/legoesm`, `*.py`):
+RULE 4 search for the level routines (2026-12-24, `packages` and `src/legoesm`, `*.py`):
+
+| grep | found | used |
+|---|---|---|
+| `prepare_extrap\|start_idx_diff\|kpbl1\|kextrap\|zextrap\|wfacpbl` | this module only | - |
+| `searchsorted`, `def .*(bracket\|interp\|find_level\|height_index\|level_index)`, `argmax(` | `turbulence/clubb.py pvertinterp` (linear in pressure, returns the value, first match, ties the other way, no extrapolation), `gcm/icon_nh_metrics.py _first_bracketing_level` (numpy, private, first match, both ends inclusive), `convection/kain_fritsch.py _interp_profile_at_height` (`jnp.interp`: value only, no extrapolation) | nothing: none returns ICON's index and weight, takes the last match, or extrapolates from the lowest pair |
+| `prepare_lin_intp\|mo_nh_vert_interp` in `docs/icon_port` and `packages` | no other port of that file | - |
+
+RULE 4 search for the pressure kernels (repeated for the port on 2026-12-24, `packages` and `src/legoesm`, `*.py`):
 
 | grep | found | used |
 |---|---|---|
 | `pmsl\|pres_msl\|Trenberth\|ppmer\|sea.?level.?pres\|psl\|slp\|hypsometric\|below.?ground` | readers of forcing data, NEMO bulk code, and one host-side numpy formula, `packages/coupler/legoesm/driver/diagnostics.py:1406-1411, 1614-1623, 2228-2234`: `p_s * exp(phis / (R_d * T_lowest))` | nothing: that formula takes the lowest-level temperature for the whole column below ground, has no lapse rate and no temperature limits, and runs in numpy outside JAX, so it cannot be extended to any of ICON's three methods. It is not changed |
-| `prepare_extrap\|start_idx_diff\|kpbl1\|zextrap\|vert_interp` | no port of ICON's coefficient routines | - |
 | `0\.0065\|6\.5e-3` | lapse rates of idealised cases, `land/snow_bands.py`, `physics/five.py`; no shared constant | new `constants.dtdz_standardatm_icon` (vote B6) |
 | `g_icon`, `R_d_icon` | ICON's `grav` and `rd` in `constants.py` | reused |
 | MAX/MIN, switches | `icon_switches.fmax_gf10`, `fmin_gf10`, `Switches`, `if_`, `and_`; `core.smooth.max_rel`, `min_rel`, `positive_part_rel` | reused |
@@ -53,14 +56,15 @@ RULE 4 search (repeated for the port on 2026-12-24, `packages` and `src/legoesm`
 
 | file | role |
 |---|---|
-| `extract.py` | byte-for-byte spans of mo_nh_vert_interp.f90 (lines 65-68, 89-127, 1040-1138, 1151-1256), file sha256 pinned, span sha256 printed |
+| `extract.py` | byte-for-byte spans of mo_nh_vert_interp.f90 (lines 65-68, 89-127, 1040-1138, 1151-1256), file sha256 pinned, span sha256 printed; since the level cases its module header also makes `start_idx_diff_threshold` public |
 | `stubs.f90` | `mo_parallel_config` (nproma), `mo_initicon_config` (zpbl1, zpbl2), `mo_io_config` (itype_pres_msl): variables only |
-| `oracle_wrapper.f90` | BIND(C) entries; each forwards to one ICON routine with the arguments of ICON's caller (`mo_pp_tasks.f90:1143-1195`); `oracle_constants` hands ICON's `grav`, `rd`, `dtdz_standardatm` to the fixture generator |
-| `fixtures.py` | the six fixture cases (numpy only) |
-| `run_oracle.py` | `fixtures`, `replay`, `compare`, `aborts`, `uncovered` |
-| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, and the six banked fixtures; `ORACLE_JOB_DONE` only if no gate failed |
+| `oracle_wrapper.f90` | BIND(C) entries; each forwards to one ICON routine with the arguments of ICON's caller (`mo_pp_tasks.f90:1143-1195`); `oracle_scan_start` calls `start_idx_diff_threshold` directly; `oracle_constants` hands ICON's `grav`, `rd`, `dtdz_standardatm` to the fixture generator |
+| `fixtures.py` | the six fixture cases with pressures and the three level cases (numpy only) |
+| `run_oracle.py` | `fixtures`, `replay`, `levels`, `levels-replay`, `compare`, `aborts`, `uncovered` |
+| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, the six banked fixtures and the three banked level cases; `ORACLE_JOB_DONE` only if no gate failed |
 | `banked/` | `<case>.npz` (inputs `in_*`, settings `set_*`, ICON outputs `out_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
-| `port/compare_port.py` | the JAX port against the banked outputs, bitwise, eager and jit; `--mutant SITE` plants one changed operation |
+| `banked/levels/` | the three level cases with the `manifest.txt`, `coverage.txt` and `uncovered.txt` of the job that wrote them (coverage: all nine cases together) |
+| `port/compare_port.py` | the JAX port against the banked outputs, bitwise, eager and jit; `--levels`: the level routines instead of the pressures; `--mutant SITE` plants one changed operation |
 | `port/smooth_gaps.py` | the gaps of the smooth default per column; writes `tests/atmosphere/icon_pmsl_smooth_gaps.json` |
 | `tests/atmosphere/test_icon_pmsl_oracle.py`, `test_icon_pmsl_smooth.py` | hard form and controls; gaps, gradients, jit |
 
@@ -148,12 +152,27 @@ banked (vote Q26). No fixture file is written unless every case passed all of th
 
 Banked size: 226,058 bytes for the six `.npz` files, 239,888 bytes with the text records.
 
+Level cases (vote L6), heights only, in `banked/levels/` (28,258 bytes for the three `.npz` files). Inputs `in_z_mc`,
+`in_z_ifc` (NaN except the surface height, the only entry ICON reads), `set_zpbl1`, `set_zpbl2`; outputs as in the
+`icon_*` cases. `scan_start` holds one direct call per row: `in_z` (4 slots x 6 levels), `in_z_reference`,
+`in_threshold`, `in_nlen` (the first `nlen` slots are columns), `out_start` (ICON's 1-based value).
+
+| case | size | purpose |
+|---|---|---|
+| `levels_columns` | 122 columns x 8 levels, zpbl 500 / 1000 | 33 columns with a level exactly on the four target heights and one ulp to either side, terrain -420, 0, 1500 and 2000 m with one-ulp neighbours, 1600, 1750, 1999 m (at 1999 and one ulp below 2000 m method 5 has no level of its own on the target; its height is within 0.3 m of the 150 m one); 14 with the level pair 1..7 as the bracket of all targets; 8 with the lowest level at 10 and 150 m above ground exactly, one ulp beside, and at 40 and 190 m; 4 whose heights are not monotone (four brackets; a bracket above and none below; a level on the target with the next one above it; upside down); 3 with a NaN (surface height; level 5; level 1); 60 random, a third of them over 1500-2000 m |
+| `levels_two` | 20 columns x 2 levels, zpbl 37.5 / 4200 | the shortest column the loops allow; heights other than ICON's defaults |
+| `scan_start` | 64 calls | threshold reached at the top level (result 0), at a middle level exactly and one ulp beside, only at the lowest level, never; by each of the four columns; only by a slot beyond `nlen`; NaN before, beside, after and below the deciding entry, a level of NaN only, NaN references; 40 random calls. Every result 0..5 occurs at least 6 times |
+
+What ICON returned (banked arrays): weight exactly 1 in 11 (IFS), 10 (DWD), 14 (`zpbl1`) and 12 (`zpbl2`) columns, weight
+0 in one each (IFS, DWD), negative in 7 and 24, above 1 in one (NaN at level 5: the search finds no pair and
+extrapolates from the lowest one); all level indices 1..7 for each of the four searches.
+
 ## Translation rules
 
-Each rule was found in stage A from the Fortran and confirmed in stage B: the port built on them is bitwise
+Each rule was found in stage A from the Fortran and confirmed in stage B (P13-P18: both in stage B): the port built on them is bitwise
 equal to the compiled ICON on all six cases (613 columns, five pressures, eager and jit; job 11932341,
 `RESULT port-vs-oracle (hard, libm=True, mutant=None): 6 cases, 60 arrays, 60 BITWISE, 0 differ`). Source lines
-are of `mo_nh_diagnose_pmsl.f90` unless a file is named.
+are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless a file is named.
 
 | id | Fortran pattern | guard (where the rule is claimed) | JAX emission | evidence beyond the comparison; known failure conditions |
 |---|---|---|---|---|
@@ -169,6 +188,12 @@ are of `mo_nh_diagnose_pmsl.f90` unless a file is named.
 | P10 | module variables `zpbl1`, `zpbl2`; arguments `z_target`, `extrapol_dist`; literals | namelist defaults 500, 1000 (`mo_initicon_nml.f90:276-277`); caller constants 0, -500 (`mo_pp_tasks.f90:1088-1089`) | fields of `IconPmslConfig` (vote B5); literals are module-level constants | `zpbl1 <= 0`, `zpbl2 <= zpbl1`, `extrapol_dist >= 0` raise (vote B7); ICON has no check |
 | P11 | `rd`, `grav`, `dtdz_standardatm` | `mo_granules_phys.f90:15-16`, `mo_physical_constants.f90:163`; the oracle prints `grav=9.80665 rd=287.04 dtdz_standardatm=-0.0065` | `constants.g_icon`, `constants.R_d_icon`, new `constants.dtdz_standardatm_icon` | - |
 | P12 | a quotient in the arm that is not taken (`rd*dt/geop_sfc`, `grav/(rd*vtgrad)`, `(t - tempv1)/zdiff`) | the divisor is 0 only where the arm is not taken | the divisor is replaced by 1 there, also in the hard form (vote B9) | the selected value is unchanged (bitwise comparison); derivatives stay finite in every banked column |
+| P13 | `DO jk; IF (z(jk) >= t .AND. z(jk+1) < t) k = jk; w = (t - z(jk+1)) / (z(jk) - z(jk+1))` in an ascending loop without EXIT (mo_nh_vert_interp.f90:1102-1120, :1231-1245), `t = z_ref + h` | any heights; `t` is formed first, `>=` above and `<` below, the last match wins | `_bracket`: both comparisons on all pairs, `argmax` from the bottom, one weight for the pair found | controls `bracket_upper_tie`, `bracket_lower_tie`, `bracket_first`. `>=` below instead of `<` matters only where the next level lies above the target again (one banked column) |
+| P14 | `jk_start = start_idx_diff_threshold(H, z, z_ref, nlen, n)`: the loops start at the level above the first one where any column of the BLOCK is at most `H` above its reference | `h <= H` (`zpbl1 < zpbl2`; the start height is at most 150 m), heights finite or NaN, not monotone allowed | the search runs over all pairs; the scan start is a function of its own, `icon_pmsl_scan_start` (vote L3) | it can never cut off a bracket: a pair that brackets `fl(z_ref+h)` has `z(jk+1) < fl(z_ref+h) <= fl(z_ref+H)`; if `fl(z(jk+1) - z_ref) > H` held, then `z(jk+1) > z_ref+H` exactly and so `z(jk+1) >= fl(z_ref+H)`, a contradiction. The loop therefore starts at that pair or above it. Checked: three block layouts give the same indices bitwise. Fails if `zpbl1 > zpbl2` (the port refuses it, P10) |
+| P15 | `MINVAL(a(1:nlen)) <= H` (:105) | gfortran's `MINVAL` skips NaN and gives NaN if every element is NaN; the comparison is then false | `any(a <= H)` over the columns | `scan_start` rows with NaN; controls `scan_tie`, `scan_never` |
+| P16 | `.OR. kextrap == -1 .AND. jk == n-1` (:1237): without a bracket the lowest pair is taken and the weight extrapolates | also with NaN heights | `argmax` of an all-false mask from the bottom is the lowest pair | control `bracket_fallback` |
+| P17 | `zagl + (150 - zagl)*(z - 1500)/500` between the terrain limits (:1216-1223) | left to right: product, then quotient, then sum | same order, `where` on the two limits; methods 3 and 4 have `zagl = 150`, method 5 `zagl = 10` | control `ramp_order`. At exactly 1500 and 2000 m the ramp gives 10 and 150 m bit for bit, so `<=` against `<` cannot be told apart there |
+| P18 | `IF (kpbl1_min < 0 .OR. kpbl2_min < 0) CALL finish(...)` (:1127-1136): the run stops | a column that does not reach a target, or a NaN height | the weight of the height that is missing is NaN, so the pressure is NaN; the index stays valid (vote L2) | `test_column_without_a_level_pair_is_nan` |
 | O1 | routines of a module that cannot be compiled alone | verbatim span, sha256 checked | `extract.py` | - |
 | O2 | configuration modules | variables only, no arithmetic | `stubs.f90` | - |
 
@@ -177,6 +202,12 @@ exactly the pressures that stop being bitwise: `gme_order` {gme}; `ifs_order` {i
 `gradient_tie` {ifs, ifs_corr, dwd, sai}; `sai_clamp_operands` {sai}. A first control for SAI
 (`tempv1-vtgrad_up*zpbl1 - tempv` in another order) changed no pressure at all: 1e-14 K is far below the
 round-off of the exponent. It was replaced by `sai_reach_tie` (job 11932057 shows the failure).
+
+Level controls (`compare_port.py --levels --mutant`, `test_icon_pmsl_levels_one_site_mutant_fails`) with the arrays that
+move: `bracket_upper_tie` {all indices and weights}; `bracket_lower_tie` {`kextrap_ifs`, `wfac_extrap_ifs`};
+`bracket_first` {`kextrap_ifs`, `wfac_extrap_ifs`, `kpbl1`, `wfacpbl1`, `kpbl2`, `wfacpbl2`}; `bracket_fallback` {index and
+weight of IFS and DWD}; `ramp_order` {`zextrap_dwd`; the author had expected the index and weight to move too, but the last
+bit of a height of at most 150 m is lost in the sum with a surface height above 1500 m}; `scan_tie`, `scan_never` {`start`}.
 
 Measured facts the port can rely on (banked fixtures, job in HANDOFF):
 - Methods 4 and 5 are the same kernel: with the same coefficients `out_pmsl_dwd` is bitwise equal to
@@ -290,6 +321,22 @@ directory; jax 0.9.1; "strict flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_h
 | 11932843 | 610a8b51f7 | rule checks | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
 | 11932932 | 98406f7661 | both test files after the last test change (vote C13); the commits after it change this file only | `52 passed` |
 
+Level routines, stage B (`oracle_`, `compareL_`, `testL_`, `testS_`, `rulesL_<job>.log`):
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11933101 | 7a4c00c931 | oracle with the three level cases, first run (node g064); wrote `banked/levels/` | `case levels_columns: 122 columns x 8 levels, 8 blocks of 16 (last 10) == 1 block of 122 == 122 blocks of 1: BITWISE; 10 outputs, non-finite: []` (outside the three columns with a NaN height), the same for `levels_two`; `case scan_start: 64 calls, results [0, 1, 2, 3, 4, 5]`; `RESULT compare .../lev_oracle vs .../lev_r8: BITWISE`, likewise `lev_cov`, `lev_chk`; `INFO regenerated fixtures equal the banked ones: BITWISE` for the six older cases, whose sha256 are those of `banked/manifest.txt`; one gate failed as intended for the job that writes new files: `expected 3 banked level fixtures ..., found 0`, `ORACLE_JOB_FAILED` |
+| 11933150 | 997320333a | oracle with all nine cases banked | both banked compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines` before and after the level cases; `ORACLE_JOB_DONE` |
+| 11933151 | 997320333a | first run of the port of the level routines, strict flags | `RESULT levels port-vs-oracle (hard, mutant=None): 5 cases, 122 arrays, 122 BITWISE, 0 differ`; `RESULT port-vs-oracle (hard, libm=True, mutant=None): 6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` |
+| 11933152, 11933153 | 997320333a | tests | hard form `1 failed, 20 passed` (the expected set of control `ramp_order`, see the review record); smooth form `41 passed` |
+| 11933154 | 997320333a | rule checks of the brief | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
+| 11933277 | b76f0176dd | port after the review fixes, strict flags | `5 cases, 122 arrays, 122 BITWISE, 0 differ`; `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` |
+| 11933278 | b76f0176dd | both test files | `62 passed` |
+
+122 arrays: 13 index and weight arrays (methods 3, 4, 5 and SAI) in `icon_default`, `icon_alt`, `levels_columns` and
+`levels_two`, the scan start, and the pressures of methods 3, 4, 5 and SAI in the two `icon_*` cases computed from the
+port's own levels; each eager and under jit.
+
 ## UNCOVERED
 
 Measured by gcov on the `cov` build (`banked/coverage.txt`, `banked/uncovered.txt`; the list is
@@ -325,15 +372,26 @@ What the fixtures reach only in a special way, or not at all:
 - Settings: only ICON's (`zpbl 500/1000`, target 0, distance -500) and one alternative. Infinite
   inputs: none.
 
-The three helper routines of mo_nh_vert_interp.f90: every executable line ran (65 of 65). 16 branch
+The three level routines of mo_nh_vert_interp.f90: every executable line ran (65 of 65), already with the
+`icon_*` cases alone; the level cases leave the list below unchanged (`banked/levels/uncovered.txt`). 16 branch
 outcomes were never taken: 10 on the `SUBROUTINE` lines (descriptor entry code, as above); 4 at the
 two calls of `start_idx_diff_threshold` (:1098, :1227; argument passing of array sections); 1 inside
 gfortran's inline `MINVAL` (:105); and 1 that is real: `SELECT CASE (itype_pres_msl)` in
 `prepare_extrap_ifspp` (:1182-1187) with a value other than 3, 4, 5, which would leave `zagl_extrap`
-undefined and which ICON's caller never does. Also not run: a column whose model top is within the
-threshold of its reference height (ICON then reads level 0, out of bounds; the fixtures keep the top
-at 23 km and the `chk` build confirms no out-of-bounds read), and the OpenACC variant of
-`start_idx_diff_threshold` (:111-125).
+undefined and which ICON's caller never does (the port refuses it). Also not run: a column whose top level is within the
+threshold of its reference height (ICON then reads level 0, out of bounds; `fixtures.py` asserts that no column does
+it and the `chk` build confirms no out-of-bounds read; vote L7). The port has no level 0: it returns a bracket if there
+is one, otherwise the lowest pair (IFS family) or NaN (SAI). `start_idx_diff_threshold` itself is run with that
+outcome (result 0). Also not compiled: the OpenACC variant of `start_idx_diff_threshold` (:111-125).
+
+## Known limits (for the pull request)
+
+- ICON averages the result horizontally before it becomes the output field `pres_msl` (`cell_avg` with `c_bln_avg`,
+  `mo_pp_tasks.f90:1210`). That is a grid operator of the caller, not part of these routines; it is neither ported nor
+  in the oracle. The port's pressures are ICON's column results before that averaging.
+- Standalone functions: nothing calls them, and the repo's `psl` diagnostic is not changed.
+- A column that does not reach `zpbl1` or `zpbl2` above its lowest level gives NaN (P18), where ICON stops the run.
+- The UNCOVERED list above, and the gaps of the smooth default (switch table).
 
 ## Votes (Claude / GLM / codex; majority wins)
 
@@ -373,6 +431,20 @@ refused requests for about an hour, so its answers to Q26-Q29 came after the two
 | Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | A | A | A |
 | Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | A | A | A |
 
+Level routines (2026-12-24; `voteL_*`; codex job 11933074; GLM through the shared queue, request `nwp_pmsl_voteL_1`).
+Claude first voted A on L6 and L8 and took codex's additions.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| L1 | names `icon_pmsl_sai_levels`, `icon_pmsl_ifs_levels`, `icon_pmsl_scan_start`, in the kernels' module (A) / ICON's names (B) | A | pending | A | A |
+| L2 | no bracket for `zpbl1` or `zpbl2` (ICON stops the run): weight NaN, index valid (A) / index -1, finite weight (B) / raise if the arrays are concrete, else NaN (C) | A | pending | A | A |
+| L3 | the block scan start is ported and compared on its own and not used by the two level functions (A) / used as a mask (B) | A | pending | A | A |
+| L4 | it returns ICON's value minus 1, -1 = top level (A) / the 1-based value (B) | A | pending | A | A |
+| L5 | new fixtures in `banked/levels/` with their own records (A) / further files in `banked/` (B) | A | pending | A | A |
+| L6 | content of the new fixtures as proposed (A) / plus scans with NaN beside and after the deciding entry, and a port test for each missing height alone (B) | B | pending | B | B |
+| L7 | top level within the scan threshold: not run, UNCOVERED; the port takes its fallback (A) / the same, said more precisely: a bracket if there is one, the fallback otherwise (B) | B | pending | B | B |
+| L8 | controls: both ties, last to first, ramp order, scan tie (A) / plus the fallback pair and the "never reached" value (B) | B | pending | B | B |
+
 Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`; codex jobs 11931971, 11932523, 11932864).
 
 | id | question | Claude | GLM | codex | result |
@@ -404,6 +476,9 @@ Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`
 | C16 | every config field excluded from training in `__param_spec__` (A) | A | pending | A | A |
 
 Notes on the votes.
+- L2: codex wanted both weights NaN if either height is missing, because the lapse-rate clamps could hide a missing
+  `zpbl2`. They do not: with only the `zpbl2` weight NaN the pressure is NaN at the default widths and at the hard limit
+  (`test_column_without_a_level_pair_is_nan`; the compiled ICON does the same, `nan_probe sai:wfacpbl2=nan`).
 - C4: GLM added that `MAX(248.15, .)` acts in cold columns and must be smoothed. It does not: in ICON the `MIN` and the
   `MAX` stand inside the arm `tempv_out_pbl1 > 290.65` (:444-447); the prompt had shown them on one line.
 - codex asked for complementary weights at :289-297 (the nested form has them), for the overshoot of the caps (measured
@@ -524,48 +599,81 @@ routing and integration signs agree. Round 6 is closed" (the last open item of s
 GLM: not answered yet. Its tool refused every review request of this day ("429 Rate limit reached for requests"); the
 request now waits in the shared queue as `nwp_pmsl_portreview_1` (text: `scope2/nwp_pmsl/glm_portreview_1.md`).
 
+## Review record (stage B, level routines)
+
+Round 1, commit `997320333a`. codex (job 11933170, `reviewL_codex.out`): **FIX**. "The arithmetic, comparisons, last-match
+selection and IFS fallback agree with the CPU source. A bracket's lower endpoint already satisfies the scan threshold,
+including `zpbl1 < zpbl2`, independently of monotonicity." Findings, all fixed in `b76f0176dd`:
+1. the expected set of control `ramp_order` was wrong (test red in job 11933152) -> `{zextrap_dwd}`, with the reason;
+2. the lowest pair of the test column without a `zpbl1` pair held the NaN itself, so the test could not see the mask
+   removed -> columns with a finite lowest pair, and the surviving weight is checked;
+3. indices were narrowed to int32 before the comparison -> compared as they are;
+4. "a lowest level above that height gives a weight <= 0" holds only for heights that decrease downward -> said;
+5. the docstring cited a rule that was not yet written -> P14.
+
+GLM: the review request waits in the shared queue as `nwp_pmsl_reviewL_1` (text: `scope2/nwp_pmsl/glm_reviewL_1.md`).
+
 ## OPEN FOR COORDINATOR
 
-1. Helper routines `prepare_extrap`, `prepare_extrap_ifspp`, `start_idx_diff_threshold`
-   (`src/atm_dyn_iconam/mo_nh_vert_interp.f90:1040, 1151, 89`): not in this scheme's file list. Port
-   them with nwp_pmsl (then three rows are added to `docs/icon_port/schemes/nwp_pmsl.json`), or keep the
-   index and weight arrays as plain inputs of the kernels? Claude, GLM and codex all recommend porting
-   (Q10). Without them a caller must compute the level index and weight itself for the IFS and SAI methods;
-   GME, ICON's default, needs none. The oracle already compiles them and banks their outputs in the `icon_*`
-   cases. As ported now, the kernels take them as inputs.
+1. Answered: the three level routines are ported with this scheme (vote of the coordinator, 3 of 3).
 2. ICON's `pres_msl` output is the kernel result after a horizontal `cell_avg` (`mo_pp_tasks.f90:1210`).
-   The standalone kernels do not contain it. It matters only when the kernel is wired to an output.
+   The standalone kernels do not contain it (coordinator: it stays out). It matters only when the kernel is wired to an output.
 3. Wiring is not part of this work. The repo's `psl` diagnostic
    (`packages/coupler/legoesm/driver/diagnostics.py:1406-1411`) is untouched; replacing its method would
    change the comparability of scored `psl`.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_pmsl` (pushed), not merged with main since its branch point 5aee8e3658. Stages A, B and C are
-done; nothing is wired and no existing default, deck, tolerance or test is changed. Existing files the branch touches:
+Branch `feat/icon2-nwp_pmsl` (pushed), not merged with main since its branch point 5aee8e3658. Nothing is wired and no
+existing default, deck, tolerance or test is changed. Existing files the branch touches:
 `packages/core/legoesm/constants.py` (one new constant after `Omega_icon`) and
 `packages/ml/legoesm/training/param_collector.py` (one line after `microphysics.config`).
 
-What proves it (Evidence table, stages B and C)
-- Oracle: six banked cases, 613 columns, replayed bitwise (job 11932340).
-- Hard limit: 60 of 60 arrays bitwise, eager and jit (`port/compare_port.py`, job 11932842); five one-operation
-  controls make the comparison fail.
-- Smooth default: gap table, gradients through every switch, jit against eager, overshoots (job 11932932).
-- Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
-  also fails on the branch point (jobs 11932843, 11932419).
+| | oracle | hard port, bitwise | smooth default and records |
+|---|---|---|---|
+| `icon_pmsl_gme`, `icon_pmsl_ifs`, `icon_pmsl_sai` | done | done | done |
+| `icon_pmsl_ifs_levels`, `icon_pmsl_sai_levels`, `icon_pmsl_scan_start` | done | done | **stage C, next** |
 
-Next (stage D)
-1. Final review by codex and GLM on one head (at most 6 rounds), prompts in the log directory as models.
-   Still missing: GLM's review of the hard port and its votes on C11-C16 (each already decided by two equal votes).
-   The answer will be `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/nwp_pmsl_portreview_1.answer`; copy it to
-   the log directory, act on it and complete the vote table and the stage-B review record.
-2. Pull request to main. Known limits to name there: the level indices and weights are inputs; ICON's horizontal
-   averaging is not included; the UNCOVERED list; the gap table above (method 3 over cold terrain above 5462 m: up to
-   2.2 kPa inside a 0.1 K band, where ICON itself jumps).
-3. If the coordinator answers item 1 above with yes: port the three helper routines against the banked coefficients of
-   the `icon_*` cases. Their per-block scan start (`start_idx_diff_threshold`) only bounds the loop; the three layouts
-   give the same coefficients bitwise, so a per-column search is what has to be matched. Column
-   `special_02:height ties` holds the `>=` / `<` ties.
+What proves it (Evidence table)
+- Oracle: six banked cases (613 columns) and three level cases, replayed bitwise (job 11933150); the six older files are
+  unchanged and regenerate with their banked sha256.
+- Hard limit of the pressures: 60 of 60 arrays bitwise; gap table the same bytes as before (job 11933151).
+- Level routines: 122 of 122 arrays bitwise, eager and jit, including ICON's pressures computed from the port's own
+  levels (`port/compare_port.py --levels`, job 11933277); seven one-operation controls fail it (job 11933278).
+- Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
+  also fails on the branch point (jobs 11933154, 11932419).
+
+Next, stage C for the three level functions. They have no smooth form to add; what is missing is the decision on
+record, the gradient tests and the records:
+1. Vote to confirm, then write in the module docstring and under "Smooth default": the level index stays exact.
+   Reason: RULE 5 names index picks as out of its scope, and here nothing jumps (for heights that decrease downward): the
+   index only says which straight piece of the profile is used. At a change of the index the target lies
+   exactly on a level, the weight is 0 in the upper pair and 1 in the lower one, and `w f(k) + (1-w) f(k+1)` has the same
+   value on both sides, so nothing jumps; only the slope changes, as in any linear interpolation. The fallback to the
+   lowest pair joins the bracket search the same way (same pair, same weight formula). The start height of method 5 is
+   continuous in the terrain height (10 m at 1500 m, 150 m at 2000 m) and the terrain is not state. In ICON all heights
+   are fixed grid fields; in a model with a pressure coordinate the heights of the levels are state, so the gradient
+   through the WEIGHT must exist: it does, the weight is a quotient of heights.
+2. No width field, no gap: with every width at its default the level functions are ICON bit for bit. The gap table
+   (`icon_pmsl_smooth_gaps.json`) must not change; say so, and do not add empty rows.
+3. Tests to add to `tests/atmosphere/test_icon_pmsl_smooth.py`: `check_grads` (order 1, forward and reverse) of
+   `icon_pmsl_ifs(..., *icon_pmsl_ifs_levels(z, z_sfc, m), m)` and `icon_pmsl_sai(..., *icon_pmsl_sai_levels(z))` with respect
+   to the heights `z` and `z_sfc` on columns away from ties (`icon_default` without `special_02:height ties`, the random
+   columns of `levels_columns` for the weights alone), finite and non-zero; a finite one-sided derivative on the tie
+   columns; continuity of the interpolated value across a level (the target one ulp below, on and above a level: columns
+   `ties below/tie/above` of `levels_columns`); jit against eager with the default compiler flags (vote C10: 1e-12).
+   Step sizes and tolerances of the height perturbation need a vote (C12 used 1e-8 relative for temperature and pressure).
+4. `__physics_contract__`: inputs `z` and `z_sfc` as full-level and surface heights, outputs of the level functions, the
+   sentence on the summary line; `__param_spec__` needs nothing new (no new config field).
+5. `docs/icon_port/schemes/nwp_pmsl.json`: `differentiable` of the rows `prepare_extrap` and `prepare_extrap_ifspp` once item
+   3 is green. `start_idx_diff_threshold` returns only an integer that the port does not use: decide by the same vote
+   whether its flag is true or the note says why the question does not arise.
+6. Votes and reviews still open from stages B and C: GLM's review of the hard pressure kernels (`nwp_pmsl_portreview_1`,
+   waits in the shared queue; text `scope2/nwp_pmsl/glm_portreview_1.md`), GLM's votes C11-C16 GLM's votes L1-L8 (`nwp_pmsl_voteL_1`) and its review of the level routines (`nwp_pmsl_reviewL_1`).
+   Every one of these is already decided by two equal votes. Read the answers in
+   `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy them to the log directory, act on them, complete the tables.
+
+Then stage D: final review by codex and GLM on one head, pull request with the section "Known limits".
 
 How to rerun: `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "<command>"` with the commands at the top of
 `port/compare_port.py` and `port/smooth_gaps.py`; the tests set the flags themselves. A change of a smooth form or a
@@ -573,4 +681,4 @@ default width needs `smooth_gaps.py --write` into `tests/atmosphere/icon_pmsl_sm
 module docstring and the switch table above, and new `smooth_bands` columns if the width changes (`BAND_K`,
 `BAND_REL` in `fixtures.py`).
 
-Open votes: none. UNASKED decisions: none.
+Open votes: none undecided. UNASKED decisions: none.
