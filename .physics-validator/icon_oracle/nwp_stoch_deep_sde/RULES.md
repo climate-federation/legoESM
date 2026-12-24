@@ -69,20 +69,37 @@ cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repea
 
 ## Controls
 
-@CONTROLS@
+Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-@JOB@.out`), run against the committed bank. Decisive lines:
+
+| control | result |
+|---|---|
+| coverage build | `123/123 output arrays bitwise equal -> BITWISE` |
+| check build: `-fcheck=bounds`, local variables preset to signalling NaN, -99999, `.TRUE.` | `123/123 ... -> BITWISE`: no index out of range, and these presets show no result that depends on an unset local variable |
+| r8 build: `-fdefault-real-8` | `120/123 output arrays bitwise equal; 3 differ, exactly the declared single-precision set -> SP SET MATCHES`: flux, `mfp` and diagnostics of `deep_literal` |
+| r8k build: the same flags, `.9_4` on lines 113 and 191 of a copy (`banked/literal_r8k.txt`) | `123/123 ... -> BITWISE`: that literal explains every difference the fixtures can show |
+| replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked uniforms | `60/60 output arrays bitwise equal -> BITWISE` over the 12 deep cases: the scheme sees the generator only through u |
+| planted failures | `the bitwise comparison rejects oracle vs r8`; `one changed uniform changes the replayed flux of that one column` |
+| time sequence | `30 steps one after another vs all columns in one call: BITWISE` |
+| cap | drawn counts (2511, 2510), (4971, 50), (50, 4971), (5070, 5070) leave (2510, 2509), (4970, 49), (49, 4970), (-50, -50), `AS THE FORMULA OF :213-219` (recomputed in Python) |
+| Poisson draws | for the 677 means above 5 of `poisson_sweep`, (count - mean) / sqrt(mean) has mean +0.028 and standard deviation 1.003 (expected 0 +- 0.038 and 1) |
+
+A normal run also requires the committed bank: fixtures bitwise, the four listings byte for byte, and the manifest (ICON files, harness files, flags, oracle library, list of fixtures).
+`FIRST_BANK=1` makes a new bank and ends with `ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any edit of a harness file therefore needs a new bank.
 
 ## Guards: where the port may be compared, and what ICON does outside
 
 | id | condition | outside it |
 |---|---|---|
-| G1 | the mean of a Poisson draw is a number above -0.95 | NaN: endless loop (:255-275). At or below -0.95 `INT(20*(mu+1))` is 0 and element 1 of the table is written out of bounds. The closure gives means >= 0; a negative cloud number is clipped at the end of every call |
+| G1 | the mean of a Poisson draw is a number above -0.95 | NaN: endless loop (:258-277). At or below -0.95 `INT(20*(mu+1))` is 0 and element 1 of the table is written out of bounds. The closure gives means >= 0; a negative cloud number is clipped at the end of every call |
 | G2 | the seed is not -2^31 | `ABS` overflows |
 | G3 | double precision | the MINSTD state needs integers up to 1e14; single precision cannot hold them |
-| G4 | capped births with few deaths: births + 100 uniforms are read | **ICON defect.** After the cap (:213-219) the count of deaths can be negative (0 deaths always become at least -1). ICON then generates births + deaths + 100 uniforms, fewer than the births + 100 it reads (:223-236); the last ones are left over from the cell before, or are uninitialised memory. The same cell behind three different cells gives three results (0.0098518, 0.0098642, 0.0098562 kg/m2/s). Banked only behind a cell with the same seed, where the left-over numbers are the cell's own stream; a port with the complete array u gives that result for every order of cells. It needs more than 5020 births and deaths in one cell and step |
+| G4 | capped births with few deaths: births + 100 uniforms are read | **ICON defect.** After the cap (:213-219) the count of deaths can be negative (0 deaths always become -1 or less). ICON then generates births + deaths + 100 uniforms, fewer than the births + 100 it reads (:223-236); the last ones are left over from the cell before, or are uninitialised memory. The same cell behind three different cells gives three results (0.0098518, 0.0098642, 0.0098562 kg/m2/s). Banked only behind a cell with the same seed, where the left-over numbers are the cell's own stream; a port with the complete array u gives that result for every order of cells. It needs more than 5020 births and deaths in one cell and step |
 
 Source facts that are easy to misread:
-- For cells that are not deep the comments (:327-335) say the ensemble keeps decaying. It does not: `death_rate` is set for deep cells only (:104, :145), so no cloud dies there and the ensemble is frozen until
+- For cells that are not deep the comment (:283-286) says the ensemble keeps decaying. It does not: `death_rate` is set for deep cells only (:104, :145), so no cloud dies there and the ensemble is frozen until
   deep convection returns, except that its flux is set to 0 when its number is at or below 0.9 clouds, and negative values are clipped.
+- In a cell without clouds the deaths are drawn from an assumed ensemble (bulk flux / 2e7 kg/s clouds, :124-133) that is not added to the state. Births and deaths then have
+  means that differ only by rounding, and a negative balance is clipped to an empty cell.
 - `deep_k_wei`, `deep_alpha_mf`, `deep_beta_mf` and `pi` are declared or imported and never used.
 - The bulk flux enters only through the Poisson mean of the births, and through the assumed ensemble when the cell has no clouds. With the counts held fixed, the perturbed flux does not depend on it.
 
@@ -92,21 +109,21 @@ The trees are in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sd
 
 | id | Fortran | guard | what the compiler evaluates |
 |---|---|---|---|
-| T1 | generator seed (cloud_random_numbers.f90:140-147) | G2, G3 | `s0 = lround(fmod(((j*r) * ((1 - j*0.05) + (j*j)*0.005)) * 16807, M))` with r = abs(seed), j = 1, 2, ... and j*j an integer product; `state = fmod(s0*48271, M)`, M = 2147483647. `NINT(..., kind=i8)` is `lround`: half away from zero, not `round`. The argument of the first fmod passes 2^53 and is rounded: order matters |
-| T2 | next number (:180-182) | G3 | `state = fmod(state*48271, M)` (exact, below 2^47); `u = state * 4.656612875245797e-10`: a product with the stored reciprocal, not a division |
+| T1 | generator seed (cloud_random_numbers.f90:140-146) | G2, G3 | `s0 = lround(fmod(((j*r) * ((1 - j*0.05) + (j*j)*0.005)) * 16807, M))` with r = abs(seed), j = 1, 2, ... and j*j an integer product; `state = fmod(s0*48271, M)`, M = 2147483647. `NINT(..., kind=i8)` is `lround`: half away from zero, not `round`. The argument of the first fmod passes 2^53 and is rounded: order matters |
+| T2 | next number (:180-181) | G3 | `state = fmod(state*48271, M)` (exact, below 2^47); `u = state * 4.656612875245797e-10`: a product with the stored reciprocal, not a division |
 | T3 | loops to `min(nmaxstreams, size)` | | static sizes; elements beyond are undefined (1-D, 2-D) or kept (masked) |
 | T4 | Poisson table, mean < 300 (:226-230) | G1 | `p(0) = exp(-mu)`, `limit(0) = 0` |
-| T5 | mean >= 300 (:241-250) | G1 | start index = first i with `lp >= -300`, where `lp = log(mu/i) + lp` from `lp = -mu`; `p = exp(lp)`, `limit = 0` there |
-| T6 | recurrence (:257-275) | G1 | `p(i) = (p(i-1)*mu)/i`; `limit(i) = limit(i-1) + p(i-1)`; ends at the first i with `p(i) < p(i-1)` and `p(i) < 1e-16` |
-| T7 | bisection (:283-299) | `limit` never decreases | the largest index from the start index to the last but one with `limit(index) <= u`: at the tie the higher count |
-| T8 | rates (:120-121, :143-145, :171, :176) | | births: `((mfb*area) / (mean_mf*tau)) * dt`; deaths: `((number*area) / tau) * dt`; `mean_m = (flux*area) / max(number*area, 1e-10)` |
+| T5 | mean >= 300 (:239-248) | G1 | start index = first i with `lp >= -300`, where `lp = log(mu/i) + lp` from `lp = -mu`; `p = exp(lp)`, `limit = 0` there |
+| T6 | recurrence (:257-277) | G1 | `p(i) = (p(i-1)*mu)/i`; `limit(i) = limit(i-1) + p(i-1)`; ends at the first i with `p(i) < p(i-1)` and `p(i) < 1e-16` |
+| T7 | bisection (:289-301) | `limit` never decreases | the largest index from the start index to the last but one with `limit(index) <= u`: at the tie the higher count |
+| T8 | rates (:119-123, :141-145, :172, :177) | | births: `((mfb*area) / (mean_mf*tau)) * dt`; deaths: `((number*area) / tau) * dt`; `mean_m = (flux*area) / max(number*area, 1e-10)` |
 | T9 | `eps = .9*rdxy` (:113, :191) | | `rdxy * 0.8999999761581421`: the literal is single precision. The only literal that matters (control r8k) |
-| T10 | no clouds yet (:124-134) | | `number < eps .and. flux == 0`: number = mfb/mean_mf, flux = mfb, for the death rate and mean_m only |
-| T11 | cap at 5120 (:213-219) | counts below 2^24 | `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)`, `n + 50` in single precision (exact); counts can become negative and are used as such |
-| T12 | flux of each cloud (:229-245) | G4 | one by one in the order of k, births first: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0 |
+| T10 | no clouds yet (:124-137) | | `number < eps .and. flux == 0`: number = mfb/mean_mf, flux = mfb, for the death rate and mean_m only |
+| T11 | cap at 5120 uniforms (:207-219) | counts below 2^24 | `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)`, `n + 50` in single precision (exact); counts can become negative and are used as such |
+| T12 | flux of each cloud (:226-245) | G4 | one by one in the order of k, births first: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0 |
 | T13 | cloud number (:249) | counts below 2^24 | `number + (n_births - n_deaths)*rdxy`, the difference passes through single precision (exact) |
-| T14 | clips (:250-261, :314-322) | no NaN | flux and number `max(x, 0)`; flux = 0 where `number <= eps`. All six `MAX` sites: `banked/minmax_sites.txt`; `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays -0.0 |
-| T15 | diagnostics (:264-268) | deep cells | `mfp = flux`; `clnum = number*area`, 0 below 0.1 |
+| T14 | clips (:250-260, :314-321) | no NaN | flux and number `max(x, 0)`; flux = 0 where `number <= eps`. All six `MAX` sites: `banked/minmax_sites.txt`; `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays -0.0 |
+| T15 | diagnostics (:263-267) | deep cells | `mfp = flux`; `clnum = number*area`, 0 below 0.1 |
 
 Switches on traced state, for stage C: the counts themselves (T4 to T7), `number < eps .and. flux == 0`, `max(number*area, 1e-10)`, the cap, the two clips at 0, the removal of the flux at `number <= eps`,
 `clnum < 0.1`. Not traced: the convection type and the seed (integers), the range of cells.
@@ -138,7 +155,7 @@ Stage A design (prompts `voteA_codex.md`, `voteA_glm.md` and answers in `/burg-a
 | A12 `mfp`, `clnum` of cells that are not deep: preset to -999, checked, banked | A | A | the preset is no ICON requirement: store a filler | A; the harness writes the filler itself after the call and claims nothing about the compiler |
 | A13 file names, at most about 3 MB | A | A | A | A |
 
-@VOTEB@
+Amendments after these answers were put to both again with the harness check (review record, questions B1 to B4).
 
 ## Review record
 
