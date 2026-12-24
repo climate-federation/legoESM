@@ -180,6 +180,7 @@ def run_box_muller(o):
     z = u.copy()
     o.lib.oracle_box_muller(I(z.size), ptr(z))
     # get_complex_random_normals: 2n uniforms -> n real parts, then n imaginary parts
+    o.lib.oracle_reseed(I(o.k), I(20260115))                   # else the compiler's generator starts from the clock
     s0, n = o.seed(), 50
     re_, im = np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.float32)
     o.lib.oracle_complex_normals(I(n), ptr(re_), ptr(im))
