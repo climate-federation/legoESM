@@ -77,7 +77,7 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 | Q4 | `nlen = nend*(nend+3)/2 - (nstart-3)*nstart/2 + 1` (:256) is larger than the number of modes by 2*nstart, so more numbers are drawn than used, and the imaginary parts start after `nlen`, not after the number of modes. | bank: 631 against 629 modes, 31221 against 31161 |
 | Q5 | With more than 31501 numbers per scale (nend = 250 and nstart < 18; or 178 or more Fourier modes) init writes past the end of its local array (:119, :295). | read: arithmetic; not run |
 | Q6 | A uniform of exactly 0 in the FIRST position of a Box-Muller pair gives log(0): both normals of the pair become infinite or NaN, and so does every coefficient that uses them, for the rest of the run (0 in the second position is harmless, and so is a pair whose normals are not used, Q4). RANDOM_NUMBER may return 0 (values are multiples of 2**-24). | bank: `kernel_box_muller`, 15 infinities and 1 NaN from the 8 pairs with first value 0 |
-| Q7 | The Fourier sum skips a mode unless its real OR imaginary part is larger than +1e-16 (:464): the test has no absolute value, so every mode with two negative parts is left out, a quarter of them on average. | bank: `fou_tall_box` 109 of 450, `fou_two_patterns_two_scales` 347 of 1350 |
+| Q7 | The Fourier sum skips a mode unless its real OR imaginary part is larger than +1e-16 (:464): the test has no absolute value, so every mode with two negative parts is left out, a quarter of them on average. | bank: `fou_tall_box` 109 of 450, `fou_two_patterns_two_scales` 346 of 1350 |
 | Q8 | The variance of the map is far below the namelist's "variance in grid point space": with spherical harmonics it is variance * R / (8 pi), R = the share of the spectrum, summed over degrees 1 to 250, that lies in the band kept (standard deviation 0.20 for a variance of 1 and R = 1); with Fourier modes variance * 0.75 / (64 pi^2) (0.034), the 0.75 from Q7. | arithmetic: sum over m of P^2 = (2n+1)/(4 pi), which the banked degree-60 values satisfy to 4e-14, and the 2 of :227; :218 and the mean 1/2 of the products of sines and cosines. Bank, rms over cells and calls, variance 1: 0.17 to 0.20 in the five spherical cases with a wide band, 0.08 in `sph_short_capped` (cut at 250), 0.018 and 0.032 with Fourier modes |
 | Q9 | A second init (ICON's incremental analysis update calls it twice) draws new coefficients but does not reset `ntime`, so the calling interval keeps its phase. | bank: `sph_reinit` |
 | Q10 | :308 reads `gcoeff(m,n,j)` where :305 wrote `gcoeff(m,n,jj)`. Harmless: the value depends on the scale only, so all patterns of a scale hold the same number (the scouting report called this wrong for more than one pattern; it is not). | read; `fou_two_patterns_two_scales` |
@@ -118,17 +118,16 @@ init always runs with level 6 or more).
 ## Evidence
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_pattern_generator/` (`oracle_<job>.log`; `jobids.txt` lists every job with its commit).
-All runs so far on node g210 (CPU in `banked/manifest.txt`) except where another node is named.
-
-- The bank is the output of job 11942084 (ae3c5060ca, `NO_BANK=1`): `RESULT fixtures 19 cases written`, `ORACLE_JOB_DONE`. 2,456,432 bytes in 19 files.
-- It is reproduced from the committed tree: job 11942096 (685701565b): `[banked] RESULT compare BITWISE: 682 arrays of 19 cases equal, 0 differ`.
+- The bank is the output of job 11942131 (6fc00b4761, node g080): `RESULT fixtures 19 cases written`; 19 files, 2.46 MB. Against the previous bank (job 11942084, node g210) only
+  `set_messages` of the 17 sequences differed, as intended (review round 1): `[banked] RESULT compare FAILED: 665 arrays of 19 cases equal, 17 differ`.
+- It is reproduced from the committed tree: 11942137 (39bc4c2f9f): `[banked] RESULT compare BITWISE: 682 arrays of 19 cases equal, 0 differ`, `ORACLE_JOB_DONE`.
 - Controls, same job: `[cov]`, `[r8]` and `[chk]` each `RESULT compare BITWISE: 682 arrays of 19 cases equal, 0 differ`. "r8" is `-fdefault-real-8 -fdefault-double-8`: its
   library has the same sha256 as the oracle (`lib_oracle`, `lib_r8` in the manifest): no result depends on the kind of a default-real number. "chk" has all run-time
   checks and signalling-NaN initialisation of local reals.
 - Visibility flag: `[plain] RESULT compare BITWISE: 17 arrays of 19 cases equal, 0 differ (arrays out_spg* only)`: the module compiled without `-DPRIVATE=PUBLIC` gives the same 17 series of patterns.
 - `-fdefault-real-8` alone (information, not a gate): 16 of 682 arrays differ, only Legendre values (at most 1.5e-12 at degree 250) and patterns made from them (at most 1.3e-14):
   that flag turns `DBLE()` in `mo_math_legendre.f90` into REAL(16).
-- The gates can fail: in the first run (job 11941978, 937ccd5781) the packing fixture was not seeded and every control reported it, `RESULT compare FAILED: 642 arrays of 18 cases
+- The gates can fail: see the bank gate above; and in the first run (job 11941978, 937ccd5781) the packing fixture was not seeded and every control reported it, `RESULT compare FAILED: 642 arrays of 18 cases
   equal, 3 differ`, `GATE FAILED: compare cov`, `ORACLE_JOB_FAILED`.
 
 ## UNCOVERED (`banked/coverage.txt`)
@@ -162,7 +161,30 @@ Stage A, prompt `vote_A_body.md`, answers `vote_A_glm.out`, `vote_A_codex.out` (
 | D10 | contents of the bank (a) / other (b) | a | a | b | a; codex's two additions (initial pattern array, only the scales that are set) were adopted |
 | D11 | measure `_compute_legendre`, port `PlmON` if not bitwise (a) / other (b) | a | a | a | a |
 
-Closing vote and harness review: running.
+Closing vote, details chosen while building (prompt `review_A_body.md`; answers `review_A_codex.out` job 11942118, `review_A2_glm.out`):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| U1 | input ranges, seeds, cells, boxes as in `fixtures.py`: keep (a) / change (b) | a | pending | a | pending |
+| U2 | init runs at message level 6 or more, the printed seed is read back: keep (a) / change (b) | a | pending | a | pending |
+| U3 | `fou_threshold` with variance 1e-28 instead of 1e-30: keep (a) / change (b) | a | pending | a | pending |
+| U4 | extra case with the settings of ICON's own test: keep (a) / drop (b) | a | pending | a | pending |
+| U5 | extra builds "chk" (gate) and "r8q" (information): keep (a) / change (b) | a | pending | a | pending |
+| U6 | the runner's own refusals (band, finite, range, held pattern, generator state): keep (a) / change (b) | a | pending | a | pending |
+| U7 | coefficients banked for the rows of the scales that are set: keep (a) / change (b) | a | pending | a | pending |
+| U8 | names, contents, 2.4 MB: keep (a) / change (b) | a | pending | b | pending |
+| U9 | the case with subnormal coefficients stays (a) / drop (b) | a | pending | a | pending |
+
+codex's U8 = b asked for one correction, the message count, which is done.
+
+Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. UNASKED: none.
+
+## Review record
+
+Round 1, codex at 2d55b6524d (job 11942118): FIX. Settled: (1) banked message count included the runner's replay: fixed, rebanked; (2) T1 and the evidence said no literal without a kind exists: two exact `2.0`
+do, corrected; (3) Q6: only the first value of a pair can poison, corrected; (4) Q8 mixed variance and standard deviation and left out the share of the spectrum kept, rewritten; (5) Q12 holds for Fourier modes only,
+corrected; (6) the replay proves the stream but not the layout: a check of the signs of all first coefficients against ICON's normals was added; (7) the census counted mixed signs as negative: fixed (185 to 180,
+347 to 346); (8) drifted line numbers corrected. GLM's copy of round 1 was withdrawn unsent.
 
 ## HANDOFF
 
