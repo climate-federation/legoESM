@@ -95,6 +95,16 @@ def _whole_call(fx, run, sharpness=HARD, dtype=jnp.float64, idx=None):
     return idx, dt, g, dz, out
 
 
+def _step(fx, run, g):
+    """The scheme's own gscond + precpd results for ``_whole_call``'s columns."""
+    from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
+    from legoesm.atmosphere.physics.microphysics.sundqvist import _sundqvist_step
+    dt, cfg = _cfg(fx, run)
+    hyd = make_zero_hydrometeors(*g["T"].shape)._replace(q_c=g["q_c"])
+    return _sundqvist_step(g["T"], g["q_v"], hyd, g["p_full"], g["p_half"], dt, cfg,
+                           1.0e10, False, _fresh(*g["T"].shape, g["T"].dtype))
+
+
 def test_fixture_provenance_and_inputs_reproduce():
     """The committed generator rebuilds the fixture's inputs to REBUILD_RTOL."""
     fx = _fx()
@@ -146,10 +156,13 @@ def test_precpd_kernel_matches_zhao_carr(run):
 @pytest.mark.parametrize("run", RUNS)
 def test_whole_call_matches_zhao_carr(run):
     """sundqvist_microphysics (hard limit, fresh start) vs the oracle chain
-    gscond -> precpd: every tendency and the surface fluxes.  Per-field metric
+    gscond -> precpd: every tendency and the surface fluxes.  dT is the chain's:
+    KNOWN DIFFERENCE, the wrapper then moves the fusion heat of ice the lane
+    does not store, so that column energy closes (RULE 0).  Per-field metric
     max|ours - oracle| / max|oracle| <= 1e-12 (the gscond port's bar), not the
     pointwise metric: 12 clear cells end with 2e-20..1e-19 kg/kg of condensate
     here where the oracle has 0 or 2e-19 (measured 2026-11-04)."""
+    from legoesm import constants as C
     fx = _fx()
     ch = dict(np.load(CHAIN))
     np.testing.assert_array_equal(ch["names"], fx["names"])
@@ -162,6 +175,11 @@ def test_whole_call_matches_zhao_carr(run):
             ch[f"col_{k}"], fx[f"col_{k}"], strict=True,
             err_msg=f"col_{k}: rebuild both fixtures together")
     idx, dt, g, dz, out = _whole_call(fx, run)
+    gs, zc, _ = _step(fx, run, g)
+    fusion = C.L_f / C.c_pd * np.asarray(zc.unheated_snow - gs.ice_condensation * dt)
+    np.testing.assert_allclose(np.asarray(out.dT_dt) * dt, np.asarray(zc.T - g["T"]) + fusion,
+                               rtol=0, atol=1e-12)
+    assert float(fx[f"run_{run}"][3]) == 0.0 or np.max(np.abs(fusion)) > 0.0   # psautco
     p = f"chain_{run}_"
     T, qv, qc = (fx[f"col_{k}"][idx] for k in ("T", "q_v", "q_c"))
     rn = ch[p + "rn"][idx] * 1000.0 / dt
@@ -170,7 +188,7 @@ def test_whole_call_matches_zhao_carr(run):
         return float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300))
 
     worst = {
-        "dT": field(np.asarray(out.dT_dt) * dt, ch[p + "t"][idx] - T),
+        "dT": field(np.asarray(zc.T) - T, ch[p + "t"][idx] - T),
         "dq_v": field(np.asarray(out.dq_v_dt) * dt, ch[p + "q"][idx] - qv),
         "dq_c": field(np.asarray(out.dq_c_dt) * dt, ch[p + "cwm"][idx] - qc),
         "precip": field(out.precipitation, rn),

@@ -527,21 +527,19 @@ For hydrostatic mode, `w` is diagnostic and `rho` is derived from the equation o
 All spatial operators are pure functions operating on `(6, n, n)` cubed-sphere arrays:
 
 ```python
-gradient_x(field, grid)           # d/dx via centered differences
-gradient_y(field, grid)           # d/dy via centered differences
-divergence(u_field, v_field, grid) # div(u,v) with vector halo exchange
-curl_z(u_field, v_field, grid)    # vorticity: dv/dx − du/dy
-laplacian(field, grid)            # 2nd-order ∇²
-hyperdiffusion(field, grid, coeff) # 4th-order ∇⁴ damping (two Laplacians)
+curl_z(u_field, v_field, grid)    # vorticity diagnostic
+laplacian_compact(data, grid)    # adjacent-cell scalar diffusion
 global_integral(field, grid)      # Area-weighted integral (MPI-aware via allreduce)
 global_mean(field, grid)          # Area-weighted mean
 ```
 
-3D versions (`operators_3d.py`): vmapped over vertical levels on `(6, n, n, nlev)` arrays.
+The retired collocated gradient, divergence, composed Laplacian and hyperdiffusion
+were removed in #3031: cube axes are not perpendicular. Use the staggered
+`operators_cdgrid` operators below. `operators_3d.py` is a separate module.
 
 #### 3.3.2 Centered Operators — Lat-Lon (`core/operators_latlon.py`, `operators_latlon_3d.py`)
 
-Same operator set adapted for lat-lon geometry on `(n_lat, n_lon)` arrays:
+Centered gradient, divergence, curl, Laplacian and hyperdiffusion for lat-lon geometry on `(n_lat, n_lon)` arrays:
 - Periodic in longitude, zero-gradient at poles
 - Metric terms include `cos(lat)` factors for spherical geometry
 - 3D versions via vmap
@@ -1132,10 +1130,10 @@ Ocean constants: ρ₀ = 1025.0 kg/m³, c_sw = 3994.0 J/(kg·K).
 - **Centered** (default): `-(u·∂T/∂x + v·∂T/∂y)` — simple, consistent with momentum operators
 - **PPM** (`use_fv_tracer_transport=True`): Reuses the same `fv_scalar_advection_3d` operators as the atmospheric FV dynamics. Reduces spurious numerical mixing, important for maintaining sharp thermocline gradients. Momentum remains centered (vector-invariant form).
 
-**Barotropic (fast) substeps** (`ocean/dynamics/barotropic.py`):
+**Barotropic (fast) substeps** (`ocean/dynamics/barotropic_duo.py`):
 
-Forward-backward substeps for 2D free-surface gravity waves with semi-implicit Coriolis.
-Loop via `jax.lax.fori_loop` (fast) or `jax.lax.scan` (differentiable).
+The cube ocean uses the FV3 duo solver. The former collocated A-grid solver
+was retired in #3031; `barotropic.py` retains the shared coastal land-cell fill.
 
 #### 4.2.6 Ocean Physics
 
@@ -2461,7 +2459,7 @@ legoESM/
 │   │   ├── dynamics/
 │   │   │   ├── ocean_model.py              # OceanModel (split-explicit)
 │   │   │   ├── ocean_pe.py                 # Baroclinic tendencies
-│   │   │   ├── barotropic.py               # Barotropic substeps
+│   │   │   ├── barotropic.py               # Shared coastal land-cell fill
 │   │   │   ├── spectral_ocean_pe.py        # SpectralOceanModel
 │   │   │   ├── sfno_ocean.py               # SFNOOceanModel
 │   │   │   └── ocean_pe_fc_cgrid.py        # FC-Gram ocean PE + div damping

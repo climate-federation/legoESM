@@ -64,7 +64,7 @@ import jax.numpy as jnp
 from jax import lax, nn
 
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
-from legoesm.core.smooth import (cap_ln, floor_ln, ramp_above_ln, smooth_min,
+from legoesm.core.smooth import (cap_ln, floor_ln, ramp_above_ln, smooth_min, stable_div,
                                  validate_smoothing_width)
 from legoesm.thermo import (
     mixing_ratio_to_specific_humidity,
@@ -665,7 +665,8 @@ def _partial_coverage_factor(
     # Floor only guards the 0/0 at cf=0 AND tau_grid=0 (a cloud-free layer,
     # where the path it multiplies is itself zero); it never perturbs a real
     # cloud, since the denominator is then >= min(gamma0 cf, tau_grid) >> eps.
-    return num / jnp.maximum(num + (1.0 - cf) * tau_grid, 1.0e-30)
+    # Avoid a denominator-squared cotangent overflowing at the fp32 floor.
+    return stable_div(num, jnp.maximum(num + (1.0 - cf) * tau_grid, 1.0e-30))
 
 
 # --- LW grey absorption surrogate (geometric-optics limit) ---
@@ -772,7 +773,7 @@ def _partial_coverage_factor_lw(tau_ic: jnp.ndarray, cf: jnp.ndarray) -> jnp.nda
     # exact limit is 1; the untaken branch is finite (denominator floored).
     return jnp.where(
         tau_abs_grid > 1.0e-30,
-        tau_eff / jnp.maximum(tau_abs_grid, 1.0e-30),
+        stable_div(tau_eff, jnp.maximum(tau_abs_grid, 1.0e-30)),
         jnp.ones_like(tau_abs_grid),
     )
 

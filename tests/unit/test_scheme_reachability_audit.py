@@ -334,6 +334,12 @@ def test_every_offered_scheme_passes_validate_strict(parsers, driver):
                 from legoesm.driver.config import DycoreConfig, GridConfig
                 kwargs.update(dycore=DycoreConfig(discretization="mpas"),
                               grid=GridConfig(grid_type="mpas"))
+            # ICON TMX mixes the native state of the ICON-grid model only.
+            if (axis, scheme) == ("turbulence", "icon_tmx"):
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon",
+                                                  column_lane=True),
+                              grid=GridConfig(grid_type="mpas"))
             if axis == "clouds" and scheme == "icon_koe":
                 kwargs.update(turbulence="icon_turb", radiation="rrtmg")
             # CAM6's cloud fraction IS the CLUBB PDF fraction plus the carry

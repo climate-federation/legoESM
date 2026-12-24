@@ -860,7 +860,7 @@ def humid_test(p, flux, tab, day):
     r = float(ratio(np.ones(len(y))))
     ci, nb = day_block_ci(ratio, day[sel])
     ci_b, _ = day_block_ci(lambda w: wls(y, X, w)[1], day[sel])  # the denominator must be identified (b excludes 0)
-    pred = float(np.mean(-SND * constants.c_pd * tab["t_flux"][sel] / constants.L_v))  # latent-ok: deferred #2973
+    pred = float(np.mean(-SND * constants.c_pd * tab["t_flux"][sel] / constants.L_v))  # latent-ok: diagnostic conversion
     b_ok = ci_b is not None and (ci_b[0] > 0 or ci_b[1] < 0)
     res.update(testable=True, identified=bool(np.isfinite(r)), c_over_b=r, ci95=ci, valid_draws=nb, predicted=pred, b_ci95=ci_b,
                passes=bool(b_ok and ci is not None and (ci[0] > 0 or ci[1] < 0) and ci[0] <= pred <= ci[1]))
@@ -955,7 +955,7 @@ def p9(full, mods):
         if corr:
             solar_var[s] = (raw_by_key, ids, flux, tab, day, corr, gate_rows)
         # missing LE: no moisture term, as the cache's buoyancy flux
-        h_c = flux["h"] - np.where(np.isfinite(tab["le"]), SND * constants.c_pd * tab["t_flux"] * tab["le"] / constants.L_v, 0.0)  # latent-ok: deferred #2973
+        h_c = flux["h"] - np.where(np.isfinite(tab["le"]), SND * constants.c_pd * tab["t_flux"] * tab["le"] / constants.L_v, 0.0)  # latent-ok: diagnostic conversion
         if prov not in ("corrected", "mixed") and np.isfinite(tab["le"] * flux["h"]).any():  # never re-correct; no LE, no correction
             humid_all[s] = (raw_by_key, ids, flux, tab, h_c)
             if flagged:

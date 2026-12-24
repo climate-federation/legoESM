@@ -35,9 +35,10 @@ import importlib.util
 import logging
 
 import numpy as np
+import jax
 import jax.numpy as jnp
 
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 
 logger = logging.getLogger("legoesm.parallel.voronoi_partition")
 
@@ -875,6 +876,7 @@ def build_local_mesh(
         tofd_sgh30=(None if mesh.tofd_sgh30 is None else mesh.tofd_sgh30[lc]),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else mesh.subgrid_topo_filt_stddev[lc]),
+        sso=jax.tree_util.tree_map(lambda a: a[lc], mesh.sso),
     )
 
 
@@ -1010,6 +1012,8 @@ def _pad_voronoi_for_sharding(mesh: VoronoiMesh, n_devices: int) -> VoronoiMesh:
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad_1d(mesh.subgrid_topo_filt_stddev, pad_cells,
                                               fill=0.0)),
+        sso=(None if mesh.sso is None else type(mesh.sso)(
+            *(pad_1d(a, pad_cells, fill=f) for a, f in zip(mesh.sso, SSO_PAD_FILL)))),
     )
 
 
@@ -1246,6 +1250,7 @@ def reorder_voronoi_for_sharding(
         tofd_sgh30=(None if mesh.tofd_sgh30 is None else reorder_1d(mesh.tofd_sgh30, cell_perm)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else reorder_1d(mesh.subgrid_topo_filt_stddev, cell_perm)),
+        sso=jax.tree_util.tree_map(lambda a: reorder_1d(a, cell_perm), mesh.sso),
     )
 
     if edge_order == "block":

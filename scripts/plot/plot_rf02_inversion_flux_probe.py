@@ -49,7 +49,7 @@ def inversion_fluxes(out_dir):
         f_th = float(b["sfc_theta_flux"]) - np.sum(dyn[0][: k + 1]) * dz
         f_qt = float(b["sfc_qv_flux"]) - np.sum(dyn[1][: k + 1]) * dz
         rows.append((float(b["t0_hours"]), float(b["t1_hours"]),
-                     f_th * rf * constants.c_pd * ef, f_qt * rf * constants.L_v))  # latent-ok: deferred #2973
+                     f_th * rf * constants.c_pd * ef, f_qt * rf * constants.L_v))  # latent-ok: diagnostic conversion
     return np.array(rows)
 
 

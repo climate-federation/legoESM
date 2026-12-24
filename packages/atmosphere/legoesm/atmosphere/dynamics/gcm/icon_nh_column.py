@@ -280,6 +280,8 @@ class ICONColumnModel:
         #: init_state from the run's physics, never from the tracer list (a dry
         #: run may carry passive tracers)
         self.moist = False
+        #: ``IconTmxConfig`` of ``turbulence='icon_tmx'`` (set by the dycore factory), else None
+        self.tmx = None
         self.T_init = float(T_init)
         self._state_type = ICONColumnState
         self._phys_state = None
@@ -632,11 +634,27 @@ class ICONColumnModel:
             precip_edge_momentum=Fse * vn[:, -1],
             sink_edge_momentum=ce(Sm) * vn,
             precip_energy=F_sfc * (cvd * T_tr[:, -1] + grav * z_sfc + K1[:, -1]),
-            phase_energy=m0 * Q + constants.L_v * dmqv,  # latent-ok: deferred #2973
+            phase_energy=m0 * Q + constants.L_v * dmqv,  # latent-ok: reference energy definition
             source_energy=Sp * (cvd * T0 + grav * z) + Sm * (cvd * T_tr + grav * z + K1),
             external_work=m0 * (K_mid - Kw - cell_kinetic_energy_h(nat.vn, g)),
             pre=dict(T=T0, m=m0, Q=Q))
         return new, ledger
+
+    def _apply_tmx(self, nat, tend, dt):
+        """ICON TMX after the column physics, with the surface fluxes that physics published."""
+        from legoesm.atmosphere.physics.turbulence.surface_layer import latent_enthalpy_correction
+
+        from .icon_nh_tmx import TmxSurfaceFluxes, tmx_step
+        keys = ("shflx_sfc", "lhflx_sfc", "evap_sfc", "taux_sfc", "tauy_sfc")
+        missing = [k for k in keys if getattr(tend, k, None) is None]
+        if missing:
+            raise ValueError(f"icon_tmx: the column physics published no {missing}")
+        sh, lh, evap, tx, ty = (getattr(getattr(tend, k), "data", getattr(tend, k)) for k in keys)
+        if not self.tmx.icon_exact:
+            sh = sh + latent_enthalpy_correction(lh, evap)
+        # published stress: positive = the surface gains momentum
+        return tmx_step(nat, dt, grid=self.grid, metrics=self.dyn.metrics, tracer_names=self.tracer_names,
+                        cfg=self.tmx, surface=TmxSurfaceFluxes(shflx=sh, evap=evap, tau_x=-tx, tau_y=-ty))
 
     def step(self, state, dt, physics_fn=None, forcing=None, phys_state=None):
         """ICON dynamics step, then one physics evaluation on the column view
@@ -666,6 +684,8 @@ class ICONColumnModel:
                                 phys_state=ps, forcing=fo)
                 tend, out = (pr[0], pr[1]) if type(pr) is tuple else (pr, ps)
                 new = self.apply_tendencies(new, tend, dt_)
+                if self.tmx is not None:
+                    new = self._apply_tmx(new, tend, dt_)
                 sfc = (getattr(tend, "sw_net_sfc", None), getattr(tend, "lw_net_sfc", None),
                        getattr(tend, "precip", None)) + tuple(
                     getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)

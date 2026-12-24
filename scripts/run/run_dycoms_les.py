@@ -89,6 +89,7 @@ from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     SeifertBehengConfig,
     MorrisonConfig,
+    condensate_mass_slots,
     KesslerConfig,
 )
 from legoesm.atmosphere.physics.radiation.simple_lw import (  # noqa: E402
@@ -391,6 +392,7 @@ def build(args, dtype):
                  "it cannot be combined with --no-filter-theta")
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
+        condensate_slots=condensate_mass_slots(args.microphysics),
         z0=args.z0, dealias=True, c_s=args.cs,
         smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
         time_scheme=args.time_scheme, nu_floor=args.nu_floor,
@@ -496,7 +498,7 @@ def build(args, dtype):
 
     rho_sfc = float(ref.rho_c[0]); exn_sfc = float(ref.exner_c[0])
     th_flux = sfc0["shf"] / (rho_sfc * constants.c_pd * exn_sfc)
-    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)  # latent-ok: deferred #2973
+    qv_flux = sfc0["lhf"] / (rho_sfc * constants.L_v)  # latent-ok: reference energy definition
     forc = dict(ug=jnp.asarray(ug, dtype), vg=jnp.asarray(vg, dtype),
                 th_flux=th_flux, qv_flux=qv_flux, sfc=sfc0)
     return g, st, ref, forc
@@ -573,8 +575,9 @@ def main():
             Nc_0=args.n_c_m3))
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                    dt0 * args.micro_every, z_f=g.z_f,
-                                    latitude_deg=SAM_SCM_CASES[args.case].latitude_deg)
+                                     dt0 * args.micro_every, z_f=g.z_f,
+                                     latitude_deg=SAM_SCM_CASES[args.case].latitude_deg,
+                                     condensate_slots=g.cfg.condensate_slots)
     lw_tend = make_stevens_lw(g, ref, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -600,7 +603,7 @@ def main():
                                    ddz_up, spc, spf, tau_sp)
 
     exner_c = jnp.asarray(ref.exner_c, dtype)
-    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c  # latent-ok: deferred #2973
+    thl_gamma = ((constants.L_v / constants.c_pd) / exner_c  # latent-ok: reference energy definition
                  if args.advect_thl_qt else None)
 
     def _thl_qt_means(th, tr):
@@ -621,7 +624,8 @@ def main():
         tr = state.tracers
         if options:
             tr, transport_created, th = conserving_positive(
-                tr, rho_c, g.dz, theta=th, exner=ref.exner_c, microphysics_config=micro_cfg)
+                tr, rho_c, g.dz, theta=th, exner=ref.exner_c, microphysics_config=micro_cfg,
+                 mass_slots=g.cfg.condensate_slots)
         if m: m.append(_thl_qt_means(th, tr))
         th = th - dt * w_ls * ddz_up(th)
         tr = tr.at[..., 0].set(tr[..., 0] - dt * w_ls * ddz_up(tr[..., 0]))
@@ -639,7 +643,8 @@ def main():
             trn, created, theta = conserving_positive(
                 state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
                 theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c,
-                microphysics_config=micro_cfg)
+                microphysics_config=micro_cfg,
+                 mass_slots=g.cfg.condensate_slots)
             state = state._replace(
                 theta=theta, tracers=trn)
         else:
@@ -937,7 +942,7 @@ def _initialize_sdm_cloud(args, dtype, g, st, ref):
     tr = tr.at[..., 0].add(-dq)
     st = st._replace(
         tracers=tr,
-        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)  # latent-ok: deferred #2973
+        theta=st.theta + (constants.L_v / constants.c_pd) * dq / ref.exner_c)  # latent-ok: reference energy definition
     del dry_r, q_c0, q_r0, qc0_bulk
 
     return st, sdm, sdm_cfg

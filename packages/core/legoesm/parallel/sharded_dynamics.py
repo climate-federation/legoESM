@@ -94,7 +94,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
 from legoesm.core.state import MPASHydrostaticState, with_dyn_tendencies
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 from legoesm.parallel.mesh import N_FACES, DeviceConfig, multiprocess_safe_device_put
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -1132,6 +1132,8 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
+        sso=(None if mesh.sso is None else type(mesh.sso)(
+            *(pad1(a, pad_c, fill=f) for a, f in zip(mesh.sso, SSO_PAD_FILL)))),
     )
 
 

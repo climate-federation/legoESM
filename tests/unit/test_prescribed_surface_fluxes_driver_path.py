@@ -107,8 +107,8 @@ def test_fold_is_identity_without_fluxes_and_writes_the_four_slots():
         tau_x_pa=jnp.full(3, 0.03), tau_y_pa=jnp.full(3, -0.04))
     assert float(out.surface.prescribed_shflx_w_m2[0]) == 31.0
     assert float(out.surface.prescribed_lhflx_w_m2[0]) == -12.5
-    assert float(out.surface.prescribed_tau_x_pa[0]) == 0.03
-    assert float(out.surface.prescribed_tau_y_pa[0]) == -0.04
+    np.testing.assert_array_equal(out.surface.prescribed_tau_x_pa, jnp.full(3, 0.03))
+    np.testing.assert_array_equal(out.surface.prescribed_tau_y_pa, jnp.full(3, -0.04))
     assert cfg.surface.prescribed_shflx_w_m2 is None  # input not mutated
 
 
@@ -265,7 +265,8 @@ def test_tiled_surface_keeps_its_stress_when_only_heat_is_prescribed():
     out = prescribed_into_surface_flux((tx, ty, sh, lh, us), rho,
                                        shflx=jnp.full(3, 55.0))
     assert float(out[2][0]) == 55.0 and float(out[3][0]) == 20.0
-    assert float(out[0][0]) == 0.07 and float(out[4][0]) == 0.3
+    np.testing.assert_array_equal(out[0], tx)
+    np.testing.assert_array_equal(out[4], us)
     out = prescribed_into_surface_flux((tx, ty, sh, lh, us), rho,
                                        tau_x=jnp.full(3, 0.3), tau_y=jnp.zeros(3))
     assert float(out[2][0]) == 10.0

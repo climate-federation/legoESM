@@ -4568,7 +4568,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4578,7 +4578,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4588,7 +4588,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.normal_wind_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.normal_wind_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4598,7 +4598,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.vertical_wind_tendency; default uses the edge-to-vertex distance, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.vertical_wind_tendency; default uses the edge-to-vertex distance and weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",

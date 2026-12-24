@@ -27,7 +27,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from legoesm import constants
-from legoesm.core.conservation import CONDENSATE_TRACERS
+from legoesm.core.conservation import CONDENSATE_TRACERS, CONDENSATE_SLOTS
 from legoesm.thermo import CAM_QSAT_CAP_SHARPNESS
 from legoesm.atmosphere.physics.microphysics._icon_2mom import Icon2momConfig
 from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
@@ -87,6 +87,22 @@ def condensate_mass_slots(scheme: str) -> tuple[int, ...]:
     """:func:`condensate_mass_species` as standard-layout slot indices."""
     return tuple(1 + CONDENSATE_TRACERS.index(n)
                  for n in condensate_mass_species(scheme))
+
+
+def require_condensate_slots(scheme: str, condensate_slots, where: str) -> None:
+    """Raise unless a core's ``condensate_slots`` (``None`` = the standard
+    slots 1-5) are ``scheme``'s declared condensate-mass slots (vote
+    2026-12-03 V2: author/GLM/codex a, a, a), so a P3 run cannot load its
+    rime slots as mass on a core left at the default."""
+    have = (CONDENSATE_SLOTS
+            if condensate_slots is None else tuple(condensate_slots))
+    want = condensate_mass_slots(scheme)
+    if have != want:
+        raise ValueError(
+            f"{where}: microphysics {scheme!r} declares condensate-mass slots "
+            f"{want}, but the dynamics core loads {have} (set the core "
+            f"config's condensate_slots=condensate_mass_slots({scheme!r}); "
+            f"P3 keeps rime mass/volume in slots 4/5, not as condensate).")
 
 
 # Schemes carrying the guard (kept sorted; used in the fail-loud messages below
