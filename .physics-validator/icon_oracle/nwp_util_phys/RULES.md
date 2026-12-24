@@ -202,7 +202,8 @@ any Inf input, and NaN outside the probe of the operand order (`port/probe_opera
 
 ## Votes (author Claude / GLM / codex; majority wins)
 
-Prompts and raw answers: `icon_port_jobs/scope2/nwp_util_phys/vote{1,2,3}_*`. Batch 1 was written
+All votes are recorded in the tables of this file; the raw answers are kept in `icon_port_jobs/scope2/nwp_util_phys/`
+(`vote{1,2,3}_*`). Batch 1 was written
 by an earlier, stopped run of this stage; its facts F1-F6 were re-checked in the source before use.
 
 | id | decision | Claude | GLM | codex | result |
@@ -395,11 +396,18 @@ water). Reused: `icon_switches` (`fmax_gf10`, `fmin_gf10`, `Switches`, `clip_q`,
 `rdv` from the public `icon_cloud_cover_constants`, the `set_qn*` constants from the public
 `icon_2mom_constants`.
 
-Evidence (commit c5cc5b74c0): `RESULT port-vs-oracle hard, jit=False: 205 arrays of 32 files, 205 BITWISE, 0
+"Bitwise" in this file means: x64, the fixed XLA flags and glibc's `exp` / `log`, both named below. Evidence (commit
+c5cc5b74c0): `RESULT port-vs-oracle hard, jit=False: 205 arrays of 32 files, 205 BITWISE, 0
 differ` (job 11932303), the same with `jit=True` (11932304), `RESULT mutants 7 of 7 caught in exactly the
 expected files` (11932305). Flags: x64, `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, glibc
 `exp` / `log` hooks. The first run of the port (11932082, commit fe2b865936) was already bitwise on the 188
 arrays of stage A, so no rule needed a repair.
+
+As shipped, i.e. hard widths but JAX's own `exp` / `log` and no XLA flags (`compare_port.py --shipped`, job 11937695, commit
+1b0ad4ab7b): eager 184 of 205 arrays bitwise, largest difference 7.8e-16 of the element. Under `jit` 88 of 205 bitwise,
+largest difference 6.3e-16 of the array's largest value (per tracer in the tracer arrays) and 2.4e-12 of the element itself
+(in a corrected snow rate); 853 tracer elements where ICON gives exactly 0 are not 0 but at most 3.0e-16 of that tracer's
+largest value. No level index differs. Probable cause under `jit`: XLA fuses multiplications and additions (not measured).
 
 Not compared: columns outside the stored column range (the port has no column range, vote A4; ICON's own
 restraint there is an oracle gate), `virtual_temp.npz` and `out_vap_pres` (replaced routines, below).
@@ -596,18 +604,56 @@ It found the hard form, the residual, the slopes of the clip and the inversion w
 
 1. "BUG: four sites (`uadd_sso`, `offset` of itune 2, vapour's last MAX, ART) have the data as first operand; a Fortran
    `MAX(0., y)` must compile like the others, so for NaN ICON returns NaN there and the port 0." Did NOT hold, now
-   MEASURED on ICON's compiled library with NaN inputs (`port/probe_operand_order.py`, job 11937381): all 59 output arrays
-   of the port equal ICON's (5060 NaN among them), and swapping the operands at `uadd_sso`, at vapour's MAX or at the ART
+   MEASURED on ICON's compiled library with NaN inputs (`port/probe_operand_order.py`, job 11937381): all 59 compared
+   output arrays of the port equal ICON's (5010 NaN among them), and swapping the operands at `uadd_sso`, at vapour's MAX or at the ART
    MAX makes them differ. gfortran 10.2 at `-O0` does place the operands differently from site to site. At `offset` the
    order cannot matter: its argument is never NaN, because `uadd_sso` returns 0 for a NaN.
 2. "RISK: at d1 = d3 = 0, d2 = 1e-12 the band of the peak test collapses and the weight flips." Did NOT hold: the peak
    test counts only where the gradient exceeds the lapse limit of 0.0195 K/m, so its corner at 0 is never live. Measured:
    wiggles from 1e-12 to 1 K on a neutral column change no weight (job 11937382).
 
+### Round 8 (codex, commit 8dfeca05d1, job 11937477): FIX, text only, "no kernel or test changes needed"
+
+1. The 5060 NaN of the operand-order probe include 50 in `vap_pres`, which is not compared; the 59 compared arrays hold
+   5010. HELD, corrected above.
+2. The draft of the pull request attributed the probe to the head commit; it ran on ac20451421. HELD, corrected there.
+It confirmed that the probe is not vacuous, that the peak test acts only through the lapse limit, and the logs of the commit.
+
+### GLM round 4 (request `reviewD_5`, commit 8dfeca05d1): SHIP
+
+It accepts the measured operand order and the lapse-limit argument, and re-derived the index maps, both scans and the
+water budget. One NIT: ART convection switched on without its arrays gave a TypeError. Fixed (ValueError, vote F10), test.
+
+### Before the final round: open points settled in one go
+
+- The coordinator asked: water conservation is a hard rule; if a form of the smooth vapour clip without any creation exists at
+  the same smoothness, use it, else record the bound under Known limits. Answer (vote F1, 3:0): a C1 form that is
+  non-negative and conserving does not exist (argument in "Stage C"). One that never creates exists, but it destroys water
+  (up to 4/27 of the band where the present one creates at most 1/8), or hands the loss to rain in columns without convective
+  rain. So the two-sided form stays, every amount it creates or removes is returned in `water_residual`, and the bound with the
+  largest measured values stands under Known limits of the pull request.
+- Acceptance numbers of the tests that no vote had named: votes F2 to F9, with the measured margins (job 11937585, 203
+  passed). No value was changed. GLM called F4 the thinnest margin (3.6 times).
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
 | D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | c | c, the same | c |
+| F1 | under the coordinator's rule above: keep the two-sided form with `water_residual`, bound under Known limits (a) / a one-sided form that creates nothing and destroys water (b) / other (c) | a | a | a | a |
+
+In F2 to F9: keep every number of the row (a) / change (b); measured margins in brackets.
+
+| id | acceptance numbers and settings of the tests | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| F2 | recorded gaps: rtol 1e-6, atol 1e-12, the same columns, floor 0 (RULE 5) [2.9e-15]; at least 4 band columns per switch, whose gap is exactly that of the switch's own width and 0 for the others; all switches of the band files present; of the humidity sweep only the columns inside the band | a | a | a | a |
+| F3 | gradient per switch: `check_grads` order 1, both modes, eps 1e-4 of a step across the band (table `SWITCHES`), atol = rtol = 1e-5 on outputs normalised by their largest derivative [passes at 1e-6]; finite and non-zero in every band column, more than 1e-5 relative away from the hard derivative in at least 3; `swdir_s`, `rel_hum`: order 2, rtol 1e-4, 10 fixture points (20:30; level 10, 10:20), `rel_hum` in relative steps, 10 K and the logarithm [1e-6] | a | a | a | a |
+| F4 | jit = eager rtol 1e-12, atol 1e-300, 7 files [2.8e-13]; repo helpers against `virtual_temp`, `vap_pres`: recorded largest differences to rtol 1e-5 [6.4e-8] | a | a | a | a |
+| F5 | water: budget with the residual to 1e-13 of the column's turnover, 19 files and 400 random columns (seed 7, within 1 % of exhaustion, 1e-6 to 1e-3 kg/kg, payers rain / both / snow) [4.0e-16]; a residual above 1e-12 in every file [3.4e-11]; created beyond ICON between -1e-13 and the bound + 1e-13, above a tenth of the bound in more than 20 of the 400; closed to 1e-13 wherever ICON is, 3 files, at least 8 columns each [24, 25, 40; 2.2e-16] | a | a | a | a |
+| F6 | booked clip alone: 20000 points -4..8 rounding errors around the joins (seeds 3, 4, 5; scales 1e-6 to 1), signs exact; slope below the upper join (1000 points, seed 6) to 4 eps [0]; at exact cancellation rtol 1e-5, terms 1e-30 to 1e-1, both precisions [1.2e-8]. Slopes in the bands: 12 columns (seed 11, payers within 0.3 %), condensates rtol 1e-9 for less than 0.49 of the band [1e-14], at least 20 elements per species, vapour in 0.02..0.98 for less than 0.45 % of the norm, rain and snow in 0.05..0.95; `check_grads` 6 columns, eps 3e-10, atol = rtol = 1e-5 [1e-7]; last clip at 0.1 to 0.6 of its band, level 10, rtol 1e-12 [3.4e-16]; no negative mass, no payer above its input | a | a | a | a |
+| F7 | kink, 3 cases: derivatives at +-1e-9 of vapour's mass differ by more than 0.9 in the hard form [1.00], by less than 1e-5 in the smooth one [1.4e-7]; nobody can pay: ICON closed to 1e-14 [0], created amount rtol 1e-9 [0], at 25 points from -3 % to 3 % between -1e-14 and 1.01 of it, below 1e-14 outside 0.75 % [1.000000; 0] | a | a | a | a |
+| F8 | inversion weights: 200 random columns (seed 5, noise 0.3 K), widths 0, 1 %, 50 %, atol 1e-9 against the simulation [5.6e-16], sum 1 to 1e-14 [3.3e-16], non-negative, more than 5 different indices; neutral column of 12 levels, 4000 to 20 m, 300 K: exact | a | a | a | a |
+| F9 | named by codex as missing from F2 to F8: 205 of 205 arrays and 7 of 7 mutants exact, 1800 s time limit of the subprocess; the lists of settings that must raise and of schemes that take the plain path (-1, 0, 9, ART without tracers); finite gradients on 9 files, float32 on 4, `jktop` 4 in the jit test | a | a | a | a |
+| F10 | ART convection on without `conv_tracer`, `conv_tracer_tend`: ValueError as in S4 (a) / leave the TypeError (b) | a | a | a | a |
 
 ## Stage C: smooth default
 
@@ -694,6 +740,11 @@ What the smoothing does to invariants:
   and 5); at exact equality both forms say no and there is no gap. This is the nature of an index and has no smaller
   smooth form.
 
+## Choices
+
+VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, F1-F10). Taken over from
+the house rules without a vote: gap tolerances (RULE 5), base width 0.01, `check_grads` at the default. UNASKED: none known.
+
 ## OPEN FOR COORDINATOR (not decided here)
 
 1. `apply_ls_forc_nudge_qv` (src/atm_phy_les/mo_ls_forcing.f90:1373-1432): `tracer_add_phytend`
@@ -711,7 +762,7 @@ What the smoothing does to invariants:
    integers and names the weights (vote S6).
 4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host fixer. ICON's clip
    creates water when vapour, rain and snow cannot pay; the port returns the amount (`water_residual`). A lane that ever
-   uses the routine has to book it (see "Stage C").
+   uses the routine has to book it (see "Stage C"). The question about a creation-free smooth form is answered in vote F1.
 5. V8.2 / V8.3: GLM accepted replacing `virtual_temp` and `vap_pres` by the repo helpers only if the measured
    difference is exactly zero. Measured: 2.9e-4 K and 3.5e-5 relative, from `R_d` 287.05 against ICON's 287.04.
    The brief's rule and the 2:1 vote stand: replaced.
@@ -738,7 +789,7 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11933934 on commit e955af38d6: a fresh
   build gives the 33 banked files bit for bit).
 - Port against oracle: `compare_port.py <banked>` with the flags in its docstring, `--jit`, `--mutants`,
-  `--sites`; `probe_operand_order.py <liboracle.so>` for the operand order with NaN inputs. New gap table after any
+  `--sites`, `--shipped`; `probe_operand_order.py <liboracle.so>` for the operand order with NaN inputs. New gap table after any
   change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
 - Proof (`verify.sh` in the log directory submits the whole set, `verdicts.txt` lists the jobs of the final commit):
   - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
@@ -751,5 +802,7 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   The 4 failures (`test_no_canonical_formula_reimpl[exner_potential_temperature]` and
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds` of `test_param_collector.py`) are the same 4 on the branch's base
-  commit 5aee8e3658 (11932840); this module is annotated and registered, so it adds nothing to the drift.
+  commit 5aee8e3658 (11932840): the first fails on main too, the three collector failures come from the branch's old base and
+  are fixed on newer main (fce314a316). This module is annotated and registered, so it adds nothing to the drift.
+- The module as shipped (JAX's `exp` / `log`, no XLA flags): `compare_port.py --shipped`, `--jit` (11937695, "Stage B").
 - OPEN FOR COORDINATOR: items 1-7 above.
