@@ -267,7 +267,7 @@ change of the recorded gap table when that one site is put back to its hard form
 No invariant of ICON is broken: the activated number stays <= the aerosol number, `cloud_num` and `qnc` stay
 >= 10e6, no number becomes negative (`test_bounds_the_smooth_default_keeps`). What does change: where the
 table value IS the aerosol number (low number, strong updraft) the result comes out 0.25 % low (where the lookup exceeds
-the aerosol number by more than 1 % the cap is exact), and a column whose levels all sit on
+the aerosol number by more than 1.01 % the cap is exact), and a column whose levels all sit on
 the floor reports up to 1.0 % more than 10e6.
 
 The smoothed `MIN(8, ..)` has no recorded gap and its site mutant is NOT caught: it enters as EXP(1 - 64) =
@@ -289,8 +289,9 @@ Tests per switch: hard limit bitwise (`test_icon_aerosol_cloud_number_oracle.py`
 (`test_icon_aerosol_cloud_number_smooth.py`, table `icon_aerosol_cloud_number_smooth_gaps.json`, 1e-6 relative, 1e-12
 absolute, same non-zero columns); gradient at the default on the columns built for the site (central differences,
 `check_grads`, VJP different from that of the port in which only this site is hard). DeMott's and the dust routine's switches are
-`icon_effective_radius.py`'s; they are included in the table at the same widths, and DeMott's cap, which no banked
-point approaches, has its own test.
+`icon_effective_radius.py`'s; they are included in the table at the same widths. No banked
+point lies in the band of their caps and floors (1e7, 1e-7; 1e5, 1), so these have a test with inputs placed there
+(`test_limits_of_the_ice_and_dust_numbers`).
 
 ## UNCOVERED (coverage build of job 11922632, unchanged in job 11932059, `gcov -b -c`, `banked/coverage.txt`)
 
@@ -398,6 +399,7 @@ Stage D. Prompts and answers `review/D1_*` (codex job 11933085).
 | D2 | the three routines ported earlier: A private names stay, both proofs named in the rows / B public `icon_<routine>` names, the comparison calls those / C new wrappers with `widths=` | A, then B | pending (queue) | B | B |
 | D3 | `kc_inv` outside the column: A left, documented / B clipped / C raise when concrete | A | pending (queue) | C | open until GLM answers (code as A) |
 | D4 | gradient test of the profile's limiters: A one site per limiter / B joint | A | pending (queue) | A | A |
+| D5 | per-site gradient test, smallest difference that counts: A 1e-6 of the largest derivative / B another value | A | not asked yet | A | A |
 
 ## Review record
 
@@ -479,6 +481,14 @@ Stage D, round 1, commit 21c4e3a0fc. Codex (job 11933085): no operand, sign or u
 | "fully activated aerosol is 0.25 % low" holds only where the lookup equals the aerosol number, not where it exceeds it | true | reworded in the docstring and above |
 | "the inversion gate never opens" contradicts the fixture with a planted 1500 K; HANDOFF named one changed file, three had changed | true | reworded |
 
+Round 2, commit b6563ab9c2. Codex (job 11933283): round-1 findings closed, renames change no value or order; FIX for:
+
+| finding | checked | outcome |
+|---|---|---|
+| the "dust cap" gradient site is not the cap: its only column with a gap has the surface at exactly 3000 m, i.e. the height limiter of the dust routine | true (gap table: `dust_inverted` point 107, 3.9e-8) | site removed; a test places DeMott's and the dust routine's caps and floors in their bands, value and derivative |
+| OPEN item 1 quoted the counts of the first bank | true | 25 of 106 and 106 of 106 (job 11932059) |
+| the cap is exact from 2.01/1.99, not 1.01 | true | "1.01 %" |
+
 Own findings of this stage: this file claimed that the port clamps a `kc_inv` outside the column; measured (job
 11933045), it does not (rule T9 corrected, vote D3). Single precision (job 11933003): all outputs and gradients of the
 smooth default are finite on four fixtures; values agree with double precision to 1e-5 of the largest value.
@@ -487,8 +497,8 @@ smooth default are finite on four fixtures; values agree with double precision t
 
 1. The plain `-fdefault-real-8` control is not bitwise equal and cannot be for this file (single-precision
    literals); the stage's wording asked for "bitwise equal". Delivered instead (vote A4, 3 of 3): the plain
-   control differs in exactly the 22 predicted arrays, and a second `-fdefault-real-8` build with the 48
-   literals pinned to single precision is bitwise equal on all 94 arrays. Accept or ask for something else.
+   control differs in exactly the 25 predicted arrays of 106, and a second `-fdefault-real-8` build with the 48
+   literals pinned to single precision is bitwise equal on all 106 (job 11932059; 22 of 94 in stage A's first bank). Accept or ask for something else.
 2. Settled by the coordinator on 2026-12-24: `aerosol_prepare_inas_dust` (ICON-ART only) and the four dead routines stay
    not applicable. Fixtures `inas_dust_full`, `_sub` are banked for a later port.
 3. Settled by vote (D1, D2): the constants declared twice, and the rows proven only through private functions.

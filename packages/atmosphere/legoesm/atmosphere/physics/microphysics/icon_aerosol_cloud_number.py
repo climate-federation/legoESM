@@ -62,7 +62,7 @@ purpose):
    ``nccn < 2e-8`` is worth at most 3.2e-8.
 2. Limiters (``limiter_rel_width``): 0.25 % at an exact tie of two operands.  This includes the
    part of the table whose value IS the aerosol number (low number, strong updraft): the smooth
-   number is 0.25 % below ICON's there, and equal to it where the lookup exceeds ``ncn`` by over 1 %.  At most
+   number is 0.25 % below ICON's there, and equal to it where the lookup exceeds ``ncn`` by over 1.01 %.  At most
    0.48 % in the fixtures not placed in a band; 0.76 % for the column maximum of 12 levels that all sit
    on the floor (1.0 % in the limit of many equal levels: ``cloud_num`` 10.1e6 for ICON's 10e6).
 3. ``MAX(LOG(ncn), 0)`` and ``MAX(w, 0)``: at most 0.16 %, for ``ncn`` within 0.7 % above 1 m^-3 and

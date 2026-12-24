@@ -76,7 +76,7 @@ SITES = {
     "gate_eis": (CMP, "cdnc_bands", range(8, 14), "gate_eis"),
     "wfac_max": (LIM, "cdnc_bands", range(15), "wfac_max"),
     "ncn_bg": (LIM, "cdnc_bands", range(15, 20), "ncn_bg"),
-    "dust_level_test": (CMP, "dust_inverted", range(192), None), "dust_cap": (LIM, "dust_inverted", range(192), None),
+    "dust_level_test": (CMP, "dust_inverted", range(192), None),        # the only comparison of that routine
 }
 
 
@@ -171,18 +171,25 @@ def test_the_other_routines_are_differentiable(name):
     assert np.abs(np.asarray(jax.grad(lambda u: f(u).sum())(u0))).max() > 0.0
 
 
-def test_demott_at_its_cap():
-    """No banked point sits in the band of DeMott's limits: aerosol number placed at the 1e7 cap."""
-    def znin(n, widths):
-        return sg.cp.run_demott("", dict(t=jnp.full(3, 255.0), aerncn=n), {}, C, TABS, widths)["znin"]
-    one = np.asarray(znin(jnp.full(3, 1.0e3), HARD))
-    slope = np.log(np.asarray(znin(jnp.full(3, 2.0e3), HARD)) / one) / np.log(2.0)      # the exponent of aerncn
-    n = jnp.asarray(1.0e3 * (1.0e7 * np.array([0.997, 1.0, 1.003]) / one) ** (1.0 / slope))
-    gap = np.asarray(znin(n, HARD)) - np.asarray(znin(n, DEFAULTS))
-    assert (gap > 0.0).all() and (gap <= 0.0025 * 1.0e7 * (1 + 1e-9)).all()
-    f = jax.jit(lambda u: znin(n * (1.0 + u), DEFAULTS) / 1.0e7)
+@pytest.mark.parametrize("routine, limit, x_ref", [("demott", 1.0e7, 1.0e3), ("demott", 1.0e-7, 1.0e3),
+                                                   ("dust", 1.0e5, 1.0e-4), ("dust", 1.0, 1.0e-4)])
+def test_limits_of_the_ice_and_dust_numbers(routine, limit, x_ref):
+    """No banked point sits in the band of these limits (icon_effective_radius.py): the aerosol number
+    (DeMott) or the optical depth (dust, surface at 900 m, far from its 3000 m tests) is placed there."""
+    def number(x, widths):
+        if routine == "demott":
+            return sg.cp.run_demott("", dict(t=jnp.full(3, 255.0), aerncn=x), {}, C, TABS, widths)["znin"]
+        return sg.cp.run_dust("", dict(hhl=jnp.full(3, 1000.0), hhl1=jnp.full(3, 900.0), aer_dust=x), {}, C, TABS,
+                              widths)["ncn_dust"]
+    one = np.asarray(number(jnp.full(3, x_ref), HARD))
+    slope = np.log(np.asarray(number(jnp.full(3, 2.0 * x_ref), HARD)) / one) / np.log(2.0)   # a power law inside
+    x = jnp.asarray(x_ref * (limit * np.array([0.997, 1.0, 1.003]) / one) ** (1.0 / slope))
+    gap = (np.asarray(number(x, DEFAULTS)) - np.asarray(number(x, HARD))) / limit * (-1.0 if limit > 1.0 else 1.0)
+    assert (gap > 0.0).all() and (gap <= 0.0025 * (1 + 1e-9)).all()
+    f = jax.jit(lambda u: number(x * (1.0 + u), DEFAULTS) / limit)
     check_grads(f, (jnp.zeros(3),), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
-    assert (np.asarray(jax.grad(lambda u: f(u).sum())(jnp.zeros(3))) > 0.0).all()
+    g = np.asarray(jax.grad(lambda u: f(u).sum())(jnp.zeros(3)))
+    assert (g > 0.0).all() and 0.45 < g[1] / slope[1] < 0.55        # the hard form gives 0 or 1 at the limit
 
 
 @pytest.mark.parametrize("name", ["interp4d_bands", "interp2d_tiny", "specccn_simple_bands", "specccn_cams_bands",
