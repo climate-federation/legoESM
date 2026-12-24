@@ -64,11 +64,17 @@ def _columns(z):
     return [jnp.asarray(z[f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat")]
 
 
-def _plume_aod(table, bank, config, col, lev, height):
-    """Optical depth of plume 4 at one level of table "switch" as a function of that level's height."""
-    z, *rest = _columns(bank["switch"])
-    weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
-    return sp.nwp_sp_plume_profile_550(table, *weights, z.at[col, lev].set(height), *rest, config)[0][col, lev, 3]
+def _plume_aod(table, bank, config, variant, col, lev, height):
+    """550 nm optical depth at one level of table "switch" as a function of that level's height: of plume 4
+    from the NWP kernel, of all plumes (plume 4 dominates there) from the AES kernel."""
+    z, dz, oro, lon, lat = _columns(bank["switch"])
+    z, date = z.at[col, lev].set(height), cp.date(bank["switch"]["in_full_date"])
+    if variant == "nwp":
+        weights = sp.nwp_set_time_weight(table, date)
+        return sp.nwp_sp_plume_profile_550(table, *weights, z, dz, oro, lon, lat, config)[0][col, lev, 3]
+    weights = sp.aes_set_time_weight(table, sp.aes_year_fraction(date))
+    f = sp.aes_precalc_sp_aop_profile(table, lon, lat)
+    return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)[1][col, lev]
 
 
 def _present(table, config, x):
@@ -93,7 +99,8 @@ def _probe(name, table, bank, config):
     band = 5.0e-4 * 15000.0
     oro = float(bank["switch"]["in_oro"][11])
     lev = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
-    aod = functools.partial(_plume_aod, table, bank, config)
+    name, _, variant = name.partition("-")              # the height switches: "-nwp" or "-aes"
+    aod = functools.partial(_plume_aod, table, bank, config, variant)
     scale = {"sea_level": 1e-5, "plume_top": 1e-4, "orography": 1e-2}.get(name)
     return {
         "sea_level": lambda x: aod(2, 0, band * x) / scale,
@@ -107,8 +114,9 @@ def _probe(name, table, bank, config):
     }[name]
 
 
-SWITCHES = ("sea_level", "plume_top", "orography", "presence_plume", "presence_mixed", "floor", "lower_limit",
-            "upper_limit")
+HEIGHT_CLIPS = ("sea_level-nwp", "sea_level-aes", "plume_top-nwp", "plume_top-aes")
+SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "presence_plume", "presence_mixed", "floor",
+                           "lower_limit", "upper_limit")
 
 
 @pytest.mark.parametrize("name", SWITCHES)
@@ -135,7 +143,7 @@ def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
         np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
 
 
-@pytest.mark.parametrize("name", ["sea_level", "plume_top"])
+@pytest.mark.parametrize("name", HEIGHT_CLIPS)
 def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
     """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1."""
     assert not np.isfinite(jax.jacfwd(_probe(name, table, bank, HARD))(0.0))

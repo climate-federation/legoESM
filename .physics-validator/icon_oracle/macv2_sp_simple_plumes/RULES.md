@@ -409,8 +409,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
-GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (`icon_port_jobs/glm/q/macv2_sp_simple_plumes_voteX_1.prompt`):
-"pending" = no answer yet; two equal votes of three decide already.
+GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -443,12 +442,12 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (`
 | W8 | column without a level in 0-15 km: (a) NaN as ICON, (b) guard | a | a | a | a |
 | W9 | names | a | b (`_HARD_FORM` instead of `_HARD_LIMIT`) | a | a (`_HARD_LIMIT` is the name in all ICON ports) |
 | W10 | widths excluded from training, the plume table is input data | a | a | a | a |
-| X1 | hard form without the glibc callbacks: (a) 1e-11 relative on the table `switch` | a | pending | a | a |
-| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8; the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | pending | b | b |
-| X3 | outside the bands 1e-12 relative; at their ends value within 1e-4, slope within 1e-3 of the scaled variable | a | pending | a | a |
-| X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | pending | a | a |
-| X5 | gap group `limits` keyed by date pair besides `number` | a | pending | a | a |
-| X6 | numbers of the table `switch` | a | pending | a | a |
+| X1 | hard form without the glibc callbacks: (a) 1e-11 relative on the table `switch` | a | a | a | a |
+| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8; the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | b | b | b |
+| X3 | outside the bands 1e-12 relative; at their ends value within 1e-4, slope within 1e-3 of the scaled variable | a | a | a | a |
+| X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | a | a | a |
+| X5 | gap group `limits` keyed by date pair besides `number` | a | a | a | a |
+| X6 | numbers of the table `switch` | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -514,7 +513,10 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (`
    `data/cmip6_forcing/aerosol/raw_macv2sp` of the main checkout (not compared).
 4. **Which variant the repo uses when it is wired** (NWP or AES: they select different weights on 107 of the 742
    distinct dates of the real table, and AES reads the next year on 31 December). Not blocking: both are oracles and both can be ported.
-5. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
+5. **The interfaces compile again for every new date.** The date is four static integers (vote H4), so `jax.jit` of an
+   interface needs `static_argnums` for it, and the AES date holds the seconds of the day. A caller that steps in time
+   should compute the time weights outside and pass them as arrays, as the kernels already allow; how is a wiring question.
+6. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
    the droplet factor an external droplet-number climatology (ICON multiplies `ext_data%atm%cdnc`).
 
 ## Choices
@@ -568,4 +570,4 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
 - Next: stage D, a fresh agent: adversarial review of the whole diff by codex and GLM, then the pull request. The
   smooth form has been voted on (W1-W10) but not reviewed as code. GLM only through the shared queue (brief section 10).
 - Open: GLM's answer to vote X (test tolerances) in the shared queue, `icon_port_jobs/glm/q/macv2_sp_simple_plumes_voteX_1.answer`;
-  Claude and codex agree on every item, so it cannot change a result, only add an argument. OPEN FOR COORDINATOR: items 1-5 above.
+  Claude and codex agree on every item, so it cannot change a result, only add an argument. OPEN FOR COORDINATOR: items 1-6 above.

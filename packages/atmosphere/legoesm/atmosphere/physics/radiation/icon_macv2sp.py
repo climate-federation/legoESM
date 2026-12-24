@@ -36,7 +36,9 @@ while their optics arrays are bottom-up (ICON's ``_vr`` arrays).  A date is four
 Python ints ``(year, day_of_year, days_in_year, seconds_in_day)``, 1 January = day 1; the
 calendar is the caller's.  The year and week index are computed in Python and a date
 outside the table raises ``ValueError`` where ICON stops the model (vote H4); the time
-weights then enter the kernels as arrays, so a kernel traces once for all dates.
+weights then enter the kernels as arrays, so a kernel traces once for all dates.  The
+interfaces take the date itself: under ``jit`` it is a static argument, and every new date
+compiles again.
 
 HARD LIMIT = ICON.  Every expression keeps ICON's operation order.  With all widths of
 :class:`MACv2SPConfig` 0 (``ICON_MACV2SP_HARD_LIMIT``), glibc ``exp``/``log``/``pow``/``sin``/
