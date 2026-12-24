@@ -129,10 +129,9 @@ def test_warmed_nested_jit_retraces_for_layout_and_serial_afterwards(case):
     np.testing.assert_array_equal(cached_project(du, zero), jnp.full((1, 2), 51.0))
 
 
-
 def test_projection_with_wrong_mesh_in_step_fails_visibly(case):
     model, state, layout, physics = case
-    other = SimpleNamespace(**vars(model.mesh))
+    other = SimpleNamespace(**{**vars(model.mesh), "areaCell": jnp.ones(3)})
 
     def wrong(state, mesh, sigma, **kwargs):
         return physics(state, other, sigma, **kwargs)
@@ -174,4 +173,19 @@ def test_carry_step_uses_owner_exchange_across_steps(case):
         np.testing.assert_array_equal(state.u.data, jnp.full((1, 2), expected))
         assert vm.get_active_voronoi_layout() is None
     np.testing.assert_array_equal(carry, jnp.asarray(3.0))
+    assert lay.halo_exchange.calls
+
+
+def test_copied_mesh_in_step_keeps_the_exchange(case):
+    """``mesh._replace`` or a JAX transform hands the physics an equal copy."""
+    model, state, layout, physics = case
+    copy = SimpleNamespace(**vars(model.mesh))
+
+    def copied(state, mesh, sigma, **kwargs):
+        return physics(state, copy, sigma, **kwargs)
+
+    copied._column_local = True
+    lay = layout(4.0)
+    step = vm.make_voronoi_mpi_step(model, lay, model.sigma_coord, physics_fn=copied)
+    np.testing.assert_array_equal(step(state, 1.0).u.data, jnp.full((1, 2), 5.0))
     assert lay.halo_exchange.calls

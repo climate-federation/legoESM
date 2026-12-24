@@ -841,15 +841,18 @@ class _ProjectionLayout:
 def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
     """Step-bound layout for cell-vector projections, else the legacy lookup.
 
-    A different mesh inside a bound step is an error, never a silent missing
-    exchange. Other active/matching-layout consumers retain their behaviour.
+    A mesh of another size inside a bound step is an error, never a silent
+    missing exchange. Size, not identity: ``_replace`` and JAX transforms copy
+    the mesh. Other active/matching-layout consumers retain their behaviour.
     """
     bound = _PROJECTION_LAYOUT.value
     if bound is None:
         return get_matching_voronoi_layout(mesh)
     layout = bound.layout
-    if mesh is not layout.local_mesh:
-        raise ValueError("projection mesh is not this MPI step's local mesh")
+    n_bound, n_mesh = (int(m.areaCell.shape[0]) for m in (layout.local_mesh, mesh))
+    if n_mesh != n_bound:
+        raise ValueError(f"projection mesh has {n_mesh} cells, this MPI step's "
+                         f"local mesh has {n_bound}")
     return layout
 
 
@@ -911,8 +914,8 @@ def make_voronoi_mpi_step(
 
     Cell-vector projections bind to this step's layout for the duration of
     each call, including tracing nested JITs. No shared active layout is
-    changed. Physics must project on the supplied local mesh; a different
-    mesh is refused rather than silently omitting its owner exchange.
+    changed. Physics must project on the supplied local mesh; one of another
+    size is refused rather than silently omitting its owner exchange.
 
     .. note::
        **Differentiable halo path.**  The Voronoi halo exchange
