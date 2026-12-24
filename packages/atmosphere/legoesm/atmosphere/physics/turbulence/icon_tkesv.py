@@ -19,7 +19,8 @@ SMOOTH DEFAULT (RULE 5).  The 68 tests, MAX and MIN on the model state that can 
 that cannot are listed below, "Kept exact") have a C1 form that is exact outside a narrow band: 1 % of the size of
 the compared quantities (``limiter_rel_width``, ``positive_part_rel_width``, ``comparison_rel_width``), 1e-9 kg/kg
 for "water is present" (``presence_width``).
-Square roots of exactly 0 (TKE, deformation, stress) get derivative 0.
+Square roots of exactly 0 (TKE, deformation, stress) get derivative 0; with zero surface TKE the length of the stress vector
+keeps its cusp at zero stress.
 
 KNOWN DIFFERENCES from ICON at the default (largest |smooth - hard| in a column over the column's largest |hard|;
 all of them, per call, output and column, in ``tests/atmosphere/icon_tkesv_smooth_gaps.json``).  In the three
@@ -40,7 +41,7 @@ more than 1 %; the large ones are layers whose stratification is inside the band
 * Overcast layers: cover 0.9975 instead of 1 (``MIN(1, .)`` at its tie); ``limiter_rel_width``.
 * Roughness just below ``gz0 = 0.01`` m2 s-2: the two forms of the minimum diffusivities are blended (``tke_tens`` 10 times
   the largest value of a nearly steady column); ``comparison_rel_width``.
-* TKE source of the subgrid orography: fades out below 1 % of its two terms plus the dissipation (``tke_tens`` 0.011);
+* TKE source of the subgrid orography: fades out below 1 % of its two terms plus the dissipation (``tke_tens`` 0.010);
   ``positive_part_rel_width``.
 
 Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the initialisation has none), cover in
