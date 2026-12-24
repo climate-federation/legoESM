@@ -62,12 +62,12 @@ KNOWN DIFFERENCES
 
      Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
-     Broken: inside the band of the two clips the diagnosed total water is short by up to
-     0.3 % of that phase's condensate (a clip of a negative argument adds water, as in ICON).
-     Between 0.99 and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above ICON's
-     MAX(zcldlim, condensate), so a phase that is absent is charged a share of the vapour
-     deficit, the clip refuses it, and up to 2.5e-11 kg/kg of water appear on top of what
-     ICON's own floor creates in this way below zcldlim (2.8e-10 kg/kg in fixture cldcov_synth).
+     Broken: the total water of the diagnosed cloud.  Inside the band of the two clips it is
+     short by up to 0.3 % of that phase's condensate.  For condensate below about 1.01 zcldlim up
+     to 3e-11 kg/kg appear on top of ICON's own surplus: where the floor of the ice share exceeds
+     the condensate, a phase that is absent is charged a part of the vapour deficit and the clip
+     refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
+     vapour limiter each make that part a little larger.
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
      inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times
      (the ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 16/27 the
@@ -435,6 +435,8 @@ def icon_sso_tendency_limit(vct_a, nlev: int, nshift_total: int = 0) -> np.ndarr
     nominal half-level heights [m] of the global grid, ``nshift_total`` the number of
     global levels above a vertically nested domain.  Host function (static geometry)."""
     a = np.asarray(vct_a, dtype=np.float64)
+    if a.ndim != 1 or a.size < nshift_total + nlev + 1:
+        raise ValueError(f"vct_a needs {nshift_total + nlev + 1} half-level heights, got shape {a.shape}")
     zf = 0.5 * (a[nshift_total:nshift_total + nlev] + a[nshift_total + 1:nshift_total + nlev + 1])
     return np.array([_SSO_LIMIT if z <= _SSO_LIMIT_TOP_M
                      else _SSO_LIMIT * math.exp(-_SSO_LIMIT_DECAY_PER_M * (z - _SSO_LIMIT_TOP_M))
@@ -464,7 +466,7 @@ def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
     the diagnosed cloud state from total water, ``qv_tot >= 0.1 qv`` restored from the
     diagnosed condensate in proportion to its phases, clouds below ``zcldlim`` removed
     (their water to vapour, cover 0).  ``qv_tot + qc_tot + qi_tot = qv + qc + qi`` up to
-    rounding unless a clip at zero binds."""
+    rounding unless a clip at zero acts (its smoothing band included)."""
     sw = _switches(cfg)
     qv_tot = qv + qc + qi - qc_tot - qi_tot
     qv_min = _QV_TOT_MIN_FRAC * qv

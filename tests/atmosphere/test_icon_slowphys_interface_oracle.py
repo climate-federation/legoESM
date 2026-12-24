@@ -271,18 +271,26 @@ def test_invariants_of_the_default():
         excess, icon = (np.asarray(o.qv_tot + o.qc_tot + o.qi_tot)[:, k:] - (qv + qc + qi) for o in (out, hard))
         cond = z["in_tot_cld"][:, k:, 1] + z["in_tot_cld"][:, k:, 2]
         assert np.all(excess >= -3.0e-3 * cond - 1e-18)                    # the smooth clips: vote C6
-        assert np.all(excess <= icon + 3.0e-11)                            # the smooth floor of the ice share
+        assert np.all(excess <= icon + 3.0e-11)                            # the smooth floor and vapour limiter
 
 
-def test_smooth_floor_of_the_ice_share_creates_a_little_water():
-    """KNOWN DIFFERENCE: ice only, condensate = zcldlim, limiter active.  ICON conserves water here."""
-    def surplus(cfg):
-        a, zero = np.full((1, 1), 1.0e-8), np.zeros((1, 1))
-        out = sp.icon_cldcov_sanity_check(a, zero, zero, zero, zero, a, cfg=cfg)
-        return float((out.qv_tot + out.qc_tot + out.qi_tot)[0, 0]) - 1.0e-8
+def test_smooth_cloud_check_creates_a_little_water_near_zcldlim():
+    """KNOWN DIFFERENCE: at most 3e-11 kg/kg more than ICON creates."""
+    def surplus(cfg, qv, qc, qi, qc_tot, qi_tot):
+        out = sp.icon_cldcov_sanity_check(qv, qc, qi, qv * 0.0, qc_tot, qi_tot, cfg=cfg)
+        return np.asarray(out.qv_tot + out.qc_tot + out.qi_tot) - (qv + qc + qi)
 
-    assert abs(surplus(cp.HARD)) < 1e-23
-    np.testing.assert_allclose(surplus(DEFAULT), 1.0e-9 * (1.0 - 1.0 / 1.0025), rtol=1e-6)
+    # ice only, ICON conserves water: condensate = zcldlim (smooth floor); vapour limiter at its tie (smooth limiter)
+    for qv, qi_tot, want in ((1.0e-8, 1.0e-8, 1.0e-9 * (1.0 - 1.0 / 1.0025)), (5.0e-9, 4.5e-9, 1.25e-12 * 0.55)):
+        cell = [np.array([x]) for x in (qv, 0.0, 0.0, 0.0, qi_tot)]
+        assert abs(surplus(cp.HARD, *cell)[0]) < 1e-23
+        np.testing.assert_allclose(surplus(DEFAULT, *cell)[0], want, rtol=1e-6)
+    # random non-negative cells around the threshold, each species absent in a third of them
+    rng = np.random.default_rng(0)
+    cells = [10.0 ** rng.uniform(-12.0, -7.0, 400_000) * (rng.random(400_000) > 1 / 3) for _ in range(5)]
+    more, cond = surplus(DEFAULT, *cells) - surplus(cp.HARD, *cells), cells[3] + cells[4]
+    assert 2.0e-11 < more.max() <= 3.0e-11 and np.all(more[cond > 1.0101e-8] <= 1e-21)
+    assert np.all(more >= -3.0e-3 * cond - 1e-21)
 
 
 def test_zero_operands_have_a_finite_derivative():
@@ -341,6 +349,8 @@ def test_sso_limit_profile_values():
     np.testing.assert_allclose(lim, [0.05 * math.exp(-2.0), 0.05 * math.exp(-1.0), 0.05, 0.05, 0.05],
                                rtol=1e-15)
     np.testing.assert_array_equal(sp.icon_sso_tendency_limit(vct_a, 3, nshift_total=2), lim[2:])
+    with pytest.raises(ValueError, match="needs 7 half-level heights"):       # NumPy would broadcast
+        sp.icon_sso_tendency_limit(vct_a, 6)
 
 
 def test_level_index_outside_the_column_is_clipped():

@@ -95,7 +95,7 @@ Width fields of `IconSlowphysConfig` (0 = ICON's hard form, `ICON_SLOWPHYS_HARD_
 `presence_width` 1e-9 kg/kg, `temperature_width_K` 0.1 K, `limiter_rel_width` 0.01, `positive_part_rel_width` 0.01. The hard limit is
 bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth - ICON| over the fixture's largest value of
 the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`, on the in-band oracle fixtures
-(`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row has the three tests
+(`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row with a width field has the three tests
 (hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
 (`SITES`; the SSO cap and the three running maxima are separate entries there, 19 in all). A fourth test scans the whole band of
 each site, both edges included, and finds no jump of value or slope at the default and the jump of the hard form.
@@ -114,18 +114,20 @@ each site, both edges included, and finds no jump of value or slope at the defau
 | conv :787 | `MIN(1, 0.5 z_ddspeed)` | `min_rel` | `limiter_rel_width` | 2.5e-3 of the gust | none |
 | conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 | none (never decreases, never above the true maximum) |
 | gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
-| cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | none (floor and total water kept) |
-| cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: up to 2.5e-11 kg/kg more than ICON creates, for condensate between 0.99 and 1.01 `zcldlim` (below) |
+| cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | floor kept; total water: below, "Water" |
+| cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: below, "Water" |
 | cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `clip_q` = `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
 | cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
 
 What the smooth form does not keep (codex, stage D round 1; each measured by a test):
 
-- Water. A phase that is absent is charged a share of the vapour deficit wherever the floor of cldcov :554 exceeds the condensate; the clip at
-  zero refuses it, and that water appears. ICON's own floor does this below `zcldlim` (2.8e-10 kg/kg in `cldcov_synth`, column 3). For condensate
-  between 0.99 and 1.01 `zcldlim` the smooth floor lies up to 0.25 % above ICON's, which adds at most 0.0025 x `zcldlim` = 2.5e-11 kg/kg to
-  that. Example: qv = `qi_tot` = 1e-8, all else 0: 2.494e-12 kg/kg, ICON 0.
-  `test_smooth_floor_of_the_ice_share_creates_a_little_water`; `test_invariants_of_the_default` bounds the default by ICON's surplus plus 3e-11.
+- Water of the diagnosed cloud. Short by up to 0.3 % of a phase's condensate inside the band of the clips (vote C6). And up to 3e-11 kg/kg more than
+  ICON creates, for condensate below about 1.01 `zcldlim` (the edge of the band is 1.005 / 0.995): where the floor of cldcov :554 exceeds the condensate, a phase that is absent is charged a
+  part of the vapour deficit, the clip at zero refuses it, and that water appears. ICON does this below `zcldlim` (2.8e-10 kg/kg in
+  `cldcov_synth`, column 3). The smooth floor, up to 0.25 % above ICON's between 0.99 and 1.01 `zcldlim`, adds at most 2.5e-11; the smooth vapour
+  limiter, up to 2.5e-4 qv above ICON's, adds at most 2.8e-12 (at its tie qv <= condensate / 0.9). Examples with ICON at 0: qv = `qi_tot` = 1e-8:
+  2.494e-12; qv = 5e-9, `qi_tot` = 4.5e-9: 6.875e-13. `test_smooth_cloud_check_creates_a_little_water_near_zcldlim` has both and 400000 random
+  cells; `test_invariants_of_the_default` has the fixtures.
 - Slopes inside a one-sided band. The form starts with slope 0 and meets ICON's value at the end of the band, so its slope must exceed
   ICON's in between: up to 4/3 times for `positive_part_rel` (t(2 - t) x; 1.336 for the clips, whose scale moves with x), 27/16 = 1.69 times for `step_rel(x) x` (the ice-tendency gate, the
   running maxima). For 0 < `ddt_qi` < 1e-12 kg m-3 s-1 and `wfac` > 16/27 the returned ice tendency can fall while the input rises
@@ -406,6 +408,7 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 | U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | B | B | B |
 | U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | A | A | A |
 | U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | A | A | A |
+| U7 | `vct_a` shorter than the levels need: `ValueError` in the kernel's host function (A) or NumPy's silent broadcast (B) | A | pending | A | A |
 
 Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before. GLM was asked U4 as "keep or
 change" on the revised form and kept it. No file held GLM's answers to round 4 (C1 to C14), so it was asked again in stage D with the code in
@@ -539,6 +542,7 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 | D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | - (one answer per file, see D1) | below |
 | D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | - (one answer per file, see D1) | below |
 | D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | - (one answer per file, see D1) | below |
+| D5 | 57265f31cf | FIX: 1 BUG (a statement on 7e-13 kg/kg of water), 1 RISK, 1 NIT; "no wrong banked number, unsupported refutation or new executable smoothing blocker" (job 11935145) | - (not sent for this commit) | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -546,8 +550,8 @@ Codex D1, smooth form, each checked first:
    derivatives. For the two clips this stage first answered "behaviour of the shared helpers"; that was wrong: the microphysics ports have
    `icon_switches.clip_q` for exactly this case (derivative 1 of the argument where the band is empty). The clips now use it (vote U1), which
    gives codex's 0.5. The running maxima are recorded (vote U6).
-2. "Smoothing can create water where ICON conserves it": reproduced, 2.494e-12 kg/kg in their example. At most 2.5e-11 kg/kg more than ICON,
-   stated, tested (U2).
+2. "Smoothing can create water where ICON conserves it": reproduced, 2.494e-12 kg/kg in their example. Bounded, stated, tested
+   (U2; the bound was widened to 3e-11 in round D5).
 3. "The gate's slope overshoots": true and unavoidable for a one-sided form that meets ICON's value at the band edge. Stated with its size (U3).
 4. "`rho` = 0 in an inactive cell poisons reverse gradients": refuted as a case. Air density is positive; ICON divides by it too.
    "fp32 loses a wind of 1e-24 m/s": ICON's single-precision square underflows alike. The fp32 test now also checks the gradients.
@@ -583,6 +587,13 @@ Codex D4 (on b4089886c2; "I found no remaining scan or executable-kernel blocker
 
 1. "`1 - deficit / condensate` ignores the smooth floor (0.900249 instead of 0.9 near `zcldlim`)": true, the formula is no longer stated.
 2. "ICON's clip does not add water inside the positive band": true, the docstring now says where water is added (negative argument).
+
+Codex D5 (on 57265f31cf), each checked first:
+
+1. "The smooth vapour limiter with the clip of an absent phase creates 6.9e-13 kg/kg well below `zcldlim`": true. All statements on water are
+   replaced by one bound for the sum of both effects, 3e-11 kg/kg above ICON's own surplus, tested on 400000 random cells.
+2. "`icon_sso_tendency_limit` broadcasts a height array that is too short": true, it now raises `ValueError` (vote U7), with a test.
+3. "Every row has the three tests" includes the exact temperature gate: corrected.
 
 GLM D1, smooth form (it re-derived the slopes at both band edges, the factors 4/3 and 27/16, the bounds 0.3 % and 2.5e-11 kg/kg, and wfac's zero
 slope at 256.15 K; "no false statement"):
@@ -671,4 +682,4 @@ The same runs on the final head are listed in `verdicts.txt` and in the pull req
 Next: the independent audit (stage E), then the merge by the coordinator. To refresh the gap table after a change of a smooth form:
 `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
-Open votes: none (64 decisions; tables above). OPEN FOR COORDINATOR: the eight items above.
+Open votes: none (65 decisions; tables above). OPEN FOR COORDINATOR: the eight items above.

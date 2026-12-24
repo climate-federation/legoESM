@@ -50,7 +50,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported, whole routine (legoesm.atmosphere.physics.icon_slowphys_interface.icon_cldcov_sanity_check): total-water consistency of the diagnosed cloud (qv_tot from conservation, qv_tot >= 0.1 qv limiter with phase-proportional removal, removal of clouds below zcldlim = 1e-8 kg/kg). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. Smooth default: inside the band of the two clips the diagnosed total water is short by up to 0.3 % of that phase's condensate; between 0.9e-8 and 1e-8 kg/kg part of the cover survives."
+   "note": "ported, whole routine (legoesm.atmosphere.physics.icon_slowphys_interface.icon_cldcov_sanity_check): total-water consistency of the diagnosed cloud (qv_tot from conservation, qv_tot >= 0.1 qv limiter with phase-proportional removal, removal of clouds below zcldlim = 1e-8 kg/kg). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. Smooth default: inside the band of the two clips the diagnosed total water is short by up to 0.3 % of that phase's condensate; for condensate below about 1.01e-8 kg/kg up to 3e-11 kg/kg of water more than ICON creates; between 0.9e-8 and 1e-8 kg/kg part of the cover survives."
   }
  ]
 }
