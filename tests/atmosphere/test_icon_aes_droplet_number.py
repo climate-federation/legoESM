@@ -4,8 +4,10 @@
   the oracle XLA flags and glibc's ``exp``; seven one-site mutants of the port are noticed.
 * GAP: each width at its default (the other 0) against the hard form, per fixture column,
   stored in ``icon_aes_droplet_number_smooth_gaps.json`` (``port/smooth_gaps.py --write``).
-* GRADIENT: ``check_grads`` inside each smoothing band at the default, finite everywhere.
+* GRADIENT: ``check_grads`` inside each smoothing band at the default, finite everywhere, no
+  jump of value or slope across a band.
 """
+import inspect
 import json
 import os
 import subprocess
@@ -26,7 +28,6 @@ XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 GAPS = json.loads(Path(__file__).with_name("icon_aes_droplet_number_smooth_gaps.json").read_text())
 FIELDS = ("limiter_rel_width", "comparison_rel_width")
 DEFAULT = adn.IconAesDropletNumberConfig()
-HARD = DEFAULT._replace(**adn.ICON_AES_DROPLET_NUMBER_HARD_LIMIT)
 # cn1lnd = 0: the capped exponential is then the whole land output (fixture dn_edges)
 EDGES = DEFAULT._replace(cn1lnd=0.0, cn2lnd=220.25, cn1sea=15.02, cn2sea=60.07)
 
@@ -80,9 +81,8 @@ def test_defaults_are_icon_s_and_unknown_width_raises():
     assert DEFAULT[:4] == tuple(z["set_default_cn"])          # returned by ICON's init_aes_cop_config
     assert (DEFAULT.limiter_rel_width, DEFAULT.comparison_rel_width) == (0.01, 0.01)
     assert adn.ICON_AES_DROPLET_NUMBER_HARD_LIMIT == dict.fromkeys(FIELDS, 0.0)
-    p = jnp.array([79324.0])                    # a call without a config is the smooth default
-    no_config = adn.icon_aes_droplet_number(p[None, :], jnp.ones(1), jnp.zeros(1))[0]
-    assert no_config == _column(p, True, DEFAULT) != _column(p, True, HARD)
+    # a call without a config is the smooth default
+    assert inspect.signature(adn.icon_aes_droplet_number).parameters["config"].default == DEFAULT
     for k in FIELDS:
         with pytest.raises(ValueError, match=k):
             _column(jnp.array([5e4]), True, DEFAULT._replace(**{k: -0.01}))
@@ -147,11 +147,23 @@ def test_gradient_through_each_switch(p_band, cfg, scale, land):
     assert abs(float(g[0] - g_hard[0])) > 1e-2 * abs(float(g[0]))
 
 
-@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("lo, hi, cfg", [(78000.0, 80500.0, DEFAULT), (9800.0, 10200.0, EDGES._replace(cn1sea=0.0))])
+@pytest.mark.parametrize("land", [True, False])
+def test_default_is_c1_across_both_bands(lo, hi, cfg, land):
+    """No jump of value or slope inside a band or at its edges (78415.8, 80000; 9900.5, 10100.5 Pa):
+    a smooth slope changes by 0.2 % of its maximum between two grid points, a kink by half of it."""
+    p = jnp.linspace(lo, hi, 4001)
+    n = np.asarray(_column(p, land, cfg))
+    g = np.asarray(jax.grad(lambda p: _column(p, land, cfg).sum())(p))
+    assert np.abs(np.diff(g)).max() < 0.02 * np.abs(g).max()
+    assert np.abs(np.diff(n)).max() < 1.1 * np.abs(g).max() * float(p[1] - p[0])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_gradient_is_finite_at_every_pressure(dtype):
-    """Including p = 0, both switch points and their neighbours."""
-    edge = [np.nextafter(x, y) for x in (1e4, 8e4) for y in (0.0, x, 1e6)]
-    p = jnp.array([0.0, 1e-300, 1e-3, *edge, 9990.0, 79000.0, 101325.0], dtype)
+    """Including p = 0, both switch points and their neighbours in ``dtype``."""
+    edge = [np.nextafter(dtype(x), dtype(y)) for x in (1e4, 8e4) for y in (0.0, x, 1e6)]
+    p = jnp.array([0.0, np.finfo(dtype).tiny, 1e-3, *edge, 9990.0, 79000.0, 101325.0], dtype)
     for cfg in (DEFAULT, EDGES):
         for land in (True, False):
             g = jax.grad(lambda p: _column(p, land, cfg).sum())(p)

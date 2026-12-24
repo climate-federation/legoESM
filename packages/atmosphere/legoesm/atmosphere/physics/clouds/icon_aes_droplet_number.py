@@ -19,7 +19,7 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Pressure is traced, so both switch
 smooth; the land / glacier selection is a static surface mask and stays exact.
 
 * ``comparison_rel_width``: ``IF (p < 80000)`` becomes a C1 blend of the two formulas over
-  ``width * (p + 80000)`` below 800 hPa; at and above 800 hPa it is ICON's value.
+  ``width * (p + 80000)`` below 80000 Pa; at 80000 Pa and more it is ICON's value.
 * ``limiter_rel_width``: ``MIN(8, 80000/p)`` is written ``80000 / max(p, 10000)``, the same
   number for ``p > 0``, with a C1 max; value and derivative are finite at ``p = 0``.
 
@@ -28,14 +28,15 @@ KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, ta
 
 * ``comparison_rel_width``: up to 0.94 % more droplets over land and 0.79 % over sea with
   ICON's numbers, at 793 hPa (1 Pa sweep); zero outside 78415.8-80000 Pa.  Largest on the
-  fixtures 1.1 % (``dn_edges``).
+  fixtures 1.06 % (``dn_edges``).
 * ``limiter_rel_width``: no bit changes with ICON's numbers, because the capped term is
-  1e-27 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (1e-19 m-3) and it is up
-  to 38 % larger within about 1 % of 100 hPa (``dn_edges``).
+  4e-28 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (9.6e-20 m-3 on land in
+  ``dn_edges``) and it is up to 37.5 % larger, at 10000 Pa; zero
+  outside 9900.5-10100.5 Pa.
 * A negative pressure takes the cap here; ICON squares the negative ratio (kept at width 0).
 * Non-finite pressure: NaN and +inf give ``cn2``, as in ICON; -inf gives NaN, where ICON gives
   ``1e6 (cn1 + (cn2 - cn1) e)`` (job 11932966).
-* The result still lies between ``cn1`` and ``cn2`` and still increases with pressure when
+* The result still lies between ``cn1`` and ``cn2`` and still never decreases with pressure when
   ``cn2 > cn1``.
 """
 from __future__ import annotations

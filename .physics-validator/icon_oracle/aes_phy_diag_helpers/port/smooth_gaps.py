@@ -54,7 +54,7 @@ def main():
             gap = cell_gap(z, field)
             out[field][name] = {str(i): float(v) for i, v in enumerate(gap.max(axis=1)) if v > 0.0}
             i = np.unravel_index(np.argmax(gap), gap.shape)
-            print(f"RESULT gap {field} {name}: max {gap[i]:.6e} at p {z['in_pfull'][i]:.3f} Pa, "
+            print(f"RESULT gap {field} {name}: max {gap[i]:.6e} at p {z['in_pfull'][i]:.17g} Pa, "
                   f"{len(out[field][name])} columns with a gap")
         g = cell_gap(sweep, field)
         for row, surface in enumerate(("land", "sea")):
