@@ -3,8 +3,9 @@
     MUTANT=1 JAX_ENABLE_X64=1 python smooth_mutants.py      # from the root of the throwaway tree
 
 Each mutant replaces one text of radiation/icon_tegen_aerosol.py (every switch made hard in turn, then single changes of
-the smooth forms) and must fail in every test of tests/atmosphere/test_icon_tegen_aerosol_smooth.py named with it (only
-those are run; "[-0.01" stands for every test whose name starts so).
+the smooth forms and of the derivatives) and must fail in every test of
+tests/atmosphere/test_icon_tegen_aerosol_{smooth,oracle}.py named with it (only those are run; "[-0.01" stands for every
+test whose name starts so).
 The file is restored.  Exit status 0 only if every mutant is seen as recorded.
 """
 import os
@@ -14,11 +15,13 @@ import subprocess
 import sys
 
 MODULE = pathlib.Path("packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_tegen_aerosol.py")
-TESTS = "tests/atmosphere/test_icon_tegen_aerosol_smooth.py"
+TESTS = "tests/atmosphere/test_icon_tegen_aerosol_{}.py"
 GAP = "test_gap_to_icon_per_column_is_the_recorded_one"
 SLOPE = "test_gradient_inside_the_band_at_the_default"
 FINITE = "test_optical_depths_and_all_derivatives_are_finite"
 ILLEGAL = "test_illegal_widths_are_refused"
+EVERY = "test_derivative_with_respect_to_every_state_input"
+INOUT = "test_each_inout_array_keeps_its_own_values"        # in the oracle test file, all others in the smooth one
 
 
 def hard(switch, *points):
@@ -48,6 +51,19 @@ MUTANTS = {
     "dust strength detached": ("config.tune_dust_abs * _DUST_FAC",
                                "jax.lax.stop_gradient(config.tune_dust_abs) * _DUST_FAC",
                                ["test_gradients_of_the_kernels_without_switches"]),
+    "aerosol detached": ("ss, org, bc, so4, du = (aerosol[", "ss, org, bc, so4, du = (jax.lax.stop_gradient(aerosol)[",
+                         [f"{EVERY}[tegen-aerosol]", f"{EVERY}[tegen-aer_mo1]", f"{EVERY}[tegen-aer_mo2]"]),
+    "rescaling detached": ("rescale = (sfcpres / (cams_pres_in[:, -1] * sigmasfc))[:, None]",
+                           "rescale = jax.lax.stop_gradient(sfcpres / (cams_pres_in[:, -1] * sigmasfc))[:, None]",
+                           [f"{EVERY}[vinterp-pres_sfc]", f"{EVERY}[vinterp-cams_pres]"]),
+    "stability detached": ("stability = jnp.where(same_level, 0.0, zdtdz",
+                           "stability = jnp.where(same_level, 0.0, jax.lax.stop_gradient(zdtdz)",
+                           [f"{EVERY}[tegen-temp]", f"{EVERY}[tegen-pres]"]),
+    "plain humidity quotient": ("stable_div(qv * pres, (c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat)",
+                                "qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat)",
+                                ["test_dry_air_near_the_mesopause_has_finite_derivatives_in_single_precision"]),
+    "the other INOUT array": ("jnp.where(prognostic, climatology, aercl)",
+                              "jnp.where(prognostic, climatology, aerosol)", [INOUT]),
 }
 
 
@@ -60,7 +76,8 @@ def main():
             if source.count(old) != 1:
                 raise SystemExit(f"mutant {name}: {old!r} occurs {source.count(old)} times")
             MODULE.write_text(source.replace(old, new))
-            ids = sorted({f"{TESTS}::{t if t.endswith(']') else t.split('[')[0]}" for t in expected})
+            ids = sorted({f"{TESTS.format('oracle' if t == INOUT else 'smooth')}::"
+                          f"{t if t.endswith(']') else t.split('[')[0]}" for t in expected})
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ids],
                                capture_output=True, text=True)
             failed = re.findall(r"^FAILED \S+?::(\S+)", r.stdout, re.M)

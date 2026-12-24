@@ -146,8 +146,9 @@ depend on traced model state (grid, date, options, tables).
 | G11 | `vinterp_cams` :893-927: `rescale = p_sfc/(p_cams(nk)*sigmasfc)`; three IF blocks; interval test `>` below, `<=` above | CAMS pressures strictly increasing downward (then exactly one block fires); nk in {21, 60, 137} | index pick by comparison with `p_cams*rescale` (the comparison forms the product, keep it); interpolation in ICON's operand order `(c1 + (p - p1*r)*(c2-c1)/(p2*r - p1*r))/r`; other nk raises |
 | G12 | `aod = aod + od(jk)`, jk = 1..nlev | - | sequential sum from the top |
 
-ICON's output is a mixing ratio multiplied by `1/rescale` (G11): CAMS mass per column is conserved in the
-rescaled coordinate, so a column with lower surface pressure gets larger mixing ratios.
+ICON's output is a mixing ratio multiplied by `1/rescale` (G11): on the rescaled CAMS levels the mass of the CAMS column is kept,
+so a column with lower surface pressure gets larger mixing ratios. The interpolation to the model levels is pointwise and
+conserves no mass: a CAMS layer that lies between two model levels is missed.
 
 MIN/MAX of the oracle objects (`banked/minmax_sites.txt`, 13 sites). x86 `maxsd`/`minsd` return the source operand
 when the comparison is false, so a NaN is either passed on or replaced by the limit. Which operand that is, is a choice of
@@ -205,7 +206,7 @@ Audit records. "Seen by" names the change of one operation in `compare_port.py` 
 | G5 profile | mo_nwp_aerosol.f90:1049-1051 | 12 `tegen_*` cases bitwise with glibc `exp`, `log`; "MAX(pref)" | without the hooks the layer values differ by up to 5.3e-15 |
 | G6 layer difference | :1088-1092, 1112-1116 | 12 `tegen_*` cases | small differences of large numbers: relative error up to 512 ulp in thin upper layers when `exp` is not glibc's |
 | G7 time interpolation | :1008-1040 | `out_aerosol`, `out_aercl` of the 8 switch combinations bitwise, untouched NaN slots included; "tegen, switches" | none |
-| G8 stratification | :1070-1072 | 12 `tegen_*` cases; probe column `k850=nlev-1` | 0/0 at `k850 = nlev-1`: the value is ICON's (neutral), the reverse derivative is NaN (stage C) |
+| G8 stratification | :1070-1072 | 12 `tegen_*` cases; probe column `k850=nlev-1` | none; ICON's 0/0 at `k850 = nlev-1` is not formed, value 0 and derivative finite (S2 below) |
 | G9 latitude | :1074 | `tegen_edges_*`: latitudes 0, -0, 1e-9 | none; latitude is not state |
 | G10 saturation | mo_thdyn_functions `sat_pres_water` | cases with switch anthro = 1, set 1 and `tegen_satpres2` | T = c4les (35.86 K) |
 | G11 CAMS levels | :893-927 | `vinterp_21`, `_60`, `_137`, probe; "vinterp, order", "vinterp, tie" | CAMS pressures not increasing downward are not banked; the last matching interval is taken, as in ICON's loop |

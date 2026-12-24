@@ -68,7 +68,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig, icon_cloud_cover_constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, tetens_vapor_pressure
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
-from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, validate_smoothing_width
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, stable_div, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -379,10 +379,11 @@ def vinterp_cams(pres, sfcpres, cams_pres_in, cams, *, config: IconTegenAerosolC
     ``pres`` ``(ncol, nlev)``, ``sfcpres`` ``(ncol,)``: model pressure [Pa]; ``cams_pres_in``, ``cams`` ``(ncol, nk)``:
     mid-level pressure [Pa] (strictly increasing with the index, also after the scaling in the precision used) and
     mixing ratio of the CAMS file, nk = 21, 60 or 137.
-    The CAMS pressures are scaled to the model's surface pressure and the mixing ratios divided by the same factor,
-    which keeps the column mass; beyond the first and last CAMS level (and the arcs there) the end value holds.  Where a
-    pressure is NaN no ICON branch applies: the result is NaN, at the hard limit 0, the value ICON's caller puts there
-    beforehand."""
+    The CAMS pressures are scaled to the model's surface pressure and the mixing ratios divided by the same factor, so
+    the mass of the CAMS column on its own levels is kept; the interpolation to the model levels is pointwise and
+    conserves no mass (a layer between two model levels can be missed).  Beyond the first and last CAMS level (and the
+    arcs there) the end value holds.  Where a pressure is NaN no ICON branch applies: the result is NaN, at the hard
+    limit 0, the value ICON's caller puts there beforehand."""
     width = _switch_widths(config)["cams_level"]
     nk = cams_pres_in.shape[1]
     if nk not in _CAMS_HALF_SIGMA:
@@ -465,7 +466,8 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
         tunefac_pbl = _TUNEFAC_MIN + _TUNEFAC_ADD * fmax_gf10(
             fmin_gf10(1.0, (deglat - _TUNEFAC_LAT0) / _TUNEFAC_DLAT), 0.0)
         e_sat = tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], temp)
-        rh = _min(qv * pres / ((c["rdv"] + c["one_m_rdv"] * qv) * e_sat), 1.0, width["saturation"])
+        # stable_div: below about 97 K the square of the denominator underflows in float32 (derivative 0 * inf)
+        rh = _min(stable_div(qv * pres, (c["rdv"] + c["one_m_rdv"] * qv) * e_sat), 1.0, width["saturation"])
         a3, a2, a1, a0 = _RH_CUBIC
         humidity_fac = 1.0 / _min(2.0, a3 * (rh * (rh * rh)) + a2 * (rh * rh) + a1 * rh + a0, width["growth_cap"])
     else:

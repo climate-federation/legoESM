@@ -60,6 +60,18 @@ def test_prognostic_species_needs_both_arrays(given):
         ita.nwp_aerosol_tegen(**column, **{k: column["aer_mo1"] for k in given}, config=Config(i2daero_dust=1))
 
 
+@pytest.mark.parametrize("prognostic", ["i2daero_dust", "i2daero_seas", "i2daero_anthro"])
+def test_each_inout_array_keeps_its_own_values(prognostic):
+    """ICON writes the climatology (0.1) into one array per species and leaves the other alone.  The bank holds NaN in
+    both arrays where nothing is kept, so it cannot tell which of the two came back."""
+    aerosol, aercl = (start + 0.01 * np.arange(10.0).reshape(2, 5) for start in (0.2, 0.7))
+    out = ita.nwp_aerosol_tegen(**_column(), aerosol=jnp.asarray(aerosol), aercl=jnp.asarray(aercl),
+                                config=Config(**{prognostic: 1}))
+    on = np.isin(np.arange(5), {"i2daero_dust": [4], "i2daero_seas": [0], "i2daero_anthro": [1, 2, 3]}[prognostic])
+    np.testing.assert_allclose(out.aerosol, np.where(on, aerosol, 0.1), rtol=1e-6)
+    np.testing.assert_allclose(out.aercl, np.where(on, 0.1, aercl), rtol=1e-6)
+
+
 def test_sum_of_negative_zeros_is_positive_zero():
     """ICON's sums start from 0.0; the bank holds no such column."""
     assert not np.signbit(ita.calc_aod550_kinne(jnp.full((2, 5), -0.0))).any()

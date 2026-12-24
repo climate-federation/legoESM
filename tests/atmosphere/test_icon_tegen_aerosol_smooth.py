@@ -8,6 +8,9 @@ Switches: ``icon_tegen_aerosol._SWITCHES`` (eight MIN / MAX on model state, and 
   of the jitted one).
 * GRADIENT: ``check_grads`` through the kernel at the default, at a point inside the band of the switch, where the hard
   form has another derivative.
+
+Beside them: the derivative with respect to every input that is model state, against finite differences and finite on
+the whole bank.
 """
 import importlib.util
 import json
@@ -36,7 +39,8 @@ WIDTH = 0.01
 _spec = importlib.util.spec_from_file_location("tegen_fixtures", PV / "fixtures.py")
 fixtures = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fixtures)
-STATE = ("temp", "pres", "pres_ifc", "qv", "aer_mo1", "aer_mo2", "pref_aerdis", "dpres_mc")
+STATE = ("temp", "pres", "pres_ifc", "qv", "aer_mo1", "aer_mo2", "pref_aerdis", "dpres_mc", "aerosol")
+CAMS_STATE = ("pres", "pres_sfc", "cams_pres", "cams")
 
 
 def test_default_widths():
@@ -180,7 +184,7 @@ def test_optical_depths_and_all_derivatives_are_finite(case, dtype):
     config = Config(**{k: int(fx[k]) for k in ("i2daero_dust", "i2daero_seas", "i2daero_anthro", "itype_satpres")})
     rest = dict(latitude=jnp.asarray(fx["latitude"], dtype), k850=jnp.asarray(fx["k850"]),
                 time_weight=jnp.asarray(fx["time_weight"], dtype),
-                aercl=jnp.asarray(fx["aercl"], dtype), aerosol=jnp.asarray(fx["aerosol"], dtype))
+                aercl=jnp.asarray(fx["aercl"], dtype))
 
     @jax.jit
     def run(state):
@@ -200,7 +204,7 @@ def test_optical_depths_and_all_derivatives_are_finite(case, dtype):
 @pytest.mark.parametrize("nk", [21, 60, 137])
 def test_cams_values_stay_in_range_and_derivatives_are_finite(nk, dtype):
     fx = _banked(f"vinterp_{nk}")
-    args = [jnp.asarray(fx[k], dtype) for k in ("pres", "pres_sfc", "cams_pres", "cams")]
+    args = [jnp.asarray(fx[k], dtype) for k in CAMS_STATE]
     out, pullback = jax.vjp(jax.jit(ita.vinterp_cams), *args)
     assert out.dtype == dtype
     for g in pullback(jnp.ones_like(out)):
@@ -210,6 +214,49 @@ def test_cams_values_stay_in_range_and_derivatives_are_finite(nk, dtype):
     low, high = fx["cams"].min(axis=1, keepdims=True), fx["cams"].max(axis=1, keepdims=True)
     rounding = 10.0 * jnp.finfo(dtype).eps * high
     assert np.all(scaled <= high + rounding) and np.all(scaled >= low - rounding)
+
+
+def _layer_values(kernel, fx, config):
+    """Every layer value of a case as one vector, as a function of its state inputs."""
+    if kernel == "vinterp":
+        return lambda state: ita.vinterp_cams(*(state[k] for k in CAMS_STATE), config=config).ravel()
+    rest = {k: jnp.asarray(fx[k]) for k in ("latitude", "k850", "time_weight", "aercl")}
+    return lambda state: jnp.stack(ita.nwp_aerosol_tegen(**state, **rest, config=config).zaeq).ravel()
+
+
+@pytest.mark.parametrize(("kernel", "name"), [*(("tegen", k) for k in STATE), *(("vinterp", k) for k in CAMS_STATE)])
+def test_derivative_with_respect_to_every_state_input(kernel, name):
+    """One input of a banked case changes by random relative amounts (dust, organics, black carbon and sulphate are
+    prognostic, sea salt is the climatology); the weighted sum of all layer values follows as finite differences say."""
+    fx = _banked("tegen_101" if kernel == "tegen" else "vinterp_21")
+    config = Config(i2daero_dust=1, i2daero_anthro=1) if kernel == "tegen" else Config()
+    values = _layer_values(kernel, fx, config)
+    # the bank holds NaN in the aerosol slot that ICON overwrites (sea salt)
+    state = {k: jnp.nan_to_num(jnp.asarray(fx[k])) for k in (STATE if kernel == "tegen" else CAMS_STATE)}
+    rng = np.random.default_rng(3)
+    change = jnp.asarray(rng.uniform(-1.0, 1.0, np.shape(fx[name])))
+    out = values(state)
+    weight = jnp.asarray(rng.uniform(0.5, 1.5, out.shape)) / jnp.max(out)
+
+    def f(u):
+        return jnp.sum(weight * values({**state, name: state[name] * (1.0 + u * change)}))
+
+    zero = jnp.asarray(0.0)
+    slope = float(jax.grad(f)(zero))
+    assert math.isfinite(slope) and slope != 0.0
+    check_grads(lambda u: f(u) / slope, (zero,), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-5, atol=1e-5)
+
+
+def test_dry_air_near_the_mesopause_has_finite_derivatives_in_single_precision():
+    """At 95 K the square of the saturation pressure is below the float32 range."""
+    fx = _banked("tegen_001")
+    state = {k: jnp.asarray(fx[k], jnp.float32) for k in STATE}
+    state["temp"], state["qv"] = state["temp"].at[:, 0].set(95.0), state["qv"].at[:, 0].set(0.0)
+    fx = {k: v.astype(np.float32) if np.asarray(v).dtype == np.float64 else v for k, v in fx.items() if k != "label"}
+    values = _layer_values("tegen", fx, Config(i2daero_anthro=1))
+    grad = jax.grad(lambda s: jnp.sum(values(s)))(state)
+    for k, g in grad.items():
+        assert g.dtype == jnp.float32 and np.isfinite(np.asarray(g)).all(), k
 
 
 def test_cams_slope_is_continuous_at_a_level():
@@ -227,13 +274,13 @@ def test_cams_slope_is_continuous_at_a_level():
 def test_nan_inputs_give_nan_at_the_default():
     """ICON hides some of them (oracle test, hard limit); the default does not."""
     fx = _banked("vinterp_nan_probe")
-    out = np.asarray(ita.vinterp_cams(*(jnp.asarray(fx[k]) for k in ("pres", "pres_sfc", "cams_pres", "cams"))))
+    out = np.asarray(ita.vinterp_cams(*(jnp.asarray(fx[k]) for k in CAMS_STATE)))
     count = dict(zip(fx["label"], np.isnan(out).sum(axis=1), strict=True))
     assert count["random"] == 0 and count["nan:pres(4)"] == 1
     assert count["nan:pres_sfc"] == count["nan:cams_pres(nk)"] == out.shape[1]
     assert count["nan:cams_pres(9)"] > 0 and count["nan:cams(9)"] > 0
     fx = _banked("tegen_nan_probe")
-    out = ita.nwp_aerosol_tegen(**{k: jnp.asarray(fx[k]) for k in (*STATE, "latitude", "k850", "aerosol", "aercl")},
+    out = ita.nwp_aerosol_tegen(**{k: jnp.asarray(fx[k]) for k in (*STATE, "latitude", "k850", "aercl")},
                                 time_weight=fx["time_weight"], config=Config(i2daero_anthro=1))
     column = {label: i for i, label in enumerate(fx["label"])}
     assert np.isnan(np.asarray(out.zaeq[BLACK_CARBON])[column["nan:temp(k850)"]]).all()
