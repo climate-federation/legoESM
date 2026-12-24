@@ -1,13 +1,15 @@
 """JAX port (atmosphere/physics/icon_nwp_util_phys.py) vs the banked compiled-ICON outputs, bitwise.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
-        python compare_port.py FIXTURE_DIR [--jit] [--mutants]
+        python compare_port.py FIXTURE_DIR [--jit] [--mutants] [--sites]
 
 Default: the hard form (ICON_NWP_UTIL_PHYS_HARD_LIMIT) with glibc ``exp`` / ``log`` (host callbacks);
 one line per fixture file, exit status 4 unless every compared element has identical bytes.
 --jit      the same through ``jax.jit``
 --mutants  controls: seven one-site changes of the port, each of which must change exactly the files
            listed for it (else the comparison could not fail); exit status 4 if one is not caught.
+--sites    swaps the two operands of one MAX / MIN call site of the port at a time and lists which files
+           notice; a site no file notices has its operand order from the disassembly alone (RULES.md U5)
 Elements ICON leaves undefined or untouched by construction are not compared: columns outside the
 stored column range (the port has no column range, vote A4) and the unwritten part of temp_v.
 Also printed: the measured difference of the two ICON routines that are replaced by repo helpers.
@@ -18,6 +20,7 @@ import os
 import pathlib
 import platform
 import subprocess
+import sys
 
 import jax
 import numpy as np
@@ -48,7 +51,8 @@ def setup_of(st):
     return nup.IconPhytendSetup(
         inwp_gscp=int(st["inwp_gscp"]), inwp_convection=int(st["inwp_convection"]),
         **{k: bool(st[k]) for k in ("ldetrain_conv_prec", "l2moment", "lcalc_acc_avg", "lart", "lart_conv")},
-        **{k: pos(k) for k in ("iqm_max", "iqv", "iqc", "iqi", "iqr", "iqs", "iqni", "ininact", "iqnc", "iqnr", "iqns")},
+        **{k: pos(k) for k in ("iqm_max", "iqv", "iqc", "iqi", "iqr", "iqs", "iqni", "ininact", "iqnc", "iqnr",
+                               "iqns")},
         iqbin=tuple(int(i) - 1 for i in st["iqbin"] if i), nconv_tracer=int(st["nconv_tracer"]))
 
 
@@ -215,17 +219,47 @@ def run_mutants(bank):
     return caught == len(MUTANTS)
 
 
+def run_sites(bank):
+    """Operand order of every hard MAX / MIN call site (one source line of the port = one site)."""
+    orig, seen, target = (nup.fmax_gf10, nup.fmin_gf10), {}, [None]
+
+    def patched(f, what):
+        def g(a, b):
+            line = sys._getframe(1).f_lineno
+            seen.setdefault((line, what), set())
+            return f(b, a) if target[0] == (line, what) else f(a, b)
+        return g
+    src = pathlib.Path(nup.__file__).read_text().splitlines()
+    nup.fmax_gf10, nup.fmin_gf10 = patched(orig[0], "MAX"), patched(orig[1], "MIN")
+    try:
+        if compare(bank)[0]:
+            raise SystemExit("the unswapped port is not bitwise")
+        for site in sorted(seen):
+            target[0] = site
+            seen[site] = set(compare(bank)[0])
+    finally:
+        nup.fmax_gf10, nup.fmin_gf10 = orig
+    for (line, what), hit in sorted(seen.items()):
+        print(f"site {what} line {line}: {f'noticed by {len(hit)} files' if hit else 'NOT OBSERVABLE'}: "
+              f"{src[line - 1].strip()[:90]}")
+    print(f"RESULT sites {len(seen)}, of which {sum(map(bool, seen.values()))} observable on the fixtures")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
     ap.add_argument("--jit", action="store_true")
     ap.add_argument("--mutants", action="store_true")
+    ap.add_argument("--sites", action="store_true")
     a = ap.parse_args()
     nup._exp, nup._log = glibc_hook("exp", 1), glibc_hook("log", 1)
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"glibc {platform.libc_ver()[1]} node {platform.node()} jit={a.jit}")
     bank = files(a.fixdir)
+    if a.sites:
+        run_sites(bank)
+        return 0
     if a.mutants:
         return 0 if run_mutants(bank) else MISMATCH_EXIT
     for name, (fx, st, ref) in bank.items():

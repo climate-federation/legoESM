@@ -86,8 +86,8 @@ __param_spec__ = {
     "IconNwpUtilPhysConfig": {
         "scheme_key": "atm.icon.IconNwpUtilPhysConfig",
         "excluded": {
-            "tune_gust_factor": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the other ICON ports' tune_* fields",
-            "tune_gustsso_lim": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the other ICON ports' tune_* fields",
+            "tune_gust_factor": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
+            "tune_gustsso_lim": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
             "presence_width": "RULE 5 smoothing width (numerics), not trainable",
             "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
