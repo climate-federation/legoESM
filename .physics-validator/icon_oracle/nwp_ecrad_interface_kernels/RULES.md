@@ -434,9 +434,10 @@ Vote C2 (details met while writing the smooth default). Questions: `vote_C2_ques
 | E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | a | a | a |
 | E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | a | a | a |
 
-Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo without a vote; D3, D4: met in stage D; codex in `review_D1_codex.out`, job
+Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo without a vote; D3 to D5: met in stage D; codex in `review_D1_codex.out`, job
 11933436; GLM in `vote_D_glm_answer.txt`; D3 in `vote_D3_codex.out`, job 11934129, and
-`vote_D3_glm_answer.txt`; D4 in `vote_D4_codex.out`, job 11934170, and `vote_D4_glm_answer.txt`).
+`vote_D3_glm_answer.txt`; D4 in `vote_D4_codex.out`, job 11934170, and `vote_D4_glm_answer.txt`; D5 in
+`vote_D5_codex.out`, job 11937340, and `vote_D5_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -444,6 +445,7 @@ Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo wi
 | D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | a | a | a |
 | D3 single precision, forward mode, droplet number in (0, 1e-14) per m^3: tangent can be NaN (measured at 2e-32 to 1e-20, job 11933977; the bound is arithmetic, for 1e4 g/m^3 of water): a) stated in the docstring, b) a further mask with a second power evaluation | a | a | a | a |
 | D4 integer pressure (gases) cut every mixing ratio to 0; the same type of input also broke the single-column latitude and the half-level temperature: a) JAX's own promotion to a floating type, b) an error | a | a | a | a |
+| D5 test of the rounding left in d(diffuse fraction) / d(cosmu0), times `cosmu0`: a) at most 4 machine epsilons, b) 2, c) no test | a | a | a | a |
 
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
@@ -514,6 +516,8 @@ folder and in the pull request.
 | after 6 | c94ab96ca3 | author's probe `probe_D7.py`, job 11936094 | - | every kernel on 22 banked cases with inputs exact in single precision, hard and default: all float32, one float32 among float64, one float64 among float32, 1,582 runs against all float64: no error, no all-float32 run with a float64 output, differences above 1e-4 of the array maximum in three columns only: the two of `thresholds` with `cosmu0` = 0.05 and one ulp above it (both round to the same single-precision number) and `eps_floor` of `bands_own` (EPSILON of the type in use, vote B1-Q15) |
 | 7 | 3c56ba4cde | codex, job 11936157, `review_D7_codex.out` | FIX | "Round 6 findings are resolved. Hard formulas and defaults are unchanged." (1) single precision, `cosmu0` = 2**-70: the derivative of the transmissivities to `cosmu0` overflows although it is a float32 number: `stable_div` at the three divisions by `cosmu0`, test; (2), (3) wording of the previous row: corrected |
 | 7 | 3c56ba4cde | GLM, `review_D7_glm_answer.txt` | SHIP | "No wrong value or derivative found for float32/float64/mixed input under the documented options and voted domain." Two NITs taken over: `qc` or `qi` = `None` raises `ValueError` like every other missing input (vote B1-Q12), test; docstring of `_limit` |
+| 8 | 248ba780b6 | GLM, `review_D8_glm_answer.txt` | SHIP | "the bit-exact hard form is untouched ... Sign and magnitude match the tests in both modes." NIT, no change: `clc` or `temp` = `None` stops with a `TypeError`, which is loud enough |
+| 8 | 248ba780b6 | codex, job 11937205, `review_D8_codex.out` | FIX | "The round 7 findings are resolved. Hard formulas and defaults remain unchanged." (1) at fixed fluxes the diffuse fraction does not depend on `cosmu0`, yet a derivative of 2**46 is left at `cosmu0` = 2**-70: REFUTED as a defect, it is the rounding of two terms of size 1 / `cosmu0` that cancel: `cosmu0` times the derivative is at most 1.6 machine epsilons (job 11937308, 24,000 derivatives, `cosmu0` from 2**-70 to 1, both precisions, both modes, hard and default); the test codex asked for is added (vote D5); (2) name of the failing rule check: corrected |
 
 ## Choices made in stages B, C and D
 
@@ -562,7 +566,7 @@ complete when `verdicts.txt` in the log folder names the head of this branch wit
   `stageD_mutants.py`): nineteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
 - Both test files: job 11936836 on bbf9c1e51d (`D12_tests_11936836.log`): `101 passed`.
 - Rule checks (the ten files of PORT_BRIEF section 4): job 11936838 on bbf9c1e51d (`D12_rules_11936838.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
-  `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
+  `test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
   `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
 - Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
 - Changed files that existed before: `packages/ml/legoesm/training/param_collector.py` (one line, after `icon_graupel`).

@@ -251,7 +251,8 @@ def test_single_precision_state_stays_single_with_finite_gradients(case, kernel)
 
 
 def test_grazing_sun_has_finite_derivatives_in_single_precision():
-    """cosmu0 = 2**-70: every transmissivity is 1, its derivative -2**70 is a float32 number, 1 / cosmu0**2 is not."""
+    """cosmu0 = 2**-70: every transmissivity is 1, its derivative -2**70 is a float32 number, 1 / cosmu0**2 is not.
+    The diffuse fraction does not depend on cosmu0: only rounding is left of its derivative (vote D5)."""
     mu, two = jnp.array([2.0**-70], jnp.float32), jnp.ones((1, 2), jnp.float32)
     flux = {k: two * (0.0 if "up" in k or k == "sw_dn_direct" else 2.0**-70) for k in cp.FLUX}
     flux.update(sw_up=two * 2.0**-70 * jnp.array([1.0, 0.0], jnp.float32), sw_dn_surf_band=two[:, :1] * 2.0**-70,
@@ -264,6 +265,14 @@ def test_grazing_sun_has_finite_derivatives_in_single_precision():
     np.testing.assert_array_equal(f(mu), np.ones(4))
     for jac in (jax.jacrev, jax.jacfwd):
         np.testing.assert_array_equal(jac(f)(mu)[:, 0], np.full(4, -(2.0**70)))
+    flux.update(sw_dn_surf_band=two[:, :1] * 5 * 2.0**-73, sw_dn_direct_surf_band=two[:, :1] * 3 * 2.0**-73)
+
+    def fraction(mu):
+        return iei.ecrad_store_fluxes(iei.IconEcradInterfaceConfig(), flux, cosmu0=mu, cosmu0mask=mu > 0.0, zsct=1.0, **dict.fromkeys(
+            ("nir_weights", "vis_weights", "par_weights"), ((0,), (1.0,))))["fr_nir_sfc_diff"][0]
+    np.testing.assert_allclose(fraction(mu), 0.4, rtol=1e-6)
+    for jac in (jax.jacrev, jax.jacfwd):
+        assert abs(float(jac(fraction)(mu)[0])) * 2.0**-70 <= 4.0 * np.finfo(np.float32).eps
 
 
 def test_tegen_and_gas_keep_single_precision():
