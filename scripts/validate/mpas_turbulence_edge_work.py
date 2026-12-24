@@ -150,7 +150,8 @@ def test_known_answer():
     assert abs(good['dry_residual_Wm2']) < 64*np.finfo(float).eps*float(area_mean(flux,mesh))
     np.testing.assert_allclose(bad['dry_residual_Wm2'],float(area_mean(flux,mesh)),rtol=1e-14)
     # Single native edge, independent geometry-based KE and momentum answers.
-    dt, acceleration, edge = 120., .01, 0
+    dt, acceleration = 120., .01
+    edge=int(np.argmax(np.abs(np.cos(np.asarray(mesh.angleEdge)))))
     de=jnp.zeros_like(state.u.data).at[edge,:].set(acceleration)
     cells=np.asarray(mesh.cellsOnEdge[:,edge])
     geometry=float(mesh.dcEdge[edge]*mesh.dvEdge[edge])
