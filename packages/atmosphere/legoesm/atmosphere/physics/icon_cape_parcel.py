@@ -47,7 +47,7 @@ on the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0
   the 25 hPa limit (CIN 1.4 J/kg), 300 Pa of the 300 hPa limit (5.6 kJ/kg, its whole CAPE of 7.2 kJ/kg at the limit
   itself), 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column) and 500 Pa below 500 hPa (indices 1.8 K).
 * ``temperature_width_K`` = 0.1.  Buoyancy in CAPE and CIN 0.3 J/kg; a level that is buoyant by less than 0.1 K is an
-  LFC in part (CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the start level is a
+  LFC in part (LFC 860 m; CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the start level is a
   mean, 240 J/kg, and 4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.  Wet bulb up to
   0.1 K below ``wbl_C``: 765 m under a warm nose, 5 m elsewhere.  SWISS dew-point spread below 0.1 K: 4.4e-3 K.
 * ``limiter_rel_width`` = 0.01: e <= p in :func:`icon_fqvs` 4.0e-3 kg/kg, humidity floor of the wet-bulb formula 0.009 m.
