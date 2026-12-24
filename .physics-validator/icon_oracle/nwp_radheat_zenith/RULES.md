@@ -244,10 +244,11 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
     non-hydrostatic correction (`opt_nh_corr` false with `islope_rad >= 1`; ICON's two call sites pass `.TRUE.`): no
     fixture has them; the second is a unit test read off the source (:1959-1960, :2255-2256; vote S9).
 12. Years before 1949 (T13), and calendars of the caller that are not proleptic Gregorian.
-13. Thresholds whose VALUE no banked array pins, although both sides of each branch are executed. Every constant and every
-    selection of the two kernels was changed, one at a time, and the hard port compared with the 426 banked arrays (jobs
-    11937134, 11937135, 11937175 at 45783c15f5; `pin_sweep.py`, `pin_branches.py` in the log directory). The fit coefficients
-    are pinned to 1e-9 relative and the other thresholds to 1e-6. These four are not:
+13. Thresholds whose VALUE no banked array pins, although both sides of each branch are executed. Every module-level
+    constant of the two kernels and 17 operations at their selections were changed, one at a time, and the hard port compared
+    with the 426 banked arrays (jobs 11937134, 11937135, 11937175 at 45783c15f5; `pin_sweep.py`, `pin_branches.py` in the log
+    directory). A relative change of 1e-9 in a coefficient, or of 1e-6 in a threshold, changes at least one array (180/pi and 360
+    only select a horizon sector; 180/pi is compared with ICON's own value). Four thresholds are not seen:
     - the cut of the slope cosine at 1e-3 (:694): any cut between -0.020 and 0.0039 gives the same bits;
     - the sun-up test cos(zenith) > -1e-5 (:272, :382): any value between -2.9e-4 and -6.2e-17 does;
     - the floor 1e-5 of cos(zenith) in the slope ratio (:2000): 1e-6 to 1e-4, and no floor at all, do. With ICON's own slope
@@ -255,9 +256,9 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
     - the cap `MIN(nhori-1, .)` of the horizon sector (:709): one banked column reaches it (7 sectors of 51 degrees leave 3
       degrees over), and its mask is 1 with and without the cap.
     The port's values agree with the Fortran by reading. `test_selections_that_no_fixture_pins` checks them 1 % on either side with
-    ICON's literals (votes R8, R9): a reading of the source, not oracle evidence; 10 of 10 planted changes at these
-    sites make it fail (job 11937315). In the same sweep, the solar constant of
-    izenith 1 has the same bits as `tsi * rpi` (:214) and as `tsi / pi` (:577) at the only banked irradiance, 1361.371 W/m2.
+    ICON's literals (votes R8, R9): a reading of the source, not oracle evidence; 10 of 10 planted changes at these sites make it
+    fail (job 11937315). Also not seen: whether the solar constant of izenith 1 is `tsi * rpi` (:214) or `tsi / pi` (:577); both
+    give the same bits at 1361.371 W/m2, the only irradiance banked for it.
 
 ## Hazards of the source (recorded, not repaired)
 
@@ -555,7 +556,7 @@ set at that commit: 11935147 (426 of 426 bitwise), 11935148 (`124 passed`), 1193
 | the pull request said that three tests of `test_param_collector.py` are red on `main` too; they were (82d235ac1b), but no longer since 778ac88244 (#3052) | corrected here and in the pull request: they are red on this branch only because its base is older. Audit jobs: 11935994 (`5aee8e3658: 4 failed, 61 passed`, the base; `fce314a316: 1 failed, 73 passed`, main at that time), 11936366 (this branch merged with fce314a316, not pushed: `1 failed, 3583 passed, 3210 skipped`, the formula test) |
 | round 6 and its two NITs were not recorded | recorded above |
 | acceptance tolerances of three tests never voted, "UNASKED: none" was wrong | votes R1-R7, for those and for the other numbers of the file that no vote had covered; no value changed |
-| the values of the slope cut and of the sun-up test are not pinned by any fixture and not listed | true, and two more like them: a sweep over all constants and selections, UNCOVERED item 13, unit test (votes R8, R9) |
+| the values of the slope cut and of the sun-up test are not pinned by any fixture and not listed | true, and two more like them: a sweep over the constants and selections, UNCOVERED item 13, unit test (votes R8, R9) |
 
 ## Choices made in stage A
 
