@@ -434,19 +434,21 @@ Vote C2 (details met while writing the smooth default). Questions: `vote_C2_ques
 | E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | a | a | a |
 | E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | a | a | a |
 
-Vote D (two choices of stage B that had been taken from ICON and the repo without a vote; codex in `review_D1_codex.out`, job
-11933436).
+Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo without a vote; D3: met in stage D; codex in `review_D1_codex.out`, job
+11933436; GLM in `vote_D_glm_answer.txt`; D3 in `vote_D3_codex.out`, job 11934129, and
+`vote_D3_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| D1 `icpl_reff` other than 0, 1, 2: a) `ValueError`, as ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`), b) accepted | a | pending | a | a |
-| D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | pending | a | a |
+| D1 `icpl_reff` other than 0, 1, 2: a) `ValueError`, as ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`), b) accepted | a | a | a | a |
+| D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | a | a | a |
+| D3 single precision, forward mode, droplet number in (0, 1e-14) per m^3: tangent can be NaN (measured at 2e-32 to 1e-20, job 11933977; the bound is arithmetic, for 1e4 g/m^3 of water): a) stated in the docstring, b) a further mask with a second power evaluation | a | a | a | a |
 
-Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234).
+Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| F1 droplet number 0 with cloud water: a) value 32 um with derivative 0, b) NaN derivative, stated in the docstring | a | a (reported the NaN derivative as a bug to fix) | a | a |
+| F1 droplet number 0 with cloud water: a) value 32 um with derivative 0, b) NaN derivative, stated in the docstring | a | a | a | a |
 
 Dictated, not voted: gfortran 10.2 and the flags (PORT_BRIEF section 3); `rp` = double (ICON's default
 configure); ecRad never built (coordinator note).
@@ -499,7 +501,7 @@ the last round are in `verdicts.txt` there and in the pull request.
 | before | 1511bc0f5f | author's probe, job 11933338 | - | derivatives of the droplet radius to land, glacier and `fact_reffc` at droplet number 0 with water were NaN: fixed in ef68639e82; the extended test fails on the old code (job 11933441: `[0.0, 0.0, nan, nan, nan]`) |
 | 1 | ef68639e82 | codex, job 11933436, `review_D1_codex.out` | FIX | "All six original B1 examples are addressed. The bank gate fails closed on missing fixtures. ... All 21 named switch columns have nonzero recorded gaps consistent with the switch table." (1) single precision, droplet number 1e-30: NaN derivative: CONFIRMED by the probe, `stable_div`, test; (2) ef68639e82 made the hard form return 32 um for `zfact = 0` where ICON computes 0 x Inf = NaN: CONFIRMED by reading, hard mode is the literal formula again, test; (3) the cap at the total keeps ICON's kink at total = 0: true of every relative band, recorded in the switch table; (4) an extra output of `ecrad_set_clouds` would not be compared: fixed; (5) census counts older than the `bands_*` cases, "every fixture column" without the `edge_*` exception, the bound of the cloud fraction: corrected; (6) status line ahead of the handoff: corrected |
 | 2 | 9b44551197 | codex, job 11933494, `review_D2_codex.out` | FIX | (1) single precision, 10 g/m^3 of water and 2e-32 droplets per m^3: the quotient itself is Inf, derivatives NaN: true by arithmetic; the no-droplets branch now acts wherever the quotient is Inf, test; (2) the docstring let one expect a species-last array for `zaeq`, the function takes five arrays: docstring corrected; (3) status line, (4) "every fixture column" in the test docstring: corrected |
-| 3 | c427c6c185 | codex, job 11933821, `review_D3_codex.out` | FIX | "The current commit's hard-form comparison passes all 23 cases and 40 kernel runs. I found no changed existing default or additional ineffective test." (1) the new quotient test divides Python floats, so a call with nothing but Python floats and droplet number 0 raises: `jnp.divide`, test; (2) JSON note on the operand order: corrected; (3) the derivative probe did not contain the overflow it was quoted for: grid extended |
+| 3 | c427c6c185 | codex, job 11933821, `review_D3_codex.out` | FIX | "The current commit's hard-form comparison passes all 23 cases and 40 kernel runs. I found no changed existing default or additional ineffective test." (1) the new quotient test divides Python floats, so a call with nothing but Python floats and droplet number 0 raises: `jnp.divide`, test; (2) JSON note on the operand order: corrected; (3) the derivative probe did not contain the overflow it was quoted for: grid extended by cloudy cells with 0, 2e-32, 1e-30, 1e-20 droplets per m^3 (`probe_D3.py`, job 11933977 on 6b8d479e5b, 84,468 cases): all values, all reverse-mode derivatives and all double-precision forward-mode derivatives finite; the single-precision forward mode fails for such droplet numbers (vote D3) |
 
 ## Choices made in stages B, C and D
 

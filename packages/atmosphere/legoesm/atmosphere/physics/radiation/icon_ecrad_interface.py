@@ -329,7 +329,8 @@ def reff_crystal(cfg: IconEcradInterfaceConfig, ziwc):
 
 def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact):
     """Effective radius [m] of cloud droplets from the in-cloud liquid water content [g/m^3], the
-    droplet number [1/m^3] (ICON does not check it for 0) and the land / glacier fractions."""
+    droplet number [1/m^3] (ICON does not check it for 0) and the land / glacier fractions.  Single precision:
+    the forward-mode tangent can be NaN (Inf * 0) for droplet numbers in (0, 1e-14); reverse mode stays finite (vote D3)."""
     sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
     number = zcdnc * _PER_M3_TO_PER_CM3
