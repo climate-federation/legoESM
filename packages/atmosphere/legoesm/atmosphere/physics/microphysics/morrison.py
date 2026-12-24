@@ -280,9 +280,7 @@ def _reject_sb_proxy_fields(config: MorrisonConfig) -> None:
 def _gsam_small_removal(T, q_v, hyd, p_full, config):
     """:func:`_warm_rain.m2005_subsaturation_removal` on a HydrometeorState
     (liquid q_r, q_c; frozen q_i, q_s, q_g in gSAM's order); each removed
-    species' number scales by ``1 - w`` (N_c is specified in sam, untouched;
-    an N_g passed while graupel is single-moment has no tendency to carry the
-    scaling and is left as the caller passed it)."""
+    species' number scales by ``1 - w`` (N_c is specified in sam, untouched)."""
     T, q_v, (q_r, q_c), (q_i, q_s, q_g), (w_r, _), (w_i, w_s, w_g) = (
         m2005_subsaturation_removal(
             T, q_v, _saturation_specific_humidity(T, p_full),
@@ -3170,7 +3168,8 @@ def morrison_microphysics(
         n_g_new = jnp.clip(jnp.clip(N_g, 0.0) + dN_g_dt * dt, n_g_lo, n_g_hi)
         dN_g_dt = (n_g_new - jnp.clip(N_g, 0.0)) / jnp.maximum(dt, 1.0e-10)
     else:
-        dN_g_dt = None
+        # N_g without its budget = graupel off: carried only to the fold below
+        dN_g_dt = None if N_g is None else jnp.zeros_like(N_g)
 
     # Precipitation (rain + ice + snow at surface) uses the dt-limited
     # surface flux from ``sedimentation_tendency`` so column water
@@ -3256,10 +3255,11 @@ def morrison_microphysics(
         _fold = q_g_entry / dt + dq_g_dt
         dq_s_dt = dq_s_dt + _fold
         dq_g_dt = dq_g_dt - _fold
-        if N_g_entry is not None:
-            dN_g_dt = -N_g_entry / dt
+        if dN_g_dt is not None:
+            _fold = N_g_entry / dt + dN_g_dt
+            dN_g_dt = dN_g_dt - _fold
             if dN_s_dt is not None:
-                dN_s_dt = dN_s_dt - dN_g_dt
+                dN_s_dt = dN_s_dt + _fold
 
     out = MicrophysicsOutput(
         dT_dt=dT_dt,

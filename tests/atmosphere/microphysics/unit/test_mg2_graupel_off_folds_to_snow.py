@@ -72,3 +72,18 @@ def test_graupel_number_goes_with_the_mass():
     np.testing.assert_allclose(np.asarray(with_n.dN_s_dt - no_n.dN_s_dt), np.asarray(N_g) / DT,
                                rtol=1e-12, atol=1e-12 * float(jnp.abs(no_n.dN_s_dt).max()))
     np.testing.assert_array_equal(np.asarray(with_n.dq_s_dt), np.asarray(no_n.dq_s_dt))
+
+
+def test_sublimated_graupel_takes_its_number_with_it():
+    """sam flavour: graupel its small-condensate step sublimates in dry air reaches snow neither
+    as mass nor as number."""
+    g = dict(_columns())
+    g.update({k: g["z"] for k in ("q_r", "N_r", "q_i", "N_i", "q_s", "N_s")}, q_v=0.3 * g["q_v"])
+    cfg = M.MorrisonConfig(morrison_flavor="sam", warm_rain_scheme="kk2000", do_graupel=False)
+    q_g = jnp.full_like(g["z"], 1.0e-10)
+    N_g = q_g / 1.0e-7
+    o = _run(g, cfg, q_g, N_g)
+    mass, number = np.asarray(o.dq_s_dt * DT / q_g), np.asarray(o.dN_s_dt * DT / N_g)
+    assert np.abs(mass).max() < 1e-3 and np.abs(number).max() < 1e-3
+    for left, start in ((q_g + DT * o.dq_g_dt, q_g), (N_g + DT * o.dN_g_dt, N_g)):
+        assert np.abs(np.asarray(left)).max() <= 1e-12 * float(start.max())
