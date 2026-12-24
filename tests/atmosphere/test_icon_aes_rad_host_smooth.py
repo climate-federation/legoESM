@@ -176,8 +176,8 @@ def test_gradients_of_the_whole_input_preparation_are_finite(dtype):
 
 
 def test_every_output_has_the_derivative_of_every_input_that_moves_it():
-    """Input by input (vote V64): an output of the input preparation has a non-zero derivative exactly if it changes when
-    the input is raised by 0.1 %."""
+    """Input by input (vote V64), on one driver case: an output of the input preparation has a non-zero derivative along the
+    whole input array exactly if it changes when that array is raised by 0.1 %.  Single columns are not told apart."""
     z = sg.cp.load_case(PV / "banked", "chain_ozone4")
     a, static = sg.cp.chain_arguments(z)
     cfg, spec = sg.cp.config(z, WIDTHS), sg.cp.spectral(z)
@@ -223,8 +223,9 @@ def test_limits_closer_than_their_bands_are_refused_at_the_default():
         assert limits[0] <= float(fn(HARD, x, *limits).max()) <= limits[1]
     with pytest.raises(ValueError, match="closer than their smoothing bands"):
         host.limit_cos_zenith(DEFAULT._replace(cos_zenith_width=0.6), x[:, 0])
-    with pytest.raises(ValueError, match="closer than their smoothing bands"):       # 2e-6 Pa - 19 fp32 epsilons < 0
-        host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 1.0e-6, 2.0e-6)
+    for high in (2.0e-6, 3.32e-6):       # 19 fp32 epsilons = 2.27e-6 Pa: no interval left; shorter than the bands of the lowest level
+        with pytest.raises(ValueError, match="closer than their smoothing bands"):
+            host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 1.0e-6, high)
     host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 3.0e-6, 6.0e-6)           # wide enough at every level: accepted
 
 

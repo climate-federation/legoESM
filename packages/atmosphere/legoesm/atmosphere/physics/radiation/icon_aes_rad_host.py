@@ -54,8 +54,8 @@ the largest ICON value of the column; per fixture case and column in
   radius leaves the table minimum over ice paths of 0 to 1e-6 g/m^2 (gap up to 0.94 of the radius).
 
 What still holds: pressures, temperatures and radii inside the table limits, cloud paths >= 0, zero flux at
-night, heating = flux convergence.  A NaN pressure, temperature, cos(zenith) or ice radius stays NaN (ICON's compiled
-MIN / MAX return a limit).
+night, heating = flux convergence.  A NaN pressure, temperature or cos(zenith), and a NaN ice radius in a cell with ice,
+stay NaN (ICON's compiled MIN / MAX return a limit).
 """
 from __future__ import annotations
 
@@ -383,8 +383,9 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
     floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
-    # the interval of every level is (n - 1) eps shorter than the table's (vote V59)
-    _check_limits("pressure", low + (n - 1) * eps, high, (floor if low == 0.0 else cap * low) + cap * high)
+    # every level's interval is (n - 1) eps shorter than the table's; the lowest level has the widest bands (vote V59)
+    lowest = low + (n - 1) * eps
+    _check_limits("pressure", lowest, high, (floor if low == 0.0 else cap * lowest) + cap * high)
     if floor == 0:
         p = fmax_gf10(src, tgt_min)
     else:
