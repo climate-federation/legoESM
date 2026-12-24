@@ -192,6 +192,67 @@ def test_nwp_week_ignores_the_time_of_day(table, bank):
             np.testing.assert_array_equal(got, z[f"out_nwp_time_weight{name}"][k], err_msg=str(day))
 
 
+@pytest.mark.parametrize("variant, day, ordinary_day", [("nwp", 181, 184), ("aes", 180, 183)])
+def test_the_length_of_the_year_is_the_callers(variant, day, ordinary_day, table, bank):
+    """A calendar of 360 days.  Week 27 starts where the elapsed part of the year times 52 reaches 26: NWP
+    (day - 1) / 360 on day 181, AES day / 360 on day 180.  Days 184 and 183 of an ordinary year lie in week 27 too: the
+    weights are those that compiled ICON returned for them, and the interfaces give the same optics and factors."""
+    z = bank["synthetic"]
+    short, ordinary = (2005, day, 360, 0), (2005, ordinary_day, 365, 0)
+    k = [cp.date(d) for d in z[f"in_dates_{variant}"]].index(ordinary)
+
+    def weights(date):
+        if variant == "nwp":
+            return sp.nwp_set_time_weight(table, date)
+        return sp.aes_set_time_weight(table, sp.aes_year_fraction(date))
+    for got, name in zip(weights(short), ("", "_bg"), strict=True):
+        np.testing.assert_array_equal(got, z[f"out_{variant}_time_weight{name}"][k])
+    assert not np.array_equal(weights((2005, day - 1, 360, 0))[1], weights(short)[1])
+    host, optics = _host_inputs(z), _optics(z)
+    calls = {"nwp": (lambda d: sp.nwp_add_bc_aeropt_splumes(table, d, *host, *optics),
+                     lambda d: sp.nwp_cloud_num_scaling_factor(table, d, fx.FULL_DATE, *host),
+                     lambda d: sp.nwp_cloud_num_scaling_factor(table, fx.FULL_DATE, d, *host)),
+             "aes": (lambda d: sp.aes_add_bc_aeropt_splumes_opt(table, d, *host, *optics),)}[variant]
+    for call in calls:
+        for a, b in zip(jax.tree.leaves(call(short)), jax.tree.leaves(call(ordinary)), strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_years_without_data_hand_on_the_fill_value(bank):
+    """ICON's file holds the netCDF fill value for 2017-2100 and ICON multiplies with it; the port does too."""
+    table = cp.parameter_table(sp, bank["real"])
+    row = table.year_weight[2050 - 1850]
+    assert float(row.min()) > fx.FILL_LIMIT
+    for weight, cycle in (sp.nwp_set_time_weight(table, (2050, 182, 365, 0)), sp.aes_set_time_weight(table, 2050.5)):
+        np.testing.assert_array_equal(weight, row * cycle)
+        assert float(weight.max()) > fx.FILL_LIMIT
+
+
+@pytest.mark.parametrize("widths", [{}, sp.ICON_MACV2SP_HARD_LIMIT], ids=["default", "hard"])
+def test_one_column_one_level_one_band_keep_their_axes(widths, table):
+    """The shapes the docstrings promise, for a block of one column, one level and one band: every table of the
+    bank has 16 levels and at least 16 columns."""
+    config = sp.MACv2SPConfig(**widths)
+    c, cl, clb, w = jnp.ones(1), jnp.ones((1, 1)), jnp.ones((1, 1, 1)), jnp.ones((2, 9))
+    date, host, optics = (2005, 182, 365, 0), (c, c, cl, cl, c), (c, c, clb, clb, clb)
+    plumes, f = jnp.ones((1, 1, 9)), [jnp.ones((1, 9))] * 4
+    for call, want in (
+            (lambda: sp.nwp_set_time_weight(table, date), [(2, 9)] * 2),
+            (lambda: sp.aes_set_time_weight(table, 2005.5), [(2, 9)] * 2),
+            (lambda: sp.nwp_sp_plume_profile_550(table, w, w, cl, cl, c, c, c, config), [(1, 1, 9), (1,)]),
+            (lambda: sp.nwp_sp_aop_profile_wavelength(table, 550.0, plumes, config), [(1, 1)] * 3),
+            (lambda: sp.nwp_sp_aop_profile_wavelength(table, c, plumes, config), [(1, 1, 1)] * 3),
+            (lambda: sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics, config), [(1, 1, 1)] * 3),
+            (lambda: sp.nwp_cloud_num_limits(c, c, config), [(1,)]),
+            (lambda: sp.nwp_cloud_num_scaling_factor(table, date, date, *host, config), [(1,)]),
+            (lambda: sp.aes_precalc_sp_aop_profile(table, c, c), [(1, 9)] * 4),
+            (lambda: sp.aes_sp_aop_profile(table, 550.0, c, w, w, *f, cl, cl, config), [(1,)] + [(1, 1)] * 3),
+            (lambda: sp.aes_sp_aop_profile(table, c, c, w, w, *f, cl, cl, config), [(1,)] + [(1, 1, 1)] * 3),
+            (lambda: sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics, config=config),
+             [(1, 1, 1)] * 3 + [(1,)] + [(1, 9)] * 4)):
+        assert [a.shape for a in jax.tree.leaves(jax.eval_shape(call))] == want
+
+
 def test_background_factors_enter_only_the_background(table, bank):
     """f3, f4 are ICON's copies of f1, f2, equal in every ICON call.  With f3 = f4 = 0 the background column is
     0.02 and the ratio is LOG(1000 (plumes + 0.02) + 1) / LOG(21); with f1 = f2 = 0 there are no plumes.  The
