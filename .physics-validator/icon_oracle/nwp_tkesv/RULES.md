@@ -70,7 +70,7 @@ packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV 
 
 ## Switches (stage C)
 
-Every test, MAX and MIN on the model state has a C1 smooth form, the default; with the four width fields of `IconTkesvConfig` at 0
+Every test, MAX and MIN on the model state that can act (68) has a C1 smooth form, the default; the guards that cannot act stay exact and are listed below. With the four width fields of `IconTkesvConfig` at 0
 (`ICON_TKESV_HARD_LIMIT`) the port is ICON's hard form, bitwise under the condition named under "Port". Defaults: `limiter_rel_width`, `positive_part_rel_width`,
 `comparison_rel_width` 0.01 (relative, as in the ported ICON turbdiff), `presence_width` 1e-9 kg/kg (as in the ICON microphysics ports).
 Forms, all from `core.smooth` / `icon_switches`; outside its band every one returns ICON's value exactly:
@@ -500,12 +500,18 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 ## Evidence (stage C)
 
-Logs in the same directory. Between 1091466932 and 4dfbed0775 only tests and `smooth_gaps.py` changed; 4601e76fc3 re-wraps two import lines of the module. The commit after it
-(this text) changes two bounds in `test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file, not the module; the same four jobs run on it (`full_c.sh`; their
-ids are the last four lines of `jobs.txt` in the log directory and in the final report of the stage).
+Logs in the same directory. The code of the module was last changed in 4601e76fc3 (two import lines re-wrapped; its arithmetic in 72b4182ee6). af6f63f78d changes two bounds in
+`test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file. The commit after it changes one sentence of the module docstring and this file; the first four
+jobs of the table ran again on it (`compare`, `tests`, `testo`, `checks` logs with the highest numbers, and the final report of the stage).
 
 | job | commit | decisive lines |
 |---|---|---|
+| 11937725 | af6f63f78d | hard limit: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE`, `EXIT=0` |
+| 11937726 | af6f63f78d | `tests/atmosphere/test_icon_tkesv_smooth.py`: `139 passed` |
+| 11937727 | af6f63f78d | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
+| 11937728 | af6f63f78d | rule checks of the brief: `1 failed, 15528 passed, 4 skipped` (the failure named below); ruff `All checks passed!` |
+| 11937729, 11937776 | af6f63f78d | users of `SPEC_MODULES` (parameter collector, bounds, config loader, CLUBB and classical specs): `3 failed, 114 passed`. The three are in `test_param_collector.py` and come from the branch's old base: modules missing from the registry (none is this one) and two CLUBB parameters. Green on newer main (fce314a316, job 11937524 of another scheme: all 37 tests of the file pass) |
+| 11937730 | af6f63f78d | users of `thomas_solve` (solver tests, CLUBB solve, ICON TMX): `193 passed, 1 skipped` |
 | 11937383 | 4601e76fc3 | hard limit: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE`, `EXIT=0` |
 | 11937384 | 4601e76fc3 | `tests/atmosphere/test_icon_tkesv_smooth.py`: `139 passed` |
 | 11937385 | 4601e76fc3 | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
@@ -525,8 +531,9 @@ Not done: ICON's own answer on the planted columns, single precision at the defa
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the module: 4601e76fc3 (imports re-wrapped); last commit that changed a test: the one that added this text (two bounds
-  tightened, votes I1, I5).
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the code of the module: 4601e76fc3 (imports re-wrapped; the commit of this text changed
+  one docstring sentence); last commit that changed a test or a record outside this file: af6f63f78d (two bounds
+  tightened, votes I1, I5). All jobs of the evidence table's first rows ran on it.
 * Done: stages A, B and C. Module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after `clubb`, `port/compare_port.py`,
   `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py` with `icon_tkesv_smooth_gaps.json`, routine flags in
   `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to I. Evidence above.

@@ -15,8 +15,8 @@ order, bitwise with the compiled Fortran on the banked fixtures (``port/compare_
 through the ``_exp``, ``_log``, ``_pow`` hooks, XLA capped at SSE4_2 without algsimp).  Nothing in the model calls
 the module.
 
-SMOOTH DEFAULT (RULE 5).  Every test, MAX and MIN on the model state (68 switches, table in RULES.md) has a C1
-form that is exact outside a narrow band: 1 % of the size of the compared quantities (``limiter_rel_width``,
+SMOOTH DEFAULT (RULE 5).  The 68 tests, MAX and MIN on the model state that can act (table in RULES.md; the guards
+that cannot are listed below, "Kept exact") have a C1 form that is exact outside a narrow band: 1 % of the size of the compared quantities (``limiter_rel_width``,
 ``positive_part_rel_width``, ``comparison_rel_width``), 1e-9 kg/kg for "water is present" (``presence_width``).
 Square roots of exactly 0 (TKE, deformation, stress) get derivative 0.
 
