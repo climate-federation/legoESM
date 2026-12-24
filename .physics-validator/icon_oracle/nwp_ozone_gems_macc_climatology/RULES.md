@@ -167,7 +167,7 @@ one-site fault of `compare_port.py --mutants` that breaks the rule and is reject
 | T14 | mo_atm_phy_nwp_config.f90:588-699 | `ozone_tuning_setup` | `tune_setup` and the set-up outputs of every `gems_*` case; mutant `setup_top_edge` | bitwise with glibc's `sin`, `cos`, `pow`; NumPy's differ by at most 1.1e-16 in `shapefunc_ozone` (job 11932097) |
 
 - Without the exact XLA flags and without glibc's functions, still in float64, the port differs from ICON by round-off only: ozone by at most
-  2.1e-19 kg/kg, on fields whose maxima lie between 3.2e-6 and 3.4e-5 kg/kg (second part of job 11937747).
+  2.1e-19 kg/kg, on fields whose maxima lie between 3.1e-6 and 3.4e-5 kg/kg (second part of job 11937747).
 - In the two cases ICON aborts in there is no ICON ozone; they are counted apart from the 343 arrays. ICON's
   search, written out loop by loop in `compare_port.py::icon_search`, says what is expected: the port
   returns NaN in exactly the columns with a tropopause and no 100 hPa level (4 of 8) and the banked
@@ -462,23 +462,23 @@ V51 and V52 A was the old state, in V63 A was "not checked", in V65 A was "00:00
 | V43 | Calendar names `proleptic_gregorian`, `noleap`, `360_day`; another name raises ValueError [ICON's strings; ICON's fallback to Gregorian] | A | A | A |
 | V44 | The traced kernels compute in the dtype of the model pressure; the static inputs are prepared in float64 and rounded to it [always float64] | A | A | A |
 | V45 | At least 3 model levels, at least 2 climatology levels, `k850 >= 2`: documented, not checked [ValueError] | A | A | A |
-| V46 | Public names as they are, `time_interpolation_weights` returns w1, w2, m1, m2 only | A | A | A |
+| V46 | Public names as they are, `time_interpolation_weights` returns w1, w2, m1, m2 only [B: other names] | A | A | A |
 | V47 | Test tolerances as listed below, `atol=0` in the gradient checks of the interface interpolation and of `o3_pl2ml` [tighten each to 10 times the measured difference; keep JAX's default `atol`] | A | A | A |
 | V48 | `check_grads` with `order=1`: the smooth forms are C1 [order 2 as well] | A | A | A |
-| V49 | `port/random_columns.py`: 5 option sets x 400 columns of 50 levels crowded around the thresholds, then 400 columns without a 100 hPa level | A | A | A |
+| V49 | `port/random_columns.py`: 5 option sets x 400 columns of 50 levels crowded around the thresholds, then 400 columns without a 100 hPa level [B: another design] | A | A | A |
 | V50 | The gradient test of a switch sets its whole width field to 0; the records say what it does not notice (stage D, round 2) [B: make each switch hard at its own site] | A | A | B |
 | V51 | The cached tables are a read-only mapping (was: a dictionary every caller could change) | A | B | B |
 | V52 | `operator.index` on every part of a date in both functions (was: `int()` in one, nothing in the other) | B | B | B |
-| V53 | The gradient of a switch is checked for three seeded projections and directions, and the derivative must change by at least 1e-3 of its largest entry when the switch's width field is 0 (was: one, by more than 0). First vote A / B with a floor / B with three directions; run-off: | A | A | A |
-| V54 | Sign of the climatological ozone at the minimum of the quadratic density in each layer, for the 12 unblended months, with the month weights checked to lie in [0, 1] (was: 20 samples per layer on day 15). First vote A / B unblended months / B analytic minimum; run-off: | A | A | A |
+| V53 | The gradient of a switch is checked for three seeded projections and directions, and the derivative must change by at least 1e-3 of its largest entry when the switch's width field is 0 (was: one, by more than 0). First vote: Claude A (as it was), GLM B (a floor), codex B (three directions). Run-off: A both [B: three directions, change above 0; C: one direction with the floor] | A | A | A |
+| V54 | Sign of the climatological ozone at the minimum of the quadratic density in each layer, for the 12 unblended months, with the month weights checked to lie in [0, 1] (was: 20 samples per layer on day 15). First vote: Claude A (as it was), GLM B (unblended months), codex B (analytic minimum). Run-off: A both, weights checked [B: analytic minimum on day 15 only; C: 20 samples of the 12 months] | A | A | A |
 | V55 | The tests that look at one case only stay so: float32, jit against eager, interface interpolation, remap, time blend, layer sum, total ozone, crossing of 100 hPa [B: float32 for variant 1 and without coupling, equality at exactly 100 hPa] | A | A | B |
-| V56 | Additions of stages A to D that reviewers had asked for stay: `gems_near_top`, two columns of 420 hPa surface pressure, the 11 planted faults | A | A | A |
-| V57 | `k850` is ICON's 1-based index, computed by the caller | A | A | A |
+| V56 | Additions of stages A to D that reviewers had asked for stay: `gems_near_top`, two columns of 420 hPa surface pressure, the 11 planted faults [B: other] | A | A | A |
+| V57 | `k850` is ICON's 1-based index, computed by the caller [B: 0-based] | A | A | A |
 | V58 | `random_columns.py` accepts a NaN in both (its reference NaN is written by the script where ICON aborts), `compare_port.py` asks for identical bits [identical bits in both] | A | A | A |
 | V59 | The reference of an aborted case in `compare_port.py` is the only case of that date without coupling, else the script stops [B: match the other options too] | A | A | B |
 | V60 | `gems_table_grid` and `gems_low_top` stay out of the gap table: none of their 18 completed cases has a gap at the default widths, one field or all (job 11937536) [B: add them] | A | A | B |
 | V61 | The gradient of a switch is checked in the coupling variants in which its band column has a gap; three switches act in one variant only [both variants always] | A | A | A |
-| V62 | Generator settings: `gems_bands` at 50 deg N, argument between 0.4 and 0.6 of the band; `weight_100` with a level 0.05 % of its layer above 100 hPa, `top_level_100` with a 16 km top; `random_columns.py` with seeds 0 to 4 and 9, its list `CASES`, pressures squeezed below 100.5 hPa for the columns without a 100 hPa level; projections from seeds 0 to 2; ozone profile 1e-5 to 1e-8 kg/kg; steps of 1e-9 and 1e-3 Pa at the climatology knot | A | A | A |
+| V62 | Generator settings: `gems_bands` at 50 deg N, argument between 0.4 and 0.6 of the band; `weight_100` with a level 0.05 % of its layer above 100 hPa, `top_level_100` with a 16 km top; `random_columns.py` with seeds 0 to 4 and 9, its list `CASES`, pressures squeezed below 100.5 hPa for the columns without a 100 hPa level; projections from seeds 0 to 2; ozone profile 1e-5 to 1e-8 kg/kg; steps of 1e-9 and 1e-3 Pa at the climatology knot [B: other settings] | A | A | A |
 | V63 | Both date functions also refuse an hour outside 0..23 and a minute outside 0..59 [A: document only] | A | B | B |
 | V64 | `random_columns.py` starts the tropopause search (`k850`) at the first level with more than 0.84 of the surface pressure, about 1.3 to 1.5 km above ground, not at ICON's 1457 m; ICON and the port get the same index [B: compute heights] | A | A | A |
 | V65 | The month weights in the test of V54 are checked at 00:00, 12:00 and 23:59 of days 1..31 [A: at 00:00 only] | B | B | B |
@@ -746,6 +746,12 @@ is quadratic, and the endpoints plus the clipped vertex cover its minimum"). Its
 1. The month weights were checked at midnight only. Now also at 12:00 and 23:59 (V65).
 2. "All tables" was too much for the total-ozone test, which uses `itune_o3 = 2`. Corrected in the table of tolerances.
 3. The pull request named the verdicts before they existed. Its last line is written after both answers.
+
+Round 2 (commit `5d263112cd`): codex SHIP (job 11938014, `review_R2_codex.out`), GLM SHIP (`review_R2_glm.answer`), no BUG and no RISK. GLM: "No valid ICON date is
+refused"; "The positivity mathematics is right"; "No unvoted choice found". On this commit: `57 passed` (job 11938008), `343/343 arrays bitwise`, `11/11
+rejected` (11938009), random columns `BITWISE` (11938010), rule checks as before (11938011, 11938012, 11938013). Two NITs on this file, both corrected: the
+run-off options of V53 and V54 were not written out (GLM), and a rounded lower bound of the field maxima was above the measured 3.164e-6 (codex).
+Round 3 looks at these corrections only; its answers are in `verdicts.txt` and in the pull request. No remark is open.
 
 The verdicts on the final commit are in `verdicts.txt` in the log directory.
 
