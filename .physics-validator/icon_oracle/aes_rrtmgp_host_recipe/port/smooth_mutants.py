@@ -29,6 +29,7 @@ MUTANTS = {
                         "q_cloud >= cfg.cqx"),
     "cloud_floor_hard": ("cloud_profiles", "sw.pos(fmax_gf10(0.0, x), x, jnp.abs(q_cloud * m_air * frad))", "fmax_gf10(0.0, x)"),
     "gas_floor_hard": ("gas_profiles", "if from_state and width else", "if False else"),
+    "gas_floor_hard_in_ozone_modes_5_6": ("gas_profiles", "irad in (1, 4, 5, 6)", "irad in (1, 4)"),
     "path_threshold_hard": ("prepare_cloud_mass_for_optics", "sw.cgt(xm > _CCWMIN, xm, _CCWMIN)", "xm > _CCWMIN"),
     "ice_gate_hard": (_RADII, 'sw.gt("comparison_rel_width", ziwp > 0.0, ziwp, _CCWMIN * _G_PER_KG)', "ziwp > 0.0"),
     "radius_limits_hard": (_RADII, "if width else hard", "if False else hard"),
@@ -42,7 +43,8 @@ MUTANTS = {
     "temperature_floor_operands": ("clamp_temperature", "smooth_max_c1(low, src, w)", "smooth_max_c1(src, low, w)"),
     # a guard removed
     "droplet_power_unmasked": (_RADII, "_pow(jnp.where(liquid, ratio, 1.0), _THIRD)", "_pow(ratio, _THIRD)"),
-    "droplet_number_unmasked": (_RADII, "jnp.where(liquid, cdnc, 1.0)", "cdnc"),
+    "droplet_number_zero": (_RADII, "infinite = cdnc == 0.0", "infinite = jnp.zeros(cdnc.shape, bool)"),
+    "close_limits_accepted": ("_check_limits", "if band and", "if False and"),
     "invalid_droplet_number_hidden": (_RADII, "ratio != 0.0", "ratio > 0.0"),
     "step_blend_accepted": (_BLEND, "and _switches(cfg).diff", "and False"),
     "negative_level_accepted": (_BLEND, "if k_lts < 0:", "if False:"),
@@ -60,10 +62,11 @@ def main():
     path = Path(host.__file__)
     assert path.is_relative_to(ROOT), path
     original, missed, names = path.read_text(), [], sys.argv[1:] or list(MUTANTS)
+    bodies = {fn: inspect.getsource(getattr(host, fn)) for fn, _, _ in MUTANTS.values()}       # before the file changes
     try:
         for name in names:
             fn, old, new = MUTANTS[name]
-            body = inspect.getsource(getattr(host, fn))
+            body = bodies[fn]
             if body.count(old) != 1 or original.count(body) != 1:
                 raise SystemExit(f"mutant {name}: {old!r} is not unique in {fn}")
             path.write_text(original.replace(body, body.replace(old, new)))

@@ -21,12 +21,13 @@ positive; heating is flux convergence, positive = the layer gains energy.
 
 Facts of the ICON code kept as they are (RULES.md "Findings"): the inhomogeneity factors scale the
 SHORTWAVE cloud paths only; both particle radii come from the unscaled paths; the surface temperature
-goes to the longwave gas optics unclamped; the PAR fractions sit on band indices 9-11, one band lower
-in the RRTMGP band order than in the RRTMG order they were written for.
+goes to the longwave gas optics unclamped; the PAR fractions sit on band indices 9-11 of the library's band
+order (suspected, not proven, to be one band too low: RULES.md F1).
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): every branch on the model state is a C1 function whose band is a width
-field of :class:`IconAesRadHostConfig`; ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON, bitwise on the
-banked fixtures.  Exact in both (no model state involved): the band shares of the spectral ranges, the land / glacier
+field of :class:`IconAesRadHostConfig`; ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on the banked
+fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA flushes to 0;
+with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model state involved): the band shares of the spectral ranges, the land / glacier
 masks, the floor of constant and scenario gases, level limits, every option of the configuration.
 
 KNOWN DIFFERENCES of the smooth default, nonzero only inside the band.  Gap = largest difference relative to
@@ -358,6 +359,12 @@ def cloud_profiles(cfg: IconAesRadHostConfig, qc, qi, m_air, k_cloudy: int):
 
 
 # ------------------------------------------------------------------ mo_rte_rrtmgp_interface.f90
+def _check_limits(name, low, high, band):
+    """Two smooth limits act one after the other: with overlapping bands the second would undo the first (vote V51)."""
+    if band and high - low < band:
+        raise ValueError(f"{name} limits {low}, {high} are closer than their smoothing bands ({band}); set the width to 0")
+
+
 def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     """interface:517-546: ``low <= p <= high``, the limits offset by one machine epsilon per level.
 
@@ -370,6 +377,7 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
     floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
+    _check_limits("pressure", low, high, cap * (low + high))
     if floor == 0:
         p = fmax_gf10(src, tgt_min)
     else:
@@ -383,6 +391,7 @@ def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
     w = _switches(cfg).w["temperature_width_K"]
     if w == 0:
         return fmin_gf10(fmax_gf10(src, low), high)
+    _check_limits("temperature", low, high, w)
     # the limits as first operands of the smooth forms: no rounding error carries a value past them
     return smooth_min_c1(high, smooth_max_c1(low, src, w), w)
 
@@ -452,8 +461,10 @@ def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_lim
     [m], ``dz`` [m]; ``land``, ``glacier`` boolean masks.  Cells without cloud get the table minimum.
 
     Smooth: both limits of both radii (``limiter_rel_width``) and the test ``ziwp > 0``, whose weight rises to 1
-    over ``comparison_rel_width`` times the path threshold.  ``zlwp > 0`` needs no width: the droplet radius goes
-    to 0 with the path and is already at its lower limit there, so both arms give the same value (vote V35)."""
+    over ``comparison_rel_width`` times the path threshold.  ``zlwp > 0`` needs no width: at a droplet number above 0
+    the droplet radius goes to 0 with the path and is already at its lower limit there, so both arms give the same
+    value (vote V35).  A droplet number of 0 in a cell with liquid gives the upper limit, ICON's MIN of an infinite
+    radius (vote V50; ICON's own number is 2e7 or more by default)."""
     sw = _switches(cfg)
     width = sw.w["limiter_rel_width"]
 
@@ -463,16 +474,19 @@ def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_lim
     relmin, relmax, reimin, reimax = radius_limits
     if relmax < relmin or reimax < reimin:
         raise ValueError(f"cloud particle minimum size above the maximum size: {radius_limits}")
+    _check_limits("droplet radius", relmin, relmax, width * (relmin + relmax))
+    _check_limits("ice radius", reimin, reimax, width * (reimin + reimax))
     r_ice = _UM_PER_M * reff_ice
     r_ice = limit(r_ice, reimin, reimax, fmax_gf10(fmin_gf10(r_ice, reimax), reimin))
     re_cryst = if_(sw.gt("comparison_rel_width", ziwp > 0.0, ziwp, _CCWMIN * _G_PER_KG), r_ice, reimin)
     zkap = jnp.where(land & ~glacier, _ZKAP_CONT, _ZKAP_MRTM)[:, None]
     liquid = zlwp > 0.0
-    ratio = zlwp / dz / jnp.where(liquid, cdnc, 1.0)
+    infinite = cdnc == 0.0
+    ratio = zlwp / dz / jnp.where(infinite, 1.0, cdnc)
     liquid = liquid & (ratio != 0.0)                   # a ratio flushed to 0 would give relmin as well
     radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(liquid, ratio, 1.0), _THIRD)     # no 0**(-2/3) in the derivative
     radius = limit(radius, relmin, relmax, fmax_gf10(relmin, fmin_gf10(relmax, radius)))
-    return jnp.where(liquid, radius, relmin), re_cryst
+    return jnp.where(liquid, jnp.where(infinite, relmax, radius), relmin), re_cryst
 
 
 def modify_hydrometeor_conc_by_inhomogeneity(cfg: IconAesRadHostConfig, zlwp, ziwp, T_full, T_sfc, p_full, p_sfc,

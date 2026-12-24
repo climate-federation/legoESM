@@ -64,6 +64,14 @@ def test_gap_of_every_switch_is_recorded_inside_its_band(name):
         assert GAPS[other][f"probe_{name}"] == {}, other
 
 
+def test_every_ozone_input_mode_has_the_smooth_floor():
+    x = sg.band_points("o3_input_floor")
+    four, five, six = (host.gas_profiles(DEFAULT._replace(irad_o3=i), 0.0 * x + 5e4, x, o3_vmr=x)["o3"] for i in (4, 5, 6))
+    assert np.all(np.asarray(four) < x)
+    np.testing.assert_array_equal(five, four)
+    np.testing.assert_array_equal(six, four)
+
+
 def _in_band(name, cfg):
     """The switch as a function of the position in its band (0, 1 = the joins), scaled to O(1)."""
     fn = sg.SWITCHES[name][3]
@@ -122,8 +130,11 @@ def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
         np.testing.assert_array_equal(sg._radii(cfg, zlwp=x)[0], sg.RADII[0])
         np.testing.assert_array_equal(jax.grad(lambda x, c=cfg: sg._radii(c, zlwp=x)[0].sum())(x), 0.0)
         # clear cells with an unset droplet number: no 0/0 in either derivative
-        for g in jax.grad(lambda x, n, c=cfg: sg._radii(c, zlwp=x, cdnc=n)[0].sum(), argnums=(0, 1))(0.0 * x, 0.0 * x):
-            np.testing.assert_array_equal(g, 0.0)
+        for path in (0.0, 4.75e-4):          # ... and in a cell with liquid the upper limit, as MIN(relmax, infinity) in ICON
+            value, slopes = jax.value_and_grad(lambda x, n, c=cfg: sg._radii(c, zlwp=x, cdnc=n)[0].sum(), argnums=(0, 1))(
+                0.0 * x + path, 0.0 * x)
+            assert float(value) == x.size * sg.RADII[1 if path else 0]
+            np.testing.assert_array_equal(slopes, 0.0)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
@@ -158,6 +169,24 @@ def test_jit_equals_eager_at_the_default():
 
     for eager, jitted in zip(jax.tree.leaves(run(a)), jax.tree.leaves(jax.jit(run)(a)), strict=True):
         np.testing.assert_allclose(jitted, eager, rtol=1e-12, atol=1e-12 * float(jnp.max(jnp.abs(eager))))
+
+
+def test_limits_closer_than_their_bands_are_refused_at_the_default():
+    """ICON accepts a table whose minimum and maximum radius are equal; two overlapping smooth limits would pass them."""
+    x = jnp.full((2, 3), 20.0)
+    no = jnp.zeros(2, bool)
+
+    def radii(cfg, limits):
+        return host.prepare_cloud_particle_size_for_optics(cfg, limits, x, x, 1e8 * x, 1e-6 * x, x, no, no)
+
+    for limits in ((2.5, 21.5, 10.0, 10.0), (2.5, 21.5, 10.0, 10.1), (5.0, 5.0, 10.0, 180.0)):
+        with pytest.raises(ValueError, match="closer than their smoothing bands"):
+            radii(DEFAULT, limits)
+        assert all(float(r.max()) <= high for r, high in zip(radii(HARD, limits), limits[1::2]))
+    for fn, limits in ((host.clamp_pressure, (1.0e4, 1.01e4)), (host.clamp_temperature, (200.0, 200.05))):
+        with pytest.raises(ValueError, match="closer than their smoothing bands"):
+            fn(DEFAULT, x, *limits)
+        assert float(fn(HARD, x, *limits).max()) == limits[0]
 
 
 def test_widths_are_validated_and_the_step_blend_is_refused():
