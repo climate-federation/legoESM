@@ -16,9 +16,10 @@ ORACLE.  ICON release-2026.10-public (7de853356c)
   diagnostic ``x_ice``).  ``ice_number`` is mo_aes_graupel's Cooper number, reused from
   :mod:`~legoesm.atmosphere.physics.microphysics.icon_aes_graupel` (CLAUDE.md RULE 4).
 
-Not ported (vote D1): ``init_reff_funeedles``, ``snow_reff_funeedles``, ``snow_x``,
-``ice_reff_funeedles``, ``reff_funeedles_snow``, ``reff_funeedles_ice`` -- the Fu-needle
-radii, which no code of ICON 2026.10 calls; their compiled outputs are banked.
+Not ported (vote D1): the Fu-needle radii ``snow_reff_funeedles``, ``snow_x``,
+``ice_reff_funeedles``, ``reff_funeedles_snow``, ``reff_funeedles_ice``, which no code of ICON
+2026.10 calls, and ``init_reff_funeedles``, which ICON calls once but which only sets the
+coefficients those functions read; the compiled outputs of all six are banked.
 
 HARD FORM.  With ``ICON_AES_SNOW_ICE_REFF_HARD_LIMIT`` (all widths 0) every IF is a ``where``
 on ICON's condition, the Fortran evaluation order is kept, ``**`` goes through the ``_pow``
@@ -42,7 +43,8 @@ of :class:`IconAesSnowIceReffConfig`:
 * ``limiter_rel_width`` (0.01): the cap ``MIN(nimax, ...)`` of ``ice_number``.
 
 KNOWN DIFFERENCE, smooth default against ICON's hard form (job 11932187; every fixture point is
-stored in ``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``):
+stored in ``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``, measured
+against this module's hard form, which is ICON except in the subnormal cells below):
 
 * radius, only where ``0 < rho qi < 1e-9`` kg/m3: smaller than ICON's by up to 2.67e-6 m (at
   ``rho qi = 2e-10``, where ICON has 2.99e-6 m); as ``rho qi -> 0`` it tends to ICON's no-ice
@@ -50,7 +52,7 @@ stored in ``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.jso
 * crystal mass, only within 0.1 K below ``tmelt``: smaller than ICON's, by all of it just below
   ``tmelt``; no change of sign;
 * crystal mass within about 0.03 K of the temperature where the ice number reaches its cap
-  (237.56 K): larger than ICON's by at most 0.25 %.
+  (237.56 K): larger than ICON's by at most 0.251 %.
 
 Elsewhere the default is ICON's formula.  Both outputs are diagnostics, so no budget changes.
 ``ICON_AES_SNOW_ICE_REFF_HARD_LIMIT`` recovers ICON.
@@ -65,7 +67,12 @@ temperature ``ice_number`` returns ``nimax / rho`` (the graupel port's gfortran 
 where gfortran 10.2 returns NaN; ICON defines no behaviour for non-finite input.
 
 Conventions: elementwise, arrays of any broadcastable shape; every input finite,
-``rho > 0``.  ``temp`` [K], ``rho`` [kg/m3], ``qi`` [kg/kg] (mass of ice per mass of air).
+``temp >= 0`` [K], ``rho > 0`` [kg/m3], ``qi`` [kg/kg] (mass of ice per mass of air).
+Sampled range in which every derivative of the default is finite, float32 and float64: ``temp``
+0 to 400 K, ``rho`` 1e-16 to 1e6 kg/m3, ``|qi| <= 1`` (job 11932839).  Outside it a derivative of
+``ice_x`` can be NaN although the value is finite: where the exponential of ``ice_number``
+overflows (``temp`` = -100 K in float32), or where ``rho**2`` leaves the number range (``rho``
+<= 1e-17 in float32, 1e-160 in float64).
 
 Reference: Moss, S. J., Francis, P. N., and Johnson, D. G. (1996), Proc. 12th Int. Conf.
 on Clouds and Precipitation, 1255-1258; Cooper (1986) for the ice number.

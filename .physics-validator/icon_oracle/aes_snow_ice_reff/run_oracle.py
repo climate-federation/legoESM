@@ -281,7 +281,7 @@ def cmd_r8diff(a, b):
                          + (" (case eps_observable)" if name == "ice_x" else ""))
     for m in fails:
         print(f"  GATE FAILED: {m}")
-    print(f"RESULT r8diff {a.name} vs {b.name}: plain -fdefault-real-8 {'NOT bitwise' if total else 'bitwise'}, "
+    print(f"RESULT r8diff {a.name} vs {b.name}: plain -fdefault-real-8 {'NOT bitwise, ' if total else ''}"
           f"{total} of {ncell} values differ; "
           f"{'every gated prediction holds' if not fails else 'PREDICTION FAILED'}")
     return 1 if fails else 0

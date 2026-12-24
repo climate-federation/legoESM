@@ -84,10 +84,11 @@ def test_gradients_through_each_switch_at_the_default(field):
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_derivatives_are_finite_at_the_degenerate_points(dtype):
-    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5], dtype)
+    """No ice, the melting point, and corners of the box named in the module docstring."""
+    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5, 1.0, 1e-5, 1.0], dtype)
     tm = C["tmelt"]
-    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0], dtype)
-    rho = jnp.ones_like(q)
+    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0, 0.0, 0.0, tm - 0.05], dtype)
+    rho = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-16, 1e6, 1e-16], dtype)
 
     def total(fn, cfg):
         return lambda *a: fn(C, *a, cfg).sum()
