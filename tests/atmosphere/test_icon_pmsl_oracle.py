@@ -78,8 +78,9 @@ def test_constant_lapse_column_is_the_analytic_reduction():
     z, t, p, lapse = 500.0, 280.0, 9.5e4, -constants.dtdz_standardatm_icon
     exact = p * (1.0 + lapse * z / t) ** (constants.g_icon / (constants.R_d_icon * lapse))
     one = jnp.ones(1)
-    ifs = pm.icon_pmsl_ifs(p * one, t * jnp.ones((1, 2)), z * one, jnp.zeros(1, dtype=int), one, 0.0 * one, 4)
-    np.testing.assert_allclose(ifs, exact, rtol=1e-13)
+    for method in cp.METHODS.values():
+        ifs = pm.icon_pmsl_ifs(p * one, t * jnp.ones((1, 2)), z * one, jnp.zeros(1, dtype=int), one, 0.0 * one, method)
+        np.testing.assert_allclose(ifs, exact, rtol=1e-13)
     np.testing.assert_allclose(pm.icon_pmsl_gme(p * one, p * one, t * one, z * one), exact, rtol=1e-7)
     assert exact > p
 

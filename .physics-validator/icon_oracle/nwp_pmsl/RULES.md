@@ -1,7 +1,8 @@
 # ICON mean sea level pressure (nwp_pmsl) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A done** (compiled oracle, banked fixtures). No JAX code exists yet. The section
-`## HANDOFF` at the end is what the next stage reads first.
+Status: **stages A, B and C done** (compiled oracle, bitwise hard port, smooth default with its tests).
+Stage D (final review, pull request) is next. The section `## HANDOFF` at the end is what the next stage
+reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_nh_diagnose_pmsl.f90`
 (sha256 `c7e025d4…218336`), compiled WHOLE with gfortran 10.2.0 `-O0 -ffp-contract=off`. It holds the
@@ -19,28 +20,34 @@ What ICON does with these routines: they run only when the output field `pres_ms
 
 ## Scope
 
-| ICON routine (file:line) | what it computes | decision |
+| ICON routine (file:line) | what it computes | port (`packages/atmosphere/legoesm/atmosphere/physics/icon_pmsl.py`) |
 |---|---|---|
-| `diagnose_pmsl_gme` (mo_nh_diagnose_pmsl.f90:69) | `itype_pres_msl = 1`: Trenberth/GME reduction from the lowest full level, lapse rate 6.5 K/km, corrections below 255 K and above 290.5 K | port |
-| `diagnose_pmsl_ifs` (:199) | `itype_pres_msl = 3` (IFS), `4` (IFS_CORR), `5` (DWD): IFS `ppmer` reduction from a temperature interpolated to a start height above ground | port |
-| `diagnose_pmsl` (:332) | `itype_pres_msl = 2` (SAI): three analytical integrations of the hydrostatic equation through `zpbl1` and `zpbl2` above the lowest level | port |
+| `diagnose_pmsl_gme` (mo_nh_diagnose_pmsl.f90:69) | `itype_pres_msl = 1`: Trenberth/GME reduction from the lowest full level, lapse rate 6.5 K/km, corrections below 255 K and above 290.5 K | `icon_pmsl_gme` |
+| `diagnose_pmsl_ifs` (:199) | `itype_pres_msl = 3` (IFS), `4` (IFS_CORR), `5` (DWD): IFS `ppmer` reduction from a temperature interpolated to a start height above ground | `icon_pmsl_ifs(..., method)` |
+| `diagnose_pmsl` (:332) | `itype_pres_msl = 2` (SAI): three analytical integrations of the hydrostatic equation through `zpbl1` and `zpbl2` above the lowest level | `icon_pmsl_sai` |
 
 Not rows of this scheme (other file), but compiled in the oracle and banked as outputs:
 `start_idx_diff_threshold` (mo_nh_vert_interp.f90:89), `prepare_extrap` (:1040),
 `prepare_extrap_ifspp` (:1151). They turn height fields into the level index and weight per column
 (`kextrap`, `wfac_extrap`, `zextrap` for the IFS family; `kpbl1`, `wfacpbl1`, `kpbl2`, `wfacpbl2` for
 SAI). Whether they are ported with this scheme is OPEN FOR COORDINATOR (vote Q10: all three voters
-recommend porting them); the oracle supports both answers.
+recommend porting them); the oracle supports both answers. Until it is answered the port takes indices and
+weights as inputs.
 
 Outside the kernels: ICON's caller smooths the result horizontally (`cell_avg` with `c_bln_avg`,
 `mo_pp_tasks.f90:1210`) before it becomes `pres_msl`. That is a grid operator of the caller, not part
 of these routines, and is not in the oracle.
 
-RULE 4 search (stage A, for the record of the later port): `grep -rnIE "pmsl|pres_msl|Trenberth|ppmer"
-packages src/legoesm --include=*.py` finds no sea level pressure method; `sea.?level.?pres|\bpsl\b|hypsometric`
-finds only readers of forcing data and one host-side numpy formula,
-`packages/coupler/legoesm/driver/diagnostics.py:1406-1411` (`p_s * exp(phis / (R_d * T_lowest))`). Nothing to
-extend; nothing existing is changed by this branch.
+RULE 4 search (repeated for the port on 2026-12-24, `packages` and `src/legoesm`, `*.py`):
+
+| grep | found | used |
+|---|---|---|
+| `pmsl\|pres_msl\|Trenberth\|ppmer\|sea.?level.?pres\|psl\|slp\|hypsometric\|below.?ground` | readers of forcing data, NEMO bulk code, and one host-side numpy formula, `packages/coupler/legoesm/driver/diagnostics.py:1406-1411, 1614-1623, 2228-2234`: `p_s * exp(phis / (R_d * T_lowest))` | nothing: that formula takes the lowest-level temperature for the whole column below ground, has no lapse rate and no temperature limits, and runs in numpy outside JAX, so it cannot be extended to any of ICON's three methods. It is not changed |
+| `prepare_extrap\|start_idx_diff\|kpbl1\|zextrap\|vert_interp` | no port of ICON's coefficient routines | - |
+| `0\.0065\|6\.5e-3` | lapse rates of idealised cases, `land/snow_bands.py`, `physics/five.py`; no shared constant | new `constants.dtdz_standardatm_icon` (vote B6) |
+| `g_icon`, `R_d_icon` | ICON's `grav` and `rd` in `constants.py` | reused |
+| MAX/MIN, switches | `icon_switches.fmax_gf10`, `fmin_gf10`, `Switches`, `if_`, `and_`; `core.smooth.max_rel`, `min_rel`, `positive_part_rel` | reused |
+| `def glibc` | glibc hook of `aes_muphys/port/compare_port.py` | reused by `port/compare_port.py` |
 
 ## Harness
 
@@ -49,10 +56,13 @@ extend; nothing existing is changed by this branch.
 | `extract.py` | byte-for-byte spans of mo_nh_vert_interp.f90 (lines 65-68, 89-127, 1040-1138, 1151-1256), file sha256 pinned, span sha256 printed |
 | `stubs.f90` | `mo_parallel_config` (nproma), `mo_initicon_config` (zpbl1, zpbl2), `mo_io_config` (itype_pres_msl): variables only |
 | `oracle_wrapper.f90` | BIND(C) entries; each forwards to one ICON routine with the arguments of ICON's caller (`mo_pp_tasks.f90:1143-1195`); `oracle_constants` hands ICON's `grav`, `rd`, `dtdz_standardatm` to the fixture generator |
-| `fixtures.py` | the five fixture cases (numpy only) |
+| `fixtures.py` | the six fixture cases (numpy only) |
 | `run_oracle.py` | `fixtures`, `replay`, `compare`, `aborts`, `uncovered` |
-| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, and the five banked fixtures; `ORACLE_JOB_DONE` only if no gate failed |
+| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, and the six banked fixtures; `ORACLE_JOB_DONE` only if no gate failed |
 | `banked/` | `<case>.npz` (inputs `in_*`, settings `set_*`, ICON outputs `out_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
+| `port/compare_port.py` | the JAX port against the banked outputs, bitwise, eager and jit; `--mutant SITE` plants one changed operation |
+| `port/smooth_gaps.py` | the gaps of the smooth default per column; writes `tests/atmosphere/icon_pmsl_smooth_gaps.json` |
+| `tests/atmosphere/test_icon_pmsl_oracle.py`, `test_icon_pmsl_smooth.py` | hard form and controls; gaps, gradients, jit |
 
 Four builds of the same sources: `oracle` (`-O0 -ffp-contract=off`), `r8` (+ `-fdefault-real-8`),
 `cov` (+ `--coverage`), `chk` (+ `-fcheck=all`). The oracle build writes the fixtures; the other three
@@ -86,6 +96,7 @@ Level indices are banked exactly as ICON has them: 1-based, in `1..nlev-1` (vote
 | `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every arm of the per-column IFs except GME's last ELSE (reached by `nan_probe` only); exact ties with neighbours on either side. The `method < 3` abort is not a column case: it runs in its own process |
 | `free_random` | 200 x 12 | hand-set, random | wide ranges: T 190-330 K, terrain -500..8500 m, 10 % of the columns within 0.3 mm of sea level, weights for `kextrap` in [-0.5, 1] |
 | `nan_probe` | 17 x 6 | hand-set | 15 columns with one NaN input each, 2 finite twin columns (hard limit only) |
+| `smooth_bands` | 53 x 6 | hand-set | 0.3 and 0.7 of the way into each smoothing band of the port's default (vote C7), plus one column with sea level 5e-7 K warmer than the surface; the label names the switch |
 
 `icon_*` (recipe of vote Q17): half-level heights above ground `h_j = d1 j + (top - d1 nlev)(j/nlev)^3`,
 top 23 km, lowest layer `d1` 6-380 m so the lowest full level is about 3-190 m above ground; full levels are
@@ -131,31 +142,41 @@ three times, in blocks of 16 with a shorter last block, as one block, and with e
 its block; the per-column outputs must be bitwise equal or nothing is written. Padded input slots
 hold NaN (indices: the most negative int32), output buffers are pre-filled the same way, and the
 padding ICON sets is checked (pressure 0, index `nlev`, weight 0.5) wherever the 16-column layout has
-padding: 5 slots in `icon_default`, 4 in `thresholds`, 8 in `free_random`, 15 in `nan_probe`, none in
+padding: 5 slots in `icon_default`, 4 in `thresholds`, 8 in `free_random`, 15 in `nan_probe`, 11 in `smooth_bands`, none in
 `icon_alt` (two full blocks). The `zextrap` padding is never set by ICON and is neither checked nor
 banked (vote Q26). No fixture file is written unless every case passed all of this.
 
-Banked size: 218,815 bytes for the five `.npz` files, 232,552 bytes with the text records.
+Banked size: 226,058 bytes for the six `.npz` files, 239,888 bytes with the text records.
 
-## Translation rules found so far
+## Translation rules
 
-These are what the Fortran requires; stage B confirms each against the banked outputs.
+Each rule was found in stage A from the Fortran and confirmed in stage B: the port built on them is bitwise
+equal to the compiled ICON on all six cases (613 columns, five pressures, eager and jit; job 11932341,
+`RESULT port-vs-oracle (hard, libm=True, mutant=None): 6 cases, 60 arrays, 60 BITWISE, 0 differ`). Source lines
+are of `mo_nh_diagnose_pmsl.f90` unless a file is named.
 
-| id | Fortran pattern | guard | JAX emission |
-|---|---|---|---|
-| P1 | `DO jb / DO jc = 1, nlen` over blocks; `pres_out(:,nblks) = 0`, `pmsl_out(nlen+1:nproma,jb) = 0` | blocks are storage only: outputs bitwise equal for three layouts (job log, `== 1 block of N == N blocks of 1: BITWISE`) | one vectorised column kernel; no blocks, no padding |
-| P2 | `x(jc,nlev,jb)`, `z3d_in(jc,nlevp1,jb)`; level 1 = top | 1-based; `nlev` = lowest full level, `nlevp1` = surface half level | `x[..., -1]` |
-| P3 | `w*T(jc,k) + (1-w)*T(jc,k+1)` with an integer `k` per column | `k` 1-based in `1..nlev-1`; `w` may be exactly 0 or 1 and may be negative | gather levels `k-1` and `k` (0-based); keep ICON's form: two products, one sum |
-| P4 | `EXP`, `LOG` | real(8), `-O0`: calls of glibc `exp`, `log` | the glibc hooks of the existing compare scripts |
-| P5 | `MAX`/`MIN`, five sites | gfortran 10.2 `-O0`: one `maxsd`/`minsd` per site, operand order chosen by the compiler (`banked/minmax_sites.txt`): `:300 MAX(1e-4, ABS(z))` = `(ABS(z) > 1e-4) ? ABS(z) : 1e-4`; `:410 MAX(v, -8e-3)` = `(-8e-3 > v) ? -8e-3 : v`; `:411 MIN(v, -5e-3)` = `(-5e-3 < v) ? -5e-3 : v`; `:446 MIN(298.15, x)` = `(298.15 < x) ? 298.15 : x`; `:447 MAX(248.15, x)` = `(248.15 > x) ? 248.15 : x` | `icon_switches.fmax_gf10(p, q)` / `fmin_gf10(p, q)` with `p` = the operand before `?` above |
-| P6 | `SIGN(MAX(1e-4, ABS(z)), z)` | `z = -0.0` gives the negative sign (columns with terrain `-0.0` are banked) | `jnp.copysign` |
-| P7 | `IF / ELSE IF / ELSE` on real comparisons | operators exactly as written: all strict (`<`, `>`) except `tsfc_mod >= t_high` (:291; by the source a `>` there would change the IFS columns with exactly 290.5 K at 800 and 4000 m, which a mutant in stage B can show); with NaN every comparison is false and the last ELSE runs | `jnp.where` chain in ICON's order (hard form) |
-| P8 | `zrg = 1/grav`, `zthird = 1/3`, `zlapse*rd*zrg*(...)`, `zlapse*zrg*geop_sfc`, `-grav/(rd*vtgrad)*LOG(...)` | evaluated left to right as written; `zrg` is a run-time division | same association order |
-| P9 | `IF (method < 3) CALL finish(...)` | static integer; any `method >= 3` is accepted and all but 3 behave as 4 | raise at entry on the static value |
-| P10 | module variables `zpbl1`, `zpbl2`; arguments `z_target`, `extrapol_dist`; literals 255.0, 290.5, 255.65, 290.65, 298.15, 248.15, 1e-4, 1e-6, -8e-3, -5e-3, 6.5e-3 | namelist defaults 500, 1000 (`mo_initicon_nml.f90:276-277`); caller constants 0, -500 (`mo_pp_tasks.f90:1088-1089`) | config fields and module-level constants |
-| P11 | `rd`, `grav`, `dtdz_standardatm` | `mo_granules_phys.f90:15-16`, `mo_physical_constants.f90:163`; the oracle prints `grav=9.80665 rd=287.04 dtdz_standardatm=-0.0065` | `constants.g_icon`, `constants.R_d_icon` exist; `dtdz_standardatm` has no repo constant yet |
-| O1 | routines of a module that cannot be compiled alone | verbatim span, sha256 checked | `extract.py` |
-| O2 | configuration modules | variables only, no arithmetic | `stubs.f90` |
+| id | Fortran pattern | guard (where the rule is claimed) | JAX emission | evidence beyond the comparison; known failure conditions |
+|---|---|---|---|---|
+| P1 | `DO jb / DO jc = 1, nlen` over blocks; `pres_out(:,nblks) = 0`, `pmsl_out(nlen+1:nproma,jb) = 0` | blocks are storage only | one vectorised column kernel; no blocks, no padding | three block layouts bitwise equal in the oracle (job log, `== 1 block of N == N blocks of 1: BITWISE`). The zeros ICON writes to padding slots are not reproduced |
+| P2 | `x(jc,nlev,jb)`, `z3d_in(jc,nlevp1,jb)`; level 1 = top | 1-based; `nlev` = lowest full level, `nlevp1` = surface half level | the caller passes the lowest full level and the surface height (vote B2); SAI reads `tempv[..., -1]` | a caller that passes a surface-first column gets a wrong answer without an error |
+| P3 | `w*T(jc,k) + (1-w)*T(jc,k+1)` with an integer `k` per column | `k` 1-based in `1..nlev-1`; `w` may be 0, 1 or negative | `_interpolate`: 0-based `k` (vote B3), gather `k` and `k+1`, two products, one sum | an index past the last level gives NaN (`take_along_axis` fills); a negative one counts from the bottom, as in numpy |
+| P4 | `EXP`, `LOG` | real(8), `-O0`: calls of glibc `exp`, `log` | module hooks `_exp`, `_log`; the comparison swaps in glibc | with XLA's own `exp` and `log` 40 of 50 arrays differ, by at most 5.8e-11 Pa (job 11932056) |
+| P5 | `MAX`/`MIN`, five sites | gfortran 10.2 `-O0`: one `maxsd`/`minsd` per site, operand order chosen by the compiler (`banked/minmax_sites.txt`): `:300 MAX(1e-4, ABS(z))` = `(ABS(z) > 1e-4) ? ABS(z) : 1e-4`; `:410 MAX(v, -8e-3)` = `(-8e-3 > v) ? -8e-3 : v`; `:411 MIN(v, -5e-3)` = `(-5e-3 < v) ? -5e-3 : v`; `:446 MIN(298.15, x)` = `(298.15 < x) ? 298.15 : x`; `:447 MAX(248.15, x)` = `(248.15 > x) ? 248.15 : x` | `icon_switches.fmax_gf10(p, q)` / `fmin_gf10(p, q)` with `p` = the operand before `?` | control `sai_clamp_operands` (`:410` swapped) breaks only `nan_probe/pmsl_sai`. The order of the other four sites is copied from the listing; no fixture column tells it apart |
+| P6 | `SIGN(MAX(1e-4, ABS(z)), z)` | `z = -0.0` gives the negative sign (columns with terrain `-0.0` are banked) | `jnp.copysign` | - |
+| P7 | `IF / ELSE IF / ELSE` on real comparisons | operators as written: strict, except `tsfc_mod >= t_high` (:291); with NaN every comparison is false and the last ELSE runs | nested selections in ICON's order. The three-way cap :289-297 is written as `warm ? (t_msl > t_sfc ? t_sfc : u) : (t_msl > t_high ? t_high : u)`: its first two conditions exclude each other through `tsfc_mod < t_high` / `>= t_high` | controls `gradient_tie` (`>` to `>=` in `ABS(vtgrad) > 1e-4`) and `sai_reach_tie` (`zdiff > extrapol_dist`) break the comparison. In the nested form `>=` against `>` at :291 gives the same value on either side (surface exactly 290.5 K), so no test can tell them apart; stage A expected otherwise |
+| P8 | `zrg = 1/grav`, `zthird = 1/3`, `zlapse*rd*zrg*(...)`, `zlapse*zrg*geop_sfc`, `-grav/(rd*vtgrad)*LOG(...)` | evaluated left to right as written; `zrg` is a run-time division | same association order; the four `EXP(-grav/(rd*g)*LOG(t2/t1))` / mean-temperature pairs share `_integrate(p, t_from, t_to, gradient, dz)`, where `dz` = `-z` (IFS), `zpbl1`, `zdiff`, `-zpbl1` (SAI steps 1-3) | controls `gme_order`, `ifs_order` (another evaluation order of one expression) break the comparison. Negating numerator or result does not change a bit |
+| P9 | `IF (method < 3) CALL finish(...)` | static integer | `ValueError` unless the method is 3, 4 or 5 (vote B4) | ICON treats a method above 5 as 4; its caller never passes one. The port refuses it |
+| P10 | module variables `zpbl1`, `zpbl2`; arguments `z_target`, `extrapol_dist`; literals | namelist defaults 500, 1000 (`mo_initicon_nml.f90:276-277`); caller constants 0, -500 (`mo_pp_tasks.f90:1088-1089`) | fields of `IconPmslConfig` (vote B5); literals are module-level constants | `zpbl1 <= 0`, `zpbl2 <= zpbl1`, `extrapol_dist >= 0` raise (vote B7); ICON has no check |
+| P11 | `rd`, `grav`, `dtdz_standardatm` | `mo_granules_phys.f90:15-16`, `mo_physical_constants.f90:163`; the oracle prints `grav=9.80665 rd=287.04 dtdz_standardatm=-0.0065` | `constants.g_icon`, `constants.R_d_icon`, new `constants.dtdz_standardatm_icon` | - |
+| P12 | a quotient in the arm that is not taken (`rd*dt/geop_sfc`, `grav/(rd*vtgrad)`, `(t - tempv1)/zdiff`) | the divisor is 0 only where the arm is not taken | the divisor is replaced by 1 there, also in the hard form (vote B9) | the selected value is unchanged (bitwise comparison); derivatives stay finite in every banked column |
+| O1 | routines of a module that cannot be compiled alone | verbatim span, sha256 checked | `extract.py` | - |
+| O2 | configuration modules | variables only, no arithmetic | `stubs.f90` | - |
+
+One-operation controls (`compare_port.py --mutant`, run by `test_icon_pmsl_one_site_mutant_fails`), each with
+exactly the pressures that stop being bitwise: `gme_order` {gme}; `ifs_order` {ifs}; `sai_reach_tie` {sai};
+`gradient_tie` {ifs, ifs_corr, dwd, sai}; `sai_clamp_operands` {sai}. A first control for SAI
+(`tempv1-vtgrad_up*zpbl1 - tempv` in another order) changed no pressure at all: 1e-14 K is far below the
+round-off of the exponent. It was replaced by `sai_reach_tie` (job 11932057 shows the failure).
 
 Measured facts the port can rely on (banked fixtures, job in HANDOFF):
 - Methods 4 and 5 are the same kernel: with the same coefficients `out_pmsl_dwd` is bitwise equal to
@@ -168,13 +189,44 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
   routines finite (17 probe columns). In particular a NaN `tempv(kpbl2)` is NOT replaced by a clamp
   value at :410-411 (`RESULT nan_probe sai:tempv(kpbl2)=nan: pmsl_sai NaN, bitwise equal to no twin`).
 
-Switches on model state, as leads for the smooth default of stage C (nothing is decided here):
-GME `ztstar < 255`, `ztmsl > 290.5` with `ztstar > 290.5`, `|ztmsl - ztstar| < 1e-6`; IFS the
-three-way choice of `tsfc_mod`, the three-way cap of `tmsl_mod`, `|vtgrad| > 1e-4`; SAI the two
-gradient clamps, the limits 255.65 / 290.65 with the 298.15 cap, and three `|gradient| > 1e-4`
-formula switches. Tests that depend on heights only (terrain, lowest level, `zpbl`, `extrapol_dist`)
-and the method number are grid-static: GME `|zrg*geop_sfc| > 1e-4`, IFS `SIGN(MAX(1e-4,|z|), z)`,
-SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`.
+## Smooth default (RULE 5, votes C1-C8)
+
+Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
+All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
+switch is ICON exactly. Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
+case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the way into the band
+(job 11932341).
+
+| switch (ICON line) | ICON form | smooth form | width field | gap in the band columns at 0.3 / 0.7 | invariant lost |
+|---|---|---|---|---|---|
+| GME surface colder than 255 K (:142) | `IF (T < t_low) T = 0.5*(t_low+T)` | blend with a C1 step in `t_low - T` | `temperature_width_K` = 0.1 K | 0.51 / 0.33 (800 m), 0.17 / 0.11 (-300 m) | none found |
+| GME sea level warmer than 290.5 K (:148, :152) | `T_msl = t_high` | same | same | 0.40 / 0.26 (800 m), 0.12 / 0.08 (-300 m, where both temperatures jump by 0.98 K and their mean does not) | `T_msl <= t_high`: exceeded by up to 0.026 K |
+| GME surface warmer than 290.5 K (:149-151) | both temperatures become `0.5*(t_high+T)` | same | same | 5.4e-6 / 2.2e-6 (the blend keeps the mean of the two temperatures) | none found |
+| GME `ABS(ztmsl-ztstar) < 1e-6` (:157) | `zalph = 0` | the test is dropped if the width is not 0: `rd*(T_msl-T_sfc)/geop_sfc` is smooth, its divisor is static (vote C3) | same | 8.5e-6 (column 5e-7 K below the limit) | none |
+| IFS surface colder than 255 K, warmer than 290.5 K (:279-285) | average with the limit | blend | same | methods 4, 5: 0.51 / 0.33 and 0.025 / 0.18 (800 m); method 3: 0.26 / 0.17 and 0.025 / 0.18 | none found |
+| IFS cap of the sea-level temperature (:289-297) | three-way IF | nested blend: `warm` weight on `T_sfc - t_high`, `over` weight on `T_msl - t_high` | same | 0.40 / 0.26 (800 m); 7.4 / 4.8 (methods 4, 5 at 6500 m) | `T_msl <= t_high`: up to 0.026 K |
+| the same line, method 3 with a surface below 255 K and terrain above 5462 m | `T_msl` jumps from the unlimited temperature to `t_high` | the ramp replaces the jump | same | 1688 / 454 at 6500 m; ICON's own jump there is 2182 Pa | none |
+| SAI 255.65 and 290.65 K (:442-445) | average with the limit | blend | same | 1.2 / 0.78 and 0.91 / 0.58 (2000 m) | none found |
+| SAI `MIN(298.15, T)` (:446) | `MIN` | `T` minus a C1 positive part of `T - 298.15` (vote C4) | same | 1.1 / 0.45 (2000 m) | `T <= 298.15`: exceeded by up to 0.0148 K (4/27 of the width) |
+| SAI lapse-rate clamps (:410-411) | `MAX`, `MIN` | `max_rel`, `min_rel`, exact outside about +-1 % of each limit | `limiter_rel_width` = 0.01 | 0.12 / 0.02 (-8 K/km), 0.07 / 0.014 (-5 K/km) | the gradient stays above -8 and below -5 K/km (`max_rel` >= MAX, `min_rel` <= MIN), but reaches the limits only outside the band |
+| formula choice `ABS(gradient) > 1e-4` (:302, :464, :473, :483) | IF / ELSE | blend of the two exponents over `|gradient|` = 1e-4 .. 1.02e-4 K/m (vote C6) | `comparison_rel_width` = 0.01 | IFS 8.7e-4 / 2.4e-4; SAI step 1 8.5e-8 / 2.4e-8, step 2 8.3e-4 / 2.4e-4, step 3 1.3e-5 / 3.7e-6 | none |
+
+Largest gaps outside that case, all widths at default: GME 4.3 Pa (`free_random` 078: terrain 4627 m,
+sea level 0.05 K above 290.5 K), DWD 0.12 Pa and SAI 1.8e-3 Pa (`icon_alt`), SAI 4.6e-2 Pa (`thresholds`); `icon_default` has none.
+
+State-independent, ported exactly (vote C5): GME `ABS(zrg*geop_sfc) > 1e-4`; IFS `SIGN(MAX(1e-4,|z|), z)` and
+`tmsl_mod > tsfc_mod`, which is "terrain above sea level" because `tmsl_mod = tsfc_mod + 6.5e-3 z` (the literal
+comparison is kept: for |z| below about 4e-12 m rounding makes the two equal, and there the choice changes method 3
+by 1e-8 of the pressure at most); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`; the method
+number. SAI `MAX(248.15, T)` (:447) stays a hard MAX: it stands inside the arm `T > 290.65`, where its operand is
+above 290.65 K, so it cannot act where its arm has any weight.
+
+Tests (`tests/atmosphere/test_icon_pmsl_smooth.py`): the gap table per column, per width and all together
+(`icon_gaps`, 1e-6 relative, 1e-12 Pa absolute, same non-zero columns); every band column has a non-zero gap under
+its own width field, except the two GME columns with a warm surface below sea level, where ICON does not enter the
+outer IF and the gap must be exactly 0; `check_grads` (forward and reverse) on all band columns, a finite VJP, and a
+derivative that differs from the one with that switch hard in every band column; finite VJP and jit equal to eager
+(1e-14) on every banked column; the two overshoots.
 
 ## Evidence
 
@@ -217,7 +269,25 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 - Reproducibility: jobs 11922657 (node g064), 11922687 and 11922708 (node g006) wrote fixture files with
   the same five sha256 (`fixture ...` lines of each log); job 11922742 (node g064) changed only
   `thresholds.npz`, on purpose, and job 11922754 (node g207) wrote the same five files as 11922742.
-- Not measured here: any JAX result. Nothing in this stage imports JAX.
+
+Stages B and C (`compareB_`, `compareC_`, `testB_`, `testC_`, `rulesB_`, `rulesC_`, `base_<job>.log` in the same log
+directory; jax 0.9.1; "strict flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`):
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11932056 | 2000121ec1 | first run of the hard port on the five stage-A cases, strict flags | `RESULT port-vs-oracle (hard, libm=True, mutant=None): 5 cases, 50 arrays, 50 BITWISE, 0 differ`; with XLA's own exp and log `50 arrays, 10 BITWISE, 40 differ`, at most 5.8e-11 Pa |
+| 11932057 | 2000121ec1 | tests | `1 failed, 5 passed` (stopped at the first failure): control `sai_order` changed nothing, replaced |
+| 11932058 | 2000121ec1 | the rule checks of the brief, section 4 | `1 failed, 15524 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]` |
+| 11932219 | c7daf298f7 | oracle with the new case `smooth_bands` | `case smooth_bands: 53 columns x 6 levels, 4 blocks of 16 (last 5) == 1 block of 53 == 53 blocks of 1: BITWISE; 5 outputs, non-finite: []`; the three control compares `BITWISE`; `GATE FAILED: expected 6 banked fixtures ..., found 5` and `ORACLE_JOB_FAILED`, as intended for the job that writes a new case; the other five files have the banked bytes |
+| 11932220 | c7daf298f7 | hard port and tests | `50 arrays, 50 BITWISE, 0 differ`; `9 passed` |
+| 11932340 | c722582f48 | oracle with the six cases banked | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
+| 11932341 | c722582f48 | hard limit of the smooth port, then the gap table | `RESULT port-vs-oracle (hard, libm=True, mutant=None): 6 cases, 60 arrays, 60 BITWISE, 0 differ`; the `BAND` lines are the switch table above |
+| 11932419 | 5aee8e3658 (branch point on main) | the four checks that are red on this branch | `4 failed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` and, in `tests/unit/test_param_collector.py`, `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`, `test_as_dict_respects_declared_finite_bounds`. They fail without this branch |
+| 11932423 | cd85a5377f | first run of the smooth tests | `3 failed, 49 passed`: two limits the author had written before measuring (votes C9, C10) |
+| 11932424 | cd85a5377f | rule checks | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
+| 11932841 | 610a8b51f7 | both test files | `52 passed` |
+| 11932842 | 610a8b51f7 | hard limit; gap table written again | `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` (equal to the stored `icon_pmsl_smooth_gaps.json`) |
+| 11932843 | 610a8b51f7 | rule checks | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
 
 ## UNCOVERED
 
@@ -248,7 +318,9 @@ What the fixtures reach only in a special way, or not at all:
   difference is a multiple of 2^-45 K, which the double 1e-6 is not; terrain 1.5e-4 m and 1.6e-4 m lie
   on either side). SAI `|vtgrad_pbl_out| = 1e-4` has no column built for it; both of its arms run.
 - Not every combination of arms: each arm of each switch runs, the 2^3 combinations of the three SAI
-  formula switches were not designed one by one. Stage B can count them with the port.
+  formula switches were not designed one by one and were not counted.
+- Port: float32 input is not compared with anything (ICON is real(8)); the formula for a constant gradient loses
+  digits near 1e-4 K/m in single precision, as ICON's would. GPU not run.
 - Settings: only ICON's (`zpbl 500/1000`, target 0, distance -500) and one alternative. Infinite
   inputs: none.
 
@@ -300,7 +372,41 @@ refused requests for about an hour, so its answers to Q26-Q29 came after the two
 | Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | A | A | A |
 | Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | A | A | A |
 
+Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`; codex jobs 11931971, 11932523, 11932864).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | module: `atmosphere/physics/icon_pmsl.py`, covered by the contract, parameter and coefficient checks (A) / `tools/diagnostics` (B) | A | A | A | A |
+| B2 | inputs: only the values ICON reads (A) / full 3-D fields (B) | A | A | A | A |
+| B3 | level index 0-based in the port (A) / 1-based (B) | A | A | A | A |
+| B4 | methods 3, 4, 5 only, else `ValueError` (A) / every method >= 3 like ICON (B) | A | A | A | A |
+| B5 | `zpbl1`, `zpbl2`, `z_target`, `extrapol_dist` as config fields with ICON's values (A) / arguments (B) | A | A | A | A |
+| B6 | `dtdz_standardatm_icon` in `constants.py` (A) / in the module (B) | A | A | A | A |
+| B7 | `ValueError` for heights ICON would divide by zero with (A) / no check (B) | A | A | A | A |
+| B8 | NaN probe compared by NaN position, other values by bits (A) / NaN payload too (B) | A | A | A | A |
+| B9 | divisor of the arm not taken replaced by 1, hard form too (A) / smooth form only (B) | A | A | A | A |
+| C1 | widths 0.1 K, 0.01, 0.01, the defaults of the earlier ICON ports (A) / 0.01 K (B) / 0.01 relative for temperatures (C) | A | A | A | A |
+| C2 | every temperature IF as a weight blend (A) / positive part for the kinks (B) | A | A | A | A |
+| C3 | GME 1e-6 K test dropped in the smooth form (A) / ramp of the temperature width (B) / ramp of 1e-8 K (C) | A | A | A | A |
+| C4 | 298.15 K cap as a positive part in K, the inert 248.15 K floor hard (A) / `min_rel`, up to 0.75 K off (B) | A | A | A | A |
+| C5 | height-only tests kept exact (A) / not (B) | A | A | A | A |
+| C6 | formula choice: blend the exponents (A) / the pressures (B) / one formula (C) | A | A | A | A |
+| C7 | columns inside the bands computed by the compiled ICON (A) / by the port (B) | A | A | A | A |
+| C8 | gap table per case, width, pressure and column, non-zero entries only (A) | A | A | A | A |
+| C9 | gradient test: smallest relative change that counts as "the switch carries derivative": 1e-9 (A) / 1e-6 with two exemptions (B) / 0 (C); smallest measured 5.4e-7 | A | A | A | A |
+| C10 | jit against eager at the default: 1e-12 (A) / 1e-13 (B) / bitwise under strict flags (C); measured 1.4e-14 | A | A | B | A |
+| C11 | names of the kernels, config fields and constants as written (A) | A | pending | A | A |
+| C12 | `check_grads`: forward and reverse, order 1, relative step 1e-8, tolerances 1e-6 (A) | A | pending | A | A |
+| C13 | analytic tests: sea-level terrain exact (method 3: 2e-8), 6.5 K/km column within 1e-13 (IFS) and 1e-7 (GME) (A) / the same for all three IFS methods (B) | B | pending | B | B |
+| C14 | the five one-operation controls (A) | A | pending | A | A |
+| C15 | heights of the `smooth_bands` columns (A) | A | pending | A | A |
+| C16 | every config field excluded from training in `__param_spec__` (A) | A | pending | A | A |
+
 Notes on the votes.
+- C4: GLM added that `MAX(248.15, .)` acts in cold columns and must be smoothed. It does not: in ICON the `MIN` and the
+  `MAX` stand inside the arm `tempv_out_pbl1 > 290.65` (:444-447); the prompt had shown them on one line.
+- codex asked for complementary weights at :289-297 (the nested form has them), for the overshoot of the caps (measured
+  and tested), and for a statement on tiny positive terrain (see "State-independent").
 - Q17: GLM answered B only to require that the terrain bands (<= 1500, 1500-2000, >= 2000 m) and the
   surface temperature range be part of the recipe; they are, through Q4 (terrain -420..6000 m incl. 1500
   and 2000 m, 215-318 K), which GLM approved in the other half of the same vote.
@@ -400,74 +506,70 @@ times with 9, 6, 4, 1, 1 and 1 findings; every finding is fixed; none of them ch
 except the two columns of round 1, finding 6. The fix of the last finding has been run (last row of the
 Evidence table) but not reviewed. GLM reviewed nothing.
 
+## Review record (stage B, hard port)
+
+One round, commit `c7daf298f7`. codex (job 11932221, `reviewB_codex.out`): **FIX**; "No hard-form arithmetic discrepancy
+found for valid array inputs. Association, comparisons, P5 operand order, signed zero, level selection, coefficient
+routing and integration signs agree. Round 6 is closed" (the last open item of stage A). Its findings, all fixed in
+`c722582f48`:
+1. the commit required six banked cases and held five -> the sixth is banked (it was waiting for job 11932219);
+2. a Python integer level index raised `TypeError` -> accepted, `test_one_column_without_batch_axis`;
+3. `compare_port.py` accepted any non-empty set of files -> the six case names are required;
+4. the method numbers of the comparison came from the port, so exchanged definitions of 3 and 4 would pass -> the
+   numbers are written out there and in `test_method_numbers_are_icons`;
+5. a +0 / -0 mismatch failed but was reported as zero columns -> counted by bits;
+6. two sentences were too strong (sea-level terrain with method 3; which settings divide by zero) -> corrected.
+
+GLM: not answered yet. Its tool refused every review request of this day ("429 Rate limit reached for requests"); the
+request now waits in the shared queue as `nwp_pmsl_portreview_1` (text: `scope2/nwp_pmsl/glm_portreview_1.md`).
+
 ## OPEN FOR COORDINATOR
 
 1. Helper routines `prepare_extrap`, `prepare_extrap_ifspp`, `start_idx_diff_threshold`
    (`src/atm_dyn_iconam/mo_nh_vert_interp.f90:1040, 1151, 89`): not in this scheme's file list. Port
    them with nwp_pmsl (then three rows are added to `docs/icon_port/schemes/nwp_pmsl.json`), or keep the
    index and weight arrays as plain inputs of the kernels? Claude, GLM and codex all recommend porting
-   (Q10). The oracle already compiles them and banks their outputs, so stage B can go either way; until
-   the answer comes, stage B ports the three kernels with indices and weights as inputs.
+   (Q10). Without them a caller must compute the level index and weight itself for the IFS and SAI methods;
+   GME, ICON's default, needs none. The oracle already compiles them and banks their outputs in the `icon_*`
+   cases. As ported now, the kernels take them as inputs.
 2. ICON's `pres_msl` output is the kernel result after a horizontal `cell_avg` (`mo_pp_tasks.f90:1210`).
    The standalone kernels do not contain it. It matters only when the kernel is wired to an output.
 3. Wiring is not part of this work. The repo's `psl` diagnostic
    (`packages/coupler/legoesm/driver/diagnostics.py:1406-1411`) is untouched; replacing its method would
    change the comparability of scored `psl`.
-4. The stage-A review did not converge. codex reviewed six rounds and found something each time (the
-   last three rounds one item each, about gates of the job file, none about a banked number); all are
-   fixed, the last fix is unreviewed. GLM did not review stage A: its tool refused every review request
-   with "429 Rate limit reached for requests" (it answered all votes). One more codex round and a GLM
-   pass over the harness are outstanding; the next stage can start from the banked fixtures meanwhile.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_pmsl` (pushed). The banked fixtures: four cases as first written at commit
-`3009b04858` (job 11922687), `thresholds` as rewritten at `4285ec8141` (job 11922742) after review
-round 1. The committed files were verified by job 11922754 at commit `3c3b80a044` (replay of the banked
-inputs bitwise equal to the banked outputs; regenerated fixtures bitwise equal to the banked ones).
-Later commits changed gates of the job file and of `run_oracle.py uncovered` and this file, never a banked
-`.npz`; every later job in the Evidence table replayed the committed files bitwise again, the last one
-(11922896) at commit `7cef83bb28`, which holds the harness as it is now. The commit after it changes
-this file only.
+Branch `feat/icon2-nwp_pmsl` (pushed), not merged with main since its branch point 5aee8e3658. Stages A, B and C are
+done; nothing is wired and no existing default, deck, tolerance or test is changed. Existing files the branch touches:
+`packages/core/legoesm/constants.py` (one new constant after `Omega_icon`) and
+`packages/ml/legoesm/training/param_collector.py` (one line after `microphysics.config`).
 
-Done in stage A (proof: the Evidence table)
-- Routine table: `docs/icon_port/schemes/nwp_pmsl.json`, three rows, all flags false.
-- Oracle harness in this directory and `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch`.
-- Five banked cases, 560 columns, 218,815 bytes; reproduced bitwise from their own inputs
-  (`RESULT compare .../banked vs .../replay_banked: BITWISE`, job 11922754).
-- Controls: `-fdefault-real-8`, `--coverage`, `-fcheck=all` builds bitwise equal; three block layouts
-  bitwise equal; both abort paths die with ICON's message and their valid twins return.
-- Coverage: every line and every source-level IF arm of the three kernels; UNCOVERED section above.
+What proves it (Evidence table, stages B and C)
+- Oracle: six banked cases, 613 columns, replayed bitwise (job 11932340).
+- Hard limit: 60 of 60 arrays bitwise, eager and jit (`port/compare_port.py`, job 11932842); five one-operation
+  controls make the comparison fail.
+- Smooth default: gap table, gradients through every switch, jit against eager, overshoots (job 11932841).
+- Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
+  also fails on the branch point (jobs 11932843, 11932419).
 
-Next (stage B, hard port)
-1. Search before building (RULE 4) and vote the module location and names. The repo has no sea level
-   pressure method (search recorded under Scope).
-2. One pure JAX kernel per routine (or one with a static method switch for 3/4/5), column-vectorised (P1).
-   Inputs as in "Fixture design"; for the `icon_*` cases take the coefficients from `out_kextrap_ifs`,
-   `out_zextrap_ifs`, `out_wfac_extrap_ifs` (methods 3 and 4), the `_dwd` ones (method 5) and
-   `out_kpbl1`, `out_wfacpbl1`, `out_kpbl2`, `out_wfacpbl2`; for the other cases from `in_*`. Indices are
-   1-based (P3). Settings come from `set_*`.
-3. `port/compare_port.py`: bitwise on all five cases with the strict XLA flags and the glibc `exp`/`log`
-   hooks (P4); `nan_probe` holds NaN, compare bytes. Localise the first diverging quantity on a mismatch.
-   A one-site mutant must make the comparison fail.
-4. P5: use the operand order of each MAX/MIN site from the table; `nan_probe` checks :410-411.
-5. Count the arms the port takes per banked column (a branch census) and compare with the column
-   labels of `thresholds`; this is the check of the achieved ties that stage A could not do in ICON.
-6. `dtdz_standardatm = -6.5e-3` has no repo constant; `constants.g_icon` and `constants.R_d_icon` exist
-   (P11). The coordinator's rule for `constants.py`: add only if truly missing, directly after the most
-   related constant.
-7. ICON accepts any `method >= 3`; the repo's dispatch rule wants a raise on unknown values. Vote it.
-8. If the coordinator says yes to item 1 of OPEN FOR COORDINATOR: port the three helper routines against
-   the banked coefficients of the `icon_*` cases. Their per-block scan start (`start_idx_diff_threshold`)
-   only bounds the loop; the three layouts give the same coefficients bitwise, so a per-column search is
-   what has to be matched. Column `special_02:height ties` holds the `>=` / `<` ties.
+Next (stage D)
+1. Final review by codex and GLM on one head (at most 6 rounds), prompts in the log directory as models.
+   Still missing: GLM's review of the hard port and its votes on C11-C16 (each already decided by two equal votes).
+   The answer will be `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/nwp_pmsl_portreview_1.answer`; copy it to
+   the log directory, act on it and complete the vote table and the stage-B review record.
+2. Pull request to main. Known limits to name there: the level indices and weights are inputs; ICON's horizontal
+   averaging is not included; the UNCOVERED list; the gap table above (method 3 over cold terrain above 5462 m: up to
+   2.2 kPa inside a 0.1 K band, where ICON itself jumps).
+3. If the coordinator answers item 1 above with yes: port the three helper routines against the banked coefficients of
+   the `icon_*` cases. Their per-block scan start (`start_idx_diff_threshold`) only bounds the loop; the three layouts
+   give the same coefficients bitwise, so a per-column search is what has to be matched. Column
+   `special_02:height ties` holds the `>=` / `<` ties.
 
-Later stages: the switch list under "Translation rules" is the starting point for the smooth default
-(stage C); the `dwd == ifs_corr` identity and the NaN table are ready-made tests.
+How to rerun: `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "<command>"` with the commands at the top of
+`port/compare_port.py` and `port/smooth_gaps.py`; the tests set the flags themselves. A change of a smooth form or a
+default width needs `smooth_gaps.py --write` into `tests/atmosphere/icon_pmsl_smooth_gaps.json`, the numbers in the
+module docstring and the switch table above, and new `smooth_bands` columns if the width changes (`BAND_K`,
+`BAND_REL` in `fixtures.py`).
 
-Open votes: none. Reviews: NOT converged. codex said FIX in each of six rounds (9, 6, 4, 1, 1, 1
-findings, all fixed; the last fix is unreviewed). GLM voted on every item but could not be reached for a
-review (tool rate limit). See "Review record".
-
-OPEN FOR COORDINATOR: the four items of the section above (helper routines; horizontal `cell_avg` of
-ICON's output; wiring; the review that did not converge and the missing GLM review).
+Open votes: none. UNASKED decisions: none.
