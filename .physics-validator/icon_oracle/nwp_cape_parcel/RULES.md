@@ -131,7 +131,7 @@ Ties that exist in the fixtures but cannot change an output: a level at exactly 
 arms give the same level), and a layer of zero thickness in `vert_integral_vec_1d`. Ties not built are under
 UNCOVERED.
 
-Banked size: @BYTES@ bytes for the nine `.npz` files. `smooth_bands.npz` and `manifest.txt` come from job 11938950, `function_bands.npz` from job
+Banked size: 1,081,333 bytes for the nine `.npz` files. `smooth_bands.npz` and `manifest.txt` come from job 11938950, `function_bands.npz` from job
 11937898; both jobs wrote the seven older files again byte for byte.
 
 ## Translation rules
@@ -275,13 +275,13 @@ A parcel has zero buoyancy at its own start level, up to round-off, so the sign 
 flags (fused multiply-add) the hard form of stage B could then lose the LFC altogether: XLA evaluated the buoyancy twice, stored a value of
 +2.6e-14 K and no LFC, and the next level saw no change of sign (`soundings`, "weak cap, hot surface": CAPE 6e-14 instead of
 4074 J/kg; jobs 11938215, 11938245). Found by this stage's logic test. The port now asks whether an LFC was found instead of asking for the sign
-below, which is the same rule in exact arithmetic and bitwise ICON on all fixtures. What is left (job @FLAGS@, `shipped.py`): with XLA's own functions and default flags the hard form differs from ICON
+below, which is the same rule in exact arithmetic and bitwise ICON on all fixtures. What is left (job 11938983, `shipped.py`): with XLA's own functions and default flags the hard form differs from ICON
 by more than 1e-9 in four of the 385 columns: `alt` "fog, saturated start" (start humidity = saturation; CAPE of the most unstable parcel 10 J/kg, indices 0.045 K),
 `free_random` 018 (CAPE 19.8, CIN 30.7 J/kg) and 061 (LFC 425 m), `soundings` 28 (CAPE 3.4, CIN 78 J/kg of the COSMO variant); elsewhere by at most 3.8e-11 J/kg, 8.5e-14 K,
 1.1e-11 m. The default form changes between the two sets of flags by less than 1e-9 in every output of every case, apart from ten LFC heights that are missing in
 one of the two (buoyancy 1e-14 K at the start level, CAPE below 1e-24 J/kg).
 With bands a million times narrower than the default the smooth form differs from the hard one by less than 1e-9 on all random columns of `soundings` and `free_random`
-(job @NARROW@); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
+(job 11938992); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
 saturated fog column), in `thresholds` and `smooth_bands` because columns sit on a tie by design.
 
 ### Tests of the smooth form
@@ -339,7 +339,7 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 
 ## Evidence (stage C)
 
-Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`; glibc hooks only where said. All rows from "final" on ran on the commit named there.
+Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`; glibc hooks only where said. "final" = the code, tests, bank and table as they are now; later commits change docstrings and this file.
 
 | job | commit | what it did | decisive log lines |
 |---|---|---|---|
@@ -348,7 +348,19 @@ Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo
 | 11938215, 11938245 | 306c117ce8 | hard form under default XLA flags, `soundings` column 5 | start level: port buoyancy 2.6e-14, no LFC, CAPE 6.2e-14; with `--xla_cpu_max_isa=SSE4_2` alone 0.0 and ICON's CAPE |
 | 11938286 | 17bb2d0cba | bands a million times narrower | `soundings`, `free_random`: at most 2.3e-12; `alt` random_20: CAPE 2.3, CIN 43 J/kg |
 | 11938289 | 17bb2d0cba | error of the finite difference against its step | 25 hPa layer: 1.8e-2, 1.8e-3, 1.8e-4, 1.8e-5, 2.2e-6 for 1e-6 to 1e-10 |
-@FINALROWS@
+| 11938870, 11938951 | 82cc6da9b1, 4293d3319d | codex votes D and E | `VOTES: D1 A, ... D10 A`; `VOTES: E1 A, E2 A, E3 A` |
+| 11938950 | 4293d3319d | final oracle run, nine cases | `RESULT ties: all 14 designed ties visible`; `RESULT r8 control: ... AS DESIGNED, BITWISE elsewhere (314 arrays)`; cov, chk and the bank `BITWISE`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
+| 11938954 | db9a305aa5 | final gap table | `smooth_gaps.py --write`, EXIT=0 |
+| 11938980 | 47184f0400 | final: hard form against the bank, fixed flags, glibc | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 752 arrays, 752 BITWISE, 0 differ` |
+| 11938981, 11938983 | 47184f0400 | final: the same as shipped (default flags, XLA's functions); outputs of both forms under both sets of flags | `752 arrays, 300 BITWISE, 452 differ`; sizes under "Round-off" |
+| 11938982 | 47184f0400 | final: columns outside the bank against the compiled library | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
+| 11938991 | 47184f0400 | final: planted mutants of the hard form | `RESULT mutants: 31 of 31 noticed; survived []` |
+| 11938992 | 47184f0400 | final: bands a million times narrower | as job 11938286 |
+| 11938984 | 47184f0400 | final: `test_icon_cape_parcel_oracle.py` | `52 passed` |
+| 11938985, 11938986, 11938987 | 47184f0400 | final: `test_icon_cape_parcel_smooth.py` in three parts | `9 passed`, `23 passed`, `20 passed` (52 tests) |
+| 11938988, 11938989 | 47184f0400 | final: one broken operation per closed-form or smooth test | `RESULT unit mutants: 2 of 2`, `30 of 30 make their test fail` |
+| 11938990 | 47184f0400 | final: the ten rule checks of the brief | `1 failed, 15528 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on the base too (job 11937318) |
+| 11938993 | 47184f0400 | final: both test files with numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `104 passed` |
 
 - 752 arrays: the 636 of stage B, 104 of `smooth_bands` (52 outputs and traces, eager and under jit), 12 of `function_bands`.
 - NOT MEASURED: float32, GPU. Memory of the derivative of the COSMO variant grows with the square of the number of levels (one ascent per start level); the level step is checkpointed (vote C15).
@@ -461,7 +473,7 @@ Stage C: prompt `voteC_questions.md`, answers `voteC_codex.out` (job 11937701) a
 | C20 | tolerances: gap table 1e-6 relative, 1e-12 absolute; jit = eager 1e-12; `check_grads` first order, 1e-6, 1e-4 where the output is a sum over levels, step per switch inside its band (A) / other (B) | A | A | A | A |
 
 C5: codex found that a restart in its band can recur on the next buoyant levels. It does: without the weight the closed form of the partial restart
-fails (`test_partial_restart_above_an_inversion`, planted failure in job @UM@). The weight is in; the first LFC does not need it, a partly buoyant level
+fails (`test_partial_restart_above_an_inversion`, planted failure in job 11938989). The weight is in; the first LFC does not need it, a partly buoyant level
 below must leave the rest to the next one. C6: codex's objection (a mixed parcel exists on no level) is in the switch table. C7: GLM asked to scale the
 replacement weight instead of the CAPE by the 300 hPa weight; the levels inside that band are the first ones searched, where the best so far is 0 and both
 are the same. C11: codex's B is what the code does; the question had the sign of the step reversed, and no upper neighbour is warm where a level has weight, except on the
@@ -585,7 +597,7 @@ UNASKED: none.
 ## HANDOFF
 
 Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A, B and C are done; nothing is wired and no pull request is open. Code, tests, bank and tables as they are
-now were run at commit `@FINAL@` ("Evidence (stage C)", rows "final"); later commits change this file only.
+now were run at commit `47184f0400` ("Evidence (stage C)", rows "final"); later commits change this file only.
 
 Done in stage C
 - Smooth default behind six widths, `ICON_CAPE_PARCEL_HARD_LIMIT`, contract, parameter spec (every field excluded, vote C19) and its line in `param_collector.SPEC_MODULES`.
