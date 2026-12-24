@@ -165,7 +165,7 @@ def test_longwave_changes_only_with_the_surface_temperature():
 
 @pytest.mark.parametrize("name", ["rh_tiles_slope3", "probe"])
 def test_slope_factors_keep_their_bounds_at_the_default(name):
-    """The smooth MAX is never below its operands: unshaded factor 1, shaded factor = the diffuse part, in [0, 1]."""
+    """The smooth total is never below its diffuse part: unshaded factor 1, shaded factor = diffuse share, in [0, 1]."""
     arrays, *_ = CASES[name]
     args = [arrays["sw_transmissivity"][:, -1]] + [arrays[k] for k in (
         "albedo", "trsol_dn_sfc_diff", "cos_zenith", "cos_zenith_slope")]
@@ -178,10 +178,11 @@ def test_slope_factors_keep_their_bounds_at_the_default(name):
 
 def test_overcast_column_gets_no_direct_beam():
     """All surface radiation diffuse: slope and shading leave it unchanged (both factors exactly 1), in ICON
-    and at the default.  A two-sided smooth MAX gives a beam of 0.25 %, times 10 on a slope towards a low sun."""
-    albedo = jnp.array([0.25, 0.0, 0.5, 0.0, 0.25, 0.0])
-    diffuse = jnp.array([0.5, 0.125, 0.75, 0.3, 0.5, 0.8])            # net / (1 - albedo) = diffuse exactly
-    slope, mask = jnp.array([0.6, 0.45, 0.0, 0.05, 0.6, 0.2]), jnp.array([1.0, 1.0, 1.0, 0.0, 0.0, 1.0])
+    and at the default, also where the diffuse part is in the band of the floor 0.1 (last two columns).  A
+    two-sided smooth MAX gives a beam of 0.25 %, times 10 on a slope towards a low sun."""
+    albedo = jnp.array([0.25, 0.0, 0.5, 0.0, 0.0, 0.0])
+    diffuse = jnp.array([0.5, 0.125, 0.75, 0.3, 0.1, 0.1003])         # net / (1 - albedo) = diffuse exactly
+    slope, mask = jnp.array([0.6, 0.45, 0.0, 0.05, 0.6, 0.6]), jnp.array([1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
     net = diffuse * (1.0 - albedo)
     np.testing.assert_array_equal(net / (1.0 - albedo), diffuse)
     for config in (sg.cp.HARD, rh.IconRadheatConfig()):
@@ -189,16 +190,21 @@ def test_overcast_column_gets_no_direct_beam():
             np.testing.assert_array_equal(factor, 1.0)
 
 
-def test_weak_direct_beam_on_a_slope_facing_a_low_sun():
-    """The docstring's bound: a beam of 0-2 % of the total, unshaded, at the largest angle ratio (10).  The
-    default only weakens the beam, by at most 4/27 of the band, i.e. the slope factor by at most 1.3 %."""
-    n = 401
-    total = 0.4 * (1.0 + jnp.linspace(0.0, 0.02, n))
-    args = (total, jnp.zeros(n), jnp.full(n, 0.4), jnp.full(n, 0.05), jnp.full(n, 0.6), jnp.ones(n))
+@pytest.mark.parametrize("lo, hi, largest", [(0.4, 0.4, -0.0129), (0.0985, 0.1015, -0.0255)])
+def test_weak_direct_beam_on_a_slope_facing_a_low_sun(lo, hi, largest):
+    """The docstring's bounds: a beam of 0-2 % of the diffuse part, unshaded, at the largest angle ratio (10).
+    The default only weakens the beam: the slope factor falls by at most 1.3 %, and by at most 2.6 % where the
+    diffuse part is near the floor 0.1 (two bands)."""
+    diffuse, more = jnp.meshgrid(jnp.linspace(lo, hi, 61), jnp.linspace(0.0, 0.02, 401), indexing="ij")
+    total, one = diffuse * (1.0 + more), jnp.ones_like(diffuse)
+    args = (total, 0.0 * one, diffuse, 0.05 * one, 0.6 * one, one)
     hard, smooth = (rh.slope_factors(*args, config)[1] for config in (sg.cp.HARD, rh.IconRadheatConfig()))
     change = np.asarray(smooth / hard - 1.0)
-    assert change.max() <= 1e-15 and -0.0131 < change.min() < -0.0127
-    np.testing.assert_array_equal(smooth[total >= 0.4 * 1.0101], hard[total >= 0.4 * 1.0101])
+    assert change.max() <= 1e-15
+    np.testing.assert_allclose(change.min(), largest, atol=2e-4)
+    outside = total >= jnp.maximum(diffuse, 0.1) * 1.0101
+    assert outside.any()
+    np.testing.assert_array_equal(smooth[outside], hard[outside])
 
 
 def test_float32_state_stays_float32():

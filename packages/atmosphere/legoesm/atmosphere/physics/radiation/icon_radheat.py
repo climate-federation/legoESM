@@ -11,7 +11,7 @@ the net longwave flux.  ``radheat`` runs every step in between and
 * multiplies the stored shortwave transmissivities by the CURRENT insolation (:1971);
 * corrects the stored longwave net flux for the change of surface temperature since
   the radiation call, with a flux derivative that depends on column water vapour, on
-  the pressure distance to the surface and on the cloud water path above the level
+  the pressure distance to the surface and on the cloud water path below the level
   (:2048-2089);
 * turns the flux divergence into heating rates with the moist heat capacity of the
   layer, ``1 / (m (c_d + (c_v - c_d) q_v))`` (:1950, :2231-2234; ICON's call site passes
@@ -37,10 +37,10 @@ ICON's limiters and its regime switch are hard; here they are C1 in a band of re
   lies in the band of the slope factors or of the cloud-path clamp.  In the synthetic columns
   placed inside each band: 1.6e-3 W/m2 of longwave flux, 0.15 % of the slope-corrected shortwave
   (1.5 of 1056 W/m2, at the cap of 10), 0.07 % of the shading-only one.  The direct beam
-  ``MAX(0.1, q) - diffuse`` is smoothed one-sided: zero stays zero, so an overcast column keeps both
-  factors at exactly 1, and a beam below 1 % of the total loses at most 0.15 % of the total.  The slope
-  factor multiplies that loss by up to 9: at most -1.3 % of the surface shortwave, on a slope facing a
-  low sun.
+  ``MAX(0.1, q) - diffuse`` is smoothed one-sided: where ICON has none (an overcast column) both
+  factors stay exactly 1, and a beam below 1 % of the total loses at most 0.15 % of the total.  The
+  slope factor multiplies that loss by up to 9, on a slope facing a low sun: at most -1.3 % of the
+  surface shortwave, -2.6 % where the diffuse part is also within 1 % of the floor 0.1.
 * ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step from 15 to 15.303.  The two regimes are
   blended as results because their coefficients and exponents are far apart but their products
   differ by 0.02 % at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
@@ -128,7 +128,7 @@ _LWFAC1_MOIST_COEF = 1.677       # [-] tqv > 15
 _LWFAC1_MOIST_EXPONENT = -0.72
 _LWFAC1_DRY_COEF = 0.4388        # [-] tqv <= 15
 _LWFAC1_DRY_EXPONENT = -0.225
-_CLOUD_PATH_MIN = 1.008e-3       # [kg/m2] clamp of the cloud water path above a level (:2080)
+_CLOUD_PATH_MIN = 1.008e-3       # [kg/m2] clamp of the cloud water path below a level (:2080)
 _CLOUD_PATH_MAX = 0.30119        # [kg/m2]
 _ICE_PATH_WEIGHT = 0.2           # [-] weight of the ice path in that sum
 _CLOUD_LOG_OFFSET = 6.9          # [-] (:2085)
@@ -169,6 +169,15 @@ def _min(a, b, width):
     return fmin_gf10(a, b) if width == 0 else min_rel(a, b, width)
 
 
+def _max_from_below(a, b, width):
+    """C1 MAX that is exactly ``b`` for ``a <= b`` (:func:`_max` is above both operands there): ``b`` plus a
+    one-sided positive part of ``a - b``, exactly ``a`` above the same band; width 0 as in :func:`_max`."""
+    if width == 0:
+        return fmax_gf10(a, b)
+    d, scale = a - b, 0.5 * (jnp.abs(a) + jnp.abs(b))
+    return jnp.where(d >= width * scale, a, b + positive_part_rel(d, scale, width))
+
+
 class IconRadheatOutput(NamedTuple):
     """Outputs of :func:`icon_radheat` (ICON dummy argument in brackets); ``None`` = ICON
     does not write the field in this configuration.  Fluxes in W/m2, net = downward."""
@@ -196,7 +205,7 @@ class IconRadheatOutput(NamedTuple):
 
 
 def column_paths(qv, qc, qi, p_half):
-    """Column water vapour [..] and the cloud liquid and ice paths above each interface
+    """Column water vapour [..] and the cloud liquid and ice paths below each interface
     [.., nlev+1] (kg/m2) in ICON's order (:2048-2063): layer by layer from the surface
     upward, each layer ``q * ((p_below - p_above) / grav)``."""
     dpresg = (p_half[..., 1:] - p_half[..., :-1]) / constants.g_icon
@@ -243,14 +252,9 @@ def slope_factors(sw_trans_sfc, albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenit
     """``(shading_corr, slopeshade_corr)`` [..]: factors on the surface shortwave fluxes
     for horizon shading alone and for slope plus shading (:1999-2003)."""
     w = config.limiter_rel_width
-    floored = _max(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN, w)
-    if w == 0:
-        solrad = fmax_gf10(floored, trsol_dn_sfc_diff)
-    else:
-        # MAX(floored, diffuse) = diffuse + direct beam.  One-sided: without a direct beam (overcast) it is
-        # exactly the diffuse part, where the C1 MAX would create a beam and angle_ratio amplify it up to 10 times
-        beam, scale = floored - trsol_dn_sfc_diff, 0.5 * (floored + trsol_dn_sfc_diff)
-        solrad = jnp.where(beam >= w * scale, floored, trsol_dn_sfc_diff + positive_part_rel(beam, scale, w))
+    # one-sided: where ICON has no direct beam (solrad = diffuse, overcast) there is none here either; the two-sided
+    # C1 MAX would create one of 0.25 %, and angle_ratio multiplies it by up to 10
+    solrad = _max_from_below(_max_from_below(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN, w), trsol_dn_sfc_diff, w)
     angle_ratio = _min(cos_zenith_slope / _max(cos_zenith, _COS_ZENITH_MIN, w), _ANGLE_RATIO_MAX, w)
     direct = solrad - trsol_dn_sfc_diff
     shading_corr = (trsol_dn_sfc_diff + direct * shading_mask) / solrad
