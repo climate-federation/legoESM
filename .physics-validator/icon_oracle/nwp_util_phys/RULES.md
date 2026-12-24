@@ -42,13 +42,13 @@ fixtures are banked for both coefficient sets (1 = DWD, namelist default; 2 = IF
 | 71 | `nwp_dyn_gust` | port |
 | 116 | `calc_ustar` | port |
 | 140 | `nwp_con_gust` | port |
-| 166 | `virtual_temp` | not ported - replaced by repo `legoesm.thermo.density_temperature`; the difference is to be measured on `banked/virtual_temp.npz` (see OPEN 5) |
+| 166 | `virtual_temp` | not ported - replaced by repo `legoesm.thermo.density_temperature`; at most 2.9e-4 K apart on `banked/virtual_temp.npz` ("Stage B", OPEN 5) |
 | 263 | `swdir_s` | port |
 | 280 | `rel_hum` | port (percent, Exner input, ICON Tetens curve; neither inputs nor curve are those of `thermo.relative_humidity`) |
 | 310 | `rel_hum_ifs` (PRIVATE) | port, with the optional `MIN(100, rh)` clip of its field routine as an argument |
 | 346 | `compute_field_rel_hum_wmo` | not applicable - block and level loop over the elemental `rel_hum` |
 | 425 | `compute_field_rel_hum_ifs` | not applicable - block and level loop over `rel_hum_ifs` (its clip moves into the kernel) |
-| 517 | `vap_pres` | not ported - replaced by repo `legoesm.thermo.vapor_pressure_from_specific_humidity`; difference to be measured on `banked/humidity.npz` (see OPEN 5) |
+| 517 | `vap_pres` | not ported - replaced by repo `legoesm.thermo.vapor_pressure_from_specific_humidity`; at most 3.5e-5 apart, relative, on `banked/humidity.npz` ("Stage B", OPEN 5) |
 | 546 | `tracer_add_phytend` | port as a standalone kernel |
 | 848 | `inversion_height_index` | port |
 
@@ -371,14 +371,14 @@ GLM found the loop bounds pinned.
 Wrapper, stubs and state, the promotion control (7 predicted differences, 10 rejected plants), the
 round-5 fixes and the routine table: OK.
 
-### Where the reviews stand
+### Where the reviews stood at the end of stage A
 
 Codex: six rounds, each ending in FIX; this was the limit, so the stage is formally NOT CONVERGED.
 What the rounds found: no error in a banked oracle output, in the wrapper, the stubs or the
 state in any round; 20 findings about gates that were too weak or fixture cases that did not tell
 two ports apart, all fixed (one, round 1 no. 3, answered by vote W8 and a mask), and two
-corrections of this file. The fixes of round 6 have not been seen by codex (jobs 11922867 and
-the verification job named in HANDOFF show them running).
+corrections of this file. The fixes of round 6 (job 11922867) were
+confirmed by codex in the review of stage B.
 GLM: two rounds on the `tracer_add_phytend` fixtures, both FIX, all points that held fixed; a
 third request was refused five times by the service (HTTP 429, rate limit), so the last fixture
 set has no GLM verdict. GLM did not review the wrapper code (it cannot read files and the
@@ -464,7 +464,7 @@ Job 11932984, commit b5ec79fdc3: FIX, three points.
    by test and recorded in "Stage C".
 3. The tests missed both. HELD: tests added. Vapour can exceed its first kept part: true, vapour is a payer, not bounded.
 Not changed: bands collapse where ALL terms are zero (S2), the cone at zero wind (vote A10).
-codex has not seen commit c306cd3c77 and later.
+Commit c306cd3c77 and later ones were reviewed in stage D.
 
 ### Votes of stages B and C (author Claude / GLM / codex; prompts and answers `vote4_*`, `vote5_*`, `vote6_*`)
 
@@ -658,6 +658,14 @@ is the net water of the port's own clips, with what the smoothing adds. HELD, co
 slice an array that is too small but reads outside it, is taken over above. GLM's NIT: the pull request now says that the
 as-shipped numbers belong to the hard widths.
 
+### Round 11 (codex, commit 3f51900814, job 11938244): FIX, two sentences
+
+The pull request named "more than one block" as not covered for all routines; `virtual_temp` runs with two (HELD, the draft names
+the routines now). The water paragraph of "Stage C" still said "keeps ICON's numbers" without the hard limit (HELD, corrected).
+The author then read this file for sentences that later stages had overtaken: the two replaced routines were still "to be
+measured" in the scope table (measured in stage B), OPEN 2 was in the future tense, two notes named reviews as open that later
+rounds have done.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
@@ -723,8 +731,9 @@ What the smoothing does to invariants:
 - Water in `tracer_add_phytend`. RULE 0 of this repository asks for a closed budget with every clip routed to an
   explicit sink or source. ICON's routine does not do that: what vapour, rain and snow cannot pay is created silently
   (up to 1.6e-3 kg/m2/s on the fixtures with a 600 s step, job 11933393), and so is what
-  the last clip adds to negative transport noise. The port keeps ICON's numbers and RETURNS that amount as a fourth
-  result, `water_residual` [ncol, kg/m2/s, positive = created]: water after = water before + tendencies + residual, to
+  the last clip adds to negative transport noise. The port RETURNS the net water its own clips create or remove as a fourth
+  result, `water_residual` [ncol, kg/m2/s, positive = created]: at the hard limit, where its numbers are ICON's, that is
+  ICON's silent amount; at the default it also contains what the smoothing adds or removes (next points). Water after = water before + tendencies + residual, to
   1e-13 of the terms, in every column of the 19 tracer-update files and of 400 random columns near exhaustion, at both
   widths (`test_water_budget_closes_with_the_residual`; vote D1).
 - What the smooth default changes in that residual. In every split `pos + neg = x`, `neg <= MIN(0, x)`,
@@ -779,7 +788,7 @@ known.
    the oracle. Leaving it out is a scope decision.
 2. The `-fdefault-real-8` control is bitwise everywhere EXCEPT at two default-REAL sites of the
    Fortran (U1 `lapse_lim`, U2 the `1e-10` of `set_qni`), where it must and does differ. The port
-   will match ICON as built (float32 values at those two sites). If the promoted behaviour were
+   matches ICON as built (float32 values at those two sites). If the promoted behaviour were
    wanted instead, that would be a difference from ICON.
 3. `inversion_height_index` returns integer level indices selected by comparisons on traced state. Vote B5
    (3:0): the integer routine stays as ICON has it, and `inversion_level_weights` gives the differentiable
@@ -807,7 +816,7 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   logs, prompts and answers `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_util_phys/` (`jobids.txt`
   lists every job; `submit.sh <label> "<command>" ...` pushes, moves the job tree and submits).
 - Files: the module `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_util_phys.py`, its registration in
-  `param_collector.SPEC_MODULES`, `port/compare_port.py`, `port/smooth_gaps.py`, `tests/atmosphere/
+  `param_collector.SPEC_MODULES`, `port/compare_port.py`, `port/smooth_gaps.py`, `port/probe_operand_order.py`, `tests/atmosphere/
   test_icon_nwp_util_phys.py`, `test_icon_nwp_util_phys_smooth.py`, `icon_nwp_util_phys_smooth_gaps.json`, the
   oracle harness and `banked/`, `docs/icon_port/schemes/nwp_util_phys.json`.
 - Run the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha>
