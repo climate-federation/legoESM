@@ -264,6 +264,17 @@ def test_relative_switches_hard_limit_band_and_c1():
     assert float(g(0.0)) == 0.0 and abs(float(g(1e-7))) < 1e-4        # C1 at the one-sided join
 
 
+def test_min_rel_of_positive_operands_is_not_negative_and_wider_bands_raise():
+    """Width 2 is the largest band whose minimum of two positive operands stays >= 0 for every ratio."""
+    ratio = jnp.logspace(0, 6, 20001)
+    for a, b in ((1.0, ratio), (ratio, 1.0)):
+        assert float(jnp.min(min_rel(a, b, 2.0))) >= 0.0
+    for width in (2.0 + 1e-6, -1e-6, float("nan"), float("inf")):
+        for fn in (max_rel, min_rel):
+            with pytest.raises(ValueError, match=r"width must be in \[0, 2\]"):
+                fn(1.0, 1e6, width)
+
+
 def test_max_rel_gradient_is_finite_at_zero_operands():
     for w in (0.01, 0.1):
         g = jax.grad(lambda x: max_rel(x, 0.0, w))(0.0)
