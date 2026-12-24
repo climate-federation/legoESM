@@ -265,13 +265,15 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     qs = icon_aes_specific_humidity(
         tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], tl), pres)
     dq = qt - qs
-    tiny = jnp.finfo(qs.dtype).tiny                # default form only: qs underflows in float32 below 80 K
+    # default form only: smallest divisor; qs underflows in float32 below 80 K, and XLA turns (a / b) / qs
+    # into a / (b * qs), hence the margin 1 / eps above the smallest normal number
+    floor = jnp.finfo(qs.dtype).tiny / jnp.finfo(qs.dtype).eps
     gam = 1.0 / (1.0 + c["alvdcp"] * _dqsatdT(c, qs, tl))
 
     if cfg.itype_wcld == 1:
         zsigma = pres / ps[:, None]
         uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
-        qs_div = jnp.where(jnp.abs(qs) < tiny, tiny, qs) if sw.diff else qs
+        qs_div = jnp.where(jnp.abs(qs) < floor, floor, qs) if sw.diff else qs
         x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs_div) - uc) / (c["ucl"] - uc))))
         clc = x * x
         ql = qs * _ZCLWFAK
@@ -286,7 +288,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     if cfg.comparison_rel_width > 0:
         # minimum spread instead of ICON's grid-scale arm, the limit of this arm for sig -> 0; abs: qs is
         # negative where the vapour pressure exceeds p / o_m_rdv (270 K at 80 Pa; ICON does not call it there)
-        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs) + tiny)
+        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs) + floor)
     else:
         sig = jnp.where(grid_scale, 1.0, sig)      # these cells take the grid-scale arm below
     q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2

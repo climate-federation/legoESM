@@ -177,13 +177,14 @@ def test_float32_values_and_vjp(name):
     assert all(np.isfinite(np.asarray(v)).all() for v in vjp(jax.tree.map(jnp.ones_like, out))[0].values())
 
 
-@pytest.mark.parametrize("itype_wcld", [1, 2])
-@pytest.mark.parametrize("t,p", [(100.0, 1.0), (76.0, 100.0), (75.0, 1e5), (40.0, 100.0)])
-@pytest.mark.parametrize("qv", [0.0, 1e-18, 1e-9])
-def test_float32_vjp_at_a_tiny_saturation_humidity(itype_wcld, t, p, qv):
+@pytest.mark.parametrize("conf", [dict(itype_wcld=1), dict(itype_wcld=2), dict(itype_wcld=2, q_crit=0.6)])
+@pytest.mark.parametrize("t,p", [(100.0, 1.0), (78.5, 1e5), (76.0, 100.0), (75.0, 1e5), (40.0, 100.0)])
+@pytest.mark.parametrize("qv", [0.0, 1e-18, 1e-9, 1e-3])
+def test_float32_vjp_at_a_tiny_saturation_humidity(conf, t, p, qv):
     """100 K at 1 Pa: the spread is near 2e-20, whose square underflows in float32.  At 76 K one
-    per cent of the saturation humidity underflows itself, at 75 K and 40 K the humidity does."""
+    per cent of the saturation humidity underflows itself, at 75 K and 40 K the humidity does.  Under
+    jit, where XLA also multiplies divisors together."""
     x = {k: jnp.float32(v) for k, v in dict(t=t, qv=qv, qc=0.0, pp=p, p0=0.0, rcld=0.0, ps=1e5).items()}
     for out in ("clc", "clwc"):
-        v, g = jax.value_and_grad(lambda s: sg.cell("cloud_diag", s, dict(itype_wcld=itype_wcld))[out])(x)
+        v, g = jax.jit(jax.value_and_grad(lambda s: sg.cell("cloud_diag", s, conf)[out]))(x)
         assert np.isfinite(float(v)) and all(np.isfinite(float(d)) for d in g.values()), (out, v, g)

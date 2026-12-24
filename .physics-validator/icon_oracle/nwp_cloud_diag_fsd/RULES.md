@@ -372,7 +372,7 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
 | :195 | `dq > 0`: liquid water jumps by the factor `1 + clc_diag` | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
 | :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
-| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + the smallest normal number (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 abs(qs)` at the default tuning | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + a floor of the smallest normal number / eps (C1 max; votes G2, J1, K3, L3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 abs(qs)` at the default tuning | comparison; the join by limiter | 0.34; 3.8e-4 |
 | :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
 | :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
 | :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
@@ -495,9 +495,10 @@ geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
 | J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | A | A | A |
 | K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | A | A | A |
 | K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | A | A | A |
-| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | A | A | A |
+| K3 | spread underflow in float32 at 76 K: A add a floor; B document a lower temperature limit (size of the floor: L3) | A | A | A | A |
 | L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | - | - | - |
 | L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | - | - | - |
+| L3 | size of that floor: A smallest normal number / eps of the dtype (1e-31 in float32, 1e-292 in double); B the smallest normal number (NaN derivatives under `jit`, measured) | A | - | - | - |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -630,10 +631,13 @@ all its votes (rounds A-E above).
   gap table are unchanged (jobs 11933244, 11933245).
 
 * Round 1, GLM, port at 26e9f380bc (`reviewD1_port_glm.out`): FIX. Hard form: "No BUG. Checked term by term";
-  default form: "no kink reaches the output". Fixed: (1) in the relative-humidity branch the guard of the
-  saturation humidity covered 0 but not subnormal numbers: probe job 11934135 found non-finite derivatives
-  in 172 of 400 cells between 40.5 and 43 K (float64) and in 308 of 400 cells between 73 and 78 K (float32), none in the
-  Gaussian branch; the guard now covers every magnitude below the smallest normal number; (2) a negative
+  default form: "no kink reaches the output". Fixed: (1) non-finite derivatives of the relative-humidity
+  branch where the saturation humidity is subnormal: measured in 172 of 400 cells between 40.5 and 43 K (float64) and
+  in 308 of 400 cells between 73 and 78 K (float32), none in the Gaussian branch (probe job 11934135). The reason
+  GLM gave (an overflowing quotient) was not the cause: guarding subnormal numbers as well changed no count (job
+  11934142), and the same cells are finite without `jit` (job 11934172). Under `jit` XLA turns `(a / b) / qs` into
+  `a / (b * qs)`, and that product underflows. The smallest divisor of the default is now the smallest normal number /
+  eps (vote L3), and the float32 tests run under `jit`; (2) a negative
   `k_start` raises (vote L2); (3) the docstring's width of the cover ramp holds for the default tuning only: said so.
 * Round 1, GLM, tests at 26e9f380bc (`reviewD1_tests_glm.out`): SHIP, two RISKs and four NITs. Accepted: nothing
   compared the port with JAX's own `exp` and `pow` with ICON; measured in job 11933998, no array is off by more than

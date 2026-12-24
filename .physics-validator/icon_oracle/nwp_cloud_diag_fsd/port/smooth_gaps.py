@@ -164,7 +164,7 @@ SMOOTH_MUTANTS = {
     "rh floor": ("188 rh cover max 0", "x = _pos(sw, ", "x = fmax_gf10(0.0, "),
     "rh dq": ("195 rh dq > 0", "sw.cgt(dq > 0.0, qt, qs)", "dq > 0.0"),
     "sig cap": ("206 min sig_max", "_min(sw, _ZSIG_MAX, ", "fmin_gf10(_ZSIG_MAX, "),
-    "minimum spread": ("211 sig <= 0, sign(dq)", "cfg.comparison_rel_width * jnp.abs(qs) + tiny)", "1.0e-12)"),
+    "minimum spread": ("211 sig <= 0, sign(dq)", "cfg.comparison_rel_width * jnp.abs(qs) + floor)", "1.0e-12)"),
     "spread join": ("211 minimum spread joined to rcld", "_max(sw, sig, cfg", "fmax_gf10(sig, cfg"),
     "cover floor": ("216 cover max 0", "_pos(sw, clc_diag * (1.0 + q", "fmax_gf10(0.0, clc_diag * (1.0 + q"),
     "cover cap": ("216 cover min 1", "_min(sw, 1.0, _pos(", "fmin_gf10(1.0, _pos("),
