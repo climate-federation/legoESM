@@ -17,10 +17,12 @@ day of year (:344-358 = :642-658).
 This is ICON's arithmetic and evaluation order, bitwise equal to
 the compiled routines on the banked call sequences (``RULES.md`` there) when ``sin`` /
 ``cos`` / ``asin`` / ``atan2`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp``; with XLA's own functions the last bits differ.  It is a SECOND
-solar geometry next to ``radiation/solar.py`` (the run's one shared orbit,
-``driver/orbit.py``) and is wired nowhere; whether it stays is a coordinator decision
-recorded in ``RULES.md``.
+--xla_disable_hlo_passes=algsimp``; with XLA's own functions the last bits differ.
+
+DO NOT WIRE THIS MODULE INTO A MODEL.  It is a SECOND solar geometry next to
+``radiation/solar.py``, kept as a standalone kernel to compare with ICON.  A model run has one
+orbit, shared by every solar-geometry consumer (``driver/orbit.py``); a lane that uses
+``icon_radheat`` must take its zenith angle and insolation from that orbit.
 
 SAVE STATE.  Both routines keep the day of the last series evaluation and the solar
 constant computed then (the interval routine also the declination and the equation of

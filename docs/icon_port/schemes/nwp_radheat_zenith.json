@@ -10,7 +10,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "radiation/icon_zenith.py icon_cos_zenith_interval - cosine of the solar zenith angle over the radiation interval, izenith 0-6, solar constant at the time of year; bitwise on 8 banked call sequences (32 calls) with glibc sin/cos; selections kept exact (they depend on position and calendar only, vote S4), derivatives finite everywhere incl. poles; date decoding not ported (caller gives year, day of year, hour); wired nowhere; OPEN FOR COORDINATOR: second solar geometry next to the repo's one shared orbit (radiation/solar.py, driver/orbit.py)"
+   "note": "radiation/icon_zenith.py icon_cos_zenith_interval - cosine of the solar zenith angle over the radiation interval, izenith 0-6, solar constant at the time of year; bitwise on 8 banked call sequences (32 calls) with glibc sin/cos; selections kept exact (they depend on position and calendar only, vote S4), derivatives finite everywhere incl. poles; date decoding not ported (caller gives year, day of year, hour); standalone kernel, wired nowhere: any wiring has to use the repo's one shared orbit (radiation/solar.py, driver/orbit.py), not this second solar geometry"
   },
   {
    "file": "src/atm_phy_schemes/mo_radiation.f90",
@@ -20,7 +20,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "radiation/icon_zenith.py icon_cos_zenith_heat - cosine of the solar zenith angle at the heating step, cosine on the slope and horizon shading mask (islope_rad 1/3); bitwise on 10 banked call sequences (52 calls) with glibc sin/cos/asin/atan2; selections kept exact (vote S4), derivatives finite everywhere incl. poles; wired nowhere; same OPEN FOR COORDINATOR item as pre_radiation_nwp_steps"
+   "note": "radiation/icon_zenith.py icon_cos_zenith_heat - cosine of the solar zenith angle at the heating step, cosine on the slope and horizon shading mask (islope_rad 1/3); bitwise on 10 banked call sequences (52 calls) with glibc sin/cos/asin/atan2; selections kept exact (vote S4), derivatives finite everywhere incl. poles; standalone kernel, wired nowhere: any wiring has to use the repo's one shared orbit, as for pre_radiation_nwp_steps"
   },
   {
    "file": "src/atm_phy_schemes/mo_radiation.f90",
@@ -60,7 +60,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "radiation/icon_radheat.py icon_radheat - every-step shortwave/longwave fluxes and constant-volume heating rates from the stored transmissivities; bitwise on 14 banked cases with both smoothing widths 0 and glibc exp/log; smooth default (2 width fields) with recorded gaps, largest banked change 8.1e-3 W/m2 and 2.7e-3 K/day; the per-tile surface fluxes pflxsfcsw_t / pflxsfclw_t (:2093-2218) are NOT ported (surface comes from repo code, vote B3; OPEN FOR COORDINATOR); wired nowhere"
+   "note": "radiation/icon_radheat.py icon_radheat - every-step shortwave/longwave fluxes and constant-volume heating rates from the stored transmissivities; bitwise on 14 banked cases with both smoothing widths 0 and glibc exp/log; smooth default (2 width fields) with recorded gaps, largest banked change 8.1e-3 W/m2 and 2.7e-3 K/day; the per-tile surface fluxes pflxsfcsw_t / pflxsfclw_t (:2093-2218) are NOT ported (surface tiles belong to the repo's surface code, user decision; vote B3); wired nowhere"
   }
  ]
 }

@@ -1,7 +1,7 @@
 # ICON NWP radheat + solar zenith angle (mo_radiation.f90) — ForTress rules (CLAUDE.md RULE 6)
 
 State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage), STAGE B DONE (hard-form JAX port,
-bitwise), STAGE C DONE (smooth default, tests, records). The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
+bitwise), STAGE C DONE (smooth default, tests, records), STAGE D: see "Review record" and HANDOFF. The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
 (`icon_radheat`) and `icon_zenith.py` (`icon_cos_zenith_interval`, `icon_cos_zenith_heat`). Wired nowhere.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_radiation.f90` (sha256 7c5818df...,
@@ -443,8 +443,6 @@ defect or inherently unfailable test found"; its two remarks (the step ends at 1
 done in c9a08e9a22. Planted mutants of the smooth default: `RESULT mutants: 10 of 10 caught` (job 11932335 at
 c9a08e9a22, script `mutants_C.py` in the log directory). The final review is stage D.
 
-agy: not available on 2026-12-24.
-
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
@@ -454,23 +452,18 @@ Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. All VOTED; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
-## OPEN FOR COORDINATOR (big picture, not voted)
+## Coordinator answers (2026-12-24) and notes for a later wiring
 
-1. Zenith routines vs the repo's single shared orbit. `driver/orbit.py` states that every solar-geometry
-   consumer reads one orbit (`radiation/solar.py`, Berger 1978 / Kepler). ICON's routines use a Fourier series
-   in the day of year (declination, equation of time, Earth-Sun distance) and are not that formulation.
-   Either they become ICON-exact standalone kernels (a second solar geometry in the repository), or they are
-   marked "not ported - replaced by repo solar geometry" and stage B measures the difference against the banked
-   fixtures. The oracle serves both.
-2. radheat's per-tile outputs (`pflxsfcsw_t`, `pflxsfclw_t`). They are computed inside the atmospheric routine
-   from tile albedo, tile surface temperature and tile index lists. The user decision "no land model, only the
-   atmosphere" excludes surface-model code; whether these two outputs are ported (tile fields as plain inputs)
-   or left out ("surface comes from repo code") is not mine to decide. Fixtures cover them either way.
-3. The three RRTM driver routines are marked not applicable on the strength of scope vote V2i (RRTMG: never);
-   please confirm that reading.
+1. The zenith routines stay as standalone kernels. ANY WIRING HAS TO USE THE REPOSITORY'S ONE SHARED ORBIT
+   (`driver/orbit.py`, `radiation/solar.py`: Berger 1978 / Kepler), which every solar-geometry consumer reads, and not
+   `icon_zenith.py`: ICON's Fourier series in the day of year (declination, equation of time, Earth-Sun distance) is
+   another formulation, and one run must not carry two.
+2. radheat's per-tile outputs (`pflxsfcsw_t`, `pflxsfclw_t`) stay out: surface tiles belong to the repository's surface
+   code (user decision). The oracle and the bank keep them (NOT COMPARED).
+3. The three routines of the legacy RRTM driver are not applicable (scope vote V2i): confirmed.
 4. radheat consumes transmissivities normalised by the insolation (`trsolall` etc.); the routines that produce
    them belong to other schemes (`nwp_ecrad_interface_kernels`; `radiation_nwp` :1051-1061 for RRTM). Nothing
-   in this scheme produces radheat's inputs from a repo radiation solver.
+   in this scheme produces radheat's inputs from a repository radiation solver.
 5. The glue between the zenith routine and radheat at the call site (clipping `cosmu0` at zero and
    `flxdwswtoa = cosmu0 * zsct`, mo_nh_interface_nwp.f90:1839-1843) is in the interface file, not in this scheme.
 
@@ -506,4 +499,4 @@ submodule pins, file locations following the existing oracles.
 - OPEN: GLM's review of the hard port and the smooth forms. Look for `icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1.answer`,
   copy it to the log directory as `review_B2_glm.out`, answer its findings and record them above. Do not submit it again.
 - Next: stage D (final review by codex and GLM on one head, then the pull request).
-- OPEN FOR COORDINATOR: the five items above; none blocks stage D.
+- OPEN FOR COORDINATOR: nothing; the answers are above.
