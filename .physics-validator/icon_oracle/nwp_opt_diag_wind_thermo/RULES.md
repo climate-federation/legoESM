@@ -352,7 +352,7 @@ result is as before, its own tests pass unchanged (job 11945369: 248 passed). `p
 
 `tests/atmosphere/test_icon_wind_thermo_diag_smooth.py`: the recorded gap of every column (each width alone, and all; `icon_gaps`); every band column moves when the width of its switch is set to 0; `check_grads` and
 a finite, non-zero derivative through every switch, different from the one without the switch; a finite gradient of every output on all 400 columns, in float32 on two cases, and jit equal to eager; the limit of bands a million times
-narrower (random columns: the hard form to 1e-9); closed forms of the blends; C1 at 0 of the largest w, slope at a cover of 0; exact height limits; the base never above the inversion. The closed-form tests of `test_icon_wind_thermo_diag_oracle.py` run on the default and on the hard form.
+narrower (random columns: the hard form to 1e-9); closed forms of the blends; C1 at 0 of the largest w, slope at a cover of 0; exact height limits; the base never above the inversion. The closed-form tests of `test_icon_wind_thermo_diag_oracle.py` run on the default and on the hard form; `test_hard_form_close_to_a_threshold` holds the inputs inside a band, where only the hard form gives the closed form.
 
 ## Evidence (stage A)
 
@@ -427,11 +427,16 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 | 11946023 | 98a32fb04c | oracle, against the bank | `BITWISE (588 arrays)`, `ORACLE_JOB_DONE` |
 | 11946236 | c297279173 (origin/main) | `test_no_formula_reimpl.py` | `29 passed` |
 | 11946235 | tree of `git merge-tree` of 98a32fb04c and c297279173, no conflict, not a commit | ten rule-check files, `test_param_collector.py`, `test_icon_wind_thermo_diag_oracle.py` | `15841 passed, 4 skipped`, no failure |
+| 11946531, 11946532, 11946533 | 161e9d3d68 | smooth tests, hard-form tests, ten rule-check files | `101 passed`, `83 passed`, `1 failed, 15697 passed, 4 skipped` (the check below) |
+| 11947481 | c3732e4065 (merge base, main of that time) | `test_no_formula_reimpl.py` | `1 failed, 28 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` |
+| 11947482 | tree of `git merge-tree` of 161e9d3d68 and main 37ea1d1fd8, no conflict, not a commit | ten rule-check files, `test_no_bare_latent_heat.py` (new on main), `test_param_collector.py`, `test_param_bounds_agree.py`, the hard-form tests | `19294 passed, 3237 skipped`, no failure |
+| 11947483 | the same tree | smooth tests, both test files of `icon_nwp_util_phys` | `304 passed` |
 
 ### Rule check that is red here
 
-`test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on this branch for `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`. The branch does not touch them; they are as
-in its merge base c3732e4065. It is NOT red on origin/main any more: 02d0f971c6 (2026-12-24) repaired both files. It goes away when main is merged; stage C may not merge main a second time.
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green on main. It names `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`. The branch
+does not touch them; they are as in its merge base c3732e4065, which was origin/main when stage B merged it and is red itself (job 11947481: `1 failed, 28 passed`, the same test). 02d0f971c6 (on main since 2026-12-25) repaired both
+files. The branch may not merge main a second time (coordinator, 2026-12-24 19:42). The tree that `git merge-tree` makes of the branch and main 37ea1d1fd8 has no conflict and passes this check and all others (job 11947482).
 
 ## UNCOVERED
 
@@ -577,6 +582,17 @@ the code of round 2) and `_3` (`reviewC3_glm.txt`).
 | C32 | roots of the LPI from the product of the shares for all shares (A) / other (B); prompt `reviewC4_*.md`, codex job 11946160, GLM request `_4` | A | A | A | A |
 | C33 | the tolerance 1e-3 of C30 is of the size of the slope vector, not of each component: along an argument with slope 0 only the curvature of the band is left, 8e-6 of the slope (A) / other (B) | A | A | A | A |
 
+Fifth vote, on choices that had been made without one: prompts `voteC5_codex.md` and `voteC5_glm.md`; codex job 11947492 (`voteC5_codex.out`), GLM queue request `nwp_opt_diag_wind_thermo_voteC_5` (`voteC5_glm.txt`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C34 | planted change `ceiling_accumulated` (variant 2 fed with the plain cover) in the place of `ceiling_total_tie`, which became the same edit as `ceiling_tie` when both variants got one comparison (A) / 53 changes (B) | A | A | A | A |
+| C35 | two closed-form tests of stage B moved out of the smoothing bands, helicity 59 to 58 m2/s2 and a pressure to the middle of its layer (A) / in addition the old inputs for the hard form (B): without them two checks close to a threshold were lost | A, then B | A | B | B, `test_hard_form_close_to_a_threshold` |
+| C36 | w placed 0.0642 and 0.0984 of its band below 0.5 m/s, so that the share (1 + x)/4 lies 0.30 and 0.68 of its band below 0.5 (A) / other values (B) | A | A | A | A |
+| C37 | columns added to `thresholds` in stage A: clear-sky irradiances 119.998, 120.0, 120.003 and 171, 185, 200, 222, 229 W/m2, all inside the ramps 120 +- 0.005 and 200 +- 30; w = 0.5 m/s and one ulp less in the dry cell beside a storm; third wind-shear height 11625 m instead of 6000 m (A) / other values (B) | A | A | A | A |
+
+The prompt called some irradiances of C37 "beside" the ramp; codex corrected this from the code.
+
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
 | round | reviewer | commit | verdict | findings and what was done |
@@ -657,7 +673,7 @@ GLM (`reviewB2_glm.txt`; it saw the changed functions but for `icon_visibility`,
 Round 4. codex on commit c1f5008537 (job 11943754, `reviewB4_codex.out`): SHIP. The module, the tests and the comparison script are those of 574e6cd6fb; later commits change this file and the JSON only.
 ## OPEN FOR COORDINATOR
 
-- May stage D merge origin/main once more? It is 83 commits ahead (c297279173), merges without conflict, and clears the one red rule check.
+- One rule check is red from the branch's old base and green on main ("Rule check that is red here"); it goes away with the merge. Nothing to decide, unless a second merge of main is wanted before that.
 - Stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; main was merged once with the coordinator's permission, see "Evidence (stage B)".)
 
 ## HANDOFF
@@ -679,5 +695,5 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage D (adversarial review by codex and GLM on the final head, pull request). One rule check is red on the branch, `test_no_canonical_formula_reimpl[exner_potential_temperature]`; main has repaired it, merging main clears it ("Rule check that is red here").
+Next: stage D (adversarial review by codex and GLM on the final head, pull request). One rule check, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, is red from the branch's old base and green on main ("Rule check that is red here"); do not merge main for it.
 Open votes: none.

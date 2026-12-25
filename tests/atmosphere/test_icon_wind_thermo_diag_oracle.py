@@ -4,6 +4,7 @@ Fixtures, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_o
 The bitwise runs are subprocesses with ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'``, x64
 and glibc ``exp`` / ``log`` / ``sin`` / ``asin`` / ``pow``.
 """
+import functools
 import importlib.util
 import os
 import subprocess
@@ -127,10 +128,13 @@ TEMP = 300.0 - 6.5e-3 * Z                                  # 0 C at 4131 m, -20 
 PRES = 1.0e5 * jnp.exp(-Z / 8000.0)
 
 
+HARD = wt.IconWindThermoDiagConfig(**wt.ICON_WIND_THERMO_DIAG_HARD_LIMIT)
+
+
 @pytest.fixture(params=["default", "hard"])
 def config(request):
     """The smooth default and ICON's hard form: outside the smoothing bands both are the closed form."""
-    return wt.IconWindThermoDiagConfig(**(wt.ICON_WIND_THERMO_DIAG_HARD_LIMIT if request.param == "hard" else {}))
+    return HARD if request.param == "hard" else wt.IconWindThermoDiagConfig()
 
 
 def close(x, value):
@@ -184,10 +188,21 @@ def test_cell_tracks(config):
     assert wt.icon_w_ctmax(Z, rising, 0.0, config) == 20.0 and wt.icon_w_ctmax(Z, rising, 30.0, config) == 30.0
 
 
+def test_hard_form_close_to_a_threshold():
+    """Inputs inside the bands of the smooth default, where only the hard form gives the closed form."""
+    helicity = functools.partial(wt.icon_updraft_helicity_max, Z_HALF, 2.0 * ONE_HALF, -0.01 * ONE, 2000.0, 5000.0, 59.0)
+    close(helicity(HARD), -60.0)
+    assert helicity() != helicity(HARD)
+    for nlev, want in ((3, 0.0), (4, -6.5e-3)):                                # 1 Pa below the top level
+        low = slice(-nlev, None)
+        rate = functools.partial(wt.icon_lapse_rate, TEMP[low], PRES[low], Z[low], PRES[-4] + 1.0, PRES[-3])
+        close(rate(HARD), want)
+        assert (rate() != rate(HARD)) == (nlev == 4)
+
+
 def test_of_two_equal_maxima_icon_keeps_the_lower_one():
-    hard = wt.IconWindThermoDiagConfig(**wt.ICON_WIND_THERMO_DIAG_HARD_LIMIT)
     zeros = (-ONE_HALF).at[jnp.array([10, 12])].set(jnp.array([0.0, -0.0]))
-    assert jnp.signbit(wt.icon_w_ctmax(Z, zeros, -2.0, hard)) and not jnp.signbit(wt.icon_w_ctmax(Z, zeros[::-1], -2.0, hard))
+    assert jnp.signbit(wt.icon_w_ctmax(Z, zeros, -2.0, HARD)) and not jnp.signbit(wt.icon_w_ctmax(Z, zeros[::-1], -2.0, HARD))
 
 
 def test_updraft_duration(config):
