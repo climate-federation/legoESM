@@ -7,8 +7,7 @@ height, running averages of fluxes, winds, gusts and turbulent kinetic energy. N
 Standalone kernels, nothing is wired.
 
 Oracle: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0.
-Status (2026-12-24): compiled oracle and fixtures (stage A), hard-form JAX port, bitwise on the bank (stage B), and the smooth differentiable default
-with its tests (stage C) are finished. Next: review by codex and GLM, pull request (stage D).
+Status (2026-12-25): compiled oracle and fixtures (stage A), hard-form JAX port, bitwise on the bank (stage B), smooth differentiable default with its tests (stage C), and review of the whole branch by codex and GLM (stage D).
 
 Port: `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py`, one function per quantity (vote R1). "Bitwise" below always means:
 fp64, on the CPU, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and glibc's `exp`, `log`, `cos` in place of JAX's.
@@ -117,7 +116,7 @@ change the comparison fails in exactly the listed calls. "Fails if" is the known
 
 | id | Fortran pattern (lines) | guard | JAX emission | evidence, and when it fails |
 |---|---|---|---|---|
-| D1 | `MAX` / `MIN` with two arguments: 43 compiled instructions in `mo_nwp_diagnosis.f90` (without the dead arm; its variant build has 12 more, the gust functions of `mo_util_phys.f90` 7) | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site | `icon_switches.fmax_gf10` / `fmin_gf10(destination, source)` at each of the port's 30 sites (repeated statements share one; 31 in stage B, before the MIN(t_g, t_s) became two tests), order from `banked/minmax_sites.txt` | swapping one site at a time (`--sites`, job 11943193): only `MAX(0, net - dif + up)` (:634, :675, :680, :848, :888, :893, one line of the port) is observable, by 8 calls (+0 / -0). The order of the others rests on the disassembly alone; it matters only for signed zeros and NaN |
+| D1 | `MAX` / `MIN` with two arguments: 43 compiled instructions in `mo_nwp_diagnosis.f90` (without the dead arm; its variant build has 12 more, the gust functions of `mo_util_phys.f90` 7) | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site | `icon_switches.fmax_gf10` / `fmin_gf10(destination, source)` at each of the port's 31 sites (repeated statements share one), order from `banked/minmax_sites.txt` | swapping one site at a time (`--sites`, job 11943193): only `MAX(0, net - dif + up)` (:634, :675, :680, :848, :888, :893, one line of the port) is observable, by 8 calls (+0 / -0). The order of the others rests on the disassembly alone; it matters only for signed zeros and NaN |
 | D2 | `time_avg(old, new, w)` (`mo_statistics.f90` :2544) | real(8) | `(1 - w) * old + w * new` | mutant "average as old + w (new - old)" |
 | D3 | `x * r_sim_time`, `r_sim_time = 1 / MAX(1e-6, t)` (:167) | | multiply by the reciprocal | `stat_*` |
 | D4 | `MERGE(a, b, mask)` (:399, :1366) | no side effects in the arguments | `jnp.where` | `stat_*_all`, `moist_*` |
@@ -158,7 +157,10 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 - MIN / MAX with a limit: `max_rel` / `min_rel`, C1 on both sides, band `w (|a| + |b|)`, never below MAX, never above MIN, off by a quarter of a per cent at the tie.
 - `MAX(0, x)`: C1 positive part, 0 for `x <= 0`, exact from the end of the band on, at most 4/27 of the band below. The band of the direct shortwave is 1 % of the norm of its three terms, with a floor of 1e-10 W/m2 under the norm.
 - Larger of two model values: `old +` C1 positive part of `(new - old)`, band `w (|old| + |new|)`: between `old` and MAX, at most 4/27 of the band below MAX. With `max_rel` a running maximum fed
-  with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K.
+  with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K. Where the result is fed back, `old` must be the value so far: in the overlap loop
+  the cover of everything above (vote U1); with the layer as `old` the cover sank level by level. The hard form keeps ICON's compiled operand order there.
+- Smaller of two model values: `-larger(-old, -new)`, exact where `old` is the smaller one and at the tie. Used where the tie is a common state: overlap parameter, `old` = the exponential (thin layers of equal cover,
+  ratio 1; vote V1), and limit of the total cover, `old` = the root (overcast sky, 1 and 1; vote U2).
 - Searches: the weights of the levels go through ICON's search; the possible answers have weights that sum to 1. For the 0 C level the state is "no crossing yet, last level below 0 C" and
   "no crossing yet, last level not below". The tests compare each search with an enumeration of all outcomes of independent tests.
 - Two interpolations divide by the difference of neighbouring levels, which can be 0 or negative when both lie in a band: the difference `d` is replaced by `w/2 + d^2 / (2 w)` for `0 < d < w` and `w/2`
@@ -174,10 +176,10 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 | `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the norm of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.14 W/m2 |
 | gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s (0.33 m/s in `gusts_3_t480`, where the gust is above 130 m/s) |
 | gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_edges_nolimit` | 0.070 m/s |
-| overlap parameter :1330: `MIN(exp, ratio)`; `MAX(1e-7, clc)` | `min_rel`; `max_rel` | `limiter_rel_width` | `overlap_min`; `layer_floor` | 1.3e-4; 1.7e-11 |
-| `MAX(clc, cover above)` :1326, :1337, :1343, :1349 | larger of two | `positive_part_rel_width` | `layer_larger` | 1.0e-3 |
+| overlap parameter :1330: `MIN(exp, ratio)`; `MAX(1e-7, clc)` | smaller of two, from the exponential; `max_rel` | `positive_part_rel_width`; `limiter_rel_width` | `overlap_min`; `layer_floor` | 3.0e-4; 1.7e-11 |
+| `MAX(clc, cover above)` :1326, :1337, :1343, :1349 | larger of two, from the cover above | `positive_part_rel_width` | `layer_larger` | 1.0e-3 |
 | calibration :1366, :1368 `MIN(factor cover, power)`; `LOG(MAX(1e-7, cover))` | `min_rel`; `max_rel` | `limiter_rel_width` | `calib_low`, `calib_mid`; `sum_floor` | 2.6e-4, 3.3e-4; none (below) |
-| :1370 `MAX(1e-7, sum)`; :1371 `MIN(factor, root)`; `MAX(0.05, clct)` | `max_rel`; `min_rel`; `max_rel` | `limiter_rel_width` | `sum_floor`; `total_root`; `root_floor` | 1.8e-10; 8.9e-4; none (below) |
+| :1370 `MAX(1e-7, sum)`; :1371 `MIN(factor, root)`; `MAX(0.05, clct)` | `max_rel`; smaller of two, from the root; `max_rel` | `limiter_rel_width`; `positive_part_rel_width`; `limiter_rel_width` | `sum_floor`; `total_root`; `root_floor` | 1.8e-10; 2.1e-3; none (below) |
 | dry parcel :1634: buoyancy > 0; humidity below saturation | step in K; step over 1 % of the two humidities' sum | `temperature_width_K`; `comparison_rel_width` | `buoyancy_first`, `buoyancy`; `saturation` | 179 m, 179 m; 179 m (layer 200 m) |
 | 0 C crossing :1677 | step of `273.15 - T`, search, interpolation | `temperature_width_K` | `zero_nose`, `zero_node`, `zero_none`, `zero_flat`, `zero_thin` | 1198, 4.8, 44, 845, 246 m |
 | extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part over 0.1 K / (6.5 K/km) = 15 m | `temperature_width_K` | `extrapolated` | 2.2 m |
@@ -195,11 +197,28 @@ Two floors decide nothing at ICON's settings (vote S10): `SQRT(1 / MAX(0.05, clc
 `LOG(MAX(1e-7, cover))` belongs to the arm of the MIN that is a thousand times larger there. They are smooth all the same; a test shows that they leave no gap, another differentiates the limiter itself there.
 
 Exact in the default form because they do not depend on traced state (vote S6): `lcalib_clcov`, `itype_hzerocl`, `lflux_avg`, `itune_gust_diag`, the interval tests and the floors on time, `k400`, `k800` (set from the reference
-pressure), `ktop_envel` and the mountain mask (static orography), sea / land masks, `z < 3000 m` (nominal heights), the surface height in `MIN(0, z_ifc)`, the caps of the dry top at 3000 m and at the convective base (heights), convective
-depth < 100 m and `hbas_con /= -500` (heights at integer level indices). `mbas_con`, `mtop_con`, `locum` are integers and a flag from the convection scheme: inputs without gradient.
+pressure), the mountain mask (static orography), sea / land masks, `z < 3000 m` (nominal heights), the surface height in `MIN(0, z_ifc)`, the caps of the dry top at 3000 m and at the convective base (heights), convective
+depth < 100 m and `hbas_con /= -500` (heights at integer level indices). `mbas_con`, `mtop_con`, `locum` (convection scheme) and `ktop_envel` (sub-grid orography scheme) are integers and a flag:
+inputs without gradient (vote U4). In ICON they depend on the state; `ktop_envel` follows from wind and stability (`mo_sso_cosmo.f90` :989-1015). So the flag -500 and the cap of the dry top at the convective base stay jumps.
 
-Invariants: covers in [0, 1] (to 4 rounding errors, as ICON's own sum); running extremes monotone, between the old value and ICON's; global = diffuse + direct shortwave at every width; -999 exactly where ICON writes it.
-None is broken by the smooth form.
+Invariants kept: covers in [0, 1] (to 4 rounding errors, as ICON's own sum); running extremes monotone, between the old value and ICON's; global = diffuse + direct shortwave at every width; -999 exactly where ICON writes it.
+Broken inside the bands (vote U7): a cover, before the calibration, can lie below the cover of one of its layers, by at most 4/27 % of the sum of the two (0.003); global - upward = net shortwave, which ICON keeps wherever its direct flux is
+not cut at 0, misses by the gap of the direct flux.
+
+### Many levels in one band
+
+The table above has one level per column in a band. The tests of a search count as independent (vote S3, kept by vote V2), so with many levels in one band at once the first of them wins almost surely; the covers lose or gain a little at
+each level. `port/many_levels.py`, job 11947517 (ICON = the hard limit):
+
+| columns | ICON | default |
+|---|---|---|
+| 0 C level, melting layer from 1000 to 1500 m, ten levels 0.05 K (0.01 K) below 0 C | 1000 m | 1446 m (1498 m); ICON itself jumps to 1500 m when the layer warms by that much |
+| 0 C level, 20 levels of 25 m, all 0.05 K (0.01 K) below 0 C | none: surface height 12 m | 425 m (128 m), a level that ICON finds at no temperature of such a column |
+| modified cover, ten layers of cover 0.495 | 0 | 0.4945 (ICON 0.5 for cover 0.5) |
+| total cover, 90 layers of 25 m, cover falling from 1.0 by 0.001 per layer | 1.0000 | 1.0000 (0.9128 before review round 1 of stage D, job 11947020) |
+| total cover, 90 layers of 10 m, cover 0.5 in each | 0.5996 | 0.5996 (0.5025 before, job 11947328) |
+| total cover, 4000 random profiles of 90 layers, 25 m (100 m) | | gap -0.005 to +0.003 (-0.003 to +0.003) |
+| the same after a search for the worst column | | -0.021 (-0.006): the cover grows downward in every layer at the rate at which the overlap decays |
 
 ## Evidence (stage A)
 
@@ -287,6 +306,23 @@ Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522)
 
 The searches are also checked without the port's formulas: 20 random columns each with up to 7 levels inside the bands, against the mean over all outcomes of independent tests (`itertools.product`), for the 0 C level, the
 boundary-layer height, the modified cover and the dry top.
+
+## Evidence (stage D)
+
+| job | commit | what it shows |
+|---|---|---|
+| 11946416 to 11946426 | 8db990d88d | after the merge of main (bed73d6e67): 613 of 613 bitwise (eager and `jit`), 21 of 21 mutants, 583 and 325 of 613 as shipped, 331, 20 and 351 passed (the last with numpy's AVX-512 loops off), 1867 of 1867, rule checks 8332 and 7435 passed, none failed: the formula check is green with today's main |
+| 11946998 | 8db990d88d | fresh columns: the 52 calls with every random seed shifted by 1000, 2000 and 3000, through the compiled ICON and the port: `613 arrays of 52 calls, 613 BITWISE, 0 differ` three times |
+| 11947020, 11947135, 11947328 | module of 8db990d88d and drafts of the next | the gaps that add up (review round 1): total cover 0.91 where ICON has 1.00 |
+| 11947442 | 7390ed8fe2 | bank with the moved band columns; only `band_moist.npz` and the switch labels in `meta.json` changed |
+| 11947459 | 770028b379 | gap table: only `clct`, `clch`, `clcm`, `clcl` moved; largest 0.0029 |
+| 11947493 | d9650bc618 | hard limit of the changed module: 613 of 613 bitwise, `jit=False` and `jit=True` |
+| 11947495, 11947496 | d9650bc618 | `RESULT mutants 21 of 21 caught in exactly the expected calls`; `RESULT sites 31, of which 1 observable on the bank` |
+| 11947497 | d9650bc618 | as shipped: 583 and 325 of 613 bitwise, largest difference 5.6e-16 of the array's largest value |
+| 11947498, 11947499 | d9650bc618 | smooth tests `337 passed`, hard tests `23 passed` |
+| 11947500, 11947501, 11947505 | d9650bc618 | rule checks `8332 passed`, `7435 passed`, layout, imports and names `3724 passed`, no failure |
+| 11947694 | d9650bc618 | 22 tests pass on the port and fail on one planted change each, among them the four of review round 1 and the three level indices |
+| 11947504 | d9650bc618 | oracle rebuilt, all gates, 1867 of 1867 items of the new bank |
 
 ## UNCOVERED
 
@@ -376,7 +412,29 @@ Round T (2026-12-24, after review rounds 1 to 5 of stage C, all A; GLM's letters
 | T7 | names and signatures added in stage C: `NWP_DIAGNOSIS_WIDTH_FIELDS`, `port/smooth_gaps.py`, the smooth test file and its table, the configuration as first argument of `cloud_depth`, `modified_cloud_cover`, `boundary_layer_height`, bank files `band_*`: A fine; B other | A | A | A | A |
 | T8 | band columns placed or moved after vote S11: `zero_none` on ground at 700 m, `buoyancy_first` with the surface at -20 m (a fallback of 0 m would hide a wrong weight), `extrapolated` with the 0 C level p x 15.4 m above sea level, direct shortwave net 50 + 0.99 p, down 80, up 30 W/m2: A fine; B other | A | A | A | A |
 
-Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
+Round U (2026-12-25, stage D, asked with review round 1; Claude's picks in `voteU_claude.txt` were written first, no code existed). Letters of codex in `reviewD1_codex.out`, of GLM in `reviewD1_glm.answer.txt`.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| U1 | overlap loop, larger of layer and cover above: A `old` = the cover so far; B other | A | A | A | A |
+| U2 | overcast sky, `MIN(factor, root)` at its tie gave 0.9975: A keep and state it; B one-sided, exact at the tie; C other | B | B | B | B |
+| U3 | `cloud_cover`, `column_integral`, `dry_convection_top` with a level index below 1: A the ValueError of vote R13, one helper; B leave | A | A | A | A |
+| U4 | `ktop_envel` is not static orography: A stays an integer input, texts corrected; B other | A | A | A | A |
+| U5 | test of U1: falling covers equal to ICON's to 1e-12, a rising one between ICON's - 0.003 and ICON's: A fine; B other | A | A | A, and layers of equal cover | A, with codex's row |
+| U6 | settings of older tests that no vote named: column of the stopped parcel (layers of 1 and 25.5 km, 290 K); level values drawn in the four enumeration tests (3 K, 0.02 to 0.08 K below 0 C; Ri / 0.28 = 0.5, 2, 1.004 to 1.016; cover 0.1, 0.9, 0.492 to 0.498; buoyancy +-1, 0.03 to 0.07 K); the calls each of the 8 mutants of the smooth form must move; 1e-12 as "no gap" when a gap is attributed to one width: A fine; B other | A | A | A | A |
+| U7 | broken invariants (cover below a layer's own, net shortwave) named in docstring and here: A fine; B other | A | A | B: the second only where ICON does not cut the direct flux | A, in codex's wording |
+
+Round V (2026-12-25, stage D, on findings of review round 1; codex proposed V1 and V3 there; Claude's picks in `voteV_claude.txt`; asked with review round 2).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| V1 | overlap parameter `MIN(exp, ratio)`: A one-sided, exact where exp <= ratio (layers of equal cover); B two-sided as before; C other | A | pending | pending | |
+| V2 | many levels in one band: A keep the independent tests of vote S3, state the consequences with numbers; B one common random threshold for all levels of a column (keeps an isothermal column free of crossings, but its weights are minima over levels and have kinks where two levels are equally warm); C other | A | pending | pending | |
+| V3 | limiter test: at least 2 of the 4 places must have a derivative more than 0.01 from the hard form's (a hard MAX passed before): A fine; B other | A | pending | pending | |
+| V4 | names and settings added in stage D: `_smaller`, `_index`, `port/many_levels.py` (prints only; profiles, seed 0, 400 steps), tests `test_overlap_gaps_do_not_add_up_over_the_levels`, `test_an_overcast_sky_stays_overcast` (to 4 rounding errors), band columns `overlap_min` and `total_root` at 0.2, 0.4, 0.6, 0.8 of the one-sided band, `layer_larger` with the lower layer larger: A fine; B other | A | pending | pending | |
+Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12); 1e-12, 0.003 (U5); 0.01 (V3).
+
+Choices of all stages: VOTED, in the tables above. ASKED (user): atmosphere only (Scope). UNASKED: none.
 
 ## Review record
 
@@ -505,6 +563,27 @@ require the complete set of outputs too.  On that difference (commit adb036caee)
 
 The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 
+### Stage D, the whole branch
+
+Round 1 (commit 8db990d88d; codex job 11947128, `reviewD1_codex.out`; GLM `reviewD1_glm.answer.txt`). Both: FIX. Before the prompts were sent the reviewer who took over the branch had found U1 to U4 and U7; they were in the prompts.
+
+| finding | by | settled |
+|---|---|---|
+| overlap loop: the smooth cover so far sinks towards the layer's at every level, 0.913 against 1.000 in 90 layers of 25 m | stage D, confirmed by both | true; vote U1, new test, bank and gap table renewed |
+| overcast sky gives 0.9975 | stage D, both | true; vote U2, new test |
+| overlap parameter: thin layers of equal cover sit inside the two-sided band at every level | codex | true: 0.5025 against 0.5996 (90 layers of 10 m, cover 0.5); one-sided now, vote V1, new test |
+| a column that is everywhere just below 0 C gets a 0 C level; ten layers of cover 0.495 count as significant cloud | codex | true, a consequence of independent tests (vote S3); numbers in "Many levels in one band" and in the docstring, vote V2 |
+| level index 0 slices from the wrong end | stage D, both | true for the integral (silent); the other two stop with an unclear shape error; vote U3, three test cases |
+| the band of U2 is not only near an overcast sky | codex | true (cover 0.53 with calibrated layers can be in it); no text says so |
+| the limiter test passes with a hard MAX at the floor 0.05 | codex | true; the test compares with the hard form's derivative now, vote V3; it fails with the hard MAX (job 11947694) |
+| "None is broken" and `ktop_envel` as static orography | stage D, codex | true; votes U4, U7 |
+| handoff still asks for the merge | codex | done; text renewed |
+| `start=True` returns no averaged flux | GLM | right as it is: ICON's starting step writes only the extremes (:279-330); bitwise on `stat_start`, `stat_start_all` |
+| the same tie in the cloud depth (exactly 700 hPa) and in the gust limit | GLM | true, at most 0.25 %; the docstring excepts two-sided MIN and MAX from "ICON's answer at the tie", and these ties are single points, not a common state |
+| the flag -500 and the 100 m test stay jumps | GLM | true; they are tests on integer indices; said in the switch section now |
+| `ktop_envel` = 1 wraps | GLM | known (D20), the docstring asks for at least 2; an array cannot be checked under `jit` |
+| the sign of the standard lapse rate is not asserted | GLM | a constant of `constants.py`, -6.5e-3 K/m |
+
 ## OPEN FOR COORDINATOR
 
 1. Top of dry convection over high ground: ICON writes 0 m above sea level where there is no dry convection, so the differentiable default passes through heights below the surface where the parcel is buoyant by less than 0.1 K at the
@@ -513,12 +592,9 @@ The mutant "dry top: not found not counted" was not noticed by the band columns,
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B and C are done; evidence by job in the three tables above.
+Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B, C are done, stage D is in its review rounds; evidence by job in the tables above.
 
-Next (stage D): review of the whole branch by codex and GLM, pull request.
-- `icon_port_jobs/scope2/nwp_diagnosis_column/final.sh` submits the whole verification set on the commit of the job tree (11 jobs; all but the AVX-512 one are through in 5 minutes, that one in 14: hard form, mutants, sites, as shipped, both test files, rule checks,
-  planted changes, AVX-512 off, oracle rebuild).
+- `origin/main` was merged once, on 2026-12-24 (bed73d6e67, main at 8816cc2c40), as the coordinator allows; the only change it needed was the new place of `column_mass_integral` in `compare_port.py --replaced`.
+- `icon_port_jobs/scope2/nwp_diagnosis_column/finalD.sh` submits the whole verification set on the commit of the job tree (12 jobs; the AVX-512 one takes 14 minutes, the others up to 6).
 - Moving a band column means: edit `fixtures.py`, run the oracle job, copy `band_*.npz`, `meta.json` and `manifest.txt` from its output directory into `banked/`, run `port/smooth_gaps.py` for the gap table.
 - The smooth tests take about 4 minutes on 4 cores (the table 1 minute, the mutants of the smooth form 2 minutes), the hard ones 3 to 4 minutes.
-- `origin/main` was not merged into this branch, and it has to be before the pull request can go in: main moved `legoesm.diagnostics.column_integrals` to `legoesm.core.column_integrals` (commit 9c93d66307), which
-  `compare_port.py --replaced` imports, so `test_repository_overlap_functions_against_icon` fails on the merge result as long as that line has the old path. Merge once (brief, section 10), change the import, rerun.
