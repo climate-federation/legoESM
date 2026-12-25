@@ -4,6 +4,7 @@ Every call banked in .physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/banke
 comparison needs glibc's exp / log10 / sin and fixed XLA flags, so it runs in a subprocess (port/compare_port.py): once
 jitted, where XLA sets 20 extreme-UV values below 1e-295 K/s to 0, and once with numpy in place of XLA, without exception.
 """
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -20,18 +21,20 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "upatmo_rad_srbc_euv_no"
 BANK = PV / "banked" / "fixtures"
-# arrays compared, calls refused, and cells whose band sum is subnormal in ICON and 0 in XLA
-CASES = dict(tables=(6, 0, 0), srbc_layer_column=(5, 0, 0), srbc_column_above=(5, 0, 0), srbc_edges=(6, 0, 0),
-             srbc_options=(23, 4, 0), srbc_zero_column=(5, 0, 0), euv_columns=(9, 0, 18), euv_single_gas=(1, 0, 0),
-             euv_edges=(2, 0, 2), euv_options=(24, 0, 0), euv_errors=(0, 3, 0), euv_flux=(39, 0, 0), euv_flux_sq=(3, 0, 0),
-             euv_flux_sq_error=(0, 2, 0), no_columns=(1, 0, 0), no_edges=(1, 0, 0), no_options=(10, 0, 0))
+# arrays compared; calls refused (invalid solar option); calls accepted that have no defined result in ICON (invalid orbit);
+# cells whose band sum is subnormal in ICON and 0 in XLA
+CASES = dict(tables=(6, 0, 0, 0), srbc_layer_column=(5, 0, 0, 0), srbc_column_above=(5, 0, 0, 0), srbc_edges=(6, 0, 0, 0),
+             srbc_options=(23, 4, 0, 0), srbc_zero_column=(5, 0, 0, 0), euv_columns=(9, 0, 0, 18), euv_single_gas=(1, 0, 0, 0),
+             euv_edges=(2, 0, 0, 2), euv_options=(24, 0, 0, 0), euv_errors=(0, 3, 3, 0), euv_flux=(39, 0, 0, 0),
+             euv_flux_sq=(3, 0, 0, 0), euv_flux_sq_error=(0, 2, 0, 0), no_columns=(1, 0, 0, 0), no_edges=(1, 0, 0, 0),
+             no_options=(10, 0, 0, 0))
 HOW = ("jitted", "without XLA")
 
 
 def _verdict(how, counts):
-    n, refused, flushed = counts
-    flushed = flushed if how == "jitted" else 0
-    return f"{n} arrays compared, {refused} calls refused as in ICON, {flushed} subnormal cells set to 0"
+    n, refused, accepted, flushed = counts
+    return (f"{n} arrays compared, {refused} calls refused as in ICON, {accepted} accepted without a banked result, "
+            f"{flushed if how == 'jitted' else 0} subnormal cells set to 0")
 
 
 @pytest.fixture(scope="module")
@@ -58,7 +61,17 @@ def test_every_case_of_the_bank_is_compared(lines, how):
 
 
 def test_every_planted_change_is_seen(lines):
-    assert lines[-1].startswith("RESULT mutants: ") and lines[-1].endswith("ALL SEEN")
+    assert lines[-1] == "RESULT mutants: 32 of 32 planted changes are seen -> ALL SEEN"
+
+
+def test_the_bank_is_the_one_of_the_manifest():
+    want = dict(reversed(x.split()) for x in (PV / "banked" / "manifest.txt").read_text().splitlines() if "  fixtures/" in x)
+    assert want == {f"fixtures/{f.name}": hashlib.sha256(f.read_bytes()).hexdigest() for f in BANK.iterdir()}
+
+
+def test_the_shipped_module_uses_jax_functions():
+    """the comparison replaces these three, so it cannot see a wrong one"""
+    assert (iu._exp, iu._log10, iu._sin) == (jnp.exp, jnp.log10, jnp.sin)
 
 
 @pytest.fixture(scope="module")
@@ -89,6 +102,9 @@ def test_unknown_options_raise():
                      lambda: iu.icon_euv_flux(0.0, cfg), lambda: iu.icon_euv_flux_sq(cfg)):
             with pytest.raises(ValueError, match="IconUpatmoHeatingConfig"):
                 call()
+    for sun in (dict(dist_sun=jnp.ones(3), seconds=0.0), dict(dist_sun=1.0, seconds=jnp.zeros(3))):
+        with pytest.raises(ValueError, match="must be one number"):                  # it would broadcast over the levels
+            iu.icon_euv_heating(*euv, **sun)
 
 
 def test_leading_dimensions_and_dtype():

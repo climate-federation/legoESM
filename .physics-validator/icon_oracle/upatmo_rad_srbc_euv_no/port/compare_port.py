@@ -5,10 +5,11 @@
 
 Every call of every case, the port jitted, with glibc's exp / log10 / sin in the port's hooks.  BITWISE = same shape, dtype
 and bytes (so -0 is not +0); a NaN must sit where ICON has one, its payload is not compared.  No tolerance.  A call with an
-invalid solar option must raise ValueError.  Not compared, because they are inputs of the port: the distance, the seconds,
-the error codes of an invalid ORBIT option.
+invalid solar option must raise ValueError; ICON's banked error codes must be those the Fortran text gives.  Not compared,
+because they are inputs of the port: the distance and the seconds.  With an invalid ORBIT option ICON's tendency is
+undefined and not banked: the port, which has no orbit, must only accept such a call.
 
-One exception, counted: XLA on the CPU sets subnormal numbers to 0.  An extreme-UV value may be 0 where ICON's is not if
+One exception, counted: XLA on the CPU sets subnormal numbers to 0.  An extreme-UV value may be +0 where ICON's is not if
 ICON's sum over the bands, before it is scaled to K/s, is subnormal (below 2.2e-308).  So everything runs a second time
 WITHOUT XLA: the same functions of the port with numpy in place of jax.numpy (``no_xla``), and there every value of the
 bank must be bitwise, without exception.
@@ -109,23 +110,35 @@ def no_xla():
         switches["jnp"] = keep_jnp
 
 
-def heating(entry, kw, port, dtype=np.float64):
-    """The port's tendency for one call; jitted unless the port runs without XLA."""
+def run(entry, kw, port, dtype=np.float64):
+    """The port's result for one call; jitted unless the port runs without XLA."""
     xp, jit = iu.jnp, (jax.jit if iu.jnp is jnp else lambda f: f)
-    levels = dict(start_level=int(kw["istart"]) if kw["has_start"] else 1, end_level=int(kw["iend"]) if kw["has_end"] else None)
 
     def arrays(names):
         return {k: xp.asarray(np.asarray(kw[v]), dtype) for k, v in names.items()}
-    if entry == "no":
-        out = np.asarray(jit(lambda a: iu.icon_no_heating(**a, **levels))(arrays(NO)))
+    if entry == "euv_flux":
+        out = jit(functools.partial(iu.icon_euv_flux, config=config(kw)))(port["seconds"][0])
+    elif entry == "euv_flux_sq":
+        out = iu.icon_euv_flux_sq(config(kw))
+    else:
+        static = dict(start_level=int(kw["istart"]) if kw["has_start"] else 1, end_level=int(kw["iend"]) if kw["has_end"] else None)
+        if entry == "no":
+            out = jit(lambda a: iu.icon_no_heating(**a, **static))(arrays(NO))
+        else:
+            mask = column_mask(entry, kw)
+            static.update(sunlit=None if mask is None else xp.asarray(mask), config=config(kw))
+        if entry == "srbc":
+            out = jit(lambda a: iu.icon_srbc_heating(**a, **static))(arrays(SRBC))
+        if entry == "euv":
+            sun = {k: xp.asarray(port[k][0], dtype) for k in ("dist_sun", "seconds")}
+            out = jit(lambda a, s: iu.icon_euv_heating(**a, **s, **static))(arrays(EUV), sun)
+    if iu.jnp is np and not isinstance(out, np.ndarray):
+        raise SystemExit(f"{entry}: the run without XLA returned {type(out)}")
+    out = np.asarray(out)
+    if entry == "no":                                                                  # column range: not ported
         inside = (np.arange(1, kw["kbdim"] + 1) >= kw["jcs"]) & (np.arange(1, kw["kbdim"] + 1) <= kw["jce"])
-        return np.where(inside[:, None], out, np.zeros((), out.dtype))                 # column range: not ported
-    mask = column_mask(entry, kw)
-    levels.update(sunlit=None if mask is None else xp.asarray(mask), config=config(kw))
-    if entry == "srbc":
-        return np.asarray(jit(lambda a: iu.icon_srbc_heating(**a, **levels))(arrays(SRBC)))
-    sun = {k: xp.asarray(port[k][0], dtype) for k in ("dist_sun", "seconds")}
-    return np.asarray(jit(lambda a, s: iu.icon_euv_heating(**a, **s, **levels))(arrays(EUV), sun))
+        out = np.where(inside[:, None], out, np.zeros((), out.dtype))
+    return out
 
 
 def invalid_solar(entry, kw):
@@ -179,48 +192,52 @@ def difference(port, icon):
 
 def subnormal_sum(kw, port, icon):
     """Cells of an extreme-UV call where ICON's sum over the bands is subnormal and not 0: heat = scale sum / (amu cp)"""
-    scale = iu.IconUpatmoHeatingConfig().euv_efficiency * iu.constants.N_A_icon / (1.0e4 * port["dist_sun"][0] ** 2)
+    scale = config(kw).euv_efficiency * iu.constants.N_A_icon / (1.0e4 * port["dist_sun"][0] ** 2)
     return (icon != 0.0) & (np.abs(icon) < TINY * scale / (kw["amu"] * kw["cp"]))
 
 
+COUNTS = "{} arrays compared, {} calls refused as in ICON, {} accepted without a banked result, {} subnormal cells set to 0"
+
+
 def compare(bank, name, first_only=False):
-    """(arrays compared, calls refused as in ICON, subnormal cells set to 0 by XLA, {call: difference}) of one case;
-    ``first_only``: stop at a difference"""
-    entry, n, raised, flushed, bad = bank.meta[name]["entry"], 0, 0, 0, {}
+    """(the four numbers of COUNTS, {call: difference}) of one case; ``first_only``: stop at a difference"""
+    entry, count, bad = bank.meta[name]["entry"], np.zeros(4, int), {}
     if entry == "tables":
         for k, icon in np.load(bank.path / "tables.npz").items():
-            n += 1
+            count[0] += 1
             if d := difference(getattr(iu, TABLES[k.removeprefix("out_")]), icon):
                 bad[k] = d
-        return n, raised, flushed, bad
+        return count, bad
+    routine = entry.removesuffix("_error")
     for label, kw, port, out in bank.calls(name):
         if bad and first_only:
             break
-        solar_error = entry != "no" and invalid_solar(entry, kw)
-        if entry in ("euv_error", "euv_flux_sq_error") or solar_error:
-            call = {"srbc": lambda: heating("srbc", kw, port), "euv_error": lambda: heating("euv", kw, dict(dist_sun=[1.0], seconds=[0.0])),
-                    "euv_flux_sq_error": lambda: iu.icon_euv_flux_sq(config(kw))}[entry]
-            if refused(call) != solar_error:
-                bad[label] = f"raises ValueError: {not solar_error}, invalid solar option: {solar_error}"
-            elif solar_error and entry == "srbc" and out["heat"].any():
-                bad[label] = "ICON's tendency is not zero"
-            raised += solar_error
+        code = out.pop("ierr", None)
+        results = list(out)
+        if code is not None and code[0] != fx.expected_error(entry, kw):
+            bad[label] = f"ICON's banked error code is {code[0]}, not {fx.expected_error(entry, kw)}"
             continue
-        if entry == "euv_flux":
-            f = functools.partial(iu.icon_euv_flux, config=config(kw))
-            got, icon = (jax.jit(f) if iu.jnp is jnp else f)(port["seconds"][0]), out["flux"]
-        elif entry == "euv_flux_sq":
-            got, icon = iu.icon_euv_flux_sq(config(kw)), out["flux"]
+        call = functools.partial(run, routine, kw, port or dict(dist_sun=[1.0], seconds=[0.0]))
+        if routine != "no" and invalid_solar(routine, kw):
+            count[1] += 1
+            if not refused(call):
+                bad[label] = "an invalid solar option is accepted"
+            elif any(out[k].any() for k in results):
+                bad[label] = "ICON's result is not zero"
+        elif not results:
+            count[2] += 1
+            if refused(call):
+                bad[label] = "a valid solar option is refused"
         else:
-            got, icon = heating(entry, kw, port), out["heat"]
-            if entry == "euv" and iu.jnp is jnp:
-                lost = subnormal_sum(kw, port, icon) & (got == 0.0)
-                flushed += int(lost.sum())
+            got, icon = call(), out[results[0]]
+            if routine == "euv" and iu.jnp is jnp:
+                lost = subnormal_sum(kw, port, icon) & (got == 0.0) & ~np.signbit(got)
+                count[3] += lost.sum()
                 got = np.where(lost, icon, got)
-        n += 1
-        if d := difference(np.asarray(got), icon):
-            bad[label] = d
-    return n, raised, flushed, bad
+            count[0] += 1
+            if d := difference(got, icon):
+                bad[label] = d
+    return count, bad
 
 
 # name: (cases that are rerun, function, text, replacement)
@@ -245,13 +262,17 @@ MUTANTS = {
     "euv: division order": (_E, "icon_euv_heating", "(s * _AIR_MASS_MAX) / root", "s * (_AIR_MASS_MAX / root)"),
     "euv: distance to the first power": (_E, "icon_euv_heating", "(dist_sun * dist_sun)", "dist_sun"),
     "euv: bands summed in reverse": (_E, "icon_euv_heating", "dtype), bands)", "dtype), bands, reverse=True)"),
+    "euv: -0 where the band sum is 0": (("euv_columns",), "icon_euv_heating", "heating = scale * total / (molar_mass * cp)",
+                                        "heating = jnp.where(total == 0.0, -0.0, scale * total / (molar_mass * cp))"),
     "euv: tables in double precision": (("tables",), "_single", "np.array(v, np.float32)", "np.array(v, np.float64)"),
     "flux: 27-day cycle in the mean index too": (("euv_flux",), "icon_euv_flux", "        f107 = f107 *", "        f107a = f107 = f107 *"),
     "flux: sign of the reference index": (("euv_flux",), "icon_euv_flux", "- _EUV_F107_REF", "+ _EUV_F107_REF"),
     "flux: product order": (("euv_flux",), "icon_euv_flux", "_EUV_F74113 * (_EUV_HC + p * _EUV_ACTIVITY_SLOPE) / _EUV_WAVELENGTH",
                             "_EUV_F74113 * ((_EUV_HC + p * _EUV_ACTIVITY_SLOPE) / _EUV_WAVELENGTH)"),
-    "flux_sq: minimum and maximum swapped": (("euv_flux_sq",), "icon_euv_flux_sq", '"low": 0.0', '"low": 1.0'),
-    "flux_sq: wrong share at normal activity": (("euv_flux_sq",), "icon_euv_flux_sq", "_FISM2_MAX_FRACTION, ", "0.25, "),
+    "flux_sq: minimum and maximum swapped": (("euv_flux_sq",), "icon_euv_flux_sq",
+                                             '"low": _FISM2_SOLAR_MIN, "high": _FISM2_SOLAR_MAX', '"low": _FISM2_SOLAR_MAX, "high": _FISM2_SOLAR_MIN'),
+    "flux_sq: wrong share at normal activity": (("euv_flux_sq",), "icon_euv_flux_sq", "_FISM2_SOLAR_MAX * _FISM2_MAX_FRACTION",
+                                                "_FISM2_SOLAR_MAX * 0.25"),
     "no: sign": (_N, "icon_no_heating", "-emission", "emission"),
     "no: product order": (_N, "icon_no_heating", "* _NO_A10 * n_no * n_o", "* _NO_A10 * (n_no * n_o)"),
     "no: O and NO swapped": (_N, "icon_no_heating", "number * vmr_o, number * vmr_no", "number * vmr_no, number * vmr_o"),
@@ -295,21 +316,27 @@ def run_mutants(bank):
 
 
 def measure(bank):
-    """Each value against ICON's largest one in the same column, and against itself."""
+    """Distance to ICON over all calls with a tendency, the zero O2 column excepted: against the largest value of the same
+    column (every value counts), and against the value itself where the port is finite and not 0."""
     for dtype in (np.float64, np.float32):
-        for name in ("srbc_layer_column", "srbc_column_above", "srbc_edges", "euv_columns", "euv_edges", "no_columns", "no_edges"):
-            of_max, of_self, lost, nonfinite = 0.0, 0.0, 0, 0
+        for name, m in bank.meta.items():
+            if m["entry"] not in ("srbc", "euv", "no") or name in fx.NOT_FINITE:
+                continue
+            of_max = of_self = largest_lost = 0.0
+            lost = cells = nonfinite = 0
             for _, kw, port, out in bank.calls(name):
-                got, icon = heating(bank.meta[name]["entry"], kw, port, dtype=dtype).astype(np.float64), out["heat"]
-                d, ok = np.abs(got - icon), np.isfinite(got)
-                peak = np.broadcast_to(np.abs(icon).max(axis=1, keepdims=True), icon.shape)
-                normal = np.abs(icon) >= np.finfo(dtype).tiny
-                nonfinite += int((~ok).sum())
-                lost += int(((icon != 0.0) & (got == 0.0)).sum())
-                of_max = max(of_max, (d / np.where(peak > 0.0, peak, 1.0))[ok].max())
-                of_self = max(of_self, (d / np.where(normal, np.abs(icon), 1.0))[ok & normal & (got != 0.0)].max(initial=0.0))
-            print(f"MEASURE as shipped {dtype.__name__} {name}: largest difference {of_max:.1e} of the column's largest value, "
-                  f"{of_self:.1e} of the value itself; {nonfinite} not finite, {lost} zero where ICON is not")
+                if m["entry"] != "no" and invalid_solar(m["entry"], kw):
+                    continue
+                got, icon = run(m["entry"], kw, port, dtype).astype(np.float64), np.abs(out["heat"])
+                d, peak = np.abs(got - out["heat"]), np.broadcast_to(icon.max(axis=1, keepdims=True), icon.shape)
+                zero, ok = (icon > 0.0) & (got == 0.0), np.isfinite(got) & (got != 0.0) & (icon > 0.0)
+                cells, lost, nonfinite = cells + icon.size, lost + int(zero.sum()), nonfinite + int((~np.isfinite(got)).sum())
+                largest_lost = max(largest_lost, icon[zero].max(initial=0.0))
+                of_max = max(of_max, (d[peak > 0.0] / peak[peak > 0.0]).max(initial=0.0))
+                of_self = max(of_self, (d[ok] / icon[ok]).max(initial=0.0))
+            print(f"MEASURE as shipped {dtype.__name__} {name}: largest difference {of_max:.1e} of the column's largest value, {of_self:.1e} "
+                  f"of the value itself where the port is not 0; {lost} of {cells} values are 0 and ICON's are not, at most {largest_lost:.1e} K/s; "
+                  f"{nonfinite} not finite")
 
 
 def main():
@@ -329,21 +356,19 @@ def main():
     print("RESULT case sun: not compared, distance and seconds are inputs of the port")
     failed = False
     for how, context in (("jitted", contextlib.nullcontext), ("without XLA", no_xla)):
-        total = np.zeros(4, int)
+        total, differences = np.zeros(4, int), 0
         for name in bank.meta:
             if name == "sun":
                 continue
             with context():
-                n, raised, flushed, bad = compare(bank, name)
+                count, bad = compare(bank, name)
             for label, d in bad.items():
                 print(f"  {how} {name} {label}: {d}")
-            total += (n, raised, flushed, len(bad))
-            print(f"RESULT {how} {name}: {n} arrays compared, {raised} calls refused as in ICON, {flushed} subnormal cells set to 0 -> "
-                  + ("BITWISE" if not bad else "NOT BITWISE"))
-        n, raised, flushed, bad = map(int, total)
-        failed |= bad > 0
-        print(f"RESULT {how} port-vs-oracle: {n} arrays compared, {raised} calls refused as in ICON, {flushed} subnormal cells set to 0, "
-              f"{bad} differences -> " + ("ALL BITWISE" if not bad else "NOT BITWISE"))
+            total, differences = total + count, differences + len(bad)
+            print(f"RESULT {how} {name}: {COUNTS.format(*count)} -> " + ("BITWISE" if not bad else "NOT BITWISE"))
+        failed |= differences > 0
+        print(f"RESULT {how} port-vs-oracle: {COUNTS.format(*total)}, {differences} differences -> "
+              + ("ALL BITWISE" if not differences else "NOT BITWISE"))
     if failed:
         return MISMATCH_EXIT
     return run_mutants(bank) if a.mutants else 0

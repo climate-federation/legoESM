@@ -11,7 +11,7 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``, one 
 * ``mo_upatmo_phy_no.f90``: :func:`icon_no_heating` (``no_heating`` :28).  Cooling by the 5.3 um emission of NO
   (Kockarts 1980).
 
-HARD FORM ONLY.  Every branch is ICON's: the arithmetic and its order are ICON's, bitwise equal to the compiled routines
+HARD FORM ONLY.  Every branch on model state is ICON's, and so are the arithmetic and its order: bitwise equal to the compiled routines
 on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64 when ``exp``,
 ``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  One
 exception: XLA on the CPU sets subnormal numbers to 0, which turns 20 banked extreme-UV values below 2e-296 K/s into 0.
@@ -189,6 +189,8 @@ def icon_euv_flux(seconds, config: IconUpatmoHeatingConfig = IconUpatmoHeatingCo
     ``seconds``: whole seconds since 1990-01-01 00 UTC, a number; it sets the phase of the 27-day cycle, which changes
     the instantaneous F10.7 index but not its mean, and is not used with ``solar_cycle="std"``."""
     validate_config(config)
+    if jnp.ndim(seconds) != 0:
+        raise ValueError(f"icon_euv_flux: seconds must be one number, got shape {jnp.shape(seconds)}")
     f107a = f107 = _EUV_F107[config.solar_activity]
     if config.solar_cycle == "day27":
         f107 = f107 * (1.0 + _sin(_CYCLE_OMEGA * seconds) * _CYCLE_AMPLITUDE)
@@ -204,6 +206,8 @@ def icon_euv_heating(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, co
     ``cos_zenith`` [prmu0]; mixing ratios [zo2, zn2, zo] and columns from the model top [tto2, ttn2, ttox] of O2, N2 and
     O; ``molar_mass`` [amu]; ``cp``; ``dist_sun`` (a number): Sun-Earth distance in AU; ``seconds`` as in
     :func:`icon_euv_flux`; ``sunlit``, ``start_level``, ``end_level`` as in :func:`icon_srbc_heating`."""
+    if jnp.ndim(dist_sun) != 0:
+        raise ValueError(f"icon_euv_heating: dist_sun must be one number, got shape {jnp.shape(dist_sun)}")
     flux = icon_euv_flux(seconds, config)
     root = jnp.sqrt(_AIR_MASS_MU2 * (cos_zenith * cos_zenith) + 1.0)[..., None]
     dtype = jnp.result_type(vmr_o2, column_o2, root)
@@ -225,8 +229,10 @@ def icon_euv_flux_sq(config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()
     """ICON ``euv_flux_sq``: photon flux [1/(cm2 s)] in the 23 bands of Solomon and Qian, shape (23,), at solar minimum
     (``"low"``), maximum (``"high"``) or their mean (``"norm"``)."""
     validate_config(config)
-    weight = {"low": 0.0, "norm": _FISM2_MAX_FRACTION, "high": 1.0}[config.solar_activity]
-    return jnp.asarray(_FISM2_SOLAR_MIN * (1.0 - weight) + _FISM2_SOLAR_MAX * weight)
+    return jnp.asarray({
+        "low": _FISM2_SOLAR_MIN, "high": _FISM2_SOLAR_MAX,
+        "norm": _FISM2_SOLAR_MIN * (1.0 - _FISM2_MAX_FRACTION) + _FISM2_SOLAR_MAX * _FISM2_MAX_FRACTION,
+    }[config.solar_activity])
 
 
 def icon_no_heating(vmr_o, vmr_no, cp, temperature, pressure, molar_mass, *, start_level=1, end_level=None):
