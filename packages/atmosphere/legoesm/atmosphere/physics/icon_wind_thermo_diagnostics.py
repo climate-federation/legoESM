@@ -34,9 +34,9 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(*
 for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of the comparison; with XLA's own functions
 and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
 the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
-band the default is ICON too, up to round-off.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so maxima kept
-over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Largest gaps on the banked columns
-(tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
+band the default is ICON too, up to round-off.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so
+maxima kept over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Largest gaps on the banked
+columns (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
 
 * ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
   5.0 J/kg, 19 J/kg if it is the only one; at the limit itself the whole share of the level.

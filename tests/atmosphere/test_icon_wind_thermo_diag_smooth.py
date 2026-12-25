@@ -338,12 +338,13 @@ def test_equal_zeros_have_one_derivative():
 
     w = jnp.zeros((1, 25)).at[0, 5].set(11.0)
 
-    def duration(near):
-        return wt.icon_updraft_duration(w, jnp.zeros(1), jnp.array([False]), near[None], jnp.zeros((1, 3), bool), 20.0)[0][0]
+    def duration(stored):
+        """Of the cell itself, then of its three neighbours."""
+        return wt.icon_updraft_duration(w, stored[:1], jnp.array([False]), stored[None, 1:], jnp.zeros((1, 3), bool), 20.0)[0][0]
 
-    for f, n, eps in ((visibility, 2, 1.0e-9), (duration, 3, 1.0e-6)):
+    for f, n, eps in ((visibility, 2, 1.0e-9), (duration, 4, 1.0e-6)):
         slope = np.asarray(jax.grad(f)(jnp.zeros(n)))
-        for direction in (np.eye(n)[0], np.eye(n)[1], np.ones(n)):
+        for direction in (*np.eye(n), np.ones(n)):
             forward = (f(eps * jnp.asarray(direction)) - f(jnp.zeros(n))) / eps
             # of the size of the slope: along the second argument alone only the curvature of the band is left of it
             np.testing.assert_allclose(slope @ direction, forward, rtol=0.0, atol=1e-3 * np.linalg.norm(slope))
