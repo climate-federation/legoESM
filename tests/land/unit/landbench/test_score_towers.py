@@ -314,6 +314,12 @@ def test_submission_checks(world):
             st.score(str(d / "base/climatology.zarr"), **{**kw, **change})  # an old baseline as the submission
         with pytest.raises(ValueError, match="for this tower store and split"):
             st.score(str(d / "corrected.zarr"), **{**kw, **change})  # an old baseline as the reference
+    for k in ("climatology", "persistence"):  # the first baselines did not say what they were fitted on
+        old = xr.open_zarr(d / f"base/{k}.zarr").load()
+        del old.attrs["fitted_on"]
+        old.to_zarr(d / f"old_{k}.zarr", consolidated=False)
+        with pytest.raises(ValueError, match="fitted for another tower store or split"):
+            st.score(str(d / f"old_{k}.zarr"), **kw)
     (d / "gap.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2014, 2016]}))
     with pytest.raises(ValueError, match="not consecutive"):
         st.score(str(d / "base/climatology.zarr"), **{**kw, "splits": d / "gap.json"})

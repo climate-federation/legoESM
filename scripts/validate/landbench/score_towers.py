@@ -290,7 +290,8 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
     """Write sites.csv, summary.csv, headline.csv and run.json to out; returns the summary.  past_targets: does the model
     read measured targets of earlier days?"""
     (s, listed), ds, base = load_split(splits, sites), xr.open_zarr(model), xr.open_zarr(climatology).attrs
-    if ds.attrs.get("fitted_on", fitted_on(towers, s)) != fitted_on(towers, s):
+    ours = "fitted_on" in ds.attrs or str(ds.attrs.get("title")).startswith(TITLE.format(""))  # the first ones lack fitted_on
+    if ours and ds.attrs.get("fitted_on") != fitted_on(towers, s):
         raise ValueError(f"{model} is a baseline fitted for another tower store or split")
     if base.get("title") != TITLE.format("climatology") or base.get("fitted_on") != fitted_on(towers, s):
         raise ValueError(f"{climatology} is not the LandBench climatology baseline for this tower store and split: run the baselines command")
