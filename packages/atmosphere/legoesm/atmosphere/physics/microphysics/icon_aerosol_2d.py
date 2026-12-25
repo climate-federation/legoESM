@@ -161,7 +161,8 @@ def init_aerosol_dust_aod_source(landuse: str) -> DustSourceConst:
 
 
 def calc_wgrav(w_so, w_so_ice, dzsoil):
-    """Gravimetric soil water [%] from water + ice and ice [m H2O] of the upper soil layer, ``dzsoil`` [m] deep."""
+    """Gravimetric soil water [%] of the upper soil layer, ``dzsoil`` [m] deep; ``w_so`` [m H2O] is liquid water plus
+    ice, ``w_so_ice`` the ice alone."""
     return _WGRAV_FACTOR * ((w_so + _ICE_PENALTY * w_so_ice) / dzsoil)
 
 
@@ -427,7 +428,8 @@ def aerosol_2d_diffusion(cfg: IconAerosol2DConfig, aerosol, grid):
 
     ``grid`` holds ``geofac_n2s``, ``c2e2co`` and ``cell_area`` [m^2] (:class:`~legoesm.grids.icon_grid.ICONGrid`).
     A species that is switched off has K = 0; it is still clipped at 0, and a NaN of a neighbour still reaches it, as
-    in ICON."""
+    in ICON.  Every row of ``aerosol`` is updated; ICON leaves out the rows at a lateral boundary and the halo of other
+    processes, which is the caller's part."""
     aerosol = jnp.asarray(aerosol)
     _check(cfg, aerosol)
     seas, anthro, dust = (float(s > 0) for s in (cfg.i2daero_seas, cfg.i2daero_anthro, cfg.i2daero_dust))
