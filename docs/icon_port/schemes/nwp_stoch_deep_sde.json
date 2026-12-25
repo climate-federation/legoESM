@@ -1,0 +1,106 @@
+{
+ "scheme": "nwp_stoch_deep_sde",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_deep.f90",
+   "line": 48,
+   "name": "deep_stoch_sde",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported. Compiled oracle and fixtures exist (.physics-validator/icon_oracle/nwp_stoch_deep_sde/). Off by default in ICON (lstoch_deep = .FALSE.)."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 110,
+   "name": "initialize",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported, MINSTD generator only. Compiled oracle and fixtures exist. The native-generator arm (Fortran random_seed) is compiler dependent and requested by no ICON caller."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 167,
+   "name": "uniform_distribution_1d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported, MINSTD generator only. Compiled oracle and fixtures exist."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 197,
+   "name": "uniform_distribution_2d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported, MINSTD generator only. Compiled oracle and fixtures exist."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 231,
+   "name": "uniform_distribution_2d_masked",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported, MINSTD generator only. Compiled oracle and fixtures exist."
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 34,
+   "name": "add_random_noise_global",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field with Fortran's own generator for test cases; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 141,
+   "name": "add_random_noise_3d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 168,
+   "name": "add_random_noise_2d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 199,
+   "name": "poisson_distr_array",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported. Compiled oracle and fixtures exist."
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 310,
+   "name": "poisson_distr_scalar",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported (one-element call of poisson_distr_array). Compiled oracle and fixtures exist."
+  }
+ ]
+}
