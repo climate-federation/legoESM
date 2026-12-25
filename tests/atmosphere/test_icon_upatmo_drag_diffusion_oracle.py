@@ -138,15 +138,15 @@ def test_tracers_keep_their_structure_and_do_not_mix():
 
 def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
     """why ICON's error return for a vanishing pivot is not ported: pressure increases downward in the columns of the bank"""
-    solve, smallest, x = up.thomas_solve, [], dict(np.load(BANK / "vdfmol_columns.npz"))
+    solve, pivots, x = up.thomas_solve, [], dict(np.load(BANK / "vdfmol_columns.npz"))
 
     def spy(a, b, c, d):
         a, b, c = (np.broadcast_to(v, d.shape) for v in (a, b, c))
         pivot = b[:, 0]
-        smallest.append(pivot.min())
+        pivots.append(pivot)
         for k in range(1, d.shape[1]):
             pivot = b[:, k] - a[:, k] * (c[:, k - 1] / pivot)                    # as ICON and the solver
-            smallest.append(pivot.min())
+            pivots.append(pivot)
         return solve(a, b, c, d)
     monkeypatch.setattr(up, "thomas_solve", spy)
     names = "ptm1 ptvm1 pum1 pvm1 pqm1 papm1 paphm1 grav amu".split()
@@ -154,7 +154,7 @@ def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
     assert (np.diff(ph, axis=1) > 0.0).all() and (np.diff(p, axis=1) > 0.0).all()
     for dt in (60.0, 1800.0, 1.0e5):
         up.icon_molecular_diffusion(t, tv, u, v, (q[:, :, 0],), p, ph, g, am, dt)
-    assert len(smallest) == 3 * 4 * 45 and np.isfinite(smallest).all() and np.min(smallest) >= 1.0
+    assert np.shape(pivots) == (3 * 4 * 45, 24) and np.isfinite(pivots).all() and np.min(pivots) >= 1.0
 
 
 def test_the_defaults_are_those_of_icons_namelist():
@@ -169,6 +169,16 @@ def test_levels_outside_the_range_do_not_reach_the_gradient():
     for rates in ((a["t"], a["q"]), (a["t"], None)):
         g = jax.grad(lambda t: up.icon_exner_tendency(a["t"], t, a["q"], *rates, end_level=4).sum())(cold)  # noqa: B023
         assert np.isfinite(g).all() and (g[..., :4] != 0.0).all() and not np.asarray(g[..., 4:]).any()
+
+
+def test_one_level_and_no_level_without_jit():
+    """lax.scan refuses a loop of length 0 when jit is off"""
+    a = _columns(shape=(2, 3, 1))
+    with jax.disable_jit():
+        assert up.icon_gas_columns("o2", a["q"], a["m"])[2].shape == (2, 3, 1)
+        np.testing.assert_array_equal(up.icon_vapour_update(a["q"], a["q"], a["m"], 1.0, end_level=0), a["q"])
+        assert all(x.shape == (2, 3, 1) for x in jax.tree.leaves(up.icon_molecular_diffusion(
+            a["t"], a["t"], a["u"], a["v"], (a["q"],), a["p"], a["ph"], a["g"], a["am"], 1.0)))
 
 
 def test_unknown_options_and_levels_raise():

@@ -267,6 +267,8 @@ def _running_sum(x):
     def add(total, term):
         total = total + term
         return total, total
+    if x.shape[-1] == 1:                       # without jit, lax.scan refuses a loop of length 0
+        return x
     x = jnp.moveaxis(x, -1, 0)
     _, sums = jax.lax.scan(add, x[0], x[1:])
     return jnp.moveaxis(jnp.concatenate([x[:1], sums]), 0, -1)
@@ -343,6 +345,8 @@ def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None
     A loss larger than the vapour of a layer is clipped; the column sum of the clipped changes is then spread over the
     layers in proportion to their vapour.  ICON adds it instead of subtracting it: water vapour is not conserved (F6)."""
     levels = _loop_levels(qv.shape[-1], start_level, end_level)
+    if levels.stop == levels.start:
+        return qv
     mass, m = air_mass[..., levels], qv[..., levels] * air_mass[..., levels]
     dm = dt * dqvdt[..., levels] * mass
     clipped = m < -dm

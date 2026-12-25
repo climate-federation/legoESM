@@ -323,8 +323,10 @@ MUTANTS = {
     "gas: masses of O2 and O swapped": (_G, _GC, "_MOLAR_MASS[gas]", "_MOLAR_MASS[{'o2': 'o', 'o': 'o2'}.get(gas, gas)]"),
     "gas: amounts summed from below": (_G, _GC, "_running_sum(column)", "_running_sum(column[..., ::-1])[..., ::-1]"),
     "gas: jnp.cumsum": (_G, _GC, "_running_sum(column)", "jnp.cumsum(column, axis=-1)"),
-    "gas: sum from 0 instead of the first layer": (("gas_signed_zero",), "_running_sum", "jax.lax.scan(add, x[0], x[1:])",
-                                                   "jax.lax.scan(add, x[0], x[1:])\n    x, sums = x + 0.0, sums + 0.0"),
+    # planted as a scan: XLA folds a plain x + 0.0 to x under jit, with -0 left as it is
+    "gas: sum from 0 instead of the first layer": (
+        ("gas_signed_zero",), "_running_sum", "jax.lax.scan(add, x[0], x[1:])\n    return jnp.moveaxis(jnp.concatenate([x[:1], sums]), 0, -1)",
+        "jax.lax.scan(add, jnp.zeros_like(x[0]), x)\n    return jnp.moveaxis(sums, 0, -1)"),
     "gas: product order": (_G, _GC, "* mass_mixing_ratio * dry_air_mass", "* (mass_mixing_ratio * dry_air_mass)"),
     "gravity: factor to the first power": (("setup_ramp",), "icon_upatmo_gravity", "(deep_atmosphere_factor * deep_atmosphere_factor)",
                                            "deep_atmosphere_factor"),
