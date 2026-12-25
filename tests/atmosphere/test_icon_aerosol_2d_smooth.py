@@ -71,6 +71,21 @@ def test_gap_inside_the_band_is_the_recorded_one(icon_gaps, point):
     np.testing.assert_allclose(now, GAPS["planted"][point], rtol=1e-6, atol=1e-12)
 
 
+def test_recorded_gaps_are_those_of_the_formulas():
+    """The shape written down independently of the port, for the switches whose result is proportional to their MAX or MIN.
+    At ``t`` of the band MAX(0, x) is ``x t (2 - t)``; at ``a - b = s w (a + b)`` MAX and MIN(a, b) are ``w (a + b) (1/2 -
+    |s|)**2 / 2`` beyond their hard value ``(a + b) (1 +- |s| w) / 2``."""
+    t, w = np.array(sg.POSITIONS), sg.WIDTH
+    s = np.abs(t - 0.5)
+    formula = {**dict.fromkeys(("dust_threshold", "snow", "fire", "diffusion"), -(1.0 - t) ** 2),
+               **dict.fromkeys(("nucleation", "floor"), w * (0.5 - s) ** 2 / (1.0 + s * w)),
+               **dict.fromkeys(("present_sulphate", "supersaturation", "emission_cap"), -w * (0.5 - s) ** 2 / (1.0 - s * w))}
+    checked = [p for p in sg.POINTS if p.split(":")[0] in formula]
+    assert set(sg.POINTS) - set(checked) == {"soil_moisture", "transfer_coefficient", "critical_level"}
+    for p in checked:
+        np.testing.assert_allclose(GAPS["planted"][p], formula[p.split(":")[0]], rtol=0.0, atol=1e-10, err_msg=p)
+
+
 @pytest.mark.parametrize("point", sg.POINTS)
 def test_the_width_field_sets_the_band(monkeypatch, point):
     """The field of the switch alone turns it hard, and a band twice as wide moves the result further."""
