@@ -1,7 +1,7 @@
 """ICON 2026.10 3-D LES turbulence with terrain metric terms (turbulence/icon_les_metric.py), hard form.
 
 Oracle: ICON's own mo_sgs_turbmetric.f90, compiled with gfortran 10.2 -O0; banked in
-.physics-validator/icon_oracle/les_sgs_3d_metric/banked/fixtures (RULES.md there): 12 cases, Smagorinsky and Deardorff,
+.physics-validator/icon_oracle/les_sgs_3d_metric/banked/fixtures (RULES.md there): 14 cases, Smagorinsky and Deardorff,
 explicit and implicit, flat layers and slopes up to 0.45, on an 80-cell triangular grid with 8 levels.
 
 "Bitwise" holds under the XLA flags of ``_XLA`` with the C library's pow and a cell-by-cell sum in the horizontal
@@ -46,7 +46,8 @@ MUTANT_HITS = {
     "tke_solver_order": {"diff_tke"} | TKE,
     "tke_below_ignored": {"diff_tke"} | TKE,
     "tke_reset": TKE,
-    "tke_surface_cap": {"kh_ic", "kh_ie"} | TKE | SCALARS,
+    "tke_surface_cap": {"hor_tend_w", "kh_ie"} | VISCOSITY | TKE | WIND | W_WIND | SCALARS,
+    "tke_edge_winds": {"hor_tend_w"} | WIND | W_WIND,
     "tke_old_viscosity": {"diff_tke"} | TKE,
 }
 
@@ -59,7 +60,7 @@ def _compare(*args):
 def test_hard_form_is_bitwise_with_the_oracle():
     r = _compare()
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT hard port: 12 cases, 414/415 items bitwise, 1 equal but for the sign of zero, 0 differ" in r.stdout
+    assert "RESULT hard port: 14 cases, 486/487 items bitwise, 1 equal but for the sign of zero, 0 differ" in r.stdout
     assert "RESULT smag_rest: 34/35 bitwise; sign of zero: vt_ie; differ: none" in r.stdout
 
 
