@@ -29,8 +29,8 @@ As in ICON:
 
 * the kinetic energy flux multiplies by the mass of hail per kg of air, not per m^3, so it lacks the density its unit
   W/m^2 needs;
-* the search for an echo top starts one level below the model top or at ``kstart_moist``; an echo above the threshold on
-  that first level returns the level above it, whatever the echo there is;
+* the search for an echo top starts at ``kstart_moist``, at the earliest one level below the model top; the level above the
+  first one searched is not tested: if the echo reaches the threshold on both, the result is that level above;
 * an echo exactly at a threshold can fall in either arm of the interpolation, which differ by up to one layer: the threshold
   is transformed with ``pow``, the reflectivity with ``exp`` and ``log``, and the last bit decides;
 * the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
@@ -278,8 +278,8 @@ def _mean_diameter(particle, q, n):
 def icon_compute_field_dmean_2mom(particle, q, n, kstart_moist: int = 0):
     """Diameter of the particle of mean mass [m] of one species of the two-moment scheme.
 
-    ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  Without
-    mass or number it is the smallest or largest diameter of the species, not 0."""
+    ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  Never 0:
+    without mass it is the smallest diameter of the species, with mass but no number the largest."""
     return _from_level(_mean_diameter(particle, q, n), kstart_moist)
 
 

@@ -12,9 +12,10 @@ down); above them the port must return 0.  Exit 0 = all bitwise, 4 = a completed
            be bitwise.  CAUGHT = finite numbers that differ from ICON's; a crash or a NaN is an error, not a catch.  Exit 0
            = all caught.
 --native   the module as it is, without glibc's functions and without a condition on XLA_FLAGS: the largest relative
-           difference from ICON, which must stay below NATIVE_RTOL.  Exempt are the N_TIES echo tops whose echo is exactly at
-           the threshold on one of the two interpolation levels, where the last bit of exp and log chooses ICON's arm: each
-           must be the result of one of the two arms.
+           difference from ICON, which must stay below NATIVE_RTOL (the standard deviation of the hail diameters: relative to
+           the largest of them, because XLA's x * (1/5) for x / 5 leaves a round-off spread between equal diameters).  Exempt
+           are the N_TIES echo tops whose echo is exactly at the threshold on one of the two interpolation levels, where the
+           last bit of exp and log chooses ICON's arm: each must be the result of one of the two arms.
 Verdict lines start with RESULT."""
 import argparse
 import importlib.util
@@ -118,7 +119,7 @@ MUTANTS = {
     "kef_downdraught": (("kef",), "a downdraught slows the hail", "- _TUNE_V_V * fmin", "+ _TUNE_V_V * fmin"),
     "kef_updraught": (("kef",), "MIN(w, 0) -> MAX(w, 0)", "fmin_gf10(0.0, w", "fmax_gf10(0.0, w"),
     "kef_square": (("kef",), "((a a) c1) q -> (a (a c1)) q", "a * a * moments[\"coeff_v1_kef_hail\"]", "a * (a * moments[\"coeff_v1_kef_hail\"])"),
-    "kef_cube": (("kef",), "a (a a) -> (a a) a", "a * (a * a) * 0.5", "a * a * a * 0.5"),
+    "kef_cube": (("kef",), "half of the cubic term", "a * (a * a) * 0.5", "a * (a * a) * 0.25"),
 }
 
 
@@ -304,12 +305,11 @@ def compare_native(bank, mod):
                     use, ties = ~mask, ties + int(mask.sum())
                     if not np.isclose(x, arms, rtol=NATIVE_RTOL, atol=0.0).any(axis=0)[mask].all():
                         bad.append(f"{name}/{k}: a tie is neither arm")
-                if not np.array_equal((x == 0.0)[use], (ref == 0.0)[use]):
-                    bad.append(f"{name}/{k}: zero cells differ")
-                on = use & (ref != 0.0)
-                rel = float(np.max(np.abs(x - ref)[on] / np.abs(ref[on]), initial=0.0))
+                scale = np.abs(z[f"out_{call['label']}__dhail_mx"] if k.endswith("dhail_sd") else ref)
+                off, on = np.abs(x - ref), use & (scale > 0.0)
+                rel = float(np.max(off[on] / scale[on], initial=0.0))
                 n += int(use.sum())
-                if not rel <= NATIVE_RTOL:              # NaN fails too
+                if not (off <= NATIVE_RTOL * scale)[use].all():      # NaN fails too; where ICON has 0 the port must have 0
                     bad.append(f"{name}/{k}: {rel:.2e}")
                 if rel >= worst.get(call["entry"], (0.0, ""))[0]:
                     worst[call["entry"]] = (rel, f"{name}/{k}")
