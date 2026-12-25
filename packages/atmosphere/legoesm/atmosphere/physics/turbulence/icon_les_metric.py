@@ -89,8 +89,8 @@ __physics_contract__ = {
     "conserves": ["none"],
     "differentiable": True,
     "reference": (
-        "Smagorinsky (1963); Lilly (1962), doi 10.1111/j.2153-3490.1962.tb00128.x; Deardorff (1980), "
-        "doi 10.1007/BF00119502; ICON release-2026.10-public 7de853356c "
+        "Smagorinsky (1963); Lilly (1962), doi 10.1111/j.2153-3490.1962.tb00128.x; "
+        "Deardorff (1980), doi 10.1007/BF00119502; ICON release-2026.10-public 7de853356c "
         "src/atm_phy_les/mo_sgs_turbmetric.f90, smagorinsky_strain_rate.inc"
     ),
     "idealized_test": (
@@ -104,13 +104,13 @@ __param_spec__ = {
     "IconLesMetricConfig": {
         "scheme_key": "atm.turb.IconLesMetricConfig",
         "excluded": {
-            "turb_prandtl": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "km_min": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "c_k": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "c_eps_0": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "c_eps_1": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "stable_length_coeff": "ICON default; tiers and bounds are decided at wiring (vote C10)",
-            "surface_length_coeff": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "turb_prandtl": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "km_min": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "c_k": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "c_eps_0": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "c_eps_1": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "stable_length_coeff": "ICON default; tiers and bounds decided at wiring (vote C10)",
+            "surface_length_coeff": "ICON default; tiers and bounds decided at wiring (vote C10)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
@@ -412,8 +412,8 @@ def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, 
     # level 1 is never set and stays 0 (:147); so does level nlev+1 at edges (RULES.md P4)
     km_c = jnp.concatenate([jnp.zeros_like(km_c[:, :1]), km_c], axis=1)
     km_e = op.cell_to_edge(km_c, grid)
-    # hard: means of floored values stay above the floor, so this MAX acts on the two levels of zeros
-    # and on round-off only; a smooth one would add 0.25 % wherever both cells are at the floor
+    # hard: a mean of floored values is above the floor, so this MAX acts on the levels of zeros
+    # and on round-off only; a smooth one would add 0.25 % where both cells are at the floor
     km_e = fmax_gf10(jnp.concatenate([km_e, jnp.zeros_like(km_e[:, :1])], axis=1), cfg.km_min)
     var = jnp.concatenate([tke_full, tke_below[:, None]], axis=1)              # RULES.md P3
     var_v = op.cell_to_vertex(tke_full, grid)

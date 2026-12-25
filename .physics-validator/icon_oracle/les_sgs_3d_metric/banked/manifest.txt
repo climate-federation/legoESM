@@ -1,4 +1,4 @@
-worktree_sha 3ea8455a54ed41027fe27aef7afc346f9fed3bf0
+worktree_sha 81460399c1a6f13c52d359eaa3044b375e90a152
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 GNU Fortran (GCC) 10.2.0
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
@@ -9,11 +9,11 @@ flags_cov -O0 -ffp-contract=off -finit-real=zero --coverage
 flags_bounds -O0 -ffp-contract=off -finit-real=zero -fcheck=bounds
 flags_undef -O0 -ffp-contract=off -finit-real=snan
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g259 job 11942781
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g055 job 11943072
 python 3.11.15 numpy 2.4.3
 object_oracle 5e093c93073e27ba96b5b3554236880610b8f7d3b78ef773b53febe75af0b406
 object_r8 5e093c93073e27ba96b5b3554236880610b8f7d3b78ef773b53febe75af0b406
-object_cov 8e44f5562b4b95b359e96657272c3f1374cbb31752f7e344245bfedd8d7e2757
+object_cov 5e4ded8efe7d8b958c35bc649806982d518a272e9476a59d5ca10ff4040c7c6f
 object_bounds b979f4b39f4080d3339257f6d05e26890c4db42cb7eaa821d78dfcd04cfd5af6
 object_undef 32b694b3706849950419fd50822263c0635f80ae49a777688100aa6dd13d0b79
 ac2f82788a47a0600b12b6a2fffec37decb2456d588d952110caddfae6cc8a56  scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch
@@ -21,8 +21,8 @@ fa79442d4bfd083bda54bddbabc8839c65b6fc3845b62de6fae393599053afe9  .physics-valid
 26d61bc5bb90411a62a28c9d64c14c01500c84b5074d9601cc932c7513105229  .physics-validator/icon_oracle/les_sgs_3d_metric/stubs_intp.f90
 7c9223d9b8dcd0f61218d69dba75c77d767b14bb63262931811948fc4bc1e40d  .physics-validator/icon_oracle/les_sgs_3d_metric/extract.py
 59f7edf1e9e2aae0ebeb481aee2ca67fc30871583f1ca1f32dd7feaf64a213a6  .physics-validator/icon_oracle/les_sgs_3d_metric/oracle_wrapper.f90
-1fe40ca107f1a2acf178605144ceb4eb1c0496d56bcd850174c3d069d39bf749  .physics-validator/icon_oracle/les_sgs_3d_metric/fixtures.py
-fd45fa4c309dfbe9f5c535a582327bee4e7b90f0db242b2a1876f991cdbc16fe  .physics-validator/icon_oracle/les_sgs_3d_metric/run_oracle.py
+c8734f88bad3d15911ab9c0528d6053c08b339350d619977f79fbc014641c320  .physics-validator/icon_oracle/les_sgs_3d_metric/fixtures.py
+24c20737a9cb1a61c87c7e07e11283fafd8bc3a95fff0de793588fc1a43a4ec6  .physics-validator/icon_oracle/les_sgs_3d_metric/run_oracle.py
 df16facf7c4a79e4506ab024c2bb422920df63114867084e78839b79dffaf85a  fixtures/grid.npz
 37105e1cdc3cc0e871edab961c6a91e9e2b796f7c9cae68f49269d2c655f15df  fixtures/metrics_flat.npz
 07d10a053757d228c992cd805cc4932fbadf8c9a69cf6956096cd8e26cd910d9  fixtures/metrics_terrain.npz
@@ -37,4 +37,6 @@ ac21b7d82a8827abd3c1635f8eb096ce3c86e5b00fee8e72c60aa921179c47ad  fixtures/tke_b
 7de851408c822072bb6cfb6025f67a488f6cacbb07d2410d1767be30ed4f3143  fixtures/tke_edges.npz
 b4a90292d000a6e2acfe79083018a90591cb3db83e509b804bbfb1ea4d675cd0  fixtures/tke_explicit_below.npz
 f06e7ff374cae7b3689fa376fdd1bbb00a4399672506a6db9fd75bd95847a1fa  fixtures/tke_explicit.npz
+c8f979bdf68dd99d9dce8229540046f13e913039144073bc59d899c743d48bf8  fixtures/tke_explicit_winds.npz
 747eef39d9e3c13c3d773264acbf634eb2c2c5cc0f187d8c3ec70b0527c51fa7  fixtures/tke_implicit.npz
+925d27d3294b18c408e3557e75b2a020d4ede1b38cab35fcce232c418ae3003f  fixtures/tke_implicit_winds.npz

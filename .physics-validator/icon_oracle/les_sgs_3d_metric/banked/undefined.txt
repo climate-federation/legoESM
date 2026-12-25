@@ -34,6 +34,9 @@
   tke_explicit_below hor_tend_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_explicit_below ddt_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_explicit_below w_new: differs at levels [2, 3, 4, 5, 6, 7, 8]
+  tke_explicit_winds diff_tke: differs at levels [8]
+  tke_explicit_winds tke_new: differs at levels [8, 9]
+  tke_explicit_winds tke_tracer_new: differs at levels [7, 8]
   tke_implicit diff_tke: differs at levels [8]
   tke_implicit tke_new: differs at levels [8, 9]
   tke_implicit tke_tracer_new: differs at levels [7, 8]
@@ -43,4 +46,7 @@
   tke_implicit hor_tend_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_implicit ddt_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_implicit w_new: differs at levels [2, 3, 4, 5, 6, 7, 8]
-RESULT compare oracle vs undef: 367/412 output arrays bitwise equal; 45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED
+  tke_implicit_winds diff_tke: differs at levels [8]
+  tke_implicit_winds tke_new: differs at levels [8, 9]
+  tke_implicit_winds tke_tracer_new: differs at levels [7, 8]
+RESULT compare oracle vs undef: 431/482 output arrays bitwise equal; 51 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED
