@@ -193,8 +193,8 @@ coefficients and the byte comparison of `nwp_radar_reflectivity/port/compare_por
 
 Changes to existing files: `_icon_2mom_setup_ext.py` has two new public functions, `particle_meanmass(p, q, n, sw)` and `particle_diameter(p, x)`, beside its `particle_mass`; they call the two
 private ones of `_icon_2mom.py` (vote C5), and `particle_meanmass` holds the smooth form of the mean mass (vote E7). `param_collector.SPEC_MODULES` has one more line, directly after `icon_effective_radius`; it
-adds no trainable parameter. Besides these, `_icon_2mom_setup_ext.py` has two import lines for them (one new, `stable_div`; `if_` added to the other) and the constant `_MEANMASS_EPS` (1e-20)
-of `particle_meanmass`; nothing else in an existing file is changed.
+adds no trainable parameter. Besides these, `_icon_2mom_setup_ext.py` has two import lines (one new, `stable_div`; `if_` added to the other) and the constant `_MEANMASS_EPS` (ICON's 1e-20), all for
+`particle_meanmass`; nothing else in an existing file is changed.
 
 `port/compare_port.py FIXTURE_DIR` computes every banked output with the port, eager and under jit, and compares the bytes; the reflectivity on the levels ICON computes, and it must be 0 above them.
 The 15 arrays of the `params` files are host arithmetic, the same code in both runs. The reflectivity runs with the sibling's hard limit, passed explicitly: the sibling's own default is smooth.
@@ -240,7 +240,7 @@ Commit baa94c1ae3; the logs are in the log directory, `<name>_<job>.log`. "Bitwi
 - `sweep`, job 11943703: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
 - `native`, job 11943702, the module as shipped with default XLA flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output,
   `-> WITHIN 1e-12`. The spread of the hail embryos is measured against the largest embryo (vote D1), because for five embryos of 7.3 ICON has 0 and the port under jit 9.9e-16 (probe of the second audit, job 11948209; first seen in job 11943263);
-  apart from the 12 ties every number that is not 0 in ICON is within these values of itself (same probe). In the ties ICON's choice between the two arms can turn over, which moves the echo top by one layer (2500 or 4000 m in `echo_ties`).
+  apart from the 12 ties the largest difference of a number that is not 0 in ICON, relative to the number itself, is 1.41e-14 for the reflectivity and 3.56e-16 for the rest (same probe). In the ties ICON's choice between the two arms can turn over, which moves the echo top by one layer (2500 or 4000 m in `echo_ties`).
 - `test`, job 11943704: `16 passed`; the same with numpy's AVX-512 loops off, job 11943705: `INDICATOR ... = 0.350248`, `16 passed`. The final code commit adds one shape assertion to one test: commit 1cd16a45f7, job 11943747, `16 passed`.
 - `neighbours`, job 11943706: the tests of the touched `_icon_2mom_setup_ext.py`, of the reflectivity port, and the checks for private imports and inline coefficients, `510 passed`.
 - Other rule checks, job 11943292 on commit c4c9fbb8c7: `3 failed, 15587 passed`. The three failures: the contract and the
@@ -320,8 +320,10 @@ levels, strong echoes, dry columns, float32 against float64, jit against eager, 
 
 ### Evidence (stages C and D)
 
-Commit 263e4a72e6; after it only this file and one sentence of the module's docstring changed (second audit), and the whole set runs again on the final head, job numbers in `verdicts.txt` and in the pull request. The logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The same set, without `constant_inputs`, ran on commit 9bf121e180 (jobs 11945538 to
-11945548, 11945614), before the first audit, with the same results for 11 tests and 7 planted changes less; between these two commits one sentence of the module's docstring, one test, its planted changes and the notes of the JSON file changed, no arithmetic.
+Commit 263e4a72e6. The whole set ran again, with the same results, on commit 57bbf74c94, which changes one sentence of the module's docstring and this file (second audit): jobs 11948386 (`cmp`), 11948387 (`smooth`), 11948388 (`test`),
+11948389 (`ratchets`), 11948390 (`sweep`), 11948391 (`native`), 11948392 (`gaps`), 11948393 (`mutants`), 11948394 (`neighbours`), 11948395 (`collect`), 11948396 (`nocpu`), 11948397 (`extra`), 11948398 (`constant_inputs`); later commits change
+this file only. The logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The same set, without `constant_inputs`, ran on commit 9bf121e180 (jobs 11945538 to
+11945548, 11945614), before the first audit, with the same results for 11 tests and 7 planted changes less; between 9bf121e180 and 263e4a72e6 one sentence of the module's docstring, one test, its planted changes and the notes of the JSON file changed, no arithmetic.
 
 - `cmp`, job 11947004, hard limit: `28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`.
 - `sweep`, job 11947008: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
@@ -652,11 +654,22 @@ Second independent audit (stage E), commit 439064c288 (its logs: `E2/`): no defe
 
 Found while settling these: "`jobs.txt` lists every job" in HANDOFF; the runs merged with main and the audits have their own lists. Reworded.
 
-Round D6 reads this change; its answers: `verdicts.txt` in the log directory and the pull request.
+Round D6, commit 57bbf74c94, the settlements above and the new text of the pull request (codex job 11948663, `R2/D6_codex.out`; GLM `R2/D6_glm.answer.txt`): codex FIX, GLM SHIP.
+
+| finding | settled |
+|---|---|
+| codex (BUG): "within 1.4e-14" is no bound for the reflectivity, the probe gives 1.41e-14; GLM names the same number as a NIT | true; the pull request says within 1.5e-14, "Evidence (stage B)" gives the two maxima with three figures |
+| codex (NIT): "Evidence (stages C and D)" pointed to `verdicts.txt` for the last jobs, which still described round D5 | true; the job numbers stand there now |
+| GLM (NIT): the import lines and the constant serve `particle_meanmass` alone | true; reworded |
+| GLM (NIT): the probe of the second audit ran on 439064c288, not on the commit that the table of the pull request names | true; its commit is named there now |
+| GLM (NIT): HANDOFF leaves out that the second audit named a sentence of the module's docstring | true; added |
+| GLM (NIT): the list of changed files it was given showed modified files only | there are no others: `git diff --name-status --diff-filter=DRTCUX origin/main...HEAD` is empty |
+
+Round D7 reads this record; its answers: `verdicts.txt` in the log directory and the pull request.
 
 ## HANDOFF
 
-Stages A to D are complete. The first audit (stage E) failed on four points of the records, the second one on sentences of the records and of the pull request; all are settled (see "Review record of stage D").
+Stages A to D are complete. The first audit (stage E) failed on four points of the records, the second one on sentences of the records, of the module's docstring and of the pull request; all are settled (see "Review record of stage D").
 Next: the third audit, on what changed since commit 439064c288.
 
 - Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
