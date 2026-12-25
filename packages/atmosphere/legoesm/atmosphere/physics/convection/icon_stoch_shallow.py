@@ -37,7 +37,7 @@ alone:
 * ``count_width`` = 0.1. One draw from whole numbers of clouds, below the cap: births and deaths up
   to 0.5 clouds from ICON's, the number of clouds up to 0.75, the flux up to 6.3 times that of a
   mean passive cloud (a cell with 40 active and 50 passive clouds); in a spin-up 0.41 clouds with
-  their flux. With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
+  their flux.  With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
   of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s, all widths) the mean flux is 1.0 % below
   ICON's at 2 clouds and within 0.4 % elsewhere, its standard deviation is 1 to 2 % lower, and the
   mean number of clouds is 3 % higher at 0.3 clouds and within 0.3 % elsewhere. ``count_width`` = 1,
@@ -68,7 +68,9 @@ HARD FORM. With every width 0 this is ICON's arithmetic and evaluation order, bi
 compiled routine on the banked fixtures when ``exp`` / ``log`` / ``pow`` / ``tgamma`` are glibc's
 and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``. One exception: XLA
 on x86 reads subnormal numbers as 0, so a cloud flux below 2.2e-308 counts as none, and a surface
-flux that small as not upward (T14). The counts are then constants for the gradient.
+flux that small as not upward (T14). The counts are then constants for the gradient. An undefined
+(NaN) surface flux of a shallow cell gives NaN at every width; ICON would go on with 78643 kg/s
+where the other flux is not upward.
 
 RANDOM NUMBERS. The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k
 - 1]`` = ICON's ``rn_u(k)``: k = 1, 50, 100, 150 decide the active births, active deaths, passive
@@ -204,7 +206,7 @@ class IconStochShallowConfig(NamedTuple):
     active_fraction: float = 0.6           # [-] share of the bulk flux of the active clouds
     passive_cloud_mass_flux: float = 5.0e4   # [kg/s] mean flux of a passive cloud (mavg1)
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
-    count_width: float = 0.1               # step of a Poisson count from n to n + 1, as a part of
+    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
     #                                        the smaller of P(n), P(n + 1); at most 1
     comparison_rel_width: float = 0.01     # C1 steps: upward surface fluxes over width * 100 W/m2,
     #                                        clouds without flux over width * 0.01 * (flux of a
@@ -231,8 +233,8 @@ class IconStochShallowOutput(NamedTuple):
     cell_clouds: jax.Array        # [...] [-] clouds in the cell (clnum); with whole counts 0 below
     #                               0.1
     birth_mean: jax.Array         # [2, ...] [-] expected births in the step
-    births: jax.Array             # [2, ...] [-] drawn births after the cap
-    deaths: jax.Array             # [2, ...] [-] drawn deaths after the cap
+    births: jax.Array             # [2, ...] [-] births after the cap: drawn (whole) or smooth
+    deaths: jax.Array             # [2, ...] [-] deaths after the cap, likewise
     mass_flux_born: jax.Array     # [2, ...] [kg/m2/s] added by the new clouds
     mass_flux_died: jax.Array     # [2, ...] [kg/m2/s] removed with the dying clouds
     born_scale: jax.Array         # [2, ...] [kg/s] Weibull scale of new clouds, 0 if not shallow
@@ -324,7 +326,7 @@ def icon_shallow_stoch_sde(
                              f"got {jnp.shape(x)}")
     for k in STOCH_SHALLOW_WIDTH_FIELDS:
         validate_smoothing_width(k, getattr(config, k))
-    if config.limiter_rel_width >= 2.0:             # the C1 minimum of two numbers >= 0 turns negative
+    if config.limiter_rel_width >= 2.0:       # above 2 the C1 minimum of 0 and a number > 0 is < 0
         raise ValueError(f"limiter_rel_width must be < 2, got {config.limiter_rel_width!r}")
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
     w, w_limit = config.count_width, config.limiter_rel_width

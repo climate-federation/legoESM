@@ -2,12 +2,15 @@
 
     JAX_ENABLE_X64=1 python ensemble_statistics.py step        one step, averaged over the numbers that decide the counts
     JAX_ENABLE_X64=1 python ensemble_statistics.py loop AREA   state fed back, 4000 cells of AREA m2, bulk flux 0.05 kg/m2/s
+    JAX_ENABLE_X64=1 python ensemble_statistics.py path AREA   derivative of the fed-back state with respect to that bulk flux
 
 ``step`` compares with ICON's expected value: the sum of the hard form over all sets of four counts below 14 with their Poisson
 probabilities, and its derivative with respect to the bulk flux; the average is taken over 400000 points of a lattice.  In a spin-up
 the four counts are the first clouds and the births (no cloud dies in that step).  In ``loop`` every arm gets the same random
-numbers.  (What one smooth count does: ``ensemble_statistics.py draw`` of nwp_stoch_deep_sde.)  The numbers quoted in RULES.md and
-in the docstring of the port come from this script.
+numbers.  ``path``: ``jax.jvp`` through all steps, 4000 cells x 8 keys; for ICON the quotient of two ensembles with 0.9 and 1.1 of the
+bulk flux.  (What one smooth count does: ``ensemble_statistics.py draw`` of nwp_stoch_deep_sde.)  "ICON" is everywhere the port's hard
+form with XLA's own functions, not a run of the Fortran.  The numbers quoted in RULES.md and in the docstring of the port come from
+this script.
 """
 import math
 import sys
@@ -19,7 +22,7 @@ from legoesm.atmosphere.physics.convection import icon_stoch_shallow as ss
 
 HARD = ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT
 ARMS = {"ICON": HARD, "default": {}, "count_width alone": {**HARD, "count_width": ss.IconStochShallowConfig().count_width},
-        **{f"count_width {w}": {"count_width": w} for w in (1.0, 0.3, 0.01)}}
+        **{f"count_width {w}": {"count_width": w} for w in (0.5, 0.3, 0.1)}}
 SURFACE = dict(sensible_heat_flux=-20.0, latent_heat_flux=-150.0, temperature=295.0, geopotential_base=9.0e3, mse_excess=1.0e4)
 DT, N_U = 300.0, 400
 CELLS, STEPS, SPIN = 4000, 1000, 200
@@ -60,6 +63,45 @@ def loop(area):
         print(f"LOOP {float(n0[0, 0]):5.2f} active, {float(n0[1, 0]):5.2f} passive clouds expected, {name:17s}: active clouds {na:.4f} of it, std "
               f"{math.sqrt(na2 - na * na):.4f}; passive {np_:.4f}, std {math.sqrt(np2 - np_ * np_):.4f}; flux active {fa:.4f}, passive {fp:.4f} of "
               f"their shares, together {f:.4f} of the bulk flux, std {math.sqrt(f2 - f * f):.4f}; no cloud of a kind in {few:.4f}", flush=True)
+
+
+def fed_back(ln_bulk, area, config, key, steps, bulk=0.05):
+    """Cells without clouds after ``steps`` steps with the bulk flux ``bulk * exp(ln_bulk)``: ``[4, cell]``, active and passive clouds,
+    their fluxes in units of ``bulk``."""
+    def step(state, i):
+        u = jax.random.uniform(jax.random.fold_in(key, i), (CELLS, N_U), jnp.float64)
+        o = scheme(bulk * jnp.exp(ln_bulk), area, state[0] * area, state[1], u, config)
+        return (o.cloud_number, o.cloud_mass_flux), None
+    number, flux = jax.lax.scan(step, (jnp.zeros((2, CELLS)),) * 2, jnp.arange(steps))[0]
+    return jnp.concatenate([number * area, flux / bulk])
+
+
+def icon_slope(area, key, steps):
+    """The derivative of the mean over the cells, for ICON: a quotient."""
+    f = jax.jit(lambda x: fed_back(x, area, ss.IconStochShallowConfig(**HARD), key, steps).mean(axis=1))
+    return (np.asarray(f(math.log(1.1))) - np.asarray(f(math.log(0.9)))) / math.log(1.1 / 0.9)
+
+
+def slope(area, config, key, steps):
+    """``[4, cell]``: the derivative of :func:`fed_back` with respect to ``ln_bulk``."""
+    return np.asarray(jax.jit(lambda x: jax.jvp(lambda x: fed_back(x, area, config, key, steps), (x,), (1.0,))[1])(0.0))
+
+
+def path(area):
+    keys = [jax.random.PRNGKey(k) for k in range(8)]
+    print("PATH d/d(ln bulk flux) of: active clouds, passive clouds, their fluxes in units of the bulk flux")
+    for steps in (40, 160):
+        for name, widths in ARMS.items():
+            if name == "ICON":
+                v = np.array([icon_slope(area, k, steps) for k in keys])
+                mean, error, cells = v.mean(0), v.std(0) / len(keys) ** 0.5, ""
+            else:
+                v = np.concatenate([slope(area, ss.IconStochShallowConfig(**widths), k, steps) for k in keys], axis=1)
+                mean, error = v.mean(1), v.std(1) / v.shape[1] ** 0.5
+                squares = np.sort(v[3] ** 2)[::-1]
+                cells = (f"; one cell: rms {np.sqrt((v ** 2).mean(1)).round(2)}, share of the ten largest passive fluxes in the sum of squares "
+                         f"{squares[:10].sum() / squares.sum():.2f}")
+            print(f"PATH {area:.2e} m2, {steps:3d} steps, {name:17s}: {mean.round(4)} +- {error.round(4)}{cells}", flush=True)
 
 
 STEP_OUTPUTS = ("clouds a", "clouds p", "flux a", "flux p", "births a", "births p", "deaths a", "deaths p", "died a", "died p")
@@ -130,7 +172,7 @@ def step():
 
         icon = jax.jvp(expected_step(area, clouds, flux, u, spinup), (bulk,), (1.0,))
         show("ICON expected", *icon)
-        for arm in ("default", "count_width alone", "count_width 1.0"):
+        for arm in ("default", "count_width alone", "count_width 0.1"):
             blocks = [jax.jit(lambda b, k=k, w=ARMS[arm]: jax.jvp(averaged_step(area, clouds, flux, u, w, spinup, k), (b,), (1.0,)))(bulk)
                       for k in range(BLOCKS)]
             v, dv = (np.mean([np.asarray(b[j]) for b in blocks], axis=0) for j in (0, 1))
@@ -143,4 +185,4 @@ def step():
 
 if __name__ == "__main__":
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
-    dict(step=step, loop=lambda: loop(float(sys.argv[2])))[sys.argv[1]]()
+    dict(step=step, loop=lambda: loop(float(sys.argv[2])), path=lambda: path(float(sys.argv[2])))[sys.argv[1]]()

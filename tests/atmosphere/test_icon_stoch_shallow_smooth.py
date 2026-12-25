@@ -55,7 +55,7 @@ def _run(clouds, flux, u=U, bulk=0.05, area=AREA, dt=300.0, ktype=2, config=DEFA
 
 
 def test_defaults_and_refused_widths():
-    assert sg.DEFAULT == {"count_width": 0.1, "comparison_rel_width": 0.01, "limiter_rel_width": 0.01, "positive_part_rel_width": 0.01}
+    assert sg.DEFAULT == {"count_width": 1.0, "comparison_rel_width": 0.01, "limiter_rel_width": 0.01, "positive_part_rel_width": 0.01}
     assert dict.fromkeys(sg.DEFAULT, 0.0) == ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT
     for name, values in [*((k, (-0.1, True, float("nan"))) for k in sg.DEFAULT), ("count_width", (1.5,)), ("limiter_rel_width", (2.0,))]:
         for bad in values:
@@ -203,7 +203,7 @@ def test_budget_of_the_mass_flux():
 
 @pytest.mark.parametrize("name", sorted(es.CASES))
 def test_averaged_step_is_icons_expected_step(name):
-    """From whole numbers of clouds, count_width alone (1, where the average converges fastest): values and derivatives with respect to
+    """From whole numbers of clouds, count_width alone: values and derivatives with respect to
     the logarithm of the bulk flux, averaged over 100000 points of a lattice in the four numbers that decide the counts."""
     area, clouds, per_cloud, bulk, spinup = es.CASES[name]
     clouds, u = jnp.array(clouds)[:, None], U[None, :es.N_U]
@@ -213,6 +213,17 @@ def test_averaged_step_is_icons_expected_step(name):
     unit = np.array([bulk if o.startswith(("flux", "died")) else 1.0 for o in es.STEP_OUTPUTS])
     for a, b, factor in zip(mean, icon, (1.0, bulk), strict=True):
         np.testing.assert_allclose(np.asarray(a) * factor / unit, np.asarray(b) * factor / unit, rtol=0.0, atol=3e-3)
+
+
+def test_derivative_with_the_state_fed_back():
+    """The default, 4000 cells of 2.5 km that start without clouds, 40 steps, with respect to the logarithm of the bulk flux: the mean is
+    ICON's (a quotient of two ensembles with the same numbers) and the derivative of one cell stays of the size of the mean.  With
+    count_width 0.1 it grows from step to step (rms 13 for the flux of the passive clouds) and the mean is lost in the noise."""
+    key = jax.random.PRNGKey(0)
+    d, icon = es.slope(6.25e6, DEFAULT, key, 40), es.icon_slope(6.25e6, key, 40)
+    print("SLOPE", d.mean(axis=1), icon, "rms", np.sqrt((d ** 2).mean(axis=1)))
+    assert (np.sqrt((d ** 2).mean(axis=1)) < [5.0, 5.0, 2.5, 2.5]).all()
+    np.testing.assert_allclose(d.mean(axis=1), icon, rtol=0.25)
 
 
 def test_whole_number_of_clouds():
