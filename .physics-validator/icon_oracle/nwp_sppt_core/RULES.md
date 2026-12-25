@@ -161,6 +161,15 @@ Check by GLM (code of commit 26581d241e, answer of 02:28 EST, verdict FIX):
 | RISK: ddt_temp, ddt_u_tot, ddt_v_tot and the tracers go in with finite values, so a wrong index range could bank inputs as results | fixed: `selftest` requires that exactly the cells of the index range change (`EXACTLY THE INDEX RANGE`) |
 | NIT: seed 10 | above |
 
+Second check by GLM (the code of commit f7c950cd85, answer of 02:37 EST, "F1, F2, F3 and the mode probe check out", verdict FIX):
+
+| remark | outcome |
+|---|---|
+| RISK: nothing shows that the flushed run was flushed while ICON ran | fixed: the writer refuses flushed results that hold a subnormal number or equal the plain ones |
+| RISK: the time weight of `time_interpol_rn` is exactly 1 in every case | intended: the interpolation in time is not ported (scope vote Z1) |
+| NIT: 32 bytes may be too few for `fenv_t` | refuted: glibc on x86-64 has 28 bytes of x87 state and 4 of MXCSR; `nwp_stoch_pattern_generator/port/ftz_control.py` does the same |
+| NIT: the comparison of stage B should name `flushed_*` | in HANDOFF |
+
 Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 
 | question | options | Claude | GLM | codex | result |

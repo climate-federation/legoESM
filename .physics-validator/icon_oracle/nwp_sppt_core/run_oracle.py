@@ -315,6 +315,9 @@ def fixtures_mode(lib_path, out_dir, bank=None):
                 raise SystemExit(f"case {name}: {k} changed outside the index range")
         if name.endswith("_subnormal"):
             arrs |= {"flushed_" + k: v for k, v in flushed.items()}
+            left = sum(int(((v.view(np.int64) << 1 != 0) & ((v.view(np.int64) & (2**63 - 1)) < 2**52)).sum()) for v in flushed.values())
+            if left or all(v.tobytes() == flushed[k].tobytes() for k, v in out.items()):
+                raise SystemExit(f"case {name}: the processor mode was not on while ICON ran ({left} subnormal results)")
         elif any(v.tobytes() != flushed[k].tobytes() for k, v in out.items()):
             raise SystemExit(f"case {name}: a subnormal intermediate number matters")
         low = sum(int(((np.abs(v) < np.finfo(float).tiny) & (v != 0)).sum()) for v in arrs.values() if v.dtype == np.float64)
