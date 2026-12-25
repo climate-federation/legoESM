@@ -79,7 +79,6 @@ def without_nan_inputs(fx, ref):
 def bank_gaps(bank):
     table, distance = {}, 0.0
     for case in CASES:
-        jax.clear_caches()                             # else the process runs out of memory maps (a crash in XLA)
         fx, ref = without_nan_inputs(*bank[case])
         with smooth_only(()):
             hard = bank_values(case, fx)
@@ -131,6 +130,12 @@ USTART = float(ia.calc_aerosol_dust_ustart_shaolu2000(1.0, ia.calc_aerosol_dust_
 CLIMATOLOGY = 0.1
 
 
+def only_species(i, aod):
+    """``aerosol`` with ``aod`` in the column of species ``i``, 0 in the others.  (Not ``.at[0, i].set``: XLA crashes when it
+    compiles that scatter without its algsimp pass.)"""
+    return aod[:, None] * np.eye(len(SPECIES))[i]
+
+
 def dust_source(w_so=0.0, h_snow=0.0, tcm=2.0e-3, u=12.0):
     """Dust source [1/s] of dry bare loam; the snow, wind and soil water of the arguments."""
     return ia.aerosol_dust_aod_source(CFG, SOURCE, *map(one, (0.01, w_so, h_snow, 0.0)), jnp.asarray([5]), one(0.05),
@@ -149,7 +154,7 @@ def anthro_step(species, aod=0.0, clim=0.0, fire=0, **emissions):
     column = [jnp.full((1, 2), v) for v in (1.0, 280.0, 1.0e-3)]
     fires = {k: emissions.get(k, jnp.zeros((1, 4))) for k in ("bcfire", "ocfire", "so2fire")} if fire else {}
     out = ia.prog_aerosol_2d_anthro(
-        CFG._replace(i2daero_fire=fire), jnp.zeros((1, 5)).at[0, species].set(aod), 360.0, 0.05, *column,
+        CFG._replace(i2daero_fire=fire), only_species(species, one(aod)), 360.0, 0.05, *column,
         *map(one, (0.0,) * 5), *(one(clim),) * 3, *(one(emissions.get(k, 0.0)) for k in names), jnp.asarray([False]),
         1, 2, **fires, season=ia.SeasonWeights(1, 2, 3, -0.5))
     return out[0, species]
@@ -159,13 +164,13 @@ def dust_step(aod):
     """The dust driver on a column without land, without rain."""
     tile = jnp.zeros((1, 1))
     return ia.prog_aerosol_2d_dust(
-        CFG, SOURCE, jnp.zeros((1, 5)).at[0, 4].set(aod), 360.0, 0.05, 0.01, *map(one, (0.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0)),
+        CFG, SOURCE, only_species(4, one(aod)), 360.0, 0.05, 0.01, *map(one, (0.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0)),
         one(CLIMATOLOGY), *(tile,) * 6, jnp.asarray([5]), jnp.asarray([[20]]), jnp.asarray([[False]]))[0, 4]
 
 
 def seas_step(aod):
     """The sea-salt driver on a land column without rain."""
-    return ia.prog_aerosol_2d_seas(CFG, jnp.zeros((1, 5)).at[0, 0].set(aod), 360.0, 0.05, *map(one, (0.0, 290.0)),
+    return ia.prog_aerosol_2d_seas(CFG, only_species(0, one(aod)), 360.0, 0.05, *map(one, (0.0, 290.0)),
                                    *map(one, (0.0,) * 4), one(CLIMATOLOGY), one(0.0), jnp.asarray([True]),
                                    jnp.asarray([False]))[0, 0]
 
@@ -186,8 +191,8 @@ def diffused(species, s):
                                  geofac_n2s=jnp.tile(jnp.asarray([-3.0 * w, w, w, w]), (4, 1)))
     k = strength * getattr(CFG, "diff_coeff_" + ("ss", "org", "bc", "so4", "dust")[species])
     a = 0.1
-    aerosol = jnp.zeros((4, 5)).at[1:, species].set(a * (1.0 - 1.0 / (k * ratio(s)))).at[0, species].set(a)
-    return ia.aerosol_2d_diffusion(CFG, aerosol, grid)[0, species]
+    aod = jnp.concatenate([one(a), jnp.broadcast_to(a * (1.0 - 1.0 / (k * ratio(s))), (3,))])
+    return ia.aerosol_2d_diffusion(CFG, only_species(species, aod), grid)[0, species]
 
 
 def relaxed(days):
