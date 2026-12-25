@@ -161,6 +161,10 @@ class Oracle:
             due = np.arange(nlev) >= st["kmoist"] - 1 if call["entry"] == "dbz3d" else True
             if name not in call["old"] and not ((res[name] != SENT) == due).all():
                 raise AssertionError(f"{call['label']}: {name} is not written exactly on the computed cells")
+            # an INTENT(INOUT) output must change somewhere, unless its flag of tcond_max is off: then nowhere
+            on = arg.get(dict(tcond_max="want", tcond10_max="want10").get(name), 1) != 0
+            if name in call["old"] and same(res[name], arrays[call["old"][name]]) == on:
+                raise AssertionError(f"{call['label']}: {name} {'keeps every' if on else 'changes an'} old value")
             if not (np.isnan(rest).all() if np.isnan(fill) else (rest == fill).all()):
                 raise AssertionError(f"{call['label']}: {name} outside the loop range is not {fill}")
         return res

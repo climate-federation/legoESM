@@ -98,7 +98,8 @@ Seeds and ranges are in `fixtures.py`. Inputs in the bank are what counts: numpy
 | `dbz3d` (all) | 12 x 24 | schemes 1-3 with `icpl_aero_gscp` 0, 1, 2, 3; schemes 4-8 with and without the rain mu-D relation; `kstart_moist` 3 and 1 |
 
 **Layouts** (vote A7). Every call runs twice, with all columns in one block and spread over blocks 2 to 4 of 5, with NaN in all input cells outside the loop
-range: bitwise equal, or nothing is written. Every computed cell must have lost the -999 it held before the call. Cells outside the range hold 0, -HUGE or the caller's value after the call. For
+range: bitwise equal, or nothing is written. Every computed cell must have lost the -999 it held before the call; a stored
+value that is updated in place must change in at least one column, and in none if its flag of `tcond_max` is off. Cells outside the range hold 0, -HUGE or the caller's value after the call. For
 `dbz3d_lin` the levels above `kstart_moist` are INTENT(OUT) cells that ICON never writes: the bank holds the -999 of the caller there, and the port is
 compared on the computed levels only (vote A12).
 
@@ -125,7 +126,8 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, in the job's 
 
 | id | Fortran pattern | guard | what the compiled code does |
 |---|---|---|---|
-| H1 | `Tzero_m_10K = 263.15` without `_wp` (:2260) | the one single-precision literal of these routines | the threshold is `float(np.float32(263.15))` = 263.1499938964844 K, compared with `<=` |
+| H1 | `Tzero_m_10K = 263.15` without `_wp` (:2260) | the only literal without `_wp` in these routines; every other one (0.66666, 0.2, 0.5, 10.0, 0.1, 1e8, 1e-8) is double | the threshold is `float(np.float32(263.15))` = 263.1499938964844 K, compared with `<=` |
+| L1 | particle table, `mo_2mom_mcrph_main.f90:159-415`: 104 literals such as 0.1366 or 0.333333 without `_wp` | the two-moment routines read x_min, x_max, a_geo, b_geo, a_vel, b_vel, nu, mu | single-precision values converted to double; those written with a `d` exponent are double. `_icon_2mom_tables.PARTICLES` has them already: take them from there, write none by hand |
 | H2 | sums over levels `tcond + rho*q*dz`, `twater + rho*q*dz` (:1937, :2341, :2365) | sequential loop | `x + (rho*q)*dz`, from the top level down; never `jnp.sum` |
 | H3 | `SUM(tracer(jc,jk,jb,list))` | list order = tracer index order | starts at 0.0 and adds in list order; vapour is added last (:1925) |
 | H4 | `q_cond` = qc + qr, then qi, qs, qg, qh; `q_sedim` = qr, then qs, qg, qh | presence is configuration, not state | that order; hail only with `l2moment`, graupel only with `lhave_graupel`. The liquid on graupel and hail is in twater only (its list holds every condensate mass, `mo_nonhydro_state.f90:878-924`) |
@@ -187,6 +189,39 @@ Vote A, 2026-12-24, before any code (prompt and answers in the log directory, `v
 | A12 | cells ICON never writes: bank -999, compare computed levels | A | A | B: mask and pad after the call | A |
 | A13 | names | A | A | A | A |
 | A14 | what is missing | planted changes | both wind settings; several thresholds in one call; every line covered | first-hit echoes at `kstart_moist` 4 with independent level 3; planted changes of index, tracer and comparison | all done |
+
+Vote B, 2026-12-24, on details settled while the harness was written, asked together with review round 1.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | a tie pair decides if the two results differ by more than 1e-6 relative (to the larger one) | agree | agree | agree | agree |
+| B2 | 48 planted one-line changes are a gate of the oracle job | agree | agree | agree, only with a demonstrated output difference | agree, with codex's condition |
+| B3 | ties are a gate of the fixture run; in a replay the comparison of the outputs decides | agree | agree | agree | agree |
+| B4 | bank cloud ice without snow, labelled as not an ICON combination | agree | agree | agree | agree |
+| B5 | the r8k control marks all 104 plain literals of the particle table | agree | agree | agree | agree |
+
+## Review record of stage A
+
+Round 1, commit 8517f49afa (answers: `reviewA1_codex.out`, `reviewA1_glm.answer.txt` in the log directory). Both answered FIX.
+
+| finding | settled |
+|---|---|
+| codex 1: ICON calls `compute_field_q_sedim` with the dynamics time level, the wrapper passes the tracers' one | true, a property of ICON's caller; the kernel takes one tracer array. Recorded under "ICON's own oddities" |
+| codex 2: a crashed planted change counted as detected | fixed: "NO RESULT", which fails the job; all 48 had shown output differences already |
+| codex 3: an unwritten cell keeps a finite -999 and passes | fixed: every computed cell is checked |
+| codex 4: reflectivity always from level 3 | fixed: one more call per set from level 1 |
+| codex 5: the four parameters of the largest diameter changed only together | fixed: each alone, and each must change the result |
+| codex 6: the repeated first call was not a reflectivity call | fixed: the first call of every case is repeated |
+| codex 7: H19 wrong for two negative arguments and for numbers between -1e-20 and 0 | fixed, new case `meanmass` |
+| codex 8: the combination without cloud ice and snow does not exist in ICON's NWP either | fixed: renamed `warm_only` and labelled |
+| codex 9: 33 branches on 19 lines, not 19 branches; a coverage gap did not fail the job | fixed |
+| codex 10: line numbers of the EMVORADO arms | fixed |
+| GLM 1: ICON's loop is a rectangle si..ei in every block, so the split layout banks unwritten cells | refuted: `get_indices_c` (iconmath `mo_lib_loopindices.F90:46-56`) gives si..nproma in the first block, 1..nproma in the middle ones, 1..ei in the last. The bank holds the one-block result, and the split run equals it bit for bit |
+| GLM 2: no proof that an updated-in-place output was written | fixed: it must change in at least one column, or in none if its flag is off |
+| GLM 3: H1 reads as if no other single-precision literal existed | fixed: H1 reworded, rule L1 added |
+| GLM 4: does `same` compare bytes? | it does (`tobytes`); the function was cut off in the text GLM got |
+| GLM 5: `nlev` is 5 for the hail statistics | true and harmless: that routine reads no level field |
+| GLM 6: `kstart_moist` 3 is not explained | any level is an ordinary setting of ICON (it follows from the height `htop_moist_proc`) |
 
 ## HANDOFF
 
