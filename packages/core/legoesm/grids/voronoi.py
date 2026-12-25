@@ -2244,9 +2244,22 @@ def _owner_cell_values(mesh, *fields):
     through, and without such a layout (serial, one rank, a global mesh) the
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
-    then carried that difference into the surface winds."""
+    then carried that difference into the surface winds.  One rank's part of a
+    mesh without a layout is an error on several ranks (#3099)."""
     from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
     lay = get_voronoi_projection_layout(mesh)
+    # Closed sphere with three edges at every vertex: E = 3 C - 6, V = 2 C - 4
+    # (Euler).  A part of it misses edges at its rim vertices, or, if only cells
+    # without a common edge are missing, has all edges for too few cells.
+    n_cells, n_edges = mesh.areaCell.shape[0], mesh.cellsOnEdge.shape[1]
+    closed = n_edges == 3 * n_cells - 6 and mesh.edgesOnVertex.shape[1] == 2 * n_cells - 4
+    if lay is None and not closed:
+        from legoesm.parallel.reductions import mpi_world_size
+        if mpi_world_size() > 1:
+            raise ValueError(
+                "cell-to-edge projection on one rank's part of a Voronoi mesh without "
+                "its exchange layout: the winds at the cut would be wrong. Call it "
+                "inside the MPI step, or arm the layout with initialize_voronoi_mpi.")
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field

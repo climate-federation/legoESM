@@ -91,7 +91,8 @@ def test_projection_exchange_reverse_mode_keeps_only_safe_checkpoints(
     check_grads(ordered_exchange, (jnp.array([2., 3.]),), order=2, modes=("rev",))
     calls.clear()
     mesh = SimpleNamespace(nCells=2, nEdges=1, areaCell=jnp.ones(2),
-                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1))
+                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1),
+                           edgesOnVertex=jnp.zeros((3, 2), int))
     state = MPASHydrostaticState(
         u=Field(jnp.ones((1, 2))), T=Field(jnp.array([[2., 3.], [4., 5.]])),
         p_s=Field(jnp.ones(2)), phis=Field(jnp.zeros(2)))

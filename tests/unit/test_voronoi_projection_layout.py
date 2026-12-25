@@ -32,7 +32,8 @@ def case(monkeypatch):
     monkeypatch.setattr(vm, "dispatch_integrator", lambda state, *args: state)
     monkeypatch.setattr(vm, "_active_voronoi_layout", None)
     mesh = SimpleNamespace(nCells=2, nEdges=1, areaCell=jnp.ones(2),
-                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1))
+                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1),
+                           edgesOnVertex=jnp.zeros((3, 2), int))
     sigma = SimpleNamespace(dsigma=jnp.full(2, 0.5))
     config = SimpleNamespace(fix_mass=False, T_min=0, time_integrator="ssp_rk3")
     state = MPASHydrostaticState(
@@ -205,3 +206,28 @@ def test_copied_mesh_in_step_keeps_the_exchange(case):
     with vm._ProjectionLayout(lay).scope():
         np.testing.assert_array_equal(
             transformed_copy(jnp.asarray(copy.nEdges)), jnp.full((1, 2), 5.0))
+
+
+@pytest.mark.parametrize("n_ranks", [2, 5, 12])
+def test_one_ranks_part_without_a_layout_raises_on_several_ranks(monkeypatch, n_ranks):
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.parallel import reductions
+    from legoesm.parallel.voronoi_partition import build_local_mesh, partition_voronoi_mesh
+    monkeypatch.setattr(vm, "_active_voronoi_layout", None)
+    mesh = create_voronoi_mesh(subdivision_level=3, lloyd_iterations=2)
+
+    def project(m):
+        one = jnp.ones((m.nCells, 2))
+        return cell_vector_to_edge_normal(one, one, m)
+
+    parts = [build_local_mesh(mesh, partition_voronoi_mesh(mesh, n_ranks, r))
+             for r in range(n_ranks)]
+    project(parts[0])                                  # one process: allowed
+    monkeypatch.setattr(reductions, "mpi_world_size", lambda: n_ranks)
+    project(mesh)                                      # a whole mesh on every rank: allowed
+    # one cell missing: its edges and vertices all belong to neighbours too
+    hole = mesh._replace(nCells=mesh.nCells - 1, areaCell=mesh.areaCell[:-1])
+    for part in (*parts, hole):
+        with pytest.raises(ValueError, match="exchange layout"):
+            project(part)
+
