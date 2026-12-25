@@ -190,7 +190,10 @@ def is_daily(time) -> bool:
 
 def model_window(ds, v, site, days, daily) -> np.ndarray:
     axis = days if daily else pd.date_range(days[0], periods=48 * len(days), freq="30min")
-    x = ds[v].sel(site=site).reindex(time=axis).values.astype(float)
+    x = ds[v].sel(site=site)
+    if x.dims != ("time",):  # an extra dimension, or a site listed twice
+        raise ValueError(f"{site} {v}: dimensions {x.dims} after choosing the site, expected time only")
+    x = x.reindex(time=axis).values.astype(float)
     return x if daily else x.reshape(-1, 48)
 
 

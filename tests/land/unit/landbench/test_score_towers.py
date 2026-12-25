@@ -254,6 +254,10 @@ def test_submission_checks(world):
     day.assign(LE=day[LE]).set_coords(LE).to_zarr(d / "none.zarr", mode="w")
     with pytest.raises(ValueError, match=r"nothing scored: .*'LE'"):
         st.score(str(d / "none.zarr"), **kw)
+    for bad in (day[[GPP]].expand_dims(member=48).transpose("site", "time", "member"), day.isel(site=[*range(len(SITE)), 1])):
+        bad.to_zarr(d / "dims.zarr", mode="w")  # 48 members are not 48 half-hours; a site may appear once
+        with pytest.raises(ValueError, match="expected time only"):
+            st.score(str(d / "dims.zarr"), **kw)
     day.assign(LE=day[LE]).to_zarr(d / "daily.zarr", mode="w")
     st.score(str(d / "daily.zarr"), **kw)
     run = json.loads((d / "x/run.json").read_text())
