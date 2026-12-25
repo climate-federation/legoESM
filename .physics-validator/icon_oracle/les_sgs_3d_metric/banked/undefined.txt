@@ -43,4 +43,4 @@
   tke_implicit hor_tend_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_implicit ddt_w: differs at levels [2, 3, 4, 5, 6, 7, 8]
   tke_implicit w_new: differs at levels [2, 3, 4, 5, 6, 7, 8]
-RESULT compare oracle vs undef: 334/379 output arrays bitwise equal; 45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED
+RESULT compare oracle vs undef: 367/412 output arrays bitwise equal; 45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED
