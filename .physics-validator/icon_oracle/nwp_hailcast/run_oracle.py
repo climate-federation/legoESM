@@ -69,6 +69,9 @@ class Oracle:
         for a, k in spec:
             if k == "i" and not same(buf[a], inp[a]):
                 raise AssertionError(f"{name} changed its input {a}")
+        for b in buf.values():                        # one bit pattern for NaN
+            if b.dtype.kind == "f":
+                b[np.isnan(b)] = np.nan
         return {a: buf[a] for a, k in spec if k != "i"}
 
     def driver(self, a, split):
@@ -108,7 +111,7 @@ def cmd_fixtures(lib, out, src=None):
     kern = {k: read(src, k) for k in KERNELS} if src else FX.kernels(o.kernel)
     for name, inp in kern.items():
         res = o.kernel(name, inp)
-        bad = [k for k, v in res.items() if not np.isfinite(v).all()]
+        bad = {k: int((~np.isfinite(v)).sum()) for k, v in res.items() if not np.isfinite(v).all()}
         print(f"RESULT {name}: {len(next(iter(inp.values())))} points, results that are not finite: {bad or 'none'}")
         save(out, name, inp, res)
     for name, a in [(k, read(src, k)) for k in ("storm", "regime", "undefined")] if src else FX.columns():

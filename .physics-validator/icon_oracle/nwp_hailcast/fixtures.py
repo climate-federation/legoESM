@@ -96,10 +96,25 @@ def kernels(call):
     k += 24
     a["ITYPE"][k:k + 20], a["XW"][k:k + 20], a["D"][k:k + 20], a["VT"][k:k + 20] = 2, logu(rng, 1e-3, 3e-2, 20), 0.02, 25.0
     a["DENSE"][k:k + 20] = np.linspace(870.0, 900.0, 20)  # soaking up to 900 kg/m3
+    k += 20
+    # just above NS = 0.1 ICON's fits of the impact velocity are negative: the power of a negative number is NaN (a cold
+    # stone), or the fit for a warm stone is used (A < -1.6; only reachable this way)
+    for i, (re, fit) in enumerate(((40.0, (0.2927, 0.5085, -0.03453, -0.2184, 0.03595)), (100.0, (0.3272, 0.4907, -0.09452, -0.1906, 0.07105)),
+                                   (1000.0, (0.356, 0.4738, -0.1233, -0.1618, 0.0807)))):
+        s = slice(k + 4 * i, k + 4 * i + 4)
+        tc, d, densa = 255.0, 0.02, 0.6
+        vt = re * anu_cgs(tc) / (d * densa * 1e-3)
+        xw = straddle(lambda x: stokes(x, d, vt, tc), 1e-30, 1e3, 0.112)[0]
+        vimp = sum(c * math.log10(stokes(xw, d, vt, tc)) ** j for j, c in enumerate(fit)) * vt
+        dc = math.pow(0.74 * xw / (PI * 1000.0 * 3.0e8), 0.33333333) * 1.0e6
+        for v, x in dict(TC=tc, D=d, DENSA=densa, VT=vt, XW=xw, XI=0.0, ITYPE=1, DELRW=1e-3, FW=0.0).items():
+            a[v][s] = x
+        a["TS"][s] = 250.0, T0 + dc * vimp / 1.65, T0 + dc * vimp / 5.0, T0      # A of any size and sign, -1.65, -5, very large
     out["massagr"] = a
     # heat budget: ICON's own mass growth of the inputs above
     g = call("massagr", a)
     h = {v: a[v].copy() for v in ("TS", "FW", "TC", "DELRW", "DENSA", "SEKDEL", "ITYPE")}
+    g["D"] = np.where(np.isfinite(g["D"]), g["D"], a["D"])
     h.update({v: g[v].copy() for v in ("D", "GM1", "GM", "DGM", "DGMW", "DGMI", "DI", "RE", "AE")})
     h.update(TSm1=np.minimum(h["TS"] + rng.normal(0.0, 1.0, N), T0), TSm2=np.minimum(h["TS"] + rng.normal(0.0, 1.0, N), T0))
     m = np.arange(N) % 5 == 0                            # small steps of the wet arm, so that FW is not always clipped
@@ -182,7 +197,7 @@ def columns():
     a["dhail"][40:] = np.where(rng.random((20, 5)) < 0.5, 0.0, rng.uniform(0.0, 60.0, (20, 5)))    # stored maxima
     yield "storm", a
 
-    n = 30                                               # one regime per column; what each is for is listed in RULES.md
+    n = 32                                               # one regime per column; what each is for is listed in RULES.md
     a = sounding(n, 300.0, 6.5e-3, 40.0, 1000.0, 12000.0, 3e-3, 1e-3, 2400.0, rh=0.95)
 
     def put(i, **kw):
@@ -190,7 +205,7 @@ def columns():
         for k, v in sounding(1, **{**base, **kw}).items():
             a[k][i] = v[0]
 
-    a["dhail"][:6] = 7.0
+    a["dhail"][1:6] = 7.0
     a["wdur"][:6] = WDUR_MIN, np.nextafter(WDUR_MIN, 1e4), 0.0, np.nextafter(2000.0, 0.0), 2000.0, np.nextafter(2000.0, 1e4)
     put(6, wmax=120.0, ztop=12000.0, top=11500.0, wdur=3600.0, lwc=1e-4)          # leaves through the model top
     put(7, wmax=90.0, ztop=11000.0, top=11000.0, wdur=3600.0, lwc=5e-4)
@@ -219,6 +234,8 @@ def columns():
     a["tracer"][27, :, QI] = a["tracer"][27, :, QS] = 0.0                         # water only
     put(28, base=6500.0, top=12000.0, tsfc=300.0)                                 # cloud base above the lower embryo level
     a["topo"][29] = 6000.0                                                        # ground above the start level (inconsistent input): negative heights
+    put(30, tsfc=313.0, base=100.0, wmax=0.0, lwc=1e-4, iwc=0.0)                  # deep warm cloud: the stone becomes water
+    put(31, tsfc=316.0, base=50.0, wmax=3.0, lwc=1e-4, iwc=0.0)
     yield "regime", a
 
     # the embryo's temperature is not met in the column: ICON reads variables it never set (RULES.md, "Undefined reads")
@@ -230,4 +247,4 @@ def columns():
     yield "undefined", a
 
 
-TRACED = dict(storm=[0, 7, 41], regime=[8, 12, 18, 23])  # columns whose every time step is banked
+TRACED = dict(storm=[0, 7, 41], regime=[8, 12, 18, 23, 30])  # columns whose every time step is banked
