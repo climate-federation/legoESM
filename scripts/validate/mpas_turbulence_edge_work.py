@@ -44,6 +44,9 @@ from legoesm.grids.factory import create_grid
 from legoesm.grids.vertical import make_cam6_l32_levels
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 
+# The moist budget defines its energy with constant latent heats, as the model's ledger does.
+_L_V, _L_F = constants.L_v, constants.L_f  # latent-ok: reference energy definition
+
 RUN = Path('/work/bb1596/b381103/diffESM/amip_main_2026-12/pair5y_default_m2')
 EVIDENCE = Path('/scratch/b/b381103/issue_logs/campaign_2026-12-24/i_edgeke')
 # Same set as get_turbulence_fn, production scheme first; 'none' is tested too.
@@ -90,10 +93,10 @@ def budget(state, tendency, mesh, coord, dt, column_output=None):
     ev = (jnp.zeros_like(sh) if tendency.evap_sfc is None else tendency.evap_sfc.data)
     # Positive up into atmosphere. This dry boundary is what the common
     # latent_enthalpy_correction uses, NOT the entire latent surface flux.
-    dry_flux = area_mean(sh + lh - constants.L_v*ev, mesh)
+    dry_flux = area_mean(sh + lh - _L_V*ev, mesh)
     dry = integrate(heating) + edge_work - dry_flux
     latent = jnp.zeros_like(heating)
-    for key, coefficient in (('q_v', constants.L_v), ('q_i', -constants.L_f)):
+    for key, coefficient in (('q_v', _L_V), ('q_i', -_L_F)):
         raw = (tendency.tracer_tendencies or {}).get(key)
         if raw is not None:
             latent = latent + coefficient * getattr(raw, 'data', raw)
@@ -202,16 +205,16 @@ def known_answer_control():
     evap=jnp.full_like(flux,3e-5)
     qv=evap[:,None]/jnp.sum(mass,axis=-1)[:,None]*jnp.ones_like(heat)
     freezing=jnp.full_like(heat,2e-8)
-    phase_heat=(constants.L_v+constants.L_f)*freezing/constants.c_pd
+    phase_heat=(_L_V+_L_F)*freezing/constants.c_pd
     moist_t=t._replace(dT_dt=t.dT_dt.replace(data=heat+phase_heat),
-        lhflx_sfc=state.p_s.replace(data=constants.L_v*evap),
+        lhflx_sfc=state.p_s.replace(data=_L_V*evap),
         evap_sfc=state.p_s.replace(data=evap),
         tracer_tendencies={'q_v':state.T.replace(data=qv-freezing),
                            'q_i':state.T.replace(data=freezing)})
     moist=budget(state,moist_t,mesh,coord,dt)
     ice_missing=budget(state,moist_t._replace(tracer_tendencies={
         'q_v':state.T.replace(data=qv-freezing)}),mesh,coord,dt)
-    expected_ice=float(area_mean(jnp.sum(mass*constants.L_f*freezing,axis=-1),mesh))
+    expected_ice=float(area_mean(jnp.sum(mass*_L_F*freezing,axis=-1),mesh))
     expected_phase=float(area_mean(jnp.sum(mass*constants.c_pd*phase_heat,axis=-1),mesh))
     assert abs(moist['moist_residual_Wm2'])<64*np.finfo(float).eps*expected_phase
     np.testing.assert_allclose(moist['dry_residual_Wm2'],expected_phase,rtol=1e-14)
