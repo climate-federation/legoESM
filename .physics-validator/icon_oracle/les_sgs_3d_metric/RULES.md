@@ -12,7 +12,7 @@ contract, parameter table and pull request are still to come. Nothing in the mod
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/les_sgs_3d_metric.json`, one row per routine; all flags are false until the port exists.
+`docs/icon_port/schemes/les_sgs_3d_metric.json`, one row per routine; all flags are false until stage C sets them.
 
 | routine | decision |
 |---|---|
@@ -191,18 +191,16 @@ Comparison: `port/compare_port.py` calls `les_metric_step` once per case from th
 
 | run | result |
 |---|---|
-| all 12 cases (job 11942789) | `414/415 items bitwise, 1 equal but for the sign of zero, 0 differ` |
-| the port as shipped: no flags, no hooks (job 11942790) | `361/415 items bitwise, 1 equal but for the sign of zero, 53 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
-| 18 mutants, one changed operation each (job 11942791: `24 passed`, the test file) | every one gives a difference, in exactly the arrays the test lists |
-| sweep of all single changes (jobs 11942712 to 11942718 and 11942792, `port/mutation_sweep.py`) | 1064 of 1077 mutants found; the 13 others are explained below |
+| all 12 cases (job 11942909) | `414/415 items bitwise, 1 equal but for the sign of zero, 0 differ` |
+| the port as shipped: no flags, no hooks (job 11942910) | `361/415 items bitwise, 1 equal but for the sign of zero, 53 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
+| 18 mutants, one changed operation each (job 11942912: `49 passed`, the test file and that of `icon_tmx_horizontal.py`) | every one gives a difference, in exactly the arrays the test lists |
+| sweep of all single changes (jobs 11942914 to 11942921, `port/mutation_sweep.py`) | 1064 of 1077 mutants found; the 13 others are explained below |
 
 The bank holds 396 arrays from the 12 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (7 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
 to check that it left the others alone: 415 items. The one array
 with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
 
-
-The first three ran on commit 7a84d524c7. The sweep of `diffuse_scalar` too; the other functions were swept on commit a4de07952e, before the case `smag_high_ground` existed (their code has not changed
-since). Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
+All of these ran on commit dcbe3f59db; only this file changed after it. Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
 time and runs the cases until one array differs. What it did not find:
 
 | survivors | why |
@@ -344,7 +342,16 @@ Built first and voted in review round 1 of stage B:
 | B19 | profile columns u, v, theta, qv, qc (A) or other (B) | A | A | A | A |
 | B20 | Deardorff returns `vn_ie`, `vt_ie` as computed for the strain rate, although the wind diffusion uses zeros (A) or other (B) | A | A | A | A |
 | B21 | TKE solve in the shared solver's default order: accept (A) or other (B) | A | A | A, with the corrected statement on pivots | A |
-@@VOTES3@@
+
+Voted in review round 3 of stage B:
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B22 | the sweep is a committed tool with its result here, not run by the test suite (A) or other (B) | A | A | A | A |
+| B23 | slope of the model top: leave under UNCOVERED (A) or bank a case with a tilted top (B) | A | A | A | A |
+| B24 | pivot of exactly 0, infinities in ICON and a clamped number in the shared solver: leave as a known limit (A) or other (B) | A | A | A | A |
+| B25 | the precision test loads the comparison in a small Python process (A) or other (B) | A | A | A | A |
+| B26 | Exner pressure of 1 at the ground in all fixtures: leave under UNCOVERED (A) or bank one case with 0.95 (B) | B | B | B | B |
 
 ## Review of stage B
 
@@ -371,7 +378,17 @@ Round 2 on commit 59867dfcf7, codex only (the request to GLM was still queued an
 | codex | a missing density in the coefficient does not scale an implicit solution by rho | right: reworded |
 | codex | the explicit form of the surface Exner factor did not survive the sweep, only the implicit one | right; the new case `smag_high_ground` closes the implicit one |
 
-@@ROUND3@@
+Round 3 on commit f9b1ef7e55: codex SHIP, GLM SHIP. Small remarks only:
+
+| from | finding | outcome |
+|---|---|---|
+| codex | `smag_high_ground` also differs from `smag_implicit` in having no flux profiles | right; it does not touch the mutant, which changes `ddt_temp` alone |
+| codex, GLM | the solver's guard acts on the size of the pivot, below 1.2e-38, not only at exactly 0 | comment in the module corrected; T5 has the number |
+| GLM | the sweep had run on two commits | rerun on one commit, same count |
+| GLM | why `scalar_top_slope` runs on `tke_explicit` | see round 1 |
+| GLM | `--mutant all --case X` ignores X | no change: each mutant names its own case |
+
+After round 3 the module was only wrapped to 100 columns (commit dcbe3f59db): the comparison and the sweep give the same counts as before. No reviewer has read that commit.
 
 ## Review of the harness
 
