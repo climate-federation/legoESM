@@ -118,11 +118,12 @@ def test_lost_ratio_chunk_is_not_zero_rain(world):
 def test_finished_steps_refuse_to_run_twice(world):
     store = world / "p.zarr"
     build(store)
-    for f in (lambda: fp.init(store), lambda: fp.run_mswep(store, 2020)):
+    listed = fp.replaced_csv(store).read_text()
+    (fp.parts_dir(store) / "2020.replaced.csv").write_text("day,cell,mswep_mm,era5_mm\n2020-12-29,0,1,1\n")
+    for f in (lambda: fp.init(store), lambda: fp.run_mswep(store, 2020), lambda: fp.run_ratio(store)):
         with pytest.raises(FileExistsError):
             f()
-    with pytest.raises(zarr.errors.ContainsArrayError):
-        fp.run_ratio(store)
+    assert fp.replaced_csv(store).read_text() == listed and len(fp.replaced_list(store)) == 0
 
 
 def test_hourly_closes_on_the_day_total(world):
@@ -217,7 +218,8 @@ def test_false_rain_is_replaced_listed_and_kept_out_of_the_ratio(world):
     np.testing.assert_allclose(g["precip"][:2], [0.01 * FIELD, [5, 4, 0]], rtol=1e-5)  # ERA5's own day totals
     r = np.array([0.01 * FIELD[0], 0.01 * FIELD[1] / 4, 1])  # only the first day is left: ERA5 1, 4 and 0 mm
     np.testing.assert_allclose(g["ratio"][11], r, rtol=1e-5)
-    x = pd.read_csv(world / "p.zarr.replaced.csv")
-    assert x.day.tolist() == ["2020-12-30"] * 3 and x.cell.tolist() == [0, 1, 2] and g.attrs["n_mswep_cell_days_replaced_by_era5"] == 3
+    x = fp.replaced_list(world / "p.zarr")
+    np.testing.assert_allclose(np.load(fp.parts_dir(world / "p.zarr") / "2020.npz")["raw_max"], [0.01 * FIELD.max(), 3 * FIELD.max()], rtol=1e-5)
+    assert (x.day == "2020-12-30").all() and x.cell.tolist() == [0, 1, 2] and g.attrs["n_mswep_cell_days_replaced_by_era5"] == 3
     np.testing.assert_allclose(x[["mswep_mm", "era5_mm"]], np.stack([3 * FIELD, [5, 4, 0]], 1), rtol=1e-5)
     np.testing.assert_allclose(x[["lat", "lon"]], np.stack([90 - 0.25 * (CELLS // 1440), 0.25 * (CELLS % 1440)], 1))
