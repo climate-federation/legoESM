@@ -14,8 +14,9 @@ Vertical coordinate x = ln(1000 hPa / p).  :func:`icon_nlte_heating` adds two in
   (64 hPa) and 3.5.  Nothing takes it off the standard short-wave scheme: **a model whose short-wave scheme has the CO2
   near-infrared bands counts this heating twice**.  ICON leaves the question open (:1995).
 
-Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glibc's exp and log (``port/compare_port.py``); as
-shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value of an array.
+Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glibc's exp and log
+(``port/compare_port.py``); as shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value
+of an array.
 
 Standalone: no model calls this module.  This is ICON's hard form; every threshold on x and every choice of a table
 interval is a kink or a jump of the result as a function of pressure and CO2.
@@ -109,7 +110,7 @@ class IconNlteHeating(NamedTuple):
 
 @functools.lru_cache(maxsize=1)
 def _tables():
-    """ICON's module arrays (NumPy float64) in the order the port uses them, and the sign tests on them (:1274, :1295)."""
+    """ICON's module arrays (NumPy float64) in the order the port uses them, and the sign tests on them (:1274)."""
     with np.load(ICON_NLTE_TABLE_FILE) as z:
         t = {k: z[k] for k in z.files}
     basis = np.broadcast_to(t["co2bas"][:, None, None], (4, _N_MATRIX, 9))
@@ -245,13 +246,13 @@ def _survival_probability(x, t, o2, o, n2):
 
 
 def nlte_recurrence(al, hb, x, t, am, o2, o, co2, n2):
-    """Heating by CO2 [erg/(g s)] on ``_X_RECURRENCE``, going up from ``hb`` at x = 12.5, and the upward flux at x = 16.5
-    for :func:`nlte_escape` (:1565).  ``am`` molar mass of air [g/mol], ``o2``, ``o``, ``co2``, ``n2`` [mol/mol]."""
+    """Heating by CO2 [erg/(g s)] on ``_X_RECURRENCE``, going up from ``hb`` at x = 12.5, and the flux at x = 16.5 for
+    :func:`nlte_escape` (:1565).  ``am`` molar mass of air [g/mol], ``o2``, ``o``, ``co2``, ``n2`` [mol/mol]."""
     source = _exp(_CO2_PLANCK_K / t)
     lam = _survival_probability(x, t, o2, o, n2)
 
-    def step(h1, levels):
-        (al0, lam0, s0), (al1, lam1, s1) = levels
+    def step(h1, pair):
+        (al0, lam0, s0), (al1, lam1, s1) = pair
         aa1 = 1.0 - lam0 * (1.0 - _FAR * al1 - _NEAR * al0)
         aa2 = 1.0 - lam1 * (1.0 - _NEAR * al1 - _FAR * al0)
         d1 = -_FAR * (al1 + 3.0 * al0)
@@ -260,7 +261,8 @@ def nlte_recurrence(al, hb, x, t, am, o2, o, co2, n2):
         return h2, h2
 
     first = hb / (co2[0] * (1.0 - lam[0]) * _HEAT_BOUNDARY)
-    last, h = jax.lax.scan(step, first, (tuple(v[:-1] for v in (al, lam, source)), tuple(v[1:] for v in (al, lam, source))))
+    levels = (al, lam, source)
+    last, h = jax.lax.scan(step, first, (tuple(v[:-1] for v in levels), tuple(v[1:] for v in levels)))
     h = h * co2[1:] * (1.0 - lam[1:]) / am[1:] * _HEAT
     return jnp.append(hb, h), last + source[-1]
 

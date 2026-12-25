@@ -1,6 +1,6 @@
 # ICON non-LTE infrared cooling by CO2 and O3, near-infrared heating by CO2 - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A done** (compiled oracle, banked fixtures, controls). No JAX code yet. Not wired to any model.
+Status: **stages A and B done** (compiled oracle, banked fixtures, controls; hard-form JAX port, bitwise). No smooth default yet (stage C). Not wired to any model.
 
 Said of the oracle builds, "bitwise" means equal bytes, without any condition.
 
@@ -125,7 +125,7 @@ What the port does in these cases is a choice of stage B.
 
 ## Translation rules (pattern, guard, emission)
 
-Read off the Fortran in stage A, to be applied and verified in stage B. "Static" = does not depend on traced model state.
+Read off the Fortran in stage A; how each was applied and verified: "Audit of the rules" under stage B. "Static" = does not depend on traced model state.
 
 | id | ICON pattern | guard | JAX emission |
 |---|---|---|---|
@@ -238,6 +238,66 @@ Third check, of the difference, `8cd3f53a39`: codex (job 11942303) **FIX**: all 
 | 11942314 | `dec96eaee2` | the same after the third check, all gates; `set_co2: the four uniform CO2 profiles are the basis amounts to 3.6e-16 (relative), 0 of 120 values exactly`; `ORACLE_JOB_DONE`. `census.txt` and `manifest.txt` are from this job, the `.npz` files are the same bytes |
 
 Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942146 stopped at a gate (constants asked from the `vrb` library, which cannot show them).
+
+## Stage B: the hard-form port
+
+Module `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_nlte.py`, tables `radiation/data/icon_upatmo_nlte.npz` + `.json` (28 kB, 25 arrays of the
+compiled module, copied by `port/extract_tables.py`), comparison `port/compare_port.py`, test `tests/atmosphere/test_icon_upatmo_nlte_oracle.py`. Nothing imports the module.
+
+"Bitwise" for the port means: in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
+module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; only `heat_probe` has NaN). Under these conditions all 20 cases (75 arrays) are bitwise. The module as shipped, with
+XLA's own `exp` and `log` and default flags, differs by at most 2.4e-15 of the largest value of an array (`escape`; `heat_*`: 1.8e-15).
+
+Search before building (RULE 4), edit tree at `0a2f213691`: `grep -rnE "def (_?interp|_?lerp|.*interp1|.*linear_interp|.*interp_lin|.*piecewise|.*spline|.*regrid_vert)" packages src --include=*.py`
+finds forcing, ocean, sea-ice and LES helpers, none with ICON's rules at the nodes. `jnp.interp` is the same function as `intp_lin` but starts from the lower node: planted into the port it is
+not bitwise (control "intp_lin: jnp.interp"). Reused: `icon_switches.fmin_gf10`, `fmax_gf10`, `constants.p_ref` (100000 Pa), the glibc hook of the AES graupel comparison.
+
+### Audit of the rules
+
+Evidence: the case that would show a mistake, and the planted fault (control) it noticed. Known failure conditions: none beyond "Inputs ICON does not handle", except where said.
+
+| rule | port | evidence |
+|---|---|---|
+| N1, N2 | the compiled arrays; `10.57` and `31.725366` as `float(np.float32(.))`; literals with `_wp` or exact in single precision (grids, `co2bas` is in the file, 35.) as they are | `tables`: 38 arrays and numbers; faults: both numbers in double precision |
+| N3 | signs from `a150` ... `b720` of the file; pairs with one sign: `+-exp(intp_lin(ln))`, the 8 others: spline of the value. The spline is evaluated for all pairs and selected | `set_co2`; fault: differing signs taken as minus |
+| N4 | index table `_OTHER`; the 5 unused pairs masked to 0 and given harmless nodes (their entries are NaN in ICON's arrays) | `set_co2`; fault: clipped one level too high |
+| N5 | one more slot in every column: (16.5, `logco2coltop`) if the top is below 16.5, otherwise a point above the top with the top's value, which changes nothing (slope 0) | `set_co2` with tops at 16.5 and one unit beside it; fault: also for a top at 16.5 |
+| N6 | `intp_lin`; first node above x by counting `xn <= x`; `below`, `above` as in ICON (vote B8) | `intp_lin`; faults: tie rule, order of operations, `jnp.interp` |
+| N7 | `intp_coeffs` with a 0-based index, 0 = not used (vote B9), `intp_with_coeffs` | `intp_coeffs`; faults: tie rule, anchor at the lower node |
+| N8 | `intp_spl`, loops unrolled for any number of points | `intp_spl` (4 points only, as in ICON); fault: tie rule |
+| N9 | `exp((1/T) * c)` in the matrix formula, `exp(c / T)` in the two others | `matrix`; faults: division instead, for CO2 and for O3 |
+| N10 | both sums term by term from the left. ICON's `so3(46:) = 0` (:1532) is left out (vote B14): the five O3 coefficients that reach these levels are 0 in ICON's table; the comparison stops if they are not | `matrix`; the fault "0 one level higher" was noticed by no case (job 11942486), which led to this |
+| N11 | `lax.scan` over 16 steps; the two orders of the factors kept | `recurrence`, `escape`; fault: order of the escape formula in the recurrence |
+| N12 | `log(o + 1)`, `exp(.) - 1` | `heat_*`; fault: `log1p` |
+| N13 | per level: x < 9.25, <= 12.5, <= 16.5, above. At x = 12.5 both neighbouring formulas give the same bytes (the recurrence starts from the matrix value), so `<=` or `<` there cannot be told apart | `heat_nodes`; fault: x = 16.5 by the escape formula |
+| N14 | mask 2 <= x <= 14, `hnir` kept outside; the lower end is not tested as equality in `nir` and has weight 0 in the full scheme | `nir`, `heat_nodes`; faults: x = 14 excluded, the two factors swapped |
+| N15 | mask `sunlit`, default cosine > 0 (vote B6). A column that ICON's list names twice would be heated twice there; a mask cannot say that, and ICON's interface never does it (vote B15) | `heat_call_*`; fault: cosine only |
+| N16 | flipped once at entry and exit | all `heat_*` cases |
+| N17 | MIN, MAX of the fade-in weights in the compiled operand order: `MIN(ratio, 1)`, then `MAX(0, .)` | `heat_*`; the NaN behaviour is read off the object code |
+| N18 | ICON's tests "column top at x >= 9.25 / 2" are not in the port (vote B7): below these heights every level is selected as 0, not multiplied to 0 | `heat_tops`: 27 columns with a top below 9.25, 3 below 2; test without CO2 |
+
+XLA's CPU compiler (jaxlib 0.9.1) ends with a segmentation fault under the two flags when the matrix sum is written as a loop of gathers over constant index rows (jobs 11942401, 11942442, isolated
+in 11942455 and 11942465); the port gathers once and then sums. With default flags the first form ran too.
+
+### Votes of stage B
+
+Claude / GLM / codex (first ballot: `scope2/upatmo_nlte_co2_o3_ir/voteB_*`, codex job 11942366, before the code was written).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 module `radiation/icon_upatmo_nlte.py` (A); `icon_nlte.py` (B); a new package (C) | A | A | A | A |
+| B2 tables: the compiled arrays as `.npz` + `.json` in `radiation/data` (A); generated Python (B); literals, derived tables recomputed (C) | A | A | A | A |
+| B3 interface: (ncol, nlev), top first, ICON's units, heating rate and long-wave factor in a NamedTuple; inner routines keep ICON's names, one column, bottom up; temperature on 57 levels as one array (A) | A | A | A | A |
+| B4 no level in one of the two ranges: formula chosen level by level (A); NaN (B) | A | A | A | A |
+| B5 zero CO2: no guard, NaN by the arithmetic (A); a floor (B); codex: C, "propagate NaN explicitly, indexing can silently return an endpoint" | A | A | C | A. Codex's concern does not arise: a NaN argument fails both end tests and the formula gives NaN; tested |
+| B6 sunlit columns: optional mask that wins over the cosine (A); cosine only (B) | A | A | A | A |
+| B7 ICON's tests on the column top: left out (A); kept as masks (B; codex: "zero multiplication cannot suppress NaNs") | A | A | B | A. The zeros are selected, not multiplied; a column without CO2 that ends below x = 9.25 gives exactly 0 (tested) |
+| B8 `below`, `above` of `intp_lin`: ported (A) | A | A | A | A |
+| B9 0-based index from `intp_coeffs`, 0 = not used (A) | A | A | A | A |
+| B10 a NaN equals a NaN in the comparison (A); by bytes (B) | A | A | A | A |
+| B11 one-site faults as controls, each must be noticed; a crash does not count (A). GLM added swapped gases and a shifted temperature grid | A | A | A | A |
+| B12 differences of the module as shipped: printed, tolerance voted in stage C (A) | A | A | A | A |
+| B13 file names (A) | A | A | A | A |
 
 ## OPEN FOR COORDINATOR
 
