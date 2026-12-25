@@ -57,6 +57,68 @@ from legoesm.core import operators_icon as op
 from legoesm.core.smooth import max_rel, min_rel, step_rel, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
+__physics_contract__ = {
+    "summary": (
+        "ICON 3-D LES turbulence with terrain metric terms (inwp_turb = 5 or 4, les_metric): "
+        "Smagorinsky-Lilly or Deardorff-TKE viscosity and the diffusion of edge wind, w, theta, "
+        "qv and qc on the triangular C-grid.  RULE 5 smooth default; ICON's hard form at "
+        "ICON_LES_METRIC_HARD_LIMIT."
+    ),
+    "inputs": {
+        "w/vn/u/v": "m/s", "rho": "kg/m^3", "exner": "1", "temp/tempv": "K", "qv/qc": "kg/kg",
+        "umfl_s/vmfl_s": "N/m^2", "shfl_s/lhfl_s": "W/m^2", "tke/tke_full/tke_below": "m^2/s^2",
+        "ddt_tke_adv": "m^2/s^3",
+        "km_ic/kh_ic": "last step's viscosity and diffusivity, as this module returns them",
+        "metrics": "layer slopes 1, distances m, inverse distances 1/m, mixing_length_sq m^2",
+        "dt": "s",
+    },
+    "outputs": {
+        "ddt_u/ddt_v/ddt_w": "m/s^2", "ddt_temp": "K/s", "ddt_qv/ddt_qc": "1/s",
+        "vn_new/w_new": "m/s", "tke_new/tke_full_new": "m^2/s^2", "diff_tke": "m^2/s^3",
+        "km_*/kh_*": "kg/(m s) with Smagorinsky; m^2/s with Deardorff (as in ICON, no density)",
+        "profiles": "u, v: N/m^2; theta, qv, qc: W/m^2",
+    },
+    "sign_convention": (
+        "Level 0 = model top, w and heights positive upward, edge normal from cell e2c[:, 0] to "
+        "e2c[:, 1].  Surface heat and moisture fluxes and the flux profiles are positive upward; "
+        "a positive surface flux warms or moistens the lowest level.  umfl_s, vmfl_s are the "
+        "stress of the air on the surface: positive values slow a positive wind."
+    ),
+    # flat layers: qv and qc close to round-off; over slopes they do not (ICON's horizontal flux
+    # divergence has no layer thickness): qv 1e-3 to 4e-3 of the gross change on the banked cases
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "Smagorinsky (1963); Lilly (1962), doi 10.1111/j.2153-3490.1962.tb00128.x; Deardorff (1980), "
+        "doi 10.1007/BF00119502; ICON release-2026.10-public 7de853356c "
+        "src/atm_phy_les/mo_sgs_turbmetric.f90, smagorinsky_strain_rate.inc"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_les_metric_oracle.py: bitwise with the compiled ICON at the "
+        "hard limit; tests/atmosphere/test_icon_les_metric_smooth.py: air at rest stays at rest, "
+        "water closes on flat layers, sign of the surface fluxes, recorded gaps, check_grads."
+    ),
+}
+
+__param_spec__ = {
+    "IconLesMetricConfig": {
+        "scheme_key": "atm.turb.IconLesMetricConfig",
+        "excluded": {
+            "turb_prandtl": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "km_min": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "c_k": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "c_eps_0": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "c_eps_1": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "stable_length_coeff": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "surface_length_coeff": "ICON default; tiers and bounds are decided at wiring (vote C10)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+        },
+        "params": {},
+    },
+}
+
 # --- ICON physical constants (mo_physical_constants.f90) ---
 _GRAV = constants.g_icon
 _CPD = constants.c_pd

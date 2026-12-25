@@ -48,8 +48,8 @@ DRIVER = dict(ddt_u=(C, K), ddt_v=(C, K), ddt_w=(C, H), w=(C, H), ddt_temp=(C, K
               km_ic=(C, H), kh_ic=(C, H), profiles=(H, 5))     # what ICON's driver leaves in its arguments, both closures
 
 
-# cases with edge_winds: arrays that must differ from the same case without; ICON's driver cannot give them
-EDGE_WINDS = ["ddt_u", "ddt_v", "ddt_w", "hor_tend_w", "profiles", "vn_new", "w_new"]
+# cases with edge_winds: exactly these arrays differ from the same case without; ICON's driver cannot give them
+EDGE_WINDS = ["ddt_u", "ddt_v", "ddt_w", "hor_tend_w", "vn_new", "w_new"]
 LOCAL_LEVELS = dict(diff_tke=slice(1, -1), hor_tend_w=slice(1, None))
 
 
@@ -243,11 +243,11 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         below = sorted(k for k in a if not (same(a[k][:, :K], b[k][:, :K]) if k == "tke_tracer_new" else same(a[k], b[k])))
         print(f"RESULT level below the TKE array: changes {below}")
         bad += bool(empty) + (len(total) != 42) + (below != ["diff_tke", "tke_new", "tke_tracer_new"])
-        for scheme, changed in (("implicit", [k for k in EDGE_WINDS if k != "profiles"]), ("explicit", EDGE_WINDS)):
+        for scheme in ("implicit", "explicit"):
             a, b = runs[f"tke_{scheme}"], runs[f"tke_{scheme}_winds"]
             winds = sorted(k for k in a if not same(a[k], b[k]))
             print(f"RESULT edge winds of the Deardorff path, {scheme}: change {winds}")
-            bad += winds != changed
+            bad += winds != EDGE_WINDS
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
     print(f"RESULT fixtures {outdir}: {len(fx.CASES)} cases, {n_out} output arrays, {size} bytes -> {'OK' if not bad else 'FAILED'}")
     return 1 if bad else 0
