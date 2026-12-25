@@ -10,7 +10,7 @@ ensemble mass flux. In a step, new clouds are drawn from a Poisson distribution 
 mean (number x area) / 2700 s x dt, and each cloud's mass flux from an exponential distribution. ICON has it off by default (`lstoch_deep = .FALSE.`) and
 refuses it on GPUs.
 
-Status: stage A (compiled oracle, fixtures, controls, coverage), stage B (hard-form JAX port, bitwise), stage C (differentiable default, its tests and records) and stage D (review by codex and GLM, pull request) done. No model code calls the port.
+Status: stage A (compiled oracle, fixtures, controls, coverage), stage B (hard-form JAX port, bitwise) and stage C (differentiable default, its tests and records) done; stage D (review by codex and GLM, then the pull request): "Review record". No model code calls the port.
 
 ## Scope: the routine table
 
@@ -194,6 +194,8 @@ S (`smoothstep_quintic`) centred on it, over w_n = `width` * min(P(n), P(n + 1))
 - averaged over u, whole number n gets exactly the weight P(n): the mean of the count is `mean` and the mean of its derivative is 1 (for mean > 0);
 - the variance is mean - 0.108 `width` * sum over n of min(P(n), P(n + 1)); 0.108 = integral of S (1 - S) over the step = 1/2 - integral of S^2 = 0.10823; the sum is about `mean` far below 1 and tends to 1 for large means;
 - the count never decreases with the mean.
+These are identities in real numbers. The uniform numbers are not: the largest one of ICON's generator is 1 - 4.7e-10, so for an expected count below 3.1e-10 every draw and its derivative are 0 (in float64 at best for one below about 7e-17). ICON's table for a mean above 300 begins at the first count
+with a probability of at least exp(-300); it has no step below it, so u = 0 (seed 0 gives nothing else) gives that count as in ICON, a whole number that jumps with the mean, with the derivative 0; the derivative leaves out the probability below the start, less than exp(-300).
 The minimum is rounded where the two probabilities are equal (`min_rel`, relative width 0.01), which keeps it C1 and below both. The derivative is a custom rule on the table: at a fixed count i, d P(N < i)/d mean = -P(i - 1), d P(i)/d mean = P(i - 1) - P(i);
 the loops that find i are not differentiated. This count is public for the shallow scheme; with two arguments `icon_poisson` stays ICON's whole count.
 
@@ -522,7 +524,7 @@ in job 11945136 `ORACLE_JOB_DONE`. Its own findings:
 |---|---|
 | BUG: the derivatives of the default were NaN for an expected number of births, or a number of clouds in the cell, above 0 but below 1e-154 (job 11945148): 1 / width^2 of a step of the count and 1 / clouds^2 overflow. The values were right | both divisions through `core.smooth.stable_div`, the one of the count only inside its band; test over 1e-1 to 1e-307; no value changed (gap table: same bytes) |
 | NIT: the docstring left out the largest recorded gaps, the switch table those of the births (3270) | added |
-| check: 3000 random cells, 85 % of them deep (areas 3e8 to 1e11 m2, dt 30 to 1000 s), derivatives of the 11 outputs with respect to 7 inputs against central differences | none of 231000 entries differs by more than 1e-3 relative; forward against reverse 3e-13 (job 11945226, `probeD2.py` in the log directory) |
+| check: 3000 random cells, 85 % of them deep (areas 3e8 to 1e11 m2, dt 30 to 1000 s), derivatives of the 11 outputs with respect to 7 inputs against central differences | all 231000 entries J: the best of the difference quotients with steps 1e-5, 1e-6, 1e-7 is within 1e-3 (abs(J) + 1e-3 (1 + abs(output))) of J, outputs in clouds and mean clouds; forward against reverse 3e-13 (job 11945226, `probeD2.py` in the log directory) |
 
 ## HANDOFF
 

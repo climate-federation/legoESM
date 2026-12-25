@@ -120,6 +120,17 @@ def test_count_without_a_mean_and_its_limits():
     assert np.isnan(sd.icon_poisson(jnp.array([jnp.nan, jnp.inf, -0.951, 1.08e8]), 0.5, 1.0)).all()
 
 
+@pytest.mark.parametrize("diff", [jax.jacfwd, jax.jacrev])
+def test_first_count_of_the_table_has_no_step_below_it(diff):
+    """u = 0 (seed 0) with means whose table starts above 0: ICON's count, the same for a slightly other mean, so the derivative is 0."""
+    mean = jnp.array([301.0, 500.0, 1000.0])
+    count = jax.vmap(lambda m: sd.icon_poisson(m, 0.0, 1.0))
+    np.testing.assert_array_equal(count(mean), sd.icon_poisson(mean, 0.0))
+    np.testing.assert_array_equal(count(mean * (1.0 + 1e-7)), count(mean))
+    assert float(count(mean).min()) >= 1.0
+    np.testing.assert_array_equal(jax.vmap(diff(lambda m: sd.icon_poisson(m, 0.0, 1.0)))(mean), 0.0)
+
+
 @pytest.mark.parametrize("mean", [0.5, 7.0, 310.0])
 def test_count_derivatives(mean):
     """First and second derivative of the custom rule, for the first three uniform numbers on either side of ICON's jumps that

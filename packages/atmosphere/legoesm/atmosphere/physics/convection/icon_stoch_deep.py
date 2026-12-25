@@ -297,9 +297,10 @@ def _poisson_one(mean, u):
     return i, limit, p
 
 
-def _p_below(mean, i, p):
-    """P(N = i - 1) from p = P(N = i)."""
-    return jnp.where(i > 0.0, p * i / jnp.where(i > 0.0, mean, 1.0), 0.0)
+def _p_below(mean, i, limit, p):
+    """P(N = i - 1) from p = P(N = i); 0 at the first count of the table (limit = 0), below which
+    ICON has none.  For a mean above 300 that leaves out a probability below exp(-300)."""
+    return jnp.where(limit > 0.0, p * i / jnp.where(limit > 0.0, mean, 1.0), 0.0)
 
 
 @jax.custom_jvp
@@ -311,7 +312,7 @@ def _count_and_table(mean, u):
 def _count_and_table_jvp(primals, tangents):
     """At a fixed count i: d P(N < i) / d mean = -P(i - 1), d P(i) / d mean = P(i - 1) - P(i)."""
     i, limit, p = _count_and_table(*primals)
-    below = _p_below(primals[0], i, p)
+    below = _p_below(primals[0], i, limit, p)
     d_mean = tangents[0]
     return (i, limit, p), (jnp.zeros_like(i), -below * d_mean, (below - p) * d_mean)
 
@@ -329,7 +330,7 @@ def _smooth_count(mean, u, width):
         return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
 
     up = step(u - (limit + p), p, p * mean / (i + 1.0))
-    return i + up - step(limit - u, _p_below(mean, i, p), p)
+    return i + up - step(limit - u, _p_below(mean, i, limit, p), p)
 
 
 def icon_poisson(mean, u, width: float = 0.0):
@@ -338,7 +339,10 @@ def icon_poisson(mean, u, width: float = 0.0):
     ``width = 0``: ICON's whole numbers, constant for the gradient.  ``width`` in (0, 1]: n + r
     clouds, r the smooth step from n to n + 1 around ICON's jump.  Averaged over ``u``, the count is
     ``mean`` and its derivative is 1 for every width; the variance is lower than ``mean``, by
-    0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).
+    0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).  That
+    is so in real numbers: with ICON's generator, whose largest number is 1 - 4.7e-10, every draw
+    and its derivative are 0 for a mean below 3.1e-10.  ``u = 0`` with a mean above 300 gives ICON's
+    count, the start of its table, with the derivative 0.
 
     NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above
     2**31/20 - 1 = 1.0737e8 (G1).  ``u`` is constant for the gradient."""
