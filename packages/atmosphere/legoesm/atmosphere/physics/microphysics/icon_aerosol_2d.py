@@ -45,6 +45,78 @@ from legoesm.atmosphere.physics.icon_nwp_util_phys import (
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
 from legoesm.core.operators_icon import nabla2_cell
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON 2026.10 prognostic 2-D aerosol (off by default in ICON): one time step of the column optical depth of "
+        "sea salt, organics, black carbon, sulphate and dust: relaxation, emission, sulphate nucleation, washout, "
+        "floor, horizontal diffusion."
+    ),
+    "inputs": {
+        "aerosol, aercl_*": "1 (column optical depth at 550 nm; aercl_* its climatology)", "dtime": "s",
+        "u, v, sp_10m": "m/s", "rho, rho_a": "kg/m^3", "temp, t_seasfc, sst": "K", "exner, relhum, cosmu0": "1",
+        "qv": "kg/kg (specific humidity)", "rr_*, sr_*": "kg/m^2/s (rain and snow at the surface)",
+        "emi_*, *fire": "kg/m^2/s", "w_so, w_so_ice": "m H2O (upper soil layer; w_so with the ice)",
+        "dzsoil, h_snow": "m",
+        "plcov, frac_t, frac_water, rcucov": "1 (area fractions)", "tcm": "1 (momentum transfer coefficient)",
+        "soiltyp, lc_class": "ICON's class numbers", "geofac_n2s": "1/m^2", "cell_area": "m^2",
+    },
+    "outputs": {
+        "prog_aerosol_2d_*, aerosol_2d_diffusion, calc_so4_nucleation": "1 (optical depth after the step)",
+        "aerosol_dust_aod_source": "1/s (optical depth) and kg/m^2/s (dust emission)",
+        "aerosol_ssa_aod_source, calc_anthro_aod": "1/s (optical depth)", "calc_ccrit": "ug/m^3",
+    },
+    "sign_convention": (
+        "Emissions positive upward, from the surface into the atmosphere: they raise the optical depth. Rain and snow "
+        "rates positive downward: they lower it. Level 0 = model top."
+    ),
+    # sources, sinks, relaxation to a climatology, a floor; ICON's diffusion clips and does not conserve either
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_aerosol_sources.f90, mo_aerosol_sources_types.f90, "
+        "mo_aerosol_util.f90:387-810; Kok et al. (2014), Grythe et al. (2014), Kerminen and Wexler (1994)."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_aerosol_2d_oracle.py: bitwise equal to the compiled ICON routines at the hard "
+        "limit (float64, glibc's exp / log / pow, fixed XLA flags); test_icon_aerosol_2d_smooth.py: stored gap and "
+        "gradient of every switch at the default."
+    ),
+}
+
+__param_spec__ = {
+    "IconAerosol2DConfig": {
+        "scheme_key": "atm.aerosol.IconAerosol2DConfig",
+        "excluded": {
+            "tau_relax_ss_days": "ICON's number; not trainable until a model runs the scheme",
+            "tau_relax_ss_land_days": "ICON's number; not trainable until a model runs the scheme",
+            "tau_relax_oc_days": "ICON's number; not trainable until a model runs the scheme",
+            "tau_relax_bc_days": "ICON's number; not trainable until a model runs the scheme",
+            "tau_relax_so4_days": "ICON's number; not trainable until a model runs the scheme",
+            "tau_relax_dust_days": "ICON's number; not trainable until a model runs the scheme",
+            "washout_scale_m2_kg": "ICON's number; not trainable until a model runs the scheme",
+            "minfrac": "ICON's number; not trainable until a model runs the scheme",
+            "atune": "ICON's number; not trainable until a model runs the scheme",
+            "k_etot_m2_kg": "ICON's number; not trainable until a model runs the scheme",
+            "ssa_tuning": "ICON's number; not trainable until a model runs the scheme",
+            "tunefac_carb_m2_kg": "ICON's number; not trainable until a model runs the scheme",
+            "tunefac_bcanthro_m2_kg": "ICON's number; not trainable until a model runs the scheme",
+            "tunefac_so4_m2_kg": "ICON's number; not trainable until a model runs the scheme",
+            "maxemi_kg_m2_s": "ICON's number; not trainable until a model runs the scheme",
+            "maxemi_oc_kg_m2_s": "ICON's number; not trainable until a model runs the scheme",
+            "aod_so4_target": "ICON's number; not trainable until a model runs the scheme",
+            "diff_coeff_ss": "ICON's number; not trainable until a model runs the scheme",
+            "diff_coeff_org": "ICON's number; not trainable until a model runs the scheme",
+            "diff_coeff_bc": "ICON's number; not trainable until a model runs the scheme",
+            "diff_coeff_so4": "ICON's number; not trainable until a model runs the scheme",
+            "diff_coeff_dust": "ICON's number; not trainable until a model runs the scheme",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MIN and MAX",
+            "positive_part_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MAX(0, x)",
+        },
+        "params": {},
+    },
+}
 
 _exp, _log, _pow = jnp.exp, jnp.log, jnp.power        # hooks: the oracle comparison swaps in glibc's
 
@@ -131,6 +203,51 @@ class IconAerosol2DConfig(NamedTuple):
     diff_coeff_bc: float = 0.05
     diff_coeff_so4: float = 0.05
     diff_coeff_dust: float = 0.05
+    # --- RULE 5 widths (field names of the other ICON ports), at most 1; 0 = ICON's hard form ---
+    limiter_rel_width: float = 0.01        # MIN, MAX: C1 where |a - b| < width (|a| + |b|) / 2
+    positive_part_rel_width: float = 0.01  # MAX(0, x): C1 for x between 0 and width times the size of its terms
+
+
+ICON_AEROSOL_2D_HARD_LIMIT = {"limiter_rel_width": 0.0, "positive_part_rel_width": 0.0}
+_SWITCHES = {               # MAX / MIN on traced values -> its width field
+    "soil_moisture": "positive_part_rel_width",      # soil water above Fecan's threshold
+    "dust_threshold": "positive_part_rel_width",     # friction velocity above the threshold
+    "snow": "positive_part_rel_width",               # snow below 5 cm
+    "transfer_coefficient": "limiter_rel_width",     # its floor 5e-4 (icon_nwp_util_phys.calc_ustar)
+    "critical_level": "limiter_rel_width",           # smallest critical concentration of the levels
+    "present_sulphate": "limiter_rel_width",         # MIN(1, (2 aod - 1)**2)
+    "supersaturation": "limiter_rel_width",          # MIN(1, 2 ccritref / (ccritref + ccrit))
+    "nucleation": "limiter_rel_width",               # target against the present optical depth
+    "emission_cap": "limiter_rel_width",
+    "fire": "positive_part_rel_width",               # the parabola through the seasons can be negative
+    "floor": "limiter_rel_width",                    # fraction of the climatology, after the washout
+    "diffusion": "positive_part_rel_width",
+}
+
+
+def _switch_widths(cfg):
+    """The width of every switch (:data:`_SWITCHES`)."""
+    for name in ICON_AEROSOL_2D_HARD_LIMIT:
+        width = getattr(cfg, name)
+        validate_smoothing_width(f"IconAerosol2DConfig.{name}", width)
+        if width > 1.0:
+            raise ValueError(f"IconAerosol2DConfig.{name} must be at most 1, got {width!r}")
+    return {switch: getattr(cfg, field) for switch, field in _SWITCHES.items()}
+
+
+def _max(a, b, width):
+    """Fortran ``MAX(a, b)`` in gfortran 10.2's operand order; C1 for ``width > 0``."""
+    return fmax_gf10(a, b) if width == 0 else max_rel(a, b, width)
+
+
+def _min(a, b, width):
+    return fmin_gf10(a, b) if width == 0 else min_rel(a, b, width)
+
+
+def _positive_part(hard, x, scale, width):
+    """``hard`` = ICON's ``MAX(0, x)``; for ``width > 0`` C1, its band relative to ``scale``, the size of the terms of
+    ``x``.  All terms 0: ``x`` itself, value 0 with ICON's derivative 1."""
+    return hard if width == 0 else jnp.where(scale == 0.0, x, positive_part_rel(x, scale, width))
 
 
 _SWITCH_VALUES = {"i2daero_dust": (0, 1), "i2daero_seas": (0, 1), "i2daero_anthro": (0, 1), "i2daero_fire": (0, 1, 2)}
@@ -145,7 +262,8 @@ def _check(cfg, aerosol):
 
 
 def _util_config(cfg):
-    return IconNwpUtilPhysConfig(itype_satpres=cfg.itype_satpres, **ICON_NWP_UTIL_PHYS_HARD_LIMIT)
+    return IconNwpUtilPhysConfig(itype_satpres=cfg.itype_satpres, **{
+        **ICON_NWP_UTIL_PHYS_HARD_LIMIT, "limiter_rel_width": _switch_widths(cfg)["transfer_coefficient"]})
 
 
 # ---------------------------------------------------------------- mineral dust
@@ -170,15 +288,19 @@ def calc_wgrav(w_so, w_so_ice, dzsoil):
     return _WGRAV_FACTOR * ((w_so + _ICE_PENALTY * w_so_ice) / dzsoil)
 
 
-def calc_hsnow_fac(h_snow):
+def calc_hsnow_fac(cfg: IconAerosol2DConfig, h_snow):
     """Factor of the snow height [m] on the dust emission: 1 without snow, 0 from 5 cm on."""
-    return fmax_gf10(0.0, _SNOW_SLOPE * h_snow + 1.0)
+    fac = _SNOW_SLOPE * h_snow + 1.0
+    return _positive_part(fmax_gf10(0.0, fac), fac, 1.0 - _SNOW_SLOPE * h_snow, _switch_widths(cfg)["snow"])
 
 
 def calc_aerosol_dust_correta_fecan1998(cfg: IconAerosol2DConfig, wgrav, f_clay):
     """Soil-moisture correction [1] of the threshold friction velocity (Fecan et al. 1998)."""
     wgravt = cfg.atune * (_FECAN_CLAY2 * f_clay * f_clay + _FECAN_CLAY * f_clay)
-    return jnp.sqrt(1.0 + _FECAN_FACTOR * _pow(fmax_gf10(wgrav - wgravt, 0.0), _FECAN_POWER))
+    x = wgrav - wgravt
+    moist = _positive_part(fmax_gf10(x, 0.0), x, wgrav + wgravt, _switch_widths(cfg)["soil_moisture"])
+    dry = moist == 0.0                                # 0**0.68 = 0 without the power's infinite slope
+    return jnp.sqrt(1.0 + _FECAN_FACTOR * jnp.where(dry, 0.0, _pow(jnp.where(dry, 1.0, moist), _FECAN_POWER)))
 
 
 def calc_aerosol_dust_corrz0_raupach1993(plcov):
@@ -194,13 +316,17 @@ def calc_aerosol_dust_ustart_shaolu2000(f_eta, f_z0, rho_a):
     return f_eta * f_z0 * jnp.sqrt(_USTART_CONST / rho_a)
 
 
-def calc_aerosol_dust_mflux_kok2014(ustar, ustart, f_bare, f_clay, rho_a):
+def calc_aerosol_dust_mflux_kok2014(cfg: IconAerosol2DConfig, ustar, ustart, f_bare, f_clay, rho_a):
     """Dust emission [kg/m^2/s], positive upward out of the soil (Kok et al. 2014)."""
     ustarst = ustart * jnp.sqrt(rho_a / _RHO_A0)
     frac = (ustarst - _USTARST0) / _USTARST0
     c_d = _C_D0 * _exp(-_C_E * frac)
-    flux = (c_d * f_bare * f_clay * rho_a * (ustar * ustar - ustart * ustart) / ustarst
-            * _pow(ustar / ustart, _C_A * frac))
+    width = _switch_widths(cfg)["dust_threshold"]
+    excess, ratio = ustar * ustar - ustart * ustart, ustar / ustart
+    if width != 0:                                    # below the threshold no power: its slope is infinite at calm
+        excess = positive_part_rel(excess, ustar * ustar + ustart * ustart, width)
+        ratio = jnp.where(excess == 0.0, 1.0, ratio)
+    flux = c_d * f_bare * f_clay * rho_a * excess / ustarst * _pow(ratio, _C_A * frac)
     return fmax_gf10(0.0, flux)
 
 
@@ -220,7 +346,8 @@ def aerosol_dust_aod_source(cfg: IconAerosol2DConfig, this_source: DustSourceCon
     f_eta = calc_aerosol_dust_correta_fecan1998(cfg, calc_wgrav(w_so, w_so_ice, dzsoil), f_clay)
     ustart = calc_aerosol_dust_ustart_shaolu2000(f_eta, calc_aerosol_dust_corrz0_raupach1993(plcov), rho_a)
     ustar = calc_ustar(_util_config(cfg), tcm, u, v)
-    dust_flux = calc_aerosol_dust_mflux_kok2014(ustar, ustart, f_bare, f_clay, rho_a) * calc_hsnow_fac(h_snow)
+    dust_flux = (calc_aerosol_dust_mflux_kok2014(cfg, ustar, ustart, f_bare, f_clay, rho_a)
+                 * calc_hsnow_fac(cfg, h_snow))
     return calc_dust_aod(cfg, dust_flux), dust_flux
 
 
@@ -309,14 +436,16 @@ def calc_so4_nucleation(cfg: IconAerosol2DConfig, kstart: int, kend: int, temp, 
 
     The smallest critical concentration of the levels ``kstart`` .. ``kend`` counts; ``temp`` [K] and ``relhum`` [0-1]
     are ``[ncol, nlev]``, ``cosmu0`` the cosine of the solar zenith angle."""
-    levels = _levels(kstart, kend, temp.shape[1])
+    levels, width = _levels(kstart, kend, temp.shape[1]), _switch_widths(cfg)
     ccritref = calc_ccrit(_T_CCRIT_REF, _RELHUM_CCRIT_REF)
     ccrit = calc_ccrit(temp[:, levels], relhum[:, levels])
-    ccrit_min = functools.reduce(lambda low, k: fmin_gf10(ccrit[:, k], low), range(1, ccrit.shape[1]), ccrit[:, 0])
-    aod_fac = fmin_gf10(1.0, fmax_gf10(0.0, 4.0 * aod_so4 * (aod_so4 - 1.0) + 1.0))
-    ccrit_fac = fmin_gf10(1.0, fmax_gf10(2.0 * ccritref / (ccritref + ccrit_min), 0.0))
+    ccrit_min = functools.reduce(lambda low, k: _min(ccrit[:, k], low, width["critical_level"]),
+                                 range(1, ccrit.shape[1]), ccrit[:, 0])
+    # (2 aod - 1)**2 and a ratio of positive numbers: the two MAX(0, .) act on round-off and NaN only
+    aod_fac = _min(1.0, fmax_gf10(0.0, 4.0 * aod_so4 * (aod_so4 - 1.0) + 1.0), width["present_sulphate"])
+    ccrit_fac = _min(1.0, fmax_gf10(2.0 * ccritref / (ccritref + ccrit_min), 0.0), width["supersaturation"])
     mu2 = cosmu0 * cosmu0
-    return fmax_gf10(cfg.aod_so4_target * aod_fac * ccrit_fac * (mu2 * mu2), aod_so4)
+    return _max(cfg.aod_so4_target * aod_fac * ccrit_fac * (mu2 * mu2), aod_so4, width["nucleation"])
 
 
 # ---------------------------------------------------------------- the three drivers
@@ -327,7 +456,7 @@ def _rate(tau_days):
 def _washout_and_floor(cfg, aod, dtime, rcucov, rr_gsp, sr_gsp, rr_con, sr_con, aercl):
     """Loss to rain and snow [kg/m^2/s] (convective: times the area fraction ``rcucov``), then ICON's floor."""
     aod = aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod
-    return fmax_gf10(cfg.minfrac * aercl, aod)
+    return _max(cfg.minfrac * aercl, aod, _switch_widths(cfg)["floor"])
 
 
 def prog_aerosol_2d_anthro(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, exner, temp, qv, cosmu0,
@@ -350,6 +479,7 @@ def prog_aerosol_2d_anthro(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, exn
             raise ValueError(f"i2daero_fire = {cfg.i2daero_fire} needs bcfire, ocfire and so2fire of shape {shape}")
     if cfg.i2daero_fire == 2 and season is None:
         raise ValueError("i2daero_fire = 2 needs season = get_time_weights(date, calendar)")
+    width = _switch_widths(cfg)
     scalfac_clim = jnp.asarray(llsm, aerosol.dtype)   # MERGE(1, 0, llsm); a product, so a NaN climatology passes
 
     def relax(i, tau_days, aercl):
@@ -359,17 +489,20 @@ def prog_aerosol_2d_anthro(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, exn
         if cfg.i2daero_fire == 1:
             return aod + dtime * calc_anthro_aod(emission, scale_fac)
         if cfg.i2daero_fire == 2:                     # the parabola can be negative
-            now = calc_regression(jnp.asarray(season.time_weight, aerosol.dtype),
-                                  *(emission[:, i - 1] for i in (season.idx_pre, season.idx_cur, season.idx_post)))
-            return aod + fmax_gf10(0.0, dtime * calc_anthro_aod(now, scale_fac))
+            seasons = [emission[:, i - 1] for i in (season.idx_pre, season.idx_cur, season.idx_post)]
+            now = calc_regression(jnp.asarray(season.time_weight, aerosol.dtype), *seasons)
+            daod, size = (dtime * calc_anthro_aod(emi, scale_fac) for emi in (now, sum(seasons)))
+            return aod + _positive_part(fmax_gf10(0.0, daod), daod, size, width["fire"])
         return aod
 
     bc = relax(_IBC, cfg.tau_relax_bc_days, aercl_bc) + dtime * calc_anthro_aod(emi_bc, cfg.tunefac_bcanthro_m2_kg)
     oc = (relax(_IORG, cfg.tau_relax_oc_days, aercl_or)
-          + dtime * calc_anthro_aod(fmin_gf10(emi_oc, cfg.maxemi_oc_kg_m2_s), cfg.tunefac_carb_m2_kg))
+          + dtime * calc_anthro_aod(_min(emi_oc, cfg.maxemi_oc_kg_m2_s, width["emission_cap"]),
+                                  cfg.tunefac_carb_m2_kg))
     so4 = relax(_ISO4, cfg.tau_relax_so4_days, aercl_su)
     for emi in (emi_so2, emi_nh3, emi_nox):
-        so4 = so4 + dtime * calc_anthro_aod(fmin_gf10(emi, cfg.maxemi_kg_m2_s), cfg.tunefac_so4_m2_kg)
+        so4 = so4 + dtime * calc_anthro_aod(_min(emi, cfg.maxemi_kg_m2_s, width["emission_cap"]),
+                                            cfg.tunefac_so4_m2_kg)
     bc = fire(bc, bcfire, cfg.tunefac_carb_m2_kg)
     oc = fire(oc, ocfire, cfg.tunefac_carb_m2_kg)
     so4 = fire(so4, so2fire, cfg.tunefac_so4_m2_kg)
@@ -397,6 +530,9 @@ def prog_aerosol_2d_dust(cfg: IconAerosol2DConfig, this_source: DustSourceConst,
         return aerosol
     aod = aerosol[:, _IDU]
     aod = aod - dtime * _rate(cfg.tau_relax_dust_days) * aod
+    # what a tile outside the mask holds is not used; 0 keeps a NaN or a plant cover of 1 there out of the derivative
+    plcov_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t = (
+        jnp.where(tile_mask, x, 0.0) for x in (plcov_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t))
     col = lambda x: x[:, None]  # noqa: E731
     aod_flux, _ = aerosol_dust_aod_source(cfg, this_source, dzsoil, w_so_t, h_snow_t, w_so_ice_t, col(soiltype),
                                           plcov_t, lc_class_t, col(rho), tcm_t, col(u), col(v))
@@ -421,6 +557,7 @@ def prog_aerosol_2d_seas(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, sp_10
     relax_merged = jnp.where(llsm, jnp.asarray(_rate(cfg.tau_relax_ss_land_days), dt), jnp.asarray(relax_ss, dt))
     aod = aod + dtime * relax_merged * (0.0 - aod)
     sea = aod + dtime * relax_ss * (aercl_ss - aod)
+    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)   # on land undefined, and kept out of the derivative
     sea = sea + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime
     aod = jnp.where(open_water, sea, aod)
     return aerosol.at[:, _ISS].set(
@@ -441,4 +578,7 @@ def aerosol_2d_diffusion(cfg: IconAerosol2DConfig, aerosol, grid):
     coeff = jnp.asarray([cfg.diff_coeff_ss * seas, cfg.diff_coeff_org * anthro, cfg.diff_coeff_bc * anthro,
                          cfg.diff_coeff_so4 * anthro, cfg.diff_coeff_dust * dust], aerosol.dtype)
     area = jnp.asarray(grid.cell_area, aerosol.dtype)[:, None]
-    return fmax_gf10(0.0, aerosol + coeff * area * nabla2_cell(aerosol, grid))
+    change = coeff * area * nabla2_cell(aerosol, grid)
+    new = aerosol + change
+    return _positive_part(fmax_gf10(0.0, new), new, jnp.abs(aerosol) + jnp.abs(change),
+                          _switch_widths(cfg)["diffusion"])

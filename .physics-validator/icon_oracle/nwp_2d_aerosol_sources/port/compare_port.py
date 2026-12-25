@@ -3,10 +3,11 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
         python compare_port.py FIXTURE_DIR [--mutants | --sites | [--jit] [--shipped]]
 
-Default: every banked output array against the port with glibc ``exp`` / ``log`` / ``pow`` (host callbacks); one line
-per fixture file, exit status 4 unless every array has identical bytes.  A NaN counts as equal where ICON has a NaN
-(vote P11); how many NaNs have other bytes is printed.  ``diffusion_memory`` holds the memory of ICON's coefficients:
-the port reproduces it with all switches on, and must not with the file's own switches, all off (vote P12).
+Default: every banked output array against the port at its hard limit (all smoothing widths 0) with glibc ``exp`` /
+``log`` / ``pow`` (host callbacks); one line per fixture file, exit status 4 unless every array has identical bytes.  A
+NaN counts as equal where ICON has a NaN (vote P11); how many NaNs have other bytes is printed.  ``diffusion_memory``
+holds the memory of ICON's coefficients: the port reproduces it with all switches on, and must not with the file's own
+switches, all off (vote P12).
 --jit      the same through ``jax.jit``, with every array and scalar of the case traced
 --mutants  controls: single changes of the port's source text (a constant, the order of two operations, the operand
            order), each of which must change exactly the files listed for it; exit status 4 if not
@@ -20,6 +21,7 @@ import importlib.util
 import os
 import pathlib
 import platform
+import re
 import subprocess
 import sys
 import types
@@ -54,13 +56,13 @@ def rows(fx, *names):
     return [fx[k] for k in names]
 
 
-def port_outputs(name, fx, ia=port, wrap=lambda f: f, memory=True):
+def port_outputs(name, fx, ia=port, wrap=lambda f: f, memory=True, widths=port.ICON_AEROSOL_2D_HARD_LIMIT):
     """The port's counterpart of every ``out_*`` array of a fixture file, by the same names."""
     st = {k: v for k, v in fx.items() if k in STATIC}
     J = {k: jnp.asarray(v) for k, v in fx.items() if k not in STATIC}
     family = name.split("_")[0]
     # the dust and sea-salt cases have no switch in their file: ICON's caller tests it (vote P7)
-    cfg = ia.IconAerosol2DConfig(**{k: int(st.get(k, k in ("i2daero_dust", "i2daero_seas"))) for k in SWITCHES})
+    cfg = ia.IconAerosol2DConfig(**{k: int(st.get(k, k in ("i2daero_dust", "i2daero_seas"))) for k in SWITCHES}, **widths)
     source = ia.init_aerosol_dust_aod_source(LANDUSE[tuple(int(i) for i in st["i_lc"])]) if "i_lc" in st else None
 
     if name == "tables":
@@ -87,9 +89,9 @@ def port_outputs(name, fx, ia=port, wrap=lambda f: f, memory=True):
             f_z0 = ia.calc_aerosol_dust_corrz0_raupach1993(f["plcov"])
             ustart = ia.calc_aerosol_dust_ustart_shaolu2000(f_eta, f_z0, f["rho_a"])
             ustar = ia.calc_ustar(ia._util_config(cfg), *rows(f, "tcm", "u", "v"))
-            mflux = ia.calc_aerosol_dust_mflux_kok2014(ustar, ustart, f_bare, f_clay, f["rho_a"])
+            mflux = ia.calc_aerosol_dust_mflux_kok2014(cfg, ustar, ustart, f_bare, f_clay, f["rho_a"])
             return dict(aod_flux=aod_flux, dust_flux=dust_flux, aod_flux_alone=aod_flux, wgrav=wgrav,
-                        h_snow_fac=ia.calc_hsnow_fac(f["h_snow"]), f_eta=f_eta, f_z0=f_z0, ustar=ustar, ustart=ustart,
+                        h_snow_fac=ia.calc_hsnow_fac(cfg, f["h_snow"]), f_eta=f_eta, f_z0=f_z0, ustar=ustar, ustart=ustart,
                         mflux=mflux, aod_mflux=ia.calc_dust_aod(cfg, mflux))
         return wrap(dust)(J)
 
@@ -218,12 +220,14 @@ MUTANTS = [
      "in range(tile_mask.shape[1])", "in reversed(range(tile_mask.shape[1]))", ("dust2d_random",)),
     ("sea salt emitted before the relaxation to the climatology",
      "    sea = aod + dtime * relax_ss * (aercl_ss - aod)\n"
+     "    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)   # on land undefined, and kept out of the derivative\n"
      "    sea = sea + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n",
+     "    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)\n"
      "    sea = aod + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n"
      "    sea = sea + dtime * relax_ss * (aercl_ss - sea)\n", ("seas_edges", "seas_nan_probe", "seas_random")),
     ("floor before the washout",
      "    aod = aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod\n"
-     "    return fmax_gf10(cfg.minfrac * aercl, aod)\n",
+     '    return _max(cfg.minfrac * aercl, aod, _switch_widths(cfg)["floor"])\n',
      "    aod = fmax_gf10(cfg.minfrac * aercl, aod)\n"
      "    return aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod\n",
      (*_anthro(*STEPS, "nan_probe", "edges"), "dust2d_edges", "dust2d_random", "seas_edges", "seas_random")),
@@ -279,7 +283,8 @@ def run_sites(bank):
 
     def patched(f, what):
         def g(a, b):
-            line = sys._getframe(1).f_lineno
+            caller = sys._getframe(1)
+            line = (caller.f_back if caller.f_code.co_name in ("_max", "_min") else caller).f_lineno
             seen.setdefault((line, what), {})
             return f(b, a) if target[0] == (line, what) else f(a, b)
         return g
@@ -293,7 +298,8 @@ def run_sites(bank):
     for (line, what), hit in sorted(seen.items()):
         verdict = f"noticed by {hit}" if hit else "NOT OBSERVABLE"
         print(f"site {what} line {line}: {verdict}: {src[line - 1].strip()[:90]}")
-    in_text = sum(ln.count(f) for ln in src if "import" not in ln for f in ("fmax_gf10(", "fmin_gf10("))
+    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min)\(", ln)) for ln in src
+                  if not re.search(r"import|def _|\(a, b\) if width", ln))
     n = sum(map(bool, seen.values()))
     print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {n} observable")
 
