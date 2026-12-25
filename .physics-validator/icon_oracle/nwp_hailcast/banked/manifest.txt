@@ -1,4 +1,4 @@
-worktree_sha 42f9233be2cdaf0ed8badcced839358036fa5096
+worktree_sha 0e258efbe384aed5297510a2230720b261e2bb66
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 hailcast_sha256 04d9fc6b52b4a21bedb4116b5479c7a0e6fd755a278a0a91b82f2231b07b13a5
 GNU Fortran (GCC) 10.2.0
@@ -6,10 +6,10 @@ fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
 iconmath a66ba16b446d4e816613532b14694368d2fc57b7
 flags_oracle -O0 -ffp-contract=off
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g011 job 11949780
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g011 job 11949791
 python 3.11.15 numpy 2.4.3
 lib_oracle 98a5bac4f447e3058317a55b5893e0392bad5dd9c6781696a9bfd94098e98ffc
-lib_cov f9c8589e3b085bd3f8ae6a1a1af520ea836c9e36b5fddda4d4ea6b57d5f2767f
+lib_cov c4e508b6f3cab1707c2704edc30c83fb1427798dee9bb99ad8e154ed230e29bb
 lib_chk 019eb6180635b28fc07ec1bea7d3ffdfb40fcd665d11c99acbdf5f99ee2aaca1
 lib_r8 98a5bac4f447e3058317a55b5893e0392bad5dd9c6781696a9bfd94098e98ffc
 lib_trace c0fad7418ac7eb21503ce72f9c8b004fec89180b30c2291ce9c4c142e28eeed0
@@ -18,8 +18,8 @@ lib_trace c0fad7418ac7eb21503ce72f9c8b004fec89180b30c2291ce9c4c142e28eeed0
 bdb9c7f6e14302b2db825edb04f914dce33288434edf33fd6d905b7444cf5ad3  .physics-validator/icon_oracle/nwp_hailcast/stubs.f90
 242a34ab1a20fb1e0c88daf5bd3c779de557494371bccff3868639f223cdaf13  .physics-validator/icon_oracle/nwp_hailcast/oracle_wrapper.f90
 dbd7d8a1e6d5dae691b66bd8dae09990e985e144dafc766ca2711dfd1ba84908  .physics-validator/icon_oracle/nwp_hailcast/trace.py
-cd952182cecb88f56f1a28da330ada166817c1b61c9e23f031fce8f823b10e36  .physics-validator/icon_oracle/nwp_hailcast/fixtures.py
-b1a2c1c64b914175ce0b80c4f34bd6c10e2f629920f1a1af6b7eeff3efe30b8e  .physics-validator/icon_oracle/nwp_hailcast/run_oracle.py
+0ea0b54d2dc3906cf5b4097c0e6c16681055f7686dc2bbd0001cafb6aa2354fd  .physics-validator/icon_oracle/nwp_hailcast/fixtures.py
+813835041b5b4fe793a2900678e4e695cb49df2d620e59bd77eceb2597b20d6f  .physics-validator/icon_oracle/nwp_hailcast/run_oracle.py
 a6e1174581e3573841987294f7c1c361236a96581fd14022988d447a731debd5  .physics-validator/icon_oracle/nwp_hailcast/mutants.txt
 8a530709a8de0a4fb1aeeb5ff6ec14b66d9ca3bd1c00431457965ba56b67dba5  fixtures/breakup.npz
 97479eb4a2600a14c933161c6a6850aa34e78b1166984e0c8263d877111b3c26  fixtures/constants.npz
