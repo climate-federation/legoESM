@@ -59,7 +59,7 @@ What the repository has for the same purpose (RULE 4; greps of 2026-12-24 over `
 | O6 | `oracle_wrapper.f90` | types no arithmetic: bind, set a configuration variable by name, call (ICON's routines are called with keywords). Land call off, time step equal for all processes |
 | O7 | what the routines do not write | pure outputs are prefilled with NaN; the driver asserts that every one is finite afterwards, except the scratch arrays of O3, the integral of the tracer that has none, and `dyn_gust` in the starting step (`calc_filtered_gusts` does not touch it there). Every other array must come back unchanged (vote Q10) |
 | O8 | builds | gfortran 10.2.0: `-O0 -g -ffp-contract=off` (banked; `-g` only for the line numbers of the MIN / MAX list), the same with `-fdefault-real-8`, the same with `--coverage`. `scripts/cluster/icon_physics/build_run_nwp_diagnosis_oracle.sbatch`; it refuses a dirty tree, a wrong commit, or a modified ICON `src` |
-| O9 | gates of the job | r8 build, coverage build and a second run bitwise equal; the comparison command must report exactly one planted flipped bit, and two swapped bindings must show; census of the arms of 92 switches with no required arm empty; every ICON line with a compiled MIN / MAX (read from the disassembly) has a census site; every unreached line or branch matches a recorded reason; every configuration variable the wrapper knows is set before every call; the committed bank must not move |
+| O9 | gates of the job | r8 build, coverage build and a second run bitwise equal; the comparison command must report exactly one planted flipped bit, and two swapped bindings must show; census of the arms of 91 switches with no required arm empty and no exempted arm taken; every ICON line with a compiled MIN / MAX (read from the disassembly) has a census site; every unreached line or branch matches a recorded reason; every configuration variable the wrapper knows is set before every call; the committed bank must not move |
 
 ## Fixtures (vote Q9)
 
@@ -155,18 +155,21 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_diagnosis_colum
 | 11942592 | e659417c3c | after the codex findings of review round 1: 92 census sites; stopped by its own new gate (one MIN / MAX line without a site) |
 | 11942734 | 703684a4c2 | THE BANKED RUN (node g210), after the GLM findings: 45 calls, all gates pass except the comparison with the old bank, which this run replaces |
 | 11942754 | 4e7e654a7e | the renewed bank rebuilt on another node (g080): all gates pass, `RESULT compare fix_oracle vs fixtures: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` |
+| 11942841 | 38714570de | after review round 2, only the census code changed: all gates pass (node g259), the bank does not move |
 
-Decisive lines of job 11942734:
+Decisive lines of job 11942841:
 
 - `RESULT fixtures fix_oracle: 45 calls banked, 1.96 MB; problems: none`
 - `RESULT compare fix_oracle vs fix_r8: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` (the extracted text has no unsuffixed
   real literal), the same 1601/1601 for the coverage build and for a second run
 - `RESULT selftest: 4/4 planted errors behave as expected` (one flipped bit; `temp` and `tempv` swapped in the binding changes `htop_dc` and `hzerocl`;
   `mbas_con` and `mtop_con` swapped changes `hbas_con` and `htop_con`; no swap changes nothing)
-- `RESULT census fix_oracle: 92 sites (expected 92); sites with a required arm never taken: none` (`banked/census.txt`). Where an arm is not required
-  (29 sites: a tie no designed input can hit, or an arm that cannot occur) the file gives the reason
+- `RESULT census fix_oracle: 91 sites (expected 91); sites with a required arm never taken: none` (`banked/census.txt`)
+- `RESULT census exemptions: 24 sites; exempted arms that are taken after all: none`: at 24 sites an arm is not required (a tie no designed input hits, or
+  an arm that cannot occur); the file gives the reason, and the job fails if such an arm is taken after all
 - `RESULT census against the compiled code: 50 source lines with a MIN / MAX; never run by decision (coverage.txt): [('atm_phy_nwp/mo_util_phys.f90', '95')]; without a census site: none`
 - `RESULT coverage total: 0 gaps without a recorded reason`
+- `RESULT compare fix_oracle vs fixtures: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` (fresh run against the committed bank)
 
 ## UNCOVERED
 
@@ -206,7 +209,7 @@ Harness review, round 1 (commit 541d3932a5; codex job 11942526, GLM in two parts
 
 | finding | by | settled |
 |---|---|---|
-| after a reset the sequence kept the old `gs_tke`; ICON resets all five fields | codex | true; both sequences now start from zeros after a reset, bank renewed |
+| after a reset the sequence kept the old `gs_tke`; ICON resets all five fields | codex | true; after a reset the TKE sequence starts from zeros in all five fields, the gust sequence in its three averages (the gust itself is kept, as in ICON); bank renewed |
 | saturation coefficients fixed to set 1 | codex | true; `itype_satpres_coeffs` is a configuration variable, new run with set 2 and a parcel between the curves |
 | census counted freezing-level pairs after ICON's CYCLE; the tie T(k-1) = `tmelt` was never reached | codex | true; counted as ICON walks, column added (4 cells on the tie now) |
 | census counted nominal heights after ICON's EXIT | codex | true; counted as ICON walks |
@@ -230,13 +233,23 @@ Harness review, round 1 (commit 541d3932a5; codex job 11942526, GLM in two parts
 | constants not checked for NaN | GLM | check added |
 | starting-step test is a guess | GLM | no: `p_sim_time <= 1.e-6_wp` is ICON's test (:279, :985, :3157) |
 
+Round 2 (commit 1b38714c57; codex job 11942760: FIX; GLM: SHIP with two nits; answers in `reviewA2_*`). The other round-1 settlements were confirmed by both.
+
+| finding | by | settled |
+|---|---|---|
+| four census sites exempted a tie as "never hit" although the bank hits it (8, 8, 24, 50 times) | codex | true; these ties are required now, and the job fails if an exempted arm is taken |
+| cloud depth: the MIN at :2052 was counted from the capped output | codex | true; counted from the uncapped depth, all three arms required (352, 1, 2) |
+| the envelope-wind tie in the gust function was planted, not measured | codex | true; now read from the text of the extracted call, and labelled so |
+| "both sequences start from zeros" is wrong for the gust itself | GLM | true; row above corrected |
+| the scan for `oracle_set` cases relies on its END line repeating the name | GLM | left: if that line changed, the job would stop with a message, not pass |
+
 ## OPEN FOR COORDINATOR
 
 None so far.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); review round 1 by codex and GLM settled as listed, round 2 asked.
+Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); two review rounds by codex and GLM settled as listed.
 
 Next (stage B): write `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py` and
 `.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py` against `banked/fixtures`; measure the three repo functions named under Scope on the

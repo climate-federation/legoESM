@@ -7,13 +7,13 @@
   census moist :1343 MAX(clc, middle cover) [layer smaller, tie, layer larger]: [741, 1989, 252]
   census moist :1349 MAX(clc, low cover) [layer smaller, tie, layer larger]: [646, 2329, 230]
   census moist :1364 fr_land + fr_lake > 0 [no, yes]: [92, 276]
-  census moist :1366 MAX(eps_clc, low cover) [below, tie, above]: [240, 8, 120]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1366 MAX(eps_clc, low cover) [below, tie, above]: [240, 8, 120]
   census moist :1366 MIN(factor x cover, power) of low cover [factor arm, tie, power arm]: [279, 0, 89]  (required arms [0, 2]: no designed input hits the exact tie)
-  census moist :1368 MAX(eps_clc, middle cover) [below, tie, above]: [206, 8, 154]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1368 MAX(eps_clc, middle cover) [below, tie, above]: [206, 8, 154]
   census moist :1368 MIN(factor x cover, power) of middle cover [factor arm, tie, power arm]: [249, 0, 119]  (required arms [0, 2]: no designed input hits the exact tie)
-  census moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]: [65, 24, 279]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]: [65, 24, 279]
   census moist :1371 MAX(0.05, clct) [below, tie, above]: [141, 12, 215]
-  census moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]: [277, 50, 41]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]: [277, 50, 41]
   census overlap1 :1218 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [128, 873, 147]
   census overlap1 :1218 MIN(clc(k-1), 1 - eps) [below, tie, above]: [1118, 0, 30]  (required arms [0, 2]: no designed input hits the exact tie)
   census overlap1 :1227 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [107, 0, 65]  (required arms [0, 2]: no designed input hits the exact tie)
@@ -26,8 +26,7 @@
   census overlap1 :1286 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [76, 897, 83]
   census overlap1 :1286 MIN(clc(k-1), 1 - eps) [below, tie, above]: [1028, 0, 28]  (required arms [0, 2]: no designed input hits the exact tie)
   census overlap1 :1295 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [128, 0, 44]  (required arms [0, 2]: no designed input hits the exact tie)
-  census calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]: [352, 3, 0]  (required arms [0, 1]: no designed input hits the exact tie)
-  census calcmod :2052 depth - 700 hPa [below, tie, above]: [352, 1, 2]
+  census calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]: [352, 1, 2]
   census calcmod :2077 clc >= 0.5 [below, tie, above]: [7487, 4, 639]
   census calcmod :2103 iclbas [no base, lowest level, inside]: [238, 26, 91]
   census calcmod :2113 MAX(0.001, step) [below, tie, above]: [2, 0, 89]  (required arms [0, 2]: no designed input hits the exact tie)
@@ -62,7 +61,7 @@
   census gusts :1017 ktop_envel < nlev [no, yes]: [35, 133]
   census gusts :980 interval completed [no, yes]: [3, 4]
   census gusts :1050 tune_gustlim_fac > 0 [no, yes]: [1, 3]
-  census util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]: [0, 96, 0]  (required arms [1]: calc_filtered_gusts hands over the lowest-level wind twice (:1045-1047), so the difference is exactly 0)
+  census util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]: [0, 96, 0]  (required arms [1]: read from the call :1045-1047, not measured: both wind pairs are the lowest-level wind, so the difference is exactly 0)
   census util :125 MAX(tcm, 5e-4) [below, tie, above]: [28, 18, 50]
   census util :103 MIN(2, 0.2 (ff - offset)) [below, tie, above]: [45, 0, 51]  (required arms [0, 2]: no designed input hits the exact tie)
   census util :103 MAX(0, .) [< 0, tie, > 0]: [4, 0, 92]  (required arms [0, 2]: no designed input hits the exact tie)
@@ -90,5 +89,6 @@
   census stat :888 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [8, 3, 37]
   census stat :893 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [11, 3, 34]
   census gusts :1054 MIN(gust, limit) [limit, gust]: [22, 2]
-RESULT census fix_oracle: 92 sites (expected 92); sites with a required arm never taken: none
+RESULT census fix_oracle: 91 sites (expected 91); sites with a required arm never taken: none
+RESULT census exemptions: 24 sites; exempted arms that are taken after all: none
 RESULT census against the compiled code: 50 source lines with a MIN / MAX; never run by decision (coverage.txt): [('atm_phy_nwp/mo_util_phys.f90', '95')]; without a census site: none
