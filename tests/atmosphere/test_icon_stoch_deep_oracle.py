@@ -114,11 +114,13 @@ def test_cap_keeps_icons_division_under_any_flags(n_u, pairs, monkeypatch):
 
 
 def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
-    """Guard G5: each CEILING (:215-216) and the sum of the capped counts (:217) are 4-byte integers.  3.2e6 births lose 1.997e9
-    clouds, 3.4e6 would lose 2.25e9; 1.6e6 births and deaths lose 9.99e8 each, 2e6 of both would lose 1.56e9 each."""
+    """Guard G5: each CEILING (:215-216) and the sum of the capped counts (:217) are 4-byte integers.  2**31 = 2.1475e9."""
     monkeypatch.setattr(sd, "icon_poisson", lambda mean, u: mean)
-    births, deaths = jnp.array([3.2e6, 1.6e6, 0.0, 3.4e6, 2.0e6, 0.0]), jnp.array([0.0, 1.6e6, 3.2e6, 0.0, 2.0e6, 3.4e6])
-    out = sd.icon_deep_stoch_sde(births, 1, 1.0, deaths, 1.0, jnp.full((6, 5120), 0.5), 1.0, sd.IconStochDeepConfig(1.0, 1.0))
+    pairs = np.array([(3.2e6, 0.0), (1.6e6, 1.6e6), (0.0, 3.2e6),      # reductions 1.997e9; 9.99e8 twice: ICON defined
+                      (3.319e6, 0.0), (0.0, 3.319e6),                  # reduction 2.1483e9, sum of the counts -2.1450e9
+                      (2.0e6, 2.0e6),                                  # reductions 1.56e9 each, sum -3.12e9
+                      (3.4e6, 0.0), (0.0, 3.4e6)])                     # both
+    out = sd.icon_deep_stoch_sde(pairs[:, 0], 1, 1.0, pairs[:, 1], 1.0, jnp.full((8, 5120), 0.5), 1.0, sd.IconStochDeepConfig(1.0, 1.0))
     for x in (out.births, out.deaths, out.cloud_number, out.cloud_mass_flux, out.mass_flux):
         assert np.isfinite(x[:3]).all() and np.isnan(x[3:]).all()
 
