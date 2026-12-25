@@ -19,7 +19,7 @@ The perturbation r is a plain INPUT of the port. The routine table is `docs/icon
 | `apply_tend` (:307) | `q = incr dt + q` at levels `>= kstart_moist` in the columns of the index range, then `negative2zero` on the whole tracer array | port |
 | `negative2zero` (fortran-support mo_fortran_tools.F90:2135) | `(ABS(q) + q) 0.5` for every tracer, water or not, every level, every column | port, inside `apply_tend` |
 | `configure_sppt` (mo_sppt_config.f90:96), lines 158-214 | the vertical taper of r, from the height table of the half levels | port |
-| `time_interpol_rn` (mo_sppt_core.f90:46), line 131 | `r(level) = r taper(level)` | port |
+| `time_interpol_rn` (mo_sppt_core.f90:46), line 130 | `r(level) = r taper(level)` | port |
 | `time_interpol_rn`, lines 91-116 | interpolation of the pattern in time | not applicable: r is an input |
 | the rest of `configure_sppt`, `setup_sppt_events`, `crosscheck_sppt`, `save_state`; all of mo_sppt_util, mo_sppt_state, mo_sppt_nml | events, allocation, refusals, copies, random numbers and their seed, bounding box, bilinear interpolation, output lists, namelist | not applicable |
 
@@ -79,7 +79,7 @@ No height gives a reference pressure of exactly 5000 or 10000 Pa in double preci
 |---|---|---|---|
 | T1 | `(1._wp + r) * ddt + fast * r` (:228-236) | real(8), finite; evaluated left to right, no contraction | the same operations in the same order; no factoring to `ddt + r (ddt + fast)` |
 | T2 | `(conv/rho + fast) * r` (:243-252, 271-276) | `rho > 0` | the same order; the division is not moved |
-| T3 | `rn_3d * taper` (:131) | the time interpolation before it is the identity on the bank (`selftest`: `rn * taper` to the bit) | one product |
+| T3 | `rn_3d * taper` (:130) | the time interpolation before it is the identity on the bank (`selftest`: `rn * taper` to the bit) | one product |
 | T4 | `incr * dt + q` (:358-366) | - | the product first, then the sum |
 | T5 | `(ABS(q) + q) * 0.5` (negative2zero) | finite q; `2 q` does not overflow | the same expression, not `max(q, 0)`: it gives +0 for -0 and NaN for -Inf |
 | T6 | `EXP(-grav/rd*h/t00 * LOG((EXP(z/h)*t00 + dt0)/(t00 + dt0)))` with `t00 = t0sl - dt0` (config:164-169) | glibc exp and log | the leading minus belongs to the whole product; constants combined left to right; `icon` constants, h = 10000 m, dt0 = 75 K, t0sl = 288.15 K |

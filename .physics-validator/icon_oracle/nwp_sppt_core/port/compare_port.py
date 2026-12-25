@@ -2,14 +2,16 @@
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python compare_port.py BANK/fixtures [--mutant NAME]
 
-Every case is run under ``jax.jit`` and compared by its bytes, signs of zero included, in shape and type.  The perturbed
-tendencies are compared in the columns ICON treats (``set_active``; it writes nothing in the others), the tracers, the taper
-and all results of ``icon_sppt_step`` everywhere.
-The ``*_subnormal`` cases are compared with ICON's results in XLA's processor mode (``flushed_*``, RULES.md vote B1).  The
-chain is run twice: function by function from the port's own results, and with ``icon_sppt_step``.
+Every case is run under ``jax.jit`` (the taper, set-up work, on the host) and compared by its bytes, signs of zero included,
+in shape and type.  Every field of every banked result must have been compared.  The pattern, the fast tendencies and the
+perturbations of water are compared in the columns ICON treats (``set_active``; it writes nothing in the others), all else in
+all columns.  The ``*_subnormal`` cases are compared with ICON's results in XLA's processor mode (``flushed_*``,
+RULES.md vote B1).  The chain is run twice: function by function from the port's own results, and with ``icon_sppt_step`` (``step:``).
+``added``, what the clip adds, is not an ICON result: it is compared with the negative part of the banked tracer after the
+banked increment, computed here with numpy.
 
 --mutant NAME  control: one operation of the port changed (MUTANTS).
-Exit 0 = everything bitwise, 4 = at least one DIFF, 1 = crash, shape, type or non-finite error."""
+Exit 0 = everything bitwise, 4 = at least one DIFF, 1 = crash, incomplete bank, shape, type or non-finite error."""
 import argparse
 import inspect
 import os
@@ -22,21 +24,26 @@ import numpy as np
 from legoesm.atmosphere.physics import icon_sppt as sp
 
 MISMATCH_EXIT = 4
+N_CASES = 21
 # one-site mutants: (function, exact text, replacement)
 MUTANTS = {
     "taper_mean": ("icon_sppt_taper", "constants.p0ref_icon * 0.5 * (sigma[:-1] + sigma[1:])", "0.5 * (p_top + p_bottom)"),
-    "taper_last_one": ("icon_sppt_taper", "taper[:k_zero + 1] = 0.0", "taper[:k_zero] = 0.0"),
+    "taper_last_zero": ("icon_sppt_taper", "taper[:k_zero + 1] = 0.0", "taper[:k_zero] = 0.0"),
+    "pattern_sign": ("icon_sppt_tapered_pattern", "pattern[..., None] * taper", "pattern[..., None] * taper + 0.0"),
     "fast_reciprocal": ("icon_sppt_fast_tendency", "(new - old) / dt", "(new - old) * (1.0 / dt)"),
     "slow_factored": ("icon_sppt_perturb", "(1.0 + r) * slow[k] + fast[k] * r", "slow[k] + r * (slow[k] + fast[k])"),
     "conv_no_density": ("icon_sppt_perturb", "conv[k] / rho + fast[k]", "conv[k] + fast[k]"),
     "detrain_ignored": ("icon_sppt_perturb", "if config.detrain_conv_prec", "if True"),
+    "perturb_active_ignored": ("icon_sppt_perturb", "if active is None", "if True"),
     "clip_maximum": ("icon_sppt_apply", "(jnp.abs(q) + q) * 0.5", "jnp.where(q < 0.0, 0.0, q)"),
     "start_level": ("icon_sppt_apply", ">= start_level - 1", ">= start_level"),
-    "step_active_ignored": ("icon_sppt_step", "jnp.where(active[..., None], r, 0.0)", "r"),
-    "active_ignored": ("icon_sppt_apply", "treated & active[..., None]", "treated"),
+    "apply_active_ignored": ("icon_sppt_apply", "treated & active[..., None]", "treated"),
+    "added_sign": ("icon_sppt_apply", "new[k] - unclipped[k]", "unclipped[k] - new[k]"),
 }
 WATER = ("qv", "qc", "qi", "qr", "qs", "qg")
-FAST = ("t", "u", "v") + WATER
+FAST = ("t", "u", "v", *WATER)
+SLOW = {"t": "ddt_temp", "u": "ddt_u_tot", "v": "ddt_v_tot"}
+OTHER = ("other_1", "other_2")                  # the bank's two tracers that are not water
 
 
 def plant(name):
@@ -51,30 +58,37 @@ def fields(a, names):
     return {k: a[..., i] for i, k in enumerate(names)}
 
 
+def water_of(z):
+    return WATER if "set_graupel" in z and z["set_graupel"] else WATER[:5]
+
+
 def run_case(name, z):
-    """The port's results under the bank's names, each field of the last axis by itself."""
+    """The port's results as {bank name or bank name.field: array}."""
     if name == "taper_rn":
-        return {"rn_3d": jax.jit(lambda rn, tap: rn[..., None] * tap)(z["in_rn"], z["in_taper"])}
+        return {"rn_3d": jax.jit(sp.icon_sppt_tapered_pattern)(z["in_rn"], z["in_taper"])}
     if name.startswith("taper"):
         return {"taper": sp.icon_sppt_taper(z["in_height"])}
     if name.startswith("calc_tend"):
         return {"ddt": jax.jit(sp.icon_sppt_fast_tendency)(z["in_var_new"], z["in_var_now"], z["set_dt"])}
-    graupel = bool(z["set_graupel"])
-    water = WATER if graupel else WATER[:5]
-    config = sp.IconSpptConfig(detrain_conv_prec=bool(z["set_detrain"])) if "set_detrain" in z else None
-    slow = {k: z[f"in_{n}"] for k, n in (("t", "ddt_temp"), ("u", "ddt_u_tot"), ("v", "ddt_v_tot")) if f"in_{n}" in z}
-    names = water + ("other_1", "other_2")
-    out = {}
+    water, active, out = water_of(z), z["set_active"], {}
+    names = water + OTHER
+
+    def put(prefix, slow=None, incr=None, tracer=None, added=None):
+        out.update({prefix + SLOW[k]: v for k, v in (slow or {}).items()})
+        for what, d in (("incr", incr), ("tracer", tracer), ("added", added)):
+            out.update({f"{prefix}{what}.{k}": v for k, v in (d or {}).items()})
 
     def perturb(r, fast):
-        s, w = jax.jit(sp.icon_sppt_perturb, static_argnums=5)(r, z["in_rho_atm"], slow, fast, fields(z["in_conv"], WATER), config)
-        out.update({"ddt_temp": s["t"], "ddt_u_tot": s["u"], "ddt_v_tot": s["v"]}, **{f"incr.{k}": v for k, v in w.items()})
+        config = sp.IconSpptConfig(detrain_conv_prec=bool(z["set_detrain"]))
+        s, w = jax.jit(lambda *a: sp.icon_sppt_perturb(*a, active=active, config=config))(
+            r, z["in_rho_atm"], {k: z["in_" + v] for k, v in SLOW.items()}, fast, fields(z["in_conv"], WATER[:5]))
+        put("", slow=s, incr=w)
         return w
 
     def apply(w):
-        run = jax.jit(lambda q, w, dt: sp.icon_sppt_apply(q, w, dt, start_level=int(z["set_kstart_moist"]), active=z["set_active"]))
-        new, added = run(fields(z["in_tracer"], names), w, z["set_dt"])
-        out.update({f"tracer.{k}": v for k, v in new.items()}, **{f"added.{k}": v for k, v in added.items()})
+        q, added = jax.jit(lambda *a: sp.icon_sppt_apply(*a, start_level=int(z["set_kstart_moist"]), active=active))(
+            fields(z["in_tracer"], names), w, z["set_dt"])
+        put("", tracer=q, added=added)
 
     if name.startswith("pert"):
         perturb(z["in_rn_3d"], fields(z["in_fast"], FAST[:3] + water))
@@ -82,47 +96,59 @@ def run_case(name, z):
         apply(fields(z["in_incr"], water))
     else:
         taper = sp.icon_sppt_taper(z["in_height"])
-        r = z["in_rn"][:, None] * taper
+        r = jax.jit(sp.icon_sppt_tapered_pattern)(z["in_rn"], taper)
         now, new = fields(z["in_tracer_now"], names), fields(z["in_tracer"], names)
-        tendency = jax.jit(sp.icon_sppt_fast_tendency)
-        wind = {"u": z["in_ddt_u_turb"], "v": z["in_ddt_v_turb"]}
-        fast = {"t": tendency(z["in_temp"], z["in_temp_now"], z["set_dt"]), **wind,
-                **{k: tendency(new[k], now[k], z["set_dt"]) for k in water}}
+        tendency, wind = jax.jit(sp.icon_sppt_fast_tendency), {"u": z["in_ddt_u_turb"], "v": z["in_ddt_v_turb"]}
+        fast = {"t": tendency(z["in_temp"], z["in_temp_now"], z["set_dt"]), **wind, **{k: tendency(new[k], now[k], z["set_dt"]) for k in water}}
         out.update({"taper": taper, "rn_3d": r}, **{f"fast.{k}": v for k, v in fast.items()})
         apply(perturb(r, fast))
-        step = jax.jit(lambda *a: sp.icon_sppt_step(*a, start_level=int(z["set_kstart_moist"]), active=z["set_active"], config=config))
-        s, q, added = step(z["in_rn"], taper, z["in_rho_atm"], z["set_dt"], z["in_temp_now"], z["in_temp"], now, new, slow, wind,
-                           fields(z["in_conv"], WATER))
-        out.update({"step:ddt_temp": s["t"], "step:ddt_u_tot": s["u"], "step:ddt_v_tot": s["v"]},
-                   **{f"step:tracer.{k}": v for k, v in q.items()}, **{f"step:added.{k}": v for k, v in added.items()})
+        config = sp.IconSpptConfig(detrain_conv_prec=bool(z["set_detrain"]))
+        s, q, added = jax.jit(lambda *a: sp.icon_sppt_step(*a, start_level=int(z["set_kstart_moist"]), active=active, config=config))(
+            z["in_rn"], taper, z["in_rho_atm"], z["set_dt"], z["in_temp_now"], z["in_temp"], now, new,
+            {k: z["in_" + v] for k, v in SLOW.items()}, wind, fields(z["in_conv"], WATER[:5]))
+        put("step:", slow=s, tracer=q, added=added)
     return out
 
 
-def expected(name, z, key):
-    """ICON's array for one result of the port."""
-    key = key.removeprefix("step:")
-    prefix = "flushed_" if name.endswith("_subnormal") else "out_"
-    base, _, field = key.partition(".")
-    if not field:
-        return z[prefix + base]
-    ntr = z["in_tracer"].shape[-1] if "in_tracer" in z else 0
-    order = {"fast": FAST, "incr": WATER, "tracer": WATER[:ntr - 2] + ("other_1", "other_2")}[base]
-    return z[prefix + base][..., order.index(field)]
+def flush(x):
+    """Numbers below the smallest normal one as zeros of their sign, as XLA treats them."""
+    return np.where(np.abs(x) < np.finfo(float).tiny, np.copysign(0.0, x), x)
+
+
+def expected(name, z):
+    """{bank name or bank name.field: ICON's array}, every field ICON wrote, and the reference for ``added``."""
+    prefix, water, want = "flushed_" if name.endswith("_subnormal") else "out_", water_of(z), {}
+    order = {"fast": FAST[:3] + water, "incr": water, "tracer": water + OTHER}
+    for key in (k.removeprefix("out_") for k in z if k.startswith("out_")):
+        icon = z[prefix + key]
+        want |= {f"{key}.{k}": v for k, v in fields(icon, order[key]).items()} if key in order else {key: icon}
+    if "out_tracer" in z:
+        incr = z["in_incr"] if "in_incr" in z else z["out_incr"]
+        treated = z["set_active"][:, None] & (np.arange(incr.shape[1]) >= int(z["set_kstart_moist"]) - 1)
+        for i, k in enumerate(order["tracer"]):
+            q = flush(z["in_tracer"][..., i])
+            if k in water:
+                q = np.where(treated, flush(flush(flush(incr[..., i]) * z["set_dt"]) + q), q)
+            want[f"added.{k}"] = np.where(q < 0.0, -q, 0.0)
+    if name.startswith("chain"):
+        want |= {"step:" + k: v for k, v in want.items() if k.startswith(("ddt_", "tracer.", "added."))}
+    return want
 
 
 def compare(name, z):
-    n_bad, n_schema, seen, total = 0, 0, set(), 0
-    for key, port in run_case(name, z).items():
-        port = np.asarray(port)
-        if key.removeprefix("step:").startswith("added"):
-            continue                                           # not an ICON result; tested in tests/atmosphere/test_icon_sppt_oracle.py
-        icon = expected(name, z, key)
-        seen.add(key)
-        if icon.shape != port.shape or icon.dtype != port.dtype:
+    """(arrays, values, arrays that differ, other errors)"""
+    got, want = run_case(name, z), expected(name, z)
+    n_bad, n_schema, total = 0, 0, 0
+    if set(got) != set(want):
+        n_schema += 1
+        print(f"{name}: NOT COMPARED {sorted(set(got) ^ set(want))}")
+    for key in sorted(set(got) & set(want)):
+        icon, port = want[key], np.asarray(got[key])
+        if icon.shape != port.shape or icon.dtype != port.dtype or not icon.size:
             n_schema += 1
             print(f"{name}/{key}: SHAPE/DTYPE {icon.shape} {icon.dtype} vs {port.shape} {port.dtype}")
             continue
-        if "set_active" in z and not key.startswith(("step:", "tracer", "taper")):
+        if key.startswith(("rn_3d", "ddt", "fast", "incr")) and key not in SLOW.values():
             icon, port = icon[z["set_active"]], port[z["set_active"]]
         total += icon.size
         if not (np.isfinite(icon).all() and np.isfinite(port).all()):
@@ -133,12 +159,7 @@ def compare(name, z):
         n_bad += not same.all()
         print(f"{name}/{key}: " + (f"BITWISE {icon.size}" if same.all() else f"DIFF {int((~same).sum())}/{icon.size} max_abs "
                                    f"{np.abs(icon - port).max():.3e} max|icon| {np.abs(icon).max():.3e}"))
-    # every array of the bank must have been compared
-    missing = {k.removeprefix("out_") for k in z if k.startswith("out_")} - {k.partition(".")[0] for k in seen}
-    if missing:
-        n_schema += 1
-        print(f"{name}: NOT COMPARED {sorted(missing)}")
-    return len(seen), total, n_bad, n_schema
+    return len(want), total, n_bad, n_schema
 
 
 def main():
@@ -157,8 +178,8 @@ def main():
         with np.load(path) as f:
             totals += compare(path.stem, {k: f[k] for k in f.files})
     arrays, values, bad, schema = totals.tolist()
-    if schema or not paths:
-        print(f"RESULT SCHEMA ERROR: {schema} errors in {len(paths)} cases")
+    if schema or len(paths) != N_CASES:
+        print(f"RESULT SCHEMA ERROR: {schema} errors in {len(paths)} cases, {N_CASES} expected")
         raise SystemExit(1)
     print(f"RESULT port-vs-oracle (hard, mutant={a.mutant}): {len(paths)} cases, {arrays} arrays, {values} values, "
           f"{arrays - bad} arrays BITWISE, {bad} differ")
