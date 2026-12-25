@@ -231,7 +231,7 @@ def make_store(path, tweak=None):
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     d = tmp_path_factory.mktemp("towers")
-    (d / "splits.json").write_text(json.dumps({"test_space": ["BB-Hld"], "test_years": [2015, 2016]}))
+    (d / "splits.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2015, 2016]}))
     pd.DataFrame({"site": list(SITE), "lat": [50.0] * 5 + [-35.0]}).to_csv(d / "sites.csv", index=False)
     kw = {"splits": d / "splits.json", "sites": d / "sites.csv"}
     ds = make_store(d / "t.zarr")
@@ -308,16 +308,21 @@ def test_submission_checks(world):
     with pytest.raises(ValueError, match="is not the LandBench climatology baseline"):
         st.score(str(d / "base/climatology.zarr"), **{**kw, "climatology": str(d / "base/persistence.zarr")})
     make_store(d / "corrected.zarr")  # a rebuilt tower store, or another split, needs a new climatology
-    (d / "other.json").write_text(json.dumps({"test_space": ["BB-Hld", "AA-Tim"], "test_years": [2015, 2016]}))
+    (d / "other.json").write_text(json.dumps({"train": ["AA-New", "AA-Two", "AA-Tri", "CC-Sou"], "test_space": ["BB-Hld", "AA-Tim"], "test_years": [2015, 2016]}))
     for change in ({"towers": str(d / "corrected.zarr")}, {"splits": d / "other.json"}):
+        with pytest.raises(ValueError, match="fitted for another tower store or split"):
+            st.score(str(d / "base/climatology.zarr"), **{**kw, **change})  # an old baseline as the submission
         with pytest.raises(ValueError, match="for this tower store and split"):
-            st.score(str(d / "base/climatology.zarr"), **{**kw, **change})
-    (d / "gap.json").write_text(json.dumps({"test_space": ["BB-Hld"], "test_years": [2014, 2016]}))
+            st.score(str(d / "corrected.zarr"), **{**kw, **change})  # an old baseline as the reference
+    (d / "gap.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2014, 2016]}))
     with pytest.raises(ValueError, match="not consecutive"):
         st.score(str(d / "base/climatology.zarr"), **{**kw, "splits": d / "gap.json"})
-    pd.concat([pd.read_csv(kw["sites"])] * 2).to_csv(d / "twice.csv")
-    with pytest.raises(ValueError, match="listed twice"):
-        st.score(str(d / "base/climatology.zarr"), **{**kw, "sites": d / "twice.csv"})
+    table = pd.read_csv(kw["sites"])
+    for name, bad in (("twice", pd.concat([table, table[:1]])), ("short", table[1:]), ("extra", pd.concat([table, pd.DataFrame({"site": ["ZZ-New"], "lat": [1.0]})]))):
+        bad.to_csv(d / f"{name}.csv")
+        for f in (lambda k: st.score(str(d / "base/climatology.zarr"), **k), lambda k: st.baselines(d / "none", towers=k["towers"], splits=k["splits"], sites=k["sites"])):
+            with pytest.raises(ValueError, match="do not list the same towers"):
+                f({**kw, "sites": d / f"{name}.csv"})
     m = ds[[LE]].copy(deep=True)
     m.assign_attrs(time_convention="UTC").to_zarr(d / "utc.zarr", mode="w")
     with pytest.raises(ValueError, match="time_convention 'UTC'"):

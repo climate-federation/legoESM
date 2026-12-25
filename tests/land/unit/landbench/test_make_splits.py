@@ -55,7 +55,7 @@ def test_clusters_stay_together_and_far_from_training(seed):
     assert len(test & {f"Q00{c}" for c in "abcd"}) in (0, 4)
     d = ms.distances(s.lat, s.lon)[np.ix_(s.index.isin(test), s.index.isin(r["train"]))]
     assert d.min() >= ms.CLUSTER_KM and r["min_distance_km_test_to_train"] == pytest.approx(d.min(), abs=0.06)
-    assert r["strata"]["D|ENF"] == {"n": 30, "n_clusters": 21, "n_test": 6}
+    assert r["strata"]["D|ENF"] == {"n": 30, "n_clusters": 21, "n_test": 6, "n_own": 30, "n_test_own": 6}
     assert {k: v["n_test"] for k, v in r["strata"].items()} == {"?|CRO": 1, "A|SAV": 0, "B|OSH": 2, "C|GRA": 1, "D|ENF": 6, "D|unknown": 1}
     assert r["strata"]["B|OSH"]["n_clusters"] == 10 and len(r["clusters"]) == 7
 
@@ -65,7 +65,16 @@ def test_every_cluster_that_fits_can_be_drawn():
     assert {x for x in _sites().index if x[0] in "APQCUNF"} == drawn
 
 
+def test_distances():
+    d = ms.distances([60, 60, 0, 0, 90], [0, 1, 179.9, -179.9, 45])
+    assert d[0, 1] == pytest.approx(55.6, abs=0.1) and d[2, 3] == pytest.approx(22.2, abs=0.1)  # longitude shrinks with latitude; date line
+    assert d[0, 4] == pytest.approx(3336, abs=2) and (np.diag(d) == 0).all() and (d == d.T).all()
+
+
 def test_a_cluster_takes_the_stratum_of_most_of_its_towers():
-    s = pd.DataFrame({"lat": [0, 10 * KM, 20 * KM, *range(10, 60, 10)], "lon": 0.0, "koppen": "Cfa", "igbp": ["GRA", "WET", "WET"] + ["GRA"] * 5},
-                     index=list("abcdefgh"))
-    assert {k: v["n"] for k, v in ms.draw_site_split(s)["strata"].items()} == {"C|GRA": 5, "C|WET": 3}
+    s = pd.DataFrame({"lat": 0.0, "lon": [0, 10 * KM, 20 * KM, 50, 50 + KM, *range(60, 160, 10)], "koppen": "Cfa",
+                      "igbp": ["GRA", "WET", "WET", "SAV", "OSH"] + ["GRA"] * 10}, index=list("abcdefghijklmno"))
+    r = ms.draw_site_split(s)["strata"]
+    assert {k: (v["n"], v["n_own"]) for k, v in r.items()} == {"C|GRA": (10, 11), "C|WET": (3, 2), "C|OSH": (2, 1), "C|SAV": (0, 1)}  # tie: OSH before SAV
+    with pytest.raises(ValueError, match="listed twice"):
+        ms.draw_site_split(pd.concat([s, s[:1]]))
