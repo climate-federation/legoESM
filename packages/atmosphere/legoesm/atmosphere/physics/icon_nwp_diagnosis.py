@@ -27,7 +27,7 @@ Conventions.  Arrays are ``[ncol, nlev]`` (half levels ``nlev + 1``), level 0 = 
 passed as arguments are ICON's 1-based values.  Heights are above sea level.  Net and downward radiative fluxes are positive
 downward, upward ones positive upward; the other fluxes keep the caller's sign (ICON: positive downward).  Times are seconds
 since the start of the run.  ``start=True`` is ICON's starting step (``p_sim_time <= 1e-6``): the caller decides it, so the
-time itself may be traced.
+time itself may be traced.  Settings ICON does not know raise ``ValueError`` (ICON runs on: another ``itype_hzerocl`` acts as 1).
 
 What ICON's formulas do, kept as they are: the boundary-layer height is the UPPERMOST level where the bulk Richardson number
 passes 0.28 (0 if the start level is still below), and that number uses the wind speed at the level itself, not the
@@ -35,7 +35,7 @@ difference to the lowest level; high cloud cover is not calibrated; the grid-sca
 the starting step sets the averaged wind but leaves the gust untouched.
 
 Every MIN / MAX has gfortran 10.2's operand order, read per call site from the disassembly (``banked/minmax_sites.txt``); it
-shows only on signed zeros and NaN.
+shows only on signed zeros and NaN.  It is not the order of the Fortran text: ``MAX(1.e-6, t)`` is compiled both ways.
 """
 from __future__ import annotations
 
@@ -280,7 +280,8 @@ def filtered_gusts(cfg: IconNwpDiagnosisConfig, state: IconGustState, u_10m, v_1
 
     On mountain points (``mask_mtnpoints_g`` > 0.25) the average takes part of the wind one level above the top of the
     sub-grid orography envelope, ``ktop_envel`` (1-based level, at least 2; ``None``: no orography scheme, lowest level).
-    ``gust_lim`` [m/s] limits the gust where ``cfg.tune_gustlim_fac > 0``.  The caller clears the averages at a reset."""
+    ``gust_lim`` [m/s] limits the gust where ``cfg.tune_gustlim_fac > 0``.  The caller sets the averages to 0 at a reset, as ICON's
+    reset action does (``mo_nh_stepping.f90:1709``); the gust itself is not reset."""
     if cfg.gust.itune_gust_diag != 4:
         raise ValueError(f"filtered_gusts needs IconNwpDiagnosisConfig.gust.itune_gust_diag = 4, got {cfg.gust.itune_gust_diag!r}")
     if start:
@@ -311,7 +312,7 @@ def grid_scale_tke(cfg: IconNwpDiagnosisConfig, state: IconTkeState, u, v, w, tk
     """Turbulent kinetic energy of the resolved wind fluctuations since ``prev_reset`` [m2/s2] (Welford's running variance).
 
     ``w`` (positive up), ``tke`` and the dissipation rate ``edr`` are on half levels; ``w`` at the upper interface of a layer
-    counts for that layer.  The starting step clears every field; the caller does the same at a reset."""
+    counts for that layer.  The starting step sets every field to 0; so does the caller at a reset (ICON's reset action)."""
     if start:
         return jax.tree.map(jnp.zeros_like, state)
     weight, complete = _interval(dt, p_sim_time, prev_reset, cfg.gstke_interval_s)
@@ -351,7 +352,7 @@ def overlap_height_factor(cfg: IconNwpDiagnosisConfig, vct_a, nlev: int, nshift_
 
 
 def _calibrated(cover, factor):
-    """``MIN(factor * cover, cover ** ((1 + cover) / 2))`` as ICON writes it."""
+    """``MIN(factor * cover, MAX(1e-7, cover) ** ((1 + cover) / 2))`` as ICON writes it."""
     return fmin_gf10(_exp((1.0 + cover) / 2.0 * _log(fmax_gf10(cover, _EPS_CLC))), factor * cover)
 
 

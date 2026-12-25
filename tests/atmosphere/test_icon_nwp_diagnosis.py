@@ -96,6 +96,13 @@ def test_starting_step_keeps_the_gust():
     assert [v.tolist() for v in out] == [[2.0, 2.0], [3.0, 3.0], [4.0, 4.0], [40.0, 40.0]]
 
 
+def test_level_indices_of_columns_without_convection_do_not_matter():
+    """ICON reads ``mbas_con`` and ``mtop_con`` only where the convection scheme ran."""
+    z = jnp.linspace(5000.0, 0.0, 6)[None, :] * jnp.ones((4, 1))
+    out = nd.convective_heights(z, 10.0 * z, jnp.array([1, 0, 0, 0]), jnp.array([5, 0, -7, 99]), jnp.array([2, 0, -7, 99]))
+    assert [v.tolist() for v in out] == [[1000.0] + [-500.0] * 3, [4000.0] + [-500.0] * 3, [10000.0] + [-500.0] * 3, [40000.0] + [-500.0] * 3]
+
+
 def test_statistics_need_their_fields():
     """A field that a switch needs and the caller forgot is an error, not a silent gap in the output."""
     m, arrays, ref = cp.load(FIX)["stat_avg"]
