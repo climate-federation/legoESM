@@ -21,12 +21,13 @@ KNOWN DIFFERENCE at the default (CLAUDE.md RULE 5: the smooth form is kept, the 
 only branch on model state:
 
 * ``positive_part_rel_width`` 0.01, :func:`icon_sppt_apply`: with q the tracer, dq its change and b = 0.01 (|q| + |dq|), the default
-  keeps ``x t (2 - t)``, ``t = x / b``, of what is left, ``x = q + dq``, for 0 < x < b, and is ICON's value elsewhere.  It never keeps more
-  than ICON and never less than 0; the shortfall is at most 4/27 b, 0.3 % of q.  INVARIANT BROKEN: ICON's clip only adds water,
-  the default also takes the shortfall away inside the band; the returned amount is negative there.
-* A cell without a change (above ``start_level``, outside ``active``, a tracer that is not perturbed) has no other scale than q: the
-  band closes, the value is ICON's, and the derivative jumps from 0 (q < 0) to 1 (q >= 0) as in ICON's form.  At q = dq = 0 the
-  derivative is 1, so that a dry cell can gain water; ICON's expression has 1/2.
+  keeps ``x t (2 - t)``, ``t = x / b``, of what is left, ``x = q + dq``, for 0 < x < b, and is ICON's value elsewhere (a clipped negative
+  tracer that nothing perturbs may be -0 instead of +0).  It never keeps less than 0, nor more than ICON but for the last bit; the
+  shortfall is at most 4/27 b, 0.3 % of the larger of |q| and |dq|.  INVARIANT BROKEN: ICON's clip only adds water, the default also takes
+  the shortfall away inside the band; the returned amount is negative there.
+* A cell without a change (above ``start_level``, outside ``active``, a tracer that is not perturbed) is never in the band, because
+  x = q and b = 0.01 |q|: the value is ICON's, and the derivative jumps from 0 (q < 0) to 1 (q >= 0) as in ICON's form.  At q = dq = 0
+  the derivative is 1, so that a dry cell can gain water (JAX gives 1 there for ICON's expression too).
 
 The recorded gaps are in ``tests/atmosphere/icon_sppt_smooth_gaps.json``.
 
@@ -40,8 +41,8 @@ ICON as it is:
 
 * :func:`icon_sppt_apply` DOES NOT CONSERVE WATER: a tracer that would become negative is set to 0, which adds water, and ICON does
   not account for it.  The added amount is returned.  The clip acts on every tracer that is given, water or not, on all levels;
-* the taper is 0 down to the level that contains 50 hPa and 1 from the level that contains 100 hPa, in the pressure of ICON's
-  reference atmosphere.  For a table of heights in which no level contains 50, 100 or 870 hPa, ICON reads variables it never set;
+* the taper is 0 down to the level that contains 50 hPa and 1 from the level that contains 100 hPa (also if it contains both), in the
+  pressure of ICON's reference atmosphere.  For a table of heights in which no level contains 50, 100 or 870 hPa, ICON reads variables it never set;
   here that is a ValueError.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top.  Tendencies are positive for a gain.
@@ -190,15 +191,17 @@ def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None, config: I
     if width > 1.0:                             # the clip would change tracers that nothing perturbs
         raise ValueError(f"IconSpptConfig.positive_part_rel_width must not be above 1, got {width!r}")
     nlev = next(iter(tracers.values())).shape[-1]
-    if not 1 <= operator.index(start_level) <= nlev:
+    start_level = operator.index(start_level)
+    if not 1 <= start_level <= nlev:
         raise ValueError(f"start_level must be from 1 to {nlev}, got {start_level}")
     if wrong := set(water) - (set(tracers) & set(_WATER)):
         raise ValueError(f"perturbations of {sorted(wrong)}, which are not water species among the tracers")
     treated = jnp.arange(nlev) >= start_level - 1
     if active is not None:
         treated = treated & active[..., None]
+    water = {k: jnp.where(treated, w, 0.0) for k, w in water.items()}   # what is not treated must not reach a derivative either
     unclipped = {k: jnp.where(treated, water[k] * dt + q, q) if k in water else q for k, q in tracers.items()}  # :358-366
-    size = {k: jnp.abs(q) + (jnp.where(treated, jnp.abs(water[k] * dt), 0.0) if k in water else 0.0) for k, q in tracers.items()}
+    size = {k: jnp.abs(q) + (jnp.abs(water[k] * dt) if k in water else 0.0) for k, q in tracers.items()}
     switches = Switches({"positive_part_rel_width": width})
     new = {k: clip_q(switches, (jnp.abs(q) + q) * 0.5, q, size[k]) for k, q in unclipped.items()}   # negative2zero: +0 for -0
     return new, {k: new[k] - unclipped[k] for k in new}

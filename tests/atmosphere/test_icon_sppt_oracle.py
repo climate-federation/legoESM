@@ -84,6 +84,11 @@ def test_icon_sppt_apply_refuses_wrong_arguments():
             sp.icon_sppt_apply(q, {}, 1.0, start_level=level)
     with pytest.raises(TypeError):
         sp.icon_sppt_apply(q, {}, 1.0, start_level=1.5)
+
+    class Two:                                  # an integer by __index__ only
+        def __index__(self):
+            return 2
+    np.testing.assert_array_equal(sp.icon_sppt_apply(q, {"qv": q["qv"]}, 1.0, start_level=Two())[0]["qv"], [[1.0, 2.0, 2.0, 2.0, 2.0]] * 2)
     for name, tracers in (("qc", q), ("dust", {**q, "dust": q["qv"]})):         # no such tracer; a tracer that is not water
         with pytest.raises(ValueError, match=rf"perturbations of \['{name}'\], which are not water species among the tracers"):
             sp.icon_sppt_apply(tracers, {name: q["qv"]}, 1.0)

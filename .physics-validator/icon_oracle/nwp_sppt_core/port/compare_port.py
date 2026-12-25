@@ -92,7 +92,7 @@ def run_case(name, z, smooth=sp.ICON_SPPT_HARD_LIMIT):
 
     if name.startswith("pert"):
         perturb(z["in_rn_3d"], fields(z["in_fast"][..., :3 + len(water)], FAST[:3] + water))     # the bank keeps a column for graupel
-    elif name.startswith("apply"):
+    elif name.startswith(("apply", "probe")):       # probe: port/smooth_gaps.py
         apply(fields(z["in_incr"][..., :len(water)], water))
     else:
         taper = sp.icon_sppt_taper(z["in_height"])
