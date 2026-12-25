@@ -7,7 +7,7 @@ Default: the hard form with glibc ``exp`` / ``log`` / ``cos`` (host callbacks); 
 compared array has identical bytes.  The arrays, the time and the time step enter as arguments, so ``--jit`` traces all of them.
 --jit       the same through ``jax.jit``
 --mutants   controls: one place of the port's source is changed at a time (MUTANTS); exactly the listed calls must notice, else exit
-            status 4 (a comparison that cannot fail proves nothing)
+            status 4 (a comparison that cannot fail proves nothing); the calls band_* are left out
 --sites     swaps the two operands of one MIN / MAX of the port at a time and lists the calls that notice; a site nobody notices
             has its operand order from the disassembly alone
 --replaced  how far three functions of the repository are from ICON on the same inputs (RULES.md, scope)
@@ -42,7 +42,7 @@ glibc_hook, stats = _aes.glibc_hook, _aes.stats
 
 HARD = nd.IconNwpDiagnosisConfig(**nd.ICON_NWP_DIAGNOSIS_HARD_LIMIT)
 MISMATCH_EXIT = 4
-N_CALLS = 45
+N_CALLS = 52                                      # 7 of them are band_*: columns inside the smoothing bands of the default
 COVERS = ("clct", "clch", "clcm", "clcl")
 HOOKS = ("exp", "log", "cos")
 
@@ -71,9 +71,9 @@ def _moist(nd, cfg, m, a):
     return out
 
 
-def _calcmod(nd, a):
-    return {"cldepth": nd.cloud_depth(a["clc"], a["dpres_mc"]),
-            "clct_mod": nd.modified_cloud_cover(a["clc"], a["pres"], a["pres_ifc"][:, -1])}
+def _calcmod(nd, cfg, a):
+    return {"cldepth": nd.cloud_depth(cfg, a["clc"], a["dpres_mc"]),
+            "clct_mod": nd.modified_cloud_cover(cfg, a["clc"], a["pres"], a["pres_ifc"][:, -1])}
 
 
 def _output(nd, cfg, m, a):
@@ -85,8 +85,8 @@ def _output(nd, cfg, m, a):
     out["hzerocl"] = nd.freezing_level(cfg, a["temp"], a["z_mc"], a["z_ifc"], kstart_moist=k)
     out["drag_u_grid"], out["drag_v_grid"] = nd.surface_drag(a["pres_ifc"][:, -1], a["grad_topo"])
     if c["out_hpbl"]:
-        out["hpbl"] = nd.boundary_layer_height(a["theta_v"], a["u"], a["v"], a["z_mc"], a["topography_c"], kstart_moist=k)
-    return {**out, **_calcmod(nd, a)}
+        out["hpbl"] = nd.boundary_layer_height(cfg, a["theta_v"], a["u"], a["v"], a["z_mc"], a["topography_c"], kstart_moist=k)
+    return {**out, **_calcmod(nd, cfg, a)}
 
 
 def _gusts(nd, cfg, m, a):
@@ -120,7 +120,7 @@ def _statistics(nd, cfg, m, a):
     return {**out, **nd.nwp_statistics(cfg, {**a, **out}, dt=a["dt"], p_sim_time=a["p_sim_time"], setup=setup)}
 
 
-RUN = {"moist_integrals": _moist, "moist_integrals_overlap1": _moist, "calcmod": lambda nd, cfg, m, a: _calcmod(nd, a),
+RUN = {"moist_integrals": _moist, "moist_integrals_overlap1": _moist, "calcmod": lambda nd, cfg, m, a: _calcmod(nd, cfg, a),
        "diag_for_output": _output, "filtered_gusts": _gusts, "gs_tke": _tke, "statistics": _statistics}
 
 
@@ -205,7 +205,7 @@ MUTANTS = {     # what: (text in the port, its replacement, the calls that must 
     "freezing rain limit one ulp up": (
         "_T_FREEZING_RAIN = _TMELT - 0.5", f"_T_FREEZING_RAIN = {_up('_TMELT - 0.5')}", "stat_avg_all stat_acc_all chain_1_statistics"),
     "direct shortwave, MAX operands swapped": (
-        'fmax_gf10(out[net] - out["asodifd_s"] + out[diffuse_up], 0.0)', 'fmax_gf10(0.0, out[net] - out["asodifd_s"] + out[diffuse_up])', _DIRECT),
+        "fmax_gf10(x, 0.0), x, jnp.abs(out[net])", "fmax_gf10(0.0, x), x, jnp.abs(out[net])", _DIRECT),
     "interval complete only after its end": (">= interval", "> interval", "gusts_3_t480"),
     "mountain mask limit one ulp up": (
         "_MASK_MIN, _MASK_RANGE = 0.25,", f"_MASK_MIN, _MASK_RANGE = {_up(0.25)},",
@@ -223,8 +223,8 @@ MUTANTS = {     # what: (text in the port, its replacement, the calls that must 
     "calibration over sea one ulp up": (
         "_CALIBFAC_MID_LAND = 1.5,", f"_CALIBFAC_MID_LAND = {_up(1.5)},", "moist_base moist_latdep moist_edges moist_edges_lowtop moist_nest"),
     "convection exactly 100 m deep dropped": ("h_top - h_bas < _MIN_DEPTH", "h_top - h_bas <= _MIN_DEPTH", _EDGES),
-    "parcel rises at zero buoyancy": ("(buoyancy > 0.0)", "(buoyancy >= 0.0)", _EDGES),
-    "0 C reached only above 0 C": ("(t_below >= _TMELT)", "(t_below > _TMELT)", _EDGES),
+    "parcel rises at zero buoyancy": ("tgt(buoyancy > 0.0,", "tgt(buoyancy >= 0.0,", _EDGES),
+    "0 C reached only above 0 C": ("tgt(t < _TMELT,", "tgt(t <= _TMELT,", _EDGES),
     "surface drag one ulp up": ("return pres_sfc * grad_topo", "return pres_sfc * grad_topo * (1.0 + 2.0**-52)", _OUTPUT),
     "critical Richardson number one ulp up": ("_RI_CRIT = 0.28", f"_RI_CRIT = {_up(0.28)}", _EDGES),
     "cloud depth times 1 / 700 hPa": (
@@ -234,7 +234,7 @@ MUTANTS = {     # what: (text in the port, its replacement, the calls that must 
 
 
 def run_mutants(bank):
-    caught = 0
+    caught, bank = 0, {k: v for k, v in bank.items() if not k.startswith("band_")}
     for what, (old, new, expect) in MUTANTS.items():
         if SOURCE.count(old) != 1:
             raise SystemExit(f"mutant '{what}': text occurs {SOURCE.count(old)} times")
@@ -247,17 +247,16 @@ def run_mutants(bank):
 
 
 def run_sites(bank):
-    body = SOURCE.index("def time_average")
-    sites = [x for x in re.finditer(r"\bf(max|min)_gf10\(", SOURCE) if x.start() > body]
+    names = "fmax_gf10 fmin_gf10 _max _min _larger".split()
+    swap = "".join(f"\n_swapped_{f} = lambda {a}a, b: {f}({a}b, a)" for f in names for a in ["" if f[0] == "f" else "sw, "])
+    body = SOURCE.index("def time_average")                                 # not the helpers themselves
+    sites = [x for x in re.finditer(rf"(?<!\w)({'|'.join(names)})\(", SOURCE) if x.start() > body]
     seen = 0
     for x in sites:
         line = SOURCE.count("\n", 0, x.start()) + 1
-        src = f"{SOURCE[:x.start()]}_swapped_{x.group(1)}({SOURCE[x.end():]}"
-        src = src.replace("\n_exp, _log, _cos =", "\n_swapped_max = lambda a, b: fmax_gf10(b, a)\n_swapped_min = lambda a, b: fmin_gf10(b, a)"
-                          "\n_exp, _log, _cos =", 1)
-        hit = compare(bank, module=variant(src))[0]
+        hit = compare(bank, module=variant(f"{SOURCE[:x.start()]}_swapped_{SOURCE[x.start():]}{swap}\n"))[0]
         seen += bool(hit)
-        print(f"site {x.group(1).upper()} line {line}: {f'noticed by {sorted(hit)}' if hit else 'NOT OBSERVABLE'}: "
+        print(f"site {x.group(1)} line {line}: {f'noticed by {sorted(hit)}' if hit else 'NOT OBSERVABLE'}: "
               f"{SOURCE.splitlines()[line - 1].strip()[:100]}", flush=True)
     print(f"RESULT sites {len(sites)}, of which {seen} observable on the bank")
 
@@ -278,7 +277,7 @@ def replaced(fixdir, bank):
             out[f"maximum_random_overlap {name} {cover} [1]"] = float(d.max())
     m, a, ref = bank["moist_nocalib"]                                      # height factor 1, one decorrelation length, no calibration
     k, c = m["kstart_moist"] - 1, jnp.asarray(a["clc"])
-    alpha = nd._overlap_parameter(c[:, k:-1], c[:, k + 1:], jnp.asarray(a["z_mc"][:, k:-1] - a["z_mc"][:, k + 1:]), m["config"]["decorr_pole"])
+    alpha = nd._overlap_parameter(nd._switches(HARD), c[:, k:-1], c[:, k + 1:], jnp.asarray(a["z_mc"][:, k:-1] - a["z_mc"][:, k + 1:]), m["config"]["decorr_pole"])
     cum, _ = jax.vmap(lambda f, p: cum_cloud_cover_exp_ran(f, p, np.inf))(c[:, k:], alpha)
     out["cum_cloud_cover_exp_ran moist_nocalib clct [1]"] = float(np.abs(np.asarray(cum[:, -1]) - ref["clct"]).max())
     m, a, ref = bank["moist_base"]

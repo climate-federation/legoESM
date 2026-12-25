@@ -49,9 +49,11 @@ from legoesm import constants
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig, icon_cloud_cover_constants
 from legoesm.atmosphere.physics.icon_nwp_util_phys import ICON_NWP_UTIL_PHYS_HARD_LIMIT, IconNwpUtilPhysConfig, nwp_dyn_gust
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, tetens_vapor_pressure
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches, and_, as_weight, clip_q, fmax_gf10, fmin_gf10, if_, or_, tetens_vapor_pressure)
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
 from legoesm.core.profile_metrics import safe_sqrt_nan
+from legoesm.core.smooth import max_c1, min_c1, positive_part_rel, smooth_max_c1, stable_div, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -129,10 +131,17 @@ class IconNwpDiagnosisConfig(NamedTuple):
     # --- output ---
     itype_hzerocl: int = 1                  # no 0 C level: 1 surface height, 2 -999, 3 extrapolated with 6.5 K/km
     itype_satpres: int = 1                  # ICON itype_satpres_coeffs: 1 DWD, 2 IFS
+    # --- RULE 5 widths (0 = ICON's hard form); the gust formula has its own in ``gust`` ---
+    temperature_width_K: float = 0.1        # 0 C level, buoyancy of the dry parcel, freezing rain, extreme temperatures
+    comparison_rel_width: float = 0.01      # critical Richardson number, saturation of the parcel, cloud cover 0.5
+    limiter_rel_width: float = 0.01         # MIN and MAX with a limit
+    positive_part_rel_width: float = 0.01   # MAX(0, x), larger of two model values
 
 
-# ICON's hard form: every kernel here is hard already, the gust formula comes from the smooth sister port
-ICON_NWP_DIAGNOSIS_HARD_LIMIT = {"gust": IconNwpUtilPhysConfig(itune_gust_diag=4, **ICON_NWP_UTIL_PHYS_HARD_LIMIT)}
+NWP_DIAGNOSIS_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "limiter_rel_width", "positive_part_rel_width")
+# config._replace(**this): ICON
+ICON_NWP_DIAGNOSIS_HARD_LIMIT = {**dict.fromkeys(NWP_DIAGNOSIS_WIDTH_FIELDS, 0.0),
+                                 "gust": IconNwpUtilPhysConfig(itune_gust_diag=4, **ICON_NWP_UTIL_PHYS_HARD_LIMIT)}
 
 
 class IconStatisticsSetup(NamedTuple):
@@ -190,6 +199,34 @@ SLOPE_FLUXES = {
     "asodifu_s_tan_os": "swflx_up_sfc_tan_os", "aswflx_par_sfc_tan_os": "swflx_par_sfc_tan_os"}
 
 
+# ---------------------------------------------------------------- switches
+def _switches(cfg):
+    widths = {k: getattr(cfg, k) for k in NWP_DIAGNOSIS_WIDTH_FIELDS}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconNwpDiagnosisConfig.{k}", v)
+    return Switches(widths)
+
+
+def _max(sw, a, b):
+    """MAX of a value and a limit, compiled as ``(a > b) ? a : b``; smooth: C1 on both sides, never below MAX."""
+    return fmax_gf10(a, b) if sw.w["limiter_rel_width"] == 0 else sw.max(a, b)
+
+
+def _min(sw, a, b):
+    """MIN of a value and a limit, compiled as ``(a < b) ? a : b``; smooth: C1 on both sides, never above MIN."""
+    return fmin_gf10(a, b) if sw.w["limiter_rel_width"] == 0 else sw.min(a, b)
+
+
+def _larger(sw, old, new):
+    """MAX of two model values.  Smooth: ``old`` plus the C1 positive part of ``new - old``, so never above MAX and never below
+    ``old``: a running maximum neither creeps nor sinks, and a cover does not exceed 1.  0 and 0: ``new``, as ICON."""
+    width = sw.w["positive_part_rel_width"]
+    if width == 0:
+        return fmax_gf10(old, new)
+    rise, scale = new - old, jnp.abs(old) + jnp.abs(new)
+    return jnp.where(rise >= width * scale, new, old + positive_part_rel(rise, scale, width))
+
+
 # ---------------------------------------------------------------- running averages
 def time_average(old, new, weight):
     """Running average (``mo_statistics.f90`` ``time_avg``); ``weight`` = time step / elapsed time."""
@@ -204,7 +241,7 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
     A missing field raises ``KeyError``.  An average keeps the unit of its flux, an accumulation (``lflux_avg=False``) is flux times
     seconds.  ICON's time loop, here the caller, resets the running extremes at intervals of their own (``mo_nwp_phy_state.f90``):
     ``gust10``, ``tot_pr_max``, ``kef_hail_max_s`` to 0, ``tmax_2m`` to -999, ``tmin_2m`` to 999."""
-    f, out = fields, {}
+    f, out, sw = fields, {}, _switches(cfg)
     rate = f["prec_gsp_rate"]
     if setup.convection:
         rate = rate + f["rain_con_rate_corr"] + f["snow_con_rate_corr"]
@@ -220,23 +257,23 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
 
     elapsed = fmax_gf10(p_sim_time, _ELAPSED_MIN)
     per_second, weight = 1.0 / elapsed, dt / elapsed
-    out["gust10"] = fmax_gf10(f["gust10"], gust)
+    out["gust10"] = _larger(sw, f["gust10"], gust)
     out["tot_prec"] = f["prec_gsp"] + f["prec_con"]
     out["tot_prec_d"] = f["prec_gsp_d"] + f["prec_con_d"]
     out["tot_prec_rate_avg"] = out["tot_prec"] * per_second
     out["prec_gsp_rate_avg"] = f["prec_gsp"] * per_second
     out["prec_con_rate_avg"] = f["prec_con"] * per_second
     if setup.tot_pr_max:
-        out["tot_pr_max"] = fmax_gf10(f["tot_pr_max"], rate)
+        out["tot_pr_max"] = _larger(sw, f["tot_pr_max"], rate)
     if setup.kef_hail_max_s:
-        out["kef_hail_max_s"] = fmax_gf10(f["kef_hail_max_s"], f["kef_hail_s"])
+        out["kef_hail_max_s"] = _larger(sw, f["kef_hail_max_s"], f["kef_hail_s"])
     if setup.ke_hail_s:
         out["ke_hail_s"] = f["ke_hail_s"] + f["kef_hail_s"] * dt
     if setup.freez_rain_prec:
-        t_2m, t_g = f["t_2m"], f["t_g"]
-        freezing = ((t_2m < _T_FREEZING_RAIN) | (fmin_gf10(t_g, f["t_s"]) < _T_FREEZING_RAIN)
-                    | ((t_2m <= _TMELT) & (t_g <= _TMELT)))
-        rain = jnp.where(freezing, f["rain_gsp_rate"] + f["rain_con_rate_corr"], 0.0)
+        cold = [sw.tgt(f[k] < _T_FREEZING_RAIN, _T_FREEZING_RAIN - f[k]) for k in ("t_2m", "t_g", "t_s")]
+        frost = [sw.tle(f[k] <= _TMELT, f[k] - _TMELT) for k in ("t_2m", "t_g")]
+        freezing = or_(or_(cold[0], or_(cold[1], cold[2])), and_(*frost))
+        rain = if_(freezing, f["rain_gsp_rate"] + f["rain_con_rate_corr"], 0.0)
         out["freez_rain_prec"] = f["freez_rain_prec"] + rain * dt
 
     def running(table):
@@ -246,11 +283,14 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
 
     def direct(net, diffuse_up):
         """Direct downward shortwave from the net flux and the two diffuse ones."""
-        return fmax_gf10(out[net] - out["asodifd_s"] + out[diffuse_up], 0.0)
+        x = out[net] - out["asodifd_s"] + out[diffuse_up]
+        return clip_q(sw, fmax_gf10(x, 0.0), x, jnp.abs(out[net]) + jnp.abs(out["asodifd_s"]) + jnp.abs(out[diffuse_up]))
 
     if setup.turb:                                     # extremes over the surface tiles
-        out["tmax_2m"] = fmax_gf10(f["t_tilemax_inst_2m"], f["tmax_2m"])
-        out["tmin_2m"] = fmin_gf10(f["t_tilemin_inst_2m"], f["tmin_2m"])
+        width = sw.w["temperature_width_K"]            # smooth: never beyond ICON's extreme nor inside the old one, as _larger
+        warmest, coldest = f["t_tilemax_inst_2m"], f["t_tilemin_inst_2m"]
+        out["tmax_2m"] = fmax_gf10(warmest, f["tmax_2m"]) if width == 0 else max_c1(warmest, f["tmax_2m"], 1.0 / width)
+        out["tmin_2m"] = fmin_gf10(coldest, f["tmin_2m"]) if width == 0 else min_c1(coldest, f["tmin_2m"], 1.0 / width)
         running(TURB_FLUXES)
         if setup.extra_avg:
             running(EXTRA_FLUXES)
@@ -301,9 +341,11 @@ def filtered_gusts(cfg: IconNwpDiagnosisConfig, state: IconGustState, u_10m, v_1
     low = u[:, -1], v[:, -1]
     gust = nwp_dyn_gust(cfg.gust, u_a, v_a, tcm_a, *low, *low, fr_water, mtn)
     if cfg.tune_gustlim_fac > 0.0:
-        ff = safe_sqrt_nan(u_a * u_a + v_a * v_a)
-        fac = cfg.tune_gustlim_fac + 0.5 * fmin_gf10(fmax_gf10(0.0, (_FF_LIM - ff) / _FF_LIM_RANGE), 1.0) * mtn
-        gust = fmin_gf10(ff + fac * (gust_lim - ff), gust)
+        sw, ff = _switches(cfg), safe_sqrt_nan(u_a * u_a + v_a * v_a)
+        x = (_FF_LIM - ff) / _FF_LIM_RANGE
+        x = clip_q(sw, fmax_gf10(0.0, x), x, (_FF_LIM + ff) / _FF_LIM_RANGE)
+        fac = cfg.tune_gustlim_fac + 0.5 * _min(sw, x, 1.0) * mtn
+        gust = _min(sw, ff + fac * (gust_lim - ff), gust)
     return IconGustState(u_a, v_a, tcm_a, jnp.where(complete, gust, state.dyn_gust))
 
 
@@ -351,14 +393,14 @@ def overlap_height_factor(cfg: IconNwpDiagnosisConfig, vct_a, nlev: int, nshift_
     return jnp.where((z < _Z_DECORR) & cfg.lcalib_clcov, (_DECORR_0 + _DECORR_SLOPE * z) * _DECORR_REF, 1.0)
 
 
-def _calibrated(cover, factor):
+def _calibrated(sw, cover, factor):
     """``MIN(factor * cover, MAX(1e-7, cover) ** ((1 + cover) / 2))`` as ICON writes it."""
-    return fmin_gf10(_exp((1.0 + cover) / 2.0 * _log(fmax_gf10(cover, _EPS_CLC))), factor * cover)
+    return _min(sw, _exp((1.0 + cover) / 2.0 * _log(_max(sw, cover, _EPS_CLC))), factor * cover)
 
 
-def _overlap_parameter(c_above, c, dz, length):
+def _overlap_parameter(sw, c_above, c, dz, length):
     """1 maximum, 0 random overlap of two neighbouring layers; never more than the ratio of their covers."""
-    return fmin_gf10(_exp(-dz / length), c_above / fmax_gf10(c, _EPS_CLC))
+    return _min(sw, _exp(-dz / length), c_above / _max(sw, c, _EPS_CLC))
 
 
 def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400, k800, fr_land, fr_lake, *,
@@ -369,16 +411,16 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
     that depends on latitude ``lat`` [rad] and nominal height (``height_factor``, :func:`overlap_height_factor`).  High: above level
     ``k400``, middle: above ``k800`` (``[ncol]``, 1-based).  ``cfg.lcalib_clcov`` then raises low and middle cover, more over land and
     lakes than over sea, and the total cover with them."""
-    ks = kstart_moist - 1
+    ks, sw = kstart_moist - 1, _switches(cfg)
     cos_lat = _cos(lat)
     length = cfg.decorr_pole_m + (cfg.decorr_equator_m - cfg.decorr_pole_m) * cos_lat * cos_lat
 
     def down(cover, layer):
         level, c, c_above, dz, factor = layer
-        alpha = _overlap_parameter(c_above, c, dz, length * factor)
+        alpha = _overlap_parameter(sw, c_above, c, dz, length * factor)
 
         def combined(x):
-            return alpha * fmax_gf10(c, x) + (1.0 - alpha) * (c + x - c * x)
+            return alpha * _larger(sw, c, x) + (1.0 - alpha) * (c + x - c * x)
 
         high = level <= k400 - 1
         middle = ~high & (level <= k800 - 1)
@@ -395,10 +437,10 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
         return cover
     clct, clch, clcm, clcl = cover
     land = fr_land + fr_lake > 0.0
-    low = _calibrated(clcl, jnp.where(land, cfg.max_calibfac_clcl, _CALIBFAC_SEA))
-    mid = _calibrated(clcm, jnp.where(land, _CALIBFAC_MID_LAND, _CALIBFAC_SEA))
-    factor = (low + mid + clch) / fmax_gf10(clcl + clcm + clch, _EPS_CLC)
-    factor = fmin_gf10(jnp.sqrt(1.0 / fmax_gf10(clct, _CLCT_MIN_CALIB)), factor)
+    low = _calibrated(sw, clcl, jnp.where(land, cfg.max_calibfac_clcl, _CALIBFAC_SEA))
+    mid = _calibrated(sw, clcm, jnp.where(land, _CALIBFAC_MID_LAND, _CALIBFAC_SEA))
+    factor = (low + mid + clch) / _max(sw, clcl + clcm + clch, _EPS_CLC)
+    factor = _min(sw, jnp.sqrt(1.0 / _max(sw, clct, _CLCT_MIN_CALIB)), factor)
     return IconCloudCover(factor * clct, clch, mid, low)
 
 
@@ -406,11 +448,6 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
 def _pick(x, k):
     """``x[column, k[column]]``, ``k`` 0-based."""
     return jnp.take_along_axis(x, k[:, None], axis=1)[:, 0]
-
-
-def _first(hit):
-    """Uppermost level where ``hit`` is true (0-based; 0 if there is none)."""
-    return jnp.argmax(hit, axis=1)
 
 
 def _pairs_from(kstart_moist, nlev):
@@ -435,24 +472,23 @@ def dry_convection_top(cfg: IconNwpDiagnosisConfig, temp, tempv, pres, qv, z_mc,
 
     At most 3000 m above the surface and not above the convective base ``hbas_con`` (-500: no convection); the search ends at level
     ``(ih_clch + ih_clcm) / 2`` (1-based).  Without dry convection the surface height, or 0 if that is above sea level."""
-    c = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=cfg.itype_satpres))
+    c, sw = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=cfg.itype_satpres)), _switches(cfg)
     k_top, qv, z_sfc = (ih_clch + ih_clcm) // 2 - 1, qv[:, -1], z_ifc[:, -1]
 
-    def rise(carry, level):
-        t, rising, top = carry
-        dz, tv, p, z_up = level
-        t = jnp.where(rising, t - _GRAV_O_CPD * dz, t)
+    def rise(t, level):
+        dz, tv, p = level
+        t = t - _GRAV_O_CPD * dz
         buoyancy = t * (1.0 + _VTMPC1 * qv) - tv
-        excess = qv - icon_aes_specific_humidity(tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], t), p)
-        rising = rising & (excess < 0.0) & (buoyancy > 0.0)
-        return (t, rising, jnp.where(rising, z_up, top)), None
+        q_sat = icon_aes_specific_humidity(tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], t), p)
+        return t, as_weight(and_(sw.cgt(qv - q_sat < 0.0, q_sat, qv), sw.tgt(buoyancy > 0.0, buoyancy)), t.dtype)
 
-    levels = tuple(x.T for x in (z_mc[:, k_top:-1] - z_mc[:, k_top + 1:], tempv[:, k_top:-1], pres[:, k_top:-1], z_ifc[:, k_top:-2]))
-    start = (temp[:, -1] + _PARCEL_EXCESS, jnp.ones(qv.shape, bool), jnp.full_like(z_sfc, _UNDEF))
-    (_, _, top), _ = jax.lax.scan(rise, start, levels, reverse=True)
-    capped = fmin_gf10(top, z_sfc + _DRY_TOP_MAX)
-    capped = jnp.where(hbas_con != _NO_CONVECTION, fmin_gf10(capped, hbas_con), capped)
-    return jnp.where(top > _UNDEF, capped, fmin_gf10(0.0, z_sfc))
+    levels = tuple(x.T for x in (z_mc[:, k_top:-1] - z_mc[:, k_top + 1:], tempv[:, k_top:-1], pres[:, k_top:-1]))
+    _, passes = jax.lax.scan(rise, temp[:, -1] + _PARCEL_EXCESS, levels, reverse=True)
+    rising = jnp.cumprod(passes[::-1], axis=0)[::-1]                        # the parcel comes through this level, top down
+    last = rising - jnp.concatenate([jnp.zeros_like(rising[:1]), rising[:-1]])     # and not through the next one above
+    top = fmin_gf10(z_ifc[:, k_top:-2], z_sfc[:, None] + _DRY_TOP_MAX)
+    top = jnp.where((hbas_con != _NO_CONVECTION)[:, None], fmin_gf10(top, hbas_con[:, None]), top)
+    return jnp.sum(last.T * top, axis=1) + (1.0 - rising[-1]) * fmin_gf10(0.0, z_sfc)
 
 
 def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moist: int = 1):
@@ -460,17 +496,28 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
     ``cfg.itype_hzerocl``."""
     if cfg.itype_hzerocl not in (1, 2, 3):
         raise ValueError(f"IconNwpDiagnosisConfig.itype_hzerocl must be 1, 2 or 3, got {cfg.itype_hzerocl!r}")
-    ks = _pairs_from(kstart_moist, temp.shape[1])
-    t, t_below, z, z_below = temp[:, ks:-1], temp[:, ks + 1:], z_mc[:, ks:-1], z_mc[:, ks + 1:]
-    crossing = (t < _TMELT) & (t_below >= _TMELT)
-    height = z - (z - z_below) * (t - _TMELT) / jnp.where(crossing, t - t_below, 1.0)
-    if cfg.itype_hzerocl == 1:
-        none = z_ifc[:, -1]
-    elif cfg.itype_hzerocl == 2:
-        none = _UNDEF
-    else:
-        none = fmax_gf10(z_mc[:, -1] + (_TMELT - temp[:, -1]) / constants.dtdz_standardatm_icon, 0.0)
-    return jnp.where(crossing.any(axis=1), _pick(height, _first(crossing)), none)
+    ks, sw, width = _pairs_from(kstart_moist, temp.shape[1]), _switches(cfg), cfg.temperature_width_K
+    t, z = temp[:, ks:], z_mc[:, ks:]
+    cold = as_weight(sw.tgt(t < _TMELT, _TMELT - t), t.dtype)
+
+    def down(searching, cold_here):
+        """Weights of "no crossing yet, last level below 0 C" and "no crossing yet, last level not below 0 C"."""
+        frozen, warm = searching
+        return ((frozen + warm) * cold_here, warm * (1.0 - cold_here)), frozen * (1.0 - cold_here)
+
+    (frozen, warm), found = jax.lax.scan(down, (cold[:, 0], 1.0 - cold[:, 0]), cold[:, 1:].T)
+    rise = t[:, 1:] - t[:, :-1]                                             # positive at a crossing
+    rise = jnp.where(rise > 0.0, rise, 1.0) if width == 0 else smooth_max_c1(rise, 0.5 * width, width)
+    height = jnp.sum(found.T * (z[:, :-1] + (z[:, :-1] - z[:, 1:]) * (t[:, :-1] - _TMELT) / rise), axis=1)
+    if cfg.itype_hzerocl == 2:                                              # -999 is a flag: never mixed with a height
+        share, crossing = jnp.sum(found, axis=0), (t[:, :-1] < _TMELT) & (t[:, 1:] >= _TMELT)
+        some = crossing.any(axis=1)
+        return jnp.where(some, stable_div(height, jnp.where(some, share, 1.0)), _UNDEF)
+    none = z_ifc[:, -1]
+    if cfg.itype_hzerocl == 3:
+        z_low, below = z_mc[:, -1], (_TMELT - temp[:, -1]) / constants.dtdz_standardatm_icon
+        none = clip_q(sw, fmax_gf10(z_low + below, 0.0), z_low + below, jnp.abs(z_low) + jnp.abs(below))
+    return height + (frozen + warm) * none
 
 
 def surface_drag(pres_sfc, grad_topo):
@@ -478,36 +525,40 @@ def surface_drag(pres_sfc, grad_topo):
     return pres_sfc * grad_topo
 
 
-def boundary_layer_height(theta_v, u, v, z_mc, topography_c, *, kstart_moist: int = 1):
+def boundary_layer_height(cfg: IconNwpDiagnosisConfig, theta_v, u, v, z_mc, topography_c, *, kstart_moist: int = 1):
     """Height above the surface [m] of the uppermost level between ``kstart_moist`` (1-based, above the lowest level) and the ground
     where the bulk Richardson number passes 0.28; 0 if it is still at most 0.28 at ``kstart_moist``."""
-    ks = _pairs_from(kstart_moist, theta_v.shape[1])
+    ks, sw = _pairs_from(kstart_moist, theta_v.shape[1]), _switches(cfg)
     th_s, z_s = theta_v[:, -1:], z_mc[:, -1:]
     th, z, u, v = (x[:, ks:-1] for x in (theta_v, z_mc, u, v))
-    ri = constants.g_icon / th_s * (th - th_s) * (z - z_s) / fmax_gf10(u * u + v * v, _WIND2_MIN)
-    below = jnp.concatenate([ri[:, 1:], jnp.zeros_like(th_s)], axis=1)      # 0 at the lowest level
-    height = _pick(z, _first((ri > _RI_CRIT) & (below <= _RI_CRIT))) - topography_c
-    return jnp.where(ri[:, 0] <= _RI_CRIT, 0.0, height)
+    ri = constants.g_icon / th_s * (th - th_s) * (z - z_s) / _max(sw, u * u + v * v, _WIND2_MIN)
+    over = as_weight(sw.cgt(ri > _RI_CRIT, ri, _RI_CRIT), ri.dtype)
+    below = jnp.concatenate([over[:, 1:], jnp.zeros_like(th_s)], axis=1)    # Ri = 0 at the lowest level
+    found = jnp.cumprod(over, axis=1) * (1.0 - below)                       # over the limit from the start level down to here
+    return jnp.sum(found * (z - topography_c[:, None]), axis=1)
 
 
 # ---------------------------------------------------------------- cloud quantities for television
-def cloud_depth(clc, dpres_mc):
+def cloud_depth(cfg: IconNwpDiagnosisConfig, clc, dpres_mc):
     """Pressure depth of the cloud, 1 for 700 hPa of full cover [1]; ``dpres_mc`` layer pressure thickness [Pa]."""
-    return fmin_gf10(_sum_down(clc * dpres_mc) / _P_DEPTH, 1.0)
+    return _min(_switches(cfg), _sum_down(clc * dpres_mc) / _P_DEPTH, 1.0)
 
 
-def modified_cloud_cover(clc, pres, pres_sfc):
+def modified_cloud_cover(cfg: IconNwpDiagnosisConfig, clc, pres, pres_sfc):
     """Largest layer cover, without columns that have only high cloud [1].
 
     The reduction goes from 1 to 0 as the base of significant cloud (cover 0.5, interpolated in pressure) rises from 600 to
     200 hPa.  A cloud that reaches the lowest level has its base at ``pres_sfc`` [Pa]."""
-    nlev = clc.shape[1]
-    significant = clc >= _CLC_SIGNIFICANT
-    k = nlev - 1 - _first(significant[:, ::-1])                             # lowest significant level
-    kb = jnp.minimum(k + 1, nlev - 1)
-    c, p = _pick(clc, k), _pick(pres, k)
-    base = (c - _CLC_SIGNIFICANT) / fmax_gf10(c - _pick(clc, kb), _CLC_STEP_MIN) * (_pick(pres, kb) - p) + p
-    base = jnp.where(significant.any(axis=1), jnp.where(k == nlev - 1, pres_sfc, base), 0.0)
-    cover, _ = jax.lax.scan(lambda a, x: (fmax_gf10(a, x), None), jnp.zeros_like(pres_sfc), clc.T)
-    reduced = fmax_gf10(_cos(_COS_FACTOR * (base - _P_BASE_MAX)), 0.0)
-    return jnp.where(base < _P_BASE_MIN, 0.0, jnp.where(base < _P_BASE_MAX, reduced, 1.0)) * cover
+    sw, width = _switches(cfg), cfg.comparison_rel_width
+    dense = as_weight(sw.le("comparison_rel_width", clc >= _CLC_SIGNIFICANT, _CLC_SIGNIFICANT - clc, 1.0), clc.dtype)
+    thin_below = jnp.cumprod((1.0 - dense)[:, ::-1], axis=1)[:, ::-1]       # no significant cloud from here down
+    lowest = dense * jnp.concatenate([thin_below[:, 1:], jnp.ones_like(clc[:, :1])], axis=1)
+    c, p, step = clc[:, :-1], pres[:, :-1], clc[:, :-1] - clc[:, 1:]
+    step = _max(sw, step if width == 0 else smooth_max_c1(step, 0.5 * width, width), _CLC_STEP_MIN)
+    base = (c - _CLC_SIGNIFICANT) / step * (pres[:, 1:] - p) + p            # where the cover falls to 0.5 under each level
+    base = jnp.concatenate([base, pres_sfc[:, None]], axis=1)
+    cosine = _cos(_COS_FACTOR * (base - _P_BASE_MAX))
+    reduced = sw.pos(fmax_gf10(cosine, 0.0), cosine, 1.0)
+    reduced = jnp.where(base < _P_BASE_MIN, 0.0, jnp.where(base < _P_BASE_MAX, reduced, 1.0))
+    cover, _ = jax.lax.scan(lambda a, x: (_larger(sw, a, x), None), jnp.zeros_like(pres_sfc), clc.T)
+    return jnp.sum(lowest * reduced, axis=1) * cover

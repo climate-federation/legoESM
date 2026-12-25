@@ -20,7 +20,7 @@ from legoesm.atmosphere.physics import icon_nwp_diagnosis as nd  # noqa: E402
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_diagnosis_column"
 FIX = PV / "banked" / "fixtures"
-N_CALLS, N_ARRAYS = 45, 522
+N_CALLS, N_ARRAYS = 52, 660
 
 
 def _load(relpath):
@@ -80,7 +80,7 @@ def _gusts(gust, x, y, **kw):
     ("itype_satpres", 2, 3, lambda v, x, y, z: nd.dry_convection_top(nd.IconNwpDiagnosisConfig(itype_satpres=v), y, y, y, y, y, z, x,
                                                                      ih_clch=1, ih_clcm=2)),
     ("kstart_moist", 4, 5, lambda v, x, y, z: nd.freezing_level(nd.IconNwpDiagnosisConfig(), y, y, z, kstart_moist=v)),
-    ("kstart_moist", 1, 0, lambda v, x, y, z: nd.boundary_layer_height(y, y, y, y, x, kstart_moist=v)),
+    ("kstart_moist", 1, 0, lambda v, x, y, z: nd.boundary_layer_height(nd.IconNwpDiagnosisConfig(), y, y, y, y, x, kstart_moist=v)),
     ("itune_gust_diag", 4, 1, lambda v, x, y, z: _gusts(nd.IconNwpUtilPhysConfig(itune_gust_diag=v), x, y, p_sim_time=60.0)),
 ])
 def test_unknown_settings_raise(name, good, bad, call):
