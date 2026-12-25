@@ -550,7 +550,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774); Y34: `voteY34_*` (job 11942848); Y35 to Y40: `voteY35_*` (job 11943246). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774); Y34: `voteY34_*` (job 11942848); Y35 to Y40: `voteY35_*` (job 11943246); Y41 to Y43: `voteY41_*` (job 11943383). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -584,12 +584,12 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | W8 | column without a level in 0-15 km: (a) NaN as ICON, (b) guard | a | a | a | a |
 | W9 | names | a | b (`_HARD_FORM` instead of `_HARD_LIMIT`) | a | a (`_HARD_LIMIT` is the name in all ICON ports) |
 | W10 | widths excluded from training, the plume table is input data | a | a | a | a |
-| X1 | hard form without the glibc callbacks: (a) 1e-11 relative on the table `switch` | a | a | a | a |
-| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8; the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | b | b | b |
-| X3 | outside the bands 1e-12 relative; at their ends value within 1e-4, slope within 1e-3 of the scaled variable | a | a | a | a |
+| X1 | hard form without the glibc callbacks: (a) 1e-11 relative, 1e-300 absolute, on the table `switch` | a | a | a | a |
+| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8, at three points inside each band; the derivative exceeds 1e-3 in the scaled variable and differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | b | b | b |
+| X3 | outside the bands 1e-12 relative, 1e-15 absolute; at their ends value within 1e-4, slope within 1e-3, across +-1e-6 of the scaled variable | a | a | a | a |
 | X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | a | a | a |
 | X5 | gap group `limits` keyed by date pair besides `number` | a | a | a | a |
-| X6 | numbers of the table `switch` | a | a | a | a |
+| X6 | numbers of the table `switch` (`SWITCH_*`, `switch()`, `switch_geometry()` in `fixtures.py`); its designed ratios are met to 1e-6 relative | a | a | a | a |
 | Y1 | (was U1) offsets of the synthetic table, `+ 1e-5` per year in `year_weight`, `+ 1e-4` per week in `ann_cycle`: (a) keep | a | a | a | a |
 | Y2 | (was U2) hardening of the oracle job and the exact check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table: (a) keep | a | a | a | a |
 | Y3 | (was U3) file name `prepare.py`: (a) keep | a | a | a | a |
@@ -619,7 +619,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y25 | year of 360 days: NWP day 181 and AES day 180 (first days of week 27) have exactly the banked weights of days 184 and 183 of 2005, not those of the day before, and every interface gives the same arrays on both dates: (a) accept | a | a | a | a |
 | Y26 | shapes of every public function for one column, one level, one band, wavelength as scalar and as array, default and hard widths, through `jax.eval_shape`: (a) accept | a | a | a | a |
 | Y27 | weights of 2050 on ICON's own table = the netCDF fill value times the annual cycle, exactly, both variants: (a) accept | a | a | a | a |
-| Y28 | checks for the ten edits that codex listed: table of one year more (2101 = twice 2100, exact); AES week at 2005.25 and at the double before it; flat profile `beta_a = beta_b = 1` with levels at 0, 5, 10, 15 km, 1e-13 relative; a column above 15 km, NaN or 0 as NWP :323 and AES :352 read; threshold and output type in float32; NWP interfaces at 06:00 of day 92 = 00:00: (a) accept | a | a | a | a |
+| Y28 | checks for the ten edits that codex listed: table of one year more (2101 = twice 2100, exact); AES week at 2005.25 and at the double before it; flat profile `beta_a = beta_b = 1` with levels at 0, 5, 10, 15 km, thicknesses 1, 2, 3, 4, column depth above 1e-3, 1e-13 relative; a column above 15 km, NaN or 0 as NWP :323 and AES :352 read; threshold and output type in float32; NWP interfaces at 06:00 of day 92 = 00:00: (a) accept | a | a | a | a |
 | Y29 | each of the 15 switch probes changes by more than 1e-3 in the middle of its band when its width is doubled; the threshold test also for the asymmetry; the flat profile against the column depth of ICON's profile, 1e-13 relative: (a) accept | a | a | a | a |
 | Y30 | 7 January 2005 is week 1 at 1661 s and week 2 at 1662 s; plume optics alone at an optical depth of exactly TINY: albedo 1, asymmetry 0: (a) accept | a | a | a (named both edits and the right results) | a |
 | Y31 | through the interfaces too: AES on 7 January 2005 at 1661 s = 00:00 of that day, at 1662 s = 00:00 of 8 January, exactly; the fill value of 2050 reaches the mixed optical depth (above 1e30), both variants; a column above 15 km with a background optical depth of 0.5 gives NaN, below the orography 0.5 in NWP and NaN in AES, both widths: (a) accept | a | a | a | a |
@@ -632,6 +632,9 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y38 | what the probes vary: AES presence, all plumes scaled at column 5, level 4 of `switch`; NWP presence, nine plume depths in the proportions 0.05 to 0.15; interfaces, a background of albedo 0.9 and asymmetry 0.6 in one band, 14000 to 15000 cm-1, above 15 km; orography, besides the moving level, the orography raised by 0 to 7.5 m over the lowest level of column 11 (`surface-nwp`, `surface-aes`); tolerances of X2 and X3: (a) accept | a | a | a | a |
 | Y39 | bounds that keep a case from being empty: plume depth above 1e-3 in the test of linearity; gradients above 0 in the tests of finite gradients and of the plume table; depths above 0 and ratios above 1 at the plume centres; clamp table with `dNovrN`(1850) below 1e-6 and `dNovrN`(1851) between 1e-7 and 3e-6: (a) accept | a | a | a | a |
 | Y40 | gradient to the state on columns 2-15 of `switch` with the background plume depth of `synthetic`; reference date 1 July 1900 for the droplet factor in the gradient, precision and jit tests; the NaN at column 2, level 3: (a) accept | a | a | a | a |
+| Y41 | the hidden defaults of numpy (`atol` 1e-8 in the comparison with the hard derivative, `rtol` 1e-7 in the two continuity assertions) set to 0, so that the tests are what X2 and X3 say: (a) accept | a | a | a | a |
+| Y42 | the inputs of the tests that no row above names. Second call with reused AES factors: 1 January 2006, 00:00. NWP week: every day of 2005 at 86399 s against the banked weights of its start, exactly. Shorter and longer table: day 182 of 365, AES year + 0.5; years without data: 2050, day 182, AES 2050.5. Years without plumes: 1 July 1850, 31 December 1850, 1 July 1849, 28 February 1700. Type of the wavelength: 550 and (440, 550) nm, depths 1; shapes: all inputs 1, day 182 of 2005, AES 2005.5. Column without a level below 15 km: levels at 16 and 20 km, 1000 m thick, orography 0 and 30 km; this column and the flat profile at the centre of plume 1, time weights 1. Float32 gradient of a high column: 17 evenly spaced half levels from 11.9 to 30 km at the centre of plume 5. Height probes: optical depth of plume 4 (NWP) or of all plumes (AES) at columns 2 and 11, lowest level, and column 7, the level nearest 15 km, of `switch`; limiter probes: floor with the numerator 1e-6, lower limit times 10. Threshold, mixing and background tests: first column of `switch`, band 14000 to 15000 cm-1, day 182 of 2005; interfaces against kernels: one band at 550 nm. Tables: finite gradients and float32 values on `real`, `synthetic`, `switch`; jit equals eager on `real`, `switch`. Default on `switch`: droplet factor with the minimum 0.1 and the maximum 3 exactly, mixed albedo in [0, 1]: (a) accept | a | a | a | a |
+| Y43 | the inputs of the fixture run that no row names in numbers. Columns 9-12 lie 3 degrees north (+260) and south (-260) of plume 1, columns 13-16 2 degrees north (+180) and south (-180) of plume 3; half levels stretched with the exponent 1.5 to 30 km; orography of column 21 10 m above its third level. Wavelengths 300, 550, 700 nm and its two neighbours, 3470 nm. The dates `EDGE_DATES`, `NWP_ONLY_DATES`, `SYNTHETIC_DATES`, `SYNTHETIC_NWP_ONLY_DATES`, every day of 2005 and 2012 (not for `switch`: GLM's correction), and the pairs `CLOUD_NUM_PAIRS` of `fixtures.py` (listed one by one in the vote). Stop cases: one zero-width band at 14285 cm-1. AES cache check: a second call with all longitudes moved by 1 degree leaves the filled factors unchanged, exactly: (a) accept | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -791,6 +794,8 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | independent audit, stage E (commit c3d521e39f; port, oracle, bank, default and tests passed) 1 | settings of the tests that no vote had named: the tolerance of the droplet limits, the bounds on the third band end, the AES probe of the optical-depth switch, the probes that move the orography | confirmed; votes Y35, Y36, Y38. The author searched both test files and the fixture run once more and put what else had only been voted on as "in the code" to the same vote (Y37, Y39, Y40) |
 | audit 2 | the droplet factor leaves its limits at a width of 1.88 already, not first at 1.9 | confirmed (job 11943146: 0.1 at 1.87, 0.09998 at 1.88); reworded here and in the docstring of the test |
 | codex, answer to Y35 (`voteY35_codex.out`, job 11943246) | `pytest.approx(0.1, rel=1e-12)` also allows 1e-12 absolute, its default, so the limit 0.1 was tested to 1e-11 relative | confirmed in pytest's source; the test has no absolute part now, and a lower limit raised by 5e-13, which passed before, fails (job 11943328) |
+| codex D17 (job 11943342, commit babf419e35, the difference since c3d521e39f only: FIX) 1, 2 | numpy's own default tolerances stood beside the voted ones in three assertions | confirmed (1e-8 beside 1e-3, 1e-7 beside 1e-4 and 1e-3, on numbers of order one); set to 0, vote Y41 |
+| codex D17 3 | two inputs without a vote: 1 January 2006 in the test of the reused factors, the longitude moved by 1 degree in the cache check of the fixture run | confirmed; the author then went through every number of the two test files, `fixtures.py` and `run_oracle.py`; the rest is in votes Y42 and Y43. Codex named one more there, the band of the stop cases (in Y43), and settings that had been voted on but were missing in the rows X1, X2, X3, X6 and Y28 of this file (completed). What GLM named there (seeds, poles, surfaces, columns 22 to 24) is in D7 and Y19 |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -819,7 +824,8 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y40) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y43) and Z; UNASKED: none. (After the first audit every number of the two
+test files, `fixtures.py` and `run_oracle.py` was compared with the tables: Y35 to Y43.) Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -857,5 +863,6 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
   scheme and four rule checks, `527 passed`). `pytest --collect-only tests/atmosphere` ends without an error (job 11942518).
 - The last review round is on the last commit, so its result cannot stand in this file: `verdicts.txt` and the pull request have it.
 - Stage E, first audit (on c3d521e39f): the port, the oracle, the bank, the default and the tests passed; votes were missing and two sentences were wrong. The rows "audit" of the
-  table "Stage D" say what was done. Only this file and one test (`test_droplet_factor_keeps_its_limits`) changed after that head.
+  table "Stage D" say what was done. Only this file and the tolerances of three tests in
+  `test_icon_macv2sp_smooth.py` (Y35, Y41) changed after that head.
 - Next: the auditor's second look; then the coordinator merges. OPEN FOR COORDINATOR: items 1-7 above.

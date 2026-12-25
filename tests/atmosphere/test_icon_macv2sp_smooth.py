@@ -254,7 +254,7 @@ def test_gradient_through_the_switch(name, table, bank):
         d = np.atleast_1d(jax.jacfwd(smooth)(x))
         assert np.isfinite(d).all() and (np.abs(d) > 1e-3).all(), (x, d)
         check_grads(smooth, (x,), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
-        assert not np.isclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3).any(), x
+        assert not np.isclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3, atol=0.0).any(), x
 
 
 @pytest.mark.parametrize("name", SWITCHES)
@@ -273,8 +273,8 @@ def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
             t = 0.4 * albedo
             np.testing.assert_allclose(smooth(0.4)[1], hard(0.4)[1] * t * t * (3.0 - 2.0 * t), rtol=1e-12)
     for x in ends:
-        np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), atol=1e-4)
-        np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
+        np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(slope(x + eps), slope(x - eps), rtol=0.0, atol=1e-3)
 
 
 @pytest.mark.parametrize("name", SWITCHES)
