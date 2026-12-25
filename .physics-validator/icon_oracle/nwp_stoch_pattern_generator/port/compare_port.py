@@ -160,7 +160,7 @@ def run_sequence(name, z, bank, rep):
     synthesis = jax.jit(sp.icon_stoch_pattern_synthesis, static_argnums=0)
     basis = sp.icon_stoch_pattern_basis(setup, z["in_clat"], z["in_clon"])
     outside = np.r_[0:int(z["set_istart"]) - 1, int(z["set_iend"]):z["in_clat"].size]
-    pattern, ntime = z["in_spg0"], 0
+    carry, pattern, ntime = None, z["in_spg0"], 0
     state = draw = syn = 0
     rcoeff, spg = bank("out_rcoeff"), bank("out_spg")
     for op in z["set_ops"].tolist():
@@ -202,8 +202,7 @@ def run_plmon(name, z, rep):
     for key in sorted(k[3:] for k in z.files if k.startswith("in_l")):
         lmax, csphase, cnorm = z[f"set_{key}"].tolist()
         rep.array(f"{name}/{key}", z[f"out_{key}"], sp.icon_plmon(lmax, z[f"in_{key}"], csphase, cnorm).T)
-    l, m = z["in_index_lm"].T
-    rep.array(f"{name}/index", z["out_index"] - 1, sp.icon_plm_index(l, m))       # ICON counts from 1
+    rep.array(f"{name}/index", z["out_index"] - 1, sp.icon_plm_index(*z["in_index_lm"].T))       # ICON counts from 1
 
 
 KERNELS = {"kernel_box_muller": run_box_muller, "kernel_plmon": run_plmon}

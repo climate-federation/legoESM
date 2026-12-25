@@ -55,6 +55,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+
 from legoesm import constants
 
 _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc's exp / log / sin / cos (single and double)
