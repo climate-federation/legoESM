@@ -159,22 +159,22 @@ WDUR_MIN_2 = 1500.0                                       # every driver case al
 QV, QC, QI, QS = 0, 1, 2, 4
 
 
-def sounding(ncol, tsfc, lapse, wmax, base, top, lwc, iwc, wdur, zs=0.0, rh=0.8, ztop=20000.0, zw=8000.0):
+def sounding(ncol, tsfc, lapse, wmax, base, top, lwc, iwc, wdur, zs=0.0, rh=0.8, ztop=20000.0, zw=8000.0, nlev=NLEV):
     """Moist column with one updraught; every argument is a scalar or one value per column."""
     p = {k: np.broadcast_to(np.asarray(v, float), (ncol,))[:, None] for k, v in dict(
         tsfc=tsfc, lapse=lapse, wmax=wmax, base=base, top=top, lwc=lwc, iwc=iwc, zs=zs, rh=rh, ztop=ztop, zw=zw).items()}
-    z_ifc = p["zs"] + (p["ztop"] - p["zs"]) * np.linspace(1.0, 0.0, NLEV + 1) ** 1.4
+    z_ifc = p["zs"] + (p["ztop"] - p["zs"]) * np.linspace(1.0, 0.0, nlev + 1) ** 1.4
     z = 0.5 * (z_ifc[:, :-1] + z_ifc[:, 1:]) - p["zs"]     # above ground
     temp = np.maximum(p["tsfc"] - p["lapse"] * z, 200.0)
     dz = z_ifc[:, :-1] - z_ifc[:, 1:]
     psfc = 101325.0 * np.exp(-p["zs"][:, 0] / 8000.0)
     pres = np.empty_like(temp)
     pi = psfc
-    for k in range(NLEV - 1, -1, -1):
+    for k in range(nlev - 1, -1, -1):
         fac = np.exp(-GRAV * dz[:, k] / (287.04 * temp[:, k]))
         pres[:, k], pi = pi * np.sqrt(fac), pi * fac
     qs = 0.622 * 611.2 * np.exp(17.67 * (temp - T0) / (temp - 29.65)) / pres
-    tracer = np.full((ncol, NLEV, 6), np.nan)            # rain and graupel are not read
+    tracer = np.full((ncol, nlev, 6), np.nan)            # rain and graupel are not read
     tracer[..., QV] = np.minimum(p["rh"] * qs, 0.022)
     cloud = (z >= p["base"]) & (z <= p["top"])
     shape = np.where(cloud, np.sin(math.pi * np.clip((z - p["base"]) / (p["top"] - p["base"]), 0, 1)) + 0.05, 0.0)
@@ -239,6 +239,10 @@ def columns():
     put(31, tsfc=318.0, lapse=6.0e-3, base=50.0, wmax=3.0, lwc=1e-7, iwc=0.0, rh=0.03)      # collect: the stone becomes water
     yield "regime", a
 
+    n = 9                                                # another number of levels, smooth profiles
+    yield "levels65", sounding(n, np.linspace(290.0, 306.0, n), 6.8e-3, np.linspace(15.0, 60.0, n), np.linspace(500.0, 1800.0, n), 12500.0, 2.5e-3, 1e-3,
+                               np.linspace(1000.0, 3000.0, n), rh=0.85, nlev=65)
+
     # the embryo's temperature is not met in the column: ICON reads variables it never set (RULES.md, "Undefined reads")
     a = sounding(4, 300.0, 6.5e-3, 40.0, 1000.0, 12000.0, 3e-3, 1e-3, 2400.0, rh=0.95)
     a["temp"][0] = np.minimum(a["temp"][0], 262.0 - 6.5e-3 * (0.5 * (a["z_ifc"][0, :-1] + a["z_ifc"][0, 1:])) * 0.5)     # 265.155 K missing, 260.155 K present
@@ -248,4 +252,4 @@ def columns():
     yield "undefined", a
 
 
-TRACED = dict(storm=[0, 7, 41], regime=[8, 12, 18, 23, 30])  # columns whose every time step is banked
+TRACED = dict(storm=[0, 7, 41], levels65=[4], regime=[8, 12, 18, 23, 30])  # columns whose every time step is banked

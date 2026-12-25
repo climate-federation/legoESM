@@ -45,6 +45,7 @@ START = "ifout lev verh wfzlp zfzl rfzl vufzl densafzl".split()
 STEP = "ifout lev itype cloudon sec verh p z tc rs vu vt densa xw xi delrw ts d dense fw gm".split()
 END = "d fw z p ldepth vt tlayer player rlayer".split()
 MAXSTEP = 1441
+DRIVER = ("storm", "regime", "levels65", "undefined")          # cases of hailstone_driver
 
 
 class Oracle:
@@ -114,7 +115,7 @@ def cmd_fixtures(lib, out, src=None):
         bad = {k: int((~np.isfinite(v)).sum()) for k, v in res.items() if not np.isfinite(v).all()}
         print(f"RESULT {name}: {len(next(iter(inp.values())))} points, results that are not finite: {bad or 'none'}")
         save(out, name, inp, res)
-    for name, a in [(k, read(src, k)) for k in ("storm", "regime", "undefined")] if src else FX.columns():
+    for name, a in [(k, read(src, k)) for k in DRIVER] if src else FX.columns():
         one = o.driver(a, False)
         if name == "undefined":                       # the result depends on memory ICON never set: only `trace` may bank one
             save(out, name, a, {})
@@ -134,7 +135,7 @@ def cmd_fixtures(lib, out, src=None):
 def cmd_trace(lib, src, out):
     out.mkdir(parents=True, exist_ok=True)
     o, bad = Oracle(lib), 0
-    for name in ("storm", "regime", "undefined"):
+    for name in DRIVER:
         a = read(src, name)
         runs = [o.trace(a, p) for p in (0.0, np.nan, 1.0e30)]
         moved = sorted({(int(i), int(h) + 1) for r, _ in runs[1:] for i, h in zip(*np.where(r != runs[0][0]))} | {

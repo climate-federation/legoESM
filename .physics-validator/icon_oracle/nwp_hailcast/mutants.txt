@@ -1,4 +1,5 @@
-# One planted change of mo_diag_hailcast.f90 per line: name | ICON line (or range) | sed substitution.  Each must change a banked output.
+# One planted change of mo_diag_hailcast.f90 per line: name | ICON line (or range) | sed substitution.  Each must change a banked output
+# of `fixtures` (the traces are not looked at).
 cloud_from_ice_only | 201 | s/ + p_prog_rcf%tracer(jc,kk,jb,iqc)//
 base_from_top | 203 | s/kk .gt. KBAS/kk .lt. KBAS/
 frozen_without_snow | 202 | s/iqs/iqi/
@@ -17,10 +18,10 @@ search_from_lev | 434 | s/-1//
 moist_density | 456 | s/0.609_wp/0.608_wp/
 breakup_threshold | 488 | s/WATER.GT.CRIT/WATER.GT.2._wp*CRIT/
 no_cloud_base_exit | 493 | s/.LE. ZBAS(jc,jb)/.LE. -1.E9_wp/
-exit_when_melted | 499 | s/.LT. 1.E-8_wp/.LT. -1.E-8_wp/
+exit_when_melted | 499 | s/1.E-8_wp/9.E-3_wp/
 older_temperature | 507 | s/TSm1(jc,hs,jb)$/TS(jc,hs,jb)/
 top_loss | 517 | s/P.lt. /P.lt. 0*/
-all_water | 520 | s/0.001_wp/-0.001_wp/
+all_water | 520 | s/0.001_wp/0.3_wp/
 below_ground | 522 | s/Z.GT.0_wp/Z.GT.-1.E9_wp/
 too_large | 552 | s/0.254_wp/25.4_wp/
 stored_maximum | 557 | s/dhails .gt. dhail(jc,hs,jb)/.TRUE./
