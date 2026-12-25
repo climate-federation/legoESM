@@ -252,7 +252,7 @@ agree to 3.7e-04 (clouds, or units of the bulk flux), their derivatives with res
 
 ICON itself does not return the bulk flux in small ensembles. A wider step makes the mean flux smaller, by up to 8 % at 1.0: the lifetime grows with the flux per cloud, and the mean of several cells keeps only one flux per cloud.
 
-**Derivative with the state fed back** (`ensemble_statistics.py path`): with respect to the logarithm of the constant bulk flux, `jax.jvp` through all steps from cells without clouds, 32000 cells (4000 cells, eight keys); for ICON the quotient of two ensembles with 0.9 and 1.1 of the bulk flux. Flux of the passive clouds in units of the bulk flux: mean over the cells with its standard error, and in brackets the rms of the derivative
+**Derivative with the state fed back** (`ensemble_statistics.py path`): with respect to the logarithm of the constant bulk flux, `jax.jvp` through all steps from cells without clouds, 32000 cells (4000 cells, eight keys); for ICON the quotient of two ensembles with 0.9 and 1.1 of the bulk flux. Flux of the passive clouds in units of the bulk flux: mean over the cells with its standard error (for ICON that of the eight quotients, one per key: their standard deviation / sqrt(8)), and in brackets the rms of the derivative
 of one cell (jobs 11947343, 11947345, 11947347, 11947349):
 
 | cell, steps | ICON | 1.0 (default) | 0.5 | 0.3 | 0.1 |
@@ -272,8 +272,8 @@ in 5 km cells the rms for the number of passive clouds is 29.56 with all widths 
 
 With the step "flux > 0" over 0 to 500 kg/s per cloud, 100 times wider than now, clouds with little flux lived on, and in cells of 1 km there were 7 % (`count_width` 1, job 11944459) to 11 % (`count_width` 0.1, same job) more clouds than in ICON. Whether the parts of clouds below 0.01 lose their number with their flux, or do so below 0.0001, changes nothing measurable (jobs 11944566 to 11944575).
 
-**Random cells** (`probeD1.py` in the log directory, job 11947781): forward and reverse derivatives of all 22 outputs with respect to twelve inputs and the seven constants against central differences, in 1500 random cells for each of `count_width` 0.1 and 1.0, with and without `spinup`: all 2508000 entries agree to 4e-05 of their size plus 0.1 % of one plus the output (best of five difference steps, 1e-5 to 1e-9),
-forward and reverse to 5e-13 of the cell's largest entry, and all are finite.
+**Random cells** (`probeD1.py` in the log directory, job 11947781): forward and reverse derivatives of all 22 outputs with respect to twelve inputs and the seven constants against central differences, in 1500 random cells for each of `count_width` 0.1 and 1.0, with and without `spinup`: for all 2508000 entries |quotient - derivative| / (|derivative| + 0.001 (1 + |output|)) is at most 4e-05 (best of five difference steps, 1e-5 to 1e-9),
+forward and reverse derivatives agree to 5e-13 of the cell's largest entry, and all are finite.
 
 Tests, on 894258d654: `tests/atmosphere/test_icon_stoch_shallow_smooth.py` (job 11947715: `65 passed`), the hard limit in `test_icon_stoch_shallow_oracle.py` (job 11947716: `25 passed`); both with numpy's AVX-512 loops off: job 11947721, `90 passed`. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11947720, `1 failed, 15742 passed, 4 skipped`; the one failure is
 `test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the branch's old base 20e33182ee and green on main (02d0f971c6 corrected the two DCMIP files it names, which this branch does not touch). In a throwaway merge of 033cca05f9 (the same code) with origin/main d0fafe8865 (6d409ef354, not pushed) everything passes: rule checks with main's newest one, `tests/test_no_bare_latent_heat.py`, job 11947965 `19228 passed, 3238 skipped`, `tests/test_no_undefined_names.py` job 11948158 `2 passed`, tests of this scheme job 11947966 `90 passed`, comparison job 11947967 `267 BITWISE`.
@@ -678,7 +678,9 @@ GLM (`reviewD2_glm.answer.txt`): SHIP. It confirmed the refutation above and the
 | NIT: the budget test counts more than 5 instead of 10 removed fluxes | vote D13 |
 | NIT: rms 13 in a docstring of the tests, 54 here | both named there, D15 |
 
-The rounds after this one are in the pull request, so that this file is part of what was reviewed.
+Third round, both on 4d34cd2552: codex SHIP (job 11948526, `reviewD3_codex.out`), GLM SHIP (`reviewD3_glm.answer.txt`). codex asked for the formula behind "agree to 4e-05" of the random cells, GLM how the standard error of ICON's quotient is made (in the pull request; the same sentence was here): both are written out now.
+
+A last round on these sentences is in the pull request, so that this file is part of what was reviewed.
 
 ## HANDOFF
 
