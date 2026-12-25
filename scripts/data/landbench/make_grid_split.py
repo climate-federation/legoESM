@@ -114,7 +114,7 @@ def main(argv=None) -> None:
     if sorted(fraction) != list("ABCDE"):
         raise ValueError(f"climate classes {sorted(fraction)}, expected A-E")
     towers = pd.read_csv(DOCS / "tower_sites.csv", index_col="site")
-    test = set(json.loads((DOCS / "splits_v1.json").read_text())["test_space"])
+    test = set(json.loads((DOCS / "splits_v2.json").read_text())["test_space"])
     if test - set(towers.index):
         raise ValueError(f"held-out towers without coordinates: {sorted(test - set(towers.index))}")
     d = 2 * radius_km() * np.arcsin(np.linalg.norm(xyz(towers.lat, towers.lon) - xyz(lat, lon)[towers.era5_cell], axis=1) / 2)
