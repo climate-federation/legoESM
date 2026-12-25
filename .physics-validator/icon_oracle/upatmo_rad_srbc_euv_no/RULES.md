@@ -460,8 +460,8 @@ After the audit, Claude / GLM / codex (jobs 11946012 and, for D43, 11946068). Th
 | D42 the sentence "Both solar tendencies are >= 0" of the physics contract stays without "at the default", the exception being named in the docstring only (A), or is changed (B) | A | B | B | B (2 to 1), done in ecb7c7052e |
 | D43 all remaining numbers and lists of the test tools as they stand, listed below (A), or a change (B) | A | A | A | A |
 
-D37 in full (`BASE`, `PROBES` and `probe` in `port/smooth_gaps.py`; the values that put each column into its band are in C28): 0.1 Pa, mu0 = 0.5, 5e14 molecules per cm2 of each of O2, N2 and O; O2 column 1e9 for the mu0 floor (slant 1e19), 1e12 for
-sunrise in the Schumann-Runge routine and 1e15 of each gas in the extreme-UV routine; specific heat 1100 J/(kg K), molar mass 26 g/mol, mixing ratios 0.15 (O2), 0.6 (N2) and 0.25 (O); distance 1 AU, second 0, normal activity, Lean data, no 27-day cycle.
+D37 in full (`BASE`, `PROBES` and `probe` in `port/smooth_gaps.py`; the values that put each column into its band are in C28): 0.1 Pa, mu0 = 0.5; the columns of O2, N2 and O are equal in every probe (the Schumann-Runge
+routine reads that of O2 only): 5e14 molecules per cm2, but 1e9 for the mu0 floor (slant column about 1e19), 1e12 for sunrise in the Schumann-Runge routine and 1e15 for sunrise in the extreme-UV routine; specific heat 1100 J/(kg K), molar mass 26 g/mol, mixing ratios 0.15 (O2), 0.6 (N2) and 0.25 (O); distance 1 AU, second 0, normal activity, Lean data, no 27-day cycle.
 Specific heat, molar mass, distance and, for Schumann-Runge, the O2 mixing ratio are factors of the whole tendency and cancel in a gap; pressure, columns and mu0 do not. `test_every_switch_has_a_recorded_gap` checks that each column lies in its own band only.
 
 D38 in full. 100-digit test: O2 0.21, molar mass 28.5, specific heat 1050, 0.1 Pa, mu0 = 0.5, 5e14 per cm2; extreme UV: N2 0.6, O 0.19, columns 2e16 / 7e16 / 9e15 (O2 / N2 / O), 1.01 AU, second 0; NO: O 0.02, NO 1e-5, 400 K, 1e-3 Pa, 10 Pa for the
@@ -470,15 +470,15 @@ quenched case; O2 column 1e12 at sunrise (1e15 of each gas in the extreme UV) an
 float32. Derivative with respect to the efficiency at 0.49. `test_leading_dimensions_and_dtype`: pressure 1e-5 to 10 Pa, 180 to 900 K, mixing ratios 0.1 to 0.4 (NO 1e-4 times that), columns 1e15 to 1e19 per cm2, mu0 -0.5 to 1, molar mass 28, specific
 heat 1000, 1 AU, second 1e9. The recorded gaps are compared by the shared fixture `icon_gaps` of `tests/atmosphere/conftest.py`: 1e-6 relative, 1e-12 absolute (asked with C17).
 
-D39 in full (`MUTANTS` in `port/smooth_mutants.py`; each must fail the tests named with it): each smooth form made ICON's in turn (six); sunrise twice as wide; the ramp in spite of a mask; the step at 1 Pa from 0.99 Pa; the two blended efficiencies
-swapped; one sign of the continuum; a series factor 1/5 for 1/4; no series; each of the three guards at a column of 0 or for a huge argument removed; the unit 2^60 set to 1; the derivative cut off for pressure, sun's height (two), distance, temperature
+D39 in full (`MUTANTS` in `port/smooth_mutants.py`; each must fail the tests named with it): each smooth form made ICON's in turn (six); sunrise twice as wide; the ramp in spite of a mask; the step at 1 Pa moved to 0.99 Pa; the efficiency below 0.01 Pa
+in place of the one above 1 Pa; one sign of the continuum; a series factor 1/5 for 1/4; no series; each of the three guards at a column of 0 or for a huge argument removed; the unit 2^60 set to 1; the derivative cut off for pressure, sun's height (two), distance, temperature
 and cycle; the logarithm of a pressure of 0; the band of the MAX half as wide; `cos_zenith_width` 1e-2 by default; the width check removed; the three limits 1, 1 and 2 of the widths raised to 9.
 
 D40 in full: seeds 1 (Schumann-Runge columns), 2 (extreme UV), 4 (NO), 11 (options), 7 (single gas), 3, 5, 6 and 9 (edge cases); synthetic air: levels shifted by up to 0.15 decades, a base of 170 to 210 K plus 75 K around 100 Pa and 300 to 1100 K towards
 the top, O taking over around 10^-3.6 Pa and O2 depleted around 10^-3.2 Pa, both shifted together by up to 0.3 decades, NO from 1e-5 to 1e-4 at its peak, molar masses 32 / 28 / 16, layer mass with g = 9.5 m/s2, mu0 -0.3 to 1 with one column at 1 and one at 0; edge
 cases: molar mass 16 to 32, specific heat 900 to 1500; the 12 dates and the nine extreme-UV runs as in the file (table under "Fixtures").
 
-D43 in full, with s = -log10(pressure / Pa), L the logistic function and u a random number from 0.1 to 1. Synthetic air: O = 0.9 L((s - 3.6) / 0.7), O2 = 0.21 (1 - 0.97 L((s - 3.2) / 0.7)), NO = 1e-8 + 1e-4 u exp(-((s - 2.8) / 0.9)^2), the 75 K
+D43 in full, with s = -log10(pressure / Pa), L the logistic function, u a random number from 0.1 to 1 and d one from -0.3 to 0.3, both per column. Synthetic air: O = 0.9 L((s - 3.6 + d) / 0.7), O2 = 0.21 (1 - 0.97 L((s - 3.2 + d) / 0.7)), NO = 1e-8 + 1e-4 u exp(-((s - 2.8) / 0.9)^2), the 75 K
 of the temperature times exp(-((s + 2) / 1.1)^2), its rise towards the top times 1 - exp(-(s - 2.2)) from s = 2.2 on, specific heat from 3.5 R (O2, N2) and 2.5 R (O). Kepler orbit: ICON's namelist defaults, and one with eccentricity 0.3 and
 perihelion 100 degrees; perpetual year 1992. `sensitivity`: a change is seen if at least one cell differs; one day later; the lists of swapped inputs and of dropped levels and columns. `facts`: bins at 1e-7, 1e-4, 1e-2, 1 and 200 Pa, O2 columns
 0.1, 1e3 and 1e12 against 1e8 per cm2. Oracle job: one changed bit in one cell, coverage listings cut after 300 lines, presets of the `init` build (signalling NaN, -99999, true). The 31 planted changes of the hard form as listed in
@@ -542,7 +542,7 @@ difference in digits, signs, units, thresholds or order.
 | `icon_euv_flux_sq` formed weighted sums where ICON copies a table | codex | copies now |
 | valid calls in the error cases were neither compared nor counted | GLM | counted as "accepted without a banked result" (3), pinned |
 | an invalid option in another kind of case would stop the script with a KeyError | GLM | one path for all cases now |
-| the run without XLA could keep an XLA operation if `icon_switches` changed | GLM | the script stops unless the result is a numpy array. That sees only the end of the chain; what the module calls is `jnp`, `lax.scan`, the three hooks and `fmax_gf10`, all four replaced |
+| the run without XLA could keep an XLA operation if `icon_switches` changed; the check added for it sees only the type of the result (round B2) | GLM, codex | the script stops unless the result is a numpy array. That sees only the end of the chain; what the module calls is `jnp`, `lax.scan`, the three hooks and `fmax_gf10`, all four replaced |
 | the exemption used the default efficiency, not the call's | GLM | uses the call's |
 | the run without XLA stops with an error at a pressure of 0 or below | GLM | not changed: an error is not a pass, and the bank holds positive pressures only |
 | `icon_euv_flux_sq` checks the cycle, which ICON's routine does not have | GLM | kept, now stated under "Differences of interface" |
@@ -634,11 +634,24 @@ Stage E, independent audit of be283799cc. All jobs gave the same result again (l
 |---|---|
 | rounds A4 and A5 of stage A were missing or not named as rounds | listed above |
 | round C3 gave GLM one remark instead of three | corrected above, vote D41 |
-| remarks of rounds A1, A2, B2 and D4 without a row | rows added; all answers of both reviewers were read again for others, which are in the tables too |
+| remarks of rounds A1, A2, B2 and D4 without a row | recorded in the tables or under the round; all answers of both reviewers were read again for others, recorded there too |
 | the background values of the probe columns were in no vote and not listed as unasked | vote D37; the other settings of the tests, fixtures and scripts were gone through too (D38 to D40, D43) |
 | the physics contract said "Both solar tendencies are >= 0" without "at the default"; ICON's own form, which the hard limit keeps, is negative in 48 banked cells of `srbc_edges`, at slant columns of at most 0.2 molecules per cm2 (job 11945801) | sentence changed (D42, ecb7c7052e) |
 
-Round R1 covers the difference made for the audit: that sentence of the module, and this file. Its answers are in the log directory (`verdicts.txt`) and in the pull request.
+Round R1 on 7104d41307, the difference made for the audit (that sentence of the module, and this file): codex (job 11946112) FIX for the records, "I ship the code"; GLM SHIP, three remarks. Both found the contract sentence right; codex compared the
+evidence table with the logs and found no setting left without a vote.
+
+| finding | by | settled |
+|---|---|---|
+| D39: the planted change of the efficiencies puts one value in place of the other, it does not swap them | codex | corrected |
+| D43: the random shift was missing in the formulas of O and O2 | codex | added |
+| the remark of round B2 on the check of the run without XLA was credited to GLM alone | codex | both named |
+| D37: the slant column of the floor probe is 9.98e18, not 1e19; the columns of all three gases are equal in every probe, not only in the extreme-UV one | codex, GLM | corrected |
+| D39: "from 0.99 Pa" is unclear | GLM | "moved to 0.99 Pa" |
+| the row on missing remarks said that all are in the tables; some are under their round | GLM | corrected |
+| two phrases of the pull request ("20 subnormal values", "jit equal to eager") | codex | corrected there: the band sums are subnormal, not the heating; the tolerance is named |
+
+Round R2 covers these corrections, in this file only; its answers are in the log directory (`verdicts.txt`) and in the pull request.
 
 ## HANDOFF
 
