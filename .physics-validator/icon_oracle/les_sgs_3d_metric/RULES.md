@@ -142,10 +142,10 @@ Read off the code, not tested against a reference. They go into the port's KNOWN
 - `diffuse_vert_velocity`, implicit: the matrix has (slopes + 2) (:2328-2336) where the explicit form has 2 (1 + slopes) (:2291-2301).
 - `diffuse_scalar`: one of the slope terms, `metric_tend_e`, is set to 0 at the lowest level (:2822), while the slope part of the horizontal gradient stays (:2855-2862); the explicit scheme leaves out the tangential slope at the top and lowest level.
 - `diffuse_tke`: the implicit matrix has the factor 2 (slopes + 2), twice that of the explicit form on flat layers; its row 2 subtracts c(jc,1),
-  which is 0, instead of c(jc,2) (:3481), so the matrix is not diagonally dominant: on flat layers a pivot reaches 0 once 4 K dt / (rho dz^2) is between about 1.6 and 2.4
-  (codex's example: rho = dz = dt = 1, K of level 2 0.5 and of level 3 0.25 give a second pivot of exactly 0; ICON then divides by 0); the explicit form divides by the full-level thickness (:3420).
-- `prognostic_tke`: Km = 0.1 l sqrt(e) (:1096) has no density, while every flux and matrix that uses Km and Kh divides by it and Smagorinsky's Kh has it (:618). So on the
-  Deardorff path all diffusion is off by the factor rho. The flat module does the same (`mo_sgs_turbulence.f90:1067`).
+  which is 0, instead of c(jc,2) (:3481), so the matrix is not diagonally dominant: with s = 4 K dt / (rho dz^2) at full levels 2 and 3, flat uniform layers give a second pivot
+  proportional to 1 + s2 + s3 - s2^2, which can be 0 for any s2 above about 1.6 (codex's example: rho = dz = dt = 1, K 0.5 and 0.25); ICON then divides by 0; the explicit form divides by the full-level thickness (:3420).
+- `prognostic_tke`: Km = 0.1 l sqrt(e) (:1096) has no density, while every flux and matrix that uses Km and Kh divides by it and Smagorinsky's Kh has it (:618). So the
+  coefficient of every flux of the Deardorff path lacks a factor rho. The flat module does the same (`mo_sgs_turbulence.f90:1067`).
 - `prognostic_tke`: the viscosities of the new step are made from the old TKE (:1096), and the shear production uses the old viscosity.
 
 ## Water budget (coordinator's question about mass)

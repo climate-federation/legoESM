@@ -28,8 +28,8 @@ KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong 
   That term is left out; the slope terms, which use another viscosity, are there.
 * Deardorff, implicit: row 2 of ICON's matrix lacks its own upper coefficient on the diagonal (:3481).  Once
   ``4 K dt / (rho dz**2)`` exceeds about 1.6 a pivot can reach 0 and the TKE tendency is then meaningless.
-* Deardorff: ICON's viscosity carries no density, but every flux that uses it needs one (Smagorinsky has it),
-  so all diffusion on this path is too weak or too strong by the factor ``rho``.
+* Deardorff: the fluxes divide by density, but ICON's viscosity on this path does not contain it (on the
+  Smagorinsky path it does): the coefficient of every flux lacks a factor ``rho``.
 """
 from __future__ import annotations
 

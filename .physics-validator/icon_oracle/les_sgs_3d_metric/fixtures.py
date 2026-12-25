@@ -21,6 +21,8 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "smag_dry_floor": ("terrain", 4, {}, dict(vert_scheme_type=EXPLICIT, dry=1, turb_prandtl=0.7, km_min=20.0)),
     "smag_rest": ("terrain", 5, dict(rest=True), {}),
     "smag_band": ("terrain", 6, dict(band=True), dict(km_min=1.0)),
+    # ground at an Exner pressure of 0.95: in the other cases it is 1, which hides that factor of the surface heat flux
+    "smag_high_ground": ("terrain", 11, dict(exner_sfc=0.95), {}),
     "tke_implicit": ("terrain", 7, {}, dict(inwp_turb=IPROG)),
     "tke_explicit": ("terrain", 8, {}, dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
     # the same case with another value in the level below the TKE tracer: isolates the out-of-bounds read
@@ -150,7 +152,7 @@ def band(st, settings, m, g, seed, run):
     return st
 
 
-def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=False):
+def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=False, exner_sfc=1.0):
     rng = np.random.default_rng(seed)
     nc, xyz = len(g["cell_xyz"]), g["cell_xyz"]
     to_edge, _ = _operators(g)
@@ -159,7 +161,7 @@ def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=Fal
         return amp * (_smooth(rng, xyz, n) + 0.05 * rng.normal(size=(nc, n)))
     u, v, w = 6.0 + field(1.5, NLEV), field(1.5, NLEV), field(0.4, NLEV + 1)
     theta = 300.0 + 0.004 * np.maximum(zagl - 800.0, 0.0) - 0.002 * np.minimum(zagl, 400.0) + field(0.25, NLEV)
-    exner = 1.0 - G * zagl / (CPD * 300.0)
+    exner = exner_sfc - G * zagl / (CPD * 300.0)
     qv = 0.012 * np.exp(-zagl / 1500.0) * (1.0 + field(0.05, NLEV))
     qc = np.where(rng.uniform(size=(nc, NLEV)) < 0.6, 0.0, 5e-4 * rng.uniform(size=(nc, NLEV)))
     temp = theta * exner
