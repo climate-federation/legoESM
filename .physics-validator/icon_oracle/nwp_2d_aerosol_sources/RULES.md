@@ -182,9 +182,9 @@ top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN counts as equal where ICON has a NaN (vote P11; 14 NaNs of the bank differ in sign or payload). Under this
 condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (the tables and the season weights are computed on the host in both).
 
-As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11942675). Under `jax.jit` 31 are; the rest
+As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11942832). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11942676). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+8.5e-14 of the optical depth after a driver or the diffusion (job 11942833). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
 sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
@@ -356,15 +356,16 @@ on `05a35fb330`. Three review rounds of the harness, both SHIP.
 
 Stage B done:
 
-| job (log `cmp_*`, `test_*_7ee1d0b8f4.log`) | what it did on `7ee1d0b8f4` | decisive log line |
+| job (logs `cmp_*_dd21a751c2.log`, `test_dd21a751c2.log`) | what it did on `dd21a751c2` | decisive log line |
 |---|---|---|
-| 11942671, 11942672 | port against the bank, eager and jit | `RESULT port-vs-oracle hard, jit=False: 89 arrays of 32 files, 89 BITWISE, 0 differ`; the same with `jit=True` |
-| 11942673 | controls | `RESULT mutants 17 of 17 caught in exactly the expected files` |
-| 11942674 | operand order, one site at a time | `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
-| 11942675, 11942676 | as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
-| 11942677 | the test file, numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `38 passed` |
+| 11942828, 11942829 | port against the bank, eager and jit | `RESULT port-vs-oracle hard, jit=False: 89 arrays of 32 files, 89 BITWISE, 0 differ`; the same with `jit=True` |
+| 11942830 | controls | `RESULT mutants 17 of 17 caught in exactly the expected files` |
+| 11942831 | operand order, one site at a time | `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
+| 11942832, 11942833 | as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
+| 11942834 | the test file, numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `38 passed` |
 
-Commits after `7ee1d0b8f4` change this file only. Collecting `tests/atmosphere` in one process works (job 11942549: 12530 tests collected, no error).
+Commits after `dd21a751c2` change this file only. Collecting `tests/atmosphere` in one process works (job 11942549 on `fa7a626e39`: 12530 tests collected, no error). The repairs of the comparison tool and of the
+float32 test after the second reviews were not shown to the reviewers again; stage D reviews the whole.
 
 Next, stage C (smooth default, tests, records):
 1. Switches on traced state: the 14 MAX / MIN call sites (`compare_port.py --sites` lists them) and the friction-velocity floor inside `calc_ustar` (its widths are fields of `IconNwpUtilPhysConfig`; `_util_config` passes the
