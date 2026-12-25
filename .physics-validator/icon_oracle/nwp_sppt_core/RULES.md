@@ -188,7 +188,8 @@ Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
   all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
 - After the checks: job 11949808 at aa77b732ae with the final harness: bank `BITWISE` against the committed one, all controls and self-tests as above, `SPPT_CORE_ORACLE_JOB_DONE`. `banked/manifest.txt` describes job 11949314, which wrote the bank;
   the wrapper has gained one assignment since (the start date, 0 as before).
-- Checks of the harness: codex SHIP (81a238ece8, and again on the head that carries this line, prompt `checkA4_codex.md`); GLM SHIP (code of aa77b732ae).
+- Checks of the harness: codex SHIP at 81a238ece8 (job 11949388); at bad2ec6558 (job 11949903) it found the harness changes correct and answered FIX for one sentence of this file, which claimed its verdict in advance (corrected;
+  only this file changed after that). GLM SHIP on the code of aa77b732ae.
 - Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
   writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).
