@@ -451,6 +451,20 @@ class KFSmoothing(NamedTuple):
       hard limit's gap): the upwind width moves heating by up to 2.2e-7 K/s
       and rain by 1.7e-8 kg/m2/s; no fixture column reaches the E13/E14
       bands (gaps at the hard gap to 2e-16).
+    * D5/D6: ``shear_sign_width_ms`` (0.1 m/s full band about zero speed
+      difference) and ``cbh_splice_width_kft`` (0.1 kft full bands about 3/25)
+      use the existing compact C2 weights; 0 recovers the original strict
+      branches, including ties. One PEFF is shared by every downdraft member.
+      KNOWN DIFFERENCE: D5's raw sign jumps by 2 (equal speeds can still have
+      directional shear); D6's raw RCBH jumps by -0.000173572 at 3 kft and
+      +0.028781980 at 25. The 3 kft efficiency splice is shielded by its 0.9
+      cap; the 25 kft jump in PEFF is -0.00125552369871559. At these widths
+      every fixture output gap equals its hard-D5/D6 counterpart (per-case
+      records in kf_eta_rule5_gaps.json); manufactured in-band raw gaps are
+      recorded in test_kf_eta_d5_d6.py. Smoothing preserves the water algebra;
+      the new strict host-energy test exposes a pre-existing budget defect
+      (previous and new defaults: about 2068 W/m2 on the fixture). No energy
+      closure is claimed. D6 width <= 2 kft keeps continuations positive.
     """
 
     lut_knot_width: float

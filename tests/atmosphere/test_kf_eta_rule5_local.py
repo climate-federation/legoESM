@@ -202,6 +202,9 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # its band (measured: gaps at the hard gap to 2e-16); covered by
                 # the helper tests (exact outside, C1 inside, inside the clip)
                 "pef_clip_width", "pefcbh_cap_width",
+                # D5/D6: fixture gaps equal hard; raw bands and coefficient
+                # sensitivity are covered in test_kf_eta_d5_d6.py.
+                "shear_sign_width_ms", "cbh_splice_width_kft",
                 # PR 7a: no fixture column's closure iteration sits in the
                 # saturation (AINC/AINCMX > 0.999), same-AINC or dfda > 0 bands
                 # (gaps at the hard gap to 2e-15); covered by the branch-weight

@@ -19,7 +19,7 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.core.conservation import dycore_column_energy
 from legoesm.atmosphere.physics.convection import _kf_eta as K
-from tests.atmosphere.test_kain_fritsch_oracle import _FIX, _OUT, _consts, _run_core
+from tests.atmosphere.test_kain_fritsch_oracle import _FIX, _OUT, _consts, _run_core, _arms, _meta
 from tests.atmosphere.test_kf_eta_rule5_local import (
     _DEFAULT, _GAPS, _provenance, measure_case,
 )
@@ -76,7 +76,7 @@ def test_smooth_default_and_order2_gradients(switch):
     check_grads(f, (x,), order=2, modes=("fwd", "rev"), eps=1e-5)
     # As in the existing oracle eager/JIT check: fused arithmetic is allowed
     # roundoff, while the width-zero/reference formula above remains bitwise.
-    np.testing.assert_allclose(jax.jit(f)(x), f(x), rtol=1e-10, atol=0.0)
+    np.testing.assert_allclose(jax.jit(f)(x), f(x), rtol=8 * np.finfo(np.float64).eps, atol=0.0)
 
 
 def test_splices_are_exact_outside_bands_and_safe_at_largest_width():
@@ -105,7 +105,7 @@ def test_measurement(case):
 
 
 def _run(fx, args, sm):
-    return K.kf_eta_para(*args, dt=600.0, dx=float(fx["dx"]), constants=_consts(fx, "L"),
+    return K.kf_eta_para(*args, dt=300.0, dx=float(fx["dx"]), constants=_consts(fx, "L"),
                          trigger=3, warm_rain=True, f_qi=False, f_qs=False,
                          cudt=float(fx["cudt"]), smoothing=sm)
 
@@ -113,20 +113,34 @@ def _run(fx, args, sm):
 def _args(fx):
     return [jnp.asarray(np.asarray(fx[k])[:, ::-1]) for k in
             ("u_nat", "v_nat", "T", "q", "p_full")] + [
-                jnp.asarray(fx["dz_bu"]), jnp.full_like(jnp.asarray(fx["T"]), 0.5),
+                jnp.asarray(fx["dz_bu"]), jnp.full_like(jnp.asarray(fx["T"]), 0.05),
                 jnp.asarray(fx["rhoe_L_bu"])]
 
 
-def _water(o, args):
+def _budgets(o, args):
+    """Host frozen-MSE and total water; positive rain leaves the column.
+
+    Shared hydrostatic energy includes column geopotential; warm-rain liquid
+    export has zero latent reference energy. Winds/surface pressure unchanged.
+    """
     mass = np.asarray(args[5] * args[7])
     sources = sum(np.asarray(o[k]) for k in _OUT[1:])
-    residual = np.sum(mass * sources, axis=-1) + np.asarray(o["pratec"])
-    scale = np.sum(mass * np.abs(np.asarray(o["dqdt"])), axis=-1)
-    return residual, scale
+    water = np.sum(mass * sources, axis=-1) + np.asarray(o["pratec"])
+    wscale = np.sum(mass * np.abs(np.asarray(o["dqdt"])), axis=-1)
+    zeros = jnp.zeros(args[2].shape[0])
+    thermal = dycore_column_energy(o["dtdt"], jnp.zeros_like(o["dtdt"]),
+                                  args[5] * args[7] * constants.g, zeros, zeros)
+    latent = constants.L_v * np.asarray(o["dqdt"])
+    frozen = -constants.L_f * (np.asarray(o["dqidt"]) + np.asarray(o["dqsdt"]))
+    energy = np.asarray(thermal) + np.sum(mass * (latent + frozen), axis=-1)
+    scale = np.sum(mass * (constants.c_pd * np.abs(np.asarray(o["dtdt"]))
+                          + np.abs(latent) + np.abs(frozen)), axis=-1)
+    return water, wscale, energy, 64 * np.finfo(np.float64).eps * scale
 
 
 @pytest.mark.parametrize("mode", ["hard", "previous", "default"])
-def test_fixture_water_and_energy(mode):
+@pytest.mark.parametrize("arm", [a for a in _arms() if _meta(dict(np.load(_FIX)), a)["warm_rain"]])
+def test_fixture_water_and_energy(mode, arm):
     """Strict warm-rain moist-enthalpy closure, with positive outward rain.
 
     z is up. Hydrostatic pressure mass coordinates use cp*T (internal energy
@@ -140,25 +154,15 @@ def test_fixture_water_and_energy(mode):
     fx = dict(np.load(_FIX))
     args = _args(fx)
     sm = {"hard": K.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]
-    o = _run(fx, args, sm)
-    water, scale = _water(o, args)
+    o = _run_core(fx, arm, smoothing=sm)
+    args[7] = jnp.asarray(fx[f"rhoe_{_meta(fx, arm)['cs']}_bu"])
+    water, scale, energy, bound = _budgets(o, args)
     assert np.all(np.abs(water) <= 1e-9 * scale + 1e-30)
-    mass = np.asarray(args[5] * args[7])
-    sensible = constants.c_pd * np.asarray(o["dtdt"])
-    latent = constants.L_v * np.asarray(o["dqdt"])
-    terms = mass * (sensible + latent)
-    # The shared hydrostatic diagnostic already includes column geopotential.
-    thermal = dycore_column_energy(o["dtdt"], jnp.zeros_like(o["dtdt"]),
-                                  args[5] * args[7] * constants.g,
-                                  jnp.zeros(args[2].shape[0]), jnp.zeros(args[2].shape[0]))
-    energy = np.asarray(thermal) + np.sum(mass * latent, axis=-1)
-    escale = np.sum(mass * (np.abs(sensible) + np.abs(latent)), axis=-1)
-    bound = 64 * np.finfo(np.float64).eps * escale
-    print("BUDGET", mode, json.dumps(dict(water=water.tolist(), energy_Wm2=energy.tolist(),
+    print("BUDGET", mode, arm, json.dumps(dict(water=water.tolist(), energy_Wm2=energy.tolist(),
                                          energy_bound_Wm2=bound.tolist(),
                                          cbh=np.asarray(o["cbh_kft"]).tolist(),
                                          shear=np.asarray(o["shear_speed_difference"]).tolist())))
-    assert np.all(np.abs(energy) <= bound), (mode, energy, bound)
+    assert np.all(np.abs(energy) <= bound), (mode, arm, energy, bound)
 
 
 def test_cost_32_columns():
@@ -209,7 +213,7 @@ def test_zero_width_is_bitwise_previous_implementation():
         old_sm = prior.KFSmoothing(*(getattr(sm, f) for f in prior.KFSmoothing._fields))
         def run(module, widths):
             def f(args):
-                o = module.kf_eta_para(*args, dt=600.0, dx=float(fx["dx"]),
+                o = module.kf_eta_para(*args, dt=300.0, dx=float(fx["dx"]),
                                       constants=_consts(fx, "L"), trigger=3,
                                       warm_rain=True, f_qi=False, f_qs=False,
                                       cudt=float(fx["cudt"]), smoothing=widths)
@@ -228,11 +232,15 @@ def test_planted_hardening_and_tie_controls(monkeypatch):
         m.setattr(K, "_shear_sign", lambda x, w: sign(x, 0.0))
         with pytest.raises(AssertionError):
             test_smooth_default_and_order2_gradients("D5")
+        with pytest.raises(AssertionError):
+            test_local_gap_per_case()
     for switch in ("D6-low", "D6-high"):
         with monkeypatch.context() as m:
             m.setattr(K, "_rcbh", lambda x, w: cbh(x, 0.0))
             with pytest.raises(AssertionError):
                 test_smooth_default_and_order2_gradients(switch)
+            with pytest.raises(AssertionError):
+                test_local_gap_per_case()
     with monkeypatch.context() as m:
         m.setattr(K, "_shear_sign", lambda x, w: jnp.where(x >= 0.0, 1.0, -1.0))
         with pytest.raises(AssertionError):
@@ -244,40 +252,75 @@ def test_planted_hardening_and_tie_controls(monkeypatch):
     assert K.validate_kf_smoothing is validate
 
 
-def test_band_column_search():
-    """Manufactured core columns: humidity/geometry sweeps preserve layer mass.
+@pytest.mark.parametrize("band", ["D5", "D6-low", "D6-high"])
+def test_band_column_search(band):
+    """Place manufactured columns using actual inputs, then check both budgets.
 
-    This is a placement probe, not a realistic-sounding validation. The
-    recorded diagnostics, not the forcing labels, determine band coverage.
+    Low: fixture column 0 with humidity scaled and w=5 m/s. High: stretch
+    its geometric layers while inversely scaling rhoe, preserving pressure
+    mass. The high column is an algebraic core test, not a hydrostatic
+    realistic sounding. D5 uses a directional wind reversal above cloud base.
     """
     fx = dict(np.load(_FIX))
-    base = _args(fx)
-    results = {}
-    for kind in ("humidity", "geometry"):
-        factors = np.geomspace(0.005, 2.0, 65) if kind == "humidity" else np.geomspace(0.1, 100.0, 65)
-        n = base[0].shape[0]
-        a = [jnp.tile(x, (len(factors), 1)) for x in base]
-        f = jnp.repeat(jnp.asarray(factors), n)[:, None]
-        if kind == "humidity":
-            a[3] = a[3] * f
-            a[6] = jnp.full_like(a[6], 5.0)
-        else:
-            a[5] = a[5] * f
-            a[7] = a[7] / f  # exact same pressure mass, no hidden mass source
-        def run(args):
-            o = _run(fx, args, _DEFAULT)
-            return {k: o[k] for k in ("fired", "cbh_kft", "shear_speed_difference", "pratec")}
-        o = jax.jit(run)(a)
-        for target in (3.01, 25.01):
-            z = np.asarray(o["cbh_kft"])
-            valid = np.asarray(o["fired"]) & np.isfinite(z)
-            i = int(np.argmin(np.where(valid, np.abs(z - target), np.inf)))
-            results[f"{kind}_{target}"] = dict(column=i % n, factor=float(factors[i // n]),
-                                               cbh=float(z[i]), fired=bool(valid[i]))
-        jax.clear_caches()
+    a = [x[:1] for x in _args(fx)]
+    run = jax.jit(lambda args: _run(fx, args, _DEFAULT))
+    if band == "D5":
+        base = run(a)
+        split = int(base["lcl"][0]) + 1
+        high = jnp.arange(a[0].shape[-1])[None, :] >= split
+        a[1] = jnp.zeros_like(a[1])
+        a[0] = jnp.where(high, -20.01, 20.0)
+        first = run(a)
+        d = float(first["shear_speed_difference"][0])
+        assert d > 0.0
+        a[0] = jnp.where(high, -(20.0 + 0.01 * 0.01 / d), 20.0)
+        field, target, width = "shear_speed_difference", 0.01, _DEFAULT.shear_sign_width_ms
+    else:
+        field = "cbh_kft"
+        target = 3.01 if band == "D6-low" else 25.01
+        width = _DEFAULT.cbh_splice_width_kft
+        def placed(factor):
+            args = list(a)
+            if band == "D6-low":
+                args[3] = a[3] * factor
+                args[6] = jnp.full_like(a[6], 5.0)
+            else:
+                args[5], args[7] = a[5] * factor, a[7] / factor
+            return args
+        lo, hi = ((0.75, 0.82) if band == "D6-low" else (8.0, 12.0))
+        zl, zh = (float(run(placed(f))[field][0]) for f in (lo, hi))
+        assert min(zl, zh) < target < max(zl, zh), (band, zl, zh)
+        for _ in range(24):
+            mid = 0.5 * (lo + hi)
+            z = float(run(placed(mid))[field][0])
+            if (z < target) == (zl < zh):
+                lo = mid
+            else:
+                hi = mid
+        a = placed(0.5 * (lo + hi))
+    o = run(a)
+    actual = float(o[field][0])
+    assert bool(o["fired"][0])
+    center = 0.0 if band == "D5" else (3.0 if band == "D6-low" else 25.0)
+    assert abs(actual - center) < width / 2.0, (band, actual)
+    assert abs(actual - target) < 1e-6, (band, actual, target)
+    old = _run(fx, a, _PREVIOUS)
+    gaps = {k: float(jnp.max(jnp.abs(o[k] - old[k]))) for k in _OUT + ("pratec",)}
+    w, ws, e, eb = _budgets(o, a)
+    ow, ows, oe, oeb = _budgets(old, a)
+    result = dict(actual=actual, target=target, gaps=gaps,
+                  water=w.tolist(), energy_Wm2=e.tolist(), energy_bound_Wm2=eb.tolist(),
+                  previous_water=ow.tolist(), previous_energy_Wm2=oe.tolist())
+    print("BAND_BUDGET", band, json.dumps(result))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
-        Path(dest, "band_search.json").write_text(json.dumps(results, indent=2) + "\n")
-    assert all(r["fired"] for r in results.values())
+        Path(dest, f"band_{band}.json").write_text(json.dumps(result, indent=2) + "\n")
+    assert np.all(np.abs(w) <= 1e-9 * ws + 1e-30)
+    assert np.all(np.abs(ow) <= 1e-9 * ows + 1e-30)
+    records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
+    for k, want in records[band].items():
+        np.testing.assert_allclose(gaps[k], want, rtol=1e-6, atol=1e-12)
+    assert np.all(np.abs(e) <= eb), (band, e, eb)
+    assert np.all(np.abs(oe) <= oeb), (band, "previous", oe, oeb)
 
 
 def test_local_gap_per_case():
@@ -299,3 +342,22 @@ def test_local_gap_per_case():
             -0.009303158685361784, -0.0002646197006567717]
     np.testing.assert_allclose(K._rcbh(z, _DEFAULT.cbh_splice_width_kft) - K._rcbh(z, 0.0),
                                want, rtol=1e-6, atol=1e-12)
+
+
+def test_budget_instrument_controls():
+    """Analytic closed column; planted heat creation and lost rain both fire."""
+    a = [jnp.zeros((1, 2)) for _ in range(8)]
+    a[5], a[7] = jnp.asarray([[1.0, 2.0]]), jnp.ones((1, 2))
+    o = {k: jnp.zeros((1, 2)) for k in _OUT}
+    o["dqdt"] = jnp.asarray([[-1e-6, -2e-6]])
+    o["dtdt"] = -constants.L_v / constants.c_pd * o["dqdt"]
+    o["pratec"] = jnp.asarray([5e-6])
+    w, ws, e, eb = _budgets(o, a)
+    assert np.all(np.abs(w) <= 1e-9 * ws)
+    assert np.all(np.abs(e) <= eb)
+    hot = {**o, "dtdt": o["dtdt"] + 1e-3}
+    _, _, e, eb = _budgets(hot, a)
+    assert np.all(np.abs(e) > eb)
+    dry = {**o, "pratec": o["pratec"] / 2.0}
+    w, ws, _, _ = _budgets(dry, a)
+    assert np.all(np.abs(w) > 1e-9 * ws)
