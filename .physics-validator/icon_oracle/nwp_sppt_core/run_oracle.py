@@ -371,7 +371,16 @@ def census(d):
 # routines of the port: (source file, routine) -> first line in the released file
 ROUTINES = {("mo_sppt_core.f90", n) for n in ("time_interpol_rn", "calc_tend", "pert_tend", "apply_tend")} | {
     ("mo_sppt_config.f90", "configure_sppt"), ("mo_fortran_tools.F90", "negative2zero_4d_dp")}
-REASONS = {}
+_STRIDE = "compiler-generated: the stride of an assumed-shape argument is zero (never the case); no branch of ICON"
+_ALLOC = "an allocation fails, or the array is already allocated: no arithmetic"
+REASONS = {     # (file, first line, last line): why no fixture reaches it
+    ("mo_sppt_core.f90", 46, 47): _STRIDE, ("mo_sppt_core.f90", 152, 152): _STRIDE, ("mo_sppt_core.f90", 195, 195): _STRIDE,
+    ("mo_fortran_tools.F90", 2135, 2135): _STRIDE, ("mo_sppt_config.f90", 96, 96): _STRIDE,
+    ("mo_sppt_config.f90", 130, 130): "a domain without SPPT: the caller's choice, not part of the port",
+    ("mo_sppt_config.f90", 151, 156): _ALLOC, ("mo_sppt_config.f90", 216, 217): _ALLOC,
+    ("mo_sppt_config.f90", 253, 257): "a printed message (msg_level >= 10): no arithmetic",
+    ("mo_sppt_config.f90", 263, 265): "size of the coarse grid of the random pattern: not part of the port (vote Z1)",
+    ("mo_sppt_config.f90", 272, 272): "compiler-generated release of a local array at the end of the routine"}
 
 
 def coverage(files):
@@ -408,7 +417,7 @@ def coverage(files):
 
 
 def uninit(lib_a, lib_b):
-    tables = {"top at 18 km, below 50 hPa (k50, p50 never set)": stretched(30, 18000.0, 60.0),
+    tables = {"top at 20 km, below 50 hPa (k50, p50 never set)": stretched(60, 20000.0, 20.0),
               "top at 14 km, below 100 hPa (k50, k100, p50, p100 never set)": stretched(30, 14000.0, 60.0),
               "lowest half level at 2 km, above 870 hPa (k870 never set)": stretched(30, 20000.0, 60.0) + 2000.0}
     libs = [load(p)[0] for p in (lib_a, lib_b)]

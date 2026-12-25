@@ -14,6 +14,7 @@
 #   oracle : -O0 -ffp-contract=off                        -> banked
 #   r8     : oracle + -fdefault-real-8                    -> control, bitwise equal
 #   cov    : oracle + --coverage                          -> line / branch coverage, bitwise equal too
+#   chk    : oracle + -fcheck=all                         -> array bounds and pointers, bitwise equal
 #   ini0   : oracle + local variables preset to 0         \  bitwise equal on the bank: no case reads a variable ICON
 #   ini999 : oracle + local variables preset to 999 / Inf /  never set; both also run the height tables that do (uninit)
 # Every ICON file is compiled WHOLE and unchanged; the framework modules are stubs.f90 (storage only).
@@ -65,18 +66,19 @@ build() {  # build <name> <flags>
 build oracle "$FLAGS"
 build r8 "$FLAGS -fdefault-real-8"
 build cov "$FLAGS --coverage"
+build chk "$FLAGS -fcheck=all"
 build ini0 "$FLAGS -finit-integer=0 -finit-real=zero"
 build ini999 "$FLAGS -finit-integer=999 -finit-real=inf"
 
 R="$PY $PV/run_oracle.py"
 $R fixtures "$OUT/build_oracle/liboracle.so" "$OUT/fix_oracle" 2>&1 | tee "$OUT/fix_oracle.log" || fail "fixtures"
-for n in r8 cov ini0 ini999; do
+for n in r8 cov chk ini0 ini999; do
   $R fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" "$OUT/fix_oracle" > "$OUT/fix_$n.log" 2>&1 || { fail "fixtures $n"; tail -5 "$OUT/fix_$n.log"; }
 done
 # coverage is counted here, before anything else runs the instrumented library
 (cd "$OUT/build_cov/obj" && for f in mo_sppt_core mo_sppt_config mo_fortran_tools; do $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || exit 1; done
  command cp -f mo_sppt_core.f90.gcov mo_sppt_config.f90.gcov mo_fortran_tools.F90.gcov "$OUT/") || fail "gcov report"
-for n in r8 cov ini0 ini999; do $R compare "$OUT/fix_oracle" "$OUT/fix_$n" 2>&1 | tee "$OUT/compare_$n.log" || fail "oracle vs $n"; done
+for n in r8 cov chk ini0 ini999; do $R compare "$OUT/fix_oracle" "$OUT/fix_$n" 2>&1 | tee "$OUT/compare_$n.log" || fail "oracle vs $n"; done
 $R selftest "$OUT/build_oracle/liboracle.so" "$OUT/fix_oracle" 2>&1 | tee "$OUT/selftest.log" || fail "selftest"
 $R census "$OUT/fix_oracle" 2>&1 | tee "$OUT/census.txt" || fail "census"
 $R uninit "$OUT/build_ini0/liboracle.so" "$OUT/build_ini999/liboracle.so" 2>&1 | tee "$OUT/uninit.txt" || fail "uninit"
@@ -86,12 +88,12 @@ $R coverage "$OUT"/mo_*.gcov 2>&1 | tee "$OUT/coverage.txt" || fail "coverage"
   sed 's/^/icon_source /' "$PV/icon_sources.sha256"
   (cd "$FS" && sha256sum src/mo_iconlib_kind.F90 src/mo_util_stride.F90 src/mo_fortran_tools.F90 src/util_stride.c) | sed 's/^/fortran_support_source /'
   $FC --version | head -1
-  echo "flags $FLAGS -fPIC -cpp -ffree-line-length-none; controls + -fdefault-real-8 | + --coverage | + -finit-integer=0 -finit-real=zero | + -finit-integer=999 -finit-real=inf"
+  echo "flags $FLAGS -fPIC -cpp -ffree-line-length-none; controls + -fdefault-real-8 | + --coverage | + -fcheck=all | + -finit-integer=0 -finit-real=zero | + -finit-integer=999 -finit-real=inf"
   echo "preprocessor __NO_ICON_LES__, _OPENACC, _OPENMP, HAVE_FC_ATTRIBUTE_CONTIGUOUS undefined"
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname) job ${SLURM_JOB_ID:-manual}"
   echo "python $($PY -c 'import sys, numpy; print(sys.version.split()[0], "numpy", numpy.__version__)')"
-  for n in oracle r8 cov ini0 ini999; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
+  for n in oracle r8 cov chk ini0 ini999; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
   (cd "$OUT/fix_oracle" && sha256sum ./*.npz)
 } > "$OUT/manifest.txt"
 
