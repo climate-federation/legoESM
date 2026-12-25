@@ -208,7 +208,7 @@ def score_site(args) -> list[dict]:
         if g in groups:
             days = pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")
             obs = {v: window(t[v], y) for v in UNITS}
-            mod = {v: model_window(ds, v, site, days, daily) for v in UNITS if v in ds}
+            mod = {v: model_window(ds, v, site, days, daily) for v in UNITS if v in ds.data_vars}
             try:
                 r = score_window(obs, mod, window(t.SW_IN_POT, y), t.dt_native_year, days)
             except ValueError as e:

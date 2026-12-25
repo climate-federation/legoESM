@@ -250,7 +250,8 @@ def test_submission_checks(world):
     day = m.fillna(0).resample(time="1D").mean()
     day[LE].attrs["units"] = "W m-2"
     day[GPP] = day[LE].assign_attrs(units=st.UNITS[GPP])
-    day[[GPP]].assign(LE=day[LE]).to_zarr(d / "none.zarr", mode="w")  # a daily carbon flux and a misspelt name
+    # a daily carbon flux, a misspelt name, and a coordinate that only looks like a submitted variable
+    day.assign(LE=day[LE]).set_coords(LE).to_zarr(d / "none.zarr", mode="w")
     with pytest.raises(ValueError, match=r"nothing scored: .*'LE'"):
         st.score(str(d / "none.zarr"), **kw)
     day.assign(LE=day[LE]).to_zarr(d / "daily.zarr", mode="w")
