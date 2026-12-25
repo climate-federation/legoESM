@@ -299,12 +299,15 @@ def run_sites(bank):
 
 
 def shipped(bank, wrap):
-    """Per output array over all files: elements that differ and the largest difference relative to the element."""
-    worst, total, same = {}, 0, 0
+    """Per output array over all files: elements that differ and the largest difference relative to the element; the
+    elements that are NaN on one side only are listed."""
+    worst, total, same, nan_moved = {}, 0, 0, 0
     for name, k, a, b in pairs(bank, wrap=wrap):
         total, same = total + 1, same + (one_nan(a).tobytes() == one_nan(b).tobytes())
-        if not np.array_equal(np.isnan(a), np.isnan(b)):
-            raise SystemExit(f"{name}/{k}: NaN in other places than ICON")
+        for i in np.argwhere(np.isnan(a) != np.isnan(b)):
+            nan_moved += 1
+            label = bank[name][0]["label"][i[0]] if "label" in bank[name][0] else ""
+            print(f"{name}/{k}{i.tolist()} {label}: port {a[tuple(i)]}, ICON {b[tuple(i)]}")
         d = np.abs(a.astype(np.float64) - b)
         w = worst.setdefault(f"{name.split('_')[0]}/{k}", [0, 0.0, 0])
         w[0] += int((d > 0.0).sum())
@@ -314,7 +317,8 @@ def shipped(bank, wrap):
         if n:
             print(f"{k}: {n} elements differ, largest relative difference {rel:.3e}; {zero} non-zero where ICON has 0")
     print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest relative difference "
-          f"{max(w[1] for w in worst.values()):.3e}, {sum(w[2] for w in worst.values())} non-zero where ICON has 0")
+          f"{max(w[1] for w in worst.values()):.3e}, {sum(w[2] for w in worst.values())} non-zero where ICON has 0, "
+          f"{nan_moved} elements NaN on one side only")
 
 
 def main():
