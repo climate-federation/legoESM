@@ -22,6 +22,12 @@ the caller draws them (ICON uses the compiler's generator, which cannot be repro
 they are used scale by scale: ``nlen`` numbers for the real, then ``nlen`` for the imaginary parts, neighbours
 forming the pairs of Box and Muller.  Another type is refused, because a double just below 1 rounds to 1; with
 x64 off JAX itself rounds doubles on the way into a jitted function, where that cannot be seen any more.
+The coefficients describe the whole domain: in a run on several processes every process needs the same uniforms
+(in ICON all have the same seed).
+
+MEMORY.  ``basis`` holds the Legendre functions of all degrees up to the last wave number at every cell, 8 bytes *
+(nend + 1) * (nend + 2) / 2 per cell with x64: 5 kB for ICON's default band (nend 34), 253 kB for nend 250.  ICON
+computes them cell by cell in every call.
 
 HARD LIMIT.  ``config._replace(**ICON_STOCH_PATTERN_HARD_LIMIT)`` is ICON's arithmetic and evaluation order.
 It equals the compiled routines bit for bit on the banked call sequences when ``exp`` / ``log`` / ``sin`` /
@@ -42,6 +48,9 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 * the step interval ``nstep`` uses the smallest of all FIVE time scales, places not given count as 0
   (:176), so it is 1 unless five scales are given;
 * more numbers are drawn than used (``nlen``, :256);
+* a time scale of more than 3.4e7 intervals ``nstep * dtime`` gives a correlation of 1 in single precision: the
+  amplitudes are 0 and the coefficients NaN.  With spherical harmonics the band then has no dominant wave number and
+  starts at 1; a mode count of 1 leaves it empty, and the map is 0;
 * the Fourier sum leaves out a mode unless its real or its imaginary part is larger than +1e-16: no
   absolute value, so a mode with two negative parts is dropped (:464).
 
@@ -327,7 +336,8 @@ def icon_stoch_pattern_spectrum(setup, config):
             amplitude = _fourier_spectrum(kappa, config.variance[j], phi, last)
         else:
             degree = _degree_spectrum(kappa, config.variance[j], phi)
-            amplitude = jnp.concatenate([jnp.broadcast_to(degree[n - 1], n + 1) for n in range(first, last + 1)])
+            rows = (jnp.broadcast_to(degree[n - 1], n + 1) for n in range(first, last + 1))
+            amplitude = jnp.concatenate([degree[:0], *rows])               # the band may be empty (:244, :255)
         phi_step = _sp(_exp(-(_wp(setup.dtime_s) / _wp(tau) * setup.nstep)))       # :386: in double, then rounded
         phis.append(jnp.broadcast_to(phi_step, amplitude.shape))
         amplitudes.append(amplitude)
@@ -448,7 +458,8 @@ def icon_plmon(lmax, z, csphase=1, cnorm=0):
 
 def icon_stoch_pattern_basis(setup, lat, lon):
     """Waves at cells with latitude and longitude ``lat``, ``lon`` [rad] (:455-456, :479-480, and the sines and
-    cosines of :466-467, :517-518).  Coordinates must be concrete."""
+    cosines of :466-467, :517-518).  Coordinates must be concrete and, as in ICON, double precision: pi / 2 rounded to
+    float32 lies beyond the pole and is refused."""
     lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
     if lat.shape != lon.shape:
         raise ValueError(f"lat and lon must have one shape, got {lat.shape} and {lon.shape}")

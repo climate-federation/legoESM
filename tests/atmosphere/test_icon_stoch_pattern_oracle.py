@@ -102,6 +102,22 @@ def test_icon_stoch_pattern_no_mode_count_means_the_whole_band():
     assert setup == _setup(length_scale_m=(1.0e5,), n_modes=(0, 50))[1]
 
 
+def test_icon_stoch_pattern_correlation_of_one():
+    """A time scale of 1e9 steps: the correlation rounds to 1, all amplitudes are 0 and the band starts at 1 (:231-255).
+    One mode: ICON runs with an empty band and gives a map of 0.  More modes: 0 / 0, NaN as in ICON."""
+    lat, lon = np.array([-0.5 * np.pi, 0.0, 1.0]), np.array([0.0, 1.0, 2.0])
+    for n_modes, nend, nlen, size in ((1, 0, 2, 0), (4, 2, 7, 5)):
+        config = sp.IconStochPatternConfig(1, time_scale_s=(1.0e9,), n_modes=(n_modes,))
+        setup = sp.icon_stoch_pattern_setup(config, 1.0)
+        assert (setup.nstart, setup.nend, setup.nlen) == ((1,), (nend,), (nlen,))
+        uniforms = jnp.full((1, 2 * nlen), 0.3, jnp.float32)
+        spectrum = sp.icon_stoch_pattern_spectrum(setup, config)
+        carry = sp.icon_stoch_pattern_step(setup, spectrum, sp.icon_stoch_pattern_init(setup, spectrum, uniforms), uniforms)
+        pattern = sp.icon_stoch_pattern_synthesis(setup, sp.icon_stoch_pattern_basis(setup, lat, lon), carry, jnp.full((1, 3), 7.0))
+        assert spectrum.phi.shape == (size,) and carry.real.dtype == jnp.float32
+        assert np.all(np.isnan(pattern)) if size else np.all(np.asarray(pattern) == 0.0)
+
+
 def test_icon_stoch_pattern_places_not_given_count_as_zero():
     """ICON takes the smallest of all five time scales, so fewer than five scales give a step interval of 1."""
     short = dict(length_scale_m=(1.0e6, 8.0e5), time_scale_s=(9000.0, 7200.0), variance=(0.3, 0.2), n_modes=(4, 4))
@@ -197,6 +213,8 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
         jax.config.update("jax_enable_x64", True)
     with pytest.raises(ValueError, match="must lie in"):
         sp.icon_stoch_pattern_basis(setup, [np.nextafter(0.5 * np.pi, 2.0) + 1e-15], [0.0])
+    with pytest.raises(ValueError, match="must lie in"):                          # the pole in single precision
+        sp.icon_stoch_pattern_basis(setup, np.array([0.5 * np.pi], np.float32), [0.0])
     with pytest.raises(ValueError, match="one shape"):
         sp.icon_stoch_pattern_basis(setup, [0.0, 1.0], [0.0])
     basis = sp.icon_stoch_pattern_basis(setup, [0.0, 1.0], [0.0, 1.0])
@@ -236,4 +254,8 @@ def test_compare_report_sees_every_kind_of_difference(capsys):
         rep = cp.Report()
         rep.array("wrong", icon, wrong)
         assert rep.schema == 1
+    band = (np.array([0, 1]), np.array([1, 0]))
+    assert cp.in_band(np.array([[0.0, 5.0], [6.0, 0.0]]), band).tolist() == [5.0, 6.0]
+    with pytest.raises(AssertionError, match="outside the band"):
+        cp.in_band(np.array([[0.0, 5.0], [6.0, 7.0]]), band)
     capsys.readouterr()
