@@ -1,0 +1,317 @@
+"""ICON NWP output diagnostics of hydrometeors, hail and radar reflectivity.
+
+ORACLE.  ICON release-2026.10-public (7de853356c) ``src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90``, compiled with
+gfortran 10.2 ``-O0 -ffp-contract=off``; harness, banked fixtures, translation rules (H1 to H19) and votes:
+``.physics-validator/icon_oracle/nwp_opt_diag_hail_radar/`` (RULES.md).
+
+WHAT.  Diagnostics for output: nothing feeds back on the model state, and nothing calls this module yet.  One function per
+ICON routine, named ``icon_`` + ICON's name:
+
+* water: ``compute_field_twater`` (:1843, with ``calc_qsum``) column water, ``compute_field_q_sedim`` (:1955) precipitating
+  mass, ``compute_field_tcond_max`` (:2234) largest column condensate, whole column and colder than -10 degC;
+* radar: ``compute_field_dbz3d_lin`` (:4088) chooses and calls ``icon_radar_reflectivity``; ``compute_field_dbzcmax`` (:4815)
+  column maximum, ``compute_field_dbz850`` (:4879) value at a given level, ``compute_field_dbzlmx`` (:4949) maximum in a layer
+  above ground, ``compute_field_echotop`` (:5022) and ``compute_field_echotopinm`` (:5132) pressure and height of the echo top;
+* hail: ``compute_hail_statistics`` (:5498) of the five embryos of hailcast, ``compute_field_dmean_2mom`` (:6392) mean
+  diameter of a two-moment species, ``compute_field_dmhail_2mom_surf`` (:6517) of hail on the lowest level,
+  ``compute_field_demaxhail_2mom_surf`` (:6593) estimated largest diameter, ``compute_field_kef_2mom_surf`` (:6700) kinetic energy
+  flux of hail.
+
+Arrays are ``[..., nlev]``, half levels ``[..., nlev + 1]``, level 0 = model top; heights and ``w`` are positive upwards,
+reflectivity is linear [mm^6/m^3], echo-top thresholds are in dBZ.  ``kstart_moist`` (static) is the highest level with
+moisture, 0-based (ICON's ``kstart_moist`` minus 1).  A condensate the run does not have is ``None``.
+
+HARD FORM ONLY so far (stage B of the port): every IF on the state is a ``where``.  The differentiable default follows in
+stage C.  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is
+bitwise the compiled ICON on every banked number (``port/compare_port.py``).
+
+As in ICON:
+
+* the kinetic energy flux multiplies by the mass of hail per kg of air, not per m^3, so it lacks the density its unit
+  W/m^2 needs;
+* the search for an echo top starts one level below the model top or at ``kstart_moist``; an echo above the threshold on
+  that first level returns the level above it, whatever the echo there is;
+* an echo exactly at a threshold can fall in either arm of the interpolation, which differ by up to one layer: the threshold
+  is transformed with ``pow``, the reflectivity with ``exp`` and ``log``, and the last bit decides;
+* the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
+
+Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; hailcast (``compute_field_dhail``), whose five diameters are an
+input here; the block and column loops.  ICON leaves the reflectivity above ``kstart_moist`` undefined, here it is 0.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm.atmosphere.physics.microphysics._icon_2mom_setup_ext import (
+    particle_diameter,
+    particle_meanmass,
+    setup_diag_coeffs,
+)
+from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_1mom_coefficients
+from legoesm.atmosphere.physics.microphysics.icon_radar_reflectivity import (
+    IconRadarReflectivityConfig,
+    icon_compute_field_dbz_1mom,
+    icon_compute_field_dbz_2mom,
+    icon_dbz_1mom_constants,
+    icon_dbz_2mom_constants,
+)
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    SWITCH_WIDTH_FIELDS,
+    Switches,
+    fmax_gf10,
+    fmin_gf10,
+)
+
+# --- compute_field_tcond_max ---
+_T_COLD = float(np.float32(263.15))     # [K] ICON's literal has no kind: single precision (:2260)
+# --- compute_field_dbz3d_lin: values of icpl_aero_gscp with a droplet number from the aerosol, per one-moment scheme ---
+_AEROSOL_SWITCHES = {1: (1, 2, 3), 2: (1, 2), 3: (1, 2, 3)}
+_AEROSOL_3D = 2                         # icpl_aero_gscp with the three-dimensional droplet number
+_TWO_MOMENT = (4, 5, 6, 7, 8)
+_LIQUID_ON_ICE = 7                      # the scheme with prognostic liquid on graupel and hail
+# --- echo tops: Z^(2/3), about a rain rate, is interpolated ---
+_DBZ_BASE, _DBZ_FACTOR = 10.0, 0.1
+_RATE_EXPONENT = 0.66666
+_ECHO_EPS = 1.0e8                       # times TINY: keeps LOG(Z) finite [mm^6/m^3]
+# --- compute_field_kef_2mom_surf (PARAMETERs :6728-6729; levels counted from the end of the array) ---
+_TUNE_V_H = 0.2                         # share of the horizontal wind in the impact speed
+_TUNE_V_V = 0.2                         # share of a downdraught in the impact speed
+_K_WIND = -3                            # u and v: full level nlev - 2
+_K_W = -6                               # w: half level nlev - 4 of nlev + 1
+
+_HARD = Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0))
+_exp, _log = jnp.exp, jnp.log           # hooks: the oracle comparison swaps in glibc's
+
+
+class IconHailRadarConfig(NamedTuple):
+    """What ICON's namelist sets for the hail diagnostics (defaults: ``mo_nwp_tuning_nml.f90:623-627``)."""
+    tune_fac: float = 1.6               # largest over mean-mass hail diameter [1]
+    prhthresh: float = 5.0e-4           # no largest diameter below this hail rate [kg/m^2/s]
+    kefthresh: float = 1.5e-1           # ... below this kinetic energy flux [W/m^2]
+    qnhthresh: float = 1.5e-2           # ... below this number density [1/m^3]
+    lwindeffect: bool = False           # wind and downdraught add to the impact speed
+
+
+# ------------------------------------------------------------------------------------------ levels
+def _ordered_sum(x):
+    """Sum over the last axis one after the other from index 0, as ICON's loops (``jnp.sum`` may add in another order)."""
+    return jax.lax.scan(lambda total, layer: (total + layer, None), jnp.zeros_like(x[..., 0]), jnp.moveaxis(x, -1, 0))[0]
+
+
+def _from_level(x, k):
+    """``x`` from level ``k`` down, 0 above."""
+    return jnp.where(jnp.arange(x.shape[-1]) >= k, x, 0.0)
+
+
+def _at(x, k):
+    return jnp.take_along_axis(x, k[..., None], axis=-1)[..., 0]
+
+
+def _add(first, *others):
+    """Left to right, without the condensates the run does not have."""
+    for x in others:
+        if x is not None:
+            first = first + x
+    return first
+
+
+# ------------------------------------------------------------------------------------------ water
+def icon_compute_field_twater(*, rho, dz, qv, condensates, kstart: int = 0, kstart_moist: int = 0):
+    """Column water [kg/m^2]: vapour from level ``kstart`` down, all ``condensates`` from the lower of ``kstart`` and
+    ``kstart_moist`` down.
+
+    ``rho`` [kg/m^3], ``dz`` [m], ``qv`` and the sequence ``condensates`` [kg/kg], the latter in ICON's tracer order (the
+    order of the sum)."""
+    q = _from_level(_add(0.0, *condensates), max(kstart_moist, kstart)) + qv
+    return _ordered_sum((rho * q * dz)[..., kstart:])
+
+
+def icon_compute_field_q_sedim(*, qr, qs=None, qg=None, qh=None, kstart_moist: int = 0):
+    """Rain, snow, graupel and hail together [kg/kg]."""
+    return _from_level(_add(qr, qs, qg, qh), kstart_moist)
+
+
+def icon_compute_field_tcond_max(*, rho, dz, temp, qc, qr, qi=None, qs=None, qg=None, qh=None, tcond_max=None,
+                                 tcond10_max=None, kstart_moist: int = 0):
+    """The larger of the stored maximum and the present column condensate [kg/m^2]: ``(tcond_max, tcond10_max)``, the
+    second one from the levels colder than -10 degC only.  A stored maximum that is ``None`` is not computed."""
+    if tcond_max is None and tcond10_max is None:
+        raise ValueError("compute_field_tcond_max: at least one of tcond_max and tcond10_max must be given")
+    layer = (rho * _add(qc + qr, qi, qs, qg, qh) * dz)[..., kstart_moist:]
+    if tcond_max is not None:
+        tcond_max = fmax_gf10(tcond_max, _ordered_sum(layer))
+    if tcond10_max is not None:
+        cold = temp[..., kstart_moist:] <= _T_COLD
+        tcond10_max = fmax_gf10(tcond10_max, _ordered_sum(jnp.where(cold, layer, 0.0)))
+    return tcond_max, tcond10_max
+
+
+# ------------------------------------------------------------------------------------------ radar reflectivity
+def icon_dbz3d_lin_constants(inwp_gscp: int, setup) -> dict:
+    """Constants of :func:`icon_compute_field_dbz3d_lin`.
+
+    ``setup``: for ``inwp_gscp`` 1, 2, 3 the run's one-moment configuration, for 4 to 8 the coefficients of the run's
+    two-moment setup (see :func:`icon_dbz_1mom_constants`, :func:`icon_dbz_2mom_constants`)."""
+    if inwp_gscp in _AEROSOL_SWITCHES:
+        number = icon_1mom_coefficients(setup, igscp=inwp_gscp)["cloud_num"]     # get_cloud_number
+        return {**icon_dbz_1mom_constants(setup, igscp=inwp_gscp), "cloud_num": number}
+    if inwp_gscp in _TWO_MOMENT:
+        return icon_dbz_2mom_constants(setup)
+    raise ValueError(f"dbz3d-computation not available for this microphysics scheme: inwp_gscp = {inwp_gscp!r}, not 1 to 8")
+
+
+def _needed(inwp_gscp, **arrays):
+    missing = [name for name, x in arrays.items() if x is None]
+    if missing:
+        raise ValueError(f"compute_field_dbz3d_lin: inwp_gscp = {inwp_gscp} needs {', '.join(missing)}")
+    return arrays
+
+
+def icon_compute_field_dbz3d_lin(c, *, inwp_gscp: int, t, rho, icpl_aero_gscp: int = 0, cloud_num=None, acdnc=None,
+                                 ql_graupel=None, ql_hail=None, kstart_moist: int = 0,
+                                 config: IconRadarReflectivityConfig = IconRadarReflectivityConfig(), **fields):
+    """Radar reflectivity [mm^6/m^3] of ICON's microphysics scheme ``inwp_gscp``; ``c`` from :func:`icon_dbz3d_lin_constants`.
+
+    ``fields``: the other arguments of :func:`icon_compute_field_dbz_1mom` (schemes 1, 2, 3: ``q_cloud``, ``q_rain``, ``q_ice``,
+    ``q_snow``, for 2 also ``q_graupel``) or :func:`icon_compute_field_dbz_2mom` (4 to 8: masses and numbers of the six species
+    and ``luse_mu_dm_rain``; ``ql_graupel`` and ``ql_hail`` count for scheme 7 only).  One-moment droplet number [1/kg]: ICON's
+    constant, or with aerosol coupling the surface value ``cloud_num`` ``[...]`` or, for ``icpl_aero_gscp`` = 2, ``acdnc``.
+    ``config``: the smoothing widths of the reflectivity."""
+    if inwp_gscp in _AEROSOL_SWITCHES:
+        number = jnp.full(t.shape[:-1], c["cloud_num"], t.dtype)
+        if icpl_aero_gscp in _AEROSOL_SWITCHES[inwp_gscp]:
+            number = _needed(inwp_gscp, cloud_num=cloud_num)["cloud_num"]
+        if icpl_aero_gscp == _AEROSOL_3D:
+            _needed(inwp_gscp, acdnc=acdnc)
+        z = icon_compute_field_dbz_1mom(c, t=t, rho=rho, igscpaer=icpl_aero_gscp, n_cloud_s=number, n_cloud=acdnc,
+                                        config=config, **fields)
+    elif inwp_gscp in _TWO_MOMENT:
+        if inwp_gscp == _LIQUID_ON_ICE:
+            fields.update(_needed(inwp_gscp, ql_graupel=ql_graupel, ql_hail=ql_hail))
+        z = icon_compute_field_dbz_2mom(c, t=t, rho=rho, config=config, **fields)
+    else:
+        raise ValueError(f"dbz3d-computation not available for this microphysics scheme: inwp_gscp = {inwp_gscp!r}, not 1 to 8")
+    return _from_level(z, kstart_moist)
+
+
+def icon_compute_field_dbzcmax(dbz3d_lin, kstart_moist: int = 0):
+    """Column maximum of the reflectivity [mm^6/m^3]."""
+    return jnp.max(dbz3d_lin[..., kstart_moist:], axis=-1, initial=-jnp.finfo(dbz3d_lin.dtype).max)
+
+
+def icon_compute_field_dbz850(dbz3d_lin, k850):
+    """Reflectivity on the level ``k850`` ``[...]`` (0-based) of each column, ICON's level of 850 hPa."""
+    return _at(dbz3d_lin, k850)
+
+
+def icon_compute_field_dbzlmx(dbz3d_lin, z_mc, z_ifc, z_agl_low: float, z_agl_up: float, kstart_moist: int = 0):
+    """Largest reflectivity on the full levels between ``z_agl_low`` and ``z_agl_up`` [m above ground, inclusive]; 0 without
+    such a level.  ``z_mc``, ``z_ifc``: heights of full and half levels above sea level [m]."""
+    z_agl = z_mc - z_ifc[..., -1:]
+    inside = (z_agl_low <= z_agl) & (z_agl <= z_agl_up)
+    return jnp.max(_from_level(jnp.where(inside, dbz3d_lin, 0.0), kstart_moist), axis=-1, initial=0.0)
+
+
+def _echo_top(dbz3d_lin, x, dbzthresh, kstart_moist, to=lambda x: x, back=lambda x: x):
+    """Whether each threshold is reached, and ``x`` where: both ``[..., threshold]``.
+
+    The highest level that reaches the threshold is found (``low``), then ``to(x)`` is interpolated linearly in
+    Z^0.66666 between it and the level above (``high``)."""
+    eps = _ECHO_EPS * float(jnp.finfo(dbz3d_lin.dtype).tiny)
+    first = max(kstart_moist, 1)
+    found, top = [], []
+    for dbz in dbzthresh:
+        threshold = _DBZ_BASE ** (_DBZ_FACTOR * dbz)
+        rate = (threshold + eps) ** _RATE_EXPONENT
+        reached = dbz3d_lin[..., first:] >= threshold
+        low = first + jnp.argmax(reached, axis=-1)
+        high = low - 1
+        rate_low, rate_high = (_exp(_RATE_EXPONENT * _log(_at(dbz3d_lin, k) + eps)) for k in (low, high))
+        between = (rate_low - rate_high > eps) & (rate_low >= rate) & (rate_high < rate)
+        x_low, x_high = to(_at(x, low)), to(_at(x, high))
+        inner = x_low + (x_high - x_low) / jnp.where(between, rate_high - rate_low, 1.0) * (rate - rate_low)
+        found.append(jnp.any(reached, axis=-1))
+        top.append(jnp.where(between, back(inner), _at(x, high)))
+    return jnp.stack(found, axis=-1), jnp.stack(top, axis=-1)
+
+
+def _check_thresholds(stored, dbzthresh):
+    if stored.shape[-1] != len(dbzthresh):
+        raise ValueError(f"{stored.shape[-1]} stored echo tops for {len(dbzthresh)} thresholds")
+
+
+def icon_compute_field_echotop(dbz3d_lin, pres, echotop_p, dbzthresh: tuple[float, ...], kstart_moist: int = 0):
+    """Lowest pressure of the echo top so far [Pa], ``[..., threshold]``: the smaller of the stored ``echotop_p`` and the present
+    one, which replaces a negative (missing) stored value.  Columns that do not reach a threshold keep the stored value.
+
+    ``dbzthresh``: static thresholds [dBZ]; ``pres`` [Pa] is interpolated in its logarithm."""
+    _check_thresholds(echotop_p, dbzthresh)
+    found, top = _echo_top(dbz3d_lin, pres, dbzthresh, kstart_moist, _log, _exp)
+    return jnp.where(found, jnp.where(echotop_p < 0.0, top, fmin_gf10(echotop_p, top)), echotop_p)
+
+
+def icon_compute_field_echotopinm(dbz3d_lin, z_mc, echotop_z, dbzthresh: tuple[float, ...], kstart_moist: int = 0):
+    """Largest height of the echo top so far [m above sea level], ``[..., threshold]``: the larger of the stored ``echotop_z`` and the
+    present one.  A missing stored value has to lie below every height (ICON: -999)."""
+    _check_thresholds(echotop_z, dbzthresh)
+    found, top = _echo_top(dbz3d_lin, z_mc, dbzthresh, kstart_moist)
+    return jnp.where(found, fmax_gf10(echotop_z, top), echotop_z)
+
+
+# ------------------------------------------------------------------------------------------ hail
+def icon_compute_hail_statistics(dhail):
+    """Largest, mean and sample standard deviation over the embryos ``dhail`` ``[..., embryo]`` of hailcast, in its unit."""
+    n = dhail.shape[-1]
+    mean = _ordered_sum(dhail) / n
+    deviation = dhail - mean[..., None]
+    return jnp.max(dhail, axis=-1), mean, jnp.sqrt(_ordered_sum(deviation * deviation) / (n - 1))
+
+
+def _mean_diameter(particle, q, n):
+    return particle_diameter(particle, particle_meanmass(particle, q, n, _HARD))
+
+
+def icon_compute_field_dmean_2mom(particle, q, n, kstart_moist: int = 0):
+    """Diameter of the particle of mean mass [m] of one species of the two-moment scheme.
+
+    ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  Without
+    mass or number it is the smallest or largest diameter of the species, not 0."""
+    return _from_level(_mean_diameter(particle, q, n), kstart_moist)
+
+
+def icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail):
+    """:func:`icon_compute_field_dmean_2mom` of hail on the lowest level."""
+    return _mean_diameter(hail, q_hail[..., -1], n_hail[..., -1])
+
+
+def icon_compute_field_demaxhail_2mom_surf(hail, *, q_hail, n_hail, rho, hail_gsp_rate, kef_hail_s,
+                                           config: IconHailRadarConfig = IconHailRadarConfig()):
+    """Estimated largest hail diameter at the surface [m]: ``tune_fac`` times the mean one where the hail rate ``hail_gsp_rate``
+    [kg/m^2/s], the number density on the lowest level and the energy flux ``kef_hail_s`` [W/m^2] reach their thresholds, else 0."""
+    enough = ((hail_gsp_rate >= config.prhthresh) & (rho[..., -1] * n_hail[..., -1] >= config.qnhthresh)
+              & (kef_hail_s >= config.kefthresh))
+    return jnp.where(enough, icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail) * config.tune_fac, 0.0)
+
+
+def icon_compute_field_kef_2mom_surf(hail, *, q_hail, n_hail, u=None, v=None, w=None,
+                                     config: IconHailRadarConfig = IconHailRadarConfig()):
+    """Kinetic energy flux of hail on a surface across its path, on the lowest level: 1/2 the integral of x (v_T + A)^3 N(x) dx over
+    the particle mass x, as moments of the mass distribution.
+
+    With ``config.lwindeffect`` the impact speed has the part A = 0.2 |v_h| - 0.2 min(w, 0) [m/s] from ``u``, ``v`` (full
+    levels) and ``w`` (half levels) some levels above the ground; without it A = 0 and the winds are not used."""
+    moments, q = setup_diag_coeffs(hail), q_hail[..., -1]
+    log_x = _log(particle_meanmass(hail, q, n_hail[..., -1], _HARD))
+    b = hail["b_vel"]
+    kef = moments["coeff_v3_kef_hail"] * q * _exp(3.0 * b * log_x)
+    if config.lwindeffect:
+        u, v = u[..., _K_WIND], v[..., _K_WIND]
+        a = _TUNE_V_H * jnp.sqrt(u * u + v * v) - _TUNE_V_V * fmin_gf10(0.0, w[..., _K_W])
+        kef = (kef + a * moments["coeff_v2_kef_hail"] * q * _exp(2.0 * b * log_x)
+               + a * a * moments["coeff_v1_kef_hail"] * q * _exp(b * log_x)
+               + a * (a * a) * 0.5 * q)
+    return kef
