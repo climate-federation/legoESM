@@ -146,7 +146,7 @@ Search before building (RULE 4), over `packages/*.py` and `src/*.py`: `git grep`
 `deep_mean_mf|deep_mean_tau` nothing; for `poisson` as a random draw only `turbulence/clubb_mf.py` (other algorithm, other generator). `MAX` of gfortran 10.2: `icon_switches.fmax_gf10`, used. The hooks `_exp`, `_log` for glibc's functions
 follow the other ICON ports.
 
-Result, job 11946169 on 1fb74fdc52, the last commit that changed the module (every width 0), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11946338 on 0216d93974 (every width 0; the code of the module is that of 1fb74fdc52), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `36 cases, 189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Every deep case runs twice: with the banked uniforms padded with NaN to 5120 (so an unread number that mattered would show), and with the 5120 numbers of the port's own
 generator for the banked seeds. Not compared: 9 cells outside `i_startidx..i_endidx`; `mfp` and `clnum` of 525 cells that are not deep (undefined in ICON, 0 in the port); two diagnostics of 26 cells, rule T16.
 
@@ -258,9 +258,9 @@ Through 40 steps with the state fed back (`port/ensemble_statistics.py path`, jo
 | 50 km | default | 124.84 +- 0.58 | 1.0195 +- 0.0168 |
 | 50 km | ICON (slope between 0.01 and 0.03 kg/m2/s) | 123.09 +- 0.43 | 1.0117 +- 0.0056 |
 
-Tests on 1fb74fdc52, after which only texts changed: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`: job 11946172 `80 passed`; with numpy's AVX-512 loops off job 11946184 `80 passed`. `pytest --collect-only tests/atmosphere`
-(job 11946186): `11999/12053 tests collected (54 deselected)`, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11946176, `1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`. It names two DCMIP files that this branch does not touch and comes from the branch's base 73fadbb1b3; main has corrected them since (02d0f971c6).
-On the tree that `git merge-tree` makes of origin/main c297279173 and this branch (no conflict; nothing was merged) the same checks and both test files of the scheme: job 11946185, `15838 passed, 4 skipped`, no failure.
+Tests on 0216d93974, after which only RULES.md changed: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`: job 11946336 `81 passed`; with numpy's AVX-512 loops off job 11946337 `81 passed`. `pytest --collect-only tests/atmosphere`
+(job 11946342): `12000/12054 tests collected (54 deselected)`, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11946339, `1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`. It names two DCMIP files that this branch does not touch and comes from the branch's base 73fadbb1b3; main has corrected them since (02d0f971c6).
+On the tree that `git merge-tree` makes of origin/main 8816cc2c40 and this branch (no conflict; nothing was merged) the same checks and both test files of the scheme: job 11946341, `15848 passed, 4 skipped`, no failure.
 
 | requirement | test |
 |---|---|
@@ -273,31 +273,32 @@ On the tree that `git merge-tree` makes of origin/main c297279173 and this branc
 | derivatives finite for inputs from 0.1 down to 1e-307 | `test_derivatives_are_finite_down_to_the_smallest_numbers` |
 | undefined input | `test_undefined_input_gives_nan_in_its_cell_only`, `test_cap_beyond_4_byte_integers_gives_nan`, `test_more_clouds_than_an_int32_gives_nan`, `test_count_without_a_mean_and_its_limits` |
 
-One changed operation at a time in a private copy of 1fb74fdc52 (after it only the line breaks of the docstring changed), whole smooth test file (`mutsm_job.sh` in the log directory); all 21 are caught:
+One changed operation at a time in a private copy of 0216d93974, whole smooth test file (`mutsm_job.sh` in the log directory); all 22 are caught:
 
 | change | failing tests |
 |---|---|
-| the steps of the count are not centred on ICON's jump | 16 of 62 (job 11946191): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_slope_in_the_middle_of_the_first_step`, `test_parts_of_the_count_are_the_poisson_probabilities` |
-| width of a step from the upper probability, not from the smaller one | 15 of 62 (job 11946192): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_without_a_mean_and_its_limits`, `test_first_count_of_the_table_has_no_step_below_it`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
-| derivative rule: P(i) in place of P(i - 1) | 14 of 62 (job 11946193): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_slope_in_the_middle_of_the_first_step`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
-| derivative rule: d P(i) without its second term | 17 of 62 (job 11946194): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
-| both neighbours of the cloud number get the whole flux | 7 of 62 (job 11946195): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_every_switch_carries_a_derivative` |
-| no cap | 7 of 62 (job 11946196): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_cap_sets_in_smoothly`, `test_cap_beyond_4_byte_integers_gives_nan` |
-| a negative number of deaths adds flux | 2 of 62 (job 11946197): `test_default_gap_per_cell_is_the_recorded_one` |
-| a negative number of births removes flux | 4 of 62 (job 11946198): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
-| the first dying cloud is skipped | 9 of 62 (job 11946199): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
-| the flux fades over 0.02 clouds | 1 of 62 (job 11946200): `test_default_gap_per_cell_is_the_recorded_one` |
-| a whole count is averaged with its upper neighbour (weight 0) | 1 of 62 (job 11946201): `test_cap_beyond_4_byte_integers_gives_nan` |
-| no `stop_gradient` on u | 1 of 62 (job 11946202): `test_uniform_numbers_are_constants` |
-| no guard at 2^31 - 1 clouds | 1 of 62 (job 11946203): `test_more_clouds_than_an_int32_gives_nan` |
-| parts below 0.1 clouds are not counted | 2 of 62 (job 11946204): `test_default_gap_per_cell_is_the_recorded_one` |
-| flux per cloud with a plain division (the form before stage D) | 1 of 62 (job 11946205): `test_derivatives_are_finite_down_to_the_smallest_numbers` |
-| a step below the first count of the table (the form before stage D) | 2 of 62 (job 11946206): `test_first_count_of_the_table_has_no_step_below_it` |
-| a step above the last count of the table (the form before stage D) | 2 of 62 (job 11946207): `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
-| derivative rule: without the probability just below the first count of the table (the form before round 2) | 1 of 62 (job 11946208): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
-| the same probability held constant in the second derivative | 1 of 62 (job 11946209): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
-| the step of the count with a plain division (the form before stage D) | 1 of 62 (job 11946210): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
-| both neighbours get the expected deaths of the lower one | 8 of 62 (job 11946211): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_whole_number_of_clouds` |
+| the steps of the count are not centred on ICON's jump | 17 of 63 (job 11946343): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_slope_in_the_middle_of_the_first_step`, `test_parts_of_the_count_are_the_poisson_probabilities` |
+| width of a step from the upper probability, not from the smaller one | 16 of 63 (job 11946344): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_without_a_mean_and_its_limits`, `test_first_count_of_the_table_has_no_step_below_it`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| derivative rule: P(i) in place of P(i - 1) | 15 of 63 (job 11946345): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_slope_in_the_middle_of_the_first_step`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
+| derivative rule: d P(i) without its second term | 18 of 63 (job 11946346): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
+| both neighbours of the cloud number get the whole flux | 7 of 63 (job 11946347): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_every_switch_carries_a_derivative` |
+| no cap | 7 of 63 (job 11946348): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_cap_sets_in_smoothly`, `test_cap_beyond_4_byte_integers_gives_nan` |
+| a negative number of deaths adds flux | 2 of 63 (job 11946349): `test_default_gap_per_cell_is_the_recorded_one` |
+| a negative number of births removes flux | 4 of 63 (job 11946352): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
+| the first dying cloud is skipped | 9 of 63 (job 11946354): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
+| the flux fades over 0.02 clouds | 1 of 63 (job 11946356): `test_default_gap_per_cell_is_the_recorded_one` |
+| a whole count is averaged with its upper neighbour (weight 0) | 1 of 63 (job 11946358): `test_cap_beyond_4_byte_integers_gives_nan` |
+| no `stop_gradient` on u | 1 of 63 (job 11946360): `test_uniform_numbers_are_constants` |
+| no guard at 2^31 - 1 clouds | 1 of 63 (job 11946362): `test_more_clouds_than_an_int32_gives_nan` |
+| parts below 0.1 clouds are not counted | 2 of 63 (job 11946364): `test_default_gap_per_cell_is_the_recorded_one` |
+| flux per cloud with a plain division (the form before stage D) | 1 of 63 (job 11946367): `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| a step below the first count of the table (the form before stage D) | 2 of 63 (job 11946369): `test_first_count_of_the_table_has_no_step_below_it` |
+| a step above the last count of the table (the form before stage D) | 2 of 63 (job 11946371): `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| derivative rule: without the probability just below the first count of the table (the form before round 2) | 2 of 63 (job 11946373): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
+| the same probability held constant in the second derivative | 2 of 63 (job 11946374): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
+| its derivative without the probability two below the first count | 1 of 63 (job 11946375): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
+| the step of the count with a plain division (the form before stage D) | 2 of 63 (job 11946376): `test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero` |
+| both neighbours get the expected deaths of the lower one | 8 of 63 (job 11946377): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_whole_number_of_clouds` |
 
 ## UNCOVERED
 
@@ -442,7 +443,7 @@ Last vote, on c109bf50e2 (`voteF_codex.md`, `voteF_glm.md`; codex job 11944861: 
 | F4 guard G5: 1049545 to 1049554 births and as many deaths with 2048 numbers, undefined from 1049551 on; 1.6e6 and 3.319e6 + 0.5 births, 1.6e6 deaths, 5120 numbers | A | A | A | A |
 | F5 MINSTD seed 20261224, area 2^31 m2, the cells written out in the tests | A | A | A | A |
 
-Stage D (H1 to H7 are called G1 to G7 in the prompts; `reviewD1_codex.md` on d1e72d4be2 with H1 to H3 and `reviewD1_glm.md` with H1 to H4 on the code of 9454589eaa; codex job 11945390 `reviewD1_codex.out`; GLM `reviewD1_glm.answer.txt`; H4 of codex, H5 and H6: `reviewD2_codex.md`, `reviewD2_glm.md` on 16e3eb6c0a, codex job 11946028 `reviewD2_codex.out`, GLM `reviewD2_glm.answer.txt`; H7: asked in the third round):
+Stage D (H1 to H7 are called G1 to G7 in the prompts; `reviewD1_codex.md` on d1e72d4be2 with H1 to H3 and `reviewD1_glm.md` with H1 to H4 on the code of 9454589eaa; codex job 11945390 `reviewD1_codex.out`; GLM `reviewD1_glm.answer.txt`; H4 of codex, H5 and H6: `reviewD2_codex.md`, `reviewD2_glm.md` on 16e3eb6c0a, codex job 11946028 `reviewD2_codex.out`, GLM `reviewD2_glm.answer.txt`; H7: `reviewD3_codex.md` on 1484d076b1, codex job 11946316 `reviewD3_codex.out`, `reviewD3_glm.md` with the code of 0216d93974, GLM `reviewD3_glm.answer.txt`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -452,7 +453,7 @@ Stage D (H1 to H7 are called G1 to G7 in the prompts; `reviewD1_codex.md` on d1e
 | H4 no step below the first count of the table for a mean above 300 (alternative: keep the half step at u = 0 and correct its derivative); test at means 301, 500, 1000 and at a mean larger by 1e-7 | A | A | A, with the right derivative (H7) | A |
 | H5 no step above the last count of the table (alternative: document up to one cloud more than ICON for the last 1e-15 of u); test: 200 means from 1e-3 to 1e4, u = 1 - k 2^-53 and k 2^-53, k = 1, 2, 4, 8, within 0.5 of ICON's count; slope of the first step at u = exp(-mean), means 1e-1 to 1e-9: 1.875 / mean to 1e-6 | A | A | A | A |
 | H6 the step of the count divides plainly, as before stage D: after H5 a change of that line alone was seen by no test | A | A | A | A; replaced by H7 |
-| H7 for a mean above 300 the derivative counts the probability just below the first count of the table (alternative: document it; only a u of about exp(-300) sees it); the step divides through `stable_div`, for the second derivative there; test at mean 301, u = 0.75, 1.2 and 100 times P(1): count 1, 2, 2, slopes above 0.1, `check_grads` of order 2 with step 1e-4 | A | asked | asked | asked |
+| H7 for a mean above 300 the derivative counts the probability just below the first count of the table (alternative: document it; only a u of about exp(-300) sees it); the step divides through `stable_div`, for the second derivative there; test at means 301 (m = 1) and 310 (m = 2), u = 0.75, 1.2 and 100 times P(m): count m, m + 1, m + 1, slopes above 0.1, `check_grads` of order 2 with step 1e-4 | A | A | A, test a table that starts at 2 too | A with codex's test |
 
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
@@ -570,17 +571,26 @@ Second round, both on 16e3eb6c0a: codex FIX (job 11946028), GLM SHIP.
 | NIT: "within 0.6 %" should be 0.7 % (0.961 against 0.967) | GLM | refuted with the four digits of the table: 0.9666 / 0.9613 = 1.0055, 1.0254 / 1.0202 = 1.0051 |
 | NIT: the draft left out the gaps above the cap | GLM | added |
 
+Third round: codex SHIP on 1484d076b1 (job 11946316), GLM SHIP on the code of 0216d93974, no remark. The code of the module is the same in both.
+
+| finding | by | what was done |
+|---|---|---|
+| RISK: the test of H7 used a table that starts at 1 cloud only, where P(m - 2) is 0 | codex | mean 310, whose table starts at 2, added |
+| NIT: the gaps above the cap in the draft of the pull request hold for cells given with whole numbers of clouds | codex | said |
+
+The last round covers RULES.md and the text of the pull request only; its two answers are named in the pull request.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
 (`push.sh` commits, pushes and moves the job tree; `cmp.sh` the comparison; `tst.sh` the tests; `mut.sh` all mutants of the hard form; `mutsm.sh` those of the smooth form; `gap.sh` the gap table; `stat.sh` the ensemble statistics; `rules.sh` the rule checks; `oracle.sh` the oracle job; `bank.sh` a new bank)
 in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11946169 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
+Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11946338 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
 
 Stage D: rounds and findings in "Review record", votes H1 to H7; it ends with the pull request of this branch. Next, stage E: the independent audit.
 1. The module is in `convection/icon_stoch_deep.py`; what is new since stage B: `_smooth_count`, `_count_and_table` with its derivative rule, `_capped` and `_clouds_in_order` (moved out of the scheme unchanged), `_between_whole_counts`, and the second arm of `icon_deep_stoch_sde`.
-2. The shallow scheme (`nwp_stoch_shallow_sde`) must merge after this one. It calls `icon_poisson(mean, u)` for ICON's whole counts; its smooth default should take the third argument and the same reading of parts of clouds (`_between_whole_counts` is private here: make it public if it is to be shared).
+2. The shallow scheme (`nwp_stoch_shallow_sde`) must merge after this one. Its branch holds this branch up to 5d1cf58377, whose module has the code of the present one; since then only docstring lines, one test and this file changed. It calls `icon_poisson(mean, u)` for ICON's whole counts; its smooth default should take the third argument and the same reading of parts of clouds (`_between_whole_counts` is private here: make it public if it is to be shared).
 3. Cost: in the default the step is evaluated for two numbers of clouds and four pairs of counts, on one cumulative sum over the numbers of `u` per cell; the hard form scans over them.
 
 OPEN FOR COORDINATOR
