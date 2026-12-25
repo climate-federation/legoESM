@@ -42,7 +42,7 @@ for _path, (_kind, _pat) in EX.patterns().items():
         raise SystemExit(f"component name used twice: {_path}")
     NAMES[_path.split("%")[1]] = (_path, _kind, _pat)
 NAMES.update(vct_a=("vct_a", "real", "k"), tracer_vi=("tracer_vi", "real", "cbt"))
-N_SITES = 60                     # census sites; any other count fails the job (an empty census cannot pass)
+N_SITES = 63                     # census sites; any other count fails the job (an empty census cannot pass)
 
 
 def same(a, b):
@@ -160,6 +160,8 @@ def cmd_fixtures(lib, out_dir):
              "moist_nocloud": FX.moist(c, FX.columns(c, 4), lenabled_ccov=0), "moist_edges": FX.moist_edges()}
     s = FX.columns(c, 5)                                         # a nest: three parent levels above, lower calibration factor
     parent = np.concatenate([[39000.0, 36000.0, 33000.0], s["vct_a"]])
+    e = cases["moist_edges"]                                     # every nominal height below 3000 m: the profile loop never leaves early
+    cases["moist_edges_lowtop"] = {**e, "arrays": {**e["arrays"], "vct_a": 0.25 * e["arrays"]["vct_a"]}}
     cases["moist_nest"] = FX.moist(c, {**s, "vct_a": parent}, nshift=3, max_calibfac_clcl=2.0)
     for name, case in cases.items():
         go(name, case)
@@ -213,6 +215,8 @@ def cmd_fixtures(lib, out_dir):
     go("stat_avg_all", FX.statistics(a, **every))
     go("stat_acc_all", FX.statistics(a, lflux_avg=0, **every))
     go("stat_avg_turb_only", FX.statistics(a, rad=0))
+    go("stat_acc_turb_only", FX.statistics(a, rad=0, lflux_avg=0))
+    go("stat_avg_rad_only", FX.statistics(a, turb=0))
     go("stat_acc_rad_only", FX.statistics(a, turb=0, lflux_avg=0))
     go("stat_first_step", FX.statistics(a, p_sim_time=300.0))     # weight dt / t = 1
 
@@ -312,15 +316,15 @@ def _replay_overlap(g, m, add):
     zf = 0.5 * (vct[ns:ns + L] + vct[ns + 1:ns + L + 1])
     prof = np.where((zf < 3000.0) & bool(cfg["lcalib_clcov"]), (800.0 + 0.4 * zf) * 0.0005, 1.0)
     if cfg["lcalib_clcov"]:
-        add("moist :1165 nominal height - 3000 m [below, tie, above]", _arms(zf, 3000.0), need=(0, 2))
+        add("moist :1147 nominal height - 3000 m [below, tie, above]", _arms(zf, 3000.0), need=(0, 2))
     tot, lay = c[:, ks].copy(), np.zeros((3, n))
     lay[0] = c[:, ks]
     for k in range(ks + 1, L):
         ck = c[:, k]
-        add("moist :1324 MAX(clc, clct) [layer smaller, tie, layer larger]", _arms(ck, tot))
-        add("moist :1328 MAX(eps_clc, clc) [below, tie, above]", _arms(ck, eps))
+        add("moist :1326 MAX(clc, clct) [layer smaller, tie, layer larger]", _arms(ck, tot))
+        add("moist :1330 MAX(eps_clc, clc) [below, tie, above]", _arms(ck, eps))
         e, r = FX.exp(-(g("z_mc")[:, k - 1] - g("z_mc")[:, k]) / (z0 * prof[k])), c[:, k - 1] / np.maximum(eps, ck)
-        add("moist :1327 MIN(exp, ratio) [exp smaller, tie, ratio smaller]", _arms(e, r))
+        add("moist :1329 MIN(exp, ratio) [exp smaller, tie, ratio smaller]", _arms(e, r))
         al = np.minimum(e, r)
         comb = lambda x: al * np.maximum(ck, x) + (1.0 - al) * (ck + x - ck * x)
         tot = comb(tot)
@@ -328,24 +332,24 @@ def _replay_overlap(g, m, add):
         add("moist :1336 class of the level [high, middle, low]", [int(np.sum(kind == i)) for i in range(3)])
         for i, cls in enumerate(("high", "middle", "low")):
             on = kind == i
-            add(f"moist :1337 MAX(clc, {cls} cover) [layer smaller, tie, layer larger]", _arms(ck[on], lay[i][on]))
+            add(f"moist :{(1337, 1343, 1349)[i]} MAX(clc, {cls} cover) [layer smaller, tie, layer larger]", _arms(ck[on], lay[i][on]))
             lay[i] = np.where(on, comb(lay[i]), lay[i])
     if not cfg["lcalib_clcov"]:
         return
     land = g("fr_land") + g("fr_lake") > 0.0
-    add("moist :1361 fr_land + fr_lake > 0 [no, yes]", [int(np.sum(~land)), int(np.sum(land))])
+    add("moist :1364 fr_land + fr_lake > 0 [no, yes]", [int(np.sum(~land)), int(np.sum(land))])
     mod = {}
-    for cls, x, f in (("low", lay[2], cfg["max_calibfac_clcl"]), ("middle", lay[1], 3.0)):
+    for cls, x, f, line in (("low", lay[2], cfg["max_calibfac_clcl"], 1365), ("middle", lay[1], 3.0, 1367)):
         fac = np.where(land, f, 1.5)
-        add(f"moist :1362 MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps), need=(0, 2))
+        add(f"moist :{line + 1} MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps), need=(0, 2))
         pw = FX.exp((1.0 + x) / 2.0 * np.array([FX.math.log(v) for v in np.maximum(eps, x)]))
-        add(f"moist :1362 MIN(factor x cover, power) of {cls} cover [factor arm, tie, power arm]", _arms(fac * x, pw), need=(0, 2))
+        add(f"moist :{line} MIN(factor x cover, power) of {cls} cover [factor arm, tie, power arm]", _arms(fac * x, pw), need=(0, 2))
         mod[cls] = np.minimum(fac * x, pw)
     ssum = lay[2] + lay[1] + lay[0]
-    add("moist :1367 MAX(eps_clc, sum of the three) [below, tie, above]", _arms(ssum, eps), need=(0, 2))
+    add("moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]", _arms(ssum, eps), need=(0, 2))
     fac = (mod["low"] + mod["middle"] + lay[0]) / np.maximum(eps, ssum)
-    add("moist :1368 MAX(0.05, clct) [below, tie, above]", _arms(tot, 0.05))
-    add("moist :1368 MIN(factor, SQRT(1 / clct)) [factor, tie, root]", _arms(fac, np.sqrt(1.0 / np.maximum(0.05, tot))), need=(0, 2))
+    add("moist :1371 MAX(0.05, clct) [below, tie, above]", _arms(tot, 0.05))
+    add("moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]", _arms(fac, np.sqrt(1.0 / np.maximum(0.05, tot))), need=(0, 2))
 
 
 def cmd_census(d):
@@ -369,31 +373,31 @@ def cmd_census(d):
             cl = g("clc")
             n, L = cl.shape
             col = np.arange(n)
-            add("calcmod :2045 MIN(1, depth / 700 hPa) [below, tie, above]", _arms(z["out_cldepth"], 1.0), need=(0, 1))
+            add("calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]", _arms(z["out_cldepth"], 1.0), need=(0, 1))
             depth = np.zeros(n)
             for k in range(L):
                 depth = depth + cl[:, k] * g("dpres_mc")[:, k]
-            add("calcmod :2045 depth - 700 hPa [below, tie, above]", _arms(depth / 7.0e4, 1.0))
-            add("calcmod :2071 clc >= 0.5 [below, tie, above]", _arms(cl, 0.5))
+            add("calcmod :2052 depth - 700 hPa [below, tie, above]", _arms(depth / 7.0e4, 1.0))
+            add("calcmod :2077 clc >= 0.5 [below, tie, above]", _arms(cl, 0.5))
             hit = cl >= 0.5
             ib = np.where(hit.any(axis=1), L - np.argmax(hit[:, ::-1], axis=1) + 1, 1)      # iclbas, 1-based
-            add("calcmod :2100 iclbas [no base, lowest level, inside]", [int(np.sum(ib == 1)), int(np.sum(ib == L + 1)), int(np.sum((ib > 1) & (ib < L + 1)))])
+            add("calcmod :2103 iclbas [no base, lowest level, inside]", [int(np.sum(ib == 1)), int(np.sum(ib == L + 1)), int(np.sum((ib > 1) & (ib < L + 1)))])
             ins = (ib > 1) & (ib < L + 1)
             tp, bt = np.clip(ib - 2, 0, L - 1), np.clip(ib - 1, 0, L - 1)
             step = cl[col, tp] - cl[col, bt]
-            add("calcmod :2107 MAX(0.001, step) [below, tie, above]", _arms(step[ins], 0.001), need=(0, 2))
+            add("calcmod :2111 MAX(0.001, step) [below, tie, above]", _arms(step[ins], 0.001), need=(0, 2))
             pb = np.where(ib == L + 1, g("pres_ifc")[:, L], np.where(ins, (cl[col, tp] - 0.5) / np.maximum(0.001, step)
                                                                     * (g("pres")[col, bt] - g("pres")[col, tp]) + g("pres")[col, tp], 0.0))
-            add("calcmod :2146 base pressure - 200 hPa [below, tie, above]", _arms(pb, 2.0e4))
-            add("calcmod :2148 base pressure - 600 hPa [below, tie, above]", _arms(pb, 6.0e4))
+            add("calcmod :2147 base pressure - 200 hPa [below, tie, above]", _arms(pb, 2.0e4))
+            add("calcmod :2149 base pressure - 600 hPa [below, tie, above]", _arms(pb, 6.0e4))
         if e == "diag_for_output":
             n, L = g("temp").shape
             col = np.arange(n)
             if cfg["lenabled_conv"]:
                 loc = g("locum") != 0
-                add("output :1587 locum [no, yes]", [int(np.sum(~loc)), int(np.sum(loc))])
+                add("output :1591 locum [no, yes]", [int(np.sum(~loc)), int(np.sum(loc))])
                 depth = g("z_ifc")[col, g("mtop_con") - 1] - g("z_ifc")[col, g("mbas_con") - 1]
-                add("output :1593 convective depth - 100 m [below, tie, above]", _arms(depth[loc], 100.0))
+                add("output :1597 convective depth - 100 m [below, tie, above]", _arms(depth[loc], 100.0))
                 lab, T, q = np.ones(n, bool), g("temp")[:, -1] + 0.25, g("tracer")[:, -1, 0]
                 top = np.full(n, -999.0)
                 for k in range(L - 2, (m["ih_clch"] + m["ih_clcm"]) // 2 - 2, -1):
@@ -401,25 +405,25 @@ def cmd_census(d):
                     buoy = T * (1.0 + c["vtmpc1"] * q) - g("tempv")[:, k]
                     pv = c["c1es"] * FX.exp(c["c3les"] * (T - tm) / (T - c["c4les"]))
                     cond = q - c["rdv"] * pv / (g("pres")[:, k] - c["o_m_rdv"] * pv)
-                    add("output :1641 zbuoy in a rising parcel [< 0, == 0, > 0]", _arms(buoy[lab]))
-                    add("output :1641 zcond in a buoyant parcel [< 0, == 0, > 0]", _arms(cond[lab & (buoy > 0)]), need=(0, 2))
+                    add("output :1634 zbuoy in a rising parcel [< 0, == 0, > 0]", _arms(buoy[lab]))
+                    add("output :1634 zcond in a buoyant parcel [< 0, == 0, > 0]", _arms(cond[lab & (buoy > 0)]), need=(0, 2))
                     go = lab & (cond < 0.0) & (buoy > 0.0)
                     top, lab = np.where(go, g("z_ifc")[:, k], top), go
                 got, hb, zs = top > -999.0, z["out_hbas_con"], g("z_ifc")[:, L]
-                add("output :1651 dry-convective top found [no, yes]", [int(np.sum(~got)), int(np.sum(got))])
-                add("output :1652 MIN(top, surface + 3000 m) [top, tie, cap]", _arms(top[got], (zs + 3000.0)[got]), need=(0, 2))
-                add("output :1654 hbas_con /= -500 where a dry top was found [undefined, defined]", [int(np.sum(got & (hb == -500.0))), int(np.sum(got & (hb != -500.0)))])
-                add("output :1655 MIN(dry top, convective base) [dry top, tie, base]", _arms(np.minimum(top, zs + 3000.0)[got & (hb != -500.0)], hb[got & (hb != -500.0)]), need=(0, 2))
-                add("output :1659 MIN(0, surface height) without dry convection [below 0, 0, above]", _arms(zs[~got]))
+                add("output :1645 dry-convective top found [no, yes]", [int(np.sum(~got)), int(np.sum(got))])
+                add("output :1646 MIN(top, surface + 3000 m) [top, tie, cap]", _arms(top[got], (zs + 3000.0)[got]), need=(0, 2))
+                add("output :1648 hbas_con /= -500 where a dry top was found [undefined, defined]", [int(np.sum(got & (hb == -500.0))), int(np.sum(got & (hb != -500.0)))])
+                add("output :1649 MIN(dry top, convective base) [dry top, tie, base]", _arms(np.minimum(top, zs + 3000.0)[got & (hb != -500.0)], hb[got & (hb != -500.0)]), need=(0, 2))
+                add("output :1653 MIN(0, surface height) without dry convection [below 0, 0, above]", _arms(zs[~got]))
             T = g("temp")[:, m["kstart_moist"] - 1:]
             x = ((T[:, :-1] < tm) & (T[:, 1:] >= tm)).sum(axis=1)
-            add("output :1682 freezing crossings in the column [0, 1, > 1]", _arms(x, 1))
-            add("output :1682 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]", _arms(T[:, 1:][T[:, :-1] < tm], tm))
-            add("output :1682 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]", _arms(T[:, :-1][T[:, 1:] >= tm], tm))
-            add(f"output :1690 itype_hzerocl = {cfg['itype_hzerocl']}: column without a crossing [no, yes]", [int(np.sum(x > 0)), int(np.sum(x == 0))])
+            add("output :1677 freezing crossings in the column [0, 1, > 1]", _arms(x, 1))
+            add("output :1677 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]", _arms(T[:, 1:][T[:, :-1] < tm], tm))
+            add("output :1677 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]", _arms(T[:, :-1][T[:, 1:] >= tm], tm))
+            add(f"output :1686 itype_hzerocl = {cfg['itype_hzerocl']}: column without a crossing [no, yes]", [int(np.sum(x > 0)), int(np.sum(x == 0))])
             if cfg["itype_hzerocl"] == 3:
                 ext = g("z_mc")[:, -1] + (tm - g("temp")[:, -1]) / c["dtdz_standardatm"]
-                add("output :1703 MAX(0, extrapolated height) [< 0, tie, > 0]", _arms(ext[x == 0]), need=(0, 2))
+                add("output :1699 MAX(0, extrapolated height) [< 0, tie, > 0]", _arms(ext[x == 0]), need=(0, 2))
             if cfg["out_hpbl"]:
                 w2, th, zm = g("u") ** 2 + g("v") ** 2, g("theta_v"), g("z_mc")
                 k0 = m["kstart_moist"] - 1
@@ -433,40 +437,42 @@ def cmd_census(d):
                 add("output :1783 Ri at the start level <= 0.28 [no, yes]", [int(np.sum(ri[:, 0] > 0.28)), int(np.sum(ri[:, 0] <= 0.28))])
         if e == "filtered_gusts" and t > 1e-6:
             mask = g("mask_mtnpoints_g")
-            add("gusts :1021 mask - 0.25 [< 0, tie, > 0]", _arms(mask, 0.25))
-            add("gusts :1021 MIN(1, .) [below, tie, above]", _arms(mask, 1.0))
-            add("gusts :1005 inwp_sso [off, on]", [cfg["inwp_sso"] == 0, cfg["inwp_sso"] != 0])
-            add("gusts :1009 ktop_envel < nlev [no, yes]", [int(np.sum(g("ktop_envel") >= g("u").shape[1])), int(np.sum(g("ktop_envel") < g("u").shape[1]))])
+            add("gusts :1029 mask - 0.25 [< 0, tie, > 0]", _arms(mask, 0.25))
+            add("gusts :1029 MIN(1, .) [below, tie, above]", _arms(mask, 1.0))
+            add("gusts :1013 inwp_sso [off, on]", [cfg["inwp_sso"] == 0, cfg["inwp_sso"] != 0])
+            add("gusts :1017 ktop_envel < nlev [no, yes]", [int(np.sum(g("ktop_envel") >= g("u").shape[1])), int(np.sum(g("ktop_envel") < g("u").shape[1]))])
             full = t - cfg["prev_v10mavg_reset"] + 0.5 * dt >= cfg["ff10m_interval"]
-            add("gusts :977 interval completed [no, yes]", [not full, full])
+            add("gusts :980 interval completed [no, yes]", [not full, full])
             if full:
-                add("gusts :1043 tune_gustlim_fac > 0 [no, yes]", [cfg["tune_gustlim_fac"] <= 0, cfg["tune_gustlim_fac"] > 0])
+                add("gusts :1050 tune_gustlim_fac > 0 [no, yes]", [cfg["tune_gustlim_fac"] <= 0, cfg["tune_gustlim_fac"] > 0])
             if full and cfg["tune_gustlim_fac"] > 0:
                 ff = np.sqrt(z["out_u_10m_a"] ** 2 + z["out_v_10m_a"] ** 2)
-                add("gusts :1046 MAX(0, 30 - ff) [ff > 30, tie, ff < 30]", _arms(30.0 - ff))
-                add("gusts :1046 MIN(1, (30 - ff) / 15) [below, tie, above]", _arms((30.0 - ff) / 15.0, 1.0))
+                add("gusts :1053 MAX(0, 30 - ff) [ff > 30, tie, ff < 30]", _arms(30.0 - ff))
+                add("gusts :1053 MIN(1, (30 - ff) / 15) [below, tie, above]", _arms((30.0 - ff) / 15.0, 1.0))
         if e == "gs_tke" and t > 1e-6:
             full = t - cfg["prev_gstkeavg_reset"] + 0.5 * dt >= cfg["gstke_interval"]
-            add("gs_tke :3155 interval completed [no, yes]", [not full, full])
+            add("gs_tke :3154 interval completed [no, yes]", [not full, full])
         if e == "statistics" and t > 1e-6 and "chain" not in name:
-            add("stat :334 MAX(gust10, dyn + con) [old, tie, new]", _arms(g("dyn_gust") + g("con_gust"), g("gust10")))
+            add("stat :342 MAX(gust10, dyn + con) [old, tie, new]", _arms(g("dyn_gust") + g("con_gust"), g("gust10")))
             if cfg["out_tot_pr_max"]:
-                add("stat :365 MAX(tot_pr_max, rate) [old, tie, new]", _arms(z["out_tot_prec_rate"], g("tot_pr_max")))
+                add("stat :369 MAX(tot_pr_max, rate) [old, tie, new]", _arms(z["out_tot_prec_rate"], g("tot_pr_max")))
             if cfg["out_kef_hail_max_s"]:
-                add("stat :376 MAX(kef_hail_max_s, flux) [old, tie, new]", _arms(g("kef_hail_s"), g("kef_hail_max_s")))
+                add("stat :379 MAX(kef_hail_max_s, flux) [old, tie, new]", _arms(g("kef_hail_s"), g("kef_hail_max_s")))
             if m["turb"]:
-                add("stat :472 MAX(tilemax, tmax_2m) [old, tie, new]", _arms(g("t_tilemax_inst_2m"), g("tmax_2m")))
-                add("stat :473 MIN(tilemin, tmin_2m) [new, tie, old]", _arms(g("t_tilemin_inst_2m"), g("tmin_2m")))
+                add("stat :471 MAX(tilemax, tmax_2m) [old, tie, new]", _arms(g("t_tilemax_inst_2m"), g("tmax_2m")))
+                add("stat :472 MIN(tilemin, tmin_2m) [new, tie, old]", _arms(g("t_tilemin_inst_2m"), g("tmin_2m")))
             if cfg["out_freez_rain_prec"]:
                 a2, a3 = tm - 0.5, np.minimum(g("t_s"), g("t_g"))
-                add("stat :398 t_2m - (tmelt - 0.5) [below, tie, above]", _arms(g("t_2m"), a2))
-                add("stat :398 MIN(t_s, t_g) [t_s, tie, t_g]", _arms(g("t_s"), g("t_g")))
-                add("stat :398 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]", _arms(a3, a2))
+                add("stat :400 t_2m - (tmelt - 0.5) [below, tie, above]", _arms(g("t_2m"), a2))
+                add("stat :400 MIN(t_s, t_g) [t_s, tie, t_g]", _arms(g("t_s"), g("t_g")))
+                add("stat :400 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]", _arms(a3, a2))
                 rest = (g("t_2m") >= a2) & (a3 >= a2)
                 both = (g("t_2m") <= tm) & (g("t_g") <= tm)
-                add("stat :399 t_2m <= tmelt and t_g <= tmelt where the first two tests fail [no, yes]", [int(np.sum(rest & ~both)), int(np.sum(rest & both))])
+                add("stat :401 t_2m <= tmelt and t_g <= tmelt where the first two tests fail [no, yes]", [int(np.sum(rest & ~both)), int(np.sum(rest & both))])
             if m["rad"]:
-                add("stat :597 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]", _arms(z["out_swflxsfc_a"] - z["out_asodifd_s"] + z["out_asodifu_s"]))
+                add("stat :632, :846 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]", _arms(z["out_swflxsfc_a"] - z["out_asodifd_s"] + z["out_asodifu_s"]))
+    lim, free = (np.load(d / f"gusts_edges_{k}.npz")["out_dyn_gust"] for k in ("limit", "nolimit"))      # same inputs, limit on / off
+    add("gusts :1054 MIN(gust, limit) [limit, gust]", [int(np.sum(lim < free)), int(np.sum(lim == free))])
     zero = []
     for site, counts in S.items():
         want = need[site] if need[site] is not None else range(len(counts))
@@ -478,8 +484,22 @@ def cmd_census(d):
 
 
 # --------------------------------------------------------------------------- coverage, min/max listing, hashes
+LAND = "land-surface block or field, not applicable (user decision: atmosphere only)"
+OTHER = "call of a routine of another port unit, no arithmetic here (vote Q4)"
+WW = "weather code and precipitation type: calls, dates and copies for the next call (vote Q4, inwp_gscp = 0)"
+TIMER = "ICON timer switched off in the oracle"
+HEADER = "compiler branch on the routine header (assumed-shape dummies), not a source branch"
+GUST = "arms of nwp_dyn_gust for itune_gust_diag /= 4: calc_filtered_gusts runs only with 4; all arms are banked by scheme nwp_util_phys"
 NOT_RUN = [  # (ICON file, first line, last line, reason): the only code the fixtures may leave out
+    (EX.DIAG, 110, 122, HEADER), (EX.DIAG, 160, 160, TIMER), (EX.DIAG, 406, 457, LAND), (EX.DIAG, 522, 530, LAND),
+    (EX.DIAG, 698, 698, "ELSEIF (.NOT. lflux_avg) after IF (lflux_avg): the false arm cannot occur"), (EX.DIAG, 740, 749, LAND),
+    (EX.DIAG, 922, 922, TIMER), (EX.DIAG, 931, 931, HEADER), (EX.DIAG, 1526, 1526, TIMER), (EX.DIAG, 1564, 1571, WW),
+    (EX.DIAG, 1733, 1741, "sea-ice / lake ice temperature filled from soil temperature: surface model, not applicable (vote Q6)"),
+    (EX.DIAG, 1793, 1856, WW), (EX.DIAG, 1865, 1877, OTHER), (EX.DIAG, 1890, 1914, OTHER), (EX.DIAG, 1915, 1930, OTHER),
+    (EX.DIAG, 1932, 1940, OTHER), (EX.DIAG, 1945, 1945, WW), (EX.DIAG, 1954, 1954, TIMER), (EX.UTIL, 92, 99, GUST),
 ]
+# diagnosis_overlap1_x repeats calc_moist_integrals to run CASE (1); the code around that arm is covered by the main module
+VARIANT_ONLY = (1203, 1300)
 
 
 def cmd_coverage(gcovs, map_file):
@@ -502,6 +522,8 @@ def cmd_coverage(gcovs, map_file):
         for (n, text), what in [(x, "never executed") for x in sorted(never)] + [(x, "untaken branch") for x in sorted(untaken - never)]:
             hit = _icon_line(spans, gen, n)
             reason = next((r for rel, b, e, r in NOT_RUN if rel == hit[0] and b <= hit[1] <= e), None)
+            if gen == "diagnosis_overlap1_x.f90" and not VARIANT_ONLY[0] <= hit[1] <= VARIANT_ONLY[1]:
+                reason = "outside CASE (1): covered by the main module"
             if reason is None:
                 gaps += 1
                 print(f"  UNCOVERED without a reason, {what} {hit[0]}:{hit[1]}: {text[:110]}")

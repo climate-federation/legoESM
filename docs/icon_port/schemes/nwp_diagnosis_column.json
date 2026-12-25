@@ -1,0 +1,30 @@
+{
+ "scheme": "nwp_diagnosis_column",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 110, "name": "nwp_statistics", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): precipitation rates and their averages, running extremes, time average or accumulation of the turbulent, sub-grid orography, resolved-drag and radiative fluxes, derived fluxes, freezing-rain and hail accumulation. Not part of the port: the land block (runoff, soil water, snow melt), bare-soil and plant latent heat (land-surface fields, user decision), the block loop and the three sub-calls (own rows)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 931, "name": "calc_filtered_gusts", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): running averages of the 10 m wind and transfer coefficient with the mountain correction, gust from the averages and its limit; nwp_dyn_gust itself is ported already (scheme nwp_util_phys)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 1076, "name": "calc_moist_integrals", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): vertical integrals of water species, total / high / middle / low cloud cover by generalised overlap, calibration step; the maximum-random overlap arm is dead code in ICON (PARAMETER i_overlap = 2) and is banked from a build with that one line changed"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 1460, "name": "nwp_diag_for_output", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): convective base and top, top of dry convection, height of the 0 C level (three variants), resolved surface drag, bulk Richardson boundary-layer height. Not part of the port: calls of other units (snow limit, CAPE / CIN, showalter and lifted index, cloud top, precipitation type, weather code) and the t_ice fill (surface model, user decision)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 1975, "name": "calcmod", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): cloud depth and cloud cover without isolated high clouds (television presentation)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2172, "name": "nwp_opt_diagnostics", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - dispatch of optional diagnostics that are routines of other files; no arithmetic of its own (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2424, "name": "nwp_opt_diagnostics_2", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - dispatch of sunshine duration and hail flux, routines of other files; no arithmetic of its own (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2512, "name": "nwp_diag_output_1", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - prints global minima and maxima (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2619, "name": "nwp_diag_output_2", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - prints global maxima (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2721, "name": "nwp_diag_output_minmax_micro", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - prints global minima and maxima of the water species (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 2951, "name": "nwp_diag_global", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - area-weighted global means over the horizontal grid with communication, and two sums of them (vote Q7)"},
+  {"file": "src/atm_phy_nwp/mo_nwp_diagnosis.f90", "line": 3108, "name": "calc_gs_tke", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (stage B): running mean and variance of the wind (Welford), averages of sub-grid TKE and dissipation rate, grid-scale TKE at the end of the interval"}
+ ]
+}
