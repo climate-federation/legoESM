@@ -74,13 +74,18 @@ def regrid(store, n_days=12, n_cells=400, seed=0):
         wet = np.flatnonzero(p > 1)
         k = rng.choice(wet, n_cells, replace=False)
         ref = np.array([box_mean(f, lat, lon, la[i], lo[i]) for i in k])
-        worst = max(worst, float(np.abs(p[k] / ref - 1).max()))
+        rel = np.abs(p[k] / ref - 1)
+        if not np.isfinite(rel).all():
+            raise RuntimeError(f"{day.date()}: no finite reference at {int((~np.isfinite(rel)).sum())} cells")
+        worst = max(worst, float(rel.max()))
     print(f"regrid: {n_days} days x {n_cells} wet cells, largest relative difference {worst:.2e}")
     return worst
 
 
 def time_check(store, month):
     days = pd.date_range(month, periods=pd.Timestamp(month).days_in_month)
+    if days[-1] > pd.Timestamp(fp.MSWEP_LAST):
+        raise ValueError(f"{month}: rain after {fp.MSWEP_LAST} is ERA5 itself and says nothing about the MSWEP day")
     e, g = zarr.open_group(fp.ERA5, mode="r"), zarr.open_group(store, mode="r")
     i0 = int((days[0] - pd.Timestamp(fp.PERIOD[0])) / pd.Timedelta(hours=1))
     la, lo = g["lat"][:], g["lon"][:]
@@ -111,9 +116,9 @@ def closure(store, png, seed=1):
               f"max hour {h.max():.1f} mm, max day {p.max():.1f} mm")
     parts = [np.load(fp.parts_dir(store) / f"{y}.npz") for y in range(2000, 2021)]
     q, e = (np.stack([x[k].sum(0) for x in parts]) for k in ("mswep", "era5"))
-    n = (days <= fp.MSWEP_LAST).sum()
-    late = np.stack([g["precip"][int(i):int(i) + 61].sum(0, dtype=np.float64) for i in range(n, len(days), 61)]).sum(0)
-    mean = {"MSWEP 2000-2020": q.sum(0) / n, "ERA5 2000-2020": e.sum(0) / n, "forcing 2021-2023": late / (len(days) - n)}
+    n, n21 = (days <= fp.MSWEP_LAST).sum(), (days < "2021-01-01").sum()
+    late = np.stack([g["precip"][int(i):int(i) + 61].sum(0, dtype=np.float64) for i in range(n21, len(days), 61)]).sum(0)
+    mean = {"MSWEP 2000-2020": q.sum(0) / n, "ERA5 2000-2020": e.sum(0) / n, "forcing 2021-2023": late / (len(days) - n21)}
     for k, v in mean.items():
         print(f"land mean {k}: {(v * a).sum() / a.sum():.3f} mm/day")
     if png:

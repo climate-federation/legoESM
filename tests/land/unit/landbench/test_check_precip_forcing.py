@@ -33,3 +33,10 @@ def test_solar_label_offset_sign(label):
     t = np.arange(48)[:, None] - label + lon / 15  # local solar time at the centre of the hour carrying this label
     sw = np.clip(np.cos((t - 12) * np.pi / 12), 0, None)
     assert cp.solar_label_offset(sw, lon, days) == pytest.approx(label, abs=0.03)
+
+
+def test_time_check_refuses_months_without_mswep():
+    with pytest.raises(ValueError, match="ERA5 itself"):
+        cp.time_check("unused", "2022-01")
+    with pytest.raises(ValueError, match="ERA5 itself"):
+        cp.time_check("unused", "2020-12")
