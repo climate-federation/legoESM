@@ -279,14 +279,20 @@ def test_direct_shortwave_has_no_kink_where_the_net_flux_is_zero():
     np.testing.assert_allclose(d, d[0], rtol=1e-8)
 
 
-def test_direct_shortwave_of_vanishing_fluxes_is_not_negative():
-    """In float32 the squares of these fluxes are 0: the norm must not be."""
+@pytest.mark.parametrize("net", [0.0, 1.0e-25, 1.005e-25])
+@pytest.mark.parametrize("diffuse", [0.0, 1.0e-25])
+def test_direct_shortwave_of_vanishing_fluxes(net, diffuse):
+    """In float32 the squares of these fluxes are 0: no negative flux and no infinite derivative may come of it (night included)."""
     m, arrays, _ = bank()["stat_avg"]
     a = {k: jnp.asarray(v, jnp.float32) for k, v in arrays.items()}
-    a.update({k: jnp.full(48, v, jnp.float32) for k, v in dict(asodifd_s=1e-25, swflx_dn_sfc_diff=1e-25, asodifu_s=0.0, swflx_up_sfc=0.0, swflxsfc=0.0,
-                                                               swflxsfc_a=0.0).items()})
+    a.update({k: jnp.full(48, v, jnp.float32) for k, v in dict(asodifd_s=diffuse, swflx_dn_sfc_diff=diffuse, asodifu_s=0.0, swflx_up_sfc=0.0,
+                                                               swflxsfc=net, swflxsfc_a=net).items()})
     m = {**m, **{k: np.float32(m[k]) for k in ("dt", "p_sim_time")}}
-    np.testing.assert_array_equal(cp.port_outputs(m, a, base=DEFAULT)["asodird_s"], np.zeros(48, np.float32))
+    f = lambda x: cp.port_outputs(m, {**a, "swflxsfc_a": x[0], "asodifd_s": x[1], "asodifu_s": x[2]}, base=DEFAULT)["asodird_s"]  # noqa: E731
+    x = tuple(a[k] for k in ("swflxsfc_a", "asodifd_s", "asodifu_s"))
+    y = np.asarray(f(x))
+    assert y.dtype == np.float32 and (y >= 0.0).all() and (y <= 1.0e-25).all()
+    assert all(np.isfinite(np.asarray(g)).all() for g in jax.grad(lambda x: jnp.sum(f(x)))(x))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])

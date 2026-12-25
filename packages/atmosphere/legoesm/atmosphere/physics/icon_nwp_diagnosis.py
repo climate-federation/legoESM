@@ -26,8 +26,8 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nes
 * ``limiter_rel_width`` (0.01): MIN and MAX with a limit (overlap parameter, calibration, floors, cloud depth, gust limit);
 * ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger of two model values (running extremes, covers).
 
-At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  A relative band is empty where all its terms are 0
-(no rain so far, night): an isolated kink there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight,
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  The band of the larger of two values is empty
+where both are 0 (no rain so far): an isolated kink there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight,
 the weights run through ICON's search, and the result is the mean of the per-level answers; one level counts outside the bands.
 
 KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosphere/icon_nwp_diagnosis_smooth_gaps.json``.  Largest gaps
@@ -39,7 +39,8 @@ on the banked columns, which include columns built inside each band (switch by s
 * 0 C level 1.2 km: a warm nose within 0.1 K below 0 C counts in part.  The flag -999 (``itype_hzerocl = 2``) is never mixed with a
   height: it stands exactly where ICON writes it, so the output still jumps there;
 * boundary-layer height 15 m (one layer of the designed grid);
-* modified cloud cover 0.47: a cloud with cover 0.49 ... 0.5 counts in part as significant.  Cloud covers 0.003, cloud depth 0.0025;
+* modified cloud cover 0.47: a cloud with cover 0.49 ... 0.5 counts in part as significant; 0.001 by the corner of ICON's cosine at a
+  cloud base of 200 hPa.  Cloud covers 0.003, cloud depth 0.0025;
 * gust 0.25 % where it is within 1 % of its limit (0.33 m/s at 130 m/s), extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
 * freezing rain: up to all the rain of the step, which counts in part within 0.1 K of ICON's limits;
 * direct shortwave: at most 4/27 % of the norm of its three terms (0.14 W/m^2 for 50, 80 and 30 W/m^2).
@@ -52,7 +53,7 @@ Not ported (RULES.md, scope): land accumulations, latent heat of bare soil and p
 other units (snow limit, CAPE / CIN, showalter and lifted index, cloud top, precipitation type, weather code), and the
 maximum-random overlap that ICON keeps as dead code (``diagnostics.cloud_overlap.maximum_random_overlap`` gives it).
 
-Conventions.  Arrays are ``[ncol, nlev]`` (half levels ``nlev + 1``), level 0 = model top; every column is computed.  LEVEL INDICES
+Conventions.  Arrays are ``[ncol, nlev]`` (half levels ``nlev + 1``), of one floating-point type, level 0 = model top; every column is computed.  LEVEL INDICES
 passed as arguments are ICON's 1-based values.  Heights are above sea level.  Net and downward radiative fluxes are positive
 downward, upward ones positive upward; the other fluxes keep the caller's sign (ICON: positive downward).  Times are seconds
 since the start of the run.  ``start=True`` is ICON's starting step (``p_sim_time <= 1e-6``): the caller decides it, so the
@@ -139,6 +140,7 @@ _UNDEF = -999.0                                      # zundef: no dry convection
 # --- running averages ---
 _ELAPSED_MIN = 1.0e-6                                # floor of the elapsed time [s]
 _T_FREEZING_RAIN = _TMELT - 0.5                      # Tm05 [K]
+_FLUX2_MIN = 1.0e-20                                 # smooth form only: floor of a squared flux [(W/m2)^2]
 _MASK_MIN, _MASK_RANGE = 0.25, 0.75                  # mountain mask from which the envelope wind counts [1]
 _FF_LIM, _FF_LIM_RANGE = 30.0, 15.0                  # 10 m wind over which the gust limit tightens [m/s]
 # --- cloud cover (Hogan and Illingworth 2000; Shonk et al. 2010) ---
@@ -336,7 +338,8 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
         """Direct downward shortwave from the net flux and the two diffuse ones."""
         net, down, up = out[net], out["asodifd_s"], out[diffuse_up]
         x = net - down + up
-        return clip_q(sw, fmax_gf10(x, 0.0), x, jnp.hypot(jnp.hypot(net, down), up))      # a norm: smooth where one term is 0
+        # relative to the norm of the terms: smooth where one of them is 0; the floor keeps it so at night, in float32 too
+        return sw.pos(fmax_gf10(x, 0.0), x, jnp.sqrt(net * net + down * down + up * up + _FLUX2_MIN))
 
     if setup.turb:                                     # extremes over the surface tiles
         width = sw.w["temperature_width_K"]            # smooth: never beyond ICON's extreme nor inside the old one, as _larger
@@ -538,7 +541,7 @@ def dry_convection_top(cfg: IconNwpDiagnosisConfig, temp, tempv, pres, qv, z_mc,
 
     levels = tuple(x.T for x in (z_mc[:, k_top:-1] - z_mc[:, k_top + 1:], tempv[:, k_top:-1], pres[:, k_top:-1]))
     # weight of "the parcel comes through this level", top down; then of "and not through the next one above"
-    _, rising = jax.lax.scan(rise, (temp[:, -1] + _PARCEL_EXCESS, jnp.ones_like(qv)), levels, reverse=True)
+    _, rising = jax.lax.scan(rise, (temp[:, -1] + _PARCEL_EXCESS, jnp.ones_like(temp[:, -1])), levels, reverse=True)
     last = rising - jnp.concatenate([jnp.zeros_like(rising[:1]), rising[:-1]])
     top = fmin_gf10(z_ifc[:, k_top:-2], z_sfc[:, None] + _DRY_TOP_MAX)
     top = jnp.where((hbas_con != _NO_CONVECTION)[:, None], fmin_gf10(top, hbas_con[:, None]), top)
@@ -612,7 +615,7 @@ def modified_cloud_cover(cfg: IconNwpDiagnosisConfig, clc, pres, pres_sfc):
     base = (c - _CLC_SIGNIFICANT) / step * (pres[:, 1:] - p) + p            # where the cover falls to 0.5 under each level
     base = jnp.concatenate([base, pres_sfc[:, None]], axis=1)
     cosine = _cos(_COS_FACTOR * (base - _P_BASE_MAX))
-    reduced = sw.pos(fmax_gf10(cosine, 0.0), cosine, 1.0)
+    reduced = sw.pos(fmax_gf10(cosine, 0.0), cosine, 1.0)                   # and at 600 hPa the cosine is 1 with slope 0: no corner
     reduced = jnp.where(base < _P_BASE_MIN, 0.0, jnp.where(base < _P_BASE_MAX, reduced, 1.0))
     cover, _ = jax.lax.scan(lambda a, x: (_larger(sw, a, x), None), jnp.zeros_like(pres_sfc), clc.T)
     return jnp.sum(lowest * reduced, axis=1) * cover

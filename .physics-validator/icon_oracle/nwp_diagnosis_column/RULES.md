@@ -117,7 +117,7 @@ change the comparison fails in exactly the listed calls. "Fails if" is the known
 
 | id | Fortran pattern (lines) | guard | JAX emission | evidence, and when it fails |
 |---|---|---|---|---|
-| D1 | `MAX` / `MIN` with two arguments: 43 compiled instructions in `mo_nwp_diagnosis.f90` (without the dead arm; its variant build has 12 more, the gust functions of `mo_util_phys.f90` 7) | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site | `icon_switches.fmax_gf10` / `fmin_gf10(destination, source)` at each of the port's 31 sites (repeated statements share one), order from `banked/minmax_sites.txt` | swapping one site at a time (`--sites`, job 11943193): only `MAX(0, net - dif + up)` (:634, :675, :680, :848, :888, :893, one line of the port) is observable, by 8 calls (+0 / -0). The order of the other 30 rests on the disassembly alone; it matters only for signed zeros and NaN |
+| D1 | `MAX` / `MIN` with two arguments: 43 compiled instructions in `mo_nwp_diagnosis.f90` (without the dead arm; its variant build has 12 more, the gust functions of `mo_util_phys.f90` 7) | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site | `icon_switches.fmax_gf10` / `fmin_gf10(destination, source)` at each of the port's 30 sites (repeated statements share one; 31 in stage B, before the MIN(t_g, t_s) became two tests), order from `banked/minmax_sites.txt` | swapping one site at a time (`--sites`, job 11943193): only `MAX(0, net - dif + up)` (:634, :675, :680, :848, :888, :893, one line of the port) is observable, by 8 calls (+0 / -0). The order of the others rests on the disassembly alone; it matters only for signed zeros and NaN |
 | D2 | `time_avg(old, new, w)` (`mo_statistics.f90` :2544) | real(8) | `(1 - w) * old + w * new` | mutant "average as old + w (new - old)" |
 | D3 | `x * r_sim_time`, `r_sim_time = 1 / MAX(1e-6, t)` (:167) | | multiply by the reciprocal | `stat_*` |
 | D4 | `MERGE(a, b, mask)` (:399, :1366) | no side effects in the arguments | `jnp.where` | `stat_*_all`, `moist_*` |
@@ -455,9 +455,22 @@ Round 2 (codex on commit 3aa0f18f6a, job 11945016; answers in `reviewC2_*`): the
 | finding | by | settled |
 |---|---|---|
 | dry top: the smooth form let a stopped parcel cool on; lifted through 26 km it passes the pole of the saturation curve (35.86 K), overflow and NaN derivatives from a level that does not count | codex | true for such a grid (in ICON the search ends near 4.5 km); the parcel keeps its temperature where its weight is 0, as in ICON; new test in both precisions, it fails without the change |
-| direct shortwave in float32: the squares of fluxes of 1e-25 W/m2 are 0, the norm too, and a negative residual comes out | codex | true; `jnp.hypot`, which scales first; new test, it fails without the change |
+| direct shortwave in float32: the squares of fluxes of 1e-25 W/m2 are 0, the norm too, and a negative residual comes out | codex | true; `jnp.hypot` first, whose derivative overflows there (round 3), so now a floor of (1e-10 W/m2)^2 under the root; new test of value and derivative, it fails with either earlier form |
 | evidence cites a job in which one test had failed | codex | true; the table names the jobs on the final commit now |
 | the comment on the mutants still wrong for the second one; "all made" in S15 too strong; dry-top gap within a layer 200 m, not 180 m | codex | reworded |
+
+Round 3 (codex on commit b74b0a89f2, job 11945131, `reviewC3_codex.out`): the points of round 2 settled; FIX for the derivative of `jnp.hypot` in float32 (row above); a call that mixes float64 temperature with float32 humidity
+fails in the scan of the dry parcel: true, the docstring asks for one floating-point type now.
+
+GLM on the code of commit b0029dd877 (`reviewC1_glm.answer.txt`; it answered after round 3): SHIP.
+
+| finding | settled |
+|---|---|
+| docstring rate of the freezing rain | corrected before (codex round 1) |
+| the test that a gap belongs to its width would pass if an arm were missing in the table | no: `rec[f]` raises `KeyError` then; an output missing in an arm means "no gap", and the table itself is compared key by key |
+| 0 C level: weight 0 at a crossing in float32 for T 1e-21 K below 0 C | cannot occur: temperatures are in K, neighbouring float32 numbers there are 3e-5 K apart, the weight is 3e-7 |
+| the corner of the cosine at 200 hPa is not named in the docstring | added |
+| the join at 600 hPa is C1 only because the cosine is 1 with slope 0 there | comment added |
 
 The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 

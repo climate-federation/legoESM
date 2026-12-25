@@ -205,7 +205,7 @@ MUTANTS = {     # what: (text in the port, its replacement, the calls that must 
     "freezing rain limit one ulp up": (
         "_T_FREEZING_RAIN = _TMELT - 0.5", f"_T_FREEZING_RAIN = {_up('_TMELT - 0.5')}", "stat_avg_all stat_acc_all chain_1_statistics"),
     "direct shortwave, MAX operands swapped": (
-        "fmax_gf10(x, 0.0), x, jnp.hypot(", "fmax_gf10(0.0, x), x, jnp.hypot(", _DIRECT),
+        "fmax_gf10(x, 0.0), x, jnp.sqrt(", "fmax_gf10(0.0, x), x, jnp.sqrt(", _DIRECT),
     "interval complete only after its end": (">= interval", "> interval", "gusts_3_t480"),
     "mountain mask limit one ulp up": (
         "_MASK_MIN, _MASK_RANGE = 0.25,", f"_MASK_MIN, _MASK_RANGE = {_up(0.25)},",
