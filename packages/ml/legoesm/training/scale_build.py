@@ -739,7 +739,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "semi_implicit", "si_T_ref", "si_alpha", "si_substeps", "sponge_sigma",
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
-    "frictional_heating", "segment_remat", "dycore",
+    "frictional_heating", "segment_remat", "dycore", "speedy_match_smoothing_step_s",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -1060,6 +1060,11 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         raise ValueError(f"unknown WB spectral dycore {dycore!r}")
     if dycore == "speedy" and cfg.mode != "physics":
         raise ValueError("WB SPEEDY is implemented for classical physics mode only")
+    # Step [s] of the spectral PE run whose smoothing (this deck's filter and
+    # hyperdiffusion) SPEEDY applies as a rate; absent = SPEEDY's own.
+    match_step = spec.get("speedy_match_smoothing_step_s")
+    if match_step is not None and dycore != "speedy":
+        raise ValueError("spectral.speedy_match_smoothing_step_s needs dycore: speedy")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1074,7 +1079,10 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             # isothermal 300 K semi-implicit reference (max(1, sigma) = 1; gamma
             # still sets the orographic diffusion correction) and a stronger
             # filter: with SPEEDY's own values 900 s runs with CAM6 physics blew up
-            rob=0.2, tref_surface=300.0, tref_sigma_floor=1.0)
+            rob=0.2, tref_surface=300.0, tref_sigma_floor=1.0,
+            pe_smoothing=None if match_step is None else (
+                float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
+                pe_config.spectral_filter_strength, pe_config.spectral_filter_order))
         speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state

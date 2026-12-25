@@ -80,6 +80,7 @@ from legoesm.core.field import Field
 from legoesm.grids.gaussian import (
     GaussianGrid,
     create_gaussian_grid,
+    exponential_spectral_filter,
     sh_analysis,
     sh_analysis_3d,
     sh_synthesis,
@@ -177,6 +178,12 @@ class SpeedyDycoreConfig(NamedTuple):
     # None (default) = True unless speedy_mean_lnps_invariant (faithful
     # SPEEDY, kept bit-identical); True with it is refused (two invariants).
     mass_diagnostic_lnps_mean: bool | None = None
+    # None = SPEEDY's own del^(2 npowhd) (``thd``, ``thdd``).  Otherwise
+    # ``(step_s, hyperdiff_coeff, hyperdiff_order, filter_strength,
+    # filter_order)`` of the spectral PE core: vor, T and div get the
+    # per-second rate that removes what its exponential filter times
+    # hyperdiffusion removes in one ``step_s``; ``thd`` / ``thdd`` are unused.
+    pe_smoothing: tuple[float, float, int, float, int] | None = None
 
     @property
     def mass_diagnostic_n0(self) -> bool:
@@ -323,6 +330,35 @@ def speedy_geopotential(T, phis, ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
     return phi
 
 
+def pe_smoothing_rate(grid: GaussianGrid, smoothing) -> np.ndarray:
+    """``(n_sh,)`` rate r [1/s] (>= 0; 0 at n = 0, so global means are kept)
+    for ``SpeedyDycoreConfig.pe_smoothing``: a backward-implicit step of
+    ``step_s`` keeps ``1 / (1 + r step_s)``, set equal to the fraction the
+    spectral PE's per-step filter and hyperdiffusion keep.
+
+    A leapfrog step damps over ``2 dt``, so the match is exact when ``2 dt ==
+    step_s`` (SPEEDY at 900 s for a 1800 s spectral PE).  Over any other
+    interval, the two startup steps included, the same r damps by
+    ``1 / (1 + r interval)``, which is not ``keep ** (interval / step_s)``."""
+    step_s, coeff, order, strength, filter_order = smoothing
+    if not (math.isfinite(step_s) and step_s > 0):
+        raise ValueError(f"pe_smoothing step must be positive, got {step_s!r}")
+    if not (math.isfinite(coeff) and coeff >= 0 and 0 <= strength <= 1):
+        raise ValueError("pe_smoothing needs a finite hyperdiff_coeff >= 0 and a "
+                         f"filter strength in [0, 1], got {coeff!r}, {strength!r}")
+    if order < 1 or filter_order < 1:  # order 0 would damp the global mean
+        raise ValueError(f"pe_smoothing orders must be >= 1, got {order!r}, {filter_order!r}")
+    ls = np.asarray(grid.ls, np.float64)
+    keep = np.exp(-coeff * (ls * (ls + 1.0) / float(grid.radius) ** 2) ** order * step_s)
+    if strength > 0:  # the spectral PE runs no filter at strength 0
+        keep = keep * exponential_spectral_filter(
+            ls, float(grid.n_max), order=filter_order, cutoff_fraction=strength, xp=np)
+    if keep.min() < np.finfo(np.float64).tiny:
+        raise ValueError("pe_smoothing removes the shortest waves completely in one "
+                         "step: no finite rate matches it")
+    return (1.0 / keep - 1.0) / step_s
+
+
 def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
                      cfg: SpeedyDycoreConfig) -> SpeedyOperators:
     """Precompute SPEEDY's static operators (all fp64)."""
@@ -375,10 +411,15 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
     elap = ls * (ls + 1.0) / float(ntr * (ntr + 1))
     a = float(grid.radius)
     l_all = np.arange(grid.n_max + 1, dtype=np.float64)
+    if cfg.pe_smoothing is None:
+        dmp = elap ** cfg.npowhd / (cfg.thd * 3600.0)
+        dmpd = elap ** cfg.npowhd / (cfg.thdd * 3600.0)
+    else:
+        dmp = dmpd = pe_smoothing_rate(grid, cfg.pe_smoothing)
     return base._replace(
         XD=XD,
-        dmp=f64(elap ** cfg.npowhd / (cfg.thd * 3600.0)),
-        dmpd=f64(elap ** cfg.npowhd / (cfg.thdd * 3600.0)),
+        dmp=f64(dmp),
+        dmpd=f64(dmpd),
         dmps=f64(elap / (cfg.thds * 3600.0)),
         eig=f64(ls * (ls + 1.0) / a ** 2),
         eig_l=f64(l_all * (l_all + 1.0) / a ** 2),

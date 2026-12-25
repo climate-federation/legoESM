@@ -156,6 +156,23 @@ def test_speedy_opt_in_factory_keeps_history_between_leads(monkeypatch):
         build_mode_components(_cfg('physics'), _yml(n_max=3, dycore='speeedy'))
 
 
+def test_speedy_matched_smoothing_key_reaches_the_solver():
+    from legoesm.training.scale_build import build_mode_components
+
+    def smoothing(**spec):
+        _, _, _, params, make_seg, _, _ = build_mode_components(
+            _cfg('physics'), _yml(n_max=3, **spec))
+        return make_seg(params).dycore_config.pe_smoothing
+
+    deck = dict(hyperdiff_coeff=1e15, hyperdiff_order=3,
+                spectral_filter_strength=0.02, spectral_filter_order=6)
+    assert smoothing(dycore='speedy', **deck) is None
+    assert smoothing(dycore='speedy', speedy_match_smoothing_step_s=1800,
+                     **deck) == (1800.0, 1e15, 3, 0.02, 6)
+    with pytest.raises(ValueError, match='needs dycore: speedy'):
+        smoothing(speedy_match_smoothing_step_s=1800)
+
+
 def test_spectral_state_to_carry_roundtrip():
     """carry -> spectral -> carry recovers the physical fields (SH round-trip
     on band-limited-ish smooth inputs) and passes tracers through exactly."""
