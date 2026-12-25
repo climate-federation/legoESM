@@ -22,7 +22,7 @@ of CLAUDE.md RULE 5 is not there yet.
 Single precision, measured on the synthetic columns of the bank (O2 columns from 1.6e12 per cm2): the Schumann-Runge
 heating is off by up to 0.35 %, because ICON's form of the continuum term, ``(exp + exp - exp) / n2``, cancels at small
 slant columns, and it is meaningless far below them; extreme UV and NO are off by up to 6e-6, and extreme-UV values of at
-most 1.1e-23 K/s become 0.
+most 1.1e-23 K/s become 0.  Inputs below the range of float32 are 0 (a column with cos_zenith = 1e-300 counts as dark).
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,

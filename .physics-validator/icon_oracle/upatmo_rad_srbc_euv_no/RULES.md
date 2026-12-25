@@ -223,7 +223,7 @@ Spans are in the T table above. "Caught" = planted change of `compare_port.py --
 
 ### Evidence
 
-Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. All jobs but the rule checks ran on commit aabc5fcc22; module, comparison script and test are unchanged since.
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. All jobs but the rule checks ran on commit aabc5fcc22; since then only the module's docstring and this file changed.
 
 | job | what | decisive line |
 |---|---|---|
@@ -233,7 +233,7 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_e
 | 11942924 | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines, table below |
 | 11942925 (g209) | the test file | `44 passed` |
 | 11942926 (g161) | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | `INDICATOR np.log10(float32 2.24) = 0.350248`, `44 passed` |
-| 11942815 (commit e3e7f08b54, same module) | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+| 11942815 (commit e3e7f08b54, same module) | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 4), not in a file of this branch |
 
 The 140 arrays are 6 tables, 44 calls of the Schumann-Runge routine, 36 of the extreme-UV routine, 42 flux vectors (39 + 3) and 12 calls of the NO routine; the 9 refused calls are 4 + 3 + 2 with
 an invalid solar option; the 3 accepted ones are extreme-UV calls of `euv_errors` with a valid solar option (two with an invalid orbit), for which ICON's tendency is undefined or not banked. ICON's banked error codes are
@@ -374,9 +374,13 @@ difference in digits, signs, units, thresholds or order.
 | the run without XLA could keep an XLA operation if `icon_switches` changed | GLM | the script stops unless the result is a numpy array. That sees only the end of the chain; what the module calls is `jnp`, `lax.scan`, the three hooks and `fmax_gf10`, all four replaced |
 | the exemption used the default efficiency, not the call's | GLM | uses the call's |
 | the run without XLA stops with an error at a pressure of 0 or below | GLM | not changed: an error is not a pass, and the bank holds positive pressures only |
+| `icon_euv_flux_sq` checks the cycle, which ICON's routine does not have | GLM | kept, now stated under "Differences of interface" |
 | "accepted" was concluded from any ValueError that is not about an option (round B2) | codex | such an error stops the script now, with a test |
 | the planted -0 changed ordinary cells too, so it did not show that the exemption refuses -0 (round B2) | codex | replaced by the test of `set_to_zero` |
 | a case with one column would stop the script; the glibc hook comes from another scheme's script; the measured numbers are not pinned | GLM | not changed: no such case; the same reuse as in other ports; measurements have no pass or fail |
+
+Round B2 on e3e7f08b54: codex (job 11942816) FIX, the two rows marked B2; GLM SHIP, with three remarks on wording. Round B3 on 8d30700eb8, the difference to B2 only (script, test, records): codex (job 11943008)
+SHIP. The module's code is the same in all of them; the remarks (float32 sentence in the docstring, items 3 and 4 of the handoff) are worked in.
 
 ## HANDOFF
 
@@ -392,7 +396,8 @@ Next, stage C (smooth default, tests, records):
 2. The hard form must stay reachable (`ICON_UPATMO_HEATING_HARD_LIMIT`, widths 0) and bitwise: `compare_port.py` builds its configuration in `config()`, the widths go there.
 3. Derivatives of the hard form that are not finite as written: `sqrt(n2)` and `/ n2` at an O2 column of 0; for dark columns mu0 is floored at 1e-10, so `n2` is 1e10 times the column, which overflows in float32 above
    3e28 per cm2. `jnp.where` evaluates both sides: check the gradient in dark columns and at small columns.
-4. F6: vote on `expm1` for the continuum term of the default (float32, and columns below about 1e12 per cm2). With it the limit at a column of 0 is finite.
+4. F6: vote on `expm1` for the continuum term of the default (float32, and columns below about 1e12 per cm2). With it the limit at a column of 0 is finite, but the
+   expression as written is still 0/0 there: a safe denominator, the limit value at 0, and a test of the gradient at exactly 0 in float64 and float32 are needed (codex, round B3).
 5. `__physics_contract__` and `__param_spec__`: two rule checks are red for the new module until they exist (`test_physics_contracts.py`, `test_param_specs.py`). `param_collector.SPEC_MODULES`: insert only after
    `legoesm.atmosphere.physics.radiation.ozone_cariolle`. The one tunable field is `euv_efficiency` (0.49; 0.366 in ICON's comment for a model without explicit NO cooling).
 6. Load helper scripts in tests under a unique module name, as the oracle test does.
