@@ -1,0 +1,100 @@
+== compute_field_omega (305-371): 0 of 20 executable lines not executed; 2 of 10 branch outcomes never taken
+  BRANCH 305#1: taken 0 |  SUBROUTINE compute_field_omega(ptr_patch, p_prog, out_var, &
+  BRANCH 328#1: taken 0 |    elev     = UBOUND(out_var,2)
+== compute_field_lpi (1130-1541): 4 of 120 executable lines not executed; 17 of 94 branch outcomes never taken
+  LINE   1194: not executed |        &     "no graupel available! Either switch off LPI output or change the microphysics scheme" )
+  LINE   1366: not executed |      CALL finish( modname//':compute_field_lpi', "allocate failed" )
+  LINE   1443: not executed |      CALL finish( modname//':compute_field_lpi', "cell_environ is not built with the right number of iterations" )
+  LINE   1506: not executed |      CALL finish( modname//':compute_field_lpi', "deallocate failed" )
+  BRANCH 1132#1: taken 0 |                                lpi, lacc )
+  BRANCH 1192#0: taken 0 (fallthrough) |    IF (.not.atm_phy_nwp_config(jg)%lhave_graupel) THEN
+  BRANCH 1364#1: taken 0 |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#2: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#5: taken 0 |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#6: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#8: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#10: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#12: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#14: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#16: taken 0 (fallthrough) |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1364#19: taken 0 |    ALLOCATE( p_nmbr_w ( nproma, nblks_c_lp), STAT=ist )
+  BRANCH 1365#0: taken 0 (fallthrough) |    IF ( ist /= 0 ) THEN
+  BRANCH 1442#0: taken 0 (fallthrough) |    IF ( p_int%cell_environ%max_nmbr_iter /= 1 ) THEN
+  BRANCH 1504#0: taken 0 (fallthrough) |    DEALLOCATE( p_nmbr_w, STAT=ist )
+  BRANCH 1505#0: taken 0 (fallthrough) |    IF ( ist /= 0 ) THEN
+  BRANCH 1541#0: taken 0 (fallthrough) |  END SUBROUTINE compute_field_lpi
+== compute_field_ceiling (1610-1710): 0 of 37 executable lines not executed; 1 of 24 branch outcomes never taken
+  BRANCH 1612#1: taken 0 |                                ceiling_height, lacc )
+== compute_field_hbas_sc (1718-1774): 0 of 15 executable lines not executed; 1 of 8 branch outcomes never taken
+  BRANCH 1720#1: taken 0 |                                hbas_sc, lacc)
+== compute_field_htop_sc (1782-1837): 0 of 15 executable lines not executed; 1 of 8 branch outcomes never taken
+  BRANCH 1784#1: taken 0 |                                htop_sc, lacc)
+== compute_field_uh_max (2394-2485): 0 of 27 executable lines not executed; 1 of 18 branch outcomes never taken
+  BRANCH 2397#1: taken 0 |                                   uh_max, lacc )
+== compute_field_vorw_ctmax (2493-2571): 0 of 25 executable lines not executed; 1 of 16 branch outcomes never taken
+  BRANCH 2495#1: taken 0 |                                       vorw_ctmax, lacc )
+== compute_field_w_ctmax (2579-2629): 0 of 14 executable lines not executed; 1 of 10 branch outcomes never taken
+  BRANCH 2581#1: taken 0 |                                    w_ctmax, lacc )
+== esat_water (4043-4056): 1 of 5 executable lines not executed; 1 of 2 branch outcomes never taken
+  LINE   4053: not executed |      esat_water = 0.0_wp
+  BRANCH 4050#1: taken 0 |    IF (temp > c4les + 1e-6_wp) THEN
+== compute_field_dursun (5263-5384): 0 of 39 executable lines not executed; 11 of 48 branch outcomes never taken
+  BRANCH 5264#1: taken 0 |    &                              swflxsfc, swflx_up_sfc, swflx_dn_sfc_diff,   &
+  BRANCH 5264#3: taken 0 |    &                              swflxsfc, swflx_up_sfc, swflx_dn_sfc_diff,   &
+  BRANCH 5264#5: taken 0 |    &                              swflxsfc, swflx_up_sfc, swflx_dn_sfc_diff,   &
+  BRANCH 5265#1: taken 0 |    &                              cosmu0, dursun_thresh, dursun_thresh_width,  &
+  BRANCH 5265#3: taken 0 |    &                              cosmu0, dursun_thresh, dursun_thresh_width,  &
+  BRANCH 5266#1: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+  BRANCH 5266#3: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+  BRANCH 5266#5: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+  BRANCH 5266#7: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+  BRANCH 5266#9: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+  BRANCH 5266#11: taken 0 |    &                              dursun_m, dursun_r, zsct, pres, twater, lacc)
+== compute_updraft_duration (5386-5473): 0 of 32 executable lines not executed; 3 of 22 branch outcomes never taken
+  BRANCH 5386#1: taken 0 |  SUBROUTINE compute_updraft_duration(ptr_patch, w, wdur, wup_mask)
+  BRANCH 5386#3: taken 0 |  SUBROUTINE compute_updraft_duration(ptr_patch, w, wdur, wup_mask)
+  BRANCH 5386#5: taken 0 |  SUBROUTINE compute_updraft_duration(ptr_patch, w, wdur, wup_mask)
+== compute_field_wshear (5555-5610): 0 of 18 executable lines not executed; 3 of 22 branch outcomes never taken
+  BRANCH 5555#1: taken 0 |  SUBROUTINE compute_field_wshear( ptr_patch, p_metrics, u_or_v, wshear_heights, wshear )
+  BRANCH 5555#3: taken 0 |  SUBROUTINE compute_field_wshear( ptr_patch, p_metrics, u_or_v, wshear_heights, wshear )
+  BRANCH 5555#5: taken 0 |  SUBROUTINE compute_field_wshear( ptr_patch, p_metrics, u_or_v, wshear_heights, wshear )
+== compute_field_lapserate (5617-5726): 0 of 43 executable lines not executed; 1 of 36 branch outcomes never taken
+  BRANCH 5617#1: taken 0 |  SUBROUTINE compute_field_lapserate( ptr_patch, p_metrics, p_diag, pu, pl, lapserate )
+== compute_field_srh (5737-5920): 0 of 46 executable lines not executed; 9 of 42 branch outcomes never taken
+  BRANCH 5738#1: taken 0 |       z_up_srh, z_up_meanwind, z_low_shear, z_up_shear, dz_shear, &
+  BRANCH 5739#1: taken 0 |       srh )
+  BRANCH 5770#1: taken 0 |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#2: taken 0 (fallthrough) |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#4: never executed |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#5: never executed |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#9: taken 0 |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#11: taken 0 |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+  BRANCH 5770#12: taken 0 (fallthrough) |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
+== vert_integral_vec_1d (5933-5996): 4 of 24 executable lines not executed; 12 of 34 branch outcomes never taken
+  LINE   5958: not executed |      h_offset(:) = 0.0_wp
+  LINE   5989: not executed |      DO i = istart, iend
+  LINE   5990: not executed |        IF (dz_layer(i) > 1e-20_wp) THEN
+  LINE   5991: not executed |          fint(i) = fint(i) / dz_layer(i) * (zup-zlow)
+  BRANCH 5933#1: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+  BRANCH 5933#3: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+  BRANCH 5933#5: taken 0 |  SUBROUTINE vert_integral_vec_1d (istart, iend, kstart, hhl, f, zlow, zup, fint, &
+  BRANCH 5955#1: taken 0 |    IF (l_agl) THEN
+  BRANCH 5958#0: never executed |      h_offset(:) = 0.0_wp
+  BRANCH 5958#1: never executed |      h_offset(:) = 0.0_wp
+  BRANCH 5983#1: taken 0 |        IF (dz_layer(i) > 1e-20_wp) THEN
+  BRANCH 5987#0: taken 0 (fallthrough) |    ELSE IF (l_rescale_to_full_thickness) THEN
+  BRANCH 5989#0: never executed |      DO i = istart, iend
+  BRANCH 5989#1: never executed |      DO i = istart, iend
+  BRANCH 5990#0: never executed |        IF (dz_layer(i) > 1e-20_wp) THEN
+  BRANCH 5990#1: never executed |        IF (dz_layer(i) > 1e-20_wp) THEN
+== compute_field_visibility (6044-6299): 0 of 76 executable lines not executed; 1 of 30 branch outcomes never taken
+  BRANCH 6044#1: taken 0 |  SUBROUTINE compute_field_visibility(ptr_patch, p_prog, p_prog_rcf, p_diag, prm_diag, jg, vis_out, lacc)
+== compute_field_inversion_height (6306-6387): 0 of 26 executable lines not executed; 1 of 8 branch outcomes never taken
+  BRANCH 6306#1: taken 0 |  SUBROUTINE compute_field_inversion_height(ptr_patch,jg,p_metrics,p_prog,p_diag,prm_diag,inv_height)
+== inversion_height_index (848-942): 0 of 33 executable lines not executed; 5 of 30 branch outcomes never taken
+  BRANCH 848#1: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
+  BRANCH 848#3: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
+  BRANCH 848#5: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
+  BRANCH 848#7: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
+  BRANCH 849#1: taken 0 |                      &             k_inversion,k_ent_zone,lacc)
+RESULT uncovered: 9 lines and 72 branch outcomes in 18 routines
