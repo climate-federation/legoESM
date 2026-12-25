@@ -268,6 +268,13 @@ def test_float32_values_and_forward_derivatives_are_finite(call):
         assert np.isfinite(np.asarray(out)).all() and np.asarray(out).any()
 
 
+def test_slope_of_phi_is_finite_at_any_size():
+    """float32, also beyond the columns of the bank: there the series, which is not used, overflows"""
+    x = jnp.asarray([0.0, 1e-30, 2.9e-3, 3.1e-3, 1.0, 1e10, 1e20, 1e30], jnp.float32)
+    g = np.asarray(jax.vmap(jax.grad(iu._phi))(x))
+    assert g[0] == -0.5 and np.isfinite(g).all() and (np.diff(g) >= 0.0).all() and (g <= 0.0).all()
+
+
 def test_slope_of_a_huge_slant_column():
     """2e28 molecules per cm2, a listed column: the heating is about proportional to cos_zenith, so its slope is not small.  float64 has
     it; in float32 it is 0, as the docstring says, because the slope of the slant column (1e38) is next to the largest number."""

@@ -16,7 +16,6 @@ import sys
 MODULE = pathlib.Path("packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py")
 TESTS = "tests/atmosphere/test_icon_upatmo_heating_smooth.py"
 EXACT = "test_values_and_derivatives_against_100_digits"
-FINITE = "test_vjp_is_finite_in_every_banked_column"
 
 
 def hard(field, *sites):
@@ -53,7 +52,7 @@ MUTANTS = {
         exact("O2 column 1e+19", dtype="float32")),
     "series: a wrong factor": ("1.0 - s / 4", "1.0 - s / 5", exact("phi join below")),
     "no series": ("small = x < _PHI_SERIES", "small = x == 0.0", exact("O2 column 1e+08")),
-    "series of a huge argument": ("jnp.where(small, x, 0.0)", "x", [f"{FINITE}[srbc_edges/norm-float32]"]),
+    "series of a huge argument": ("jnp.where(small, x, 0.0)", "x", ["test_slope_of_phi_is_finite_at_any_size"]),
     "quotient at 0": ("jnp.where(small, 1.0, x)", "x", exact("O2 column 0e+00")),
     "square root at 0": ("thick = fmax_gf10(n2, _SRB_N2)", "thick = n2", exact("O2 column 0e+00")),
     "slope of the slant column not cut": ("jax.lax.stop_gradient(n2))", "n2)", ["test_float32_values_and_forward_derivatives_are_finite[srbc_edges/norm]"]),

@@ -44,10 +44,10 @@ to 1e22 per cm2, the ends and the middle of every band): values within 5e-16 (fl
 Single precision has less range.  Extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a column with
 cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.
 
-Derivatives through the slant O2 column are 0 where ``column_o2 / cos_zenith**2``, the size of the slant column's own slope, is
-above 1e-6 of the largest number of the dtype: 3.4e32 in float32 (the sun within 4e-6 of the horizon at 100 Pa, 1e-4 at the
-surface), never in practice in float64.  Without this an overflow turns forward-mode derivatives into NaN.  The value of the
-heating is not touched.
+Derivatives through the slant O2 column are 0 where ``column_o2 / mu0**2``, the size of the slant column's own slope (``mu0``:
+cos_zenith with its floor), is above 1e-6 of the largest number of the dtype: 3.4e32 in float32 (the sun within 4e-6 of the
+horizon at 100 Pa, 1e-4 at the surface), never in practice in float64.  Without this an overflow turns forward-mode
+derivatives into NaN.  The value of the heating is not touched.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
