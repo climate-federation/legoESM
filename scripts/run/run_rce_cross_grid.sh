@@ -29,11 +29,8 @@ DIAG_DAYS=${3:-1}
 # does not support `declare -A` associative arrays). Each entry is
 # "<grid_type>:<resolution>:<discretization>:<output_folder>[:<dt_s>]".
 # lat-lon needs an explicit timestep: 75 s ran 30 days at n32 (#2970).
-# iter-26
-# codex HIGH: --discretization is REQUIRED for non-cubed grids;
-# run_rce.py's default cdgrid is rejected for latlon/voronoi/gaussian.
+# No cube row: run_rce.py refuses the cube (#3101).
 GRID_TABLE=(
-    "cubed_sphere:24:cdgrid:cubed_sphere"
     "latlon:32:latlon_cgrid:latlon:75"
     "voronoi:4:mpas:icosahedral"
     "gaussian:21:spectral:spectral"
