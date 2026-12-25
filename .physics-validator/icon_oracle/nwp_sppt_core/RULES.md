@@ -136,10 +136,30 @@ Remarks on the harness that came with the votes, and what was done:
 | GLM | RISK: `configure_sppt` may keep state between calls | refuted: the tables in the opposite order give the same bytes (`selftest`) |
 | GLM | RISK: `start_block` must be allocated | it has fixed bounds in the stub |
 
+First check of the finished harness by codex (commit 26581d241e, job 11949303, verdict FIX), and what was done:
+
+| remark | outcome |
+|---|---|
+| BUG: the chain's u and v fast tendencies were filled in all 24 columns; ICON copies them inside the index range only | fixed: NaN outside, as for the other fast tendencies |
+| RISK: the oracle and r8 libraries are the same file, so the precision control says little | stated under O3; a planted function with a default-real literal shows that the flag changes code (`RESULT planted default-real literal: code DIFFERS`) |
+| RISK: equal results under two presets do not prove that no unset variable is read | wording narrowed: no banked RESULT depends on one |
+| RISK: no taper without a zero level; a port that always zeroes the first level would pass | case `taper_all_ones` |
+| RISK: subnormal cases cannot be compared by flushing the outputs alone | ICON's results in the processor mode of XLA are banked as `flushed_*` (vote B1) |
+| NIT: seed 10 unused | the seeds are 1-9 and 11-15 in the bank, 20 and 21 in `selftest` |
+
+Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
+
+| question | options | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 numbers below 2.2e-308 | A cases of their own, both sides flushed after the fact; B no such cases; C cases of their own, compared with ICON run in the same processor mode | A, then C | GLM_B1 | C | C |
+| B2 generator settings (seeds, factors 1e-280 and 1e-305, sizes, control builds) | A accept; B change | A, then B | GLM_B2 | B: the settings stay; add the all-ones taper and a planted precision violation | B |
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
   pushes and moves the job tree; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
-- Stage A: job 11949288 at commit 0122a49b24 wrote the bank; every control `BITWISE` (20 files, 174 arrays), `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
-- Open: one codex and GLM check of the finished harness (prompts `checkA_*.md` in the log directory).
-- Next: stage B.
+- Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949320 at 6c98e05460 made it again from the committed files: `RESULT compare fix_oracle vs fixtures: 21 files, 182 arrays, BITWISE`,
+  all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
+- Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
+  writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
+- Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).
