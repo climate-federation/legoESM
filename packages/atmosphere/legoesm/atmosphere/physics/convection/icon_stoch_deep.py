@@ -87,7 +87,7 @@ class IconStochDeepOutput(NamedTuple):
 
 
 def _require_x64(name):
-    if not jax.config.read("jax_enable_x64"):
+    if not jax.config.jax_enable_x64:
         raise ValueError(f"{name} computes in float64 and needs jax_enable_x64")
 
 
@@ -154,14 +154,16 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     """``deep_stoch_sde`` (:48): one step of the cloud ensemble.
 
     ``mass_flux_bulk`` [kg/m2/s] cloud-base mass flux of the bulk closure, ``ktype`` convection type (1 = deep), ``cell_area``
-    [m2], ``cloud_number`` [1/m2] and ``cloud_mass_flux`` [kg/m2/s] the state, all ``[...]``; ``u[..., K]`` uniform numbers, K = 5120 in
+    [m2], ``cloud_number`` [1/m2] and ``cloud_mass_flux`` [kg/m2/s] the state, all ``[...]`` or scalar; ``u[..., K]`` uniform numbers, K = 5120 in
     ICON; births and deaths are reduced to K - 100 clouds in all (T11).  ``dt`` [s].  Fluxes are positive upward."""
     _require_x64("icon_deep_stoch_sde")
     n_u = u.shape[-1]
     if n_u <= _K_FLUX:
         raise ValueError(f"u needs more than {_K_FLUX} numbers per cell, got {n_u}")
     dtype = jnp.result_type(cloud_number)
-    mfb, area, number, flux, u = (jnp.asarray(x, jnp.float64) for x in (mass_flux_bulk, cell_area, cloud_number, cloud_mass_flux, u))
+    u = jnp.asarray(u, jnp.float64)
+    mfb, area, number, flux = (jnp.broadcast_to(jnp.asarray(x, jnp.float64), u.shape[:-1])
+                               for x in (mass_flux_bulk, cell_area, cloud_number, cloud_mass_flux))
     mean_mf, tau = config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s
     deep = jnp.asarray(ktype) == _DEEP
     rdxy = 1.0 / area

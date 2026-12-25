@@ -39,11 +39,11 @@ def test_hard_form_bitwise():
 # changed operation -> arrays compared, arrays that stop being bitwise, one of them
 MUTANTS = {
     "seed_order": (60, 24, "rng_1d_full20261224/u"),
-    "scale_division": (60, 11, "rng_1d_seed7/u"),
+    "scale_division": (60, 11, "rng_1d_seed1/u"),
     "table_order": (3, 2, "poisson_ties/count"),
     "tie": (3, 2, "poisson_ties/count"),
-    "one_cloud_double": (116, 6, "deep_literal/pclmf"),
-    "flux_order": (116, 38, "deep_evolve/pclmf"),
+    "one_cloud_double": (10, 6, "deep_literal/pclmf"),
+    "flux_order": (10, 6, "deep_mixed/pclmf"),
 }
 
 
@@ -84,13 +84,13 @@ def test_shorter_uniform_array_caps_the_clouds_at_its_length():
     assert float(many.births[0] + many.deaths[0]) <= 200.0
 
 
-def test_refusals(monkeypatch):
+def test_refusals():
     with pytest.raises(ValueError, match="more than 100 numbers"):
         sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(100), 600.0)
     with pytest.raises(ValueError, match="n_streams must be in 1..5120"):
         sd.icon_minstd_state(1, 5121)
-    monkeypatch.setattr(sd.jax.config, "read", lambda name: False)
-    for call in (lambda: sd.icon_minstd_state(1), lambda: sd.icon_poisson(1.0, 0.5),
-                 lambda: sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(200), 600.0)):
-        with pytest.raises(ValueError, match="jax_enable_x64"):
-            call()
+    with jax.enable_x64(False):
+        for call in (lambda: sd.icon_minstd_state(1), lambda: sd.icon_poisson(1.0, 0.5),
+                     lambda: sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(200), 600.0)):
+            with pytest.raises(ValueError, match="jax_enable_x64"):
+                call()

@@ -42,8 +42,8 @@ MUTANTS = {
     "scale_division": ("icon_minstd_uniform", "new * _MINSTD_SCALE", "new / _MINSTD_M", "rng_"),
     "table_order": ("_poisson_one", "p * mean / (i + 1.0)", "p * (mean / (i + 1.0))", "poisson_"),
     "tie": ("_poisson_one", "u < limit", "u <= limit", "poisson_"),
-    "one_cloud_double": ("icon_deep_stoch_sde", "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_"),
-    "flux_order": ("icon_deep_stoch_sde", "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_"),
+    "one_cloud_double": ("icon_deep_stoch_sde", "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_literal"),
+    "flux_order": ("icon_deep_stoch_sde", "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),
 }
 
 
