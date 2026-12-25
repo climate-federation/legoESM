@@ -64,8 +64,8 @@ _sin = jnp.sin
 _cos = jnp.cos
 
 # --- parameters of mo_stoch_pattern_generator.f90 ---
-_N_MAX = 250                              # nmaxwave (:65): largest wave number
-_MAX_SCALES = 5                           # smax (:66)
+_N_MAX = 250                              # nmaxwave (:66): largest wave number
+_MAX_SCALES = 5                           # smax (:67)
 _NSTEP_MAX = 10                           # :176
 _STEPS_PER_TIME_SCALE = 4.0               # :176
 _SKIP_THRESHOLD = np.float32(1.0e-16)     # :464
@@ -75,8 +75,8 @@ _PI4 = _PI1 * np.float32(4.0)
 _PI8 = _PI1 * np.float32(8.0)
 _RPI_2 = 2.0 / math.pi                    # rpi_2 of mo_math_constants
 # --- mo_math_legendre.f90 ---
-_SCALE = 1.0e-280                         # scalef (legendre:174)
-_SQRT_4PI = math.sqrt(4.0 * math.pi)      # sqr4pi (legendre:43)
+_SCALE = 1.0e-280                         # scalef (legendre:173)
+_SQRT_4PI = math.sqrt(4.0 * math.pi)      # sqr4pi (legendre:44)
 
 
 class IconStochPatternConfig(NamedTuple):
@@ -158,7 +158,7 @@ def _ordered_sum(x):
 
 
 def _scale_parameters(config, j, dtime, nstep, reference_length_m):
-    """kappaT, tau_spg, phi of scale ``j`` (:195-198)."""
+    """kappaT, tau_spg, phi of scale ``j`` (:193-198)."""
     ratio = config.length_scale_m[j] / reference_length_m
     kappa = _sp(ratio * ratio) * _sp(0.5)
     tau = _sp(config.time_scale_s[j])
@@ -166,7 +166,7 @@ def _scale_parameters(config, j, dtime, nstep, reference_length_m):
 
 
 def _degree_spectrum(kappa, variance, phi):
-    """sigma_n for n = 1 .. 250, Palmer et al. (2009) eqs. 17 and 18 (:224-230)."""
+    """sigma_n for n = 1 .. 250, Palmer et al. (2009) eqs. 17 and 18 (:223-230)."""
     n = jnp.arange(1, _N_MAX + 1, dtype=jnp.float32)
     total = _ordered_sum((2 * n + 1) * _exp(-(kappa * n * (n + 1))))
     fzero = jnp.sqrt(_sp(variance) * (1 - phi * phi) / (2 * total))
@@ -174,7 +174,7 @@ def _degree_spectrum(kappa, variance, phi):
 
 
 def _fourier_spectrum(kappa, variance, phi, nend):
-    """g(n, m) for n, m = 1 .. nend, m fastest, Berner et al. (2015) eq. A4 (:211-219, :305)."""
+    """g(n, m) for n, m = 1 .. nend, m fastest, Berner et al. (2015) eq. A4 (:210-218, :305)."""
     square = np.arange(1, nend + 1) ** 2
     k2 = _sp((square[:, None] + square).reshape(-1))
     total = _ordered_sum(_exp(-(_PI8 * kappa * k2)))
@@ -286,7 +286,7 @@ def _times(r, real, imag):
 
 
 def icon_stoch_pattern_init(setup, spectrum, uniforms, ntime=0):
-    """First coefficients (:286-331).  A second init in one run keeps the counter: pass ``carry.ntime``."""
+    """First coefficients (:288-331).  A second init in one run keeps the counter: pass ``carry.ntime``."""
     real, imag = _times(spectrum.first, *_normals(setup, uniforms))
     return IconStochPatternCarry(real, imag, jnp.asarray(ntime, jnp.int32))
 
@@ -360,8 +360,8 @@ def icon_plmon(lmax, z, csphase=1, cnorm=0):
 
 
 def icon_stoch_pattern_basis(setup, lat, lon):
-    """Waves at cells with latitude and longitude ``lat``, ``lon`` [rad] (:454-456, :477-480, and the sines and
-    cosines of :467-468, :514-515).  Coordinates must be concrete."""
+    """Waves at cells with latitude and longitude ``lat``, ``lon`` [rad] (:455-456, :479-480, and the sines and
+    cosines of :466-467, :517-518).  Coordinates must be concrete."""
     lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
     if lat.shape != lon.shape:
         raise ValueError(f"lat and lon must have one shape, got {lat.shape} and {lon.shape}")

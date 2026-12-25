@@ -1,6 +1,6 @@
 # ICON spectral stochastic pattern generator (mo_stoch_pattern_generator.f90) — ForTress rules (CLAUDE.md RULE 6)
 
-State: STAGE A (compiled oracle, banked fixtures, controls, coverage). No JAX code yet. Wired nowhere.
+State: STAGE B (hard-form JAX port, bitwise equal to the bank). The smooth default, contract and parameter spec follow in stage C. Wired nowhere.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_stoch_pattern_generator.f90` (717 lines) and
 `src/shr_horizontal/mo_math_legendre.f90` (309 lines, SHTOOLS), both compiled WHOLE and unedited with gfortran 10.2.0
@@ -57,7 +57,7 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 | T5 | sequential sums: `fsum` over n (or n, m), `spg` over pattern, scale, n, m | not associative | `lax.scan` / `cumsum`-free loop in ICON's order; a vectorised `sum` is not bitwise |
 | T6 | `EXP`, `COS`, `SIN`, `LOG` | libm calls: `expf` 5 in init, `exp` 1 in step, `cosf`/`sinf` 3/3 in the synthesis, `cosf`/`sinf`/`logf` 1/1/2 in Box-Muller (`banked/libm_calls.txt`) | glibc hooks, single AND double |
 | T7 | `SQRT` | inline (no libm call in the table) | `jnp.sqrt` |
-| T8 | subnormal single-precision spectrum and coefficients (`sph_long_underflow`: 351 of 1215 x 2 parts, 165 coefficients exactly 0; `fou_one_pattern`: 136) and subnormal Legendre values near the poles (617) | gfortran does not flush | XLA's CPU client may flush subnormals to zero: stage B has to measure it |
+| T8 | subnormal single-precision spectrum and coefficients (`sph_long_underflow`: 351 of 1215 x 2 parts, 165 coefficients exactly 0; `fou_one_pattern`: 136) and subnormal Legendre values near the poles (617) | gfortran does not flush | XLA's CPU backend does (measured, stage B): coefficients are compared with ICON run in the same processor mode; the Legendre functions are numpy and keep subnormals |
 | T9 | band: `n*sigmacoeff(n) > sigm` (first maximum), `nloc +- pmodes/2` (integer division), clipped to 1..250; `pmodes <= 0`: `nloc/3` .. 250 | depends on the namelist only | static Python integers |
 | T10 | `nstep = MAX(MIN(INT(MINVAL(ptime)/(4*dtime)),10),1)` (:176) | static; `INT` truncates | static Python integer; MINVAL over all five entries (quirk Q2) |
 | T11 | `MOD(ntime,nstep) == 0` (:374, :445) | the counter is carried; the step draws and the synthesis writes only then, otherwise the pattern array keeps its values | carry `ntime`; `spg` is INOUT |
@@ -135,6 +135,65 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_pattern_g
 - The gates can fail: see the bank gate above; and in the first run (job 11941978, 937ccd5781) the packing fixture was not seeded and every control reported it, `RESULT compare FAILED: 642 arrays of 18 cases
   equal, 3 differ`, `GATE FAILED: compare cov`, `ORACLE_JOB_FAILED`.
 
+## Stage B: the hard-form port
+
+`packages/atmosphere/legoesm/atmosphere/physics/icon_stoch_pattern.py`, one module (vote B1). Static set-up `icon_stoch_pattern_setup` (scales, step interval, band; Python numbers, so it can be a
+static argument of `jax.jit`), `icon_stoch_pattern_spectrum` (single-precision amplitudes and correlations per mode), `icon_stoch_pattern_basis` (waves at the cells); then `icon_stoch_pattern_init`,
+`icon_stoch_pattern_step`, `icon_stoch_pattern_synthesis`; kernels `icon_box_muller`, `icon_plmon`, `icon_plm_index`. ICON's module state is the carry (`real`, `imag`, `ntime`).
+
+RULE 4 search (2026-12-24, edit tree at e1a6d9b10f), `grep -rn -i -E --include='*.py'` in `packages`, `src/legoesm`: `box.?muller|complex_random|random_normals` nothing;
+`ar1|autoregress|ornstein` no field process (Bechtold's scalar multiplier is white in space); the index n(n+1)/2+m and the Legendre recursion exist only as private functions of `core/legoesm/grids/gaussian.py`
+(:702, :768, :668; not bitwise, stage A); a left-to-right sum exists as a private two-line `_seq_sum` in `turbulence/myj_wrf.py:266` and `mynnedmf_wrf.py:460` (private names must not be imported; a third two-line copy
+is in this module). Reused: `constants.R_earth` (same bits as ICON's `earth_radius`, checked in every case).
+
+### Audit records
+
+Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of `mo_math_legendre.f90`. "Compare" is `port/compare_port.py` under x64 and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp'` (job 11942637). "Mutant" = one of the eight changes the test keeps (jobs 11942552, 11942638); "sweep" = one of 30 further one-operation changes run once
+(job 11942735, `sweep.py` in the log directory): 27 were caught, the three others are named below.
+
+| rule | source span | assumptions | evidence | known failure conditions |
+|---|---|---|---|---|
+| O1 module state -> `IconStochPatternCarry`, static set-up | :67-76 | one generator per run; the namelist does not change | compare: coefficients and counter after each init and step, second init with the counter kept (`sph_reinit`) | none known |
+| O3 uniforms are an input `[pattern, 2 * sum(nlen)]` | :295, :389, :536-546 | the caller supplies float32 in [0, 1) | compare: all 44 drawing calls replayed; mutants `packing_halves`, `packing_length` (imaginary parts taken after the number of modes instead of `nlen`) | a uniform of exactly 0 in the first place of a pair (Q6); a double just below 1 rounds to 1 in single: the pair is then (0, 0) |
+| O4, T11 counter and held calls -> `lax.cond` on `ntime % nstep == 0` | :372-374, :445 | `ntime` starts at 0 | compare with NaN uniforms on the calls that do not draw; in-process test of the held calls | the counter is a 32-bit integer as in ICON |
+| T1 kinds | :69-71, :111-123, :430-434 | x64 on; without it the parts ICON computes in double are single (vote B13) | sweep: `sum_single`, `phi_init_double`, `lon_reduced_double` caught | x64 off |
+| T2 `phi` in init (single) and in the step (double, then rounded) | :198, :386 | `dtime`, time scale and `nstep` constant in time | mutant `step_phi_single` (12 arrays of `sph_five_scales_nstep3`, `sph_reinit`: only there the two numbers differ); sweep `phi_order` caught, `phi_step_order` (dt * nstep / tau in double) NOT seen: after rounding to single the numbers are the same, the order is read off the source | none known |
+| T3 real times complex, four products | :308, :320, :396, :403 | finite values equal `r*a`, `r*b` up to the sign of a zero | sweep `two_products_signs` caught (signs of zeros in `sph_long_underflow` and `fou_one_pattern`); in-process test of the sign of zero and of an infinite part | none known |
+| T4 products left to right, integers converted to single | :193-230, :305 | integers up to 125000 are exact in single | mutant `spectrum_order`; sweep: `kappa_half_first`, `fzero_sph_order`, `fzero_fou_order`, `sigma_exponent_order`, `g_exponent_order`, `first_order`, `bm_radius`, `fou_product_order`, `fou_coord_order` caught; `fou_sum_exponent_order` (`pi8 * (kappa * k2)`) NOT seen by the bank, read off the source; `sigma_half` (minus sign before or after the exact division by 2) is the same number | other wave-number limits than 250 |
+| T5 sums in ICON's order -> `lax.scan` | :210-216, :223-226, :459-473, :507-522 | | sweep `fsum_vectorised` caught (61 arrays) | none known |
+| T6 `exp`, `log`, `sin`, `cos` -> module hooks | see `banked/libm_calls.txt` | glibc functions in the comparison, chosen by the type of the argument | compare; without them 125 of 445 arrays differ (below) | another glibc: later versions may round the single-precision functions differently (the bank was made with 2.28) |
+| T7 `SQRT` | :218, :227, :308, :320, :577, legendre:214 | | compare | none known |
+| T8 subnormal numbers | all single-precision steps | x86-64 with glibc for the control | see KNOWN DIFFERENCE | see KNOWN DIFFERENCE |
+| T9 band | :233-256 | concrete numbers; computed once with the same single-precision functions | compare: `nstart`, `nend`, `nlen` of 17 cases | with XLA's own `exp` a tie between two neighbouring wave numbers could be decided differently: not seen in the 17 cases |
+| T10 `nstep` | :176 | places of the time-scale list that are not given count as 0 | compare; in-process test | none known |
+| T12 zeros outside the cell range | :458, :482 | the port has no cell range (vote B5): the comparison writes ICON's zeros | cases `*_subrange_messages` | none known |
+| T13, T14 `PlmON` -> numpy float64 | legendre:173-275 | latitude is concrete; numpy's `+ - * / sqrt` are IEEE operations, so no compiler flag matters | compare: 8 arrays, 120066 values, subnormal ones included, plain bank; mutant `plmon_factor`; sweep: `plm_f2`, `plm_f1_m0`, `plm_f2_m0`, `plm_u`, `plm_pmm`, `plm_pm1`, `plm_rescale` caught | \|argument\| > 1 raises ValueError (ICON: error status 2, which the scheme ignores) |
+| T15 (new) `PlmIndex` counts from 1 -> `icon_plm_index` from 0 | legendre:279-305 | 0 <= order <= degree (not checked) | compare: degree <= 12; mutant `plm_index` | none known |
+| T16 (new) the skip test `re > 1e-16 .OR. im > 1e-16` -> `where(..., total + term, total)` | :464 | hard form; the smooth one is stage C | mutant `skip_abs`; sweep `threshold_ge` (both instead of either), `no_skip` caught | none known |
+| T17 (new) the normals of a scale are contiguous -> slices | :536-546 | | with a gather over the modes of two scales XLA itself crashes (segmentation fault, jobs 11942466, 11942524) when `algsimp` is disabled; slices do not | not a matter of values |
+
+### Comparison (job 11942637, commit HEAD_B)
+
+`RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 445 arrays, 885646 values, 445 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode`
+
+"Bitwise" holds with glibc's `exp`, `log`, `sin`, `cos` and the XLA flags above, signs of zero included, no value exempt. Compared per case: three constants, band, step interval, time scales, box, spectrum (whole array, ICON's
+zeros outside the band), coefficients, counter and draw flag after each init and step, pattern after each synthesis; kernels: Box-Muller, packing, `PlmON` with both options, `PlmIndex`. Not compared: `set_messages`
+(messages are not ported); `out_error_short_array` (the port allocates the array itself); the other three error codes are ValueErrors (test).
+
+The module as shipped (XLA's own functions, default flags, job 11942553): 130 of 445 arrays differ, in the last bit of single precision: coefficients by at most 1.5e-7 of the largest value of their array, maps by at most 1.0e-7
+(4e-8 in absolute terms with spherical harmonics, variance 1).
+
+Test: `tests/atmosphere/test_icon_stoch_pattern_oracle.py`: `17 passed` (job 11942638), and with numpy's AVX-512 loops off (job 11942641, `INDICATOR ... 0.350248`): `17 passed`.
+Rule checks of the brief (job 11942640): `2 failed, 15648 passed, 4 skipped`; the failures are `test_no_canonical_formula_reimpl[exner_potential_temperature]` (red on main) and the physics contract of the new module, which stage C writes.
+
+### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
+
+XLA's CPU backend sets them to zero, ICON keeps them. `port/ftz_control.py` ran ICON's compiled library itself on all 17 sequences with the processor's flush-to-zero and denormals-are-zero bits set (job 11942467; repeated as a gate,
+job 11942639: `normal mode vs bank 0 values differ, flush mode changes 635 values: OK`, `banked corrections reproduced: True`). Two cases change: `sph_long_underflow` (444 coefficient parts, 3 values of `sigma`) and `fou_one_pattern` (171 and 17);
+the largest ICON value that changes is 4.3e-35. No pattern changes. The changed values are banked in `banked/ftz/` (3 kB) and the port equals them bit for bit. Without the corrections those
+arrays, and no others, differ (`--no-ftz`, job 11942475, up to the crash of T17).
+
 ## UNCOVERED (`banked/coverage.txt`)
 
 `mo_stoch_pattern_generator.f90`, 240 of 255 executable lines executed. Never executed:
@@ -182,6 +241,26 @@ Closing vote, details chosen while building (prompt `review_A2_body.md`; answers
 
 codex first voted U8 = b, asking for one correction of the bank (the message count); after it was made codex voted a.
 
+Stage B, prompt `vote_B_body.md`, answers `vote_B_glm.out`, `vote_B_codex.out` (job 11942441):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | one module `physics/icon_stoch_pattern.py`, `PlmON` included (a) / `PlmON` in `core/grids` (b) | a | a | a | a |
+| B2 | functions as listed above (a) / one per Fortran routine, recomputing everything (b) | a | a | a | a |
+| B3 | `PlmON` in numpy float64 on the host, once (a) / JAX float64 in the traced synthesis (b) | a | a | a | a |
+| B4 | sum by `lax.scan` over the modes in ICON's order (a) / matrix product (b) | a | a | a | a |
+| B5 | no cell range in the port (a) / mask argument (b) | a | a | a | a |
+| B6 | `lax.cond` on the carried counter, uniforms of held calls ignored (a) / caller decides (b) | a | a | a | a |
+| B7 | four products of real * complex (a) / two, bits exempted (b) | a | a | a | a |
+| B8 | subnormal numbers: compare with ICON run in flush-to-zero mode, nothing exempt (a) / exempt their chains (b) | a | a | a | a |
+| B9 | ValueErrors for inconsistent settings (a) / none (b) | a | a | a | a |
+| B10 | no limit where ICON overflows its local array (a) / ValueError (b) | a | a | a | a |
+| B11 | both options of `PlmON` ported (a) / left out (b) | a | a | a | a |
+| B12 | configuration = namelist entries and defaults, `n_patterns` required (a) / other (b) | a | a | a | a |
+| B13 | ICON's double parts use JAX's default float (a) / raise without x64 (b) | a | a | b | a |
+| B14 | six mutants (a) / add or drop (b) | a | a | b | a; codex's two additions (`plm_index`, `packing_length`) were adopted |
+| B15 | test file as listed (a) / other (b) | a | a | a | a, with the gradient check with respect to the variance codex asked for |
+
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
 ## Review record
@@ -204,11 +283,13 @@ Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. After it only record
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done: harness, bank, controls, coverage (jobs above), four review rounds (above). Harness and bank unchanged since 39bc4c2f9f, the commit of the last oracle job 11942137.
+- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (445 of 445 arrays bitwise, job 11942637), `port/ftz_control.py` with `banked/ftz/`, test file (17 passed, job 11942638).
+- Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
+  .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. The flush-mode gate needs the compiled library of an oracle job
+  (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
-- Next, stage B: the hard port. Inputs: namelist values, box, latitudes and longitudes (static), uniforms (array). Carry: `rcoeff`, `ntime`. Watch T2 (two kinds of `phi`), T3 (complex products), T5 (order of
-  sums), T8 (subnormal numbers: measure whether XLA flushes them), Q4 (length of the draw). glibc's single-precision `expf`, `cosf`, `sinf`, `logf` and double `exp` have to be swapped in for a bitwise comparison.
-- Stage C: one branch on traced state (:464). Test helpers must be loaded under names of their own (brief, section 10, last item).
+- Next, stage C. One branch on traced state: the skip test (:464, rule T16). Physics contract (`test_physics_contracts` is red for the module until then), parameter spec, direct unit test, flags in the JSON file. A uniform of 0 (Q6) is OPEN FOR COORDINATOR 2.
+  `sqrt(-2 log u)` has an infinite derivative at u = 1 and `sqrt(1 - phi**2)` at phi = 1; draws carry no gradient. Do not index the normals with a gather (T17).
 - Open votes: none.
 
 OPEN FOR COORDINATOR:
