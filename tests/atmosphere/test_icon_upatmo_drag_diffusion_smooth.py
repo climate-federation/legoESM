@@ -63,8 +63,8 @@ def test_gap_to_icon_per_column_is_the_recorded_one(icon_gaps, field, case):
 
 def test_every_switch_has_a_recorded_gap():
     """Each probe column sits in the band of its own switch and of no other."""
-    assert {field for field, _ in sg.PROBES.values()} == set(up.WIDTH_FIELDS)
-    for site, (field, _) in sg.PROBES.items():
+    assert {field for field, *_ in sg.PROBES.values()} == set(up.WIDTH_FIELDS)
+    for site, (field, *_) in sg.PROBES.items():
         assert [f for f in sg.DEFAULT if any(k.startswith(f"{site}:") for k in GAPS[f]["probe"])] == [field], site
 
 
@@ -72,22 +72,24 @@ def test_outside_the_bands_the_default_is_icon():
     """Bit for bit; without jit, because XLA may round two programs differently."""
     soft = {**sg.DEFAULT, "hall_expm1": False}
     with jax.disable_jit():
-        for label in ("chemheat_on", "chemheat_off"):
-            kw = banked("setup_ramp", label)
+        beside = sg.ramp_call(*(c + d for c in (70.0e3, 80.0e3) for d in (-70.0, -50.5, 50.5, 70.0)))        # just outside the two bands
+        for label, kw in (("beside", beside), *((x, banked("setup_ramp", x)) for x in ("chemheat_on", "chemheat_off"))):
             z, (a, b) = np.asarray(kw["z_mc"]), (cp.run("setup", kw, smooth=s)["effrsw"] for s in (soft, cp.HARD))
             outside = (np.abs(z - 70.0e3) >= 50.0) & (np.abs(z - 80.0e3) >= 50.0) | (label == "chemheat_off")
-            assert outside.any() and np.unique(b[outside]).size > (label == "chemheat_on")
+            assert outside.any() and np.unique(b[outside]).size > (label != "chemheat_off")
             np.testing.assert_array_equal(a[outside], b[outside])
-        for label in ("all", "levels_3_9"):
-            kw = banked("qv_update", label)
+        floor = sg.FLOOR_KG_M2
+        beside = dict(clip=sg.vapour_call([2.0e-6, 3.0e-6], [0.1, -0.975]), below=sg.vapour_call([0.985 * floor, 0.0], [0.2, 0.0]),
+                      above=sg.vapour_call([1.015 * floor, 0.0], [0.2, 0.0]))
+        for kw in (*beside.values(), banked("qv_update", "all"), banked("qv_update", "levels_3_9")):
             levels = slice(kw["istart"] - 1, kw["iend"])
             m, dm = ((np.asarray(kw[k]) * kw["airmass"])[:, levels] for k in ("qv", "ddt_qv"))
             dm, total = kw["dt_loc"] * dm, m.sum(axis=1)
             t = (m + dm) / np.where(np.abs(m) + np.abs(dm) == 0.0, 1.0, 0.01 * (np.abs(m) + np.abs(dm)))
-            columns = ~((t > 0.0) & (t < 1.001)).any(axis=1) & (np.abs(total / sg.FLOOR_KG_M2 - 1.0) > 0.0102)
+            columns = ~((t > 0.0) & (t < 1.001)).any(axis=1) & (np.abs(total / floor - 1.0) > 0.0102)
             clipped = (t < 0.0).any(axis=1)
             a, b = (cp.run("qv_update", kw, smooth=s)["qv"] for s in (soft, cp.HARD))
-            assert (columns & clipped).any() and (columns & ~clipped).any() and (columns & (total < sg.FLOOR_KG_M2)).any()
+            assert columns.all() if kw["kbdim"] == 1 else (columns & clipped).any() and (columns & ~clipped).any() and (columns & (total < floor)).any()
             np.testing.assert_array_equal(a[columns], b[columns])
 
 
@@ -269,7 +271,7 @@ def scaled(entry, kw, smooth, dtype=np.float64, pattern=False):
 @pytest.mark.parametrize("site", sg.PROBES)
 def test_gradients_inside_every_switch_band(site):
     """check_grads for relative changes of every input, and a derivative that comes from the switch: it differs from the hard form's"""
-    _, (entry, kw) = sg.PROBES[site]
+    _, entry, kw = sg.PROBES[site]
     result = "effrsw" if entry == "setup" else "qv"
 
     def jacobian(smooth):
@@ -353,7 +355,7 @@ def test_what_a_layer_keeps():
 def test_water_budget_of_the_default():
     """The column changes by twice the sum of the changes after the clip, as in ICON (F6); a conserving change with a layer inside the
     band loses vapour, where ICON conserves."""
-    _, kw = sg.PROBES["clip_conserving"][1]
+    kw = sg.PROBES["clip_conserving"][2]
     q, m = kw["qv"], kw["airmass"]
     soft, hard = (cp.run("qv_update", kw, smooth=s)["qv"] for s in (sg.DEFAULT, cp.HARD))
     left = (q + kw["ddt_qv"])[0, 1]

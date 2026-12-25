@@ -30,24 +30,24 @@ SMOOTH_ENTRIES = ("iondrag", "setup", "qv_update")
 FLOOR_KG_M2 = cp.up._VAPOUR_FLOOR
 
 
-def _ramp(height):
-    return "setup", dict(kbdim=1, klev=1, jcs=1, jce=1, chemheat=1, gradh=1.0, z_mc=np.array([[height]]))
+def ramp_call(*heights):
+    return dict(kbdim=1, klev=len(heights), jcs=1, jce=1, chemheat=1, gradh=1.0, z_mc=np.array([heights]))
 
 
-def _vapour(q, change):
+def vapour_call(q, change):
     """one column of layers of 1 kg/m2; ``change``: what the tendency adds in one second, as a share of ``q``"""
     q = np.array([q])
-    return "qv_update", dict(kbdim=1, klev=q.size, jcs=1, jce=1, istart=1, iend=q.size, dt_loc=1.0, ddt_qv=q * np.array([change]),
-                             airmass=np.ones_like(q), qv=q)
+    return dict(kbdim=1, klev=q.size, jcs=1, jce=1, istart=1, iend=q.size, dt_loc=1.0, ddt_qv=q * np.array([change]),
+                airmass=np.ones_like(q), qv=q)
 
 
-# probe column: (width field of its switch, call)
+# probe column: (width field of its switch, routine, call)
 PROBES = {
-    "ramp_70km": ("efficiency_ramp_width", _ramp(70.01e3)),
-    "ramp_80km": ("efficiency_ramp_width", _ramp(79.99e3)),
-    "clip": ("positive_part_rel_width", _vapour([2.0e-6, 3.0e-6, 1.0e-6], [0.1, -0.995, 0.2])),
-    "clip_conserving": ("positive_part_rel_width", _vapour([2.0e-6, 3.0e-6, 1.0e-6], [1.4925, -0.995, 0.0])),
-    "column_floor": ("limiter_rel_width", _vapour([0.501 * FLOOR_KG_M2, 0.501 * FLOOR_KG_M2], [0.2, 0.1])),
+    "ramp_70km": ("efficiency_ramp_width", "setup", ramp_call(70.01e3)),
+    "ramp_80km": ("efficiency_ramp_width", "setup", ramp_call(79.99e3)),
+    "clip": ("positive_part_rel_width", "qv_update", vapour_call([2.0e-6, 3.0e-6, 1.0e-6], [0.1, -0.995, 0.2])),
+    "clip_conserving": ("positive_part_rel_width", "qv_update", vapour_call([2.0e-6, 3.0e-6, 1.0e-6], [1.4925, -0.995, 0.0])),
+    "column_floor": ("limiter_rel_width", "qv_update", vapour_call([0.501 * FLOOR_KG_M2, 0.501 * FLOOR_KG_M2], [0.2, 0.1])),
 }
 
 
@@ -59,8 +59,8 @@ def cases(bank):
                 if m["entry"] != "iondrag" or kw["solvar_type"] in cp.ACTIVITY:
                     yield name, label, m["entry"], kw
     yield "chain", "", None, next(iter(bank.calls("chain")))[1]
-    for site, (_, call) in PROBES.items():
-        yield ("probe", site, *call)
+    for site, (_, entry, kw) in PROBES.items():
+        yield "probe", site, entry, kw
 
 
 def results(entry, kw, smooth):

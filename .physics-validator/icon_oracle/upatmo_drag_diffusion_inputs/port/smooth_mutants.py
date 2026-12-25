@@ -47,6 +47,8 @@ MUTANTS = {
     "dry layer without a derivative": ("(left <= 0.0) & (size > 0.0)", "left <= 0.0", ["test_a_dry_layer_can_gain_vapour"]),
     "hard floor": ("max_rel(total_m, _VAPOUR_FLOOR, width) if width", "max_rel(total_m, _VAPOUR_FLOOR, width) if False",
                    hard("limiter_rel_width", "column_floor")),
+    "floor band twice as wide": ("width = config.limiter_rel_width\n", "width = 2.0 * config.limiter_rel_width\n",
+                                 ["test_outside_the_bands_the_default_is_icon", *exact("column at 0.985 floors", "column at 1 floors")]),
     "floor detached": ("max_rel(total_m, _VAPOUR_FLOOR, width) if width", "max_rel(jax.lax.stop_gradient(total_m), _VAPOUR_FLOOR, width) if width",
                        exact("column at 1 floors", "column at 1.5 floors")),
     "ICON's Hall term": ("if config.hall_expm1:", "if False:",

@@ -8,9 +8,9 @@
    "name": "iondrag",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_ion_drag: wind tendencies by ion drag (2x2 semi-implicit system per cell) and Joule heating; an invalid solar activity raises ValueError, the column range is not ported; hard form, smooth default still to come"
+   "note": "icon_ion_drag: wind tendencies by ion drag (2x2 semi-implicit system per cell) and Joule heating; an invalid solar activity raises ValueError, the column range is not ported. No branch on state; default: the Hall term with its limit at 55 km, where ICON divides 0 by 0; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_vdfmol.f90",
@@ -18,9 +18,9 @@
    "name": "vdf_mol",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_molecular_diffusion: molecular diffusion of temperature, winds and tracers, with the repository's thomas_solve. The error return for a pivot below 100 epsilon is not ported (vote A15): no pivot is below 1 for pressure increasing downward; hard form, smooth default still to come"
+   "note": "icon_molecular_diffusion: molecular diffusion of temperature, winds and tracers, with the repository's thomas_solve. The error return for a pivot below 100 epsilon is not ported (vote A15): no pivot is below 1 for pressure increasing downward. No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_fric.f90",
@@ -28,9 +28,9 @@
    "name": "fric_heat",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_friction_heating: frictional heating by molecular viscosity, with ICON's optional heat-conduction part as it is, including the wind used for the temperature in line 146; hard form, smooth default still to come"
+   "note": "icon_friction_heating: frictional heating by molecular viscosity, with ICON's optional heat-conduction part as it is, including the wind used for the temperature in line 146. No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_diag.f90",
@@ -38,9 +38,9 @@
    "name": "update_diagnostic_variables",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "the arithmetic only: icon_dry_air_mass_and_cp (:288-338), icon_n2_mass_mixing_ratio (:349-353, :457-469), icon_gas_columns (:518-520, :537-562, factors of mo_upatmo_phy_config.f90:1397-1453). Not here: time interpolation of external data, o3_pl2ml (ported in ozone_icon_nwp), constant-gas mode, sanity check, block loop (framework; gas profiles are plain inputs); hard form, smooth default still to come"
+   "note": "the arithmetic only: icon_dry_air_mass_and_cp (:288-338), icon_n2_mass_mixing_ratio (:349-353, :457-469), icon_gas_columns (:518-520, :537-562, factors of mo_upatmo_phy_config.f90:1397-1453). Not here: time interpolation of external data, o3_pl2ml (ported in ozone_icon_nwp), constant-gas mode, sanity check, block loop (framework; gas profiles are plain inputs). No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_setup.f90",
@@ -48,9 +48,9 @@
    "name": "init_upatmo_phy_nwp",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "the arithmetic only: icon_upatmo_gravity (:208-214), icon_shortwave_efficiency (:187-194, :227-240); the constant molar mass is constants.M_air_ecrad. The rest is framework: checks, status flags, start of the non-LTE tables; hard form, smooth default still to come"
+   "note": "the arithmetic only: icon_upatmo_gravity (:208-214), icon_shortwave_efficiency (:187-194, :227-240); the constant molar mass is constants.M_air_ecrad. The rest is framework: checks, status flags, start of the non-LTE tables. Default: the corners of the short-wave ramp at 70 and 80 km are smooth; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_setup.f90",
@@ -68,9 +68,9 @@
    "name": "nwp_upatmo_interface",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "the arithmetic only: icon_total_temperature_tendency (:963-1035) and icon_exner_tendency (:1153, :1161-1198, coupling factor of mo_upatmo_phy_config.f90:1057-1138). Left out (vote A2): the sums of the wind and vapour tendencies (:830-855, :1065-1081). Not applicable: calls of the kernels, cell-to-edge interpolation and halo exchange, two-state storage, start and end dates (framework); hard form, smooth default still to come"
+   "note": "the arithmetic only: icon_total_temperature_tendency (:963-1035) and icon_exner_tendency (:1153, :1161-1198, coupling factor of mo_upatmo_phy_config.f90:1057-1138). Left out (vote A2): the sums of the wind and vapour tendencies (:830-855, :1065-1081). Not applicable: calls of the kernels, cell-to-edge interpolation and halo exchange, two-state storage, start and end dates (framework). No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_nwp_upatmo_interface.f90",
@@ -78,9 +78,9 @@
    "name": "nwp_upatmo_update",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "the water vapour update only (:1817-1851, vote A12): icon_vapour_update, with ICON's plus sign in :1848, which does not conserve water vapour. The rest adds and subtracts tendency fields of the dynamical core (framework); hard form, smooth default still to come"
+   "note": "the water vapour update only (:1817-1851, vote A12): icon_vapour_update, with ICON's plus sign in :1848, which does not conserve water vapour. The rest adds and subtracts tendency fields of the dynamical core (framework). Default: the clip at zero and the floor of the column vapour are smooth; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   }
  ]
 }

@@ -3,8 +3,8 @@
 Scheme key `upatmo_drag_diffusion_inputs`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
 `src/upatmo/physics/`. The sha256 of every file and of every copied span is in `banked/extract_manifest.txt`.
 
-Status: **stages A and B done**: compiled oracle, and a JAX port of its hard form (ICON's branches as they are), bitwise equal to the bank under the two conditions
-named in "The port". Still to come: the smooth default (stage C), physics contract, parameter spec. Nothing is wired.
+Status: **stages A, B and C done**: compiled oracle; a JAX port whose hard form (ICON's branches as they are) is bitwise equal to the bank under the two conditions
+named in "The port"; the smooth differentiable default with its recorded gaps, physics contract and parameter spec. Nothing is wired.
 
 What the code does, on (column, level) arrays with level 1 at the model top:
 - `iondrag`: wind tendencies by ion drag, a 2x2 semi-implicit system per cell with a drag part and a Lorentz (Hall) part (Hong and Lindzen
@@ -21,7 +21,7 @@ upwards (`mo_upatmo_impl_const.f90:248-250`).
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/upatmo_drag_diffusion_inputs.json`, one row per routine; `differentiable` is false for all until stage C.
+`docs/icon_port/schemes/upatmo_drag_diffusion_inputs.json`, one row per routine.
 
 | routine | file:line | decision |
 |---|---|---|
@@ -183,16 +183,7 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, directory `tr
 
 Run-time library calls: `tan`, `atan`, `sin`, `exp` (iondrag), `exp`, `log` (vdf_mol, fric_heat). `iondrag_edges` holds negative zeros in its results.
 
-Switches on traced state, for stage C:
-
-| switch | site | what happens at the edge |
-|---|---|---|
-| efficiency ramp between 70 and 80 km | setup:236 | continuous, kinks at both ends. Height is a static grid quantity in ICON; on a grid whose heights follow the state it is traced |
-| clip of negative vapour, `IF (mv < -dmv)` | interface:1831 | continuous in `dmv`, a kink |
-| floor of the column vapour, `IF (mv_tot < eps)` | interface:1841 | a floor under a denominator |
-| small pivots | vdfmol:244 and others | an error return, not a physics switch (coordinator note): not smoothed |
-
-`iondrag`, `fric_heat`, the solver itself, the gas block, the sum and the Exner conversion have no branch on state. The 0/0 at 55 km (F2) is a removable singularity in the hard form too.
+The branches on traced state are listed under "The smooth default".
 
 ## The port (stage B, hard form)
 
@@ -273,12 +264,37 @@ without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which IC
 
 `vdfmol_edges` is not in the table: its uniform columns have no tendency but round-off (differences up to 9.1e-10 K/s where the hot columns reach 3e4 K/s). `iondrag_edges`: 3.0e-15 in float64.
 
+## The smooth default (stage C)
+
+`IconUpatmoDragConfig` holds three widths and one setting. All 0 / False = `ICON_UPATMO_DRAG_HARD_LIMIT` = ICON's form, the one compared with the bank.
+
+| switch | site | ICON | default | field | largest recorded gap | invariant broken |
+|---|---|---|---|---|---|---|
+| ends of the short-wave ramp | setup:236, `icon_shortwave_efficiency` | `MIN(1, MAX(0, x))`, x = (height - 70 km) / 10 km | `smooth_min_c1(smooth_max_c1(x, 0, w), 1, w)`: a parabola over the band of x of width w around each corner, ICON outside | `efficiency_ramp_width` 0.01 = 100 m | 9.6e-4 of the factor (bank, exactly 70 km); 2.7e-3 (probe at 79.99 km, where the factor is 0.23) | none: the factor stays between 0.23 and 1 and falls with height |
+| clip of the vapour a layer has left | interface:1831-1834, `icon_vapour_update` | `IF (m < -dm) dm = -m`, and `sum = sum - (m + dm)` | what is kept of x = m + dm is `positive_part_rel(x, \|m\| + \|dm\|, w)`: 0 for x <= 0, x from b = w (\|m\| + \|dm\|) on, x t (2 - t) with t = x / b between; x minus the kept part goes into ICON's sum | `positive_part_rel_width` 0.01 | 9.4e-3 (probe `clip`); 0 on the bank, where no layer is inside the band except at rounding distance from the corner | a conserving tendency no longer conserves when a layer is inside the band: the column loses twice the shortfall, at most 8/27 b = 0.6 % of that layer's vapour (probe `clip_conserving`: gap 2.5e-3). Humidity from the clip is never negative and never above ICON's |
+| floor of the column vapour | interface:1841, `icon_vapour_update` | `IF (total < eps) total = eps` | `max_rel(total, eps, w)`: C1 where total is within 1 % of eps, exact outside | `limiter_rel_width` 0.01 | 1.8e-4 (probe `column_floor`); 0 on the bank | none (a guard of a division; eps = 2.2e-13 kg/m2) |
+| 0/0 of the Hall term at 55 km (a singular point, not a branch) | iondrag:215-217, `icon_ion_drag` | `(3.5 x)**3 / (EXP(s x) - 1)`, x = geopotential - 55 km g, s = 3.5e-6 | `3.5**3 / s * x**2 * z / expm1(z)`, z = s x, with z / expm1(z) = 1 - z/2 at z = 0 | `hall_expm1` True | 8.8e-15 of a column's largest tendency (rounding); at 55 km ICON has NaN and the default the limit | none |
+
+Not smoothed: level ranges, options and `kstart_moist` (static); ICON's error return for small pivots (not ported, coordinator note, vote A15); the overflow of the Hall term in float32 below 12.6 km (F9, vote S7).
+There is no other branch on state. The calls that could hide one, `grep -nE "where|maximum|minimum|clip|fmax|fmin|max_rel|smooth_|<|>"` on the module: the lines of the four rows above, the options and level ranges,
+`jnp.where` around z = 0, and the solver's own sweep, which has none in its default order.
+
+A layer with no vapour and no change sits on the corner of the clip with an empty band. Value 0, derivative that of ICON's unclipped side (vote S4, the rule of `icon_switches.clip_q`): a dry layer can gain vapour.
+The derivative of `m * sum / total` is formed by `core.smooth.stable_div`: with the plain quotient the forward derivative lost a term to underflow in float32 for a column at the floor
+(found by the comparison with 60 digits, job 11943820: off by 0.46 where the largest slope is 2.1). The value is the same, bit for bit.
+
+| file | role |
+|---|---|
+| `port/smooth_gaps.py` | the gap table: every banked call of the three functions, the composed step, and five synthetic probe columns, each inside the band of one switch; each field alone and all together |
+| `tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json` | the table, one number per result and column: largest abs(smooth - ICON's form) over the levels / the column's largest abs(ICON's form), stored above 1e-11 |
+| `tests/atmosphere/test_icon_upatmo_drag_diffusion_smooth.py` | recorded gaps; values and derivatives against the same formulas redone with 60 digits at the joins and inside every band and around 55 km, float64 and float32, also for widths 0.001, 0.2 and 1; `check_grads` in every probe column and for every function; finite values and derivatives in every banked column; water budget, range and signs; jit against eager |
+| `port/smooth_mutants.py` | planted faults in a throwaway tree: each must fail the tests named with it |
+
 ## UNCOVERED
 
-The port: the calls with ICON's error return; NaN inputs; float32 is measured, not compared. The oracle:
+The port: the calls with ICON's error return; NaN inputs; float32 is measured, not compared. No banked column lies inside the band of the clip or of the floor: their gaps come from the synthetic probe columns.
 
-
-`banked/coverage.txt`: every line of the spans and of `iondrag` and `fric_heat` was executed. In `vdf_mol` 16 lines cannot be reached: the small-pivot branches of v (:383-384, :391-392, :403-404,
+The oracle: `banked/coverage.txt`: every line of the spans and of `iondrag` and `fric_heat` was executed. In `vdf_mol` 16 lines cannot be reached: the small-pivot branches of v (:383-384, :391-392, :403-404,
 :411-412) and of the tracers (:452-453, :460-461, :472-473, :480-481), finding F5. The remaining untaken branches are the tests around those lines and checks the compiler adds:
 ALLOCATE and DEALLOCATE (vdfmol:151-156, :215, :497, :499, fric:89, :154, :156) and a second presence test inside `MAX(1, opt_...)` (iondrag:154, :160, vdfmol:135, :141, fric:65, :71).
 
@@ -351,6 +367,26 @@ Stage B, choices met while building, asked together with review round B1, Claude
 | C6 Exner tendency 0 outside its level range (A), or NaN (B) | A | A | A | A |
 | C7 no clip flag; the equal sign named in this file (A), or the flag after all (B) | A | A | A, and plant the case with zeros | A, with that |
 | C8 `--measure` reports finite cells and counts the others (A), or other (B) | A | A | A | A |
+
+Stage C, the smooth default, 2026-12-24, Claude / GLM / codex (job 11943761). Every item but S9 and S11 had two of three votes when the code was committed; GLM's answer came last and decided those two.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| S1 smooth both ends of the short-wave ramp, because the height follows temperature on legoESM's grids (A), or keep it exact, as the height is fixed in ICON (B) | A | A | A | A |
+| S2 `efficiency_ramp_width` 0.01 of the 10 km, an absolute band (A), or another value (B) | A | A | A | A |
+| S3 clip: `positive_part_rel(m + dm, abs(m) + abs(dm), 0.01)`, the clipped part goes into ICON's sum (A), scale abs(m) alone (B), other (C) | A | A | A | A |
+| S4 a layer with m = dm = 0 has the derivative of the unclipped side (A), or 0 (B) | A | A | A | A |
+| S5 floor of the column vapour by `max_rel`, `limiter_rel_width` 0.01 (A), or hard (B) | A | A | A | A |
+| S6 Hall term as `x**2 z / expm1(z)`, setting `hall_expm1` (A), only the value at x = 0 replaced (B), NaN kept (C) | A | A | A | A |
+| S7 overflow of the Hall term in float32 documented (A), or the exponent capped (B) | A | A | A | A |
+| S8 `ICON_UPATMO_DRAG_HARD_LIMIT`; legal widths 0 or up to 1 (A), or other (B) | A | A | A | A |
+| S9 gap table: one number per result and column, stored above 1e-11, probe columns (A), or other (B) | A | A | B: store every column, also zeros, 55 km apart | A; 55 km has its own test. `smooth_gaps.py` prints the gaps next to 1e-11 on either side: 7.7e-7 and 8.8e-15, so nothing real is dropped |
+| S10 `shortwave_efficiency_min` listed as excluded in the parameter spec (A), or trainable now (B) | A | A | A | A |
+| S11 test numbers: `check_grads` step 1e-6, tolerances 1e-6; against 60 digits 1e-13 and 1e-10 (float64), 1e-5 and 1e-3 (float32); eager against jit 1e-12 (A), or other (B) | A | A | B: relative steps, tolerances per dtype, independent references, derivatives asserted at the singular points | A; what codex asks for is in the tests. Measured: 3.6e-16 and 8.1e-14, 1.4e-6 and 2.7e-5 |
+| S12 file names (A) | A | A | A | A |
+
+Open question S13, "which branch did we miss, what would let a wrong smooth form pass": both found no other branch in the port. codex: test joins, slopes, other widths and a conserving column inside the band on their own, not only by
+recorded gaps. GLM: independent bounds (0.77 w / 8, 4/27 of the band, 0.25 % of the floor) and both joins of every band. All are in the test file. Both corrected the author on the band of S5: about 1 % of eps on either side, not 0.5 %.
 
 ## Review record
 
