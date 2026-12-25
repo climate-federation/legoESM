@@ -44,7 +44,8 @@ MUTANTS = {
     "packing_halves": ("_normals", "return jnp.concatenate(real, axis=1), jnp.concatenate(imag, axis=1)",
                        "return jnp.concatenate(imag, axis=1), jnp.concatenate(real, axis=1)"),
     "packing_length": ("_normals", "normals[:, start + nlen:start + nlen + used]", "normals[:, start + used:start + 2 * used]"),
-    "skip_abs": ("icon_stoch_pattern_synthesis", "x > _SKIP_THRESHOLD, x -", "abs(x) > _SKIP_THRESHOLD, x -"),
+    "skip_abs": ("icon_stoch_pattern_synthesis", "(real > _SKIP_THRESHOLD) | (imag > _SKIP_THRESHOLD)",
+                 "(abs(real) > _SKIP_THRESHOLD) | (abs(imag) > _SKIP_THRESHOLD)"),
     "plm_index": ("icon_stoch_pattern_synthesis", "icon_plm_index(n, m)", "(icon_plm_index(n, m) + 1)"),
     "plmon_factor": ("icon_plmon", "/ sqr[n + m] / sqr[n - m]\n            f2", "/ (sqr[n + m] * sqr[n - m])\n            f2"),
 }

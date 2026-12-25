@@ -49,13 +49,13 @@ KNOWN DIFFERENCES of the default from ICON (CLAUDE.md RULE 5; RULES.md, stage C)
 
 * ICON adds a Fourier mode if its real or its imaginary part exceeds 1e-16, so the map jumps by the whole other
   part when one part passes that limit while the other is negative.  Here the mode is multiplied by a weight that
-  rises from 0 at the limit to 1 over ``comparison_rel_width`` (0.01) times the modulus of the coefficient.  A mode
-  that ICON leaves out stays left out; about 0.3 % of the modes (2 * 0.01 / (2 pi)) get a smaller weight.  Three of the 14
-  banked Fourier maps differ, by at most 2.2e-3 of the largest value (8.4e-3 in the case with coefficients
-  near 1e-16).  Spherical harmonics have no such test.  Width 0 is ICON.
-* A uniform of 0 in the first place of a pair counts as ``uniform_floor`` = 2**-24, the smallest other number of
-  ICON's generator.  Floor 0 is ICON: infinite or NaN normals, which stay in the coefficients for the rest of the run.
-* Coefficients that are not finite make a Fourier map NaN; ICON leaves out a mode whose two parts are NaN.
+  rises from 0 at the limit to 1 over ``comparison_rel_width`` (0.01) times the modulus of the coefficient (1e-32
+  added under the root).  A mode that ICON leaves out stays left out; about 0.3 % of the modes (2 * 0.01 / (2 pi))
+  get a smaller weight.  Three of the 14 banked Fourier maps differ, by at most 2.2e-3 of the largest value
+  (8.4e-3 in the case with coefficients near 1e-16).  Spherical harmonics have no such test.  Width 0 is ICON.
+* A first uniform of a pair below ``uniform_floor`` = 2**-24 counts as that number, the smallest but 0 of ICON's
+  generator, so of ICON's numbers and of ``jax.random.uniform``'s only a 0 changes.  Floor 0 is ICON: infinite or NaN normals, which stay in the coefficients for the rest of the run.
+* A coefficient that is not finite makes the Fourier map NaN or infinite; ICON leaves out a mode whose two parts are NaN.
 
 KNOWN DIFFERENCE at every setting.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero,
 ICON keeps them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
@@ -77,8 +77,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, or_
-from legoesm.core.smooth import validate_smoothing_width
+from legoesm.core.smooth import stable_div, step_rel, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -239,7 +238,7 @@ def _degree_spectrum(kappa, variance, phi):
     """sigma_n for n = 1 .. 250, Palmer et al. (2009) eqs. 17 and 18 (:223-230)."""
     n = jnp.arange(1, _N_MAX + 1, dtype=jnp.float32)
     total = _ordered_sum((2 * n + 1) * _exp(-(kappa * n * (n + 1))))
-    fzero = jnp.sqrt(_sp(variance) * (1 - phi * phi) / (2 * total))
+    fzero = jnp.sqrt(stable_div(_sp(variance) * (1 - phi * phi), 2 * total))
     return fzero * _exp(-(kappa * n * (n + 1) / 2))
 
 
@@ -248,7 +247,7 @@ def _fourier_spectrum(kappa, variance, phi, nend):
     square = np.arange(1, nend + 1) ** 2
     k2 = _sp((square[:, None] + square).reshape(-1))
     total = _ordered_sum(_exp(-(_PI8 * kappa * k2)))
-    fzero = jnp.sqrt(_sp(variance) * (1 - phi * phi) / (8 * total * _PI2 * _PI2))
+    fzero = jnp.sqrt(stable_div(_sp(variance) * (1 - phi * phi), 8 * total * _PI2 * _PI2))
     return fzero * _exp(-(_PI4 * kappa * k2))
 
 
@@ -463,6 +462,13 @@ def icon_stoch_pattern_basis(setup, lat, lon):
     return IconStochPatternBasis(_cos(x_lon), _sin(x_lon), None, None, _wp(icon_plmon(nmax, lat * _RPI_2)))
 
 
+def _skip_weight(real, imag, width):
+    """Smooth ``real > 1e-16 .OR. imag > 1e-16`` (:464, module docstring): one-sided steps, exactly 0 where both tests fail."""
+    size = jnp.sqrt(real * real + imag * imag + _SKIP_THRESHOLD * _SKIP_THRESHOLD)
+    a, b = (step_rel(x - _SKIP_THRESHOLD, size, width) for x in (real, imag))
+    return a + (1 - a) * b               # not 1 - (1 - a) * (1 - b), which rounds small weights to 0 in single precision
+
+
 def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     """Maps ``[n_patterns, *cells]`` from the coefficients (``stochastic_pattern_generator``, :418-532).
 
@@ -470,7 +476,6 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     float; the sum runs over the modes in ICON's order.
     """
     modes = _modes(setup)
-    switches = Switches({"comparison_rel_width": setup.comparison_rel_width})
     pattern = _wp(pattern)
     shape = (setup.n_patterns, *basis.cos_lon.shape[1:])
     if pattern.shape != shape:
@@ -485,11 +490,10 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
         if setup.fourier:
             wave = (real * basis.cos_lon[m] * basis.cos_lat[n]
                     - imag * basis.sin_lon[m] * basis.sin_lat[n])
-            size = jnp.sqrt(real * real + imag * imag + _SKIP_THRESHOLD * _SKIP_THRESHOLD)
-            keep = or_(*(switches.gt("comparison_rel_width", x > _SKIP_THRESHOLD, x - _SKIP_THRESHOLD, size)
-                         for x in (real, imag)))                                                   # :464
-            # weight * wave: a coefficient that is not finite shows in the map whatever its weight
-            return total + _wp(keep * wave if setup.comparison_rel_width else jnp.where(keep, wave, 0.0)), None
+            if setup.comparison_rel_width == 0:
+                return jnp.where((real > _SKIP_THRESHOLD) | (imag > _SKIP_THRESHOLD), total + _wp(wave), total), None
+            # no mask: a coefficient that is not finite shows in the map whatever its weight
+            return total + _wp(_skip_weight(real, imag, setup.comparison_rel_width) * wave), None
         wave = real * basis.cos_lon[m] - imag * basis.sin_lon[m]
         return total + basis.legendre[icon_plm_index(n, m)] * _wp(wave), None
 

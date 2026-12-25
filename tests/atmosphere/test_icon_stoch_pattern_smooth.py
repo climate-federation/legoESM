@@ -153,6 +153,37 @@ def test_the_slope_is_continuous_where_the_other_part_changes_sign():
     np.testing.assert_allclose(above, below, rtol=0.0, atol=1e-4)
 
 
+def test_single_precision_keeps_small_weights():
+    """At the corner of the box the map is weight * real part; a weight of 3e-10 must not round to 0."""
+    _, setup, _ = _fourier(1)
+    basis = sp.icon_stoch_pattern_basis(setup, BOX[:1], BOX[2:3])
+    slopes = []
+    for dtype in (jnp.float32, jnp.float64):
+        def f(real):
+            carry = sp.IconStochPatternCarry(real, jnp.full((1, 1), -1.0, dtype), jnp.int32(0))
+            return sp.icon_stoch_pattern_synthesis(setup, basis, carry, jnp.zeros((1, 1)))[0, 0]
+        slopes.append([float(jax.grad(f)(jnp.full((1, 1), x, dtype))[0, 0]) for x in (1e-7, 1e-5, 3e-3, 7e-3)])
+    assert min(slopes[1]) > 0.0
+    np.testing.assert_allclose(slopes[0], slopes[1], rtol=1e-3)
+
+
+@pytest.mark.parametrize("limited_area, reference_lengths", [(False, 8.0), (True, 1.5)], ids=["spherical", "fourier"])
+def test_long_length_scales_have_a_derivative_in_single_precision(limited_area, reference_lengths, monkeypatch):
+    """The sum of the spectrum is below 1e-19 there and its square below the single-precision numbers."""
+    config = sp.IconStochPatternConfig(1, length_scale_m=(1.0e6,), n_modes=(3,))
+    setup = sp.icon_stoch_pattern_setup(config, 360.0, limited_area=limited_area, box=BOX)
+
+    def amplitude(change):                                                         # relative change of the length scale
+        length = reference_lengths * setup.reference_length_m * (1.0 + change)
+        return sp.icon_stoch_pattern_spectrum(setup, config._replace(length_scale_m=(length,))).amplitude
+    single = [np.asarray(jac(amplitude)(0.0)) for jac in (jax.jacfwd, jax.jacrev)]
+    monkeypatch.setattr(sp, "_sp", lambda x: jnp.asarray(x, jnp.float64))
+    double = np.asarray(jax.jacfwd(amplitude)(0.0))
+    assert single[0].dtype == jnp.float32 and double.dtype == jnp.float64 and np.abs(double).max() > 1e-20
+    for got in single:
+        np.testing.assert_allclose(got, double, rtol=0.0, atol=1e-4)
+
+
 def _chain(limited_area, n_modes, double, monkeypatch):
     """Map after init and two steps as a function of relative changes of variance, length and time scale."""
     base = dict(variance=0.7, length_scale_m=2.0e5 if limited_area else 1.0e6, time_scale_s=3600.0)
@@ -213,7 +244,7 @@ def test_a_coefficient_that_is_not_finite_shows_in_the_map(real, imag):
 
 # ---- the smallest uniform random number ----
 def test_a_uniform_of_zero_is_the_smallest_non_zero_one():
-    """ICON gives infinite or NaN normals there; every other pair is untouched."""
+    """ICON gives infinite or NaN normals there; every other pair of its numbers is untouched."""
     step = np.float32(2.0**-24)
     first = np.array([0.0, step, 2 * step, 0.3, 1 - step], dtype=np.float32)
     u = np.stack([np.repeat(first, 3), np.tile(np.array([0.0, 0.25, 0.7], np.float32), 5)], axis=-1).reshape(-1)

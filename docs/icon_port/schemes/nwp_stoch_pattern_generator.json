@@ -60,7 +60,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "ported (icon_box_muller): Box-Muller in single precision; bitwise vs compiled ICON at the hard limit with glibc exp/log/sin/cos and fixed XLA flags (numbers below 1.18e-38 as ICON in flush-to-zero mode) on 464 pairs. Random input: no derivative is taken with respect to it. Default: a first uniform below 2**-24, that is 0, counts as 2**-24 (ICON: infinite or NaN normals); uniform_floor = 0 is ICON"
+   "note": "ported (icon_box_muller): Box-Muller in single precision; bitwise vs compiled ICON at the hard limit with glibc exp/log/sin/cos and fixed XLA flags (numbers below 1.18e-38 as ICON in flush-to-zero mode) on 264 pairs. Random input: no derivative is taken with respect to it. Default: a first uniform below 2**-24, of ICON's numbers only 0, counts as 2**-24 (ICON: infinite or NaN normals for 0); uniform_floor = 0 is ICON"
   },
   {
    "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
