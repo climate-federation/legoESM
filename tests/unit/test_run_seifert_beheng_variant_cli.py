@@ -154,7 +154,8 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
     from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
 
     mod = load_driver(f"run_{name}_les")
-    grid = SimpleNamespace(dx=1.0, dz=1.0, z_f=np.arange(2, dtype=float))
+    grid = SimpleNamespace(dx=1.0, dz=1.0, z_f=np.arange(2, dtype=float),
+                           cfg=SimpleNamespace(condensate_slots=(1, 2)))
     setup = (grid, None, None, {"sfc": {"sst": 1.0}})
     if name == "rico":
         monkeypatch.setattr(mod.bx, "build", lambda *_, **__: (*setup, None))
@@ -170,6 +171,7 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
             assert cfg.seifert_beheng == SeifertBehengConfig(
                 variant="icon_2mom", icon_2mom_lprogmelt=True, icon_2mom_luse_mu_Dm_rain=True)
             assert kwargs["z_f"] is grid.z_f
+        assert kwargs["condensate_slots"] is grid.cfg.condensate_slots
         raise _ConfigReached
 
     monkeypatch.setattr(mod, "make_les_microphysics_fn", check_config)

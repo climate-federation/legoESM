@@ -57,7 +57,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.diagnostics.column_integrals import column_mass_integral
+from legoesm.core.column_integrals import column_mass_integral
 
 # Fixed row order — the (n_process, 2) ledger arrays index rows by this
 # tuple and columns by ``LEDGER_COLUMNS``.

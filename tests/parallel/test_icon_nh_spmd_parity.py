@@ -138,6 +138,137 @@ CASE = textwrap.dedent('''
                         / max(np.max(np.abs(x[..., iq])), 1e-300))
         return out
 
+    def run_diagnose(level, n_dev, depth, dt=900.0):
+        """Issue 2982: compilation, seeds, directional FD and limiter control."""
+        import functools, hashlib
+        from legoesm.atmosphere.dynamics.gcm import icon_nh_tracers as tr
+        g, m, st0 = initial_case(level)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        out = {"dtype": str(st0.rho.dtype), "devices": n_dev,
+               "level": level, "nlev": m.nlev, "dt": dt}
+        original = tr._min_nonneg
+        for intervention in ("original", "origin", "near_origin"):
+            if intervention != "original":
+                cutoff = 0.0 if intervention == "origin" else 1e-12
+                @functools.partial(jax.custom_jvp, nondiff_argnums=(2,))
+                def controlled_min(a, b, width):
+                    return original(a, b, width)
+                @controlled_min.defjvp
+                def controlled_jvp(width, primals, tangents):
+                    a, b = primals
+                    value, tangent = jax.jvp(lambda aa, bb: original(aa, bb, width),
+                                              primals, tangents)
+                    return value, jnp.where(a + b <= cutoff, 0.0, tangent)
+                tr._min_nonneg = controlled_min
+            # New model/new trace for each probe-only intervention.
+            model = nh.ICONNonhydrostaticModel(g, m)
+            ref, arrs = global_reference(g, m, model, st0, mesh)
+            public = lambda s: model.step(s, dt)
+            replicated = lambda s: ref(s, jnp.asarray(dt, s.rho.dtype), arrs)[0]
+            for tracer in ("constant", "smooth"):
+                lat, lon = g.cell_lat[:, None], g.cell_lon[:, None]
+                q = (jnp.ones_like(st0.rho) if tracer == "constant" else
+                     1.0 + 0.2 * jnp.cos(lat) * jnp.sin(lon)
+                     + 0.3 * m.z_mc / jnp.max(m.z_mc))
+                st = st0._replace(tracers=jnp.stack([st0.tracers[..., 0], q], axis=-1))
+                a, b = public(st), replicated(st)
+                loss = lambda new: jnp.sum(new.rho * new.tracers[..., 1] ** 2)
+                grads = [jax.grad(lambda s: loss(fn(s)))(st).tracers[..., 1]
+                         for fn in (public, replicated)]
+                scale = float(jnp.max(jnp.abs(grads[0])))
+                item = {"forward_hashes": [hashlib.sha256(b"".join(
+                            np.asarray(x).tobytes() for x in jax.tree.leaves(new))).hexdigest()
+                            for new in (a, b)],
+                        "gradient_gap": float(jnp.max(jnp.abs(grads[0]-grads[1]))) / scale,
+                        "forward_q_gap": float(jnp.max(jnp.abs(a.tracers-b.tracers))),
+                        "q_min": float(jnp.min(q)), "q_max": float(jnp.max(q))}
+                # Identical explicit seed bypasses the loss reduction entirely.
+                seed = jax.tree.map(jnp.zeros_like, a)._replace(
+                    tracers=jnp.zeros_like(a.tracers).at[..., 1].set(
+                        2 * a.rho * a.tracers[..., 1]))
+                seeded = [jax.vjp(fn, st)[1](seed)[0].tracers[..., 1]
+                          for fn in (public, replicated)]
+                item["common_seed_gap"] = float(jnp.max(jnp.abs(seeded[0]-seeded[1]))) / scale
+                idx = np.unravel_index(np.argmax(np.abs(np.asarray(grads[0]-grads[1]))), q.shape)
+                item["worst_index"] = list(map(int, idx))
+                item["worst_gradients"] = [float(x[idx]) for x in grads]
+                directions = {"smooth": jnp.cos(lat) * jnp.cos(lon) *
+                              (0.5 + m.z_mc / jnp.max(m.z_mc)),
+                              "coordinate": jnp.zeros_like(q).at[idx].set(1.0)}
+                for name, direction in directions.items():
+                    ad = [float(jnp.sum(x * direction)) for x in grads]
+                    fd = []
+                    for fn in (public, replicated):
+                        values = []
+                        for h in (1e-4, 5e-5):
+                            plus = st._replace(tracers=st.tracers.at[..., 1].add(h*direction))
+                            minus = st._replace(tracers=st.tracers.at[..., 1].add(-h*direction))
+                            values.append(float((loss(fn(plus))-loss(fn(minus)))/(2*h)))
+                        fd.append(values)
+                    item[name] = {"ad": ad, "fd": fd}
+                out[intervention + "/" + tracer] = item
+            tr._min_nonneg = original
+        return out
+
+    def run_branches(level, n_dev, depth, dt=900.0):
+        """Probe-only observation of the slope limiter's actual local partials.
+
+        The callback can change optimization; the observed gradient gap is
+        reported so its effect is visible rather than assumed absent.
+        """
+        from legoesm.atmosphere.dynamics.gcm import icon_nh_tracers as tr
+        g, m, st = initial_case(level)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        original = tr._min_nonneg
+        records = []
+        def record(a, b, da, db):
+            a, b, da, db = map(np.asarray, (a, b, da, db))
+            # Retain both tracers; record maxima and near-origin counts.
+            records.append({"near_origin": int(np.sum(a+b <= 1e-12)),
+                "max_a": float(np.max(a)), "max_b": float(np.max(b)),
+                "zero_sum": int(np.sum(a+b == 0)), "size": a.size,
+                "partials_at_3_18": [float(x[3,18]) for x in (a,b,da,db)],
+                "partial_counts": {"da_zero": int(np.sum(da == 0)),
+                    "da_one": int(np.sum(da == 1)), "db_zero": int(np.sum(db == 0)),
+                    "db_one": int(np.sum(db == 1))},
+                "samples": [[int(i),int(k),float(a[i,k]),float(b[i,k]),
+                             float(da[i,k]),float(db[i,k])]
+                            for i,k in np.argwhere(a+b > 0)[:12]]})
+        def observed(a,b,width):
+            fn = lambda aa,bb: original(aa,bb,width)
+            primals = (a,b)
+            value = fn(a,b)
+            da = jax.jvp(fn, primals, (jnp.ones_like(a),jnp.zeros_like(b)))[1]
+            db = jax.jvp(fn, primals, (jnp.zeros_like(a),jnp.ones_like(b)))[1]
+            jax.debug.callback(record,a,b,da,db)
+            return value
+        tr._min_nonneg = observed
+        model = nh.ICONNonhydrostaticModel(g,m)
+        ref,arrs = global_reference(g,m,model,st,mesh)
+        out,grads = {},[]
+        for name,fn in (("single",lambda s:model.step(s,dt)),
+                        ("replicated",lambda s:ref(s,jnp.asarray(dt,s.rho.dtype),arrs)[0])):
+            records.clear()
+            def observed_loss(s):
+                new = fn(s)
+                return jnp.sum(new.rho * new.tracers[...,1]**2)
+            grad = jax.grad(observed_loss)(st)
+            jax.block_until_ready(grad)
+            jax.effects_barrier()
+            grads.append(np.asarray(grad.tracers[...,1]))
+            out[name] = list(records)
+        tr._min_nonneg = original
+        out["observed_gradient_gap"] = float(np.max(np.abs(grads[0]-grads[1]))/np.max(np.abs(grads[0])))
+        width = model.tracer_config.limiter_width
+        zero = jnp.asarray(0.0, st.rho.dtype)
+        out["origin_partials"] = [float(x) for x in jax.grad(
+            lambda a,b: original(a,b,width), argnums=(0,1))(zero,zero)]
+        h = jnp.asarray(1e-14, st.rho.dtype)
+        out["origin_one_sided"] = [float(original(a*h,b*h,width)/h)
+                                   for a,b in ((1,0),(0,1),(1,1))]
+        out["diagonal_expected"] = 1-width/4
+        return out
+
     def run_fill(level, n_dev, depth):
         from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
         g, m, st = initial_case(level)
@@ -183,7 +314,7 @@ CASE = textwrap.dedent('''
         return {"runtime_guard_fired": False}
 
     if __name__ == "__main__":
-        fn = {"grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
+        fn = {"branches": run_branches, "diagnose": run_diagnose, "grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
         print("RESULT " + json.dumps(fn(*map(json.loads, sys.argv[2:]))))
 ''')
 
@@ -244,3 +375,28 @@ def test_tuple_and_array_halo_fill_match():
 def test_runtime_admissibility_guard_still_fires():
     r = _run(1, 3, HALO_DEPTH, kind="reject")
     assert r["runtime_guard_fired"], r
+
+
+def test_compilation_gradient_finite_differences():
+    """A vertically and horizontally varying tracer avoids the constant kink.
+
+    Both central step sizes must match each compilation's adjoint. This
+    measurement also records constant-field and probe-only origin controls.
+    """
+    r = _run(3, 3, HALO_DEPTH, kind="diagnose")
+    print("ICON_GRAD_DIAG", json.dumps(r, sort_keys=True))
+    for direction in ("smooth", "coordinate"):
+        data = r["original/smooth"][direction]
+        for ad, fd in zip(data["ad"], data["fd"]):
+            np.testing.assert_allclose(fd, ad, rtol=1e-5, atol=1e-7)
+            # Planted nonzero adjoint error: the same FD gate must reject it.
+            assert abs(ad) > 0
+            with pytest.raises(AssertionError):
+                np.testing.assert_allclose(fd, 1.01*ad, rtol=1e-5, atol=1e-7)
+    print("FD_CONTROL caught 1% nonzero adjoint error in both compilations")
+    branches = _run(3, 3, HALO_DEPTH, kind="branches")
+    print("ICON_BRANCH_DIAG", json.dumps(branches, sort_keys=True))
+    assert branches["single"] and branches["replicated"], branches
+    np.testing.assert_array_equal(branches["origin_partials"], [0.0, 0.0])
+    np.testing.assert_allclose(branches["origin_one_sided"],
+                               [0.0, 0.0, branches["diagonal_expected"]], rtol=1e-12, atol=0)

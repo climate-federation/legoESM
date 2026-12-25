@@ -399,8 +399,8 @@ def compare_results(results: dict, output_dir: Path):
         # iter-88: delegate to the shared baseline-zero-safe
         # helper (factored out of the iter-83 / iter-87 inline
         # implementations).  See
-        # ``legoesm.diagnostics.conservation_drift`` for history.
-        from legoesm.diagnostics.conservation_drift import compute_relative_drift
+        # ``legoesm.core.conservation_drift`` for history.
+        from legoesm.core.conservation_drift import compute_relative_drift
         mass_drift = compute_relative_drift(diag.get("mass", []))
 
         # iter-119 mass-drift gate: NaN- and threshold-aware.

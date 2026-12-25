@@ -23,7 +23,7 @@ declination/hour-angle solar geometry is
 :func:`legoesm.land.forcing.solar.cos_solar_zenith` — the land package's
 own canonical formula (reused here, not re-derived, per CLAUDE.md's
 no-duplicated-solar-geometry rule); it is intentionally NOT imported from
-``legoesm.atmosphere.physics.radiation.solar`` — the land and atmosphere
+``legoesm.core.solar`` — the land and atmosphere
 components must stay independent of each other (import-linter contract).
 """
 

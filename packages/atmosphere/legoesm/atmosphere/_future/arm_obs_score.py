@@ -38,7 +38,7 @@ import numpy as np
 from legoesm.atmosphere.forcing.scm.sccm_arm import ARMObsReference, ARMSCMCase
 from legoesm.atmosphere.forcing.scm.scm_forcing_io import interp_profile_to_pressure
 from legoesm.atmosphere.physics._shared import exner_function
-from legoesm.diagnostics.column_integrals import column_water_vapor
+from legoesm.core.column_integrals import column_water_vapor
 
 # Normalizing-spread floors (mirror les_suite.score), in each channel's own units,
 # so a near-constant observation cannot blow up the normalized RMSE.

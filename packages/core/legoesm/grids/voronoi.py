@@ -2245,8 +2245,8 @@ def _owner_cell_values(mesh, *fields):
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
     then carried that difference into the surface winds."""
-    from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
-    lay = get_matching_voronoi_layout(mesh)
+    from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+    lay = get_voronoi_projection_layout(mesh)
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field

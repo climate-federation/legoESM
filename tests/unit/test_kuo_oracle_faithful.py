@@ -28,7 +28,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.convection.kuo import kuo_convection
 from legoesm.atmosphere.physics.convection.config import KuoConfig
 
-from scripts.validate.shared.kuo_sounding import G, W_UP, build_sounding, _build_sounding_with_rh
+from scripts.validate.shared.kuo_sounding import G, W_UP, build_sounding
 
 
 # ---------------------------------------------------------------------------
@@ -286,13 +286,15 @@ def test_kuo_w_grid_gradients_finite():
 
 
 # ---------------------------------------------------------------------------
-# Anthes moistening fraction b is clamped to [0, 1] (fix 2026-07).
+# Anthes moistening offset reaches the active column's partition.
 # ---------------------------------------------------------------------------
 
 def test_kuo_anthes_offset_changes_partition_in_midrange_rh_column():
-    """In a mid-RH column different ``anthes_rh_offset`` values MUST produce
-    different tendencies (the offset is wired into b = 1 - rhmean - offset)."""
-    T, qv, pf, ph, ptenq = _build_sounding_with_rh(0.55)
+    """Different offsets change the partition on the canonical active column.
+
+    A uniform RH=.55 sounding only fired through an underflowing smooth tail.
+    """
+    T, qv, pf, ph, ptenq = build_sounding()
 
     out_a = kuo_convection(
         T, qv, pf, ph, dt=900.0,
@@ -305,12 +307,12 @@ def test_kuo_anthes_offset_changes_partition_in_midrange_rh_column():
         moisture_convergence=ptenq, w_grid=jnp.full_like(ptenq, W_UP),
     )
     assert float(jnp.sum(jnp.abs(out_a.dT_dt))) > 0.0, (
-        "Fixture broken — mid-RH sounding did not fire"
+        "Fixture broken — canonical sounding did not fire"
     )
+    assert float(jnp.max(out_a.convective_mask)) > 0.9
     diff = float(jnp.max(jnp.abs(out_a.dT_dt - out_b.dT_dt)))
     assert diff > 0.0, (
-        "Different anthes_rh_offset values should change the partition "
-        "when b is interior to [0, 1]"
+        "Different anthes_rh_offset values should change the active partition"
     )
 
 

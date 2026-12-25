@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import math
 
+import jax.numpy as jnp
+
 # Noleap (365-day) calendar tables.  Fixed module-level constants so
 # helpers below stay pure arithmetic.
 NOLEAP_DAYS_PER_MONTH: tuple[int, ...] = (
@@ -209,3 +211,45 @@ def day_to_date(
             return year, month, day_of_month, hour
     # Unreachable: doy0 < 365 by construction.
     raise AssertionError(f"day_to_date internal: doy0={doy0} not found")
+
+
+def climatology_interp_indices(times: jnp.ndarray, day: float):
+    """Bracketing indices + weight for cyclic/transient monthly interpolation.
+
+    Shared by the AMIP SST/SIC path (``get_forcing_at_time``) and any other
+    monthly-climatology forcing (e.g. the slab q-flux) so the delicate
+    cyclic-wrap / transient-hold logic lives in ONE place (no duplicated
+    numerics).  Returns ``(idx, idx_next, weight)`` such that
+    ``field[idx]*(1-weight) + field[idx_next]*weight`` is the value at ``day``:
+
+    * single record (``ntime == 1``) → ``(0, 0, 0.0)`` (returns field[0]);
+    * ≤12 records not spanning a year → wrap on a 365-day noleap period, closing
+      the Dec→Jan seam (Taylor et al. 2000 mid-month bcs);
+    * >12 records or ≥1-year span → transient: clamp to the interior and let the
+      [0,1] weight HOLD the endpoints past the record.
+
+    ``ntime`` is a static shape → the Python branches are JIT-safe; ``day`` and
+    the span/period are traced.
+    """
+    ntime = times.shape[0]
+    if ntime == 1:
+        zero = jnp.zeros((), dtype=jnp.int32)
+        return zero, zero, jnp.zeros((), dtype=times.dtype)
+    span = times[-1] - times[0]
+    if ntime > 12:
+        period = jnp.zeros((), dtype=times.dtype)
+    else:
+        period = jnp.where(span < 366.0, 365.0, 0.0)
+    wrap = period > 0
+    period_safe = jnp.where(wrap, period, 1.0)
+    day = jnp.where(wrap, times[0] + (day - times[0]) % period_safe, day)
+    idx = jnp.searchsorted(times, day, side="right") - 1
+    idx = jnp.where(wrap, jnp.clip(idx, 0, ntime - 1),
+                    jnp.clip(idx, 0, ntime - 2))
+    idx_next = jnp.where(wrap, jnp.mod(idx + 1, ntime), idx + 1)
+    t_i = times[idx]
+    t_next = times[idx_next] + jnp.where(wrap & (idx == ntime - 1), period, 0.0)
+    dt = jnp.maximum(t_next - t_i, 1e-10)  # avoid division by zero
+    weight = jnp.clip((day - t_i) / dt, 0.0, 1.0)
+    return idx, idx_next, weight
+

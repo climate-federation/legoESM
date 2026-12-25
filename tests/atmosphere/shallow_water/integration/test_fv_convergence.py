@@ -135,7 +135,7 @@ class TestMassConservation:
 
         mass_final = float(jnp.sum(s.h.astype(jnp.float64) * area.astype(jnp.float64)))
         # iter-164: centralized helper.
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_drift = compute_relative_drift([mass_init, mass_final])
 
         # The PPM reconstruction across cube-face boundaries introduces

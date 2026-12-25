@@ -60,7 +60,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
 from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.thermo import saturation_mixing_ratio
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 logger = logging.getLogger(__name__)
 

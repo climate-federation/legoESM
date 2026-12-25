@@ -11,7 +11,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.fidelity.veros_global_common import (
     build_veros_global_state,
     gm_redi_eke_isopycnal_on,

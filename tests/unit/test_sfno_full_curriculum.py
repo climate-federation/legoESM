@@ -209,7 +209,7 @@ def test_norm_stats_streamed_matches_stacked_and_bounds_memory():
         isothermal_rest_state_spectral,
     )
     from legoesm.training.neural_gcm_spectral import compute_sfno_full_norm_stats
-    from legoesm.ml.normalization import compute_normalization_stats
+    from legoesm.core.normalization import compute_normalization_stats
     from legoesm.ml.channel_packing import pack_pe_state
 
     grid = create_gaussian_grid(21)

@@ -143,7 +143,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.field import Field
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 from legoesm.ocean.experiments.dino import (
     apply_dino_lat_lon_surface_forcing,

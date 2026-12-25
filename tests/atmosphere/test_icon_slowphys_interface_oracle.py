@@ -309,10 +309,13 @@ def test_zero_operands_have_a_finite_derivative():
 
 
 def test_calm_wind_has_a_finite_gradient_and_a_nan_wind_stays_nan():
-    g = jax.grad(lambda u: sp.icon_nwp_con_gust(u, 0.0, 0.0, 0.0))(0.0)
-    assert g == 0.0
+    def gust(u, cfg=DEFAULT):       # one column, penetrative convection: wind u at 850 hPa (level 2), calm at 950 hPa (level 4)
+        wind = jnp.array([[u, u, 0.0, 0.0]])
+        return sp.icon_conv_gust(wind, jnp.zeros((1, 4)), np.array([2]), np.array([4]), np.array([1]), jnp.array([4.0]), cfg=cfg)[0]
+
+    assert gust(3.0) > 0.0 and jax.grad(gust)(0.0) == 0.0
     for cfg in (DEFAULT, cp.HARD):
-        assert np.isnan(sp.icon_nwp_con_gust(np.nan, 0.0, 0.0, 0.0, cfg=cfg))
+        assert np.isnan(gust(np.nan, cfg))
 
 
 def test_float32_stays_float32_and_its_gradient_is_finite():
@@ -341,7 +344,7 @@ def test_configuration():
     assert {s[0] for s in SITES.values()} == set(sp.IconSlowphysConfig._fields)
     assert len(SITES) == 19             # every row of the switch table of RULES.md; no entry may be dropped
     with pytest.raises(ValueError, match="temperature_width_K"):
-        sp.icon_nwp_con_gust(1.0, 0.0, 0.0, 0.0, cfg=DEFAULT._replace(temperature_width_K=-1.0))
+        sp.icon_conv_rain_snow_split(1.0, 0.0, jnp.full((1, 1), 280.0), np.array([1]), 280.0, cfg=DEFAULT._replace(temperature_width_K=-1.0))
 
 
 def test_sso_limit_profile_values():

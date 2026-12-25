@@ -1806,7 +1806,7 @@ class TestLESSubgridClosureGrad:
 # ===========================================================================
 
 class TestSolarGeometryGrad:
-    """``radiation/solar.py`` — insolation, zenith angle, orbital declination.
+    """``core/solar.py`` — insolation, zenith angle, orbital declination.
 
     Solar geometry is the boundary condition every radiation scheme is driven
     by, so its gradients are what an insolation- or orbit-perturbation
@@ -1818,7 +1818,7 @@ class TestSolarGeometryGrad:
     """
 
     def test_grad_daily_mean_insolation_wrt_lat(self):
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 
@@ -1834,7 +1834,7 @@ class TestSolarGeometryGrad:
     def test_grad_daily_mean_insolation_wrt_day_of_year(self):
         """The seasonal cycle must be differentiable in time — this is the
         knob an orbital / paleo sensitivity study perturbs."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 
@@ -1859,7 +1859,7 @@ class TestSolarGeometryGrad:
         NaN.  Solstice (day 172) is the worst case because ``sin(delta) != 0``
         there, so the numerator does not vanish with the denominator.
         """
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
             daylight_fraction,
         )
@@ -1887,7 +1887,7 @@ class TestSolarGeometryGrad:
         )
 
     def test_grad_cos_zenith_wrt_lat_lon_and_hour(self):
-        from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+        from legoesm.core.solar import cos_zenith_angle
 
         lat = jnp.linspace(-1.2, 1.2, 12)
         lon = jnp.linspace(0.0, 2.0 * jnp.pi, 12, endpoint=False)
@@ -1914,7 +1914,7 @@ class TestSolarGeometryGrad:
 
     def test_grad_earth_sun_distance_and_declination_wrt_day(self):
         """Berger (1978) orbital declination + (a/r)^2 eccentricity factor."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             earth_orbit,
             earth_sun_distance_factor,
             solar_declination,
@@ -1940,7 +1940,7 @@ class TestSolarGeometryGrad:
 
     def test_grad_daily_mean_insolation_wrt_S_0(self):
         """The total-solar-irradiance scaling — the natural forcing knob."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 

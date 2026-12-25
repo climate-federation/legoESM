@@ -585,7 +585,7 @@ class TestSaveConservationDenominatorFloor:
         import re
 
         M = self._import_matrix_module()
-        from legoesm.diagnostics.conservation_drift import (
+        from legoesm.core.conservation_drift import (
             DEFAULT_MIN_BASELINE,
         )
 
@@ -605,7 +605,7 @@ class TestSaveConservationDenominatorFloor:
         assert "relative_drift_series" in code_only, (
             "iter-90: ``_save_conservation`` must call "
             "``relative_drift_series`` from "
-            "``legoesm.diagnostics.conservation_drift`` so that the "
+            "``legoesm.core.conservation_drift`` so that the "
             "iter-80 floor convention is inherited from the single "
             "source of truth."
         )
@@ -661,7 +661,7 @@ class TestOceanComputeDriftDelegates:
         assert "compute_relative_drift" in code_only, (
             "iter-90 (codex HIGH-1): ocean ``_compute_drift`` must "
             "call ``compute_relative_drift`` from "
-            "``legoesm.diagnostics.conservation_drift`` so the "
+            "``legoesm.core.conservation_drift`` so the "
             "iter-80 floor convention is inherited from a single "
             "source.  iter-88 missed this 10-callsite function."
         )
@@ -753,7 +753,7 @@ class TestOceanTestMatrixPackageDelegates:
         assert "compute_relative_drift" in code_only, (
             "iter-91: ``ocean_test_matrix.timeloop._compute_drift`` "
             "must delegate to ``compute_relative_drift`` from "
-            "``legoesm.diagnostics.conservation_drift``.  Codex "
+            "``legoesm.core.conservation_drift``.  Codex "
             "iter-90 review caught the iter-88 audit was incomplete "
             "for the script copy; iter-91 audit caught this package "
             "copy."
@@ -812,7 +812,7 @@ class TestOceanTestMatrixPackageDelegates:
             "iter-91: "
             "``ocean_test_matrix.diagnostic_io._save_conservation`` "
             "must delegate to ``relative_drift_series`` from "
-            "``legoesm.diagnostics.conservation_drift``.  iter-91 "
+            "``legoesm.core.conservation_drift``.  iter-91 "
             "audit caught this duplicate of "
             "``run_ocean_test_matrix._save_conservation`` had been "
             "missed in iter-88+90."
@@ -1586,11 +1586,11 @@ class TestIter123OceanDriftTolerance:
     def test_iter127_helper_centralized(self):
         """iter-127 codex iter-126-followup LOW-5: the
         ``apply_drift_tolerance`` helper is now centralized
-        in ``legoesm.diagnostics.conservation_drift`` and
+        in ``legoesm.core.conservation_drift`` and
         re-exported.  Both runner copies are thin delegating
         wrappers.
         """
-        from legoesm.diagnostics import apply_drift_tolerance
+        from legoesm.core.conservation_drift import apply_drift_tolerance
         # Centralized helper exists and is callable.
         ok, notes = apply_drift_tolerance(
             ok=True, notes="initial",
@@ -1705,7 +1705,7 @@ class TestIter123OceanDriftTolerance:
         ``apply_value_threshold`` helper enforces ``<= threshold``
         with NaN handling.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         # Pass case: value below threshold.
         ok, notes = apply_value_threshold(
             ok=True, notes="", value=0.05, threshold=0.1,
@@ -1739,7 +1739,7 @@ class TestIter123OceanDriftTolerance:
         Overflow uses it with threshold=0.0 for the documented
         ``pe_rel_final < 0`` sign check.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         # Pass case: strictly less than threshold.
         ok, _ = apply_value_threshold(
             ok=True, notes="", value=-0.5, threshold=0.0,
@@ -1776,7 +1776,7 @@ class TestIter123OceanDriftTolerance:
             "threshold argument, not always compare against 0.")
 
     def test_iter128_value_threshold_unknown_op_raises(self):
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         import pytest
         with pytest.raises(ValueError, match="unknown op"):
             apply_value_threshold(
@@ -1806,7 +1806,7 @@ class TestIter123OceanDriftTolerance:
         body = m.group(0)
         # Body must IMPORT and CALL the centralized helper.
         assert "apply_drift_tolerance" in body
-        assert "from legoesm.diagnostics" in body
+        assert "from legoesm.core.conservation_drift import" in body
         assert 'label="mass"' in body
         # Wrapper must NOT redefine the gate logic inline.
         # (The pre-iter-128 inline body had `_np.isfinite` —
@@ -1971,7 +1971,7 @@ class TestIter123OceanDriftTolerance:
         diagnostic from silently passing via a default-zero
         placeholder.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         # Empty series: must FAIL even though value would pass.
         ok, notes = apply_value_threshold(
             ok=True, notes="", value=-0.5, threshold=0.0,
@@ -2000,7 +2000,7 @@ class TestIter123OceanDriftTolerance:
         deprecated ``op="lt_zero"`` is removed.  Callers must
         use ``op="lt"`` with explicit threshold.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         import pytest
         with pytest.raises(ValueError, match="unknown op"):
             apply_value_threshold(
@@ -2019,7 +2019,7 @@ class TestIter123OceanDriftTolerance:
             "scripts/matrix/run_ocean_test_matrix.py",
             "scripts/matrix/ocean_test_matrix/timeloop.py",
             "scripts/matrix/ocean_test_matrix/experiments.py",
-            "legoesm/diagnostics/conservation_drift.py",
+            "legoesm/core/conservation_drift.py",
         ):
             text = _read_repo_or_legoesm(repo, rel)
             # An actual op="lt_zero" call would look like
@@ -2063,7 +2063,7 @@ class TestIter123OceanDriftTolerance:
         the n_samples=0 fast-fail path — the op change only
         affects the value-comparison branch.
         """
-        from legoesm.diagnostics.conservation_drift import (
+        from legoesm.core.conservation_drift import (
             apply_value_threshold,
         )
         # n_samples=0 fails via the sample-count guard
@@ -2170,7 +2170,7 @@ class TestIter123OceanDriftTolerance:
         return 0).  Verify the helper catches non-finite values.
         """
         import numpy as np
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         # If S_max_final = NaN, the raw delta is NaN; the helper
         # must fail with "non-finite", not pass.
         ok, notes = apply_value_threshold(
@@ -2501,7 +2501,7 @@ class TestIter123OceanDriftTolerance:
         ``op="ge"`` mode for greater-than-or-equal lower-bound
         gates (e.g., Phillips ``eta_growth >= 0.8``).
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         # PASS: value at threshold.
         ok, _ = apply_value_threshold(
             ok=True, notes="", value=0.8, threshold=0.8,
@@ -2528,7 +2528,7 @@ class TestIter123OceanDriftTolerance:
         """iter-131 codex iter-130-followup HIGH-1 follow-up:
         the unknown-op error message must now list 'ge' too.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         import pytest
         with pytest.raises(ValueError, match="'ge'"):
             apply_value_threshold(
@@ -2688,7 +2688,7 @@ class TestIter123OceanDriftTolerance:
             "scripts/matrix/run_ocean_test_matrix.py",
             "scripts/matrix/ocean_test_matrix/experiments.py",
             "scripts/matrix/ocean_test_matrix/timeloop.py",
-            "src/legoesm/diagnostics/conservation_drift.py",
+            "src/legoesm/core/conservation_drift.py",
         ]
         for stale_line in (":575", ":626", ":681-682",
                            ":419"):
@@ -3113,7 +3113,7 @@ class TestIter123OceanDriftTolerance:
         # With the gate threshold of 0.1, this run FAILS as it
         # should — but the iter-133 last-sample-only check
         # would have PASSED (0.15 > 0.1).
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         ok, notes = apply_value_threshold(
             ok=True, notes="", value=min_amp2, threshold=0.1,
             label="min_final_amplitude", op="ge", units="m",
@@ -3405,7 +3405,7 @@ class TestIter123OceanDriftTolerance:
         ``legoesm.diagnostics``.  Both monolithic and modular
         runners import the SAME singleton (``is`` check).
         """
-        from legoesm.diagnostics import DAYS_REQUIRED
+        from legoesm.core.conservation_drift import DAYS_REQUIRED
         # Monolithic uses the centralized sentinel.
         mod = self._import_monolithic_runner()
         assert mod._DAYS_REQUIRED is DAYS_REQUIRED, (
@@ -3507,7 +3507,7 @@ class TestIter123OceanDriftTolerance:
         ``abs(series[-1])`` could still silently PASS a
         transient blowup.
         """
-        from legoesm.diagnostics import relative_drift_series
+        from legoesm.core.conservation_drift import relative_drift_series
         import numpy as np
         result = relative_drift_series([1.0, float("nan"), 1.0])
         assert result.shape == (3,)
@@ -3525,9 +3525,7 @@ class TestIter123OceanDriftTolerance:
         chaining gates with placeholder tols (e.g., NaN to
         signal "skip this gate") gets spurious ValueErrors.
         """
-        from legoesm.diagnostics import (
-            apply_drift_tolerance, apply_value_threshold,
-        )
+        from legoesm.core.conservation_drift import apply_drift_tolerance, apply_value_threshold
         # ok=False must short-circuit BEFORE the NaN-tol check.
         ok, notes = apply_drift_tolerance(
             ok=False, notes="prior FAIL",
@@ -3588,7 +3586,7 @@ class TestIter123OceanDriftTolerance:
         in the conservation series must surface as NaN drift, not
         silently pass via the ``arr[0]`` and ``arr[-1]`` only check.
         """
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         import math
         # NaN in the middle, finite at endpoints — pre-iter-152
         # this would yield drift=0.0.
@@ -3609,7 +3607,7 @@ class TestIter123OceanDriftTolerance:
         """iter-152 (codex iter-151 review MEDIUM-3): tol=NaN must
         raise ValueError, not silently pass via NaN-comparison.
         """
-        from legoesm.diagnostics import apply_drift_tolerance
+        from legoesm.core.conservation_drift import apply_drift_tolerance
         import pytest
         with pytest.raises(ValueError, match="tol must be finite"):
             apply_drift_tolerance(
@@ -3628,7 +3626,7 @@ class TestIter123OceanDriftTolerance:
         """iter-152 (codex iter-151 review MEDIUM-3): threshold=NaN
         must raise ValueError on the value-threshold helper too.
         """
-        from legoesm.diagnostics import apply_value_threshold
+        from legoesm.core.conservation_drift import apply_value_threshold
         import pytest
         with pytest.raises(ValueError, match="threshold must be finite"):
             apply_value_threshold(

@@ -17,7 +17,7 @@ from legoesm.atmosphere.physics.radiation.config import (
     GrayRadiationConfig,
     RadiationConfig,
 )
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     cos_zenith_angle,
     daily_mean_insolation,
     perpetual_equinox_insolation,
@@ -305,7 +305,7 @@ class TestDiurnalCycle:
         polar-night cap.  Sweep lat × doy and confirm both the forward
         value and ``d/dlat``, ``d/dDOY`` are finite.
         """
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation, daylight_fraction,
         )
         for lat_deg in (88.0, 80.0, -80.0, -88.0):

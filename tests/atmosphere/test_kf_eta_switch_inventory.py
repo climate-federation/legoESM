@@ -73,7 +73,7 @@ BASELINE = {
     "C-LFS": ("hard", 37), "C-LTOP": ("hard", 102), "C-LTOPs": ("smooth", 61), "C-LETs": ("smooth", 37), "C-ML": ("hard", 6),
     "C-MLs": ("smooth", 13), "C-LFSs": ("smooth", 14), "C-LDBs": ("smooth", 34), "B3s": ("smooth", 15), "D7hs": ("smooth", 3), "C-NIC": ("hard", 7),
     "C-NSTEP": ("hard", 4), "D1": ("smooth", 5), "D2": ("hard", 5), "D3": ("smooth", 6),
-    "D4": ("smooth", 19), "D5": ("hard", 2), "D6": ("hard", 4), "D7a": ("smooth", 18),
+    "D4": ("smooth", 19), "D5": ("smooth", 2), "D6": ("smooth", 4), "D7a": ("smooth", 18),
     "D7b": ("smooth", 2), "D7c": ("hard", 2), "D7d": ("smooth", 5), "D7e": ("smooth", 7),
     "D7f": ("hard", 8), "D7g": ("smooth", 21), "D7h": ("hard", 6), "D7i": ("hard", 15),
     "D7j": ("hard", 4), "D7js": ("smooth", 1), "D7k": ("hard", 3), "E1": ("smooth", 2), "E2": ("smooth", 2),
@@ -83,7 +83,7 @@ BASELINE = {
     "E14": ("smooth", 2), "E15": ("hard", 9), "E15s": ("smooth", 4), "E16": ("hard", 10), "E17": ("hard", 1), "E17s": ("smooth", 2),
     "E18": ("hard", 1), "E18s": ("smooth", 1), "E19": ("hard", 1),
     "E19s": ("smooth", 2), "F1": ("smooth", 19), "F2": ("smooth", 40),
-    "S": ("static", 309), "H": ("static", 17),
+    "S": ("static", 311), "H": ("static", 17),
 }
 
 

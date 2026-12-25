@@ -74,6 +74,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.core.field import Field
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -173,6 +174,8 @@ class SpeedyDycoreConfig(NamedTuple):
     # None (default) = True unless speedy_mean_lnps_invariant (faithful
     # SPEEDY, kept bit-identical); True with it is refused (two invariants).
     mass_diagnostic_lnps_mean: bool | None = None
+    # Scheme-declared condensate mass (P3 q_s / q_g are auxiliary rime).
+    condensate_species: tuple = CONDENSATE_TRACERS
 
     @property
     def mass_diagnostic_n0(self) -> bool:
@@ -410,12 +413,12 @@ def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
 # Tendencies
 # =============================================================================
 
-def speedy_density_temperature_increment(T, tracers):
+def speedy_density_temperature_increment(T, tracers, condensate=None):
     """``T_rho - T`` [K] on the grid, through the SHARED
     :func:`legoesm.atmosphere.dynamics.gcm.primitive_eq_generic.moist_density_temperature`
     (``legoesm.thermo.density_temperature``:
     ``T (1 + (R_v/R_d - 1) q_v - q_cond)``, q_cond = the condensate species
-    of :data:`legoesm.core.conservation.CONDENSATE_TRACERS` present), the
+    declared by the scheme (default ``CONDENSATE_TRACERS``) present), the
     form the spectral PE and the generic PE use.  ``None`` for a state
     without tracers (the dry path, untouched).  With every water species
     exactly 0 the increment is exactly 0.
@@ -429,7 +432,7 @@ def speedy_density_temperature_increment(T, tracers):
         return None
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         moist_density_temperature)
-    return moist_density_temperature(T, tracers) - T
+    return moist_density_temperature(T, tracers, condensate) - T
 
 
 def speedy_lnps_with_mass(lnps_hat, mass, grid):
@@ -580,7 +583,8 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     # Buoyancy (pressure-gradient) temperature: T_rho = T_v - T q_cond when
     # the state carries water (legoESM departure from SPEEDY's dry T, see
     # speedy_density_temperature_increment); exactly Tp for a dry state.
-    dT_rho = speedy_density_temperature_increment(T, state_nl.tracers)
+    dT_rho = speedy_density_temperature_increment(
+        T, state_nl.tracers, cfg.condensate_species)
     Tp_pgf = Tp if dT_rho is None else Tp + dT_rho.astype(Tp.dtype)
     utend = (v * absvor - Tp_pgf * rgas * px[..., None]
              - _layer_sum(_half_level_terms(sigdt, u), dhs))
@@ -612,7 +616,7 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     T_geo = state_lin.T_hat.data
     if state_lin.tracers:   # hydrostatic integral of T_rho (moist departure)
         dT_lin = speedy_density_temperature_increment(
-            sh_synthesis_3d(grid, T_geo), state_lin.tracers)
+            sh_synthesis_3d(grid, T_geo), state_lin.tracers, cfg.condensate_species)
         T_geo = T_geo + sh_analysis_3d(grid, dT_lin).astype(T_geo.dtype)
     phi = speedy_geopotential(T_geo, state_lin.phis_hat.data,
                               ops, cfg, zonal=ops.zonal)
@@ -726,19 +730,19 @@ def _grid_winds(state, grid):
     return u_cos / c, v_cos / c
 
 
-def speedy_physics_air_sources(physics_tend, lag, grid, ops):
+def speedy_physics_air_sources(physics_tend, lag, grid, ops,
+                               condensate_species=CONDENSATE_TRACERS):
     """The physics' mass sources of one step, evaluated at ``lag``: per-tracer
     ``p_s(lag) dsigma dq/dt`` [Pa/s] (dict), the layer air source ``S`` [Pa/s]
-    (the WATER species' sum plus the explicit ln p_s source) and that explicit
+    (vapour + scheme-declared condensate mass + the explicit ln p_s source) and that explicit
     part ``S_expl = p_s(lag) dsigma dlnps/dt`` (air of the local
     composition).  ``(None, None, None)`` without physics."""
-    from legoesm.core.conservation import WATER_MASS_SPECIES
     if physics_tend is None:
         return None, None, None
     ps_l = _surface_pressure(lag, grid)[..., None] * ops.dhs
     src = {k: ps_l * _tr_data(v) for k, v in (physics_tend.tracers or {}).items()}
     S_expl = ps_l * sh_synthesis(grid, physics_tend.lnps_hat.data)[..., None]
-    water = [src[k] for k in WATER_MASS_SPECIES if k in src]
+    water = [src[k] for k in ("q_v",) + tuple(condensate_species) if k in src]
     S = (sum(water) + S_expl) if water else S_expl
     return src, S, S_expl
 
@@ -823,7 +827,8 @@ def speedy_tracer_step(start, W0: dict, end, grid, ops, cfg, dt,
     #   tracer (mixing ratios kept).
     # The same S moved p_s (speedy_physics_lnps_increment), so the step's
     # air budget and the tracer sources share one discrete source.
-    src, S, S_expl = speedy_physics_air_sources(physics_tend, lag, grid, ops)
+    src, S, S_expl = speedy_physics_air_sources(
+        physics_tend, lag, grid, ops, cfg.condensate_species)
     air = fv.consistent_air_fluxes(m, uf, vf, ps_u, ps_v, ds, A, S)
     Pi0 = ps0[..., None] * ds
     width = float(cfg.tracer_limiter_width)
@@ -904,7 +909,8 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
         # physics air source, split: the same increment on both levels
-        _, S, _ = speedy_physics_air_sources(ph0, state0, grid, ops)
+        _, S, _ = speedy_physics_air_sources(
+            ph0, state0, grid, ops, cfg.condensate_species)
         d, air_def = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
         prev, x1 = _add_lnps(state0, d), _add_lnps(x1, d)
         if diag:   # the shared n > 0 increment; both at the post-source mass
@@ -950,7 +956,8 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         # physics air source, split after the filter: the SAME increment on
         # both stored levels, so the filter never sees it as curvature and
         # the n -> n+1 air change carries exactly dt S (the tracer's source)
-        _, S, _ = speedy_physics_air_sources(ph, prev, grid, ops)
+        _, S, _ = speedy_physics_air_sources(
+            ph, prev, grid, ops, cfg.condensate_species)
         d, air_def = speedy_physics_lnps_increment(new, S, grid, ops, dt)
         curr_f, new = _add_lnps(curr_f, d), _add_lnps(new, d)
         if diag:   # the shared n > 0 increment; both at the post-source mass

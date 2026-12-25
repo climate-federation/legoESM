@@ -11,7 +11,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.core.precision import get_policy
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 
 # --- APE "Qobs" profile (Neale & Hoskins 2000, Atmos. Sci. Lett. 1, 101) ---

@@ -255,7 +255,7 @@ class TestMassConservation:
 
         mass_final = float(jnp.sum(state.p_s.astype(jnp.float64) * area64))
         # iter-164: centralized helper (NaN-aware).
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_err = compute_relative_drift([mass_init, mass_final])
         assert rel_err < 1e-5, f"Mass conservation error: {rel_err}"
 
@@ -1229,7 +1229,7 @@ class TestTracerMassConservation:
             state.tracers["q_v"], state.p_s, sigma, grid)
 
         # iter-164: centralized helper.
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_err = compute_relative_drift([mass_init, mass_final])
         assert rel_err < 1e-3, (
             f"Tracer mass conservation error: {rel_err:.4e} "
@@ -1272,7 +1272,7 @@ class TestTracerMassConservation:
             * grid.area.astype(jnp.float64)[:, :, None]))
 
         # iter-164: centralized helper.
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         rel_err = compute_relative_drift([mass_init, mass_final])
         assert rel_err < 1e-3, (
             f"Hybrid tracer mass conservation error: {rel_err:.4e} "

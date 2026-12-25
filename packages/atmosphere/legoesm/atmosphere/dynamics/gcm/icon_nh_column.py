@@ -42,6 +42,8 @@ The moist ICON-NH column needs per-interface sedimentation fluxes, so both
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import NamedTuple
 
 import jax
@@ -424,7 +426,15 @@ class ICONColumnModel:
                 T_v = col["T"] * np.asarray(tv_factor(trc, self.tracer_names))
         # cell (east, north) wind to the edges as ICON maps physics winds
         vn = edge_normal_tendency(jnp.asarray(col["u"]), jnp.asarray(col["v"]), g)
-        return state_from_columns(g, m, T_v=T_v, p=col["p"], vn=vn, tracers=trc)
+        nat = state_from_columns(g, m, T_v=T_v, p=col["p"], vn=vn, tracers=trc)
+        # Diagnostic only: the native state is returned unchanged.
+        inventory = col["era5_inventory"](g, m, nat, self.tracer_names,
+                                          moist=self.moist)
+        inventory.update(input_path=driver.config.ic_path,
+                         requested_year=driver.config.start_year, dtype=str(nat.rho.dtype))
+        logging.getLogger(__name__).info(
+            "ERA5_START_INVENTORY %s", json.dumps(inventory, sort_keys=True))
+        return nat
 
     def _moist_ic(self, nat, driver):
         """Moist IC: the driver's humidity rule on this column (``q_v = rh_init

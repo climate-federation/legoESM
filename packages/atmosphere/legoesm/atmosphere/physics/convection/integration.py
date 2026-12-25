@@ -459,11 +459,14 @@ def make_convection_physics(
     # passes ``model_type="mpas"`` through to all sub-physics factories)
     # crashes the moment convection is enabled on an MPAS run.
     if model_type in ("hydrostatic", "mpas"):
-        return _make_hydrostatic_convection(
+        physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
             defer_to_cloudsc=defer_to_cloudsc,
             detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
             icon_mtnmask=icon_mtnmask)
+        if model_type == "mpas":
+            physics_fn._projects_cell_winds = True
+        return physics_fn
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "

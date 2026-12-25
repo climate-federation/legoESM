@@ -504,7 +504,7 @@ def test_feed_level_varying_winds_850(mesh):
 def test_feed_month_year_buckets(mesh):
     """Distinct simulated days land in the correct (year, month) buckets,
     including a Dec bucket and a year-1 bucket (restart-chain calendar)."""
-    from legoesm.forcing.time_utils import day_to_calendar
+    from legoesm.core.time_utils import day_to_calendar
     from legoesm.diagnostics.monthly_means import MonthlyAccumulator as _MA
 
     def _key(day):

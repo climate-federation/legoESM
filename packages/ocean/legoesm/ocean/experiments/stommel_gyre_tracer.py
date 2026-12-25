@@ -305,7 +305,7 @@ def compute_transport_metrics(diagnostics: Dict[str, list],
     #   producing NaN that downstream comparisons treat as False).
     S_integral_list = diagnostics.get("S_integral", [])
     if len(S_integral_list) >= 2:
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         integral_drift = compute_relative_drift(
             [S_integral_list[0], S_integral_list[-1]])
         metrics["integral_drift"] = integral_drift
