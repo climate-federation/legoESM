@@ -146,6 +146,10 @@ for f in opt_diag_x mo_util_phys; do
   fi
 done
 cat "$OUT/minmax_sites.txt"
+# the banked lists must be the lists of this run: a branch that is no longer reached, or a lost MAX/MIN site, is a failure
+for f in coverage.txt uncovered.txt minmax_sites.txt extract_manifest.txt; do
+  cmp "$PV/banked/$f" "$OUT/$f" || fail "banked $f is not the one of this run"
+done
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"
   for d in fortran-support iconmath; do echo "$d $(git -C "$EXT/$d" rev-parse HEAD)"; done

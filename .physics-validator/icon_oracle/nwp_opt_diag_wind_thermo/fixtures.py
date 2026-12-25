@@ -210,6 +210,16 @@ def humidity_at(icon, target, t, p):
     return q, above
 
 
+def low_sun(irradiance, zsct, pres, twater):
+    """Cosine of the zenith angle at which ICON's clear-sky estimate (:5352-5354) gives ``irradiance``, by bisection."""
+    lo, hi = 0.02, 1.0
+    for _ in range(80):
+        mu = 0.5 * (lo + hi)
+        estimate = zsct * 0.94 * np.exp(-0.00146 * pres / 1.0e3 / 0.8 / mu - 0.075 * (twater / mu) ** 0.4)
+        lo, hi = (mu, hi) if estimate < irradiance else (lo, mu)
+    return mu
+
+
 STORM = 11            # level index of the single active level in the LPI columns: 3375 m, 266 K, inside -20..0 C
 
 
@@ -220,7 +230,7 @@ def thresholds(icon):
         """``name=(level index or None, value)`` or a list of such pairs, applied after the derived fields."""
         col.append((label, {k: v if isinstance(v, list) else [v] for k, v in change.items()}))
 
-    k = STORM
+    k, base = STORM, base_columns(icon, 1)
     core = dict(qc=(k, 1.0e-3), qg=(k, 2.0e-3), qi=(k, 5.0e-4), qs=(k, 5.0e-4), qh=(k, 1.0e-3), qgl=(k, 1.0e-4), qhl=(k, 1.0e-4))
     wind = dict(w=[(k, 5.0), (k + 1, 5.0)])
     t20 = c["tmelt"] - 20.0
@@ -240,8 +250,9 @@ def thresholds(icon):
     add("two layers of 0.4 side by side", clc=[(8, 0.4), (9, 0.4)])
     add("two layers of 0.4 far apart", clc=[(2, 0.4), (12, 0.4)])
     add("overcast ground", clc=(15, 1.0))
-    add("w at 10000 m", w=(3, 50.0), z_mc=(3, 10000.0))
-    add("w at 10000 m +ulp", w=(3, 50.0), z_mc=(3, up(10000.0)))
+    add("w at 10000 m", w=(2, 50.0), z_mc=(2, 10000.0))
+    add("w at 10000 m +ulp", w=(2, 50.0), z_mc=(2, up(10000.0)))
+    add("top level +ulp", z_mc=(0, up(11625.0)))
     add("w = 10", w=(8, 10.0))
     add("w = 10 -ulp", w=(8, down(10.0)))
     add("shallow convection", ktype=(None, 2))
@@ -252,12 +263,12 @@ def thresholds(icon):
     add("cosmu0 = 1e-9 +ulp", cosmu0=(None, up(1.0e-9)))
     for watts in (119.99, 119.998, 120.0, 120.003, 120.01, 171.0, 185.0, 200.0, 222.0, 229.0):
         add(f"direct sun {watts} W/m2", swflxsfc=(None, 0.5 * watts), swflx_up_sfc=(None, 0.0), swflx_dn_sfc_diff=(None, 0.0))
-    for mu in (0.125, 0.133, 0.143, 0.150, 0.160):          # the clear-sky estimate crosses 200 +- 30 W/m2 here
-        add(f"low sun {mu}", cosmu0=(None, mu))
+    for watts in (119.998, 120.0, 120.003, 171.0, 185.0, 200.0, 222.0, 229.0):
+        mu = low_sun(watts, ICON_SETTINGS["zsct"], float(base["pres"][0, 15]), 20.0)
+        add(f"clear-sky sun {watts} W/m2", cosmu0=(None, mu))
     rotation = dict(vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, 5.0) for j in range(6, 16)])
     for sign in ("-", "- and one ulp less"):                # incoming maxima set by run_oracle.py from ICON's own result
         add(f"incoming maximum = {sign}", **rotation)
-    base = base_columns(icon, 1)
     for rh in (40.0, 98.2):
         at, above = humidity_at(icon, rh, float(base["temp"][0, 15]), float(base["pres"][0, 15]))
         add(f"rh = {rh}", tot_qv=(15, at))
@@ -270,6 +281,8 @@ def thresholds(icon):
     add("fog at night", tot_qv=(15, 0.02), cosmu0=(None, 0.0), tot_qc=[(j, 2.0e-4) for j in (13, 14, 15)])
     add("fog, sun just up", tot_qc=[(j, 2.0e-4) for j in (13, 14, 15)], cosmu0=(None, 0.05))
     add("lowest layers above both pressures", pres=[(j, 3.0e4 + 1.0e3 * j) for j in range(16)])
+    add("500 hPa = top level", pres=[(j, 5.0e4 + 2.6e3 * j) for j in range(16)])
+    add("500 hPa = top level -ulp", pres=[(0, down(5.0e4))] + [(j, 5.0e4 + 2.6e3 * j) for j in range(1, 16)])
     add("500 hPa above the model top", pres=[(j, 6.0e4 + 2.6e3 * j) for j in range(16)])
     add("pressure levels on 500 and 850 hPa", pres=[(8, 5.0e4), (13, 8.5e4)])
     # one layer whose potential temperature gradient lies between 2 g/cpd in double and in single precision, and one above both
@@ -281,12 +294,23 @@ def thresholds(icon):
     add("gradient decreasing upwards", **neutral, temp=[(j, {15: 300.0, 14: 330.0, 13: 360.0}.get(j, 382.5)) for j in range(16)])
     while len(col) % 4:
         add(f"filler {len(col) % 4}", **core, **wind)
+    # two parent cells that are their own only neighbour: a storm, a dry cell whose updraft decides whether half of the
+    # four children have one, and two quiet cells
+    for w, tag in ((0.5, "0.5"), (down(0.5), "0.5 -ulp")):
+        add(f"storm, dry updraft w = {tag} beside it", **core, **wind)
+        add(f"dry updraft w = {tag}", w=[(k, w), (k + 1, w)])
+        add(f"quiet 1, {tag}")
+        add(f"quiet 2, {tag}")
     f = finish(icon, base_columns(icon, len(col)))
     for i, (_, changes) in enumerate(col):
         for name, pairs in changes.items():
             for level, value in pairs:
                 f[name][(i,) if level is None else (i, level)] = value
-    f.update(parents(np.random.default_rng(31), len(col)))
+    n = len(col) - 8
+    f.update(parents(np.random.default_rng(31), n))
+    more = dict(child_idx=[range(n + 1, n + 5), range(n + 5, n + 9)], environ_idx=[[n // 4 + 1] * 4, [n // 4 + 2] * 4],
+                area_norm=[[1.0, 0.0, 0.0, 0.0]] * 2)
+    f.update({key: np.concatenate([f[key], np.array([list(row) for row in rows], dtype=f[key].dtype)]) for key, rows in more.items()})
     f["label"] = np.array([label for label, _ in col])
     return f
 
@@ -324,7 +348,7 @@ def make(name, icon):
         s["dt_phy"] = 360.0
     elif name == "thresholds":
         f = thresholds(icon)
-        s.update(dtime=22.5, wshear_heights=(1125.0, 3000.0, 6000.0), srh_heights=(750.0, 3000.0))      # 1125 m: a full level
+        s.update(dtime=22.5, wshear_heights=(1125.0, 3000.0, 11625.0), srh_heights=(750.0, 3000.0))      # 1125 and 11625 m: full levels
     elif name == "calm_wind":
         f = calm_wind(icon)
     else:
@@ -332,4 +356,6 @@ def make(name, icon):
     missing = set(INPUTS) ^ set(f)
     if missing:
         raise SystemExit(f"case {name}: input names {sorted(missing)}")
+    if not ((f["z_mc"] < f["z_ifc"][:, :-1]) & (f["z_mc"] > f["z_ifc"][:, 1:])).all():
+        raise SystemExit(f"case {name}: a full level lies outside its layer")
     return {**f, **s}

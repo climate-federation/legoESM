@@ -186,20 +186,23 @@ def check_lpi(fx, out, tmelt):
     return pos & (frac < 0.5), pos & (frac == 0.5)
 
 
-R8_COLUMN = "gradient between REAL(8) and REAL(4) limit"
+R8_COLUMN, R8_TWIN = "gradient between REAL(8) and REAL(4) limit", "gradient above REAL(4) limit"
 TIES = (   # (column on the threshold, its neighbour one ulp away, {output: which of its settings must differ})
     ("T = tmelt", "T = tmelt +ulp", {"lpi": (0, 1, 2)}),
     ("T = tmelt-20", "T = tmelt-20 -ulp", {"lpi": (0, 1, 2)}),
     ("w = 0.5", "w = 0.5 -ulp", {"lpi": (0, 1, 2)}),
+    ("storm, dry updraft w = 0.5 beside it", "storm, dry updraft w = 0.5 -ulp beside it", {"lpi_env": (0, 1, 2)}),
     ("clc = 0.5", "clc = 0.5 +ulp", {"ceiling": (0, 1)}),
     ("w at 10000 m", "w at 10000 m +ulp", {"w_ctmax": None}),
+    ("base", "top level +ulp", {"wshear_u": (2,), "wshear_v": (2,)}),
+    ("500 hPa = top level", "500 hPa = top level -ulp", {"lapserate": None}),
     ("w = 10", "w = 10 -ulp", {"wdur": None, "wup_mask": None}),
     ("net shortwave = 1e-4", "net shortwave = 1e-4 +ulp", {"dursun_m": (0, 1)}),
     ("cosmu0 = 1e-9", "cosmu0 = 1e-9 +ulp", {"dursun": (0, 1)}),
     ("incoming maximum = -", "incoming maximum = - and one ulp less", {"uh_max": (0, 1, 2), "vorw_ctmax": None}),
     ("rh = 40.0", "rh = 40.0 next", {"vis": (0,)}),
     ("rh = 98.2", "rh = 98.2 next", {"vis": (0,)}),
-    (R8_COLUMN, "gradient above REAL(4) limit", {"inv_height": None}),
+    (R8_COLUMN, R8_TWIN, {"inv_height": None}),
 )
 
 
@@ -216,6 +219,9 @@ def check_ties(fx, out):
                 print(f"  tie [{tie}] / [{other}]: {key}{'' if j is None else f'[{j}]'} {a:.9g} / {b:.9g}{'' if ok else '  NOT VISIBLE'}")
     gate(failed == 0, f"{failed} designed ties are not visible in ICON's output")
     print(f"RESULT ties: all {len(TIES)} designed ties visible in ICON's output")
+    ramp = {key: [int(((x > 0.0) & (x < fx["dt_phy"])).sum()) for x in (out[key] - fx[f"inc_{key}"][:, None]).T] for key in ("dursun", "dursun_m")}
+    print(f"RESULT sunshine ramp: columns inside it, per setting: {ramp}")
+    gate(min(min(v) for v in ramp.values()) >= 3, "three columns or more inside every sunshine ramp")
     i = at["w = 10"]
     added = float(out["wdur"][i] - fx["inc_wdur"][i])
     print(f"RESULT updraft duration: a time step of {fx['dtime']} s adds {added} s")
@@ -347,13 +353,16 @@ def plant_in(plant, stem, x):
     elif plant == "inversion of another column" and stem == "thresholds":
         x["out_inv_height"] = x["out_inv_height"].copy()
         x["out_inv_height"][0] = 1.0
+    elif plant == "wrong height in the designed column" and stem == "thresholds":
+        x["out_low_ent_zone"] = np.where(x["in_label"] == R8_COLUMN, 12345.0, x["out_low_ent_zone"])
 
 
 def compare(a, b, r8=False, plant=None, quiet=False):
     """Bitwise, identical sets of arrays.  r8: the -fdefault-real-8 build promotes the two default-REAL objects of the
     routines, so exactly the arrays R8_DIFFERS must differ: the visibility by at most 1.25 times the relative difference of
     the two values of -log(0.02) (1.59e-8; the night factor (vis/0.05)**0.25 of variants 2 and 3 adds the quarter), and in
-    ``thresholds`` the inversion of the ONE column between the two values of the lapse limit."""
+    ``thresholds`` the inversion of the ONE column between the two values of the lapse limit, which then gets the heights of
+    its twin above both values."""
     say = (lambda *_: None) if quiet else print
     a, b = pathlib.Path(a), pathlib.Path(b)
     names = [sorted(f.stem for f in d.glob("*.npz")) for d in (a, b)]
@@ -378,8 +387,11 @@ def compare(a, b, r8=False, plant=None, quiet=False):
             diff.append(f"{stem}/{k}")
             if r8 and k == "out_vis":
                 largest = max(largest, float(np.max(np.abs(xb[k] / xa[k] - 1.0))))
-            elif r8 and (xa[k].ndim != 1 or xa["in_label"][xa[k] != xb[k]].tolist() != [R8_COLUMN]):
-                wrong.append(f"{stem}/{k}")
+            elif r8:
+                label = xa["in_label"].tolist()
+                if xa[k].ndim != 1 or xa["in_label"][xa[k] != xb[k]].tolist() != [R8_COLUMN] or \
+                        xb[k][label.index(R8_COLUMN)] != xa[k][label.index(R8_TWIN)]:
+                    wrong.append(f"{stem}/{k}")
     for k in broken:
         say(f"MISSING OR OF ANOTHER SHAPE {k}")
     if r8:
@@ -398,7 +410,7 @@ def selftest(d_oracle, d_r8):
     """Planted differences: every gate must reject what it is there to reject."""
     res = {f"plain, {p}": compare(d_oracle, d_oracle, plant=p, quiet=True) for p in PLANTS}
     res.update({f"r8, {p}": compare(d_oracle, d_r8, r8=True, plant=p, quiet=True)
-                for p in PLANTS + ("identical", "large visibility error", "inversion of another column")})
+                for p in PLANTS + ("identical", "large visibility error", "inversion of another column", "wrong height in the designed column")})
     for k, accepted in res.items():
         print(f"selftest [{k}]: {'ACCEPTED BY MISTAKE' if accepted else 'rejected'}")
     clean = compare(d_oracle, d_oracle, quiet=True) and compare(d_oracle, d_r8, r8=True, quiet=True)
