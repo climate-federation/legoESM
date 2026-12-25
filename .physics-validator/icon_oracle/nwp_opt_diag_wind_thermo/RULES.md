@@ -85,7 +85,7 @@ and `in_w` have one more level (last = surface). Level, column and parent number
 | `soundings` | 40 x 40, top 30 km | random soundings (seed 41) with ICON's settings: ground at 0 to 3500 m, inversions, storms with graupel and hail, fog, clear air, night, low sun |
 | `alt` | 24 x 30, top 24 km | seed 42 and other settings: IFS saturation coefficients, first moist level at 9 km, limited-area branch, time step 22.5 s, other layers, heights and pressures, `tune_dursun_scaling` 0.9 and 1.1 |
 | `free_random` | 96 x 12, top 16 km | seed 43, wider ranges (ground to 4500 m, 225 to 315 K) and thick layers |
-| `thresholds` | 76 x 16, 750 m layers | a quiet column with ONE change per column, named by its label: limits exactly and one ulp beside them (next table), irradiances inside and at the edges of both sunshine ramps (measured sun by the fluxes, clear-sky sun by the elevation), fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched; two groups of four cells in which a dry cell's updraft decides whether the storm beside it keeps its LPI |
+| `thresholds` | 76 x 16, 750 m layers | a quiet column with ONE change per column, named by its label: limits exactly and one ulp beside them (next table), irradiances inside and outside of both sunshine ramps (not exactly on their edges) (measured sun by the fluxes, clear-sky sun by the elevation), fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched; two groups of four cells in which a dry cell's updraft decides whether the storm beside it keeps its LPI |
 | `calm_wind` | 4 x 16 | no wind, uniform wind, shear along v, wind only above 6000 m: without shear in the layers it reads `compute_field_srh` divides 0 by 0 and returns NaN (three columns). The only case where a non-finite output is allowed, and only in `out_srh` |
 
 Settings and outputs (one output column per settings row where a table is given; ICON's values: `ICON_SETTINGS` in `fixtures.py`):
@@ -170,7 +170,7 @@ What the Fortran requires. The port has to follow all of them; the audit record 
 | D18 | `ceiling` variant 2 (:1672-1689) | the overlap factor uses the cover of the level BELOW divided by `MAX(1e-7, cover of this level)`; on the lowest level it is 1; without a base: ground + 16000 m. Variant 1 without a base: height of the top full level | carry the accumulated cover upwards |
 | D19 | `dursun_r` (:5368-5374) is updated only where `dursun_m > 0`, but always cut to 0..100 | `dursun_r` without `dursun_m` reads a null pointer in ICON: not run; the port does not offer it (vote Q10) | return the ratio only together with the maximum |
 | D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0 (ice, snow, graupel are): a negative sum gives NaN. For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
-| D22 | level searches of `wshear` (:5596) and `lapserate` (:5685, :5699) | half-open intervals: `z(jk) <= z < z(jk-1)`, `p(jk-1) < p <= p(jk)`. On an inner level the lower layer (`wshear`) or the upper one (`lapserate`) does the interpolation, and the last bits depend on it; at the top full level there is no match and the result is 0 | the same open and closed ends |
+| D22 | level searches of `wshear` (:5596) and `lapserate` (:5685, :5699) | half-open intervals: `z(jk) <= z < z(jk-1)`, `p(jk-1) < p <= p(jk)`. For a value exactly on an inner level both take the layer ABOVE that level, and the last bits depend on it; at the top full level there is no match and the result is 0 | the same open and closed ends |
 | D23 | sign of `lapserate` (:5718) | `(T(pu) - T(pl)) / (z(pu) - z(pl))`, negative when the air cools with height; ICON's header comment gives only the temperature difference | same sign |
 | D21 | constants | printed by the job: grav 9.80665, rd 287.04, cpd 1004.64, rdv, o_m_rdv, tmelt 273.15 | `constants.*_icon` |
 
@@ -226,8 +226,8 @@ which `compute_field_srh` meets only if a shear layer lies wholly above the mode
 Reached by no fixture, and not visible in the list above:
 - `dursun_r` without `dursun_m` (rule D19), negative cloud or rain water in the LPI (rule D20).
 - The average over neighbouring parent cells is run, but only with this harness's table, one block and one process; it is not part of the port. The stub gives every
-  refinement level the same columns, so the special treatment of cells at the edge of a nest or of a limited area (:1374-1408: their count of updrafts stays 0) is not tested; whoever
-  supplies the fraction has to do it.
+  refinement level the same columns, so the special treatment of cells at the edge of a nest or of a limited area is not tested. In a limited area
+  the parent cells between the two start levels keep a count of 0 (:1374-1379, :1404-1409); a nest has the same start level in both loops. Whoever supplies the fraction has to do this.
 - Pressure that does not fall upwards in `lapserate`; more than one block; missing optional `lacc`.
 - NaN and infinite inputs: ICON defines no handling, none are banked.
 - `#ifdef __LOOP_EXCHANGE` (loop order of `compute_field_omega`), OpenACC and OpenMP forms: not compiled.

@@ -388,9 +388,10 @@ def compare(a, b, r8=False, plant=None, quiet=False):
             if r8 and k == "out_vis":
                 largest = max(largest, float(np.max(np.abs(xb[k] / xa[k] - 1.0))))
             elif r8:
-                label = xa["in_label"].tolist()
-                if xa[k].ndim != 1 or xa["in_label"][xa[k] != xb[k]].tolist() != [R8_COLUMN] or \
-                        xb[k][label.index(R8_COLUMN)] != xa[k][label.index(R8_TWIN)]:
+                label, want = xa["in_label"].tolist(), xa[k].copy()
+                if R8_COLUMN in label:
+                    want[label.index(R8_COLUMN)] = want[label.index(R8_TWIN)]
+                if not same(want, xb[k]):
                     wrong.append(f"{stem}/{k}")
     for k in broken:
         say(f"MISSING OR OF ANOTHER SHAPE {k}")
