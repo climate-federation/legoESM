@@ -242,14 +242,17 @@ Second check of stage B by codex (commit e57ab4c46b, job 11950015, verdict FIX; 
 | RISK: the test of the boundary columns did not look at the perturbation of water, and its r was zero | fixed: r = 0.5, and the values are checked in both columns |
 | NIT: surplus fields of a banked array would be ignored | fixed: the number of fields must match, and ICON's unwritten graupel field must be NaN |
 
-Third check: see HANDOFF until both answers are entered here.
+Third check by codex (commit 8e8d34e2f6, job 11950021): **VERDICT: SHIP**. Two remarks, both left: the zero density in an inactive column is settled by the stated precondition; the surplus-field check
+covers ICON's outputs and not the script's own slices of `in_fast` and `in_incr`.
+
+GLM: SHIP on the first version (vote C). Its answer to the second check (queue file `nwp_sppt_core_checkB2_1`, code of commit e57ab4c46b) had not arrived when this was written.
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
   pushes and moves the job tree; `run.sh <tag> "<command>"` submits a job on it; `cmpB_cmd.sh` runs the comparison and all mutants; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
 - Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949808 at aa77b732ae with the final harness made it again: `BITWISE` against the committed one, all controls and self-tests pass,
   `SPPT_CORE_ORACLE_JOB_DONE`. Harness: codex SHIP at 81a238ece8 (job 11949388), GLM SHIP on the code of aa77b732ae; only sentences of this file changed after that.
-- Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: job running, see the next commit
+- Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: `22 passed` (job 11950019 at 8e8d34e2f6), comparison bitwise there too and `tests/test_no_undefined_names.py` passed (job 11950020). Codex SHIP at 8e8d34e2f6 (job 11950021); GLM's answer to the second check is still to be read and entered above.
 - Next, stage C. The only branch on model state is the clip T5 (kink at 0): smooth form with a width field in `IconSpptConfig` (model: the clip of `icon_upatmo_drag_diffusion.icon_vapour_update`, `core.smooth.positive_part_rel`), hard limit
   `ICON_SPPT_HARD_LIMIT`, `icon_sppt_apply` then needs `config`; the three tests, one jit-equals-eager check; `__physics_contract__`, `__param_spec__`; known differences in the docstring; flags and notes of the routine table (they still say "to be ported");
   the rule checks of the brief. The taper depends on the fixed heights only and stays exact.
