@@ -150,7 +150,7 @@ is in this module). Reused: `constants.R_earth` (same bits as ICON's `earth_radi
 
 Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of `mo_math_legendre.f90`. "Compare" is `port/compare_port.py` under x64 and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'` (job 11943216). "Mutant" = one of the eight changes the test keeps (job 11942825); "sweep" = one of the 30 further one-operation changes of `port/mutant_sweep.py`
-(job 11942950, `RESULT mutant_sweep: 30 changes, 27 seen: OK`); the three that were not seen are named below.
+(job 11943275, `RESULT mutant_sweep: 30 changes, 27 seen: OK`); the three that were not seen are named below.
 
 | rule | source span | assumptions | evidence | known failure conditions |
 |---|---|---|---|---|
@@ -194,7 +194,7 @@ Not reached by the bank, only by in-process tests: the ValueErrors, cells in an 
 ### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
 
 XLA's CPU backend sets them to zero, ICON keeps them. `port/ftz_control.py` ran ICON's compiled library itself on all 17 sequences with the processor's flush-to-zero and denormals-are-zero bits set (job 11942467; repeated as a gate,
-job 11942639: `normal mode vs bank 0 values differ, flush mode changes 635 values: OK`, `banked corrections reproduced: True`). Two cases change: `sph_long_underflow` (444 coefficient parts, 3 values of `sigma`) and `fou_one_pattern` (171 and 17);
+job 11943277: `normal mode vs bank 0 values differ, flush mode changes 635 values: OK`, `banked corrections reproduced: True`). Two cases change: `sph_long_underflow` (444 coefficient parts, 3 values of `sigma`) and `fou_one_pattern` (171 and 17);
 the largest ICON value that changes is 4.3e-35. No pattern changes. The changed values are banked in `banked/ftz/` (3 kB) and the port equals them bit for bit. Without the corrections the
 coefficients and spectra of those two cases differ, and nothing else (`--no-ftz`, job 11942826: 16 of 507 arrays, by at most 8.2e-38).
 
@@ -286,7 +286,7 @@ Asked in review rounds 2 to 4:
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | V9 | ICON's third (never-working) check, as many positive mode counts as scales: left out, 0 = whole band with spherical harmonics and ValueError with Fourier modes (a) / kept (b) | a | a | a | a |
-| V10 | a mode count that is not an integer: TypeError (a) / cut to an integer (b) | a | a (its own proposal, round 2) | asked in round 4 | a |
+| V10 | a mode count that is not an integer: TypeError (a) / cut to an integer (b) | a | a | a | a |
 
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
@@ -321,11 +321,12 @@ Round 2, codex at a64857b2a4 (job 11943061): FIX. Settled: (1) float32 time scal
 were checked for shape: both; (3) with x64 off JAX rounds double uniforms before the check of their type: the type is checked first; (4) T9 overstated the check of the lengths: corrected.
 Round 2, GLM at 4d72e702df: SHIP. Remarks: a mode count of 0.9 gave an empty band with Fourier modes: refused (V10); no upper limit for the number of Fourier modes: stays, vote B10; three names or sentences in docstrings: corrected.
 Round 3, codex at 4d72e702df (job 11943188): FIX, one sentence ("Not run at all: x64 off" although a test runs with it off): corrected; that a jitted caller with x64 off rounds doubles before the port can see them is now said in the docstring. "No further arithmetic mismatch against ICON for supported inputs."
+Round 4 at 845206bfb2: codex (job 11943274) SHIP, GLM SHIP. After it only this record and the HANDOFF changed.
 
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (507 of 507 arrays bitwise, job 11943216), `port/ftz_control.py` with `banked/ftz/`, `port/mutant_sweep.py`, test file (20 passed, job 11943217).
+- Stage A done (oracle, bank, controls; the oracle job still passes with `banked/ftz/` in place: job 11943276 at 845206bfb2, `ORACLE_JOB_DONE`). Stage B done, codex and GLM SHIP at 845206bfb2: module, `port/compare_port.py` (507 of 507 arrays bitwise, job 11943216), `port/ftz_control.py` with `banked/ftz/`, `port/mutant_sweep.py`, test file (20 passed, job 11943217).
 - Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. The flush-mode gate needs the compiled library of an oracle job
   (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
