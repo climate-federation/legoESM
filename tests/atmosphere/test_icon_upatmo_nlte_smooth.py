@@ -135,6 +135,23 @@ def test_gradient_through_each_switch_at_the_default(name):
     assert np.isfinite(soft) and abs(soft) > 1e-3 and abs(soft - icon) > 1e-2 * abs(soft)
 
 
+@pytest.mark.parametrize("col", [0, 7])
+def test_gradient_of_a_whole_column(col):
+    """A weighted sum over all levels of a sunlit column to x = 17 or more: every formula and table of the scheme."""
+    columns = _columns("heat_deep", slice(col, col + 1))
+    assert columns["prmu0"][0] > DEFAULT.cos_zenith_width and _x(columns).max() > 17.0
+    weights = np.random.default_rng(col).normal(size=columns["p"].shape[1])
+    size = float(jnp.abs(_heating(columns, DEFAULT)).max())
+    for seed in (0, 1):
+        direction = _random_direction(columns, seed)
+
+        def f(u):
+            changed = {k: v * (1.0 + u * direction[k]) for k, v in columns.items()}
+            return jnp.sum(weights * _heating(changed, DEFAULT)) / size
+        check_grads(f, (0.0,), order=1, modes=("fwd", "rev"), eps=1e-7, rtol=1e-5, atol=1e-5)
+        assert abs(jax.grad(f)(0.0)) > 1e-3
+
+
 @pytest.mark.parametrize("col, at", [(0, 1.995), (1, 14.005)])
 def test_gradient_at_both_ends_of_the_near_infrared_range(col, at):
     """The routine alone: half of its own heating, half of what comes in."""
@@ -210,7 +227,8 @@ def test_the_change_of_formula_is_continuous(threshold, config):
     np.testing.assert_allclose(above, below, rtol=0.0, atol=1e-7 * float(jnp.abs(below).max()))
 
 
-@pytest.mark.parametrize("start, end", [(nlte._X_FIR_START, nlte._X_FIR_FULL), nlte._X_NIR_FADE])
+@pytest.mark.parametrize("start, end", [(nlte._X_FIR_START, nlte._X_FIR_FULL), nlte._X_NIR_FADE],
+                         ids=["far infrared", "near infrared"])
 def test_fade_in_weight(start, end):
     """Monotone, between 0 and ICON's, equal to it outside 1 % of the range at the start and +-1 % at the end."""
     r = np.linspace(-0.05, 1.05, 4401)

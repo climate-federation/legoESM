@@ -9,6 +9,7 @@ Exit status 0 only if every fault is seen.  Decisive lines start with RESULT.
 """
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -19,12 +20,13 @@ TESTS = "tests/atmosphere/test_icon_upatmo_nlte_smooth.py"
 GRAD, ENDS, FINITE, JUMP = ("test_gradient_through_each_switch_at_the_default",
                             "test_gradient_at_both_ends_of_the_near_infrared_range",
                             "test_gradients_are_finite_on_every_banked_case", "test_no_jump_where_icon_has_one")
-FORMULA, FADE = "test_the_change_of_formula_is_continuous", "test_fade_in_weight"
+FORMULA, WHOLE = "test_the_change_of_formula_is_continuous", "test_gradient_of_a_whole_column"
+WEIGHT = "test_fade_in_weight"
 # name -> (text that occurs once, its replacement, tests that must fail)
 MUTANTS = {
     "MIN and MAX hard": ("    if width == 0:\n        return fmax_gf10", "    if True:\n        return fmax_gf10", [
         f"{GRAD}[far-infrared start]", f"{GRAD}[far-infrared full]", f"{GRAD}[near-infrared start]",
-        f"{GRAD}[near-infrared full]", FADE]),
+        f"{GRAD}[near-infrared full]", f"{WEIGHT}[far infrared]", f"{WEIGHT}[near infrared]"]),
     "near-infrared range ends hard": ("if (w := config.nir_end_width) == 0:", "if True:", [
         f"{GRAD}[near-infrared end]", f"{ENDS}[0-1.995]", f"{ENDS}[1-14.005]", f"{JUMP}[near-infrared end-14.0]"]),
     "its lower end hard": ("(1.0 - step_rel(_X_NIR_START - x, 1.0, w))", "(x >= _X_NIR_START)", [f"{ENDS}[0-1.995]"]),
@@ -48,7 +50,7 @@ MUTANTS = {
         "test_illegal_widths_are_refused[limiter_rel_width-1.5]", "test_illegal_widths_are_refused[top_width-0.26]"]),
     "recurrence from another level": ("nlte_recurrence(c.al, h_matrix[-1],", "nlte_recurrence(c.al, h_matrix[-2],", [
         f"{FORMULA}[12.5-default]", f"{FORMULA}[12.5-hard]"]),
-    "flux to space 0.1 % off": ("nlte_escape(flux, x,", "nlte_escape(1.001 * flux, x,", [
+    "flux to space 0.1 % off": ("nlte_escape(flux, x, t, am, o2, o, co2, n2))))", "nlte_escape(1.001 * flux, x, t, am, o2, o, co2, n2))))", [
         f"{FORMULA}[16.5-default]", f"{FORMULA}[16.5-hard]"]),
     "offline ignored": ("jnp.ones_like(weight) if offline else", "jnp.ones_like(weight) if False else", [
         "test_long_wave_factor_stays_between_0_and_1[heat_deep]"]),
@@ -60,7 +62,10 @@ MUTANTS = {
         "    if sunlit is None:"), ["test_jit_equals_eager_at_the_default"]),
     "another default": ("cos_zenith_width: float = 1.0e-3", "cos_zenith_width: float = 1.1e-3", [
         "test_default_widths_are_the_recorded_ones"]),
+    "derivative of the escape formula": ("(flux - _exp(_CO2_PLANCK_K / t))", "(flux - _exp(_CO2_PLANCK_K / jax.lax.stop_gradient(t)))", [
+        f"{WHOLE}[0]", f"{WHOLE}[7]"]),
 }
+GAP_TABLE = "gap table"
 WIDER = {"limiter_rel_width: float = 0.01": "0.011", "nir_end_width: float = 0.01": "0.011", "top_width: float = 0.01": "0.011",
          "cos_zenith_width: float = 1.0e-3": "1.1e-3"}
 
@@ -99,11 +104,11 @@ def gap_table():
         expected = sorted([old.split(":")[0], "all_default"]) if old else []
         ok &= sorted(moved) == expected
         print(f"RESULT gap table, {old.split(':')[0] or 'no fault'}: moved {moved or 'nowhere'}", flush=True)
-    return ok
+    return 0 if ok else 1
 
 
 def main():
-    ok = gap_table()
+    ok = True
     for name in ["no fault", *MUTANTS]:
         r = subprocess.run([sys.executable, __file__, name], capture_output=True, text=True)
         failed = {m[1] for m in re.finditer(r"^FAILED \S+::(.+?)(?: - .*)?$", r.stdout, re.M)}
@@ -114,9 +119,13 @@ def main():
               flush=True)
         if not (failed or passed):
             print(r.stdout[-2000:], r.stderr[-2000:])
+    env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")     # as the table
+    ok &= subprocess.run([sys.executable, __file__, GAP_TABLE], env=env).returncode == 0
     print(f"RESULT {'every fault is noticed' if ok else 'NOT ALL AS EXPECTED'}")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(child(sys.argv[1]) if len(sys.argv) > 1 else main())
+    if len(sys.argv) == 1:
+        sys.exit(main())
+    sys.exit(gap_table() if sys.argv[1] == GAP_TABLE else child(sys.argv[1]))
