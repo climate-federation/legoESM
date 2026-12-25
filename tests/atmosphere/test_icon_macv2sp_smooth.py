@@ -464,10 +464,10 @@ def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
 @pytest.mark.parametrize("width", [0.01, 0.1, 0.5, 1.0])
 def test_droplet_factor_keeps_its_limits(width):
     """Inside [0.1, 3] for any ratio, also at widths far above the default.  (Not at any width that the shared check
-    accepts: from 1.9 on the relative bands of max_rel and min_rel reach across the limits, RULES.md.)"""
+    accepts: from 1.88 on the relative bands of max_rel and min_rel reach across the limits, RULES.md.)"""
     ratio = jnp.concatenate([jnp.zeros(1), jnp.logspace(-6.0, 6.0, 2001)])
     factor = sp.nwp_cloud_num_limits(ratio, jnp.ones_like(ratio), DEFAULT._replace(limiter_rel_width=width))
-    assert float(factor.min()) == pytest.approx(0.1, rel=1e-12) and float(factor.max()) == pytest.approx(3.0, rel=1e-12)
+    np.testing.assert_allclose((factor.min(), factor.max()), (0.1, 3.0), rtol=1e-12)
 
 
 @pytest.mark.parametrize("config", [DEFAULT, HARD], ids=["default", "hard"])
