@@ -26,21 +26,25 @@ the two flux functions have no branch on state and are the same in both forms.
   1e18 per cm2.  ICON jumps there, by 5e-5 and 1.8e-4 of the continuum and 0.15 % of the bands; the default is ICON up to the
   threshold x0, blends the two sides from x0 to 1.0202 x0 and is ICON again above.  In between it is off by at most 1.3e-4 and
   3.9e-4 of the continuum and 0.22 % of the bands; largest change in the banked columns 7.5e-3 K/day of 26 K/day.
-* ``limiter_rel_width`` 0.01, Schumann-Runge: ``MAX(1e-10, cos_zenith)`` is C1 within 0.5 % of 1e-10 and at most 0.25 % larger.
+* ``limiter_rel_width`` 0.01, Schumann-Runge: ``MAX(1e-10, cos_zenith)`` is C1 within 1 % of 1e-10 and at most 0.25 % larger.
 * ``cos_zenith_width`` 1e-3, both solar routines, without a mask ``sunlit``: the tendency rises from 0 over 0 < cos_zenith <
   1e-3 (the last 0.06 degrees above the horizon, 0.1 % of the sunlit half of the Earth), where ICON has the full value at once.
   Up to 100 % of a column's heating at the horizon, never above ICON, exactly 0 in the dark.  A given mask is taken as it is, as
   ICON takes its list: a caller who wants a derivative through sunrise passes none.
 * ``continuum_expm1`` True, Schumann-Runge: not a branch.  ICON's continuum term ``(exp + exp - exp) / n2`` is a difference of
   nearly equal numbers at small slant columns ``n2`` and 0/0 at 0.  The default writes the same function without the
-  cancellation: value and derivative are right to rounding from a column of 0 on.  In float64 the two agree to 8e-13 of a
+  cancellation, with a finite value and derivative at 0.  In float64 the two agree to 8e-13 of a
   column's largest heating from 1.6e12 per cm2 on; at 0.1 per cm2 ICON's sum of continuum and bands has the wrong sign.
   In float32 ICON's form is off by up to 0.35 % at 1.6e12 per cm2 and meaningless far below.
 
 The per-column table is ``tests/atmosphere/icon_upatmo_heating_smooth_gaps.json``.
 
-Single precision: against 100-digit arithmetic the default is right to 4e-7 relative at the test's points.  Extreme-UV values of
-at most 1.1e-23 K/s become 0.  Inputs below the range of float32 are 0 (a column with cos_zenith = 1e-300 counts as dark).
+Accuracy of the default against 100-digit arithmetic, at the points of ``test_icon_upatmo_heating_smooth.py`` (O2 columns from 0
+to 1e22 per cm2, the ends and the middle of every band): values within 5e-16 (float64) and 4e-7 (float32) relative.
+Single precision has less range.  Extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a column with
+cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.  FORWARD-mode derivatives with respect to
+cos_zenith are not finite where column_o2 / cos_zenith**2 > 3.4e38, the derivative of the slant column itself: a sun within
+1e-8 of the horizon at 3e22 per cm2 (about 700 Pa); reverse mode is finite there.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
@@ -204,7 +208,7 @@ class IconUpatmoHeatingConfig(NamedTuple):
     euv_efficiency: float = 0.49     # [-] share of the absorbed extreme UV that heats, with NO cooling separate (euveff)
     # --- smooth forms (CLAUDE.md RULE 5), all Schumann-Runge but cos_zenith_width; ICON = ICON_UPATMO_HEATING_HARD_LIMIT ---
     comparison_rel_width: float = 0.01   # C1 steps at 1 Pa, 0.01 Pa and 1e18 per cm2: from x0 to about (1 + 2 width) x0
-    limiter_rel_width: float = 0.01      # MAX(1e-10, cos_zenith): C1 within about width / 2 of 1e-10
+    limiter_rel_width: float = 0.01      # MAX(1e-10, cos_zenith): C1 within about width of 1e-10 (relative)
     cos_zenith_width: float = 1.0e-3     # sunrise: both solar tendencies rise over 0 < cos_zenith < width; not with a mask
     continuum_expm1: bool = True         # continuum term without cancellation at small O2 columns; False = as ICON writes it
 
@@ -262,7 +266,7 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
     f1, f2, f3, f4 = _SRBC_ACTIVITY[config.solar_activity, config.solar_data]
     c0, c1, c2, c3 = _EFF_CHEBYSHEV
     sw, width = _switches(config), config.limiter_rel_width
-    x = _log10(pressure) + 1.0
+    x = _log10(fmax_gf10(pressure, _P_EFF_LOW)) + 1.0      # the pressure where x is used; no log10(0) elsewhere
     efficiency = if_(sw.cgt(pressure > _P_EFF_HIGH, pressure, _P_EFF_HIGH), _EFF_HIGH, if_(
         sw.cgt(pressure > _P_EFF_LOW, pressure, _P_EFF_LOW), c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))     # :181-188
     mu0 = max_rel(cos_zenith, _MU0_MIN, width) if width else fmax_gf10(cos_zenith, _MU0_MIN)

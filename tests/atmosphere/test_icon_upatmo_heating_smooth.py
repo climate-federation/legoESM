@@ -1,12 +1,13 @@
 """RULE 5 tests of ICON's upper-atmosphere heating (radiation/icon_upatmo_heating.py): the smooth default.
 
 * HARD LIMIT: ``ICON_UPATMO_HEATING_HARD_LIMIT`` = the compiled ICON, bitwise (test_icon_upatmo_heating_oracle.py).
-* GAP: per column of every banked solar call and of the synthetic ``probe`` columns, one inside the band of each switch
+* GAP: per column of the banked solar calls (not the option calls and the zero O2 column) and of the synthetic ``probe`` columns, one inside the band of each switch
   (port/smooth_gaps.py): each smooth field alone, and all of them, against the hard form; stored in
   ``icon_upatmo_heating_smooth_gaps.json``.
 * GRADIENT: ``check_grads`` in every probe column; values and derivatives against the same formulas redone with 100 digits
-  (``exact_*`` below), at the joins of every band and at an O2 column of 0; finite in every banked column.
+  (``exact_*`` below), at the joins of every band, at an O2 column and at a pressure of 0; finite in every banked column.
 """
+import functools
 import importlib.util
 import json
 from decimal import Decimal, localcontext
@@ -99,20 +100,22 @@ def _continuum(n2):
     return sum(a * (-s * n2).exp() for a, s in zip(weights, terms, strict=True)) / n2
 
 
-def exact_srbc(pressure, cos_zenith, column_o2, vmr_o2, molar_mass, cp):
+def exact_srbc(pressure, cos_zenith, column_o2, vmr_o2, molar_mass, cp, sunrise=True):
     a, b = cos_zenith, D("1e-10")
     band = D("0.01") * (abs(a) + b)
     u = a - b + band / 2
     n2 = column_o2 / (b if u <= 0 else a if u >= band else b + u * u / (2 * band))
-    x = pressure.log10() + 1
-    cubic = D("0.75349") + x * (D("0.0036") + x * (D("0.059468") - D("0.022795") * x))
-    low = D("0.8320") + _above(pressure, D("0.01")) * (cubic - D("0.8320"))
+    low = D("0.8320")
+    if pressure > D("0.01"):
+        x = pressure.log10() + 1
+        cubic = D("0.75349") + x * (D("0.0036") + x * (D("0.059468") - D("0.022795") * x))
+        low += _above(pressure, D("0.01")) * (cubic - low)
     efficiency = low + _above(pressure, D(1)) * (D("0.7938") - low)
     src = (D("2.716e6") * (D("-1e-17") * n2).exp() + D("5.902e23") * _continuum(n2)) * efficiency
     srb = D("1.463e5")
     if n2 > D("1e18"):
         srb += _above(n2, D("1e18")) * (1 / (D("1.113e-24") * n2 + D("5.712e-15") * n2.sqrt()) - srb)
-    return _step(cos_zenith, D("1e-3")) * vmr_o2 * (src + srb) / (10000 * molar_mass * cp)
+    return (_step(cos_zenith, D("1e-3")) if sunrise else 1) * vmr_o2 * (src + srb) / (10000 * molar_mass * cp)
 
 
 def exact_euv(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, column_o, molar_mass, cp, dist_sun):
@@ -153,8 +156,8 @@ def port(entry, x, dtype):
 
     def f(x):
         a = {k: v if k == "dist_sun" else v[None] if k == "cos_zenith" else v[None, None] for k, v in x.items()}
-        if entry == "srbc":
-            return iu.icon_srbc_heating(**a)[0, 0]
+        if entry in ("srbc", "listed"):
+            return iu.icon_srbc_heating(**a, sunlit=None if entry == "srbc" else jnp.array([True]))[0, 0]
         if entry == "euv":
             return iu.icon_euv_heating(**a, seconds=0.0, config=DEFAULT._replace(solar_cycle="std"))[0, 0]
         return iu.icon_no_heating(**a)[0, 0]
@@ -172,15 +175,17 @@ POINTS = {
     **{f"O2 column {c:.0e}": ("srbc", {**_SRBC, "column_o2": c}) for c in (0.0, 1.0, 1e8, 1e12, 1e14, 1e16, 1e17, 1e19, 1e20, 1e22)},
     **{f"phi join {k}": ("srbc", {**_SRBC, "column_o2": 0.5 * 3.0e-3 / 1.15e-17 * f}) for k, f in (("below", 0.999), ("above", 1.001))},
     **{f"pressure {p}": ("srbc", {**_SRBC, "pressure": p})
-       for p in (1.0e-5, 0.01, 0.0101, 0.01 * 1.01 / 0.99, 0.0103, 1.0, 1.01, 1.01 / 0.99, 1.03, 50.0)},
+       for p in (0, 1.0e-5, 0.01, 0.0101, 0.01 * 1.01 / 0.99, 0.0103, 1.0, 1.01, 1.01 / 0.99, 1.03, 50.0)},
     **{f"slant column {n:.4e}": ("srbc", {**_SRBC, "column_o2": 0.5 * n}) for n in (1e18, 1.01e18, 1e18 * 1.01 / 0.99, 1.03e18)},
     **{f"srbc cos_zenith {m:.3g}": ("srbc", {**_SRBC, "cos_zenith": m, "column_o2": 1e12}) for m in (1.0e-5, 4.0e-4, 1.0e-3, 2.0e-3)},
+    **{f"listed cos_zenith {m:.3e}": ("listed", {**_SRBC, "cos_zenith": m, "column_o2": 1e9})
+       for m in (-0.2, 5e-11, 0.98e-10, 0.995e-10 / 1.005, 0.995e-10, 1e-10, 1.005e-10, 1.005e-10 / 0.995, 1.02e-10, 1e-9)},
     **{f"euv cos_zenith {m:.3g}": ("euv", {**_EUV, "cos_zenith": m, "column_o2": 1e15, "column_n2": 1e15, "column_o": 1e15})
        for m in (1.0e-5, 4.0e-4, 1.0e-3, 2.0e-3)},
     "euv": ("euv", _EUV), "euv without absorbers": ("euv", {**_EUV, "column_o2": 0.0, "column_n2": 0.0, "column_o": 0.0}),
     "no": ("no", _NO), "no, quenched": ("no", {**_NO, "pressure": 10.0}), "no without O": ("no", {**_NO, "vmr_o": 0.0}),
 }
-EXACT = dict(srbc=exact_srbc, euv=exact_euv, no=exact_no)
+EXACT = dict(srbc=exact_srbc, listed=functools.partial(exact_srbc, sunrise=False), euv=exact_euv, no=exact_no)
 
 
 @pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 1e-3)], ids=["float64", "float32"])
@@ -247,6 +252,46 @@ def test_vjp_is_finite_in_every_banked_column(call, dtype, smooth):
     assert not any(bad.values()), bad
     assert all(np.abs(np.asarray(v)).max() > 0.0 for k, v in g.items()
                if not (k == "seconds" and dict(VJP[call][1]).get("solcyc_type", 2) != 2))
+
+
+@pytest.mark.parametrize("call", VJP)
+def test_float32_forward_derivatives(call):
+    """One input at a time.  In float32 they are finite where the docstring says so: column / cos_zenith**2, the size of the slant
+    column's own derivative, is a float32 number."""
+    entry, kw, _ = VJP[call]
+    f, a = cp.kernel(*VJP[call], dtype=np.float32, smooth=sg.DEFAULT)
+    directions = {k: jnp.stack([jnp.full_like(v, k == j) for j in a]) for k, v in a.items()}
+    out = np.asarray(jax.jit(jax.vmap(lambda t: jax.jvp(f, (a,), (t,))[1]))(directions))
+    finite = np.isfinite(out).all(axis=0)
+    if entry == "srbc":
+        finite |= kw["tto2"] / np.maximum(kw["prmu0"], 1.0e-10)[:, None] ** 2 > 3.0e38
+    assert finite.all() and out[:, finite].any()
+
+
+@pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])
+@pytest.mark.parametrize("entry", ["srbc", "euv"])
+def test_only_computed_cells_have_a_derivative(entry, label):
+    """Outside the level range, in the dark and in columns a mask leaves out, tendency and derivatives are exactly 0."""
+    kw, sun = next((kw, sun) for name, kw, sun, _ in cp.Bank(BANK).calls(f"{entry}_options") if name == label)
+    f, a = cp.kernel(entry, kw, sun, smooth=sg.DEFAULT)
+    g, inside = jax.grad(lambda a: jnp.sum(f(a)))(a), cp.fx.expected_mask(entry, kw)
+    for k, v in {**g, "tendency": f(a)}.items():
+        if v.ndim:
+            used = inside if v.ndim == 2 else inside.any(axis=1)
+            assert not np.asarray(v)[~used].any(), k
+            assert k not in ("tendency", "vmr_o2", "cp", "molar_mass") or np.asarray(v).any() == inside.any(), k
+
+
+@pytest.mark.parametrize("call", ["srbc_column_above/norm", "euv_columns/default"])
+def test_one_column_at_a_time(call):
+    """``vmap`` over single columns (arrays of shape (nlev,)) gives the block's values and derivatives."""
+    f, a = cp.kernel(*CALLS[call], smooth=sg.DEFAULT)
+    axes = {k: 0 if v.ndim else None for k, v in a.items()}
+
+    def total(f):
+        return jax.jit(jax.value_and_grad(lambda a: (jnp.sum(f(a)), f(a)), has_aux=True))(a)
+    for x, y in zip(*(jax.tree.leaves(total(h)) for h in (f, jax.vmap(f, in_axes=(axes,)))), strict=True):
+        np.testing.assert_allclose(x, y, rtol=1e-12)
 
 
 def test_flux_and_efficiency_are_differentiable():

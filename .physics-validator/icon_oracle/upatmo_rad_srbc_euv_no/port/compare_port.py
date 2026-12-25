@@ -256,7 +256,7 @@ _S, _E, _N = ("srbc_edges",), ("euv_single_gas",), ("no_columns",)
 MUTANTS = {
     "srbc: product order": (("srbc_layer_column",), "icon_srbc_heating", "(_ERG_G_PER_J_KG * molar_mass * cp)", "(_ERG_G_PER_J_KG * (molar_mass * cp))"),
     "srbc: sign of the third exponential": (_S, "icon_srbc_heating", "- _SRC2_WEIGHT * f2 * _exp(-s3", "+ _SRC2_WEIGHT * f2 * _exp(-s3"),
-    "srbc: log10 as a ratio of logarithms": (_S, "icon_srbc_heating", "_log10(pressure)", "(jnp.log(pressure) / jnp.log(10.0))"),
+    "srbc: log10 as a ratio of logarithms": (_S, "icon_srbc_heating", "_log10(fmax_gf10(pressure, _P_EFF_LOW))", "(jnp.log(pressure) / jnp.log(10.0))"),
     "srbc: tie at 1 Pa": (_S, "icon_srbc_heating", "pressure > _P_EFF_HIGH", "pressure >= _P_EFF_HIGH"),
     "srbc: tie at 0.01 Pa": (_S, "icon_srbc_heating", "pressure > _P_EFF_LOW", "pressure >= _P_EFF_LOW"),
     "srbc: tie at n2 = 1e18": (_S, "icon_srbc_heating", "n2 > _SRB_N2", "n2 >= _SRB_N2"),
