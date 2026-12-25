@@ -48,7 +48,7 @@ for _path, (_kind, _pat) in EX.patterns().items():
         raise SystemExit(f"component name used twice: {_path}")
     NAMES[_path.split("%")[1]] = (_path, _kind, _pat)
 NAMES.update(vct_a=("vct_a", "real", "k"), tracer_vi=("tracer_vi", "real", "cbt"))
-N_SITES = 92                     # census sites; any other count fails the job (an empty census cannot pass)
+N_SITES = 91                     # census sites; any other count fails the job (an empty census cannot pass)
 
 
 def same(a, b):
@@ -385,15 +385,15 @@ def _replay_overlap(g, m, add):
     mod = {}
     for cls, x, f, line in (("low", lay[2], cfg["max_calibfac_clcl"], 1366), ("middle", lay[1], 3.0, 1368)):
         fac = np.where(land, f, 1.5)
-        add(f"moist :{line} MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps), need=(0, 2))
+        add(f"moist :{line} MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps))
         pw = FX.exp((1.0 + x) / 2.0 * np.array([FX.math.log(v) for v in np.maximum(eps, x)]))
         add(f"moist :{line} MIN(factor x cover, power) of {cls} cover [factor arm, tie, power arm]", _arms(fac * x, pw), need=(0, 2))
         mod[cls] = np.minimum(fac * x, pw)
     ssum = lay[2] + lay[1] + lay[0]
-    add("moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]", _arms(ssum, eps), need=(0, 2))
+    add("moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]", _arms(ssum, eps))
     fac = (mod["low"] + mod["middle"] + lay[0]) / np.maximum(eps, ssum)
     add("moist :1371 MAX(0.05, clct) [below, tie, above]", _arms(tot, 0.05))
-    add("moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]", _arms(fac, np.sqrt(1.0 / np.maximum(0.05, tot))), need=(0, 2))
+    add("moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]", _arms(fac, np.sqrt(1.0 / np.maximum(0.05, tot))))
 
 
 def cmd_census(d, minmax_file):
@@ -407,6 +407,8 @@ def cmd_census(d, minmax_file):
         S[site] = [a + b for a, b in zip(S.get(site, [0] * len(counts)), counts)]
         _need[site] = (need, why)
 
+    call = re.search(r"= nwp_dyn_gust \((.*?)wgt_mtnmask\(jc\)\)", (minmax_file.parent / "extract/diagnosis_icon_x.f90").read_text(), re.S)
+    twice = re.sub(r"[\s&]", "", call.group(1)).count("pt_diag%u(jc,nlev,jb),pt_diag%v(jc,nlev,jb),") == 2
     for name, m in meta.items():
         z = np.load(d / f"{name}.npz")
         g = lambda k: z[f"in_{k}"]
@@ -419,11 +421,10 @@ def cmd_census(d, minmax_file):
             cl = g("clc")
             n, L = cl.shape
             col = np.arange(n)
-            add("calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]", _arms(z["out_cldepth"], 1.0), need=(0, 1))
             depth = np.zeros(n)
             for k in range(L):
                 depth = depth + cl[:, k] * g("dpres_mc")[:, k]
-            add("calcmod :2052 depth - 700 hPa [below, tie, above]", _arms(depth / 7.0e4, 1.0))
+            add("calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]", _arms(depth / 7.0e4, 1.0))
             add("calcmod :2077 clc >= 0.5 [below, tie, above]", _arms(cl, 0.5))
             hit = cl >= 0.5
             ib = np.where(hit.any(axis=1), L - np.argmax(hit[:, ::-1], axis=1) + 1, 1)      # iclbas, 1-based
@@ -511,8 +512,8 @@ def cmd_census(d, minmax_file):
             ff = np.sqrt(z["out_u_10m_a"] ** 2 + z["out_v_10m_a"] ** 2)
             if full:                                             # inside nwp_dyn_gust, with itune_gust_diag = 4
                 u1, v1, tcm, fr = g("u")[:, -1], g("v")[:, -1], z["out_tcm_a"], g("lc_frac_t")[:, 0]
-                add("util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]", _arms(np.zeros(len(ff))), need=(1,),
-                    why="calc_filtered_gusts hands over the lowest-level wind twice (:1045-1047), so the difference is exactly 0")
+                add("util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]", [0, len(ff) * twice, 0], need=(1,),
+                    why="read from the call :1045-1047, not measured: both wind pairs are the lowest-level wind, so the difference is exactly 0")
                 add("util :125 MAX(tcm, 5e-4) [below, tie, above]", _arms(tcm, 5e-4))
                 ustar = np.sqrt(np.maximum(tcm, 5e-4) * (u1 * u1 + v1 * v1))
                 x = 0.2 * (ff - (6.0 + 6.0 * fr))
@@ -559,6 +560,8 @@ def cmd_census(d, minmax_file):
         print(f"  census {site}: {[int(x) for x in counts]}" + ("" if arms is None else f"  (required arms {list(want)}: {why})"))
         zero += [site] if miss else []
     print(f"RESULT census {d.name}: {len(S)} sites (expected {N_SITES}); sites with a required arm never taken: {zero or 'none'}")
+    stale = [s for s, (arms, _) in need.items() if arms is not None and any(x for i, x in enumerate(S[s]) if i not in arms)]
+    print(f"RESULT census exemptions: {sum(a is not None for a, _ in need.values())} sites; exempted arms that are taken after all: {stale or 'none'}")
     # every compiled MIN / MAX must have its site in the census: same ICON file and line
     compiled = set(re.findall(r"^== \S+ (\S+):(\d+)$", minmax_file.read_text(), re.M))
     counted = {(EX.UTIL if s.startswith("util") else EX.DIAG, x) for s in S for x in re.findall(r":(\d+)", s)}
@@ -566,7 +569,7 @@ def cmd_census(d, minmax_file):
     missing = sorted(compiled - counted - set(skipped))
     print(f"RESULT census against the compiled code: {len(compiled)} source lines with a MIN / MAX; never run by decision (coverage.txt): "
           f"{skipped or 'none'}; without a census site: {missing or 'none'}")
-    return 1 if zero or missing or not compiled or len(S) != N_SITES else 0
+    return 1 if zero or stale or missing or not compiled or len(S) != N_SITES else 0
 
 
 # --------------------------------------------------------------------------- coverage, min/max listing, hashes
