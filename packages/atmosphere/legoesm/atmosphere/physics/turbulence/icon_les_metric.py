@@ -300,7 +300,7 @@ def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, 
     b = b.at[:, 0].set(1.0 / dt)
     b = b.at[:, -1].add(2.0 * km_c[:, -1] * dz[:, -1] * dzh[:, -1] * inv_rho[:, -1])
     e = tke[:, 1:-1]
-    # tdma_solver divides by the pivot: the solver's default order.  Its guard only acts on pivots below 1e-38
+    # tdma_solver divides by the pivot: the solver's default order.  Its guard only acts on pivots smaller than 1.2e-38 in size
     return tend + 1.0 / dt * (thomas_solve(a, b, c, e * (1.0 / dt)) - e)
 
 

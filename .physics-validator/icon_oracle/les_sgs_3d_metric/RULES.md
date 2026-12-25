@@ -182,6 +182,10 @@ So the same kind of loss as in TMX does occur on terrain. Not decided here: see 
 | `prognostic_tke` from :1030 | `prognostic_tke`, with `diffuse_tke` called before it |
 | `diffuse_hori_velocity`, `diffuse_vert_velocity`, `diffuse_scalar`, `diffuse_tke` | the same names; the parts of the wind equations are `_vn_horizontal`, `_vn_vertical_explicit`, `_vn_vertical_implicit`, `_w_horizontal` |
 
+Searched before writing (over `packages`), besides the greps of stage A: `grep -rnE "def [a-z_]*(horizontal|area|global)_?(weighted)?_?mean"` found area-weighted means that also average over the levels
+(`diagnostics/energy_budget.py`) or belong to other grids, so the one-line `_horizontal_mean` is new; `grep -rn "icon_tdma"` led to `thomas_solve`, whose two orders cover both ICON solvers;
+the Deardorff closure of `_future/tke_sgs_plane.py` lives on a plane grid and has 0.51 where ICON has 0.74: only its names for the constants are reused.
+
 Comparison: `port/compare_port.py` calls `les_metric_step` once per case from the banked inputs and compares every banked array. Condition of "bitwise": the XLA flags
 `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, 64-bit, eager execution, the C library's `pow` (T2) and a cell-by-cell sum in the horizontal mean (T12).
 
