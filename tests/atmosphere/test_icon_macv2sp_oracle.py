@@ -105,7 +105,8 @@ def _assert_same_result(call, date, other):
 
 @pytest.mark.parametrize("name", sorted(fx.ABORTS))
 def test_dates_outside_the_table_raise(name, table, bank):
-    """The nine cases in which compiled ICON stops the model (banked/abort_cases.txt)."""
+    """The nine cases in which compiled ICON stops the model (banked/abort_cases.txt); the droplet factor also with the
+    date as its reference date."""
     entry, arg = fx.ABORTS[name]
     host, optics = _host_inputs(bank["synthetic"]), _optics(bank["synthetic"])
     call = {"nwp_time_weight": lambda: sp.nwp_set_time_weight(table, arg),
@@ -115,6 +116,9 @@ def test_dates_outside_the_table_raise(name, table, bank):
             "nwp_cloud_num": lambda: sp.nwp_cloud_num_scaling_factor(table, fx.FULL_DATE, arg, *host)}[entry]
     with pytest.raises(ValueError, match="(?i)time.*out of bounds"):
         call()
+    if entry == "nwp_cloud_num":
+        with pytest.raises(ValueError, match="(?i)time.*out of bounds"):
+            sp.nwp_cloud_num_scaling_factor(table, arg, fx.FULL_DATE, *host)
 
 
 def test_the_table_sets_the_number_of_years(table):
