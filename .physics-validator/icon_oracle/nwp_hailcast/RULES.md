@@ -162,6 +162,10 @@ Audit record of the rules, evidence = the job lines under "Evidence of stage B":
 
 | T16 | :507-508 | `TS` changes only in `HEATBUD`, once per step | `TSm1` is not stored: when a step begins it is the temperature of the stone | another place that changes `TS` |
 
+One-site mutants of the port: `compare_port.py --mutants` changes one operation at a time, 27 sites, each must stop being bitwise. Two changes are not visible in the bank (job 11949939; vote C5): the limits 20, 65, 200
+of the Reynolds number in the impact velocity moved by 1e-12 relative, and the limit `TSCELSIUS <= -5` moved by 1e-9 K, which matters only where the argument of the fit is below -1.6. Two others changed no
+diameter (job 11949961): the history of the stone's temperature (T16, exact), and the test for a stone of water (see "Controls": `MELT` usually gives 0 as well).
+
 Left out because nothing uses them (vote B3): `PC`, `ESATW`, `RHOOMGW`, the first `RE` in `TERMINL`, argument `DENSA` of `HEATBUD`.
 
 ### Evidence of stage B
@@ -235,6 +239,29 @@ Batches H (2026-12-25, H1 to H12 before the bank, H13 with review round 1): Clau
 | H12 `compute_field_dhail`: not applicable, passes arguments on | a | a | a | a |
 | H13 a level exactly at the embryo's temperature: a) no hail, b) start at that level | b | b (the limit from both sides) | b (after ICON's search went on without finding another crossing) | b |
 
+Batch B (stage B, 2026-12-25; B1 to B8 asked together with the first version of the port, commit 0e7bf0ca98). Claude / GLM / codex:
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 ICON's literals: a) module constants, only `wdur_min_s` in the config, b) closure-like ones (gain 1.2, cap 2000 s, 0.2 g of water, embryos) as config fields too | a | a (literals of the source, not the namelist) | b (house rules) | a |
+| B2 the levels enclose the embryo's temperature but rounding makes the start pressure that of the upper level: a) start at the level nearest in temperature, b) no hail | a | a (matches H13) | a (rounding should not suppress an embryo) | a |
+| B3 values ICON computes and never uses: a) left out, b) kept | a | a | a | a |
+| B4 time loop: a) scan of 1440 passes, state frozen after the exit, columns below the threshold frozen from the start | a | a | a | a |
+| B5 name and arguments of `icon_hailcast`, returns `dhail` (..., 5) in mm: a) as written, b) other | a | a | a | a |
+| B6 comparison: a) bitwise per value, NaN equals NaN, layer means where ICON set them, `undefined` against H4 and H13 only | a | a | a | a |
+| B7 content of the test file: a) as proposed, b) also a crossing hidden by rounding (B2) | b | a (complete) | b | b |
+| B8 chain with `icon_compute_hail_statistics`: a) maximum and mean, b) also the standard deviation | b | a | b | b |
+
+Batch C (tests of stage B, 2026-12-25, commit 4cccb846be). Claude / GLM / codex:
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 module as shipped (XLA's own functions) against the banked diameters, measured 4.0e-14 relative: a) 1e-9, b) 1e-12 | b | GLM_C1 | b (25 times the measured value) | b |
+| C2 start height with the temperature of the start level moved by 1e-7 K: a) 1e-3 m, b) 1e-4 m (expected 1.5e-5 m) | b | GLM_C2 | b | b |
+| C3 plausibility bounds: an embryo that starts at a level has more than 1 mm at the ground; largest diameter of `levels65` between 1 and 254 mm: a) keep, b) drop | a | GLM_C3 | a | a |
+| C4 mutants run with 700 passes of the time loop (longest banked flight 669), after the unchanged port was bitwise with them: a) keep | a | GLM_C4 | a | a |
+| C5 the two limits that the bank does not see: a) record | a | GLM_C5 | a | a |
+
 Taken from the brief, not voted: names of files and directories, compiler flags, the r8 and coverage builds. Taken from ICON: `wdur_min` = 900 s, five embryos.
 
 ## Review record of stage A
@@ -283,6 +310,19 @@ finding as codex's, settled); that no planted change leaves a variable unset has
 GLM has not seen the two gates that changed after d77395c721; codex has (round 4).
 
 Round 4, commit 776857bc2b. codex (job 11949797): SHIP. No findings.
+
+## Remarks of the voters on the code of stage B
+
+Asked for with the votes; this is not the review of stage D.
+
+| who, on what | remark | settled |
+|---|---|---|
+| GLM, port at 0e7bf0ca98 | BUG: `base_height` is above sea level, `z` above ground; subtract the topography | refuted as a difference from ICON: ICON compares the two (:366, :493), item 1 of the doubtful places; `storm` has terrain up to 1500 m, `regime` up to 3000 m, and all steps and end heights are bitwise |
+| GLM, the same | BUG: a stone outside the levels gets one more full pass | refuted: ICON does that (:395 sets the time, the pass goes on), rule T6; the number of steps is bitwise, and the mutant `last_step` changes diameters |
+| codex, port at 0e7bf0ca98 (job 11949936) | no bug found by reading | - |
+| codex, tests at 4cccb846be (job 11949985) | the number of mutants was taken from the table it checks | the test names 27 |
+| codex, the same | the continuity test passes with constant heights or embryos that never start | the three must start, and the heights must be ordered |
+| codex, the same | maximum, mean and deviation do not see a permutation of the embryos | the diameters are compared one by one |
 
 ## HANDOFF
 
