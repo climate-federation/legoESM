@@ -421,10 +421,6 @@ class CloudConfig(NamedTuple):
     cam6_deepcu_max: float = 0.6
     cam6_deepcu_frac_limit: float = 0.01
     cam6_deepcu_ic_limit: float = 1.0e-12
-    # Saturation curves of the cldfrc2m ice-stratus fraction: "legoesm" (shared
-    # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
-    # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
-    cam6_saturation_curves: str = "legoesm"
     # RULE 5 widths (ln space) of the CAM6 REL limits on the radiation droplet
     # and ice radius (0 = MG2's hard form; 0.01 approved by user 2026-10-27,
     # follow-up rows 48, 52): the droplet number cap N <= q/1e-20 kg and slope
@@ -505,6 +501,10 @@ class CloudConfig(NamedTuple):
     # cloud_diagnostics.F90:388-398 uses 1e-4; 1e-3 = this model's value before
     # the switch existed.  A hard max, as in CAM.
     rad_incloud_cf_floor: float = 1.0e-3
+    # Saturation curves of the cldfrc2m ice-stratus fraction: "legoesm" (shared
+    # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
+    # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
+    cam6_saturation_curves: str = "legoesm"
 
 
 def build_cloud_config(

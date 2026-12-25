@@ -276,11 +276,6 @@ class SurfaceLayerConfig(NamedTuple):
     # sea surface there to be saline, so a scheme-level True would be a
     # sea-water correction applied to a column with no sea.
     ocean_q_sfc_saline: bool = False
-    # CAM6 qneg4 dew limiter (physics/turbulence/dew_limiter.py): a downward
-    # surface water flux may not take the lowest layer below qmin in one step.
-    # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
-    cam_dew_limiter: bool = False
-    cam_dew_limiter_rel_width: float = 0.01
     bulk_n_iter: int = 5
     # COARE 3.0 convective-gustiness BL depth z_i [m] (compute_most_fluxes).
     # None (default) = scheme-native: 600 m for bulk_scheme "coare3" (gustiness
@@ -390,6 +385,11 @@ class SurfaceLayerConfig(NamedTuple):
     # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
     # and L_s(T). Awaiting observed-exchange validation before adoption.
     sea_ice_tile_law: str = "ocean"
+    # CAM6 qneg4 dew limiter (physics/turbulence/dew_limiter.py): a downward
+    # surface water flux may not take the lowest layer below qmin in one step.
+    # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
 
 
 class SmagorinskyConfig(NamedTuple):

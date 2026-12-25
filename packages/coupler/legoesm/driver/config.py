@@ -1083,16 +1083,6 @@ class ExperimentConfig(NamedTuple):
     rrtmgp_cam6_liquid_file: str = ""
     # Smoothing width of CAM's Mitchell cloud-ice LW depth cap (0 = hard min).
     rrtmgp_ice_lw_cap_width: float = 0.25
-    # Vertical profile of CH4, N2O, CFC-11, CFC-12 in radiation: "uniform"
-    # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
-    # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
-    rrtmgp_ghg_profile: str = "uniform"
-    # RULE 5 width of trcmix's tropopause min in p/p_trop
-    # (``RRTMGPConfig.ghg_trcmix_width``); 0 = CAM's hard min.
-    rrtmgp_ghg_trcmix_width: float = 0.01
-    # Held radiative heating rescaled by layer mass on every step between
-    # radiation calls (CAM's Q*dp hold); False = held in K/s.
-    rad_held_heating_mass_rescale: bool = False
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -1300,9 +1290,6 @@ class ExperimentConfig(NamedTuple):
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
     cloud_cam6_rad_gate_log_width: float | None = None
-    # Floor on the cloud fraction dividing the water path handed to radiation
-    # (CloudConfig.rad_incloud_cf_floor; CAM 1e-4).  None => 1e-3.
-    cloud_rad_incloud_cf_floor: float | None = None
     # Polar-cap radiative cloud floor (CloudConfig.cap_floor_*): an attribution
     # lever for the 2026-09 Arctic self-isolation A/B, radiation-only, MPAS /
     # spectral standalone radiation path only (the FV pipeline refuses it).
@@ -1687,31 +1674,6 @@ class ExperimentConfig(NamedTuple):
     tofd_sgh30_path: str = ""
     tofd_sgh30_sha256: str = ""
     tofd: TOFDParameters = TOFDParameters()
-    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
-    # the form drag on the MPAS lane: "pressure_thickness" (dz from dp/p_mid,
-    # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
-    # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
-    # KNOWN DIFFERENCE: the land/coupler reference height (lowest_level_height)
-    # and the published 2 m temperature keep their own height formulas (lowest
-    # level 63.38 m against 63.22 m under cam_fv on the CAM L32 table).
-    physics_height_form: str = "pressure_thickness"
-    # Saturation curves of the CAM6 physics where they are not CAM's already:
-    # CLUBB's liquid curve (CLUBBConfig.saturation_formula: "legoesm" = flatau,
-    # "goff_gratch" = gfdl) and the cldfrc2m ice-stratus fraction's three
-    # curves (CloudConfig.cam6_saturation_curves).  None = the scheme defaults
-    # ("legoesm").  ZM and MG2 use CAM's Goff-Gratch regardless.
-    cam_saturation_curves: str | None = None
-    # CLUBBConfig.mixing_length_thvm: "host" | "clubb" (CLUBB's own
-    # calculate_thvm from the pre-advance PDF liquid).  None = the scheme
-    # default ("host").  Prognostic CLUBB with the liquid partition only.
-    clubb_mixing_length_thvm: str | None = None
-    # CLUBBConfig.host_thetal_form: "cam21" | "cam22" (the host map between T
-    # and liquid-water potential temperature).  None = the scheme default
-    # ("cam21").  Prognostic CLUBB with the liquid partition only.
-    clubb_host_thetal_form: str | None = None
-    # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
-    # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
-    oro_ridge_path: str = ""
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -1992,20 +1954,6 @@ class ExperimentConfig(NamedTuple):
     mcfarlane_k_wave: float = 2.0 * math.pi / 100e3  # McFarlaneConfig.k_wave [1/m]
     mcfarlane_directional_spread: float = 1.0   # McFarlaneConfig.directional_spread
     mcfarlane_effgw_oro: float = 0.125          # McFarlaneConfig.effgw_oro [1] (#1712)
-    # CAM6 ridge scheme (gravity_wave_drag="cam6_ridge"): the CAM6 f09
-    # namelist values, one row per CAM6RidgeConfig field of the same name.
-    cam6_ridge_n_rdg: int = 10                  # n_rdg_beta
-    cam6_ridge_effgw_rdg: float = 1.0           # effgw_rdg_beta
-    cam6_ridge_effgw_rdg_max: float = 1.0       # effgw_rdg_beta_max
-    cam6_ridge_cd_llb: float = 1.0              # rdg_beta_cd_llb
-    cam6_ridge_c_gammamax: float = 2.0          # gw_rdg_C_GammaMax
-    cam6_ridge_frx0: float = 2.0                # gw_rdg_Frx0
-    cam6_ridge_frx1: float = 3.0                # gw_rdg_Frx1
-    cam6_ridge_fr_c: float = 1.0                # gw_rdg_Fr_c (do_divstream)
-    cam6_ridge_orohmin_m: float = 0.01          # gw_rdg_orohmin [m]
-    cam6_ridge_orostratmin: float = 0.002       # gw_rdg_orostratmin [1/s]
-    cam6_ridge_orom2min: float = 0.1            # gw_rdg_orom2min
-    cam6_ridge_prndl: float = 0.5               # gw_prndl with use_gw_rdg_beta
     # Morrison ice-microphysics tunables (active when microphysics='morrison'
     # — silently filtered out by hasattr when Sundqvist/Kessler is active).
     morrison_bergeron_rate: float = 1e-3        # MorrisonConfig.bergeron_rate [1/s]
@@ -2111,16 +2059,6 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
     ifs_methox: bool = False
-    # CAM6 dry adiabatic adjustment of the top 3 layers, first in the physics
-    # sequence (dry_adjustment.py, CAM dadadj); gate width [K] is the RULE 5
-    # width of its instability test (0 = CAM's hard test).
-    cam_dry_adjustment: bool = False
-    cam_dry_adjustment_gate_width_K: float = 0.1
-    # CAM6 qneg4 dew limiter on the land-coupled MPAS surface flux
-    # (turbulence/dew_limiter.py); rel width = RULE 5 band as a fraction of
-    # |limit| (0 = CAM's hard max).
-    cam_dew_limiter: bool = False
-    cam_dew_limiter_rel_width: float = 0.01
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
@@ -2714,10 +2652,6 @@ class ExperimentConfig(NamedTuple):
     # of the deep-convection trigger [J/kg]; 0 = CAM's hard switch.  None = the
     # scheme default; the production deck names it.
     zm_trigger_width_J_kg: float | None = None
-    # ZhangMcFarlaneConfig.parcel_heat_capacities (ZM_CHOICE_FIELDS): "legoesm"
-    # or "cam6" (CAM's cpliq / cpwv in the parcel entropy).  None = the scheme
-    # default.
-    zm_parcel_heat_capacities: str | None = None
     # BechtoldConfig.snow_refill_width_kg_m2_s: RULE 5 width of the legacy
     # Bechtold sub-cloud snow refill [kg/m^2/s]; 0 = the oracle's hard switch.
     # None = the scheme default; decks running legacy Bechtold name it.
@@ -2810,10 +2744,6 @@ class ExperimentConfig(NamedTuple):
     cam6_radiation_aerosol_physprops_dir: str | None = None
     cam6_radiation_aerosol_delta_scale: bool | None = True
     cam6_radiation_aerosol_rh_cap_width: float = 0.01
-    # CAM6 h2o_ch4ox_ext_file adapted by scripts/data/adapt_cesm_forcing.py
-    # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
-    # None = off.
-    cam6_h2o_ch4ox_file: str | None = None
     # Appended to preserve the positional config and checkpoint ABI.
     bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
@@ -2870,6 +2800,76 @@ class ExperimentConfig(NamedTuple):
     # MorrisonConfig.ice_nuc_radius [m]: radius of a new crystal (mass mi0);
     # CAM6 MG2 mi0 uses 1 um (micro_mg_utils.F90:150).
     morrison_ice_nuc_radius: float = 10.0e-6
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 in radiation: "uniform"
+    # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
+    # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
+    rrtmgp_ghg_profile: str = "uniform"
+    # RULE 5 width of trcmix's tropopause min in p/p_trop
+    # (``RRTMGPConfig.ghg_trcmix_width``); 0 = CAM's hard min.
+    rrtmgp_ghg_trcmix_width: float = 0.01
+    # Held radiative heating rescaled by layer mass on every step between
+    # radiation calls (CAM's Q*dp hold); False = held in K/s.
+    rad_held_heating_mass_rescale: bool = False
+    # Floor on the cloud fraction dividing the water path handed to radiation
+    # (CloudConfig.rad_incloud_cf_floor; CAM 1e-4).  None => 1e-3.
+    cloud_rad_incloud_cf_floor: float | None = None
+    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
+    # the form drag on the MPAS lane: "pressure_thickness" (dz from dp/p_mid,
+    # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
+    # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
+    # KNOWN DIFFERENCE: the land/coupler reference height (lowest_level_height)
+    # and the published 2 m temperature keep their own height formulas (lowest
+    # level 63.38 m against 63.22 m under cam_fv on the CAM L32 table).
+    physics_height_form: str = "pressure_thickness"
+    # Saturation curves of the CAM6 physics where they are not CAM's already:
+    # CLUBB's liquid curve (CLUBBConfig.saturation_formula: "legoesm" = flatau,
+    # "goff_gratch" = gfdl) and the cldfrc2m ice-stratus fraction's three
+    # curves (CloudConfig.cam6_saturation_curves).  None = the scheme defaults
+    # ("legoesm").  ZM and MG2 use CAM's Goff-Gratch regardless.
+    cam_saturation_curves: str | None = None
+    # CLUBBConfig.mixing_length_thvm: "host" | "clubb" (CLUBB's own
+    # calculate_thvm from the pre-advance PDF liquid).  None = the scheme
+    # default ("host").  Prognostic CLUBB with the liquid partition only.
+    clubb_mixing_length_thvm: str | None = None
+    # CLUBBConfig.host_thetal_form: "cam21" | "cam22" (the host map between T
+    # and liquid-water potential temperature).  None = the scheme default
+    # ("cam21").  Prognostic CLUBB with the liquid partition only.
+    clubb_host_thetal_form: str | None = None
+    # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
+    # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
+    oro_ridge_path: str = ""
+    # CAM6 ridge scheme (gravity_wave_drag="cam6_ridge"): the CAM6 f09
+    # namelist values, one row per CAM6RidgeConfig field of the same name.
+    cam6_ridge_n_rdg: int = 10                  # n_rdg_beta
+    cam6_ridge_effgw_rdg: float = 1.0           # effgw_rdg_beta
+    cam6_ridge_effgw_rdg_max: float = 1.0       # effgw_rdg_beta_max
+    cam6_ridge_cd_llb: float = 1.0              # rdg_beta_cd_llb
+    cam6_ridge_c_gammamax: float = 2.0          # gw_rdg_C_GammaMax
+    cam6_ridge_frx0: float = 2.0                # gw_rdg_Frx0
+    cam6_ridge_frx1: float = 3.0                # gw_rdg_Frx1
+    cam6_ridge_fr_c: float = 1.0                # gw_rdg_Fr_c (do_divstream)
+    cam6_ridge_orohmin_m: float = 0.01          # gw_rdg_orohmin [m]
+    cam6_ridge_orostratmin: float = 0.002       # gw_rdg_orostratmin [1/s]
+    cam6_ridge_orom2min: float = 0.1            # gw_rdg_orom2min
+    cam6_ridge_prndl: float = 0.5               # gw_prndl with use_gw_rdg_beta
+    # CAM6 dry adiabatic adjustment of the top 3 layers, first in the physics
+    # sequence (dry_adjustment.py, CAM dadadj); gate width [K] is the RULE 5
+    # width of its instability test (0 = CAM's hard test).
+    cam_dry_adjustment: bool = False
+    cam_dry_adjustment_gate_width_K: float = 0.1
+    # CAM6 qneg4 dew limiter on the land-coupled MPAS surface flux
+    # (turbulence/dew_limiter.py); rel width = RULE 5 band as a fraction of
+    # |limit| (0 = CAM's hard max).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
+    # ZhangMcFarlaneConfig.parcel_heat_capacities (ZM_CHOICE_FIELDS): "legoesm"
+    # or "cam6" (CAM's cpliq / cpwv in the parcel entropy).  None = the scheme
+    # default.
+    zm_parcel_heat_capacities: str | None = None
+    # CAM6 h2o_ch4ox_ext_file adapted by scripts/data/adapt_cesm_forcing.py
+    # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
+    # None = off.
+    cam6_h2o_ch4ox_file: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?

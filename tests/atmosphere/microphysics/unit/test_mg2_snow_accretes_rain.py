@@ -221,7 +221,7 @@ def _oracle_residuals():
     """Sink-on minus sink-off, ours minus the CAM reference (make_fixture.py), per cell and field
     (numbers per kg), and the reference's largest |on - off| per field."""
     fx = np.load(FIXTURE)
-    g = _columns(t_top_C=-8.0)
+    g = {k[3:]: J(fx[k]) for k in fx.files if k.startswith("in_")}   # _columns(t_top_C=-8.0)
     base = _cfg()._replace(do_graupel=False)
     off = _run(g, base._replace(mg2_snow_accretes_rain=False))
     on = _run(g, base._replace(mg2_snow_accretes_rain=True))

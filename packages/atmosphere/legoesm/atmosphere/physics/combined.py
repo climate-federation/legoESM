@@ -162,8 +162,6 @@ class PhysicsConfig(NamedTuple):
     cariolle: OzoneCariolleConfig = OzoneCariolleConfig()
     tofd_beljaars: bool = False
     tofd: TOFDParameters = TOFDParameters()
-    # CAM6 dadadj, first in the physics sequence (MPAS lane only; enabled=False = off).
-    dry_adjustment: DryAdjustmentConfig = DryAdjustmentConfig()
     # Derivative treatment of the physics (gradient.py); default = exact.
     gradient: PhysicsGradientConfig = PhysicsGradientConfig()
     # Hydrostatic combined physics (the hydrostatic and MPAS lanes): each
@@ -179,6 +177,8 @@ class PhysicsConfig(NamedTuple):
     # the form drag (``_shared.HEIGHT_FORMS``; MPAS lane only).  Microphysics
     # keeps the pressure-thickness depth, as CAM's MG2 does.
     height_form: str = "pressure_thickness"
+    # CAM6 dadadj, first in the physics sequence (MPAS lane only; enabled=False = off).
+    dry_adjustment: DryAdjustmentConfig = DryAdjustmentConfig()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
