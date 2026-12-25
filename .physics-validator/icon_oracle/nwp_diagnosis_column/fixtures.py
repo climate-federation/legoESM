@@ -575,18 +575,18 @@ def band_output(c):
 
 
 def band_gusts(gust=None):
-    """The limit of the filtered gust.  ``gust``: gust of the same columns without the limit, to place the last switch."""
+    """The limit of the filtered gust on mountain points, where the average is the wind of the lowest level.  ``gust``: gust of the same columns without the limit, to place the last switch."""
     fac, rows = 0.25, []
     for p in ONE:
         rows.append(("ramp_zero", 30.0 * (1.0 - p * WIDTH) / (1.0 + p * WIDTH), 40.0))
     for q in TWO:
-        rows.append(("ramp_one", 30.0 - 15.0 * near(1.0, q), 40.0))
+        rows.append(("ramp_one", 30.0 - 15.0 * near(1.0, q), 25.0))
     for q in TWO:
         lim = 0.0 if gust is None else 22.0 + (near(gust[len(rows)], q) - 22.0) / (fac + 0.5 * 8.0 / 15.0)
         rows.append(("limit_min", 22.0, lim))
     label, ff, lim = zip(*rows)
     n, L, ff = len(rows), 10, np.array(ff)
-    a = dict(u=1.4 * ff[:, None] * np.ones((n, L)), v=np.zeros((n, L)), u_10m=ff, v_10m=np.zeros(n), tcm=np.full(n, 1e-2),
+    a = dict(u=ff[:, None] * np.ones((n, L)), v=np.zeros((n, L)), u_10m=ff, v_10m=np.zeros(n), tcm=np.full(n, 1e-2),
              ktop_envel=np.full(n, L, np.int32), mask_mtnpoints_g=np.ones(n), lc_frac_t=np.zeros((n, 1)), gust_lim=np.array(lim))
     a["u"][:, 1:-1] += 3.0
     return {**gusts(a, {k: np.zeros(n) for k in GUST_STATE}, 600.0, 600.0, tune_gustlim_fac=0.0 if gust is None else fac), "switch": list(label)}
