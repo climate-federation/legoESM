@@ -48,7 +48,6 @@ import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
-    and_,
     fmax_gf10,
     if_,
     not_,
@@ -88,19 +87,24 @@ _DEEP = 1                              # ktype of deep convection
 
 
 class IconStochDeepConfig(NamedTuple):
-    """The two constants of the closure (mo_cuparameters.f90:1499-1500) and the widths of the smooth form."""
+    """The two constants of the closure (mo_cuparameters.f90:1499-1500) and the widths of the smooth
+    form."""
 
     mean_cloud_mass_flux: float = 2.0e7    # [kg/s] mean mass flux of a new cloud (deep_mean_mf)
     mean_cloud_lifetime_s: float = 2700.0  # [s] mean cloud lifetime (deep_mean_tau)
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
-    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of the smaller of P(n), P(n + 1)
-    comparison_rel_width: float = 0.01     # 0.9 clouds, 0.1 clouds: C1 step over width*threshold; no flux: width*(flux of a new cloud)
-    limiter_rel_width: float = 0.01        # floor of the number of clouds in the mean flux per cloud: C1 band width*(|a|+|b|)
-    positive_part_rel_width: float = 0.01  # number and flux >= 0: C1 band of width*(one cloud), width*(flux of a new cloud)
+    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of the
+    #                                        smaller of P(n), P(n + 1); at most 1
+    comparison_rel_width: float = 0.01     # no cloud left, 0.1 clouds: C1 step over width clouds
+    limiter_rel_width: float = 0.01        # floor of the clouds in the mean flux per cloud: C1 band
+    #                                        width*(|a| + |b|)
+    positive_part_rel_width: float = 0.01  # number, flux >= 0: C1 band of width clouds, width*(mean
+    #                                        flux of a new cloud)
 
 
-STOCH_DEEP_WIDTH_FIELDS = ("count_width", "comparison_rel_width", "limiter_rel_width", "positive_part_rel_width")
-ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT = dict.fromkeys(STOCH_DEEP_WIDTH_FIELDS, 0.0)   # config._replace(**this): ICON
+STOCH_DEEP_WIDTH_FIELDS = ("count_width", "comparison_rel_width", "limiter_rel_width",
+                           "positive_part_rel_width")
+ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT = dict.fromkeys(STOCH_DEEP_WIDTH_FIELDS, 0.0)   # ICON
 
 
 class IconStochDeepOutput(NamedTuple):
@@ -132,7 +136,8 @@ def _require_count_width(width):
 
 
 def _switches(config):
-    """The widths of ``config`` (static numbers), validated; those of the thresholds as a :class:`Switches`."""
+    """The widths of ``config`` (static numbers), validated; those of the thresholds as a
+    :class:`Switches`."""
     for k in STOCH_DEEP_WIDTH_FIELDS:
         validate_smoothing_width(k, getattr(config, k))
     return Switches({k: getattr(config, k) for k in STOCH_DEEP_WIDTH_FIELDS[1:]})
@@ -183,10 +188,10 @@ def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
     return state, jnp.moveaxis(u, 0, -1)
 
 
-@jax.custom_jvp
 def _poisson_one(mean, u):
-    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function and bisects it; it never
-    decreases, so walking up to the first element above ``u`` gives the same count."""
+    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function and
+    bisects it; it never decreases, so walking up to the first element above ``u`` gives the same
+    count."""
     i, log_p = jax.lax.while_loop(                                 # T4, T5: 0 steps for mean <= 300
         lambda c: c[1] < _LOG_P_START,
         lambda c: (c[0] + 1.0, _log(mean / (c[0] + 1.0)) + c[1]), (0.0, -mean))
@@ -195,59 +200,73 @@ def _poisson_one(mean, u):
         i, p, limit, _ = c
         p_next, limit_next = p * mean / (i + 1.0), limit + p       # T6
         stop = (u < limit_next) | ((p_next < p) & (p_next < _P_END))    # T7
-        return tuple(jnp.where(stop, a, b) for a, b in ((i, i + 1.0), (p, p_next), (limit, limit_next))) + (stop,)
+        here, up = (i, p, limit), (i + 1.0, p_next, limit_next)
+        return (*(jnp.where(stop, a, b) for a, b in zip(here, up, strict=True)), stop)
 
     i, p, limit, _ = jax.lax.while_loop(lambda c: ~c[3], step, (i, _exp(log_p), 0.0, False))
     return i, limit, p
 
 
 def _p_below(mean, i, p):
-    """P(N = i - 1) from P(N = i) = p."""
+    """P(N = i - 1) from p = P(N = i)."""
     return jnp.where(i > 0.0, p * i / jnp.where(i > 0.0, mean, 1.0), 0.0)
 
 
-@_poisson_one.defjvp
-def _poisson_one_jvp(primals, tangents):
-    # the count is constant between two steps; d P(N < i) / d mean = -P(i-1), d P(i) / d mean = P(i-1) - P(i)
-    i, limit, p = _poisson_one(*primals)
+@jax.custom_jvp
+def _count_and_table(mean, u):
+    return _poisson_one(mean, u)
+
+
+@_count_and_table.defjvp
+def _count_and_table_jvp(primals, tangents):
+    """At a fixed count i: d P(N < i) / d mean = -P(i - 1), d P(i) / d mean = P(i - 1) - P(i)."""
+    i, limit, p = _count_and_table(*primals)
     below = _p_below(primals[0], i, p)
-    return (i, limit, p), (jnp.zeros_like(i), -below * tangents[0], (below - p) * tangents[0])
+    d_mean = tangents[0]
+    return (i, limit, p), (jnp.zeros_like(i), -below * d_mean, (below - p) * d_mean)
 
 
 def _smooth_count(mean, u, width):
-    i, limit, p = _poisson_one(mean, u)
+    """The staircase of ICON's count over ``u`` with C2 steps of the width ``w = width * min(P(n),
+    P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a step
+    adds below the jump it takes away above it."""
+    i, limit, p = _count_and_table(mean, u)
 
-    def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2, w = width * min(p_a, p_b)
+    def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
         w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)
         return jnp.where(w > 0.0, smoothstep_quintic(x / jnp.where(w > 0.0, w, 1.0) + 0.5), 0.0)
 
-    up = step(u - (limit + p), p, p * mean / (i + 1.0))            # the last part of the step to i + 1 below its place
-    return i + up - step(limit - u, _p_below(mean, i, p), p)       # and the rest of the step from i - 1 above it
+    up = step(u - (limit + p), p, p * mean / (i + 1.0))
+    return i + up - step(limit - u, _p_below(mean, i, p), p)
 
 
 def icon_poisson(mean, u, width: float = 0.0):
     """``poisson_distr`` (:199, :310): Poisson counts (as float64) for uniform numbers ``u``.
 
-    ``width = 0``: ICON's whole numbers, constant for the gradient.  ``width`` in (0, 1]: the count as a function of ``u`` and
-    ``mean`` rises from n to n + 1 by a C2 step centred on ICON's jump, over ``width * min(P(n), P(n + 1))`` in ``u``.  The mean
-    over ``u`` is ``mean`` for every width, so the derivative with respect to ``mean`` has the mean 1; the variance is
-    lower than ``mean`` by at most 0.108 ``width * min(mean, 1)``.
+    ``width = 0``: ICON's whole numbers, constant for the gradient.  ``width`` in (0, 1]: n + r
+    clouds, r the smooth step from n to n + 1 around ICON's jump.  Averaged over ``u``, the count is
+    ``mean`` and its derivative is 1 for every width; the variance is lower than ``mean``, by
+    0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).
 
     NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above
     2**31/20 - 1 = 1.0737e8 (G1).  ``u`` is constant for the gradient."""
     _require_x64("icon_poisson")
     _require_count_width(width)
     mean, u = jnp.asarray(mean, jnp.float64), jax.lax.stop_gradient(jnp.asarray(u, jnp.float64))
+    if width == 0:
+        mean = jax.lax.stop_gradient(mean)
     size = _TABLE_FACTOR * (mean + 1.0)
     valid = (size >= 1.0) & (size < _INT4_LIMIT)
-    draw = ((lambda m, u: _poisson_one(jax.lax.stop_gradient(m), u)[0]) if width == 0
-            else (lambda m, u: _smooth_count(m, u, width)))
+
+    def draw(mean, u):
+        return _poisson_one(mean, u)[0] if width == 0 else _smooth_count(mean, u, width)
+
     return jnp.where(valid, jnp.vectorize(draw)(jnp.where(valid, mean, 0.0), u), jnp.nan)
 
 
 def _capped(births, deaths, n_u):
-    """Whole counts reduced if they need more than ``n_u`` uniform numbers (:207-219; T11): they can become negative.  NaN where
-    ICON's 4-byte integers overflow (G5)."""
+    """Whole counts reduced if they need more than ``n_u`` uniform numbers (:207-219; T11): they can
+    become negative.  NaN where ICON's 4-byte integers overflow (G5)."""
     total = births + deaths + _K_FLUX
     # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
     # into a whole cloud
@@ -260,8 +279,8 @@ def _capped(births, deaths, n_u):
 
 
 def _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy):
-    """Whole counts: ``(flux, born flux, dying flux)``, cloud by cloud in ICON's order (:226-245; T12); log(1 - u) <= 0, so
-    births add and deaths remove flux."""
+    """Whole counts: ``(flux, born flux, dying flux)``, cloud by cloud in ICON's order (:226-245;
+    T12); log(1 - u) <= 0, so births add and deaths remove flux."""
     k = jnp.arange(1.0, log_u.shape[-1] + 1.0)
     last_birth = _K_FLUX + births[..., None]
     born = (k > _K_FLUX) & (k <= last_birth)
@@ -280,10 +299,11 @@ def _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy):
     return jax.lax.scan(one_cloud, (flux, zero, zero), clouds)[0]
 
 
-def _mean_of_whole_counts(births, deaths, log_u):
-    """Counts between whole numbers, n + r: the mean of ICON's results for n and for n + 1 clouds with the weights 1 - r and r,
-    in births and in deaths.  Returns births and deaths after the cap, their difference, and the sums of -log(1 - u) over the
-    born and over the dying clouds."""
+def _mean_of_whole_counts(births, deaths, log_u, result):
+    """Counts between whole numbers, n + r clouds: the mean of ICON's results for n and for n + 1
+    clouds with the weights 1 - r and r, in the births and in the deaths.  ``result(births, deaths,
+    born, died)`` gets whole counts after the cap and the sums of -log(1 - u) over the born and over
+    the dying clouds, and returns the quantities to be averaged."""
     n_u = log_u.shape[-1]
     total = jnp.concatenate([jnp.zeros_like(log_u[..., :1]), jnp.cumsum(-log_u, axis=-1)], axis=-1)
 
@@ -291,14 +311,14 @@ def _mean_of_whole_counts(births, deaths, log_u):
         k = jnp.clip(k, 0.0, n_u).astype(jnp.int32)
         return jnp.take_along_axis(total, k[..., None], axis=-1)[..., 0]
 
-    def icon(b, d):
+    def whole(b, d):
         b, d = _capped(b.astype(jnp.float64), d.astype(jnp.float64), n_u)
         last_birth = _K_FLUX + b
         born = up_to(jnp.maximum(last_birth, _K_FLUX)) - total[..., _K_FLUX]
         died = up_to(last_birth + jnp.maximum(d, 0.0)) - up_to(last_birth)
-        return jnp.stack([_float(b), _float(d), _float(b - d), born, died], axis=-1)
+        return jnp.stack(result(b, d, born, died), axis=-1)
 
-    out = blend_integer_index(births, lambda b: blend_integer_index(deaths, lambda d: icon(b, d)))
+    out = blend_integer_index(births, lambda b: blend_integer_index(deaths, lambda d: whole(b, d)))
     return tuple(jnp.moveaxis(out, -1, 0))
 
 
@@ -330,40 +350,54 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     eps = rdxy * _ONE_CLOUD                                             # T9
 
     one_flux = mean_mf * rdxy                                           # flux of a mean new cloud
+    w = config.count_width
 
     # rates (:109-146; T8, T10); without clouds the deaths are drawn from the ensemble the bulk flux
     # would have
-    empty = and_(sw.gt("comparison_rel_width", number < eps, eps - number, eps),
-                 sw.le("comparison_rel_width", flux == 0.0, jnp.abs(flux), one_flux))
-    n_ens, f_ens = if_(empty, mfb / mean_mf, number), if_(empty, mfb, flux)
+    if w == 0:
+        empty = (number < eps) & (flux == 0.0)
+        n_ens, f_ens = jnp.where(empty, mfb / mean_mf, number), jnp.where(empty, mfb, flux)
+    else:                       # x < 1 clouds: no cloud with the weight 1 - x, one with the weight x
+        none = 1.0 - smoothstep_quintic((number * area - _ONE_CLOUD * (1.0 - w)) / w)
+        n_ens, f_ens = none * mfb / mean_mf + number, none * mfb + flux
     mean_m = jnp.where(deep, f_ens * area / sw.max(n_ens * area, _CLOUDS_MIN), 0.0)
     birth_mean = jnp.where(deep, mfb * area / (mean_mf * tau) * dt, 0.0)
     death_mean = jnp.where(deep, n_ens * area / tau * dt, 0.0)
 
+    # number and flux after the clips (:250-260, :314-321; T14); gfortran's MAX(x, 0) keeps -0.0.
+    # ICON removes the flux of less than 0.9 clouds, i.e. of none: parts of a cloud keep theirs
+    no_cloud = eps * (1.0 - w)
+
+    def clipped(number, flux):
+        number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
+        some = sw.gt("comparison_rel_width", ~(number <= no_cloud), number - no_cloud, rdxy)
+        return number, if_(some, sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)
+
     # counts (:171-178, :207-219), flux of each cloud (:226-245), number of clouds (:249; T13)
-    births = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1], config.count_width)
-    deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1], config.count_width)
+    births = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1], w)
+    deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1], w)
     log_u = _log(1.0 - u)
-    if config.count_width == 0:
+    if w == 0:
         births, deaths = _capped(births, deaths, n_u)
         flux, mf_new, mf_die = _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy)
-        births, deaths, change = _float(births), _float(deaths), _float(births - deaths)
+        change = _float(births - deaths) * rdxy
+        births, deaths = _float(births), _float(deaths)
+        number, flux = clipped(jnp.where(deep, number + change, number), flux)
     else:
-        births, deaths, change, born, died = _mean_of_whole_counts(births, deaths, log_u)
-        mf_new, mf_die = born * mean_mf * rdxy, died * mean_m * rdxy
-        flux = flux + mf_new - mf_die
-    number = jnp.where(deep, number + change * rdxy, number)
+        def result(b, d, born, died):
+            mf_new, mf_die = born * mean_mf * rdxy, died * mean_m * rdxy
+            new = clipped(number + _float(b - d) * rdxy, flux + mf_new - mf_die)
+            return (_float(b), _float(d), mf_new, mf_die, *new)
 
-    # new state (:250-260, :314-321; T14); gfortran's MAX(x, 0) keeps -0.0
-    number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
-    flux = if_(sw.gt("comparison_rel_width", ~(number <= eps), number - eps, eps),
-               sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)
+        births, deaths, mf_new, mf_die, *new = _mean_of_whole_counts(births, deaths, log_u, result)
+        kept = clipped(number, flux)
+        number, flux = (jnp.where(deep, a, b) for a, b in zip(new, kept, strict=True))
     flux = jnp.where(jnp.isnan(number), jnp.nan, flux)
     in_cell = number * area
-    counted = not_(sw.gt("comparison_rel_width", in_cell < _CLOUDS_DIAG_MIN, _CLOUDS_DIAG_MIN - in_cell, _CLOUDS_DIAG_MIN))
+    few = sw.gt("comparison_rel_width", in_cell < _CLOUDS_DIAG_MIN, _CLOUDS_DIAG_MIN - in_cell, 1.0)
     out = IconStochDeepOutput(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=jnp.where(deep, flux, 0.0),
-        cell_clouds=jnp.where(deep, if_(counted, in_cell, 0.0), 0.0),                   # T15
+        cell_clouds=jnp.where(deep, if_(not_(few), in_cell, 0.0), 0.0),                 # T15
         birth_mean=birth_mean, births=births, deaths=deaths,
         mass_flux_born=mf_new, mass_flux_died=mf_die, mean_flux_per_cloud=mean_m,
         death_mean=death_mean)

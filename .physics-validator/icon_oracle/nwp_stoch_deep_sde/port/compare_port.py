@@ -54,14 +54,14 @@ MUTANTS = {
     "death_rate_order": (_D, "n_ens * area / tau * dt", "n_ens * area * dt / tau", "deep_mixed"),                                                   # T8
     "clouds_floor": (_D, "sw.max(n_ens * area, _CLOUDS_MIN)", "sw.max(n_ens * area, 2.0 * _CLOUDS_MIN)", "deep_edges"),                       # T8
     "one_cloud_double": (_D, "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_literal"),                                                                    # T9
-    "empty_by_number": (_D, "flux == 0.0,", "jnp.full_like(deep, True),", "deep_edges"),                                                      # T10
-    "empty_tie": (_D, "number < eps,", "number <= eps,", "deep_literal"),                                                                     # T10
+    "empty_by_number": (_D, "(number < eps) & (flux == 0.0)", "(number < eps)", "deep_edges"),                                                      # T10
+    "empty_tie": (_D, "(number < eps) &", "(number <= eps) &", "deep_literal"),                                                                     # T10
     "cap_offset": (_CAP, "(n + _CAP_OFFSET) * excess", "(n + 49.0) * excess", "deep_cap"),                                                            # T11
     "cap_no_negative": (_SUM, "last_birth = _K_FLUX + births", "last_birth = _K_FLUX + jnp.maximum(births, 0.0)", "deep_large"),                      # T11, T12
     "first_flux": (_SUM, "k = jnp.arange(1.0, log_u.shape[-1] + 1.0)", "k = jnp.arange(0.0, log_u.shape[-1])", "deep_mixed"),                                                 # T12
     "flux_order": (_SUM, "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),                          # T12
-    "number_order": (_D, "number + change * rdxy", "number + births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
-    "number_tie": (_D, "number <= eps", "number < eps", "deep_literal"),                                                                            # T14
+    "number_order": (_D, "_float(births - deaths) * rdxy", "births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
+    "number_tie": (_D, "number <= no_cloud", "number < no_cloud", "deep_literal"),                                                                            # T14
     "max_zero_sign": (_D, "fmax_gf10(0.0, number)", "jnp.maximum(0.0, number)", "deep_nondeep"),                                                # T14
     "diag_tie": (_D, "in_cell < _CLOUDS_DIAG_MIN", "in_cell <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
 }
