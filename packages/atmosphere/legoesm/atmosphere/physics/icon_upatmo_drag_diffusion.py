@@ -179,11 +179,10 @@ def icon_molecular_diffusion(temperature, virtual_temperature, u, v, tracers, pr
     levels = _kernel_levels(nlev, start_level, end_level)
     if levels.stop - levels.start < 2:
         return UpatmoTendencies(*(jnp.zeros_like(x) for x in (u, v, temperature)), jax.tree.map(jnp.zeros_like, tracers))
-    half = slice(levels.start, levels.stop + 1)
-    temperature, virtual_temperature, pressure, gravity, molar_mass = (
+    p_half = pressure_half[..., levels.start:levels.stop + 1]
+    t, tv, pressure, gravity, molar_mass = (
         x[..., levels] for x in (temperature, virtual_temperature, pressure, gravity, molar_mass))
-    p_half = pressure_half[..., half]
-    k = _viscosity_g_rho(temperature, virtual_temperature, p_half, gravity, molar_mass)
+    k = _viscosity_g_rho(t, tv, p_half, gravity, molar_mass)
     r = 1.0 / (pressure[..., :-1] - pressure[..., 1:])                                   # zhh, :172
     w = dt * gravity / (p_half[..., 1:] - p_half[..., :-1])                              # zrwp, :173
     kr, none = k * r, jnp.zeros_like(k[..., :1])
@@ -218,10 +217,10 @@ def icon_friction_heating(temperature, virtual_temperature, u, v, pressure, pres
     levels = _kernel_levels(nlev, start_level, end_level)
     if levels.stop - levels.start < 2:
         return jnp.zeros_like(temperature)
-    half = slice(levels.start, levels.stop + 1)
+    p_half = pressure_half[..., levels.start:levels.stop + 1]
     temperature, virtual_temperature, u, v, pressure, gravity, molar_mass, cp = (
         x[..., levels] for x in (temperature, virtual_temperature, u, v, pressure, gravity, molar_mass, cp))
-    k = _viscosity_g_rho(temperature, virtual_temperature, pressure_half[..., half], gravity, molar_mass)
+    k = _viscosity_g_rho(temperature, virtual_temperature, p_half, gravity, molar_mass)
 
     def difference(x):          # centred, one-sided at both ends of the range; the last one upside down, as in ICON
         return jnp.concatenate([x[..., :1] - x[..., 1:2], x[..., :-2] - x[..., 2:], x[..., -1:] - x[..., -2:-1]], axis=-1)
