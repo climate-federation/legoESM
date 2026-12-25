@@ -36,7 +36,7 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.json):
 
 * ``count_width`` = 1. One draw: births and deaths up to 0.5 clouds from ICON's, the cloud number
-  up to 0.93, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
+  up to 0.933, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
   of a count is lower, by 11 % for expected counts far below 1 and by 0.1 % at 100. With the state
   fed back (0.1, 0.4, 1 and 2.5 expected clouds per cell at a bulk flux of 0.02 kg/m2/s, 4000
   cells, steps 201 to 1000 of 600 s) the mean cloud number and the mean flux are within 0.6 % of
@@ -281,12 +281,14 @@ def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
 
 
 def _poisson_one(mean, u):
-    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function
-    and bisects it; it never decreases, so walking up to the first element above ``u`` gives the
-    same count."""
-    i, log_p = jax.lax.while_loop(                                 # T4, T5: 0 steps for mean <= 300
+    """One draw: count n, P(N < n), P(N = n), and for the derivative the first count of ICON's table
+    and the probability of the one below it, which P(N < n) leaves out.  ICON builds the table of
+    the distribution function and bisects it; it never decreases, so walking up to the first element
+    above ``u`` gives the same count."""
+    first, log_p = jax.lax.while_loop(                             # T4, T5: 0 steps for mean <= 300
         lambda c: c[1] < _LOG_P_START,
         lambda c: (c[0] + 1.0, _log(mean / (c[0] + 1.0)) + c[1]), (0.0, -mean))
+    p_first = _exp(log_p)
 
     def step(c):
         i, p, limit, _ = c
@@ -295,14 +297,13 @@ def _poisson_one(mean, u):
         here, up = (i, p, limit), (i + 1.0, p_next, limit_next)
         return (*(jnp.where(stop, a, b) for a, b in zip(here, up, strict=True)), stop)
 
-    i, p, limit, _ = jax.lax.while_loop(lambda c: ~c[3], step, (i, _exp(log_p), 0.0, False))
-    return i, limit, p
+    i, p, limit, _ = jax.lax.while_loop(lambda c: ~c[3], step, (first, p_first, 0.0, False))
+    return i, limit, p, first, _p_below(mean, first, p_first)
 
 
-def _p_below(mean, i, limit, p):
-    """P(N = i - 1) from p = P(N = i); 0 at the first count of the table (limit = 0), below which
-    ICON has none.  For a mean above 300 that leaves out a probability below exp(-300)."""
-    return jnp.where(limit > 0.0, p * i / jnp.where(limit > 0.0, mean, 1.0), 0.0)
+def _p_below(mean, i, p):
+    """P(N = i - 1) from p = P(N = i)."""
+    return jnp.where(i > 0.0, p * i / jnp.where(i > 0.0, mean, 1.0), 0.0)
 
 
 @jax.custom_jvp
@@ -312,27 +313,30 @@ def _count_and_table(mean, u):
 
 @_count_and_table.defjvp
 def _count_and_table_jvp(primals, tangents):
-    """At a fixed count i: d P(N < i) / d mean = -P(i - 1), d P(i) / d mean = P(i - 1) - P(i)."""
-    i, limit, p = _count_and_table(*primals)
-    below = _p_below(primals[0], i, limit, p)
-    d_mean = tangents[0]
-    return (i, limit, p), (jnp.zeros_like(i), -below * d_mean, (below - p) * d_mean)
+    """At a fixed count i: d P(i) / d mean = P(i - 1) - P(i); the sum of P from the first count of
+    the table to i - 1 has the derivative P(first - 1) - P(i - 1)."""
+    mean, d_mean = primals[0], tangents[0]
+    i, limit, p, first, cut = _count_and_table(*primals)
+    below, below_cut = _p_below(mean, i, p), _p_below(mean, first - 1.0, cut)
+    slopes = 0.0 * i, cut - below, below - p, 0.0 * i, below_cut - cut
+    return (i, limit, p, first, cut), tuple(x * d_mean for x in slopes)
 
 
 def _smooth_count(mean, u, width):
     """The staircase of ICON's count over ``u`` with C2 steps of the width ``w = width * min(P(n),
     P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a
     step adds below the jump it takes away above it.  No step at the two ends of ICON's table."""
-    i, limit, p = _count_and_table(mean, u)
+    i, limit, p, _, _ = _count_and_table(mean, u)
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
         w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)         # 0, or above width * exp(-301)
-        return jnp.where(w > 0.0, smoothstep_quintic(x / jnp.where(w > 0.0, w, 1.0) + 0.5), 0.0)
+        t = stable_div(x, jnp.where(w > 0.0, w, 1.0)) + 0.5
+        return jnp.where(w > 0.0, smoothstep_quintic(t), 0.0)
 
     p_next = p * mean / (i + 1.0)
     p_next = jnp.where((p_next < p) & (p_next < _P_END), 0.0, p_next)     # T6: i is the last count
     up = step(u - (limit + p), p, p_next)
-    return i + up - step(limit - u, _p_below(mean, i, limit, p), p)
+    return i + up - step(limit - u, jnp.where(limit > 0.0, _p_below(mean, i, p), 0.0), p)
 
 
 def icon_poisson(mean, u, width: float = 0.0):

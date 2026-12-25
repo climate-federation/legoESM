@@ -131,6 +131,19 @@ def test_first_count_of_the_table_has_no_step_below_it(diff):
     np.testing.assert_array_equal(jax.vmap(diff(lambda m: sd.icon_poisson(m, 0.0, 1.0)))(mean), 0.0)
 
 
+def test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero():
+    """Mean 301: the table starts at 1 cloud, P(1) = 6e-129.  u on either side of the jump from 1 to 2 (0.75 and 1.2 P(1)) and
+    in the step from 2 to 3 (100 P(1)): first and second derivative, with the P(0) that the table leaves out."""
+    u = 301.0 * np.exp(-301.0) * np.array([0.75, 1.2, 100.0])
+
+    def f(mean):
+        return sd.icon_poisson(mean, u, 1.0)
+
+    np.testing.assert_array_equal(sd.icon_poisson(301.0, u), [1.0, 2.0, 2.0])
+    assert (np.abs(jax.jacfwd(f)(301.0)) > 0.1).all()
+    check_grads(f, (301.0,), order=2, modes=("fwd", "rev"), eps=1e-4)
+
+
 def test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table():
     """The largest uniform numbers below 1 lie above the last limit of ICON's table for many means: no step there either."""
     mean = jnp.logspace(-3.0, 4.0, 200)
