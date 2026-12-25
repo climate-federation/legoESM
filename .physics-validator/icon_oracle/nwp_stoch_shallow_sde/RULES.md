@@ -163,7 +163,9 @@ Stage A design (prompts `voteA_codex.md`, `voteA_glm.md` and answers in the log 
 Cases asked for: capped spin-up, exact ties at 0.9 and 0.1 clouds, the same call twice in one process (GLM); a check of every index, overlapping groups after negative counts, a wrong and a short cell before (codex). The last two of codex were
 added (`uniforms`, control "guard"); the others were in the design (`shallow_spinup`, `shallow_edges`, the repeated call, `shallow_large`). codex corrected the statement on the index bound: it has its own range in a spin-up (G5).
 
-UNASKED: none known. There is no tolerance in this stage: every comparison is bitwise.
+UNASKED: input values of the fixtures that both reviewers read in `fixtures.py` but that no vote item named: the nine half-level geopotentials and their stretching by 0.8 to 1.2, low-level temperature 278 to 303 K, cloud base at levels 5 to 7, upward
+fluxes of 2 to 60 and 20 to 250 W/m2, the initial number and flux of the clouds in the mixed cells, and the lists `LARGE`, `FEW` and `PRIMER` of expected births and deaths. They choose where ICON is sampled and do not enter any acceptance.
+There is no tolerance in this stage: every comparison is bitwise.
 
 ## Review record
 
