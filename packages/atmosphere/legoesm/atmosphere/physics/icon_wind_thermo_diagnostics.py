@@ -49,8 +49,8 @@ over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do
   until the clear-sky duration has reached 1 % of a step.  Lapse rate: 3.6e-6 K/m where the pressure lies just below a level, 5.3e-3 K/m
   (nearly all of it) where both pressures are close to that of the third-lowest level.  A weak inversion below a strong one: the
   mean of both heights, 630 m.
-* ``limiter_rel_width`` = 0.01.  Visibility 420 m (nearly equal humidities on two levels, saturation, the cap of 90 km), lightning
-  index 0.7 J/kg, relative sunshine 0.15 points, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
+* ``limiter_rel_width`` = 0.01.  Visibility 320 m (saturation, nearly equal humidities on two levels, the cap of 90 km), lightning
+  index 0.7 J/kg, relative sunshine 0.15 points, updraft duration 0.02 s, lapse rate 1.4e-5 K/m.
 * ``presence_width`` = 1e-9.  Traces of hydrometeors below 1e-9 kg/m3 dim less: 5 m of visibility.  A water column below 1e-9 of the air
   mass: 0.1 s of clear-sky sunshine.
 * ``wind_width_m_s`` = 0.01.  Largest w 1.5 mm/s.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the
