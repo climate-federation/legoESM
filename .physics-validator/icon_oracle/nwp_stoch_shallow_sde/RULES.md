@@ -45,8 +45,8 @@ shows that the numbers marked -999 are not read.
 
 ## Fixtures
 
-`banked/fixtures/*.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (constants; per case the parameters, the outputs that depend on the single-precision literal, the cells that read left-over numbers). 14 scheme cases with 992 cells and one
-case for `GAMMA`, 99 output arrays, 1.0 MB banked in total. `out_x3d` holds ICON's 20 extra diagnostics (`luse3d = .TRUE.`, :498-517): passive and active birth mean, passive and active number, passive born, passive dying, active born, active dying, total number,
+`banked/fixtures/*.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (constants; per case the parameters, the outputs that depend on the single-precision literal, the cells that read left-over numbers). 15 scheme cases with 997 cells and one
+case for `GAMMA`, 106 output arrays, 1.2 MB banked in total. `out_x3d` holds ICON's 20 extra diagnostics (`luse3d = .TRUE.`, :498-517): passive and active birth mean, passive and active number, passive born, passive dying, active born, active dying, total number,
 total flux, flux of passive born, passive dying, active born, active dying, the scales of the two Weibull distributions, those of the dying passive and active clouds, passive and active death mean. Every call is repeated without them, as ICON makes
 it, and must give the same results. -999 marks undefined output: `mfp` and `clnum` outside the range of cells.
 
@@ -66,16 +66,16 @@ it, and must give the same results. -999 marks undefined output: `mfp` and `clnu
 
 ## Controls
 
-Job 11942488 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-11942488.out`, commit 3914c02fee), run against the committed bank, which job 11942473 made from the same files. Decisive lines:
+Job 11942703 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-11942703.out`, commit afcacd37ff), run against the committed bank, which job 11942682 made from the same files. Decisive lines:
 
 | control | result |
 |---|---|
-| coverage build | `99/99 output arrays bitwise equal -> BITWISE` |
-| check build: `-fcheck=bounds`, local variables preset to signalling NaN, -99999, `.TRUE.` | `99/99 ... -> BITWISE`: no index out of range, and these presets show no result that depends on an unset local variable |
-| every cell alone in its own call, check build | `983 cells called alone: BITWISE except exactly the listed cells`: the 21 spin-ups and the 4 cells of `few_deaths` read numbers left over from the cell before, no other cell does |
-| r8 build: `-fdefault-real-8` | `95/99 output arrays bitwise equal; 4 differ, exactly the declared single-precision set -> SP SET MATCHES`: the fluxes, `mfp` and diagnostics of `shallow_literal` |
-| r8k build: the same flags, `.9_4` on lines 167 and 346 of a copy (`banked/literal_r8k.txt`) | `99/99 ... -> BITWISE`: that literal explains every difference the fixtures can show |
-| replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked numbers, NaN for those marked as never read | `98/98 output arrays bitwise equal -> BITWISE` over the 14 scheme cases: the scheme sees the generator only through these numbers |
+| coverage build | `106/106 output arrays bitwise equal -> BITWISE` |
+| check build: `-fcheck=bounds`, local variables preset to signalling NaN, -99999, `.TRUE.` | `106/106 ... -> BITWISE`: no index out of range, and these presets show no result that depends on an unset local variable |
+| every cell alone in its own call, check build | `988 cells called alone: BITWISE except exactly the listed cells`: the 23 spin-ups and the 4 capped cells of `few_deaths` read numbers left over from the cell before, no other cell does |
+| r8 build: `-fdefault-real-8` | `102/106 output arrays bitwise equal; 4 differ, exactly the declared single-precision set -> SP SET MATCHES`: the fluxes, `mfp` and diagnostics of `shallow_literal` |
+| r8k build: the same flags, `.9_4` on lines 167 and 346 of a copy (`banked/literal_r8k.txt`) | `106/106 ... -> BITWISE`: that literal explains every difference the fixtures can show |
+| replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked numbers, NaN for those marked as never read | `105/105 output arrays bitwise equal -> BITWISE` over the 15 scheme cases: the scheme sees the generator only through these numbers |
 | planted failures | `the bitwise comparison rejects oracle vs r8`; halving one uniform (each of the four decision numbers, the first of each group of clouds, the last one) changes that cell only; with -7 active births the first death reads u(194), and u(193), marked as never read, may be 0.25 or 0.75 without any change; halving u(201) of a spin-up cell changes nothing, halving it in the cell before changes both |
 | guard | the harness refuses to bank a cell that reads left-over numbers behind a cell with another seed or with too few numbers, and any index outside 1 to 5120 |
 | cap | the counts after the cap agree in every cell with the formula of :405-412, :529-534 recomputed in Python from the counts ICON's Poisson routine draws |
@@ -92,7 +92,7 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 | G1 | every Poisson mean is between -0.95 and 1.07e8, the seed is not -2^31, double precision | see G1 to G3 of the sister unit. The means of this scheme are never negative (births: bulk flux >= 0; deaths: only for a number above 0.9) |
 | G2 | in the shallow branch: latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1204, :1260`). Cells without convection get `dh` = 0 and a bulk flux of 0 (:700); they never evaluate T4, and the fixtures hold such cells with clouds: a port that divides for every cell must keep the result and the gradient finite |
 | G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4921 clouds (4920 in a spin-up) born and dying in one cell and step |
-| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells starts with 364, 293 and 360 passive clouds (job 11942488, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
+| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells has 364, 293 and 360 passive clouds after its first step (job 11942703, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
 | G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Unlikely, not excluded: with ICON's parameters the passive mean is at least 1/27 of the active one, and a mean of 160 gives no birth only if u(100) is 0 or below exp(-160). A port must bound the index |
 | G6 | the four counts drawn in a cell add up to at most 3.3e6 | the cap computes `CEILING(e*(n + offset))` as a 4-byte integer (:407-410, :531-532); with one group holding all, the product passes 2^31 near 3.32e6 clouds, with more groups later |
 
@@ -163,14 +163,50 @@ UNASKED: none known. There is no tolerance in this stage: every comparison is bi
 
 ## Review record
 
-@REVIEW@
+Check of the harness at the end of stage A (prompts and answers in the log directory named under HANDOFF).
+
+First round, both on e5f7d8eb18.
+
+codex (job 11942504, `reviewA_codex.out`): FIX. All findings held:
+
+| finding | what was done |
+|---|---|
+| BUG: the control "halving u(193) changes nothing" halved a NaN and could not fail | a number marked as never read is now replaced by 0.25 and by 0.75 |
+| BUG: G6 bounded each kind of cloud, not their sum | G6 rewritten |
+| BUG: T8 did not say that the spin-up numbers pass through single precision | T8 corrected |
+| RISK: cells without convection get `dh` = 0 from ICON; no fixture had that | type 0 cells now have `dh` = 0 and a bulk flux of 0; G2 says so |
+| RISK: G5 and the item for the coordinator called their cases unreachable without proof | wording |
+| NIT: the marked numbers are not an exact list of what is read | wording |
+
+GLM, two requests: RULES.md against the ICON source, SHIP (`reviewA_glm1.answer.txt`); harness code, FIX (`reviewA_glm2.answer.txt`):
+
+| finding | what was done |
+|---|---|
+| RISK: no cell of type 1 with `lgrayzone` has a spin-up or reaches the cap | case `shallow_gray_ensemble` |
+| RISK: the lines `reach` are missing in the log | refuted: they are in the log (`grep reach`); the extract given to GLM left them out |
+| NIT: G3 needs 4921 clouds, not 4920; T9 needs counts below 2^24; T10 should say that m is computed again; T11 and T8 | corrected |
+| NIT: `in_u` is not what the call received | documented in `run_oracle.py` |
+| NIT: an expected "no change" could hide in the same Poisson count | refuted for the only such case with a number that is read elsewhere: the same change of the same value in the cell before changes the count |
+| NIT: the day of the month enters the seed as minutes | refuted: ICON adds the day number itself (`mo_nwp_conv_interface.f90:398-399`) |
+| NIT: "cloud fluxes" is no control | labelled as information |
+
+Settled in the same round:
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 settings: numpy seeds 201 to 211; dt 300 s (1 s in edges and literal, 450 s in other_params, 0 in dt0); numbers of cells as in the table; `other_params` on cells of 1e9 to 1e10 m2; `cap` takes the middle one of the passive cloud numbers on a grid of 2401 points within 6 sqrt(n) that give the wanted count, 1 kg/s per passive cloud; planted factor 0.5 | A | A | A, with finite values where the number is marked as never read | A with codex's change |
+| B2 mean flux of the born clouds printed without a limit | A | A | A | A |
+| B3 G5 and G6 recorded, not run | A | A | A, with the right G6 | A |
+| B4 seed -2^31, `dh` = 0 and an infinite Bowen ratio stay out | A | A | only in the shallow branch; `dh` = 0 in cells without convection is in | A for the shallow branch; `dh` = 0 in cells without convection was added, put to the vote as C1 |
+
+@ROUND2@
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts (`push.sh` commits, pushes and moves the job
 tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`.
 
-Stage A: oracle job 11942488 on 3914c02fee ends with `ORACLE_JOB_DONE` (`fixtures: 99/99 output arrays bitwise equal -> BITWISE` against the committed bank). @STATE@
+Stage A: oracle job 11942703 on afcacd37ff ends with `ORACLE_JOB_DONE` (`fixtures: 106/106 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
 
 Next, stage B (hard port). First get the sister unit's generator and Poisson draw: from main, or by `git merge --no-edit origin/feat/icon2-nwp_stoch_deep_sde` (allowed for this scheme by the coordinator; the pull request must then say that it merges
 after that one). Do not port them again, and use the sister unit's differentiable count in stage C. To settle by vote first:
