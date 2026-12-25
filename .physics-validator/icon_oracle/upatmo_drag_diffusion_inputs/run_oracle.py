@@ -240,7 +240,7 @@ def cmd_fixtures(lib, out_dir):
     print(f"RESULT {name}: first call vs repeated as the last call: BITWISE")
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     size = sum(f.stat().st_size for f in out_dir.glob("*"))
-    print(f"RESULT fixtures {out_dir}: {len(meta)} files, {sum(len(m['calls'] or [0]) for m in meta.values())} calls, {size} bytes")
+    print(f"RESULT fixtures {out_dir}: {len(meta)} files, {sum(len(m.get('calls') or [0]) for m in meta.values())} calls, {size} bytes")
     return 0
 
 
