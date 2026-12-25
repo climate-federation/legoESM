@@ -60,7 +60,8 @@ MUTANTS = {
     "another default": ("efficiency_ramp_width: float = 0.01", "efficiency_ramp_width: float = 0.02",
                         ["test_defaults_and_hard_limit", *hard("efficiency_ramp_width")]),
     "widths not checked": ('        validate_smoothing_width(f"IconUpatmoDragConfig.{name}", width)\n', "",
-                           [f"test_illegal_widths_are_refused[{f}--0.01]" for f in ("efficiency_ramp_width", "positive_part_rel_width", "limiter_rel_width")]),
+                           [t for f in ("efficiency_ramp_width", "positive_part_rel_width", "limiter_rel_width")
+                            for t in (f"test_illegal_widths_are_refused[{f}--0.01]", f"test_a_traced_width_is_refused[{f}]")]),
     "wide bands allowed": ("if width > 1.0:", "if False:", ["test_illegal_widths_are_refused[efficiency_ramp_width-1.01]"]),
     "vapour update does not check": ('``limiter_rel_width``)."""\n    validate_config(config)\n', '``limiter_rel_width``)."""\n',
                                      ["test_illegal_widths_are_refused[efficiency_ramp_width-1.01]"]),

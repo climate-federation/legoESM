@@ -45,7 +45,7 @@ def test_defaults_and_hard_limit():
     assert up.ICON_UPATMO_DRAG_HARD_LIMIT == dict(efficiency_ramp_width=0.0, positive_part_rel_width=0.0, limiter_rel_width=0.0, hall_expm1=False)
 
 
-@pytest.mark.parametrize("bad", [-0.01, 1.01, float("nan"), float("inf"), True, "0.01", jnp.asarray(0.01)], ids=str)       # the last: also a traced one
+@pytest.mark.parametrize("bad", [-0.01, 1.01, float("nan"), float("inf"), True, "0.01", jnp.asarray(0.01)], ids=str)
 @pytest.mark.parametrize("field", up.WIDTH_FIELDS)
 def test_illegal_widths_are_refused(field, bad):
     one = jnp.ones((1, 2))
@@ -53,6 +53,15 @@ def test_illegal_widths_are_refused(field, bad):
         call(config=DEFAULT._replace(**{field: 1.0}))
         with pytest.raises(ValueError, match=field):
             call(config=DEFAULT._replace(**{field: bad}))
+
+
+@pytest.mark.parametrize("field", up.WIDTH_FIELDS)
+def test_a_traced_width_is_refused(field):
+    """The widths choose a form when the function is traced; a tracer must raise the module's error, not one of JAX"""
+    one = jnp.ones((1, 2))
+    for call in (functools.partial(up.icon_shortwave_efficiency, one), functools.partial(up.icon_vapour_update, one, one, one, 1.0)):
+        with pytest.raises(ValueError, match=field):
+            jax.jit(lambda w: call(config=DEFAULT._replace(**{field: w})))(0.01)  # noqa: B023 (called at once)
 
 
 @pytest.mark.parametrize("case", CASES)
