@@ -94,6 +94,7 @@ from legoesm.atmosphere.physics.convection.icon_stoch_deep import N_STREAMS, ico
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
     and_,
+    as_weight,
     fmax_gf10,
     fmin_gf10,
     if_,
@@ -179,6 +180,8 @@ _VAPOUR_BUOYANCY = 0.608               # [-] R_v/R_d - 1
 _LES_LENGTH = 51200.0                  # [m] side of the LES domain behind the two coefficients
 _ACTIVE_FLUX_MIN = 1.0e4               # [kg/s]
 _SURFACE_FLUX = 100.0                  # [W/m2] smooth form: what comparison_rel_width is a part of
+_WEIGHT_MIN = 1.0e-100                 # [-] smooth form: with less weight the formula changes no
+#                                        result, but 1 / q^3 in its derivative would overflow
 # --- clouds ---
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:167, :346)
 _RATE_MIN = 1.0e-10                    # floor of two denominators (:221, :228)
@@ -354,13 +357,13 @@ def icon_shallow_stoch_sde(
 
     # mean flux per cloud and Weibull scale of the new clouds (:145, :181-206; T1, T4)
     upward = and_(*(step_up(~(x >= 0.0), -x, _SURFACE_FLUX) for x in (shfl, lhfl)))
-    formula = nonzero(upward)                           # elsewhere the arguments may be 0 (G2)
+    formula = as_weight(upward, jnp.float64) > _WEIGHT_MIN      # elsewhere q may be 0 (G2)
     s, q, t, phi, dh = (jnp.where(formula, f64(x), 1.0) for x in
                         (shfl, lhfl, temperature, geopotential_base, mse_excess))
     bowen = s / q + _BOWEN_MIN
     c_p, l_v = constants.c_pd, constants.L_v_icon
-    mavg = ((stable_div(bowen, bowen + 1.0) + t * (_VAPOUR_BUOYANCY * c_p) / (bowen * l_v + l_v))
-            * c1 * phi * 0.5 / (t * c_p) * (-s - q) / dh + m0)
+    mavg = ((bowen / (bowen + 1.0) + t * (_VAPOUR_BUOYANCY * c_p) / (bowen * l_v + l_v)) * c1 * phi
+            * 0.5 / (t * c_p) * (-s - q) / dh + m0)
     mavg = if_(upward, larger(_ACTIVE_FLUX_MIN, mavg * _LES_LENGTH * _LES_LENGTH),
                m0 * _LES_LENGTH * _LES_LENGTH)
     mavg = jnp.where(jnp.isnan(shfl + lhfl), jnp.nan, mavg)             # a smooth step hides a NaN

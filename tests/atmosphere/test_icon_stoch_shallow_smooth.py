@@ -389,7 +389,7 @@ def test_default_gradient_is_finite_in_every_banked_cell_and_jit_equals_eager():
 @pytest.mark.parametrize("spinup", [False, True])
 def test_derivatives_are_finite_down_to_the_smallest_numbers(spinup):
     """A bulk flux, a number of clouds, an ensemble flux or a surface flux as a smooth switch of a host leaves them: 10^-1 to 10^-307 (as
-    the test of the deep scheme: 1 / clouds^2 overflows below 1e-154, Bowen ratio times its derivative for latent fluxes below 1e-101)."""
+    the test of the deep scheme: 1 / clouds^2 overflows below 1e-154, 1 / latent flux^3 below 1e-102)."""
     tiny, surface = 10.0 ** -jnp.arange(1.0, 308.0, 3.0), tuple(SURFACE.values())
     cells = [(*cell, *surface[:2]) for cell in (
         (tiny, 0.0, 0.0, 0.0, 0.0), (tiny, 3.4, 4.4, ONE, ONE), (0.05, tiny, 4.4, ONE, ONE), (0.05, 3.4, tiny, ONE, tiny * ONE),
