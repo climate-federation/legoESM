@@ -138,8 +138,8 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
   it computes the top layer: 8 of 8 columns get a tendency.
 - **F2 The Lorentz term is only usable high up.** It is 0/0 where the geopotential is exactly 55 km times gravity (all 27 values of each tendency are NaN),
   negligible between 30 and 80 km, and its coefficient grows by orders of magnitude per kilometre below that (7e-4 1/s at 26 km, 9e-3 1/s at 25 km from the formula, normal activity),
-  so the implicit step takes most of the wind away: one step leaves less than half of the speed up to 25.0 to 25.3 km (300 s) or 25.7 to 26.0 km (1800 s), and more than 99 % between 27.1 and 100 km
-  (`port/ion_drag_low_levels.py`, job 11947893; far down it leaves a third, 1 - 1/1.5, because of the time weight). In the bank the median share left is 0.35 to 0.38 between 23 and 25 km and 0.89 to 0.96 between 25 and 27 km for 300 s, 0.33 and 0.43 to 0.57 for 1800 s. The median wind tendency on the synthetic columns is 2300 m/s/day between 20 and 30 km and 3200 m/s/day below. ICON's default start height is 80 km; the namelist allows a lower one.
+  so the implicit step takes most of the wind away: one step leaves less than half of the speed up to 25.0 to 25.3 km (300 s, low to high activity) or 25.7 to 26.0 km (1800 s) at latitudes 0.7 and 1.5, 1.4 to 1.5 km lower at latitude 0.01, and at least 99 % above 27.1 km (looked at up to 100 km).
+  The term is zero at the equator (`port/ion_drag_low_levels.py`, job 11948345; far down it leaves a third, 1 - 1/1.5, because of the time weight). In the bank the median share left is 0.35 to 0.38 between 23 and 25 km and 0.89 to 0.96 between 25 and 27 km for 300 s, 0.33 and 0.43 to 0.57 for 1800 s. The median wind tendency on the synthetic columns is 2300 m/s/day between 20 and 30 km and 3200 m/s/day below. ICON's default start height is 80 km; the namelist allows a lower one.
 - **F3 Humidity enters the Joule heating twice.** `iondrag:231` divides by `(1 + vtmpc2 q) cp`, but the caller passes `cp = cpd + (cpv - cpd) q`
   (interface:423, diag:325), which is already `cpd (1 + vtmpc2 q)`. At the humidity of these heights this is nothing (0.0009 % at q = 1e-5).
 - **F4 `fric_heat` with the heat-diffusion option uses the wind for the temperature at the lowest level** (`fric:146`, compare :141), and the option's unit is wrong: it
@@ -156,20 +156,20 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
   same direction independently. Hong and Lindzen's paper was not at hand, so their sign convention is unknown.
 - **F8 Ion drag sees too large a height in a deep atmosphere.** It takes geopotential above ground / gravity as the height above ground (surface at sea level assumed here). With ICON's deep-atmosphere terms the geopotential is g0 z / (1 + z/a)
   (`mo_vertical_grid.f90:2515`) and gravity g0 / (1 + z/a)^2, so the quotient is z (1 + z/a): 1.3 % too high at 80 km, 4.7 % at 300 km.
-- **F9 Single precision** (the port; ICON runs in double). Ion drag, measured with `port/ion_drag_low_levels.py` (job 11947893: every 0.1 km from 5 to 100 km, every 1 km to 400 km; steps of 300 and 1800 s,
-  three activities, latitudes 0.01, 0.7 and 1.5, wind (80, -35) m/s, gravity 9.80665; heights are geopotential / gravity, each is the highest one at which the failure occurs). With h the Hall coefficient, 1e19 1/s at about 12 km and 1e49 1/s at the ground, and w = 1.5 dt h:
+- **F9 Single precision** (the port; ICON runs in double). Ion drag, measured with `port/ion_drag_low_levels.py` (job 11948345: every 0.1 km from 5 to 100 km, every 1 km to 400 km; steps of 300 and 1800 s,
+  three activities, latitudes 0.01, 0.7 and 1.5, wind (80, -35) m/s, gravity 9.80665; heights are geopotential / gravity). Every height given is the highest one at which the failure occurs, a range is over the activities; it depends on step, wind, latitude and result, and below it not every cell fails. All numbers that are not finite are NaN, none is infinite. With h the Hall coefficient, 1e19 1/s at about 12 km and 1e49 1/s at the ground, and w = 1.5 dt h:
   - *NaN* up to 12.5 to 12.7 km (300 s) or 12.6 to 12.9 km (1800 s): h w u overflows in the numerator (3.4e38). This limit depends on the wind;
   - *exactly 0 without a warning* above that, up to 12.9 to 13.0 km (300 s) or 13.3 to 13.4 km (1800 s): 1 / (1 + w^2) falls below the smallest normal number, 1.2e-38, and counts as 0. The right tendency takes two thirds of the wind away in one step. The formula for h alone, in plain Python (`hall_formula.log` in the log folder), gives the same heights to 0.1 km
     (at most 13.0 and 13.4 km for the zeros, 12.7 and 12.9 km for the NaN). In the bank's `iondrag_columns` du/dt is wrongly 0 in 15 of 6480 cells, at 12.5 to 13.1 km, and NaN in 411, at 1.4 to 12.6 km;
-  - *derivatives fail where the value is right*: those by gravity and geopotential are NaN up to 18.8, 20.1 and 21.4 km (low, normal and high activity, reverse mode), or up to 22.0 km (forward mode). This is not the Hall term but the drag table: exp(-s) of its highest layer, s = (height - c) / (d height + e),
-    overflows for -s > 88.7, which is below 18.8, 20.1 and 21.4 km. The drag itself is right, exp(-inf) = 0; its derivative is 0 times infinity. The step, the wind and gravity do not matter. The derivatives of the wind tendencies are more than 1 % off themselves up to 22.7 km; where they are finite and the value is right, the error is never above
+  - *derivatives fail where the wind tendencies are right*: those of all three results by gravity and geopotential are NaN up to 18.8, 20.1 and 21.4 km (low, normal and high activity, reverse mode). This is not the Hall term but the drag table: exp(-s) of its highest layer, s = (height - c) / (d height + e),
+    overflows for -s > 88.7, which is below 18.8, 20.1 and 21.4 km. The drag itself is right, exp(-inf) = 0; its derivative is 0 times infinity. The step, the wind and gravity do not matter. Forward mode multiplies exp(-s) by the change of s first, so the product overflows a little higher: up to 19.4 to 22.0 km for the derivative by gravity (a change of 1 m/s2; job 11947329 lists the inputs one by one). The derivatives of the wind tendencies are more than 1 % off themselves up to 22.7 km; where they are finite and the value is right, the error is never above
     1 % of the largest derivative of the same tendency (for relative changes of the inputs) in the same cell. In forward mode the derivatives by u, v, qv and cp are NaN up to 18.8 to 21.4 km as well when tangents of all inputs are given (0 times infinity). In reverse mode those of the heating are wrong up to 13.4 to 13.9 km, half a kilometre above the zeros. In the bank: du/dt finite and its derivative by geopotential NaN in 28 to 45 of 1080 cells per call, up to 21.1 km.
     Above 23 km one of 19260 derivatives of dv/dt by gravity and geopotential is more than 1 % off itself, at 59.9 km, where it is 5.5e-4 of the largest one, and none of du/dt;
-  - *Joule heating* is a small difference of large terms where only the Hall part acts: between 29 and 68 km cells with at most 4.3e-13 K/s are more than 1 % off, 0 or slightly negative (-1.2e-17 K/s), and the error of derivatives of the heating exceeds 1 % of the largest one up to 66.5 km.
+  - *Joule heating* is a small difference of large terms where only the Hall part acts: between 29.0 and 67.9 km cells with at most 4.3e-13 K/s are more than 1 % off, 0 or slightly negative (-1.2e-17 K/s), and the error of derivatives of the heating exceeds 1 % of the largest one up to 66.5 km.
 
-  A guard of the table alone was tried in the throwaway tree, `_exp(jnp.minimum(-s, 20.0))`: every result stays bitwise ICON's (job 11947933, 295 arrays), and the derivatives are finite from 13.7 km up, but WITHOUT A WARNING wrong up to 18.4 km (300 s) or 18.9 km (1800 s), by more than 1 % of the largest (job 11947934):
+  A guard of the table alone was tried in the throwaway tree, `_exp(jnp.minimum(-s, 20.0))`: every result stays bitwise ICON's (job 11947933, 295 arrays), and the derivatives are finite above 13.7 km, but WITHOUT A WARNING wrong up to 18.4 km (300 s) or 18.9 km (1800 s), by more than 1 % of the largest (job 11947934):
   there 1 / det^2 with det about w^2, which the derivative of 1 / det needs, falls below the smallest normal number (`hall_formula.log`: up to 18.4 and 18.9 km). NaN is the better answer, so this guard is not in the port (vote R5); only together with a cap on the Hall coefficient (vote R1, option B) would it make float32 right there.
-  In `iondrag_options` (75 to 400 km) the ion drag is accurate to 9e-6 of the column's largest value. Documented and not guarded: votes S7, R1 and R5. In float64 the values and derivatives of every banked cell are finite.
+  In `iondrag_options` (75 to 400 km) the ion drag is accurate to 9e-6 of the column's largest value. Documented and not guarded: votes S7, R1 and R5. In float64 the values and derivatives of every banked cell and of the whole scan are finite.
   The diffusion forms (new - old) / dt, so its error is the rounding of the field itself over dt. On `vdfmol_columns` this is up to 3e-4 of the column's largest value, 4e-5 K/s for a step of 60 s.
   On `vdfmol_edges`, whose nearly uniform columns have next to no tendency, the error is all there is: up to 0.49 K/s for a step of 0.001 s (job 11943271). A uniform profile gets 1.5e-7 to 4e-6 of the field
   per step down to 1e-10 Pa and 1e-5 at 1e-11 Pa (job 11945130, 300 s). In still thinner air the 1 of the matrix is lost next to the diffusion part: that part is at most 2.0e6 in the bank for 300 and 1800 s (lowest pressure 6e-11 Pa), and 3e7 at 1e-12 Pa;
@@ -276,7 +276,7 @@ without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which IC
 
 | cases | float64, relative | float32, relative | float32, not finite |
 |---|---|---|---|
-| ion drag, columns from 0 to 400 km | 1.7e-14 | useless near the ground (F9) | 1230 of 19440, all below 12.6 km; 48 more are exactly 0 and ICON's are not (F9) |
+| ion drag, columns from 0 to 400 km | 1.7e-14 | useless near the ground (F9) | 1230 of 19440, all below 12.6 km; 48 more are exactly 0 and ICON's are not (15 of du/dt, 18 of dv/dt, 15 of the heating; job 11947959, F9) |
 | ion drag, 75 km and up (`iondrag_options`) | 7.9e-15 | 8.6e-6 | none |
 | diffusion, columns: temperature; wind and tracers | 1.3e-12; 3.2e-14 | 2.8e-4; 2.6e-5 | none |
 | friction | 6.5e-16 | 2.0e-6 | none |
@@ -466,9 +466,9 @@ Repair after the first independent audit (stage E), 2026-12-25, Claude / GLM / c
 |---|---|---|---|---|
 | R1 float32 below 23 km, now that the zeros and the failing derivatives are known: documented with heights and conditions (A), or a smooth cap on the exponent of the Hall coefficient at the default (B), other (C) | A | A | A: "a smooth cap would introduce new physics far outside ICON's intended operating range" | A |
 | R2 the points of the test against 60 digits, which no earlier vote listed: ramp at 60, 69.95, 69.96, 70, 70.04, 70.05, 75, 79.95, 79.99, 80, 80.05, 90 km; clip at changes of 0.5, -0.5, -0.98, -0.99/1.01, -0.985, -0.995, -0.9999, -1, -1.0001, -1.5 times the vapour of the middle layer (humidity 2e-6, 3e-6, 1e-6, masses 1, 2, 0.5 kg/m2, 100 s, the other two layers 0.1 and 0.2), clipped layers (-0.99, 0.3, -0.997), a conserving change in the band, a negative layer; column at 0.3, 0.985, 0.995/1.005, 0.995, 1, 1.005, 1.005/0.995, 1.5 floors, clip and floor at 1.003 floors; ion drag (80 and -35 m/s, 1e-4 kg/kg, gravity 9.5, cp 1005, 300 s, latitude 0.7) at 55 km plus 0, +-1e-6, +-0.5, +-1e2, +-1e4, +1e6, -1.5e5 m2/s2 (A), or other (B) | A | A | A | A |
-| R3 the float32 test of finite derivatives runs the two ion-drag cases from 23 km up instead of 75 km (measured, job 11947461: passes at 20 and 23 km, fails at 18 km); one more point against 60 digits at 25 km, both precisions, tolerances of S11; two planted faults must be seen by them (A), or leave the tests (B), other (C) | A | A | A: 23 km is an empirical margin, not a guarantee | A |
+| R3 the float32 test of finite derivatives runs the two ion-drag cases from 23 km up instead of 75 km (measured, job 11947461: `iondrag_columns` fails from 18 km up and passes from 20 and 23 km up; a level is kept only if all its cells lie above the limit, so its lowest cell is at 24.2 km then; `iondrag_edges` has no level between 1 and 26 km); one more point against 60 digits at 25 km, both precisions, tolerances of S11; two planted faults must be seen by them (A), or leave the tests (B), other (C) | A | A | A: 23 km is an empirical margin, not a guarantee | A |
 | R4 `port/ion_drag_low_levels.py` is committed, with the settings in its first lines and "wrong" = more than 1 % off (A), or only cited by job (B), other (C) | A | A | A | A |
-| R5 R1 asked again, because its prompt blamed the Hall term for the failing derivatives and the cause is the drag table (F9; codex job 11947963): no guard, the cause documented (A); `exp(min(-s, 20))` in the table, and the then silently wrong derivatives from 13.7 to 18.9 km documented (D); that and the cap on the Hall coefficient (E); other (C) | A | A: the guard's only gain is a band of finite but wrong derivatives, "the worst failure mode for an AD consumer" | A: "the table guard exposes silently wrong gradients" | A |
+| R5 R1 asked again, because its prompt blamed the Hall term for the failing derivatives and the cause is the drag table (F9; codex job 11947963): no guard, the cause documented (A); `exp(min(-s, 20))` in the table, and the then silently wrong derivatives above 13.7 km, up to 18.9 km, documented (D); that and the cap on the Hall coefficient (E); other (C) | A | A: the guard's only gain is a band of finite but wrong derivatives, "the worst failure mode for an AD consumer" | A: "the table guard exposes silently wrong gradients" | A |
 | R6 the float32 test of finite derivatives asserts that at least 40 levels are left above 23 km (measured: 40 of 45 and 40 of 44) (A), or other (B) | A | A | A | A |
 
 ## Review record
@@ -622,10 +622,23 @@ The whole branch, by both reviewers and once more term by term by the agent of t
 
 | finding of the audit | result |
 |---|---|
-| in float32 the ion drag is not only NaN: just above the NaN cells the tendencies are exactly 0 without a warning, and far above them the derivatives by geopotential and gravity are NaN or wrong while the values are right (jobs 11946557, 11947129, 11947141) | confirmed, measured again with a committed script (`port/ion_drag_low_levels.py`, job 11947893): F9 and the docstring now give the limits. At gravity 9.80665 those of the values lie about 1 km higher than in the audit's scan at 9.5. New: the derivatives fail in the drag table, not in the Hall term, so a cap on the Hall coefficient alone would not repair them; in forward mode those by the other inputs fail too; small Joule heating between 29 and 68 km is rounding error. Documented, not guarded: votes R1 and R5. The float32 tests reach down to 23 km now: vote R3 |
+| in float32 the ion drag is not only NaN: just above the NaN cells the tendencies are exactly 0 without a warning, and far above them the derivatives by geopotential and gravity are NaN or wrong while the values are right (jobs 11946557, 11947129, 11947141) | confirmed, measured again with a committed script (`port/ion_drag_low_levels.py`, job 11948345): F9 and the docstring now give the limits. At gravity 9.80665 those of the values lie 1.4 km higher than in the audit's scan at 9.5 (zeros up to 13.0 instead of 11.6 km for 300 s, 13.4 instead of 12.0 km for 1800 s). New: the derivatives fail in the drag table, not in the Hall term, so a cap on the Hall coefficient alone would not repair them; in forward mode those by the other inputs fail too; small Joule heating between 29 and 68 km is rounding error. Documented, not guarded: votes R1 and R5. The float32 tests reach down to 23 km now: vote R3 |
 | "takes most of the wind away below 30 km" is about 5 km too high | confirmed: half of the speed is gone in one step below 25 km (300 s) or 26 km (1800 s). F2 has the numbers, the docstring is corrected |
 | the points of the test against 60 digits were in no vote | right: vote R2 lists them |
 | four sentences of the pull request | corrected |
+
+**Round F1**, commit 09741dba5d, only the difference since c825e0b2e9. codex (job 11948251): FIX. GLM: SHIP. No finding concerns the module's code.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | "below about 25 km" needs a condition: the Hall term is zero at the equator | right: said in the docstring and F2; the script prints the height per latitude (23.6 to 23.8 km at latitude 0.01, 300 s) |
+| codex BUG | the docstring gives the highest failures of several calls as if the whole range below failed in every call | right: it now says what the heights are and what they depend on; the limit of the heating's derivatives names its measure |
+| codex BUG | with the guard that was tried, derivatives are finite above 13.7 km, not at it; the overflow up to 21.4 km does not explain the 22.0 km of forward mode | right: corrected; forward mode multiplies by the change of s before it can cancel |
+| codex RISK | the script prints 0 km for an activity without a failure, says "below 23 km" for "up to", and does not tell NaN from infinity | fixed; all are NaN |
+| GLM RISK | "passes at 20 km" does not fit a NaN at 20.1 km in the bank | the test drops a level as soon as one of its cells is below the limit: said in vote R3 |
+| GLM RISK | no source for the 48 zeros and for "about 1 km higher" | both given; it is 1.4 km |
+| codex NIT, GLM NIT | which case fails at 18 km; "at least 99 %"; where "the values are right" does not hold for the heating; 66.5 instead of 67 km | corrected |
+| codex, GLM | sentences of the pull request: mechanism of the zeros, conditions | corrected |
 
 ### Evidence, stage D
 
@@ -648,7 +661,7 @@ Logs in the same folder. On f0fbc0ebac unless another commit is named. After it 
 
 ### Evidence, repair
 
-On a01317f731, the last commit that changed code, tests or docstrings; later ones change this file only. The module's code is unchanged since stage D (`git diff c825e0b2e9 a01317f731` on it: docstring only).
+On a01317f731, the last commit that changed a test. After it only this file, the module's docstring and `port/ion_drag_low_levels.py` changed (round F1). The module's code is unchanged since stage D (`git diff c825e0b2e9` on it: docstring only).
 
 | job | what | decisive line |
 |---|---|---|
@@ -659,9 +672,10 @@ On a01317f731, the last commit that changed code, tests or docstrings; later one
 | 11947954 | both test files with numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `286 passed` |
 | 11947958 | both test files with XLA code for AVX2 | `286 passed` |
 | 11947955 | `smooth_mutants.py` in a throwaway tree; "ICON's Hall term" and "Hall term: linear in height" must now fail the two extended tests as well | `RESULT smooth mutants: 25 of 25 seen as recorded` |
-| 11947962 | `ion_drag_low_levels.py`, the same numbers as in job 11947893 | F2 and F9 |
+| 11948345 (0cb5e32566) | `ion_drag_low_levels.py` | F2 and F9; `0 infinite; in float64 0` |
 | 11947959 | `compare_port.py --measure` | the table "The hard form with XLA's own functions" |
-| 11947961 | the rule checks, as in stage D | `1 failed, 19151 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red from the branch's old base, green with `main` merged (job 11946084) |
+| 11947961 | the rule checks, as in stage D | `1 failed, 19151 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red from the branch's old base |
+| 11948244, 11948245 | 09741dba5d with `main` (d0fafe8865) merged in a throwaway tree (local commit 1c0baa226a): both test files; the rule checks and `tests/test_no_undefined_names.py` | `286 passed`; `19215 passed, 3237 skipped`, no failure |
 | 11947960 | all tests under `tests/atmosphere` collected in one process | `12778/12832 tests collected (54 deselected)` |
 | 11947953, 11948230 | lint; `tests/test_no_undefined_names.py` | `All checks passed!`; `2 passed` |
 
@@ -674,7 +688,7 @@ that has to be created first and removed afterwards); `submit.sh`, `wait_oracle.
 
 **Stages A to D are done, and the repair after the first independent audit**; the proof is in the Evidence tables, the reviews are in the Review record. `glm.sh <file> <name_n>` puts a request into the shared GLM queue;
 the throwaway tree `..._mut` is removed. Next is the second independent audit, of the head named in `verdicts.txt` in the log folder; the coordinator merges.
-`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green after a merge of `main` (job 11946084).
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green after a merge of `main` (job 11948245).
 
 OPEN FOR COORDINATOR:
 - F6: ICON's water vapour update changes the column by twice the clipped change (once if the column was dry) instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
