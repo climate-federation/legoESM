@@ -62,7 +62,7 @@ MUTANTS = {
     "number_order": (_D, "number + change", "number + births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
     "number_tie": (_D, "number <= eps", "number < eps", "deep_literal"),                                                                            # T14
     "max_zero_sign": (_D, "number = fmax_gf10(0.0, ", "number = jnp.maximum(0.0, ", "deep_nondeep"),                                                # T14
-    "diag_tie": (_D, "clouds < _CLOUDS_DIAG_MIN", "clouds <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
+    "diag_tie": (_D, "in_cell < _CLOUDS_DIAG_MIN", "in_cell <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
 }
 
 

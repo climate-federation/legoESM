@@ -88,6 +88,14 @@ def test_shorter_uniform_array_caps_the_clouds_at_its_length():
         assert [int(many.births[c]), int(many.deaths[c])] == [n - math.ceil((n + 50) * excess) for n in drawn]
 
 
+def test_cloud_number_change_is_single_precision():
+    """ICON's FLOAT (:249) rounds a change beyond 2**24 clouds.  Values of ICON's compiled routine for one cell of 1 m2 with
+    seed 1001 and 333701 expected deaths (job 11942499, RULES.md); 21031189 clouds would give 22532843.5."""
+    u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([1001])))[1]
+    out = sd.icon_deep_stoch_sde(0.0, 1, 1.0, 1501654.5, 33036399000000.004, u, 600.0)
+    assert (int(out.births[0]), int(out.deaths[0]), float(out.cloud_number[0])) == (-3206, -21034395, 22532842.5)
+
+
 def test_state_type_and_float32_parameters():
     """Computed in float64 whatever the types of the parameters, returned in the type of the state, float64 for integers."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([7])))[1]
@@ -102,12 +110,14 @@ def test_state_type_and_float32_parameters():
 
 
 def test_refusals():
-    with pytest.raises(ValueError, match="more than 100 numbers"):
-        sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(100), 600.0)
+    for n_u in (100, 5121):
+        with pytest.raises(ValueError, match="u needs 101 to 5120 numbers"):
+            sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(n_u), 600.0)
     with pytest.raises(ValueError, match="n_streams must be in 1..5120"):
         sd.icon_minstd_state(1, 5121)
     with jax.enable_x64(False):
-        for call in (lambda: sd.icon_minstd_state(1), lambda: sd.icon_poisson(1.0, 0.5),
+        for call in (lambda: sd.icon_minstd_state(1), lambda: sd.icon_minstd_uniform(jnp.ones(3)),
+                     lambda: sd.icon_minstd_uniform_2d(jnp.ones(3), 3, 2), lambda: sd.icon_poisson(1.0, 0.5),
                      lambda: sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(200), 600.0)):
             with pytest.raises(ValueError, match="jax_enable_x64"):
                 call()
