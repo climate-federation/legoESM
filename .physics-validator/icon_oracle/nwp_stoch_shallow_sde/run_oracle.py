@@ -203,7 +203,7 @@ def cmd_fixtures(lib, out_dir):
         nu = int(max(last.max(), generated.max(), 201 if spin.any() else 200))
         u = np.where(read[:, :nu], o.stream(kw["lseed"], nu), fx.SENT)
         bank("shallow_" + name, {**kw, "u": u}, out, sp=list(fx.SP.get(name, ())), params=list(map(float, params)), left_over=left.tolist())
-        print(f"RESULT shallow_{name}: {len(kw['mfb'])} cells, {int(read.sum())} uniforms read, largest index {nu}; same without extra_3d, counts after "
+        print(f"RESULT shallow_{name}: {len(kw['mfb'])} cells, {int(read.sum())} uniforms kept, largest index {nu}; same without extra_3d, counts after "
               f"the cap as recomputed: {ok}")
         print(f"  reach shallow_{name}: {reach(kw, out, drawn, spin, left)}")
         return ok, out
