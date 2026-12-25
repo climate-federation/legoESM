@@ -98,7 +98,7 @@ listed in `out_step_columns`. The longest flight in the bank is 669 steps of 144
 
 ## Controls
 
-Banking run: job 11949367, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job 11949390, `ORACLE_JOB_DONE`. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
+Banking run: job 11949780, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job pending. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
 
 | control | line of the log |
 |---|---|
@@ -157,7 +157,7 @@ Read in the source by the author of stage A; "measured" names the evidence.
 
 ## UNCOVERED
 
-Coverage of the fixtures (gcov, `banked/coverage.txt`, job 11949367): every executable line of the seven routines runs. Branches never taken:
+Coverage of the fixtures (gcov, `banked/coverage.txt`, job 11949780): every executable line of the seven routines runs. Branches never taken:
 
 | line | branch | why |
 |---|---|---|
@@ -228,7 +228,7 @@ Round 2, commit 02053163e1. codex (job 11949393): FIX.
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree).
 
-Done: harness, bank (job 11949367, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949390, `ORACLE_JOB_DONE`), votes H1 to H13, review round 1.
+Done: harness, bank (job 11949780, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job pending), votes H1 to H13, review rounds 1 and 2 (round 3: see the record).
 Next: stage B. Write `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hailcast.py` (vote H11), compare first the six routines with `banked/fixtures/<routine>.npz`, then the driver: profiles and start values with
 `out_col`, `out_start`, then the steps with `out_step`, then the diameters. Chain the result with `icon_compute_hail_statistics` in one test (coordinator's note in SCOUT.json; same order column x 5, mm).
 
