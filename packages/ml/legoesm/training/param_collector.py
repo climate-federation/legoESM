@@ -138,6 +138,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.radiation.icon_upatmo_nlte",
     # ifs_vdf's only tunable, tofd_alpha, is explicit_only; the other six exclude every field
     "legoesm.atmosphere.physics.clouds.icon_cloud_cover",
+    "legoesm.atmosphere.physics.icon_nwp_diagnosis",
     "legoesm.atmosphere.physics.five",
     "legoesm.atmosphere.physics.icon_stoch_pattern",
     "legoesm.atmosphere.physics.microphysics.icon_effective_radius",
