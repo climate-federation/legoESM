@@ -18,8 +18,8 @@ Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glib
 (``port/compare_port.py``); as shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value
 of an array (jaxlib 0.9.1, CPU).
 
-Standalone: no model calls this module.  This is ICON's hard form: as a function of pressure and CO2 the result has a
-kink or a jump at every threshold on x and a kink at every node of the linear interpolations.
+Standalone: no model calls this module.  This is ICON's hard form: as a function of pressure and CO2 the result has
+kinks or jumps at the ends of the ranges and of the fade-ins, and kinks at the nodes of the linear interpolations.
 
 Pressure must increase strictly downward.  Where ICON has no defined result:
 
@@ -28,7 +28,7 @@ Pressure must increase strictly downward.  Where ICON has no defined result:
 * an interpolation whose argument is NaN, which CO2 mixing ratios of 0 lead to (log 0): ICON reads outside an array,
   here the result is NaN.
 * a pressure or temperature that is not positive and finite, or a pressure that does not decrease upward: not checked.
-  A NaN pressure gives a long-wave factor of 0, not NaN.
+  A NaN pressure gives a long-wave factor of 0, not NaN (1 with ``offline``).
 """
 
 from __future__ import annotations

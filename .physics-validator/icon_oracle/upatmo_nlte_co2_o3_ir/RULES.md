@@ -332,6 +332,17 @@ Check B1, `e32cb4d2f1`: codex (job 11942642) **FIX**, GLM (`reviewB_glm.out`) **
 | GLM 6 (NIT) the 2.4e-15 has no version | jaxlib 0.9.1, said |
 | GLM 7 (NIT) in the test of B4 the comparison of the long-wave factor cannot fail | removed |
 
+Check B2, of the difference, `08680c4b98`: codex (job 11942798) **SHIP**, all findings settled; GLM (`reviewB2_glm.out`) **FIX** with two findings that do not hold.
+
+| finding | answer |
+|---|---|
+| codex 1 (NIT) no kink at x = 2, the weight is 0 there | docstring says "at the ends of the ranges and of the fade-ins" |
+| codex 2 (NIT) with `offline` the factor is 1 also for a NaN pressure | said |
+| codex 3 (NIT) HANDOFF named the wrong job | corrected |
+| GLM 1 (BUG) the factor of a column that ends below 9.25 is the raw weight, 0 instead of 1 | no: `icon_nlte_heating` returns 1 - weight (that line was not in the difference it was shown); the factor is 1 (jobs 11942796, 11942892) |
+| GLM 2 (RISK) sunlit column that ends below 9.25, without CO2: NaN where ICON's loops are empty and give 0 | no: the near-infrared part runs from x = 2 up (:2009, :2097), its interpolation of ln 0 is NaN in ICON too (infinity minus infinity, no NaN argument). Job 11942892: NaN on exactly the 32 levels with 2 <= x < 9.25, 0 below; a column that ends below x = 2 is 0 everywhere |
+| GLM 3 (NIT) no job shown for this commit | 11942796, below |
+
 Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_form]` took a local variable `g` of the spline for gravity; renamed.
 `test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main already (brief, section 10). `test_physics_scheme_has_valid_contract` stays red until stage C writes the contract.
 
@@ -344,6 +355,10 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 | 11942690 | `1a468d5873` | after check B1: `8 passed`; `RESULT hard port: 20 cases, 74/74 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15`, `heat_dark: phnlte 1.8e-15` |
 | 11942691 | `1a468d5873` | faults for the seven tests that run in the test process, each makes the test meant for it fail: no test on the column top (2 failed); NaN if the matrix range has no level (1); recurrence started from another level if its range has none (1); floor of 1e-30 on CO2 (1); one entry of `alo` moved by one unit in the last place (1) |
 | 11942692 | `1a468d5873` | `1 failed, 15209 passed, 4 skipped`: the `exner_potential_temperature` check; the inline-coefficient, constants, private-import and saturation checks pass |
+| 11942796 | `08680c4b98` | after the GLM remarks: `8 passed in 76.78s`; `RESULT hard port: 20 cases, 74/74 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15`, `heat_dark: phnlte 1.8e-15` |
+| 11942797 | `08680c4b98` | the five faults for the in-process tests again: 2, 1, 1, 1 and 1 failed |
+| 11942892 | `08680c4b98` | sunlit column of `heat_deep` cut below x = 9.25 and below x = 2, with and without CO2: see check B2, GLM 2 |
+| 11942799 | `08680c4b98` | numpy's AVX-512 loops off (INDICATOR 0.350248): `8 passed` |
 
 ## OPEN FOR COORDINATOR
 
@@ -354,7 +369,7 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the port and its comparison last ran in the last job of the table above.
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the last comparison of the port is job 11942796 (`08680c4b98`).
 Stage C is next: smooth default, gradients, contract, parameter record, JSON flags (STAGES.md).
 
 To rerun the comparison (about 100 s with the faults): `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python <this directory>/port/compare_port.py
