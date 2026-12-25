@@ -84,6 +84,8 @@ Job 11942846 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallo
 
 A normal run also requires the committed bank: fixtures bitwise, the four listings byte for byte, and the manifest (ICON files, harness files, flags, oracle library, list of fixtures). `FIRST_BANK=1` makes a new bank and ends with
 `ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any edit of a harness file therefore needs a new bank.
+The run makes its inputs anew with numpy, whose `log10`, `exp` and powers may differ in the last bit on another processor; the job would then stop with `STRUCTURE OR INPUT MISMATCH`. All runs so far were on Intel nodes with the same result. The port is to be compared with the
+banked inputs, never with inputs made anew.
 
 ## Guards: where the port may be compared, and what ICON does outside
 
@@ -124,7 +126,7 @@ b1 = beta_mf + 1; G() = `tgamma`, called at run time with `kinv + 1`, `b1*kinv +
 | T8 | spin-up (:362-388) | G4 | fluxes `mfb*af`, `(1 - af)*mfb`; numbers `flux_a/mavg2`, `flux_p/mavg1`; `n1 = poisson(number_a*area, u(200))`, `n2 = poisson(number_p*area, u(201))`; fluxes `(n1*mavg2)*rdxy`, `(n2*mavg1)*rdxy` with the count in double precision; numbers `float32(n1)*rdxy`, `float32(n2)*rdxy`: rounded above 2^24 = 16777216 clouds, which G1 allows; idx = 201 instead of 200 |
 | T9 | cap (:395-412, :526-534) | G3, G5, G6 (which keeps the drawn counts below 2^24) | `total = idx + counts`; if above 5120: `e = total/5120 - 1`, each count `n - ceil((n + idx*0.25)*e)`, with `idx*0.5` where the cell is not shallow (there are no births there); the sum in single precision (exact); counts can become negative and are used as such |
 | T10 | flux of each cloud (:419-459, :541-566) | | one by one from k = idx + 1 on: `flux = flux +- pow(-(log(1 - u(k))*pow(scale, k_wei)), kinv)*rdxy`, scale `lambda2` (active born), `m_a` (active dying), `lambda1`, `m_p`; the order of the sums matters. Where the cell is not shallow, :545 and :558 compute m again for every cloud from the same numbers: the value of T6. The diagnostics `mf_new`, `mf_die` are summed separately from 0 |
-| T11 | numbers (:463, :467, :569, :571) | | with the counts after the cap: shallow `number + float32(born - dying)*rdxy`; otherwise `number - float32(dying)*rdxy`. The single precision rounds above 2^24 = 16777216, which a negative count after the cap can pass although G6 holds: 511801 dying clouds alone become -50166498, which ICON uses as -50166496 |
+| T11 | numbers (:463, :467, :569, :571) | | with the counts after the cap: shallow `number + float32(born - dying)*rdxy`; otherwise `number - float32(dying)*rdxy`. The single precision rounds above 2^24 = 16777216, which a negative count after the cap can pass although G6 holds: 511801 dying clouds alone (cell not shallow, idx = 200) become -50166498, which ICON uses as -50166496 |
 | T12 | clips (:464-469, :570-574) and removal (:474-487, :579-592) | no NaN | `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays; flux = 0 where `number <= eps` (after `mf_die` has taken it up). All sites: `banked/minmax_sites.txt` |
 | T13 | output (:489-494, :594-599) | | `mfp = flux_a + flux_p`; `clnum = (number_a + number_p)*area`, 0 below 0.1 |
 
@@ -136,7 +138,8 @@ at `number <= eps`, `clnum < 0.1`. Not traced: the convection type, `lgrayzone`,
 `banked/coverage.txt` (gcov, lines and branches). Every line of `shallow_stoch_sde` runs (232 of 232). The only branch never taken is in the compiler's code for the argument list (:66, an `extra_3d` with a zero stride). Never reached although the line runs:
 - the `1e-10` in the scale m of the dying clouds (:221, :238, :260, :275, :545, :558) is never the larger value: the number is above 0.9 clouds there. Unreachable.
 - `shallow_stoch_sde_passive` is compiled and never called (not applicable).
-- The single precision of ICON's `float` never rounds in the fixtures: no count above 2^24 in T8 or T11. (A case for it would need more than 3e5 dying clouds in one cell and step, and would make `-fdefault-real-8` differ for a second reason.)
+- The single precision of ICON's `float` never rounds in the fixtures: no count above 2^24 in T8 or T11. (A case for it would need about 3e5 dying clouds in one cell and step for T11, or a spin-up
+with more than 1.7e7 clouds for T8, and would make `-fdefault-real-8` differ for a second reason. A unit test of the port can check the rounding.)
 
 ## Votes
 
@@ -215,7 +218,12 @@ Second round, both on c6d1010ecb. GLM (`reviewA2_glm.answer.txt`): SHIP. codex (
 | C2 a number marked as never read is tested with 0.25 and 0.75 | A | A | A | A |
 | C3 case `shallow_gray_ensemble` (numpy seed 212, five cells of type 1) | A | A | A | A |
 
-@ROUND3@
+Third round, on the difference since the second, both on 6ddebca372: codex SHIP (job 11942850, `reviewA3_codex.out`), GLM SHIP (`reviewA3_glm.answer.txt`). One NIT each, corrected afterwards in this file: the example in T11 holds for idx = 200 (GLM); counts
+above 2^24 can also come from a spin-up, not only from dying clouds (codex, UNCOVERED).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D1 no fixture for counts above 2^24, where ICON's `float` rounds; listed under UNCOVERED, written into T8 and T11 | A | A | A | A |
 
 ## HANDOFF
 
