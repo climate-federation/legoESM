@@ -89,7 +89,7 @@ class Report:
     def array(self, tag, icon, port, finite=True):
         self.arrays += 1
         icon, port = np.asarray(icon), np.asarray(port)
-        if icon.shape != port.shape or icon.dtype != port.dtype:
+        if icon.shape != port.shape or icon.dtype != port.dtype or icon.size == 0:
             self.schema += 1
             print(f"{tag}: SHAPE/DTYPE {icon.shape} {icon.dtype} vs {port.shape} {port.dtype}")
             return
@@ -240,7 +240,7 @@ def main():
         run_sequence(name, z, bank, rep)
         n_flushed += sum(changed.values())
     if rep.schema or not names:
-        print(f"RESULT SCHEMA ERROR: {rep.schema} of {rep.arrays} arrays ({len(names)} cases)")
+        print(f"RESULT SCHEMA ERROR: {rep.schema} of {rep.arrays} arrays could not be compared ({len(names)} cases)")
         raise SystemExit(1)
     print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, ftz={not a.no_ftz}, mutant={a.mutant}): {len(names)} cases, "
           f"{rep.arrays} arrays, {rep.values} values, {rep.arrays - rep.bad} arrays BITWISE, {rep.bad} differ; "

@@ -26,8 +26,9 @@ This is ICON's arithmetic and evaluation order.  It equals the compiled routines
 banked call sequences when ``exp`` / ``log`` / ``sin`` / ``cos`` are glibc's and XLA runs with
 ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`` (NaN compared by position; numbers below
 1.18e-38 as under KNOWN DIFFERENCE); with XLA's own functions the last bits differ.  What ICON computes in single precision (spectrum, coefficients, normals, sines and cosines) is
-float32 here; what it computes in double (sum, Legendre functions, correlation of a step) is JAX's
-default float, float64 with x64 enabled.
+float32 here; what it computes in double (sum over the modes, Legendre functions, the exponential of a step's
+correlation before it is rounded) is JAX's default float.  ICON's precision therefore needs x64 enabled; without
+it these parts are single too and nothing warns.
 
 KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 
@@ -44,7 +45,9 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 
 KNOWN DIFFERENCE.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero, ICON keeps
 them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
-maps do not change.
+maps do not change.  When even the longest wave gets that small the spectrum cannot be normalised and the
+coefficients are infinite: here above 9.3 Earth radii (Fourier modes: 1.86 times the doubled shorter side of
+the box), in ICON above 10.2 (2.03).
 
 NOT PORTED.  The compiler's random numbers and their seed, the search for the limits of the domain
 (``box`` is an input), the messages, the NEC library, and ICON's cell range (every given cell is computed).
@@ -89,7 +92,7 @@ class IconStochPatternConfig(NamedTuple):
     length_scale_m: tuple = (1.0e6,)             # spg_length_scale [m]
     time_scale_s: tuple = (3600.0,)              # spg_time_scale [s]
     variance: tuple = (1.0,)                     # spg_variance [-]
-    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band
+    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: up to wave number 250
     fourier: bool = True                         # spg_fourier_modes: used in a limited area only
 
 
@@ -200,25 +203,28 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         raise ValueError(f"n_patterns must be 1 to {_MAX_SCALES}, got {config.n_patterns}")
     if any(len(x) > _MAX_SCALES for x in lists):
         raise ValueError(f"at most {_MAX_SCALES} scales")
-    n_scales = sum(x > 0 for x in config.length_scale_m[:config.n_patterns])
-    if any(sum(v > 0 for v in x) != n_scales for x in lists[1:]):
-        raise ValueError(f"the first n_patterns length scales give {n_scales} scales; time scales, variances and "
-                         "numbers of modes need as many positive entries")
+    length, time, variance, n_modes = (tuple(x) + (0,) * (_MAX_SCALES - len(x)) for x in lists)    # ICON's five places
+    n_scales = sum(x > 0 for x in length[:config.n_patterns])                                      # :132
+    used = [j < n_scales for j in range(_MAX_SCALES)]
+    if not (n_scales and all(x > 0 for x in length[:n_scales]) and [x > 0 for x in time] == [x > 0 for x in variance] == used):
+        raise ValueError(f"the first n_patterns length scales {length[:config.n_patterns]} give {n_scales} scales: there must "
+                         f"be at least one, and exactly the first {n_scales} length scales, time scales {time} and variances "
+                         f"{variance} must be positive")
     fourier = bool(limited_area and config.fourier)
     if fourier:
         if box is None:
             raise ValueError("Fourier modes need box = (lat_min, lat_max, lon_min, lon_max)")
+        if min(n_modes[:n_scales]) <= 0:
+            raise ValueError("Fourier modes need a positive number of modes for every scale")
         lat_min, lat_max, lon_min, lon_max = map(float, box)
         lat_len, lon_len = 2.0 * (lat_max - lat_min), 2.0 * (lon_max - lon_min)
         box = (lat_min, lon_min, lat_len, lon_len)
         reference_length_m = constants.R_earth * min(lat_len, lon_len)
     else:
         box, reference_length_m = None, constants.R_earth
-    shortest = min(config.time_scale_s) if len(config.time_scale_s) == _MAX_SCALES else 0.0       # :176, all places
-    nstep = max(min(int(shortest / (_STEPS_PER_TIME_SCALE * dtime)), _NSTEP_MAX), 1)
+    nstep = max(min(int(min(time) / (_STEPS_PER_TIME_SCALE * dtime)), _NSTEP_MAX), 1)
     nstart, nend, nlen = [], [], []
-    for j in range(n_scales):
-        width = config.n_modes[j]
+    for j, width in enumerate(n_modes[:n_scales]):
         if fourier:
             first, last = 1, width
             length = (last - first + 1) * (last - first + 1)
@@ -263,7 +269,9 @@ def icon_stoch_pattern_spectrum(setup, config):
 
 def icon_box_muller(uniforms):
     """Normals from uniforms, pairs of neighbours along the last axis (``random_normal_bm``, :569-583)."""
-    uniforms = _sp(uniforms)
+    uniforms = jnp.asarray(uniforms)
+    if uniforms.dtype != jnp.float32:                   # rounding a double could give 1, which ICON's stream excludes
+        raise ValueError(f"the uniforms must be float32, got {uniforms.dtype}")
     if uniforms.shape[-1] % 2:
         raise ValueError(f"Box-Muller needs an even number of uniforms, got {uniforms.shape[-1]}")
     first, second = uniforms[..., 0::2], uniforms[..., 1::2]

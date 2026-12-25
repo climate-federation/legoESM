@@ -20,9 +20,9 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_stoch_pattern_generator"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
-N_ARRAYS = 445
-HARD_RESULT = ("RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 445 arrays, 885646 values, "
-               "445 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode")
+N_ARRAYS = 507
+HARD_RESULT = ("RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 507 arrays, 398935 values, "
+               "507 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode")
 
 _spec = importlib.util.spec_from_file_location("stoch_pattern_compare_port", PV / "port" / "compare_port.py")
 cp = importlib.util.module_from_spec(_spec)
@@ -42,13 +42,13 @@ def test_icon_stoch_pattern_hard_form_bitwise():
 
 
 # one changed operation of the port -> number of arrays that stop being bitwise, some of them, and a part of
-# the scheme that must stay bitwise (job 11942552)
+# the scheme that must stay bitwise (job 11942825)
 MUTANT_ARRAYS = {
-    "spectrum_order": (27, ("sph_five_scales_nstep3/sigma", "sph_reinit/sigma"), "fou_"),
-    "step_phi_single": (12, ("sph_five_scales_nstep3/rcoeff_real[3]", "sph_reinit/rcoeff_real[4]"), "rcoeff_real[0]"),
-    "box_muller_pair": (116, ("kernel_box_muller/normals", "sph_default/rcoeff_real[0]"), "/sigma"),
-    "packing_halves": (115, ("kernel_box_muller/pack_real", "fou_one_pattern/rcoeff_real[0]"), "/normals"),
-    "packing_length": (85, ("sph_default/rcoeff_real[0]", "sph_reinit/rcoeff_real[4]"), "fou_"),
+    "spectrum_order": (40, ("sph_five_scales_nstep3/sigma", "sph_reinit/sigma"), "fou_"),
+    "step_phi_single": (18, ("sph_five_scales_nstep3/rcoeff_real[3]", "sph_reinit/rcoeff_real[4]"), "rcoeff_real[0]"),
+    "box_muller_pair": (177, ("kernel_box_muller/normals", "sph_default/rcoeff_real[0]"), "/sigma"),
+    "packing_halves": (176, ("kernel_box_muller/pack_real", "fou_one_pattern/rcoeff_real[0]"), "/normals"),
+    "packing_length": (88, ("sph_default/rcoeff_real[0]", "sph_reinit/rcoeff_real[4]"), "fou_"),
     "skip_abs": (14, ("fou_threshold/spg[0]", "fou_two_patterns_two_scales/spg[2]"), "sph_"),
     "plm_index": (38, ("sph_default/spg[0]", "sph_full_band/spg[0]"), "fou_"),
     "plmon_factor": (43, ("kernel_plmon/l10", "kernel_plmon/l250", "sph_default/spg[0]"), "rcoeff"),
@@ -93,6 +93,13 @@ def test_icon_stoch_pattern_held_calls():
         pattern = sp.icon_stoch_pattern_synthesis(setup, basis, carry, pattern)
         assert int(carry.ntime) == call and np.all(np.isfinite(pattern))
         assert np.array_equal(pattern, first) == (call < 3)
+
+
+def test_icon_stoch_pattern_no_mode_count_means_the_whole_band():
+    """:246-248: from a third of the dominant wave number to 250, for the entry of the scale itself."""
+    _, setup = _setup(length_scale_m=(1.0e5,), n_modes=(0,))
+    assert (setup.nstart, setup.nend) == ((30,), (250,))                          # as in the fixture sph_full_band
+    assert setup == _setup(length_scale_m=(1.0e5,), n_modes=(0, 50))[1]
 
 
 def test_icon_stoch_pattern_places_not_given_count_as_zero():
@@ -150,17 +157,28 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
         _setup(6)
     with pytest.raises(ValueError, match="at most 5 scales"):
         _setup(1, n_modes=(1, 0, 0, 0, 0, 0))
-    for bad in (dict(time_scale_s=(0.0,)), dict(variance=(1.0, 1.0)), dict(n_modes=(0,)), dict(length_scale_m=(0.0,))):
-        with pytest.raises(ValueError, match="need as many positive entries"):
-            _setup(1, **bad)
+    two = dict(length_scale_m=(1.0e6, 5.0e5), time_scale_s=(3600.0, 1800.0), variance=(0.5, 0.5), n_modes=(4, 4))
+    assert len(_setup(3, **two)[1].nend) == 2
+    for bad in (dict(time_scale_s=(0.0,)), dict(variance=(1.0, 1.0)), dict(length_scale_m=(0.0,)), two,
+                dict(length_scale_m=(0.0,), time_scale_s=(0.0,), variance=(0.0,))):
+        with pytest.raises(ValueError, match="must be positive"):
+            _setup(1, **bad)                                                     # `two`: one pattern counts one scale
+    for name in ("length_scale_m", "time_scale_s", "variance"):                  # a 0 between the used entries
+        with pytest.raises(ValueError, match="must be positive"):
+            _setup(3, **dict(two, **{name: (two[name][0], 0.0, two[name][1])}))
     with pytest.raises(ValueError, match="need box"):
         sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1), 360.0, limited_area=True)
+    with pytest.raises(ValueError, match="positive number of modes"):
+        sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1, n_modes=(0,)), 360.0, limited_area=True,
+                                    box=(0.7, 1.0, 0.0, 0.3))
     config, setup = _setup()
     spectrum = sp.icon_stoch_pattern_spectrum(setup, config)
     with pytest.raises(ValueError, match="uniforms must have shape"):
         sp.icon_stoch_pattern_init(setup, spectrum, jnp.zeros((1, 10)))
     with pytest.raises(ValueError, match="even number"):
-        sp.icon_box_muller(jnp.full(3, 0.5))
+        sp.icon_box_muller(jnp.full(3, 0.5, jnp.float32))
+    with pytest.raises(ValueError, match="must be float32"):
+        sp.icon_box_muller(jnp.full(4, 0.5))
     with pytest.raises(ValueError, match="must lie in"):
         sp.icon_stoch_pattern_basis(setup, [np.nextafter(0.5 * np.pi, 2.0) + 1e-15], [0.0])
     with pytest.raises(ValueError, match="one shape"):
