@@ -365,6 +365,8 @@ GLM on 2585624587 (`reviewB2_glm.answer.txt`): FIX. It finds its own bug and the
 | BUG: the spin-up part of `test_undefined_poisson_mean_gives_nan` asks for cell 2 of two cells, so the test cannot pass | refuted: that index belongs to the first part, which has three cells; the spin-up part reads cells 0 and 1 (:210-211). The test passes in jobs 11943352, 11943362 and 11943712 (`22 passed`), and fails in each of the three changed modules of job 11943357 |
 | RISK: a later change could make the first count of a spin-up per cell and `.any(0)` wrong | not the code under review: `first` has the axis (active, passive) by construction, like `share` and `mavg`, and the test asks for a finite second cell |
 
+Fourth round, both on 28dd031e71: codex SHIP (job 11943934, `reviewB4_codex.out`), GLM SHIP (`reviewB3_glm.answer.txt`; it withdraws both findings of its last round). One NIT of codex, on the exit status of the rule-check job, corrected below.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `feat/icon2-nwp_stoch_deep_sde` merged in at bee3f1e64f: the pull request must say that it merges after that one. Edit tree
@@ -377,7 +379,7 @@ Stage A: oracle job 11943076 on 97ca28fbee ends with `ORACLE_JOB_DONE` (`120/120
 Next, stage C:
 1. The differentiable count comes from the sister unit (its vote): merge its branch again when its stage C is reviewed, do not invent a second one. On 2026-12-24 its stage C was under way (decfdf21b7: a count between whole numbers as the mean of the results for the two whole ones); it changes `icon_stoch_deep.py`, so rerun the hard form here after the merge. With counts that are not whole numbers the masks in `one_cloud` need the partial last cloud of the sister unit, for four groups in place of two.
 2. The other switches on traced state: list after the translation rules. The hard form must stay reachable and bitwise. `(shfl >= 0) | (lhfl >= 0)` is a real jump of ICON: `mavg2` goes from the formula to 78643 kg/s.
-3. `__physics_contract__`, `__param_spec__` (register directly after `legoesm.atmosphere.physics.turbulence.clubb_mf`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on 83a1dac1b7, job 11943363: `5 failed, 15689 passed, 4 skipped`; four are
+3. `__physics_contract__`, `__param_spec__` (register directly after `legoesm.atmosphere.physics.turbulence.clubb_mf`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on 83a1dac1b7, job 11943363: `5 failed, 15689 passed, 4 skipped` (its exit status 127 is a `ruff` that is not installed, called after pytest); four are
    the missing contract and parameter spec of the two stochastic modules (stage C of each unit), the fifth is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names files of other schemes and is red on main.
 4. Cost: the scan runs over all numbers of `u`, with two powers per number and cell. A `u` of a few hundred numbers is enough for cells of a few kilometres (about 60 births per 300 s in a 20 km cell with 0.15 kg/m2/s).
 5. An unread NaN in `u` passes the hard form; for the derivatives every element of `u` should be a number below 1 (not tested otherwise).
