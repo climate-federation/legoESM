@@ -1,0 +1,26 @@
+{
+ "scheme": "nwp_stoch_shallow_sde",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_sde.f90",
+   "line": 62,
+   "name": "shallow_stoch_sde",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "Ported as convection/icon_stoch_shallow.py icon_shallow_stoch_sde, not wired to any model. With every smoothing width 0 bitwise ICON on 1396 banked cells, 9 left out, under glibc's exp, log, pow, tgamma and fixed XLA flags (tests/atmosphere/test_icon_stoch_shallow_oracle.py); cells with a subnormal input are compared with ICON's result for a zero in its place. Smooth differentiable default (tests/atmosphere/test_icon_stoch_shallow_smooth.py). The random numbers are an input; generator and Poisson draw belong to nwp_stoch_deep_sde. Off by default in ICON (lstoch_sde = .FALSE.) and switched off above 20 km grid spacing."
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_sde.f90",
+   "line": 637,
+   "name": "shallow_stoch_sde_passive",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10: its only call (mo_cumaster.f90:1284-1286) needs lpassive, PARAMETER .FALSE. (mo_cumaster.f90:510)"
+  }
+ ]
+}

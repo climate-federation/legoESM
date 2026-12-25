@@ -1,0 +1,19 @@
+# gfortran 10.2 -O0 oracle objects: external call SITES per routine, without the gfortran run-time.
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: __cloud_random_numbers_MOD_initialize 3
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: __cloud_random_numbers_MOD_uniform_distribution_1d 3
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: free 18
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: log 12
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: malloc 18
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: memcpy 1
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: __mo_random_util_MOD_poisson_distr_scalar 6
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: __cloud_random_numbers_MOD_initialize 4
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: __cloud_random_numbers_MOD_uniform_distribution_1d 4
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: free 14
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: log 12
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: malloc 14
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: memcpy 1
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: __mo_random_util_MOD_poisson_distr_scalar 6
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: pow 28
+<__mo_stoch_sde_MOD_shallow_stoch_sde_passive>: tgamma 14
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: pow 30
+<__mo_stoch_sde_MOD_shallow_stoch_sde>: tgamma 20
