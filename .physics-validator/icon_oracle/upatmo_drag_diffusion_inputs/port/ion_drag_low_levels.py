@@ -77,13 +77,14 @@ def main():
                         largest = (np.abs(d[2][mode][:, i]) * size).max(axis=0)
                         error = np.abs(single - double)
                         z.append((~np.isfinite(single), error > 0.01 * np.abs(double), error * size[at] > 0.01 * largest, np.abs(double) * size[at] / largest))
-                    print(f"    {mode} derivative by {', '.join(group)}: not finite {up_to([a for a, *_ in z])}; off by more than 1 % of itself "
-                          f"{up_to([a for _, a, *_ in z])}, of the largest derivative of this result there {up_to([a for _, _, a, _ in z])}")
-                    cells = [a & (KM > 23.0) for _, a, *_ in z]
+                    low, high = KM <= 23.0, KM > 23.0
+                    print(f"    {mode} derivative by {', '.join(group)}: not finite {up_to([a for a, *_ in z])}; below 23 km off by more than 1 % of itself "
+                          f"{up_to([a & low for _, a, *_ in z])}, of the largest derivative of this result there {up_to([a & low for _, _, a, _ in z])}")
+                    cells = [a & high for _, a, *_ in z]
                     if any(c.any() for c in cells):
                         km = np.concatenate([np.broadcast_to(KM, c.shape)[c] for c in cells])
-                        print(f"      off by more than 1 % of itself above 23 km: {km.size} of {sum(c[..., KM > 23.0].size for c in cells)} derivatives, {km.min():g} to "
-                              f"{km.max():g} km, themselves at most {max(share[c].max(initial=0.0) for c, (*_, share) in zip(cells, z, strict=True)):.1e} of the largest there")
+                        print(f"      above 23 km off by more than 1 % of itself: {km.size} of {sum(c[..., high].size for c in cells)}, {km.min():g} to {km.max():g} km, themselves at "
+                              f"most {max(share[c].max(initial=0.0) for c, (*_, share) in zip(cells, z, strict=True)):.1e} of the largest there; of the largest {up_to([a & high for _, _, a, _ in z])}")
     bank = cp.Bank(HERE.parent / "banked" / "fixtures")
     for label, kw, out in bank.calls("iondrag_columns"):
         km, dt = kw["pgeom1"] / kw["grav"] / 1.0e3, kw["psteplen"]
