@@ -855,7 +855,8 @@ def solve_richards(
             gap = theta_safe - theta_from_psi(psi_c, hydro_config)
             cap = moisture_capacity(psi_c, theta_safe, hydro_config)
             ok = touched & (cap > _TINY_CAPACITY)
-            psi_try = psi_c + jnp.where(ok, gap / jnp.where(ok, cap, 1.0), 0.0)
+            psi_try = jnp.clip(psi_c + jnp.where(ok, gap / jnp.where(ok, cap, 1.0), 0.0),
+                               _psi_dry_floor, 0.0)     # theta in [floor, sat]
             better = ok & (jnp.abs(theta_safe - theta_from_psi(psi_try, hydro_config))
                            < jnp.abs(gap))
             psi_new_c = jnp.where(better, psi_try, psi_new_c)
