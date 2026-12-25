@@ -35,7 +35,7 @@ on the banked columns, which include columns built inside each band (switch by s
 
 * top of dry convection 1.8 km: where the parcel is buoyant by less than 0.1 K at the first level, "no dry convection" takes part in the
   mean, and ICON writes 0 m above sea level for that: over ground at 2490 m the default gives 847 m where ICON has 2615 m, or 0 if the
-  parcel is a little colder.  Do not read values below the surface as heights.  Elsewhere a part of one layer (180 m of 200);
+  parcel is a little colder.  Do not read values below the surface as heights.  Elsewhere a part of one layer (200 m);
 * 0 C level 1.2 km: a warm nose within 0.1 K below 0 C counts in part.  The flag -999 (``itype_hzerocl = 2``) is never mixed with a
   height: it stands exactly where ICON writes it, so the output still jumps there;
 * boundary-layer height 15 m (one layer of the designed grid);
@@ -334,9 +334,9 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
 
     def direct(net, diffuse_up):
         """Direct downward shortwave from the net flux and the two diffuse ones."""
-        terms = out[net], out["asodifd_s"], out[diffuse_up]
-        x = terms[0] - terms[1] + terms[2]
-        return clip_q(sw, fmax_gf10(x, 0.0), x, safe_sqrt_nan(sum(t * t for t in terms)))     # a norm: smooth where one term is 0
+        net, down, up = out[net], out["asodifd_s"], out[diffuse_up]
+        x = net - down + up
+        return clip_q(sw, fmax_gf10(x, 0.0), x, jnp.hypot(jnp.hypot(net, down), up))      # a norm: smooth where one term is 0
 
     if setup.turb:                                     # extremes over the surface tiles
         width = sw.w["temperature_width_K"]            # smooth: never beyond ICON's extreme nor inside the old one, as _larger
@@ -527,17 +527,19 @@ def dry_convection_top(cfg: IconNwpDiagnosisConfig, temp, tempv, pres, qv, z_mc,
     c, sw = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=cfg.itype_satpres)), _switches(cfg)
     k_top, qv, z_sfc = (ih_clch + ih_clcm) // 2 - 1, qv[:, -1], z_ifc[:, -1]
 
-    def rise(t, level):
+    def rise(parcel, level):
+        t, rising = parcel
         dz, tv, p = level
-        t = t - _GRAV_O_CPD * dz
+        t = jnp.where(rising > 0.0, t - _GRAV_O_CPD * dz, t)                # a parcel that has stopped keeps its temperature, as in ICON
         buoyancy = t * (1.0 + _VTMPC1 * qv) - tv
         q_sat = icon_aes_specific_humidity(tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], t), p)
-        return t, as_weight(and_(sw.cgt(qv - q_sat < 0.0, q_sat, qv), sw.tgt(buoyancy > 0.0, buoyancy)), t.dtype)
+        rising = rising * as_weight(and_(sw.cgt(qv - q_sat < 0.0, q_sat, qv), sw.tgt(buoyancy > 0.0, buoyancy)), t.dtype)
+        return (t, rising), rising
 
     levels = tuple(x.T for x in (z_mc[:, k_top:-1] - z_mc[:, k_top + 1:], tempv[:, k_top:-1], pres[:, k_top:-1]))
-    _, passes = jax.lax.scan(rise, temp[:, -1] + _PARCEL_EXCESS, levels, reverse=True)
-    rising = jnp.cumprod(passes[::-1], axis=0)[::-1]                        # the parcel comes through this level, top down
-    last = rising - jnp.concatenate([jnp.zeros_like(rising[:1]), rising[:-1]])     # and not through the next one above
+    # weight of "the parcel comes through this level", top down; then of "and not through the next one above"
+    _, rising = jax.lax.scan(rise, (temp[:, -1] + _PARCEL_EXCESS, jnp.ones_like(qv)), levels, reverse=True)
+    last = rising - jnp.concatenate([jnp.zeros_like(rising[:1]), rising[:-1]])
     top = fmin_gf10(z_ifc[:, k_top:-2], z_sfc[:, None] + _DRY_TOP_MAX)
     top = jnp.where((hbas_con != _NO_CONVECTION)[:, None], fmin_gf10(top, hbas_con[:, None]), top)
     return jnp.sum(last.T * top, axis=1) + (1.0 - rising[-1]) * fmin_gf10(0.0, z_sfc)

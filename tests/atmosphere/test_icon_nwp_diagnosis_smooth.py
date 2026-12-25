@@ -49,7 +49,7 @@ def test_recorded_gaps(name, icon_gaps):
 
 
 def test_changes_of_the_smooth_form_are_noticed(icon_gaps):
-    """The gap table can fail: each single change of the smooth form (the hard one stays) moves the calls that hold its columns."""
+    """The gap table can fail: each single change of the port, against its unchanged hard form, moves the calls that hold its columns."""
     found = icon_gaps.measure(PV / "port" / "smooth_gaps.py", "--mutants", RECORDED, FIX)
     heights, tv = {f"band_output_hzerocl{t}" for t in (1, 2, 3)}, {"band_calcmod"}
     assert found.keys() == sg.SMOOTH_MUTANTS.keys()
@@ -277,6 +277,27 @@ def test_direct_shortwave_has_no_kink_where_the_net_flux_is_zero():
     y, d = jax.jvp(f, (s,), (jnp.ones(48),))
     assert (np.asarray(y) < 0.99).all()                      # inside the band
     np.testing.assert_allclose(d, d[0], rtol=1e-8)
+
+
+def test_direct_shortwave_of_vanishing_fluxes_is_not_negative():
+    """In float32 the squares of these fluxes are 0: the norm must not be."""
+    m, arrays, _ = bank()["stat_avg"]
+    a = {k: jnp.asarray(v, jnp.float32) for k, v in arrays.items()}
+    a.update({k: jnp.full(48, v, jnp.float32) for k, v in dict(asodifd_s=1e-25, swflx_dn_sfc_diff=1e-25, asodifu_s=0.0, swflx_up_sfc=0.0, swflxsfc=0.0,
+                                                               swflxsfc_a=0.0).items()})
+    m = {**m, **{k: np.float32(m[k]) for k in ("dt", "p_sim_time")}}
+    np.testing.assert_array_equal(cp.port_outputs(m, a, base=DEFAULT)["asodird_s"], np.zeros(48, np.float32))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_a_stopped_parcel_does_not_cool_on(dtype):
+    """Two layers of 1 and 25.5 km: lifted through both, the parcel would pass the pole of the saturation curve at 35.86 K.  It stops at the
+    first one, so no value and no derivative may come from the second."""
+    a = [jnp.asarray([x], dtype) for x in ([200.0, 280.0, 290.0], [210.0, 290.0, 291.0], [2.0e3, 8.9e4, 1.0e5], [0.0] * 3)]
+    z_mc, z_ifc = jnp.asarray([[26510.0, 1010.0, 10.0]], dtype), jnp.asarray([[40000.0, 13000.0, 510.0, 0.0]], dtype)
+    f = lambda *x: nd.dry_convection_top(DEFAULT, *x, z_mc, z_ifc, jnp.asarray([-500.0], dtype), ih_clch=1, ih_clcm=1)[0]  # noqa: E731
+    assert f(*a) == 0.0
+    assert all(np.isfinite(np.asarray(g)).all() for g in jax.grad(f, argnums=(0, 1, 2, 3))(*a))
 
 
 # --------------------------------------------------------------------------- bounds

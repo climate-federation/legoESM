@@ -551,7 +551,7 @@ def band_output(c):
         for name, k in (("buoyancy_first", 10), ("buoyancy", 7)):                # buoyant by a part of the band at level index k, stable above
             tv = np.where(lev > k, par - 0.3, par + 1.0)
             tv[k] = par[k] - p * WIDTH_K
-            add(name, T=col_T, tv=tv)
+            add(name, T=col_T, tv=tv, h=-20.0 if k == 10 else 0.0)               # "no dry convection" is the surface height below sea level
         add("saturation", T=col_T, tv=np.where(lev >= 3, par - 0.3, par + 1.0), qv=q7 * (1.0 - p * WIDTH) / (1.0 + p * WIDTH))
         cool = tm - p * WIDTH_K                                                  # nearly 0 C
         add("zero_nose", T=[250, 255, 260, cool, 268, 271, *warm[1:7]])          # a second, lower crossing

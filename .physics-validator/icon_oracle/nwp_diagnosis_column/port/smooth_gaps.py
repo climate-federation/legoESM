@@ -22,7 +22,7 @@ _spec.loader.exec_module(cp)
 
 DEFAULT, HARD = cp.nd.IconNwpDiagnosisConfig(), cp.HARD
 FIELDS = cp.nd.NWP_DIAGNOSIS_WIDTH_FIELDS
-SMOOTH_MUTANTS = {       # what: (text in the port, its replacement); all but the first leave the hard form as it is
+SMOOTH_MUTANTS = {       # what: (text in the port, its replacement); the first two change the hard form too, the gaps are measured against the unchanged one
     "search from the ground up": ("jnp.cumprod(over, axis=1) * (1.0 - below)", "jnp.cumprod(over[:, ::-1], axis=1)[:, ::-1] * (1.0 - below)"),
     "0 C: a warm start level forgotten": ("(frozen + warm) * cold_here, warm", "frozen * cold_here, warm"),
     "0 C: not found not counted": ("height + (frozen + warm) * none", "height + jnp.floor(frozen + warm) * none"),
