@@ -74,12 +74,12 @@ class Oracle:
                 b[np.isnan(b)] = np.nan
         return {a: buf[a] for a, k in spec if k != "i"}
 
-    def driver(self, a, split):
+    def driver(self, a, split, wdur_min=FX.WDUR_MIN):
         lay = Layout(len(a["wdur"]), split)
         buf = {f: lay.scatter(a[f]) for f in FIELDS}
         old = {f: b.copy(order="K") for f, b in buf.items()}
         ptr = (C.c_void_p * len(FIELDS))(*[buf[f].ctypes.data for f in FIELDS])
-        self.lib.oracle_driver(*map(C.c_int, (lay.np, a["temp"].shape[1], lay.nblks, lay.sb, lay.eb, lay.si, lay.ei)), C.c_double(FX.WDUR_MIN), ptr)
+        self.lib.oracle_driver(*map(C.c_int, (lay.np, a["temp"].shape[1], lay.nblks, lay.sb, lay.eb, lay.si, lay.ei)), C.c_double(wdur_min), ptr)
         if any(buf[f].tobytes() != old[f].tobytes() for f in FIELDS[:-1]):
             raise AssertionError("hailstone_driver changed an input")
         res, rest = lay.gather(buf["dhail"])
@@ -125,7 +125,9 @@ def cmd_fixtures(lib, out, src=None):
               f" diameters {np.nanmin(d):.4g} to {np.nanmax(d):.4g} mm, {int((d == 0).sum())} of {d.size} zero, finite: {bool(np.isfinite(one).all())}")
         if not (layout and np.isfinite(one).all()):
             return 1
-        save(out, name, a, dict(dhail=one))
+        two = o.driver(a, False, FX.WDUR_MIN_2)          # a threshold that is not ICON's default
+        print(f"RESULT {name}: with wdur_min = {FX.WDUR_MIN_2:g} s {int((two != one).any(1).sum())} columns differ")
+        save(out, name, a, dict(dhail=one, dhail_wdur_min_2=two))
     return 0
 
 

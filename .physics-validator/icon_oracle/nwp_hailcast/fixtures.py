@@ -155,6 +155,7 @@ def kernels(call):
 
 # ------------------------------------------------------------------------------------------------ hailstone_driver
 WDUR_MIN = 900.0                                          # mo_io_nml.f90:242 [s]
+WDUR_MIN_2 = 1500.0                                       # every driver case also runs with this one [s]
 QV, QC, QI, QS = 0, 1, 2, 4
 
 
@@ -234,8 +235,8 @@ def columns():
     a["tracer"][27, :, QI] = a["tracer"][27, :, QS] = 0.0                         # water only
     put(28, base=6500.0, top=12000.0, tsfc=300.0)                                 # cloud base above the lower embryo level
     a["topo"][29] = 6000.0                                                        # ground above the start level (inconsistent input): negative heights
-    put(30, tsfc=313.0, base=100.0, wmax=0.0, lwc=1e-4, iwc=0.0)                  # deep warm cloud: the stone becomes water
-    put(31, tsfc=316.0, base=50.0, wmax=3.0, lwc=1e-4, iwc=0.0)
+    put(30, tsfc=318.0, lapse=5.5e-3, base=50.0, wmax=0.0, lwc=1e-7, iwc=0.0, rh=0.03)      # deep warm cloud, hardly any water to
+    put(31, tsfc=318.0, lapse=6.0e-3, base=50.0, wmax=3.0, lwc=1e-7, iwc=0.0, rh=0.03)      # collect: the stone becomes water
     yield "regime", a
 
     # the embryo's temperature is not met in the column: ICON reads variables it never set (RULES.md, "Undefined reads")

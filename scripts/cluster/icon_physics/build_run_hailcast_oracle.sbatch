@@ -113,7 +113,7 @@ run trace "$(lib trace)" "$REF" "$OUT/bank/trace" || fail "trace"
 mutant() {  # mutant <name> <line> <sed substitution>
   local d=$OUT/mut/$1 O=$OUT/build_oracle; mkdir -p "$d/mod"
   sed "$2$3" "$SRC" > "$d/mo_diag_hailcast.f90"
-  [ "$(diff "$SRC" "$d/mo_diag_hailcast.f90" | grep -c '^>')" = 1 ] || { echo "RESULT mutant $1: THE EDIT CHANGED NOTHING"; return 1; }
+  ! cmp -s "$SRC" "$d/mo_diag_hailcast.f90" || { echo "RESULT mutant $1: THE EDIT CHANGED NOTHING"; return 1; }
   $FC $FLAGS -ffree-line-length-none -fPIC -cpp -J"$d/mod" -I"$O/mod" -c "$d/mo_diag_hailcast.f90" -o "$d/m.o" && objcopy $GLOBAL "$d/m.o" || return 1
   $FC -shared -Wl,-Bsymbolic $FLAGS -o "$d/liboracle.so" $(ls "$O"/obj/*.o | grep -v /mo_diag_hailcast.o) "$d/m.o" || return 1
   timeout 300 $PY "$PV/run_oracle.py" mutant "$d/liboracle.so" "$REF" "$d/$1"
