@@ -346,7 +346,7 @@ Not smooth, and exact:
 - `asin` at a sun in the zenith (infinite slope): its sine is set to the cosine of the zenith angle there, the same value (hard form too, still bitwise).
 
 Existing files changed by stage C: `icon_nwp_util_phys.inversion_level_weights` got two optional arguments, `inversion_only` (vote C5) and `exact_heights` (vote C27); without them every
-result is as before, its own tests pass unchanged (job 11945369: 248 passed). `param_collector.SPEC_MODULES` got one line.
+result is as before, bit for bit (job 11948534), and its own tests pass unchanged. The pull request names both (coordinator, 2026-12-25). `param_collector.SPEC_MODULES` got one line.
 
 ### Tests of the smooth form
 
@@ -383,7 +383,7 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_t
 
 ## Evidence (stage B)
 
-Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permission of 2026-12-24 19:42, no conflict), for `icon_cape_parcel.py`. The oracle job ran again on the merged head: job
+Main was merged into the branch a first time at `2ce4aa0bdd` (the coordinator's permission of 2026-12-24 19:42, no conflict), for `icon_cape_parcel.py`. The oracle job ran again on the merged head: job
 11942994, `ORACLE_JOB_DONE`.
 
 | job | commit | what it did | decisive log lines |
@@ -420,25 +420,36 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 | 11946003 | 6cde5be6ca | the five tests added after the reviews, on the present module and on the one they were written against | each passes on the present one and fails on the old one (582073cc29, 3f26a7e34f, eabd6f3414) |
 | 11946015, 11946016 | 98a32fb04c | both test files | `101 passed`, `83 passed` |
 | 11946017 | 98a32fb04c | tests of `icon_nwp_util_phys` and `param_collector` | `248 passed` |
-| 11946018 | 98a32fb04c | ten rule-check files | `1 failed, 15697 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, see "Rule check that is red here" |
+| 11946018 | 98a32fb04c | ten rule-check files | `1 failed, 15697 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, see "Second merge of main" |
 | 11946019 | 98a32fb04c | `--collect-only tests/atmosphere` | `12794/12848 tests collected (54 deselected)`, no error |
 | 11946020, 11946021 | 98a32fb04c | port against the bank; planted changes | `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []` |
 | 11946022 | 98a32fb04c | both test files with numpy's AVX-512 loops off | `INDICATOR ... 0.350248`, `184 passed` |
 | 11946023 | 98a32fb04c | oracle, against the bank | `BITWISE (588 arrays)`, `ORACLE_JOB_DONE` |
 | 11946236 | c297279173 (origin/main) | `test_no_formula_reimpl.py` | `29 passed` |
 | 11946235 | tree of `git merge-tree` of 98a32fb04c and c297279173, no conflict, not a commit | ten rule-check files, `test_param_collector.py`, `test_icon_wind_thermo_diag_oracle.py` | `15841 passed, 4 skipped`, no failure |
-| 11946531, 11946532, 11946533 | 161e9d3d68 | smooth tests, hard-form tests, ten rule-check files | `101 passed`, `83 passed`, `1 failed, 15697 passed, 4 skipped` (the check below) |
+| 11946531, 11946532, 11946533 | 161e9d3d68 | smooth tests, hard-form tests, ten rule-check files | `101 passed`, `83 passed`, `1 failed, 15697 passed, 4 skipped` (the check named below) |
 | 11947481 | c3732e4065 (merge base, main of that time) | `test_no_formula_reimpl.py` | `1 failed, 28 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` |
 | 11947482 | tree of `git merge-tree` of 161e9d3d68 and main 37ea1d1fd8, no conflict, not a commit | ten rule-check files, `test_no_bare_latent_heat.py` (new on main), `test_param_collector.py`, `test_param_bounds_agree.py`, the hard-form tests | `19294 passed, 3237 skipped`, no failure |
 | 11947483 | the same tree | smooth tests, both test files of `icon_nwp_util_phys` | `304 passed` |
 | 11948005 | 12ba11be7e | hard-form tests with the restored one | `84 passed` |
 | 11948004 | 12ba11be7e | two planted errors in the module, the tests of the cell tracks and of the profiles | unchanged `6 passed`; larger magnitude only if larger by 1.5: `test_cell_tracks[hard]` and the restored test fail; layer 2 Pa lower: only the restored test fails |
+| 11948216 to 11948223 | 66c7a80f78 | the set of the next rows but for the oracle, before the merge | the same results; ten rule-check files `1 failed, 15697 passed, 4 skipped`, the check named below |
+| 11948527 | fdc1849592 (merged head) | hard-form tests | `84 passed` |
+| 11948528 | fdc1849592 | smooth tests | `101 passed` |
+| 11948529 | fdc1849592 | ten rule-check files | `15760 passed, 4 skipped`, no failure |
+| 11948530 | fdc1849592 | `test_no_undefined_names.py`, `test_no_bare_latent_heat.py`, `test_param_bounds_agree.py`, `test_federation_plan.py` | `3435 passed, 3235 skipped`, no failure; the two of `test_no_undefined_names.py` ran |
+| 11948531 | fdc1849592 | tests of `icon_nwp_util_phys` and `param_collector` | `248 passed` |
+| 11948532 | fdc1849592 | `--collect-only tests/atmosphere` | `13940/13994 tests collected (54 deselected)`, no error |
+| 11948533 | fdc1849592 | port against the bank | `308 arrays, 308 BITWISE, 0 differ` |
+| 11948534 | fdc1849592 | `inversion_level_weights` without the new arguments against main's file, 4000 random columns (3353 with an inversion, 90 with weights between 0 and 1; script `oldnew.py` in the log directory) | `BITWISE` four times: default and hard, eager and jit; control: each new argument changes the result |
+| 11948535 | fdc1849592 | both test files with numpy's AVX-512 loops off | `INDICATOR ... 0.350248`, `185 passed` |
+| 11948536 | fdc1849592 | oracle, against the bank | `BITWISE (588 arrays)`, `ORACLE_JOB_DONE` |
 
-### Rule check that is red here
+### Second merge of main
 
-`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green on main. It names `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`. The branch
-does not touch them; they are as in its merge base c3732e4065, which was origin/main when stage B merged it and is red itself (job 11947481: `1 failed, 28 passed`, the same test). 02d0f971c6 (on main since 2026-12-25) repaired both
-files. The branch may not merge main a second time (coordinator, 2026-12-24 19:42). The tree that `git merge-tree` makes of the branch and main 37ea1d1fd8 has no conflict and passes this check and all others (job 11947482).
+Main ee43584a76 was merged at `fdc1849592` (coordinator's permission of 2026-12-25 00:31, no conflict, no file of this scheme touched). Reason: `test_no_canonical_formula_reimpl[exner_potential_temperature]` was red on the branch
+for `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`, two files this branch does not touch. It was red on the main merged in stage B too (c3732e4065, job 11947481), and 02d0f971c6 has
+repaired them on main since. All rule checks are green now.
 
 ## UNCOVERED
 
@@ -606,7 +617,7 @@ Reviews of the smooth form in this stage (the adversarial review of the final he
 | 3 | GLM | 3f26a7e34f, three functions | SHIP | asks that the branch not taken in `positive_part_rel` be safe at 0/0: `core.smooth._unit_ramp` divides only inside the band, and finite gradients at a cover of 0 and without condensate are in the tests |
 | 4 | codex, job 11946160, and GLM | 98a32fb04c, the changes of round 3 | SHIP, SHIP | none |
 | 5 | codex, job 11947492, and GLM | 161e9d3d68, test choices only (votes C34 to C37) | FIX, SHIP | two hard-form checks close to a threshold had been lost: restored |
-| 6 | codex, job 11948006, and GLM (request `nwp_opt_diag_wind_thermo_reviewC_6`, `reviewC6_glm.txt`) | 12ba11be7e, the restored test and this record | SHIP, SHIP | GLM: "default differs from the hard form" is also true for NaN. Held, the test asks for a value between the two sides now. codex: a linear profile cannot show a wrong interpolation. True for this test; the bank shows it (planted change `lapse_linear`: `not bitwise: lapserate`). codex: docstring for three levels, corrected. GLM: the ban on a second merge might hold for stage C only. Refuted, the answer has no such limit |
+| 6 | codex, job 11948006, and GLM (request `nwp_opt_diag_wind_thermo_reviewC_6`, `reviewC6_glm.txt`) | 12ba11be7e, the restored test and this record | SHIP, SHIP | GLM: "default differs from the hard form" is also true for NaN. Held, the test asks for a value between the two sides now. codex: a linear profile cannot show a wrong interpolation. True for this test; the bank shows it (planted change `lapse_linear`: `not bitwise: lapserate`). codex: docstring for three levels, corrected. GLM: the ban on a second merge might hold for stage C only. Settled by the coordinator, who allowed it on 2026-12-25 |
 
 ## Review record (stage A)
 
@@ -677,8 +688,7 @@ GLM (`reviewB2_glm.txt`; it saw the changed functions but for `icon_visibility`,
 Round 4. codex on commit c1f5008537 (job 11943754, `reviewB4_codex.out`): SHIP. The module, the tests and the comparison script are those of 574e6cd6fb; later commits change this file and the JSON only.
 ## OPEN FOR COORDINATOR
 
-- One rule check is red from the branch's old base and green on main ("Rule check that is red here"); it goes away with the merge. Nothing to decide, unless a second merge of main is wanted before that.
-- Stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; main was merged once with the coordinator's permission, see "Evidence (stage B)".)
+- Nothing open. For the pull request: stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; that was the first merge of main, see "Evidence (stage B)".)
 
 ## HANDOFF
 
@@ -699,5 +709,5 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage D (adversarial review by codex and GLM on the final head, pull request). One rule check, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, is red from the branch's old base and green on main ("Rule check that is red here"); do not merge main for it.
+Next: stage D (adversarial review by codex and GLM on the final head, pull request; name the two new arguments of `inversion_level_weights` in it). All rule checks are green on the merged head; main was merged twice, a third merge needs the coordinator.
 Open votes: none.
