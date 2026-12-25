@@ -219,8 +219,8 @@ def test_whole_number_of_clouds():
 
 
 def test_more_clouds_than_an_int32_gives_nan():
-    out = sd.icon_deep_stoch_sde(0.0, 1, 1.0, jnp.array([2.2e9, 5.0]), 1.0, jnp.broadcast_to(U, (2, 5120)), 1.0e-3)
-    assert np.isnan(out.cloud_number[0]) and np.isnan(out.cloud_mass_flux[0]) and np.isfinite(out.cloud_number[1])
+    out = sd.icon_deep_stoch_sde(0.0, 1, 1.0, jnp.array([2.2e9, 5.0]), 0.0, jnp.broadcast_to(U, (2, 5120)), 1.0e-3)
+    assert np.isnan(out.cloud_number[0]) and np.isnan(out.cloud_mass_flux[0]) and out.cloud_number[1] == 5.0
 
 
 def test_undefined_input_gives_nan_in_its_cell_only():
