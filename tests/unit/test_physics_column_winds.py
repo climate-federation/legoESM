@@ -9,9 +9,9 @@ projection pair.
 Identity (non-vacuous): on a real Voronoi mesh, hand the column path
 exactly the Perot reconstruction of the MPAS state's edge winds; its cell
 tendencies, projected with the SAME edge projection the MPAS path uses,
-equal the MPAS path's edge tendency bitwise, and its T tendency equals
-the MPAS path's bitwise. The MPAS path itself is byte-identical to
-before (the new branch is an ``if state.v is not None``).
+equal the MPAS path's edge tendency bitwise.  Its T tendency equals the
+MPAS path's bitwise too; for turbulence after adding the edge-minus-cell
+wind work, which only the edge path books.
 """
 
 from __future__ import annotations
@@ -32,6 +32,9 @@ from legoesm.atmosphere.physics.gravity_wave_drag.config import (  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import integration as turb_int  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig  # noqa: E402
 from legoesm.grids.vertical import make_cam6_l32_levels  # noqa: E402
+from legoesm.atmosphere.physics._shared import (  # noqa: E402
+    ke_dissipation_heating, mpas_midpoint_work_heating,
+)
 from legoesm.grids.voronoi import (  # noqa: E402
     cell_vector_to_edge_normal,
     reconstruct_cell_velocity,
@@ -88,10 +91,18 @@ def test_turbulence_column_winds_match_the_edge_path(setup):
     assert col_t.du_dt.data.shape == state.T.data.shape
     assert col_t.dv_dt.data.shape == state.T.data.shape
     assert float(jnp.abs(col_t.dv_dt.data).max()) > 0.0, "vacuous: no wind tendency"
-    projected = cell_vector_to_edge_normal(col_t.du_dt.data, col_t.dv_dt.data, mesh)
+    du, dv = col_t.du_dt.data, col_t.dv_dt.data
+    p_half = coord.pressure_at_half(state.p_s.data)
+    projected = cell_vector_to_edge_normal(
+        du, dv, mesh, dp_cell=p_half[:, 1:] - p_half[:, :-1])
     np.testing.assert_array_equal(np.asarray(projected),
                                   np.asarray(edge_t.du_dt.data))
-    np.testing.assert_array_equal(np.asarray(col_t.dT_dt.data),
+    # The edge path also trades the cell-wind work for the edge-wind work.
+    u0, v0 = reconstruct_cell_velocity(state.u.data, mesh)
+    edge_heat = (mpas_midpoint_work_heating(state.u.data, du, dv, projected, mesh, DT)
+                 - ke_dissipation_heating(u0, v0, du, dv, DT))
+    assert float(jnp.abs(edge_heat).max()) > 0.0
+    np.testing.assert_array_equal(np.asarray(col_t.dT_dt.data + edge_heat),
                                   np.asarray(edge_t.dT_dt.data))
 
 
