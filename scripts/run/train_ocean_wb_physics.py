@@ -780,8 +780,33 @@ def noleap_day(date):
     return noleap_doy(date)
 
 
+RUNOFF_ROUTING = {"scheme": "spread", "radius_m": 5.0e5}   # river water on model land (votes 2026-12-25)
+
+
+def runoff_routing(clim_dir, land_mask, area, lat2d, lon2d, label):
+    """Routing plan for the runoff climatology that lands on model land, with its budget printed."""
+    from legoesm.ocean.forcing.runoff_mapper import build_runoff_map
+    ref = np.asarray(np.load(clim_dir / "runoff_jra55do_daily.npy", mmap_mode="r")).mean(0, dtype=np.float64)
+    wet = np.asarray(land_mask) > 0
+    area = np.asarray(area, np.float64)
+    rmap = build_runoff_map(wet, area, np.asarray(lat2d), np.asarray(lon2d),
+                            reference_runoff=ref, **RUNOFF_ROUTING)
+    total, on_land = (ref * area).sum(), (ref * area)[~wet].sum()
+    print(f"[{label}] river runoff {total / 1e9:.3f} Sv, {on_land / 1e9:.3f} Sv on model land; routed "
+          f"({RUNOFF_ROUTING}); left out as inland basins {rmap.unrouted_fraction * total / 1e9:.4f} Sv",
+          flush=True)
+    return rmap
+
+
+def saved_args(a):
+    """The command line as strings; the routing table hung on ``a`` is recorded by its settings."""
+    return {k: str(v) for k, v in vars(a).items() if k != "runoff_map"}
+
+
 def forcing_arrays(a, date, days, lat_rad, lon_rad):
-    """Per rollout day k (ERA5 of date+k): ERA5 channels, ice climatology, runoff climatology."""
+    """Per rollout day k (ERA5 of date+k): ERA5 channels, ice climatology, runoff climatology
+    routed to wet cells by ``a.runoff_map``."""
+    from legoesm.ocean.forcing.runoff_mapper import apply_runoff_map
     from legoesm.forcing.jra55_do import jra55_cos_zenith
     from legoesm.training.era5_ocean_forcing import load_era5_day
     from legoesm.training.oras5_ocean import check_climatology
@@ -792,7 +817,8 @@ def forcing_arrays(a, date, days, lat_rad, lon_rad):
     doy = [noleap_day(d) for d in ds]
     return {"era5": jnp.asarray(np.stack([load_era5_day(a.era5_store, d) for d in ds]), jnp.float64),
             "ice": jnp.asarray(np.stack([ice[k] for k in doy]), jnp.float64),
-            "runoff": jnp.asarray(np.stack([ro[k] for k in doy]), jnp.float64),
+            "runoff": jax.vmap(lambda r: apply_runoff_map(r, a.runoff_map))(
+                jnp.asarray(np.stack([ro[k] for k in doy]), jnp.float64)),
             # zenith at local-calendar noon of each day (uses the day of year only),
             # computed here on the host: the date conversion cannot run inside the scan
             "cos_z": jnp.stack([jra55_cos_zenith(lat_rad, lon_rad, k + 0.5, ref_year=1993)
@@ -1233,6 +1259,18 @@ def main(argv=None):
     argv_omip += ["--face-wall-file", str(wall_file)]
     profile_marks["geometry_and_input_io_s"] = time.perf_counter() - profile_started
     model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
+    # The walls above look at cell edges only.  Close the faces that join waters the native
+    # mask separates inside a cell; this needs the model's own wet levels, hence a second setup.
+    wet_nlev = ((np.asarray(state0.land_mask.data)[..., None] > 0)
+                & np.asarray(model.z_coord.is_active)).sum(axis=-1)
+    fu, fv, closed = O.close_false_openings(
+        np.isfinite(nat.values), nat.latitude.values, nat.longitude.values, fu, fv, wet_nlev)
+    print(f"[{label}] false coastal openings closed: {len(closed)} faces, "
+          f"{sum(d for *_, d in closed)} face levels", flush=True)
+    np.savez(wall_file, face_nlev_u=fu, face_nlev_v=fv, source=str(a.native_mask),
+             closed_kind=np.array([c[0] for c in closed]),
+             closed_row_col_levels=np.array([c[1:] for c in closed]).reshape(-1, 3))
+    model, state0, grid, z_coord, dt_run = capture_model(argv_omip)
     if not extra:
         require_eq_visc(model.config)
     assert not model.config.use_conservation_fixer, "OceanBench trains with the global fixer off"
@@ -1260,6 +1298,9 @@ def main(argv=None):
     print(f"[{label}] loss normaliser std {std}", flush=True)
     lat_rad = jnp.asarray(np.deg2rad(lat_c))[:, None]
     lon_rad = jnp.asarray(np.deg2rad(np.rad2deg(np.asarray(grid.lon)).ravel()))[None, :]
+    if a.forcing != "none":
+        a.runoff_map = runoff_routing(a.clim_dir, state0.land_mask.data, grid.area,
+                                      grid.lat2d, grid.lon2d, label)
     if a.forcing != "none":
         for x, d in zip(samples, dates):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)
@@ -1534,7 +1575,7 @@ def main(argv=None):
         profile_stat_sample(stat_terms, stat_loss_fn, params, x, a.out,
                             metadata=dict(date=str(dates[j]), dates=[str(d) for d in dates],
                                           sample_index=j, epoch=ep0, setup_s=profile_marks,
-                                          args={k: str(v) for k, v in vars(a).items()},
+                                          args=saved_args(a),
                                           normalizers=std, names=list(kn)))
         return
 
@@ -1835,7 +1876,7 @@ def main(argv=None):
     energy_start = {n: float(v) for n, v in params.as_dict().items()}
     if a.energy_stage2:
         excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
-        ck_meta["energy_config"] = {k: str(v) for k, v in vars(a).items() if k not in excluded}
+        ck_meta["energy_config"] = {k: v for k, v in saved_args(a).items() if k not in excluded}
         ck_meta.update(energy_source=energy_source, normalizers=std,
                        noise_recipe="fold_in(PRNGKey(seed*1000+sample_index), epoch)")
     if a.curriculum or a.stat_epochs:
@@ -1897,7 +1938,9 @@ def main(argv=None):
         "energy_source": energy_source, "normalizers": std,
         **({"historical_source_metadata": {k: resume_row[k] for k in
             ("train_loss", "mae_by_lead") if k in resume_row}} if a.energy_stage2 and resume_row else {}),
-        "args": {k: str(v) for k, v in vars(a).items()}, "omip_argv": argv_omip,
+        "args": saved_args(a), "omip_argv": argv_omip,
+        "runoff_routing": RUNOFF_ROUTING if a.forcing != "none" else None,
+        "coriolis_time_scheme": base_cfg.coriolis_time_scheme, "false_openings_closed": len(closed),
         "kpp": dict(kpp._asdict()), "convective_trigger_n2_mode":
             base_cfg.physics.convection.enhanced_diffusion.n2_mode,
         "large_yeager_widths": [coupler_cfg.large_yeager_dthv_width,

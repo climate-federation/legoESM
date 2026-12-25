@@ -149,6 +149,76 @@ def face_walls(wet, lat, lon):
     return np.concatenate([nlu[:, -1:], nlu], axis=1), nlv
 
 
+def close_false_openings(wet, lat, lon, face_nlev_u, face_nlev_v, cell_nlev):
+    """Close model faces that join waters the native mask separates INSIDE the cell.
+
+    :func:`face_walls` looks at the cell edges only, so a cell crossed by land (a
+    peninsula or island chain) can be open on both sides of it.  Two open sides of a
+    cell belong together when native wet points inside the cell connect them (5 x 5
+    points, 4 neighbours) at any level where both are open.  When the sides fall into
+    more than one group, the group with the largest sum of open levels stays open and
+    the faces of the others close.  ``cell_nlev`` (NLAT, NLON) is the number of wet
+    model levels, 0 on model land; a face towards model land is no opening.  Cells are
+    visited in index order on the updated walls.  No water moves: a closed face
+    carries none, on either side.
+
+    Returns ``(face_nlev_u, face_nlev_v, closed)``; ``closed`` lists
+    ``(kind, row, col, open levels before)``.
+    """
+    from scipy.ndimage import label
+    wet, lat, lon = np.asarray(wet, bool), np.asarray(lat), np.asarray(lon) % 360.0
+    n = np.asarray(cell_nlev, int)
+    fu, fv, closed = np.array(face_nlev_u, int), np.array(face_nlev_v, int), []
+    off = (-0.5, -0.25, 0.0, 0.25, 0.5)
+    def rows(j):
+        return [np.flatnonzero(np.isclose(lat, -89.5 + j + d)) for d in off]
+    cols = [[np.flatnonzero(np.isclose(lon, (i + d) % 360.0)) for d in off] for i in range(NLON)]
+    if any(c.size != 1 for q in cols for c in q):
+        raise ValueError("native mask longitudes do not hold every quarter-degree point once")
+    cols = [np.concatenate(q) for q in cols]
+    for j in range(NLAT):
+        rj = rows(j)
+        if any(r.size != 1 for r in rj) or not n[j].any():
+            continue                       # the native grid does not cover this row
+        strip = wet[:, np.concatenate(rj)]
+        for i in np.flatnonzero(n[j] > 0):
+            p = strip[:, :, cols[i]]
+            if p[0].all():
+                continue
+            e = (i + 1) % NLON
+            face = {"S": ("v", j, i, n[j - 1, i] if j else 0),
+                    "N": ("v", j + 1, i, n[j + 1, i] if j < NLAT - 1 else 0),
+                    "W": ("u", j, i, n[j, i - 1]), "E": ("u", j, i + 1, n[j, e])}
+            depth = {s: min(int((fu if k == "u" else fv)[a, b]), int(n[j, i]), int(m))
+                     for s, (k, a, b, m) in face.items()}
+            depth = {s: d for s, d in depth.items() if d > 0}
+            if len(depth) < 2:
+                continue
+            group = {s: s for s in depth}
+            for lev in range(sorted(depth.values())[-2]):
+                lab = label(p[lev])[0]
+                edge = {"S": lab[0, 1:4], "N": lab[-1, 1:4], "W": lab[1:4, 0], "E": lab[1:4, -1]}
+                here = [s for s in depth if depth[s] > lev]
+                for x, a in enumerate(here):
+                    for b in here[x + 1:]:
+                        if group[a] != group[b] and set(edge[a][edge[a] > 0]) & set(edge[b][edge[b] > 0]):
+                            group = {s: group[a] if g == group[b] else g for s, g in group.items()}
+            size = {}
+            for s, g in group.items():
+                size[g] = size.get(g, 0) + depth[s]
+            if len(size) == 1:
+                continue
+            keep = max(sorted(size), key=size.get)
+            for s, g in group.items():
+                if g != keep:
+                    k, a, b, _ = face[s]
+                    closed.append((k, a, b, int((fu if k == "u" else fv)[a, b])))
+                    (fu if k == "u" else fv)[a, b] = 0
+                    if k == "u" and b in (0, NLON):   # the periodic duplicate column
+                        fu[a, 0] = fu[a, NLON] = 0
+    return fu, fv, closed
+
+
 def place_ts(a, meta, grid, z_coord, cell_depths, land_mask):
     """Initial-condition T, S ``(lat, lon, lev)`` placed exactly as the OMIP driver places an
     observed climatology: same-depth nearest-valid fill on the ORAS5 grid, unstable-donor

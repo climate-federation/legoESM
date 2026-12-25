@@ -221,6 +221,34 @@ def test_face_walls_from_native_mask():
     assert fv[0].max() == 0 and fv[-1].max() == 0
 
 
+def test_close_false_openings():
+    lat, lon = np.arange(-80.0, 90.01, 0.25), np.arange(0.0, 360.0, 0.25)
+    wet = np.ones((4, lat.size, lon.size), bool)
+    n = np.full((O.NLAT, O.NLON), 4)
+    def land(y0, y1, x0, x1, levels=slice(None)):
+        r = np.flatnonzero((lat > y0 - 1e-6) & (lat < y1 + 1e-6))
+        c = np.flatnonzero((lon > x0 - 1e-6) & (lon < x1 + 1e-6))
+        wet[np.ix_(np.arange(4)[levels], r, c)] = False
+    land(5.5, 5.5, 119.5, 120.5)                      # a ridge right across cell (5.5N, 120E)
+    land(5.5, 5.5, 199.5, 200.5, slice(0, 2))         # the same ridge, open below level 2
+    land(5.5, 5.5, 299.75, 300.5)                     # a ridge with a gap on its western side
+    land(25.5, 25.5, 0.0, 0.5); land(25.5, 25.5, 359.5, 359.75)   # across the date line of the grid
+    fu, fv = np.full((O.NLAT, O.NLON + 1), 4), np.full((O.NLAT + 1, O.NLON), 4)
+    fv[96, 120] = 3                                   # the northern side is shallower
+    n[116, 0] = 0                                     # north of the last cell is model land
+    U, V, closed = O.close_false_openings(wet, lat, lon, fu, fv, n)
+    # cell (5.5N, 120E): west and east open on both sides of the ridge, so they fall apart too
+    assert V[96, 120] == 0 or V[95, 120] == 0
+    assert (fu[95, 200], V[95, 200], V[96, 200]) == (U[95, 200], 4, 4)
+    assert (V[95, 300], V[96, 300], U[95, 300], U[95, 301]) == (4, 4, 4, 4)
+    assert (V[115, 0], V[116, 0]) == (4, 4)           # a face to model land is no opening
+    assert np.array_equal(U[:, 0], U[:, -1])
+    assert len(closed) >= 1 and all((fu if k == "u" else fv)[a, b] == d for k, a, b, d in closed)
+    assert np.array_equal(fu, np.full_like(fu, 4))    # inputs untouched
+    again = O.close_false_openings(wet, lat, lon, U, V, n)
+    assert again[2] == [] and np.array_equal(again[0], U) and np.array_equal(again[1], V)
+
+
 def test_sample_face_masks_close_levels_below_walls_and_seabed_steps():
     """ORAS5 velocity at a face level the model keeps closed (below a wall, or below a
     shallower neighbour's seabed) is neither initial condition nor loss target."""

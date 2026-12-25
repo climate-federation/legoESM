@@ -3261,7 +3261,7 @@ def _forward_backward_coriolis_3d(
             u_at_v = interp_u_to_vface_4pt(up, grid)
             return dt * f_v[:, :, jnp.newaxis] * u_at_v
 
-    time_scheme = getattr(config, "coriolis_time_scheme", "forward_backward")
+    time_scheme = config.coriolis_time_scheme
     if (time_scheme == "trapezoidal_step") != (u_old is not None and v_old is not None):
         raise ValueError(
             'u_old and v_old are required by, and only by, coriolis_time_scheme="trapezoidal_step" '
@@ -4374,7 +4374,7 @@ class LatLonCGridOceanModel:
         config: LatLonCGridOceanConfig,
     ) -> LatLonCGridOceanConfig:
         """Resolve conditional defaults, then validate configuration ranges."""
-        if getattr(config, "coriolis_time_scheme", "forward_backward") not in (
+        if config.coriolis_time_scheme not in (
                 "forward_backward", "trapezoidal", "trapezoidal_step"):
             raise ValueError(
                 "coriolis_time_scheme must be 'forward_backward', 'trapezoidal' or "
@@ -8208,7 +8208,7 @@ class LatLonCGridOceanModel:
         # Static Python branch on the config string ⇒ default is bit-identical.
         if getattr(_cfg_b, "coriolis_scheme", "matsuno_split") != "explicit_ab2":
             _old = ({"u_old": state.u.data, "v_old": state.v.data}
-                    if getattr(_cfg_b, "coriolis_time_scheme", "forward_backward") == "trapezoidal_step"
+                    if _cfg_b.coriolis_time_scheme == "trapezoidal_step"
                     else {})
             u_star, v_star = _forward_backward_coriolis_3d(
                 u_star, v_star, dt_mom, _grid, _zc, _cfg_b,

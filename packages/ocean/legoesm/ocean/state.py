@@ -3545,7 +3545,7 @@ class LatLonCGridOceanConfig(NamedTuple):
 
     # Time scheme of the baroclinic Coriolis rotation of the matsuno_split
     # path (_forward_backward_coriolis_3d).
-    # "forward_backward" (default, bit-identical): u' with the old v', then
+    # "forward_backward" (default until 2026-12-25): u' with the old v', then
     #   v' with the new u', in that order every step.  For collocated
     #   velocities one step changes the kinetic energy by (1/2)(f dt)^2
     #   (u'^2 - v'^2) to leading order, so zonal flow gains energy every step
@@ -3557,13 +3557,13 @@ class LatLonCGridOceanConfig(NamedTuple):
     #   with the same spatial operator L, solved by fixed-point iteration.
     #   Exactly energy neutral for any dt when L is (as here, to the
     #   residual of the metric terms) skew in the kinetic energy norm.
-    # "trapezoidal_step": the same rotation centred on the whole step,
+    # "trapezoidal_step" (default): the same rotation centred on the whole step,
     #   u1 = u0 + dt T + dt L((u0 + u1)/2), u0 the velocity before the explicit
     #   tendency T.  The energy change is exactly dt times the work of T on the
     #   centred velocity, so a forward pressure gradient balanced by Coriolis
     #   adds no (1/2) dt^2 |T|^2 (about (f dt)^2 of the energy of geostrophic
     #   flow per step with "trapezoidal"; docs/88 5.5 of the ENSO project).
-    coriolis_time_scheme: str = "forward_backward"
+    coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
     # "four_point" (default, bit-identical): f at the face times the 4-point
     #   average of the other component.  Not exactly energy neutral on the
