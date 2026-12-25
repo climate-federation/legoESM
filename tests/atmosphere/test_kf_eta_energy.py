@@ -275,3 +275,33 @@ def test_prescribed_subsidence_control_rejects_reversed_transport(monkeypatch):
     for width in (0.0, _DEFAULT.omg_upwind_width_pas):
         with pytest.raises(AssertionError):
             test_prescribed_subsidence_known_energy(width)
+
+
+@pytest.mark.parametrize("mode", ["hard", "default"])
+@pytest.mark.parametrize("arm", ["L_nat_w0", "L_nat_w05", "L_nat_w05_dt360",
+                                "L_nat_w05_t1", "L_u20_w05"])
+def test_wrapper_adds_no_resolvable_energy_residual(mode, arm):
+    """Measure the existing wrapper seam on the five supported oracle arms.
+
+    This tests the documented unchanged humidity input, not an alternative
+    conversion between mixing ratio and specific humidity.
+    """
+    fx = dict(np.load(oracle._FIX))
+    _, x = oracle._wrapper_inputs(fx, arm)
+    cfg = oracle._WRF if mode == "hard" else oracle._WRF_DEFAULT
+    cfg = cfg._replace(enable_rh_trigger_perturb=not arm.endswith("t1"))
+    out, _ = oracle.kain_fritsch_convection(**x, config=cfg)
+    sm = kfe.KF_HARD if mode == "hard" else _DEFAULT
+    core = oracle._run_core(fx, arm, smoothing=sm)
+    mass = (fx["p_half"][:, 1:] - fx["p_half"][:, :-1]) / constants.g
+    got = np.sum(mass * (constants.c_pd * np.asarray(out.dT_dt)
+                         + constants.L_v * np.asarray(out.dq_v_dt)), axis=-1)
+    args = _args(fx)
+    _, _, want, bound = _budgets(core, args)
+    # Same 1e-10 oracle accuracy, scaled by the gross host-energy terms.
+    allowance = oracle._TOL * bound / (64 * np.finfo(np.float64).eps)
+    assert np.all(np.abs(got - want) <= allowance), (got, want, allowance)
+    # Created heat in the actual wrapper output must fail that same gate.
+    planted = got + np.sum(mass, axis=-1) * constants.c_pd * 1e-6
+    assert np.all(np.abs(planted - want) > allowance)
+    print("WRAPPER_RESIDUAL_DIFFERENCE", mode, arm, (got - want).tolist())
