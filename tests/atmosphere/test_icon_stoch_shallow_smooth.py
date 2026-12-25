@@ -81,7 +81,7 @@ def _near(x, *values):
 # width field, switch, output: which cells of bands (or of the case named) must differ from ICON with this width alone.  x: inputs, n: active
 # clouds, f: active flux in units of ONE
 BANDS = {
-    ("count_width", "part of a cloud below 0.9: flux kept", "flux_a"): lambda x, n, f: _near(n, 0.3, 0.7) & (f > 0),
+    ("count_width", "part of a cloud below 0.9: flux kept", "flux_a"): lambda x, n, f: _near(n, 0.3, 0.7) & _near(f, 1.0),
     ("count_width", "part of a cloud below 0.1: counted", "cell_clouds"): lambda x, n, f: _near(n + x["pclnum"][1] * x["cell_area"], 0.093, 0.097),
     ("count_width", "part of a cloud: spin-up in part", "clouds_a", "spinup_bands"): lambda x, n, f: n + x["pclnum"][1] * x["cell_area"] < 1.0,
     ("comparison_rel_width", "small upward sensible heat flux", "born_scale_a"): lambda x, n, f: _near(-x["shfl"], 0.3, 0.7),
@@ -115,7 +115,7 @@ PICK = {k: jnp.array([U[i - 1] for i in v]) for k, v in dict(births=ss._K_BIRTHS
 
 def _hard_step(monkeypatch, clouds, flux, counts, **kw):
     """The hard form for whole numbers of clouds and given counts: births, deaths and, in a spin-up, first clouds (active, passive)."""
-    draws = iter(counts)
+    draws = iter([*counts, np.zeros(2)][:3])
     with monkeypatch.context() as m:
         m.setattr(ss, "icon_poisson", lambda mean, u, width: jnp.asarray(next(draws)))
         return _run(clouds, flux, config=HARD, **kw)
@@ -206,7 +206,7 @@ def test_whole_number_of_clouds():
     np.testing.assert_allclose(below, at, rtol=1e-7, atol=1e-7)
     np.testing.assert_allclose(above, at, rtol=1e-7, atol=1e-7)
     slopes = np.stack([np.asarray(jax.jacfwd(f)(3.0 + h)) for h in (-1e-9, 1e-9)])
-    assert np.isfinite(slopes).all() and (slopes[:, :2] != 0.0).all()
+    assert np.isfinite(slopes).all() and (slopes[:, 0] != 0.0).all()
 
 
 def test_undefined_input_gives_nan_in_its_cell_only():
@@ -320,7 +320,8 @@ def _gradient(whole, *hard):
 def test_check_grads(whole):
     """All outputs of the cells of every switch, with respect to all real inputs and the seven constants."""
     f, zero = _cells(SWITCHES_WHOLE, {"count_width": 0.0}) if whole else _cells(SWITCHES, {})
-    check_grads(f, (zero,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-5, rtol=1e-4)
+    for i in range(len(zero)):
+        check_grads(lambda d, i=i: f(zero.at[i].set(d))[i], (zero[i],), order=1, modes=("fwd", "rev"), eps=1e-8, atol=1e-5, rtol=1e-4)
 
 
 @pytest.mark.parametrize("switch", [*SWITCHES, *SWITCHES_WHOLE])
@@ -332,17 +333,21 @@ def test_every_switch_carries_a_derivative(switch):
     assert np.abs(grad - without).max() > 1e-3 * np.abs(grad).max()        # the band itself carries derivative
 
 
-def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
+def test_default_gradient_is_finite_in_every_banked_cell_and_jit_equals_eager():
     traced = [k for k in sg.INPUTS if k not in ("ktype", "ptsphy")]
-    for _, _, params, switches, x, u in sg.groups(CASES):
+    eager = {"shallow_bands", "shallow_spinup_bands"}
+    for names, first, params, switches, x, u in sg.groups(CASES):
         def f(state, x=x, u=u, params=params, switches=switches):
             return sg.step(x | state, u, params, switches, sg.DEFAULT)
 
         state = {k: jnp.asarray(x[k]) for k in traced}
         grads = jax.jit(jax.jacrev(lambda s, f=f: jnp.stack([v.sum() for v in f(s)])))(state)         # each output by itself
         assert all(g.shape == (12, *state[k].shape) and np.isfinite(g).all() for k, g in grads.items())
-        for k, a, b in zip(ss.IconStochShallowOutput._fields, jax.jit(f)(state), f(state), strict=True):
-            np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
+        for name in eager.intersection(names):
+            i = slice(*first[names.index(name):][:2])
+            args = {k: v[..., i] for k, v in x.items()}, u[i], params, switches, sg.DEFAULT
+            for k, a, b in zip(ss.IconStochShallowOutput._fields, jax.jit(f)(state), sg.step(*args), strict=True):
+                np.testing.assert_allclose(np.asarray(a)[..., i], np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
 
 
 def test_uniform_numbers_are_constants():

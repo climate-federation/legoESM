@@ -322,6 +322,7 @@ def icon_shallow_stoch_sde(
             * 0.5 / (t * c_p) * (-s - q) / dh + m0)
     mavg = if_(upward, larger(_ACTIVE_FLUX_MIN, mavg * _LES_LENGTH * _LES_LENGTH),
                m0 * _LES_LENGTH * _LES_LENGTH)
+    mavg = jnp.where(jnp.isnan(shfl + lhfl), jnp.nan, mavg)             # a smooth step hides a NaN
     mavg = kinds(mavg, mavg1)
     scale = mavg / gam_1
 
