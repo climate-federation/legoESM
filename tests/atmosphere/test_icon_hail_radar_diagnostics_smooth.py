@@ -8,6 +8,7 @@ Plus: joins and corners of the bands, stored values call after call, columns wit
 Votes on the numbers used here: vote E in RULES.md of the scheme.
 """
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -57,10 +58,10 @@ def test_defaults_and_hard_limit():
         for call in calls:
             call(DEFAULT._replace(**{field: 1.0}))
     # called without config every routine is the smooth default
-    for name, call in {"dbzcmax": (hrd.icon_compute_field_dbzcmax, jnp.array([[1.0e3, 1.005e3]])),
-                       "embryos": (lambda d: hrd.icon_compute_hail_statistics(d)[0], jnp.array([[10.0, 10.05]]))}.items():
-        f, value = call
-        assert value[0, 0] < f(value)[0] < value[0, 1], name
+    default = {name: inspect.signature(f).parameters["config"].default for name, f in vars(hrd).items()
+               if name.startswith("icon_compute_") and "config" in inspect.signature(f).parameters and f.__module__ == hrd.__name__}
+    assert default.pop("icon_compute_field_dbz3d_lin") == irr.IconRadarReflectivityConfig()
+    assert len(default) == len(calls) and set(default.values()) == {DEFAULT} == {hrd.IconHailRadarConfig()}
 
 
 @pytest.mark.parametrize("field", sorted(sg.WIDTHS))
@@ -249,6 +250,22 @@ def test_condensate_of_a_dry_column_has_the_derivative_of_the_new_value(dtype):
     slope = jax.jacrev(f)({k: zero for k in ("qc", "qr", "qi", "qs", "qg", "qh")})
     for name, s in slope.items():
         np.testing.assert_allclose(s, 100.0, rtol=1e-12 if dtype == jnp.float64 else 1e-6, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_maximum_of_a_dry_column_has_the_derivative_of_its_lowest_level(dtype):
+    """Of several zeros the last one searched counts; a level outside the layer of dbzlmx never does."""
+    zero = jnp.zeros((1, 6), dtype)
+    z, half = sg.levels(zero[:, 0], *sg.HEIGHT), sg.levels(zero[:, 0], *sg.HEIGHT, 0.0)
+
+    def layer(echo, low, up, top=0):
+        return hrd.icon_compute_field_dbzlmx(echo, z, half, low, up, top)
+    for f, level in ((hrd.icon_compute_field_dbzcmax, 5), (lambda d: hrd.icon_compute_hail_statistics(d)[0], 5),
+                     (lambda a: layer(a, 1000.0, 5000.0), 5), (lambda a: layer(a, 2000.0, 7000.0), 4), (lambda a: layer(a, 5000.0, 7000.0, 2), 2)):
+        np.testing.assert_array_equal(jax.grad(lambda v: f(v).sum())(zero), np.eye(6)[level:level + 1])
+    np.testing.assert_array_equal(jax.grad(lambda v: layer(v, 10.0, 20.0).sum())(zero), 0.0)         # no level in the layer
+    echo = jnp.array([[7.0, 5.0, 3.0, 4.0, 2.0, 9.0]], dtype)
+    np.testing.assert_array_equal(jnp.stack([layer(echo, 2000.0, 7000.0), layer(echo, 10.0, 20.0)]), [[4.0], [0.0]])
 
 
 @pytest.mark.parametrize("label", sorted(sg.SWITCHES))

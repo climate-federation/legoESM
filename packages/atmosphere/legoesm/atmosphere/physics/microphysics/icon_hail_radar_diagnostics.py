@@ -43,7 +43,7 @@ synthetic points of ``port/smooth_gaps.py``; every gap is stored in ``tests/atmo
   The largest hail diameter is ICON's number times three such weights (hail rate, number, energy flux), 0 to 3.7 cm where ICON has 0.
   ``Z^0.66666`` has an infinite slope at Z = 0; below 1 % of the threshold it is a C1 bridge from 0: 0.28 hPa, 4.4 m.
 * ``limiter_rel_width`` (0.01), MAX and MIN.  A new value takes over from the stored one while it exceeds it by 0 to 2 %.  The result never
-  decreases, never passes the true maximum and lacks at most 0.52 % of it, however often it is applied: 0.010 of 2 kg/m^2 of
+  decreases, never passes the true maximum and lacks at most 0.53 % of it, however often it is applied: 0.010 of 2 kg/m^2 of
   condensate, 2.3 hPa and 32 m of echo top, 0.5 % of a column maximum or of the largest embryo.  Limits of the mean particle mass: 0.08 %
   of a hail diameter, 0.13 % of the energy flux.  ICON's mean mass jumps from its largest to its smallest value where a particle
   number falls below -1e-20 with a positive mass (the other way with a negative mass); the default spreads this over the negative
@@ -54,7 +54,9 @@ synthetic points of ``port/smooth_gaps.py``; every gap is stored in ``tests/atmo
 
 NOT SMOOTH.  Whether an echo top is missing: a missing stored value is a flag and never mixed with a height or pressure, so the result
 jumps from missing to a value where the first level comes within the band of the threshold.  The wind speed and the standard deviation of the
-embryos keep ICON's value and their corner at 0, with the derivative 0 there.  At the first level searched, if it and the level above
+embryos keep ICON's value and their corner at 0, with the derivative 0 there.  A relative band is empty where both numbers are 0: the
+larger of a stored 0 and a new value has the slope 1 from 0 on and 0 for a negative new value (a slightly negative mass), and a hail
+threshold set to 0 is a hard test, which only negative values fail.  At the first level searched, if it and the level above
 are both exactly at the threshold, the interpolation is 0/0 as in ICON: the result stays between the two levels.  A mean mass of
 no particles with no mass (q and n near 0) depends on their ratio.  Bounds on heights are exact: heights are fixed fields.
 
@@ -360,7 +362,9 @@ def icon_compute_field_dbzlmx(dbz3d_lin, z_mc, z_ifc, z_agl_low: float, z_agl_up
     such a level.  ``z_mc``, ``z_ifc``: heights of full and half levels above sea level [m]."""
     z_agl = z_mc - z_ifc[..., -1:]
     inside = (z_agl_low <= z_agl) & (z_agl <= z_agl_up)
-    return _maximum(_switches(config), _from_level(jnp.where(inside, dbz3d_lin, 0.0), kstart_moist), 0.0)
+    # skipped as in ICON: with a 0 instead, the levels outside would take the derivative of a layer without echo
+    layer = jnp.where(inside, dbz3d_lin, -jnp.finfo(dbz3d_lin.dtype).max)[..., kstart_moist:]
+    return _maximum(_switches(config), layer, 0.0)
 
 
 def _echo_rate(z, threshold, width):

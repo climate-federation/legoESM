@@ -86,7 +86,7 @@ MUTANTS = {
     "dbz850_level": (("dbz850",), "one level higher", "_at(dbz3d_lin, k850)", "_at(dbz3d_lin, jnp.maximum(k850 - 1, 0))"),
     "dbzlmx_low": (("dbzlmx",), "lower bound exclusive", "(z_agl_low <= z_agl)", "(z_agl_low < z_agl)"),
     "dbzlmx_up": (("dbzlmx",), "upper bound exclusive", "(z_agl <= z_agl_up)", "(z_agl < z_agl_up)"),
-    "dbzlmx_start": (("dbzlmx",), "one level less", "dbz3d_lin, 0.0), kstart_moist)", "dbz3d_lin, 0.0), kstart_moist + 1)"),
+    "dbzlmx_start": (("dbzlmx",), "one level less", ".max)[..., kstart_moist:]", ".max)[..., kstart_moist + 1:]"),
     "dbzlmx_ground": (("dbzlmx",), "height above the second lowest half level", "z_ifc[..., -1:]", "z_ifc[..., -2:-1]"),
     "echo_start": (ECHO, "search one level lower", "max(kstart_moist, 1)", "max(kstart_moist + 1, 1)"),
     "echo_strict": (ECHO, "Z >= threshold -> >", "_at_least(sw, dbz3d_lin, threshold)", "dbz3d_lin > threshold"),
