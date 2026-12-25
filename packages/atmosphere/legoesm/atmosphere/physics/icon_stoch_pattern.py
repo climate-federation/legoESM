@@ -20,7 +20,8 @@ USE.  ``setup`` (static), ``spectrum`` and ``basis`` are made once; ``init`` onc
 ``uniforms`` are float32 random numbers in [0, 1), shape ``[n_patterns, icon_stoch_pattern_draws(setup)]``;
 the caller draws them (ICON uses the compiler's generator, which cannot be reproduced).  Within a pattern
 they are used scale by scale: ``nlen`` numbers for the real, then ``nlen`` for the imaginary parts, neighbours
-forming the pairs of Box and Muller.
+forming the pairs of Box and Muller.  Another type is refused, because a double just below 1 rounds to 1; with
+x64 off JAX itself rounds doubles on the way into a jitted function, where that cannot be seen any more.
 
 This is ICON's arithmetic and evaluation order.  It equals the compiled routines bit for bit on the
 banked call sequences when ``exp`` / ``log`` / ``sin`` / ``cos`` are glibc's and XLA runs with
@@ -56,6 +57,7 @@ NOT PORTED.  The compiler's random numbers and their seed, the search for the li
 from __future__ import annotations
 
 import math
+import operator
 from typing import NamedTuple
 
 import jax
@@ -108,7 +110,7 @@ class IconStochPatternSetup(NamedTuple):
     nend: tuple
     nlen: tuple
     reference_length_m: float     # dlength
-    box: tuple | None             # Fourier: lat_ctr, lon_ctr, lat_len, lon_len [rad]
+    box: tuple | None             # Fourier [rad]: southern and western limit (ICON's lat_ctr, lon_ctr), lat_len, lon_len
 
 
 class IconStochPatternSpectrum(NamedTuple):
@@ -205,7 +207,8 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
     if any(len(x) > _MAX_SCALES for x in lists):
         raise ValueError(f"at most {_MAX_SCALES} scales")
     dtime = float(dtime)                                # Python numbers: ICON works in double here
-    length, time, variance, n_modes = ([float(v) for v in x] + [0.0] * (_MAX_SCALES - len(x)) for x in lists)
+    length, time, variance = ([float(v) for v in x] + [0.0] * (_MAX_SCALES - len(x)) for x in lists[:3])
+    n_modes = [operator.index(v) for v in config.n_modes] + [0] * (_MAX_SCALES - len(config.n_modes))
     n_scales = sum(x > 0 for x in length[:config.n_patterns])                                      # :132
     used = [j < n_scales for j in range(_MAX_SCALES)]
     if not (n_scales and all(x > 0 for x in length[:n_scales]) and [x > 0 for x in time] == [x > 0 for x in variance] == used):
@@ -226,7 +229,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         box, reference_length_m = None, constants.R_earth
     nstep = max(min(int(min(time) / (_STEPS_PER_TIME_SCALE * dtime)), _NSTEP_MAX), 1)
     nstart, nend, nlen = [], [], []
-    for j, width in enumerate(map(int, n_modes[:n_scales])):
+    for j, width in enumerate(n_modes[:n_scales]):
         if fourier:
             first, last = 1, width
             length = (last - first + 1) * (last - first + 1)
@@ -397,8 +400,8 @@ def icon_stoch_pattern_basis(setup, lat, lon):
 def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     """Maps ``[n_patterns, *cells]`` from the coefficients (``stochastic_pattern_generator``, :418-532).
 
-    Computed on every ``nstep``-th call; on the others ``pattern`` is returned unchanged.  The sum runs
-    over the modes in ICON's order.
+    Computed on every ``nstep``-th call; on the others the values of ``pattern`` are returned.  JAX's default
+    float; the sum runs over the modes in ICON's order.
     """
     modes = _modes(setup)
     pattern = _wp(pattern)

@@ -173,6 +173,8 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
     for name in ("length_scale_m", "time_scale_s", "variance"):                  # a 0 between the used entries
         with pytest.raises(ValueError, match="must be positive"):
             _setup(3, **dict(two, **{name: (two[name][0], 0.0, two[name][1])}))
+    with pytest.raises(TypeError, match="integer"):
+        _setup(1, n_modes=(0.9,))                                                # not the whole band
     with pytest.raises(ValueError, match="need box"):
         sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1), 360.0, limited_area=True)
     with pytest.raises(ValueError, match="positive number of modes"):
