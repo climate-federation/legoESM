@@ -483,15 +483,16 @@ def band_moist():
     power = lambda x: math.pow(x, 0.5 * (1.0 + x))
     apart = math.exp(-500.0 / 2000.0)                            # overlap of neighbours above 3000 m
     for q in TWO:
-        add("overlap_min", l9=0.6 * near(apart, q), l10=0.6)     # ratio of the covers against the decorrelation
         add("layer_floor", l9=0.3e-7, l10=near(EPS, q))          # MAX(1e-7, clc)
         add("sum_floor", l17=near(EPS, q))                       # MAX(1e-7, sum of the three); LOG(MAX(1e-7, cover)) is in its band too
         add("calib_low", 1, l17=solve(lambda x: power(x) - near(4.0 * x, q), 0.03, 0.09))
         add("calib_mid", 1, l9=solve(lambda x: power(x) - near(3.0 * x, q), 0.05, 0.15))
-        add("total_root", 1, l17=0.5, l9=solve(lambda m: near(1.0 / math.sqrt(0.5 + 0.5 * m), q) - (power(0.5) + 3.0 * m) / (0.5 + m), 0.04, 0.08))
         add("root_floor", 1, l17=near(0.05, q))                  # MAX(0.05, clct)
     for p in ONE:
-        add("layer_larger", l9=near(0.6, p), l10=0.6)            # MAX(clc, cover above)
+        add("overlap_min", l9=0.6 * near(apart, -p), l10=0.6)    # ratio of the covers just below the decorrelation
+        add("layer_larger", l9=0.6, l10=near(0.6, p))            # MAX(clc, cover above)
+        # calibration factor just below SQRT(1 / clct)
+        add("total_root", 1, l17=0.5, l9=solve(lambda m: near(1.0 / math.sqrt(0.5 + 0.5 * m), -p) - (power(0.5) + 3.0 * m) / (0.5 + m), 0.04, 0.08))
     n, prof, land = len(prof), np.array(prof), np.array(land, float)
     zi = 500.0 * (L - np.arange(L + 1.0))
     q = np.zeros((n, L, 4))

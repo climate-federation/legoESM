@@ -23,12 +23,14 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nes
 
 * ``temperature_width_K`` (0.1 K): 0 C level, buoyancy of the dry parcel, freezing rain, extreme 2 m temperatures;
 * ``comparison_rel_width`` (0.01): critical Richardson number, saturation of the parcel, cloud cover 0.5;
-* ``limiter_rel_width`` (0.01): MIN and MAX with a limit (overlap parameter, calibration, floors, cloud depth, gust limit);
-* ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger of two model values (running extremes, covers).
+* ``limiter_rel_width`` (0.01): MIN and MAX with a limit (calibration, floors, cloud depth, gust limit), two-sided;
+* ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger or smaller of two model values (running extremes, covers, overlap
+  parameter, limit of the total cover), one-sided.
 
-At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  The band of the larger of two values is empty
-where both are 0 (no rain so far): an isolated kink there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight,
-the weights run through ICON's search, and the result is the mean of the per-level answers; one level counts outside the bands.
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX; so equal cover in neighbouring layers and an overcast
+sky keep ICON's total.  The band of the larger of two values is empty where both are 0 (no rain so far): an isolated kink there, with
+ICON's value and derivative 1.  Level searches: every level's test becomes a weight, the weights run through ICON's search as if the tests
+were independent, and the result is the mean of the per-level answers; one level counts outside the bands.
 
 KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosphere/icon_nwp_diagnosis_smooth_gaps.json``.  Largest gaps
 on the banked columns, which include columns built inside each band (switch by switch in RULES.md):
@@ -41,13 +43,22 @@ on the banked columns, which include columns built inside each band (switch by s
 * boundary-layer height 15 m (one layer of the designed grid);
 * modified cloud cover 0.47: a cloud with cover 0.49 ... 0.5 counts in part as significant; 0.001 by the corner of ICON's cosine at a
   cloud base of 200 hPa.  Cloud covers 0.003, cloud depth 0.0025;
+* the gaps of searches and covers grow with the number of levels that lie inside one band at once (RULES.md; not in the bank): a melting
+  layer of 500 m, ten levels less than 0.1 K below 0 C, moves the 0 C level by up to that depth, and an isothermal column just below 0 C
+  gets a level that ICON does not find; ten layers of cover 0.495 make a modified cover of 0.4945 where ICON has 0; covers are 0.02 off
+  at worst in 90 layers of 25 m, where the cover grows downward in every layer at the rate at which the overlap decays;
 * gust 0.25 % where it is within 1 % of its limit (0.33 m/s at 130 m/s), extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
 * freezing rain: up to all the rain of the step, which counts in part within 0.1 K of ICON's limits;
 * direct shortwave: at most 4/27 % of the norm of its three terms, floor 1e-10 W/m^2 (0.15 W/m^2 for 50, 80 and 30 W/m^2).
 
 Invariants.  Covers stay in [0, 1] and a running extreme between its old value and ICON's.  Diffuse + direct = global shortwave holds at
-every width.  Not smoothed, because they do not depend on the traced state: tests on time, on heights and on level indices, the
-mountain, land and lake masks.  Heights are fixed fields in ICON; a caller that traces them gets ICON's kinks in them.
+every width.  Broken inside the bands: a cover, before the calibration, can be less than that of one of its layers, by at most 4/27 % of
+the sum of the two (0.003); global - upward = net shortwave, which ICON keeps wherever its direct flux is not cut at 0, misses by the
+gap of the direct flux.
+
+Not smoothed, because they do not depend on the traced state: tests on time and on heights, the mountain, land and lake masks.  The level
+indices ``mbas_con``, ``mtop_con`` and ``ktop_envel`` do depend on it in the ICON schemes that find them; here they are integer inputs, no
+derivative passes through them.  Heights are fixed fields in ICON; a caller that traces them gets ICON's kinks in them.
 
 Not ported (RULES.md, scope): land accumulations, latent heat of bare soil and plants, ``t_ice`` (surface model), the calls of
 other units (snow limit, CAPE / CIN, showalter and lifted index, cloud top, precipitation type, weather code), and the
@@ -108,8 +119,8 @@ __physics_contract__ = {
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_nwp/mo_nwp_diagnosis.f90",
     "idealized_test": (
         "tests/atmosphere/test_icon_nwp_diagnosis.py: bitwise vs the compiled oracle (gfortran 10.2 -O0) on the 52 banked calls at the "
-        "hard limit; tests/atmosphere/test_icon_nwp_diagnosis_smooth.py: RULE 5 stored gaps, check_grads per switch, the searches against "
-        "an enumeration of all outcomes."
+        "hard limit (fixed XLA flags, glibc exp / log / cos); tests/atmosphere/test_icon_nwp_diagnosis_smooth.py: RULE 5 stored gaps, "
+        "check_grads per switch, the searches against an enumeration of all outcomes."
     ),
 }
 
@@ -187,7 +198,7 @@ class IconNwpDiagnosisConfig(NamedTuple):
     temperature_width_K: float = 0.1        # 0 C level, buoyancy of the dry parcel, freezing rain, extreme temperatures
     comparison_rel_width: float = 0.01      # critical Richardson number, saturation of the parcel, cloud cover 0.5
     limiter_rel_width: float = 0.01         # MIN and MAX with a limit
-    positive_part_rel_width: float = 0.01   # MAX(0, x), larger of two model values
+    positive_part_rel_width: float = 0.01   # MAX(0, x), larger or smaller of two model values
 
 
 NWP_DIAGNOSIS_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "limiter_rel_width", "positive_part_rel_width")
@@ -278,6 +289,11 @@ def _larger(sw, old, new):
         return fmax_gf10(old, new)
     rise, scale = new - old, jnp.abs(old) + jnp.abs(new)
     return jnp.where(rise >= width * scale, new, old + positive_part_rel(rise, scale, width))
+
+
+def _smaller(sw, old, new):
+    """MIN of two model values, as :func:`_larger`: exact where ``old`` is the smaller one and at the tie, else between MIN and ``old``."""
+    return -_larger(sw, -old, -new)
 
 
 # ---------------------------------------------------------------- running averages
@@ -428,6 +444,13 @@ def _sum_down(x):
     return 0.0 + seqsum(x, 1)
 
 
+def _index(name, level, last):
+    """0-based index of ICON's ``level``, which must be 1 ... ``last``: 0 and below would slice from the wrong end without an error."""
+    if not 1 <= level <= last:
+        raise ValueError(f"{name} must be between 1 and {last}, got {level!r}")
+    return level - 1
+
+
 def layer_mass(ddqz_z_full, rho, deepatmo_vol_mc):
     """Mass of each layer [kg/m2]; ``deepatmo_vol_mc`` ``[nlev]``: volume factor of a deep atmosphere (1 for a shallow one)."""
     return ddqz_z_full * rho * deepatmo_vol_mc
@@ -436,7 +459,7 @@ def layer_mass(ddqz_z_full, rho, deepatmo_vol_mc):
 def column_integral(mass, q, first_level: int = 1):
     """``sum(mass * q)`` from ``first_level`` (1-based) down [kg/m2 for a specific mass ``q``]; ``q`` may have a trailing species axis."""
     mass = mass if q.ndim == 2 else mass[..., None]
-    return _sum_down((mass * q)[:, first_level - 1:])
+    return _sum_down((mass * q)[:, _index("first_level", first_level, mass.shape[1]):])
 
 
 def overlap_height_factor(cfg: IconNwpDiagnosisConfig, vct_a, nlev: int, nshift_total: int = 0):
@@ -455,7 +478,7 @@ def _calibrated(sw, cover, factor):
 
 def _overlap_parameter(sw, c_above, c, dz, length):
     """1 maximum, 0 random overlap of two neighbouring layers; never more than the ratio of their covers."""
-    return _min(sw, _exp(-dz / length), c_above / _max(sw, c, _EPS_CLC))
+    return _smaller(sw, _exp(-dz / length), c_above / _max(sw, c, _EPS_CLC))        # smooth: exact in thin layers of equal cover
 
 
 def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400, k800, fr_land, fr_lake, *,
@@ -466,7 +489,7 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
     that depends on latitude ``lat`` [rad] and nominal height (``height_factor``, :func:`overlap_height_factor`).  High: above level
     ``k400``, middle: above ``k800`` (``[ncol]``, 1-based).  ``cfg.lcalib_clcov`` then raises low and middle cover, more over land and
     lakes than over sea, and the total cover with them."""
-    ks, sw = kstart_moist - 1, _switches(cfg)
+    ks, sw = _index("kstart_moist", kstart_moist, clc.shape[1]), _switches(cfg)
     cos_lat = _cos(lat)
     length = cfg.decorr_pole_m + (cfg.decorr_equator_m - cfg.decorr_pole_m) * cos_lat * cos_lat
 
@@ -475,7 +498,9 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
         alpha = _overlap_parameter(sw, c_above, c, dz, length * factor)
 
         def combined(x):
-            return alpha * _larger(sw, c, x) + (1.0 - alpha) * (c + x - c * x)
+            # smooth: from the cover so far, which must not sink level by level under a cover that falls slowly downward
+            larger = fmax_gf10(c, x) if sw.w["positive_part_rel_width"] == 0 else _larger(sw, x, c)
+            return alpha * larger + (1.0 - alpha) * (c + x - c * x)
 
         high = level <= k400 - 1
         middle = ~high & (level <= k800 - 1)
@@ -495,7 +520,7 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
     low = _calibrated(sw, clcl, jnp.where(land, cfg.max_calibfac_clcl, _CALIBFAC_SEA))
     mid = _calibrated(sw, clcm, jnp.where(land, _CALIBFAC_MID_LAND, _CALIBFAC_SEA))
     factor = (low + mid + clch) / _max(sw, clcl + clcm + clch, _EPS_CLC)
-    factor = _min(sw, jnp.sqrt(1.0 / _max(sw, clct, _CLCT_MIN_CALIB)), factor)
+    factor = _smaller(sw, jnp.sqrt(1.0 / _max(sw, clct, _CLCT_MIN_CALIB)), factor)              # exact for an overcast sky, 1 and 1
     return IconCloudCover(factor * clct, clch, mid, low)
 
 
@@ -503,13 +528,6 @@ def cloud_cover(cfg: IconNwpDiagnosisConfig, clc, z_mc, lat, height_factor, k400
 def _pick(x, k):
     """``x[column, k[column]]``, ``k`` 0-based."""
     return jnp.take_along_axis(x, k[:, None], axis=1)[:, 0]
-
-
-def _pairs_from(kstart_moist, nlev):
-    """0-based level from which neighbouring pairs of levels are searched."""
-    if not 1 <= kstart_moist < nlev:
-        raise ValueError(f"kstart_moist must be between 1 and {nlev - 1} (above the lowest level), got {kstart_moist!r}")
-    return kstart_moist - 1
 
 
 def convective_heights(z_ifc, pres_ifc, locum, mbas_con, mtop_con) -> IconConvectiveHeights:
@@ -528,7 +546,7 @@ def dry_convection_top(cfg: IconNwpDiagnosisConfig, temp, tempv, pres, qv, z_mc,
     At most 3000 m above the surface and not above the convective base ``hbas_con`` (-500: no convection); the search ends at level
     ``(ih_clch + ih_clcm) / 2`` (1-based).  Without dry convection the surface height, or 0 if that is above sea level."""
     c, sw = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=cfg.itype_satpres)), _switches(cfg)
-    k_top, qv, z_sfc = (ih_clch + ih_clcm) // 2 - 1, qv[:, -1], z_ifc[:, -1]
+    k_top, qv, z_sfc = _index("(ih_clch + ih_clcm) // 2", (ih_clch + ih_clcm) // 2, temp.shape[1] - 1), qv[:, -1], z_ifc[:, -1]
 
     def rise(parcel, level):
         t, rising = parcel
@@ -553,7 +571,7 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
     ``cfg.itype_hzerocl``."""
     if cfg.itype_hzerocl not in (1, 2, 3):
         raise ValueError(f"IconNwpDiagnosisConfig.itype_hzerocl must be 1, 2 or 3, got {cfg.itype_hzerocl!r}")
-    ks, sw, width = _pairs_from(kstart_moist, temp.shape[1]), _switches(cfg), cfg.temperature_width_K
+    ks, sw, width = _index("kstart_moist", kstart_moist, temp.shape[1] - 1), _switches(cfg), cfg.temperature_width_K
     t, z = temp[:, ks:], z_mc[:, ks:]
     subzero = t < _TMELT
     cold = as_weight(sw.tgt(subzero, _TMELT - t), t.dtype)
@@ -585,7 +603,7 @@ def surface_drag(pres_sfc, grad_topo):
 def boundary_layer_height(cfg: IconNwpDiagnosisConfig, theta_v, u, v, z_mc, topography_c, *, kstart_moist: int = 1):
     """Height above the surface [m] of the uppermost level between ``kstart_moist`` (1-based, above the lowest level) and the ground
     where the bulk Richardson number passes 0.28; 0 if it is still at most 0.28 at ``kstart_moist``."""
-    ks, sw = _pairs_from(kstart_moist, theta_v.shape[1]), _switches(cfg)
+    ks, sw = _index("kstart_moist", kstart_moist, theta_v.shape[1] - 1), _switches(cfg)
     th_s, z_s = theta_v[:, -1:], z_mc[:, -1:]
     th, z, u, v = (x[:, ks:-1] for x in (theta_v, z_mc, u, v))
     ri = constants.g_icon / th_s * (th - th_s) * (z - z_s) / _max(sw, u * u + v * v, _WIND2_MIN)

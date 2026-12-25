@@ -81,13 +81,13 @@ SWITCHES = {
     ("band_gusts", "ramp_zero"): (P, "dyn_gust", "u", (-1,), 0.6),
     ("band_gusts", "ramp_one"): (L, "dyn_gust", "u", (-1,), 0.3),
     ("band_gusts", "limit_min"): (L, "dyn_gust", "gust_lim", (), 1.7),
-    ("band_moist", "overlap_min"): (L, "clcm", "clc", (8,), 9.0e-3),
+    ("band_moist", "overlap_min"): (P, "clcm", "clc", (8,), 9.0e-3),
     ("band_moist", "layer_floor"): (L, "clcm", "clc", (9,), 2.0e-9),
     ("band_moist", "sum_floor"): (L, "clct", "clc", (16,), 2.0e-9),
     ("band_moist", "calib_low"): (L, "clcl", "clc", (16,), 2.0e-3),
     ("band_moist", "calib_mid"): (L, "clcm", "clc", (8,), 3.0e-3),
-    ("band_moist", "total_root"): (L, "clct", "clc", (8,), 8.0e-3),
-    ("band_moist", "layer_larger"): (P, "clcm", "clc", (8,), 1.2e-2),
+    ("band_moist", "total_root"): (P, "clct", "clc", (8,), 8.0e-3),
+    ("band_moist", "layer_larger"): (P, "clcm", "clc", (9,), 1.2e-2),
     ("band_calcmod", "cover_alone"): (C, "clct_mod", "clc", (2,), 1.0e-2),
     ("band_calcmod", "cover_low_deck"): (C, "clct_mod", "clc", (3,), 1.0e-2),
     ("band_calcmod", "cover_deck_edge"): (C, "clct_mod", "clc", (2,), 1.0e-2),
@@ -189,11 +189,11 @@ def test_switch_gradient_at_the_default(call, switch):
     ("_max", (jnp.array([0.985, 0.997, 1.003, 1.015]) * 1.0e-7, 1.0e-7)), ("_max", (jnp.array([0.985, 0.997, 1.003, 1.015]) * 0.05, 0.05)),
     ("_min", (jnp.array([0.985, 0.997, 1.003, 1.015]), 1.0)), ("_larger", (jnp.full(4, 0.6), 0.6 * jnp.array([1.003, 1.008, 1.012, 1.025])))])
 def test_gradient_of_the_limiters_themselves(name, args):
-    """Also at the two floors that decide no output (vote S10): three places inside or at the band, one outside."""
-    f = lambda s: getattr(nd, name)(nd._switches(DEFAULT), args[0] * (1.0 + s), args[1]) / args[0]  # noqa: E731
+    """Also at the two floors that decide no output (vote S10): places inside, at and outside the band; not the hard form's derivative inside."""
+    f = lambda s, cfg=DEFAULT: getattr(nd, name)(nd._switches(cfg), args[0] * (1.0 + s), args[1]) / args[0]  # noqa: E731
     check_grads(f, (jnp.zeros(4),), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-5, rtol=1e-5)
-    g = jax.jvp(f, (jnp.zeros(4),), (jnp.ones(4),))[1]
-    assert np.isfinite(g).all() and (g > 0.0).any()
+    g, h = (np.asarray(jax.jvp(lambda s: f(s, cfg), (jnp.zeros(4),), (jnp.ones(4),))[1]) for cfg in (DEFAULT, HARD))
+    assert np.isfinite(g).all() and (np.abs(g - h) > 0.01).sum() >= 2
 
 
 # --------------------------------------------------------------------------- whole calls
@@ -325,6 +325,25 @@ def test_covers_and_depth_stay_between_0_and_1(name):
     top = 1.0 + 4.0 * np.finfo(float).eps                   # c + x - c x rounds above 1 in ICON's own arithmetic too
     for k in {*cp.COVERS, "cldepth", "clct_mod"} & out.keys():
         assert ((np.asarray(out[k]) >= 0.0) & (np.asarray(out[k]) <= top)).all(), k
+
+
+@pytest.mark.parametrize("top, slope, dz", [(1.0, -0.001, 25.0), (0.9, -0.001, 25.0), (0.5, 0.0, 5.0), (0.6, 0.001, 25.0)])
+def test_overlap_gaps_do_not_add_up_over_the_levels(top, slope, dz):
+    """90 thin layers.  Under a cover that falls slowly downward, and for equal cover in every layer, the total is ICON's; under a cover that
+    rises slowly it lags behind once, not once per level."""
+    n = 90
+    z, c = dz * np.arange(n, 0, -1.0), top + slope * np.arange(n)
+    hard, soft = (float(nd.cloud_cover(cfg._replace(lcalib_clcov=False), jnp.asarray(c)[None], jnp.asarray(z)[None], jnp.zeros(1), jnp.ones(n),
+                                       jnp.array([2]), jnp.array([3]), jnp.zeros(1), jnp.zeros(1)).clct[0]) for cfg in (HARD, DEFAULT))
+    assert hard - (0.003 if slope > 0.0 else 1e-12) <= soft <= hard + 1e-12
+
+
+@pytest.mark.parametrize("land", [0.0, 1.0])
+def test_an_overcast_sky_stays_overcast(land):
+    """Calibrated cover with one layer of cover 1, high, middle or low: the MIN of factor and root is a tie there."""
+    c, z = jnp.zeros((3, 9)).at[jnp.arange(3), jnp.array([1, 4, 7])].set(1.0), jnp.tile(500.0 * jnp.arange(9.0, 0.0, -1.0), (3, 1))
+    out = nd.cloud_cover(DEFAULT, c, z, jnp.zeros(3), jnp.ones(9), jnp.full(3, 4), jnp.full(3, 7), jnp.full(3, land), jnp.zeros(3))
+    np.testing.assert_allclose(out.clct, 1.0, rtol=0.0, atol=4.0 * np.finfo(float).eps)
 
 
 def test_running_extremes_never_leave_the_range_of_old_and_new():

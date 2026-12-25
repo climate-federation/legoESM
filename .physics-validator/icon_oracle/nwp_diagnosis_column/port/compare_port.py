@@ -247,7 +247,7 @@ def run_mutants(bank):
 
 
 def run_sites(bank):
-    names = "fmax_gf10 fmin_gf10 _max _min _larger".split()
+    names = "fmax_gf10 fmin_gf10 _max _min _larger _smaller".split()
     swap = "".join(f"\n_swapped_{f} = lambda {a}a, b: {f}({a}b, a)" for f in names for a in ["" if f[0] == "f" else "sw, "])
     body = SOURCE.index("def time_average")                                 # not the helpers themselves
     sites = [x for x in re.finditer(rf"(?<!\w)({'|'.join(names)})\(", SOURCE) if x.start() > body]
