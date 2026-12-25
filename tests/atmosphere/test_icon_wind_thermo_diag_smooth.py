@@ -195,8 +195,8 @@ def test_every_switch_moves_its_columns(band_outputs):
             for name in outputs.split():
                 assert TABLE["gap"]["all"]["smooth_bands"][name].get(str(i), 0.0) > 0.0, (BANDS[i], name)
                 default, without = (np.asarray(band_outputs[key][name][i], dtype=float) for key in (None, field))
-                # two nearly equal humidities change the visibility of every quiet column by 3e-6
-                least = 1e-5 if name == "vis" else 1e-6
+                # the limiter width also changes the visibility of every quiet column by 3e-6: two nearly equal humidities
+                least = 1e-5 if (field, name) == (L, "vis") else 1e-6
                 assert np.abs(default - without).max() > least * np.abs(without).max(), (BANDS[i], name)
 
 

@@ -32,33 +32,36 @@ Properties of ICON a user should know:
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_WIND_THERMO_DIAG_HARD_LIMIT)`` is ICON: bit
 for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of the comparison; with XLA's own functions
-and default flags (CPU, double precision) within @ROUND@ on the 400 banked columns.  Each switch is a C1 ramp
-on one side of ICON's threshold; outside its band the default is ICON too.  ``MAX`` and ``MIN`` are exact at a tie and never pass the
-larger (smaller) operand, so maxima kept over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps on
-the banked columns (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
+and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
+the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
+band the default is ICON too.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so maxima kept
+over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps on the banked columns
+(tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
 
 * ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
-  5.0 J/kg, 19 J/kg if it is the only one (the whole index at the limit itself).
-* ``comparison_rel_width`` = 0.01.  Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's
-  height for "no ceiling"; 3.2 km (10.4 km one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is
-  up to 2 % larger in magnitude than the old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration
-  of 94 s where ICON has 0.  Updraft of 0.49 to 0.5 m/s: 0.05 J/kg; a share of 0.49 to 0.5 of the neighbours with an updraft:
-  4.8 J/kg.  Humidity fit 56 m at 40 %, 570 m at 99 %.  Sunshine: net flux of 1.00e-4 to 1.02e-4 W/m2 16 s; ratio 55 % until the
-  clear-sky duration has reached 1 % of a time step.  Lapse rate: 3.6e-6 K/m where the pressure lies just below a level, 5.3e-3 K/m
-  (nearly all of it) where both pressures are close to the third-lowest level.  A weak inversion below a strong one: the mean of both, 630 m.
-* ``limiter_rel_width`` = 0.01.  Visibility 420 m (two nearly equal humidities, saturation, the 90 km cap), lightning index 0.7 J/kg,
-  largest w 0.09 m/s, relative sunshine 0.15 %, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
-* ``presence_width`` = 1e-9 kg/kg.  Hydrometeors below it do not dim fully: 5 m of visibility.  Water column below 1e-9 of the air mass:
-  0.1 s of clear-sky sunshine.
-* ``wind_width_m_s`` = 0.01.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the storm moves
-  with the mean wind plus a part of the 7.5 m/s: 29 m2/s2; a finite value without shear, where ICON has NaN.
+  5.0 J/kg, 19 J/kg if it is the only one; at the limit itself the whole share of the level.
+* ``comparison_rel_width`` = 0.01.
+  Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's height for "no ceiling"; 3.2 km (10.4 km
+  one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is up to 2 % larger in magnitude than the
+  old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration of 94 s where ICON has 0.  Updraft of 0.49 to
+  0.5 m/s: 0.05 J/kg; 0.49 to 0.5 of the neighbours with an updraft: 4.8 J/kg.  Humidity fit: 56 m at 40 %, 570 m at 99 %.
+  Net shortwave of 1.00e-4 to 1.02e-4 W/m2: 16 s of clear-sky sunshine per step of 20 s; the relative sunshine is up to 55 points off
+  until the clear-sky duration has reached 1 % of a step.  Lapse rate: 3.6e-6 K/m where the pressure lies just below a level, 5.3e-3 K/m
+  (nearly all of it) where both pressures are close to that of the third-lowest level.  A weak inversion below a strong one: the
+  mean of both heights, 630 m.
+* ``limiter_rel_width`` = 0.01.  Visibility 420 m (nearly equal humidities on two levels, saturation, the cap of 90 km), lightning
+  index 0.7 J/kg, largest w 0.09 m/s, relative sunshine 0.15 points, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
+* ``presence_width`` = 1e-9 kg/kg.  Traces of hydrometeors below it dim less: 5 m of visibility.  A water column below 1e-9 of the air
+  mass: 0.1 s of clear-sky sunshine.
+* ``wind_width_m_s`` = 0.01.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the storm moves with the mean
+  wind and a part of the 7.5 m/s to its right, 29 m2/s2; without shear the default is finite, ICON is NaN.
 
-The updraft flag of :func:`icon_lpi_column` and the mask of :func:`icon_updraft_duration` are bools in the hard form and weights 0..1 at the
-default.  Where cloud and rain water add up to less than 0 the default lightning index is 0, ICON's can be NaN.
+The updraft flag of :func:`icon_lpi_column` and the mask of :func:`icon_updraft_duration` are bools in the hard form and weights 0..1 at
+the default.  A level where cloud and rain water add up to less than 0 adds nothing to the default lightning index; ICON's can be NaN.
 
 NOT SMOOTH: whether there is an inversion.  -99.99 is a flag and never mixed into a height, so both heights jump where the last candidate
 disappears.  Exact because they do not depend on the model state: tests on heights and on the sun's position, level numbers and type
-of the convection.  A cloud cover and hydrometeors in the lightning index are cut at 0 as in ICON.
+of the convection.  ``MAX(ice species, 0)`` in the lightning index is ICON's: at 0 the root that follows has slope 0.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/RULES.md``.
 """
@@ -173,7 +176,7 @@ _PA_PER_KPA = 1.0e3
 _PERCENT, _PER_PERCENT = 100.0, 0.01
 # --- updraft duration (:5428) ---
 _W_UPDRAFT = 10.0                                      # [m/s]
-# --- lapse rate (:5715) ---
+# --- lapse rate (:5717) ---
 _DZ_LAPSE_MIN = 1.0e-6                                 # [m]
 # --- storm motion after Bunkers et al. (2000) (:5768) ---
 _BUNKERS_SPEED = 7.5                                   # [m/s] to the right of the shear
