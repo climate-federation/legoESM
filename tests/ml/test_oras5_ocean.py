@@ -282,6 +282,27 @@ def test_runoff_routing_keeps_the_river_budget(tmp_path):
     np.testing.assert_allclose((routed.mean(0) * area).sum(), total * (1 - rmap.unrouted_fraction), rtol=1e-12)
 
 
+def test_runoff_depth_follows_the_routed_rivers(tmp_path):
+    """The entry depth comes from the river water that ARRIVES in a cell: a large river that ends on
+    land deepens the coastal cell it is routed to, the seabed limits it, cells without rivers get 1 m."""
+    lat, lon = np.meshgrid(np.deg2rad(np.arange(-19.5, 20)), np.deg2rad(np.arange(0.0, 30)), indexing="ij")
+    area = 1.2e10 * np.cos(lat)
+    wet = np.zeros(lat.shape, bool)
+    wet[:, :8] = True
+    ro = np.zeros((365, *lat.shape))
+    ro[31 * 5:31 * 6, 20, 8] = 0.01                   # one month, one cell inland of the coast
+    ro[31 * 5:31 * 6, 5, 2] = 0.05                    # an open-water river mouth over a shallow seabed
+    np.save(tmp_path / "runoff_jra55do_daily.npy", ro)
+    H = np.where(wet, 4000.0, 0.0)
+    H[5, 2] = 12.0
+    rmap = T.runoff_routing(tmp_path, wet, area, lat, lon, "test")
+    depth = T.runoff_depth(tmp_path, rmap, H, "test")
+    assert depth.shape == wet.shape and np.isfinite(depth).all() and (depth >= 1.0).all()
+    assert depth[20, 7] > 1.0                         # receives the routed river
+    assert depth[5, 2] == 12.0                        # 150 m by river size, stopped by the seabed
+    assert depth[38, 0] == 1.0 and depth[20, 8] == 1.0    # no river; and the land cell it came from
+
+
 def test_sample_face_masks_close_levels_below_walls_and_seabed_steps():
     """ORAS5 velocity at a face level the model keeps closed (below a wall, or below a
     shallower neighbour's seabed) is neither initial condition nor loss target."""

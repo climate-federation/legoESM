@@ -798,6 +798,24 @@ def runoff_routing(clim_dir, ocean, area, lat2d, lon2d, label):
     return rmap
 
 
+# River water, rain and evaporation change the sea level and dilute by volume; no salt is added or
+# removed.  The virtual salt flux at a fixed 35 g/kg freshened river mouths too much (test 2026-12-25).
+FRESHWATER = {"freshwater_closure": "real_freshwater", "normalize_freshwater": False}
+
+
+def runoff_depth(clim_dir, rmap, H_bathy, label):
+    """Depth [m] over which each cell's routed river water enters (NEMO ``ln_rnf_depth_ini``)."""
+    from legoesm.ocean.forcing.runoff_depth import nemo_runoff_depth_map
+    from legoesm.ocean.forcing.runoff_mapper import apply_runoff_map
+    daily = np.load(clim_dir / "runoff_jra55do_daily.npy", mmap_mode="r")
+    monthly = np.stack([np.asarray(apply_runoff_map(np.asarray(m).mean(0, dtype=np.float64), rmap))
+                        for m in np.array_split(daily, 12)])
+    depth = nemo_runoff_depth_map(monthly, H_bathy)
+    print(f"[{label}] freshwater {FRESHWATER}; river entry depth max {depth.max():.1f} m, cells deeper "
+          f"than 1 / 5 / 10 m: {(depth > 1).sum()} / {(depth > 5).sum()} / {(depth > 10).sum()}", flush=True)
+    return depth
+
+
 def saved_args(a):
     """The command line as strings; the routing table hung on ``a`` is recorded by its settings."""
     return {k: str(v) for k, v in vars(a).items() if k != "runoff_map"}
@@ -1301,7 +1319,7 @@ def main(argv=None):
     if a.forcing != "none":
         a.runoff_map = runoff_routing(a.clim_dir, O.connected_ocean(state0.land_mask.data, fu, fv),
                                       grid.area, grid.lat2d, grid.lon2d, label)
-    if a.forcing != "none":
+        river_depth = runoff_depth(a.clim_dir, a.runoff_map, np.asarray(state0.H_bathy.data), label)
         for x, d in zip(samples, dates):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)
     jax.block_until_ready(samples)
@@ -1317,7 +1335,8 @@ def main(argv=None):
         _ov = {k: float(v) for k, v in (kv.split("=") for kv in os.environ["OWB_KPP_OVERRIDE"].split(","))}
         _ph = _ph._replace(vertical_mixing=_ph.vertical_mixing._replace(
             kpp=_ph.vertical_mixing.kpp._replace(**_ov)))
-    model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph),
+    fresh = {} if a.forcing == "none" else {**FRESHWATER, "runoff_depth_spread_map": river_depth}
+    model = type(model)(model.grid, model.z_coord, model.config.replace_flat(physics=_ph, **fresh),
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
     kpp = model.config.physics.vertical_mixing.kpp
     assert extra or os.environ.get("OWB_KPP_OVERRIDE") or all(getattr(kpp, k) == v for k, v in KPP_TRAIN_WIDTHS.items()) and kpp.crossing_linear_interp, kpp
@@ -1940,6 +1959,8 @@ def main(argv=None):
             ("train_loss", "mae_by_lead") if k in resume_row}} if a.energy_stage2 and resume_row else {}),
         "args": saved_args(a), "omip_argv": argv_omip,
         "runoff_routing": RUNOFF_ROUTING if a.forcing != "none" else None,
+        "freshwater": {"closure": base_cfg.freshwater_closure, "normalize": base_cfg.normalize_freshwater,
+                       "river_depth_max_m": float(river_depth.max()) if fresh else None},
         "coriolis_time_scheme": base_cfg.coriolis_time_scheme, "false_openings_closed": len(closed),
         "kpp": dict(kpp._asdict()), "convective_trigger_n2_mode":
             base_cfg.physics.convection.enhanced_diffusion.n2_mode,
