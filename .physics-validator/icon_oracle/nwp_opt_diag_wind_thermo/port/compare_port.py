@@ -60,7 +60,7 @@ MUTANTS = {
     "lpi_fraction_tie": ("icon_lpi_environment", "updraft_fraction < ", "updraft_fraction <= ", "soundings"),
     # ceiling, shallow convection
     "ceiling_tie": ("icon_ceiling", "(clc > _CLC_BASE)", "(clc >= _CLC_BASE)", "thresholds"),
-    "ceiling_total_tie": ("icon_ceiling", "-1) > _CLC_BASE", "-1) >= _CLC_BASE", "thresholds"),
+    "ceiling_total_tie": ("icon_ceiling", "(total > _CLC_BASE)", "(total >= _CLC_BASE)", "thresholds"),
     "ceiling_overlap": ("icon_ceiling", "clc[..., 1:] / fmax_gf10(clc[..., :-1]", "clc[..., :-1] / fmax_gf10(clc[..., 1:]",
                         "soundings"),
     "ceiling_first_level": ("icon_ceiling", "_from(kstart, clc.shape[-1])", "_from(0, clc.shape[-1])", "alt"),

@@ -199,9 +199,9 @@ def icon_ceiling(clc, z_mc, z_sfc, kstart: int = 0, config: IconWindThermoDiagCo
         return _lowest(levels & (clc > _CLC_BASE), z_mc, z_mc[..., 0])
     if config.itune_ceiling_diag != 2:
         raise ValueError(f"IconWindThermoDiagConfig.itune_ceiling_diag must be 1 or 2, got {config.itune_ceiling_diag!r}")
+    # alpha: 1 = the layer overlaps the ones below as much as possible, 0 = at random
     alpha = fmin_gf10(_exp(-(z_mc[..., :-1] - z_mc[..., 1:]) / _CLC_DECORRELATION),
                       clc[..., 1:] / fmax_gf10(clc[..., :-1], _CLC_EPS))
-    alpha = jnp.concatenate([alpha, jnp.ones_like(clc[..., :1])], axis=-1)
 
     def add_layer(below, layer):
         cover, a = layer
@@ -209,9 +209,10 @@ def icon_ceiling(clc, z_mc, z_sfc, kstart: int = 0, config: IconWindThermoDiagCo
         total = a * largest + (1.0 - a) * random
         return total, total
 
-    layers = jnp.moveaxis(clc, -1, 0), jnp.moveaxis(alpha, -1, 0)
-    _, total = jax.lax.scan(add_layer, jnp.zeros_like(clc[..., 0]), layers, reverse=True)
-    return _lowest(levels & (jnp.moveaxis(total, 0, -1) > _CLC_BASE), z_mc, z_sfc + _NO_CEILING)
+    lowest = fmax_gf10(clc[..., -1], 0.0)
+    _, above = jax.lax.scan(add_layer, lowest, (jnp.moveaxis(clc[..., :-1], -1, 0), jnp.moveaxis(alpha, -1, 0)), reverse=True)
+    total = jnp.concatenate([jnp.moveaxis(above, 0, -1), lowest[..., None]], axis=-1)
+    return _lowest(levels & (total > _CLC_BASE), z_mc, z_sfc + _NO_CEILING)
 
 
 def icon_shallow_convection_height(z_mc, k, ktype):
