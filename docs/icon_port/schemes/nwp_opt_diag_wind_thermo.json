@@ -1,0 +1,166 @@
+{
+ "scheme": "nwp_opt_diag_wind_thermo",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 305,
+   "name": "compute_field_omega",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Pressure vertical velocity -rho g w, w averaged from the two half levels."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1130,
+   "name": "compute_field_lpi",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Lightning potential index (Lynn and Yair 2010): column integral between -20 and 0 C, and the last test 'updraft in environment' with the updraft fraction as a plain input; the average over neighbouring parent cells that gives this fraction stays outside (scope vote Y7, vote Q3)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1548,
+   "name": "maximize_field_lpi",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - calls compute_field_lpi and keeps the larger of the result and a stored field over time: a bare MAX of two fields, output bookkeeping (scope vote Y7, vote Q2)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1610,
+   "name": "compute_field_ceiling",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Height of the lowest cloud base with cover above 1/2, layer by layer or with vertical overlap (itune_ceiling_diag 1, 2)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1718,
+   "name": "compute_field_hbas_sc",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Height of the shallow-convection cloud base."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1782,
+   "name": "compute_field_htop_sc",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Height of the shallow-convection cloud top."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 2394,
+   "name": "compute_field_uh_max",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Updraft helicity over a height layer, kept if larger in magnitude than the stored value; vorticity is a plain input."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 2493,
+   "name": "compute_field_vorw_ctmax",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Mean vorticity of the lowest layer (at least 1500 m), kept if larger in magnitude than the stored value; vorticity is a plain input."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 2579,
+   "name": "compute_field_w_ctmax",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Largest vertical wind below 10 km above sea level, kept if larger than the stored value."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5263,
+   "name": "compute_field_dursun",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Sunshine duration, its clear-sky maximum and their ratio."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5386,
+   "name": "compute_updraft_duration",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Duration of updrafts of at least 10 m/s; the previous duration and mask of the three neighbouring cells are plain inputs (vote Q4)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5555,
+   "name": "compute_field_wshear",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Difference of one wind component between a height above ground and the lowest level."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5617,
+   "name": "compute_field_lapserate",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Temperature gradient between two pressure levels."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5737,
+   "name": "compute_field_srh",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Storm-relative helicity with the storm motion of Bunkers et al. (2000); uses vert_integral_vec_1d, ported with nwp_cape_parcel."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6044,
+   "name": "compute_field_visibility",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Horizontal visibility near the ground from humidity and hydrometeors (itune_vis_diag 1, 2, 3); uses esat_water, ported with nwp_cape_parcel."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6306,
+   "name": "compute_field_inversion_height",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port; compiled oracle and fixtures banked (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo), JAX port not written yet. Heights of the lowest inversion and of the base of its entrainment zone; uses inversion_height_index, ported with nwp_util_phys."
+  }
+ ]
+}

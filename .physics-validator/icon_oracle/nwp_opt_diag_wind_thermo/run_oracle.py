@@ -450,7 +450,7 @@ def uncovered(manifest, gcovs):
 # ------------------------------------------------------------------ MAX / MIN operand order
 def origin(code, i, reg, depth=0):
     """Where the value of an SSE register comes from, reading backwards from instruction ``i`` of -O0 code."""
-    for j in range(i - 1, max(i - 60, -1), -1):
+    for j in range(i - 1, max(i - 400, -1), -1):
         op, _, rest = code[j].partition(" ")
         rest = rest.strip()
         src, _, dst = rest.rpartition(",")
@@ -461,7 +461,7 @@ def origin(code, i, reg, depth=0):
         if op == "movapd":
             return origin(code, j, src, depth)
         if op == "movsd" and re.fullmatch(r"-0x[0-9a-f]+\(%rbp\)", src):       # a local variable or a temporary
-            for k in range(j - 1, max(j - 60, -1), -1):
+            for k in range(j - 1, max(j - 400, -1), -1):
                 if re.fullmatch(rf"movsd\s+(%xmm\d+),{re.escape(src)}", code[k]) and depth < 3:
                     return f"local {src} = {origin(code, k, code[k].split()[1].split(',')[0], depth + 1)}"
             return f"local {src}"
@@ -472,7 +472,7 @@ def origin(code, i, reg, depth=0):
             for k in range(j - 1, max(j - 12, -1), -1):
                 if code[k].endswith("," + base):
                     last = code[k]
-                    return f"argument by reference {last.split()[1].split(',')[0]}" if last.startswith("mov ") else "array element"
+                    return f"via pointer {last.split()[1].split(',')[0]}" if last.startswith("mov ") else "array element"
             return "memory"
         if op in ("maxsd", "minsd", "addsd", "subsd", "mulsd", "divsd", "cvtss2sd", "cvtsi2sd"):
             return f"{op} {src}"
