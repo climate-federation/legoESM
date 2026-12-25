@@ -435,7 +435,15 @@ Stage D, the review of the whole branch, 2026-12-24, asked in round D1, Claude /
 | D2 a test of its own that a traced width is refused, and a planted fault for it (A), or only the comment corrected (B) | A | A | A | A |
 | D3 the comparison on columns outside the bank stays a measurement cited by job number (A), or is committed (B) | B | A | B: with the library as an argument and an exit status | B: `port/fresh_columns.py`. Claude proposed A and voted B, because the repository's rule is to commit a probe whose number is quoted |
 
-Items E1 to E5, on what was added after round D1, are asked with round D2.
+What was added after round D1, asked in round D2, Claude / GLM / codex (job 11945413).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| E1 settings of earlier tests without a vote: the scale of the derivative comparison is at least 1; probes just outside the bands at 50.5 and 70 m from 70 and 80 km, a layer that keeps 2.5 % of its vapour, columns of 0.985 and 1.015 floors; ranges of the synthetic columns of the interface tests (200 to 900 K, winds up to 90 m/s, humidity 1e-7 to 1e-5, layers of 1e-4 to 1e-3 Pa) (A), or other (B) | A | A | A | A |
+| E2 float32: `iondrag_columns` and `iondrag_edges` tested on their levels above 75 km (A), or other (B) | A | A | A | A |
+| E3 `port/fresh_columns.py`: 1000, 2000 and 3000 added to every seed, cases with unchanged inputs left out and named, one planted change as control (A), or other (B) | A | A | A | A |
+| E4 `test_gradient_of_the_composed_step`: the hand-over written out once more in the test; the banked numbers within 1e-9 of the largest value at the hard limit; `check_grads` with step and tolerances 1e-6, seed 0 (A), or other (B) | A | A | A | A |
+| E5 single precision: the diffusion below about 1e-12 Pa and the derivative of the clip below 1e-34 kg/kg are documented limits (A), or guarded (B) | A | A | A, documented accurately | A |
 
 ## Review record
 
@@ -547,7 +555,7 @@ The whole branch, by both reviewers and once more term by term by the agent of t
 | codex BUG | the derivative of the clip in float32 is wrong in both modes at 1e-36 and 1e-37 kg/kg; the text said "right in reverse mode at every humidity" | confirmed in the old log (11944031): text corrected, F9 |
 | codex RISK | derivatives of the default and of ICON's form were divided by different numbers before they were compared | fixed: both by ICON's largest value; the smallest difference in a probe column is 0.044 (limit 1e-3) |
 | codex RISK | `assert_array_equal` takes -0 for +0 outside the bands | fixed: bytes are compared |
-| codex RISK, GLM BUG | "every banked column" was too much: two float32 cases were skipped whole, the composed step and two calls of `vdfmol_small_pivot` left out | fixed: nothing is skipped any more, the ion drag runs in float32 on its levels above 75 km, the two calls are in; `test_gradient_of_the_composed_step` is new; the sentences say what is covered |
+| codex RISK, GLM BUG | "every banked column" was too much: two float32 cases were skipped whole, the composed step and two calls of `vdfmol_small_pivot` left out | fixed: no case is skipped as a whole any more, the ion drag runs in float32 on its levels above 75 km, and the two calls of `vdfmol_small_pivot` with a result (`columns_1_1`, `no_error`) are in; calls without a result in ICON are left out and counted; `test_gradient_of_the_composed_step` is new; the sentences say what is covered |
 | codex RISK | F9's 3e-4 for the diffusion holds for `vdfmol_columns` only; `vdfmol_edges` shows 0.49 K/s | confirmed, F9 and docstring rewritten |
 | codex RISK | the comparison on fresh columns was not in the repository and ended with status 0 even after a difference | `port/fresh_columns.py` (vote D3); cases with unchanged inputs are left out and named |
 | codex NIT | gap of the clip on the bank is 7e-18, not 0; stale sentence about the last commit; some test settings without a vote | corrected; votes E1 to E4 |
@@ -560,6 +568,36 @@ The whole branch, by both reviewers and once more term by term by the agent of t
 | GLM NIT | string and logical options are missing in the parameter spec; `tracers` and the deep-atmosphere factor in the contract | spec: no change, it lists numbers only; contract completed |
 | GLM NIT | with one level ICON would read an array it has not allocated | refuted: ICON returns before (`fric:76`, `vdfmol:146`); banked as `*_klev1` |
 | GLM NIT | an inert `hall_expm1` in the test outside the bands; "other widths" are tested in float64 only | removed; text corrected |
+
+**Round D2**, commit 41a4bc934b. codex (job 11945413): FIX. GLM: FIX. Both found the findings of round D1 settled, except for texts and one test.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | at 1e-36 kg/kg the wrong derivative of the clip in float32 does not come from the band, which is still a normal number (2e-38), but from the tendency, -3e-39 1/s | right: docstring and F9 say so now |
+| codex RISK | "1e-7 to 4e-6 of the field" lacks its pressure: 1e-5 at 1e-11 Pa | the condition, down to 1e-10 Pa, is in the docstring and F9 |
+| codex RISK | the 9e-6 of the ion drag in float32 was measured on `iondrag_options` | the case is named |
+| codex NIT | the restriction to 75 km holds for two cases; ICON's ion drag starts at 80 km | texts corrected |
+| GLM RISK | the test of finite derivatives could run no call at all for `vdfmol_small_pivot` and still pass | two of its ten calls do run (the other eight are ICON's error returns); the test counts the calls now and fails if one is missing |
+| GLM NIT | "nothing is skipped any more", "(float32: the ion drag above 75 km only)" can be misread | rewritten |
+
+### Evidence, stage D
+
+Logs in the same folder. All on f0fbc0ebac, the last commit that changed code, tests or docstrings; later commits change this file only.
+
+| job | what | decisive line |
+|---|---|---|
+| 11945776 | `compare_port.py BANK --mutants` at the hard limit, fixed XLA flags, glibc | `295 arrays compared, 5 calls refused, 8 calls with ICON's error return left out, 0 differences -> ALL BITWISE`, `64 of 64 planted changes are seen -> ALL SEEN` |
+| 11945783 and 11945786 | `fresh_columns.py`, seeds + 1000, 2000, 3000; the control | `fresh columns: 810 of 810 arrays bitwise`; with a planted change `268 of 270` |
+| 11945777 | the gap table made again | `smallest gap above the floor 1e-11: 7.709e-07, largest one below: 8.841e-15`, `GAP TABLE IDENTICAL` |
+| 11945778, 11945779 | tests of the hard form; of the smooth default | `40 passed`; `244 passed`, none skipped |
+| 11945781 | both test files with numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `284 passed` |
+| 11945789 | both test files with XLA code for AVX2, as on a processor without AVX-512 | `284 passed` |
+| 11945802 | `smooth_mutants.py` in a throwaway tree | `RESULT smooth mutants: 25 of 25 seen as recorded` |
+| 11945792 | `compare_port.py --measure` | the table "The hard form with XLA's own functions" |
+| 11945797 | the rule checks of the porting brief, `test_param_collector`, `test_param_bounds_agree`, `test_no_bare_latent_heat` | `1 failed, 19151 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red from the branch's old base |
+| 11945245, 11945246 | 72fdbaef67 with `main` (c297279173) merged in a throwaway tree: both test files; the rule checks | `283 passed`; `19181 passed`, no failure |
+| 11945795 | all tests under `tests/atmosphere` collected in one process | `12776/12830 tests collected`, no error |
+| 11945780 | lint | `All checks passed!` |
 
 ## HANDOFF
 
