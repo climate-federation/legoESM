@@ -433,7 +433,9 @@ Main was merged into the branch a first time at `2ce4aa0bdd` (the coordinator's 
 | 11947483 | the same tree | smooth tests, both test files of `icon_nwp_util_phys` | `304 passed` |
 | 11948005 | 12ba11be7e | hard-form tests with the restored one | `84 passed` |
 | 11948004 | 12ba11be7e | two planted errors in the module, the tests of the cell tracks and of the profiles | unchanged `6 passed`; larger magnitude only if larger by 1.5: `test_cell_tracks[hard]` and the restored test fail; layer 2 Pa lower: only the restored test fails |
-| 11948216 to 11948223 | 66c7a80f78 | the set of the next rows but for the oracle, before the merge | the same results; ten rule-check files `1 failed, 15697 passed, 4 skipped`, the check named below |
+| 11948216 | 66c7a80f78 (before the second merge of main) | the two planted errors again, with the last form of the restored test | as at 12ba11be7e |
+| 11948217, 11948218, 11948223, 11948220, 11948222 | 66c7a80f78 | hard-form tests; smooth tests; both with numpy's AVX-512 loops off; tests of `icon_nwp_util_phys` and `param_collector`; port against the bank | `84 passed`; `101 passed`; `185 passed`; `248 passed`; `308 arrays, 308 BITWISE, 0 differ` |
+| 11948219 | 66c7a80f78 | ten rule-check files | `1 failed, 15697 passed, 4 skipped`: the check named below |
 | 11948527 | fdc1849592 (merged head) | hard-form tests | `84 passed` |
 | 11948528 | fdc1849592 | smooth tests | `101 passed` |
 | 11948529 | fdc1849592 | ten rule-check files | `15760 passed, 4 skipped`, no failure |
