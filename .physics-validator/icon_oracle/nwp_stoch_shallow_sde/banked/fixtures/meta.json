@@ -212,6 +212,23 @@
     51
    ]
   },
+  "shallow_gray_ensemble": {
+   "sp": [],
+   "params": [
+    0.8,
+    1.25,
+    0.33,
+    0.8,
+    3e-05,
+    0.13,
+    0.6,
+    50000.0
+   ],
+   "left_over": [
+    1,
+    3
+   ]
+  },
   "shallow_cap": {
    "sp": [],
    "params": [
