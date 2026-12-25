@@ -160,7 +160,7 @@ Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of 
 | T1 kinds | :69-71, :111-123, :430-434 | x64 on; without it the parts ICON computes in double are single (vote B13) | sweep: `sum_single`, `phi_init_double`, `lon_reduced_double` caught; in-process test that a float32 length is still divided in double (:193) | x64 off: the double parts are single, without a warning (vote B13) |
 | T2 `phi` in init (single) and in the step (double, then rounded) | :198, :386 | time step, time scale and `nstep` constant in time: the step's `phi` is computed once in the spectrum, with the time step stored in the set-up | mutant `step_phi_single` (18 arrays of `sph_five_scales_nstep3`, `sph_reinit`: only there the two numbers differ); sweep `phi_order` caught, `phi_step_order` (dt * nstep / tau in double) NOT seen: after rounding to single the numbers are the same, the order is read off the source | none known |
 | T3 real times complex, four products | :308, :320, :396, :403 | finite values equal `r*a`, `r*b` up to the sign of a zero | sweep `two_products_signs` caught (signs of zeros in `sph_long_underflow` and `fou_one_pattern`); in-process test of the sign of zero and of an infinite part | none known |
-| T4 products left to right, integers converted to single | :193-230, :305 | integers up to 125000 are exact in single | mutant `spectrum_order`; sweep: `kappa_half_first`, `fzero_sph_order`, `fzero_fou_order`, `sigma_exponent_order`, `g_exponent_order`, `first_order`, `bm_radius`, `fou_product_order`, `fou_coord_order` caught; `fou_sum_exponent_order` (`pi8 * (kappa * k2)`) NOT seen by the bank, but by the settings outside the bank (81 of 1086 arrays differ, job 11945377); `sigma_half` (minus sign before or after the exact division by 2) is the same number | other wave-number limits than 250 |
+| T4 products left to right, integers converted to single | :193-230, :305 | integers up to 125000 are exact in single | mutant `spectrum_order`; sweep: `kappa_half_first`, `fzero_sph_order`, `fzero_fou_order`, `sigma_exponent_order`, `g_exponent_order`, `first_order`, `bm_radius`, `fou_product_order`, `fou_coord_order` caught; `fou_sum_exponent_order` (`pi8 * (kappa * k2)`) NOT seen by the bank, but by the settings outside the bank (45 of 1086 arrays differ, job 11945532; the other two are not seen there either); `sigma_half` (minus sign before or after the exact division by 2) is the same number | other wave-number limits than 250 |
 | T5 sums in ICON's order -> `lax.scan` | :210-216, :223-226, :459-473, :507-522 | | sweep `fsum_vectorised` caught | none known |
 | T6 `exp`, `log`, `sin`, `cos` -> module hooks | see `banked/libm_calls.txt` | glibc functions in the comparison, chosen by the type of the argument | compare; without them 186 of 507 arrays differ (job 11942826) | another glibc: later versions may round the single-precision functions differently (the bank was made with 2.28) |
 | T7 `SQRT` | :218, :227, :308, :320, :577, legendre:214 | | compare | none known |
@@ -194,9 +194,9 @@ Not reached by the bank, only by in-process tests: the ValueErrors, cells in an 
 ### Settings outside the bank (stage D, vote E6)
 
 `port/fresh_cases.py` runs the compiled library of job 11943276, in flush-to-zero mode, on 40 random call sequences (init and two steps, a map after each; 16 cells; half Fourier, half spherical, half of the latter in a limited area; 1 to 3 patterns
-and scales; time scales 1800 to 2e5 s, steps 10 to 610 s, variances 1e-3 to 3, lengths 60 to 3000 km or 0.05 to 1.5 times the doubled side of the box, 2 to 59 or 2 to 13 modes). Job 11945364 (1722d22915): `RESULT fresh_cases: 40 sequences, 0 failed`;
+and scales; time scales 1800 to 2e5 s, steps 10 to 610 s, variances 1e-3 to 3, lengths 60 to 3000 km or 0.05 to 1.5 times the doubled side of the box, 2 to 59 or 2 to 13 modes). Job 11945532 (3c8e3ef523): `RESULT fresh_cases: 40 sequences, 0 failed`;
 `RESULT port-vs-oracle (hard, libm=True, ftz=False, mutant=None): 40 cases, 1086 arrays, 673149 values, 1086 arrays BITWISE, 0 differ`. A tool: the sequences are neither banked nor in the test suite.
-The same job asked ICON for a time scale of 1e9 steps (probe `D/empty_band.py` in the log directory): with a mode count of 1, `nstart,nend,nlen=[[1], [0], [2]] ... map=[[0.0, 0.0, 0.0]]`; with 4, `map=[[nan, nan, nan]]`. The port does the same (test `..._correlation_of_one`; without the
+Job 11945364 (1722d22915) asked the same library for a time scale of 1e9 steps (length scale 1000 km, three cells; probe `D/empty_band.py` in the log directory): with a mode count of 1, `nstart,nend,nlen=[[1], [0], [2]] ... map=[[0.0, 0.0, 0.0]]`; with 4, `map=[[nan, nan, nan]]`. The port does the same (test `..._correlation_of_one`; without the
 zero-length head in the spectrum it fails, job 11945366).
 
 ### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
@@ -374,7 +374,21 @@ Closing vote on details chosen while building: D1 to D3 in review round 1 (`revi
 | D5 | `stable_div` in the normalisation of the spectrum; tests at 8 Earth radii and 1.5 times the doubled side of the box, single against double precision within 1e-4 absolute; slopes of small weights within 1e-3 relative (a) / other (b) | a | a | a | a |
 | D6 | names and numbers: scheme_key `atm.stochastic.IconStochPatternConfig`; test file, `port/smooth_gaps.py`; contract: conserves none, sign convention "a multiplier's deviation from 1"; small weights at real parts 1e-7, 1e-5, 3e-3, 7e-3 with imaginary part -1; finite derivatives at all pairs of 0, -0, 1e-30, 1e-16 and the next number above; run with one uniform of 0, all others 0.1, variance 0.7; continuity test with 2001 points from 0 to 0.02; box 0.7 to 1.0 rad north, 0 to 0.3 rad east (a) / other (b) | a | a | a | a |
 
-Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED in stages A and B: none; in stage C: one number of a test, named in the HANDOFF.
+Stage D, asked with review round 1 (E1 to E3 `D/review_D1_codex.out`, E4 to E8 `D/vote_E_codex.out`, job 11945397; GLM E1 to E8 `D/review_D1_glm_code.out`; E9 from GLM's review of the tests, `D/review_D1_glm_tests.out`, and `D/vote_E9_codex.out`, job 11945597):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| E1 | the test of long length scales also asserts a largest amplitude above 0.01, so that it does not compare zeros (0.17 on the globe, 0.024 in the box) (a) / other (b) | a | a | a | a |
+| E2 | the Legendre functions stay stored per cell; docstring and pull request say how much memory that takes (a) / computed in the synthesis (b) | a | a | a | a |
+| E3 | the docstring says that every process of a run needs the same uniforms (a) / other (b) | a | a | a | a |
+| E4 | empty band: a map of 0 as in ICON (a) / ValueError (b) | a | a | a | a |
+| E5 | a latitude of pi/2 in single precision: the present ValueError, documented (a) / argument cut to 1 (b) | a | a | a | a |
+| E6 | `port/fresh_cases.py` with the ranges above, seed 20261224, as a tool, not banked, not in the test suite (a) / other (b) | a | a | a | a |
+| E7 | the comment "the other six exclude every field" in `param_collector.py` is one short now: leave it, because several branches add a line there, and tell the coordinator (a) / change it (b) | a | a | a | a |
+| E8 | test of the correlation of 1: time scale 1e9 s, step 1 s, mode counts 1 and 4, uniforms 0.3, three cells (a) / other (b) | a | a | a | a |
+| E9 | test of the settings: a width of 1.5 refused and a floor of 2**-25 accepted, besides the values it had (a) / other (b) | a | a (its remark 5) | a | a |
+
+Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED in stages A and B: none; in stage C: one number of a test, voted in stage D (E1); in stage D: none.
 
 ## Review record
 
@@ -423,6 +437,17 @@ Round 3 at 54dd624dc8, texts only: codex (job 11944895) FIX, one sentence: the H
 Round 4 at 71367c0fdf, this record and the HANDOFF only: GLM SHIP; codex (job 11945109) FIX, one sentence: it named a file with the verdicts of round 4 that did not exist yet; the sentence is gone. "No code or test defect found."
 Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this line and the note on what was not asked (HANDOFF) changed.
 
+### Stage D
+
+Round 1, codex at 7f9fe7e44b (job 11945289): FIX. Settled in 1722d22915 and 3c8e3ef523: (1) an empty spherical band raised an error where ICON gives a map of 0: fixed, test added; (2) the comparison read `sigma` and `gcoeff` only at the modes of the band, and nothing had checked that they are 0
+elsewhere, although this file said so: `in_band` checks it, all are 0; (3) the JSON note called all of ICON's consistency checks ValueErrors: corrected (vote V9); (4) pi/2 in single precision lies beyond the pole and is refused: documented (E5); (5) "at most 8.2e-38" is 8.211e-38: 8.3e-38 now; (6) the comment in
+`param_collector.py`: E7. With its votes E4 to E8 it found: (7) a typed Earth radius in `fresh_cases.py`: ICON's own is read from the library now, all cases ran again; (8) only the Legendre functions refuse that latitude, not the Fourier branch: wording. "I found no additional term, kind, indexing, smoothing or derivative mismatch".
+Round 1, GLM at 1722d22915, module: SHIP, "no numerical defect found". Its remarks: ICON's clipping of the band looked conditional in the excerpt it was given; the condition belongs to a message, :254 clips always, and `sph_short_capped` covers it; a mode count of 0 is refused with Fourier modes: the comment at `n_modes` says so now;
+a single uniform without an axis raises IndexError instead of ValueError: left.
+Round 1, GLM at 1722d22915, tests: FIX. (1) "the loop over wrong shapes passes `carry`, not `wrong`": not so, the line reads `synthesis(_setup(2)[1], basis, wrong, ...)`; (2) the test of the correlation of 1 has no fixture: its numbers are those of the compiled ICON (job 11945364), the docstring says so now; (3) no test asserts the gap
+maxima quoted here: they are read off the stored table, which the test reproduces to 1e-6; left; (4) the derivative at long length scales is close to 0 there, so the test finds values that are not finite and errors above 1e-4, not smaller ones: intended (review round 1 of stage C), the accuracy of derivatives is tested in the whole chain;
+(5) other values of the two fields were hardly tested: the test now also has a width of 1.5 (refused) and a floor of 2**-25 (accepted), the values GLM named (E9); (6) the test decides in double precision which modes are in the ramp: it passes, so no banked mode lies so close to the edge that this matters.
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
@@ -431,11 +456,13 @@ Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this l
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. Gap table: the same flags, `port/smooth_gaps.py <banked> <out.json>`; as shipped: `port/smooth_gaps.py <banked>
   --shipped`, without the flags. The flush-mode gate needs the compiled library of an oracle job (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
-- UNASKED in stage C, for the first vote of stage D: the test of long length scales also requires a largest amplitude above 0.01 (so that it does not compare zeros), added after GLM's vote D5; codex saw it with its vote D5, but neither was asked about the number.
-- Next, stage D: adversarial review of the whole diff, pull request. Do not index the normals with a gather (T17).
+- Stage D: review of the whole branch, record above; the verdicts on the final head and the pull request are in `verdicts.txt` in the log directory. Settings outside the bank: `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64 python port/fresh_cases.py <liboracle.so> <new directory>`, then
+  `compare_port.py <that directory> --no-ftz` with the flags above.
+- Next, stage E: independent audit. Do not index the normals with a gather (T17).
 
 OPEN FOR COORDINATOR:
 1. Q8: the realised variance is about 25 times smaller than the namelist's with spherical harmonics (whole spectrum kept), and with Fourier modes about 840 times smaller in the mean over the periodic domain; a user of the kernel has to know. The port keeps ICON's.
 2. Q5, Q3 and Q6 are defects of ICON (write past an array; test of a variable never set; log of a uniform that can be 0, about one step in 27000 with the default 631 pairs per step: arithmetic, 631 / 2**24); worth a note to the ICON developers. The port has
    neither of the first two; the third is guarded at the default (vote C4).
 3. Q7: the skip test drops modes by sign, probably not intended; ported as it is, smoothed at the default.
+4. `param_collector.py`: "the other six exclude every field" is one short with this module (vote E7); other branches add lines there too.

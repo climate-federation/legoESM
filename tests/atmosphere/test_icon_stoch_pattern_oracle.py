@@ -104,7 +104,8 @@ def test_icon_stoch_pattern_no_mode_count_means_the_whole_band():
 
 def test_icon_stoch_pattern_correlation_of_one():
     """A time scale of 1e9 steps: the correlation rounds to 1, all amplitudes are 0 and the band starts at 1 (:231-255).
-    One mode: ICON runs with an empty band and gives a map of 0.  More modes: 0 / 0, NaN as in ICON."""
+    One mode: ICON runs with an empty band and gives a map of 0.  More modes: 0 / 0, NaN as in ICON.  Band, numbers drawn
+    and maps are those of the compiled ICON for the same settings (not banked; job 11945364, RULES.md)."""
     lat, lon = np.array([-0.5 * np.pi, 0.0, 1.0]), np.array([0.0, 1.0, 2.0])
     for n_modes, nend, nlen, size in ((1, 0, 2, 0), (4, 2, 7, 5)):
         config = sp.IconStochPatternConfig(1, time_scale_s=(1.0e9,), n_modes=(n_modes,))

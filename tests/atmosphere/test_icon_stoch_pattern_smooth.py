@@ -42,7 +42,9 @@ def test_defaults_and_hard_limit():
     assert HARD == dict.fromkeys(sg.DEFAULT, 0.0)
     setup = sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1), 360.0)
     assert (setup.comparison_rel_width, setup.uniform_floor) == (WIDTH, FLOOR)
-    for name, bad in (("comparison_rel_width", (-0.1, float("nan"), float("inf"), False, 1.0)),
+    other = sp.IconStochPatternConfig(1, uniform_floor=2.0**-25)
+    assert sp.icon_stoch_pattern_setup(other, 360.0) == setup._replace(uniform_floor=2.0**-25)
+    for name, bad in (("comparison_rel_width", (-0.1, float("nan"), float("inf"), False, 1.0, 1.5)),
                       ("uniform_floor", (-0.1, float("nan"), 1.0, 1.0 - 1e-12, 1e-50))):
         for value in bad:
             with pytest.raises(ValueError, match=name):

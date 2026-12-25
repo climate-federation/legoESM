@@ -153,7 +153,7 @@ class IconStochPatternConfig(NamedTuple):
     length_scale_m: tuple = (1.0e6,)             # spg_length_scale [m]
     time_scale_s: tuple = (3600.0,)              # spg_time_scale [s]
     variance: tuple = (1.0,)                     # spg_variance [-]
-    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: up to wave number 250
+    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: up to wave number 250 (not for Fourier modes)
     fourier: bool = True                         # spg_fourier_modes: used in a limited area only
     # --- not in ICON; 0 = ICON (ICON_STOCH_PATTERN_HARD_LIMIT) ---
     comparison_rel_width: float = 0.01           # Fourier modes left out: C1 step over this fraction of the mode's modulus
