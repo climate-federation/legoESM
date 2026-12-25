@@ -574,6 +574,10 @@
   "entry": "gas",
   "calls": null
  },
+ "gas_signed_zero": {
+  "entry": "gas",
+  "calls": null
+ },
  "setup_ramp": {
   "entry": "setup",
   "calls": {
@@ -687,6 +691,10 @@
     "jce": 6
    }
   }
+ },
+ "qv_update_signed_zero": {
+  "entry": "qv_update",
+  "calls": null
  },
  "chain": {
   "entry": "run_oracle.py run_chain",
