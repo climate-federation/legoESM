@@ -49,9 +49,9 @@ SURFACE = dict(sensible_heat_flux=-20.0, latent_heat_flux=-150.0, temperature=29
 
 
 def _run(clouds, flux, u=U, bulk=0.05, area=AREA, dt=300.0, ktype=2, config=DEFAULT, spinup=False, **over):
-    """``clouds`` per cell and ``flux`` [kg/m2/s], each (active, passive)."""
-    return ss.icon_shallow_stoch_sde(bulk, ktype, area, *(SURFACE | over).values(), jnp.asarray(clouds) / area, jnp.asarray(flux), u, dt, config,
-                                     spinup=spinup)
+    """``clouds`` per cell and ``flux`` [kg/m2/s], each (active, passive).  Under jit: faster than one compilation per operation."""
+    scheme = jax.jit(functools.partial(ss.icon_shallow_stoch_sde, config=config, spinup=spinup))
+    return scheme(bulk, ktype, area, *(SURFACE | over).values(), jnp.asarray(clouds) / area, jnp.asarray(flux), u, dt)
 
 
 def test_defaults_and_refused_widths():
@@ -181,6 +181,22 @@ def test_whole_counts_through_the_smooth_code_are_icons(monkeypatch):
         for k in sg.OUTPUTS:
             np.testing.assert_allclose(soft[case][k][whole], hard[case][k][whole], rtol=1e-9, atol=1e-9, err_msg=f"{case} {k}")
     assert cells > 700
+
+
+def test_budget_of_the_mass_flux():
+    """count_width alone, in units of a mean passive cloud: new flux = old flux + born - died, and more only where the clip at 0 adds
+    some; what is removed with the last cloud counts as died.  (The hard form shares that code: no comparison with it would tell.)"""
+    closed = removed = 0
+    for _, _, params, switches, x, u in sg.groups(CASES):
+        o = jax.jit(lambda x, u, p=params, s=switches: sg.step(x, u, p, s, sg.ARMS["count_width"]))(x, u)
+        old, new, born, died = (np.asarray(v) * x["cell_area"] / params[6] for v in (x["pclmf"], o.cloud_mass_flux, o.mass_flux_born, o.mass_flux_died))
+        ok = (old == 0.0) | ((old > 0.0) & (x["pclnum"] > 0.0))              # no flux without a cloud: it is dropped at the start
+        ok &= not switches[0]                                                # the first clouds of a spin-up are no births
+        rest, small = new - old - born + died, 1e-11 * (1.0 + old + born)
+        assert (rest >= -small)[ok].all()
+        closed += int((np.abs(rest) <= small)[ok].sum())
+        removed += int(((np.abs(rest) <= small) & (old > 0.01) & (new == 0.0))[ok].sum())
+    assert closed > 1000 and removed > 50
 
 
 @pytest.mark.parametrize("name", sorted(es.CASES))
