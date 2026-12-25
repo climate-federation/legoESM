@@ -395,7 +395,7 @@ hard limit only) for unused levels; where the scheme uses the 0, both follow the
 arithmetic of ln 0: NaN or 0, depending on which neighbour of a grid point is 0. Atomic oxygen may be 0 anywhere.
 
 **Numbers behind the test tolerances** (jobs 11943922, 11943100; fp64, jaxlib 0.9.1, CPU). The hard limit as shipped 2.4e-15 of the largest value (`escape`); eager against jit 9.7e-16; fp32 against fp64 at the default 1.5e-5 for the heating and
-4.4e-7 for the factor (vote B17); finite differences with step 1e-7 against derivatives 1.4e-7 (relative, 7 switches, 3 directions each); change over +-1e-9 at the edges of the bands at most 1.9e-6 of ICON's jump.
+4.4e-7 for the factor (vote B17); finite differences with step 1e-7 against derivatives 1.4e-7 (relative, 7 switches, 3 directions each); change over +-1e-9 at the edges of the bands at most 2.0e-6 of ICON's jump.
 
 `port/smooth_mutants.py` plants 23 faults, one at a time (every switch hard; its weight without derivative; guards removed; the formulas discontinuous; and so on), and runs the tests named with each: all must fail, and all pass without a fault. It prints
 the assertion at which each stops, to be read: any assertion counts, a crash does not. In job 11943875 they are the assertions meant. Four defaults 10 % wider must move the recorded gaps.
@@ -459,9 +459,12 @@ Check C3, of the difference and of this section, `5b9362325b`: codex (job 119439
 | codex 3 (BUG) HANDOFF: 2.4e-15 is the hard limit's difference, not the smooth default's | true, said there and under stage B |
 | codex 4 (RISK) `smooth_mutants.py` accepts any assertion, also one before the assertion meant | true; it prints the assertion, which has to be read; read in job 11943875 |
 | codex 5 (NIT) at x = 14.005 `nlte_nir` alone has a gap of 1.4 K/day, the table named 0.28 | true, both named |
-| GLM 1 (RISK) nothing in the smooth tests proves that the level looked at feels the switch, since the check in `_switch` is gone | does not hold: the derivative must differ by more than 1 % from the one with that width at 0, and ICON's jump must be above 1e-3 K/day; with a switch made hard both assertions fail (job 11943875) |
+| GLM 1 (RISK) nothing in the smooth tests proves that the level looked at feels the switch, since the check in `_switch` is gone | does not hold: at the level looked at the derivative must differ by more than 1 % from the one with that width at 0, for all seven switches; made hard, each of them fails there (job 11943875) |
 | GLM 2 (NIT) an assertion inside the module would count too | as codex 4 |
 | GLM 3 (NIT) "compiled once per shape" | per shape and setting, corrected |
+
+Check C4, of the difference, `69e0f3bb8e`: codex (job 11943998) **FIX** for two sentences of this file: the reason given against GLM 1 (BUG) and a number rounded downwards (NIT, 1.94e-6). Both corrected. Module, tests and
+their programs have been the same since `5b9362325b`, apart from one comment and one docstring of the programs.
 
 ### Jobs of stage C
 
@@ -480,6 +483,7 @@ Check C3, of the difference and of this section, `5b9362325b`: codex (job 119439
 | 11943875 | `5b9362325b` | planted faults: `RESULT every fault is noticed` (23 faults, 4 wider defaults) |
 | 11943877, 11943882 | `5b9362325b` | both test files: `96 passed`; the same with numpy's AVX-512 loops off (INDICATOR 0.350248): `96 passed` |
 | 11943879, 11943880 | `5b9362325b` | rule checks of the brief, bounds and collector: `1 failed, 15709 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]` (on main too); `tests/atmosphere` collects without an error |
+| 11943996, 11943997 | `69e0f3bb8e` | the last run of the tests: smooth `88 passed`, hard limit `8 passed` |
 
 ## OPEN FOR COORDINATOR
 
