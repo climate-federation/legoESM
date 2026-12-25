@@ -1,0 +1,248 @@
+# ICON upper-atmosphere ion drag, molecular diffusion, friction, and the arithmetic around them - ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `upatmo_drag_diffusion_inputs`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
+`src/upatmo/physics/`. The sha256 of every file and of every copied span is in `banked/extract_manifest.txt`.
+
+Status: **stage A done** (compiled oracle, fixtures, controls, coverage). No JAX port yet. Nothing is wired.
+
+What the code does, on (column, level) arrays with level 1 at the model top:
+- `iondrag`: wind tendencies by ion drag, a 2x2 semi-implicit system per cell with a drag part and a Lorentz (Hall) part (Hong and Lindzen
+  1976, three solar activities), and the heat from the lost kinetic energy (Joule heating);
+- `vdf_mol`: molecular diffusion of temperature, u, v and tracers, one tridiagonal solve each; viscosity 1.87e-5 (T/273.15)^0.69, Prandtl number 0.72
+  for temperature, time weight 1.5 (over-implicit), no flux at the two ends of the level range;
+- `fric_heat`: heat from the same viscosity acting on the vertical wind shear, with an optional part from the temperature gradient (off by default);
+- the interface: dry air mass and heat capacity; N2 as the rest of the other gases, volume mixing ratios and column amounts; gravity with the
+  deep-atmosphere factor; the factor that weakens the standard short-wave heating above 70 km; the sum of all temperature tendencies; the Exner
+  pressure tendency; the update of water vapour with a clip at zero.
+
+ICON uses all this only when its upper-atmosphere physics is switched on (off by default), from 75 km (diffusion), 80 km (ion drag) and 85 km (friction)
+upwards (`mo_upatmo_impl_const.f90:248-250`).
+
+## Scope: the routine table
+
+`docs/icon_port/schemes/upatmo_drag_diffusion_inputs.json`, one row per routine; all flags are false until the port exists.
+
+| routine | file:line | decision |
+|---|---|---|
+| `iondrag` | iondrag:81 | port |
+| `vdf_mol` | vdfmol:72 | port |
+| `fric_heat` | fric:25 | port |
+| `update_diagnostic_variables` | diag:62 | port the arithmetic: :288-338, :349-353, :457-469, :518-520, :537-562 |
+| `init_upatmo_phy_nwp` | setup:49 | port the arithmetic: :187-194, :208-220, :227-240 |
+| `finalize_upatmo_phy_nwp` | setup:330 | not applicable: status flags |
+| `nwp_upatmo_interface` | interface:93 | port the arithmetic: :963-1035, :1153, :1161-1198 |
+| `nwp_upatmo_update` | interface:1439 | port the water vapour update :1817-1851 (vote A12) |
+
+`mo_upatmo_interface.f90` holds no routine. Constants the spans use come from `mo_upatmo_phy_config.f90` (:1397-1453 molar-mass factors, :1057-1138
+coupling factor) and `mo_upatmo_phy_chemheat.f90` (:57-59 the 70 and 80 km of the efficiency ramp and its minimum 0.23), copied the same way.
+
+Left out: time interpolation of external gas data, `o3_pl2ml` (already ported as `ozone_icon_nwp.o3_pl2ml`), the sums of the wind and vapour
+tendencies (interface:830-855, :1065-1081, vote A2: a caller adds the arrays), cell-to-edge interpolation, halo exchange, two-state
+storage, dates, messages. The kernels of the radiation group are the schemes `upatmo_nlte_co2_o3_ir` and `upatmo_rad_srbc_euv_no`.
+
+Search for existing code (RULE 4), edit tree at 20e33182ee, 2026-12-24:
+- `grep -rnIl -i -E "iondrag|ion.?drag|joule.?heat|hong.{0,8}lindzen|vdf_?mol|upatmo|deepatmo" packages src scripts tests --include=*.py`: three files,
+  all "friction drag" or an ocean script. No ion drag, no upper-atmosphere code.
+- Molecular viscosity: a constant viscosity option of two dynamical cores (`les/compressible_euler_plane.py`, `gcm/compressible_euler.py`, off by default)
+  and a constant in `hines.py:99`. No temperature-dependent column scheme.
+- Tridiagonal solver: `legoesm.timestepping.tridiagonal.thomas_solve`, used by the ported ICON turbulence. ICON's elimination here divides by each pivot
+  as written (rule T6); stage B has to check whether an `operation_order` of the solver gives the same operations before it writes its own sweep.
+- Constants: `M_air_ecrad` and `M_gas_ecrad` hold ICON's amd, amo3, amco2; `M_o2_icon`, `N_A_icon`, `R_d_icon`, `g_icon`, `T_freeze` exist. Missing in
+  `legoesm/constants.py`: ICON's argas 8.314472, amo 15.9994, amno 30.0061398, amn2 28.0134; cpv 1869.46 is private in `icon_aes_graupel.py`.
+
+## The oracle
+
+| file | role |
+|---|---|
+| `extract.py` | checks the sha256 of 16 ICON files and copies 21 line spans byte for byte into include files |
+| `stubs.f90` | storage types with ICON's component names, no arithmetic |
+| `oracle_wrapper.f90` | BIND(C) entries: ICON's names for the C arrays, loop bounds of one block, optional arguments; two loops over the gases; no arithmetic |
+| `fixtures.py` | the synthetic cases (numpy only) |
+| `run_oracle.py` | `fixtures`, `sensitivity`, `facts`, `compare`, `coverage` |
+| `scripts/cluster/icon_physics/build_run_upatmo_drag_oracle.sbatch` | builds and runs everything; ends with `ORACLE_JOB_DONE` only if no gate failed |
+| `banked/` | `fixtures/<case>.npz`, `fixtures/meta.json`, `manifest.txt`, `extract_manifest.txt`, `facts.txt`, `coverage.txt`, `minmax_sites.txt`, `libm_calls.txt` |
+
+gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28. The three kernels, `mo_upatmo_impl_const.f90`, `mo_turb_vdiff_params.f90` and the constants modules are
+compiled unmodified; `mo_math_constants.f90` is iconmath a66ba16b, the commit ICON pins.
+
+## Fixtures
+
+In a file: `in_*` = arguments as passed, `out_*` = results. Index arguments are 1-based. When `meta.json` lists `calls` for a case, ICON was called once
+per label with these changes to `in_*`, and `out_*` has one row per label in that order. Every output starts as -999 (error codes too): the kernels
+return 0 outside their level and column range, the interface spans leave the caller's -999 there (checked cell by cell in every run).
+Note ICON's names: `pvom` is du/dt, `pvol` is dv/dt.
+
+| case | calls | content |
+|---|---|---|
+| `constants` | - | option numbers, 21 constants, the factors of the six gases, the three coupling factors, as compiled |
+| `iondrag_columns` | 6 | 24 columns x 45 levels, 0 to 400 km, latitudes -86 to 86 degrees; 3 solar activities x steps of 300 and 1800 s |
+| `iondrag_edges` | 5 | 11 latitudes (0, -0, both sides of 90 degrees, near 0) x 21 heights (0 to 2000 km, the heights of the drag table, both neighbours of 55 km) x humidity 0 and 0.04; zero and signed winds; steps 0.001, 300, 1e5 s |
+| `iondrag_options` | 16 | 8 x 10; ten level and column ranges, invalid activity, with and without error code |
+| `iondrag_55km` | 3 | exactly 55 km: ICON's 0/0. **Hard form only**; compare where the result is NaN, not which NaN (vote A6) |
+| `vdfmol_columns` | 3 | 24 x 45, 60 to 400 km, 2 tracers; steps 60, 300, 1800 s |
+| `vdfmol_edges` | 3 | 9 x 12: uniform profiles, one hot layer, 100, 273.15 and 3000 K, humidity 0, 0.04 and 0.5, still air; steps 0.001, 300, 1e5 s |
+| `vdfmol_options` | 12 | the ten ranges of `iondrag_options` |
+| `vdfmol_one_tracer`, `_no_tracer`, `_klev2`, `_klev1` | 1 each | ICON's own tracer count, none, two levels, one level (ICON returns zeros) |
+| `vdfmol_small_pivot` | 10 | the second of three columns has a vanishing pivot in the T or u equation, first or later level (negative molar mass, step solved for with + - * / sqrt): error code and what ICON leaves behind for all columns |
+| `fric_columns`, `fric_edges`, `fric_klev2`, `fric_klev1` | 3 each | heat-diffusion option absent, off, on |
+| `fric_options` | 21 | the ten ranges, with and without the option |
+| `air_columns` | 9 | `kstart_moist` absent, -3, 0, 1, 20, 44, 45, 99; cloud water and ice also above that level, where ICON ignores them; humidity up to 0.97 |
+| `gas_columns`, `gas_klev1` | 2, 1 | six gases; sums above 1 (negative N2), all N2, exact cancellation, layers without mass; the N2 input slot is noise ICON must ignore |
+| `setup_ramp` | 3 | 70 and 80 km with both neighbouring doubles, inside, below, above; chemical heating on and off; shallow and deep gravity |
+| `merge` | 8 | twelve random tendency fields over five decades, some cancelling; each group on or off, different level ranges |
+| `exner` | 10 | temperature and vapour, one of them, none; the three coupling options; level ranges |
+| `qv_update` | 7 | 12 columns named in `fixtures.py`: conserving, clipped, not conserving, dry, below the floor, exactly at the clip |
+| `chain` | 1 | 8 x 30: one composed step with ICON's hand-over from routine to routine; all intermediate results are banked |
+
+The columns are synthetic air (hydrostatic, 0.032 Pa at 100 km, half of them with deep-atmosphere gravity), not a climatology. Random inputs are rounded to 7
+digits; edge values are exact; the banked inputs are what counts.
+
+Size: 27 files in `fixtures/`, 1.13 MB banked in total, 137 compiled calls plus the composed step.
+
+## Controls
+
+Job 11942582, commit 2b650f656e, node g055; log `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/oracle_11942582.log`,
+last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condition.
+
+| control | decisive log line |
+|---|---|
+| coverage build | `compare fix_oracle vs fix_cov: 100/100 output arrays bitwise equal -> BITWISE` |
+| `init` build: local variables preset (signalling NaN, -99999, .TRUE.), array bounds checked | `compare fix_oracle vs fix_init: 100/100 ... -> BITWISE`: these presets show no banked result that depends on an unset variable |
+| `r8` build: `-fdefault-real-8` | `compare fix_oracle vs fix_r8: 100/100 ... -> BITWISE`; the two libraries have the same hash (`26e973ba3d05313e`): there is no single-precision literal in the compiled code |
+| committed bank | `compare fix_oracle vs fixtures: 100/100 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 5 banked listings differ` |
+| one changed bit; a truncated coverage listing | `control: the comparison sees one changed bit in one cell`; `control: a truncated gcov file is rejected` |
+| each real input times 1 + 1e-6, pairs of inputs swapped, `kstart_moist`, ice dropped | `sensitivity: 79 of 79 changes are visible -> ALL SEEN; the N2 input slot is not read` |
+| level and column ranges | `options: 32 calls with a level or column range equal ICON on the cut-out sub-array` (bitwise) |
+| cells outside the loops, error codes, finite results | checked in every call of every build; a difference stops the run |
+| closures that do not use a port | `facts iondrag: kinetic energy change + heat <= 2.2e-16 of the largest change`; `facts vdf_mol: column sum of (layer mass x tendency) <= 4.3e-09 of the sum of absolute values` |
+| repeated call | `iondrag_columns: first call vs repeated as the last call: BITWISE` |
+| a failed gate stops the job | seen for real in job 11942482: `GATE FAILED: facts`, last line `ORACLE_JOB_FAILED` |
+
+The bank was made by job 11942541 (`FIRST_BANK=1`, commit 4827110127). An edit of a harness file needs a new bank, because the manifest holds their hashes.
+
+Plausibility (medians over the synthetic columns, 300 s, `banked/facts.txt`): ion drag 0.015 m/s/day between 80 and 120 km, 280 between 120 and 160 km, 1850 above 250 km, with 0.0003, 35
+and 220 K/day of Joule heating; molecular diffusion changes the temperature by 1.6 K/day between 1e-3 and 0.1 Pa and by 1700 K/day between 1e-5 and 1e-3 Pa, friction by 0.2 and 120 K/day.
+
+## Findings about ICON (facts, no change made)
+
+Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
+
+- **F1 Ion drag does not stop when its start height is above the model top.** `mo_nwp_upatmo_interface.f90:360-364` says that ICON passes levels 1 to 0 in that
+  case and every process returns zeros. `vdf_mol` and `fric_heat` do. `iondrag` clamps the end level to 1 (`iondrag:160`) and returns only if start > end, so
+  it computes the top layer: 8 of 8 columns get a tendency.
+- **F2 The Lorentz term is only usable high up.** It is 0/0 where the geopotential is exactly 55 km times gravity (27 of 27 wind tendencies are NaN),
+  negligible between 30 and 80 km, and its coefficient grows by orders of magnitude per kilometre below that (7e-4 1/s at 26 km, 9e-3 1/s at 25 km from the formula, normal activity),
+  so the implicit step takes most of the wind away: the median wind tendency on the synthetic columns is 2300 m/s/day between 20 and 30 km and 3200 m/s/day below. ICON's default start height is 80 km; the namelist allows a lower one.
+- **F3 Humidity enters the Joule heating twice.** `iondrag:229` divides by `(1 + vtmpc2 q) cp`, but the caller passes `cp = cpd + (cpv - cpd) q`
+  (interface:423, diag:325), which is already `cpd (1 + vtmpc2 q)`. At the humidity of these heights this is nothing (0.0009 % at q = 1e-5).
+- **F4 `fric_heat` with the heat-diffusion option uses the wind for the temperature at the lowest level** (`fric:146`, compare :141), and the option's unit is wrong: it
+  adds K^2 where the frictional part has m^2/s^2. Off by default (`mo_upatmo_nml.f90:417`). Ported as it is.
+- **F5 Dead error branches.** v and the tracers use exactly the matrix of u, so their small-pivot branches in `vdf_mol` can never be taken.
+- **F6 The water vapour update does not conserve water vapour.** After the clip, ICON spreads the column sum of the changes, `sum_dmv`, over the layers. Its comment
+  (`interface:1782`) subtracts it, the code (:1848) adds it, so the column changes by 2 x `sum_dmv` instead of 0. Measured: a conserving tendency that
+  removes 1.5 times the vapour of one layer (clipped): +15.1 % of the column vapour; a tendency that adds 10 % and is not clipped: +20.0 %; one that is neither conserving
+  nor free of clips: -137 %, and the new humidity is negative. A conserving tendency without a clip changes nothing beyond round-off, and that is what `vdf_mol` delivers.
+- **F7 PLAUSIBLE, not confirmed: the Hall part of the ion drag turns the wind the wrong way.** ICON uses the dip angle atan(-2 tan(latitude)) (`iondrag:204`), so in the
+  northern hemisphere an eastward wind gets a southward push, the same sense as the Coriolis force (10 of 10 cells). The Hall force J x B with J = sigma_H b x (V x B) and
+  a field that points down in the north gives a northward push. Largest Hall coefficient: 3.4e-5 to 6.2e-5 1/s at 137 km. Hong and Lindzen's paper was not at hand.
+- **F8 Ion drag sees too large a height in a deep atmosphere.** It takes geopotential / gravity as the height. With ICON's deep-atmosphere terms the geopotential is g0 z / (1 + z/a)
+  (`mo_vertical_grid.f90:2515`) and gravity g0 / (1 + z/a)^2, so the quotient is z (1 + z/a): 1.3 % too high at 80 km, 4.7 % at 300 km.
+
+## Translation facts for stage B
+
+Read from gfortran's own expression trees (`-fdump-tree-original`, directory `tree/` of the oracle job) and the object listings in `banked/`.
+
+| id | Fortran pattern | site | what the compiler evaluates |
+|---|---|---|---|
+| T1 | `a * b * c`, `a + b - c` | everywhere | left to right as written; only the two operands of a product or a sum are swapped |
+| T2 | `(3.5 * x)**3` | iondrag:217 | `__powidf2(y, 3)` = y * (y * y), the same bits as (y * y) * y |
+| T3 | `x**2` | iondrag:222, fric:136, :144, :149, setup:213 | x * x |
+| T4 | `SUM(za(:) * EXP(zb(:) * zcons4(:)))` | iondrag:214 | running sum from 0 in table order, then times 5e-10 |
+| T5 | `-_wp * TAN`, `-zdrag * zaux3 * u`, `-zcoef * zdrag * ...` | iondrag:204, :224-227 | the minus sign goes in front of the finished product: matters only for the sign of a zero |
+| T6 | `zgam = zinvpr * zc / zbet`, `zbet = zb - zinvpr * za * zgam`, `zut = (zr - zinvpr * za * zut_above) / zbet` | vdfmol:259-270 | `(zinvpr * zc) / zbet`, `zb - (zinvpr * za) * zgam`; every division is by the pivot, no reciprocal is stored. u, v, tracers: the same without `zinvpr` |
+| T7 | right-hand side | vdfmol:227-236, :298-307 | inside: weight * (three terms); the two end levels are written differently, `(1 + w * zlb) * x + w * zlc * x_next`: not the same rounding |
+| T8 | `zla = -zrwp * (zg * zhh)` inside, `-zrwp * zg * zhh` at the last level, `zlb(1) = zrwp * zg * zhh` | vdfmol:193-203 | inside and end levels associate differently |
+| T9 | `1.87E-5 * EXP(0.69 * LOG(inv_tmelt * T)) * g * rho` | vdfmol:183, fric:98 | glibc `log` and `exp`; `inv_tmelt` = 1/273.15 is a rounded constant, not a division by 273.15 |
+| T10 | `0.5 * inv_Pr * (a + b) * g / cp` | fric:135 | the constants are folded first: (a + b) * 0.69444444444444442 * g / cp |
+| T11 | `1 - fac * MIN(1, MAX(0, scale * (z - 70 km)))` | setup:236 | `maxsd`, then `minsd`; `scale` = 1/10000 and `fac` = 1 - 0.23 are rounded constants |
+| T12 | `mass2mol = factor / 10`, `mass2mol * gas * mdry` | diag:520, :542 | the division by ten is a rounded number of its own |
+| T13 | Exner tendency | interface:1165, :1180, :1192 | three different orders: `(k * ex) * (cpl * dT / T + dq / (b + q))`, `k * ex * cpl * dT / T`, `k * ex * dq / (b + q)`, with k = rd/cpd and b = 1/vtmpc1 rounded constants |
+| T14 | sum of the tendencies | interface:976, :1022 | running sum from 0 in ICON's order: diffusion, friction, Joule; Schumann-Runge, non-LTE, extreme UV, NO, chemical, `(effrsw - 1) * (cvd/cpd) * sw`, `(sclrlw - 1) * (cvd/cpd) * lw` |
+| T15 | `dt * ddt_qv * airmass`, `dmv + mv * sum_dmv / mv_tot` | interface:1828, :1848 | `(dt * ddt) * airmass`; `(mv * sum) / total`; the sum takes the unclipped change first and then the correction `- (mv + dmv)` |
+| T16 | level range | iondrag:153-164, vdfmol:134-146, fric:64-76 | static; a range is ICON on the cut-out layers alone (checked on 32 calls, bitwise) |
+
+Run-time library calls: `tan`, `atan`, `sin`, `exp` (iondrag), `exp`, `log` (vdf_mol, fric_heat). `iondrag_edges` holds negative zeros in its results.
+
+Switches on traced state, for stage C:
+
+| switch | site | what happens at the edge |
+|---|---|---|
+| efficiency ramp between 70 and 80 km | setup:236 | continuous, kinks at both ends. Height is a static grid quantity in ICON; on a grid whose heights follow the state it is traced |
+| clip of negative vapour, `IF (mv < -dmv)` | interface:1831 | continuous in `dmv`, a kink |
+| floor of the column vapour, `IF (mv_tot < eps)` | interface:1841 | a floor under a denominator |
+| small pivots | vdfmol:244 and others | an error return, not a physics switch (coordinator note): not smoothed |
+
+`iondrag`, `fric_heat`, the solver itself, the gas block, the sum and the Exner conversion have no branch on state. The 0/0 at 55 km (F2) is a removable singularity in the hard form too.
+
+## UNCOVERED
+
+`banked/coverage.txt`: every line of the spans and of `iondrag` and `fric_heat` was executed. In `vdf_mol` 16 lines cannot be reached: the small-pivot branches of v (:383-384, :391-392, :403-404,
+:411-412) and of the tracers (:452-453, :460-461, :472-473, :480-481), finding F5. The remaining untaken branches are the tests around those lines and checks the compiler adds:
+ALLOCATE and DEALLOCATE (vdfmol:151-156, :215, :497, :499, fric:89, :154, :156) and a second presence test inside `MAX(1, opt_...)` (iondrag:154, :160, vdfmol:135, :141, fric:65, :71).
+
+Never exercised: NaN inputs; a level range inside `vdfmol_small_pivot`; negative pressure or temperature.
+
+## Votes
+
+Stage A, 2026-12-24. One prompt with the facts, Claude / GLM / codex (jobs 11942381 and 11942416); majority wins.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| A1 whole blocks of the temperature sum and the Exner conversion (A), or only the radiation lines and one Exner case (B) | A | A | A | A |
+| A2 sums of the wind and vapour tendencies: leave out, as in the coordinator's list (A), or port (B) | A | B | A | A |
+| A3 bank the water vapour update before the coordinator decides (A), or wait (B) | A | A | A | A |
+| A4 molar-mass and coupling factors from ICON's own lines (A), or typed (B) | A | A | A | A |
+| A5 bank the four reachable small-pivot returns, list the others as unreachable (A), or all uncovered (B) | A | A | A | A |
+| A6 exactly 55 km: separate file "hard form only" (A), or a precondition (B) | A | B | A | A |
+| A7 two tracers, plus a call with one (A), or one only (B) | A | A | A | A |
+| A8 controls as proposed (A), or changed (B) | A | B | B | B: sensitivity only for inputs that can matter, checks of what must not change (cut-out ranges, zeros, conservation), inputs and hashes banked, processor and library recorded. GLM also wanted to drop the r8 build; kept, it is binding for all schemes and codex wanted every build |
+| A9 fixtures as proposed (A), or changed (B) | A | B | B | B: irregular layers, separate virtual temperature, varying gravity and molar mass, cloud water at the `kstart_moist` boundary, cancelling sums, several grid sizes, mixed columns in the small-pivot case, invalid activity, humidity near 1 |
+| A10 names of the job file, the directory and the entries (A) | A | A | A | A, with codex's `qv_update` |
+| A12 port the water vapour update (A), or "not applicable" (B); Claude's vote is the coordinator's | A | A | A | A: the hard form keeps ICON's plus sign; no corrected sign as an option or default |
+
+Open question A11, "what would let a wrong port pass": both asked for a composed column with ICON's hand-over between the routines: case `chain`. codex also asked for planted
+mutations of signs, indices, masks and order: they belong to stage B, where there is a port to change.
+
+## Review record
+
+Round 1: see below when it has run.
+
+## HANDOFF
+
+Branch `feat/icon2-upatmo_drag_diffusion_inputs` (from origin/main 20e33182ee). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_drag_diffusion_inputs_edit`,
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/` (`jobs.txt` holds the job ids;
+`submit.sh` commits, pushes, moves the job tree and submits the oracle job; `wait_oracle.sh`; `take_bank.sh` copies a new bank into the edit tree).
+
+**Stage A is done.** Proof: job 11942582 on 2b650f656e, last line `ORACLE_JOB_DONE`; the decisive lines are quoted under Controls. Commits after it change RULES.md only.
+
+Next, stage B (hard form, bitwise):
+1. Vote first: module names and places (proposal: `iondrag`, `vdf_mol`, `fric_heat` in one file under `physics/turbulence/` or a new `physics/upper_atmosphere` file, the interface
+   arithmetic in a second one), function names (say du/dt and dv/dt, not `pvom` and `pvol`), level range as static Python integers, what the port does where ICON returns
+   an error code (invalid activity: ValueError; small pivot: nothing on the way in, coordinator note), whether F1 is kept inside the kernel or left to the caller of the range,
+   the N2 slot, and the names of the missing constants (argas, amo, amno, amn2, cpv).
+2. Check `thomas_solve(operation_order=...)` against rule T6 before writing a sweep.
+3. Compare: glibc hooks for `tan`, `atan`, `sin`, `exp`, `log`, and the fixed XLA flags. `iondrag_edges` has negative zeros; `iondrag_55km` is compared by where it is NaN;
+   `vdfmol_small_pivot` holds ICON's early return (all columns of the block), which a column-by-column port cannot reproduce: compare only its calls `no_error` and `columns_1_1`, or vote.
+4. Mutants the voters asked for: signs, indices, masks, accumulation order, ICON's own defects (F1, F4, F6) "corrected". `chain` is the test of the hand-over.
+5. The water vapour update: no corrected sign as an option or default (coordinator, 2026-12-24). The physics contract says that it does not conserve water vapour, the pull request lists F6
+   under "Known differences / ICON defects".
+6. Load helper scripts in tests under a unique module name (brief section 10).
+7. `param_collector.SPEC_MODULES`: insert only directly after `legoesm.atmosphere.physics.turbulence.pbl_height`. New constants go next to the related ones in `legoesm/constants.py`.
+
+OPEN FOR COORDINATOR:
+- F6: ICON's water vapour update changes the column by twice the clipped change instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
+- F7 (PLAUSIBLE): the Hall part of the ion drag may have the wrong sign. The port copies it. Worth a look at Hong and Lindzen (1976) before anybody wires it.
+- F1, F2, F3, F4, F8 matter at wiring time: the level range must not start above the model top, not below 80 km without thought, and the heat capacity passed to `iondrag` holds the humidity already.
+- A wiring needs a model top above 75 km, gas profiles, and a deep-atmosphere factor (1 in legoESM).
+
+UNASKED: none.
