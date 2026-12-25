@@ -5,10 +5,12 @@
 One changed source span per run, which must occur exactly once; each run is one process of
 ``pytest -x tests/atmosphere/test_icon_hail_radar_diagnostics_smooth.py`` with the changed module in ``sys.modules``, four at a
 time.  The gap test is left out (it measures in a process of its own, which would not see the change), so a change that only it
-could notice counts as NOT CAUGHT.  Exit 0 = the unchanged source passes and every change is caught by a failed assertion or by
-an exception that a test names; the first failing test is printed.  Verdict lines start with RESULT."""
+could notice is not caught.  CAUGHT = the first failure is a failed assertion, or an expected exception that did not come; any other
+exception (a crash of the changed code) proves nothing and is an error.  Exit 0 = the unchanged source passes and every change is
+caught; the first failing test and its reason are printed.  Verdict lines start with RESULT."""
 import importlib
 import importlib.util
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +37,7 @@ MUTANTS = {
     "level_above_hard": (MODULE, "between, divide = not_(reached[..., first - 1:-1]), high < rate", "between, divide = high < rate, high < rate"),
     "level_itself_kinked": (MODULE, "low = max_c1(low, rate, 1.0 / (width * rate))", "low = jnp.maximum(low, rate)"),
     "level_itself_extrapolated": (MODULE, "            low = max_c1(low, rate, 1.0 / (width * rate))\n", ""),
+    "unused_arm_extrapolates": (MODULE, "jnp.where(divide, rate - low, 0.0)", "(rate - low)"),
     "weights_not_normalised": (MODULE, "    share = stable_div(share, jnp.where(total > 0.0, total, 1.0)[..., None])\n", ""),
     "missing_mixed": (MODULE, "jnp.where(missing & nonzero(found), top, if_(found, best, stored))", "if_(found, jnp.where(missing, top, best), stored)"),
     "stored_replaced_at_once": (MODULE, "if_(found, best, stored))", "jnp.where(nonzero(found), best, stored))"),
@@ -71,7 +74,7 @@ def run(label):
 
 
 def one(label):
-    r = subprocess.run([sys.executable, __file__, label], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, __file__, label], capture_output=True, text=True, env=dict(os.environ, COLUMNS="500"))
     lines = r.stdout.splitlines()
     first = next((ln for ln in lines if ln.startswith(("FAILED", "ERROR", "SPAN"))), lines[-1] if lines else r.stderr[-300:])
     return label, r.returncode, first.replace(f"{TESTS.name}::", "")[:230]
@@ -83,7 +86,8 @@ def main():
     wrong = []
     with ThreadPoolExecutor(4) as pool:
         for label, status, first in pool.map(one, MUTANTS):
-            ok = status == (0 if label == "unchanged" else 1) and not first.startswith("ERROR")
+            failed = first.startswith("FAILED") and any(f" - {why}" in first for why in ("assert ", "AssertionError", "Failed: DID NOT RAISE"))
+            ok = status == 0 if label == "unchanged" else status == 1 and failed
             wrong += [] if ok else [label]
             word = "PASSES" if status == 0 else "CAUGHT" if ok else f"STATUS {status}"
             print(f"RESULT {label}: {word}: {first}", flush=True)

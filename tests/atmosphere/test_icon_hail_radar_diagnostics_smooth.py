@@ -94,19 +94,16 @@ def test_gradient_through_each_switch_at_the_default(label):
 
 @pytest.mark.parametrize("label", sorted(sg.SWITCHES))
 def test_no_jump_and_no_kink_at_the_ends_of_a_band(label):
-    """Value and derivative agree 1e-9 band widths on either side of each end.  The hard form fails this at the switch itself."""
+    """Value and derivative agree 1e-9 band widths on either side of each end.  The hard form fails this at the switch, x = 0."""
     s = sg.SWITCHES[label]
-    ends = (0.0, 1.0) if s.x == sg.ONE_SIDED else (-1.0, 1.0)
-    d = 1e-9
-    x = jnp.array([e + o for e in ends for o in (-d, d)])
     size = float(np.abs(np.asarray(sg.band(label, jnp.array(s.x), sg.WIDTHS["all_default"]))).max())
 
-    def sides(widths):
+    def sides(widths, *ends):
+        x = jnp.array([e + d for e in ends for d in (-1e-9, 1e-9)])
         value, slope = np.asarray(sg.band(label, x, widths)), np.asarray(jax.grad(lambda v: sg.band(label, v, widths).sum())(x))
-        return [np.abs(np.diff(a.reshape(2, 2))).max() / size for a in (value, slope)]
-    assert max(sides(sg.WIDTHS["all_default"])) < 1e-6
-    if s.x == sg.ONE_SIDED:
-        assert max(sides(sg.cp.HARD)) > 1e-4
+        return max(np.abs(np.diff(a.reshape(-1, 2))).max() / size for a in (value, slope))
+    assert sides(sg.WIDTHS["all_default"], 0.0 if s.x == sg.ONE_SIDED else -1.0, 1.0) < 1e-6
+    assert sides(sg.cp.HARD, 0.0) > 1e-4
 
 
 def test_stored_maximum_call_after_call():
@@ -153,6 +150,20 @@ def test_echo_top_where_two_neighbours_are_at_the_threshold():
         assert (got[found] >= min(upper, lower) - 1e-6).all() and (got[found] <= max(upper, lower) + 1e-6).all()
         slope = np.abs(np.asarray(jax.grad(lambda a, b: f(a, b).sum(), argnums=(0, 1))(a, b)))
         assert np.isfinite(slope).all() and slope.max() < 4.0 * abs(upper - lower)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_two_strong_echoes_one_above_the_other(dtype):
+    """Inside a storm both levels are far above the threshold: nothing is interpolated there, and nothing may overflow."""
+    echo = jnp.array([[0.0, 1.0, 1.0e6, 1.0e6, 1.0e7, 1.0e5]], dtype)
+    for routine, level in ((hrd.icon_compute_field_echotop, sg.P), (hrd.icon_compute_field_echotopinm, sg.HEIGHT)):
+        def f(z, x):
+            return routine(z, x, jnp.full((1, 1), -999.0, dtype), sg.DBZ)[0, 0]
+        x = jnp.array([level], dtype)
+        assert sorted((level[1], float(f(echo, x)), level[2]))[1] == float(f(echo, x))
+        dz, dx = jax.grad(f, argnums=(0, 1))(echo, x)
+        assert np.isfinite(np.asarray(dz)).all() and np.isfinite(np.asarray(dx)).all(), (dz, dx)
+        assert (np.asarray(dz)[0, 1:3] != 0.0).all() and (np.asarray(dx)[0, 1:3] > 0.0).all()
 
 
 def _dry(dtype):
@@ -213,10 +224,17 @@ def test_a_nan_stays_visible_at_the_default():
     assert {k for k, x in out.items() if not np.isnan(np.asarray(x)).all()} == set()
 
 
-def test_condensate_of_a_dry_column_has_the_derivative_of_the_new_value():
-    """MAX(0, 0) with a stored 0: the larger of the two when water appears is the new one."""
-    f, q, _ = _dry(jnp.float64)["condensate"]
-    np.testing.assert_allclose(jax.grad(lambda v: f(v).sum())(q), 400.0, rtol=1e-12)     # two maxima, two species, 100 kg/m2 each
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_condensate_of_a_dry_column_has_the_derivative_of_the_new_value(dtype):
+    """MAX(0, 0) with a stored 0: the larger of the two when water appears is the new one.  100 kg/m2 of air in every layer."""
+    zero = jnp.zeros((1, 6), dtype)
+
+    def f(water):
+        return jnp.stack(hrd.icon_compute_field_tcond_max(rho=zero + 1.0, dz=zero + 100.0, temp=zero + 250.0, **water, tcond_max=zero[:, 0],
+                                                          tcond10_max=zero[:, 0]))[:, 0]
+    slope = jax.jacrev(f)({k: zero for k in ("qc", "qr", "qi", "qs", "qg", "qh")})
+    for name, s in slope.items():
+        np.testing.assert_allclose(s, 100.0, rtol=1e-12 if dtype == jnp.float64 else 1e-6, err_msg=name)
 
 
 @pytest.mark.parametrize("label", sorted(sg.SWITCHES))

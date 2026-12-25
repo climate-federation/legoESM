@@ -68,6 +68,11 @@ def above(other, x):
     return other * (1.0 + W_LIM * x) / (1.0 - W_LIM * x)
 
 
+def around(limit, x):
+    """The value ``x`` half bands from ``limit``: the C1 maximum or minimum of the two joins the larger or smaller one at x = -1 and 1."""
+    return limit * (1.0 + 0.5 * W_LIM * x) / (1.0 - 0.5 * W_LIM * x)
+
+
 def condensate(x, config, stored, *, cold, temp, q):
     n = len(temp)
     one = levels(x, *([1.0] * n))
@@ -128,15 +133,15 @@ def _switches():
                 x, c, (0.0, 1.0, Z18 * (1.0 + W_REL * x) ** (1.0 / hrd._RATE_EXPONENT), 300.0, 300.0, 200.0))),
             # the level above the first one searched
             f"echo top {name}: above the first level": Switch(rel, lambda x, c, f=f: f(x, c, (0.0, 0.0, below(Z18, x), 300.0, 300.0, 200.0), top=3)),
-            # next to no echo above the storm
-            f"echo top {name}: weak echo above": Switch(rel, lambda x, c, f=f: f(x, c, (0.0, W_REL * Z18 * x, 300.0, 300.0, 300.0, 200.0))),
+            # next to no echo above the storm (never a negative one)
+            f"echo top {name}: weak echo above": Switch(rel, lambda x, c, f=f: f(x, c, (0.0, W_REL * Z18 * jnp.abs(x), 300.0, 300.0, 300.0, 200.0))),
             f"echo top {name}: stored": Switch(lim, lambda x, c, f=f, name=name: f(
                 x, c, STORM, above(TOP[name], x) if name == "pressure" else TOP[name] ** 2 / above(TOP[name], x))),
         })
     for what in ("diameter", "energy flux"):
         out.update({
-            f"smallest mass, {what}": Switch(lim, lambda x, c, what=what: hail(x, c, mass=HAIL["x_min"] * jnp.exp(W_LIM * x), out=what), TWO_SIDED),
-            f"largest mass, {what}": Switch(lim, lambda x, c, what=what: hail(x, c, mass=HAIL["x_max"] * jnp.exp(W_LIM * x), out=what), TWO_SIDED),
+            f"smallest mass, {what}": Switch(lim, lambda x, c, what=what: hail(x, c, mass=around(HAIL["x_min"], x), out=what), TWO_SIDED),
+            f"largest mass, {what}": Switch(lim, lambda x, c, what=what: hail(x, c, mass=around(HAIL["x_max"], x), out=what), TWO_SIDED),
             f"negative number, {what}": Switch(lim, lambda x, c, what=what: hail(x, c, n=-W_LIM * x * 1.0e-3 / HAIL["x_max"], out=what)),
         })
     out["mass and number negative, diameter"] = Switch(lim, lambda x, c: hail(x, c, q=-1.0e-3, n=-W_LIM * x * 1.0e-3 / HAIL["x_max"]))

@@ -35,10 +35,11 @@ KNOWN DIFFERENCES from ICON at the default widths.  Largest gap of each switch i
 synthetic points of ``port/smooth_gaps.py``; every gap is stored in ``tests/atmosphere/icon_hail_radar_smooth_gaps.json``.
 
 * ``comparison_rel_width`` (0.01), thresholds.  A level whose reflectivity is up to 2 % (0.09 dB) below an echo-top threshold is an echo
-  top in part, with its own height: the result is the mean over the partly reached levels, or with a valid stored value if no level
-  reaches the threshold fully.  So a thin echo high above a storm moves the echo top by up to the distance between the two: 204 hPa
-  and 1.9 km in the banked ties, 161 m in the random columns, 193 hPa and 2.9 km a quarter of a band below the threshold.  An echo just
-  above the threshold: 0.17 hPa, 2.2 m; the level above the first one searched just below it: 0.17 hPa, 2.7 m.
+  top in part, with its own height: the result is the mean over the partly reached levels, and with a valid stored value if no level
+  reaches the threshold fully.  So a thin echo high above a storm, or above the stored value, moves the echo top by up to the distance
+  between the two: 204 hPa and 1.9 km in the banked ties, 161 m in the random columns; a quarter of a band below the threshold 193 hPa
+  and 2.9 km of 229 hPa and 3.5 km above a storm, 337 hPa and 4.6 km of 400 hPa and 5.5 km above a stored value.  An echo just above
+  the threshold: 0.17 hPa, 2.2 m; the level above the first one searched just below it: 0.17 hPa, 2.7 m.
   The largest hail diameter is ICON's number times three such weights (hail rate, number, energy flux), 0 to 3.7 cm where ICON has 0.
   ``Z^0.66666`` has an infinite slope at Z = 0; below 1 % of the threshold it is a C1 bridge from 0: 0.28 hPa, 4.4 m.
 * ``limiter_rel_width`` (0.01), MAX and MIN.  A new value takes over from the stored one while it exceeds it by 0 to 2 %.  The result never
@@ -405,7 +406,8 @@ def _echo_top(sw, dbz3d_lin, x, dbzthresh, kstart_moist, to=lambda x: x, back=la
         else:
             between, divide = not_(reached[..., first - 1:-1]), high < rate
             low = max_c1(low, rate, 1.0 / (width * rate))
-        inner = to(x_low) + (to(x_high) - to(x_low)) / jnp.where(divide, high - low, 1.0) * (rate - low)
+        # where it is not used, the interpolation returns x_low: extrapolated from two strong echoes, exp would overflow
+        inner = to(x_low) + (to(x_high) - to(x_low)) / jnp.where(divide, high - low, 1.0) * jnp.where(divide, rate - low, 0.0)
         reach, take = _first(reached[..., first:])
         found.append(reach)
         top.append(take(if_(between, back(inner), x_high)))
