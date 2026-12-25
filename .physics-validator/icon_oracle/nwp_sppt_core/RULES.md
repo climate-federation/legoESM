@@ -183,9 +183,10 @@ Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
   pushes and moves the job tree; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
 - Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949320 at 6c98e05460 made it again from the committed files: `RESULT compare fix_oracle vs fixtures: 21 files, 182 arrays, BITWISE`,
   all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
-- After the checks: job 11949781 at f7c950cd85 with the final harness: bank `BITWISE` against the committed one, all controls and self-tests as above, `SPPT_CORE_ORACLE_JOB_DONE`. `banked/manifest.txt` describes job 11949314, which wrote the bank;
+- After the checks: job 11949808 at aa77b732ae with the final harness: bank `BITWISE` against the committed one, all controls and self-tests as above, `SPPT_CORE_ORACLE_JOB_DONE`. `banked/manifest.txt` describes job 11949314, which wrote the bank;
   the wrapper has gained one assignment since (the start date, 0 as before).
-- Checks of the harness: codex SHIP at 81a238ece8; GLM's one valid remark repaired after that (table above), nothing else changed.
+- Checks of the harness: codex SHIP at 81a238ece8. GLM twice FIX; its two valid remarks are repaired (cells changed in place, proof of the flushed mode). A third look by GLM was asked at 02:38 EST
+  (`icon_port_jobs/glm/q/nwp_sppt_core_checkA3_1`); STAGES.md asks for one check only, so stage B need not wait.
 - Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
   writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).
