@@ -1,6 +1,6 @@
 # ICON prognostic 2-D aerosol sources: dust, sea salt, anthropogenic, fire, SO4 nucleation, diffusion - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage B done** (compiled oracle, banked fixtures, hard-form JAX port, bitwise). The differentiable default is stage C. Not wired to any model.
+Status: **stage C done** (compiled oracle, banked fixtures, JAX port whose hard form is bitwise, smooth differentiable default with recorded gaps). Not wired to any model.
 
 "Bitwise" said of the oracle builds means equal bytes, NaN included, without any condition; said of the port it has the conditions named under "The port".
 
@@ -153,6 +153,7 @@ Read off the Fortran and the -O0 objects of job 11942259, applied and verified i
 | S11 | `get_time_weights`: integer month arithmetic, whole days truncated towards zero, mtime's month lengths (H4) | host side, a date is never traced | integer arithmetic on the host |
 | S12 | the literal 273.15 (:371) | equals ICON's `tmelt` | `constants.T_freeze` |
 | S13 | Laplacian `c*g1 + n1*g2 + n2*g3 + n3*g4`, then `aerosol + (coeff*area)*laplacian`, then clip at 0 for all five species even if switched off | switches static | `operators_icon.nabla2_cell` (bitwise on the bank), then the same grouping |
+| S14 | values outside an index list are never read | masks static | the five inputs of tiles outside `tile_mask` and the sea temperature without open water are set to 0 before the arithmetic (vote C12): no result changes by a bit, and garbage there cannot make a derivative NaN |
 
 S2, from `banked/minmax_sites.txt` (`maxsd src,dst` = `dst > src ? dst : src`): the result is `x > y ? x : y` (MIN: `x < y ? x : y`), i.e. `y` when either is NaN.
 This is the repo's `icon_switches.fmax_gf10(x, y)` / `fmin_gf10(x, y)`.
@@ -172,7 +173,7 @@ This is the repo's `icon_switches.fmax_gf10(x, y)` / `fmin_gf10(x, y)`.
 | floors (:534-536, 629, 707) | `MAX(aerosol, minfrac*clim)` | `minfrac*clim` | `aerosol` | NaN stays; a NaN climatology leaves the aerosol |
 | diffusion (:792-800) | `MAX(0, new)` | 0 | `new` | NaN |
 
-## The port (stage B)
+## The port, hard form (stage B)
 
 `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aerosol_2d.py`: one function per ICON routine, under ICON's name in lower case; rows are columns, level 0 = model
 top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_nwp_util_phys` (its hard limit), the Laplacian from `core/operators_icon.nabla2_cell`, MAX and MIN from
@@ -182,13 +183,13 @@ top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN counts as equal where ICON has a NaN (vote P11; 14 NaNs of the bank differ in sign or payload). Under this
 condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (the tables and the season weights are computed on the host in both).
 
-As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11942832). Under `jax.jit` 31 are; the rest
+As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11943116; the hard limit). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11942833). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+8.5e-14 of the optical depth after a driver or the diffusion (job 11943117). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
 sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
-`tests/atmosphere/test_icon_aerosol_2d_oracle.py` runs the comparison and the controls.
+`tests/atmosphere/test_icon_aerosol_2d_oracle.py` runs the comparison and the controls. All of this is the hard limit, both widths 0.
 
 ### Audit record of the rules
 
@@ -209,6 +210,7 @@ Source spans: S = mo_aerosol_sources.f90, T = mo_aerosol_sources_types.f90, U = 
 | S11 | S:533-557 | controls: true day count before, and after, mid-season | years outside 1900, 2023, 2024 are not banked; January, April, July, October and the months before them have the same length in every year, so no leap day enters |
 | S12 | S:371 | `ssa_*` | - |
 | S13 | U:762-801 | `nabla2_cell` is bitwise equal to ICON's `nabla2_scalar` on every diffusion file (`out_nabla2`), so no second Laplacian is needed; control: coefficient of black carbon (1 ulp) | the repo operator sums with `jnp.sum`; another XLA version may group the four terms differently |
+| S14 | U:608-622, 694-700 | `test_values_outside_the_mask_do_not_count`: NaN, 1 and -9.99e33 outside the masks, hard and default, all bytes equal | the wind, density and soil type of a column without land are still used in the arithmetic, not in the result |
 
 ### Differences from the routines, on purpose
 
@@ -217,6 +219,53 @@ Source spans: S = mo_aerosol_sources.f90, T = mo_aerosol_sources_types.f90, U = 
 3. Settings ICON does not check raise: switches outside 0/1 (fire 0/1/2), `kstart`/`kend` outside 1..nlev or reversed, impossible dates, missing or misshapen fire fields (votes P6, P8, P9, W3).
 4. The drivers take what ICON picks out of larger arrays: lowest-level wind and density, upper soil layer, open-water fraction; the fire fields share one argument per species (votes W1, W2).
    The diffusion updates every row it is given; ICON leaves out lateral boundary rows and halo cells.
+
+These hold at every width. The differences of the smooth default are in the next section.
+
+## The smooth default (stage C)
+
+`IconAerosol2DConfig` has two width fields, both 0.01; `ICON_AEROSOL_2D_HARD_LIMIT` sets both to 0 and gives the hard form above. Every MAX and MIN on traced values, except the two kept exact (below), is C1 in a band around its
+switch point and ICON's outside it. The helpers are those of `legoesm.core.smooth`:
+`positive_part_rel` for MAX(0, x): 0 for x <= 0, `x t (2 - t)` with `t = x / (width * size)` up to t = 1, then x; `max_rel`, `min_rel` for MAX(a, b), MIN(a, b): a parabola where |a - b| < width (|a| + |b|) / 2.
+The module's table `_SWITCHES` names the twelve switches; three tests each in `tests/atmosphere/test_icon_aerosol_2d_smooth.py`.
+
+Gaps, by `port/smooth_gaps.py` (job 11943118), stored in `tests/atmosphere/icon_aerosol_2d_smooth_gaps.json`. "Bank": each switch alone, largest change over the 19 banked cases without NaN inputs, in the unit named. "Band": columns
+placed at 10, 30, 50, 70, 90 % of the way through the band, whole routine, largest change relative to ICON's value. The bank files left out have no switch (`tables`, `time_weights`, `ssa_*`, `scalars`, `rel_hum`), run nothing (`anthro_off`),
+repeat `diffusion_111` (`diffusion_memory`) or are the NaN probes.
+
+| switch (field: P = positive part, L = limiter) | ICON | size that sets the band | bank | band | what the smooth form keeps or breaks |
+|---|---|---|---|---|---|
+| `soil_moisture` P | `MAX(0, w - wt)**0.68` | w + wt | correction 1.073 lower by 0.030; optical depth 3.8e-4 of 0.67 higher | dust +9.0 % | correction never above ICON's; slope 0 instead of infinite at the threshold |
+| `dust_threshold` P | `MAX(0, flux)`, flux ~ u*^2 - ut^2 | u*^2 + ut^2 | emission 0.017 of 0.039 ug/m^2/s lower | -81 % at 10 %, -1 % at 90 % | no emission below the threshold; at most 15 % of the emission at the upper end of the band (u* 1 % above) |
+| `snow` P | `MAX(0, 1 - 20 h)` | 1 + 20 h | factor 0.0029 of 0.0062 lower | -81 % at 10 %, -1 % at 90 % | 0 from 5 cm on; band from 4.9 to 5 cm |
+| `transfer_coefficient` L | `MAX(tcm, 5e-4)` in `calc_ustar` | both | u* 5.8e-4 of 0.461 m/s higher; emission 14 % higher just above the threshold | dust +0.77 % | never below the floor |
+| `critical_level` L | `MIN` over the levels | both | optical depth 4.5e-5 of 0.025 higher | +0.17 % | minimum not above ICON's |
+| `present_sulphate` L | `MIN(1, (2a-1)^2)` | both | optical depth 6.1e-4 of 0.24 lower at a = 0 | -0.25 % | factor at most 1 |
+| `supersaturation` L | `MIN(1, 2r/(r+c))` | both | optical depth 1.2e-3 of 0.50 lower at 243 K, saturated | -0.25 % | factor at most 1 |
+| `nucleation` L | `MAX(target, a)` | both | no banked column in the band | +0.25 % | never lowers the optical depth |
+| `emission_cap` L | `MIN(emission, cap)`, four gases | both | optical depth 1.4e-6 lower | -0.25 % of what the gas adds | never above the cap |
+| `fire` P | `MAX(0, parabola)` | sum of the three seasons | optical depth 3.2e-7 lower | -81 % at 10 %, -1 % at 90 % | not negative; at most 0.15 % of the sum lower |
+| `floor` L | `MAX(0.025 clim, a)`, five species | both | optical depth 1.2e-5 of 0.0066 higher | +0.25 % | never below the floor |
+| `diffusion` P | `MAX(0, a + K A lap)` | sum of the two magnitudes | optical depth 1.3e-4 of 0.0011 lower | -81 % at 10 %, -1 % at 90 % | not negative; up to 0.15 % of the size is lost (ICON's clip adds aerosol) |
+
+The positive part is lower than ICON's by `x (1 - t)^2`, at most 4/27 of the band; that is the 15 % and the 0.15 %.
+
+- Dust threshold: the positive part acts on u*^2 - ut^2 inside the product, which is the same as acting on the flux because it is homogeneous (vote C3). Where it is 0 the factor (u*/ut)^e, infinitely steep at calm for e < 1, is
+  not taken. ICON's `MAX(0, flux)` stays after it and has nothing left to do.
+- A column just below the threshold in ICON can emit at the default, because the moisture correction is lower and the transfer coefficient higher inside their bands.
+- **Kept exact** (vote C6): the two inner `MAX(0, .)` of the nucleation. Their arguments, `(2a-1)^2` and a ratio of positive numbers, are negative by round-off at most. Also exact, because they do not depend on the state: land, tile and
+  open-water masks, tables, switches, season numbers, levels.
+- **Corners that remain** (votes C8, C9): the relative band is empty where the other operand is exactly 0. That is the floor of a species whose climatology is exactly 0 in a column where rain removes exactly all of it, and the diffusion of an
+  optical depth of exactly 0 with a Laplacian of exactly 0. Where all terms are 0 the value is 0 with ICON's derivative 1 (test). Soils without clay have an empty moisture band, but emit nothing.
+- **NaN** (vote C11): the C1 forms pass on what ICON's MAX or MIN hides. In the probe files: soil water, soil ice, transfer coefficient; the dust climatology; the zenith angle; the emissions of organics, SO2, NH3, NOx (the test lists
+  them). A NaN temperature on any of the levels means no nucleation at the default, because the kept `MAX(q, 0)` returns 0; ICON skips such a level unless it is the first (vote E3).
+- Relative humidity has no switch (its formula has no MAX, MIN or branch on the state; `icon_nwp_util_phys.rel_hum`).
+- **Shape checked against formulas** (vote E1): for 23 of the 26 planted columns the result is proportional to the MAX or MIN, and the recorded gap equals the formula of the smooth form, written down in the test, to 2.1e-14.
+- **Second width** (vote E2): width 0 in a switch's own field turns it hard, 0.02 moves the result more than 1.5 times as far as 0.01.
+- The widths are not trainable; the other 22 float fields are ICON's numbers and excluded in `__param_spec__`, because no model runs the scheme and a trainable field would get no gradient (vote C15).
+
+Controls of these tests: `break_smooth.py` (log directory) breaks the port in one place at a time in a throwaway tree: each of the twelve switches made hard, and 15 other breaks; the test named for it
+fails in all 27 cases (job 11943157).
 
 ## UNCOVERED (never quoted as passing)
 
@@ -319,6 +368,45 @@ Round 3, the difference since round 2, on `353a8117cf` (codex job 11942291; GLM)
 
 UNASKED: none.
 
+## Votes, stage C (Claude / GLM / codex; GLM requests voteC1_1, voteC2_1, voteC3_1, codex jobs 11942907, 11943053, 11943155 of 2026-12-24)
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 | two width fields, 0.01, at most 1, table `_SWITCHES` as in `icon_tegen_aerosol` (B: the five-field class of `icon_switches`) | A | A | A | A |
+| C2 | soil moisture: power 0.68 of the C1 positive part (B: another bridge) | A | A | A | A |
+| C3 | dust threshold: positive part of u*^2 - ut^2, no power where it is 0 (B: on the flux) | A | A | A | A |
+| C4 | snow: band 1 % of 1 + 20 h | A | A | A | A |
+| C5 | emission caps and fire climatology smoothed too, although prescribed: an inversion would adjust them (B: exact) | A | A | A | A |
+| C6 | the two inner MAX(0, .) of the nucleation kept at every width (B: left out at the default) | A | A | A | A |
+| C7 | smallest critical concentration: pairwise, in ICON's order (B: one soft minimum) | A | A | A | A |
+| C8 | floor: band relative to both operands (B: to the size of the washout, which moves values by several per cent of the floor) | A | A | A | A |
+| C9 | diffusion: band 1 % of the terms; all terms 0: ICON's derivative | A | A | A | A |
+| C10 | `calc_ustar` gets this config's limiter width (B: hard) | A | A | A | A |
+| C11 | NaN passes at the default where ICON hides it (B: hide it) | A | A | A | A |
+| C12 | inputs outside the masks set to 0 at every width (B: the caller's duty) | A | A | A | A |
+| C13 | gap table: each switch alone and all, bank and planted columns, hard port as reference, which must be within 1e-12 of ICON (B: new compiled fixtures) | A | A | A | A |
+| C14 | gradient test: check_grads order 2, both modes, mid-band, step 1e-4, tolerances 1e-5, output scaled to slope 1 | A | A | B: scale the input to the band width too | A, and done as codex asked: the variable is the position in the band |
+| C15 | every float field excluded from training, with a reason (B: bounds and tiers now) | A | A | A | A |
+| C16 | `calc_hsnow_fac`, `calc_aerosol_dust_mflux_kok2014` get the config first | A | A | A | A |
+| C17 | file names | A | A | A | A |
+| D1 | recorded gaps: absolute on the bank (dust emission in ug/m^2/s), relative on the planted columns; rtol 1e-6, atol 1e-12, same non-zero columns | A | A | A | A |
+| D2 | gradient test settings of C14 with the position in the band as variable; the slope differs from the hard form's by more than 10 % | A | A | A | A |
+| D3 | derivative by every input of nine banked cases (86 pairs): random relative changes (seed 5), step 1e-6, tolerances 1e-5 | A | A | A | A |
+| D4 | left out of "all derivatives finite": NaN inputs, plant cover above 0.9967 | A | A | A | A |
+| D5 | garbage NaN, 1, -9.99e33 outside the masks: bytes equal, derivative 0; winds below 1 m/s set to 1 m/s for the hard dust case | A | A | A | A |
+| D6 | the NaN columns that ICON hides are listed by name | A | A | A | A |
+| D7 | bounds compared exactly | A | A | A | A |
+| D8 | base states and positions of the planted columns; refuse if another switch acts | A | A | A | A |
+| D9 | JSON flags: `differentiable` false for `get_time_weights` and `init_aerosol_dust_aod_source` | A | A | A | A |
+| E1 | recorded gaps against the formulas of the smooth forms, 1e-10 absolute (asked for by GLM in C2) | A | A | A | A |
+| E2 | second width 0.02: more than 1.5 times as far from the hard form (asked for by codex in C2) | A | A | A | A |
+| E3 | NaN temperature: no nucleation at the default, pinned by a test (B: let it through) | A | A | A | A |
+
+The voters' extra remarks: codex, the power 0.68 of a masked 0 still forms 0 times infinity in the derivative: the port masks the base of the power, and a test fails without it. GLM, a hard switch may be left inside `rel_hum`: it has none. GLM, a negative exponent e
+in (u*/ut)^e would be infinite at calm: refuted for the hard form (e is at least about 0.9, because the standardised threshold is at least 0.244 m/s for a moisture and roughness correction of at least 1), and at the default the power is not taken there.
+
+UNASKED: none.
+
 ## Review of the port, stage B
 
 Round 1 on `0125a17a85`: GLM SHIP ("No BUG"), codex FIX (job 11942456; "no arithmetic or argument-order mismatch for valid bank inputs").
@@ -349,33 +437,32 @@ copy did not touch.
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
 job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_2d_aerosol_sources/`. Scripts there: `cmp.sh <tag> <flags>` submits `compare_port.py` on the job tree's head,
-`break_tests.py <tree>` breaks the port for the non-comparison tests (throwaway tree only), `oracle.sh` rebuilds the oracle.
+`break_tests.py <tree>` and `break_smooth.py <tree>` break the port for the tests of stages B and C (throwaway tree only), `oracle.sh` rebuilds the oracle.
 
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
-on `05a35fb330`. Three review rounds of the harness, both SHIP.
+on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage B done:
+Stage C done. The module is unchanged since `4041f507a0`, the test of the smooth default since `0f0d53195f`, the oracle test since `e54f71d035`; later commits change this file only.
 
-| job (logs `cmp_*_dd21a751c2.log`, `test_dd21a751c2.log`) | what it did on `dd21a751c2` | decisive log line |
+| job (logs end in the commit) | what it did | decisive log line |
 |---|---|---|
-| 11942828, 11942829 | port against the bank, eager and jit | `RESULT port-vs-oracle hard, jit=False: 89 arrays of 32 files, 89 BITWISE, 0 differ`; the same with `jit=True` |
-| 11942830 | controls | `RESULT mutants 17 of 17 caught in exactly the expected files` |
-| 11942831 | operand order, one site at a time | `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
-| 11942832, 11942833 | as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
-| 11942834 | the test file, numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `38 passed` |
+| 11943159, 11943160 on `0f0d53195f` | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
+| 11943114, 11943115 on `4041f507a0` | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
+| 11943116, 11943117 on `4041f507a0` | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
+| 11943118 on `4041f507a0` | gap table; the same bytes as the table of job 11942998 | `RESULT all-hard port with XLA's functions: within 3.7e-16 of compiled ICON`; `RESULT un-jitted equals jitted, all switches smooth: BITWISE (19 cases)` |
+| 11943167, 11943168, 11943169 on `0f0d53195f` | the tests of the smooth default in three parts, numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `95 passed`, `86 passed`, `59 passed` (240 tests) |
+| 11943245 on `e54f71d035` | the oracle test file, AVX-512 loops off | `INDICATOR ... = 0.350248`; `38 passed` |
+| 11943244 on `e54f71d035` | both files in one process, ordinary run | `278 passed` |
+| 11943157 on `0f0d53195f` | `break_smooth.py`: 12 switches made hard, 15 other single breaks | `RESULT 27 of 27 breaks noticed` |
+| 11943166 on `0f0d53195f` | the rule checks of the brief and `test_param_collector.py` | `1 failed, 15733 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
+| 11943121 on `4041f507a0` | `tests/atmosphere` collected in one process | `12769/12823 tests collected`, no error |
 
-Commits after `dd21a751c2` change this file only. Collecting `tests/atmosphere` in one process works (job 11942549 on `fa7a626e39`: 12530 tests collected, no error). The repairs of the comparison tool and of the
-float32 test after the second reviews were not shown to the reviewers again; stage D reviews the whole.
-
-Next, stage C (smooth default, tests, records):
-1. Switches on traced state: the 14 MAX / MIN call sites (`compare_port.py --sites` lists them) and the friction-velocity floor inside `calc_ustar` (its widths are fields of `IconNwpUtilPhysConfig`; `_util_config` passes the
-   hard limit now). `wgrav - wgravt` to the power 0.68 has an infinite slope at 0 and needs one smooth function of both.
-2. State-independent: tile, land and open-water masks, tables, switches, season numbers.
-3. A tile outside `tile_mask` can hold anything, plant cover 1 included: its derivative must not reach the sum (`where` after the source).
-4. `__physics_contract__` and `__param_spec__` are missing: `test_physics_contracts` and `test_param_specs` are red for this module until then (job 11942458: 3 failed, 15677 passed; the third is
-   `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch). A new entry of `param_collector.SPEC_MODULES` goes directly after `legoesm.atmosphere.physics.microphysics.prognostic_aerosol`.
-5. `MUTANTS` in `compare_port.py` replace pieces of the port's text: a change of those lines needs the same change there (the script stops if a piece is not found exactly once).
-6. The flags in `docs/icon_port/schemes/nwp_2d_aerosol_sources.json` are still false; stage C sets them.
+Next, stage D (adversarial review by codex and GLM, then the pull request). To know:
+1. Nothing of stage C has been reviewed yet, only voted on. The repairs of the comparison tool and of the float32 test after the last reviews of stage B were not shown to the reviewers again either.
+2. `MUTANTS` in `compare_port.py` and `break_smooth.py` replace pieces of the port's text: a change of those lines needs the same change there (both stop if a piece is not found exactly once).
+3. `test_a_new_date_needs_no_new_compilation` counted entries of JAX's compilation cache and failed when it ran after the 240 other tests in one process (job 11943165: 0 entries, JAX drops old ones); it counts traces since `e54f71d035`.
+4. `port/smooth_gaps.py` avoids `.at[0, i].set(x)`: XLA crashed when it compiled that scatter under the fixed flags (jobs 11942966, 11942981).
+5. The entry in `param_collector.SPEC_MODULES` stands directly after `prognostic_aerosol`, as the coordinator asked; it is the only existing file this branch changes.
 
 Open votes: none. OPEN FOR COORDINATOR:
 - The four "later unit" rows of `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json` are carried by this scheme now; the old file is unchanged.
