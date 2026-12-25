@@ -1,64 +1,94 @@
-  census moist :1147 nominal height - 3000 m [below, tie, above]: [59, 0, 101]  (required arms [0, 2])
+  census moist :1147 nominal height < 3000 m on the way up [yes, no: leave the loop]: [59, 4]
   census moist :1326 MAX(clc, clct) [layer smaller, tie, layer larger]: [5428, 3051, 409]
   census moist :1330 MAX(eps_clc, clc) [below, tie, above]: [6879, 24, 1985]
-  census moist :1329 MIN(exp, ratio) [exp smaller, tie, ratio smaller]: [1629, 24, 7235]
+  census moist :1330 MIN(exp, ratio) [exp smaller, tie, ratio smaller]: [1629, 24, 7235]
   census moist :1336 class of the level [high, middle, low]: [2701, 2982, 3205]
   census moist :1337 MAX(clc, high cover) [layer smaller, tie, layer larger]: [1062, 1450, 189]
   census moist :1343 MAX(clc, middle cover) [layer smaller, tie, layer larger]: [741, 1989, 252]
   census moist :1349 MAX(clc, low cover) [layer smaller, tie, layer larger]: [646, 2329, 230]
   census moist :1364 fr_land + fr_lake > 0 [no, yes]: [92, 276]
-  census moist :1366 MAX(eps_clc, low cover) [below, tie, above]: [240, 8, 120]  (required arms [0, 2])
-  census moist :1365 MIN(factor x cover, power) of low cover [factor arm, tie, power arm]: [279, 0, 89]  (required arms [0, 2])
-  census moist :1368 MAX(eps_clc, middle cover) [below, tie, above]: [206, 8, 154]  (required arms [0, 2])
-  census moist :1367 MIN(factor x cover, power) of middle cover [factor arm, tie, power arm]: [249, 0, 119]  (required arms [0, 2])
-  census moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]: [65, 24, 279]  (required arms [0, 2])
+  census moist :1366 MAX(eps_clc, low cover) [below, tie, above]: [240, 8, 120]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1366 MIN(factor x cover, power) of low cover [factor arm, tie, power arm]: [279, 0, 89]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1368 MAX(eps_clc, middle cover) [below, tie, above]: [206, 8, 154]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1368 MIN(factor x cover, power) of middle cover [factor arm, tie, power arm]: [249, 0, 119]  (required arms [0, 2]: no designed input hits the exact tie)
+  census moist :1370 MAX(eps_clc, sum of the three) [below, tie, above]: [65, 24, 279]  (required arms [0, 2]: no designed input hits the exact tie)
   census moist :1371 MAX(0.05, clct) [below, tie, above]: [141, 12, 215]
-  census moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]: [277, 50, 41]  (required arms [0, 2])
-  census calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]: [300, 3, 0]  (required arms [0, 1])
-  census calcmod :2052 depth - 700 hPa [below, tie, above]: [300, 1, 2]
-  census calcmod :2077 clc >= 0.5 [below, tie, above]: [6863, 4, 639]
-  census calcmod :2103 iclbas [no base, lowest level, inside]: [186, 26, 91]
-  census calcmod :2111 MAX(0.001, step) [below, tie, above]: [2, 0, 89]  (required arms [0, 2])
-  census calcmod :2147 base pressure - 200 hPa [below, tie, above]: [204, 1, 98]
-  census calcmod :2149 base pressure - 600 hPa [below, tie, above]: [238, 2, 63]
-  census output :1591 locum [no, yes]: [132, 96]
-  census output :1597 convective depth - 100 m [below, tie, above]: [16, 3, 77]
-  census output :1634 zbuoy in a rising parcel [< 0, == 0, > 0]: [203, 3, 445]
-  census output :1634 zcond in a buoyant parcel [< 0, == 0, > 0]: [435, 0, 10]  (required arms [0, 2])
-  census output :1645 dry-convective top found [no, yes]: [130, 98]
-  census output :1646 MIN(top, surface + 3000 m) [top, tie, cap]: [86, 0, 12]  (required arms [0, 2])
-  census output :1648 hbas_con /= -500 where a dry top was found [undefined, defined]: [50, 48]
-  census output :1649 MIN(dry top, convective base) [dry top, tie, base]: [39, 0, 9]  (required arms [0, 2])
-  census output :1653 MIN(0, surface height) without dry convection [below 0, 0, above]: [21, 84, 25]
-  census output :1677 freezing crossings in the column [0, 1, > 1]: [133, 116, 3]
-  census output :1677 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]: [3882, 3, 122]
-  census output :1677 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]: [125, 3, 1499]
-  census output :1686 itype_hzerocl = 1: column without a crossing [no, yes]: [67, 49]
-  census output :1776 MAX(1e-6, u**2 + v**2) [below, tie, above]: [66, 0, 3834]  (required arms [0, 2])
-  census output :1778 Ri - 0.28 [below, tie, above]: [1499, 3, 2398]
-  census output :1779 crossings of 0.28 in the column [0, 1, > 1]: [102, 92, 10]
-  census output :1783 Ri at the start level <= 0.28 [no, yes]: [99, 105]
-  census output :1686 itype_hzerocl = 2: column without a crossing [no, yes]: [26, 42]
-  census output :1686 itype_hzerocl = 3: column without a crossing [no, yes]: [26, 42]
-  census output :1699 MAX(0, extrapolated height) [< 0, tie, > 0]: [22, 0, 20]  (required arms [0, 2])
-  census gusts :1029 mask - 0.25 [< 0, tie, > 0]: [35, 14, 105]
-  census gusts :1029 MIN(1, .) [below, tie, above]: [112, 28, 14]
+  census moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]: [277, 50, 41]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1218 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [128, 873, 147]
+  census overlap1 :1218 MIN(clc(k-1), 1 - eps) [below, tie, above]: [1118, 0, 30]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1227 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [107, 0, 65]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1239 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [204, 2073, 203]
+  census overlap1 :1239 MIN(clc(k-1), 1 - eps) [below, tie, above]: [2412, 0, 68]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1249 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [57, 0, 115]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1262 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [105, 870, 105]
+  census overlap1 :1262 MIN(clc(k-1), 1 - eps) [below, tie, above]: [1048, 0, 32]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1272 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [110, 0, 62]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1286 MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]: [76, 897, 83]
+  census overlap1 :1286 MIN(clc(k-1), 1 - eps) [below, tie, above]: [1028, 0, 28]  (required arms [0, 2]: no designed input hits the exact tie)
+  census overlap1 :1295 MAX(0, 1 - clear - eps) [< 0, tie, > 0]: [128, 0, 44]  (required arms [0, 2]: no designed input hits the exact tie)
+  census calcmod :2052 MIN(1, depth / 700 hPa) [below, tie, above]: [352, 3, 0]  (required arms [0, 1]: no designed input hits the exact tie)
+  census calcmod :2052 depth - 700 hPa [below, tie, above]: [352, 1, 2]
+  census calcmod :2077 clc >= 0.5 [below, tie, above]: [7487, 4, 639]
+  census calcmod :2103 iclbas [no base, lowest level, inside]: [238, 26, 91]
+  census calcmod :2113 MAX(0.001, step) [below, tie, above]: [2, 0, 89]  (required arms [0, 2]: no designed input hits the exact tie)
+  census calcmod :2122 MAX(cover so far, clc) [layer smaller, tie, layer larger]: [5423, 1675, 1032]
+  census calcmod :2151 MAX(0, COS(angle)) [< 0, tie, > 0]: [0, 0, 34]  (required arms [2]: the angle lies in (0, pi / 2] and COS of the double pi / 2 is 6e-17 > 0)
+  census calcmod :2147 base pressure - 200 hPa [below, tie, above]: [256, 1, 98]
+  census calcmod :2149 base pressure - 600 hPa [below, tie, above]: [290, 2, 63]
+  census output :1591 locum [no, yes]: [176, 104]
+  census output :1597 convective depth - 100 m [below, tie, above]: [18, 4, 82]
+  census output :1634 zbuoy in a rising parcel [< 0, == 0, > 0]: [248, 4, 514]
+  census output :1634 zcond in a buoyant parcel [< 0, == 0, > 0]: [498, 0, 16]  (required arms [0, 2]: no designed input hits the exact tie)
+  census output :1645 dry-convective top found [no, yes]: [169, 111]
+  census output :1647 MIN(top, surface + 3000 m) [top, tie, cap]: [99, 0, 12]  (required arms [0, 2]: no designed input hits the exact tie)
+  census output :1648 hbas_con /= -500 where a dry top was found [undefined, defined]: [61, 50]
+  census output :1650 MIN(dry top, convective base) [dry top, tie, base]: [40, 0, 10]  (required arms [0, 2]: no designed input hits the exact tie)
+  census output :1653 MIN(0, surface height) without dry convection [below 0, 0, above]: [24, 116, 29]
+  census output :1677 freezing crossings in the column [0, 1, > 1]: [180, 120, 4]
+  census output :1677 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]: [4071, 4, 120]
+  census output :1677 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]: [124, 4, 876]
+  census output :1686 itype_hzerocl = 1: column without a crossing [no, yes]: [72, 92]
+  census output :1776 MAX(1e-6, u**2 + v**2) [below, tie, above]: [88, 0, 4384]  (required arms [0, 2]: no designed input hits the exact tie)
+  census output :1778 Ri - 0.28 [below, tie, above]: [1999, 4, 2469]
+  census output :1779 crossings of 0.28 in the column [0, 1, > 1]: [144, 99, 13]
+  census output :1783 Ri at the start level <= 0.28 [no, yes]: [108, 148]
+  census output :1686 itype_hzerocl = 2: column without a crossing [no, yes]: [26, 44]
+  census output :1686 itype_hzerocl = 3: column without a crossing [no, yes]: [26, 44]
+  census output :1700 MAX(0, extrapolated height) [< 0, tie, > 0]: [22, 0, 22]  (required arms [0, 2]: no designed input hits the exact tie)
+  census gusts :977 MAX(1e-6, time since the reset) [below, tie, above]: [1, 0, 8]  (required arms [0, 2]: no designed input hits the exact tie)
+  census gusts :1029 mask - 0.25 [< 0, tie, > 0]: [35, 14, 119]
+  census gusts :1029 MIN(1, .) [below, tie, above]: [112, 42, 14]
   census gusts :1013 inwp_sso [off, on]: [2, 5]
-  census gusts :1017 ktop_envel < nlev [no, yes]: [21, 133]
+  census gusts :1017 ktop_envel < nlev [no, yes]: [35, 133]
   census gusts :980 interval completed [no, yes]: [3, 4]
   census gusts :1050 tune_gustlim_fac > 0 [no, yes]: [1, 3]
-  census gusts :1053 MAX(0, 30 - ff) [ff > 30, tie, ff < 30]: [20, 8, 38]
-  census gusts :1053 MIN(1, (30 - ff) / 15) [below, tie, above]: [45, 8, 13]
+  census util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]: [0, 96, 0]  (required arms [1]: calc_filtered_gusts hands over the lowest-level wind twice (:1045-1047), so the difference is exactly 0)
+  census util :125 MAX(tcm, 5e-4) [below, tie, above]: [28, 18, 50]
+  census util :103 MIN(2, 0.2 (ff - offset)) [below, tie, above]: [45, 0, 51]  (required arms [0, 2]: no designed input hits the exact tie)
+  census util :103 MAX(0, .) [< 0, tie, > 0]: [4, 0, 92]  (required arms [0, 2]: no designed input hits the exact tie)
+  census util :105 MIN(1, 2 - gust / limit) [below, tie, above]: [12, 0, 84]  (required arms [0, 2]: no designed input hits the exact tie)
+  census util :105 MAX(0, .) [< 0, tie, > 0]: [8, 0, 88]  (required arms [0, 2]: no designed input hits the exact tie)
+  census gusts :1053 MAX(0, 30 - ff) [ff > 30, tie, ff < 30]: [25, 8, 39]
+  census gusts :1053 MIN(1, (30 - ff) / 15) [below, tie, above]: [50, 8, 14]
+  census gs_tke :3151 MAX(1e-6, time since the reset) [below, tie, above]: [1, 0, 5]  (required arms [0, 2]: no designed input hits the exact tie)
   census gs_tke :3154 interval completed [no, yes]: [3, 1]
-  census stat :342 MAX(gust10, dyn + con) [old, tie, new]: [162, 18, 252]
+  census stat :167 MAX(1e-6, p_sim_time) [below, tie, above]: [1, 1, 10]
+  census stat :170 MAX(1e-6, p_sim_time) [below, tie, above]: [1, 1, 10]
+  census stat :343 MAX(gust10, dyn + con) [old, tie, new]: [162, 18, 252]
   census stat :471 MAX(tilemax, tmax_2m) [old, tie, new]: [196, 7, 133]
   census stat :472 MIN(tilemin, tmin_2m) [new, tie, old]: [98, 7, 231]
-  census stat :632, :846 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [62, 21, 253]
+  census stat :634 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [29, 12, 151]
+  census stat :848 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [33, 9, 102]
   census stat :369 MAX(tot_pr_max, rate) [old, tie, new]: [36, 2, 58]
   census stat :379 MAX(kef_hail_max_s, flux) [old, tie, new]: [56, 2, 38]
   census stat :400 t_2m - (tmelt - 0.5) [below, tie, above]: [36, 2, 58]
-  census stat :400 MIN(t_s, t_g) [t_s, tie, t_g]: [38, 6, 52]
-  census stat :400 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]: [50, 4, 42]
+  census stat :401 MIN(t_s, t_g) [t_s, tie, t_g]: [38, 6, 52]
+  census stat :401 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]: [50, 4, 42]
   census stat :401 t_2m <= tmelt and t_g <= tmelt where the first two tests fail [no, yes]: [26, 2]
-  census gusts :1054 MIN(gust, limit) [limit, gust]: [19, 3]
-RESULT census fix_oracle: 63 sites (expected 63); sites with a required arm never taken: none
+  census stat :675 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [10, 3, 35]
+  census stat :680 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [9, 3, 36]
+  census stat :888 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [8, 3, 37]
+  census stat :893 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]: [11, 3, 34]
+  census gusts :1054 MIN(gust, limit) [limit, gust]: [22, 2]
+RESULT census fix_oracle: 92 sites (expected 92); sites with a required arm never taken: none
+RESULT census against the compiled code: 50 source lines with a MIN / MAX; never run by decision (coverage.txt): [('atm_phy_nwp/mo_util_phys.f90', '95')]; without a census site: none
