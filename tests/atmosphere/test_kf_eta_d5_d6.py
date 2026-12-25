@@ -169,7 +169,8 @@ def test_fixture_water_and_energy(mode, arm):
     args[7] = jnp.asarray(fx[f"rhoe_{_meta(fx, arm)['cs']}_bu"])
     water, scale, energy, bound = _budgets(o, args)
     assert np.all(np.abs(water) <= 1e-9 * scale)
-    print("BUDGET", mode, arm, json.dumps(dict(water=water.tolist(), energy_Wm2=energy.tolist(),
+    print("BUDGET", mode, arm, json.dumps(dict(water=water.tolist(), water_scale=scale.tolist(),
+                                         energy_Wm2=energy.tolist(),
                                          energy_bound_Wm2=bound.tolist(),
                                          cbh=np.asarray(o["cbh_kft"]).tolist(),
                                          shear=np.asarray(o["shear_speed_difference"]).tolist())))
@@ -181,6 +182,7 @@ def test_cost_32_columns():
     a = _args(fx)
     # Repeat existing fixture columns cyclically; identical arrays in all arms.
     a = [jnp.take(x, jnp.arange(32) % x.shape[0], axis=0) for x in a]
+    assert a[2].dtype == jnp.float64
     results = {}
     for name, sm in (("hard", kfe.KF_HARD), ("previous", _PREVIOUS), ("default", _DEFAULT)):
         def loss(temp):
@@ -204,9 +206,13 @@ def test_cost_32_columns():
                 compile_s=compile_s, median_s=float(np.median(elapsed)),
                 samples_s=elapsed, nonfinite=nonfinite)
         jax.clear_caches()
-    print("COST_CPU_FP64_32", json.dumps(results))
+    record = dict(provenance={**_provenance(), "metric": "synchronized median seconds",
+                              "ncol": 32, "repeats": 5, "dtype": str(a[2].dtype),
+                              "requested_backend": os.environ.get("JAX_PLATFORMS"),
+                              "node": os.environ.get("SLURMD_NODENAME")}, timings=results)
+    print("COST_CPU_FP64_32", json.dumps(record))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
-        Path(dest, "cost.json").write_text(json.dumps(results, indent=2) + "\n")
+        Path(dest, "cost.json").write_text(json.dumps(record, indent=2) + "\n")
     assert all(r["nonfinite"] == 0 for r in results.values()), results
 
 
@@ -322,10 +328,13 @@ def test_band_column_search(band):
     gaps = {k: float(jnp.max(jnp.abs(o[k] - old[k]))) for k in _OUT + ("pratec", "peff")}
     w, ws, e, eb = _budgets(o, a)
     ow, ows, oe, oeb = _budgets(old, a)
-    result = dict(provenance=_provenance(), actual=actual, target=target, gaps=gaps,
+    provenance = {**_provenance(), "metric": "max over levels of |default - previous|"}
+    result = dict(provenance=provenance, actual=actual, target=target, gaps=gaps,
                   peff=float(o["peff"][0]), previous_peff=float(old["peff"][0]),
-                  water=w.tolist(), energy_Wm2=e.tolist(), energy_bound_Wm2=eb.tolist(),
-                  previous_water=ow.tolist(), previous_energy_Wm2=oe.tolist())
+                  water=w.tolist(), water_scale=ws.tolist(),
+                  energy_Wm2=e.tolist(), energy_bound_Wm2=eb.tolist(),
+                  previous_water=ow.tolist(), previous_water_scale=ows.tolist(),
+                  previous_energy_Wm2=oe.tolist())
     print("BAND_BUDGET", band, json.dumps(result))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
         Path(dest, f"band_{band}.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -336,6 +345,7 @@ def test_band_column_search(band):
     records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
     assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
     assert records["provenance"]["widths"] == _DEFAULT._asdict()
+    assert records["provenance"]["metric"] == provenance["metric"]
     for k, want in records["gaps"][band].items():
         np.testing.assert_allclose(gaps[k], want, rtol=1e-6, atol=1e-12)
     assert np.all(np.abs(e) <= eb), (band, e, eb)

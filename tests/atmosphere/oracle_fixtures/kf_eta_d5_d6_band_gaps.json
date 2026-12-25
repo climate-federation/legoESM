@@ -47,19 +47,19 @@
       "cbh_splice_width_kft": 0.1
     },
     "x64": true,
-    "generated_at_commit": "914266712edf09eeee197b53a9231c22eeb6fd01",
-    "metric": "max over levels of |port - WRF oracle|"
+    "generated_at_commit": "73dbdbebf0dc95e76a304c0584c6c57c2c7ee134",
+    "metric": "max over levels of |default - previous|"
   },
   "gaps": {
     "D5": {
-      "dtdt": 1.5790049389535765e-16,
-      "dqdt": 8.92031572577185e-21,
-      "dqcdt": 1.61465655570351e-21,
+      "dtdt": 2.684281291166768e-16,
+      "dqdt": 2.898440866385809e-21,
+      "dqcdt": 4.830734777309682e-22,
       "dqrdt": 0.0,
       "dqidt": 0.0,
       "dqsdt": 0.0,
-      "pratec": 1.1546753136970622e-17,
-      "peff": 0.0
+      "pratec": 3.279711571768651e-18,
+      "peff": 0.2794309854004047
     },
     "D6-low": {
       "dtdt": 2.3686429337019255e-17,
@@ -81,5 +81,10 @@
       "pratec": 2.7172816947917955e-18,
       "peff": 0.0004034961344491217
     }
+  },
+  "case_commits": {
+    "D5": "73dbdbebf0dc95e76a304c0584c6c57c2c7ee134",
+    "D6-low": "914266712edf09eeee197b53a9231c22eeb6fd01",
+    "D6-high": "914266712edf09eeee197b53a9231c22eeb6fd01"
   }
 }
