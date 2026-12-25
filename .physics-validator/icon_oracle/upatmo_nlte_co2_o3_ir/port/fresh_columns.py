@@ -9,6 +9,7 @@ of ICON's result moved by one unit in the last place (an index by 1) must be see
 every array is bitwise equal and every moved one is seen.
 """
 import importlib.util
+import os
 import pathlib
 import sys
 
@@ -29,6 +30,7 @@ def main(library, draws=5):
     draws = int(draws)
     if draws < 1:
         raise SystemExit("DRAWS must be at least 1")
+    print(f"provenance: {library} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r}")
     lib, port = oracle.load(library), cp.load_port()
     constants = oracle.constants(lib)
     good = total = rows = seen = 0

@@ -39,7 +39,7 @@ def test_hard_form_is_icon_bit_for_bit_and_planted_faults_are_noticed():
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert "RESULT hard port: 22 cases, 77/77 arrays bitwise" in r.stdout
-    assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} noticed; not noticed: none" in r.stdout
+    assert "RESULT mutants: 22/22 noticed; not noticed: none" in r.stdout
 
 
 def test_shipped_tables_are_the_compiled_arrays():

@@ -36,9 +36,10 @@ at its default, per case and column in ``tests/atmosphere/icon_upatmo_nlte_smoot
   switches hard.
 
 Not smoothed, the value is continuous and only the slope jumps: the nodes and the clamped ends of the linear
-interpolations, among them the changes of formula at x = 12.5 and 16.5, where both formulas give the same value.  Two
-tests on x = 9.25 (this level, the model top) are hard too; the far-infrared weight and its slope are 0 there.
-A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0).
+interpolations, among them a model top that passes x = 16.5 and the changes of formula at x = 12.5 and 16.5, where both
+formulas give the same value.  Two tests on x = 9.25 (this level, the model top) are hard too; the far-infrared weight
+and its slope are 0 there.  A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0);
+where the scheme uses it, the interpolated amount beside it is 0 or NaN as in ICON, and derivatives can be NaN.
 
 Pressure and CO2 column must increase strictly downward.  Where ICON has no defined result:
 

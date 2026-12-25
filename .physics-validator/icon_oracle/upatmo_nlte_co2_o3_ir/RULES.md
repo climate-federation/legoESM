@@ -1,6 +1,6 @@
 # ICON non-LTE infrared cooling by CO2 and O3, near-infrared heating by CO2 - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done** (compiled oracle, banked fixtures, controls; JAX port, bitwise in its hard limit; smooth differentiable default with recorded gaps). Not wired to any model.
+Status: **stages A, B and C done** (compiled oracle, banked fixtures, controls; JAX port, bitwise in its hard limit; smooth differentiable default with recorded gaps); adversarial review of the whole branch: "Stage D". Not wired to any model.
 
 Said of the oracle builds, "bitwise" means equal bytes, without any condition.
 
@@ -487,6 +487,59 @@ their programs have been the same since `5b9362325b`, apart from one comment and
 | 11943879, 11943880 | `5b9362325b` | rule checks of the brief, bounds and collector: `1 failed, 15709 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]` (on main too); `tests/atmosphere` collects without an error |
 | 11943996, 11943997 | `69e0f3bb8e` | the last run of the tests: smooth `88 passed`, hard limit `8 passed` |
 
+## Stage D: review of the whole branch
+
+New evidence: `port/fresh_columns.py` runs the 21 cases other than `tables` with 5 other draws of random numbers through the compiled library and the port's hard limit (6945 rows: columns, calls of the interpolations): 200 of 200 arrays bitwise under the
+fixed XLA flags with glibc's `exp` and `log`. Its control moves one value of every ICON array by one unit in the last place; all 200 are seen. It needs the library of an oracle job, so it is not in the test suite.
+
+### Votes of stage D
+
+Claude / GLM / codex. F with the first check (`reviewD1_*`, codex job 11944511, GLM request `reviewD1b_2`); G after codex's findings of that check: GLM voted in the same request, codex's vote is what its finding asked for.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| F1 test settings that no earlier ballot named: the day / night gradient test looks at the level nearest x = 9; the two whole columns reach x > 17; slack 1e-12 on the bound 0.0025 of the weight test; the cases of the as-shipped test (`heat_deep`, `heat_gas`, `heat_bands`, `nir`, `matrix`, `recurrence`, `escape`); refused widths -0.01, 1.5, 1.5, 0.26, NaN, True; sizes of the planted faults (flux 0.1 %, Einstein coefficient 1e-9, temperature 1e-6 under jit, x in half precision, defaults 10 % wider) (A) | A | A | A | A |
+| F2 NaN pressure: long-wave factor NaN at the default, 0 at the hard limit as ICON's compiled MIN gives (A); 0 at the default too (B) | A | A | A | A |
+| F3 `port/fresh_columns.py` as described, run by hand (A); leave it out (B) | A | A | A | A |
+| F4 both test files, about 8 minutes, stay in the normal ICON workflow (A); mark parts slow (B) | A | A | A | A |
+| F5 this file lists every review round that asked for a change; the verdicts of the last round are named in the pull request, since writing them here would make a new head (A) | A | A | A | A |
+| G1 dark column with a CO2 of 0 between x = 2 and 9: ln CO2 is replaced by 0 there before the near-infrared routine, tested on column 5 of `heat_deep` without CO2 at 3 < x < 4, both precisions, heating equal bit for bit to that of the full column (A); only documented (B) | A | A | A | A |
+| G2 two grid points with exactly the same CO2 column, log(0): a precondition in the docstring (A); guards in the code too (B) | A | A | B | A |
+
+### Checks of stage D
+
+Check D1: codex on `853077b547` (job 11944511) **FIX**; GLM on `521505293f`, which has the answers to codex's findings (requests `reviewD1a_2` for the module, `reviewD1b_2` for the tests), **SHIP** twice.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) dark column, CO2 of 0 beside a grid point of the near-infrared part: ICON skips this part, the port masks it, but its derivative is NaN | true: the new test fails in both precisions without the fix (planted fault "CO2 of a dark column kept", job 11944555); vote G1 |
+| codex 2 (BUG) `fresh_columns.py` counted the index array as seen without moving it | true, moved by 1 now |
+| codex 3 (RISK) `fresh_columns.py` with 0 draws would pass | refused now |
+| codex 4 (RISK) equal CO2 columns at two grid points: log(0), derivative not finite | true; needs a column that does not increase downward, or a model top that has exactly the tabulated 6e13; precondition in the docstring, vote G2 |
+| codex 5 (NIT) 455 levels between x = 9.25 and 10.57 without those of `heat_bands` | 485, corrected |
+| codex 6 (NIT) H3 "no result is NaN" forgets `heat_probe` | corrected |
+| codex 7 (NIT) the compiled MAX is `MAX(0, v)` | corrected |
+| codex 8 (NIT) the parameter collector imports the module | said |
+| GLM 1 (RISK) nothing enforces that the O3 coefficients behind `so3(46:) = 0` are 0 | does not hold: `compare_port.py` stops if one is not (vote B14), and it runs with the tests on the file the port reads |
+| GLM 2 (RISK) a gas of 0 at a level the scheme uses: the value beside it can be finite while the derivative is NaN, the docstring did not say so | said |
+| GLM 3 (NIT) `sunlit` also works with a weight between 0 and 1 | the documented input is a bool, no change |
+| GLM 4 (NIT) slope jump when the model top passes x = 16.5 | was in this file, now in the docstring too |
+| GLM 5 (RISK) the newest planted fault had not run yet | it has: noticed, both precisions (job 11944555) |
+| GLM 6 (NIT) "all faults noticed" would pass with an empty list | 22 is written out |
+| GLM 7, 8 (NIT) `fresh_columns.py`: no line with the flags; an array of NaN only or of bool would stop it | prints library and flags; there is no such array |
+
+### Jobs of stage D
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11944082 to 11944087 | `81b61b25ba` | before the review: `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `22/22 noticed`; hard limit `8 passed`; smooth `88 passed`; rule checks `1 failed, 18613 passed, 3225 skipped` (`test_no_canonical_formula_reimpl[exner_potential_temperature]`, on main too) and `503 passed`; numpy's AVX-512 loops off (INDICATOR 0.350248) `96 passed`; `tests/atmosphere` collects without an error |
+| 11944552 | `521505293f` | `RESULT hard port: 22 cases, 77/77 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15` |
+| 11944553 | `521505293f` | `RESULT fresh inputs: 5 draws of 21 cases, 6945 rows, 200/200 arrays bitwise; control: 200/200 moved arrays seen` |
+| 11944554 | `521505293f` | both test files: `98 passed` |
+| 11944555 | `521505293f` | `RESULT every fault is noticed` (24 faults, 4 wider defaults) |
+
+After `521505293f` only the module's docstring, one assertion of the hard-limit test, one printed line of `fresh_columns.py` and this file changed.
+
 ## OPEN FOR COORDINATOR
 
 1. **Double counting.** The near-infrared part would act in every model of this repo above about 19 km; the standard short-wave schemes here (RRTMGP, ecRad) have CO2 near-infrared bands (from the scouting report, not measured here). ICON
@@ -496,21 +549,23 @@ their programs have been the same since `5b9362325b`, apart from one comment and
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A, B and C are done.** Next is stage D: adversarial review of the whole branch by codex and GLM, then the pull request (STAGES.md).
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`). **Stages A, B and C are done.** Stage D is done once `scope2/upatmo_nlte_co2_o3_ir/verdicts.txt` names the head with two SHIP and the pull request is open
+(`gh pr list --head feat/icon2-upatmo_nlte_co2_o3_ir`); if not, its last round is still to be settled (`reviewD*` there). Then comes stage E, the independent audit (STAGES.md); the coordinator merges.
 
 State: module `radiation/icon_upatmo_nlte.py` with `IconNlteConfig` (smooth by default) and `ICON_NLTE_HARD_LIMIT`; bank of 22 cases (npz files 1.0 MB); tests `tests/atmosphere/test_icon_upatmo_nlte_oracle.py` (hard limit, about 2 to 3 minutes)
-and `test_icon_upatmo_nlte_smooth.py` (about 6 minutes, 2 of them the gap table); contract, parameter record, `SPEC_MODULES` line; `docs/icon_port/schemes/upatmo_nlte_co2_o3_ir.json`. The decisive jobs are in the last lines of
-"Jobs of stage C".
+and `test_icon_upatmo_nlte_smooth.py` (about 6 minutes, 2 of them the gap table); contract, parameter record, `SPEC_MODULES` line; `docs/icon_port/schemes/upatmo_nlte_co2_o3_ir.json`. The decisive jobs are under
+"Jobs of stage D".
 
 To rerun, each as one Slurm job (`run.sbatch <job tree> <commit> "<command>"`, D = this directory, F = `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`):
 - hard limit: `F python D/port/compare_port.py D/banked --mutants`; `python D/port/compare_port.py D/banked --shipped` prints the differences of the module as it is;
 - gap table: `F python D/port/smooth_gaps.py D/banked <file.json>`; the stored table is this file copied to `tests/atmosphere/icon_upatmo_nlte_smooth_gaps.json`. To be made again whenever a smooth form or a width changes, with the reason;
 - planted faults for the smooth tests: `python D/port/smooth_mutants.py`;
+- hard limit on inputs outside the bank: `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64 F python D/port/fresh_columns.py <liboracle.so of an oracle job>`;
 - the oracle itself: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit> scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` (about 2 minutes). A new case makes its first run fail at the gate on the bank.
 `scope2/upatmo_nlte_co2_o3_ir/go2.sh "<message>" "<paths>" ["oracle"] "<command>" ...` commits, pushes, moves the job tree and submits one job per command.
 
-For stage D:
-- Known limits for the pull request: what ICON does not define ("Inputs ICON does not handle"), the UNCOVERED list, slope jumps at the interpolation nodes (kept, vote C1), the three items above for the coordinator.
+For the audit and for whoever wires it:
+- Known limits, as in the pull request: what ICON does not define ("Inputs ICON does not handle"), the UNCOVERED list, slope jumps at the interpolation nodes (kept, vote C1), the three items above for the coordinator.
 - "Bit for bit" holds at the hard limit, in fp64, with the fixed XLA flags and glibc's `exp` and `log`; the hard limit as shipped (XLA's `exp` and `log`)
   differs by at most 2.4e-15 of the largest value; the smooth default by the recorded gaps.
 - XLA's CPU compiler crashes (exit 139) under the comparison's flags on some loops of gathers; see the end of "Audit of the rules".
