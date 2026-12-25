@@ -39,9 +39,9 @@ MUTANTS = {
     "step_phi_single": ("icon_stoch_pattern_spectrum", "_sp(_exp(-(_wp(dtime) / _wp(tau) * setup.nstep)))",
                         "_exp(-(_sp(dtime) / tau * setup.nstep))"),
     "box_muller_pair": ("icon_box_muller", "_PI2 * second", "_PI2 * jnp.roll(second, 1, axis=-1)"),
-    "packing_halves": ("_normals", "return normals[:, modes.draw_real], normals[:, modes.draw_imag]",
-                       "return normals[:, modes.draw_imag], normals[:, modes.draw_real]"),
-    "packing_length": ("_modes", "k + nlen", "k + nlen - (0 if setup.fourier else 2 * first)"),
+    "packing_halves": ("_normals", "return jnp.concatenate(real, axis=1), jnp.concatenate(imag, axis=1)",
+                       "return jnp.concatenate(imag, axis=1), jnp.concatenate(real, axis=1)"),
+    "packing_length": ("_normals", "normals[:, start + nlen:start + nlen + used]", "normals[:, start + used:start + 2 * used]"),
     "skip_abs": ("icon_stoch_pattern_synthesis", "(real > _SKIP_THRESHOLD) | (imag > _SKIP_THRESHOLD)",
                  "(abs(real) > _SKIP_THRESHOLD) | (abs(imag) > _SKIP_THRESHOLD)"),
     "plm_index": ("icon_stoch_pattern_synthesis", "icon_plm_index(n, m)", "(icon_plm_index(n, m) + 1)"),
@@ -192,9 +192,8 @@ def run_sequence(name, z, bank, rep):
 def run_box_muller(name, z, rep):
     rep.array(f"{name}/normals", z["out_normals"], jax.jit(sp.icon_box_muller)(z["in_uniforms"]), finite=False)
     n = z["out_pack_real"].size                          # 2n numbers: n real, then n imaginary parts
-    setup = sp.IconStochPatternSetup(False, 1, 1, (1,), (1,), (n,), 0.0, None)
-    place = sp._Modes(None, None, None, np.arange(n), np.arange(n) + n)
-    real, imag = sp._normals(setup, place, z["in_pack_uniforms"][None])
+    setup = sp.IconStochPatternSetup(False, 1, 1, (10,), (13,), (n,), 0.0, None)        # degrees 10 to 13 have 50 modes
+    real, imag = sp._normals(setup, z["in_pack_uniforms"][None])
     rep.array(f"{name}/pack_real", z["out_pack_real"], real[0])
     rep.array(f"{name}/pack_imag", z["out_pack_imag"], imag[0])
 

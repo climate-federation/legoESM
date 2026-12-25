@@ -104,9 +104,11 @@ class IconStochPatternSetup(NamedTuple):
 
 
 class IconStochPatternSpectrum(NamedTuple):
-    phi: jax.Array                # [scale] correlation over one generator step
-    stationary: jax.Array         # [scale] 1 / sqrt(1 - phi**2)
-    amplitude: jax.Array          # [mode] sigma(n) or gcoeff(m, n)
+    """float32 ``[mode]``."""
+
+    phi: jax.Array                # correlation over one generator step
+    amplitude: jax.Array          # sigma(n) or gcoeff(m, n)
+    first: jax.Array              # amplitude of the first draw: amplitude / sqrt(1 - phi**2)
 
 
 class IconStochPatternCarry(NamedTuple):
@@ -133,19 +135,12 @@ class _Modes(NamedTuple):
     scale: np.ndarray
     n: np.ndarray
     m: np.ndarray
-    draw_real: np.ndarray         # place of the two normals in a pattern's draw
-    draw_imag: np.ndarray
 
 
 def _modes(setup):
-    rows, start = [], 0
-    for scale, (first, last, nlen) in enumerate(zip(setup.nstart, setup.nend, setup.nlen, strict=True)):
-        k = start
-        for n in range(first, last + 1):
-            for m in range(first, last + 1) if setup.fourier else range(n + 1):
-                rows.append((scale, n, m, k, k + nlen))
-                k += 1
-        start += 2 * nlen
+    rows = [(scale, n, m) for scale, (first, last) in enumerate(zip(setup.nstart, setup.nend, strict=True))
+            for n in range(first, last + 1)
+            for m in (range(first, last + 1) if setup.fourier else range(n + 1))]
     return _Modes(*np.array(rows, dtype=np.int32).reshape(-1, len(_Modes._fields)).T)
 
 
@@ -243,17 +238,19 @@ def icon_stoch_pattern_draws(setup):
 def icon_stoch_pattern_spectrum(setup, config, dtime):
     """Amplitudes and correlations for the fixed band of ``setup``; length scales, time scales, variances and
     ``dtime`` may be traced."""
-    phis, stationary, amplitude = [], [], []
+    phis, amplitudes, firsts = [], [], []
     for j, (first, last) in enumerate(zip(setup.nstart, setup.nend, strict=True)):
         kappa, tau, phi = _scale_parameters(config, j, dtime, setup.nstep, setup.reference_length_m)
         if setup.fourier:
-            amplitude.append(_fourier_spectrum(kappa, config.variance[j], phi, last))
+            amplitude = _fourier_spectrum(kappa, config.variance[j], phi, last)
         else:
             degree = _degree_spectrum(kappa, config.variance[j], phi)
-            amplitude.append(jnp.concatenate([jnp.broadcast_to(degree[n - 1], n + 1) for n in range(first, last + 1)]))
-        stationary.append(1 / jnp.sqrt(1 - phi * phi))
-        phis.append(_sp(_exp(-(_wp(dtime) / _wp(tau) * setup.nstep))))     # :386: in double, then rounded
-    return IconStochPatternSpectrum(jnp.stack(phis), jnp.stack(stationary), jnp.concatenate(amplitude))
+            amplitude = jnp.concatenate([jnp.broadcast_to(degree[n - 1], n + 1) for n in range(first, last + 1)])
+        phi_step = _sp(_exp(-(_wp(dtime) / _wp(tau) * setup.nstep)))       # :386: in double, then rounded
+        phis.append(jnp.broadcast_to(phi_step, amplitude.shape))
+        amplitudes.append(amplitude)
+        firsts.append(1 / jnp.sqrt(1 - phi * phi) * amplitude)             # :308, :320
+    return IconStochPatternSpectrum(*map(jnp.concatenate, (phis, amplitudes, firsts)))
 
 
 def icon_box_muller(uniforms):
@@ -266,13 +263,20 @@ def icon_box_muller(uniforms):
     return jnp.stack([radius * _cos(angle), radius * _sin(angle)], axis=-1).reshape(uniforms.shape)
 
 
-def _normals(setup, modes, uniforms):
-    """Real and imaginary normals [pattern, mode] (``get_complex_random_normals``, :536-546)."""
+def _normals(setup, uniforms):
+    """Real and imaginary normals ``[pattern, mode]`` (``get_complex_random_normals``, :536-546): per scale
+    ``nlen`` real, then ``nlen`` imaginary parts, of which the modes take the first ones."""
     shape = (setup.n_patterns, icon_stoch_pattern_draws(setup))
     if jnp.shape(uniforms) != shape:
         raise ValueError(f"uniforms must have shape {shape}, got {jnp.shape(uniforms)}")
-    normals = icon_box_muller(uniforms)
-    return normals[:, modes.draw_real], normals[:, modes.draw_imag]
+    normals, scale = icon_box_muller(uniforms), _modes(setup).scale
+    real, imag, start = [], [], 0
+    for j, nlen in enumerate(setup.nlen):                 # slices: a gather here crashes XLA without algsimp
+        used = np.count_nonzero(scale == j)
+        real.append(normals[:, start:start + used])
+        imag.append(normals[:, start + nlen:start + nlen + used])
+        start += 2 * nlen
+    return jnp.concatenate(real, axis=1), jnp.concatenate(imag, axis=1)
 
 
 def _times(r, real, imag):
@@ -282,20 +286,18 @@ def _times(r, real, imag):
 
 def icon_stoch_pattern_init(setup, spectrum, uniforms, ntime=0):
     """First coefficients (:286-331).  A second init in one run keeps the counter: pass ``carry.ntime``."""
-    modes = _modes(setup)
-    real, imag = _times(spectrum.stationary[modes.scale] * spectrum.amplitude, *_normals(setup, modes, uniforms))
+    real, imag = _times(spectrum.first, *_normals(setup, uniforms))
     return IconStochPatternCarry(real, imag, jnp.asarray(ntime, jnp.int32))
 
 
 def icon_stoch_pattern_step(setup, spectrum, carry, uniforms):
     """One call of ``stochastic_pattern_step`` (:366-412).  Every ``nstep``-th call draws; the uniforms of
     the other calls are not used."""
-    modes = _modes(setup)
     ntime = carry.ntime + 1
 
     def advance():
-        old = _times(spectrum.phi[modes.scale], carry.real, carry.imag)
-        new = _times(spectrum.amplitude, *_normals(setup, modes, uniforms))
+        old = _times(spectrum.phi, carry.real, carry.imag)
+        new = _times(spectrum.amplitude, *_normals(setup, uniforms))
         return old[0] + new[0], old[1] + new[1]
 
     real, imag = jax.lax.cond(ntime % setup.nstep == 0, advance, lambda: (carry.real, carry.imag))
