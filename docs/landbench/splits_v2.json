@@ -463,6 +463,7 @@
   "JP-Ozm"
  ],
  "min_distance_km_test_to_train": 41.2,
+ "n_test_clusters": 59,
  "clusters": [
   [
    "AU-DaP",
@@ -952,236 +953,351 @@
  ],
  "strata": {
   "?|WET": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 1,
    "n_test": 0
   },
   "A|DBF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 2,
    "n_clusters": 1,
    "n_test": 0
   },
   "A|EBF": {
+   "n_own": 5,
+   "n_test_own": 1,
    "n": 5,
    "n_clusters": 4,
    "n_test": 1
   },
   "A|GRA": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 2,
    "n_clusters": 1,
    "n_test": 0
   },
   "A|MF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "A|SAV": {
+   "n_own": 3,
+   "n_test_own": 0,
    "n": 2,
    "n_clusters": 2,
    "n_test": 0
   },
   "A|WET": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 2,
    "n_test": 0
   },
   "A|WSA": {
+   "n_own": 4,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 3,
    "n_test": 0
   },
   "B|CRO": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
+  "B|CSH": {
+   "n_own": 1,
+   "n_test_own": 0,
+   "n": 0,
+   "n_clusters": 0,
+   "n_test": 0
+  },
   "B|DBF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "B|DNF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "B|EBF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "B|GRA": {
+   "n_own": 12,
+   "n_test_own": 3,
    "n": 16,
    "n_clusters": 11,
    "n_test": 3
   },
   "B|MF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "B|OSH": {
+   "n_own": 13,
+   "n_test_own": 2,
    "n": 12,
    "n_clusters": 5,
    "n_test": 2
   },
   "B|SAV": {
+   "n_own": 7,
+   "n_test_own": 1,
    "n": 7,
    "n_clusters": 6,
    "n_test": 1
   },
+  "B|WSA": {
+   "n_own": 3,
+   "n_test_own": 0,
+   "n": 0,
+   "n_clusters": 0,
+   "n_test": 0
+  },
   "B|unknown": {
+   "n_own": 14,
+   "n_test_own": 3,
    "n": 13,
    "n_clusters": 9,
    "n_test": 3
   },
   "C|CNM": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "C|CRO": {
+   "n_own": 21,
+   "n_test_own": 6,
    "n": 36,
    "n_clusters": 11,
    "n_test": 7
   },
   "C|CSH": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "C|CSHs": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "C|DBF": {
+   "n_own": 12,
+   "n_test_own": 3,
    "n": 13,
    "n_clusters": 9,
    "n_test": 3
   },
   "C|EBF": {
+   "n_own": 9,
+   "n_test_own": 2,
    "n": 9,
    "n_clusters": 8,
    "n_test": 2
   },
   "C|ENF": {
+   "n_own": 20,
+   "n_test_own": 4,
    "n": 21,
    "n_clusters": 14,
    "n_test": 4
   },
   "C|GRA": {
+   "n_own": 17,
+   "n_test_own": 3,
    "n": 13,
    "n_clusters": 10,
    "n_test": 3
   },
   "C|MF": {
+   "n_own": 4,
+   "n_test_own": 0,
    "n": 4,
    "n_clusters": 4,
    "n_test": 0
   },
   "C|OSH": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 2,
    "n_test": 0
   },
   "C|SAV": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "C|WET": {
+   "n_own": 15,
+   "n_test_own": 2,
    "n": 8,
    "n_clusters": 7,
    "n_test": 2
   },
   "C|WSA": {
+   "n_own": 2,
+   "n_test_own": 1,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "C|unknown": {
+   "n_own": 19,
+   "n_test_own": 3,
    "n": 16,
    "n_clusters": 12,
    "n_test": 3
   },
+  "D|CNM": {
+   "n_own": 1,
+   "n_test_own": 0,
+   "n": 0,
+   "n_clusters": 0,
+   "n_test": 0
+  },
   "D|CRO": {
+   "n_own": 26,
+   "n_test_own": 6,
    "n": 37,
    "n_clusters": 12,
    "n_test": 7
   },
   "D|CSH": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 5,
    "n_clusters": 1,
    "n_test": 0
   },
   "D|DBF": {
+   "n_own": 31,
+   "n_test_own": 6,
    "n": 28,
    "n_clusters": 17,
    "n_test": 6
   },
   "D|DNF": {
+   "n_own": 1,
+   "n_test_own": 0,
    "n": 2,
    "n_clusters": 1,
    "n_test": 0
   },
   "D|ENF": {
+   "n_own": 63,
+   "n_test_own": 14,
    "n": 83,
    "n_clusters": 32,
    "n_test": 17
   },
   "D|GRA": {
+   "n_own": 30,
+   "n_test_own": 6,
    "n": 19,
    "n_clusters": 13,
    "n_test": 4
   },
   "D|MF": {
+   "n_own": 7,
+   "n_test_own": 0,
    "n": 2,
    "n_clusters": 2,
    "n_test": 0
   },
   "D|OSH": {
+   "n_own": 10,
+   "n_test_own": 2,
    "n": 4,
    "n_clusters": 3,
    "n_test": 0
   },
   "D|WAT": {
+   "n_own": 3,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
   },
   "D|WET": {
+   "n_own": 24,
+   "n_test_own": 4,
    "n": 19,
    "n_clusters": 12,
    "n_test": 4
   },
   "D|unknown": {
+   "n_own": 38,
+   "n_test_own": 7,
    "n": 34,
    "n_clusters": 14,
    "n_test": 7
   },
   "E|GRA": {
+   "n_own": 3,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 2,
    "n_test": 0
   },
   "E|OSH": {
+   "n_own": 4,
+   "n_test_own": 1,
    "n": 6,
    "n_clusters": 3,
    "n_test": 1
   },
   "E|SNO": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 3,
    "n_clusters": 2,
    "n_test": 0
   },
   "E|WET": {
+   "n_own": 6,
+   "n_test_own": 0,
    "n": 4,
    "n_clusters": 4,
    "n_test": 0
   },
   "E|unknown": {
+   "n_own": 2,
+   "n_test_own": 0,
    "n": 1,
    "n_clusters": 1,
    "n_test": 0
@@ -1293,7 +1409,7 @@
  "frac": 0.2,
  "min_stratum": 5,
  "cluster_km": 40.0,
- "git_sha": "0e6abe6d5717f8a0ff118d4ae7d5017a7858d5ae",
+ "git_sha": "4da0c8e5f73350e3456d50f8ed27e00b3add6988",
  "source_store": "/burg/glab/projects/LandBench/towers_daily.zarr",
- "utc_time": "2026-12-25T23:32:10+00:00"
+ "utc_time": "2026-12-25T23:42:08+00:00"
 }

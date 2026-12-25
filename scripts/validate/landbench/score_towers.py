@@ -270,6 +270,14 @@ def headline(rows) -> pd.DataFrame:
     return out.rename_axis("skill")
 
 
+def load_split(splits, sites) -> tuple[dict, pd.DataFrame]:
+    """(split, table of its towers); raises unless every tower of the table is in exactly one of the two sets."""
+    s, listed = json.loads(pathlib.Path(splits).read_text()), pd.read_csv(sites)
+    if sorted(listed.site) != sorted(s["train"] + s["test_space"]):
+        raise ValueError(f"{sites} and {splits} do not list the same towers, each once")
+    return s, listed
+
+
 def fitted_on(towers, splits: dict) -> dict:
     """What a climatology depends on: the tower store, the training years and the sites kept out of the fit."""
     t = xr.open_zarr(towers)
@@ -281,19 +289,18 @@ def fitted_on(towers, splits: dict) -> dict:
 def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES, climatology=CLIMATOLOGY) -> pd.DataFrame:
     """Write sites.csv, summary.csv, headline.csv and run.json to out; returns the summary.  past_targets: does the model
     read measured targets of earlier days?"""
-    s, ds, base = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model), xr.open_zarr(climatology).attrs
+    (s, listed), ds, base = load_split(splits, sites), xr.open_zarr(model), xr.open_zarr(climatology).attrs
+    if ds.attrs.get("fitted_on", fitted_on(towers, s)) != fitted_on(towers, s):
+        raise ValueError(f"{model} is a baseline fitted for another tower store or split")
     if base.get("title") != TITLE.format("climatology") or base.get("fitted_on") != fitted_on(towers, s):
         raise ValueError(f"{climatology} is not the LandBench climatology baseline for this tower store and split: run the baselines command")
     if ds.attrs.get("time_convention") != bt.TIME_CONVENTION:
         raise ValueError(f"time_convention {ds.attrs.get('time_convention')!r}, expected {bt.TIME_CONVENTION!r}")
-    listed = pd.read_csv(sites).site
-    if listed.duplicated().any():
-        raise ValueError(f"{sites}: a site is listed twice")
     for v in ds.data_vars:
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
             raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
     daily = is_daily(ds.time.values)
-    jobs = [(towers, model, climatology, x, x in s["test_space"], groups, s, daily) for x in listed]
+    jobs = [(towers, model, climatology, x, x in s["test_space"], groups, s, daily) for x in listed.site]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
     if rows.empty:
@@ -384,8 +391,7 @@ def predict_site(args) -> None:
 
 
 def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
-    s, t, out = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(towers), pathlib.Path(out)
-    listed = pd.read_csv(sites)  # its latitudes are complete, the store's are not
+    (s, listed), t, out = load_split(splits, sites), xr.open_zarr(towers), pathlib.Path(out)  # latitudes: the store's have gaps
     names, lat = listed.site.values.astype(str), listed.lat.values
     igbp, held = t.igbp.sel(site=names).values.astype(str), np.isin(names, s["test_space"])
     train, test = years(s, t.time.values)

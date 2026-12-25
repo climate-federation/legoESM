@@ -4,11 +4,16 @@ Towers closer than CLUSTER_KM to each other (chained) form a cluster, and a clus
 Version 1 ignored distances: 33 of its 64 held-out towers had a training tower within 25 km, and the seasonal cycle of the
 nearest training tower alone beat the class climatology there (skill 0.13-0.41 for LE, H, soil water and soil temperature
 within 40 km, about 0 beyond, except 0.10 for soil temperature).  It was withdrawn before any model was scored.
-A cluster belongs to the stratum of most of its towers.  In each stratum clusters are taken in random order as long as they
-fit into 20 % of its towers, so a cluster larger than that is never held out.  Towers without a vegetation class form strata of
+A cluster belongs to the stratum of most of its towers (ties: first in the alphabet).  In each stratum of at least MIN_STRATUM
+towers, clusters are taken in random order as long as they fit into round(20 %) of its towers.  So small clusters are held out
+more often, and one larger than that never (the two of 16 towers); kept 2:1, codex preferred balanced folds.  Towers without a vegetation class form strata of
 their own ("D|unknown"); a missing climate class is read from the Beck map.  Towers without coordinates (hence without
 forcing) are in neither set.
 Votes (author + codex + GLM, 2026-12-25), unanimous: re-draw, 40 km, unclassified towers take part.
+
+What to keep in mind when reading scores: the 80 held-out towers are 59 separate places, 24 of the towers are in Canada, and
+42 have latent heat in the test years.  "strata" counts towers by the stratum of their cluster (n, n_test) and by their own
+class (n_own, n_test_own).
 
 Usage: make_splits.py [--store STORE_DAILY] [--out docs/landbench/splits_v2.json]
 """
@@ -50,6 +55,8 @@ def distances(lat, lon) -> np.ndarray:
 
 def draw_site_split(sites: pd.DataFrame, frac: float = FRAC, seed: int = SEED) -> dict:
     """sites: index = site id; columns lat, lon (NaN if unknown), koppen (e.g. 'Dfb', '' if none), igbp ('' if none)."""
+    if not sites.index.is_unique:
+        raise ValueError("a site is listed twice")
     sites = sites.sort_index()
     located = sites.lat.notna() & sites.lon.notna()
     s = sites[located]
@@ -69,9 +76,12 @@ def draw_site_split(sites: pd.DataFrame, frac: float = FRAC, seed: int = SEED) -
                 taken += int(size[c])
         strata[k] = {"n": n, "n_clusters": len(members), "n_test": taken}
     out = np.isin(cluster, held)
+    for k, n in key.value_counts().items():
+        strata.setdefault(k, {"n": 0, "n_clusters": 0, "n_test": 0}).update(n_own=int(n), n_test_own=int((key[out] == k).sum()))
     groups = [sorted(s.index[cluster == c]) for c in np.flatnonzero(size > 1)]
     return {"train": sorted(s.index[~out]), "test_space": sorted(s.index[out]), "no_coordinates": sorted(sites.index[~located]),
-            "min_distance_km_test_to_train": round(float(d[out][:, ~out].min()), 1), "clusters": sorted(groups), "strata": strata}
+            "min_distance_km_test_to_train": round(float(d[out][:, ~out].min()), 1), "n_test_clusters": len(held), "clusters": sorted(groups),
+            "strata": {k: {"n_own": 0, "n_test_own": 0, **strata[k]} for k in sorted(strata)}}
 
 
 def site_table(ds) -> pd.DataFrame:
