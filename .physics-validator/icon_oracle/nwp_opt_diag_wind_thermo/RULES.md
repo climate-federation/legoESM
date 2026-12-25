@@ -66,7 +66,8 @@ Five builds of the same sources. `oracle` writes the fixtures. `cov` (`--coverag
 and must be bitwise equal. `r8` (`-fdefault-real-8`) must differ in the results of ICON's two default-REAL objects and nowhere else:
 the literal in `-log(0.02)` (:6265) and the variable `lapse_lim` (`mo_util_phys.f90:873`). `r8k` has the same flags, but these two objects
 are declared REAL(4) in the source: it must be bitwise equal everywhere, which shows that there is no third one the fixtures can feel.
-Run with
+The banked lists (coverage, never-taken branches, `MAX`/`MIN` operands, extraction) must be those of the run, so a branch that is no longer reached fails
+the job. Run with
 
     sbatch -o <log> --export=ALL,WT=<job worktree>,EXPECT_SHA=$(git -C <job worktree> rev-parse HEAD) \
         scripts/cluster/icon_physics/build_run_opt_diag_wind_thermo_oracle.sbatch
@@ -84,7 +85,7 @@ and `in_w` have one more level (last = surface). Level, column and parent number
 | `soundings` | 40 x 40, top 30 km | random soundings (seed 41) with ICON's settings: ground at 0 to 3500 m, inversions, storms with graupel and hail, fog, clear air, night, low sun |
 | `alt` | 24 x 30, top 24 km | seed 42 and other settings: IFS saturation coefficients, first moist level at 9 km, limited-area branch, time step 22.5 s, other layers, heights and pressures, `tune_dursun_scaling` 0.9 and 1.1 |
 | `free_random` | 96 x 12, top 16 km | seed 43, wider ranges (ground to 4500 m, 225 to 315 K) and thick layers |
-| `thresholds` | 64 x 16, 750 m layers | a quiet column with ONE change per column, named by its label: limits exactly and one ulp beside them (next table), the bands of the sunshine ramp, clear-sky sun at five low elevations, fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched |
+| `thresholds` | 76 x 16, 750 m layers | a quiet column with ONE change per column, named by its label: limits exactly and one ulp beside them (next table), irradiances inside and at the edges of both sunshine ramps (measured sun by the fluxes, clear-sky sun by the elevation), fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched; two groups of four cells in which a dry cell's updraft decides whether the storm beside it keeps its LPI |
 | `calm_wind` | 4 x 16 | no wind, uniform wind, shear along v, wind only above 6000 m: without shear in the layers it reads `compute_field_srh` divides 0 by 0 and returns NaN (three columns). The only case where a non-finite output is allowed, and only in `out_srh` |
 
 Settings and outputs (one output column per settings row where a table is given; ICON's values: `ICON_SETTINGS` in `fixtures.py`):
@@ -116,14 +117,17 @@ the standard.) `wdur`, `wup_mask` and `lpi_env` read other columns and run in th
 with one of its two optional fields: the fields that are present do not change, bitwise.
 
 **Ties** (vote Q7). A tie counts only if ICON's own output differs by more than 1e-6 relative between the column on the limit and the one
-beside it. The job checks 25 outputs of 12 ties:
+beside it. The job checks 31 outputs of 15 ties:
 
 | limit | outputs that show it |
 |---|---|
 | T = tmelt (`<=`, :1263) and T = tmelt - 20 (`>=`, :1264) | `lpi` |
-| level-mean w = 0.5 m/s (`>=`, :1295, :1318) | `lpi` |
+| level-mean w = 0.5 m/s in the integral (`>=`, :1295) | `lpi` |
+| level-mean w = 0.5 m/s in the updraft flag (`>=`, :1318), in a cell without condensate | `lpi_env` of the storm beside it |
 | cloud cover = 0.5 (`>`, :1685, :1696) | `ceiling`, both variants |
 | level at 10000 m (`<=`, :2617) | `w_ctmax` |
+| height = top full level (`zint < zu`, :5596) | `wshear_u`, `wshear_v`: 0 at the level, defined just below it |
+| pressure = that of the top full level (`pA < pu`, :5685) | `lapserate`, likewise |
 | w = 10 m/s (`>=`, :5428) | `wdur`, `wup_mask` |
 | net shortwave = 1e-4 W/m2 (`>`, :5351) | `dursun_m` |
 | cosine of the zenith angle = 1e-9 (`>`, :5324) | `dursun` |
@@ -131,11 +135,14 @@ beside it. The job checks 25 outputs of 12 ties:
 | relative humidity of exactly 40 and 98.2 % (`<=`, :6172, :6174) | `vis`, variant 1: the fitted pieces do not join, the visibility jumps from 75841 to 75807 m and from 2123 to 2115 m |
 | potential temperature gradient between the REAL(8) and the REAL(4) value of 2 g/cpd | `inv_height` (rule D9) |
 
-Limits where both arms give the same value, so that no output can show the arm: the edges of the sunshine ramp (:5331, :5333), pressures and heights
-exactly on a level (:5685, :5699, :5596), layer bounds exactly on a half level (:2457, :2545, :5968: a layer of thickness 0 adds 0), `visrh` = 10 km
+Limits where both arms give the same value up to round-off, so that no output shows the arm: the edges of the sunshine ramp (:5331, :5333), pressures and heights
+exactly on an inner level (:5685, :5699, :5596; the last bits do depend on the arm, see rule D22), layer bounds exactly on a half level (:2457, :2545, :5968: a layer of thickness 0 adds 0), `visrh` = 10 km
 (:6195), all `MAX`/`MIN` limits.
 
-Banked size: 657,779 bytes for the five `.npz` files.
+Every full level lies strictly inside its layer (checked by `fixtures.py`). In `thresholds` the job also requires at least three columns inside every
+sunshine ramp; it has 3 and 5 (measured sun) and 3 and 5 (clear-sky sun).
+
+Banked size: 658375 bytes for the five `.npz` files.
 
 ## Translation rules
 
@@ -147,8 +154,8 @@ What the Fortran requires. The port has to follow all of them; the audit record 
 | D2 | sums over levels: `DO jk = 1, nlev` or `kstart, nlev` | from the model top down; `ceiling` from the ground up (`nlev, kstart_moist, -1`) | sum in that order (`lax.scan`, or `cumsum` where it is bitwise) |
 | D3 | `0.5_wp * (w(jk) + w(jk+1))` | half level `jk` is the UPPER edge of full level `jk`; `w_ctmax` (:2618) and `updraft_duration` (:5428) use the half level `w(jk)`, `jk = 1..nlev`, without averaging and without the surface | same indices |
 | D4 | `x**2` / `x**3`, `x**4`, `x**5` (:6165, :6175-6176) | `x**2` is `x*x` inline; the higher powers call libgcc's `__powidf2` (the job lists 4 calls): repeated squaring, `x3 = x*(x*x)`, `x4 = (x*x)*(x*x)`, `x5 = x*((x*x)*(x*x))` | write these products, never `pow` |
-| D5 | `EXP`, `LOG`, `SIN`, `ASIN`, `x**real` | `-O0` calls glibc `exp`, `log`, `sin`, `asin`, `pow` (`library calls:` in the job log); `Cimax**b_i` with `b_i = 1.0_wp` is a `pow` call that returns its argument; `SQRT` is inline | the glibc hooks of the existing compare scripts, plus `sin` and `asin` |
-| D6 | `MAX`/`MIN`, 57 sites | the operand order is the compiler's and NOT always the source's: `banked/minmax_sites.txt` gives (p, q) with MAX = p > q ? p : q, MIN = p < q ? p : q for each ICON line. Examples: `MAX(q, 0.0)` is (0, q) in the LPI (:1275-1281) but (x, 0) in the visibility (:6253); `MAX(0.0, dursun_r)` (:5373) is (dursun_r, 0). A `?` in the list is the operand the script could not trace: it is the one of the statement that the other column does not name. It matters only for NaN and for the sign of a zero | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
+| D5 | `EXP`, `LOG`, `SIN`, `ASIN`, `x**real` | `-O0` calls glibc `exp`, `log`, `sin`, `asin`, `pow` (`library calls:` in the job log). The visibility has five `pow` calls: `Ccmax**0.88`, `Crmax**0.75`, `Cgmax**0.75` and the two night factors; `Cimax**b_i` and `Csmax**b_s` with the parameter 1.0 are not calls. `SQRT` is inline | the glibc hooks of the existing compare scripts, plus `sin` and `asin` |
+| D6 | `MAX`/`MIN`, 57 sites | the operand order is the compiler's and NOT always the source's: `banked/minmax_sites.txt` gives (p, q) with MAX = p > q ? p : q, MIN = p < q ? p : q for each ICON line. Examples: `MAX(q, 0.0)` is (0, q) in the LPI (:1275-1281) but (x, 0) in the visibility (:6253); `MAX(0.0, dursun_r)` (:5373) is (dursun_r, 0). A `?` in the list is the operand the script could not trace: it is the one of the statement that the other column does not name. It matters only for NaN and for the sign of a zero. The list cannot tell the two operands of `rh(nlev)`, `rh(nlev-1)` (:6161, :6168) and of the four old durations (:5464) apart; they are never negative and never NaN in a valid state, so the order has no effect | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
 | D7 | `-log(0.02)` (:6265) | default-kind literal: REAL(4) argument and REAL(4) logarithm, folded by the compiler to 3.9120230674743652 (REAL(8): 3.912023005428146). The visibility moves by 1.6e-8 relative | `float(np.float32(...))` constant; the `r8` control prints both |
 | D8 | `INTEGER :: dt; dt = dtime` (:5400, :5407) | the fraction of the time step is lost: 22.5 s adds 22 s (printed by the job). ICON uses the time step of the base domain for nested domains too | truncate in the hard form (`math.trunc` of a static time step) |
 | D9 | `REAL :: lapse_lim` in `inversion_height_index` | rule U1 of `nwp_util_phys`: REAL(4) | reuse the ported function, do not port it again |
@@ -163,6 +170,8 @@ What the Fortran requires. The port has to follow all of them; the audit record 
 | D18 | `ceiling` variant 2 (:1672-1689) | the overlap factor uses the cover of the level BELOW divided by `MAX(1e-7, cover of this level)`; on the lowest level it is 1; without a base: ground + 16000 m. Variant 1 without a base: height of the top full level | carry the accumulated cover upwards |
 | D19 | `dursun_r` (:5368-5374) is updated only where `dursun_m > 0`, but always cut to 0..100 | `dursun_r` without `dursun_m` reads a null pointer in ICON: not run; the port does not offer it (vote Q10) | return the ratio only together with the maximum |
 | D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0 (ice, snow, graupel are): a negative sum gives NaN. For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
+| D22 | level searches of `wshear` (:5596) and `lapserate` (:5685, :5699) | half-open intervals: `z(jk) <= z < z(jk-1)`, `p(jk-1) < p <= p(jk)`. On an inner level the lower layer (`wshear`) or the upper one (`lapserate`) does the interpolation, and the last bits depend on it; at the top full level there is no match and the result is 0 | the same open and closed ends |
+| D23 | sign of `lapserate` (:5718) | `(T(pu) - T(pl)) / (z(pu) - z(pl))`, negative when the air cools with height; ICON's header comment gives only the temperature difference | same sign |
 | D21 | constants | printed by the job: grav 9.80665, rd 287.04, cpd 1004.64, rdv, o_m_rdv, tmelt 273.15 | `constants.*_icon` |
 
 Switches on model state (for stage C; every one needs a smooth form or a recorded reason):
@@ -185,17 +194,20 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_t
 | 11942477 | afcb01bc22 | first build and run; the `r8` gate and the self-test failed | `visibility by at most 1.98e-08 relative -> FAILED`: the bound of 1e-8 had been a guess. The night factor `(vis/0.05)**0.25` of variants 2 and 3 multiplies the 1.59e-8 of the literal by 1.25; the bound is now that product. The self-test had a bug for arrays with two axes |
 | 11942501 | e9b5b13ce6 | fixtures with more clear air near the ground and two more columns (500 hPa above the model top; gradient decreasing upwards); wrote the five banked files | `RESULT fixtures 5 cases written`; `RESULT selftest: 9 planted differences rejected, clean pairs accepted`; its only failed gate is the missing bank |
 | 11942550 | 22f3718729 | verification of the banked files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (420 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `ORACLE_JOB_DONE` |
-| 11942586 | 7db0420046 | the same, with the final list of `MAX`/`MIN` operands | the lines below, `# 57 sites`, `ORACLE_JOB_DONE` |
+| 11942586 | 7db0420046 | the same, with the final list of `MAX`/`MIN` operands; the harness that codex and GLM reviewed | `# 57 sites`, `ORACLE_JOB_DONE` |
+| 11942679 | 75fad6c75b | after review round 1: twelve more columns in `thresholds`, stricter gates; wrote the banked files as they are now | `RESULT ties: all 15 designed ties visible in ICON's output`; `RESULT selftest: 10 planted differences rejected, clean pairs accepted`; its only failed gate is the comparison with the older bank |
+@FINALROW@
 
-Decisive lines of job 11942586:
+Decisive lines of job @FINAL@:
 - `RESULT compare .../fix_oracle vs .../fix_r8k: BITWISE (420 arrays)`, the same for `fix_cov` and `fix_chk`;
 - `RESULT r8 control: differs in ['alt/out_vis', 'free_random/out_vis', 'soundings/out_vis', 'thresholds/out_inv_height', 'thresholds/out_low_ent_zone',
   'thresholds/out_vis'], visibility by at most 1.98e-08 relative -> AS DESIGNED, BITWISE elsewhere (420 arrays)`;
 - `RESULT -log(0.02) as REAL(4) = 3.9120230674743652: visibility 101.13570625009223 m, closed form 101.13570625009223 m`, and for the `r8` build
   `as REAL(8) = 3.912023005428146: visibility 101.1357046460403 m, closed form 101.1357046460403 m`;
-- `RESULT ties: all 12 designed ties visible in ICON's output`; `RESULT updraft duration: a time step of 22.5 s adds 22.0 s`;
+- `RESULT ties: all 15 designed ties visible in ICON's output`; `RESULT sunshine ramp: columns inside it, per setting: {'dursun': [3, 5], 'dursun_m': [3, 5]}`;
+  `RESULT updraft duration: a time step of 22.5 s adds 22.0 s`;
 - each case: `block with guards == single columns: BITWISE`; LPI > 0 with an updraft fraction below / exactly / above 0.5: 8 / 5 / 1 columns in `soundings`,
-  5 / 2 / 0 in `alt`, 14 / 5 / 4 in `free_random`;
+  5 / 2 / 0 in `alt`, 14 / 5 / 4 in `free_random`, 7 / 1 / 0 in `thresholds`;
 - coverage: `Lines executed:98.45% of 582`, `Taken at least once:84.49% of 432` for the seventeen spans of `mo_opt_nwp_diagnostics.f90`; `RESULT uncovered: 9 lines and 72
   branch outcomes in 18 routines`.
 
@@ -213,7 +225,9 @@ which `compute_field_srh` meets only if a shear layer lies wholly above the mode
 
 Reached by no fixture, and not visible in the list above:
 - `dursun_r` without `dursun_m` (rule D19), negative cloud or rain water in the LPI (rule D20).
-- The average over neighbouring parent cells is run, but only with this harness's table, one block and one process; it is not part of the port.
+- The average over neighbouring parent cells is run, but only with this harness's table, one block and one process; it is not part of the port. The stub gives every
+  refinement level the same columns, so the special treatment of cells at the edge of a nest or of a limited area (:1374-1408: their count of updrafts stays 0) is not tested; whoever
+  supplies the fraction has to do it.
 - Pressure that does not fall upwards in `lapserate`; more than one block; missing optional `lacc`.
 - NaN and infinite inputs: ICON defines no handling, none are banked.
 - `#ifdef __LOOP_EXCHANGE` (loop order of `compute_field_omega`), OpenACC and OpenMP forms: not compiled.
