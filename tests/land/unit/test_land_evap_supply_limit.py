@@ -219,10 +219,11 @@ def test_moist_subsoil_keeps_capillary_supply():
     # convergence stopping (3ca6d56ce) moved it to 0.9571858994891569; the soil-
     # water change (bc2f61141d: air-entry van Genuchten, dry-layer theta step,
     # Clapp-Hornberger saturation head; its parent gives 0.9571858994891569)
-    # moved it to 1.0022837659687864.  Merges up to 23 Nov 2026 moved it to
-    # 1.0037625236539696, and the layer-integrated root fractions (#2929) to
-    # 1.1902491546432858: the midpoint weights gave the dry top layer too many
-    # roots.  With those weights put back it is 1.0037625236539696 again.
+    # moved it to 1.0022837659687864.  Then, by running each merge:
+    # the dry-end Richards solver (#2404) 1.0041397507277703, the canopy merges
+    # #2600..#2623 1.0037625236539696, the layer-integrated root fractions (#2929)
+    # 1.1902491546432858: midpoint weights gave the dry top layer too many roots,
+    # and putting them back gives 1.0037625236539696 again.
     assert abs(et - 1.1902491546432858) < 1e-6 * et, et
     assert np.abs(res).max() < 1e-10
 
