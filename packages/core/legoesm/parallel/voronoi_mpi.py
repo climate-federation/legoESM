@@ -48,6 +48,7 @@ from legoesm.core.conservation import (
     shift_ps_keep_tracer_mass,
     voronoi_energy_fixer_dT,
 )
+from legoesm.core.numerics_mode import PROJECTION_LAYOUT
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
@@ -823,19 +824,18 @@ def initialize_voronoi_mpi(
 _active_voronoi_layout: "VoronoiPartitionLayout | None" = None
 
 
-# Unlike the shared active layout, this projection-only binding participates
-# in JAX's trace/JIT cache keys (same pattern as core.numerics_mode).
-_PROJECTION_LAYOUT = jax.make_user_context(None)
-
-
 @dataclass(frozen=True, eq=False)
 class _ProjectionLayout:
-    """Identity-hashable cache key; array-valued layouts cannot be hashed."""
+    """Identity-hashable cache key; array-valued layouts cannot be hashed.
+
+    Unlike the shared active layout, this projection-only binding participates
+    in JAX's trace/JIT cache keys.
+    """
 
     layout: VoronoiPartitionLayout
 
     def scope(self):
-        return _PROJECTION_LAYOUT(self)
+        return PROJECTION_LAYOUT(self)
 
 
 def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
@@ -845,7 +845,7 @@ def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
     missing exchange. Size, not identity: ``_replace`` and JAX transforms copy
     the mesh. Other active/matching-layout consumers retain their behaviour.
     """
-    bound = _PROJECTION_LAYOUT.value
+    bound = PROJECTION_LAYOUT.value
     if bound is None:
         return get_matching_voronoi_layout(mesh)
     layout = bound.layout
