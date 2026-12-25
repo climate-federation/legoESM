@@ -459,7 +459,7 @@ def icon_plmon(lmax, z, csphase=1, cnorm=0):
 def icon_stoch_pattern_basis(setup, lat, lon):
     """Waves at cells with latitude and longitude ``lat``, ``lon`` [rad] (:455-456, :479-480, and the sines and
     cosines of :466-467, :517-518).  Coordinates must be concrete and, as in ICON, double precision: pi / 2 rounded to
-    float32 lies beyond the pole and is refused."""
+    float32 lies beyond the pole, which the Legendre functions refuse."""
     lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
     if lat.shape != lon.shape:
         raise ValueError(f"lat and lon must have one shape, got {lat.shape} and {lon.shape}")

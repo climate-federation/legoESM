@@ -17,10 +17,9 @@ _spec = importlib.util.spec_from_file_location("stoch_pattern_ftz_control", path
 ftz = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ftz)
 fixtures = ftz.oracle.fixtures
-EARTH_RADIUS_KM = 6371.0
 
 
-def cases():
+def cases(earth_radius):
     r = np.random.default_rng(20261224)
     out = {}
     for k in range(40):
@@ -33,13 +32,14 @@ def cases():
         case = dict(npat=n_patterns, ncell=16, cseed=100 + k, member=int(r.integers(0, 50)), dtime=float(10.0 + 600.0 * r.random()),
                     ptime=pick(1800.0, 2.0e5), pvar=pick(1.0e-3, 3.0), ops=fixtures.seq(2),
                     pmodes=fixtures.pad(*map(int, r.integers(2, 14 if fourier else 60, n_scales)), kind=int))
-        size = 1.0e3 * EARTH_RADIUS_KM
         if fourier or k % 4 == 0:                             # a limited area; spherical harmonics may be used there too
             south, west, dlat, dlon = (float(lo + (hi - lo) * x) for (lo, hi), x in
                                        zip(((-60, 40), (-150, 100), (1, 19), (1, 31)), r.random(4), strict=True))
             case.update(limited_area=1, plam=int(fourier), box=(south, south + dlat, west, west + dlon))
-            size *= 2.0 * min(dlat, dlon) * fixtures.D2R if fourier else 1.0
-        case["plength"] = pick(0.05 * size, 1.5 * size) if fourier else pick(6.0e4, 3.0e6)
+        lo, hi = 6.0e4, 3.0e6
+        if fourier:                                           # 0.05 to 1.5 times the doubled shorter side of the box
+            lo, hi = (x * earth_radius * 2.0 * min(dlat, dlon) * fixtures.D2R for x in (0.05, 1.5))
+        case["plength"] = pick(lo, hi)
         out[f"{'fou' if fourier else 'sph'}_fresh_{k:02d}"] = case
     return out
 
@@ -47,7 +47,7 @@ def cases():
 def main():
     lib, out = sys.argv[1:3]
     fixtures.SEQUENCES.clear()
-    fixtures.SEQUENCES.update(cases())
+    fixtures.SEQUENCES.update(cases(ftz.oracle.Oracle(lib).const["earth_radius"]))
     if len(sys.argv) > 3:                                     # LIB OUT NAME: one case
         ftz.flush_mode_on()
         assert ftz.flushes() == (True, True)

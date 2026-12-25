@@ -10,7 +10,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported (atmosphere/physics/icon_stoch_pattern: icon_stoch_pattern_setup, _spectrum, _init): number of scales, band of modes, step interval, variance spectrum and first coefficients, spherical harmonics and Fourier; bitwise vs compiled ICON at the hard limit with glibc exp/log/sin/cos and fixed XLA flags (numbers below 1.18e-38 as ICON in flush-to-zero mode), 17 sequences, 18 calls. Differentiable in the variances, length and time scales at a fixed band; the band and the step interval are static. The uniform random numbers are an input; ICON's consistency checks, which read an unset variable, are ValueErrors"
+   "note": "ported (atmosphere/physics/icon_stoch_pattern: icon_stoch_pattern_setup, _spectrum, _init): number of scales, band of modes, step interval, variance spectrum and first coefficients, spherical harmonics and Fourier; bitwise vs compiled ICON at the hard limit with glibc exp/log/sin/cos and fixed XLA flags (numbers below 1.18e-38 as ICON in flush-to-zero mode), 17 sequences, 18 calls. Differentiable in the variances, length and time scales at a fixed band; the band and the step interval are static. The uniform random numbers are an input; ICON's consistency checks of the lists, which read an unset variable and cannot be relied on, are ValueErrors; the one on the number of mode counts is left out (vote V9): with spherical harmonics 0 modes means the whole band, with Fourier modes it is a ValueError"
   },
   {
    "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
