@@ -79,7 +79,7 @@ def particle_meanmass(p, q, n, sw):
 
     ICON does not cut off negative numbers: for q > 0 its result jumps from x_max to x_min where n falls below -1e-20 (for
     q < 0 from x_min to x_max).  ``limiter_rel_width`` = w > 0 makes the two limits C1 and spreads this jump over
-    -w |q| / x_max < n + 1e-20 < 0; no n >= 0 is affected by the latter."""
+    -w |q| / x_max < n + 1e-20 < 0; no n >= 0 is affected by the latter.  Recorded gaps: ``icon_hail_radar_diagnostics``."""
     if sw.w["limiter_rel_width"] == 0:
         return kernel._meanmass(_MEANMASS_EPS, q, n, p["x_min"], p["x_max"], sw)
     number, few = n + _MEANMASS_EPS["mm_eps"], jnp.abs(q) / p["x_max"]

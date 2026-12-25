@@ -135,6 +135,20 @@ def test_a_missing_echo_top_is_never_mixed_with_a_value():
         np.testing.assert_allclose(f(x, DEFAULT, echo, valid), [valid + weight * (own - valid), valid], rtol=1e-9)
 
 
+def test_two_partly_reached_levels():
+    """The upper one counts with its weight g1, the lower one with (1 - g1) g2: alone, over a storm, and over a valid stored value."""
+    x = jnp.array([0.25])
+    g1, g2 = (1.0 - t * t * (3.0 - 2.0 * t) for t in (0.25, 0.5))      # C1 step
+    for pressure, level, valid in ((True, sg.P, 8.0e4), (False, sg.HEIGHT, 2.0e3)):
+        f, partly = sg.echo_top(pressure), (0.0, sg.below(sg.Z18, x), 1.0, sg.below(sg.Z18, 2.0 * x))
+        first, second, rest = g1, (1.0 - g1) * g2, (1.0 - g1) * (1.0 - g2)
+        both = first * level[1] + second * level[3]
+        np.testing.assert_allclose(f(x, DEFAULT, (*partly, 1.0, 1.0)), both / (first + second), rtol=1e-9)
+        np.testing.assert_allclose(f(x, DEFAULT, (*partly, 1.0, 1.0), valid), both + rest * valid, rtol=1e-9)
+        storm = float(f(x, HARD, (0.0, 0.0, 0.0, 1.0, 1.0, 300.0))[0])
+        np.testing.assert_allclose(f(x, DEFAULT, (*partly, 1.0, 300.0)), both + rest * storm, rtol=1e-9)
+
+
 def test_echo_top_where_two_neighbours_are_at_the_threshold():
     """The interpolation is 0 / 0 where the first level searched and the one above are both exactly at the threshold: the result stays
     between the two levels, and the slopes stay finite and bounded all around that point."""

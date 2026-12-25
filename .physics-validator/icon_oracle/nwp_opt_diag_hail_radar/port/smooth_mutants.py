@@ -38,6 +38,8 @@ MUTANTS = {
     "level_itself_kinked": (MODULE, "low = max_c1(low, rate, 1.0 / (width * rate))", "low = jnp.maximum(low, rate)"),
     "level_itself_extrapolated": (MODULE, "            low = max_c1(low, rate, 1.0 / (width * rate))\n", ""),
     "unused_arm_extrapolates": (MODULE, "jnp.where(divide, rate - low, 0.0)", "(rate - low)"),
+    "levels_below_count_too": (MODULE, "share = reached * jnp.concatenate([jnp.ones_like(reached[..., :1]), not_yet[..., :-1]], axis=-1)", "share = reached"),
+    "only_the_level_just_above": (MODULE, "not_yet = jnp.cumprod(1.0 - reached, axis=-1)", "not_yet = 1.0 - reached"),
     "weights_not_normalised": (MODULE, "    share = stable_div(share, jnp.where(total > 0.0, total, 1.0)[..., None])\n", ""),
     "missing_mixed": (MODULE, "jnp.where(missing & nonzero(found), top, if_(found, best, stored))", "if_(found, jnp.where(missing, top, best), stored)"),
     "stored_replaced_at_once": (MODULE, "if_(found, best, stored))", "jnp.where(nonzero(found), best, stored))"),
