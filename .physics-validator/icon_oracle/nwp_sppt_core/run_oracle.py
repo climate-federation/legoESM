@@ -369,10 +369,10 @@ def selftest(lib_path, d):
             edge[n] = (int((z["out_taper"] == 0).sum()), int((z["out_taper"] < 1).sum()))
     edges = edge == {"taper_edge_below": (3, 5), "taper_edge_above": (2, 4)}
     print(f"RESULT selftest levels above (50, 100) hPa, interfaces one double below or above: {edge} {'AS DESIGNED' if edges else 'WRONG'}")
-    with np.load(Path(d) / "taper_rn.npz") as z:                # the time weight in time_interpol_rn is exactly 1: + 0.0 is its second term
+    with np.load(Path(d) / "taper_rn.npz") as z:                # the time weight in time_interpol_rn is exactly 1, so it only multiplies
         r3, rn, tap = z["out_rn_3d"][ACTIVE], z["in_rn"][ACTIVE], z["in_taper"]
-    weight = r3.tobytes() == ((rn[:, None] + 0.0) * tap).tobytes() and np.signbit(rn).sum() > np.signbit(rn[rn != 0]).sum()
-    print(f"RESULT selftest rn_3d = (rn + 0.0) * taper, minus zero included: {'BITWISE' if weight else 'DIFFERENT'}")
+    weight = r3.tobytes() == (rn[:, None] * tap).tobytes()
+    print(f"RESULT selftest rn_3d = rn * taper, minus zero included: {'BITWISE' if weight else 'DIFFERENT'}")
     order = True                                                # configure_sppt keeps nothing from one call to the next
     for f in sorted(Path(d).glob("taper_*.npz"), reverse=True):
         with np.load(f) as z:

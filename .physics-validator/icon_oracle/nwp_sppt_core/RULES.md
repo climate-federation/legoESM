@@ -41,7 +41,7 @@ the glibc hooks of `aes_muphys/port/compare_port.py`; the clip of `icon_upatmo_d
 
 O1. `mo_sppt_core.f90`, `mo_sppt_config.f90`, `mo_sppt_types.f90`, `mo_fortran_tools.F90` and the constant modules are compiled WHOLE and unchanged (vote A1). Nothing is extracted or retyped.
 O2. The taper is read from `configure_sppt` run on one domain with one cell. The product `r taper` is read from `time_interpol_rn` at the moment when its time weight is exactly 1 (elapsed time = `hinc_rn`, both patterns
-equal to r), so that the interpolation in time, which is not ported, adds nothing: `1 r + 0 r = r`, except that a minus zero becomes plus zero (rule T3).
+equal to r), so that the interpolation in time, which is not ported, changes nothing: `1 r + 0 r = r` for every finite r, minus zero included (rule T3).
 O3. Builds, gfortran 10.2: `oracle` (`-O0 -ffp-contract=off`, banked); controls that must give identical bytes on the same inputs: `r8` (`-fdefault-real-8`), `cov` (`--coverage`), `chk` (`-fcheck=all`),
 `ini0` and `ini999` (local variables preset to 0, or to 999 and infinity: no banked case reads a variable that ICON never set).
 
@@ -77,7 +77,7 @@ No height gives a reference pressure of exactly 5000 or 10000 Pa in double preci
 |---|---|---|---|
 | T1 | `(1._wp + r) * ddt + fast * r` (:228-236) | real(8), finite; evaluated left to right, no contraction | the same operations in the same order; no factoring to `ddt + r (ddt + fast)` |
 | T2 | `(conv/rho + fast) * r` (:243-252, 271-276) | `rho > 0` | the same order; the division is not moved |
-| T3 | `0 * r + 1 * r` in `time_interpol_rn` | r = -0 | ICON's sum turns -0 into +0. The port gets r as an input and only multiplies by the taper: compare the two zeros as equal there, or add 0.0 (to be settled in stage B) |
+| T3 | `rn_3d * taper` (:131) | the time interpolation before it is the identity on the bank (`selftest`: `rn * taper` to the bit) | one product |
 | T4 | `incr * dt + q` (:358-366) | - | the product first, then the sum |
 | T5 | `(ABS(q) + q) * 0.5` (negative2zero) | finite q; `2 q` does not overflow | the same expression, not `max(q, 0)`: it gives +0 for -0 and NaN for -Inf |
 | T6 | `EXP(-grav/rd*h/t00 * LOG((EXP(z/h)*t00 + dt0)/(t00 + dt0)))` with `t00 = t0sl - dt0` (config:164-169) | glibc exp and log | the leading minus belongs to the whole product; constants combined left to right; `icon` constants, h = 10000 m, dt0 = 75 K, t0sl = 288.15 K |
@@ -128,7 +128,7 @@ Remarks on the harness that came with the votes, and what was done:
 | codex | RISK: fortran-support hashed after the build only | fixed: `sha256sum -c` before the build |
 | codex | RISK: nothing showed that ICON decides differently on the two sides of 50 and 100 hPa | fixed: `selftest` requires (3, 5) against (2, 4) levels above the two pressures |
 | codex | RISK: for k50 = k100 the level gets 1 | stated in T8; case `taper_one_layer` |
-| GLM | BUG: the time weight of 1 is not established, dates uninitialised | refuted: the stub's dates start at 0 and the wrapper sets the other one; `selftest` shows `rn_3d = (rn + 0.0) taper` to the bit |
+| GLM | BUG: the time weight of 1 is not established, dates uninitialised | refuted: the stub's dates start at 0 and the wrapper sets the other one; `selftest` shows `rn_3d = rn taper` to the bit |
 | GLM | RISK: h_scal, t0sl, delta_t are not handed out | they are local PARAMETERs of `configure_sppt` (:119-121) and cannot be; the port copies the literals and the seven tapers in the bank test them |
 | GLM | RISK: `apply_tend` gets a 1x1x1 dummy for the pattern and the fast tendencies | the source is pinned by hash and reads neither; `chk` (array bounds) is bitwise |
 | GLM | RISK: `configure_sppt` may keep state between calls | refuted: the tables in the opposite order give the same bytes (`selftest`) |
