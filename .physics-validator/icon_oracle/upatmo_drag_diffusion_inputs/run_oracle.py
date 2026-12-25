@@ -224,7 +224,7 @@ def cmd_fixtures(lib, out_dir):
                 raise AssertionError(f"{tag}: finite / not finite against expectation")
             first = first or (name, entry, full, out)
         bank = {f"out_{a}": np.stack([outs[c][a] for c in outs]) if calls else np.ascontiguousarray(outs[None][a]) for a in next(iter(outs.values()))}
-        np.savez_compressed(out_dir / f"{name}.npz", **{f"in_{a}": np.ascontiguousarray(v) for a, v in kw.items()}, **bank)
+        np.savez_compressed(out_dir / f"{name}.npz", **{f"in_{a}": np.array(v, order="C") for a, v in kw.items()}, **bank)
         meta[name] = dict(entry=entry, calls=None if calls is None else {
             c: {a: np.asarray(v).tolist() for a, v in over.items()} for c, over in calls.items()})
         big = ", ".join(f"{a} {np.abs(x[np.isfinite(x) & (x != fx.FILL)]).max(initial=0.0):.3e}" for a, x in bank.items() if x.dtype == np.float64)
@@ -309,7 +309,7 @@ def cmd_facts(bank):
     heat = dt * dT * (1.0 + c["vtmpc2"] * x["in_pqm1"]) * x["in_pcp"]
     print(f"RESULT facts iondrag: |kinetic energy change + heat| <= {np.abs(dke + heat).max() / np.abs(dke).max():.1e} of the largest change")
     height = x["in_pgeom1"] / x["in_grav"]
-    for lo, hi in ((0, 30), (30, 50), (60, 80), (80, 120), (120, 160), (160, 250), (250, 420)):
+    for lo, hi in ((0, 20), (20, 30), (30, 50), (60, 80), (80, 120), (120, 160), (160, 250), (250, 420)):
         m = (height >= lo * 1e3) & (height < hi * 1e3)
         print(f"  iondrag, {lo} to {hi} km: median |du/dt| {day * np.median(np.abs(du[m])):.3g} m/s/day, median Joule heating {day * np.median(dT[m]):.3g} K/day, "
               f"largest |du/dt| {np.abs(du[m]).max():.2e} m/s2")
@@ -406,6 +406,18 @@ UNREACHABLE = {
 }
 
 
+def statement(lines, k):
+    """Line numbers (1-based) of the continued Fortran statement that holds line k."""
+    def goes_on(i):
+        return 1 <= i <= len(lines) and lines[i - 1].split("!")[0].rstrip().endswith("&")
+    a = b = k
+    while goes_on(a - 1):
+        a -= 1
+    while goes_on(b):
+        b += 1
+    return set(range(a, b + 1))
+
+
 def cmd_coverage(gcov_dir, extract_dir, icon_src):
     listings = [("mo_upatmo_phy_iondrag.f90", icon_src / "upatmo/physics/mo_upatmo_phy_iondrag.f90", 0),
                 ("mo_upatmo_phy_vdfmol.f90", icon_src / "upatmo/physics/mo_upatmo_phy_vdfmol.f90", 0),
@@ -432,6 +444,8 @@ def cmd_coverage(gcov_dir, extract_dir, icon_src):
         if src != (len(lines), lines[-1].strip()) or not ran:
             print(f"RESULT coverage {name}: the listing ends at line {src[0]} of {len(lines)} -> NO COVERAGE DATA")
             return 1
+        for k in [k for k in never if statement(lines, k) & ran]:    # a continued statement that ran: gfortran puts its
+            untaken[k] = never.pop(k)                                # own overflow test on the other lines
         known = {k: why for a, b, why in UNREACHABLE.get(name, ()) for k in range(a, b + 1)}
         wrong = sorted(set(known) & ran)
         if wrong:

@@ -173,7 +173,7 @@ def small_pivot(info):
     later = 2.0 / (p + np.sqrt(p * p + 4.0 * l1 * c2))
     w = {"t": info["cvdifts"] / 0.72, "u": info["cvdifts"]}
     calls = {f"{e}_{lab}": dict(psteplen=float(dt / w[e])) for e in "tu" for lab, dt in (("first", first), ("later", later))}
-    calls["t_first_without_code"] = dict(calls["t_first"], has_err=0)
+    calls.update({f"{c}_without_code": dict(v, has_err=0) for c, v in calls.items()})
     calls["columns_1_1"] = dict(calls["t_first"], jce=1)                       # the column with the zero pivot is not asked for
     calls["no_error"] = dict(psteplen=float(first))
     return _vdf(a, a["q"][:, :, None]), calls
