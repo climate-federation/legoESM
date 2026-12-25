@@ -29,8 +29,9 @@ def noise(shape, seed=0):
     return np.random.default_rng(seed).normal(size=shape)
 
 
-def one(obs, mod, minutes=30, days=DAYS, sun=SUN):
-    return {r["variable"]: r for r in st.score_window(obs, mod, sun, dt(minutes), days)}
+def one(obs, mod, minutes=30, days=DAYS, sun=SUN, clim=-99.0):
+    steps = dt(minutes) if np.isscalar(minutes) else dt(30).copy(data=minutes)
+    return {r["variable"]: r for r in st.score_window(obs, mod, {v: np.full((len(days), 48), clim) for v in mod}, sun, steps, days)}
 
 
 def test_daily_scores_known_answers():
@@ -88,7 +89,7 @@ def test_diurnal_rmse_and_season():
     assert r["diurnal_rmse_JJA"] == pytest.approx(10) and r["diurnal_rmse_DJF"] == pytest.approx(0, abs=1e-9)
     first = np.arange(N)[:, None] < 365  # hourly in 2015, half-hourly in 2016; the model is 10 too high in 2015 only
     mixed = {v: np.where(first & (np.arange(48) % 2 == 1), np.nan, np.where(first, 7.0, o)) for v in st.UNITS}
-    r = {x["variable"]: x for x in st.score_window(mixed, {LE: np.where(first, 17.0, o)}, SUN, dt(30).copy(data=[60, 30]), DAYS)}[LE]
+    r = one(mixed, {LE: np.where(first, 17.0, o)}, [60, 30])[LE]
     assert r["diurnal_rmse_JJA"] == pytest.approx(5)  # not sqrt(5^2 / 2): both half-hours carry the hourly year
     late = one({v: o for v in st.UNITS}, {LE: np.roll(o, 2, 1)})[LE]
     assert late["rmse"] == pytest.approx(0, abs=1e-9) and late["diurnal_rmse_MAM"] > 50  # only the cycle sees a one-hour shift
@@ -161,41 +162,39 @@ def test_bin_fits_and_class_fits():
     np.testing.assert_allclose(jan @ st.south(north, -1.0).T, jul @ north.T, atol=0.1)
 
 
-def table(rmse, variables=tuple(st.UNITS)):
-    """Per-site table of three sites; the climatology error is 10, 40 and 20."""
-    return pd.DataFrame([{"site": f"S{i}", "group": g, "variable": v, "n_days": 200 + i, "obs_mean": 5.0 + i, "obs_std": 2.0, "rmse": rmse(v, g, i)}
-                         for v in variables for g in st.GROUPS for i in range(3)])
+def test_skill_uses_climatology_on_the_same_steps_and_days():
+    o = {v: np.where(SUN > 0, 7.0, 3.0) + 0.1 * noise((N, 48), i) for i, v in enumerate(st.UNITS)}
+    for v in o:
+        o[v][:, ::7] = np.nan  # the climatology is right at night and 2 too low by day; so are its means over measured steps
+    o[LE][100:200] = np.nan
+    clim = {v: np.where(SUN > 0, 5.0, 3.0) for v in o}
+    rows = {r["variable"]: r for r in st.score_window(o, {LE: o[LE] + 0.25, GPP: o[GPP] - 0.5}, clim, SUN, dt(30), DAYS)}
+    assert rows[GPP]["rmse_clim"] == pytest.approx(2, abs=0.01) and rows[GPP]["skill"] == pytest.approx(0.75, abs=0.01)  # daytime means
+    share = 24 / 48  # half of the steps are day
+    assert rows[LE]["rmse_clim"] == pytest.approx(2 * share, abs=0.01) and rows[LE]["skill"] == pytest.approx(0.75, abs=0.01) and rows[LE]["n_days"] == N - 100
+    day = {r["variable"]: r for r in st.score_window(o, {LE: np.full(N, 5.0)}, clim, SUN, dt(30), DAYS)}[LE]  # a daily submission: same reference
+    assert day["rmse_clim"] == rows[LE]["rmse_clim"]
+    with pytest.raises(ValueError, match="skill is undefined"):
+        st.score_window({v: np.full((N, 48), 3.0) for v in o}, {LE: np.zeros((N, 48))}, {LE: np.full((N, 48), 3.0)}, SUN, dt(30), DAYS)
 
 
 def test_headline():
-    base = (10.0, 40.0, 20.0)
-    clim = table(lambda v, g, i: base[i])
-    share = {"NETRAD": .5, "LE_F_MDS": .5, "H_F_MDS": .5, "G_F_MDS": .5, "NEE_VUT_REF": .2, "GPP_NT_VUT_REF": .2, "RECO_NT_VUT_REF": .2,
-             "SWC_F_MDS_1": -.4, "TS_F_MDS_1": -.4}  # energy, carbon, soil, spelt out
+    share = {"NETRAD": .8, "LE_F_MDS": .6, "H_F_MDS": .4, "G_F_MDS": .2, "NEE_VUT_REF": .3, "GPP_NT_VUT_REF": .2, "RECO_NT_VUT_REF": .1,
+             "SWC_F_MDS_1": -.7, "TS_F_MDS_1": -.1}  # energy .5, carbon .2, soil -.4
     extra = {"new_time": 0.0, "new_place": 0.1, "both": 0.5, "no_record": 9.0}
     assert set(st.UNITS) == set(share) == {v for x in st.VARIABLE_GROUPS.values() for v in x}
-    model = table(lambda v, g, i: base[i] * (1 - (share[v] - extra[g] + (0.3, 0, -5)[i])))  # best, middle and worst site
-    h = st.headline(model, clim)
-    assert h.loc[LE].to_dict() == pytest.approx({**{g: 0.5 - x for g, x in extra.items()}, "overall": 0.3})  # the middle site, not a ratio of medians
+    rows = pd.DataFrame([{"site": f"S{i}", "group": g, "variable": v, "skill": share[v] - extra[g] + (0.3, 0, -5)[i]}
+                         for v in share for g in extra for i in range(3)])  # best, middle and worst site
+    h = st.headline(rows)
+    assert h.loc[LE].to_dict() == pytest.approx({**{g: 0.6 - x for g, x in extra.items()}, "overall": 0.4})  # the middle site
     assert h.loc[["energy", "carbon", "soil"], "new_time"].tolist() == pytest.approx([0.5, 0.2, -0.4])
     assert h.loc["all", "new_time"] == pytest.approx(0.1)  # groups weigh the same, not variables (0.2 over the nine)
     assert h.loc["all", "overall"] == pytest.approx(0.1 - 0.2)  # mean of three site groups, no_record left out
-    assert st.headline(model, clim.sample(frac=1, random_state=0)).equals(h)
-    part = st.headline(model[~model.variable.isin(["SWC_F_MDS_1", *st.CARBON])], clim)
-    assert part.loc["soil", "new_time"] == pytest.approx(-0.2) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
-    assert part.loc["all", "new_time"] == pytest.approx(0.1) and np.isnan(part.loc[NEE, "new_time"])
-    some = st.headline(model[model.group != "both"], clim)
+    part = st.headline(rows[~rows.variable.isin(["SWC_F_MDS_1", *st.CARBON])])
+    assert part.loc["soil", "new_time"] == pytest.approx(-0.05) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
+    assert part.loc["all", "new_time"] == pytest.approx(0.15) and np.isnan(part.loc[NEE, "new_time"])
+    some = st.headline(rows[rows.group != "both"])
     assert np.isnan(some.loc["all", "overall"]) and some.loc["all", "new_place"] == pytest.approx(0.0, abs=1e-12)
-    assert st.headline(clim, clim).loc["all", "overall"] == 0
-
-    def put(t, column, value):
-        t = t.copy()
-        t.loc[7, column] = value
-        return t
-    for a, b in ((model, clim[1:]), (model[1:], clim), (model, put(clim, "n_days", 9)), (model, put(clim, "obs_mean", 5.1)), (model, put(clim, "obs_std", 2.1)),
-                 (model, put(clim, "rmse", 0.0)), (model, put(clim, "rmse", np.inf)), (put(model, "rmse", np.nan), clim), (put(model, "rmse", np.inf), clim)):
-        with pytest.raises(ValueError, match="do not match the climatology baseline"):
-            st.headline(a, b)
 
 
 SITE = {"AA-New": 0, "AA-Tim": 1, "AA-Two": 2, "AA-Tri": 3, "BB-Hld": 4, "CC-Sou": 5}  # AA-New: no training record
@@ -234,14 +233,14 @@ def world(tmp_path_factory):
 
 
 def scoring(d, kw):
-    return {**kw, "towers": str(d / "t.zarr"), "climatology": d / "base/scores_climatology/sites.csv"}
+    return {**kw, "towers": str(d / "t.zarr"), "climatology": str(d / "base/climatology.zarr")}
 
 
 def test_groups_and_baseline_scores(world):
     d, ds, kw = world
     kw = scoring(d, kw)
-    st.score(str(d / "base/climatology.zarr"), d / "s", **kw)
-    assert pd.read_csv(d / "s/headline.csv", index_col="skill").loc["all"].abs().max() < 1e-4  # climatology against itself
+    st.score(str(d / "base/climatology.zarr"), d / "s", past_targets=False, **kw)
+    assert pd.read_csv(d / "s/headline.csv", index_col="skill").loc["all"].tolist() == [0] * 5  # climatology against itself
     r = pd.read_csv(d / "s/sites.csv")
     got = r[r.variable == LE].set_index(["group", "site"]).n_days
     assert got.to_dict() == {("no_record", "AA-New"): 731, ("new_time", "AA-Tim"): 731, ("new_time", "AA-Two"): 731, ("new_time", "AA-Tri"): 731,
@@ -251,7 +250,7 @@ def test_groups_and_baseline_scores(world):
     # an unseen grassland gets the mean of the fitted grassland sites 1, 2, 3: level 22 against its own 20 and 24
     assert r[(r.variable == LE) & r.site.isin(["AA-New", "BB-Hld"])].groupby("site").bias.mean().to_dict() == pytest.approx({"AA-New": 2, "BB-Hld": -2}, abs=0.1)
     with pytest.raises(ValueError, match="BB-Hld new_place LE_F_MDS: no model value"):
-        st.score(str(d / "base/persistence.zarr"), d / "p", **kw)
+        st.score(str(d / "base/persistence.zarr"), d / "p", past_targets=True, **kw)
     s = st.score(str(d / "base/persistence.zarr"), d / "p", groups=("new_time", "no_record"), past_targets=True, **kw)
     h = pd.read_csv(d / "p/headline.csv", index_col="skill")
     assert list(h) == ["new_time", "no_record", "overall"] and np.isfinite(h.loc["all", "new_time"]) and np.isnan(h.loc["all", "overall"])
@@ -284,16 +283,9 @@ def test_baselines_never_use_held_out_or_same_day_targets(world):
 
 def test_submission_checks(world):
     d, ds, kw = world
-    kw = {**scoring(d, kw), "out": d / "x"}
-    with pytest.raises(ValueError, match="overwrite the climatology reference"):
-        st.score(str(d / "base/climatology.zarr"), **{**kw, "out": d / "base/scores_climatology"})
-    (d / "old").mkdir()
-    pd.read_csv(d / "base/scores_climatology/sites.csv").to_csv(d / "old/sites.csv")
-    run = json.loads((d / "base/scores_climatology/run.json").read_text())
-    for change in ({"scorer": "of last week"}, {"climatology": "a model, not the baseline"}):
-        (d / "old/run.json").write_text(json.dumps({**run, **change}))
-        with pytest.raises(ValueError, match="is not the climatology baseline as scored by this version"):
-            st.score(str(d / "base/climatology.zarr"), **{**kw, "climatology": d / "old/sites.csv"})
+    kw = {**scoring(d, kw), "out": d / "x", "past_targets": False}
+    with pytest.raises(ValueError, match="is not the LandBench climatology baseline"):
+        st.score(str(d / "base/climatology.zarr"), **{**kw, "climatology": str(d / "base/persistence.zarr")})
     m = ds[[LE]].copy(deep=True)
     m[LE][SITE["AA-Two"], 1::2] = m[LE].values[SITE["AA-Two"], ::2]
     m.to_zarr(d / "nounit.zarr", mode="w")
