@@ -267,6 +267,9 @@ GLM's answer came while the first comparison ran and changed nothing.
 
 | R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | A | A | A |
 | R13 | (review round 2) the error of R12: A a check that names `kstart_moist` and also refuses values below 1, which would slice from the wrong end; B the message of `argmax` | A | A (its proposal) | A | A |
+| R14 | (asked after the code was written, `voteC_*`) names: configuration fields = ICON's namelist names with unit suffixes, `IconStatisticsSetup` and its switches, state and result tuples, flux tables, `ICON_NWP_DIAGNOSIS_HARD_LIMIT`: A fine; B other | A | A | A | A |
+| R15 | (as R14) `__physics_contract__` already at this stage, `differentiable` False until the smooth default exists: A fine; B stage C | A | A | A | A |
+| R16 | (as R14) tests beyond the comparison, none with a tolerance: float32 stays float32 on six calls, same-step gust in the statistics, starting step keeps the gust, unused level indices, missing field: A fine; B drop some | A | A | A | A |
 
 Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
