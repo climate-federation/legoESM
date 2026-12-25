@@ -36,9 +36,9 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.json):
 
 * ``count_width`` = 1. One draw: births and deaths up to 0.5 clouds from ICON's, the cloud number
-  up to 0.933, the flux up to 2.8 times that of a mean cloud; above the cap 1.45 clouds. The variance
-  of a count is lower, by 11 % for expected counts far below 1 and by 0.1 % at 100. With the state
-  fed back (0.1, 0.4, 1 and 2.5 expected clouds per cell at a bulk flux of 0.02 kg/m2/s, 4000
+  up to 0.933, the flux up to 2.8 times that of a mean cloud; above the cap 1.45 clouds. The
+  variance of a count is lower, by 11 % for expected counts far below 1, 0.1 % at 100. With the
+  state fed back (0.1, 0.4, 1 and 2.5 expected clouds per cell at a bulk flux of 0.02 kg/m2/s, 4000
   cells, steps 201 to 1000 of 600 s) the mean cloud number and the mean flux are within 0.6 % of
   ICON's and the standard deviation of the flux is 8 to 10 % lower.
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it removes the
