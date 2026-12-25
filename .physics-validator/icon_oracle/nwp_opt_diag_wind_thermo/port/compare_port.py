@@ -27,7 +27,7 @@ from legoesm.atmosphere.physics import icon_cape_parcel as cp
 from legoesm.atmosphere.physics import icon_wind_thermo_diagnostics as wt
 
 MISMATCH_EXIT, SURVIVED_EXIT = 4, 5
-CASES = ("alt", "calm_wind", "free_random", "low_start", "soundings", "thresholds")
+CASES = ("alt", "calm_wind", "free_random", "low_start", "smooth_bands", "soundings", "thresholds")
 
 
 def _sibling(scheme):
@@ -53,17 +53,16 @@ MUTANTS = {
     "lpi_first_level": ("icon_lpi_column", "_from(kstart, temp.shape[-1])", "_from(0, temp.shape[-1])", "low_start"),
     "lpi_ice_cut": ("icon_lpi_column", "fmax_gf10(0.0, qi)", "jnp.abs(qi)", "soundings"),
     "lpi_hail": ("icon_lpi_column", "qg if qh is None else qg + qh", "qg", "soundings"),
-    "lpi_liquid_after_cut": ("icon_lpi_column", "q_g = q_g + qgl + qhl",
-                             "q_g = fmax_gf10(0.0, qg + qh + qgl + qhl)", "free_random"),
+    "lpi_liquid_after_cut": ("icon_lpi_column", "q_g = _max(sw, fmax_gf10(0.0, q_g), 0.0, q_g, jnp.abs(q_g) + qgl + qhl) + qgl + qhl",
+                             "q_g = fmax_gf10(0.0, q_g + qgl + qhl)", "free_random"),
     "lpi_order": ("icon_lpi_column", "w_c * w_c * charge * dz * graupel", "w_c * w_c * charge * graupel * dz", "soundings"),
     "lpi_sum_order": ("icon_lpi_column", "jnp.zeros_like(terms[0]), terms)", "jnp.zeros_like(terms[0]), terms, reverse=True)",
                       "soundings"),
     "lpi_fraction_tie": ("icon_lpi_environment", "updraft_fraction < ", "updraft_fraction <= ", "soundings"),
     # ceiling, shallow convection
-    "ceiling_tie": ("icon_ceiling", "(clc > _CLC_BASE)", "(clc >= _CLC_BASE)", "thresholds"),
-    "ceiling_total_tie": ("icon_ceiling", "(total > _CLC_BASE)", "(total >= _CLC_BASE)", "thresholds"),
-    "ceiling_overlap": ("icon_ceiling", "clc[..., 1:] / fmax_gf10(clc[..., :-1]", "clc[..., :-1] / fmax_gf10(clc[..., 1:]",
-                        "soundings"),
+    "ceiling_tie": ("icon_ceiling", "cover > _CLC_BASE", "cover >= _CLC_BASE", "thresholds"),
+    "ceiling_accumulated": ("icon_ceiling", "_accumulated_cover(sw, clc, z_mc), z_sfc", "clc, z_sfc", "thresholds"),
+    "ceiling_overlap": ("_accumulated_cover", "clc[..., 1:] / _max", "clc[..., :-1] / _max", "soundings"),
     "ceiling_first_level": ("icon_ceiling", "_from(kstart, clc.shape[-1])", "_from(0, clc.shape[-1])", "low_start"),
     "ceiling_highest": ("_lowest", "hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)", "jnp.argmax(hit, axis=-1)",
                         "soundings"),
@@ -79,22 +78,21 @@ MUTANTS = {
     "w_ctmax_level": ("icon_w_ctmax", "jnp.moveaxis(w[..., :-1]", "jnp.moveaxis(w[..., 1:]", "soundings"),
     "updraft_tie": ("icon_updraft_duration", ">= _W_UPDRAFT", "> _W_UPDRAFT", "thresholds"),
     "updraft_whole_seconds": ("icon_updraft_duration", "float(math.trunc(dt))", "dt", "alt"),
-    "updraft_neighbors": ("icon_updraft_duration", "| jnp.any(updraft_neighbors, axis=-1)", "", "soundings"),
+    "updraft_neighbors": ("icon_updraft_duration", "or_(or_(now, updraft), _any(updraft_neighbors))", "or_(now, updraft)", "soundings"),
     # sunshine
     "sun_dark_tie": ("icon_sunshine_duration", "cosmu0 > _COSMU0_DARK", "cosmu0 >= _COSMU0_DARK", "thresholds"),
     "sun_flux_tie": ("icon_sunshine_duration", "sw_net_sfc > _SUN_FLUX_MIN", "sw_net_sfc >= _SUN_FLUX_MIN", "thresholds"),
     "sun_width": ("icon_sunshine_duration", "(threshold_width / math.pi)", "(threshold_width * math.pi)", "thresholds"),
     "sun_upward_flux": ("icon_sunshine_duration", "sw_net_sfc + sw_up_sfc", "sw_net_sfc - sw_up_sfc", "soundings"),
-    "sun_ratio_kept": ("icon_sunshine_duration", "jnp.where(sunny, dursun_m, 1.0), dursun_r)",
-                       "jnp.where(sunny, dursun_m, 1.0), 0.0)", "soundings"),
+    "sun_ratio_kept": ("icon_sunshine_duration", "percent(dursun_r)", "percent(0.0 * dursun_r)", "soundings"),
     # profiles
     "shear_lower_tie": ("icon_wind_shear", "(lower <= z) & (z < upper)", "(lower < z) & (z <= upper)", "thresholds"),
     "shear_order": ("icon_wind_shear", "wind[..., 1:] + slope * (z - lower) - wind[..., -1:]",
                     "wind[..., 1:] + (slope * (z - lower) - wind[..., -1:])", "soundings"),
     "lapse_tie": ("icon_lapse_rate", "(p_above < p) & (p <= p_below)", "(p_above <= p) & (p < p_below)", "thresholds"),
-    "lapse_limit": ("icon_lapse_rate", "pres[..., -3:-2])", "pres[..., -2:-1])", "alt"),
+    "lapse_limit": ("icon_lapse_rate", "pres[..., -3:-2]", "pres[..., -2:-1]", "alt"),
     "lapse_linear": ("icon_lapse_rate", "_log(p_above), _log(p_below)", "p_above, p_below", "soundings"),
-    "srh_right_mover": ("icon_storm_relative_helicity", "+ _BUNKERS_SPEED * v_shear", "- _BUNKERS_SPEED * v_shear", "soundings"),
+    "srh_right_mover": ("icon_storm_relative_helicity", "+ if_(sheared, _BUNKERS", "- if_(sheared, _BUNKERS", "soundings"),
     "srh_sign": ("icon_storm_relative_helicity", "* across(u) - (u", "* across(u) + (u", "soundings"),
     "srh_shear_order": ("icon_storm_relative_helicity", "_BUNKERS_SPEED * u_shear / speed", "_BUNKERS_SPEED * (u_shear / speed)",
                         "soundings"),
@@ -103,7 +101,7 @@ MUTANTS = {
     "vis_rh_high_tie": ("_haze_visibility", "r <= _VIS_RH_HIGH", "r < _VIS_RH_HIGH", "thresholds"),
     "vis_power_order": ("_haze_visibility", "a * (r * (square * square))", "a * (r * square * square)", "soundings"),
     "vis_level_950": ("_haze_visibility", "_at(theta_v, k950)", "_at(theta_v, k950 - 1)", "soundings"),
-    "vis_undo_graupel": ("icon_visibility", "ice = fmax_gf10(ice - qg[..., low], qi_grid[..., low])", "pass", "free_random"),
+    "vis_undo_graupel": ("icon_visibility", "ice = without(ice, qg, qi_grid)", "pass", "free_random"),
     "vis_double_log": ("icon_visibility", "_LOG_CONTRAST / (extinction", "-math.log(0.02) / (extinction", "free_random"),
     "vis_snow": ("icon_visibility", "_EXT_SNOW_DRY * (1.0 - melting) + _EXT_SNOW_WET * melting",
                  "_EXT_SNOW_DRY * melting + _EXT_SNOW_WET * (1.0 - melting)", "thresholds"),
@@ -111,7 +109,7 @@ MUTANTS = {
     "vis_shear": ("icon_visibility", "u[..., -3] - u[..., -1]", "u[..., -2] - u[..., -1]", "free_random"),
     "vis_twilight": ("icon_visibility", "(1.0 - sun) * night", "(1.0 - sun) * day", "soundings"),
     "vis_coefficients": ("icon_visibility", "itype_satpres=config.itype_satpres", "itype_satpres=1", "alt"),
-    "inversion_edge": ("icon_inversion_height", "_at(z_ifc, k - 1)", "_at(z_ifc, k)", "soundings"),
+    "inversion_edge": ("icon_inversion_height", "weight * z_ifc[..., :-1]", "weight * z_ifc[..., 1:]", "soundings"),
     "inversion_first_level": ("icon_inversion_height", "jktop=kstart + 1", "jktop=1", "low_start"),
 }
 
@@ -143,11 +141,16 @@ def updraft_fraction(updraft, fx):
     return jnp.zeros(updraft.shape).at[child].set(share[:, None])
 
 
-def routines(fx):
+def configuration(widths, **settings):
+    """ICON's hard form, but for the smoothing ``widths`` given."""
+    return wt.IconWindThermoDiagConfig(**{**wt.ICON_WIND_THERMO_DIAG_HARD_LIMIT, **widths, **settings})
+
+
+def routines(fx, **widths):
     """``(output names, port function of arrays only, names of its arguments)``, ICON's 1-based numbers made 0-based."""
     s = {k: fx[k].tolist() for k in ("lpi", "ceiling", "uh_layers", "dursun", "wshear_heights", "lapserate", "srh_heights",
                                      "srh_layers", "vis", "omega_lev")}
-    cfg = wt.IconWindThermoDiagConfig(itype_satpres=int(fx["itype"]))
+    cfg = configuration(widths, itype_satpres=int(fx["itype"]))
     top, dt, dt_phy, sun = int(fx["kstart_moist"]) - 1, float(fx["dtime"]), float(fx["dt_phy"]), float(fx["zsct"])
 
     def omega(w, rho):
@@ -159,9 +162,10 @@ def routines(fx):
         column, environment = [], []
         for scheme, two_moment in s["lpi"]:
             value, updraft = wt.icon_lpi_column(
-                temp, w, dz, qc, qr, qi, qs, qg, qh if two_moment else None, *((qgl, qhl) if scheme == 7 else ()), kstart=top)
+                temp, w, dz, qc, qr, qi, qs, qg, qh if two_moment else None, *((qgl, qhl) if scheme == 7 else ()), kstart=top,
+                config=cfg)
             column.append(value)
-            environment.append(wt.icon_lpi_environment(value, updraft_fraction(updraft, fx)))
+            environment.append(wt.icon_lpi_environment(value, updraft_fraction(updraft, fx), cfg))
         return jnp.stack(column, axis=1), jnp.stack(environment, axis=1)
 
     def ceiling(clc, z_mc, z_ifc):
@@ -169,7 +173,7 @@ def routines(fx):
                            for i in s["ceiling"]], axis=1),)
 
     def helicity(z_ifc, w, vor, old):
-        return (jnp.stack([wt.icon_updraft_helicity_max(z_ifc, w, vor, *layer, old[:, j])
+        return (jnp.stack([wt.icon_updraft_helicity_max(z_ifc, w, vor, *layer, old[:, j], cfg)
                            for j, layer in enumerate(s["uh_layers"])], axis=1),)
 
     def sunshine(*arrays):
@@ -178,8 +182,8 @@ def routines(fx):
         return tuple(jnp.stack(x, axis=1) for x in zip(*rows, strict=True))
 
     def updraft_duration(w, wdur, mask, neighbor):
-        duration, updraft = wt.icon_updraft_duration(w, wdur, mask == 1, wdur[neighbor - 1], mask[neighbor - 1] == 1, dt)
-        return duration, updraft.astype(jnp.int32)
+        duration, updraft = wt.icon_updraft_duration(w, wdur, mask == 1, wdur[neighbor - 1], mask[neighbor - 1] == 1, dt, cfg)
+        return duration, updraft.astype(jnp.int32) if updraft.dtype == bool else updraft
 
     def visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, mu, qc_grid, qi_grid, theta_v, k950):
         rows = []
@@ -203,24 +207,24 @@ def routines(fx):
         (("hbas_sc",), shallow, "z_mc mbas_con ktype"),
         (("htop_sc",), shallow, "z_mc mtop_con ktype"),
         (("uh_max",), helicity, "z_ifc w vor inc_uh_max"),
-        (("vorw_ctmax",), lambda *a: (wt.icon_vorticity_ctmax(*a),), "z_ifc vor inc_vorw_ctmax"),
-        (("w_ctmax",), lambda *a: (wt.icon_w_ctmax(*a),), "z_mc w inc_w_ctmax"),
+        (("vorw_ctmax",), lambda *a: (wt.icon_vorticity_ctmax(*a, cfg),), "z_ifc vor inc_vorw_ctmax"),
+        (("w_ctmax",), lambda *a: (wt.icon_w_ctmax(*a, cfg),), "z_mc w inc_w_ctmax"),
         (("dursun", "dursun_m", "dursun_r"), lambda *a: sunshine(*a[:-2], a[-2][:, -1], a[-1]),
          "inc_dursun inc_dursun_m inc_dursun_r swflxsfc swflx_up_sfc swflx_dn_sfc_diff cosmu0 pres twater"),
         (("wdur", "wup_mask"), updraft_duration, "w inc_wdur inc_wup_mask neighbor_idx"),
         (("wshear_u",), shear, "z_mc z_ifc u"),
         (("wshear_v",), shear, "z_mc z_ifc v"),
-        (("lapserate",), lambda *a: (wt.icon_lapse_rate(*a, *s["lapserate"]),), "temp pres z_mc"),
-        (("srh",), lambda *a: (wt.icon_storm_relative_helicity(*a, s["srh_heights"], *s["srh_layers"]),), "z_ifc z_mc u v"),
+        (("lapserate",), lambda *a: (wt.icon_lapse_rate(*a, *s["lapserate"], cfg),), "temp pres z_mc"),
+        (("srh",), lambda *a: (wt.icon_storm_relative_helicity(*a, s["srh_heights"], *s["srh_layers"], cfg),), "z_ifc z_mc u v"),
         (("vis",), visibility, "temp pres tot_qv tot_qc tot_qi qr qs qg rho u v cosmu0 qc qi theta_v k950"),
-        (("inv_height", "low_ent_zone"), lambda *a: wt.icon_inversion_height(*a, kstart=top), "z_mc z_ifc qc temp exner"),
+        (("inv_height", "low_ent_zone"), lambda *a: wt.icon_inversion_height(*a, top, cfg), "z_mc z_ifc qc temp exner"),
     ]
 
 
-def port_arrays(fx, jit):
-    """Every banked output of a case, computed by the port."""
+def port_arrays(fx, jit, **widths):
+    """Every banked output of a case, computed by the port: ICON's hard form, but for the smoothing ``widths`` given."""
     out = {}
-    for names, fn, args in routines(fx):
+    for names, fn, args in routines(fx, **widths):
         got = (jax.jit(fn) if jit else fn)(*(jnp.asarray(fx[k]) for k in args.split()))
         out.update({k: np.asarray(x) for k, x in zip(names, got, strict=True)})
     return out

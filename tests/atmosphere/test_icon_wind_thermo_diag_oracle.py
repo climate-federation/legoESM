@@ -22,7 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_opt_diag_wind_thermo"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
-N_CASES, N_ARRAYS = 6, 2 * 6 * 22                 # six cases with 22 outputs each, eager and under jit
+N_CASES, N_ARRAYS = 7, 2 * 7 * 22                 # seven cases with 22 outputs each, eager and under jit
 
 _spec = importlib.util.spec_from_file_location("wind_thermo_diag_compare_port", PV / "port" / "compare_port.py")
 port = importlib.util.module_from_spec(_spec)
@@ -57,7 +57,7 @@ MUTANT_WITNESS = {
     "lpi_sum_order": "lpi lpi_env",
     "lpi_fraction_tie": "lpi_env",
     "ceiling_tie": "ceiling",
-    "ceiling_total_tie": "ceiling",
+    "ceiling_accumulated": "ceiling",
     "ceiling_overlap": "ceiling",
     "ceiling_first_level": "ceiling",
     "ceiling_highest": "ceiling",

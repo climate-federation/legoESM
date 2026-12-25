@@ -32,7 +32,7 @@ INT_SET = ("itype", "kstart_moist", "limited_area", "omega_lev", "lpi", "ceiling
 SETTINGS = tuple(ICON_SETTINGS)
 
 H950 = 540.3130233                    # height of 950 hPa in the standard atmosphere, mo_nwp_phy_init.f90:1353
-CASES = ("soundings", "alt", "free_random", "thresholds", "calm_wind", "low_start")
+CASES = ("soundings", "alt", "free_random", "thresholds", "calm_wind", "low_start", "smooth_bands")
 
 
 def hydrostatic(icon, z_ifc, temp, rh, p_sfc):
@@ -220,6 +220,7 @@ def low_sun(irradiance, zsct, pres, twater):
     return mu
 
 
+LOG_CONTRAST = 3.912   # -log(0.02), only to place columns
 STORM = 11            # level index of the single active level in the LPI columns: 3375 m, 266 K, inside -20..0 C
 
 
@@ -301,18 +302,194 @@ def thresholds(icon):
         add(f"dry updraft w = {tag}", w=[(k, w), (k + 1, w)])
         add(f"quiet 1, {tag}")
         add(f"quiet 2, {tag}")
-    f = finish(icon, base_columns(icon, len(col)))
+    return assemble(icon, col, base_columns(icon, len(col)), 31)
+
+
+def assemble(icon, col, f, seed):
+    """The columns ``f`` with the changes of ``col``; the last eight are two parent cells that are their own only neighbour."""
+    f = finish(icon, f)
     for i, (_, changes) in enumerate(col):
         for name, pairs in changes.items():
             for level, value in pairs:
                 f[name][(i,) if level is None else (i, level)] = value
     n = len(col) - 8
-    f.update(parents(np.random.default_rng(31), n))
+    f.update(parents(np.random.default_rng(seed), n))
     more = dict(child_idx=[range(n + 1, n + 5), range(n + 5, n + 9)], environ_idx=[[n // 4 + 1] * 4, [n // 4 + 2] * 4],
                 area_norm=[[1.0, 0.0, 0.0, 0.0]] * 2)
     f.update({key: np.concatenate([f[key], np.array([list(row) for row in rows], dtype=f[key].dtype)]) for key, rows in more.items()})
     f["label"] = np.array([label for label, _ in col])
     return f
+
+
+# ------------------------------------------------------------------ columns inside the smoothing bands of the port
+BAND_K, BAND_REL, BAND_Q, BAND_WIND = 0.1, 0.01, 1.0e-9, 0.01         # the port's default widths (vote C1)
+PARTS = (0.3, 0.7)
+
+
+def above(x, part, width=BAND_REL):
+    """The number whose distance above ``x`` is ``part`` of the band ``width * (|a| + |b|)``."""
+    return x * (1.0 + width * part) / (1.0 - width * part)
+
+
+def below(x, part):
+    return above(x, -part)
+
+
+def bisect(fn, lo, hi):
+    """Root of ``fn``, which has different signs at the ends."""
+    up_at_hi = fn(hi) > 0.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (lo, mid) if (fn(mid) > 0.0) == up_at_hi else (mid, hi)
+    return 0.5 * (lo + hi)
+
+
+def haze_fit(r):
+    """Visibility [km] of ICON's variants 1 and 2 between 40 and 98.2 % relative humidity (:6165), only to place columns."""
+    return (2.74158753e-04 * r**5 - 8.04508715e-02 * r**4 + 9.4148139 * r**3 - 5.78127237e+02 * r**2 + 1.82682914e+04 * r - 1.54588988e+05) / 1000.0
+
+
+def smooth_bands(icon):
+    """Two columns per switch (label ``switch:part of its band``) in which exactly this switch of the port's smooth default is partly
+    open; ICON itself is on one side of its limit in all of them."""
+    c, col, fine = icon.c, [], []
+    base = finish(icon, base_columns(icon, 1))
+    t_low, p_low, rho = float(base["temp"][0, 15]), float(base["pres"][0, 15]), base["rho"][0]
+    k, low3 = STORM, (13, 14, 15)
+    core = dict(qc=(k, 1.0e-3), qg=(k, 2.0e-3), qi=(k, 5.0e-4), qs=(k, 5.0e-4))
+    wind = dict(w=[(k, 5.0), (k + 1, 5.0)])
+    t20 = c["tmelt"] - 20.0
+
+    def add(label, **change):
+        col.append((label, {key: v if isinstance(v, list) else [v] for key, v in change.items()}))
+
+    def moist(rh, level=15):
+        e = 0.01 * rh * float(icon.esat(base["temp"][0, level:level + 1])[0])
+        return (level, float(c["rdv"] * e / (base["pres"][0, level] - c["o_m_rdv"] * e)))
+
+    def fog(q, name="qi"):
+        """Mixing ratio ``q`` on the three lowest levels, grid scale and total."""
+        return {name: [(j, q) for j in low3], f"tot_{name}": [(j, q) for j in low3]}
+
+    def ice_of(visibility):
+        """Ice fog of this visibility [km]: extinction 327.8 / km per g/m3 on the densest of the three levels."""
+        return fog(LOG_CONTRAST / visibility / 327.8 / 1000.0 / float(rho[13:].max()))
+
+    def rare(share):
+        """a / b for which a b / (a + b)**2 is ``share``."""
+        return (1.0 - 2.0 * share - np.sqrt(1.0 - 4.0 * share)) / (2.0 * share)
+
+    def overlap(a, b):
+        return np.sqrt(a * b) / (a + b)
+
+    night = dict(cosmu0=(None, -0.3), swflxsfc=(None, 0.0), swflx_up_sfc=(None, 0.0), swflx_dn_sfc_diff=(None, 0.0))
+    dt = ICON_SETTINGS["dt_phy"]
+    for part in PARTS:
+        def tag(label, part=part):
+            return f"{label}:{part}"
+
+        b = BAND_REL * part
+        # lightning potential index
+        add(tag("just above 0 C"), **core, **wind, temp=(k, c["tmelt"] + BAND_K * part))
+        add(tag("just below -20 C"), **core, **wind, temp=(k, t20 - BAND_K * part))
+        add(tag("only layer, just above 0 C"), **core, **wind,
+            temp=[(j, 280.0 if j > k else 240.0) for j in range(16) if j != k] + [(k, c["tmelt"] + BAND_K * part)])
+        add(tag("updraft of 0.5 m/s"), **core, w=[(k, below(0.5, part)), (k + 1, below(0.5, part))])
+        add(tag("graupel above 2e-4"), **{**core, "qg": (k, 2.0e-4 + 8.0e-4 * b)}, **wind)
+        add(tag("graupel below 1e-3"), **{**core, "qg": (k, 1.0e-3 - 8.0e-4 * b)}, **wind)
+        few = float(rare(b))
+        add(tag("little cloud ice"), **{**core, "qi": (k, few * 2.0e-3)}, **wind)
+        add(tag("little snow"), **{**core, "qs": (k, few * 2.0e-3)}, **wind)
+        add(tag("little liquid water"), **{**core, "qc": (k, few * 2.0e-3 * 2.0 * float(overlap(5.0e-4, 2.0e-3)))}, **wind)
+        add(tag("graupel and hail cancel"), **{**core, "qg": (k, -1.0e-4)}, **wind, qh=(k, 1.0e-4 + 1.0e-3 * b / (1.0 - b)),
+            qgl=(k, 5.0e-4), qhl=(k, 5.0e-4))
+        # ceiling
+        half = above(0.5, part)
+        add(tag("cloud cover"), clc=[(8, half), (4, 0.9)])
+        add(tag("accumulated cover"), clc=[(12, 0.4), (2, (half - 0.4) / 0.6)])
+        decay = float(np.exp(-750.0 / 2000.0))
+        ratio = below(decay, part)
+        # in both, the cover seen from the ground lies in the middle of its band above 1/2
+        cover = bisect(lambda x, r=ratio: r * x + (1.0 - r) * (x + r * x - x * r * x) - above(0.5, 0.5), 0.1, 0.6)
+        add(tag("overlap of two layers"), clc=[(8, cover), (9, ratio * cover)])
+        cover = bisect(lambda x, a=above(1.0, part): decay * a * x + (1.0 - decay) * (a * x + x - a * x * x) - above(0.5, 0.5), 0.1, 0.6)
+        add(tag("larger of two covers"), clc=[(8, above(cover, part)), (9, cover)])
+        # cell tracks
+        add(tag("incoming maximum"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, 5.0) for j in range(6, 16)])
+        add(tag("largest w"), w=[(6, 5.0), (9, above(5.0, part))])
+        add(tag("weak updraft"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, BAND_WIND * part) for j in range(6, 17)])
+        add(tag("updraft of 10 m/s"), w=(8, below(10.0, part)))
+        add(tag("longest duration"), inc_wup_mask=(None, 1), neighbor_idx=(None, len(col) + 2))
+        add(tag("longest duration, the neighbour"), inc_wdur=(None, above(100.0, part)))
+        # sunshine
+        add(tag("net shortwave"), swflxsfc=(None, above(0.0001, part)), swflx_up_sfc=(None, 0.0), swflx_dn_sfc_diff=(None, 0.0))
+        add(tag("first sunshine"), **night, inc_dursun_m=(None, dt * b))
+        add(tag("sunshine ratio 100 %"), **night, inc_dursun_m=(None, 1000.0), inc_dursun=(None, 1000.0 * (1.0 - b)))
+        add(tag("sunshine ratio 0 %"), **night, inc_dursun_m=(None, 1000.0), inc_dursun=(None, 1000.0 * b))
+        water = BAND_Q * part * p_low / c["grav"]
+        add(tag("dry air column"), twater=(None, water), cosmu0=(None, low_sun(200.0, ICON_SETTINGS["zsct"], p_low, water)))
+        # lapse rate; a kink in the temperature at the level in question
+        p = base["pres"][0]
+        add(tag("500 hPa just below a level"), pres=(8, (5.0e4 - b * float(p[9])) / (1.0 - b)), temp=(8, float(base["temp"][0, 8]) + 3.0))
+        for label, limit, warmer in (("850 hPa just above the third-lowest level", 8.5e4 / (1.0 - b), 2.0),
+                                     ("two pressures close together", 5.0e4 + {0.3: 59.0, 0.7: 92.0}[part], 0.0)):
+            add(tag(label), pres=[(j, float(p[j] / p[13] * limit)) for j in range(16)], temp=(13, float(base["temp"][0, 13]) + warmer))
+        add(tag("weak wind shear"), u=[(j, {8: 5.0 + BAND_WIND * part, 12: 15.0}.get(j, 5.0)) for j in range(16)],
+            v=[(j, 3.0 if j == 13 else 0.0) for j in range(16)])
+        # visibility through haze
+        add(tag("humidity 40 %"), tot_qv=moist(above(40.0, part)))
+        at = {0.3: 0.15, 0.7: 0.4}[part]                    # beyond 99.1 % the lower limit of 1 km hides the fit
+        add(f"humidity 98.2 %:{at}", tot_qv=moist(above(98.2, at)))
+        add(tag("saturation"), tot_qv=moist(100.0 * (1.0 - b)))
+        add(tag("larger of two humidities"), tot_qv=[moist(60.0, 14), moist(above(60.0, part))])
+        add(tag("inversion of 5 K"), theta_v=[(13, 295.0), (15, 300.0 + 5.0 * b)])
+        add(tag("haze visibility 1 km"), tot_qv=(15, 0.02), theta_v=[(13, 295.0), (15, 295.0 + 10.0 / (1.0 + b))])
+        for speed, label in ((4.0 + 2.0 * b, "4"), (6.0 - 2.0 * b, "6")):
+            add(tag(f"wind shear of {label} m/s"), tot_qv=(15, 0.02), u=[(13, 5.0 + speed), (15, 5.0)], v=[(13, 0.0), (15, 0.0)])
+        add(tag("haze visibility 10 km"), tot_qv=moist(bisect(lambda r, b=b: haze_fit(r) - 10.0 * (1.0 - b), 60.0, 98.0)),
+            u=[(13, 10.0), (15, 5.0)], v=[(13, 0.0), (15, 0.0)])
+        # visibility through hydrometeors
+        add(tag("visibility 90 km"), **ice_of(90.0 * (1.0 - b)), tot_qv=[(14, 0.0), (15, 0.0)])
+        for factor, label in ((1.25 * (1.0 + b), "1.25"), (2.25 * (1.0 - b), "2.25")):
+            add(tag(f"night factor {label}"), **ice_of(0.05 * factor**4), cosmu0=(None, 0.0))
+        add(tag("haze or hydrometeors"), **ice_of(below(haze_fit(90.0), part)), tot_qv=moist(90.0))
+        for tt, label in ((271.15 + b, "271.15"), (272.15 - b, "272.15")):
+            add(tag(f"snow at {label} K"), temp=(15, tt), qs=[(j, 2.0e-4) for j in low3])
+        grid = above(2.0e-4, part)
+        for total, falling, label in (("qc", "qr", "cloud water without rain"), ("qi", "qs", "cloud ice without snow"),
+                                      ("qi", "qg", "cloud ice without graupel")):
+            add(tag(label), **{total: [(j, 2.0e-4) for j in low3], falling: [(j, 1.0e-4) for j in low3],
+                               f"tot_{total}": [(j, 1.0e-4 + grid) for j in low3]})
+        q15 = above(1.0e-4 * float(rho[13] / rho[15]), part)
+        add(tag("larger of two concentrations"), qi=[(13, 1.0e-4), (15, q15)], tot_qi=[(13, 1.0e-4), (15, q15)])
+        trace = BAND_Q * part / float(rho[15])
+        add(tag("trace of cloud water"), **fog(1.0e-6), tot_qc=(15, trace), qc=(15, trace))
+        add(tag("trace of graupel"), **fog(1.0e-6), qg=(15, trace))
+        add(tag("trace of rain"), **fog(1.0e-6), qr=(15, trace))
+        add(tag("trace of snow"), qr=[(j, 1.0e-4) for j in low3], qs=(15, trace))
+        add(tag("trace of cloud ice"), qr=[(j, 1.0e-4) for j in low3], tot_qi=(15, trace), qi=(15, trace))
+        # inversion: layers of 200 m; a second, strong inversion between the levels 6 and 7
+        limit = float(np.float32(2.0 * c["grav"] / c["cpd"]))
+        strong = 10.0 * limit
+        for label, steps in (("strength of the inversion", {10: above(limit, part)}),
+                             ("strongest layer of the inversion", {10: strong, 9: below(strong, part)})):
+            steps = {**steps, 6: 2.0 * strong}
+            theta = [300.0 + 200.0 * sum(g for lev, g in steps.items() if lev >= j) for j in range(16)]
+            fine.append(len(col))
+            add(tag(label), exner=[(j, 1.0) for j in range(16)], temp=list(enumerate(theta)))
+    while len(col) % 4:
+        add(f"filler {len(col) % 4}", **core, **wind)
+    # two storms beside a dry cell whose updraft counts almost fully: half of the four children have one, less 0.3 or 0.7 of the band
+    for part, updraft in ((0.3, 0.0642), (0.7, 0.0984)):
+        w = below(0.5, updraft)
+        add(f"share of cells with an updraft:{part}", **core, **wind)
+        add(f"dry updraft beside it, {part}", w=[(k, w), (k + 1, w)])
+        add(f"quiet 1, {part}")
+        add(f"quiet 2, {part}")
+    f = base_columns(icon, len(col))
+    f["z_ifc"][fine] = 200.0 * np.arange(16, -1, -1.0)
+    f["z_mc"][fine] = 0.5 * (f["z_ifc"][fine, 1:] + f["z_ifc"][fine, :-1])
+    return assemble(icon, col, f, 33)
 
 
 def calm_wind(icon):
@@ -354,6 +531,8 @@ def make(name, icon):
         s["kstart_moist"] = kstart(30000.0, 40, 2000.0)
     elif name == "calm_wind":
         f = calm_wind(icon)
+    elif name == "smooth_bands":
+        f = smooth_bands(icon)
     else:
         raise SystemExit(f"unknown case {name!r}")
     missing = set(INPUTS) ^ set(f)

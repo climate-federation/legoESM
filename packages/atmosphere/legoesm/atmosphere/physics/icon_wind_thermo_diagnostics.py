@@ -48,8 +48,28 @@ from legoesm.atmosphere.physics.icon_cape_parcel import (
     icon_esat_water,
     icon_vertical_integral,
 )
-from legoesm.atmosphere.physics.icon_nwp_util_phys import inversion_height_index
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.icon_nwp_util_phys import (
+    ICON_NWP_UTIL_PHYS_HARD_LIMIT,
+    IconNwpUtilPhysConfig,
+    inversion_level_weights,
+)
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    and_,
+    fmax_gf10,
+    fmin_gf10,
+    if_,
+    is_bool,
+    or_,
+)
+from legoesm.core.smooth import (
+    positive_part_c1,
+    positive_part_rel,
+    sqrt_rel,
+    stable_div,
+    step_rel,
+    validate_smoothing_width,
+)
 
 from legoesm import constants
 
@@ -119,11 +139,80 @@ _pow = jnp.power
 
 
 class IconWindThermoDiagConfig(NamedTuple):
-    """ICON's namelist settings of these diagnostics, with ICON's defaults (``mo_nwp_tuning_nml.f90:566-567, 617``)."""
+    """ICON's namelist settings of these diagnostics, with ICON's defaults (``mo_nwp_tuning_nml.f90:566-567, 617``), and the widths
+    of the smooth form."""
     itype_satpres: int = 1            # saturation coefficients: 1 = DWD, 2 = IFS
     itune_ceiling_diag: int = 1       # 1 = first layer with cover > 1/2; 2 = cover accumulated upwards with overlap
     itune_vis_diag: int = 1           # 1 = first version; 2 = other day-night factor; 3 = 2 with another humidity fit
     tune_dursun_scaling: float = 1.0  # factor on the direct irradiance
+    # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
+    temperature_width_K: float = 0.1     # limits 0 and -20 C of the lightning index: C1 step over this many K
+    comparison_rel_width: float = 0.01   # other tests: C1 step over width*(|a|+|b|); layer of a pressure, two heights apart: over this
+                                         # part of the layer's thickness; first sunshine: of the time step
+    limiter_rel_width: float = 0.01      # MAX, MIN and the corners of ICON's ramps: C1 band of this relative width beyond the limit;
+                                         # roots of the lightning index: where the rarer water species is less than this part
+    presence_width: float = 1.0e-9       # [kg/kg] hydrometeors in the visibility, water in the clear-sky sun: C1 step above 0
+    wind_width_m_s: float = 0.01         # updraft > 0 in the helicity, wind shear > 0 in the storm motion: C1 over this many m/s
+
+
+WIND_THERMO_DIAG_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "limiter_rel_width", "presence_width",
+                                 "wind_width_m_s")
+ICON_WIND_THERMO_DIAG_HARD_LIMIT = dict.fromkeys(WIND_THERMO_DIAG_WIDTH_FIELDS, 0.0)   # config._replace(**this): ICON
+
+__param_spec__ = {
+    "IconWindThermoDiagConfig": {
+        "scheme_key": "atm.diag.IconWindThermoDiagConfig",
+        "excluded": {
+            "tune_dursun_scaling": "ICON namelist factor of an output diagnostic, not a closure",
+            "temperature_width_K": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "presence_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "wind_width_m_s": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+        },
+        "params": {},
+    },
+}
+
+
+# ------------------------------------------------------------------------------------------ switches
+def _switches(config) -> Switches:
+    widths = {k: getattr(config, k) for k in WIND_THERMO_DIAG_WIDTH_FIELDS}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconWindThermoDiagConfig.{k}", v)
+    return Switches(widths)
+
+
+def _max(sw, hard, limit, x, scale=None):
+    """``MAX(limit, x)``; ``hard`` is the same in ICON's operand order.  Smooth form: exactly ``limit`` while ``x`` does not exceed
+    it, C1 over the first ``width * scale`` above it, then exactly ``x``; never above the larger one.  ``scale``: a constant
+    limit or the depth of a ramp; without one ``|limit| + |x|``."""
+    width = sw.w["limiter_rel_width"]
+    if width == 0:
+        return hard
+    if scale is None:
+        scale = jnp.abs(limit) + jnp.abs(x)
+    over = x - limit
+    return jnp.where(over >= width * scale, x, limit + positive_part_rel(over, scale, width))
+
+
+def _min(sw, hard, limit, x, scale=None):
+    """``MIN(limit, x)``, the mirror image of :func:`_max`: exactly ``limit`` from there on, never below the smaller one."""
+    return hard if sw.w["limiter_rel_width"] == 0 else -_max(sw, None, -limit, -x, scale)
+
+
+def _ramp(sw, hard, x):
+    """``x`` limited to 0..1."""
+    return _min(sw, hard, 1.0, _max(sw, hard, 0.0, x, 1.0), 1.0)
+
+
+def _present(sw, x, unit, exponent=None):
+    """``x``, or ``x**exponent``, for ``x >= 0``.  Smooth form: times a step over ``0 < x < presence_width * unit``, so that the slope
+    at 0 is 0 instead of infinite (``exponent < 1``) or one-sided."""
+    if sw.w["presence_width"] == 0:
+        return x if exponent is None else _pow(x, exponent)
+    some = jnp.where(x > 0.0, x, 1.0)
+    return sw.gt("presence_width", None, x, unit) * (some if exponent is None else _pow(some, exponent))
 
 
 # ------------------------------------------------------------------------------------------ levels and layers
@@ -142,15 +231,29 @@ def _at(x, k):
     return jnp.take_along_axis(x, jnp.broadcast_to(k, x.shape[:-1])[..., None], axis=-1)[..., 0]
 
 
-def _lowest(hit, x, none):
-    """``x`` at the lowest level where ``hit`` holds, ``none`` without one."""
-    k = hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)
-    return jnp.where(jnp.any(hit, axis=-1), _at(x, k), none)
+def _any(gate):
+    """Whether any level (neighbour) counts; for weights 1 minus the product of ``1 - weight``."""
+    return jnp.any(gate, axis=-1) if is_bool(gate) else 1.0 - jnp.prod(1.0 - gate, axis=-1)
 
 
-def _larger_magnitude(new, old):
+def _lowest(hit, x):
+    """``x`` at the lowest level where ``hit`` holds, and whether there is one.  If ``hit`` are weights: the mean of ``x``, each level
+    with the weight that it is the first from the ground up, and the weight that there is one."""
+    if is_bool(hit):
+        k = hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)
+        return _at(x, k), jnp.any(hit, axis=-1)
+    none = jnp.cumprod(1.0 - hit[..., ::-1], axis=-1)[..., ::-1]               # from the ground up to and with this level
+    first = hit * jnp.concatenate([none[..., 1:], jnp.ones_like(none[..., :1])], axis=-1)
+    found = 1.0 - none[..., 0]
+    return jnp.sum(first * x, axis=-1) / jnp.where(found > 0.0, found, 1.0), found
+
+
+def _larger_magnitude(sw, new, old):
     """ICON's MERGE of the cell tracks: the old value stays if both magnitudes are equal."""
-    return jnp.where(jnp.abs(new) > jnp.abs(old), new, old)
+    larger = if_(sw.cgt(jnp.abs(new) > jnp.abs(old), jnp.abs(new), jnp.abs(old)), new, old)
+    if sw.w["comparison_rel_width"] == 0:
+        return larger
+    return jnp.where((new == 0.0) & (old == 0.0), new, larger)                 # a first value grows from 0 with slope 1
 
 
 # ------------------------------------------------------------------------------------------ convection
@@ -159,64 +262,87 @@ def icon_omega(w, rho):
     return -(rho * _GRAV * _to_full(w))
 
 
-def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None, *, kstart: int):
+def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None, *, kstart: int,
+                    config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Lightning potential index [J/kg] of the column, and whether it has an updraft of 0.5 m/s, both between -20 and 0 C.
 
-    ``qg``: graupel, always needed (ICON stops the run without it).  ``qh``: hail, added to it (two-moment schemes).  ``qgl`` and
-    ``qhl``: liquid water on graupel and on hail (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must
-    not be negative; the ice species may be."""
+    The second result is a bool in the hard form and a weight 0..1 in the smooth one.  ``qg``: graupel, always needed (ICON stops the
+    run without it).  ``qh``: hail, added to it (two-moment schemes).  ``qgl`` and ``qhl``: liquid water on graupel and on hail
+    (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must not be negative; the ice species may be."""
     if (qgl is None) != (qhl is None):
         raise ValueError("give both qgl and qhl, or none")
-    layer = _from(kstart, temp.shape[-1]) & (temp <= _TMELT) & (temp >= _TMELT - _LPI_DEPTH_K)
+    sw, root_width = _switches(config), config.limiter_rel_width
+    layer = and_(_from(kstart, temp.shape[-1]),
+                 sw.le("temperature_width_K", temp <= _TMELT, temp - _TMELT, 1.0),
+                 sw.le("temperature_width_K", temp >= _TMELT - _LPI_DEPTH_K, (_TMELT - _LPI_DEPTH_K) - temp, 1.0))
     w_c = _to_full(w)
+    updraft = and_(layer, sw.le("comparison_rel_width", w_c >= _LPI_W_MIN, _LPI_W_MIN - w_c, _LPI_W_MIN + jnp.abs(w_c)))
     q_liquid = qc + qr
-    q_i, q_s = fmax_gf10(0.0, qi), fmax_gf10(0.0, qs)
-    q_g = fmax_gf10(0.0, qg if qh is None else qg + qh)
-    if qgl is not None:
-        q_g = q_g + qgl + qhl
+    q_i, q_s = fmax_gf10(0.0, qi), fmax_gf10(0.0, qs)      # no corner in the result: at 0 the roots below have slope 0
+    q_g = qg if qh is None else qg + qh
+    if qgl is None:
+        q_g = fmax_gf10(0.0, q_g)                          # nor here: the graupel ramp starts far above 0
+    else:
+        q_g = _max(sw, fmax_gf10(0.0, q_g), 0.0, q_g, jnp.abs(q_g) + qgl + qhl) + qgl + qhl
 
     def overlap(a, b):
-        return jnp.sqrt(a * b) / fmax_gf10(a + b, _Q_SUM_MIN)
+        """``sqrt(a b) / (a + b)``, which has an infinite slope where one of them is 0."""
+        total = _max(sw, fmax_gf10(a + b, _Q_SUM_MIN), _Q_SUM_MIN, a + b)
+        if root_width == 0:
+            return jnp.sqrt(a * b) / total
+        share = stable_div(a, total) * stable_div(b, total)
+        plain = (share >= root_width) & (a * b > 0.0)
+        return jnp.where(plain, jnp.sqrt(jnp.where(plain, a * b, 1.0)) / total, sqrt_rel(share, 1.0, root_width))
 
-    q_solid = q_g * (overlap(q_i, q_g) + overlap(q_s, q_g))
-    charge = 2.0 * jnp.sqrt(q_liquid * q_solid) / fmax_gf10(q_liquid + q_solid, _Q_SUM_MIN)
-    updraft = w_c >= _LPI_W_MIN
-    graupel = fmax_gf10(0.0, fmin_gf10((q_g - _LPI_QG_LOW) * (1.0 / (_LPI_QG_HIGH - _LPI_QG_LOW)), 1.0))
-    energy = jnp.where(layer & updraft, w_c * w_c * charge * dz * graupel, 0.0)
-    terms = jnp.moveaxis(jnp.stack([energy, jnp.where(layer, dz, 0.0)]), -1, 0)
+    charge = 2.0 * overlap(q_liquid, q_g * (overlap(q_i, q_g) + overlap(q_s, q_g)))
+    ramp = (q_g - _LPI_QG_LOW) * (1.0 / (_LPI_QG_HIGH - _LPI_QG_LOW))
+    graupel = _ramp(sw, fmax_gf10(0.0, fmin_gf10(ramp, 1.0)), ramp)
+    energy = if_(updraft, w_c * w_c * charge * dz * graupel, 0.0)
+    terms = jnp.moveaxis(jnp.stack([energy, if_(layer, dz, 0.0)]), -1, 0)
     (energy, depth), _ = jax.lax.scan(lambda total, x: (total + x, None), jnp.zeros_like(terms[0]), terms)     # top down
     deep = depth > _LPI_DEPTH_MIN
-    return jnp.where(deep, energy / jnp.where(deep, depth, 1.0), 0.0), jnp.any(layer & updraft, axis=-1)
+    # the mean over a layer that counts in part does not vanish with it: times the weight that there is a layer
+    return if_(deep if is_bool(layer) else _any(layer), energy / jnp.where(deep, depth, 1.0), 0.0), _any(updraft)
 
 
-def icon_lpi_environment(lpi, updraft_fraction):
+def icon_lpi_environment(lpi, updraft_fraction, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """The index of cells in growing storms: 0 where less than half of the neighbouring cells have an updraft.
     ``updraft_fraction``: mean of the second result of :func:`icon_lpi_column` over the neighbourhood."""
-    return jnp.where(updraft_fraction < _LPI_FRACTION_MIN, 0.0, lpi)
+    growing = _switches(config).le("comparison_rel_width", ~(updraft_fraction < _LPI_FRACTION_MIN),
+                                   _LPI_FRACTION_MIN - updraft_fraction, _LPI_FRACTION_MIN + updraft_fraction)
+    return if_(growing, lpi, 0.0)
 
 
 def icon_ceiling(clc, z_mc, z_sfc, kstart: int, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Height above sea level [m] of the lowest cloud base with a cover above 1/2.  Without one: the height of the top level
     (variant 1), 16 km above ground (variant 2, as in observations)."""
-    levels = _from(kstart, clc.shape[-1])
+    sw, levels = _switches(config), _from(kstart, clc.shape[-1])
     if config.itune_ceiling_diag == 1:
-        return _lowest(levels & (clc > _CLC_BASE), z_mc, z_mc[..., 0])
-    if config.itune_ceiling_diag != 2:
+        cover, none = clc, z_mc[..., 0]
+    elif config.itune_ceiling_diag == 2:
+        cover, none = _accumulated_cover(sw, clc, z_mc), z_sfc + _NO_CEILING
+    else:
         raise ValueError(f"IconWindThermoDiagConfig.itune_ceiling_diag must be 1 or 2, got {config.itune_ceiling_diag!r}")
+    height, found = _lowest(and_(levels, sw.cgt(cover > _CLC_BASE, cover, _CLC_BASE)), z_mc)
+    return if_(found, height, none)
+
+
+def _accumulated_cover(sw, clc, z_mc):
+    """Cloud cover seen from the ground, of each layer with all layers below it."""
     # alpha: 1 = the layer overlaps the ones below as much as possible, 0 = at random
-    alpha = fmin_gf10(_exp(-(z_mc[..., :-1] - z_mc[..., 1:]) / _CLC_DECORRELATION),
-                      clc[..., 1:] / fmax_gf10(clc[..., :-1], _CLC_EPS))
+    decay = _exp(-(z_mc[..., :-1] - z_mc[..., 1:]) / _CLC_DECORRELATION)
+    ratio = clc[..., 1:] / _max(sw, fmax_gf10(clc[..., :-1], _CLC_EPS), _CLC_EPS, clc[..., :-1])
+    alpha = _min(sw, fmin_gf10(decay, ratio), decay, ratio)
 
     def add_layer(below, layer):
         cover, a = layer
-        largest, random = fmax_gf10(cover, below), cover + below - cover * below
+        largest, random = _max(sw, fmax_gf10(cover, below), below, cover), cover + below - cover * below
         total = a * largest + (1.0 - a) * random
         return total, total
 
-    lowest = fmax_gf10(clc[..., -1], 0.0)
+    lowest = fmax_gf10(clc[..., -1], 0.0)                  # a cover is not negative: no switch
     _, above = jax.lax.scan(add_layer, lowest, (jnp.moveaxis(clc[..., :-1], -1, 0), jnp.moveaxis(alpha, -1, 0)), reverse=True)
-    total = jnp.concatenate([jnp.moveaxis(above, 0, -1), lowest[..., None]], axis=-1)
-    return _lowest(levels & (total > _CLC_BASE), z_mc, z_sfc + _NO_CEILING)
+    return jnp.concatenate([jnp.moveaxis(above, 0, -1), lowest[..., None]], axis=-1)
 
 
 def icon_shallow_convection_height(z_mc, k, ktype):
@@ -227,44 +353,53 @@ def icon_shallow_convection_height(z_mc, k, ktype):
 
 
 # ------------------------------------------------------------------------------------------ cell tracks
-def icon_updraft_helicity_max(z_ifc, w, vor, z_low: float, z_high: float, uh_max):
+def icon_updraft_helicity_max(z_ifc, w, vor, z_low: float, z_high: float, uh_max,
+                              config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Updraft helicity [m2/s2], the integral of w times vorticity where w > 0, or ``uh_max`` if that is as large in magnitude.
     Heights above sea level; a layer from 500 m on is moved up as a whole to start at least 500 m above ground."""
-    ground = z_ifc[..., -1]
+    sw, width, ground = _switches(config), config.wind_width_m_s, z_ifc[..., -1]
     bottom = fmax_gf10(ground if z_low < _UH_LIFT else ground + _UH_LIFT, z_low)
     top = bottom + z_high - z_low
-    helicity = icon_vertical_integral(z_ifc, fmax_gf10(_to_full(w), 0.0) * vor, bottom[..., None], top[..., None], False)
-    return _larger_magnitude(helicity, uh_max)
+    updraft = fmax_gf10(_to_full(w), 0.0) if width == 0 else positive_part_c1(_to_full(w), 1.0 / width)
+    helicity = icon_vertical_integral(z_ifc, updraft * vor, bottom[..., None], top[..., None], False)
+    return _larger_magnitude(sw, helicity, uh_max)
 
 
-def icon_vorticity_ctmax(z_ifc, vor, vorw_ctmax):
+def icon_vorticity_ctmax(z_ifc, vor, vorw_ctmax, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Mean vorticity [1/s] from the ground to 3000 m above sea level, at least 1500 m deep, or ``vorw_ctmax`` if that is as
     large in magnitude."""
     ground = z_ifc[..., -1]
     top = fmax_gf10(_VORW_TOP_MSL, ground + _VORW_DEPTH)
     mean = icon_vertical_integral(z_ifc, vor, ground[..., None], top[..., None], False) / (top - ground)
-    return _larger_magnitude(mean, vorw_ctmax)
+    return _larger_magnitude(_switches(config), mean, vorw_ctmax)
 
 
-def icon_w_ctmax(z_mc, w, w_ctmax):
+def icon_w_ctmax(z_mc, w, w_ctmax, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Largest w [m/s] at the upper edges of the layers whose centre is not above 10 km (sea level), or ``w_ctmax``."""
+    sw = _switches(config)
+
     def larger(old, level):
         low, w_k = level
-        return jnp.where(low, fmax_gf10(old, w_k), old), None
+        return jnp.where(low, _max(sw, fmax_gf10(old, w_k), old, w_k), old), None
 
     first = jnp.broadcast_to(jnp.asarray(w_ctmax, w.dtype), w.shape[:-1])
     return jax.lax.scan(larger, first, (jnp.moveaxis(z_mc <= _W_CTMAX_TOP, -1, 0), jnp.moveaxis(w[..., :-1], -1, 0)))[0]
 
 
-def icon_updraft_duration(w, wdur, updraft, wdur_neighbors, updraft_neighbors, dt: float):
-    """Duration [s] of an updraft of at least 10 m/s in the cell or handed on by a neighbour, and whether the cell has one now.
+def icon_updraft_duration(w, wdur, updraft, wdur_neighbors, updraft_neighbors, dt: float,
+                          config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
+    """Duration [s] of an updraft of at least 10 m/s in the cell or handed on by a neighbour, and whether the cell has one now
+    (a bool in the hard form, a weight 0..1 in the smooth one).
 
     ``wdur``, ``updraft``: this function's results of the step before; ``*_neighbors`` ``(..., 3)``: the same of the three
     neighbouring cells.  The duration goes on for one step after the updraft; ICON adds whole seconds of ``dt``."""
-    now = jnp.any(w[..., :-1] >= _W_UPDRAFT, axis=-1)
-    active = now | updraft | jnp.any(updraft_neighbors, axis=-1)
-    longest = jnp.maximum(wdur, jnp.max(wdur_neighbors, axis=-1))
-    return jnp.where(active, longest + float(math.trunc(dt)), 0.0), now
+    sw, w = _switches(config), w[..., :-1]
+    now = _any(sw.le("comparison_rel_width", w >= _W_UPDRAFT, _W_UPDRAFT - w, _W_UPDRAFT + jnp.abs(w)))
+    active = or_(or_(now, updraft), _any(updraft_neighbors))
+    longest = wdur
+    for i in range(wdur_neighbors.shape[-1]):
+        longest = _max(sw, jnp.maximum(longest, wdur_neighbors[..., i]), longest, wdur_neighbors[..., i])
+    return if_(active, longest + float(math.trunc(dt)), 0.0), now
 
 
 # ------------------------------------------------------------------------------------------ sunshine
@@ -277,7 +412,7 @@ def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw
     ``threshold_width`` it counts in part.  ICON uses 120 and 0.01 W/m2 (WMO) or 200 and 60 (MeteoSwiss).  Fluxes [W/m2]:
     ``sw_net_sfc`` and ``sw_down_diffuse_sfc`` are positive downward, ``sw_up_sfc`` (reflected) positive upward.  ``p_lowest`` [Pa]:
     pressure of the lowest level; ``twater`` [kg/m2]: total column water."""
-    edge = 0.5 * math.pi
+    sw, edge = _switches(config), 0.5 * math.pi
 
     def shine(total, irradiance):
         x = (irradiance - threshold) / (threshold_width / math.pi)
@@ -287,16 +422,24 @@ def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw
     direct = (sw_net_sfc + sw_up_sfc - sw_down_diffuse_sfc) * config.tune_dursun_scaling / jnp.where(up, cosmu0, 1.0)
     dursun = jnp.where(up, shine(dursun, direct), dursun)
 
-    sine = _sin(fmax_gf10(0.0, _asin(cosmu0)))
-    day = (sw_net_sfc > _SUN_FLUX_MIN) & (sine > _SUN_SIN_MIN)
-    sine = jnp.where(day, sine, 1.0)
-    clear = solar_constant * _CS_FACTOR * _exp(-(_CS_AIR * p_lowest / _PA_PER_KPA / _CS_TURBIDITY / sine)
-                                               - _CS_WATER * _pow(twater / sine, _CS_WATER_EXP))
-    dursun_m = shine(dursun_m, jnp.where(day, clear, 0.0))
+    vertical = jnp.abs(cosmu0) == 1.0                                          # there the slope of asin is infinite
+    sine = _sin(fmax_gf10(0.0, _asin(jnp.where(vertical, 0.0, cosmu0))))
+    sine = jnp.where(vertical, fmax_gf10(0.0, cosmu0), sine)
+    high = sine > _SUN_SIN_MIN
+    sine = jnp.where(high, sine, 1.0)
+    clear = solar_constant * _CS_FACTOR * _exp(
+        -(_CS_AIR * p_lowest / _PA_PER_KPA / _CS_TURBIDITY / sine)
+        - _CS_WATER * _present(sw, twater / sine, p_lowest / _GRAV / sine, _CS_WATER_EXP))
+    day = and_(high, sw.cgt(sw_net_sfc > _SUN_FLUX_MIN, sw_net_sfc, _SUN_FLUX_MIN))
+    dursun_m = if_(day, shine(dursun_m, clear), shine(dursun_m, jnp.zeros_like(clear)))
+
+    def percent(ratio):
+        ratio = _max(sw, fmax_gf10(ratio, 0.0), 0.0, ratio, _PERCENT)
+        return _min(sw, fmin_gf10(_PERCENT, ratio), _PERCENT, ratio, _PERCENT)
 
     sunny = dursun_m > 0.0
-    dursun_r = jnp.where(sunny, _PERCENT * dursun / jnp.where(sunny, dursun_m, 1.0), dursun_r)
-    return dursun, dursun_m, fmin_gf10(_PERCENT, fmax_gf10(dursun_r, 0.0))
+    ratio = percent(stable_div(_PERCENT * dursun, jnp.where(sunny, dursun_m, 1.0)))
+    return dursun, dursun_m, if_(sw.gt("comparison_rel_width", sunny, dursun_m, dt), ratio, percent(dursun_r))
 
 
 # ------------------------------------------------------------------------------------------ wind and temperature profiles
@@ -309,14 +452,16 @@ def icon_wind_shear(z_mc, z_sfc, wind, heights: Sequence[float]):
 
     def at(height):
         z = fmax_gf10(agl[..., -1:], height)
-        return _lowest((lower <= z) & (z < upper), wind[..., 1:] + slope * (z - lower) - wind[..., -1:], 0.0)
+        shear, found = _lowest((lower <= z) & (z < upper), wind[..., 1:] + slope * (z - lower) - wind[..., -1:])
+        return jnp.where(found, shear, 0.0)
 
     return jnp.stack([at(h) for h in heights], axis=-1)
 
 
-def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float):
+def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Temperature gradient dT/dz [K/m] between two pressures [Pa], each at most that of the third-lowest level.
     0 where both are the same height or one lies above the model top, and for a column of three levels."""
+    sw = _switches(config)
     if pres.shape[-1] < 4:
         return jnp.zeros_like(pres[..., 0])
     p_above, p_below = pres[..., :-3], pres[..., 1:-2]
@@ -325,19 +470,24 @@ def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float):
     log_above, log_below = _log(p_above), _log(p_below)
 
     def at(p):
-        p = fmin_gf10(p, pres[..., -3:-2])
-        layer = (p_above < p) & (p <= p_below)
+        """Height and temperature at a pressure, and whether it was found."""
+        limit = pres[..., -3:-2]
+        p = _min(sw, fmin_gf10(p, limit), limit, p, limit)
+        layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, p_below - p_above)
         z = z_above + (z_below - z_above) / (log_below - log_above) * (_log(p) - log_above)
         t = t_above + (t_below - t_above) / (z_below - z_above) * (z - z_above)
-        return _lowest(layer, z, jnp.nan), _lowest(layer, t, jnp.nan)
+        return _lowest(layer, z)[0], *_lowest(layer, t)
 
-    (z_u, t_u), (z_l, t_l) = at(p_upper), at(p_lower)
-    apart = jnp.abs(z_u - z_l) >= _DZ_LAPSE_MIN           # false for a NaN: a pressure that was not found
-    return jnp.where(apart, (t_u - t_l) / jnp.where(apart, z_u - z_l, 1.0), 0.0)
+    (z_u, t_u, found_u), (z_l, t_l, found_l) = at(p_upper), at(p_lower)
+    distance = jnp.abs(z_u - z_l)
+    apart = distance >= _DZ_LAPSE_MIN
+    rate = (t_u - t_l) / jnp.where(apart, z_u - z_l, 1.0)
+    apart = sw.gt("comparison_rel_width", apart, distance - _DZ_LAPSE_MIN, z_above[..., -1] - z_below[..., -1])
+    return if_(and_(apart, found_u, found_l), rate, 0.0)
 
 
 def icon_storm_relative_helicity(z_ifc, z_mc, u, v, z_top: Sequence[float], z_mean_wind: float, z_shear_low: float,
-                                 z_shear_high: float, dz_shear: float):
+                                 z_shear_high: float, dz_shear: float, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Storm-relative helicity [m2/s2] from the ground to each height ``z_top``, ``(..., len(z_top))``; heights above ground [m].
 
     The storm moves with the mean wind up to ``z_mean_wind`` plus 7.5 m/s to the right of the shear between two layers of
@@ -355,28 +505,34 @@ def icon_storm_relative_helicity(z_ifc, z_mc, u, v, z_top: Sequence[float], z_me
         return padded[..., :-2] - padded[..., 2:]
 
     u_shear, v_shear = shear(u), shear(v)
-    speed = jnp.sqrt(u_shear * u_shear + v_shear * v_shear)
-    u_storm = mean(u, 0.0, z_mean_wind) + _BUNKERS_SPEED * v_shear / speed
-    v_storm = mean(v, 0.0, z_mean_wind) - _BUNKERS_SPEED * u_shear / speed
+    speed = _switches(config).sqrt(u_shear * u_shear + v_shear * v_shear)
+    sheared = True                                         # ICON divides 0 by 0 without shear
+    if config.wind_width_m_s > 0:
+        sheared, speed = step_rel(speed, 1.0, config.wind_width_m_s), jnp.where(speed > 0.0, speed, 1.0)
+    u_storm = mean(u, 0.0, z_mean_wind) + if_(sheared, _BUNKERS_SPEED * v_shear / speed, 0.0)
+    v_storm = mean(v, 0.0, z_mean_wind) - if_(sheared, _BUNKERS_SPEED * u_shear / speed, 0.0)
     layer = ((v - v_storm[..., None]) * across(u) - (u - u_storm[..., None]) * across(v)) / across(z_mc)
     return jnp.stack([icon_vertical_integral(z_ifc, layer, 0.0, z, True) for z in z_top], axis=-1)
 
 
 # ------------------------------------------------------------------------------------------ visibility, inversion
-def _haze_visibility(rh, theta_v, k950, variant):
+def _haze_visibility(sw, rh, theta_v, k950, variant):
     """Visibility [km] through humid air from the relative humidity [%] of the lowest levels."""
-    r = fmax_gf10(rh[..., -1], rh[..., -2])
+    r = _max(sw, fmax_gf10(rh[..., -1], rh[..., -2]), rh[..., -2], rh[..., -1])
     if variant == 3:
         r = _PER_PERCENT * r
         a, b, c, d = _VIS_FIT_3
-        inversion = _VIS_THETA_INV / fmax_gf10(_VIS_THETA_INV, _at(theta_v, k950) - theta_v[..., -3])
+        warmer = _at(theta_v, k950) - theta_v[..., -3]
+        inversion = _VIS_THETA_INV / _max(sw, fmax_gf10(_VIS_THETA_INV, warmer), _VIS_THETA_INV, warmer, _VIS_THETA_INV)
         return (a - b * r + c * (r * r) - d * (r * (r * r))) * inversion
     square = r * r
     a, b, c, d, e, f = _VIS_FIT_MID
     middle = a * (r * (square * square)) - b * (square * square) + c * (r * square) - d * square + e * r - f
     low = _VIS_FIT_LOW[0] - _VIS_FIT_LOW[1] * r
     high = -_VIS_FIT_HIGH[0] * r + _VIS_FIT_HIGH[1]
-    return jnp.where(r <= _VIS_RH_LOW, low, jnp.where(r <= _VIS_RH_HIGH, middle, high)) / _M_PER_KM
+    dry, moist = (sw.le("comparison_rel_width", hard, r - limit, r + limit)
+                  for hard, limit in ((r <= _VIS_RH_LOW, _VIS_RH_LOW), (r <= _VIS_RH_HIGH, _VIS_RH_HIGH)))
+    return if_(dry, low, if_(moist, middle, high)) / _M_PER_KM
 
 
 def icon_visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, cosmu0, *, qc_grid=None, qi_grid=None, theta_v=None,
@@ -395,48 +551,64 @@ def icon_visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, cosmu0, *, qc
         raise ValueError("itune_vis_diag 3 needs theta_v and k950")
     if (qc_grid is None) != (qi_grid is None):
         raise ValueError("give both qc_grid and qi_grid, or none")
-    low = slice(-_VIS_LEVELS, None)
+    sw, low = _switches(config), slice(-_VIS_LEVELS, None)
     t, p, q, cloud, ice, density = (x[..., low] for x in (temp, pres, qv, qc, qi, rho))
     e_sat = icon_esat_water(t, IconCapeParcelConfig(itype_satpres=config.itype_satpres))
-    rh = _PERCENT * fmin_gf10(1.0, p * q / (_RDV + _O_M_RDV * q) / e_sat)
+    saturation = p * q / (_RDV + _O_M_RDV * q) / e_sat
+    rh = _PERCENT * _min(sw, fmin_gf10(1.0, saturation), 1.0, saturation, 1.0)
     if qc_grid is not None:
-        cloud = fmax_gf10(cloud - qr[..., low], qc_grid[..., low])
-        ice = fmax_gf10(ice - qs[..., low], qi_grid[..., low])
+        def without(total, falling, grid):
+            rest, grid = total - falling[..., low], grid[..., low]
+            return _max(sw, fmax_gf10(rest, grid), grid, rest)
+
+        cloud = without(cloud, qr, qc_grid)
+        ice = without(ice, qs, qi_grid)
         if qg is not None:
-            ice = fmax_gf10(ice - qg[..., low], qi_grid[..., low])
+            ice = without(ice, qg, qi_grid)
 
-    haze = fmax_gf10(_haze_visibility(rh, theta_v, k950, variant), _VIS_RH_MIN)
+    haze = _haze_visibility(sw, rh, theta_v, k950, variant)
+    haze = _max(sw, fmax_gf10(haze, _VIS_RH_MIN), _VIS_RH_MIN, haze, _VIS_RH_MIN)
     du, dv = u[..., -3] - u[..., -1], v[..., -3] - v[..., -1]
-    windy = fmin_gf10(1.0, fmax_gf10(0.0, (jnp.sqrt(du * du + dv * dv) - _VIS_SHEAR_MIN) / _VIS_SHEAR_RANGE))
-    haze = jnp.where(haze < _VIS_SHEAR_TOP, haze + (_VIS_SHEAR_TOP - haze) * windy, haze)
+    ramp = (sw.sqrt(du * du + dv * dv) - _VIS_SHEAR_MIN) / _VIS_SHEAR_RANGE
+    windy = _ramp(sw, fmin_gf10(1.0, fmax_gf10(0.0, ramp)), ramp)
+    short = _VIS_SHEAR_TOP - haze
+    haze = haze + _max(sw, jnp.where(haze < _VIS_SHEAR_TOP, short, 0.0), 0.0, short, _VIS_SHEAR_TOP) * windy
 
-    def concentration(x):
-        """Largest mass concentration [g/m3] of the lowest levels, not negative."""
+    def concentration(x, exponent=None):
+        """Largest mass concentration [g/m3] of the lowest levels, not negative, to the power ``exponent``."""
         c, largest = x * density * _G_PER_KG, 0.0
         for k in range(_VIS_LEVELS):
-            largest = fmax_gf10(largest, c[..., k])
-        return largest
+            largest = _max(sw, fmax_gf10(largest, c[..., k]), largest, c[..., k])
+        return _present(sw, largest, _G_PER_KG, exponent)
 
-    melting = fmin_gf10(1.0, fmax_gf10(temp[..., -1] - _T_SNOW_DRY, 0.0))
-    extinction = (_EXT_CLOUD * _pow(concentration(cloud), _EXP_CLOUD) + _EXT_ICE * concentration(ice)
-                  + _EXT_RAIN * _pow(concentration(qr[..., low]), _EXP_PRECIP)
+    above = temp[..., -1] - _T_SNOW_DRY
+    melting = _ramp(sw, fmin_gf10(1.0, fmax_gf10(above, 0.0)), above)
+    extinction = (_EXT_CLOUD * concentration(cloud, _EXP_CLOUD) + _EXT_ICE * concentration(ice)
+                  + _EXT_RAIN * concentration(qr[..., low], _EXP_PRECIP)
                   + (_EXT_SNOW_DRY * (1.0 - melting) + _EXT_SNOW_WET * melting) * concentration(qs[..., low]))
     if qg is not None:
-        extinction = extinction + _EXT_GRAUPEL * _pow(concentration(qg[..., low]), _EXP_PRECIP)
-    day = fmin_gf10(_LOG_CONTRAST / (extinction + _EXT_MIN), _VIS_MAX)
+        extinction = extinction + _EXT_GRAUPEL * concentration(qg[..., low], _EXP_PRECIP)
+    day = _LOG_CONTRAST / (extinction + _EXT_MIN)
+    day = _min(sw, fmin_gf10(day, _VIS_MAX), _VIS_MAX, day, _VIS_MAX)
     if variant == 1:
         night = _NIGHT_FACTOR * _pow(day / _KM_PER_MILE, _NIGHT_EXP) * _KM_PER_MILE
     else:
-        night = day * fmin_gf10(_NIGHT_MAX, fmax_gf10(_NIGHT_MIN, _pow(day / _NIGHT_REF, _NIGHT_REF_EXP)))
+        factor = _pow(day / _NIGHT_REF, _NIGHT_REF_EXP)
+        factor = _max(sw, fmax_gf10(_NIGHT_MIN, factor), _NIGHT_MIN, factor, _NIGHT_MIN)
+        night = day * _min(sw, fmin_gf10(_NIGHT_MAX, factor), _NIGHT_MAX, factor, _NIGHT_MAX)
     sun = fmin_gf10(_COSMU0_DAY, fmax_gf10(cosmu0, 0.0)) / _COSMU0_DAY
-    return fmin_gf10(sun * day + (1.0 - sun) * night, haze) * _M_PER_KM
+    hydrometeors = sun * day + (1.0 - sun) * night
+    return _min(sw, fmin_gf10(hydrometeors, haze), haze, hydrometeors) * _M_PER_KM
 
 
-def icon_inversion_height(z_mc, z_ifc, qc, temp, exner, kstart: int):
+def icon_inversion_height(z_mc, z_ifc, qc, temp, exner, kstart: int, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Heights above sea level [m] of the lowest inversion and of the base of its entrainment zone, the upper edges of the
-    levels of :func:`~legoesm.atmosphere.physics.icon_nwp_util_phys.inversion_height_index`; :data:`NO_INVERSION` without one.
+    levels of :func:`~legoesm.atmosphere.physics.icon_nwp_util_phys.inversion_level_weights`; :data:`NO_INVERSION` without one.
     Arrays ``(ncol, nlev)`` with at least four levels, ``kstart`` at most ``nlev - 4``; ``qc`` is the grid-scale cloud water."""
-    nlev = z_mc.shape[-1]
-    inversion, base = inversion_height_index(z_mc, z_ifc[..., -1], qc, temp, exner, jktop=kstart + 1)    # 1-based
-    found = inversion < nlev
-    return tuple(jnp.where(found, _at(z_ifc, k - 1), NO_INVERSION) for k in (inversion, base))
+    _switches(config)
+    search = IconNwpUtilPhysConfig(**{**ICON_NWP_UTIL_PHYS_HARD_LIMIT, "comparison_rel_width": config.comparison_rel_width})
+    inversion, base = inversion_level_weights(search, z_mc, z_ifc[..., -1], qc, temp, exner, jktop=kstart + 1, inversion_only=True)
+    inversion = inversion.at[..., -1].set(0.0)             # there: the weight that no inversion was found
+    found = jnp.sum(inversion, axis=-1)
+    return tuple(jnp.where(found > 0.0, jnp.sum(weight * z_ifc[..., :-1], axis=-1) / jnp.where(found > 0.0, found, 1.0), NO_INVERSION)
+                 for weight in (inversion, base))

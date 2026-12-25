@@ -467,7 +467,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
 
 # ---------------------------------------------------------------- inversion height
 def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner, *, jktop: int = 1,
-                            jkbot: int | None = None):
+                            jkbot: int | None = None, inversion_only: bool = False):
     """Differentiable :func:`inversion_height_index`: weights ``(w_inversion, w_ent_zone)``
     [ncol, nlev], each summing to 1 over the levels, ``sum(w * field)`` = the field at the
     inversion.  Weight on level ``jkbot`` = "none found" (ICON's sentinel index).
@@ -477,7 +477,10 @@ def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner,
     neighbour is more than 100 m above the surface; the first candidate stronger than both
     neighbouring layers is the inversion; levels searched before it that are no candidates move
     the entrainment-zone base up; the search ends 3000 m above the surface.  At width 0 the
-    weights are one-hot at ICON's indices."""
+    weights are one-hot at ICON's indices.
+
+    ``inversion_only``: ``w_ent_zone`` counts only searches that end at an inversion.  It then sums to
+    the weight that there is one, and level ``jkbot`` holds the base that never moved."""
     nlev = z.shape[1]
     jkbot = nlev if jkbot is None else jkbot
     if not 1 <= jktop <= jkbot - 3 <= nlev - 3:
@@ -498,6 +501,7 @@ def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner,
     stop = w(higher(z[:, lev], _ZMAX_INV))
 
     one = jnp.ones_like(zsurf)
+    ended = 0.0 if inversion_only else 1.0                                   # a search that found nothing
 
     def upward(active, x):               # search still running when it reaches this level
         c, p, e = x
@@ -506,9 +510,9 @@ def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner,
 
     def downward(keep, x):               # keep: from the level above on, the base moves no more
         c, p, e = x
-        rest = e + (1.0 - e) * keep
+        rest = ended * e + (1.0 - e) * keep
         return c * (p + (1.0 - p) * rest), rest
-    never, rest = jax.lax.scan(downward, one, (cand.T, peak.T, stop.T))
+    never, rest = jax.lax.scan(downward, ended * one, (cand.T, peak.T, stop.T))
     found = active.T * cand * peak
     zero = jnp.zeros_like(z)
     w_inv = zero.at[:, below].set(found).at[:, jkbot - 1].set(1.0 - jnp.sum(found, axis=1))

@@ -288,15 +288,18 @@ def process(name, fx, lib_path):
     return arrs, env
 
 
-def set_incoming_maxima(lib_path, fx):
-    """Two columns of ``thresholds``: incoming uh_max and vorw_ctmax = minus ICON's own new value, and one ulp less."""
+def set_incoming_maxima(lib_path, fx, name):
+    """Two columns of ``thresholds``: incoming uh_max and vorw_ctmax = minus ICON's own new value, and one ulp less; in
+    ``smooth_bands``: smaller by a part of the smoothing band."""
     out = run_case(Icon(lib_path, fx["itype"]).lib, fx)
-    for label, shrink in (("incoming maximum = -", False), ("incoming maximum = - and one ulp less", True)):
+    change = {"incoming maximum = -": lambda x: x, "incoming maximum = - and one ulp less": lambda x: np.nextafter(x, 0.0)}
+    if name == "smooth_bands":
+        change = {f"incoming maximum:{part}": lambda x, part=part: fxm.below(x, part) for part in fxm.PARTS}
+    for label, smaller in change.items():
         i = [str(x) for x in fx["label"]].index(label)
         for key in ("uh_max", "vorw_ctmax"):
-            new = -out[key][i]
-            gate(np.all(new != 0.0), f"{label}: {key} is not zero")
-            fx[f"inc_{key}"][i] = np.nextafter(new, 0.0) if shrink else new
+            gate(np.all(out[key][i] != 0.0), f"{label}: {key} is not zero")
+            fx[f"inc_{key}"][i] = smaller(-out[key][i])
     return fx
 
 
@@ -316,8 +319,8 @@ def write_mode(lib_path, outdir, indir, promoted):
     for name in fxm.CASES:
         if indir is None:
             fx = fxm.make(name, Icon(lib_path, 2 if name == "alt" else 1))
-            if name == "thresholds":
-                fx = set_incoming_maxima(lib_path, fx)
+            if name in ("thresholds", "smooth_bands"):
+                fx = set_incoming_maxima(lib_path, fx, name)
         else:
             fx = load_case(pathlib.Path(indir) / f"{name}.npz")
         done[name], e = process(name, fx, lib_path)
@@ -336,7 +339,7 @@ def write_mode(lib_path, outdir, indir, promoted):
 
 
 # ------------------------------------------------------------------ comparisons
-R8_DIFFERS = sorted([f"{c}/out_vis" for c in ("soundings", "alt", "free_random", "thresholds", "low_start")]
+R8_DIFFERS = sorted([f"{c}/out_vis" for c in ("soundings", "alt", "free_random", "thresholds", "low_start", "smooth_bands")]
                     + ["thresholds/out_inv_height", "thresholds/out_low_ent_zone"])
 PLANTS = ("one ulp", "missing case", "missing array")
 

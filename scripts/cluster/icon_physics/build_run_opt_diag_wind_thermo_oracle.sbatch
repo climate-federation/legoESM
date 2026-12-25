@@ -105,8 +105,8 @@ done
 $PY "$PV/run_oracle.py" selftest "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/selftest.log" || fail "selftest of the gates"
 # the banked fixtures must reproduce from their own banked inputs
 NBANK=$( (ls "$PV"/banked/*.npz 2> /dev/null || true) | wc -l)
-if [ "$NBANK" != 6 ]; then
-  fail "expected 6 banked fixtures in $PV/banked, found $NBANK"
+if [ "$NBANK" != 7 ]; then
+  fail "expected 7 banked fixtures in $PV/banked, found $NBANK"
 else
   $PY "$PV/run_oracle.py" replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/replay_banked" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked outputs do not reproduce"
