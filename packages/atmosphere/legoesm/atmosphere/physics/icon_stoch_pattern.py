@@ -60,8 +60,8 @@ KNOWN DIFFERENCES of the default from ICON (CLAUDE.md RULE 5; RULES.md, stage C)
   part when one part passes that limit while the other is negative.  Here the mode is multiplied by a weight that
   rises from 0 at the limit to 1 over ``comparison_rel_width`` (0.01) times the modulus of the coefficient (1e-32
   added under the root).  A mode that ICON leaves out stays left out; about 0.3 % of the modes (2 * 0.01 / (2 pi))
-  get a smaller weight.  Three of the 14 banked Fourier maps differ, by at most 8.4e-3 of the largest value (2.2e-3
-  without the case whose coefficients are near 1e-16).  Spherical harmonics have no such test.  Width 0 is ICON.
+  get a smaller weight.  Three of the 17 banked Fourier maps (14 syntheses) differ, by at most 8.4e-3 of the largest
+  value (2.2e-3 without the case whose coefficients are near 1e-16).  Spherical harmonics have no such test.  Width 0 is ICON.
 * A first uniform of a pair below ``uniform_floor`` = 2**-24 counts as that number, the smallest but 0 of ICON's
   generator, so of ICON's numbers and of ``jax.random.uniform``'s only a 0 changes.  Floor 0 is ICON: infinite or NaN normals, which stay in the coefficients for the rest of the run.
 * A coefficient that is not finite makes the Fourier map NaN or infinite; ICON leaves out a mode whose two parts are NaN.

@@ -204,6 +204,8 @@ zero-length head in the spectrum it fails, job 11945366).
 After it only sentences and the form of one check in `compare_port.py` changed. Hard limit `507 arrays BITWISE, 0 differ` (job 11945601); gap table reproduced byte for byte, and the module as shipped as in stage C (job 11945602); both test files `43 passed` (job 11945603), with numpy's AVX-512 loops off `43 passed`
 (job 11945604, `INDICATOR ... 0.350248`), with XLA limited to AVX2 `43 passed` (job 11945605); rule checks of the brief and `tests/unit/test_param_collector.py` `1 failed, 15697 passed, 4 skipped` (job 11945606, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main);
 `pytest --collect-only tests/atmosphere` without errors (job 11945607); `mutant_sweep: 30 changes, 27 seen: OK` (job 11945608); oracle built again, bank and controls bitwise, `ORACLE_JOB_DONE` (job 11945609). On ed78473ad2: `507 arrays BITWISE` (job 11945711), `43 passed` (job 11945712), rule checks as before (job 11945713).
+On b9dc13f675 `507 arrays BITWISE` (job 11945904), `43 passed` (job 11945905), without the AVX-512 loops `43 passed` (job 11945906), rule checks as before (job 11946014); the audit ran them all again on that commit, the oracle, the 40 random sequences and `mutant_sweep` too, with the same results
+(jobs 11946237 to 11946245). After b9dc13f675 one sentence of the module's docstring and this file changed (repair, below).
 
 ### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
 
@@ -221,7 +223,7 @@ Traced state is the carry (`real`, `imag`, `ntime`), the previous map and, on re
 `max`/`min` in the module finds, on traced values: the skip test (:464), the smallest uniform (new, below), and the two `lax.cond` on the integer call counter (`MOD(ntime, nstep) == 0`, :374, :445), which decide when the
 generator runs and stay exact. Everything else works on concrete numbers: settings, band (`argmax` in the set-up), latitude.
 
-| site | ICON | default | field (0 = ICON) | largest recorded gap | invariant broken |
+| site | ICON | default | field (0 = ICON) | largest recorded gap (rounded up) | invariant broken |
 |---|---|---|---|---|---|
 | Fourier synthesis :464 | the mode counts if `re > 1e-16 .OR. im > 1e-16` | weight times wave; weight = a + (1-a) b; a, b = cubic C1 step of `re`, `im` from 0 at 1e-16 to 1 at 1e-16 + 0.01 s; s = sqrt(re**2 + im**2 + 1e-32), the modulus but for the 1e-32 | `comparison_rel_width` = 0.01 | 8.4e-3 of the largest map value (`fou_threshold`, coefficients near 1e-16); 2.2e-3 in `fou_one_pattern`, 1.1e-4 in `fou_tall_box`; none in the other two Fourier cases and with spherical harmonics | none: a mode ICON leaves out stays left out; the map has no budget or sign to keep |
 
@@ -229,7 +231,7 @@ Not switches, but the default differs from ICON there too:
 
 | site | ICON | default | field |
 |---|---|---|---|
-| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | a first uniform below 2**-24, the smallest value but 0 of ICON's generator, counts as 2**-24 (all 180428 uniforms in the bank are multiples of 2**-24, the smallest is 2**-24 itself). `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. Of the numbers of both generators only 0 changes | `uniform_floor` = 2**-24; 0 = ICON |
+| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | a first uniform below 2**-24, the smallest value but 0 of ICON's generator, counts as 2**-24 (all 180428 uniforms ICON drew in the 17 banked sequences are multiples of 2**-24, about half of them odd multiples, so the step is 2**-24; the smallest one drawn is 707 * 2**-24 = 4.2e-5, job 11946301. That the generator does return 2**-24: in 2**31 numbers of `RANDOM_NUMBER` from the same compiler (seeds fixed, array of 2**20 at a time) 124 are 0, 114 are 2**-24 (128 expected of each) and none lies between the multiples, job 11946440, `R/smallest_uniform.f90` in the log directory). `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. Of the numbers of both generators only 0 changes | `uniform_floor` = 2**-24; 0 = ICON |
 | Fourier synthesis :464 | the test is false for NaN: a mode whose two parts are NaN is left out, and the map is 0 or made of the other modes | the map is NaN or infinite | `comparison_rel_width`; 0 = ICON |
 
 `ICON_STOCH_PATTERN_HARD_LIMIT` sets both fields to 0; `compare_port.py` uses it. Why the modulus: with s = |re| + |im|, the first draft, the slope of the map jumps at im = 0 for re within 1 % above 1e-16 (found by codex in the
@@ -251,14 +253,14 @@ Tests, `tests/atmosphere/test_icon_stoch_pattern_smooth.py` (hard limit: `test_i
 - the module as shipped, hard limit with XLA's own functions and this process's flags: every array of the 17 sequences within 1e-6 of its largest value; with x64 off within 1e-4.
 
 Evidence (logs `<name>_<job>.log`):
-- hard limit: job 11944000 (7d34716809; no line of the arithmetic changed since), `507 arrays BITWISE, 0 differ`. It failed in the first run (job 11943708: `493 arrays BITWISE, 14 differ`, all Fourier maps), because a loop variable of the set-up overwrote the width; fixed in ee4845a54d.
+- hard limit: job 11944000 (7d34716809; from there to the end of stage C, 7f9fe7e44b, no line of the arithmetic changed; stage D changed one, for an empty band, and made the comparison again: "The whole set of stage D"), `507 arrays BITWISE, 0 differ`. It failed in the first run (job 11943708: `493 arrays BITWISE, 14 differ`, all Fourier maps), because a loop variable of the set-up overwrote the width; fixed in ee4845a54d.
 - gaps: job 11944001 (7d34716809), `RESULT smooth_gaps: 424 arrays other than Fourier maps, 0 differ, 0 not comparable`. Writing the OR as a + (1-a) b moved the stored values by at most 2.3e-8 of themselves.
 - as shipped: job 11944002 (7d34716809): largest differences `rcoeff 1.977e-07`, `spg 1.015e-07`; with x64 off `rcoeff 1.977e-07`, `spg 2.329e-06` (`sph_short_capped`), which times ten, rounded up to a power of ten, gives the limit 1e-4 (vote C8).
 - the tests can fail (job 11944416 at e2ca178dd7, one change of the module at a time in a throwaway tree, `mutants_C.py` in the log directory; unchanged: `22 passed`; number of failing tests in brackets): product instead of OR (4), OR as 1 - (1-a)(1-b) (1, small weights), |re| + |im| instead of the
   modulus (2), always hard (5), ramp from 0 instead of 1e-16 (1), twice the width (3), the loop variable as width (4), no floor (2), twice the floor (1), wave masked by a weight of 0 (4), derivative of the amplitude cut (3), plain quotient in the
   normalisation, spherical (1) and Fourier (1), amplitudes 3e-6 too large (1, as shipped with x64 on), 3e-4 too large (2, as shipped with and without x64).
   Job 11944750 at ffe361213b: nothing added under the root of the modulus (3 tests fail, the two of finite derivatives among them), normals larger by 1e-5 under jit only (3, both jit tests among them).
-- at 54dd624dc8 (after it only this file changed): hard limit `507 arrays BITWISE, 0 differ` (job 11944896); smooth and oracle tests `42 passed` (job 11944897), the eight mutants of the oracle test included; `pytest --collect-only tests/atmosphere` without errors
+- at 54dd624dc8 (from there to the end of stage C, 7f9fe7e44b, only this file changed): hard limit `507 arrays BITWISE, 0 differ` (job 11944896); smooth and oracle tests `42 passed` (job 11944897), the eight mutants of the oracle test included; `pytest --collect-only tests/atmosphere` without errors
   (job 11944899); rule checks of the brief and `tests/unit/test_param_collector.py` (job 11944898): `1 failed, 15697 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main.
 - at 74ab25b46b (between the two only comments, the order of two imports and this file changed): both test files with numpy's AVX-512 loops off `42 passed` (job 11944475, `INDICATOR ... 0.350248`); `mutant_sweep: 30 changes, 27 seen: OK` (job 11944473), as in
   stage B.
@@ -395,7 +397,17 @@ Stage D, asked with review round 1 (E1 to E3 `D/review_D1_codex.out`, E4 to E8 `
 | E9 | test of the settings: a width of 1.5 refused and a floor of 2**-25 accepted, besides the values it had (a) / other (b) | a | a (its remark 5) | a | a |
 | E10 | `in_band` raises a ValueError (a) / keeps an `assert`, which vanishes under `python -O` (b) | a | a (its remark in round 2) | a | a |
 
-Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED in stages A and B: none; in stage C: one number of a test, voted in stage D (E1); in stage D: none.
+Repair after the audit, prompt `R/vote_F_body.md` (codex `R/vote_F_codex.out`, job 11946938; GLM `R/vote_F_glm.out`); F4: `R/vote_F4_body.md`, codex `R/vote_F4_codex.out`, job 11947024; GLM `R/vote_F4_glm.out`:
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| F1 | the test of long length scales runs with a mode count of 3: degrees 1 and 2, or 3 x 3 Fourier modes (a) / other (b) | a | a | a | a |
+| F2 | settings that were in the reviewed code but in no vote (a) keep / (b) other. `test_icon_stoch_pattern_smooth.py`: step 360 s everywhere; four cells at 0.72, 0.80, 0.85, 0.97 rad north and 0.05, 0.11, 0.20, 0.26 rad east; ramp test: fifth mode at 0.5 of the ramp, left out (-1, -0.5), full (1, 0.5), (0.8, -0.6), (-0.6, 0.8); one mode in the tests of continuity, slope, small weights (one cell, south-west corner of the box) and coefficients that are not finite; 5 x 5 modes for the 25 pairs of small numbers, 3 x 3 in the run with one uniform of 0; uniforms 0, 2**-24, 2**-23, 0.3, 1 - 2**-24 with 0, 0.25, 0.7; refused widths -0.1, NaN, infinity, False, 1, 1.5 and floors -0.1, NaN, 1, 1 - 1e-12, 1e-50. `test_icon_stoch_pattern_oracle.py`: held calls: 2000, 1500, 1000, 800, 500 km, 21600, 14400, 10800, 7200, 4400 s, variances 0.3, 0.2, 0.2, 0.2, 0.1, 4 modes each, step 360 s, cells at -1, 0, 0.4, 1.5 and 0, 1, 2, -3 rad; correlation of 1: cells at -pi/2, 0, 1 and 0, 1, 2 rad; map before the first call 7 in both; places not given: 1000 and 800 km, 9000 and 7200 s, 0.3 and 0.2, 4 modes each; the wrong settings and the arguments of the Legendre functions that are refused; the numbers of the tests of the product and of the comparison's report. `fresh_cases.py`: member 0 to 49, 16 cells with seed 100 + number, areas with the south-west corner at 60 S to 40 N, 150 W to 100 E, 1 to 19 by 1 to 31 degrees | a | a | a | a |
+| F3 | the program that counts 0 and 2**-24 in the generator, and its log, stay in the log directory; numbers and job here (a) / other (b) | a | a | a | a |
+| F4 | as F2: the step of 360 s in every set-up of `test_icon_stoch_pattern_oracle.py` but those of the correlation of 1 and of the step interval; where a test names no scales, ICON's namelist defaults (1000 km, 3600 s, variance 1, 50 modes), in both files; 50 rounds of the fixed-point iteration that places a part inside its ramp (each shrinks the error by at least 100); jit against eager over the init, one step and the synthesis (a) keep / (b) other | a | a | a | a |
+
+Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. Asked only after the reviews of their stage: the points of C10
+(stage B), one number of a stage C test (E1), its mode count (F1), and the test and probe settings listed under F2 and F4, which were in the reviewed code but in no vote. UNASKED: none.
 
 ## Review record
 
@@ -412,7 +424,7 @@ constants come from the real `mo_math_constants` and `mo_physical_constants`, no
 
 Round 3 at aea74fdd56, texts only: GLM SHIP; codex (job 11942257) FIX: the Fourier part of Q8 holds over the full periodic domain, not over the box, and the factor given for the corner held for one mode only. Corrected.
 
-Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. After it only records changed (this line and the HANDOFF).
+Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. After it, in stage A, only records changed (this line and the HANDOFF).
 
 ### Stage B
 
@@ -428,7 +440,7 @@ Round 2, codex at a64857b2a4 (job 11943061): FIX. Settled: (1) float32 time scal
 were checked for shape: both; (3) with x64 off JAX rounds double uniforms before the check of their type: the type is checked first; (4) T9 overstated the check of the lengths: corrected.
 Round 2, GLM at 4d72e702df: SHIP. Remarks: a mode count of 0.9 gave an empty band with Fourier modes: refused (V10); no upper limit for the number of Fourier modes: stays, vote B10; three names or sentences in docstrings: corrected.
 Round 3, codex at 4d72e702df (job 11943188): FIX, one sentence ("Not run at all: x64 off" although a test runs with it off): corrected; that a jitted caller with x64 off rounds doubles before the port can see them is now said in the docstring. "No further arithmetic mismatch against ICON for supported inputs."
-Round 4 at 845206bfb2: codex (job 11943274) SHIP, GLM SHIP. After it only this record and the HANDOFF changed.
+Round 4 at 845206bfb2: codex (job 11943274) SHIP, GLM SHIP. After it, in stage B, only this record and the HANDOFF changed.
 
 ### Stage C
 
@@ -442,7 +454,7 @@ Round 2, codex at 74ab25b46b (job 11944469): FIX for two sentences ("I found no 
 others are negligible. Both corrected.
 Round 3 at 54dd624dc8, texts only: codex (job 11944895) FIX, one sentence: the HANDOFF said "codex and GLM SHIP" for stage C before that was so; it now points to this record. "No implementation bug found." GLM: FIX for the same sentence, and it asked where the votes of codex on D4 and D5 come from: from round 2 (said in the table now).
 Round 4 at 71367c0fdf, this record and the HANDOFF only: GLM SHIP; codex (job 11945109) FIX, one sentence: it named a file with the verdicts of round 4 that did not exist yet; the sentence is gone. "No code or test defect found."
-Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this line and the note on what was not asked (HANDOFF) changed.
+Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it, in stage C, only this line and the note on what was not asked (HANDOFF) changed.
 
 ### Stage D
 
@@ -460,7 +472,15 @@ spherical harmonics only; "whole band" starts at a third of the dominant wave nu
 Round 2, GLM at ed78473ad2: SHIP, "no BUG, no false sentence found"; it takes back its remark on the wrong shapes. Settled: `in_band` raises instead of asserting (E10); the shorter side of the box, the band of ICON's run with four modes and the names of the two changes not seen are given above. Left: the test of the empty band accepts a map
 of -0 (ICON's and the port's are +0); the docstring of `icon_stoch_pattern_basis` asks for double precision, but coordinates in single precision are accepted away from the pole.
 Round 3, codex at ed78473ad2 (job 11945703), the four sentences: SHIP, "no remaining bug or false statement".
-Round 4 covers what changed after ed78473ad2: this record, the sentences named under GLM's round 2, and `in_band` with its test. Its verdicts are not repeated here (HANDOFF).
+Round 4 covers what changed after ed78473ad2: this record, the sentences named under GLM's round 2, and `in_band` with its test, at b9dc13f675: codex (job 11945907) SHIP, GLM SHIP, no findings.
+
+### Stage E and repair
+
+First audit at b9dc13f675: comparison, tests, rule checks, oracle and planted changes run again, "no defect in the port, the oracle, the bank or the tests"; not passed because of written records. Settled, without a change of code: (1) this file said that the smallest uniform in the bank is 2**-24: wrong, no log stood behind
+it (GLM's review of the tests in round 1 of stage D had named this number too, and the answer above covers only the gap maxima); the smallest one ICON drew there is 707 * 2**-24 (job 11946301). 2**-24 is the step, and the generator does return it (job 11946440), so the default of `uniform_floor` stands; (2) two notes under Stage C said "since"
+and "after it" without an end and were no longer true: they end with stage C now, and so do the last lines of the records of stages A to C; (3) the docstring counted 14 Fourier maps: there are 17 maps in 14 syntheses (job 11946298); (4) the mode count of the test of long length scales was in no vote: F1, and with it every other setting of the tests
+and of `fresh_cases.py` found that no vote names: F2 and F4.
+Review round 5 covers these changes only.
 
 ## HANDOFF
 
@@ -472,7 +492,7 @@ Round 4 covers what changed after ed78473ad2: this record, the sentences named u
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Stage D: review of the whole branch, record above; the verdicts on the final head and the number of the pull request go into `verdicts.txt` in the log directory. Settings outside the bank: `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64 python port/fresh_cases.py <liboracle.so> <new directory>`, then
   `compare_port.py <that directory> --no-ftz` with the flags above.
-- Next, stage E: independent audit. Do not index the normals with a gather (T17).
+- The first audit (stage E) failed on written records only; they are repaired (review record). Next: the audit of what the repair changed. Do not index the normals with a gather (T17).
 
 OPEN FOR COORDINATOR:
 1. Q8: the realised variance is about 25 times smaller than the namelist's with spherical harmonics (whole spectrum kept), and with Fourier modes about 840 times smaller in the mean over the periodic domain; a user of the kernel has to know. The port keeps ICON's.
