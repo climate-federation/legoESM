@@ -183,9 +183,9 @@ top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN counts as equal where ICON has a NaN (vote P11; 14 NaNs of the bank differ in sign or payload). Under this
 condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (the tables and the season weights are computed on the host in both).
 
-As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11943116; the hard limit). Under `jax.jit` 31 are; the rest
+As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11943909; the hard limit). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason; 2.6e-13 of the roughness correction, and so of the threshold, at a plant cover of 0.9967;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11943117). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+8.5e-14 of the optical depth after a driver or the diffusion (job 11943910). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
 sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
@@ -229,7 +229,7 @@ switch point and ICON's outside it. The helpers are those of `legoesm.core.smoot
 `positive_part_rel` for MAX(0, x): 0 for x <= 0, `x t (2 - t)` with `t = x / (width * size)` up to t = 1, then x; `max_rel`, `min_rel` for MAX(a, b), MIN(a, b): a parabola where |a - b| < width (|a| + |b|) / 2.
 The module's table `_SWITCHES` names the twelve switches; three tests each in `tests/atmosphere/test_icon_aerosol_2d_smooth.py`.
 
-Gaps, by `port/smooth_gaps.py` (job 11943118), stored in `tests/atmosphere/icon_aerosol_2d_smooth_gaps.json`. "Bank": each switch alone, largest change over the 19 banked cases without NaN inputs, in the unit named. "Band": columns
+Gaps, by `port/smooth_gaps.py` (job 11943918), stored in `tests/atmosphere/icon_aerosol_2d_smooth_gaps.json`. "Bank": each switch alone, largest change over the 19 banked cases without NaN inputs, in the unit named. "Band": columns
 placed at 10, 30, 50, 70, 90 % of the way through the band, whole routine, largest change relative to ICON's value. The bank files left out have no switch (`tables`, `time_weights`, `ssa_*`, `scalars`, `rel_hum`), run nothing (`anthro_off`),
 repeat `diffusion_111` (`diffusion_memory`) or are the NaN probes.
 
@@ -269,8 +269,8 @@ The positive part is lower than ICON's by `x (1 - t)^2`, at most 4/27 of the ban
 - **Second width** (vote E2): width 0 in a switch's own field turns it hard, 0.02 moves the result more than 1.5 times as far as 0.01.
 - The widths are not trainable; the other 22 float fields are ICON's numbers and excluded in `__param_spec__`, because no model runs the scheme and a trainable field would get no gradient (vote C15).
 
-Controls of these tests: `break_smooth.py` (log directory) breaks the port in one place at a time in a throwaway tree: each of the twelve switches made hard, and 15 other breaks; the test named for it
-fails in all 27 cases (job 11943157).
+Controls of these tests: `break_smooth.py` (log directory) breaks the port in one place at a time in a throwaway tree: each of the twelve switches made hard, and 23 other breaks; the test named for it
+fails in all 35 cases (job 11943916).
 
 ## UNCOVERED (never quoted as passing)
 
@@ -492,27 +492,26 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
 on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage C done. The module is unchanged since `4041f507a0`, the test of the smooth default since `0f0d53195f`, the oracle test since `e54f71d035`; later commits change this file only.
+Stage C done (smooth default). Stage D, round 1 of the review done and settled. All jobs below ran on `ec2cb5ee21`; later commits change this file only.
 
-| job (logs end in the commit) | what it did | decisive log line |
+| job (log in the log directory) | what it did | decisive log line |
 |---|---|---|
-| 11943159, 11943160 on `0f0d53195f` | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
-| 11943114, 11943115 on `4041f507a0` | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
-| 11943116, 11943117 on `4041f507a0` | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
-| 11943118 on `4041f507a0` | gap table; the same bytes as the table of job 11942998 | `RESULT all-hard port with XLA's functions: within 3.7e-16 of compiled ICON`; `RESULT un-jitted equals jitted, all switches smooth: BITWISE (19 cases)` |
-| 11943167, 11943168, 11943169 on `0f0d53195f` | the tests of the smooth default in three parts, numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `95 passed`, `86 passed`, `59 passed` (240 tests) |
-| 11943245 on `e54f71d035` | the oracle test file, AVX-512 loops off | `INDICATOR ... = 0.350248`; `38 passed` |
-| 11943244 on `e54f71d035` | both files in one process, ordinary run | `278 passed` |
-| 11943157 on `0f0d53195f` | `break_smooth.py`: 12 switches made hard, 15 other single breaks | `RESULT 27 of 27 breaks noticed` |
-| 11943166 on `0f0d53195f` | the rule checks of the brief and `test_param_collector.py` | `1 failed, 15733 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
-| 11943121 on `4041f507a0` | `tests/atmosphere` collected in one process | `12769/12823 tests collected`, no error |
+| 11943905, 11943906 | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
+| 11943907, 11943908 | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
+| 11943909, 11943910 | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
+| 11943911; 11943912; 11943917 | both test files in one process: ordinary; numpy's AVX-512 loops off; that and XLA code for AVX2 machines | `281 passed` three times; `INDICATOR ... = 0.350248` in the last two |
+| 11943918 | gap table; the two columns of job 11943364 again; ratchets of newer main; parameter collector, bounds, federation plan | `SAME TABLE`; no input with a NaN derivative; `3468 passed, 3225 skipped` |
+| 11943916 | `break_smooth.py`: 12 switches made hard, 23 other single breaks | `RESULT 35 of 35 breaks noticed` |
+| 11943913, 11943914 | the rule checks of the brief | `15539 passed, 4 skipped`; `1 failed, 149 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
+| 11943915; 11943971 | `tests/atmosphere` collected in one process; CI's selection of ruff | `12773/12827 tests collected`, no error; `All checks passed!` |
+| 11943335 on `992892add9` | oracle built again, bank replayed (the harness has not changed since) | `BITWISE (540 arrays)` for each of the three control builds and for the replay, `ORACLE_JOB_DONE` |
 
-Next, stage D (adversarial review by codex and GLM, then the pull request). To know:
-1. Nothing of stage C has been reviewed yet, only voted on. The repairs of the comparison tool and of the float32 test after the last reviews of stage B were not shown to the reviewers again either.
-2. `MUTANTS` in `compare_port.py` and `break_smooth.py` replace pieces of the port's text: a change of those lines needs the same change there (both stop if a piece is not found exactly once).
-3. `test_a_new_date_needs_no_new_compilation` counted entries of JAX's compilation cache and failed when it ran after the 240 other tests in one process (job 11943165: 0 entries, JAX drops old ones); it counts traces since `e54f71d035`.
-4. `port/smooth_gaps.py` avoids `.at[0, i].set(x)`: XLA crashed when it compiled that scatter under the fixed flags (jobs 11942966, 11942981).
-5. The entry in `param_collector.SPEC_MODULES` stands directly after `prognostic_aerosol`, as the coordinator asked; it is the only existing file this branch changes.
+To know:
+1. `MUTANTS` in `compare_port.py` and `break_smooth.py` replace pieces of the port's text: a change of those lines needs the same change there (both stop if a piece is not found exactly once). A new MAX, MIN or clip in the module needs a row in the
+   table of rule S2 and the two numbers `N_SITES`, `N_OBSERVABLE` in `compare_port.py`.
+2. `test_a_new_date_needs_no_new_compilation` counts traces, not entries of JAX's compilation cache, which drops old ones in a long process (job 11943165).
+3. `port/smooth_gaps.py` avoids `.at[0, i].set(x)`: XLA crashed when it compiled that scatter under the fixed flags (jobs 11942966, 11942981).
+4. The entry in `param_collector.SPEC_MODULES` stands directly after `prognostic_aerosol`, as the coordinator asked; it is the only existing file this branch changes.
 
 Open votes: none. OPEN FOR COORDINATOR:
 - The four "later unit" rows of `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json` are carried by this scheme now; the old file is unchanged.
