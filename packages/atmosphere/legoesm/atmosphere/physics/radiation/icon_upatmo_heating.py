@@ -11,16 +11,18 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``, one 
 * ``mo_upatmo_phy_no.f90``: :func:`icon_no_heating` (``no_heating`` :28).  Cooling by the 5.3 um emission of NO
   (Kockarts 1980).
 
-HARD FORM ONLY.  Every branch on model state is ICON's, and so are the arithmetic and its order: bitwise equal to the compiled routines
-on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64 when ``exp``,
-``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  One
-exception: XLA on the CPU sets subnormal numbers to 0, which turns 20 banked extreme-UV values below 2e-296 K/s into 0.
-With XLA's own functions and default flags the largest relative difference to ICON on the bank is 1.5e-12
-(Schumann-Runge) and 7e-16 (the others).  The smooth default of CLAUDE.md RULE 5 is not there yet.
+HARD FORM ONLY.  Every branch on model state is ICON's, and so are the arithmetic and its order: bitwise equal to the
+compiled routines on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64
+when ``exp``, ``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp``.  One exception: XLA on the CPU sets subnormal numbers to 0, which turns 20 banked
+extreme-UV values of at most 2e-296 K/s into 0.  With XLA's own functions and default flags the same 20 values are 0, and
+the largest relative difference of the others is 1.5e-12 (Schumann-Runge) and 7e-16 (extreme UV, NO).  The smooth default
+of CLAUDE.md RULE 5 is not there yet.
 
-Single precision: ICON's form of the continuum term, ``(exp + exp - exp) / n2``, cancels at small slant columns.  In
-float32 the Schumann-Runge heating is off by up to 0.35 % on the banked columns (O2 columns from 1.6e12 per cm2) and
-meaningless at the smallest columns of the edge cases; the other two schemes are off by up to 7e-6 (relative).
+Single precision, measured on the synthetic columns of the bank (O2 columns from 1.6e12 per cm2): the Schumann-Runge
+heating is off by up to 0.35 %, because ICON's form of the continuum term, ``(exp + exp - exp) / n2``, cancels at small
+slant columns, and it is meaningless far below them; extreme UV and NO are off by up to 6e-6, and extreme-UV values of at
+most 1.1e-23 K/s become 0.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,

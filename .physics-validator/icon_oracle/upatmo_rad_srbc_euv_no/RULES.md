@@ -189,7 +189,7 @@ Subnormal numbers: XLA on the CPU sets them to 0, ICON does not. Stage B met thi
 Differences of interface, none of them arithmetic (votes B3 to B6):
 - options are strings in `IconUpatmoHeatingConfig`, defaults as in ICON's namelist (normal activity, Lean data, 27-day cycle); an unknown option raises ValueError. That is
   stricter than ICON in three places: an unknown data set is refused at normal activity too, where ICON ignores it; an unknown cycle is refused, where ICON takes any number but 2 as "no
-  cycle"; and options are checked even when no column is lit or no level is asked for;
+  cycle"; and all three options are checked by every function that takes the configuration (so `icon_euv_flux_sq` also refuses an unknown cycle), also when no column is lit or no level is asked for;
 - ICON's index list of sunlit columns is a boolean mask; without it the port tests `cos_zenith > 0` like ICON;
 - ICON's column range is not ported: the port computes every column it gets. The comparison puts the range into the mask, and for NO sets the columns outside to 0;
 - first and last level are ICON's: static integers from 1, both included, moved into the grid.
@@ -197,8 +197,9 @@ Differences of interface, none of them arithmetic (votes B3 to B6):
 What "bitwise" means here: the same bytes in float64, +0 and -0 different, a NaN where ICON has a NaN (payload not compared), no tolerance, under two conditions:
 glibc's `exp`, `log10`, `sin` in the three hooks of the module, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. One exception, vote C1: XLA on
 the CPU sets subnormal numbers (below 2.2e-308) to 0. In 20 cells, all extreme UV (18 in `euv_columns`, 2 in `euv_edges`), ICON's sum over the 37 bands is subnormal and its heating, after the
-scaling by about 1e15, between 1e-300 and 2e-296 K/s; the port gives 0. The comparison accepts exactly this: port 0, ICON's band sum below 2.2e-308. To show that nothing else hides there, everything runs a
-second time without XLA (`no_xla`: the same functions of the module, numpy in place of `jax.numpy`, the C library's functions, no flags), and there all values are bitwise, the 20 included.
+scaling by about 1e15, between 1e-300 and 2e-296 K/s; the port gives 0. The comparison accepts exactly this: port +0, ICON's band sum below 2.2e-308. To show that nothing else hides there, everything runs a
+second time without XLA (`no_xla`: the same functions of the module with numpy in place of `jax.numpy`, also inside `fmax_gf10`, a Python loop in place of `lax.scan`, and Python's `math.exp`, `log10`, `sin`, which are the C
+library's; no flags; the script stops if a result is not a numpy array), and there all values are bitwise, the 20 included. Both runs replace the three hooks, so a separate test checks that the module ships with JAX's functions in them.
 
 ### Rules as applied, with their audit records
 
@@ -222,25 +223,37 @@ Spans are in the T table above. "Caught" = planted change of `compare_port.py --
 
 ### Evidence
 
-Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. Module and comparison script are those of commit 41e98dd5f2.
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. Module (but for its docstring), comparison script and test are those of commit 4e2829b0d2.
 
 | job | what | decisive line |
 |---|---|---|
-| 11942554 (g079) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
-| same | second run without XLA | `RESULT without XLA port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 0 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
-| same | planted changes, one at a time | `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
-| 11942506 | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines quoted below |
+| 11942800 (g011) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
+| same | second run without XLA | `RESULT without XLA port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 0 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
+| same | planted changes, one at a time | `RESULT mutants: 32 of 32 planted changes are seen -> ALL SEEN` |
+| 11942801 (g055) | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines, table below |
 | TESTJOB | the test file | TESTLINE |
 | NOCPUJOB | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | NOCPULINE |
-| 11942556 | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+| 11942556 (commit 41e98dd5f2) | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
 
 The 140 arrays are 6 tables, 44 calls of the Schumann-Runge routine, 36 of the extreme-UV routine, 42 flux vectors (39 + 3) and 12 calls of the NO routine; the 9 refused calls are 4 + 3 + 2 with
-an invalid solar option. The bank's `sun.npz` is not compared: distance and seconds are inputs of the port.
+an invalid solar option; the 3 accepted ones are extreme-UV calls of `euv_errors` with a valid solar option (two with an invalid orbit), for which ICON's tendency is undefined or not banked. ICON's banked error codes are
+compared with those the Fortran text gives (`fixtures.expected_error`). The bank's `sun.npz` is not compared: distance and seconds are inputs of the port.
 
 ### The port as shipped
 
-With XLA's own functions and default flags (`--measure`, no verdict), largest relative difference to ICON of a single value: float64 1.5e-12 for Schumann-Runge (the cancellation of finding F2
-enlarges the last bit of `exp`), 7e-16 for extreme UV and NO. float32: 0.35 % for Schumann-Runge on the two column cases, 7e-6 for extreme UV, 2e-6 for NO; values that are not representable become 0.
+`compare_port.py --measure`: XLA's own functions, default flags, no pass or fail; every call of the bank with a defined tendency except the zero O2 column. "Relative" is the difference of a single value divided by ICON's
+value, over the values that are not 0 in the port; the values that are 0 there and not in ICON are counted apart.
+
+| cases | float64: largest relative difference | float64: values set to 0 | float32: largest relative difference | float32: values set to 0 |
+|---|---|---|---|---|
+| Schumann-Runge columns and options | 1.5e-12 | none | 3.5e-3 | none |
+| extreme-UV columns, single gases, options | 6.6e-16 | 18, at most 2.0e-296 K/s | 6.0e-6 | 1150, at most 1.1e-23 K/s |
+| NO columns, edges, options | 5.3e-16 | none | 1.9e-6 | 20, at most 6.0e-30 K/s |
+| `srbc_edges` | 1.4e-12 | none | 7.5e10 (F6) | 672, at most 6.8e-3 K/s |
+| `euv_edges` | 5.8e-16 | 2, at most 1.3e-298 K/s | 6.6e-6 | 180, at most 5.2e-2 K/s |
+
+1.5e-12 is the cancellation of finding F2: it enlarges the last bit of `exp`. The edge cases hold inputs that float32 cannot carry (job 11942810 lists the lost values by column): mu0 = 1e-300 becomes 0, so that column
+counts as dark in the call with ICON's own search, and all lost values above 1e-23 K/s are in it; the others are at most 1.2e-25 (Schumann-Runge, slant columns that overflow) and 8.1e-24 K/s (extreme UV).
 
 - **F6 single precision.** In float32 the continuum term `(exp + exp - exp) / n2` loses its digits below about 1e12 molecules per cm2: 0.35 % at the smallest O2 columns of the column cases (1.6e12),
   and wrong by orders of magnitude at the smallest columns of `srbc_edges`. The three weights add up to 0, so the same expression with `expm1` in place of `exp` has no cancellation. That changes the
@@ -301,19 +314,19 @@ Stage B, 2026-12-24, questions with the facts, before the port was committed, Cl
 Open question B14, "what would let a wrong port pass": GLM: undefined extreme-UV tendency with an invalid option (never compared, only the refusal), mu0 between 0 and 1e-10, a list with a dark
 column, exact ties (all in the bank). codex: tables compared on their own, complete cases and call labels, masks and own search both used, hooks that replace only elementary functions (all done).
 
-Stage B, choices met while building, asked together with review round B1, Claude / GLM / codex (VOTE_JOB):
+Stage B, choices met while building, asked together with review round B1, Claude / GLM / codex (job 11942704):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| C1 subnormal numbers: a cell may be 0 in the port if ICON's band sum is subnormal, counted, number pinned to 20 (A), or other (B) | A | G1 | X1 | R1 |
-| C2 second run of the port with numpy in place of XLA, no exception allowed (A), or drop it (B) | A | G2 | X2 | R2 |
-| C3 the ICON call with an unknown data set at normal activity is compared with the port's "lean" (A), or counted as refused (B) | A | G3 | X3 | R3 |
-| C4 results have the dtype of the input arrays; distance and solar flux are converted to it (A), or other (B) | A | G4 | X4 | R4 |
-| C5 distance and seconds are single numbers, as in ICON (A), or may vary by column (B) | A | G5 | X5 | R5 |
-| C6 routine table: ported, oracle_match and tested true now, differentiable false (A), or all false until stage C (B) | A | G6 | X6 | R6 |
-| C7 physics contract and parameter spec come in stage C, two rule checks are red for the new module until then (A), or now (B) | A | G7 | X7 | R7 |
-| C8 float32 loss of the continuum term (F6): hard form stays ICON's, stage C decides about `expm1` (A), or change now (B) | A | G8 | X8 | R8 |
-| C9 tests: random inputs with seed 0, leading dimensions against flat arrays to 1e-12 relative, each planted change stops at the first call that sees it, time limit 1500 s (A), or other (B) | A | G9 | X9 | R9 |
+| C1 subnormal numbers: a cell may be 0 in the port if ICON's band sum is subnormal, counted, number pinned to 20 (A), or other (B) | A | A | A, +0 only, pinned per case | A, with both |
+| C2 second run of the port with numpy in place of XLA, no exception allowed (A), or drop it (B) | A | A | A | A |
+| C3 the ICON call with an unknown data set at normal activity is compared with the port's "lean" (A), or counted as refused (B) | A | A | A | A |
+| C4 results have the dtype of the input arrays; distance and solar flux are converted to it (A), or other (B) | A | A | A | A |
+| C5 distance and seconds are single numbers, as in ICON (A), or may vary by column (B) | A | A | A | A |
+| C6 routine table: ported, oracle_match and tested true now, differentiable false (A), or all false until stage C (B) | A | A | A | A |
+| C7 physics contract and parameter spec come in stage C, two rule checks are red for the new module until then (A), or now (B) | A | A | A | A |
+| C8 float32 loss of the continuum term (F6): hard form stays ICON's, stage C decides about `expm1` (A), or change now (B) | A | A | A | A |
+| C9 tests: random inputs with seed 0, leading dimensions against flat arrays to 1e-12 relative, each planted change stops at the first call that sees it, time limit 1500 s (A), or other (B) | A | A | A | A |
 
 ## Review record
 
@@ -343,6 +356,25 @@ A / A / A; findings F1 to F5 recorded and reported, nothing works around them A 
 
 Round A3 on 84ddecda95 (codex job 11942255: FIX, wording of the F1 item under HANDOFF; GLM: SHIP). The item now names the extreme-UV and non-LTE
 routines and says that the factors are medians; its pressure range was corrected after a further look (codex job 11942290).
+
+Stage B, round B1 on 21d97238a4 (codex job 11942704: FIX; GLM, with the text of 41e98dd5f2: SHIP with remarks). Both compared the port with the Fortran term by term, codex also all table digits: no
+difference in digits, signs, units, thresholds or order.
+
+| finding | by | settled |
+|---|---|---|
+| the quoted relative differences left out values that became 0 | codex | `--measure` counts them, gives the largest, covers all calls; docstring and table above rewritten |
+| the exemption for subnormal numbers accepted -0 | codex | +0 only; planted change `euv: -0 where the band sum is 0` |
+| both comparison runs replace the hooks, a wrong function shipped in one would go unseen | codex | test that the module ships with `jnp.exp`, `jnp.log10`, `jnp.sin` |
+| refusals were derived from the options, ICON's banked error codes never read | codex | every banked code is compared with `fixtures.expected_error` |
+| a shrinking list of planted changes, or an exchanged bank, would pass | codex | "32 of 32" and the sha256 of every banked file (manifest) are pinned by the test |
+| a vector of distances would be spread over the levels | codex | ValueError unless distance and seconds are single numbers |
+| `icon_euv_flux_sq` formed weighted sums where ICON copies a table | codex | copies now |
+| valid calls in the error cases were neither compared nor counted | GLM | counted as "accepted without a banked result" (3), pinned |
+| an invalid option in another kind of case would stop the script with a KeyError | GLM | one path for all cases now |
+| the run without XLA could keep an XLA operation if `icon_switches` changed | GLM | the script stops unless the result is a numpy array |
+| the exemption used the default efficiency, not the call's | GLM | uses the call's |
+| the run without XLA stops with an error at a pressure of 0 or below | GLM | not changed: an error is not a pass, and the bank holds positive pressures only |
+| a case with one column would stop the script; the glibc hook comes from another scheme's script; the measured numbers are not pinned | GLM | not changed: no such case; the same reuse as in other ports; measurements have no pass or fail |
 
 ## HANDOFF
 
