@@ -129,14 +129,14 @@ def test_count_derivatives(mean):
     inside = np.flatnonzero((np.abs(c - np.floor(c) - 0.5) < 0.4))
     for side in (c > np.asarray(sd.icon_poisson(mean, u)), c < np.asarray(sd.icon_poisson(mean, u))):
         i = [k for k in inside if side[k]][:3]
-        assert i and (dc[i] > 0.0).all()
+        assert len(i) == 3 and (dc[i] > 0.0).all()
         check_grads(lambda m, i=np.array(i): sd.icon_poisson(m, u[i], 1.0), (mean,), order=2, modes=("fwd", "rev"), eps=1e-4)
 
 
 @pytest.mark.parametrize("width", [1.0, 0.3])
 def test_parts_of_the_count_are_the_poisson_probabilities(width):
     """n + r clouds are n with the weight 1 - r and n + 1 with the weight r: averaged over the uniform number, each whole number
-    has its Poisson probability, and so has the derivative with respect to the mean."""
+    from 0 to 7 has its Poisson probability, and so has the derivative with respect to the mean."""
     mean, n = 2.3, 200_000
     u = (jnp.arange(n) + 0.5) / n
     k = np.arange(8)
@@ -241,6 +241,12 @@ def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
         mean_cloud_mass_flux=1.0, mean_cloud_lifetime_s=1.0))
     for x in (out.births, out.cloud_number, out.cloud_mass_flux):
         np.testing.assert_array_equal(np.isnan(x), [False, True, False])
+    # a whole count is itself: the last one inside G5 is defined, although its neighbour is not
+    births = 1049545.0 + np.arange(10.0)               # and as many deaths: a cell without clouds
+    hard, soft = (sd.icon_deep_stoch_sde(births, 1, 1.0, 0.0, 0.0, jnp.full((10, 2048), 0.5), 1.0, c._replace(
+        mean_cloud_mass_flux=1.0, mean_cloud_lifetime_s=1.0)).births for c in (HARD, DEFAULT))
+    np.testing.assert_array_equal(np.isnan(hard), np.arange(10) > 5)
+    np.testing.assert_array_equal(soft, hard)
 
 
 # --------------------------------------------------------------------------------------------------------- gradients
@@ -261,13 +267,12 @@ SWITCHES_WHOLE = {
     "0.9 clouds": ("comparison_rel_width", "flux", (0.904, 0.5, 0.1, 1.0, 1)),
     "0.1 clouds": ("comparison_rel_width", "cell_clouds", (0.094, 0.0, 0.1, 1.0, 1)),
 }
-CELL_OUTPUTS = ("clouds", "flux", "cell_clouds", "births", "deaths", "mean_flux")
+CELL_OUTPUTS = ("clouds", "flux", "cell_clouds", "births", "deaths", "mean_flux", "born", "died", "birth_mean", "death_mean", "mass_flux")
 
 
 def _cells(switches, widths):
-    """``f(relative changes [cell, 6])`` of bulk flux, number, flux, area, mean flux and lifetime of a cloud: one output per cell."""
+    """``f(relative changes [cell, 6])`` of bulk flux, number, flux, area, mean flux and lifetime of a cloud: CELL_OUTPUTS per cell."""
     clouds, flux, bulk, dt, ktype = np.array([c for _, _, c in switches.values()]).T
-    pick = np.array([CELL_OUTPUTS.index(k) for _, k, _ in switches.values()])
     x0 = jnp.stack(jnp.broadcast_arrays(bulk * ONE, clouds / AREA, flux * ONE, AREA, DEFAULT.mean_cloud_mass_flux,
                                         DEFAULT.mean_cloud_lifetime_s), axis=1)
 
@@ -276,22 +281,22 @@ def _cells(switches, widths):
         o = sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, U, dt, DEFAULT._replace(
             mean_cloud_mass_flux=mean_mf, mean_cloud_lifetime_s=tau, **widths))
         return jnp.stack([o.cloud_number * area, o.cloud_mass_flux / ONE, o.cell_clouds, o.births, o.deaths,
-                          o.mean_flux_per_cloud / DEFAULT.mean_cloud_mass_flux])
-
-    def f(d):
-        return jnp.take_along_axis(jax.vmap(one)(x0 * (1.0 + d), dt, ktype), pick[:, None], axis=1)[:, 0]
-    return jax.jit(f), jnp.zeros((pick.size, 6))
+                          o.mean_flux_per_cloud / DEFAULT.mean_cloud_mass_flux, o.mass_flux_born / ONE, o.mass_flux_died / ONE,
+                          o.birth_mean, o.death_mean, o.mass_flux / ONE])
+    return jax.jit(lambda d: jax.vmap(one)(x0 * (1.0 + d), dt, ktype)), jnp.zeros((clouds.size, 6))
 
 
 @functools.lru_cache(maxsize=None)
 def _gradient(whole, *hard):
     switches = SWITCHES_WHOLE if whole else SWITCHES
     f, zero = _cells(switches, {**({"count_width": 0.0} if whole else {}), **dict.fromkeys(hard, 0.0)})
-    return dict(zip(switches, np.asarray(jax.jit(jax.grad(lambda d: f(d).sum()))(zero)), strict=True))
+    pick = np.array([[k == name for name in CELL_OUTPUTS] for _, k, _ in switches.values()], float)       # one output per cell
+    return dict(zip(switches, np.asarray(jax.jit(jax.grad(lambda d: (f(d) * pick).sum()))(zero)), strict=True))
 
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_check_grads(whole):
+    """All eleven outputs of the cells of every switch."""
     f, zero = _cells(SWITCHES_WHOLE, {"count_width": 0.0}) if whole else _cells(SWITCHES, {})
     check_grads(f, (zero,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-4)
 
@@ -313,8 +318,8 @@ def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
             return sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, u, dt, config)
 
         state = tuple(map(jnp.asarray, (bulk, number, flux, area)))
-        grads = jax.jit(jax.grad(lambda *a, f=f: sum(x.sum() for x in f(*a)), argnums=(0, 1, 2, 3)))(*state)
-        assert all(np.isfinite(g).all() for g in grads)
+        grads = jax.jit(jax.jacrev(lambda *a, f=f: jnp.stack([x.sum() for x in f(*a)]), argnums=(0, 1, 2, 3)))(*state)
+        assert all(g.shape == (11, bulk.size) and np.isfinite(g).all() for g in grads)              # each output by itself
         for k, a, b in zip(sd.IconStochDeepOutput._fields, jax.jit(f)(*state), f(*state), strict=True):
             np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
 

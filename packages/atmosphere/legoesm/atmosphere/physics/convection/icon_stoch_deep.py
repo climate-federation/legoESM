@@ -26,10 +26,10 @@ jump (:func:`icon_poisson`), and n + r clouds stand for the mean of ICON's resul
 (weight 1 - r) and for n + 1 clouds (weight r). This holds for the births, for the deaths and for
 the clouds that are in the cell, at the same flux per cloud. ICON's tests on numbers of clouds
 ("fewer than 0.9 is none", the cap at 5120 random numbers, counts below zero) are therefore only
-made at whole numbers. From a whole number of clouds and with a bulk flux above 0, one step
-averaged over the two random numbers that decide the counts is ICON's expected step, and its
-derivative is that of ICON's expected step: for every ``count_width``, and up to the smooth clip of
-the flux.
+made at whole numbers. From a whole number of clouds (without a flux if there is none) and with a
+bulk flux above 0, one step averaged over the two random numbers that decide the counts is ICON's
+expected step, and its derivative with respect to the bulk flux is that of ICON's expected step: for
+every ``count_width``, and up to the smooth clip of the flux.
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 ``config._replace(**ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT)`` is ICON, see HARD FORM. Largest
@@ -38,9 +38,9 @@ differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.js
 * ``count_width`` = 1. One draw: births and deaths up to 0.5 clouds from ICON's, the cloud number
   up to 0.93, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
   of a count is lower, by 11 % for expected counts far below 1 and by 0.1 % at 100. With the state
-  fed back (4000 cells, 800 steps of 600 s, 0.1 to 2.5 expected clouds per cell) the mean cloud
-  number and the mean flux are within 0.6 % of ICON's and the standard deviation of the flux is 8
-  to 10 % lower.
+  fed back (0.1, 0.4, 1 and 2.5 expected clouds per cell at a bulk flux of 0.02 kg/m2/s, 4000
+  cells, steps 201 to 1000 of 600 s) the mean cloud number and the mean flux are within 0.6 % of
+  ICON's and the standard deviation of the flux is 8 to 10 % lower.
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it removes the
   flux of less than 0.9 clouds and does not count less than 0.1; the default keeps and counts them.
   A cell with x < 1 clouds is an empty one with the weight 1 - x, whose deaths are drawn from the
@@ -201,7 +201,8 @@ class IconStochDeepOutput(NamedTuple):
     cloud_number: jax.Array       # [1/m2] new state (pclnum_d)
     cloud_mass_flux: jax.Array    # [kg/m2/s] new state (pclmf_d)
     mass_flux: jax.Array          # [kg/m2/s] perturbed cloud-base mass flux (mfp); 0 where not deep
-    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 below 0.1 and where not deep
+    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 where not deep; with whole
+    #                               counts also 0 below 0.1
     birth_mean: jax.Array         # [-] expected births in the step
     births: jax.Array             # [-] drawn births after the cap
     deaths: jax.Array             # [-] drawn deaths after the cap
@@ -399,7 +400,9 @@ def _between_whole_counts(births, deaths, log_u, result):
         return jnp.take_along_axis(total, k[..., None], axis=-1)[..., 0]
 
     def whole(b, d):
-        b, d = _capped(b.astype(jnp.float64), d.astype(jnp.float64), n_u)
+        # a whole count has no upper neighbour: it could be beyond G5
+        b, d = (jnp.minimum(k, jnp.ceil(n)) for k, n in ((b, births), (d, deaths)))
+        b, d = _capped(b, d, n_u)
         last_birth = _K_FLUX + b
         born = up_to(jnp.maximum(last_birth, _K_FLUX)) - total[..., _K_FLUX]
         died = up_to(last_birth + jnp.maximum(d, 0.0)) - up_to(last_birth)
@@ -418,7 +421,8 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
     at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
     would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
-    overflow (G5), gives NaN, at ``count_width`` > 0 also one with 2**31 - 1 clouds or more.  The
+    overflow (G5), gives NaN, at ``count_width`` > 0 also one with 2**31 - 1 clouds or more and one
+    that is less than one cloud away from these bounds.  The
     widths of ``config`` are static numbers; its two closure constants may be traced."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1] if jnp.ndim(u) else 0
