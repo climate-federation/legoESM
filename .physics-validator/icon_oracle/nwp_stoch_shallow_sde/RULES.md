@@ -66,7 +66,7 @@ it, and must give the same results. -999 marks undefined output: `mfp` and `clnu
 
 ## Controls
 
-Job 11942703 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-11942703.out`, commit afcacd37ff), run against the committed bank, which job 11942682 made from the same files. Decisive lines:
+Job 11942846 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-11942846.out`, commit d86f25d058), run against the committed bank, which job 11942842 made from the same files. Decisive lines:
 
 | control | result |
 |---|---|
@@ -92,7 +92,7 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 | G1 | every Poisson mean is between -0.95 and 1.07e8, the seed is not -2^31, double precision | see G1 to G3 of the sister unit. The means of this scheme are never negative (births: bulk flux >= 0; deaths: only for a number above 0.9) |
 | G2 | in the shallow branch: latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1204, :1260`). Cells without convection get `dh` = 0 and a bulk flux of 0 (:700); they never evaluate T4, and the fixtures hold such cells with clouds: a port that divides for every cell must keep the result and the gradient finite |
 | G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4921 clouds (4920 in a spin-up) born and dying in one cell and step |
-| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells has 364, 293 and 360 passive clouds after its first step (job 11942703, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
+| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells has 364, 293 and 360 passive clouds after its first step (job 11942846, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
 | G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Unlikely, not excluded: with ICON's parameters the passive mean is at least 0.0367 (about 1/27) of the active one, and a mean of 160 gives no birth only if u(100) is 0 or below exp(-160). A port must bound the index |
 | G6 | the four counts drawn in a cell add up to at most 3.3e6 | the cap computes `CEILING(e*(n + offset))` as a 4-byte integer (:407-410, :531-532); with one group holding all, the product passes 2^31 near 3.32e6 clouds, with more groups later |
 
@@ -200,14 +200,29 @@ Settled in the same round:
 | B3 G5 and G6 recorded, not run | A | A | A, with the right G6 | A |
 | B4 seed -2^31, `dh` = 0 and an infinite Bowen ratio stay out | A | A | only in the shallow branch; `dh` = 0 in cells without convection is in | A for the shallow branch; `dh` = 0 in cells without convection was added, put to the vote as C1 |
 
-@ROUND2@
+Second round, both on c6d1010ecb. GLM (`reviewA2_glm.answer.txt`): SHIP. codex (job 11942732, `reviewA2_codex.out`): FIX. Both confirmed the other settlements and the three refutations; all findings held:
+
+| finding | by | what was done |
+|---|---|---|
+| RISK: T11 called the single-precision conversion exact; after the cap a count can pass 2^24 (511801 dying clouds become -50166498) | codex | T9, T11 rewritten, listed under UNCOVERED |
+| NIT: the passive birth mean is 0.0368 of the active one at the floor, slightly less than 1/27 | codex | corrected in G5 |
+| NIT: the log called the kept uniforms "read" | codex | "kept"; new bank (only its manifest changed) |
+| NIT: 988 cells are called alone, the bank has 997 | GLM | the nine cells outside the range of `shallow_subrange` are named |
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 cells of type 0 get `dh` = 0 and a bulk flux of 0; types 1 and 3 keep theirs | A | A | A | A |
+| C2 a number marked as never read is tested with 0.25 and 0.75 | A | A | A | A |
+| C3 case `shallow_gray_ensemble` (numpy seed 212, five cells of type 1) | A | A | A | A |
+
+@ROUND3@
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts (`push.sh` commits, pushes and moves the job
 tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`.
 
-Stage A: oracle job 11942703 on afcacd37ff ends with `ORACLE_JOB_DONE` (`fixtures: 106/106 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
+Stage A: oracle job 11942846 on d86f25d058 ends with `ORACLE_JOB_DONE` (`fixtures: 106/106 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
 
 Next, stage B (hard port). First get the sister unit's generator and Poisson draw: from main, or by `git merge --no-edit origin/feat/icon2-nwp_stoch_deep_sde` (allowed for this scheme by the coordinator; the pull request must then say that it merges
 after that one). Do not port them again, and use the sister unit's differentiable count in stage C. To settle by vote first:
