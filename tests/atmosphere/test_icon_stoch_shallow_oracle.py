@@ -34,7 +34,9 @@ def test_hard_form_bitwise():
     r = _compare()
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     # 17 scheme cases twice (banked and own random numbers) x 7 arrays, 1 case for GAMMA
-    assert "18 cases, 239 arrays compared, 239 BITWISE, 0 differ, 0 wrong; 9 cells outside the range" in r.stdout, r.stdout[-2000:]
+    # with a subnormal input: 36 cells of edges, 34 of fluxes
+    assert ("18 cases, 239 arrays compared, 239 BITWISE, 0 differ, 0 wrong; 9 cells outside the range not compared, 70 cells with a subnormal "
+            "input compared with ICON's result for a zero in its place, 24 cloud fluxes passed through as subnormal numbers\n") in r.stdout, r.stdout[-2000:]
 
 
 # changed operation -> arrays that stop being bitwise (of 14), one of them
