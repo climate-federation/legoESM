@@ -328,7 +328,7 @@ What there is
 
 Stage B, in this order
 1. `git grep -n icon_esat_water packages`: if `icon_cape_parcel.py` is not on the branch, stop and ask the coordinator to merge main (see above). Do not port the two functions again.
-2. One module with fourteen functions (`hbas_sc` and `htop_sc` share one). The LPI returns the column integral and the updraft flag; a second function takes the fraction. The updraft duration takes the three
+2. One module with fifteen functions: one per ported routine, but one for `hbas_sc` and `htop_sc` together and two for the LPI (column integral with updraft flag; test on the fraction). The updraft duration takes the three
    neighbours' old durations and masks. Compare `lpi` with the integral, `lpi_env` with the integral after the test, using the fraction computed as in `run_oracle.py` `check_lpi`.
 3. Traps, most likely first: D7 (REAL(4) logarithm), D6 (operand order), D4 (`__powidf2`), D8 (22.5 s counts as 22 s), D22 (half-open searches), D10 (equal magnitude keeps the old value), D18, D19.
 4. The comparison needs glibc `sin` and `asin` besides `exp`, `log` and `pow` (rule D5).
