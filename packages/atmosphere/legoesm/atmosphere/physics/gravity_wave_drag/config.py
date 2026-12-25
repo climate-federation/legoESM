@@ -219,8 +219,9 @@ __param_spec__ = {
             # --- dividing-streamline regime (DS2017) ---
             "c_gammamax": {"units": "1", "bounds": (0.0, 4.0), "tunable_tier": 2, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_C_GammaMax max ratio Fr2:Fr1 - 1 (2.0)", "shape": None},
             "frx0": {"units": "1", "bounds": (1.0, 2.9), "tunable_tier": 3, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_Frx0 (2.0)", "shape": None},
-            "frx1": {"units": "1", "bounds": (3.0, 6.0), "tunable_tier": 3, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_Frx1 (3.0)", "shape": None},
-            "fr_c": {"units": "1", "bounds": (0.5, 1.0), "tunable_tier": 3, "transform": "sigmoid", "category": "saturation", "reference": "CAM6 gw_rdg_Fr_c critical inverse Froude number (1.0 with do_divstream; must be <= 1)", "shape": None},
+            "frx1": {"units": "1", "bounds": (2.9, 6.0), "tunable_tier": 3, "transform": "sigmoid", "category": "orographic", "reference": "CAM6 gw_rdg_Frx1 (3.0)", "shape": None},
+            # CAM's value is the physical ceiling, on the bound: a sigmoid cannot seed it.
+            "fr_c": {"units": "1", "bounds": (0.5, 1.0), "tunable_tier": 0, "transform": "sigmoid", "category": "saturation", "reference": "CAM6 gw_rdg_Fr_c critical inverse Froude number (1.0 with do_divstream; must be <= 1)", "shape": None},
             # --- diffusion / tendency limiters ---
             "prndl": {"units": "1", "bounds": (0.1, 1.0), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_prndl inverse Prandtl number with use_gw_rdg_beta (build-namelist: 0.5)", "shape": None},
             "tndmax_per_day": {"units": "m/s/day", "bounds": (100.0, 1000.0), "tunable_tier": 3, "transform": "sigmoid", "category": "damping", "reference": "CAM6 gw_common tndmax = 400 m/s/day (cam_cesm2_1_rel_60)", "shape": None},
