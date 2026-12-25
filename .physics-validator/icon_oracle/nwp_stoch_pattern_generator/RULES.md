@@ -412,7 +412,7 @@ Merge test, prompt `G/vote_G_body.md` (codex `G/vote_G_codex.out`, job 11948141;
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| G1 | the value `run_sequence` gives `sc` before its loop: None, a sequence without "init" first stops with a TypeError (a) / an empty dict, KeyError (b) / other (c) | a | a | a | a |
+| G1 | the value `run_sequence` gives `sc` before its loop: None, a sequence that starts with a map ("syn") instead of "init" stops with a TypeError where the runner reads `sc` (a) / an empty dict, KeyError (b) / other (c) | a | a | a | a |
 | G2 | the sha256 of `run_oracle.py` in `banked/manifest.txt`: stays that of the run that wrote the bank, the later change is told here (a) / the new one (b) / other (c) | a | a | a | a |
 
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. Asked only after the reviews of their stage: the points of C10
@@ -494,9 +494,10 @@ Round 6 covers this correction, in this file only, at 4bba754547: codex (job 119
 
 ### Merge test
 
-With this branch merged into main, `tests/test_no_undefined_names.py` failed (coordinator): line 111 of `run_oracle.py`, F821, undefined name `sc`. `run_sequence` read `sc["nstep"]` in its loop above the line that first assigns `sc`. No run was wrong: "init" is the first operation of every sequence and assigns it. The test had not
+With this branch merged into main, `tests/test_no_undefined_names.py` failed (coordinator): line 111 of `run_oracle.py`, F821, undefined name `sc`. `run_sequence` read `sc["nstep"]` in its loop above the line that first assigns `sc`. No run was wrong: "init" is the first operation of every sequence and assigns it; the build without access to the module state (`plain`) neither assigns nor reads it. The test had not
 been run on this branch; it fails on 4bba754547 too (job 11948021, `1 failed, 1 passed`). `sc` is None before the loop now (20cff7e2a9; votes G1, G2): `2 passed` (job 11948124), both test files of the scheme `43 passed` (job 11948125), oracle built again and the bank the same byte for byte (Evidence).
-Round 7 covers this line and this record.
+Round 7 covers this line and this record, at 5aa0210327: GLM SHIP; codex (job 11948215) FIX for one statement of this file: G1 said that every sequence without "init" first stops with a TypeError, but a step before the first map assigns `sc`, and `plain` never reads it. Both sentences say so now.
+"The initialization cannot alter banked numbers or mask an existing error." Round 8 covers this correction, in this file only.
 
 ## HANDOFF
 
