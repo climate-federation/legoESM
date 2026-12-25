@@ -5,8 +5,8 @@ Scheme key `nwp_opt_diag_hail_radar`. Source: ICON release-2026.10-public, commi
 column masses of water, the mean and largest hail size, the energy flux of hail, and the products ICON derives from the radar
 reflectivity. All are output diagnostics: nothing feeds back on the model state.
 
-Status: stage A (compiled oracle, banked fixtures, controls, coverage) and **stage B** (hard-form JAX port, bitwise on the bank) are done. The smooth
-differentiable default is stage C. `## HANDOFF` at the end is what the next stage reads first.
+Status: stage A (compiled oracle, banked fixtures, controls, coverage), stage B (hard-form JAX port, bitwise on the bank) and **stage C** (smooth
+differentiable default, tests per switch, contract, parameter spec, records) are done. `## HANDOFF` at the end is what the next stage reads first.
 
 ## Scope: the routine table
 
@@ -165,13 +165,6 @@ for scheme 8 ICON never sets `l2moment` (`mo_atm_phy_nwp_config.f90:361-373`); t
 `mo_pp_tasks.f90:1261, 1354`), the caller of `compute_field_twater` the tracers of the physics time level (`prog(nnow_rcf)`, :1262, :1349). The kernels take one set of tracers, so
 which time level they get is a matter of the later wiring.
 
-## Switches on traced state, for stage C
-
-`T <= 263.15` of the condensate above -10 degC; the search for the first level with `z >= zthresh`, the three tests of the interpolation and the ELSE arm (H8, H11 make the
-echo top jump by a layer); `echotop_p < 0`; every MAX / MIN with a stored value or over levels (`tcond_max` twice, `dbzcmax`, `dbzlmx`, `echotop`, `echotopinm`, hail maximum);
-the three thresholds of the largest hail diameter; `MIN(w,0)`; both limits of the mean mass (repository switch class `limiter`); `SQRT` at zero spread and at zero wind (infinite slope).
-Not on traced state: the presence of a species, scheme and aerosol switches, `kstart_moist`, the level of 850 hPa (an input index), the height test H13 (fixed geometry).
-
 ## The port (stage B)
 
 `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hail_radar_diagnostics.py`, ICON's arithmetic and evaluation order; every IF on the state is a `where`.
@@ -198,8 +191,9 @@ package, which the atmosphere cannot import: the top-down sum is one `lax.scan` 
 `setup_diag_coeffs` (flux coefficients), `_icon_2mom._meanmass` and `_diameter`, `icon_switches.fmax_gf10, fmin_gf10, Switches`; in the harness the glibc hooks, the two-moment
 coefficients and the byte comparison of `nwp_radar_reflectivity/port/compare_port.py`.
 
-Change to an existing file: `_icon_2mom_setup_ext.py` has two new public functions, `particle_meanmass(p, q, n, sw)` and `particle_diameter(p, x)`, beside its `particle_mass`; they call the two
-private ones of `_icon_2mom.py` (vote C5). No other line of an existing file is changed.
+Changes to existing files: `_icon_2mom_setup_ext.py` has two new public functions, `particle_meanmass(p, q, n, sw)` and `particle_diameter(p, x)`, beside its `particle_mass`; they call the two
+private ones of `_icon_2mom.py` (vote C5), and `particle_meanmass` holds the smooth form of the mean mass (vote E7). `param_collector.SPEC_MODULES` has one more line, directly after `icon_effective_radius`; it
+adds no trainable parameter. No other line of an existing file is changed.
 
 `port/compare_port.py FIXTURE_DIR` computes every banked output with the port, eager and under jit, and compares the bytes; the reflectivity on the levels ICON computes, and it must be 0 above them.
 The 15 arrays of the `params` files are host arithmetic, the same code in both runs. The reflectivity runs with the sibling's hard limit, passed explicitly: the sibling's own default is smooth.
@@ -248,6 +242,66 @@ Commit baa94c1ae3; the logs are in the log directory, `<name>_<job>.log`. "Bitwi
 - `test`, job 11943704: `16 passed`; the same with numpy's AVX-512 loops off, job 11943705: `INDICATOR ... = 0.350248`, `16 passed`. The final code commit adds one shape assertion to one test: commit 1cd16a45f7, job 11943747, `16 passed`.
 - `neighbours`, job 11943706: the tests of the touched `_icon_2mom_setup_ext.py`, of the reflectivity port, and the checks for private imports and inline coefficients, `510 passed`.
 - Other rule checks, job 11943292 on commit c4c9fbb8c7: `3 failed, 15587 passed`; the three failures are named in HANDOFF.
+
+## The smooth default (stage C)
+
+`IconHailRadarConfig()` is the smooth form, `IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT)` (four widths, all 0) is ICON. Both run the same code: a test is a bool in the hard form
+and a weight 0 to 1 in the smooth one (`icon_switches.Switches`, `if_`, `and_`, `not_`). A weight is a C1 cubic step, exactly 1 on ICON's side of a threshold, the tie included, and exactly 0 beyond the band,
+which lies on the other side (vote E2). "First level that reaches the threshold" becomes `g_k prod_{j<k}(1 - g_j)`, as in `icon_cape_parcel`; a field "at that level" is the weighted mean.
+Outside the bands the default is ICON's number, to the last bit; `smooth_gaps.py` writes every number that differs.
+
+"Bank" = largest gap in the 93 banked calls of the other routines than the reflectivity (111 numbers differ); "band" = the gap at 0.25, 0.5 and 0.9 of the band (two-sided bands: -0.6, 0, 0.6), largest of the three.
+
+| switch (ICON line, rule) | ICON | default form | width field, band | largest recorded gap | what breaks inside the band |
+|---|---|---|---|---|---|
+| echo at a level (:5084, H11) | first level with Z >= threshold | weight of every level; one not quite at the threshold gives its own pressure or height; mean over the partly chosen levels | `comparison_rel_width` 0.01 (Z + threshold), below the threshold | bank: 204 hPa, 1.9 km (`echo_ties`, one double below), 18 Pa and 2.3 m (`echo`, next to the storm); band: 193 hPa, 2.9 km between two echoes | the echo top lies between two echoes |
+| no level at the threshold (:5093, :5201) | the stored value stays | stored + W (extremum - stored), W = total weight; a missing stored value is not mixed (below) | same | bank: 161 m (`echo`); band: 337 hPa, 4.6 km (a stored value lower down) | - |
+| interpolation, lower level (:5100-5104, H9, H10) | Z^0.66666 of the level | C1 maximum of it and the threshold's | same, in Z^0.66666, above the threshold | band: 17 Pa, 2.2 m | - |
+| ELSE arm (:5106, H9, H11): the level above reaches the threshold too, only possible at the first level searched | that level | weight of the level above | same as the first row | band: 17 Pa, 2.7 m | - |
+| Z^0.66666 at Z = 0 (:5098-5099, H8) | infinite slope | C1 bridge `b^p t^2 (3 - p + (p-2) t)`, t = Z/b, p = 0.66666 | 0.01 of the threshold = b | bank: 3.6 Pa, 2.5 m (`echo`); band: 28 Pa, 4.4 m | - |
+| MAX and MIN with a stored value (:2349, :2373, :5108-5111, :5216, H12) | larger, smaller | stored + step (new - stored) | `limiter_rel_width` 0.01 (abs(stored) + abs(new)), where new exceeds stored | band: 0.010 of 2 kg/m2, 235 Pa, 32 m | short of the extremum by at most 0.52 %, for any number of calls (`test_stored_maximum_call_after_call`) |
+| maximum over levels (:4861, :5003) and embryos (:5534) | MAX | the same operation level by level | same | bank: 0.045 of 9.45 mm6/m3; band: 5.0 of 1010 mm6/m3, 0.5 % of the largest embryo | same |
+| limits of the mean mass (H19) | MIN(MAX(q/(n + 1e-20), x_min), x_max) | C1 on both sides of each limit | same, of the two masses | bank: 2.1e-5 m (`snow`); band: 0.08 % of the diameter, 0.13 % of the energy flux | - |
+| sign of n + 1e-20 (H19) | x_max on one side, x_min on the other | ICON's value for n >= 0; for n < 0 a step to it | same, of abs(q)/x_max, n + 1e-20 < 0 | bank: 2.3 cm (`meanmass`: mass and number negative); band: 2.2 cm, 3.0 of 3.3 W/m2 | mean of the smallest and largest particle |
+| T <= -10 degC (:2364, H1) | counted or not | weight of the layer | `temperature_width_K` 0.1 K above it | bank: 13.5 kg/m2 (`tcond_literal`), 1.0 (`mass`); band: 1.7 of 2 kg/m2 | - |
+| hail rate, energy flux, number density at their thresholds (:6656-6658) | all three reached, else 0 | product of three weights | `comparison_rel_width`, below each threshold | bank: 3.7 cm (`hail_ties`, one double below); band: 8.6 mm of 1.0 cm | - |
+| MIN(w, 0) of the impact speed (:6774, H14) | downdraught only | C1 over the first 0.1 m/s | `downdraught_width_m_s` 0.1 m/s | bank: 2.6e-6 W/m2; band: 4.6e-4 of 0.59 W/m2 | - |
+
+Left as they are, and why
+- Missing echo tops (vote E4). A stored pressure below 0 or height at or below -999 (ICON's initial value, `mo_nwp_phy_state.f90:6110, 6135`) is a flag: any weight W > 0 replaces it by the echo top. So the output jumps
+  from missing to a value where the first level comes within the band. The hard form of `echotopinm` relies on -999 being smaller than every height, the default tests it.
+- Wind speed and standard deviation of the embryos (vote E8): ICON's value; at exactly 0 the derivative is 0 (`safe_sqrt_nan`). A corner with a bounded slope, no gap.
+- The point where the first level searched and the one above are both exactly at the threshold: 0/0 in the interpolation, in ICON too. The default stays between the two levels and its slope stays below four times their distance per
+  band width (`test_echo_top_where_two_neighbours_are_at_the_threshold`). Likewise q = 0 and n = -1e-20 together.
+- Not on traced state: the presence of a species, scheme and aerosol switches, `kstart_moist`, the level of 850 hPa (an input index), the heights of `dbzlmx` (H13, fixed fields). `twater`, `q_sedim`, `dbz850`: no switch.
+- `dbz3d_lin` has no switch of its own (vote E14): its `config` holds the widths of `icon_radar_reflectivity`, with that module's gap table.
+- NaN (outside ICON's range): a step of a NaN would be 0 or 1. In the default a NaN reaches the output instead (`test_a_nan_stays_visible_at_the_default`).
+
+### Tests per switch
+
+1. Hard limit: `test_icon_hail_radar_diagnostics_oracle.py`; the comparison passes the hard limit explicitly, for this module and for the reflectivity.
+2. Gap: `test_gap_per_number_is_the_recorded_one` against `tests/atmosphere/icon_hail_radar_smooth_gaps.json`, written by `port/smooth_gaps.py`, at 1e-6 relative with a floor of 1e-12, the same numbers non-zero; and each width
+   moves exactly the three points inside the bands of its own switches.
+3. Gradient: `test_gradient_through_each_switch_at_the_default` for all 29 entries of `smooth_gaps.SWITCHES`: `check_grads` forward and reverse, a finite derivative above 1e-4 inside the band that is not the one with that width 0, and equal to
+   it outside.
+Besides: value and slope on either side of both ends of every band (and the jump or kink of the hard form at the switch), stored values call after call, missing stored values, two partly reached levels,
+strong echoes, dry columns, float32 against float64, jit against eager, one chain from rain water to echo top.
+`port/smooth_mutants.py` plants 28 changes in the smooth form, one at a time, and runs these tests on each: each makes an assertion fail, without the gap test.
+
+### Evidence (stage C)
+
+Commit 175e42c5fd; the logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags.
+
+- `cmp`, job 11944911, hard limit: `28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`.
+- `sweep`, job 11944915: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
+- `native`, job 11944916, hard limit with XLA's own functions and default flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output, `-> WITHIN 1e-12`.
+- `gaps`, job 11944917: `RESULT table: comparison_rel_width 92, limiter_rel_width 78, temperature_width_K 22, downdraught_width_m_s 6, all_default 198 entries`, of which 87 (39, 42, 3, 3) are the synthetic points; the same bytes as the
+  stored table.
+- `smooth`, job 11944912: `128 passed`; `test`, job 11944913: `16 passed`; both with numpy's AVX-512 loops off, `nocpu`, job 11944921: `INDICATOR ... = 0.350248`, `144 passed`.
+- `mutants`, job 11944918: `unchanged: PASSES` and `smooth mutants: 28 planted changes, wrong: none`.
+- `neighbours`, job 11944919: tests of the touched `_icon_2mom_setup_ext.py` and of the reflectivity port, `135 passed`. `collect`, job 11944920: all of `tests/atmosphere` in one process, no error.
+- `ratchets`, job 11944914, the ten rule checks and `test_param_collector`: `1 failed, 15733 passed, 4 skipped`. The failure, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, comes from the branch's old base and names no file of
+  this unit.
 
 ## UNCOVERED
 
@@ -320,6 +374,63 @@ Vote D, 2026-12-24, on details that vote C did not name, asked together with rev
 | D5 | the planted changes run eagerly, the unchanged port eager and under jit | agree | agree | agree | agreed |
 | D6 | species that ICON always has are required arguments | agree | agree | agree | agreed |
 
+Vote E, 2026-12-24, before the smooth form was tested (`voteE_*` in the log directory; codex job 11943961). Claude proposed (A) everywhere.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| E1 | fields `comparison_rel_width` 0.01, `limiter_rel_width` 0.01, `temperature_width_K` 0.1, `downdraught_width_m_s` 0.1 | A | A | B: one more width for the spread of the embryos (E8) | A |
+| E2 | weight 1 on ICON's side including the tie, band on the other side | A | A | A | A |
+| E3 | echo top: weights over the levels, a partly reached level gives its own height, ELSE arm by the weight of the level above | A | A | A, with a guarded divisor | A |
+| E4 | a valid stored value is mixed, a missing one is a flag (height: at or below -999) | A | A | B: return a validity weight beside the echo top | A |
+| E5 | C1 bridge of Z^0.66666 below 0.01 of the threshold | A | A | A | A |
+| E6 | MAX, MIN and column maxima as stored + step (new - stored) | A | A | A, with care at two zeros | A; between two zeros the new value, as ICON's operand order |
+| E7 | C1 limits of the mean mass; the jump at a negative number spread over negative numbers only | A | A | D: also a small regularisation around q = n = 0 | A |
+| E8 | wind speed and spread: ICON's value, derivative 0 at 0 | A | A | B: C1 bridge with one more width | A |
+| E9 | largest hail diameter times the product of the three weights | A | A | A | A |
+| E10 | relative widths at most 1, `ValueError` above | A | A | A | A |
+| E11 | nothing trainable in `__param_spec__` | A | A | A | A |
+| E12 | gap table in the unit of the output, per number, plus the synthetic points | A | A | A, with simultaneous crossings, missing values, coincident levels | A; codex's three cases are tests of their own |
+| E13 | numbers of the tests: `check_grads` eps, atol, rtol 1e-6 on outputs divided by their size; derivative above 1e-4 inside; 1e-12 outside; float32 1e-3; jit 1e-12 | A | A | B: the same numbers, inputs in units of the band, a floor in the normalisation | A; the inputs are in units of the band and the size has a floor |
+| E14 | the reflectivity dispatcher gets no new width | A | A | A | A |
+
+Vote F, 2026-12-24, on details settled while the smooth form was written; both reviewers also looked at the code of commit f538486784 (`voteF_*`; codex job 11944496). Claude's proposal is the text of the row.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| F1 | a NaN stays visible at the default (weights, maxima, roots, mean mass); the hard form keeps ICON's comparisons, but for `jnp.max` (C13) | agree | agree | agree | agreed |
+| F2 | MAX(0, 0) takes the derivative of the new value | agree | agree | agree | agreed |
+| F3 | quotient of the mean mass bounded at 4 x_max | agree | a floor for the divisor as well | agree | agreed |
+| F4 | test points 0.25, 0.5, 0.9 and 1.5 of a band; -0.6, 0, 0.6 and 1.5 for the limits | agree | agree | agree | agreed |
+| F5 | ends of the bands: value and slope 1e-9 band widths on either side agree within 1e-6 of the output; the hard form fails by more than 1e-4 at the switch | codex's form | tolerance relative to the slope | the exact ends of the mass bands, and the hard kink of the two-sided limits too | codex's form |
+| F6 | running maximum: 400 calls, 16 columns, seed 1, steps -0.8 % to +0.9 %, at most 0.53 % short; the same over 400 levels (1e-13) | agree | agree | agree | agreed |
+| F7 | missing and stored values with a partly reached level: 1e-12 and 1e-9 | agree | agree | agree | agreed |
+| F8 | 49 x 49 points around the 0/0 point: between the two levels (1e-6), slope below 4 times their distance | codex's form | agree | also two strong echoes, both precisions | codex's form |
+| F9 | dry columns finite in both precisions; derivative of the condensate 100 kg/m2 (1e-12); chain from rain water, derivatives above 1e-2 | codex's form | agree | each species and each maximum alone, both precisions (float32: 1e-6) | codex's form |
+| F10 | planted changes of the smooth form as the control of the tests | with both additions | also a column with two partly reached levels | accept failed assertions only | both additions; 28 changes |
+| F11 | the gap script uses XLA's own `exp` and `log` | agree | agree | agree | agreed |
+
+Findings that came with vote F:
+
+| finding | settled |
+|---|---|
+| codex 3: where nothing is interpolated, the pressure was still extrapolated from the two rates, and `exp` overflowed between two strong echoes: the value was right, the reverse derivative NaN | true, a defect; fixed in commit 4c7192d005 (the unused arm returns the lower level), test `test_two_strong_echoes_one_above_the_other`, planted change `unused_arm_extrapolates` |
+| codex 1: the ends of the mass bands were 8e-6 band widths off | fixed: test points in units of the exact band; six gaps moved by at most 9e-6 relative |
+| codex 2, 4, 5: hard kink of the limits, one species at a time, crashes counted as caught | fixed (F5, F9, F10) |
+| GLM 1: in the hard form `jnp.max` hands a NaN on and `fmax_gf10` does not | known (votes A11, C13, audit record H16); now also in F1 |
+| GLM 2: in float32 the divisor of the mean mass can be subnormal | only for a number of exactly -1e-20, where ICON divides by zero; listed under UNCOVERED |
+| GLM 3: a slope tolerance relative to the output can fail a C1 bridge for a threshold near 0.01 mm6/m3 | not for the thresholds tested (18 dBZ, 63 mm6/m3), where the test passes and its planted change `bridge_slope` fails it |
+| GLM 4: no test with two partly reached levels | fixed: `test_two_partly_reached_levels`, planted changes `levels_below_count_too` and `only_the_level_just_above` |
+
+Vote G, 2026-12-24, on the last small choices, commit 175e42c5fd (`voteG_*`; codex job 11944923). Claude's proposal is the text of the row.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| G1 | derivative outside a band: 1e-12 relative (E13) and, where ICON's is 0, an absolute floor of 1e-15 | agree | agree | agree | agreed |
+| G2 | the weighted mean over two partly reached levels to 1e-9, as F7 | agree | agree | agree | agreed |
+| G3 | condensate of a dry column, derivative to 1e-12 in float64 and 1e-6 in float32 | agree | agree | agree | agreed |
+| G4 | strong echoes of 1e6 and 1e7 mm6/m3 at a threshold of 18 dBZ, both precisions | agree | agree | agree | agreed |
+| G5 | names of the hard limit, the width list, the parameter key, the test files and the two scripts | agree | agree | agree | agreed |
+
 UNASKED: none. The numbers in `fixtures.py` that vote A9 did not name one by one (seeds, the layer bounds 500-2500 m and 5-30 km beside ICON's 1000-2000 m, the heights of `echo_ties`,
 the namelist values of `t4x`) were in front of both reviewers in round 1; neither asked for a change.
 
@@ -386,19 +497,16 @@ After round B2 only texts and one shape assertion of a test changed.
 
 ## HANDOFF
 
-Stages A and B are complete. Next: stage C, the smooth differentiable default, contract, parameter spec, tests per switch, JSON flags.
+Stages A, B and C are complete. Next: stage D, adversarial review by codex and GLM, then the pull request.
 
 - Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
   output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/out/oracle_<job>/`, logs, prompts and answers
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (`jobs.txt` lists every job; `sync_job.sh` moves the job tree to the pushed head; `submit_oracle.sh [FIRST_BANK=1]`
-  submits the oracle job).
-- Proof: the two "Evidence" sections.
-- For stage C: the switches are listed under "Switches on traced state". The hard form uses `_HARD` (all widths 0) for the mean mass; the reflectivity dispatcher already hands on the sibling's `config`, whose
-  default is smooth. `_echo_top` has its denominator masked. The settings in `IconHailRadarConfig` and the two 0.2 need a tier in `__param_spec__` or a reason not to be trainable (a vote); register the module in
-  `param_collector.SPEC_MODULES` directly after `...icon_effective_radius` and nowhere else.
-  `compare_port.py` must then pass the hard limit explicitly.
-- Red until stage C: the rule checks that ask for `__physics_contract__` and `__param_spec__` (`test_physics_contracts`, `test_param_specs`, for the new module only). The third failure,
-  `test_no_canonical_formula_reimpl[exner_potential_temperature]`, is the known one of the branch's old base.
+  submits the oracle job; `runC.sh NAME ["command"]` submits one job: `cmp`, `sweep`, `native`, `gaps` or a command).
+- Proof: the three "Evidence" sections.
+- For stage D: the smooth form has been voted on and looked at once by both reviewers (vote F, with its findings), but no verdict SHIP was asked for. The parts to look at first: `_echo_top`, `_first`, `_echo_rate`, `_larger`, `_update` in the module and `particle_meanmass` in `_icon_2mom_setup_ext.py`.
+  Votes E4, E7 and E8 were 2 to 1; codex's objections stand in the table.
+- Red: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the branch's old base (see "Evidence (stage C)").
 - Bank conventions: columns first, level 0 = model top, level numbers in `meta.json` (`kmoist`, `slev`) and `in_k850` are ICON's 1-based ones, `slev` 0 = the optional argument is absent, missing echo top = -999.
 
 OPEN FOR COORDINATOR
