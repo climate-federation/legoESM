@@ -34,6 +34,19 @@ physics_height_form: cam_fv            # CAM finite-volume geopotential heights
 cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
 zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
 
+# ---- smoothing of the resolved fields ---------------------------------------
+# Production's explicit smoothers of heat, wind and water are off.  Chosen
+# 2026-12-25 from 30-day January and July pairs on 120 km (mean map error over
+# eight fields, CESM2 = 1): 1.43 / 1.19 with them, 1.27 / 1.18 with these rows.
+# The up-down filter on temperature stays (mpas_nu_vert4_T): without it the two
+# top layers drift apart by about 12 K in 30 days.
+k_h_scale: 0.0                         # no sideways temperature diffusion
+a_h_scale: 0.0                         # no background wind viscosity ...
+mpas_sponge_del2_base_scale: 0.375     # ... but the top sponge keeps its strength
+mpas_qv_smooth_del4_m4s: 0.0           # no vapour smoother ...
+mpas_tracer_horizontal_scheme: flux_fct  # ... flux-corrected transport limits the extremes
+mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried condensate into the stratosphere
+
 # ---- CLUBB host interface ---------------------------------------------------
 clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
 clubb_host_thetal_form: cam22          # CESM 2.2 liquid-water potential temperature
