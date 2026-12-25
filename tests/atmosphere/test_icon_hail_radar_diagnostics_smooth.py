@@ -96,7 +96,7 @@ def test_gradient_through_each_switch_at_the_default(label):
 
 def _outside_the_bands():
     """{name: (function, its inputs, its exact derivatives by them)}: the routines without a switch, and the mean diameters where no
-    limit is near.  Six levels; condensates count from level 3, vapour from level 1, diameters from level 1."""
+    limit is near.  Six levels, counted from 0: condensates count from level 3, vapour and diameters from level 1."""
     k, one = np.arange(6), jnp.ones((1, 6))
     rho, dz = jnp.array([[0.4, 0.5, 0.7, 0.9, 1.0, 1.1]]), jnp.array([[3000.0, 2500.0, 2000.0, 1500.0, 1000.0, 500.0]])
     q = [m * one for m in (8.0e-3, 1.0e-3, 2.0e-3, 3.0e-4, 5.0e-4, 7.0e-4, 9.0e-4)]           # vapour and six condensates
@@ -115,7 +115,7 @@ def _outside_the_bands():
                                   ((embryos - embryos.mean()) / (4.0 * embryos.std(ddof=1)),)),
     }
     for name, p in sg.cp.tables.PARTICLES.items():
-        x = p["x_min"] * (p["x_max"] / p["x_min"]) ** np.array([[0.5, -0.2, 0.1, 0.5, 0.9, 1.2]])        # 1 and 5: beyond the limits
+        x = p["x_min"] * (p["x_max"] / p["x_min"]) ** np.array([[0.5, -0.2, 0.1, 0.5, 0.9, 1.2]])        # level 0 is not computed, 1 and 5 lie beyond the limits
         mass, number = 1.0e-3 * np.ones((1, 6)), 1.0e-3 / x             # ICON's 1e-20 beside the number rounds away
         slope = p["b_geo"] * p["a_geo"] * x ** p["b_geo"] * np.array([0.0, 0.0, 1.0, 1.0, 1.0, 0.0])
         out[f"diameter, {name}"] = (lambda q, n, p=p: hrd.icon_compute_field_dmean_2mom(p, q, n, 1), (mass, number), (slope / mass, -slope / number))
