@@ -155,9 +155,13 @@ def test_slab_land_grad_wrt_sw_down_cross_component():
     """Cross-component: grad of T_soil energy w.r.t. forcing sw_down.
 
     Tests that a forcing field (not a state field) reaches the soil
-    temperature through the radiation + energy-balance chain.
+    temperature through the single-surface energy-balance chain. The default
+    canopy can instead increase latent cooling faster than ground radiation;
+    its finite, structured SW gradient is checked in the budget test below.
     """
-    config = LandConfig()
+    from legoesm.land.surface_scheme import SimpleSEBConfig
+
+    config = LandConfig(surface_scheme=SimpleSEBConfig())
     forcing = _make_forcing(NCOL)
     state = _make_slab_state(NCOL)
     sw0 = forcing.sw_down
@@ -173,6 +177,59 @@ def test_slab_land_grad_wrt_sw_down_cross_component():
     assert jnp.all(grad > 0.0), (
         f"d(T_soil^2)/d(sw_down) must be positive (warming), got {grad}"
     )
+
+
+@pytest.mark.usefixtures("float64")
+@pytest.mark.parametrize("max_iters", [None, 1])
+def test_canopy_ground_heat_budget_closes_without_clipping(max_iters):
+    """The canopy's boundary heat reaches the single-layer soil.
+
+    The default SW fixture includes ground fluxes outside the old export
+    clamp; max_iters=1 additionally exercises unsolved fallback fluxes.
+    """
+    import numpy as np
+    from legoesm.land.slab_land import step_land_with_diagnostics
+
+    config = LandConfig()
+    if max_iters is not None:
+        config = config._replace(surface_scheme=config.surface_scheme._replace(
+            max_iters=max_iters))
+    state = _make_slab_state(NCOL)
+    forcing = _make_forcing(NCOL)
+    dt = 600.0
+    new, response, _, surface = step_land_with_diagnostics(
+        state, forcing, config, U_min=1.0, dt=dt)
+    assert state.T_soil.data.dtype == jnp.float64
+    assert not config.two_layer_soil
+    if max_iters is None:
+        assert jnp.all(surface.converged)
+    else:
+        assert jnp.any(~surface.converged), "fixture must exercise the fallback"
+    for snow in (state.snow_depth.data, forcing.precip_snow, new.snow_depth.data):
+        assert jnp.all(snow == 0.0), "budget fixture must have no phase storage"
+    # Positive radiation enters the land; turbulent fluxes leave it. Include
+    # the temperature-subtraction condition in the roundoff scale, rather than
+    # hiding a flux loss behind an empirical absolute tolerance.
+    capacity_rate = config.C_soil * config.d_soil / dt
+    radiation = surface.sw_net + surface.lw_net
+    storage = capacity_rate * (new.T_soil.data - state.T_soil.data)
+    residual = radiation - response.shflx - response.lhflx - storage
+    scale = (jnp.abs(radiation) + jnp.abs(response.shflx)
+             + jnp.abs(response.lhflx)
+             + capacity_rate * (jnp.abs(new.T_soil.data) + jnp.abs(state.T_soil.data)))
+    eps = np.finfo(np.float64).eps
+    gamma = 8 * eps / (1.0 - 8 * eps)
+    assert jnp.all(jnp.isfinite(residual) & jnp.isfinite(scale)), (
+        "canopy budget operands must be finite")
+    assert jnp.all(jnp.abs(residual) <= gamma * scale), (
+        f"unbooked canopy heat {residual} W/m2 exceeds roundoff {gamma * scale}")
+    if max_iters is None:
+        def loss(sw):
+            out, _, _ = step_land(
+                state, forcing._replace(sw_down=sw), config, U_min=1.0, dt=dt)
+            return jnp.sum(out.T_soil.data ** 2)
+
+        assert_gradient_ok(loss, forcing.sw_down, name="default canopy sw_down->T_soil")
 
 
 def test_slab_land_grad_through_5_chained_steps():
