@@ -155,7 +155,7 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_diagnosis_colum
 | 11942592 | e659417c3c | after the codex findings of review round 1: 92 census sites; stopped by its own new gate (one MIN / MAX line without a site) |
 | 11942734 | 703684a4c2 | THE BANKED RUN (node g210), after the GLM findings: 45 calls, all gates pass except the comparison with the old bank, which this run replaces |
 | 11942754 | 4e7e654a7e | the renewed bank rebuilt on another node (g080): all gates pass, `RESULT compare fix_oracle vs fixtures: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` |
-| 11942841 | 38714570de | after review round 2, only the census code changed: all gates pass (node g259), the bank does not move |
+| 11942841 | 38714570de | after review round 2, only the census code changed: all gates pass (node g259); the banked fixtures do not move, `census.txt` was renewed from this job |
 
 Decisive lines of job 11942841:
 
@@ -243,13 +243,15 @@ Round 2 (commit 1b38714c57; codex job 11942760: FIX; GLM: SHIP with two nits; an
 | "both sequences start from zeros" is wrong for the gust itself | GLM | true; row above corrected |
 | the scan for `oracle_set` cases relies on its END line repeating the name | GLM | left: if that line changed, the job would stop with a message, not pass |
 
+Round 3 (commit 611aca3df0, the round-2 changes only; codex job 11942978: SHIP, no findings; GLM: SHIP, one wording nit, corrected; answers in `reviewA3_*`).
+
 ## OPEN FOR COORDINATOR
 
 None so far.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); two review rounds by codex and GLM settled as listed.
+Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); three review rounds, the last one SHIP from codex and GLM.
 
 Next (stage B): write `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py` and
 `.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py` against `banked/fixtures`; measure the three repo functions named under Scope on the
