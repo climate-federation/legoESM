@@ -2,6 +2,7 @@ import io
 import pathlib
 import sys
 import zipfile
+from contextlib import nullcontext
 
 import numpy as np
 import pandas as pd
@@ -38,7 +39,8 @@ def test_utc_offset_and_wrong_latitude(off):
     pot = constants.S_0 * np.maximum(np.asarray(cz), 0)
     o, mis = ft.utc_offset(pot, t, 40.0, lon)
     assert o == off and mis < 0.01
-    assert ft.utc_offset(pot, t, 50.0, lon)[1] > ft.MAX_POT_MISFIT
+    with pytest.raises(ValueError, match="does not match lat 50"):
+        ft.utc_offset(pot, t, 50.0, lon)
     hourly = np.where(t.minute == 0, (pot + np.roll(pot, -1)) / 2, np.nan)
     assert ft.utc_offset(hourly, t, 40.0, lon)[0] == off
     mixed = np.where(np.arange(len(t)) < 48 * 300, hourly, pot)  # hourly first, half-hourly later
@@ -160,11 +162,10 @@ def test_init_creates_an_unwritten_store_in_table_order(tmp_path, monkeypatch):
 
 
 def test_no_potential_radiation_is_not_an_offset():
-    t = pd.date_range("2005-01-01", periods=480, freq="30min")
-    with np.errstate(all="ignore"), pytest.raises((ValueError, IndexError)):
-        off, mis = ft.utc_offset(np.full(480, np.nan), t, 40.0, 0.0)
-        if not mis <= ft.MAX_POT_MISFIT:
-            raise ValueError
+    t, pot = pd.date_range("2005-01-01", periods=480, freq="30min"), np.zeros(480)  # misfit against a zero mean: inf / NaN
+    for p in (pot, np.full(480, np.nan)):
+        with np.errstate(all="ignore"), pytest.warns() if np.isnan(p).all() else nullcontext(), pytest.raises(ValueError, match="does not match"):
+            ft.utc_offset(p, t, 40.0, 0.0)
 
 
 def test_filled_vpd_stays_below_saturation(tmp_path, monkeypatch):

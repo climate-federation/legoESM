@@ -72,6 +72,8 @@ def utc_offset(pot, time, lat, lon) -> tuple[float, float]:
     off = np.arange(-12, 14.5, 0.5)
     cz = np.asarray(cos_zenith_angle(np.deg2rad(lat), np.deg2rad(lon), doy, hour + half - off[:, None]))
     mis = np.sqrt(np.mean((constants.S_0 * np.maximum(cz, 0) - pot[k]) ** 2, 1)) / np.mean(pot[k])
+    if not mis.min() <= MAX_POT_MISFIT:  # NaN (no potential radiation at all) is a failure too
+        raise ValueError(f"SW_IN_POT does not match lat {lat} lon {lon} at any UTC offset (misfit {mis.min():.3f})")
     return float(off[mis.argmin()]), float(mis.min())
 
 
@@ -104,8 +106,6 @@ def make_sites(out=SITES_CSV) -> pd.DataFrame:
             print(f"{s}: no coordinates, left out")
             continue
         off, mis = utc_offset(pot[i].values, time, la, lo)
-        if not mis <= MAX_POT_MISFIT:  # NaN (no potential radiation at all) is a failure too
-            raise ValueError(f"{s}: SW_IN_POT does not match lat {la} lon {lo} at any UTC offset (misfit {mis:.3f})")
         rows.append((s, la, lo, off, round(mis, 4), src))
     d = pd.DataFrame(rows, columns=["site", "lat", "lon", "utc_offset_h", "pot_misfit", "coord_source"]).set_index("site")
     e = zarr.open_group(fp.ERA5, mode="r")
