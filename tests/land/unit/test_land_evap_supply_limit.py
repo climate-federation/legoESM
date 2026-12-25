@@ -88,11 +88,10 @@ def test_returned_psi_theta_consistent_on_wet_columns(theta0, flux, pond, curve)
     if theta0 is None and curve != "lu":
         assert abs(float(out.water_created[0])) < 1e-15, float(out.water_created[0])
     if theta0 is not None or curve == "van_genuchten":
-        # Lu: the unconverged wetting front gets a real give-back, whose psi
-        # shift goes through Lu's approximate inverse, so it is not exact.
+        # An unconverged wetting front gets a real give-back (1e-4 for PDI): psi
+        # follows it by Newton steps, the PDI / Lu inverse being approximate.
         np.testing.assert_allclose(np.asarray(theta_from_psi(out.psi_new, hyd)),
-                                   np.asarray(out.theta_new), rtol=0,
-                                   atol=1e-8 if curve == "lu" else 1e-10)
+                                   np.asarray(out.theta_new), rtol=0, atol=1e-10)
 
     def total_psi(f):
         o = solve_richards(psi, theta, grid, hyd, RichardsConfig(), jnp.array([f]),

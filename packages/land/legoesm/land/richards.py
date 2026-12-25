@@ -83,6 +83,12 @@ __param_spec__ = {
     },
 }
 
+# Newton steps that put psi back on theta(psi) after the water give-back, for the
+# curves without an exact inverse (PDI, Lu), and the least capacity [1/m] they
+# divide by.
+_N_PAIR_NEWTON = 4
+_TINY_CAPACITY = 1.0e-12
+
 # --- numerics: explicit-flux CFL limiter (Courant 1928) ---
 # Courant-number safety factor for the explicit gravity-drainage / infiltration
 # fluxes.  The stability bound is K*dt/dz <= 1; we cap at 0.9 of it to leave a
@@ -842,13 +848,24 @@ def solve_richards(
         # Difference first: added to psi_final it would round psi in float32.
         psi_new_c = psi_final + (psi_from_theta(theta_safe, hydro_config)
                                  - psi_from_theta(theta_old_safe, hydro_config))
+        # Then Newton steps on the exact theta(psi), kept where they come closer
+        # (at the dry end the capacity collapses and a step can overshoot).
+        for _ in range(_N_PAIR_NEWTON):
+            psi_c = jnp.where(touched, psi_new_c, -1.0)
+            gap = theta_safe - theta_from_psi(psi_c, hydro_config)
+            cap = moisture_capacity(psi_c, theta_safe, hydro_config)
+            ok = touched & (cap > _TINY_CAPACITY)
+            psi_try = psi_c + jnp.where(ok, gap / jnp.where(ok, cap, 1.0), 0.0)
+            better = ok & (jnp.abs(theta_safe - theta_from_psi(psi_try, hydro_config))
+                           < jnp.abs(gap))
+            psi_new_c = jnp.where(better, psi_try, psi_new_c)
     else:
         psi_new_c = psi_from_theta(theta_safe, hydro_config)
     psi_final = jnp.where(touched, psi_new_c, psi_final)
     # theta keeps the exact adjustment (water conserved on every curve).  PDI / Lu
-    # invert only approximately (round trip off by up to ~0.08 m3/m3), so there
-    # the debited layer's psi carries that pre-existing inverse error; resetting
-    # theta from psi instead destroyed ~0.3 kg/m2 per step on a dry column.
+    # invert only approximately (round trip off by up to ~0.08 m3/m3), so psi is
+    # moved to theta by the Newton steps above; resetting theta from psi instead
+    # destroyed ~0.3 kg/m2 per step on a dry column.
     # A deficit the unsaturated room could not take back (a ponded, saturated
     # column whose last unconverged iterate lost water: measured up to 4 mm per
     # step) goes back into the pond, the overflow above pond_max to overland
