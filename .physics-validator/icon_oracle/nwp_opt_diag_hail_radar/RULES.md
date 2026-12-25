@@ -120,7 +120,14 @@ compared on the computed levels only (vote A12).
 - By hand, not a reference: the mean hail diameter is a_geo x^b_geo to 7e-16, and the three energy flux coefficients agree to 2e-15 with
   0.5 a^3 M(3b+1), 1.5 a^2 M(2b+1), 1.5 a M(b+1) of the generalised gamma distribution, computed with Python's `math.gamma`.
 
-**Evidence.** The bank was written by job 11942811 (commit 327cda6ab4).
+**Evidence.** The bank was written by job 11942811 (commit 327cda6ab4). Job 11942847 (commit 22e62b6f87, another node; log
+`/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/logs/oracle-11942847.out`) rebuilt everything and enforced the committed bank:
+`compare fixtures vs rep_oracle: 152/152 output arrays bitwise equal -> BITWISE`, the same line for `rep_cov`, `rep_chk` and `rep_r8k`;
+`compare fixtures vs rep_r8: 82/152 output arrays bitwise equal; 70 arrays differ, all of them the declared single-precision set -> SP SET MATCHES`;
+`mutants: 48 of 48 planted changes change an output`; `banked manifest: fixture, harness and oracle library hashes agree with this run`;
+`banked text: 0 of 6 banked listings differ from this run`; `ORACLE_JOB_DONE`. The oracle library is byte-identical in all runs (sha256 a878ce28...).
+The checks by hand, the equal results of schemes 4, 5, 6 and 8 and of the aerosol switches (H18), and the echo heights of H8 are in `look_11942855.log` of the log
+directory (script `look.py` there, run on the committed bank).
 
 ## Translation rules for stage B
 
@@ -227,4 +234,19 @@ Round 1, commit 8517f49afa (answers: `reviewA1_codex.out`, `reviewA1_glm.answer.
 
 ## HANDOFF
 
-(filled at the end of the stage)
+Stage A is complete. Next: stage B, the hard-form JAX port.
+
+- Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
+  output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/out/oracle_<job>/`, logs, prompts and answers
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (`jobs.txt` lists every job; `submit_oracle.sh [FIRST_BANK=1]` moves the job tree to the
+  pushed head and submits the oracle job).
+- Proof: "Evidence" above. No JAX code, no change to any existing file.
+- For stage B: rules L1 and H1 to H19; the repository symbols to reuse are in the second table of "Scope". gfortran's expression trees are in `out/oracle_11942847/tree/`.
+  `exp`, `log`, `pow` and `sqrt` are the only library functions (`banked/libm_calls.txt`): the glibc hooks and XLA flags of the other ICON ports apply.
+  Needs a vote: the module's place and name (candidate: `microphysics/icon_hail_radar_diagnostics.py`), public names for `_icon_2mom._meanmass` and `_diameter`, whether
+  `kstart_moist` stays an argument, and what the reflectivity dispatcher returns above it (ICON leaves those cells undefined).
+- Bank conventions: columns first, level 0 = model top, level numbers in `meta.json` and `in_k850` are ICON's 1-based ones, missing echo top = -999.
+
+OPEN FOR COORDINATOR
+1. The hail energy flux of ICON lacks the factor rho (see "ICON's own oddities"). The hard form keeps ICON's formula; whether a corrected default is wanted is not decided here.
+2. hailcast (`mo_diag_hailcast`) stays unported (vote Y6), so `compute_hail_statistics` has no source for its five diameters in this repository yet.
