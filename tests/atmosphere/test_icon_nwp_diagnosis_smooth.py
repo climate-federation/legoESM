@@ -232,12 +232,10 @@ def test_no_kink_across_the_band(call, switch):
     with their distance."""
     output, inp, idx, step = ({**SWITCHES, **{k: v[1:] for k, v in COUPLED.items()}}[call, switch])[1:]
     *_, cols = _columns(call, switch)
-    jump = []
-    for n in (400, 800):
-        f, _, _ = _along(call, np.repeat(cols[1:2], n + 1), inp, idx, step, output, ())
-        s = jnp.linspace(-1.5, 1.5, n + 1)
-        jump.append(np.abs(np.diff(np.asarray(jax.jvp(lambda x: f(x, DEFAULT), (s,), (jnp.ones_like(s),))[1]))).max())
-    assert 0.0 < jump[1] < 0.7 * jump[0]
+    f, _, _ = _along(call, np.repeat(cols[1:2], 801), inp, idx, step, output, ())
+    s = jnp.linspace(-1.5, 1.5, 801)
+    g = np.asarray(jax.jvp(lambda x: f(x, DEFAULT), (s,), (jnp.ones_like(s),))[1])
+    assert 0.0 < np.abs(np.diff(g)).max() < 0.7 * np.abs(np.diff(g[::2])).max()
 
 
 @pytest.mark.parametrize("name", ["moist_base", "moist_latdep", "moist_nocalib", "moist_nest", "calcmod_base", "output_hzerocl1", "output_hzerocl2",

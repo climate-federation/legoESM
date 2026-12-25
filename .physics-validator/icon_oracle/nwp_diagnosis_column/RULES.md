@@ -171,15 +171,15 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 | `MAX(tilemax, tmax_2m)`, `MIN(tilemin, tmin_2m)` :471-472 | larger of two, band in K | `temperature_width_K` | `tmax_2m`, `tmin_2m` | 0.0144 K |
 | freezing rain :399-401: t_2m, t_g, t_s below 272.65 K; t_2m and t_g at most 273.15 K | steps; OR = 1 - (1-p)(1-q), AND = p q; the MIN(t_g, t_s) as two tests (vote S8) | `temperature_width_K` | `rain_t_2m`, `rain_t_g`, `rain_t_s`, `frost_t_2m`, `frost_t_g` | 0.188 of 0.21 kg/m2 in the step |
 | `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the norm of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.14 W/m2 |
-| gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s |
-| gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_*` | 0.33 m/s (`gusts_3_t480`) |
+| gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s (0.33 m/s in `gusts_3_t480`, where the gust is above 130 m/s) |
+| gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_edges_nolimit` | 0.070 m/s |
 | overlap parameter :1330: `MIN(exp, ratio)`; `MAX(1e-7, clc)` | `min_rel`; `max_rel` | `limiter_rel_width` | `overlap_min`; `layer_floor` | 1.3e-4; 1.7e-11 |
 | `MAX(clc, cover above)` :1326, :1337, :1343, :1349 | larger of two | `positive_part_rel_width` | `layer_larger` | 1.0e-3 |
 | calibration :1366, :1368 `MIN(factor cover, power)`; `LOG(MAX(1e-7, cover))` | `min_rel`; `max_rel` | `limiter_rel_width` | `calib_low`, `calib_mid`; `sum_floor` | 2.6e-4, 3.3e-4; none (below) |
 | :1370 `MAX(1e-7, sum)`; :1371 `MIN(factor, root)`; `MAX(0.05, clct)` | `max_rel`; `min_rel`; `max_rel` | `limiter_rel_width` | `sum_floor`; `total_root`; `root_floor` | 1.8e-10; 8.9e-4; none (below) |
 | dry parcel :1634: buoyancy > 0; humidity below saturation | step in K; step over 1 % of the two humidities' sum | `temperature_width_K`; `comparison_rel_width` | `buoyancy_first`, `buoyancy`; `saturation` | 179 m, 179 m; 179 m (layer 200 m) |
 | 0 C crossing :1677 | step of `273.15 - T`, search, interpolation | `temperature_width_K` | `zero_nose`, `zero_node`, `zero_none`, `zero_flat`, `zero_thin` | 1198, 4.8, 44, 845, 246 m |
-| extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part over 0.1 K / (6.5 K/km) = 15 m | `temperature_width_K` | `extrapolated` | 2.3 m |
+| extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part over 0.1 K / (6.5 K/km) = 15 m | `temperature_width_K` | `extrapolated` | 2.2 m |
 | Ri > 0.28 :1778-1783; `MAX(1e-6, u2 + v2)` :1776 | step over 1 % of (Ri + 0.28); `max_rel` | `comparison_rel_width`; `limiter_rel_width` | `richardson`, `richardson_start`; `wind_floor` | 9.0, 15.2; 9.5 m (layer 10 m) |
 | cloud depth :2052 `MIN(1, .)` | `min_rel` | `limiter_rel_width` | `depth_cap` | 1.2e-3 |
 | cover >= 0.5 :2077, base :2103-2116, step floor 0.001 :2113 | step 0.49 to 0.5; search; interpolation; `max_rel` | `comparison_rel_width`; floor `limiter_rel_width` | `cover_alone`, `cover_low_deck`, `cover_deck_edge`, `cover_pair`; `step_floor` | 0.39, 0.21, 4.5e-4, 0.012; 0.016 (floor alone 3.6e-5) |
@@ -260,6 +260,24 @@ sea column is on the factor arm, and its product rounds to the same number.
 As shipped, hard configuration (JAX's own `exp`, `log`, `cos`, no XLA flags, fp64, job 11943182, node g011; the DEFAULT configuration has the smooth gust formula of the sister port and is measured in stage C): 494 of 522 arrays bitwise eagerly, 273 under `jit`; the largest difference is 5.6e-16 of
 the array's largest value (total cloud cover). No designed tie flipped on that node; on another processor one may, because XLA's code differs between CPU models.
 
+## Evidence (stage C)
+
+Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522).
+
+| job | commit | what it shows |
+|---|---|---|
+| 11944497, 11944519 | 4ae8a7643a, 6d7c923b8f | the oracle with the band_* calls: every gate passes but the comparison with the old bank, which had 45 files. The 45 old files came out identical (`cmp`); `census.txt`, `coverage.txt`, `minmax_sites.txt` and `extract_manifest.txt` too |
+| 11944766 | b0029dd877 | the new bank rebuilt on another node, all gates: `RESULT compare fix_oracle vs fixtures: 1867/1867 items (arrays of 52 files + meta.json) BITWISE equal`, the same for the r8 build, the coverage build and a second run; `NWP_DIAGNOSIS_ORACLE_JOB_DONE` |
+| 11944764 | b0029dd877 | hard limit of the smooth module: `613 arrays of 52 calls, 613 BITWISE, 0 differ` with `jit=False` and `jit=True` |
+| 11944763 | b0029dd877 | `RESULT mutants 21 of 21 caught in exactly the expected calls` (hard form; the sets frozen in stage B) |
+| 11944541, 11944760 | 288de7c39f, b0029dd877 | gap table written; then found again by the tests |
+| 11944765 | b0029dd877 | hard limit as shipped (no flags, JAX's functions): 583 of 613 arrays bitwise eagerly, 328 under `jit`; the largest difference is 5.6e-16 of the array's largest value |
+| 11944856 | b0029dd877 | the gap table as shipped: no gap moves by more than 8.0e-10 m (dry top), 5.6e-16 (covers), 0 (all others) |
+| 11944857 | b0029dd877 | `pytest --collect-only tests/atmosphere`: 12821 tests collected, no error |
+
+The searches are also checked without the port's formulas: 20 random columns each with up to 7 levels inside the bands, against the mean over all outcomes of independent tests (`itertools.product`), for the 0 C level, the
+boundary-layer height, the modified cover and the dry top.
+
 ## UNCOVERED
 
 Lines and branches of the extracted routines that no fixture reaches (`banked/coverage.txt`), all by decision:
@@ -315,7 +333,27 @@ GLM's answer came while the first comparison ran and changed nothing.
 | R15 | (as R14) `__physics_contract__` already at this stage, `differentiable` False until the smooth default exists: A fine; B stage C | A | A | A | A |
 | R16 | (as R14) tests beyond the comparison, none with a tolerance: float32 stays float32 on six calls, same-step gust in the statistics, starting step keeps the gust, unused level indices, missing field: A fine; B drop some | A | A | A | A |
 
-Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
+Round S (2026-12-24, stage C): question text and answers in `voteS_*` in the log directory; Claude's picks were written down first, no code existed.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| S1 | widths: A four fields with the sister ports' names and defaults (0.1 K, 0.01, 0.01, 0.01), no `presence_width`, the gust config keeps its own; B other | A | A | A | A |
+| S2 | larger of two model values: A `old +` C1 positive part, never above MAX, never below old; B two-sided `max_rel` | A | A | A | A |
+| S3 | searches: A chain of C1 weights, result = weighted mean of the per-level answers; B other | A | A | A | A |
+| S4 | interpolation denominators: A floor `w/2`, exact from `w` on, ICON's 0.001 kept where larger; B other | A | A | B: the same, and ICON's floor smooth too (`max_rel`) | A, written in codex's form: it is the same number at the default widths and has no kink at other ones |
+| S5 | nothing found: A heights take part in the mean, -999 never; B no fallback is blended; C all are | A | A | B: as A, and return numerator and probability of the 0 C level separately | A; no extra outputs |
+| S6 | exact because not traced state: heights, level indices, time, masks: A fine; B other | A | A | A | A |
+| S7 | side of the one-sided bands: A the tie keeps ICON's answer; B other | A | A | A | A |
+| S8 | freezing rain: A two tests instead of the MIN, OR and AND of weights; B other | A | A | A | A |
+| S9 | modified cover: A mean of the reduction factors; B factor of the mean base pressure | A | A | A | A |
+| S10 | two floors that never decide: A smooth, test that they leave no gap; B keep hard | A | A | B: smooth, no-gap test, and `check_grads` on the limiter itself | A, with codex's extra test |
+| S11 | band_* calls through the oracle, places in the bands, outside census and mutant sets: A fine; B other | A | A | A | A |
+| S12 | numbers in the tests: gaps 1e-6 relative, 1e-12 absolute; `check_grads` order 1, both modes, eps 1e-4 of a band, 1e-5; jit 1e-12 relative; covers in [0, 1]: A fine; B other | A | A | B: the same numbers, derivatives asserted non-zero, coupled switches against an independent value | A, with both additions |
+| S13 | `__param_spec__`: A every float excluded with a reason; B other | A | A | A | A |
+| S14 | `MAX(1e-6, wind2)`: A two-sided limiter, tested together with the Ri switch; B other | A | A | A | A |
+| S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | all made |
+
+Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
 
 ## Review record
 
@@ -392,22 +430,27 @@ GLM on the code of the same commit (answer in `reviewB2_glm.answer.txt`): all se
 Round 3 (commit 0e007e7cc8, the difference since round 2 only; codex job 11943932: SHIP, no findings; GLM: SHIP, no findings, one remark that the evidence table lacked the final runs, added; answers in `reviewB3_*`).
 The commit that records this round changes RULES.md only.
 
+Smooth default (stage C), round 1 (commit b0029dd877; codex job 11944873; answers in `reviewC1_*` in the log directory). Codex: FIX.
+
+| finding | by | settled |
+|---|---|---|
+| direct shortwave: the band `0.01 (abs(net) + ...)` has a kink at net = 0 while the direct flux is inside it (80 down, 81 up) | codex | true; the band is relative to the norm of the three terms now, new test at that point |
+| extrapolated 0 C level: with the lowest level at 0 m the relative band is empty at 0 C and the kink of `MAX(0, x)` stays | codex | true; the band is 0.1 K in height, 15 m, so it never closes |
+| larger of two values, both 0 (no rain so far): no linear derivative there | codex | true and kept, vote T1: no form that is exact outside a RELATIVE band can be C1 at 0 and 0; ICON's value, derivative 1, as in the sister port (`icon_nwp_util_phys`, votes V14 and S2 there). Stated in the docstring |
+| docstring: 1.6 kg/m2 of rain cannot fall in 300 s at 3e-3 kg/m2/s | codex | true, that was the rate of one of the two rain terms; reworded |
+| no test would see a NaN gradient in float32 | codex | true; new test on 13 calls |
+| "each mutant leaves the hard form as it is" is wrong for the reversed search | codex | true; reworded before the answer came |
+
 ## OPEN FOR COORDINATOR
 
-None so far.
+1. Top of dry convection over high ground: ICON writes 0 m above sea level where there is no dry convection, so the differentiable default passes through heights below the surface where the parcel is buoyant by less than 0.1 K at the
+   first level (up to 1.8 km from ICON on the synthetic columns). Whoever uses `dry_convection_top` as an output field, not in a loss, should set the widths to 0. No decision needed now.
+2. `clct` near clear sky: with a total of the three class covers below 1e-7 ICON's calibration factor falls below 1 (`MAX(1e-7, sum)`), kept as it is.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stage B: the hard-form port is bitwise on the bank (522 of 522 arrays, eager and `jit`; jobs in the table under Evidence, stage B), the
-controls fail as they must, the test file passes (20 tests); codex and GLM both SHIP on 0e007e7cc8 (three review rounds).
+Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B and C are done; evidence by job in the three tables above.
 
-Next (stage C): the smooth default. The switches are listed above; every one sits in its own small function. Points to know:
-- `ICON_NWP_DIAGNOSIS_HARD_LIMIT` holds only the hard `gust` config so far; add the widths there and as config fields, and pass the same widths to `gust`.
-- The four searches (`freezing_level`, `boundary_layer_height`, `modified_cloud_cover`, `dry_convection_top`) use `argmax` or a boolean carry; stage C replaces them by weights. Unselected branches with a zero
-  denominator are guarded already in `freezing_level`; `modified_cloud_cover` and `_overlap_parameter` have floors.
-- `__param_spec__` is missing (the only red rule check that belongs to this scheme); register the module directly after `legoesm.atmosphere.physics.clouds.icon_cloud_cover` in `param_collector.SPEC_MODULES`.
-  `__physics_contract__` exists; set its `differentiable` to True when it is.
-- Columns inside the smoothing bands: add them as new calls at the end of `cmd_fixtures`; the bank must otherwise not move. `compare_port.py` `N_CALLS` and the counts in the test file then change.
-- `docs/icon_port/schemes/nwp_diagnosis_column.json` still has all flags false; stage C sets them.
-- The controls take about 3 of the 5 minutes of the test file.
-- `origin/main` was not merged into this branch.
+Next (stage D): review of the whole branch by codex and GLM, pull request.
+- `origin/main` was not merged into this branch, and it has to be before the pull request can go in: main moved `legoesm.diagnostics.column_integrals` to `legoesm.core.column_integrals` (commit 9c93d66307), which
+  `compare_port.py --replaced` imports, so `test_repository_overlap_functions_against_icon` fails on the merge result as long as that line has the old path. Merge once (brief, section 10), change the import, rerun.
