@@ -51,7 +51,7 @@ Files here: `stubs.f90`, `stubs_intp.f90` (framework: storage and loop bounds, n
 - `levels_horizontal_mean` comes from two verbatim spans of `mo_statistics.f90` (:749-872, :995-1018); the MPI sum is a no-op, which is
   what ICON's own `gather_sums_1D` does on one process.
 - A step-by-step run calls the routines in the driver's order (lines 113-193 of the driver are included byte for byte) and banks the arrays after each.
-  ICON's own driver, called once from the same inputs, must give the same bytes: it does in all 11 cases.
+  ICON's own driver, called once from the same inputs, must give the same bytes: it does in all 12 cases.
 - The stub of `sync_patch_array` stores a copy of what ICON hands to the halo exchange. That shows three arrays that are local to ICON:
   the new edge wind (`vn_new`), the edge tendency of w (`hor_tend_w`) and theta on half levels (`theta_ic`).
 - One block, `nproma` = 120 (the largest of the three entity counts), every index range = the whole closed sphere.
@@ -77,6 +77,7 @@ The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes
 | `smag_dry_floor` | terrain | dry branch, Prandtl 0.7, km_min 20 (the floor then also binds where the viscosity is not zero), explicit |
 | `smag_rest` | terrain | no wind: zero shear, signed zeros |
 | `smag_band` | terrain | 40 columns with N2/Pr within 3 % of half the shear term, 40 with Km within 3 % of km_min (inputs found with the oracle itself) |
+| `smag_high_ground` | terrain | Exner pressure 0.95 at the ground (1 in all other cases, which hides that factor of the surface heat flux); added in stage B, vote B26 |
 | `tke_implicit` | terrain | Deardorff, implicit |
 | `tke_explicit` | terrain | Deardorff, explicit, flux profiles on |
 | `tke_explicit_below` | terrain | the same with other values in the level below the TKE array: isolates the out-of-bounds read |
@@ -84,7 +85,7 @@ The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes
 | `tke_band` | terrain | stability length within 3 % of the grid length, km_min 52.5 |
 
 Arms reached (counts over 80 columns x 7 interior half levels, 640 cells, 1080 edge or 378 vertex points; MIN and MAX have no branch at `-O0`, so gcov cannot
-see them and `run_oracle.py` counts them on the banked arrays; job 11942260). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
+see them and `run_oracle.py` counts them on the banked arrays; job 11942781). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
 
 | switch | taken / not taken, points within 1 % |
 |---|---|
@@ -98,19 +99,20 @@ see them and `run_oracle.py` counts them on the banked arrays; job 11942260). `r
 
 ## Controls
 
-Banking job 11942260 (commit 1e02c17249) made the bank; enforcing job 11942301 (commit f252f604a2) ran the committed files against it and ended with `ORACLE_JOB_DONE`. Logs:
+Banking job 11942781 (commit 3ea8455a54) made the bank; enforcing job 11942788 (commit 7a84d524c7) ran the committed files against it and ended with `ORACLE_JOB_DONE`. The 757 arrays of the
+bank of stage A (job 11942260) are byte for byte unchanged in it; one case was added. Logs:
 `/burg-archive/glab/users/pg2328/_icon2_build/les_sgs_3d_metric/logs/oracle-<job>.out`.
 
-- `r8` (`-fdefault-real-8`): `379/379 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
+- `r8` (`-fdefault-real-8`): `412/412 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
   flag, so the file holds no default-real literal or variable.
-- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `379/379 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
+- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `412/412 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
   apart from P3 below, whose array the fixtures extend.
 - `undef`: signalling NaN in every local, `p_test_run = .FALSE.`, NaN in the work arrays that the driver allocates without setting them:
   `45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED`. The list with levels is `banked/undefined.txt`.
   A constant fill of the heap (`MALLOC_PERTURB_`) was tried first and missed the dependence of w, because it cancels in differences.
 - `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new` and the levels 1..nlev of `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
 - planted failure: one output changed in its last bit is rejected (`RESULT control: one changed last bit is rejected`).
-- ICON's driver against the step-by-step run: `BITWISE` in all 11 cases (12 arrays each; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
+- ICON's driver against the step-by-step run: `BITWISE` in all 12 cases (12 arrays each; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
 - a normal run reads the banked inputs and must reproduce the bank, its manifest (fixtures, harness files, ICON's object file) and the five listings.
 
 ## Defects of ICON's Deardorff path at this commit, and how the oracle pins them
@@ -185,24 +187,24 @@ Comparison: `port/compare_port.py` calls `les_metric_step` once per case from th
 
 | run | result |
 |---|---|
-| all 11 cases (job 11942708) | `379/380 items bitwise, 1 equal but for the sign of zero, 0 differ` |
-| the port as shipped: no flags, no hooks (job 11942709) | `332/380 items bitwise, 1 equal but for the sign of zero, 47 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
-| 17 mutants, one changed operation each (job 11942710: `23 passed`, the test file) | every one gives a difference, in exactly the arrays the test lists |
-| sweep of all single changes (jobs 11942712 to 11942719, `port/mutation_sweep.py`) | 1063 of 1077 mutants found; the 14 others are explained below |
+| all 12 cases (job 11942789) | `414/415 items bitwise, 1 equal but for the sign of zero, 0 differ` |
+| the port as shipped: no flags, no hooks (job 11942790) | `361/415 items bitwise, 1 equal but for the sign of zero, 53 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
+| 18 mutants, one changed operation each (job 11942791: `24 passed`, the test file) | every one gives a difference, in exactly the arrays the test lists |
+| sweep of all single changes (jobs 11942712 to 11942718 and 11942792, `port/mutation_sweep.py`) | 1064 of 1077 mutants found; the 13 others are explained below |
 
-The bank holds 363 arrays from the 11 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (6 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
-to check that it left the others alone: 380 items. The one array
+The bank holds 396 arrays from the 12 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (7 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
+to check that it left the others alone: 415 items. The one array
 with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
 
 
-The jobs ran on commit a4de07952e; logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
+The first three ran on commit 7a84d524c7. The sweep of `diffuse_scalar` too; the other functions were swept on commit a4de07952e, before the case `smag_high_ground` existed (their code has not changed
+since). Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
 time and runs the cases until one array differs. What it did not find:
 
 | survivors | why |
 |---|---|
 | 3: `* tan` to `/ tan` in tangential slope terms | equal: the tangent orientation is +1 or -1 |
 | 3: the tangential wind difference at the model top (:1589) | a gap of the bank: it is multiplied by the slope of the model top, 0 in both metric sets (UNCOVERED) |
-| 1: `sflux * exner` to `sflux / exner` in the implicit scalar solve (:3092) | a gap of the bank: the fixtures have an Exner pressure of 1 at the ground (UNCOVERED) |
 | 1: viscosity of half level nlev+1 instead of nlev in the last explicit row (:1607) | equal: ICON copies one to the other |
 | 2: index 1 instead of 0 in an array with one column | equal: JAX clamps the index |
 | 4: the divisor where the air is not stable; the first sub-diagonal, which no solver reads; two in the check of the number of levels | equal, or not arithmetic |
@@ -260,8 +262,7 @@ of negative TKE. Not traced: closure, vertical scheme, dry, sampling, scalar kin
 
 - Port: the slope of the model top. `ddxn_z_half_e` at half level 1 is 0 in both metric sets, as on every ICON grid (the top is flat), so the tangential wind difference that multiplies it in the explicit
   wind scheme (:1588-1589) could be anything; it was checked against the source by reading only. The sweep of single changes
-  (section "The port") found one other term of this kind:
-- Port: the Exner pressure at the ground in the surface flux of theta (:3005, :3092). The fixtures have 1 there (to round-off), so the factor was checked by reading only.
+  (section "The port") found one other term of this kind, the Exner pressure at the ground in the implicit solve (:3092); the case `smag_high_ground` was added for it.
 - Port: any number of levels but 8, and time steps large enough for the zero pivot of `diffuse_tke`.
 
 - Lateral boundary rows, nests, more than one block, halo exchange, MPI sums, mixed precision, OpenACC, OpenMP and the `__LOOP_EXCHANGE` loop order.
@@ -358,7 +359,15 @@ Round 1, codex on commit 5c4ff255c3, GLM on the module of commit ac3416f69c (pas
 | GLM | the implicit wind solve uses the default Thomas order | does not hold: it passes `icon_tdma` |
 | GLM | bank a dry case and one with other settings | the bank has them: `smag_dry_floor` is dry, with Prandtl 0.7 and km_min 20 |
 
-@@ROUND2@@
+Round 2 on commit 59867dfcf7, codex only (the request to GLM was still queued and was withdrawn for round 3): FIX.
+
+| from | finding | outcome |
+|---|---|---|
+| codex | the zero pivot has no upper bound in 4 K dt / (rho dz^2), the text gave 2.4 | right: the condition is stated instead |
+| codex | a missing density in the coefficient does not scale an implicit solution by rho | right: reworded |
+| codex | the explicit form of the surface Exner factor did not survive the sweep, only the implicit one | right; the new case `smag_high_ground` closes the implicit one |
+
+@@ROUND3@@
 
 ## Review of the harness
 
