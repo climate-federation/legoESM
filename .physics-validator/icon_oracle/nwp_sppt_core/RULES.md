@@ -43,9 +43,9 @@ O1. `mo_sppt_core.f90`, `mo_sppt_config.f90`, `mo_sppt_types.f90`, `mo_fortran_t
 O2. The taper is read from `configure_sppt` run on one domain with one cell. The product `r taper` is read from `time_interpol_rn` at the moment when its time weight is exactly 1 (elapsed time = `hinc_rn`, both patterns
 equal to r), so that the interpolation in time, which is not ported, changes nothing: `1 r + 0 r = r` for every finite r, minus zero included (rule T3).
 O3. Builds, gfortran 10.2: `oracle` (`-O0 -ffp-contract=off`, banked); controls that must give identical bytes on the same inputs: `r8` (`-fdefault-real-8`), `cov` (`--coverage`), `chk` (`-fcheck=all`),
-`ini0` and `ini999` (local variables preset to 0, or to 999 and infinity: no banked result
-depends on a variable that ICON never set). The `r8` library is the same file as the `oracle` library: ICON's code here holds no default-kind literal or variable, so this control says that and no more; a planted function with one shows that the flag
-would change the code.
+`ini0` and `ini999` (local variables preset to 0, or to 999 and infinity: no dependence
+of a banked result on a variable that ICON never set was observed). The `r8` library is the same file as the `oracle` library: the generated code does not depend on the default real kind, and the control says that and no more; a planted
+double-precision function with one literal without a kind shows that the flag changes code.
 
     sbatch -o <log> --export=ALL,WT=<job worktree>,EXPECT_SHA=$(git -C <job worktree> rev-parse HEAD) scripts/cluster/icon_physics/build_run_sppt_core_oracle.sbatch
 
@@ -69,7 +69,7 @@ the graupel fields without graupel). Order of the last axis: `fast` T u v qv qc 
 
 Edge columns of the `pert` cases: column 8 has r = 0, -0, -1, 1, -0.5, 0.6, -0.6, 1e-280, -1e-280, 1.25e-281, 2^-53, -2^-53, -2, 0.8, -0.8, 3; column 9 only zero and minus-zero tendencies; 10 and 11 tendencies times 1e-280 and 1e12;
 12 no fast, 13 no convective tendencies; 14 the convective part cancels the fast one. Of the `apply` cases: column 8 sums that are exactly zero; 9 minus zeros; 10 negative tracers without increment; 11 times 1e-280; 12 increments a thousand
-times too negative; 5 % of all values negative on entry. All other values are random draws (seeds in `generate`) with these scales: tendencies of T 3e-4 K/s, of wind 1e-3 m/s2, of water 1e-7 1/s; r is 0.6 times a normal draw cut at +-1, times a ramp.
+times too negative; before these columns were set, every value had its sign flipped with probability 0.05 (final counts in `banked/census.txt`). All other values are random draws (seeds in `generate`) with these scales: tendencies of T 3e-4 K/s, of wind 1e-3 m/s2, of water 1e-7 1/s; r is 0.6 times a normal draw cut at +-1, times a ramp.
 
 No height gives a reference pressure of exactly 5000 or 10000 Pa in double precision (`no_tie` in `run_oracle.py` tries every argument of EXP around the root), so ICON's `<=` against `<` at those two levels cannot be told apart by any input.
 
@@ -146,6 +146,10 @@ First check of the finished harness by codex (commit 26581d241e, job 11949303, v
 | RISK: no taper without a zero level; a port that always zeroes the first level would pass | case `taper_all_ones` |
 | RISK: subnormal cases cannot be compared by flushing the outputs alone | ICON's results in the processor mode of XLA are banked as `flushed_*` (vote B1) |
 | NIT: seed 10 unused | the seeds are 1-9 and 11-15 in the bank, 20 and 21 in `selftest` |
+
+Second check by codex (commit 9326e08311, job 11949351, verdict FIX; "no evidence that the current bank contains incorrect numerical results"): the results in the flushed mode were not checked for unwritten and
+non-finite values (fixed: the same check for both runs); the probe of the processor mode compared floating-point numbers, which itself flushes (fixed: it looks at the stored bits); the planted function changed more than its literal
+(fixed: one literal in double-precision code); three sentences of this file said more than was shown (corrected).
 
 Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 

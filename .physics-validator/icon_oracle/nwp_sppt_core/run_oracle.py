@@ -45,8 +45,8 @@ def flush_subnormals(on):
     libm.fegetenv(env)
     env[7] = env[7] | 0x8040 if on else env[7] & ~0x8040
     libm.fesetenv(env)
-    x = np.array([3e-308, 1e-309])
-    if ((x * np.array([0.5, 1e9])) == 0.0).tolist() != [on, on]:
+    product = np.array([3e-308, 1e-309]) * np.array([0.5, 1e9])  # a subnormal result; a subnormal operand.  Stored bits: a comparison flushes too
+    if (product.view(np.int64) == 0).tolist() != [on, on]:
         raise SystemExit("the processor mode was not set")
 
 
@@ -305,14 +305,14 @@ def fixtures_mode(lib_path, out_dir, bank=None):
             for k, last in (("incr", 5), ("fast", 8)):
                 if k in out and not int(fx["graupel"]):
                     written[k][..., last] = False
-        for k, v in out.items():                                 # finite where ICON writes, still NaN everywhere else
+        flush_subnormals(True)
+        flushed = run_case(lib, name, fx)
+        flush_subnormals(False)
+        for k, v in [*out.items(), *flushed.items()]:            # finite where ICON writes, still NaN everywhere else
             if not (np.isfinite(v) == written[k]).all() or not np.isnan(v[~written[k]]).all():
                 raise SystemExit(f"case {name}: {k} is not finite, or written where ICON writes nothing")
             if k.startswith("ddt_") and not np.array_equal(v[~ACTIVE], fx[k][~ACTIVE]):
                 raise SystemExit(f"case {name}: {k} changed outside the index range")
-        flush_subnormals(True)
-        flushed = run_case(lib, name, fx)
-        flush_subnormals(False)
         if name.endswith("_subnormal"):
             arrs |= {"flushed_" + k: v for k, v in flushed.items()}
         elif any(v.tobytes() != flushed[k].tobytes() for k, v in out.items()):

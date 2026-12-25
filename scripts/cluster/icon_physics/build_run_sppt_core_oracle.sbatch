@@ -66,9 +66,9 @@ build() {  # build <name> <flags>
 build oracle "$FLAGS"
 build r8 "$FLAGS -fdefault-real-8"
 build cov "$FLAGS --coverage"
-# no file above holds a literal or variable of default kind: the r8 library is the same machine code.  That the flag does
-# change code that has one is shown on a planted function.
-printf 'REAL FUNCTION planted(x)\n  REAL, INTENT(IN) :: x\n  planted = 0.1*x\nEND FUNCTION\n' > "$OUT/planted.f90"
+# the r8 library is the same machine code: nothing compiled here depends on the default real kind.  That the flag does change
+# double-precision code with ONE literal without a kind is shown on a planted function.
+printf 'REAL(8) FUNCTION planted(x)\n  REAL(8), INTENT(IN) :: x\n  planted = 0.1*x\nEND FUNCTION\n' > "$OUT/planted.f90"
 (cd "$OUT" && $FC $FLAGS -c planted.f90 -o planted.o && $FC $FLAGS -fdefault-real-8 -c planted.f90 -o planted_r8.o)
 if cmp -s "$OUT/planted.o" "$OUT/planted_r8.o"; then fail "planted default-real literal not seen"; else echo "RESULT planted default-real literal: code DIFFERS under -fdefault-real-8"; fi
 cmp -s "$OUT/build_oracle/liboracle.so" "$OUT/build_r8/liboracle.so" && echo "RESULT r8 library: IDENTICAL machine code" || echo "RESULT r8 library: other machine code"
