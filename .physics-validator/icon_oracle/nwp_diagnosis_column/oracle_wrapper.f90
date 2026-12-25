@@ -130,7 +130,9 @@ CONTAINS
     CASE ("prev_v10mavg_reset"); prm_diag%prev_v10mavg_reset = x
     CASE ("prev_gstkeavg_reset"); prm_diag%prev_gstkeavg_reset = x
     CASE ("iadv_slev");         advection_config(1)%iadv_slev(i) = k
-    CASE ("tracer_off");        NULLIFY(pt_diag%tracer_vi_ptr(i)%p_2d)     ! no integral requested for this tracer
+    CASE ("tracer_off")                        ! no integral requested for tracer i
+      IF (i < 1 .OR. i > SIZE(pt_diag%tracer_vi_ptr)) ERROR STOP 'oracle_set: tracer_off before tracer_vi is bound'
+      NULLIFY(pt_diag%tracer_vi_ptr(i)%p_2d)
     CASE DEFAULT
       ERROR STOP 'oracle_set: unknown name'
     END SELECT
@@ -155,24 +157,28 @@ CONTAINS
     ext_data%atm = ext_atm                   ! copies the pointers, not the arrays
     mtime_current => now
     SELECT CASE (text(name, n))
-    CASE ("statistics")
-      CALL nwp_statistics(lcall_phy_jg, dt_phy_jg, p_sim_time, ext_data, kstart_moist, ih_clch, ih_clcm, patch, p_metrics, &
-        &                 pt_prog, pt_prog, lnd_prog, pt_diag, prm_diag, lnd_diag, lacc=.FALSE.)
+    CASE ("statistics")                      ! keywords: a wrong argument order cannot compile
+      CALL nwp_statistics(lcall_phy_jg=lcall_phy_jg, dt_phy_jg=dt_phy_jg, p_sim_time=p_sim_time, ext_data=ext_data, &
+        & kstart_moist=kstart_moist, ih_clch=ih_clch, ih_clcm=ih_clcm, pt_patch=patch, p_metrics=p_metrics, pt_prog=pt_prog, &
+        & pt_prog_rcf=pt_prog, lnd_prog_now=lnd_prog, pt_diag=pt_diag, prm_diag=prm_diag, lnd_diag=lnd_diag, lacc=.FALSE.)
     CASE ("filtered_gusts")
-      CALL calc_filtered_gusts(dt_phy_jg, p_sim_time, ext_data, patch, p_metrics, pt_diag, prm_diag, lacc=.FALSE.)
+      CALL calc_filtered_gusts(dt_phy_jg=dt_phy_jg, p_sim_time=p_sim_time, ext_data=ext_data, pt_patch=patch, p_metrics=p_metrics, &
+        & pt_diag=pt_diag, prm_diag=prm_diag, lacc=.FALSE.)
     CASE ("moist_integrals")
-      CALL calc_moist_integrals(patch, p_metrics, pt_prog, pt_prog, ext_data, kstart_moist, ih_clch, ih_clcm, pt_diag, prm_diag, &
-        &                       lacc=.FALSE.)
+      CALL calc_moist_integrals(pt_patch=patch, p_metrics=p_metrics, pt_prog=pt_prog, pt_prog_rcf=pt_prog, ext_data=ext_data, &
+        & kstart_moist=kstart_moist, ih_clch=ih_clch, ih_clcm=ih_clcm, pt_diag=pt_diag, prm_diag=prm_diag, lacc=.FALSE.)
     CASE ("moist_integrals_overlap1")
-      CALL moist_integrals_overlap1(patch, p_metrics, pt_prog, pt_prog, ext_data, kstart_moist, ih_clch, ih_clcm, pt_diag, &
-        &                           prm_diag, lacc=.FALSE.)
+      CALL moist_integrals_overlap1(pt_patch=patch, p_metrics=p_metrics, pt_prog=pt_prog, pt_prog_rcf=pt_prog, ext_data=ext_data, &
+        & kstart_moist=kstart_moist, ih_clch=ih_clch, ih_clcm=ih_clcm, pt_diag=pt_diag, prm_diag=prm_diag, lacc=.FALSE.)
     CASE ("diag_for_output")
-      CALL nwp_diag_for_output(mtime_current, kstart_moist, ih_clch, ih_clcm, phy_params, patch, p_metrics, pt_prog, pt_prog, &
-        &                      pt_diag, lnd_diag, lnd_prog, wtr_prog, ext_data, prm_diag, lacc=.FALSE.)
+      CALL nwp_diag_for_output(mtime_current=mtime_current, kstart_moist=kstart_moist, ih_clch=ih_clch, ih_clcm=ih_clcm, &
+        & phy_params=phy_params, pt_patch=patch, p_metrics=p_metrics, pt_prog=pt_prog, pt_prog_rcf=pt_prog, pt_diag=pt_diag, &
+        & lnd_diag=lnd_diag, p_prog_lnd_now=lnd_prog, p_prog_wtr_now=wtr_prog, ext_data=ext_data, prm_diag=prm_diag, lacc=.FALSE.)
     CASE ("calcmod")
-      CALL calcmod(patch, pt_diag, prm_diag, lacc=.FALSE.)
+      CALL calcmod(pt_patch=patch, pt_diag=pt_diag, prm_diag=prm_diag, lacc=.FALSE.)
     CASE ("gs_tke")
-      CALL calc_gs_tke(dt, p_sim_time, patch, pt_prog, pt_diag, prm_diag, lacc=.FALSE.)
+      CALL calc_gs_tke(dt_phy_jg=dt, p_sim_time=p_sim_time, pt_patch=patch, pt_prog=pt_prog, pt_diag=pt_diag, prm_diag=prm_diag, &
+        & lacc=.FALSE.)
     CASE DEFAULT
       ERROR STOP 'oracle_run: unknown routine'
     END SELECT

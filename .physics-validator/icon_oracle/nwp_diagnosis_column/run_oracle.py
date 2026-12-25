@@ -48,7 +48,7 @@ for _path, (_kind, _pat) in EX.patterns().items():
         raise SystemExit(f"component name used twice: {_path}")
     NAMES[_path.split("%")[1]] = (_path, _kind, _pat)
 NAMES.update(vct_a=("vct_a", "real", "k"), tracer_vi=("tracer_vi", "real", "cbt"))
-N_SITES = 63                     # census sites; any other count fails the job (an empty census cannot pass)
+N_SITES = 92                     # census sites; any other count fails the job (an empty census cannot pass)
 
 
 def same(a, b):
@@ -116,13 +116,9 @@ class Oracle:
 
 
 # --------------------------------------------------------------------------- run + bank
-STAT_STATE = {k for d in (FX.INST_TURB, FX.INST_EXTRA, FX.INST_RAD, FX.INST_SLOPE) for k in d} | set(FX.STAT_WRITTEN + FX.DERIVED + FX.DERIVED_SLOPE)
-
-
 def writable(case):
-    """Components the routine may write; everything else must come back unchanged."""
-    w = set(case["outs"]) | set(case.get("writes", ()))
-    return w | STAT_STATE if case["entry"] == "statistics" else w
+    """Components the routine may write for these switches; everything else must come back unchanged."""
+    return set(case["outs"]) | set(case.get("writes", ()))
 
 
 def cmd_fixtures(lib, out_dir):
@@ -130,6 +126,11 @@ def cmd_fixtures(lib, out_dir):
     o = Oracle(lib)
     c = o.constants()
     meta, problems, written = {"constants": c, "icon": "7de853356c97db40d9f57105c58e72c3bf822cb0"}, [], {}
+    if not np.isfinite(list(c.values())).all():
+        problems.append("a constant is not finite")
+    settable = set(re.findall(r'CASE \("(\w+)"\)', (HERE / "oracle_wrapper.f90").read_text().split("SUBROUTINE oracle_set")[1]))
+    if settable != set(FX.CONFIG) | {"iadv_slev", "tracer_off"}:     # every variable is set before every call: nothing is left over
+        problems.append(f"oracle_set and fixtures.CONFIG differ: {sorted(settable ^ set(FX.CONFIG))}")
 
     def go(name, case, nan=()):
         """Run, check, bank.  nan: pure outputs ICON's routine must leave untouched (handed to stubs of other units, or no integral)."""
@@ -151,7 +152,7 @@ def cmd_fixtures(lib, out_dir):
         arrays = {f"in_{k}": before[k] for k in case["arrays"]}
         arrays["in_lat"] = np.asarray(case["lat"], float)
         arrays.update({f"out_{k}": v for k, v in after.items() if k in w and k in before and k not in FX.SCRATCH})
-        # a component this call may write but did not is banked too: the port must leave it alone as well
+        # an input without an out_ array came back unchanged (checked above): the port must leave it alone
         np.savez_compressed(out_dir / f"{name}.npz", **arrays)
         meta[name] = dict(entry=case["entry"], config={**FX.CONFIG, **case["cfg"]}, nshift_total=case["nshift"], **case["run"])
         if "tracer_vi" in after:
@@ -247,7 +248,7 @@ def cmd_fixtures(lib, out_dir):
                            "tcm_a": g["tcm"] * 1.2, "pop_mean": np.stack([s["u"], s["v"], tk["w"][:, :L]], axis=2) * 0.8,
                            "pop_var": np.full((n, L, 3), 30.0), "gs_tke": np.zeros((n, L)), "sgs_tke": tk["tke"] * 0.9, "avg_edr": tk["edr"] * 1.1})
     case["outs"].update(m["outs"])
-    case.update(lat=m["lat"], run=m["run"], writes=FX.GUST_STATE + FX.TKE_STATE)
+    case.update(lat=m["lat"], run=m["run"], writes=[*case["writes"], *FX.GUST_STATE, *FX.TKE_STATE])
     after = go("chain_1_statistics", case)
     o2 = FX.output(s, moist_case={**m, "cfg": {}}, out_hpbl=1, itype_hzerocl=1, lenabled_ccov=1)
     o2["arrays"].update({k: after[k] for k in o2["arrays"] if k in after})
@@ -561,8 +562,10 @@ def cmd_census(d, minmax_file):
     # every compiled MIN / MAX must have its site in the census: same ICON file and line
     compiled = set(re.findall(r"^== \S+ (\S+):(\d+)$", minmax_file.read_text(), re.M))
     counted = {(EX.UTIL if s.startswith("util") else EX.DIAG, x) for s in S for x in re.findall(r":(\d+)", s)}
-    missing = sorted(compiled - counted)
-    print(f"RESULT census against the compiled code: {len(compiled)} source lines with a MIN / MAX, without a census site: {missing or 'none'}")
+    skipped = sorted(x for x in compiled - counted if any(x[0] == rel and b <= int(x[1]) <= e for rel, b, e, _ in NOT_RUN))
+    missing = sorted(compiled - counted - set(skipped))
+    print(f"RESULT census against the compiled code: {len(compiled)} source lines with a MIN / MAX; never run by decision (coverage.txt): "
+          f"{skipped or 'none'}; without a census site: {missing or 'none'}")
     return 1 if zero or missing or not compiled or len(S) != N_SITES else 0
 
 

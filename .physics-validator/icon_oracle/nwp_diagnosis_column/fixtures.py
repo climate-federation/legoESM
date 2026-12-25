@@ -379,8 +379,6 @@ MAGNITUDE = dict(qhfl_s=(-3e-4, 1e-5), umfl_s=(-0.5, 0.5), vmfl_s=(-0.5, 0.5), s
                  prec_con_d=(0.0, 20.0), dyn_gust=(0.0, 35.0), con_gust=(0.0, 12.0), kef_hail_s=(0.0, 2.0), lwflxsfc=(-150.0, 10.0),
                  lwflxclr_sfc=(-180.0, 0.0), swflxtoa=(0.0, 1000.0), flxdwswtoa=(1000.0, 1360.0), t_2m=(268.0, 278.0), t_s=(268.0, 278.0),
                  t_g=(268.0, 278.0), t_tilemax_inst_2m=(270.0, 281.0), t_tilemin_inst_2m=(262.0, 276.0))
-STAT_WRITTEN = W("""gust10 tmax_2m tmin_2m tot_prec tot_prec_d tot_prec_rate tot_prec_rate_avg prec_gsp_rate_avg prec_con_rate_avg
-                    tot_pr_max kef_hail_max_s ke_hail_s freez_rain_prec""")
 
 
 def stat_inputs(c, seed, n=48):
@@ -418,22 +416,22 @@ def stat_inputs(c, seed, n=48):
 
 
 def statistics(a, p_sim_time=7200.0, dt=300.0, turb=1, rad=1, **cfg):
-    """The arrays the routine touches for these switches; everything it writes is state (banked before and after)."""
+    """The arrays the routine reads for these switches, and the ones it may write (writes)."""
     n = len(a["t_2m"])
     on = lambda k: cfg.get(k, CONFIG[k])
-    start = p_sim_time <= 1.0e-6
+    start = p_sim_time <= 1.0e-6                                 # ICON's own test, :279
     use = set(PRECIP + W("gust10 tmax_2m tmin_2m"))
-    outs = {"tot_prec_rate"}
+    outs, writes = {"tot_prec_rate"}, {"gust10"} | (set(W("tmax_2m tmin_2m")) if start or turb else set())
     if on("out_tot_pr_max"):
-        use |= {"tot_pr_max"}
+        writes |= {"tot_pr_max"}
     if on("out_kef_hail_max_s"):
-        use |= {"kef_hail_max_s", "kef_hail_s"}
+        use, writes = use | {"kef_hail_s"}, writes | {"kef_hail_max_s"}
     if not start:
         outs |= set(W("tot_prec tot_prec_d tot_prec_rate_avg prec_gsp_rate_avg prec_con_rate_avg"))
         if on("out_ke_hail_s"):
-            use |= {"ke_hail_s", "kef_hail_s"}
+            use, writes = use | {"kef_hail_s"}, writes | {"ke_hail_s"}
         if on("out_freez_rain_prec"):
-            use |= {"freez_rain_prec", "rain_gsp_rate", "t_s", "t_g"}
+            use, writes = use | {"rain_gsp_rate", "t_s", "t_g"}, writes | {"freez_rain_prec"}
         groups = []
         if turb:
             use |= {"t_tilemax_inst_2m", "t_tilemin_inst_2m"}
@@ -443,6 +441,7 @@ def statistics(a, p_sim_time=7200.0, dt=300.0, turb=1, rad=1, **cfg):
             outs |= set(DERIVED) | (set(DERIVED_SLOPE) if on("islope_rad") else set())
             use |= {"lwflxall"}
         for d in groups:
-            use |= set(d) | {v for v in d.values() if v}
-    return dict(entry="statistics", arrays={k: a[k] for k in sorted(use)}, outs={k: (n,) for k in sorted(outs)}, nshift=0, lat=np.zeros(n), cfg=cfg,
-                run=run(p_sim_time=p_sim_time, dt=dt, turb=turb, rad=rad))
+            writes |= set(d)
+            use |= {v for v in d.values() if v}
+    return dict(entry="statistics", arrays={k: a[k] for k in sorted(use | writes)}, outs={k: (n,) for k in sorted(outs)}, writes=sorted(writes), nshift=0,
+                lat=np.zeros(n), cfg=cfg, run=run(p_sim_time=p_sim_time, dt=dt, turb=turb, rad=rad))
