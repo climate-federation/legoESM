@@ -183,9 +183,9 @@ top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN counts as equal where ICON has a NaN (vote P11; 14 NaNs of the bank differ in sign or payload). Under this
 condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (the tables and the season weights are computed on the host in both).
 
-As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11943909; the hard limit). Under `jax.jit` 31 are; the rest
+As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11944695; the hard limit). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason; 2.6e-13 of the roughness correction, and so of the threshold, at a plant cover of 0.9967;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11943910). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+8.5e-14 of the optical depth after a driver or the diffusion (job 11944696). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
 sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
@@ -229,7 +229,7 @@ switch point and ICON's outside it. The helpers are those of `legoesm.core.smoot
 `positive_part_rel` for MAX(0, x): 0 for x <= 0, `x t (2 - t)` with `t = x / (width * size)` up to t = 1, then x; `max_rel`, `min_rel` for MAX(a, b), MIN(a, b): a parabola where |a - b| < width (|a| + |b|) / 2.
 The module's table `_SWITCHES` names the twelve switches; three tests each in `tests/atmosphere/test_icon_aerosol_2d_smooth.py`.
 
-Gaps, by `port/smooth_gaps.py` (job 11943918), stored in `tests/atmosphere/icon_aerosol_2d_smooth_gaps.json`. "Bank": each switch alone, largest change over the 19 banked cases without NaN inputs, in the unit named. "Band": columns
+Gaps, by `port/smooth_gaps.py` (job 11944704), stored in `tests/atmosphere/icon_aerosol_2d_smooth_gaps.json`. "Bank": each switch alone, largest change over the 19 banked cases without NaN inputs, in the unit named. "Band": columns
 placed at 10, 30, 50, 70, 90 % of the way through the band, whole routine, largest change relative to ICON's value. The bank files left out have no switch (`tables`, `time_weights`, `ssa_*`, `scalars`, `rel_hum`), run nothing (`anthro_off`),
 repeat `diffusion_111` (`diffusion_memory`) or are the NaN probes.
 
@@ -266,11 +266,12 @@ The positive part is lower than ICON's by `x (1 - t)^2`, at most 4/27 of the ban
   them). A NaN temperature on any of the levels means no nucleation at the default, because the kept `MAX(q, 0)` returns 0; ICON skips such a level unless it is the first (vote E3).
 - Relative humidity has no switch (its formula has no MAX, MIN or branch on the state; `icon_nwp_util_phys.rel_hum`).
 - **Shape checked against formulas** (vote E1): for 23 of the 26 planted columns the result is proportional to the MAX or MIN, and the recorded gap equals the formula of the smooth form, written down in the test, to 2.1e-14.
+- **Edges of the bands** (vote F9): the derivative does not jump at either end of the band, tested just inside and outside for all 26 planted columns.
 - **Second width** (vote E2): width 0 in a switch's own field turns it hard, 0.02 moves the result more than 1.5 times as far as 0.01.
 - The widths are not trainable; the other 22 float fields are ICON's numbers and excluded in `__param_spec__`, because no model runs the scheme and a trainable field would get no gradient (vote C15).
 
-Controls of these tests: `break_smooth.py` (log directory) breaks the port in one place at a time in a throwaway tree: each of the twelve switches made hard, and 23 other breaks; the test named for it
-fails in all 35 cases (job 11943916).
+Controls of these tests: `break_smooth.py` (log directory) breaks the port in one place at a time in a throwaway tree: each of the twelve switches made hard, and 25 other breaks; the test named for it
+fails in all 37 cases (job 11944702).
 
 ## UNCOVERED (never quoted as passing)
 
@@ -413,7 +414,7 @@ in (u*/ut)^e would be infinite at calm: refuted for the hard form (e is at least
 
 UNASKED: none.
 
-## Votes, stage D (Claude / GLM / codex; GLM requests reviewD1b_1 and voteD2_1, codex jobs 11943382 and 11943864 of 2026-12-24)
+## Votes, stage D (Claude / GLM / codex; GLM requests reviewD1b_1, voteD2_1, reviewD3_1, codex jobs 11943382, 11943864, 11944088 of 2026-12-24)
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -425,6 +426,9 @@ UNASKED: none.
 | F6 | the gap script measures "all switches" through the config with its default fields (B: with the width table replaced by hand) | A | A | A | A |
 | F7 | `--sites` fails unless the module has exactly the 14 recorded MAX / MIN calls, 11 of them observable, and a test runs it (B: prints only) | A | A | A | A |
 | F8 | three additions to the tests: snow factor 0 at exactly 5 cm; NaN humidity on the last level; derivatives by wind and density with NaN, 1, -9.99e33 outside the masks (B: change) | A | A | A | A |
+| F9 | the derivative 1e-10 of the band width inside and outside each edge differs by less than 1e-3 of the largest slope inside the band, 26 planted columns (B: other step or tolerance) | A | A | A | A |
+| F10 | `--sites` compares the 14 call sites with a list (function, kind, observable) and finds other calls of a MAX, MIN or clip in the module's text (B: other) | A, then B | A, and name more functions | B: in the syntax tree, a text search can miss or invent a call | B; with GLM's names |
+| F11 | the hard limit keeps ICON's formula, whose derivative by density is NaN at calm over a dry bare tile; the docstring says that it is not meant for derivatives (B: guard the power at width 0 too) | A | A | A | A |
 
 UNASKED: none.
 
@@ -492,6 +496,16 @@ Round 2 on `04b9632d9d`: codex SHIP (job 11943999) with four remarks, all settle
 | `--sites` compares two counts, not the sites; `jnp.max` would escape it | codex | the 14 sites are listed by function, kind and observability; `max(` and `min(` count too (F10) |
 | the gap script says "every output" and "any bit" but compares selected outputs between jit and eager | codex | it compares every banked array now, and says which outputs the table holds |
 
+Round 3 on `b8681dee16`: codex SHIP (job 11944088), GLM SHIP (request reviewD3_1; it saw the whole difference since round 1).
+
+| finding | by | settled |
+|---|---|---|
+| `--sites` searches the text: it can miss `jnp.max (x)` or count a comment | codex, GLM | it reads the syntax tree now (F10) |
+| `jnp.amax`, `fmax`, `nanmax`, `clamp` and the like would escape it | GLM | their names are in the list; a planted `jnp.amax (...)` makes the test fail (job 11944702) |
+| the test of the sites looks at a printed line only | GLM | refuted: its helper `_compare` requires exit status 0 before it returns the text |
+| the tool's text on `--jit` says that every scalar is traced; the gap script calls the signed relative gap "the same difference" | codex | both corrected |
+| the module docstring does not name soil ice among the NaN inputs | GLM | added |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -501,18 +515,18 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
 on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage C done (smooth default). Stage D, round 1 of the review done and settled. All jobs below ran on `ec2cb5ee21`; later commits change this file only.
+Stage C done (smooth default). Stage D, three rounds of review done and settled (above). All jobs below ran on `5119ba4f5f`; later commits change this file only.
 
 | job (log in the log directory) | what it did | decisive log line |
 |---|---|---|
-| 11943905, 11943906 | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
-| 11943907, 11943908 | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (calls in the text: 14), of which 11 observable` |
-| 11943909, 11943910 | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
-| 11943911; 11943912; 11943917 | both test files in one process: ordinary; numpy's AVX-512 loops off; that and XLA code for AVX2 machines | `281 passed` three times; `INDICATOR ... = 0.350248` in the last two |
-| 11943918 | gap table; the two columns of job 11943364 again; ratchets of newer main; parameter collector, bounds, federation plan | `SAME TABLE`; no input with a NaN derivative; `3468 passed, 3225 skipped` |
-| 11943916 | `break_smooth.py`: 12 switches made hard, 23 other single breaks | `RESULT 35 of 35 breaks noticed` |
-| 11943913, 11943914 | the rule checks of the brief | `15539 passed, 4 skipped`; `1 failed, 149 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
-| 11943915; 11943971 | `tests/atmosphere` collected in one process; CI's selection of ruff | `12773/12827 tests collected`, no error; `All checks passed!` |
+| 11944691, 11944692 | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
+| 11944693, 11944694 | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (MAX or MIN calls in the module: 14), of which 11 observable`, `EXIT=0` |
+| 11944695, 11944696 | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
+| 11944697; 11944698; 11944703 | both test files in one process: ordinary; numpy's AVX-512 loops off; that and XLA code for AVX2 machines | `307 passed` three times; `INDICATOR ... = 0.350248` in the last two |
+| 11944702 | `break_smooth.py`: 12 switches made hard, 25 other single breaks | `RESULT 37 of 37 breaks noticed` |
+| 11944704 | gap table; the two columns of job 11943364 again; bare latent heat (a rule of newer main), parameter collector, parameter bounds, federation plan; CI's selection of ruff | `SAME TABLE`; no input with a NaN derivative; `3468 passed, 3225 skipped`; `All checks passed!` |
+| 11944699, 11944700 | the rule checks of the brief | `15539 passed, 4 skipped`; `1 failed, 149 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
+| 11944701 | `tests/atmosphere` collected in one process | `12799/12853 tests collected`, no error |
 | 11943335 on `992892add9` | oracle built again, bank replayed (the harness has not changed since) | `BITWISE (540 arrays)` for each of the three control builds and for the replay, `ORACLE_JOB_DONE` |
 
 To know:
