@@ -12,6 +12,8 @@ import xarray as xr
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landbench"))
 import forcing_towers as ft  # noqa: E402
 
+from legoesm import constants  # noqa: E402
+
 N = 48 * 10
 NH = 24 * 10
 
@@ -62,7 +64,7 @@ def test_era5_steps_time_axis(off):
     flux = 3600.0 * (lab - 1)  # interval h .. h + 1 carries the value h
     o = ft.era5_steps(era5(**{"2m_temperature": 200 + 0.1 * lab, "surface_thermal_radiation_downwards": flux}),
                       np.arange(NH, dtype=float), off, np.full(N, np.nan), N)
-    np.testing.assert_allclose(o["TA"][day2], (200 + 0.1 * (utc + 0.25) - 273.15)[day2], atol=1e-9)
+    np.testing.assert_allclose(o["TA"][day2], (200 + 0.1 * (utc + 0.25) - constants.T_freeze)[day2], atol=1e-9)
     np.testing.assert_allclose(o["LW_IN"][day2], np.floor(utc)[day2])
     np.testing.assert_allclose(o["P"][day2], np.floor(utc)[day2] / 2)
     lo, hi = utc < 0, utc >= NH  # outside ERA5: the same hour of the neighbouring day
