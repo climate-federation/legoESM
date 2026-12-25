@@ -87,8 +87,10 @@ __physics_contract__ = {
         "icon_euv_flux_sq": "photons/(cm^2 s) per band",
     },
     "sign_convention": (
-        "Tendencies positive = warming. Both solar tendencies are >= 0 and exactly 0 in the dark (cos_zenith <= 0 without "
-        "a mask); the NO tendency is <= 0. Level 0 = model top; columns count molecules from the top downward."
+        "Tendencies positive = warming. Both solar tendencies are exactly 0 in the dark (cos_zenith <= 0 without a mask) and "
+        ">= 0 at the default; at the hard limit ICON's rounding errors can make Schumann-Runge values negative at slant O2 "
+        "columns below about 10 per cm2. The NO tendency is <= 0. Level 0 = model top; columns count molecules from the top "
+        "downward."
     ),
     "conserves": ["none"],
     "differentiable": True,
