@@ -29,7 +29,7 @@ state and write one field each; nothing feeds back on the model state.
 | `compute_field_hbas_sc` (1718), `compute_field_htop_sc` (1782) | height of base and top of shallow convection (level numbers from the convection scheme) | port, one helper for both |
 | `compute_field_uh_max` (2394) | updraft helicity over a height layer, kept if larger in magnitude than the stored value | port; vorticity is a plain input |
 | `compute_field_vorw_ctmax` (2493) | mean vorticity of the lowest layer, kept likewise | port; vorticity is a plain input |
-| `compute_field_w_ctmax` (2579) | largest w at levels below 10 km above sea level | port |
+| `compute_field_w_ctmax` (2579) | largest w at the upper edges of the layers centred at most 10 km above sea level | port |
 | `compute_field_dursun` (5263) | sunshine duration, its clear-sky maximum, their ratio | port |
 | `compute_updraft_duration` (5386) | how long an updraft of at least 10 m/s has lasted, handed on between neighbouring cells | port; the previous duration and mask of the three neighbours are plain inputs |
 | `compute_field_wshear` (5555) | wind component at a height above ground minus that of the lowest level | port |
@@ -200,7 +200,8 @@ Switches on model state (for stage C; every one needs a smooth form or a recorde
 
 `packages/atmosphere/legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py`: ICON's exact arithmetic and evaluation order, no smoothing yet.
 It equals the compiled ICON bit for bit in all 22 outputs of the 280 banked columns, eager and under jit, on this condition: x64, glibc's `exp`, `log`, `sin`, `asin` and `pow` in
-place of XLA's, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. The module as shipped is measured under "Round-off".
+place of XLA's, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. "Bit for bit" here: every number has the same bits, the sign of zero included, and
+NaN stands at the same places (`srh` without shear, `omega_sub` outside its levels); the bits of a NaN are not compared. The module as shipped is measured under "Round-off".
 
 | ICON routine | port |
 |---|---|
@@ -218,7 +219,7 @@ place of XLA's, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passe
 Conventions: arrays `(..., nlev)`, half levels `(..., nlev + 1)`, index 0 = model top; level numbers are ICON's minus one; `kstart` is a static integer and checked.
 `IconWindThermoDiagConfig` holds ICON's four namelist settings; layer heights, pressures, thresholds and time steps are arguments without defaults. Which hydrometeors exist is
 given by the arrays passed, not by scheme numbers. ICON's PARAMETERs and literals are module constants. Reused: `icon_cape_parcel.icon_vertical_integral` (the three layer integrals),
-`icon_esat_water`; `icon_nwp_util_phys.inversion_height_index`; `icon_switches.fmax_gf10`, `fmin_gf10`; `constants.*_icon`. No constant was added and no existing file was changed.
+`icon_esat_water`; `icon_nwp_util_phys.inversion_height_index`; `icon_switches.fmax_gf10`, `fmin_gf10`; `constants.*_icon`. No constant was added and no existing file outside this unit was changed.
 
 What stays outside, as in the scope: ICON's block and column ranges, the average over neighbouring parent cells between the two LPI functions (written once more in
 `port/compare_port.py`, fed with the port's own flag), the choice of neighbours of the updraft duration.
@@ -241,7 +242,7 @@ outputs that must notice it. "Read" = checked against the Fortran text only: no 
 | D9 REAL(4) lapse limit | - | the two designed columns of `thresholds` | as D7 |
 | D10 equal magnitude keeps the old value | - | `magnitude_tie` | - |
 | D11 lifted helicity layer | the lower bound is static | `uh_lift`, `uh_top`, closed form over ground at 1800 m | - |
-| D12 layers that only touch a bound | - | NaN positions of `calm_wind` | - |
+| D12 layers that only touch a bound | - | read: for a finite value they add 0, so no fixture can tell | - |
 | D13 lapse rate search | pressure falls upwards | `lapse_limit`; two closed-form zeros | pressure that rises upwards: the port takes the lowest bracketing layer, ICON the highest or what its block-wide `EXIT` leaves (vote P10) |
 | D14 no start level for `srh` | - | the comparison: the skipped layers lie above every bound | - |
 | D15 storm motion | - | `srh_right_mover`, `srh_sign`, `srh_shear_order`; straight westerly shear in closed form; three NaN columns | no shear: NaN, as in ICON |
@@ -249,7 +250,7 @@ outputs that must notice it. "Read" = checked against the Fortran text only: no 
 | D17 the code's coefficients | - | `vis_snow`, `vis_undo_graupel`, `vis_coefficients`; closed-form fog | - |
 | D18 ceiling | - | `ceiling_tie`, `ceiling_total_tie`, `ceiling_overlap`, `ceiling_highest`, `ceiling_first_level` | - |
 | D19 relative sunshine | - | `sun_ratio_kept` | - |
-| D20 negative liquid water | cloud and rain water are not negative | read | negative `qc + qr`: NaN, as in ICON |
+| D20 negative liquid water | cloud and rain water are not negative | read | negative `qc + qr` where `q_solid` is positive: NaN, as in ICON |
 | D21 constants | - | every comparison | - |
 | D22 half-open searches | - | `shear_lower_tie`, `lapse_tie` | - |
 | D23 sign of the lapse rate | - | closed form: -6.5e-3 K/m | - |
@@ -316,7 +317,7 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 
 Measured by gcov (`banked/uncovered.txt`). Nine executable lines never ran:
 - `compute_field_lpi` :1194, :1366, :1443, :1506: four calls of `finish` (no graupel, failed allocation, wrong neighbour list). Framework.
-- `esat_water` :4053, the value 0 at or below `c4les` (35.86 K): not reachable near the ground; covered by the bank of `nwp_cape_parcel`, whose port is reused.
+- `esat_water` :4053, the value 0 up to 1e-6 K above `c4les` (35.86 K, IFS coefficients 32.19 K): not reachable near the ground; covered by the bank of `nwp_cape_parcel`, whose port is reused.
 - `vert_integral_vec_1d` :5958, :5989-5991: heights above sea level, and rescaling to the full thickness. `compute_field_srh` uses neither; covered by the same bank.
 
 72 branch outcomes were never taken. 60 of them are the compiler's own tests: entry code of assumed-shape and optional arguments on the

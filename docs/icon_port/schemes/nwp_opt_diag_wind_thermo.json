@@ -10,7 +10,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_omega in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Pressure vertical velocity -rho g w, w averaged from the two half levels."
+   "note": "icon_omega in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Pressure vertical velocity -rho g w, w averaged from the two half levels."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -20,7 +20,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_lpi_column and icon_lpi_environment in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Lightning potential index (Lynn and Yair 2010): column integral between -20 and 0 C, and the last test 'updraft in environment' with the updraft fraction as a plain input; the average over neighbouring parent cells that gives this fraction stays outside (scope vote Y7, vote Q3)."
+   "note": "icon_lpi_column and icon_lpi_environment in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Lightning potential index (Lynn and Yair 2010): column integral between -20 and 0 C, and the last test 'updraft in environment' with the updraft fraction as a plain input; the average over neighbouring parent cells that gives this fraction stays outside (scope vote Y7, vote Q3)."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -40,7 +40,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_ceiling in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the lowest cloud base with cover above 1/2, layer by layer or with vertical overlap (itune_ceiling_diag 1, 2)."
+   "note": "icon_ceiling in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the lowest cloud base with cover above 1/2, layer by layer or with vertical overlap (itune_ceiling_diag 1, 2)."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -50,7 +50,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_shallow_convection_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the shallow-convection cloud base."
+   "note": "icon_shallow_convection_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the shallow-convection cloud base."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -60,7 +60,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_shallow_convection_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the shallow-convection cloud top."
+   "note": "icon_shallow_convection_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Height of the shallow-convection cloud top."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -70,7 +70,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_updraft_helicity_max in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Updraft helicity over a height layer, kept if larger in magnitude than the stored value; vorticity is a plain input."
+   "note": "icon_updraft_helicity_max in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Updraft helicity over a height layer, kept if larger in magnitude than the stored value; vorticity is a plain input."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -80,7 +80,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_vorticity_ctmax in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Mean vorticity of the lowest layer (at least 1500 m), kept if larger in magnitude than the stored value; vorticity is a plain input."
+   "note": "icon_vorticity_ctmax in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Mean vorticity of the lowest layer (at least 1500 m), kept if larger in magnitude than the stored value; vorticity is a plain input."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -90,7 +90,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_w_ctmax in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Largest vertical wind below 10 km above sea level, kept if larger than the stored value."
+   "note": "icon_w_ctmax in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Largest vertical wind at the upper edges of the layers whose centre is at most 10 km above sea level, kept if larger than the stored value."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -100,7 +100,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_sunshine_duration in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Sunshine duration, its clear-sky maximum and their ratio."
+   "note": "icon_sunshine_duration in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Sunshine duration, its clear-sky maximum and their ratio."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -110,7 +110,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_updraft_duration in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Duration of updrafts of at least 10 m/s; the previous duration and mask of the three neighbouring cells are plain inputs (vote Q4)."
+   "note": "icon_updraft_duration in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Duration of updrafts of at least 10 m/s; the previous duration and mask of the three neighbouring cells are plain inputs (vote Q4)."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -120,7 +120,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_wind_shear in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Difference of one wind component between a height above ground and the lowest level."
+   "note": "icon_wind_shear in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Difference of one wind component between a height above ground and the lowest level."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -130,7 +130,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_lapse_rate in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Temperature gradient between two pressure levels."
+   "note": "icon_lapse_rate in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Temperature gradient between two pressure levels."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -140,7 +140,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_storm_relative_helicity in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Storm-relative helicity with the storm motion of Bunkers et al. (2000); uses vert_integral_vec_1d, ported with nwp_cape_parcel."
+   "note": "icon_storm_relative_helicity in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Storm-relative helicity with the storm motion of Bunkers et al. (2000); uses vert_integral_vec_1d, ported with nwp_cape_parcel."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -150,7 +150,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_visibility in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Horizontal visibility near the ground from humidity and hydrometeors (itune_vis_diag 1, 2, 3); uses esat_water, ported with nwp_cape_parcel."
+   "note": "icon_visibility in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Horizontal visibility near the ground from humidity and hydrometeors (itune_vis_diag 1, 2, 3); uses esat_water, ported with nwp_cape_parcel."
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
@@ -160,7 +160,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_inversion_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Heights of the lowest inversion and of the base of its entrainment zone; uses inversion_height_index, ported with nwp_util_phys."
+   "note": "icon_inversion_height in legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py: hard form, bit for bit ICON on the banked columns (NaN at the same places) with glibc's functions and fixed XLA flags (.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo); smooth default not written yet. Heights of the lowest inversion and of the base of its entrainment zone; uses inversion_height_index, ported with nwp_util_phys."
   }
  ]
 }
