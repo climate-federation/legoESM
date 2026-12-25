@@ -11,24 +11,42 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``, one 
 * ``mo_upatmo_phy_no.f90``: :func:`icon_no_heating` (``no_heating`` :28).  Cooling by the 5.3 um emission of NO
   (Kockarts 1980).
 
-HARD FORM ONLY.  Every branch on model state is ICON's, and so are the arithmetic and its order: bitwise equal to the
-compiled routines on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64
-when ``exp``, ``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp``.  One exception: XLA on the CPU sets subnormal numbers to 0, which turns 20 banked
-extreme-UV values of at most 2e-296 K/s into 0.  With XLA's own functions and default flags the same 20 values are 0, and
-the largest relative difference of the others is 1.5e-12 (Schumann-Runge) and 7e-16 (extreme UV, NO).  The smooth default
-of CLAUDE.md RULE 5 is not there yet.
+HARD LIMIT.  With ``IconUpatmoHeatingConfig(**ICON_UPATMO_HEATING_HARD_LIMIT)`` every branch on model state is ICON's, and so
+are the arithmetic and its order: bitwise equal to the compiled routines on the banked cases
+(``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64 when ``exp``, ``log10`` and ``sin`` are glibc's
+and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  One exception: XLA on the CPU sets subnormal
+numbers to 0, which turns 20 banked extreme-UV values of at most 2e-296 K/s into 0.  With XLA's own functions and default flags
+the same 20 values are 0, and the largest relative difference of the others is 1.5e-12 (Schumann-Runge) and 7e-16 (extreme UV,
+NO).
 
-Single precision, measured on the synthetic columns of the bank (O2 columns from 1.6e12 per cm2): the Schumann-Runge
-heating is off by up to 0.35 %, because ICON's form of the continuum term, ``(exp + exp - exp) / n2``, cancels at small
-slant columns, and it is meaningless far below them; extreme UV and NO are off by up to 6e-6, and extreme-UV values of at
-most 1.1e-23 K/s become 0.  Inputs below the range of float32 are 0 (a column with cos_zenith = 1e-300 counts as dark).
+KNOWN DIFFERENCES at the default (CLAUDE.md RULE 5: the smooth form is kept, the gap is recorded).  :func:`icon_no_heating` and
+the two flux functions have no branch on state and are the same in both forms.
+
+* ``comparison_rel_width`` 0.01, Schumann-Runge: the efficiency at 1 Pa and 0.01 Pa and the band heating at a slant column of
+  1e18 per cm2.  ICON jumps there, by 5e-5 and 1.8e-4 of the continuum and 0.15 % of the bands; the default is ICON up to the
+  threshold x0, blends the two sides from x0 to 1.0202 x0 and is ICON again above.  In between it is off by at most 1.3e-4 and
+  3.9e-4 of the continuum and 0.22 % of the bands; largest change in the banked columns 7.5e-3 K/day of 26 K/day.
+* ``limiter_rel_width`` 0.01, Schumann-Runge: ``MAX(1e-10, cos_zenith)`` is C1 within 0.5 % of 1e-10 and at most 0.25 % larger.
+* ``cos_zenith_width`` 1e-3, both solar routines, without a mask ``sunlit``: the tendency rises from 0 over 0 < cos_zenith <
+  1e-3 (the last 0.06 degrees above the horizon, 0.1 % of the sunlit half of the Earth), where ICON has the full value at once.
+  Up to 100 % of a column's heating at the horizon, never above ICON, exactly 0 in the dark.  A given mask is taken as it is, as
+  ICON takes its list: a caller who wants a derivative through sunrise passes none.
+* ``continuum_expm1`` True, Schumann-Runge: not a branch.  ICON's continuum term ``(exp + exp - exp) / n2`` is a difference of
+  nearly equal numbers at small slant columns ``n2`` and 0/0 at 0.  The default writes the same function without the
+  cancellation: value and derivative are right to rounding from a column of 0 on.  In float64 the two agree to 8e-13 of a
+  column's largest heating from 1.6e12 per cm2 on; at 0.1 per cm2 ICON's sum of continuum and bands has the wrong sign.
+  In float32 ICON's form is off by up to 0.35 % at 1.6e12 per cm2 and meaningless far below.
+
+The per-column table is ``tests/atmosphere/icon_upatmo_heating_smooth_gaps.json``.
+
+Single precision: against 100-digit arithmetic the default is right to 4e-7 relative at the test's points.  Extreme-UV values of
+at most 1.1e-23 K/s become 0.  Inputs below the range of float32 are 0 (a column with cos_zenith = 1e-300 counts as dark).
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
 all tendencies in K/s, positive = warming.  ICON's own caller gives ``srbc_heating`` the O2 column of the LAYER ALONE,
 although the routine uses it as the absorber above (finding F1 of RULES.md): the caller of the port has to choose.
-The O2 column must be positive: at 0 ICON divides 0 by 0, and so does the port.
+At an O2 column of 0 ICON divides 0 by 0, and so does the hard limit; the default gives the limit value.
 
 What is an input here and computed in ICON: the Sun-Earth distance [AU] (``mo_orbit.f90``; the repository's
 ``radiation/solar.py: earth_sun_distance_factor`` returns ``(a/r)**2``) and the whole seconds since 1990-01-01 00 UTC
@@ -237,7 +255,8 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
     """ICON ``srbc_heating``: warming [K/s], shape (..., nlev), by O2 in the Schumann-Runge continuum and bands.
 
     ``pressure`` [ppf] Pa, ``cos_zenith`` [prmu0], ``molar_mass`` [am], ``cp``, ``vmr_o2`` [zo2], ``column_o2`` [tto2].
-    ``sunlit`` (boolean, one per column) names the columns to compute; None = those with ``cos_zenith > 0``.  Levels
+    ``sunlit`` (boolean, one per column) names the columns to compute; None = those with ``cos_zenith > 0``, with a smooth
+    sunrise (``config.cos_zenith_width``).  Levels
     ``start_level`` to ``end_level`` (static, 1 = model top, None = last level) are computed, the others are 0."""
     validate_config(config)
     f1, f2, f3, f4 = _SRBC_ACTIVITY[config.solar_activity, config.solar_data]
@@ -251,8 +270,8 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
     s1, s2, s3 = _SRC2_SIGMAS
     src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
     if config.continuum_expm1:                 # the three weights add up to 0: the same sum without the cancellation
-        src2 = _SRC2_COEF * (_SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - f3 * s1 * _phi(s1 * n2)
-                             - (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))
+        src2 = (_SRC2_COEF * _SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - _SRC2_COEF * f3 * s1 * _phi(s1 * n2)
+                - _SRC2_COEF * (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))    # factors first: s dphi underflows in float32
     else:
         src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
                              - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2

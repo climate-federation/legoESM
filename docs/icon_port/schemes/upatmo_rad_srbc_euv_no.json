@@ -8,9 +8,9 @@
    "name": "srbc_heating",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_srbc_heating: heating by O2 absorption in the Schumann-Runge continuum and bands. The sunlit index list is a mask, the column range is not ported; hard form, smooth default still to come"
+   "note": "icon_srbc_heating: heating by O2 absorption in the Schumann-Runge continuum and bands. The sunlit index list is a mask, the column range is not ported. Default: smooth steps at 1 Pa, 0.01 Pa, 1e18 per cm2 and at sunrise, continuum term without cancellation; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
@@ -18,9 +18,9 @@
    "name": "euv_heating",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_euv_heating: extreme-UV heating of O2, N2, O in 37 bands. The Sun-Earth distance is a plain input: mo_orbit and mtime are not converted; hard form, smooth default still to come"
+   "note": "icon_euv_heating: extreme-UV heating of O2, N2, O in 37 bands. The Sun-Earth distance is a plain input: mo_orbit and mtime are not converted. Default: smooth sunrise; hard limit bitwise ICON (glibc functions, fixed XLA flags) except 20 values below 1e-295 K/s that XLA sets to 0"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
@@ -28,9 +28,9 @@
    "name": "euv_flux",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_euv_flux: 37-band solar flux from F10.7 and the 27-day cycle. The seconds since 1990-01-01 are a plain input; hard form, smooth default still to come"
+   "note": "icon_euv_flux: 37-band solar flux from F10.7 and the 27-day cycle. The seconds since 1990-01-01 are a plain input. No branch on state"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
@@ -40,7 +40,7 @@
    "oracle_match": true,
    "differentiable": false,
    "tested": true,
-   "note": "icon_euv_flux_sq: 23-band solar flux table for solar minimum, maximum and their mean. Nothing in the ICON source calls it; hard form, smooth default still to come"
+   "note": "icon_euv_flux_sq: 23-band solar flux table for solar minimum, maximum and their mean. Nothing in the ICON source calls it. Constant data, no derivative"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_no.f90",
@@ -48,9 +48,9 @@
    "name": "no_heating",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "icon_no_heating: 5.3 um cooling by nitric oxide. The column range is not ported; hard form, smooth default still to come"
+   "note": "icon_no_heating: 5.3 um cooling by nitric oxide. The column range is not ported. No branch on state"
   }
  ]
 }

@@ -4,7 +4,7 @@
 * GAP: per column of every banked solar call and of the synthetic ``probe`` columns, one inside the band of each switch
   (port/smooth_gaps.py): each smooth field alone, and all of them, against the hard form; stored in
   ``icon_upatmo_heating_smooth_gaps.json``.
-* GRADIENT: ``check_grads`` in every probe column; values and derivatives against the same formulas redone with 60 digits
+* GRADIENT: ``check_grads`` in every probe column; values and derivatives against the same formulas redone with 100 digits
   (``exact_*`` below), at the joins of every band and at an O2 column of 0; finite in every banked column.
 """
 import importlib.util
@@ -64,8 +64,9 @@ def test_every_switch_has_a_recorded_gap():
 def test_outside_the_bands_the_default_is_icon(call):
     """With ICON's form of the continuum the smooth default is the hard form, bit for bit, except inside the bands."""
     entry, kw, port = CALLS[call]
-    soft = cp.run(entry, kw, port, smooth={**sg.DEFAULT, "continuum_expm1": False})
-    hard, mu0 = cp.run(entry, kw, port), kw["prmu0"][:, None]
+    with jax.disable_jit():                                     # jitted, XLA may round the two programs differently
+        soft, hard = (cp.run(entry, kw, port, smooth=s) for s in ({**sg.DEFAULT, "continuum_expm1": False}, cp.HARD))
+    mu0 = kw["prmu0"][:, None]
     exact = (mu0 <= 0.0) | (mu0 >= 1.0e-3)
     if entry == "srbc":
         for x, x0 in ((kw["ppf"], 1.0), (kw["ppf"], 1.0e-2), (kw["tto2"] / np.maximum(mu0, 1.0e-10), 1.0e18)):
@@ -75,7 +76,7 @@ def test_outside_the_bands_the_default_is_icon(call):
     np.testing.assert_array_equal(soft[exact], hard[exact])
 
 
-# ------------------------------------------------------------------ the formulas again, with 60 digits
+# ------------------------------------------------------------------ the formulas again, with 100 digits
 D = Decimal
 
 
@@ -134,13 +135,13 @@ def exact_no(vmr_o, vmr_no, cp, temperature, pressure, molar_mass):
 
 def exact(f, x):
     """``f`` and its derivatives with respect to each argument at the floats ``x``: difference quotients with a step of 1e-20 of the
-    argument, one-sided at 0"""
+    argument, one-sided with a step of 1e-12 at 0"""
     with localcontext() as ctx:
-        ctx.prec = 80
+        ctx.prec = 100
         x = {k: D(float(v)) for k, v in x.items()}
 
         def slope(k):
-            h = abs(x[k]) * D("1e-20") or D("1e-20")
+            h = abs(x[k]) * D("1e-20") or D("1e-12")
             back = h if x[k] else D(0)
             return (f(**{**x, k: x[k] + h}) - f(**{**x, k: x[k] - back})) / (h + back)
         return float(f(**x)), {k: float(slope(k)) for k in x}
@@ -182,17 +183,21 @@ POINTS = {
 EXACT = dict(srbc=exact_srbc, euv=exact_euv, no=exact_no)
 
 
-@pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-13, 1e-9), (jnp.float32, 3e-5, 3e-3)], ids=["float64", "float32"])
+@pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 2e-3)], ids=["float64", "float32"])
 @pytest.mark.parametrize("point", POINTS)
-def test_values_and_derivatives_against_60_digits(point, dtype, value_tol, slope_tol):
+def test_values_and_derivatives_against_100_digits(point, dtype, value_tol, slope_tol):
+    """Relative tolerances; a slope may also be off by ``value_tol`` of value / argument (it is 0 or nearly 0 for the pressure
+    outside the efficiency's middle piece, and where the continuum is extinct)"""
     entry, x = POINTS[point]
     value, slopes = exact(EXACT[entry], {k: np.asarray(v, dtype) for k, v in x.items()})
     got, reverse, forward = port(entry, x, dtype)
-    worst = max(abs(d[k] / s - 1.0) if s else abs(d[k]) for d in (reverse, forward) for k, s in slopes.items())
-    print(f"EXACT {np.dtype(dtype).name} {point}: value {abs(got / value - 1.0) if value else abs(got):.1e} slopes {worst:.1e}")
+    floor = {k: abs(value / x[k]) if x[k] else 0.0 for k in x}
+    worst = {k: max(max(abs(d[k] - s) - value_tol * floor[k], 0.0) / abs(s) if s else abs(d[k]) for d in (reverse, forward)) for k, s in slopes.items()}
+    k = max(worst, key=worst.get)
+    print(f"EXACT {np.dtype(dtype).name} {point}: value {abs(got / value - 1.0) if value else abs(got):.1e} slopes {worst[k]:.1e} ({k})")
     np.testing.assert_allclose(got, value, rtol=value_tol)
     for k, s in slopes.items():
-        np.testing.assert_allclose([reverse[k], forward[k]], s, rtol=slope_tol, err_msg=k)
+        np.testing.assert_allclose([reverse[k], forward[k]], s, rtol=slope_tol, atol=value_tol * floor[k], err_msg=k)
     assert any(slopes.values())
 
 
@@ -204,7 +209,7 @@ def test_icons_form_of_the_continuum_cancels_and_the_default_does_not():
     true = exact(exact_srbc, {**_SRBC, "column_o2": float(np.float32(1e12)), "cos_zenith": 1.0})[0]
     icon_form, default = (abs(heating(1e12, DEFAULT._replace(continuum_expm1=c), jnp.float32) / true - 1.0) for c in (False, True))
     assert default < 1e-6 < 1e-4 < icon_form
-    assert np.isnan(heating(0.0, HARD, jnp.float64)) and np.isfinite(heating(0.0, DEFAULT, jnp.float64))
+    assert not np.isfinite(heating(0.0, HARD, jnp.float64)) and np.isfinite(heating(0.0, DEFAULT, jnp.float64))
 
 
 # ------------------------------------------------------------------ derivatives
