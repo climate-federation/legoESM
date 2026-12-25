@@ -169,6 +169,7 @@ def test_fixture_water_and_energy(mode, arm):
     args[7] = jnp.asarray(fx[f"rhoe_{_meta(fx, arm)['cs']}_bu"])
     water, scale, energy, bound = _budgets(o, args)
     assert np.all(np.abs(water) <= 1e-9 * scale)
+    assert np.all(np.abs(water) <= 64 * np.finfo(np.float64).eps * scale)
     print("BUDGET", mode, arm, json.dumps(dict(water=water.tolist(), water_scale=scale.tolist(),
                                          energy_Wm2=energy.tolist(),
                                          energy_bound_Wm2=bound.tolist(),
@@ -343,6 +344,8 @@ def test_band_column_search(band):
         assert gaps["peff"] > 1e-12, "efficiency blend is inactive"
     assert np.all(np.abs(w) <= 1e-9 * ws)
     assert np.all(np.abs(ow) <= 1e-9 * ows)
+    assert np.all(np.abs(w) <= 64 * np.finfo(np.float64).eps * ws)
+    assert np.all(np.abs(ow) <= 64 * np.finfo(np.float64).eps * ows)
     records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
     assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
     assert records["provenance"]["widths"] == _DEFAULT._asdict()
@@ -384,6 +387,7 @@ def test_budget_instrument_controls():
     o["pratec"] = jnp.asarray([5e-6])
     w, ws, e, eb = _budgets(o, a)
     assert np.all(np.abs(w) <= 1e-9 * ws)
+    assert np.all(np.abs(w) <= 64 * np.finfo(np.float64).eps * ws)
     assert np.all(np.abs(e) <= eb)
     hot = {**o, "dtdt": o["dtdt"] + 1e-3}
     _, _, e, eb = _budgets(hot, a)
