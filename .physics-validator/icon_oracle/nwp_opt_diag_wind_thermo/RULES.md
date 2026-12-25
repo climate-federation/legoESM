@@ -471,7 +471,7 @@ repaired them on main since. All rule checks are green now.
 
 ## Evidence (stage D)
 
-The code is that of e0de7838c4; the commit after it changes this file only.
+The code is that of e0de7838c4; the commits after it change this file only.
 
 | job | commit | what it did | decisive log lines |
 |---|---|---|---|
@@ -492,7 +492,7 @@ Runs on e0de7838c4:
 | job | what it did | decisive log lines |
 |---|---|---|
 | 11949360, 11949361 | port against the bank; planted changes | `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []` |
-| 11949774 | the same with XLA's functions and default flags | `267 BITWISE, 41 differ`, sizes as under "Round-off" |
+| 11949774 | port against the bank with XLA's functions and default flags | `267 BITWISE, 41 differ`, sizes as under "Round-off" |
 | 11949368; 11949362 to 11949366 | hard-form tests; smooth tests in five parts | `84 passed`; `55 passed`, `7 passed`, `3 passed`, `7 passed`, `36 passed` (108) |
 | 11949378; 11949379 | the same with numpy's AVX-512 loops off | `INDICATOR ... 0.350248` twice; `84 passed`; `108 passed` |
 | 11949369, 11949370 | 47 planted changes of the smooth form against the gap table; the nine it cannot see against twelve closed-form tests | `38 of 47 noticed`; `9 of 9 noticed; survived []` |
@@ -673,7 +673,29 @@ Prompts `reviewD1_votes.md` (inside `reviewD1_codex.md`, `reviewD1_glm.md`) and 
 | V8 | lapse rate at the default in float32: a logarithmic layer thickness of 0 replaced by 1 (A) / logarithms from `log1p` of the relative pressure difference (B) | A, then B | A | B | B |
 | V9 | settings of the new tests: floors at 0.3 and 0.7 of the band and 1 % above the floor, with ice 1.4e-15, graupel 1e-3 kg/kg, w 10 m/s, 260 K, covers 1e-7 over 5e-8; charge at most 1 + 1e-12 at 41 points within +-5 %; closed forms 1e-10; `check_grads` step 1e-6, 1e-5 absolute, 1e-4 relative, slope above 1e-3. Night: ratios 0, 0.5, 99.5, 100 kept exactly with slope 1, -3 and 103 cut. float32: a cover 2**-20 above 1/2, slope to 1e-4; pressures 65536 and 65536.0078125 Pa, value to 1e-5. Vorticity 0.01, -0.0101, 0.005 1/s. Weights 0.5 and 0.2 give 0.6. Derivatives of omega, shear and convection height to 1e-10 (A) / three more inputs (B) | A | A | B: the thin layer itself, a ratio at night with 0.3 s of clear-sky sunshine, a mask of 1.5e-8 | A, and the first of codex's inputs (value to 1e-5); the other two are answered in the review record |
 | V10 | lapse rate at the default: the band in which a layer takes the layer above in part is at most the thickness of the layer above (A) / 1 % of the layer always, documented (B) | A | A | A | A |
-| V11 | pressures so small that their ratio to a pressure below overflows float32 (3e-34 Pa beside 1e5 Pa): documented (A) / guarded (B) | A | A | A | A |
+| V11 | a pressure so small (below 3e-34 Pa beside 1e5 Pa) that the ratio of the pressure below it to this one overflows float32: documented (A) / guarded (B) | A | A | A | A |
+| V12 | weights in float32: `_any` and `_lowest` return a single weight of 2.7e-8 exactly (A) / another value or a tolerance (B) | A | A | A | A |
+| V13 | thin layer in float32: pressures 65536, 65536.0078125, 75000, 85000, 92500, 100000 Pa, temperatures 255, 256, 265, 275, 280, 285 K, heights 3501, 3500, 2400, 1400, 700, 100 m; sought 70000 and 80000 Pa (against the hard form), 65536.0078125 and 75000 Pa (in the thin layer), 65584 and 75000 Pa (just below it); each to 1e-5 relative (A) / other (B) | A | A | A | A |
+| V14 | layer far below the pressure sought in float32: pressures 0.0005, 0.002, 65536, 75000, 85000, 92500 Pa, the same temperatures, heights 60, 50, 3.5, 2.4, 1.4, 0.7 km; sought 0.001 and 70000 Pa; closed form to 1e-5 relative, finite derivatives (A) / other (B) | A | A | A | A |
+| V15 | guard of `icon_lapse_rate` at the default: a layer whose upper edge is not above the pressure sought puts 0 into `log1p`, its weight is 0; a divisor that is not used is replaced by 1 throughout the module (A) / a clip or a small floor (B) | A | A | A | A |
+| V16 | inputs of the closed-form tests of the default (1e-10, C25) that no vote named. Limiter at 0, 0.3, 0.7, 1 of the band; first values of a maximum -1e-30, 0, 1e-30, 2; largest w -0.02, 0, 0.003, 0.01, 5 m/s; traces at 0.3 and 1 of the band, exponents 1, 0.75, 0.4; partly true tests 1, 0.5, 0.25, 0 / 0, 0.2, 0, 0 / 0 on 40, 30, 20, 10; ceiling and lightning index at 0.3 and 0.7 of the band, second cover 0 or 0.9, water 2 g/kg, w 4 m/s, index 7 J/kg, shares 0.4 and 0.6; liquid water -1e-9 kg/kg in the upper twelve levels; w at 0.3 of its band below 10 m/s, stored 40 s, step 22.5 s; jets of 6 and 12 m/s without shear, then 0.003 m/s; an inversion at 0.3 of its band; cover 0.505 beside covers of 0; w 11 m/s, 300 K, 900 hPa for the slopes at 0; float32 traces 2e-19, 1.3e-14, 2e-3 kg/kg at 260 K, w 10 m/s, 500 m; cosine of the sun's zenith angle 1, 0.9, -1 (A) / other (B) | A | A | A | A |
+| V17 | inputs of the closed-form tests of `test_icon_wind_thermo_diag_oracle.py` (1e-12, P17). 24 layers of 500 m, 300 K - 6.5 K/km, scale height of the pressure 8 km; w 2, 4, -4, 0.4 m/s, water 2 g/kg, shares 0.4, 0.5, 1; covers 1, 0.8, 0.3 and 0.4 + 0.4; vorticity 0.01 1/s, layer 2 to 5 km, stored 58 and 61 m2/s2, ground at 1800 m; durations 40 and 90 s, step 22.5 s; 800, 200, 220 W/m2 of direct sun; shear 2e-3 and 4e-3 1/s; 500/850, 990/999, 1/850 hPa; ice fog of 0.1 g/kg, snow and rain 0.02 and 0.03 g/kg, inversion of 10 K; mixed layers up to 1.5, 2.5, 3.5, 20 km under 15 K (A) / other (B) | A | A | A | A |
+| V18 | settings of the probes cited above. Search for jumps: 2001 points on -1..1, seeds 11 to 14 (hard-form control: 2), relative amplitude 3 % (temperature), 2 % (pressure), 5 % (density), 0.7 for winds, water and covers; the 4 steepest intervals per element, at most 160 per output, from 1e-3 of the range on; eight cuts into 16 parts; reported if the last two took less than a factor 3 and more than 1e-9 of the range is left. float32 against float64: seed 5, relative directions 0.2 to 1 with random sign, a derivative differs from 1 % on (floor 1e-3 of the value). Planted changes of the smooth form: 1e-6 relative + 1e-12, as in the test (A) / other (B) | A | A | B: name the rest of the settings | A, completed by V22 |
+| V19 | wording of V11: it is the ratio of the pressure below to the tiny one that overflows (A) / other (B) | A | A | A | A |
+| V20 | the remaining literal inputs of `test_icon_wind_thermo_diag_smooth.py`. Negative widths -0.1 on columns of five levels (pressures 200 to 1000 hPa, half levels 5 to 0, step 20 s, solar constant 1361, threshold 200, ramp 60 W/m2). Floors: levels at 1250 and 500 m. Night: cosine -0.2, 1000 hPa, column water 20 kg/m2, step 60 s, threshold 120, ramp 0.01 W/m2. Ceiling in float32: levels at 11000 and 1000 m. Checks without a size: positive index and cloud-water slope of the float32 traces, some slope not 0 for temperature and pressure in the thin layer, finite slopes. Exact height limits: levels every 200 m from 301 to 2701 m and at 101, 60, 20 m, +40 K above 200 m, +60 K above 1200 m, blurred weight step(1/2.01). Weights of the base: 16 layers of 200 m, 300 K, the upper eleven warmer by 1.003/0.997 of the limit. Without a switch: w -3 to 5 m/s, density 0.3 to 1.2 kg/m3, shear of sin(z) in the direction z at 100, 1000, 6000, 11750 m, convection index 7, types 2 and 1. Sun: net 900 W/m2, 1000 hPa, 20 kg/m2, step 60 s, threshold 900, ramp 600 W/m2 (A) / other (B) | A | A | A | A |
+| V21 | the remaining literal inputs of `test_icon_wind_thermo_diag_oracle.py`. Density 0.5 kg/m3; a column 80 K warmer; index 7 J/kg; covers at levels 3, 10, 20, then 10 and 12, scaled by 0.1, start at level 11, 16 km for no cloud of variant 2; convection levels 4, 4, 99, types 2, 1, 0; 1e9 1/s where the helicity layer must not reach; stored vorticity 0.001 and 0.02, w growing by 1 m/s per level, stored 0 and 30 m/s; signed zeros at levels 10 and 12, stored -2; sunshine: stored 100 s, 50 s, 30 %, net 400 and 0, upward a tenth, diffuse 40 and 340 W/m2, cosine 0.5 and -0.2, column water 20 kg/m2, step 60 s, threshold 200, ramp 60 W/m2, scaling 1.1; shear at 100, 1000, 6000, 11750, 20000 m over ground at 300 m; helicity to 1 and 3 km, mean wind to 6 km, layers of 500 m at 250 and 5750 m; pressures 1 Pa below the top level and in the middle of a layer; visibility: wind 5 m/s, density 1, cosines 0.5, -0.1, 0.05, grid-scale condensate 0 and 0.3 g/kg, theta 300 K, level 11 from the ground; batch shapes: first two columns of `soundings`, helicity 2 to 8 km, updrafts above 40 s, step 20 s, start at level 3; rejected: start level -1 and 24, half of a pair of optional inputs, three usable levels or fewer, variant 3 of the ceiling, 0 of the visibility, 3 without its level, saturation type 3 (A) / other (B) | A | A | A | A |
+| V22 | V18 completed from the scripts: 1 % for the Exner pressure; temperature, pressure, density and Exner vary by one random number per column plus 0.05 of one per level, the others by one per column plus one per level; non-negative fields through their square root in units of 0.02 (water) and 5; for corners the scale is the largest derivative; the derivative floor in float32 has 1e-30 added; planted changes of the smooth form are judged on `smooth_bands` and `free_random` (A) / other (B) | A | A | A | A |
+| V23 | what is left in the two test files, as committed in 1cc8416e7e. Exact equality where the smooth form returns an operand itself (`_max(a, b) == a`, `_max(a, a) == a`, `_max(0, -1) == 0`, first value of a maximum with slope 1, weight 0 without any true test); at least one slope not 0 for temperature and for pressure in the float32 thin layer; float32 gradients on `calm_wind` and `smooth_bands`, where `lpi_env` and `srh` may be float64; slope at a cover of 0 greater than 1e3 m (V2 says at least), variant 2 of the ceiling, levels 23 and 15; equal zeros: step 20 s, cosine 0.5; rejection of negative widths: helicity bounds 0 and 3 m, lapse rate 500/800 hPa, storm-relative helicity arguments (1,), 4, 1, 3, 1, cosine 0.5; presence scale 1000; background wind 5 m/s of the jets; updraft of 10 m/s at level 5, neighbours' durations 0, 90, 20 s; wind 3 m/s + 2e-3 z; cloud water 0.05 g/kg plus the rain; 3 K/km above the inversion; neighbours' durations of the batch test from the stored helicities; every other literal input that no vote names one by one (level numbers, array sizes, case names). Inputs only: every tolerance, bound and seed is named in a vote (A) / change (B) | A | A | A | A |
+
+V12 to V23 were asked after the first audit of stage E, which found settings of the float32 test, and the guard of V15, in no vote. V12 to V19: prompt `voteE_questions.md`; codex job 11950033, `voteE_codex.out`; GLM queue request
+`nwp_opt_diag_wind_thermo_voteE_1`, `voteE_glm.answer.txt`. V20 to V22, asked because codex named what the first list had left out: prompt `voteE2_questions.md`; codex job 11950036, `voteE2_codex.out`; GLM queue request `_2`,
+`voteE2_glm.answer.txt`. V23, what both still named: `voteE3_questions.md`, codex job 11950049, `voteE3_codex.out`; GLM queue request `_3`, `voteE3_glm.answer.txt`. They confirm what the code and the tests already do; nothing was changed because of them.
+
+### Closing list of choices
+
+- VOTED (Claude, GLM, codex; the picks are in the tables above): Q1 to Q16, S1 to S11, P1 to P23, C1 to C37, V1 to V23.
+- ASKED (coordinator): the scope (vote Y7), the two merges of main, the two optional arguments of `inversion_level_weights`.
+- UNASKED: none.
 
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
@@ -810,7 +832,19 @@ GLM was not asked in round 4.
 Round 5, commit e0de7838c4. codex (job 11949381): SHIP, "No BUG or RISK found within the stated atmospheric scope". GLM (`_5`): SHIP, "The change is right". GLM's NIT on the wording of codex 2 above is corrected; the comparison on the
 head that it asks for is job 11949360. codex's NIT: `verdicts.txt` did not exist yet.
 
-Round 6 covers this file only (the lines on rounds 3 to 5, votes V10 and V11, the jobs on e0de7838c4); its answers are `reviewD6_*`.
+Round 6, commit 1cc8416e7e, this file only (the lines on rounds 3 to 5, votes V10 and V11, the jobs on e0de7838c4). codex (job 11949809): SHIP. GLM (`_6`): SHIP.
+
+| finding | outcome |
+|---|---|
+| codex (NIT): vote V11 has the overflowing ratio the wrong way round | HELD, corrected (vote V19) |
+| GLM (NIT): "the same with XLA's functions" (11949774) spans two jobs, only the comparison ran | HELD, corrected |
+| GLM (RISK): `108 passed` of job 11949379 was entered before the job had ended | true; it ended with `108 passed in 855.89s`, `EXIT=0`, before the commit was pushed |
+
+First audit (stage E) of 1cc8416e7e: no defect in the port, the oracle, the bank, the smooth default or the tests; not passed because settings of the float32 test and one guard were in no vote and this file had no closing list. Votes V12
+to V23 and the closing list are the answer, together with the correction of V11; no code, test or bank file changed. Its jobs on that commit repeat the numbers above: 11949906 (`308 BITWISE, 0 differ`), 11949907 (`267 BITWISE, 41 differ`),
+11949908 (`84 passed`), 11949909 to 11949913 (108 passed in five parts), 11949914 (`15760 passed, 4 skipped`), 11949918 and 11949919 (without AVX-512: `84 passed`, `108 passed`).
+
+Round 7 covers this file only (what is listed in the last paragraph); its answers are `reviewE1_*`.
 
 ## OPEN FOR COORDINATOR
 
@@ -818,7 +852,7 @@ Round 6 covers this file only (the lines on rounds 3 to 5, votes V10 and V11, th
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done. Stage D is done: rounds 1 to 4 changed the smooth default (see "Review record (stage D)"), the hard form is the one of stage B.
+Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done. Stage D is done: rounds 1 to 4 changed the smooth default (see "Review record (stage D)"), the hard form is the one of stage B. The first audit asked for records only: votes V12 to V23 and the closing list of choices.
 Nothing is wired into a model.
 
 What there is
@@ -835,8 +869,4 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage E (independent audit). The final head, the reviewers' answers and the pull request are in `verdicts.txt` in the log directory.
-
-IN PROGRESS (2026-12-25 02:58, answer to the first audit of 1cc8416e7e, records only, no code): votes W1 to W11 on settings of the tests and probes that no vote named are asked. Log directory: questions `voteE_questions.md`, `voteE2_questions.md`; codex
-jobs 11950033 and 11950036 (`voteE_codex.out`: A for all but W7, which W11 answers; `voteE2_codex.out`); GLM queue requests `nwp_opt_diag_wind_thermo_voteE_1` and `_2`. `rulesE1.py` writes them into this file with the corrected wording of V11 and the
-closing list of choices; `pr_body_E.md` is the new text of the pull request. After that: one review round of this change (`reviewE1_*`), `verdicts.txt`, `gh pr edit 3122`.
+Next: the second audit (stage E). The final head, the reviewers' answers and the pull request are in `verdicts.txt` in the log directory.
