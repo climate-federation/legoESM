@@ -13,12 +13,35 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``:
 * ``mo_nwp_upatmo_interface.f90`` ``nwp_upatmo_interface`` (:93): :func:`icon_total_temperature_tendency`,
   :func:`icon_exner_tendency`; ``nwp_upatmo_update`` (:1439): :func:`icon_vapour_update`.
 
-HARD FORM ONLY: ICON's branches, arithmetic and evaluation order.  The smooth default of CLAUDE.md RULE 5 is not there
-yet, and nothing is wired.  Bitwise equal to the compiled routines on the 295 banked arrays
+Standalone functions, nothing is wired.
+
+HARD LIMIT.  With ``IconUpatmoDragConfig(**ICON_UPATMO_DRAG_HARD_LIMIT)`` the branches, the arithmetic and its order are ICON's:
+bitwise equal to the compiled routines on the 295 banked arrays
 (``.physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/RULES.md``) in float64 when ``exp``, ``log``, ``sin``,
 ``tan`` and ``atan`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  With
 XLA's own functions and default flags the largest differences in the bank's ``*_columns`` cases, relative to the largest
 value of the column, are 2e-14 (ion drag), 1.3e-12 (diffusion of temperature), 4e-14 (of wind and tracers) and 7e-16 (friction).
+
+KNOWN DIFFERENCES at the default (CLAUDE.md RULE 5: the smooth form is kept, the gap is recorded).  Three functions have a
+branch on model state or a singular point; the others are the same in both forms.
+
+* ``efficiency_ramp_width`` 0.01, :func:`icon_shortwave_efficiency`: ``MIN(1, MAX(0, ...))`` is C1 within 50 m of 70 and 80 km,
+  where the factor is at most 9.6e-4 smaller (70 km) or larger (80 km) than ICON's.  In ICON the height is a fixed grid
+  quantity; here it may depend on temperature.
+* ``positive_part_rel_width`` 0.01, :func:`icon_vapour_update`: ICON clips a layer that would lose more vapour than it holds, a
+  corner at "nothing left".  With m the vapour of the layer, dm its change and b = 0.01 (|m| + |dm|), about 2 % of m, the
+  default keeps ``x t (2 - t)``, ``t = x / b``, of what is left, ``x = m + dm``, for 0 < x < b, and is ICON elsewhere.  It never keeps
+  more than ICON and never less than 0; the shortfall is at most 4/27 b, 0.3 % of m.  INVARIANT BROKEN: ICON conserves water
+  for a conserving tendency that clips nothing; with a layer inside the band the default does not, and because ICON adds the
+  excess instead of subtracting it (F6) the column loses twice the shortfall, up to 0.6 % of that layer's vapour.
+* ``limiter_rel_width`` 0.01, :func:`icon_vapour_update`: the floor of 2.2e-13 kg/m2 under the column vapour is C1 within 1 % of
+  itself, there at most 0.25 % larger than ICON's.
+* ``hall_expm1`` True, :func:`icon_ion_drag`: not a branch.  ICON's Hall term holds ``x**3 / (exp(s x) - 1)`` with x the
+  geopotential above 55 km: 0/0 there, NaN.  The default writes the same function as ``x**2 / s * z / expm1(z)``, ``z = s x``, with
+  a finite value and derivative at 55 km.  Elsewhere the two agree to 1e-14 of the column's largest tendency on the bank.
+
+The recorded gaps are in ``tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json``.  A layer with no vapour and no change
+sits on the corner of the clip; its derivative is that of ICON's unclipped side, so that a dry layer can gain vapour.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.
@@ -28,7 +51,7 @@ moved into the grid by the three kernels; the interface functions raise where IC
 ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires this:
 
 * :func:`icon_ion_drag` computes the top layer for the range 1 to 0, which ICON passes when the start height lies above
-  the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term is 0/0 at exactly 55 km and
+  the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term
   takes most of the wind away below 30 km (F2), and may have the wrong sense of rotation (F7, not settled).  The ``cp``
   ICON passes already holds the humidity factor it is multiplied with (F3);
 * :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level,
@@ -48,8 +71,19 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, clip_q, fmax_gf10, fmin_gf10
-from legoesm.core.smooth import max_rel, smooth_max_c1, smooth_min_c1, stable_div, validate_smoothing_width
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    clip_q,
+    fmax_gf10,
+    fmin_gf10,
+)
+from legoesm.core.smooth import (
+    max_rel,
+    smooth_max_c1,
+    smooth_min_c1,
+    stable_div,
+    validate_smoothing_width,
+)
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
