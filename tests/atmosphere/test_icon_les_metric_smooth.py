@@ -177,7 +177,7 @@ def _points(site, n=6):
     return found
 
 
-CHECK_SWITCH = {"order": 1, "modes": ("fwd", "rev"), "eps": 1e-7, "atol": 1e-6, "rtol": 1e-4}      # of values of size 1
+CHECK_SWITCH = {"order": 1, "modes": ("fwd", "rev"), "eps": 1e-7, "atol": 1e-7, "rtol": 1e-7}      # of values of size 1; 1e-8 passes too
 
 
 def _check_switch(name, args, size):
@@ -213,15 +213,6 @@ def test_gradient_through_the_reset_of_negative_tke():
     _check_switch("_reset_negative", (km_min, new, old, *increments), 0.1 * old + new)
 
 
-def _slopes_agree(f, steps, bound):
-    """Slopes to either side of 0 approach the derivative of ``f`` there, linearly in the step."""
-    base, slope = jax.jvp(f, (0.0,), (1.0,))
-    scale = float(jnp.abs(slope).max())
-    assert scale > 0.0 and bool(jnp.isfinite(slope).all())
-    error = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / scale for e in steps for s in (1, -1)}
-    assert all(error[steps[-1], s] < bound for s in (1, -1)), error
-
-
 def test_neutral_air_has_one_derivative():
     """``IF (dthvdz > 0)`` has no width: with TKE the stability length is far above the grid length around neutral air, without
     TKE there is no viscosity.  Cells 0 to 19 of ``tke_edges`` are exactly neutral; some of their levels have no TKE."""
@@ -232,14 +223,18 @@ def test_neutral_air_has_one_derivative():
     change = np.zeros(st.tempv.shape)
     change[neutral] = np.random.default_rng(1).normal(size=thv.shape)
 
-    for name in ("km_ic", "kh_ic", "tke_new"):
-        def f(e, name=name):
-            return les.les_metric_step(cfg, dt, st._replace(tempv=st.tempv + e * change), m, grid)[name][neutral]
-        if name == "tke_new":
-            _slopes_agree(f, (1e-4, 1e-5), 1e-3)
-        else:                                                          # made from the old TKE; the stratification does not reach them
-            assert float(jnp.abs(jax.jvp(f, (0.0,), (1.0,))[1]).max()) == 0.0
-            np.testing.assert_array_equal(f(1e-5), f(-1e-5))
+    def f(e):
+        out = les.les_metric_step(cfg, dt, st._replace(tempv=st.tempv + e * change), m, grid)
+        return {k: out[k][neutral] for k in ("km_ic", "kh_ic", "tke_new")}
+    base, slope = jax.jvp(f, (0.0,), (1.0,))
+    size = float(jnp.abs(slope["tke_new"]).max())
+    assert size > 0.0
+    for e in (1e-4, -1e-4, 1e-5, -1e-5):                               # [K]; one derivative on both sides
+        x = f(e)
+        assert float(jnp.abs((x["tke_new"] - base["tke_new"]) / e - slope["tke_new"]).max()) < 1e-3 * size, e
+        for k in ("km_ic", "kh_ic"):                                   # made from the old TKE: the stratification does not reach them
+            np.testing.assert_array_equal(x[k], base[k])
+            assert float(jnp.abs(slope[k]).max()) == 0.0
 
 
 # ---- derivatives of the whole step at the default
@@ -268,7 +263,7 @@ def _projection(case):
     return f, {k: jnp.zeros_like(v) for k, v in x.items()}
 
 
-CHECK_STEP = {"order": 1, "modes": ("fwd", "rev"), "eps": 1e-7, "atol": 1e-4, "rtol": 1e-4}
+CHECK_STEP = {"order": 1, "modes": ("fwd", "rev"), "eps": 1e-7, "atol": 1e-5, "rtol": 1e-5}        # 1e-6 passes too
 
 
 @pytest.mark.parametrize("case", ["smag_band", "smag_explicit", "tke_band", "tke_explicit"])
