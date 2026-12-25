@@ -412,7 +412,7 @@ non-zero derivative, because the amplitude of the longest wave does not depend o
 Round 2, codex at 74ab25b46b (job 11944469): FIX for two sentences ("I found no implementation bug"): the usual form of OR *can* round small weights to 0, it does not always; at 1.5 times the doubled box side the longest wave is not the only one left, the
 others are negligible. Both corrected.
 Round 3 at 54dd624dc8, texts only: codex (job 11944895) FIX, one sentence: the HANDOFF said "codex and GLM SHIP" for stage C before that was so; it now points to this record. "No implementation bug found." GLM: FIX for the same sentence, and it asked where the votes of codex on D4 and D5 come from: from round 2 (said in the table now).
-Round 4 covers only this record and the HANDOFF; its verdicts are in `verdicts_stageC.txt` in the log directory.
+Round 4 at 71367c0fdf, this record and the HANDOFF only: GLM SHIP; codex (job 11945109) FIX, one sentence: it named a file with the verdicts of round 4 that did not exist yet; the sentence is gone. "No code or test defect found."
 
 ## HANDOFF
 
