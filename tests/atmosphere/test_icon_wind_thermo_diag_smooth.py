@@ -372,7 +372,7 @@ def test_ratio_of_the_sunshine_durations_is_kept_at_night():
 
 def test_small_weights_and_thin_layers_in_single_precision():
     """A cover 1e-6 above the limit has the weight 3e-8, which 1 - (1 - weight) loses in float32; two pressures one step of float32 apart
-    have the same logarithm there: an unused layer must not reach the derivative."""
+    have the same logarithm there: neither a NaN in the derivative of other layers nor a wrong height inside."""
     f32 = functools.partial(jnp.array, dtype=jnp.float32)
     x = 2.0 ** -20
     slope = jax.grad(lambda c: wt.icon_ceiling(c, f32([11000.0, 1000.0]), f32(0.0), 0))(f32([0.0, 0.5 + x]))[1]
@@ -383,6 +383,7 @@ def test_small_weights_and_thin_layers_in_single_precision():
     value, slopes = jax.value_and_grad(lambda *a: wt.icon_lapse_rate(*a, z, 7.0e4, 8.0e4), (0, 1))(temp, pres)
     np.testing.assert_allclose(value, wt.icon_lapse_rate(temp, pres, z, 7.0e4, 8.0e4, HARD), rtol=1e-5)
     assert all(np.isfinite(s).all() and np.abs(s).max() > 0.0 for s in slopes)
+    np.testing.assert_allclose(wt.icon_lapse_rate(temp, pres, z, pres[1], 7.5e4), 9.0 / -1100.0, rtol=1e-5)            # in the thin layer itself
 
 
 def test_slope_at_a_cover_of_zero():

@@ -63,8 +63,9 @@ the default.  A level where cloud and rain water add up to less than 0 adds noth
 
 NOT SMOOTH: whether there is an inversion.  -99.99 is a flag and never mixed into a height, so both heights jump where the last candidate
 disappears.  A maximum by magnitude has no derivative at the one point where the new and the stored value are both 0; the one returned
-follows the new value.  Exact because they do not depend on the model state: tests on heights and on the sun's position, level numbers and
-type of the convection.  ``MAX(ice species, 0)`` in the lightning index is ICON's: at 0 the root that follows has slope 0.
+follows the new value.  The old relative sunshine is cut to 0..100 exactly: results of this function are inside.  Exact because they do not
+depend on the model state: tests on heights and on the sun's position, level numbers and type of the convection.  ``MAX(ice species, 0)``
+in the lightning index is ICON's: at 0 the root that follows has slope 0.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/RULES.md``.
 """
@@ -554,15 +555,16 @@ def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: Ic
     z_above, z_below = z_mc[..., :-3], z_mc[..., 1:-2]
     t_above, t_below = temp[..., :-3], temp[..., 1:-2]
     log_above, log_below = _log(p_above), _log(p_below)
-    log_depth = log_below - log_above
-    log_depth = sw.safe(log_depth, log_depth > 0.0)        # float32: very thin layers, which the mean over the layers would turn into NaN
 
     def at(p):
         """Height and temperature at a pressure, and whether it was found."""
         limit = pres[..., -3:-2]
         p = _min(sw, fmin_gf10(p, limit), limit, p, limit)
         layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, p_below - p_above)
-        z = z_above + (z_below - z_above) / log_depth * (_log(p) - log_above)
+        if sw.diff:                                        # the same; in float32 a thin layer loses its digits in the difference of two logarithms
+            z = z_above + (z_below - z_above) * (jnp.log1p((p - p_above) / p_above) / jnp.log1p((p_below - p_above) / p_above))
+        else:
+            z = z_above + (z_below - z_above) / (log_below - log_above) * (_log(p) - log_above)
         t = t_above + (t_below - t_above) / (z_below - z_above) * (z - z_above)
         return _lowest(layer, z)[0], *_lowest(layer, t)
 
