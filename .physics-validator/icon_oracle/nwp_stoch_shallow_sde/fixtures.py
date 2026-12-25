@@ -210,9 +210,16 @@ def gray_ensemble():
     return ensemble([first, (1, 2000.0, 0.0, 0.0), first, (1, 8000.0, 0.0, 0.0), (1, 4000.0, 900.0, 1200.0)], lseed, gray=1, spinup=1)
 
 
+def flushed(kw):
+    """The same call with a zero of the same sign in place of each subnormal number, as XLA on x86 reads it (RULES.md T14)."""
+    zero = lambda v: np.where(np.abs(v) < np.finfo(np.float64).tiny, np.copysign(0.0, v), v)  # noqa: E731
+    return {k: zero(v) if isinstance(v, np.ndarray) and v.dtype == np.float64 else v for k, v in kw.items()}
+
+
 CASES = dict(mixed=mixed, subrange=subrange, other_params=other_params, dt0=dt0, grayzone=grayzone, edges=edges, literal=literal,
              fluxes=fluxes, seeds=seeds, large=large, few_deaths=few_deaths, spinup=spinup,
-             gray_ensemble=gray_ensemble)                         # and cap, evolve: run_oracle.py
+             gray_ensemble=gray_ensemble, edges_flushed=lambda: flushed(edges()),
+             fluxes_flushed=lambda: flushed(fluxes()))            # and cap, evolve: run_oracle.py
 SP = dict(literal=("pclmf_a", "pclmf_p", "mfp", "x3d"))      # outputs that must change when .9 becomes a double
 
 
