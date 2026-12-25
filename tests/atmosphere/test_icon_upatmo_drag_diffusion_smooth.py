@@ -86,7 +86,7 @@ def test_outside_the_bands_the_default_is_icon():
             z, (a, b) = np.asarray(kw["z_mc"]), (cp.run("setup", kw, smooth=s)["effrsw"] for s in (soft, cp.HARD))
             outside = (np.abs(z - 70.0e3) >= 50.0) & (np.abs(z - 80.0e3) >= 50.0) | (label == "chemheat_off")
             assert outside.any() and np.unique(b[outside]).size > (label != "chemheat_off")
-            np.testing.assert_array_equal(a[outside], b[outside])
+            assert cp.difference(a[outside], b[outside]) is None                     # the bytes, so that -0 is not +0
         floor = sg.FLOOR_KG_M2
         beside = dict(clip=sg.vapour_call([2.0e-6, 3.0e-6], [0.1, -0.975]), below=sg.vapour_call([0.985 * floor, 0.0], [0.2, 0.0]),
                       above=sg.vapour_call([1.015 * floor, 0.0], [0.2, 0.0]))
@@ -99,7 +99,7 @@ def test_outside_the_bands_the_default_is_icon():
             clipped = (t < 0.0).any(axis=1)
             a, b = (cp.run("qv_update", kw, smooth=s)["qv"] for s in (soft, cp.HARD))
             assert columns.all() if kw["kbdim"] == 1 else (columns & clipped).any() and (columns & ~clipped).any() and (columns & (total < floor)).any()
-            np.testing.assert_array_equal(a[columns], b[columns])
+            assert cp.difference(a[columns], b[columns]) is None
 
 
 # ------------------------------------------------------------------ the formulas again, with 60 digits
@@ -264,12 +264,13 @@ def test_55_km():
 # ------------------------------------------------------------------ derivatives
 def scaled(entry, kw, smooth, dtype=np.float64, pattern=False):
     """The call as a function of one relative change per input (with ``pattern``: random signs and sizes over its cells); the results
-    are divided by ICON's largest value"""
+    are divided by the largest value of ICON's form, also at the default"""
     f, a = cp.kernel(entry, kw, dtype, smooth)
     leaves, tree = jax.tree.flatten(a)
     rng = np.random.default_rng(0)
     shape = [jnp.asarray(rng.uniform(-1.0, 1.0, x.shape) if pattern else np.ones(x.shape), dtype) for x in leaves]
-    size = {k: max(np.abs(np.asarray(v)).max(), 1e-300) for k, v in f(a).items()}
+    size = {k: np.abs(np.asarray(v)).max() for k, v in cp.kernel(entry, kw, dtype, cp.HARD)[0](a).items()}
+    assert min(size.values()) > 0.0
 
     def g(u):
         out = f(jax.tree.unflatten(tree, [x * (1.0 + u[i] * s) for i, (x, s) in enumerate(zip(leaves, shape, strict=True))]))
@@ -314,20 +315,29 @@ def test_check_grads_of_every_function(name, call):
     assert np.isfinite(slope).all() and (slope > 0.0).all()
 
 
-FINITE = [n for n, m in cp.Bank(BANK).meta.items() if n not in ("constants", "chain", "vdfmol_small_pivot")]
+FINITE = [n for n in cp.Bank(BANK).meta if n not in ("constants", "chain")]
+
+
+def above(kw, height):
+    """The ion-drag call on the levels that lie above ``height`` [m] in every column"""
+    keep = (kw["pgeom1"] / kw["grav"] >= height).all(axis=0)
+    return {**kw, "klev": int(keep.sum()), **{k: kw[k][:, keep] for k in cp.IONDRAG.values() if np.ndim(kw[k]) == 2}}
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 @pytest.mark.parametrize("name", FINITE)
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
-    """float32: the ion drag only where ICON uses it, above 75 km (F9)"""
+    """Every call with a result; the composed step ``chain`` has no routine of its own.  float32: the ion drag above 75 km only, where ICON
+    uses it (F9: the Hall term overflows below 12.6 km)"""
     bank = cp.Bank(BANK)
-    if dtype == np.float32 and name in ("iondrag_columns", "iondrag_edges"):
-        pytest.skip("the Hall term overflows in float32 below 12.6 km")
     for label, kw, _ in bank.calls(name):
         entry = bank.meta[name]["entry"]
-        if entry == "iondrag" and kw["solvar_type"] not in cp.ACTIVITY or entry == "exner" and not (kw["use_temp"] or kw["use_qx"]):
+        if (entry == "iondrag" and kw["solvar_type"] not in cp.ACTIVITY or entry == "exner" and not (kw["use_temp"] or kw["use_qx"])
+                or name == "vdfmol_small_pivot" and label[:2] in ("t_", "u_")):
             continue
+        if name in ("iondrag_columns", "iondrag_edges") and dtype == np.float32:
+            kw = above(kw, 75.0e3)
+            assert kw["klev"] > 20
         f, a = cp.kernel(entry, kw, dtype, sg.DEFAULT)
 
         def both(a):
