@@ -245,14 +245,22 @@ Second check of stage B by codex (commit e57ab4c46b, job 11950015, verdict FIX; 
 Third check by codex (commit 8e8d34e2f6, job 11950021): **VERDICT: SHIP**. Two remarks, both left: the zero density in an inactive column is settled by the stated precondition; the surplus-field check
 covers ICON's outputs and not the script's own slices of `in_fast` and `in_incr`.
 
-GLM: SHIP on the first version (vote C). Its answer to the second check (queue file `nwp_sppt_core_checkB2_1`, code of commit e57ab4c46b) had not arrived when this was written.
+GLM: SHIP on the first version (vote C). Second check by GLM (code of commit e57ab4c46b, answer of 02:57 EST, verdict FIX; "changes 1-4 hold up"):
+
+| remark | outcome |
+|---|---|
+| BUG: the count 0 of the mutant `pattern_ramp` makes the suite fail; perhaps no level of the bank has a taper between 0 and 1 where the product is compared | 0 was the announced placeholder; measured 26 arrays (job 11950013: `taper_rn/rn_3d: DIFF 96/360`, and both chains), entered in 8e8d34e2f6, `22 passed` |
+| RISK: the extent of the clip (inactive columns, levels above the start level) is not pinned by the bank | refuted: `banked/census.txt` counts negative tracers there, ICON's whole tracer array is compared, and compiled ICON clips them |
+| NIT: an empty dict of tracers ends in StopIteration | left: a call without tracers has no meaning, and it is an error |
+
+GLM has not yet answered SHIP on the present head; that belongs to the review of stage D.
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
   pushes and moves the job tree; `run.sh <tag> "<command>"` submits a job on it; `cmpB_cmd.sh` runs the comparison and all mutants; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
 - Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949808 at aa77b732ae with the final harness made it again: `BITWISE` against the committed one, all controls and self-tests pass,
   `SPPT_CORE_ORACLE_JOB_DONE`. Harness: codex SHIP at 81a238ece8 (job 11949388), GLM SHIP on the code of aa77b732ae; only sentences of this file changed after that.
-- Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: `22 passed` (job 11950019 at 8e8d34e2f6), comparison bitwise there too and `tests/test_no_undefined_names.py` passed (job 11950020). Codex SHIP at 8e8d34e2f6 (job 11950021); GLM's answer to the second check is still to be read and entered above.
+- Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: `22 passed` (job 11950019 at 8e8d34e2f6), comparison bitwise there too and `tests/test_no_undefined_names.py` passed (job 11950020). Codex SHIP at 8e8d34e2f6 (job 11950021); GLM's second check said FIX for the placeholder that 8e8d34e2f6 replaced (table above); no code of the port changed after it except docstrings.
 - Next, stage C. The only branch on model state is the clip T5 (kink at 0): smooth form with a width field in `IconSpptConfig` (model: the clip of `icon_upatmo_drag_diffusion.icon_vapour_update`, `core.smooth.positive_part_rel`), hard limit
   `ICON_SPPT_HARD_LIMIT`, `icon_sppt_apply` then needs `config`; the three tests, one jit-equals-eager check; `__physics_contract__`, `__param_spec__`; known differences in the docstring; flags and notes of the routine table (they still say "to be ported");
   the rule checks of the brief. The taper depends on the fixed heights only and stays exact.
