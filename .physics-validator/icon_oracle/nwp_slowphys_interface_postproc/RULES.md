@@ -73,7 +73,7 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 | cldcov :434-447 | `CALL nwp_cldcov_sanity_check` | `cldcov_call.inc`, same entry | port |
 | cldcov :449-500 | ART dusty cirrus, FSD call | no | ART not compiled; FSD is scheme `nwp_cloud_diag_fsd` |
 | cldcov :512-571 | `nwp_cldcov_sanity_check` | generated module `slowphys_icon_x` | port |
-| mo_util_phys :140-154 | `nwp_con_gust` (called at conv :787) | generated module `slowphys_icon_x` | compiled verbatim for the oracle; the routine is in the scope of scheme `nwp_util_phys` (OPEN FOR COORDINATOR 3) |
+| mo_util_phys :140-154 | `nwp_con_gust` (called at conv :787) | generated module `slowphys_icon_x` | compiled verbatim for the oracle; the port is that of scheme `nwp_util_phys` (OPEN FOR COORDINATOR 3, closed) |
 
 ## The oracle harness
 
@@ -740,9 +740,9 @@ clips also crossed the removal of thin cloud, so they now read total water, whic
    lane can leave the factor out, but the latent heat of the re-partition would then need `alf/cpd`. A wiring question.
 2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is converted with the rest (a static branch of ten lines). The repo
    has no ICON SBM microphysics that would consume it.
-3. `nwp_con_gust` (mo_util_phys.f90:140) is implemented here as `icon_nwp_con_gust` (vote B6) and also on the parallel branch
-   `feat/icon2-nwp_util_phys` (`icon_nwp_util_phys.nwp_con_gust`: same formula, same smooth form, scale and width, the config as first argument).
-   Both branches keep their copy until one is merged; the coordinator then removes the copy here and lets `icon_conv_gust` call the other.
+3. Closed 2026-12-24 after both merges (vote B6): `nwp_con_gust` (mo_util_phys.f90:140) had a copy here, `icon_nwp_con_gust`. It is removed;
+   `icon_conv_gust` calls `icon_nwp_util_phys.nwp_con_gust` (same formula, scale and width) with this config's `positive_part_rel_width`.
+   One difference: at zero wind on both levels `clip_q` returns the argument itself; value and derivative are 0 there in both, because the derivative of the wind speed is 0.
 4. The SSO port's record D7 (`icon_sso.py:71-72`, `sso_cosmo/port/RULES.md:104, :118`: "interface x0.125 +
    ssolim not ported") is to point at `icon_sso_interface_post`. That edits an existing file's docstring: not done here.
 5. gw :219-231 (total precipitation rate, latitude) is not ported (vote Q3, codex dissenting): it only feeds a

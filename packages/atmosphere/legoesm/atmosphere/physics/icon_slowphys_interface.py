@@ -9,7 +9,8 @@ apply around three schemes that are converted elsewhere in this package:
   wind tendencies (:117-129) and its application (:180-205);
 * ``mo_nwp_cldcov_interface.f90`` (``nwp_cldcov``, ``nwp_cldcov_sanity_check``): the
   reset above ``kstart_moist`` (:229-240) and the total-water sanity check (:512-571);
-* ``mo_util_phys.f90`` ``nwp_con_gust`` (:140-154), called at conv :787.
+
+The convective gust called at conv :787 is :func:`.icon_nwp_util_phys.nwp_con_gust`.
 
 Every function is ICON's arithmetic in ICON's evaluation order.  With
 ``IconSlowphysConfig(**ICON_SLOWPHYS_HARD_LIMIT)`` (all widths 0), in fp64 on the CPU and with
@@ -112,9 +113,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+from legoesm.atmosphere.physics.icon_nwp_util_phys import IconNwpUtilPhysConfig, nwp_con_gust
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches, and_, clip_q, fmax_gf10, fmin_gf10, if_)
-from legoesm.core.profile_metrics import safe_sqrt_nan
 from legoesm.core.smooth import (
     max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width)
 
@@ -205,9 +206,6 @@ _T2M_SNOW_OFFSET_K = 1.5                    # :765
 _T2M_SNOW = _TMELT + _T2M_SNOW_OFFSET_K     # :765 (tmelt + 1.5), folded by the compiler
 _INWP_GSCP_SBM = 8                          # :721
 _KTYPE_PENETRATIVE = 1                      # :776
-
-# --- nwp_con_gust (mo_util_phys.f90:151) ---
-_CON_GUST_ALPHA = 0.6
 
 # --- nwp_gwdrag, SSO part (mo_nwp_gw_interface.f90) ---
 _SSO_LIMIT = 0.05                           # :124-126 [m/s2]
@@ -385,24 +383,16 @@ def icon_conv_rain_snow_split(rain_sfc, snow_sfc, temp, k950, t_2m, *,
     return rain_sfc + convfac * snow_sfc, (1.0 - convfac) * snow_sfc
 
 
-def icon_nwp_con_gust(u_850, u_950, v_850, v_950, *, cfg: IconSlowphysConfig = _DEFAULT):
-    """``mo_util_phys::nwp_con_gust``: 0.6 x the positive part of the 850 hPa minus
-    950 hPa wind speed (Bechtold and Bidlot 2009)."""
-    sw = _switches(cfg)
-    speed_850 = safe_sqrt_nan(u_850 * u_850 + v_850 * v_850)     # = SQRT; derivative 0 at zero wind
-    speed_950 = safe_sqrt_nan(u_950 * u_950 + v_950 * v_950)
-    shear = speed_850 - speed_950
-    return _CON_GUST_ALPHA * sw.pos(fmax_gf10(0.0, shear), shear, speed_850 + speed_950)
-
-
 def icon_conv_gust(u, v, k850, k950, ktype, z_ddspeed, *, cfg: IconSlowphysConfig = _DEFAULT):
     """conv :775-791: convective gust where convection is penetrative (``ktype == 1``),
     winds as the mean of level ``k`` and ``k - 1``, scaled by the downdraft speed."""
     def mean(a, k):
         return 0.5 * (_at_level(a, k) + _at_level(a, k - 1))
 
-    gust = (icon_nwp_con_gust(mean(u, k850), mean(u, k950), mean(v, k850), mean(v, k950), cfg=cfg)
-            * _min(_switches(cfg), 0.5 * z_ddspeed, 1.0))
+    sw = _switches(cfg)
+    gust = (nwp_con_gust(IconNwpUtilPhysConfig(positive_part_rel_width=cfg.positive_part_rel_width),
+                         mean(u, k850), mean(u, k950), mean(v, k850), mean(v, k950))
+            * _min(sw, 0.5 * z_ddspeed, 1.0))
     return jnp.where(ktype == _KTYPE_PENETRATIVE, gust, 0.0)
 
 

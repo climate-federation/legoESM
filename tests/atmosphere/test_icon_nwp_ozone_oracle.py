@@ -259,7 +259,7 @@ def test_time_blend_is_linear():
 # --- the static side and the edges of the domain ---
 
 def test_climatology_is_a_plausible_total_ozone_column():
-    kg_m2_per_du = 2.6867e20 / constants.N_A_icon * constants.M_gas_ecrad["o3"] * 1e-3
+    kg_m2_per_du = constants.DU_molec_m2 / constants.N_A_icon * constants.M_gas_ecrad["o3"] * 1e-3
     for irad in (7, 9, 79, 97, 10):
         for month in range(1, 13):
             du = oz.climatology_ozone_table(irad, 2, month, 15, 0, 0).sum(axis=1) / constants.g_icon / kg_m2_per_du
