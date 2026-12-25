@@ -10,7 +10,7 @@ ensemble mass flux. In a step, new clouds are drawn from a Poisson distribution 
 mean (number x area) / 2700 s x dt, and each cloud's mass flux from an exponential distribution. ICON has it off by default (`lstoch_deep = .FALSE.`) and
 refuses it on GPUs.
 
-Status: stage A done (compiled oracle, fixtures, controls, coverage). No JAX code yet. Nothing in the repository calls or uses these files.
+Status: stage A (compiled oracle, fixtures, controls, coverage) and stage B (hard-form JAX port, bitwise) done. The differentiable default is stage C. Nothing in the repository calls the port.
 
 ## Scope: the routine table
 
@@ -129,8 +129,54 @@ The trees are in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sd
 | T14 | clips (:250-260, :314-321) | no NaN | flux and number `max(x, 0)`; flux = 0 where `number <= eps`. All six `MAX` sites: `banked/minmax_sites.txt`; `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays -0.0 |
 | T15 | diagnostics (:263-267) | deep cells | `mfp = flux`; `clnum = number*area`, 0 below 0.1 |
 
+Two rules were found in stage B and are described there: T16 (subnormal numbers) and the float32 rounding of T13 beyond 2^24.
+
 Switches on traced state, for stage C: the counts themselves (T4 to T7), `number < eps .and. flux == 0`, `max(number*area, 1e-10)`, the cap, the two clips at 0, the removal of the flux at `number <= eps`,
 `clnum < 0.1`. Not traced: the convection type and the seed (integers), the range of cells.
+
+## The port (stage B)
+
+Module `packages/atmosphere/legoesm/atmosphere/physics/convection/icon_stoch_deep.py`: `icon_minstd_state`, `icon_minstd_uniform`, `icon_minstd_uniform_2d` (generator), `icon_poisson`,
+`icon_deep_stoch_sde`. Comparison `port/compare_port.py`, tests `tests/atmosphere/test_icon_stoch_deep_oracle.py`. The shallow scheme (`nwp_stoch_shallow_sde`, another branch) is to import the first four, not to
+port them again.
+
+Search before building (RULE 4), over `packages/*.py` and `src/*.py`: `git grep` for `def _?(f?nint|round_half|anint)` finds seven NINT helpers inside other schemes and `core.smooth.smooth_round(x, 0)`, which is used; for
+`deep_mean_mf|deep_mean_tau` nothing; for `poisson` as a random draw only `turbulence/clubb_mf.py` (other algorithm, other generator). `MAX` of gfortran 10.2: `icon_switches.fmax_gf10`, used. The hooks `_exp`, `_log` for glibc's functions
+follow the other ICON ports.
+
+Result, job 11942763 on 2a048c3261, x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+`35 cases, 179 arrays compared, 179 BITWISE, 0 differ, 0 wrong`. Every deep case runs twice: with the banked uniforms padded with NaN to 5120 (so an unread number that mattered would show), and with the 5120 numbers of the port's own
+generator for the banked seeds. Not compared: 9 cells outside `i_startidx..i_endidx`; `mfp` and `clnum` of 349 cells that are not deep (undefined in ICON, 0 in the port); two diagnostics of 26 cells, rule T16.
+
+As shipped (XLA's default flags, XLA's own exp and log), job 11942764: the 60 generator arrays and the 3 Poisson arrays are still bitwise, all drawn counts are ICON's, and the closure differs in the last bits: at most 1.4e-17 kg/m2/s
+in the flux, 1.03e-25 per m2 in the cloud number (1 of 11 cells of `deep_large`, 9.1e-13 clouds in the cell), 7.5e-9 kg/s in the mean flux per cloud (of 2e7).
+
+Every rule with its evidence. "Seen by": a one-operation change of the port (`MUTANTS` in `compare_port.py`) that the bank catches; all 23 are caught (jobs 11942766 to 11942769, exit status 4 or 1), six of them are tests.
+
+| rule | in the port | seen by | known failure conditions |
+|---|---|---|---|
+| T1 seeding | `icon_minstd_state`; two `optimization_barrier`s keep the order of the products | `seed_order` (24 of 60 arrays), `seed_nint` (57) | without the barriers XLA's default passes regroup the constants and 862 of the 5120 numbers of seed 20261224 become other numbers (job 11942385, first draft); needs float64 |
+| T2 next number | `icon_minstd_uniform` | `scale_division` (11 of 60) | needs float64 |
+| T3 lengths | slices of static size; elements ICON leaves undefined are not returned; a masked-out block returns NaN | `all_streams` (3 arrays, 6 lengths) | |
+| T4, T5 start of the table | first `while_loop` of `_poisson_one`; the branch `mean < 300` needs no code, the loop makes 0 steps for mean <= 300 | `table_start` (2 of 3), `log_order` (2) | outside G1 the port returns NaN |
+| T6 recurrence and its end | second `while_loop`, no table | `table_order` (2), `table_end` (1) | |
+| T7 bisection | the walk stops at the first `limit(i+1) > u`; the same count because the limits never decrease (p >= 0 for mean >= 0; for a negative mean the table has one step) | `tie` (2) | |
+| T8 rates | `birth_mean`, `death_mean`, `mean_m` | `birth_rate_order`, `death_rate_order`, `clouds_floor` (2 of 10 each) | |
+| T9 single-precision .9 | `_ONE_CLOUD` | `one_cloud_double` (6 of 10) | |
+| T10 no clouds yet | `empty` | `empty_by_number`, `empty_tie` (2 of 10 each) | T16 |
+| T11 cap | `total > n_u`; `n_u` = length of `u`, 5120 in ICON, 626 to 5120 accepted; an `optimization_barrier` keeps the division by K | `cap_offset` (2 of 10); counts recomputed in three tests | without the barrier XLA's default passes multiply by 1/K and the ceiling turns that rounding into a whole cloud: 7 of 5121 pairs of counts for K = 5120, e.g. 50 births and 5994 deaths (job 11942755; none with the barrier, job 11942771). Beyond 10240 needed numbers both counts can become negative, and a negative count of deaths ADDS clouds (`deep_large`: 100 births and 12000 deaths expected leave -100 and -4073, and 54000 clouds become 57973; 12000 births and 100 deaths expected leave -4737 births, and 450 clouds become 0): ICON does this, the port follows. With K numbers the cap leaves at most K - 100 + 625/K births (K - 75 drawn, no deaths): never more than ICON's 5020, and never more than K - 100 for K > 625; below that births would find no number, hence the lower bound 626 (test `test_every_capped_birth_has_a_number`) |
+| T12 flux of each cloud | `lax.scan` over all numbers with masks, in the order of k | `first_flux`, `flux_order`, `cap_no_negative` (6 of 10 each) | a masked sum would add in another order |
+| T13 cloud number | the difference goes through float32, and so do the two counts in the output (:273-274) | `number_order` (6 of 10); beyond 2^24: below | |
+| T14 clips | `fmax_gf10(0.0, x)`, `number <= eps` | `number_tie` (6 of 10), `max_zero_sign` (4 of 6) | |
+| T15 diagnostics | `cell_clouds`, `mass_flux` | `diag_tie` (2 of 10) | |
+| T16 subnormal numbers | none | the 26 cells of `deep_edges` with an ensemble flux of 5e-324 kg/m2/s | XLA on x86 reads them as 0. In a cell with less than 0.9 clouds the port then takes ICON's branch for an empty cell (:124): expected deaths and mean flux per cloud are those of an ensemble without flux, and the drawn deaths, hence the state, can differ (in none of the 26 cells, which have dt = 1 s). The comparison uses that formula for these two diagnostics; state, `mfp`, `clnum` and the seven other diagnostics of these cells are ICON's bit for bit |
+
+T13 beyond 2^24 clouds (not in the bank): job 11942499 runs ICON's compiled routine (library of oracle job 11942232) and the port on 8 cells of 1 m2 with 332701 to 339701 expected deaths, seeds 1000 to 1007 (repeated on 2a048c3261 by job 11942771). All 8 cloud numbers and counts are equal; in 4 of them
+(seeds 1001, 1003, 1004, 1007) the exact difference of the counts is odd, and without the rounding the number would be one cloud off. Seed 1001 is a test.
+
+What the port does where ICON is undefined or has a host around it: a Poisson mean outside G1 gives a NaN count, and NaN cloud number and flux (ICON: endless loop, or a table of undefined size); seed -2^31 is
+defined (G2: the absolute value is taken in float64); G4: the cell's own numbers are read; no column range; ICON's message about the limit of 5000 clouds (:218) is not printed. Everything is computed in float64; without `jax_enable_x64` the
+functions refuse. The state comes back in the type it had. The drawn counts are constants for the gradient until stage C.
 
 ## UNCOVERED
 
@@ -173,7 +219,35 @@ Settled together with the check of the harness (prompts `reviewA_codex.md`, `rev
 
 (C1 to C3: second round of the check, `reviewA2_codex.out` and `reviewA2_glm.answer.txt`.)
 
-UNASKED: none known. There is no tolerance in this stage: every comparison is bitwise.
+Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`, codex job 11942454 `voteB_codex.out`, GLM `voteB_glm.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 one module for generator, Poisson draw and closure | A | A | A | A |
+| B2 `u[..., K]`, the cap follows K | A | A, K > 5120 refused | A | A, then C1 |
+| B3 no column range | A | A | A | A |
+| B4 `mfp`, `clnum` 0 where not deep | A | A | A | A |
+| B5 G4: the cell's own numbers | A | A | A | A |
+| B6 the clouds are added one by one with `lax.scan` | A | A | A | A |
+| B7 a walk up the table instead of table and bisection; no code for the branch mean < 300 | A | A | A | A |
+| B8 NaN outside G1 | A | A | A | A |
+| B9 float64, refusal without x64, result in the type of the state | A | A, refusal also in the uniform functions | integers and float32 parameters must not change the result | A with both |
+| B10 NINT from `smooth_round(x, 0)`; seed -2^31 defined | A | A | A | A |
+| B11 counts constant for the gradient in this stage | A | A | A | A |
+| B12 no code against XLA's flush of subnormal numbers | A | A | check these cells too | codex's form (T16) |
+| B13 two config fields, the rest module constants | A | A | A | A |
+| B14 NaN for a masked-out block | A | A | A | A |
+| B15 no message at the cap | A | A | A | A |
+| B16 tests as listed in the prompt, all comparisons exact | A | A | default flags for all Poisson cases, exact cap counts | A with both |
+| C1 `u` holds 626 to 5120 numbers per cell, else an error (first 101; codex found the lower bound, T11) | A | pending | A | A |
+| C2 outputs in the type `result_type(number, flux, 0.0)` | A | pending | A, test all-integer states | A with the test |
+| C3 the two diagnostics of T16 are compared with the formula of an ensemble without flux | A | pending | A, say that the state can differ too | A with codex's words |
+| C4 single-precision `FLOAT`, test with ICON's numbers for seed 1001 | A | pending | A | A |
+| C5 a seed that is not an integer is not refused | A | pending | A | A |
+| C6 numbers used in the tests: exact comparisons only; bad Poisson means nan, +-inf, -0.951, -1, 1.08e8; `u` of 626, 700 and 5120 numbers; cells of 1, 1e10, 1e11, 1e12 m2; bulk flux 0.1 and 0.06 kg/m2/s for the cap; the exact number of arrays each mutant changes | A | pending | A | A |
+| C7 float output counts; the formula of C3 for deep cells only; test at 1e-9 clouds per m2; the barrier in the cap | A | pending | A | A |
+
+UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
 ## Review record
 
@@ -216,27 +290,61 @@ Second round, both on c177b344d9. GLM (`reviewA2_glm.answer.txt`): SHIP. codex (
 Third round, both on 9f3838c048: codex SHIP (job 11942258, `reviewA3_codex.out`), GLM SHIP (`reviewA3_glm.answer.txt`). One NIT from both, corrected afterwards: point 6 of the handoff said that the
 single-precision table "never ends"; its stopping test (:269-275) is never met and ICON runs past the end of the table.
 
+Check of the hard port, stage B, first round on dc80226a55: codex FIX (job 11942454), GLM FIX.
+
+| finding | by | what was done |
+|---|---|---|
+| BUG: with an integer state the outputs were cut to integers | codex | type rule C2, test |
+| BUG: float32 parameters gave a float32 denominator; float32 generator state was not promoted; the uniform functions had no refusal without x64 | codex, GLM | all promoted, refusal, tests |
+| BUG: `FLOAT` of :249 rounds beyond 2^24 clouds | codex | cast, T13; confirmed with ICON's compiled routine |
+| RISK: cells with a subnormal flux were not compared | codex | T16 |
+| RISK: default-flag test covered one Poisson case, the cap test accepted zero counts | codex | all cases; counts recomputed |
+| RISK: `jnp.vectorize` builds one loop per cell | GLM | refuted: 2 loops for 1, 1000 and 100000 cells (job 11942633) |
+| RISK: a `u` longer than 5120 raised the cap above ICON's | GLM | refused (C1) |
+| RISK: `u` padded with NaN gives NaN where numbers are read | GLM | that is what the padding is for; the docstring says that every element must hold a number |
+| NIT: operand order of `MAX(number*area, 1e-10)` | GLM | refuted with `banked/minmax_sites.txt`: `x > 1e-10 ? x : 1e-10` there, `0 > x ? 0 : x` at the five others |
+| NIT: docstrings (first dying cloud after the cap, subnormal numbers, bound of G1, length of the result) | codex, GLM | corrected |
+| NIT: a subnormal cloud number or bulk flux could differ too | GLM | no fixture has one; same cause as T16 |
+
+Later rounds, findings and answers (codex round 2 on 433f39be4c, job 11942634; round 3 on 053489a511, job 11942669; round 4 on bc92d6f0f3, job 11942702; round 5 on bafb753c91, job 11942746: SHIP with one risk, which was confirmed). GLM's second
+answer, on 2a048c3261, was still in the queue when this was written.
+
+| finding | by | what was done |
+|---|---|---|
+| BUG: the counts in the output are `FLOAT` too (:273-274) | codex 2 | rounded; confirmed with ICON's routine (seed 1001: -21034396, drawn and capped -21034395) |
+| RISK: the formula for the two diagnostics of T16 replaced ICON's values in cells that are not deep | codex 2 | deep cells only |
+| NIT: the test of float32 parameters could not fail with dt = 0 | codex 2 | dt = 600 s, expected births compared |
+| BUG: with a short `u` the cap can leave births without a number | codex 3 | T11: at least 626 numbers; test over 0 to 3 K births |
+| BUG: that test of float32 parameters then ran outside G1 and compared NaN with NaN | codex 4 | 1e-9 clouds per m2, outputs must be finite; an all-integer state is tested |
+| RISK: a subnormal flux can change the drawn deaths too | codex 4 | said in T16 and in the docstring |
+| RISK: default flags change the division in the cap | codex 5 | confirmed and closed with a barrier (T11), test under the flags of the test process |
+| NIT: RULES.md was not up to date | codex 5 | this text |
+
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
-(`push.sh` commits, pushes and moves the job tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
+(`push.sh` commits, pushes and moves the job tree; `cmp.sh` the comparison; `tst.sh` the tests; `mut.sh` all mutants; `oracle.sh` the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A is done; oracle job 11942232 on 22d81f2f38 ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
+Stage A: oracle job 11942232 on 22d81f2f38 ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11942763 `179 arrays compared, 179 BITWISE, 0 differ, 0 wrong`; tests job 11942765 `17 passed`; the same with numpy's AVX-512 loops
+off, job 11942770 `17 passed`; all on 2a048c3261. Later commits change this file only.
 
-Next, stage B (hard port). To settle by vote first:
-1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`; the MINSTD generator and the Poisson draw in the same file or apart.
-2. Interface: the scheme takes `u` with shape `[..., 5120]` (or fewer, with a stated largest count); the seed enters only through the ported generator. The bank holds u as far as each case reads it; pad with
-   any number.
-3. G4: with a complete `u` the port gives the result ICON gives behind a cell with the same seed. `deep_few_deaths` is bitwise only with that reading, for every cell.
-4. What `mfp` and `clnum` are where the cell is not deep (undefined in ICON; its caller presets the perturbed flux with 0, `mo_cumaster.f90:1270-1273`).
-5. The two sums over clouds must run in the order of k (T12): a scan over 5020 draws, not a masked `sum`, for the bitwise form.
-6. float32: the generator needs x64 (G3), and so does the Poisson draw as ICON writes it: in single precision `exp(-mean)` is 0 from a mean of about 104 on, every later term is 0 too, the stopping test (:269-275) is never met and ICON would run past the end of the table.
-   What the port does in float32 is a choice to vote.
-Stage C (decided in the scope vote: draws are constants for the gradient; the counts need a differentiable form with fixed uniforms, designed by vote, with its effect on mean and variance of
-the ensemble stated). The switches are listed after the translation rules.
+Next, stage C:
+1. The differentiable count, designed by a vote (coordinator's note in SCOUT.json): draws are constants for the gradient, the counts need a smooth form with fixed uniforms (for example a smoothed inverse of the distribution function); state what it does to
+   mean and variance of the ensemble. The branch `nwp_stoch_shallow_sde` is told to use the same count: keep it a public function of this module.
+2. With counts that are not whole numbers the masks of T12 need a smooth form too (a partial last cloud).
+3. The other switches on traced state: list after the translation rules. The hard form above must stay reachable (`ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT` or a shorter name, by vote) and bitwise.
+4. For the gradient every element of `u` must be a number below 1 (an unread NaN passes the hard form, but not the derivative with respect to the mean flux per cloud; not tested).
+5. `__physics_contract__`, `__param_spec__` (register after `legoesm.atmosphere.physics.convection.config`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on
+   2a048c3261, job 11942782: `3 failed, 15648 passed, 4 skipped`; the three are the missing contract, the missing parameter spec (both stage C) and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names two files of
+   other schemes and is red on main.
+6. Cost: `lax.scan` over 5120 numbers and arrays of 5120 float64 per cell (41 kB per cell and array) in the hard form; 10000 cells take 0.32 s per call on 4 CPUs (job 11942771). A shorter `u` is allowed.
 
 OPEN FOR COORDINATOR
 - ICON defect G4 (left-over uniforms). It needs more than 5020 births and deaths per cell and step, about 1e4 clouds per cell, so it matters only for cells far larger than any ICON grid.
+- ICON's cap (:207-219) beyond 10240 needed numbers: both counts can become negative; a negative count of deaths adds clouds, a negative count of births removes them (`deep_large`:
+  12000 expected births leave no cloud at all). Same regime as G4. The port follows ICON.
 - ICON's comments promise a decaying ensemble in cells that are not deep; the code freezes it. The port follows the code.
 - If the scheme is ever wired: the host's seed (`mo_nwp_conv_interface.f90:398-401`) uses hour, minute and day of the month but neither month nor year, so every month repeats the same random numbers in a cell
   (read from the code, not run). ICON multiplies the longitude in radians by 1.08e8.
+- The generator and the Poisson draw need float64 (`jax_enable_x64`).
