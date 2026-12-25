@@ -314,7 +314,6 @@ def cam6_ridge_gwd(
         raise ValueError(
             f"cam6_ridge: ridges has shape {ridges.shape}; expected "
             f"(ncol, >= n_rdg = {config.n_rdg}, 5).")
-    # a traced fr_c (calibration) is bounded by its transform, not checked here
     if isinstance(config.fr_c, (int, float)) and not config.fr_c <= 1.0:
         raise ValueError(f"cam6_ridge: fr_c must be <= 1 (CAM gw_rdg_readnl), got {config.fr_c!r}")
     for _w in ("umcfac_abs_width", "umcfac_sign_width", "taumin_ramp_width"):
