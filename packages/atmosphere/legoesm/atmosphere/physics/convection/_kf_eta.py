@@ -137,8 +137,8 @@ KF_SWITCHES = {
     "D2": ("D", "hard", "DTRH three-way split on RHLCL"),
     "D3": ("D", "smooth", "WLCL = 1 unless DTTOT > 1e-4"),
     "D4": ("D", "smooth", "entrainment selection cold / vb / tiny (ee2, ud2, eqfrc)"),
-    "D5": ("D", "hard", "shear sign SHSIGN"),
-    "D6": ("D", "hard", "RCBH polynomial / constant splice at CBH 3 and 25 kft"),
+    "D5": ("D", "smooth", "shear sign SHSIGN"),
+    "D6": ("D", "smooth", "RCBH polynomial / constant splice at CBH 3 and 25 kft"),
     "D7a": ("D", "smooth", "TPMIX2 saturated / enough condensate / dry branches"),
     "D7b": ("D", "smooth", "CONDLOAD g1 < 0 set to 0"),
     "D7c": ("D", "hard", "CONDLOAD mean vertical velocity zero guard"),
@@ -494,6 +494,8 @@ class KFSmoothing(NamedTuple):
     omg_upwind_width_pas: float
     pef_clip_width: float
     pefcbh_cap_width: float
+    shear_sign_width_ms: float
+    cbh_splice_width_kft: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -551,7 +553,8 @@ def validate_kf_smoothing(sm: KFSmoothing) -> None:
                      ("top_stop_wtw_width_m2s2", 2.0 * _WTW_STOP),
                      ("top_stop_umf_width_kgs", 2.0 * (_UMF_DETR_MIN - _CONT_HI_KGS)),
                      ("nodd_tder_width_kgs", 2.0 * _TDER_MIN),
-                     ("closure_ainc_tol_width", _AINC_TOL), ("closure_ainc_width", 1.0)):
+                     ("closure_ainc_tol_width", _AINC_TOL), ("closure_ainc_width", 1.0),
+                     ("cbh_splice_width_kft", 2.0)):
         if getattr(sm, name) > hi:  # kfsw: S
             raise ValueError(f"KFSmoothing.{name} must be 0 or in (0, {hi}]; "
                              f"got {getattr(sm, name)!r}")  # kfsw: S
@@ -998,6 +1001,35 @@ def _clip_inside_c1(x, lo, hi, w):
     if w:  # kfsw: S
         return _cap_c1(-_cap_c1(-x, -lo, w), hi, w)
     return jnp.minimum(jnp.maximum(x, lo), hi)  # kfsw: E13
+
+
+def _shear_sign(speed_difference, w):
+    """D5: -1 at equality and below, +1 above (a jump of 2); C2 blend if w > 0.
+
+    This is the SPEED difference, not the magnitude of the vector shear.
+    Equal speeds can have finite vector shear, so the signed shear can jump.
+    """
+    if w:  # kfsw: S
+        return 2.0 * _step_c2(speed_difference, w) - 1.0
+    return jnp.where(speed_difference > 0.0, 1.0, -1.0)  # kfsw: D5
+
+
+def _rcbh(cbh, w):
+    """D6: original CBH polynomial / constant splices, or centred C2 blends.
+
+    cbh and full band width w are in kft. Width zero retains both strict
+    comparisons and the polynomial's original evaluation order. Width <= 2
+    keeps the polynomial continuations inside [2, 26] kft where positive.
+    """
+    poly = _RCBH_C0 + cbh * (_RCBH_C1 + cbh * (_RCBH_C2 + cbh * (
+        _RCBH_C3 + cbh * (_RCBH_C4 - cbh * _RCBH_C5))))
+    if w:  # kfsw: S
+        low = _step_c2(cbh - _CBH_LOW, w)
+        high = _step_c2(cbh - _CBH_HIGH, w)
+        r = (1.0 - low) * _RCBH_LOW + low * poly
+        return (1.0 - high) * r + high * _RCBH_HIGH
+    r = jnp.where(cbh < _CBH_LOW, _RCBH_LOW, poly)  # kfsw: D6
+    return jnp.where(cbh > _CBH_HIGH, _RCBH_HIGH, r)  # kfsw: D6
 
 
 def _gather_at_height(f, Z0, z, kk, valid, LC, w):
@@ -2095,7 +2127,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     TIMEC = jnp.where(sh, _TIMEC_SHALLOW_S, TIMEC)  # kfsw: B1
     NIC = _nint(TIMEC / dt)  # kfsw: C-NIC
     TIMEC = NIC.astype(dtype) * dt  # kfsw: C-NIC
-    SHSIGN = jnp.where(WS_LTOP > WS_KLCL, 1.0, -1.0)  # kfsw: D5
+    SHSIGN = _shear_sign(WS_LTOP - WS_KLCL, sm.shear_sign_width_ms)
     du = U_T - U0[KLCL]  # kfsw: C-KLCL
     dv = V_T - V0[KLCL]  # kfsw: C-KLCL
     VWS = du * du + dv * dv
@@ -2104,10 +2136,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     PEF = _PEF_C0 + VWS * (_PEF_C1 + VWS * (_PEF_C2 - VWS * _PEF_C3))
     PEF = _clip_inside_c1(PEF, _PEF_MIN, _PEF_MAX, sm.pef_clip_width)
     CBH = (sc["ZLCL"] - Z0[1]) * _CBH_FT_PER_M
-    RCBH = jnp.where(CBH < _CBH_LOW, _RCBH_LOW,
-                     _RCBH_C0 + CBH * (_RCBH_C1 + CBH * (_RCBH_C2 + CBH * (
-                         _RCBH_C3 + CBH * (_RCBH_C4 - CBH * _RCBH_C5)))))  # kfsw: D6
-    RCBH = jnp.where(CBH > _CBH_HIGH, _RCBH_HIGH, RCBH)  # kfsw: D6
+    RCBH = _rcbh(CBH, sm.cbh_splice_width_kft)
     PEFCBH = _cap_c1(1.0 / (1.0 + RCBH), _PEFCBH_MAX, sm.pefcbh_cap_width)
     PEFF = 0.5 * (PEF + PEFCBH)
 
@@ -2760,6 +2789,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
         tu=fin(TU)[sl], qu=fin(QU)[sl], qliq=fin(QLIQ)[sl], qice=fin(QICE)[sl],
         pptliq=fin(PPTLIQ)[sl], pptice=fin(PPTICE)[sl], tg=fin(TGf)[sl], qg=fin(QG)[sl],
         eqfrc=fin(EQFRC)[sl], ems=EMS[sl],
+        shear_speed_difference=fin(WS_LTOP - WS_KLCL), cbh_kft=fin(CBH), peff=fin(PEFF),
         ltop=jnp.where(fired, LTOP, 0), let=jnp.where(fired, LET, 0),
         abe=fin(sc["ABE"]), vmflcl=fin(VMFLCL), ainc=fin(AINC), timec=fin(TIMECf),
         ncount=jnp.where(fired, C["NCOUNT"], 0), fabe=fin(C["FABE"]), tder=fin(TDER),

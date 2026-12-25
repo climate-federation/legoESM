@@ -270,6 +270,8 @@ __param_spec__ = {
             "wrf_closure_dabe_width_jkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_omg_upwind_width_pas": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_shear_sign_width_ms": "numerics: RULE 5 D5 speed-sign blend width (#2280)",
+            "wrf_cbh_splice_width_kft": "numerics: RULE 5 D6 cloud-base splice width (#2280)",
             "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
@@ -1076,6 +1078,8 @@ class KainFritschConfig(NamedTuple):
     wrf_omg_upwind_width_pas: float = 1.0e-3
     wrf_pef_clip_width: float = 0.02
     wrf_pefcbh_cap_width: float = 0.02
+    wrf_shear_sign_width_ms: float = 0.1  # full C2 band in speed difference
+    wrf_cbh_splice_width_kft: float = 0.1  # full C2 band at 3 and 25 kft; <= 2
 
 
 class EmanuelConfig(NamedTuple):
