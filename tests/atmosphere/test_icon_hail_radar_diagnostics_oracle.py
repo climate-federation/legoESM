@@ -95,6 +95,7 @@ def test_echo_top_half_way_between_two_levels():
     missing = jnp.full((2, 1), -999.0)
     for echo_top, x, middle in ((hrd.icon_compute_field_echotopinm, height, 5e3), (hrd.icon_compute_field_echotop, pres, 6e4)):
         got = echo_top(z, x, missing, dbz)
+        assert got.shape == (2, 1)
         np.testing.assert_allclose(got[0], middle, rtol=1e-12)
         assert got[1, 0] == -999.0                   # no echo: the stored value stays
     # stored values: the higher echo top wins
