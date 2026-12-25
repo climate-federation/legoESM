@@ -349,7 +349,7 @@ Check B2, of the difference, `08680c4b98`: codex (job 11942798) **SHIP**, all fi
 Check B3, of the difference and the two refutations, `0385511516`: codex (job 11942911) **SHIP**, GLM (`reviewB3_glm.out`) **SHIP**; both agree with the refutations, nothing new. The port and its tools have not changed since.
 
 Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_form]` took a local variable `g` of the spline for gravity; renamed.
-`test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main already (brief, section 10). `test_physics_scheme_has_valid_contract` stays red until stage C writes the contract.
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` fails in two DCMIP files that come from the branch's old base `73fadbb1b3`; main has replaced those lines since (`02d0f971c6`). The same failure in all later jobs. `test_physics_scheme_has_valid_contract` stays red until stage C writes the contract.
 
 ### Jobs of stage B
 
@@ -478,13 +478,13 @@ their programs have been the same since `5b9362325b`, apart from one comment and
 | 11943099 | `3e9002feec` | the gap table: `RESULT gap all_default phnlte: 46 columns, largest 5.354e-01 in heat_tops column 33` |
 | 11943224, 11943922 | `82dd54bb86`, `5b9362325b` | the numbers behind the tolerances; the first run looked at the wrong end of the far-infrared weight in one of the seven columns, the second at each switch, with the same largest numbers |
 | 11943294, 11943295 | `64e39d1ea6` | smooth tests `84 passed`, hard-limit tests `8 passed` |
-| 11943296, 11943297 | `64e39d1ea6` | the rule checks of the brief: `1 failed, 15652 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main too; bounds, parameter records and collector: `168 passed` |
+| 11943296, 11943297 | `64e39d1ea6` | the rule checks of the brief: `1 failed, 15652 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the old base; bounds, parameter records and collector: `168 passed` |
 | 11943720 | `c22a0c3d7c` | planted faults: `RESULT NOT ALL AS EXPECTED`, four tests with O2 and N2 passed without the guard in `intp_with_coeffs`, which was removed for that reason |
 | 11943724 | `c22a0c3d7c` | the gap of `limiter_rel_width` by weight: S1 5.2e-3, S2 4.2e-3 K/day |
 | 11943815 to 11943819 | `eb7f48af99` | planted faults: `RESULT every fault is noticed`; smooth tests `88 passed`; hard-limit tests `8 passed`; `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped largest `escape: h 2.4e-15`; ruff `All checks passed!` |
 | 11943875 | `5b9362325b` | planted faults: `RESULT every fault is noticed` (23 faults, 4 wider defaults) |
 | 11943877, 11943882 | `5b9362325b` | both test files: `96 passed`; the same with numpy's AVX-512 loops off (INDICATOR 0.350248): `96 passed` |
-| 11943879, 11943880 | `5b9362325b` | rule checks of the brief, bounds and collector: `1 failed, 15709 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]` (on main too); `tests/atmosphere` collects without an error |
+| 11943879, 11943880 | `5b9362325b` | rule checks of the brief, bounds and collector: `1 failed, 15709 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the old base; `tests/atmosphere` collects without an error |
 | 11943996, 11943997 | `69e0f3bb8e` | the last run of the tests: smooth `88 passed`, hard limit `8 passed` |
 
 ## Stage D: review of the whole branch
@@ -532,14 +532,22 @@ Check D2, of the difference since D1, `44c8c456f4`: codex (job 11944952) **FIX**
 
 | finding | answer |
 |---|---|
-| codex 1 (BUG) equal CO2 columns: a column that increases strictly downward is not enough, a model top whose own column is exactly the tabulated one of x = 16.5 has equal columns at all grid points above it; guard the logarithm and the inactive spline, and word the precondition for the interpolated column | the precondition is worded so now. The guard was measured (job 11945048, model tops at x = 10 and 9 with exactly that column): with it the same inputs have NaN derivatives as without, because the splines of the pairs whose signs differ are used there and give NaN for log 0, as ICON's do (heating at x = 10 is NaN). So no guard. With the column 1e-6 larger everything is finite. In the 128 columns of ten `heat_*` cases no two such points are nearer than 13.9 % of the column, in both precisions |
+| codex 1 (BUG) equal CO2 columns: a column that increases strictly downward is not enough, a model top whose own column is exactly the tabulated one of x = 16.5 has equal columns at all grid points above it; guard the logarithm and the inactive spline, and word the precondition for the interpolated column | the precondition is worded so now. The guard was measured (job 11945048, model tops at x = 10 and 9 with exactly that column): with it the same inputs have NaN derivatives as without, because the splines of the pairs whose signs differ are used there and give NaN for log 0, as ICON's do (heating at x = 10 is NaN). So no guard. With the column 1e-6 larger everything is finite. In the 128 columns of ten `heat_*` cases no two points that the matrix formula pairs are nearer than 13.9 % of the column (double precision, and single precision with the logarithms rounded to it) |
 | codex 2 (NIT) the new test compared with `assert_array_equal`, which takes 0 for -0 and NaN for NaN | compares bytes, and the heating must be finite |
+
+Check D3, of the difference since D2 and of the text of the pull request, `b2d03617bf`: codex (job 11945198) **FIX** for two sentences of this file; module and tests settled. GLM was asked on the next commit only.
+
+| finding | answer |
+|---|---|
+| codex 1 (RISK) "no two such points are nearer than 13.9 %": the probe compared only the pairs of the matrix formula, and took the logarithms in double precision | true, said above |
+| codex 2 (NIT) the failing rule check does not fail on main any more | true, corrected in all places |
+| codex 3 to 5 (RISK, NIT) three sentences of the pull request | corrected there |
 
 ### Jobs of stage D
 
 | job | commit | decisive lines |
 |---|---|---|
-| 11944082 to 11944087 | `81b61b25ba` | before the review: `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `22/22 noticed`; hard limit `8 passed`; smooth `88 passed`; rule checks `1 failed, 18613 passed, 3225 skipped` (`test_no_canonical_formula_reimpl[exner_potential_temperature]`, on main too) and `503 passed`; numpy's AVX-512 loops off (INDICATOR 0.350248) `96 passed`; `tests/atmosphere` collects without an error |
+| 11944082 to 11944087 | `81b61b25ba` | before the review: `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `22/22 noticed`; hard limit `8 passed`; smooth `88 passed`; rule checks `1 failed, 18613 passed, 3225 skipped` (`test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the old base) and `503 passed`; numpy's AVX-512 loops off (INDICATOR 0.350248) `96 passed`; `tests/atmosphere` collects without an error |
 | 11944552 | `521505293f` | `RESULT hard port: 22 cases, 77/77 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15` |
 | 11944553 | `521505293f` | `RESULT fresh inputs: 5 draws of 21 cases, 6945 rows, 200/200 arrays bitwise; control: 200/200 moved arrays seen` |
 | 11944554 | `521505293f` | both test files: `98 passed` |
@@ -547,7 +555,8 @@ Check D2, of the difference since D1, `44c8c456f4`: codex (job 11944952) **FIX**
 | 11944941 | `44c8c456f4` | the comparison again: `77/77 arrays bitwise`, `22/22 noticed`; as shipped: largest `escape: h 2.4e-15` |
 | 11944942 | `44c8c456f4` | fresh inputs again: `200/200 arrays bitwise; control: 200/200` |
 | 11944943, 11944946, 11944947 | `44c8c456f4` | both test files: `98 passed`; with numpy's AVX-512 loops off (INDICATOR 0.350248) `98 passed`; the same with XLA code for AVX2 `98 passed` |
-| 11944944, 11944945 | `44c8c456f4` | rule checks: `1 failed, 15211 passed, 4 skipped` (`exner_potential_temperature`, on main too); contracts, parameter records, dispatch, bounds, collector: `498 passed` |
+| 11945048 | `44c8c456f4` | model tops at x = 10 and 9 whose own CO2 column is exactly the tabulated one: `NaN heating at x = [10.]` and `[]`, derivatives NaN with and without the two guards; column 1e-6 larger: none |
+| 11944944, 11944945 | `44c8c456f4` | rule checks: `1 failed, 15211 passed, 4 skipped` (`exner_potential_temperature`, from the old base); contracts, parameter records, dispatch, bounds, collector: `498 passed` |
 
 After `521505293f` only the module's docstring, two tests, one printed line of `fresh_columns.py` and this file changed. The runs on the last head are named in the pull request.
 
