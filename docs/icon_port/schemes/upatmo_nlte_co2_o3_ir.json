@@ -110,7 +110,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "radiation/icon_upatmo_nlte.py intp_coeffs; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); 0-based index; nodes and clamped ends exact: value continuous, slope jumps; check_grads at the default through icon_nlte_heating"
+   "note": "radiation/icon_upatmo_nlte.py intp_coeffs; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); 0-based index; factor and index jump at a node, the value intp_with_coeffs makes of them is continuous; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",

@@ -1,6 +1,6 @@
 # ICON non-LTE infrared cooling by CO2 and O3, near-infrared heating by CO2 - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A and B done** (compiled oracle, banked fixtures, controls; hard-form JAX port, bitwise). No smooth default yet (stage C). Not wired to any model.
+Status: **stages A, B and C done** (compiled oracle, banked fixtures, controls; JAX port, bitwise in its hard limit; smooth differentiable default with recorded gaps). Not wired to any model.
 
 Said of the oracle builds, "bitwise" means equal bytes, without any condition.
 
@@ -53,18 +53,18 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
 | file | role |
 |---|---|
 | `oracle_wrapper.f90` | BIND(C) entries, one per routine; no arithmetic |
-| `fixtures.py` | the inputs of the 20 cases (numpy only) |
+| `fixtures.py` | the inputs of the 22 cases (numpy only) |
 | `run_oracle.py` | `fixtures`, `replay`, `compare`, `r8`, `literals`, `undefined`, `uncovered` |
 | `scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` | builds and runs everything (about 2 minutes); ends with `ORACLE_JOB_DONE` only if no gate failed |
-| `banked/` | 20 `<case>.npz` (`in_*`, `out_*`), `manifest.txt`, `census.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `r8.txt`, `undefined.txt` |
+| `banked/` | 22 `<case>.npz` (`in_*`, `out_*`), `manifest.txt`, `census.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `r8.txt`, `undefined.txt` |
 
 | build | what | result against `oracle` |
 |---|---|---|
 | `oracle` | `-O0 -ffp-contract=off`; ICON's file with line 58 changed from `PRIVATE` to `PUBLIC` (8 of the 12 routines and all tables are private) | writes the fixtures |
-| `vrb` | ICON's file byte for byte; only its public routines can be called (`nlte_std_co2`, `nlte_set_co2_pre`, `nlte_set_co2`, `nlte_heating`) | the 11 `nlte_heating` cases bitwise (191 arrays); they run all other routines too, `intp_spl` and `nlte_nir` included |
+| `vrb` | ICON's file byte for byte; only its public routines can be called (`nlte_std_co2`, `nlte_set_co2_pre`, `nlte_set_co2`, `nlte_heating`) | the 12 `nlte_heating` cases bitwise (209 arrays); they run all other routines too, `intp_spl` and `nlte_nir` included |
 | `r8w` | everything except the scheme's file with `-fdefault-real-8` | the library file is identical, so the results are: the harness holds no default-real number |
 | `r8` | everything with `-fdefault-real-8` | **differs**, see H1 |
-| `cov`, `chk` | `--coverage`; `-fcheck=all -finit-real=snan -finit-integer=-2147483648` | bitwise (304 arrays); no out-of-bounds read, and no result changes when local variables start as NaN |
+| `cov`, `chk` | `--coverage`; `-fcheck=all -finit-real=snan -finit-integer=-2147483648` | bitwise (330 arrays); no out-of-bounds read, and no result changes when local variables start as NaN |
 
 - **H1 tables in single precision.** Nearly all table values are written without a kind (`2.699726e+11`) and stored in `REAL(wp)`: gfortran rounds them to
   single precision first. None of ICON's own build settings promotes them (`grep -rnE "default-real|freal-4|-r8|real-size|-s real64" config configure`: no hit), so
@@ -97,6 +97,8 @@ a second one at 13.2; atomic oxygen growing towards the top; molar mass and heat
 | `matrix`, `recurrence` | 24 | profiles on the scheme's own grids, coefficients from ICON's `nlte_set_co2` |
 | `escape` | 24 x 12 | above x = 16.5 |
 | `nir` | 24 x 60 | cosine of the zenith angle 1 to 1e-12, 0, -0.3 (the routine itself does not test it); random incoming heating rate |
+| `nir_bands` | 2 x 60 | like `nir`; one level at x = 1.995 and one at 14.005 (added in stage C, vote C7) |
+| `heat_bands` | 7 x 60 | one level, the model top or the cosine inside each smoothing band of the port's default: x = 9.2566, 10.566, 2.75375, 3.49775, 14.005; top at 16.495; cosine 5e-4 (the others 0.6) (vote C7) |
 | `heat_deep` | 20 x 90 | tops at x = 17 to 21 (about 125 to 160 km): every regime in one column; day, night, cosine 0, -0, +-1e-9 |
 | `heat_tops` | 42 x 48 | one column per model top: at each of the 8 thresholds, one unit in the last place beside it, and between |
 | `heat_nodes` | 10 x 72 | a level on every node of the grids from x = 2 up (bit for bit); all thresholds missed by one unit; `x = xonefir`; one level in the matrix range |
@@ -121,7 +123,7 @@ The `chk` build stops in all three (`banked/undefined.txt`); the ordinary build 
 | zero CO2 around x >= 9.25 | log(0), then NaN as the argument of `intp_lin`: `MAXLOC` finds nothing and `yn(0)` is read (:2261-2262) |
 
 Both gaps need levels more than three scale heights (about 20 km) apart. A NaN pressure ends the same way or switches a whole part off, depending on the level; not banked either.
-What the port does in these cases is a choice of stage B.
+What the port does in these cases was voted in stage B (B4, B5, B16).
 
 ## Translation rules (pattern, guard, emission)
 
@@ -149,7 +151,7 @@ Read off the Fortran in stage A; how each was applied and verified: "Audit of th
 MIN/MAX (`banked/minmax_sites.txt`, 4 sites, all in `nlte_heating`), as compiled: `MIN(ratio, 1)` gives 1 for a NaN ratio, `MAX(., 0)` passes its argument on. Both belong to the two
 fade-in weights; a NaN ratio needs a NaN pressure, which is not banked: read off the object code only.
 
-### Switches on traced state, for stage C
+### Switches on traced state (what became of them: stage C)
 
 Weights of the two parts (`sclfir`: ends at x = 9.25 and 10.57; `sclnir`: 2.75 and 3.5; kinks). Regime changes at x = 12.5 and 16.5 (formula changes). End of the near infrared at x = 14 (value jumps).
 Day/night at cosine 0: the slant factor is 35 there, so the heating jumps. The extra CO2 level when the model top crosses x = 16.5 (value jumps). Node picks and clamped ends of all interpolations
@@ -244,9 +246,9 @@ Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942
 Module `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_nlte.py`, tables `radiation/data/icon_upatmo_nlte.npz` + `.json` (28 kB, 25 arrays of the
 compiled module, copied by `port/extract_tables.py`), comparison `port/compare_port.py`, test `tests/atmosphere/test_icon_upatmo_nlte_oracle.py`. Nothing imports the module.
 
-"Bitwise" for the port means: in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
-module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; among the results only `heat_probe` has NaN, among the tables the entries ICON leaves unset). Under these conditions all 20 cases are bitwise:
-74 arrays, 37 of them tables and constants the port holds, 37 results of routines. The module as shipped, with
+"Bitwise" for the port means: at the hard limit, in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
+module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; among the results only `heat_probe` has NaN, among the tables the entries ICON leaves unset). Under these conditions all 22 cases are bitwise:
+77 arrays, 37 of them tables and constants the port holds, 40 results of routines (20 cases and 74 arrays before stage C added two). The module as shipped, with
 XLA's own `exp` and `log` and default flags, differs by at most 2.4e-15 of the largest value of an array (`escape`; `heat_*`: 1.8e-15).
 
 Search before building (RULE 4), edit tree at `0a2f213691`: `grep -rnE "def (_?interp|_?lerp|.*interp1|.*linear_interp|.*interp_lin|.*piecewise|.*spline|.*regrid_vert)" packages src --include=*.py`
@@ -363,6 +365,107 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 | 11942799 | `08680c4b98` | numpy's AVX-512 loops off (INDICATOR 0.350248): `8 passed` |
 | 11942908 | `0385511516` | `8 passed in 85.02s`; `RESULT hard port: 20 cases, 74/74 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none` |
 
+## Stage C: the smooth default
+
+Every switch on pressure or on the zenith angle at which ICON's value jumps, and the MIN and MAX of the two weights, is C1 by default (CLAUDE.md RULE 5). `IconNlteConfig` holds the widths,
+`IconNlteConfig(**ICON_NLTE_HARD_LIMIT)` (all 0) is the hard form of stage B. x = ln(1000 hPa / p), so 0.01 in x is 1 % in pressure.
+
+| switch | ICON | default | width | largest recorded gap to ICON | invariant |
+|---|---|---|---|---|---|
+| S1 far-infrared weight, x = 9.25 to 10.57 (:1878) | `MAX(MIN(r, 1), 0)`, r = share of the range | `min_rel(r, 1)`, then `positive_part_rel`: exactly 0 up to r = 0, ICON from r = 0.01 to 0.9900, exactly 1 from 1.0101 | `limiter_rel_width` 0.01 | 0.0025 in the long-wave factor, 5.2e-3 K/day (`heat_nodes`) | none broken: the weight is never above ICON's and never below 0 |
+| S2 near-infrared weight, x = 2.75 to 3.5 (:2012) | the same | the same | the same field | 4.2e-3 K/day (`heat_tops`, a level at x = 3.5) | the same |
+| S3 end of the near-infrared range, x = 14 (:2097) | heating above it is 0: a jump | ICON up to x = 14, then ICON's value at 14 times 1 - (3 t^2 - 2 t^3) up to 14.01; the incoming rate gets the rest | `nir_end_width` 0.01 | 0.54 K/day (`heat_tops`, level one rounding unit above 14); 0.28 in the middle of the band | none broken |
+| S3 the same at x = 2, only in `nlte_nir` alone | jump | mirrored: 1.99 to 2 | the same field | 3.4 K/day (`nir_bands`) | the full scheme has weight 0 there |
+| S4 day / night (:1805-1822) | `prmu0 > 0`: full heating at once, the slant factor ends at 35 | factor 3 t^2 - 2 t^3, t = cosine / width: 0 up to 0, 1 from the width on | `cos_zenith_width` 0.001 | 0.22 K/day (`heat_gas`, cosine 1e-12); 0.091 in the middle of the band | none broken; a mask that is passed switches hard (vote C5) |
+| S5 model top at x = 16.5 (:1350-1369) | CO2 column at 16.5: a tabulated number below, the column's own above | logarithm goes from the first to the second while the top rises from 16.49 to 16.5 | `top_width` 0.01 (at most 0.25) | 0.019 K/day (`heat_tops`); 3.1e13 of 6e13 molecules/cm2 | none broken |
+
+The bank has levels, tops and cosines one rounding unit or 1e-9 beyond each threshold, where the gap is ICON's whole jump whatever the width is, and `heat_bands`, `nir_bands` inside the bands, where it depends on
+the width. Per width alone and all together, per case and column: `tests/atmosphere/icon_upatmo_nlte_smooth_gaps.json` (6.7 kB), made by `port/smooth_gaps.py` with the fixed XLA flags and glibc's `exp` and `log`.
+
+**Kept exact** (vote C1): the value is continuous, only the slope jumps.
+- Node picks and clamped ends of the linear interpolations, in x and in the tables of the CO2 amount and the CO2 column, as in the other ICON ports (`ozone_icon_nwp.py`). Beyond the tables (CO2 below 150 or above 720 ppm)
+  the table factor has derivative 0, as in ICON; the heating stays proportional to the CO2 amount.
+- The changes of formula at x = 12.5 and 16.5. Both formulas give the same value: a level moved over them by 2e-9 changes the heating by 4.1e-10 and 1.3e-9 of its largest value (job 11943224).
+- The tests x < 9.25 of a level and of the model top (:1875): the weight and its slope are 0 there.
+- S5 leaves a slope jump at a model top of 16.5, as any level that passes a node of the interpolation.
+
+**A gas that is 0** on levels the scheme does not use gives the right heating, in ICON and here. Its derivative was NaN (0 times infinity) in three ways, all without effect on values: the logarithm has a guard
+(derivative 0 at exactly 0), O3 is interpolated only to the six levels that use it, and an interpolation beyond the ends no longer forms the slope of the last interval (found by codex, check C1). This changes vote A4 (zero gases for the
+hard limit only) for unused levels; a gas that is 0 where the scheme uses it gives NaN in both, except atomic oxygen.
+
+**Numbers behind the test tolerances** (jobs 11943224, 11943100; fp64, jaxlib 0.9.1, CPU). As shipped at the hard limit 2.4e-15 of the largest value (`escape`); eager against jit 9.7e-16; fp32 against fp64 at the default 1.5e-5 for the heating and
+4.4e-7 for the factor (vote B17); finite differences with step 1e-7 against derivatives 1.4e-7 (relative, 7 switches, 3 directions each); change over +-1e-9 at the edges of the bands at most 1.9e-6 of ICON's jump.
+
+`port/smooth_mutants.py` plants 23 faults, one at a time (every switch hard; its weight without derivative; guards removed; the formulas discontinuous; and so on), and runs the tests named with each: all must fail, and all pass without a fault. It prints
+the assertion at which they stop. Four defaults 10 % wider must move the recorded gaps.
+
+### Votes of stage C
+
+Claude / GLM / codex. Ballot C before the code (`voteC_*`, codex job 11943036), ballot D with the check of the code (`reviewC_*`, codex job 11943402).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 smooth: S1 to S5; exact: interpolation nodes, clamped ends, the formula changes at 12.5 and 16.5, the test of the top at 9.25 (A); also blend the formula changes (B); also the table ends (C); both (D) | A | A | A | A |
+| C2 forms and sides of the table above (A); others (B) | A | A | A | A |
+| C3 one field per kind of switch, 0.01 and `cos_zenith_width` 1e-3 as in `icon_aes_rad_host.py` (A); 0.01 there too (B); S3 and S5 share a field (C) | A | A | A | A |
+| C4 widths 0 to 1 (A); other caps (B: `top_width` at most 0.25, so that only the grid point 16.5 is touched) | B | A | B | B |
+| C5 a mask that is passed stays hard (A); times S4 (B) | A | A | A | A |
+| C6 logarithm with derivative 0 at 0, values unchanged (A); leave NaN (B) | A | A | A | A |
+| C7 gaps on the bank as it was (A); two more compiled cases inside the bands (B); such columns against the port only (C) | B | A | B | B: one unit beyond a threshold the gap does not depend on the width, so a changed width would go unnoticed |
+| C8 tests as planned (A); more (B). codex: both shoulders of both weights, both ends of `nlte_nir` with an incoming rate, steps inside the band. GLM: weights monotone, in range, exact outside the bands | B | B | B | B, all of them |
+| C9 names `IconNlteConfig`, `ICON_NLTE_HARD_LIMIT`, argument `config`, the test file (A) | A | A | A | A |
+| C10 contract: conserves "none"; the four widths excluded as numerics, no tunable field, ICON's rate coefficients stay constants of the module (A) | A | A | A | A |
+| D1 tolerances: shipped 1e-13, eager 1e-13, fp32 1e-4 of the largest value (A) | A | A | A | A |
+| D2 `check_grads` order 1, both modes, step 1e-7, rtol = atol = 1e-5; the derivative differs from ICON's by more than 1 % and is larger than 1e-3 (A) | A | A | A | A |
+| D3 continuity: below 1e-5 of ICON's jump at both edges, formula changes below 1e-7 of the largest heating, ICON's jump above 1e-3 K/day (A) | A | A | A | A |
+| D4 weights: 4401 points, monotone, 0 to ICON's, exact outside the bands, largest difference 0.0024 to 0.0025 (A) | A | A | A | A |
+| D5 `nlte_nir` in the middle of its bands: derivative 0.5 to the incoming rate (1e-9 relative), above 1 K/day per unit of x; ICON's 1 and 0 (A) | A | A | A | A |
+| D6 the two new cases as built, older files unchanged (A) | A | A | A | A |
+| D7 slope jump at a top of 16.5 accepted; guard on CO2, its column, O3, O2, N2; widths checked at every call (A); also protect the interpolation (B) | B | A | B | B |
+| D8 faults run by hand, not by the test suite (A); and stop at the assertion meant, with the complete list checked (B) | B | B | B | B |
+
+Named by the voters without a vote of its own: the end of the near-infrared range fades towards the incoming rate, not to 0 (GLM, codex: so it is built); the hard limit calls `fmin_gf10`, `fmax_gf10` themselves because of their NaN
+rule (codex: so it is); `config` left out means the smooth default (GLM); the same relative width is 0.0132 in x for S1 and 0.0075 for S2 (GLM: accepted, it is a share of the range).
+
+### Checks of stage C
+
+Check C1, `a6f6b8ea52`: codex (job 11943402) **FIX**, GLM (`reviewC_glm.out`) **FIX** for the docstring of `nlte_nir` and the wording about the planted faults; no error found in the module by GLM.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) model top at x = 10.45, no O3 at 10.35: the clamped point 10.5 forms a slope with -infinity, its derivative is NaN | true, new test in both precisions, guard in `intp_lin`. `intp_with_coeffs` has no such defect (O2 or N2 zero at the ground, top at 14.6: finite with and without a guard, job 11943720) and got none |
+| codex 2 (BUG) with a switch made hard the tests stopped at a check of the fixture, not at the assertion they are for | true, check removed; `smooth_mutants.py` prints the assertion (jobs 11943720, 11943815); four more faults cut the derivative of a weight and stop in `check_grads` |
+| codex 3 (RISK) `smooth_mutants.py` would accept an incomplete run | true, exit status and the complete list of tests are compared |
+| codex 4 (RISK) the two derivatives were divided by different heatings | true, both by the default's |
+| codex 5, GLM (NIT) docstring of `nlte_nir`: the incoming rate is not kept inside the bands | true, said |
+| codex 6, GLM (NIT) the two hard tests on x = 9.25 are not named | true, named |
+| GLM (RISK) "exactly the tests named" cannot hold, other tests notice some faults too | true for the wording of the ballot; the program runs only the tests named and says so now |
+
+Check C2, of the difference, `eb7f48af99`: codex (job 11943833) **SHIP**.
+
+| finding | answer |
+|---|---|
+| codex 1 (RISK) `smooth_mutants.py` prints where a test stopped but would accept a crash | true, only an assertion counts now |
+| codex 2 (NIT) the record of `intp_coeffs` said "value continuous": factor and index jump at a node, only the value made of them is continuous | true, corrected |
+
+Check C3: @C3
+
+### Jobs of stage C
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11943057 | `eff82d6635` | first run with 22 cases: `RESULT fixtures 22 cases written`, all controls passed; the gate on the bank failed as it had to (20 files); the 20 older files are the same bytes |
+| 11943097 | `3e9002feec` | oracle with the new bank: `compare banked vs replay_banked: BITWISE (22 cases, 330 arrays)`; `fix_vrb`: `BITWISE (12 cases, 209 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (22 cases, 330 arrays)`; `banked coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `undefined.txt`: `identical`; `ORACLE_JOB_DONE`. `census.txt`, `manifest.txt`, `r8.txt` are from job 11943057 |
+| 11943098, 11943100 | `3e9002feec` | hard limit of the new module: `RESULT hard port: 22 cases, 77/77 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15` |
+| 11943099 | `3e9002feec` | the gap table: `RESULT gap all_default phnlte: 46 columns, largest 5.354e-01 in heat_tops column 33` |
+| 11943224 | `82dd54bb86` | the numbers behind the tolerances |
+| 11943294, 11943295 | `64e39d1ea6` | smooth tests `84 passed`, hard-limit tests `8 passed` |
+| 11943296, 11943297 | `64e39d1ea6` | the rule checks of the brief: `1 failed, 15652 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main too; bounds, parameter records and collector: `168 passed` |
+| 11943720 | `c22a0c3d7c` | planted faults: `RESULT NOT ALL AS EXPECTED`, four tests with O2 and N2 passed without the guard in `intp_with_coeffs`, which was removed for that reason |
+| 11943724 | `c22a0c3d7c` | the gap of `limiter_rel_width` by weight: S1 5.2e-3, S2 4.2e-3 K/day |
+| 11943815 to 11943819 | `eb7f48af99` | planted faults: `RESULT every fault is noticed`; smooth tests `88 passed`; hard-limit tests `8 passed`; `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped largest `escape: h 2.4e-15`; ruff `All checks passed!` |
+| @LAST | | |
+
 ## OPEN FOR COORDINATOR
 
 1. **Double counting.** The near-infrared part would act in every model of this repo above about 19 km; the standard short-wave schemes here (RRTMGP, ecRad) have CO2 near-infrared bands (from the scouting report, not measured here). ICON
@@ -372,19 +475,23 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the last comparison of the port is job 11942908 (`0385511516`), checked by codex and GLM (both SHIP).
-Stage C is next: smooth default, gradients, contract, parameter record, JSON flags (STAGES.md).
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A, B and C are done.** Next is stage D: adversarial review of the whole branch by codex and GLM, then the pull request (STAGES.md).
 
-To rerun the comparison (about 100 s with the faults): `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python <this directory>/port/compare_port.py
-<this directory>/banked --mutants"`; `--shipped` without the flags prints the differences of the module as it is. The oracle itself: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit>
-scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` (about 2 minutes). `scope2/upatmo_nlte_co2_o3_ir/go.sh "<message>" "<paths>" "<command>" ...` commits, pushes, moves the job tree and submits one job per command.
+State: module `radiation/icon_upatmo_nlte.py` with `IconNlteConfig` (smooth by default) and `ICON_NLTE_HARD_LIMIT`; bank of 22 cases (npz files 1.0 MB); tests `tests/atmosphere/test_icon_upatmo_nlte_oracle.py` (hard limit, about 2 to 3 minutes)
+and `test_icon_upatmo_nlte_smooth.py` (about 6 minutes, 2 of them the gap table); contract, parameter record, `SPEC_MODULES` line; `docs/icon_port/schemes/upatmo_nlte_co2_o3_ir.json`. The decisive jobs are in the last lines of
+"Jobs of stage C".
 
-For stage C:
-- The switches are listed under "Switches on traced state". In the module they sit in `_column_heating` (regimes, fade-in weights, column top, day/night), `nlte_nir` (2 <= x <= 14), `nlte_set_co2` (extra level when the
-  top crosses 16.5) and in the index picks of the interpolations. The column-top test needs no smoothing: the weight is 0 where it acts.
-- Zero gases (log 0) are for the hard limit only (vote A4): their gradient is not finite.
-- XLA's CPU compiler crashes (exit 139) under the comparison's flags on some loops of gathers and, as other ports found, on eager scatters; see the end of "Audit of the rules". Sums over a gathered array and `lax.scan` compile.
-- Left to stage C by vote: tolerance for the module as shipped (B12), a single-precision test (B17). The scheme's JSON still says "to be ported" in every note.
+To rerun, each as one Slurm job (`run.sbatch <job tree> <commit> "<command>"`, D = this directory, F = `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`):
+- hard limit: `F python D/port/compare_port.py D/banked --mutants`; `python D/port/compare_port.py D/banked --shipped` prints the differences of the module as it is;
+- gap table: `F python D/port/smooth_gaps.py D/banked <file.json>`; the stored table is this file copied to `tests/atmosphere/icon_upatmo_nlte_smooth_gaps.json`. To be made again whenever a smooth form or a width changes, with the reason;
+- planted faults for the smooth tests: `python D/port/smooth_mutants.py`;
+- the oracle itself: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit> scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` (about 2 minutes). A new case makes its first run fail at the gate on the bank.
+`scope2/upatmo_nlte_co2_o3_ir/go2.sh "<message>" "<paths>" ["oracle"] "<command>" ...` commits, pushes, moves the job tree and submits one job per command.
+
+For stage D:
+- Known limits for the pull request: what ICON does not define ("Inputs ICON does not handle"), the UNCOVERED list, slope jumps at the interpolation nodes (kept, vote C1), the three items below for the coordinator.
+- "Bit for bit" holds at the hard limit, in fp64, with the fixed XLA flags and glibc's `exp` and `log`; the module as shipped differs by at most 2.4e-15 of the largest value.
+- XLA's CPU compiler crashes (exit 139) under the comparison's flags on some loops of gathers; see the end of "Audit of the rules".
 - Units: heat capacity goes in as J/(kg K) and is multiplied by 10000 (erg/(g K)); rates come out in K/s, positive = warming; the CO2 column is in molecules/cm2; molar mass in g/mol.
 
 Open votes: none. UNASKED decisions: none.

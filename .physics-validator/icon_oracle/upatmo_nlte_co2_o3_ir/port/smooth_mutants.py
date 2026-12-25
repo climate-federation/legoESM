@@ -3,7 +3,8 @@
     JAX_ENABLE_X64=1 python smooth_mutants.py               # from the root of the repository, about 10 minutes
 
 Each fault replaces one text of radiation/icon_upatmo_nlte.py in its own process; every test named with it (of
-tests/atmosphere/test_icon_upatmo_nlte_smooth.py) must then fail, and all of them pass without a fault.  The gap table is
+tests/atmosphere/test_icon_upatmo_nlte_smooth.py) must then fail at an assertion, not by a crash, and all of them pass
+without a fault.  Other tests may notice a fault too, they are not run.  The gap table is
 measured in another process, which would not see the fault: here it is compared directly, for a port with other widths.
 Printed with each fault: the lines of the test file at which the tests stopped.
 Exit status 0 only if every fault is seen.  Decisive lines start with RESULT.
@@ -131,12 +132,15 @@ def main():
         failed = {m[1] for m in re.finditer(r"^FAILED \S+::(.+?)(?: - .*)?$", r.stdout, re.M)}
         passed = {m[1] for m in re.finditer(r"^PASSED \S+::(.+?)$", r.stdout, re.M)}
         want = (0, set(), everything) if name == "no fault" else (1, set(MUTANTS[name][2]), set())
-        good = (r.returncode, failed, passed) == want
+        stops = re.findall(r"^(\S+\.py):(\d+): (.*)$", r.stdout, re.M)
+        good = (r.returncode, failed, passed) == want and bool(stops) == bool(failed) and all(
+            text.startswith(("AssertionError", "assert ", "Failed: DID NOT RAISE")) for _, _, text in stops)
         ok &= good
         print(f"RESULT {name}: {len(failed)} failed, {len(passed)} passed" + ("" if good else f"  NOT AS EXPECTED, passed {sorted(passed)}"),
               flush=True)
-        for path, n in sorted({(m[1], int(m[2])) for m in re.finditer(r"^(\S+\.py):(\d+): ", r.stdout, re.M)}):
-            print(f"  stopped at {pathlib.Path(path).name}:{n}" + (f" {source[n - 1].strip()}" if path.endswith(TESTS) else ""))
+        for path, n, text in sorted(set(stops)):
+            where = source[int(n) - 1].strip() if path.endswith(TESTS) else ""
+            print(f"  stopped at {pathlib.Path(path).name}:{n} {where} | {text[:90]}")
         if not (failed or passed):
             print(r.stdout[-2000:], r.stderr[-2000:])
     env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")     # as the table
