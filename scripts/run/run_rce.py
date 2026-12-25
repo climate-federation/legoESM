@@ -285,7 +285,10 @@ def main():
     if args.dt is not None:
         DT = args.dt
     else:
-        DT = auto_dt_rce(args.grid_type, N)
+        try:
+            DT = auto_dt_rce(args.grid_type, N)
+        except ValueError as exc:
+            raise SystemExit(f"error: --dt rejected: {exc}") from None
     OUTPUT_DIR = Path(args.output or f"results/rce_{args.mode}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 

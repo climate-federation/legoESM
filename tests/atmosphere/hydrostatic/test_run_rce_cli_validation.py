@@ -182,3 +182,12 @@ def test_default_grid_runs(tmp_path):
         capture_output=True, text=True, timeout=1500)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert "grid: latlon" in (tmp_path / "results.txt").read_text()
+
+
+def test_default_grid_asks_for_a_timestep(tmp_path):
+    """Lat-lon has no measured automatic timestep: a clean message, no traceback."""
+    r = subprocess.run(
+        [sys.executable, str(DRIVER), "--output", str(tmp_path)],
+        capture_output=True, text=True, timeout=300)
+    assert r.returncode == 1
+    assert "Pass an explicit --dt" in r.stderr and "Traceback" not in r.stderr
