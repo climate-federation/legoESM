@@ -13,8 +13,8 @@ per m2 and the mass flux per m2 of each kind are carried from step to step. In e
 * births: Poisson draws. 60 % of the bulk flux goes to active, 40 % to passive clouds. The mean flux
   of an active cloud follows from the surface fluxes, the cloud-base height and the moist static
   energy excess, passive clouds have 5e4 kg/s. The flux of each new cloud is a Weibull draw;
-* deaths: Poisson draws with mean number * dt / lifetime, the lifetime being 0.33 s * (flux per
-  cloud)**0.8. Each dying cloud takes a Weibull draw away.
+* deaths: Poisson draws with mean number * dt / lifetime, the lifetime being 0.33 s * (0.39 * flux
+  per cloud)**0.8. Each dying cloud takes a Weibull draw away.
 
 Where convection is not shallow no cloud is born, and the ensemble goes on losing clouds.
 
@@ -24,9 +24,10 @@ for n clouds (weight 1 - r) and for n + 1 clouds (weight r). This holds for the 
 and the clouds that are in the cell (at the same flux per cloud), of both kinds, and for the first
 clouds of a spin-up. ICON's tests on numbers of clouds ("not above 0.9 is none", "no cloud: spin
 up", the cap at 5120 random numbers, counts below zero) are therefore only made at whole numbers.
-From whole numbers of clouds and with ``count_width`` alone, one step averaged over the random
-numbers that decide the counts is ICON's expected step, and so is its derivative with respect to the
-bulk flux.
+From whole numbers of clouds (not below 0) and with ``count_width`` alone, one step averaged over
+the random numbers that decide the counts is ICON's expected step, and so is its derivative with
+respect to the bulk flux, as long as the cap is not reached (behind it ICON uses these numbers a
+second time, for fluxes of clouds).
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 ``config._replace(**ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT)`` is ICON, see HARD FORM. Largest
@@ -132,8 +133,8 @@ __physics_contract__ = {
         "(2019)"
     ),
     "idealized_test": (
-        "from whole numbers of clouds, count_width alone, one step averaged over the numbers that "
-        "decide the counts is ICON's expected step "
+        "from whole numbers of clouds, count_width alone, without the cap: one step averaged over "
+        "the numbers that decide the counts is ICON's expected step "
         "(tests/atmosphere/test_icon_stoch_shallow_smooth.py); every width 0: bitwise ICON on the "
         "banked cells (test_icon_stoch_shallow_oracle.py)"
     ),

@@ -210,6 +210,18 @@ def test_whole_number_of_clouds():
     assert np.isfinite(slopes).all() and (slopes[:, 0] != 0.0).all()
 
 
+def test_derivative_of_an_empty_cell_in_a_spin_up_is_the_slope_towards_one_cloud():
+    """Relative changes of the inputs (test_check_grads) leave 0 clouds at 0."""
+    def f(clouds):
+        o = _run(clouds, jnp.zeros(2), area=4.0e7, spinup=True)
+        return jnp.concatenate([o.cloud_number * 4.0e7, o.cloud_mass_flux / 1.0e-3, o.births, o.deaths])
+
+    h, slope = 1e-6, np.asarray(jax.jacfwd(f)(jnp.zeros(2)))
+    one_sided = [(np.asarray(f(jnp.zeros(2).at[k].set(h))) - np.asarray(f(jnp.zeros(2)))) / h for k in range(2)]
+    np.testing.assert_allclose(slope, np.stack(one_sided, axis=1), rtol=1e-6, atol=1e-6)
+    assert (slope[:4] != 0.0).all()
+
+
 def test_undefined_input_gives_nan_in_its_cell_only():
     nan = jnp.nan
     bulk = jnp.array([nan, 0.05, 0.05, 0.05, 0.05])
@@ -230,11 +242,15 @@ def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
     out = _run(jnp.full((2, 3), 5.0), jnp.full((2, 3), 0.01), u=jnp.full((3, 5120), 0.5))
     for x in (out.births, out.deaths, out.cloud_number, out.cloud_mass_flux):
         np.testing.assert_array_equal(np.isnan(x), [[False, True, False]] * 2)
+    # five clouds, a whole number, with 3.2e6 deaths; for the next whole number 3.2e6 (inside G6) or 3.4e6 (beyond it)
+    draws = iter([np.zeros((2, 2)), np.array([[[3.2e6, 3.2e6], [0.0, 0.0]], [[3.2e6, 3.4e6], [0.0, 0.0]]])])
+    out = _run(jnp.full((2, 2), 5.0), jnp.full((2, 2), 0.01), u=jnp.full((2, 5120), 0.5))
+    np.testing.assert_array_equal(np.isnan(out.cloud_number), [[False, True]] * 2)
 
 
 # --------------------------------------------------------------------------------------------------------- gradients
 CELL_OUTPUTS = (*sg.OUTPUTS, "birth_mean_a", "birth_mean_p", "born_a", "born_p", "died_a", "died_p", "mass_flux")
-NAMES = ("bulk", "area", "shfl", "lhfl", "temperature", "phi", "dh", "clouds_a", "clouds_p", "flux_a", "flux_p")
+NAMES = ("bulk", "area", "shfl", "lhfl", "temperature", "phi", "dh", "clouds_a", "clouds_p", "flux_a", "flux_p", "dt")
 BASE = dict(bulk=0.01, area=AREA, shfl=-20.0, lhfl=-150.0, temperature=295.0, phi=9.0e3, dh=1.0e4, clouds_a=3.4, clouds_p=4.4, flux_a=4.0, flux_p=5.0,
             dt=300.0, spinup=False)                                     # clouds per cell, their flux in units of ONE
 N_U = 300                                                            # uniform numbers per cell; the cap follows their number
@@ -283,17 +299,17 @@ def _numbers(cell):
 
 
 def _cells(switches, widths):
-    """``f(relative changes [cell, 18])`` of the inputs NAMES and of the seven constants: CELL_OUTPUTS per cell."""
+    """``f(relative changes [cell, 19])`` of the inputs NAMES and of the seven constants: CELL_OUTPUTS per cell."""
     cells = [BASE | c for _, _, c in switches.values()]
     x0 = jnp.array([[c[k] for k in NAMES] + list(DEFAULT[:7]) for c in cells])
-    area, dt = (jnp.array([c[k] for c in cells]) for k in ("area", "dt"))
+    area = jnp.array([c["area"] for c in cells])
     u = jnp.array([_numbers(c) for c in cells])
 
-    def one(x, area, dt, u, spinup):
+    def one(x, area, u, spinup):
         v, constants = dict(zip(NAMES, x)), x[len(NAMES):]
         o = ss.icon_shallow_stoch_sde(
             v["bulk"], 2, v["area"], v["shfl"], v["lhfl"], v["temperature"], v["phi"], v["dh"], jnp.stack([v["clouds_a"], v["clouds_p"]]) / area,
-            jnp.stack([v["flux_a"], v["flux_p"]]) * PASSIVE / area, u, dt, ss.IconStochShallowConfig(*constants, **(sg.DEFAULT | widths)), spinup=spinup)
+            jnp.stack([v["flux_a"], v["flux_p"]]) * PASSIVE / area, u, v["dt"], ss.IconStochShallowConfig(*constants, **(sg.DEFAULT | widths)), spinup=spinup)
         kg = area / PASSIVE
         return jnp.concatenate([
             o.cloud_number * area, o.cloud_mass_flux * kg, o.cell_clouds[None], o.births, o.deaths, o.born_scale[:1] / PASSIVE, o.died_scale / PASSIVE,
@@ -305,7 +321,7 @@ def _cells(switches, widths):
         out = jnp.zeros((len(cells), len(CELL_OUTPUTS)))
         for spinup in sorted(set(start.tolist())):
             i = np.flatnonzero(start == spinup)
-            out = out.at[i].set(jax.vmap(functools.partial(one, spinup=spinup))(x0[i] * (1.0 + d[i]), area[i], dt[i], u[i]))
+            out = out.at[i].set(jax.vmap(functools.partial(one, spinup=spinup))(x0[i] * (1.0 + d[i]), area[i], u[i]))
         return out
     return jax.jit(f), jnp.zeros(x0.shape)
 
