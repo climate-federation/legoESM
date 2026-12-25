@@ -3,7 +3,8 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python compare_port.py BANK/fixtures [--mutant NAME]
 
 Every case is run under ``jax.jit`` and compared by its bytes, signs of zero included, in shape and type.  The perturbed
-tendencies are compared in the columns ICON treats (``set_active``; it writes nothing in the others), the tracers and the taper everywhere.
+tendencies are compared in the columns ICON treats (``set_active``; it writes nothing in the others), the tracers, the taper
+and all results of ``icon_sppt_step`` everywhere.
 The ``*_subnormal`` cases are compared with ICON's results in XLA's processor mode (``flushed_*``, RULES.md vote B1).  The
 chain is run twice: function by function from the port's own results, and with ``icon_sppt_step``.
 
@@ -31,6 +32,7 @@ MUTANTS = {
     "detrain_ignored": ("icon_sppt_perturb", "if config.detrain_conv_prec", "if True"),
     "clip_maximum": ("icon_sppt_apply", "(jnp.abs(q) + q) * 0.5", "jnp.where(q < 0.0, 0.0, q)"),
     "start_level": ("icon_sppt_apply", ">= start_level - 1", ">= start_level"),
+    "step_active_ignored": ("icon_sppt_step", "jnp.where(active[..., None], r, 0.0)", "r"),
     "active_ignored": ("icon_sppt_apply", "treated & active[..., None]", "treated"),
 }
 WATER = ("qv", "qc", "qi", "qr", "qs", "qg")
@@ -120,7 +122,7 @@ def compare(name, z):
             n_schema += 1
             print(f"{name}/{key}: SHAPE/DTYPE {icon.shape} {icon.dtype} vs {port.shape} {port.dtype}")
             continue
-        if "set_active" in z and not key.removeprefix("step:").startswith(("tracer", "taper")):
+        if "set_active" in z and not key.startswith(("step:", "tracer", "taper")):
             icon, port = icon[z["set_active"]], port[z["set_active"]]
         total += icon.size
         if not (np.isfinite(icon).all() and np.isfinite(port).all()):

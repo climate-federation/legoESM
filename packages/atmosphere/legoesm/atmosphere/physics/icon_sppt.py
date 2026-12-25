@@ -135,9 +135,11 @@ def icon_sppt_step(pattern, taper, rho, dt, t_old, t_new, tracers_old, tracers_n
     """One step in ICON's order (mo_nh_interface_nwp.f90:1479-1523, 2603, 2698): ``(slow tendencies, tracers, amount added by the clip)``.
 
     ``pattern`` (...) is the random number of the column; ``_old`` and ``_new`` are the states before and after the fast physics;
-    ``fast_wind`` holds the turbulence tendencies "u" and "v"; the other arguments are those of :func:`icon_sppt_perturb`
-    and :func:`icon_sppt_apply`."""
+    ``fast_wind`` holds the turbulence tendencies "u" and "v"; columns that are not ``active`` get no perturbation; the other
+    arguments are those of :func:`icon_sppt_perturb` and :func:`icon_sppt_apply`."""
     r = pattern[..., None] * taper
+    if active is not None:
+        r = jnp.where(active[..., None], r, 0.0)
     water = [k for k in _WITH_CONVECTION + _CONVECTIVE_PRECIPITATION + _FAST_ONLY if k in tracers_new]
     fast = {"t": icon_sppt_fast_tendency(t_new, t_old, dt), **fast_wind,
             **{k: icon_sppt_fast_tendency(tracers_new[k], tracers_old[k], dt) for k in water}}
