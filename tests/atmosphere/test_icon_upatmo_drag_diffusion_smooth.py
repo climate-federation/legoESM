@@ -6,7 +6,7 @@
   the hard form; stored in ``icon_upatmo_drag_diffusion_smooth_gaps.json``.
 * VALUES AND DERIVATIVES: against the same formulas redone with 60 digits (``exact_*`` below) at the joins and inside every band
   and around 55 km; ``check_grads`` in every probe column, for every function and for the composed step; finite in every banked call of a
-  single routine that has a result (float32: ``iondrag_columns`` and ``iondrag_edges`` on their levels above 75 km only).
+  single routine that has a result (float32: ``iondrag_columns`` and ``iondrag_edges`` on their levels above 23 km only).
 """
 import functools
 import importlib.util
@@ -181,6 +181,7 @@ POINTS = {
     "clip and floor": (exact_vapour, up.icon_vapour_update, _vap([0.1, -0.995, 0.2], 1.003 * _FLOOR_SCALE)),
     **{f"55 km {x:+.0e} m2/s2": (exact_ion_drag, port_ion_drag, {**_ION, "geopotential": 522500.0 + x})
        for x in (0.0, 1e-6, -1e-6, 0.5, -0.5, 1.0e2, -1.0e2, 1.0e4, -1.0e4, 1.0e6, -1.5e5)},
+    "ion drag at 25 km": (exact_ion_drag, port_ion_drag, {**_ION, "geopotential": 237500.0}),
 }
 
 
@@ -330,7 +331,7 @@ def above(kw, height):
 @pytest.mark.parametrize("name", FINITE)
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
     """Every call with a result; the composed step: next test.  float32: the two ion-drag cases that reach down to the ground on their levels
-    above 75 km only, because the Hall term overflows below 12.6 km (F9); ICON's ion drag starts at 80 km by default"""
+    above 23 km only: below, the Hall term overflows, first in the derivatives (F9); ICON's ion drag starts at 80 km by default"""
     bank, ran = cp.Bank(BANK), 0
     for label, kw, _ in bank.calls(name):
         entry = bank.meta[name]["entry"]
@@ -338,8 +339,8 @@ def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
                 or name == "vdfmol_small_pivot" and label[:2] in ("t_", "u_")):
             continue
         if name in ("iondrag_columns", "iondrag_edges") and dtype == np.float32:
-            kw = above(kw, 75.0e3)
-            assert kw["klev"] > 20
+            kw = above(kw, 23.0e3)
+            assert kw["klev"] >= 40
         f, a = cp.kernel(entry, kw, dtype, sg.DEFAULT)
 
         def both(a):

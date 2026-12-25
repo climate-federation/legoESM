@@ -59,14 +59,20 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
 
 * :func:`icon_ion_drag` computes the top layer for the range 1 to 0, which ICON passes when the start height lies above
   the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term
-  takes most of the wind away below 30 km (F2), and may have the wrong sense of rotation (F7, not settled).  The ``cp``
-  ICON passes already holds the humidity factor it is multiplied with (F3);
+  takes more than half of the wind away in one step below about 25 km (step of 300 s) or 26 km (1800 s) (F2), and may have
+  the wrong sense of rotation (F7, not settled).  The ``cp`` ICON passes already holds the humidity factor it is multiplied with (F3);
 * :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level,
   and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
-* in single precision the Hall term overflows below about 12.6 km (steps of 300 and 1800 s) and the ion drag is NaN there;
-  in the bank's ``iondrag_options`` (75 to 400 km) it is accurate to 1e-5 of the column's largest value.  The diffusion divides
+* in single precision :func:`icon_ion_drag` is not usable below about 23 km (F9).  Measured for steps of 300 and 1800 s, a wind of
+  87 m/s, gravity 9.80665 m/s2 and all three activities, height = geopotential / gravity: NaN up to 12.9 km, and just above, up to
+  13.0 km (300 s) or 13.4 km (1800 s), all three tendencies are EXACTLY 0 WITHOUT A WARNING where two thirds of the wind should go.
+  Above that the values are right, but the derivatives by gravity and geopotential are NaN up to 22 km and up to 22.7 km more than
+  1 % off themselves (not more than 1 % of the largest derivative there); in forward mode with tangents of all inputs the other
+  derivatives are NaN up to 21.4 km too.  Between 29 and 68 km Joule heating below 5e-13 K/s is rounding error, also in its sign.
+  In the bank's ``iondrag_options`` (75 to 400 km) the ion drag is accurate to 1e-5 of the column's largest value;
+* in single precision the diffusion divides
   (new - old) by dt, so its error is the rounding of the field itself over dt, 1e-7 to 4e-6 of the field down to 1e-10 Pa (300 s)
   and more in thinner air: 3e-4 of the column's largest tendency in the bank's ``vdfmol_columns``, up to the whole tendency where
   a profile is nearly uniform or the step very short (F9).
