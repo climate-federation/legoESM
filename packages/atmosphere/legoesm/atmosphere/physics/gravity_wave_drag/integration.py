@@ -404,7 +404,9 @@ def _combined_spec_in(config, phys_state, ncol):
 
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma as _compute_heights_from_sigma,
+    ke_dissipation_heating,
     layer_mass_density as _layer_mass_density,
+    mpas_midpoint_work_heating,
     require_height_form as _require_height_form,
 )
 from legoesm.atmosphere.physics._shared import compute_rho as _compute_rho
@@ -1032,15 +1034,27 @@ def _make_mpas_gwd(
 
         du_cell = gwd_out.du_dt
         dv_cell = gwd_out.dv_dt
+        dT_cell = gwd_out.dT_dt
         if _cell_winds:
             du_edge_normal, _dv_leaf = du_cell, dv_cell
+        elif scheme_name == "cam6_ridge":
+            # Heat (+ = warming) from the work on the edge winds the core carries,
+            # as the turbulence bridge.  KNOWN DEFECT: the other schemes below
+            # keep the cell-wind heat, so their edge budget does not close.
+            du_edge_normal = cell_vector_to_edge_normal(
+                du_cell, dv_cell, mesh,
+                dp_cell=p_half_col[:, 1:] - p_half_col[:, :-1])
+            dT_cell = dT_cell + (
+                mpas_midpoint_work_heating(
+                    u_edge, du_cell, dv_cell, du_edge_normal, mesh, dt)
+                - ke_dissipation_heating(u_cell, v_cell, du_cell, dv_cell, dt))
+            _dv_leaf = None
         else:
             # The shared projection (same plain two-cell mean and the same
             # operation order as the inline copy it replaces); under MPI it
             # takes the owners' cell values on the partition cut.
             du_edge_normal = cell_vector_to_edge_normal(du_cell, dv_cell, mesh)
             _dv_leaf = None
-        dT_cell = gwd_out.dT_dt
 
         zero_ps = jnp.zeros_like(p_s)
         tendencies = HydrostaticTendencies(

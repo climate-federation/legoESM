@@ -307,10 +307,10 @@ def test_missing_or_malformed_ridges_and_bad_froude_raise(fx):
         _run(fx, CAM6RidgeConfig()._replace(fr_c=1.2))
 
 
-def test_mpas_lane_runs_ridges_under_jit_and_refuses_without_data():
+def _mpas_ridge_case():
+    """A 42-cell MPAS state with random edge winds and uneven surface pressure,
+    and the ridge table of its mesh."""
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
-    from legoesm.atmosphere.physics.gravity_wave_drag import integration as gi
-    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
     from legoesm.grids.vertical import make_cam6_l32_levels
     from legoesm.grids.voronoi import create_voronoi_mesh
     mesh = create_voronoi_mesh(subdivision_level=1, lloyd_iterations=2)
@@ -321,13 +321,21 @@ def test_mpas_lane_runs_ridges_under_jit_and_refuses_without_data():
     q = jnp.broadcast_to(jnp.linspace(1e-5, 1.5e-2, nlev), (ncell, nlev))
     state = state._replace(
         u=state.u.replace(data=jnp.asarray(rng.standard_normal(state.u.data.shape) * 8.0)),
+        p_s=state.p_s.replace(data=state.p_s.data * jnp.asarray(1.0 - 0.3 * rng.random(ncell))),
         tracers={"q_v": state.T.replace(data=q, name="q_v", units="kg/kg")})
     rdg = np.zeros((ncell, 16, 5))
     rdg[:, :3] = (800.0, 30.0, 0.5, 20.0, 0.2)
+    return state, mesh, coord, jnp.asarray(rdg)
+
+
+def test_mpas_lane_runs_ridges_under_jit_and_refuses_without_data():
+    from legoesm.atmosphere.physics.gravity_wave_drag import integration as gi
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    state, mesh, coord, rdg = _mpas_ridge_case()
     fn = gi._make_mpas_gwd(GravityWaveDragConfig(scheme="cam6_ridge"), 1800.0)
     with pytest.raises(ValueError, match="carries no ridge data"):
         fn(state, mesh, coord)
-    mesh = mesh._replace(oro_ridges=jnp.asarray(rdg))
+    mesh = mesh._replace(oro_ridges=rdg)
     out = jax.jit(lambda st: fn(st, mesh, coord))(state)
     tend = out[0] if isinstance(out, tuple) else out
     assert float(jnp.abs(tend.du_dt.data).max()) > 0.0
@@ -335,3 +343,29 @@ def test_mpas_lane_runs_ridges_under_jit_and_refuses_without_data():
     assert float(jnp.abs(tend.tracer_tendencies["q_v"].data).max()) > 0.0
     with pytest.raises(ValueError, match="Non-composable"):
         gi.get_gwd_fn(GravityWaveDragConfig(scheme="cam6_ridge+hines"))
+
+
+def test_mpas_lane_energy_closes_on_the_edge_winds(monkeypatch):
+    """RULE 0.  Global mean of the heat put in plus the kinetic energy the EDGE
+    winds gain is zero; with the heat of the cell winds instead it is not."""
+    from legoesm.atmosphere.physics.gravity_wave_drag import integration as gi
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.core.operators_voronoi import cell_to_edge_avg_3d
+    from legoesm.grids.voronoi import reconstruct_cell_velocity
+    state, mesh, coord, rdg = _mpas_ridge_case()
+    mesh, dt = mesh._replace(oro_ridges=rdg), 1800.0
+    mass = coord.layer_thickness_dp(state.p_s.data) / constants.g
+    u, m_edge = state.u.data, cell_to_edge_avg_3d(mass, mesh)
+
+    def left():   # [W/m2], positive = energy created
+        out = gi._make_mpas_gwd(GravityWaveDragConfig(scheme="cam6_ridge"), dt)(state, mesh, coord)
+        tend = out[0] if isinstance(out, tuple) else out
+        du = tend.du_dt.data
+        gain = jnp.sum((mesh.dcEdge * mesh.dvEdge)[:, None] * m_edge * du * (u + 0.5 * dt * du))
+        heat = jnp.sum(mesh.areaCell[:, None] * mass * constants.c_pd * tend.dT_dt.data)
+        return float((heat + gain) / jnp.sum(mesh.areaCell))
+
+    assert abs(left()) <= 1e-8
+    monkeypatch.setattr(gi, "mpas_midpoint_work_heating", lambda ue, du, dv, _, grid, step: (
+        gi.ke_dissipation_heating(*reconstruct_cell_velocity(ue, grid), du, dv, step)))
+    assert abs(left()) > 1e-3
