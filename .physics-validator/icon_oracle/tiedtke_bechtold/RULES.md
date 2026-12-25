@@ -756,7 +756,8 @@ and `test_native_latlon_band_mpi_refuses_lightning` passed on both ranks.
 
 The flags-off byte baseline is 88614562a1. Between f0ed885b76 and 88614562a1 the only driver, writer and
 forcing changes are the 14 lines that plumb the two default-off flags. With the flags off, convection is
-pinned bitwise against f0ed885b76 (`bechtold_default_pin.npz`).
+pinned bitwise against f0ed885b76 (`bechtold_default_pin.npz`). #3080 later moved two arrays of the default arm
+(`dT_dt`, `dq_v_dt`) by rounding, at most 1.9e-13 of their largest value; those two were renewed after it, the others are unchanged.
 
 GLM non-blocking notes:
 - Two-rank coverage uses n = 2 and the MPAS layout only.
