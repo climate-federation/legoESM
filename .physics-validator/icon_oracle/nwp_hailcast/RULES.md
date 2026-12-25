@@ -85,7 +85,7 @@ Seeds 20261225 (routines) and 20261226 (columns). The inputs in the bank are wha
 | `breakup` | 600 | masses 0.2 g to 1 kg; 30 points no stone can have (water fraction above 1, negative mass), the only way to the two limits of the water fraction |
 | `melt` | 600 | layer 262 to 308 K, 600 to 1000 hPa; half of the points near saturation, where the wet-bulb iteration goes on; negative and zero depth |
 | `storm` | 60 columns x 40 levels | random soundings, updraughts 5 to 65 m/s for 901 to 3500 s, terrain to 1500 m, noise on T, qv and w; snow between 0 and 4 times half the cloud ice, level by level; 20 columns with stored diameters |
-| `regime` | 33 x 40 | one regime each: updraught time at 900 s, its neighbour, 0, and around the cap of 2000 s (columns 0-5); loss through the top (6, 7); stones above 0.254 m (8, 9); high terrain (10, 11); cloud down to the ground (12-14); no cloud (15, 16); no melting level (17); weak or no updraught (18, 19, 21, 22); sawtooth water profile (20); embryo temperature met going up into a warm nose (23); levels exactly at 242.155 and 235.155 K (24, 25); only ice, only water (26, 27); cloud base above the lower start level (28); ground above the start level, an inconsistent input (29); a warm deep dry cloud where the stone turns to water (30, 31); snow without cloud ice (32) |
+| `regime` | 34 x 40 | one regime each: updraught time at 900 s, its neighbour, 0, and around the cap of 2000 s (columns 0-5); loss through the top (6, 7); stones above 0.254 m (8, 9); high terrain (10, 11); cloud down to the ground (12-14); no cloud (15, 16); no melting level (17); weak or no updraught (18, 19, 21, 22); sawtooth water profile (20); embryo temperature met going up into a warm nose (23); levels exactly at 242.155 and 235.155 K (24, 25); only ice, only water (26, 27); cloud base above the lower start level (28); ground above the start level, an inconsistent input (29); a warm deep dry cloud where the stone turns to water (30, 31); snow without cloud ice (32); a level exactly at the embryo's temperature and a proper crossing above it, which ICON takes (33) |
 | `levels65` | 12 x 65 | smooth soundings on another number of levels |
 | `undefined` | 4 x 40 | see above |
 
@@ -102,7 +102,7 @@ Banking run: job 11949367, `ORACLE_BANKING_RUN_DONE`. Replay of the committed ba
 
 | control | line of the log |
 |---|---|
-| fixtures written | `RESULT storm: 60 columns, 60 active; two block layouts and a repeated call BITWISE; diameters 4.136 to 73.1 mm`, the same for `regime` (33) and `levels65` (12) |
+| fixtures written | `RESULT storm: 60 columns, 60 active; two block layouts and a repeated call BITWISE; diameters 4.136 to 73.1 mm`, the same for `regime` (34) and `levels65` (12) |
 | `cov`: with coverage counters | `120/120 arrays bitwise equal -> BITWISE` |
 | `chk`: bounds, loop, memory, pointer checks; locals preset to signalling NaN | `120/120 arrays bitwise equal -> BITWISE` |
 | `r8`: default reals promoted | `120/120 arrays bitwise equal -> BITWISE`: no single-precision literal; the library is even byte for byte the same |
@@ -140,7 +140,7 @@ Read in the source by the author of stage A; "measured" names the evidence.
 2. :320-345. Unset variables are read if the embryo temperature is not met ("Undefined reads"). Measured.
 3. :1087. The exit test of the wet-bulb iteration is the wrong way round: above 0 degC it leaves the loop when the relative change is still larger than 1e-4 and goes on when it is small. Below 0 degC the quotient is
    negative and all 11 passes run. Measured: the planted change `wet_bulb_exit` (never leave) changes the diameters.
-4. :719-723. The Reynolds number of growth and heat budget multiplies metres and m/s with g/cm3 and divides by g/(cm s): 1e4 too small. Measured: at most 0.5 to 8.6 in the nine columns whose steps
+4. :719-723. The Reynolds number of growth and heat budget multiplies metres and m/s with g/cm3 and divides by g/(cm s): 1e4 too small. Measured: at most 0.5 to 8.8 in the nine columns whose steps
    are banked (stones up to 5 cm), so the classes above 20 are practically never used. sqrt(RE) in the ventilation is 100 times too small; at a true
    Reynolds number of 1e4 the vapour fit gives 1.04 where it should give 64, the heat fit 1.05 where it should give 68.
 5. :961-984. The heat budget mixes units in the same way: by unit count the conduction term is 10 times too large and the vapour term 1000 times too small for a dry stone; the melting

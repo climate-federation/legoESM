@@ -200,7 +200,7 @@ def columns():
     a["dhail"][40:] = np.where(rng.random((20, 5)) < 0.5, 0.0, rng.uniform(0.0, 60.0, (20, 5)))    # stored maxima
     yield "storm", a
 
-    n = 33                                               # one regime per column; what each is for is listed in RULES.md
+    n = 34                                               # one regime per column; what each is for is listed in RULES.md
     a = sounding(n, 300.0, 6.5e-3, 40.0, 1000.0, 12000.0, 3e-3, 1e-3, 2400.0, rh=0.95)
 
     def put(i, **kw):
@@ -240,6 +240,8 @@ def columns():
     put(30, tsfc=318.0, lapse=5.5e-3, base=50.0, wmax=0.0, lwc=1e-7, iwc=0.0, rh=0.03)      # deep warm cloud, hardly any water to
     put(31, tsfc=318.0, lapse=6.0e-3, base=50.0, wmax=3.0, lwc=1e-7, iwc=0.0, rh=0.03)      # collect: the stone becomes water
     a["tracer"][32, :, QI] = 0.0                                                  # snow without cloud ice
+    k = np.argmin(np.abs(a["temp"][33] - 265.155))                                # a level exactly at the embryo's temperature does not count,
+    a["temp"][33, k], a["temp"][33, k - 1] = 265.155, 269.0                       # the search goes on and finds the crossing above it
     yield "regime", a
 
     n = 12                                               # another number of levels, smooth profiles
