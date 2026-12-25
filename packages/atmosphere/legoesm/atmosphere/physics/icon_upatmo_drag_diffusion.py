@@ -58,22 +58,23 @@ moved into the grid by the three kernels; the interface functions raise where IC
 ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires this:
 
 * :func:`icon_ion_drag` computes the top layer for the range 1 to 0, which ICON passes when the start height lies above
-  the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term
-  takes more than half of the wind away in one step below about 25 km (step of 300 s) or 26 km (1800 s) (F2), and may have
-  the wrong sense of rotation (F7, not settled).  The ``cp`` ICON passes already holds the humidity factor it is multiplied with (F3);
+  the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term, zero at the equator, takes more than
+  half of the wind away in one step as high up as 25 km (step of 300 s) or 26 km (1800 s) (F2), and may have the wrong sense of
+  rotation (F7, not settled).  The ``cp`` ICON passes already holds the humidity factor it is multiplied with (F3);
 * :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level,
   and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
-* in single precision :func:`icon_ion_drag` fails below about 23 km (F9).  Measured for steps of 300 and 1800 s, a wind of 87 m/s,
-  gravity 9.80665 m/s2, the three activities and three latitudes; height = geopotential / gravity.  Up to 12.9 km the tendencies
-  are NaN.  Above that, up to 13.0 km (300 s) or 13.4 km (1800 s), all three are EXACTLY 0 WITHOUT A WARNING, where ICON's formula
-  takes two thirds of the wind.  Higher up the values are right, but the derivatives by gravity and geopotential are NaN up to
-  22 km (an exponential of the drag table overflows) and, for the wind tendencies, more than 1 % off themselves up to 22.7 km.
-  Those by the other inputs are NaN up to 21.4 km in forward mode with tangents for all inputs, and wrong up to 13.9 km for the
-  heating in reverse mode.  Joule heating below 5e-13 K/s, found between 29 and 68 km, can be rounding error, also in its sign,
-  and so can its derivatives, up to 67 km.  In the bank's ``iondrag_options`` (75 to 400 km) the tendencies are accurate to 1e-5
-  of the column's largest value;
+* in single precision :func:`icon_ion_drag` fails below about 23 km (F9).  The heights given here are the highest ones at which a
+  failure was found (steps of 300 and 1800 s, a wind of 87 m/s, gravity 9.80665 m/s2, three activities, latitudes 0.01, 0.7 and
+  1.5; height = geopotential / gravity); other steps, winds and latitudes move them.  The tendencies are NaN up to 12.9 km.  Just
+  above, up to 13.0 km (300 s) or 13.4 km (1800 s), they are EXACTLY 0 WITHOUT A WARNING, where ICON's formula takes two thirds
+  of the wind.  Higher up the wind tendencies are right, but the derivatives of all three by gravity and geopotential are NaN up
+  to 22 km (an exponential of the drag table overflows), and those of the wind tendencies more than 1 % off themselves up to
+  22.7 km.  The derivatives by the other inputs are NaN up to 21.4 km in forward mode with tangents for all inputs, and wrong up
+  to 13.9 km for the heating in reverse mode.  Joule heating below 5e-13 K/s, found between 29 and 68 km, can be rounding error,
+  also in its sign, and up to 66.5 km its derivatives can be off by more than 1 % of the largest one.  In the bank's
+  ``iondrag_options`` (75 to 400 km) the tendencies are accurate to 1e-5 of the column's largest value;
 * in single precision the diffusion divides (new - old) by dt, so its error is the rounding of the field itself over dt, 1e-7 to
   4e-6 of the field down to 1e-10 Pa (300 s) and more in thinner air: 3e-4 of the column's largest tendency in the bank's
   ``vdfmol_columns``, up to the whole tendency where a profile is nearly uniform or the step very short (F9).

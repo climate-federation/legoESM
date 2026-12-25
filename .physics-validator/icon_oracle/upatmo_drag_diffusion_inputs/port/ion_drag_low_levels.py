@@ -48,7 +48,9 @@ def scan(activity, dt, dtype):
 def up_to(masks):
     """The highest height at which a mask (..., height) is true, over the masks (one per solar activity)"""
     tops = [KM[:m.shape[-1]][m.reshape(-1, m.shape[-1]).any(axis=0)].max(initial=0.0) for m in masks]
-    return "nowhere" if max(tops) == 0.0 else f"up to {min(tops):g} to {max(tops):g} km"
+    if max(tops) == 0.0:
+        return "nowhere"
+    return f"up to {min(t for t in tops if t):g} to {max(tops):g} km" + (" (for some activities nowhere)" if min(tops) == 0.0 else "")
 
 
 def main():
@@ -58,6 +60,11 @@ def main():
         print(f"STEP {dt:g} s; each range is over the solar activities")
         left = [np.hypot(80.0 + dt * y[0], -35.0 + dt * y[1])[:, :low] / np.hypot(80.0, 35.0) for _, (_, y, _) in pairs]
         print("  WIND below 100 km: " + "; ".join(f"less than {s:g} of the speed left after one step {up_to([x < s for x in left])}" for s in (0.5, 0.9, 0.99)))
+        for j, latitude in enumerate(LATITUDES):
+            print(f"    latitude {latitude:g}: less than half of the speed left {up_to([x[j] < 0.5 for x in left])}")
+        single = np.concatenate([np.concatenate([s[1].ravel(), *(d.ravel() for d in s[2].values())]) for s, _ in pairs])
+        print(f"  NOT FINITE in float32, values and derivatives together: {int(np.isnan(single).sum())} NaN, {int(np.isinf(single).sum())} infinite; "
+              f"in float64 {sum(int((~np.isfinite(x)).sum()) for _, d in pairs for x in (d[1], *d[2].values()))}")
         for i, name in enumerate(RESULTS):
             y = [(s[1][i], d[1][i]) for s, d in pairs]
             wrong = [np.isfinite(a) & (np.abs(a - b) > 0.01 * np.abs(b)) for a, b in y]
@@ -78,7 +85,7 @@ def main():
                         error = np.abs(single - double)
                         z.append((~np.isfinite(single), error > 0.01 * np.abs(double), error * size[at] > 0.01 * largest, np.abs(double) * size[at] / largest))
                     under, over = KM <= 23.0, KM > 23.0
-                    print(f"    {mode} derivative by {', '.join(group)}: not finite {up_to([a for a, *_ in z])}; below 23 km off by more than 1 % of itself "
+                    print(f"    {mode} derivative by {', '.join(group)}: not finite {up_to([a for a, *_ in z])}; up to 23 km off by more than 1 % of itself "
                           f"{up_to([a & under for _, a, *_ in z])}, of the largest derivative of this result there {up_to([a & under for _, _, a, _ in z])}")
                     cells = [a & over for _, a, *_ in z]
                     if any(c.any() for c in cells):
