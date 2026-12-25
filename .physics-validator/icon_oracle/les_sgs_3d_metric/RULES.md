@@ -272,7 +272,7 @@ Audit records (source spans are in the table; the evidence is the bitwise compar
 ## Switches (stage C, RULE 5)
 
 The default is smooth: every MAX, MIN and IF on the model state has a C1 form with a relative band of 1 %, or is listed under "Kept exact" below; the points where a relative band has no width are under "Kinks that stay". `ICON_LES_METRIC_HARD_LIMIT` (all widths 0 and
-`deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11943280, `port/smooth_gaps.py`); every gap above 1e-12 is
+`deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11944556, `port/smooth_gaps.py`); every gap above 1e-12 is
 stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gaps.json`; what is not in it is equal to 1e-12. "Gap of the switch" is what the switch itself returns when only it is smooth.
 
 | site | ICON | smooth form | width field | largest gap of the switch | banked columns in the band |
@@ -286,15 +286,15 @@ stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gap
 
 Whole step, largest gap over the 14 cases:
 
-| field at its default, the others hard | `km_ic`, `kh_ic` | `ddt_u`, `ddt_v`, `ddt_w` | `ddt_temp`, `ddt_qv`, `ddt_qc` | `tke_new` |
-|---|---|---|---|---|
-| `positive_part_rel_width`, `smag_band` | 0.28, 0.28 | 0.16, 0.19, 0.35 | 0.40, 0.56, 0.44 | - |
-| the same, the four other cases it touches | 0.018, 0.018 | 0.0023, 0.0033, 0.0077 | 0.010, 0.0045, 0.0066 | - |
-| `limiter_rel_width` | 0.0017, 0.0029 | 3.8e-4, 4.8e-4, 7.7e-4 | 0.0021, 0.0012, 0.0011 | 1.7e-5 |
-| `comparison_rel_width` | 0 | 0 | 0 | 0.0020 (one column) |
-| `deardorff_edge_winds` | 0 | 0.11, 0.17, 0.47 | 0 | 0 |
+| field at its default, the others hard | `km_ic`, `kh_ic` | the other viscosities | `ddt_u`, `ddt_v`, `ddt_w` | `hor_tend_w` | `ddt_temp`, `ddt_qv`, `ddt_qc` | `tke_new`, `tke_full_new` |
+|---|---|---|---|---|---|---|
+| `positive_part_rel_width`, `smag_band` | 0.28, 0.28 | 0.29 | 0.16, 0.19, 0.35 | 0.64 | 0.40, 0.56, 0.44 | - |
+| the same, the four other cases it touches | 0.018, 0.018 | 0.024 | 0.0023, 0.0033, 0.0077 | 0.014 | 0.010, 0.0045, 0.0066 | - |
+| `limiter_rel_width` | 0.0017, 0.0029 | 0.0029 | 3.8e-4, 4.8e-4, 7.7e-4 | 0.0013 | 0.0021, 0.0012, 0.0011 | 1.7e-5, 1.7e-5 |
+| `comparison_rel_width` | 0 | 0 | 0 | 0 | 0 | 0.0020, 0.0027 (one column) |
+| `deardorff_edge_winds` | 0 | 0 | 0.11, 0.17, 0.47 | 0.53 | 0 | 0 |
 
-`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.00123 at most.
+`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.00123 at most, the new winds `vn_new` and `w_new` by 0.0016 and 0.0069, `diff_tke` by 3.9e-6.
 
 Invariants. Kept: viscosities at or above km_min, TKE at or above 0 (`test_floors_hold_and_tke_stays_positive`, all cases). None is weakened. Water: see "Water budget".
 
@@ -517,7 +517,7 @@ Round 1 on commit 022fe6082e (tests, comparison and rule checks: jobs 11943962 t
 |---|---|---|
 | codex | the reset of negative TKE is not C1 where the old TKE and all budget terms but one are 0; the root of the stability term is abs(shear) in neutral air at rest | right: a relative band has no width there. Listed under "Kinks that stay" and in the docstring, pinned by `test_kinks_stay_where_every_term_is_zero` (vote D2) |
 | codex | in 32-bit the squares in the size of the TKE budget underflow for a TKE of 1e-23 m2/s2, and the hard form acts | right, and listed (vote D3) |
-| codex, GLM | the gap table had 10 of the arrays of the step, the text said all | the table now has every array that differs (vote D4) |
+| codex, GLM | the gap table had 10 of the arrays of the step, the text said all | the table now has every array that differs (vote D4): 12652 entries instead of 6477, the old ones unchanged (job 11944556) |
 | codex | `smooth_gaps.py` called its hard run bitwise with ICON, though it does not swap in ICON's `pow` and sum | text corrected |
 | codex | largest gap of the profiles is 0.00123, not at most 0.0012 | fixed |
 | GLM | the test of hard choices misses `jnp.less` and the like, and takes any comparison that starts with `cfg.` for static, also `cfg.km_min > km_e` | right: more names, and static comparisons must match a pattern (vote D5) |

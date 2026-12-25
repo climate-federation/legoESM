@@ -29,17 +29,18 @@ KNOWN DIFFERENCES from ICON at the default (largest difference over a banked arr
 value; all of them, per case and column, in ``tests/atmosphere/icon_les_metric_smooth_gaps.json``):
 
 * ``positive_part_rel_width``: ``SQRT(MAX(0, shear/2 - N2/Pr))`` starts smoothly within 1 % of its
-  two terms.  Viscosity 0.018 and tendencies 0.010 in the ordinary cases; 0.28 and 0.56 in the case
+  two terms.  Viscosity 0.024 and tendencies 0.014 in the ordinary cases; 0.29 and 0.64 in the case
   made of 40 columns with N2/Pr within 3 % of half the shear.
 * ``limiter_rel_width``: the floors ``MAX(km_min, .)`` are at most 0.25 % of ``km_min`` higher, the
   MIN of grid and stability length at most 0.25 % lower.  Viscosity 0.0017, diffusivity 0.0029,
   tendencies 0.0021.
 * ``comparison_rel_width``: where ICON would leave a new TKE between 0 and 1 % of the size of its
-  budget terms, it is blended with ICON's reset value (0.1 of the old TKE).  0.0020 of the TKE.
+  budget terms, it is blended with ICON's reset value (0.1 of the old TKE).  0.0027 of the TKE.
 * ``deardorff_edge_winds``: ICON's wind diffusion reads edge winds at half levels (``vn_ie``,
   ``vt_ie``) that the Deardorff path never sets.  The default passes the ones it computes for the
   strain rate; "zero", the value ICON sets in its test mode, is the hard limit.  Over slopes this
-  changes ``ddt_u``, ``ddt_v`` by up to 0.17 and ``ddt_w`` by up to 0.47.
+  changes ``ddt_u``, ``ddt_v`` by up to 0.17, ``ddt_w`` by up to 0.47 and its part made at the
+  edges by up to 0.53.
 
 Invariants at the default: viscosities stay at or above ``km_min`` and TKE at or above 0, as in
 ICON.  Kept exact: the test ``dthvdz > 0`` (with TKE the stability length is infinite there and the
