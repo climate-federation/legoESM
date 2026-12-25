@@ -156,7 +156,7 @@ def run(port, name, z, config=None):
     if name in ("nir", "nir_bands"):
         kernel = jax.jit(jax.vmap(functools.partial(port.nlte_nir, config=config)))
         return {"hnir": kernel(*(x[k] for k in ("prmu0", "x", "logco2", "logco2col", "co2x", "co2colx", "hnir")))}
-    kernel = jax.jit(port.icon_nlte_heating, static_argnames=("offline", "config"))         # compiled once per shape
+    kernel = jax.jit(port.icon_nlte_heating, static_argnames=("offline", "config"))         # compiled once per shape and setting
     out = kernel(*(x[k] for k in COLUMNS), sunlit=sunlit_mask(z), offline=bool(z["offline"] == 1), config=config)
     return {"phnlte": out.dtdt, "sclrlw": out.lw_factor}
 

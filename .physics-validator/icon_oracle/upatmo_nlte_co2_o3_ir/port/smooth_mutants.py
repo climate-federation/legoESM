@@ -6,7 +6,7 @@ Each fault replaces one text of radiation/icon_upatmo_nlte.py in its own process
 tests/atmosphere/test_icon_upatmo_nlte_smooth.py) must then fail at an assertion, not by a crash, and all of them pass
 without a fault.  Other tests may notice a fault too, they are not run.  The gap table is
 measured in another process, which would not see the fault: here it is compared directly, for a port with other widths.
-Printed with each fault: the lines of the test file at which the tests stopped.
+Printed with each fault, to be read: the assertion at which each test stopped (any assertion counts as noticed).
 Exit status 0 only if every fault is seen.  Decisive lines start with RESULT.
 """
 import importlib.util

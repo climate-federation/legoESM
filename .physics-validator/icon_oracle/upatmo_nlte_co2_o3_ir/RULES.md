@@ -248,7 +248,7 @@ compiled module, copied by `port/extract_tables.py`), comparison `port/compare_p
 
 "Bitwise" for the port means: at the hard limit, in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
 module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; among the results only `heat_probe` has NaN, among the tables the entries ICON leaves unset). Under these conditions all 22 cases are bitwise:
-77 arrays, 37 of them tables and constants the port holds, 40 results of routines (20 cases and 74 arrays before stage C added two). The module as shipped, with
+77 arrays, 37 of them tables and constants the port holds, 40 results of routines (20 cases and 74 arrays before stage C added two). The hard limit of the module as shipped, with
 XLA's own `exp` and `log` and default flags, differs by at most 2.4e-15 of the largest value of an array (`escape`; `heat_*`: 1.8e-15).
 
 Search before building (RULE 4), edit tree at `0a2f213691`: `grep -rnE "def (_?interp|_?lerp|.*interp1|.*linear_interp|.*interp_lin|.*piecewise|.*spline|.*regrid_vert)" packages src --include=*.py`
@@ -374,7 +374,7 @@ Every switch on pressure or on the zenith angle at which ICON's value jumps, and
 |---|---|---|---|---|---|
 | S1 far-infrared weight, x = 9.25 to 10.57 (:1878) | `MAX(MIN(r, 1), 0)`, r = share of the range | `min_rel(r, 1)`, then `positive_part_rel`: exactly 0 up to r = 0, ICON from r = 0.01 to 0.9900, exactly 1 from 1.0101 | `limiter_rel_width` 0.01 | 0.0025 in the long-wave factor, 5.2e-3 K/day (`heat_nodes`) | none broken: the weight is never above ICON's and never below 0 |
 | S2 near-infrared weight, x = 2.75 to 3.5 (:2012) | the same | the same | the same field | 4.2e-3 K/day (`heat_tops`, a level at x = 3.5) | the same |
-| S3 end of the near-infrared range, x = 14 (:2097) | heating above it is 0: a jump | ICON up to x = 14, then ICON's value at 14 times 1 - (3 t^2 - 2 t^3) up to 14.01; the incoming rate gets the rest | `nir_end_width` 0.01 | 0.54 K/day (`heat_tops`, level one rounding unit above 14); 0.28 in the middle of the band | none broken |
+| S3 end of the near-infrared range, x = 14 (:2097) | heating above it is 0: a jump | ICON up to x = 14, then ICON's value at 14 times 1 - (3 t^2 - 2 t^3) up to 14.01; the incoming rate gets the rest | `nir_end_width` 0.01 | 0.54 K/day (`heat_tops`, level one rounding unit above 14); 0.28 in the middle of the band, 1.4 there in `nlte_nir` alone (`nir_bands`) | none broken |
 | S3 the same at x = 2, only in `nlte_nir` alone | jump | mirrored: 1.99 to 2 | the same field | 3.4 K/day (`nir_bands`) | the full scheme has weight 0 there |
 | S4 day / night (:1805-1822) | `prmu0 > 0`: full heating at once, the slant factor ends at 35 | factor 3 t^2 - 2 t^3, t = cosine / width: 0 up to 0, 1 from the width on | `cos_zenith_width` 0.001 | 0.22 K/day (`heat_gas`, cosine 1e-12); 0.091 in the middle of the band | none broken; a mask that is passed switches hard (vote C5) |
 | S5 model top at x = 16.5 (:1350-1369) | CO2 column at 16.5: a tabulated number below, the column's own above | logarithm goes from the first to the second while the top rises from 16.49 to 16.5 | `top_width` 0.01 (at most 0.25) | 0.019 K/day (`heat_tops`); 3.1e13 of 6e13 molecules/cm2 | none broken |
@@ -385,19 +385,20 @@ the width. Per width alone and all together, per case and column: `tests/atmosph
 **Kept exact** (vote C1): the value is continuous, only the slope jumps.
 - Node picks and clamped ends of the linear interpolations, in x and in the tables of the CO2 amount and the CO2 column, as in the other ICON ports (`ozone_icon_nwp.py`). Beyond the tables (CO2 below 150 or above 720 ppm)
   the table factor has derivative 0, as in ICON; the heating stays proportional to the CO2 amount.
-- The changes of formula at x = 12.5 and 16.5. Both formulas give the same value: a level moved over them by 2e-9 changes the heating by 4.1e-10 and 1.3e-9 of its largest value (job 11943224).
+- The changes of formula at x = 12.5 and 16.5. Both formulas give the same value: a level moved over them by 2e-9 changes the heating by 4.1e-10 and 1.3e-9 of its largest value (job 11943922).
 - The tests x < 9.25 of a level and of the model top (:1875): the weight and its slope are 0 there.
 - S5 leaves a slope jump at a model top of 16.5, as any level that passes a node of the interpolation.
 
 **A gas that is 0** on levels the scheme does not use gives the right heating, in ICON and here. Its derivative was NaN (0 times infinity) in three ways, all without effect on values: the logarithm has a guard
 (derivative 0 at exactly 0), O3 is interpolated only to the six levels that use it, and an interpolation beyond the ends no longer forms the slope of the last interval (found by codex, check C1). This changes vote A4 (zero gases for the
-hard limit only) for unused levels; a gas that is 0 where the scheme uses it gives NaN in both, except atomic oxygen.
+hard limit only) for unused levels; where the scheme uses the 0, both follow the
+arithmetic of ln 0: NaN or 0, depending on which neighbour of a grid point is 0. Atomic oxygen may be 0 anywhere.
 
-**Numbers behind the test tolerances** (jobs 11943224, 11943100; fp64, jaxlib 0.9.1, CPU). As shipped at the hard limit 2.4e-15 of the largest value (`escape`); eager against jit 9.7e-16; fp32 against fp64 at the default 1.5e-5 for the heating and
+**Numbers behind the test tolerances** (jobs 11943922, 11943100; fp64, jaxlib 0.9.1, CPU). The hard limit as shipped 2.4e-15 of the largest value (`escape`); eager against jit 9.7e-16; fp32 against fp64 at the default 1.5e-5 for the heating and
 4.4e-7 for the factor (vote B17); finite differences with step 1e-7 against derivatives 1.4e-7 (relative, 7 switches, 3 directions each); change over +-1e-9 at the edges of the bands at most 1.9e-6 of ICON's jump.
 
 `port/smooth_mutants.py` plants 23 faults, one at a time (every switch hard; its weight without derivative; guards removed; the formulas discontinuous; and so on), and runs the tests named with each: all must fail, and all pass without a fault. It prints
-the assertion at which they stop. Four defaults 10 % wider must move the recorded gaps.
+the assertion at which each stops, to be read: any assertion counts, a crash does not. In job 11943875 they are the assertions meant. Four defaults 10 % wider must move the recorded gaps.
 
 ### Votes of stage C
 
@@ -423,6 +424,7 @@ Claude / GLM / codex. Ballot C before the code (`voteC_*`, codex job 11943036), 
 | D6 the two new cases as built, older files unchanged (A) | A | A | A | A |
 | D7 slope jump at a top of 16.5 accepted; guard on CO2, its column, O3, O2, N2; widths checked at every call (A); also protect the interpolation (B) | B | A | B | B |
 | D8 faults run by hand, not by the test suite (A); and stop at the assertion meant, with the complete list checked (B) | B | B | B | B |
+| E1 the numbers in the smooth tests that no ballot had named: long-wave factor exactly 1 for x <= 9.25 and 0 for x >= 10.6, level found to 1e-9 in x, levels of the ozone test, whole-column derivative above 1e-3, cosines of the mask test (A) | A | A | A | A |
 
 Named by the voters without a vote of its own: the end of the near-infrared range fades towards the incoming rate, not to 0 (GLM, codex: so it is built); the hard limit calls `fmin_gf10`, `fmax_gf10` themselves because of their NaN
 rule (codex: so it is); `config` left out means the smooth default (GLM); the same relative width is 0.0132 in x for S1 and 0.0075 for S2 (GLM: accepted, it is a share of the range).
@@ -448,7 +450,18 @@ Check C2, of the difference, `eb7f48af99`: codex (job 11943833) **SHIP**.
 | codex 1 (RISK) `smooth_mutants.py` prints where a test stopped but would accept a crash | true, only an assertion counts now |
 | codex 2 (NIT) the record of `intp_coeffs` said "value continuous": factor and index jump at a node, only the value made of them is continuous | true, corrected |
 
-Check C3: @C3
+Check C3, of the difference and of this section, `5b9362325b`: codex (job 11943901) **FIX** for four sentences of this file, nothing in the module; GLM (`reviewC3_glm.out`) **SHIP**.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) the finite differences "over 7 switches" had looked at the lower end of the far-infrared weight twice | true, measured again at each switch (job 11943922), largest error unchanged |
+| codex 2 (BUG) "a gas that is 0 where the scheme uses it gives NaN" is too general | true, corrected |
+| codex 3 (BUG) HANDOFF: 2.4e-15 is the hard limit's difference, not the smooth default's | true, said there and under stage B |
+| codex 4 (RISK) `smooth_mutants.py` accepts any assertion, also one before the assertion meant | true; it prints the assertion, which has to be read; read in job 11943875 |
+| codex 5 (NIT) at x = 14.005 `nlte_nir` alone has a gap of 1.4 K/day, the table named 0.28 | true, both named |
+| GLM 1 (RISK) nothing in the smooth tests proves that the level looked at feels the switch, since the check in `_switch` is gone | does not hold: the derivative must differ by more than 1 % from the one with that width at 0, and ICON's jump must be above 1e-3 K/day; with a switch made hard both assertions fail (job 11943875) |
+| GLM 2 (NIT) an assertion inside the module would count too | as codex 4 |
+| GLM 3 (NIT) "compiled once per shape" | per shape and setting, corrected |
 
 ### Jobs of stage C
 
@@ -458,13 +471,15 @@ Check C3: @C3
 | 11943097 | `3e9002feec` | oracle with the new bank: `compare banked vs replay_banked: BITWISE (22 cases, 330 arrays)`; `fix_vrb`: `BITWISE (12 cases, 209 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (22 cases, 330 arrays)`; `banked coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `undefined.txt`: `identical`; `ORACLE_JOB_DONE`. `census.txt`, `manifest.txt`, `r8.txt` are from job 11943057 |
 | 11943098, 11943100 | `3e9002feec` | hard limit of the new module: `RESULT hard port: 22 cases, 77/77 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15` |
 | 11943099 | `3e9002feec` | the gap table: `RESULT gap all_default phnlte: 46 columns, largest 5.354e-01 in heat_tops column 33` |
-| 11943224 | `82dd54bb86` | the numbers behind the tolerances |
+| 11943224, 11943922 | `82dd54bb86`, `5b9362325b` | the numbers behind the tolerances; the first run looked at the wrong end of the far-infrared weight in one of the seven columns, the second at each switch, with the same largest numbers |
 | 11943294, 11943295 | `64e39d1ea6` | smooth tests `84 passed`, hard-limit tests `8 passed` |
 | 11943296, 11943297 | `64e39d1ea6` | the rule checks of the brief: `1 failed, 15652 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main too; bounds, parameter records and collector: `168 passed` |
 | 11943720 | `c22a0c3d7c` | planted faults: `RESULT NOT ALL AS EXPECTED`, four tests with O2 and N2 passed without the guard in `intp_with_coeffs`, which was removed for that reason |
 | 11943724 | `c22a0c3d7c` | the gap of `limiter_rel_width` by weight: S1 5.2e-3, S2 4.2e-3 K/day |
 | 11943815 to 11943819 | `eb7f48af99` | planted faults: `RESULT every fault is noticed`; smooth tests `88 passed`; hard-limit tests `8 passed`; `RESULT hard port: 22 cases, 77/77 arrays bitwise`, `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped largest `escape: h 2.4e-15`; ruff `All checks passed!` |
-| @LAST | | |
+| 11943875 | `5b9362325b` | planted faults: `RESULT every fault is noticed` (23 faults, 4 wider defaults) |
+| 11943877, 11943882 | `5b9362325b` | both test files: `96 passed`; the same with numpy's AVX-512 loops off (INDICATOR 0.350248): `96 passed` |
+| 11943879, 11943880 | `5b9362325b` | rule checks of the brief, bounds and collector: `1 failed, 15709 passed, 4 skipped`, the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]` (on main too); `tests/atmosphere` collects without an error |
 
 ## OPEN FOR COORDINATOR
 
@@ -489,8 +504,9 @@ To rerun, each as one Slurm job (`run.sbatch <job tree> <commit> "<command>"`, D
 `scope2/upatmo_nlte_co2_o3_ir/go2.sh "<message>" "<paths>" ["oracle"] "<command>" ...` commits, pushes, moves the job tree and submits one job per command.
 
 For stage D:
-- Known limits for the pull request: what ICON does not define ("Inputs ICON does not handle"), the UNCOVERED list, slope jumps at the interpolation nodes (kept, vote C1), the three items below for the coordinator.
-- "Bit for bit" holds at the hard limit, in fp64, with the fixed XLA flags and glibc's `exp` and `log`; the module as shipped differs by at most 2.4e-15 of the largest value.
+- Known limits for the pull request: what ICON does not define ("Inputs ICON does not handle"), the UNCOVERED list, slope jumps at the interpolation nodes (kept, vote C1), the three items above for the coordinator.
+- "Bit for bit" holds at the hard limit, in fp64, with the fixed XLA flags and glibc's `exp` and `log`; the hard limit as shipped (XLA's `exp` and `log`)
+  differs by at most 2.4e-15 of the largest value; the smooth default by the recorded gaps.
 - XLA's CPU compiler crashes (exit 139) under the comparison's flags on some loops of gathers; see the end of "Audit of the rules".
 - Units: heat capacity goes in as J/(kg K) and is multiplied by 10000 (erg/(g K)); rates come out in K/s, positive = warming; the CO2 column is in molecules/cm2; molar mass in g/mol.
 
