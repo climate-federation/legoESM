@@ -56,7 +56,8 @@ def _instrumented():
     src = src.replace(anchor, replay + anchor)
     anchor = '        THTAG = THPA\n'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '''        audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
+    src = src.replace(anchor, '''
+        audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
                                         OMG, FXM, NSTEP, DTIME)
         audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
                                        OMG, FXM, NSTEP, DTIME)

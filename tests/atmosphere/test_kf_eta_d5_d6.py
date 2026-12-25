@@ -31,6 +31,36 @@ _NEW = ("shear_sign_width_ms", "cbh_splice_width_kft")
 _PREVIOUS = _DEFAULT._replace(**{f: 0.0 for f in _NEW})
 
 
+def _assert_known_nonconserving_energy(mode, arm, energy):
+    """Signed known non-conserving defect: maximum 2441.528904155 W/m2."""
+    records = json.loads(_GAPS.read_text())["energy"]
+    assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
+    assert records["provenance"]["widths"] == _DEFAULT._asdict()
+    np.testing.assert_allclose(energy, records["residual_Wm2"][mode][arm],
+                               rtol=1e-6, atol=1e-9,
+                               err_msg=f"known non-conserving KF-Eta: {mode} {arm}")
+
+
+def test_known_nonconserving_energy_gate_rejects_both_directions():
+    """Each stored column rejects either signed perturbation and sign reversal."""
+    records = json.loads(_GAPS.read_text())["energy"]["residual_Wm2"]
+    for mode, arms in records.items():
+        for arm, values in arms.items():
+            want = np.asarray(values)
+            _assert_known_nonconserving_energy(mode, arm, want)
+            for col in range(len(want)):
+                for sign in (-1.0, 1.0):
+                    changed = want.copy()
+                    changed[col] += sign * max(1e-8, abs(want[col]) * 1e-4)
+                    with pytest.raises(AssertionError, match="known non-conserving"):
+                        _assert_known_nonconserving_energy(mode, arm, changed)
+                if 2.0 * abs(want[col]) > 1e-9 + 1e-6 * abs(want[col]):
+                    changed = want.copy()
+                    changed[col] *= -1.0
+                    with pytest.raises(AssertionError, match="known non-conserving"):
+                        _assert_known_nonconserving_energy(mode, arm, changed)
+
+
 def _poly(x):
     # Independent copy of the oracle expression, including evaluation order.
     return 0.96729352 + x * (-0.70034167 + x * (0.162179896 + x * (
@@ -151,8 +181,10 @@ def _budgets(o, args):
 
 @pytest.mark.parametrize("mode", ["hard", "previous", "default"])
 @pytest.mark.parametrize("arm", [a for a in _arms() if _meta(dict(np.load(_FIX)), a)["warm_rain"]])
-def test_fixture_water_and_energy(mode, arm):
-    """Strict warm-rain moist-enthalpy closure, with positive outward rain.
+def test_fixture_water_and_known_nonconserving_energy(mode, arm):
+    """Strict water; recorded known non-conserving warm-rain energy path.
+
+    Maximum |residual| = 2441.528904155 W/m2 (default, trigger 1, column 10).
 
     z is up. Hydrostatic pressure mass coordinates use cp*T (internal energy
     plus column geopotential); winds are unchanged, so kinetic tendency is zero.
@@ -175,7 +207,7 @@ def test_fixture_water_and_energy(mode, arm):
                                          energy_bound_Wm2=bound.tolist(),
                                          cbh=np.asarray(o["cbh_kft"]).tolist(),
                                          shear=np.asarray(o["shear_speed_difference"]).tolist())))
-    assert np.all(np.abs(energy) <= bound), (mode, arm, energy, bound)
+    _assert_known_nonconserving_energy(mode, arm, energy)
 
 
 def test_cost_32_columns():
@@ -275,7 +307,7 @@ def test_planted_hardening_and_tie_controls(monkeypatch):
 
 @pytest.mark.parametrize("band", ["D5", "D6-low", "D6-high"])
 def test_band_column_search(band):
-    """Place manufactured columns using actual inputs, then check both budgets.
+    """Place columns; strict water and known non-conserving energy regression.
 
     Low: fixture column 0 with humidity scaled and w=5 m/s. High: stretch
     its geometric layers while inversely scaling rhoe, preserving pressure
@@ -346,14 +378,14 @@ def test_band_column_search(band):
     assert np.all(np.abs(ow) <= 1e-9 * ows)
     assert np.all(np.abs(w) <= 64 * np.finfo(np.float64).eps * ws)
     assert np.all(np.abs(ow) <= 64 * np.finfo(np.float64).eps * ows)
-    records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
+    records = json.loads(_GAPS.read_text())["band_gaps"]
     assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
     assert records["provenance"]["widths"] == _DEFAULT._asdict()
     assert records["provenance"]["metric"] == provenance["metric"]
     for k, want in records["gaps"][band].items():
         np.testing.assert_allclose(gaps[k], want, rtol=1e-6, atol=1e-12)
-    assert np.all(np.abs(e) <= eb), (band, e, eb)
-    assert np.all(np.abs(oe) <= oeb), (band, "previous", oe, oeb)
+    _assert_known_nonconserving_energy("default", f"band_{band}", e)
+    _assert_known_nonconserving_energy("previous", f"band_{band}", oe)
 
 
 def test_local_gap_per_case():

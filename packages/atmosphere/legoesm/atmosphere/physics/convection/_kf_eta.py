@@ -8,6 +8,14 @@ oracle's order (arithmetic association included) so the port reproduces the
 compiled Fortran to round-off; the test is
 ``tests/atmosphere/test_kain_fritsch_oracle.py``.
 
+KNOWN NON-CONSERVING PATH (#2280): host frozen-MSE column residual reaches
+-2441.528904155 W/m2 on warm-rain fixture column 10, trigger 1, default
+widths (hard: -2422.030210102 W/m2), as an instantaneous convective-time
+rate with model dt=300 s. Signed per-arm/mode/column residuals are banked in
+the energy section of ``kf_eta_rule5_gaps.json``; water remains tested at roundoff. Oracle
+agreement is not energy closure. Internal plume thermodynamics are unresolved;
+the read-only operator ledger is in ``test_kf_eta_energy.py``.
+
 NOT RULE 5 COMPLIANT: reached only through the opt-in
 ``KainFritschConfig.variant = "wrf_kfeta"`` (``kain_fritsch_wrf.py``); every
 traced-state switch below is hard at the default.  Smoothing tracked in #2280;
@@ -462,9 +470,10 @@ class KFSmoothing(NamedTuple):
       fixture output gaps agree with hard D5/D6 within 2e-16 (per-case
       records in kf_eta_rule5_gaps.json); manufactured in-band raw gaps are
       recorded in test_kf_eta_d5_d6.py. Smoothing preserves the water algebra;
-      the new strict host-energy test exposes a pre-existing budget defect
-      on both the previous and new defaults (strict per-column residuals in
-      the validation report). No energy closure is claimed. D6 width <= 2 kft
+      the host-energy instrument exposes a pre-existing budget defect
+      on both the previous and new defaults (signed per-column residuals in
+      the energy section of kf_eta_rule5_gaps.json). No energy closure is
+      claimed. D6 width <= 2 kft
       keeps continuations positive.
     """
 
