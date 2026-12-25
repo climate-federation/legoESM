@@ -82,6 +82,10 @@ def _icon_cap(counts, n_u, idx=200, share=0.25, ratio=lambda total, n_u: total /
     return [n - math.ceil((n + idx * share) * e) if e > 0 else n for n in counts]
 
 
+def _depend_on_counts(out):
+    return (out.births, out.deaths, out.mass_flux_born, out.mass_flux_died, out.cloud_number, out.cloud_mass_flux, out.mass_flux, out.cell_clouds)
+
+
 def _counts(out):
     return np.stack([out.births[0], out.deaths[0], out.births[1], out.deaths[1]], axis=1)
 
@@ -135,7 +139,7 @@ def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
              [1.0e6] * 4]                                               # reductions 7.8e8 each, sum -3.12e9
     out = _with_counts(monkeypatch, drawn)
     np.testing.assert_array_equal(_counts(out)[:3], [np.float32(_icon_cap(d, 5120)) for d in drawn[:3]])
-    for x in (out.births, out.deaths, out.cloud_number, out.cloud_mass_flux, out.mass_flux):
+    for x in _depend_on_counts(out):
         assert np.isfinite(x[..., :3]).all() and np.isnan(x[..., 3:]).all()
 
 
@@ -195,8 +199,14 @@ def test_undefined_poisson_mean_gives_nan():
     passive = jnp.array([[2.0e-7] * 3, [2.0e-7, 1.0e4, 2.0e-7]])                     # 1e12 passive clouds
     out = _run(3, mass_flux_bulk=jnp.array([jnp.nan, 0.05, 0.05]), cloud_number=passive)
     assert out.death_mean[1, 1] > 1.08e8 and jnp.isfinite(out.birth_mean[:, 1]).all() and out.death_mean[0, 1] < 100.0
-    for x in (out.births, out.deaths, out.cloud_number, out.cloud_mass_flux, out.mass_flux, out.cell_clouds):
+    for x in _depend_on_counts(out):
         assert jnp.isnan(x[..., :2]).all() and jnp.isfinite(x[..., 2]).all()
+    # a spin-up: 1.12e8 passive clouds expected in the first cell, 1.12e5 in the second; dt = 0, so no births
+    out = _run(2, mass_flux_bulk=jnp.array([1.4e5, 1.4e2]), mse_excess=1.0, dt=0.0, spinup=True, cloud_number=jnp.zeros((2, 2)),
+               cloud_mass_flux=jnp.zeros((2, 2)))
+    assert not out.birth_mean.any() and 0.0 < out.cloud_number[0, 1] * 1.0e8 < 1.0e5 < out.cloud_number[1, 1] * 1.0e8
+    for x in _depend_on_counts(out):
+        assert jnp.isnan(x[..., 0]).all() and jnp.isfinite(x[..., 1]).all()
 
 
 def test_state_type_and_float32_parameters():

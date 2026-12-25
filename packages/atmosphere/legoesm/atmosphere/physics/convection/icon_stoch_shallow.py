@@ -188,7 +188,8 @@ def icon_shallow_stoch_sde(
         first = icon_poisson(jnp.where(empty, share * mfb / mavg * area, 0.0), pick(_K_SPINUP))
         flux = jnp.where(empty, first * mavg * rdxy, flux)
         number = jnp.where(empty, _float(first) * rdxy, number)
-        idx = jnp.where(empty, idx + 1.0, idx)
+        # an undefined count of the first clouds makes the cell NaN, as one of the four others does
+        idx = jnp.where(empty, jnp.where(jnp.isnan(first).any(0), jnp.nan, idx + 1.0), idx)
 
     # cap (:395-412, :526-534; T9): the counts can become negative.  Groups in the order of u.
     n = jnp.stack([births[0], deaths[0], births[1], deaths[1]])
@@ -229,7 +230,9 @@ def icon_shallow_stoch_sde(
     number, flux = fmax_gf10(0.0, number), fmax_gf10(0.0, flux)
     gone = number <= eps
     mf_die = jnp.where(gone, mf_die + flux, mf_die)
-    flux = jnp.where(jnp.isnan(number), jnp.nan, jnp.where(gone, 0.0, flux))
+    flux = jnp.where(gone, 0.0, flux)
+    flux, mf_new, mf_die = (jnp.where(jnp.isnan(number), jnp.nan, x)
+                            for x in (flux, mf_new, mf_die))
     in_cell = (number[0] + number[1]) * area                            # T13
     out = IconStochShallowOutput(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=flux[0] + flux[1],

@@ -56,11 +56,11 @@ MUTANTS = {
     "birth_order": ("share * (mfb * area)", "share * mfb * area", "shallow_mixed"),                                                   # T5
     "death_tie": ("(number > eps)", "(number >= eps)", "shallow_edges"),                                                              # T6
     "death_without_flux": ("(flux > 0.0)", "(flux >= 0.0)", "shallow_edges"),                                                         # T6
-    "death_no_limit": ("clouds / dt)", "2.0 * clouds / dt)", "shallow_edges"),                                                        # T6
+    "death_limit": ("clouds / dt)", "2.0 * clouds / dt)", "shallow_edges"),                                                        # T6
     "death_order": ("alpha * gam_b, _RATE_MIN", "(alpha * gam_b), _RATE_MIN", "shallow_other_params"),                                # T6
     "count_number": ("pick(_K_DEATHS)", "pick(_K_BIRTHS)", "shallow_mixed"),                                                          # T7
     "spinup_order": ("first * mavg * rdxy", "first * (mavg * rdxy)", "shallow_spinup"),                                               # T8
-    "spinup_index": ("jnp.where(empty, idx + 1.0, idx)", "idx", "shallow_spinup"),                                                    # T8
+    "spinup_index": ("jnp.nan, idx + 1.0)", "jnp.nan, idx)", "shallow_spinup"),                                                    # T8
     "cap_offset": ("(n + idx * ", "(n + 1.02 * idx * ", "shallow_cap"),                                                               # T9
     "cap_births_elsewhere": ("cut.at[::2].multiply(shallow)", "cut", "shallow_cap"),                                                  # T9
     "cap_no_negative": ("ends[-1] + group", "ends[-1] + jnp.maximum(group, 0.0)", "shallow_large"),                                   # T9
