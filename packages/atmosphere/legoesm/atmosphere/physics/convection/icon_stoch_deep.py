@@ -421,9 +421,9 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
     at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
     would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
-    overflow (G5), gives NaN, at ``count_width`` > 0 also one with 2**31 - 1 clouds or more and one
-    that is less than one cloud away from these bounds.  The
-    widths of ``config`` are static numbers; its two closure constants may be traced."""
+    overflow (G5), gives NaN; at ``count_width`` > 0 also one with 2**31 - 1 clouds or more, and one
+    less than one cloud below these bounds.  The widths of ``config`` are static numbers; its two
+    closure constants may be traced."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1] if jnp.ndim(u) else 0
     if not _K_MIN <= n_u <= N_STREAMS:
