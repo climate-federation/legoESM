@@ -29,6 +29,12 @@ _PROBE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 _CORE_SHA256 = hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest()
 
 
+def _subsidence_work(fxm, z, timec, emsd, gravity, inc, kk):
+    """Specific mechanical work, positive for downward mass flux (z up)."""
+    dz = z - jnp.concatenate([z[:1], z[:-1]])
+    return jnp.where(inc & (kk >= 2), gravity * fxm * dz * timec * emsd, 0.0)
+
+
 @functools.lru_cache(maxsize=1)
 def _instrumented():
     """Insert assignments only, retaining every original source line in order.
@@ -77,8 +83,7 @@ def _instrumented():
             'jnp.where(inc, (dd_q + F["DER"] * Q0) * TIMEC * EMSD, 0.0)',
             'THPA', 'QPA', 'QG', 'THTA0', 'TG', 'P0', 'Q0', 'T0', 'inc.astype(dtype)',
             'audit_trth', 'audit_trq',
-            'jnp.where(inc & (kk >= 2), G * FXM * '
-            '(Z0 - jnp.concatenate([Z0[:1], Z0[:-1]])) * TIMEC * EMSD, 0.0)',
+            '_energy_work(FXM, Z0, TIMEC, EMSD, G, inc, kk)',
         ]
         added = indent + 'n["audit"] = _w(a, jnp.stack([\n'
         added += ''.join(indent + '    ' + e + ',\n' for e in expressions)
@@ -95,6 +100,7 @@ def _instrumented():
     module = types.ModuleType("kf_eta_energy_audit")
     sys.modules[module.__name__] = module
     exec(compile(src, str(path), "exec"), module.__dict__)
+    module._energy_work = _subsidence_work
     return module
 
 
@@ -243,7 +249,8 @@ def test_prescribed_subsidence_known_energy(width):
     o["dtdt"] = ((step - theta) / ex / dt)[None, 1:3]
     o["pratec"] = jnp.zeros((1,))
     z = jnp.zeros_like(theta)
-    work = z.at[2].set(constants.g * flux * 1000.0 * dt / mass)
+    work = _instrumented()._energy_work(omg, jnp.asarray([0.0, 0.0, 1000.0, 1000.0]),
+                                       dt, jnp.full((4,), 1.0 / mass), constants.g, inc, kk)
     o["audit"] = jnp.stack([
         z, z, z, z, step, z, z, theta, step / ex, p, z, theta / ex,
         inc.astype(theta.dtype), step - theta, z, work])[None, ...]
@@ -278,6 +285,17 @@ def test_prescribed_subsidence_control_rejects_reversed_transport(monkeypatch):
     for width in (0.0, _DEFAULT.omg_upwind_width_pas):
         with pytest.raises(AssertionError):
             test_prescribed_subsidence_known_energy(width)
+
+
+def test_prescribed_subsidence_control_rejects_wrong_work(monkeypatch):
+    module = _instrumented()
+    original = module._energy_work
+    # The same helper is called inside the captured real-column path.
+    for factor in (0.0, -1.0, 2.0):
+        monkeypatch.setattr(module, "_energy_work", lambda *a: factor * original(*a))
+        for width in (0.0, _DEFAULT.omg_upwind_width_pas):
+            with pytest.raises(AssertionError):
+                test_prescribed_subsidence_known_energy(width)
 
 
 @pytest.mark.parametrize("mode", ["hard", "default"])
