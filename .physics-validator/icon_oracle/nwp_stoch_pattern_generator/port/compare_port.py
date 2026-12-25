@@ -4,10 +4,12 @@
         python compare_port.py FIXTURE_DIR [--mutant NAME] [--no-libm] [--no-ftz] [--case NAME ...]
 
 Every call of a fixture is replayed under ``jax.jit`` with glibc's exp / log / sin / cos, single and double
-(host callbacks; ICON at -O0 calls libm), the carry going from call to call.  Each array is compared whole
-and bit for bit, signs of zero included (NaN by position); where the port stores only the modes of the
-band, the array is rebuilt with ICON's zeros outside.  On calls that draw nothing the port gets NaN
-uniforms.  Cells outside ICON's istart..iend are set to 0 here after each computed synthesis, as ICON does.
+(host callbacks; ICON at -O0 calls libm), the carry going from call to call.  Every value the port returns
+is compared bit for bit, signs of zero included (NaN by position: one value, in kernel_box_muller), in the
+port's own type and shape.  The port stores only the modes of the band, so ICON's arrays are read at those
+modes, each mode by itself; that they are 0 elsewhere was checked when they were banked (run_oracle.py).
+On calls that draw nothing the port gets NaN uniforms.  Cells outside ICON's istart..iend are set to 0 here
+after each computed synthesis, as ICON does.
 
 XLA's CPU backend flushes subnormal numbers to zero.  FIXTURE_DIR/ftz/<case>.npz holds the values that change
 when the compiled ICON library itself runs in that processor mode (port/ftz_control.py); they are
@@ -36,8 +38,8 @@ MISMATCH_EXIT = 4
 # one-site mutants: (function, exact text, replacement)
 MUTANTS = {
     "spectrum_order": ("_degree_spectrum", "* _exp(-(kappa * n * (n + 1))))", "* _exp(-(kappa * (n * (n + 1)))))"),
-    "step_phi_single": ("icon_stoch_pattern_spectrum", "_sp(_exp(-(_wp(dtime) / _wp(tau) * setup.nstep)))",
-                        "_exp(-(_sp(dtime) / tau * setup.nstep))"),
+    "step_phi_single": ("icon_stoch_pattern_spectrum", "_sp(_exp(-(_wp(setup.dtime_s) / _wp(tau) * setup.nstep)))",
+                        "_exp(-(_sp(setup.dtime_s) / tau * setup.nstep))"),
     "box_muller_pair": ("icon_box_muller", "_PI2 * second", "_PI2 * jnp.roll(second, 1, axis=-1)"),
     "packing_halves": ("_normals", "return jnp.concatenate(real, axis=1), jnp.concatenate(imag, axis=1)",
                        "return jnp.concatenate(imag, axis=1), jnp.concatenate(real, axis=1)"),
@@ -77,8 +79,7 @@ def plant(name):
 
 def parts(a):
     """Complex arrays as pairs of reals."""
-    a = np.ascontiguousarray(a)
-    return a.view(a.real.dtype) if a.dtype.kind == "c" else a
+    return np.ascontiguousarray(a).view(a.real.dtype) if a.dtype.kind == "c" else a
 
 
 class Report:
@@ -87,7 +88,7 @@ class Report:
 
     def array(self, tag, icon, port, finite=True):
         self.arrays += 1
-        icon, port = parts(np.asarray(icon)), parts(np.asarray(port))
+        icon, port = np.asarray(icon), np.asarray(port)
         if icon.shape != port.shape or icon.dtype != port.dtype:
             self.schema += 1
             print(f"{tag}: SHAPE/DTYPE {icon.shape} {icon.dtype} vs {port.shape} {port.dtype}")
@@ -97,10 +98,10 @@ class Report:
             self.schema += 1
             print(f"{tag}: NON-FINITE (icon {int((~np.isfinite(icon)).sum())}, port {int((~np.isfinite(port)).sum())})")
             return
-        nan = np.isnan(icon) if icon.dtype.kind == "f" else np.zeros(icon.shape, bool)
         raw = np.dtype(f"u{icon.dtype.itemsize}")
-        same = icon.view(raw) == port.view(raw) if icon.ndim else np.array(icon.tobytes() == port.tobytes())
-        same = np.where(nan, port != port, same)
+        same = icon.view(raw) == port.view(raw)
+        if icon.dtype.kind == "f":
+            same = np.where(np.isnan(icon), np.isnan(port), same)
         if same.all():
             print(f"{tag}: BITWISE {icon.size}")
         else:
@@ -139,21 +140,19 @@ def run_sequence(name, z, bank, rep):
     n_scales = len(setup.nstart)
     for key, value in dict(nstart=setup.nstart, nend=setup.nend, nlen=setup.nlen, nstep=setup.nstep, nscales=n_scales,
                            lfourier=setup.fourier).items():
-        rep.array(f"{name}/{key}", z[f"out_{key}"].astype(np.int64), np.asarray(value, dtype=np.int64))
+        rep.array(f"{name}/{key}", z[f"out_{key}"].astype(np.int64), np.asarray(value, dtype=np.int64))     # Python integers
     if setup.fourier:
         rep.array(f"{name}/box", z["out_box_centre_length"], np.array(setup.box))
     rep.array(f"{name}/tau_spg", z["out_tau_spg"], np.array(
         [sp._scale_parameters(config, j, dtime, setup.nstep, setup.reference_length_m)[1] for j in range(n_scales)]))
     modes, n0 = sp._modes(setup), int(z["set_n0"])
-    spectrum = jax.jit(lambda: sp.icon_stoch_pattern_spectrum(setup, config, dtime))()
-    key = "out_gcoeff" if setup.fourier else "out_sigma"
-    amplitude = np.zeros_like(z[key])
+    spectrum = jax.jit(lambda: sp.icon_stoch_pattern_spectrum(setup, config))()
     if setup.fourier:                                     # ICON repeats the scales for every pattern
         for i in range(config.n_patterns):
-            amplitude[i * n_scales + modes.scale, modes.n - n0, modes.m - n0] = spectrum.amplitude
+            icon = bank("out_gcoeff")[i * n_scales + modes.scale, modes.n - n0, modes.m - n0]
+            rep.array(f"{name}/gcoeff[{i}]", icon, spectrum.amplitude)
     else:
-        amplitude[modes.scale, modes.n - n0] = spectrum.amplitude
-    rep.array(f"{name}/{key[4:]}", bank(key), amplitude)
+        rep.array(f"{name}/sigma", bank("out_sigma")[modes.scale, modes.n - n0], spectrum.amplitude)
 
     init = jax.jit(sp.icon_stoch_pattern_init, static_argnums=0)
     step = jax.jit(sp.icon_stoch_pattern_step, static_argnums=0)
@@ -163,6 +162,8 @@ def run_sequence(name, z, bank, rep):
     carry, pattern, ntime = None, z["in_spg0"], 0
     state = draw = syn = 0
     rcoeff, spg = bank("out_rcoeff"), bank("out_spg")
+    pattern_index = np.arange(config.n_patterns)[:, None]
+    stored = (pattern_index * n_scales + modes.scale, modes.n - n0, modes.m)
     for op in z["set_ops"].tolist():
         if op == "syn":
             pattern = np.array(synthesis(setup, basis, carry, pattern))
@@ -180,11 +181,9 @@ def run_sequence(name, z, bank, rep):
         carry = init(setup, spectrum, uniforms, ntime) if op == "init" else step(setup, spectrum, carry, uniforms)
         ntime = int(carry.ntime)
         rep.array(f"{name}/ntime[{state}]", z["out_ntime"][state], carry.ntime)
-        mine = np.zeros_like(rcoeff[state])
-        for i in range(config.n_patterns):
-            at = (i * n_scales + modes.scale, modes.n - n0, modes.m)
-            mine.real[at], mine.imag[at] = carry.real[i], carry.imag[i]
-        rep.array(f"{name}/rcoeff[{state}]", rcoeff[state], mine)
+        icon = rcoeff[state][stored]
+        rep.array(f"{name}/rcoeff_real[{state}]", icon.real, carry.real)
+        rep.array(f"{name}/rcoeff_imag[{state}]", icon.imag, carry.imag)
         state += 1
     assert (state, draw, syn) == (len(rcoeff), len(z["in_uniforms"]), len(spg)), "a banked call was not replayed"
 
@@ -192,7 +191,7 @@ def run_sequence(name, z, bank, rep):
 def run_box_muller(name, z, rep):
     rep.array(f"{name}/normals", z["out_normals"], jax.jit(sp.icon_box_muller)(z["in_uniforms"]), finite=False)
     n = z["out_pack_real"].size                          # 2n numbers: n real, then n imaginary parts
-    setup = sp.IconStochPatternSetup(False, 1, 1, (10,), (13,), (n,), 0.0, None)        # degrees 10 to 13 have 50 modes
+    setup = sp.IconStochPatternSetup(False, 1, 0.0, 1, (10,), (13,), (n,), 0.0, None)        # degrees 10 to 13 have 50 modes
     real, imag = sp._normals(setup, z["in_pack_uniforms"][None])
     rep.array(f"{name}/pack_real", z["out_pack_real"], real[0])
     rep.array(f"{name}/pack_imag", z["out_pack_imag"], imag[0])

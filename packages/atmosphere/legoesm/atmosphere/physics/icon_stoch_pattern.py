@@ -18,12 +18,14 @@ USE.  ``setup`` (static), ``spectrum`` and ``basis`` are made once; ``init`` onc
     pattern = icon_stoch_pattern_synthesis(setup, basis, carry, pattern)
 
 ``uniforms`` are float32 random numbers in [0, 1), shape ``[n_patterns, icon_stoch_pattern_draws(setup)]``;
-the caller draws them (ICON uses the compiler's generator, which cannot be reproduced).
+the caller draws them (ICON uses the compiler's generator, which cannot be reproduced).  Within a pattern
+they are used scale by scale: ``nlen`` numbers for the real, then ``nlen`` for the imaginary parts, neighbours
+forming the pairs of Box and Muller.
 
 This is ICON's arithmetic and evaluation order.  It equals the compiled routines bit for bit on the
 banked call sequences when ``exp`` / ``log`` / ``sin`` / ``cos`` are glibc's and XLA runs with
-``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``; with XLA's own functions the last bits
-differ.  What ICON computes in single precision (spectrum, coefficients, normals, sines and cosines) is
+``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`` (NaN compared by position; numbers below
+1.18e-38 as under KNOWN DIFFERENCE); with XLA's own functions the last bits differ.  What ICON computes in single precision (spectrum, coefficients, normals, sines and cosines) is
 float32 here; what it computes in double (sum, Legendre functions, correlation of a step) is JAX's
 default float, float64 with x64 enabled.
 
@@ -37,8 +39,8 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 * more numbers are drawn than used (``nlen``, :256);
 * the Fourier sum leaves out a mode unless its real or its imaginary part is larger than +1e-16: no
   absolute value, so a mode with two negative parts is dropped (:464);
-* a uniform of exactly 0 in the first place of a Box-Muller pair gives infinite or NaN coefficients for
-  the rest of the run (:577).
+* a uniform of exactly 0 in the first place of a Box-Muller pair gives infinite or NaN normals (:577),
+  and every coefficient that uses one of them stays so for the rest of the run.
 
 KNOWN DIFFERENCE.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero, ICON keeps
 them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
@@ -96,6 +98,7 @@ class IconStochPatternSetup(NamedTuple):
 
     fourier: bool
     n_patterns: int
+    dtime_s: float                # time step of the calls
     nstep: int                    # the generator runs every nstep-th call
     nstart: tuple                 # per scale: first and last wave number, random normals per part
     nend: tuple
@@ -138,8 +141,12 @@ class _Modes(NamedTuple):
     m: np.ndarray
 
 
+def _bands(setup):
+    return zip(setup.nstart, setup.nend, setup.nlen, strict=True)
+
+
 def _modes(setup):
-    rows = [(scale, n, m) for scale, (first, last) in enumerate(zip(setup.nstart, setup.nend, strict=True))
+    rows = [(scale, n, m) for scale, (first, last, _) in enumerate(_bands(setup))
             for n in range(first, last + 1)
             for m in (range(first, last + 1) if setup.fourier else range(n + 1))]
     return _Modes(*np.array(rows, dtype=np.int32).reshape(-1, len(_Modes._fields)).T)
@@ -159,7 +166,7 @@ def _ordered_sum(x):
 
 def _scale_parameters(config, j, dtime, nstep, reference_length_m):
     """kappaT, tau_spg, phi of scale ``j`` (:193-198)."""
-    ratio = config.length_scale_m[j] / reference_length_m
+    ratio = _wp(config.length_scale_m[j]) / reference_length_m
     kappa = _sp(ratio * ratio) * _sp(0.5)
     tau = _sp(config.time_scale_s[j])
     return kappa, tau, _exp(-(_sp(dtime) / tau * nstep))
@@ -227,7 +234,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         nstart.append(first)
         nend.append(last)
         nlen.append(length)
-    return IconStochPatternSetup(fourier, config.n_patterns, nstep, tuple(nstart), tuple(nend), tuple(nlen),
+    return IconStochPatternSetup(fourier, config.n_patterns, float(dtime), nstep, tuple(nstart), tuple(nend), tuple(nlen),
                                  reference_length_m, box)
 
 
@@ -236,18 +243,18 @@ def icon_stoch_pattern_draws(setup):
     return 2 * sum(setup.nlen)
 
 
-def icon_stoch_pattern_spectrum(setup, config, dtime):
-    """Amplitudes and correlations for the fixed band of ``setup``; length scales, time scales, variances and
-    ``dtime`` may be traced."""
+def icon_stoch_pattern_spectrum(setup, config):
+    """Amplitudes and correlations.  Length scales, time scales and variances may be traced, for example to
+    differentiate with respect to them; the band and the step interval stay those of ``setup``."""
     phis, amplitudes, firsts = [], [], []
-    for j, (first, last) in enumerate(zip(setup.nstart, setup.nend, strict=True)):
-        kappa, tau, phi = _scale_parameters(config, j, dtime, setup.nstep, setup.reference_length_m)
+    for j, (first, last, _) in enumerate(_bands(setup)):
+        kappa, tau, phi = _scale_parameters(config, j, setup.dtime_s, setup.nstep, setup.reference_length_m)
         if setup.fourier:
             amplitude = _fourier_spectrum(kappa, config.variance[j], phi, last)
         else:
             degree = _degree_spectrum(kappa, config.variance[j], phi)
             amplitude = jnp.concatenate([jnp.broadcast_to(degree[n - 1], n + 1) for n in range(first, last + 1)])
-        phi_step = _sp(_exp(-(_wp(dtime) / _wp(tau) * setup.nstep)))       # :386: in double, then rounded
+        phi_step = _sp(_exp(-(_wp(setup.dtime_s) / _wp(tau) * setup.nstep)))       # :386: in double, then rounded
         phis.append(jnp.broadcast_to(phi_step, amplitude.shape))
         amplitudes.append(amplitude)
         firsts.append(1 / jnp.sqrt(1 - phi * phi) * amplitude)             # :308, :320
@@ -270,10 +277,10 @@ def _normals(setup, uniforms):
     shape = (setup.n_patterns, icon_stoch_pattern_draws(setup))
     if jnp.shape(uniforms) != shape:
         raise ValueError(f"uniforms must have shape {shape}, got {jnp.shape(uniforms)}")
-    normals, scale = icon_box_muller(uniforms), _modes(setup).scale
+    normals = icon_box_muller(uniforms)
     real, imag, start = [], [], 0
-    for j, nlen in enumerate(setup.nlen):                 # slices: a gather here crashes XLA without algsimp
-        used = np.count_nonzero(scale == j)
+    for first, last, nlen in _bands(setup):               # slices: a gather here crashes XLA without algsimp
+        used = (last - first + 1) ** 2 if setup.fourier else sum(range(first + 1, last + 2))
         real.append(normals[:, start:start + used])
         imag.append(normals[:, start + nlen:start + nlen + used])
         start += 2 * nlen
@@ -387,6 +394,8 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     shape = (setup.n_patterns, *basis.cos_lon.shape[1:])
     if pattern.shape != shape:
         raise ValueError(f"pattern must have shape {shape}, got {pattern.shape}")
+    if carry.real.shape != (setup.n_patterns, modes.n.size):
+        raise ValueError(f"the coefficients must have shape {(setup.n_patterns, modes.n.size)}, got {carry.real.shape}")
 
     def add_mode(total, mode):
         n, m, real, imag = mode

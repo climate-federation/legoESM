@@ -22,7 +22,7 @@ SWEEP = {
     "kappa_half_first": ("_scale_parameters", "_sp(ratio * ratio) * _sp(0.5)", "_sp(ratio) * _sp(ratio) * _sp(0.5)"),
     "phi_init_double": ("_scale_parameters", "_exp(-(_sp(dtime) / tau * nstep))", "_sp(_exp(-(_wp(dtime) / _wp(tau) * nstep)))"),
     "phi_order": ("_scale_parameters", "_sp(dtime) / tau * nstep", "_sp(dtime) * nstep / tau"),
-    "phi_step_order": ("icon_stoch_pattern_spectrum", "_wp(dtime) / _wp(tau) * setup.nstep", "_wp(dtime) * setup.nstep / _wp(tau)"),
+    "phi_step_order": ("icon_stoch_pattern_spectrum", "_wp(setup.dtime_s) / _wp(tau) * setup.nstep", "_wp(setup.dtime_s) * setup.nstep / _wp(tau)"),
     "fzero_sph_order": ("_degree_spectrum", "_sp(variance) * (1 - phi * phi) / (2 * total)", "_sp(variance) / (2 * total) * (1 - phi * phi)"),
     "sigma_half": ("_degree_spectrum", "return fzero * _exp(-(kappa * n * (n + 1) / 2))", "return fzero * _exp(-(kappa * n * (n + 1)) / 2)"),
     "sigma_exponent_order": ("_degree_spectrum", "return fzero * _exp(-(kappa * n * (n + 1) / 2))", "return fzero * _exp(-(kappa * (n * (n + 1) / 2)))"),

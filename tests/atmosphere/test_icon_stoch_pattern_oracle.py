@@ -45,10 +45,10 @@ def test_icon_stoch_pattern_hard_form_bitwise():
 # the scheme that must stay bitwise (job 11942552)
 MUTANT_ARRAYS = {
     "spectrum_order": (27, ("sph_five_scales_nstep3/sigma", "sph_reinit/sigma"), "fou_"),
-    "step_phi_single": (12, ("sph_five_scales_nstep3/rcoeff[3]", "sph_reinit/rcoeff[4]"), "rcoeff[0]"),
-    "box_muller_pair": (116, ("kernel_box_muller/normals", "sph_default/rcoeff[0]"), "/sigma"),
-    "packing_halves": (115, ("kernel_box_muller/pack_real", "fou_one_pattern/rcoeff[0]"), "/normals"),
-    "packing_length": (85, ("sph_default/rcoeff[0]", "sph_reinit/rcoeff[4]"), "fou_"),
+    "step_phi_single": (12, ("sph_five_scales_nstep3/rcoeff_real[3]", "sph_reinit/rcoeff_real[4]"), "rcoeff_real[0]"),
+    "box_muller_pair": (116, ("kernel_box_muller/normals", "sph_default/rcoeff_real[0]"), "/sigma"),
+    "packing_halves": (115, ("kernel_box_muller/pack_real", "fou_one_pattern/rcoeff_real[0]"), "/normals"),
+    "packing_length": (85, ("sph_default/rcoeff_real[0]", "sph_reinit/rcoeff_real[4]"), "fou_"),
     "skip_abs": (14, ("fou_threshold/spg[0]", "fou_two_patterns_two_scales/spg[2]"), "sph_"),
     "plm_index": (38, ("sph_default/spg[0]", "sph_full_band/spg[0]"), "fou_"),
     "plmon_factor": (43, ("kernel_plmon/l10", "kernel_plmon/l250", "sph_default/spg[0]"), "rcoeff"),
@@ -79,7 +79,7 @@ def test_icon_stoch_pattern_held_calls():
     """Between two draws the coefficients and the pattern stay as they are and the uniforms are not read."""
     config, setup = _setup(5, **FIVE)
     assert setup.nstep == 3
-    spectrum = sp.icon_stoch_pattern_spectrum(setup, config, 360.0)
+    spectrum = sp.icon_stoch_pattern_spectrum(setup, config)
     lat, lon = np.array([[-1.0, 0.0], [0.4, 1.5]]), np.array([[0.0, 1.0], [2.0, -3.0]])
     basis = sp.icon_stoch_pattern_basis(setup, lat, lon)
     key = jax.random.PRNGKey(0)
@@ -117,13 +117,22 @@ def test_icon_stoch_pattern_spectrum_is_traceable_in_the_variance():
     uniforms = np.random.default_rng(1).integers(1, 2**24, (1, 2 * 631)).astype(np.float32) * np.float32(2.0**-24)
 
     def power(variance):
-        spectrum = sp.icon_stoch_pattern_spectrum(setup, config._replace(variance=(variance,)), 360.0)
+        spectrum = sp.icon_stoch_pattern_spectrum(setup, config._replace(variance=(variance,)))
         carry = sp.icon_stoch_pattern_init(setup, spectrum, uniforms)
         return jnp.sum(carry.real.astype(float) ** 2 + carry.imag.astype(float) ** 2)
 
     value, slope = jax.value_and_grad(power)(0.7)
     assert value > 0
     np.testing.assert_allclose(slope, value / 0.7, rtol=1e-5)
+
+
+def test_icon_stoch_pattern_divides_the_length_in_double():
+    """ICON squares length / radius in double (:193); a float32 length must not make that single."""
+    config, setup = _setup(length_scale_m=(jnp.float32(6371230.0),))                  # exact in single
+    ratio = 6371230.0 / setup.reference_length_m
+    in_single = np.float32(6371230.0) / np.float32(setup.reference_length_m)
+    kappa = sp._scale_parameters(config, 0, setup.dtime_s, setup.nstep, setup.reference_length_m)[0]
+    assert kappa == np.float32(ratio * ratio) * np.float32(0.5) != in_single * in_single * np.float32(0.5)
 
 
 def test_icon_real_times_complex_keeps_signed_zeros_and_poisons_infinities():
@@ -147,7 +156,7 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
     with pytest.raises(ValueError, match="need box"):
         sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1), 360.0, limited_area=True)
     config, setup = _setup()
-    spectrum = sp.icon_stoch_pattern_spectrum(setup, config, 360.0)
+    spectrum = sp.icon_stoch_pattern_spectrum(setup, config)
     with pytest.raises(ValueError, match="uniforms must have shape"):
         sp.icon_stoch_pattern_init(setup, spectrum, jnp.zeros((1, 10)))
     with pytest.raises(ValueError, match="even number"):
@@ -160,6 +169,8 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
     carry = sp.IconStochPatternCarry(jnp.zeros((1, 629)), jnp.zeros((1, 629)), jnp.int32(0))
     with pytest.raises(ValueError, match="pattern must have shape"):
         sp.icon_stoch_pattern_synthesis(setup, basis, carry, jnp.zeros((2, 1)))
+    with pytest.raises(ValueError, match="coefficients must have shape"):       # else one pattern is given to both
+        sp.icon_stoch_pattern_synthesis(_setup(2)[1], basis, carry, jnp.zeros((2, 2)))
 
 
 def test_icon_plmon_rejects_what_icon_reports_as_error():
@@ -172,7 +183,7 @@ def test_icon_plmon_rejects_what_icon_reports_as_error():
 
 
 def test_compare_report_sees_every_kind_of_difference(capsys):
-    """An array is bitwise only if type, shape, every bit and the sign of every zero agree."""
+    """Bitwise = same type, shape, bits and signs of zero; a NaN only has to be at the same place."""
     icon = np.array([[0.0, 1.0], [2.0, -3.0]], dtype=np.float32)
     good = cp.Report()
     good.array("same", icon, icon.copy())
@@ -185,7 +196,7 @@ def test_compare_report_sees_every_kind_of_difference(capsys):
         rep = cp.Report()
         rep.array("wrong", icon, wrong)
         assert (rep.bad, rep.schema) == (1, 0)
-    for wrong in (icon.astype(np.float64), icon[:1], np.where(icon == 1.0, np.nan, icon).astype(np.float32)):
+    for wrong in (icon.astype(np.float64), icon[:1], icon[None], np.where(icon == 1.0, np.nan, icon).astype(np.float32)):
         rep = cp.Report()
         rep.array("wrong", icon, wrong)
         assert rep.schema == 1
