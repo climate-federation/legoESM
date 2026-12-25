@@ -40,6 +40,9 @@ As in ICON:
   is transformed with ``pow``, the reflectivity with ``exp`` and ``log``, and the last bit decides;
 * the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
 
+Not as in ICON, outside its range of use: a NaN in a column passes to the maxima (ICON's running MAX can drop it), and with
+``kstart_moist`` >= nlev the echo tops stop with an error (ICON returns the stored values).
+
 Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; hailcast (``compute_field_dhail``), whose five diameters are an
 input here; the block and column loops.  ICON leaves the reflectivity above ``kstart_moist`` undefined, here it is 0.
 """

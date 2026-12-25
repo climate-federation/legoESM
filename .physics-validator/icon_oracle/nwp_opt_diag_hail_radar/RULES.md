@@ -375,11 +375,14 @@ Round B1, commit c4c9fbb8c7 (codex job 11943305, `reviewB1_codex.out`; GLM `revi
 | GLM 4: is the constant droplet number right for scheme 2 with aerosol switch 3? | yes: :4197, H18, and the bank holds that pair (`g2_dbz3d`, `icpl3`; mutant `aerosol_scheme_2`) |
 | GLM 5: with `kstart_moist >= nlev` the echo top raises where ICON returns the stored values | true, an error and not a wrong number; in the audit record, H5 |
 
-Round B2, commit baa94c1ae3 (the settlements of B1; codex job 11943707, `reviewB2_codex.out`; GLM `reviewB2_glm.answer.txt`): codex SHIP, GLM not answered yet.
+Round B2, commit baa94c1ae3 (the settlements of B1; codex job 11943707, `reviewB2_codex.out`; GLM `reviewB2_glm.answer.txt`): codex SHIP, GLM SHIP.
 
 | finding | settled |
 |---|---|
 | codex (NIT): the rewritten echo-top test no longer checks the shape of the result | fixed; the comparison with the bank checks every shape as well |
+| GLM (NIT): NaN inputs and `kstart_moist >= nlev` were recorded only here, not in the module | fixed: two lines in the module docstring |
+
+After round B2 only texts and one shape assertion of a test changed.
 
 ## HANDOFF
 
