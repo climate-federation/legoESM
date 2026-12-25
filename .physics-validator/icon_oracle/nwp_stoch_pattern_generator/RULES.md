@@ -132,6 +132,8 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_pattern_g
   that flag turns `DBLE()` in `mo_math_legendre.f90` into REAL(16).
 - The runner's own refusals can fail (job 11942251, `planted_gates.sh` in the log directory, one planted error each in a copy of `run_oracle.py`): imaginary parts read one place late, one pair of uniforms too few,
   a band one degree too narrow, a held pattern taken as computed, a cell range one off: each ends with rc=1 and no file; the unchanged copy writes its file.
+- `run_oracle.py` changed by one line after it wrote the bank (merge test, below; its sha256 in `banked/manifest.txt` is that of the banking run). The oracle job with the changed runner, 11948123 at 20cff7e2a9: `[banked] RESULT compare BITWISE:
+  682 arrays of 19 cases equal, 0 differ`, `ORACLE_JOB_DONE`; its 19 files have the sha256 of the banked ones. `port/ftz_control.py`, which uses the runner too, wrote the two files of `banked/ftz` again with the same sha256 (job 11948160).
 - The gates can fail: see the bank gate above; and in the first run (job 11941978, 937ccd5781) the packing fixture was not seeded and every control reported it, `RESULT compare FAILED: 642 arrays of 18 cases
   equal, 3 differ`, `GATE FAILED: compare cov`, `ORACLE_JOB_FAILED`.
 
@@ -406,6 +408,13 @@ Repair after the audit, prompt `R/vote_F_body.md` (codex `R/vote_F_codex.out`, j
 | F3 | the program that counts 0 and 2**-24 in the generator, and its log, stay in the log directory; numbers and job here (a) / other (b) | a | a | a | a |
 | F4 | as F2: the step of 360 s in every set-up of `test_icon_stoch_pattern_oracle.py` but those of the correlation of 1 and of the step interval; where a test names no scales, ICON's namelist defaults (1000 km, 3600 s, variance 1, 50 modes), in both files; 50 rounds of the fixed-point iteration that places a part inside its ramp (each shrinks the error by at least 100); jit against eager over the init, one step and the synthesis (a) keep / (b) other | a | a | a | a |
 
+Merge test, prompt `G/vote_G_body.md` (codex `G/vote_G_codex.out`, job 11948141; GLM `G/vote_G_glm.out`):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| G1 | the value `run_sequence` gives `sc` before its loop: None, a sequence without "init" first stops with a TypeError (a) / an empty dict, KeyError (b) / other (c) | a | a | a | a |
+| G2 | the sha256 of `run_oracle.py` in `banked/manifest.txt`: stays that of the run that wrote the bank, the later change is told here (a) / the new one (b) / other (c) | a | a | a | a |
+
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. Asked only after the reviews of their stage: the points of C10
 (stage B), one number of a stage C test (E1), its mode count (F1), and the test and probe settings listed under F2 and F4, which were in the reviewed code but named in full by no vote. UNASKED: none.
 
@@ -481,7 +490,13 @@ it (GLM's review of the tests in round 1 of stage D had named this number too, a
 and "after it" without an end and were no longer true: they end with stage C now, and so do the last lines of the records of stages A to C; (3) the docstring counted 14 Fourier maps: there are 17 maps in 14 syntheses (job 11946298); (4) the mode count of the test of long length scales was in no vote: F1, and with it every other setting of the tests
 and of `fresh_cases.py` found that no vote had named in full: F2 and F4.
 Round 5 at 2e5601e79b, these changes only: GLM SHIP; codex (job 11947126) FIX for one statement: F2 said that its settings were in no vote, but E9 had named the width of 1.5; it says "named in full" now. "No implementation defect found." With it two sentences on what changed "after" a commit got an end (GLM's remark).
-Round 6 covers this correction, in this file only.
+Round 6 covers this correction, in this file only, at 4bba754547: codex (job 11947448) SHIP, GLM SHIP, no findings. The second audit passed on that commit.
+
+### Merge test
+
+With this branch merged into main, `tests/test_no_undefined_names.py` failed (coordinator): line 111 of `run_oracle.py`, F821, undefined name `sc`. `run_sequence` read `sc["nstep"]` in its loop above the line that first assigns `sc`. No run was wrong: "init" is the first operation of every sequence and assigns it. The test had not
+been run on this branch; it fails on 4bba754547 too (job 11948021, `1 failed, 1 passed`). `sc` is None before the loop now (20cff7e2a9; votes G1, G2): `2 passed` (job 11948124), both test files of the scheme `43 passed` (job 11948125), oracle built again and the bank the same byte for byte (Evidence).
+Round 7 covers this line and this record.
 
 ## HANDOFF
 
@@ -493,7 +508,7 @@ Round 6 covers this correction, in this file only.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Stage D: review of the whole branch, record above; the verdicts on the final head and the number of the pull request go into `verdicts.txt` in the log directory. Settings outside the bank: `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64 python port/fresh_cases.py <liboracle.so> <new directory>`, then
   `compare_port.py <that directory> --no-ftz` with the flags above.
-- The first audit (stage E) failed on written records only; they are repaired (review record). Next: the audit of what the repair changed. Do not index the normals with a gather (T17).
+- The first audit (stage E) failed on written records only; they are repaired (review record), and the second audit passed. The one point of the merge test is settled (review record). Next: the coordinator merges. After a change of any Python file run `tests/test_no_undefined_names.py`. Do not index the normals with a gather (T17).
 
 OPEN FOR COORDINATOR:
 1. Q8: the realised variance is about 25 times smaller than the namelist's with spherical harmonics (whole spectrum kept), and with Fourier modes about 840 times smaller in the mean over the periodic domain; a user of the kernel has to know. The port keeps ICON's.
