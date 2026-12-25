@@ -40,9 +40,9 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
 
 _exp = jnp.exp       # hooks: the oracle comparison swaps in glibc's functions (XLA's are not glibc's)
 _log10 = jnp.log10
@@ -56,18 +56,18 @@ def _single(*v):
 
 _ERG_G_PER_J_KG = 10000.0       # 1 J/kg = 1e4 erg/g: the absorption is in erg/(mol s)
 # --- Schumann-Runge continuum and bands (mo_upatmo_phy_srbc.f90) ---
-_MU0_MIN = 1.0e-10                                     # [-] floor of cos(zenith) (:93)
+_MU0_MIN = 1.0e-10                                     # [-] floor of cos(zenith) (:84)
 _P_EFF_HIGH, _P_EFF_LOW = 1.0, 1.0e-2                  # [Pa] the efficiency changes its form here, strict ``>`` (:181)
 _EFF_HIGH, _EFF_LOW = 0.7938, 0.8320                   # [-] above 1 Pa, and at 1e-2 Pa and below
-_EFF_CHEBYSHEV = (0.75349, 0.0036, 0.059468, -0.022795)          # [-] cho2, in log10(p / Pa) + 1 (:92)
-_SRC1_COEF, _SRC1_SIGMA = 2.716e6, 1.0e-17             # continuum, first term; cross sections in cm2 (:212)
+_EFF_CHEBYSHEV = (0.75349, 0.0036, 0.059468, -0.022795)          # [-] cho2, in log10(p / Pa) + 1 (:83)
+_SRC1_COEF, _SRC1_SIGMA = 2.716e6, 1.0e-17             # continuum, first term; cross sections in cm2 (:215-219)
 _SRC2_COEF = 5.902e23
 _SRC2_WEIGHT = 0.43883429
 _SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
 _SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
 _SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
 _SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
-# f_svar: factors of (first continuum term, its second and third band, Schumann-Runge bands) (:147-165)
+# solar-activity factors f_svar(1:4) on the three parts of the continuum and on the bands (:150-164)
 _SRBC_ACTIVITY = {
     ("low", "rottman"): (1.378, 1.108, 0.951, 0.97),
     ("low", "lean"): (1.384, 1.145, 0.956, 0.949),
@@ -76,7 +76,7 @@ _SRBC_ACTIVITY = {
     ("norm", "rottman"): (1.0, 1.0, 1.0, 1.0),
     ("norm", "lean"): (1.0, 1.0, 1.0, 1.0),
 }
-# --- extreme UV, 37 bands (mo_upatmo_phy_euv.f90:86-136); digits copied from the text ---
+# --- extreme UV, 37 bands (mo_upatmo_phy_euv.f90:90-136); digits copied from the text ---
 _EUV_WAVELENGTH = _single(                             # [nm] band centres (al)
     7.5, 12.5, 17.5, 22.5, 25.63, 28.415, 27.5, 30.331, 30.378, 32.5, 36.807, 37.5, 42.5, 46.522, 47.5, 52.5,
     55.437, 58.433, 57.5, 60.976, 62.973, 62.5, 67.5, 70.336, 72.5, 76.515, 77.041, 78.936, 77.5, 82.5, 87.5,
@@ -103,13 +103,13 @@ _EUV_ACTIVITY_SLOPE = _single(                         # [1/sfu] relative change
     3.6583e-03, 1.6175e-02, 3.3250e-03, 1.1800e-02, 4.2667e-03, 3.0417e-03, 4.7500e-03, 3.8500e-03, 1.2808e-02,
     3.2750e-03, 4.7667e-03, 4.8167e-03, 5.6750e-03, 4.9833e-03, 3.9417e-03, 4.4167e-03, 5.1833e-03, 5.2833e-03,
     4.3750e-03)
-_EUV_F107 = {"norm": 150.0, "low": 68.7, "high": 235.1}          # [sfu] F10.7 index (:344-356)
+_EUV_F107 = {"norm": 150.0, "low": 68.7, "high": 235.1}          # [sfu] F10.7 index (:347-356)
 _EUV_F107_REF = 80.0                                   # [sfu]
-_EUV_HC = 1.98648                                      # h c, scaled so that the flux is in erg/(cm2 s) (:389)
-_CYCLE_AMPLITUDE = 0.1116                              # [-] 27-day cycle of the instantaneous F10.7 (:336)
-_CYCLE_OMEGA = 1.0 / 86400.0 / 27.0 * (2.0 * math.pi)  # [1/s] (:337)
+_EUV_HC = 1.98648                                      # h c, scaled so that the flux is in erg/(cm2 s) (:387-390)
+_CYCLE_AMPLITUDE = 0.1116                              # [-] 27-day cycle of the instantaneous F10.7 (:339)
+_CYCLE_OMEGA = 1.0 / 86400.0 / 27.0 * (2.0 * math.pi)  # [1/s] (:340)
 _AIR_MASS_MAX, _AIR_MASS_MU2 = 35.0, 1224.0            # [-] air mass 35 / sqrt(1224 mu0**2 + 1) (:298)
-# --- 23-band photon flux of FISM2 for the Solomon and Qian scheme (mo_upatmo_phy_euv.f90:408-425), [1/(cm2 s)] ---
+# --- 23-band photon flux of FISM2 for the Solomon and Qian scheme (mo_upatmo_phy_euv.f90:410-425), [1/(cm2 s)] ---
 _FISM2_SOLAR_MAX = np.array([
     1.44709921e+04, 1.15222235e+06, 1.21106640e+08, 2.73220487e+08, 1.44602408e+09, 2.53516558e+09,
     1.25424453e+10, 1.03335920e+10, 1.21059060e+10, 1.48814303e+10, 8.33721011e+09, 3.86559084e+09,
@@ -121,7 +121,7 @@ _FISM2_SOLAR_MIN = np.array([
     1.77309138e+09, 2.29081364e+09, 7.01189850e+09, 3.45398833e+09, 7.24562025e+08, 1.70652711e+09,
     1.37173995e+09, 6.32208799e+09, 5.19554885e+09, 6.14148005e+09, 2.66065659e+10])
 _FISM2_MAX_FRACTION = 0.5                              # [-] share of the solar maximum at normal activity
-# --- NO cooling (mo_upatmo_phy_no.f90:58-64) ---
+# --- NO cooling (mo_upatmo_phy_no.f90:55-61) ---
 _NO_PHOTON_ENERGY = 3.726e-20                          # [J] of a 5.3 um photon (hv)
 _NO_K10 = 6.5e-17                                      # [m3/s] quenching of NO(v=1) by O
 _NO_A10 = 13.3                                         # [1/s] spontaneous emission
@@ -174,7 +174,7 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
         pressure > _P_EFF_LOW, c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))               # :181-188
     n2 = column_o2 * (1.0 / fmax_gf10(cos_zenith, _MU0_MIN))[..., None]                    # slant column, :174, :191
     s1, s2, s3 = _SRC2_SIGMAS
-    src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :212-220
+    src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
     src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
                          - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2
     src = (src1 + src2) * efficiency
@@ -209,7 +209,7 @@ def icon_euv_heating(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, co
     dtype = jnp.result_type(vmr_o2, column_o2, root)
     scale = jnp.asarray(config.euv_efficiency * constants.N_A_icon / (_ERG_G_PER_J_KG * (dist_sun * dist_sun)), dtype)  # :280
 
-    def band(total, b):                                                                    # :291-302, in band order
+    def band(total, b):                                                                    # :295-302, in band order
         o2, n2, o, f = b
         s = o2 * column_o2 + n2 * column_n2 + o * column_o
         s1 = f * (o2 * vmr_o2 + n2 * vmr_n2 + o * vmr_o)
@@ -235,10 +235,10 @@ def icon_no_heating(vmr_o, vmr_no, cp, temperature, pressure, molar_mass, *, sta
     ``vmr_o`` [zo], ``vmr_no`` [zno], ``cp``, ``temperature`` [tm1] K, ``pressure`` [apm1] Pa, ``molar_mass`` [amu];
     ``start_level``, ``end_level`` as in :func:`icon_srbc_heating`."""
     inv_t = 1.0 / temperature
-    molar = 1.0 / constants.R_gas_icon * inv_t * pressure                                  # [mol/m3], :92
+    molar = 1.0 / constants.R_gas_icon * inv_t * pressure                                  # [mol/m3], :93
     number = constants.N_A_icon * molar                                                    # [1/m3]
     n_o, n_no = number * vmr_o, number * vmr_no
-    density = _KG_PER_G * molar * molar_mass                                               # [kg/m3], :101
+    density = _KG_PER_G * molar * molar_mass                                               # [kg/m3], :102
     emission = (_NO_PHOTON_ENERGY * _NO_K10 * _NO_A10 * n_no * n_o
                 * _exp(-_NO_PHOTON_ENERGY / constants.k_B_icon * inv_t) / (_NO_K10 * n_o + _NO_A10))   # [W/m3]
     heating = -emission / (cp * density)
