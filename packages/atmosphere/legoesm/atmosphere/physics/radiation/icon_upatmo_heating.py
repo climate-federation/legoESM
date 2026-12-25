@@ -42,9 +42,53 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, and_, fmax_gf10, if_
+from legoesm.core.smooth import max_rel, validate_smoothing_width
 
 from legoesm import constants
+
+__physics_contract__ = {
+    "summary": (
+        "ICON upper-atmosphere heating rates (release-2026.10): O2 absorption in the Schumann-Runge continuum and bands, "
+        "O2, N2 and O absorption of extreme UV in 37 bands (EUVAC), cooling by the 5.3 um emission of NO."
+    ),
+    "inputs": {
+        "pressure": "Pa", "temperature": "K", "cos_zenith": "1", "molar_mass": "g/mol", "cp": "J/(kg K)",
+        "vmr_*": "mol/mol", "column_*": "molecules/cm^2 (above and in the layer; >= 0)", "dist_sun": "AU",
+        "seconds": "s since 1990-01-01 00 UTC",
+    },
+    "outputs": {
+        "icon_srbc_heating/icon_euv_heating/icon_no_heating": "K/s", "icon_euv_flux": "erg/(cm^2 s) per band at 1 AU",
+        "icon_euv_flux_sq": "photons/(cm^2 s) per band",
+    },
+    "sign_convention": (
+        "Tendencies positive = warming. Both solar tendencies are >= 0 and exactly 0 in the dark (cos_zenith <= 0 without "
+        "a mask); the NO tendency is <= 0. Level 0 = model top; columns count molecules from the top downward."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c src/upatmo/physics/mo_upatmo_phy_{srbc,euv,no}.f90; Strobel 1978; Mlynczak "
+        "and Solomon 1993; Richards et al. 1994; Kockarts 1980."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_upatmo_heating_oracle.py: bitwise vs the compiled oracle at the hard limit; "
+        "tests/atmosphere/test_icon_upatmo_heating_smooth.py: RULE 5 stored gaps, check_grads, signs, darkness."
+    ),
+}
+
+__param_spec__ = {
+    "IconUpatmoHeatingConfig": {
+        "scheme_key": "atm.radiation.IconUpatmoHeatingConfig",
+        "params": {},
+        "excluded": {
+            "euv_efficiency": "ICON PARAMETER; training bounds pending, no driver reads this kernel yet",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+            "cos_zenith_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+        },
+    },
+}
 
 _exp = jnp.exp       # hooks: the oracle comparison swaps in glibc's functions (XLA's are not glibc's)
 _log10 = jnp.log10
@@ -69,6 +113,7 @@ _SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
 _SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
 _SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
 _SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
+_PHI_SERIES = 3.0e-3                                   # [-] below it (1 - exp(-x)) / x is its series (not ICON)
 # solar-activity factors f_svar(1:4) on the three parts of the continuum and on the bands (:150-164)
 _SRBC_ACTIVITY = {
     ("low", "rottman"): (1.378, 1.108, 0.951, 0.97),
@@ -139,6 +184,15 @@ class IconUpatmoHeatingConfig(NamedTuple):
     solar_data: str = "lean"         # solvar_data: "rottman" or "lean"; Schumann-Runge at low and high activity only
     solar_cycle: str = "day27"       # solcyc_type: "day27" = 27-day cycle of F10.7, "std" = none; extreme UV only
     euv_efficiency: float = 0.49     # [-] share of the absorbed extreme UV that heats, with NO cooling separate (euveff)
+    # --- smooth forms (CLAUDE.md RULE 5), all Schumann-Runge but cos_zenith_width; ICON = ICON_UPATMO_HEATING_HARD_LIMIT ---
+    comparison_rel_width: float = 0.01   # C1 steps at 1 Pa, 0.01 Pa and 1e18 per cm2: from x0 to about (1 + 2 width) x0
+    limiter_rel_width: float = 0.01      # MAX(1e-10, cos_zenith): C1 within about width / 2 of 1e-10
+    cos_zenith_width: float = 1.0e-3     # sunrise: both solar tendencies rise over 0 < cos_zenith < width; not with a mask
+    continuum_expm1: bool = True         # continuum term without cancellation at small O2 columns; False = as ICON writes it
+
+
+WIDTH_FIELDS = ("comparison_rel_width", "limiter_rel_width", "cos_zenith_width")
+ICON_UPATMO_HEATING_HARD_LIMIT = {**dict.fromkeys(WIDTH_FIELDS, 0.0), "continuum_expm1": False}
 
 
 def validate_config(cfg: IconUpatmoHeatingConfig) -> None:
@@ -147,6 +201,14 @@ def validate_config(cfg: IconUpatmoHeatingConfig) -> None:
                          f"{sorted(_SRBC_ACTIVITY)}, got {(cfg.solar_activity, cfg.solar_data)!r}")
     if cfg.solar_cycle not in _CYCLES:
         raise ValueError(f"IconUpatmoHeatingConfig.solar_cycle must be one of {_CYCLES}, got {cfg.solar_cycle!r}")
+    for k in WIDTH_FIELDS:
+        validate_smoothing_width(f"IconUpatmoHeatingConfig.{k}", getattr(cfg, k))
+    if cfg.limiter_rel_width >= 2.0:     # a wider band contains the |a| cusp at a = 0
+        raise ValueError(f"IconUpatmoHeatingConfig.limiter_rel_width must be < 2, got {cfg.limiter_rel_width!r}")
+
+
+def _switches(cfg):
+    return Switches({k: getattr(cfg, k) for k in WIDTH_FIELDS})
 
 
 def _levels(nlev, start_level, end_level):
@@ -156,9 +218,18 @@ def _levels(nlev, start_level, end_level):
     return (k >= first) & (k <= last)
 
 
-def _computed(cos_zenith, sunlit, nlev, start_level, end_level):
-    lit = cos_zenith > 0.0 if sunlit is None else sunlit
-    return lit[..., None] & _levels(nlev, start_level, end_level)
+def _computed(sw, cos_zenith, sunlit, nlev, start_level, end_level):
+    """The cells ICON computes; without a mask, and with ``cos_zenith_width`` > 0, a weight that rises from 0 at the horizon."""
+    lit = sw.gt("cos_zenith_width", cos_zenith > 0.0, cos_zenith, 1.0) if sunlit is None else sunlit
+    return and_(lit[..., None], _levels(nlev, start_level, end_level))
+
+
+def _phi(x):
+    """``(1 - exp(-x)) / x`` for ``x >= 0``, 1 at 0.  The series keeps the digits of the derivative, which the quotient's
+    own derivative loses at small ``x``; both sides of the ``where`` get an argument they are finite for."""
+    small = x < _PHI_SERIES
+    s, q = jnp.where(small, x, 0.0), jnp.where(small, 1.0, x)
+    return jnp.where(small, 1.0 - s / 2 * (1.0 - s / 3 * (1.0 - s / 4 * (1.0 - s / 5))), -jnp.expm1(-q) / q)
 
 
 def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *, sunlit=None, start_level=1,
@@ -171,18 +242,25 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
     validate_config(config)
     f1, f2, f3, f4 = _SRBC_ACTIVITY[config.solar_activity, config.solar_data]
     c0, c1, c2, c3 = _EFF_CHEBYSHEV
+    sw, width = _switches(config), config.limiter_rel_width
     x = _log10(pressure) + 1.0
-    efficiency = jnp.where(pressure > _P_EFF_HIGH, _EFF_HIGH, jnp.where(
-        pressure > _P_EFF_LOW, c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))               # :181-188
-    n2 = column_o2 * (1.0 / fmax_gf10(cos_zenith, _MU0_MIN))[..., None]                    # slant column, :174, :191
+    efficiency = if_(sw.cgt(pressure > _P_EFF_HIGH, pressure, _P_EFF_HIGH), _EFF_HIGH, if_(
+        sw.cgt(pressure > _P_EFF_LOW, pressure, _P_EFF_LOW), c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))     # :181-188
+    mu0 = max_rel(cos_zenith, _MU0_MIN, width) if width else fmax_gf10(cos_zenith, _MU0_MIN)
+    n2 = column_o2 * (1.0 / mu0)[..., None]                                                # slant column, :174, :191
     s1, s2, s3 = _SRC2_SIGMAS
     src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
-    src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
-                         - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2
+    if config.continuum_expm1:                 # the three weights add up to 0: the same sum without the cancellation
+        src2 = _SRC2_COEF * (_SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - f3 * s1 * _phi(s1 * n2)
+                             - (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))
+    else:
+        src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
+                             - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2
     src = (src1 + src2) * efficiency
-    srb = jnp.where(n2 > _SRB_N2, 1.0 / (_SRB_LINEAR * n2 + _SRB_SQRT * jnp.sqrt(n2)) * f4, _SRB_THIN * f4)
+    thick = fmax_gf10(n2, _SRB_N2)             # n2 where it is used; below, the root's derivative stays finite at n2 = 0
+    srb = if_(sw.cgt(n2 > _SRB_N2, n2, _SRB_N2), 1.0 / (_SRB_LINEAR * thick + _SRB_SQRT * jnp.sqrt(thick)) * f4, _SRB_THIN * f4)
     heating = vmr_o2 * (src + srb) / (_ERG_G_PER_J_KG * molar_mass * cp)                       # :230
-    return jnp.where(_computed(cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
+    return if_(_computed(sw, cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
 
 
 def icon_euv_flux(seconds, config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):
@@ -224,7 +302,7 @@ def icon_euv_heating(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, co
     bands = tuple(jnp.asarray(t, dtype) for t in (_EUV_SIGMA_O2, _EUV_SIGMA_N2, _EUV_SIGMA_O, flux))
     total, _ = jax.lax.scan(band, jnp.zeros(vmr_o2.shape, dtype), bands)
     heating = scale * total / (molar_mass * cp)
-    return jnp.where(_computed(cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
+    return if_(_computed(_switches(config), cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
 
 
 def icon_euv_flux_sq(config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):

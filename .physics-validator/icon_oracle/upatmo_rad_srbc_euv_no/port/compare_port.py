@@ -1,4 +1,5 @@
-"""JAX port (radiation/icon_upatmo_heating.py) against the banked output of the compiled ICON routines, hard form.
+"""JAX port (radiation/icon_upatmo_heating.py) against the banked output of the compiled ICON routines, hard form
+(``ICON_UPATMO_HEATING_HARD_LIMIT``; the distance of the smooth default to it is smooth_gaps.py's subject).
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANK [--mutants] [--measure]
@@ -69,13 +70,17 @@ EUV = dict(cos_zenith="prmu0", vmr_o2="zo2", vmr_n2="zn2", vmr_o="zo", column_o2
 NO = dict(vmr_o="zo", vmr_no="zno", cp="cp", temperature="tm1", pressure="apm1", molar_mass="amu")
 
 
-def config(kw):
+HARD = iu.ICON_UPATMO_HEATING_HARD_LIMIT
+
+
+def config(kw, smooth=HARD):
+    """The port's configuration for one ICON call; ``smooth``: its width fields and ``continuum_expm1``."""
     act = ACTIVITY.get(int(kw["solvar_type"]), "unknown")
     data = int(kw.get("solvar_data", 2))
     # ICON does not look at the data set at normal activity; the port refuses an unknown one always (vote B3)
     data = "lean" if act == "norm" and data not in DATA else DATA.get(data, f"unknown {data}")
     return iu.IconUpatmoHeatingConfig(solar_activity=act, solar_data=data,
-                                      solar_cycle="day27" if int(kw.get("solcyc_type", 2)) == 2 else "std")
+                                      solar_cycle="day27" if int(kw.get("solcyc_type", 2)) == 2 else "std", **smooth)
 
 
 def column_mask(entry, kw):
@@ -110,8 +115,8 @@ def no_xla():
         switches["jnp"] = keep_jnp
 
 
-def run(entry, kw, port, dtype=np.float64):
-    """The port's result for one call; jitted unless the port runs without XLA."""
+def run(entry, kw, port, dtype=np.float64, smooth=HARD):
+    """The port's result for one call, in the hard form unless ``smooth`` says otherwise; jitted unless the port runs without XLA."""
     xp, jit = iu.jnp, (jax.jit if iu.jnp is jnp else lambda f: f)
 
     def arrays(names):
@@ -126,7 +131,7 @@ def run(entry, kw, port, dtype=np.float64):
             out = jit(lambda a: iu.icon_no_heating(**a, **static))(arrays(NO))
         else:
             mask = column_mask(entry, kw)
-            static.update(sunlit=None if mask is None else xp.asarray(mask), config=config(kw))
+            static.update(sunlit=None if mask is None else xp.asarray(mask), config=config(kw, smooth))
         if entry == "srbc":
             out = jit(lambda a: iu.icon_srbc_heating(**a, **static))(arrays(SRBC))
         if entry == "euv":
@@ -278,7 +283,7 @@ MUTANTS = {
     "no: sign": (_N, "icon_no_heating", "-emission", "emission"),
     "no: product order": (_N, "icon_no_heating", "* _NO_A10 * n_no * n_o", "* _NO_A10 * (n_no * n_o)"),
     "no: O and NO swapped": (_N, "icon_no_heating", "number * vmr_o, number * vmr_no", "number * vmr_no, number * vmr_o"),
-    "sunlit: given mask ignored": (("srbc_options",), "_computed", "cos_zenith > 0.0 if sunlit is None else sunlit", "cos_zenith > 0.0"),
+    "sunlit: given mask ignored": (("srbc_options",), "_computed", " if sunlit is None else sunlit", ""),
     "sunlit: horizon included": (("euv_edges",), "_computed", "cos_zenith > 0.0", "cos_zenith >= 0.0"),
     "levels: last one dropped": (("no_options",), "_levels", "k <= last", "k < last"),
     "levels: not moved into the grid": (("no_options",), "_levels", "min(max(1, k), nlev)", "k"),
