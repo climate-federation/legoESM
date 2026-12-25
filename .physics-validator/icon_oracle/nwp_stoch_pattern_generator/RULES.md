@@ -209,13 +209,13 @@ generator runs and stay exact. Everything else works on concrete numbers: settin
 
 | site | ICON | default | field (0 = ICON) | largest recorded gap | invariant broken |
 |---|---|---|---|---|---|
-| Fourier synthesis :464 | the mode counts if `re > 1e-16 .OR. im > 1e-16` | weight times wave; weight = a + (1-a) b; a, b = cubic C1 step of `re`, `im` from 0 at 1e-16 to 1 at 1e-16 + 0.01 s; s = sqrt(re**2 + im**2 + 1e-32), the modulus but for the 1e-32 | `comparison_rel_width` = 0.01 | 2.2e-3 of the largest map value (`fou_one_pattern`), 8.4e-3 in `fou_threshold` (coefficients near 1e-16); maps with spherical harmonics: none | none: a mode ICON leaves out stays left out; the map has no budget or sign to keep |
+| Fourier synthesis :464 | the mode counts if `re > 1e-16 .OR. im > 1e-16` | weight times wave; weight = a + (1-a) b; a, b = cubic C1 step of `re`, `im` from 0 at 1e-16 to 1 at 1e-16 + 0.01 s; s = sqrt(re**2 + im**2 + 1e-32), the modulus but for the 1e-32 | `comparison_rel_width` = 0.01 | 8.4e-3 of the largest map value (`fou_threshold`, coefficients near 1e-16); 2.2e-3 in `fou_one_pattern`, 1.1e-4 in `fou_tall_box`; none in the other two Fourier cases and with spherical harmonics | none: a mode ICON leaves out stays left out; the map has no budget or sign to keep |
 
 Not switches, but the default differs from ICON there too:
 
 | site | ICON | default | field |
 |---|---|---|---|
-| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | a first uniform below 2**-24, the smallest value but 0 of ICON's generator, counts as 2**-24. `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. Of the numbers of both generators only 0 changes | `uniform_floor` = 2**-24; 0 = ICON |
+| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | a first uniform below 2**-24, the smallest value but 0 of ICON's generator, counts as 2**-24 (all 180428 uniforms in the bank are multiples of 2**-24, the smallest is 2**-24 itself). `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. Of the numbers of both generators only 0 changes | `uniform_floor` = 2**-24; 0 = ICON |
 | Fourier synthesis :464 | the test is false for NaN: a mode whose two parts are NaN is left out, and the map is 0 or made of the other modes | the map is NaN or infinite | `comparison_rel_width`; 0 = ICON |
 
 `ICON_STOCH_PATTERN_HARD_LIMIT` sets both fields to 0; `compare_port.py` uses it. Why the modulus: with s = |re| + |im|, the first draft, the slope of the map jumps at im = 0 for re within 1 % above 1e-16 (found by codex in the
@@ -237,13 +237,11 @@ Tests, `tests/atmosphere/test_icon_stoch_pattern_smooth.py` (hard limit: `test_i
 - the module as shipped, hard limit with XLA's own functions and this process's flags: every array of the 17 sequences within 1e-6 of its largest value; with x64 off within 1e-4.
 
 Evidence (logs `<name>_<job>.log`):
-- hard limit after the change: job 11943758 (d69ed2fde2), `507 arrays BITWISE, 0 differ`. It failed in the first run (job 11943708: `493 arrays BITWISE, 14 differ`, all Fourier maps), because a loop variable of the set-up overwrote the width; fixed in ee4845a54d.
-- gaps: job 11943759 (d69ed2fde2), `RESULT smooth_gaps: 424 arrays other than Fourier maps, 0 differ, 0 not comparable`.
-- as shipped: job 11943728 (ee4845a54d): largest differences `rcoeff 1.977e-07`, `spg 1.015e-07`; with x64 off `rcoeff 1.977e-07`, `spg 2.329e-06` (`sph_short_capped`), which times ten, rounded up to a power of ten, gives the limit 1e-4 (vote C8).
-- the tests can fail (job 11943784, one change of the module at a time in a throwaway tree; unchanged: `19 passed`): product instead of OR (5 tests fail), |re| + |im| instead of the modulus (2), always hard (3), ramp from 0 instead of 1e-16 (1), twice the
-  width (3), the loop variable as width (4), no floor (2), twice the floor (1), wave masked by a weight of 0 (4), derivative of the amplitude cut (3), amplitudes 3e-6 too large (the test with x64 on), 3e-4 too large (both tests of the module as shipped).
-- rule checks of the brief (job 11943774, 9e90468b91): `1 failed, 15652 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main. Oracle tests (job 11943773): `20 passed`; `mutant_sweep: 30 changes, 27 seen: OK`
-  (job 11943775), as in stage B.
+- hard limit: job 11944000 (7d34716809; no line of the arithmetic changed since), `507 arrays BITWISE, 0 differ`. It failed in the first run (job 11943708: `493 arrays BITWISE, 14 differ`, all Fourier maps), because a loop variable of the set-up overwrote the width; fixed in ee4845a54d.
+- gaps: job 11944001 (7d34716809), `RESULT smooth_gaps: 424 arrays other than Fourier maps, 0 differ, 0 not comparable`. Writing the OR as a + (1-a) b moved the stored values by at most 2.3e-8 of themselves.
+- as shipped: job 11944002 (7d34716809): largest differences `rcoeff 1.977e-07`, `spg 1.015e-07`; with x64 off `rcoeff 1.977e-07`, `spg 2.329e-06` (`sph_short_capped`), which times ten, rounded up to a power of ten, gives the limit 1e-4 (vote C8).
+- controls of the tests: job 11944416, running.
+- final test and rule-check jobs: to be entered.
 
 ## UNCOVERED (`banked/coverage.txt`)
 
@@ -353,7 +351,13 @@ Stage C, prompts `vote_C_body.md` (codex, job 11943410), `vote_C2_codex.md` (cod
 
 Closing vote on details chosen while building (review round 1):
 
-(pending)
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | a floor must be 0 or, as float32, a normal number below 1; else ValueError (a) / other (b) | a | a | a | a |
+| D2 | test settings: whole chain with variance 0.7, length 1e6 m (globe) or 2e5 m (box of 0.3 x 0.3 rad), time scale 3600 s, step 360 s, 20 modes, init and two steps, uniforms from numpy seed 3 without 0, largest derivative by each scale above 1e-4; slope test at real part 1.005e-16, imaginary part -1e-22 and 1e-22, equal within 1e-4; not finite: (NaN, NaN), (inf, NaN), (-inf, -1); normals below 5.8; jit: 12 modes, key 5 (a) / other (b) | a | a | a | a, plus the single-precision case (codex) |
+| D3 | flags and notes of the JSON file (a) / other (b) | a | a | b: 264 pairs, not 464; "only 0" holds for the generator's numbers | b, both corrected before GLM saw them |
+| D4 | OR written a + (1-a) b, literal `where` at width 0 (a) / other (b) | a | a | (asked) |  |
+| D5 | `stable_div` in the normalisation of the spectrum; tests at 8 Earth radii and 1.5 times the doubled side of the box, single against double precision within 1e-4 absolute; slopes of small weights within 1e-3 relative (a) / other (b) | a | a | (asked) |  |
 
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
@@ -392,11 +396,17 @@ Round 4 at 845206bfb2: codex (job 11943274) SHIP, GLM SHIP. After it only this r
 
 ### Stage C
 
-(round 1 pending)
+Round 1, codex at d86e233800 (job 11943950): FIX. Settled: (1) in single precision 1 - (1-a)(1-b) rounds a weight of 3e-10 to 0, which cuts a third of the slope at the corner of the box: written a + (1-a) b, test added; (2) the JSON note said 464 Box-Muller pairs, the bank
+has 264: corrected; (3) a coefficient that is not finite makes the map NaN or infinite, not always NaN: corrected; (4) the hard form had been rewritten as total + where(keep, wave, 0), so rule T16 no longer described it: the literal form is back;
+(5) the derivative of the spectrum by a length scale so long that its sum is below 1e-19 overflowed in single precision: `stable_div`, test added, and the plain quotient fails it (below); (6) `icon_box_muller` has a new required argument: no other caller
+exists, the function is new on this branch (vote C4); (7) the ramp scale is the modulus but for 1e-32 under the root: said so.
+Round 1, GLM at 7d34716809: SHIP. Settled: the largest gap is 8.4e-3 and is named first now; the step 2**-24 of ICON's generator is measured (above); the contract says what is static. Not changed: the test of long length scales does not ask for a
+non-zero derivative, because only the longest wave is left there and its amplitude does not depend on the length scale; the test with x64 off sets it on again without asking for its former value, because the test module itself switches it on when it is loaded.
+Round 2: pending.
 
 ## HANDOFF
 
-- Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. The mutant tree is removed.
+- Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
 - Stage A done (oracle, bank, controls; job 11943276 at 845206bfb2, `ORACLE_JOB_DONE`); stage B done (codex and GLM SHIP at 845206bfb2); stage C done: see Stage C and its review record.
 - Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. Gap table: the same flags, `port/smooth_gaps.py <banked> <out.json>`; as shipped: `port/smooth_gaps.py <banked>
