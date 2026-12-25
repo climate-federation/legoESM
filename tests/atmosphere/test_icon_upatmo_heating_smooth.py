@@ -183,7 +183,7 @@ POINTS = {
 EXACT = dict(srbc=exact_srbc, euv=exact_euv, no=exact_no)
 
 
-@pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 2e-3)], ids=["float64", "float32"])
+@pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 1e-3)], ids=["float64", "float32"])
 @pytest.mark.parametrize("point", POINTS)
 def test_values_and_derivatives_against_100_digits(point, dtype, value_tol, slope_tol):
     """Relative tolerances; a slope may also be off by ``value_tol`` of value / argument (it is 0 or nearly 0 for the pressure
