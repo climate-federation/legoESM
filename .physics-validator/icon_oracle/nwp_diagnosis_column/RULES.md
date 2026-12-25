@@ -56,16 +56,20 @@ What the repository has for the same purpose (RULE 4; greps of 2026-12-24 over `
 | O3 | routines of other units called by `nwp_diag_for_output` | empty stubs with ICON's argument names; they get scratch arrays filled with NaN, and the driver asserts that these come back untouched and that no other output is NaN, so nothing banked depends on them (vote Q4). The two inside the weather-code block abort if reached |
 | O4 | real ICON modules compiled whole | `mo_kind`, `mo_granules_kind`, `mo_granules_phys`, `mo_physical_constants`, `mo_lookup_tables_constants`, `mo_impl_constants`, `mo_impl_constants_grf`, `mo_thdyn_functions` (saturation pressure, with `init_satpres_coeffs(1)`), `mo_nwp_tuning_config`; `mo_iconlib_kind` and `mo_math_constants` from the externals at ICON's own commits |
 | O5 | the maximum-random overlap that ICON ships as dead code | module `diagnosis_overlap1_x`: a second copy of `calc_moist_integrals` in which `extract.py` changes the one line `i_overlap = 2` to `1` (vote Q3) |
-| O6 | `oracle_wrapper.f90` | types no arithmetic: bind, set a configuration variable by name, call. Land call off, time step equal for all processes |
+| O6 | `oracle_wrapper.f90` | types no arithmetic: bind, set a configuration variable by name, call (ICON's routines are called with keywords). Land call off, time step equal for all processes |
 | O7 | what the routines do not write | pure outputs are prefilled with NaN; the driver asserts that every one is finite afterwards, except the scratch arrays of O3, the integral of the tracer that has none, and `dyn_gust` in the starting step (`calc_filtered_gusts` does not touch it there). Every other array must come back unchanged (vote Q10) |
 | O8 | builds | gfortran 10.2.0: `-O0 -g -ffp-contract=off` (banked; `-g` only for the line numbers of the MIN / MAX list), the same with `-fdefault-real-8`, the same with `--coverage`. `scripts/cluster/icon_physics/build_run_nwp_diagnosis_oracle.sbatch`; it refuses a dirty tree, a wrong commit, or a modified ICON `src` |
-| O9 | gates of the job | r8 build, coverage build and a second run bitwise equal; a flipped bit and two swapped bindings must be seen; census of the arms of 63 switches with no required arm empty; every unreached line or branch matches a recorded reason; the committed bank must not move |
+| O9 | gates of the job | r8 build, coverage build and a second run bitwise equal; the comparison command must report exactly one planted flipped bit, and two swapped bindings must show; census of the arms of 92 switches with no required arm empty; every ICON line with a compiled MIN / MAX (read from the disassembly) has a census site; every unreached line or branch matches a recorded reason; every configuration variable the wrapper knows is set before every call; the committed bank must not move |
 
 ## Fixtures (vote Q9)
 
-44 calls, inputs before (`in_*`) and outputs after (`out_*`) in `banked/fixtures/<name>.npz` under ICON's component names, configuration
+45 calls, inputs before (`in_*`) and outputs after (`out_*`) in `banked/fixtures/<name>.npz` under ICON's component names, configuration
 and scalars in `meta.json`; 1.9 MB. Arrays [column, level], level 0 = model top. All inputs are synthetic: seeded uniform draws and
-designed cells, using only the C library's exp and pow, so they do not depend on the processor. Synthetic stress, not climate.
+designed cells, using only the C library's exp and pow, so they do not depend on the processor. Synthetic stress, not climate. An `in_` array without an
+`out_` array came back unchanged (asserted), so the port must leave it alone.
+
+The designed columns (`*_edges*`) are not one consistent grid: each height array is set for the switch that reads it. The overlap uses `z_mc`, the integrals
+`ddqz_z_full`, the calibration profile `vct_a`, the convective depth `z_ifc`; the census evaluates every switch from the array ICON reads.
 
 - Columns: 24 x 40 on a terrain-following grid (top 30 km, orography -20 to 3000 m) of eight temperature types: mid-latitude, polar (no
   level above freezing), warm nose over frozen ground (two 0 C levels), shallow and deep dry mixed layer, moist marine, near freezing at
@@ -78,13 +82,15 @@ designed cells, using only the C library's exp and pow, so they do not depend on
 - `overlap1_*`: `moist_base` and `moist_edges` through the maximum-random arm.
 - `calcmod_*`: 24 columns, and designed ones (cover 0.5 with neighbours, cover step below 0.001, base pressure 200 and 600 hPa with neighbours,
   depth 700 hPa with neighbours, two decks, only high cloud).
-- `output_*`: the whole `nwp_diag_for_output` for the three variants of the 0 C level on 24 columns and on 44 designed ones (convective depth 100 m
+- `output_*`: the whole `nwp_diag_for_output` for the three variants of the 0 C level on 24 columns and on 46 designed ones (convective depth 100 m
   with neighbours; T = 273.15 K with neighbours, all warm, all cold, three crossings; dry convection with buoyancy exactly 0, saturation, the 3000 m cap, a
   convective base above and below the dry top, surface below, at and above sea level; Richardson number exactly 0.28 with neighbours, several
-  crossings, a start level below 0.28, calm), and with convection off.
+  crossings, a start level below 0.28, calm), and with convection off. `output_edges_satpres2` repeats the designed columns with ICON's second set of
+  saturation coefficients (IFS); one parcel has a humidity between the two curves, and its dry-convective top changes from 600 to 400 m.
 - `gusts_*`, `gstke_*`: time sequences (starting step, regular steps, the step that completes the interval, the first step after a reset; every
-  intermediate state banked) and designed columns for the gusts (mountain mask 0.25 and 1 with neighbours, wind 0, 15 and 30 m/s, envelope top at and
-  above the lowest level, limit on and off).
+  intermediate state banked) and designed columns for the gusts (mountain mask 0.25 and 1 with neighbours, wind 0, 15, 30, 90 and 180 m/s, envelope top at
+  and above the lowest level, limit on and off). After a reset the running fields are 0, as ICON's variable list leaves them
+  (`mo_nwp_phy_state.f90` :3937-3966, :6426-6482); the gust itself is not reset.
 - `stat_*`: 48 columns, 16 of them designed (freezing-rain limits, ties of the running extremes, direct shortwave negative, 0 and -0). Averaging and
   accumulation, turbulence and radiation switched independently, all optional fields on, starting step, first step (weight 1).
 - `chain_1_statistics` runs `nwp_statistics` with all three sub-calls on; `chain_2_output` runs `nwp_diag_for_output` on the state it leaves. The
@@ -111,8 +117,9 @@ Read off the source and the banked numbers; stage B confirms or revises each one
 | D12 | Richardson loop :1766-1787 | upward; a later (higher) crossing overwrites the height; the start level resets it to 0 | uppermost crossing |
 | D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | last true level |
 | D14 | `tracer(:, iadv_slev(jt):nlev)` | 1-based first level per tracer, static | slice from `iadv_slev - 1` |
-| D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums run downward from the first level | keep the grouping; accumulate with `lax.scan` or `cumsum` in level order |
+| D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums run downward from the first level | keep the grouping; accumulate with `lax.scan` in level order, not with `jnp.sum` or `jnp.cumsum`, which may re-associate |
 | D16 | integer power `x**2` | gfortran lowers it to `x*x` | `x * x` |
+| D17 | `sat_pres_water`, `spec_humi` :1631 | coefficient set chosen once at start-up: `itype_satpres_coeffs` 1 (DWD, default) or 2 (IFS) | a configuration field, as in `icon_nwp_util_phys` |
 
 What ICON's formulas do, stated so that nobody "repairs" it in the port:
 
@@ -122,6 +129,8 @@ What ICON's formulas do, stated so that nobody "repairs" it in the port:
   the three, capped at 1 / sqrt(clct) (`MAX(0.05, clct)` in the root).
 - The grid-scale turbulent kinetic energy is half the POPULATION variance of the wind (weight dt / interval).
 - In the starting step the gust routine sets the averages but leaves the gust itself untouched.
+- `calc_filtered_gusts` hands the lowest-level wind to `nwp_dyn_gust` twice (:1045-1047), so the envelope term of that function is exactly 0 here.
+- `prev_v10mavg_reset`, `prev_gstkeavg_reset` are only read by these routines; the time loop sets them (`mo_nh_stepping.f90` :527, :531, :1712, :1715).
 
 ## Switches the port has to smooth (RULE 5; for stage C, by vote)
 
@@ -141,17 +150,22 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_diagnosis_colum
 |---|---|---|
 | 11942468 | ee199dc052 | first build; crash on an unbound component (`rho` in `nwp_diag_for_output`), as O2 intends |
 | 11942474 | 263543d7bc | 41 calls; all comparisons bitwise; 78 unreached lines or branches without a recorded reason, so the job failed |
-| 11942502 | c09cb0e357 | THE BANKED RUN (node g259): 44 calls, all gates pass |
+| 11942502 | c09cb0e357 | 44 calls, all gates pass; first bank |
+| 11942525 | 541d3932a5 | the same on another node (g209) against that bank: 1572/1572 items bitwise |
+| 11942592 | e659417c3c | after the codex findings of review round 1: 92 census sites; stopped by its own new gate (one MIN / MAX line without a site) |
+| 11942734 | 703684a4c2 | THE BANKED RUN (node g210), after the GLM findings: 45 calls, all gates pass except the comparison with the old bank, which this run replaces |
+| 11942754 | 4e7e654a7e | the renewed bank rebuilt on another node (g080): all gates pass, `RESULT compare fix_oracle vs fixtures: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` |
 
-Decisive lines of job 11942502:
+Decisive lines of job 11942734:
 
-- `RESULT fixtures fix_oracle: 44 calls banked, 1.94 MB; problems: none`
-- `RESULT compare fix_oracle vs fix_r8: 1572/1572 items (arrays of 44 files + meta.json) BITWISE equal` (the extracted text has no unsuffixed
-  real literal), the same 1572/1572 for the coverage build and for a second run
+- `RESULT fixtures fix_oracle: 45 calls banked, 1.96 MB; problems: none`
+- `RESULT compare fix_oracle vs fix_r8: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` (the extracted text has no unsuffixed
+  real literal), the same 1601/1601 for the coverage build and for a second run
 - `RESULT selftest: 4/4 planted errors behave as expected` (one flipped bit; `temp` and `tempv` swapped in the binding changes `htop_dc` and `hzerocl`;
   `mbas_con` and `mtop_con` swapped changes `hbas_con` and `htop_con`; no swap changes nothing)
-- `RESULT census fix_oracle: 63 sites (expected 63); sites with a required arm never taken: none` (`banked/census.txt`). For 14 sites one
-  arm is not required, either a tie that no designed input can hit or an arm that cannot occur; the file says which
+- `RESULT census fix_oracle: 92 sites (expected 92); sites with a required arm never taken: none` (`banked/census.txt`). Where an arm is not required
+  (29 sites: a tie no designed input can hit, or an arm that cannot occur) the file gives the reason
+- `RESULT census against the compiled code: 50 source lines with a MIN / MAX; never run by decision (coverage.txt): [('atm_phy_nwp/mo_util_phys.f90', '95')]; without a census site: none`
 - `RESULT coverage total: 0 gaps without a recorded reason`
 
 ## UNCOVERED
@@ -160,7 +174,7 @@ Lines and branches of the extracted routines that no fixture reaches (`banked/co
 
 - land: :406-457, the plant loops :523-528 and :741-747;
 - weather code and precipitation type: :1564-1570, :1793-1853, :1945; `t_ice`: :1733-1739;
-- optional calls of other units: :1865-1939;
+- optional calls of other units: :1865-1939 (the level index `k060` is only an argument of these calls);
 - arms of `nwp_dyn_gust` for `itune_gust_diag` other than 4 (`mo_util_phys.f90` :93, :95, the untaken side of :97, :99): `calc_filtered_gusts` is called only with 4;
   all arms are in the bank of `nwp_util_phys`;
 - compiler branches on two routine headers, the timer switch, and the false side of `ELSEIF (.NOT. lflux_avg)`, which cannot occur.
@@ -188,7 +202,33 @@ Round A (2026-12-24, before any code): question text and answers in `voteA_*` in
 
 ## Review record
 
-Filled in by the review of the harness (below, HANDOFF).
+Harness review, round 1 (commit 541d3932a5; codex job 11942526, GLM in two parts; answers in `reviewA1_*` in the log directory). Both: FIX.
+
+| finding | by | settled |
+|---|---|---|
+| after a reset the sequence kept the old `gs_tke`; ICON resets all five fields | codex | true; both sequences now start from zeros after a reset, bank renewed |
+| saturation coefficients fixed to set 1 | codex | true; `itype_satpres_coeffs` is a configuration variable, new run with set 2 and a parcel between the curves |
+| census counted freezing-level pairs after ICON's CYCLE; the tie T(k-1) = `tmelt` was never reached | codex | true; counted as ICON walks, column added (4 cells on the tie now) |
+| census counted nominal heights after ICON's EXIT | codex | true; counted as ICON walks |
+| MIN / MAX sites without a census (variant, `calcmod`, slope fluxes) | codex | true; one site per compiled line, checked against the disassembly |
+| `cumsum` may re-associate | codex | true; rule D15 changed |
+| the planted bit did not go through the comparison command | codex | true; it does now |
+| zero fill comes from a stub | codex | the driver now asserts +0 in every cell of the starting step; ICON's own routine assigns `0.0_dp` in a loop (`mo_fortran_tools.F90` :1485, :1584) |
+| `k060` has no setter | GLM | no effect: it is read only as an argument of the empty stubs (:1867, :1880, :1905, :1918, :1935); recorded under UNCOVERED |
+| `prev_*_reset` not read back | GLM | no effect: ICON's routines only read them (:977, :980, :3151, :3154); recorded above |
+| configuration left over from the previous call | GLM | it cannot be: the driver sets every variable before every call; now asserted against the wrapper's list |
+| variables without a setter (`inwp_gscp`, `lhave_graupel`, ...) | GLM | they gate only code listed under UNCOVERED |
+| `mo_math_constants.f90` not in the sha list | GLM | not needed: the job refuses unless that external sits at ICON's own commit without local edits; the commit is in `manifest.txt` |
+| `tracer_off` before the tracers are bound | GLM | guard added |
+| 62 against 63 sites | GLM | two different counts; replaced by the check against the disassembly |
+| hand-typed argument order | GLM | calls use keywords now |
+| `iadv_slev` left over when no tracer integral is bound | GLM | no effect: the loop runs over `SIZE(tracer_vi_ptr)`, which is 0 then |
+| `stat_*` bank `itune_gust_diag` = 1 and `lenabled_ccov` = 1 without gust or cloud arrays | GLM | right as banked: ICON calls the gust routine only for 4 (:180) and the integrals only for `is_les_phy` (:192), which is 0 |
+| height arrays of the designed columns disagree | GLM | intended; stated under Fixtures |
+| `nwp_statistics`: every accumulated field was allowed to change | GLM | true; the set now follows from the switches of the run |
+| a swap might change nothing | GLM | no: the self-test names the outputs that must change |
+| constants not checked for NaN | GLM | check added |
+| starting-step test is a guess | GLM | no: `p_sim_time <= 1.e-6_wp` is ICON's test (:279, :985, :3157) |
 
 ## OPEN FOR COORDINATOR
 
@@ -196,8 +236,10 @@ None so far.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (job 11942502 on c09cb0e357); harness review by codex and GLM pending.
+Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); review round 1 by codex and GLM settled as listed, round 2 asked.
 
 Next (stage B): write `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py` and
 `.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py` against `banked/fixtures`; measure the three repo functions named under Scope on the
 bank first (`cum_cloud_cover_exp_ran`, `overlap_matrices`, `maximum_random_overlap`). Models to read: `nwp_slowphys_interface_postproc` and `nwp_util_phys`.
+`run_oracle.py` and `extract.py` can be loaded by path (`importlib`) for the component table and the case list; give the loaded modules a scheme-specific name.
+Stage C will need columns inside the smoothing bands: add them as new calls at the end of `cmd_fixtures`; the bank must otherwise not move.
