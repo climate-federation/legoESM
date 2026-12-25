@@ -2,15 +2,15 @@
 
 Fixture ``oracle_fixtures/rrtmgp_rte_clear.npz``: 20 RFMIP columns on a CAM-like
 top with the overhead layer, sun angles including twilight, fluxes from RUNNING
-unpatched rte-rrtmgp d4b3c51 (generator and provenance in its ``meta``).  The
-two-stream LW solver is called one g-point at a time because
-mo_rte_solver_kernels.F90:422 drops the g-point index of lev_source.
+unpatched rte-rrtmgp d4b3c51 (generator and provenance in its ``meta``).  The LW
+reference is RTE's standard solver (rte_lw without use_2stream) at our diffusivity
+angle, lw_Ds = 1.66.
 
 Cloud optics are out of scope here: test_rrtmgp_cloud_optics_oracle.py pins them.
 
-KNOWN DIFFERENCE, LW only: RTE zeroes layer sources for tau <= 1e-8 and its
-cancelling form loses up to ~1e-2 W/m2 per layer near conservative thin layers;
-ours is the exact closed form (tests/unit/test_two_stream_exact_forms.py).
+KNOWN DIFFERENCE, LW with scattering only: RTE's two-stream solver takes the source
+from the two faces and never sees the layer temperature; ours keeps the layer value
+(tests/unit/test_two_stream_exact_forms.py).
 """
 
 from __future__ import annotations

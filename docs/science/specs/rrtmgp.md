@@ -172,8 +172,8 @@ rrtmgp-data 8ba21ca, 100 RFMIP columns, identical inputs.  Harness and provenanc
 | Solar weights | 1.6% per g-point | 0 | |
 | Clear SW, all sun angles | 0.63 | 1.4e-11 | 7.7e-4 |
 | Clear SW heating, K/day | 0.57 | 3e-11 | 5e-3 |
-| Clear LW | 0.098 | 1e-6 | 3.4e-4 |
-| Clear LW heating, K/day | 0.15 | 1e-7 | 3e-3 |
+| Clear LW, against RTE's standard solver | 0.098 | 2.6e-12 | 3.0e-4 |
+| Clear LW heating, K/day | 0.15 | 3e-11 | 1e-2 |
 
 Fixed: LW layer sources, diffuse and direct R/T (closed non-cancelling forms from
 jax-rrtmgp; no optical-depth cutoff, no k floor in the diffuse branch, no ssa floor,
@@ -187,6 +187,13 @@ W/m2).  Present since the original import.  The oracle driver calls the solver o
 g-point at a time.
 
 KNOWN DIFFERENCES, kept:
+- LW layer source (2026-12-25): each beam uses the slope from the layer's own Planck value
+  to the face it leaves through, as RTE's standard solver `lw_source_noscat` and CAM6's
+  RRTMG do.  RTE's two-stream solver goes straight from face to face, so a surface warmer
+  than the air made the lowest layer emit too much: -0.92 K/day against 16 thinner layers
+  (160 clear July ocean columns), now -0.39, CAM6's code -0.43.  With scattering RTE has
+  no solver that keeps the layer value, so all-sky LW differs from RTE's two-stream by up
+  to 8.3 W/m2 at a surface much warmer than the air (rms 0.3 to 0.4).
 - LW sources for tau <= 1e-8: RTE zero, ours exact.  RTE's formula also loses up to
   1.2e-2 W/m2 per layer to rounding near thin conservative layers; ours is within
   3.4e-12 of 60-digit arithmetic (`tests/unit/test_two_stream_exact_forms.py`).
@@ -231,5 +238,6 @@ matched: 0.02 LW, 0.002 SW.  ecRad's solvers against RTE on the same gas optics:
 Cloud tables are upstream's `rrtmgp-clouds-{lw,sw}-bnd.nc`, byte-identical to
 rrtmgp-data v1.9.2 and pinned by `test_rrtmgp_cloud_optics_oracle.py`.
 
-OPEN: LW solver is two-stream; upstream's default is no-scattering one-angle (OLR 0.46,
-surface down 4.5 W/m2, heating 1.07 K/day rms).
+Against upstream's default longwave solver only the angle is left in clear sky: secant
+1.66 against 1.64.  The former gap (OLR 0.46, surface down 4.5 W/m2, heating 1.07 K/day
+rms) was the layer source above.
