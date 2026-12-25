@@ -198,13 +198,16 @@ def test_sunshine_duration():
 
 
 def test_profiles_of_constant_gradient():
-    ground = jnp.array(300.0)
+    ground = 300.0
     wind = 3.0 + 2.0e-3 * Z
     shear = wt.icon_wind_shear(Z + ground, ground, wind, (100.0, 1000.0, 6000.0, 11750.0, 20000.0))
     close(shear, [0.0, 1.5, 11.5, 0.0, 0.0])                                   # lowest level at 250 m, top level at 11750 m
     close(wt.icon_lapse_rate(TEMP, PRES, Z, 500.0e2, 850.0e2), -6.5e-3)
     assert wt.icon_lapse_rate(TEMP, PRES, Z, 1.0e2, 850.0e2) == 0.0            # above the model top
     assert wt.icon_lapse_rate(TEMP, PRES, Z, 990.0e2, 999.0e2) == 0.0          # both cut to the third-lowest level
+    for nlev, want in ((3, 0.0), (4, -6.5e-3)):                                # one pair of levels is searched from four levels on
+        low = slice(-nlev, None)
+        close(wt.icon_lapse_rate(TEMP[low], PRES[low], Z[low], PRES[-4] + 1.0, PRES[-3]), want)
 
 
 def test_helicity_of_a_straight_westerly_shear():
@@ -221,10 +224,10 @@ def test_visibility(variant):
     zero = 0.0 * Z
     config = wt.IconWindThermoDiagConfig(itune_vis_diag=variant)
 
-    def visibility(qc=zero, qi=zero, mu=0.5, **more):
+    def visibility(qc=zero, qi=zero, mu=0.5, qr=zero, qs=zero, **more):
         if variant == 3:
-            more |= dict(theta_v=300.0 + 3.0e-3 * Z, k950=jnp.array(22))
-        return wt.icon_visibility(TEMP, PRES, zero, qc, qi, zero, zero, None, ONE, 5.0 * ONE, zero, mu, config=config, **more)
+            more |= dict(theta_v=300.0 + 3.0e-3 * Z, k950=22)
+        return wt.icon_visibility(TEMP, PRES, zero, qc, qi, qr, qs, None, ONE, 5.0 * ONE, zero, mu, config=config, **more)
 
     close(visibility(), {1: 88950.37269485, 2: 88950.37269485, 3: 90000.0}[variant])     # dry clear air: the humidity fit
     fog = 3.9120230674743652 / (327.8 * 0.1 + 1.0e-10) * 1000.0                # 0.1 g/m3 of ice; -log(0.02) in single precision
@@ -232,41 +235,50 @@ def test_visibility(variant):
     close(visibility(qi=1.0e-4 * ONE), fog)
     close(visibility(qi=1.0e-4 * ONE, mu=-0.1), night)
     close(visibility(qi=1.0e-4 * ONE, mu=0.05), 0.5 * (fog + night))
-    # precipitation counted in the totals is taken out again, down to the grid-scale amount
-    close(visibility(qi=1.0e-4 * ONE, qc_grid=zero, qi_grid=5.0e-5 * ONE), fog)
+    # wet snow (6 C) and rain (2.24 C**0.75); totals that hold them for the radiation: they are taken out again, not below the
+    # grid-scale amount
+    snow, rain = 2.0e-5 * ONE, 3.0e-5 * ONE
+    falling = 6.0 * 0.02 + 2.24 * 0.03 ** 0.75 + 1.0e-10
+    for grid, cloud in ((0.0, 144.7 * 0.05 ** 0.88 + 327.8 * 0.1), (3.0e-4, 144.7 * 0.3 ** 0.88 + 327.8 * 0.3)):
+        got = visibility(5.0e-5 * ONE + rain, 1.0e-4 * ONE + snow, qr=rain, qs=snow, qc_grid=grid * ONE, qi_grid=grid * ONE)
+        close(got, 3912.0230674743652 / (cloud + falling))
 
 
 def test_inversion_height():
-    """Potential temperature 300 K up to 1500 m, 15 K warmer above, then 3 K/km: the inversion is the upper edge of the
-    mixed layer."""
-    theta = jnp.where(Z < 1500.0, 300.0, 315.0 + 3.0e-3 * (Z - 1750.0))
-    height, base = wt.icon_inversion_height(Z[None], Z_HALF[None], 0.0 * Z[None], theta[None], ONE[None])
-    assert height == 1500.0 and base <= height
-    height, base = wt.icon_inversion_height(Z[None], Z_HALF[None], 0.0 * Z[None], 300.0 * ONE[None], ONE[None])
-    assert height == wt.NO_INVERSION and base == wt.NO_INVERSION
+    """Potential temperature 300 K up to ``top``, 15 K warmer above, then 3 K/km: the inversion is the upper edge of the mixed
+    layer.  The base starts at the lowest level and moves up with every layer searched before the inversion: ICON looks first at
+    the third-lowest level."""
+    top = jnp.array([[1500.0], [2500.0], [20000.0], [3500.0]])                 # none; above the 3000 m searched
+    theta = jnp.where(Z < top, 300.0, 315.0 + 3.0e-3 * (Z - top))
+    four = [jnp.stack([x] * 4) for x in (Z, Z_HALF, 0.0 * Z)]
+    height, base = wt.icon_inversion_height(*four, theta, jnp.ones((4, NLEV)))
+    none = wt.NO_INVERSION
+    np.testing.assert_array_equal(height, [1500.0, 2500.0, none, none])
+    np.testing.assert_array_equal(base, [500.0, 2500.0, none, none])
 
 
 def test_any_batch_shape():
     """One column without a batch axis, and (1, 2) columns, give the answer of two columns."""
     fx, _ = port.load(PV / "banked", "soundings")
     f = {k: jnp.asarray(v[:2]) for k, v in fx.items() if np.ndim(v) and len(v) == len(fx["label"]) and v.dtype.kind != "U"}
+    f.update(mbas_con=f["mbas_con"] - 1, k950=f["k950"] - 1, inc_uh=f["inc_uh_max"][:, 0], inc_wdur_near=jnp.abs(f["inc_uh_max"]))
     routines = {
         "omega": (wt.icon_omega, "w rho"),
         "lpi": (wt.icon_lpi_column, "temp w ddqz_z_full qc qr qi qs qg qh qgl qhl"),
         "ceiling": (lambda clc, z, zi: wt.icon_ceiling(clc, z, zi[..., -1], 3, wt.IconWindThermoDiagConfig(itune_ceiling_diag=2)),
                     "clc z_mc z_ifc"),
         "shallow": (wt.icon_shallow_convection_height, "z_mc mbas_con ktype"),
-        "helicity": (lambda z, w, vor, old: wt.icon_updraft_helicity_max(z, w, vor, 2000.0, 8000.0, old), "z_ifc w vor inc_vorw_ctmax"),
+        "helicity": (lambda z, w, vor, old: wt.icon_updraft_helicity_max(z, w, vor, 2000.0, 8000.0, old), "z_ifc w vor inc_uh"),
         "vorticity": (wt.icon_vorticity_ctmax, "z_ifc vor inc_vorw_ctmax"),
         "w_ctmax": (wt.icon_w_ctmax, "z_mc w inc_w_ctmax"),
-        "duration": (lambda w, old, mask, near: wt.icon_updraft_duration(w, old, mask == 1, near, near > 0.0, 20.0),
-                     "w inc_wdur inc_wup_mask inc_uh_max"),
+        "duration": (lambda w, old, mask, near: wt.icon_updraft_duration(w, old, mask == 1, near, near > 40.0, 20.0),
+                     "w inc_wdur inc_wup_mask inc_wdur_near"),
         "sunshine": (lambda *a: wt.icon_sunshine_duration(*a[:7], a[7][..., -1], a[8], 20.0, 1361.0, 200.0, 60.0),
                      "inc_dursun inc_dursun_m inc_dursun_r swflxsfc swflx_up_sfc swflx_dn_sfc_diff cosmu0 pres twater"),
         "shear": (lambda z, zi, u: wt.icon_wind_shear(z, zi[..., -1], u, (1000.0, 6000.0)), "z_mc z_ifc u"),
         "lapse": (lambda *a: wt.icon_lapse_rate(*a, 500.0e2, 850.0e2), "temp pres z_mc"),
         "srh": (lambda *a: wt.icon_storm_relative_helicity(*a, (1000.0, 3000.0), 6000.0, 250.0, 5750.0, 500.0), "z_ifc z_mc u v"),
-        "visibility": (lambda *a: wt.icon_visibility(*a[:12], theta_v=a[12], k950=a[13] - 1,
+        "visibility": (lambda *a: wt.icon_visibility(*a[:12], theta_v=a[12], k950=a[13],
                                                      config=wt.IconWindThermoDiagConfig(itune_vis_diag=3)),
                        "temp pres tot_qv tot_qc tot_qi qr qs qg rho u v cosmu0 theta_v k950"),
     }
@@ -286,6 +298,12 @@ def test_unusable_settings_raise():
             wt.icon_ceiling(ONE, Z, 0.0, kstart)
         with pytest.raises(ValueError, match="kstart"):
             wt.icon_lpi_column(TEMP, ONE_HALF, ONE, zero, zero, zero, zero, zero, kstart=kstart)
+    for more in (dict(qgl=zero), dict(qhl=zero)):
+        with pytest.raises(ValueError, match="qgl and qhl"):
+            wt.icon_lpi_column(TEMP, ONE_HALF, ONE, zero, zero, zero, zero, zero, **more)
+    for low, kstart in ((slice(-3, None), 0), (slice(-5, None), 2)):           # the search for an inversion needs four levels
+        with pytest.raises(ValueError, match="jktop"):
+            wt.icon_inversion_height(Z[None, low], Z_HALF[None, low.start - 1:], zero[None, low], TEMP[None, low], ONE[None, low], kstart)
     with pytest.raises(ValueError, match="itune_ceiling_diag"):
         wt.icon_ceiling(ONE, Z, 0.0, 0, config(itune_ceiling_diag=3))
     args = (TEMP, PRES, zero, zero, zero, zero, zero, None, ONE, zero, zero, 0.5)
