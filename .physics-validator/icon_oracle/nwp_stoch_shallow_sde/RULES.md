@@ -268,7 +268,7 @@ of one cell (jobs 11947343, 11947345, 11947347, 11947349):
 
 At narrow steps the rms grows with the number of steps and a few cells dominate it (at 0.1 after 40 steps the ten largest of 32000 cells carry 44 to 99 % of the sum of squares): in few draws a count multiplies the perturbation that is already there by a large factor. The three other widths add rare large values too: after 160 steps
 in 5 km cells the rms for the number of passive clouds is 29.56 with all widths and 8.18 with `count_width` 1.0 alone. So the default is 1.0, as in the sister unit (vote D10). Stage C had chosen 0.1 for its small bias, from the derivative of a single step
-(vote C2): one draw at an expected count of 3 has a derivative in 78 % of the draws, rms 1.4, at 0.1 in 8 %, rms 4.5 (sister unit, job 11943838). Who wants ICON's mean flux to about 1 % and no derivative through many steps sets 0.1, or 0. `test_derivative_with_the_state_fed_back` keeps this property.
+(vote C2): one draw at an expected count of 3 has a derivative in 78 % of the draws, rms 1.4, at 0.1 in 8 %, rms 4.5 (sister unit, job 11943838). Who wants a mean flux within about 1 % of ICON's and no derivative through many steps sets 0.1, or 0. `test_derivative_with_the_state_fed_back` keeps this property.
 
 With the step "flux > 0" over 0 to 500 kg/s per cloud, 100 times wider than now, clouds with little flux lived on, and in cells of 1 km there were 7 % (`count_width` 1, job 11944459) to 11 % (`count_width` 0.1, same job) more clouds than in ICON. Whether the parts of clouds below 0.01 lose their number with their flux, or do so below 0.0001, changes nothing measurable (jobs 11944566 to 11944575).
 
@@ -680,7 +680,9 @@ GLM (`reviewD2_glm.answer.txt`): SHIP. It confirmed the refutation above and the
 
 Third round, both on 4d34cd2552: codex SHIP (job 11948526, `reviewD3_codex.out`), GLM SHIP (`reviewD3_glm.answer.txt`). codex asked for the formula behind "agree to 4e-05" of the random cells, GLM how the standard error of ICON's quotient is made (in the pull request; the same sentence was here): both are written out now.
 
-A last round on these sentences is in the pull request, so that this file is part of what was reviewed.
+Fourth round, both on feb80e5e98: codex SHIP (job 11948630, `reviewD4_codex.out`), GLM SHIP (`reviewD4_glm.answer.txt`). codex: "to about 1 % of ICON's" can be misread; now "within about 1 %", in the docstring of the module too. The other remarks concern the pull request.
+
+A last round on that wording is in the pull request, so that this file is part of what was reviewed.
 
 ## HANDOFF
 
@@ -695,7 +697,7 @@ Next: stage E, the audit. The answers of codex and GLM to the final head are nam
 Good to know: the default evaluates 64 choices per cell (128 with `spinup`), each with eight look-ups in one cumulative sum over the numbers of `u`; the hard form scans over them. A `u` of a few hundred numbers is enough for cells of a few kilometres. For the derivatives every element of `u` must be a number below 1.
 
 OPEN FOR COORDINATOR
-- Default `count_width`: now 1.0 in both stochastic schemes (votes). Here the price is a mean mass flux up to 8 % too small in small ensembles (cells of 2.5 km), the gain a derivative that survives many steps. 0.1 gives ICON's mean to about 1 % and a derivative that is lost in noise after 40 steps in cells of 2.5 and 5 km. If the scheme is ever wired, the user may want to see this table.
+- Default `count_width`: now 1.0 in both stochastic schemes (votes). Here the price is a mean mass flux up to 8 % too small in small ensembles (cells of 2.5 km), the gain a derivative that survives many steps. 0.1 gives a mean within about 1 % of ICON's and a derivative that is lost in noise after 40 steps in cells of 2.5 and 5 km. If the scheme is ever wired, the user may want to see this table.
 - ICON defect G4: every spin-up draws the first passive count from memory of another cell, so ICON's result depends on the block length and the order of cells. The port cannot reproduce that; it uses the cell's own stream. Worth reporting to the ICON developers.
 - ICON defects G3 and G5 need thousands of clouds born or dying per cell and step. For scale: with `mavg2` = 78643 kg/s a 20 km cell with 0.15 kg/m2/s has about 60 births in 300 s. The switch at 20 km looks at the mean grid spacing; it is no bound on the counts. In the same regime the cap creates clouds from nothing: with 511801 expected active deaths
   where convection is off, a cell without passive clouds has 9914 of them afterwards, without flux (job 11943360, seed 1004). The port follows ICON.
