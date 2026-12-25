@@ -20,6 +20,8 @@ import pytest
 from jax.test_util import check_grads
 from legoesm.atmosphere.physics import icon_stoch_pattern as sp
 
+from legoesm import constants
+
 jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_stoch_pattern_generator"
@@ -169,17 +171,19 @@ def test_single_precision_keeps_small_weights():
 
 @pytest.mark.parametrize("limited_area, reference_lengths", [(False, 8.0), (True, 1.5)], ids=["spherical", "fourier"])
 def test_long_length_scales_have_a_derivative_in_single_precision(limited_area, reference_lengths, monkeypatch):
-    """The sum of the spectrum is below 1e-19 there and its square below the single-precision numbers."""
-    config = sp.IconStochPatternConfig(1, length_scale_m=(1.0e6,), n_modes=(3,))
+    """The sum of the spectrum is below 1e-19 there and its square below the single-precision numbers.  Only the
+    longest wave is left, whose amplitude no longer depends on the length scale."""
+    length = reference_lengths * constants.R_earth * (0.6 if limited_area else 1.0)        # 0.6 rad: twice the box
+    config = sp.IconStochPatternConfig(1, length_scale_m=(length,), n_modes=(3,))
     setup = sp.icon_stoch_pattern_setup(config, 360.0, limited_area=limited_area, box=BOX)
 
     def amplitude(change):                                                         # relative change of the length scale
-        length = reference_lengths * setup.reference_length_m * (1.0 + change)
-        return sp.icon_stoch_pattern_spectrum(setup, config._replace(length_scale_m=(length,))).amplitude
+        return sp.icon_stoch_pattern_spectrum(setup, config._replace(length_scale_m=(length * (1.0 + change),))).amplitude
+    assert np.asarray(amplitude(0.0)).max() > 0.01
     single = [np.asarray(jac(amplitude)(0.0)) for jac in (jax.jacfwd, jax.jacrev)]
     monkeypatch.setattr(sp, "_sp", lambda x: jnp.asarray(x, jnp.float64))
     double = np.asarray(jax.jacfwd(amplitude)(0.0))
-    assert single[0].dtype == jnp.float32 and double.dtype == jnp.float64 and np.abs(double).max() > 1e-20
+    assert single[0].dtype == jnp.float32 and double.dtype == jnp.float64
     for got in single:
         np.testing.assert_allclose(got, double, rtol=0.0, atol=1e-4)
 
