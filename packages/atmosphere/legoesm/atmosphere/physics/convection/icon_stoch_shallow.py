@@ -54,7 +54,7 @@ _K_BIRTHS, _K_DEATHS = (1, 100), (50, 150)   # rn_u(k) of the counts, active and
 _K_SPINUP = (200, 201)                 # rn_u(k) of the first active and passive clouds
 _K_MIN = 201                           # shortest u: the last number with a fixed place
 _INT4_LIMIT = 2.0 ** 31                # first number a 4-byte integer cannot hold (G6)
-_CAP_SHARE, _CAP_SHARE_DECAY = 0.25, 0.5   # share of idx per group of clouds in the cap (:407, :531)
+_CAP_SHARE, _CAP_SHARE_DECAY = 0.25, 0.5   # share of idx per group in the cap (:407, :531)
 # --- mean flux of an active cloud (:185-202), Sakradzija and Hohenegger (2017), eq. 12 ---
 _BOWEN_MIN = 1.0e-13                   # [-] keeps the Bowen ratio from 0
 _VAPOUR_BUOYANCY = 0.608               # [-] R_v/R_d - 1
