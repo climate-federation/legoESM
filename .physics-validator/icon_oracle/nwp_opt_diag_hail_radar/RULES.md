@@ -75,7 +75,7 @@ process, and the first call of every case, the reflectivity included, is repeate
 
 `banked/fixtures/<set>_<case>.npz`: inputs `in_<name>` (column, level from the model top[, tracer in ICON's order for scheme 7]) and results
 `out_<call>__<output>`. `meta.json` holds per file the calls with every switch and argument, the ties, and the outputs that depend on a single-precision
-literal (`sp`). 27 files, 103 calls, 129 output arrays, 965,426 bytes with the listings.
+literal (`sp`). 28 files, 126 calls, 152 output arrays, 1,000,376 bytes with the listings.
 Seeds and ranges are in `fixtures.py`. Inputs in the bank are what counts: numpy's `exp` may differ between processors, so the job replays the banked inputs.
 
 | set | scheme | coefficients |
@@ -107,11 +107,11 @@ compared on the computed levels only (vote A12).
 
 ## Controls
 
-(job numbers and lines: "Evidence" below)
+(job numbers and lines: "Evidence", below)
 
 - `cov` (coverage build) and `chk` (run-time checks of bounds and pointers, local variables preset to signalling NaN, -99999, .TRUE.): bitwise equal to the oracle.
-- `r8` (default reals in double precision): 54 of 129 arrays differ, exactly the declared set: every output that uses the particle table, and the column
-  condensate above -10 degC. Largest relative change of the others than the threshold case: 1.2e-6.
+- `r8` (default reals in double precision): 70 of 152 arrays differ, exactly the declared set: every output that reads a single-precision value of the particle table,
+  and the condensate colder than -10 degC of `tcond_literal`. Largest relative change: 1.2e-6, except in `tcond_literal`, where a layer is counted or not.
 - `r8k` (the same, but the 104 plain literals of the particle table and 263.15 carry kind 4): bitwise equal to the oracle. So no other single-precision
   literal matters for what the fixtures exercise. The repository's `_icon_2mom_tables.PARTICLES` already holds the single-precision values.
 - 48 planted changes (wrong level, wrong tracer, `>` for `>=`, MIN for MAX, missing density, ...): every one changes a banked output (a crash does not count).
@@ -119,6 +119,8 @@ compared on the computed levels only (vote A12).
 - Eight `CALL finish` arms stop with ICON's message (`banked/abort_cases.txt`).
 - By hand, not a reference: the mean hail diameter is a_geo x^b_geo to 7e-16, and the three energy flux coefficients agree to 2e-15 with
   0.5 a^3 M(3b+1), 1.5 a^2 M(2b+1), 1.5 a M(b+1) of the generalised gamma distribution, computed with Python's `math.gamma`.
+
+**Evidence.** The bank was written by job 11942811 (commit 327cda6ab4).
 
 ## Translation rules for stage B
 
