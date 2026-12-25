@@ -1294,8 +1294,8 @@ def _global_max_stopgrad(local_max: jnp.ndarray) -> jnp.ndarray:
     if _ax is not None:
         return jax.lax.stop_gradient(jax.lax.pmax(val, _ax))
     if is_multi_process():
-        from legoesm.parallel.reductions import allreduce_mpi
-        return jax.lax.stop_gradient(allreduce_mpi(val, op="max"))
+        from legoesm.parallel.reductions import global_max_mpi
+        return jax.lax.stop_gradient(global_max_mpi(val))
     return val
 
 
