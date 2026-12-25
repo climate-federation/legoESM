@@ -201,8 +201,11 @@ Decisive lines of job 11942841:
 | 11943239 | 562c571391 | `tests/atmosphere/test_icon_nwp_diagnosis.py`: `16 passed` (node g079): the hard form eagerly and under `jit`, the 21 controls with their frozen sets, the stored repository differences, settings that raise, float32 stays float32 |
 | 11943333 | c32f810ee5 | the same test file with numpy's AVX-512 loops off (`INDICATOR ... = 0.350248`): `16 passed` |
 | 11943403 | 9315a558e5 | as shipped again, with the stricter checks of review round 1: same numbers, `0 zeros of the other sign` |
-| 11943743 | 61f1fd9da4 | the comparison on the present module (only docstrings changed since 8a67ba93c1): 522 of 522 BITWISE, eagerly and under `jit` |
 | 11943769 | 18cdd0cbd2 | the test file with the tests added in review round 1: `18 passed` |
+| 11943928 | 0e007e7cc8 | THE FINAL MODULE (since 8a67ba93c1 only docstrings and the check on `kstart_moist` changed): `522 arrays of 45 calls, 522 BITWISE, 0 differ` with `jit=False` and `jit=True` |
+| 11943929 | 0e007e7cc8 | as shipped: 494 and 273 of 522 bitwise, the same largest difference |
+| 11943930 | 0e007e7cc8 | the final test file: `20 passed` |
+| 11943931 | 0e007e7cc8 | contracts, inline coefficients, private imports, formulas: `1 failed, 714 passed` (`exner_potential_temperature`, two `dcmip` files of main); constants and saturation checks on this module: `4 passed` |
 | 11943240 | 562c571391 | rule checks: `2 failed, 15678 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main as well; `test_param_specs` misses `__param_spec__`, a deliverable of stage C |
 
 Plausibility of the mutant sets: the accumulation mutant is seen only by `stat_acc*`, the Richardson, 100 m, buoyancy and 0 C mutants only by the designed columns that sit on the
@@ -263,7 +266,7 @@ GLM's answer came while the first comparison ran and changed nothing.
 | R11 | what is missing | operand order of every site; as-shipped measurement | designed columns on the guards (cover 1, latitude +-90 degrees: present); a control of the call order (added); width arguments now | sequences replayed; safe denominators in unselected branches (done for the 0 C level) | all made except the width arguments: a parameter that does nothing is against the repository's rules, stage C adds them with their meaning |
 
 | R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | A | A | A |
-| R13 | (review round 2) the error of R12: A a check that names `kstart_moist` and also refuses values below 1, which would slice from the wrong end; B the message of `argmax` | A | A (its proposal) | asked in round 3 | A |
+| R13 | (review round 2) the error of R12: A a check that names `kstart_moist` and also refuses values below 1, which would slice from the wrong end; B the message of `argmax` | A | A (its proposal) | A | A |
 
 Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
@@ -339,6 +342,9 @@ GLM on the code of the same commit (answer in `reviewB2_glm.answer.txt`): all se
 | `--shipped` prints a difference of 0 if ICON's array is all 0 or NaN | true; such a case counts as infinite now |
 | `kstart_moist` outside its range: an unclear error at the lowest level, and a silent wrong slice below 1 | true; one check with a clear message, vote R13, two test cases |
 
+Round 3 (commit 0e007e7cc8, the difference since round 2 only; codex job 11943932: SHIP, no findings; GLM: SHIP, no findings, one remark that the evidence table lacked the final runs, added; answers in `reviewB3_*`).
+The commit that records this round changes RULES.md only.
+
 ## OPEN FOR COORDINATOR
 
 None so far.
@@ -346,7 +352,7 @@ None so far.
 ## HANDOFF
 
 Branch `feat/icon2-nwp_diagnosis_column`. Stage B: the hard-form port is bitwise on the bank (522 of 522 arrays, eager and `jit`; jobs in the table under Evidence, stage B), the
-controls fail as they must, the test file passes.
+controls fail as they must, the test file passes (20 tests); codex and GLM both SHIP on 0e007e7cc8 (three review rounds).
 
 Next (stage C): the smooth default. The switches are listed above; every one sits in its own small function. Points to know:
 - `ICON_NWP_DIAGNOSIS_HARD_LIMIT` holds only the hard `gust` config so far; add the widths there and as config fields, and pass the same widths to `gust`.
