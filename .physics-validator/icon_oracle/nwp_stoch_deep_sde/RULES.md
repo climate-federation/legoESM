@@ -248,7 +248,8 @@ One draw at an expected count of 3: derivative 0 in 22 % of the draws and rms 1.
 respect to the bulk flux within 0.6 %, which is the error of that grid; ICON's own derivative is 0 in every draw.
 
 Tests: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`, both on 2827a7d562: job 11944935 `74 passed`; with numpy's AVX-512 loops off job 11944937 `74 passed`. `pytest --collect-only tests/atmosphere` (job 11943946): 11992 tests, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11944936,
-`1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names files of other schemes.
+`1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`. It names two DCMIP files that this branch does not touch and comes from the branch's base 73fadbb1b3; main has corrected them since (02d0f971c6).
+On the tree that `git merge-tree` makes of origin/main 9f3459b000 and this branch (2d70882074, no conflict; nothing was merged) the same checks and both test files of the scheme: job 11945063, `15830 passed, 4 skipped`, no failure.
 
 | requirement | test |
 |---|---|
