@@ -74,6 +74,26 @@ def test_build_and_load_take_the_box_containing_each_cell(tmp_path):
         load_cam6_ridges(clat, clon, str(out))
 
 
+@pytest.mark.parametrize("field, bad", [("mxdis", -1.0), ("hwdth", -1.0), ("area_frac", -0.1), ("angll", np.nan)])
+def test_loader_refuses_bad_values_its_manifest_matches(tmp_path, field, bad):
+    """The hash pins the file, not that its ridge values make sense."""
+    import hashlib
+
+    from legoesm.grids.topography import CAM6_RIDGE_FIELDS, load_cam6_ridges
+    out, table = tmp_path / "ridges.npz", np.ones((19, 18, 16, 5))
+
+    def load():
+        np.savez(out, lat=np.linspace(-90.0, 90.0, 19), lon=np.arange(0.0, 360.0, 20.0), ridges=table)
+        Path(f"{out}.manifest.json").write_text(json.dumps(
+            {"npz_sha256": hashlib.sha256(out.read_bytes()).hexdigest()}))
+        return load_cam6_ridges(np.zeros(1), np.zeros(1), str(out))
+
+    assert load().shape == (1, 16, 5)
+    table[3, 4, 5, CAM6_RIDGE_FIELDS.index(field)] = bad
+    with pytest.raises(ValueError, match="ridge values must be finite"):
+        load()
+
+
 @pytest.mark.parametrize("bad", ["neg", "nan", "area", "angle"])
 def test_builder_refuses_bad_input(tmp_path, bad):
     def mutate(f, gbxar):

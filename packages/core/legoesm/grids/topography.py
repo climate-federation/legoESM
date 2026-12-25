@@ -1855,6 +1855,11 @@ def load_cam6_ridges(lat_rad, lon_rad, path: str) -> np.ndarray:
     if not (np.allclose(np.diff(lat), dlat) and np.allclose(np.diff(lon), dlon)
             and np.isclose(lon[0], 0.0) and np.isclose(lon[-1] + dlon, 360.0)):
         raise ValueError(f"{path}: expected a regular global lat-lon grid starting at 0E")
+    sizes = table[..., [CAM6_RIDGE_FIELDS.index(f) for f in ("mxdis", "hwdth", "area_frac")]]
+    if not (np.isfinite(table).all() and (sizes >= 0.0).all()):
+        raise ValueError(
+            f"{path}: ridge values must be finite, and heights, widths and "
+            "area fractions nonnegative")
     latd = np.rad2deg(np.asarray(lat_rad, dtype=np.float64)).reshape(-1)
     lond = np.rad2deg(np.asarray(lon_rad, dtype=np.float64)).reshape(-1) % 360.0
     j = np.clip(np.rint((latd - lat[0]) / dlat).astype(int), 0, lat.size - 1)

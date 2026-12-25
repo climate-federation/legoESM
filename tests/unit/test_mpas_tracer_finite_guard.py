@@ -45,6 +45,11 @@ def test_a_bad_v_on_a_cell_wind_column_lane_fails_the_check():
     d.state.v.data = d.state.v.data.at[1, 0].set(jnp.nan)
     assert not d._checkpoint_state_finite()
     assert "v: 1 non-finite, first index (1, 0)" in d._nonfinite_report()
+    # a bare array is read like a wrapped one
+    d.state.v = jnp.ones((4, 3))
+    assert d._checkpoint_state_finite()
+    d.state.v = d.state.v.at[1, 0].set(jnp.nan)
+    assert not d._checkpoint_state_finite()
 
 
 def _run_with_nan_on_second_step(monkeypatch, tmp_path):

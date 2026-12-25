@@ -11779,10 +11779,11 @@ class ModelDriver:
         stops on them: a NaN rain number ran 30 days and was scored
         (2026-12-01)."""
         s = self.state
+        _v = getattr(s, "v", None)
         # One compiled reduction and one host sync: the check runs every step.
         ok = bool(_all_finite_jit()((
             s.u.data, s.T.data, s.p_s.data, s.phis.data,
-            getattr(getattr(s, "v", None), "data", None),
+            _v.data if hasattr(_v, "data") else _v,
             *(_f.data if hasattr(_f, "data") else _f
               for _f in (s.tracers or {}).values()))))
         if _is_mpas_cell_partitioned(self):
