@@ -1,0 +1,84 @@
+{
+"all_default": {
+"chain": {
+":exner_total:5": 9.343906163887384e-05,
+":merge_total:5": 7.709380227751205e-07,
+":setup_effrsw:5": 0.0007059176740003004
+},
+"iondrag_columns": {},
+"iondrag_edges": {},
+"iondrag_options": {},
+"probe": {
+"clip:qv:0": 0.009440930672451714,
+"clip_conserving:qv:0": 0.002534626322293206,
+"column_floor:qv:0": 0.00017740537042044982,
+"ramp_70km:effrsw:0": 0.0006164746855077909,
+"ramp_80km:effrsw:0": 0.002669324435584997
+},
+"qv_update": {},
+"qv_update_signed_zero": {},
+"setup_ramp": {
+"chemheat_on:effrsw:0": 0.0009624999999999773,
+"chemheat_on:effrsw:1": 0.0009624999999999773,
+"chemheat_on:effrsw:4": 0.0006944248464999525,
+"columns_2_3:effrsw:0": 0.0009624999999999773
+}
+},
+"efficiency_ramp_width": {
+"chain": {
+":exner_total:5": 9.343906163887384e-05,
+":merge_total:5": 7.709380227751205e-07,
+":setup_effrsw:5": 0.0007059176740003004
+},
+"iondrag_columns": {},
+"iondrag_edges": {},
+"iondrag_options": {},
+"probe": {
+"ramp_70km:effrsw:0": 0.0006164746855077909,
+"ramp_80km:effrsw:0": 0.002669324435584997
+},
+"qv_update": {},
+"qv_update_signed_zero": {},
+"setup_ramp": {
+"chemheat_on:effrsw:0": 0.0009624999999999773,
+"chemheat_on:effrsw:1": 0.0009624999999999773,
+"chemheat_on:effrsw:4": 0.0006944248464999525,
+"columns_2_3:effrsw:0": 0.0009624999999999773
+}
+},
+"hall_expm1": {
+"chain": {},
+"iondrag_columns": {},
+"iondrag_edges": {},
+"iondrag_options": {},
+"probe": {},
+"qv_update": {},
+"qv_update_signed_zero": {},
+"setup_ramp": {}
+},
+"limiter_rel_width": {
+"chain": {},
+"iondrag_columns": {},
+"iondrag_edges": {},
+"iondrag_options": {},
+"probe": {
+"column_floor:qv:0": 0.00017740537042044982
+},
+"qv_update": {},
+"qv_update_signed_zero": {},
+"setup_ramp": {}
+},
+"positive_part_rel_width": {
+"chain": {},
+"iondrag_columns": {},
+"iondrag_edges": {},
+"iondrag_options": {},
+"probe": {
+"clip:qv:0": 0.009440930672451714,
+"clip_conserving:qv:0": 0.002534626322293206
+},
+"qv_update": {},
+"qv_update_signed_zero": {},
+"setup_ramp": {}
+}
+}

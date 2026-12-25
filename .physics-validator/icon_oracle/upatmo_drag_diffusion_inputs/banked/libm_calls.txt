@@ -1,0 +1,16 @@
+# gfortran 10.2 -O0 oracle objects: external call SITES per routine (sites, not executed calls), without the
+# gfortran run-time and module procedures.  A power that is not listed is folded or expanded inline.
+<__icon_upatmo_drag_oracle_MOD_set_coupling>: __upatmo_stubs_MOD_finish 1
+<__mo_upatmo_phy_fric_MOD_fric_heat>: exp 1
+<__mo_upatmo_phy_fric_MOD_fric_heat>: log 1
+<__mo_upatmo_phy_iondrag_MOD_iondrag>: atan 1
+<__mo_upatmo_phy_iondrag_MOD_iondrag>: exp 4
+<__mo_upatmo_phy_iondrag_MOD_iondrag>: __powidf2 1
+<__mo_upatmo_phy_iondrag_MOD_iondrag>: sin 1
+<__mo_upatmo_phy_iondrag_MOD_iondrag>: tan 1
+<__mo_upatmo_phy_vdfmol_MOD_vdf_mol>: exp 1
+<__mo_upatmo_phy_vdfmol_MOD_vdf_mol>: log 1
+<oracle_exner>: __icon_upatmo_drag_oracle_MOD_set_coupling 1
+<oracle_gas>: __icon_upatmo_drag_oracle_MOD_set_gas_factors 1
+<oracle_info>: __icon_upatmo_drag_oracle_MOD_set_coupling 2
+<oracle_info>: __icon_upatmo_drag_oracle_MOD_set_gas_factors 1

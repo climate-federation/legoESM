@@ -44,6 +44,7 @@ icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 # ==============================================================================
 R_v = 461.51                    # Gas constant for water vapor [J/(kg*K)]
 c_pv = 1846.0                   # Specific heat of water vapor [J/(kg*K)]
+c_pv_icon = 1869.46             # [J/(kg*K)] ICON 2026.10 mo_physical_constants.f90:116 (cpv)
 c_pw = 4218.0                   # Specific heat of liquid water [J/(kg*K)]
 c_pi = 2106.0                   # Specific heat of ice [J/(kg*K)]
 L_v = 2.501e6                   # Latent heat of vaporization at 0C [J/kg]
@@ -128,6 +129,9 @@ M_gas_ecrad = {
 # and CFC masses (:51-57, :67) equal the ecRad ones above.
 M_o2_icon = 31.9988             # amo2
 M_h2o_icon = 18.0154            # amw
+M_o_icon = 15.9994              # amo, atomic oxygen (:59)
+M_no_icon = 30.0061398          # amno (:60)
+M_n2_icon = 28.0134             # amn2 (:61)
 
 # ==============================================================================
 # Moisture Parameters
