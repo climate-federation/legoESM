@@ -324,7 +324,8 @@ def test_band_column_search(band):
     center = 0.0 if band == "D5" else (3.0 if band == "D6-low" else 25.0)
     assert abs(actual - center) < width / 2.0, (band, actual)
     assert abs(actual - target) < 1e-6, (band, actual, target)
-    old = _run(fx, a, _PREVIOUS)
+    previous_run = jax.jit(lambda args: _run(fx, args, _PREVIOUS))
+    old = previous_run(a)
     gaps = {k: float(jnp.max(jnp.abs(o[k] - old[k]))) for k in _OUT + ("pratec", "peff")}
     w, ws, e, eb = _budgets(o, a)
     ow, ows, oe, oeb = _budgets(old, a)
