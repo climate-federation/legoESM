@@ -146,6 +146,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.microphysics.icon_hailcast",
     "legoesm.atmosphere.physics.tofd",
     "legoesm.atmosphere.physics.turbulence.clubb_mf",
+    "legoesm.atmosphere.physics.convection.icon_stoch_shallow",
     "legoesm.atmosphere.physics.turbulence.ifs_vdf",
     "legoesm.ocean.physics.frazil",
 )
