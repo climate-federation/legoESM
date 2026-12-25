@@ -23,6 +23,7 @@ cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
 FLOOR = 1.0e-11      # between the rounding differences of the two forms of the Hall term and the smallest gap of a width
+ROUNDING = 1.0e-13   # what is below FLOOR must be below this too, else the script stops
 DEFAULT = {k: cp.up.IconUpatmoDragConfig._field_defaults[k] for k in cp.HARD}
 FIELDS = {**{k: {**cp.HARD, k: v} for k, v in DEFAULT.items()}, "all_default": DEFAULT}
 SMOOTH_ENTRIES = ("iondrag", "setup", "qv_update")
@@ -98,6 +99,8 @@ def main():
     for (f, name), (g, where, d, h) in top.items():
         print(f"RESULT {f} {name}: {len(gaps[f][name])} columns with a gap, largest {g:.3e} ({where}: change {d:.3e}, ICON's largest value {h:.3e})")
     print(f"RESULT smallest gap above the floor {FLOOR:.0e}: {near[0]:.3e}, largest one below: {near[1]:.3e}")
+    if near[1] > ROUNDING:
+        raise ValueError(f"a gap of {near[1]:.3e} is neither rounding nor above the floor")
     a.out.write_text(json.dumps(gaps, indent=0, sort_keys=True) + "\n")
 
 

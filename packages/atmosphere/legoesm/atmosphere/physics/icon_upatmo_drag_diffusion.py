@@ -26,14 +26,15 @@ KNOWN DIFFERENCES at the default (CLAUDE.md RULE 5: the smooth form is kept, the
 branch on model state or a singular point; the others are the same in both forms.
 
 * ``efficiency_ramp_width`` 0.01, :func:`icon_shortwave_efficiency`: ``MIN(1, MAX(0, ...))`` is C1 within 50 m of 70 and 80 km,
-  where the factor is at most 9.6e-4 smaller (70 km) or larger (80 km) than ICON's.  In ICON the height is a fixed grid
+  where the factor is at most 9.63e-4 smaller (70 km) or larger (80 km) than ICON's.  In ICON the height is a fixed grid
   quantity; here it may depend on temperature.
 * ``positive_part_rel_width`` 0.01, :func:`icon_vapour_update`: ICON clips a layer that would lose more vapour than it holds, a
   corner at "nothing left".  With m the vapour of the layer, dm its change and b = 0.01 (|m| + |dm|), about 2 % of m, the
   default keeps ``x t (2 - t)``, ``t = x / b``, of what is left, ``x = m + dm``, for 0 < x < b, and is ICON elsewhere.  It never keeps
   more than ICON and never less than 0; the shortfall is at most 4/27 b, 0.3 % of m.  INVARIANT BROKEN: ICON conserves water
   for a conserving tendency that clips nothing; with a layer inside the band the default does not, and because ICON adds the
-  excess instead of subtracting it (F6) the column loses twice the shortfall, up to 0.6 % of that layer's vapour.
+  excess instead of subtracting it (F6) the column loses twice the shortfall, up to 0.6 % of that layer's vapour (between once
+  and twice if it holds hardly more vapour than the floor, or less).
 * ``limiter_rel_width`` 0.01, :func:`icon_vapour_update`: the floor of 2.2e-13 kg/m2 under the column vapour is C1 within 1 % of
   itself, there at most 0.25 % larger than ICON's.
 * ``hall_expm1`` True, :func:`icon_ion_drag`: not a branch.  ICON's Hall term holds ``x**3 / (exp(s x) - 1)`` with x the
@@ -42,6 +43,8 @@ branch on model state or a singular point; the others are the same in both forms
 
 The recorded gaps are in ``tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json``.  A layer with no vapour and no change
 sits on the corner of the clip; its derivative is that of ICON's unclipped side, so that a dry layer can gain vapour.
+In single precision the forward-mode derivative with respect to the vapour tendency is NaN for a layer inside the band of the
+clip that holds about 1e-35 kg/kg (1 / band overflows); from 1e-34 kg/kg on it is right, and reverse mode always is.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.

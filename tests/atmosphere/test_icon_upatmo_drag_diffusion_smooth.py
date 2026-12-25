@@ -167,7 +167,7 @@ POINTS = {
     "conserving, in the band": (exact_vapour, up.icon_vapour_update, _vap([0.0, -0.995, 0.995 * 12.0])),
     "a negative layer": (exact_vapour, up.icon_vapour_update, {**_vap([0.1, -0.2, 0.2]), "qv": [2.0e-6, -3.0e-7, 1.0e-6]}),
     **{f"column at {f:.6g} floors": (exact_vapour, up.icon_vapour_update, _vap([0.1, -0.3, 0.2], f * _FLOOR_SCALE))
-       for f in (0.3, 0.99 / 1.01, 0.985, 0.995, 1.0, 1.005, 1.01 / 0.99, 1.5)},
+       for f in (0.3, 0.985, 0.995 / 1.005, 0.995, 1.0, 1.005, 1.005 / 0.995, 1.5)},
     "clip and floor": (exact_vapour, up.icon_vapour_update, _vap([0.1, -0.995, 0.2], 1.003 * _FLOOR_SCALE)),
     **{f"55 km {x:+.0e} m2/s2": (exact_ion_drag, port_ion_drag, {**_ION, "geopotential": 522500.0 + x})
        for x in (0.0, 1e-6, -1e-6, 0.5, -0.5, 1.0e2, -1.0e2, 1.0e4, -1.0e4, 1.0e6, -1.5e5)},
@@ -350,6 +350,14 @@ def test_what_a_layer_keeps():
     assert (kept >= -1e-21).all() and (less >= -1e-21).all()
     np.testing.assert_allclose((less / band).max(), 4.0 / 27.0, rtol=1e-3)
     assert (np.abs(less[(change <= -q) | (left >= band)]) <= 1e-21).all()
+
+
+def test_floor_of_the_default():
+    """At a column vapour of exactly the floor it is 0.25 % higher than ICON's.  One layer: new = m + dm + m dm / total"""
+    m, one = jnp.array([[sg.FLOOR_KG_M2]]), jnp.ones((1, 1))
+    for config, higher in ((DEFAULT, 1.0025), (DEFAULT._replace(limiter_rel_width=0.0), 1.0)):
+        new = up.icon_vapour_update(m, 2.0 * m, one, 1.0, config=config)
+        np.testing.assert_allclose(2.0 * m * m / (new - 3.0 * m), higher * m, rtol=1e-12)
 
 
 def test_water_budget_of_the_default():
