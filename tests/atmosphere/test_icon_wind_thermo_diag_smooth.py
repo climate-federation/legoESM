@@ -248,6 +248,18 @@ def test_default_gradient_is_finite_in_single_precision(case):
             assert all(np.isfinite(g).all() for g in grad(u0, k, seed)), k
 
 
+def test_lightning_gradient_of_traces_is_finite_in_single_precision():
+    """Cloud water of 2e-19 beside as much rimed graupel: their product is close to the smallest float32 number."""
+    one, level = jnp.ones(3, jnp.float32), jnp.array([0.0, 1.0, 0.0], jnp.float32)
+
+    def lpi(qc, qi, qg):
+        return wt.icon_lpi_column(260.0 * one, jnp.full(4, 10.0, jnp.float32), 500.0 * one, qc, 0.0 * one, qi, 0.0 * one, qg, kstart=0)[0]
+
+    value, slopes = jax.value_and_grad(lpi, (0, 1, 2))(2.0e-19 * level, 1.3e-14 * level, 2.0e-3 * level)
+    assert value.dtype == jnp.float32 and value > 0.0
+    assert all(np.isfinite(g).all() for g in slopes) and slopes[0][1] > 0.0
+
+
 def test_smooth_logic_is_icons_outside_the_bands(icon_gaps):
     """The recorded gaps could hide an error of the smooth form.  With bands a million times narrower no random column is inside one,
     and every output is the hard form's up to round-off."""
@@ -333,7 +345,8 @@ def test_equal_zeros_have_one_derivative():
         slope = np.asarray(jax.grad(f)(jnp.zeros(n)))
         for direction in (np.eye(n)[0], np.eye(n)[1], np.ones(n)):
             forward = (f(eps * jnp.asarray(direction)) - f(jnp.zeros(n))) / eps
-            np.testing.assert_allclose(slope @ direction, forward, rtol=1e-3, atol=1e-3)
+            # of the size of the slope: along the second argument alone only the curvature of the band is left of it
+            np.testing.assert_allclose(slope @ direction, forward, rtol=0.0, atol=1e-3 * np.linalg.norm(slope))
 
 
 def test_heights_of_the_inversion_search_are_exact():

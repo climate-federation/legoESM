@@ -34,7 +34,7 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(*
 for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of the comparison; with XLA's own functions
 and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
 the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
-band the default is ICON too.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so maxima kept
+band the default is ICON too, up to round-off.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so maxima kept
 over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Largest gaps on the banked columns
 (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
 
@@ -46,7 +46,7 @@ over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do
   old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration of 94 s where ICON has 0.  Updraft of 0.49 to
   0.5 m/s: 0.05 J/kg; 0.49 to 0.5 of the neighbours with an updraft: 4.8 J/kg.  Humidity fit: 56 m at 40 %, 570 m at 99 %.
   Net shortwave of 1.00e-4 to 1.02e-4 W/m2: 16 s of clear-sky sunshine per step of 20 s; the relative sunshine is up to 55 points off
-  until the clear-sky duration has reached 1 % of a step.  Lapse rate: 3.6e-6 K/m where the pressure lies just below a level, 5.3e-3 K/m
+  until the clear-sky duration has reached 1 % of a step.  Lapse rate, over 1 % of a layer: 3.6e-6 K/m just below a level, 5.3e-3 K/m
   (nearly all of it) where both pressures are close to that of the third-lowest level.  A weak inversion below a strong one: the
   mean of both heights, 630 m.
 * ``limiter_rel_width`` = 0.01.  Visibility 320 m (saturation, nearly equal humidities on two levels, the cap of 90 km), lightning
@@ -344,7 +344,8 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
 
     The second result is a bool in the hard form and a weight 0..1 in the smooth one.  ``qg``: graupel, always needed (ICON stops the
     run without it).  ``qh``: hail, added to it (two-moment schemes).  ``qgl`` and ``qhl``: liquid water on graupel and on hail
-    (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must not be negative; the ice species may be."""
+    (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` should not be negative, see KNOWN DIFFERENCES; the ice
+    species may be."""
     if (qgl is None) != (qhl is None):
         raise ValueError("give both qgl and qhl, or none")
     sw, root_width = _switches(config), config.limiter_rel_width ** 2          # of the argument: the root below limiter_rel_width
@@ -366,10 +367,8 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
         total = _max(sw, fmax_gf10(a + b, _Q_SUM_MIN), _Q_SUM_MIN, a + b)
         if root_width == 0:
             return jnp.sqrt(a * b) / total
-        share = stable_div(a, total) * stable_div(b, total)
-        plain = (share >= root_width) & (a * b > 0.0)
-        root = jnp.sqrt(jnp.where(plain, a * b, 1.0)) / jnp.where(plain, total, 1.0)
-        return jnp.where(plain, root, sqrt_rel(share, 1.0, root_width))
+        # the product of the shares, not a b: traces and their derivatives stay in the range of float32
+        return sqrt_rel(stable_div(a, total) * stable_div(b, total), 1.0, root_width)
 
     charge = 2.0 * overlap(q_liquid, q_g * (overlap(q_i, q_g) + overlap(q_s, q_g)))
     ramp = (q_g - _LPI_QG_LOW) * (1.0 / (_LPI_QG_HIGH - _LPI_QG_LOW))
@@ -377,7 +376,7 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
     energy = if_(updraft, w_c * w_c * charge * dz * graupel, 0.0)
     terms = jnp.moveaxis(jnp.stack([energy, if_(layer, dz, 0.0)]), -1, 0)
     (energy, depth), _ = jax.lax.scan(lambda total, x: (total + x, None), jnp.zeros_like(terms[0]), terms)     # top down
-    deep = depth > _LPI_DEPTH_MIN
+    deep = depth > _LPI_DEPTH_MIN                          # 1e-30 m, against 0/0 only: no switch of the smooth form
     # the mean over a layer that counts in part does not vanish with it: times the weight that there is a layer
     return if_(deep if is_bool(layer) else _any(layer), energy / jnp.where(deep, depth, 1.0), 0.0), _any(updraft)
 
