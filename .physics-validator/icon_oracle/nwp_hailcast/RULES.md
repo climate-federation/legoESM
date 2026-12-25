@@ -56,12 +56,13 @@ With `FIRST_BANK=1` it writes a new bank to its output directory. Any edit of a 
 
 If the temperature of the embryo (265.155 K for embryos 1 and 2, 260.155 K for 3 to 5) is not met between two levels, ICON reads `WFZLP` and `VERH`, which it never set:
 at the first use they hold whatever the memory held, later the last values of the embryo or column before. This happens when the whole column is on one side of the
-temperature, and when a level has exactly that temperature (the test `WFZLP .GT. pres(kk-1)` is then false on one side and `tk .LT. temp(kk)` on the other).
+temperature (neither is set), and when a level has exactly that temperature: `WFZLP` is then the pressure of that level, the test `WFZLP .GT. pres(kk-1)` is false, and `VERH` and the level stay unset.
 
 The `trace` build measures it: before each embryo all 54 real variables that ICON's OpenACC directives call PRIVATE (:274-282) get 0, NaN or 1e30. In the cases `storm`, `regime` and
 `levels65` the diameters and every traced step are bitwise independent of that value and equal to the unchanged file's; in the case `undefined` 12 of 20 embryos are reported as dependent.
 `undefined.npz` therefore holds inputs only, and `trace_undefined.npz` the three poisoned results: they show the defect and are never a reference.
-Vote H4 for the port: such an embryo gives no hail (diameter 0, the stored value stays).
+With 0 in the memory the too cold columns (0, 1) give no hail, the columns with a level exactly at the temperature (2, 3) give the embryo itself, slightly melted (4.9 to 9.9 mm); with NaN or
+1e30 both give no hail. Vote H4 for the port: an embryo without a start level gives no hail (diameter 0, the stored value stays).
 
 ## Fixtures (votes H5, H6, H7)
 
@@ -89,7 +90,23 @@ listed in `out_step_columns`. The longest life of a stone in the bank is 670 ste
 
 ## Controls
 
-RESULTS_TABLE
+Banking run: job 11949316 (commit ee8d726d33), log `oracle-11949316.out` in the build directory. Replay of the committed bank: see HANDOFF.
+
+| control | line of the log |
+|---|---|
+| fixtures written | `RESULT storm: 60 columns, 60 active; two block layouts and a repeated call BITWISE; diameters 4.126 to 72.3 mm`, the same for `regime` (32) and `levels65` (12) |
+| `cov`: with coverage counters | `120/120 arrays bitwise equal -> BITWISE` |
+| `chk`: bounds, loop, memory and pointer checks | `120/120 arrays bitwise equal -> BITWISE` |
+| `r8`: default reals promoted | `120/120 arrays bitwise equal -> BITWISE`: no single-precision literal |
+| `trace`: unset variables 0, NaN, 1e30 | `storm`, `regime`, `levels65`: `BITWISE`; `undefined`: 12 embryos `-> DETECTED` |
+| planted changes | `RESULT mutants: 52 of 52 planted changes change an output` |
+| size | `RESULT bank: 2188456 bytes` |
+
+Three changes do not show in the diameter; they are recorded here instead of tested (vote H9):
+- 235.155 K as the cold limit of the water profile, `.GT.` against `.GE.`: exactly at the limit the fraction is -0.4 or 0, both give the model's cloud water. The planted change left all outputs equal in job 11949263. It
+  could only show if the cloud base itself had that temperature and were supersaturated over water, with the embryo above it.
+- Dropping the exit of the time loop for a melted stone (:499): 0 of 6000 random warm deep columns change (job 11949305). It shows in the number of steps, which the traces hold.
+- Dropping the test for a stone of water (:520): 1 of the same 6000 columns changes (0 against 0.6 mm), because `MELT` usually gives 0 as well.
 
 ## Translation rules for stage B
 
@@ -104,37 +121,68 @@ RESULTS_TABLE
 | T7 | `a + (b - a)*VERH` with `a = 0.5*(z(k)+z(k+1))` | | the half sums are formed three times; keep the order |
 | T8 | time loop of 1441 passes, `IF (sec .lt. TAU)` | sec grows by 5 | at most 1440 working steps; `lax.scan` of 1440 with a frozen state (vote H10) |
 | T9 | wet-bulb loop of `MELT` | at most 11 passes | leaves after the pass in which the change is relatively LARGER than 1e-4 (see below) |
-| T10 | `MASSAGR` wet growth sheds nothing: `GM`, `DENSE` updated by soaking before the new layer | order of statements :846-872 | keep the order |
+| T10 | `MASSAGR`, wet growth: water first soaks into the stone (`GM`, `DENSE` change), then the new layer is added | order of the statements :851-888 | keep the order |
 
 ## Places that look wrong in ICON (the port follows ICON; reported to the coordinator)
 
 Read in the source by the author of stage A; "measured" names the evidence.
 
 1. :366, :493. The height of the stone is above ground, the height of the cloud base above sea level. Over terrain the stone stops far above the cloud base. Measured: `regime` column 10 (ground at
-   3000 m, cloud base 300 m above it) ends the flight about 3300 m above ground.
+   3000 m, cloud base at 3354 m above sea level) ends the flight 3249 to 3342 m above ground.
 2. :320-345. Unset variables are read if the embryo temperature is not met ("Undefined reads"). Measured.
 3. :1087. The exit test of the wet-bulb iteration is the wrong way round: it leaves the loop when the change is still large.
-4. :717-722. The Reynolds number of growth and heat budget multiplies metres and m/s with g/cm3 and divides by g/(cm s): 1e4 too small. Measured: in the driver runs it stays in the class below 20 for ordinary
-   stones, so the classes above are practically never used and the ventilation is about 100 times too weak.
-5. :945-986. The heat budget mixes units in the same way: by unit count the conduction term is 10 times too large and the vapour term 1000 times too small for a dry stone; the melting
+4. :719-723. The Reynolds number of growth and heat budget multiplies metres and m/s with g/cm3 and divides by g/(cm s): 1e4 too small. Measured: at most 0.5 to 8.6 in the nine columns whose steps
+   are banked (stones up to 5 cm), so the classes above 20 are practically never used, and the ventilation is up to about 100 times too weak.
+5. :961-984. The heat budget mixes units in the same way: by unit count the conduction term is 10 times too large and the vapour term 1000 times too small for a dry stone; the melting
    arm above 0 degC (:982-985) has no time step, and its vapour term has the opposite sign of the arm below 0 degC (:978-980). By unit count only, not by an experiment.
-6. :757-760. Vapour adds mass when the vapour density over the stone is larger than in the air (evaporation) and is cut to 0 when it is smaller (deposition), the reverse of the comment in :666-667.
+6. :757-760. Vapour adds mass when the vapour density over the stone is larger than in the air (evaporation) and is cut to 0 when it is smaller (deposition), the reverse of the comment in :668.
 7. :226. The liquid fraction falls over 5 K, but the range is 7 K (242.155 to 235.155 K): between 237.155 and 235.155 K it is negative and the profile falls back to the model's cloud water.
 8. :786-817. Just above a Stokes number of 0.1 the fits of the impact velocity are negative, and the density of the new layer becomes NaN (five points of `massagr`). Hidden by 4: it needs a Reynolds number above 20.
-9. :202-216, :493. A column without cloud but with an updraught time above the threshold returns the embryos themselves as hail (5 to 10 mm). Measured: `regime` columns 15 and 16.
+9. :195, :203, :493. A column without cloud but with an updraught time above the threshold returns the embryos themselves as hail (5 to 10 mm). Measured: `regime` columns 15 and 16.
 
 ## UNCOVERED
 
-UNCOVERED_TABLE
+Coverage of the fixtures (gcov, `banked/coverage.txt`, job 11949316): every executable line of the seven routines runs. Branches never taken:
+
+| line | branch | why |
+|---|---|---|
+| :72, :73, :383 | allocation checks of automatic arrays; loop arithmetic for a negative or zero step | compiler code, the step is the constant 5 s |
+| :298, :973 | embryo number other than 1 to 5; growth regime other than 1 or 2 | cannot occur |
+| :401 | time not above 0 | the time is at least 5 s there |
+| :730, :788, :797, :806, :809, :815, :825, :951 | the last test of a chain that covers all numbers is false | only with NaN |
+
+Not in the bank: a stone that is still in the air after 7200 s (the longest flight lasts 670 of 1440 steps); values of `TS`, `FW` or `D` that are NaN on input.
 
 ## Votes
 
-VOTES_TABLE
+Batch H (2026-12-25): Claude / GLM / codex, majority wins. GLM's and codex's answers in full: one line per item, reasons shortened here.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| H1 compile ICON's file whole and unchanged, stand-ins only for the framework | a | a (extraction invites drift) | a | whole file |
+| H2 private routines: a) make the symbols global in the object file, b) edit PRIVATE, c) only through the driver | a | a | a | a |
+| H3 columns that read unset variables: a) bank three poisoned results, never a reference, b) leave out | a | a | a | a |
+| H4 what the port returns there: a) no hail, b) NaN, c) start at the nearest level | a | a | a | a; the case of a level exactly at the temperature is asked again, H13 |
+| H5 fixtures: a) enough, b) add | a, then b | b (wdur_min not 900 s, another number of levels) | b (wdur_min not 900 s) | b: every case also with 1500 s, case `levels65` |
+| H6 NaN of `MASSAGR`: a) keep the points, the port must be NaN there, b) leave out | a | a (NaN-ness, not its bits) | a | a |
+| H7 every step banked: a) for some columns, b) for all | a | a | b (cheap, finds the first difference) | a |
+| H8 `Layout`, `same`: a) loaded from the hail and radar unit, b) copied | a | a | a | a |
+| H9 planted changes must show; those that cannot are recorded | a | a (verify it) | a | a, evidence under "Controls" |
+| H10 loop of the port: a) `lax.scan` of 1440 steps, frozen after the exit, b) shorter bound as a setting, c) `while_loop` | a | a | a | a |
+| H11 file of the port: `atmosphere/physics/microphysics/icon_hailcast.py` | a | a | a | a |
+| H12 `compute_field_dhail`: not applicable, passes arguments on | a | a | a | a |
+
+Taken from the brief, not voted: names of files and directories, compiler flags, the r8 and coverage builds. Taken from ICON: `wdur_min` = 900 s, five embryos.
 
 ## Review record of stage A
 
-REVIEW_TABLE
+Round 1 (codex and GLM on the commit with the bank): pending.
 
 ## HANDOFF
 
-HANDOFF_TEXT
+Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree).
+
+Done: harness, bank (job 11949316, `ORACLE_BANKING_RUN_DONE`, 52 of 52 planted changes, three control builds bitwise), votes H1 to H12.
+Next: replay of the committed bank (`ORACLE_JOB_DONE`), review round 1 of the harness by codex and GLM, vote H13. Then stage B.
+
+OPEN FOR COORDINATOR: the list "Places that look wrong in ICON".

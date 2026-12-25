@@ -1,0 +1,9 @@
+# gfortran 10.2 -O0 object: every maxsd/minsd with the 6 preceding lines.  AT&T 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_diag_hailcast_MOD_massagr>:
+    1c6a:	f2 0f 11 85 58 ff ff 	movsd  %xmm0,-0xa8(%rbp)
+    1c71:	ff 
+    1c72:	f2 0f 10 8d 58 ff ff 	movsd  -0xa8(%rbp),%xmm1
+    1c79:	ff 
+    1c7a:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 1c82 <__mo_diag_hailcast_MOD_massagr+0xd84>
+    1c81:	00 
+    1c82:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
