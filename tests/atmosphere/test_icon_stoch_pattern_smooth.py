@@ -206,7 +206,7 @@ def test_a_uniform_of_zero_is_the_smallest_non_zero_one():
 
 def test_a_uniform_of_zero_does_not_poison_the_run():
     config, setup, basis = _fourier(3)
-    uniforms = np.full((1, sp.icon_stoch_pattern_draws(setup)), 0.6, dtype=np.float32)
+    uniforms = np.full((1, sp.icon_stoch_pattern_draws(setup)), 0.1, dtype=np.float32)
     uniforms[0, 0] = 0.0
 
     def total(variance, setup):

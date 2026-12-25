@@ -251,10 +251,10 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         raise ValueError(f"n_patterns must be 1 to {_MAX_SCALES}, got {config.n_patterns}")
     if any(len(x) > _MAX_SCALES for x in lists):
         raise ValueError(f"at most {_MAX_SCALES} scales")
-    width, floor = config.comparison_rel_width, config.uniform_floor
-    validate_smoothing_width("IconStochPatternConfig.comparison_rel_width", width)
-    if width > 1.0:                                     # no mode would have its full weight
-        raise ValueError(f"IconStochPatternConfig.comparison_rel_width must be <= 1, got {width!r}")
+    ramp, floor = config.comparison_rel_width, config.uniform_floor
+    validate_smoothing_width("IconStochPatternConfig.comparison_rel_width", ramp)
+    if ramp > 1.0:                                      # no mode would have its full weight
+        raise ValueError(f"IconStochPatternConfig.comparison_rel_width must be <= 1, got {ramp!r}")
     if not (floor == 0 or np.finfo(np.float32).tiny <= np.float32(floor) < 1.0):
         raise ValueError(f"IconStochPatternConfig.uniform_floor must be 0 or a float32 number below 1, got {floor!r}")
     dtime = float(dtime)                                # Python numbers: ICON works in double here
@@ -297,7 +297,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         nend.append(last)
         nlen.append(length)
     return IconStochPatternSetup(fourier, config.n_patterns, dtime, nstep, tuple(nstart), tuple(nend), tuple(nlen),
-                                 reference_length_m, box, float(width), float(floor))
+                                 reference_length_m, box, float(ramp), float(floor))
 
 
 def icon_stoch_pattern_draws(setup):
