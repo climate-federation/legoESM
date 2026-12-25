@@ -8,21 +8,22 @@ Default: every banked output array against the port at its hard limit (all smoot
 NaN counts as equal where ICON has a NaN (vote P11); how many NaNs have other bytes is printed.  ``diffusion_memory``
 holds the memory of ICON's coefficients: the port reproduces it with all switches on, and must not with the file's own
 switches, all off (vote P12).
---jit      the same through ``jax.jit``, with every array and scalar of the case traced
+--jit      the same through ``jax.jit``, with every array and scalar of the case traced but the options, levels and date
+           (STATIC)
 --mutants  controls: single changes of the port's source text (a constant, the order of two operations, the operand
            order), each of which must change exactly the files listed for it; exit status 4 if not
 --sites    swaps the two operands of one MAX / MIN call site at a time and lists which files notice; a site no file
            notices has its operand order from the disassembly alone (RULES.md, S2); exit status 4 unless these are the
-           recorded sites (SITES) and the text of the module has no other call of a MAX, MIN or clip
+           recorded sites (SITES) and the module has no other call of a MAX, MIN or clip
 --shipped  the hard limit with JAX's own functions (run it without XLA_FLAGS); prints how far it is from ICON, no pass
            or fail
 """
 import argparse
+import ast
 import importlib.util
 import os
 import pathlib
 import platform
-import re
 import subprocess
 import sys
 import types
@@ -54,6 +55,8 @@ SITES = (("calc_hsnow_fac", "MAX", True), ("calc_aerosol_dust_correta_fecan1998"
          ("calc_so4_nucleation", "MAX", True), ("calc_so4_nucleation", "MIN", False), ("calc_so4_nucleation", "MAX", True),
          ("_washout_and_floor", "MAX", True), ("fire", "MAX", True), ("prog_aerosol_2d_anthro", "MIN", True),
          ("prog_aerosol_2d_anthro", "MIN", True), ("aerosol_2d_diffusion", "MAX", True))
+MAX_MIN = {"fmax_gf10", "fmin_gf10", "_max", "_min", "max", "min", "maximum", "minimum", "clip", "clamp", "amax", "amin",
+           "fmax", "fmin", "nanmax", "nanmin"}
 LANDUSE = {(11, 12, 13, 19, 14): "GLC2000", (12, 13, 14, 20, 15): "GLOBCOVER2009"}      # ICON's five class numbers
 CALENDAR = {1: "proleptic gregorian", 2: "365 day year", 3: "360 day year"}             # mtime's calendar numbers
 SWITCHES = ("i2daero_dust", "i2daero_seas", "i2daero_anthro", "i2daero_fire")
@@ -305,10 +308,11 @@ def run_sites(bank):
     for (line, what, _), hit in sorted(seen.items()):
         verdict = f"noticed by {hit}" if hit else "NOT OBSERVABLE"
         print(f"site {what} line {line}: {verdict}: {src[line - 1].strip()[:90]}")
-    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min|max|min|maximum|minimum|clip)\(", ln)) for ln in src
-                  if not re.search(r"^(?:from|import) |def _|\(a, b\) if width", ln))
+    calls = [n.func for top in ast.parse("\n".join(src)).body if getattr(top, "name", "") not in ("_max", "_min")
+             for n in ast.walk(top) if isinstance(n, ast.Call)]
+    in_text = sum(getattr(f, "attr", getattr(f, "id", "")) in MAX_MIN for f in calls)
     n = sum(map(bool, seen.values()))
-    print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {n} observable")
+    print(f"RESULT sites {len(seen)} (MAX or MIN calls in the module: {in_text}), of which {n} observable")
     return in_text == len(SITES) and SITES == tuple((where, what, bool(hit)) for (_, what, where), hit in sorted(seen.items()))
 
 

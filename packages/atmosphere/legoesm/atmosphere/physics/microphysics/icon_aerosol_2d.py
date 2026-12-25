@@ -55,7 +55,7 @@ exactly 0: the floor of a species without climatology that rain removes complete
 of 0, the fire climatology of a column without fire in all three seasons. There the derivative is the one of ICON's
 MAX(0, x), which returns x: for the fires the weights of the parabola, of which one can be negative.
 
-A NaN soil water, transfer coefficient, zenith angle, emission or climatology gives NaN, where ICON's MAX or
+A NaN soil water, soil ice, transfer coefficient, zenith angle, emission or climatology gives NaN, where ICON's MAX or
 MIN hides it. A NaN temperature or humidity on any of the levels means no nucleation; ICON skips such a level unless
 it is the first.
 

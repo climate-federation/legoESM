@@ -51,9 +51,9 @@ def test_mutants_are_caught():
 
 
 def test_every_max_and_min_is_a_recorded_site():
-    """The 14 call sites are those of ``compare_port.SITES``, no other call of a MAX, MIN or clip is in the module's text;
+    """The 14 call sites are those of ``compare_port.SITES``, the module has no other call of a MAX, MIN or clip;
     swapping the operands of 11 changes a bank file, the order of the other three is read from ICON's object code."""
-    assert "RESULT sites 14 (calls in the text: 14), of which 11 observable" in _compare("--sites")
+    assert "RESULT sites 14 (MAX or MIN calls in the module: 14), of which 11 observable" in _compare("--sites")
 
 
 DRIVERS = {"dust": "dust2d_edges", "seas": "seas_edges", "anthro": "anthro_fire1"}

@@ -8,7 +8,7 @@ it can act in:
 |port - all-hard port| per column, in the unit of the output (optical depth, m/s, 1; dust emission in ug/m^2/s), of each
 species of the drivers and of the outputs of the point routines named in :data:`OUTPUTS`.
 ``planted``: columns built so that one switch is at 10, 30, 50, 70, 90 % of the way through its band (:data:`POINTS`),
-through the whole routine: the same difference, all switches smooth, divided by the all-hard value.
+through the whole routine: smooth / hard - 1, signed, all switches smooth against all hard.
 Only non-zero gaps are stored.
 
 Refuses to write if the all-hard port, which runs with XLA's functions here, is not within 1e-12 of compiled ICON (it is
