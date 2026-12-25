@@ -108,7 +108,9 @@ def test_no_jump_and_no_kink_at_the_ends_of_a_band(label):
 
 
 def test_stored_maximum_call_after_call():
-    """Neither decreases nor passes the true maximum, and lacks at most 0.53 % of it, for any number of calls (or levels)."""
+    """Neither decreases nor passes the true maximum, and lacks at most 0.53 % of it.  400 calls (or levels) here; the bound is the
+    largest value of (1 - step(t)) 0.02 t / (1 - 0.01 t), 0.522 % at t = 0.42, and holds call after call: a new value above the true
+    maximum lacks that much of itself, any other one leaves the result closer to the maximum or as it is."""
     rng = np.random.default_rng(1)
     new = 1.0e3 * np.cumprod(1.0 + rng.uniform(-0.008, 0.009, (400, 16)), axis=0)
     level = jnp.asarray(new.T)
@@ -169,7 +171,8 @@ def test_echo_top_where_two_neighbours_are_at_the_threshold():
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_two_strong_echoes_one_above_the_other(dtype):
-    """Inside a storm both levels are far above the threshold: nothing is interpolated there, and nothing may overflow."""
+    """Below the echo top of a storm both levels of a pair are far above the threshold: the interpolation between them, which would
+    extrapolate, is not used, and must not overflow either."""
     echo = jnp.array([[0.0, 1.0, 1.0e6, 1.0e6, 1.0e7, 1.0e5]], dtype)
     for routine, level in ((hrd.icon_compute_field_echotop, sg.P), (hrd.icon_compute_field_echotopinm, sg.HEIGHT)):
         def f(z, x):

@@ -74,8 +74,8 @@ As in ICON:
 * the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
 
 Not as in ICON, outside its range of use: a NaN in a column passes to the maxima (ICON's running MAX can drop it) and, at the
-default widths, through the thresholds (for ICON a NaN is below them); with ``kstart_moist`` >= nlev the echo tops stop with an error
-(ICON returns the stored values).
+default widths, through the thresholds (for ICON a NaN is below them); without a level to search, max(``kstart_moist``, 1) >= nlev,
+the echo tops stop with an error (ICON returns the stored values).
 
 Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; hailcast (``compute_field_dhail``), whose five diameters are an
 input here; the block and column loops.  ICON leaves the reflectivity above ``kstart_moist`` undefined, here it is 0.
@@ -352,7 +352,8 @@ def icon_compute_field_dbzcmax(dbz3d_lin, kstart_moist: int = 0, config: IconHai
 
 
 def icon_compute_field_dbz850(dbz3d_lin, k850):
-    """Reflectivity on the level ``k850`` ``[...]`` (0-based) of each column, ICON's level of 850 hPa."""
+    """Reflectivity on the level ``k850`` ``[...]`` (0-based) of each column, ICON's level of 850 hPa: an input here as in ICON, which
+    finds it once at the start (``mo_nwp_phy_init.f90:1333-1387``) and always sets a level of the model."""
     return _at(dbz3d_lin, k850)
 
 
