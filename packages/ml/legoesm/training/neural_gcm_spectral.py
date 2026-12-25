@@ -792,7 +792,7 @@ def make_sfno_spectral_physics(sfno: SFNO, grid: GaussianGrid, *,
     callable
         Physics function for the spectral PE dycore.
     """
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     from legoesm.atmosphere.physics.neural_physics import (
         SFC_FLUX_FORCING_KEYS,
         SFC_FLUX_INPUT_NORMS,
@@ -4690,7 +4690,7 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
     at a time) rather than stacked: a single on-device stack of all ICs is
     ~16 GiB at T106 all-years and OOMs the load-time stats step (#1155-class
     invariant: never materialise the full dataset on-device).  The variance is
-    floored exactly as :func:`legoesm.ml.normalization.compute_normalization_stats`
+    floored exactly as :func:`legoesm.core.normalization.compute_normalization_stats`
     does (``var >= std_floor**2``) so a constant channel yields
     ``std == std_floor`` with a finite gradient (no div-by-zero, no ``0 * inf``
     NaN in the backward pass).  Numerically equivalent to the stacked
@@ -4713,7 +4713,7 @@ def compute_sfno_full_norm_stats(ic_states, grid, sigma, std_floor=_SFNO_FULL_ST
         ``mean``/``std`` of shape ``(n_channels,)`` in packed-channel order.
     """
     import numpy as np
-    from legoesm.ml.normalization import NormalizationStats
+    from legoesm.core.normalization import NormalizationStats
 
     if not ic_states:
         raise ValueError(
@@ -4905,7 +4905,7 @@ def train_sfno_full_spectral(
     # mapping fixed.
     _stats_existing = Path(config.checkpoint_dir) / "norm_stats.npz"
     if start_epoch > 0 and _stats_existing.exists():
-        from legoesm.ml.normalization import load_normalization_stats
+        from legoesm.core.normalization import load_normalization_stats
 
         norm_stats = load_normalization_stats(_stats_existing)
         logger.info(
@@ -4923,7 +4923,7 @@ def train_sfno_full_spectral(
     # Computed from the FULL (unsharded) window set on every rank, so the values
     # are identical everywhere — but N concurrent writers to one path can still
     # tear the file, so only rank 0 writes it.
-    from legoesm.ml.normalization import save_normalization_stats
+    from legoesm.core.normalization import save_normalization_stats
     _dp_on_stats, _rank_stats, _, _ = _resolve_dp_context(config)
     ckpt_dir = Path(config.checkpoint_dir)
     stats_path = ckpt_dir / "norm_stats.npz"

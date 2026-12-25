@@ -35,7 +35,7 @@ from legoesm.atmosphere.physics.microphysics.config import (
     MorrisonConfig, SeifertBehengConfig,
 )
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     daily_mean_insolation, daylight_fraction,
 )
 from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd

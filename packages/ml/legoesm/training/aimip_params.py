@@ -1504,7 +1504,7 @@ def make_aimip_classical_spectral_physics(
         param_overrides = merged
 
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
-    from legoesm.atmosphere.physics.radiation.solar import earth_orbit
+    from legoesm.core.solar import earth_orbit
     from legoesm.atmosphere.physics.radiation.config import (
         GrayRadiationConfig, RadiationConfig,
     )

@@ -67,7 +67,7 @@ empty skeleton — ignore.)
 | Soil-C spin-up protocol | ❌ absent | — |
 | NBP diagnostics | ❌ absent | — |
 | N cycle (dep + fertilizer) | ❌ absent | — |
-| LULCC → E_LUC | ❌ absent (schema can carry transient `pft_frac`, no flux logic) | `surface_data/schema.py` |
+| LULCC → E_LUC | ❌ absent (schema can carry transient `pft_frac`, no flux logic) | `grids/surfdata_schema.py` |
 | Multi-pool soil C (CENTURY/RothC) | 🟡 single bulk SOM pool | `carbon/carbon_cycle.py` |
 
 **Key takeaway:** the expensive part (a tested carbon core) already exists. The

@@ -56,7 +56,7 @@ Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 |--------|----------|
 | `legoesm.constants` | physical constants (`T_freeze`, `R_d`, `c_pd`, `L_v`, `g`, `p_ref`, …) |
 | `legoesm.thermo` | `saturation_vapor_pressure`, `saturation_mixing_ratio`, `saturation_mixing_ratio_ice` |
-| `legoesm.diagnostics.column_integrals` | `column_water_vapor` and other column integrals |
+| `legoesm.core.column_integrals` | `column_water_vapor` and other column integrals |
 | `legoesm.ocean.eos` | `compute_ocean_rho`, `compute_ocean_rho_and_pressure` |
 
 ## Command-line interface

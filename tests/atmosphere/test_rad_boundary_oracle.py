@@ -40,7 +40,7 @@ from legoesm.atmosphere.physics.radiation import integration
 from legoesm.atmosphere.physics.radiation.config import (
     GrayRadiationConfig, RadiationConfig, RRTMGPConfig,
 )
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     OrbitalParameters, earth_sun_distance_factor, solar_declination,
 )
 

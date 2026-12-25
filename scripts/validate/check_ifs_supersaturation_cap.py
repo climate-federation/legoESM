@@ -386,6 +386,12 @@ def section_2b_target_isolation() -> list[str]:
     whole extra nucleation sink.  Holding "everything else identical" requires
     silencing that source, not just holding T and p.
 
+    The SAM flavor also runs subsaturation removal before and after the
+    process tendencies (5041fb18b5). Its smooth RH tail differs between the
+    two supersaturated cells, so disable that nuisance tail at its existing
+    hard limit in THIS isolation arm. Both cells are above its RH cutoff;
+    production defaults and the allowance's own gates remain unchanged.
+
     MEASURED 2026-08-10 (job 9356775), with nucleation silenced:
 
         morrison  0.000 %      thompson  0.000 %      p3  35.415 %
@@ -413,7 +419,8 @@ def section_2b_target_isolation() -> list[str]:
     ramp = float(thermo.homogeneous_freezing_rh_factor(jnp.asarray(COLD_T_K)))
     s_on = COLD_RH_ICE
     s_off = COLD_RH_ICE - ramp + 1.0
-    print(f"  nucleation silenced (N_i0 = 0) so the only q_v sink is deposition")
+    print("  nucleation silenced (N_i0 = 0); subsaturation-removal RH tail "
+          "disabled in the deposition-isolation arm")
     print(f"  equivalence: ON at RH_ice={s_on:.4f} vs OFF at "
           f"RH_ice={s_off:.4f} (both carry the same deposition driving "
           f"supersaturation {(s_on - ramp) * q_sat_i:.4e} kg/kg)")
@@ -426,10 +433,12 @@ def section_2b_target_isolation() -> list[str]:
         # N_i0 = 0 => Cooper target = 0 => no nucleation source; the only
         # remaining q_v sink at this cold, liquid-free, snow-free cell is
         # deposition onto the pre-existing crystals.
+        isolation = {"N_i0": 0.0,
+                     "gsam_small_removal_rh_sharpness": float("inf")}
         a = float(fn(*(rest_on[0], q_v_on, *rest_on[1:]), DT_S,
-                     cfg(**{ICE_FIELD: True, "N_i0": 0.0})).dq_v_dt[0, 0])
+                     cfg(**{ICE_FIELD: True, **isolation})).dq_v_dt[0, 0])
         b = float(fn(*(rest_off[0], q_v_off, *rest_off[1:]), DT_S,
-                     cfg(**{ICE_FIELD: False, "N_i0": 0.0})).dq_v_dt[0, 0])
+                     cfg(**{ICE_FIELD: False, **isolation})).dq_v_dt[0, 0])
         resid = abs(a - b) / max(abs(b), 1.0e-30)
         # SCIENTIFIC notation, not %8.3f: the bound below is 1e-9 relative and
         # a fixed-point "0.000 %" only resolves 5e-6, so the printout has to be

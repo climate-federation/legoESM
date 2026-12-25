@@ -34,7 +34,7 @@ import pytest
 
 from legoesm import constants as _constants
 from legoesm.grids.latlon import create_latlon_grid
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import compute_ocean_rho, compute_ocean_rho_and_pressure
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
 from legoesm.ocean.vertical import create_ocean_z_star

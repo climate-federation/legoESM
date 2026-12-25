@@ -96,7 +96,8 @@ from legoesm.core.source_rounding import (
 from legoesm.core.source_rounding import (
     nemo_source_round as R,
 )
-from legoesm.ocean.eos import nemo_eos_fzp, nemo_eos_fzp_eos80
+from legoesm.ocean.eos import nemo_eos_fzp_eos80
+from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.forcing.nemo_fld_read import nemo_fld_time_interp
 from legoesm.ocean.forcing.nemo_surface import (
     NemoFwbCase2Carry,

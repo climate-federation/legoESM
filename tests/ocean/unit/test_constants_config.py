@@ -14,7 +14,7 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")
 import pytest
 
 from legoesm import constants
-from legoesm.ocean.constants_config import ConstantsConfig, VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import ConstantsConfig, VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 

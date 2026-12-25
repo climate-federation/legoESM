@@ -27,18 +27,20 @@ DIAG_DAYS=${3:-1}
 
 # Grid configuration table (parallel arrays — macOS default bash 3.2
 # does not support `declare -A` associative arrays). Each entry is
-# "<grid_type>:<resolution>:<discretization>:<output_folder>". iter-26
+# "<grid_type>:<resolution>:<discretization>:<output_folder>[:<dt_s>]".
+# lat-lon needs an explicit timestep: 75 s ran 30 days at n32 (#2970).
+# iter-26
 # codex HIGH: --discretization is REQUIRED for non-cubed grids;
 # run_rce.py's default cdgrid is rejected for latlon/voronoi/gaussian.
 GRID_TABLE=(
     "cubed_sphere:24:cdgrid:cubed_sphere"
-    "latlon:32:latlon_cgrid:latlon"
+    "latlon:32:latlon_cgrid:latlon:75"
     "voronoi:4:mpas:icosahedral"
     "gaussian:21:spectral:spectral"
 )
 
 for ENTRY in "${GRID_TABLE[@]}"; do
-    IFS=':' read -r GRID RES DISC FOLDER <<< "$ENTRY"
+    IFS=':' read -r GRID RES DISC FOLDER DT <<< "$ENTRY"
     OUTDIR="$OUTPUT/hydrostatic/rce/$FOLDER/$RES"
     echo "=================================================="
     echo "  RCE on $GRID/$DISC (resolution=$RES, days=$DAYS)"
@@ -68,7 +70,7 @@ for ENTRY in "${GRID_TABLE[@]}"; do
     # can override with JAX_PLATFORMS=mps at their own risk.
     JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}" JAX_ENABLE_X64=1 .venv/bin/python scripts/run/run_rce.py \
         --grid-type "$GRID" --discretization "$DISC" \
-        --resolution "$RES" --days "$DAYS" --diag-days "$DIAG_DAYS" \
+        --resolution "$RES" --days "$DAYS" --diag-days "$DIAG_DAYS" ${DT:+--dt "$DT"} \
         --output "$OUTDIR" || {
         echo "  WARNING: run_rce.py FAILED for $GRID; continuing"
         echo "  with cross-grid loop so other grids still produce"

@@ -129,7 +129,7 @@ _SENTINELS = (
     "packages/ice/legoesm/ice/sea_ice.py",
     "packages/coupler/legoesm/coupler/coupler.py",
     "packages/ml/legoesm/ml/loss.py",
-    "packages/tools/legoesm/diagnostics/column_integrals.py",
+    "packages/core/legoesm/core/column_integrals.py",
 )
 # A misresolved namespace typically yields a tiny scan; a healthy tree is ~1800.
 _MIN_FILES = 500

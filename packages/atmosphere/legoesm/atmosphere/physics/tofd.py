@@ -26,7 +26,7 @@ from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticTendencies
 from legoesm.atmosphere.physics._shared import (
-    compute_heights_from_sigma, ke_dissipation_heating,
+    compute_heights_from_sigma, ke_dissipation_heating, mpas_midpoint_work_heating,
 )
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
@@ -180,8 +180,7 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
             de = halo_exchange.exchange_edge_field(de)
         # P = M_e^-1 R^T M_c. Midpoint work includes the quadratic finite-step
         # term and allocates native projection work to its source cell/level.
-        um, vm = reconstruct_cell_velocity(ue + 0.5 * dt * de, mesh)
-        heat = -(um * du + vm * dv) / constants.c_pd
+        heat = mpas_midpoint_work_heating(ue, du, dv, de, mesh, dt)
         applied_u, applied_v = reconstruct_cell_velocity(de, mesh)
         tx = -jnp.sum(mass * applied_u, axis=-1)
         ty = -jnp.sum(mass * applied_v, axis=-1)
@@ -216,4 +215,5 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
             dphis_dt=state.phis.replace(data=jnp.zeros_like(state.phis.data),
                                       name="dphis_dt_tofd", units="m^2/s^3"), **extra)
     physics._has_mpi_exchange = halo_exchange is not None
+    physics._projects_cell_winds = True
     return physics

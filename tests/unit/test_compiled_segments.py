@@ -980,7 +980,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             ((step_idx + 1) % args["rad_update_steps"]) == 0
         # Per-step solar time — mirror _single_step's diurnal-cycle fix
         # (advance the wall clock from the absolute step index).
-        from legoesm.forcing.time_utils import day_to_calendar
+        from legoesm.core.time_utils import day_to_calendar
         _abs_day = args["start_day"] + (step_idx + 1) * dt / 86400.0
         _doy_step, _sod_step = day_to_calendar(_abs_day)
         # Stateful-physics carries (issue #413): pass active (non-None)

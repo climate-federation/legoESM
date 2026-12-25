@@ -14,7 +14,7 @@ for every orbit; ``radiation.solar`` anchors the solar longitude there.
 
 from __future__ import annotations
 
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     OrbitalParameters, earth_orbit,
 )
 

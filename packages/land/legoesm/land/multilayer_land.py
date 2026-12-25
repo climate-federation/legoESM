@@ -72,6 +72,7 @@ from legoesm.land.state import MultiLayerLandState
 from legoesm.land.stomata_utils import compute_effective_beta
 from legoesm.thermo import (
     charged_latent_heat,
+    latent_heat_fusion,
     latent_heat_sublimation,
     saturation_mixing_ratio,
     saturation_mixing_ratio_ice,
@@ -1163,13 +1164,13 @@ def _step_multilayer_land_impl(
             "land_canopy_implicit_ground_flux: false for this configuration")
 
     # --- Unsolved canopy column: close its energy at the land boundary ---
-    # A column whose canopy solve did not converge carries the scheme's fallback
-    # fluxes (evaluated at the finite cold state), which do not balance its net
-    # radiation.  The imbalance goes to sensible heat, as CLM CanopyFluxes does
+    # A column whose canopy solve did not converge carries finite fallback
+    # fluxes. Any residual at the land boundary goes to sensible heat, as CLM
+    # CanopyFluxes does
     # with its iteration-cap error (eflx_sh_veg = ... + err), so that
     # Rn_ext = SH + LE + G holds exactly for the column and it can be accepted
     # instead of held (see ``_hold_unsolved_columns``).  ``G_surface`` is the
-    # CLIPPED ground flux the soil receives, so the clip is absorbed too.
+    # ground flux the soil receives.
     # Positive up for SH/LE, G positive into the soil.  Static gate: only a
     # scheme that reports both ``converged`` and ``Rn_ext`` (the two-leaf
     # canopy), and only without elevation bands (which recompute G from the
@@ -1284,7 +1285,7 @@ def _step_multilayer_land_impl(
     # rain-on-snow refreezing (gap 6) RELEASES L_f; blowing-snow sublimation (gap 5)
     # consumes L_s.  (Frozen glacier discharge leaves as ice — no fusion.)
     # melt at T_freeze, L_f(T_freeze) == L_f
-    melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: deferred #2973
+    melt_energy = ((snow_melt + ice_melt - refreeze) * latent_heat_fusion(constants.T_freeze) / dt
                    + blow_subl * _lhs(T_surface))
     G_surface = G_surface - melt_energy
 

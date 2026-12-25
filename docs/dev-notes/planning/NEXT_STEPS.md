@@ -18,7 +18,7 @@ legoESM is a differentiable Earth System Model in JAX with 24+ dynamical cores, 
 
 **Files to modify**:
 - `src/legoesm/atmosphere/physics/radiation/integration.py` — the `make_radiation_physics()` factory
-- `src/legoesm/atmosphere/physics/radiation/solar.py` — zenith angle utilities
+- `packages/core/legoesm/core/solar.py` — zenith angle utilities
 - `src/legoesm/atmosphere/physics/radiation/gray.py` — gray radiation (for testing)
 - `src/legoesm/atmosphere/physics/radiation/rrtmgp_radiation.py` — RRTMGP wrapper
 - `scripts/run/run_amip.py` and `scripts/run_amip_spectral.py` — pass time-of-day

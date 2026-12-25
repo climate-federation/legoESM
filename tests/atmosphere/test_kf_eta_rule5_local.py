@@ -202,6 +202,9 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # its band (measured: gaps at the hard gap to 2e-16); covered by
                 # the helper tests (exact outside, C1 inside, inside the clip)
                 "pef_clip_width", "pefcbh_cap_width",
+                # D5/D6: fixture gaps equal hard; raw bands and coefficient
+                # sensitivity are covered in test_kf_eta_d5_d6.py.
+                "shear_sign_width_ms", "cbh_splice_width_kft",
                 # PR 7a: no fixture column's closure iteration sits in the
                 # saturation (AINC/AINCMX > 0.999), same-AINC or dfda > 0 bands
                 # (gaps at the hard gap to 2e-15); covered by the branch-weight
@@ -698,7 +701,7 @@ def _expect_w(W, umf, f, kk):
     return jnp.sum(jnp.stack(_expect(W, {k: v for k, v in g.items()}, kk)) ** 2)
 
 
-def _weights(seed=3, n=12, K=3, wc=None):
+def _top_weight_inputs(seed=3, n=12, K=3, wc=None):
     rng = np.random.default_rng(seed)
     kk = jnp.arange(n + 2)
     h1, h2 = 0.2 * rng.random(n + 2), 0.1 * rng.random(n + 2)
@@ -711,7 +714,7 @@ def _weights(seed=3, n=12, K=3, wc=None):
 
 
 def test_top_weights_sum_to_p_convecting_and_reduce_to_the_oracle_let():
-    kk, E1, E2, s, CW, K, n = _weights()
+    kk, E1, E2, s, CW, K, n = _top_weight_inputs()
     W = kfe._top_weights(E1, E2, s, CW, kk, K, K + 1, n, K)
     # tops at or below LCL = K + 1 are no-convection members: zero weight
     p_conv = 1.0 - float(jnp.sum((E1 + E2)[K:K + 2]))

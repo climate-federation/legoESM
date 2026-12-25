@@ -93,6 +93,7 @@ def _bulk_file(tmp_path, monkeypatch, value):
 
 @pytest.mark.skipif(not PROPS.is_dir(), reason="CESM inputdata physprops not available")
 @pytest.mark.parametrize("delta", [False, True])
+@pytest.mark.usefixtures("float64")
 def test_glue_known_answer_for_one_dry_species(tmp_path, monkeypatch, delta):
     """dust1 alone (no humidity growth): depth = mixing ratio x dry mass x table extinction, per band, rotated to
     the solver order; water vapour only enters through the dry mass."""

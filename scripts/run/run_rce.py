@@ -388,6 +388,10 @@ def main():
     config = ExperimentConfig(
         grid=GridConfig(grid_type=grid_type, resolution=N, nlev=NLEV),
         dycore=DycoreConfig(discretization=discretization, dt=DT,
+                            # MPAS auto selects AS83, which requires hybrid levels.
+                            # This driver builds pure sigma on every grid.
+                            vertical_form=("sb81_theta" if grid_type == "voronoi"
+                                           else "auto"),
                             # the dycore energy fixer runs on every lane here
                             # but spectral (F15b); there the open sink is recorded
                             energy_fixer=(discretization != "spectral")),
@@ -439,7 +443,7 @@ def main():
         from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
             spectral_pe_to_grid,
         )
-        from legoesm.grids.gaussian import sh_analysis_3d
+        from legoesm.grids.gaussian import sh_analysis, sh_analysis_3d, sh_synthesis
 
         def to_grid_arrays(s):
             g = spectral_pe_to_grid(s, grid, sigma)
@@ -563,9 +567,9 @@ def main():
     from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
     from legoesm.atmosphere.physics.convection.config import SBMConfig
     from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-    from legoesm.atmosphere.physics.radiation.solar import perpetual_equinox_insolation
+    from legoesm.core.solar import perpetual_equinox_insolation
     from legoesm.atmosphere.physics.convection.sbm import sbm_convection
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
 
     USE_RRTMGP = (args.radiation == "rrtmgp")
     USE_MORRISON = (args.microphysics == "morrison")
@@ -606,6 +610,14 @@ def main():
         from legoesm.atmosphere.physics.clouds.cloud_fraction import (
             compute_cloud_properties, CloudConfig)
         cloud_config = CloudConfig(scheme=args.cloud_fraction_scheme)
+
+    from legoesm.core.conservation import (
+        apply_physics_water_mass,
+        conservative_positive_clip_global,
+        restore_level_mass,
+        shift_ps_keep_tracer_mass,
+    )
+    from legoesm.core.field import Field
 
     # Grid-specific hyperdiffusion (spectral/voronoi handle diffusion in dycore)
     _apply_hyperdiff = None
@@ -799,15 +811,25 @@ def main():
 
         # Hyperdiffusion on q_v (dampen 2Δx noise; spectral/voronoi handle in dycore)
         if _apply_hyperdiff is not None:
-            dq_dt = dq_dt + _apply_hyperdiff(q_v, HYPERDIFF)
+            dq_smooth = _apply_hyperdiff(q_v, HYPERDIFF)
+            if grid_type == "latlon":
+                # The existing smoother conserves area*q, not area*dp*q.
+                q_smooth = restore_level_mass(
+                    (q_v + dt * dq_smooth).reshape(-1, NLEV),
+                    q_v.reshape(-1, NLEV),
+                    sigma.layer_thickness_dp(p_s).reshape(-1, NLEV),
+                    grid.grid_area.reshape(-1), clip=True,
+                ).reshape(q_v.shape)
+                dq_smooth = (q_smooth - q_v) / dt
+            dq_dt = dq_dt + dq_smooth
 
         return dT_dt, dq_dt, T_sfc_new, T_deep, W_new, precip, q_c_detrain
 
     # ---------------------------------------------------------------
     # Grid-scale Morrison (M2005) microphysics on the columns — the
     # ``--microphysics morrison`` path.  Prognostic hydrometeors are threaded
-    # through the time loop (physics-only, like q_v — no dycore advection, an
-    # explicit simplification for the coarse RCE) and the cloud liquid feeds the
+    # through the time loop; water species use the core's tracer transport on
+    # the running grids, and the cloud liquid feeds the
     # RRTMGP cloud optics.  This REPLACES the diagnostic saturation-adjustment.
     # ---------------------------------------------------------------
     if USE_MORRISON:
@@ -828,18 +850,21 @@ def main():
                 N_r=rs(hydro.N_r), N_i=rs(hydro.N_i))
             out = morrison_microphysics(Tc, qvc, hc, pf, ph, rho, dz, dt,
                                         morrison_config)
-            # Non-negativity floor on each species. M2005 process rates are
-            # dt-limited (a sink cannot remove more than the available mass over
-            # dt), so this floor only trims roundoff and does NOT silently create
-            # water against the paired dq_v in practice. A fully mass-conserving
-            # borrow (cf. spectral_les_moist.conserving_positive) is the follow-up
-            # if a stress case ever drives a species negative. (codex 2026-07-18)
-            up = lambda f, t: jnp.maximum(rs(f) + dt * t, 0.0).reshape(shp)
+            def up(f, t, *, water=True):
+                raw = rs(f) + dt * t
+                if grid_type != "cubed_sphere" and water:
+                    raw = conservative_positive_clip_global(
+                        raw, ph[:, 1:] - ph[:, :-1], area=grid.grid_area.reshape(-1))[0]
+                else:
+                    raw = jnp.maximum(raw, 0.0)
+                return raw.reshape(shp)
             new_hydro = HydrometeorState(
                 q_c=up(hydro.q_c, out.dq_c_dt), q_r=up(hydro.q_r, out.dq_r_dt),
                 q_i=up(hydro.q_i, out.dq_i_dt), q_s=up(hydro.q_s, out.dq_s_dt),
-                q_g=up(hydro.q_g, out.dq_g_dt), N_c=up(hydro.N_c, out.dN_c_dt),
-                N_r=up(hydro.N_r, out.dN_r_dt), N_i=up(hydro.N_i, out.dN_i_dt))
+                q_g=up(hydro.q_g, out.dq_g_dt),
+                N_c=up(hydro.N_c, out.dN_c_dt, water=False),
+                N_r=up(hydro.N_r, out.dN_r_dt, water=False),
+                N_i=up(hydro.N_i, out.dN_i_dt, water=False))
             return (out.dT_dt.reshape(shp), out.dq_v_dt.reshape(shp),
                     new_hydro, out.precipitation.reshape(p_s.shape))
 
@@ -899,6 +924,15 @@ def main():
         hydro = HydrometeorState(q_c=_z3, q_r=_z3, q_i=_z3, q_s=_z3, q_g=_z3,
                                  N_c=_z3, N_r=_z3, N_i=_z3)
 
+    water_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    if grid_type != "cubed_sphere":
+        water = {"q_v": q_v}
+        if USE_MORRISON:
+            water.update({k: getattr(hydro, k) for k in water_names[1:]})
+        state = state._replace(tracers={
+            k: Field(v, name=k, units="kg/kg") for k, v in water.items()
+        })
+
     for step in range(n_steps):
         # (1) Dynamics only (no inline physics)
         state = model.step(state, DT)
@@ -908,6 +942,13 @@ def main():
         # for spectral/MPAS states this performs the spectral synthesis
         # / Perot reconstruction.
         T_grid, p_s_grid, u_grid, v_grid = to_grid_arrays(state)
+
+        if grid_type != "cubed_sphere":
+            q_v = state.tracers["q_v"].data
+            if USE_MORRISON:
+                hydro = hydro._replace(**{
+                    k: state.tracers[k].data for k in water_names[1:]})
+                q_c_rad = hydro.q_c
 
         # (2) Operator-split physics
         _T_deep_in = T_deep if IS_TWO_LAYER else jnp.zeros(shape_2d)
@@ -920,7 +961,10 @@ def main():
         if IS_TWO_LAYER:
             T_deep = _T_deep_out
         new_T = T_grid + DT * dT_dt
-        q_v = jnp.maximum(q_v + DT * dq_dt, 0.0)
+        q_raw = q_v + DT * dq_dt
+        q_v = (jnp.maximum(q_raw, 0.0) if grid_type == "cubed_sphere" else
+               conservative_positive_clip_global(
+                   q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0])
 
         # (3) Grid-scale condensation
         if USE_MORRISON:
@@ -931,7 +975,10 @@ def main():
             dT_m, dqv_m, hydro, micro_precip = micro_step(
                 new_T, p_s_grid, q_v, hydro, DT)
             new_T = new_T + DT * dT_m
-            q_v = jnp.maximum(q_v + DT * dqv_m, 0.0)
+            q_raw = q_v + DT * dqv_m
+            q_v = (jnp.maximum(q_raw, 0.0) if grid_type == "cubed_sphere" else
+                   conservative_positive_clip_global(
+                       q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0])
             q_c_rad = hydro.q_c
             state = apply_T_update(state, new_T)
             precip = precip + micro_precip
@@ -952,6 +999,35 @@ def main():
             precip = precip + ls_precip  # total = convective + large-scale
             if IS_LAND:
                 W_bucket = jnp.clip(W_bucket + DT * ls_precip, 0.0, W_max)
+
+        if grid_type != "cubed_sphere":
+            # All increments above use the same pre-physics layer masses.
+            # Book their net source ONCE, then remap onto the new pressure.
+            water = {"q_v": q_v}
+            if USE_MORRISON:
+                water.update({k: getattr(hydro, k) for k in water_names[1:]})
+            tracers, p_s_new = apply_physics_water_mass(
+                state.tracers,
+                {k: (v - state.tracers[k].data) / DT for k, v in water.items()},
+                p_s_grid, sigma, DT,
+            )
+            if grid_type == "gaussian":
+                # Same pressure-increment projection/remap as the spectral
+                # apply_grid_physics_increments bridge: preserve tracer mass
+                # on the pressure the truncated basis can actually represent.
+                lnps_hat = state.lnps_hat.data + sh_analysis(
+                    grid, jnp.log(p_s_new / p_s_grid))
+                p_s_eff = jnp.exp(sh_synthesis(grid, lnps_hat))
+                _, tracers = shift_ps_keep_tracer_mass(
+                    p_s_new, tracers, sigma, p_s_eff - p_s_new)
+                state = state._replace(
+                    lnps_hat=state.lnps_hat.replace(data=lnps_hat), tracers=tracers)
+            else:
+                state = state._replace(p_s=state.p_s.replace(data=p_s_new), tracers=tracers)
+            q_v = tracers["q_v"].data
+            if USE_MORRISON:
+                hydro = hydro._replace(**{k: tracers[k].data for k in water_names[1:]})
+                q_c_rad = hydro.q_c
 
         # (4) Rayleigh friction
         state = apply_friction(state, fric_decay)

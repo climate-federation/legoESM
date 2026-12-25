@@ -171,7 +171,7 @@ def test_column_integrals_accept_a_hybrid_dp():
     import jax.numpy as jnp
 
     from legoesm import constants
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
 
     coord = make_hybrid_levels(30)
     p_s = jnp.array([7.0e4])                  # elevated terrain, valid range

@@ -50,7 +50,7 @@ import sys
 
 import numpy as np
 
-from legoesm.ocean.constants_config import NEMO_OMEGA
+from legoesm.core.ocean_constants import NEMO_OMEGA
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SCRIPTS_OCEAN_FIDELITY = os.path.dirname(_THIS_DIR)
@@ -152,7 +152,7 @@ def main() -> None:
     import multistep_replay as mr
 
     from legoesm import constants as _C
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
     omega_lego = float(_C.Omega)
     omega_nemo = float(NEMO_CONSTANTS_CONFIG.Omega)

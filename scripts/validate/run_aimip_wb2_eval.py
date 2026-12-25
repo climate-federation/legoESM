@@ -319,7 +319,7 @@ def _load_sfno_full_norm_stats(checkpoint_path):
     """
     import os
 
-    from legoesm.ml.normalization import load_normalization_stats
+    from legoesm.core.normalization import load_normalization_stats
 
     path = sfno_full_norm_stats_path(checkpoint_path)
     if not os.path.exists(path):

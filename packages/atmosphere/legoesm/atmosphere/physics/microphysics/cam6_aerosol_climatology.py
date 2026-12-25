@@ -88,7 +88,7 @@ CAM_CLIM_DATES = (20000116, 20000214, 20000316, 20000415, 20000516, 20000615,
                   20000716, 20000816, 20000915, 20001016, 20001115, 20001216)
 _NOLEAP_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 # one_yr as CAM computes it (tracer_data.F90:265-275: Jan 1 of year 2 minus Jan 1 of
-# year 1) on the model's only calendar, noleap (legoesm.forcing.time_utils, a layer
+# year 1) on the model's only calendar, noleap (legoesm.core.time_utils, a layer
 # above atmosphere, so the month table is restated here; a test pins them equal).
 NOLEAP_ONE_YR = float(sum(_NOLEAP_MONTH_DAYS))
 

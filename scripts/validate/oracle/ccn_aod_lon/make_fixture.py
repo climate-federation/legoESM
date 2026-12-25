@@ -207,7 +207,7 @@ def main(argv=None):
     # legoESM's regridder at the polar probe (linear extrapolation), same
     # records + time weights, for the reported pole gap only.
     from types import SimpleNamespace
-    from legoesm.forcing.amip import regrid_monthly_latlon_to_grid
+    from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
     order = np.argsort(lon % 360.0)
     probe = SimpleNamespace(grid_lat=np.radians([POLAR_PROBE[0]]),
                             grid_lon=np.radians([POLAR_PROBE[1]]))

@@ -453,6 +453,7 @@ M_ch4 = 0.01604246              # [kg/mol] methane (NIST, 16.04246 g/mol)
 # Avogadro's number (CODATA 2019 SI redefinition — exact value).
 N_A = 6.02214076e23             # [1/mol] particles per mole
 N_A_icon = 6.02214179e23        # [1/mol] ICON 2026.10 mo_physical_constants.f90:41 (avo)
+R_gas_icon = 8.314472           # [J/(mol*K)] ICON 2026.10 mo_physical_constants.f90:43 (argas)
 
 # Dobson unit: molecules per m2 in a 10 um layer at 273.15 K / 101325 Pa
 # (Loschmidt 2.6867811e25 m-3 x 1e-5 m, WMO); kg/m2 per DU of ozone is

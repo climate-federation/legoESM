@@ -94,9 +94,9 @@ DEFERRED_BUDGET: dict[str, int] = {
     'packages/coupler/legoesm/driver/functional_rollout.py': 0,
     'packages/coupler/legoesm/driver/model_driver.py': 1,
     'packages/land/legoesm/land/carbon/climate_features.py': 0,
-    'packages/land/legoesm/land/multilayer_land.py': 1,
-    'packages/land/legoesm/land/slab_land.py': 2,
-    'packages/land/legoesm/land/snow_budget.py': 1,
+    'packages/land/legoesm/land/multilayer_land.py': 0,
+    'packages/land/legoesm/land/slab_land.py': 0,
+    'packages/land/legoesm/land/snow_budget.py': 0,
     'packages/land/legoesm/land/snow_column.py': 0,
     'packages/tools/legoesm/forcing/jra55_do.py': 1,
     'scripts/plot/plot_les_positivity_water_budget.py': 0,
@@ -339,6 +339,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/mpas_pressure_filter_budget.py': {
         'reference energy definition',
     },
+    'scripts/validate/mpas_turbulence_edge_work.py': {
+        'reference energy definition',
+    },
     'scripts/validate/tiedtke_water_budget.py': {
         'reference energy definition',
     },
@@ -413,5 +416,6 @@ ORACLE_BUDGET: dict[str, int] = {
     'scripts/validate/most_revisit/load_towers_d.py': 2,
     'scripts/validate/most_revisit/r7.py': 2,
     'scripts/validate/mpas_pressure_filter_budget.py': 4,
+    'scripts/validate/mpas_turbulence_edge_work.py': 2,
     'scripts/validate/tiedtke_water_budget.py': 4,
 }
