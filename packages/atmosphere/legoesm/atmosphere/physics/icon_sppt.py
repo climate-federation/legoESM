@@ -1,0 +1,145 @@
+"""ICON's SPPT core: physics tendencies and water perturbed by a given random pattern (stochastically perturbed parametrization tendencies).
+
+ORACLE.  ICON release-2026.10-public (7de853356c), ``src/sppt/``:
+
+* ``mo_sppt_config.f90`` ``configure_sppt`` (:96), lines 158-214: :func:`icon_sppt_taper`, the vertical taper of the pattern;
+* ``mo_sppt_core.f90`` ``time_interpol_rn`` (:46), line 131: the product of pattern and taper, in :func:`icon_sppt_step`;
+* ``calc_tend`` (:152): :func:`icon_sppt_fast_tendency`;
+* ``pert_tend`` (:193): :func:`icon_sppt_perturb`;
+* ``apply_tend`` (:307) with ``negative2zero`` (fortran-support ``mo_fortran_tools.F90`` :2135): :func:`icon_sppt_apply`.
+
+The random pattern is an INPUT: ICON's generator (its source is not in the released tree), the coarse latitude-longitude box and the
+interpolations in space and time are not ported.  Standalone functions, nothing is wired.  ICON itself refuses SPPT on global
+runs, together with large-scale forcing and with the two-moment microphysics (``mo_sppt_config.f90`` :318-353).
+
+This is the HARD form: ICON's operations in ICON's order.  With ``fast`` the tendency of the fast physics (saturation adjustment,
+microphysics, turbulence), already in the state, and ``slow`` the one still to be added by the dynamics, per cell:
+
+* temperature and wind: ``(1 + r) slow + fast r``;
+* water: only the perturbation, ``(conv / rho + fast) r``, because the unperturbed tendencies are in the tracers already.
+
+ICON as it is:
+
+* :func:`icon_sppt_apply` DOES NOT CONSERVE WATER: a tracer that would become negative is set to 0, which adds water, and ICON does
+  not account for it.  The added amount is returned.  The clip acts on every tracer that is given, water or not, on all levels;
+* the taper is 0 down to the level that contains 50 hPa and 1 from the level that contains 100 hPa, in the pressure of ICON's
+  reference atmosphere.  For a table of heights in which no level contains 50, 100 or 870 hPa, ICON reads variables it never set;
+  here that is a ValueError.
+
+Conventions.  Arrays ``(..., nlev)``, level 0 = model top.  Tendencies are positive for a gain.
+"""
+from __future__ import annotations
+
+import math
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm import constants
+
+# --- ICON's reference atmosphere for the taper (mo_sppt_config.f90:119-121) ---
+_SCALE_HEIGHT = 10000.0         # [m] h_scal
+_DELTA_T = 75.0                 # [K] delta_t, sea level minus stratosphere
+_T_SEA_LEVEL = 288.15           # [K] t0sl
+# --- reference levels (mo_sppt_config.f90:178-190) ---
+_P_ZERO = 50.0e2                # [Pa] no perturbation down to the level that contains it
+_P_FULL = 100.0e2               # [Pa] full perturbation from the level that contains it
+_P_LOW = 870.0e2                # [Pa] looked up by ICON, without influence on the taper
+
+_WITH_CONVECTION = ("qv", "qc", "qi")           # species with a convective tendency
+_CONVECTIVE_PRECIPITATION = ("qr", "qs")        # these have one only with detrain_conv_prec
+_FAST_ONLY = ("qg",)
+
+
+class IconSpptConfig(NamedTuple):
+    """Options, with the defaults of ICON's namelists."""
+
+    detrain_conv_prec: bool = False             # ldetrain_conv_prec (mo_nwp_phy_nml.f90:244): convection detrains rain and snow
+
+
+def icon_sppt_taper(height_half) -> jax.Array:
+    """Factor of the pattern on each level, 0 to 1, from the heights [m] of the ``nlev + 1`` interfaces, model top first.
+
+    Set-up work on the host in double precision: the heights must be numbers, not traced values."""
+    height = np.asarray(height_half, dtype=np.float64)
+    if height.ndim != 1 or height.size < 2 or not (np.diff(height) < 0.0).all():
+        raise ValueError("height_half must be one column of interface heights that decrease from the model top downward")
+    t00 = _T_SEA_LEVEL - _DELTA_T
+    exponent = constants.g_icon / constants.R_d_icon * _SCALE_HEIGHT / t00
+    sigma = np.array([math.exp(-(exponent * math.log((math.exp(z / _SCALE_HEIGHT) * t00 + _DELTA_T) / (t00 + _DELTA_T))))
+                      for z in height])                                                         # :164-169
+    p_top, p_bottom = constants.p0ref_icon * sigma[:-1], constants.p0ref_icon * sigma[1:]
+
+    def level_with(pressure):                                                                   # :173-192
+        found = np.flatnonzero((p_top <= pressure) & (pressure < p_bottom))
+        if found.size != 1:
+            raise ValueError(f"no level contains {pressure / 100.0:g} hPa of ICON's reference atmosphere (the interfaces reach "
+                             f"from {p_top[0] / 100.0:g} to {p_bottom[-1] / 100.0:g} hPa): ICON's taper is undefined there")
+        return int(found[0])
+
+    k_zero, k_full, _ = map(level_with, (_P_ZERO, _P_FULL, _P_LOW))
+    taper = np.ones(sigma.size - 1)                                                             # :196-214
+    taper[:k_zero + 1] = 0.0
+    ramp = slice(k_zero + 1, k_full)
+    p_mid = constants.p0ref_icon * 0.5 * (sigma[:-1] + sigma[1:])
+    taper[ramp] = (p_mid[ramp] - p_top[k_zero]) / (p_top[k_full] - p_top[k_zero])
+    taper[k_full:] = 1.0                        # last: with both pressures in one level ICON gives it 1
+    return jnp.asarray(taper)
+
+
+def icon_sppt_fast_tendency(new, old, dt):
+    """Tendency of the fast physics from the states after and before it."""
+    return (new - old) / dt
+
+
+def icon_sppt_perturb(r, rho, slow, fast, conv, config: IconSpptConfig = IconSpptConfig()):
+    """ICON ``pert_tend``: ``(slow tendencies with perturbation, perturbation of the water tendencies)``, two dicts.
+
+    ``r`` the pattern times the taper; ``rho`` [kg/m3].  ``slow`` holds "t" [K/s], "u" and "v" [m/s2]; ``fast`` the same and
+    "qv", "qc", "qi", "qr", "qs" [1/s], with graupel also "qg"; ``conv`` the convective tendencies of "qv", "qc", "qi"
+    [kg/(m3 s)], with ``config.detrain_conv_prec`` also of "qr" and "qs".  ICON leaves its lateral boundary zone alone: r = 0 there."""
+    slow = {k: (1.0 + r) * slow[k] + fast[k] * r for k in ("t", "u", "v")}                      # :228-236
+    convective = _WITH_CONVECTION + (_CONVECTIVE_PRECIPITATION if config.detrain_conv_prec else ())
+    species = _WITH_CONVECTION + _CONVECTIVE_PRECIPITATION + tuple(k for k in _FAST_ONLY if k in fast)
+    water = {k: (conv[k] / rho + fast[k]) * r if k in convective else fast[k] * r for k in species}     # :243-292
+    return slow, water
+
+
+def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None):
+    """ICON ``apply_tend``: ``(new tracers, amount added by the clip at 0)``, two dicts with the keys of ``tracers``.
+
+    ``water`` [1/s] from :func:`icon_sppt_perturb` acts from ``start_level`` (ICON's ``kstart_moist``, a static number from 1)
+    downward and, if ``active`` (...) is given, only in the columns where it is true.  The clip acts on every tracer everywhere."""
+    if missing := set(water) - set(tracers):
+        raise ValueError(f"no tracer for the perturbations of {sorted(missing)}")
+
+    def update(name, q):
+        if name not in water:
+            return q
+        if not 1 <= start_level <= q.shape[-1]:
+            raise ValueError(f"start_level must be from 1 to {q.shape[-1]}, got {start_level}")
+        treated = jnp.arange(q.shape[-1]) >= start_level - 1
+        if active is not None:
+            treated = treated & active[..., None]
+        return jnp.where(treated, water[name] * dt + q, q)                                      # :358-366
+
+    unclipped = {k: update(k, q) for k, q in tracers.items()}
+    new = {k: (jnp.abs(q) + q) * 0.5 for k, q in unclipped.items()}                             # negative2zero: +0 for -0
+    return new, {k: new[k] - unclipped[k] for k in new}
+
+
+def icon_sppt_step(pattern, taper, rho, dt, t_old, t_new, tracers_old, tracers_new, slow, fast_wind, conv, *,
+                   start_level=1, active=None, config: IconSpptConfig = IconSpptConfig()):
+    """One step in ICON's order (mo_nh_interface_nwp.f90:1479-1523, 2603, 2698): ``(slow tendencies, tracers, amount added by the clip)``.
+
+    ``pattern`` (...) is the random number of the column; ``_old`` and ``_new`` are the states before and after the fast physics;
+    ``fast_wind`` holds the turbulence tendencies "u" and "v"; the other arguments are those of :func:`icon_sppt_perturb`
+    and :func:`icon_sppt_apply`."""
+    r = pattern[..., None] * taper
+    water = [k for k in _WITH_CONVECTION + _CONVECTIVE_PRECIPITATION + _FAST_ONLY if k in tracers_new]
+    fast = {"t": icon_sppt_fast_tendency(t_new, t_old, dt), **fast_wind,
+            **{k: icon_sppt_fast_tendency(tracers_new[k], tracers_old[k], dt) for k in water}}
+    slow, perturbation = icon_sppt_perturb(r, rho, slow, fast, conv, config)
+    return slow, *icon_sppt_apply(tracers_new, perturbation, dt, start_level=start_level, active=active)
