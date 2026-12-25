@@ -29,7 +29,7 @@ N_CASES = 21
 MUTANTS = {
     "taper_mean": ("icon_sppt_taper", "constants.p0ref_icon * 0.5 * (sigma[:-1] + sigma[1:])", "0.5 * (p_top + p_bottom)"),
     "taper_last_zero": ("icon_sppt_taper", "taper[:k_zero + 1] = 0.0", "taper[:k_zero] = 0.0"),
-    "pattern_sign": ("icon_sppt_tapered_pattern", "pattern[..., None] * taper", "pattern[..., None] * taper + 0.0"),
+    "pattern_ramp": ("icon_sppt_tapered_pattern", "* taper", "* (taper * taper)"),
     "fast_reciprocal": ("icon_sppt_fast_tendency", "(new - old) / dt", "(new - old) * (1.0 / dt)"),
     "slow_factored": ("icon_sppt_perturb", "(1.0 + r) * slow[k] + fast[k] * r", "slow[k] + r * (slow[k] + fast[k])"),
     "conv_no_density": ("icon_sppt_perturb", "conv[k] / rho + fast[k]", "conv[k] + fast[k]"),

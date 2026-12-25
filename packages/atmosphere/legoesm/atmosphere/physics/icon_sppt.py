@@ -12,7 +12,10 @@ The random pattern is an INPUT: ICON's generator (its source is not in the relea
 interpolations in space and time are not ported.  Standalone functions, nothing is wired.  ICON itself refuses SPPT on global
 runs, together with large-scale forcing and with the two-moment microphysics (``mo_sppt_config.f90`` :318-353).
 
-This is the HARD form: ICON's operations in ICON's order.  With ``fast`` the tendency of the fast physics (saturation adjustment,
+This is the HARD form: ICON's operations in ICON's order, bitwise equal to the compiled routines on the 21 banked cases
+(``.physics-validator/icon_oracle/nwp_sppt_core/RULES.md``) in float64 when XLA runs with ``--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp`` and the C library is glibc.  With XLA's default flags the perturbed tendencies of temperature and
+wind, the tracers and the added amounts differ by at most 2.3e-16 of the largest value of the array.  With ``fast`` the tendency of the fast physics (saturation adjustment,
 microphysics, turbulence), already in the state, and ``slow`` the one still to be added by the dynamics, per cell:
 
 * temperature and wind: ``(1 + r) slow + fast r``;
