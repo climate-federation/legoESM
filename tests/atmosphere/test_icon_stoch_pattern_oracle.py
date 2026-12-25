@@ -257,6 +257,6 @@ def test_compare_report_sees_every_kind_of_difference(capsys):
         assert rep.schema == 1
     band = (np.array([0, 1]), np.array([1, 0]))
     assert cp.in_band(np.array([[0.0, 5.0], [6.0, 0.0]]), band).tolist() == [5.0, 6.0]
-    with pytest.raises(AssertionError, match="outside the band"):
+    with pytest.raises(ValueError, match="outside the band"):
         cp.in_band(np.array([[0.0, 5.0], [6.0, 7.0]]), band)
     capsys.readouterr()

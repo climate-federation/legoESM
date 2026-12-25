@@ -129,7 +129,8 @@ def in_band(icon, index):
     """ICON's values at the modes the port stores; ICON holds 0 everywhere else."""
     rest = np.array(icon)
     rest[index] = 0
-    assert not rest.any(), "ICON holds a value outside the band"
+    if rest.any():
+        raise ValueError("ICON holds a value outside the band")
     return icon[index]
 
 
