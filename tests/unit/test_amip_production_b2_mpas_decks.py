@@ -60,9 +60,10 @@ def test_deck_reaches_the_dycore_and_validates(name, rows):
         assert model.config.nu_vert4_T == cfg.dycore.mpas_nu_vert4_T > 0.0
 
 
-def test_ppm_deck_steps_and_ppm_on_as83_is_refused():
+def test_ppm_deck_steps_and_ppm_on_sb81_theta_is_refused():
     """The PPM arm takes one MPAS step through the factory-built dycore; ppm
-    with production's shared-core vertical form fails validate_strict."""
+    also validates with production's as83 form, and is refused with sb81_theta,
+    whose own theta flux would leave it without effect."""
     import jax.numpy as jnp
     import numpy as np
 
@@ -84,5 +85,7 @@ def test_ppm_deck_steps_and_ppm_on_as83_is_refused():
     out = model.step(state, 300.0)
     assert np.isfinite(np.asarray(out.T.data)).all()
     assert np.isfinite(np.asarray(out.tracers["q_v"].data)).all()
-    bad = cfg._replace(dycore=cfg.dycore._replace(vertical_form="as83"))
-    assert any("wired into the MPAS legacy vertical form only" in e for e in _errors(bad))
+    errs = {form: _errors(cfg._replace(dycore=cfg.dycore._replace(vertical_form=form)))
+            for form in ("as83", "sb81_theta")}
+    assert not any("mpas_vert_advection_scheme" in e for e in errs["as83"]), errs["as83"]
+    assert any("mpas_vert_advection_scheme='ppm'" in e for e in errs["sb81_theta"]), errs
