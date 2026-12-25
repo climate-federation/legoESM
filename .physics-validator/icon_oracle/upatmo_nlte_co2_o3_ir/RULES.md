@@ -503,7 +503,7 @@ Claude / GLM / codex. F with the first check (`reviewD1_*`, codex job 11944511, 
 | F3 `port/fresh_columns.py` as described, run by hand (A); leave it out (B) | A | A | A | A |
 | F4 both test files, about 8 minutes, stay in the normal ICON workflow (A); mark parts slow (B) | A | A | A | A |
 | F5 this file lists every review round that asked for a change; the verdicts of the last round are named in the pull request, since writing them here would make a new head (A) | A | A | A | A |
-| G1 dark column with a CO2 of 0 between x = 2 and 9: ln CO2 is replaced by 0 there before the near-infrared routine, tested on column 5 of `heat_deep` without CO2 at 3 < x < 4, both precisions, heating equal bit for bit to that of the full column (A); only documented (B) | A | A | A | A |
+| G1 dark column with a CO2 of 0 between x = 2 and 9: ln CO2 is replaced by 0 there before the near-infrared routine, tested on column 5 of `heat_deep` without CO2 at 3 < x < 4, both precisions, heating with the same bytes as that of the full column (A); only documented (B) | A | A | A | A |
 | G2 two grid points with exactly the same CO2 column, log(0): a precondition in the docstring (A); guards in the code too (B) | A | A | B | A |
 
 ### Checks of stage D
@@ -515,7 +515,7 @@ Check D1: codex on `853077b547` (job 11944511) **FIX**; GLM on `521505293f`, whi
 | codex 1 (BUG) dark column, CO2 of 0 beside a grid point of the near-infrared part: ICON skips this part, the port masks it, but its derivative is NaN | true: the new test fails in both precisions without the fix (planted fault "CO2 of a dark column kept", job 11944555); vote G1 |
 | codex 2 (BUG) `fresh_columns.py` counted the index array as seen without moving it | true, moved by 1 now |
 | codex 3 (RISK) `fresh_columns.py` with 0 draws would pass | refused now |
-| codex 4 (RISK) equal CO2 columns at two grid points: log(0), derivative not finite | true; needs a column that does not increase downward, or a model top that has exactly the tabulated 6e13; precondition in the docstring, vote G2 |
+| codex 4 (RISK) equal CO2 columns at two grid points: log(0), derivative not finite | true; precondition in the docstring, vote G2, worded precisely after check D2 |
 | codex 5 (NIT) 455 levels between x = 9.25 and 10.57 without those of `heat_bands` | 485, corrected |
 | codex 6 (NIT) H3 "no result is NaN" forgets `heat_probe` | corrected |
 | codex 7 (NIT) the compiled MAX is `MAX(0, v)` | corrected |
@@ -528,6 +528,13 @@ Check D1: codex on `853077b547` (job 11944511) **FIX**; GLM on `521505293f`, whi
 | GLM 6 (NIT) "all faults noticed" would pass with an empty list | 22 is written out |
 | GLM 7, 8 (NIT) `fresh_columns.py`: no line with the flags; an array of NaN only or of bool would stop it | prints library and flags; there is no such array |
 
+Check D2, of the difference since D1, `44c8c456f4`: codex (job 11944952) **FIX**, GLM (request `reviewD2_1`) **SHIP**. Codex found its seven other findings settled, the masking of G1, the two refutations and its votes right.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) equal CO2 columns: a column that increases strictly downward is not enough, a model top whose own column is exactly the tabulated one of x = 16.5 has equal columns at all grid points above it; guard the logarithm and the inactive spline, and word the precondition for the interpolated column | the precondition is worded so now. The guard was measured (job 11945048, model tops at x = 10 and 9 with exactly that column): with it the same inputs have NaN derivatives as without, because the splines of the pairs whose signs differ are used there and give NaN for log 0, as ICON's do (heating at x = 10 is NaN). So no guard. With the column 1e-6 larger everything is finite. In the 128 columns of ten `heat_*` cases no two such points are nearer than 13.9 % of the column, in both precisions |
+| codex 2 (NIT) the new test compared with `assert_array_equal`, which takes 0 for -0 and NaN for NaN | compares bytes, and the heating must be finite |
+
 ### Jobs of stage D
 
 | job | commit | decisive lines |
@@ -537,8 +544,12 @@ Check D1: codex on `853077b547` (job 11944511) **FIX**; GLM on `521505293f`, whi
 | 11944553 | `521505293f` | `RESULT fresh inputs: 5 draws of 21 cases, 6945 rows, 200/200 arrays bitwise; control: 200/200 moved arrays seen` |
 | 11944554 | `521505293f` | both test files: `98 passed` |
 | 11944555 | `521505293f` | `RESULT every fault is noticed` (24 faults, 4 wider defaults) |
+| 11944941 | `44c8c456f4` | the comparison again: `77/77 arrays bitwise`, `22/22 noticed`; as shipped: largest `escape: h 2.4e-15` |
+| 11944942 | `44c8c456f4` | fresh inputs again: `200/200 arrays bitwise; control: 200/200` |
+| 11944943, 11944946, 11944947 | `44c8c456f4` | both test files: `98 passed`; with numpy's AVX-512 loops off (INDICATOR 0.350248) `98 passed`; the same with XLA code for AVX2 `98 passed` |
+| 11944944, 11944945 | `44c8c456f4` | rule checks: `1 failed, 15211 passed, 4 skipped` (`exner_potential_temperature`, on main too); contracts, parameter records, dispatch, bounds, collector: `498 passed` |
 
-After `521505293f` only the module's docstring, one assertion of the hard-limit test, one printed line of `fresh_columns.py` and this file changed.
+After `521505293f` only the module's docstring, two tests, one printed line of `fresh_columns.py` and this file changed. The runs on the last head are named in the pull request.
 
 ## OPEN FOR COORDINATOR
 

@@ -41,7 +41,11 @@ formulas give the same value.  Two tests on x = 9.25 (this level, the model top)
 and its slope are 0 there.  A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0);
 where the scheme uses it, the interpolated amount beside it is 0 or NaN as in ICON, and derivatives can be NaN.
 
-Pressure and CO2 column must increase strictly downward.  Where ICON has no defined result:
+Pressure and CO2 column must increase strictly downward.  Two points of the scheme's grid must not have exactly the same
+CO2 column, as they do above a model top whose own column is exactly the tabulated one of x = 16.5: ICON takes log 0 and
+the heating can be NaN; the same here, and derivatives can be NaN where the heating is not.  Neither is checked.
+
+Where ICON has no defined result:
 
 * a column whose top is above x = 12.5 (16.5) without a level in 9.25..12.5 (12.5..16.5): ICON uses an index it never
   set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.

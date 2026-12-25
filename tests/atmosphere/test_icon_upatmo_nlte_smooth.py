@@ -189,9 +189,10 @@ def test_gradients_are_finite_on_every_banked_case(case, dtype):
 
 
 def _finite_gradient(columns):
-    """Heating rate; the derivative of its sum to every input must be finite."""
+    """Heating rate; it and the derivative of its sum to every input must be finite."""
     (_, heating), grad = jax.jit(jax.value_and_grad(
-        lambda c: (SECONDS_PER_DAY * jnp.sum((h := _eager(c, DEFAULT).dtdt)), h), has_aux=True))(columns)
+        lambda c: (SECONDS_PER_DAY * jnp.sum(h := _eager(c, DEFAULT).dtdt), h), has_aux=True))(columns)
+    assert np.isfinite(heating).all()
     for k, g in grad.items():
         assert np.isfinite(g).all(), k
     return np.asarray(heating)
@@ -205,7 +206,7 @@ def test_no_ozone_beside_the_model_top_leaves_the_gradient_finite(dtype):
     columns = {k: v[:, -x.size:] if k != "prmu0" else v for k, v in columns.items()}
     columns = {k: v.astype(dtype) for k, v in dict(
         columns, p=jnp.asarray(1.0e5 * np.exp(-x))[None], o3=columns["o3"].at[0, 1].set(0.0)).items()}
-    assert np.isfinite(_finite_gradient(columns)).all()
+    _finite_gradient(columns)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
@@ -215,7 +216,7 @@ def test_no_co2_where_only_sunlit_columns_use_it_leaves_the_gradient_finite(dtyp
     x = _x(columns)
     assert columns["prmu0"][0] == -0.5
     without = dict(columns, co2=jnp.where((x > 3.0) & (x < 4.0), 0.0, columns["co2"]))
-    np.testing.assert_array_equal(_finite_gradient(without), _finite_gradient(columns))
+    assert _finite_gradient(without).tobytes() == _finite_gradient(columns).tobytes()
 
 
 # --- the default is continuous ---
