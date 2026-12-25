@@ -11,9 +11,9 @@ matter), and with the 5120 numbers of the port's own generator for the banked se
   DIFF      not (largest absolute difference, number of differing cells)
 
 Not compared, and counted in the last line: cells outside i_startidx..i_endidx (ICON skips them, the port has no range); ``mfp`` and
-``clnum`` of cells that are not deep (undefined in ICON; must be 0 in the port); cells whose banked ensemble flux is a
-subnormal number (XLA on x86 reads it as 0, so the port takes ICON's branch for an empty cell).  For these the script checks
-what may differ and what not: see ``subnormal_cells``.
+``clnum`` of cells that are not deep (undefined in ICON; must be 0 in the port).  In cells whose banked ensemble flux is a
+subnormal number two of the nine diagnostics, mean flux per cloud and expected deaths, are compared with those of an ensemble
+without flux instead of ICON's: XLA on x86 reads a subnormal number as 0 and takes ICON's branch for an empty cell.
 
 --mutant NAME  control: ONE operation of the port changed (MUTANTS).
 Exit status 0 = every compared array bitwise, 4 = at least one DIFF, 1 = wrong structure, constant or filler.
@@ -119,18 +119,12 @@ def deep(z, params, u):
         z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, float(z["in_ptsphy"]))
 
 
-def subnormal_cells(z, s, out, x3d):
-    """Cells whose banked flux is subnormal: number, counts, born and dying flux and the birth mean are ICON's; the flux is
-    ICON's or 0 for a subnormal result; mean flux per cloud and death mean are those of an ensemble without flux (:124-145)."""
-    number, area, mfb, dt = (z[f"in_{k}"][s] if k != "ptsphy" else float(z["in_ptsphy"]) for k in ("pclnum", "cell_area", "mfb", "ptsphy"))
-    m0, tau = sd.IconStochDeepConfig()
-    empty = number < sd._ONE_CLOUD / area
-    n_ens, f_ens = np.where(empty, mfb / m0, number), np.where(empty, mfb, 0.0)
-    flux = np.where(np.abs(z["out_pclmf"][s]) < TINY, 0.0, z["out_pclmf"][s])
-    want = z["out_x3d"][s].copy()
-    want[:, 4], want[:, 7], want[:, 8] = flux, f_ens * area / np.maximum(n_ens * area, sd._CLOUDS_MIN), n_ens * area / tau * dt
-    return (np.array_equal(out.cloud_number[s], z["out_pclnum"][s]) and np.array_equal(out.cloud_mass_flux[s], flux)
-            and np.array_equal(out.mass_flux[s], flux) and np.array_equal(out.cell_clouds[s], z["out_clnum"][s]) and np.array_equal(x3d[s], want))
+def diagnostics_without_flux(z, params):
+    """Mean flux per cloud and expected deaths (:124-145) if the ensemble flux is 0, (cells, 2)."""
+    number, area, mfb = z["in_pclnum"], z["in_cell_area"], z["in_mfb"]
+    empty = number < sd._ONE_CLOUD * (1.0 / area)
+    n_ens, f_ens = np.where(empty, mfb / params[0], number), np.where(empty, mfb, 0.0)
+    return np.stack([f_ens * area / np.maximum(n_ens * area, sd._CLOUDS_MIN), n_ens * area / params[1] * float(z["in_ptsphy"])], axis=1)
 
 
 def run_deep(name, z, params, rep, skipped):
@@ -138,24 +132,24 @@ def run_deep(name, z, params, rep, skipped):
     inside = np.zeros(n, bool)
     inside[int(z["in_kidia"]) - 1:int(z["in_kfdia"])] = True
     subnormal = inside & (z["in_pclmf"] != 0) & (np.abs(z["in_pclmf"]) < TINY)
-    cells = inside & ~subnormal
     is_deep = z["in_ktype"] == 1
-    skipped += [int((~inside).sum()), int((cells & ~is_deep).sum()), int(subnormal.sum())]
+    skipped += [int((~inside).sum()), int((inside & ~is_deep).sum()), int(subnormal.sum())]
+    icon_x3d = z["out_x3d"].copy()
+    icon_x3d[subnormal, 7:9] = diagnostics_without_flux(z, params)[subnormal]
     padded = np.full((n, sd.N_STREAMS), np.nan)
     padded[:, :z["in_u"].shape[1]] = z["in_u"]
     own = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(z["in_lseed"])
     for lab, u in (("", padded), ("(own u)", own)):
         out = jax.tree.map(np.asarray, deep(z, params, u))
         for key, field in OUT.items():
-            where = cells & is_deep if key in ("mfp", "clnum") else cells
+            where = inside & is_deep if key in ("mfp", "clnum") else inside
             if where.any():
                 rep.array(f"{name}{lab}/{key}", z[f"out_{key}"][where], getattr(out, field)[where])
             rep.check(f"{name}{lab}/{key} not deep", key not in ("mfp", "clnum") or not getattr(out, field)[~is_deep].any())
         x3d = np.stack([out.cloud_number * z["in_cell_area"] if f is None else getattr(out, f) for f in X3D], axis=1)
-        rep.array(f"{name}{lab}/x3d", z["out_x3d"][cells], x3d[cells])
-        if subnormal.any():
-            rep.check(f"{name}{lab}/subnormal", subnormal_cells(z, subnormal, out, x3d))
-            print(f"{name}{lab}: cells with a subnormal flux {np.flatnonzero(subnormal).tolist()}")
+        rep.array(f"{name}{lab}/x3d", icon_x3d[inside], x3d[inside])
+    if subnormal.any():
+        print(f"{name}: cells with a subnormal flux {np.flatnonzero(subnormal).tolist()}")
 
 
 def run_rng(name, z, rep):
@@ -221,7 +215,7 @@ def main():
             rep.array(f"{name}/count", z["out_count"].astype(np.float64), jax.jit(sd.icon_poisson)(z["in_mu"], z["in_u"]))
     print(f"RESULT port vs ICON (hard, libm={not a.no_libm}, mutant={a.mutant}, only={a.only!r}): {len(names)} cases, {rep.n} arrays compared, "
           f"{rep.ok} BITWISE, {rep.bad} differ, {rep.wrong} wrong; not compared: {skipped[0]} cells outside the range, mfp and "
-          f"clnum of {skipped[1]} cells that are not deep (0 in the port), {skipped[2]} cells with a subnormal flux")
+          f"clnum of {skipped[1]} cells that are not deep (0 in the port), two diagnostics of {skipped[2]} cells with a subnormal flux")
     raise SystemExit(1 if rep.wrong else 4 if rep.bad else 0)
 
 

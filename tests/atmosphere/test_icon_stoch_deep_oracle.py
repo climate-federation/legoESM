@@ -34,7 +34,7 @@ def test_hard_form_bitwise():
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     # 12 deep cases twice (one without a deep cell), 20 generator cases x 3, 3 Poisson cases
     assert "35 cases, 179 arrays compared, 179 BITWISE, 0 differ, 0 wrong" in r.stdout, r.stdout[-2000:]
-    assert "9 cells outside the range" in r.stdout and "26 cells with a subnormal flux" in r.stdout
+    assert "9 cells outside the range" in r.stdout and "two diagnostics of 26 cells with a subnormal flux" in r.stdout
 
 
 # changed operation -> arrays compared, arrays that stop being bitwise, one of them
