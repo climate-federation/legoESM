@@ -88,6 +88,7 @@ CONTAINS
     CALL set_blocks(patch, nproma, nlev, nblks, first, last)
     sppt_config(1)%hinc_rn = 21600._wp
     sppt_config(1)%validity_date_rn_2d_new%seconds = 21600._wp
+    now%seconds = 0._wp
     sppt_config(1)%taper = taper
     p_now => now
     CALL time_interpol_rn(patch, sppt_config(1), rn, rn, p_now, rn_3d, lacc=.TRUE.)

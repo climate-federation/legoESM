@@ -153,12 +153,20 @@ non-finite values (fixed: the same check for both runs); the probe of the proces
 
 Third check by codex (commit 81a238ece8, job 11949388): **VERDICT: SHIP**; one remark on the wording of the 0.05 above, corrected.
 
+Check by GLM (code of commit 26581d241e, answer of 02:28 EST, verdict FIX):
+
+| remark | outcome |
+|---|---|
+| BUG: `now` is never assigned in the wrapper, so the time weight is garbage; so is `validity_date_rn_2d_old` | refuted: the stub type gives every date the value 0 (`stubs.f90`, a file GLM had not been sent), ICON's type has no component `validity_date_rn_2d_old`, and `selftest` shows the plain product to the bit in every run. The wrapper now also sets it in words |
+| RISK: ddt_temp, ddt_u_tot, ddt_v_tot and the tracers go in with finite values, so a wrong index range could bank inputs as results | fixed: `selftest` requires that exactly the cells of the index range change (`EXACTLY THE INDEX RANGE`) |
+| NIT: seed 10 | above |
+
 Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 
 | question | options | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| B1 numbers below 2.2e-308 | A cases of their own, both sides flushed after the fact; B no such cases; C cases of their own, compared with ICON run in the same processor mode | A, then C | GLM_B1 | C | C |
-| B2 generator settings (seeds, factors 1e-280 and 1e-305, sizes, control builds) | A accept; B change | A, then B | GLM_B2 | B: the settings stay; add the all-ones taper and a planted precision violation | B |
+| B1 numbers below 2.2e-308 | A cases of their own, both sides flushed after the fact; B no such cases; C cases of their own, compared with ICON run in the same processor mode | A, then C | A | C | C |
+| B2 generator settings (seeds, factors 1e-280 and 1e-305, sizes, control builds) | A accept; B change | A, then B | A | B: the settings stay; add the all-ones taper and a planted precision violation | B |
 
 ## HANDOFF
 
@@ -166,6 +174,7 @@ Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
   pushes and moves the job tree; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
 - Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949320 at 6c98e05460 made it again from the committed files: `RESULT compare fix_oracle vs fixtures: 21 files, 182 arrays, BITWISE`,
   all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
+- Checks of the harness: codex SHIP at 81a238ece8; GLM's one valid remark repaired after that (table above), nothing else changed.
 - Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
   writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).

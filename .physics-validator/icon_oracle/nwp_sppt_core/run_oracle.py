@@ -397,8 +397,18 @@ def selftest(lib_path, d):
         with np.load(f) as z:
             order &= "in_height" not in z.files or taper(lib, z["in_height"]).tobytes() == z["out_taper"].tobytes()
     print(f"RESULT selftest height tables in the opposite order: {'BITWISE' if order else 'DIFFERENT'}")
+    # the updates in place: with r = 0.5 and all other inputs 1, exactly the cells ICON treats must move
+    n, k0 = 4, 2
+    one = {"rn_3d": np.full((NCOL, n), 0.5), "fast": np.ones((NCOL, n, 9)), "conv": np.ones((NCOL, n, 5)), "rho_atm": np.ones((NCOL, n)),
+           "incr": np.ones((NCOL, n, 6)), "tracer": np.ones((NCOL, n, 8)), "graupel": 1, "detrain": 1, "kstart_moist": k0 + 1, "dt": 1.0}
+    one |= {k: np.ones((NCOL, n)) for k in ("ddt_temp", "ddt_u_tot", "ddt_v_tot")}
+    p, t = pert_tend(lib, one), apply_tend(lib, one)["tracer"]
+    cells = np.broadcast_to(ACTIVE[:, None], (NCOL, n))
+    range_ok = all(((p[k] != 1.0) == cells).all() for k in ("ddt_temp", "ddt_u_tot", "ddt_v_tot")) and all(
+        ((t[..., j] != 1.0) == (cells & (np.arange(n) >= k0) & (j < 6))).all() for j in range(8))
+    print(f"RESULT selftest cells changed in place: {'EXACTLY THE INDEX RANGE' if range_ok else 'OTHERS'}")
     print(f"RESULT selftest wiring of 9 fast, 5 convective, 6 increment and 7 or 8 tracer fields: {'AS NAMED' if not wrong else wrong}")
-    return ok and edges and weight and order and not wrong
+    return ok and edges and weight and order and range_ok and not wrong
 
 
 def census(d):
