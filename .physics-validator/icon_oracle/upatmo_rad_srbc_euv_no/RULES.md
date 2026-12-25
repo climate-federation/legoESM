@@ -223,17 +223,17 @@ Spans are in the T table above. "Caught" = planted change of `compare_port.py --
 
 ### Evidence
 
-Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. Module (but for its docstring), comparison script and test are those of commit 4e2829b0d2.
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. All jobs but the rule checks ran on commit aabc5fcc22; module, comparison script and test are unchanged since.
 
 | job | what | decisive line |
 |---|---|---|
-| 11942800 (g011) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
+| 11942923 (g055) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
 | same | second run without XLA | `RESULT without XLA port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 0 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
 | same | planted changes, one at a time | `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
-| 11942801 (g055) | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines, table below |
-| TESTJOB | the test file | TESTLINE |
-| NOCPUJOB | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | NOCPULINE |
-| 11942556 (commit 41e98dd5f2) | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+| 11942924 | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines, table below |
+| 11942925 (g209) | the test file | `44 passed` |
+| 11942926 (g161) | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | `INDICATOR np.log10(float32 2.24) = 0.350248`, `44 passed` |
+| 11942815 (commit e3e7f08b54, same module) | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
 
 The 140 arrays are 6 tables, 44 calls of the Schumann-Runge routine, 36 of the extreme-UV routine, 42 flux vectors (39 + 3) and 12 calls of the NO routine; the 9 refused calls are 4 + 3 + 2 with
 an invalid solar option; the 3 accepted ones are extreme-UV calls of `euv_errors` with a valid solar option (two with an invalid orbit), for which ICON's tendency is undefined or not banked. ICON's banked error codes are
