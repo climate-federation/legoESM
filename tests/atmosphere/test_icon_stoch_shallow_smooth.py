@@ -186,7 +186,7 @@ def test_whole_counts_through_the_smooth_code_are_icons(monkeypatch):
 def test_budget_of_the_mass_flux():
     """count_width alone, in units of a mean passive cloud: new flux = old flux + born - died, and more only where the clip at 0 gives
     back some of what died; what is removed with the last cloud counts as died.  (The hard form shares that code: no comparison with it
-    would tell.)  Counted are the cells where clouds are born or die."""
+    would tell.)  Counted are cells and kinds with born + died > 0.01."""
     closed = removed = 0
     for _, _, params, switches, x, u in sg.groups(CASES):
         o = jax.jit(lambda x, u, p=params, s=switches: sg.step(x, u, p, s, sg.ARMS["count_width"]))(x, u)
