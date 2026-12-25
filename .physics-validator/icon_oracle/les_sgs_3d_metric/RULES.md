@@ -52,7 +52,7 @@ Files here: `stubs.f90`, `stubs_intp.f90` (framework: storage and loop bounds, n
   what ICON's own `gather_sums_1D` does on one process.
 - A step-by-step run calls the routines in the driver's order (lines 113-193 of the driver are included byte for byte) and banks the arrays after each.
   ICON's own driver, called once from the same inputs, must give the same bytes: it does in all 14 cases
-  (in the two `_winds` cases for the 7 arrays that the edge winds do not reach).
+  (in the two `_winds` cases for the 8 arrays that the edge winds do not reach).
 - The stub of `sync_patch_array` stores a copy of what ICON hands to the halo exchange. That shows three arrays that are local to ICON:
   the new edge wind (`vn_new`), the edge tendency of w (`hor_tend_w`) and theta on half levels (`theta_ic`).
 - One block, `nproma` = 120 (the largest of the three entity counts), every index range = the whole closed sphere.
@@ -115,7 +115,7 @@ Banking job 11943072 (commit 81460399c1) made the bank; enforcing job 11943095 (
 - `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new` and the levels 1..nlev of `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
 - the `_winds` cases must differ from `tke_implicit` and `tke_explicit` in exactly `ddt_u`, `ddt_v`, `ddt_w`, `hor_tend_w`, `vn_new`, `w_new`: `RESULT edge winds of the Deardorff path, ...: change [...]`.
 - planted failure: one output changed in its last bit is rejected (`RESULT control: one changed last bit is rejected`).
-- ICON's driver against the step-by-step run: `BITWISE` in all 14 cases (12 arrays each, 7 in the `_winds` cases; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
+- ICON's driver against the step-by-step run: `BITWISE` in all 14 cases (12 arrays each, 8 in the `_winds` cases; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
 - a normal run reads the banked inputs and must reproduce the bank, its manifest (fixtures, harness files, ICON's object file) and the five listings.
 
 ## Defects of ICON's Deardorff path at this commit, and how the oracle pins them
@@ -146,7 +146,10 @@ them for the user.
   distance (:2121); the tangential flux to vertex 2 takes `inv_ddqz_z_half_v` at jk-1 (:2167), that to vertex 1 at jk (:2186).
   ICON marks :2165 and :2184 with "check orig. code"; both divide by `edge_vert_length`.
 - `diffuse_vert_velocity`, implicit: the matrix has (slopes + 2) (:2328-2336) where the explicit form has 2 (1 + slopes) (:2291-2301).
+- `diffuse_vert_velocity`, explicit: the fluxes contain the divergence part of the stress, - Km div/3 (:2285-2289), and the tendency adds the same Km div/3 back (:2299-2300). Without slopes the divergence part cancels; the implicit
+  form keeps it (:2342-2343).
 - `diffuse_scalar`: one of the slope terms, `metric_tend_e`, is set to 0 at the lowest level (:2822), while the slope part of the horizontal gradient stays (:2855-2862); the explicit scheme leaves out the tangential slope at the top and lowest level.
+- `diffuse_scalar`, Deardorff: the slope terms use Km/Pr (`km_ie`, :2793-2806), the gradient flux next to them uses Kh (`kh_ie`, :2855).
 - `diffuse_tke`: the implicit matrix has the factor 2 (slopes + 2), twice that of the explicit form on flat layers; its row 2 subtracts c(jc,1),
   which is 0, instead of c(jc,2) (:3481), so the matrix is not diagonally dominant: with s = 4 K dt / (rho dz^2) at full levels 2 and 3, flat uniform layers give a second pivot
   proportional to 1 + s2 + s3 - s2^2, which can be 0 for any s2 above about 1.6 (codex's example: rho = dz = dt = 1, K 0.5 and 0.25); ICON then divides by 0; the explicit form divides by the full-level thickness (:3420).
@@ -300,6 +303,8 @@ Kept exact at the default. `test_no_other_choice_on_the_state` compares the sour
   dissipation. Test: `test_neutral_air_has_one_derivative` (20 exactly neutral columns, some levels without TKE).
 - `MAX(km_min, km_e)` in `diffuse_tke` (:3277): its operand is a mean of values that :3260 has floored already, so it acts on the two levels ICON leaves at 0 and on round-off. The first version smoothed it: that added
   0.25 % of km_min wherever both cells were at the floor (222 edge columns, job 11943038), without any state near a switch. Vote C13, test `test_ties_of_constants_are_not_shifted`.
+  The first floor (:3260) is smooth (vote D1). The bank feeds it arbitrary old viscosities, also below km_min. In a run they are the last step's result, which is floored already: where both half levels sit on the floor
+  (next to each other at 257 points of the result of `tke_band`, 37 of `tke_edges`), the smooth MAX then adds 0.25 % of km_min to the viscosity of the TKE diffusion.
 - `MIN(l_grid, 1.8 dz)`: grid only. Selections by closure, vertical scheme, dry, sampling, scalar: static.
 
 At a TKE of exactly 0, and at a stability term of exactly 0, the true derivative of the square root is infinite; it is taken as 0 (`icon_tmx.sqrt0`, vote C6), as in the TMX and TKESV ports.
@@ -367,14 +372,14 @@ Question texts in short; the answers of 2026-12-24 (Claude / GLM / codex).
 | Q17 | `diff_tke`, `hor_tend_w` banked only at the levels ICON sets (A) or everywhere with the pinned zeros (B) | A | A | A | A |
 | Q18 | unset-memory control writes NaN into the work arrays (A) or other (B) | A | A | A | A |
 | Q19 | the manifest pins the hash of ICON's object file (A) or other (B) | A | A | A | A |
-
-Q13 to Q19 were built first and voted afterwards, in the harness review.
 | Q20 | km_min of `tke_band` 52.5 instead of 40 (A) or other (B) | A | A | A | A |
 | Q21 | the gate asks for at least 1 point per switch side over all cases (A) or more (B) | A | A | A | A |
 | Q22 | flux profiles start at random non-zero values, banked with sampling on and off (A) or other (B) | A | A | A | A |
 | Q23 | `mech_prod`, `bruvais` start at -999, the moisture tendencies at 1 (A) or other (B) | A | A | A | A |
 | Q24 | the synthetic fields as in `fixtures.py`: seeds 1 to 10 with separate streams, 40 m hill amplitude, layer stretching, wind, theta, moisture, surface flux and TKE amplitudes (A) or other (B) | A | A | A | A |
 | Q25 | five builds, none optimised (A) or other (B) | A | A | A | A |
+
+Q13 to Q19 were built first and voted afterwards, in the harness review.
 
 Q20: 40 had failed the new gate. 52.5 was then picked by scanning floors from 40 to 80 in steps of 0.5 over the banked arrays; only 52.5, 53 and 57 give all five
 Deardorff floors at least one point within 1 % above. So the choice was made after seeing the counts, and the margin is thin (one point for km at vertices).
