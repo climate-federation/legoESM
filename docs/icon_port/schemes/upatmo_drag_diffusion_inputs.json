@@ -20,7 +20,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "icon_molecular_diffusion: molecular diffusion of temperature, winds and tracers, with the repository's thomas_solve. The error return for a pivot below 100 epsilon is not ported (vote A15): no pivot is below 1 for pressure increasing downward. No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
+   "note": "icon_molecular_diffusion: molecular diffusion of temperature, winds and tracers, with the repository's thomas_solve. The error return for a pivot below 100 epsilon is not ported (vote A15): no pivot is below 1 for pressure increasing downward, unless rounding loses the 1 (F9 in RULES.md). No branch on state: the default is the hard form; hard limit bitwise ICON (glibc functions, fixed XLA flags)"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_fric.f90",

@@ -6,7 +6,7 @@
   the hard form; stored in ``icon_upatmo_drag_diffusion_smooth_gaps.json``.
 * VALUES AND DERIVATIVES: against the same formulas redone with 60 digits (``exact_*`` below) at the joins and inside every band
   and around 55 km; ``check_grads`` in every probe column, for every function and for the composed step; finite in every banked call of a
-  single routine that has a result (float32: the ion drag above 75 km only).
+  single routine that has a result (float32: ``iondrag_columns`` and ``iondrag_edges`` on their levels above 75 km only).
 """
 import functools
 import importlib.util
@@ -328,8 +328,8 @@ def above(kw, height):
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 @pytest.mark.parametrize("name", FINITE)
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
-    """Every call with a result; the composed step: next test.  float32: the ion drag on the levels above 75 km only, where ICON
-    uses it (F9: the Hall term overflows below 12.6 km)"""
+    """Every call with a result; the composed step: next test.  float32: the two ion-drag cases that reach down to the ground on their levels
+    above 75 km only, because the Hall term overflows below 12.6 km (F9); ICON's ion drag starts at 80 km by default"""
     bank = cp.Bank(BANK)
     for label, kw, _ in bank.calls(name):
         entry = bank.meta[name]["entry"]

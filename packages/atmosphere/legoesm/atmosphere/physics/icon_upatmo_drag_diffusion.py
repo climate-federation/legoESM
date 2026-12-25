@@ -44,10 +44,11 @@ branch on model state or a singular point; the others are the same in both forms
 
 The recorded gaps are in ``tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json``.  A layer with no vapour and no change
 sits on the corner of the clip; its derivative is that of ICON's unclipped side, so that a dry layer can gain vapour.
-In single precision the forward-mode derivative with respect to the vapour tendency is NaN for a layer inside the band of the
-clip where dt / (0.02 qv) exceeds the largest number, 3.4e38: at 300 s for qv below about 4e-35 kg/kg.  Measured for one layer
-of 1 kg/m2 at 300 s and powers of ten of qv: both modes right from 1e-6 down to 1e-34 kg/kg; at 1e-35 forward NaN, reverse right; at
-1e-36 and 1e-37 both modes finite and WRONG (1.00 for 1.26), because the band of the clip underflows.
+In single precision the derivative with respect to the vapour tendency fails inside the band of the clip where there is next to
+no vapour.  Measured for one layer of 1 kg/m2 that keeps 1 % of it, 300 s, powers of ten of qv: both modes right from 1e-6 down
+to 1e-34 kg/kg; at 1e-35 forward NaN, because it forms dt / (0.02 qv), which passes the largest number, 3.4e38, at 4e-35, and
+reverse right; at 1e-36 and 1e-37 both modes finite and WRONG, 1.00 for 1.26: there the tendency itself, 3e-39 1/s and less, is
+below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.
@@ -65,9 +66,10 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
 * in single precision the Hall term overflows below about 12.6 km (steps of 300 and 1800 s) and the ion drag is NaN there;
-  above 75 km it is accurate to 1e-5 of the column's largest value.  The diffusion divides (new - old) by dt, so its error is
-  the rounding of the field itself, 1e-7 to 4e-6 of it, over dt: 3e-4 of the column's largest tendency in the bank's
-  ``vdfmol_columns``, but more, up to the whole tendency, where a profile is nearly uniform or the step very short (F9).
+  in the bank's ``iondrag_options`` (75 to 400 km) it is accurate to 1e-5 of the column's largest value.  The diffusion divides
+  (new - old) by dt, so its error is the rounding of the field itself over dt, 1e-7 to 4e-6 of the field down to 1e-10 Pa (300 s)
+  and more in thinner air: 3e-4 of the column's largest tendency in the bank's ``vdfmol_columns``, up to the whole tendency where
+  a profile is nearly uniform or the step very short (F9).
 
 ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity,
 molar mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is

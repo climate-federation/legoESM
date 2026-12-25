@@ -156,12 +156,12 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
 - **F8 Ion drag sees too large a height in a deep atmosphere.** It takes geopotential above ground / gravity as the height above ground (surface at sea level assumed here). With ICON's deep-atmosphere terms the geopotential is g0 z / (1 + z/a)
   (`mo_vertical_grid.f90:2515`) and gravity g0 / (1 + z/a)^2, so the quotient is z (1 + z/a): 1.3 % too high at 80 km, 4.7 % at 300 km.
 - **F9 Single precision** (the port; ICON runs in double). The Hall coefficient grows to 1e19 1/s at about 12 km and 1e49 1/s at the ground, its square overflows, and the ion drag is NaN
-  below 12.6 km (job 11943103, steps of 300 and 1800 s). From 75 km up it is accurate to 9e-6 of the column's largest value. The diffusion forms (new - old) / dt, so its error is the rounding of the field itself over dt. On `vdfmol_columns` this is up to 3e-4 of the column's largest value, 4e-5 K/s for a step of 60 s.
+  below 12.6 km (job 11943103, steps of 300 and 1800 s). In `iondrag_options` (75 to 400 km) it is accurate to 9e-6 of the column's largest value. The diffusion forms (new - old) / dt, so its error is the rounding of the field itself over dt. On `vdfmol_columns` this is up to 3e-4 of the column's largest value, 4e-5 K/s for a step of 60 s.
   On `vdfmol_edges`, whose nearly uniform columns have next to no tendency, the error is all there is: up to 0.49 K/s for a step of 0.001 s (job 11943271). A uniform profile gets 1.5e-7 to 4e-6 of the field
-  per step down to 1e-10 Pa (job 11945130, 300 s). In still thinner air the 1 of the matrix is lost next to the diffusion part: that part is at most 2.0e6 in the bank for 300 and 1800 s (lowest pressure 6e-11 Pa), and 3e7 at 1e-12 Pa;
+  per step down to 1e-10 Pa and 1e-5 at 1e-11 Pa (job 11945130, 300 s). In still thinner air the 1 of the matrix is lost next to the diffusion part: that part is at most 2.0e6 in the bank for 300 and 1800 s (lowest pressure 6e-11 Pa), and 3e7 at 1e-12 Pa;
   the error there is 2e-4 to 7e-4 of the field per step, a quarter of it at 1e-15 Pa, and all of it in codex's two layers at 2e-13 Pa. In double precision the same happens beyond 1e16, below about 1e-21 Pa.
   Derivative of the clip in single precision: one layer of 1 kg/m2 that keeps 1 % of its vapour, 300 s, powers of ten of the humidity (job 11944031): both modes right from 1e-6 to 1e-34 kg/kg; forward NaN and reverse right at 1e-35; both
-  finite and wrong, 1.00 for 1.26, at 1e-36 and 1e-37, where the band underflows.
+  finite and wrong, 1.00 for 1.26, at 1e-36 and 1e-37, where the tendency itself (3e-39 1/s and less) is below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
 
 ## Translation facts
 
@@ -294,7 +294,7 @@ The derivative of `m * sum / total` is formed by `core.smooth.stable_div`: with 
 |---|---|
 | `port/smooth_gaps.py` | the gap table: every banked call of the three functions, the composed step, and five synthetic probe columns, each inside the band of one switch; each field alone and all together |
 | `tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json` | the table, one number per result and column: largest abs(smooth - ICON's form) over the levels / the column's largest abs(ICON's form), stored above 1e-11 |
-| `tests/atmosphere/test_icon_upatmo_drag_diffusion_smooth.py` | recorded gaps; values and derivatives against the same formulas redone with 60 digits at the joins and inside every band and around 55 km, float64 and float32, in float64 also for widths 0.001, 0.2 and 1; `check_grads` in every probe column, for every function and for the composed step; finite values and derivatives for every banked call of a single routine that has a result (float32: the ion drag above 75 km only); water budget, range and signs; jit against eager |
+| `tests/atmosphere/test_icon_upatmo_drag_diffusion_smooth.py` | recorded gaps; values and derivatives against the same formulas redone with 60 digits at the joins and inside every band and around 55 km, float64 and float32, in float64 also for widths 0.001, 0.2 and 1; `check_grads` in every probe column, for every function and for the composed step; finite values and derivatives for every banked call of a single routine that has a result (float32: `iondrag_columns` and `iondrag_edges` on their levels above 75 km only); water budget, range and signs; jit against eager |
 | `port/smooth_mutants.py` | planted faults in a throwaway tree: each must fail the tests named with it |
 
 ### Evidence, stage C
