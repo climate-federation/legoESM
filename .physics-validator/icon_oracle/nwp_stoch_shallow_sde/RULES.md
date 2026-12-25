@@ -194,12 +194,12 @@ In a spin-up the choice "no cloud of either kind" starts an ensemble as in ICON,
 
 | switch (ICON lines) | ICON | default | width field, default | largest recorded gap, this width alone |
 |---|---|---|---|---|
-| births, deaths (:317-330; T7) | whole counts | n + r | `count_width` 1.0 | from whole numbers of clouds, below the cap: births and deaths 0.50 clouds (`fluxes`, `mixed`), number of clouds of a kind 0.97 (`fluxes`), flux 16 mean passive clouds (`spinup` cell 40, which does not spin up: 40 active and 50 passive clouds); from cells that hold parts of clouds, below the cap 1.76 deaths (`edges` cell 86: 0.9 clouds of each kind, which ICON lets live), behind it 1.25 deaths and 1.49 clouds in the cell (`cap` cell 3), 0.94 births (`large` cell 5) |
+| births, deaths (:317-330; T7) | whole counts | n + r | `count_width` 1.0 | from whole numbers of clouds, below the cap: births and deaths 0.50 clouds (`fluxes`, `mixed`), number of clouds of a kind 0.97 (`fluxes`), flux 16 mean passive clouds (`spinup` cell 40, which does not spin up: 40 active and 50 passive clouds); from cells that hold parts of clouds, below the cap 1.76 deaths (`edges` cell 86: 0.9 clouds of each kind, which ICON lets live; with all widths at their defaults the gap is 0, because these active clouds have nearly no flux), behind it 1.24 deaths and 1.49 clouds in the cell (`cap` cell 3), 0.94 births (`large` cell 5) |
 | first clouds of a spin-up (:376-380; T8) | whole counts | n + r | `count_width` | 0.70 clouds, flux 1.5 mean passive clouds (`spinup` cell 7) |
 | no cloud of either kind: spin-up (:362; T8) | sum of the numbers = 0 | the part (1 - x_a)(1 - x_p) of a cell with less than one cloud of each kind spins up | `count_width` | 78 clouds, 45 active and 33 passive ones with the flux of 84 and 33 mean passive clouds: the whole new ensemble (`spinup_bands` cell 4: 0.001 clouds given) |
 | cap, CEILING, negative counts, choice of the numbers of u, FLOAT (:395-412, :526-534; T9 to T11) | on whole counts | mean of ICON's results at the neighbouring whole counts | `count_width` | in the first row |
 | clouds can die (:219-286; T6): number > 0.9 | all or none | tested at whole numbers. With whole counts: C1 step over 0.9 to 0.91 clouds | `count_width`; `comparison_rel_width` 0.01 | 0.9 expected deaths (`edges`: 0.9 clouds given), 1.76 in the draw of cell 86; with whole counts 0.076 (`bands` cell 39: 0.903 clouds), 0.85 where the flux is inside its own band too (cell 37) |
-| the same: flux > 0 | at 0 none dies, just above it all are due to die | C1 step over 0 to 5 kg/s per cloud (0.01 * 0.01 * flux of a passive cloud) | `comparison_rel_width` | 5 expected deaths of 5 clouds (`edges` cell 51, flux 1e-30), 8652 of 9656 (`cap` cell 7, whose passive clouds have 1 kg/s); after the cap 4784 deaths and 8273 clouds there, 2123 births in cell 3, a flux of 1722 mean passive clouds in cell 6 |
+| the same: flux > 0 | at 0 none dies, just above it all are due to die | C1 step over 0 to 5 kg/s per cloud (0.01 * 0.01 * flux of a passive cloud) | `comparison_rel_width` | 5 expected deaths of 5 clouds (`edges` cell 51, flux 1e-30), 8652 of 9656 (`cap` cell 7, whose passive clouds have 1 kg/s); after the cap 4784 deaths and 8273 of 24831 clouds there, 2123 births in cell 3, a flux of 1722 mean passive clouds in cell 6 |
 | flux removed at or below 0.9 clouds (:474-487, :579-592; T12) | 0 or all | at whole numbers; the flux of x < 0.01 clouds fades with a C1 step over 0 to 0.01 clouds. With whole counts: step over 0.9 to 0.91 | `count_width`; `comparison_rel_width` | the whole flux of the cell, for either width: 27 mean passive clouds (`edges`) |
 | number below 0.1 clouds is not counted in `clnum` (:494; T13) | 0 or the number | the number. With whole counts: C1 step over 0.09 to 0.1 | `count_width`; `comparison_rel_width` | 0.1 clouds |
 | surface fluxes upward (:181-206; T4) | formula if both are < 0, else 78643 kg/s | formula * w + 78643 * (1 - w), w = product of two C1 steps over 0 to 1 W/m2 of upward flux; where w is below 1e-100 it is 0 and the formula is not evaluated (its derivative would overflow); exactly ICON outside the bands | `comparison_rel_width`, times 100 W/m2 | 1.07 mean passive clouds in the Weibull scale (`bands` cell 116: -0.3 W/m2); without bound where the formula gives huge fluxes: 1.9e8 (`fluxes` cell 129, -1e-10 W/m2 with the smallest `dh`); where it gives the floor (-1e-10 W/m2, `dh` = -50) 88 births (`fluxes` cell 148) and a flux of 16 mean passive clouds (cell 145) |
@@ -448,7 +448,7 @@ Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2
 | D14 `test_death_rate_floor` with `limiter_rel_width` alone: lifetime 1e-10 s, dt 5e-11 s, values to 1e-12, derivative to 1e-9 relative against the closed form | A | A | A | A |
 | D15 `ensemble_statistics.py path` draws 400 uniform numbers per cell and step, as `loop` does, not the 330 named in D11. So its random numbers differ from those of the first measurement (rms at 0.1 after 40 steps in 2.5 km cells 54 in place of 13; the ten largest of 32000 cells carry 99 and 81 % of the sum of squares); the choice of D10 stands | A | A | A | A |
 | D16a (asked after the audit, as D16b to D16d) `test_surface_flux_formula_left_out_has_no_derivative`: latent heat fluxes of -1e-60, -5.7e-51, -5.9e-51 (either side of the cut-off of D6) and -0.4 W/m2; 3.4 active and 4.4 passive clouds with 0.002 kg/m2/s each; the derivative is exactly 0 for the first two and negative for the others | A | A | A | A |
-| D16b `test_cells_without_convection`: 0 or NaN in the six inputs that only shallow cells use, hard form and default, derivatives also with respect to the cell area of 1e8 m2 | A | A | A | A |
+| D16b `test_cells_without_convection`: in the three cells that are not shallow the six inputs that only shallow cells use hold what ICON passes (290 K, `dh` 0, the others 0 or as in a shallow cell; the text of the vote said "0") or NaN; hard form and default, derivatives also with respect to the cell area of 1e8 m2 | A | A | A | A |
 | D16c `test_derivative_with_the_state_fed_back`: the "one key" of D12 is `PRNGKey(0)`, with the surface values of `ensemble_statistics.py` (20 and 150 W/m2 upward, 295 K, 9e3 m2/s2, 1e4) | A | A | A | A |
 | D16d `ensemble_statistics.py`: `loop` and `path` with `count_width` 0.5, 0.3 and 0.1 besides the default, `step` with 0.1; the four cells of `step` (1 or 4 km2; 1 and 2, 0 and 3, 5 and 4, no clouds; 1.5e4 to 9e4 kg/s per cloud; bulk flux 0.05 or 0.02 kg/m2/s) | A | A | A | A |
 
@@ -701,7 +701,18 @@ On f29da6b567 (jobs 11948910 to 11948916, 11948933, 11948937, 11948995). Code, o
 | "bitwise" without its condition in the contract, the head of the smooth tests and `smooth_gaps.py` | named, here in the status line too |
 | pull request: sizes for two widths, #3116 is merged | text of the pull request |
 
-The review round on these changes is named in the pull request, so that this file is part of what was reviewed.
+Sixth round, on these changes, both on a38dcc246a: codex FIX (job 11949123, `reviewD6_codex.out`), GLM FIX (`reviewD6_glm.answer.txt`). Both checked the new numbers against the measured entries.
+
+| finding | what was done |
+|---|---|
+| codex: the 1.76 deaths belong to `count_width` alone; with all widths at their defaults that cell has no gap | said, here, in the docstring and in the pull request |
+| codex, GLM: the cell with a gap of 8273 clouds has 24831 of them, not "all" | said |
+| codex, GLM: 1.2449 deaths behind the cap were written as 1.25 and as 1.3 | 1.24 |
+| GLM: the docstring leaves out the 0.94 births behind the cap | added |
+| codex: D16b, the first variant is not 0 in all six inputs | reworded |
+| both: the pull request says "both answered SHIP" too early | it is filled in only after both have |
+
+The last review round is named in the pull request, so that this file is part of what was reviewed.
 
 ## HANDOFF
 
