@@ -170,7 +170,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 | `MAX(gust10, gust)` :343, `MAX(tot_pr_max, rate)` :369, `MAX(kef_hail_max_s, flux)` :379 | larger of two | `positive_part_rel_width` | `gust10`, `tot_pr_max`, `kef_hail_max_s` | 0.043 m/s of 15; 2.9e-6 of 1e-3 kg/m2/s; 2.9e-3 of 1 |
 | `MAX(tilemax, tmax_2m)`, `MIN(tilemin, tmin_2m)` :471-472 | larger of two, band in K | `temperature_width_K` | `tmax_2m`, `tmin_2m` | 0.0144 K |
 | freezing rain :399-401: t_2m, t_g, t_s below 272.65 K; t_2m and t_g at most 273.15 K | steps; OR = 1 - (1-p)(1-q), AND = p q; the MIN(t_g, t_s) as two tests (vote S8) | `temperature_width_K` | `rain_t_2m`, `rain_t_g`, `rain_t_s`, `frost_t_2m`, `frost_t_g` | 0.188 of 0.21 kg/m2 in the step |
-| `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the sum of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.23 W/m2 |
+| `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the norm of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.14 W/m2 |
 | gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s |
 | gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_*` | 0.33 m/s (`gusts_3_t480`) |
 | overlap parameter :1330: `MIN(exp, ratio)`; `MAX(1e-7, clc)` | `min_rel`; `max_rel` | `limiter_rel_width` | `overlap_min`; `layer_floor` | 1.3e-4; 1.7e-11 |
@@ -179,7 +179,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 | :1370 `MAX(1e-7, sum)`; :1371 `MIN(factor, root)`; `MAX(0.05, clct)` | `max_rel`; `min_rel`; `max_rel` | `limiter_rel_width` | `sum_floor`; `total_root`; `root_floor` | 1.8e-10; 8.9e-4; none (below) |
 | dry parcel :1634: buoyancy > 0; humidity below saturation | step in K; step over 1 % of the two humidities' sum | `temperature_width_K`; `comparison_rel_width` | `buoyancy_first`, `buoyancy`; `saturation` | 179 m, 179 m; 179 m (layer 200 m) |
 | 0 C crossing :1677 | step of `273.15 - T`, search, interpolation | `temperature_width_K` | `zero_nose`, `zero_node`, `zero_none`, `zero_flat`, `zero_thin` | 1198, 4.8, 44, 845, 246 m |
-| extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part, band 1 % of the two terms' sum | `positive_part_rel_width` | `extrapolated` | 3.0 m |
+| extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part over 0.1 K / (6.5 K/km) = 15 m | `temperature_width_K` | `extrapolated` | 2.3 m |
 | Ri > 0.28 :1778-1783; `MAX(1e-6, u2 + v2)` :1776 | step over 1 % of (Ri + 0.28); `max_rel` | `comparison_rel_width`; `limiter_rel_width` | `richardson`, `richardson_start`; `wind_floor` | 9.0, 15.2; 9.5 m (layer 10 m) |
 | cloud depth :2052 `MIN(1, .)` | `min_rel` | `limiter_rel_width` | `depth_cap` | 1.2e-3 |
 | cover >= 0.5 :2077, base :2103-2116, step floor 0.001 :2113 | step 0.49 to 0.5; search; interpolation; `max_rel` | `comparison_rel_width`; floor `limiter_rel_width` | `cover_alone`, `cover_low_deck`, `cover_deck_edge`, `cover_pair`; `step_floor` | 0.39, 0.21, 4.5e-4, 0.012; 0.016 (floor alone 3.6e-5) |

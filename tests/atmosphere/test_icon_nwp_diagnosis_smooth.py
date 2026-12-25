@@ -75,9 +75,9 @@ SWITCHES = {
     ("band_statistics", "rain_t_s"): (K, "freez_rain_prec", "t_s", (), 0.1),
     ("band_statistics", "frost_t_2m"): (K, "freez_rain_prec", "t_2m", (), 0.1),
     ("band_statistics", "frost_t_g"): (K, "freez_rain_prec", "t_g", (), 0.1),
-    ("band_statistics", "direct"): (P, "asodird_s", "swflxsfc", (), 38.0),               # weight of the new value 1 / 24
-    ("band_statistics", "direct_os"): (P, "asodird_s_os", "swflxsfc_os", (), 38.0),
-    ("band_statistics", "direct_tan_os"): (P, "asodird_s_tan_os", "swflxsfc_tan_os", (), 38.0),
+    ("band_statistics", "direct"): (P, "asodird_s", "swflxsfc", (), 24.0),               # weight of the new value 1 / 24
+    ("band_statistics", "direct_os"): (P, "asodird_s_os", "swflxsfc_os", (), 24.0),
+    ("band_statistics", "direct_tan_os"): (P, "asodird_s_tan_os", "swflxsfc_tan_os", (), 24.0),
     ("band_gusts", "ramp_zero"): (P, "dyn_gust", "u", (-1,), 0.6),
     ("band_gusts", "ramp_one"): (L, "dyn_gust", "u", (-1,), 0.3),
     ("band_gusts", "limit_min"): (L, "dyn_gust", "gust_lim", (), 1.7),
@@ -107,7 +107,7 @@ SWITCHES = {
     (OUT, "richardson_start"): (C, "hpbl", "theta_v", (0,), 1.4e-4),
     ("band_output_hzerocl2", "zero_nose"): (K, "hzerocl", "temp", (3,), 0.1),
     ("band_output_hzerocl3", "zero_none"): (K, "hzerocl", "temp", (11,), 0.1),
-    ("band_output_hzerocl3", "extrapolated"): (P, "hzerocl", "temp", (11,), 0.13),
+    ("band_output_hzerocl3", "extrapolated"): (K, "hzerocl", "temp", (11,), 0.1),
 }
 # the floor of the wind and ICON's floor of the cover step act where another switch of the same formula is inside its band too
 COUPLED = {(OUT, "wind_floor"): (C, L, "hpbl", "u", (7,), 1.0e-5), ("band_calcmod", "step_floor"): (C, L, "clct_mod", "clc", (3,), 1.0e-2)}
@@ -257,6 +257,28 @@ def test_the_flag_stands_where_icon_writes_it(name):
     flag = np.asarray(cp.port_outputs(m, arrays, base=DEFAULT)["hzerocl"]) == -999.0
     np.testing.assert_array_equal(flag, ref["hzerocl"] == -999.0)
     assert name == "output_hzerocl2" or flag.any()
+
+
+@pytest.mark.parametrize("call", ["moist_edges", "calcmod_edges", "output_edges_hzerocl3", "gusts_edges_limit", "gstke_3_t180", "stat_avg_all",
+                                  *(k for k in sorted(GAPS) if k.startswith("band_"))])
+def test_single_precision_gradients_are_finite(call):
+    m, arrays, _ = bank()[call]
+    single = {k: jnp.asarray(v, jnp.float32) if v.dtype == np.float64 else v for k, v in arrays.items()}
+    real, fixed = {k: v for k, v in single.items() if v.dtype == jnp.float32}, {k: v for k, v in single.items() if v.dtype != jnp.float32}
+    m = {**m, **{k: np.float32(m[k]) for k in ("dt", "p_sim_time")}}
+    g = jax.grad(lambda a: sum(jnp.nansum(v) for v in cp.port_outputs(m, {**a, **fixed}, base=DEFAULT).values()))(real)
+    assert [k for k, v in g.items() if v.dtype != jnp.float32 or not np.isfinite(np.asarray(v)).all()] == []
+
+
+def test_direct_shortwave_has_no_kink_where_the_net_flux_is_zero():
+    """Diffuse down 80, up 81: the direct flux 1 + net is inside its band; the width of the band must not have a kink at net = 0."""
+    m, arrays, _ = bank()["stat_avg"]
+    a = {**arrays, **{k: np.full(48, v) for k, v in dict(asodifd_s=80.0, swflx_dn_sfc_diff=80.0, asodifu_s=81.0, swflx_up_sfc=81.0, swflxsfc=0.0).items()}}
+    f = lambda net: cp.port_outputs(m, {**a, "swflxsfc_a": net}, base=DEFAULT)["asodird_s"]  # noqa: E731
+    s = jnp.where(jnp.arange(48) < 24, -1.0e-9, 1.0e-9)
+    y, d = jax.jvp(f, (s,), (jnp.ones(48),))
+    assert (np.asarray(y) < 0.99).all()                      # inside the band
+    np.testing.assert_allclose(d, d[0], rtol=1e-8)
 
 
 # --------------------------------------------------------------------------- bounds

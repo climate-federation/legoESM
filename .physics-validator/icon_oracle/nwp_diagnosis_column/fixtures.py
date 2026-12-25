@@ -556,11 +556,10 @@ def band_output(c):
         cool = tm - p * WIDTH_K                                                  # nearly 0 C
         add("zero_nose", T=[250, 255, 260, cool, 268, 271, *warm[1:7]])          # a second, lower crossing
         add("zero_node", T=[250, 255, 260, 265, cool, *warm[1:]])                # the crossing moves on to the next layer
-        add("zero_none", T=[250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, cool])        # no crossing in ICON
+        add("zero_none", T=[250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, cool], h=700.0)       # no crossing in ICON
         add("zero_flat", T=[250, 255, 260, 265, tm - 0.03, tm - 0.03 - 0.5 * p * WIDTH_K, 270, *warm[3:]])       # two levels in the band, colder below
         add("zero_thin", T=[250, 255, 260, 265, tm - 0.5 * p * WIDTH_K, tm + 0.02, *warm[2:]])   # crossing thinner than the band
-        z_low, x = 1050.0, 2.0 * p * WIDTH * 1050.0 / (1.0 + p * WIDTH)          # extrapolated 0 C level x m above sea level
-        add("extrapolated", T=np.full(L, tm - (x - z_low) * c["dtdz_standardatm"]), h=1000.0)
+        add("extrapolated", T=np.full(L, tm + 1050.0 * c["dtdz_standardatm"] + p * WIDTH_K), h=1000.0)     # 0 C level p 15 m above sea level
         ri = near(0.28, p)
         th = np.where(lev < 8, g + 1.0, g)
         add("richardson", th=th, z=low, u=math.sqrt(7.0 / ri))                   # Ri = ri 7 m above the lowest level
@@ -601,7 +600,7 @@ def band_statistics(c, **cfg):
                  ("tmin_2m", dict(tmin_2m=270.0 + p * WIDTH_K)), ("rain_t_2m", dict(t_2m=tm - 0.5 - p * WIDTH_K)),
                  ("rain_t_g", dict(t_g=tm - 0.5 - p * WIDTH_K)), ("rain_t_s", dict(t_s=tm - 0.5 - p * WIDTH_K)),
                  ("frost_t_2m", dict(t_2m=tm + p * WIDTH_K, t_g=tm - 0.2)), ("frost_t_g", dict(t_g=tm + p * WIDTH_K, t_2m=tm - 0.2))]
-        x = 1.6 * p                                              # net = 50 + x, diffuse down 80, diffuse up 30: direct = x
+        x = 0.99 * p                                             # net = 50 + x, diffuse down 80, diffuse up 30: direct = x, norm 99
         rows += [(f"direct{s}", {f"swflxsfc_a{s}": 50.0 + x}) for s in ("", "_os", "_tan_os")]
     n = len(rows)
     a = stat_inputs(c, 43, n)

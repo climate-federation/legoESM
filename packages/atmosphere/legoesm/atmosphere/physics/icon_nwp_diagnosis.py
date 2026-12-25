@@ -26,7 +26,8 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nes
 * ``limiter_rel_width`` (0.01): MIN and MAX with a limit (overlap parameter, calibration, floors, cloud depth, gust limit);
 * ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger of two model values (running extremes, covers).
 
-At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  Level searches: every level's test becomes a weight,
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  A relative band is empty where all its terms are 0
+(no rain so far, night): an isolated kink there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight,
 the weights run through ICON's search, and the result is the mean of the per-level answers; one level counts outside the bands.
 
 KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosphere/icon_nwp_diagnosis_smooth_gaps.json``.  Largest gaps
@@ -39,9 +40,9 @@ on the banked columns, which include columns built inside each band (switch by s
   height: it stands exactly where ICON writes it, so the output still jumps there;
 * boundary-layer height 15 m (one layer of the designed grid);
 * modified cloud cover 0.47: a cloud with cover 0.49 ... 0.5 counts in part as significant.  Cloud covers 0.003, cloud depth 0.0025;
-* gust 0.33 m/s, extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
-* freezing rain 1.6 kg/m^2 of one 300 s step at 3e-3 kg/m^2/s: all of it is counted in part within 0.1 K of ICON's limits;
-* direct shortwave: at most 4/27 % of the sum of its three terms (0.23 W/m^2 for 50, 80 and 30 W/m^2).
+* gust 0.25 % where it is within 1 % of its limit (0.33 m/s at 130 m/s), extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
+* freezing rain: up to all the rain of the step, which counts in part within 0.1 K of ICON's limits;
+* direct shortwave: at most 4/27 % of the norm of its three terms (0.14 W/m^2 for 50, 80 and 30 W/m^2).
 
 Invariants.  Covers stay in [0, 1] and a running extreme between its old value and ICON's.  Diffuse + direct = global shortwave holds at
 every width.  Not smoothed, because they do not depend on the traced state: tests on time, on heights and on level indices, the
@@ -268,7 +269,8 @@ def _min(sw, a, b):
 
 def _larger(sw, old, new):
     """MAX of two model values.  Smooth: ``old`` plus the C1 positive part of ``new - old``, so never above MAX and never below
-    ``old``: a running maximum neither creeps nor sinks, and a cover does not exceed 1.  0 and 0: ``new``, as ICON."""
+    ``old``: a running maximum neither creeps nor sinks, and a cover does not exceed 1.  0 and 0 (no rain so far): the band is empty,
+    ``new`` with derivative 1 as in ICON, an isolated kink."""
     width = sw.w["positive_part_rel_width"]
     if width == 0:
         return fmax_gf10(old, new)
@@ -332,8 +334,9 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
 
     def direct(net, diffuse_up):
         """Direct downward shortwave from the net flux and the two diffuse ones."""
-        x = out[net] - out["asodifd_s"] + out[diffuse_up]
-        return clip_q(sw, fmax_gf10(x, 0.0), x, jnp.abs(out[net]) + jnp.abs(out["asodifd_s"]) + jnp.abs(out[diffuse_up]))
+        terms = out[net], out["asodifd_s"], out[diffuse_up]
+        x = terms[0] - terms[1] + terms[2]
+        return clip_q(sw, fmax_gf10(x, 0.0), x, safe_sqrt_nan(sum(t * t for t in terms)))     # a norm: smooth where one term is 0
 
     if setup.turb:                                     # extremes over the surface tiles
         width = sw.w["temperature_width_K"]            # smooth: never beyond ICON's extreme nor inside the old one, as _larger
@@ -564,8 +567,8 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
         return jnp.where(some, stable_div(height, jnp.where(some, share, 1.0)), _UNDEF)
     none = z_ifc[:, -1]
     if cfg.itype_hzerocl == 3:
-        z_low, below = z_mc[:, -1], (_TMELT - temp[:, -1]) / constants.dtdz_standardatm_icon
-        none = clip_q(sw, fmax_gf10(z_low + below, 0.0), z_low + below, jnp.abs(z_low) + jnp.abs(below))
+        x = z_mc[:, -1] + (_TMELT - temp[:, -1]) / constants.dtdz_standardatm_icon
+        none = fmax_gf10(x, 0.0) if width == 0 else positive_part_rel(x, 1.0, width / -constants.dtdz_standardatm_icon)
     return height + (frozen + warm) * none
 
 
