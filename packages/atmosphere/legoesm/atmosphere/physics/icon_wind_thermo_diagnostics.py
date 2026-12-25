@@ -73,6 +73,47 @@ from legoesm.core.smooth import (
 
 from legoesm import constants
 
+__physics_contract__ = {
+    "summary": (
+        "ICON output diagnostics of a column: pressure velocity, lightning potential index, ceiling, height of shallow convection, "
+        "updraft helicity, low-level vorticity and largest w of a cell track, sunshine and updraft duration, wind shear, lapse rate, "
+        "storm-relative helicity, visibility, inversion height"
+    ),
+    "inputs": {
+        "z_ifc": "m above sea level (half levels)", "z_mc": "m above sea level (full levels)", "z_sfc": "m above sea level", "dz": "m",
+        "temp": "K", "pres": "Pa", "p_lowest": "Pa", "exner": "1", "theta_v": "K", "rho": "kg/m3", "u": "m/s", "v": "m/s", "wind": "m/s",
+        "w": "m/s (half levels)", "vor": "1/s", "qv": "kg/kg", "qc": "kg/kg", "qr": "kg/kg", "qi": "kg/kg", "qs": "kg/kg",
+        "qg": "kg/kg", "qh": "kg/kg", "qgl": "kg/kg", "qhl": "kg/kg", "qc_grid": "kg/kg", "qi_grid": "kg/kg",
+        "clc": "1 (cloud cover 0..1)", "updraft_fraction": "1", "cosmu0": "1 (cosine of the solar zenith angle)",
+        "sw_net_sfc": "W/m2", "sw_up_sfc": "W/m2", "sw_down_diffuse_sfc": "W/m2", "twater": "kg/m2", "dt": "s",
+        "solar_constant": "W/m2", "threshold": "W/m2", "threshold_width": "W/m2", "heights": "m above ground", "z_top": "m above ground",
+        "p_upper": "Pa", "p_lower": "Pa", "kstart": "1 (0-based level index)", "k950": "1 (0-based level index)",
+        "uh_max": "m2/s2", "vorw_ctmax": "1/s", "w_ctmax": "m/s", "dursun": "s", "dursun_m": "s", "dursun_r": "percent", "wdur": "s",
+    },
+    "outputs": {
+        "omega": "Pa/s", "lpi": "J/kg", "updraft": "1 (bool, or weight 0..1)", "ceiling": "m above sea level",
+        "shallow_convection_height": "m above sea level", "uh_max": "m2/s2", "vorw_ctmax": "1/s", "w_ctmax": "m/s", "wdur": "s",
+        "dursun": "s", "dursun_m": "s", "dursun_r": "percent", "wind_shear": "m/s", "lapse_rate": "K/m", "srh": "m2/s2",
+        "visibility": "m", "inversion_height": "m above sea level", "entrainment_zone_base": "m above sea level",
+    },
+    "sign_convention": (
+        "index 0 is the model top, heights and w positive upward, omega positive downward; lapse rate = dT/dz (negative where the air "
+        "cools with height); vorticity positive cyclonic on the northern hemisphere; net and diffuse shortwave positive downward, "
+        "reflected shortwave positive upward; -99.99 = no inversion"
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public mo_opt_nwp_diagnostics.f90; Lynn and Yair (2010), Prediction of lightning flash density with the "
+        "WRF model; Bunkers et al. (2000), Predicting Supercell Motion Using a New Hodograph Technique; Allen et al. (2006), "
+        "clear-sky irradiance"
+    ),
+    "idealized_test": (
+        "closed forms in tests/atmosphere/test_icon_wind_thermo_diag_oracle.py: straight shear has the helicity 7.5 m/s times the wind "
+        "difference, fully charged water the index w squared, a constant temperature gradient its own lapse rate"
+    ),
+}
+
 # --- thermodynamic constants (mo_physical_constants.f90) ---
 _GRAV = constants.g_icon
 _TMELT = constants.T_freeze
