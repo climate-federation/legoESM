@@ -293,14 +293,18 @@ def test_the_field_sets_the_width(name, table, bank):
 
 @pytest.mark.parametrize("name", HEIGHT_CLIPS)
 def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
-    """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1.  The hard slope
-    is not finite at the clip, finite inside the band, and 0 at the clip once this exponent is 3 for every plume."""
-    def slope(config, x=0.0, table=table, jacobian=jax.jacrev):
-        return float(jacobian(_probe(name, table, bank, config))(x))
-    exponent = "beta_a" if name.startswith("sea_level") else "beta_b"
-    assert not np.isfinite(slope(HARD)) and np.isfinite(slope(HARD, 0.3))
-    assert slope(HARD, table=table._replace(**{exponent: jnp.full(9, 4.0)})) == 0.0
-    assert np.isfinite(slope(DEFAULT)) and np.isfinite(slope(DEFAULT, jacobian=jax.jacfwd))
+    """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1.  With the
+    table's exponent for plume 4 (below 1) and 3 for the others the hard slope is infinite at the clip and finite inside
+    the band; with 3 for plume 4 too it is 0 at the clip.  (One plume only: in reverse mode the infinite slope of a
+    plume that the output does not see, times 0, is a NaN.)"""
+    beta = "beta_a" if name.startswith("sea_level") else "beta_b"
+    regular, betas = jnp.full(9, 4.0), getattr(table, beta)
+    one = regular.at[3].set(betas[3])
+
+    def slope(betas, config=HARD, x=0.0, jacobian=jax.jacrev):
+        return float(jacobian(_probe(name, table._replace(**{beta: betas}), bank, config))(x))
+    assert slope(one) == np.inf and np.isfinite(slope(one, x=0.3)) and slope(regular) == 0.0
+    assert np.isfinite(slope(betas, DEFAULT)) and np.isfinite(slope(betas, DEFAULT, jacobian=jax.jacfwd))
 
 
 @pytest.mark.parametrize("variant", ["nwp", "aes", "droplet_factor"])
