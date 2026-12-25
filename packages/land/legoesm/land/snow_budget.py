@@ -18,6 +18,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.thermo import latent_heat_fusion
 
 # Degree-day-style snow melt rate default [kg/m2/s/K] (scheme default).  Used as
 # ``rate*dt`` subtracted from SWE in kg/m2, so its unit is kg/m2 per second per kelvin
@@ -88,7 +89,7 @@ def update_snow(
         # Only melt when T_sfc >= T_snow_melt AND Q_net > 0
         above_freezing = T_sfc >= T_snow_melt
         # Melt at T_freeze uses L_f(T_freeze) == L_f (kg/m²).
-        energy_melt = jnp.maximum(Q_net * dt / constants.L_f, 0.0)  # latent-ok: deferred #2973
+        energy_melt = jnp.maximum(Q_net * dt / latent_heat_fusion(constants.T_freeze), 0.0)
         snow_melt = jnp.where(above_freezing, energy_melt, 0.0)
         snow_melt = jnp.minimum(snow_melt, snow_available)
     else:
