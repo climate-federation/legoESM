@@ -41,8 +41,8 @@ over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps o
 * ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
   5.0 J/kg, 19 J/kg if it is the only one; at the limit itself the whole share of the level.
 * ``comparison_rel_width`` = 0.01.
-  Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's height for "no ceiling"; 3.2 km (10.4 km
-  one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is up to 2 % larger in magnitude than the
+  Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's height for "no ceiling"; 3.2 km
+  (10.4 km one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is up to 2 % larger in magnitude than the
   old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration of 94 s where ICON has 0.  Updraft of 0.49 to
   0.5 m/s: 0.05 J/kg; 0.49 to 0.5 of the neighbours with an updraft: 4.8 J/kg.  Humidity fit: 56 m at 40 %, 570 m at 99 %.
   Net shortwave of 1.00e-4 to 1.02e-4 W/m2: 16 s of clear-sky sunshine per step of 20 s; the relative sunshine is up to 55 points off
@@ -50,18 +50,19 @@ over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps o
   (nearly all of it) where both pressures are close to that of the third-lowest level.  A weak inversion below a strong one: the
   mean of both heights, 630 m.
 * ``limiter_rel_width`` = 0.01.  Visibility 420 m (nearly equal humidities on two levels, saturation, the cap of 90 km), lightning
-  index 0.7 J/kg, largest w 0.09 m/s, relative sunshine 0.15 points, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
-* ``presence_width`` = 1e-9 kg/kg.  Traces of hydrometeors below it dim less: 5 m of visibility.  A water column below 1e-9 of the air
+  index 0.7 J/kg, relative sunshine 0.15 points, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
+* ``presence_width`` = 1e-9.  Traces of hydrometeors below 1e-9 kg/m3 dim less: 5 m of visibility.  A water column below 1e-9 of the air
   mass: 0.1 s of clear-sky sunshine.
-* ``wind_width_m_s`` = 0.01.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the storm moves with the mean
-  wind and a part of the 7.5 m/s to its right, 29 m2/s2; without shear the default is finite, ICON is NaN.
+* ``wind_width_m_s`` = 0.01.  Largest w 1.5 mm/s.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the
+  storm moves with the mean wind and a part of the 7.5 m/s to its right, 29 m2/s2; without shear the default is finite, ICON is NaN.
 
 The updraft flag of :func:`icon_lpi_column` and the mask of :func:`icon_updraft_duration` are bools in the hard form and weights 0..1 at
 the default.  A level where cloud and rain water add up to less than 0 adds nothing to the default lightning index; ICON's can be NaN.
 
 NOT SMOOTH: whether there is an inversion.  -99.99 is a flag and never mixed into a height, so both heights jump where the last candidate
-disappears.  Exact because they do not depend on the model state: tests on heights and on the sun's position, level numbers and type
-of the convection.  ``MAX(ice species, 0)`` in the lightning index is ICON's: at 0 the root that follows has slope 0.
+disappears.  A maximum by magnitude has no derivative at the one point where the new and the stored value are both 0; the one returned
+follows the new value.  Exact because they do not depend on the model state: tests on heights and on the sun's position, level numbers and
+type of the convection.  ``MAX(ice species, 0)`` in the lightning index is ICON's: at 0 the root that follows has slope 0.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/RULES.md``.
 """
@@ -94,6 +95,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     or_,
 )
 from legoesm.core.smooth import (
+    max_c1,
     positive_part_c1,
     positive_part_rel,
     sqrt_rel,
@@ -223,8 +225,9 @@ class IconWindThermoDiagConfig(NamedTuple):
                                          # part of the layer's thickness; first sunshine: of the time step
     limiter_rel_width: float = 0.01      # MAX, MIN and the corners of ICON's ramps: C1 band of this relative width beyond the limit;
                                          # sqrt(a b)/(a+b) in the lightning index: C1 below this value
-    presence_width: float = 1.0e-9       # [kg/kg] hydrometeors in the visibility, water in the clear-sky sun: C1 step above 0
-    wind_width_m_s: float = 0.01         # updraft > 0 in the helicity, wind shear > 0 in the storm motion: C1 over this many m/s
+    presence_width: float = 1.0e-9       # hydrometeors in the visibility [kg/m3], column water of the clear-sky sun [share of the
+                                         # air mass]: C1 step above 0
+    wind_width_m_s: float = 0.01         # w > 0 in the helicity, largest w, wind shear > 0 in the storm motion: C1 over this many m/s
 
 
 WIND_THERMO_DIAG_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "limiter_rel_width", "presence_width",
@@ -279,7 +282,7 @@ def _ramp(sw, hard, x):
 
 
 def _present(sw, x, unit, exponent=None):
-    """``x``, or ``x**exponent``, for ``x >= 0``.  Smooth form: times a step over ``0 < x < presence_width * unit``, so that the slope
+    """``x``, or ``x**exponent``, for ``x >= 0``.  Smooth form: times a step over ``0 < x < presence_width * unit``, so the slope
     at 0 is 0 instead of infinite (``exponent < 1``) or one-sided."""
     if sw.w["presence_width"] == 0:
         return x if exponent is None else _pow(x, exponent)
@@ -364,7 +367,8 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
             return jnp.sqrt(a * b) / total
         share = stable_div(a, total) * stable_div(b, total)
         plain = (share >= root_width) & (a * b > 0.0)
-        return jnp.where(plain, jnp.sqrt(jnp.where(plain, a * b, 1.0)) / total, sqrt_rel(share, 1.0, root_width))
+        root = jnp.sqrt(jnp.where(plain, a * b, 1.0)) / jnp.where(plain, total, 1.0)
+        return jnp.where(plain, root, sqrt_rel(share, 1.0, root_width))
 
     charge = 2.0 * overlap(q_liquid, q_g * (overlap(q_i, q_g) + overlap(q_s, q_g)))
     ramp = (q_g - _LPI_QG_LOW) * (1.0 / (_LPI_QG_HIGH - _LPI_QG_LOW))
@@ -380,7 +384,7 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
 def icon_lpi_environment(lpi, updraft_fraction, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """The index of cells in growing storms: 0 where less than half of the neighbouring cells have an updraft.
     ``updraft_fraction``: mean of the second result of :func:`icon_lpi_column` over the neighbourhood."""
-    growing = _switches(config).le("comparison_rel_width", ~(updraft_fraction < _LPI_FRACTION_MIN),
+    growing = _switches(config).le("comparison_rel_width", jnp.logical_not(updraft_fraction < _LPI_FRACTION_MIN),
                                    _LPI_FRACTION_MIN - updraft_fraction, _LPI_FRACTION_MIN + updraft_fraction)
     return if_(growing, lpi, 0.0)
 
@@ -412,7 +416,7 @@ def _accumulated_cover(sw, clc, z_mc):
         total = a * largest + (1.0 - a) * random
         return total, total
 
-    lowest = fmax_gf10(clc[..., -1], 0.0)                  # a cover is not negative: no switch
+    lowest = _max(sw, fmax_gf10(clc[..., -1], 0.0), 0.0, clc[..., -1])         # a cover is not negative; slope 1 at 0
     _, above = jax.lax.scan(add_layer, lowest, (jnp.moveaxis(clc[..., :-1], -1, 0), jnp.moveaxis(alpha, -1, 0)), reverse=True)
     return jnp.concatenate([jnp.moveaxis(above, 0, -1), lowest[..., None]], axis=-1)
 
@@ -448,11 +452,11 @@ def icon_vorticity_ctmax(z_ifc, vor, vorw_ctmax, config: IconWindThermoDiagConfi
 
 def icon_w_ctmax(z_mc, w, w_ctmax, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Largest w [m/s] at the upper edges of the layers whose centre is not above 10 km (sea level), or ``w_ctmax``."""
-    sw = _switches(config)
+    width = _switches(config).w["wind_width_m_s"]
 
     def larger(old, level):
         low, w_k = level
-        return jnp.where(low, _max(sw, fmax_gf10(old, w_k), old, w_k), old), None
+        return jnp.where(low, fmax_gf10(old, w_k) if width == 0 else max_c1(w_k, old, 1.0 / width), old), None
 
     first = jnp.broadcast_to(jnp.asarray(w_ctmax, w.dtype), w.shape[:-1])
     return jax.lax.scan(larger, first, (jnp.moveaxis(z_mc <= _W_CTMAX_TOP, -1, 0), jnp.moveaxis(w[..., :-1], -1, 0)))[0]
@@ -679,7 +683,8 @@ def icon_inversion_height(z_mc, z_ifc, qc, temp, exner, kstart: int, config: Ico
     Arrays ``(ncol, nlev)`` with at least four levels, ``kstart`` at most ``nlev - 4``; ``qc`` is the grid-scale cloud water."""
     _switches(config)
     search = IconNwpUtilPhysConfig(**{**ICON_NWP_UTIL_PHYS_HARD_LIMIT, "comparison_rel_width": config.comparison_rel_width})
-    inversion, base = inversion_level_weights(search, z_mc, z_ifc[..., -1], qc, temp, exner, jktop=kstart + 1, inversion_only=True)
+    inversion, base = inversion_level_weights(search, z_mc, z_ifc[..., -1], qc, temp, exner, jktop=kstart + 1, inversion_only=True,
+                                              exact_heights=True)
     inversion = inversion.at[..., -1].set(0.0)             # there: the weight that no inversion was found
     found = jnp.sum(inversion, axis=-1)
     return tuple(jnp.where(found > 0.0, jnp.sum(weight * z_ifc[..., :-1], axis=-1) / jnp.where(found > 0.0, found, 1.0), NO_INVERSION)

@@ -416,7 +416,7 @@ def smooth_bands(icon):
         add(tag("larger of two covers"), clc=[(8, above(cover, part)), (9, cover)])
         # cell tracks
         add(tag("incoming maximum"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, 5.0) for j in range(6, 16)])
-        add(tag("largest w"), w=[(6, 5.0), (9, above(5.0, part))])
+        add(tag("largest w"), w=[(6, 5.0), (9, 5.0 + BAND_WIND * part)])
         add(tag("weak updraft"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, BAND_WIND * part) for j in range(6, 17)])
         add(tag("updraft of 10 m/s"), w=(8, below(10.0, part)))
         add(tag("longest duration"), inc_wup_mask=(None, 1), neighbor_idx=(None, len(col) + 2))

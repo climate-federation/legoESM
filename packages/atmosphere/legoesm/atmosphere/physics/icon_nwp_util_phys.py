@@ -467,7 +467,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
 
 # ---------------------------------------------------------------- inversion height
 def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner, *, jktop: int = 1,
-                            jkbot: int | None = None, inversion_only: bool = False):
+                            jkbot: int | None = None, inversion_only: bool = False, exact_heights: bool = False):
     """Differentiable :func:`inversion_height_index`: weights ``(w_inversion, w_ent_zone)``
     [ncol, nlev], each summing to 1 over the levels, ``sum(w * field)`` = the field at the
     inversion.  Weight on level ``jkbot`` = "none found" (ICON's sentinel index).
@@ -480,7 +480,8 @@ def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner,
     weights are one-hot at ICON's indices.
 
     ``inversion_only``: ``w_ent_zone`` counts only searches that end at an inversion.  It then sums to
-    the weight that there is one, and level ``jkbot`` holds the base that never moved."""
+    the weight that there is one, and level ``jkbot`` holds the base that never moved.
+    ``exact_heights``: the two limits of the height (fixed fields in ICON) are tests, not steps."""
     nlev = z.shape[1]
     jkbot = nlev if jkbot is None else jkbot
     if not 1 <= jktop <= jkbot - 3 <= nlev - 3:
@@ -494,6 +495,8 @@ def inversion_level_weights(cfg: IconNwpUtilPhysConfig, z, zsurf, qc, te, exner,
     zs = zsurf[:, None]
 
     def higher(zz, lim):
+        if exact_heights:
+            return zz > lim + zs
         return sw.gt("comparison_rel_width", zz > lim + zs, zz - (lim + zs), jnp.abs(zz - zs) + lim)
     w = lambda x: as_weight(x, z.dtype)  # noqa: E731
     cand = w(and_(sw.cgt(d2 > _LAPSE_LIM, d2, _LAPSE_LIM), higher(z[:, below], _ZMIN_INV)))

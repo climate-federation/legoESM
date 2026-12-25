@@ -64,7 +64,7 @@ SWITCHES = {
     "overlap of two layers": (L, "ceiling"),
     "larger of two covers": (L, "ceiling"),
     "incoming maximum": (C, "uh_max vorw_ctmax"),
-    "largest w": (L, "w_ctmax"),
+    "largest w": (W, "w_ctmax"),
     "weak updraft": (W, "uh_max"),
     "updraft of 10 m/s": (C, "wdur wup_mask"),
     "longest duration": (L, "wdur"),
@@ -113,12 +113,12 @@ def _columns(switch):
 
 
 @functools.cache
-def _routine(case, name, fixed=(), **widths):
+def _routine(case, name, fixed=(), dtype=float, **widths):
     """``f(relative changes of the floating-point inputs) -> {output: array}``, jitted; its gradient of ``sum(seed * output)``; zero
     changes.  Inputs named in ``fixed`` do not change."""
     fx = CASES[case]
     (names, fn, args), = [r for r in port.routines(fx, **widths) if name in r[0]]
-    inputs, args = args.split(), [jnp.asarray(fx[k]) for k in args.split()]
+    inputs, args = args.split(), [jnp.asarray(fx[k], dtype if fx[k].dtype.kind == "f" else None) for k in args.split()]
     state = [i for i, a in enumerate(args) if jnp.issubdtype(a.dtype, jnp.floating) and inputs[i] not in fixed]
 
     @jax.jit
@@ -216,10 +216,10 @@ def test_gradient_through_every_switch(switch):
         for i in cols:
             slope, without = (_relative_slope("smooth_bands", name, i, **{**sg.DEFAULT, field: width})
                               for width in (sg.DEFAULT[field], 0.0))
-            size = np.linalg.norm(slope)
+            size, usable = np.linalg.norm(slope), np.isfinite(without)       # without a width: roots and powers of an absent species
             assert np.isfinite(size) and size > 0.0, (BANDS[i], name)
             # the band itself carries derivative
-            assert not np.isfinite(without).all() or np.linalg.norm(slope - without) > 1e-6 * size, (BANDS[i], name)
+            assert np.linalg.norm(np.where(usable, slope - np.where(usable, without, 0.0), 0.0)) > 1e-6 * size, (BANDS[i], name)
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -234,6 +234,18 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case):
             # the sunshine ramp of 0.01 W/m2 enlarges the round-off of an irradiance of 120 W/m2
             np.testing.assert_allclose(np.asarray(x), np.asarray(eager[k]), rtol=1e-11 if k.startswith("dursun") else 1e-12, atol=1e-14,
                                        err_msg=k)
+
+
+@pytest.mark.parametrize("case", ["calm_wind", "smooth_bands"])
+def test_default_gradient_is_finite_in_single_precision(case):
+    """Bands, denominators and floors stay representable in float32, the precision of most model runs."""
+    for names, _, _ in port.routines(CASES[case], **sg.DEFAULT):
+        f, grad, u0 = _routine(case, names[0], dtype=jnp.float32, **sg.DEFAULT)
+        for k, x in f(u0).items():
+            seed = jnp.where(jnp.isfinite(x), 1.0, 0.0).astype(x.dtype)
+            assert x.dtype == jnp.float32 or k in ("lpi_env", "srh"), k
+            assert k == "omega_sub" or np.isfinite(x).all(), k
+            assert all(np.isfinite(g).all() for g in grad(u0, k, seed)), k
 
 
 def test_smooth_logic_is_icons_outside_the_bands(icon_gaps):
@@ -284,6 +296,39 @@ def test_first_value_of_a_maximum_grows_with_slope_one():
         assert jax.value_and_grad(lambda x: wt._max(sw, None, jnp.zeros(()), x))(abs(new)) == (abs(new), 1.0)
 
 
+def test_largest_w_after_a_reset_has_no_corner():
+    """Stored value 0, one level whose w goes through 0: C1 over 1 cm/s."""
+    def largest(x):
+        return wt.icon_w_ctmax(Z, jnp.zeros(25).at[15].set(x), 0.0)
+
+    for x, value, slope in ((-0.02, 0.0, 0.0), (0.0, 0.0, 0.0), (0.003, 0.003 * 0.3 * 1.7, 0.3 * (4.0 - 0.9)), (0.01, 0.01, 1.0),
+                            (5.0, 5.0, 1.0)):
+        np.testing.assert_allclose(jax.value_and_grad(largest)(x), (value, slope), rtol=1e-10, atol=1e-16)
+
+
+def test_slope_at_a_cover_of_zero():
+    """A cover cannot be negative: at 0 the derivative is the one towards positive values, in the lowest layer and in one above it."""
+    config = wt.IconWindThermoDiagConfig(itune_ceiling_diag=2)
+    cover = ZERO.at[8].set(0.505)
+    slope = jax.grad(lambda c: wt.icon_ceiling(c, Z, 0.0, 0, config))(cover)
+    for k in (23, 15):
+        forward = (wt.icon_ceiling(cover.at[k].set(1.0e-8), Z, 0.0, 0, config) - wt.icon_ceiling(cover, Z, 0.0, 0, config)) / 1.0e-8
+        assert abs(forward) > 1.0e3
+        np.testing.assert_allclose(slope[k], forward, rtol=1e-4)
+
+
+def test_heights_of_the_inversion_search_are_exact():
+    """ICON looks above 100 m: an inversion whose lower level lies at 101 m counts fully, although a second one follows above it."""
+    z = jnp.concatenate([301.0 + 200.0 * jnp.arange(12.0, -1.0, -1.0), jnp.array([101.0, 60.0, 20.0])])[None]
+    z_half = jnp.concatenate([z[:, :1] + 100.0, 0.5 * (z[:, 1:] + z[:, :-1]), 0.0 * z[:, :1]], axis=1)
+    theta, zero, one = 300.0 + 40.0 * (z > 200.0) + 60.0 * (z > 1200.0), 0.0 * z, jnp.ones_like(z)
+    height, base = wt.icon_inversion_height(z, z_half, zero, theta, one, 0)
+    assert height[0] == z_half[0, 13] == 201.0 and base[0] == z_half[0, 15]
+    args = (util.IconNwpUtilPhysConfig(), z, z_half[:, -1], zero, theta, one)
+    np.testing.assert_allclose([util.inversion_level_weights(*args, exact_heights=exact)[0][0, 13] for exact in (True, False)],
+                               [1.0, step(1.0 / 2.01)], rtol=1e-12)
+
+
 def test_traces_fade_with_slope_zero():
     """x**b with b < 1 has an infinite slope at 0."""
     sw = wt._switches(wt.IconWindThermoDiagConfig())
@@ -326,6 +371,7 @@ def test_lightning_index_of_a_partly_counted_layer(part):
     close(lpi, 16.0 * s)
     close(updraft, s)
     close(wt.icon_lpi_environment(7.0, 0.5 * (1.0 - 0.01 * part) / (1.0 + 0.01 * part)), 7.0 * s)
+    assert wt.icon_lpi_environment(7.0, 0.6, HARD) == 7.0 and wt.icon_lpi_environment(7.0, 0.4, HARD) == 0.0
 
 
 def test_negative_liquid_water_adds_no_lightning():
