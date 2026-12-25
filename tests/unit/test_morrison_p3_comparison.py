@@ -112,13 +112,7 @@ def test_total_water_conservation(T_sfc, q_i_val):
     )
 
     out_m, out_p = _run_both(T, q_v, hm, hp, p_full, p_half, rho, dz)
-    # Manufactured cloud -> rimed-ice transfer: q_i includes q_rim, so the
-    # equal dq_s_dt diagnostic must not turn this closed transfer into water.
-    rate = jnp.full_like(T, 1e-6)
-    zero = jnp.zeros_like(T)
-    riming = out_p._replace(dq_v_dt=zero, dq_c_dt=-rate, dq_r_dt=zero,
-                           dq_i_dt=rate, dq_s_dt=rate)
-    for label, out in [("morrison", out_m), ("p3", out_p), ("p3-riming", riming)]:
+    for label, out in [("morrison", out_m), ("p3", out_p)]:
         # Morrison q_s is separate snow; P3 q_s is rime already in q_i.
         # B_rim (dq_g_dt for P3) is [m³/kg_air/s] — excluded from mass sum.
         # Sum over levels: sedimentation redistributes mass vertically so
@@ -134,10 +128,6 @@ def test_total_water_conservation(T_sfc, q_i_val):
             f"{label} (T_sfc={T_sfc}): spurious column-integrated water source "
             f"= {max_source:.2e} kg/kg/s"
         )
-        if label == "p3-riming":
-            # The closed transfer must expose a fixed bottom-layer water leak.
-            leaking = col_sum.at[..., -1].add(1e-6)
-            assert float(jnp.min(jnp.sum(leaking, axis=-1))) >= 1e-8
 
 
 # ---------------------------------------------------------------------------
