@@ -43,7 +43,9 @@ O1. `mo_sppt_core.f90`, `mo_sppt_config.f90`, `mo_sppt_types.f90`, `mo_fortran_t
 O2. The taper is read from `configure_sppt` run on one domain with one cell. The product `r taper` is read from `time_interpol_rn` at the moment when its time weight is exactly 1 (elapsed time = `hinc_rn`, both patterns
 equal to r), so that the interpolation in time, which is not ported, changes nothing: `1 r + 0 r = r` for every finite r, minus zero included (rule T3).
 O3. Builds, gfortran 10.2: `oracle` (`-O0 -ffp-contract=off`, banked); controls that must give identical bytes on the same inputs: `r8` (`-fdefault-real-8`), `cov` (`--coverage`), `chk` (`-fcheck=all`),
-`ini0` and `ini999` (local variables preset to 0, or to 999 and infinity: no banked case reads a variable that ICON never set).
+`ini0` and `ini999` (local variables preset to 0, or to 999 and infinity: no banked result
+depends on a variable that ICON never set). The `r8` library is the same file as the `oracle` library: ICON's code here holds no default-kind literal or variable, so this control says that and no more; a planted function with one shows that the flag
+would change the code.
 
     sbatch -o <log> --export=ALL,WT=<job worktree>,EXPECT_SHA=$(git -C <job worktree> rev-parse HEAD) scripts/cluster/icon_physics/build_run_sppt_core_oracle.sbatch
 
@@ -57,13 +59,13 @@ the graupel fields without graupel). Order of the last axis: `fast` T u v qv qc 
 |---|---|
 | `taper_ch1`, `taper_high_top` | 80 levels to 22 km (levels and top of ICON's `run/exp.mch_icon-ch1`), 90 levels to 75 km |
 | `taper_edge_below`, `taper_edge_above` | a half level next to 50 hPa and one next to 100 hPa: the two tables differ by one double in those two heights and get other levels k50 and k100 |
-| `taper_no_ramp`, `taper_one_layer` | k100 = k50 + 1 (no level between 0 and 1); k100 = k50 (the shared level is set to 0 first and then to 1) |
+| `taper_no_ramp`, `taper_one_layer`, `taper_all_ones` | k100 = k50 + 1 (no level between 0 and 1); k100 = k50 (the shared level is set to 0 first and then to 1), once as the second and once as the first level |
 | `taper_rn` | r in 24 columns, with 0, -0, 1e-280, times a taper with zeros, ones and values between |
 | `calc_tend`, `calc_tend_third` | temperatures and water amounts, dt = 20 and 1/3 s; equal states; minus zero |
 | `pert_graupel{0,1}_detrain{0,1}` | the four combinations of the two switches, 20 levels |
 | `apply_graupel1_kstart1`, `apply_graupel0_kstart7` | update and clip, dt = 20 and 90 s |
 | `chain`, `chain_graupel0_detrain0` | taper, r taper, fast tendencies, perturbation, update in ICON's order (mo_nh_interface_nwp.f90:1495-1516, 2603, 2698) from two states, 30 levels, dt = 20 and 1/3 s; the second adds water in the last level only |
-| `calc_tend_subnormal`, `pert_subnormal`, `apply_subnormal` | the cases with numbers below 2.2e-308. XLA on x86 treats those as zero, so the port cannot match there; the writer refuses such numbers in every other case |
+| `calc_tend_subnormal`, `pert_subnormal`, `apply_subnormal` | the cases with numbers below 2.2e-308, which XLA on x86 treats as zero. They hold ICON's results twice: `out_*` as compiled, `flushed_*` with the processor set to do as XLA does; the port is to be compared with the second, by bytes. In every other case the writer refuses such numbers and requires that the processor mode changes nothing |
 
 Edge columns of the `pert` cases: column 8 has r = 0, -0, -1, 1, -0.5, 0.6, -0.6, 1e-280, -1e-280, 1.25e-281, 2^-53, -2^-53, -2, 0.8, -0.8, 3; column 9 only zero and minus-zero tendencies; 10 and 11 tendencies times 1e-280 and 1e12;
 12 no fast, 13 no convective tendencies; 14 the convective part cancels the fast one. Of the `apply` cases: column 8 sums that are exactly zero; 9 minus zeros; 10 negative tracers without increment; 11 times 1e-280; 12 increments a thousand
@@ -129,7 +131,7 @@ Remarks on the harness that came with the votes, and what was done:
 | codex | RISK: nothing showed that ICON decides differently on the two sides of 50 and 100 hPa | fixed: `selftest` requires (3, 5) against (2, 4) levels above the two pressures |
 | codex | RISK: for k50 = k100 the level gets 1 | stated in T8; case `taper_one_layer` |
 | GLM | BUG: the time weight of 1 is not established, dates uninitialised | refuted: the stub's dates start at 0 and the wrapper sets the other one; `selftest` shows `rn_3d = rn taper` to the bit |
-| GLM | RISK: h_scal, t0sl, delta_t are not handed out | they are local PARAMETERs of `configure_sppt` (:119-121) and cannot be; the port copies the literals and the seven tapers in the bank test them |
+| GLM | RISK: h_scal, t0sl, delta_t are not handed out | they are local PARAMETERs of `configure_sppt` (:119-121) and cannot be; the port copies the literals and the eight tapers in the bank test them |
 | GLM | RISK: `apply_tend` gets a 1x1x1 dummy for the pattern and the fast tendencies | the source is pinned by hash and reads neither; `chk` (array bounds) is bitwise |
 | GLM | RISK: `configure_sppt` may keep state between calls | refuted: the tables in the opposite order give the same bytes (`selftest`) |
 | GLM | RISK: `start_block` must be allocated | it has fixed bounds in the stub |

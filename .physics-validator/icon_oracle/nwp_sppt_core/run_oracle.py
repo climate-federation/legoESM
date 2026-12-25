@@ -11,7 +11,8 @@ scripts/cluster/icon_physics/build_run_sppt_core_oracle.sbatch; RULES.md in this
 
 Arrays in the bank are [column, level(, field)], level 0 = model top.  Order of the last axis: ``fast`` T u v qv qc qi qr qs qg;
 ``conv`` qv qc qi qr qs; ``incr`` qv qc qi qr qs qg; ``tracer`` qv qc qi qr qs (qg) then two tracers that are not water.
-``set_active`` marks the columns ICON treats (the others are its lateral boundary zone).  Outputs start as NaN, so a value ICON
+``flushed_*`` (the *_subnormal cases) are ICON's results with the
+processor set to treat subnormal numbers as zero, as XLA does.  ``set_active`` marks the columns ICON treats (the others are its lateral boundary zone).  Outputs start as NaN, so a value ICON
 never writes stays NaN.  Verdict lines start with RESULT.  Bitwise = identical bytes."""
 import ctypes as C
 import math
@@ -36,6 +37,17 @@ def load(path):
     if lib.oracle_init(*map(C.byref, c)) != 0:
         raise SystemExit("wp is not c_double")
     return lib, tuple(x.value for x in c)
+
+
+def flush_subnormals(on):
+    """Processor mode of XLA on x86: numbers below 2.2e-308 count as zero, as operands and as results.  Set through glibc, then measured."""
+    libm, env = C.CDLL("libm.so.6"), (C.c_uint32 * 8)()          # fenv_t: 28 bytes x87, then MXCSR
+    libm.fegetenv(env)
+    env[7] = env[7] | 0x8040 if on else env[7] & ~0x8040
+    libm.fesetenv(env)
+    x = np.array([3e-308, 1e-309])
+    if ((x * np.array([0.5, 1e9])) == 0.0).tolist() != [on, on]:
+        raise SystemExit("the processor mode was not set")
 
 
 def ptr(a):
@@ -138,6 +150,7 @@ def height_tables(const):
         "taper_edge_below": np.array([24000.0, 22000.0, hi50, 19000.0, 18000.0, hi100] + low),
         "taper_edge_above": np.array([24000.0, 22000.0, lo50, 19000.0, 18000.0, lo100] + low),
         "taper_no_ramp": np.array([26000.0, 21500.0, 18000.0, 14000.0, 10000.0, 5000.0, 1000.0, 0.0]),   # k100 = k50 + 1
+        "taper_all_ones": np.array([23000.0, 14000.0, 7000.0, 2000.0, 500.0, 0.0]),                      # k100 = k50 = the first level
         "taper_one_layer": np.array([30000.0, 23000.0, 14000.0, 7000.0, 2000.0, 500.0, 0.0]),            # k100 = k50
     }
 
@@ -255,7 +268,8 @@ def run_case(lib, name, fx):
         return apply_tend(lib, fx)
     tap = taper(lib, fx["height"])
     dt = float(fx["dt"])
-    fast = [calc_tend(lib, fx["temp"], fx["temp_now"], dt), fx["ddt_u_turb"], fx["ddt_v_turb"]]
+    # u and v: ICON copies the turbulence tendency inside the index range only (mo_nh_interface_nwp.f90:1499-1505)
+    fast = [calc_tend(lib, fx["temp"], fx["temp_now"], dt)] + [np.where(ACTIVE[:, None], fx[k], np.nan) for k in ("ddt_u_turb", "ddt_v_turb")]
     fast += [calc_tend(lib, fx["tracer"][..., n], fx["tracer_now"][..., n], dt) for n in range(5 + int(fx["graupel"]))]
     fast += [np.full_like(fast[0], np.nan)] * (9 - len(fast))                   # no graupel: ICON has no such tendency
     mid = {"taper": tap, "rn_3d": taper_rn(lib, fx["rn"], tap), "fast": np.stack(fast, axis=-1)}
@@ -291,13 +305,18 @@ def fixtures_mode(lib_path, out_dir, bank=None):
             for k, last in (("incr", 5), ("fast", 8)):
                 if k in out and not int(fx["graupel"]):
                     written[k][..., last] = False
-            if "fast" in out:
-                written["fast"][..., 1:3] = True                 # u and v: the turbulence tendency, an input
         for k, v in out.items():                                 # finite where ICON writes, still NaN everywhere else
             if not (np.isfinite(v) == written[k]).all() or not np.isnan(v[~written[k]]).all():
                 raise SystemExit(f"case {name}: {k} is not finite, or written where ICON writes nothing")
             if k.startswith("ddt_") and not np.array_equal(v[~ACTIVE], fx[k][~ACTIVE]):
                 raise SystemExit(f"case {name}: {k} changed outside the index range")
+        flush_subnormals(True)
+        flushed = run_case(lib, name, fx)
+        flush_subnormals(False)
+        if name.endswith("_subnormal"):
+            arrs |= {"flushed_" + k: v for k, v in flushed.items()}
+        elif any(v.tobytes() != flushed[k].tobytes() for k, v in out.items()):
+            raise SystemExit(f"case {name}: a subnormal intermediate number matters")
         low = sum(int(((np.abs(v) < np.finfo(float).tiny) & (v != 0)).sum()) for v in arrs.values() if v.dtype == np.float64)
         if (low > 0) != name.endswith("_subnormal"):
             raise SystemExit(f"case {name}: {low} subnormal numbers")
