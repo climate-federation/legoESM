@@ -16,7 +16,7 @@ DAYS = pd.date_range("2020-12-29", "2021-01-02")
 # MSWEP 1 deg rain [mm] = day factor x (1 + 10 x row + column / 100): every source cell differs. The cells sit on 1 deg cell
 # corners, so each averages 2 rows (sin-latitude weights) x 2 columns: rows 49|50 & cols 279|280, rows 74|75 & cols 69|70
 # (15N 250E = 110W), rows 89|90 & cols 179|180 (0N 0E: ERA5 longitude seam).
-MM = {"2020-12-29": 0.01, "2020-12-30": 0.03}
+MM = {"2020-12-29": 0.01, "2020-12-30": 0.03}  # ratios 3.0 and 3.7 at cells 0 and 1: below the cap
 _S = np.sin(np.deg2rad([[40.125, 40, 39.875], [15.125, 15, 14.875], [0.125, 0, -0.125]]))
 _NORTH = (_S[:, 0] - _S[:, 1]) / (_S[:, 0] - _S[:, 2])
 FIELD = 1 + 10 * (np.array([50, 75, 90]) - _NORTH) + np.array([279.5, 69.5, 179.5]) / 100
@@ -88,6 +88,18 @@ def test_store_totals_and_sources(world):
     np.testing.assert_allclose(p[3:], [[2.5, 4, 0], [3, 4, 0]], rtol=1e-6)         # no January MSWEP day here: ratio 1
     assert g["source"][:].tolist() == [1, 1, 2, 2, 2] and (g["day_status"][:] == 1).all()
     assert g["ratio"].attrs["n_no_era5_rain_but_mswep"] == 1
+
+
+def test_ratio_pools_years_and_is_capped(world, monkeypatch):
+    store = world / "p.zarr"
+    fp.init(store)
+    monkeypatch.setattr(fp, "PERIOD", ("2019-01-01", "2021-01-02"))
+    for y, q, e in ((2019, [10, 60, 0], [1, 1, 0]), (2020, [10, 60, 0], [9, 1, 0])):
+        np.savez(fp.parts_dir(store) / f"{y}.npz", mswep=np.tile(q, (12, 1)), era5=np.tile(e, (12, 1)))
+    np.testing.assert_allclose(fp.run_ratio(store), [[2, 60, 1]] * 12)  # mean of the yearly ratios would be 5.6 at cell 0
+    fp.run_clim(store, 2020)  # 2020-12-31: ERA5 2, 4, 0 mm
+    np.testing.assert_allclose(zarr.open_group(store)["precip"][2], [4, 4 * fp.RATIO_CAP, 0], rtol=1e-6)
+    assert fp.RATIO_CAP == 5
 
 
 def test_lost_ratio_chunk_is_not_zero_rain(world):

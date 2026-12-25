@@ -10,8 +10,8 @@ and every hour returned here is labelled by its interval START.  MSWEP days are 
 scripts/validate/landbench/check_precip_forcing.py).  The label 2024-01-01T00 lives in its own one-hour store (TAIL).
 
 Detail votes (author + codex + GLM, 2026-12-25), unanimous unless noted: daily store + hourly function; uniform hours when
-the ERA5 day total <= 0.05 mm; no cap on the daily ratio; 2020-12-31 by ratio; fetch the last hour (2:1); ratio of sums;
-float32 (MSWEP reaches 2898 mm/d); init, a finished MSWEP year and the ratio refuse to run twice.
+the ERA5 day total <= 0.05 mm; no cap on the daily ratio; 2020-12-31 by ratio; fetch the last hour (2:1); ratio of sums,
+capped at 5 when applied; float32 (MSWEP reaches 2898 mm/d); init, a finished MSWEP year and the ratio refuse to run twice.
 
 MSWEP is taken as published.  180 of 3.0e9 cell-days exceed 600 mm; many have no ERA5 counterpart (2898 mm in the Atacama on
 2002-07-04, ERA5 10 mm) and look like bad gauge corrections.
@@ -46,6 +46,9 @@ UNIT_MM = 0.005          # one int16 step of the ERA5 store's total_precipitatio
 UNIFORM_BELOW_UNITS = 10  # 0.05 mm: at or below this ERA5 day total the hourly fractions are packing noise
 SECONDS_PER_DAY = 86400.0
 FROM_MSWEP, FROM_RATIO = 1, 2
+# Applied ratio <= 5.  Desert months with almost no ERA5 rain reach 9724; ratios of 2000-2014 scored on 2015-2020 monthly
+# totals give land RMSE 42.3 mm uncapped, 29.7 / 29.8 / 29.8 mm at 3 / 5 / 10 (raw ERA5 47.2).
+RATIO_CAP = 5.0
 
 
 def parts_dir(store) -> pathlib.Path:
@@ -189,16 +192,17 @@ def run_ratio(store) -> np.ndarray:
     q, e = (sum(p[k] for p in parts) for k in ("mswep", "era5"))
     r = np.where(e > 0, q / np.where(e > 0, e, 1), 1.0)
     zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,
-                                        attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020",
+                                        attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020, before the cap",
+                                                    "cap_applied_after_mswep_last": RATIO_CAP,
                                                     "n_no_era5_rain": int((e == 0).sum()),
                                                     "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})
     return r
 
 
 def run_clim(store, year) -> None:
-    """Write the days of one year after MSWEP_LAST: ERA5 day total x that month's ratio."""
+    """Write the days of one year after MSWEP_LAST: ERA5 day total x that month's ratio, capped."""
     g = zarr.open_group(store)
-    r = g["ratio"][:]
+    r = np.minimum(g["ratio"][:], RATIO_CAP)
     first = pd.Timestamp(MSWEP_LAST) + pd.Timedelta(days=1)
     days = pd.date_range(max(pd.Timestamp(f"{year}-01-01"), first), min(f"{year}-12-31", PERIOD[1]))
     for m, d in days.groupby(days.month).items():
