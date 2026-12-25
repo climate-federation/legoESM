@@ -275,9 +275,9 @@ Choices made while building: asked with the review (prompt `reviewA1_common.md`;
 | S6 | `thresholds` as first built (A) / move the 10 km level into its layer and put clear-sky irradiances inside the narrow ramp (B) | A, then B | A | B | B |
 | S7 | `MAX`/`MIN` operands from a second object compiled with `-g`, instructions checked to be identical (A) / other (B) | A | A | A | A |
 | S8 | bank inputs and final outputs only (A) / other (B) | A | A | A | A |
-| S9 | at least three columns strictly inside every sunshine ramp; the bank has 3, 5, 3, 5 (A) / other number (B) | A | @G9@ | A | A |
-| S10 | settings of `alt` and the time step 360 s of `free_random` as banked (`set_*`) (A) / change (B) | A | @G10@ | A | A |
-| S11 | inconsistent single-field changes and time steps: documented, not changed (A) / change the fixtures (B) | A | @G11@ | A | A |
+| S9 | at least three columns strictly inside every sunshine ramp; the bank has 3, 5, 3, 5 (A) / other number (B) | A | A | A | A |
+| S10 | settings of `alt` and the time step 360 s of `free_random` as banked (`set_*`) (A) / change (B) | A | A | A | A |
+| S11 | inconsistent single-field changes and time steps: documented, not changed (A) / change the fixtures (B) | A | A | A | A |
 
 ## Review record (stage A)
 
@@ -300,7 +300,7 @@ Round 1, commit 974215c6a6. codex (job 11942636): FIX. GLM (`reviewA1_glm.txt`, 
 | GLM 4: `omega` never runs without its optional levels; `esat_water` guard | refuted: the first of the two calls passes none (`oracle_omega(0, 0)`); the guard is covered by the bank of `nwp_cape_parcel` |
 | GLM 5: `lhave_graupel` true with scheme 2 is impossible | refuted: `CASE (2) ... lhave_graupel = .TRUE.` (`mo_atm_phy_nwp_config.f90:362-364`) |
 | GLM 6, 7: time steps that are not multiples; derived fields not computed again | true and without effect; written under "Fixture design" (vote S11) |
-| GLM 8: `low_ent_zone` might be read before it is written | refuted: it is handed over as NaN and every result is finite |
+| GLM 8: `low_ent_zone` might be read before it is written | refuted by the source: the routine only assigns it (:6377, :6380) |
 
 Round 2, commit 857ba79993. codex (job 11942730, `reviewA2_codex.out`): FIX, four points, all HELD and corrected: rule D22 named the wrong layer for a value exactly on a level (both searches take the
 layer above it); the `r8` gate compared numbers, now whole arrays bitwise; the count of 0 at the edge holds for a limited area only; the sunshine columns are inside and outside the ramps, not on
@@ -308,7 +308,10 @@ their edges.
 
 Round 3, commit b346691234. codex (job 11942845, `reviewA3_codex.out`): "Four documentation defects. No bank or gate changes required"; all four HELD and corrected in this file: `thresholds` columns with a
 storm change several fields; `out_omega_sub` is NaN outside its levels; ICON does combine the fields of vote S11; negative liquid water gives NaN only where the solid factor is positive.
-@GLM3@
+GLM (queue request `nwp_opt_diag_wind_thermo_reviewA_3`, `reviewA3_glm.txt`; it saw a summary of the outcomes, not the files): SHIP, "No open defect meets the bar of a wrong banked reference or a useless gate". It
+called the first argument against its finding 8 weak (finite results do not prove that a field is not read); the table now cites the source.
+
+Round 4, commit fa30925bbd. codex (job 11942854, `reviewA4_codex.out`): the four corrections are right; one point, the number of functions in HANDOFF (fifteen, not fourteen), corrected.
 
 ## OPEN FOR COORDINATOR
 
