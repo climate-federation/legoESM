@@ -418,6 +418,20 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 | 11945651 | 3f26a7e34f | both test files with numpy's AVX-512 loops off | `INDICATOR ... 0.350248`; 182 passed, 1 failed: the new test at 0 compared a slope of -1.3e6 to an absolute 1e-3, corrected to a tolerance relative to the slope |
 | 11945650 | 3f26a7e34f | `--collect-only tests/atmosphere` | `12793/12847 tests collected (54 deselected)`, no error |
 | 11946003 | 6cde5be6ca | the five tests added after the reviews, on the present module and on the one they were written against | each passes on the present one and fails on the old one (582073cc29, 3f26a7e34f, eabd6f3414) |
+| 11946015, 11946016 | 98a32fb04c | both test files | `101 passed`, `83 passed` |
+| 11946017 | 98a32fb04c | tests of `icon_nwp_util_phys` and `param_collector` | `248 passed` |
+| 11946018 | 98a32fb04c | ten rule-check files | `1 failed, 15697 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, see "Rule check that is red here" |
+| 11946019 | 98a32fb04c | `--collect-only tests/atmosphere` | `12794/12848 tests collected (54 deselected)`, no error |
+| 11946020, 11946021 | 98a32fb04c | port against the bank; planted changes | `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []` |
+| 11946022 | 98a32fb04c | both test files with numpy's AVX-512 loops off | `INDICATOR ... 0.350248`, `184 passed` |
+| 11946023 | 98a32fb04c | oracle, against the bank | `BITWISE (588 arrays)`, `ORACLE_JOB_DONE` |
+| 11946236 | c297279173 (origin/main) | `test_no_formula_reimpl.py` | `29 passed` |
+| 11946235 | tree of `git merge-tree` of 98a32fb04c and c297279173, no conflict, not a commit | ten rule-check files, `test_param_collector.py`, `test_icon_wind_thermo_diag_oracle.py` | `15841 passed, 4 skipped`, no failure |
+
+### Rule check that is red here
+
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on this branch for `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`. The branch does not touch them; they are as
+in its merge base c3732e4065. It is NOT red on origin/main any more: 02d0f971c6 (2026-12-24) repaired both files. It goes away when main is merged; stage C may not merge main a second time.
 
 ## UNCOVERED
 
@@ -560,8 +574,8 @@ the code of round 2) and `_3` (`reviewC3_glm.txt`).
 | C29 | concentrations and the condensate without precipitation keep the relative band, a function with slope 0 at 0 follows (A) / absolute (B) | A | A | A | A |
 | C30 | tolerances at 0: 1e-4 (cover), 1e-3 (humidity, duration), steps 1e-8, 1e-9, 1e-6; closed forms of the largest w 1e-10; exact equality for the heights; float32 on two cases (A) / others (B). codex: tolerances as they are, add the overflow case, added | A | A | B | A with codex's case |
 | C31 | band columns of the three at 0.3 and 0.7 of the new bands (A) / others (B) | A | A | A | A |
-
-The tolerance 1e-3 of C30 is taken of the size of the slope, not as an absolute number: the first form failed on the curvature of the band, 8e-6 of the slope.
+| C32 | roots of the LPI from the product of the shares for all shares (A) / other (B); prompt `reviewC4_*.md`, codex job 11946160, GLM request `_4` | A | A | A | A |
+| C33 | the tolerance 1e-3 of C30 is of the size of the slope vector, not of each component: along an argument with slope 0 only the curvature of the band is left, 8e-6 of the slope (A) / other (B) | A | A | A | A |
 
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
@@ -572,6 +586,7 @@ Reviews of the smooth form in this stage (the adversarial review of the final he
 | 2 | codex, job 11945376 | 582073cc29 | FIX | corners at two humidities of 0 and at stored durations of 0; claim on a cover of 1 too broad. All held, all fixed |
 | 3 | codex, job 11945772 | 3f26a7e34f | FIX | float32 overflow in the roots of the LPI at traces of 2e-19. Held; the roots are taken of the shares now |
 | 3 | GLM | 3f26a7e34f, three functions | SHIP | asks that the branch not taken in `positive_part_rel` be safe at 0/0: `core.smooth._unit_ramp` divides only inside the band, and finite gradients at a cover of 0 and without condensate are in the tests |
+| 4 | codex, job 11946160, and GLM | 98a32fb04c, the changes of round 3 | SHIP, SHIP | none |
 
 ## Review record (stage A)
 
@@ -642,7 +657,8 @@ GLM (`reviewB2_glm.txt`; it saw the changed functions but for `icon_visibility`,
 Round 4. codex on commit c1f5008537 (job 11943754, `reviewB4_codex.out`): SHIP. The module, the tests and the comparison script are those of 574e6cd6fb; later commits change this file and the JSON only.
 ## OPEN FOR COORDINATOR
 
-Nothing open. Stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; main was merged once with the coordinator's permission, see "Evidence (stage B)".)
+- May stage D merge origin/main once more? It is 83 commits ahead (c297279173), merges without conflict, and clears the one red rule check.
+- Stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; main was merged once with the coordinator's permission, see "Evidence (stage B)".)
 
 ## HANDOFF
 
@@ -663,5 +679,5 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage D (adversarial review by codex and GLM on the final head, pull request). Red rule checks: only `test_no_canonical_formula_reimpl[exner_potential_temperature]`, whose two files this branch does not touch.
+Next: stage D (adversarial review by codex and GLM on the final head, pull request). One rule check is red on the branch, `test_no_canonical_formula_reimpl[exner_potential_temperature]`; main has repaired it, merging main clears it ("Rule check that is red here").
 Open votes: none.
