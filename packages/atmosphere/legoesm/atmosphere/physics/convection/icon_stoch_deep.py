@@ -201,8 +201,8 @@ class IconStochDeepOutput(NamedTuple):
     cloud_number: jax.Array       # [1/m2] new state (pclnum_d)
     cloud_mass_flux: jax.Array    # [kg/m2/s] new state (pclmf_d)
     mass_flux: jax.Array          # [kg/m2/s] perturbed cloud-base mass flux (mfp); 0 where not deep
-    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 where not deep; with whole
-    #                               counts also 0 below 0.1
+    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 where not deep; ICON's
+    #                               cut below 0.1 clouds is applied with whole counts only
     birth_mean: jax.Array         # [-] expected births in the step
     births: jax.Array             # [-] drawn births after the cap
     deaths: jax.Array             # [-] drawn deaths after the cap
