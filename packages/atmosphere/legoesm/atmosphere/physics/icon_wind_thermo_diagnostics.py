@@ -35,17 +35,19 @@ for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA
 and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
 the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
 band the default is ICON too, up to round-off.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so
-maxima kept over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Largest gaps on the banked
-columns (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
+a largest w kept over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Gaps on the banked columns
+(tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json) at 0.3 of the band unless noted; just beyond a threshold the gap is the whole
+jump that ICON makes there:
 
 * ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
-  5.0 J/kg, 19 J/kg if it is the only one; at the limit itself the whole share of the level.
+  5.0 J/kg, 19 J/kg if it is the only one.
 * ``comparison_rel_width`` = 0.01.
   Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's height for "no ceiling"; 3.2 km
-  (10.4 km one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is up to 2 % larger in magnitude than the
-  old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration of 94 s where ICON has 0.  Updraft of 0.49 to
-  0.5 m/s: 0.05 J/kg; 0.49 to 0.5 of the neighbours with an updraft: 4.8 J/kg.  Humidity fit: 56 m at 40 %, 570 m at 99 %.
-  Net shortwave of 1.00e-4 to 1.02e-4 W/m2: 16 s of clear-sky sunshine per step of 20 s; the relative sunshine is up to 55 points off
+  (10.4 km one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is up to 2 % larger in magnitude than
+  the old one replaces it in part: 430 m2/s2, 0.016 1/s; the value kept can then be close to 0, and a later, weaker one that ICON would
+  ignore takes its place.  Updraft of 9.8 to 10 m/s: a duration of 94 s where ICON has 0.  Updraft of 0.49 to 0.5 m/s: 0.05 J/kg; 0.49 to
+  0.5 of the neighbours with an updraft: 4.8 J/kg.  Humidity fit: 56 m at 40 %, 570 m at 99 %.  Net shortwave of 1.00e-4 to 1.02e-4 W/m2:
+  16 s of clear-sky sunshine per step of 20 s; the relative sunshine is up to 55 points off (70 just beyond the limit of the net flux)
   until the clear-sky duration has reached 1 % of a step.  Lapse rate, over 1 % of a layer: 3.6e-6 K/m just below a level, 5.3e-3 K/m
   (nearly all of it) where both pressures are close to that of the third-lowest level.  A weak inversion below a strong one: the
   mean of both heights, 630 m.

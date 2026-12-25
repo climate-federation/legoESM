@@ -1,7 +1,7 @@
 # ICON wind, thermodynamic and convection diagnostics (nwp_opt_diag_wind_thermo) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage C** (hard-form JAX port, bit for bit ICON on the banked columns, the condition is in "The port (stage B)"; smooth differentiable
-default with recorded gaps, "The smooth default (stage C)"). The section `## HANDOFF` at the end is what the next stage reads first.
+Status: **stage D** (adversarial review, pull request). Hard-form JAX port, bit for bit ICON on the banked columns, the condition is in "The port (stage B)"; smooth differentiable
+default with recorded gaps, "The smooth default (stage C)". The section `## HANDOFF` at the end is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90` (sha256 `39e5f10b…7efff99`). The
 file holds 49 routines and needs about 40 model modules, so it cannot be compiled alone. The fifteen routines of this unit and
@@ -286,6 +286,9 @@ other side the ramp ends after the band, and from there on the value is ICON's a
 | `presence_width` (1e-9) | the step from 0 on, times x or x**b; the band is 1e-9 kg/m3 of a hydrometeor (1e-6 g/m3, the unit of ICON's formula) and 1e-9 of the mass of the air column for the column water |
 | `wind_width_m_s` (0.01 m/s) | C1 positive part of w, C1 maximum of w over the levels, step in the speed of the wind shear |
 
+Just beyond a threshold the gap is the whole jump that ICON makes there; `thresholds` holds such columns one ulp beyond: LPI 6.1 J/kg, ceiling 10.4 km, `uh_max` 550 m2/s2, `vorw_ctmax` 0.02 1/s, updraft duration 122 s, clear-sky
+sunshine 20 s per step, relative sunshine 70 points, lapse rate 6.5e-3 K/m, visibility 34 m.
+
 Gaps in the table: smooth default (all widths) minus ICON in the column at 0.3 / 0.7 of the band (`smooth_bands`; table `icon_wind_thermo_diag_smooth_gaps.json`, job 11945868); "random" = largest gap of the four random cases with
 this width field alone.
 
@@ -333,7 +336,10 @@ this width field alone.
 What it breaks or changes besides:
 - The result of `icon_lpi_column` for the updraft and the mask of the updraft duration are weights, not booleans (hard form: booleans).
 - A negative sum of cloud and rain water, NaN in ICON where there is solid water, adds nothing to the default LPI.
-- Bounds hold: no `MAX`/`MIN` passes the larger or smaller operand, the ratio stays in 0..100, the accumulated cover in 0..1, maxima kept over time never exceed the largest value offered and never fall.
+- Bounds hold: no `MAX`/`MIN` passes the larger or smaller operand, the ratio stays in 0..100, the accumulated cover in 0..1, the largest w kept over time never exceeds the largest value offered and never falls.
+- A maximum by magnitude (`uh_max`, `vorw_ctmax`) CAN fall: while a new value of the other sign is less than 2 % larger in magnitude, the stored value is a mean of both and may be close to 0. A later value that is weaker than ICON's
+  maximum then takes its place. After 0.01 and -0.0101 1/s the default holds 2.5e-5, then 0.005 where ICON keeps -0.0101 (`test_a_maximum_of_the_other_sign_can_lower_the_stored_magnitude`, vote D1). Any continuous form has to pass through 0
+  between the two signs.
 - With two inversions in question the two heights are means; the base is the mean over the SAME searches as the height and therefore not above it. This needs the joint weights "base here and inversion
   found"; the marginal weights that existed also hold the searches that end without an inversion, whose base has moved up to 3000 m.
 
@@ -538,7 +544,7 @@ Prompt `voteB_questions.md`; asked together with review round 1: codex job 11943
 | P14 | compare all 22 outputs bitwise, eager and jit, no tolerance; the neighbour average in the script, fed with the port's flag (A) / other (B) | A | A | A | A |
 | P15 | load `glibc_hook`, `bitwise`, `describe` from the merged script of `nwp_cape_parcel` (A) / copy them (B) | A | A | A | A |
 | P16 | 54 planted one-operation changes, each with exactly the outputs that must notice it (A) / other (B) | A | A | A | A |
-| P17 | closed-form tests to 1e-12 relative, no absolute tolerance, exact for heights taken from a level; 1e-8 for the fog visibility (A) / 1e-12 there too (B) | A, then B | A | B | B |
+| P17 | closed-form tests to 1e-12 relative, no absolute tolerance, exact for heights taken from a level; 1e-12 between batch shapes; 1e-8 for the fog visibility (A) / 1e-12 there too (B) | A, then B | A | B | B |
 | P18 | the ceiling's scan starts from the lowest layer (A) / other (B) | A | A | A | A |
 | P19 | a level number of a column without shallow convection is replaced by 0 before the lookup (A) / other (B) | A | A | A | A |
 | P20 | a sixth banked case, `low_start` (A) / other (B) | A | A | A | A |

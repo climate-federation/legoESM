@@ -308,6 +308,16 @@ def test_first_value_of_a_maximum_grows_with_slope_one():
         assert jax.value_and_grad(lambda x: wt._max(sw, None, jnp.zeros(()), x))(abs(new)) == (abs(new), 1.0)
 
 
+def test_a_maximum_of_the_other_sign_can_lower_the_stored_magnitude():
+    """KNOWN DIFFERENCE: vorticity 0.0101 1/s of the other sign after 0.01 1/s.  ICON keeps it; at the default the stored value is a mean of
+    both, close to 0, and 0.005 1/s takes its place later."""
+    mean = 0.01 - 0.0201 * step(0.0001 / 0.000201)
+    for config, stored, later in ((HARD, -0.0101, -0.0101), (wt.IconWindThermoDiagConfig(), mean, 0.005)):
+        new = wt.icon_vorticity_ctmax(Z_HALF, ZERO - 0.0101, 0.01, config)
+        close(new, stored)
+        close(wt.icon_vorticity_ctmax(Z_HALF, ZERO + 0.005, new, config), later)
+
+
 def test_largest_w_after_a_reset_has_no_corner():
     """Stored value 0, one level whose w goes through 0: C1 over 1 cm/s."""
     def largest(x):
@@ -380,7 +390,7 @@ def test_lowest_level_of_partly_true_tests():
     close(found[:2], [1.0, 0.2])
     close(mean[:2], [0.25 * 20.0 + 0.375 * 30.0 + 0.375 * 40.0, 30.0])
     assert found[2] == 0.0
-    close(wt._any(test), [1.0, 0.2, 0.0])
+    close(wt._any(jnp.array([[1.0, 0.5], [0.5, 0.2], [0.0, 0.0]])), [1.0, 0.6, 0.0])
 
 
 @pytest.mark.parametrize("part", [0.3, 0.7])
@@ -470,9 +480,19 @@ def test_weights_of_the_base_given_an_inversion():
     inversion, marginal = util.inversion_level_weights(*args)
     same, base = util.inversion_level_weights(*args, inversion_only=True)
     np.testing.assert_array_equal(inversion, same)
-    np.testing.assert_allclose(inversion[0, 11], s, rtol=1e-6)
-    np.testing.assert_allclose([marginal.sum(), base.sum()], [1.0, s], rtol=1e-6)
-    np.testing.assert_allclose(base[0, 11], s, rtol=1e-6)
+    close(inversion[0, 11], s)
+    close(jnp.stack([marginal.sum(), base.sum(), base[0, 11]]), [1.0, s, s])
+
+
+def test_derivatives_of_the_routines_without_a_switch():
+    """omega = -rho g w is linear in w and in rho, the wind shear in the wind; the height of the shallow convection is one level's."""
+    w, rho, one = jnp.linspace(-3.0, 5.0, 25), jnp.linspace(0.3, 1.2, 24), jnp.ones(24)
+    close(jax.jvp(wt.icon_omega, (w, rho), (jnp.ones(25), ZERO))[1], -constants.g_icon * rho)
+    close(jax.jvp(wt.icon_omega, (w, rho), (0.0 * w, one))[1], -constants.g_icon * 0.5 * (w[1:] + w[:-1]))
+    shear = jax.jvp(lambda u: wt.icon_wind_shear(Z, 0.0, u, (100.0, 1000.0, 6000.0, 11750.0)), (jnp.sin(Z),), (Z,))[1]
+    close(shear, [0.0, 750.0, 5750.0, 0.0])   # of the field z itself: height above the lowest level (250 m)
+    for ktype, slope in ((2, 1.0), (1, 0.0)):
+        np.testing.assert_array_equal(jax.grad(wt.icon_shallow_convection_height)(Z, 7, ktype), slope * (jnp.arange(24) == 7))
 
 
 def test_sun_in_the_zenith_and_below_the_horizon():
