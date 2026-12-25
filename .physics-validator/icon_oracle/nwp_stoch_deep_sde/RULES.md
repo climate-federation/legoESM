@@ -578,7 +578,8 @@ Third round: codex SHIP on 1484d076b1 (job 11946316), GLM SHIP on the code of 02
 | RISK: the test of H7 used a table that starts at 1 cloud only, where P(m - 2) is 0 | codex | mean 310, whose table starts at 2, added |
 | NIT: the gaps above the cap in the draft of the pull request hold for cells given with whole numbers of clouds | codex | said |
 
-The last round covers RULES.md and the text of the pull request only; its two answers are named in the pull request.
+Fourth round (the test at mean 310, this file, the text of the pull request), both on 1ebffaeba3: codex SHIP (job 11946997, `reviewD4_codex.out`), GLM SHIP (`reviewD4_glm.answer.txt`). NITs, all corrected: the handoff described the shallow scheme's use of the third argument as future work, and
+this paragraph said that the fourth round covers no test (codex); the pull request did not name the three Fortran files and gave the number 24750 without its noun (GLM). The fifth round covers only these corrections; its two answers are named in the pull request.
 
 ## HANDOFF
 
@@ -590,7 +591,7 @@ Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B:
 
 Stage D: rounds and findings in "Review record", votes H1 to H7; it ends with the pull request of this branch. Next, stage E: the independent audit.
 1. The module is in `convection/icon_stoch_deep.py`; what is new since stage B: `_smooth_count`, `_count_and_table` with its derivative rule, `_capped` and `_clouds_in_order` (moved out of the scheme unchanged), `_between_whole_counts`, and the second arm of `icon_deep_stoch_sde`.
-2. The shallow scheme (`nwp_stoch_shallow_sde`) must merge after this one. Its branch holds this branch up to 5d1cf58377, whose module has the code of the present one; since then only docstring lines, one test and this file changed. It calls `icon_poisson(mean, u)` for ICON's whole counts; its smooth default should take the third argument and the same reading of parts of clouds (`_between_whole_counts` is private here: make it public if it is to be shared).
+2. The shallow scheme (`nwp_stoch_shallow_sde`) must merge after this one. Its branch holds this branch up to 5d1cf58377, whose module has the code of the present one; since then only docstring lines, one test and this file changed. It calls `icon_poisson(mean, u, width)` with a width of its own.
 3. Cost: in the default the step is evaluated for two numbers of clouds and four pairs of counts, on one cumulative sum over the numbers of `u` per cell; the hard form scans over them.
 
 OPEN FOR COORDINATOR
