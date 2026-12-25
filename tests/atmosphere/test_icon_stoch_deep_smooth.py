@@ -216,8 +216,8 @@ def test_cap_sets_in_smoothly(monkeypatch):
     counts = dict(zip(sd.IconStochDeepOutput._fields, out, strict=True))
     np.testing.assert_array_equal([counts["births"][[0, 100, 200]], counts["deaths"][[0, 100, 200]]], [[4990, 4991, 4991], [29, 29, 28]])
     for name, x in counts.items():
-        steps = np.abs(np.diff(x))
-        assert steps.max() <= 1.01 * max(abs(x[100] - x[0]), abs(x[200] - x[100])) / 100 + 1e-9, name        # linear in each half
+        for half in (x[:101], x[100:]):                                                         # linear in each half
+            assert np.abs(np.diff(half)).max() <= 1.01 * abs(half[-1] - half[0]) / 100 + 1e-9, name
 
 
 def test_whole_number_of_clouds():
