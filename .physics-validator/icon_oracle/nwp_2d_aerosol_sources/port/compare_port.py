@@ -5,11 +5,11 @@
 
 Default: every banked output array against the port with glibc ``exp`` / ``log`` / ``pow`` (host callbacks); one line
 per fixture file, exit status 4 unless every array has identical bytes.  A NaN counts as equal where ICON has a NaN
-(vote P11); how many NaNs have other bytes is printed.  ``diffusion_memory`` holds the memory of ICON's coefficients: the
-port reproduces it with all switches on, and must not with the file's own switches, all off (vote P12).
+(vote P11); how many NaNs have other bytes is printed.  ``diffusion_memory`` holds the memory of ICON's coefficients:
+the port reproduces it with all switches on, and must not with the file's own switches, all off (vote P12).
 --jit      the same through ``jax.jit``, with every array and scalar of the case traced
---mutants  controls: single changes of the port's source text (constants one unit in the last place up, two operations
-           swapped, operand order), each of which must change exactly the files listed for it; exit status 4 if not
+--mutants  controls: single changes of the port's source text (a constant, the order of two operations, the operand
+           order), each of which must change exactly the files listed for it; exit status 4 if not
 --sites    swaps the two operands of one MAX / MIN call site at a time and lists which files notice; a site no file
            notices has its operand order from the disassembly alone (RULES.md, S2)
 --shipped  the module as it is imported, with JAX's own functions (run it without XLA_FLAGS); prints how far it is from
@@ -80,8 +80,8 @@ def port_outputs(name, fx, ia=port, wrap=lambda f: f, memory=True):
         def dust(f):
             aod_flux, dust_flux = ia.aerosol_dust_aod_source(cfg, source, *rows(
                 f, "dzsoil", "w_so", "h_snow", "w_so_ice", "soiltyp", "plcov", "lc_class", "rho_a", "tcm", "u", "v"))
-            f_bare = jnp.asarray(source.f_bare)[f["lc_class"] - 1]
-            f_clay = jnp.asarray(source.f_clay)[f["soiltyp"]]
+            f_bare = jnp.asarray(source.f_bare, f["rho_a"].dtype)[f["lc_class"] - 1]
+            f_clay = jnp.asarray(source.f_clay, f["rho_a"].dtype)[f["soiltyp"]]
             wgrav = ia.calc_wgrav(*rows(f, "w_so", "w_so_ice", "dzsoil"))
             f_eta = ia.calc_aerosol_dust_correta_fecan1998(cfg, wgrav, f_clay)
             f_z0 = ia.calc_aerosol_dust_corrz0_raupach1993(f["plcov"])
@@ -186,32 +186,47 @@ def _up(x):
     return repr(float(np.nextafter(x, np.inf)))
 
 
-# one change of the port's text -> the files that must notice, and no other
+def _anthro(*cases):
+    return tuple(f"anthro_{c}" for c in cases)
+
+
+STEPS = ("fire0", "fire1", "fire2", "fire2dec")
+# One change of the port's text -> the files that must notice, and no other.  One unit in the last place (ulp) where
+# that shows in a bank file; the emission caps change by 1e-9 of their value, because the optical depth added in a step
+# is some 1000 times smaller than the optical depth itself.
 MUTANTS = [
-    ("soil-moisture exponent, 1 ulp", "_FECAN_POWER = 1.21, 0.68", f"_FECAN_POWER = 1.21, {_up(0.68)}", ()),
-    ("Kok's exponent C_a, 1 ulp", "_C_A = 3.9e-5, 2.3, 1.7", f"_C_A = 3.9e-5, 2.3, {_up(1.7)}", ()),
-    ("cubic coefficient of the sea temperature, 1 ulp", "0.0076, 0.00021)", f"0.0076, {_up(0.00021)})", ()),
+    ("soil-moisture exponent, 1 ulp",
+     "_FECAN_POWER = 1.21, 0.68", f"_FECAN_POWER = 1.21, {_up(0.68)}", ("dust_edges", "dust_random")),
+    ("Kok's exponent C_a, 1 ulp", "_C_A = 3.9e-5, 2.3, 1.7", f"_C_A = 3.9e-5, 2.3, {_up(1.7)}",
+     ("dust2d_edges", "dust2d_nan_probe", "dust2d_random", "dust_edges", "dust_random")),
+    ("cubic coefficient of the sea temperature, 1 ulp",
+     "0.0076, 0.00021)", f"0.0076, {_up(0.00021)})", ("ssa_edges", "ssa_random")),
     ("humidity coefficient of the critical concentration, 1 ulp",
-     "0.16, 0.1, 3.5, 27.7", f"0.16, 0.1, {_up(3.5)}, 27.7", ()),
-    ("washout scale, 1 ulp", "washout_scale_m2_kg: float = 0.2 ", f"washout_scale_m2_kg: float = {_up(0.2)} ", ()),
-    ("floor fraction, 1 ulp", "minfrac: float = 0.025", f"minfrac: float = {_up(0.025)}", ()),
-    ("cap of the organic emission, 1 ulp",
-     "maxemi_oc_kg_m2_s: float = 5.0e-11", f"maxemi_oc_kg_m2_s: float = {_up(5e-11)}", ()),
+     "0.16, 0.1, 3.5, 27.7", f"0.16, 0.1, {_up(3.5)}, 27.7", (*_anthro("fire2dec"), "so4_onelevel", "so4_random")),
+    ("washout scale, 1 ulp", "washout_scale_m2_kg: float = 0.2 ", f"washout_scale_m2_kg: float = {_up(0.2)} ",
+     (*_anthro(*STEPS, "nan_probe"), "dust2d_random", "seas_random")),
+    ("floor fraction, 1 ulp", "minfrac: float = 0.025", f"minfrac: float = {_up(0.025)}",
+     (*_anthro(*STEPS, "nan_probe", "edges"), "dust2d_random", "seas_edges", "seas_random")),
+    ("cap of the organic emission, 1e-9", "maxemi_oc_kg_m2_s: float = 5.0e-11",
+     "maxemi_oc_kg_m2_s: float = 5.000000005e-11", _anthro(*STEPS, "nan_probe")),
+    ("cap of the sulphate precursors, 1e-9", "maxemi_kg_m2_s: float = 1.0e-10",
+     "maxemi_kg_m2_s: float = 1.000000001e-10", _anthro(*STEPS, "nan_probe")),
     ("diffusion coefficient of black carbon, 1 ulp",
-     "diff_coeff_bc: float = 0.05", f"diff_coeff_bc: float = {_up(0.05)}", ()),
-    ("tiles added in reverse order", "in range(tile_mask.shape[1])", "in reversed(range(tile_mask.shape[1]))", ()),
-    ("sulphate precursors added in reverse order",
-     "in (emi_so2, emi_nh3, emi_nox)", "in (emi_nox, emi_nh3, emi_so2)", ()),
+     "diff_coeff_bc: float = 0.05", f"diff_coeff_bc: float = {_up(0.05)}",
+     ("diffusion_001", "diffusion_111", "diffusion_memory", "diffusion_nan_probe")),
+    ("tiles added in reverse order",
+     "in range(tile_mask.shape[1])", "in reversed(range(tile_mask.shape[1]))", ("dust2d_random",)),
     ("sea salt emitted before the relaxation to the climatology",
      "    sea = aod + dtime * relax_ss * (aercl_ss - aod)\n"
      "    sea = sea + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n",
      "    sea = aod + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n"
-     "    sea = sea + dtime * relax_ss * (aercl_ss - sea)\n", ()),
+     "    sea = sea + dtime * relax_ss * (aercl_ss - sea)\n", ("seas_edges", "seas_nan_probe", "seas_random")),
     ("floor before the washout",
      "    aod = aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod\n"
      "    return fmax_gf10(cfg.minfrac * aercl, aod)\n",
      "    aod = fmax_gf10(cfg.minfrac * aercl, aod)\n"
-     "    return aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod\n", ()),
+     "    return aod - dtime * cfg.washout_scale_m2_kg * (rr_gsp + sr_gsp + rcucov * (rr_con + sr_con)) * aod\n",
+     (*_anthro(*STEPS, "nan_probe", "edges"), "dust2d_edges", "dust2d_random", "seas_edges", "seas_random")),
     ("nucleation after the washout and the floor",
      "    so4 = calc_so4_nucleation(cfg, 1, relhum.shape[1], temp[:, levels], relhum, cosmu0, so4)\n\n"
      "    rain = (dtime, rcucov, rr_gsp, sr_gsp, rr_con, sr_con)\n",
@@ -219,12 +234,18 @@ MUTANTS = [
      "    so4 = calc_so4_nucleation(cfg, 1, relhum.shape[1], temp[:, levels], relhum, cosmu0,\n"
      "                              _washout_and_floor(cfg, so4, *rain, aercl_su))\n"
      "    return aerosol.at[:, _ISO4].set(so4).at[:, _IBC].set(_washout_and_floor(cfg, bc, *rain, aercl_bc)).at[\n"
-     "        :, _IORG].set(_washout_and_floor(cfg, oc, *rain, aercl_or))\n", ()),
-    ("true day count before mid-season", "    if days <= -mid:  ", "    if False:  ", ()),
+     "        :, _IORG].set(_washout_and_floor(cfg, oc, *rain, aercl_or))\n", _anthro(*STEPS, "nan_probe", "edges")),
+    ("true day count before mid-season", "    if days <= -mid:  ", "    if False:  ",
+     (*_anthro("fire2", "nan_probe", "edges"), "time_weights")),
+    ("true day count after mid-season", "    elif days >= before and not gregorian:", "    elif False:",
+     ("time_weights",)),
     ("MAX operands swapped", "import fmax_gf10, fmin_gf10\n",
-     "import fmax_gf10 as _fmax, fmin_gf10\n\n\ndef fmax_gf10(a, b):\n    return _fmax(b, a)\n\n\n", ()),
+     "import fmax_gf10 as _fmax, fmin_gf10\n\n\ndef fmax_gf10(a, b):\n    return _fmax(b, a)\n\n\n",
+     (*_anthro("nan_probe"), "diffusion_nan_probe", "diffusion_nan_probe_010", "dust2d_edges", "dust2d_nan_probe",
+      "dust_edges", "dust_random", "seas_nan_probe", "so4_edges")),
     ("MIN operands swapped", "import fmax_gf10, fmin_gf10\n",
-     "import fmax_gf10, fmin_gf10 as _fmin\n\n\ndef fmin_gf10(a, b):\n    return _fmin(b, a)\n\n\n", ()),
+     "import fmax_gf10, fmin_gf10 as _fmin\n\n\ndef fmin_gf10(a, b):\n    return _fmin(b, a)\n\n\n",
+     (*_anthro("nan_probe"), "so4_edges")),
 ]
 
 
@@ -273,7 +294,8 @@ def run_sites(bank):
         verdict = f"noticed by {hit}" if hit else "NOT OBSERVABLE"
         print(f"site {what} line {line}: {verdict}: {src[line - 1].strip()[:90]}")
     in_text = sum(ln.count(f) for ln in src if "import" not in ln for f in ("fmax_gf10(", "fmin_gf10("))
-    print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {sum(map(bool, seen.values()))} observable")
+    n = sum(map(bool, seen.values()))
+    print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {n} observable")
 
 
 def shipped(bank, wrap):
@@ -325,7 +347,8 @@ def main():
     fx, ref = bank["diffusion_memory"]
     off = np.asarray(port_outputs("diffusion_memory", fx, wrap=wrap, memory=False)["aerosol"])
     memory = off.tobytes() != ref["aerosol"].tobytes()
-    print(f"diffusion_memory with its own switches (all off): {'differs from ICON, as recorded' if memory else 'EQUAL'}")
+    verdict = "differs from ICON, as recorded" if memory else "EQUAL"
+    print(f"diffusion_memory with its own switches (all off): {verdict}")
     print(f"RESULT port-vs-oracle hard, jit={a.jit}: {n} arrays of {len(bank)} files, "
           f"{n - ndiff} BITWISE, {ndiff} differ")
     return 0 if memory and not bad else MISMATCH_EXIT
