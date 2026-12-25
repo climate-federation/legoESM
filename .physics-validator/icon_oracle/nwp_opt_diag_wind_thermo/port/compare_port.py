@@ -27,7 +27,7 @@ from legoesm.atmosphere.physics import icon_cape_parcel as cp
 from legoesm.atmosphere.physics import icon_wind_thermo_diagnostics as wt
 
 MISMATCH_EXIT, SURVIVED_EXIT = 4, 5
-CASES = ("alt", "calm_wind", "free_random", "soundings", "thresholds")
+CASES = ("alt", "calm_wind", "free_random", "low_start", "soundings", "thresholds")
 
 
 def _sibling(scheme):
@@ -50,10 +50,11 @@ MUTANTS = {
     "lpi_warm_tie": ("icon_lpi_column", "temp <= _TMELT", "temp < _TMELT", "thresholds"),
     "lpi_cold_tie": ("icon_lpi_column", "temp >= _TMELT", "temp > _TMELT", "thresholds"),
     "lpi_updraft_tie": ("icon_lpi_column", "w_c >= _LPI_W_MIN", "w_c > _LPI_W_MIN", "thresholds"),
+    "lpi_first_level": ("icon_lpi_column", "_from(kstart, temp.shape[-1])", "_from(0, temp.shape[-1])", "low_start"),
     "lpi_ice_cut": ("icon_lpi_column", "fmax_gf10(0.0, qi)", "jnp.abs(qi)", "soundings"),
     "lpi_hail": ("icon_lpi_column", "qg if qh is None else qg + qh", "qg", "soundings"),
     "lpi_liquid_after_cut": ("icon_lpi_column", "q_g = q_g + qgl + qhl",
-                             "q_g = fmax_gf10(0.0, qg + qh + qgl + qhl)", "soundings"),
+                             "q_g = fmax_gf10(0.0, qg + qh + qgl + qhl)", "free_random"),
     "lpi_order": ("icon_lpi_column", "w_c * w_c * charge * dz * graupel", "w_c * w_c * charge * graupel * dz", "soundings"),
     "lpi_sum_order": ("icon_lpi_column", "jnp.zeros_like(terms[0]), terms)", "jnp.zeros_like(terms[0]), terms, reverse=True)",
                       "soundings"),
@@ -63,13 +64,13 @@ MUTANTS = {
     "ceiling_total_tie": ("icon_ceiling", "(total > _CLC_BASE)", "(total >= _CLC_BASE)", "thresholds"),
     "ceiling_overlap": ("icon_ceiling", "clc[..., 1:] / fmax_gf10(clc[..., :-1]", "clc[..., :-1] / fmax_gf10(clc[..., 1:]",
                         "soundings"),
-    "ceiling_first_level": ("icon_ceiling", "_from(kstart, clc.shape[-1])", "_from(0, clc.shape[-1])", "alt"),
+    "ceiling_first_level": ("icon_ceiling", "_from(kstart, clc.shape[-1])", "_from(0, clc.shape[-1])", "low_start"),
     "ceiling_highest": ("_lowest", "hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)", "jnp.argmax(hit, axis=-1)",
                         "soundings"),
     "shallow_type": ("icon_shallow_convection_height", "ktype == _KTYPE_SHALLOW", "ktype >= _KTYPE_SHALLOW", "soundings"),
     # cell tracks
     "uh_lift": ("icon_updraft_helicity_max", "z_low < _UH_LIFT", "z_low <= _UH_LIFT", "alt"),
-    "uh_top": ("icon_updraft_helicity_max", "bottom + z_high - z_low", "z_high", "soundings"),
+    "uh_top": ("icon_updraft_helicity_max", "bottom + z_high - z_low", "0.0 * bottom + z_high", "soundings"),
     "uh_downdraft": ("icon_updraft_helicity_max", "fmax_gf10(_to_full(w), 0.0)", "_to_full(w)", "soundings"),
     "magnitude_tie": ("_larger_magnitude", "jnp.abs(new) > jnp.abs(old)", "jnp.abs(new) >= jnp.abs(old)", "thresholds"),
     "vorw_depth": ("icon_vorticity_ctmax", "fmax_gf10(_VORW_TOP_MSL, ground + _VORW_DEPTH)", "ground + _VORW_TOP_MSL",
@@ -111,7 +112,7 @@ MUTANTS = {
     "vis_twilight": ("icon_visibility", "(1.0 - sun) * night", "(1.0 - sun) * day", "soundings"),
     "vis_coefficients": ("icon_visibility", "itype_satpres=config.itype_satpres", "itype_satpres=1", "alt"),
     "inversion_edge": ("icon_inversion_height", "_at(z_ifc, k - 1)", "_at(z_ifc, k)", "soundings"),
-    "inversion_first_level": ("icon_inversion_height", "jktop=kstart + 1", "jktop=1", "alt"),
+    "inversion_first_level": ("icon_inversion_height", "jktop=kstart + 1", "jktop=1", "low_start"),
 }
 
 

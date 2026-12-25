@@ -32,7 +32,7 @@ INT_SET = ("itype", "kstart_moist", "limited_area", "omega_lev", "lpi", "ceiling
 SETTINGS = tuple(ICON_SETTINGS)
 
 H950 = 540.3130233                    # height of 950 hPa in the standard atmosphere, mo_nwp_phy_init.f90:1353
-CASES = ("soundings", "alt", "free_random", "thresholds", "calm_wind")
+CASES = ("soundings", "alt", "free_random", "thresholds", "calm_wind", "low_start")
 
 
 def hydrostatic(icon, z_ifc, temp, rh, p_sfc):
@@ -349,6 +349,9 @@ def make(name, icon):
     elif name == "thresholds":
         f = thresholds(icon)
         s.update(dtime=22.5, wshear_heights=(1125.0, 3000.0, 11625.0), srh_heights=(750.0, 3000.0))      # 1125 and 11625 m: full levels
+    elif name == "low_start":                                         # the first level used cuts through clouds, storms and inversions
+        f = random_state(icon, 44, 48, 16, 16000.0, wide=True)
+        s["kstart_moist"] = kstart(16000.0, 16, 2500.0)
     elif name == "calm_wind":
         f = calm_wind(icon)
     else:

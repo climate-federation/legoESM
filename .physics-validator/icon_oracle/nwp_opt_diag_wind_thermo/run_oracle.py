@@ -336,7 +336,7 @@ def write_mode(lib_path, outdir, indir, promoted):
 
 
 # ------------------------------------------------------------------ comparisons
-R8_DIFFERS = sorted([f"{c}/out_vis" for c in ("soundings", "alt", "free_random", "thresholds")]
+R8_DIFFERS = sorted([f"{c}/out_vis" for c in ("soundings", "alt", "free_random", "thresholds", "low_start")]
                     + ["thresholds/out_inv_height", "thresholds/out_low_ent_zone"])
 PLANTS = ("one ulp", "missing case", "missing array")
 

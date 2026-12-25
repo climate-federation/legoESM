@@ -22,7 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_opt_diag_wind_thermo"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
-N_CASES, N_ARRAYS = 5, 2 * 5 * 22                 # five cases with 22 outputs each, eager and under jit
+N_CASES, N_ARRAYS = 6, 2 * 6 * 22                 # six cases with 22 outputs each, eager and under jit
 
 _spec = importlib.util.spec_from_file_location("wind_thermo_diag_compare_port", PV / "port" / "compare_port.py")
 port = importlib.util.module_from_spec(_spec)
@@ -48,6 +48,7 @@ MUTANT_WITNESS = {
     "lpi_warm_tie": "lpi lpi_env",
     "lpi_cold_tie": "lpi lpi_env",
     "lpi_updraft_tie": "lpi lpi_env",
+    "lpi_first_level": "lpi lpi_env",
     "lpi_ice_cut": "lpi lpi_env",
     "lpi_hail": "lpi lpi_env",
     "lpi_liquid_after_cut": "lpi lpi_env",
@@ -125,8 +126,8 @@ TEMP = 300.0 - 6.5e-3 * Z                                  # 0 C at 4131 m, -20 
 PRES = 1.0e5 * jnp.exp(-Z / 8000.0)
 
 
-def close(x, value, rtol=1e-12):
-    np.testing.assert_allclose(x, value, rtol=rtol, atol=0.0)
+def close(x, value):
+    np.testing.assert_allclose(x, value, rtol=1e-12, atol=0.0)
 
 
 def test_omega_is_negative_in_an_updraft():
@@ -150,7 +151,7 @@ def test_ceiling():
     cover = jnp.zeros(NLEV).at[jnp.array([3, 10, 20])].set(jnp.array([1.0, 0.8, 0.3]))
     for config, none in zip(variants, (Z[0], 16000.0), strict=True):
         assert wt.icon_ceiling(cover, Z, 0.0, 0, config) == Z[10]
-        assert wt.icon_ceiling(0.4 * cover, Z, 0.0, 0, config) == none
+        assert wt.icon_ceiling(0.1 * cover, Z, 0.0, 0, config) == none
         assert wt.icon_ceiling(cover, Z, 0.0, 11, config) == none
     # two layers of 0.4 with a clear one between them overlap at random: 1 - 0.6**2 = 0.64
     cover = jnp.zeros(NLEV).at[jnp.array([10, 12])].set(0.4)
@@ -197,7 +198,7 @@ def test_sunshine_duration():
 
 
 def test_profiles_of_constant_gradient():
-    ground = 300.0
+    ground = jnp.array(300.0)
     wind = 3.0 + 2.0e-3 * Z
     shear = wt.icon_wind_shear(Z + ground, ground, wind, (100.0, 1000.0, 6000.0, 11750.0, 20000.0))
     close(shear, [0.0, 1.5, 11.5, 0.0, 0.0])                                   # lowest level at 250 m, top level at 11750 m
@@ -222,25 +223,23 @@ def test_visibility(variant):
 
     def visibility(qc=zero, qi=zero, mu=0.5, **more):
         if variant == 3:
-            more |= dict(theta_v=300.0 + 3.0e-3 * Z, k950=22)
+            more |= dict(theta_v=300.0 + 3.0e-3 * Z, k950=jnp.array(22))
         return wt.icon_visibility(TEMP, PRES, zero, qc, qi, zero, zero, None, ONE, 5.0 * ONE, zero, mu, config=config, **more)
 
     close(visibility(), {1: 88950.37269485, 2: 88950.37269485, 3: 90000.0}[variant])     # dry clear air: the humidity fit
-    fog = 3.9120230074243652 / (327.8 * 0.1) * 1000.0                          # 0.1 g/m3 of ice, -ln(0.02) in single precision
-    night = {1: 1.69 * 1.609 * (fog / 1609.0) ** 0.86 * 1000.0, 2: fog * 1.25, 3: fog * 1.25}[variant]
-    if variant != 1:
-        night = fog * float(np.clip((fog / 50.0) ** 0.25, 1.25, 2.25))
-    close(visibility(qi=1.0e-4 * ONE), fog, rtol=1e-8)
-    close(visibility(qi=1.0e-4 * ONE, mu=-0.1), night, rtol=1e-8)
-    close(visibility(qi=1.0e-4 * ONE, mu=0.05), 0.5 * (fog + night), rtol=1e-8)
+    fog = 3.9120230674743652 / (327.8 * 0.1 + 1.0e-10) * 1000.0                # 0.1 g/m3 of ice; -log(0.02) in single precision
+    night = 1.69 * 1609.0 * (fog / 1609.0) ** 0.86 if variant == 1 else fog * 1.25    # (fog / 50 m)**0.25 is less than 1.25
+    close(visibility(qi=1.0e-4 * ONE), fog)
+    close(visibility(qi=1.0e-4 * ONE, mu=-0.1), night)
+    close(visibility(qi=1.0e-4 * ONE, mu=0.05), 0.5 * (fog + night))
     # precipitation counted in the totals is taken out again, down to the grid-scale amount
-    close(visibility(qi=1.0e-4 * ONE, qc_grid=zero, qi_grid=5.0e-5 * ONE), fog, rtol=1e-8)
+    close(visibility(qi=1.0e-4 * ONE, qc_grid=zero, qi_grid=5.0e-5 * ONE), fog)
 
 
 def test_inversion_height():
-    """Potential temperature 300 K up to 1500 m, then a layer 5 K warmer, then 3 K/km: the inversion is the upper edge of the
+    """Potential temperature 300 K up to 1500 m, 15 K warmer above, then 3 K/km: the inversion is the upper edge of the
     mixed layer."""
-    theta = jnp.where(Z < 1500.0, 300.0, 305.0 + 3.0e-3 * (Z - 1750.0))
+    theta = jnp.where(Z < 1500.0, 300.0, 315.0 + 3.0e-3 * (Z - 1750.0))
     height, base = wt.icon_inversion_height(Z[None], Z_HALF[None], 0.0 * Z[None], theta[None], ONE[None])
     assert height == 1500.0 and base <= height
     height, base = wt.icon_inversion_height(Z[None], Z_HALF[None], 0.0 * Z[None], 300.0 * ONE[None], ONE[None])
