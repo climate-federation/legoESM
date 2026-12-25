@@ -59,13 +59,13 @@ def weather(rng, n):
                 base=rng.integers(5, 8, n), stretch=rng.uniform(0.8, 1.2, n))
 
 
-def bulk(rng, n):
-    return 10.0 ** rng.uniform(np.log10(2e-3), np.log10(0.15), n), 10.0 ** rng.uniform(6.0, np.log10(4e8), n)
+def bulk(rng, n, smallest=1.0e6):
+    return 10.0 ** rng.uniform(np.log10(2e-3), np.log10(0.15), n), 10.0 ** rng.uniform(np.log10(smallest), np.log10(4e8), n)
 
 
-def mixed(n=48, seed=201, ktype=None, **over):
+def mixed(n=48, seed=201, ktype=None, smallest=1.0e6, **over):
     rng = np.random.default_rng(seed)
-    mfb, area = bulk(rng, n)                                                # 1 km to 20 km cells
+    mfb, area = bulk(rng, n, smallest)                                      # 1 km (or more) to 20 km cells
     num = np.rint(np.outer((0.6 / ACT, 0.4 / PAS), mfb * area) * rng.uniform(0.3, 2.0, (2, n)))
     num[:, rng.random(n) < 0.25] = 0.0
     mf = num * np.array([[ACT], [PAS]]) * rng.uniform(0.5, 1.5, (2, n)) / area
@@ -79,7 +79,7 @@ def subrange():
 
 
 def other_params():
-    return mixed(n=32, seed=203, dt=450.0)
+    return mixed(n=32, seed=203, smallest=1.0e8, dt=450.0)
 
 
 def dt0():
