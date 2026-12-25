@@ -2,6 +2,8 @@
 
 from legoesm.core.cfl import cfl_check_and_adjust, cfl_max_dt
 from legoesm.core.field import Field
+# Creates JAX contexts, which must exist before anything is compiled.
+from legoesm.core import numerics_mode as numerics_mode
 from legoesm.core.smooth import sigmoid_switch, smooth_max, smooth_min, smooth_clamp, smoothstep_quintic
 
 # Canonical backend utilities live in legoesm.runtime.backend; prefer importing

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import equinox as eqx
@@ -422,3 +424,5 @@ def test_context_slots_are_created_only_here():
     found = [p.name for d in ("packages", "src") for p in (root / d).rglob("*.py")
              if re.search(r"^[^#\n]*= *(jax\.)?make_user_context\(", p.read_text(), re.M)]
     assert found == ["numerics_mode.py"]
+    code = "import sys, legoesm.core; assert 'legoesm.core.numerics_mode' in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True)
