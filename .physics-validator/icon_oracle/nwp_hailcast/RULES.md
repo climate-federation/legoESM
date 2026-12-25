@@ -209,7 +209,7 @@ GLM (request nwp_hailcast_reviewA1_1, saw the harness but not `fixtures.py`): FI
 | finding | settled |
 |---|---|
 | BUG: nine INOUT arguments of `MASSAGR` go in as NaN, "GM1 = GM is the first act", so results would be NaN | refuted: `GM`, `GMW`, `GMI`, `DGMW`, `DGMI`, `DI`, `ANU`, `RE`, `AE` are assigned before any use (:694-752, `GM` at :736); measured: with NaN going in all results are finite except `D` and `DENSE` at 5 of 600 points |
-| BUG: NaN results and an unused second threshold are printed, not judged | both fail the job now: exactly the 5 known NaN points; the second threshold must change columns, and only those between the two |
+| BUG: NaN results and an unused second threshold are printed, not judged | both fail the job now: NaN at exactly the 5 known points and no infinity; the second threshold must change columns, and only those with an updraught time between the two |
 | RISK: swapped arguments of equal shape in the wrapper | a swap of temperature and pressure leaves no embryo a start level, which fails; the columns that ran must be those with `wdur` above the threshold (new check, terrain against `wdur`) |
 | RISK: coverage gate; end values not compared | settled with codex's findings; the untaken branches are listed under UNCOVERED |
 | RISK: integers, `DD`, `tk_embryo` are not poisoned; step buffer without a bound check | `DD`, `tk_embryo`, `IFOUT`, `kk`, `ITYPE`, `CLOUDON` are set before the first use for every embryo (:286-314, :375-377); the time loop has 1441 passes, the size of the buffer |

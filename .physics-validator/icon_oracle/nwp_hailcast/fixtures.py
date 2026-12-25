@@ -155,7 +155,7 @@ def kernels(call):
 
 # ------------------------------------------------------------------------------------------------ hailstone_driver
 WDUR_MIN = 900.0                                          # mo_io_nml.f90:242 [s]
-NONFINITE = {"massagr": dict(D=5, DENSE=5)}               # results that are NaN in ICON, all of them planned or known (RULES.md)
+NAN = {"massagr": dict(D=[98, 102, 106, 434, 591], DENSE=[98, 102, 106, 434, 591])}     # the points where ICON gives NaN (RULES.md)
 WDUR_MIN_2 = 1500.0                                       # every driver case also runs with this one [s]
 QV, QC, QI, QS = 0, 1, 2, 4
 

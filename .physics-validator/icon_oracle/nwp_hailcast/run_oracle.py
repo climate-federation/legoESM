@@ -113,10 +113,10 @@ def cmd_fixtures(lib, out, src=None):
     kern = {k: read(src, k) for k in KERNELS} if src else FX.kernels(o.kernel)
     for name, inp in kern.items():
         res = o.kernel(name, inp)
-        bad = {k: int((~np.isfinite(v)).sum()) for k, v in res.items() if not np.isfinite(v).all()}
-        ok = bad == FX.NONFINITE.get(name, {})
+        bad = {k: np.where(np.isnan(v))[0].tolist() for k, v in res.items() if np.isnan(v).any()}
+        ok = bad == FX.NAN.get(name, {}) and not any(np.isinf(v).any() for v in res.values())
         fail |= not ok
-        print(f"RESULT {name}: {len(next(iter(inp.values())))} points, results that are not finite: {bad or 'none'} -> {'AS EXPECTED' if ok else 'UNEXPECTED'}")
+        print(f"RESULT {name}: {len(next(iter(inp.values())))} points, NaN results: {bad or 'none'} -> {'AS EXPECTED' if ok else 'UNEXPECTED'}")
         save(out, name, inp, res)
     for name, a in [(k, read(src, k)) for k in DRIVER] if src else FX.columns():
         if name == "undefined":                       # the result depends on memory ICON never set: only `trace` runs this case
@@ -131,7 +131,7 @@ def cmd_fixtures(lib, out, src=None):
             return 1
         two = o.driver(a, False, FX.WDUR_MIN_2)          # a threshold that is not ICON's default
         moved = (two != one).any(1)
-        ok = moved.any() and not moved[a["wdur"] > FX.WDUR_MIN_2].any()
+        ok = moved.any() and not moved[(a["wdur"] <= FX.WDUR_MIN) | (a["wdur"] > FX.WDUR_MIN_2)].any()
         fail |= not ok
         print(f"RESULT {name}: with wdur_min = {FX.WDUR_MIN_2:g} s {int(moved.sum())} columns differ, all between the two thresholds: {'yes' if ok else 'NO'}")
         save(out, name, a, dict(dhail=one, dhail_wdur_min_2=two))
