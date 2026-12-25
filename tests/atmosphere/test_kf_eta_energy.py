@@ -24,6 +24,10 @@ from tests.atmosphere import test_kain_fritsch_oracle as oracle
 from tests.atmosphere.test_kf_eta_d5_d6 import _PREVIOUS, _args, _budgets
 from tests.atmosphere.test_kf_eta_rule5_local import _DEFAULT, _provenance
 
+_RUN_PROVENANCE = _provenance()
+_PROBE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+_CORE_SHA256 = hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest()
+
 
 @functools.lru_cache(maxsize=1)
 def _instrumented():
@@ -196,9 +200,8 @@ def test_energy_operator_ledger(monkeypatch, mode, arm):
     reference_energy = _budgets(ref, args)[2]
     if mode == "hard":
         np.testing.assert_allclose(residual, reference_energy, rtol=oracle._TOL, atol=1e-9)
-    provenance = {**_provenance(), "metric": "signed host column energy residual W/m2",
-                  "core_sha256": hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest(),
-                  "probe_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    provenance = {**_RUN_PROVENANCE, "metric": "signed host column energy residual W/m2",
+                  "core_sha256": _CORE_SHA256, "probe_sha256": _PROBE_SHA256,
                   "active_widths": sm._asdict(), "constants": kc._asdict()}
     record = dict(provenance=provenance, arm=arm, mode=mode, meta=meta,
                   window="instantaneous rate over timec_s; applied for model_dt_s",
