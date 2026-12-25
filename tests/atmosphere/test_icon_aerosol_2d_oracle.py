@@ -71,8 +71,9 @@ def test_a_species_that_is_off_is_unchanged(species):
 @pytest.mark.parametrize("name", ["dust_random", "ssa_random", "so4_random", "scalars", "anthro_fire1", "anthro_fire2",
                                   "dust2d_random", "seas_random", "diffusion_111"])
 def test_float32_state_stays_float32(name):
-    """No constant, table or switch promotes a float32 state, although x64 is on: no array on the way is float64
-    (looking at the result alone would miss it, the drivers write into a float32 array)."""
+    """No constant, table or switch promotes a float32 state, although x64 is on: the result is float32, and so is
+    every array on the way (the drivers write into a float32 array, which would hide it).  Python's numbers are traced
+    as float64 scalars that promote nothing; scalars are not looked at."""
     traced = []
 
     def record(f):

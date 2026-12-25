@@ -305,7 +305,7 @@ def shipped(bank, wrap):
 
     def where(name, i):
         label = bank[name][0].get("label")
-        return f"{name}{i.tolist()}{'' if label is None else f' ({label[i[0]]})'}"
+        return f"{name}{i.tolist()}" + (f" ({label[i[0]]})" if label is not None and i.size else "")
     for name, k, a, b in pairs(bank, wrap=wrap):
         total, same = total + 1, same + (one_nan(a).tobytes() == one_nan(b).tobytes())
         for i in np.argwhere(np.isnan(a) != np.isnan(b)):
@@ -313,15 +313,17 @@ def shipped(bank, wrap):
             print(f"{k} of {where(name, i)}: port {a[tuple(i)]}, ICON {b[tuple(i)]}")
         d = np.abs(a.astype(np.float64) - b)
         rel = np.nan_to_num(np.atleast_1d(d / np.where(b == 0.0, np.inf, np.abs(b))))
-        w = worst.setdefault(f"{name.split('_')[0]}/{k}", [0, 0.0, 0, ""])
+        w = worst.setdefault(f"{name.split('_')[0]}/{k}", [0, 0.0, 0, "-", 0.0])
         w[0] += int((d > 0.0).sum())
         if rel.max() > w[1]:
             w[1], w[3] = float(rel.max()), where(name, np.argwhere(rel == rel.max())[0])
-        w[2] += int(((d > 0.0) & (b == 0.0)).sum())
-    for k, (n, rel, zero, at) in worst.items():
+        at_zero = np.nan_to_num(np.where(b == 0.0, d, 0.0))
+        w[2] += int((at_zero > 0.0).sum())
+        w[4] = max(w[4], float(at_zero.max()))
+    for k, (n, rel, zero, at, top) in worst.items():
         if n:
             print(f"{k}: {n} elements differ, largest relative difference {rel:.3e} at {at}; "
-                  f"{zero} non-zero where ICON has 0")
+                  f"{zero} non-zero where ICON has 0, at most {top:.3e}")
     print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest relative difference "
           f"{max(w[1] for w in worst.values()):.3e}, {sum(w[2] for w in worst.values())} non-zero where ICON has 0, "
           f"{nan_moved} elements NaN on one side only")

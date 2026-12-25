@@ -254,9 +254,10 @@ class SeasonWeights(NamedTuple):
 def get_time_weights(date, calendar: str) -> SeasonWeights:
     """Season numbers and weight of a date; host side, never traced.
 
-    ``date`` = year, month, day, hour, minute, second, millisecond.  Whole days since mid-season, towards zero, as
-    ICON gets them from the mtime library: mtime makes the months of a time difference with one month length and turns
-    them back into days with another, so more than a month from mid-season the count can be a day off (-46 on 1 March).
+    ``date`` = seven integers: year, month, day, hour, minute, second, millisecond.  The weight counts whole days since
+    mid-season, towards zero, as ICON gets them from the mtime library: mtime makes the months of a time difference
+    with one month length and turns them back into days with another, so more than a month from mid-season the count
+    can be a day off (-46 on 1 March).
     """
     if calendar not in _CALENDARS:
         raise ValueError(f"calendar must be one of {_CALENDARS}, got {calendar!r}")
