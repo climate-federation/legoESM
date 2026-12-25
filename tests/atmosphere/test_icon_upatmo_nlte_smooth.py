@@ -106,13 +106,13 @@ def _switch(name):
     else:
         assert abs(_x(columns)[level] - LEVEL_X[name]) < 1e-9
         moves["p"][0, level] = 1.0
-    assert _heating(columns, DEFAULT)[level] != _heating(columns, DEFAULT._replace(**{FIELD[name]: 0.0}))[level]
     return columns, moves, level
 
 
 def _response(columns, direction, level, config):
-    """Heating at ``level``, as a multiple of its value, when every input grows by the factor 1 + u * direction."""
-    at = _heating(columns, config)[level]
+    """Heating at ``level``, as a multiple of its value at the default, when every input grows by the factor
+    1 + u * direction."""
+    at = _heating(columns, DEFAULT)[level]
 
     def f(u):
         return _heating({k: v * (1.0 + u * direction[k]) for k, v in columns.items()}, config)[level] / at
@@ -186,6 +186,23 @@ def test_gradients_are_finite_on_every_banked_case(case, dtype):
     for k, g in grad.items():
         assert g.dtype == dtype and np.isfinite(g).all(), k
     assert np.any(np.asarray(grad["p"]) != 0.0)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("gas, zero, top", [("o3", (10.32, 10.4), 10.45), ("o2", (-1.0, 11.5), 14.6), ("n2", (-1.0, 3.0), 14.6)])
+def test_gas_that_is_zero_on_an_unused_level_leaves_the_gradient_finite(gas, zero, top, dtype):
+    """Model top inside the grids: interpolation to the points above it clamps, next to or away from the zero."""
+    columns = _columns("heat_deep", slice(0, 1))
+    x = np.concatenate([_x(columns)[_x(columns) < min(top, 10.3) - 0.1][::-1], [10.3, 10.35, 10.45], np.arange(10.7, top, 0.3)])[::-1]
+    columns = {k: v[:, -x.size:] if k != "prmu0" else v for k, v in columns.items()}
+    columns["p"] = jnp.asarray(1.0e5 * np.exp(-x))[None]
+    columns[gas] = jnp.where((zero[0] < x) & (x < zero[1]), 0.0, columns[gas])
+    assert np.any(np.asarray(columns[gas]) == 0.0) and np.all(np.diff(x) < 0.0)
+    columns = {k: v.astype(dtype) for k, v in columns.items()}
+    value, grad = jax.jit(jax.value_and_grad(lambda c: SECONDS_PER_DAY * jnp.sum(_eager(c, DEFAULT).dtdt)))(columns)
+    assert np.isfinite(value)
+    for k, g in grad.items():
+        assert np.isfinite(g).all(), k
 
 
 # --- the default is continuous ---

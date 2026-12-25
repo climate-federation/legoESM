@@ -36,7 +36,8 @@ at its default, per case and column in ``tests/atmosphere/icon_upatmo_nlte_smoot
   switches hard.
 
 Not smoothed, the value is continuous and only the slope jumps: the nodes and the clamped ends of the linear
-interpolations, among them the changes of formula at x = 12.5 and 16.5, where both formulas give the same value.
+interpolations, among them the changes of formula at x = 12.5 and 16.5, where both formulas give the same value.  Two
+tests on x = 9.25 (this level, the model top) are hard too; the far-infrared weight and its slope are 0 there.
 A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0).
 
 Pressure must increase strictly downward.  Where ICON has no defined result:
@@ -58,10 +59,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-
-from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
 from legoesm.core.smooth import min_rel, positive_part_rel, step_rel, validate_smoothing_width
+
+from legoesm import constants
 
 __physics_contract__ = {
     "summary": (
@@ -222,8 +223,16 @@ def intp_lin(x, xn, yn, below=None, above=None):
 @functools.partial(jnp.vectorize, signature="(),(n),(n)->()")
 def _intp_lin(x, xn, yn):
     k = jnp.clip(jnp.sum(xn <= x), 1, xn.size - 1)              # first node above x
-    y = yn[k] + (yn[k] - yn[k - 1]) / (xn[k] - xn[k - 1]) * (x - xn[k])
+    y0, y1 = _interval(x, xn, yn, k)
+    y = y1 + (y1 - y0) / (xn[k] - xn[k - 1]) * (x - xn[k])
     return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
+
+
+def _interval(x, xn, yn, k):
+    """Values at the nodes k-1 and k; 0 at and beyond the ends, where the result does not use them: an infinite one
+    (logarithm of a gas that is 0) would make the derivative NaN."""
+    outside = (x <= xn[0]) | (x >= xn[-1])
+    return jnp.where(outside, 0.0, yn[k - 1]), jnp.where(outside, 0.0, yn[k])
 
 
 @functools.partial(jnp.vectorize, signature="(),(n)->(),()")
@@ -238,7 +247,8 @@ def intp_coeffs(x, xn):
 @functools.partial(jnp.vectorize, signature="(),(n),(n),(),()->()")
 def intp_with_coeffs(x, xn, yn, f, k):
     """Linear interpolation with the factor and the index from :func:`intp_coeffs`, constant beyond the ends."""
-    y = (yn[k] - yn[k - 1]) * f + yn[k]
+    y0, y1 = _interval(x, xn, yn, k)
+    y = (y1 - y0) * f + y1
     return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
 
 
@@ -363,7 +373,8 @@ def nlte_escape(flux, x, t, am, o2, o, co2, n2):
 
 
 def nlte_nir(cos_zenith, x, logco2, logco2col, co2x, co2colx, hnir=0.0, config=IconNlteConfig()):
-    """Near-infrared solar heating by CO2 [K/s] on the levels ``x`` (:2040); ``hnir`` is kept outside 2 <= x <= 14."""
+    """Near-infrared solar heating by CO2 [K/s] on the levels ``x`` (:2040); ``hnir`` is kept outside 2 <= x <= 14,
+    from ``config.nir_end_width`` beyond the ends on."""
     _validate_config(config)
     tab, dt = _tables(), x.dtype
     slant = _SLANT / jnp.sqrt(_SLANT_MU2 * (cos_zenith * cos_zenith) + 1.0)

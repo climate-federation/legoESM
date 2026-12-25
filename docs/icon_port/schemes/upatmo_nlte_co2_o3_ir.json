@@ -6,121 +6,121 @@
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 287,
    "name": "nlte_std_co2",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to be ported - tables only (default-real literals), no input; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py data/icon_upatmo_nlte.npz: the compiled tables byte for byte (default-real literals, i.e. single precision widened); constants, no input to differentiate"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1240,
    "name": "nlte_set_co2_pre",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to be ported - derived tables, no input; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py data/icon_upatmo_nlte.npz: the compiled derived tables byte for byte, sign tests in _tables; constants, no input to differentiate"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1328,
    "name": "nlte_set_co2",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - CO2 on the scheme's grid, matrix and recurrence coefficients of one column; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py nlte_set_co2; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); the CO2 column at x = 16.5 is smooth in the model top (top_width), recorded gap, check_grads at the default"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1487,
    "name": "nlte_matrix",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - CO2 15 um and O3 9.6 um cooling, x = 9.25 to 12.5; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py nlte_matrix; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); no switch of its own; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1565,
    "name": "nlte_recurrence",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - non-LTE CO2 cooling, x = 12.5 to 16.5; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py nlte_recurrence; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); no switch of its own; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1665,
    "name": "nlte_escape",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - cooling to space above x = 16.5; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py nlte_escape; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); no switch of its own; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 1737,
    "name": "nlte_heating",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - entry point: columns, regimes, scale factor of the standard long-wave heating; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py icon_nlte_heating; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); fade-in weights and day / night smooth (limiter_rel_width, cos_zenith_width), recorded gaps, check_grads at the default; a list of columns becomes a mask, a column listed twice is not supported"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 2040,
    "name": "nlte_nir",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - CO2 near-infrared solar heating, x = 2 to 14; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py nlte_nir; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); ends of the range x = 2 to 14 smooth (nir_end_width), recorded gap, check_grads at the default"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 2125,
    "name": "intp_spl",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - natural cubic spline on four points; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py intp_spl; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); continuous slope; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 2222,
    "name": "intp_lin",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - linear interpolation, clamped at both ends; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py intp_lin; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); nodes and clamped ends exact: value continuous, slope jumps; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 2286,
    "name": "intp_coeffs",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - interpolation index and factor; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py intp_coeffs; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); 0-based index; nodes and clamped ends exact: value continuous, slope jumps; check_grads at the default through icon_nlte_heating"
   },
   {
    "file": "src/upatmo/physics/mo_upatmo_phy_nlte.f90",
    "line": 2343,
    "name": "intp_with_coeffs",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported - interpolation with given index and factor; compiled oracle and fixtures banked (.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_upatmo_nlte.py intp_with_coeffs; bitwise vs compiled ICON 2026.10 at the hard limit (fp64, fixed XLA flags, glibc's exp and log) on every banked fixture (port/compare_port.py); see intp_coeffs; check_grads at the default through icon_nlte_heating"
   }
  ]
 }

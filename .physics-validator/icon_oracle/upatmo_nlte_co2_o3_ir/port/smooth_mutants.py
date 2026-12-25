@@ -5,6 +5,7 @@
 Each fault replaces one text of radiation/icon_upatmo_nlte.py in its own process; every test named with it (of
 tests/atmosphere/test_icon_upatmo_nlte_smooth.py) must then fail, and all of them pass without a fault.  The gap table is
 measured in another process, which would not see the fault: here it is compared directly, for a port with other widths.
+Printed with each fault: the lines of the test file at which the tests stopped.
 Exit status 0 only if every fault is seen.  Decisive lines start with RESULT.
 """
 import importlib.util
@@ -14,6 +15,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 TESTS = "tests/atmosphere/test_icon_upatmo_nlte_smooth.py"
@@ -21,7 +23,7 @@ GRAD, ENDS, FINITE, JUMP = ("test_gradient_through_each_switch_at_the_default",
                             "test_gradient_at_both_ends_of_the_near_infrared_range",
                             "test_gradients_are_finite_on_every_banked_case", "test_no_jump_where_icon_has_one")
 FORMULA, WHOLE = "test_the_change_of_formula_is_continuous", "test_gradient_of_a_whole_column"
-WEIGHT = "test_fade_in_weight"
+WEIGHT, ZERO = "test_fade_in_weight", "test_gas_that_is_zero_on_an_unused_level_leaves_the_gradient_finite"
 # name -> (text that occurs once, its replacement, tests that must fail)
 MUTANTS = {
     "MIN and MAX hard": ("    if width == 0:\n        return fmax_gf10", "    if True:\n        return fmax_gf10", [
@@ -41,6 +43,18 @@ MUTANTS = {
         f"{FINITE}[heat_gas-float64]", f"{FINITE}[heat_gas-float32]"]),
     "O3 taken at levels that do not use it": ("intp_lin(matrix_grid[:_N_O3], x,", "intp_lin(matrix_grid, x,", [
         f"{FINITE}[heat_gas-float64]", f"{FINITE}[heat_gas-float32]"]),
+    "infinite value kept beyond the ends": ("jnp.where(outside, 0.0, yn[k - 1]), jnp.where(outside, 0.0, yn[k])", "yn[k - 1], yn[k]", [
+        f"{ZERO}[o3-zero0-10.45-float64]", f"{ZERO}[o3-zero0-10.45-float32]", f"{ZERO}[o2-zero1-14.6-float64]",
+        f"{ZERO}[o2-zero1-14.6-float32]", f"{ZERO}[n2-zero2-14.6-float64]", f"{ZERO}[n2-zero2-14.6-float32]"]),
+    "no derivative of the weights": ("return positive_part_rel(min_rel(ratio, jnp.ones_like(ratio), width), 1.0, width)",
+                                     "return jax.lax.stop_gradient(positive_part_rel(min_rel(ratio, jnp.ones_like(ratio), width), 1.0, width))", [
+        f"{GRAD}[far-infrared start]", f"{GRAD}[far-infrared full]", f"{GRAD}[near-infrared start]", f"{GRAD}[near-infrared full]"]),
+    "no derivative of the end of the range": ("return if_(inside, intp_lin", "return if_(jax.lax.stop_gradient(inside), intp_lin", [
+        f"{GRAD}[near-infrared end]", f"{ENDS}[0-1.995]", f"{ENDS}[1-14.005]"]),
+    "no derivative of the model top's weight": ("if_(own, logco2col[-1]", "if_(jax.lax.stop_gradient(own), logco2col[-1]", [
+        f"{GRAD}[model top]"]),
+    "no derivative of the day / night weight": ("else step_rel(cos_zenith, 1.0, w)", "else jax.lax.stop_gradient(step_rel(cos_zenith, 1.0, w))", [
+        f"{GRAD}[cosine]"]),
     "a double-precision number": ("    logt, logco2, logco2col = _log(t)", "    logt, logco2, logco2col = jnp.float64(1.0) * _log(t)", [
         f"{FINITE}[heat_deep-float32]"]),
     "single precision with half the digits": ("    dt = x.dtype\n    logt", (
@@ -81,7 +95,7 @@ def child(name):
         exec(compile(src.replace(old, new), nlte.__file__, "exec"), nlte.__dict__)
         chosen = MUTANTS[name][2]
     else:
-        chosen = sorted({t for m in MUTANTS.values() for t in m[2]})
+        chosen = sorted({t for m in MUTANTS.values() for t in m[2]})        # no fault: all of them
     return pytest.main(["-q", "-p", "no:cacheprovider", "--tb=line", "-rA", *(f"{TESTS}::{t}" for t in chosen)])
 
 
@@ -109,14 +123,21 @@ def gap_table():
 
 def main():
     ok = True
-    for name in ["no fault", *MUTANTS]:
-        r = subprocess.run([sys.executable, __file__, name], capture_output=True, text=True)
+    everything = {t for m in MUTANTS.values() for t in m[2]}
+    source = pathlib.Path(TESTS).read_text().splitlines()
+    names = ["no fault", *MUTANTS]
+    with ThreadPoolExecutor(4) as pool:
+        runs = pool.map(lambda name: subprocess.run([sys.executable, __file__, name], capture_output=True, text=True), names)
+    for name, r in zip(names, runs):
         failed = {m[1] for m in re.finditer(r"^FAILED \S+::(.+?)(?: - .*)?$", r.stdout, re.M)}
         passed = {m[1] for m in re.finditer(r"^PASSED \S+::(.+?)$", r.stdout, re.M)}
-        good = not failed and bool(passed) if name == "no fault" else failed == set(MUTANTS[name][2]) and not passed
+        want = (0, set(), everything) if name == "no fault" else (1, set(MUTANTS[name][2]), set())
+        good = (r.returncode, failed, passed) == want
         ok &= good
         print(f"RESULT {name}: {len(failed)} failed, {len(passed)} passed" + ("" if good else f"  NOT AS EXPECTED, passed {sorted(passed)}"),
               flush=True)
+        for path, n in sorted({(m[1], int(m[2])) for m in re.finditer(r"^(\S+\.py):(\d+): ", r.stdout, re.M)}):
+            print(f"  stopped at {pathlib.Path(path).name}:{n}" + (f" {source[n - 1].strip()}" if path.endswith(TESTS) else ""))
         if not (failed or passed):
             print(r.stdout[-2000:], r.stderr[-2000:])
     env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")     # as the table

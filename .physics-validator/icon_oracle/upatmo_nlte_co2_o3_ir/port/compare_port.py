@@ -38,14 +38,14 @@ CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "
          "heat_nodes", "heat_bands", "heat_tops", "heat_call_other", "heat_call_icon", "heat_call_list", "heat_call_count",
          "heat_offline", "heat_dark", "heat_gas", "heat_probe", "heat_deep")
 COLUMNS = ("p", "t", "co2", "co2col", "o3", "o2", "o", "n2", "am", "cp", "prmu0")
-_LIN = "yn[k] + (yn[k] - yn[k - 1]) / (xn[k] - xn[k - 1]) * (x - xn[k])"
+_LIN = "y1 + (y1 - y0) / (xn[k] - xn[k - 1]) * (x - xn[k])"
 # name -> (text of the port, replacement); each site occurs exactly once
 MUTANTS = {
     "intp_lin: a node counts to the interval below": ("jnp.sum(xn <= x)", "jnp.sum(xn < x)"),
-    "intp_lin: multiplies before it divides": (_LIN, "yn[k] + (yn[k] - yn[k - 1]) * (x - xn[k]) / (xn[k] - xn[k - 1])"),
+    "intp_lin: multiplies before it divides": (_LIN, "y1 + (y1 - y0) * (x - xn[k]) / (xn[k] - xn[k - 1])"),
     "intp_lin: jnp.interp": (_LIN, "jnp.interp(x, xn, yn)"),
     "intp_coeffs: a node counts to the interval above": ("jnp.sum(xn < x)", "jnp.sum(xn <= x)"),
-    "intp_with_coeffs: from the lower node": ("(yn[k] - yn[k - 1]) * f + yn[k]", "(yn[k] - yn[k - 1]) * (1.0 + f) + yn[k - 1]"),
+    "intp_with_coeffs: from the lower node": ("(y1 - y0) * f + y1", "(y1 - y0) * (1.0 + f) + y0"),
     "intp_spl: a node counts to the interval above": ("jnp.sum(x1 < x2)", "jnp.sum(x1 <= x2)"),
     "sign test: differing signs taken as minus": ("negative == 4]", "negative >= 1]"),
     "extra level also for a top at 16.5": ("short = x[-1] < _X_RECURRENCE_END", "short = x[-1] <= _X_RECURRENCE_END"),
