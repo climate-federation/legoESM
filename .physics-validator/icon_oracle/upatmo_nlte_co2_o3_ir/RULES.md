@@ -343,6 +343,8 @@ Check B2, of the difference, `08680c4b98`: codex (job 11942798) **SHIP**, all fi
 | GLM 2 (RISK) sunlit column that ends below 9.25, without CO2: NaN where ICON's loops are empty and give 0 | no: the near-infrared part runs from x = 2 up (:2009, :2097), its interpolation of ln 0 is NaN in ICON too (infinity minus infinity, no NaN argument). Job 11942892: NaN on exactly the 32 levels with 2 <= x < 9.25, 0 below; a column that ends below x = 2 is 0 everywhere |
 | GLM 3 (NIT) no job shown for this commit | 11942796, below |
 
+Check B3, of the difference and the two refutations, `0385511516`: codex (job 11942911) **SHIP**, GLM (`reviewB3_glm.out`) **SHIP**; both agree with the refutations, nothing new. The port and its tools have not changed since.
+
 Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_form]` took a local variable `g` of the spline for gravity; renamed.
 `test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main already (brief, section 10). `test_physics_scheme_has_valid_contract` stays red until stage C writes the contract.
 
@@ -359,6 +361,7 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 | 11942797 | `08680c4b98` | the five faults for the in-process tests again: 2, 1, 1, 1 and 1 failed |
 | 11942892 | `08680c4b98` | sunlit column of `heat_deep` cut below x = 9.25 and below x = 2, with and without CO2: see check B2, GLM 2 |
 | 11942799 | `08680c4b98` | numpy's AVX-512 loops off (INDICATOR 0.350248): `8 passed` |
+| 11942908 | `0385511516` | `8 passed in 85.02s`; `RESULT hard port: 20 cases, 74/74 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none` |
 
 ## OPEN FOR COORDINATOR
 
@@ -369,7 +372,7 @@ Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_f
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the last comparison of the port is job 11942796 (`08680c4b98`).
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the last comparison of the port is job 11942908 (`0385511516`), checked by codex and GLM (both SHIP).
 Stage C is next: smooth default, gradients, contract, parameter record, JSON flags (STAGES.md).
 
 To rerun the comparison (about 100 s with the faults): `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python <this directory>/port/compare_port.py
