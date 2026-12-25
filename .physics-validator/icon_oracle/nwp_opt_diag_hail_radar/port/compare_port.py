@@ -57,6 +57,7 @@ SPECIES = {"cloud": ("qc", "qnc"), "rain": ("qr", "qnr"), "ice": ("qi", "qni"), 
            "graupel": ("qg", "qng"), "hail": ("qh", "qnh")}
 PART_FIELDS = ("nu", "mu", "x_min", "x_max", "a_geo", "b_geo", "a_vel", "b_vel")
 ECHO = ("echotop", "echotopinm")
+HARD = icon_hail_radar_diagnostics.ICON_HAIL_RADAR_HARD_LIMIT     # the smooth default is not ICON
 
 # label: (entries of meta.json that can see it, what changes, source span, replacement)
 MUTANTS = {
@@ -71,8 +72,9 @@ MUTANTS = {
     "tcond_order": (("tcond_max",), "snow before cloud ice", "_add(qc + qr, qi, qs, qg, qh)", "_add(qc + qr, qs, qi, qg, qh)"),
     "tcond_strict": (("tcond_max",), "T <= -> <", "<= _T_COLD", "< _T_COLD"),
     "tcond_literal": (("tcond_max",), "263.15 in double precision", "float(np.float32(263.15))", "263.15"),
-    "tcond_stored": (("tcond_max",), "stored maximum ignored", "fmax_gf10(tcond_max, _ordered_sum(layer))", "_ordered_sum(layer)"),
-    "tcond10_stored": (("tcond_max",), "MAX -> MIN with the stored value", "fmax_gf10(tcond10_max,", "fmin_gf10(tcond10_max,"),
+    "tcond_stored": (("tcond_max",), "stored maximum ignored", "_larger(sw, tcond_max, _ordered_sum(layer))", "_ordered_sum(layer)"),
+    "tcond10_stored": (("tcond_max",), "MAX -> MIN with the stored value", "_larger(sw, tcond10_max, _ordered_sum(if_(cold, layer, 0.0)))",
+                       "-_larger(sw, -tcond10_max, -_ordered_sum(if_(cold, layer, 0.0)))"),
     # reflectivity and its products
     "aerosol_scheme_1": (("dbz3d",), "scheme 1 ignores icpl_aero_gscp 3", "{1: (1, 2, 3), 2", "{1: (1, 2), 2"),
     "aerosol_scheme_2": (("dbz3d",), "scheme 2 reads icpl_aero_gscp 3", "2: (1, 2), 3", "2: (1, 2, 3), 3"),
@@ -80,45 +82,45 @@ MUTANTS = {
     "aerosol_3d": (("dbz3d",), "the surface number for icpl_aero_gscp 2", "igscpaer=icpl_aero_gscp", "igscpaer=1"),
     "liquid_scheme": (("dbz3d",), "liquid on graupel and hail in scheme 4, not 7", "_LIQUID_ON_ICE = 7", "_LIQUID_ON_ICE = 4"),
     "dbz3d_start": (("dbz3d",), "one level less", "return _from_level(z, kstart_moist)", "return _from_level(z, kstart_moist + 1)"),
-    "dbzcmax_start": (("dbzcmax",), "one level less", "dbz3d_lin[..., kstart_moist:], axis", "dbz3d_lin[..., kstart_moist + 1:], axis"),
+    "dbzcmax_start": (("dbzcmax",), "one level less", "dbz3d_lin[..., kstart_moist:], -jnp", "dbz3d_lin[..., kstart_moist + 1:], -jnp"),
     "dbz850_level": (("dbz850",), "one level higher", "_at(dbz3d_lin, k850)", "_at(dbz3d_lin, jnp.maximum(k850 - 1, 0))"),
     "dbzlmx_low": (("dbzlmx",), "lower bound exclusive", "(z_agl_low <= z_agl)", "(z_agl_low < z_agl)"),
     "dbzlmx_up": (("dbzlmx",), "upper bound exclusive", "(z_agl <= z_agl_up)", "(z_agl < z_agl_up)"),
     "dbzlmx_start": (("dbzlmx",), "one level less", "dbz3d_lin, 0.0), kstart_moist)", "dbz3d_lin, 0.0), kstart_moist + 1)"),
     "dbzlmx_ground": (("dbzlmx",), "height above the second lowest half level", "z_ifc[..., -1:]", "z_ifc[..., -2:-1]"),
     "echo_start": (ECHO, "search one level lower", "max(kstart_moist, 1)", "max(kstart_moist + 1, 1)"),
-    "echo_strict": (ECHO, "Z >= threshold -> >", "[..., first:] >= threshold", "[..., first:] > threshold"),
-    "echo_rate_pow": (ECHO, "exp(p log Z) -> Z**p", "_exp(_RATE_EXPONENT * _log(_at(dbz3d_lin, k) + eps))", "(_at(dbz3d_lin, k) + eps) ** _RATE_EXPONENT"),
+    "echo_strict": (ECHO, "Z >= threshold -> >", "_at_least(sw, dbz3d_lin, threshold)", "dbz3d_lin > threshold"),
+    "echo_rate_pow": (ECHO, "exp(p log Z) -> Z**p", "_exp(power * _log(z + eps))", "(z + eps) ** power"),
     "echo_threshold_exp": (ECHO, "threshold**p -> exp(p log(threshold))", "(threshold + eps) ** _RATE_EXPONENT",
                            "__import__('math').exp(_RATE_EXPONENT * __import__('math').log(threshold + eps))"),
     "echo_exponent": (ECHO, "0.66666 -> 0.666666", "_RATE_EXPONENT = 0.66666\n", "_RATE_EXPONENT = 0.666666\n"),
-    "echo_low_test": (ECHO, "no second test of the lower level", " & (rate_low >= rate)", ""),
-    "echo_high_test": (ECHO, "no test of the upper level", " & (rate_high < rate)", ""),
-    "echo_else": (ECHO, "ELSE arm: the level itself, not the one above", "back(inner), _at(x, high))", "back(inner), _at(x, low))"),
-    "echo_quotient": (ECHO, "(a / b) c -> (a c) / b", "(x_high - x_low) / jnp.where(between, rate_high - rate_low, 1.0) * (rate - rate_low)",
-                      "(x_high - x_low) * (rate - rate_low) / jnp.where(between, rate_high - rate_low, 1.0)"),
+    "echo_low_test": (ECHO, "no second test of the lower level", " & (low >= rate)", ""),
+    "echo_high_test": (ECHO, "no test of the upper level", " & (high < rate)", ""),
+    "echo_else": (ECHO, "ELSE arm: the level itself, not the one above", "back(inner), x_high)", "back(inner), x_low)"),
+    "echo_quotient": (ECHO, "(a / b) c -> (a c) / b", "(to(x_high) - to(x_low)) / jnp.where(divide, high - low, 1.0) * (rate - low)",
+                      "(to(x_high) - to(x_low)) * (rate - low) / jnp.where(divide, high - low, 1.0)"),
     "echotop_linear": (("echotop",), "linear in pressure, not in its logarithm", "kstart_moist, _log, _exp)", "kstart_moist)"),
     "echotop_missing": (("echotop",), "stored value < 0 -> <= 0", "echotop_p < 0.0", "echotop_p <= 0.0"),
-    "echotop_stored": (("echotop",), "MIN -> MAX with the stored value", "fmin_gf10(echotop_p, top)", "fmax_gf10(echotop_p, top)"),
-    "echotopinm_stored": (("echotopinm",), "MAX -> MIN with the stored value", "fmax_gf10(echotop_z, top)", "fmin_gf10(echotop_z, top)"),
+    "echotop_stored": (("echotop",), "MIN -> MAX with the stored value", "-_larger(sw, -echotop_p, -top)", "_larger(sw, echotop_p, top)"),
+    "echotopinm_stored": (("echotopinm",), "MAX -> MIN with the stored value", "_larger(sw, echotop_z, top)", "-_larger(sw, -echotop_z, -top)"),
     # hail
     "hail_mean": (("hailstats",), "sum / 5 -> sum of fifths", "_ordered_sum(dhail) / n", "_ordered_sum(dhail / n)"),
     "hail_sample": (("hailstats",), "sample -> population deviation", "/ (n - 1))", "/ n)"),
-    "dmean_start": (("dmean",), "one level less", "_from_level(_mean_diameter(particle, q, n), kstart_moist)", "_from_level(_mean_diameter(particle, q, n), kstart_moist + 1)"),
-    "mass_min": (("dmean", "dmhail", "demaxhail"), "smallest mean mass doubled", "particle_meanmass(particle, q, n, _HARD)",
-                 "particle_meanmass({**particle, 'x_min': 2.0 * particle['x_min']}, q, n, _HARD)"),
-    "mass_max": (("dmean", "dmhail", "demaxhail"), "largest mean mass doubled", "particle_meanmass(particle, q, n, _HARD)",
-                 "particle_meanmass({**particle, 'x_max': 2.0 * particle['x_max']}, q, n, _HARD)"),
-    "dmhail_level": (("dmhail", "demaxhail"), "one level higher", "_mean_diameter(hail, q_hail[..., -1], n_hail[..., -1])", "_mean_diameter(hail, q_hail[..., -2], n_hail[..., -2])"),
-    "demax_rate": (("demaxhail",), "hail rate >= -> >", "hail_gsp_rate >= config", "hail_gsp_rate > config"),
-    "demax_number": (("demaxhail",), "number density >= -> >", ">= config.qnhthresh", "> config.qnhthresh"),
-    "demax_kef": (("demaxhail",), "energy flux >= -> >", "kef_hail_s >= config", "kef_hail_s > config"),
+    "dmean_start": (("dmean",), "one level less", "_mean_diameter(particle, q, n, config), kstart_moist)", "_mean_diameter(particle, q, n, config), kstart_moist + 1)"),
+    "mass_min": (("dmean", "dmhail", "demaxhail"), "smallest mean mass doubled", "particle_meanmass(particle, q, n,",
+                 "particle_meanmass({**particle, 'x_min': 2.0 * particle['x_min']}, q, n,"),
+    "mass_max": (("dmean", "dmhail", "demaxhail"), "largest mean mass doubled", "particle_meanmass(particle, q, n,",
+                 "particle_meanmass({**particle, 'x_max': 2.0 * particle['x_max']}, q, n,"),
+    "dmhail_level": (("dmhail", "demaxhail"), "one level higher", "_mean_diameter(hail, q_hail[..., -1], n_hail[..., -1],", "_mean_diameter(hail, q_hail[..., -2], n_hail[..., -2],"),
+    "demax_rate": (("demaxhail",), "hail rate >= -> >", "_at_least(sw, hail_gsp_rate, config.prhthresh)", "(hail_gsp_rate > config.prhthresh)"),
+    "demax_number": (("demaxhail",), "number density >= -> >", "_at_least(sw, rho[..., -1] * n_hail[..., -1], config.qnhthresh)", "(rho[..., -1] * n_hail[..., -1] > config.qnhthresh)"),
+    "demax_kef": (("demaxhail",), "energy flux >= -> >", "_at_least(sw, kef_hail_s, config.kefthresh)", "(kef_hail_s > config.kefthresh)"),
     "demax_density": (("demaxhail",), "number per kg, not per m^3", "rho[..., -1] * n_hail[..., -1]", "n_hail[..., -1]"),
     "kef_exponent": (("kef",), "(3 b) log x -> 3 (b log x)", "3.0 * b * log_x", "3.0 * (b * log_x)"),
     "kef_wind_level": (("kef",), "u, v one level lower", "_K_WIND = -3", "_K_WIND = -2"),
     "kef_w_level": (("kef",), "w one half level lower", "_K_W = -6", "_K_W = -5"),
-    "kef_downdraught": (("kef",), "a downdraught slows the hail", "- _TUNE_V_V * fmin", "+ _TUNE_V_V * fmin"),
-    "kef_updraught": (("kef",), "MIN(w, 0) -> MAX(w, 0)", "fmin_gf10(0.0, w", "fmax_gf10(0.0, w"),
+    "kef_downdraught": (("kef",), "a downdraught slows the hail", "- _TUNE_V_V * down", "+ _TUNE_V_V * down"),
+    "kef_updraught": (("kef",), "MIN(w, 0) -> MAX(w, 0)", "fmin_gf10(0.0, w)", "fmax_gf10(0.0, w)"),
     "kef_square": (("kef",), "((a a) c1) q -> (a (a c1)) q", "a * a * moments[\"coeff_v1_kef_hail\"]", "a * (a * moments[\"coeff_v1_kef_hail\"])"),
     "kef_cube": (("kef",), "half of the cubic term", "a * (a * a) * 0.5", "a * (a * a) * 0.25"),
 }
@@ -150,9 +152,10 @@ def port_params(mod, init):
                 params__kef_coeff=np.array([kef[f"coeff_v{i}_kef_hail"] for i in (3, 2, 1)]))
 
 
-def port_call(mod, init, call):
+def port_call(mod, init, call, widths=HARD):
     """The port's counterpart of one compiled call: a function of (banked input arrays, reflectivity constants) that
     returns ICON's outputs by name.  ICON's switches and 1-based level numbers are translated here."""
+    config = mod.IconHailRadarConfig(**widths, **call["arg"] if call["entry"] == "demaxhail" else {})
     entry, s, arg, old = call["entry"], call["state"], call["arg"], call["old"]
     top = s["kmoist"] - 1
     have = dict(qi=s["has_qi"], qs=s["has_qs"], qg=s["graupel"], qh=s["twomom"])
@@ -168,7 +171,7 @@ def port_call(mod, init, call):
         return dict(q_hail=q(a, "qh"), n_hail=q(a, "qnh"))
 
     def tcond_max(a, c):
-        got = mod.icon_compute_field_tcond_max(rho=a["rho"], dz=a["dz"], temp=a["temp"], qc=q(a, "qc"), qr=q(a, "qr"), kstart_moist=top,
+        got = mod.icon_compute_field_tcond_max(rho=a["rho"], dz=a["dz"], temp=a["temp"], qc=q(a, "qc"), qr=q(a, "qr"), kstart_moist=top, config=config,
                                                **ice(a, *have), **{k: a[old[k]] if arg[want] else None
                                                                    for k, want in (("tcond_max", "want"), ("tcond10_max", "want10"))})
         if [x is None for x in got] != [not arg[want] for want in ("want", "want10")]:
@@ -188,10 +191,8 @@ def port_call(mod, init, call):
         return dict(z=mod.icon_compute_field_dbz3d_lin(c, inwp_gscp=init["gscp"], t=a["temp"], rho=a["rho"], kstart_moist=top, config=hard,
                                                        **{k: q(a, n) for k, n in fields.items()}, **more))
 
-    if entry == "demaxhail":
-        config = mod.IconHailRadarConfig(**arg)
-    elif entry == "kef":
-        config = mod.IconHailRadarConfig(lwindeffect=bool(arg["lwindeffect"]))
+    if entry == "kef":
+        config = config._replace(lwindeffect=bool(arg["lwindeffect"]))
     return {
         "twater": lambda a, c: dict(twater=mod.icon_compute_field_twater(
             rho=a["rho"], dz=a["dz"], qv=q(a, "qv"), condensates=[a["tracer"][..., i - 1] for i in arg["list"]],
@@ -199,17 +200,17 @@ def port_call(mod, init, call):
         "q_sedim": lambda a, c: dict(q_sedim=mod.icon_compute_field_q_sedim(qr=q(a, "qr"), kstart_moist=top, **ice(a, "qs", "qg", "qh"))),
         "tcond_max": tcond_max,
         "dbz3d": dbz3d,
-        "dbzcmax": lambda a, c: dict(dbz_cmax=mod.icon_compute_field_dbzcmax(a["z"], top)),
+        "dbzcmax": lambda a, c: dict(dbz_cmax=mod.icon_compute_field_dbzcmax(a["z"], top, config)),
         "dbz850": lambda a, c: dict(dbz_850=mod.icon_compute_field_dbz850(a["z"], a["k850"] - 1)),
-        "dbzlmx": lambda a, c: dict(dbzlmx=mod.icon_compute_field_dbzlmx(a["z"], a["z_mc"], a["z_ifc"], arg["z_low"], arg["z_up"], top)),
+        "dbzlmx": lambda a, c: dict(dbzlmx=mod.icon_compute_field_dbzlmx(a["z"], a["z_mc"], a["z_ifc"], arg["z_low"], arg["z_up"], top, config)),
         "echotop": lambda a, c: dict(echotop_p=mod.icon_compute_field_echotop(
-            a["z"], a["pres"], a[old["echotop_p"]], tuple(s["thresh"]), top)),
+            a["z"], a["pres"], a[old["echotop_p"]], tuple(s["thresh"]), top, config)),
         "echotopinm": lambda a, c: dict(echotop_z=mod.icon_compute_field_echotopinm(
-            a["z"], a["z_mc"], a[old["echotop_z"]], tuple(s["thresh"]), top)),
-        "hailstats": lambda a, c: dict(zip(("dhail_mx", "dhail_av", "dhail_sd"), mod.icon_compute_hail_statistics(a["dhail"]))),
+            a["z"], a["z_mc"], a[old["echotop_z"]], tuple(s["thresh"]), top, config)),
+        "hailstats": lambda a, c: dict(zip(("dhail_mx", "dhail_av", "dhail_sd"), mod.icon_compute_hail_statistics(a["dhail"], config))),
         "dmean": lambda a, c: dict(dm=mod.icon_compute_field_dmean_2mom(
-            particles(init)[arg["name"]], *(q(a, n) for n in SPECIES[arg["name"]]), top)),
-        "dmhail": lambda a, c: dict(dmean=mod.icon_compute_field_dmhail_2mom_surf(hail, **surface_hail(a))),
+            particles(init)[arg["name"]], *(q(a, n) for n in SPECIES[arg["name"]]), top, config)),
+        "dmhail": lambda a, c: dict(dmean=mod.icon_compute_field_dmhail_2mom_surf(hail, **surface_hail(a), config=config)),
         "demaxhail": lambda a, c: dict(demax=mod.icon_compute_field_demaxhail_2mom_surf(
             hail, **surface_hail(a), rho=a["rho"], hail_gsp_rate=a["hail_rate"], kef_hail_s=a["kef_in"], config=config)),
         "kef": lambda a, c: dict(kef=mod.icon_compute_field_kef_2mom_surf(
@@ -217,9 +218,9 @@ def port_call(mod, init, call):
     }[entry]
 
 
-def run_call(mod, init, call, z, jit):
+def run_call(mod, init, call, z, jit, widths=HARD):
     """The port's outputs of one call as numpy arrays, keyed as in the bank."""
-    fn = port_call(mod, init, call)
+    fn = port_call(mod, init, call, widths)
     c = reflectivity_constants(mod, init) if call["entry"] == "dbz3d" else {}
     a = {k[3:]: jax.numpy.asarray(v) for k, v in z.items() if k.startswith("in_")}
     got = {f"{call['label']}__{k}": np.asarray(v) for k, v in (jax.jit(fn) if jit else fn)(a, c).items()}

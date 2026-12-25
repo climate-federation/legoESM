@@ -70,9 +70,15 @@ from legoesm.atmosphere.physics.microphysics.icon_radar_reflectivity import (
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS,
     Switches,
+    and_,
     fmax_gf10,
     fmin_gf10,
+    if_,
+    is_bool,
+    nonzero,
+    not_,
 )
+from legoesm.core.smooth import max_c1, positive_part_c1, stable_div, validate_smoothing_width
 
 # --- compute_field_tcond_max ---
 _T_COLD = float(np.float32(263.15))     # [K] ICON's literal has no kind: single precision (:2260)
@@ -85,13 +91,13 @@ _LIQUID_ON_ICE = 7                      # the scheme with prognostic liquid on g
 _DBZ_BASE, _DBZ_FACTOR = 10.0, 0.1
 _RATE_EXPONENT = 0.66666
 _ECHO_EPS = 1.0e8                       # times TINY: keeps LOG(Z) finite [mm^6/m^3]
+_MISSING = -999.0                       # initial value of the stored echo tops (mo_nwp_phy_state.f90:6110, 6135)
 # --- compute_field_kef_2mom_surf (PARAMETERs :6722-6723; levels counted from the end of the array) ---
 _TUNE_V_H = 0.2                         # share of the horizontal wind in the impact speed
 _TUNE_V_V = 0.2                         # share of a downdraught in the impact speed
 _K_WIND = -3                            # u and v: full level nlev - 2
 _K_W = -6                               # w: half level nlev - 4 of nlev + 1
 
-_HARD = Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0))
 _exp, _log = jnp.exp, jnp.log           # hooks: the oracle comparison swaps in glibc's
 
 
@@ -102,6 +108,48 @@ class IconHailRadarConfig(NamedTuple):
     kefthresh: float = 1.5e-1           # ... below this kinetic energy flux [W/m^2]
     qnhthresh: float = 1.5e-2           # ... below this number density [1/m^3]
     lwindeffect: bool = False           # wind and downdraught add to the impact speed
+    # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
+    comparison_rel_width: float = 0.01  # echo and hail thresholds: C1 step over width*(|a|+|b|) below the threshold
+    limiter_rel_width: float = 0.01     # MAX, MIN, limits of the mean particle mass: C1 band width*(|a|+|b|)
+    temperature_width_K: float = 0.1    # T <= -10 degC: C1 step over this many K above it
+    downdraught_width_m_s: float = 0.1  # MIN(w, 0) of the impact speed: C1 over this many m/s
+
+
+ICON_HAIL_RADAR_WIDTH_FIELDS = ("comparison_rel_width", "limiter_rel_width", "temperature_width_K", "downdraught_width_m_s")
+ICON_HAIL_RADAR_HARD_LIMIT = dict.fromkeys(ICON_HAIL_RADAR_WIDTH_FIELDS, 0.0)     # config._replace(**this): ICON
+
+
+def _switches(config) -> Switches:
+    widths = {k: getattr(config, k) for k in ICON_HAIL_RADAR_WIDTH_FIELDS}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconHailRadarConfig.{k}", v)
+        # above 1 a level without echo would count as partly at the threshold, and a stored 0 would not take a new value
+        if k.endswith("_rel_width") and v > 1.0:
+            raise ValueError(f"IconHailRadarConfig.{k} must be <= 1, got {v!r}")
+    return Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0) | widths)
+
+
+def _at_least(sw, x, limit):
+    """The test ``x >= limit``: a bool, or the weight that is 1 from ``limit`` on and 0 below the band."""
+    return sw.le("comparison_rel_width", x >= limit, limit - x, limit + jnp.abs(x))
+
+
+def _larger(sw, stored, new):
+    """MAX of a stored value and a new one, call after call or level after level.  The C1 form never decreases and never passes
+    the true maximum (as ``icon_slowphys_interface``); between two zeros it is the new one, as in ICON; a NaN stays visible."""
+    if sw.w["limiter_rel_width"] == 0:
+        return fmax_gf10(stored, new)
+    scale = jnp.abs(new) + jnp.abs(stored)
+    rises = sw.gt("limiter_rel_width", new > stored, new - stored, scale)
+    return jnp.where((scale == 0.0) | jnp.isnan(new), new, if_(rises, new, stored))
+
+
+def _maximum(sw, x, start):
+    """MAX over the last axis, from ``start``."""
+    if sw.w["limiter_rel_width"] == 0:
+        return jnp.max(x, axis=-1, initial=start)
+    return jax.lax.scan(lambda top, level: (_larger(sw, top, level), None), jnp.full_like(x[..., 0], start),
+                        jnp.moveaxis(x, -1, 0))[0]
 
 
 # ------------------------------------------------------------------------------------------ levels
@@ -144,17 +192,18 @@ def icon_compute_field_q_sedim(*, qr, qs=None, qg=None, qh=None, kstart_moist: i
 
 
 def icon_compute_field_tcond_max(*, rho, dz, temp, qc, qr, qi=None, qs=None, qg=None, qh=None, tcond_max=None,
-                                 tcond10_max=None, kstart_moist: int = 0):
+                                 tcond10_max=None, kstart_moist: int = 0, config: IconHailRadarConfig = IconHailRadarConfig()):
     """The larger of the stored maximum and the present column condensate [kg/m^2]: ``(tcond_max, tcond10_max)``, the
     second one from the levels colder than -10 degC only.  A stored maximum that is ``None`` is not computed."""
     if tcond_max is None and tcond10_max is None:
         raise ValueError("compute_field_tcond_max: at least one of tcond_max and tcond10_max must be given")
-    layer = (rho * _add(qc + qr, qi, qs, qg, qh) * dz)[..., kstart_moist:]
+    sw, layer = _switches(config), (rho * _add(qc + qr, qi, qs, qg, qh) * dz)[..., kstart_moist:]
     if tcond_max is not None:
-        tcond_max = fmax_gf10(tcond_max, _ordered_sum(layer))
+        tcond_max = _larger(sw, tcond_max, _ordered_sum(layer))
     if tcond10_max is not None:
-        cold = temp[..., kstart_moist:] <= _T_COLD
-        tcond10_max = fmax_gf10(tcond10_max, _ordered_sum(jnp.where(cold, layer, 0.0)))
+        temp = temp[..., kstart_moist:]
+        cold = sw.tle(temp <= _T_COLD, temp - _T_COLD)
+        tcond10_max = _larger(sw, tcond10_max, _ordered_sum(if_(cold, layer, 0.0)))
     return tcond_max, tcond10_max
 
 
@@ -206,9 +255,9 @@ def icon_compute_field_dbz3d_lin(c, *, inwp_gscp: int, t, rho, icpl_aero_gscp: i
     return _from_level(z, kstart_moist)
 
 
-def icon_compute_field_dbzcmax(dbz3d_lin, kstart_moist: int = 0):
+def icon_compute_field_dbzcmax(dbz3d_lin, kstart_moist: int = 0, config: IconHailRadarConfig = IconHailRadarConfig()):
     """Column maximum of the reflectivity [mm^6/m^3]."""
-    return jnp.max(dbz3d_lin[..., kstart_moist:], axis=-1, initial=-jnp.finfo(dbz3d_lin.dtype).max)
+    return _maximum(_switches(config), dbz3d_lin[..., kstart_moist:], -jnp.finfo(dbz3d_lin.dtype).max)
 
 
 def icon_compute_field_dbz850(dbz3d_lin, k850):
@@ -216,34 +265,62 @@ def icon_compute_field_dbz850(dbz3d_lin, k850):
     return _at(dbz3d_lin, k850)
 
 
-def icon_compute_field_dbzlmx(dbz3d_lin, z_mc, z_ifc, z_agl_low: float, z_agl_up: float, kstart_moist: int = 0):
+def icon_compute_field_dbzlmx(dbz3d_lin, z_mc, z_ifc, z_agl_low: float, z_agl_up: float, kstart_moist: int = 0,
+                              config: IconHailRadarConfig = IconHailRadarConfig()):
     """Largest reflectivity on the full levels between ``z_agl_low`` and ``z_agl_up`` [m above ground, inclusive]; 0 without
     such a level.  ``z_mc``, ``z_ifc``: heights of full and half levels above sea level [m]."""
     z_agl = z_mc - z_ifc[..., -1:]
     inside = (z_agl_low <= z_agl) & (z_agl <= z_agl_up)
-    return jnp.max(_from_level(jnp.where(inside, dbz3d_lin, 0.0), kstart_moist), axis=-1, initial=0.0)
+    return _maximum(_switches(config), _from_level(jnp.where(inside, dbz3d_lin, 0.0), kstart_moist), 0.0)
 
 
-def _echo_top(dbz3d_lin, x, dbzthresh, kstart_moist, to=lambda x: x, back=lambda x: x):
-    """Whether each threshold is reached, and ``x`` where: both ``[..., threshold]``.
+def _echo_rate(z, threshold, width):
+    """``Z^0.66666``.  Its slope is infinite at 0: the smooth form has a C1 bridge below ``width * threshold``."""
+    power, eps = _RATE_EXPONENT, _ECHO_EPS * float(jnp.finfo(z.dtype).tiny)
+    if width == 0:
+        return _exp(power * _log(z + eps))
+    b = width * threshold
+    above, t = z >= b, jnp.clip(z / b, 0.0, 1.0)
+    return jnp.where(above, _exp(power * _log(jnp.where(above, z, b))), b**power * t * t * (3.0 - power + (power - 2.0) * t))
+
+
+def _first(reached):
+    """The first level from the top that is ``reached``: how far there is one, and the function that takes a field there.  With
+    weights the field is the mean over the partly reached levels, each with the weight that no level above it is reached."""
+    if is_bool(reached):
+        k = jnp.argmax(reached, axis=-1)
+        return jnp.any(reached, axis=-1), lambda x: _at(x, k)
+    not_yet = jnp.cumprod(1.0 - reached, axis=-1)
+    share = reached * jnp.concatenate([jnp.ones_like(reached[..., :1]), not_yet[..., :-1]], axis=-1)
+    total = jnp.sum(share, axis=-1)
+    share = stable_div(share, jnp.where(total > 0.0, total, 1.0)[..., None])
+    return total, lambda x: jnp.sum(share * x, axis=-1)
+
+
+def _echo_top(sw, dbz3d_lin, x, dbzthresh, kstart_moist, to=lambda x: x, back=lambda x: x):
+    """How far each threshold is reached (bool, or a weight 0 to 1), and ``x`` at the echo top: both ``[..., threshold]``.
 
     The highest level that reaches the threshold is found (``low``), then ``to(x)`` is interpolated linearly in
-    Z^0.66666 between it and the level above (``high``)."""
-    eps = _ECHO_EPS * float(jnp.finfo(dbz3d_lin.dtype).tiny)
+    Z^0.66666 between it and the level above (``high``); if that one reaches the threshold too, it is the echo top.  Smooth
+    form: a level just below the threshold counts in part, with its own ``x``."""
+    width, eps = sw.w["comparison_rel_width"], _ECHO_EPS * float(jnp.finfo(dbz3d_lin.dtype).tiny)
     first = max(kstart_moist, 1)
+    x_low, x_high = x[..., first:], x[..., first - 1:-1]
     found, top = [], []
     for dbz in dbzthresh:
         threshold = _DBZ_BASE ** (_DBZ_FACTOR * dbz)
         rate = (threshold + eps) ** _RATE_EXPONENT
-        reached = dbz3d_lin[..., first:] >= threshold
-        low = first + jnp.argmax(reached, axis=-1)
-        high = low - 1
-        rate_low, rate_high = (_exp(_RATE_EXPONENT * _log(_at(dbz3d_lin, k) + eps)) for k in (low, high))
-        between = (rate_low - rate_high > eps) & (rate_low >= rate) & (rate_high < rate)
-        x_low, x_high = to(_at(x, low)), to(_at(x, high))
-        inner = x_low + (x_high - x_low) / jnp.where(between, rate_high - rate_low, 1.0) * (rate - rate_low)
-        found.append(jnp.any(reached, axis=-1))
-        top.append(jnp.where(between, back(inner), _at(x, high)))
+        reached, echo = _at_least(sw, dbz3d_lin, threshold), _echo_rate(dbz3d_lin, threshold, width)
+        low, high = echo[..., first:], echo[..., first - 1:-1]
+        if width == 0:
+            between = divide = (low - high > eps) & (low >= rate) & (high < rate)
+        else:
+            between, divide = not_(reached[..., first - 1:-1]), high < rate
+            low = max_c1(low, rate, 1.0 / (width * rate))
+        inner = to(x_low) + (to(x_high) - to(x_low)) / jnp.where(divide, high - low, 1.0) * (rate - low)
+        reach, take = _first(reached[..., first:])
+        found.append(reach)
+        top.append(take(if_(between, back(inner), x_high)))
     return jnp.stack(found, axis=-1), jnp.stack(top, axis=-1)
 
 
@@ -252,58 +329,70 @@ def _check_thresholds(stored, dbzthresh):
         raise ValueError(f"{stored.shape[-1]} stored echo tops for {len(dbzthresh)} thresholds")
 
 
-def icon_compute_field_echotop(dbz3d_lin, pres, echotop_p, dbzthresh: tuple[float, ...], kstart_moist: int = 0):
+def _update(found, stored, missing, top, best):
+    """``best`` of stored and new where the threshold is reached.  A missing stored value is a flag: it is replaced by ``top``
+    and never mixed with it."""
+    return jnp.where(missing & nonzero(found), top, if_(found, best, stored))
+
+
+def icon_compute_field_echotop(dbz3d_lin, pres, echotop_p, dbzthresh: tuple[float, ...], kstart_moist: int = 0,
+                               config: IconHailRadarConfig = IconHailRadarConfig()):
     """Lowest pressure of the echo top so far [Pa], ``[..., threshold]``: the smaller of the stored ``echotop_p`` and the present
     one, which replaces a negative (missing) stored value.  Columns that do not reach a threshold keep the stored value.
 
     ``dbzthresh``: static thresholds [dBZ]; ``pres`` [Pa] is interpolated in its logarithm."""
     _check_thresholds(echotop_p, dbzthresh)
-    found, top = _echo_top(dbz3d_lin, pres, dbzthresh, kstart_moist, _log, _exp)
-    return jnp.where(found, jnp.where(echotop_p < 0.0, top, fmin_gf10(echotop_p, top)), echotop_p)
+    sw = _switches(config)
+    found, top = _echo_top(sw, dbz3d_lin, pres, dbzthresh, kstart_moist, _log, _exp)
+    return _update(found, echotop_p, echotop_p < 0.0, top, -_larger(sw, -echotop_p, -top))
 
 
-def icon_compute_field_echotopinm(dbz3d_lin, z_mc, echotop_z, dbzthresh: tuple[float, ...], kstart_moist: int = 0):
+def icon_compute_field_echotopinm(dbz3d_lin, z_mc, echotop_z, dbzthresh: tuple[float, ...], kstart_moist: int = 0,
+                                  config: IconHailRadarConfig = IconHailRadarConfig()):
     """Largest height of the echo top so far [m above sea level], ``[..., threshold]``: the larger of the stored ``echotop_z`` and the
-    present one.  A missing stored value has to lie below every height (ICON: -999)."""
+    present one.  A missing stored value is -999 (ICON's initial value) or less."""
     _check_thresholds(echotop_z, dbzthresh)
-    found, top = _echo_top(dbz3d_lin, z_mc, dbzthresh, kstart_moist)
-    return jnp.where(found, fmax_gf10(echotop_z, top), echotop_z)
+    sw = _switches(config)
+    found, top = _echo_top(sw, dbz3d_lin, z_mc, dbzthresh, kstart_moist)
+    return _update(found, echotop_z, echotop_z <= _MISSING, top, _larger(sw, echotop_z, top))
 
 
 # ------------------------------------------------------------------------------------------ hail
-def icon_compute_hail_statistics(dhail):
+def icon_compute_hail_statistics(dhail, config: IconHailRadarConfig = IconHailRadarConfig()):
     """Largest, mean and sample standard deviation over the embryos ``dhail`` ``[..., embryo]`` of hailcast, in its unit."""
-    n = dhail.shape[-1]
+    sw, n = _switches(config), dhail.shape[-1]
     mean = _ordered_sum(dhail) / n
     deviation = dhail - mean[..., None]
-    return jnp.max(dhail, axis=-1), mean, jnp.sqrt(_ordered_sum(deviation * deviation) / (n - 1))
+    return (_maximum(sw, dhail, -jnp.finfo(dhail.dtype).max), mean,
+            sw.sqrt(_ordered_sum(deviation * deviation) / (n - 1)))
 
 
-def _mean_diameter(particle, q, n):
-    return particle_diameter(particle, particle_meanmass(particle, q, n, _HARD))
+def _mean_diameter(particle, q, n, config):
+    return particle_diameter(particle, particle_meanmass(particle, q, n, _switches(config)))
 
 
-def icon_compute_field_dmean_2mom(particle, q, n, kstart_moist: int = 0):
+def icon_compute_field_dmean_2mom(particle, q, n, kstart_moist: int = 0, config: IconHailRadarConfig = IconHailRadarConfig()):
     """Diameter of the particle of mean mass [m] of one species of the two-moment scheme.
 
     ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  The mean
     mass q / (n + 1e-20) is limited to the range of the species, so a level without particles gets its smallest diameter, not
     0; 0 only above ``kstart_moist``."""
-    return _from_level(_mean_diameter(particle, q, n), kstart_moist)
+    return _from_level(_mean_diameter(particle, q, n, config), kstart_moist)
 
 
-def icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail):
+def icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail, config: IconHailRadarConfig = IconHailRadarConfig()):
     """:func:`icon_compute_field_dmean_2mom` of hail on the lowest level."""
-    return _mean_diameter(hail, q_hail[..., -1], n_hail[..., -1])
+    return _mean_diameter(hail, q_hail[..., -1], n_hail[..., -1], config)
 
 
 def icon_compute_field_demaxhail_2mom_surf(hail, *, q_hail, n_hail, rho, hail_gsp_rate, kef_hail_s,
                                            config: IconHailRadarConfig = IconHailRadarConfig()):
     """Estimated largest hail diameter at the surface [m]: ``tune_fac`` times the mean one where the hail rate ``hail_gsp_rate``
     [kg/m^2/s], the number density on the lowest level and the energy flux ``kef_hail_s`` [W/m^2] reach their thresholds, else 0."""
-    enough = ((hail_gsp_rate >= config.prhthresh) & (rho[..., -1] * n_hail[..., -1] >= config.qnhthresh)
-              & (kef_hail_s >= config.kefthresh))
-    return jnp.where(enough, icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail) * config.tune_fac, 0.0)
+    sw = _switches(config)
+    enough = and_(_at_least(sw, hail_gsp_rate, config.prhthresh), _at_least(sw, rho[..., -1] * n_hail[..., -1], config.qnhthresh),
+                  _at_least(sw, kef_hail_s, config.kefthresh))
+    return if_(enough, icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail, config) * config.tune_fac, 0.0)
 
 
 def icon_compute_field_kef_2mom_surf(hail, *, q_hail, n_hail, u=None, v=None, w=None,
@@ -313,14 +402,15 @@ def icon_compute_field_kef_2mom_surf(hail, *, q_hail, n_hail, u=None, v=None, w=
 
     With ``config.lwindeffect`` the impact speed has the part A = 0.2 |v_h| - 0.2 min(w, 0) [m/s] from ``u``, ``v`` (full
     levels) and ``w`` (half levels) some levels above the ground; without it A = 0 and the winds are not used."""
-    moments, q = setup_diag_coeffs(hail), q_hail[..., -1]
-    log_x = _log(particle_meanmass(hail, q, n_hail[..., -1], _HARD))
+    sw, moments, q = _switches(config), setup_diag_coeffs(hail), q_hail[..., -1]
+    log_x = _log(particle_meanmass(hail, q, n_hail[..., -1], sw))
     b = hail["b_vel"]
     kef = moments["coeff_v3_kef_hail"] * q * _exp(3.0 * b * log_x)
     if config.lwindeffect:
-        u, v = u[..., _K_WIND], v[..., _K_WIND]
-        # MIN(w, 0) with the operands as gfortran emits them (banked/minmax_sites.txt)
-        a = _TUNE_V_H * jnp.sqrt(u * u + v * v) - _TUNE_V_V * fmin_gf10(0.0, w[..., _K_W])
+        u, v, w, width = u[..., _K_WIND], v[..., _K_WIND], w[..., _K_W], config.downdraught_width_m_s
+        # MIN(w, 0); hard: with the operands as gfortran emits them (banked/minmax_sites.txt)
+        down = fmin_gf10(0.0, w) if width == 0 else -positive_part_c1(-w, 1.0 / width)
+        a = _TUNE_V_H * sw.sqrt(u * u + v * v) - _TUNE_V_V * down
         kef = (kef + a * moments["coeff_v2_kef_hail"] * q * _exp(2.0 * b * log_x)
                + a * a * moments["coeff_v1_kef_hail"] * q * _exp(b * log_x)
                + a * (a * a) * 0.5 * q)

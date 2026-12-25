@@ -22,9 +22,11 @@ import math
 
 import jax.numpy as jnp
 
+from legoesm.core.smooth import stable_div
+
 from . import _icon_2mom as kernel
 from . import _icon_2mom_tables as tables
-from .icon_switches import fmax
+from .icon_switches import fmax, if_
 
 __physics_contract__ = {
     "summary": "ICON particle geometry and liquid fraction with host-side size-distribution setup",
@@ -73,8 +75,21 @@ def particle_mass(p, diameter):
 
 
 def particle_meanmass(p, q, n, sw):
-    """Mean particle mass q / (n + 1e-20), limited to [x_min, x_max] of the particle."""
-    return kernel._meanmass(_MEANMASS_EPS, q, n, p["x_min"], p["x_max"], sw)
+    """Mean particle mass q / (n + 1e-20), limited to [x_min, x_max] of the particle.
+
+    ICON does not cut off negative numbers: for q > 0 its result jumps from x_max to x_min where n falls below -1e-20 (for
+    q < 0 from x_min to x_max).  ``limiter_rel_width`` = w > 0 makes the two limits C1 and spreads this jump over
+    -w |q| / x_max < n + 1e-20 < 0; no n >= 0 is affected by the latter."""
+    if sw.w["limiter_rel_width"] == 0:
+        return kernel._meanmass(_MEANMASS_EPS, q, n, p["x_min"], p["x_max"], sw)
+    number, few = n + _MEANMASS_EPS["mm_eps"], jnp.abs(q) / p["x_max"]
+    # Quotient at most 4 x_max in size, where the limits give exactly x_max or x_min at every legal width: this bound never
+    # reaches the result.  Without it the derivative by a tiny number overflows in float32.
+    least = jnp.where(few > 0.0, few / 4.0, 1.0)
+    divisor = jnp.where(jnp.abs(number) > few / 4.0, number, jnp.where(number < 0.0, -least, least))
+    x = sw.min(sw.max(stable_div(q, divisor), p["x_min"]), p["x_max"])
+    at_zero = jnp.where(q > 0.0, p["x_max"], p["x_min"])
+    return jnp.where(number < 0.0, if_(sw.le("limiter_rel_width", number >= 0.0, -number, few), at_zero, x), x)
 
 
 def particle_diameter(p, x):
