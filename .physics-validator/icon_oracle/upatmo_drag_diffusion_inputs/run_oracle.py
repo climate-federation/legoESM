@@ -323,6 +323,11 @@ def cmd_facts(bank):
           f"{not z('fric_options')['out_ptte_fc'][calls['fric_options'].index('levels_start_above_model_top')].any()}")
     x55 = z("iondrag_55km")
     print(f"  F2 at pgeom1 = 55 km * grav: {int(np.isnan(x55['out_pvom']).sum())} of {x55['out_pvom'].size} wind tendencies are NaN")
+    e = z("iondrag_edges")
+    h, lat = e["in_pgeom1"] / e["in_grav"], e["in_lat"][:, None]
+    m = (h > 1.2e5) & (h < 2.0e5) & (e["in_pvm1"] == 0.0) & (e["in_pum1"] != 0.0) & (np.abs(lat) > 0.1) & (np.abs(lat) < 1.5)
+    turn = np.sign(e["out_pvol"][calls["iondrag_edges"].index("norm_1e-3s")] * e["in_pum1"] * lat)[m]
+    print(f"  F7 purely zonal wind, 120 to 200 km: the meridional tendency has the sign of the Coriolis tendency (-lat * u) in {int((turn < 0).sum())} of {turn.size} cells")
     # vdf_mol: column sums weighted with the layer thickness it uses are conserved, for u, v, T and both tracers
     x = z("vdfmol_columns")
     w = np.diff(x["in_paphm1"], axis=1) / x["in_grav"]
@@ -349,11 +354,11 @@ def cmd_facts(bank):
     d = np.maximum(dt * x["in_ddt_qv"] * m, -q * m)
     net, total = d.sum(1), (q * m).sum(1)
     got = ((x["out_qv"][0] - q) * m).sum(1)
-    ok = total > 0.0
+    ok = total > c["eps_update"]
     rows = "conserving,one layer clipped,not conserving,not conserving and clipped,dry,dry and moistened,below the floor,all removed,edge,edge,random,random".split(",")
     for i, lab in enumerate(rows):
         print(f"  F6 qv_update row {i} ({lab}): column vapour {total[i]:.3e} kg/m2, clipped change {net[i]:+.3e}, change ICON makes {got[i]:+.3e}"
-              + (f" = {got[i] / net[i]:.6f} times, {100 * got[i] / total[i]:+.3f} % of the column" if ok[i] and abs(net[i]) > 1e-12 * total[i] else ""))
+              + (f" = {got[i] / net[i]:.6f} times, {100 * got[i] / total[i]:+.3f} % of the column" if ok[i] and abs(net[i]) > 1e-9 * total[i] else ""))
     r = [got[i] / net[i] for i in (1, 2, 3)]
     if max(abs(v - 2.0) for v in r) > 1.0e-6:
         bad.append("qv_update factor 2")
