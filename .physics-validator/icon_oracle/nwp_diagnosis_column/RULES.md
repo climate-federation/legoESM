@@ -156,6 +156,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 - One-sided test: the C1 step `core.smooth.step_rel`. The exact tie keeps ICON's answer: a strict test (Ri > 0.28, buoyancy > 0, t < limit) is 0 at the threshold and rises on the true side; a
   test with "or equal" (T >= 0 C, cover >= 0.5, t <= 0 C) is 1 at the threshold and falls on the false side.
 - MIN / MAX with a limit: `max_rel` / `min_rel`, C1 on both sides, band `w (|a| + |b|)`, never below MAX, never above MIN, off by a quarter of a per cent at the tie.
+- `MAX(0, x)`: C1 positive part, 0 for `x <= 0`, exact from the end of the band on, at most 4/27 of the band below. The band of the direct shortwave is 1 % of the norm of its three terms, with a floor of 1e-10 W/m2 under the norm.
 - Larger of two model values: `old +` C1 positive part of `(new - old)`, band `w (|old| + |new|)`: between `old` and MAX, at most 4/27 of the band below MAX. With `max_rel` a running maximum fed
   with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K.
 - Searches: the weights of the levels go through ICON's search; the possible answers have weights that sum to 1. For the 0 C level the state is "no crossing yet, last level below 0 C" and
@@ -186,7 +187,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 | largest cover :2122 | larger of two | `positive_part_rel_width` | `column_larger` | 1.7e-3 |
 | reduction factor :2147-2151: 0 below 200 hPa, cosine, 1 from 600 hPa | C1 positive part of the cosine; the join at 600 hPa is C1 in ICON already | `positive_part_rel_width` | `taper` | 1.0e-3 |
 
-On the 45 other calls the gaps are of the same size except the top of dry convection: up to 1768 m in `output_hzerocl*` and 1590 m in `chain_2_output`. There the parcel is buoyant by 0.02 to 0.05 K at the
+On the 45 other calls the largest gaps are 0.47 (modified cover), 0.003 (covers), 0.0025 (cloud depth), 1.6 kg/m2 (freezing rain of one step: ground one rounding error above 0 C, ICON counts nothing, the default all), 0.4 W/m2 (direct shortwave), 0.33 m/s (gust), 0.09 m/s (extreme gust), 10 m (boundary-layer height), 5.7 m (0 C level), and for the top of dry convection up to 1768 m in `output_hzerocl*` and 1590 m in `chain_2_output`. There the parcel is buoyant by 0.02 to 0.05 K at the
 first level and not above, over ground at 1.5 to 2.6 km, and ICON's value for "no dry convection" is 0 m above sea level: the mean lies far below the surface (column 14 of `output_hzerocl1`: ICON 2615 m, default 847 m, surface 2490 m).
 Vote S5 accepted this kind of value; the alternative is ICON's jump from 2615 m to 0 at the threshold, which RULE 5 excludes.
 
@@ -267,13 +268,19 @@ Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522)
 | job | commit | what it shows |
 |---|---|---|
 | 11944497, 11944519 | 4ae8a7643a, 6d7c923b8f | the oracle with the band_* calls: every gate passes but the comparison with the old bank, which had 45 files. The 45 old files came out identical (`cmp`); `census.txt`, `coverage.txt`, `minmax_sites.txt` and `extract_manifest.txt` too |
-| 11944766 | b0029dd877 | the new bank rebuilt on another node, all gates: `RESULT compare fix_oracle vs fixtures: 1867/1867 items (arrays of 52 files + meta.json) BITWISE equal`, the same for the r8 build, the coverage build and a second run; `NWP_DIAGNOSIS_ORACLE_JOB_DONE` |
-| 11944764 | b0029dd877 | hard limit of the smooth module: `613 arrays of 52 calls, 613 BITWISE, 0 differ` with `jit=False` and `jit=True` |
-| 11944763 | b0029dd877 | `RESULT mutants 21 of 21 caught in exactly the expected calls` (hard form; the sets frozen in stage B) |
-| 11944541, 11944760 | 288de7c39f, b0029dd877 | gap table written; then found again by the tests |
-| 11944765 | b0029dd877 | hard limit as shipped (no flags, JAX's functions): 583 of 613 arrays bitwise eagerly, 328 under `jit`; the largest difference is 5.6e-16 of the array's largest value |
-| 11944856 | b0029dd877 | the gap table as shipped: no gap moves by more than 8.0e-10 m (dry top), 5.6e-16 (covers), 0 (all others) |
-| 11944857 | b0029dd877 | `pytest --collect-only tests/atmosphere`: 12821 tests collected, no error |
+| 11944922, 11945086 | 7ebf4cfc60, 37a470bd02 | the same after moving some band columns (direct shortwave, 0 C level, dry parcel); only `band_*` files changed |
+| 11945191 | d1eb1e2953 | the final bank rebuilt, all gates: `RESULT compare fix_oracle vs fixtures: 1867/1867 items (arrays of 52 files + meta.json) BITWISE equal`, the same for the r8 build, the coverage build and a second run; `NWP_DIAGNOSIS_ORACLE_JOB_DONE` |
+| 11945181 | d1eb1e2953 | hard limit of the smooth module: `613 arrays of 52 calls, 613 BITWISE, 0 differ` with `jit=False` and `jit=True` |
+| 11945182 | d1eb1e2953 | `RESULT mutants 21 of 21 caught in exactly the expected calls` (hard form; the sets frozen in stage B) |
+| 11945183 | d1eb1e2953 | `RESULT sites 30, of which 1 observable on the bank` |
+| 11945184 | d1eb1e2953 | hard limit as shipped (no flags, JAX's functions): 583 of 613 arrays bitwise eagerly, 325 under `jit`; the largest difference is 5.6e-16 of the array's largest value. Gap table as shipped: no gap moves by more than 8.0e-10 m (dry top), 5.6e-16 (covers), 0 (all others) |
+| 11945185 | d1eb1e2953 | `test_icon_nwp_diagnosis_smooth.py`: `331 passed` |
+| 11945186 | d1eb1e2953 | `test_icon_nwp_diagnosis.py`: `20 passed` |
+| 11945190 | d1eb1e2953 | both test files with numpy's AVX-512 loops off (`INDICATOR ... = 0.350248`): `351 passed` |
+| 11945189 | d1eb1e2953 | 15 tests of the smooth form pass on the port and fail on one planted change each (stopped parcel in both precisions, vanishing fluxes, kinks, creeping extremes, covers above 1, the four enumerations, wind floor, mixed flag) |
+| 11945187 | d1eb1e2953 | contracts, parameter specs, inline coefficients, constants, private imports, strict validation, reachability, parameter collector: `8314 passed, 2 skipped` |
+| 11945188 | d1eb1e2953 | saturation, dispatch, formulas: `1 failed, 7419 passed, 2 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, two `dcmip` files of the branch's old base |
+| 11945118 | b74b0a89f2 | `pytest --collect-only tests/atmosphere`: 12838 tests collected, no error |
 
 The searches are also checked without the port's formulas: 20 random columns each with up to 7 levels inside the bands, against the mean over all outcomes of independent tests (`itertools.product`), for the 0 C level, the
 boundary-layer height, the modified cover and the dry top.
@@ -357,10 +364,12 @@ Round T (2026-12-24, after review round 1 of stage C; text in `reviewC2_votes.md
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| T1 | larger of two values at 0 and 0: A keep the isolated kink, derivative 1, stated; B an absolute floor in the band (no gradient for dry columns); C other | A | @@T1@@ | A | A |
-| T2 | direct shortwave: A band relative to the norm of the three terms; B other | A | @@T2@@ | A | A |
-| T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | @@T3@@ | A | A |
-| T4 | numbers of the added tests: derivative steps fall by more than 0.7 when the spacing is halved; bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | @@T4@@ | A | A |
+| T1 | larger of two values at 0 and 0: A keep the isolated kink, derivative 1, stated; B an absolute floor in the band (no gradient for dry columns); C other | A | open | A | A |
+| T2 | direct shortwave: A band relative to the norm of the three terms; B other | A | open | A | A |
+| T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | open | A | A |
+| T4 | numbers of the added tests: along the path through a band the largest step of the derivative falls below 0.7 of its value when the spacing is halved (801 points); bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | open | A | A |
+| T5 | floor (1e-10 W/m2)^2 under that norm (after review round 3): A fine; B other | A | open | A | A |
+| T6 | remaining settings: derivative differs from the hard form's by more than 1e-5 of itself in at least 3 of 4 band columns; limiters differentiated at 0.985, 0.997, 1.003, 1.015 of the limit and 1.003, 1.008, 1.012, 1.025 of the old value; path from -1.5 to 1.5 band widths; direct shortwave at net = +-1e-9 W/m2, derivatives equal to 1e-8, and float32 fluxes 0, 1e-25, 1.005e-25 W/m2; 1000 steps of a running extreme from 0.1 m/s or 0.05 K off its limit; enumeration seeds 1 to 4, 20 columns, 7 levels; coupled columns with a weight between 0.05 and 0.95; float32 gradients on the 7 band calls and 6 others: A fine; B other | A | open | open | A |
 
 Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
 
@@ -462,6 +471,8 @@ Round 2 (codex on commit 3aa0f18f6a, job 11945016; answers in `reviewC2_*`): the
 Round 3 (codex on commit b74b0a89f2, job 11945131, `reviewC3_codex.out`): the points of round 2 settled; FIX for the derivative of `jnp.hypot` in float32 (row above); a call that mixes float64 temperature with float32 humidity
 fails in the scan of the dry parcel: true, the docstring asks for one floating-point type now.
 
+Round 4 (codex on commit d1eb1e2953, job 11945192, `reviewC4_codex.out`): SHIP, vote T5 A; one nit: the 4/27 % of the direct shortwave refer to the norm with its floor (worded so now).
+
 GLM on the code of commit b0029dd877 (`reviewC1_glm.answer.txt`; it answered after round 3): SHIP.
 
 | finding | settled |
@@ -485,5 +496,9 @@ The mutant "dry top: not found not counted" was not noticed by the band columns,
 Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B and C are done; evidence by job in the three tables above.
 
 Next (stage D): review of the whole branch by codex and GLM, pull request.
+- `icon_port_jobs/scope2/nwp_diagnosis_column/final.sh` submits the whole verification set on the commit of the job tree (11 jobs, about 7 minutes: hard form, mutants, sites, as shipped, both test files, rule checks,
+  planted changes, AVX-512 off, oracle rebuild).
+- Moving a band column means: edit `fixtures.py`, run the oracle job, copy `band_*.npz`, `meta.json` and `manifest.txt` from its output directory into `banked/`, run `port/smooth_gaps.py` for the gap table.
+- The smooth tests take about 4 minutes on 4 cores (the table 1 minute, the mutants of the smooth form 2 minutes), the hard ones 3 to 4 minutes.
 - `origin/main` was not merged into this branch, and it has to be before the pull request can go in: main moved `legoesm.diagnostics.column_integrals` to `legoesm.core.column_integrals` (commit 9c93d66307), which
   `compare_port.py --replaced` imports, so `test_repository_overlap_functions_against_icon` fails on the merge result as long as that line has the old path. Merge once (brief, section 10), change the import, rerun.
