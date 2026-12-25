@@ -680,7 +680,7 @@ the switch to 0. That is still not one switch at a time: the comparison width se
 switch hard at its own site (job 11936194). The gradient test fails for 13 of 15; it passes for the 225 hPa switch
 and for the model-top fade-out, because other comparisons lie inside their bands in the same columns (job
 11937100). The recorded-gap test fails for both. The gradient itself is checked for each: with the derivative of one
-comparison switch removed at its site, the gradient test of that switch fails for all 12 sites (job 11937099). Vote V50 kept it so.
+comparison switch removed at its site, the gradient test of that switch fails for all 12 sites (job 11937099); since V53 for all 15 (jobs 11938357 to 11938359). Vote V50 kept it so.
 
 ### Stage D, round 3 (commit `57c9662d72`): codex SHIP
 
