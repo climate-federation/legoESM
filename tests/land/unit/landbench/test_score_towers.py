@@ -85,6 +85,9 @@ def test_carbon_is_scored_on_measured_daytime_steps():
     r = one(obs, {v: np.where(day, o + 2, 1e6) for v in st.UNITS})
     assert set(r) == set(st.CARBON)  # no night value: no 24-h day
     assert r[NEE]["bias"] == pytest.approx(2) and r[NEE]["n_days"] == N and r[NEE]["diurnal_rmse_SON"] == pytest.approx(2)
+    some_night = day | (np.random.default_rng(1).random((N, 48)) < 0.2)
+    r = one({v: np.where(some_night, o, np.nan) for v in st.UNITS}, {v: np.where(day, o + 2, o + 50) for v in st.UNITS})
+    assert set(r) == set(st.CARBON) and r[GPP]["bias"] == pytest.approx(2)  # measured night values do not enter the daytime mean
     few = day & (np.cumsum(day, 1) <= 0.4 * day.sum(1)[:, None])
     assert one({**obs, NEE: np.where(few, o, np.nan)}, {NEE: o}) == {}
 
