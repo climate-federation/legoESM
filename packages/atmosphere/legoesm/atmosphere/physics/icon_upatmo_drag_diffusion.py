@@ -47,8 +47,8 @@ sits on the corner of the clip; its derivative is that of ICON's unclipped side,
 In single precision the derivative with respect to the vapour tendency fails inside the band of the clip where there is next to
 no vapour.  Measured for one layer of 1 kg/m2 that keeps 1 % of it, 300 s, powers of ten of qv: both modes right from 1e-6 down
 to 1e-34 kg/kg; at 1e-35 forward NaN, because it forms dt / (0.02 qv), which passes the largest number, 3.4e38, at 4e-35, and
-reverse right; at 1e-36 and 1e-37 both modes finite and WRONG, 1.00 for 1.26: there the tendency itself, 3e-39 1/s and less, is
-below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
+reverse right; at 1e-36 and 1e-37 both modes finite and WRONG, 1.00 dt for 1.26 dt: there the tendency itself, 3e-39 1/s and
+less, is below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.

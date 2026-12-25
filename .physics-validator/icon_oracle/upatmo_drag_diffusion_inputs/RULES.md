@@ -161,7 +161,7 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
   per step down to 1e-10 Pa and 1e-5 at 1e-11 Pa (job 11945130, 300 s). In still thinner air the 1 of the matrix is lost next to the diffusion part: that part is at most 2.0e6 in the bank for 300 and 1800 s (lowest pressure 6e-11 Pa), and 3e7 at 1e-12 Pa;
   the error there is 2e-4 to 7e-4 of the field per step, a quarter of it at 1e-15 Pa, and all of it in codex's two layers at 2e-13 Pa. In double precision the same happens beyond 1e16, below about 1e-21 Pa.
   Derivative of the clip in single precision: one layer of 1 kg/m2 that keeps 1 % of its vapour, 300 s, powers of ten of the humidity (job 11944031): both modes right from 1e-6 to 1e-34 kg/kg; forward NaN and reverse right at 1e-35; both
-  finite and wrong, 1.00 for 1.26, at 1e-36 and 1e-37, where the tendency itself (3e-39 1/s and less) is below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
+  finite and wrong, 1.00 dt for 1.26 dt, at 1e-36 and 1e-37 (the log prints derivatives divided by dt), where the tendency itself (3e-39 1/s and less) is below the smallest normal number, 1.2e-38, and the layer counts as unchanged.
 
 ## Translation facts
 
@@ -580,9 +580,19 @@ The whole branch, by both reviewers and once more term by term by the agent of t
 | GLM RISK | the test of finite derivatives could run no call at all for `vdfmol_small_pivot` and still pass | two of its ten calls do run (the other eight are ICON's error returns); the test counts the calls now and fails if one is missing |
 | GLM NIT | "nothing is skipped any more", "(float32: the ion drag above 75 km only)" can be misread | rewritten |
 
+**Round D3**, commit 9e2bd59a92, with the text of the pull request. codex (job 11946002): FIX. GLM: SHIP.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | "1.00 for 1.26" in the docstring and in F9 are derivatives divided by dt; the log says so | corrected: 1.00 dt for 1.26 dt |
+| codex RISK | the evidence cited a merge with `main` made before the last test was added, and AVX2 does not reach the comparison with ICON | the merge was made again on f0fbc0ebac; the row on AVX2 says what it covers |
+| codex, GLM | sentences of the pull request: which cases the as-shipped differences come from, the floor and negative humidity in F6, conditions of the limits in float32, start heights, skipped tests | rewritten |
+
+The last round, on the head that carries this text, is recorded in the pull request and in `verdicts.txt` in the log folder.
+
 ### Evidence, stage D
 
-Logs in the same folder. All on f0fbc0ebac, the last commit that changed code, tests or docstrings; later commits change this file only.
+Logs in the same folder. On f0fbc0ebac unless another commit is named. After it only this file and two lines of the module's docstring changed (round D3).
 
 | job | what | decisive line |
 |---|---|---|
@@ -591,12 +601,12 @@ Logs in the same folder. All on f0fbc0ebac, the last commit that changed code, t
 | 11945777 | the gap table made again | `smallest gap above the floor 1e-11: 7.709e-07, largest one below: 8.841e-15`, `GAP TABLE IDENTICAL` |
 | 11945778, 11945779 | tests of the hard form; of the smooth default | `40 passed`; `244 passed`, none skipped |
 | 11945781 | both test files with numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `284 passed` |
-| 11945789 | both test files with XLA code for AVX2, as on a processor without AVX-512 | `284 passed` |
+| 11945789 | both test files with XLA code for AVX2, as on a processor without AVX-512; the comparison with ICON inside the first file sets its own flags (SSE4.2) in any case | `284 passed` |
 | 11945802 | `smooth_mutants.py` in a throwaway tree | `RESULT smooth mutants: 25 of 25 seen as recorded` |
 | 11945792 | `compare_port.py --measure` | the table "The hard form with XLA's own functions" |
 | 11945797 | the rule checks of the porting brief, `test_param_collector`, `test_param_bounds_agree`, `test_no_bare_latent_heat` | `1 failed, 19151 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red from the branch's old base |
-| 11945245, 11945246 | 72fdbaef67 with `main` (c297279173) merged in a throwaway tree: both test files; the rule checks | `283 passed`; `19181 passed`, no failure |
-| 11945795 | all tests under `tests/atmosphere` collected in one process | `12776/12830 tests collected`, no error |
+| 11946083, 11946084 | f0fbc0ebac with `main` (c297279173) merged in a throwaway tree (local commit 4a04e56795): both test files; the rule checks | `284 passed`; `19181 passed, 3234 skipped`, no failure |
+| 11945795 | all tests under `tests/atmosphere` collected in one process | `12776/12830 tests collected (54 deselected)`, no error; the 54 are left out by the repository's own pytest settings |
 | 11945780 | lint | `All checks passed!` |
 
 ## HANDOFF
@@ -606,9 +616,9 @@ job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg232
 Scripts there: `ship.sh` commits, pushes and moves the job tree; `run.sh <name> "<command>"` submits a job on it; `finalsC.sh [mut]` submits the whole set of stage C (with `mut` also the planted faults, in a throwaway tree `..._mut`
 that has to be created first and removed afterwards); `submit.sh`, `wait_oracle.sh`, `take_bank.sh` belong to the oracle job.
 
-**Stages A to D are done or, for D, in their last round**; the proof is in the Evidence tables, the reviews are in the Review record. Stage D also uses `glm.sh <file> <name_n>` (a request for the shared GLM queue)
+**Stages A to D are done**; the proof is in the Evidence tables, the reviews are in the Review record. Stage D also uses `glm.sh <file> <name_n>` (a request for the shared GLM queue)
 and the throwaway tree `..._mut`, removed at the end. Next is stage E, the independent audit of the head named in `verdicts.txt` in the log folder; the coordinator merges.
-`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green after a merge of `main` (job 11945246).
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base and green after a merge of `main` (job 11946084).
 
 OPEN FOR COORDINATOR:
 - F6: ICON's water vapour update changes the column by twice the clipped change (once if the column was dry) instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
