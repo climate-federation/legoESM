@@ -1,4 +1,5 @@
-"""JAX port (convection/icon_stoch_deep.py) vs the banked compiled-ICON fixtures of this directory, fp64, hard form.
+"""JAX port (convection/icon_stoch_deep.py) vs the banked compiled-ICON fixtures of this directory, fp64, hard form
+(``ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT``: every width 0).
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py FIXTURE_DIR [--only PREFIX] [--mutant NAME] [--no-libm]
@@ -38,7 +39,7 @@ TINY = np.finfo(np.float64).tiny
 X3D = ("birth_mean", None, "births", "deaths", "cloud_mass_flux", "mass_flux_born", "mass_flux_died", "mean_flux_per_cloud", "death_mean")
 OUT = dict(pclnum="cloud_number", pclmf="cloud_mass_flux", mfp="mass_flux", clnum="cell_clouds")
 # one-site mutants, at least one per translation rule: (function, exact text, replacement, cases that must show it)
-_D = "icon_deep_stoch_sde"
+_D, _CAP, _SUM = "icon_deep_stoch_sde", "_capped", "_clouds_in_order"
 MUTANTS = {
     "seed_order": ("icon_minstd_state", "optimization_barrier(x * poly) * _MINSTD_A0", "optimization_barrier(x * (poly * _MINSTD_A0))", "rng_"),       # T1
     "seed_nint": ("icon_minstd_state", "smooth_round(jnp.fmod(x, _MINSTD_M), 0)", "jnp.trunc(jnp.fmod(x, _MINSTD_M))", "rng_"),                    # T1
@@ -51,17 +52,17 @@ MUTANTS = {
     "tie": ("_poisson_one", "u < limit", "u <= limit", "poisson_"),                                                                                 # T7
     "birth_rate_order": (_D, "mfb * area / (mean_mf * tau) * dt", "mfb * area * dt / (mean_mf * tau)", "deep_mixed"),                               # T8
     "death_rate_order": (_D, "n_ens * area / tau * dt", "n_ens * area * dt / tau", "deep_mixed"),                                                   # T8
-    "clouds_floor": (_D, "fmax_gf10(n_ens * area, _CLOUDS_MIN)", "fmax_gf10(n_ens * area, 2.0 * _CLOUDS_MIN)", "deep_edges"),                       # T8
+    "clouds_floor": (_D, "sw.max(n_ens * area, _CLOUDS_MIN)", "sw.max(n_ens * area, 2.0 * _CLOUDS_MIN)", "deep_edges"),                       # T8
     "one_cloud_double": (_D, "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_literal"),                                                                    # T9
     "empty_by_number": (_D, "(number < eps) & (flux == 0.0)", "(number < eps)", "deep_edges"),                                                      # T10
     "empty_tie": (_D, "(number < eps) &", "(number <= eps) &", "deep_literal"),                                                                     # T10
-    "cap_offset": (_D, "(n + _CAP_OFFSET) * excess", "(n + 49.0) * excess", "deep_cap"),                                                            # T11
-    "cap_no_negative": (_D, "last_birth = _K_FLUX + births", "last_birth = _K_FLUX + jnp.maximum(births, 0.0)", "deep_large"),                      # T11, T12
-    "first_flux": (_D, "k = jnp.arange(1.0, n_u + 1.0)", "k = jnp.arange(0.0, n_u)", "deep_mixed"),                                                 # T12
-    "flux_order": (_D, "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),                          # T12
-    "number_order": (_D, "number + change", "number + births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
-    "number_tie": (_D, "number <= eps", "number < eps", "deep_literal"),                                                                            # T14
-    "max_zero_sign": (_D, "number = fmax_gf10(0.0, ", "number = jnp.maximum(0.0, ", "deep_nondeep"),                                                # T14
+    "cap_offset": (_CAP, "(n + _CAP_OFFSET) * excess", "(n + 49.0) * excess", "deep_cap"),                                                            # T11
+    "cap_no_negative": (_SUM, "last_birth = _K_FLUX + births", "last_birth = _K_FLUX + jnp.maximum(births, 0.0)", "deep_large"),                      # T11, T12
+    "first_flux": (_SUM, "k = jnp.arange(1.0, log_u.shape[-1] + 1.0)", "k = jnp.arange(0.0, log_u.shape[-1])", "deep_mixed"),                                                 # T12
+    "flux_order": (_SUM, "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),                          # T12
+    "number_order": (_D, "_float(births - deaths) * rdxy", "births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
+    "number_tie": (_D, "number <= none", "number < none", "deep_literal"),                                                                            # T14
+    "max_zero_sign": (_D, "fmax_gf10(0.0, number)", "jnp.maximum(0.0, number)", "deep_nondeep"),                                                # T14
     "diag_tie": (_D, "in_cell < _CLOUDS_DIAG_MIN", "in_cell <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
 }
 
@@ -114,7 +115,7 @@ class Report:
 
 
 def deep(z, params, u):
-    config = sd.IconStochDeepConfig(*params)
+    config = sd.IconStochDeepConfig(*params, **sd.ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT)
     return jax.jit(lambda *a: sd.icon_deep_stoch_sde(*a, config))(
         z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, float(z["in_ptsphy"]))
 

@@ -77,6 +77,13 @@ def nondeep():
     return _table(num, [0.0, 0.01, -1e-3], [0.01], [0, 2, 3], dt=DT)
 
 
+def bands():
+    """0.3 and 0.7 of the way into the bands in which the smooth default of the port leaves ICON (RULES.md, switch table)."""
+    c = MF / AREA2                                                                                # flux of one mean cloud
+    return _table([0.003, 0.007, 0.093, 0.097, 0.3, 0.7, 0.903, 0.907, 1.0, 0.997e-10, 1.003e-10], [0.0, 0.003 * c, 0.007 * c, 0.01],
+                  [0.0, 0.01, 0.997e-10 * c, 1.003e-10 * c], [1, 2], dt=1.0)
+
+
 def dt0():
     return mixed(n=8, seed=108, dt=0.0)
 
@@ -126,7 +133,7 @@ def seeds():
 
 
 DEEP = dict(mixed=mixed, subrange=subrange, other_params=other_params, edges=edges, literal=literal, nondeep=nondeep,
-            dt0=dt0, large=large, few_deaths=few_deaths, seeds=seeds)      # and cap, evolve: see run_oracle.py
+            dt0=dt0, large=large, few_deaths=few_deaths, seeds=seeds, bands=bands)      # and cap, evolve: see run_oracle.py
 SP = dict(literal=("pclmf", "mfp", "x3d"))      # outputs that must change when .9 becomes a double
 
 
