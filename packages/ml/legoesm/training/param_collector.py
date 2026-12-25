@@ -87,6 +87,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.ocean.physics.vertical_mixing.double_diffusion",
     "legoesm.ocean.physics.vertical_mixing.internal_wave_mixing",
     "legoesm.ocean.physics.vertical_mixing.tidal",
+    "legoesm.atmosphere.physics.radiation.icon_macv2sp",
     # --- atmosphere physics (Phase 4 spec migration) ---
     "legoesm.atmosphere.physics.gravity_wave_drag.config",
     "legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso",
