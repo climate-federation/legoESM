@@ -174,8 +174,8 @@ def icon_shallow_stoch_sde(
     birth_rate = share * (mfb * area) / (_pow(scale, b1) * alpha * gam_b1)
     birth_mean = jnp.where(shallow, birth_rate * dt, 0.0)
     alive = (number > eps) & (flux > 0.0)
-    clouds = jnp.where(alive, number * area, 1.0)
-    m = jnp.where(alive, flux * area * gam_b / fmax_gf10(clouds * gam_b1, _RATE_MIN), 1.0)
+    clouds = number * area
+    m = jnp.where(alive, flux * area * gam_b / fmax_gf10(clouds * gam_b1, _RATE_MIN), 0.0)
     rate = fmin_gf10(clouds / fmax_gf10(_pow(m, beta) * alpha * gam_b, _RATE_MIN), clouds / dt)
     death_mean = jnp.where(alive, rate, 0.0) * dt
     births = icon_poisson(birth_mean, pick(_K_BIRTHS))
@@ -199,7 +199,7 @@ def icon_shallow_stoch_sde(
     cut = jnp.ceil((n + idx * jnp.where(shallow, _CAP_SHARE, _CAP_SHARE_DECAY)) * excess)
     cut = cut.at[::2].multiply(shallow)                                 # no births to cut elsewhere
     fits = (cut.max(0) < _INT4_LIMIT) & (total - cut.sum(0) >= -_INT4_LIMIT)          # G6
-    n = jnp.where(total > n_u, jnp.where(fits, n - cut, jnp.nan), n)
+    n = jnp.where(total <= n_u, n, jnp.where(fits, n - cut, jnp.nan))   # a NaN spreads to the cell
     ends = [idx]
     for group in n:                                                     # G5: ICON reads rn_u(5121)
         ends.append(jnp.minimum(ends[-1] + group, n_u))
@@ -235,6 +235,5 @@ def icon_shallow_stoch_sde(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=flux[0] + flux[1],
         cell_clouds=jnp.where(in_cell < _CLOUDS_DIAG_MIN, 0.0, in_cell), birth_mean=birth_mean,
         births=_float(births), deaths=_float(deaths), mass_flux_born=mf_new, mass_flux_died=mf_die,
-        born_scale=jnp.where(shallow, scale, 0.0), died_scale=jnp.where(alive, m, 0.0),
-        death_mean=death_mean)
+        born_scale=jnp.where(shallow, scale, 0.0), died_scale=m, death_mean=death_mean)
     return jax.tree.map(lambda x: x.astype(dtype), out)

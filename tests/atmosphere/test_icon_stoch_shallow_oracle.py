@@ -191,9 +191,12 @@ def test_death_rate_floor():
 
 
 def test_undefined_poisson_mean_gives_nan():
-    out = _run(2, mass_flux_bulk=jnp.array([jnp.nan, 0.05]))
-    for x in (out.cloud_number, out.cloud_mass_flux, out.mass_flux, out.cell_clouds):
-        assert jnp.isnan(x[..., 0]).all() and jnp.isfinite(x[..., 1]).all()
+    """Guard G1, for all outputs of the cell that the counts enter, also if only one of the four means is undefined."""
+    passive = jnp.array([[2.0e-7] * 3, [2.0e-7, 1.0e4, 2.0e-7]])                     # 1e12 passive clouds
+    out = _run(3, mass_flux_bulk=jnp.array([jnp.nan, 0.05, 0.05]), cloud_number=passive)
+    assert out.death_mean[1, 1] > 1.08e8 and jnp.isfinite(out.birth_mean[:, 1]).all() and out.death_mean[0, 1] < 100.0
+    for x in (out.births, out.deaths, out.cloud_number, out.cloud_mass_flux, out.mass_flux, out.cell_clouds):
+        assert jnp.isnan(x[..., :2]).all() and jnp.isfinite(x[..., 2]).all()
 
 
 def test_state_type_and_float32_parameters():
