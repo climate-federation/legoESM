@@ -5,8 +5,8 @@ Scheme key `nwp_opt_diag_hail_radar`. Source: ICON release-2026.10-public, commi
 column masses of water, the mean and largest hail size, the energy flux of hail, and the products ICON derives from the radar
 reflectivity. All are output diagnostics: nothing feeds back on the model state.
 
-Status: **stage A** (compiled oracle, banked fixtures, controls, coverage). No JAX code exists yet. `## HANDOFF` at the end is what the
-next stage reads first.
+Status: stage A (compiled oracle, banked fixtures, controls, coverage) and **stage B** (hard-form JAX port, bitwise on the bank) are done. The smooth
+differentiable default is stage C. `## HANDOFF` at the end is what the next stage reads first.
 
 ## Scope: the routine table
 
@@ -159,6 +159,8 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, in the job's 
 
 ICON's own oddities, kept as they are: the energy flux multiplies by the mass of hail per kg of air and not per m3 (:6776-6781), so it lacks the factor rho that its
 unit W/m2 needs, while the number test of the largest hail diameter does use rho (:6656); the abort message of `compute_field_dmhail_2mom_surf` names the wrong routine;
+`compute_field_dbz3d_lin` passes the droplet numbers `cloud_num` and `acdnc`, which ICON holds per m3 (`mo_nwp_phy_types.f90:92-94`), as if they were per kg (the comment at :4159 says so for the
+near-surface one), so the mean droplet mass and the reflectivity of the cloud water lack a factor rho;
 for scheme 8 ICON never sets `l2moment` (`mo_atm_phy_nwp_config.f90:361-373`); the caller of `compute_field_q_sedim` passes the state of the dynamics time level (`prog(nnow)`,
 `mo_pp_tasks.f90:1261, 1354`), the caller of `compute_field_twater` the tracers of the physics time level (`prog(nnow_rcf)`, :1262, :1349). The kernels take one set of tracers, so
 which time level they get is a matter of the later wiring.
@@ -169,6 +171,83 @@ which time level they get is a matter of the later wiring.
 echo top jump by a layer); `echotop_p < 0`; every MAX / MIN with a stored value or over levels (`tcond_max` twice, `dbzcmax`, `dbzlmx`, `echotop`, `echotopinm`, hail maximum);
 the three thresholds of the largest hail diameter; `MIN(w,0)`; both limits of the mean mass (repository switch class `limiter`); `SQRT` at zero spread and at zero wind (infinite slope).
 Not on traced state: the presence of a species, scheme and aerosol switches, `kstart_moist`, the level of 850 hPa (an input index), the height test H13 (fixed geometry).
+
+## The port (stage B)
+
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hail_radar_diagnostics.py`, ICON's arithmetic and evaluation order; every IF on the state is a `where`.
+
+| ICON routine | port |
+|---|---|
+| `compute_field_twater`, `calc_qsum` | `icon_compute_field_twater(rho, dz, qv, condensates, kstart, kstart_moist)` |
+| `compute_field_q_sedim` | `icon_compute_field_q_sedim(qr, qs, qg, qh, kstart_moist)` |
+| `compute_field_tcond_max` | `icon_compute_field_tcond_max(rho, dz, temp, qc, qr, qi, qs, qg, qh, tcond_max, tcond10_max, kstart_moist)` -> both maxima |
+| `compute_field_dbz3d_lin` | `icon_dbz3d_lin_constants(inwp_gscp, setup)`, `icon_compute_field_dbz3d_lin(c, inwp_gscp, t, rho, ...)` |
+| `compute_field_dbzcmax`, `_dbz850`, `_dbzlmx` | `icon_compute_field_dbzcmax`, `icon_compute_field_dbz850`, `icon_compute_field_dbzlmx` |
+| `compute_field_echotop`, `_echotopinm` | `icon_compute_field_echotop`, `icon_compute_field_echotopinm` (one shared search and interpolation) |
+| `compute_hail_statistics` | `icon_compute_hail_statistics(dhail)` -> maximum, mean, standard deviation |
+| `compute_field_dmean_2mom`, `_dmhail_2mom_surf` | `icon_compute_field_dmean_2mom(particle, q, n, kstart_moist)`, `icon_compute_field_dmhail_2mom_surf(hail, q_hail, n_hail)` |
+| `compute_field_demaxhail_2mom_surf`, `_kef_2mom_surf` | `icon_compute_field_demaxhail_2mom_surf`, `icon_compute_field_kef_2mom_surf`, settings in `IconHailRadarConfig` |
+
+Conventions: arrays `[..., nlev]`, level 0 = model top; level numbers are ICON's minus one and static, except `k850`, an array; a condensate the run does not have is `None`; a stored
+maximum of `tcond_max` that is `None` is not computed. ICON's default settings of the largest hail diameter and of the wind switch are the defaults of
+`IconHailRadarConfig` (`mo_nwp_tuning_nml.f90:623-627`); `tune_v_h`, `tune_v_v` are PARAMETERs in ICON and module constants here.
+
+RULE 4 search for the port (besides the one under Scope). `git grep -nE "def \w*(level_sum|seq\w*_sum|column_sum|ordered_sum|running_sum|column_integral)\w*" -- packages src` finds only
+private helpers of single schemes (`myj_wrf._seq_sum`, `mynnedmf_wrf._seq_sum`, `dca._row_seq_sums`, `ozone_icon_nwp._running_sum`, `icon_cloud_diag_fsd._column_sum`) and `ascending_level_sum` of the ocean
+package, which the atmosphere cannot import: the top-down sum is one `lax.scan` line here. Reused: `icon_radar_reflectivity` (both kernels and their constants), `icon_1mom_coefficients` (droplet number),
+`setup_diag_coeffs` (flux coefficients), `_icon_2mom._meanmass` and `_diameter`, `icon_switches.fmax_gf10, fmin_gf10, Switches`; in the harness the glibc hooks, the two-moment
+coefficients and the byte comparison of `nwp_radar_reflectivity/port/compare_port.py`.
+
+Change to an existing file: `_icon_2mom_setup_ext.py` has two new public functions, `particle_meanmass(p, q, n, sw)` and `particle_diameter(p, x)`, beside its `particle_mass`; they call the two
+private ones of `_icon_2mom.py` (vote C5). No other line of an existing file is changed.
+
+`port/compare_port.py FIXTURE_DIR` computes every banked output with the port, eager and under jit, and compares the bytes; the reflectivity on the levels ICON computes, and it must be 0 above them.
+The 15 arrays of the `params` files are host arithmetic, the same code in both runs. The reflectivity runs with the sibling's hard limit, passed explicitly: the sibling's own default is smooth.
+`--sweep` plants 54 one-span changes, one at a time; `--mutant LABEL` runs the full comparison with one of them; `--native` runs the module as shipped, with XLA's own `exp` and `log`.
+
+### Audit record of the rules
+
+"Mutant" = a site of `--sweep`. Every rule also rests on the bitwise comparison of all calls.
+
+| rule | ICON source | evidence beyond the comparison (mutants) | known failure condition |
+|---|---|---|---|
+| H1 single-precision 263.15 | :2260 | `tcond_literal`, `tcond_strict` | an ICON built with `-fdefault-real-8` |
+| L1 particle table | `mo_2mom_mcrph_main.f90:159-415` | the `params` files: all 48 table values and the three flux coefficients of six sets, bitwise | as H1 |
+| H2 sums from the top down, `(rho q) dz` | :1937, :2342, :2365 | `sum_upwards`, `twater_product` | XLA flags that allow fused multiply-add |
+| H3 condensates in tracer order, vapour last | `mo_nh_diagnose_pres_temp.f90:403`, :1925 | `twater_list_order` | the caller must give them in tracer order |
+| H4 order of `q_cond` and `q_sedim` | :2289-2325, :1993-2019 | `tcond_order`, `q_sedim_order` | - |
+| H5 start levels | :1893 and every loop over `jk` | `twater_start`, `q_sedim_start`, `tcond_start`, `dbz3d_start`, `dbzcmax_start`, `dbzlmx_start`, `echo_start`, `dmean_start` | a `kstart_moist` outside `0 .. nlev-1` is not checked: from `nlev` on the echo tops stop with an error of JAX, where ICON returns the stored values |
+| H6 initial values | `init` calls | 0 above `kstart_moist` is compared for `q_sedim` and `dmean`; the start value -HUGE of `dbzcmax` is never the result in the bank | - |
+| H7, H8 `pow` for the threshold, `exp(log)` for the echo | :5061-5062, :5098-5099 | `echo_rate_pow`, `echo_threshold_exp`, `echo_exponent` | another libm: at an echo exactly at the threshold the other arm |
+| H9 three tests | :5100 | `echo_low_test`, `echo_high_test`; the first test is implied by the other two (read) | - |
+| H10 association, logarithm of the pressure | :5104, :5212 | `echo_quotient`, `echotop_linear` | - |
+| H11 search from the second level | :5081 | `echo_start`, `echo_strict`, `echo_else` | - |
+| H12 stored values | :5108-5111, :5216 | `echotop_missing`, `echotop_stored`, `echotopinm_stored` | - |
+| H13 bounds inclusive | :4998-4999 | `dbzlmx_low`, `dbzlmx_up`, `dbzlmx_ground` | - |
+| H14 impact speed | :6773-6774 | `kef_wind_level`, `kef_w_level`, `kef_downdraught`, `kef_updraught`; the closed-form test integrates 1/2 x (v+A)^3 N(x) | - |
+| H15 four terms | :6776-6779 | `kef_exponent`, `kef_square`, `kef_cube`. `x*(x*x)` and `(x*x)*x` are the same number, so `__powidf2` needs no care | - |
+| H16 operand order of MAX and MIN | 11 sites | read: `fmax_gf10`, `fmin_gf10` with the operands of the object code where two values are compared; `jnp.max` over levels and embryos (vote C13) | NaN inputs: `jnp.max` hands a NaN on, ICON's running MAX can drop it; the sign of a zero |
+| H17 sample deviation | :5537-5543 | `hail_mean`, `hail_sample` | XLA's default passes turn `x/5` into `x*(1/5)`: a deviation of one rounding error between equal diameters |
+| H18 aerosol switches | :4158, :4197 | `aerosol_scheme_1`, `_2`, `_3`, `aerosol_3d`; `liquid_scheme` for the liquid on graupel and hail | - |
+| H19 mean mass | `mo_2mom_mcrph_setup.f90:105-115`, `particle_meanmass` | `mass_min`, `mass_max`, case `meanmass` | a number of exactly -1e-20: division by zero |
+| largest hail diameter | :6656-6658 | `demax_rate`, `demax_number`, `demax_kef`, `demax_density`, `dmhail_level` | - |
+
+ICON's `CALL finish` arms: an unknown `inwp_gscp` and a call of `tcond_max` without a wanted maximum raise `ValueError`. The one-moment guards, the unknown species name and the tracer number have no
+counterpart, because the port takes particles and arrays instead of names and numbers (votes C6, C7). Not in ICON: `ValueError` for a droplet number or liquid water that ICON would have passed and the caller did
+not (vote C9), and for a number of stored echo tops that differs from the number of thresholds (vote D3).
+
+### Evidence (stage B)
+
+Commit baa94c1ae3; the logs are in the log directory, `<name>_<job>.log`. "Bitwise" always means: x64, glibc's `exp`, `log` and `tanh` in place of XLA's, and
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`.
+
+- `cmp`, job 11943701: `RESULT port-vs-oracle (hard form, mutant=''): 28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`. The first run of the port (job 11943262, commit d60b2a683b) was already bitwise.
+- `sweep`, job 11943703: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
+- `native`, job 11943702, the module as shipped with default XLA flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output,
+  `-> WITHIN 1e-12`. In the 12 ties ICON's choice between the two arms can turn over, which moves the echo top by one layer (2500 or 4000 m in `echo_ties`).
+- `test`, job 11943704: `16 passed`; the same with numpy's AVX-512 loops off, job 11943705: `INDICATOR ... = 0.350248`, `16 passed`. The final code commit adds one shape assertion to one test: commit 1cd16a45f7, job 11943747, `16 passed`.
+- `neighbours`, job 11943706: the tests of the touched `_icon_2mom_setup_ext.py`, of the reflectivity port, and the checks for private imports and inline coefficients, `510 passed`.
+- Other rule checks, job 11943292 on commit c4c9fbb8c7: `3 failed, 15587 passed`; the three failures are named in HANDOFF.
 
 ## UNCOVERED
 
@@ -210,6 +289,37 @@ Vote B, 2026-12-24, on details settled while the harness was written, asked toge
 | B4 | bank cloud ice without snow, labelled as not an ICON combination | agree | agree | agree | agree |
 | B5 | the r8k control marks all 104 plain literals of the particle table | agree | agree | agree | agree |
 
+Vote C, 2026-12-24, before the port was tested (`voteC_*` in the log directory). Claude proposed (A) everywhere.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 | one module `microphysics/icon_hail_radar_diagnostics.py` | A | A | A | A |
+| C2 | names `icon_` + ICON's routine name | A | A | A | A |
+| C3 | `kstart_moist` a static 0-based argument, default 0 | A | A | A | A |
+| C4 | reflectivity 0 above `kstart_moist` | A | A | A | A |
+| C5 | two public particle functions in `_icon_2mom_setup_ext.py` that call the private ones | A | A | A | A |
+| C6 | `dmean` takes the particle, not a species name | A | A | A | A |
+| C7 | a missing condensate is `None`; `twater` takes a sequence in tracer order | A | A | A | A |
+| C8 | a stored maximum that is `None` is not computed, both `None` raises | A | A | A | A |
+| C9 | `ValueError` for an unknown scheme and for inputs ICON always passes; liquid ignored for schemes 4, 5, 6, 8 | A | A | A | A |
+| C10 | static thresholds in dBZ without a default, computed with C's `pow`; the epsilon 1e8 TINY of the array's own precision | A | A | A | A |
+| C11 | `IconHailRadarConfig` with ICON's five namelist settings under the names of the Fortran arguments; 0.2 and 0.2 module constants | A | A | A | A |
+| C12 | `icon_dbz3d_lin_constants` adds ICON's droplet number to the sibling's constants | A | A | A | A |
+| C13 | `jnp.max` for column maxima, start value -HUGE or 0 | A | A | A | A |
+| C14 | comparison of all 152 arrays, eager and jit, and a sweep of about 40 planted changes | A | A, plus tests of the errors of C9 | A, plus tests of C8 and C9, the zeros of C4, and a changed output for every mutant | A with all additions; 54 changes |
+| C15 | run with XLA's own functions within 1e-12, `echo_ties` exempt | A | A | exempt only the single cells at a threshold, each must match one of ICON's two arms | codex's stricter form (12 cells) |
+
+Vote D, 2026-12-24, on details that vote C did not name, asked together with review round B1. Claude's proposal is the text of the row.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | run with XLA's own functions: 1e-12 relative; the standard deviation of the hail diameters relative to the largest of them; an echo is "at" the threshold within 1e-14; exactly 12 such echo tops, each one of ICON's two arms | agree | agree | agree | agreed |
+| D2 | closed-form tests: 1e-13 for column sums, 1e-12 for echo tops and diameters, 1e-6 for the energy flux against a trapezoidal integral with 40001 points in log x from 1e-16 to 1 kg; numpy's default 1e-7 for stored values that come back unchanged | agree | agree | exact equality for unchanged stored values, the rest agreed | agreed, with codex's exact equality |
+| D3 | `ValueError` if the number of stored echo tops is not the number of thresholds | agree | agree | agree | agreed |
+| D4 | the dispatcher hands the other arguments of the kernels through; a missing one is their `TypeError` | agree | agree | agree | agreed |
+| D5 | the planted changes run eagerly, the unchanged port eager and under jit | agree | agree | agree | agreed |
+| D6 | species that ICON always has are required arguments | agree | agree | agree | agreed |
+
 UNASKED: none. The numbers in `fixtures.py` that vote A9 did not name one by one (seeds, the layer bounds 500-2500 m and 5-30 km beside ICON's 1000-2000 m, the heights of `echo_ties`,
 the namelist values of `t4x`) were in front of both reviewers in round 1; neither asked for a change.
 
@@ -247,21 +357,48 @@ Round 2, commit bee9e03534 (`reviewA2_codex.out`, `reviewA2_glm.answer.txt`). GL
 Round 3, commit b75b632354 (texts only; `reviewA3_codex.out`, codex job 11943075; `reviewA3_glm.answer.txt`): codex SHIP, GLM SHIP. One remark of GLM stays open as a
 remark: H19 does not name the number -1e-20 itself, where the denominator is +0; that value is listed under UNCOVERED.
 
+## Review record of stage B
+
+Round B1, commit c4c9fbb8c7 (codex job 11943305, `reviewB1_codex.out`; GLM `reviewB1_glm.answer.txt` in the log directory). codex FIX, GLM SHIP.
+
+| finding | settled |
+|---|---|
+| codex 1 (BUG): the dispatcher is smooth by default, because the sibling's default widths are, although the module says "hard form" | true and intended (RULE 5: the smooth form is the default); now said in the module and at the argument, with the setting that gives ICON's hard form |
+| codex 2: `--native` skips the 15 arrays of the `params` files, and they are not under jit | true and harmless: host arithmetic, the same code in both runs. Now said in the script and here |
+| codex 3: the harness fills in the stored value for a `None`, which could hide a missing wanted maximum | fixed: it stops unless exactly the unwanted ones are `None` |
+| codex 4: the test accepts "53/53 caught" | fixed: 54/54 |
+| codex 5: "never 0" is wrong above `kstart_moist`, and "largest without number" for a tiny mass | fixed: the docstring gives the formula |
+| codex 6: droplet numbers are per m3 in ICON, the docstring said per kg | fixed, and true for `acdnc` too; recorded under "ICON's own oddities" |
+| GLM 1: `MIN(w, 0)` has its operands swapped, which shows for w = NaN | refuted: `banked/minmax_sites.txt`, first site, is `minsd w, 0` = `(0 < w) ? 0 : w`, so the compiled ICON returns NaN there as well. A comment now says where the order comes from |
+| GLM 2: `jnp.max` hands on a NaN that gfortran's running MAX can drop | true; NaN inputs are UNCOVERED (votes A11, C13); in the audit record, H16 |
+| GLM 3: ICON's largest diameter reads a stored mean diameter, the port computes it | refuted: ICON calls `compute_field_dmhail_2mom_surf` itself (:6632) |
+| GLM 4: is the constant droplet number right for scheme 2 with aerosol switch 3? | yes: :4197, H18, and the bank holds that pair (`g2_dbz3d`, `icpl3`; mutant `aerosol_scheme_2`) |
+| GLM 5: with `kstart_moist >= nlev` the echo top raises where ICON returns the stored values | true, an error and not a wrong number; in the audit record, H5 |
+
+Round B2, commit baa94c1ae3 (the settlements of B1; codex job 11943707, `reviewB2_codex.out`; GLM `reviewB2_glm.answer.txt`): codex SHIP, GLM not answered yet.
+
+| finding | settled |
+|---|---|
+| codex (NIT): the rewritten echo-top test no longer checks the shape of the result | fixed; the comparison with the bank checks every shape as well |
+
 ## HANDOFF
 
-Stage A is complete. Next: stage B, the hard-form JAX port.
+Stages A and B are complete. Next: stage C, the smooth differentiable default, contract, parameter spec, tests per switch, JSON flags.
 
 - Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
   output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/out/oracle_<job>/`, logs, prompts and answers
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (`jobs.txt` lists every job; `submit_oracle.sh [FIRST_BANK=1]` moves the job tree to the
-  pushed head and submits the oracle job).
-- Proof: "Evidence" above. No JAX code, no change to any existing file.
-- For stage B: rules L1 and H1 to H19; the repository symbols to reuse are in the second table of "Scope". gfortran's expression trees are in `out/oracle_11943059/tree/`.
-  `exp`, `log`, `pow` and `sqrt` are the only library functions (`banked/libm_calls.txt`): the glibc hooks and XLA flags of the other ICON ports apply.
-  Needs a vote: the module's place and name (candidate: `microphysics/icon_hail_radar_diagnostics.py`), public names for `_icon_2mom._meanmass` and `_diameter`, whether
-  `kstart_moist` stays an argument, and what the reflectivity dispatcher returns above it (ICON leaves those cells undefined).
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (`jobs.txt` lists every job; `sync_job.sh` moves the job tree to the pushed head; `submit_oracle.sh [FIRST_BANK=1]`
+  submits the oracle job).
+- Proof: the two "Evidence" sections.
+- For stage C: the switches are listed under "Switches on traced state". The hard form uses `_HARD` (all widths 0) for the mean mass; the reflectivity dispatcher already hands on the sibling's `config`, whose
+  default is smooth. `_echo_top` has its denominator masked. The settings in `IconHailRadarConfig` and the two 0.2 need a tier in `__param_spec__` or a reason not to be trainable (a vote); register the module in
+  `param_collector.SPEC_MODULES` directly after `...icon_effective_radius` and nowhere else.
+  `compare_port.py` must then pass the hard limit explicitly.
+- Red until stage C: the rule checks that ask for `__physics_contract__` and `__param_spec__` (`test_physics_contracts`, `test_param_specs`, for the new module only). The third failure,
+  `test_no_canonical_formula_reimpl[exner_potential_temperature]`, is the known one of the branch's old base.
 - Bank conventions: columns first, level 0 = model top, level numbers in `meta.json` (`kmoist`, `slev`) and `in_k850` are ICON's 1-based ones, `slev` 0 = the optional argument is absent, missing echo top = -999.
 
 OPEN FOR COORDINATOR
 1. The hail energy flux of ICON lacks the factor rho (see "ICON's own oddities"). The hard form keeps ICON's formula; whether a corrected default is wanted is not decided here.
-2. hailcast (`mo_diag_hailcast`) stays unported (vote Y6), so `compute_hail_statistics` has no source for its five diameters in this repository yet.
+2. ICON's one-moment reflectivity takes droplet numbers per m3 for numbers per kg (same place). Kept in the hard form; the callers of the port have to pass them per m3.
+3. hailcast (`mo_diag_hailcast`) stays unported (vote Y6), so `compute_hail_statistics` has no source for its five diameters in this repository yet.
