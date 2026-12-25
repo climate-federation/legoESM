@@ -1,0 +1,1299 @@
+{
+ "train": [
+  "AR-CCg",
+  "AR-SLu",
+  "AR-TF1",
+  "AT-Neu",
+  "AU-ASM",
+  "AU-Ade",
+  "AU-Cpr",
+  "AU-Cum",
+  "AU-DaP",
+  "AU-DaS",
+  "AU-Dry",
+  "AU-Fog",
+  "AU-Gin",
+  "AU-How",
+  "AU-Lox",
+  "AU-RDF",
+  "AU-Rig",
+  "AU-Rob",
+  "AU-Stp",
+  "AU-TTE",
+  "AU-Tum",
+  "AU-Whr",
+  "AU-Wom",
+  "AU-Ync",
+  "BE-Bra",
+  "BE-Lcr",
+  "BE-Maa",
+  "BE-Vie",
+  "BR-CST",
+  "BR-Npw",
+  "BR-Sa1",
+  "BR-Sa3",
+  "CA-DB2",
+  "CA-DBB",
+  "CA-EM1",
+  "CA-Gro",
+  "CA-HPC",
+  "CA-NS7",
+  "CA-Qc2",
+  "CA-Qfo",
+  "CA-SCB",
+  "CA-SCC",
+  "CA-TP1",
+  "CA-TP2",
+  "CA-TP3",
+  "CA-TP4",
+  "CA-TPD",
+  "CD-Ygb",
+  "CG-Tch",
+  "CH-Aws",
+  "CH-Cha",
+  "CH-Dav",
+  "CH-Frk",
+  "CH-Fru",
+  "CH-Lae",
+  "CH-Oe1",
+  "CH-Oe2",
+  "CL-SDF",
+  "CN-Cha",
+  "CN-Cng",
+  "CN-Dan",
+  "CN-Du2",
+  "CN-Du3",
+  "CN-Ha2",
+  "CN-HaM",
+  "CN-Qia",
+  "CZ-BK1",
+  "CZ-BK2",
+  "CZ-Lnz",
+  "CZ-RAJ",
+  "DE-Akm",
+  "DE-Dgw",
+  "DE-Geb",
+  "DE-Gri",
+  "DE-Hai",
+  "DE-Har",
+  "DE-Hdn",
+  "DE-HoH",
+  "DE-Hzd",
+  "DE-Kli",
+  "DE-Lkb",
+  "DE-Lnf",
+  "DE-Msr",
+  "DE-Obe",
+  "DE-Rns",
+  "DE-RuR",
+  "DE-RuS",
+  "DE-RuW",
+  "DE-Seh",
+  "DE-SfN",
+  "DE-Spw",
+  "DE-Tha",
+  "DE-Zrk",
+  "DK-Fou",
+  "DK-Skj",
+  "DK-Sor",
+  "ES-Abr",
+  "ES-Agu",
+  "ES-Amo",
+  "ES-Cnd",
+  "ES-LJu",
+  "ES-LM1",
+  "ES-LM2",
+  "ES-LMa",
+  "ES-LgS",
+  "ES-Ln2",
+  "ES-Pdu",
+  "FI-Hyy",
+  "FI-Jok",
+  "FI-Ken",
+  "FI-Let",
+  "FI-Lom",
+  "FI-Qvd",
+  "FI-Sii",
+  "FI-Sod",
+  "FI-Var",
+  "FR-Aur",
+  "FR-Bil",
+  "FR-FBn",
+  "FR-LBr",
+  "FR-Lam",
+  "FR-Mej",
+  "FR-Pue",
+  "FR-Tou",
+  "GF-Guy",
+  "GH-Ank",
+  "GL-NuF",
+  "GL-ZaF",
+  "GL-ZaH",
+  "IE-CaC",
+  "IE-CaN",
+  "IE-Cra",
+  "IE-Gwr",
+  "IL-Yat",
+  "IT-BFt",
+  "IT-BsB",
+  "IT-Bsn",
+  "IT-CA1",
+  "IT-CA2",
+  "IT-CA3",
+  "IT-Col",
+  "IT-Cp2",
+  "IT-Cpz",
+  "IT-Isp",
+  "IT-Lsn",
+  "IT-MtM",
+  "IT-MtP",
+  "IT-Niv",
+  "IT-Noe",
+  "IT-PT1",
+  "IT-Ren",
+  "IT-Ro1",
+  "IT-Ro2",
+  "IT-SR2",
+  "IT-SRo",
+  "IT-Tor",
+  "IT-TrF",
+  "JP-BBY",
+  "JP-SMF",
+  "MX-Tes",
+  "NL-Hor",
+  "NL-Loo",
+  "PA-SPn",
+  "PA-SPs",
+  "PE-QFR",
+  "RU-Che",
+  "RU-Cok",
+  "RU-Fy2",
+  "RU-Fy3",
+  "RU-Fyo",
+  "RU-Ha1",
+  "SD-Dem",
+  "SE-Deg",
+  "SE-Lnn",
+  "SE-Nor",
+  "SE-Ros",
+  "SE-St1",
+  "SE-Svb",
+  "SJ-Adv",
+  "SJ-Blv",
+  "SN-Dhr",
+  "UK-AMo",
+  "US-A32",
+  "US-A74",
+  "US-ALQ",
+  "US-AR1",
+  "US-AR2",
+  "US-ARM",
+  "US-ARb",
+  "US-ARc",
+  "US-ASH",
+  "US-ASM",
+  "US-Atq",
+  "US-BRG",
+  "US-BZB",
+  "US-BZF",
+  "US-BZS",
+  "US-BZo",
+  "US-Bar",
+  "US-Bi1",
+  "US-Bi2",
+  "US-Blo",
+  "US-CF1",
+  "US-CF2",
+  "US-CF3",
+  "US-CF4",
+  "US-CGG",
+  "US-CRT",
+  "US-CS1",
+  "US-CS2",
+  "US-CS3",
+  "US-CS4",
+  "US-CS5",
+  "US-CS6",
+  "US-CS8",
+  "US-Cop",
+  "US-DFC",
+  "US-DS3",
+  "US-Dmg",
+  "US-EDN",
+  "US-EML",
+  "US-Fcr",
+  "US-Fmf",
+  "US-Fuf",
+  "US-Fwf",
+  "US-GBT",
+  "US-GLE",
+  "US-Goo",
+  "US-HB1",
+  "US-HB2",
+  "US-HB3",
+  "US-HWB",
+  "US-Ha1",
+  "US-Hn2",
+  "US-Hn3",
+  "US-Ho1",
+  "US-Ho2",
+  "US-IB2",
+  "US-ICh",
+  "US-ICs",
+  "US-ICt",
+  "US-Ivo",
+  "US-Jo1",
+  "US-Jo2",
+  "US-KFS",
+  "US-KLS",
+  "US-KS1",
+  "US-KS2",
+  "US-KS3",
+  "US-Kon",
+  "US-LS2",
+  "US-Los",
+  "US-MMS",
+  "US-MOz",
+  "US-Me1",
+  "US-Me2",
+  "US-Me3",
+  "US-Me4",
+  "US-Me5",
+  "US-Me6",
+  "US-Mo1",
+  "US-Mo2",
+  "US-Mo3",
+  "US-Mpj",
+  "US-Myb",
+  "US-NC1",
+  "US-NC3",
+  "US-NC4",
+  "US-NGB",
+  "US-NGC",
+  "US-NR1",
+  "US-OWC",
+  "US-PFL",
+  "US-PFa",
+  "US-PFb",
+  "US-PFc",
+  "US-PFd",
+  "US-PFk",
+  "US-PFm",
+  "US-PFn",
+  "US-PFp",
+  "US-PFq",
+  "US-PFt",
+  "US-PSH",
+  "US-Pnp",
+  "US-Prr",
+  "US-RGB",
+  "US-RGW",
+  "US-RGo",
+  "US-Rls",
+  "US-Rms",
+  "US-Ro1",
+  "US-Ro2",
+  "US-Ro3",
+  "US-Ro4",
+  "US-Ro5",
+  "US-Ro6",
+  "US-Rpf",
+  "US-Rwe",
+  "US-Rwf",
+  "US-Rws",
+  "US-SP1",
+  "US-SRC",
+  "US-SRG",
+  "US-SRM",
+  "US-SRS",
+  "US-SSH",
+  "US-Seg",
+  "US-Ses",
+  "US-Sne",
+  "US-Snf",
+  "US-Srr",
+  "US-StJ",
+  "US-Syv",
+  "US-Tw1",
+  "US-Tw2",
+  "US-Tw3",
+  "US-Tw4",
+  "US-Tw5",
+  "US-Twt",
+  "US-UC1",
+  "US-UC2",
+  "US-UM3",
+  "US-UMB",
+  "US-UMd",
+  "US-UTB",
+  "US-Vcm",
+  "US-Vcp",
+  "US-WCr",
+  "US-WPT",
+  "US-Whs",
+  "US-Wi0",
+  "US-Wi1",
+  "US-Wi2",
+  "US-Wi3",
+  "US-Wi4",
+  "US-Wi5",
+  "US-Wi6",
+  "US-Wi7",
+  "US-Wi8",
+  "US-Wi9",
+  "US-Wjs",
+  "US-Wkg",
+  "US-xAB",
+  "US-xAE",
+  "US-xBA",
+  "US-xBN",
+  "US-xBR",
+  "US-xCL",
+  "US-xDL",
+  "US-xDS",
+  "US-xGR",
+  "US-xHA",
+  "US-xHE",
+  "US-xJE",
+  "US-xJR",
+  "US-xKA",
+  "US-xKZ",
+  "US-xMB",
+  "US-xML",
+  "US-xNG",
+  "US-xRM",
+  "US-xSB",
+  "US-xSJ",
+  "US-xSL",
+  "US-xSR",
+  "US-xST",
+  "US-xTL",
+  "US-xTR",
+  "US-xUK",
+  "US-xUN",
+  "US-xYE",
+  "ZM-Mon"
+ ],
+ "test_space": [
+  "AR-Vir",
+  "AU-Emr",
+  "AU-GWW",
+  "AU-Wac",
+  "BE-Dor",
+  "BE-Lon",
+  "CA-ARB",
+  "CA-ARF",
+  "CA-BOU",
+  "CA-CF1",
+  "CA-Ca1",
+  "CA-Ca2",
+  "CA-Cbo",
+  "CA-ER1",
+  "CA-LP1",
+  "CA-MA1",
+  "CA-MA2",
+  "CA-MA3",
+  "CA-Man",
+  "CA-NS1",
+  "CA-NS2",
+  "CA-NS3",
+  "CA-NS4",
+  "CA-NS5",
+  "CA-NS6",
+  "CA-Oas",
+  "CA-Obs",
+  "CA-SF1",
+  "CA-SF2",
+  "CA-SF3",
+  "CN-Din",
+  "CN-Sw2",
+  "CZ-KrP",
+  "CZ-Stn",
+  "CZ-wet",
+  "DE-Hte",
+  "DK-Eng",
+  "DK-Gds",
+  "DK-Vng",
+  "FR-CLt",
+  "FR-EM2",
+  "FR-Fon",
+  "FR-Gri",
+  "FR-Hes",
+  "FR-LGt",
+  "GL-Dsk",
+  "IT-BCi",
+  "IT-La2",
+  "IT-Lav",
+  "IT-MBo",
+  "JP-MBF",
+  "MY-PSO",
+  "SE-Htm",
+  "US-Akn",
+  "US-CdM",
+  "US-Cst",
+  "US-Lin",
+  "US-Ne1",
+  "US-Ne2",
+  "US-Ne3",
+  "US-ONA",
+  "US-ORv",
+  "US-Oho",
+  "US-PSL",
+  "US-RGA",
+  "US-RGF",
+  "US-RRC",
+  "US-Sta",
+  "US-Ton",
+  "US-Var",
+  "US-YK2",
+  "US-xBL",
+  "US-xCP",
+  "US-xDC",
+  "US-xDJ",
+  "US-xNQ",
+  "US-xSC",
+  "US-xSE",
+  "US-xTA",
+  "US-xWD"
+ ],
+ "no_coordinates": [
+  "DE-RuC",
+  "DE-SfS",
+  "EE-Pts",
+  "JP-Ozm"
+ ],
+ "min_distance_km_test_to_train": 41.2,
+ "clusters": [
+  [
+   "AU-DaP",
+   "AU-DaS"
+  ],
+  [
+   "AU-Fog",
+   "AU-How"
+  ],
+  [
+   "BE-Dor",
+   "BE-Lon"
+  ],
+  [
+   "BE-Vie",
+   "DE-RuR",
+   "DE-RuS",
+   "DE-RuW",
+   "DE-Seh"
+  ],
+  [
+   "BR-Sa1",
+   "BR-Sa3"
+  ],
+  [
+   "CA-ARB",
+   "CA-ARF"
+  ],
+  [
+   "CA-Ca1",
+   "CA-Ca2"
+  ],
+  [
+   "CA-DB2",
+   "CA-DBB"
+  ],
+  [
+   "CA-MA1",
+   "CA-MA2",
+   "CA-MA3"
+  ],
+  [
+   "CA-Man",
+   "CA-NS1",
+   "CA-NS2",
+   "CA-NS3",
+   "CA-NS4",
+   "CA-NS5",
+   "CA-NS6"
+  ],
+  [
+   "CA-Qc2",
+   "CA-Qfo"
+  ],
+  [
+   "CA-SCB",
+   "CA-SCC"
+  ],
+  [
+   "CA-SF1",
+   "CA-SF2",
+   "CA-SF3"
+  ],
+  [
+   "CA-TP1",
+   "CA-TP2",
+   "CA-TP3",
+   "CA-TP4",
+   "CA-TPD"
+  ],
+  [
+   "CH-Aws",
+   "CH-Dav"
+  ],
+  [
+   "CH-Cha",
+   "CH-Fru",
+   "CH-Lae"
+  ],
+  [
+   "CH-Oe1",
+   "CH-Oe2"
+  ],
+  [
+   "CN-Du2",
+   "CN-Du3"
+  ],
+  [
+   "CN-Ha2",
+   "CN-HaM"
+  ],
+  [
+   "CZ-BK1",
+   "CZ-BK2"
+  ],
+  [
+   "DE-Akm",
+   "DE-Hdn",
+   "DE-Zrk"
+  ],
+  [
+   "DE-Geb",
+   "DE-Hai",
+   "DE-Lnf",
+   "DE-Rns"
+  ],
+  [
+   "DE-Gri",
+   "DE-Hzd",
+   "DE-Kli",
+   "DE-Obe",
+   "DE-Tha"
+  ],
+  [
+   "DE-Msr",
+   "DE-SfN"
+  ],
+  [
+   "DK-Gds",
+   "DK-Vng"
+  ],
+  [
+   "ES-Agu",
+   "ES-Amo"
+  ],
+  [
+   "ES-LJu",
+   "ES-LgS"
+  ],
+  [
+   "ES-LM1",
+   "ES-LM2",
+   "ES-LMa"
+  ],
+  [
+   "ES-Ln2",
+   "ES-Pdu"
+  ],
+  [
+   "FI-Hyy",
+   "FI-Sii"
+  ],
+  [
+   "FI-Jok",
+   "FI-Let"
+  ],
+  [
+   "FI-Ken",
+   "FI-Lom"
+  ],
+  [
+   "FR-Aur",
+   "FR-Lam",
+   "FR-Tou"
+  ],
+  [
+   "FR-Bil",
+   "FR-LBr"
+  ],
+  [
+   "GL-ZaF",
+   "GL-ZaH"
+  ],
+  [
+   "IE-CaC",
+   "IE-CaN",
+   "IE-Gwr"
+  ],
+  [
+   "IT-BsB",
+   "IT-Bsn"
+  ],
+  [
+   "IT-CA1",
+   "IT-CA2",
+   "IT-CA3",
+   "IT-Ro1",
+   "IT-Ro2"
+  ],
+  [
+   "IT-Cp2",
+   "IT-Cpz"
+  ],
+  [
+   "IT-La2",
+   "IT-Lav",
+   "IT-MBo"
+  ],
+  [
+   "IT-MtM",
+   "IT-MtP"
+  ],
+  [
+   "IT-SR2",
+   "IT-SRo"
+  ],
+  [
+   "IT-Tor",
+   "IT-TrF"
+  ],
+  [
+   "PA-SPn",
+   "PA-SPs"
+  ],
+  [
+   "RU-Fy2",
+   "RU-Fy3",
+   "RU-Fyo"
+  ],
+  [
+   "SE-Deg",
+   "SE-Ros",
+   "SE-Svb"
+  ],
+  [
+   "US-A32",
+   "US-A74",
+   "US-ARM"
+  ],
+  [
+   "US-ALQ",
+   "US-Los",
+   "US-PFL",
+   "US-PFa",
+   "US-PFb",
+   "US-PFc",
+   "US-PFd",
+   "US-PFk",
+   "US-PFm",
+   "US-PFn",
+   "US-PFp",
+   "US-PFq",
+   "US-PFt",
+   "US-Syv",
+   "US-WCr",
+   "US-xUN"
+  ],
+  [
+   "US-AR1",
+   "US-AR2"
+  ],
+  [
+   "US-ARb",
+   "US-ARc"
+  ],
+  [
+   "US-ASH",
+   "US-ASM",
+   "US-PSH"
+  ],
+  [
+   "US-BRG",
+   "US-MMS"
+  ],
+  [
+   "US-BZB",
+   "US-BZF",
+   "US-BZS",
+   "US-BZo"
+  ],
+  [
+   "US-Bar",
+   "US-xBR"
+  ],
+  [
+   "US-Bi1",
+   "US-Bi2",
+   "US-CGG",
+   "US-DS3",
+   "US-Dmg",
+   "US-EDN",
+   "US-Myb",
+   "US-Sne",
+   "US-Snf",
+   "US-Srr",
+   "US-Tw1",
+   "US-Tw2",
+   "US-Tw3",
+   "US-Tw4",
+   "US-Tw5",
+   "US-Twt"
+  ],
+  [
+   "US-CF1",
+   "US-CF2",
+   "US-CF3",
+   "US-CF4"
+  ],
+  [
+   "US-CRT",
+   "US-WPT"
+  ],
+  [
+   "US-CS1",
+   "US-CS2",
+   "US-CS3",
+   "US-CS4",
+   "US-CS5",
+   "US-CS6",
+   "US-CS8"
+  ],
+  [
+   "US-Cop",
+   "US-xMB"
+  ],
+  [
+   "US-DFC",
+   "US-Pnp"
+  ],
+  [
+   "US-EML",
+   "US-xHE"
+  ],
+  [
+   "US-Fmf",
+   "US-Fuf",
+   "US-Fwf"
+  ],
+  [
+   "US-GBT",
+   "US-GLE"
+  ],
+  [
+   "US-HB1",
+   "US-HB2",
+   "US-HB3"
+  ],
+  [
+   "US-HWB",
+   "US-SSH",
+   "US-UC1",
+   "US-UC2"
+  ],
+  [
+   "US-Ha1",
+   "US-xHA"
+  ],
+  [
+   "US-Hn2",
+   "US-Hn3"
+  ],
+  [
+   "US-Ho1",
+   "US-Ho2"
+  ],
+  [
+   "US-ICh",
+   "US-ICs",
+   "US-ICt",
+   "US-xTL"
+  ],
+  [
+   "US-Jo1",
+   "US-Jo2",
+   "US-xJR"
+  ],
+  [
+   "US-KFS",
+   "US-xUK"
+  ],
+  [
+   "US-KS1",
+   "US-KS2",
+   "US-KS3"
+  ],
+  [
+   "US-Kon",
+   "US-xKA",
+   "US-xKZ"
+  ],
+  [
+   "US-LS2",
+   "US-Whs",
+   "US-Wkg"
+  ],
+  [
+   "US-MOz",
+   "US-Mo1",
+   "US-Mo2",
+   "US-Mo3"
+  ],
+  [
+   "US-Me1",
+   "US-Me2",
+   "US-Me3",
+   "US-Me4",
+   "US-Me5",
+   "US-Me6"
+  ],
+  [
+   "US-Mpj",
+   "US-Wjs"
+  ],
+  [
+   "US-NC1",
+   "US-NC3"
+  ],
+  [
+   "US-NGB",
+   "US-xBA"
+  ],
+  [
+   "US-NR1",
+   "US-xRM"
+  ],
+  [
+   "US-Ne1",
+   "US-Ne2",
+   "US-Ne3"
+  ],
+  [
+   "US-Prr",
+   "US-Rpf",
+   "US-xBN"
+  ],
+  [
+   "US-RGB",
+   "US-RGo"
+  ],
+  [
+   "US-Rls",
+   "US-Rms",
+   "US-Rwe",
+   "US-Rwf",
+   "US-Rws"
+  ],
+  [
+   "US-Ro1",
+   "US-Ro2",
+   "US-Ro3",
+   "US-Ro4",
+   "US-Ro5",
+   "US-Ro6"
+  ],
+  [
+   "US-SP1",
+   "US-xSB"
+  ],
+  [
+   "US-SRC",
+   "US-SRG",
+   "US-SRM",
+   "US-SRS",
+   "US-xSR"
+  ],
+  [
+   "US-Seg",
+   "US-Ses"
+  ],
+  [
+   "US-Ton",
+   "US-Var"
+  ],
+  [
+   "US-UM3",
+   "US-UMB",
+   "US-UMd"
+  ],
+  [
+   "US-Vcm",
+   "US-Vcp"
+  ],
+  [
+   "US-Wi0",
+   "US-Wi1",
+   "US-Wi2",
+   "US-Wi3",
+   "US-Wi4",
+   "US-Wi5",
+   "US-Wi6",
+   "US-Wi7",
+   "US-Wi8",
+   "US-Wi9"
+  ],
+  [
+   "US-xBL",
+   "US-xSC"
+  ],
+  [
+   "US-xDC",
+   "US-xWD"
+  ],
+  [
+   "US-xST",
+   "US-xTR"
+  ]
+ ],
+ "strata": {
+  "?|WET": {
+   "n": 3,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "A|DBF": {
+   "n": 2,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "A|EBF": {
+   "n": 5,
+   "n_clusters": 4,
+   "n_test": 1
+  },
+  "A|GRA": {
+   "n": 2,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "A|MF": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "A|SAV": {
+   "n": 2,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "A|WET": {
+   "n": 3,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "A|WSA": {
+   "n": 3,
+   "n_clusters": 3,
+   "n_test": 0
+  },
+  "B|CRO": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "B|DBF": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "B|DNF": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "B|EBF": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "B|GRA": {
+   "n": 16,
+   "n_clusters": 11,
+   "n_test": 3
+  },
+  "B|MF": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "B|OSH": {
+   "n": 12,
+   "n_clusters": 5,
+   "n_test": 2
+  },
+  "B|SAV": {
+   "n": 7,
+   "n_clusters": 6,
+   "n_test": 1
+  },
+  "B|unknown": {
+   "n": 13,
+   "n_clusters": 9,
+   "n_test": 3
+  },
+  "C|CNM": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "C|CRO": {
+   "n": 36,
+   "n_clusters": 11,
+   "n_test": 7
+  },
+  "C|CSH": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "C|CSHs": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "C|DBF": {
+   "n": 13,
+   "n_clusters": 9,
+   "n_test": 3
+  },
+  "C|EBF": {
+   "n": 9,
+   "n_clusters": 8,
+   "n_test": 2
+  },
+  "C|ENF": {
+   "n": 21,
+   "n_clusters": 14,
+   "n_test": 4
+  },
+  "C|GRA": {
+   "n": 13,
+   "n_clusters": 10,
+   "n_test": 3
+  },
+  "C|MF": {
+   "n": 4,
+   "n_clusters": 4,
+   "n_test": 0
+  },
+  "C|OSH": {
+   "n": 3,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "C|SAV": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "C|WET": {
+   "n": 8,
+   "n_clusters": 7,
+   "n_test": 2
+  },
+  "C|WSA": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "C|unknown": {
+   "n": 16,
+   "n_clusters": 12,
+   "n_test": 3
+  },
+  "D|CRO": {
+   "n": 37,
+   "n_clusters": 12,
+   "n_test": 7
+  },
+  "D|CSH": {
+   "n": 5,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "D|DBF": {
+   "n": 28,
+   "n_clusters": 17,
+   "n_test": 6
+  },
+  "D|DNF": {
+   "n": 2,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "D|ENF": {
+   "n": 83,
+   "n_clusters": 32,
+   "n_test": 17
+  },
+  "D|GRA": {
+   "n": 19,
+   "n_clusters": 13,
+   "n_test": 4
+  },
+  "D|MF": {
+   "n": 2,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "D|OSH": {
+   "n": 4,
+   "n_clusters": 3,
+   "n_test": 0
+  },
+  "D|WAT": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  },
+  "D|WET": {
+   "n": 19,
+   "n_clusters": 12,
+   "n_test": 4
+  },
+  "D|unknown": {
+   "n": 34,
+   "n_clusters": 14,
+   "n_test": 7
+  },
+  "E|GRA": {
+   "n": 3,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "E|OSH": {
+   "n": 6,
+   "n_clusters": 3,
+   "n_test": 1
+  },
+  "E|SNO": {
+   "n": 3,
+   "n_clusters": 2,
+   "n_test": 0
+  },
+  "E|WET": {
+   "n": 4,
+   "n_clusters": 4,
+   "n_test": 0
+  },
+  "E|unknown": {
+   "n": 1,
+   "n_clusters": 1,
+   "n_test": 0
+  }
+ },
+ "test_space_has_le_in_test_years": {
+  "AR-Vir": false,
+  "AU-Emr": false,
+  "AU-GWW": false,
+  "AU-Wac": false,
+  "BE-Dor": true,
+  "BE-Lon": true,
+  "CA-ARB": true,
+  "CA-ARF": true,
+  "CA-BOU": true,
+  "CA-CF1": false,
+  "CA-Ca1": false,
+  "CA-Ca2": false,
+  "CA-Cbo": true,
+  "CA-ER1": true,
+  "CA-LP1": true,
+  "CA-MA1": false,
+  "CA-MA2": false,
+  "CA-MA3": false,
+  "CA-Man": false,
+  "CA-NS1": false,
+  "CA-NS2": false,
+  "CA-NS3": false,
+  "CA-NS4": false,
+  "CA-NS5": false,
+  "CA-NS6": false,
+  "CA-Oas": false,
+  "CA-Obs": false,
+  "CA-SF1": false,
+  "CA-SF2": false,
+  "CA-SF3": false,
+  "CN-Din": false,
+  "CN-Sw2": false,
+  "CZ-KrP": true,
+  "CZ-Stn": true,
+  "CZ-wet": true,
+  "DE-Hte": false,
+  "DK-Eng": false,
+  "DK-Gds": true,
+  "DK-Vng": true,
+  "FR-CLt": false,
+  "FR-EM2": true,
+  "FR-Fon": true,
+  "FR-Gri": true,
+  "FR-Hes": true,
+  "FR-LGt": true,
+  "GL-Dsk": true,
+  "IT-BCi": true,
+  "IT-La2": false,
+  "IT-Lav": true,
+  "IT-MBo": true,
+  "JP-MBF": false,
+  "MY-PSO": false,
+  "SE-Htm": true,
+  "US-Akn": true,
+  "US-CdM": true,
+  "US-Cst": true,
+  "US-Lin": false,
+  "US-Ne1": true,
+  "US-Ne2": false,
+  "US-Ne3": false,
+  "US-ONA": true,
+  "US-ORv": true,
+  "US-Oho": false,
+  "US-PSL": true,
+  "US-RGA": false,
+  "US-RGF": false,
+  "US-RRC": false,
+  "US-Sta": false,
+  "US-Ton": true,
+  "US-Var": true,
+  "US-YK2": true,
+  "US-xBL": true,
+  "US-xCP": true,
+  "US-xDC": true,
+  "US-xDJ": true,
+  "US-xNQ": true,
+  "US-xSC": true,
+  "US-xSE": true,
+  "US-xTA": true,
+  "US-xWD": true
+ },
+ "version": 2,
+ "test_years": [
+  2015,
+  2016,
+  2017,
+  2018,
+  2019,
+  2020
+ ],
+ "late_test_years": [
+  2021,
+  2022,
+  2023
+ ],
+ "late_test_networks": [
+  "nwis_camels",
+  "snotel",
+  "scan",
+  "uscrn"
+ ],
+ "seed": 20261225,
+ "frac": 0.2,
+ "min_stratum": 5,
+ "cluster_km": 40.0,
+ "git_sha": "0e6abe6d5717f8a0ff118d4ae7d5017a7858d5ae",
+ "source_store": "/burg/glab/projects/LandBench/towers_daily.zarr",
+ "utc_time": "2026-12-25T23:32:10+00:00"
+}
