@@ -5,8 +5,8 @@ Scheme key `nwp_hailcast`. Source: ICON release-2026.10-public, commit 7de853356
 An output diagnostic: five hail embryos are followed through the updraught of one column and melted below the cloud; nothing feeds back
 on the model state.
 
-Status: stage A (compiled oracle, banked fixtures, controls, coverage) and stage B (hard-form port, bitwise) are done. Stage C (smooth default) has not started. `## HANDOFF` at the end is what
-the next stage reads first.
+Status: stage A (compiled oracle, banked fixtures, controls, coverage) and stage B (hard-form port, bitwise) are done. Stage C (smooth default) and stage D (reviews)
+are done: `## Stage C: smooth default`. `## HANDOFF` is at the end.
 
 ## Scope: the routine table
 
@@ -333,6 +333,106 @@ Asked for with the votes; this is not the review of stage D.
 | GLM, the same (request nwp_hailcast_voteC_1) | an empty table of mutants would pass; the continuity test does not check that the embryo moves | both settled with codex's findings: 27 is written in the test, and the three start heights must be strictly ordered |
 | codex, the same | maximum, mean and deviation do not see a permutation of the embryos | the diameters are compared one by one |
 
+## Stage C: smooth default
+
+`IconHailcastConfig()` is the differentiable form, `ICON_HAILCAST_HARD_LIMIT` (all widths 0) is ICON. What differs, by how much, and what is not smooth, is in the module docstring. Files: `port/smooth_gaps.py` writes
+`tests/atmosphere/icon_hailcast_smooth_gaps.json` (every embryo of the three driver cases, every element of the growth routines, 46 synthetic windows, one per switch, and three windows next to the places where ICON has NaN); `tests/atmosphere/test_icon_hailcast_smooth.py`.
+
+Beyond a weight per IF, three things are carried or summed: the growth regime is a weight from 0 to 1; the stone ends in parts, over the steps in which it passes the cloud base; the column is worked out for every level that can be the
+cloud base and averaged.
+
+Facts met on the way:
+
+- The bank is bitwise with the exp, log, log10, pow and sin of glibc 2.28 (the machine of stages A and B). glibc 2.39 differs in last bits, so the comparison must run on a python linked to 2.28.
+- With `--xla_disable_hlo_passes=algsimp` the compiler of jaxlib 0.9.1 crashes (segmentation fault) on this module when the column is a constant of the program under `vmap`. The gap script therefore passes whole arrays, without `vmap`,
+  and computes no derivatives; the tests take derivatives with XLA's own flags.
+- ICON leaves the wet-bulb loop of `MELT` after its first pass where that pass ends above 0 degC, although the converged value can be below: the start of melting then depends steeply on temperature. The default is C1 there too, but over 0.05 K.
+- The hard form has derivatives that are NaN; in single precision in most columns of the bank. The default has none.
+
+Evidence (second machine; python 3.11, jax 0.9.1, numpy 2.4.3, glibc 2.28):
+
+| check | result |
+|---|---|
+| `port/compare_port.py banked` after all changes for stage C | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 172 arrays, 172 BITWISE, 0 differ` |
+| `--mutants` | 27 of 27 noticed (nine runs of three) |
+| 34 one-site changes of the smooth form (bridge, bands moved below the threshold, parts not reduced or forgotten, ice lost in shedding, regimes swapped, unsafe power, liquid fraction above 1, dew point without humidity, hard switches put back, default width, checks removed) | 34 of 34 make the test file fail; four passed at first, for which tests were added or tightened |
+| test files `test_icon_hailcast_smooth.py`, `test_icon_hailcast_oracle.py` | `182 passed` |
+| rule checks of the repository, on the merge with main 2ea55eff7a | `19541 passed, 3245 skipped` |
+| `ruff check src packages scripts tests --select E9,F63,F7,F82` | `All checks passed!` |
+
+GLM WAS NOT AVAILABLE for stages C and D (its tool does not exist on this machine). A local model, Inkling 2 Mini, voted and reviewed in its place. It is weaker than GLM; the reviews below should be read with that in mind.
+
+Vote D, stage C, before the code was written (the author's column written before the other answers were read):
+
+| item | Claude | Inkling | codex | result |
+|---|---|---|---|---|
+| D1 end of the flight at the cloud base: a) C1 over one step, mean of the end states, b) a narrow band, c) linear crossing | a | a | a (the rest of a stone ends in the last state, so that the parts add up to 1) | a |
+| D2 end of the updraught and the 900 s threshold: a) C1 over one step, b) exact | a | a | a (blend with the stored diameter) | a; which side of 900 s: E1 |
+| D3 growth regime: a) a weight, b) a bool | a | a | a (complete wet and dry updates) | a |
+| D4 fits by Best, Reynolds and Stokes number, ratios: a) `comparison_rel_width` 0.01 | a | a | a | a |
+| D5 temperature limits: a) 0.1 K | a | a | a | a |
+| D6 MIN, MAX: a) `limiter_rel_width` 0.01; clips at 0: `positive_part_rel_width` 0.01 of the size of the terms | a | a | a (one removed mass gives diameter and water fraction) | a |
+| D7 cloud base: a) mean over the possible bases, weights above 1e-12 kg/kg, b) exact pick, c) weights below 1e-12 | a | a | c | a |
+| D8 cube root at zero mass: a) C1 bridge, b) clip only | a | a | a (also for the ice diameter at landing) | a; landing: E5 |
+| D9 exit of the wet-bulb loop: a) a weight "still running", b) exact | a | a | a (without dividing by the new value) | a |
+| D10 start level, model top, all water in flight, 7200 s, interpolation: a) stay exact, listed as NOT SMOOTH, b) also smooth the end and the loss as water | a | a | b | a; the end and the loss as water at landing are smooth |
+| D11 points where ICON's density is NaN: a) 100 kg/m3, b) NaN | a | a | a | a |
+| D12 collection efficiency of ice: a) smooth in temperature, b) exact | a | a | a | a |
+
+codex and Inkling named switches missing from the list (adiabatic water against `qc`, trigger of the rime density, ice in the layer, liquid fraction): all are smooth in the code; launch and ground `z > 0` are listed as NOT SMOOTH.
+
+Vote E, stage C, on the places where the code differs from the text of vote D, each after a measurement:
+
+| item | Claude | Inkling (two answers) | codex | result |
+|---|---|---|---|---|
+| E1 900 s threshold: a) the ramp starts at 900 s and ends 5 s above, so that exactly 900 s keeps the stored diameter as in ICON, b) it ends at 900 s | a | b (the reason given argues for a), a | a | a |
+| E2 wet stone turns dry: a) band relative to the terms of the water balance, b) relative to the threshold | a | a | a | a; its size: vote F in round 6 below |
+| E3 water and ice collected: a) the presence band is on the concentration in the air, b) on the collected mass | a | a | a | a |
+| E4 start of melting: a) band in temperature, b) relative to the terms, which vanish together there | a | a | a | a |
+| E5 ice diameter at landing: a) the power with slope 0 at 0, because such a stone counts as a drop anyway, b) the bridge of `MELT` | a | a | a | a |
+| E6 stored diameter: a) hand-over that never exceeds the true maximum, b) smooth MAX, which creeps upward call after call (1 % measured) | a | a | a | a |
+| E7 argument of the warm density fit kept in -3 to 10: a) hard corners, b) C1 joints | a, then b | a (names the corner as a risk) | b | b: the corner was confirmed by measurement |
+| E8 tolerances of the tests: a) as proposed, b) the ties at 900 s tested on their own, windows over both joints of a band | a, then b | a | b | b |
+
+Review of stage D:
+
+| round, from | remark | outcome |
+|---|---|---|
+| 1, 2, codex (FIX) | height above ground compared with height above sea level; units and time step in the warm heat budget; negative cloud water at a base between 235.155 and 237.155 K | ICON's own arithmetic, bitwise; on the list "Places that look wrong in ICON" and now in the module docstring |
+| 2, codex | BUG: the band at the end of the flight closes for a rising stone | confirmed; the band is the way of one step in either direction; window `rising_through_the_cloud_base` |
+| 2, codex | BUG: parts of a stone averaged mass and water fraction, which loses water | confirmed; mass, water and volume are added; `test_parts_of_a_stone_add_up` |
+| 2, codex | BUG: NaN derivative without humidity | confirmed, fixed, tested |
+| 2, codex | BUG: hard corner of the argument of the warm fit at -3 | confirmed (vote E7), C1 now, tested |
+| 2, codex | BUG: the docstring said the flight ends with the updraught | corrected |
+| 2, codex | BUG: no windows for the density switch at -5 degC and the limit just below 0 degC; the regime was stored as 0 or 1 in the gap table | windows and tests added; the table keeps partial weights |
+| 2, codex | RISK: window of the 2000 s cap inside its band; columns at 900 s left out of the derivative test | window 1970 to 2030 s, both joints and those columns tested on their own |
+| 2, Inkling (two parts, no verdict) | weights of the cloud bases, parts of a stone, ties at thresholds, division by an updraught time of 0 | refuted: the weights and the parts add up to 1 (tested), ties are ICON's `<`, inactive columns get 2000 s |
+| 3, codex (FIX) | BUG: slope at humidity 0 taken with the dew point of humidity 1 | confirmed (6 %), fixed |
+| 3, codex | BUG: liquid fraction up to 1.005 in the band at 242.155 K | confirmed; never above 1 now; the largest gap of `storm` fell from 0.57 to 0.22 mm |
+| 3, codex | BUG: a relative band is empty where both numbers are 0 (soaking) | true for every relative band of the shared helpers; listed under NOT SMOOTH |
+| 3, codex | BUG: the exit between the two uppermost levels was not listed | listed |
+| 3, codex | BUG: diameter of a stone from parts was the mean diameter | the diameter of the added volume now |
+| 3, codex | BUG: rime switches where ICON has NaN had no gradient test | added |
+| 3, Inkling (no verdict) | the test in flight for "all water" is hard | listed under NOT SMOOTH |
+| 4, codex (FIX) | BUG: single-precision slope NaN at humidity 1e-20; infinite slope at fall speed 0 | both reproduced, fixed, tested |
+| 4, codex | BUG: the end of the flight below the lowest full level was not listed | listed |
+| 4, codex | BUG: three windows next to ICON's NaN without a recorded gap; two tests that could not fail | recorded (`PARTIAL` in the gap script); the tests fail now when the fix is taken out |
+| 5, codex (FIX) | BUG: the key test of the gap file did not know the new windows | fixed |
+| 5, codex | BUG: fall speed 0 in `melt_below_cloud` | documented: only an embryo that never started has it, and nothing uses its result (checked, values and derivatives) |
+| 5, codex | NIT: mass = density x volume left out the points where ICON has NaN | checked there too for the smooth form |
+| 6, codex (FIX) | BUG: the scale `fw + abs(left - fw)` of the water-fraction band has a corner in the band and closes the band for a stone that has just turned wet (`fw` = 0) | confirmed, 528 steps of the banked flights start so; new scale: the water plus a/(1 + a), a = share of the stone that the heat conducted at 1 K melts in one step (vote F: Claude A, codex A, Inkling A); window `first_water` |
+| 6, codex | BUG: with `comparison_rel_width` alone at 0 the regime was tested on the clipped fraction | the unclipped one now, the same bits in the hard form; tested |
+| 6, codex | BUG: no window for the ratio test of the wet-bulb loop | added; ICON's jump there is 1e-8 mm |
+| 7, codex (FIX) | BUG: the clip at 1 lost the digits of a small water fraction in single precision | fixed, tested |
+| 7, codex | BUG: no window for the cloud test above the cloud base | added |
+| 7, 8, codex | RISK: with only `positive_part_rel_width` at 0 the two literals 0.333333333 and 0.33333333 give a jump of 1e-8 relative at 0.2 g of water | left: ICON's own shedding |
+| 7, codex | NIT: a stone between the two uppermost levels ends its flight, it is not lost | docstring corrected |
+| 7, Inkling (FIX) | the scale closes if the conductivity is 0 | refuted: its fit is 0 at -315 degC |
+| 8, codex (FIX) | BUG: a sentence in the docstring of the C1 test | corrected |
+| 8, Inkling | **SHIP** | none |
+| 9, codex (FIX) | three docstrings: "a quarter" is "about a quarter"; derivative for a regime handed over as exactly 0 or 1; the gap script did not describe `PARTIAL` | corrected; no code changed |
+| 10, codex (on the diff since round 9) | **SHIP** | none |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree;
@@ -343,11 +443,6 @@ Stage A done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 p
 Stage B: the port, `port/compare_port.py` and `tests/atmosphere/test_icon_hailcast_oracle.py` are written; every banked array is bitwise (172 of 172, job 11950007 on 76bc789937; later commits change only this file; jobs under "Evidence of stage B").
 Votes B1 to B8 and C1 to C5 are in the tables; no vote is open.
 
-Next: stage C (smooth default), with `__physics_contract__` and `__param_spec__`, which the module does not have yet: the only two red
-rule checks of job 11950010 (76bc789937: `2 failed, 15682 passed, 4 skipped`; `test_physics_contracts`, `test_param_specs`; green: undefined names, inline coefficients, constants, saturation, private imports, formulas).
-No review of the port's code by codex and GLM has taken place apart from the remarks asked for with the votes B and C; stage D does it.
-Traced-state switches the port has now, for stage C: every `jnp.where`, comparison and `argmax` in the module but the level masks and the clock of the loop;
-whether `updraught_time` (threshold 900 s, cap 2000 s) counts as state is for the vote of stage C. The time loop
-already has a fixed length; `_landing` and `_rime_density` compute both sides of every `where`, so derivatives need safe arguments there (`log10(0)`, powers of negative numbers, division by a fall speed of 0).
+Stages C and D: `## Stage C: smooth default`. No vote is open. The module is standalone: nothing calls it.
 
 OPEN FOR COORDINATOR: the list "Places that look wrong in ICON".
