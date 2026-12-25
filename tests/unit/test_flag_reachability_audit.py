@@ -228,6 +228,7 @@ _STRING_ALTS = {
     "cam_saturation_curves": "goff_gratch",
     "clubb_mixing_length_thvm": "clubb",
     "clubb_host_thetal_form": "cam22",
+    "clubb_rcm_supersat": "cam21",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)

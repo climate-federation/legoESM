@@ -12,7 +12,7 @@ _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _CAM6 = {
     "physics_height_form": "cam_fv", "cam_saturation_curves": "goff_gratch",
     "zm_parcel_heat_capacities": "cam6", "clubb_mixing_length_thvm": "clubb",
-    "clubb_host_thetal_form": "cam22", "morrison_mg2_snow_accretes_rain": True,
+    "clubb_host_thetal_form": "cam22", "clubb_rcm_supersat": "cam21", "morrison_mg2_snow_accretes_rain": True,
     "morrison_melt_sharpness": 40.0, "rrtmgp_ice_optics": "cam6_mitchell",
     "rrtmgp_liquid_optics": "cam6_gammadist", "sfc_emissivity": 1.0,
     "cloud_rad_incloud_cf_floor": 1.0e-4, "rad_held_heating_mass_rescale": True,

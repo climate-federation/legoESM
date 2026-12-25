@@ -859,6 +859,7 @@ CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
 CLUBB_HOST_CHOICES = {
     "clubb_mixing_length_thvm": ("mixing_length_thvm", ("host", "clubb")),
     "clubb_host_thetal_form": ("host_thetal_form", ("cam21", "cam22")),
+    "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
 }
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
@@ -2838,6 +2839,10 @@ class ExperimentConfig(NamedTuple):
     # and liquid-water potential temperature).  None = the scheme default
     # ("cam21").  Prognostic CLUBB with the liquid partition only.
     clubb_host_thetal_form: str | None = None
+    # CLUBBConfig.rcm_supersat: "off" | "cam21" (vapour above saturation left
+    # by the PDF closure becomes cloud water, CESM 2.1).  None = the scheme
+    # default ("off").  Prognostic CLUBB with the liquid partition only.
+    clubb_rcm_supersat: str | None = None
     # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
     # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
     oro_ridge_path: str = ""

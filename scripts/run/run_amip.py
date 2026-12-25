@@ -2028,6 +2028,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
+                        choices=("off", "cam21"),
+                        dest="clubb_rcm_supersat",
+                        help="CLUBBConfig.rcm_supersat: cam21 = vapour above "
+                             "liquid saturation left by the PDF closure "
+                             "becomes cloud water (CESM 2.1, always on there); "
+                             "off = it stays vapour (CESM 2.2). Default: the "
+                             "scheme's own (off).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -4144,6 +4152,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam_saturation_curves=args.cam_saturation_curves,
         clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
         clubb_host_thetal_form=args.clubb_host_thetal_form,
+        clubb_rcm_supersat=args.clubb_rcm_supersat,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,

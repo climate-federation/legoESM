@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7770)
+Table of contents (sections, in order; flag reference table at line 7830)
 -----------------------------------------------------------------------------
-  1. [line  375] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
-  2. [line  497] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
+  1. [line  381] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
+  2. [line  503] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  848] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  863] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1179] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1194] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1327] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1382] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1502] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1557] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  1953] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2065] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2008] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2120] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2246] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2301] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2434] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2515] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2489] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2570] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2839] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2894] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3200] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3255] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4165] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4220] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4230] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4285] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4902] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4957] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5196] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5251] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5611] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5666] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6437] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6497] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -149,7 +149,12 @@ from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
     implicit_vertical_diffusion_theta,
 )
-from legoesm.core.smooth import smooth_max as _smooth_max_lse, smooth_min
+from legoesm.core.smooth import (
+    positive_part_rel,
+    smooth_max as _smooth_max_lse,
+    smooth_min,
+    validate_smoothing_width,
+)
 from legoesm.thermo import (
     saturation_vapor_pressure_flatau,
     saturation_vapor_pressure_goff_gratch,
@@ -350,6 +355,7 @@ __param_spec__ = {
             "w_tol": "numerics: w-moment tolerance/floor [m/s]",
             "wp2_max": "numerics: wp2 upper clip [m^2/s^2]",
             "up2_vp2_cap_width_m2s2": "numerics: smoothing width of the up2/vp2 <= 1000 m^2/s^2 cap (0 = the oracle's hard cap) [m^2/s^2]",
+            "rcm_supersat_rel_width": "numerics: RULE 5 width of the RH > 1 test of the CESM 2.1 leftover-supersaturation step, relative to the saturation mixing ratio [1] (0 = the reference's hard test)",
             "sat_gfdl_floor_sharpness_per_K": "numerics: RULE 5 sharpness [1/K] of the smooth max(T, 203.15 K) clip of the gfdl liquid saturation curve (inf = the oracle's hard clip)",
         },
         "params": {
@@ -806,6 +812,15 @@ class CLUBBConfig(NamedTuple):
     # "cam22" = (T - (L_v/c_pd) q_c)/exner (cam_cesm2_2_rel_09 :1993, :2565),
     # CLUBB's own definition.  Inbound and outbound maps switch together.
     host_thetal_form: str = "cam21"
+    # Vapour above liquid saturation that the PDF closure leaves in the layer
+    # mean (RCM_SUPERSAT_FORMS): "off" = it stays vapour (CESM 2.2,
+    # clubb_l_rcm_supersat_adj off); "cam21" = it becomes cloud water, as in
+    # every CESM 2.1 run (leftover_supersat_to_liquid, RULE 5 width relative
+    # to the saturation mixing ratio; 0 = the reference's hard test).  The
+    # defaults (cam21 map, step off) are this scheme's history and match
+    # neither release.
+    rcm_supersat: str = "off"
+    rcm_supersat_rel_width: float = 1.0e-3
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1243,6 +1258,7 @@ def sat_mixrat_liq_gfdl(p: jax.Array, T: jax.Array, floor_sharpness: float) -> j
 
 MIXING_LENGTH_THVM = ("host", "clubb")
 HOST_THETAL_FORMS = ("cam21", "cam22")
+RCM_SUPERSAT_FORMS = ("off", "cam21")
 
 
 def host_thetal_form(config) -> str:
@@ -1265,6 +1281,41 @@ def mixing_length_thvm_form(config) -> str:
     return form
 
 
+def rcm_supersat_form(config) -> str:
+    """``config.rcm_supersat`` (static dispatch; raises on an unknown name)."""
+    form = config.rcm_supersat
+    if form not in RCM_SUPERSAT_FORMS:
+        raise ValueError(
+            f"CLUBBConfig rcm_supersat must be one of {RCM_SUPERSAT_FORMS}; "
+            f"got {form!r}")
+    return form
+
+
+def leftover_supersat_to_liquid(rcm, rtm, thlm, exner, p_in_Pa, config):
+    """Cloud water [kg/kg] after the vapour above liquid saturation that the
+    PDF closure left in the layer mean has condensed (zt levels).
+
+    CLUBB_CESM r8099 advance_clubb_core_module.F90:1578-1592, compiled in under
+    CLUBB_CAM and so part of every CESM 2.1 (CMIP6) run: averaging the closures
+    on the two level sets can leave layers above saturation (mostly cloud tops),
+    and ``rcm += (rtm - rcm) - rsat`` where that is positive, with ``rsat`` at
+    the closure's own temperature ``thlm exner + (L_v/c_pd) rcm``.  One pass:
+    the heating does not feed back on ``rsat``, so the layer ends slightly
+    below saturation, as in the reference.  Total water and thlm are untouched.
+
+    KNOWN DIFFERENCE (RULE 5): the reference's test ``RH > 1`` is a C1 ramp,
+    exact at and below saturation and from ``rcm_supersat_rel_width * rsat``
+    above it on; inside that band it condenses less, by at most 0.15 of the
+    band (default 1e-3: about 1 mg/kg at 280 K).  Width 0 is the hard test.
+    Measured per case in tests/atmosphere/test_clubb_rcm_supersat_cesm21.py.
+    """
+    width = config.rcm_supersat_rel_width
+    validate_smoothing_width("CLUBBConfig rcm_supersat_rel_width", width)
+    rsat = liquid_saturation(config)(
+        p_in_Pa, thlm * exner + constants.L_v / constants.c_pd * rcm)
+    return rcm + positive_part_rel(rtm - rcm - rsat, rsat, width)
+
+
 def refuse_prognostic_only_choices(config, where: str) -> None:
     """Raise if ``config`` selects a host-interface choice only the prognostic
     path (:func:`clubb_step`) reads: ``where`` would silently ignore it."""
@@ -1277,6 +1328,10 @@ def refuse_prognostic_only_choices(config, where: str) -> None:
             f"CLUBBConfig host_thetal_form={config.host_thetal_form!r} is read "
             f"only by prognostic CLUBB with the liquid partition; {where} would "
             "ignore it")
+    if rcm_supersat_form(config) != "off":
+        raise ValueError(
+            f"CLUBBConfig rcm_supersat={config.rcm_supersat!r} is read only by "
+            f"prognostic CLUBB with the liquid partition; {where} would ignore it")
 
 
 def liquid_saturation(config):
@@ -6202,6 +6257,11 @@ def advance_clubb_core(state: CLUBBMomentState, forcing: CLUBBForcing, *,
         state.up2, state.vp2, state.wprtp, state.wpthlp, state.upwp, state.vpwp,
         wm_zt, wm_zm, state.rtm, state.thlm, state.um, state.vm, exner_zt,
         p_in_Pa_zt, p_sfc, thv_ds_zt, thv_ds_zm, gr, config)
+    # Before thvm and the advances, as in the reference: rcm_out, relvar and
+    # the mixing length see the condensed leftover, the cloud fraction does not.
+    if rcm_supersat_form(config) == "cam21":
+        pdf = dict(pdf, rcm=leftover_supersat_to_liquid(
+            pdf["rcm"], state.rtm, state.thlm, exner_zt, p_in_Pa_zt, config))
 
     if Lscale_from_thvm is not None:
         # calculate_thvm (calc_pressure.F90), then the Lscale-dependent
@@ -6961,7 +7021,7 @@ def clubb_step(
     # c_pd exner thl per level.  Selected by CLUBBConfig.host_thetal_form.
     thl_cam22 = host_thetal_form(config) == "cam22"
     lv_over_cp = constants.L_v / constants.c_pd
-    if thl_cam22 and not liquid_partition:
+    if (thl_cam22 or rcm_supersat_form(config) != "off") and not liquid_partition:
         refuse_prognostic_only_choices(config, "clubb_step without the liquid partition")
     if liquid_partition:
         q_t = q_v + q_c
@@ -7830,6 +7890,7 @@ def integrate_clubb_column(
 #   l_brunt_vaisala_freq_moist = False
 #   l_use_thvm_in_bv_freq = False
 #   l_rcm_supersat_adj = False   # lib True -> CAM False
+#     (CESM 2.1 has no flag: its one-pass form is CLUBBConfig.rcm_supersat)
 #   l_damp_wp3_Skw_squared = False   # lib True -> CAM False
 #   l_prescribed_avg_deltaz = False
 #   l_lmm_stepping = False
