@@ -60,6 +60,56 @@ from legoesm.core.smooth import (
     validate_smoothing_width,
 )
 
+__physics_contract__ = {
+    "summary": (
+        "ICON's stochastic closure for deep convection (Plant-Craig cloud ensemble, SDE form): random "
+        "births, deaths and mass fluxes of single clouds perturb the bulk cloud-base mass flux; with "
+        "ICON's MINSTD random numbers and Poisson draw"
+    ),
+    "inputs": {
+        "mass_flux_bulk": "kg/m^2/s", "ktype": "1 (convection type, 1 = deep)", "cell_area": "m^2",
+        "cloud_number": "1/m^2", "cloud_mass_flux": "kg/m^2/s",
+        "u": "1 (uniform random numbers in [0, 1))", "dt": "s", "seed": "1 (integer)",
+        "mean": "1 (expected count)",
+    },
+    "outputs": {
+        "cloud_number": "1/m^2", "cloud_mass_flux": "kg/m^2/s", "mass_flux": "kg/m^2/s",
+        "cell_clouds": "1", "birth_mean": "1", "births": "1", "deaths": "1",
+        "mass_flux_born": "kg/m^2/s", "mass_flux_died": "kg/m^2/s", "mean_flux_per_cloud": "kg/s",
+        "death_mean": "1",
+    },
+    "sign_convention": (
+        "mass fluxes positive upward; new state = old state + born - died, mass_flux_born and "
+        "mass_flux_died both >= 0"
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_stoch_deep.f90, cloud_random_numbers.f90, "
+        "mo_random_util.f90; Plant and Craig (2008); Machulskaya and Seifert (2019)"
+    ),
+    "idealized_test": (
+        "averaged over the uniform numbers the count has the mean of its Poisson distribution and a "
+        "derivative of 1 with respect to it (tests/atmosphere/test_icon_stoch_deep_smooth.py); every "
+        "width 0: bitwise ICON on the banked cells (test_icon_stoch_deep_oracle.py)"
+    ),
+}
+
+__param_spec__ = {
+    "IconStochDeepConfig": {
+        "scheme_key": "atm.conv.IconStochDeepConfig",
+        "excluded": {
+            "mean_cloud_mass_flux": "ICON closure constant (deep_mean_mf); tiers/bounds pending",
+            "mean_cloud_lifetime_s": "ICON closure constant (deep_mean_tau); tiers/bounds pending",
+            "count_width": "numerics: RULE 5 smoothing width, 0 = ICON's whole counts",
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "positive_part_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+        },
+        "params": {},
+    },
+}
+
 _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc exp / log (XLA's are not glibc's)
 _log = jnp.log
 

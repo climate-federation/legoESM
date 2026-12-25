@@ -25,35 +25,46 @@ OUTPUTS = ("clouds", "flux", "cell_clouds", "births", "deaths", "mean_flux")
 def load(directory):
     """``{case: (fixture, the two closure constants, uniform numbers)}`` of the deep cases."""
     meta = json.loads((pathlib.Path(directory) / "meta.json").read_text())
-    uniform = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])
-    out = {}
-    for name, entry in meta["cases"].items():
-        if name.startswith("deep_"):
-            z = dict(np.load(pathlib.Path(directory) / f"{name}.npz"))
-            out[name] = z, entry["params"], uniform(z["in_lseed"])
-    return out
+    names = [k for k in meta["cases"] if k.startswith("deep_")]
+    z = {k: dict(np.load(pathlib.Path(directory) / f"{k}.npz")) for k in names}
+    u = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(np.concatenate([z[k]["in_lseed"] for k in names]))
+    parts = np.split(np.asarray(u), np.cumsum([z[k]["in_lseed"].size for k in names])[:-1])
+    return {k: (z[k], tuple(meta["cases"][k]["params"]), part) for k, part in zip(names, parts, strict=True)}
 
 
 def outputs(z, params, u, widths):
     """State and diagnostics in clouds per cell and in units of a mean new cloud (flux ``params[0]`` / area, ``params[0]``)."""
-    o = jax.jit(lambda *a: sd.icon_deep_stoch_sde(*a, sd.IconStochDeepConfig(*params, **widths)))(
-        z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, float(z["in_ptsphy"]))
+    config = sd.IconStochDeepConfig(*params, **widths)
+    o = jax.jit(lambda *a: sd.icon_deep_stoch_sde(*a, config))(
+        z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, z["in_ptsphy"])
     o, area = jax.tree.map(np.asarray, o), z["in_cell_area"]
     return dict(zip(OUTPUTS, (o.cloud_number * area, o.cloud_mass_flux * area / params[0], o.cell_clouds, o.births, o.deaths,
                               o.mean_flux_per_cloud / params[0]), strict=True))
 
 
+def all_outputs(cases, widths):
+    """``{case: outputs}``; the cases with the same closure constants go through one call (one compilation)."""
+    out = {}
+    for params in dict.fromkeys(p for _, p, _ in cases.values()):
+        names = [k for k, c in cases.items() if c[1] == params]
+        size = [cases[k][0]["in_mfb"].size for k in names]
+        z = {key: np.concatenate([np.broadcast_to(cases[k][0][key], n) for k, n in zip(names, size, strict=True)])
+             for key in ("in_mfb", "in_ktype", "in_cell_area", "in_pclnum", "in_pclmf", "in_ptsphy")}
+        o = outputs(z, params, np.concatenate([cases[k][2] for k in names]), widths)
+        split = {key: np.split(x, np.cumsum(size)[:-1]) for key, x in o.items()}
+        out.update({k: {key: split[key][i] for key in OUTPUTS} for i, k in enumerate(names)})
+    return {k: out[k] for k in cases}
+
+
 def gaps(directory):
-    table = {arm: {} for arm in ARMS}
-    for name, (z, params, u) in load(directory).items():
-        hard = outputs(z, params, u, HARD)
-        for arm, widths in ARMS.items():
-            soft, table[arm][name] = outputs(z, params, u, widths), {}
-            for k in OUTPUTS:
-                assert np.isfinite(soft[k]).all() and np.isfinite(hard[k]).all(), (arm, name, k)
-                gap = np.abs(soft[k] - hard[k])
-                if (gap > FLOOR).any():
-                    table[arm][name][k] = {str(i): float(gap[i]) for i in np.flatnonzero(gap > FLOOR)}
+    cases, table = load(directory), {}
+    hard = all_outputs(cases, HARD)
+    for arm, widths in ARMS.items():
+        soft, table[arm] = all_outputs(cases, widths), {}
+        for name in cases:
+            gap = {k: np.abs(soft[name][k] - hard[name][k]) for k in OUTPUTS}
+            assert all(np.isfinite(g).all() for g in gap.values()), (arm, name)
+            table[arm][name] = {k: {str(i): float(g[i]) for i in np.flatnonzero(g > FLOOR)} for k, g in gap.items() if (g > FLOOR).any()}
     return table
 
 
