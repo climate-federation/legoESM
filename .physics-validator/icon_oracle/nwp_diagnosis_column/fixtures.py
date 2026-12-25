@@ -297,7 +297,12 @@ def output_edges(c):
     add(th=[330, 299, 298, 325, 299, 298, 312, 299, 298, 303, 299, 300], u=3.0)       # several crossings: the uppermost counts
     add(th=[299, 299, 298, 325, 299, 298, 312, 299, 298, 303, 299, 300], u=3.0)       # subcritical start level: height 0
     add(th=np.full(L, 300.0), u=6.0), add(th=st, u=60.0), add(th=[330] * 11 + [300], u=1e-4)
-    n = len(P)
+    return _soundings(P, zi, rng)
+
+
+def _soundings(P, zi, rng):
+    """The state of :func:`output` from designed columns: temperature, virtual temperature, humidity, terrain, theta_v, wind, heights."""
+    n, L = len(P), len(zi) - 1
     get = lambda k: np.array([x[k] for x in P])
     h = get("h")
     z_ifc = zi[None, :] + h[:, None]
@@ -445,3 +450,171 @@ def statistics(a, p_sim_time=7200.0, dt=300.0, turb=1, rad=1, **cfg):
             use |= {v for v in d.values() if v}
     return dict(entry="statistics", arrays={k: a[k] for k in sorted(use | writes)}, outs={k: (n,) for k in sorted(outs)}, writes=sorted(writes), nshift=0,
                 lat=np.zeros(n), cfg=cfg, run=run(p_sim_time=p_sim_time, dt=dt, turb=turb, rad=rad))
+
+
+# --------------------------------------------------------------------------- columns inside the smoothing bands of the port (stage C, vote S11)
+# Four columns per switch of the port's smooth default, placed inside the band of that switch and outside the bands of the others.
+WIDTH_K, WIDTH = 0.1, 0.01                       # the port's default widths
+ONE, TWO = (0.2, 0.4, 0.6, 0.8), (-0.35, -0.15, 0.15, 0.35)      # places in a one-sided band (0 .. 1) and in a two-sided one (-1/2 .. 1/2)
+
+
+def near(b, q):
+    """a with a - b = q WIDTH (a + b)."""
+    return b * (1.0 + q * WIDTH) / (1.0 - q * WIDTH)
+
+
+def solve(f, lo, hi):
+    """x with f(x) = 0 by bisection, f(lo) > 0 > f(hi): to place an input, never an expected value."""
+    for _ in range(60):
+        x = 0.5 * (lo + hi)
+        lo, hi = (x, hi) if f(x) > 0.0 else (lo, x)
+    return x
+
+
+def band_moist():
+    """Cloud cover on 20 levels, 500 m apart: see the labels."""
+    L, prof, land, label = 20, [], [], []
+
+    def add(switch, over_land=0, **lev):
+        x = np.zeros(L)
+        for k, v in lev.items():
+            x[int(k[1:]) - 1] = v
+        prof.append(x), land.append(over_land), label.append(switch)
+    power = lambda x: math.pow(x, 0.5 * (1.0 + x))
+    apart = math.exp(-500.0 / 2000.0)                            # overlap of neighbours above 3000 m
+    for q in TWO:
+        add("overlap_min", l9=0.6 * near(apart, q), l10=0.6)     # ratio of the covers against the decorrelation
+        add("layer_floor", l9=0.3e-7, l10=near(EPS, q))          # MAX(1e-7, clc)
+        add("sum_floor", l17=near(EPS, q))                       # MAX(1e-7, sum of the three); LOG(MAX(1e-7, cover)) is in its band too
+        add("calib_low", 1, l17=solve(lambda x: power(x) - near(4.0 * x, q), 0.03, 0.09))
+        add("calib_mid", 1, l9=solve(lambda x: power(x) - near(3.0 * x, q), 0.05, 0.15))
+        add("total_root", 1, l17=0.5, l9=solve(lambda m: near(1.0 / math.sqrt(0.5 + 0.5 * m), q) - (power(0.5) + 3.0 * m) / (0.5 + m), 0.04, 0.08))
+        add("root_floor", 1, l17=near(0.05, q))                  # MAX(0.05, clct)
+    for p in ONE:
+        add("layer_larger", l9=near(0.6, p), l10=0.6)            # MAX(clc, cover above)
+    n, prof, land = len(prof), np.array(prof), np.array(land, float)
+    zi = 500.0 * (L - np.arange(L + 1.0))
+    q = np.zeros((n, L, 4))
+    q[:, :, 0], q[:, :, 1] = 1e-3, prof * 1e-4
+    a = dict(vct_a=zi, z_mc=np.ones((n, 1)) * 0.5 * (zi[:-1] + zi[1:]), ddqz_z_full=np.full((n, L), 500.0), rho=np.full((n, L), 0.8), clc=prof,
+             k400=np.full(n, 6, np.int32), k800=np.full(n, 13, np.int32), tracer=q, tot_cld=q[:, :, :3].copy(), fr_land=land, fr_lake=np.zeros(n),
+             deepatmo_vol_mc=np.ones(L))
+    return dict(entry="moist_integrals", arrays=a, cfg={}, nshift=0, lat=np.zeros(n), switch=label,
+                outs=dict(clct=(n,), clch=(n,), clcm=(n,), clcl=(n,), tot_cld_vi=(n, 3), tracer_vi=(n, 4)), run=run(1, 6, 13))
+
+
+def band_calcmod():
+    """Six levels; middle pressures 175, 325, 475, 625, 775, 925 hPa where the surface has 1000 hPa."""
+    L, prof, ps, dp, label = 6, [], [], [], []
+
+    def add(switch, x, p_s=1.0e5, d=1.0e3):
+        prof.append(np.array(x, float)), ps.append(p_s), dp.append(d), label.append(switch)
+    for p in ONE:
+        dense = 0.5 - p * WIDTH
+        add("cover_alone", [0, 0, dense, 0, 0, 0])               # the only cloud: against no base at all
+        add("cover_low_deck", [0, 0.8, 0.2, dense, 0.1, 0])      # against a deck further up
+        add("cover_deck_edge", [0, 0.8, dense, 0.1, 0, 0])       # the level right under a deck
+        add("cover_pair", [0, 0, 0.502, 0.5 - 0.8 * p * WIDTH, 0, 0])      # cover step smaller than the band
+        add("taper", [0, 0, 0, 0, 0, 0.7], p_s=6.0e4 - 4.0e4 * math.acos(p * WIDTH) / (0.5 * math.pi))
+        add("column_larger", [0, 0.6, 0, near(0.6, p), 0, 0])
+    for q in TWO:
+        add("depth_cap", [0, 1, 1, 1, 1, 1], d=1.4e4 * near(1.0, q))
+        add("step_floor", [0, 0, 0.5004, 0.5004 - near(0.001, q), 0, 0])   # MAX(0.001, step): seen alone, covered by the band of cover 0.5 otherwise
+    n, ps = len(prof), np.array(ps)
+    pi = ps[:, None] * (0.1 + 0.9 * np.arange(L + 1.0) / L)
+    pi[:, L] = ps
+    a = dict(clc=np.array(prof), pres_ifc=pi, pres=0.5 * (pi[:, :-1] + pi[:, 1:]), dpres_mc=np.array(dp)[:, None] * np.ones((n, L)))
+    return dict(entry="calcmod", arrays=a, cfg={}, nshift=0, lat=np.zeros(n), switch=label, outs=dict(cldepth=(n,), clct_mod=(n,)), run=run())
+
+
+def band_output(c):
+    """The 12 levels of :func:`output_edges`: dry convection, 0 C level, bulk Richardson number."""
+    L, tm, g, P, label = 12, c["tmelt"], c["grav"], [], []
+    zi = np.array([6000.0, 4500, 3500, 2600, 1900, 1300, 900, 600, 400, 300, 200, 100, 0])
+    zf, lev = 0.5 * (zi[:-1] + zi[1:]), np.arange(L)
+
+    def add(switch, T=None, tv=None, qv=0.0, h=0.0, th=None, u=5.0, z=None):
+        T = np.full(L, 260.0) if T is None else np.asarray(T, float)
+        label.append(switch)
+        P.append(dict(T=T, tv=T + 1.0 if tv is None else tv, qv=qv, h=h, locum=0, bas=9, top=9, th=np.full(L, 300.0) if th is None else th,
+                      u=np.full(L, u), z=zf if z is None else z, dztop=None))
+    par = np.empty(L)
+    par[L - 1] = 290.25
+    for k in range(L - 2, -1, -1):
+        par[k] = par[k + 1] - g / c["cpd"] * (zf[k] - zf[k + 1])
+    col_T = np.where(lev == L - 1, 290.0, 280.0)
+    e7 = c["c1es"] * math.exp(c["c3les"] * (par[7] - tm) / (par[7] - c["c4les"]))
+    q7 = c["rdv"] * e7 / (1.0e5 * 0.5 * (math.exp(-zi[7] / 8000.0) + math.exp(-zi[8] / 8000.0)) - c["o_m_rdv"] * e7)
+    low = np.array([807.0, 407, 207, 107, 57, 37, 27, 17, 13, 12, 11, 10])       # heights for the Richardson number: theta_v(surface) = grav
+    warm = np.array([274.0, 275, 276, 277, 278, 279, 280, 281])
+    for p in ONE:
+        for name, k in (("buoyancy_first", 10), ("buoyancy", 7)):                # buoyant by a part of the band at level index k, stable above
+            tv = np.where(lev > k, par - 0.3, par + 1.0)
+            tv[k] = par[k] - p * WIDTH_K
+            add(name, T=col_T, tv=tv)
+        add("saturation", T=col_T, tv=np.where(lev >= 3, par - 0.3, par + 1.0), qv=q7 * (1.0 - p * WIDTH) / (1.0 + p * WIDTH))
+        cool = tm - p * WIDTH_K                                                  # nearly 0 C
+        add("zero_nose", T=[250, 255, 260, cool, 268, 271, *warm[1:7]])          # a second, lower crossing
+        add("zero_node", T=[250, 255, 260, 265, cool, *warm[1:]])                # the crossing moves on to the next layer
+        add("zero_none", T=[250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, cool])        # no crossing in ICON
+        add("zero_flat", T=[250, 255, 260, 265, tm - 0.03, tm - 0.03 - 0.5 * p * WIDTH_K, 270, *warm[3:]])       # two levels in the band, colder below
+        add("zero_thin", T=[250, 255, 260, 265, tm - 0.5 * p * WIDTH_K, tm + 0.02, *warm[2:]])   # crossing thinner than the band
+        z_low, x = 1050.0, 2.0 * p * WIDTH * 1050.0 / (1.0 + p * WIDTH)          # extrapolated 0 C level x m above sea level
+        add("extrapolated", T=np.full(L, tm - (x - z_low) * c["dtdz_standardatm"]), h=1000.0)
+        ri = near(0.28, p)
+        th = np.where(lev < 8, g + 1.0, g)
+        add("richardson", th=th, z=low, u=math.sqrt(7.0 / ri))                   # Ri = ri 7 m above the lowest level
+        x = th.copy()
+        x[0] = g + ri * 4.5 * 4.5 / 797.0
+        add("richardson_start", th=x, z=low, u=4.5)                              # Ri = ri at the start level
+    for q in TWO:
+        th = np.where(lev < 7, g + 1.0, g)
+        th[7] = g + near(0.28, 0.5) * 1.0e-6 / 7.0
+        add("wind_floor", th=th, z=low, u=math.sqrt(near(1.0e-6, q)))            # MAX(1e-6, wind**2), with Ri in the middle of its band
+    return {**_soundings(P, zi, np.random.default_rng(78)), "switch": label}
+
+
+def band_gusts(gust=None):
+    """The limit of the filtered gust.  ``gust``: gust of the same columns without the limit, to place the last switch."""
+    fac, rows = 0.25, []
+    for p in ONE:
+        rows.append(("ramp_zero", 30.0 * (1.0 - p * WIDTH) / (1.0 + p * WIDTH), 40.0))
+    for q in TWO:
+        rows.append(("ramp_one", 30.0 - 15.0 * near(1.0, q), 40.0))
+    for q in TWO:
+        lim = 0.0 if gust is None else 22.0 + (near(gust[len(rows)], q) - 22.0) / (fac + 0.5 * 8.0 / 15.0)
+        rows.append(("limit_min", 22.0, lim))
+    label, ff, lim = zip(*rows)
+    n, L, ff = len(rows), 10, np.array(ff)
+    a = dict(u=1.4 * ff[:, None] * np.ones((n, L)), v=np.zeros((n, L)), u_10m=ff, v_10m=np.zeros(n), tcm=np.full(n, 1e-2),
+             ktop_envel=np.full(n, L, np.int32), mask_mtnpoints_g=np.ones(n), lc_frac_t=np.zeros((n, 1)), gust_lim=np.array(lim))
+    a["u"][:, 1:-1] += 3.0
+    return {**gusts(a, {k: np.zeros(n) for k in GUST_STATE}, 600.0, 600.0, tune_gustlim_fac=0.0 if gust is None else fac), "switch": list(label)}
+
+
+def band_statistics(c, **cfg):
+    """Running extremes, freezing rain and direct shortwave; averages equal to the instantaneous fields."""
+    tm, rows = c["tmelt"], []
+    for p in ONE:
+        rows += [("gust10", dict(gust10=15.0 * (1.0 - p * WIDTH) / (1.0 + p * WIDTH))), ("tot_pr_max", dict(tot_pr_max=1e-3 / near(1.0, p))),
+                 ("kef_hail_max_s", dict(kef_hail_max_s=1.0 / near(1.0, p))), ("tmax_2m", dict(tmax_2m=280.0 - p * WIDTH_K)),
+                 ("tmin_2m", dict(tmin_2m=270.0 + p * WIDTH_K)), ("rain_t_2m", dict(t_2m=tm - 0.5 - p * WIDTH_K)),
+                 ("rain_t_g", dict(t_g=tm - 0.5 - p * WIDTH_K)), ("rain_t_s", dict(t_s=tm - 0.5 - p * WIDTH_K)),
+                 ("frost_t_2m", dict(t_2m=tm + p * WIDTH_K, t_g=tm - 0.2)), ("frost_t_g", dict(t_g=tm + p * WIDTH_K, t_2m=tm - 0.2))]
+        x = 1.6 * p                                              # net = 50 + x, diffuse down 80, diffuse up 30: direct = x
+        rows += [(f"direct{s}", {f"swflxsfc_a{s}": 50.0 + x}) for s in ("", "_os", "_tan_os")]
+    n = len(rows)
+    a = stat_inputs(c, 43, n)
+    calm = dict(dyn_gust=10.0, con_gust=5.0, gust10=5.0, prec_gsp_rate=5e-4, rain_con_rate_corr=3e-4, snow_con_rate_corr=2e-4, rain_gsp_rate=4e-4,
+                tot_pr_max=0.0, kef_hail_s=1.0, kef_hail_max_s=0.0, t_tilemax_inst_2m=280.0, tmax_2m=290.0, t_tilemin_inst_2m=270.0, tmin_2m=250.0,
+                t_2m=tm + 2.0, t_g=tm + 2.0, t_s=tm + 2.0, asodifd_s=80.0, asodifu_s=30.0, asodifu_s_os=30.0, asodifu_s_tan_os=30.0,
+                swflxsfc_a=100.0, swflxsfc_a_os=100.0, swflxsfc_a_tan_os=100.0)
+    for k, v in calm.items():
+        a[k] = np.full(n, v)
+    for i, (_, change) in enumerate(rows):
+        for k, v in change.items():
+            a[k][i] = v
+    for avg, k in {**INST_RAD, **INST_SLOPE}.items():
+        if avg in calm:
+            a[k] = a[avg].copy()
+    return {**statistics(a, **cfg), "switch": [x for x, _ in rows]}

@@ -157,6 +157,8 @@ def cmd_fixtures(lib, out_dir):
         meta[name] = dict(entry=case["entry"], config={**FX.CONFIG, **case["cfg"]}, nshift_total=case["nshift"], **case["run"])
         if "tracer_vi" in after:
             meta[name]["iadv_slev"] = list(FX.SLEV)
+        if "switch" in case:
+            meta[name]["switch"] = case["switch"]                # one label per column
         written[name] = sorted(k for k in w & set(after) if not same(before[k], after[k]))
         return after
 
@@ -256,6 +258,15 @@ def cmd_fixtures(lib, out_dir):
     for k in m["outs"]:                                          # same routine, same input: the second call must repeat the first
         if not same(np.load(out_dir / "chain_1_statistics.npz")[f"out_{k}"], np.load(out_dir / "chain_2_output.npz")[f"out_{k}"]):
             problems.append(f"chain: {k} differs between the two calls of calc_moist_integrals")
+
+    # ---- columns inside the smoothing bands of the port's default form (stage C); not part of the census
+    go("band_moist", FX.band_moist())
+    go("band_calcmod", FX.band_calcmod())
+    s = FX.band_output(c)
+    for t in (1, 2, 3):
+        go(f"band_output_hzerocl{t}", {**FX.output({**s, "rng": np.random.default_rng(79)}, itype_hzerocl=t, out_hpbl=1), "switch": s["switch"]})
+    go("band_gusts", FX.band_gusts(o.call(FX.band_gusts())[1]["dyn_gust"]))
+    go("band_statistics", FX.band_statistics(c, **every))
 
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     for name, w in written.items():
@@ -410,6 +421,8 @@ def cmd_census(d, minmax_file):
     call = re.search(r"= nwp_dyn_gust \((.*?)wgt_mtnmask\(jc\)\)", (minmax_file.parent / "extract/diagnosis_icon_x.f90").read_text(), re.S)
     twice = re.sub(r"[\s&]", "", call.group(1)).count("pt_diag%u(jc,nlev,jb),pt_diag%v(jc,nlev,jb),") == 2
     for name, m in meta.items():
+        if name.startswith("band_"):                             # placed for the port's smooth form, not to reach an arm
+            continue
         z = np.load(d / f"{name}.npz")
         g = lambda k: z[f"in_{k}"]
         cfg, e, t, dt = m["config"], m["entry"], m["p_sim_time"], m["dt"]
