@@ -68,8 +68,9 @@ KNOWN DIFFERENCES (hard form = oracle bitwise; see RULES.md):
      floors a copy.
   5. SUGWD returns the static phy_params assignments using the same tuning
      defaults as IconSSOConfig. It is a setup API independent of the drag call.
-  6. Not ported (interface, vote D7): ``mo_nwp_gw_interface``'s top-level x0.125 and
-     height-dependent ``ssolim`` cap; ``sfcfric_fac``'s producer (DA increments).
+  6. ``mo_nwp_gw_interface``'s top-level x0.125 and height-dependent ``ssolim`` cap are not
+     applied here: ``icon_slowphys_interface.icon_sso_interface_post`` ports them.  Not
+     ported: ``sfcfric_fac``'s producer (DA increments).
 """
 
 from __future__ import annotations

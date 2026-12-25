@@ -603,7 +603,8 @@ def compute_two_leaf_canopy_fluxes(
         x_final = jnp.where(converged[:, None], x_final, _fb_state)
         fluxes_per_col = jax.vmap(_fwd_one_col)(x_final, bundles_k)
 
-        G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: physical range clamp on ground heat flux [W m-2]
+        # Bound the tentative Picard iterate, not the exported energy budget.
+        G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: Picard iteration bound [W m-2]
         Ts_thermal = soil_thermal_fn(G_k, dt)
         Ts_bc_k = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
 
@@ -724,19 +725,16 @@ def compute_two_leaf_canopy_fluxes(
     Rn_ext_d       = sw_net + lw_net
     residual_ext_d = Rn_ext_d - (LE_tot + H_tot + G)
 
-    # Safety clamp on G: extreme non-converged values corrupt T_soil.
-    G_clamped = jnp.clip(G, -500.0, 700.0)  # coeff-ok: physical range clamp on ground heat flux [W m-2]
-
     # Semi-implicit ground flux (CanopyConfig.implicit_ground_flux; CLM5 eqs.
     # 2.5.123-2.5.124 into 2.6.15).  G above was evaluated at the last Picard
     # pass's ground temperature ``bundles_k.Ts_bc``; the soil solve linearises
-    # about it.  Where the clamp binds G no longer depends on the ground
-    # temperature, so lambda is 0 there (the explicit clamped flux, as before).
+    # about it. Export the same G used by the canopy's Rn-H-LE budget: clipping
+    # it discards heat even for converged columns and erases their soil AD.
     if cc.implicit_ground_flux:
         lam_g = jax.vmap(
             lambda x_, b_, c_: ground_heat_conductance(x_, b_, cc, c_))(
                 x_final, bundles_k, converged)
-        surface_conductance = jnp.where(G == G_clamped, jnp.maximum(lam_g, 0.0), 0.0)
+        surface_conductance = jnp.maximum(lam_g, 0.0)
         surface_conductance_T_ref = bundles_k.Ts_bc
     else:
         surface_conductance = None
@@ -765,7 +763,7 @@ def compute_two_leaf_canopy_fluxes(
         tau_x=tau_x, tau_y=tau_y,
         exchange=(tau_mag / wind_speed, rhoa / fluxes_per_col["rah_above"]),
         sw_net=sw_net, lw_net=lw_net, lw_up=lw_up_out,
-        G_soil=G_clamped,
+        G_soil=G,
         T_surface=T_surface,
         q_surface=q_c_final,
         albedo=alpha_canopy,

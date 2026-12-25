@@ -108,7 +108,7 @@ def test_column_without_a_level_pair_is_nan(z, weights):
 
 def test_sea_level_terrain_returns_the_surface_pressure():
     """Exactly, except method 3 at the hard limit: ICON divides the unlimited minus the limited temperature by
-    MAX(1e-4, |z|), which leaves 1.4e-8 of the pressure at 240 K and 1.2e-8 at 300 K."""
+    MAX(1e-4, |z|), which leaves 1.4e-8 of the pressure at 240 K and 1.1e-8 at 300 K."""
     t = jnp.array([240.0, 280.0, 300.0])
     p = jnp.full(3, 1.0e5)
     z = jnp.zeros(3)

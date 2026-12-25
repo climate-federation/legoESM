@@ -643,8 +643,8 @@ class TestPhysicsParamsSpectral:
 
         Shipped gradients must be finite, and nonzero for the two convection
         parameters; with the CAPE trigger's surrogate detached they must equal
-        finite differences. Gradients through RRTMGP are NOT covered: compiling
-        that rollout's gradient takes about 100 GB.
+        finite differences. The separate RRTMGP rollout test exercises that
+        radiation backend with the existing scan integrator.
         """
         from legoesm.training.trainable_params import TrainablePhysicsParams
         from legoesm.training.neural_gcm_spectral import (
@@ -748,6 +748,74 @@ class TestPhysicsParamsSpectral:
                 f"estimated error={error}"
             )
 
+
+    def _rrtmgp_workload(self, time_integrator):
+        """Shared, unchanged workload for the regression and compile profiler."""
+        from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+        from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+        from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+        from legoesm.training.neural_gcm_spectral import (
+            SPECTRAL_PHYSICS_TRAINABLE,
+            carry_to_spectral_state, make_physics_params_spectral_physics,
+            spectral_rollout, spectral_state_to_carry,
+        )
+        from legoesm.training.losses import carry_mse
+
+        # Build tables outside tracing (the same preload the trainer uses).
+        RRTMGP.from_legoesm_config(RRTMGPConfig())
+        names = SPECTRAL_PHYSICS_TRAINABLE
+        params = jax.tree.map(lambda x: x.astype(jnp.float64), self._params(names))
+        carry = _make_gaussian_carry()
+        # Reuse the active-convection fixture from the gray-physics test above.
+        carry = carry._replace(
+            T=jnp.broadcast_to(jnp.array([280.0, 270.0, 300.0]), carry.T.shape),
+            q_v=jnp.broadcast_to(jnp.array([0.001, 0.008, 0.022]), carry.q_v.shape),
+            u=jnp.broadcast_to(10.0 * jnp.cos(_GRID.lat[:, None, None]), carry.u.shape))
+        initial = carry_to_spectral_state(carry, _GRID)
+        target = carry._replace(T=carry.T + 2.0)
+        config = SpectralPEConfig(hyperdiff_coeff=1e14, time_integrator=time_integrator)
+
+        def loss(p):
+            physics = make_physics_params_spectral_physics(p, _GRID, dt=1800.0,
+                                                          radiation="rrtmgp")
+            pred = spectral_rollout(initial, physics, _GRID, _SIGMA, config,
+                                    dt=1800.0, n_steps=1)
+            return carry_mse(spectral_state_to_carry(pred, _GRID, _SIGMA), target,
+                             jnp.asarray(_SIGMA.sigma_full), lat_weights=_GRID.weights)
+
+        return params, loss
+
+    def test_rrtmgp_rollout_gradient_graph_stays_small(self):
+        """Trace only: the equation count that drives the compile memory (#3041)."""
+        from scripts.bench.bench_rrtmgp_solve import equation_counts
+
+        params, loss = self._rrtmgp_workload("ssp_rk3_scan")
+        counts = equation_counts(jax.make_jaxpr(jax.value_and_grad(loss))(params).jaxpr)
+        # 104,413 on JAX 0.10.0 and 93,660 on 0.10.2; 161,137 on 0.10.2 before #3041.
+        assert sum(counts.values()) < 130_000, counts
+
+    @pytest.mark.slow   # compiles for 12 min and peaks at 17 GiB
+    def test_grad_through_rrtmgp(self, capsys):
+        """Trainable-physics rollout gradient through RRTMGP (#3041)."""
+        import resource
+        import time
+        from legoesm.training.neural_gcm_spectral import SPECTRAL_PHYSICS_TRAINABLE
+
+        params, loss = self._rrtmgp_workload("ssp_rk3_scan")
+        names = SPECTRAL_PHYSICS_TRAINABLE
+        vg = jax.value_and_grad(loss)
+        t0 = time.perf_counter()
+        executable = jax.jit(vg).lower(params).compile()
+        compile_s = time.perf_counter() - t0
+        value, gradient = jax.block_until_ready(executable(params))
+        assert jnp.isfinite(value)
+        for name in names:
+            assert jnp.isfinite(gradient.raw_values[name]), name
+            assert gradient.raw_values[name] != 0, name
+        with capsys.disabled():
+            print(f"RRTMGP_ROLLOUT compile_s={compile_s:.3f} "
+                  f"peak_rss_gib={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.3f} "
+                  f"gradient={gradient.raw_values}", flush=True)
 
     # --- no-inert gate: judged on the rollout loss the loop trains -------
     @staticmethod
