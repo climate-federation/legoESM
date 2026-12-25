@@ -12,10 +12,23 @@ The random pattern is an INPUT: ICON's generator (its source is not in the relea
 interpolations in space and time are not ported.  Standalone functions, nothing is wired.  ICON itself refuses SPPT on global
 runs, together with large-scale forcing and with the two-moment microphysics (``mo_sppt_config.f90`` :318-353).
 
-This is the HARD form: ICON's operations in ICON's order, bitwise equal to the compiled routines on the 21 banked cases
-(``.physics-validator/icon_oracle/nwp_sppt_core/RULES.md``) in float64 when XLA runs with ``--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp`` and the C library is glibc.  With XLA's default flags the perturbed tendencies of temperature and
-wind, the tracers and the added amounts differ by at most 2.3e-16 of the largest value of the array.
+HARD LIMIT.  With ``IconSpptConfig(**ICON_SPPT_HARD_LIMIT)`` the operations and their order are ICON's: bitwise equal to the
+compiled routines on the 21 banked cases (``.physics-validator/icon_oracle/nwp_sppt_core/RULES.md``) in float64 when XLA runs with
+``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`` and the C library is glibc.  With XLA's default flags the perturbed
+tendencies of temperature and wind, the tracers and the added amounts differ by at most 2.3e-16 of the largest value of the array.
+
+KNOWN DIFFERENCE at the default (CLAUDE.md RULE 5: the smooth form is kept, the gap is recorded).  The clip of the tracers at 0 is the
+only branch on model state:
+
+* ``positive_part_rel_width`` 0.01, :func:`icon_sppt_apply`: with q the tracer, dq its change and b = 0.01 (|q| + |dq|), the default
+  keeps ``x t (2 - t)``, ``t = x / b``, of what is left, ``x = q + dq``, for 0 < x < b, and is ICON's value elsewhere.  It never keeps more
+  than ICON and never less than 0; the shortfall is at most 4/27 b, 0.3 % of q.  INVARIANT BROKEN: ICON's clip only adds water,
+  the default also takes the shortfall away inside the band; the returned amount is negative there.
+* A cell without a change (above ``start_level``, outside ``active``, a tracer that is not perturbed) has no other scale than q: the
+  band closes, the value is ICON's, and the derivative jumps from 0 (q < 0) to 1 (q >= 0) as in ICON's form.  At q = dq = 0 the
+  derivative is 1, so that a dry cell can gain water; ICON's expression has 1/2.
+
+The recorded gaps are in ``tests/atmosphere/icon_sppt_smooth_gaps.json``.
 
 With ``fast`` the tendency of the fast physics (saturation adjustment, microphysics, turbulence), already in the state, and
 ``slow`` the one still to be added by the dynamics, per cell:
@@ -42,8 +55,47 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, clip_q
+from legoesm.core.smooth import validate_smoothing_width
 
 from legoesm import constants
+
+__physics_contract__ = {
+    "summary": (
+        "Core of ICON's SPPT (release-2026.10): physics tendencies of temperature and wind, and the water tracers, perturbed by a given "
+        "random pattern r with ICON's vertical taper; the pattern itself is an input."
+    ),
+    "inputs": {
+        "pattern, r, taper": "1", "height_half": "m", "rho": "kg/m^3", "dt": "s", "tracers": "kg/kg (tracers that are not water: any unit)",
+        "slow, fast": "t K/s, u and v m/s^2, water 1/s", "conv": "kg/(m^3 s)", "water": "1/s",
+    },
+    "outputs": {
+        "slow tendencies": "t K/s, u and v m/s^2", "perturbation of the water tendencies": "1/s",
+        "tracers, amount added by the clip": "unit of the tracer",
+    },
+    "sign_convention": (
+        "Tendencies positive = gain; r > 0 strengthens a tendency of either sign. Amount added = new - unclipped tracer, positive where the "
+        "clip creates water. Level 0 = model top."
+    ),
+    # neither the perturbation (r differs from level to level and between the parts of the physics) nor the clip conserves water or energy
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": "ICON release-2026.10-public 7de853356c src/sppt/mo_sppt_core.f90 and mo_sppt_config.f90; no paper is cited there.",
+    "idealized_test": (
+        "tests/atmosphere/test_icon_sppt_oracle.py: bitwise vs the compiled oracle at the hard limit; "
+        "tests/atmosphere/test_icon_sppt_smooth.py: RULE 5 stored gaps, check_grads, water budget of the clip."
+    ),
+}
+
+__param_spec__ = {
+    "IconSpptConfig": {
+        "scheme_key": "atm.stochastic.IconSpptConfig",
+        "params": {},
+        "excluded": {
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+        },
+    },
+}
 
 # --- ICON's reference atmosphere for the taper (mo_sppt_config.f90:119-121) ---
 _SCALE_HEIGHT = 10000.0         # [m] h_scal
@@ -60,9 +112,14 @@ _WATER = (*_WITH_CONVECTION, *_CONVECTIVE_PRECIPITATION, "qg")     # graupel onl
 
 
 class IconSpptConfig(NamedTuple):
-    """Options, with the defaults of ICON's namelists."""
+    """Options, with the defaults of ICON's namelists, and the smooth form."""
 
     detrain_conv_prec: bool = False             # ldetrain_conv_prec (mo_nwp_phy_nml.f90:244): convection detrains rain and snow
+    # --- smooth form (CLAUDE.md RULE 5); ICON = ICON_SPPT_HARD_LIMIT ---
+    positive_part_rel_width: float = 0.01       # clip of the tracers at 0: C1 over width x (|tracer| + |change|)
+
+
+ICON_SPPT_HARD_LIMIT = {"positive_part_rel_width": 0.0}         # config._replace(**this): ICON
 
 
 def icon_sppt_taper(height_half) -> jax.Array:
@@ -122,11 +179,16 @@ def icon_sppt_perturb(r, rho, slow, fast, conv, *, active=None, config: IconSppt
     return slow, {k: where_active(q, 0.0) for k, q in water.items()}
 
 
-def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None):
+def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None, config: IconSpptConfig = IconSpptConfig()):
     """ICON ``apply_tend``: ``(new tracers, amount added by the clip at 0)``, two dicts with the keys of ``tracers``.
 
     ``water`` [1/s] from :func:`icon_sppt_perturb` acts from ``start_level`` (ICON's ``kstart_moist``, a static number from 1)
-    downward and, if ``active`` (...) is given, only in the columns where it is true.  The clip acts on every tracer everywhere."""
+    downward and, if ``active`` (...) is given, only in the columns where it is true.  The clip acts on every tracer everywhere; it is
+    smooth over ``config.positive_part_rel_width`` (static, from 0 to 1), where the amount can be negative."""
+    width = config.positive_part_rel_width
+    validate_smoothing_width("IconSpptConfig.positive_part_rel_width", width)
+    if width > 1.0:                             # the clip would change tracers that nothing perturbs
+        raise ValueError(f"IconSpptConfig.positive_part_rel_width must not be above 1, got {width!r}")
     nlev = next(iter(tracers.values())).shape[-1]
     if not 1 <= operator.index(start_level) <= nlev:
         raise ValueError(f"start_level must be from 1 to {nlev}, got {start_level}")
@@ -136,7 +198,9 @@ def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None):
     if active is not None:
         treated = treated & active[..., None]
     unclipped = {k: jnp.where(treated, water[k] * dt + q, q) if k in water else q for k, q in tracers.items()}  # :358-366
-    new = {k: (jnp.abs(q) + q) * 0.5 for k, q in unclipped.items()}                             # negative2zero: +0 for -0
+    size = {k: jnp.abs(q) + (jnp.where(treated, jnp.abs(water[k] * dt), 0.0) if k in water else 0.0) for k, q in tracers.items()}
+    switches = Switches({"positive_part_rel_width": width})
+    new = {k: clip_q(switches, (jnp.abs(q) + q) * 0.5, q, size[k]) for k, q in unclipped.items()}   # negative2zero: +0 for -0
     return new, {k: new[k] - unclipped[k] for k in new}
 
 
@@ -150,4 +214,4 @@ def icon_sppt_step(pattern, taper, rho, dt, t_old, t_new, tracers_old, tracers_n
     fast = {"t": icon_sppt_fast_tendency(t_new, t_old, dt), **fast_wind,
             **{k: icon_sppt_fast_tendency(tracers_new[k], tracers_old[k], dt) for k in _WATER if k in tracers_new}}
     slow, perturbation = icon_sppt_perturb(r, rho, slow, fast, conv, active=active, config=config)
-    return slow, *icon_sppt_apply(tracers_new, perturbation, dt, start_level=start_level, active=active)
+    return slow, *icon_sppt_apply(tracers_new, perturbation, dt, start_level=start_level, active=active, config=config)

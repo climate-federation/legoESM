@@ -63,8 +63,8 @@ def water_of(z):
     return WATER if "set_graupel" in z and z["set_graupel"] else WATER[:5]
 
 
-def run_case(name, z):
-    """The port's results as {bank name or bank name.field: array}."""
+def run_case(name, z, smooth=sp.ICON_SPPT_HARD_LIMIT):
+    """The port's results as {bank name or bank name.field: array}; ``smooth``: the width of the clip, ICON's 0 unless given."""
     if name == "taper_rn":
         return {"rn_3d": jax.jit(sp.icon_sppt_tapered_pattern)(z["in_rn"], z["in_taper"])}
     if name.startswith("taper"):
@@ -72,7 +72,7 @@ def run_case(name, z):
     if name.startswith("calc_tend"):
         return {"ddt": jax.jit(sp.icon_sppt_fast_tendency)(z["in_var_new"], z["in_var_now"], z["set_dt"])}
     water, active, out = water_of(z), z["set_active"], {}
-    names = water + OTHER
+    names, config = water + OTHER, sp.IconSpptConfig(detrain_conv_prec=bool(z.get("set_detrain", False)), **smooth)
 
     def put(prefix, slow=None, incr=None, tracer=None, added=None):
         out.update({prefix + SLOW[k]: v for k, v in (slow or {}).items()})
@@ -80,14 +80,13 @@ def run_case(name, z):
             out.update({f"{prefix}{what}.{k}": v for k, v in (d or {}).items()})
 
     def perturb(r, fast):
-        config = sp.IconSpptConfig(detrain_conv_prec=bool(z["set_detrain"]))
         s, w = jax.jit(lambda *a: sp.icon_sppt_perturb(*a, active=active, config=config))(
             r, z["in_rho_atm"], {k: z["in_" + v] for k, v in SLOW.items()}, fast, fields(z["in_conv"], WATER[:5]))
         put("", slow=s, incr=w)
         return w
 
     def apply(w):
-        q, added = jax.jit(lambda *a: sp.icon_sppt_apply(*a, start_level=int(z["set_kstart_moist"]), active=active))(
+        q, added = jax.jit(lambda *a: sp.icon_sppt_apply(*a, start_level=int(z["set_kstart_moist"]), active=active, config=config))(
             fields(z["in_tracer"], names), w, z["set_dt"])
         put("", tracer=q, added=added)
 
@@ -103,7 +102,6 @@ def run_case(name, z):
         fast = {"t": tendency(z["in_temp"], z["in_temp_now"], z["set_dt"]), **wind, **{k: tendency(new[k], now[k], z["set_dt"]) for k in water}}
         out.update({"taper": taper, "rn_3d": r}, **{f"fast.{k}": v for k, v in fast.items()})
         apply(perturb(r, fast))
-        config = sp.IconSpptConfig(detrain_conv_prec=bool(z["set_detrain"]))
         s, q, added = jax.jit(lambda *a: sp.icon_sppt_step(*a, start_level=int(z["set_kstart_moist"]), active=active, config=config))(
             z["in_rn"], taper, z["in_rho_atm"], z["set_dt"], z["in_temp_now"], z["in_temp"], now, new,
             {k: z["in_" + v] for k, v in SLOW.items()}, wind, fields(z["in_conv"], WATER[:5]))
