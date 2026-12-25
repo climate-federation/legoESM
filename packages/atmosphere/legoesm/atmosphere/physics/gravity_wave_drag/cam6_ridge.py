@@ -72,15 +72,17 @@ isotropic-obstacle kluge (``isoflag = 0``), the gamma ridges, and the
 ``tau_0_ubc = .false.`` and no ``vramp`` (``gw_top_taper = .false.``), as in
 CAM6 L32.
 
-Energy (RULE 0).  As CAM: the kinetic energy removed to first order is
-returned as heat where it is removed and the dse/tracer diffusion is
-zero-flux; the remaining column energy change ``de`` (CAM ``energy_change``,
-second order in ``dt``: ``sum dp/g*dt/2*|du|^2``) is what CAM hands its
-energy checker as ``flx_heat``.  It is returned in the diagnostics, NOT
-corrected: a KNOWN energy SOURCE of this scheme (and of ``mcfarlane``, same
-heating), ``de >= 0``.  Measured on the oracle columns (CAM's own numbers):
-0.02-5 W/m^2 in eleven of the fourteen fixture columns, 14-54 W/m^2 in the
-three strongest-drag ones (columns 8-10; it grows as ``dt/2*|du|^2``).  Momentum goes to the solid Earth through the
+Energy (RULE 0).  A layer loses kinetic energy at the step-mean rate
+``-(u*du + dt/2*|du|^2)`` [W/kg] (``du`` the tendency); all of it comes back
+as heat in that layer and the dse/tracer diffusion is zero-flux, so column
+energy is unchanged to round-off.  KNOWN DIFFERENCE from CAM, no switch (votes author/codex A/A, GLM
+rate limited, 2026-12-25): CAM heats by ``-u*du`` only and hands the rest,
+``sum dp/g*dt/2*|du|^2`` (``energy_change``), to its energy checker as
+``flx_heat``, a SOURCE of energy.  Its size: 0.009-0.015 W/m^2 in the global
+mean of six model states (July and January, 1800 s step), up to 49 W/m^2 in
+one cell, 14-54 W/m^2 in the three strongest-drag oracle columns (8-10).  The
+oracle test compares after adding that term back.  ``mcfarlane`` still heats
+as CAM does.  Momentum goes to the solid Earth through the
 bottom-interface stress and leaves through the model top where ``tau(top)
 != 0``.  Each layer's tendency opposes the LOCAL projected wind (CAM
 ``sign(ubtl, -ubm)``), so where that projection reverses with height the
@@ -144,11 +146,11 @@ __physics_contract__ = {
         "the source-layer wind projection is positive; the acceleration ubt = "
         "g*dtau/dp is signed against the local projected wind ubm, so "
         "ubm*ubt <= 0 at every level.  Heating dT_dt = (-ubm*ubt + dttdf)/c_pd "
-        "per ridge; dttdf is a zero-flux diffusion of dse."
+        "summed over ridges, less dt/2*(du_dt^2 + dv_dt^2)/c_pd; dttdf is a "
+        "zero-flux diffusion of dse."
     ),
-    # First-order KE removed is returned as heat; the second-order column
-    # residual de (CAM flx_heat) is diagnosed, not corrected.  Momentum is a
-    # sink to the mountain and leaks through the model top, as in CAM.
+    # The KE removed over dt is returned as heat in full.  Momentum is a sink
+    # to the mountain and leaks through the model top, as in CAM.
     "conserves": ["energy"],
     "differentiable": True,
     "reference": (
@@ -299,8 +301,8 @@ def cam6_ridge_gwd(
     ``return_diagnostics=True`` also returns ``{"tau_x", "tau_y"}`` (ncol,
     nlev+1) [Pa], the ridge-summed stress vector on interfaces after the
     tendency limiters (CAM ``TAUARDGBETAX/Y``; ``[:, -1]`` is the surface
-    stress ``TAUGWX/Y``), and ``"flx_heat"`` (ncol,) [W/m^2], CAM's
-    ``energy_change`` residual.
+    stress ``TAUGWX/Y``), and ``"flx_heat"`` (ncol,) [W/m^2], the column's
+    total-energy change (CAM ``energy_change``; zero to round-off here).
     """
     if ridges is None:
         raise ValueError(
@@ -352,6 +354,8 @@ def cam6_ridge_gwd(
     per = jax.vmap(one_ridge)(jnp.moveaxis(ridges[:, :config.n_rdg, :], 1, 0))
     du_dt, dv_dt, ds_dt, dq_dt, tau_x, tau_y = jax.tree_util.tree_map(
         lambda a: jnp.sum(a, axis=0), per)
+    # CAM's -u*du leaves out dt/2*|du|^2 of the kinetic energy change (RULE 0)
+    ds_dt = ds_dt - 0.5 * dt * (du_dt ** 2 + dv_dt ** 2)
     dT_dt = ds_dt / c_pd
     # Column KE dissipation diagnostic (same definition as mcfarlane).
     dz = jnp.clip(jnp.abs(z_half[:, :-1] - z_half[:, 1:]), 1.0, None)

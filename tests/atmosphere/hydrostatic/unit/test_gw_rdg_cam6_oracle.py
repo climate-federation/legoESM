@@ -62,8 +62,22 @@ def _run(f, cfg, u=None, T=None, ridges=None, diag=True):
         tracers={"q_v": j["q"]}, return_diagnostics=diag)
 
 
-def _fields(out, dg):
-    return {"du_dt": out.du_dt, "dv_dt": out.dv_dt, "dT_dt": out.dT_dt,
+def _ke_second_order(out, f):
+    """``dt/2*|du|^2`` [W/kg], the kinetic energy change CAM leaves out of its
+    heating and the port takes from it (KNOWN DIFFERENCE, RULE 0)."""
+    return 0.5 * float(f["dt"]) * (out.du_dt ** 2 + out.dv_dt ** 2)
+
+
+def _cam_flx_heat(out, f):
+    """CAM's ``flx_heat`` [W/m^2]: the column sum of that term."""
+    return np.sum(np.diff(f["p_half"], axis=1) / constants.g
+                  * np.asarray(_ke_second_order(out, f)), axis=1)
+
+
+def _fields(out, dg, f):
+    """Output in CAM's form (heating to first order in dt)."""
+    return {"du_dt": out.du_dt, "dv_dt": out.dv_dt,
+            "dT_dt": out.dT_dt + _ke_second_order(out, f) / constants.c_pd,
             "dq_v_dt": out.dq_dt["q_v"], "tau_x": dg["tau_x"], "tau_y": dg["tau_y"]}
 
 
@@ -78,9 +92,9 @@ def _col_err(ours, oracle):
 def measure_default_gap(f) -> dict:
     """Per-column gaps of the smooth defaults against the oracle."""
     out, dg = _run(f, CAM6RidgeConfig())
-    mine = _fields(out, dg)
+    mine = _fields(out, dg, f)
     gaps = {k: _col_err(mine[k], f[f"oracle_{o}"]) for k, o in _PAIRS}
-    gaps["flx_heat"] = np.abs(np.asarray(dg["flx_heat"]) - f["oracle_flx_heat"])
+    gaps["flx_heat"] = np.abs(_cam_flx_heat(out, f) - f["oracle_flx_heat"])
     return gaps
 
 
@@ -124,9 +138,9 @@ def _hard_errors(mine, ref):
 
 def test_matches_cam6_oracle_at_hard_limit(fx):
     out, dg = _run(fx, _hard_config())
-    errs = _hard_errors(_fields(out, dg), fx)
+    errs = _hard_errors(_fields(out, dg, fx), fx)
     scale = np.abs(fx["oracle_flx_heat"]).max()
-    flx = float(np.abs(np.asarray(dg["flx_heat"]) - fx["oracle_flx_heat"]).max() / scale)
+    flx = float(np.abs(_cam_flx_heat(out, fx) - fx["oracle_flx_heat"]).max() / scale)
     print("max rel err vs CAM6 ridge oracle (hard limit), per column:",
           {k: np.array2string(v, precision=1) for k, v in errs.items()}, "flx_heat", flx)
     print("oracle flx_heat [W/m2] per column:", fx["oracle_flx_heat"])
@@ -148,7 +162,7 @@ def test_stress_redetermination_amplifies_round_off_in_the_listed_columns(fx):
     round-off elsewhere."""
     cfg, eps = _hard_config(), np.finfo(float).eps
     out, dg = _run(fx, cfg)
-    base = {f"oracle_{o}": np.asarray(_fields(out, dg)[k]) for k, o in _PAIRS}
+    base = {f"oracle_{o}": np.asarray(_fields(out, dg, fx)[k]) for k, o in _PAIRS}
     rng = np.random.default_rng(0)
     sens = np.zeros(14)
     for _ in range(16):
@@ -156,7 +170,7 @@ def test_stress_redetermination_amplifies_round_off_in_the_listed_columns(fx):
         for k in ("u", "v", "T"):
             g[k] = fx[k] * (1.0 + eps * rng.choice([-1.0, 1.0], size=fx[k].shape))
         o2, d2 = _run(g, cfg)
-        sens = np.maximum(sens, np.max(list(_hard_errors(_fields(o2, d2), base).values()), axis=0))
+        sens = np.maximum(sens, np.max(list(_hard_errors(_fields(o2, d2, g), base).values()), axis=0))
     print("port response to +-1 ulp inputs, per column:", np.array2string(sens, precision=1))
     well = [c for c in range(14) if c not in _AMPLIFYING]
     assert sens[list(_AMPLIFYING)].max() > 1e-10, sens
@@ -244,6 +258,22 @@ def test_momentum_budget_closes_per_level_and_ridge(fx, hard):
     print("momentum budget residual [m/s2] / max tendency:", worst, bound)
     assert bound > 1e-6
     assert worst <= 1e-12 * max(bound, 1.0)
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_energy_budget_closes_per_column(fx, hard):
+    """RULE 0.  Column enthalpy plus kinetic energy is the same after the step:
+    ``sum dp/g*(c_pd*dT + u*du + v*dv + dt/2*(du^2 + dv^2)) = 0``.  CAM's
+    heating leaves the last term in, up to 54 W/m^2 in these columns."""
+    out, dg = _run(fx, _hard_config() if hard else CAM6RidgeConfig())
+    du, dv, dt = np.asarray(out.du_dt), np.asarray(out.dv_dt), float(fx["dt"])
+    left = np.sum(np.diff(fx["p_half"], axis=1) / constants.g * (
+        constants.c_pd * np.asarray(out.dT_dt) + du * (fx["u"] + 0.5 * dt * du)
+        + dv * (fx["v"] + 0.5 * dt * dv)), axis=1)
+    print("energy left per column [W/m2]:", left, "| CAM leaves", _cam_flx_heat(out, fx))
+    assert _cam_flx_heat(out, fx).max() > 10.0
+    assert np.abs(left).max() <= 1e-8
+    np.testing.assert_allclose(dg["flx_heat"], left, atol=1e-8)
 
 
 def test_no_ridge_gives_exactly_nothing(fx):
