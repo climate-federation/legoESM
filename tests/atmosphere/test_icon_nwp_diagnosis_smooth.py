@@ -197,13 +197,23 @@ def test_gradient_of_the_limiters_themselves(name, args):
 
 
 # --------------------------------------------------------------------------- whole calls
+def _gradients(m, real, fixed, ref):
+    """d(sum of all outputs)/d(inputs); the outputs themselves are finite where ICON's are (it leaves some elements unset: NaN in the bank)."""
+    def f(a):
+        out = cp.port_outputs(m, {**a, **fixed}, base=DEFAULT)
+        return sum(jnp.nansum(v) for v in out.values()), out
+    g, out = jax.grad(f, has_aux=True)(real)
+    assert [k for k, v in out.items() if not np.array_equal(np.isfinite(np.asarray(v)), np.isfinite(ref[k]))] == []
+    return g
+
+
 @pytest.mark.parametrize("name", sorted(GAPS))
 def test_default_gradients_are_finite_everywhere(name):
     """Every column of every call: calm wind, clear sky, night, exact ties, signed zeros."""
-    m, arrays, _ = bank()[name]
+    m, arrays, ref = bank()[name]
     real = {k: jnp.asarray(v) for k, v in arrays.items() if v.dtype == np.float64}
     fixed = {k: v for k, v in arrays.items() if k not in real}
-    g = jax.grad(lambda a: sum(jnp.nansum(v) for v in cp.port_outputs(m, {**a, **fixed}, base=DEFAULT).values()))(real)
+    g = _gradients(m, real, fixed, ref)
     assert [k for k, v in g.items() if not np.isfinite(np.asarray(v)).all()] == []
 
 
@@ -260,11 +270,11 @@ def test_the_flag_stands_where_icon_writes_it(name):
 @pytest.mark.parametrize("call", ["moist_edges", "calcmod_edges", "output_edges_hzerocl3", "gusts_edges_limit", "gstke_3_t180", "stat_avg_all",
                                   *(k for k in sorted(GAPS) if k.startswith("band_"))])
 def test_single_precision_gradients_are_finite(call):
-    m, arrays, _ = bank()[call]
+    m, arrays, ref = bank()[call]
     single = {k: jnp.asarray(v, jnp.float32) if v.dtype == np.float64 else v for k, v in arrays.items()}
     real, fixed = {k: v for k, v in single.items() if v.dtype == jnp.float32}, {k: v for k, v in single.items() if v.dtype != jnp.float32}
     m = {**m, **{k: np.float32(m[k]) for k in ("dt", "p_sim_time")}}
-    g = jax.grad(lambda a: sum(jnp.nansum(v) for v in cp.port_outputs(m, {**a, **fixed}, base=DEFAULT).values()))(real)
+    g = _gradients(m, real, fixed, ref)
     assert [k for k, v in g.items() if v.dtype != jnp.float32 or not np.isfinite(np.asarray(v)).all()] == []
 
 

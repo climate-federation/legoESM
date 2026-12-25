@@ -486,6 +486,16 @@ GLM on the code of commit b0029dd877 (`reviewC1_glm.answer.txt`; it answered aft
 | the corner of the cosine at 200 hPa is not named in the docstring | added |
 | the join at 600 hPa is C1 only because the cosine is 1 with slope 0 there | comment added |
 
+GLM on the code of commit d1eb1e2953 (`reviewC2_glm.answer.txt`): FIX for one point, which is not there; the invariants of the searches, the bounds and the exactness outside the bands checked and confirmed.
+
+| finding | settled |
+|---|---|
+| `test_switch_gradient_at_the_default` has eps 1e-4, vote T4 says 1e-6 to 1e-5 | two tests: the switches follow vote S12 (1e-4 of a band), T4 is about the limiters, `test_gradient_of_the_limiters_themselves` has 1e-6 |
+| direct shortwave for 50, 80 and 30 W/m2: 0.147 W/m2, not 0.14 | true for the bound; 0.15 in the docstring (the 0.14 of the switch table is the measured gap of the band column) |
+| `nansum` in the gradient tests hides an output that becomes NaN | true; both tests require each output to be finite where ICON's is now |
+| dry top: a parcel with a weight above 0 lifted through a layer of 25 km or more passes the pole of the saturation curve | true, in ICON as well; out of scope, no layer below 4.5 km is that thick |
+| -500 and -999 are compared exactly | flags, stated in the docstring |
+
 The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 
 ## OPEN FOR COORDINATOR

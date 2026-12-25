@@ -43,7 +43,7 @@ on the banked columns, which include columns built inside each band (switch by s
   cloud base of 200 hPa.  Cloud covers 0.003, cloud depth 0.0025;
 * gust 0.25 % where it is within 1 % of its limit (0.33 m/s at 130 m/s), extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
 * freezing rain: up to all the rain of the step, which counts in part within 0.1 K of ICON's limits;
-* direct shortwave: at most 4/27 % of the norm of its three terms, floor 1e-10 W/m^2 (0.14 W/m^2 for 50, 80 and 30 W/m^2).
+* direct shortwave: at most 4/27 % of the norm of its three terms, floor 1e-10 W/m^2 (0.15 W/m^2 for 50, 80 and 30 W/m^2).
 
 Invariants.  Covers stay in [0, 1] and a running extreme between its old value and ICON's.  Diffuse + direct = global shortwave holds at
 every width.  Not smoothed, because they do not depend on the traced state: tests on time, on heights and on level indices, the
