@@ -4,7 +4,7 @@ ORACLE. ICON release-2026.10-public (7de853356c), compiled with gfortran 10.2 ``
 -ffp-contract=off`` (``.physics-validator/icon_oracle/nwp_stoch_deep_sde``):
 ``src/atm_phy_schemes/mo_stoch_deep.f90`` ``deep_stoch_sde``, the MINSTD generator of
 ``src/atm_phy_schemes/cloud_random_numbers.f90`` and the two Poisson routines of
-``src/shared/mo_random_util.f90``. Line numbers below are in those files. T1 to T15 and G1 to G5
+``src/shared/mo_random_util.f90``. Line numbers below are in those files. T1 to T16 and G1 to G5
 are the translation rules and guards of ``RULES.md`` in that directory.
 
 WHAT IT DOES. The bulk closure gives one deep cloud-base mass flux per cell. This scheme replaces
@@ -44,7 +44,8 @@ differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.js
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it removes the
   flux of less than 0.9 clouds and does not count less than 0.1; the default keeps and counts them.
   A cell with x < 1 clouds is an empty one with the weight 1 - x, whose deaths are drawn from the
-  bulk flux.
+  bulk flux. Given 0.45 clouds and a bulk flux for 24750 in 1e13 m2 (a banked cell), 3270 births,
+  524 deaths and 2738 clouds from ICON's.
 * At a whole number of clouds the result is continuous, but its derivative with respect to the
   cloud number is the slope towards the next or the previous cloud (round-off decides).
 * ``comparison_rel_width`` = 0.01: the flux of less than 0.01 clouds fades to 0 with their number.
@@ -94,6 +95,7 @@ from legoesm.core.smooth import (
     min_rel,
     smooth_round,
     smoothstep_quintic,
+    stable_div,
     validate_smoothing_width,
 )
 
@@ -322,7 +324,9 @@ def _smooth_count(mean, u, width):
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
         w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)
-        return jnp.where(w > 0.0, smoothstep_quintic(x / jnp.where(w > 0.0, w, 1.0) + 0.5), 0.0)
+        inside = jnp.abs(x) < 0.5 * w       # divide only here: x / w overflows for w = 1e-310
+        t = stable_div(x, jnp.where(inside, w, 1.0)) + 0.5
+        return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
 
     up = step(u - (limit + p), p, p * mean / (i + 1.0))
     return i + up - step(limit - u, _p_below(mean, i, p), p)
@@ -475,7 +479,7 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
         clouds = number * area
         clouds = jnp.where(jnp.abs(clouds) < _INT4_LIMIT - 1.0, clouds, jnp.nan)    # m + 1 is int32
         some = sw.gt("comparison_rel_width", clouds > 0.0, clouds, 1.0)
-        per_cloud = if_(some, flux, 0.0) / jnp.where(clouds > 0.0, clouds, 1.0)
+        per_cloud = stable_div(if_(some, flux, 0.0), jnp.where(clouds > 0.0, clouds, 1.0))
 
         def step(m):
             number, flux = m * rdxy, m * per_cloud

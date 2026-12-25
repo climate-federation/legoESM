@@ -339,6 +339,19 @@ def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
             np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
 
 
+def test_derivatives_are_finite_down_to_the_smallest_numbers():
+    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / width^2 of a step
+    and 1 / clouds^2 overflow below 1e-154."""
+    tiny = 10.0 ** -jnp.arange(1.0, 308.0, 3.0)
+    ones = jnp.ones_like(tiny)
+    for diff in (jax.jacfwd, jax.jacrev):
+        count = jax.vmap(diff(lambda m: sd.icon_poisson(m, jnp.array([0.0, 0.3, 1.0 - 2.0 ** -53]), 1.0)))(tiny)
+        assert np.isfinite(count).all()
+        slopes = jax.jit(jax.vmap(diff(lambda x: jnp.stack(sd.icon_deep_stoch_sde(x[0], 1, AREA, x[1] / AREA, x[2], U, 600.0)))))
+        for cell in ((tiny, 0.0, 0.0), (tiny, 3.4, ONE), (5.0 * ONE, tiny, ONE), (5.0 * ONE, tiny, tiny * ONE), (0.0, 3.4, tiny), (tiny, tiny, tiny)):
+            assert np.isfinite(slopes(jnp.stack([x * ones for x in cell], axis=1))).all()
+
+
 def test_uniform_numbers_are_constants():
     g = jax.grad(lambda u: sd.icon_deep_stoch_sde(0.05, 1, 1.0e10, 3.4e-10, 0.03, u, 600.0).cloud_mass_flux)(U)
     np.testing.assert_array_equal(g, 0.0)
