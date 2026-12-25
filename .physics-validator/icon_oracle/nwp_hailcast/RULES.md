@@ -60,12 +60,12 @@ temperature (neither is set), and when a level has exactly that temperature: `WF
 
 The `trace` build measures it: before each embryo all 54 real variables that ICON's OpenACC directives call PRIVATE (:274-282) get a chosen value.
 - Cases `storm`, `regime`, `levels65`, with NaN, 0 and 1e30: every embryo has a start level, the diameters are bitwise those of the unchanged file, and all traced values (profiles, start, steps, end) do
-  not depend on the value.
+  not depend on the value. The layer means of an embryo that never reaches `MELT` are never set by ICON; they are left out of the comparison and stored as NaN.
 - Case `undefined`, with 0 and 1 (finite values only: a NaN start opens further unset reads inside `MASSAGR` and `HEATBUD`): 12 of 20 embryos have no start level, the diameter of 5 of them changes. In the too cold
   columns (0, 1) both values give no hail, because the stone starts at almost no pressure and counts as lost through the top; in the columns with a level exactly at the temperature (2, 3) the result is
   the embryo itself, slightly melted, by an amount that depends on the memory.
 
-`undefined.npz` holds inputs only; `trace_undefined.npz` holds the two results to show the defect. They are never a reference.
+`undefined.npz` holds inputs only; `trace_undefined.npz` holds the two results to show the defect. They are never a reference for the port; the replay of the bank does compare them, because the values put in are fixed.
 
 Votes for the port: an embryo whose temperature is never met gives no hail: diameter 0, the stored value stays (H4). If no pair of levels qualifies but one level has exactly the temperature, the embryo starts at that level,
 which is the limit from both sides (H13).
@@ -107,7 +107,7 @@ Banking run: job 11949791, `ORACLE_BANKING_RUN_DONE`. Replay of the committed ba
 | `chk`: bounds, loop, memory, pointer checks; locals preset to signalling NaN | `120/120 arrays bitwise equal -> BITWISE` |
 | `r8`: default reals promoted | `120/120 arrays bitwise equal -> BITWISE`: no single-precision literal; the library is even byte for byte the same |
 | `trace` | the three regular cases `-> BITWISE`: diameters equal to the unchanged file's, traced values independent of the unset variables, the columns that ran are those above the threshold, layer means set where `MELT` is due, diameters follow from the traced end, fall speed and vapour difference of 15947 traced steps recomputed by ICON's routines; `undefined`: `AS EXPECTED` |
-| planted changes | `RESULT mutants: 53 of 53 planted changes change an output`; none of them leaves a variable unset |
+| planted changes | `RESULT mutants: 53 of 53 planted changes change an output`; read by the author and codex, not gated: none of them makes a result depend on an unset variable |
 | coverage | a line of the seven routines that never runs fails the job |
 
 Three changes do not show in the diameter; they are recorded here instead of tested (vote H9):
@@ -231,7 +231,9 @@ Round 3, commit d77395c721. codex (job 11949788): FIX, everything earlier settle
 | BUG: the NaN gate counted NaN results instead of naming the points, and an infinity would have passed | the indices are compared, separately for `D` and `DENSE`; an infinity fails |
 | BUG: the gate of the second threshold had only the upper bound | a changed column must have an updraught time above 900 s and at most 1500 s |
 
-GLM (request nwp_hailcast_reviewA3_1, commit d77395c721): answer pending.
+GLM (request nwp_hailcast_reviewA3_1, commit d77395c721): SHIP. Four remarks: layer means that ICON never sets are masked before the comparison (now said under "Undefined reads"); the NaN gate compares counts (the same
+finding as codex's, settled); that no planted change leaves a variable unset has no gate (now worded as read, not measured); "never a reference" means for the port, the replay does compare the file (now said).
+GLM has not seen the two gates that changed after d77395c721; codex has (round 4).
 
 Round 4, commit 776857bc2b. codex (job 11949797): SHIP. No findings.
 
@@ -239,7 +241,7 @@ Round 4, commit 776857bc2b. codex (job 11949797): SHIP. No findings.
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree).
 
-Done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949796, `ORACLE_JOB_DONE`), votes H1 to H13, review rounds 1 to 4 (codex: SHIP on 776857bc2b).
+Done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949796, `ORACLE_JOB_DONE`), votes H1 to H13, review rounds 1 to 4 (codex: SHIP on 776857bc2b; GLM: SHIP on d77395c721).
 Next: stage B. Write `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hailcast.py` (vote H11), compare first the six routines with `banked/fixtures/<routine>.npz`, then the driver: profiles and start values with
 `out_col`, `out_start`, then the steps with `out_step`, then the diameters. Chain the result with `icon_compute_hail_statistics` in one test (coordinator's note in SCOUT.json): it takes `dhail[..., embryo]`,
 which is the shape column x 5 of the bank, in mm, and has no unit of its own. The port must be NaN at the five points of `fixtures.NAN`, and `undefined` is tested against the votes H4 and H13, never against `trace_undefined.npz`.
