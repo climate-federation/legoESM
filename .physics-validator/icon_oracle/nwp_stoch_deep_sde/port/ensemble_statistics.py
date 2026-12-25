@@ -3,9 +3,12 @@
     JAX_ENABLE_X64=1 python ensemble_statistics.py draw        one Poisson count over 400000 equally spaced uniform numbers
     JAX_ENABLE_X64=1 python ensemble_statistics.py step        one step, averaged over the two numbers that decide the counts
     JAX_ENABLE_X64=1 python ensemble_statistics.py loop AREA   state fed back, 4000 cells of AREA m2, bulk flux 0.02 kg/m2/s
+    JAX_ENABLE_X64=1 python ensemble_statistics.py path        derivative of the ensemble mean through 40 steps
 
 ``step`` compares with ICON's expected value: the sum of the hard form over all pairs of counts below 80 with their Poisson
 probabilities, and its derivative with respect to the bulk flux.  In ``loop`` every arm gets the same random numbers.
+``path``: 4000 cells start without clouds; derivative of their mean state after 40 steps with respect to the constant bulk flux, for
+the default by jax.jvp through all steps, for ICON as the difference quotient between two bulk fluxes with the same random numbers.
 The numbers quoted in RULES.md and in the docstring of the port come from this script.
 """
 import math
@@ -108,6 +111,24 @@ def step():
             print(f"STEP   {name:17s} " + " ".join(f"{x:.6f}" for x in np.asarray(v)) + " | d/d bulk " + " ".join(f"{x:.5f}" for x in np.asarray(dv)), flush=True)
 
 
+def path(steps=40, seeds=6):
+    def state(bulk, area, config, key):
+        def step(c, i):
+            u = jax.random.uniform(jax.random.fold_in(key, i), (CELLS, N_U), jnp.float64)
+            return sd.icon_deep_stoch_sde(bulk, 1, area, *c, u, DT, config)[:2], None
+        number, flux = jax.lax.scan(step, (jnp.zeros(CELLS),) * 2, jnp.arange(steps))[0]
+        return jnp.stack([number.mean() * area, flux.mean()])
+
+    hard, keys = sd.IconStochDeepConfig(**HARD), jax.random.split(jax.random.PRNGKey(7), seeds)
+    for area in (4.0e8, 2.5e9):
+        at = jax.jit(lambda b, k, a=area: state(b, a, hard, k))
+        slope = jax.jit(lambda k, a=area: jax.jvp(lambda b: state(b, a, sd.IconStochDeepConfig(), k), (0.02,), (1.0,))[1])
+        for name, x in (("default", [slope(k) for k in keys]), ("ICON", [(at(0.03, k) - at(0.01, k)) / 0.02 for k in keys])):
+            x = np.array(x)
+            mean, err = x.mean(axis=0), x.std(axis=0, ddof=1) / math.sqrt(seeds)
+            print(f"PATH area {area:.1e} m2, {name:7s}: d clouds / d bulk {mean[0]:.2f} +- {err[0]:.2f}, d flux / d bulk {mean[1]:.4f} +- {err[1]:.4f}", flush=True)
+
+
 if __name__ == "__main__":
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
-    dict(draw=draw, step=step, loop=lambda: loop(float(sys.argv[2])))[sys.argv[1]]()
+    dict(draw=draw, step=step, path=path, loop=lambda: loop(float(sys.argv[2])))[sys.argv[1]]()
