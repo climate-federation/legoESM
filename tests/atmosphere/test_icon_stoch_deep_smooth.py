@@ -367,8 +367,8 @@ def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
 
 
 def test_derivatives_are_finite_down_to_the_smallest_numbers():
-    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / width^2 of a step
-    and 1 / clouds^2 overflow below 1e-154."""
+    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / clouds^2 overflows
+    below 1e-154, and so would 1 / width^2 of a step above the last count of the table."""
     tiny = 10.0 ** -jnp.arange(1.0, 308.0, 3.0)
     ones = jnp.ones_like(tiny)
     for diff in (jax.jacfwd, jax.jacrev):

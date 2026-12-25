@@ -326,10 +326,8 @@ def _smooth_count(mean, u, width):
     i, limit, p = _count_and_table(mean, u)
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
-        w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)
-        inside = jnp.abs(x) < 0.5 * w       # divide only here: x / w overflows for w = 1e-310
-        t = stable_div(x, jnp.where(inside, w, 1.0)) + 0.5
-        return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
+        w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)         # 0, or above width * exp(-301)
+        return jnp.where(w > 0.0, smoothstep_quintic(x / jnp.where(w > 0.0, w, 1.0) + 0.5), 0.0)
 
     p_next = p * mean / (i + 1.0)
     p_next = jnp.where((p_next < p) & (p_next < _P_END), 0.0, p_next)     # T6: i is the last count
