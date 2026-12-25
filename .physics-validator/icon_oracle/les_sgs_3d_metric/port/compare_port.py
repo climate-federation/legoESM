@@ -56,7 +56,7 @@ MUTANTS = {
     "w_vertex_level": ("smag_implicit", "_w_horizontal", "m.inv_ddqz_z_half_v[v2][:, :-2]", "m.inv_ddqz_z_half_v[v2][:, 1:-1]"),
     "w_explicit_factor": ("smag_explicit", "diffuse_vert_velocity", "tend = tend + 2.0 * (up", "tend = tend + (up"),
     "scalar_surface_sign": ("smag_implicit", "diffuse_scalar", ".add(sflux * ex_ic", ".add(-sflux * ex_ic"),
-    "scalar_top_slope": ("smag_explicit", "diffuse_scalar", "(_drop(ft) * m.ddxt_z_full_c).at[:, 0].set(0.0)",
+    "scalar_top_slope": ("tke_explicit", "diffuse_scalar", "(_drop(ft) * m.ddxt_z_full_c).at[:, 0].set(0.0)",
                          "(_drop(ft) * m.ddxt_z_full_c)"),
     "profile_wind_top": ("smag_implicit", "les_metric_step", "jnp.zeros_like(x[:1])", "old[k][:1]"),
     "tke_solver_order": ("tke_implicit", "diffuse_tke", "thomas_solve(a, b, c, e * (1.0 / dt))",
