@@ -217,8 +217,9 @@ def test_averaged_step_is_icons_expected_step(name):
 
 def test_derivative_with_the_state_fed_back():
     """The default, 4000 cells of 2.5 km that start without clouds, 40 steps, with respect to the logarithm of the bulk flux: the mean is
-    ICON's (a quotient of two ensembles with the same numbers) and the derivative of one cell stays of the size of the mean.  With
-    count_width 0.1 it grows from step to step (rms 13 for the flux of the passive clouds) and the mean is lost in the noise."""
+    ICON's (a quotient of two ensembles with the same numbers) and the derivative of one cell stays small.  With count_width 0.1 it grows
+    from step to step and the mean is lost in the noise (flux of the passive clouds, 32000 cells: rms 13 and 54 with two sets of random
+    numbers, RULES.md)."""
     key = jax.random.PRNGKey(0)
     d, icon = es.slope(6.25e6, DEFAULT, key, 40), es.icon_slope(6.25e6, key, 40)
     print("SLOPE", d.mean(axis=1), icon, "rms", np.sqrt((d ** 2).mean(axis=1)))

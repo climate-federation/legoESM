@@ -221,7 +221,7 @@ In this section "ICON" is the port's hard form with XLA's own functions, not a r
 **One step.** From whole numbers of clouds, below the cap (behind it ICON can use a number that decides a count again, as a cloud's flux), averaged over 400000 points of a lattice in the four numbers that decide the counts, against ICON's expected value (the sum over all counts below 14 with their probabilities), job 11947350: the ten outputs (numbers, fluxes, births, deaths, flux died, for both kinds) of four cells
 agree to 3.7e-04 (clouds, or units of the bulk flux), their derivatives with respect to the logarithm of the bulk flux to 1.8e-04; with `count_width` 0.1 to 3.7e-04 and 7.8e-04. This is the error of the average: the widths other than `count_width` play no part in these cells. ICON's own derivative is 0 in every draw.
 
-**State fed back** (`port/ensemble_statistics.py loop`; bulk flux 0.05 kg/m2/s, dt 300 s, 4000 cells, steps 201 to 1000, the same random numbers for every arm; jobs 11947342, 11947344, 11947346, 11947348). Clouds in units of the number that would carry the bulk flux if every cloud had its kind's mean flux, mass flux in units of the bulk flux:
+**State fed back** (`port/ensemble_statistics.py loop`; bulk flux 0.05 kg/m2/s, dt 300 s, 4000 cells, steps 201 to 1000, the same random numbers for every arm; jobs 11947342, 11947344, 11947346, 11947348; the ensemble statistics, those of the step above and of the derivative below included, ran on 6e4d08c747, which has the same code as 894258d654). Clouds in units of the number that would carry the bulk flux if every cloud had its kind's mean flux, mass flux in units of the bulk flux:
 
 | active, passive clouds expected (cell) | form | active clouds | passive clouds | mass flux | std of the mass flux |
 |---|---|---|---|---|---|
@@ -325,6 +325,7 @@ One changed operation at a time in a private copy, whole smooth test file (`muts
 ## UNCOVERED
 
 `banked/coverage.txt` (gcov, lines and branches). Every line of `shallow_stoch_sde` runs (232 of 232). The only branch never taken is in the compiler's code for the argument list (:66, an `extra_3d` with a zero stride). Never reached although the line runs:
+- the `1e-10` under the death rate (:228, :245, :263, :278) is the larger value only for lifetimes, and so time steps, below 1e-10 s: `test_death_rate_floor` in both test files, hard and smooth form.
 - the `1e-10` in the scale m of the dying clouds (:221, :238, :260, :275, :545, :558) is never the larger value: the number is above 0.9 clouds there. Unreachable.
 - `shallow_stoch_sde_passive` is compiled and never called (not applicable).
 - The single precision of ICON's `float` never rounds in the fixtures: no count above 2^24 in T8 or T11. (A case for it would need about 3e5 dying clouds in one cell and step for T11, or a spin-up
@@ -433,7 +434,7 @@ Second vote, on what came after it, and a check of code and tests (`voteC2_codex
 Input values of tests and scripts that no item of this vote named were accepted in stage D (item D9): the standard cell of `test_check_grads` and its variants, the tiny numbers 1e-1 to 1e-307 in steps of 1000 with the cells they are put in, the random keys, and the sampling of `ensemble_statistics.py loop` (bulk flux 0.05 kg/m2/s, 300 s, 4000
 cells, steps 201 to 1000, four grid spacings). They change no result of the port.
 
-Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2.md`, `voteD3.md`; codex jobs 11946158, 11947322, 11947824; GLM `reviewD1_glm.answer.txt`, `voteD2_glm.answer.txt`, `voteD3_glm.answer.txt`):
+Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2.md`, `voteD3.md`, `voteD4.md`; codex jobs 11946158, 11947322, 11947824, 11948402; GLM `reviewD1_glm.answer.txt`, `voteD2_glm.answer.txt`, `voteD3_glm.answer.txt`, `voteD4_glm.answer.txt`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -445,6 +446,7 @@ Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2
 | D12 `test_derivative_with_the_state_fed_back`: 40 steps, 4000 cells of 2.5 km, rms of the derivative of one cell below 5 (numbers) and 2.5 (fluxes; measured 1.5, 2.5, 1.1, 1.0), mean within 25 % of ICON's quotient (13 % measured) | A | A | A | A |
 | D13 `test_budget_of_the_mass_flux` asks for more than 5 cells and kinds whose whole flux is removed (7 at the new default) | A | A | A | A |
 | D14 `test_death_rate_floor` with `limiter_rel_width` alone: lifetime 1e-10 s, dt 5e-11 s, values to 1e-12, derivative to 1e-9 relative against the closed form | A | A | A | A |
+| D15 `ensemble_statistics.py path` draws 400 uniform numbers per cell and step, as `loop` does, not the 330 named in D11. So its random numbers differ from those of the first measurement (rms at 0.1 after 40 steps in 2.5 km cells 54 in place of 13; the ten largest of 32000 cells carry 99 and 81 % of the sum of squares); the choice of D10 stands | A | A | A | A |
 
 UNASKED: none.
 
@@ -657,6 +659,25 @@ GLM (`reviewD1_glm.answer.txt`): SHIP. It went through the hard form term by ter
 | NIT: that `count_width` is at most 1 is not enforced | refuted: `icon_poisson` refuses it, `test_defaults_and_refused_widths` has 1.5 |
 | NIT: "drawn births" is wrong at the default | reworded |
 
+Second round, both on 665e47572c, with the draft of the pull request. codex (job 11948264, `reviewD2_codex.out`): FIX, no finding in the code, both earlier bugs settled.
+
+| finding | what was done |
+|---|---|
+| BUG: the pull request gave the bounds and the averaged step of `count_width` alone as those of the default; `shallow_fluxes` cell 148 (surface flux inside its band) has 88 more births | text |
+| RISK: the accuracy of the averaged derivative is that of the logarithm of the bulk flux | text of the pull request (this file had it) |
+| RISK: `path` draws 400 numbers, the vote said 330 | D15 |
+| NIT: the ensemble statistics ran on 6e4d08c747 | said in both texts |
+| NIT: the second floor 1e-10 is missing under UNCOVERED | added |
+
+GLM (`reviewD2_glm.answer.txt`): SHIP. It confirmed the refutation above and the closed form of `test_death_rate_floor`.
+
+| finding | what was done |
+|---|---|
+| NIT: a wrong job number in the pull request | refuted: the number it quotes is not in the text |
+| NIT: "four cells" and the full measure of the random-cell check are missing in the pull request | added |
+| NIT: the budget test counts more than 5 instead of 10 removed fluxes | vote D13 |
+| NIT: rms 13 in a docstring of the tests, 54 here | both named there, D15 |
+
 The rounds after this one are in the pull request, so that this file is part of what was reviewed.
 
 ## HANDOFF
@@ -665,7 +686,7 @@ Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `fe
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`: `push.sh` (commit, push, move the job tree), `setD.sh` (starts every job below on the head of a tree), `cmp.sh` (comparison), `tst.sh` (tests), `rules.sh` (rule checks), `gap.sh` (gap table), `stat.sh` (ensemble statistics), `mut.sh` (mutants of the hard form), `unit_mut.sh` (changes seen by the unit
 tests), `mutsm_job.sh` (changes of the smooth form), `shipped.py`, `probe_big.py`, `probeD1.py`, `rulesD.py` (writes the numbers of this file from the logs), `oracle.sh`, `bank.sh` (oracle job, new bank).
 
-Done, all on 894258d654: comparison job 11947717 `267 arrays compared, 267 BITWISE, 0 differ, 0 wrong`; tests jobs 11947715 and 11947716, without numpy's AVX-512 loops job 11947721; rule checks job 11947720; gap table job 11947719, the same bytes as committed; `pytest --collect-only tests/atmosphere` job 11947722, 0 errors. Oracle job 11946155 `ORACLE_JOB_DONE` (33002d769a). Commits after 894258d654 change only a sentence in the docstring of the module, this file and the RULES.md of the sister unit.
+Done, all on 894258d654: comparison job 11947717 `267 arrays compared, 267 BITWISE, 0 differ, 0 wrong`; tests jobs 11947715 and 11947716, without numpy's AVX-512 loops job 11947721; rule checks job 11947720; gap table job 11947719, the same bytes as committed; `pytest --collect-only tests/atmosphere` job 11947722, 0 errors. Oracle job 11946155 `ORACLE_JOB_DONE` (33002d769a). The ensemble statistics (jobs 11947342 to 11947350) ran on 6e4d08c747, which has the same code. Commits after 894258d654 change only docstrings, this file and the RULES.md of the sister unit; comparison, tests, rule checks and `tests/test_no_undefined_names.py` were repeated on 665e47572c: jobs 11948265 to 11948269, same results.
 
 Next: stage E, the audit. The answers of codex and GLM to the final head are named in `verdicts.txt` of the log directory.
 
