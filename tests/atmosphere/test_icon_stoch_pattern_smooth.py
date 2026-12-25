@@ -201,6 +201,16 @@ def test_derivatives_are_finite_at_the_threshold_and_at_zero(dtype):
         assert np.isfinite(np.asarray(a)).all()
 
 
+@pytest.mark.parametrize("real, imag", [(np.nan, np.nan), (np.inf, np.nan), (-np.inf, -1.0)])
+def test_a_coefficient_that_is_not_finite_shows_in_the_map(real, imag):
+    """ICON leaves out a mode if both tests are false, which they are for NaN."""
+    _, setup, basis = _fourier(1)
+    args = jnp.full((1, 1), real), jnp.full((1, 1), imag)
+    assert not np.isfinite(_synthesis(setup, basis)(*args)).any()
+    hard = _synthesis(setup._replace(comparison_rel_width=0.0), basis)(*args)
+    assert (np.asarray(hard) == 0.0).all() if real != np.inf else not np.isfinite(hard).any()
+
+
 # ---- the smallest uniform random number ----
 def test_a_uniform_of_zero_is_the_smallest_non_zero_one():
     """ICON gives infinite or NaN normals there; every other pair is untouched."""
