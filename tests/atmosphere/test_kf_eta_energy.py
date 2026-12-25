@@ -37,7 +37,7 @@ def _instrumented():
     src = original
     anchor = '        TG=T0, QG=Q0, KLCL=KLCL,'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '        audit=jnp.zeros((15, NP), dtype),\n' + anchor)
+    src = src.replace(anchor, '        audit=jnp.zeros((16, NP), dtype),\n' + anchor)
     anchor = '    def advect(X, src, OMG, FXM, nstep, dtime):\n'
     assert src.count(anchor) == 1
     replay = '''    def energy_transport(X, src, OMG, FXM, nstep, dtime):
@@ -48,7 +48,8 @@ def _instrumented():
                                   lambda fin, fout: fin - fout, dtime, EMSD, uw)
             return (jnp.where(s < nstep, nxt, state),
                     total + jnp.where(s < nstep, pure - state, 0.0)), None
-        (_, total), _ = jax.lax.scan(step, (X, zf), jnp.arange(_MAX_SUBSTEPS, dtype=i32))
+        (_, total), _ = jax.lax.scan(step, (X, zf),
+                                   jnp.arange(_MAX_SUBSTEPS, dtype=i32))
         return total
 
 '''
@@ -71,6 +72,8 @@ def _instrumented():
             'jnp.where(inc, (dd_q + F["DER"] * Q0) * TIMEC * EMSD, 0.0)',
             'THPA', 'QPA', 'QG', 'THTA0', 'TG', 'P0', 'Q0', 'T0', 'inc.astype(dtype)',
             'audit_trth', 'audit_trq',
+            'jnp.where(inc & (kk >= 2), G * FXM * '
+            '(Z0 - jnp.concatenate([Z0[:1], Z0[:-1]])) * TIMEC * EMSD, 0.0)',
         ]
         added = indent + 'n["audit"] = _w(a, jnp.stack([\n'
         added += ''.join(indent + '    ' + e + ',\n' for e in expressions)
@@ -98,7 +101,8 @@ def _ledger(o, args, kc):
     fin-fout, including transport of already injected plume material.
     """
     a = np.asarray(o["audit"])[:, :, 1:-1]
-    uth, uq, dth, dq, thpa, qpa, qg, th0, tg, p, q0, t0, inc, replay_th, replay_q = np.moveaxis(a, 1, 0)
+    (uth, uq, dth, dq, thpa, qpa, qg, th0, tg, p, q0, t0, inc,
+     replay_th, replay_q, work) = np.moveaxis(a, 1, 0)
     inc = inc.astype(bool)
     mass = np.asarray(args[5] * args[7])
     invex0 = 1.0 / np.asarray(kfe._exner(jnp.asarray(p), jnp.asarray(q0)))
@@ -122,7 +126,11 @@ def _ledger(o, args, kc):
     parts = dict(
         updraft_exchange=col(kc.cp * uth * invex0 + constants.L_v * uq),
         downdraft_exchange=col(kc.cp * dth * invex0 + constants.L_v * dq),
-        subsidence_theta=col(kc.cp * trth * invex0),
+        # A downward interior mass flux does +g*F*dz work. Conservative dry
+        # static energy fluxes telescope to zero; theta transport differs by
+        # this work plus the measured discrete Exner-weighting discrepancy.
+        subsidence_work=col(work),
+        theta_minus_dse_work=col(kc.cp * trth * invex0 - work),
         subsidence_vapour=col(constants.L_v * trq),
         humidity_exner=col(np.where(inc, kc.cp * thpa * (invexg - invex0), 0.0)),
         moisture_borrow=col(constants.L_v * (qg - np.where(inc, qpa, q0))),
@@ -231,8 +239,10 @@ def test_prescribed_subsidence_known_energy(width):
     o["dtdt"] = ((step - theta) / ex / dt)[None, 1:3]
     o["pratec"] = jnp.zeros((1,))
     z = jnp.zeros_like(theta)
-    o["audit"] = jnp.stack([z, z, z, z, step, z, z, theta,
-                            step / ex, p, z, theta / ex, inc.astype(theta.dtype), step - theta, z])[None, ...]
+    work = z.at[2].set(constants.g * flux * 1000.0 * dt / mass)
+    o["audit"] = jnp.stack([
+        z, z, z, z, step, z, z, theta, step / ex, p, z, theta / ex,
+        inc.astype(theta.dtype), step - theta, z, work])[None, ...]
     o["audit_keep"] = jnp.ones((1,))
     o["timec"] = o["audit_timec"] = jnp.asarray([dt])
     o["audit_ice"] = jnp.zeros((1, 2))
@@ -240,7 +250,10 @@ def test_prescribed_subsidence_known_energy(width):
     want = constants.c_pd * flux * float(theta[2]) * float(1.0 / ex[1] - 1.0 / ex[2])
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-9)
     parts = _ledger(o, args, oracle._consts(dict(np.load(oracle._FIX)), "L"))
-    np.testing.assert_allclose(parts["subsidence_theta"], [want], rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(parts["subsidence_work"], [constants.g * flux * 1000.0],
+                               rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(parts["subsidence_work"])
+                               + parts["theta_minus_dse_work"], [want], rtol=1e-12, atol=1e-9)
     assert abs(got) > 1.0
     # Perturb the actual captured source, not a scalar fed to a comparator.
     # The independent transport replay must expose the misattribution.
