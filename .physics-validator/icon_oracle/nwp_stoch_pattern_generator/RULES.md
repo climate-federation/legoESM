@@ -366,7 +366,7 @@ Closing vote on details chosen while building: D1 to D3 in review round 1 (`revi
 | D5 | `stable_div` in the normalisation of the spectrum; tests at 8 Earth radii and 1.5 times the doubled side of the box, single against double precision within 1e-4 absolute; slopes of small weights within 1e-3 relative (a) / other (b) | a | a | a | a |
 | D6 | names and numbers: scheme_key `atm.stochastic.IconStochPatternConfig`; test file, `port/smooth_gaps.py`; contract: conserves none, sign convention "a multiplier's deviation from 1"; small weights at real parts 1e-7, 1e-5, 3e-3, 7e-3 with imaginary part -1; finite derivatives at all pairs of 0, -0, 1e-30, 1e-16 and the next number above; run with one uniform of 0, all others 0.1, variance 0.7; continuity test with 2001 points from 0 to 0.02; box 0.7 to 1.0 rad north, 0 to 0.3 rad east (a) / other (b) | a | a | a | a |
 
-Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
+Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED in stages A and B: none; in stage C: one number of a test, named in the HANDOFF.
 
 ## Review record
 
@@ -413,7 +413,7 @@ Round 2, codex at 74ab25b46b (job 11944469): FIX for two sentences ("I found no 
 others are negligible. Both corrected.
 Round 3 at 54dd624dc8, texts only: codex (job 11944895) FIX, one sentence: the HANDOFF said "codex and GLM SHIP" for stage C before that was so; it now points to this record. "No implementation bug found." GLM: FIX for the same sentence, and it asked where the votes of codex on D4 and D5 come from: from round 2 (said in the table now).
 Round 4 at 71367c0fdf, this record and the HANDOFF only: GLM SHIP; codex (job 11945109) FIX, one sentence: it named a file with the verdicts of round 4 that did not exist yet; the sentence is gone. "No code or test defect found."
-Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this line changed.
+Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this line and the note on what was not asked (HANDOFF) changed.
 
 ## HANDOFF
 
@@ -423,6 +423,7 @@ Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this l
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. Gap table: the same flags, `port/smooth_gaps.py <banked> <out.json>`; as shipped: `port/smooth_gaps.py <banked>
   --shipped`, without the flags. The flush-mode gate needs the compiled library of an oracle job (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
+- UNASKED in stage C, for the first vote of stage D: the test of long length scales also requires a largest amplitude above 0.01 (so that it does not compare zeros), added after GLM's vote D5; codex saw it with its vote D5, but neither was asked about the number.
 - Next, stage D: adversarial review of the whole diff, pull request. Do not index the normals with a gather (T17).
 
 OPEN FOR COORDINATOR:
