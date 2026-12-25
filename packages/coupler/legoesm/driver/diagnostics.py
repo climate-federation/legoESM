@@ -2054,7 +2054,10 @@ class DiagnosticCollector:
               sub-grid in-cloud condensate floor (the diagnostic-fraction
               schemes sundqvist / xu_randall; ``resolved`` has no floor),
               plus the *q_s* column when the collector's
-              ``snow_in_radiation`` is set; graupel is never included.  Reported in mass units,
+              ``snow_in_radiation`` is set; graupel is never included.
+              Under ``cam6_conv_water_in_rad`` the water inside deep
+              convective clouds is counted as the radiation counts it (CMIP6:
+              "both large-scale and convective cloud").  Reported in mass units,
               so the cloud-optics sub-grid inhomogeneity and partial-coverage
               thinning factors (radiative-transfer corrections, not mass) are
               pinned off.
@@ -3165,6 +3168,15 @@ class DiagnosticCollector:
                 if self.snow_in_radiation else
                 "Precipitating snow/graupel are excluded: this run's "
                 "radiation does not read them (CMIP6 definition).")
+            _conv_note = (
+                "Includes the water inside deep convective clouds, as this "
+                "run's radiation does (CAM6 conv_water_4rad).  "
+                if getattr(self._cloud_config, "cam6_conv_water_in_rad", 0) else
+                "It is also NOT necessarily what the radiation solved with: "
+                "this diagnostic is stratiform-only and gets no CLUBB "
+                "cloud-fraction override, so a run using the convective cloud "
+                "add-on or a CLUBB cloud fraction in radiation will see those "
+                "in rsut/rsutcs but not here.  ")
             _cloud_notes = {
                 "clwvi": ("DIAGNOSTIC condensed-water path: column integral "
                           "of the grid-mean liquid+ice condensate from the "
@@ -3174,13 +3186,8 @@ class DiagnosticCollector:
                           "xu_randall; cloud_scheme='resolved' has no floor "
                           "and reports the explicit condensate).  So it is "
                           "NOT the prognostic condensed water mass -- the "
-                          "floor is not carried by the water budget.  It is "
-                          "also NOT necessarily what the radiation solved "
-                          "with: this diagnostic is stratiform-only and gets "
-                          "no CLUBB cloud-fraction override, so a run using "
-                          "the convective cloud add-on or a CLUBB cloud "
-                          "fraction in radiation will see those in "
-                          "rsut/rsutcs but not here.  " + _snow_note +
+                          "floor is not carried by the water budget.  "
+                          + _conv_note + _snow_note +
                           "  A condensate loading "
                           "in kg m-2, not an optical path -- the cloud-optics "
                           "sub-grid inhomogeneity and partial-coverage "
