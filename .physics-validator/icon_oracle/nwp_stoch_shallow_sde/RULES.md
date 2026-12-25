@@ -45,7 +45,7 @@ The oracle records u from the Fortran generator. The bank holds the numbers the 
 ## Fixtures
 
 `banked/fixtures/*.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (constants; per case the parameters, the outputs that depend on the single-precision literal, the cells that read left-over numbers). 14 scheme cases with 992 cells and one
-case for `GAMMA`, 99 output arrays, @BYTES@ MB banked in total. `out_x3d` holds ICON's 20 extra diagnostics (`luse3d = .TRUE.`, :498-517): passive and active birth mean, passive and active number, passive born, passive dying, active born, active dying, total number,
+case for `GAMMA`, 99 output arrays, 1.0 MB banked in total. `out_x3d` holds ICON's 20 extra diagnostics (`luse3d = .TRUE.`, :498-517): passive and active birth mean, passive and active number, passive born, passive dying, active born, active dying, total number,
 total flux, flux of passive born, passive dying, active born, active dying, the scales of the two Weibull distributions, those of the dying passive and active clouds, passive and active death mean. Every call is repeated without them, as ICON makes
 it, and must give the same results. -999 marks undefined output: `mfp` and `clnum` outside the range of cells.
 
@@ -65,7 +65,7 @@ it, and must give the same results. -999 marks undefined output: `mfp` and `clnu
 
 ## Controls
 
-Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-@JOB@.out`, commit @SHA@), run against the committed bank, which job @BANKJOB@ made from the same files. Decisive lines:
+Job 11942488 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-11942488.out`, commit 3914c02fee), run against the committed bank, which job 11942473 made from the same files. Decisive lines:
 
 | control | result |
 |---|---|
@@ -91,7 +91,7 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 | G1 | every Poisson mean is between -0.95 and 1.07e8, the seed is not -2^31, double precision | see G1 to G3 of the sister unit. The means of this scheme are never negative (births: bulk flux >= 0; deaths: only for a number above 0.9) |
 | G2 | latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1206, :1261`) |
 | G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4920 clouds born and dying in one cell and step |
-| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells starts with 364, 293 and 360 passive clouds (job @JOB@, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
+| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells starts with 364, 293 and 360 passive clouds (job 11942488, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
 | G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Not reachable with ICON's parameters: passive births have at least 1/27 of the active mean |
 | G6 | fewer than about 3e6 clouds of one kind drawn in a cell | the cap computes a 4-byte integer that overflows; see G5 of the sister unit |
 
@@ -139,7 +139,25 @@ at `number <= eps`, `clnum < 0.1`. Not traced: the convection type, `lgrayzone`,
 
 ## Votes
 
-@VOTES@
+Stage A design (prompts `voteA_codex.md`, `voteA_glm.md` and answers in the log directory named under HANDOFF; codex job 11942394, GLM `voteA_glm.answer.txt`). A = the proposal.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| A1 two rows; the passive routine "not applicable - dead code" | A | A | A | A |
+| A2 whole, unmodified files, the sister unit's five stub modules without arithmetic | A | A | A, with the complete chain of real modules | A |
+| A3 the eight parameters from ICON's `sucumf`, one case with other values for all eight (0.7, 1/0.7, 0.4, 1.1, 4e-5, 0.2, 0.5, 4e4) | A | A | A | A |
+| A4 bank the uniforms that are read, -999 for the others | A | A, marked per index | A, and keep the numbers of the cell before that the next cell reads; the filler alone does not prove that no marked number is read | A with codex's additions: those numbers are kept, and the replay hands out NaN for the marked ones |
+| A5 bank the 20 extra diagnostics; same results without them | A | A | A, 20 columns whatever the number of levels | A |
+| A6 controls: coverage, bounds and preset locals, r8, r8 with `.9_4`, replay, every cell alone | A | A | A, literal-sensitive inputs only in `literal` | A |
+| A7 spin-up and capped cells that read left-over numbers only behind a cell with the same seed that generated enough; the port uses the cell's own stream | A | A, record the partner's seed | A, say that ICON itself stays defective for other orders | A (seeds are in `in_lseed`, the cells in `meta.json`) |
+| A8 list of cases | A | A | A; the smallest `dh` is 9.80665e-5; dt = 0 is a pure IEEE case | A |
+| A9 bank `GAMMA` values and neighbours | A | A | A | A |
+| A10 inputs left out | A | A | A, tell guards from undefined behaviour | A, see the table of guards |
+| A11 filler -999 for undefined output | A | A | A, only `mfp` and `clnum`, and check that the rest is untouched | A with codex's check |
+| A12 file names, about 2 MB | A | A | A | A |
+
+Cases asked for: capped spin-up, exact ties at 0.9 and 0.1 clouds, the same call twice in one process (GLM); a check of every index, overlapping groups after negative counts, a wrong and a short cell before (codex). The last two of codex were
+added (`uniforms`, control "guard"); the others were in the design (`shallow_spinup`, `shallow_edges`, the repeated call, `shallow_large`). codex corrected the statement on the index bound: it has its own range in a spin-up (G5).
 
 UNASKED: none known. There is no tolerance in this stage: every comparison is bitwise.
 
@@ -152,7 +170,7 @@ UNASKED: none known. There is no tolerance in this stage: every comparison is bi
 Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts (`push.sh` commits, pushes and moves the job
 tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`.
 
-@STATE@
+Stage A: oracle job 11942488 on 3914c02fee ends with `ORACLE_JOB_DONE` (`fixtures: 99/99 output arrays bitwise equal -> BITWISE` against the committed bank). @STATE@
 
 Next, stage B (hard port). First get the sister unit's generator and Poisson draw: from main, or by `git merge --no-edit origin/feat/icon2-nwp_stoch_deep_sde` (allowed for this scheme by the coordinator; the pull request must then say that it merges
 after that one). Do not port them again, and use the sister unit's differentiable count in stage C. To settle by vote first:
