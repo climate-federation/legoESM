@@ -6,111 +6,111 @@
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 85,
    "name": "aerosol_dust_aod_source",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): the four dust switches"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 156,
    "name": "calc_aerosol_dust_correta_fecan1998",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): soil_moisture"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 186,
    "name": "calc_aerosol_dust_corrz0_raupach1993",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 210,
    "name": "calc_aerosol_dust_ustart_shaolu2000",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 241,
    "name": "calc_aerosol_dust_mflux_kok2014",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): dust_threshold"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 292,
    "name": "calc_dust_aod",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 315,
    "name": "calc_wgrav",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 341,
    "name": "calc_hsnow_fac",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): snow"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 359,
    "name": "aerosol_ssa_aod_source",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 391,
    "name": "calc_ssa_sst_weighting",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 415,
    "name": "calc_ssa_aod",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
@@ -136,21 +136,21 @@
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 524,
    "name": "get_time_weights",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): host-side function of a date; mtime itself is not ported (vote Q3)"
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; host-side function of a date, equal to compiled ICON with the real mtime on 1896 dates (no XLA, no elementary function); mtime itself is not ported (vote Q3); integers and a date, no derivative"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 565,
    "name": "calc_regression",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; derivative tested"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
@@ -166,41 +166,41 @@
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 619,
    "name": "calc_anthro_aod",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 636,
    "name": "calc_so4_nucleation",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): critical_level, present_sulphate, supersaturation, nucleation"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources.f90",
    "line": 689,
    "name": "calc_ccrit",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); no MAX, MIN or branch on traced values; its derivative is tested through the routines that call it"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources_types.f90",
    "line": 72,
    "name": "init_aerosol_dust_aod_source",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): its values only, the bare-soil fraction by land-use class and the clay fraction by soil type (vote Q4); allocation is not applicable"
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; its values only, the bare-soil fraction by land-use class (both data sets) and the clay fraction by soil type (vote Q4), equal to the compiled tables; constants, no derivative; allocation is not applicable"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_sources_types.f90",
@@ -236,41 +236,41 @@
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 387,
    "name": "prog_aerosol_2d_anthro",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): relaxation, anthropogenic and fire sources, SO4 nucleation, washout and floor of organics, black carbon and sulphate; carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): emission_cap, fire, floor and those of the nucleation; carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 549,
    "name": "prog_aerosol_2d_dust",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): relaxation, tiled dust emission, washout and floor; soil, snow, plant cover and tiles are plain inputs (user decision: no land code); carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): floor and the four dust switches; soil, snow, plant cover and tiles are plain inputs (user decision: no land code); carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 638,
    "name": "prog_aerosol_2d_seas",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): relaxation, sea-salt emission, washout and floor; carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): floor; carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
   },
   {
    "file": "src/atm_phy_schemes/mo_aerosol_util.f90",
    "line": 739,
    "name": "aerosol_2d_diffusion",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): one diffusion step with a clip at zero; the Laplacian nabla2_scalar comes from the repo (core.operators_icon.nabla2_cell, to be measured in stage B); carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_2d.py; bitwise at the hard limit vs the compiled routine (gfortran 10.2, port/compare_port.py, float64, glibc's exp / log / pow, fixed XLA flags); smooth default with recorded gap and gradient tests (test_icon_aerosol_2d_smooth.py): diffusion; the Laplacian is core.operators_icon.nabla2_cell; ICON's coefficients keep their value between calls, the port has no memory (known difference); carried here from the 'later unit' row of nwp_tegen_aerosol_optics.json"
   }
  ]
 }

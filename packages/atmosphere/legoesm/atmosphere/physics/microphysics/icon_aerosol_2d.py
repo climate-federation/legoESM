@@ -25,30 +25,35 @@ decides what a NaN does (``.physics-validator/icon_oracle/nwp_2d_aerosol_sources
 float64, with glibc's ``exp`` / ``log`` / ``pow`` and the fixed XLA flags of the comparison, it equals the compiled
 routines bit for bit on every banked array.
 
-KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  Every MAX and MIN on traced values, emissions and climatologies
-included, is C1 in a band around its switch point and ICON's outside it (:data:`_SWITCHES`).  Largest change inside each
-band, measured through the whole routine on columns placed there, and in the banked columns
+KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5). Every MAX and MIN on traced values, emissions and climatologies
+included, is C1 in a band around its switch point and ICON's outside it (:data:`_SWITCHES`). Largest change inside
+each band, measured through the whole routine on columns placed there, and in the banked columns
 (tests/atmosphere/icon_aerosol_2d_smooth_gaps.json):
 
-* ``positive_part_rel_width`` (0.01), ``MAX(0, x)``: 0 for ``x <= 0``, ICON's ``x`` from 1 % of the size of its terms on,
-  and in between lower by at most 0.15 % of that size.  Dust emission within 1 % above the threshold friction velocity,
-  snow factor between 4.9 and 5 cm, a fire climatology that interpolates to nearly 0, diffusion that nearly empties a
-  cell.  Soil water within 2 % above Fecan's threshold: there the correction ``x**0.68`` starts with an infinite slope in
-  ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank;
-* ``limiter_rel_width`` (0.01), ``MAX(a, b)`` and ``MIN(a, b)`` within 1 % of each other: 0.25 % beyond the hard limit at
-  ``a = b``: caps of the emissions, floor of the optical depth, the two factors of the nucleation, its target against the
-  present optical depth; 0.17 % in the target where two levels are equally favourable to it.  Floor of the transfer
-  coefficient: friction velocity 0.13 % higher, dust emission 0.8 %, 14 % in a banked column just above the threshold.
+* ``positive_part_rel_width`` (0.01), ``MAX(0, x)``: 0 for ``x <= 0``, ICON's ``x`` from 1 % of the size of its terms
+  on, and in between lower by at most 0.15 % of that size. Dust emission within 1 % above the threshold friction
+  velocity, snow factor between 4.9 and 5 cm, a fire climatology that interpolates to nearly 0, diffusion that nearly
+  empties a cell. Soil water within 2 % above Fecan's threshold: there the correction ``x**0.68`` starts with an
+  infinite slope in ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank;
+* ``limiter_rel_width`` (0.01), ``MAX(a, b)`` and ``MIN(a, b)`` within 1 % of each other: 0.25 % beyond the hard limit
+  at ``a = b``: caps of the emissions, floor of the optical depth, the two factors of the nucleation, its target
+  against the present optical depth; 0.17 % in the target where two levels are equally favourable to it. Floor of the
+  transfer coefficient: friction velocity 0.13 % higher, dust emission 0.8 %, 14 % in a banked column just above the
+  threshold.
 
-What the smooth forms keep: no optical depth below ICON's floor and none negative, no emission above its cap, no dust
-below the threshold or under 5 cm of snow.  Diffusion that nearly empties a cell loses up to 0.15 % of the terms (ICON's
-own clip creates aerosol).  Corners that remain: the relative band is empty where the other operand is exactly 0, i.e.
-the floor of a species without climatology that rain removes completely, and the diffusion of an optical depth of 0.
-A NaN soil water, transfer coefficient, climatology or emission gives NaN, where ICON's MAX or MIN hides it.  A NaN
-temperature or humidity means no nucleation, in both forms.
+What the smooth forms keep: no optical depth below ICON's floor, none negative after the diffusion, no emission above
+its cap, no dust below the threshold or under 5 cm of snow. Diffusion that nearly empties a cell loses up to 0.15 % of
+the terms (ICON's own clip creates aerosol). Corners that remain: the relative band is empty where the other operand
+is exactly 0, i.e. the floor of a species without climatology that rain removes completely, and the diffusion of an
+optical depth of 0. Inside their bands the lower moisture correction and the higher transfer coefficient let a column
+emit that is just below the threshold in ICON.
 
-Kept exact: the two ``MAX(0, .)`` of the nucleation, whose arguments ``(2 aod - 1)**2`` and ``2 r / (r + c)`` cannot be
-negative; selections by land, water and tile masks, tables, seasons and options.
+A NaN soil water, transfer coefficient, zenith angle, emission or climatology gives NaN, where ICON's MAX or
+MIN hides it. A NaN temperature or humidity on any of the levels means no nucleation; ICON skips such a level unless
+it is the first.
+
+Kept exact: the two ``MAX(0, .)`` of the nucleation, whose arguments ``(2 aod - 1)**2`` and ``2 r / (r + c)`` cannot
+be negative; selections by land, water and tile masks, tables, seasons and options.
 
 OTHER DIFFERENCES from ICON's routines, at every width: :func:`aerosol_2d_diffusion` has no memory (ICON's coefficients
 are SAVEd, so a species switched off after a call with it on is still diffused; ICON never changes its switches during a

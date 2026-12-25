@@ -71,6 +71,17 @@ def test_gap_inside_the_band_is_the_recorded_one(icon_gaps, point):
     np.testing.assert_allclose(now, GAPS["planted"][point], rtol=1e-6, atol=1e-12)
 
 
+@pytest.mark.parametrize("point", sg.POINTS)
+def test_the_width_field_sets_the_band(monkeypatch, point):
+    """The field of the switch alone turns it hard, and a band twice as wide moves the result further."""
+    def middle(width):
+        fields = {**DEFAULT, ia._SWITCHES[point.split(":")[0]]: width}
+        monkeypatch.setattr(sg, "CFG", ia.IconAerosol2DConfig(i2daero_dust=1, i2daero_seas=1, i2daero_anthro=1, **fields))
+        return float(sg.POINTS[point](jnp.asarray(0.5)))
+    hard, narrow, wide = map(middle, (0.0, sg.WIDTH, 2.0 * sg.WIDTH))
+    assert abs(wide - hard) > 1.5 * abs(narrow - hard) > 0.0
+
+
 def test_jit_equals_eager_at_the_default(icon_gaps):
     assert icon_gaps.measure(GAPS_PY, FIX)["jit_equals_eager"] == list(sg.CASES)
 
@@ -174,10 +185,19 @@ def test_nan_inputs_at_the_default():
         hard, soft = (np.isnan(np.asarray(_result(name, fx, w))).reshape(len(fx["label"]), -1) for w in (HARD, DEFAULT))
         assert not (hard & ~soft).any(), name
         extra[name] = [str(fx["label"][i]) for i in np.flatnonzero((soft & ~hard).any(axis=1))]
-    assert extra == NAN_HIDDEN_BY_ICON
+    assert extra == {
+        "dust_edges": ["nan:w_so", "nan:w_so_ice", "nan:tcm"], "so4_edges": ["nan:cosmu0"],
+        "anthro_nan_probe": ["nan:cosmu0", "nan:emi_oc", "nan:emi_so2", "nan:emi_nh3", "nan:emi_nox"],
+        "dust2d_nan_probe": ["nan:aercl_du", "nan:w_so_t(tile 1)"], "seas_nan_probe": []}
 
 
-NAN_HIDDEN_BY_ICON = {}
+def test_a_nan_temperature_means_no_nucleation():
+    """The MAX(q, 0) kept in both forms hides it.  ICON skips such a level unless it is the first; the default stops at any."""
+    fx, _ = cp.load(FIX / "so4_edges.npz")
+    hard, soft = (np.asarray(_result("so4_edges", fx, w)) for w in (HARD, DEFAULT))
+    first, last, base = (list(fx["label"]).index(k) for k in ("nan:temp(first)", "nan:temp(last)", "base"))
+    present = fx["aod_so4"][base]
+    assert hard[first] == soft[first] == soft[last] == present and hard[last] > present and soft[base] > present
 
 
 def test_an_empty_mesh_keeps_the_derivative_of_icon():
