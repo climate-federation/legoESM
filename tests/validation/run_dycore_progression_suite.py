@@ -139,7 +139,7 @@ def _derive_conservation_from_mean(case_dir: Path) -> None:
     # baseline-zero floor pathology lurks in the ``1.0e-30``
     # decimal form too, not just ``1e-30``.  Migrated to the
     # canonical ``relative_drift_series`` helper.
-    from legoesm.diagnostics.conservation_drift import relative_drift_series
+    from legoesm.core.conservation_drift import relative_drift_series
     mass_rel = relative_drift_series(mass)
     energy_rel = relative_drift_series(energy)
 

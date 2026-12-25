@@ -25,7 +25,7 @@ xr = pytest.importorskip("xarray")
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.surface_albedo import land_vegetation_albedo
 from legoesm.land.surface_params import N_PFT_CLM5
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.driver.model_driver import ModelDriver
 
 

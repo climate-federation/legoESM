@@ -463,11 +463,14 @@ def make_convection_physics(
     require_height_form(height_form, model_type, convection_config.scheme,
                         ("zhang_mcfarlane", "none"))
     if model_type in ("hydrostatic", "mpas"):
-        return _make_hydrostatic_convection(
+        physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
             defer_to_cloudsc=defer_to_cloudsc,
             detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
             icon_mtnmask=icon_mtnmask, height_form=height_form)
+        if model_type == "mpas":
+            physics_fn._projects_cell_winds = True
+        return physics_fn
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "

@@ -142,6 +142,39 @@ def test_implicit_requires_p_half_and_dt():
 # Gate 1 -- conservation (machine precision; non-vacuous vs advective)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("float64")
+def test_implicit_transport_budget_closes_at_roundoff():
+    """Closed faces conserve dry static energy and vapor separately.
+
+    With condensate absent this measures transport throughput, independently
+    of the paired condensate source used by the broader MSE gate below.
+    """
+    T, q_v, p_full, p_half, T_u, q_v_u, q_c_u, M, z, rho = (
+        _synthetic_kernel_inputs())
+    assert T.dtype == q_v.dtype == jnp.float64
+    dT, dqv, dqc = apply_mass_flux_kernel_implicit_flux(
+        T, q_v, p_full, p_half, T_u, q_v_u, jnp.zeros_like(q_c_u),
+        M, z, rho, 7.5e-5, 0.05, 1800.0)
+    dp = p_half[:, 1:] - p_half[:, :-1]
+    # Full machine epsilon is twice unit roundoff. This conservative budget
+    # covers local scaling round trips and the 20-level reduction; it is not
+    # an empirical absolute floor or the old latent-throughput normalization.
+    eps = np.finfo(np.float64).eps
+    m = T.shape[1] + 4
+    gamma = m * eps / (1.0 - m * eps)
+    for name, tendency in (("dry static energy", constants.c_pd * dT),
+                           ("water", dqv + dqc)):
+        weighted = tendency * dp / constants.g
+        throughput = jnp.sum(jnp.abs(weighted), axis=1)
+        assert jnp.all(throughput > 0.0), f"vacuous {name} transport"
+        residual = jnp.abs(jnp.sum(weighted, axis=1))
+        assert jnp.all(jnp.isfinite(residual) & jnp.isfinite(throughput)), (
+            f"nonfinite {name} budget operands")
+        assert jnp.all(residual <= gamma * throughput), (
+            f"{name} residual {residual} exceeds roundoff {gamma * throughput}")
+
+
+@pytest.mark.usefixtures("float64")
 def test_implicit_kernel_conserves_mse_and_water_to_machine_precision():
     (T, q_v, p_full, p_half, T_u, q_v_u, q_c_u, M, z, rho) = (
         _synthetic_kernel_inputs()
@@ -410,6 +443,7 @@ def test_implicit_jit_and_vmap_match_eager():
         assert jnp.allclose(member[0], e, atol=1e-10, rtol=1e-7), "vmap != eager"
 
 
+@pytest.mark.usefixtures("float64")
 def test_implicit_theta_blend_conserves():
     (T, q_v, p_full, p_half, T_u, q_v_u, q_c_u, M, z, rho) = (
         _synthetic_kernel_inputs()

@@ -15,7 +15,7 @@ import jax.numpy as jnp
 
 from legoesm.core.bulk_flux import GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 from legoesm.diagnostics.cloud_overlap import maximum_random_overlap
-from legoesm.diagnostics.column_integrals import column_water_vapor
+from legoesm.core.column_integrals import column_water_vapor
 from legoesm.diagnostics.energy_budget import (
     EnergyBudgetTracker,
     MoistureBudgetTracker,
@@ -24,7 +24,7 @@ from legoesm.diagnostics.energy_budget import (
 )
 from legoesm.diagnostics.monthly_means import MonthlyAccumulator
 from legoesm.forcing.surface_utils import blend_surface_temperature
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 from legoesm.io.cmor_output import CMIP6_PLEV19, CONVECTIVE_MONTHLY_TABLE
 
 

@@ -359,13 +359,13 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
     from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
     from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         perpetual_equinox_insolation,
     )
     from legoesm.core.operators_latlon_3d import (
         hyperdiffusion_3d as hyperdiffusion_3d_ll,
     )
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
     # The merged Kessler uses the KW78 saturation curve and a C2 taper.
     # It processes convective cloud water, carries rain between steps,
     # and reports the surface flux from its conserving sedimentation.

@@ -50,7 +50,7 @@ def _as_after_one_segment(drv):
 
 def _cos_zen_ref(lat, doy):
     """The coupler's daily-mean cos(zenith) = clip(Q_daily/S_0) at a given day-of-year."""
-    from legoesm.atmosphere.physics.radiation.solar import daily_mean_insolation
+    from legoesm.core.solar import daily_mean_insolation
 
     from legoesm import constants
     return jnp.clip(daily_mean_insolation(lat, float(doy), S_0=constants.S_0)
@@ -98,7 +98,7 @@ def test_segment_hands_surface_weighted_sun_or_legacy_daily_mean(
     Reference the diurnal integral with one-second midpoint samples;
     the legacy daily-mean branch must still be bit-for-bit identical.
     """
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle,
         daily_mean_insolation,
         earth_orbit,
@@ -184,7 +184,7 @@ def test_terminator_land_shortwave_budget(tmp_path, record_property, terminator,
     lat, lon = np.broadcast_arrays(drv._atm._grid_lat, drv._atm._grid_lon)
     cell = np.unravel_index(np.argmin(np.abs(lat)), lat.shape)
     # Sunrise and sunset of the host formula in this column, to the second.
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     seconds = np.arange(86400.0)
     doy, sod = drv._atm._calendar_for_radiation(seconds / 86400.0)
     cosine = np.asarray(jax.vmap(lambda d, h: cos_zenith_angle(
@@ -239,7 +239,7 @@ def test_weighted_sun_for_other_segment_lengths_and_the_year_boundary(
         tmp_path, segment_seconds, end_day):
     """Segment lengths that are not a multiple of the 300 s node spacing, and a
     segment that runs across the end of the 365-day calendar year."""
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     from legoesm.driver.orbit import experiment_orbit
 
     drv = _coupled_driver(None, diurnal=True, output_dir=tmp_path)

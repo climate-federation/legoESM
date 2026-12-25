@@ -176,7 +176,7 @@ def _compiled_direct_rate(record: dict, *, return_rows: bool = False):
     This deliberately excludes the final ``(Krhs + rate) - Krhs`` update;
     the independently admitted process record supplies that operand below.
     """
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from legoesm.ocean.physics.shortwave_penetration import JERLOV_TYPES
 
     interior = (slice(NN_HLS, -NN_HLS), slice(NN_HLS, -NN_HLS))
@@ -281,7 +281,7 @@ def walk(root: Path, process_record: Path, lego_trace: Path,
             "shortwave walk is not fp64/libm")
     import jax
     import jax.numpy as jnp
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from legoesm.ocean.fidelity.nemo_testcase_recipe import (
         build_nemo_testcase_card)
     from legoesm.ocean.physics.shortwave_penetration import (
@@ -562,7 +562,7 @@ def association_ranking(root: Path, process_record: Path,
             "shortwave association ranking is not fp64/libm")
     import jax
     import jax.numpy as jnp
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from legoesm.ocean.physics.shortwave_penetration import (
         ShortwavePenetrationConfig, _nemo_qsr_2bd_tendency)
 

@@ -345,6 +345,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/mpas_pressure_filter_budget.py': {
         'reference energy definition',
     },
+    'scripts/validate/mpas_turbulence_edge_work.py': {
+        'reference energy definition',
+    },
     'scripts/validate/tiedtke_water_budget.py': {
         'reference energy definition',
     },
@@ -421,5 +424,6 @@ ORACLE_BUDGET: dict[str, int] = {
     'scripts/validate/most_revisit/load_towers_d.py': 2,
     'scripts/validate/most_revisit/r7.py': 2,
     'scripts/validate/mpas_pressure_filter_budget.py': 4,
+    'scripts/validate/mpas_turbulence_edge_work.py': 2,
     'scripts/validate/tiedtke_water_budget.py': 4,
 }

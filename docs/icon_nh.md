@@ -344,10 +344,18 @@ the public single-device compilation is reported separately in the gradient
 diagnostic. On the synthetic two-tracer terrain fixture, sharded versus
 replicated-global input gradients agree within 4.1e-12 relative, including
 both tracers within 1.1e-15, at the unchanged 1e-10 test gate. The constant
-passive tracer's gradient differs by 1.71465928e-4 between the public
-single-device and replicated-global compilations; that separate diagnostic
-remains OPEN, not certified as passing. No transport scheme, smoothing width
-or gradient tolerance was changed to obtain this result. The unsupported GPU transpose
+passive tracer's gradient historically differed by 1.71465928e-4 between the
+public single-device and replicated-global compilations. The 2026-12-24
+follow-up (JAX 0.10.2) reproduces 1.377201475e-4 and identifies compiler-sensitive
+roundoff near the relative slope limiter's non-differentiable origin. Both
+compilations use a zero computational derivative at the exact origin at
+positive width; roundoff-displaced arguments follow different local paths.
+The smooth non-constant tracer agrees to 1.3e-15 and passes two central-FD
+step sizes in each compilation. No production transport, smoothing width or
+AD rule was changed. The same follow-up adds read-only startup source/model
+inventories and measures a real cached ERA5 L40 start. Full provenance,
+controls and unimplemented design choices are in
+[issue_2982_report.md](atmosphere/issue_2982_report.md). The unsupported GPU transpose
 cost claim has been removed. The benchmark only checks finiteness of padded
 rows and performs no inventory/loss sum.
 

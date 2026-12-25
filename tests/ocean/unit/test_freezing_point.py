@@ -575,7 +575,7 @@ def test_run_omip_core2_freeze_scheme_wiring():
 
 
 def test_nemo_eos_fzp_integer_salinity_matches_float():
-    from legoesm.ocean.eos import nemo_eos_fzp
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
 
     expected = float(nemo_eos_fzp(35.0))
     assert expected == pytest.approx(-1.9115341547609226, abs=1e-12)

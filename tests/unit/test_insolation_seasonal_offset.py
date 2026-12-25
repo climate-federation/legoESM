@@ -18,7 +18,7 @@ from legoesm.driver.config import (
     OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver
-from legoesm.forcing.time_utils import day_to_calendar, noleap_day_of_year
+from legoesm.core.time_utils import day_to_calendar, noleap_day_of_year
 
 
 def _driver(insolation_start_doy=None) -> ModelDriver:

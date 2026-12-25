@@ -25,14 +25,14 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
-from legoesm.forcing.time_utils import (
+from legoesm.core.time_utils import (
     NOLEAP_DAYS_PER_MONTH,
     NOLEAP_DAYS_PER_YEAR,
     NOLEAP_MONTH_STARTS,
 )
 
 from legoesm import constants
-from legoesm.forcing.amip import regrid_monthly_latlon_to_grid
+from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
 
 logger = logging.getLogger(__name__)
 

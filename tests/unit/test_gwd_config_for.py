@@ -173,6 +173,8 @@ def test_physics_state_seed_honours_a_nested_override():
     prognostic_spectral.n_azimuths/.n_wavenumbers/.launch_flux, and an override
     may set all three (codex round 1, finding 2 — the seed at
     model_driver.py:9418 used to build a bare config)."""
+    import jax.numpy as jnp
+
     from legoesm.atmosphere.physics.combined import PhysicsConfig
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         PrognosticSpectralConfig,
@@ -193,7 +195,8 @@ def test_physics_state_seed_honours_a_nested_override():
                       gravity_wave_drag=gwd_config_for(cfg)),
     )
     assert ps.gwd_spectrum.shape == (3, 8, 6)
-    assert float(ps.gwd_spectrum[0, 0, 0]) == 2.5e-3
+    assert jnp.array_equal(ps.gwd_spectrum,
+                           jnp.full_like(ps.gwd_spectrum, 2.5e-3))
 
 
 @pytest.mark.parametrize("field,bad", [

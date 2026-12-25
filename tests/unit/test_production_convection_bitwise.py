@@ -4,6 +4,10 @@ The Sundqvist deck selects smooth Bechtold. The faithful arm selects
 CUMASTRN with the same deck's IFS settings and defaults for the two
 legacy-only overrides that CUMASTRN rejects. The MPAS production deck
 selects Zhang–McFarlane. Each arm uses the public column entry point.
+
+Renewed in #3080: dT_dt and dq_v_dt of bechtold_sundqvist (all groups) and its
+dq_r_conv_dt (L32, STRESS). The implicit transport now solves for the change,
+which moves these by at most 5.3e-12 relative. Every other array is as banked.
 """
 
 import json

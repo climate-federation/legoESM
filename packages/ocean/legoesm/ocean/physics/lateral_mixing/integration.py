@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import compute_ocean_rho as _compute_rho
 from legoesm.ocean.state import OceanState, OceanTendencies
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_ocean_jacobian

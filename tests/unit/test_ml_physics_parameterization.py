@@ -35,7 +35,7 @@ from legoesm.ml.physics import (
     unpack_physics_parameterization_targets,
 )
 from legoesm.ml.physics.io import PhysicsNormalizationBundle
-from legoesm.ml.normalization import NormalizationStats
+from legoesm.core.normalization import NormalizationStats
 
 jax.config.update("jax_enable_x64", True)
 

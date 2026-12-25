@@ -13,7 +13,7 @@ jax.config.update("jax_enable_x64", True)
 from legoesm.forcing.prescribed_land import (  # noqa: E402
     load_prescribed_land as _load_prescribed_land, prescribed_land_at_day,
 )
-from legoesm.forcing.time_utils import (  # noqa: E402
+from legoesm.core.time_utils import (  # noqa: E402
     NOLEAP_DAYS_PER_MONTH, NOLEAP_DAYS_PER_YEAR, NOLEAP_MONTH_STARTS,
 )
 

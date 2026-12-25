@@ -75,7 +75,7 @@ def test_time_and_vertical_match_gfortran_oracle():
 
 
 def test_one_yr_is_the_model_calendar_year():
-    from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_DAYS_PER_YEAR
+    from legoesm.core.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_DAYS_PER_YEAR
     assert clim.NOLEAP_ONE_YR == NOLEAP_DAYS_PER_YEAR
     assert clim._NOLEAP_MONTH_DAYS == NOLEAP_DAYS_PER_MONTH
 

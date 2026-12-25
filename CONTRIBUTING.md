@@ -78,7 +78,7 @@ These are the invariants every change must preserve.
   plotters, and notebooks. A new physical constant is added there *before* use.
 - **Saturation/thermo:** `legoesm.thermo` (`saturation_vapor_pressure`,
   `saturation_mixing_ratio`). Never re-implement Tetens/Magnus/Clausius–Clapeyron.
-- **Column integrals:** `legoesm.diagnostics.column_integrals`.
+- **Column integrals:** `legoesm.core.column_integrals`.
 - **Losses:** `legoesm.ml.loss`. **Optimizer:** `legoesm.ml.training.create_optimizer`.
 - **Ocean EOS/pressure:** `legoesm.ocean.eos`.
 

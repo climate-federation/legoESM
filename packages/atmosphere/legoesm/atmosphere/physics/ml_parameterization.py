@@ -29,7 +29,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
 )
-from legoesm.ml.normalization import denormalize, normalize
+from legoesm.core.normalization import denormalize, normalize
 from legoesm.ml.physics.io import load_physics_checkpoint, load_physics_stats
 from legoesm.ml.physics.model import (
     PhysicsParameterizationModel,

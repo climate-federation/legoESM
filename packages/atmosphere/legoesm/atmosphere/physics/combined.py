@@ -957,13 +957,20 @@ def _remat_module(fn):
     that branches in Python on such a leaf still can.  The module markers
     (``_wants_forcing`` ...) are kept.  A module that exchanges MPI halos
     (``_has_mpi_exchange``) is returned as is: JAX refuses a side effect
-    under ``jax.checkpoint`` in reverse mode."""
+    under ``jax.checkpoint`` in reverse mode.  Cell-wind projections can
+    also exchange through the current grid layout; decide that at call time
+    so serial and one-rank calls retain their checkpoints."""
     if getattr(fn, "_has_mpi_exchange", False):
         return fn
     import equinox as eqx
 
     @functools.wraps(fn)
     def call(state, grid, sigma_coord, **kw):
+        if getattr(fn, "_projects_cell_winds", False):
+            from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+            layout = get_voronoi_projection_layout(grid)
+            if layout is not None and layout.n_ranks >= 2:
+                return fn(state, grid, sigma_coord, **kw)
         arrays, static = eqx.partition(kw, eqx.is_array)
 
         def body(s, a):

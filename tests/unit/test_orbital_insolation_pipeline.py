@@ -25,7 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     OrbitalParameters,
     earth_orbit,
     earth_sun_distance_factor,

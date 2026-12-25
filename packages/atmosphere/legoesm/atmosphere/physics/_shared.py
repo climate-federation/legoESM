@@ -14,6 +14,7 @@ from legoesm.core.operators_fv_latlon_3d import fv_flux_divergence_latlon_3d
 from legoesm.core.profile_metrics import safe_sqrt
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
+from legoesm.grids.voronoi import reconstruct_cell_velocity
 
 from legoesm import constants
 from legoesm.thermo import inverse_poisson_power, poisson_power
@@ -374,6 +375,19 @@ def ke_dissipation_heating(u, v, du_dt, dv_dt, dt):
     """
     return -(du_dt * (u + 0.5 * dt * du_dt)
              + dv_dt * (v + 0.5 * dt * dv_dt)) / constants.c_pd
+
+
+def mpas_midpoint_work_heating(u_edge, du_cell, dv_cell, du_edge, mesh, dt):
+    """Heat [K/s] balancing mass-adjoint MPAS momentum work, positive warming.
+
+    ``du_edge`` must be the mass-weighted cell-vector projection of the supplied
+    cell tendencies, with any halo exchanges completed before this call. The
+    area/layer-mass integral of this source-cell allocation exactly cancels
+    finite-step native TRiSK KE work. Local native KE storage also includes a
+    horizontal energy transfer; cell-by-cell cancellation is not implied.
+    """
+    um, vm = reconstruct_cell_velocity(u_edge + 0.5 * dt * du_edge, mesh)
+    return -(um * du_cell + vm * dv_cell) / constants.c_pd
 
 
 def column_energy_fixer_heating(residual, layer_mass, weight):

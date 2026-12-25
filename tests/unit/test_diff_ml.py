@@ -1027,7 +1027,7 @@ class TestChannelPackingSW:
 class TestNormalization:
 
     def test_normalize_denormalize_round_trip_gradient_is_one(self):
-        from legoesm.ml.normalization import (
+        from legoesm.core.normalization import (
             NormalizationStats, normalize, denormalize,
         )
         stats = NormalizationStats(mean=jnp.array([2.0, -1.0]),
@@ -1039,7 +1039,7 @@ class TestNormalization:
         np.testing.assert_allclose(np.asarray(g), np.asarray(w), rtol=1e-12)
 
     def test_normalize_gradient_scales_as_one_over_std(self):
-        from legoesm.ml.normalization import NormalizationStats, normalize
+        from legoesm.core.normalization import NormalizationStats, normalize
         stats = NormalizationStats(mean=jnp.array([0.0, 0.0]),
                                    std=jnp.array([4.0, 0.25]))
         x = jnp.zeros((3, 2))
@@ -1053,7 +1053,7 @@ class TestNormalization:
         would give a NaN backward pass.  The module floors the VARIANCE
         instead — this pins that the gradient stays finite AND that the
         floored branch contributes exactly zero std-sensitivity."""
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jnp.ones((4, 3, 2), dtype=jnp.float64)
 
         g_std = jax.grad(
@@ -1072,7 +1072,7 @@ class TestNormalization:
                                    rtol=1e-12)
 
     def test_variable_channel_std_gradient_is_nonzero(self):
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jax.random.normal(jax.random.PRNGKey(52), (6, 3, 2),
                                  dtype=jnp.float64)
         g = jax.grad(
@@ -1082,7 +1082,7 @@ class TestNormalization:
     def test_weighted_stats_gradient_finite_and_lat_dependent(self):
         """The weight must land on the LATITUDE axis, so the gradient must
         vary across latitude rows by the weight ratio."""
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jnp.ones((2, _NLAT, _NLON, 2), dtype=jnp.float64)
         g = jax.grad(
             lambda d: jnp.sum(compute_normalization_stats(
@@ -1104,7 +1104,7 @@ class TestConservationCorrectors:
         gradient of that mean w.r.t. the *uncorrected* field must be ZERO
         (to round-off).  A dropped/double-counted longitude factor (the
         historical n_lon bug) breaks this exactly."""
-        from legoesm.ml.conservation import correct_dry_air_mass
+        from legoesm.grids.neural_conservation import correct_dry_air_mass
         p_old = jnp.full((_NLAT, _NLON), constants.p_ref)
         p_new = p_old + jax.random.normal(
             jax.random.PRNGKey(60), p_old.shape, dtype=jnp.float64) * 100.0
@@ -1122,7 +1122,7 @@ class TestConservationCorrectors:
 
     def test_dry_air_mass_local_gradient_is_identity_minus_weight(self):
         """d out_ij / d in_kl = delta - w_k / (sum(w) * n_lon)."""
-        from legoesm.ml.conservation import correct_dry_air_mass
+        from legoesm.grids.neural_conservation import correct_dry_air_mass
         p_old = jnp.full((_NLAT, _NLON), constants.p_ref)
         p_new = p_old + 1.0
         probe = jnp.zeros((_NLAT, _NLON)).at[0, 0].set(1.0)
@@ -1134,7 +1134,7 @@ class TestConservationCorrectors:
         np.testing.assert_allclose(np.asarray(g), np.asarray(expect), rtol=1e-11)
 
     def test_moisture_corrector_pins_the_global_integral(self):
-        from legoesm.ml.conservation import correct_moisture
+        from legoesm.grids.neural_conservation import correct_moisture
         dsig = jnp.asarray(SIGMA.dsigma)
         p_s = jnp.full((_NLAT, _NLON), constants.p_ref)
         q_old = jnp.full((_NLAT, _NLON, NLEV), 5.0e-3)
@@ -1159,13 +1159,13 @@ class TestConservationCorrectors:
         _finite_and_nonzero(g_local, "correct_moisture local dL/dq_new")
 
     def test_clip_humidity_gradient_is_exactly_zero_below_zero(self):
-        from legoesm.ml.conservation import clip_humidity
+        from legoesm.grids.neural_conservation import clip_humidity
         q = jnp.array([-2.0, -1e-12, 1e-12, 3.0])
         g = jax.grad(lambda x: jnp.sum(clip_humidity(x)))(q)
         np.testing.assert_allclose(np.asarray(g), np.array([0.0, 0.0, 1.0, 1.0]))
 
     def test_ocean_volume_corrector_pins_masked_volume(self):
-        from legoesm.ml.conservation import correct_ocean_volume
+        from legoesm.grids.neural_conservation import correct_ocean_volume
         mask = jnp.zeros((_NLAT, _NLON)).at[2:, :].set(1.0)
         eta_old = jnp.zeros((_NLAT, _NLON))
         eta_new = jax.random.normal(jax.random.PRNGKey(62), eta_old.shape,
@@ -1187,7 +1187,7 @@ class TestConservationCorrectors:
             "ocean cells influence land-cell eta — the mask gate leaked")
 
     def test_ocean_tracer_corrector_pins_the_volume_integral(self):
-        from legoesm.ml.conservation import correct_ocean_tracer as fn
+        from legoesm.grids.neural_conservation import correct_ocean_tracer as fn
         mask = jnp.ones((_NLAT, _NLON))
         h_old = jnp.full((_NLAT, _NLON, NLEV), 50.0)
         h_new = h_old

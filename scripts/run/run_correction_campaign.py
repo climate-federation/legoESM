@@ -1144,7 +1144,7 @@ def _insolation_season_note(local_era5_date) -> str | None:
         return None
     if int(s[4:6]) not in _INSOLATION_OFF_SEASON_MONTHS:
         return None
-    from legoesm.forcing.time_utils import noleap_day_of_year
+    from legoesm.core.time_utils import noleap_day_of_year
     try:
         doy = noleap_day_of_year(int(s[4:6]), int(s[6:8]))
     except ValueError:
@@ -1259,7 +1259,7 @@ def _maybe_align_insolation(args, base_cfg):
             "--align-insolation needs an offline --local-era5-date YYYYMMDD (the insolation "
             f"season is taken from that date); got {s!r}. For a Zarr ERA5 reference, set "
             "insolation_start_doy in the config directly instead.")
-    from legoesm.forcing.time_utils import noleap_day_of_year
+    from legoesm.core.time_utils import noleap_day_of_year
     try:
         doy = noleap_day_of_year(int(s[4:6]), int(s[6:8]))
     except ValueError as e:

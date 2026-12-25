@@ -42,7 +42,7 @@ from legoesm.grids.latlon import (
     create_beta_plane_cgrid_geometry,
     create_latlon_geometry,
 )
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import neumann_fill_cgrid
 from legoesm.ocean.fidelity.nemo_io import NemoBeforeState, NemoGrid, NemoState
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean

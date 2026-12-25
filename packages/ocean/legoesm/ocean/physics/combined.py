@@ -13,7 +13,7 @@ import jax.numpy as jnp
 
 from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.state import OceanState, OceanSurfaceForcing, OceanTendencies
 from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.physics.tendencies import zero_ocean_tendencies

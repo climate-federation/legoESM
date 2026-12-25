@@ -270,6 +270,8 @@ __param_spec__ = {
             "wrf_closure_dabe_width_jkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_omg_upwind_width_pas": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_shear_sign_width_ms": "numerics: RULE 5 D5 speed-sign blend width (#2280)",
+            "wrf_cbh_splice_width_kft": "numerics: RULE 5 D6 cloud-base splice width (#2280)",
             "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
@@ -1035,6 +1037,10 @@ class KainFritschConfig(NamedTuple):
     # = the smooth surrogate above; "wrf_kfeta" = the faithful WRF v4.8.0
     # KF-Eta port (kain_fritsch_wrf.py), OPT-IN and NOT RULE 5 compliant (its
     # traced-state switches are hard; #2280).  Any other value raises.
+    # KNOWN NON-CONSERVING PATH: wrf_kfeta host frozen-MSE residual reaches
+    # -2441.528904155 W/m2 (warm-rain fixture col 10, trigger 1, default widths,
+    # dt=300 s; hard max magnitude 2422.030210102). Signed per-column regression
+    # records in kf_eta_rule5_gaps.json (energy section) are defect tracking, not closure.
     variant: str = "smooth"
     # RULE 5 widths of the variant="wrf_kfeta" port (#2280; forms and values
     # voted author/GLM/codex); 0 = the oracle's hard switch.  Read only by that
@@ -1080,6 +1086,8 @@ class KainFritschConfig(NamedTuple):
     wrf_omg_upwind_width_pas: float = 1.0e-3
     wrf_pef_clip_width: float = 0.02
     wrf_pefcbh_cap_width: float = 0.02
+    wrf_shear_sign_width_ms: float = 0.1  # full C2 band in speed difference
+    wrf_cbh_splice_width_kft: float = 0.1  # full C2 band at 3 and 25 kft; <= 2
 
 
 class EmanuelConfig(NamedTuple):

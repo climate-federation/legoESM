@@ -1059,6 +1059,7 @@ def _make_mpas_gwd(
         return None
 
     physics_fn.reset_state = reset_state
+    physics_fn._projects_cell_winds = True
     return physics_fn
 
 

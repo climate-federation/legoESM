@@ -22,10 +22,8 @@ pytest.importorskip("fesom_jax")
 
 from legoesm.grids.factory import GLOBAL_GRID_TYPES, create_grid
 from legoesm.grids.capability import supported_extents, operator_family
-from legoesm.ocean.dynamics.ocean_model_fesom import (
-    FesomOceanGrid,
-    FesomOceanState,
-)
+from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanState
+from legoesm.grids.fesom import FesomOceanGrid
 from legoesm.ocean.experiments.lock_exchange import (
     LockExchangeConfig,
     create_initial_conditions,

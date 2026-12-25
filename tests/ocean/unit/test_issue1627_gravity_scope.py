@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG, ConstantsConfig
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG, ConstantsConfig
 from legoesm.ocean.eos import wright_eos
 
 

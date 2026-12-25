@@ -296,7 +296,7 @@ dynamics, transport, ITD and integration cases; `--list` prints them).
   Use the `.raw` variant (non-donating) inside `jax.grad`.
 - **A new function that already exists.** Search before writing.
   Constants in `constants.py`, thermo in `thermo.py`, column
-  integrals in `diagnostics/column_integrals.py`, losses in
+  integrals in `core/column_integrals.py`, losses in
   `ml/loss.py`, atmosphere column helpers in
   `atmosphere/physics/_shared.py`.
 - **NumPy in source.** Use `jax.numpy` everywhere. NumPy breaks

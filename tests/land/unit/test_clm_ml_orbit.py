@@ -4,7 +4,7 @@ import jax
 import numpy as np
 import pytest
 
-from legoesm.atmosphere.physics.radiation.solar import OrbitalParameters, solar_declination
+from legoesm.core.solar import OrbitalParameters, solar_declination
 from legoesm.land.canopy.clm_ml_backend.clm_share.shr_orb_mod import (
     shr_orb_decl, shr_orb_derived, shr_orb_params,
 )

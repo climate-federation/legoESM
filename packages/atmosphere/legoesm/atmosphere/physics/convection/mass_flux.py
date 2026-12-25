@@ -605,8 +605,8 @@ def apply_mass_flux_kernel_implicit_flux(
     theta = jnp.clip(theta_implicit, 0.5, 1.0)  # coeff-ok: θ-implicit stable range
     r = theta * dt * g / dp                          # (ncol, nlev)
 
-    def _solve(phi_n: jax.Array, phi_u: jax.Array) -> jax.Array:
-        """Backward-Euler conservative flux solve for one tracer.
+    def _solve(donor_difference: jax.Array) -> jax.Array:
+        """Theta-implicit conservative tendency solve for one tracer.
 
         The conservative env tendency consistent with the legacy advective
         compensating-subsidence ``+(M/ρ)∂φ/∂z`` is ``ρ ∂φ/∂t =
@@ -637,33 +637,31 @@ def apply_mass_flux_kernel_implicit_flux(
         a = a.at[:, 0].set(0.0)                       # top face M_0 = 0
         b = 1.0 + r * Mk1
         c = jnp.zeros_like(b)
-        # Explicit updraft source: r_k (M_{k+1} φ_u[k+1] − M_k φ_u[k]) =
-        # −r_k·S_impl.  φ_u[k+1] beyond surface = 0.  The MINUS sign is the
-        # upward-updraft flux divergence ``−∂_z[M φ_u]`` (codex/derivation:
-        # a ``+`` here flips the updraft transport and destabilises).
-        phi_u_kp1 = jnp.pad(phi_u[:, 1:], ((0, 0), (0, 1)))
-        S_impl = Mk * phi_u - Mk1 * phi_u_kp1
-        d = phi_n - r * S_impl
-        if theta_implicit < 1.0:
-            # θ-blend: add the (1−θ) EXPLICIT transport of the OLD field,
-            # SAME flux convention as the implicit part: G_i^n =
-            # M_i(φ_n[i-1] − φ_u[i]); explicit divergence G_k − G_{k+1}.
-            phi_n_above = jnp.pad(phi_n[:, :-1], ((0, 0), (1, 0)))   # φ_n[k-1]
-            G_k = Mk * (phi_n_above - phi_u)
-            G_kp1 = Mk1 * (phi_n - phi_u_kp1)
-            div_expl = G_k - G_kp1
-            d = d + (1.0 - theta) * dt * g / dp * div_expl
-        return thomas_solve_batched(a, b, c, d)
+        # With A = I-theta*dt*L_env, subtracting A*phi_old from the full
+        # state equation gives A*t = div(G_old)*g/dp, where
+        # t=(phi_new-phi_old)/dt. Solve this equivalent anomaly equation so
+        # small transports do not inherit roundoff from a large background.
+        G_old = jnp.zeros_like(M_int).at[:, 1:nlev].set(
+            M_int[:, 1:nlev] * donor_difference)
+        rhs = (G_old[:, :-1] - G_old[:, 1:]) * g / dp
+        rate = thomas_solve_batched(a, b, c, rhs)
+        # Recover one shared theta-blended flux. The upward plume is fixed;
+        # only the downward environment donor gets theta*dt*rate.
+        # z is up, indices increase downward: G_top - G_bottom is the source.
+        G = jnp.zeros_like(M_int).at[:, 1:nlev].set(
+            M_int[:, 1:nlev]
+            * (donor_difference + theta * dt * rate[:, :-1]))
+        return (G[:, :-1] - G[:, 1:]) * g / dp
 
     # --- Transport dry static energy s = c_p T + g z (conserves MSE) ---
-    s = c_pd * T + g * z
-    s_u = c_pd * T_u + g * z
-    s_new = _solve(s, s_u)
-    dT_dt = (s_new - s) / (c_pd * dt)                # z Eulerian ⇒ dT = ds/c_p
+    # Difference the primitive fields before forming energy: subtracting two
+    # O(3e5) J/kg backgrounds loses the small donor contrast in float32.
+    ds_donor = (c_pd * (T[:, :-1] - T_u[:, 1:])
+                + g * (z[:, :-1] - z[:, 1:]))
+    dT_dt = _solve(ds_donor) / c_pd                 # z Eulerian ⇒ dT = ds/c_p
 
     # --- Transport vapor q_v (plume q_v_u) -----------------------------
-    q_v_new = _solve(q_v, q_v_u)
-    dq_v_transport = (q_v_new - q_v) / dt
+    dq_v_transport = _solve(q_v[:, :-1] - q_v_u[:, 1:])
 
     # --- Detrained condensate: genuine cloud source (≥ 0), identical to
     #     the advective kernel.  Matched by a vapor sink so column total

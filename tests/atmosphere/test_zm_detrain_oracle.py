@@ -203,9 +203,12 @@ def _land_forcing(ncell):
 def test_mpas_clubb_bridge_books_dlf_on_the_post_clubb_state(mpas_case, monkeypatch):
     """Fails if the bridge ignores the handed dlf, ramps on the pre-CLUBB
     temperature, or runs the PBL height on the pre-detrainment state."""
+    from legoesm.atmosphere.physics._shared import (
+        ke_dissipation_heating, mpas_midpoint_work_heating)
     from legoesm.atmosphere.physics.turbulence import integration as TI
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.grids.voronoi import reconstruct_cell_velocity
 
     mesh, sigma, state = mpas_case
     ncell, nlev = state.T.data.shape
@@ -213,7 +216,7 @@ def test_mpas_clubb_bridge_books_dlf_on_the_post_clubb_state(mpas_case, monkeypa
     real = TI.cam_pblintd_height
 
     def spy(*a, **kw):
-        cap["T"] = a[0]
+        cap["T"], cap["u"], cap["v"] = a[0], a[2], a[3]
         return real(*a, **kw)
     monkeypatch.setattr(TI, "cam_pblintd_height", spy)
     dt = 600.0
@@ -235,8 +238,15 @@ def test_mpas_clubb_bridge_books_dlf_on_the_post_clubb_state(mpas_case, monkeypa
     dum1 = np.asarray(ref[2] / dlf)
     assert abs(dum1.min()) < 1e-12 and abs(dum1.max() - 1.0) < 1e-12, "ramp sides not exercised"
     # the PBL height sees state1 after the detrainment update (clubb_intr :2397, :2616)
-    np.testing.assert_allclose(np.asarray(cap["T"]),
-                               np.asarray(state.T.data + dt * t1.dT_dt.data), rtol=1e-14)
+    # and not the edge-minus-cell wind work the bridge adds afterwards
+    u0, v0 = reconstruct_cell_velocity(state.u.data, mesh)
+    du, dv = (cap["u"] - u0) / dt, (cap["v"] - v0) / dt
+    edge_heat = (mpas_midpoint_work_heating(
+        state.u.data, du, dv, t1.du_dt.data, mesh, dt)
+        - ke_dissipation_heating(u0, v0, du, dv, dt))
+    np.testing.assert_allclose(
+        np.asarray(cap["T"]),
+        np.asarray(state.T.data + dt * (t1.dT_dt.data - edge_heat)), rtol=1e-14)
     # the rest of CLUBB is untouched by the hand-off
     np.testing.assert_array_equal(np.asarray(t1.tracer_tendencies["q_v"].data),
                                   np.asarray(t0.tracer_tendencies["q_v"].data))

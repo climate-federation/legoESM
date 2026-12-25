@@ -18,7 +18,7 @@ from legoesm.core.field import Field
 from legoesm.core.transcendentals import cos as precision_cos
 from legoesm.core.transcendentals import sin as precision_sin
 from legoesm.core.transcendentals import tanh as precision_tanh
-from legoesm.ocean.constants_config import (
+from legoesm.core.ocean_constants import (
     NEMO_CONSTANTS_CONFIG as _CANONICAL_NEMO_CONSTANTS,
 )
 from legoesm.ocean.physics.bottom_drag.config import BottomDragConfig
@@ -48,7 +48,7 @@ from legoesm import constants
 # THE CANONICAL NEMO PRESET, re-exported -- not a second one built here.
 #
 # This module used to define its own ConstantsConfig under the SAME NAME as
-# ocean.constants_config.NEMO_CONSTANTS_CONFIG, agreeing on g/rho_0/c_sw/R_earth
+# core.ocean_constants.NEMO_CONSTANTS_CONFIG, agreeing on g/rho_0/c_sw/R_earth
 # and differing on Omega alone: it carried legoESM's rounded constants.Omega
 # while the canonical preset carries NEMO's own 2*pi/rsiday, 1.578e-05 apart.
 # Two same-named constants blocks with one silently divergent field is exactly

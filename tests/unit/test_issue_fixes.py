@@ -27,7 +27,7 @@ from legoesm.grids.vertical import create_sigma_coordinate, hybrid_from_sigma
 from legoesm.grids.halo import pad_halo_vector
 from legoesm.atmosphere.physics.radiation.gray import gray_radiation
 from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
-from legoesm.atmosphere.physics.radiation.solar import perpetual_equinox_insolation
+from legoesm.core.solar import perpetual_equinox_insolation
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
 )

@@ -18,7 +18,7 @@ from legoesm.ice.si3_orca2_state import (
     si3_o3_istate_fill_fields,
     si3_var_itd_1cmc,
 )
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
 CFG = SI3ORCA2StateConfig.for_orca2_sas_ice()
 HI_MAX = np.asarray(

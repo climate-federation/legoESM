@@ -24,7 +24,7 @@ class TestRCESetup:
         from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
         from legoesm.atmosphere.physics.convection.config import SBMConfig
         from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-        from legoesm.atmosphere.physics.radiation.solar import perpetual_equinox_insolation
+        from legoesm.core.solar import perpetual_equinox_insolation
         from legoesm.atmosphere.physics.convection.sbm import sbm_convection
         from legoesm import constants
         from legoesm.thermo import saturation_mixing_ratio

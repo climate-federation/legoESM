@@ -28,7 +28,7 @@ from legoesm.atmosphere.physics.radiation.simple_lw import (
 
 if TYPE_CHECKING:
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
-    from legoesm.atmosphere.physics.radiation.solar import OrbitalParameters
+    from legoesm.core.solar import OrbitalParameters
 
 
 # Machine-readable tunable/fixed split for the radiation scheme configs.

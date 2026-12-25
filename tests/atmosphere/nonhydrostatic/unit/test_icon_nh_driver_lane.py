@@ -216,7 +216,7 @@ def test_terrain_reaches_the_dynamics(tmp_path, source):
 
 
 @pytest.mark.parametrize("moist", [False, True])
-def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
+def test_era5_ic_through_the_driver(tmp_path, monkeypatch, caplog, moist):
     """ic='era5' (was refused) over terrain: an isothermal ERA5 store lands
     as the isothermal rest state's mass field on the triangles' heights, its
     winds through ICON's physics-wind map (exact, see
@@ -255,7 +255,17 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
     if moist:
         over["microphysics"] = "kessler"
+    import logging
+    import json
+    caplog.set_level(logging.INFO)
     drv = _driver(tmp_path, **over)
+    records = [r.message.removeprefix("ERA5_START_INVENTORY ") for r in caplog.records
+               if r.message.startswith("ERA5_START_INVENTORY ")]
+    assert len(records) == 1
+    inventory = json.loads(records[0])
+    np.testing.assert_allclose(inventory["stages"]["model"]["dry_air_kg"],
+                               float(drv.model.compute_dry_mass(drv.state)), rtol=1e-12)
+    assert inventory["nlev"] == NLEV
     assert seen["args"] == ("stub.zarr", drv.config.start_year)
     col = drv.model
     m = col.dyn.metrics

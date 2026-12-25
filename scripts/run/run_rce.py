@@ -563,9 +563,9 @@ def main():
     from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
     from legoesm.atmosphere.physics.convection.config import SBMConfig
     from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-    from legoesm.atmosphere.physics.radiation.solar import perpetual_equinox_insolation
+    from legoesm.core.solar import perpetual_equinox_insolation
     from legoesm.atmosphere.physics.convection.sbm import sbm_convection
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
 
     USE_RRTMGP = (args.radiation == "rrtmgp")
     USE_MORRISON = (args.microphysics == "morrison")
