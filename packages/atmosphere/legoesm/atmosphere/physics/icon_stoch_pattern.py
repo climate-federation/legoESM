@@ -27,7 +27,7 @@ The coefficients describe the whole domain: in a run on several processes every 
 
 MEMORY.  ``basis`` holds the Legendre functions of all degrees up to the last wave number at every cell, 8 bytes *
 (nend + 1) * (nend + 2) / 2 per cell with x64: 5 kB for ICON's default band (nend 34), 253 kB for nend 250.  ICON
-computes them cell by cell in every call.
+computes them again, cell by cell, for every map.
 
 HARD LIMIT.  ``config._replace(**ICON_STOCH_PATTERN_HARD_LIMIT)`` is ICON's arithmetic and evaluation order.
 It equals the compiled routines bit for bit on the banked call sequences when ``exp`` / ``log`` / ``sin`` /
@@ -47,7 +47,7 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 * the Legendre argument is ``latitude * 2 / pi``, not ``sin(latitude)`` (:479);
 * the step interval ``nstep`` uses the smallest of all FIVE time scales, places not given count as 0
   (:176), so it is 1 unless five scales are given;
-* more numbers are drawn than used (``nlen``, :256);
+* with spherical harmonics more numbers are drawn than used (``nlen``, :256);
 * a time scale of more than 3.4e7 intervals ``nstep * dtime`` gives a correlation of 1 in single precision: the
   amplitudes are 0 and the coefficients NaN.  With spherical harmonics the band then has no dominant wave number and
   starts at 1; a mode count of 1 leaves it empty, and the map is 0;
@@ -153,7 +153,7 @@ class IconStochPatternConfig(NamedTuple):
     length_scale_m: tuple = (1.0e6,)             # spg_length_scale [m]
     time_scale_s: tuple = (3600.0,)              # spg_time_scale [s]
     variance: tuple = (1.0,)                     # spg_variance [-]
-    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: up to wave number 250 (not for Fourier modes)
+    n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: a third of the dominant wave number to 250 (not for Fourier modes)
     fourier: bool = True                         # spg_fourier_modes: used in a limited area only
     # --- not in ICON; 0 = ICON (ICON_STOCH_PATTERN_HARD_LIMIT) ---
     comparison_rel_width: float = 0.01           # Fourier modes left out: C1 step over this fraction of the mode's modulus
