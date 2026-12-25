@@ -46,8 +46,11 @@ MUTANTS = {
     "step at 1 Pa on ICON's other side": ("pressure, _P_EFF_HIGH)", "pressure, 0.99 * _P_EFF_HIGH)", exact("pressure 1.0")),
     "blended results swapped": ("_EFF_HIGH, if_(\n", "_EFF_LOW, if_(\n", exact("pressure 50.0", "pressure 1.01")),
     "continuum: sign of a term": ("- _SRC2_COEF * f3 * s1", "+ _SRC2_COEF * f3 * s1", exact("O2 column 1e+16")),
-    "coefficient after the derivative": ("_SRC2_COEF * _SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2)", "_SRC2_COEF * (_SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2))",
-                                         exact("O2 column 1e+19", dtype="float32")),
+    "coefficient after the derivative": (
+        "(_SRC2_COEF * _SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - _SRC2_COEF * f3 * s1 * _phi(s1 * n2)\n"
+        "                - _SRC2_COEF * (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))",
+        "_SRC2_COEF * (_SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - f3 * s1 * _phi(s1 * n2) - (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))",
+        exact("O2 column 1e+19", dtype="float32")),
     "series: a wrong factor": ("1.0 - s / 4", "1.0 - s / 5", exact("phi join below")),
     "no series": ("small = x < _PHI_SERIES", "small = x == 0.0", exact("O2 column 1e+08")),
     "series of a huge argument": ("jnp.where(small, x, 0.0)", "x", [f"{FINITE}[srbc_edges/norm-float32]"]),

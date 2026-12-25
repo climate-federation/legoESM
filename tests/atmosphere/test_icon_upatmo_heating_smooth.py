@@ -191,18 +191,18 @@ EXACT = dict(srbc=exact_srbc, listed=functools.partial(exact_srbc, sunrise=False
 @pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 1e-3)], ids=["float64", "float32"])
 @pytest.mark.parametrize("point", POINTS)
 def test_values_and_derivatives_against_100_digits(point, dtype, value_tol, slope_tol):
-    """Relative tolerances; a slope may also be off by ``value_tol`` of value / argument (it is 0 or nearly 0 for the pressure
-    outside the efficiency's middle piece, and where the continuum is extinct)"""
+    """Relative tolerances.  Only the slope with respect to the pressure may also be off by ``value_tol`` of value / pressure: it is
+    0 outside the efficiency's middle piece and nearly 0 where the continuum is extinct."""
     entry, x = POINTS[point]
     value, slopes = exact(EXACT[entry], {k: np.asarray(v, dtype) for k, v in x.items()})
     got, reverse, forward = port(entry, x, dtype)
-    floor = {k: abs(value / x[k]) if x[k] else 0.0 for k in x}
-    worst = {k: max(max(abs(d[k] - s) - value_tol * floor[k], 0.0) / abs(s) if s else abs(d[k]) for d in (reverse, forward)) for k, s in slopes.items()}
+    floor = {k: value_tol * abs(value / x[k]) if k == "pressure" and x[k] else 0.0 for k in x}
+    worst = {k: max(max(abs(d[k] - s) - floor[k], 0.0) / abs(s) if s else abs(d[k]) for d in (reverse, forward)) for k, s in slopes.items()}
     k = max(worst, key=worst.get)
     print(f"EXACT {np.dtype(dtype).name} {point}: value {abs(got / value - 1.0) if value else abs(got):.1e} slopes {worst[k]:.1e} ({k})")
     np.testing.assert_allclose(got, value, rtol=value_tol)
     for k, s in slopes.items():
-        np.testing.assert_allclose([reverse[k], forward[k]], s, rtol=slope_tol, atol=value_tol * floor[k], err_msg=k)
+        np.testing.assert_allclose([reverse[k], forward[k]], s, rtol=slope_tol, atol=floor[k], err_msg=k)
     assert any(slopes.values())
 
 
