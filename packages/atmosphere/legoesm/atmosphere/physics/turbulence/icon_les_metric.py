@@ -40,11 +40,12 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
 from legoesm.atmosphere.physics.turbulence.icon_tmx import (
     brunt_vaisala,
     full_to_half,
     rturb_prandtl,
+    sqrt0,
     stability_term_classic,
 )
 from legoesm.atmosphere.physics.turbulence.icon_tmx_horizontal import (
@@ -53,6 +54,7 @@ from legoesm.atmosphere.physics.turbulence.icon_tmx_horizontal import (
     velocity_gradient_tensor,
 )
 from legoesm.core import operators_icon as op
+from legoesm.core.smooth import max_rel, min_rel, step_rel, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 # --- ICON physical constants (mo_physical_constants.f90) ---
@@ -93,16 +95,39 @@ class IconLesMetricConfig(NamedTuple):
     c_eps_1: float = 0.74
     stable_length_coeff: float = 0.76          # l_stable = coeff sqrt(e)/N
     surface_length_coeff: float = 1.8          # l <= coeff dz at the lowest interior half level
+    # edge winds at half levels in Deardorff's wind diffusion: "interpolated", or "zero" for the
+    # memory that ICON never sets there (P2)
+    deardorff_edge_winds: str = "interpolated"
+    # RULE 5 widths, 0 = ICON's hard form (ICON_LES_METRIC_HARD_LIMIT)
+    positive_part_rel_width: float = 0.01      # SQRT(MAX(0, x)): C1 band width * size of the terms
+    limiter_rel_width: float = 0.01            # MAX(km_min, .), MIN(lengths): |a-b| < w (|a|+|b|)/2
+    comparison_rel_width: float = 0.01         # tke_new < 0: C1 step over width * size of its terms
+
+
+WIDTH_FIELDS = ("positive_part_rel_width", "limiter_rel_width", "comparison_rel_width")
+ICON_LES_METRIC_HARD_LIMIT = {**dict.fromkeys(WIDTH_FIELDS, 0.0), "deardorff_edge_winds": "zero"}
 
 
 def validate_config(cfg: IconLesMetricConfig) -> None:
-    """Raise on an unknown closure or vertical scheme (static config)."""
+    """Raise on an unknown setting or a bad width (static config)."""
     if cfg.closure not in ("smagorinsky", "deardorff"):
         raise ValueError("IconLesMetricConfig.closure must be 'smagorinsky' or 'deardorff', "
                          f"got {cfg.closure!r}")
     if cfg.vertical_scheme not in ("explicit", "implicit"):
         raise ValueError("IconLesMetricConfig.vertical_scheme must be 'explicit' or 'implicit', "
                          f"got {cfg.vertical_scheme!r}")
+    if cfg.deardorff_edge_winds not in ("interpolated", "zero"):
+        raise ValueError("IconLesMetricConfig.deardorff_edge_winds must be 'interpolated' or "
+                         f"'zero', got {cfg.deardorff_edge_winds!r}")
+    for name in WIDTH_FIELDS:
+        validate_smoothing_width(f"IconLesMetricConfig.{name}", getattr(cfg, name))
+    # wider bands contain a kink (aes_tmx/RULES.md V33)
+    if cfg.limiter_rel_width >= 2.0:
+        raise ValueError("IconLesMetricConfig.limiter_rel_width must be < 2, "
+                         f"got {cfg.limiter_rel_width!r}")
+    if cfg.positive_part_rel_width > 1.0:
+        raise ValueError("IconLesMetricConfig.positive_part_rel_width must be <= 1, "
+                         f"got {cfg.positive_part_rel_width!r}")
 
 
 class LesMetrics(NamedTuple):
@@ -190,6 +215,38 @@ class LesViscosity(NamedTuple):
     kh_ie: jnp.ndarray | None = None       # Deardorff only: Smagorinsky takes km_ie/Pr at edges
 
 
+# ------------------------------------------------------------------ switches on the model state
+def _max(cfg, a, b):
+    """``MAX(a, b)``: C1 and never below it; hard form = gfortran 10.2's operand order (T4)."""
+    w = cfg.limiter_rel_width
+    return fmax_gf10(a, b) if w == 0 else max_rel(a, b, w)
+
+
+def _min(cfg, a, b):
+    """``MIN(a, b)``: C1 and never above it."""
+    w = cfg.limiter_rel_width
+    return fmin_gf10(a, b) if w == 0 else min_rel(a, b, w)
+
+
+def _floor_below_top(cfg, x):
+    """``MAX(x, km_min)``; half level 1 holds km_min itself, which is no state: hard there."""
+    return jnp.concatenate([fmax_gf10(x[:, :1], cfg.km_min), _max(cfg, x[:, 1:], cfg.km_min)],
+                           axis=1)
+
+
+def _reset_negative(cfg, new, old, *increments):
+    """``IF (tke_new < 0) tke_new = 0.1 tke_old`` (:1092).
+
+    Smooth form: ``0.1 tke_old`` up to ``tke_new = 0``, from there a C1 step to ``tke_new`` over
+    ``width * size``, ``size`` = root of the sum of squares of what ``tke_new`` is the sum of."""
+    low = _TKE_RESET * old
+    hard = jnp.where(new < 0.0, low, new)
+    if cfg.comparison_rel_width == 0:
+        return hard
+    size = sqrt0(sum(x * x for x in (old, *increments)))
+    return jnp.where(size > 0.0, if_(step_rel(new, size, cfg.comparison_rel_width), new, low), hard)
+
+
 # ------------------------------------------------------------------ helpers
 def _drop(x):
     """``x(k) - x(k+1)`` along the vertical."""
@@ -274,12 +331,14 @@ def smagorinsky_viscosity(cfg: IconLesMetricConfig, mech_prod, bruvais, rho_ic, 
     """Lilly-corrected Smagorinsky (:588-730).  ``mech_prod`` and ``bruvais`` [1/s^2] are on
     interior half levels."""
     kh = (rho_ic[:, 1:-1] * rturb_prandtl(cfg) * m.mixing_length_sq[:, 1:-1]
-          * stability_term_classic(mech_prod, bruvais, rturb_prandtl(cfg), 0))
+          * stability_term_classic(mech_prod, bruvais, rturb_prandtl(cfg),
+                                   cfg.positive_part_rel_width))
     kh_ic = _extend(kh)
-    km_c = fmax_gf10(cfg.km_min, (kh_ic[:, :-1] + kh_ic[:, 1:]) * 0.5 * cfg.turb_prandtl)
-    km_iv = fmax_gf10(cfg.km_min, op.cell_to_vertex(kh_ic, grid) * cfg.turb_prandtl)
-    km_ie = fmax_gf10(cfg.km_min, op.cell_to_edge(kh_ic, grid) * cfg.turb_prandtl)
-    return LesViscosity(km_c, km_iv, km_ie, fmax_gf10(cfg.km_min, kh_ic * cfg.turb_prandtl), kh_ic)
+    km_c = _max(cfg, cfg.km_min, (kh_ic[:, :-1] + kh_ic[:, 1:]) * 0.5 * cfg.turb_prandtl)
+    km_iv = _max(cfg, cfg.km_min, op.cell_to_vertex(kh_ic, grid) * cfg.turb_prandtl)
+    km_ie = _max(cfg, cfg.km_min, op.cell_to_edge(kh_ic, grid) * cfg.turb_prandtl)
+    km_ic = _max(cfg, cfg.km_min, kh_ic * cfg.turb_prandtl)
+    return LesViscosity(km_c, km_iv, km_ie, km_ic, kh_ic)
 
 
 def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, km_ic,
@@ -287,11 +346,11 @@ def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, 
     """``diffuse_tke`` (:3189): diffusion tendency of the half-level TKE [m^2/s^3] on the interior
     half levels."""
     inv_dual, inv_pr, _, tan = _edge_columns(grid)
-    km_c = fmax_gf10(cfg.km_min, 0.5 * (km_ic[:, 1:-1] + km_ic[:, 2:]))
+    km_c = _max(cfg, cfg.km_min, 0.5 * (km_ic[:, 1:-1] + km_ic[:, 2:]))
     # level 1 is never set and stays 0 (:147); so does level nlev+1 at edges (RULES.md P4)
     km_c = jnp.concatenate([jnp.zeros_like(km_c[:, :1]), km_c], axis=1)
     km_e = op.cell_to_edge(km_c, grid)
-    km_e = fmax_gf10(jnp.concatenate([km_e, jnp.zeros_like(km_e[:, :1])], axis=1), cfg.km_min)
+    km_e = _max(cfg, jnp.concatenate([km_e, jnp.zeros_like(km_e[:, :1])], axis=1), cfg.km_min)
     var = jnp.concatenate([tke_full, tke_below[:, None]], axis=1)              # RULES.md P3
     var_v = op.cell_to_vertex(tke_full, grid)
     var_v = jnp.concatenate([var_v, var_v[:, -1:]], axis=1)
@@ -337,32 +396,33 @@ def prognostic_tke(cfg: IconLesMetricConfig, dt, st: LesState, shear, theta_v, d
     adv = full_to_half(st.ddt_tke_adv, m.wgtfac_c, m.wgtfacq_c, m.wgtfacq1_c)[:, 1:-1]
     dzh = m.ddqz_z_half
     dthvdz = (thv[:, :-2] - thv[:, 2:]) / (dzh[:, 1:-1] + dzh[:, 2:])
-    ddt = st.km_ic[:, 1:-1] * shear
-    ddt = ddt - st.kh_ic[:, 1:-1] * _GRAV * dthvdz / thv[:, 1:-1]
-    # mixing length (:1064-1079)
+    production = st.km_ic[:, 1:-1] * shear
+    buoyancy = st.kh_ic[:, 1:-1] * _GRAV * dthvdz / thv[:, 1:-1]
+    # mixing length (:1064-1079).  ICON's MIN(l_grid, l_stable, cap) and MIN(l_grid, cap), with the
+    # part that depends on the grid only taken first
     l_grid = _pow(dzh[:, 1:-1] * grid.cell_area[:, None], _THIRD_ICON)
+    cap = cfg.surface_length_coeff * dzh[:, -2]
+    l_grid = l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))
+    # C1 across dthvdz = 0 without a width: l_stable -> inf there and the MIN lets go, or e = 0
     stable = dthvdz > 0.0
     n2 = jnp.where(stable, _GRAV * dthvdz / thv[:, 1:-1], 1.0)
-    l_stable = jnp.where(
-        stable, cfg.stable_length_coeff * jnp.sqrt(e / n2) + _STABLE_LENGTH_FLOOR, l_grid)
-    mixlen = fmin_gf10(l_grid, l_stable)
-    cap = cfg.surface_length_coeff * dzh[:, -2]
-    mixlen = mixlen.at[:, -1].set(fmin_gf10(mixlen[:, -1], cap))
-    l_grid = l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))
+    l_stable = cfg.stable_length_coeff * sqrt0(e / n2) + _STABLE_LENGTH_FLOOR
+    mixlen = jnp.where(stable, _min(cfg, l_grid, l_stable), l_grid)
     ratio = mixlen / l_grid
-    ddt = ddt - (cfg.c_eps_0 + cfg.c_eps_1 * ratio) * e * jnp.sqrt(e) / mixlen
-    new = e + dt * (adv + ddt + diff_tke)
-    new = _extend(jnp.where(new < 0.0, _TKE_RESET * e, new))
+    dissipation = (cfg.c_eps_0 + cfg.c_eps_1 * ratio) * e * sqrt0(e) / mixlen
+    new = e + dt * (adv + (production - buoyancy - dissipation) + diff_tke)
+    new = _extend(_reset_negative(
+        cfg, new, e, *(dt * x for x in (adv, production, buoyancy, dissipation, diff_tke))))
 
-    km = cfg.c_k * mixlen * jnp.sqrt(e)
+    km = cfg.c_k * mixlen * sqrt0(e)
     kh = (1.0 + 2.0 * ratio) * km
     km, kh = (_pad(x, cfg.km_min, x[:, -1]) for x in (km, kh))
     visc = LesViscosity(
-        km_c=fmax_gf10(cfg.km_min, 0.5 * (km[:, :-1] + km[:, 1:])),
-        km_iv=fmax_gf10(op.cell_to_vertex(km, grid), cfg.km_min),
-        km_ie=fmax_gf10(op.cell_to_edge(km, grid), cfg.km_min),
-        km_ic=fmax_gf10(km, cfg.km_min), kh_ic=kh,
-        kh_ie=fmax_gf10(op.cell_to_edge(kh, grid), cfg.km_min))
+        km_c=_max(cfg, cfg.km_min, 0.5 * (km[:, :-1] + km[:, 1:])),
+        km_iv=_floor_below_top(cfg, op.cell_to_vertex(km, grid)),
+        km_ie=_floor_below_top(cfg, op.cell_to_edge(km, grid)),
+        km_ic=_floor_below_top(cfg, km), kh_ic=kh,
+        kh_ie=_floor_below_top(cfg, op.cell_to_edge(kh, grid)))
     return visc, new, 0.5 * (new[:, :-1] + new[:, 1:])
 
 
@@ -662,8 +722,10 @@ def les_metric_step(cfg: IconLesMetricConfig, dt, st: LesState, m: LesMetrics, g
                                rho_ic, st.km_ic, m, grid)
         visc, tke_new, tke_full_new = prognostic_tke(cfg, dt, st, mech, theta_v, diff_tke, m, grid)
         out.update(diff_tke=diff_tke, tke_new=tke_new, tke_full_new=tke_full_new)
-        # the wind diffusion reads module arrays that this path never sets (RULES.md P2)
-        winds = winds._replace(vn_ie=jnp.zeros_like(winds.vn_ie), vt_ie=jnp.zeros_like(winds.vt_ie))
+        if cfg.deardorff_edge_winds == "zero":
+            # ICON's wind diffusion reads module arrays that this path never sets (RULES.md P2)
+            winds = winds._replace(vn_ie=jnp.zeros_like(winds.vn_ie),
+                                   vt_ie=jnp.zeros_like(winds.vt_ie))
     out.update({k: v for k, v in visc._asdict().items() if v is not None})
 
     out["vn_new"], out["ddt_u"], out["ddt_v"], uv = diffuse_hori_velocity(

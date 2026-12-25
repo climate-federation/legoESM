@@ -3,7 +3,7 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py [--bank DIR] [--case NAME] [--mutant NAME|all] [--as-shipped]
 
-One call of ``les_metric_step`` per banked case, from the banked inputs; every array the oracle banked after each of
+One call of ``les_metric_step`` per banked case at ``ICON_LES_METRIC_HARD_LIMIT``, from the banked inputs; every array the oracle banked after each of
 ICON's routines is compared, in ICON's call order, so the first line of a failure is the first diverging quantity.
 Bitwise = same shape, dtype and bytes.  Arrays that differ only in the sign of a zero are counted apart (vote B11).
 ``ICON untouched`` items check what the port does not return: ICON left ``mech_prod``/``bruvais`` at the two outer half
@@ -64,7 +64,7 @@ MUTANTS = {
     "tke_solver_order": ("tke_implicit", "diffuse_tke", "thomas_solve(a, b, c, e * (1.0 / dt))",
                          'thomas_solve(a, b, c, e * (1.0 / dt), operation_order="icon_tdma")'),
     "tke_below_ignored": ("tke_explicit", "diffuse_tke", "tke_below[:, None]", "tke_full[:, -1:]"),
-    "tke_reset": ("tke_edges", "prognostic_tke", "jnp.where(new < 0.0, _TKE_RESET * e, new)", "jnp.where(new < 0.0, 0.0, new)"),
+    "tke_reset": ("tke_edges", "_reset_negative", "jnp.where(new < 0.0, low, new)", "jnp.where(new < 0.0, 0.0, new)"),
     "tke_surface_cap": ("tke_implicit", "prognostic_tke", "l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))", "l_grid"),
     "tke_old_viscosity": ("tke_implicit", "les_metric_step", "rho_ic, st.km_ic, m, grid)", "rho_ic, st.kh_ic, m, grid)"),
 }
@@ -89,8 +89,10 @@ def cell_by_cell_sum(x):
     return jnp.asarray(np.add.accumulate(np.asarray(x), axis=0)[-1])
 
 
-def load(bank, case):
-    """``(cfg, dt, state, metrics, grid, profiles or None, inputs, oracle outputs)`` of one banked case."""
+def load(bank, case, widths=les.ICON_LES_METRIC_HARD_LIMIT):
+    """``(cfg, dt, state, metrics, grid, profiles or None, inputs, oracle outputs)`` of one banked case.
+
+    ``widths``: the fields of ``ICON_LES_METRIC_HARD_LIMIT``; the default is ICON's form."""
     g, z = np.load(bank / "grid.npz"), np.load(bank / f"{case}.npz")
     grid = ICONGrid(**{k: jnp.asarray(g[k]) if k in g.files else None for k in ICONGrid._fields})
     st = {k[4:]: z[k].item() for k in z.files if k.startswith("set_")}
@@ -102,7 +104,7 @@ def load(bank, case):
     smag = st["inwp_turb"] == fx.SMAG
     cfg = les.IconLesMetricConfig(
         closure="smagorinsky" if smag else "deardorff", vertical_scheme="explicit" if st["vert_scheme_type"] == fx.EXPLICIT else "implicit",
-        dry=bool(st["dry"]), turb_prandtl=st["turb_prandtl"], km_min=st["km_min"])
+        dry=bool(st["dry"]), turb_prandtl=st["turb_prandtl"], km_min=st["km_min"], **widths)
     fields = {k: jnp.asarray(i[k][:, 0] if k.endswith("fl_s") else i[k]) for k in les.LesState._fields if k in i and k not in TKE_INPUTS}
     if not smag:
         fields.update({k: jnp.asarray(i[v]) for k, v in TKE_INPUTS.items()},
