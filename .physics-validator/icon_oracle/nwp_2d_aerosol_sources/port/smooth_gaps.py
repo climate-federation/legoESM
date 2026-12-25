@@ -3,15 +3,16 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
         python smooth_gaps.py BANKED_DIR OUT.json
 
-``bank``: every switch alone (the others hard), and all together, on the banked cases it can act in: |port - all-hard port|
-of every output, column and species, in the unit of the output (optical depth, m/s, 1; dust emission in ug/m^2/s).
+``bank``: every switch alone (the others hard), and all together, on the banked cases it can act in:
+|port - all-hard port| of every output, column and species, in the unit of the output (optical depth, m/s, 1; dust
+emission in ug/m^2/s).
 ``planted``: columns built so that one switch is at 10, 30, 50, 70, 90 % of the way through its band (:data:`POINTS`),
 through the whole routine: the same difference, all switches smooth, divided by the all-hard value.
 Only non-zero gaps are stored.
 
 Refuses to write if the all-hard port, which runs with XLA's functions here, is not within 1e-12 of compiled ICON (it is
-bitwise ICON with glibc's, compare_port.py); if a column is NaN in one of the two forms only; if the un-jitted port with all
-switches smooth differs from the jitted one in any bit; or if a planted gap does not come from its own switch alone.
+bitwise ICON with glibc's, compare_port.py); if a column is NaN in one of the two forms only; if the un-jitted port with
+all switches smooth differs from the jitted one in any bit; or if a planted gap does not come from its own switch alone.
 Columns with a NaN input are left out (the default lets the NaN through, the test file has them).
 """
 import contextlib
@@ -78,6 +79,7 @@ def without_nan_inputs(fx, ref):
 def bank_gaps(bank):
     table, distance = {}, 0.0
     for case in CASES:
+        jax.clear_caches()                             # else the process runs out of memory maps (a crash in XLA)
         fx, ref = without_nan_inputs(*bank[case])
         with smooth_only(()):
             hard = bank_values(case, fx)
@@ -237,7 +239,7 @@ def main():
     bank, target = map(Path, sys.argv[1:])
     if not jax.config.jax_enable_x64:
         raise SystemExit("run with JAX_ENABLE_X64=1")
-    table = dict(bank=bank_gaps(cp.files(bank)), planted=planted_gaps())
+    table = dict(bank=bank_gaps(cp.files(bank)), planted=planted_gaps(), jit_equals_eager=CASES)
     target.write_text(json.dumps(table, indent=1, allow_nan=False) + "\n")
 
 
