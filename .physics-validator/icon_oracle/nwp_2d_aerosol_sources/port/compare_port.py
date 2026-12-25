@@ -1,7 +1,7 @@
 """JAX port (atmosphere/physics/microphysics/icon_aerosol_2d.py) vs the banked compiled-ICON outputs, bitwise.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
-        python compare_port.py FIXTURE_DIR [--jit | --mutants | --sites] [--shipped]
+        python compare_port.py FIXTURE_DIR [--mutants | --sites | [--jit] [--shipped]]
 
 Default: every banked output array against the port with glibc ``exp`` / ``log`` / ``pow`` (host callbacks); one line
 per fixture file, exit status 4 unless every array has identical bytes.  A NaN counts as equal where ICON has a NaN
@@ -316,7 +316,7 @@ def shipped(bank, wrap):
         w = worst.setdefault(f"{name.split('_')[0]}/{k}", [0, 0.0, 0, "-", 0.0])
         w[0] += int((d > 0.0).sum())
         if rel.max() > w[1]:
-            w[1], w[3] = float(rel.max()), where(name, np.argwhere(rel == rel.max())[0])
+            w[1], w[3] = float(rel.max()), where(name, np.argwhere(rel == rel.max())[0][:a.ndim])
         at_zero = np.nan_to_num(np.where(b == 0.0, d, 0.0))
         w[2] += int((at_zero > 0.0).sum())
         w[4] = max(w[4], float(at_zero.max()))
@@ -337,6 +337,8 @@ def main():
     for flag in ("--jit", "--mutants", "--sites"):
         one.add_argument(flag, action="store_true")
     a = ap.parse_args()
+    if a.shipped and (a.mutants or a.sites):
+        ap.error("--shipped measures the unchanged port")
     if not a.shipped:
         for m in (port, nup):
             m._exp, m._log = glibc_hook("exp", 1), glibc_hook("log", 1)

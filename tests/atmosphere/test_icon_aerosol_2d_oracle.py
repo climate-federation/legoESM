@@ -84,8 +84,8 @@ def test_float32_state_stays_float32(name):
     out = cp.port_outputs(name, _case(name, np.float32), wrap=record)
     kinds = {k: np.asarray(v).dtype for k, v in out.items() if k not in ("idx", "time_weight")}
     assert set(kinds.values()) == {np.dtype(np.float32)}, kinds
-    assert traced and "f32[" in traced[0]
-    assert not re.findall(r"\w+:f64\[\d+[^ ]*", traced[0])
+    assert traced and all("f32[" in t for t in traced)
+    assert not re.findall(r"\w+:f64\[\d+[^ ]*", "\n".join(traced))
 
 
 def test_a_new_date_needs_no_new_compilation():

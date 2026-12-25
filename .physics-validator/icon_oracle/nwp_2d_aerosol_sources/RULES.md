@@ -315,7 +315,7 @@ Round 3, the difference since round 2, on `353a8117cf` (codex job 11942291; GLM)
 | W7 | keep the four controls beyond the voted list (statement order three times, day count after mid-season) | A | A | A | A |
 | W8 | the bank files used by the float32, switch-off and no-recompilation tests | A | A | A | A |
 | W9 | `itype_satpres` is a config field, ICON's default 1; only set 1 is banked here, set 2 by the nwp_util_phys scheme (B: drop it) | A | A | A | A |
-| X1 | an impossible date: hour outside 0-23, minute or second outside 0-59, millisecond outside 0-999, a day the month does not have; no limit on the year (round 2) | A | not answered yet | A, and say that the fields are integers | A |
+| X1 | an impossible date: hour outside 0-23, minute or second outside 0-59, millisecond outside 0-999, a day the month does not have; no limit on the year (round 2) | A | A | A, and say that the fields are integers | A |
 
 UNASKED: none.
 
@@ -336,7 +336,9 @@ Round 1 on `0125a17a85`: GLM SHIP ("No BUG"), codex FIX (job 11942456; "no arith
 | an index outside the tables may differ between eager and jit | GLM | not checked by vote W4; ICON is undefined there |
 
 Round 2 on `9f9b8aef39`, the difference since round 1: codex FIX (job 11942649), three remarks on the tools, settled in `7ee1d0b8f4`: the measurement as shipped crashed on a scalar that is NaN on one side; it said
-nothing useful when every difference is against an ICON zero; the docstring of the float32 test claimed more than it checks (scalars are not looked at). GLM: not answered yet.
+nothing useful when every difference is against an ICON zero; the docstring of the float32 test claimed more than it checks (scalars are not looked at). GLM FIX (request reviewB2_2, on the text of
+`7ee1d0b8f4`), all about the tools: `--shipped` with `--mutants` or `--sites` dropped the control silently (now refused); the float32 test looked at the first traced function only (each case has one; all are looked at now). Two
+remarks did not hold: `np.argwhere` of a scalar gives an empty index, so the listing does not crash, and `calendar.monthrange` accepts year 0 and negative years.
 
 Round 3 on `9f5e9ef9a8`, this file: codex (job 11942683) found the remarks of round 2 settled and the totals in agreement with the logs, and corrected five sentences here that said more than their evidence.
 
