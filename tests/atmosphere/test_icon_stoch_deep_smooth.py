@@ -97,7 +97,7 @@ def test_every_switch_has_a_recorded_gap(switch):
 @pytest.mark.parametrize("width", [1.0, 0.1])
 @pytest.mark.parametrize("mean", [0.1, 1.0, 3.0, 100.0, 400.0])
 def test_average_count_and_average_derivative_are_those_of_a_poisson_count(mean, width):
-    """Over equally spaced uniform numbers.  Variance: mean - c width sum min(P(n), P(n+1)), c = 2 int S (1 - S) over the step."""
+    """Over equally spaced uniform numbers.  Variance: mean - c width sum min(P(n), P(n+1)), c = int S (1 - S) over the step."""
     n = 200_000
     u = (jnp.arange(n) + 0.5) / n
     c, dc = jax.jvp(lambda m: sd.icon_poisson(m, u, width), (jnp.full(n, mean),), (jnp.ones(n),))
@@ -120,9 +120,21 @@ def test_count_without_a_mean_and_its_limits():
     assert np.isnan(sd.icon_poisson(jnp.array([jnp.nan, jnp.inf, -0.951, 1.08e8]), 0.5, 1.0)).all()
 
 
+@pytest.mark.parametrize("diff", [jax.jacfwd, jax.jacrev])
+def test_first_count_of_the_table_has_no_step_below_it(diff):
+    """u = 0 (seed 0) with means whose table starts above 0: ICON's count, the same for a slightly other mean, so the derivative is 0."""
+    mean = jnp.array([301.0, 500.0, 1000.0])
+    count = jax.vmap(lambda m: sd.icon_poisson(m, 0.0, 1.0))
+    np.testing.assert_array_equal(count(mean), sd.icon_poisson(mean, 0.0))
+    np.testing.assert_array_equal(count(mean * (1.0 + 1e-7)), count(mean))
+    assert float(count(mean).min()) >= 1.0
+    np.testing.assert_array_equal(jax.vmap(diff(lambda m: sd.icon_poisson(m, 0.0, 1.0)))(mean), 0.0)
+
+
 @pytest.mark.parametrize("mean", [0.5, 7.0, 310.0])
 def test_count_derivatives(mean):
-    """First and second derivative of the custom rule, in the rising part of a step on either side of ICON's jump."""
+    """First and second derivative of the custom rule, for the first three uniform numbers on either side of ICON's jumps that
+    lie in the rising part of a step."""
     u = np.linspace(0.02, 0.98, 97)
     dc = np.asarray(jax.vmap(jax.grad(lambda m, x: sd.icon_poisson(m, x, 1.0)), (None, 0))(mean, u))
     c = np.asarray(sd.icon_poisson(mean, u, 1.0))
@@ -203,6 +215,20 @@ def test_whole_counts_through_the_smooth_code_are_icons(monkeypatch):
         for k in sg.OUTPUTS:
             np.testing.assert_allclose(soft[case][k][whole], hard[case][k][whole], rtol=1e-9, atol=1e-9, err_msg=f"{case} {k}")
     assert cells > 700
+
+
+def test_cap_sets_in_smoothly(monkeypatch):
+    """Births rising from 4990 to 4992 with 29 deaths: ICON's cap at 5120 numbers takes a whole cloud from each at 4992 births.
+    Between whole counts the default is the mean of the two results: no jump in any output."""
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u, width: mean)
+    births = 4990.0 + jnp.arange(201) / 100.0
+    out = [np.asarray(x) for x in sd.icon_deep_stoch_sde(births, 1, 1.0, 29.0, 29.0, jnp.broadcast_to(U, (201, 5120)), 1.0, DEFAULT._replace(
+        mean_cloud_mass_flux=1.0, mean_cloud_lifetime_s=1.0))]
+    counts = dict(zip(sd.IconStochDeepOutput._fields, out, strict=True))
+    np.testing.assert_array_equal([counts["births"][[0, 100, 200]], counts["deaths"][[0, 100, 200]]], [[4990, 4991, 4991], [29, 29, 28]])
+    for name, x in counts.items():
+        for half in (x[:101], x[100:]):                                                         # linear in each half
+            assert np.abs(np.diff(half)).max() <= 1.01 * abs(half[-1] - half[0]) / 100 + 1e-9, name
 
 
 def test_whole_number_of_clouds():
@@ -322,6 +348,19 @@ def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
         assert all(g.shape == (11, bulk.size) and np.isfinite(g).all() for g in grads)              # each output by itself
         for k, a, b in zip(sd.IconStochDeepOutput._fields, jax.jit(f)(*state), f(*state), strict=True):
             np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
+
+
+def test_derivatives_are_finite_down_to_the_smallest_numbers():
+    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / width^2 of a step
+    and 1 / clouds^2 overflow below 1e-154."""
+    tiny = 10.0 ** -jnp.arange(1.0, 308.0, 3.0)
+    ones = jnp.ones_like(tiny)
+    for diff in (jax.jacfwd, jax.jacrev):
+        count = jax.vmap(diff(lambda m: sd.icon_poisson(m, jnp.array([0.0, 0.3, 1.0 - 2.0 ** -53]), 1.0)))(tiny)
+        assert np.isfinite(count).all()
+        slopes = jax.jit(jax.vmap(diff(lambda x: jnp.stack(sd.icon_deep_stoch_sde(x[0], 1, AREA, x[1] / AREA, x[2], U, 600.0)))))
+        for cell in ((tiny, 0.0, 0.0), (tiny, 3.4, ONE), (5.0 * ONE, tiny, ONE), (5.0 * ONE, tiny, tiny * ONE), (0.0, 3.4, tiny), (tiny, tiny, tiny)):
+            assert np.isfinite(slopes(jnp.stack([x * ones for x in cell], axis=1))).all()
 
 
 def test_uniform_numbers_are_constants():

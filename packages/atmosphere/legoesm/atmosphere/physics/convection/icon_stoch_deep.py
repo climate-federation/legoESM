@@ -4,7 +4,7 @@ ORACLE. ICON release-2026.10-public (7de853356c), compiled with gfortran 10.2 ``
 -ffp-contract=off`` (``.physics-validator/icon_oracle/nwp_stoch_deep_sde``):
 ``src/atm_phy_schemes/mo_stoch_deep.f90`` ``deep_stoch_sde``, the MINSTD generator of
 ``src/atm_phy_schemes/cloud_random_numbers.f90`` and the two Poisson routines of
-``src/shared/mo_random_util.f90``. Line numbers below are in those files. T1 to T15 and G1 to G5
+``src/shared/mo_random_util.f90``. Line numbers below are in those files. T1 to T16 and G1 to G5
 are the translation rules and guards of ``RULES.md`` in that directory.
 
 WHAT IT DOES. The bulk closure gives one deep cloud-base mass flux per cell. This scheme replaces
@@ -44,7 +44,8 @@ differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.js
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it removes the
   flux of less than 0.9 clouds and does not count less than 0.1; the default keeps and counts them.
   A cell with x < 1 clouds is an empty one with the weight 1 - x, whose deaths are drawn from the
-  bulk flux.
+  bulk flux. Given 0.45 clouds and a bulk flux for 24750 in 1e13 m2 (a banked cell), 3270 births,
+  524 deaths and 2738 clouds from ICON's.
 * At a whole number of clouds the result is continuous, but its derivative with respect to the
   cloud number is the slope towards the next or the previous cloud (round-off decides).
 * ``comparison_rel_width`` = 0.01: the flux of less than 0.01 clouds fades to 0 with their number.
@@ -94,6 +95,7 @@ from legoesm.core.smooth import (
     min_rel,
     smooth_round,
     smoothstep_quintic,
+    stable_div,
     validate_smoothing_width,
 )
 
@@ -201,8 +203,8 @@ class IconStochDeepOutput(NamedTuple):
     cloud_number: jax.Array       # [1/m2] new state (pclnum_d)
     cloud_mass_flux: jax.Array    # [kg/m2/s] new state (pclmf_d)
     mass_flux: jax.Array          # [kg/m2/s] perturbed cloud-base mass flux (mfp); 0 where not deep
-    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 where not deep; with whole
-    #                               counts also 0 below 0.1
+    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 where not deep; ICON's
+    #                               cut below 0.1 clouds is applied with whole counts only
     birth_mean: jax.Array         # [-] expected births in the step
     births: jax.Array             # [-] drawn births after the cap
     deaths: jax.Array             # [-] drawn deaths after the cap
@@ -295,9 +297,10 @@ def _poisson_one(mean, u):
     return i, limit, p
 
 
-def _p_below(mean, i, p):
-    """P(N = i - 1) from p = P(N = i)."""
-    return jnp.where(i > 0.0, p * i / jnp.where(i > 0.0, mean, 1.0), 0.0)
+def _p_below(mean, i, limit, p):
+    """P(N = i - 1) from p = P(N = i); 0 at the first count of the table (limit = 0), below which
+    ICON has none.  For a mean above 300 that leaves out a probability below exp(-300)."""
+    return jnp.where(limit > 0.0, p * i / jnp.where(limit > 0.0, mean, 1.0), 0.0)
 
 
 @jax.custom_jvp
@@ -309,7 +312,7 @@ def _count_and_table(mean, u):
 def _count_and_table_jvp(primals, tangents):
     """At a fixed count i: d P(N < i) / d mean = -P(i - 1), d P(i) / d mean = P(i - 1) - P(i)."""
     i, limit, p = _count_and_table(*primals)
-    below = _p_below(primals[0], i, p)
+    below = _p_below(primals[0], i, limit, p)
     d_mean = tangents[0]
     return (i, limit, p), (jnp.zeros_like(i), -below * d_mean, (below - p) * d_mean)
 
@@ -322,10 +325,12 @@ def _smooth_count(mean, u, width):
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
         w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)
-        return jnp.where(w > 0.0, smoothstep_quintic(x / jnp.where(w > 0.0, w, 1.0) + 0.5), 0.0)
+        inside = jnp.abs(x) < 0.5 * w       # divide only here: x / w overflows for w = 1e-310
+        t = stable_div(x, jnp.where(inside, w, 1.0)) + 0.5
+        return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
 
     up = step(u - (limit + p), p, p * mean / (i + 1.0))
-    return i + up - step(limit - u, _p_below(mean, i, p), p)
+    return i + up - step(limit - u, _p_below(mean, i, limit, p), p)
 
 
 def icon_poisson(mean, u, width: float = 0.0):
@@ -334,7 +339,10 @@ def icon_poisson(mean, u, width: float = 0.0):
     ``width = 0``: ICON's whole numbers, constant for the gradient.  ``width`` in (0, 1]: n + r
     clouds, r the smooth step from n to n + 1 around ICON's jump.  Averaged over ``u``, the count is
     ``mean`` and its derivative is 1 for every width; the variance is lower than ``mean``, by
-    0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).
+    0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).  That
+    is so in real numbers: with ICON's generator, whose largest number is 1 - 4.7e-10, every draw
+    and its derivative are 0 for a mean below 3.1e-10.  ``u = 0`` with a mean above 300 gives ICON's
+    count, the start of its table, with the derivative 0.
 
     NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above
     2**31/20 - 1 = 1.0737e8 (G1).  ``u`` is constant for the gradient."""
@@ -421,9 +429,9 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
     at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
     would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
-    overflow (G5), gives NaN, at ``count_width`` > 0 also one with 2**31 - 1 clouds or more and one
-    that is less than one cloud away from these bounds.  The
-    widths of ``config`` are static numbers; its two closure constants may be traced."""
+    overflow (G5), gives NaN; at ``count_width`` > 0 also one with 2**31 - 1 clouds or more, and one
+    less than one cloud below these bounds.  The widths of ``config`` are static numbers; its two
+    closure constants may be traced."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1] if jnp.ndim(u) else 0
     if not _K_MIN <= n_u <= N_STREAMS:
@@ -475,7 +483,7 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
         clouds = number * area
         clouds = jnp.where(jnp.abs(clouds) < _INT4_LIMIT - 1.0, clouds, jnp.nan)    # m + 1 is int32
         some = sw.gt("comparison_rel_width", clouds > 0.0, clouds, 1.0)
-        per_cloud = if_(some, flux, 0.0) / jnp.where(clouds > 0.0, clouds, 1.0)
+        per_cloud = stable_div(if_(some, flux, 0.0), jnp.where(clouds > 0.0, clouds, 1.0))
 
         def step(m):
             number, flux = m * rdxy, m * per_cloud
