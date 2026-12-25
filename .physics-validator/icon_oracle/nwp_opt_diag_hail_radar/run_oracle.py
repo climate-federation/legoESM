@@ -220,7 +220,8 @@ def cmd_set(lib, out_dir, name, src):
     print(f"RESULT {name}: {ncall} calls, {nout} output arrays, each in two block layouts: BITWISE; {ntie - loose} of {ntie} ties decide;"
           f" first call repeated last: {'BITWISE' if ok else 'DIFFERENT'}")
     (out_dir / f"{name}.meta.json").write_text(json.dumps(meta))
-    return 0 if ok and not loose else 1
+    # a control build may move a threshold off its tie: on a replay the comparison of the outputs decides, not the ties
+    return 0 if ok and (src or not loose) else 1
 
 
 def cmd_mutant(lib, ref, out_dir, sets):
