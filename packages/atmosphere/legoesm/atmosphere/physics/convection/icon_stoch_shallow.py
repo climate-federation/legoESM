@@ -41,8 +41,9 @@ alone:
   clouds per cell at a bulk flux of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s) the mean
   flux is 2.5, 8.4, 2.4 and 0.4 % below ICON's, its standard deviation 7 to 14 % lower and the mean
   number of clouds within 2 %. The mean flux is lower because the lifetime depends on the flux per
-  cloud, of which a mean of two cells keeps only one. 0.1 brings it to within 1 % of ICON's, but
-  the derivative of the fed-back state is then lost in noise after 20 to 40 steps.
+  cloud, of which a mean of two cells keeps only one. 0.1 brings it to about 1 % of ICON's, but
+  the derivative of the fed-back state is then much noisier: after 40 steps the mean over 32000
+  cells of 2.5 or 5 km is lost in it.
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it lets none of
   less than 0.9 clouds die, removes their flux and does not count less than 0.1; the default lets
   them die, keeps and counts them, and with ``spinup`` a cell with less than one cloud of each kind
