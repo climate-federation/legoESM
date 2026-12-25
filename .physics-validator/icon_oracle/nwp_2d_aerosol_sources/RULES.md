@@ -180,12 +180,12 @@ top. Not wired to any model. RULE 4: `calc_ustar` and `rel_hum` come from `icon_
 
 "Bitwise" for the port means: identical bytes of every output array, signed zeros included, in float64, with glibc's `exp`, `log`, `pow` in place of XLA's and with
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN counts as equal where ICON has a NaN (vote P11; 14 NaNs of the bank differ in sign or payload). Under this
-condition all 89 arrays of the 32 files are bitwise equal, eager and under jit.
+condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (the tables and the season weights are computed on the host in both).
 
 As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11942675). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11942676). There, three optical depths that are NaN in ICON are numbers: XLA turns land mask times climatology into a selection, so a NaN climatology at a
-sea point does not reach the aerosol (S5).
+8.5e-14 of the optical depth after a driver or the diffusion (job 11942676). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
 `tests/atmosphere/test_icon_aerosol_2d_oracle.py` runs the comparison and the controls.
@@ -200,11 +200,11 @@ Source spans: S = mo_aerosol_sources.f90, T = mo_aerosol_sources_types.f90, U = 
 | S2 | sites in the table above | sweep of the 14 call sites, one swapped at a time: 11 change a file. Not observable, so taken from the disassembly alone: both of `aod_fac` (:672) and the outer MIN of `ccrit_fac` (:675) | another compiler may choose other orders; only a NaN or a signed zero shows it |
 | S3 | S:224, 230 | `dust_*` files (`ustart`) | - |
 | S4 | S:273-274, 378; U:484-492, 527-532, 605, 619, 625-627, 690-699, 704 | control: washout scale (1 ulp) | an XLA pass that regroups products (`algsimp`) |
-| S5 | U:482-486 | `anthro_nan_probe`: NaN climatology at three sea points | XLA's default passes under jit select instead of multiplying: the NaN does not pass (above) |
+| S5 | U:482-486 | `anthro_nan_probe`: NaN climatology at three sea points | with default XLA flags under jit the NaN does not pass (above) |
 | S6 | T:119-134 | `tables`: both land-use sets; ICON's ten constants equal the repo's | a class outside 1..23 or a soil type outside 0..9: ICON reads outside its tables, the port takes an entry of the table (JAX clamps the index or counts from the end). Not checked (vote W4) |
 | S7 | U:608-622, 694-700 | control: tiles in reverse order | - |
 | S8 | S:656-669 | `so4_*`, `anthro_*`; the MIN is a site of the sweep | - |
-| S9 | U:484-536 | controls: nucleation after washout and floor, floor before washout | The order of the three sulphate precursors (:490-492) does not show in the bank: each small term is rounded to the grid of the much larger optical depth, so the sum depends on the order only where it crosses a power of two or a term is an exact tie; adding them in reverse changed no file (job 11942413). The order is read from the source (vote W6) |
+| S9 | U:484-536 | controls: nucleation after washout and floor, floor before washout | The order of the three sulphate precursors (:490-492) does not show in the bank: adding them in reverse changed no file (job 11942413). It is read from the source (vote W6) |
 | S10 | U:687-699 | control: sea salt emitted before the relaxation to the climatology; `seas_edges` has a coastal column in both masks | - |
 | S11 | S:533-557 | controls: true day count before, and after, mid-season | years outside 1900, 2023, 2024 are not banked; January, April, July, October and the months before them have the same length in every year, so no leap day enters |
 | S12 | S:371 | `ssa_*` | - |
@@ -310,7 +310,7 @@ Round 3, the difference since round 2, on `353a8117cf` (codex job 11942291; GLM)
 | W2 | the drivers take the values ICON picks out of larger arrays (B: the full arrays) | A | A | A | A |
 | W3 | missing fire fields or season and a wrong aerosol shape raise (B: no check) | A | A | A, and check the shape of the fire fields | A, with that check |
 | W4 | land-use class or soil type outside the tables: not checked, stated here (B: NaN; C: factor 0) | A | A | A | A |
-| W5 | the two controls of the emission caps change the cap by 1e-9 of its value, because 1 ulp does not show | A | A | A | A |
+| W5 | the two controls of the emission caps change the cap by 1e-9 of its value; 1 ulp of the organic cap changed no file (job 11942413) | A | A | A | A |
 | W6 | the order of the sulphate precursors is recorded as read from the source (B: add a fixture that shows it) | A | A | B: a column with an exact tie would show it | A |
 | W7 | keep the four controls beyond the voted list (statement order three times, day count after mid-season) | A | A | A | A |
 | W8 | the bank files used by the float32, switch-off and no-recompilation tests | A | A | A | A |
@@ -337,6 +337,8 @@ Round 1 on `0125a17a85`: GLM SHIP ("No BUG"), codex FIX (job 11942456; "no arith
 
 Round 2 on `9f9b8aef39`, the difference since round 1: codex FIX (job 11942649), three remarks on the tools, settled in `7ee1d0b8f4`: the measurement as shipped crashed on a scalar that is NaN on one side; it said
 nothing useful when every difference is against an ICON zero; the docstring of the float32 test claimed more than it checks (scalars are not looked at). GLM: not answered yet.
+
+Round 3 on `9f5e9ef9a8`, this file: codex (job 11942683) found the remarks of round 2 settled and the totals in agreement with the logs, and corrected five sentences here that said more than their evidence.
 
 Every test that is not a comparison was run on a copy of the port with its guard removed (job 11942489): 34 of 35 fail; the 35th, an unknown `itype_satpres`, is refused by `icon_nwp_util_phys`, which the
 copy did not touch.
@@ -368,7 +370,7 @@ Next, stage C (smooth default, tests, records):
 2. State-independent: tile, land and open-water masks, tables, switches, season numbers.
 3. A tile outside `tile_mask` can hold anything, plant cover 1 included: its derivative must not reach the sum (`where` after the source).
 4. `__physics_contract__` and `__param_spec__` are missing: `test_physics_contracts` and `test_param_specs` are red for this module until then (job 11942458: 3 failed, 15677 passed; the third is
-   `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main too). A new entry of `param_collector.SPEC_MODULES` goes directly after `legoesm.atmosphere.physics.microphysics.prognostic_aerosol`.
+   `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch). A new entry of `param_collector.SPEC_MODULES` goes directly after `legoesm.atmosphere.physics.microphysics.prognostic_aerosol`.
 5. `MUTANTS` in `compare_port.py` replace pieces of the port's text: a change of those lines needs the same change there (the script stops if a piece is not found exactly once).
 6. The flags in `docs/icon_port/schemes/nwp_2d_aerosol_sources.json` are still false; stage C sets them.
 
