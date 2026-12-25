@@ -85,8 +85,8 @@ and `in_w` have one more level (last = surface). Level, column and parent number
 | `soundings` | 40 x 40, top 30 km | random soundings (seed 41) with ICON's settings: ground at 0 to 3500 m, inversions, storms with graupel and hail, fog, clear air, night, low sun |
 | `alt` | 24 x 30, top 24 km | seed 42 and other settings: IFS saturation coefficients, first moist level at 9 km, limited-area branch, time step 22.5 s, other layers, heights and pressures, `tune_dursun_scaling` 0.9 and 1.1 |
 | `free_random` | 96 x 12, top 16 km | seed 43, wider ranges (ground to 4500 m, 225 to 315 K) and thick layers |
-| `thresholds` | 76 x 16, 750 m layers | a quiet column with ONE change per column, named by its label: limits exactly and one ulp beside them (next table), irradiances inside and outside of both sunshine ramps (not exactly on their edges) (measured sun by the fluxes, clear-sky sun by the elevation), fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched; two groups of four cells in which a dry cell's updraft decides whether the storm beside it keeps its LPI |
-| `calm_wind` | 4 x 16 | no wind, uniform wind, shear along v, wind only above 6000 m: without shear in the layers it reads `compute_field_srh` divides 0 by 0 and returns NaN (three columns). The only case where a non-finite output is allowed, and only in `out_srh` |
+| `thresholds` | 76 x 16, 750 m layers | a quiet column with one test condition per column, named by its label (the storm columns first get condensate and an updraft at one level, then the change under test): limits exactly and one ulp beside them (next table), irradiances inside and outside of both sunshine ramps (not exactly on their edges) (measured sun by the fluxes, clear-sky sun by the elevation), fog, snow at the melting ramp, wind shear of 4, 5 and 6 m/s, pressures on, above and below the levels searched; two groups of four cells in which a dry cell's updraft decides whether the storm beside it keeps its LPI |
+| `calm_wind` | 4 x 16 | no wind, uniform wind, shear along v, wind only above 6000 m: without shear in the layers it reads `compute_field_srh` divides 0 by 0 and returns NaN (three columns). The only case where a computed value may be non-finite, and only in `out_srh` (in every case `out_omega_sub` is NaN at the levels ICON was not asked to write) |
 
 Settings and outputs (one output column per settings row where a table is given; ICON's values: `ICON_SETTINGS` in `fixtures.py`):
 
@@ -103,8 +103,10 @@ Settings and outputs (one output column per settings row where a table is given;
 | `vis` | `set_vis`: six rows (`itune_vis_diag`, `lhave_graupel`, `icpl_rad_reff`, `icalc_reff`); the undoing of the radiation coupling acts in rows 2 to 4 (coupling 1 and `icalc_reff` not 101) |
 | `inv_height`, `low_ent_zone` | `set_kstart_moist` (also used by `lpi` and `ceiling`) |
 
-What the fixtures do not try to be (vote S11): in `thresholds` density, Exner pressure and potential temperature belong to the quiet column and are not computed again
-after a change of temperature or pressure; time steps and stored durations are not multiples of each other. No routine combines them.
+What the fixtures do not try to be (vote S11): a consistent atmosphere in `thresholds`, or a possible time sequence. A change of temperature or pressure there does not recompute
+density, Exner pressure and potential temperature (the inversion columns set the Exner pressure to 1 on purpose), and time steps and stored durations are not multiples of each other. ICON does
+combine some of them (temperature with Exner pressure in the inversion search, temperature with virtual potential temperature in the visibility, stored durations with the time step), but it takes
+each as a separate input and never derives one from another, so the banked output is ICON's answer to exactly the banked inputs. These columns say nothing about realistic values.
 
 **The LPI and its neighbourhood** (vote Q3). `lpi` comes from the whole ICON routine with a table in which every cell is its own parent,
 its own four children and its only neighbour. The updraft fraction is then 1 where the column has an updraft of at least 0.5 m/s between
@@ -172,7 +174,7 @@ What the Fortran requires. The port has to follow all of them; the audit record 
 | D17 | visibility (:6257-6262): `beta = a_c*C**b_c + a_i*C**b_i + ... + 1.0e-10_wp` | left to right. ICON's comment lists other coefficients (snow 10.36 C^0.7776, graupel 8.0) than its code (snow 10 to 6 C^1.0, graupel 4.0) | the code's values |
 | D18 | `ceiling` variant 2 (:1672-1689) | the overlap factor uses the cover of the level BELOW divided by `MAX(1e-7, cover of this level)`; on the lowest level it is 1; without a base: ground + 16000 m. Variant 1 without a base: height of the top full level | carry the accumulated cover upwards |
 | D19 | `dursun_r` (:5368-5374) is updated only where `dursun_m > 0`, but always cut to 0..100 | `dursun_r` without `dursun_m` reads a null pointer in ICON: not run; the port does not offer it (vote Q10) | return the ratio only together with the maximum |
-| D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0; ice, snow, graupel and (two-moment) the sum graupel + hail are (:1275-1281). A negative sum of cloud and rain water gives NaN. For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
+| D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0; ice, snow, graupel and (two-moment) the sum graupel + hail are (:1275-1281). A negative sum of cloud and rain water gives NaN where `q_solid` is positive (with `q_solid` = 0 the argument is a signed zero). For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
 | D22 | level searches of `wshear` (:5596) and `lapserate` (:5685, :5699) | half-open intervals: `z(jk) <= z < z(jk-1)`, `p(jk-1) < p <= p(jk)`. For a value exactly on an inner level both take the layer ABOVE that level, and the last bits depend on it; at the top full level there is no match and the result is 0 | the same open and closed ends |
 | D23 | sign of `lapserate` (:5718) | `(T(pu) - T(pl)) / (z(pu) - z(pl))`, negative when the air cools with height; ICON's header comment gives only the temperature difference | same sign |
 | D21 | constants | printed by the job: grav 9.80665, rd 287.04, cpd 1004.64, rdv, o_m_rdv, tmelt 273.15 | `constants.*_icon` |
@@ -273,7 +275,9 @@ Choices made while building: asked with the review (prompt `reviewA1_common.md`;
 | S6 | `thresholds` as first built (A) / move the 10 km level into its layer and put clear-sky irradiances inside the narrow ramp (B) | A, then B | A | B | B |
 | S7 | `MAX`/`MIN` operands from a second object compiled with `-g`, instructions checked to be identical (A) / other (B) | A | A | A | A |
 | S8 | bank inputs and final outputs only (A) / other (B) | A | A | A | A |
-@S9@
+| S9 | at least three columns strictly inside every sunshine ramp; the bank has 3, 5, 3, 5 (A) / other number (B) | A | @G9@ | A | A |
+| S10 | settings of `alt` and the time step 360 s of `free_random` as banked (`set_*`) (A) / change (B) | A | @G10@ | A | A |
+| S11 | inconsistent single-field changes and time steps: documented, not changed (A) / change the fixtures (B) | A | @G11@ | A | A |
 
 ## Review record (stage A)
 
@@ -302,7 +306,9 @@ Round 2, commit 857ba79993. codex (job 11942730, `reviewA2_codex.out`): FIX, fou
 layer above it); the `r8` gate compared numbers, now whole arrays bitwise; the count of 0 at the edge holds for a limited area only; the sunshine columns are inside and outside the ramps, not on
 their edges.
 
-@ROUND3@
+Round 3, commit b346691234. codex (job 11942845, `reviewA3_codex.out`): "Four documentation defects. No bank or gate changes required"; all four HELD and corrected in this file: `thresholds` columns with a
+storm change several fields; `out_omega_sub` is NaN outside its levels; ICON does combine the fields of vote S11; negative liquid water gives NaN only where the solid factor is positive.
+@GLM3@
 
 ## OPEN FOR COORDINATOR
 
@@ -311,4 +317,21 @@ their edges.
 
 ## HANDOFF
 
-@HANDOFF@
+Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stage A is done; there is no JAX code, nothing is registered, wired or changed outside this directory, the sbatch file and the scheme's JSON.
+The harness and the bank as they are now ran at commit `dd8ad145ce` (job 11942784, `ORACLE_JOB_DONE`); later commits change this file only.
+
+What there is
+- `banked/`: five cases, 240 columns, 420 arrays, 658 kB; the array names and settings are under "Fixture design".
+- `docs/icon_port/schemes/nwp_opt_diag_wind_thermo.json`: 16 rows, 15 to port, all flags false.
+- Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_edit`, jobs `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_job` (detached). `go.sh "<message>"` in
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_thermo/` commits what is staged, pushes, moves the job tree and submits the oracle job (`NOJOB=1` stops before the job).
+
+Stage B, in this order
+1. `git grep -n icon_esat_water packages`: if `icon_cape_parcel.py` is not on the branch, stop and ask the coordinator to merge main (see above). Do not port the two functions again.
+2. One module with fourteen functions (`hbas_sc` and `htop_sc` share one). The LPI returns the column integral and the updraft flag; a second function takes the fraction. The updraft duration takes the three
+   neighbours' old durations and masks. Compare `lpi` with the integral, `lpi_env` with the integral after the test, using the fraction computed as in `run_oracle.py` `check_lpi`.
+3. Traps, most likely first: D7 (REAL(4) logarithm), D6 (operand order), D4 (`__powidf2`), D8 (22.5 s counts as 22 s), D22 (half-open searches), D10 (equal magnitude keeps the old value), D18, D19.
+4. The comparison needs glibc `sin` and `asin` besides `exp`, `log` and `pow` (rule D5).
+5. The level numbers in the bank are 1-based.
+
+Reviews: see "Review record (stage A)". Open votes: none.
