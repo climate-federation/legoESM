@@ -1,0 +1,280 @@
+"""RULE 5 tests of the smooth default of ICON's stochastic deep convection.
+
+* HARD LIMIT: every width 0 is ICON, bitwise, on the band cells too (test_icon_stoch_deep_oracle.py).
+* GAP: per banked cell, each width field alone at its default and all together against the hard limit, stored in
+  icon_stoch_deep_smooth_gaps.json (port/smooth_gaps.py).
+* GRADIENT: at the default, through every switch of RULES.md.
+* MEANING: averaged over the uniform numbers, the smooth count is a Poisson count, and one step from a whole number of clouds
+  is ICON's expected step, value and derivative; for whole counts and whole numbers of clouds the smooth code is ICON's.
+"""
+import importlib.util
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+from legoesm.atmosphere.physics.convection import icon_stoch_deep as sd
+
+jax.config.update("jax_enable_x64", True)
+
+PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_stoch_deep_sde"
+BANK = PV / "banked" / "fixtures"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(f"nwp_stoch_deep_sde_{name}", PV / "port" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sg, es = _load("smooth_gaps"), _load("ensemble_statistics")
+TABLE = json.loads(Path(__file__).with_name("icon_stoch_deep_smooth_gaps.json").read_text())
+CASES = sg.load(BANK)
+HARD = sd.IconStochDeepConfig(**sd.ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT)
+DEFAULT = sd.IconStochDeepConfig()
+AREA = 2.0 ** 31                                            # m2, as the band cells of the bank
+ONE = DEFAULT.mean_cloud_mass_flux / AREA                   # kg/m2/s, flux of one mean cloud
+U = sd.icon_minstd_uniform(sd.icon_minstd_state(20261224))[1]
+
+
+def test_defaults_and_refused_widths():
+    assert sg.DEFAULT == {"count_width": 1.0, "comparison_rel_width": 0.01, "limiter_rel_width": 0.01, "positive_part_rel_width": 0.01}
+    assert dict.fromkeys(sg.DEFAULT, 0.0) == sd.ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT
+    for name in sg.DEFAULT:
+        for bad in (-0.1, True, float("nan")):
+            with pytest.raises(ValueError, match=name):
+                sd.icon_deep_stoch_sde(0.01, 1, AREA, 0.0, 0.0, U, 600.0, DEFAULT._replace(**{name: bad}))
+    for call in (lambda: sd.icon_poisson(1.0, 0.5, 1.5),
+                 lambda: sd.icon_deep_stoch_sde(0.01, 1, AREA, 0.0, 0.0, U, 600.0, DEFAULT._replace(count_width=1.5))):
+        with pytest.raises(ValueError, match="count_width"):
+            call()
+
+
+# ------------------------------------------------------------------------------------------------------------- gaps
+@pytest.mark.parametrize("arm", sorted(sg.ARMS))
+def test_default_gap_per_cell_is_the_recorded_one(icon_gaps, arm):
+    got = icon_gaps.measure(PV / "port" / "smooth_gaps.py", BANK)[arm]
+    assert got.keys() == TABLE[arm].keys() == CASES.keys()
+    for case, recorded in TABLE[arm].items():
+        assert got[case].keys() == recorded.keys(), case
+        for name, ref in recorded.items():
+            icon_gaps.check(got[case][name], ref, sg.FLOOR)
+
+
+# width field, output: which cells of deep_bands must differ from ICON with this width alone, by (type, clouds, flux / ONE, bulk flux / ONE)
+def _near(x, *values):
+    return np.isclose(np.asarray(x)[:, None], values, rtol=1e-4, atol=0.0).any(axis=1)
+
+
+BANDS = {
+    ("count_width", "clouds present below 0.9: flux kept", "flux"): lambda k, n, f, m: _near(n, 0.003, 0.3, 0.7) & (f > 0),
+    ("count_width", "clouds present below 0.1: counted", "cell_clouds"): lambda k, n, f, m: (k == 1) & _near(n, 0.093, 0.097),
+    ("comparison_rel_width", "no cloud left: flux removed", "flux"): lambda k, n, f, m: _near(n, 0.903, 0.907) & (f > 0),
+    ("comparison_rel_width", "below 0.1 clouds: not counted", "cell_clouds"): lambda k, n, f, m: (k == 1) & _near(n, 0.093, 0.097),
+    ("limiter_rel_width", "floor of the number of clouds", "mean_flux"): lambda k, n, f, m: (k == 1) & (n < 2e-10) & (f > 0),
+    ("positive_part_rel_width", "flux >= 0", "flux"): lambda k, n, f, m: _near(n, 1.0) & _near(f, 0.003, 0.007),
+    ("positive_part_rel_width", "number >= 0", "clouds"): lambda k, n, f, m: _near(n, 0.003, 0.007),
+}
+
+
+@pytest.mark.parametrize("switch", BANDS, ids=lambda s: s[1])
+def test_every_switch_has_a_recorded_gap(switch):
+    """Non-vacuity: every band cell built for a switch moves under its width field alone."""
+    z = CASES["deep_bands"][0]
+    clouds, area = z["in_pclnum"] * z["in_cell_area"], z["in_cell_area"]
+    cells = np.flatnonzero(BANDS[switch](z["in_ktype"], clouds, z["in_pclmf"] / ONE, z["in_mfb"] / ONE))
+    assert (area == AREA).all() and cells.size >= 8
+    recorded = TABLE[switch[0]]["deep_bands"][switch[2]]
+    assert min(recorded.get(str(i), 0.0) for i in cells) > 1e-6
+
+
+# -------------------------------------------------------------------------------------------- the count, one draw
+@pytest.mark.parametrize("width", [1.0, 0.1])
+@pytest.mark.parametrize("mean", [0.1, 1.0, 3.0, 100.0, 400.0])
+def test_average_count_and_average_derivative_are_those_of_a_poisson_count(mean, width):
+    """Over equally spaced uniform numbers.  Variance: mean - c width sum min(P(n), P(n+1)), c = 2 int S (1 - S) over the step."""
+    n = 200_000
+    u = (jnp.arange(n) + 0.5) / n
+    c, dc = jax.jvp(lambda m: sd.icon_poisson(m, u, width), (jnp.full(n, mean),), (jnp.ones(n),))
+    p = np.exp(np.array([k * np.log(mean) - mean - es.math.lgamma(k + 1.0) for k in range(1000)]))
+    np.testing.assert_allclose(c.mean(), mean, rtol=1e-4)
+    np.testing.assert_allclose(dc.mean(), 1.0, rtol=5e-3)
+    np.testing.assert_allclose(c.var(), mean - 0.10823 * width * np.minimum(p[1:], p[:-1]).sum(), rtol=1e-3)
+    assert float(dc.min()) >= 0.0 and np.isfinite(dc).all()
+    icon = sd.icon_poisson(jnp.full(n, mean), u)
+    assert float(jnp.abs(c - icon).max()) <= 0.5 + 1e-9
+    share = float((c != icon).mean())
+    assert 0.2 * width < share / min(mean, 1.0) <= 1.5 * width
+
+
+def test_count_without_a_mean_and_its_limits():
+    u = jnp.array([0.0, 0.3, 1.0 - 2.0 ** -53])
+    np.testing.assert_array_equal(sd.icon_poisson(0.0, u, 1.0), 0.0)
+    np.testing.assert_array_equal(jax.vmap(jax.grad(lambda m, x: sd.icon_poisson(m, x, 1.0)), (None, 0))(0.0, u), 0.0)
+    np.testing.assert_array_equal(sd.icon_poisson(-0.5, u, 1.0), 0.0)
+    assert np.isnan(sd.icon_poisson(jnp.array([jnp.nan, jnp.inf, -0.951, 1.08e8]), 0.5, 1.0)).all()
+
+
+@pytest.mark.parametrize("mean", [0.5, 7.0, 310.0])
+def test_count_derivatives(mean):
+    """First and second derivative of the custom rule, in the rising part of a step on either side of ICON's jump."""
+    u = np.linspace(0.02, 0.98, 97)
+    dc = np.asarray(jax.vmap(jax.grad(lambda m, x: sd.icon_poisson(m, x, 1.0)), (None, 0))(mean, u))
+    c = np.asarray(sd.icon_poisson(mean, u, 1.0))
+    inside = np.flatnonzero((np.abs(c - np.floor(c) - 0.5) < 0.4))
+    for side in (c > np.asarray(sd.icon_poisson(mean, u)), c < np.asarray(sd.icon_poisson(mean, u))):
+        i = [k for k in inside if side[k]][:3]
+        assert i and (dc[i] > 0.0).all()
+        check_grads(lambda m, i=np.array(i): sd.icon_poisson(m, u[i], 1.0), (mean,), order=2, modes=("fwd", "rev"), eps=1e-4 * mean)
+
+
+@pytest.mark.parametrize("width", [1.0, 0.3])
+def test_parts_of_the_count_are_the_poisson_probabilities(width):
+    """n + r clouds are n with the weight 1 - r and n + 1 with the weight r: averaged over the uniform number, each whole number
+    has its Poisson probability, and so has the derivative with respect to the mean."""
+    mean, n = 2.3, 200_000
+    u = (jnp.arange(n) + 0.5) / n
+    k = np.arange(8)
+
+    def share(mean):
+        c = sd.icon_poisson(jnp.full(n, mean), u, width)
+        lo = jnp.floor(c)
+        return jnp.stack([jnp.where(lo == j, 1.0 - (c - lo), 0.0) + jnp.where(lo + 1.0 == j, c - lo, 0.0) for j in k]).mean(axis=1)
+
+    p, dp = jax.jvp(share, (mean,), (1.0,))
+    want = np.exp(-mean) * mean ** k / np.array([es.math.factorial(j) for j in k])
+    np.testing.assert_allclose(p, want, atol=1e-5)
+    np.testing.assert_allclose(dp, np.concatenate([[0.0], want[:-1]]) - want, atol=1e-3)
+
+
+# ------------------------------------------------------------------------------------------------ between whole numbers
+FIELDS = ("cloud_number", "cloud_mass_flux", "births", "deaths", "mass_flux_born", "mass_flux_died", "mean_flux_per_cloud", "death_mean")
+
+
+@pytest.mark.parametrize("cell", [
+    dict(area=2.5e9, clouds=4.0, flux=0.03, bulk=0.03), dict(area=2.5e9, clouds=0.0, flux=0.0, bulk=0.05),
+    dict(area=4.0e8, clouds=0.35, flux=0.02, bulk=0.05), dict(area=1.0e10, clouds=17.6, flux=0.04, bulk=0.06),
+    dict(area=1.0e13, clouds=2000.4, flux=0.005, bulk=0.0495), dict(area=1.0e13, clouds=40000.7, flux=0.09, bulk=0.0009),
+], ids=["whole", "no cloud", "less than one cloud", "17.6 clouds", "cap", "cap, negative births"])
+def test_between_whole_numbers_the_step_is_the_mean_of_icons_steps(cell, monkeypatch):
+    """count_width alone: the eight steps of the hard form (clouds present, births, deaths, each at the two neighbouring whole
+    numbers), weighted here by hand."""
+    area, x, bulk = cell["area"], cell["clouds"], cell["bulk"]
+    draw, u1, u50 = sd.icon_poisson, U[..., 0], U[..., 49]
+
+    def step(clouds, flux, config):
+        return sd.icon_deep_stoch_sde(bulk, 1, area, clouds / area, flux, U, 600.0, config)
+
+    got = step(x, cell["flux"], HARD._replace(count_width=1.0))
+    births = float(draw(got.birth_mean, u1, 1.0))
+    want = dict.fromkeys(FIELDS, 0.0)
+    for m in (np.floor(x), np.floor(x) + 1.0):
+        weight_m, flux = 1.0 - abs(x - m), cell["flux"] * m / x if x else 0.0
+        deaths = float(draw(step(m, flux, HARD).death_mean, u50, 1.0))
+        for b in (np.floor(births), np.floor(births) + 1.0):
+            for d in (np.floor(deaths), np.floor(deaths) + 1.0):
+                monkeypatch.setattr(sd, "icon_poisson", lambda mean, u, width=0.0, b=b, d=d: jnp.where(u == u1, b, d))
+                icon = step(m, flux, HARD)
+                monkeypatch.setattr(sd, "icon_poisson", draw)
+                for k in FIELDS:
+                    want[k] += weight_m * (1.0 - abs(births - b)) * (1.0 - abs(deaths - d)) * float(getattr(icon, k))
+    for k in FIELDS:
+        np.testing.assert_allclose(getattr(got, k), want[k], rtol=1e-9, atol=1e-300, err_msg=k)
+    assert cell["area"] < 1e13 or births + deaths + 100 > 5120
+    np.testing.assert_allclose(got.cell_clouds, got.cloud_number * area, rtol=1e-15)
+
+
+@pytest.mark.parametrize("case", ["deep_mixed", "deep_evolve", "deep_large", "deep_cap", "deep_few_deaths", "deep_seeds", "deep_other_params"])
+def test_whole_counts_through_the_smooth_code_are_icons(case, monkeypatch):
+    """Control: with ICON's whole counts in place of the smooth ones the smooth code gives the hard form up to round-off, in every
+    banked case that starts from whole numbers of clouds."""
+    z, params, u = CASES[case]
+    draw = sd.icon_poisson
+    hard = sg.outputs(z, params, u, sg.HARD)
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u, width=0.0: draw(mean, u))
+    soft = sg.outputs(z, params, u, sg.ARMS["count_width"])
+    for k in sg.OUTPUTS:
+        np.testing.assert_allclose(soft[k], hard[k], rtol=1e-9, atol=1e-9, err_msg=k)
+
+
+def test_whole_number_of_clouds():
+    """Continuous there; the derivative with respect to the number is finite on both sides."""
+    def f(clouds):
+        o = sd.icon_deep_stoch_sde(0.05, 1, 1.0e10, clouds / 1.0e10, 0.03, U, 600.0)
+        return jnp.stack([o.cloud_number * 1.0e10, o.cloud_mass_flux / 0.03, o.deaths])
+
+    below, at, above = (np.asarray(f(3.0 + h)) for h in (-1e-9, 0.0, 1e-9))
+    np.testing.assert_allclose(below, at, rtol=1e-7)
+    np.testing.assert_allclose(above, at, rtol=1e-7)
+    slopes = np.stack([np.asarray(jax.jacfwd(f)(3.0 + h)) for h in (-1e-9, 1e-9)])
+    assert np.isfinite(slopes).all() and (slopes[:, 0] != 0.0).all()
+
+
+def test_more_clouds_than_an_int32_gives_nan():
+    out = sd.icon_deep_stoch_sde(0.0, 1, 1.0, jnp.array([2.2e9, 5.0]), 1.0, jnp.broadcast_to(U, (2, 5120)), 1.0e-3)
+    assert np.isnan(out.cloud_number[0]) and np.isnan(out.cloud_mass_flux[0]) and np.isfinite(out.cloud_number[1])
+
+
+# --------------------------------------------------------------------------------------------------------- gradients
+# switch of RULES.md -> width field, output, cell (clouds, flux / ONE, bulk flux / ONE, time step, type), widths beside the default
+SWITCHES = {
+    "births": ("count_width", "births", dict(clouds=3.4, flux=4.0, bulk=5.0)),
+    "deaths": ("count_width", "deaths", dict(clouds=3.4, flux=4.0, bulk=5.0)),
+    "part of a cloud present": ("count_width", "flux", dict(clouds=0.4, flux=0.5, bulk=1.0)),
+    "cap": ("count_width", "flux", dict(clouds=2000.4, flux=2100.0, bulk=24750.0)),
+    "flux without a cloud": ("comparison_rel_width", "flux", dict(clouds=0.004, flux=0.5, bulk=1.0, dt=1.0)),
+    "flux without a cloud, not deep": ("comparison_rel_width", "flux", dict(clouds=0.004, flux=0.5, bulk=1.0, ktype=2)),
+    "flux >= 0": ("positive_part_rel_width", "flux", dict(clouds=1.4, flux=0.006, bulk=1.0, dt=1.0)),
+    "number >= 0, not deep": ("positive_part_rel_width", "clouds", dict(clouds=0.004, flux=0.5, bulk=1.0, ktype=2)),
+    "floor of the clouds": ("limiter_rel_width", "mean_flux", dict(clouds=0.0, flux=0.0, bulk=1.002e-10, dt=1.0)),
+    # ICON's thresholds of 0.9 and 0.1 clouds exist with whole counts only
+    "0.9 clouds, whole counts": ("comparison_rel_width", "flux", dict(clouds=0.904, flux=0.5, bulk=1.0, dt=1.0, whole=True)),
+    "0.1 clouds, whole counts": ("comparison_rel_width", "cell_clouds", dict(clouds=0.094, flux=0.0, bulk=1.0, dt=1.0, whole=True)),
+}
+
+
+def _relative(output, widths, clouds, flux, bulk, dt=600.0, ktype=1, whole=False):
+    """``f(relative changes of bulk flux, number, flux, area, mean flux and lifetime of a cloud)``."""
+    config = DEFAULT._replace(**widths, **({"count_width": 0.0} if whole else {}))
+    args = jnp.array([bulk * ONE, clouds / AREA, flux * ONE, AREA, config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s])
+
+    def f(d):
+        bulk, number, flux, area, mean_mf, tau = args * (1.0 + d)
+        o = sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, U, dt, config._replace(mean_cloud_mass_flux=mean_mf, mean_cloud_lifetime_s=tau))
+        return dict(clouds=o.cloud_number * area, flux=o.cloud_mass_flux / ONE, cell_clouds=o.cell_clouds, births=o.births, deaths=o.deaths,
+                    mean_flux=o.mean_flux_per_cloud / DEFAULT.mean_cloud_mass_flux)[output]
+    return f
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_gradient_through_every_switch(switch):
+    field, output, cell = SWITCHES[switch]
+    f, zero = _relative(output, {}, **cell), jnp.zeros(6)
+    check_grads(jax.jit(f), (zero,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-5)
+    grad, without = (np.asarray(jax.grad(g)(zero)) for g in (f, _relative(output, {field: 0.0}, **cell)))
+    assert np.isfinite(grad).all() and np.abs(grad).max() > 0.0
+    assert np.abs(grad - without).max() > 1e-3 * np.abs(grad).max()        # the band itself carries derivative
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_default_gradient_is_finite_and_jit_equals_eager(case):
+    z, params, u = CASES[case]
+    state = tuple(jnp.asarray(z[k]) for k in ("in_mfb", "in_pclnum", "in_pclmf", "in_cell_area"))
+    config = DEFAULT._replace(mean_cloud_mass_flux=params[0], mean_cloud_lifetime_s=params[1])
+
+    def f(bulk, number, flux, area):
+        return sd.icon_deep_stoch_sde(bulk, z["in_ktype"], area, number, flux, u, float(z["in_ptsphy"]), config)
+
+    grads = jax.jit(jax.grad(lambda *a: sum(x.sum() for x in f(*a)), argnums=(0, 1, 2, 3)))(*state)
+    assert all(np.isfinite(g).all() for g in grads)
+    for k, a, b in zip(sd.IconStochDeepOutput._fields, jax.jit(f)(*state), f(*state), strict=True):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
+
+
+def test_uniform_numbers_are_constants():
+    g = jax.grad(lambda u: sd.icon_deep_stoch_sde(0.05, 1, 1.0e10, 3.4e-10, 0.03, u, 600.0).cloud_mass_flux)(U)
+    np.testing.assert_array_equal(g, 0.0)

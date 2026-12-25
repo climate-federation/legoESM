@@ -34,8 +34,8 @@ def _compare(*args, flags=XLA):
 def test_hard_form_bitwise():
     r = _compare()
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    # 12 deep cases twice (one without a deep cell), 20 generator cases x 3, 3 Poisson cases
-    assert "35 cases, 179 arrays compared, 179 BITWISE, 0 differ, 0 wrong" in r.stdout, r.stdout[-2000:]
+    # 13 deep cases twice (one without a deep cell), 20 generator cases x 3, 3 Poisson cases
+    assert "36 cases, 189 arrays compared, 189 BITWISE, 0 differ, 0 wrong" in r.stdout, r.stdout[-2000:]
     assert "9 cells outside the range" in r.stdout and "two diagnostics of 26 cells with a subnormal flux" in r.stdout
 
 
