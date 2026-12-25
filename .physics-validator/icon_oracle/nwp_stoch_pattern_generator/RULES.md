@@ -413,6 +413,7 @@ Round 2, codex at 74ab25b46b (job 11944469): FIX for two sentences ("I found no 
 others are negligible. Both corrected.
 Round 3 at 54dd624dc8, texts only: codex (job 11944895) FIX, one sentence: the HANDOFF said "codex and GLM SHIP" for stage C before that was so; it now points to this record. "No implementation bug found." GLM: FIX for the same sentence, and it asked where the votes of codex on D4 and D5 come from: from round 2 (said in the table now).
 Round 4 at 71367c0fdf, this record and the HANDOFF only: GLM SHIP; codex (job 11945109) FIX, one sentence: it named a file with the verdicts of round 4 that did not exist yet; the sentence is gone. "No code or test defect found."
+Round 5 at 9cc53db1aa: codex (job 11945193) SHIP, GLM SHIP. After it only this line changed.
 
 ## HANDOFF
 
