@@ -34,16 +34,15 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 differences on the banked cells (tests/atmosphere/icon_stoch_shallow_smooth_gaps.json) of each width
 alone:
 
-* ``count_width`` = 0.1. One draw from whole numbers of clouds, below the cap: births and deaths up
-  to 0.5 clouds from ICON's, the number of clouds up to 0.75, the flux up to 6.3 times that of a
-  mean passive cloud (a cell with 40 active and 50 passive clouds); in a spin-up 0.41 clouds with
-  their flux.  With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
-  of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s, all widths) the mean flux is 1.0 % below
-  ICON's at 2 clouds and within 0.4 % elsewhere, its standard deviation is 1 to 2 % lower, and the
-  mean number of clouds is 3 % higher at 0.3 clouds and within 0.3 % elsewhere. ``count_width`` = 1,
-  the default of ``icon_stoch_deep``, gives a quieter derivative, but here a mean flux 8 % too low
-  at 2 clouds: the lifetime depends on the flux per cloud, of which a mean of two cells keeps only
-  one.
+* ``count_width`` = 1. One draw from whole numbers of clouds, below the cap: births and deaths up to
+  0.5 clouds from ICON's, the number of clouds of a kind up to 0.98, the flux up to 16 times that of
+  a mean passive cloud (a cell with 40 active and 50 passive clouds); in a spin-up 0.7 clouds and a
+  flux of 1.5; behind the cap 1.3 clouds. With the state fed back (0.3, 2, 8 and 32 expected active
+  clouds per cell at a bulk flux of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s) the mean
+  flux is 2.5, 8.4, 2.4 and 0.4 % below ICON's, its standard deviation 7 to 14 % lower and the mean
+  number of clouds within 2 %. The mean flux is lower because the lifetime depends on the flux per
+  cloud, of which a mean of two cells keeps only one. 0.1 brings it to within 1 % of ICON's, but
+  the derivative of the fed-back state is then lost in noise after 20 to 40 steps.
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it lets none of
   less than 0.9 clouds die, removes their flux and does not count less than 0.1; the default lets
   them die, keeps and counts them, and with ``spinup`` a cell with less than one cloud of each kind
@@ -62,7 +61,8 @@ alone:
   it lower.
 
 The derivative with respect to an expected count has the mean 1, but it comes from the draws that
-fall into a step: at an expected count of 3 from 8 % of them (rms 4.5).
+fall into a step: at an expected count of 3 from 78 % of them (rms 1.4; at ``count_width`` 0.1 from
+8 %, rms 4.5).
 
 HARD FORM. With every width 0 this is ICON's arithmetic and evaluation order, bitwise equal to the
 compiled routine on the banked fixtures when ``exp`` / ``log`` / ``pow`` / ``tgamma`` are glibc's

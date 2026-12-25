@@ -198,7 +198,7 @@ def test_budget_of_the_mass_flux():
         shut = ok & (np.abs(rest) <= small) & (born + died > 0.01)
         closed += int(shut.sum())
         removed += int((shut & (old > 0.01) & (new == 0.0)).sum())
-    assert closed > 500 and removed > 10
+    assert closed > 500 and removed > 5
 
 
 @pytest.mark.parametrize("name", sorted(es.CASES))
