@@ -45,6 +45,50 @@ from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
 from legoesm.core.smooth import min_rel, positive_part_rel, step_rel, validate_smoothing_width
 
+__physics_contract__ = {
+    "summary": (
+        "ICON upper atmosphere: non-LTE infrared cooling by CO2 (15 um) and O3 (9.6 um) above about 65 km, "
+        "near-infrared heating by CO2 in sunlit columns above about 19 km (Fomichev)."
+    ),
+    "inputs": {
+        "pres": "Pa (full levels, index 0 = model top)", "temp": "K",
+        "vmr_co2/vmr_o3/vmr_o2/vmr_o/vmr_n2": "mol/mol", "co2_column": "molecules/cm^2 (CO2 above the level)",
+        "mol_weight": "g/mol", "cp": "J/kg/K", "cos_zenith": "1", "sunlit": "bool (optional)",
+    },
+    "outputs": {
+        "dtdt": "K/s (positive = warming)",
+        "lw_factor": "1 (factor for the heating rate of the standard long-wave scheme, 0 to 1)",
+    },
+    "sign_convention": (
+        "Heating rates are positive when they warm. Pressure increases with the level index; inside the module "
+        "columns run from the bottom up and x = ln(1000 hPa / p) increases upward."
+    ),
+    "conserves": ["none"],      # a radiative source: cooling to space leaves the column
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10 (7de853356c) src/upatmo/physics/mo_upatmo_phy_nlte.f90: V. Fomichev (1998), rewritten "
+        "for ECHAM5 by M. Giorgetta and for ICON by G. Zhou."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_upatmo_nlte_oracle.py: hard limit bitwise equal to compiled ICON on every banked "
+        "fixture; a dark column that ends below x = 9.25 is not heated. test_icon_upatmo_nlte_smooth.py: recorded "
+        "gaps, continuity where ICON jumps, gradients."
+    ),
+}
+
+__param_spec__ = {
+    "IconNlteConfig": {
+        "scheme_key": "atm.radiation.IconNlteConfig",
+        "params": {},
+        "excluded": {
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MIN and MAX",
+            "nir_end_width": "numerics: RULE 5 smoothing width, 0 = ICON's jump",
+            "top_width": "numerics: RULE 5 smoothing width, 0 = ICON's jump",
+            "cos_zenith_width": "numerics: RULE 5 smoothing width, 0 = ICON's day / night test",
+        },
+    },
+}
+
 # Arrays of the compiled ICON module, byte for byte (port/extract_tables.py of the records)
 ICON_NLTE_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_upatmo_nlte.npz")
 _CO2_BASES = (150, 360, 540, 720)       # in the names of the tables [ppm]; the amounts themselves: co2bas [mol/mol]
