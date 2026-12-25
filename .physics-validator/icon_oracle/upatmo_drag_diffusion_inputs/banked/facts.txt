@@ -1,0 +1,39 @@
+  factors per gas (vmr2mmr, mmr2vmr, mass2mol): o3 1.65682 0.603564 1.25466e+22; o2 1.10455 0.905346 1.88199e+22; o 0.552275 1.81069 3.76398e+22; co2 1.51919 0.658245 1.36833e+22; no 1.03577 0.965469 2.00697e+22; n2 0.96698 1.03415 2.14974e+22
+  coupling factors [1.0, 1.4000000000000001, 1.4000000000000001]
+RESULT facts iondrag: |kinetic energy change + heat| <= 2.2e-16 of the largest change
+  iondrag, 0 to 20 km: median |du/dt| 3.23e+03 m/s/day, median Joule heating 66.5 K/day, largest |du/dt| 7.58e-02 m/s2
+  iondrag, 20 to 30 km: median |du/dt| 2.31e+03 m/s/day, median Joule heating 50 K/day, largest |du/dt| 8.96e-02 m/s2
+  iondrag, 30 to 50 km: median |du/dt| 7.04e-08 m/s/day, median Joule heating 7.25e-19 K/day, largest |du/dt| 7.82e-07 m/s2
+  iondrag, 60 to 80 km: median |du/dt| 6.09e-09 m/s/day, median Joule heating 3.97e-11 K/day, largest |du/dt| 2.13e-11 m/s2
+  iondrag, 80 to 120 km: median |du/dt| 0.0153 m/s/day, median Joule heating 0.000326 K/day, largest |du/dt| 1.60e-03 m/s2
+  iondrag, 120 to 160 km: median |du/dt| 277 m/s/day, median Joule heating 34.8 K/day, largest |du/dt| 8.16e-03 m/s2
+  iondrag, 160 to 250 km: median |du/dt| 612 m/s/day, median Joule heating 75.6 K/day, largest |du/dt| 2.87e-02 m/s2
+  iondrag, 250 to 420 km: median |du/dt| 1.85e+03 m/s/day, median Joule heating 222 K/day, largest |du/dt| 4.19e-02 m/s2
+  F3 at q = 0.04 the second humidity factor lowers the Joule heating by 3.3 %, at q = 1e-5 by 8.6e-04 %
+  F1 range (1, 0): iondrag changes the top layer in 8 of 8 columns; vdf_mol and fric_heat change nothing: True, True
+  F2 at pgeom1 = 55 km * grav: 27 of 27 wind tendencies are NaN
+  F7 purely zonal wind, 65 to 500 km: the meridional tendency has the sign of the Coriolis tendency (-lat * u) in 10 of 10 cells
+RESULT facts vdf_mol 300s: column sum of (layer mass x tendency) <= 5.7e-10 of the sum of absolute values
+RESULT facts vdf_mol 60s: column sum of (layer mass x tendency) <= 4.3e-09 of the sum of absolute values
+RESULT facts vdf_mol 1800s: column sum of (layer mass x tendency) <= 1.0e-10 of the sum of absolute values
+  1e-07 to 1e-05 Pa: median |dT/dt| by molecular diffusion 4.64e+03 K/day, by friction 3.85e+03, the heat-diffusion option adds 26.8
+  1e-05 to 0.001 Pa: median |dT/dt| by molecular diffusion 1.73e+03 K/day, by friction 123, the heat-diffusion option adds 343
+  0.001 to 0.1 Pa: median |dT/dt| by molecular diffusion 1.58 K/day, by friction 0.205, the heat-diffusion option adds 0.229
+  0.1 to 30 Pa: median |dT/dt| by molecular diffusion 0.0114 K/day, by friction 0.000977, the heat-diffusion option adds 4.4e-05
+  F6 qv_update row 0 (conserving): column vapour 3.847e-06 kg/m2, clipped change +7.468e-15, change ICON makes +1.494e-14 = 2.000000 times, +0.000 % of the column
+  F6 qv_update row 1 (one layer clipped): column vapour 3.379e-06 kg/m2, clipped change +2.552e-07, change ICON makes +5.104e-07 = 2.000000 times, +15.102 % of the column
+  F6 qv_update row 2 (not conserving): column vapour 3.182e-06 kg/m2, clipped change +3.182e-07, change ICON makes +6.364e-07 = 2.000000 times, +20.000 % of the column
+  F6 qv_update row 3 (not conserving and clipped): column vapour 4.250e-06 kg/m2, clipped change -2.915e-06, change ICON makes -5.830e-06 = 2.000000 times, -137.188 % of the column
+  F6 qv_update row 4 (dry): column vapour 0.000e+00 kg/m2, clipped change +0.000e+00, change ICON makes +0.000e+00
+  F6 qv_update row 5 (dry and moistened): column vapour 0.000e+00 kg/m2, clipped change +1.658e-10, change ICON makes +1.658e-10
+  F6 qv_update row 6 (below the floor): column vapour 2.926e-16 kg/m2, clipped change +1.454e-07, change ICON makes +1.456e-07
+  F6 qv_update row 7 (all removed): column vapour 3.765e-06 kg/m2, clipped change -3.765e-06, change ICON makes -7.531e-06 = 2.000000 times, -200.000 % of the column
+  F6 qv_update row 8 (edge): column vapour 8.393e-06 kg/m2, clipped change -1.264e-14, change ICON makes -2.529e-14 = 2.000000 times, -0.000 % of the column
+  F6 qv_update row 9 (edge): column vapour 3.623e-06 kg/m2, clipped change +2.035e-15, change ICON makes +4.069e-15
+  F6 qv_update row 10 (random): column vapour 3.760e-06 kg/m2, clipped change -1.086e-14, change ICON makes -2.171e-14 = 2.000000 times, -0.000 % of the column
+  F6 qv_update row 11 (random): column vapour 8.070e-06 kg/m2, clipped change +8.878e-15, change ICON makes +1.776e-14 = 2.000000 times, +0.000 % of the column
+RESULT facts qv_update: the column changes by 2.000000000 to 2.000000000 times the clipped change (rows 1 to 3); smallest new qv -1.986e-06
+  census qv_update (mv against -dmv, below / at / above): 15 / 31 / 134; columns with total below 2.22e-13: 3 of 12
+  census efficiency ramp: 13 cells at or below 70 km, 54 inside, 18 at or above 80 km
+  census N2 as the rest: 60 negative, 0 zero, 1020 positive cells
+RESULT facts: CLOSED
