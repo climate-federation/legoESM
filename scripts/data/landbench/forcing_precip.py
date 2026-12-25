@@ -66,6 +66,8 @@ def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
         a, at = g["total_precipitation"], g["total_precipitation"].attrs
         if not np.isclose(at["scale_factor"] * 1000, UNIT_MM, rtol=1e-9):
             raise ValueError(f"{path}: total_precipitation step {at['scale_factor']} m is not {UNIT_MM} mm")
+        if a.fill_value != at["_FillValue"]:
+            raise ValueError(f"{path}: a lost chunk would read as {a.fill_value}, not as missing")
         t = ed.store_times(g)
         have = want[(want >= t[0]) & (want <= t[-1])]
         if len(have):
@@ -110,19 +112,19 @@ def load_hourly(first, last, cells=slice(None), store=STORE):
 def mswep_weights(cell_index, root=MSWEP):
     """Source indices and weights (cell, k) of the conservative MSWEP -> ERA5 regrid, land cells only."""
     from legoesm.grids.regridding import conservative_latlon_regrid_weights
-    with netCDF4.Dataset(_mswep_path(root, pd.Timestamp(PERIOD[0]))) as d:
+    with netCDF4.Dataset(mswep_path(root, pd.Timestamp(PERIOD[0]))) as d:
         lat, lon = (np.round(np.asarray(d[k][:], np.float64), 2) for k in ("lat", "lon"))
     r = conservative_latlon_regrid_weights(lat, lon, ERA5_LAT, ERA5_LON)
     return np.asarray(r.src_indices)[cell_index], np.asarray(r.weights)[cell_index], lat, lon
 
 
-def _mswep_path(root, day):
+def mswep_path(root, day):
     return f"{root}/{day:%Y}/{day:%Y_%m_%d}.nc"
 
 
 def mswep_day(day, w, root=MSWEP) -> np.ndarray:
     """MSWEP day total [mm] on the land cells; w = the arrays of `mswep_weights`."""
-    path = _mswep_path(root, day)
+    path = mswep_path(root, day)
     with netCDF4.Dataset(path) as d:
         v, t = d["precipitation"], d["time"]
         if v.units != "mm s-1" or v.dimensions != ("time", "lat", "lon") or v.shape[0] != 1:

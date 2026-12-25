@@ -22,14 +22,14 @@ _NORTH = (_S[:, 0] - _S[:, 1]) / (_S[:, 0] - _S[:, 2])
 FIELD = 1 + 10 * (np.array([50, 75, 90]) - _NORTH) + np.array([279.5, 69.5, 179.5]) / 100
 
 
-def era5_store(path, times, units, fill_at=None):
+def era5_store(path, times, units, fill_at=None, fill=-32768):
     """units: (hour, cell) rain in 0.005 mm, packed like the real store."""
     xr.Dataset(coords={"time": times, "lat": ("cell", 90 - 0.25 * (CELLS // 1440)), "lon": ("cell", 0.25 * (CELLS % 1440)),
                        "cell_index": ("cell", CELLS)}).to_zarr(path, mode="w", consolidated=False)
     codes = (np.asarray(units) - 32760).astype(np.int16)
     if fill_at is not None:
         codes[fill_at] = -32768
-    zarr.open_group(path).create_array("total_precipitation", data=codes, dimension_names=("time", "cell"), attributes={
+    zarr.open_group(path).create_array("total_precipitation", data=codes, dimension_names=("time", "cell"), fill_value=fill, attributes={
         "scale_factor": 5e-6, "add_offset": 0.1638, "_FillValue": -32768})
 
 
@@ -180,3 +180,14 @@ def test_mswep_day_rejects_a_wrong_file(world):
         f["time"].units = "days since 2020-12-29"
     with pytest.raises(ValueError, match="time stamp"):
         fp.mswep_day(d, w, fp.MSWEP)
+
+
+def test_lost_era5_chunk_is_not_rain(world):
+    t = pd.date_range(DAYS[0], periods=48, freq="h")
+    for fill, match in ((-32768, "missing rain"), (0, "lost chunk")):
+        era5_store(world / "era5.zarr", t, np.zeros((48, 3), int), fill=fill)
+        for c in (world / "era5.zarr/total_precipitation/c").rglob("*"):
+            if c.is_file():
+                c.unlink()
+        with pytest.raises(ValueError, match=match):
+            fp.era5_units(DAYS[:1])
