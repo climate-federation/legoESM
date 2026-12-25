@@ -15,7 +15,7 @@ CELLS = np.array([200 * 1440 + 400, 360 * 1440, 360 * 1440 + 720, 0])  # 40N 100
 DAY = pd.Timestamp("2010-07-10")
 
 
-def write(raw, day, x, flag, stamp=None, units="m3 m-3"):
+def write(raw, day, x, flag, stamp=None, units="m3 m-3", dims=("time", "lat", "lon")):
     p = pathlib.Path(raw) / f"{day:%Y}"
     p.mkdir(parents=True, exist_ok=True)
     with netCDF4.Dataset(p / sm.NAME.format(day), "w") as d:
@@ -26,7 +26,7 @@ def write(raw, day, x, flag, stamp=None, units="m3 m-3"):
         v = d.createVariable("sm", "f4", ("time", "lat", "lon"), fill_value=-9999.0)
         v.units, v.valid_range = units, np.array([0, 1], "f4")
         v[:] = np.ma.masked_invalid(x)[None]
-        d.createVariable("flag", "i2", ("time", "lat", "lon"), fill_value=-9999)[:] = flag[None]
+        d.createVariable("flag", "i2", dims, fill_value=-9999)[:] = flag if len(dims) == 2 else flag[None]
 
 
 def field():
@@ -50,8 +50,10 @@ def test_poleward_half_counts_as_half():
     for rows, keep in (((199,), [True, False, False]), ((200,), [True, False, False]), ((519,), [False, True, False]), ((520,), [False, True, False]), ((0,), [False, False, True])):
         y = np.full((720, 1440), np.nan)
         y[list(rows)] = 0.2
+        if rows == (0,):
+            y[0, 720:] = np.nan  # one of the pole's two
         v, cover = sm.to_cells(y.ravel(), idx, w)
-        assert np.isfinite(v).tolist() == keep and np.allclose(v[keep], 0.2) and np.allclose(cover[keep], 1 if rows == (0,) else 0.5, atol=2e-3)
+        assert np.isfinite(v).tolist() == keep and np.allclose(v[keep], 0.2) and np.allclose(cover[keep], 0.5, atol=2e-3)
 
 
 def test_half_of_the_cell_must_be_valid():
@@ -77,7 +79,8 @@ def test_build_and_check(tmp_path, monkeypatch):
     days = pd.date_range(DAY, periods=2)
     write(tmp_path / "raw", days[0], x, flag)
     write(tmp_path / "raw", days[1], x + 0.1, flag * 0)
-    xr.Dataset(coords={"lat": ("cell", 90 - 0.25 * (CELLS // 1440)), "lon": ("cell", 0.25 * (CELLS % 1440)), "cell_index": ("cell", CELLS)}).to_zarr(
+    xr.Dataset(coords={"lat": ("cell", 90 - 0.25 * (CELLS // 1440)), "lon": ("cell", 0.25 * (CELLS % 1440)), "cell_index": ("cell", CELLS)},
+               attrs={"grid_shape": [721, 1440]}).to_zarr(
         tmp_path / "cells.zarr", consolidated=False)
     for k, v in {"CELLS": str(tmp_path / "cells.zarr"), "PERIOD": (str(days[0].date()), str(days[1].date()))}.items():
         monkeypatch.setattr(sm, k, v)
@@ -99,9 +102,14 @@ def test_build_and_check(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="by hand"):
             sm.check(store, n_days=2, n_cells=40)
         g[name][1, 1] = right
-    monkeypatch.setattr(sm, "PERIOD", (str(days[0].date()), str((days[1] + pd.Timedelta(days=1)).date())))
-    with pytest.raises(RuntimeError, match="not those of PERIOD"):
-        sm.check(store)
+    with pytest.raises(ValueError, match="outside"):
+        sm.run_year(store, 2011)
+    order = g["cell_index"][:]
+    g["cell_index"][:] = order[::-1]  # the same cells in another order
+    for f in (sm.check, lambda x: sm.run_year(x, 2010)):
+        with pytest.raises(ValueError, match="does not match"):
+            f(store)
+    g["cell_index"][:] = order
     write(tmp_path / "raw", days[1], x * np.nan, flag)  # a rewrite that dies leaves the day unwritten
     with pytest.raises(ValueError, match="no valid value"):
         sm.run_year(store, 2010)
@@ -110,7 +118,7 @@ def test_build_and_check(tmp_path, monkeypatch):
 
 def test_wrong_files_raise(tmp_path):
     x, flag = field()
-    for kw, y, match in (({"stamp": DAY + pd.Timedelta(days=1)}, x, "time stamp"), ({"units": "%"}, x, "units"), ({}, x + 0.5, "outside 0 .. 1"),
+    for kw, y, match in (({"stamp": DAY + pd.Timedelta(days=1)}, x, "time stamp"), ({"units": "%"}, x, "units"), ({"dims": ("lat", "lon")}, x, "units"), ({}, x + 0.5, "outside 0 .. 1"),
                          ({}, x - 0.1, "outside 0 .. 1"), ({}, x * np.nan, "no valid value")):
         write(tmp_path, DAY, y, flag, **kw)
         with pytest.raises(ValueError, match=match):
