@@ -175,6 +175,8 @@ def test_cell_tracks():
     assert wt.icon_vorticity_ctmax(Z_HALF, vor, 0.02) == 0.02
     rising = jnp.arange(NLEV + 1.0)[::-1]                    # w grows upwards: 0 at the ground, 24 at the top
     assert wt.icon_w_ctmax(Z, rising, 0.0) == 20.0 and wt.icon_w_ctmax(Z, rising, 30.0) == 30.0
+    zeros = (-ONE_HALF).at[jnp.array([10, 12])].set(jnp.array([0.0, -0.0]))      # of two equal maxima ICON keeps the lower one
+    assert jnp.signbit(wt.icon_w_ctmax(Z, zeros, -2.0)) and not jnp.signbit(wt.icon_w_ctmax(Z, zeros[::-1], -2.0))
 
 
 def test_updraft_duration():
