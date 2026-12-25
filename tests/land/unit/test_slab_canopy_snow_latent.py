@@ -64,7 +64,7 @@ def test_each_stream_leaves_its_own_store_at_its_own_latent_heat(step):
     np.testing.assert_allclose(so.L_soil, L_s, rtol=1e-14)
 
     from_snow = (s0.snow_depth.data - s1.snow_depth.data) / DT
-    from_bucket = (s0.W_bucket.data - s1.W_bucket.data) / DT - s1.runoff
+    from_bucket = (s0.W_bucket.data - s1.W_bucket.data) / DT  # no runoff in these cases
     leaf = so.LE_canopy / L_v
     demand = so.LE_soil / L_s - so.condensation + jnp.minimum(leaf, 0.0)
     tol = dict(rtol=0, atol=1e-16)  # kg/m2/s; the fluxes are 1e-6 to 1e-5
@@ -72,8 +72,10 @@ def test_each_stream_leaves_its_own_store_at_its_own_latent_heat(step):
         from_bucket, jnp.minimum(jnp.maximum(leaf, 0.0), s0.W_bucket.data / DT), **tol)
     np.testing.assert_allclose(
         from_snow, jnp.minimum(demand, s0.snow_depth.data / DT), **tol)
-    # the cases really exercise transpiration, leaf dew and the snow limit
+    # the cases really exercise transpiration, dew and the snow limit
     assert float(leaf[SUNNY]) > 1e-7
+    assert float(from_snow[SUNNY]) > float(from_snow[NIGHT]) > 1e-6
+    assert float(so.condensation[HUMID_NIGHT]) > 1e-6
     assert float(leaf[HUMID_NIGHT]) < 0.0 and float(from_snow[HUMID_NIGHT]) < 0.0
     assert float(demand[THIN_SNOW]) > float(from_snow[THIN_SNOW])
     assert float(s1.snow_depth.data[THIN_SNOW]) == 0.0
@@ -82,18 +84,19 @@ def test_each_stream_leaves_its_own_store_at_its_own_latent_heat(step):
     np.testing.assert_allclose(resp.surface_mass_flux, from_snow + from_bucket, **tol)
     np.testing.assert_allclose(resp.lhflx, L_s * from_snow + L_v * from_bucket,
                                rtol=0, atol=1e-9)
-    # column heat: net radiation (less the solver residual) = SH + LH + storage
+    # column heat: net radiation = SH + LH + storage, with a converged solver
+    np.testing.assert_allclose(so.residual_int, 0.0, atol=1e-9)
     cfg = LandConfig()
     stored = cfg.C_soil * cfg.d_soil * (s1.T_soil.data - s0.T_soil.data) / DT
-    np.testing.assert_allclose(so.Rn_int - so.residual_int, resp.shflx + resp.lhflx + stored,
+    np.testing.assert_allclose(so.Rn_int, resp.shflx + resp.lhflx + stored,
                                rtol=0, atol=1e-7)
 
 
 def test_a_dry_bucket_does_not_stop_sublimation(step):
-    s0, s1, _, so = step
-    assert float((s0.snow_depth.data - s1.snow_depth.data)[DRY_BUCKET]) > 0.0
-    # only the leaves still feel the bucket, through the canopy-air humidity
-    np.testing.assert_allclose(so.LE_soil[DRY_BUCKET], so.LE_soil[NIGHT], rtol=0.2)
+    s0, s1, _, _ = step
+    # same weather as NIGHT; the leaves feel the bucket and change the canopy air a little
+    loss = s0.snow_depth.data - s1.snow_depth.data
+    np.testing.assert_allclose(loss[DRY_BUCKET], loss[NIGHT], rtol=1e-3)
 
 
 def test_gradient_through_the_snow_step():
