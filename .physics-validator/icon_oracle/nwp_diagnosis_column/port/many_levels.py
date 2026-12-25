@@ -17,6 +17,12 @@ HARD = DEFAULT._replace(**nd.ICON_NWP_DIAGNOSIS_HARD_LIMIT)
 TM = nd.constants.T_freeze
 
 
+def overlap(n, dz, calib=True):
+    """exp(-dz / decorrelation length) between a layer and the one above; the length shrinks near the ground with the calibration only."""
+    zf = dz * (np.arange(n, 0, -1.0) - 0.5)
+    return np.exp(-dz / (2000.0 * np.where((zf < 3000.0) & calib, (800.0 + 0.4 * zf) * 5e-4, 1.0)))
+
+
 def total_cover(cfg, calib, c, dz, land=0.0):
     """Total cover of the columns ``c`` ``[ncol, nlev]`` on layers of ``dz`` metres; all but the two uppermost levels are low cloud."""
     cfg, (m, n) = cfg._replace(lcalib_clcov=calib), c.shape
@@ -49,8 +55,7 @@ def designed():
 
 def profiles(rng, m, n, dz):
     """Slow ramps, random walks, growth at the rate at which the overlap decays, nearly overcast, scattered layers."""
-    zf, out = dz * (np.arange(n, 0, -1.0) - 0.5), []
-    growth = np.cumsum(dz / (2000.0 * np.where(zf < 3000.0, (800.0 + 0.4 * zf) * 5e-4, 1.0)))
+    out, growth = [], -np.cumsum(np.log(overlap(n, dz)))
     for i in range(m):
         top, slope = rng.uniform(0.02, 1.0), rng.choice([1e-4, 3e-4, 1e-3, 2e-3, 3e-3, 5e-3])
         c = [top - slope * np.arange(n), top - slope * np.arange(n)[::-1], top + np.cumsum(rng.normal(0.0, slope, n)),
@@ -77,9 +82,12 @@ def search(m=4000, n=90, steps=400):
                     g = sign * np.asarray(gap(jnp.asarray(t)))
                     better = (g > best)[:, None]
                     c, best = np.where(better, t, c), np.maximum(best, g)
-                ends.append(sign * best.max())
+                w, e = c[best.argmax()], overlap(n, dz, calib)[1:]
+                ratio = w[:-1] / np.maximum(1e-7, w[1:])
+                ends.append(f"{sign * best.max():+.4f} (ratio of the covers inside the band at {((ratio < e) & (e - ratio < 0.01 * (e + ratio))).sum()} "
+                            f"of {n - 1} pairs of layers)")
             print(f"search, total cover, {n} layers of {dz} m, calibration {calib}: gap of {m} random profiles {g0.min():+.4f} to {g0.max():+.4f}, "
-                  f"after {steps} steps of climbing {ends[0]:+.4f} to {ends[1]:+.4f}")
+                  f"after {steps} steps of climbing {ends[0]} to {ends[1]}")
 
 
 if __name__ == "__main__":

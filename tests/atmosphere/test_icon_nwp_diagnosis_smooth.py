@@ -187,7 +187,8 @@ def test_switch_gradient_at_the_default(call, switch):
 
 @pytest.mark.parametrize("name, args", [
     ("_max", (jnp.array([0.985, 0.997, 1.003, 1.015]) * 1.0e-7, 1.0e-7)), ("_max", (jnp.array([0.985, 0.997, 1.003, 1.015]) * 0.05, 0.05)),
-    ("_min", (jnp.array([0.985, 0.997, 1.003, 1.015]), 1.0)), ("_larger", (jnp.full(4, 0.6), 0.6 * jnp.array([1.003, 1.008, 1.012, 1.025])))])
+    ("_min", (jnp.array([0.985, 0.997, 1.003, 1.015]), 1.0)), ("_larger", (jnp.full(4, 0.6), 0.6 * jnp.array([1.003, 1.008, 1.012, 1.025]))),
+    ("_smaller", (jnp.full(4, 0.6), 0.6 * jnp.array([0.997, 0.992, 0.988, 0.975])))])
 def test_gradient_of_the_limiters_themselves(name, args):
     """Also at the two floors that decide no output (vote S10): places inside, at and outside the band; not the hard form's derivative inside."""
     f = lambda s, cfg=DEFAULT: getattr(nd, name)(nd._switches(cfg), args[0] * (1.0 + s), args[1]) / args[0]  # noqa: E731
@@ -327,20 +328,21 @@ def test_covers_and_depth_stay_between_0_and_1(name):
         assert ((np.asarray(out[k]) >= 0.0) & (np.asarray(out[k]) <= top)).all(), k
 
 
-@pytest.mark.parametrize("top, slope, dz", [(1.0, -0.001, 25.0), (0.9, -0.001, 25.0), (0.5, 0.0, 5.0), (0.6, 0.001, 25.0)])
-def test_overlap_gaps_do_not_add_up_over_the_levels(top, slope, dz):
-    """90 thin layers.  Under a cover that falls slowly downward, and for equal cover in every layer, the total is ICON's; under a cover that
-    rises slowly it lags behind once, not once per level."""
-    n = 90
+@pytest.mark.parametrize("n, top, slope, dz", [(90, 1.0, -0.001, 25.0), (90, 0.9, -0.001, 25.0), (90, 0.5, 0.0, 5.0), (90, 0.6, 0.001, 25.0),
+                                               (2, 0.99, 0.01, 25.0)])
+def test_overlap_gaps_do_not_add_up_over_the_levels(n, top, slope, dz):
+    """Thin layers.  Under a cover that falls slowly downward, and for equal cover in every layer, the total is ICON's; under a cover that
+    rises slowly it lags behind once, not once per level; so does a layer of cover 1 under one of 0.99."""
     z, c = dz * np.arange(n, 0, -1.0), top + slope * np.arange(n)
     hard, soft = (float(nd.cloud_cover(cfg._replace(lcalib_clcov=False), jnp.asarray(c)[None], jnp.asarray(z)[None], jnp.zeros(1), jnp.ones(n),
                                        jnp.array([2]), jnp.array([3]), jnp.zeros(1), jnp.zeros(1)).clct[0]) for cfg in (HARD, DEFAULT))
     assert hard - (0.003 if slope > 0.0 else 1e-12) <= soft <= hard + 1e-12
+    assert slope <= 0.0 or soft < hard
 
 
 @pytest.mark.parametrize("land", [0.0, 1.0])
 def test_an_overcast_sky_stays_overcast(land):
-    """Calibrated cover with one layer of cover 1, high, middle or low: the MIN of factor and root is a tie there."""
+    """One layer of cover 1, high, middle or low, in clear air: the calibration's MIN of factor and root is a tie there."""
     c, z = jnp.zeros((3, 9)).at[jnp.arange(3), jnp.array([1, 4, 7])].set(1.0), jnp.tile(500.0 * jnp.arange(9.0, 0.0, -1.0), (3, 1))
     out = nd.cloud_cover(DEFAULT, c, z, jnp.zeros(3), jnp.ones(9), jnp.full(3, 4), jnp.full(3, 7), jnp.full(3, land), jnp.zeros(3))
     np.testing.assert_allclose(out.clct, 1.0, rtol=0.0, atol=4.0 * np.finfo(float).eps)
