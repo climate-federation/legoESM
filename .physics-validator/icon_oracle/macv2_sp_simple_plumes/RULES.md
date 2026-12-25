@@ -314,7 +314,11 @@ interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 | `eta` at 1 (same lines) | `(1 - MIN(q, 1))**(beta_b-1)` | `(1-q)**(beta_b-1) * step(1-q)` | `plume_top_rel_width` 5e-4 | 2.2e-2 plume optical depth, 1.1e-2 mixed optical depth, 5.5e-3 mixed asymmetry (`switch` column 7, 2 m below 15 km, `beta_b = 1.5`); 0 in `real`, `synthetic` | none: as above |
 | `z >= oro` (NWP :323, AES :313) | 1 or 0 | 1 for `z >= oro`, C1 ramp to 0 below it | `orography_rel_width` 5e-4 | 1.9e-1 plume optical depth, 9.8e-1 plume asymmetry (of a level ICON leaves empty), 8.9e-2 mixed optical depth, 4.4e-3 `dNovrN` (`switch` column 11, 2 m below) | below the orography the column keeps part of the depth ICON drops |
 | `ssa_prof > TINY`, `aod_prof > TINY` (NWP :456-466, AES :409-420), `ssa > TINY`, `aod > TINY` (NWP :625-635, AES :638-648) | ratio, or 0, 1, the un-normalised value | C1 blend of the two over `TINY < x < TINY + width` | `presence_width` 1e-9 (optical depth) | 1.0 plume, 9.3e-1 mixed (albedo of levels with optical depth, asymmetry of levels with scattering depth below 1e-9), 2.9e-10 scattering moments | none |
-| `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3] |
+| `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3], for widths up to 1.87 (below) |
+
+The limits of the droplet factor hold for `limiter_rel_width` up to 1.87 (measured on the port, ratios 0 and 1e-6 to 1e6, job 11942928; tested at 0.01, 0.1, 0.5 and 1).
+From 1.9 on the relative bands of the shared helpers `max_rel` and `min_rel` reach across the limits and the factor leaves them: 0.0998 at 1.9,
+-0.115 at 4 for a ratio of 1. The shared check `validate_smoothing_width` accepts such widths for every scheme (vote Y34, OPEN FOR COORDINATOR 7).
 
 The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
 A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`. For `beta_a = 1` ICON fills it (`0**0 = 1`)
@@ -437,6 +441,7 @@ Stage D (jobs in the throwaway tree):
 | 11942773 (commit 42d3acd824; `background_passes` and `inventory` only) | background albedo guarded at 0 with `if_`; asymmetry at 0 with a comparison as factor; asymmetry cut to [-1, 1] | background through a level without plumes (4), inventory: 5 each |
 | | background albedo guarded at 1 with `fmin_gf10`; heights through a new smooth function; heights behind a conditional expression | inventory: 1 each |
 | | unchanged | none, 5 passed |
+| 11942928 (commit 500485329c; `keeps_its_limits` only) | band of the lower droplet limit four times as wide | limits of the droplet factor, width 1: 1 |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -541,7 +546,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774); Y34: `voteY34_*` (job 11942848). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -616,6 +621,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y31 | through the interfaces too: AES on 7 January 2005 at 1661 s = 00:00 of that day, at 1662 s = 00:00 of 8 January, exactly; the fill value of 2050 reaches the mixed optical depth (above 1e30), both variants; a column above 15 km with a background optical depth of 0.5 gives NaN, below the orography 0.5 in NWP and NaN in AES, both widths: (a) accept | a | a | a | a |
 | Y32 | both variants, plume weights times k: optical depth at k = -1 exactly minus that at 1, slope at 0 the depth at 1, slope of the droplet ratio `1000 c / (21 ln 21)`, 1e-12 relative, forward and reverse; the threshold test also for the mixed optical depth; the inventory of hard operations: (a) accept | a | a | a | a |
 | Y33 | the inventory by exclusion (every call that is not the port's own function or on a short list of smooth or static ones; 17 comparisons); background optics through a level without plumes: values to 1e-14, derivative the unit matrix to 1e-12 at the ends of the ranges of albedo and asymmetry, slope 0.1 of the un-normalised asymmetry at albedo 0, both interfaces, both widths: (a) accept | a | a | a | a |
+| Y34 | a `limiter_rel_width` of 1.9 or more, which the shared check accepts, lets the droplet factor leave [0.1, 3]: (a) leave the port, record and test the range, report the missing upper bound of the shared helpers, (b) refuse widths above 1 in this port | a (the cause and its other callers are in shared code; one legal range for all ICON ports) | a | b (a validated configuration should never give a negative factor) | a |
 
 ## Review findings and what was measured
 
@@ -720,7 +726,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D6 3 | geometry factors returned without their gradient would pass | confirmed; the gradient through a second call with the returned factors is compared with the direct one, with a mutant |
 | GLM D2, harness and tests (`reviewD2F_glm.answer`, commit d12e159cb9: SHIP) 1 | the float32 test drops the droplet ratio of the AES interface | refuted: `[:4]` keeps optical depth, albedo, asymmetry AND the ratio; the geometry factors are dropped |
 | GLM D2 2 | no run shows the oracle job failing on a moved bank | done: job 11937106, on a throwaway commit with one banked value moved by one unit in the last place (its manifest line refreshed), ends `GATE FAILED: banked fixtures moved`, `ORACLE_JOB_FAILED`, exit status 1 |
-| GLM D2, port (`reviewD2P_glm.answer`, commit d12e159cb9: SHIP) 1, 2 | for `beta_a = 1` ICON's power is 1 at the clip, the default 0; `max_rel` lies up to `width/4` above the larger operand | the first is now in the docstring; the second is the repo helper's documented formula and moves the factor inside its limits |
+| GLM D2, port (`reviewD2P_glm.answer`, commit d12e159cb9: SHIP) 1, 2 | for `beta_a = 1` ICON's power is 1 at the clip, the default 0; `max_rel` lies up to `width/4` above the larger operand | the first is now in the docstring; the second is the repo helper's documented formula and moves the factor inside its limits (for widths up to 1.87, see codex D15) |
 | codex D7 (job 11937410, commit 18b3ec1f29: FIX) 1 | the test of the reused factors looks at the optical depth, which f3 and f4 do not enter | confirmed; the droplet ratio added, there and (author) in the finite-difference test of the AES interface, with mutants |
 | codex D7 2 | `depth >= TINY` for `depth > TINY` would pass | confirmed; test at the smallest normal number and one unit above it, with a mutant |
 | codex D7 3 | the asymmetry is ramped on the scattering depth, the docstring said optical depth | confirmed; reworded |
@@ -768,6 +774,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D9 (`reviewD9T1_glm.answer`, `reviewD9T2_glm.answer`, both test files, commit 23bfb48840: SHIP twice) | the droplet factor is never called with a REFERENCE date outside the table; a ramp set to 0 for optical depths below 1e-30 would pass | the first added, with a mutant; the second is no number a column carries, no change |
 | codex D14 (job 11942745, commit c2fb58e25c: FIX) 1 | a guard on the background albedo written with the port's own switch helper `if_` would pass, and the inventory did not count `if_` | confirmed; the inventory now lists every call it does not know as smooth, and counts comparisons; the background optics are followed through a level without plumes, with mutants |
 | codex D14 2 | results of six edits missing in the table of mutants | confirmed (the author's slip); filled in |
+| codex D15 (job 11942817, commit 4a8294bb31: FIX) 1 | `limiter_rel_width = 4`, which the check accepts, gives a droplet factor of -0.115 | confirmed (job 11942928); the default and the hard form are not affected, and the limits hold up to a width of 1.87. By vote Y34 (two to one, codex for a check in the port) the port stays, the range is recorded above and tested up to 1, and the missing upper bound of the shared helpers is reported |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -789,10 +796,14 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
    should compute the time weights outside and pass them as arrays, as the kernels already allow; how is a wiring question.
 6. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
    the droplet factor an external droplet-number climatology (ICON multiplies `ext_data%atm%cdnc`).
+7. **Upper bound of relative smoothing widths (shared code).** `validate_smoothing_width` accepts widths up to 9e18, but the band of `max_rel`
+   and `min_rel`, `|a - b| < width (|a| + |b|)/2`, contains zero and both signs from a width of 2 on, for every caller. A droplet factor of
+   this port leaves [0.1, 3] from 1.9 on. Codex would refuse widths above 1 in this port; Claude and GLM leave it to a change of the shared
+   helpers (vote Y34), which is outside this branch.
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y33) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y34) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -829,4 +840,4 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
   5aee8e3658 and are green once the branch is merged with main (throwaway merge of 23bfb48840 with main 20e33182ee, job 11942300: these, both test files of the
   scheme and four rule checks, `527 passed`). `pytest --collect-only tests/atmosphere` ends without an error (job 11942518).
 - The last review round is on the last commit, so its result cannot stand in this file: `verdicts.txt` and the pull request have it.
-- Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-6 above.
+- Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-7 above.
