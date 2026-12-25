@@ -50,11 +50,13 @@ def _band(name):
     return _columns("heat_bands", slice(i, i + 1))
 
 
-def _run(columns, config, **kw):
-    return nlte.icon_nlte_heating(*columns.values(), config=config, **kw)
+def _eager(columns, config, **kw):
+    return nlte.icon_nlte_heating(*(columns[k] for k in cp.COLUMNS), config=config, **kw)
 
 
-@functools.partial(jax.jit, static_argnames="config")
+_run = jax.jit(_eager, static_argnames=("config", "offline"))
+
+
 def _heating(columns, config):
     """Heating rate [K/day] of the first column."""
     return SECONDS_PER_DAY * _run(columns, config).dtdt[0]
@@ -210,8 +212,7 @@ def test_the_change_of_formula_is_continuous(threshold, config):
 
 def test_jit_equals_eager_at_the_default():
     columns = _columns("heat_bands")
-    eager, jitted = _run(columns, DEFAULT), jax.jit(functools.partial(_run, config=DEFAULT))(columns)
-    for a, b in zip(eager, jitted, strict=True):
+    for a, b in zip(_eager(columns, DEFAULT), _run(columns, DEFAULT), strict=True):
         np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-13 * float(jnp.abs(b).max()))
 
 
@@ -223,11 +224,11 @@ def test_hard_limit_as_shipped_is_icon_to_rounding(case):
         np.testing.assert_allclose(got, ref[k], rtol=0.0, atol=1e-13 * np.abs(ref[k]).max())
 
 
-def test_float32_result_is_near_float64():
-    for case in HEAT_CASES:
-        single, double = (_run(_columns(case, dtype=t), DEFAULT) for t in (jnp.float32, jnp.float64))
-        for a, b in zip(single, double, strict=True):
-            np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-3 * float(jnp.abs(b).max()))
+@pytest.mark.parametrize("case", HEAT_CASES)
+def test_float32_result_is_near_float64(case):
+    single, double = (_run(_columns(case, dtype=t), DEFAULT) for t in (jnp.float32, jnp.float64))
+    for a, b in zip(single, double, strict=True):
+        np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-3 * float(jnp.abs(b).max()))
 
 
 @pytest.mark.parametrize("case", HEAT_CASES)
