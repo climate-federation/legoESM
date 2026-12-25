@@ -139,7 +139,7 @@ reason in the commit.
 
 Commit, push your own branch, open its PR, and merge it into main once codex and GLM have
 both validated the final commit, without asking (user, 2026-12-25). Do not merge before
-both have.
+both have; this holds for small changes and for code that one of them wrote, too.
 
 Ask the user first, once, with your pick, when a step
 - reaches people outside this work: mail, messages, uploads to other services, or closing
@@ -181,12 +181,12 @@ Results cannot be compared when a scientific choice is not visible in the config
   not loosen a tolerance to make it pass. Repeat a check only when new evidence
   contradicts it.
 - A substantive change gets an independent review before the PR: codex and GLM
-  (`mcp__zai__ask_glm`) for code that Claude wrote, otherwise the two that did not write
-  it. Merge-conflict resolutions, rebases, back-ports, measurement scripts and test
-  fixtures count as substantive; typos, comments, renames, docs and single config values
-  do not. One further look at the fixes is enough; the verdicts then cover the final
-  commit and go in the PR body. If a reviewer is unavailable, go on, say which review is
-  missing, and get it before the merge. The codex CLI often works when a subagent does not:
+  (`mcp__zai__ask_glm`), and Claude too when one of them wrote the code. Merge-conflict
+  resolutions, rebases, back-ports, measurement scripts and test fixtures count as
+  substantive; typos, comments, renames, docs and single config values do not. One
+  further look at the fixes is enough; the verdicts then cover the final commit and go in
+  the PR body. If a reviewer is unavailable, go on, say which review is missing, and get
+  it before the merge. The codex CLI often works when a subagent does not:
   `codex exec --sandbox read-only -C <repo> "<prompt>"`. When a claim such as "X causes Y"
   would drive a large change, have the claim reviewed before you write the code.
 - Think for yourself. Findings, votes and warnings from codex, GLM, subagents, notes or
