@@ -28,6 +28,8 @@ from legoesm.parallel.voronoi_mpi import (
 )
 from legoesm.parallel.voronoi_partition import partition_cells_geometric, scatter_to_local
 
+from legoesm import constants
+
 
 def test_hand_built_layout_turbulence_carry_matches_serial_on_cut():
     from mpi4py import MPI
@@ -54,6 +56,10 @@ def test_hand_built_layout_turbulence_carry_matches_serial_on_cut():
     step = make_voronoi_mpi_step(
         model, layout, sigma, cfg, physics_fn=local_fn, return_phys_state=True)
     serial = baroclinic_wave_init_mpas(mesh, sigma, perturbed=True, moist=True)
+    # Use constant dry potential temperature to exercise active mixing;
+    # the base-commit run must verify sensitivity to the planted TKE difference.
+    serial = serial._replace(T=serial.T.replace(
+        data=300. * (sigma.pressure_at_full(serial.p_s.data) / constants.p_ref)**constants.kappa))
     local = scatter_state_voronoi(serial, layout.partition)
     serial_carry = init_physics_state(mesh.nCells, 5, pc)._replace(
         tke=jnp.full((mesh.nCells, 5), 0.1))
@@ -72,8 +78,72 @@ def test_hand_built_layout_turbulence_carry_matches_serial_on_cut():
         serial = model.step(serial, dt, physics_fn=serial_fn, phys_state=serial_carry)
         serial_carry = model._phys_state
         local, local_carry = step(local, dt, phys_state=local_carry)
+        print("CUT_WIND_MAX_ABS_ERROR", comm.Get_rank(),
+              np.max(np.abs(np.asarray(local.u.data)[:len(edges)][cut]
+                            - np.asarray(serial.u.data)[edges][cut])))
         np.testing.assert_allclose(
             np.asarray(local.u.data)[:len(edges)][cut],
             np.asarray(serial.u.data)[edges][cut], rtol=1e-8, atol=1e-8,
             err_msg="owner turbulence momentum must reach the partition-cut edges")
         assert get_active_voronoi_layout() is None
+
+
+def test_turbulence_combined_gradient_matches_serial(monkeypatch):
+    """Default module checkpoints, real MPI and both layout entry paths."""
+    import contextlib
+
+    import jax
+    from legoesm.atmosphere.physics.tofd import refresh_tofd_state
+    from legoesm.parallel import voronoi_mpi as vm
+    from mpi4py import MPI
+
+    comm = MPI.COMM_WORLD
+    assert comm.Get_size() == 2, "run this regression with mpirun -n 2"
+    assert get_active_voronoi_layout() is None
+    set_policy(PrecisionPolicy.fp64())
+    mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=5)
+    sigma = create_sigma_coordinate(5)
+    layout = make_voronoi_partition_layout(
+        mesh, comm.Get_rank(), 2, cell_owner=partition_cells_geometric(mesh, 2))
+    state = baroclinic_wave_init_mpas(mesh, sigma, perturbed=True, moist=True)
+    state = state._replace(T=state.T.replace(
+        data=300. * (sigma.pressure_at_full(state.p_s.data) / constants.p_ref)**constants.kappa))
+    cfg = PhysicsConfig(
+        radiation=RadiationConfig(scheme="none"),
+        convection=ConvectionConfig(scheme="none"),
+        microphysics=MicrophysicsConfig(scheme="none"),
+        turbulence=TurbulenceConfig(scheme="tke"))
+    assert cfg.module_checkpoint
+    fn = make_physics(cfg, model_type="mpas", dt=60., surface_bulk_coeffs=None)
+
+    def grads(st, m, halo, own_e, own_c):
+        carry = init_physics_state(m.nCells, 5, cfg)._replace(
+            tke=jnp.full((m.nCells, 5), 0.1))
+
+        def loss(a):
+            intermediate = st._replace(u=st.u.replace(data=a[0]), T=st.T.replace(data=a[1]))
+            # Reuse the full native-state refresh: derivatives of halo inputs
+            # must return to their owners, as in the actual MPI step.
+            intermediate = refresh_tofd_state(intermediate, halo)
+            out, _ = fn(intermediate, m, sigma, phys_state=carry)
+            return (1e6 * jnp.sum(own_e[:, None] * out.du_dt.data**2)
+                    + 1e6 * jnp.sum(own_c[:, None] * out.dT_dt.data**2))
+        return jax.jit(jax.grad(loss))((st.u.data, st.T.data))
+
+    ref = grads(state, mesh, None, jnp.ones(mesh.nEdges), jnp.ones(mesh.nCells))
+    local = scatter_state_voronoi(state, layout.partition)
+    own_e, own_c = np.asarray(layout.owned_mask_edges), np.asarray(layout.owned_mask_cells)
+    # Global registration reproduces production, including on the base commit.
+    # The scoped path is what a hand-built step supplies after #3093.
+    for binding in ("global", "step"):
+        monkeypatch.setattr(vm, "_active_voronoi_layout", layout if binding == "global" else None)
+        scope = (vm._ProjectionLayout(layout).scope() if binding == "step"
+                 else contextlib.nullcontext())
+        with scope:
+            got = grads(local, layout.local_mesh, layout.halo_exchange,
+                        jnp.asarray(own_e, float), jnp.asarray(own_c, float))
+        for g, r, entity, own in zip(got, ref, ("edge", "cell"), (own_e, own_c)):
+            want = np.asarray(scatter_to_local(r, layout.partition, entity))[own]
+            size = np.abs(want).max()
+            assert size > 0
+            np.testing.assert_allclose(np.asarray(g)[own], want, rtol=0, atol=1e-10 * size)

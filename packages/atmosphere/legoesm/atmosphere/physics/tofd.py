@@ -216,4 +216,5 @@ def make_tofd_physics(dt, params=TOFDParameters(), halo_exchange=None):
             dphis_dt=state.phis.replace(data=jnp.zeros_like(state.phis.data),
                                       name="dphis_dt_tofd", units="m^2/s^3"), **extra)
     physics._has_mpi_exchange = halo_exchange is not None
+    physics._projects_cell_winds = True
     return physics
