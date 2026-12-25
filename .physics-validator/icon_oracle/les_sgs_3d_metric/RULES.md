@@ -185,15 +185,27 @@ Comparison: `port/compare_port.py` calls `les_metric_step` once per case from th
 
 | run | result |
 |---|---|
-| all 11 cases (job @@CMP@@) | `379/380 items bitwise, 1 equal but for the sign of zero, 0 differ` |
-| the port as shipped: no flags, no hooks (job @@SHIP@@) | `332/380 items bitwise, 1 equal but for the sign of zero, 47 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
-| 17 mutants, one changed operation each (job @@TEST@@, in the test) | every one gives a difference, in exactly the arrays the test lists |
-| sweep of all single changes (job @@SWEEP@@, `port/mutation_sweep.py`) | @@SWEEPRES@@ |
+| all 11 cases (job 11942708) | `379/380 items bitwise, 1 equal but for the sign of zero, 0 differ` |
+| the port as shipped: no flags, no hooks (job 11942709) | `332/380 items bitwise, 1 equal but for the sign of zero, 47 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
+| 17 mutants, one changed operation each (job 11942710: `23 passed`, the test file) | every one gives a difference, in exactly the arrays the test lists |
+| sweep of all single changes (jobs 11942712 to 11942719, `port/mutation_sweep.py`) | 1063 of 1077 mutants found; the 14 others are explained below |
 
 The bank holds 363 arrays from the 11 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (6 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
 to check that it left the others alone: 380 items. The one array
 with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
 
+
+The jobs ran on commit a4de07952e; logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
+time and runs the cases until one array differs. What it did not find:
+
+| survivors | why |
+|---|---|
+| 3: `* tan` to `/ tan` in tangential slope terms | equal: the tangent orientation is +1 or -1 |
+| 3: the tangential wind difference at the model top (:1589) | a gap of the bank: it is multiplied by the slope of the model top, 0 in both metric sets (UNCOVERED) |
+| 1: `sflux * exner` to `sflux / exner` in the implicit scalar solve (:3092) | a gap of the bank: the fixtures have an Exner pressure of 1 at the ground (UNCOVERED) |
+| 1: viscosity of half level nlev+1 instead of nlev in the last explicit row (:1607) | equal: ICON copies one to the other |
+| 2: index 1 instead of 0 in an array with one column | equal: JAX clamps the index |
+| 4: the divisor where the air is not stable; the first sub-diagonal, which no solver reads; two in the check of the number of levels | equal, or not arithmetic |
 
 Left out or not returned, with the reason:
 
@@ -247,7 +259,9 @@ of negative TKE. Not traced: closure, vertical scheme, dry, sampling, scalar kin
 ## UNCOVERED
 
 - Port: the slope of the model top. `ddxn_z_half_e` at half level 1 is 0 in both metric sets, as on every ICON grid (the top is flat), so the tangential wind difference that multiplies it in the explicit
-  wind scheme (:1588-1589) could be anything; it was checked against the source by reading only. The sweep below found no other term of this kind.
+  wind scheme (:1588-1589) could be anything; it was checked against the source by reading only. The sweep of single changes
+  (section "The port") found one other term of this kind:
+- Port: the Exner pressure at the ground in the surface flux of theta (:3005, :3092). The fixtures have 1 there (to round-off), so the factor was checked by reading only.
 - Port: any number of levels but 8, and time steps large enough for the zero pivot of `diffuse_tke`.
 
 - Lateral boundary rows, nests, more than one block, halo exchange, MPI sums, mixed precision, OpenACC, OpenMP and the `__LOOP_EXCHANGE` loop order.
