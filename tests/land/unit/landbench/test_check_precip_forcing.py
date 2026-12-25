@@ -35,8 +35,7 @@ def test_solar_label_offset_sign(label):
     assert cp.solar_label_offset(sw, lon, days) == pytest.approx(label, abs=0.03)
 
 
-def test_time_check_refuses_months_without_mswep():
-    with pytest.raises(ValueError, match="ERA5 itself"):
-        cp.time_check("unused", "2022-01")
-    with pytest.raises(ValueError, match="ERA5 itself"):
-        cp.time_check("unused", "2020-12")
+@pytest.mark.parametrize("month", ["2022-01", "2020-12", "1999-12", "1999-01"])
+def test_time_check_refuses_months_without_mswep(month):
+    with pytest.raises(ValueError, match="not a whole month of MSWEP"):
+        cp.time_check("unused", month)

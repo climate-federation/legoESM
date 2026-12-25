@@ -84,8 +84,8 @@ def regrid(store, n_days=12, n_cells=400, seed=0):
 
 def time_check(store, month):
     days = pd.date_range(month, periods=pd.Timestamp(month).days_in_month)
-    if days[-1] > pd.Timestamp(fp.MSWEP_LAST):
-        raise ValueError(f"{month}: rain after {fp.MSWEP_LAST} is ERA5 itself and says nothing about the MSWEP day")
+    if not pd.Timestamp(fp.PERIOD[0]) <= days[0] <= days[-1] <= pd.Timestamp(fp.MSWEP_LAST):
+        raise ValueError(f"{month}: not a whole month of MSWEP rain ({fp.PERIOD[0]} .. {fp.MSWEP_LAST}); later rain is ERA5 itself")
     e, g = zarr.open_group(fp.ERA5, mode="r"), zarr.open_group(store, mode="r")
     i0 = int((days[0] - pd.Timestamp(fp.PERIOD[0])) / pd.Timedelta(hours=1))
     la, lo = g["lat"][:], g["lon"][:]
