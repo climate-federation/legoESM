@@ -50,7 +50,7 @@ sys.path.insert(0, str(_REPO / "scripts/data/landbench"))
 import build_tower_store as bt  # noqa: E402
 
 TOWERS = "/burg/glab/projects/LandBench/towers_hh.zarr"
-SPLITS = _REPO / "docs/landbench/splits_v1.json"
+SPLITS = _REPO / "docs/landbench/splits_v2.json"
 SITES = _REPO / "docs/landbench/tower_sites.csv"  # towers with coordinates, hence with forcing
 UNITS = {"LE_F_MDS": "W m-2", "H_F_MDS": "W m-2", "NETRAD": "W m-2", "G_F_MDS": "W m-2", "NEE_VUT_REF": "umolCO2 m-2 s-1",
          "GPP_NT_VUT_REF": "umolCO2 m-2 s-1", "RECO_NT_VUT_REF": "umolCO2 m-2 s-1", "SWC_F_MDS_1": "%", "TS_F_MDS_1": "degC"}
