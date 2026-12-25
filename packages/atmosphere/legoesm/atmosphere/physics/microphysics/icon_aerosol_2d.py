@@ -29,22 +29,23 @@ or NaN in places, e.g. by the air density where a bare tile is dry and calm.
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5). Every MAX and MIN on traced values, emissions and climatologies
 included, except the two named under "Kept exact", is C1 in a band around its switch point and ICON's outside it
-(:data:`_SWITCHES`; corners that remain are named below). Largest change inside
-each band, measured through the whole routine on columns placed there, and in the banked columns
+(:data:`_SWITCHES`; corners that remain are named below). Largest change measured
+through the whole routine on columns placed inside each band, and in the banked columns
 (tests/atmosphere/icon_aerosol_2d_smooth_gaps.json):
 
 * ``positive_part_rel_width`` (0.01), ``MAX(0, x)``: 0 for ``x <= 0``, ICON's ``x`` from 1 % of the size of its terms
   on, and in between lower by at most 0.15 % of that size. Dust emission within 1 % above the threshold friction
   velocity, snow factor between 4.9 and 5 cm, a fire climatology that interpolates to nearly 0, diffusion that nearly
   empties a cell. Soil water within 2 % above Fecan's threshold: there the correction ``x**0.68`` starts with an
-  infinite slope in ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank.
+  infinite slope in ICON and with slope 0 here; correction 0.030 lower in the bank, dust emission 9 % higher at a wind
+  of 12 m/s and more nearer the threshold wind, where ICON's own emission goes to 0 (35 % at 8 m/s; scan in RULES.md).
   Without clay the threshold is 0 and the band empty: the correction is ICON's, but such soils emit nothing;
 * ``limiter_rel_width`` (0.01), ``MAX(a, b)`` and ``MIN(a, b)`` within 1 % of each other: 0.25 % beyond the hard limit
   at ``a = b``: caps of the emissions, floor of the optical depth, the two factors of the nucleation, its target
   against the present optical depth. Smallest critical concentration of the levels: 0.25 % lower where two are equal,
   more with every further equal level and never as much as 1 %; the target rises by less than that. Floor of the
-  transfer coefficient: friction velocity 0.13 % higher, dust emission 0.8 %, 14 % in a banked column just above the
-  threshold.
+  transfer coefficient: friction velocity 0.13 % higher, dust emission 0.8 % at a wind of 20 m/s and more nearer the
+  threshold wind (14 % in a banked column).
 
 What the smooth forms keep: no optical depth below ICON's floor, none negative after the diffusion, no emission above
 its cap, no negative fire source, no dust below the threshold of this form or under 5 cm of snow. That threshold is not

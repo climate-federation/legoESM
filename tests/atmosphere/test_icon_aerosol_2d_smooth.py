@@ -243,14 +243,15 @@ def test_an_empty_mesh_keeps_the_derivative_of_icon():
 
 def test_a_column_without_fire():
     """All seasons 0: no source, and the derivative of ICON's MAX(0, x), the weights of the parabola half a season before the
-    middle of the second one.  Seasons whose sum is 0 although they are not (no emission is negative) cannot take any away."""
+    middle of the second one, exactly: all factors are integers or eighths.  Seasons whose sum is 0 although they are not (no
+    emission is negative) cannot take any away."""
     def bc(seasons):
         return sg.anthro_step(2, aod=0.1, fire=2, bcfire=seasons[None])
     without, weights = float(sg.anthro_step(2, aod=0.1)), np.array([0.375, 0.75, -0.125, 0.0])
     for form in (contextlib.nullcontext(), sg.smooth_only(())):              # the default, all switches hard
         with form:
             assert float(bc(jnp.zeros(4))) == float(bc(1.0e-11 * jnp.asarray([1.0, -1.0, 0.0, 0.0]))) == without
-            np.testing.assert_allclose(np.asarray(jax.grad(bc)(jnp.zeros(4))), 360.0 * 3.0e4 * weights, rtol=1e-12)
+            np.testing.assert_array_equal(np.asarray(jax.grad(bc)(jnp.zeros(4))), 360.0 * 3.0e4 * weights)
 
 
 def test_many_equal_levels_stay_within_one_width():
