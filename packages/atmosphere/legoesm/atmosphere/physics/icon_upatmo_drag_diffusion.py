@@ -39,12 +39,14 @@ branch on model state or a singular point; the others are the same in both forms
   itself, there at most 0.25 % larger than ICON's.
 * ``hall_expm1`` True, :func:`icon_ion_drag`: not a branch.  ICON's Hall term holds ``x**3 / (exp(s x) - 1)`` with x the
   geopotential above 55 km: 0/0 there, NaN.  The default writes the same function as ``x**2 / s * z / expm1(z)``, ``z = s x``, with
-  a finite value and derivative at 55 km.  Elsewhere the two agree to 1e-14 of the column's largest tendency on the bank.
+  a finite value and derivative at 55 km.  Elsewhere the two agree to 1e-13 of the column's largest tendency on the bank
+  (measured 9e-15, float64).
 
 The recorded gaps are in ``tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json``.  A layer with no vapour and no change
 sits on the corner of the clip; its derivative is that of ICON's unclipped side, so that a dry layer can gain vapour.
 In single precision the forward-mode derivative with respect to the vapour tendency is NaN for a layer inside the band of the
-clip that holds about 1e-35 kg/kg (1 / band overflows); from 1e-34 kg/kg on it is right, and reverse mode always is.
+clip where dt / (0.02 qv) exceeds the largest number, 3.4e38: at 300 s for qv below about 4e-35 kg/kg.  Measured for one layer
+of 1 kg/m2: right from 1e-34 kg/kg on, and in reverse mode at every humidity from 1e-6 down.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.

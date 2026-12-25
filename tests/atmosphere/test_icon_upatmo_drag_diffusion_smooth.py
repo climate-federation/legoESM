@@ -2,7 +2,7 @@
 
 * HARD LIMIT: ``ICON_UPATMO_DRAG_HARD_LIMIT`` = the compiled ICON, bitwise (test_icon_upatmo_drag_diffusion_oracle.py).
 * GAP: per result and column of the banked calls of the three routines with a smooth form, of the composed step and of synthetic
-  ``probe`` columns, one inside the band of each switch (port/smooth_gaps.py): each smooth field alone, and all of them, against
+  ``probe`` columns, one or two inside the band of each switch (port/smooth_gaps.py): each smooth field alone, and all of them, against
   the hard form; stored in ``icon_upatmo_drag_diffusion_smooth_gaps.json``.
 * VALUES AND DERIVATIVES: against the same formulas redone with 60 digits (``exact_*`` below) at the joins and inside every band
   and around 55 km; ``check_grads`` in every probe column and for every function; finite in every banked column.
@@ -45,7 +45,7 @@ def test_defaults_and_hard_limit():
     assert up.ICON_UPATMO_DRAG_HARD_LIMIT == dict(efficiency_ramp_width=0.0, positive_part_rel_width=0.0, limiter_rel_width=0.0, hall_expm1=False)
 
 
-@pytest.mark.parametrize("bad", [-0.01, 1.01, float("nan"), float("inf"), True, "0.01"])
+@pytest.mark.parametrize("bad", [-0.01, 1.01, float("nan"), float("inf"), True, "0.01", jnp.asarray(0.01)], ids=str)       # the last: also a traced one
 @pytest.mark.parametrize("field", up.WIDTH_FIELDS)
 def test_illegal_widths_are_refused(field, bad):
     one = jnp.ones((1, 2))
