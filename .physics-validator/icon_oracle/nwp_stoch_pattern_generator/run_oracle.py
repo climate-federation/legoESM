@@ -100,7 +100,7 @@ def run_sequence(o, name):
     if o.state:
         print(f"case {name}: ntime in the fresh library = {lib.oracle_pin_ntime()} (pinned to 0)")
     rec = {k: [] for k in ("uniforms", "drew", "ntime", "rcoeff", "spg", "seed")}
-    ntime = 0
+    ntime, sc = 0, None  # "init", always the first operation, sets both
     for op in c["ops"]:
         level = max(c["msg_level"], 6) if op[0] == "init" else c["msg_level"]     # ICON prints its seed above level 5
         lib.oracle_config(I(c["limited_area"]), I(level), I(c["member"]))
