@@ -318,7 +318,8 @@ def qv_update_cases(info):
     flux = np.zeros((n, k + 1))
     flux[:, 1:-1] = rng.uniform(-0.2, 0.2, (n, k - 1)) * np.minimum(mass * q / dt, np.roll(mass * q / dt, -1, 1))[:, :-1]
     d = r7((flux[:, :-1] - flux[:, 1:]) / mass)
-    d[1, 6] = -1.5 * q[1, 6] / dt
+    d[1] = 0.0                                                        # layer 14 loses 1.5 times its vapour to layer 15
+    d[1, -2], d[1, -1] = -1.5 * q[1, -2] / dt, 1.5 * q[1, -2] * mass[1, -2] / (mass[1, -1] * dt)
     d[2] = r7(1.0e-1 * q[2] / dt)
     d[3] = r7(rng.uniform(-2.0, 1.0, k) * q[3] / dt)
     q[4], d[4], q[5] = 0.0, 0.0, 0.0
