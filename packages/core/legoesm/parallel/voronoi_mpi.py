@@ -853,6 +853,10 @@ def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
     if n_mesh != n_bound:
         raise ValueError(f"projection mesh has {n_mesh} cells, this MPI step's "
                          f"local mesh has {n_bound}")
+    n_bound, n_mesh = (int(m.cellsOnEdge.shape[1]) for m in (layout.local_mesh, mesh))
+    if n_mesh != n_bound:
+        raise ValueError(f"projection mesh has {n_mesh} edges, this MPI step's "
+                         f"local mesh has {n_bound}")
     return layout
 
 

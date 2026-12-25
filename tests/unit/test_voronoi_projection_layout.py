@@ -129,9 +129,13 @@ def test_warmed_nested_jit_retraces_for_layout_and_serial_afterwards(case):
     np.testing.assert_array_equal(cached_project(du, zero), jnp.full((1, 2), 51.0))
 
 
-def test_projection_with_wrong_mesh_in_step_fails_visibly(case):
+@pytest.mark.parametrize("size", ["cells", "edges"])
+def test_projection_with_wrong_mesh_in_step_fails_visibly(case, size):
     model, state, layout, physics = case
-    other = SimpleNamespace(**{**vars(model.mesh), "areaCell": jnp.ones(3)})
+    change = ({"areaCell": jnp.ones(3)} if size == "cells" else {
+        "nEdges": 2, "cellsOnEdge": jnp.tile(model.mesh.cellsOnEdge, (1, 2)),
+        "angleEdge": jnp.zeros(2)})
+    other = SimpleNamespace(**{**vars(model.mesh), **change})
 
     def wrong(state, mesh, sigma, **kwargs):
         return physics(state, other, sigma, **kwargs)
@@ -189,3 +193,15 @@ def test_copied_mesh_in_step_keeps_the_exchange(case):
     step = vm.make_voronoi_mpi_step(model, lay, model.sigma_coord, physics_fn=copied)
     np.testing.assert_array_equal(step(state, 1.0).u.data, jnp.full((1, 2), 5.0))
     assert lay.halo_exchange.calls
+
+    # A transformed NamedTuple mesh also traces its scalar count leaves. The
+    # guard must use array shapes, just as its existing cell-size check does.
+    @jax.jit
+    def transformed_copy(n_edges):
+        traced = SimpleNamespace(**{**vars(copy), "nEdges": n_edges})
+        du = jnp.full((2, 2), 2.0).at[1].set(100.0)
+        return cell_vector_to_edge_normal(du, jnp.zeros_like(du), traced)
+
+    with vm._ProjectionLayout(lay).scope():
+        np.testing.assert_array_equal(
+            transformed_copy(jnp.asarray(copy.nEdges)), jnp.full((1, 2), 5.0))
