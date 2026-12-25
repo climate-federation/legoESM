@@ -144,7 +144,7 @@ Search before building (RULE 4), over `packages/*.py` and `src/*.py`: `git grep`
 `deep_mean_mf|deep_mean_tau` nothing; for `poisson` as a random draw only `turbulence/clubb_mf.py` (other algorithm, other generator). `MAX` of gfortran 10.2: `icon_switches.fmax_gf10`, used. The hooks `_exp`, `_log` for glibc's functions
 follow the other ICON ports.
 
-Result, job 11942989 on bee3f1e64f, x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11943108 on 011b249368, x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `35 cases, 179 arrays compared, 179 BITWISE, 0 differ, 0 wrong`. Every deep case runs twice: with the banked uniforms padded with NaN to 5120 (so an unread number that mattered would show), and with the 5120 numbers of the port's own
 generator for the banked seeds. Not compared: 9 cells outside `i_startidx..i_endidx`; `mfp` and `clnum` of 349 cells that are not deep (undefined in ICON, 0 in the port); two diagnostics of 26 cells, rule T16.
 
@@ -255,7 +255,7 @@ Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`, codex job 11942454
 | C7 float output counts; the formula of C3 for deep cells only; test at 1e-9 clouds per m2; the barrier in the cap | A | A | A | A |
 | C8 counts whose cap overflows ICON's 4-byte integers (G5) give NaN | A | A (its proposal) | A | A |
 
-(C1 to C8: GLM `reviewB8_glm.answer.txt`, codex job 11942977 `reviewB8_codex.out`, on ef30c82414.)
+(C1 to C8 of stage B, other items than stage A's C1 to C3: GLM `reviewB8_glm.answer.txt`, codex job 11942977 `reviewB8_codex.out`, on ef30c82414.)
 
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
@@ -342,8 +342,8 @@ bee3f1e64f). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX, one fin
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
 (`push.sh` commits, pushes and moves the job tree; `cmp.sh` the comparison; `tst.sh` the tests; `mut.sh` all mutants; `oracle.sh` the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A: oracle job 11942232 on 22d81f2f38 ends with `ORACLE_JOB_DONE`. Stage B, on bee3f1e64f: comparison job 11942989 `179 arrays compared, 179 BITWISE, 0 differ, 0 wrong`; tests job 11942988 `18 passed`; the same with numpy's AVX-512
-loops off, job 11942990 `18 passed`. The module last changed in ef30c82414; later commits change this file only.
+Stage A: oracle job 11942232 on 22d81f2f38 ends with `ORACLE_JOB_DONE`. Stage B, on 011b249368: comparison job 11943108 `179 arrays compared, 179 BITWISE, 0 differ, 0 wrong`; tests job 11943107 `18 passed`; the same with numpy's AVX-512
+loops off, job 11943109 `18 passed`. The module last changed in ef30c82414, the test file in 011b249368; later commits change this file only.
 
 Next, stage C:
 1. The differentiable count, designed by a vote (coordinator's note in SCOUT.json): draws are constants for the gradient, the counts need a smooth form with fixed uniforms (for example a smoothed inverse of the distribution function); state what it does to
@@ -352,9 +352,9 @@ Next, stage C:
 3. The other switches on traced state: list after the translation rules. The hard form above must stay reachable (`ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT` or a shorter name, by vote) and bitwise.
 4. For the gradient every element of `u` must be a number below 1 (an unread NaN passes the hard form, but not the derivative with respect to the mean flux per cloud; not tested).
 5. `__physics_contract__`, `__param_spec__` (register after `legoesm.atmosphere.physics.convection.config`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on
-   2a048c3261, job 11942782: `3 failed, 15648 passed, 4 skipped`; the three are the missing contract, the missing parameter spec (both stage C) and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names two files of
+   bee3f1e64f, job 11943004: `3 failed, 15648 passed, 4 skipped`; the three are the missing contract, the missing parameter spec (both stage C) and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names two files of
    other schemes and is red on main.
-6. Cost: `lax.scan` over 5120 numbers and arrays of 5120 float64 per cell (41 kB per cell and array) in the hard form; one repeated call for 10000 deep cells, uniforms given and only `mass_flux` returned, took 0.33 s on 4 CPUs (job 11942976, not a benchmark). A shorter `u` is allowed.
+6. Cost: `lax.scan` over 5120 numbers and arrays of 5120 float64 per cell (41 kB per cell and array) in the hard form; one repeated call for 10000 deep cells, uniforms given and only `mass_flux` returned, took 0.33 s on 4 CPUs (job 11942976, not a benchmark). A shorter `u`, down to 626 numbers, is allowed.
 
 OPEN FOR COORDINATOR
 - ICON defect G4 (left-over uniforms). It needs more than 5020 births and deaths per cell and step, about 1e4 clouds per cell, so it matters only for cells far larger than any ICON grid.
