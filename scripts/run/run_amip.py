@@ -592,8 +592,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_DYCORE_DEFAULTS.tracer_vertical_scheme,
                         help="Pressure-coordinate tracer scheme; omitted = lane default (lat-lon/spectral SB, MPAS van Leer). "
                              "'ppm' = CAM-FV's parabolas, MPAS hybrid lane only.  "
-                             "Height and FV3 lanes require omission; so does MPAS under "
-                             "--mpas-vert-advection-scheme ppm (PPM transports tracers), 'ppm' excepted.")
+                             "Height and FV3 lanes require omission.  Under "
+                             "--mpas-vert-advection-scheme ppm tracers take 'ppm' too: omit it or say 'ppm'.")
     parser.add_argument("--tracer-van-leer-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_width,
                         help="Tracer van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")

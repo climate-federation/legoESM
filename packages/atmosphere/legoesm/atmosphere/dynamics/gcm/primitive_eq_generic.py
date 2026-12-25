@@ -357,7 +357,7 @@ def primitive_equation_tendencies(
 
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
-    if as83:   # mass-weighted theta transport, same face theta as the PGF
+    if as83:   # mass-weighted theta transport, same face theta as the PGF (vertical: unless ops.vertical_theta)
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_f)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
         if ops.vertical_theta is None:
@@ -849,20 +849,23 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     vertical_form = _resolve_form(vertical_form, config)
     vertical_theta = None
     if scheme == "ppm":
-        if not vertical_form.startswith("as83"):
-            raise ValueError("vert_advection_scheme='ppm' runs under the as83, "
+        if vertical_form == "sb81_theta":
+            raise ValueError("vert_advection_scheme='ppm' is wired into the as83, "
                              "as83_logmean and legacy vertical forms only; "
-                             f"{vertical_form!r} would run it silently inert")
+                             "'sb81_theta' would run it silently inert")
         if isinstance(dt, (int, float)) and not dt > 0:
             raise ValueError("vert_advection_scheme='ppm' needs the step dt > 0 (its "
                              f"faces average the mass swept in dt); got {dt!r}")
 
         def vertical_theta(theta, flux, p_s, coord):
             """CAM-FV parabolas (kord 4, iv 1) for theta.  KNOWN DIFFERENCES to
-            CAM-FV: theta over mass instead of T_v over ln p.  The face theta is no
-            longer the one of the hydrostatic relation: column theta mass stays
-            exact, column energy changes by c_p F (theta_ppm - theta_as83) dpi / g
-            per interface (returned by the energy fixer)."""
+            CAM-FV: theta over mass instead of T_v over ln p; the moist part
+            theta_v - theta keeps the centred face.  The face theta is no longer
+            the one of the hydrostatic relation: column theta mass stays exact,
+            column energy changes at the rate c_p F (theta_ppm - theta_as83)
+            (pi_below - pi_above) / g summed over the interfaces (theta_ppm the
+            swept-mass mean face value), which ``energy_fixer`` (on by default in
+            the driver, off on the raw dycore) returns."""
             return vertical_advection_hybrid_ppm(
                 theta, flux, p_s, coord, dt, kord=4, iv=1,
                 sharpness=config.vert_ppm_limiter_sharpness)

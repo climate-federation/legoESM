@@ -581,7 +581,8 @@ def _moving_state():
     return mesh, coord, state._replace(u=state.u.replace(data=jnp.asarray(u + kick)))
 
 
-def test_shared_core_ppm_replaces_only_the_vertical_transport():
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_shared_core_ppm_replaces_only_the_vertical_transport(form):
     """as83 + 'ppm': temperature changes by exactly pi * (PPM - centred) theta
     transport, winds and surface pressure not at all, and water runs the same
     PPM as under tracer_vertical_scheme='ppm' alone.  Column theta mass and
@@ -590,7 +591,7 @@ def test_shared_core_ppm_replaces_only_the_vertical_transport():
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pe
     from legoesm.grids import vertical as vt
     mesh, coord, state = _moving_state()
-    sb, q_only, both = (_shared(state, mesh, coord, **k) for k in (
+    sb, q_only, both = (_shared(state, mesh, coord, form=form, **k) for k in (
         {}, {"tracer_vertical_scheme": "ppm"}, {"vert_advection_scheme": "ppm"}))
     for f in ("du_dt", "dp_s_dt"):
         for t in (q_only, both):
@@ -601,7 +602,7 @@ def test_shared_core_ppm_replaces_only_the_vertical_transport():
     assert np.abs(qv[1] - qv[0]).max() > 1e-3 * np.abs(qv[0]).max()
     ps, T = state.p_s.data, state.T.data
     gops = mpas_pe_operators(mesh, pe.MPASPrimitiveEquationConfig(), None, 300.0,
-                             vertical_form="as83")
+                             vertical_form=form)
     dp = vt.dp_from_hybrid(coord, ps)
     cum = jnp.cumsum(gops.grid_ops.divergence(gops.to_face(dp)[0] * state.u.data), axis=-1)
     F = vt.compute_mass_flux_from_cumsum(cum, cum[..., -1:], coord)
