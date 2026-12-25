@@ -64,7 +64,7 @@ from legoesm.atmosphere.physics.radiation.simple_lw import (
     simple_lw_net_upward_flux,
     simple_lw_temperature_tendency,
 )
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     cos_zenith_angle,
     daily_mean_insolation,
     daylight_fraction,

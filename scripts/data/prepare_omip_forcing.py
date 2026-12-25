@@ -187,13 +187,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # Lazy imports — keep --help fast and avoid xarray/zarr import
     # cost when the user just wants to read the help text.
-    from legoesm.forcing.jra55_do import (
-        JRA55DoConfig,
-        JRA55_VARIABLES,
-        RECORDS_PER_DAY,
-        build_jra55_cache,
-    )
-    from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES, build_jra55_cache
+    from legoesm.core.jra55_schema import JRA55DoConfig, RECORDS_PER_DAY
+    from legoesm.core.time_utils import NOLEAP_DAYS_PER_YEAR
 
     lat_edges, lon_edges = _build_target_edges(args.target_resolution_deg)
     n_lat = lat_edges.size - 1

@@ -2060,7 +2060,7 @@ def pressure_level_inventory(plev, q, p_s, area, *, p_top=0.0):
     levels. This is a pressure-level reconstruction, not ERA5 model-level
     truth; only the supplied vapour field is integrated here.
     """
-    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.core.column_integrals import column_mass_integral
     from legoesm.diagnostics.water_budget import area_integral
     p_s, q = jnp.asarray(p_s), jnp.asarray(q)
     top = jnp.broadcast_to(jnp.asarray(p_top), p_s.shape)
@@ -2090,7 +2090,7 @@ def era5_icon_inventory(era5, grid, metrics, native, tracer_names, *, moist):
     at this start). Dry runs intentionally discard source humidity.
     """
     from legoesm.core.conservation import WATER_MASS_SPECIES
-    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.core.column_integrals import column_mass_integral
     from legoesm.diagnostics.water_budget import area_integral
     from legoesm.grids.conservative_regrid import cell_edges_1d
     from legoesm.grids.regridding import (

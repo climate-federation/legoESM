@@ -84,7 +84,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.grids.latlon import LatLonGrid, create_regional_latlon_grid
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.fidelity.veros_global_common import (
     build_veros_global_state,
     veros_area_t_generic,

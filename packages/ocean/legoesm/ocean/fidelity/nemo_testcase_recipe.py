@@ -17,7 +17,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.grids.latlon import create_beta_plane_cgrid_geometry
 from legoesm.grids.tripole import create_tripole_grid
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 from legoesm.ocean.dynamics.barotropic_common import nemo_auto_substeps
 from legoesm.ocean.eos import NemoSEOSConfig
 from legoesm.ocean.fidelity.nemo_recipe import (
@@ -1923,7 +1923,8 @@ def orca2_initial_ice_ssh(
 
     surface_s = salinity[..., 0]
     surface_t = temperature[..., 0]
-    from legoesm.ocean.eos import nemo_eos_fzp, nemo_eos_fzp_eos80
+    from legoesm.ocean.eos import nemo_eos_fzp_eos80
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
 
     freezing_t = np.asarray(
         nemo_eos_fzp(surface_s) if ln_teos10 else nemo_eos_fzp_eos80(surface_s)

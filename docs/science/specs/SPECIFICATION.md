@@ -1669,7 +1669,7 @@ Spherical Fourier Neural Operator for learned dynamics:
 
 Converts model state (SW/PE/Ocean) to/from ML channel format for SFNO input/output.
 
-#### 4.7.3 Conservation Correction (`ml/conservation.py`)
+#### 4.7.3 Conservation Correction (`grids/neural_conservation.py`)
 
 Post-hoc conservation filters for ML predictions:
 - Mass fixer (uniform additive correction)

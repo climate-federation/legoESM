@@ -40,8 +40,8 @@ from legoesm.ice.constants_config import (
     NEMO_SI3_CONSTANTS_CONFIG,
     IceConstantsConfig,
 )
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
-from legoesm.ocean.eos import nemo_eos_fzp
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
+from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d
 
 if TYPE_CHECKING:

@@ -20,7 +20,7 @@ import pytest
 
 def test_column_water_vapor_returns_fp64():
     """iter-48: diagnostics/column_integrals.column_water_vapor."""
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
     q_v = jnp.ones((6, 8, 8, 10), dtype=jnp.float32) * 1e-2
     p_s = jnp.ones((6, 8, 8), dtype=jnp.float32) * 1e5
     dsigma = jnp.ones(10, dtype=jnp.float32) / 10

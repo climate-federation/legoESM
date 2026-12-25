@@ -30,7 +30,7 @@ _ENTRIES = ("evaporation", "precipitation", "sensible", "latent", "radiation",
 def _write_climatology(path):
     """Every field varies in space, so a wrong column is visible."""
     import xarray as xr
-    from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
+    from legoesm.core.time_utils import NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS
     mid = np.asarray(NOLEAP_MONTH_STARTS[:12]) + 0.5 * np.asarray(NOLEAP_DAYS_PER_MONTH)
     lat, lon = np.arange(-89.5, 90.0), np.arange(0.5, 360.0)
     y, x = np.meshgrid(np.deg2rad(lat), np.deg2rad(lon), indexing="ij")

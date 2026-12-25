@@ -351,7 +351,7 @@ def geography_land_surfdata(path: str):
     """The grass land surface of a geography file with no land map of its own,
     as a harmonized ``legoesm_surfdata`` dataset (the two-leaf canopy's per-PFT
     parameters); ``None`` when the file carries its own CLM land map."""
-    from legoesm.land.surface_data.schema import surfdata_dataset
+    from legoesm.grids.surfdata_schema import surfdata_dataset
     ds = open_geography(path)
     own = "PCT_NAT_PFT" in ds
     ds.close()

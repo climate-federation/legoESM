@@ -94,7 +94,7 @@ class TestFVShallowWater:
         h_mean_init = float(jnp.mean(state.h))
         h_mean_final = float(jnp.mean(s.h))
         # iter-164: centralized helper (NaN-aware).
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         assert compute_relative_drift([h_mean_init, h_mean_final]) < 1e-3
 
     def test_mass_conservation(self, model_and_state, grid_sw):
@@ -108,7 +108,7 @@ class TestFVShallowWater:
         mass_final = float(jnp.sum(s.h.astype(jnp.float64) * area.astype(jnp.float64)))
         # iter-164: centralized helper (NaN-aware, same migration
         # as iter-157 / iter-159 sweep).
-        from legoesm.diagnostics import compute_relative_drift
+        from legoesm.core.conservation_drift import compute_relative_drift
         mass_drift = compute_relative_drift([mass_init, mass_final])
         # The conservation fixer anchors to the CDGrid state mass.
         # Machine-precision conservation (< 1e-10) requires a flux-form

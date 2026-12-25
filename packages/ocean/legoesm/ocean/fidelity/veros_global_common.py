@@ -34,7 +34,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.field import Field
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
 from legoesm.ocean.state import LatLonCGridOceanState
 

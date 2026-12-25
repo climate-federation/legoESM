@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     OrbitalParameters, daily_mean_insolation, earth_orbit,
 )
 from legoesm.driver.orbit import experiment_orbit, orbit_from_year
@@ -110,7 +110,7 @@ def test_polar_day_shortfall_is_the_documented_sunset_angle_cap():
     # Known difference vs climlab (max 0.20 W/m2 at obliquity 90): the AD-safe
     # arccos clip (1 - 1e-7) shrinks polar-day insolation by
     # (S0/pi) sqrt(2e-7) (a/r)^2 sin(lat) sin(decl).
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         earth_sun_distance_factor, solar_declination,
     )
     orbit = OrbitalParameters(0.0167, 90.0, 282.9)
@@ -154,7 +154,7 @@ def _bisection_true_longitude(day, e, w_deg):
 
 
 def test_kepler_matches_bisection_at_e_0_9():
-    from legoesm.atmosphere.physics.radiation.solar import solar_declination
+    from legoesm.core.solar import solar_declination
     orbit = OrbitalParameters(0.9, 23.44, 282.9, solver="kepler")
     days = np.linspace(1.0, 365.0, 2000)
     lam = _bisection_true_longitude(days, 0.9, 282.9)
@@ -164,7 +164,7 @@ def test_kepler_matches_bisection_at_e_0_9():
 
 
 def test_kepler_agrees_with_cesm_series_at_present_day():
-    from legoesm.atmosphere.physics.radiation.solar import solar_declination
+    from legoesm.core.solar import solar_declination
     days = jnp.linspace(1.0, 365.0, 3650)
     series = solar_declination(days, orbit=earth_orbit())
     kepler = solar_declination(days, orbit=earth_orbit()._replace(solver="kepler"))
@@ -172,7 +172,7 @@ def test_kepler_agrees_with_cesm_series_at_present_day():
 
 
 def test_distance_factor_mean_exact_at_e_0_9():
-    from legoesm.atmosphere.physics.radiation.solar import earth_sun_distance_factor
+    from legoesm.core.solar import earth_sun_distance_factor
     e = 0.9
     days = jnp.asarray(1.0 + np.arange(400_000) * 365.0 / 400_000)
     f = earth_sun_distance_factor(days, OrbitalParameters(e, 23.44, 282.9, solver="kepler"))
@@ -199,7 +199,7 @@ def test_kepler_solver_reaches_the_orbit_and_allows_e_0_9():
 
 @pytest.mark.parametrize("solver", ["berger_series", "kepler"])
 def test_orbit_passed_as_jit_argument(solver):
-    from legoesm.atmosphere.physics.radiation.solar import solar_declination
+    from legoesm.core.solar import solar_declination
     o = OrbitalParameters(0.05, 30.0, 100.0, solver=solver)
     f = jax.jit(lambda d, orb: solar_declination(d, orbit=orb))
     np.testing.assert_allclose(f(150.0, o), solar_declination(150.0, orbit=o), rtol=1e-14)

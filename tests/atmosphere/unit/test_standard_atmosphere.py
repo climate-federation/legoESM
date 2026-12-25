@@ -20,7 +20,7 @@ from legoesm import constants
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import saturation_mixing_ratio
-from legoesm.diagnostics.column_integrals import column_water_vapor
+from legoesm.core.column_integrals import column_water_vapor
 from legoesm.atmosphere.standard_atmosphere import (
     StandardAtmosphereConfig,
     standard_atmosphere_temperature,

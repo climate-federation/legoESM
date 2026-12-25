@@ -41,7 +41,7 @@ from legoesm.ocean.vertical import (
     compute_layer_thickness,
 )
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.normalization import (
+from legoesm.core.normalization import (
     NormalizationStats,
     normalize,
     denormalize,
@@ -50,7 +50,7 @@ from legoesm.ocean.dynamics.channel_packing import (
     pack_ocean_state,
     unpack_ocean_output,
 )
-from legoesm.ml.conservation import (
+from legoesm.grids.neural_conservation import (
     correct_ocean_volume,
     correct_ocean_tracer,
 )

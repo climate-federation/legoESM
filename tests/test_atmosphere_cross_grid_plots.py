@@ -212,7 +212,7 @@ class TestComputeDriftDenominatorFloor:
 
         iter-88: the iter-83 inline expression
         ``max(abs(values[0]), 1.0)`` was factored out into
-        ``legoesm.diagnostics.conservation_drift.compute_relative_drift``.
+        ``legoesm.core.conservation_drift.compute_relative_drift``.
         ``_compute_drift`` is now a thin delegating wrapper, so this
         test pins the floor in the shared helper instead.  The
         ``DEFAULT_MIN_BASELINE = 1.0`` module constant is the
@@ -220,7 +220,7 @@ class TestComputeDriftDenominatorFloor:
         """
         import inspect
 
-        from legoesm.diagnostics.conservation_drift import (
+        from legoesm.core.conservation_drift import (
             DEFAULT_MIN_BASELINE,
             compute_relative_drift,
         )

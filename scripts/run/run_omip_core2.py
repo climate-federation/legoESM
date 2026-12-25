@@ -2566,14 +2566,8 @@ def build_fesom_ocean(mesh_dir: str, dt: float, ic_dir: str | None = None, *,
     from types import SimpleNamespace
 
     from fesom_jax.mesh import load_mesh
-    from legoesm.ocean.dynamics.ocean_model_fesom import (
-        FesomOceanConfig,
-        FesomOceanGrid,
-        FesomOceanModel,
-        FesomOceanState,
-        create_rest_state,
-        with_fields,
-    )
+    from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanConfig, FesomOceanModel, FesomOceanState, create_rest_state, with_fields
+    from legoesm.grids.fesom import FesomOceanGrid
 
     mesh = load_mesh(mesh_dir)
     # mesh.Z: (nl-1,) NEGATIVE real mid-level depths; the shim carries just
@@ -4953,7 +4947,8 @@ def _ice_freezing_temperature_K(surface_salinity, scheme):
     inferred here. This is a surface evaluation, with no pressure correction.
     """
     from legoesm import constants
-    from legoesm.ocean.eos import freezing_point, nemo_eos_fzp
+    from legoesm.ocean.eos import freezing_point
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
 
     if scheme == "constant":
         return None

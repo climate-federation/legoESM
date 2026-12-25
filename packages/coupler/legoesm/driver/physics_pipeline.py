@@ -3184,7 +3184,7 @@ class PhysicsPipeline:
         ``R = rsdt - rsut - rlut`` correct.  Heating rates are unaffected (the
         halo is stripped before use); the BUG-B clamp on the halo is untouched.
         """
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             cos_zenith_angle,
             daily_mean_insolation,
             earth_sun_distance_factor,
@@ -3248,7 +3248,7 @@ class PhysicsPipeline:
         latitudinal sun instead of the fixed 0.5 placeholder.  Returned on the native
         grid (lat/lon shape); the caller flattens to column space.
         """
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             cos_zenith_angle, daily_mean_insolation, daylight_fraction,
             earth_sun_distance_factor,
         )
@@ -3396,7 +3396,7 @@ class PhysicsPipeline:
             from legoesm.surface_albedo import (
                 ocean_albedo, OceanAlbedoConfig,
             )
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 cos_zenith_angle, daily_mean_insolation, daylight_fraction,
                 earth_sun_distance_factor,
             )
@@ -4416,7 +4416,7 @@ def _build_none_radiation_fn(config):
 def _build_gray_radiation_fn(config):
     """Build a JIT-compiled gray radiation wrapper from config."""
     from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, daily_mean_insolation,
         earth_sun_distance_factor,
     )
@@ -4563,7 +4563,7 @@ def solar_config_from_experiment(config):
 def _build_rrtmgp_radiation_fn(config):
     """Build a JIT-compiled RRTMGP radiation wrapper from config."""
     from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, daily_mean_insolation, daylight_fraction,
         earth_sun_distance_factor,
     )

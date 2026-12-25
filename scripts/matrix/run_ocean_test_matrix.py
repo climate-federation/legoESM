@@ -705,7 +705,7 @@ def _apply_drift_tolerance(
     *, label: str, n_samples: int | None = None,
 ) -> tuple[bool, str]:
     """Thin wrapper that delegates to the centralized
-    ``legoesm.diagnostics.conservation_drift.apply_drift_tolerance``
+    ``legoesm.core.conservation_drift.apply_drift_tolerance``
     helper (iter-127 codex iter-126-followup LOW-5).
 
     Pre-iter-127, the helper was duplicated in this module
@@ -714,7 +714,7 @@ def _apply_drift_tolerance(
     The wrapper exists for backward compatibility with the
     existing callsites in this module.
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_drift_tolerance,
     )
     return apply_drift_tolerance(
@@ -730,7 +730,7 @@ def _apply_value_threshold(
 ) -> tuple[bool, str]:
     """Thin wrapper for non-drift PASS thresholds (overshoot,
     undershoot, sign checks).  Delegates to the centralized
-    ``legoesm.diagnostics.conservation_drift.apply_value_threshold``
+    ``legoesm.core.conservation_drift.apply_value_threshold``
     helper (iter-128 codex iter-127-followup MEDIUM-2/3).
 
     iter-130 (codex iter-129-followup HIGH-1): added the
@@ -739,7 +739,7 @@ def _apply_value_threshold(
     Stommel overshoot/undershoot gates and ``_apply_pe_rel_sign``)
     would raise ``TypeError`` at runtime.
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_value_threshold,
     )
     return apply_value_threshold(
@@ -751,7 +751,7 @@ def _apply_value_threshold(
 # iter-154 (codex iter-153 review LOW-2): import the centralized
 # sentinel from legoesm.diagnostics so the same singleton is used
 # across both monolithic and modular runners.
-from legoesm.diagnostics import DAYS_REQUIRED as _DAYS_REQUIRED
+from legoesm.core.conservation_drift import DAYS_REQUIRED as _DAYS_REQUIRED
 from legoesm.experiments.matrix.namelist import write_case_namelist
 
 # Absolute deadband for the Overflow / Lock-Exchange RPE-sign gate (iter-156).
@@ -1009,13 +1009,13 @@ def _compute_drift(values: list[float]) -> float:
     pathology that was already fixed in
     ``run_atmosphere_test_matrix.py:_compute_drift`` (iter-83) and
     ``run_held_suarez_rrtmgp_4grids.py`` (iter-87) and factored into
-    ``legoesm.diagnostics.conservation_drift`` (iter-88).  This
+    ``legoesm.core.conservation_drift`` (iter-88).  This
     function was missed in the iter-88 refactor; iter-90 routes it
     through the shared helper so all 10 ocean callsites
     (``T_drift``, ``PE_drift``, ``S_integral_drift``) inherit the
     1.0 floor.
     """
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     return compute_relative_drift(values)
 
 
@@ -1874,7 +1874,7 @@ def _save_conservation(output_dir: Path, case_name: str, diag: dict,
     # iter-88: the iter-80 baseline-zero floor logic (originally
     # written inline here as ``_MIN_RELATIVE_BASELINE = 1.0`` and
     # ``vol_denom = max(abs(vol[0]), _MIN_RELATIVE_BASELINE)``) now
-    # lives in ``legoesm.diagnostics.conservation_drift`` so that
+    # lives in ``legoesm.core.conservation_drift`` so that
     # the same floor convention is shared by the atmosphere,
     # ocean, and HS+RRTMGP cross-grid drivers.  See that module's
     # docstring for the full iter-78/80/83/87 history.
@@ -1886,7 +1886,7 @@ def _save_conservation(output_dir: Path, case_name: str, diag: dict,
     # away from initial state?") but downstream consumers reading
     # these columns should treat them as drift magnitudes, NOT as
     # dimensionless relative deviations.
-    from legoesm.diagnostics.conservation_drift import relative_drift_series
+    from legoesm.core.conservation_drift import relative_drift_series
     vol_rel = relative_drift_series(vol)
     heat_rel = relative_drift_series(heat)
 

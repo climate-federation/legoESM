@@ -647,7 +647,7 @@ def make_neural_step_unified(
 
         # Real TOA insolation per column (seasonal + diurnal cycle) via the
         # shared orbital helper — the NN's only time-of-year signal.
-        from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+        from legoesm.core.solar import cos_zenith_angle
         mu0 = cos_zenith_angle(
             adapter.flatten_2d(lat), adapter.flatten_2d(lon),
             day_of_year, seconds_of_day / 3600.0,
@@ -827,7 +827,7 @@ def make_column_physics_fn(
         spectral_pe_to_grid,
     )
     from legoesm.grids.gaussian import sh_analysis_3d
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     from legoesm.atmosphere.physics._shared import zero_like_tracers
 
     nlev = neural_physics.nlev

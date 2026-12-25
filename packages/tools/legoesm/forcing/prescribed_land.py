@@ -32,10 +32,9 @@ from typing import NamedTuple
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.forcing.amip import (
-    climatology_interp_indices, regrid_monthly_latlon_to_grid,
-)
-from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
+from legoesm.core.time_utils import climatology_interp_indices
+from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
+from legoesm.core.time_utils import NOLEAP_DAYS_PER_YEAR
 
 REQUIRED_VARS = ("ts", "hfss", "hfls")
 OPTIONAL_VARS = ("albedo",)

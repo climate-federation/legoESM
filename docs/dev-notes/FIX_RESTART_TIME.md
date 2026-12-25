@@ -84,7 +84,7 @@ Commit 2 (this one) — codex iteration-1 findings + production verdict:
   toward zero, so a negative fractional day (restart chain crossing
   day 0, pre-reference epoch) lands in bucket 0 instead of -1 and
   samples wrong daily forcing.  Factored the bucket into
-  `legoesm.forcing.time_utils.daily_forcing_bucket()` (floor) and use
+  `legoesm.core.time_utils.daily_forcing_bucket()` (floor) and use
   it at BOTH driver sites (MPAS `_run_mpas`, spectral `_full_physics`
   loop).
 - **Spectral loop had the class-1 bug too**: `_precompute_external_

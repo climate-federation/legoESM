@@ -38,7 +38,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.smooth import smoothstep_quintic
 from legoesm import constants
-from legoesm.ocean.constants_config import (
+from legoesm.core.ocean_constants import (
     NEMO_CONSTANTS_CONFIG as _NEMO_CONSTANTS,
 )
 from legoesm.ocean.physics.shortwave_penetration import (
@@ -97,7 +97,7 @@ class DINOConfig:
     c_p: float = 3991.86           # Specific heat capacity [J/(kg·K)]
     # Gravitational acceleration [m/s²].  Defaults to legoESM's canonical Earth
     # value; the NEMO oracle cards pin NEMO's STANDARD gravity via
-    # ocean.constants_config.NEMO_CONSTANTS_CONFIG (phycst.F90:38).  The two
+    # core.ocean_constants.NEMO_CONSTANTS_CONFIG (phycst.F90:38).  The two
     # differ by 5.0e-5 relative, which enters EVERY buoyancy term -- on the DINO
     # y5 twin that single constant WAS the entire remaining N^2 residual against
     # NEMO's own dumped rn2b (median rel err 4.95e-05 -> 6.96e-06, #1226).
@@ -105,7 +105,7 @@ class DINOConfig:
     # Earth rotation rate [rad/s], feeds f = 2*omega*sin(lat) at grid
     # construction (create_mercator_grid). Defaults to legoESM's canonical
     # (rounded) value; the NEMO oracle card pins NEMO's own value via
-    # ocean.constants_config.NEMO_CONSTANTS_CONFIG (phycst.F90:91, the
+    # core.ocean_constants.NEMO_CONSTANTS_CONFIG (phycst.F90:91, the
     # non-key_cice sidereal-day branch DINO takes: omega = 2*pi/rsiday --
     # :89 is the key_cice literal, which DINO does NOT take and which this
     # preset used to carry). legoESM's rounded
@@ -3138,7 +3138,7 @@ def dino_lat_lon_grid(cfg: DINOConfig | None = None, n_lon: int = 50):
                 f"nemo_faithful_grid builds Coriolis on NEMO's own rotation "
                 f"rate {float(geom.omega)!r}; the card asks for "
                 f"{float(cfg.omega)!r}. Set DINOConfig.omega to NEMO's "
-                "(legoesm.ocean.constants_config.NEMO_OMEGA).")
+                "(legoesm.core.ocean_constants.NEMO_OMEGA).")
         if cfg.metric_convention != "nemo_isotropic":
             raise ValueError(
                 "nemo_faithful_grid reproduces NEMO's own isotropic Mercator "

@@ -20,7 +20,7 @@ from legoesm.atmosphere.physics.radiation.config import (
     RRTMGPConfig,
 )
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     cos_zenith_angle,
     daily_mean_insolation,
     perpetual_equinox_insolation,

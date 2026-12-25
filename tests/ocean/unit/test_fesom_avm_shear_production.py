@@ -83,9 +83,8 @@ def test_nemo_face_reaches_the_fesom_kernel():
     pytest.importorskip("fesom_jax")
     from fesom_jax.mesh import DEFAULT_PI_MESH_DIR, load_mesh
     from fesom_jax.pp import compute_vel_nodes
-    from legoesm.ocean.dynamics.ocean_model_fesom import (
-        build_flat_bottom_mesh, create_rest_state,
-    )
+    from legoesm.ocean.dynamics.ocean_model_fesom import create_rest_state
+    from legoesm.grids.fesom import build_flat_bottom_mesh
     from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
     from legoesm.ocean.physics.vertical_mixing.fesom_integration import (
         fesom_zgeom, make_tke_profiles_fesom,

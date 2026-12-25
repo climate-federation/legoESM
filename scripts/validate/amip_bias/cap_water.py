@@ -42,7 +42,7 @@ import sys
 
 import numpy as np
 
-from legoesm.diagnostics.column_integrals import column_water_vapor
+from legoesm.core.column_integrals import column_water_vapor
 
 _VAL = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_VAL))

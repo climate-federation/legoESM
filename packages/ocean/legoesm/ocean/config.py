@@ -835,6 +835,24 @@ def resolve_ocean_run_controls(
 # configs annotate optional sub-configs as ``object``, which carries no type).
 
 
+# Config types that moved to another module (#2957).  Records keep the ORIGINAL
+# tag, so old manifests still load and config hashes do not change.
+_RECORDED_TAGS = {
+    "legoesm.core.ocean_constants:ConstantsConfig":
+        "legoesm.ocean.constants_config:ConstantsConfig",
+    "legoesm.core.solar:OrbitalParameters":
+        "legoesm.atmosphere.physics.radiation.solar:OrbitalParameters",
+    "legoesm.core.normalization:NormalizationStats":
+        "legoesm.ml.normalization:NormalizationStats",
+}
+_CURRENT_TAGS = {old: new for new, old in _RECORDED_TAGS.items()}
+
+
+def current_config_tag(tag: str) -> str:
+    """Where a recorded ``"module:QualName"`` config type lives in today's code."""
+    return _CURRENT_TAGS.get(tag, tag)
+
+
 def _is_namedtuple(obj) -> bool:
     return (
         isinstance(obj, tuple)
@@ -855,7 +873,8 @@ def ocean_config_to_dict(cfg) -> dict:
 
 def _encode_config(obj):
     if _is_namedtuple(obj):
-        out = {"__type__": f"{type(obj).__module__}:{type(obj).__qualname__}"}
+        tag = f"{type(obj).__module__}:{type(obj).__qualname__}"
+        out = {"__type__": _RECORDED_TAGS.get(tag, tag)}
         for key, val in obj._asdict().items():
             # Match the standalone atmosphere snapshot inside coupled records.
             if (key == "icon_koe" and val is None
@@ -917,7 +936,7 @@ def ocean_config_from_dict(d: dict):
 def _resolve_config_type(tag: str):
     if ":" not in tag:
         raise ValueError(f"malformed config __type__ tag: {tag!r}")
-    module_path, qualname = tag.split(":", 1)
+    module_path, qualname = current_config_tag(tag).split(":", 1)
     if not (module_path == "legoesm" or module_path.startswith("legoesm.")):
         raise ValueError(
             f"refusing to reconstruct non-legoesm config type {tag!r} "
@@ -998,7 +1017,7 @@ def _reconcile_recorded_constants(fields: dict) -> None:
     belongs in the codec.  Pinned by
     ``test_pre_fix_manifest_decodes_but_its_recorded_hash_no_longer_matches``.
     """
-    from legoesm.ocean.constants_config import ConstantsConfig
+    from legoesm.core.ocean_constants import ConstantsConfig
     from legoesm.ocean.state import CONSTANTS_FLAT_ALIASES
 
     # ``isinstance``, NOT "any NamedTuple with a `constants` field": this helper

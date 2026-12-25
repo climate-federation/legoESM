@@ -15,7 +15,7 @@ xr = pytest.importorskip("xarray")
 pytest.importorskip("netCDF4")
 
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.clm_surface_map import (
     CLMSurfaceParamProvider,
     TransientCoverProvider,

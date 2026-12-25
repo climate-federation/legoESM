@@ -797,7 +797,7 @@ def pair_of(rows, kk, key, raw_by_key, kind, i):
 def sun_proxy(tab, z_lower):
     """Vote I1/I2: G = max(cos zenith, 0) / (1 + U/(1 m/s)) at the middle of the averaging period, U at the wind level
     nearest the pair's lower temperature sensor at each row (heights move with snow at some towers); NaN without one."""
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     mid = np.round(tab["time"] - 30.0 * tab["avg_min"]).astype(np.int64).astype("datetime64[s]")
     doy = (mid.astype("datetime64[D]") - mid.astype("datetime64[Y]")).astype(float) + 1.0
     yr = mid.astype("datetime64[Y]").astype(int) + 1970

@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.atmosphere.physics.radiation.solar import daily_mean_insolation
+from legoesm.core.solar import daily_mean_insolation
 from legoesm.driver.orbit import experiment_orbit
 
 jax.config.update("jax_enable_x64", True)
