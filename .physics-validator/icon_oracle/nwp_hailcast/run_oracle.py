@@ -109,17 +109,20 @@ def cmd_fixtures(lib, out, src=None):
     out.mkdir(parents=True, exist_ok=True)
     o = Oracle(lib)
     save(out, "constants", {}, dict(zip("grav rd rv alv als alf pi".split(), o.const)))
+    fail = False
     kern = {k: read(src, k) for k in KERNELS} if src else FX.kernels(o.kernel)
     for name, inp in kern.items():
         res = o.kernel(name, inp)
         bad = {k: int((~np.isfinite(v)).sum()) for k, v in res.items() if not np.isfinite(v).all()}
-        print(f"RESULT {name}: {len(next(iter(inp.values())))} points, results that are not finite: {bad or 'none'}")
+        ok = bad == FX.NONFINITE.get(name, {})
+        fail |= not ok
+        print(f"RESULT {name}: {len(next(iter(inp.values())))} points, results that are not finite: {bad or 'none'} -> {'AS EXPECTED' if ok else 'UNEXPECTED'}")
         save(out, name, inp, res)
     for name, a in [(k, read(src, k)) for k in DRIVER] if src else FX.columns():
-        one = o.driver(a, False)
-        if name == "undefined":                       # the result depends on memory ICON never set: only `trace` may bank one
+        if name == "undefined":                       # the result depends on memory ICON never set: only `trace` runs this case
             save(out, name, a, {})
             continue
+        one = o.driver(a, False)
         layout = same(one, o.driver(a, True)) and same(one, o.driver(a, False))
         d = one[a["wdur"] > FX.WDUR_MIN]
         print(f"RESULT {name}: {len(one)} columns, {len(d)} active; two block layouts and a repeated call {'BITWISE' if layout else 'DIFFERENT'};"
@@ -127,9 +130,12 @@ def cmd_fixtures(lib, out, src=None):
         if not (layout and np.isfinite(one).all()):
             return 1
         two = o.driver(a, False, FX.WDUR_MIN_2)          # a threshold that is not ICON's default
-        print(f"RESULT {name}: with wdur_min = {FX.WDUR_MIN_2:g} s {int((two != one).any(1).sum())} columns differ")
+        moved = (two != one).any(1)
+        ok = moved.any() and not moved[a["wdur"] > FX.WDUR_MIN_2].any()
+        fail |= not ok
+        print(f"RESULT {name}: with wdur_min = {FX.WDUR_MIN_2:g} s {int(moved.sum())} columns differ, all between the two thresholds: {'yes' if ok else 'NO'}")
         save(out, name, a, dict(dhail=one, dhail_wdur_min_2=two))
-    return 0
+    return int(fail)
 
 
 def pairs(mask):
@@ -164,7 +170,8 @@ def cmd_trace(lib, src, out):
         runs = [o.trace(a, p) for p in (np.nan, 0.0, 1.0e30)]
         dhail, t = runs[0]
         n, ref = t["nstep"], np.load(src / f"{name}.npz")["out_dhail"]
-        melt = ~np.isnan(t["end"][..., 6])            # MELT was called: only then ICON sets the layer means
+        p, fw, z = (t["end"][..., END.index(k)] for k in ("p", "fw", "z"))
+        melt = (n > 0) & ~(p < a["pres"][:, :1]) & ~(np.abs(fw - 1.0) < 0.001) & (z > 0)      # :517-522: only then ICON sets the layer means
         for _, u in runs[1:]:
             u["end"][..., 6:][(n > 0) & ~melt] = np.nan
         d = t["end"][..., 0]                          # the diameter follows from the traced one as in :552-559
@@ -174,7 +181,8 @@ def cmd_trace(lib, src, out):
         ok_kernel, nk = steps_from_kernels(o, t["step"][cols][:, :, :nmax], n[cols])
         checks = {"diameters equal to the unchanged file's": all(same(r, ref) for r, _ in runs), "traced values independent of the unset variables":
                   all(same(t[k], u[k]) for _, u in runs[1:] for k in ("col", "start", "step", "end", "nstep")), "every embryo has a start level":
-                  not (t["start"][..., 0] == 1).any(), "diameters follow from the traced end": same(d, ref),
+                  not (t["start"][..., 0] == 1).any(), "active columns are those above the threshold": bool(((n > 0).T == (a["wdur"] > FX.WDUR_MIN)).all()),
+                  "layer means set where MELT is due and nowhere else": bool((np.isnan(t["end"][..., 6:]) == ~melt[..., None]).all()), "diameters follow from the traced end": same(d, ref),
                   f"fall speed and vapour difference of {nk} traced steps recomputed by ICON's routines": ok_kernel}
         end = dict(top=(t["end"][..., 3] < a["pres"][:, :1]) & (n > 0), water=np.abs(t["end"][..., 1] - 1) < 1e-3, below_ground=t["end"][..., 2] <= 0, melt=melt)
         print(f"RESULT trace {name}: " + "; ".join(f"{k}: {'yes' if v else 'NO'}" for k, v in checks.items())

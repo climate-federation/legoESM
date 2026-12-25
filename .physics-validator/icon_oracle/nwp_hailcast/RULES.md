@@ -98,7 +98,7 @@ listed in `out_step_columns`. The longest flight in the bank is 669 steps of 144
 
 ## Controls
 
-Banking run: job 11949367, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job pending. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
+Banking run: job 11949367, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job 11949390, `ORACLE_JOB_DONE`. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
 
 | control | line of the log |
 |---|---|
@@ -106,7 +106,7 @@ Banking run: job 11949367, `ORACLE_BANKING_RUN_DONE`. Replay of the committed ba
 | `cov`: with coverage counters | `120/120 arrays bitwise equal -> BITWISE` |
 | `chk`: bounds, loop, memory, pointer checks; locals preset to signalling NaN | `120/120 arrays bitwise equal -> BITWISE` |
 | `r8`: default reals promoted | `120/120 arrays bitwise equal -> BITWISE`: no single-precision literal; the library is even byte for byte the same |
-| `trace` | the three regular cases `-> BITWISE`: diameters equal to the unchanged file's, traced values independent of the unset variables, diameters follow from the traced end, fall speed and vapour difference of 15947 traced steps recomputed by ICON's routines; `undefined`: `AS EXPECTED` |
+| `trace` | the three regular cases `-> BITWISE`: diameters equal to the unchanged file's, traced values independent of the unset variables, the columns that ran are those above the threshold, layer means set where `MELT` is due, diameters follow from the traced end, fall speed and vapour difference of 15947 traced steps recomputed by ICON's routines; `undefined`: `AS EXPECTED` |
 | planted changes | `RESULT mutants: 53 of 53 planted changes change an output`; none of them leaves a variable unset |
 | coverage | a line of the seven routines that never runs fails the job |
 
@@ -138,19 +138,22 @@ Read in the source by the author of stage A; "measured" names the evidence.
 1. :366, :493. The height of the stone is above ground, the height of the cloud base above sea level. Over terrain the stone stops far above the cloud base. Measured: `regime` column 10 (ground at
    3000 m, cloud base at 3354 m above sea level) ends the flight 3249 to 3342 m above ground.
 2. :320-345. Unset variables are read if the embryo temperature is not met ("Undefined reads"). Measured.
-3. :1087. The exit test of the wet-bulb iteration is the wrong way round: it leaves the loop when the change is still large.
+3. :1087. The exit test of the wet-bulb iteration is the wrong way round: above 0 degC it leaves the loop when the relative change is still larger than 1e-4 and goes on when it is small. Below 0 degC the quotient is
+   negative and all 11 passes run. Measured: the planted change `wet_bulb_exit` (never leave) changes the diameters.
 4. :719-723. The Reynolds number of growth and heat budget multiplies metres and m/s with g/cm3 and divides by g/(cm s): 1e4 too small. Measured: at most 0.5 to 8.6 in the nine columns whose steps
    are banked (stones up to 5 cm), so the classes above 20 are practically never used. sqrt(RE) in the ventilation is 100 times too small; at a true
-   Reynolds number of 1e4 the fits give 1.04 where they should give 64.
+   Reynolds number of 1e4 the vapour fit gives 1.04 where it should give 64, the heat fit 1.05 where it should give 68.
 5. :961-984. The heat budget mixes units in the same way: by unit count the conduction term is 10 times too large and the vapour term 1000 times too small for a dry stone; the melting
    arm above 0 degC (:982-985) has no time step, and its vapour term has the opposite sign of the arm below 0 degC (:978-980). By unit count only, not by an experiment.
 6. :757-760. Vapour adds mass when the vapour density over the stone is larger than in the air (evaporation) and is cut to 0 when it is smaller (deposition), the reverse of the comment in :668.
 7. :226. The liquid fraction falls over 5 K, but the range is 7 K (242.155 to 235.155 K): between 237.155 and 235.155 K it is negative. Above the cloud base the
-   profile then falls back to the model's cloud water; at the cloud base itself the negative value stays.
-8. :786-817. Just above a Stokes number of 0.1 the fits of the impact velocity are negative, and the density of the new layer becomes NaN (five points of `massagr`). Hidden by 4: it needs a Reynolds number above 20.
-9. :195, :203, :493. A column without cloud but with an updraught time above the threshold returns the embryos themselves as hail (5 to 10 mm). Measured: `regime` columns 15 and 16.
-10. :240-254. Above the cloud base the adiabatic water is multiplied by the layer spacing and the whole profile is divided by it afterwards; the fallback to the model's cloud water (:247) is not multiplied but is
-    divided, so it is smaller by the layer spacing in metres.
+   profile then falls back to the model's cloud water; at the cloud base itself the negative value stays (if the air there is above saturation, `RBAS .GT. RSA`).
+8. :786-817. Just above a Stokes number of 0.1 the fits of the impact velocity are negative. For a stone at or below -5 degC, or a small ratio, the density of the new layer is then the
+   power 0.44 of a negative number, NaN (five points of `massagr`); for a warmer stone the exponential fit gives the upper bound. Hidden by 4: it needs a Reynolds number above 20.
+9. :195, :203, :493. A column without cloud but with an updraught time above the threshold ends the flight in the first step and returns the embryos almost unchanged. Measured: 5, 7.5, 5, 7.5, 10 mm in `regime` columns
+   15 and 16, whose mean layer is too cold to melt them.
+10. :240-254. Above the cloud base the adiabatic water is multiplied by the layer spacing and the profile is divided by it afterwards, except at the cloud base itself; the fallback to the model's
+    cloud water (:246) is not multiplied but is divided, so it is too small by the layer spacing in metres.
 
 ## UNCOVERED
 
@@ -183,7 +186,7 @@ Batches H (2026-12-25, H1 to H12 before the bank, H13 with review round 1): Clau
 | H10 loop of the port: a) `lax.scan` of 1440 steps, frozen after the exit, b) shorter bound as a setting, c) `while_loop` | a | a | a | a |
 | H11 file of the port: `atmosphere/physics/microphysics/icon_hailcast.py` | a | a | a | a |
 | H12 `compute_field_dhail`: not applicable, passes arguments on | a | a | a | a |
-| H13 a level exactly at the embryo's temperature: a) no hail, b) start at that level | b | GLM vote pending | b (after ICON's search went on without finding another crossing) | b |
+| H13 a level exactly at the embryo's temperature: a) no hail, b) start at that level | b | b (the limit from both sides) | b (after ICON's search went on without finding another crossing) | b |
 
 Taken from the brief, not voted: names of files and directories, compiler flags, the r8 and coverage builds. Taken from ICON: `wdur_min` = 900 s, five embryos.
 
@@ -201,13 +204,31 @@ Round 1, commit d2e0691757. codex (job 11949346): FIX, seven findings, all accep
 | RISK: snow was always half the cloud ice | varied level by level, one column with snow only, planted change `frozen_snow_as_ice` |
 | NIT: ventilation claim, cloud base and fallback of the water profile | reworded, item 10 added to the list of doubtful places |
 
-GLM (request nwp_hailcast_reviewA1_1): answer pending.
+GLM (request nwp_hailcast_reviewA1_1, saw the harness but not `fixtures.py`): FIX, vote H13 b.
+
+| finding | settled |
+|---|---|
+| BUG: nine INOUT arguments of `MASSAGR` go in as NaN, "GM1 = GM is the first act", so results would be NaN | refuted: `GM`, `GMW`, `GMI`, `DGMW`, `DGMI`, `DI`, `ANU`, `RE`, `AE` are assigned before any use (:694-752, `GM` at :736); measured: with NaN going in all results are finite except `D` and `DENSE` at 5 of 600 points |
+| BUG: NaN results and an unused second threshold are printed, not judged | both fail the job now: exactly the 5 known NaN points; the second threshold must change columns, and only those between the two |
+| RISK: swapped arguments of equal shape in the wrapper | a swap of temperature and pressure leaves no embryo a start level, which fails; the columns that ran must be those with `wdur` above the threshold (new check, terrain against `wdur`) |
+| RISK: coverage gate; end values not compared | settled with codex's findings; the untaken branches are listed under UNCOVERED |
+| RISK: integers, `DD`, `tk_embryo` are not poisoned; step buffer without a bound check | `DD`, `tk_embryo`, `IFOUT`, `kk`, `ITYPE`, `CLOUDON` are set before the first use for every embryo (:286-314, :375-377); the time loop has 1441 passes, the size of the buffer |
+| RISK: item 3 of the doubtful places is not measured | the planted change `wet_bulb_exit` changes `MELT`'s results |
+
+Round 2, commit 02053163e1. codex (job 11949393): FIX.
+
+| finding | settled |
+|---|---|
+| BUG: the `chk` build still ran the case `undefined` with NaN in the unset variables, result discarded | the case is no longer run outside `trace` |
+| RISK: the planted change `no_negative_water_cut` makes the cloud water negative, the impact velocity stays unset | replaced (`negative_water_cut`: cut to 1e-4 instead of 0). ICON itself reads the unset value if the cloud water is negative, but multiplies it with a NaN, so the result does not depend on it |
+| RISK: whether `MELT` ran was inferred from its own output | taken from ICON's conditions (:517-522), and compared with where the layer means are set |
+| NIT: six of the ten doubtful places need qualification | reworded |
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree).
 
-Done: harness, bank (job 11949367, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job pending), votes H1 to H13, review round 1.
+Done: harness, bank (job 11949367, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949390, `ORACLE_JOB_DONE`), votes H1 to H13, review round 1.
 Next: stage B. Write `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hailcast.py` (vote H11), compare first the six routines with `banked/fixtures/<routine>.npz`, then the driver: profiles and start values with
 `out_col`, `out_start`, then the steps with `out_step`, then the diameters. Chain the result with `icon_compute_hail_statistics` in one test (coordinator's note in SCOUT.json; same order column x 5, mm).
 

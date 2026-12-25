@@ -7,7 +7,7 @@ frozen_without_snow | 202 | s/iqs/iqi/
 base_height_half_level | 212 | s/+1,jb/,jb/
 ice_limit_warm_tie | 225 | s/.LE.242.155_wp/.LT.242.155_wp/
 freezing_range | 226 | s,/5\._wp,/7._wp,
-no_negative_water_cut | 244 | s/.LT.0._wp/.LT.-1._wp/
+negative_water_cut | 244 | s/ = 0._wp/ = 1.E-4_wp/
 wdur_min_tie | 190,285 | s/.gt. wdur_min/.ge. wdur_min/
 updraught_cap | 316 | s/.LT. RTIME/.GT. RTIME/
 inversion_crossing | 325 | s/tk_embryo .GT./tk_embryo .GT. 1.0E3_wp+/
