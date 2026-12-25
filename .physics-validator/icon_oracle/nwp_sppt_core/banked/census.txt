@@ -1,0 +1,20 @@
+census apply_graupel0_kstart7: clip: 511 of 3360 values negative before the clip (37 in columns outside the index range, 79 above kstart_moist, 80 in tracers that are not water), 521 exactly zero; 0 negative after it
+census apply_graupel1_kstart1: clip: 691 of 3840 values negative before the clip (45 in columns outside the index range, 0 above kstart_moist, 78 in tracers that are not water), 539 exactly zero; 0 negative after it
+census apply_subnormal: clip: 666 of 3840 values negative before the clip (40 in columns outside the index range, 0 above kstart_moist, 68 in tracers that are not water), 549 exactly zero; 0 negative after it
+census calc_tend: no branch on a value
+census calc_tend_subnormal: no branch on a value
+census calc_tend_third: no branch on a value
+census chain: taper: 1 levels 0, 1 in the ramp, 28 levels 1; rn: 18 zero, 377 negative, 145 positive, 0 with 1 + rn <= 0; clip: 420 of 5760 values negative before the clip (0 in columns outside the index range, 0 above kstart_moist, 0 in tracers that are not water), 861 exactly zero; 0 negative after it
+census chain_graupel0_detrain0: taper: 1 levels 0, 1 in the ramp, 28 levels 1; rn: 18 zero, 319 negative, 203 positive, 0 with 1 + rn <= 0; clip: 11 of 5040 values negative before the clip (0 in columns outside the index range, 0 above kstart_moist, 0 in tracers that are not water), 1381 exactly zero; 0 negative after it
+census pert_graupel0_detrain0: rn: 55 zero, 144 negative, 161 positive, 3 with 1 + rn <= 0
+census pert_graupel0_detrain1: rn: 55 zero, 178 negative, 127 positive, 3 with 1 + rn <= 0
+census pert_graupel1_detrain0: rn: 55 zero, 110 negative, 195 positive, 3 with 1 + rn <= 0
+census pert_graupel1_detrain1: rn: 55 zero, 195 negative, 110 positive, 3 with 1 + rn <= 0
+census pert_subnormal: rn: 55 zero, 110 negative, 195 positive, 3 with 1 + rn <= 0
+census taper_ch1: taper: 1 levels 0, 6 in the ramp, 73 levels 1
+census taper_edge_above: taper: 2 levels 0, 2 in the ramp, 10 levels 1
+census taper_edge_below: taper: 3 levels 0, 2 in the ramp, 9 levels 1
+census taper_high_top: taper: 32 levels 0, 4 in the ramp, 54 levels 1
+census taper_no_ramp: taper: 2 levels 0, 0 in the ramp, 5 levels 1
+census taper_one_layer: taper: 1 levels 0, 0 in the ramp, 5 levels 1
+census taper_rn: no branch on a value
