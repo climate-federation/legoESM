@@ -219,6 +219,21 @@ def close_false_openings(wet, lat, lon, face_nlev_u, face_nlev_v, cell_nlev):
     return fu, fv, closed
 
 
+def connected_ocean(wet, face_nlev_u, face_nlev_v):
+    """The largest body of wet cells joined through open faces, (NLAT, NLON) bool."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    wet = np.asarray(wet) > 0
+    cell = np.arange(wet.size).reshape(wet.shape)
+    west = np.roll(cell, 1, axis=1)
+    u = (np.asarray(face_nlev_u)[:, :-1] > 0) & wet & np.roll(wet, 1, axis=1)
+    v = (np.asarray(face_nlev_v)[1:-1] > 0) & wet[1:] & wet[:-1]
+    a, b = np.r_[cell[u], cell[1:][v]], np.r_[west[u], cell[:-1][v]]
+    body = connected_components(coo_matrix((np.ones(a.size), (a, b)), (wet.size,) * 2),
+                                directed=False)[1].reshape(wet.shape)
+    return wet & (body == np.bincount(body[wet]).argmax())
+
+
 def place_ts(a, meta, grid, z_coord, cell_depths, land_mask):
     """Initial-condition T, S ``(lat, lon, lev)`` placed exactly as the OMIP driver places an
     observed climatology: same-depth nearest-valid fill on the ORAS5 grid, unstable-donor

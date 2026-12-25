@@ -783,18 +783,18 @@ def noleap_day(date):
 RUNOFF_ROUTING = {"scheme": "spread", "radius_m": 5.0e5}   # river water on model land (votes 2026-12-25)
 
 
-def runoff_routing(clim_dir, land_mask, area, lat2d, lon2d, label):
-    """Routing plan for the runoff climatology that lands on model land, with its budget printed."""
+def runoff_routing(clim_dir, ocean, area, lat2d, lon2d, label):
+    """Routing plan for the runoff climatology that lands outside the connected ``ocean`` (on model
+    land or in a sealed pool, whose sea level would rise without end), with its budget printed."""
     from legoesm.ocean.forcing.runoff_mapper import build_runoff_map
     ref = np.asarray(np.load(clim_dir / "runoff_jra55do_daily.npy", mmap_mode="r")).mean(0, dtype=np.float64)
-    wet = np.asarray(land_mask) > 0
     area = np.asarray(area, np.float64)
-    rmap = build_runoff_map(wet, area, np.asarray(lat2d), np.asarray(lon2d),
+    rmap = build_runoff_map(ocean, area, np.asarray(lat2d), np.asarray(lon2d),
                             reference_runoff=ref, **RUNOFF_ROUTING)
-    total, on_land = (ref * area).sum(), (ref * area)[~wet].sum()
-    print(f"[{label}] river runoff {total / 1e9:.3f} Sv, {on_land / 1e9:.3f} Sv on model land; routed "
-          f"({RUNOFF_ROUTING}); left out as inland basins {rmap.unrouted_fraction * total / 1e9:.4f} Sv",
-          flush=True)
+    total, outside = (ref * area).sum(), (ref * area)[~ocean].sum()
+    print(f"[{label}] river runoff {total / 1e9:.3f} Sv, {outside / 1e9:.3f} Sv outside the connected "
+          f"ocean; routed ({RUNOFF_ROUTING}); left out as inland basins "
+          f"{rmap.unrouted_fraction * total / 1e9:.4f} Sv", flush=True)
     return rmap
 
 
@@ -1299,8 +1299,8 @@ def main(argv=None):
     lat_rad = jnp.asarray(np.deg2rad(lat_c))[:, None]
     lon_rad = jnp.asarray(np.deg2rad(np.rad2deg(np.asarray(grid.lon)).ravel()))[None, :]
     if a.forcing != "none":
-        a.runoff_map = runoff_routing(a.clim_dir, state0.land_mask.data, grid.area,
-                                      grid.lat2d, grid.lon2d, label)
+        a.runoff_map = runoff_routing(a.clim_dir, O.connected_ocean(state0.land_mask.data, fu, fv),
+                                      grid.area, grid.lat2d, grid.lon2d, label)
     if a.forcing != "none":
         for x, d in zip(samples, dates):
             x["frc"] = forcing_arrays(a, d, a.days, lat_rad, lon_rad)

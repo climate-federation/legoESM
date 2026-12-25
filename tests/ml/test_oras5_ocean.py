@@ -253,19 +253,31 @@ def test_close_false_openings():
     assert again[2] == [] and np.array_equal(again[0], U) and np.array_equal(again[1], V)
 
 
+def test_connected_ocean_leaves_out_sealed_pools():
+    wet = np.zeros((O.NLAT, O.NLON))
+    wet[50:60, :5] = wet[50:60, 355:] = 1             # one ocean across the longitude seam
+    wet[70, 100:103] = 1                              # a pool behind land
+    wet[60, 2] = 1                                    # a cell whose only face is walled off
+    fu, fv = np.full((O.NLAT, O.NLON + 1), 4), np.full((O.NLAT + 1, O.NLON), 4)
+    fv[60, 2] = 0
+    want = np.zeros(wet.shape, bool)
+    want[50:60, :5] = want[50:60, 355:] = True
+    assert np.array_equal(O.connected_ocean(wet, fu, fv), want)
+
+
 def test_runoff_routing_keeps_the_river_budget(tmp_path):
     """Every day's river water arrives in the ocean, except the printed inland share."""
     from legoesm.ocean.forcing.runoff_mapper import apply_runoff_map
     lat, lon = np.meshgrid(np.deg2rad(np.arange(-19.5, 20)), np.deg2rad(np.arange(0.0, 30)), indexing="ij")
     area = 1.2e10 * np.cos(lat)
-    wet = np.zeros(lat.shape)
-    wet[:, :8] = 1
+    wet = np.zeros(lat.shape, bool)
+    wet[:, :8] = True
     ro = np.random.default_rng(0).uniform(0, 1e-4, (3, *lat.shape))
     np.save(tmp_path / "runoff_jra55do_daily.npy", ro)
     rmap = T.runoff_routing(tmp_path, wet, area, lat, lon, "test")
     assert 0.0 < rmap.unrouted_fraction < 1.0         # the eastern end lies further than 500 km inland
     routed = np.stack([np.asarray(apply_runoff_map(jnp.asarray(r), rmap)) for r in ro])
-    assert (routed[:, wet == 0] == 0).all() and (routed[:, wet > 0] >= ro[:, wet > 0]).all()
+    assert (routed[:, ~wet] == 0).all() and (routed[:, wet] >= ro[:, wet]).all()
     total = (ro.mean(0) * area).sum()
     np.testing.assert_allclose((routed.mean(0) * area).sum(), total * (1 - rmap.unrouted_fraction), rtol=1e-12)
 
