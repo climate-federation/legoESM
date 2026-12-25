@@ -13,8 +13,11 @@ Detail votes (author + codex + GLM, 2026-12-25), unanimous unless noted: daily s
 the ERA5 day total <= 0.05 mm; no cap on the daily ratio; 2020-12-31 by ratio; fetch the last hour (2:1); ratio of sums,
 capped at 5 when applied; float32 (MSWEP reaches 2898 mm/d); init, a finished MSWEP year and the ratio refuse to run twice.
 
-MSWEP is taken as published.  180 of 3.0e9 cell-days exceed 600 mm; many have no ERA5 counterpart (2898 mm in the Atacama on
-2002-07-04, ERA5 10 mm) and look like bad gauge corrections.
+False extremes: MSWEP has spikes without any ERA5 counterpart (2898 mm in the Atacama on 2002-07-04, ERA5 11 mm), which look
+like bad gauge corrections.  `false_rain` marks a cell-day above 600 mm and above 10 x the largest ERA5 day total of the
+previous, same and next day, and the ring of cells around it above 50 mm and 10 x ERA5: 138 + 801 of 3.0e9 cell-days.  They
+get ERA5's own day total, stay out of the ratio, and are listed in <store>.replaced.csv (2:1 for the spikes, unanimous for
+the ring and the rest).  Real extremes stay: Taiwan 2009-08-08 has 787 mm, ERA5 737.
 
 Run: forcing_precip.py init | mswep --year 2000..2020 | ratio | clim --year 2020..2023   (in that order).  To change an
 input build a new store (minutes); an interrupted year is simply run again.
@@ -30,6 +33,7 @@ import netCDF4
 import numpy as np
 import pandas as pd
 import zarr
+from scipy import ndimage
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "download"))
 import earthdata as ed  # noqa: E402
@@ -49,11 +53,18 @@ FROM_MSWEP, FROM_RATIO = 1, 2
 # Applied ratio <= 5.  Desert months with almost no ERA5 rain reach 9724; ratios of 2000-2014 scored on 2015-2020 monthly
 # totals give land RMSE 42.3 mm uncapped, 29.7 / 29.8 / 29.8 mm at 3 / 5 / 10 (raw ERA5 47.2).
 RATIO_CAP = 5.0
+REPLACED = ["day", "cell", "mswep_mm", "era5_mm"]
+SPIKE_MM, RING_MM, SPIKE_FACTOR = 600.0, 50.0, 10.0  # see false_rain
 
 
 def parts_dir(store) -> pathlib.Path:
     store = pathlib.Path(store)
     return store.with_name(store.name + ".parts")
+
+
+def replaced_csv(store) -> pathlib.Path:
+    store = pathlib.Path(store)
+    return store.with_name(store.name + ".replaced.csv")
 
 
 def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
@@ -141,6 +152,21 @@ def mswep_day(day, w, root=MSWEP) -> np.ndarray:
     return q
 
 
+def false_rain(q, e, cell_index) -> np.ndarray:
+    """(day, cell) bool: MSWEP spikes without ERA5 support and the connected ring around them on the same day.
+    q: MSWEP day totals; e: ERA5 day totals [mm] of the same days plus one day on either side."""
+    odd = (q > RING_MM) & (q > SPIKE_FACTOR * np.maximum(np.maximum(e[:-2], e[1:-1]), e[2:]))
+    out, spike = np.zeros(q.shape, bool), odd & (q > SPIKE_MM)
+    for k in np.flatnonzero(spike.any(1)):
+        f = np.zeros((2, 721 * 1440), bool)
+        f[0, cell_index[odd[k]]], f[1, cell_index[spike[k]]] = True, True
+        f = np.tile(f.reshape(2, 721, 1440), 2)  # two turns of longitude, so that the seam lies inside
+        lab, _ = ndimage.label(f[0], np.ones((3, 3)))
+        ring = f[0] & np.isin(lab, lab[f[1]])
+        out[k] = (ring[:, :1440] | ring[:, 1440:]).ravel()[cell_index]
+    return out
+
+
 def _write(g, days, mm) -> None:
     if not (np.isfinite(mm) & (mm >= 0)).all():
         raise ValueError(f"missing or negative day totals in {days[0].date()} .. {days[-1].date()}")
@@ -159,7 +185,9 @@ def init(store) -> None:
     idx, w, lat, lon = mswep_weights(coords["cell_index"], MSWEP)
     np.savez(parts_dir(store) / "weights.npz", idx=idx, w=w, lat=lat, lon=lon)
     attrs = {"title": "LandBench precipitation forcing, UTC day totals", "mswep": "V2.80 Past Daily", "mswep_last": MSWEP_LAST,
-             "source_flag": "1 MSWEP; 2 ERA5 day total x monthly 2000-2020 ratio", "era5": [ERA5, TAIL],
+             "false_rain": f"MSWEP > {SPIKE_MM} mm and > {SPIKE_FACTOR} x the ERA5 maximum of 3 days, with its connected ring > {RING_MM} mm: "
+                           "ERA5 day total instead, listed in <store>.replaced.csv",
+             "source_flag": "1 MSWEP (or ERA5 where listed as replaced); 2 ERA5 day total x monthly 2000-2020 ratio", "era5": [ERA5, TAIL],
              "hourly": f"forcing_precip.load_hourly (uniform if the ERA5 day total <= {UNIFORM_BELOW_UNITS * UNIT_MM} mm)"}
     if not ed.publish_store(store, days, coords, attrs, {"precip": ("float32", np.nan, {"units": "mm d-1"})}):
         raise FileExistsError(store)
@@ -169,35 +197,49 @@ def init(store) -> None:
 
 
 def run_mswep(store, year) -> None:
-    """Write the MSWEP days of one year and its monthly MSWEP and ERA5 sums over exactly those days.
+    """Write the MSWEP days of one year, its monthly MSWEP and ERA5 sums over the same cell-days, and the replaced ones.
     Files are read one at a time: netCDF4 / HDF5 is not thread-safe (threads returned wrong values here)."""
     part = parts_dir(store) / f"{year}.npz"
     if part.exists():
         raise FileExistsError(f"{part}: year already built; to change an input build a new store")
     g, w = zarr.open_group(store), dict(np.load(parts_dir(store) / "weights.npz"))
     days = pd.date_range(max(f"{year}-01-01", PERIOD[0]), min(f"{year}-12-31", MSWEP_LAST))
-    sums = np.zeros((2, 12, g["precip"].shape[1]))
+    cells, sums, replaced = g["cell_index"][:], np.zeros((2, 12, g["precip"].shape[1])), []
     for m, d in days.groupby(days.month).items():
         q = np.stack([mswep_day(x, w, MSWEP) for x in d])
-        _write(g, d, q)
-        sums[0, m - 1], sums[1, m - 1] = q.sum(0), era5_units(d).sum((0, 1)) * UNIT_MM
-        print(f"{year}-{m:02d} {len(d)} days, max {q.max():.1f} mm", flush=True)
+        around = pd.date_range(max(d[0] - pd.Timedelta(days=1), pd.Timestamp(PERIOD[0])), d[-1] + pd.Timedelta(days=1))
+        e = era5_units(around).sum(1) * UNIT_MM
+        e = e if len(e) == len(d) + 2 else np.vstack([e[:1], e])  # the first day of the record has no previous day
+        bad, e = false_rain(q, e, cells), e[1:-1]
+        k, c = np.nonzero(bad)
+        replaced += zip(d[k].strftime("%Y-%m-%d"), c, q[bad], e[bad])
+        _write(g, d, np.where(bad, e, q))
+        sums[0, m - 1], sums[1, m - 1] = np.where(bad, 0, q).sum(0), np.where(bad, 0, e).sum(0)
+        print(f"{year}-{m:02d} {len(d)} days, max {np.where(bad, e, q).max():.1f} mm, {len(k)} cell-days replaced", flush=True)
+    pd.DataFrame(replaced, columns=REPLACED).to_csv(parts_dir(store) / f"{year}.replaced.csv", index=False)
     tmp = parts_dir(store) / f"{year}.tmp.npz"
     np.savez(tmp, mswep=sums[0], era5=sums[1])
     os.replace(tmp, part)
 
 
 def run_ratio(store) -> np.ndarray:
-    """(month, cell) sum(MSWEP) / sum(ERA5) over every MSWEP day; 1 where ERA5 has no rain at all.  Raises if it exists."""
+    """(month, cell) sum(MSWEP) / sum(ERA5) over every MSWEP day; 1 where ERA5 has no rain at all.  Raises if it exists.
+    Also gathers the yearly lists of replaced cell-days into <store>.replaced.csv."""
     years = range(pd.Timestamp(PERIOD[0]).year, pd.Timestamp(MSWEP_LAST).year + 1)
     parts = [np.load(parts_dir(store) / f"{y}.npz") for y in years]  # a missing year raises
     q, e = (sum(p[k] for p in parts) for k in ("mswep", "era5"))
     r = np.where(e > 0, q / np.where(e > 0, e, 1), 1.0)
-    zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,
+    g = zarr.open_group(store)
+    x = pd.concat([pd.read_csv(parts_dir(store) / f"{y}.replaced.csv") for y in years], ignore_index=True)
+    x.insert(2, "lat", g["lat"][:][x.cell.astype(int)])
+    x.insert(3, "lon", g["lon"][:][x.cell.astype(int)])
+    g.create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,
                                         attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020, before the cap",
                                                     "cap_applied_after_mswep_last": RATIO_CAP,
                                                     "n_no_era5_rain": int((e == 0).sum()),
                                                     "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})
+    x.to_csv(replaced_csv(store), index=False, float_format="%.6g")
+    g.attrs["n_mswep_cell_days_replaced_by_era5"] = len(x)
     return r
 
 

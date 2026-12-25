@@ -3,8 +3,9 @@
   regrid   random land cells x days: MSWEP averaged over the 0.25 deg box by an explicit overlap loop vs the store
   time     ERA5 hour label (SSRD first-harmonic phase minus solar noon) and MSWEP day boundary (lag correlation of ERA5 day
            sums with MSWEP days, with a known +5 h control)
+  replaced the list of replaced false extremes against the rule, the store and ERA5
   closure  hourly rain sums to the day total; land means by period; maps -> PNG
-Run (Slurm): check_precip_forcing.py regrid|time|closure [--month 2010-01] [--png out.png]
+Run (Slurm): check_precip_forcing.py regrid|time|closure|replaced [--month 2010-01] [--png out.png]
 """
 from __future__ import annotations
 
@@ -66,12 +67,12 @@ def regrid(store, n_days=12, n_cells=400, seed=0):
     la, lo, idx = g["lat"][:], g["lon"][:], g["cell_index"][:]
     if not (np.array_equal(la, fp.ERA5_LAT[idx // 1440]) and np.array_equal(lo, fp.ERA5_LON[idx % 1440])):
         raise RuntimeError("cell_index does not match lat / lon")
-    worst = 0.0
+    worst, gone = 0.0, pd.read_csv(fp.replaced_csv(store))
     for day in pd.to_datetime(sorted(rng.choice(pd.date_range(fp.PERIOD[0], fp.MSWEP_LAST), n_days, replace=False))):
         with netCDF4.Dataset(fp.mswep_path(fp.MSWEP, day)) as d:
             f, lat, lon = np.ma.filled(d["precipitation"][0], np.nan) * 86400.0, *(np.asarray(d[k][:], float).round(2) for k in ("lat", "lon"))
         p = g["precip"][(day - pd.Timestamp(fp.PERIOD[0])).days]
-        wet = np.flatnonzero(p > 1)
+        wet = np.setdiff1d(np.flatnonzero(p > 1), gone.cell[gone.day == f"{day:%Y-%m-%d}"])  # those hold ERA5 rain
         k = rng.choice(wet, n_cells, replace=False)
         ref = np.array([box_mean(f, lat, lon, la[i], lo[i]) for i in k])
         rel = np.abs(p[k] / ref - 1)
@@ -101,6 +102,26 @@ def time_check(store, month):
     ctl, _ = best_lag(tp, c[top] - c[np.minimum(24 * np.arange(len(days)) + 1 + CONTROL_LAG_H, len(tp))])
     print(f"{month} MSWEP day vs ERA5: best lag {lag:+d} h, r({lag:+d}) {r[lag]:.4f}, r(0) {r[0]:.4f}, r(-6) {r[-6]:.3f}, r(+6) {r[6]:.3f}; "
           f"control +{CONTROL_LAG_H} h recovered as {ctl:+d} h")
+
+
+def replaced(store):
+    """Every listed cell-day holds ERA5's day total and was a spike or touches one; no spike is left; the ring is closed."""
+    g, x = zarr.open_group(store, mode="r"), pd.read_csv(fp.replaced_csv(store), parse_dates=["day"])
+    first, left = pd.Timestamp(fp.PERIOD[0]), 0
+    for day, k in x.groupby("day"):
+        e = fp.era5_units(pd.date_range(max(day - pd.Timedelta(days=1), first), day + pd.Timedelta(days=1))).sum(1) * fp.UNIT_MM
+        e = e if len(e) == 3 else np.vstack([e[:1], e])
+        p = g["precip"][(day - first).days]
+        if not np.allclose(p[k.cell], e[1][k.cell], rtol=1e-6) or not np.allclose(k.era5_mm, e[1][k.cell], rtol=1e-4):
+            raise RuntimeError(f"{day.date()}: a listed cell does not hold the ERA5 day total")
+        left += int(fp.false_rain(p[None], e, g["cell_index"][:]).sum())
+        with_spikes = p.astype(np.float64)
+        with_spikes[k.cell] = k.mswep_mm
+        if not np.array_equal(np.flatnonzero(fp.false_rain(with_spikes[None], e, g["cell_index"][:])[0]), np.sort(k.cell)):
+            raise RuntimeError(f"{day.date()}: the list is not what the rule gives on the published values")
+    if left or len(x) != g.attrs["n_mswep_cell_days_replaced_by_era5"]:
+        raise RuntimeError(f"{left} false cell-days left, {len(x)} listed")
+    print(f"replaced: {len(x)} cell-days on {x.day.nunique()} days, {(x.mswep_mm > fp.SPIKE_MM).sum()} spikes, MSWEP up to {x.mswep_mm.max():.0f} mm")
 
 
 def closure(store, png, seed=1):
@@ -161,12 +182,13 @@ def plot(png, g, mean):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["regrid", "time", "closure"])
+    p.add_argument("cmd", choices=["regrid", "time", "closure", "replaced"])
     p.add_argument("--store", default=fp.STORE)
     p.add_argument("--month", default="2010-01")
     p.add_argument("--png")
     a = p.parse_args(argv)
-    {"regrid": lambda: regrid(a.store), "time": lambda: time_check(a.store, a.month), "closure": lambda: closure(a.store, a.png)}[a.cmd]()
+    {"regrid": lambda: regrid(a.store), "time": lambda: time_check(a.store, a.month), "closure": lambda: closure(a.store, a.png),
+     "replaced": lambda: replaced(a.store)}[a.cmd]()
 
 
 if __name__ == "__main__":

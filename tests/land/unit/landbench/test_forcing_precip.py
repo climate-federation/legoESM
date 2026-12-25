@@ -96,6 +96,7 @@ def test_ratio_pools_years_and_is_capped(world, monkeypatch):
     monkeypatch.setattr(fp, "PERIOD", ("2019-01-01", "2021-01-02"))
     for y, q, e in ((2019, [10, 60, 0], [1, 1, 0]), (2020, [10, 60, 0], [9, 1, 0])):
         np.savez(fp.parts_dir(store) / f"{y}.npz", mswep=np.tile(q, (12, 1)), era5=np.tile(e, (12, 1)))
+        pd.DataFrame(columns=fp.REPLACED).to_csv(fp.parts_dir(store) / f"{y}.replaced.csv", index=False)
     np.testing.assert_allclose(fp.run_ratio(store), [[2, 60, 1]] * 12)  # mean of the yearly ratios would be 5.6 at cell 0
     fp.run_clim(store, 2020)  # 2020-12-31: ERA5 2, 4, 0 mm
     np.testing.assert_allclose(zarr.open_group(store)["precip"][2], [4, 4 * fp.RATIO_CAP, 0], rtol=1e-6)
@@ -191,3 +192,27 @@ def test_lost_era5_chunk_is_not_rain(world):
                 c.unlink()
         with pytest.raises(ValueError, match=match):
             fp.era5_units(DAYS[:1])
+
+
+def test_false_rain_marks_spikes_and_their_ring():
+    cells = np.array([100 * 1440 + c for c in (1437, 1438, 1439, 0, 1, 3, 700, 701, 900, 901)])  # 0 follows 1439 across the seam
+    e = np.full((4, 10), 2.0)  # ERA5: the day before, two days, the day after
+    q = np.tile([51.0, 60, 601, 300, 49, 500, 599, 599, 601, 60], (2, 1))
+    e[3, 8:] = 60.2  # day 1: ERA5 has 60.2 mm on the following day
+    m = fp.false_rain(q, e, cells)
+    assert m[0].tolist() == [True] * 4 + [False] * 4 + [True] * 2  # 49 mm breaks the chain to 500; 599 alone is no spike
+    assert m[1].tolist() == [True] * 4 + [False] * 6  # 601 mm is less than 10 x 60.2
+    assert not fp.false_rain(np.full((2, 10), 787.0), np.full((4, 10), 78.7), cells).any()
+
+
+def test_false_rain_is_replaced_listed_and_kept_out_of_the_ratio(world):
+    with netCDF4.Dataset(world / "mswep/2020/2020_12_30.nc", "a") as f:
+        f["precipitation"][:] = f["precipitation"][:] * 100  # 1500 .. 2700 mm on the second day
+    g = build(world / "p.zarr")
+    np.testing.assert_allclose(g["precip"][:2], [0.01 * FIELD, [5, 4, 0]], rtol=1e-5)  # ERA5's own day totals
+    r = np.array([0.01 * FIELD[0], 0.01 * FIELD[1] / 4, 1])  # only the first day is left: ERA5 1, 4 and 0 mm
+    np.testing.assert_allclose(g["ratio"][11], r, rtol=1e-5)
+    x = pd.read_csv(world / "p.zarr.replaced.csv")
+    assert x.day.tolist() == ["2020-12-30"] * 3 and x.cell.tolist() == [0, 1, 2] and g.attrs["n_mswep_cell_days_replaced_by_era5"] == 3
+    np.testing.assert_allclose(x[["mswep_mm", "era5_mm"]], np.stack([3 * FIELD, [5, 4, 0]], 1), rtol=1e-5)
+    np.testing.assert_allclose(x[["lat", "lon"]], np.stack([90 - 0.25 * (CELLS // 1440), 0.25 * (CELLS % 1440)], 1))
