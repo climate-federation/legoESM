@@ -14,26 +14,32 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``:
   :func:`icon_exner_tendency`; ``nwp_upatmo_update`` (:1439): :func:`icon_vapour_update`.
 
 HARD FORM ONLY: ICON's branches, arithmetic and evaluation order.  The smooth default of CLAUDE.md RULE 5 is not there
-yet.  Evidence and rules: ``.physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/RULES.md``.  Nothing is wired.
+yet, and nothing is wired.  Bitwise equal to the compiled routines on the 290 banked arrays
+(``.physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/RULES.md``) in float64 when ``exp``, ``log``, ``sin``,
+``tan`` and ``atan`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  With
+XLA's own functions and default flags the largest differences in the bank's ``*_columns`` cases, relative to the largest
+value of the column, are 2e-14 (ion drag), 1.3e-12 (diffusion of temperature), 4e-14 (of wind and tracers) and 7e-16 (friction).
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.
 Tendencies are positive for a gain: m/s2, K/s, 1/s.  Level ranges are ICON's: static numbers from 1, both ends included.
 
-ICON as it is (findings F1 to F8 of RULES.md), to be weighed by whoever wires this:
+ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires this:
 
 * :func:`icon_ion_drag` computes the top layer for the range 1 to 0, which ICON passes when the start height lies above
-  the model top; the other two kernels return zeros then (F1).  Its Lorentz term is 0/0 at exactly 55 km and stops the
-  wind below 30 km (F2; in single precision it overflows below about 12 km and the result is NaN), its ``cp`` already holds the humidity factor it is multiplied with (F3), and its Hall part may
-  have the wrong sense of rotation (F7, not settled);
-* :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level, and
-  adds K2 where the frictional part has m2/s2 (F4);
+  the model top; the other two kernels return zeros then (F1).  Its Hall (Lorentz) term is 0/0 at exactly 55 km and
+  takes most of the wind away below 30 km (F2), and may have the wrong sense of rotation (F7, not settled).  The ``cp``
+  ICON passes already holds the humidity factor it is multiplied with (F3);
+* :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level,
+  and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes,
-  because ICON adds what its comment subtracts (F6).
+  because ICON adds what its comment subtracts (F6);
+* in single precision the Hall term overflows below about 13 km and the ion drag is NaN there; above 75 km it is accurate
+  to 1e-5 of the column's largest value.  The diffusion is, to 3e-4 (F9).
 
-ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity, molar
-mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is at
-least 1.
+ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity,
+molar mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is
+at least 1.
 """
 from __future__ import annotations
 
@@ -49,7 +55,7 @@ from legoesm import constants
 _exp, _log, _sin, _tan, _atan = jnp.exp, jnp.log, jnp.sin, jnp.tan, jnp.arctan   # hooks: the comparison puts glibc's here
 
 _IMPLICIT_WEIGHT = 1.5          # [-] cvdifts, mo_turb_vdiff_params.f90:45 (over-implicit)
-# --- ion drag, Hong and Lindzen 1976, table on p. 152 (mo_upatmo_phy_iondrag.f90:113-125) ---
+# --- ion drag, Hong and Lindzen 1976, table on p. 152 (mo_upatmo_phy_iondrag.f90:114-129) ---
 _ION_TABLE_LOW = (              # a [1], b [1], c [m], d [1], e [m]: three Chapman layers
     (6.6e4, 1.56e5, 3.0e5), (1.4, 1.0, 0.35), (150.0e3, 225.0e3, 275.0e3), (0.2, 0.0, 0.1), (1.0e3, 42.0e3, 1.0e3))
 _ION_TABLE_HIGH = (
@@ -58,7 +64,7 @@ _ION_DRAG_SCALE = 5.0e-10       # [1/s] zcons3
 _HALL_LOG_LOW, _HALL_LOG_HIGH = 37.3, 36.7                          # [-] zalmin, zalmax
 _HALL_BASE = 55.0e3             # [m] height where the Hall term starts (:215)
 _HALL_CUBE, _HALL_CUBE_SCALE, _HALL_EXP_SCALE = 1.9e-17, 3.5, 3.5e-6     # (:216-217), in m2/s2 of geopotential
-# --- molecular viscosity and heat conduction, Banks and Kockarts 1973 (vdfmol:159-183, fric:56-99) ---
+# --- molecular viscosity and heat conduction, Banks and Kockarts 1973 (vdfmol:160-183, fric:52-99) ---
 _VISCOSITY = 1.87e-5            # [kg/(m s)] at the freezing point
 _VISCOSITY_EXPONENT = 0.69      # [-]
 _PRANDTL = 0.72                 # [-]
@@ -109,7 +115,7 @@ def validate_config(cfg: IconUpatmoDragConfig) -> None:
 
 
 def _kernel_levels(nlev, start_level, end_level):
-    """Slice of a kernel's level range; ICON moves each end into the grid (iondrag:153-164)."""
+    """Slice of a kernel's level range; ICON moves each end into the grid (iondrag:152-163)."""
     first, last = (min(max(1, k), nlev) for k in (start_level, nlev if end_level is None else end_level))
     return slice(first - 1, max(first - 1, last))
 
@@ -138,7 +144,7 @@ def icon_ion_drag(u, v, qv, gravity, geopotential, cp, latitude, dt, *, start_le
     (table, hall_log), nlev = _ION_DRAG[config.solar_activity], u.shape[-1]
     levels = _kernel_levels(nlev, start_level, end_level)
     u, v, qv, gravity, geopotential, cp = (x[..., levels] for x in (u, v, qv, gravity, geopotential, cp))
-    sin_dip = _sin(_atan(-2.0 * _tan(latitude)))[..., None]                              # :203-207
+    sin_dip = _sin(_atan(-2.0 * _tan(latitude)))[..., None]                              # :200-206
     sin2_dip = sin_dip * sin_dip
 
     height, total = geopotential / gravity, 0.0
@@ -154,16 +160,16 @@ def icon_ion_drag(u, v, qv, gravity, geopotential, cp, latitude, dt, *, start_le
     w_drag, w_hall = weight * drag, weight * hall
     diagonal = 1.0 + w_drag * sin2_dip
     inv_det = 1.0 / (diagonal * (1.0 + w_drag) + w_hall * w_hall)
-    dudt = inv_det * (-drag * diagonal * u - hall * (v + w_hall * u))                    # :224-227
+    dudt = inv_det * (-drag * diagonal * u - hall * (v + w_hall * u))                    # :218-226
     dvdt = inv_det * (-sin2_dip * drag * (1.0 + w_drag) * v + hall * (u - w_hall * v))
     du, dv = dt * dudt, dt * dvdt
-    work = (u + 0.5 * du) * du + (v + 0.5 * dv) * dv                                     # kinetic energy gained, < 0
-    dtdt = -work / (dt * (1.0 + _VTMPC2 * qv) * cp)                                      # :232
+    work = (u + 0.5 * du) * du + (v + 0.5 * dv) * dv                                     # kinetic energy gained, < 0; :227-230
+    dtdt = -work / (dt * (1.0 + _VTMPC2 * qv) * cp)                                      # :231
     return UpatmoTendencies(*(_on_all_levels(x, levels, nlev) for x in (dudt, dvdt, dtdt)))
 
 
 def _viscosity_g_rho(temperature, virtual_temperature, pressure_half, gravity, molar_mass):
-    """Dynamic viscosity x gravity x density [kg2/(m3 s3)] at the interfaces between the layers (vdfmol:175-183, fric:91-99)."""
+    """Dynamic viscosity x gravity x density [kg2/(m3 s3)] at the interfaces between the layers (vdfmol:178-183, fric:93-99)."""
     def mean(x):
         return 0.5 * (x[..., 1:] + x[..., :-1])
     density = pressure_half[..., 1:-1] * mean(molar_mass) / (constants.R_gas_icon * 1.0e3 * mean(virtual_temperature))
@@ -184,8 +190,8 @@ def icon_molecular_diffusion(temperature, virtual_temperature, u, v, tracers, pr
     t, tv, pressure, gravity, molar_mass = (
         x[..., levels] for x in (temperature, virtual_temperature, pressure, gravity, molar_mass))
     k = _viscosity_g_rho(t, tv, p_half, gravity, molar_mass)
-    r = 1.0 / (pressure[..., :-1] - pressure[..., 1:])                                   # zhh, :172
-    w = dt * gravity / (p_half[..., 1:] - p_half[..., :-1])                              # zrwp, :173
+    r = 1.0 / (pressure[..., :-1] - pressure[..., 1:])                                   # zhh, :176
+    w = dt * gravity / (p_half[..., 1:] - p_half[..., :-1])                              # zrwp, :177
     kr, none = k * r, jnp.zeros_like(k[..., :1])
     # zla, zlc, zlb (:193-203): the first and the last row associate their products differently from the others
     above = jnp.concatenate([none, -w[..., 1:-1] * kr[..., :-1], -w[..., -1:] * k[..., -1:] * r[..., -1:]], axis=-1)
@@ -231,8 +237,8 @@ def icon_friction_heating(temperature, virtual_temperature, u, v, pressure, pres
 
     dp = difference(pressure)
     dudp, dvdp = difference(u) * (1.0 / dp), difference(v) * (1.0 / dp)
-    heating = in_layers(1.0, 0.5) * gravity / cp * (dudp * dudp + dvdp * dvdp)            # :101-131
-    if config.heat_from_conduction:                                                      # :133-152
+    heating = in_layers(1.0, 0.5) * gravity / cp * (dudp * dudp + dvdp * dvdp)            # :103-125
+    if config.heat_from_conduction:                                                      # :127-152
         dtdp = jnp.concatenate([difference(temperature)[..., :-1], difference(u)[..., -1:]], axis=-1) / dp      # u: F4
         heating = heating + in_layers(1.0 / _PRANDTL, 0.5 * (1.0 / _PRANDTL)) * gravity / cp * (dtdp * dtdp)
     return _on_all_levels(heating, levels, nlev)

@@ -3,7 +3,8 @@
 Scheme key `upatmo_drag_diffusion_inputs`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
 `src/upatmo/physics/`. The sha256 of every file and of every copied span is in `banked/extract_manifest.txt`.
 
-Status: **stage A done** (compiled oracle, fixtures, controls, coverage). No JAX port yet. Nothing is wired.
+Status: **stages A and B done**: compiled oracle, and a JAX port of its hard form (ICON's branches as they are), bitwise equal to the bank under the two conditions
+named in "The port". Still to come: the smooth default (stage C), physics contract, parameter spec. Nothing is wired.
 
 What the code does, on (column, level) arrays with level 1 at the model top:
 - `iondrag`: wind tendencies by ion drag, a 2x2 semi-implicit system per cell with a drag part and a Lorentz (Hall) part (Hong and Lindzen
@@ -20,7 +21,7 @@ upwards (`mo_upatmo_impl_const.f90:248-250`).
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/upatmo_drag_diffusion_inputs.json`, one row per routine; all flags are false until the port exists.
+`docs/icon_port/schemes/upatmo_drag_diffusion_inputs.json`, one row per routine; `differentiable` is false for all until stage C.
 
 | routine | file:line | decision |
 |---|---|---|
@@ -45,10 +46,14 @@ Search for existing code (RULE 4), edit tree at 20e33182ee, 2026-12-24:
   all "friction drag" or an ocean script. No ion drag, no upper-atmosphere code.
 - Molecular viscosity: a constant viscosity option of two dynamical cores (`les/compressible_euler_plane.py`, `gcm/compressible_euler.py`, off by default)
   and a constant in `hines.py:99`. No temperature-dependent column scheme.
-- Tridiagonal solver: `legoesm.timestepping.tridiagonal.thomas_solve`, used by the ported ICON turbulence. ICON's elimination here divides by each pivot
-  as written (rule T6); stage B has to check whether an `operation_order` of the solver gives the same operations before it writes its own sweep.
+- Tridiagonal solver: `legoesm.timestepping.tridiagonal.thomas_solve`, used by the ported ICON turbulence. Its default order (`"normalised"`) is ICON's here
+  (rule T6): stage B uses it, the comparison is bitwise.
 - Constants: `M_air_ecrad` and `M_gas_ecrad` hold ICON's amd, amo3, amco2; `M_o2_icon`, `N_A_icon`, `R_d_icon`, `g_icon`, `T_freeze` exist. Missing in
-  `legoesm/constants.py`: ICON's argas 8.314472, amo 15.9994, amno 30.0061398, amn2 28.0134; cpv 1869.46 is private in `icon_aes_graupel.py`.
+  `legoesm/constants.py`: ICON's argas 8.314472, amo 15.9994, amno 30.0061398, amn2 28.0134; cpv 1869.46 is private in `icon_aes_graupel.py`. Stage B added
+  `R_gas_icon` (the same line as on the branch `upatmo_rad_srbc_euv_no`), `M_o_icon`, `M_no_icon`, `M_n2_icon`, `c_pv_icon`.
+- Stage B, at bbedc2e373: `grep -rnI "def .*(viscosity|sutherland)"` in packages: ocean only; `"def .*(dry_mass|layer_mass|column_density|number_density|vmr)"`: global masses of the dynamical cores, the
+  half-layer ozone column of the Cariolle scheme, unit conversions of radiation: none is this arithmetic; `exner.{0,20}tend` one file (`scm_forcing.py`), another equation; running sums: two private helpers
+  (`ozone_icon_nwp._running_sum`, `mynnedmf_wrf._cumsum_seq`), not importable (vote B15). MAX and MIN are `icon_switches.fmax_gf10`, `fmin_gf10`; the glibc hooks are those of `aes_muphys/port/compare_port.py`.
 
 ## The oracle
 
@@ -149,8 +154,10 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
   same direction independently. Hong and Lindzen's paper was not at hand, so their sign convention is unknown.
 - **F8 Ion drag sees too large a height in a deep atmosphere.** It takes geopotential above ground / gravity as the height above ground (surface at sea level assumed here). With ICON's deep-atmosphere terms the geopotential is g0 z / (1 + z/a)
   (`mo_vertical_grid.f90:2515`) and gravity g0 / (1 + z/a)^2, so the quotient is z (1 + z/a): 1.3 % too high at 80 km, 4.7 % at 300 km.
+- **F9 Single precision** (the port; ICON runs in double). The Hall coefficient grows to 1e19 1/s at about 12 km and 1e49 1/s at the ground, its square overflows, and the ion drag is NaN
+  below 12.6 km (job 11943103). From 75 km up it is accurate to 9e-6 of the column's largest value. The diffusion forms (new - old) / dt: up to 3e-4 of the column's largest value, 4e-5 K/s for a step of 60 s.
 
-## Translation facts for stage B
+## Translation facts
 
 Read from gfortran's own expression trees (`-fdump-tree-original`, directory `tree/` of the oracle job) and the object listings in `banked/`.
 
@@ -186,13 +193,91 @@ Switches on traced state, for stage C:
 
 `iondrag`, `fric_heat`, the solver itself, the gas block, the sum and the Exner conversion have no branch on state. The 0/0 at 55 km (F2) is a removable singularity in the hard form too.
 
+## The port (stage B, hard form)
+
+| file | role |
+|---|---|
+| `packages/atmosphere/legoesm/atmosphere/physics/icon_upatmo_drag_diffusion.py` | `icon_ion_drag`, `icon_molecular_diffusion`, `icon_friction_heating`; `icon_dry_air_mass_and_cp`, `icon_n2_mass_mixing_ratio`, `icon_gas_columns`; `icon_upatmo_gravity`, `icon_shortwave_efficiency`; `icon_total_temperature_tendency`, `icon_exner_tendency`, `icon_vapour_update`; `IconUpatmoDragConfig`, `UpatmoTendencies` |
+| `packages/core/legoesm/constants.py` | five new constants: `R_gas_icon`, `M_o_icon`, `M_no_icon`, `M_n2_icon`, `c_pv_icon` |
+| `port/compare_port.py` | the comparison with the bank; `--mutants` the planted changes, `--measure` the port as shipped |
+| `tests/atmosphere/test_icon_upatmo_drag_diffusion_oracle.py` | runs both and pins the number of arrays and left-out calls of every case; pivots, options, level ranges, tracer structures, leading dimensions, dtype |
+
+Differences of interface, none of them arithmetic (votes B3 to B5, B8 to B13):
+- options are strings in `IconUpatmoDragConfig` with ICON's namelist defaults (normal activity, isochoric coupling, no heat from conduction). An unknown one raises ValueError in every function that reads the
+  configuration's strings, also for an empty level range; ICON returns zeros and an error code, or no error if the range is empty;
+- level ranges of the three kernels are ICON's: static integers from 1, both included, moved into the grid, so F1 stays. The loops of the interface are not clamped in ICON: a range with first > last does nothing,
+  a level outside the grid raises ValueError (Fortran would leave the array);
+- the column range is not ported. Where a loop of the interface leaves a level alone, the Exner tendency of the port is 0 and the humidity is unchanged;
+- not ported: ICON's error return for a small pivot, its flag "a clip took effect" (used for a message only), the constant field of the molar mass (`constants.M_air_ecrad`), the initial 1 of the long-wave factor;
+- tracers are any pytree of arrays, not a trailing axis; an Exner tendency from neither input raises ValueError (ICON leaves the array alone).
+
+What "bitwise" means here: the same bytes in float64, +0 and -0 different, a NaN where ICON has a NaN (payload not compared), no tolerance and no exception, under two conditions: glibc's `exp`, `log`, `sin`, `tan`, `atan` in the
+five hooks of the module, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. The case `chain` is one composed step in which every routine gets what the port, not the bank, computed before.
+
+### Rules as applied, with their audit records
+
+Spans are in the T table above. "Caught" = planted changes of `compare_port.py --mutants` that break the rule and are seen by the bank.
+
+| rule | assumption (guard) | emission | caught | fails if |
+|---|---|---|---|---|
+| T1 | no reassociation | parentheses only where Fortran has them; `algsimp` off | the changes named "product order", "as a product", "as a quotient", "order ..." | XLA's algebraic simplifier is on: last bits differ |
+| T2, T3 | small integer powers are products at `-O0` | `y * y * y`, `x * x` | `gravity: factor to the first power` | - |
+| T4 | three table entries, positive terms | Python loop in table order from 0 | `ion drag: table summed in reverse` | - |
+| T5 | | the minus sign on the first factor: same bits as on the product, also for zeros | `ion drag: sign of the drag`; `iondrag_edges` holds negative zeros | the result is NaN (sign not compared) |
+| T6 | pivots of order 1, so that the solver's `+ 1.2e-38` is lost | `thomas_solve(a, b, c, d)` in its default order, with `a = 1/Pr * za`, `c = 1/Pr * zc` | `diffusion: Prandtl number missing in the upper band` | the default order of `thomas_solve` is changed: the comparison sees it |
+| T7, T8 | at least two levels in the range | the first and the last row written out, the others in one array expression | `first row` and `last row associated as the others`, `right-hand side of the first row written as inside` | - |
+| T6 to T8 for u, v, tracers | 1/1 and products with 1 are exact | the same function with a Prandtl number of 1 | `Prandtl number in the wind equation`, `in the tracer equation` | - |
+| T9 | temperature > 0 | `_exp(0.69 * _log(1/273.15 * T))` | `viscosity: division by the freezing point` | XLA's `exp`, `log`: last bits |
+| T10 | | `0.5 * (1/Pr) * (k + k')`, `1/Pr * k` at the ends | `Prandtl factors of the ends and the inside swapped` | - |
+| T11 | `maxsd`, `minsd` with the constant as destination | `fmin_gf10(1, fmax_gf10(0, x))` | `efficiency: no lower end`, `no upper end` | - |
+| T12 | | `N_A / M / 10` as Python floats | `gas: masses of O2 and O swapped`, `gas: product order` | - |
+| T13 | which inputs are present is static | three expressions | `exner: order with temperature only`, `with humidity only`, `coupling factor dropped` | - |
+| T14 | group ranges are static | running sum in ICON's order | `sum: order of two terms`, both `level range ... ignored` | - |
+| T15 | | `lax.scan` adding the change first, then subtracting the clipped part | `vapour: sum of the clipped changes`, `clipped part not in the column sum`, `product order` | - |
+| T16 | range known when the function is traced | slices; 0 outside | the four `levels` and `loop` changes, F1 among them | a range that depends on traced data |
+| T17 (new) | columns are added level by level from the top | `lax.scan`, not `jnp.cumsum` | `gas: jnp.cumsum` (1266 of 6480 values differ, by at most 1.4e-15) | - |
+
+An equal sign in the clip (`mv <= -dmv` for `mv < -dmv`) changes nothing: at equality the clipped change is the change itself. So no result can tell the two apart, and it is not among the planted changes.
+
+### Evidence
+
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/`.
+
+| job | what | decisive line |
+|---|---|---|
+| 11943102 (commit e23ce04612) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT port-vs-oracle: 290 arrays compared, 5 calls refused, 8 calls with ICON's error return left out, 0 differences -> ALL BITWISE` |
+| same | planted changes, one at a time | `RESULT mutants: 62 of 62 planted changes are seen -> ALL SEEN` |
+| 11943104 (e23ce04612) | the test file | `35 passed` |
+| 11943106 (e23ce04612) | the rule checks of the porting brief | `3 failed, 15684 passed`: physics contract and parameter spec of the new module (both come in stage C, vote B20), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+
+The 290 arrays: 3 of constants, 78 of ion drag, 96 of diffusion, 33 of friction, 18 + 12 + 9 of the inputs, 8 + 9 + 8 of the interface, 16 of the composed step. The 5 refused calls are 4 with an invalid activity and the Exner call
+without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which ICON stops at a vanishing pivot (vote A15).
+
+### The port as shipped
+
+`compare_port.py --measure`: XLA's own functions, default flags, no pass or fail (job 11943103, commit e23ce04612; the arithmetic of the module is unchanged since). "Relative" = largest difference divided by the largest value of the same column.
+
+| cases | float64, relative | float32, relative | float32, not finite |
+|---|---|---|---|
+| ion drag, columns from 0 to 400 km | 1.7e-14 | useless near the ground (F9) | 1230 of 19440, all below 12.6 km |
+| ion drag, 75 km and up (`iondrag_options`) | 7.9e-15 | 8.6e-6 | none |
+| diffusion, columns: temperature; wind and tracers | 1.3e-12; 3.2e-14 | 2.8e-4; 2.6e-5 | none |
+| friction | 6.5e-16 | 2.0e-6 | none |
+| gravity, efficiency, sum, Exner tendency | 2.2e-16 | 3.2e-7 | none |
+| air, gases, vapour update | 0 | 2.9e-7 | none |
+
+`vdfmol_edges` is not in the table: its uniform columns have no tendency but round-off (differences up to 9.1e-10 K/s where the hot columns reach 3e4 K/s). `iondrag_edges`: 3.0e-15 in float64.
+
 ## UNCOVERED
+
+The port: the calls with ICON's error return; NaN inputs; float32 is measured, not compared. The oracle:
+
 
 `banked/coverage.txt`: every line of the spans and of `iondrag` and `fric_heat` was executed. In `vdf_mol` 16 lines cannot be reached: the small-pivot branches of v (:383-384, :391-392, :403-404,
 :411-412) and of the tracers (:452-453, :460-461, :472-473, :480-481), finding F5. The remaining untaken branches are the tests around those lines and checks the compiler adds:
 ALLOCATE and DEALLOCATE (vdfmol:151-156, :215, :497, :499, fric:89, :154, :156) and a second presence test inside `MAX(1, opt_...)` (iondrag:154, :160, vdfmol:135, :141, fric:65, :71).
 
-Never exercised: NaN inputs; a level range inside `vdfmol_small_pivot`; negative pressure or temperature.
+Never exercised in the oracle: NaN inputs; a level range inside `vdfmol_small_pivot`; negative pressure or temperature.
 
 ## Votes
 
@@ -211,7 +296,6 @@ Stage A, 2026-12-24. One prompt with the facts, Claude / GLM / codex (jobs 11942
 | A9 fixtures as proposed (A), or changed (B) | A | B | B | B: irregular layers, separate virtual temperature, varying gravity and molar mass, cloud water at the `kstart_moist` boundary, cancelling sums, several grid sizes, mixed columns in the small-pivot case, invalid activity, humidity near 1 |
 | A10 names of the job file, the directory and the entries (A) | A | A | A | A, with codex's `qv_update` |
 | A12 port the water vapour update (A), or "not applicable" (B); Claude's vote is the coordinator's | A | A | A | A: the hard form keeps ICON's plus sign; no corrected sign as an option or default |
-
 | A13 limits that stop the job: vdf_mol column sum 1e-6 of the sum of absolute values, factor 2 of F6 off by 1e-6 (A), or others (B) | A | A | A | A |
 | A14 free numbers of the synthetic columns in `fixtures.py` (seeds, layer spacing, 0.032 Pa at 100 km, amplitudes, sizes, steps) as they stand (A), or changed (B) | A | A | A | A, codex: plus the edge cases of its review, done |
 | A15 stage B compares only the `vdfmol_small_pivot` calls without an error and states ICON's error return as not ported (A), or ports it (B) | A | A | A | A |
@@ -220,7 +304,39 @@ Stage A, 2026-12-24. One prompt with the facts, Claude / GLM / codex (jobs 11942
 A13 to A15 were asked as V13 to V15 in the review of the harness, A16 as V16 after it. Open question A11, "what would let a wrong port pass": both asked for a composed column with ICON's hand-over between the routines: case `chain`. codex also asked for planted
 mutations of signs, indices, masks and order: they belong to stage B, where there is a port to change.
 
+Stage B, 2026-12-24, asked with the facts before the port was committed, Claude / GLM / codex (job 11943023). Every item had two of three votes when the port was committed, except B17 and B20, which waited for GLM.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 one module `physics/icon_upatmo_drag_diffusion.py` (A), or kernels under `turbulence/` and a second module (B) | A | A | A | A |
+| B2 spelled-out function names (A), or ICON's with a prefix (B) | A | A | A | A |
+| B3 level range of the kernels as in ICON, F1 kept (A), or repaired (B) | A | A | A | A |
+| B4 loops of the interface: empty range does nothing, a level outside the grid raises (A), or clamp (B) | A | A | A, look for the empty range first | A, with that |
+| B5 options in a config, ICON's defaults, ValueError for unknown ones (A), or arguments (B) | A | A | A | A |
+| B6 tunable floats: only the smallest short-wave efficiency 0.23 (A), also Prandtl number and viscosity (B), none (C) | A | A | A | A |
+| B7 `thomas_solve` in its default order if bitwise (A), or an own sweep (B) | A | A | A | A |
+| B8 small-pivot return not ported (A), or a flag (B) | A | A | A | A |
+| B9 tracers as a pytree (A), or a trailing axis (B) | A | A | A | A |
+| B10 named result (A), or tuples (B) | A | A | A | A |
+| B11 one function per gas, N2 separately (A), or six gases in one array (B) | A | A | A | A |
+| B12 molar-mass field, initial long-wave factor and clip flag not ported (A), or returned (B) | A | A | A, but keep a way to test the clip test | A; an equal sign there changes no result, see above |
+| B13 one function for the sum with a range per group, None = off; Exner without inputs raises (A), or other (B) | A | A | A | A |
+| B14 names and places of the five constants, the private copy in `icon_aes_graupel.py` left alone (A), or other (B) | A | A | A | A |
+| B15 `jnp.cumsum` if bitwise at 45 levels, else a small scan in the module (A), or promote an existing helper (B) | A | A | A, the scan in any case | A: not bitwise (job 11943050), so the scan |
+| B16 no tolerance; exceptions: NaN by place at 55 km, the calls with an error return, invalid activity raises (A), or other (B) | A | A | A | A |
+| B17 the proposed planted changes (A), or more (B) | A | B | B | B: all additions of both, 62 in total |
+| B18 file names (A) | A | A | A | A |
+| B19 print the port as shipped in float64 and float32 (A) | A | A | A | A |
+| B20 table flags ported, oracle_match, tested true, differentiable false; contract and spec in stage C (A), or contract and spec now (B) | A | A, name the two red checks | B | A |
+
+Open question B21, "what would let a wrong port pass": codex: skipped calls, mistakes in the translation of arguments, broadcasting, intermediate results taken from the oracle: so the test pins the counts, shapes and dtypes are compared, and
+`chain` uses the port's own results. GLM: option combinations that are not in the bank (all three couplings, the conduction option and nine level ranges are) and what hides behind the left-out calls.
+Facts the voters disputed: GLM's "zlb > 0, so the diagonal is below 1" overlooks that `zhh = 1 / (p(k-1) - p(k))` is negative (vdfmol:176); `test_every_pivot_of_the_diffusion_is_at_least_one` measures the pivots.
+codex is right that positive viscosity alone is not enough: the docstring names all conditions. GLM's "vdf_mol reads outside its arrays for the range 1 to 0" overlooks the return in vdfmol:146. GLM's doubt about amno: the literal is ICON's (`mo_physical_constants.f90:60`).
+
 ## Review record
+
+### Stage A
 
 **Round 1**, both reviewers on commit b69baec257, 2026-12-24. codex (job 11942617): FIX. GLM: SHIP. Everything measured or read before it was changed or refused.
 
@@ -257,22 +373,13 @@ Branch `feat/icon2-upatmo_drag_diffusion_inputs` (from origin/main 20e33182ee). 
 job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/` (`jobs.txt` holds the job ids;
 `submit.sh` commits, pushes, moves the job tree and submits the oracle job; `wait_oracle.sh`; `take_bank.sh` copies a new bank into the edit tree).
 
-**Stage A is done.** Proof: job 11942670 on d5add95f18, last line `ORACLE_JOB_DONE`; the decisive lines are quoted under Controls. Commits after it change RULES.md only.
-Reviews of the harness: codex SHIP, GLM SHIP on eb8d5b843c (round 2).
+**Stage A is done** (job 11942670 on d5add95f18, `ORACLE_JOB_DONE`; harness reviewed, codex SHIP, GLM SHIP on eb8d5b843c). **Stage B**: the hard form, its comparison and its test are done; the proof is the table under
+Evidence; the review round is in progress. `ship.sh` in the log directory commits, pushes and moves the job tree, `run.sh <name> "<command>"` submits a job on it.
 
-Next, stage B (hard form, bitwise):
-1. Vote first: module names and places (proposal: `iondrag`, `vdf_mol`, `fric_heat` in one file under `physics/turbulence/` or a new `physics/upper_atmosphere` file, the interface
-   arithmetic in a second one), function names (say du/dt and dv/dt, not `pvom` and `pvol`), level range as static Python integers, what the port does where ICON returns
-   an error code (invalid activity: ValueError; small pivot: nothing on the way in, coordinator note), whether F1 is kept inside the kernel or left to the caller of the range,
-   the N2 slot, and the names of the missing constants (argas, amo, amno, amn2, cpv).
-2. Check `thomas_solve(operation_order=...)` against rule T6 before writing a sweep.
-3. Compare: glibc hooks for `tan`, `atan`, `sin`, `exp`, `log`, and the fixed XLA flags. `iondrag_edges` has negative zeros; `iondrag_55km` is compared by where it is NaN;
-   `vdfmol_small_pivot` holds ICON's early return (all columns of the block), which a column-by-column port cannot reproduce: compare only its calls `no_error` and `columns_1_1` (vote A15).
-4. Mutants the voters asked for: signs, indices, masks, accumulation order, ICON's own defects (F1, F4, F6) "corrected". `chain` is the test of the hand-over.
-5. The water vapour update: no corrected sign as an option or default (coordinator, 2026-12-24). The physics contract says that it does not conserve water vapour, the pull request lists F6
-   under "Known differences / ICON defects".
-6. Load helper scripts in tests under a unique module name (brief section 10).
-7. `param_collector.SPEC_MODULES`: insert only directly after `legoesm.atmosphere.physics.turbulence.pbl_height`. New constants go next to the related ones in `legoesm/constants.py`.
+Next, stage C (smooth default). Traced switches, from the table above: the ends of the efficiency ramp (`icon_shortwave_efficiency`, if the heights are traced), the clip and the floor of `icon_vapour_update`. Also to be decided by a vote:
+the removable 0/0 of the Hall term at 55 km (NaN value and gradient in the hard form; `x**3 / expm1(x)`-like form) and its overflow in single precision (F9). Not a switch: the small pivots. `__physics_contract__` (it must say that
+`icon_vapour_update` does not conserve water vapour) and `__param_spec__` are missing (vote B20); `param_collector.SPEC_MODULES`: insert only directly after `legoesm.atmosphere.physics.turbulence.pbl_height`.
+In the pull request: F6 under "Known differences / ICON defects" (coordinator, 2026-12-24); no corrected sign as an option or default.
 
 OPEN FOR COORDINATOR:
 - F6: ICON's water vapour update changes the column by twice the clipped change (once if the column was dry) instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.

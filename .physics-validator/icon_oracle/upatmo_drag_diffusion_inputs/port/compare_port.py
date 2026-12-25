@@ -34,8 +34,9 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
-from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics import icon_upatmo_drag_diffusion as up  # noqa: E402
+
+from legoesm import constants  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 MISMATCH_EXIT = 4
