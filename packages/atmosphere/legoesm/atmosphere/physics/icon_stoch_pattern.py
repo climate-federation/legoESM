@@ -47,7 +47,7 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 KNOWN DIFFERENCE.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero, ICON keeps
 them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
 maps do not change.  When even the longest wave gets that small, the spectrum cannot be normalised and the
-coefficients are not finite: here for length scales above 9.3 Earth radii (Fourier modes: above 1.86 times
+coefficients are not finite: here for length scales above 9.35 Earth radii (Fourier modes: above 1.86 times
 the doubled shorter side of the box), in ICON above 10.2 (2.03).
 
 NOT PORTED.  The compiler's random numbers and their seed, the search for the limits of the domain

@@ -149,23 +149,23 @@ is in this module). Reused: `constants.R_earth` (same bits as ICON's `earth_radi
 ### Audit records
 
 Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of `mo_math_legendre.f90`. "Compare" is `port/compare_port.py` under x64 and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp'` (job 11942637). "Mutant" = one of the eight changes the test keeps (jobs 11942552, 11942638); "sweep" = one of 30 further one-operation changes run once
-(job 11942735, `sweep.py` in the log directory): 27 were caught, the three others are named below.
+--xla_disable_hlo_passes=algsimp'` (job 11942982). "Mutant" = one of the eight changes the test keeps (job 11942825); "sweep" = one of the 30 further one-operation changes of `port/mutant_sweep.py`
+(job 11942950, `RESULT mutant_sweep: 30 changes, 27 seen: OK`); the three that were not seen are named below.
 
 | rule | source span | assumptions | evidence | known failure conditions |
 |---|---|---|---|---|
 | O1 module state -> `IconStochPatternCarry`, static set-up | :67-76 | one generator per run; the namelist does not change | compare: coefficients and counter after each init and step, second init with the counter kept (`sph_reinit`) | none known |
-| O3 uniforms are an input `[pattern, 2 * sum(nlen)]` | :295, :389, :536-546 | the caller supplies float32 in [0, 1) | compare: all 44 drawing calls replayed; mutants `packing_halves`, `packing_length` (imaginary parts taken after the number of modes instead of `nlen`) | a uniform of exactly 0 in the first place of a pair (Q6); a double just below 1 rounds to 1 in single: the pair is then (0, 0) |
+| O3 uniforms are an input `[pattern, 2 * sum(nlen)]` | :295, :389, :536-546 | the caller supplies float32 in [0, 1); another type raises ValueError (vote V8) | compare: all 44 drawing calls replayed; mutants `packing_halves`, `packing_length` (imaginary parts taken after the number of modes instead of `nlen`) | a uniform of exactly 0 in the first place of a pair (Q6) |
 | O4, T11 counter and held calls -> `lax.cond` on `ntime % nstep == 0` | :372-374, :445 | `ntime` starts at 0 | compare with NaN uniforms on the calls that do not draw; in-process test of the held calls | the counter is a 32-bit integer as in ICON |
-| T1 kinds | :69-71, :111-123, :430-434 | x64 on; without it the parts ICON computes in double are single (vote B13) | sweep: `sum_single`, `phi_init_double`, `lon_reduced_double` caught | x64 off |
-| T2 `phi` in init (single) and in the step (double, then rounded) | :198, :386 | `dtime`, time scale and `nstep` constant in time | mutant `step_phi_single` (12 arrays of `sph_five_scales_nstep3`, `sph_reinit`: only there the two numbers differ); sweep `phi_order` caught, `phi_step_order` (dt * nstep / tau in double) NOT seen: after rounding to single the numbers are the same, the order is read off the source | none known |
+| T1 kinds | :69-71, :111-123, :430-434 | x64 on; without it the parts ICON computes in double are single (vote B13) | sweep: `sum_single`, `phi_init_double`, `lon_reduced_double` caught; in-process test that a float32 length is still divided in double (:193) | x64 off: the double parts are single, without a warning (vote B13) |
+| T2 `phi` in init (single) and in the step (double, then rounded) | :198, :386 | time step, time scale and `nstep` constant in time: the step's `phi` is computed once in the spectrum, with the time step stored in the set-up | mutant `step_phi_single` (18 arrays of `sph_five_scales_nstep3`, `sph_reinit`: only there the two numbers differ); sweep `phi_order` caught, `phi_step_order` (dt * nstep / tau in double) NOT seen: after rounding to single the numbers are the same, the order is read off the source | none known |
 | T3 real times complex, four products | :308, :320, :396, :403 | finite values equal `r*a`, `r*b` up to the sign of a zero | sweep `two_products_signs` caught (signs of zeros in `sph_long_underflow` and `fou_one_pattern`); in-process test of the sign of zero and of an infinite part | none known |
 | T4 products left to right, integers converted to single | :193-230, :305 | integers up to 125000 are exact in single | mutant `spectrum_order`; sweep: `kappa_half_first`, `fzero_sph_order`, `fzero_fou_order`, `sigma_exponent_order`, `g_exponent_order`, `first_order`, `bm_radius`, `fou_product_order`, `fou_coord_order` caught; `fou_sum_exponent_order` (`pi8 * (kappa * k2)`) NOT seen by the bank, read off the source; `sigma_half` (minus sign before or after the exact division by 2) is the same number | other wave-number limits than 250 |
-| T5 sums in ICON's order -> `lax.scan` | :210-216, :223-226, :459-473, :507-522 | | sweep `fsum_vectorised` caught (61 arrays) | none known |
-| T6 `exp`, `log`, `sin`, `cos` -> module hooks | see `banked/libm_calls.txt` | glibc functions in the comparison, chosen by the type of the argument | compare; without them 125 of 445 arrays differ (below) | another glibc: later versions may round the single-precision functions differently (the bank was made with 2.28) |
+| T5 sums in ICON's order -> `lax.scan` | :210-216, :223-226, :459-473, :507-522 | | sweep `fsum_vectorised` caught | none known |
+| T6 `exp`, `log`, `sin`, `cos` -> module hooks | see `banked/libm_calls.txt` | glibc functions in the comparison, chosen by the type of the argument | compare; without them 186 of 507 arrays differ (job 11942826) | another glibc: later versions may round the single-precision functions differently (the bank was made with 2.28) |
 | T7 `SQRT` | :218, :227, :308, :320, :577, legendre:214 | | compare | none known |
 | T8 subnormal numbers | all single-precision steps | x86-64 with glibc for the control | see KNOWN DIFFERENCE | see KNOWN DIFFERENCE |
-| T9 band | :233-256 | concrete numbers; computed once with the same single-precision functions | compare: `nstart`, `nend`, `nlen` of 17 cases | with XLA's own `exp` a tie between two neighbouring wave numbers could be decided differently: not seen in the 17 cases |
+| T9 scales and band | :131-146, :233-256 | concrete numbers; computed once with the same single-precision functions. ICON's never-working checks (Q3) become a ValueError unless exactly the first entries of length, time and variance are positive (votes B9, V2); a mode count of 0 takes ICON's own branch for the whole band | compare: `nstart`, `nend`, `nlen` of 17 cases; in-process tests of the errors and of the whole band | with XLA's own `exp` a tie between two neighbouring wave numbers could be decided differently: not seen in the 17 cases |
 | T10 `nstep` | :176 | places of the time-scale list that are not given count as 0 | compare; in-process test | none known |
 | T12 zeros outside the cell range | :458, :482 | the port has no cell range (vote B5): the comparison writes ICON's zeros | cases `*_subrange_messages` | none known |
 | T13, T14 `PlmON` -> numpy float64 | legendre:173-275 | latitude is concrete; numpy's `+ - * / sqrt` are IEEE operations, so no compiler flag matters | compare: 8 arrays, 120066 values, subnormal ones included, plain bank; mutant `plmon_factor`; sweep: `plm_f2`, `plm_f1_m0`, `plm_f2_m0`, `plm_u`, `plm_pmm`, `plm_pm1`, `plm_rescale` caught | \|argument\| > 1 raises ValueError (ICON: error status 2, which the scheme ignores) |
@@ -173,26 +173,33 @@ Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of 
 | T16 (new) the skip test `re > 1e-16 .OR. im > 1e-16` -> `where(..., total + term, total)` | :464 | hard form; the smooth one is stage C | mutant `skip_abs`; sweep `threshold_ge` (both instead of either), `no_skip` caught | none known |
 | T17 (new) the normals of a scale are contiguous -> slices | :536-546 | | with a gather over the modes of two scales XLA itself crashes (segmentation fault, jobs 11942466, 11942524) when `algsimp` is disabled; slices do not | not a matter of values |
 
-### Comparison (job 11942637, commit HEAD_B)
+### Comparison (job 11942982, commit c27d3e7e0a)
 
-`RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 445 arrays, 885646 values, 445 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode`
+`RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 507 arrays, 398935 values, 507 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode`
 
-"Bitwise" holds with glibc's `exp`, `log`, `sin`, `cos` and the XLA flags above, signs of zero included, no value exempt. Compared per case: three constants, band, step interval, time scales, box, spectrum (whole array, ICON's
-zeros outside the band), coefficients, counter and draw flag after each init and step, pattern after each synthesis; kernels: Box-Muller, packing, `PlmON` with both options, `PlmIndex`. Not compared: `set_messages`
-(messages are not ported); `out_error_short_array` (the port allocates the array itself); the other three error codes are ValueErrors (test).
+"Bitwise" holds with glibc's `exp`, `log`, `sin`, `cos` and the XLA flags above. Signs of zero count. Two qualifications: the one NaN of the bank (`kernel_box_muller`) is compared by its place, not by its bits; and the 635 expected
+values named in the line are not those of the plain bank but ICON's own in flush-to-zero mode (next section). Compared per case: three constants, band, step interval, time scales, box; every stored mode of the spectrum and of
+the coefficients after each init and step, each by itself and in the port's own type and shape; counter and draw flag; the pattern after each synthesis. Kernels: Box-Muller, packing, `PlmON` with both options, `PlmIndex`.
+ICON's arrays are 0 outside the band; the port does not store those places (checked when they were banked, `run_oracle.py`). Not compared: `set_messages` (messages are not ported); `out_error_short_array` (the port
+allocates the array itself); the other three error codes are ValueErrors (test).
 
-The module as shipped (XLA's own functions, default flags, job 11942553): 130 of 445 arrays differ, in the last bit of single precision: coefficients by at most 1.5e-7 of the largest value of their array, maps by at most 1.0e-7
-(4e-8 in absolute terms with spherical harmonics, variance 1).
+The module as shipped (XLA's own functions, default flags, job 11942826): 191 of 507 arrays differ, in the last bits of single precision: coefficients by at most 2.0e-7 of the largest value of their array, maps by at most 1.0e-7
+(4e-8 in absolute terms with spherical harmonics, variance 1). A test of this bound belongs to stage C (vote V7).
 
-Test: `tests/atmosphere/test_icon_stoch_pattern_oracle.py`: `17 passed` (job 11942638), and with numpy's AVX-512 loops off (job 11942641, `INDICATOR ... 0.350248`): `17 passed`.
-Rule checks of the brief (job 11942640): `2 failed, 15648 passed, 4 skipped`; the failures are `test_no_canonical_formula_reimpl[exner_potential_temperature]` (red on main) and the physics contract of the new module, which stage C writes.
+Test: `tests/atmosphere/test_icon_stoch_pattern_oracle.py`: `19 passed` (job 11943034), and with numpy's AVX-512 loops off (job 11943035, `INDICATOR ... 0.350248`): `19 passed`.
+Rule checks of the brief (job 11942984): `2 failed, 15648 passed, 4 skipped`; the failures are `test_no_canonical_formula_reimpl[exner_potential_temperature]` (red on main) and the physics contract of the new module, which stage C writes.
+
+Not reached by the bank, only by in-process tests: the ValueErrors, cells in an array of two dimensions (2 x 2), a traced variance and its gradient. Not run at all: x64 off; more than 31501 random numbers per scale (Q5; the port has no limit there).
 
 ### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
 
 XLA's CPU backend sets them to zero, ICON keeps them. `port/ftz_control.py` ran ICON's compiled library itself on all 17 sequences with the processor's flush-to-zero and denormals-are-zero bits set (job 11942467; repeated as a gate,
 job 11942639: `normal mode vs bank 0 values differ, flush mode changes 635 values: OK`, `banked corrections reproduced: True`). Two cases change: `sph_long_underflow` (444 coefficient parts, 3 values of `sigma`) and `fou_one_pattern` (171 and 17);
-the largest ICON value that changes is 4.3e-35. No pattern changes. The changed values are banked in `banked/ftz/` (3 kB) and the port equals them bit for bit. Without the corrections those
-arrays, and no others, differ (`--no-ftz`, job 11942475, up to the crash of T17).
+the largest ICON value that changes is 4.3e-35. No pattern changes. The changed values are banked in `banked/ftz/` (3 kB) and the port equals them bit for bit. Without the corrections the
+coefficients and spectra of those two cases differ, and nothing else (`--no-ftz`, job 11942826: 16 of 507 arrays, by at most 8.2e-38).
+
+When even the longest wave is flushed, the spectrum cannot be normalised and the coefficients are not finite. With spherical harmonics that happens above 9.35 Earth radii of length scale, in ICON above 10.2; with Fourier modes above 1.86
+times the doubled shorter side of the box, in ICON above 2.03 (thresholds from exp(-L**2) and exp(-8 pi L**2) against the smallest numbers; probe job 11942953: finite at 9.3 and 1.85, not finite at 9.4 and 1.88; glibc's `expf` gives 0 from 10.2 on).
 
 ## UNCOVERED (`banked/coverage.txt`)
 
@@ -261,6 +268,19 @@ Stage B, prompt `vote_B_body.md`, answers `vote_B_glm.out`, `vote_B_codex.out` (
 | B14 | six mutants (a) / add or drop (b) | a | a | b | a; codex's two additions (`plm_index`, `packing_length`) were adopted |
 | B15 | test file as listed (a) / other (b) | a | a | a | a, with the gradient check with respect to the variance codex asked for |
 
+Stage B, closing vote on details chosen while building (prompt `review_B1_body.md`; answers `review_B1_codex.out` job 11942783, `review_B1_glm.out`):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| V1 | places not given in a list count as 0 (a) / the smallest of the given entries sets the step interval (b) | a | a | a | a |
+| V2 | a zero between used entries: ICON's behaviour, documented (a) / ValueError (b) | b | b | b | b |
+| V3 | spectrum stored per mode, normals taken by slices (a) / other (b) | a | a | a | a |
+| V4 | processor mode set through glibc from Python, both modes for all 17 sequences, corrections in `banked/ftz/` (a) / other (b) | a | a | a | a |
+| V5 | eight mutants in the test, 30 more on demand (a) / other (b) | a | a | a | a |
+| V6 | test settings: variance 0.7, seed 1, slope = value / variance to 1e-5 relative; held calls with five scales, seed 0, uniforms >= 0.01, 2 x 2 cells (a) / other (b) | a | a | a | a |
+| V7 | bound for the module as shipped: stage C tests 1e-6 of the largest value, stage B records the measurement (a) / test it now (b) / no test (c) | a | b | a | a |
+| V8 | uniforms in double: documented (a) / ValueError unless float32 (b) | a | b | b | b |
+
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
 ## Review record
@@ -280,16 +300,26 @@ Round 3 at aea74fdd56, texts only: GLM SHIP; codex (job 11942257) FIX: the Fouri
 
 Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. After it only records changed (this line and the HANDOFF).
 
+### Stage B
+
+Round 1 at 42fa0a9834, codex (job 11942783): FIX. Settled: (1) a float32 length made the division by the radius single: divided in double now, test added; (2) the comparison wrote all orders of a degree into one place of `sigma`, so a wrong amplitude
+could be overwritten: every mode is now compared by itself; (3) "bitwise" passes a NaN with other bits: said so; (4) a zero uniform does no harm where its normals are not used: said so; (5) types and shapes were converted before the
+comparison: no longer; (6) the time step was an argument of both the set-up and the spectrum and could differ (GLM had said so in vote B2): it is stored in the set-up; (7) a carry with fewer patterns than the set-up was broadcast: ValueError;
+(8) the mode list was built only to count modes: counted directly.
+Round 1, GLM: FIX. No difference found in any term, order or kind. Settled: (1) the check of the lists rejected a mode count of 0 with one scale although ICON has a branch for it, and accepted zeros in used places: replaced (V2; the count of positive mode numbers, ICON's
+third check, is no longer required); (2) time step given twice: as above; (3) x64 off gives single precision silently: vote B13 stands (a), the docstring now says it; (4) for extreme length scales the coefficients are not finite, not 0: measured and documented;
+(5) the step's correlation is rounded to single after its exponential: said so; (6) an empty array counted as equal: refused.
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (445 of 445 arrays bitwise, job 11942637), `port/ftz_control.py` with `banked/ftz/`, test file (17 passed, job 11942638).
+- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (507 of 507 arrays bitwise, job 11942982), `port/ftz_control.py` with `banked/ftz/`, `port/mutant_sweep.py`, test file (19 passed, job 11943034).
 - Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. The flush-mode gate needs the compiled library of an oracle job
   (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Next, stage C. One branch on traced state: the skip test (:464, rule T16). Physics contract (`test_physics_contracts` is red for the module until then), parameter spec, direct unit test, flags in the JSON file. A uniform of 0 (Q6) is OPEN FOR COORDINATOR 2.
-  `sqrt(-2 log u)` has an infinite derivative at u = 1 and `sqrt(1 - phi**2)` at phi = 1; draws carry no gradient. Do not index the normals with a gather (T17).
+  Test of the module as shipped at 1e-6 of the largest value (vote V7), and a run without x64 (nothing measured yet). `sqrt(-2 log u)` has an infinite derivative at u = 1; draws carry no gradient. Do not index the normals with a gather (T17).
 - Open votes: none.
 
 OPEN FOR COORDINATOR:
