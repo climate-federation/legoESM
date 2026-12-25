@@ -55,6 +55,7 @@ def parts_dir(store) -> pathlib.Path:
 
 def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
     """(day, 24, cell) int32 ERA5 rain in UNIT_MM for consecutive UTC days; hour h is the interval h .. h+1."""
+    cells = cells if isinstance(cells, slice) else np.atleast_1d(cells)
     want = pd.date_range(days[0] + pd.Timedelta(hours=1), periods=24 * len(days), freq="h")
     out, got = [], []
     for path in (ERA5, TAIL):
@@ -90,6 +91,7 @@ def hourly_precip(total_mm, units) -> np.ndarray:
 
 def load_hourly(first, last, cells=slice(None), store=STORE):
     """(interval-start hours, (hour, cell) float32 mm per hour) for UTC days first .. last: what a model reads."""
+    cells = cells if isinstance(cells, slice) else np.atleast_1d(cells)
     days = pd.date_range(first, last)
     g = zarr.open_group(store, mode="r")
     i = ed.store_times(g).get_indexer(days)
@@ -135,6 +137,8 @@ def mswep_day(day, w, root=MSWEP) -> np.ndarray:
 
 
 def _write(g, days, mm) -> None:
+    if not (np.isfinite(mm) & (mm >= 0)).all():
+        raise ValueError(f"missing or negative day totals in {days[0].date()} .. {days[-1].date()}")
     i = ed.store_times(g).get_indexer(days)
     g["precip"][i[0]:i[-1] + 1] = mm.astype(np.float32)
     g["day_status"][i[0]:i[-1] + 1] = np.ones(len(days), np.uint8)  # after the data: a crash leaves the days redoable
@@ -184,7 +188,7 @@ def run_ratio(store) -> np.ndarray:
     parts = [np.load(parts_dir(store) / f"{y}.npz") for y in years]  # a missing year raises
     q, e = (sum(p[k] for p in parts) for k in ("mswep", "era5"))
     r = np.where(e > 0, q / np.where(e > 0, e, 1), 1.0)
-    zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"),
+    zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,
                                         attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020",
                                                     "n_no_era5_rain": int((e == 0).sum()),
                                                     "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})

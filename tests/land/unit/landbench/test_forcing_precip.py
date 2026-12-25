@@ -90,6 +90,18 @@ def test_store_totals_and_sources(world):
     assert g["ratio"].attrs["n_no_era5_rain_but_mswep"] == 1
 
 
+def test_lost_ratio_chunk_is_not_zero_rain(world):
+    store = world / "p.zarr"
+    fp.init(store)
+    fp.run_mswep(store, 2020)
+    fp.run_ratio(store)
+    for c in (store / "ratio/c").rglob("*"):
+        if c.is_file():
+            c.unlink()
+    with pytest.raises(ValueError, match="missing or negative day totals"):
+        fp.run_clim(store, 2020)
+
+
 def test_finished_steps_refuse_to_run_twice(world):
     store = world / "p.zarr"
     build(store)
@@ -109,11 +121,12 @@ def test_hourly_closes_on_the_day_total(world):
     assert h[:23, 0].sum() == 0
     np.testing.assert_allclose(h[[5, 6], 1], [0.0025 * FIELD[1], 0.0075 * FIELD[1]], rtol=1e-5)
     np.testing.assert_allclose(h[:24, 2], 0.01 * FIELD[2] / 24, rtol=1e-5)  # ERA5 dry: uniform
+    np.testing.assert_array_equal(fp.load_hourly("2020-12-29", "2021-01-02", 1, world / "p.zarr")[1], h[:, [1]])
 
 
 def test_uniform_threshold_is_inclusive():
     u = np.zeros((1, 24, 2), int)
-    u[0, 0] = [fp.UNIFORM_BELOW_UNITS, fp.UNIFORM_BELOW_UNITS + 1]
+    u[0, 0] = [10, 11]  # 0.050 and 0.055 mm
     h = fp.hourly_precip([[24.0, 24.0]], u)[0]
     np.testing.assert_allclose(h[:, 0], 1.0)
     assert h[0, 1] == 24.0 and h[1:, 1].sum() == 0
