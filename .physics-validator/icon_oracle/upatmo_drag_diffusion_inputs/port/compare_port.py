@@ -252,7 +252,9 @@ def compare(bank, name, first_only=False):
             elif any((x != (fx.FILL if entry == "exner" else 0.0)).any() for k, x in out.items() if k != "ierr"):
                 bad[label] = "ICON did compute it"
             continue
-        elif name == "vdfmol_small_pivot" and out["ierr"][0] == 1:
+        elif name == "vdfmol_small_pivot" and label[:2] in ("t_", "u_"):          # as in run_oracle.py; half of them ask for no code
+            if out["ierr"][0] != (1 if kw["has_err"] else fx.NO_ERR):
+                raise SystemExit(f"{name} {label}: ICON's error code is {out['ierr'][0]}")
             count[2] += 1
             continue
         else:
@@ -314,7 +316,8 @@ MUTANTS = {
     "air: order of the subtraction": (("air_columns",), _AIR, "dry - qc - qi", "dry - (qc + qi)"),
     "gas: order of the N2 subtraction": (_G, "icon_n2_mass_mixing_ratio", "1.0 - o3 - o2 - o - co2 - no", "1.0 - (o3 + o2 + o + co2 + no)"),
     "gas: masses of O2 and O swapped": (_G, _GC, "_MOLAR_MASS[gas]", "_MOLAR_MASS[{'o2': 'o', 'o': 'o2'}.get(gas, gas)]"),
-    "gas: amounts summed from below": (_G, _GC, "jnp.cumsum(column, axis=-1)", "jnp.cumsum(column[..., ::-1], axis=-1)[..., ::-1]"),
+    "gas: amounts summed from below": (_G, _GC, "_running_sum(column)", "_running_sum(column[..., ::-1])[..., ::-1]"),
+    "gas: jnp.cumsum": (_G, _GC, "_running_sum(column)", "jnp.cumsum(column, axis=-1)"),
     "gas: product order": (_G, _GC, "* mass_mixing_ratio * dry_air_mass", "* (mass_mixing_ratio * dry_air_mass)"),
     "gravity: factor to the first power": (("setup_ramp",), "icon_upatmo_gravity", "(deep_atmosphere_factor * deep_atmosphere_factor)",
                                            "deep_atmosphere_factor"),

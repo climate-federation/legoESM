@@ -31,8 +31,9 @@ ICON as it is (findings F1 to F8 of RULES.md), to be weighed by whoever wires th
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes,
   because ICON adds what its comment subtracts (F6).
 
-ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with positive viscosity, layer mass and
-time step every pivot is at least 1.
+ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity, molar
+mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is at
+least 1.
 """
 from __future__ import annotations
 
@@ -253,13 +254,22 @@ def icon_n2_mass_mixing_ratio(o3, o2, o, co2, no):
     return 1.0 - o3 - o2 - o - co2 - no
 
 
+def _running_sum(x):
+    """Sum from the model top down to and with each level, added one by one as in ICON; jnp.cumsum adds in another order."""
+    def add(total, term):
+        total = total + term
+        return total, total
+    _, sums = jax.lax.scan(add, jnp.zeros(x.shape[:-1], x.dtype), jnp.moveaxis(x, -1, 0))
+    return jnp.moveaxis(sums, 0, -1)
+
+
 def icon_gas_columns(gas, mass_mixing_ratio, dry_air_mass):
     """Volume mixing ratio [mol/mol], amount in the layer and amount from the model top down to and with the layer
     [molecules/cm2] of ``gas`` = "o3", "o2", "o", "co2", "no" or "n2" (diag:518-562)."""
     if gas not in _MOLAR_MASS:
         raise ValueError(f"icon_gas_columns: gas must be one of {sorted(_MOLAR_MASS)}, got {gas!r}")
     column = constants.N_A_icon / _MOLAR_MASS[gas] / _G_CM2_PER_KG_M2 * mass_mixing_ratio * dry_air_mass
-    return constants.M_air_ecrad / _MOLAR_MASS[gas] * mass_mixing_ratio, column, jnp.cumsum(column, axis=-1)
+    return constants.M_air_ecrad / _MOLAR_MASS[gas] * mass_mixing_ratio, column, _running_sum(column)
 
 
 def icon_upatmo_gravity(deep_atmosphere_factor):
@@ -329,7 +339,7 @@ def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None
         (total_dm, total_m), (dm_k, created_k, m_k) = sums, layer
         return (total_dm + dm_k - created_k, total_m + m_k), None
 
-    zero = jnp.zeros_like(m[..., 0])
+    zero = jnp.zeros(m.shape[:-1], m.dtype)
     (total_dm, total_m), _ = jax.lax.scan(add, (zero, zero), tuple(jnp.moveaxis(x, -1, 0) for x in (dm, created, m)))
     total_m = jnp.where(total_m < _VAPOUR_FLOOR, _VAPOUR_FLOOR, total_m)
     dm = jnp.where(clipped, -m, dm)
