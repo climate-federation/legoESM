@@ -133,13 +133,17 @@ smoothing - differentiability cannot be traded off!"*
 ## Who decides
 Decide and act when a step is easy to undo or its risk is small: analysis, probes,
 prototypes, tests, plots, names, tolerances, guards, file locations, which diagnostic
-comes next, commits on your own branch. Then say in one line what you chose. If a detail
-changes results and you are unsure, get codex's and GLM's view instead of asking the
-user, then decide and record the reason in the commit.
+comes next. Then say in one line what you chose. If a detail changes results and you are
+unsure, get codex's and GLM's view instead of asking the user, then decide and record the
+reason in the commit.
+
+Commit, push your own branch, open its PR, and merge it into main once codex and GLM have
+both validated the final commit, without asking (user, 2026-12-25). Do not merge before
+both have.
 
 Ask the user first, once, with your pick, when a step
-- reaches other people: push, opening, merging or closing a PR or issue, comments,
-  messages, uploads;
+- reaches people outside this work: mail, messages, uploads to other services, or closing
+  or commenting on someone else's PR or issue;
 - is hard to undo: deleting or overwriting something you did not create, force-push,
   rewriting published history, `git reset --hard`, installing system packages, reboots;
 - changes the design (a new prognostic variable or tracer counts, even one that stays
