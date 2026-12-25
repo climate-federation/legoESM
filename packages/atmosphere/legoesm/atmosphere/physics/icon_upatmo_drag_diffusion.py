@@ -48,10 +48,61 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, clip_q, fmax_gf10, fmin_gf10
+from legoesm.core.smooth import max_rel, smooth_max_c1, smooth_min_c1, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
+
+__physics_contract__ = {
+    "summary": (
+        "ICON upper-atmosphere column physics (release-2026.10): ion drag with Joule heating, molecular diffusion of temperature, "
+        "wind and tracers, frictional heating, and the arithmetic of the interface around them (dry air, gas columns, gravity, "
+        "short-wave efficiency, sum of the heating rates, Exner tendency, water vapour update)."
+    ),
+    "inputs": {
+        "u, v": "m/s", "temperature, virtual_temperature": "K", "qv, qc, qi": "kg/kg", "gases": "kg/kg of dry air",
+        "pressure, pressure_half": "Pa", "gravity": "m/s^2", "geopotential": "m^2/s^2 above ground", "molar_mass": "g/mol",
+        "cp": "J/(kg K)", "latitude": "rad", "height": "m", "air_mass, dry_air_mass": "kg/m^2 of the layer", "dt": "s",
+        "heating rates": "K/s", "exner": "1", "dqvdt": "1/s",
+    },
+    "outputs": {
+        "dudt, dvdt": "m/s^2", "dtdt, icon_friction_heating, icon_total_temperature_tendency": "K/s", "tracers": "1/s",
+        "icon_dry_air_mass_and_cp": "kg/m^2 and J/(kg K)", "icon_n2_mass_mixing_ratio": "kg/kg of dry air",
+        "icon_gas_columns": "mol/mol, molecules/cm^2, molecules/cm^2", "icon_upatmo_gravity": "m/s^2",
+        "icon_shortwave_efficiency": "1", "icon_exner_tendency": "1/s", "icon_vapour_update": "kg/kg",
+    },
+    "sign_convention": (
+        "Tendencies positive = gain. Level 0 = model top, pressure increases with the level index; gas columns count from the "
+        "top downward. Ion drag takes kinetic energy from the wind and gives it back as heat (dtdt >= 0); "
+        "frictional heating is >= 0; molecular diffusion has no flux through either end of its level range."
+    ),
+    # icon_molecular_diffusion alone conserves momentum and tracer mass; icon_vapour_update DOES NOT CONSERVE WATER VAPOUR
+    # (ICON's sign, F6 in RULES.md): the column changes by twice the sum of the clipped changes
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c src/upatmo/physics/mo_upatmo_phy_{iondrag,vdfmol,fric,diag,setup}.f90 and "
+        "mo_nwp_upatmo_interface.f90; Hong and Lindzen 1976; Banks and Kockarts 1973; Huang et al. 1998; Gill 1982."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_upatmo_drag_diffusion_oracle.py: bitwise vs the compiled oracle at the hard limit; "
+        "tests/atmosphere/test_icon_upatmo_drag_diffusion_smooth.py: RULE 5 stored gaps, check_grads, column budgets."
+    ),
+}
+
+__param_spec__ = {
+    "IconUpatmoDragConfig": {
+        "scheme_key": "atm.icon_upatmo_drag_diffusion.IconUpatmoDragConfig",
+        "params": {},
+        "excluded": {
+            "shortwave_efficiency_min": "ICON PARAMETER; training bounds pending, no driver reads this kernel yet",
+            "efficiency_ramp_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable; 0 = ICON's hard form",
+        },
+    },
+}
 
 _exp, _log, _sin, _tan, _atan = jnp.exp, jnp.log, jnp.sin, jnp.tan, jnp.arctan   # hooks: the comparison puts glibc's here
 
@@ -94,12 +145,21 @@ _COUPLING = {"isobaric": 1.0, "isochoric": constants.c_pd / _C_VD, "entropic": c
 
 
 class IconUpatmoDragConfig(NamedTuple):
-    """Options, with the defaults of ICON's namelist ``upatmo_nml``."""
+    """Options, with the defaults of ICON's namelist ``upatmo_nml``, and the smooth forms."""
 
     solar_activity: str = "norm"                   # nwp_solvar_type: "norm", "low" or "high"; ion drag
     heat_from_conduction: bool = False             # nwp_ldiss_from_heatdiff; frictional heating, see F4 above
     thermodynamic_coupling: str = "isochoric"      # nwp_thermdyn_cpl: "isobaric", "isochoric" or "entropic"; Exner tendency
     shortwave_efficiency_min: float = 0.23         # [-] effrswmin; share of the standard short-wave heating left above 80 km
+    # --- smooth forms (CLAUDE.md RULE 5); ICON = ICON_UPATMO_DRAG_HARD_LIMIT ---
+    efficiency_ramp_width: float = 0.01            # corners of the short-wave ramp at 70 and 80 km: C1 over this share of its 10 km
+    positive_part_rel_width: float = 0.01          # clip of the vapour a layer has left: C1 over width x (|vapour| + |change|)
+    limiter_rel_width: float = 0.01                # floor of the column vapour: C1 within about width of it (relative)
+    hall_expm1: bool = True                        # Hall term with its limit at 55 km; False = ICON's form, 0/0 there
+
+
+WIDTH_FIELDS = ("efficiency_ramp_width", "positive_part_rel_width", "limiter_rel_width")
+ICON_UPATMO_DRAG_HARD_LIMIT = {**dict.fromkeys(WIDTH_FIELDS, 0.0), "hall_expm1": False}
 
 
 class UpatmoTendencies(NamedTuple):
@@ -113,6 +173,11 @@ def validate_config(cfg: IconUpatmoDragConfig) -> None:
     for name, known in (("solar_activity", _ION_DRAG), ("thermodynamic_coupling", _COUPLING)):
         if getattr(cfg, name) not in known:
             raise ValueError(f"IconUpatmoDragConfig.{name} must be one of {sorted(known)}, got {getattr(cfg, name)!r}")
+    for name in WIDTH_FIELDS:
+        width = getattr(cfg, name)
+        validate_smoothing_width(f"IconUpatmoDragConfig.{name}", width)
+        if width > 1.0:          # the corners of the ramp would meet, and the clip would take vapour from an unchanged layer
+            raise ValueError(f"IconUpatmoDragConfig.{name} must not be above 1, got {width!r}")
 
 
 def _kernel_levels(nlev, start_level, end_level):
@@ -154,8 +219,16 @@ def icon_ion_drag(u, v, qv, gravity, geopotential, cp, latitude, dt, *, start_le
         total = total + a * _exp(b * (1.0 - s - _exp(-s)))
     drag = _ION_DRAG_SCALE * total                                                       # [1/s]
     x = geopotential - _HALL_BASE * gravity
-    y = _HALL_CUBE_SCALE * x
-    hall = sin_dip * _exp(_HALL_CUBE * (y * y * y) / (_exp(_HALL_EXP_SCALE * x) - 1.0) - hall_log)      # [1/s], :215-217
+    if config.hall_expm1:        # (3.5 x)**3 / (exp(s x) - 1) = 3.5**3 / s * x**2 * z / expm1(z), z = s x: no 0/0 at x = 0
+        z = _HALL_EXP_SCALE * x
+        at_base = z == 0.0
+        z_or_1 = jnp.where(at_base, 1.0, z)
+        ratio = jnp.where(at_base, 1.0 - 0.5 * z, z_or_1 / jnp.expm1(z_or_1))
+        exponent = _HALL_CUBE * _HALL_CUBE_SCALE**3 / _HALL_EXP_SCALE * (x * x) * ratio
+    else:
+        y = _HALL_CUBE_SCALE * x
+        exponent = _HALL_CUBE * (y * y * y) / (_exp(_HALL_EXP_SCALE * x) - 1.0)
+    hall = sin_dip * _exp(exponent - hall_log)                                           # [1/s], :215-217
 
     weight = dt * _IMPLICIT_WEIGHT
     w_drag, w_hall = weight * drag, weight * hall
@@ -290,11 +363,13 @@ def icon_upatmo_gravity(deep_atmosphere_factor):
 
 def icon_shortwave_efficiency(height, *, chemical_heating=True, config: IconUpatmoDragConfig = IconUpatmoDragConfig()):
     """Factor on the standard short-wave heating (setup:187-194, :227-240): 1 below 70 km, falling linearly to
-    ``shortwave_efficiency_min`` at 80 km, where chemical heating takes over; 1 everywhere without chemical heating (static)."""
+    ``shortwave_efficiency_min`` at 80 km, where chemical heating takes over; 1 everywhere without chemical heating (static).
+    ``height`` [m]; the two corners are rounded over ``config.efficiency_ramp_width``."""
     validate_config(config)
     if not chemical_heating:
         return jnp.ones_like(height)
-    ramp = fmin_gf10(1.0, fmax_gf10(0.0, 1.0 / (_CHEMICAL_HEAT_TOP - _CHEMICAL_HEAT_BASE) * (height - _CHEMICAL_HEAT_BASE)))
+    x, width = 1.0 / (_CHEMICAL_HEAT_TOP - _CHEMICAL_HEAT_BASE) * (height - _CHEMICAL_HEAT_BASE), config.efficiency_ramp_width
+    ramp = smooth_min_c1(smooth_max_c1(x, 0.0, width), 1.0, width) if width else fmin_gf10(1.0, fmax_gf10(0.0, x))
     return 1.0 - (1.0 - config.shortwave_efficiency_min) * ramp
 
 
@@ -339,18 +414,27 @@ def icon_exner_tendency(exner, temperature, qv, dtdt=None, dqvdt=None, *, start_
     return _on_all_levels(tendency, levels, nlev)
 
 
-def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None):
+def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None,
+                       config: IconUpatmoDragConfig = IconUpatmoDragConfig()):
     """New specific humidity after ``dt`` seconds of ``dqvdt`` (interface:1817-1851), unchanged outside the level range.
 
     A loss larger than the vapour of a layer is clipped; the column sum of the clipped changes is then spread over the
-    layers in proportion to their vapour.  ICON adds it instead of subtracting it: water vapour is not conserved (F6)."""
+    layers in proportion to their vapour.  ICON adds it instead of subtracting it: water vapour is not conserved (F6).
+    The clip and the floor of the column vapour are smooth (``config.positive_part_rel_width``, ``limiter_rel_width``)."""
+    validate_config(config)
     levels = _loop_levels(qv.shape[-1], start_level, end_level)
     if levels.stop == levels.start:
         return qv
     mass, m = air_mass[..., levels], qv[..., levels] * air_mass[..., levels]
     dm = dt * dqvdt[..., levels] * mass
-    clipped = m < -dm
-    created = jnp.where(clipped, m + dm, 0.0)
+    if config.positive_part_rel_width:
+        left, size = m + dm, jnp.abs(m) + jnp.abs(dm)
+        kept = clip_q(Switches({"positive_part_rel_width": config.positive_part_rel_width}), left, left, size)
+        created = left - kept                           # < 0 where ICON clips, > 0 inside the band, else 0
+        new_dm = jnp.where((left <= 0.0) & (size > 0.0), -m, dm - created)
+    else:
+        clipped = m < -dm
+        created, new_dm = jnp.where(clipped, m + dm, 0.0), jnp.where(clipped, -m, dm)
 
     def add(sums, layer):
         (total_dm, total_m), (dm_k, created_k, m_k) = sums, layer
@@ -358,7 +442,7 @@ def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None
 
     zero = jnp.zeros(m.shape[:-1], m.dtype)
     (total_dm, total_m), _ = jax.lax.scan(add, (zero, zero), tuple(jnp.moveaxis(x, -1, 0) for x in (dm, created, m)))
-    total_m = jnp.where(total_m < _VAPOUR_FLOOR, _VAPOUR_FLOOR, total_m)
-    dm = jnp.where(clipped, -m, dm)
-    dm = dm + m * total_dm[..., None] / total_m[..., None]
+    width = config.limiter_rel_width
+    total_m = max_rel(total_m, _VAPOUR_FLOOR, width) if width else jnp.where(total_m < _VAPOUR_FLOOR, _VAPOUR_FLOOR, total_m)
+    dm = new_dm + m * total_dm[..., None] / total_m[..., None]
     return qv.at[..., levels].set((m + dm) / mass)

@@ -3,7 +3,7 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANK [--mutants] [--measure]
 
-Every call of every case, the port jitted, with glibc's exp / log / sin / tan / atan in the port's hooks.  BITWISE = same shape,
+Every call of every case, the port jitted and at its hard limit (ICON_UPATMO_DRAG_HARD_LIMIT), with glibc's exp / log / sin / tan / atan in the port's hooks.  BITWISE = same shape,
 dtype and bytes (so -0 is not +0); a NaN must sit where ICON has one, its payload is not compared.  No tolerance.
 Case ``chain``: one composed step in which every routine of the port gets what the port, not the bank, computed before it.
 
@@ -16,7 +16,7 @@ bank and 0 in the port.
 
 --mutants  control: change one operation of the port (MUTANTS) and rerun the cases of its routine; every change must be seen.
            Refused unless the unchanged port is bitwise.
---measure  no verdict: distance to ICON of the port as shipped (XLA's own functions), in float64 and in float32
+--measure  no verdict: distance to ICON of the hard form with XLA's own functions, in float64 and in float32; the smooth default: smooth_gaps.py
 Lines starting with RESULT carry the verdict.  Exit status 0 = bitwise (or all mutants seen), 4 = not, 1 = a crash or a
 bank with unexpected content."""
 import argparse
@@ -57,6 +57,7 @@ glibc_hook = load("aes_muphys_compare_port", HERE.parents[1] / "aes_muphys" / "p
 ACTIVITY = {1: "norm", 2: "low", 3: "high"}                              # isolvar; 4 = transient, refused by iondrag
 COUPLING = {1: "isobaric", 2: "isochoric", 3: "entropic"}                # iThermdynCoupling
 GASES = fx.GASES
+HARD = up.ICON_UPATMO_DRAG_HARD_LIMIT
 # port argument <- ICON argument
 IONDRAG = dict(u="pum1", v="pvm1", qv="pqm1", gravity="grav", geopotential="pgeom1", cp="pcp", latitude="lat")
 VDFMOL = dict(temperature="ptm1", virtual_temperature="ptvm1", u="pum1", v="pvm1", pressure="papm1", pressure_half="paphm1",
@@ -71,8 +72,9 @@ def wind(t):
     return dict(pvom=t.dudt, pvol=t.dvdt, ptte=t.dtdt)
 
 
-def run(entry, kw, dtype=np.float64):
-    """{ICON's name: result of the port} of one call on the columns jcs..jce."""
+def kernel(entry, kw, dtype=np.float64, smooth=HARD):
+    """``(f, a)`` of one call: ``f(a)`` = {ICON's name: result of the port} on the columns jcs..jce, ``a`` = its arrays.
+    ``smooth``: the fields of the config that say how smooth the port is; ICON's hard form unless given."""
     cols = slice(kw["jcs"] - 1, kw["jce"])
 
     def arrays(names):
@@ -82,51 +84,58 @@ def run(entry, kw, dtype=np.float64):
         return jnp.asarray(kw[name], dtype)
     first = kw["istart"] if kw.get("has_start", 1) and "istart" in kw else 1
     last = kw["iend"] if kw.get("has_end", 1) and "iend" in kw else None
-    levels = dict(start_level=first, end_level=last)
+    levels, cfg = dict(start_level=first, end_level=last), up.IconUpatmoDragConfig(**smooth)
     if entry == "iondrag":
-        cfg = up.IconUpatmoDragConfig(solar_activity=ACTIVITY.get(kw["solvar_type"], f"unknown {kw['solvar_type']}"))
-        out = jax.jit(lambda a, dt: wind(up.icon_ion_drag(**a, dt=dt, **levels, config=cfg)))(arrays(IONDRAG), number("psteplen"))
-    elif entry == "vdfmol":
+        cfg = cfg._replace(solar_activity=ACTIVITY.get(kw["solvar_type"], f"unknown {kw['solvar_type']}"))
+        return lambda a: wind(up.icon_ion_drag(**a, **levels, config=cfg)), dict(arrays(IONDRAG), dt=number("psteplen"))
+    if entry == "vdfmol":
         q = np.asarray(kw["pqm1"])[cols]
-        tracers = tuple(jnp.asarray(q[:, :, i], dtype) for i in range(kw["ktracer"]))
-        t = jax.jit(lambda a, tr, dt: up.icon_molecular_diffusion(**a, tracers=tr, dt=dt, **levels))(
-            arrays(VDFMOL), tracers, number("psteplen"))
-        out = dict(wind(t), pqte=np.stack(t.tracers, axis=2) if t.tracers else np.zeros(q.shape, dtype))
-    elif entry == "fric":
-        cfg = up.IconUpatmoDragConfig(heat_from_conduction=bool(kw["has_heatdiff"] and kw["heatdiff"]))
-        out = dict(ptte_fc=jax.jit(lambda a: up.icon_friction_heating(**a, **levels, config=cfg))(arrays(FRIC)))
-    elif entry == "air":
+
+        def f(a):
+            t = up.icon_molecular_diffusion(**a, **levels)
+            return dict(wind(t), pqte=jnp.stack(t.tracers, axis=2) if t.tracers else jnp.zeros(q.shape, dtype))
+        return f, dict(arrays(VDFMOL), tracers=tuple(jnp.asarray(q[:, :, i], dtype) for i in range(kw["ktracer"])), dt=number("psteplen"))
+    if entry == "fric":
+        cfg = cfg._replace(heat_from_conduction=bool(kw["has_heatdiff"] and kw["heatdiff"]))
+        return lambda a: dict(ptte_fc=up.icon_friction_heating(**a, **levels, config=cfg)), arrays(FRIC)
+    if entry == "air":
         tracer = np.asarray(kw["tracer"])[cols]
-        qv, qc, qi = (jnp.asarray(tracer[:, :, i], dtype) for i in range(3))
-        out = dict(zip(("mdry", "cpair"), jax.jit(lambda *a: up.icon_dry_air_mass_and_cp(
-            *a, kstart_moist=kw["kstart"] if kw["has_kstart"] else None))(qv, qc, qi, arrays(dict(m="airmass"))["m"]), strict=True))
-    elif entry == "gas":
-        given = [jnp.asarray(np.asarray(kw["gas_in"])[cols][:, :, i], dtype) for i in range(5)]           # not the N2 slot
-        mass = arrays(dict(m="mdry"))["m"]
-        n2 = jax.jit(up.icon_n2_mass_mixing_ratio)(*given)
-        each = [jax.jit(up.icon_gas_columns, static_argnums=0)(g, x, mass) for g, x in zip(GASES, [*given, n2], strict=True)]
-        out = dict(gas=np.stack([*given, n2], axis=2), **{
-            k: np.stack([e[i] for e in each], axis=2) for i, k in enumerate(("vmr", "col", "cumcol"))})
-    elif entry == "setup":
-        z = arrays(dict(z="z_mc"))["z"]
-        out = dict(grav=jnp.broadcast_to(jax.jit(up.icon_upatmo_gravity)(jnp.asarray(kw["gradh"], dtype)), z.shape),
-                   amd=jnp.full(z.shape, constants.M_air_ecrad, dtype),
-                   effrsw=jax.jit(lambda z: up.icon_shortwave_efficiency(z, chemical_heating=bool(kw["chemheat"])))(z))
-    elif entry == "merge":
+        a = dict({k: jnp.asarray(tracer[:, :, i], dtype) for i, k in enumerate(("qv", "qc", "qi"))}, **arrays(dict(air_mass="airmass")))
+        return lambda a: dict(zip(("mdry", "cpair"), up.icon_dry_air_mass_and_cp(
+            **a, kstart_moist=kw["kstart"] if kw["has_kstart"] else None), strict=True)), a
+    if entry == "gas":
+        def f(a):
+            gas = {**{g: a[g] for g in GASES[:5]}, "n2": up.icon_n2_mass_mixing_ratio(*(a[g] for g in GASES[:5]))}
+            each = [up.icon_gas_columns(g, gas[g], a["mass"]) for g in GASES]
+            return dict(gas=jnp.stack([gas[g] for g in GASES], axis=2),
+                        **{k: jnp.stack([e[i] for e in each], axis=2) for i, k in enumerate(("vmr", "col", "cumcol"))})
+        given = np.asarray(kw["gas_in"])[cols]                                                            # not the N2 slot
+        return f, dict({g: jnp.asarray(given[:, :, i], dtype) for i, g in enumerate(GASES[:5])}, **arrays(dict(mass="mdry")))
+    if entry == "setup":
+        def f(a):
+            z = a["height"]
+            return dict(grav=jnp.broadcast_to(up.icon_upatmo_gravity(a["factor"]), z.shape), amd=jnp.full(z.shape, constants.M_air_ecrad, dtype),
+                        effrsw=up.icon_shortwave_efficiency(z, chemical_heating=bool(kw["chemheat"]), config=cfg))
+        return f, dict(arrays(dict(height="z_mc")), factor=number("gradh"))
+    if entry == "merge":
         groups = {f"{g}_levels": (kw[f"start_{k}"], kw[f"end_{k}"]) if kw[f"on_{k}"] else None
                   for g, k in (("drag", "imf"), ("radiation", "rad"))}
-        out = dict(total=jax.jit(lambda a: up.icon_total_temperature_tendency(**a, **groups))(arrays(MERGE)))
-    elif entry == "exner":
-        cfg = up.IconUpatmoDragConfig(thermodynamic_coupling=COUPLING[kw["icoupling"]])
+        return lambda a: dict(total=up.icon_total_temperature_tendency(**a, **groups)), arrays(MERGE)
+    if entry == "exner":
+        cfg = cfg._replace(thermodynamic_coupling=COUPLING[kw["icoupling"]])
         names = dict(exner="exner", temperature="temp", qv="qv", **({"dtdt": "temp_tot"} if kw["use_temp"] else {}),
                      **({"dqvdt": "qx_tot"} if kw["use_qx"] else {}))
-        out = dict(total=jax.jit(lambda a: up.icon_exner_tendency(**a, **levels, config=cfg))(arrays(names)))
-    elif entry == "qv_update":
-        out = dict(qv=jax.jit(lambda a, dt: up.icon_vapour_update(**a, dt=dt, **levels))(
-            arrays(dict(qv="qv", dqvdt="ddt_qv", air_mass="airmass")), number("dt_loc")))
-    else:
-        raise SystemExit(f"unknown entry {entry}")
-    return {k: np.asarray(v) for k, v in out.items()}
+        return lambda a: dict(total=up.icon_exner_tendency(**a, **levels, config=cfg)), arrays(names)
+    if entry == "qv_update":
+        return (lambda a: dict(qv=up.icon_vapour_update(**a, **levels, config=cfg)),
+                dict(arrays(dict(qv="qv", dqvdt="ddt_qv", air_mass="airmass")), dt=number("dt_loc")))
+    raise SystemExit(f"unknown entry {entry}")
+
+
+def run(entry, kw, dtype=np.float64, smooth=HARD):
+    """{ICON's name: result of the port, jitted} of one call on the columns jcs..jce."""
+    f, a = kernel(entry, kw, dtype, smooth)
+    return {k: np.asarray(v) for k, v in jax.jit(f)(a).items()}
 
 
 NOT_PORTED = ("ierr", "constrained", "sclrlw")
@@ -206,13 +215,13 @@ def compare_constants(bank):
     return {k: d for k, (a, b) in pairs.items() if (d := difference(a, b))}, len(pairs)
 
 
-def run_chain(kw):
+def run_chain(kw, smooth=HARD):
     """run_oracle.py: run_chain with the port: every routine gets the port's results of the routines before it."""
     n, k = kw["t"].shape
     size, r = dict(kbdim=n, klev=k, jcs=1, jce=n), {}
 
     def step(entry, **more):
-        out = run(entry, {**size, **more})
+        out = run(entry, {**size, **more}, smooth=smooth)
         r.update({f"{entry}_{a}": x for a, x in out.items()})
         return out
     qv, dt = kw["tracer"][:, :, 0], 300.0

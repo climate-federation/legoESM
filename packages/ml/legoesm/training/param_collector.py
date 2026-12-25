@@ -121,6 +121,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.turbulence.clubb",
     "legoesm.atmosphere.physics.turbulence.icon_tkesv",
     "legoesm.atmosphere.physics.turbulence.pbl_height",
+    "legoesm.atmosphere.physics.icon_upatmo_drag_diffusion",
     "legoesm.atmosphere.physics.turbulence.myj_wrf",
     "legoesm.atmosphere.physics.turbulence.icon_tmx",
     "legoesm.atmosphere.physics.turbulence.icon_vdiff",
