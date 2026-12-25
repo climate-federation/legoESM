@@ -111,7 +111,8 @@ _exp, _log, _cos = jnp.exp, jnp.log, jnp.cos         # hooks: the oracle compari
 
 
 class IconNwpDiagnosisConfig(NamedTuple):
-    """Settings; defaults are ICON's namelist defaults (mo_nwp_tuning_nml.f90:556-564, mo_radiation_nml.f90:305, mo_io_nml.f90:223-249)."""
+    """Settings; defaults are ICON's namelist defaults (mo_nwp_tuning_nml.f90:556-564, mo_radiation_nml.f90:305, mo_io_nml.f90:223-249,
+    mo_nwp_phy_nml.f90:252), except ``gust``: ICON's default ``itune_gust_diag`` is 1, and then it does not run :func:`filtered_gusts`."""
     # --- cloud cover ---
     lcalib_clcov: bool = True               # height-dependent overlap and calibration of the cover
     max_calibfac_clcl: float = 4.0          # largest calibration factor of low cloud over land [1]
@@ -119,7 +120,7 @@ class IconNwpDiagnosisConfig(NamedTuple):
     decorr_equator_m: float = 2000.0
     # --- running averages ---
     lflux_avg: bool = True                  # time average (else accumulation) of the fluxes
-    gust: IconNwpUtilPhysConfig = IconNwpUtilPhysConfig(itune_gust_diag=4)      # ICON calls filtered_gusts only for 4
+    gust: IconNwpUtilPhysConfig = IconNwpUtilPhysConfig(itune_gust_diag=4)      # the only value filtered_gusts takes
     tune_gustlim_fac: float = 0.0           # weight of the gust limit, 0 = no limit [1]
     ff10m_interval_s: float = 600.0         # averaging interval of the 10 m wind
     gstke_interval_s: float = 3600.0        # averaging interval of the grid-scale TKE

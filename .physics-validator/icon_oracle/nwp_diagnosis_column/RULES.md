@@ -7,7 +7,12 @@ height, running averages of fluxes, winds, gusts and turbulent kinetic energy. N
 Standalone kernels, nothing is wired.
 
 Oracle: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0.
-Status (2026-12-24): compiled oracle and fixtures (stage A) finished. No JAX code exists yet.
+Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port (stage B) finished, bitwise on the bank.
+The smooth default (stage C) is not written, so nothing may be trained through the module yet.
+
+Port: `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py`, one function per quantity (vote R1). "Bitwise" below always means:
+fp64, on the CPU, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and glibc's `exp`, `log`, `cos` in place of JAX's.
+As shipped (JAX's own functions, no flags) the results differ from ICON by round-off, see "As shipped".
 
 ## Scope
 
@@ -36,16 +41,21 @@ Parts of the six ported routines that are not converted:
 | :1708-1721, :1858-1941 | calls of `calsnowlmt`, `cal_cape_cin`, `cal_cape_cin_mu`, `cal_cape_cin_mu_COSMO`, `cal_si_sli_swiss`, `cal_cloudtop` | routines of `mo_opt_nwp_diagnostics.f90`, other port units (vote Q4) |
 | block loops, OpenACC, timers | | framework |
 
-What the repository has for the same purpose (RULE 4; greps of 2026-12-24 over `packages/` and `src/`):
+What the repository has for the same purpose (RULE 4; greps of 2026-12-24 over `packages/` and `src/`; numbers from `port/compare_port.py --replaced`,
+job 11943181, columns as named):
 
-| ICON | repository | verdict at this stage |
+| ICON | repository | verdict |
 |---|---|---|
-| overlap of cloud layers :1297-1390 | `mcica_generator.cum_cloud_cover_exp_ran`, `tripleclouds_solvers.overlap_matrices` (ecRad), `diagnostics/cloud_overlap.maximum_random_overlap` | READ OFF THE CODE, not measured: a different recursion. ICON combines the cover of everything above with the next layer, using the overlap parameter of the two neighbouring layers; ecRad multiplies conditional clear-sky fractions of layer pairs. ICON also caps the overlap parameter at c(k-1) / c(k). Stage B measures the difference on the bank |
-| decorrelation length :1312-1313 | `ecrad_ifs/ifs_interface.cloud_overlap_decorr_len`: 0.75 + 2.149 cos2(lat) km | same shape, other numbers: ICON `decorr_pole + (decorr_equator - decorr_pole) cos2(lat)`, both 2000 m by default, times a height factor below 3000 m |
-| dead arm `i_overlap = 1` :1203-1300 | `diagnostics/cloud_overlap.maximum_random_overlap` (total cover only) | same recursion, other guard: ICON clips the denominator at 1e-7 and subtracts 1e-7 from the cover, the repo guards at 1e-6. Stage B measures it on `overlap1_*.npz` |
-| vertical integrals :1175-1192, :1400-1430 | `diagnostics/column_integrals.column_mass_integral` | other mass element: rho dz times a deep-atmosphere factor in ICON, dp / g in the repo |
-| saturation in the dry-convection parcel :1631 | `icon_nwp_util_phys` uses `thermo` `tetens_vapor_pressure` with ICON's coefficients | reuse in stage B |
-| running mean and variance, time average, bulk Richardson height, 0 C level, dry-convection top | nothing (`time_avg`, `welford`, `freezing_level`, `htop_dc`, `bulk_richardson`) | new |
+| overlap of cloud layers :1297-1354 | `mcica_generator.cum_cloud_cover_exp_ran` (ecRad); `tripleclouds_solvers.overlap_matrices` | ported. ecRad's is another recursion: it multiplies conditional clear-sky fractions of layer pairs, ICON combines the cover of everything above with the next layer. With ICON's overlap parameter as input the total cover of the 24 columns of `moist_nocalib` differs by up to 0.064. `overlap_matrices` (read off the code, not measured) forms the same product over layer pairs, for three regions |
+| overlap parameter :1330 | `ecrad_ifs/ifs_interface.overlap_param` | ported: ecRad derives the layer distance from pressure and temperature, ICON takes heights and caps the parameter at c(k-1) / c(k) |
+| decorrelation length :1312-1313 | `ecrad_ifs/ifs_interface.cloud_overlap_decorr_len`: 0.75 + 2.149 cos2(lat) km | ported: same shape, other numbers: `decorr_pole + (decorr_equator - decorr_pole) cos2(lat)`, both 2000 m by default, times a height factor below 3000 m |
+| dead arm `i_overlap = 1` :1203-1300 | `diagnostics/cloud_overlap.maximum_random_overlap` | NOT PORTED - replaced by the repository function on the levels of each class. Largest difference 1.0e-7 in all four covers of both `overlap1_*` calls (172 columns, cover from 0 to exactly 1): ICON subtracts 1e-7 from the result. The rule was fixed before the measurement: not ported if at most 2e-6 (vote R5) |
+| vertical integrals :1175-1192, :1400-1430 | `diagnostics/column_integrals.column_mass_integral` | ported (two lines): the repository sums with `jnp.sum` over dp / g. Given the same layer mass it agrees to 4.4e-16 relative (`moist_base`, vapour) |
+| sum over levels in order | `ecrad_ifs/mcica_solvers.seqsum` | reused |
+| saturation pressure and humidity in the dry-convection parcel :1631 | `icon_switches.tetens_vapor_pressure`, `icon_aes_graupel.icon_aes_specific_humidity`, coefficient sets of `icon_cloud_cover_constants` | reused, bitwise |
+| dynamic gust :1045 | `icon_nwp_util_phys.nwp_dyn_gust` | reused, bitwise at its hard limit |
+| boundary-layer height :1758-1789 | `turbulence/pbl_height.diagnose_pbl_height`, `diagnose_pbl_height_interp` | ported (stage A had missed these two). Another definition, read off the code: LOWEST crossing of 0.25, wind relative to the lowest level, interpolated, limited to 100 ... 5000 m |
+| running mean and variance, time average, 0 C level, dry-convection top, filtered gust, television cloud quantities | nothing (`time_avg`, `time_average`, `welford`, `running_variance`, `freezing_level`, `melting level`, `htop_dc`, `filtered_gust`, `cldepth`, `clct_mod`) | ported |
 
 ## The oracle harness
 
@@ -97,29 +107,33 @@ The designed columns (`*_edges*`) are not one consistent grid: each height array
   second call of `calc_moist_integrals` repeats the first one bitwise (asserted).
 - No NaN or Inf inputs: ICON defines no handling for them here.
 
-## Translation rules found so far (Fortran pattern, guard, JAX emission)
+## Translation rules (Fortran pattern, guard, JAX emission, evidence)
 
-Read off the source and the banked numbers; stage B confirms or revises each one by the bitwise comparison.
+Evidence for every rule: the calls named are bitwise in jobs 11943179 (eager) and 11943180 (jit). "Mutant" names a control of `compare_port.py --mutants`: with that one
+change the comparison fails in exactly the listed calls. "Fails if" is the known limit of the rule.
 
-| id | Fortran pattern | guard | JAX emission |
-|---|---|---|---|
-| D1 | `MAX` / `MIN` with two arguments, 50 compiled sites in the main module and 12 in the variant | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site and shows only on a (+0, -0) pair or a NaN. `banked/minmax_sites.txt` lists every site with its ICON line | `icon_switches.fmax_gf10` / `fmin_gf10` where a signed zero can reach the site (`MAX(0, net - dif + up)` :632, :846: column 13 of `stat_*` gives +0 for an argument of -0), else `jnp.maximum` / `jnp.minimum` |
-| D2 | `time_avg(old, new, w)` | real(8) | `(1 - w) * old + w * new`, not `old + w (new - old)` |
-| D3 | `x * r_sim_time` with `r_sim_time = 1 / MAX(1e-6, t)` | | multiply by the reciprocal, do not divide |
-| D4 | `MERGE(a, b, mask)` | both arguments are evaluated; no side effects here | `jnp.where` |
-| D5 | overlap loop :1323-1354 | sequential in the level; the total cover is updated first, then exactly one of the three classes, all with the same `alpha`; `a + b - (a * b)`, `alpha * max + (1 - alpha) * ran` | `lax.scan` over levels with (clct, clch, clcm, clcl) as carry |
-| D6 | `alpha = MIN(EXP(-(z(k-1) - z(k)) / (L * prof(k))), c(k-1) / MAX(1e-7, c(k)))` | glibc `exp`; `prof` depends on the nominal grid only | glibc hook for the bitwise comparison |
-| D7 | `EXP((1 + c) / 2 * LOG(MAX(1e-7, c)))` | left to right: `((1 + c) / 2) * LOG(..)`; glibc `exp`, `log` | same grouping, not `c ** ((1 + c) / 2)` |
-| D8 | `COS(lat)`, then `decorr_pole + (decorr_equator-decorr_pole) * zcos_lat*zcos_lat`, which is `((e - p) * cos) * cos`; `COS(0.5*pi/(p1 - p2)*(p - p2))` | glibc `cos`; the first factor of the second one is a compile-time constant `(0.5 * pi) / (p1 - p2)` | host `cos` for the comparison; keep the constant factor |
-| D9 | loop with `EXIT` over nominal heights :1144-1153 | static grid; the factor is set below 3000 m from the ground up, 1 above | `where(z < 3000, ...)` on static heights (same result because nominal heights decrease with the level index) |
-| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | true equality of reals; a found height never equals the surface height because it lies between two full levels | first crossing from the top by a boolean carry |
-| D11 | dry-convection parcel :1624-1641 | sequential upward; `mlab` stops the column at the first level that fails; the parcel temperature is updated before the test | `lax.scan` from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division) with (label, temperature, top) |
-| D12 | Richardson loop :1766-1787 | upward; a later (higher) crossing overwrites the height; the start level resets it to 0 | uppermost crossing |
-| D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | last true level |
-| D14 | `tracer(:, iadv_slev(jt):nlev)` | 1-based first level per tracer, static | slice from `iadv_slev - 1` |
-| D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums run downward from the first level | keep the grouping; accumulate with `lax.scan` in level order, not with `jnp.sum` or `jnp.cumsum`, which may re-associate |
-| D16 | integer power `x**2` | gfortran lowers it to `x*x` | `x * x` |
-| D17 | `sat_pres_water`, `spec_humi` :1631 | coefficient set chosen once at start-up: `itype_satpres_coeffs` 1 (DWD, default) or 2 (IFS) | a configuration field, as in `icon_nwp_util_phys` |
+| id | Fortran pattern (lines) | guard | JAX emission | evidence, and when it fails |
+|---|---|---|---|---|
+| D1 | `MAX` / `MIN` with two arguments, 50 compiled sites in the main module | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site | `icon_switches.fmax_gf10` / `fmin_gf10(destination, source)` at each of the port's 31 sites, order from `banked/minmax_sites.txt` | swapping one site at a time (`--sites`, job 11943193): only `MAX(0, net - dif + up)` (:634, :675, :680, :848, :888, :893, one line of the port) is observable, by 8 calls (+0 / -0). The order of the other 30 rests on the disassembly alone; it matters only for signed zeros and NaN |
+| D2 | `time_avg(old, new, w)` (`mo_statistics.f90` :2544) | real(8) | `(1 - w) * old + w * new` | mutant "average as old + w (new - old)" |
+| D3 | `x * r_sim_time`, `r_sim_time = 1 / MAX(1e-6, t)` (:167) | | multiply by the reciprocal | `stat_*` |
+| D4 | `MERGE(a, b, mask)` (:399, :1366) | no side effects in the arguments | `jnp.where` | `stat_*_all`, `moist_*` |
+| D5 | overlap loop :1323-1354 | sequential in the level; total cover first, then exactly one of the three classes, all with the same `alpha`; `a + b - a * b` left to right | `lax.scan` over levels with the four covers as carry | `moist_*`; mutant "high cloud one level deeper" |
+| D6 | `alpha = MIN(EXP(-dz / (L * prof(k))), c(k-1) / MAX(1e-7, c(k)))` | glibc `exp` | `_overlap_parameter` | `moist_*`; mutant "eps_clc one ulp up" |
+| D7 | `EXP((1 + c) / 2 * LOG(MAX(1e-7, c)))` (:1366, :1368) | left to right; glibc `exp`, `log` | same grouping, not `c ** ((1 + c) / 2)` | `moist_*` |
+| D8 | `COS(lat)` (:1312); `COS(0.5*pi/(p1 - p2)*(p - p2))` (:2151) | glibc `cos`; `((e - p) * cos) * cos`; the first factor of the second one is a compile-time constant | `_COS_FACTOR = 0.5 * pi / (p1 - p2)`; `math.pi` is ICON's `pi` | `moist_latdep`, `calcmod_edges` |
+| D9 | loop with `EXIT` over nominal heights :1144-1153 | heights decrease with the level index | `where(z < 3000, ...)`, `vct_a` may be traced | all `moist_*`; mutant "decorrelation slope". Fails if nominal heights are not monotonic |
+| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | a found height never equals the surface height: it lies between two full levels | uppermost pair with T < 0 C over T >= 0 C (`argmax`), "none" from `any` | `output_*`; mutant "0 C reached only above 0 C" |
+| D11 | dry-convection parcel :1624-1641 | sequential upward; the column stops at the first level that fails; the parcel temperature is updated before the test and frozen afterwards | reverse `lax.scan` from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division) with (temperature, rising, top) | `output_*`; mutant "parcel rises at zero buoyancy" |
+| D12 | Richardson loop :1766-1787 | upward; a higher crossing overwrites; the start level resets to 0. The lowest level has Ri = 0, so a column that ends above 0.28 has a crossing | uppermost crossing by `argmax` | `output_*` with `hpbl`; mutant "critical Richardson number" |
+| D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | `argmax` on the reversed column | `calcmod_*`; mutant "cover of exactly 0.5" |
+| D14 | `tracer(:, iadv_slev(jt):nlev)` | first level per tracer 1-based and static | slice from `first_level - 1` | `moist_*` (first levels 1, 6, 6) |
+| D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums start at +0 and run downward | same grouping; `0.0 + seqsum` | mutants "layer mass grouped from the right", "sums from the ground up" |
+| D16 | integer power `x**2` | gfortran lowers it to `x*x` | `x * x` | `gusts_*`, `output_*` |
+| D17 | `sat_pres_water`, `spec_humi` :1631 | coefficient set chosen once at start-up | `itype_satpres` 1 or 2 through `icon_cloud_cover_constants`; others raise | `output_edges_satpres2` |
+| D18 | `IF (p_sim_time <= 1.e-6)` (:279, :985, :3157) | the caller's knowledge, not model state | static argument `start`, so the time may be traced (vote R3) | the comparison passes the time and the time step as traced arrays in the jit run |
+| D19 | interval test `t - reset + 0.5 dt >= interval` (:980, :3154) | depends on time only | `jnp.where` between the new value and the stored one | mutant "interval complete only after its end" (tie in `gusts_3_t480`) |
+| D20 | arrays indexed by a level from another scheme (`mbas_con`, `mtop_con`, `ktop_envel`) | 1-based; `ktop_envel >= 2` | `take_along_axis` after subtracting 1 | `output_*`, `gusts_*`. An index outside the arrays is undefined in ICON and not caught here |
 
 What ICON's formulas do, stated so that nobody "repairs" it in the port:
 
@@ -171,6 +185,30 @@ Decisive lines of job 11942841:
 - `RESULT coverage total: 0 gaps without a recorded reason`
 - `RESULT compare fix_oracle vs fixtures: 1601/1601 items (arrays of 45 files + meta.json) BITWISE equal` (fresh run against the committed bank)
 
+## Evidence (stage B)
+
+`compare_port.py` counts 522 arrays: every `out_*` array of the 45 calls except `alhfl_bs` (land surface), the four covers of the two `overlap1_*` calls
+(replaced, above) and the column of the tracer without an integral. It fails if the port writes a field ICON does not write, or the reverse.
+
+| job | commit | what it shows |
+|---|---|---|
+| 11943179 | 8a67ba93c1 | `RESULT port-vs-oracle hard, jit=False: 522 arrays of 45 calls, 522 BITWISE, 0 differ` (node g079; the first run of the port) |
+| 11943180 | 8a67ba93c1 | the same with `jit=True` (node g161); arrays, time and time step are traced |
+| 11943181 | 8a67ba93c1 | the repository functions of the table under Scope |
+| 11943182 | 8a67ba93c1 | as shipped, see below |
+| 11943192 | 8a67ba93c1 | 21 single changes of the port's source, each noticed by at least one call; the sets were read off this run, checked for plausibility and then frozen (vote R10) |
+| 11943193 | 8a67ba93c1 | `RESULT sites 31, of which 1 observable on the bank` |
+| 11943239 | 562c571391 | `tests/atmosphere/test_icon_nwp_diagnosis.py`: `16 passed` (node g079): the hard form eagerly and under `jit`, the 21 controls with their frozen sets, the stored repository differences, settings that raise, float32 stays float32 |
+| 11943240 | 562c571391 | rule checks: `2 failed, 15678 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main as well; `test_param_specs` misses `__param_spec__`, a deliverable of stage C |
+
+Plausibility of the mutant sets: the accumulation mutant is seen only by `stat_acc*`, the Richardson, 100 m, buoyancy and 0 C mutants only by the designed columns that sit on the
+tie, the class-limit mutant by every call with cloud cover, the volume-factor mutant not by `moist_base` (factor 1). Two sets looked too small and were checked on the banked numbers:
+"gust limit regrouped" is not seen by `chain_1_statistics` because there the two groupings agree in all 7 columns at the limit; "calibration over sea" is not seen there because only one
+sea column is on the factor arm, and its product rounds to the same number.
+
+As shipped (JAX's own `exp`, `log`, `cos`, no XLA flags, fp64, job 11943182, node g011): 494 of 522 arrays bitwise eagerly, 273 under `jit`; the largest difference is 5.6e-16 of
+the array's largest value (total cloud cover). No designed tie flipped on that node; on another processor one may, because XLA's code differs between CPU models.
+
 ## UNCOVERED
 
 Lines and branches of the extracted routines that no fixture reaches (`banked/coverage.txt`), all by decision:
@@ -202,6 +240,25 @@ Round A (2026-12-24, before any code): question text and answers in `voteA_*` in
 | Q10 | outputs prefilled with NaN, untouched cells and inputs asserted: A fine; B other | A | A | A | A |
 | Q11 | names of directory, job file, port module `physics/icon_nwp_diagnosis.py`, test `test_icon_nwp_diagnosis.py`: A fine; B other | A | A | A | A |
 | Q12 | what is missing | census of MIN / MAX arms | chained run in ICON's order; two runs compared | several Richardson crossings and a subcritical start level; planted bit and swapped bindings | all made |
+
+Round R (2026-12-24, stage B): question text and answers in `voteB_*` in the log directory; Claude's picks were written down first. Codex and Claude had answered before the module was committed;
+GLM's answer came while the first comparison ran and changed nothing.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| R1 | one module, A one function per quantity, ICON's call order only in the docstring and the comparison script; B one function per ICON routine | A | A | A | A |
+| R2 | `nwp_statistics`: A dicts keyed by ICON's component names, tables {average: instantaneous}, missing field raises, unused one ignored; B NamedTuples | A | A | A (the comparison asserts the key set) | A |
+| R3 | starting step: A static argument `start`, time may be traced; B deduced from a Python float | A | A | A | A |
+| R4 | gust settings: A the existing `IconNwpUtilPhysConfig` as a nested field, `itune_gust_diag` other than 4 raises; B copied fields | A | A | A | A |
+| R5 | dead maximum-random arm: A not ported if the repository function is within 2e-6 (rule fixed before the measurement), else ported; B port | A | A (with cover 1 among the columns: it is) | A | A: measured 1.0e-7, not ported |
+| R6 | generalised overlap: A port as `lax.scan`, record the distance of ecRad's recursion; B other | A | A | A (with ecRad's `sharpness = inf`: done) | A |
+| R7 | unknown `itype_hzerocl`, saturation set, `itune_gust_diag`: A raise; B follow ICON | A | A | A (the gust check only inside `filtered_gusts`: so it is) | A |
+| R8 | level indices as arguments: A ICON's 1-based values; B 0-based | A | A | A | A |
+| R9 | tests: bitwise for the port; stored repository differences to 1e-6 relative with a floor of 1e-12 | A | A | A | A |
+| R10 | about 15 single-change controls, each with the exact set of calls that must notice, read off the first run and frozen | A | A (doubted the MAX swap: it is observable, 8 calls) | A | A, 21 controls |
+| R11 | what is missing | operand order of every site; as-shipped measurement | designed columns on the guards (cover 1, latitude +-90 degrees: present); a control of the call order (added); width arguments now | sequences replayed; safe denominators in unselected branches (done for the 0 C level) | all made except the width arguments: a parameter that does nothing is against the repository's rules, stage C adds them with their meaning |
+
+Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
 ## Review record
 
@@ -251,10 +308,16 @@ None so far.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (jobs in the table under Evidence); three review rounds, the last one SHIP from codex and GLM.
+Branch `feat/icon2-nwp_diagnosis_column`. Stage B: the hard-form port is bitwise on the bank (522 of 522 arrays, eager and `jit`; jobs in the table under Evidence, stage B), the
+controls fail as they must, the test file passes.
 
-Next (stage B): write `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py` and
-`.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py` against `banked/fixtures`; measure the three repo functions named under Scope on the
-bank first (`cum_cloud_cover_exp_ran`, `overlap_matrices`, `maximum_random_overlap`). Models to read: `nwp_slowphys_interface_postproc` and `nwp_util_phys`.
-`run_oracle.py` and `extract.py` can be loaded by path (`importlib`) for the component table and the case list; give the loaded modules a scheme-specific name.
-Stage C will need columns inside the smoothing bands: add them as new calls at the end of `cmd_fixtures`; the bank must otherwise not move.
+Next (stage C): the smooth default. The switches are listed above; every one sits in its own small function. Points to know:
+- `ICON_NWP_DIAGNOSIS_HARD_LIMIT` holds only the hard `gust` config so far; add the widths there and as config fields, and pass the same widths to `gust`.
+- The four searches (`freezing_level`, `boundary_layer_height`, `modified_cloud_cover`, `dry_convection_top`) use `argmax` or a boolean carry; stage C replaces them by weights. Unselected branches with a zero
+  denominator are guarded already in `freezing_level`; `modified_cloud_cover` and `_overlap_parameter` have floors.
+- `__param_spec__` is missing (the only red rule check that belongs to this scheme); register the module directly after `legoesm.atmosphere.physics.clouds.icon_cloud_cover` in `param_collector.SPEC_MODULES`.
+  `__physics_contract__` exists; set its `differentiable` to True when it is.
+- Columns inside the smoothing bands: add them as new calls at the end of `cmd_fixtures`; the bank must otherwise not move. `compare_port.py` `N_CALLS` and the counts in the test file then change.
+- `docs/icon_port/schemes/nwp_diagnosis_column.json` still has all flags false; stage C sets them.
+- The controls take about 3 of the 5 minutes of the test file.
+- `origin/main` was not merged into this branch.
