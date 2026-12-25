@@ -1,6 +1,7 @@
 # One planted change of mo_diag_hailcast.f90 per line: name | ICON line (or range) | sed substitution.  Each must change a banked output
 # of `fixtures` (the traces are not looked at).
 cloud_from_ice_only | 201 | s/ + p_prog_rcf%tracer(jc,kk,jb,iqc)//
+frozen_snow_as_ice | 202 | s/p_prog_rcf%tracer(jc,kk,jb,iqs)/0.5_wp*p_prog_rcf%tracer(jc,kk,jb,iqi)/
 base_from_top | 203 | s/kk .gt. KBAS/kk .lt. KBAS/
 frozen_without_snow | 202 | s/iqs/iqi/
 base_height_half_level | 212 | s/+1,jb/,jb/
@@ -30,16 +31,16 @@ best_1800 | 616 | s/.GE.1800/.GT.1810/
 best_large | 616 | s/3.45E08/3.44E08/
 wet_regime | 654 | s/ITYPE.EQ.2/ITYPE.EQ.1/
 ice_efficiency_stone_t | 711 | s/TS/TC/
-ventilation_6000 | 728 | s/RE.GE.6000.0_wp.AND.RE.LT.20000.0_wp/RE.GE.6000.0_wp.AND.RE.LT.19000.0_wp/
+ventilation_middle | 729 | s/0.76_wp/0.77_wp/
 no_sublimation | 760 | s/DGMV .LT. 0._wp/DGMV .GT. 0._wp/
-re_200 | 782 | s/RE.GT.200/RE.GT.210/
+impact_fast | 786 | s/0.356_wp/0.366_wp/
 ns_04 | 810 | s/NS.LT.0.4/NS.LT.0.5/
 rime_fit | 823 | s/-1.60_wp/-1.70_wp/
 rime_min | 832 | s/DENSELW=100/DENSELW=110/
 rime_max | 833 | s/DENSELW=900/DENSELW=890/
 ice_layer | 844 | s/700/710/
 soak_limit | 862 | s/SOAKM.GT.SOAK/SOAKM.GT.1.E9_wp*SOAK/
-heat_6000 | 949 | s/RE.LT.20000/RE.LT.19000/
+heat_middle | 950 | s/0.76_wp/0.77_wp/
 three_level_mean | 964 | s/TSCm2/TSCm1/
 melting_point_cap | 967 | s/TS.GE.273.155_wp/TS.GE.373.155_wp/
 turns_wet | 971 | s/ITYPE=2/ITYPE=1/

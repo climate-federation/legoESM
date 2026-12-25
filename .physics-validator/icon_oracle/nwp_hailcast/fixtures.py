@@ -195,10 +195,11 @@ def columns():
     a["temp"] += rng.normal(0.0, 0.15, a["temp"].shape)
     a["tracer"][..., QV] *= rng.uniform(0.97, 1.03, a["temp"].shape)
     a["w"][:, 1:-1] += rng.normal(0.0, 0.5, (n, NLEV - 1))
+    a["tracer"][..., QS] *= rng.uniform(0.0, 4.0, a["temp"].shape)
     a["dhail"][40:] = np.where(rng.random((20, 5)) < 0.5, 0.0, rng.uniform(0.0, 60.0, (20, 5)))    # stored maxima
     yield "storm", a
 
-    n = 32                                               # one regime per column; what each is for is listed in RULES.md
+    n = 33                                               # one regime per column; what each is for is listed in RULES.md
     a = sounding(n, 300.0, 6.5e-3, 40.0, 1000.0, 12000.0, 3e-3, 1e-3, 2400.0, rh=0.95)
 
     def put(i, **kw):
@@ -237,6 +238,7 @@ def columns():
     a["topo"][29] = 6000.0                                                        # ground above the start level (inconsistent input): negative heights
     put(30, tsfc=318.0, lapse=5.5e-3, base=50.0, wmax=0.0, lwc=1e-7, iwc=0.0, rh=0.03)      # deep warm cloud, hardly any water to
     put(31, tsfc=318.0, lapse=6.0e-3, base=50.0, wmax=3.0, lwc=1e-7, iwc=0.0, rh=0.03)      # collect: the stone becomes water
+    a["tracer"][32, :, QI] = 0.0                                                  # snow without cloud ice
     yield "regime", a
 
     n = 12                                               # another number of levels, smooth profiles
@@ -252,4 +254,7 @@ def columns():
     yield "undefined", a
 
 
+# embryos of the case "undefined" (column, embryo from 1): without a start level, and those whose diameter depends on memory
+UNSET = [(0, 1), (0, 2), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 1), (2, 2), (3, 3), (3, 4), (3, 5)]
+MOVES = [(2, 1), (2, 2), (3, 3), (3, 4), (3, 5)]
 TRACED = dict(storm=[0, 7, 41], levels65=[4], regime=[8, 12, 18, 23, 30])  # columns whose every time step is banked

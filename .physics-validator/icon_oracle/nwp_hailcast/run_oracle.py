@@ -1,11 +1,11 @@
 """ICON hailcast compiled-oracle harness (compute node, through scripts/cluster/icon_physics/build_run_hailcast_oracle.sbatch).
 
   fixtures LIB OUT [SRC]      run fixtures.py (or, with SRC, the banked inputs of SRC) and write OUT/<case>.npz: in_*, out_*
-  trace LIB SRC OUT           the trace build on the banked driver inputs, with three values in the variables that ICON leaves
+  trace LIB SRC OUT           the trace build on the banked driver inputs, with different values in the variables that ICON leaves
                               unset: results that change depend on uninitialised memory.  Writes OUT/trace_<case>.npz
   compare A B                 bitwise comparison of all arrays of two directories
   mutant LIB SRC OUT          a library with one planted change must change at least one output
-  coverage GCOV               never-executed lines and untaken branches per routine
+  coverage GCOV               never-executed lines and untaken branches per routine; a line that never ran is a failure
 
 hailstone_driver runs twice per case: all columns in one block, and spread over blocks 2 to 4 of 5 with NaN in every input
 cell outside the loop range; both must agree bitwise.  Bitwise = identical bytes, shape, dtype.  Verdicts start with RESULT."""
@@ -132,31 +132,54 @@ def cmd_fixtures(lib, out, src=None):
     return 0
 
 
+def pairs(mask):
+    return [(int(i), int(h) + 1) for i, h in zip(*np.where(mask))]
+
+
+def steps_from_kernels(o, s, n):
+    """Fall speed and vapour difference of every traced step but the first, recomputed by ICON's routines from the traced
+    values of the step before: shows that the trace holds what its column names say."""
+    v = {k: s[..., i] for i, k in enumerate(STEP)}
+    m = np.arange(1, s.shape[2]) < n[..., None]
+    old, new = ({k: x[:, :, sl][m] for k, x in v.items()} for sl in (slice(None, -1), slice(1, None)))
+    vt = o.kernel("terminl", dict(DENSA=old["densa"], DENSE=old["dense"], D=old["d"], TC=old["tc"]))["VT"]
+    dr = o.kernel("vaporclose", dict(TS=old["ts"], TC=new["tc"], ITYPE=old["itype"].astype(np.int32)))["DELRW"]
+    return same(vt, new["vt"]) and same(dr, new["delrw"]), vt.size
+
+
 def cmd_trace(lib, src, out):
     out.mkdir(parents=True, exist_ok=True)
-    o, bad = Oracle(lib), 0
+    o, bad = Oracle(lib), False
     for name in DRIVER:
         a = read(src, name)
-        runs = [o.trace(a, p) for p in (0.0, np.nan, 1.0e30)]
-        moved = sorted({(int(i), int(h) + 1) for r, _ in runs[1:] for i, h in zip(*np.where(r != runs[0][0]))} | {
-            (int(i), int(h) + 1) for _, t in runs[1:] for i, h in zip(*np.where((t["start"][..., 2] != runs[0][1]["start"][..., 2]) & (runs[0][1]["nstep"] > 0)))})
-        dhail, t = runs[0]
-        if name == "undefined":
-            print(f"RESULT trace {name}: (column, embryo) that depend on unset variables: {moved} -> {'DETECTED' if moved else 'NOT DETECTED'}")
-            bad |= not moved
-            np.savez_compressed(out / f"trace_{name}.npz", out_dhail_poison0=dhail, out_dhail_poisonnan=runs[1][0], out_dhail_poison1e30=runs[2][0],
-                                out_start=t["start"], out_nstep=t["nstep"], out_end=t["end"])
+        if name == "undefined":                       # finite values only: a NaN start opens reads inside the growth routines
+            (d0, t0), (d1, t1) = o.trace(a, 0.0), o.trace(a, 1.0)
+            unset, moves = pairs(t0["start"][..., 0] == 1), pairs(d0 != d1)
+            ok = unset == FX.UNSET and moves == FX.MOVES
+            print(f"RESULT trace {name}: {len(unset)} embryos without a start level, the diameter of {len(moves)} depends on what the unset"
+                  f" variables hold (0 or 1) -> {'AS EXPECTED' if ok else f'UNEXPECTED {unset} {moves}'}")
+            bad |= not ok
+            np.savez_compressed(out / f"trace_{name}.npz", out_dhail_poison0=d0, out_dhail_poison1=d1, out_start=t0["start"], out_nstep=t0["nstep"])
             continue
-        ref = np.load(src / f"{name}.npz")["out_dhail"]
-        full = all(same(r, ref) for r, _ in runs) and all(same(t[k], u[k]) for _, u in runs[1:] for k in ("col", "start", "step", "nstep"))
-        n = t["nstep"]
-        why = dict(top=(t["end"][..., 3] < a["pres"][:, :1]) & (n > 0), water=np.abs(t["end"][..., 1] - 1) < 1e-3, below_ground=t["end"][..., 2] <= 0)
-        print(f"RESULT trace {name}: results and every traced step independent of the unset variables, and equal to the banked ones:"
-              f" {'BITWISE' if full and not moved else 'DIFFERENT'}; steps per embryo 1 <= {n[n > 0].min()} to {n.max()}; ends "
-              + ", ".join(f"{k} {int(v.sum())}" for k, v in why.items()))
-        bad |= not full or bool(moved)
+        runs = [o.trace(a, p) for p in (np.nan, 0.0, 1.0e30)]
+        dhail, t = runs[0]
+        n, ref = t["nstep"], np.load(src / f"{name}.npz")["out_dhail"]
+        melt = ~np.isnan(t["end"][..., 6])            # MELT was called: only then ICON sets the layer means
+        for _, u in runs[1:]:
+            u["end"][..., 6:][(n > 0) & ~melt] = np.nan
+        d = t["end"][..., 0]                          # the diameter follows from the traced one as in :552-559
+        d = np.where((n > 0) & (np.where(d > 0.254, 0.0, d * 1000.0) > a["dhail"]), np.where(d > 0.254, 0.0, d * 1000.0), a["dhail"])
         cols = FX.TRACED[name]
         nmax = int(n[cols].max())
+        ok_kernel, nk = steps_from_kernels(o, t["step"][cols][:, :, :nmax], n[cols])
+        checks = {"diameters equal to the unchanged file's": all(same(r, ref) for r, _ in runs), "traced values independent of the unset variables":
+                  all(same(t[k], u[k]) for _, u in runs[1:] for k in ("col", "start", "step", "end", "nstep")), "every embryo has a start level":
+                  not (t["start"][..., 0] == 1).any(), "diameters follow from the traced end": same(d, ref),
+                  f"fall speed and vapour difference of {nk} traced steps recomputed by ICON's routines": ok_kernel}
+        end = dict(top=(t["end"][..., 3] < a["pres"][:, :1]) & (n > 0), water=np.abs(t["end"][..., 1] - 1) < 1e-3, below_ground=t["end"][..., 2] <= 0, melt=melt)
+        print(f"RESULT trace {name}: " + "; ".join(f"{k}: {'BITWISE' if v else 'NO'}" for k, v in checks.items())
+              + f"; steps per embryo {n[n > 0].min()} to {n.max()}; ends " + ", ".join(f"{k} {int(v.sum())}" for k, v in end.items()))
+        bad |= not all(checks.values())
         np.savez_compressed(out / f"trace_{name}.npz", out_col=t["col"], out_start=t["start"], out_end=t["end"], out_nstep=n,
                             out_step_columns=np.array(cols), out_step=t["step"][cols][:, :, :nmax])
     return int(bad)
@@ -206,19 +229,20 @@ def cmd_coverage(gcov):
                 ran.add(src[0])
         elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
             untaken.setdefault(src[0], [src[1], 0])[1] += 1
-    names = sorted(starts, key=starts.get)
+    names, bad = sorted(starts, key=starts.get), 0
     for r, end in zip(names, [starts[x] for x in names[1:]] + [10**9]):
         lo = starts[r]
         nv = {k: v for k, v in never.items() if lo <= k < end}
         ut = {k: v for k, v in untaken.items() if lo <= k < end and k not in nv}
         done = sum(lo <= k < end for k in ran)
+        bad += done < 5 or bool(nv)
         print(f"RESULT coverage {r} (:{lo}): {done} lines executed, {len(nv)} never executed, {sum(c for _, c in ut.values())} untaken branches on"
               f" {len(ut)} executed lines{'' if done > 1 else ' -> NO COVERAGE DATA'}")
         for k, v in sorted(nv.items()):
             print(f"  UNCOVERED never-executed :{k}: {v[:120]}")
         for k, (v, c) in sorted(ut.items()):
             print(f"  UNCOVERED {c} untaken :{k}: {v[:120]}")
-    return 0 if len(names) == 7 and len(ran) > 7 else 1
+    return 0 if len(names) == 7 and not bad else 1
 
 
 if __name__ == "__main__":

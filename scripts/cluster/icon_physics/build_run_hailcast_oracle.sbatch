@@ -14,9 +14,9 @@
 # Builds (gfortran 10.2):
 #   oracle : -O0 -ffp-contract=off                                  -> the reference
 #   cov    : oracle flags + --coverage                              -> bitwise equal
-#   chk    : oracle flags + bounds/do/mem/pointer checks            -> bitwise equal
+#   chk    : oracle flags + bounds/do/mem/pointer checks, local variables preset to signalling NaN and -99999 -> bitwise equal
 #   r8     : oracle flags + -fdefault-real-8 -fdefault-double-8     -> bitwise equal: no single-precision literal
-#   trace  : ICON's file with 5 inserted lines (trace.py)           -> bitwise equal, whatever the unset variables hold
+#   trace  : ICON's file with 5 inserted lines (trace.py)           -> same diameters, whatever the unset variables hold
 #   mut/*  : one planted change of ICON's file (mutants.txt)        -> every one must change a banked output
 set -euo pipefail
 WT=${WT:?WT (pinned job worktree) not set}
@@ -65,11 +65,11 @@ build() {  # build <name> <flags> <hailcast source>
   for s in $CHAIN; do $FC $cf -c "$s" -o "$(basename "${s%.*}").o"; done
   sed -n '/^MODULE hc_trace/,/^END MODULE hc_trace/p' "$PV/oracle_wrapper.f90" > "$O/hc_trace.f90"
   sed -n '/^MODULE icon_hailcast_oracle/,$p' "$PV/oracle_wrapper.f90" > "$O/oracle_entry.f90"
-  $FC $cf -c "$O/hc_trace.f90" -o hc_trace.o
+  $FC $cf -c ../hc_trace.f90 -o hc_trace.o          # relative: gfortran writes the path into the library
   $FC $cf -c "$3" -o mo_diag_hailcast.o
   objcopy $GLOBAL mo_diag_hailcast.o
   for f in $KERNELS; do nm mo_diag_hailcast.o | grep -q " T __mo_diag_hailcast_MOD_$f\$" || { echo "no global symbol $f"; return 1; }; done
-  $FC $cf -c "$O/oracle_entry.f90" -o oracle_entry.o
+  $FC $cf -c ../oracle_entry.f90 -o oracle_entry.o
   $FC -shared -Wl,-Bsymbolic $2 -o "$O/liboracle.so" *.o
   echo "built $1: $(sha "$O/liboracle.so" | cut -c1-16)  flags='$2'"
 }
@@ -77,7 +77,7 @@ $PY -I "$PV/trace.py" "$SRC" "$OUT/hailcast_trace.f90"
 pids=()
 build oracle "$FLAGS" "$SRC" > "$OUT/build_oracle.log" 2>&1 & pids+=($!)
 build cov "$FLAGS --coverage" "$SRC" > "$OUT/build_cov.log" 2>&1 & pids+=($!)
-build chk "$FLAGS -fcheck=bounds,do,mem,pointer" "$SRC" > "$OUT/build_chk.log" 2>&1 & pids+=($!)
+build chk "$FLAGS -fcheck=bounds,do,mem,pointer -finit-real=snan -finit-integer=-99999" "$SRC" > "$OUT/build_chk.log" 2>&1 & pids+=($!)
 build r8 "$FLAGS -fdefault-real-8 -fdefault-double-8" "$SRC" > "$OUT/build_r8.log" 2>&1 & pids+=($!)
 build trace "$FLAGS" "$OUT/hailcast_trace.f90" > "$OUT/build_trace.log" 2>&1 & pids+=($!)
 bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
