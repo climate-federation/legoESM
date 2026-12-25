@@ -5,7 +5,8 @@
 
 Takes every function of icon_les_metric.py (or the named ones) and changes one thing at a time: + to -, - to +, * to /, / to *, a unary minus
 dropped, a number in an expression times 1.5 (0 becomes 1), an integer index minus 1 (0 becomes 1).  Each mutant runs the cases until one array
-of the bank differs in value.  A mutant that raises counts as found.  Survivors are printed with their source line: each
+of the bank differs in value.  A mutant with a wrong shape or type counts as found; an error of the compiler or the
+runtime stops the sweep.  The hard form is swept: what only the smooth form reads must survive.  Survivors are printed with their source line: each
 one is either an equivalent change or a gap of the bank, to be explained in RULES.md.  ``--first``: the case to try first.
 """
 import argparse
@@ -59,7 +60,7 @@ def main():
         for c, (cfg, dt, st, m, grid, profiles, i, ref) in data.items():
             try:
                 items = compared(les.les_metric_step(cfg, dt, st, m, grid, profiles), i, ref)
-            except Exception as e:                         # a wrong shape is found too
+            except (TypeError, ValueError, IndexError, ZeroDivisionError) as e:      # not a failure of XLA itself
                 return f"{c} {type(e).__name__}"
             for k, a, b in items:
                 if not np.array_equal(np.asarray(a), b):
@@ -73,7 +74,9 @@ def main():
     for fn in [f for f in functions if not a.functions or f.name in a.functions]:
         original, found = les.__dict__[fn.name], 0
         todo = sites(fn)
-        for position, in_index in todo:
+        for i, (position, in_index) in enumerate(todo):
+            if i % 40 == 0:
+                jax.clear_caches()                         # one process otherwise runs out of memory for compiled code
             mutant = copy.deepcopy(fn)
             node = list(ast.walk(mutant))[position]
             what = mutate(node, in_index)
