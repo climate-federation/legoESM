@@ -1,0 +1,186 @@
+{
+ "scheme": "nwp_opt_diag_hail_radar",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1843,
+   "name": "compute_field_twater",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1955,
+   "name": "compute_field_q_sedim",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 2234,
+   "name": "compute_field_tcond_max",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4088,
+   "name": "compute_field_dbz3d_lin",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "the default arm only (Rayleigh approximation); the arms of the external EMVORADO library (HAVE_RADARFWO) are not applicable. The reflectivity routines it calls are ported: icon_radar_reflectivity.py"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4815,
+   "name": "compute_field_dbzcmax",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4879,
+   "name": "compute_field_dbz850",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4949,
+   "name": "compute_field_dbzlmx",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5022,
+   "name": "compute_field_echotop",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5132,
+   "name": "compute_field_echotopinm",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5478,
+   "name": "compute_field_dhail",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - only calls the hail growth model hailcast (mo_diag_hailcast), which is not converted (coordinator vote Y6: later); its result, the five embryo diameters, is a plain input of compute_hail_statistics"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5498,
+   "name": "compute_hail_statistics",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "maximum, mean and standard deviation of the five embryo diameters; the call of hailcast before them is not applicable, see compute_field_dhail"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6392,
+   "name": "compute_field_dmean_2mom",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6517,
+   "name": "compute_field_dmhail_2mom_surf",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6593,
+   "name": "compute_field_demaxhail_2mom_surf",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6700,
+   "name": "compute_field_kef_2mom_surf",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage A: compiled oracle and fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6807,
+   "name": "maximize_field_2dr",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - output bookkeeping: a bare MAX of the stored and the new field (coordinator note)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6861,
+   "name": "maximize_field_3d2dr",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - output bookkeeping: a bare MAX of the stored field and all levels of the new one (coordinator note)"
+  },
+  {
+   "file": "src/atm_dyn_iconam/mo_nh_diagnose_pres_temp.f90",
+   "line": 361,
+   "name": "calc_qsum",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "helper of compute_field_twater: sum of the condensate masses; the other routines of its file belong to the dynamical core"
+  }
+ ]
+}
