@@ -66,13 +66,11 @@ def utc_offset(pot, time, lat, lon) -> tuple[float, float]:
     k = np.flatnonzero(np.isfinite(pot))
     k = k[: 48 * 730][::7]  # up to two years, every 3.5 h
     doy, hour = time.dayofyear.values[k], time.hour.values[k] + time.minute.values[k] / 60
-    half = 0.25 if np.isfinite(pot[1::2]).any() else 0.5  # centre of a 30- or 60-min interval
-    best = (np.nan, np.inf)
-    for off in np.arange(-12, 14.5, 0.5):
-        cz = np.asarray(cos_zenith_angle(np.deg2rad(lat), np.deg2rad(lon), doy, hour + half - off))
-        mis = np.sqrt(np.mean((constants.S_0 * np.maximum(cz, 0) - pot[k]) ** 2)) / np.mean(pot[k])
-        best = min(best, (float(off), float(mis)), key=lambda x: x[1])
-    return best
+    half = np.where(np.isfinite(pot[np.minimum(k | 1, len(pot) - 1)]), 0.25, 0.5)  # centre of a 30- or 60-min interval
+    off = np.arange(-12, 14.5, 0.5)
+    cz = np.asarray(cos_zenith_angle(np.deg2rad(lat), np.deg2rad(lon), doy, hour + half - off[:, None]))
+    mis = np.sqrt(np.mean((constants.S_0 * np.maximum(cz, 0) - pot[k]) ** 2, 1)) / np.mean(pot[k])
+    return float(off[mis.argmin()]), float(mis.min())
 
 
 def nearest_cell(lat, lon, cell_lat, cell_lon) -> tuple[np.ndarray, np.ndarray]:
@@ -119,9 +117,13 @@ def make_sites(out=SITES_CSV) -> pd.DataFrame:
 def extract_era5(var, cells) -> np.ndarray:
     """(site, label hour 0 .. N) float64 in ARCO units: the main store plus the one-hour tail."""
     u, inv = np.unique(cells, return_inverse=True)
+    groups = [zarr.open_group(p, mode="r") for p in (fp.ERA5, fp.TAIL)]
+    t = np.concatenate([fp.ed.store_times(g).values for g in groups])
+    if not np.array_equal(t, pd.date_range(fp.PERIOD[0], periods=len(t), freq="h").values):
+        raise ValueError("ERA5 store + tail are not consecutive hours from the start of the period")
     out = []
-    for path in (fp.ERA5, fp.TAIL):
-        a = zarr.open_group(path, mode="r")[var]
+    for g in groups:
+        a = g[var]
         x = np.concatenate([a.oindex[:, u[i:i + 64]] for i in range(0, len(u), 64)], 1)
         y = x * a.attrs["scale_factor"] + a.attrs["add_offset"]
         y[x == a.attrs["_FillValue"]] = np.nan
@@ -179,7 +181,10 @@ def met_frame(fobj) -> pd.DataFrame:
             y = bt.clean_fluxnet(raw[c].to_numpy()) if qc is None else bt.measured_only(raw, c, qc)
             lo, hi = RANGE.get(v, (-np.inf, np.inf))
             out[v] = np.where(np.isfinite(y) & (y >= lo) & (y <= hi), y, np.nan)
-    if bt.dt_native_minutes(out.index) == 60:
+    dt = np.unique(np.diff(out.index.values) / np.timedelta64(1, "m"))
+    if len(dt) != 1 or dt[0] not in (30, 60):
+        raise ValueError(f"file is not on one regular 30- or 60-min step: {dt[:5]} min")
+    if dt[0] == 60:
         out["P"] /= 2
         late = out.copy()
         late.index = late.index + pd.Timedelta(minutes=30)
@@ -210,17 +215,19 @@ def measured(members, time) -> dict[str, np.ndarray]:
 def correct(obs, era, month, kind) -> tuple[np.ndarray, int]:
     """(ERA5 with the monthly site correction, flag).  kind: "add", "ratio" or None."""
     ok = np.isfinite(obs)
-    if kind is None or ok.sum() < MIN_FIT:
-        return era, RAW
 
     def fit(k):
-        if kind == "add":
-            return obs[k].mean() - era[k].mean()
-        return max(obs[k].sum() / era[k].sum(), 0.0) if era[k].sum() > 0 else 1.0
+        """None if the steps k cannot give a correction."""
+        if kind is None or k.sum() < MIN_FIT or (kind == "ratio" and era[k].sum() <= 0):
+            return None
+        return obs[k].mean() - era[k].mean() if kind == "add" else max(obs[k].sum() / era[k].sum(), 0.0)
     pooled, out = fit(ok), era.copy()
+    if pooled is None:
+        return era, RAW
     for m in range(1, 13):
         k = month == m
-        c = fit(ok & k) if (ok & k).sum() >= MIN_FIT else pooled
+        c = fit(ok & k)
+        c = pooled if c is None else c
         out[k] = era[k] + c if kind == "add" else era[k] * c
     return out, CORRECTED
 
@@ -247,20 +254,21 @@ def fill_site(args):
 
 
 def init(store) -> None:
-    import dask.array as da
     import xarray as xr
     s = pd.read_csv(SITES_CSV, index_col="site")
     time = pd.date_range(bt.TIME_START, bt.TIME_END, freq="30min")
-    shape, ch = (len(s), len(time)), (1, TIME_CHUNK)
-    ds = xr.Dataset(coords={"site": s.index.values.astype(str), "time": time, **{c: ("site", s[c].values) for c in s}})
-    for v, (c, qc, kind, unit) in MET.items():
-        ds[v] = (("site", "time"), da.full(shape, np.nan, dtype="float32", chunks=ch),
-                 {"units": unit, "source_column": c, "qc_column": qc or f"none; range {RANGE[v]}", "correction": kind or "none"})
-        ds[v + "_flag"] = (("site", "time"), da.full(shape, UNWRITTEN, dtype="uint8", chunks=ch),
-                           {"flags": "0 measured, 1 ERA5 + site correction, 2 ERA5 as is or gridded rain, 255 unwritten"})
+    ds = xr.Dataset(coords={"site": s.index.values.astype(str), "time": time,
+                            **{c: ("site", s[c].to_numpy(str if c == "coord_source" else None)) for c in s}})
     ds.attrs = {"title": "LandBench tower forcing", "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(),
                 "era5": [fp.ERA5, fp.TAIL], "rain": fp.STORE, "min_fit_steps": MIN_FIT}
-    ds.to_zarr(store, mode="w-", compute=False)
+    ds.to_zarr(store, mode="w-", consolidated=False)
+    g = zarr.open_group(store)
+    kw = {"shape": (len(s), len(time)), "chunks": (1, TIME_CHUNK), "dimension_names": ("site", "time")}
+    for v, (c, qc, kind, unit) in MET.items():  # explicit fills: a step never written reads as NaN / 255, not as measured 0
+        g.create_array(v, dtype="float32", fill_value=np.nan, **kw, attributes={
+            "units": unit, "source_column": c, "qc_column": qc or f"none; range {RANGE[v]}", "correction": kind or "none"})
+        g.create_array(v + "_flag", dtype="uint8", fill_value=UNWRITTEN, **kw, attributes={
+            "flags": "0 measured, 1 ERA5 + site correction, 2 ERA5 as is or gridded rain, 255 unwritten"})
 
 
 def fill(store, part, parts, workers=8) -> None:
@@ -269,6 +277,9 @@ def fill(store, part, parts, workers=8) -> None:
     if list(g["site"][:]) != list(s.index):
         raise ValueError(f"{store}: sites differ from {SITES_CSV}")
     row = {x: i for i, x in enumerate(t["site"][:])}
+    for v in [*ERA5_VARS, "rain"]:
+        if not np.array_equal(np.load(fp.parts_dir(store) / f"{v}.cells.npy"), s.era5_cell):
+            raise ValueError(f"{v}: extracted for other cells than {SITES_CSV} lists")
     members = bt.discover(log=lambda *a: None)
     jobs = [(x, members[x], i, s.utc_offset_h.iloc[i], t["SW_IN_POT"][row[x]], str(fp.parts_dir(store))) for i, x in enumerate(s.index) if i % parts == part]
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as ex:
@@ -301,6 +312,7 @@ def main(argv=None):
         out.mkdir(parents=True, exist_ok=True)
         name, y = ("rain", extract_rain(cells)) if a.cmd == "rain" else (ERA5_VARS[a.part], extract_era5(ERA5_VARS[a.part], cells))
         np.save(out / f"{name}.npy", y)
+        np.save(out / f"{name}.cells.npy", cells)
         print(name, y.shape, float(y.min()), float(y.mean()), float(y.max()))
 
 

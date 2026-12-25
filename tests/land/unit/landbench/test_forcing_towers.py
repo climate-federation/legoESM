@@ -6,6 +6,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landbench"))
 import forcing_towers as ft  # noqa: E402
@@ -40,6 +41,9 @@ def test_utc_offset_and_wrong_latitude(off):
     assert ft.utc_offset(pot, t, 50.0, lon)[1] > ft.MAX_POT_MISFIT
     hourly = np.where(t.minute == 0, (pot + np.roll(pot, -1)) / 2, np.nan)
     assert ft.utc_offset(hourly, t, 40.0, lon)[0] == off
+    mixed = np.where(np.arange(len(t)) < 48 * 300, hourly, pot)  # hourly first, half-hourly later
+    o, mis = ft.utc_offset(mixed, t, 40.0, lon)
+    assert o == off and mis < 0.02  # hourly means at sunrise; 0.05 with the wrong interval centre
 
 
 def test_nearest_cell_across_the_dateline():
@@ -59,7 +63,10 @@ def test_era5_steps_time_axis(off):
     np.testing.assert_allclose(o["TA"][day2], (200 + 0.1 * (utc + 0.25) - 273.15)[day2], atol=1e-9)
     np.testing.assert_allclose(o["LW_IN"][day2], np.floor(utc)[day2])
     np.testing.assert_allclose(o["P"][day2], np.floor(utc)[day2] / 2)
-    assert all(np.isfinite(v).all() for v in o.values())  # the ends outside ERA5 repeat the neighbouring day
+    lo, hi = utc < 0, utc >= NH  # outside ERA5: the same hour of the neighbouring day
+    np.testing.assert_allclose(o["LW_IN"][lo], np.floor(utc)[lo] + 24)
+    np.testing.assert_allclose(o["P"][hi], (np.floor(utc)[hi] - 24) / 2)
+    assert lo.sum() + hi.sum() == abs(2 * off) and all(np.isfinite(v).all() for v in o.values())
     assert o["WS"][60] == pytest.approx(5) and o["PA"][60] == pytest.approx(95)
     vpd = ft.era5_steps(era5(), np.zeros(NH), off, np.full(N, np.nan), N)["VPD"]
     np.testing.assert_allclose(vpd, 23.37 - 12.27, atol=0.1)  # e_s(20 C) - e_s(10 C), hPa
@@ -73,8 +80,9 @@ def test_shortwave_split_keeps_the_hourly_mean():
     o = ft.era5_steps(era5(surface_solar_radiation_downwards=sw), np.zeros(NH), 0.0, pot, N)["SW_IN"]
     assert o[:2].tolist() == [50, 150] and o[100:102].tolist() == [100, 100] and o[200:202].tolist() == [100, 100]
     np.testing.assert_allclose(o.reshape(-1, 2).mean(1), 100)
-    half = ft.era5_steps(era5(surface_solar_radiation_downwards=sw), np.zeros(NH), 9.5, pot, N)["SW_IN"]
-    np.testing.assert_allclose(half[4:84].reshape(-1, 2).mean(1), 100)  # pairs still share one UTC hour
+    ramp = 3600.0 * np.maximum(np.arange(NH + 1) - 1, 0)  # UTC hour h carries h W m-2
+    half = ft.era5_steps(era5(surface_solar_radiation_downwards=ramp), np.zeros(NH), 9.5, np.arange(1.0, N + 1), N)["SW_IN"]
+    np.testing.assert_allclose(half[21:91].reshape(-1, 2).mean(1), np.arange(1, 36))  # 10:30 + 11:00 local = 01-02 UTC
 
 
 def test_met_frame_quality_range_and_hourly():
@@ -86,6 +94,9 @@ def test_met_frame_quality_range_and_hourly():
     h = ft.met_frame(csv(["10,0,95,2,3", "12,0,95,2,5"], "60min"))
     assert h["TA"].tolist() == [10, 10, 12, 12] and h["P"].tolist() == [1.5, 1.5, 2.5, 2.5]
     assert (np.diff(h.index.values) == np.timedelta64(30, "m")).all()
+    f = csv(["10,0,95,2,3"] * 3, "60min").getvalue().replace(b"200501010200", b"200501010130")
+    with pytest.raises(ValueError, match="regular"):
+        ft.met_frame(io.BytesIO(f))
 
 
 def test_correct_monthly_pooled_and_none():
@@ -99,10 +110,15 @@ def test_correct_monthly_pooled_and_none():
     np.testing.assert_allclose([y[0] - era[0], y[1000] - era[1000], y[2000] - era[2000]], [5, 4, 4])
     y, _ = ft.correct(np.where(month == 1, era * 2, np.nan), era, month, "ratio")
     np.testing.assert_allclose(y, era * 2)
+    y, _ = ft.correct(era * (era + 1), era, month, "ratio")  # sums: (2 + 12) / (1 + 3); the mean ratio would be 3
+    np.testing.assert_allclose(y, era * 3.5)
+    dark = np.where(month == 1, 0.0, era)                      # January has no ERA5 light: pooled ratio, not 1
+    y, f = ft.correct(np.where(month == 1, 0.0, era * 2), dark, month, "ratio")
+    np.testing.assert_allclose(y, dark * 2)
     few = np.where(np.arange(3000) < ft.MIN_FIT - 1, 9.0, np.nan)
     assert ft.correct(few, era, month, "add")[1] == ft.RAW and np.array_equal(ft.correct(few, era, month, "add")[0], era)
     assert ft.correct(obs, era, month, None)[1] == ft.RAW
-    np.testing.assert_array_equal(ft.correct(np.full(3000, -1.0), np.zeros(3000), month, "ratio")[0], 0)  # polar night
+    assert ft.correct(np.full(3000, 5.0), np.zeros(3000), month, "ratio")[1] == ft.RAW  # nothing to scale
     np.testing.assert_array_equal(ft.correct(np.full(3000, -1.0), era, month, "ratio")[0], 0)  # night-time sensor offset
 
 
@@ -122,3 +138,16 @@ def test_fill_site_flags_and_values(tmp_path, monkeypatch):
     np.testing.assert_allclose(val["PA"], 95.5)
     assert (flag["WS"] == ft.RAW).all() and np.allclose(val["WS"], 5)
     assert flag["P"][:3].tolist() == [0, 0, 2] and val["P"][:3].tolist() == [1, 1, 2]
+
+
+def test_init_creates_an_unwritten_store_in_table_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.bt, "TIME_START", "2005-01-01 00:00")
+    monkeypatch.setattr(ft.bt, "TIME_END", "2005-01-10 23:30")
+    ft.init(tmp_path / "t.zarr")
+    d, s = xr.open_zarr(tmp_path / "t.zarr", consolidated=False), pd.read_csv(ft.SITES_CSV)
+    assert d.site.values.tolist() == s.site.tolist() and len(s) == 453 and d.sizes["time"] == N
+    assert d.coord_source.values.tolist() == s.coord_source.tolist()
+    np.testing.assert_array_equal(d.utc_offset_h.values, s.utc_offset_h)
+    assert all((d[v + "_flag"][:2].values == ft.UNWRITTEN).all() and np.isnan(d[v][:2].values).all() for v in ft.MET)
+    with pytest.raises(FileExistsError):
+        ft.init(tmp_path / "t.zarr")
