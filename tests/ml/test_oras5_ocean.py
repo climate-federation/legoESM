@@ -225,28 +225,49 @@ def test_close_false_openings():
     lat, lon = np.arange(-80.0, 90.01, 0.25), np.arange(0.0, 360.0, 0.25)
     wet = np.ones((4, lat.size, lon.size), bool)
     n = np.full((O.NLAT, O.NLON), 4)
+    fu, fv = np.full((O.NLAT, O.NLON + 1), 4), np.full((O.NLAT + 1, O.NLON), 4)
     def land(y0, y1, x0, x1, levels=slice(None)):
         r = np.flatnonzero((lat > y0 - 1e-6) & (lat < y1 + 1e-6))
         c = np.flatnonzero((lon > x0 - 1e-6) & (lon < x1 + 1e-6))
         wet[np.ix_(np.arange(4)[levels], r, c)] = False
     land(5.5, 5.5, 119.5, 120.5)                      # a ridge right across cell (5.5N, 120E)
     land(5.5, 5.5, 199.5, 200.5, slice(0, 2))         # the same ridge, open below level 2
-    land(5.5, 5.5, 299.75, 300.5)                     # a ridge with a gap on its western side
-    land(25.5, 25.5, 0.0, 0.5); land(25.5, 25.5, 359.5, 359.75)   # across the date line of the grid
-    fu, fv = np.full((O.NLAT, O.NLON + 1), 4), np.full((O.NLAT + 1, O.NLON), 4)
-    fv[96, 120] = 3                                   # the northern side is shallower
-    n[116, 0] = 0                                     # north of the last cell is model land
+    land(5.5, 5.5, 299.75, 300.5)                     # a ridge with a gap at its western end
+    land(5.5, 5.5, 249.5, 250.5)                      # a ridge whose west and east ends are open
+    land(25.5, 25.5, 0.0, 0.5)                        # a ridge with model land north of the cell
+    land(25.5, 25.5, 359.5, 359.75)
+    n[116, 0] = 0
+    land(55.0, 56.0, 0.0, 0.0)                        # a north-south ridge on the seam cell
+    fu[95, [120, 121, 200, 201, 300, 301]] = 0        # only north and south open
+    fu[115, [0, 1, O.NLON]] = 0
+    fv[[145, 146], 0] = 0                             # only west and east open
+    fv[96, 120], fu[145, 0], fu[145, O.NLON] = 3, 3, 3
+    want_u, want_v = fu.copy(), fv.copy()
+    want_v[96, 120] = 0                               # the shallower side of the ridge
+    want_u[145, [0, O.NLON]] = 0                      # and its periodic copy
     U, V, closed = O.close_false_openings(wet, lat, lon, fu, fv, n)
-    # cell (5.5N, 120E): west and east open on both sides of the ridge, so they fall apart too
-    assert V[96, 120] == 0 or V[95, 120] == 0
-    assert (fu[95, 200], V[95, 200], V[96, 200]) == (U[95, 200], 4, 4)
-    assert (V[95, 300], V[96, 300], U[95, 300], U[95, 301]) == (4, 4, 4, 4)
-    assert (V[115, 0], V[116, 0]) == (4, 4)           # a face to model land is no opening
-    assert np.array_equal(U[:, 0], U[:, -1])
-    assert len(closed) >= 1 and all((fu if k == "u" else fv)[a, b] == d for k, a, b, d in closed)
-    assert np.array_equal(fu, np.full_like(fu, 4))    # inputs untouched
+    assert closed == [("v", 96, 120, 3), ("u", 145, 0, 3)]
+    assert np.array_equal(U, want_u) and np.array_equal(V, want_v)
+    assert fv[96, 120] == 3 and fu[145, 0] == 3       # inputs untouched
     again = O.close_false_openings(wet, lat, lon, U, V, n)
     assert again[2] == [] and np.array_equal(again[0], U) and np.array_equal(again[1], V)
+
+
+def test_runoff_routing_keeps_the_river_budget(tmp_path):
+    """Every day's river water arrives in the ocean, except the printed inland share."""
+    from legoesm.ocean.forcing.runoff_mapper import apply_runoff_map
+    lat, lon = np.meshgrid(np.deg2rad(np.arange(-19.5, 20)), np.deg2rad(np.arange(0.0, 30)), indexing="ij")
+    area = 1.2e10 * np.cos(lat)
+    wet = np.zeros(lat.shape)
+    wet[:, :8] = 1
+    ro = np.random.default_rng(0).uniform(0, 1e-4, (3, *lat.shape))
+    np.save(tmp_path / "runoff_jra55do_daily.npy", ro)
+    rmap = T.runoff_routing(tmp_path, wet, area, lat, lon, "test")
+    assert 0.0 < rmap.unrouted_fraction < 1.0         # the eastern end lies further than 500 km inland
+    routed = np.stack([np.asarray(apply_runoff_map(jnp.asarray(r), rmap)) for r in ro])
+    assert (routed[:, wet == 0] == 0).all() and (routed[:, wet > 0] >= ro[:, wet > 0]).all()
+    total = (ro.mean(0) * area).sum()
+    np.testing.assert_allclose((routed.mean(0) * area).sum(), total * (1 - rmap.unrouted_fraction), rtol=1e-12)
 
 
 def test_sample_face_masks_close_levels_below_walls_and_seabed_steps():
