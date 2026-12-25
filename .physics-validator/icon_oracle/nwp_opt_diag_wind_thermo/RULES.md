@@ -359,10 +359,10 @@ result is as before, bit for bit (job 11948534), and its own tests pass unchange
 
 Every routine at the default along random straight lines through model state (all columns of `soundings`, `free_random`, `alt` and `low_start` at once, 2001 points per line, value and forward derivative). Physical ranges are kept: signed fields
 vary linearly, non-negative ones as a square, the cover and the stored relative sunshine as a sine squared; heights and the sun do not vary. The steepest places are cut eight times into sixteen parts: what keeps its size down to a width of
-2e-13 is a jump or a corner. The hard form shows them in 22 of 44 searches (22 outputs, value and derivative) on `free_random` (job 11949137). The default (jobs 11949245 to 11949248, on 2dc4956a81) shows the one that is documented, both
+2e-13 is a jump or a corner. The hard form shows them in 22 of 44 searches (22 outputs, value and derivative) on `free_random` (job 11949137). The default (jobs 11949372 to 11949375, on e0de7838c4) shows the one that is documented, both
 heights of the inversion where the last candidate disappears, and otherwise only round-off: the updraft mask is 1 but for 2e-16, the wind shear at 5 m above ground is 0 but for 2e-15 m/s. Script `scanD.py` in the log directory.
 
-In float32 the values and directional derivatives of all routines on all 400 columns were compared with those of float64 at the same inputs (`scanF.py`, job 11949244): no value or derivative is finite in one precision only, and 21 of 32616 derivatives differ by more than 1 %, in columns inside a band or within a rounding error of a threshold.
+In float32 the values and directional derivatives of all routines on all 400 columns were compared with those of float64 at the same inputs (`scanF.py`, job 11949371): no value or derivative is finite in one precision only, and 21 of 32616 derivatives differ by more than 1 %, in columns inside a band or within a rounding error of a threshold.
 
 ### Tests of the smooth form
 
@@ -471,7 +471,7 @@ repaired them on main since. All rule checks are green now.
 
 ## Evidence (stage D)
 
-The runs on the final head are in the table "What was measured" of the pull request, with their job numbers. Before it:
+The code is that of e0de7838c4; the commit after it changes this file only.
 
 | job | commit | what it did | decisive log lines |
 |---|---|---|---|
@@ -486,6 +486,18 @@ The runs on the final head are in the table "What was measured" of the pull requ
 | 11949250, 11949251, 11949274 | 2dc4956a81 | ten rule-check files; `test_no_undefined_names.py`, `test_no_bare_latent_heat.py`, `test_param_bounds_agree.py`, `test_federation_plan.py`; CI's lint selection | `15760 passed, 4 skipped`; `3435 passed, 3235 skipped`; no finding |
 | 11949252 | 2dc4956a81 | `--collect-only tests/atmosphere` | `13947/14001 tests collected (54 deselected)`, no error |
 | 11949244 to 11949248 | 2dc4956a81 | float32 against float64; search for jumps and corners | see "Search for jumps and corners" |
+
+Runs on e0de7838c4:
+
+| job | what it did | decisive log lines |
+|---|---|---|
+| 11949360, 11949361 | port against the bank; planted changes | `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []` |
+| 11949774 | the same with XLA's functions and default flags | `267 BITWISE, 41 differ`, sizes as under "Round-off" |
+| 11949368; 11949362 to 11949366 | hard-form tests; smooth tests in five parts | `84 passed`; `55 passed`, `7 passed`, `3 passed`, `7 passed`, `36 passed` (108) |
+| 11949378; 11949379 | the same with numpy's AVX-512 loops off | `INDICATOR ... 0.350248` twice; `84 passed`; `108 passed` |
+| 11949369, 11949370 | 47 planted changes of the smooth form against the gap table; the nine it cannot see against twelve closed-form tests | `38 of 47 noticed`; `9 of 9 noticed; survived []` |
+| 11949371; 11949372 to 11949375 | float32 against float64; search for jumps and corners | as under "Search for jumps and corners" |
+| 11949376; 11949377 | ten rule-check files; four more and CI's lint selection | `15760 passed, 4 skipped`; `3435 passed, 3235 skipped`, `CI-SELECTION-CLEAN` |
 
 The oracle, the bank and `icon_nwp_util_phys.py` are unchanged since stage C, so jobs 11948531, 11948534 and 11948536 stand.
 
@@ -660,6 +672,8 @@ Prompts `reviewD1_votes.md` (inside `reviewD1_codex.md`, `reviewD1_glm.md`) and 
 | V7 | the stored relative sunshine, a result of this function, is cut exactly to 0..100 at the default (A) / smooth cut, documented (B) | A | A | A | A |
 | V8 | lapse rate at the default in float32: a logarithmic layer thickness of 0 replaced by 1 (A) / logarithms from `log1p` of the relative pressure difference (B) | A, then B | A | B | B |
 | V9 | settings of the new tests: floors at 0.3 and 0.7 of the band and 1 % above the floor, with ice 1.4e-15, graupel 1e-3 kg/kg, w 10 m/s, 260 K, covers 1e-7 over 5e-8; charge at most 1 + 1e-12 at 41 points within +-5 %; closed forms 1e-10; `check_grads` step 1e-6, 1e-5 absolute, 1e-4 relative, slope above 1e-3. Night: ratios 0, 0.5, 99.5, 100 kept exactly with slope 1, -3 and 103 cut. float32: a cover 2**-20 above 1/2, slope to 1e-4; pressures 65536 and 65536.0078125 Pa, value to 1e-5. Vorticity 0.01, -0.0101, 0.005 1/s. Weights 0.5 and 0.2 give 0.6. Derivatives of omega, shear and convection height to 1e-10 (A) / three more inputs (B) | A | A | B: the thin layer itself, a ratio at night with 0.3 s of clear-sky sunshine, a mask of 1.5e-8 | A, and the first of codex's inputs (value to 1e-5); the other two are answered in the review record |
+| V10 | lapse rate at the default: the band in which a layer takes the layer above in part is at most the thickness of the layer above (A) / 1 % of the layer always, documented (B) | A | A | A | A |
+| V11 | pressures so small that their ratio to a pressure below overflows float32 (3e-34 Pa beside 1e5 Pa): documented (A) / guarded (B) | A | A | A | A |
 
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
@@ -775,21 +789,28 @@ Round 2, commit d076fe6a33, the change since round 1. codex (job 11949220): FIX.
 | GLM NIT 1: no test reads the small weight itself in float32 | HELD, one more assertion |
 | GLM NIT 2, 3: `_first` is computed twice in the lapse rate; the replacement value is not named at the call | the first is left (an output diagnostic, clearer as it is); the second is gone with vote V8 |
 
-Round 3, commit f652cc325f, the change since round 2. codex (job 11949313): FIX. GLM (`_3`): its answer came after the next changes, see `verdicts.txt`.
+Round 3, commit f652cc325f, the change since round 2. codex (job 11949313): FIX. GLM (`_3`): SHIP, "The change is right".
 
 | finding | outcome |
 |---|---|
 | codex 1: in float32 a pressure sought that is 1e8 times smaller than that of an unused layer below gives `log1p(-1)`, NaN | HELD. Layers below the pressure sought do not enter the logarithm now, test (0.001 Pa above a layer that starts at 65536 Pa) |
 | codex 2, 3 (NIT): two sentences of this file, on the columns with w at 10 m/s and on the slope at the edge of a band | HELD, corrected |
+| GLM (RISK): the change rests on `log1p` in float32 not being computed as `log(1 + x)` | the test inside the thin layer would show it; it passes (job 11949366) |
+| GLM (NIT): `log_above`, `log_below` are not used at the default; an old line in HANDOFF | left, XLA drops them; corrected |
 
 Round 4, commit 56d00a3eca. codex (job 11949342): FIX.
 
 | finding | outcome |
 |---|---|
 | codex 1: in the 1 % of a layer where the lapse rate takes the layer above in part, a layer above that is 0.008 Pa thin is continued 6000 times its thickness downwards: 6140 K, -1.57 K/m instead of -0.0082 K/m | HELD in principle, no model grid has it (it needs a layer more than 100 times thinner than the next). The band is at most the thickness of the layer above now; for every other grid nothing changes. Test |
-| codex 2: a pressure of 1e-35 Pa overflows float32 | not changed: no atmosphere has it (the limit is 3e-34 Pa) |
+| codex 2: a layer whose upper edge is at 1e-35 Pa: the ratio of the pressures overflows float32, NaN | not changed (vote V11): no atmosphere has it. The limit is 3e-34 Pa for a pressure of 1e5 Pa below it |
 
-The remaining rounds are in `verdicts.txt` and in the pull request.
+GLM was not asked in round 4.
+
+Round 5, commit e0de7838c4. codex (job 11949381): SHIP, "No BUG or RISK found within the stated atmospheric scope". GLM (`_5`): SHIP, "The change is right". GLM's NIT on the wording of codex 2 above is corrected; the comparison on the
+head that it asks for is job 11949360. codex's NIT: `verdicts.txt` did not exist yet.
+
+Round 6 covers this file only (the lines on rounds 3 to 5, votes V10 and V11, the jobs on e0de7838c4); its answers are `reviewD6_*`.
 
 ## OPEN FOR COORDINATOR
 
@@ -814,4 +835,4 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage E (independent audit). The reviewers' final answers, the head they saw and the pull request are in `verdicts.txt` in the log directory.
+Next: stage E (independent audit). The final head, the reviewers' answers and the pull request are in `verdicts.txt` in the log directory.
