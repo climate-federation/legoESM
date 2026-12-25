@@ -83,7 +83,7 @@ MUTANTS = {
     # sunshine
     "sun_dark_tie": ("icon_sunshine_duration", "cosmu0 > _COSMU0_DARK", "cosmu0 >= _COSMU0_DARK", "thresholds"),
     "sun_flux_tie": ("icon_sunshine_duration", "sw_net_sfc > _SUN_FLUX_MIN", "sw_net_sfc >= _SUN_FLUX_MIN", "thresholds"),
-    "sun_width": ("icon_sunshine_duration", "(threshold_width / math.pi)", "threshold_width * math.pi", "soundings"),
+    "sun_width": ("icon_sunshine_duration", "(threshold_width / math.pi)", "threshold_width * math.pi", "thresholds"),
     "sun_upward_flux": ("icon_sunshine_duration", "sw_net_sfc + sw_up_sfc", "sw_net_sfc - sw_up_sfc", "soundings"),
     "sun_ratio_kept": ("icon_sunshine_duration", "jnp.where(sunny, dursun_m, 1.0), dursun_r)",
                        "jnp.where(sunny, dursun_m, 1.0), 0.0)", "soundings"),
