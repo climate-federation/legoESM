@@ -19,9 +19,10 @@ KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong 
 
 * On terrain the horizontal diffusion of scalars has no layer thickness, so qv and qc are not conserved
   (1e-3 of the gross change on the banked cases; round-off on flat layers).
-* Deardorff: ICON's wind diffusion reads edge winds at half levels that this path never sets.  The step
-  uses 0 there, the value ICON sets in its test mode.  ICON also reads the TKE one level below
-  its array; here that level is the required input ``tke_below``.
+* Deardorff: ICON's wind diffusion reads edge winds at half levels (``vn_ie``, ``vt_ie``) that this path never
+  sets.  The step uses 0 there, the value ICON sets in its test mode.  (The vertex winds ``u_iv``, ``v_iv``
+  are set, :884, and used.)  ICON also reads the TKE one level below its array; here that level is the
+  required input ``tke_below``.
 * Deardorff: ICON multiplies the horizontal TKE gradient by a viscosity its driver has just set to 0.
   That term is left out; the slope terms, which use another viscosity, are there.
 """
@@ -562,10 +563,11 @@ def les_metric_step(cfg: IconLesMetricConfig, dt, st: LesState, m: LesMetrics, g
     """One call of ICON's ``drive_subgrid_diffusion_m`` (:80).  Returns a dict with ICON's names:
 
     * tendencies ``ddt_u``, ``ddt_v`` [m/s^2, cells], ``ddt_w`` (half levels), ``ddt_temp`` [K/s], ``ddt_qv``, ``ddt_qc`` [1/s];
-      ``vn_new``, ``w_new``; Deardorff also ``tke_new``, ``tke_full_new``;
-    * every field of :class:`LesWinds` (as computed for the strain rate) and :class:`LesViscosity`, the strain
-      ``D_11_ie``.., ``div_c``, and on interior half levels only ``mech_prod`` (twice the mechanical production
-      over Km), ``bruvais`` [1/s^2], ``diff_tke``, ``hor_tend_w``;
+      ``vn_new``, ``w_new``;
+    * diagnostics: ``theta``, ``theta_v``, ``theta_ic``, ``rho_ic``, ``div_c``, ``D_11_ie``, ``D_12_ie``, ``D_13_ie``, ``hor_tend_w`` (interior half
+      levels) and the fields of :class:`LesWinds` (as computed for the strain rate) and :class:`LesViscosity`;
+    * Smagorinsky only, interior half levels: ``mech_prod`` (twice the mechanical production over Km) and ``bruvais`` [1/s^2];
+    * Deardorff only: ``tke_new`` (half levels), ``tke_full_new``, ``diff_tke`` (interior half levels);
     * ``profiles``: the array given in, ``[nlev+1, 5]`` in the order of :data:`PROFILES`, plus this step's mean subgrid
       fluxes (ICON's sampling); ``None`` = no sampling.
     """

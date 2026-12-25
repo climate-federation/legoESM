@@ -1,7 +1,7 @@
 """JAX port (physics/turbulence/icon_les_metric.py, hard form) against the banked compiled oracle.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py [--bank DIR] [--case NAME] [--mutant NAME] [--as-shipped]
+        python compare_port.py [--bank DIR] [--case NAME] [--mutant NAME|all] [--as-shipped]
 
 One call of ``les_metric_step`` per banked case, from the banked inputs; every array the oracle banked after each of
 ICON's routines is compared, in ICON's call order, so the first line of a failure is the first diverging quantity.
@@ -11,7 +11,8 @@ levels, the level below the TKE array and (sampling off) the flux profiles as th
 The flags switch off fused multiply-add and algebraic rewrites (the oracle is gfortran -O0 -ffp-contract=off).  Two
 hooks: the one ``pow`` of the scheme runs through the C library's, which gfortran calls, and the horizontal mean of the
 flux profiles adds the cells one after the other, as ICON does.  Exit 0 = no array differs, 4 = one does.
-``--mutant`` changes ONE operation of the port first and runs the one case named in MUTANTS; it must exit 4.
+``--mutant`` changes ONE operation of the port first and runs the one case named in MUTANTS; it must exit 4
+(``all``: one after the other, exit 4 only if every one is found).
 ``--as-shipped`` leaves the hooks out and prints the largest difference; run it without XLA_FLAGS.
 """
 import argparse
@@ -58,6 +59,8 @@ MUTANTS = {
     "scalar_surface_sign": ("smag_implicit", "diffuse_scalar", ".add(sflux * ex_ic", ".add(-sflux * ex_ic"),
     "scalar_top_slope": ("tke_explicit", "diffuse_scalar", "(_drop(ft) * m.ddxt_z_full_c).at[:, 0].set(0.0)",
                          "(_drop(ft) * m.ddxt_z_full_c)"),
+    "scalar_two_sums": ("smag_implicit", "diffuse_scalar", "_divergence_plus_mean(flux_e, metric, grid)",
+                        "(op.divergence(flux_e, grid) + op.edge_to_cell(metric, grid))"),
     "profile_wind_top": ("smag_implicit", "les_metric_step", "jnp.zeros_like(x[:1])", "old[k][:1]"),
     "tke_solver_order": ("tke_implicit", "diffuse_tke", "thomas_solve(a, b, c, e * (1.0 / dt))",
                          'thomas_solve(a, b, c, e * (1.0 / dt), operation_order="icon_tdma")'),
@@ -73,7 +76,9 @@ def apply_mutant(name):
     src = inspect.getsource(getattr(les, fn))
     if src.count(old) != 1:
         raise SystemExit(f"mutant {name}: {old!r} occurs {src.count(old)} times in {fn}")
+    original = getattr(les, fn)
     exec(compile(src.replace(old, new), f"<mutant {name}>", "exec"), les.__dict__)
+    return lambda: setattr(les, fn, original)
 
 
 def c_library_pow(x, y):
@@ -152,7 +157,7 @@ def cases(bank):
 def compare(bank, names, label, hooks=True):
     if hooks:
         les._pow, les._cell_sum = c_library_pow, cell_by_cell_sum
-    total, worst = [0, 0, 0], (0.0, "none")
+    total, worst, hits = [0, 0, 0], (0.0, "none"), set()
     for case in names:
         cfg, dt, st, m, grid, profiles, i, ref = load(Path(bank), case)
         out = les.les_metric_step(cfg, dt, st, m, grid, profiles)
@@ -160,6 +165,7 @@ def compare(bank, names, label, hooks=True):
         got = {k: verdict(a, b) for k, a, b in items}
         worst = max([worst] + [(float(np.abs(np.asarray(a) - b).max() / max(np.abs(b).max(), 1e-300)), f"{case} {k}") for k, a, b in items])
         zero, bad = [k for k, v in got.items() if v == "zero"], {k: v for k, v in got.items() if v not in ("", "zero")}
+        hits |= set(bad)
         for k, v in bad.items():
             print(f"  {case} {k}: DIFFERS, {v}")
         print(f"RESULT {case}: {len(got) - len(zero) - len(bad)}/{len(got)} bitwise; "
@@ -167,7 +173,7 @@ def compare(bank, names, label, hooks=True):
         total = [t + n for t, n in zip(total, (len(got), len(zero), len(bad)))]
     n, zero, bad = total
     print(f"RESULT {label}: {len(names)} cases, {n - zero - bad}/{n} items bitwise, {zero} equal but for the sign of zero, {bad} differ; "
-          f"largest difference {worst[0]:.1e} of the array's largest value ({worst[1]})")
+          f"largest difference {worst[0]:.1e} of the array's largest value ({worst[1]}); differing arrays: {', '.join(sorted(hits)) or 'none'}")
     return MISMATCH_EXIT if bad or not n else 0
 
 
@@ -175,15 +181,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bank", default=BANK)
     ap.add_argument("--case")
-    ap.add_argument("--mutant", choices=sorted(MUTANTS))
+    ap.add_argument("--mutant", choices=[*sorted(MUTANTS), "all"])
     ap.add_argument("--as-shipped", action="store_true")
     a = ap.parse_args()
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} numpy {np.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"node {platform.node()} glibc {platform.libc_ver()[1]}")
     if a.mutant:
-        apply_mutant(a.mutant)
-        return compare(a.bank, [MUTANTS[a.mutant][0]], f"mutant {a.mutant}")
+        codes = set()
+        for name in sorted(MUTANTS) if a.mutant == "all" else [a.mutant]:
+            restore = apply_mutant(name)
+            codes.add(compare(a.bank, [MUTANTS[name][0]], f"mutant {name}"))
+            restore()
+        return MISMATCH_EXIT if codes == {MISMATCH_EXIT} else 0
     return compare(a.bank, [a.case] if a.case else cases(a.bank), "port as shipped" if a.as_shipped else "hard port", not a.as_shipped)
 
 

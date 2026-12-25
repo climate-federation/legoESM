@@ -1,12 +1,14 @@
 """Which single changes of the port do the banked cases not see?
 
-    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python mutation_sweep.py
+    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
+        python mutation_sweep.py [--first CASE] [FUNCTION ...]
 
-Takes every function of icon_les_metric.py and changes one thing at a time: + to -, - to +, * to /, / to *, a unary minus
+Takes every function of icon_les_metric.py (or the named ones) and changes one thing at a time: + to -, - to +, * to /, / to *, a unary minus
 dropped, a number in an expression times 1.5 (0 becomes 1), an integer index plus 1.  Each mutant runs the cases until one array
 of the bank differs in value.  A mutant that raises counts as found.  Survivors are printed with their source line: each
-one is either an equivalent change or a gap of the bank, to be explained in RULES.md.
+one is either an equivalent change or a gap of the bank, to be explained in RULES.md.  ``--first``: the case to try first.
 """
+import argparse
 import ast
 import copy
 import inspect
@@ -44,8 +46,11 @@ def sites(fn):
 
 def main():
     les._pow, les._cell_sum = c_library_pow, cell_by_cell_sum
-    # the cases with the most terms first
-    names = sorted(cases(BANK), key=lambda c: (c not in ("smag_dry_floor", "smag_band", "tke_explicit", "tke_implicit", "smag_implicit"), c))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("functions", nargs="*")
+    ap.add_argument("--first", default="smag_dry_floor")
+    a = ap.parse_args()
+    names = sorted(cases(BANK), key=lambda c: (c != a.first, c))
     data = {c: load(BANK, c) for c in names}
 
     def differs():
@@ -60,8 +65,10 @@ def main():
         return ""
     assert not differs(), "the port itself differs from the bank"
     source = inspect.getsource(les)
-    n, survivors, t0 = 0, [], time.time()
-    for fn in [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name not in NOT_ARITHMETIC]:
+    lines, n, survivors, t0 = source.splitlines(), 0, 0, time.time()
+    functions = [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name not in NOT_ARITHMETIC]
+    assert set(a.functions) <= {f.name for f in functions}
+    for fn in [f for f in functions if not a.functions or f.name in a.functions]:
         original, found = les.__dict__[fn.name], 0
         todo = sites(fn)
         for position, in_index in todo:
@@ -72,14 +79,12 @@ def main():
             where = differs()
             found += bool(where)
             if not where:
-                survivors.append((fn.name, node.lineno, node.col_offset, what))
+                survivors += 1
+                print(f"  SURVIVOR {fn.name}:{node.lineno}:{node.col_offset} {what} | {lines[node.lineno - 1].strip()}", flush=True)
         les.__dict__[fn.name] = original
         n += len(todo)
         print(f"RESULT {fn.name}: {found}/{len(todo)} mutants found ({time.time() - t0:.0f} s)", flush=True)
-    lines = source.splitlines()
-    for name, line, col, what in survivors:
-        print(f"  SURVIVOR {name}:{line}:{col} {what} | {lines[line - 1].strip()}")
-    print(f"RESULT sweep: {n - len(survivors)}/{n} mutants found, {len(survivors)} survivors")
+    print(f"RESULT sweep: {n - survivors}/{n} mutants found, {survivors} survivors")
     return 0
 
 

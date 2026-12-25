@@ -25,9 +25,29 @@ _spec = importlib.util.spec_from_file_location("les_sgs_3d_metric_compare_port",
 cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
-SMAG_FLUXES = {"km_c", "km_iv", "km_ie", "km_ic", "vn_new", "ddt_u", "ddt_v", "hor_tend_w", "ddt_w", "w_new", "ddt_temp", "ddt_qv", "ddt_qc"}
-# mutant: exactly the banked arrays that differ in the mutant's case
-MUTANT_HITS = {}
+WIND, W_WIND, SCALARS = {"vn_new", "ddt_u", "ddt_v"}, {"ddt_w", "w_new"}, {"ddt_temp", "ddt_qv", "ddt_qc"}
+VISCOSITY = {"km_c", "km_iv", "km_ie", "km_ic", "kh_ic"}
+TKE = {"tke_new", "tke_tracer_new"}
+# mutant: exactly the banked arrays that differ in the one case it runs on
+MUTANT_HITS = {
+    "strain_slope_sign": {"D_12_ie", "mech_prod", "hor_tend_w", "profiles"} | VISCOSITY | WIND | W_WIND | SCALARS,
+    "strain_half_weights": {"D_11_ie", "D_12_ie", "D_13_ie"} | WIND,
+    "smag_factor_order": {"hor_tend_w", "profiles"} | VISCOSITY | WIND | W_WIND | SCALARS,
+    "vn_slope_divergence": WIND,
+    "vn_explicit_level": WIND,
+    "vn_implicit_four_thirds": WIND,
+    "w_vertex_level": {"hor_tend_w"} | W_WIND,
+    "w_explicit_factor": W_WIND,
+    "scalar_surface_sign": {"ddt_temp", "ddt_qv"},
+    "scalar_top_slope": SCALARS,
+    "scalar_two_sums": SCALARS,
+    "profile_wind_top": {"profiles"},
+    "tke_solver_order": {"diff_tke"} | TKE,
+    "tke_below_ignored": {"diff_tke"} | TKE,
+    "tke_reset": TKE,
+    "tke_surface_cap": {"kh_ic", "kh_ie"} | TKE | SCALARS,
+    "tke_old_viscosity": {"diff_tke"} | TKE,
+}
 
 
 def _compare(*args):
@@ -42,13 +62,21 @@ def test_hard_form_is_bitwise_with_the_oracle():
     assert "RESULT smag_rest: 34/35 bitwise; sign of zero: vt_ie; differ: none" in r.stdout
 
 
+@pytest.fixture(scope="module")
+def mutant_run():
+    return _compare("--mutant", "all")
+
+
+def test_every_mutant_is_found(mutant_run):
+    """Exit 4: each one gave a difference (a crash exits otherwise)."""
+    assert mutant_run.returncode == cp.MISMATCH_EXIT, mutant_run.stdout[-3000:] + mutant_run.stderr[-3000:]
+    assert set(MUTANT_HITS) == set(cp.MUTANTS)
+
+
 @pytest.mark.parametrize("mutant", sorted(cp.MUTANTS))
-def test_one_changed_operation_is_found(mutant):
-    """Exit 4 (a difference; a crash exits otherwise) and exactly the expected arrays differ."""
-    r = _compare("--mutant", mutant)
-    assert r.returncode == cp.MISMATCH_EXIT, r.stdout[-2000:] + r.stderr[-2000:]
-    line = next(ln for ln in r.stdout.splitlines() if ln.startswith(f"RESULT {cp.MUTANTS[mutant][0]}:"))
-    assert set(line.split("differ: ")[1].split(", ")) == MUTANT_HITS[mutant]
+def test_one_changed_operation_changes_the_expected_arrays(mutant, mutant_run):
+    line = next(ln for ln in mutant_run.stdout.splitlines() if ln.startswith(f"RESULT mutant {mutant}:"))
+    assert set(line.split("differing arrays: ")[1].split(", ")) == MUTANT_HITS[mutant]
 
 
 @pytest.mark.parametrize("field,value", [("closure", "smag"), ("vertical_scheme", "semi")])

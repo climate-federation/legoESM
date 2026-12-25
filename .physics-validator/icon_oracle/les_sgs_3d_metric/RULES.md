@@ -7,7 +7,8 @@ stability correction, or Deardorff's prognostic subgrid TKE) and the diffusion o
 directions, with the slopes of terrain-following layers in every gradient and flux divergence. ICON uses it only with inwp_turb 5
 or 4 and les_metric = .TRUE.; neither is a default.
 
-Status: stage A done (compiled oracle, fixtures, controls, coverage). Stage B (JAX port) has not started. Nothing in the model changed.
+Status: stages A (compiled oracle, fixtures, controls, coverage) and B (hard-form JAX port, bitwise against the oracle) are done. Smooth switches,
+contract, parameter table and pull request are still to come. Nothing in the model changed and nothing calls the port.
 
 ## Scope: the routine table
 
@@ -31,8 +32,8 @@ Used by these routines and already in the repository (leads for stage B; RULE 4:
 | `vert_intp_full2half_cell_3d`, `brunt_vaisala_freq` | `turbulence/icon_tmx.py`: `full_to_half`, `brunt_vaisala` |
 | `SQRT(MAX(0, mech/2 - N2/Pr))`, `MAX(km_min, .)` | `icon_tmx.py`: `stability_term_classic`, `eddy_viscosity_floor` |
 | `tdma_solver_vec` | `timestepping/tridiagonal.py: thomas_solve(operation_order="icon_tdma")` |
-| `tdma_solver` (TKE only) | NOT the same arithmetic: it divides by the pivot instead of multiplying by its reciprocal (T5) |
-| wind at the four vertices of an edge, stress at the edge | `icon_tmx_horizontal.py`: `_at_vertices` (private), `normal_component_at_edge` |
+| `tdma_solver` (TKE only) | the same solver in its default order (T5); not `icon_tdma`, which multiplies by the reciprocal pivot |
+| wind at the four vertices of an edge, stress at the edge, velocity gradients along the layers | `icon_tmx_horizontal.py`: `at_vertices` (renamed from `_at_vertices`, vote B2), `normal_component_at_edge`, `velocity_gradient_tensor` |
 | slopes `ddxn_z_full`, `ddxt_z_full` | `dynamics/gcm/icon_nh_metrics.py`; the slopes at cells and vertices do not exist in the repository: plain inputs here |
 
 Search done: `grep -rlniE "deardorff|smagorinsky|tke_sgs|sgs_tke"` and `grep -rnE "ddxn_z|ddxt_z"` over `packages`. There is no other triangular-grid
@@ -163,10 +164,47 @@ and the vertical part: with slopes, the implicit matrix rows are not symmetric i
 
 So the same kind of loss as in TMX does occur on terrain. Not decided here: see OPEN FOR COORDINATOR.
 
-## Translation rules found so far (for stage B)
+## The port (stage B)
+
+`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_les_metric.py`. One existing file changed: in `icon_tmx_horizontal.py` the helper `_at_vertices` lost its underscore.
+
+| ICON | port |
+|---|---|
+| `drive_subgrid_diffusion_m` | `les_metric_step` (surface fluxes, metrics and grid are inputs; the edge winds of the wind diffusion are 0 for Deardorff, P2) |
+| winds at vertices and half levels (:351-397, :831-887) | `interpolate_winds` |
+| `smagorinsky_strain_rate.inc`, the three accumulation loops | `strain_rate`, `strain_at_half_levels` |
+| `smagorinsky_model` from :588 | `smagorinsky_viscosity` |
+| `prognostic_tke` from :1030 | `prognostic_tke`, with `diffuse_tke` called before it |
+| `diffuse_hori_velocity`, `diffuse_vert_velocity`, `diffuse_scalar`, `diffuse_tke` | the same names; the parts of the wind equations are `_vn_horizontal`, `_vn_vertical_explicit`, `_vn_vertical_implicit`, `_w_horizontal` |
+
+Comparison: `port/compare_port.py` calls `les_metric_step` once per case from the banked inputs and compares every banked array. Condition of "bitwise": the XLA flags
+`--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, 64-bit, eager execution, the C library's `pow` (T2) and a cell-by-cell sum in the horizontal mean (T12).
+
+| run | result |
+|---|---|
+| all 11 cases (job @@CMP@@) | `379/380 items bitwise, 1 equal but for the sign of zero, 0 differ` |
+| the port as shipped: no flags, no hooks (job @@SHIP@@) | `332/380 items bitwise, 1 equal but for the sign of zero, 47 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
+| 17 mutants, one changed operation each (job @@TEST@@, in the test) | every one gives a difference, in exactly the arrays the test lists |
+| sweep of all single changes (job @@SWEEP@@, `port/mutation_sweep.py`) | @@SWEEPRES@@ |
+
+The bank holds 363 arrays from the 11 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (6 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
+to check that it left the others alone: 380 items. The one array
+with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
+
+
+Left out or not returned, with the reason:
+
+- The horizontal gradient flux of TKE (P5): ICON multiplies it by an array that its driver has just set to 0, so it is 0 in every ICON run and could not be compared (vote B7).
+- `mech_prod` and `bruvais` at the first and last half level: ICON does not set them, the port returns the interior levels only (vote B5).
+- Fewer than 6 levels: ValueError (T8, vote B6).
+
+A crash of the compiler, not of the port: under the two XLA flags, jaxlib 0.9.1 on the CPU dies (segmentation fault) while compiling a scatter of one scalar,
+`x.at[0, 1].set(0.0)` (jobs 11942445 and 11942460). The port builds the flux profiles without it.
+
+## Translation rules
 
 From the oracle object (`banked/minmax_sites.txt`, `banked/libm_calls.txt`) and gfortran's expression trees (`<build out>/tree/`).
-The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels.
+The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels. Evidence for every rule is the comparison above; the audit records follow the table.
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
@@ -174,13 +212,30 @@ The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels.
 | T2 | `(ddqz_z_half*area)**0.333333_wp` (:1064) | the only `pow` of the file; real(8) exponent with six digits | glibc `pow` hook; not `cbrt`, not 1/3. Depends on the grid only |
 | T3 | `MAX(0, x)` under the root (:620) | 1 site | `maxsd`: `(x > 0) ? x : 0`, so -0.0 gives +0.0; `fmax_gf10(x, 0)` |
 | T4 | `MAX(km_min, y)`, `MIN(l_grid, l_stable[, 1.8 dz])` | 13 sites. Element-wise forms (:666, 685, 706, 721, 1118, 3260): `(km_min > y) ? km_min : y`; array forms (:1139-1142, 3277): `(y > km_min) ? y : km_min`; MIN left to right | the orders differ only for NaN and signed zero, which no fixture produces |
-| T5 | `tdma_solver` (iconmath, :3507) | TKE only, b diagonally dominant | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`; a third operation order next to `icon_tdma` |
+| T5 | `tdma_solver` (iconmath, :3507) | TKE only, b diagonally dominant | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`: the default order of `thomas_solve`, whose guard of 1.2e-38 on the pivot rounds away for pivots of 1/dt or more |
 | T6 | sums and products as written | everywhere | left to right; note the factor order of every flux, for example `- 2/3 * (...) * inv_dz * slope` |
 | T7 | loop index after the loop (:1642-1652, `jk` = nlev) | explicit scheme, lowest level | level nlev |
 | T8 | strain at half levels accumulated in three loops (:430-520) | nlev >= 6 (below that the top and bottom loops overlap and count levels twice) | half level k = `wgtfac_e(k)*D(k-1)` first (the level above), then `+ (1-wgtfac_e(k))*D(k)`. These weights are the other way round than in `vn_ie` and in the repository's `full_to_half`, which cannot be used here; the top and lowest half level start from 0 and add three terms in loop order |
 | T9 | levels ICON does not set | `mech_prod`, `bruvais` at the first and last half level (the fixtures start them at -999, banked as `in_mech_prod` and `in_bruvais`, so the output shows -999 there); `ddt_w` at the first and last half level, except that `p_test_run` clears the whole array (:2025-2028); `diff_tke` there | keep the previous value; `diff_tke` and `hor_tend_w` are banked only at the levels ICON sets |
 | T10 | pentagon vertices | ICON repeats a valid index with coefficient 0 | the repository pads with -1 and masks; `run_oracle.py: _index` substitutes the last valid index |
 | T11 | flux profiles are added to what is already there: theta, qv, qc at all half levels (:3151-3168); u and v at half levels 2..nlev+1 only, half level 1 is set to 0 (:1936-1947) | `sampling` on; off leaves them untouched | the fixtures start the profiles at random non-zero values (`in_profiles`) and bank them in both states |
+| T12 | `levels_horizontal_mean`: sum over cells in index order | diagnostics only; one block, no MPI | `jnp.sum`, whose order JAX does not promise; the comparison swaps in a cell-by-cell sum (`_cell_sum`, vote B15) |
+| T13 | `fac*(n1*g1 + n2*g2 + n3*g3 + m1*e1 + m2*e2 + m3*e3)` (:2919, :3377) | six terms, left to right | one `nsum` over six neighbours; adding a divergence and a cell mean rounds differently |
+| T14 | terms that ICON writes as `2*x*y*z` where the shared kernel has `x*y*z` | factor 2 only | `2*(x*y*z)` is the same number |
+
+Audit records (source spans are in the table; the evidence is the bitwise comparison unless something else is named):
+
+| id | what it assumes | what shows it | when it fails |
+|---|---|---|---|
+| T1, T6, T14 | no fused multiply-add, no reassociation | the as-shipped run differs in the last bits | with other compiler flags |
+| T2 | the C library's `pow` is glibc's | the four Deardorff viscosities and the TKE are bitwise; only reached through `l_grid` | with XLA's own `pow` the last bit may differ |
+| T3, T4 | no NaN, km_min > 0 | disassembly of 14 sites; both sides of every floor are reached | a NaN input: the two operand orders then give different results, as in ICON |
+| T5 | pivots much larger than 1.2e-38, i.e. any finite time step | `tke_implicit`, `tke_edges`, `tke_band`; mutant `tke_solver_order` | an infinite time step |
+| T7, T8 | nlev >= 6 | mutants `strain_half_weights`, `vn_explicit_level`; eight levels only in the bank | nlev < 6 raises |
+| T9 | the caller does not need the outer half levels | the comparison checks that ICON left them at the start value | - |
+| T10 | padding slots carry index -1 | the 12 pentagon vertices are in the bank | - |
+| T11, T12 | one block, index order | `smag_implicit`, `tke_explicit`, `tke_explicit_below`; mutant `profile_wind_top` | several blocks or MPI ranks change the order of the sum in ICON too |
+| T13 | the two sets of neighbours are the same three edges | mutant `scalar_two_sums` (a divergence plus a mean) is not bitwise | - |
 
 Switches on traced state (RULE 5, stage C): MAX(0, .) under the root; the floors km_min at six places (Smagorinsky: cell, vertex, edge, half-level
 cell; Deardorff: also kh at edges and twice inside `diffuse_tke`); stable or not (dthvdz > 0); MIN of grid and stability length and of 1.8 dz; the reset
@@ -233,6 +288,25 @@ Q13 to Q19 were built first and voted afterwards, in the harness review.
 Q20: 40 had failed the new gate. 52.5 was then picked by scanning floors from 40 to 80 in steps of 0.5 over the banked arrays; only 52.5, 53 and 57 give all five
 Deardorff floors at least one point within 1 % above. So the choice was made after seeing the counts, and the margin is thin (one point for km at vertices).
 
+Stage B, asked before the port was committed (GLM saw the text only, codex the repository):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | names `icon_les_metric.py`, `IconLesMetricConfig` (A) or other (B) | A | A | A | A |
+| B2 | rename `_at_vertices` in `icon_tmx_horizontal.py` to `at_vertices` and import it (A) or write the gather again (B) | A | A | A | A |
+| B3 | settings as strings that are checked (A) or ICON's integers (B) | A | A | A | A |
+| B4 | one `LesMetrics` tuple with ICON's names, plain inputs (A) or other (B) | A | A | A | A |
+| B5 | `mech_prod`, `bruvais`: interior levels only (A), old arrays in and full arrays out (B), zeros at the ends (C) | A | A | B | A |
+| B6 | fewer than 6 levels raise (A) or ICON's double counting is reproduced (B) | A | A | A | A |
+| B7 | the TKE gradient flux that is always 0: left out and listed (A) or ported with an argument that is 0 (B) | A | A | B | A |
+| B8 | TKE solve by the shared solver's default order (A) or a new order in the shared solver (B) | A | A | A | A |
+| B9 | optional argument `profiles`, None = no sampling (A) or other (B) | A | A | A | A |
+| B10 | the Deardorff step passes zero edge winds, as the oracle (A) or other (B) | A | A | A | A |
+| B11 | shared stencil sums; sign of zero counted apart and pinned (A) or separate sums (B) | A | A | A | A |
+| B12 | the test runs the comparison in a subprocess with fixed flags, and mutants (A) or other (B) | A | A | A | A |
+
+@@VOTES2@@
+
 ## Review of the harness
 
 Round 1 on commit 15e5b95e13 (bank of job 11942107, enforcing job 11942114): codex FIX, GLM FIX.
@@ -281,11 +355,15 @@ UNASKED decisions: none known. Q13 to Q25 were built first and voted afterwards;
 
 ## HANDOFF
 
-Stage A is complete on branch `feat/icon2-les_sgs_3d_metric`. Nothing in `packages/` changed.
+Stages A and B are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: stage C.
 
-- Rerun: `sbatch scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch` from a clean tree with `WT` set (see its header). It must end with `ORACLE_JOB_DONE`.
-  `FIRST_BANK=1` makes a new bank instead; it is needed after any edit of a harness file, because the manifest pins their hashes. RULES.md is not pinned.
-- Stage B: new module next to `turbulence/icon_tmx.py`, which stays unchanged, as does `icon_tmx_horizontal.py`. Smagorinsky first (strain rate, viscosities, then the
-  diffusion of vn, w and scalars), Deardorff second. Register it in `SPEC_MODULES` directly after `legoesm.atmosphere.physics.turbulence.icon_vdiff`.
-- Compare after each routine in the order of `run_oracle.py` (`BEGIN`, `SMAG` or `TKE`, `WIND_DIFFUSION`, `THETA`, `MOIST` or `DRY`): the bank holds the arrays after every step.
-- Traps: T2 (`pow`), T5 (a third Thomas order), T8 (weights the other way round, nlev >= 6), T9 (levels left alone), T11 (accumulated profiles), P2 to P4 (pinned zeros and the required argument).
+- Oracle rerun: `sbatch scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch` from a clean tree with `WT` set (see its header). It must end with `ORACLE_JOB_DONE`.
+  `FIRST_BANK=1` makes a new bank instead; it is needed after any edit of a harness file, because the manifest pins their hashes. RULES.md and `port/` are not pinned.
+- Port: `icon_les_metric.py`, test `tests/atmosphere/test_icon_les_metric_oracle.py`, comparison `port/compare_port.py` (run it with the two XLA flags; `--case`, `--mutant`, `--as-shipped`).
+- Stage C, switches on traced state in the port: `stability_term_classic(..., 0)` in `smagorinsky_viscosity` (the last argument is its width); every `fmax_gf10(cfg.km_min, .)` and
+  `fmax_gf10(., cfg.km_min)`; in `prognostic_tke` `dthvdz > 0`, the two `fmin_gf10` chains and the reset `new < 0`; in `diffuse_tke` the two floors. The two `jnp.sqrt(e)` have an infinite
+  derivative at a TKE of exactly 0 (`tke_edges` has 48 such points). Hard forms must keep the operand orders of T4.
+- Stage C traps: under the comparison's XLA flags a scatter of ONE scalar crashes the compiler; `.at[:, k].set(0.0)` is fine. The horizontal pieces reuse `icon_tmx_horizontal.py` and
+  `icon_tmx.py`, whose results must not change.
+- `docs/icon_port/schemes/les_sgs_3d_metric.json`: all flags are still false; stage C sets them.
+- Register the module in `SPEC_MODULES` directly after `legoesm.atmosphere.physics.turbulence.icon_vdiff`.
