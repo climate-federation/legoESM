@@ -160,7 +160,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
   with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K. Where the result is fed back, `old` must be the value so far: in the overlap loop
   the cover of everything above (vote U1); with the layer as `old` the cover sank level by level. The hard form keeps ICON's compiled operand order there.
 - Smaller of two model values: `-larger(-old, -new)`, exact where `old` is the smaller one and at the tie. Used where the tie is a common state: overlap parameter, `old` = the exponential (thin layers of equal cover,
-  ratio 1; vote V1), and limit of the total cover, `old` = the root (a total of 1 stays 1; vote U2). A layer of cover 1 under one of 0.99 is no tie: the total is then up to 0.003 below 1.
+  ratio 1; vote V1), and limit of the total cover, `old` = the root (a total of 1 stays 1; vote U2). A layer of cover 1 under one of 0.99 loses up to 0.003 in the overlap already, before this limit.
 - Searches: the weights of the levels go through ICON's search; the possible answers have weights that sum to 1. For the 0 C level the state is "no crossing yet, last level below 0 C" and
   "no crossing yet, last level not below". The tests compare each search with an enumeration of all outcomes of independent tests.
 - Two interpolations divide by the difference of neighbouring levels, which can be 0 or negative when both lie in a band: the difference `d` is replaced by `w/2 + d^2 / (2 w)` for `0 < d < w` and `w/2`
@@ -172,7 +172,7 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
 |---|---|---|---|---|
 | `MAX(gust10, gust)` :343, `MAX(tot_pr_max, rate)` :369, `MAX(kef_hail_max_s, flux)` :379 | larger of two | `positive_part_rel_width` | `gust10`, `tot_pr_max`, `kef_hail_max_s` | 0.043 m/s of 15; 2.9e-6 of 1e-3 kg/m2/s; 2.9e-3 of 1 |
 | `MAX(tilemax, tmax_2m)`, `MIN(tilemin, tmin_2m)` :471-472 | larger of two, band in K | `temperature_width_K` | `tmax_2m`, `tmin_2m` | 0.0144 K |
-| freezing rain :399-401 (the sum keeps the gap of every step in the band): t_2m, t_g, t_s below 272.65 K; t_2m and t_g at most 273.15 K | steps; OR = 1 - (1-p)(1-q), AND = p q; the MIN(t_g, t_s) as two tests (vote S8) | `temperature_width_K` | `rain_t_2m`, `rain_t_g`, `rain_t_s`, `frost_t_2m`, `frost_t_g` | 0.188 of 0.21 kg/m2 in the step |
+| freezing rain :399-401 (the gaps of the steps add up in the sum, each with its sign): t_2m, t_g, t_s below 272.65 K; t_2m and t_g at most 273.15 K | steps; OR = 1 - (1-p)(1-q), AND = p q; the MIN(t_g, t_s) as two tests (vote S8) | `temperature_width_K` | `rain_t_2m`, `rain_t_g`, `rain_t_s`, `frost_t_2m`, `frost_t_g` | 0.188 of 0.21 kg/m2 in the step |
 | `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the norm of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.14 W/m2 |
 | gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s (0.33 m/s in `gusts_3_t480`, where the gust is above 130 m/s) |
 | gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_edges_nolimit` | 0.070 m/s |
@@ -207,8 +207,8 @@ not cut at 0, misses by the gap of the direct flux.
 
 ### Many levels in one band
 
-The table above has one level per column in a band. The tests of a search count as independent (vote S3, kept by vote V2), so with many levels in one band at once it is almost certain that one of them counts; the covers lose a little at
-each such level. `port/many_levels.py`, job 11947853 (ICON = the hard limit):
+The table above has one level per column in a band. The tests of a search count as independent (vote S3, kept by vote V2), so the chance that at least one of the levels in the band counts grows with their number; the covers before the
+calibration lose a little at each pair of layers in the band. `port/many_levels.py`, job 11947853 (ICON = the hard limit):
 
 | columns | ICON | default |
 |---|---|---|
@@ -218,7 +218,7 @@ each such level. `port/many_levels.py`, job 11947853 (ICON = the hard limit):
 | total cover, 90 layers of 25 m, cover falling from 1.0 by 0.001 per layer | 1.0000 | 1.0000 (0.9128 before review round 1 of stage D, job 11947020) |
 | total cover, 90 layers of 10 m, cover 0.5 in each | 0.5996 | 0.5996 (0.5025 before, job 11947328) |
 | total cover, 4000 random profiles of 90 layers, 25 m (100 m) | | gap -0.005 to +0.003 (-0.003 to +0.003) |
-| the same after a search for the worst column | | -0.021 (-0.006); in the worst column of 25 m layers the ratio of the covers is just below the decorrelation at 66 of 89 pairs of layers, so the cover grows downward at the rate at which the overlap decays |
+| the same after a search for the worst column | | -0.021 (-0.006); in the worst column of 25 m layers the ratio of the covers is below exp(-dz / L) by less than 1 % of the sum of the two (the port's band) at 66 of 89 pairs of layers, so the cover grows downward at about the rate at which the overlap decays |
 
 ## Evidence (stage A)
 
@@ -321,8 +321,10 @@ boundary-layer height, the modified cover and the dry top.
 | 11947497 | d9650bc618 | as shipped: 583 and 325 of 613 bitwise, largest difference 5.6e-16 of the array's largest value |
 | 11947498, 11947499 | d9650bc618 | smooth tests `337 passed`, hard tests `23 passed` |
 | 11947500, 11947501, 11947505 | d9650bc618 | rule checks `8332 passed`, `7435 passed`, layout, imports and names `3724 passed`, no failure |
-| 11947694 | d9650bc618 | 22 tests pass on the port and fail on one planted change each, among them the four of review round 1 and the three level indices |
+| 11947694 | d9650bc618 | 23 planted changes: the test concerned passes on the port and fails on the change, among them the four of review round 1 and the three level indices |
 | 11947504 | d9650bc618 | oracle rebuilt, all gates, 1867 of 1867 items of the new bank |
+| 11947503 | d9650bc618 | both test files with numpy's AVX-512 loops off (`INDICATOR ... = 0.350248`): `360 passed` |
+| 11947895 to 11947907 | 9c2b7864cb | the whole set again after review round 2: 613 of 613 bitwise (eager and `jit`), 21 of 21 mutants, 31 sites, 583 and 325 of 613 as shipped, smooth tests `339 passed`, hard tests `23 passed`, `362 passed` with the AVX-512 loops off, 23 planted changes, 1867 of 1867, rule checks `8332 passed` and `7435 passed`, layout, imports and names `3724 passed`, CI's lint selection clean, `tests/atmosphere` collected without error, `many_levels.py` with the numbers above. Later commits change docstrings and this file |
 
 ## UNCOVERED
 
@@ -594,6 +596,15 @@ Round 2 (commit 34b8767f98; codex job 11947820, `reviewD2_codex.out`: FIX; GLM `
 | "the first level wins almost surely" is not what independent tests do; the search does not show what its worst columns look like | codex | reworded; `many_levels.py` prints at how many pairs of layers the ratio is inside the band (66 of 89, so "every layer" became "most layers") |
 | no gradient test of `_smaller` itself | GLM | row added to the limiter test |
 
+Round 3 (commit 9c2b7864cb, the difference to round 2: texts, two test rows, one printed count; codex job 11947908, `reviewD3_codex.out`: FIX; GLM `reviewD3_glm.answer.txt`: SHIP).
+
+| finding | by | settled |
+|---|---|---|
+| "layers of equal cover keep ICON's total" does not hold after the calibration, whose own limit is two-sided | codex | true; the sentence is about the overlap now |
+| "almost certain that one of them counts" is wrong for many small weights; the covers lose only before the calibration | codex | true, reworded |
+| the search shows growth at about the rate of the overlap, not exactly at it | codex | true, "about" added |
+| the 66 of 89 need their criterion; the gaps of the freezing-rain steps can cancel; 0.99 and then 1 is not about the tie | GLM (nits) | worded so |
+
 ## OPEN FOR COORDINATOR
 
 1. Top of dry convection over high ground: ICON writes 0 m above sea level where there is no dry convection, so the differentiable default passes through heights below the surface where the parcel is buoyant by less than 0.1 K at the
@@ -602,7 +613,8 @@ Round 2 (commit 34b8767f98; codex job 11947820, `reviewD2_codex.out`: FIX; GLM `
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B, C are done, stage D is in its review rounds; evidence by job in the tables above.
+Branch `feat/icon2-nwp_diagnosis_column`. Stages A to D are done: review by codex and GLM, pull request open; evidence by job in the tables above. The last round, on the commit that holds this sentence, is recorded in
+`icon_port_jobs/scope2/nwp_diagnosis_column/verdicts.txt` and in the pull request. Next: independent audit (stage E). Open votes: none.
 
 - `origin/main` was merged once, on 2026-12-24 (bed73d6e67, main at 8816cc2c40), as the coordinator allows; the only change it needed was the new place of `column_mass_integral` in `compare_port.py --replaced`.
 - `icon_port_jobs/scope2/nwp_diagnosis_column/finalD.sh` submits the whole verification set on the commit of the job tree (12 jobs; the AVX-512 one takes 14 minutes, the others up to 6).

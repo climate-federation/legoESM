@@ -27,7 +27,7 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nes
 * ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger or smaller of two model values (running extremes, covers, overlap
   parameter, limit of the total cover), one-sided.
 
-At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX; so layers of equal cover keep ICON's total, and the
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX; so layers of equal cover overlap as in ICON, and the
 calibration leaves a total of 1 at 1.  The band of the larger of two values is empty where both are 0 (no rain so far): an isolated kink
 there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight, the weights run through ICON's search as
 if the tests were independent, and the result is the mean of the per-level answers; one level counts outside the bands.
@@ -46,9 +46,10 @@ on the banked columns, which include columns built inside each band (switch by s
 * the gaps of searches and covers grow with the number of levels that lie inside one band at once (RULES.md; not in the bank): a melting
   layer of 500 m, ten levels less than 0.1 K below 0 C, moves the 0 C level by up to that depth, and an isothermal column just below 0 C
   gets a level that ICON does not find; ten layers of cover 0.495 make a modified cover of 0.4945 where ICON has 0; covers are 0.02 off
-  at worst in 90 layers of 25 m, where the cover grows downward in most layers at the rate at which the overlap decays;
+  at worst in 90 layers of 25 m, where the cover grows downward in most layers at about the rate at which the overlap decays;
 * gust 0.25 % where it is within 1 % of its limit (0.33 m/s at 130 m/s), extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
-* freezing rain: up to all the rain of a step, which counts in part within 0.1 K of ICON's limits; the sum keeps the gap of every such step;
+* freezing rain: up to all the rain of a step, which counts in part within 0.1 K of ICON's limits; the gaps of the steps add up in the
+  sum, each with its sign;
 * direct shortwave: at most 4/27 % of the norm of its three terms, floor 1e-10 W/m^2 (0.15 W/m^2 for 50, 80 and 30 W/m^2).
 
 Invariants.  Covers stay in [0, 1] and a running extreme between its old value and ICON's.  Diffuse + direct = global shortwave holds at
