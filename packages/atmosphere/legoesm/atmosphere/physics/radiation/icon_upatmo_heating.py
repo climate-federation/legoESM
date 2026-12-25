@@ -44,10 +44,10 @@ to 1e22 per cm2, the ends and the middle of every band): values within 5e-16 (fl
 Single precision has less range.  Extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a column with
 cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.
 
-Derivatives through the slant O2 column are 0 where ``column_o2 / mu0**2``, the size of the slant column's own slope (``mu0``:
-cos_zenith with its floor), is above 1e-6 of the largest number of the dtype: 3.4e32 in float32 (the sun within 4e-6 of the
-horizon at 100 Pa, 1e-4 at the surface), never in practice in float64.  Without this an overflow turns forward-mode
-derivatives into NaN.  The value of the heating is not touched.
+The derivative with respect to cos_zenith through the slant O2 column is 0 where ``column_o2 / mu0**2``, the size of the slant
+column's own slope (``mu0``: cos_zenith with its floor), is above 1e-6 of the largest number of the dtype: 3.4e32 in float32 (the
+sun within 4e-6 of the horizon at 100 Pa, 1e-4 at the surface), never in practice in float64.  Without this an overflow turns
+forward-mode derivatives into NaN.  The value of the heating and the other derivatives are not touched.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
@@ -138,7 +138,7 @@ _SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
 _SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
 _SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
 _SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
-_SLOPE_RANGE = 1.0e-6                                  # [-] share of the largest number a slope of n2 may have (not ICON)
+_SLOPE_RANGE = 1.0e-6                                  # [-] share of the largest number d n2 / d mu0 may have (not ICON)
 _PHI_SERIES = 3.0e-3                                   # [-] below it (1 - exp(-x)) / x is its series (not ICON)
 # solar-activity factors f_svar(1:4) on the three parts of the continuum and on the bands (:150-164)
 _SRBC_ACTIVITY = {
@@ -276,9 +276,9 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
         sw.cgt(pressure > _P_EFF_LOW, pressure, _P_EFF_LOW), c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))     # :181-188
     mu0 = max_rel(cos_zenith, _MU0_MIN, width) if width else fmax_gf10(cos_zenith, _MU0_MIN)
     inv_mu0 = (1.0 / mu0)[..., None]
+    slope = column_o2 * inv_mu0 * inv_mu0                        # size of d n2 / d mu0; if it overflows, derivatives are NaN
+    inv_mu0 = jnp.where(slope < _SLOPE_RANGE * jnp.finfo(slope.dtype).max, inv_mu0, jax.lax.stop_gradient(inv_mu0))
     n2 = column_o2 * inv_mu0                                                               # slant column, :174, :191
-    slope_fits = column_o2 * inv_mu0 * inv_mu0 < _SLOPE_RANGE * jnp.finfo(n2.dtype).max
-    n2 = jnp.where(slope_fits, n2, jax.lax.stop_gradient(n2))    # the value is n2; an overflow of d n2 / d mu0 gives NaN
     s1, s2, s3 = _SRC2_SIGMAS
     src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
     if config.continuum_expm1:                 # the three weights add up to 0: the same sum without the cancellation

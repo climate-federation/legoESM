@@ -277,7 +277,8 @@ def test_slope_of_phi_is_finite_at_any_size():
 
 def test_slope_of_a_huge_slant_column():
     """2e28 molecules per cm2, a listed column: the heating is about proportional to cos_zenith, so its slope is not small.  float64 has
-    it; in float32 it is 0, as the docstring says, because the slope of the slant column (1e38) is next to the largest number."""
+    it; in float32 it is 0, as the docstring says, because the slope of the slant column (1e38) is next to the largest number.  The
+    slope with respect to the column stays (at 1e25 per cm2, where float32 can hold it)."""
     x = {**_SRBC, "cos_zenith": 2.0e-10, "column_o2": 4.0e18}
     value, slopes = exact(EXACT["listed"], x)
     got, reverse, forward = port("listed", x, jnp.float64)
@@ -286,6 +287,11 @@ def test_slope_of_a_huge_slant_column():
     got, reverse, forward = port("listed", x, jnp.float32)
     np.testing.assert_allclose(got, value, rtol=1e-6)
     assert reverse["cos_zenith"] == forward["cos_zenith"] == 0.0 and forward["cp"] < 0.0
+    x = {**x, "cos_zenith": 1.0e-9, "column_o2": 1.0e16}
+    _, slopes = exact(EXACT["listed"], {k: np.float32(v) for k, v in x.items()})
+    _, reverse, forward = port("listed", x, jnp.float32)
+    assert reverse["cos_zenith"] == forward["cos_zenith"] == 0.0
+    np.testing.assert_allclose([reverse["column_o2"], forward["column_o2"]], slopes["column_o2"], rtol=1e-3)
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])
