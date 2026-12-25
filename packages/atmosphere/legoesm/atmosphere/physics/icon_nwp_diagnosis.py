@@ -27,10 +27,11 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nes
 * ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger or smaller of two model values (running extremes, covers, overlap
   parameter, limit of the total cover), one-sided.
 
-At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX; so layers of equal cover overlap as in ICON, and the
-calibration leaves a total of 1 at 1.  The band of the larger of two values is empty where both are 0 (no rain so far): an isolated kink
-there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight, the weights run through ICON's search as
-if the tests were independent, and the result is the mean of the per-level answers; one level counts outside the bands.
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX; so layers of equal cover, unless it is near ICON's floor
+of 1e-7, overlap as in ICON, and the calibration leaves a total of 1 at 1.  The band of the larger of two values is empty where both are
+0 (no rain so far): an isolated kink there, with ICON's value and derivative 1.  Level searches: every level's test becomes a weight, the
+weights run through ICON's search as if the tests were independent, and the result is the mean of the per-level answers; one level counts
+outside the bands.
 
 KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosphere/icon_nwp_diagnosis_smooth_gaps.json``.  Largest gaps
 on the banked columns, which include columns built inside each band (switch by switch in RULES.md):

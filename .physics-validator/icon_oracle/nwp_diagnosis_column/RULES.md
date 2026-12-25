@@ -160,7 +160,8 @@ Forms (votes S1 to S14). `w` is the width of the field named in the table; width
   with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K. Where the result is fed back, `old` must be the value so far: in the overlap loop
   the cover of everything above (vote U1); with the layer as `old` the cover sank level by level. The hard form keeps ICON's compiled operand order there.
 - Smaller of two model values: `-larger(-old, -new)`, exact where `old` is the smaller one and at the tie. Used where the tie is a common state: overlap parameter, `old` = the exponential (thin layers of equal cover,
-  ratio 1; vote V1), and limit of the total cover, `old` = the root (a total of 1 stays 1; vote U2). A layer of cover 1 under one of 0.99 loses up to 0.003 in the overlap already, before this limit.
+  ratio 1, unless the cover is near the floor 1e-7, whose MAX is two-sided; vote V1), and limit of the total cover, `old` = the root (a total of 1 stays 1; vote U2).
+  That does not make every sky with an overcast layer exact: the larger of two in the overlap loop gives 0.9975 for a layer of cover 1 under one of 0.99 (ICON 1), so the total is 0.9976, after the calibration 0.9986 (job 11948316).
 - Searches: the weights of the levels go through ICON's search; the possible answers have weights that sum to 1. For the 0 C level the state is "no crossing yet, last level below 0 C" and
   "no crossing yet, last level not below". The tests compare each search with an enumeration of all outcomes of independent tests.
 - Two interpolations divide by the difference of neighbouring levels, which can be 0 or negative when both lie in a band: the difference `d` is replaced by `w/2 + d^2 / (2 w)` for `0 < d < w` and `w/2`
@@ -604,6 +605,15 @@ Round 3 (commit 9c2b7864cb, the difference to round 2: texts, two test rows, one
 | "almost certain that one of them counts" is wrong for many small weights; the covers lose only before the calibration | codex | true, reworded |
 | the search shows growth at about the rate of the overlap, not exactly at it | codex | true, "about" added |
 | the 66 of 89 need their criterion; the gaps of the freezing-rain steps can cancel; 0.99 and then 1 is not about the tie | GLM (nits) | worded so |
+
+Round 4 (commit 51309335dc, sentences only; codex job 11948229, `reviewD4_codex.out`: SHIP; GLM `reviewD4_glm.answer.txt`: FIX).
+
+| finding | by | settled |
+|---|---|---|
+| layers of equal cover near 1e-7 do not overlap exactly as in ICON, because of the two-sided floor | codex (nit) | true (a cover of 1e-7), said in docstring and above |
+| "a layer of cover 1 under one of 0.99 loses up to 0.003 in the overlap" is false, the loop never lowers a total | GLM | measured: ICON 1, default 0.9976 (job 11948316). The loss is in the MAX of the loop, not in the MIN the sentence stood next to; the sentence names the place now |
+| 22 or 23 planted changes in job 11947694 | GLM (nit) | 23 lines `FAILS` in its log |
+| the handoff names a file and a state that come with the last round | both (nits) | intended: that file is written when both have answered |
 
 ## OPEN FOR COORDINATOR
 
