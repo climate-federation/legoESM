@@ -139,6 +139,21 @@ def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
         assert np.isfinite(x[..., :3]).all() and np.isnan(x[..., 3:]).all()
 
 
+def test_counts_beyond_2_to_24_are_single_precision():
+    """ICON's FLOAT (:383-384, :463-467, :569-571) rounds there.  Numbers of ICON's compiled routine (job 11943151, RULES.md)."""
+    u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([1004, 11])))[1]
+    act = 3.0e-5 * 51200.0 ** 2
+    # not shallow, 511801 deaths expected; after the cap their number is -50304586, ICON continues with -50304584
+    decay = _run(1, u=u[:1], ktype=0, cell_area=1.0, cloud_number=jnp.array([[2197313.0], [0.0]]),
+                 cloud_mass_flux=jnp.array([[2197313.0 * act], [0.0]]))
+    assert [float(x) for x in (decay.deaths[0, 0], decay.cloud_number[0, 0], decay.cloud_number[1, 0])] == [-50304584.0, 52501897.0, 9914.0]
+    # spin-up: 17501405 active and 18336985 passive clouds drawn, both odd; 26 and 55 born in the step
+    start = _run(1, u=u[1:], cell_area=1.0e12, mass_flux_bulk=1.75e7 * act / 0.6 / 1.0e12, sensible_heat_flux=10.0, dt=0.01, spinup=True,
+                 cloud_number=jnp.zeros((2, 1)), cloud_mass_flux=jnp.zeros((2, 1)))
+    assert start.births[:, 0].tolist() == [26.0, 55.0]
+    assert np.round(np.asarray(start.cloud_number[:, 0]) * 1.0e12).tolist() == [17501404.0 + 26, 18336984.0 + 55]
+
+
 def test_shorter_uniform_array():
     """The result does not depend on the length K of ``u`` as long as the clouds of a cell find a number."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([5, 6, 7])))[1]
