@@ -1,0 +1,352 @@
+"""LandBench tower scores: a model against measured eddy-covariance values, and the two trivial baselines it has to beat.
+
+A submission is a zarr store with dims (site, time), the variable names and units of UNITS, and times in the tower's local
+standard time stamping the START of each 30-min step (or of each day: then only the 24-h variables are scored).  A variable
+may be absent; a missing value at a measured step is an error, never skipped.
+
+Groups: new_time = known site, test years; new_place = held-out site, training years; both = held-out site, test years;
+no_record = site outside the held-out list but without any measured training-period value, test years.
+Scores per site and variable (summary = median and 25-75 % range over sites):
+  daily   LE, H, Rnet, G, soil water, soil temperature: 24-h mean, model and tower through the store's own rule over the
+          same measured steps.  NEE, GPP, RECO: mean over the measured daytime steps (night values are mostly filtered out).
+          bias, rmse, nrmse = rmse / observed std; bias_closure = bias against LE or H divided by the site's
+          (LE + H) / (Rnet - G), a sensitivity to the unclosed energy balance, not a score.
+  season  each series minus its own fit (mean + annual + semi-annual harmonics): anom_corr; amp_ratio and phase_days
+          (positive = model late) of the annual term, where the observed annual cycle stands out.
+  diurnal RMSE between the mean diurnal cycles of a season over the half-hours with enough measurements.
+Baselines: climatology = the same harmonics per half-hour, fitted on the site's training years, or the mean fit of the
+training sites of its vegetation class; persistence = the same half-hour of the last earlier measured day, else climatology.
+Persistence uses past targets, so held-out sites are left empty: score it with --groups new_time no_record.
+
+Run (Slurm): score_towers.py baselines --out DIR | score_towers.py score MODEL.zarr --out DIR [--groups ...]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+import zarr
+
+_REPO = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_REPO / "scripts/data/landbench"))
+import build_tower_store as bt  # noqa: E402
+
+TOWERS = "/burg/glab/projects/LandBench/towers_hh.zarr"
+SPLITS = _REPO / "docs/landbench/splits_v1.json"
+SITES = _REPO / "docs/landbench/tower_sites.csv"  # towers with coordinates, hence with forcing
+UNITS = {"LE_F_MDS": "W m-2", "H_F_MDS": "W m-2", "NETRAD": "W m-2", "G_F_MDS": "W m-2", "NEE_VUT_REF": "umolCO2 m-2 s-1",
+         "GPP_NT_VUT_REF": "umolCO2 m-2 s-1", "RECO_NT_VUT_REF": "umolCO2 m-2 s-1", "SWC_F_MDS_1": "%", "TS_F_MDS_1": "degC"}
+CARBON = ("NEE_VUT_REF", "GPP_NT_VUT_REF", "RECO_NT_VUT_REF")
+DIURNAL = ("LE_F_MDS", "H_F_MDS", "NETRAD", "G_F_MDS", "NEE_VUT_REF", "GPP_NT_VUT_REF")
+GROUPS = ("new_time", "new_place", "both", "no_record")
+SEASONS = {"DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
+# All voted (author, codex, GLM; 2026-12-25)
+MIN_DAYS, MIN_MONTHS = 180, 10  # scored days per site and variable; calendar months for anything seasonal
+MIN_DAY_FRACTION = 0.5          # measured part of the daytime steps for a carbon day
+MIN_BIN = 10                    # values per half-hour of a mean diurnal cycle; half of the half-hours must reach it
+MIN_AMPLITUDE = 0.5             # observed annual amplitude / std of the anomalies, for amp_ratio and phase_days
+MIN_CLOSURE_DAYS = 90
+MIN_CLASS = 3                   # fitted sites for a class climatology
+MAX_AGE = 30                    # days that persistence looks back
+FLAT = 1e-3                     # model variability / observed variability below which the model has none
+
+
+def harmonics(days) -> np.ndarray:
+    """(day, 5): 1, cos and sin of the annual, cos and sin of the semi-annual cycle."""
+    w = 2 * np.pi * (days.dayofyear.values - 0.5) / np.where(days.is_leap_year, 366, 365)
+    return np.stack([np.ones(len(w)), np.cos(w), np.sin(w), np.cos(2 * w), np.sin(2 * w)], 1)
+
+
+def native_steps(dt, days) -> np.ndarray:
+    """(day, 48) bool: steps at which the tower reports.  dt: native minutes per year (0 = no data that year)."""
+    d = dt.reindex(year=days.year.values, fill_value=0).values[:, None]
+    return (d == 30) | ((d == 60) & (np.arange(48) % 2 == 0))
+
+
+def to_native(x, native) -> np.ndarray:
+    """Half-hourly model on the tower's steps: an hourly tower value stands for the whole hour."""
+    x = x.copy()
+    hourly = native[:, 0] & ~native[:, 1]
+    x[hourly, ::2] = (x[hourly, ::2] + x[hourly, 1::2]) / 2
+    return np.where(native, x, np.nan)
+
+
+def day_mean(x, sw, dt, days) -> np.ndarray:
+    """24-h means by the rule of towers_daily.zarr."""
+    t = {"time": pd.date_range(days[0], periods=x.size, freq="30min")}
+    a, s = (xr.DataArray(z.ravel(), dims="time", coords=t) for z in (x, sw))
+    return bt.daily_from_measured(a, sw_in_pot=s, dt_minutes=dt).values
+
+
+def daytime_mean(x, sw, native) -> np.ndarray:
+    """Mean over the measured daytime steps of each day with at least MIN_DAY_FRACTION of them."""
+    day = native & (sw > 0)
+    ok, n = day & np.isfinite(x), day.sum(1)
+    keep = (n > 0) & (ok.sum(1) >= MIN_DAY_FRACTION * n) & ~(native & ~np.isfinite(sw)).any(1)
+    return np.where(keep, np.where(ok, x, 0.0).sum(1) / np.maximum(ok.sum(1), 1), np.nan)
+
+
+def daily_scores(o, m, days) -> dict:
+    """Scores of daily series on the days where o is finite."""
+    k = np.isfinite(o)
+    o, m, days = o[k], m[k], days[k]
+    rmse = np.sqrt(np.mean((m - o) ** 2))
+    r = {"n_days": len(o), "obs_mean": o.mean(), "obs_std": o.std(), "bias": (m - o).mean(), "rmse": rmse, "nrmse": rmse / o.std()}
+    if days.month.nunique() >= MIN_MONTHS:
+        x = harmonics(days)
+        (co, cm) = (np.linalg.lstsq(x, y, rcond=None)[0] for y in (o, m))
+        ro, rm = o - x @ co, m - x @ cm
+        r["anom_corr"] = np.corrcoef(ro, rm)[0, 1] if rm.std() > FLAT * ro.std() else 0.0
+        zo, zm = co[1] + 1j * co[2], cm[1] + 1j * cm[2]
+        if abs(zo) >= MIN_AMPLITUDE * ro.std():
+            r["amp_ratio"] = abs(zm) / abs(zo)
+            if abs(zm) > FLAT * abs(zo):
+                r["phase_days"] = np.angle(zm / zo) * 365.25 / (2 * np.pi)
+    return r
+
+
+def diurnal_scores(o, m, possible, days) -> dict:
+    """RMSE between the season-mean diurnal cycles at matched steps.  possible: steps that count towards the coverage."""
+    r = {}
+    for s, months in SEASONS.items():
+        k = np.isin(days.month, months)
+        ok, steps = np.isfinite(o[k]), possible[k].any(0)
+        use = ok.sum(0) >= MIN_BIN
+        if steps.any() and (use & steps).sum() >= steps.sum() / 2:
+            d = np.where(ok, m[k] - o[k], 0.0).sum(0)[use] / ok.sum(0)[use]
+            r[f"diurnal_rmse_{s}"] = np.sqrt(np.mean(d ** 2))
+    return r
+
+
+def score_window(obs, mod, sw, dt, days) -> list[dict]:
+    """obs: variable -> (day, 48); mod: variable -> (day, 48) or (day,); sw: potential radiation; one row per scored variable."""
+    native, rows = native_steps(dt, days), []
+    daily = {v: day_mean(o, sw, dt, days) for v, o in obs.items() if v not in CARBON}
+    closure = np.nan
+    if all(v in daily for v in bt.TARGETS[:4]):
+        le, h, rn, g = (daily[v] for v in bt.TARGETS[:4])
+        k = np.isfinite(le + h + rn + g)
+        if k.sum() >= MIN_CLOSURE_DAYS and (rn - g)[k].sum() > 0:
+            closure = (le + h)[k].sum() / (rn - g)[k].sum()
+    for v, m in mod.items():
+        half_hourly = m.ndim == 2
+        if v in CARBON and not half_hourly:
+            continue
+        o = obs[v]
+        if half_hourly:
+            m = to_native(m, native)
+            lost = np.isfinite(o) & ~np.isfinite(m)
+            m = np.where(np.isfinite(o), m, np.nan)
+            od, md = (daytime_mean(z, sw, native) if v in CARBON else day_mean(z, sw, dt, days) for z in (o, m))
+        else:
+            od, md = daily[v], m
+            lost = np.isfinite(od) & ~np.isfinite(md)
+        if lost.any():
+            raise ValueError(f"{v}: no model value at {int(lost.sum())} measured steps, first on {days[np.argwhere(lost)[0][0]].date()}")
+        if np.isfinite(od).sum() < MIN_DAYS:
+            continue
+        r = {"variable": v, **daily_scores(od, md, days)}
+        if v in ("LE_F_MDS", "H_F_MDS") and closure > 0:
+            r["bias_closure"] = r["bias"] + r["obs_mean"] * (1 - 1 / closure)
+        if half_hourly and v in DIURNAL:
+            r |= diurnal_scores(o, m, native & (sw > 0) if v in CARBON else native, days)
+        rows.append(r)
+    return rows
+
+
+def years(splits, time):
+    """(training years, test years): training is everything in the store before the first test year."""
+    test = splits["test_years"]
+    return list(range(pd.Timestamp(time[0]).year, min(test))), test
+
+
+def window(a, y) -> np.ndarray:
+    """(day, 48) values of a half-hourly series over the calendar years y."""
+    return a.sel(time=slice(f"{y[0]}-01-01", f"{y[-1]}-12-31T23:30")).values.reshape(-1, 48).astype(float)
+
+
+def model_window(ds, v, site, days) -> np.ndarray:
+    step = pd.Timedelta(ds.time.values[1] - ds.time.values[0])
+    if step not in (pd.Timedelta("30min"), pd.Timedelta("1D")):
+        raise ValueError(f"time step {step}: submissions are half-hourly or daily")
+    axis = days if step == pd.Timedelta("1D") else pd.date_range(days[0], periods=48 * len(days), freq="30min")
+    x = ds[v].sel(site=site).reindex(time=axis).values.astype(float)
+    return x if step == pd.Timedelta("1D") else x.reshape(-1, 48)
+
+
+def score_site(args) -> list[dict]:
+    towers, model, site, held, groups, splits = args
+    t, ds = xr.open_zarr(towers, chunks=None).sel(site=site), xr.open_zarr(model, chunks=None)
+    train, test = years(splits, t.time.values)
+    if held:
+        todo = {"new_place": train, "both": test}
+    else:
+        seen = any(np.isfinite(window(t[v], train)).any() for v in UNITS) if (t.dt_native_year.sel(year=train) > 0).any() else False
+        todo = {"new_time" if seen else "no_record": test}
+    rows = []
+    for g, y in todo.items():
+        if g in groups:
+            days = pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")
+            obs = {v: window(t[v], y) for v in UNITS}
+            mod = {v: model_window(ds, v, site, days) for v in UNITS if v in ds}
+            try:
+                r = score_window(obs, mod, window(t.SW_IN_POT, y), t.dt_native_year, days)
+            except ValueError as e:
+                raise ValueError(f"{site} {g} {e}") from e
+            rows += [{"site": site, "group": g, **x} for x in r]
+    return rows
+
+
+def pool():
+    return ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1)), mp_context=get_context("spawn"))
+
+
+def summary(rows: pd.DataFrame) -> pd.DataFrame:
+    """Median, quartiles and number of sites per group, variable and score."""
+    x = rows.melt(["site", "group", "variable"], var_name="score").dropna(subset="value")
+    return x.groupby(["group", "variable", "score"]).value.describe()[["count", "25%", "50%", "75%"]].reset_index()
+
+
+def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) -> pd.DataFrame:
+    s, ds = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model)
+    if not any(v in ds for v in UNITS):
+        raise ValueError(f"{model}: none of {list(UNITS)}")
+    for v in ds.data_vars:
+        if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
+            raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
+    jobs = [(towers, model, x, x in s["test_space"], groups, s) for x in pd.read_csv(sites).site]
+    with pool() as ex:
+        rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    rows.to_csv(out / "sites.csv", index=False, float_format="%.6g")
+    r = summary(rows)
+    r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
+    (out / "run.json").write_text(json.dumps({"model": str(model), "towers": str(towers), "groups": list(groups), "git_sha": bt._git_sha()}))
+    return r
+
+
+def both_halves(x, native) -> np.ndarray:
+    """Hourly days: the hour's value in both of its half-hours."""
+    x = x.copy()
+    hourly = native[:, 0] & ~native[:, 1]
+    x[hourly, 1::2] = x[hourly, ::2]
+    return x
+
+
+def bin_fits(o, days) -> np.ndarray:
+    """(48, 5) harmonic coefficients per half-hour of the day; NaN where the values are too few or miss a season."""
+    ok, x = np.isfinite(o).astype(float), harmonics(days)
+    months = (ok.T @ (days.month.values[:, None] == np.arange(1, 13)) > 0).sum(1)
+    good, c = (ok.sum(0) >= MIN_DAYS) & (months >= MIN_MONTHS), np.full((48, 5), np.nan)
+    a, b = np.einsum("db,di,dj->bij", ok, x, x), np.einsum("db,di->bi", np.nan_to_num(o), x)
+    c[good] = np.linalg.solve(a[good], b[good][..., None])[..., 0]
+    return c
+
+
+def south(c, lat) -> np.ndarray:
+    """Shift coefficients (..., 5) by half a year where lat < 0: the annual terms change sign."""
+    return np.where((np.asarray(lat) < 0)[..., None, None], c * np.array([1, -1, -1, 1, 1]), c)
+
+
+def class_fits(fits, igbp, lat) -> dict[str, np.ndarray]:
+    """Vegetation class -> (48, 5) mean of the site fits (site, 48, 5) in northern phase; "" and small classes: all sites."""
+    f, igbp = south(fits, lat), np.asarray(igbp)
+
+    def mean(x):
+        n = np.isfinite(x).sum(0)
+        return np.where(n > 0, np.nansum(x, 0) / np.maximum(n, 1), np.nan), n
+    every, _ = mean(f)
+    if not np.isfinite(every).all():
+        raise ValueError("a half-hour without any fitted training site")
+    out = {"": every}
+    for c in set(igbp) - {""}:
+        m, n = mean(f[igbp == c])
+        out[c] = np.where(n >= MIN_CLASS, m, every)
+    return out
+
+
+def persist(o, fallback) -> np.ndarray:
+    """(day, 48): the value of the same half-hour on the last EARLIER day that has one, at most MAX_AGE days back."""
+    d = np.arange(len(o))[:, None]
+    last = np.maximum.accumulate(np.where(np.isfinite(o), d, -MAX_AGE - 1), 0)
+    prev = np.vstack([np.full((1, o.shape[1]), -MAX_AGE - 1), last[:-1]])
+    return np.where(d - prev <= MAX_AGE, np.take_along_axis(o, np.maximum(prev, 0), 0), fallback)
+
+
+def fit_site(args) -> np.ndarray:
+    """(variable, 48, 5) own fits on the training years; all NaN at held-out sites, whose values are never read."""
+    towers, site, held, train = args
+    if held:
+        return np.full((len(UNITS), 48, 5), np.nan)
+    t = xr.open_zarr(towers, chunks=None).sel(site=site)
+    days = pd.date_range(f"{train[0]}-01-01", f"{train[-1]}-12-31")
+    native = native_steps(t.dt_native_year, days)
+    return np.stack([bin_fits(both_halves(window(t[v], train), native), days) for v in UNITS])
+
+
+def predict_site(args) -> None:
+    towers, out, i, site, held, coef, days = args
+    t, x = xr.open_zarr(towers, chunks=None).sel(site=site), harmonics(days)
+    native, y = native_steps(t.dt_native_year, days), [days[0].year, days[-1].year]
+    clim, pers = (zarr.open_group(out / f"{k}.zarr", mode="r+") for k in ("climatology", "persistence"))
+    for v, c in zip(UNITS, coef):
+        p = x @ c.T
+        clim[v][i] = p.ravel().astype(np.float32)
+        if not held:
+            pers[v][i] = persist(both_halves(window(t[v], y), native), p).ravel().astype(np.float32)
+
+
+def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
+    s, t, out = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(towers), pathlib.Path(out)
+    listed = pd.read_csv(sites)  # its latitudes are complete, the store's are not
+    names, lat = listed.site.values.astype(str), listed.lat.values
+    igbp, held = t.igbp.sel(site=names).values.astype(str), np.isin(names, s["test_space"])
+    train, test = years(s, t.time.values)
+    days = pd.date_range(f"{train[0]}-01-01", f"{test[-1]}-12-31")
+    with pool() as ex:
+        own = np.stack(list(ex.map(fit_site, [(towers, x, h, train) for x, h in zip(names, held)])))  # site, variable, 48, 5
+        coef = own.copy()
+        for j in range(len(UNITS)):
+            c = class_fits(own[:, j], igbp, lat)
+            other = south(np.stack([c.get(k, c[""]) for k in igbp]), lat)
+            coef[:, j] = np.where(np.isfinite(own[:, j]), own[:, j], other)
+        for k in ("climatology", "persistence"):
+            time = pd.date_range(days[0], periods=48 * len(days), freq="30min")
+            ds = xr.Dataset(coords={"site": names, "time": time}, attrs={
+                "title": f"LandBench tower baseline: {k}", "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), "towers": str(towers)})
+            ds.to_zarr(out / f"{k}.zarr", mode="w-", consolidated=False)
+            g = zarr.open_group(out / f"{k}.zarr")
+            for v, u in UNITS.items():
+                g.create_array(v, shape=(len(names), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan,
+                               dimension_names=("site", "time"), attributes={"units": u})
+        list(ex.map(predict_site, [(towers, out, i, x, h, coef[i], days) for i, (x, h) in enumerate(zip(names, held))]))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("baselines").add_argument("--out", required=True)
+    q = sub.add_parser("score")
+    q.add_argument("model")
+    q.add_argument("--out", required=True)
+    q.add_argument("--groups", nargs="+", choices=GROUPS, default=GROUPS)
+    a = p.parse_args(argv)
+    if a.cmd == "baselines":
+        baselines(a.out)
+    else:
+        r = score(a.model, a.out, a.groups)
+        r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]
+        print(r.pivot(index=["variable", "score"], columns="group", values="value").to_string())
+
+
+if __name__ == "__main__":
+    main()
