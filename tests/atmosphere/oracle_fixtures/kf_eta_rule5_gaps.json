@@ -103511,10 +103511,10 @@
 "cbh_splice_width_kft": 0.1
 },
 "x64": true,
-"generated_at_commit": "7877bd8bfc20f06cf1948ee50943648d7edaa445",
+"generated_at_commit": "d9bc9e3687e346724906c9eb9b71d279c55376f9",
 "metric": "signed host column energy residual W/m2",
-"core_sha256": "b5098a00316c3e7a5fc5b9edccfa5759c935304fcdcba3590968af65f7bd8a45",
-"probe_sha256": "1d2af4c6ac9021b27a23a3d0451e45e57018e2e45a15f5da0426ab2c52354dc5",
+"core_sha256": "6ca0270c9155f1fc631f68634eb38bf69e0f54e97cce9aa05a05cea3138d3bf4",
+"probe_sha256": "922079205c2eb072f9ddb7b8bc5498b3736c5b158158443122bd410b02817c9b",
 "fixture_modes": [
 "hard",
 "previous",
