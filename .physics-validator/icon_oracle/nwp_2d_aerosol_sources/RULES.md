@@ -427,7 +427,7 @@ UNASKED: none.
 | F7 | `--sites` fails unless the module has exactly the 14 recorded MAX / MIN calls, 11 of them observable, and a test runs it (B: prints only) | A | A | A | A |
 | F8 | three additions to the tests: snow factor 0 at exactly 5 cm; NaN humidity on the last level; derivatives by wind and density with NaN, 1, -9.99e33 outside the masks (B: change) | A | A | A | A |
 | F9 | the derivative 1e-10 of the band width inside and outside each edge differs by less than 1e-3 of the largest slope inside the band, 26 planted columns (B: other step or tolerance) | A | A | A | A |
-| F10 | `--sites` compares the 14 call sites with a list (function, kind, observable) and finds other calls of a MAX, MIN or clip in the module's text (B: other) | A, then B | A, and name more functions | B: in the syntax tree, a text search can miss or invent a call | B; with GLM's names |
+| F10 | `--sites` compares the 14 call sites with a list (function, kind, observable) and finds every other call of a MAX, MIN or clip by a search of the module's text (B: other) | A, then B | A, and name more functions | B: in the syntax tree, a text search can miss or invent a call | B: the syntax tree; with GLM's names |
 | F11 | the hard limit keeps ICON's formula, whose derivative by density is NaN at calm over a dry bare tile; the docstring says that it is not meant for derivatives (B: guard the power at width 0 too) | A | A | A | A |
 
 UNASKED: none.
@@ -506,6 +506,16 @@ Round 3 on `b8681dee16`: codex SHIP (job 11944088), GLM SHIP (request reviewD3_1
 | the tool's text on `--jit` says that every scalar is traced; the gap script calls the signed relative gap "the same difference" | codex | both corrected |
 | the module docstring does not name soil ice among the NaN inputs | GLM | added |
 
+Round 4 on `627238f117`, the difference since round 3 only: codex SHIP (job 11944875), GLM FIX (request reviewD4_1).
+
+| finding | by | settled |
+|---|---|---|
+| 26 more tests than before (281 to 307), but none in the difference shown | GLM | refuted: they came with `b8681dee16`, the head of round 3, whose difference GLM had (vote F9); 281 is the count of `ec2cb5ee21`, which this file still quoted at that head. On `b8681dee16` too 307 passed (job 11944075) |
+| the planted `jnp.amax (...)` may be an older planted `jnp.maximum` | GLM | refuted: `break_smooth.py` was changed before job 11944702 and plants `jnp.amax (jnp.stack([...]), axis=0)`; the test of the sites fails on it |
+| the row of F10 does not say what was chosen | GLM | reworded |
+| F11 speaks of a sentence of the docstring that is not in the difference | GLM | refuted: it came with `b8681dee16` ("It is for comparisons, not for derivatives") |
+| the site count leaves out the bodies of `_max` and `_min`, so a clip added there would escape | codex | open remark, no change: the two one-line functions hold nothing else today |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -515,7 +525,7 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
 on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage C done (smooth default). Stage D, three rounds of review done and settled (above). All jobs below ran on `5119ba4f5f`; later commits change this file only.
+Stage C done (smooth default). Stage D, four rounds of review done and settled (above). All jobs below ran on `5119ba4f5f`; later commits change this file only.
 
 | job (log in the log directory) | what it did | decisive log line |
 |---|---|---|
