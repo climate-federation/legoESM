@@ -1,7 +1,8 @@
 """LandBench soil moisture target: ESA-CCI COMBINED v09.2 (daily, 0.25 deg, not gap-filled) on the ERA5 land cells.
 
-Product cells are shifted by half a cell, so every ERA5 cell touches four of them: area-weighted mean of the valid ones, kept
-where they cover at least MIN_COVER of the cell (vote 2:1; GLM preferred the product's own grid).  Valid = a value whose flag
+Product cells are shifted by half a cell, so every ERA5 cell touches four of them (two at a pole): area-weighted mean of the
+valid ones, kept where at least half of them are valid (vote 2:1; GLM preferred the product's own grid).  Half is counted in
+product cells: by area the two poleward ones are 49.9 % and would never be enough.  Valid = a value whose flag
 is 0.  The only other flag that comes with a value is 64, "barren ground advisory" (2.6 % of the values on 32 days of 2010 and 2018): left out, because
 retrievals over dry bare ground are unreliable.
 Store: sm (time, cell) [m3 m-3], NaN = no measurement; cover (time, cell) [per cent of the cell with valid product cells].
@@ -28,7 +29,6 @@ CELLS = f"{ROOT}/raw/era5_land_hourly.zarr"
 STORE = f"{ROOT}/targets/soil_moisture_cci.zarr"
 PERIOD = ("2000-01-01", "2023-12-31")
 NAME = "ESACCI-SOILMOISTURE-L3S-SSMV-COMBINED-{:%Y%m%d}000000-fv09.2.nc"
-MIN_COVER = 0.5
 LAT, LON = 89.875 - 0.25 * np.arange(720), -179.875 + 0.25 * np.arange(1440)
 ERA5_LAT, ERA5_LON = 90 - 0.25 * np.arange(721), 0.25 * np.arange(1440)
 
@@ -49,25 +49,28 @@ def read_day(day, raw=RAW) -> np.ndarray:
             raise ValueError(f"{path}: not the expected grid or units")
         if str(netCDF4.num2date(t[0], t.units, t.calendar))[:10] != f"{day:%Y-%m-%d}":
             raise ValueError(f"{path}: time stamp is not {day.date()}")
-        x, flag = np.ma.filled(s[0].astype(np.float64), np.nan), np.ma.filled(d["flag"][0], -1)
-    if np.nanmin(x, initial=0) < 0 or np.nanmax(x, initial=0) > 1:
-        raise ValueError(f"{path}: soil moisture outside 0 .. 1")
+        d.set_auto_mask(False)  # it would turn values outside valid_range into gaps
+        x, flag = s[0].astype(np.float64), d["flag"][0]
+        x[x == s._FillValue] = np.nan
+    if not (np.isfinite(x) & (flag == 0)).any() or np.nanmin(x) < 0 or np.nanmax(x) > 1:
+        raise ValueError(f"{path}: no valid value at all, or soil moisture outside 0 .. 1")
     return np.where(flag == 0, x, np.nan).ravel()
 
 
 def to_cells(x, idx, w) -> tuple[np.ndarray, np.ndarray]:
-    """(mean over the valid product cells, their share of the cell); NaN below MIN_COVER."""
+    """(mean over the valid product cells, their share of the cell); NaN if fewer than half are valid."""
     v = x[idx]
     ok = np.isfinite(v)
     cover = np.where(ok, w, 0).sum(1)
-    enough = cover >= MIN_COVER - 1e-6  # weights are single precision
+    enough = 2 * (ok & (w > 0)).sum(1) >= (w > 0).sum(1)
     return np.where(enough, (np.where(ok, v, 0) * w).sum(1) / np.where(enough, cover, 1), np.nan), cover
 
 
 def init(store) -> None:
     e = zarr.open_group(CELLS, mode="r")
     pathlib.Path(store).parent.mkdir(exist_ok=True)
-    attrs = {"title": "LandBench soil moisture target", "source": "ESA-CCI soil moisture COMBINED v09.2, flag 0 only", "min_cover": MIN_COVER}
+    attrs = {"title": "LandBench soil moisture target", "source": "ESA-CCI soil moisture COMBINED v09.2, flag 0 only",
+             "rule": "area-weighted mean of the valid product cells, at least half of those the cell touches"}
     if not ed.publish_store(store, pd.date_range(*PERIOD), {k: e[k][:] for k in ("lat", "lon", "cell_index")}, attrs, {
             "sm": ("float32", np.nan, {"units": "m3 m-3", "long_name": "surface soil moisture"}),
             "cover": ("uint8", 0, {"units": "%", "long_name": "share of the cell with valid product cells"})}):
@@ -79,6 +82,7 @@ def run_year(store, year) -> None:
     idx, w = weights(g["cell_index"][:])
     at = ed.store_times(g)
     for i in np.flatnonzero(at.year == year):  # one file at a time: netCDF4 is not thread-safe
+        g["day_status"][i] = 0  # a run that dies here leaves the day unwritten
         sm, cover = to_cells(read_day(at[i]), idx, w)
         g["sm"][i], g["cover"][i] = sm.astype(np.float32), np.round(100 * cover).astype(np.uint8)
         g["day_status"][i] = 1
@@ -86,30 +90,35 @@ def run_year(store, year) -> None:
 
 
 def check(store, n_days=12, n_cells=300, seed=0) -> None:
-    """Every day is written; random cells against a mean over the four product cells written out by hand."""
+    """Every day is there and written; random cells (value and cover) against the four product cells written out by hand."""
     g, rng = zarr.open_group(store, mode="r"), np.random.default_rng(seed)
-    at, lat, lon = ed.store_times(g), g["lat"][:], g["lon"][:]
+    at, lat, lon = ed.store_times(g), g["lat"][:].astype(float), g["lon"][:].astype(float)
+    if not at.equals(pd.date_range(*PERIOD)):
+        raise RuntimeError("the days are not those of PERIOD")
     if not (g["day_status"][:] == 1).all():
         raise RuntimeError(f"{int((g['day_status'][:] != 1).sum())} days not written")
-    worst = n = empty = 0
+    n = empty = 0
     for i in np.sort(rng.choice(len(at), n_days, replace=False)):
         x, sm = read_day(at[i]).reshape(720, 1440), g["sm"][int(i)]
+        share = g["cover"][int(i)]
         for c in np.r_[rng.choice(np.flatnonzero(np.isfinite(sm)), n_cells), rng.choice(len(lat), n_cells)]:
             num = den = area = 0.0
+            valid = touched = 0
             for north in (1, 0):  # the half of the cell north and south of its centre
-                a = abs(np.sin(np.deg2rad(lat[c])) - np.sin(np.deg2rad(lat[c] + (0.125 if north else -0.125))))
                 row = int(round((90 - lat[c]) * 4)) - north
+                if not 0 <= row < 720:
+                    continue  # beyond the pole
+                a = abs(np.sin(np.deg2rad(lat[c])) - np.sin(np.deg2rad(lat[c] + (0.125 if north else -0.125))))
                 for col in (int(round((lon[c] + 180) * 4)) - 1, int(round((lon[c] + 180) * 4))):
-                    v = x[row, col % 1440] if 0 <= row < 720 else np.nan
-                    area += a
+                    v = x[row, col % 1440]
+                    area, touched = area + a, touched + 1
                     if np.isfinite(v):
-                        num, den = num + a * v, den + a
-            want = num / den if den >= MIN_COVER * area * (1 - 1e-6) else np.nan
-            if np.isnan(want) != np.isnan(sm[c]):
-                raise RuntimeError(f"{at[i].date()} cell {c}: {sm[c]} in the store, {want} by hand")
+                        num, den, valid = num + a * v, den + a, valid + 1
+            want = num / den if 2 * valid >= touched else np.nan
+            if not np.isclose(sm[c], want, rtol=0, atol=1e-6, equal_nan=True) or abs(share[c] - 100 * den / area) > 0.51:
+                raise RuntimeError(f"{at[i].date()} cell {c}: {sm[c]}, cover {share[c]} in the store; {want}, {100 * den / area} by hand")
             n, empty = n + 1, empty + int(np.isnan(want))
-            worst = max(worst, 0 if np.isnan(want) else abs(sm[c] - want))
-    print(f"check: {n} cell-days ({empty} without a value), largest difference {worst:.1e} m3 m-3")
+    print(f"check: {n} cell-days agree within 1e-6 m3 m-3 ({empty} without a value)")
 
 
 def main(argv=None) -> None:

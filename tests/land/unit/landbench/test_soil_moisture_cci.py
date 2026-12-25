@@ -24,7 +24,7 @@ def write(raw, day, x, flag, stamp=None, units="m3 m-3"):
             d.createVariable(n, "f8", (n,))[:] = v
         d["time"].units, d["time"].calendar = f"days since {(stamp or day):%Y-%m-%d}", "standard"
         v = d.createVariable("sm", "f4", ("time", "lat", "lon"), fill_value=-9999.0)
-        v.units = units
+        v.units, v.valid_range = units, np.array([0, 1], "f4")
         v[:] = np.ma.masked_invalid(x)[None]
         d.createVariable("flag", "i2", ("time", "lat", "lon"), fill_value=-9999)[:] = flag[None]
 
@@ -43,6 +43,15 @@ def test_mean_of_the_four_product_cells():
     np.testing.assert_allclose(v[:2], [(199 * north + 200 * (1 - north) + col[0]) / 1000, (359.5 + col[1]) / 1000], rtol=1e-6)
     np.testing.assert_allclose(v[2], (359.5 + (1439 + 0) / 2 / 1440) / 1000, rtol=1e-6)  # 180E: last and first column
     np.testing.assert_allclose(cover, 1, atol=1e-6)
+
+
+def test_poleward_half_counts_as_half():
+    idx, w = sm.weights(np.array([200 * 1440, 520 * 1440, 0]))  # 40N, 40S, the pole (touches two product cells)
+    for rows, keep in (((199,), [True, False, False]), ((200,), [True, False, False]), ((519,), [False, True, False]), ((520,), [False, True, False]), ((0,), [False, False, True])):
+        y = np.full((720, 1440), np.nan)
+        y[list(rows)] = 0.2
+        v, cover = sm.to_cells(y.ravel(), idx, w)
+        assert np.isfinite(v).tolist() == keep and np.allclose(v[keep], 0.2) and np.allclose(cover[keep], 1 if rows == (0,) else 0.5, atol=2e-3)
 
 
 def test_half_of_the_cell_must_be_valid():
@@ -82,15 +91,27 @@ def test_build_and_check(tmp_path, monkeypatch):
     assert np.isfinite(g["sm"][:]).tolist() == [[True, False, True, True], [True, True, True, True]]
     assert g["cover"][:].tolist() == [[100, 0, 50, 100], [100, 100, 50, 100]]
     np.testing.assert_allclose(g["sm"][1, 1], 0.1 + (359.5 + 719.5 / 1440) / 1000, rtol=1e-5)
-    sm.check(store, n_days=2, n_cells=4)
-    zarr.open_group(store, mode="r+")["sm"][1, 1] = np.nan
-    with pytest.raises(RuntimeError, match="by hand"):
-        sm.check(store, n_days=2, n_cells=40)
+    sm.check(store, n_days=2, n_cells=40)
+    g = zarr.open_group(store, mode="r+")
+    for name, wrong in (("sm", np.nan), ("sm", g["sm"][1, 1] + 1e-5), ("cover", 98)):
+        right = g[name][1, 1]
+        g[name][1, 1] = wrong
+        with pytest.raises(RuntimeError, match="by hand"):
+            sm.check(store, n_days=2, n_cells=40)
+        g[name][1, 1] = right
+    monkeypatch.setattr(sm, "PERIOD", (str(days[0].date()), str((days[1] + pd.Timedelta(days=1)).date())))
+    with pytest.raises(RuntimeError, match="not those of PERIOD"):
+        sm.check(store)
+    write(tmp_path / "raw", days[1], x * np.nan, flag)  # a rewrite that dies leaves the day unwritten
+    with pytest.raises(ValueError, match="no valid value"):
+        sm.run_year(store, 2010)
+    assert g["day_status"][:].tolist() == [1, 0]
 
 
 def test_wrong_files_raise(tmp_path):
     x, flag = field()
-    for kw, y, match in (({"stamp": DAY + pd.Timedelta(days=1)}, x, "time stamp"), ({"units": "%"}, x, "units"), ({}, x + 0.5, "outside 0 .. 1")):
+    for kw, y, match in (({"stamp": DAY + pd.Timedelta(days=1)}, x, "time stamp"), ({"units": "%"}, x, "units"), ({}, x + 0.5, "outside 0 .. 1"),
+                         ({}, x - 0.1, "outside 0 .. 1"), ({}, x * np.nan, "no valid value")):
         write(tmp_path, DAY, y, flag, **kw)
         with pytest.raises(ValueError, match=match):
             sm.read_day(DAY, tmp_path)
