@@ -20,20 +20,57 @@ to step: the cloud number per m2 and the ensemble mass flux. In every step
 Cells that are not deep keep their ensemble unchanged (apart from the clips), although ICON's
 comment promises a decay.
 
-HARD FORM ONLY. This is ICON's arithmetic and evaluation order, bitwise equal to the compiled
-routines on the banked fixtures when ``exp`` / ``log`` are glibc's and XLA runs with
+THE DEFAULT IS DIFFERENTIABLE. ICON draws whole numbers of clouds, so in one draw nothing depends
+smoothly on the expected number. Here a count n + r rises smoothly from n to n + 1 around ICON's
+jump (:func:`icon_poisson`), and n + r clouds stand for the mean of ICON's results for n clouds
+(weight 1 - r) and for n + 1 clouds (weight r). This holds for the births, for the deaths and for
+the clouds that are in the cell, at the same flux per cloud. ICON's tests on numbers of clouds
+("fewer than 0.9 is none", the cap at 5120 random numbers, counts below zero) are therefore only
+made at whole numbers. From a whole number of clouds and with a bulk flux above 0, one step
+averaged over the two random numbers that decide the counts is ICON's expected step, and its
+derivative is that of ICON's expected step: for every ``count_width``, and up to the smooth clip of
+the flux.
+
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
+``config._replace(**ICON_NWP_STOCH_DEEP_SDE_HARD_LIMIT)`` is ICON, see HARD FORM. Largest
+differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.json):
+
+* ``count_width`` = 1. One draw: births and deaths up to 0.5 clouds from ICON's, the cloud number
+  up to 0.93, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
+  of a count is lower, by 11 % for expected counts far below 1 and by 0.1 % at 100. With the state
+  fed back (4000 cells, 800 steps of 600 s, 0.1 to 2.5 expected clouds per cell) the mean cloud
+  number and the mean flux are within 0.6 % of ICON's and the standard deviation of the flux is 8
+  to 10 % lower.
+* Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it removes the
+  flux of less than 0.9 clouds and does not count less than 0.1; the default keeps and counts them.
+  A cell with x < 1 clouds is an empty one with the weight 1 - x, whose deaths are drawn from the
+  bulk flux.
+* At a whole number of clouds the result is continuous, but its derivative with respect to the
+  cloud number is the slope towards the next or the previous cloud (round-off decides).
+* ``comparison_rel_width`` = 0.01: the flux of less than 0.01 clouds fades to 0 with their number.
+* ``positive_part_rel_width`` = 0.01: a flux below 0.01 of a mean cloud's is up to 0.0015 of it
+  lower, a number below 0.01 clouds in a cell that is not deep up to 0.0015 lower.
+* ``limiter_rel_width`` = 0.01: mean flux per cloud 0.25 % lower where the expected ensemble has
+  1e-10 clouds.
+
+The derivative with respect to an expected count has the mean 1, but it comes from the draws that
+fall into a step: at an expected count of 0.01 from one draw in 100 (rms 12), at 3 from 78 % (rms
+1.4). Without a bulk flux it is 0 in every draw.
+
+HARD FORM. With every width 0 this is ICON's arithmetic and evaluation order, bitwise equal to the
+compiled routines on the banked fixtures when ``exp`` / ``log`` are glibc's and XLA runs with
 ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``. One exception: XLA on x86 reads
 subnormal numbers as 0, so in a cell with less than 0.9 clouds a flux below 2.2e-308 counts as "no
-clouds yet", which changes the expected (and possibly the drawn) deaths. The counts are constants
-for the gradient.
+clouds yet", which changes the expected (and possibly the drawn) deaths. The counts are then
+constants for the gradient.
 
 RANDOM NUMBERS. The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k
-- 1]`` = ICON's ``rn_u(k)``: k = 1 decides the births, k = 50 the deaths, k = 101, 102, ... are
-the mass fluxes of the new clouds, then of the dying ones (after the cap the number of births can
-be negative; the dying clouds then start before 101, as in ICON). Every element must hold a
-number, also those that are not used. ICON's own stream for an integer seed per cell is
-``icon_minstd_uniform(icon_minstd_state(seed))[1]``; any other source of uniform numbers can be
-used.
+- 1]`` = ICON's ``rn_u(k)``: k = 1 decides the births, k = 50 the deaths, k = 101, 102, ... are the
+mass fluxes of the new clouds, then of the dying ones (after the cap the number of births can be
+negative; the dying clouds then start before 101, as in ICON). Every element must hold a number,
+also those that are not used; they are constants for the gradient. ICON's own stream for an integer
+seed per cell is ``icon_minstd_uniform(icon_minstd_state(seed))[1]``; any other source of uniform
+numbers can be used.
 
 DOUBLE PRECISION. The generator needs integers up to 1e14 and the Poisson table starts at
 exp(-300), so both, and the scheme, compute in float64 and refuse to run without
@@ -62,9 +99,9 @@ from legoesm.core.smooth import (
 
 __physics_contract__ = {
     "summary": (
-        "ICON's stochastic closure for deep convection (Plant-Craig cloud ensemble, SDE form): random "
-        "births, deaths and mass fluxes of single clouds perturb the bulk cloud-base mass flux; with "
-        "ICON's MINSTD random numbers and Poisson draw"
+        "ICON's stochastic closure for deep convection (Plant-Craig cloud ensemble, SDE form): "
+        "random births, deaths and mass fluxes of single clouds perturb the bulk cloud-base mass "
+        "flux; with ICON's MINSTD random numbers and Poisson draw"
     ),
     "inputs": {
         "mass_flux_bulk": "kg/m^2/s", "ktype": "1 (convection type, 1 = deep)", "cell_area": "m^2",
@@ -89,9 +126,9 @@ __physics_contract__ = {
         "mo_random_util.f90; Plant and Craig (2008); Machulskaya and Seifert (2019)"
     ),
     "idealized_test": (
-        "averaged over the uniform numbers the count has the mean of its Poisson distribution and a "
-        "derivative of 1 with respect to it (tests/atmosphere/test_icon_stoch_deep_smooth.py); every "
-        "width 0: bitwise ICON on the banked cells (test_icon_stoch_deep_oracle.py)"
+        "averaged over the uniform numbers the count has the mean of its Poisson distribution and "
+        "a derivative of 1 with respect to it (tests/atmosphere/test_icon_stoch_deep_smooth.py); "
+        "every width 0: bitwise ICON on the banked cells (test_icon_stoch_deep_oracle.py)"
     ),
 }
 
@@ -125,7 +162,7 @@ _TABLE_FACTOR = 20.0                   # ICON's table has INT(20 (mean + 1)) ele
 _INT4_LIMIT = 2.0 ** 31                # first number a 4-byte integer cannot hold (G1, G5)
 _LOG_P_START = -300.0                  # the table starts at the first count with log(p) >= -300
 _P_END = 1.0e-16                       # and ends behind the maximum where p is below this
-_STEP_MIN_REL_WIDTH = 0.01             # [-] smooth form: rounds min(P(n), P(n+1)) where they are equal
+_STEP_MIN_REL_WIDTH = 0.01             # [-] smooth form: rounds min(P(n), P(n+1)) near equality
 # --- ensemble (mo_stoch_deep.f90) ---
 _K_BIRTHS, _K_DEATHS, _K_FLUX = 1, 50, 100   # rn_u(1), rn_u(50), fluxes from rn_u(101) (:170-178)
 _CAP_OFFSET = 50.0                     # [-] idx*.5 of the cap (:215-216)
@@ -143,8 +180,8 @@ class IconStochDeepConfig(NamedTuple):
     mean_cloud_mass_flux: float = 2.0e7    # [kg/s] mean mass flux of a new cloud (deep_mean_mf)
     mean_cloud_lifetime_s: float = 2700.0  # [s] mean cloud lifetime (deep_mean_tau)
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
-    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of the
-    #                                        smaller of P(n), P(n + 1); at most 1
+    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
+    #                                        the smaller of P(n), P(n + 1); at most 1
     comparison_rel_width: float = 0.01     # no cloud left, 0.1 clouds: C1 step over width clouds
     limiter_rel_width: float = 0.01        # floor of the clouds in the mean flux per cloud: C1 band
     #                                        width*(|a| + |b|)
@@ -239,9 +276,9 @@ def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
 
 
 def _poisson_one(mean, u):
-    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function and
-    bisects it; it never decreases, so walking up to the first element above ``u`` gives the same
-    count."""
+    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function
+    and bisects it; it never decreases, so walking up to the first element above ``u`` gives the
+    same count."""
     i, log_p = jax.lax.while_loop(                                 # T4, T5: 0 steps for mean <= 300
         lambda c: c[1] < _LOG_P_START,
         lambda c: (c[0] + 1.0, _log(mean / (c[0] + 1.0)) + c[1]), (0.0, -mean))
@@ -278,8 +315,8 @@ def _count_and_table_jvp(primals, tangents):
 
 def _smooth_count(mean, u, width):
     """The staircase of ICON's count over ``u`` with C2 steps of the width ``w = width * min(P(n),
-    P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a step
-    adds below the jump it takes away above it."""
+    P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a
+    step adds below the jump it takes away above it."""
     i, limit, p = _count_and_table(mean, u)
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
@@ -350,10 +387,10 @@ def _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy):
 
 
 def _between_whole_counts(births, deaths, log_u, result):
-    """Births and deaths between whole numbers: the mean of ICON's results for n and for n + 1 clouds
-    with the weights 1 - r and r.  ``result(births, deaths, born, died)`` gets whole counts after the
-    cap and the sums of -log(1 - u) over the born and over the dying clouds, and returns the
-    quantities to be averaged; they come back stacked on the last axis."""
+    """Births and deaths between whole numbers: the mean of ICON's results for n and for n + 1
+    clouds with the weights 1 - r and r.  ``result(births, deaths, born, died)`` gets whole counts
+    after the cap and the sums of -log(1 - u) over the born and over the dying clouds, and returns
+    the quantities to be averaged; they come back stacked on the last axis."""
     n_u = log_u.shape[-1]
     total = jnp.concatenate([jnp.zeros_like(log_u[..., :1]), jnp.cumsum(-log_u, axis=-1)], axis=-1)
 
@@ -381,7 +418,8 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
     at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
     would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
-    overflow (G5), gives NaN."""
+    overflow (G5), gives NaN, at ``count_width`` > 0 also one with 2**31 - 1 clouds or more.  The
+    widths of ``config`` are static numbers; its two closure constants may be traced."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1] if jnp.ndim(u) else 0
     if not _K_MIN <= n_u <= N_STREAMS:
@@ -415,14 +453,14 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
         some = sw.gt("comparison_rel_width", ~(number <= none), number - none, rdxy)
         return number, if_(some, sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)
 
-    # births (:119-121, :171), deaths (:177), cap (:207-219), flux of each cloud (:226-245), number of
-    # clouds (:249; T13)
+    # births (:119-121, :171), deaths (:177), cap (:207-219), flux of each cloud (:226-245), number
+    # of clouds (:249; T13)
     birth_mean = jnp.where(deep, mfb * area / (mean_mf * tau) * dt, 0.0)
     births = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1], w)
     log_u = _log(1.0 - u)
     if w == 0:
         death_mean, mean_m = dying(number, flux)
-        deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1])
+        deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1], w)
         births, deaths = _capped(births, deaths, n_u)
         flux, mf_new, mf_die = _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy)
         change = _float(births - deaths) * rdxy

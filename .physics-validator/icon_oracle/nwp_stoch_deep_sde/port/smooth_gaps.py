@@ -32,35 +32,38 @@ def load(directory):
     return {k: (z[k], tuple(meta["cases"][k]["params"]), part) for k, part in zip(names, parts, strict=True)}
 
 
-def outputs(z, params, u, widths):
-    """State and diagnostics in clouds per cell and in units of a mean new cloud (flux ``params[0]`` / area, ``params[0]``)."""
-    config = sd.IconStochDeepConfig(*params, **widths)
-    o = jax.jit(lambda *a: sd.icon_deep_stoch_sde(*a, config))(
-        z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, z["in_ptsphy"])
-    o, area = jax.tree.map(np.asarray, o), z["in_cell_area"]
-    return dict(zip(OUTPUTS, (o.cloud_number * area, o.cloud_mass_flux * area / params[0], o.cell_clouds, o.births, o.deaths,
-                              o.mean_flux_per_cloud / params[0]), strict=True))
+INPUTS = ("in_mfb", "in_ktype", "in_cell_area", "in_pclnum", "in_pclmf", "in_ptsphy")
 
 
-def all_outputs(cases, widths):
-    """``{case: outputs}``; the cases with the same closure constants go through one call (one compilation)."""
-    out = {}
-    for params in dict.fromkeys(p for _, p, _ in cases.values()):
+def groups(cases):
+    """The cases with the same closure constants behind one another, for one call (one compilation) each: ``(names, number of
+    cells, constants, arrays INPUTS, uniform numbers)``."""
+    for params in dict.fromkeys(c[1] for c in cases.values()):
         names = [k for k, c in cases.items() if c[1] == params]
         size = [cases[k][0]["in_mfb"].size for k in names]
-        z = {key: np.concatenate([np.broadcast_to(cases[k][0][key], n) for k, n in zip(names, size, strict=True)])
-             for key in ("in_mfb", "in_ktype", "in_cell_area", "in_pclnum", "in_pclmf", "in_ptsphy")}
-        o = outputs(z, params, np.concatenate([cases[k][2] for k in names]), widths)
-        split = {key: np.split(x, np.cumsum(size)[:-1]) for key, x in o.items()}
-        out.update({k: {key: split[key][i] for key in OUTPUTS} for i, k in enumerate(names)})
+        z = [np.concatenate([np.broadcast_to(cases[k][0][key], n) for k, n in zip(names, size, strict=True)]) for key in INPUTS]
+        yield names, size, params, z, np.concatenate([cases[k][2] for k in names])
+
+
+def outputs(cases, widths):
+    """``{case: {output: cells}}``: state and diagnostics in clouds per cell and in units of a mean new cloud (mass flux
+    ``params[0]``, or ``params[0]`` / area)."""
+    out = {}
+    for names, size, params, (bulk, ktype, area, number, flux, dt), u in groups(cases):
+        config = sd.IconStochDeepConfig(*params, **widths)
+        o = jax.jit(lambda *a, c=config: sd.icon_deep_stoch_sde(*a, c))(bulk, ktype, area, number, flux, u, dt)
+        o = jax.tree.map(np.asarray, o)
+        both = (o.cloud_number * area, o.cloud_mass_flux * area / params[0], o.cell_clouds, o.births, o.deaths, o.mean_flux_per_cloud / params[0])
+        parts = [np.split(x, np.cumsum(size)[:-1]) for x in both]
+        out.update({k: {key: x[i] for key, x in zip(OUTPUTS, parts, strict=True)} for i, k in enumerate(names)})
     return {k: out[k] for k in cases}
 
 
 def gaps(directory):
     cases, table = load(directory), {}
-    hard = all_outputs(cases, HARD)
+    hard = outputs(cases, HARD)
     for arm, widths in ARMS.items():
-        soft, table[arm] = all_outputs(cases, widths), {}
+        soft, table[arm] = outputs(cases, widths), {}
         for name in cases:
             gap = {k: np.abs(soft[name][k] - hard[name][k]) for k in OUTPUTS}
             assert all(np.isfinite(g).all() for g in gap.values()), (arm, name)

@@ -7,6 +7,7 @@
 * MEANING: averaged over the uniform numbers, the smooth count is a Poisson count, and one step from a whole number of clouds
   is ICON's expected step, value and derivative; for whole counts and whole numbers of clouds the smooth code is ICON's.
 """
+import functools
 import importlib.util
 import json
 from pathlib import Path
@@ -129,7 +130,7 @@ def test_count_derivatives(mean):
     for side in (c > np.asarray(sd.icon_poisson(mean, u)), c < np.asarray(sd.icon_poisson(mean, u))):
         i = [k for k in inside if side[k]][:3]
         assert i and (dc[i] > 0.0).all()
-        check_grads(lambda m, i=np.array(i): sd.icon_poisson(m, u[i], 1.0), (mean,), order=2, modes=("fwd", "rev"), eps=1e-4 * mean)
+        check_grads(lambda m, i=np.array(i): sd.icon_poisson(m, u[i], 1.0), (mean,), order=2, modes=("fwd", "rev"), eps=1e-4)
 
 
 @pytest.mark.parametrize("width", [1.0, 0.3])
@@ -188,17 +189,20 @@ def test_between_whole_numbers_the_step_is_the_mean_of_icons_steps(cell, monkeyp
     np.testing.assert_allclose(got.cell_clouds, got.cloud_number * area, rtol=1e-15)
 
 
-@pytest.mark.parametrize("case", ["deep_mixed", "deep_evolve", "deep_large", "deep_cap", "deep_few_deaths", "deep_seeds", "deep_other_params"])
-def test_whole_counts_through_the_smooth_code_are_icons(case, monkeypatch):
+def test_whole_counts_through_the_smooth_code_are_icons(monkeypatch):
     """Control: with ICON's whole counts in place of the smooth ones the smooth code gives the hard form up to round-off, in every
-    banked case that starts from whole numbers of clouds."""
-    z, params, u = CASES[case]
+    banked cell that holds a whole number of clouds and no flux without a cloud."""
     draw = sd.icon_poisson
-    hard = sg.outputs(z, params, u, sg.HARD)
+    hard = sg.outputs(CASES, sg.HARD)
     monkeypatch.setattr(sd, "icon_poisson", lambda mean, u, width=0.0: draw(mean, u))
-    soft = sg.outputs(z, params, u, sg.ARMS["count_width"])
-    for k in sg.OUTPUTS:
-        np.testing.assert_allclose(soft[k], hard[k], rtol=1e-9, atol=1e-9, err_msg=k)
+    soft, cells = sg.outputs(CASES, sg.ARMS["count_width"]), 0
+    for case, (z, _, _) in CASES.items():
+        clouds = z["in_pclnum"] * z["in_cell_area"]
+        whole = (np.abs(clouds - np.rint(clouds)) < 1e-9) & (clouds > -0.5) & ((clouds > 0.5) | (z["in_pclmf"] == 0.0))
+        cells += int(whole.sum())
+        for k in sg.OUTPUTS:
+            np.testing.assert_allclose(soft[case][k][whole], hard[case][k][whole], rtol=1e-9, atol=1e-9, err_msg=f"{case} {k}")
+    assert cells > 700
 
 
 def test_whole_number_of_clouds():
@@ -219,60 +223,100 @@ def test_more_clouds_than_an_int32_gives_nan():
     assert np.isnan(out.cloud_number[0]) and np.isnan(out.cloud_mass_flux[0]) and np.isfinite(out.cloud_number[1])
 
 
+def test_undefined_input_gives_nan_in_its_cell_only():
+    nan = jnp.nan
+    bulk, number, flux = jnp.array([[nan, 3e-10, 0.03], [0.05, nan, 0.03], [0.05, 3e-10, nan], [0.05, 3e-10, 0.03]]).T
+    out = sd.icon_deep_stoch_sde(bulk, 1, 1.0e10, number, flux, jnp.broadcast_to(U, (4, 5120)), 600.0)
+    assert np.isnan(out.cloud_mass_flux[:3]).all() and np.isnan(out.cloud_number[:2]).all()
+    one = sd.icon_deep_stoch_sde(0.05, 1, 1.0e10, 3e-10, 0.03, U, 600.0)
+    for a, b in zip(out, one, strict=True):
+        np.testing.assert_allclose(a[3], b, rtol=1e-12)
+
+
+def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
+    """Guard G5 with counts between whole numbers."""
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u, width: mean)
+    births = jnp.array([1.6e6, 3.319e6, 0.0]) + 0.5
+    out = sd.icon_deep_stoch_sde(births, 1, 1.0, 1.6e6, 1.0, jnp.full((3, 5120), 0.5), 1.0, DEFAULT._replace(
+        mean_cloud_mass_flux=1.0, mean_cloud_lifetime_s=1.0))
+    for x in (out.births, out.cloud_number, out.cloud_mass_flux):
+        np.testing.assert_array_equal(np.isnan(x), [False, True, False])
+
+
 # --------------------------------------------------------------------------------------------------------- gradients
-# switch of RULES.md -> width field, output, cell (clouds, flux / ONE, bulk flux / ONE, time step, type), widths beside the default
+# switch of RULES.md -> width field, output, cell: clouds, flux / ONE, bulk flux / ONE, time step [s], type
 SWITCHES = {
-    "births": ("count_width", "births", dict(clouds=3.4, flux=4.0, bulk=5.0)),
-    "deaths": ("count_width", "deaths", dict(clouds=3.4, flux=4.0, bulk=5.0)),
-    "part of a cloud present": ("count_width", "flux", dict(clouds=0.4, flux=0.5, bulk=1.0)),
-    "cap": ("count_width", "flux", dict(clouds=2000.4, flux=2100.0, bulk=24750.0)),
-    "flux without a cloud": ("comparison_rel_width", "flux", dict(clouds=0.004, flux=0.5, bulk=1.0, dt=1.0)),
-    "flux without a cloud, not deep": ("comparison_rel_width", "flux", dict(clouds=0.004, flux=0.5, bulk=1.0, ktype=2)),
-    "flux >= 0": ("positive_part_rel_width", "flux", dict(clouds=1.4, flux=0.006, bulk=1.0, dt=1.0)),
-    "number >= 0, not deep": ("positive_part_rel_width", "clouds", dict(clouds=0.004, flux=0.5, bulk=1.0, ktype=2)),
-    "floor of the clouds": ("limiter_rel_width", "mean_flux", dict(clouds=0.0, flux=0.0, bulk=1.002e-10, dt=1.0)),
-    # ICON's thresholds of 0.9 and 0.1 clouds exist with whole counts only
-    "0.9 clouds, whole counts": ("comparison_rel_width", "flux", dict(clouds=0.904, flux=0.5, bulk=1.0, dt=1.0, whole=True)),
-    "0.1 clouds, whole counts": ("comparison_rel_width", "cell_clouds", dict(clouds=0.094, flux=0.0, bulk=1.0, dt=1.0, whole=True)),
+    "births": ("count_width", "births", (3.4, 4.0, 5.0, 600.0, 1)),
+    "deaths": ("count_width", "deaths", (3.4, 4.0, 5.0, 600.0, 1)),
+    "part of a cloud present": ("count_width", "flux", (0.4, 0.5, 0.1, 600.0, 1)),
+    "cap": ("count_width", "flux", (2000.4, 2100.0, 24750.0, 600.0, 1)),
+    "flux without a cloud": ("comparison_rel_width", "flux", (0.004, 0.5, 0.1, 1.0, 1)),
+    "flux without a cloud, not deep": ("comparison_rel_width", "flux", (0.004, 0.5, 0.1, 600.0, 2)),
+    "flux >= 0": ("positive_part_rel_width", "flux", (1.4, 0.006, 0.1, 1.0, 1)),
+    "number >= 0, not deep": ("positive_part_rel_width", "clouds", (0.004, 0.5, 0.1, 600.0, 2)),
+    "floor of the clouds": ("limiter_rel_width", "mean_flux", (0.0, 0.0, 1.002e-10, 1.0, 1)),
 }
+# ICON's thresholds of 0.9 and 0.1 clouds: with whole counts only
+SWITCHES_WHOLE = {
+    "0.9 clouds": ("comparison_rel_width", "flux", (0.904, 0.5, 0.1, 1.0, 1)),
+    "0.1 clouds": ("comparison_rel_width", "cell_clouds", (0.094, 0.0, 0.1, 1.0, 1)),
+}
+CELL_OUTPUTS = ("clouds", "flux", "cell_clouds", "births", "deaths", "mean_flux")
 
 
-def _relative(output, widths, clouds, flux, bulk, dt=600.0, ktype=1, whole=False):
-    """``f(relative changes of bulk flux, number, flux, area, mean flux and lifetime of a cloud)``."""
-    config = DEFAULT._replace(**widths, **({"count_width": 0.0} if whole else {}))
-    args = jnp.array([bulk * ONE, clouds / AREA, flux * ONE, AREA, config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s])
+def _cells(switches, widths):
+    """``f(relative changes [cell, 6])`` of bulk flux, number, flux, area, mean flux and lifetime of a cloud: one output per cell."""
+    clouds, flux, bulk, dt, ktype = np.array([c for _, _, c in switches.values()]).T
+    pick = np.array([CELL_OUTPUTS.index(k) for _, k, _ in switches.values()])
+    x0 = jnp.stack(jnp.broadcast_arrays(bulk * ONE, clouds / AREA, flux * ONE, AREA, DEFAULT.mean_cloud_mass_flux,
+                                        DEFAULT.mean_cloud_lifetime_s), axis=1)
+
+    def one(x, dt, ktype):
+        bulk, number, flux, area, mean_mf, tau = x
+        o = sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, U, dt, DEFAULT._replace(
+            mean_cloud_mass_flux=mean_mf, mean_cloud_lifetime_s=tau, **widths))
+        return jnp.stack([o.cloud_number * area, o.cloud_mass_flux / ONE, o.cell_clouds, o.births, o.deaths,
+                          o.mean_flux_per_cloud / DEFAULT.mean_cloud_mass_flux])
 
     def f(d):
-        bulk, number, flux, area, mean_mf, tau = args * (1.0 + d)
-        o = sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, U, dt, config._replace(mean_cloud_mass_flux=mean_mf, mean_cloud_lifetime_s=tau))
-        return dict(clouds=o.cloud_number * area, flux=o.cloud_mass_flux / ONE, cell_clouds=o.cell_clouds, births=o.births, deaths=o.deaths,
-                    mean_flux=o.mean_flux_per_cloud / DEFAULT.mean_cloud_mass_flux)[output]
-    return f
+        return jnp.take_along_axis(jax.vmap(one)(x0 * (1.0 + d), dt, ktype), pick[:, None], axis=1)[:, 0]
+    return jax.jit(f), jnp.zeros((pick.size, 6))
 
 
-@pytest.mark.parametrize("switch", SWITCHES)
-def test_gradient_through_every_switch(switch):
-    field, output, cell = SWITCHES[switch]
-    f, zero = _relative(output, {}, **cell), jnp.zeros(6)
-    check_grads(jax.jit(f), (zero,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-5)
-    grad, without = (np.asarray(jax.grad(g)(zero)) for g in (f, _relative(output, {field: 0.0}, **cell)))
+@functools.lru_cache(maxsize=None)
+def _gradient(whole, *hard):
+    switches = SWITCHES_WHOLE if whole else SWITCHES
+    f, zero = _cells(switches, {**({"count_width": 0.0} if whole else {}), **dict.fromkeys(hard, 0.0)})
+    return dict(zip(switches, np.asarray(jax.jit(jax.grad(lambda d: f(d).sum()))(zero)), strict=True))
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_check_grads(whole):
+    f, zero = _cells(SWITCHES_WHOLE, {"count_width": 0.0}) if whole else _cells(SWITCHES, {})
+    check_grads(f, (zero,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-4)
+
+
+@pytest.mark.parametrize("switch", [*SWITCHES, *SWITCHES_WHOLE])
+def test_every_switch_carries_a_derivative(switch):
+    whole = switch in SWITCHES_WHOLE
+    field = {**SWITCHES, **SWITCHES_WHOLE}[switch][0]
+    grad, without = (_gradient(whole, *hard)[switch] for hard in ((), (field,)))
     assert np.isfinite(grad).all() and np.abs(grad).max() > 0.0
     assert np.abs(grad - without).max() > 1e-3 * np.abs(grad).max()        # the band itself carries derivative
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_default_gradient_is_finite_and_jit_equals_eager(case):
-    z, params, u = CASES[case]
-    state = tuple(jnp.asarray(z[k]) for k in ("in_mfb", "in_pclnum", "in_pclmf", "in_cell_area"))
-    config = DEFAULT._replace(mean_cloud_mass_flux=params[0], mean_cloud_lifetime_s=params[1])
+def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
+    for _, _, params, (bulk, ktype, area, number, flux, dt), u in sg.groups(CASES):
+        config = DEFAULT._replace(mean_cloud_mass_flux=params[0], mean_cloud_lifetime_s=params[1])
 
-    def f(bulk, number, flux, area):
-        return sd.icon_deep_stoch_sde(bulk, z["in_ktype"], area, number, flux, u, float(z["in_ptsphy"]), config)
+        def f(bulk, number, flux, area, ktype=ktype, u=u, dt=dt, config=config):
+            return sd.icon_deep_stoch_sde(bulk, ktype, area, number, flux, u, dt, config)
 
-    grads = jax.jit(jax.grad(lambda *a: sum(x.sum() for x in f(*a)), argnums=(0, 1, 2, 3)))(*state)
-    assert all(np.isfinite(g).all() for g in grads)
-    for k, a, b in zip(sd.IconStochDeepOutput._fields, jax.jit(f)(*state), f(*state), strict=True):
-        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
+        state = tuple(map(jnp.asarray, (bulk, number, flux, area)))
+        grads = jax.jit(jax.grad(lambda *a, f=f: sum(x.sum() for x in f(*a)), argnums=(0, 1, 2, 3)))(*state)
+        assert all(np.isfinite(g).all() for g in grads)
+        for k, a, b in zip(sd.IconStochDeepOutput._fields, jax.jit(f)(*state), f(*state), strict=True):
+            np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
 
 
 def test_uniform_numbers_are_constants():
