@@ -607,7 +607,7 @@ def state_finiteness(state):
             if hasattr(leaf, "dtype")}
 
 
-GRADIENT_CHECK = {"eps": 1e-4, "draws": 3}   # agreement: fd_agrees
+GRADIENT_CHECK = {"eps": FD_GATE_EPS[1], "draws": 3}   # agreement: fd_agrees
 
 
 def checked_gradient(vg, loss_fn, params, sample, label=""):

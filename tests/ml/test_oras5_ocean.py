@@ -932,6 +932,14 @@ def test_checked_gradient_accepts_a_correct_gradient_at_once():
     assert len(keys) == 1
 
 
+def test_checked_gradient_step_is_short_enough_for_a_bending_loss():
+    p, _, loss, vg, keys, x = _checked_toy(0, [0] * 8)
+    # exact at the point, but the slope changes 1e-5 away: a step of 1e-4 would reject it
+    bent = lambda q, x: loss(q, x) + 0.01 * jnp.maximum(jnp.max(jnp.abs(q.raw)) - 1e-5, 0.0)
+    assert T.checked_gradient(vg, bent, p, x)[1] is not None
+    assert len(keys) == 1
+
+
 def test_no_update_from_a_sample_without_a_confirmed_gradient():
     import optax
     p, _, loss, vg, keys, x = _checked_toy(99, [1.0] * 8)
