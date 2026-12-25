@@ -283,11 +283,11 @@ def test_band_column_search(band):
         split = int(base["lcl"][0]) + 1
         high = jnp.arange(a[0].shape[-1])[None, :] >= split
         a[1] = jnp.zeros_like(a[1])
-        a[0] = jnp.where(high, -20.01, 20.0)
+        a[0] = jnp.where(high, -5.01, 5.0)
         first = run(a)
         d = float(first["shear_speed_difference"][0])
         assert d > 0.0
-        a[0] = jnp.where(high, -(20.0 + 0.01 * 0.01 / d), 20.0)
+        a[0] = jnp.where(high, -(5.0 + 0.01 * 0.01 / d), 5.0)
         field, target, width = "shear_speed_difference", 0.01, _DEFAULT.shear_sign_width_ms
     else:
         field = "cbh_kft"
@@ -329,6 +329,8 @@ def test_band_column_search(band):
     print("BAND_BUDGET", band, json.dumps(result))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
         Path(dest, f"band_{band}.json").write_text(json.dumps(result, indent=2) + "\n")
+    if band != "D6-low":
+        assert gaps["peff"] > 1e-12, "efficiency blend is inactive"
     assert np.all(np.abs(w) <= 1e-9 * ws)
     assert np.all(np.abs(ow) <= 1e-9 * ows)
     records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
@@ -378,3 +380,14 @@ def test_budget_instrument_controls():
     dry = {**o, "pratec": o["pratec"] / 2.0}
     w, ws, _, _ = _budgets(dry, a)
     assert np.all(np.abs(w) > 1e-9 * ws)
+
+
+@pytest.mark.parametrize("band", ["D5", "D6-high"])
+def test_band_gap_controls(monkeypatch, band):
+    """Harden the actual column coefficient; its binding/gap gate must fail."""
+    name = "_shear_sign" if band == "D5" else "_rcbh"
+    original = getattr(kfe, name)
+    monkeypatch.setattr(kfe, name, lambda x, w: original(x, 0.0))
+    monkeypatch.delenv("KF_R2_RECORD_DIR", raising=False)
+    with pytest.raises(AssertionError, match="efficiency blend is inactive|Not equal to tolerance"):
+        test_band_column_search(band)
