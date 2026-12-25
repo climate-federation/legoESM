@@ -98,7 +98,7 @@ listed in `out_step_columns`. The longest flight in the bank is 669 steps of 144
 
 ## Controls
 
-Banking run: job 11949791, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job pending. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
+Banking run: job 11949791, `ORACLE_BANKING_RUN_DONE`. Replay of the committed bank: job 11949796, `ORACLE_JOB_DONE`. Logs: `_icon2_build/nwp_hailcast/logs/oracle-<job>.out`.
 
 | control | line of the log |
 |---|---|
@@ -233,12 +233,15 @@ Round 3, commit d77395c721. codex (job 11949788): FIX, everything earlier settle
 
 GLM (request nwp_hailcast_reviewA3_1, commit d77395c721): answer pending.
 
+Round 4, commit 776857bc2b. codex (job 11949797): SHIP. No findings.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_hailcast`. Trees: `_icon2_nwp_hailcast_edit`, `_icon2_nwp_hailcast_job`. Logs, prompts, answers: `icon_port_jobs/scope2/nwp_hailcast/` (`push.sh` commits, pushes and moves the job tree).
 
-Done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job pending), votes H1 to H13, review rounds 1 and 2 (round 3: see the record).
+Done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949796, `ORACLE_JOB_DONE`), votes H1 to H13, review rounds 1 to 4 (codex: SHIP on 776857bc2b).
 Next: stage B. Write `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hailcast.py` (vote H11), compare first the six routines with `banked/fixtures/<routine>.npz`, then the driver: profiles and start values with
-`out_col`, `out_start`, then the steps with `out_step`, then the diameters. Chain the result with `icon_compute_hail_statistics` in one test (coordinator's note in SCOUT.json; same order column x 5, mm).
+`out_col`, `out_start`, then the steps with `out_step`, then the diameters. Chain the result with `icon_compute_hail_statistics` in one test (coordinator's note in SCOUT.json): it takes `dhail[..., embryo]`,
+which is the shape column x 5 of the bank, in mm, and has no unit of its own. The port must be NaN at the five points of `fixtures.NAN`, and `undefined` is tested against the votes H4 and H13, never against `trace_undefined.npz`.
 
 OPEN FOR COORDINATOR: the list "Places that look wrong in ICON".
