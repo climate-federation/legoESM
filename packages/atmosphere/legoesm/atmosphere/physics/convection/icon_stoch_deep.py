@@ -184,7 +184,9 @@ class IconStochDeepConfig(NamedTuple):
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
     count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
     #                                        the smaller of P(n), P(n + 1); at most 1
-    comparison_rel_width: float = 0.01     # no cloud left, 0.1 clouds: C1 step over width clouds
+    comparison_rel_width: float = 0.01     # flux removed where no cloud is left: C1 step from 0 to
+    #                                        width clouds; with whole counts from ICON's 0.9 on, and
+    #                                        for its cut below 0.1 diagnosed clouds
     limiter_rel_width: float = 0.01        # floor of the clouds in the mean flux per cloud: C1 band
     #                                        width*(|a| + |b|)
     positive_part_rel_width: float = 0.01  # number, flux >= 0: C1 band of width clouds, width*(mean
@@ -320,7 +322,7 @@ def _count_and_table_jvp(primals, tangents):
 def _smooth_count(mean, u, width):
     """The staircase of ICON's count over ``u`` with C2 steps of the width ``w = width * min(P(n),
     P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a
-    step adds below the jump it takes away above it."""
+    step adds below the jump it takes away above it.  No step at the two ends of ICON's table."""
     i, limit, p = _count_and_table(mean, u)
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
@@ -329,7 +331,9 @@ def _smooth_count(mean, u, width):
         t = stable_div(x, jnp.where(inside, w, 1.0)) + 0.5
         return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
 
-    up = step(u - (limit + p), p, p * mean / (i + 1.0))
+    p_next = p * mean / (i + 1.0)
+    p_next = jnp.where((p_next < p) & (p_next < _P_END), 0.0, p_next)     # T6: i is the last count
+    up = step(u - (limit + p), p, p_next)
     return i + up - step(limit - u, _p_below(mean, i, limit, p), p)
 
 
@@ -341,8 +345,9 @@ def icon_poisson(mean, u, width: float = 0.0):
     ``mean`` and its derivative is 1 for every width; the variance is lower than ``mean``, by
     0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).  That
     is so in real numbers: with ICON's generator, whose largest number is 1 - 4.7e-10, every draw
-    and its derivative are 0 for a mean below 3.1e-10.  ``u = 0`` with a mean above 300 gives ICON's
-    count, the start of its table, with the derivative 0.
+    and its derivative are 0 for a mean below 3.1e-10 (any ``u``: below 1e-16, where ICON's table
+    ends at 0).  ``u = 0`` with a mean above 300 gives ICON's count, the start of its table, with
+    the derivative 0.
 
     NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above
     2**31/20 - 1 = 1.0737e8 (G1).  ``u`` is constant for the gradient."""
@@ -453,14 +458,14 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     def dying(number, flux):
         """Expected deaths and mean flux per cloud (:122-146; T8, T10); without clouds those of the
         ensemble the bulk flux would have."""
-        empty = (number < eps) & (flux == 0.0)
+        empty = (number < eps) & (flux == 0.0)       # default: m = 0, whatever the flux is
         n_ens, f_ens = jnp.where(empty, mfb / mean_mf, number), jnp.where(empty, mfb, flux)
         mean_m = f_ens * area / sw.max(n_ens * area, _CLOUDS_MIN)
         return tuple(jnp.where(deep, x, 0.0) for x in (n_ens * area / tau * dt, mean_m))
 
     def clipped(number, flux, none):
         """The clips and the removal of the flux where no cloud is left (:250-260, :314-321; T14);
-        gfortran's MAX(x, 0) keeps -0.0."""
+        gfortran's MAX(x, 0) is 0 > x ? 0 : x and keeps -0.0."""
         number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
         some = sw.gt("comparison_rel_width", ~(number <= none), number - none, rdxy)
         return number, if_(some, sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)
