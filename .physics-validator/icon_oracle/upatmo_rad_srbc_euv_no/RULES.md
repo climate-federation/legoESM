@@ -4,7 +4,7 @@ Scheme key `upatmo_rad_srbc_euv_no`. Source: ICON release-2026.10-public, commit
 7de853356c97db40d9f57105c58e72c3bf822cb0, three files in `src/upatmo/physics/`: `mo_upatmo_phy_srbc.f90` (sha256 `8e5ed67f...caf02`),
 `mo_upatmo_phy_euv.f90` (`3aa8617e...d40a7`), `mo_upatmo_phy_no.f90` (`9a3fb094...67dfe`).
 
-Status: **stages A to D done** (the independent audit, stage E, comes next): compiled oracle; a JAX port, `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py`, whose hard limit (ICON's
+Status: **stages A to D done**, repaired after the first independent audit (stage E): compiled oracle; a JAX port, `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py`, whose hard limit (ICON's
 branches as they are) is bitwise equal to it under the conditions given in "The port"; a smooth differentiable default, section "The smooth default". Nothing is wired.
 
 What the routines do. Each returns a temperature tendency [K/s] on (column, level) arrays from plain inputs:
@@ -285,7 +285,7 @@ What stays exact: a mask given by the caller (vote C12: ICON's list; `mu0` is no
 has no width in either form: it changes no result, since the value is used only for `n2 > 1e18`, and it keeps the derivative of the root finite at `n2 = 0` (vote C23).
 
 Invariants at the default: both solar tendencies >= 0, exactly 0 for mu0 <= 0 without a mask; the NO tendency <= 0. None is broken. The sunrise ramp multiplies by a factor between 0 and 1; the other smooth forms can lie on either side of
-ICON. What the ramp costs: columns with 0 < mu0 < 0.001 are 0.1 % of the sunlit half of the Earth, and the factor is 1/2 in the mean over that range.
+ICON. At the hard limit ICON's rounding errors make 48 cells of `srbc_edges` negative, at slant columns of 0.2 per cm2 and less (F2). What the ramp costs: columns with 0 < mu0 < 0.001 are 0.1 % of the sunlit half of the Earth, and the factor is 1/2 in the mean over that range.
 
 Recorded gaps (`port/smooth_gaps.py`): for every column of the banked calls (option calls and the zero column left out, vote C20) and six synthetic `probe` columns, one inside each band, the largest |smooth - hard| over the levels
 divided by the column's largest |hard|, for each field alone and for the whole default. The table has 241 entries. Largest change in the columns of realistic pressures and gases (`srbc_layer_column`,
@@ -417,6 +417,9 @@ Stage C, choices met while building, asked with review round C1, Claude / GLM / 
 | C28 the settings listed after C21 (A) | A | A | A | A |
 | C29 (superseded by D32) the cut detaches 1 / mu0, so the slope with respect to the column stays (A), or the whole slant column (B) | A | A (its proposal) | A | A |
 
+codex's reasons for B: C19, rule 5 of the repository names 1e-12 (the floor only decides which columns are listed; the values themselves are compared with 1e-12 absolute); C20, the option calls would catch a regression of masks and levels
+(they are compared bitwise in the oracle test, and `test_only_computed_cells_have_a_derivative` covers their derivatives).
+
 C25 to C27 were asked in rounds C2 and C3 (codex jobs 11943405, 11943763), C28 in job 11943849 and in GLM's round C3, C29 in round C5 (codex job 11943995).
 
 C21 in full: values against the 100-digit reference 1e-14 (float64) and 1e-6 (float32) relative, measured worst 4.4e-16 and 3.6e-7; derivatives 1e-11 and 1e-3 relative, measured worst 8.8e-13 and 3.2e-4, and for the slopes with
@@ -439,13 +442,52 @@ Stage D, Claude / GLM / codex. codex answered D30 and D31 in round D1 (job 11944
 | D33 new points and tests: O2 column 2e24 per cm2 at mu0 = 0.002, listed slant columns 1e25 and 2e28, all in the 100-digit test (they replace the test of the cut); float32 against float64 reverse-mode slopes of the gas columns and mu0 in every banked solar call of the gradient tests, 1e-3 relative and 1e-37 absolute (A), or other (B) | A | A | A | A |
 | D34 the float32 against float64 test of D33 with each banked value as a column of its own, Schumann-Runge up to slant O2 columns of 1e34 per cm2, absolute tolerance 1e-37 for the gas columns and 1e-17 K/s per unit for mu0 (A), or other (B) | A | A | A | A |
 | D35 `cos_zenith_width` >= 1 refused too, because the ramp would reach the zenith (A), or allowed (B) | A | A (its proposal) | A | A |
-| D36 the absolute tolerance for mu0 in D34 is 2e-17, four times the largest difference found (A), or 1e-17 (B) | A | A (its proposal) | A | A |
+| D36 the absolute tolerance for mu0 in D34 is 2e-17, more than four times the largest difference found (A), or 1e-17 (B) | A | A (its proposal) | A | A |
 
 D31 in full: `test_outside_the_bands_the_default_is_icon` on four calls, eager, bitwise; `test_sunrise` at mu0 = -0.3, -1e-300, -0, 0, 1e-12, 1e-6, 2e-4, 5e-4, 9.99e-4, 1e-3, 0.02 and 1 on one banked column; `test_flux_and_efficiency_are_differentiable` at day 9634.5
 and second 8.324e8; `test_eager_equals_jit` on five calls, `test_one_column_at_a_time` on two; the cancellation test at 0.1 Pa and mu0 = 1; in the oracle file the shape (2, 3, 4) and the input ranges of `test_leading_dimensions_and_dtype`, and the six
 hand-made cells of the exemption test.
 
+After the audit, Claude / GLM / codex (jobs 11946012 and, for D43, 11946068). The audit found settings of the tests that no vote named; they had been used in every job and reviewed as code. Only D42 changed something, one sentence:
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D37 background of the six probe columns, listed below (A), or other values (B) | A | A | A | A |
+| D38 numbers in the test files that no vote names one by one, listed below (A), or other values (B) | A | A | A | A |
+| D39 the 30 planted changes of the smooth default with their sizes, listed below (A), or others (B) | A | A | A | A |
+| D40 numbers of `fixtures.py` that A8 does not name, listed below (A), or others (B) | A | A | A | A |
+| D41 GLM's two harmless remarks of round C3 stay as they are (A), or are changed (B) | A | A | A | A |
+| D42 the sentence "Both solar tendencies are >= 0" of the physics contract stays without "at the default", the exception being named in the docstring only (A), or is changed (B) | A | B | B | B (2 to 1), done in ecb7c7052e |
+| D43 all remaining numbers and lists of the test tools as they stand, listed below (A), or a change (B) | A | A | A | A |
+
+D37 in full (`BASE`, `PROBES` and `probe` in `port/smooth_gaps.py`; the values that put each column into its band are in C28): 0.1 Pa, mu0 = 0.5, 5e14 molecules per cm2 of each of O2, N2 and O; O2 column 1e9 for the mu0 floor (slant 1e19), 1e12 for
+sunrise in the Schumann-Runge routine and 1e15 of each gas in the extreme-UV routine; specific heat 1100 J/(kg K), molar mass 26 g/mol, mixing ratios 0.15 (O2), 0.6 (N2) and 0.25 (O); distance 1 AU, second 0, normal activity, Lean data, no 27-day cycle.
+Specific heat, molar mass, distance and, for Schumann-Runge, the O2 mixing ratio are factors of the whole tendency and cancel in a gap; pressure, columns and mu0 do not. `test_every_switch_has_a_recorded_gap` checks that each column lies in its own band only.
+
+D38 in full. 100-digit test: O2 0.21, molar mass 28.5, specific heat 1050, 0.1 Pa, mu0 = 0.5, 5e14 per cm2; extreme UV: N2 0.6, O 0.19, columns 2e16 / 7e16 / 9e15 (O2 / N2 / O), 1.01 AU, second 0; NO: O 0.02, NO 1e-5, 400 K, 1e-3 Pa, 10 Pa for the
+quenched case; O2 column 1e12 at sunrise (1e15 of each gas in the extreme UV) and 1e9 at the mu0 floor; the points on either side of the switch of `phi` at 0.999 and 1.001 of it. `test_only_computed_cells_have_a_derivative`: the banked calls
+`levels_3_7`, `levels_empty`, `idx_unordered_with_length`, `idx_with_dark_columns`, `all_dark`. `test_sunrise`: fifth column of the banked call, 1 AU, second 0. `test_float32_keeps_the_slopes_of_float64`: both precisions start from inputs rounded to
+float32. Derivative with respect to the efficiency at 0.49. `test_leading_dimensions_and_dtype`: pressure 1e-5 to 10 Pa, 180 to 900 K, mixing ratios 0.1 to 0.4 (NO 1e-4 times that), columns 1e15 to 1e19 per cm2, mu0 -0.5 to 1, molar mass 28, specific
+heat 1000, 1 AU, second 1e9. The recorded gaps are compared by the shared fixture `icon_gaps` of `tests/atmosphere/conftest.py`: 1e-6 relative, 1e-12 absolute (asked with C17).
+
+D39 in full (`MUTANTS` in `port/smooth_mutants.py`; each must fail the tests named with it): each smooth form made ICON's in turn (six); sunrise twice as wide; the ramp in spite of a mask; the step at 1 Pa from 0.99 Pa; the two blended efficiencies
+swapped; one sign of the continuum; a series factor 1/5 for 1/4; no series; each of the three guards at a column of 0 or for a huge argument removed; the unit 2^60 set to 1; the derivative cut off for pressure, sun's height (two), distance, temperature
+and cycle; the logarithm of a pressure of 0; the band of the MAX half as wide; `cos_zenith_width` 1e-2 by default; the width check removed; the three limits 1, 1 and 2 of the widths raised to 9.
+
+D40 in full: seeds 1 (Schumann-Runge columns), 2 (extreme UV), 4 (NO), 11 (options), 7 (single gas), 3, 5, 6 and 9 (edge cases); synthetic air: levels shifted by up to 0.15 decades, a base of 170 to 210 K plus 75 K around 100 Pa and 300 to 1100 K towards
+the top, O taking over around 10^-3.6 Pa and O2 depleted around 10^-3.2 Pa, both shifted together by up to 0.3 decades, NO from 1e-5 to 1e-4 at its peak, molar masses 32 / 28 / 16, layer mass with g = 9.5 m/s2, mu0 -0.3 to 1 with one column at 1 and one at 0; edge
+cases: molar mass 16 to 32, specific heat 900 to 1500; the 12 dates and the nine extreme-UV runs as in the file (table under "Fixtures").
+
+D43 in full, with s = -log10(pressure / Pa), L the logistic function and u a random number from 0.1 to 1. Synthetic air: O = 0.9 L((s - 3.6) / 0.7), O2 = 0.21 (1 - 0.97 L((s - 3.2) / 0.7)), NO = 1e-8 + 1e-4 u exp(-((s - 2.8) / 0.9)^2), the 75 K
+of the temperature times exp(-((s + 2) / 1.1)^2), its rise towards the top times 1 - exp(-(s - 2.2)) from s = 2.2 on, specific heat from 3.5 R (O2, N2) and 2.5 R (O). Kepler orbit: ICON's namelist defaults, and one with eccentricity 0.3 and
+perihelion 100 degrees; perpetual year 1992. `sensitivity`: a change is seen if at least one cell differs; one day later; the lists of swapped inputs and of dropped levels and columns. `facts`: bins at 1e-7, 1e-4, 1e-2, 1 and 200 Pa, O2 columns
+0.1, 1e3 and 1e12 against 1e8 per cm2. Oracle job: one changed bit in one cell, coverage listings cut after 300 lines, presets of the `init` build (signalling NaN, -99999, true). The 31 planted changes of the hard form as listed in
+`compare_port.py` (B11 approved the plan and codex's additions), among them 0.25 for 0.5 as the share of the solar maximum. Tests: refused widths -0.01, NaN, True and the limits 1, 1 and 2 themselves; refused options `transient`, `Lean`, `27day`,
+three distances or seconds instead of one; the hand-made arrays of the test for single bits. The values of the edge grids. Everything as it stands in the files at ecb7c7052e.
+
 ## Review record
+
+Every round is listed, with the answer of each reviewer. A finding without a change says so.
 
 Round A1 on 638b4f95a4 (codex job 11942101: FIX; GLM: SHIP with three text corrections).
 
@@ -459,6 +501,11 @@ Round A1 on 638b4f95a4 (codex job 11942101: FIX; GLM: SHIP with three text corre
 | identity of the oracle and r8k libraries was not checked by the job; the numbers of F1, F2 and the Python checks had no script | codex | `cmp` in the job; `run_oracle.py facts` |
 | "those 222 literals are all there are" overclaims (`1.463e5`) | GLM | reworded |
 | `--sp` checks which arrays differ, not by how much | codex | not changed: the same 11 arrays are compared bitwise in the r8k control |
+| the byte identity of r8k would also hold if its flags were missing | GLM | the `built` lines of the job log echo the flags |
+| that a failed gate suppresses `ORACLE_JOB_DONE` was not shown | GLM | seen in job 11942063 (table "Controls") |
+| two lines of this file contradicted each other (status against handoff) | codex | text corrected |
+| wrapper, `oracle_sun`: an orbit type other than VSOP87 is run as Kepler, where ICON sets an error code | GLM | not changed: the wrapper's only calls use the two valid orbits; invalid ones go through `euv_heating` itself (`euv_errors`) |
+| wrapper, `oracle_euv_flux`: it returns no error code | GLM | not changed: all 39 calls have valid options; the invalid ones are in `euv_errors` |
 
 Round A2 on 5159618c46 (codex job 11942213: FIX, two texts; GLM: SHIP). Both found every point of round A1 settled.
 
@@ -467,14 +514,21 @@ Round A2 on 5159618c46 (codex job 11942213: FIX, two texts; GLM: SHIP). Both fou
 | F2 quoted the agreement at 1.6e12 per cm2, the script evaluates 1e12 | codex | reworded |
 | the plausibility medians sorted extreme-UV and NO cells by the pressure of another case and mixed dark and sunlit cells | codex | each case uses its own cells and its own sunlit mask; numbers above replaced |
 | rounding to 7 digits cannot guarantee independence of the processor in principle | codex | true: a value next to a rounding tie could still flip. Observed: the inputs were bitwise the same on every node used |
+| `sensitivity` counts only cells that are finite before and after, so it would not count a change from finite to infinite | GLM | not changed: it can only miss a change that is there and then reports NOT SEEN, which fails the job; all 37 are seen |
+| the control with a cut coverage listing needs a listing of more than 300 lines | GLM | not changed: that of the extreme-UV file is longer; a shorter one would make the control fail, not pass |
+| the pattern that reads the table literals in `run_oracle.py facts` would skip integers and `e+` exponents | GLM | not changed: the tables contain none, and a skipped one would fail the bitwise check of the six tables |
 
 Votes of round A2 (Claude / GLM / codex): random inputs rounded to 7 digits A / A / A; sensitivity factor 1 + 1e-6 A / A / A; outputs filled with -999 before each call
 A / A / A; findings F1 to F5 recorded and reported, nothing works around them A / A / A.
 
-Round A3 on 84ddecda95 (codex job 11942255: FIX, wording of the F1 item under HANDOFF; GLM: SHIP). The item now names the extreme-UV and non-LTE
-routines and says that the factors are medians; its pressure range was corrected after a further look (codex job 11942290).
+Round A3 on 84ddecda95 (codex job 11942255: FIX, wording of the F1 item under HANDOFF; GLM: SHIP; it named two phrases it could not check in the log, "0.15 decades", which is in `fixtures.py`, and "realistic cases", the log's "srbc column cases").
+The item now names the extreme-UV and non-LTE routines and says that the factors are medians.
 
-Stage B, round B1 on 21d97238a4 (codex job 11942704: FIX; GLM, with the text of 41e98dd5f2: SHIP with remarks). Both compared the port with the Fortran term by term, codex also all table digits: no
+Round A4 on 4d48591f20, that text only, codex (job 11942290): FIX. The factor 2.5 was given for 1 to 100 Pa, the log's bin is 1 to 200 Pa. The item says "cells above 1 Pa" now.
+
+Round A5 on 7fee0bd636, that correction only, codex (job 11942308): SHIP, no remark. Stage A ends with SHIP from codex (A5) and from GLM (A3); between the two only this item of the text changed.
+
+Stage B, round B1 on 21d97238a4 (codex job 11942704: FIX; GLM, with the text of 41e98dd5f2, whose module and script are the same: SHIP with remarks). Both compared the port with the Fortran term by term, codex also all table digits: no
 difference in digits, signs, units, thresholds or order.
 
 | finding | by | settled |
@@ -494,10 +548,16 @@ difference in digits, signs, units, thresholds or order.
 | `icon_euv_flux_sq` checks the cycle, which ICON's routine does not have | GLM | kept, now stated under "Differences of interface" |
 | "accepted" was concluded from any ValueError that is not about an option (round B2) | codex | such an error stops the script now, with a test |
 | the planted -0 changed ordinary cells too, so it did not show that the exemption refuses -0 (round B2) | codex | replaced by the test of `set_to_zero` |
+| the comparison looked the activity up with `ACTIVITY[...]`, a KeyError for a number ICON does not know (round B2) | codex | such a number becomes "unknown", which the port refuses |
+| a comment in the test file named an invalid orbit as the reason for all three accepted calls, one of them has valid options (round B2) | codex | comment corrected |
+| the first version of this record still had placeholders for two test jobs | codex | filled in |
+| a bank and a manifest exchanged together would pass (round B2) | GLM | not changed: the manifest is a reviewed file of the repository |
 | a case with one column would stop the script; the glibc hook comes from another scheme's script; the measured numbers are not pinned | GLM | not changed: no such case; the same reuse as in other ports; measurements have no pass or fail |
 
-Round B2 on e3e7f08b54: codex (job 11942816) FIX, the two rows marked B2; GLM SHIP, with three remarks on wording. Round B3 on 8d30700eb8, the difference to B2 only (script, test, records): codex (job 11943008)
-SHIP. The module's code is the same in all of them; the remarks (float32 sentence in the docstring, items 3 and 4 of the handoff) are worked in.
+Round B2 on e3e7f08b54: codex (job 11942816) FIX, its rows marked B2; GLM SHIP, with three remarks on wording: the table above lacked its finding on the cycle check of `icon_euv_flux_sq` (row added), the last column of the votes had no clear
+name ("result" now), the float32 sentence of the docstring did not cover the edge cases (extended). Round B3 on 8d30700eb8, the difference to B2 only (script, test, records): codex (job 11943008) SHIP, two remarks: the handoff to stage C must ask
+for safe denominators and a finite gradient at an O2 column of 0 (it did then; tests `O2 column 0e+00`), and the logs did not show that the failing rule check also fails without this branch (job 11945600 shows it on the commit the branch started
+from). The module's code is the same in all three rounds.
 
 Stage C, round C1 on 5da994d528 (codex job 11943227: FIX; GLM: FIX).
 
@@ -511,6 +571,7 @@ Stage C, round C1 on 5da994d528 (codex job 11943227: FIX; GLM: FIX).
 | docstring: the floor's band is 1 %, not 0.5 %; "right to rounding" says more than was measured; the test header claims every banked call | codex, GLM | corrected |
 | the 0.25 % of the floor is unproven, a blend never exceeds the larger operand | GLM | `max_rel` is not a blend of the operands: at equal operands it adds a quarter of the width, 0.0025. Kept |
 | the two sides of `phi` do not meet exactly at 0.003 | codex, GLM | sizes stated in the code (3e-16, slopes 6e-13) |
+| the docstring said "bitwise" without naming the form | GLM | it names `ICON_UPATMO_HEATING_HARD_LIMIT` |
 | "wrong sign at 0.1 per cm2" and "0.35 % at 1.6e12" are in no test | GLM | the first is asserted on the bank now; the second is a measurement (`compare_port.py --measure`), said so |
 | two of 26 planted changes of the smooth default were not seen (job 11943222): the tolerance for nearly vanishing slopes hid lost digits, and one change was undone by XLA's simplifier | own | the tolerance is for pressure and mu0 only now, the change is the original form of the term |
 
@@ -523,8 +584,15 @@ Round C2 on c3a2aca9a7, codex only (job 11943405: FIX; the request to GLM was st
 | the assertion on ICON's negative value would pass if it moved to another cell | codex | the cells with 0.1 per cm2 are named |
 | with the slope cut no banked column needs the guard of the unused series in `phi`: one of 29 planted changes was not seen (jobs 11943406, 11943742) | own | `test_slope_of_phi_is_finite_at_any_size` needs it |
 
-Round C3: codex (job 11943763, on 0d74360081) SHIP, one remark (the docstring wrote the cut with cos_zenith instead of the floored mu0), worked in; GLM (on a5edc15125) SHIP, one remark: the cut also removes the
-slope with respect to the column, which cannot overflow. codex on a5edc15125 (job 11943849): SHIP, no remark. GLM's remark is worked in (e0962c9249; test, mutant); round C5 on that difference: SHIP from codex (job 11943995) and from GLM, no finding.
+Round C3: codex (job 11943763, on 0d74360081) SHIP, one remark (the docstring wrote the cut with cos_zenith instead of the floored mu0), worked in; GLM (on a5edc15125) SHIP, three remarks:
+
+| finding | by | settled |
+|---|---|---|
+| the cut also removes the slope with respect to the column, which cannot overflow | GLM | changed (e0962c9249; test, mutant); the whole cut went in stage D (D32) |
+| the planted change `srbc: log10 as a ratio of logarithms` also drops the guard `fmax_gf10(pressure, 0.01)`, so it changes two things at once | GLM | not changed (D41): the guard has its own planted change, `logarithm of a pressure of 0`, and changes no value of the bank, whose pressures are positive |
+| a test compares banked floats with `== 0.1` | GLM | not changed (D41): 0.1 was written exactly, the sha256 of the bank is pinned, and an empty selection fails the test |
+
+Round C4 on a5edc15125, codex (job 11943849): SHIP, no remark. Round C5 on e0962c9249, the difference made for GLM's first remark: SHIP from codex (job 11943995) and from GLM, no finding.
 
 Stage D, final review of the whole change by both. Before it, on 7287020ebc, everything ran again: 11944480 (140 arrays bitwise, 31 of 31), 11944478 (44 passed), 11944477 (301 passed), 11944479 (31 of 31), 11944482 (table identical), 11944486 (345 passed without
 AVX-512 loops), 11944485 (1 failed, 15709 passed, 4 skipped, the failure known on main), 11944538 (oracle built again: bank reproduced bitwise, `ORACLE_JOB_DONE`). One sentence of the docstring was corrected first: 7.5e-3 K/day is the largest change
@@ -557,30 +625,46 @@ Round D3 on 7fdc91e384, code of 5ae686ceec: codex (job 11945106) SHIP, one remar
 | 4.51e-18 is not "at most 4.5e-18" | codex | 4.6e-18 |
 | with D35 one of the 30 planted changes was no longer seen by a test named with it: a width of True is refused by the new limit too (job 11945381) | own | that change names the test with NaN now (7ec2691cd5, job 11945565: 30 of 30) |
 
-Round D4 covers the difference from there to the final commit; its answers are in the log directory (`verdicts.txt`) and in the pull request.
+Round D4 on be283799cc, the difference from there: codex (job 11945598) SHIP, one remark: `verdicts.txt` in the log directory did not exist yet (it does since). GLM (the complete difference since 5ae686ceec) SHIP, one remark: 2e-17 is not "four times" the
+largest difference 4.5e-18 but 4.4 times; row D36 says "more than four times" now.
+
+Stage E, independent audit of be283799cc. All jobs gave the same result again (listed under HANDOFF); it found no defect in the port, the tests, the bank, the oracle harness or the routine table, and these gaps in the records:
+
+| finding | settled |
+|---|---|
+| rounds A4 and A5 of stage A were missing or not named as rounds | listed above |
+| round C3 gave GLM one remark instead of three | corrected above, vote D41 |
+| remarks of rounds A1, A2, B2 and D4 without a row | rows added; all answers of both reviewers were read again for others, which are in the tables too |
+| the background values of the probe columns were in no vote and not listed as unasked | vote D37; the other settings of the tests, fixtures and scripts were gone through too (D38 to D40, D43) |
+| the physics contract said "Both solar tendencies are >= 0" without "at the default"; ICON's own form, which the hard limit keeps, is negative in 48 banked cells of `srbc_edges`, at slant columns of at most 0.2 molecules per cm2 (job 11945801) | sentence changed (D42, ecb7c7052e) |
+
+Round R1 covers the difference made for the audit: that sentence of the module, and this file. Its answers are in the log directory (`verdicts.txt`) and in the pull request.
 
 ## HANDOFF
 
 Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
-job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/` (stage D in `stageD/`): `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/` (stage D in `stageD/`, audit in `stageE/`, repair of the records in `stageR/`): `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
 stdin) commits, pushes and moves the job tree; `go.sh <name> "<command>"` submits a job on it; `full.sh` submits the whole verification set; `submit_oracle.sh` rebuilds the oracle.
 
-**Stages A to D are done.** Proof on 23b275b630, the last commit that changes the module or a test (7ec2691cd5 after it changes one line of `smooth_mutants.py`); the oracle harness is unchanged since job 11944538:
+**Stages A to D are done, and the points of the first audit are settled.** Proof on ecb7c7052e, the last commit that changes the module (one sentence), a test or a script; the oracle harness is unchanged since job 11944538:
 
-| job on 23b275b630 | what | decisive line |
+| job on ecb7c7052e | what | decisive line |
 |---|---|---|
-| 11945382 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
-| 11945380 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
-| 11945379 | `test_icon_upatmo_heating_smooth.py` | `336 passed` |
-| 11945384 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
-| 11945565, on 7ec2691cd5 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 30 of 30 seen as recorded` |
-| 11945388 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `380 passed` |
-| 11945383 | `compare_port.py --measure` | the `MEASURE` lines of "The port as shipped"; the only change since job 11942924 is 216 instead of 672 values lost in float32 in `srbc_edges` |
-| 11945387 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 10), not in a file of this branch |
-| 11945386 | `pytest --collect-only tests/atmosphere` | `12299/12353 tests collected (54 deselected)`, no error |
-| 11945385 | ruff on the files of this scheme | `All checks passed!` |
+| 11946061 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
+| 11946059 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
+| 11946058 | `test_icon_upatmo_heating_smooth.py` | `336 passed` |
+| 11946063 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
+| 11946060 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 30 of 30 seen as recorded` |
+| 11946067 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `380 passed` |
+| 11946062 | `compare_port.py --measure` | the `MEASURE` lines of "The port as shipped"; the only change since job 11942924 is 216 instead of 672 values lost in float32 in `srbc_edges` |
+| 11946066 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, in files this branch does not touch; it fails on the commit the branch started from too (job 11945600) |
+| 11946065 | `pytest --collect-only tests/atmosphere` | `12299/12353 tests collected (54 deselected)`, no error |
+| 11946064 | ruff on the files of this scheme | `All checks passed!` |
 
-Next, stage E (independent audit): `verdicts.txt` in the log directory names the head both reviewers accepted and the pull request.
+The audit ran all of it on be283799cc, with the same decisive lines: 11945787 (comparison and 31 of 31), 11945784 (44), 11945782 (336), 11945790 (`GAPS_IDENTICAL`), 11945785 (30 of 30), 11945796 (380 without AVX-512 loops), 11945788 (`--measure`),
+11945794 (1 failed, 15709 passed, 4 skipped), 11945793, 11945791, and 11945801 (oracle built again, bank reproduced bitwise, `ORACLE_JOB_DONE`). It also planted five errors of its own; the tests failed for each (11945800).
+
+Next: the coordinator's second audit or merge. `verdicts.txt` in the log directory names the head both reviewers accepted and the pull request.
 1. Read "The smooth default", then the module; the smooth forms are in `icon_srbc_heating` and `_computed`.
 2. `port/smooth_mutants.py` rewrites the module: run it on a copy (`smoothmut.sh` in the log directory unpacks the commit in node-local scratch).
 3. Say "bitwise" only with its conditions (glibc's `exp`, `log10`, `sin`, fixed XLA flags, 20 subnormal cells); the port as shipped differs by the numbers under "The port as shipped".
