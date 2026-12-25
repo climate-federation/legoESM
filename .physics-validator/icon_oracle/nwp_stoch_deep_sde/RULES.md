@@ -579,7 +579,7 @@ Third round: codex SHIP on 1484d076b1 (job 11946316), GLM SHIP on the code of 02
 | NIT: the gaps above the cap in the draft of the pull request hold for cells given with whole numbers of clouds | codex | said |
 
 Fourth round (the test at mean 310, this file, the text of the pull request), both on 1ebffaeba3: codex SHIP (job 11946997, `reviewD4_codex.out`), GLM SHIP (`reviewD4_glm.answer.txt`). NITs, all corrected: the handoff described the shallow scheme's use of the third argument as future work, and
-this paragraph said that the fourth round covers no test (codex); the pull request did not name the three Fortran files and gave the number 24750 without its noun (GLM). The fifth round covers only these corrections; its two answers are named in the pull request.
+this paragraph said that the fourth round covers no test (codex); the text of the pull request did not name two of the three Fortran files and gave the number 24750 without its noun (GLM). The fifth round covers only these corrections; its two answers are named in the pull request.
 
 ## HANDOFF
 
