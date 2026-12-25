@@ -170,6 +170,9 @@ Second check by GLM (the code of commit f7c950cd85, answer of 02:37 EST, "F1, F2
 | NIT: 32 bytes may be too few for `fenv_t` | refuted: glibc on x86-64 has 28 bytes of x87 state and 4 of MXCSR; `nwp_stoch_pattern_generator/port/ftz_control.py` does the same |
 | NIT: the comparison of stage B should name `flushed_*` | in HANDOFF |
 
+Third check by GLM (the code of commit aa77b732ae, answer of 02:39 EST): **VERDICT: SHIP**. Two remarks it calls non-blocking, left as they are: no try/finally around the processor mode (an exception ends the program anyway), and a
+bank without the subnormal cases would skip the proof of the mode (the comparison with the committed bank fails when a file is missing).
+
 Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 
 | question | options | Claude | GLM | codex | result |
@@ -185,8 +188,7 @@ Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
   all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
 - After the checks: job 11949808 at aa77b732ae with the final harness: bank `BITWISE` against the committed one, all controls and self-tests as above, `SPPT_CORE_ORACLE_JOB_DONE`. `banked/manifest.txt` describes job 11949314, which wrote the bank;
   the wrapper has gained one assignment since (the start date, 0 as before).
-- Checks of the harness: codex SHIP at 81a238ece8. GLM twice FIX; its two valid remarks are repaired (cells changed in place, proof of the flushed mode). A third look by GLM was asked at 02:38 EST
-  (`icon_port_jobs/glm/q/nwp_sppt_core_checkA3_1`); STAGES.md asks for one check only, so stage B need not wait.
+- Checks of the harness: codex SHIP (81a238ece8, and again on the head that carries this line, prompt `checkA4_codex.md`); GLM SHIP (code of aa77b732ae).
 - Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
   writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).
