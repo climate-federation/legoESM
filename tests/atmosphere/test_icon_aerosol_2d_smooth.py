@@ -180,6 +180,18 @@ def test_nan_inputs_at_the_default():
 NAN_HIDDEN_BY_ICON = {}
 
 
+def test_an_empty_mesh_keeps_the_derivative_of_icon():
+    """All terms of the clip 0, so its band is empty: value 0, derivative that of ICON's MAX(0, x), which returns x there."""
+    fx, _ = _case("diffusion_111")
+    empty = jnp.zeros_like(fx["aerosol"])
+
+    def tangent(widths):
+        return jax.jvp(lambda a: _result("diffusion_111", {**fx, "aerosol": a}, widths), (empty,), (fx["aerosol"],))
+    (value, slope), (_, hard) = tangent(DEFAULT), tangent(HARD)
+    assert not np.asarray(value).any() and np.asarray(slope).any()
+    np.testing.assert_array_equal(np.asarray(slope), np.asarray(hard))
+
+
 def test_bounds_hold_at_the_default():
     """No optical depth falls below ICON's floor, nucleation never lowers one, diffusion gives no negative one and never more
     than ICON's clip, and the factors stay within their limits."""
