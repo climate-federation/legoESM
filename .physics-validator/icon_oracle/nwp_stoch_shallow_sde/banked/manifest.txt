@@ -1,4 +1,4 @@
-worktree_sha 3d7dab10277ddfb7dae19c346392b13c2cd06d4c
+worktree_sha 0b8c85e3db95dbaeb23ce780222a8d6b72a47728
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 GNU Fortran (GCC) 10.2.0
 flags_oracle -O0 -ffp-contract=off
@@ -6,10 +6,10 @@ flags_check -O0 -ffp-contract=off -fcheck=bounds -finit-real=snan -finit-integer
 flags_r8 -O0 -ffp-contract=off -fdefault-real-8
 flags_common -ffree-line-length-none -fPIC -cpp
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g080 job 11943042
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g086 job 11944418
 python 3.11.15 numpy 2.4.3
 lib_oracle e2f8d5d7e7fabbda7d693d2451fef352e45d2a99ec126f59ce861a1d8695d2aa
-lib_cov d127e729f50b5636df0e1cd268691745d21b1125a0b59f21f43b9da30a5e7047
+lib_cov ce673366b6a6b9d89c13471a678ddfce8c4f5c50eb767272ec2d8c8391bc7e4e
 lib_check dca13c5ca54cb22f5ec07c8ca360c056bcb228673497c611f1cd2fc839da0fcb
 lib_r8 7374df0db2a9c704dfbb0112fb6bb2f2d2068c8f4d79eb8b6778c225fb66f12c
 lib_r8k f7f6ccca1f9e54316151df2206753355956c4bf00b0a6e1a245ad6700fb11273
@@ -31,10 +31,11 @@ f858ee1cbe875d86aed78b000c0562a7e3f3303c56ea82e06f50aba1139ffaf2  src/atm_phy_sc
 07e442131741d974d736b93f84936d41d02ae84ee5851a310b531377409b20b8  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/stubs.f90
 43a07e3a0940589855ab831359f9163c2bdec52880f9d5e1d122c054b7345072  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/replay_rng.f90
 a4f4671ce670e84106ead42a42a6a2797dc97cee3bff0a285aca1dd82298bd21  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/oracle_wrapper.f90
-601f4d186a1e1227403a0daeb86663ded898a18fd638643371728d5359c66ccc  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/fixtures.py
+26b72ce89667f5788a2f82fb5e2340fe0a1a77900fc5ac5d0f3e7496879457dd  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/fixtures.py
 c4ef29406cbb2a854e2a8bf9ea89adefd088066cadfcea6bb0451b7e3e3146b2  .physics-validator/icon_oracle/nwp_stoch_shallow_sde/run_oracle.py
 fd7367158d62fe82fe2773ba5cd4ba543ba854f1772bfb98cdd79d77a2f2ffab  fixtures/gamma.npz
-46bc0443d9bb4b508a5765f1c78c0352b2f58bbb4235e14d019064a44c9e1cde  fixtures/meta.json
+50d3dd383ecdeda217f23656345c2765bb7e157a6b482343684f8d4589da2fb2  fixtures/meta.json
+84bbf0e8736c1693915719a72e8bf227a16db652f13643be33a1914b41fd558f  fixtures/shallow_bands.npz
 fbdc81d7d00b5d0a2395c17530a17261ea80920017eb14cce24703f933c57479  fixtures/shallow_cap.npz
 3a48d9e06ad2e87a1c2d31db0118ff727759e5407f1c8a901b6ba77d987451b7  fixtures/shallow_dt0.npz
 f5598e68135c32b9599a166463ab8a3bc5d167a816d60db1fd4c7a92f10a9c58  fixtures/shallow_edges_flushed.npz
@@ -50,5 +51,6 @@ fd26776c694c57b4d34fef7ad856071786c7c270687dcf1978118c47f5ef6900  fixtures/shall
 d76660a98efac0a6e614a07c5b366c0c06b675b8ae1f2ce21ed6d099b085f835  fixtures/shallow_mixed.npz
 a0551a748d8e7747baf8d159b737e674138bfde59e394a38bc221e1b8256f216  fixtures/shallow_other_params.npz
 aefcf636cc503d66cd2361f506cbafb3f61fe8c5404e903225f3083c2bcb7a06  fixtures/shallow_seeds.npz
+2d276094c911f7d0ea73a1d77e02f55ccfbc45eb7f5fa2b60680c5f641e651d8  fixtures/shallow_spinup_bands.npz
 4b5a38ace5a7aa048b0837a61d006a33fa4939aaf882b8647be4c82ced6a4c67  fixtures/shallow_spinup.npz
 f9197767f41b20344c93311017b8ed87f779d10441d5116881455cabe3b2dc11  fixtures/shallow_subrange.npz

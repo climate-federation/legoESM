@@ -378,6 +378,7 @@ def icon_shallow_stoch_sde(
         total = jnp.concatenate([jnp.zeros_like(total[..., :1]), total], axis=-1)
         born, weight_b = _whole_neighbours(births, jnp.ceil)            # a whole count has none
 
+        @jax.vmap                                                       # over the groups of clouds
         def up_to(k):
             k = jnp.clip(k, 0.0, n_u).astype(jnp.int32)
             return jnp.take_along_axis(total, k[..., None], axis=-1)[..., 0]

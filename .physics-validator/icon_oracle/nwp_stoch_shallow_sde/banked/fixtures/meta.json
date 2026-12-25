@@ -229,6 +229,34 @@
     3
    ]
   },
+  "shallow_bands": {
+   "sp": [],
+   "params": [
+    0.8,
+    1.25,
+    0.33,
+    0.8,
+    3e-05,
+    0.13,
+    0.6,
+    50000.0
+   ],
+   "left_over": []
+  },
+  "shallow_spinup_bands": {
+   "sp": [],
+   "params": [
+    0.8,
+    1.25,
+    0.33,
+    0.8,
+    3e-05,
+    0.13,
+    0.6,
+    50000.0
+   ],
+   "left_over": []
+  },
   "shallow_edges_flushed": {
    "sp": [],
    "params": [
