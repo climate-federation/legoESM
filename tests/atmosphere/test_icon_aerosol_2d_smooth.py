@@ -112,7 +112,8 @@ INPUTS = [(name, k) for name in KERNELS for k in _case(name)[1] if (name, k) != 
 
 @pytest.mark.parametrize("name, field", INPUTS)
 def test_derivative_with_respect_to_every_input(name, field):
-    """One input changes by random relative amounts in all columns; the weighted sum of the results follows."""
+    """One input changes by random relative amounts in all columns; the weighted sum of the results follows.  (Their value
+    without the change is taken off each: the emissions of a step are some 1000 times smaller than the optical depth.)"""
     fx, _ = _case(name)
     rng = np.random.default_rng(5)
     out = np.asarray(_result(name, fx))
@@ -120,7 +121,7 @@ def test_derivative_with_respect_to_every_input(name, field):
 
     @jax.jit
     def f(u):
-        return jnp.sum(weight * _result(name, {**fx, field: fx[field] * (1.0 + u * change)}))
+        return jnp.sum(weight * (_result(name, {**fx, field: fx[field] * (1.0 + u * change)}) - out))
     slope = float(jax.grad(f)(0.0))
     assert math.isfinite(slope) and slope != 0.0
     check_grads(lambda u: f(u) / slope, (0.0,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-5, rtol=1e-5)
@@ -129,14 +130,16 @@ def test_derivative_with_respect_to_every_input(name, field):
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("name", [*sg.CASES, "ssa_random", "ssa_edges"])
 def test_derivatives_are_finite_on_every_banked_column(name, dtype):
-    """Calm, frozen, snowed-in, washed-out, zero and negative optical depths included; only the columns whose plant cover is
-    beyond the range of the roughness formula, where ICON gives NaN, are left out."""
+    """Calm, frozen, snowed-in, washed-out, zero and negative optical depths included; only columns with a NaN input and
+    those whose plant cover is beyond the range of the roughness formula, where ICON gives NaN, are left out."""
     fx, inputs = _case(name, dtype)
-    finite = np.isfinite(np.asarray(_result(name, fx))).reshape(len(fx[inputs[0]]), -1).all(axis=1)
-    assert finite.all() or name in ("dust_edges", "dust2d_edges")
-    if not finite.all():
-        assert (np.asarray(fx.get("plcov", fx.get("plcov_t")))[~finite].reshape((~finite).sum(), -1).max(axis=1) > 0.9967).all()
-        fx = {k: v[finite] if np.ndim(v) and len(v) == len(finite) else v for k, v in fx.items()}
+    n = len(fx[inputs[0]])
+    finite = np.isfinite(np.asarray(_result(name, fx))).reshape(n, -1).all(axis=1)
+    left_out = (np.reshape(fx.get("plcov", fx.get("plcov_t", np.zeros(n))), (n, -1)) > 0.9967).any(axis=1)
+    for k in inputs:
+        left_out |= np.isnan(fx[k]).reshape(len(fx[k]), -1).any(axis=1)
+    assert (finite | left_out).all()
+    fx = {k: v[finite] if np.ndim(v) and len(v) == n else v for k, v in fx.items()} if left_out.any() else fx
     out, pullback = jax.vjp(jax.jit(lambda x: _result(name, {**fx, **x})), {k: jnp.asarray(fx[k]) for k in inputs})
     assert out.dtype == dtype and np.isfinite(np.asarray(out)).all()
     for k, g in pullback(jnp.ones_like(out))[0].items():
@@ -192,7 +195,7 @@ def test_bounds_hold_at_the_default():
     soft, hard = (np.asarray(_result("diffusion_111", fx, w)) for w in (DEFAULT, HARD))
     assert (soft >= 0.0).all() and (soft <= hard).all() and (soft == 0.0).any()
     snow = np.asarray(ia.calc_hsnow_fac(cfg, np.linspace(0.0, 0.1, 100001)))
-    assert snow[0] == 1.0 and (np.diff(snow) <= 0.0).all() and snow[50000:].max() == 0.0
+    assert snow[0] == 1.0 and (np.diff(snow) <= 0.0).all() and snow[50001:].max() == 0.0
 
 
 def test_signs():

@@ -17,13 +17,42 @@ seasons (1 to 4) and the levels ``kstart``, ``kend`` (from 1, both included) are
 plant cover, tiles, land-use class and soil type are plain inputs: no land model is part of this.
 
 The friction velocity and the relative humidity come from the port of ``mo_util_phys.f90`` (``icon_nwp_util_phys``),
-the Laplacian from ``core.operators_icon.nabla2_cell``.  Fortran evaluation order is kept, and every MAX / MIN has the
-operand order that gfortran 10.2 -O0 chose at its call site, which decides what a NaN does
-(``.physics-validator/icon_oracle/nwp_2d_aerosol_sources/RULES.md``, rules S1 to S13).
+the Laplacian from ``core.operators_icon.nabla2_cell``.
 
-KNOWN DIFFERENCES from ICON's routines: :func:`aerosol_2d_diffusion` has no memory (ICON's coefficients are SAVEd, so a
-species switched off after a call with it on is still diffused; ICON never changes its switches during a run); the dust
-and sea-salt drivers test their own switch, which in ICON their caller does.
+HARD LIMIT.  ``IconAerosol2DConfig(**ICON_AEROSOL_2D_HARD_LIMIT)`` (both widths 0) is a bitwise translation: Fortran
+evaluation order is kept, and every MAX / MIN has the operand order that gfortran 10.2 -O0 chose at its call site, which
+decides what a NaN does (``.physics-validator/icon_oracle/nwp_2d_aerosol_sources/RULES.md``, rules S1 to S13).  In
+float64, with glibc's ``exp`` / ``log`` / ``pow`` and the fixed XLA flags of the comparison, it equals the compiled
+routines bit for bit on every banked array.
+
+KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  Every MAX and MIN on traced values, emissions and climatologies
+included, is C1 in a band around its switch point and ICON's outside it (:data:`_SWITCHES`).  Largest change inside each
+band, measured through the whole routine on columns placed there, and in the banked columns
+(tests/atmosphere/icon_aerosol_2d_smooth_gaps.json):
+
+* ``positive_part_rel_width`` (0.01), ``MAX(0, x)``: 0 for ``x <= 0``, ICON's ``x`` from 1 % of the size of its terms on,
+  and in between lower by at most 0.15 % of that size.  Dust emission within 1 % above the threshold friction velocity,
+  snow factor between 4.9 and 5 cm, a fire climatology that interpolates to nearly 0, diffusion that nearly empties a
+  cell.  Soil water within 2 % above Fecan's threshold: there the correction ``x**0.68`` starts with an infinite slope in
+  ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank;
+* ``limiter_rel_width`` (0.01), ``MAX(a, b)`` and ``MIN(a, b)`` within 1 % of each other: 0.25 % beyond the hard limit at
+  ``a = b``: caps of the emissions, floor of the optical depth, the two factors of the nucleation, its target against the
+  present optical depth; 0.17 % in the target where two levels are equally favourable to it.  Floor of the transfer
+  coefficient: friction velocity 0.13 % higher, dust emission 0.8 %, 14 % in a banked column just above the threshold.
+
+What the smooth forms keep: no optical depth below ICON's floor and none negative, no emission above its cap, no dust
+below the threshold or under 5 cm of snow.  Diffusion that nearly empties a cell loses up to 0.15 % of the terms (ICON's
+own clip creates aerosol).  Corners that remain: the relative band is empty where the other operand is exactly 0, i.e.
+the floor of a species without climatology that rain removes completely, and the diffusion of an optical depth of 0.
+A NaN soil water, transfer coefficient, climatology or emission gives NaN, where ICON's MAX or MIN hides it.  A NaN
+temperature or humidity means no nucleation, in both forms.
+
+Kept exact: the two ``MAX(0, .)`` of the nucleation, whose arguments ``(2 aod - 1)**2`` and ``2 r / (r + c)`` cannot be
+negative; selections by land, water and tile masks, tables, seasons and options.
+
+OTHER DIFFERENCES from ICON's routines, at every width: :func:`aerosol_2d_diffusion` has no memory (ICON's coefficients
+are SAVEd, so a species switched off after a call with it on is still diffused; ICON never changes its switches during a
+run); the dust and sea-salt drivers test their own switch, which in ICON their caller does.
 
 Not wired to any model.  NOT PORTED: ICON's file readers, the mtime library, the horizontal advection of the fields
 (``mo_advection_aerosols.f90``).
