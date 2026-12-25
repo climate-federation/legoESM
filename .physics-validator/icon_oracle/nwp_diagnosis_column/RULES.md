@@ -280,6 +280,7 @@ Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522)
 | 11945189 | d1eb1e2953 | 15 tests of the smooth form pass on the port and fail on one planted change each (stopped parcel in both precisions, vanishing fluxes, kinks, creeping extremes, covers above 1, the four enumerations, wind floor, mixed flag) |
 | 11945187 | d1eb1e2953 | contracts, parameter specs, inline coefficients, constants, private imports, strict validation, reachability, parameter collector: `8314 passed, 2 skipped` |
 | 11945188 | d1eb1e2953 | saturation, dispatch, formulas: `1 failed, 7419 passed, 2 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, two `dcmip` files of the branch's old base |
+| 11945349 to 11945359 | 78c47cbf06 | the whole set again after a change of one docstring sentence: the same results line by line (613 of 613, 21 of 21, 331, 20 and 351 passed, 1867 of 1867, one known failure of the formula check) |
 | 11945118 | b74b0a89f2 | `pytest --collect-only tests/atmosphere`: 12838 tests collected, no error |
 
 The searches are also checked without the port's formulas: 20 random columns each with up to 7 levels inside the bands, against the mean over all outcomes of independent tests (`itertools.product`), for the 0 C level, the
@@ -358,7 +359,7 @@ Round S (2026-12-24, stage C): question text and answers in `voteS_*` in the log
 | S12 | numbers in the tests: gaps 1e-6 relative, 1e-12 absolute; `check_grads` order 1, both modes, eps 1e-4 of a band, 1e-5; jit 1e-12 relative; covers in [0, 1]: A fine; B other | A | A | B: the same numbers, derivatives asserted non-zero, coupled switches against an independent value | A, with both additions |
 | S13 | `__param_spec__`: A every float excluded with a reason; B other | A | A | A | A |
 | S14 | `MAX(1e-6, wind2)`: A two-sided limiter, tested together with the Ri switch; B other | A | A | A | A |
-| S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | made; ties and band edges through the sweep across each band, not as separate formulas |
+| S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | made in this form: derivative continuity by a sweep across each band (ties and edges are on it, not separate formulas), convergence at bands 1e-6 as wide (not the proportional law), -999 masks, enumerations, 1000-step extremes, 8 mutants of the smooth form. Not made: monotony of each weight across its band |
 
 Round T (2026-12-24, after review round 1 of stage C; text in `reviewC2_votes.md`, picks in `voteT_claude.txt`).
 
@@ -369,7 +370,7 @@ Round T (2026-12-24, after review round 1 of stage C; text in `reviewC2_votes.md
 | T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | open | A | A |
 | T4 | numbers of the added tests: along the path through a band the largest step of the derivative falls below 0.7 of its value when the spacing is halved (801 points); bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | open | A | A |
 | T5 | floor (1e-10 W/m2)^2 under that norm (after review round 3): A fine; B other | A | open | A | A |
-| T6 | remaining settings: derivative differs from the hard form's by more than 1e-5 of itself in at least 3 of 4 band columns; limiters differentiated at 0.985, 0.997, 1.003, 1.015 of the limit and 1.003, 1.008, 1.012, 1.025 of the old value; path from -1.5 to 1.5 band widths; direct shortwave at net = +-1e-9 W/m2, derivatives equal to 1e-8, and float32 fluxes 0, 1e-25, 1.005e-25 W/m2; 1000 steps of a running extreme from 0.1 m/s or 0.05 K off its limit; enumeration seeds 1 to 4, 20 columns, 7 levels; coupled columns with a weight between 0.05 and 0.95; float32 gradients on the 7 band calls and 6 others: A fine; B other | A | open | open | A |
+| T6 | remaining settings: derivative differs from the hard form's by more than 1e-5 of itself in at least 3 of 4 band columns; limiters differentiated at 0.985, 0.997, 1.003, 1.015 of the limit and 1.003, 1.008, 1.012, 1.025 of the old value; path from -1.5 to 1.5 band widths; direct shortwave with an old average of +-1e-9 W/m2 net, derivatives equal to 1e-8, and float32 fluxes 0, 1e-25, 1.005e-25 W/m2; 1000 steps of a running extreme from 0.1 m/s or 0.05 K off its limit; enumeration seeds 1 to 4, 20 columns, 7 levels; coupled columns with a weight between 0.05 and 0.95; float32 gradients on the 7 band calls and 6 others: A fine; B other | A | open | A | A |
 
 Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
 
@@ -473,6 +474,8 @@ fails in the scan of the dry parcel: true, the docstring asks for one floating-p
 
 Round 4 (codex on commit d1eb1e2953, job 11945192, `reviewC4_codex.out`): SHIP, vote T5 A; one nit: the 4/27 % of the direct shortwave refer to the norm with its floor (worded so now).
 
+Round 5 (codex on commit 78c47cbf06, job 11945348, `reviewC5_codex.out`; one docstring sentence and this file had changed): SHIP, vote T6 A; four remarks on wording in this file, corrected.
+
 GLM on the code of commit b0029dd877 (`reviewC1_glm.answer.txt`; it answered after round 3): SHIP.
 
 | finding | settled |
@@ -489,14 +492,14 @@ The mutant "dry top: not found not counted" was not noticed by the band columns,
 
 1. Top of dry convection over high ground: ICON writes 0 m above sea level where there is no dry convection, so the differentiable default passes through heights below the surface where the parcel is buoyant by less than 0.1 K at the
    first level (up to 1.8 km from ICON on the synthetic columns). Whoever uses `dry_convection_top` as an output field, not in a loss, should set the widths to 0. No decision needed now.
-2. `clct` near clear sky: with a total of the three class covers below 1e-7 ICON's calibration factor falls below 1 (`MAX(1e-7, sum)`), kept as it is.
+2. `clct` near clear sky: where the sum of the three class covers is far below 1e-7, `MAX(1e-7, sum)` makes ICON's calibration factor smaller than 1 (below 2.5e-8 for low cloud over land); kept as it is.
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_diagnosis_column`. Stages A, B and C are done; evidence by job in the three tables above.
 
 Next (stage D): review of the whole branch by codex and GLM, pull request.
-- `icon_port_jobs/scope2/nwp_diagnosis_column/final.sh` submits the whole verification set on the commit of the job tree (11 jobs, about 7 minutes: hard form, mutants, sites, as shipped, both test files, rule checks,
+- `icon_port_jobs/scope2/nwp_diagnosis_column/final.sh` submits the whole verification set on the commit of the job tree (11 jobs; all but the AVX-512 one are through in 5 minutes, that one in 14: hard form, mutants, sites, as shipped, both test files, rule checks,
   planted changes, AVX-512 off, oracle rebuild).
 - Moving a band column means: edit `fixtures.py`, run the oracle job, copy `band_*.npz`, `meta.json` and `manifest.txt` from its output directory into `banked/`, run `port/smooth_gaps.py` for the gap table.
 - The smooth tests take about 4 minutes on 4 cores (the table 1 minute, the mutants of the smooth form 2 minutes), the hard ones 3 to 4 minutes.
