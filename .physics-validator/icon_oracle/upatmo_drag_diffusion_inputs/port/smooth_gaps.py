@@ -46,6 +46,7 @@ PROBES = {
     "ramp_70km": ("efficiency_ramp_width", _ramp(70.01e3)),
     "ramp_80km": ("efficiency_ramp_width", _ramp(79.99e3)),
     "clip": ("positive_part_rel_width", _vapour([2.0e-6, 3.0e-6, 1.0e-6], [0.1, -0.995, 0.2])),
+    "clip_conserving": ("positive_part_rel_width", _vapour([2.0e-6, 3.0e-6, 1.0e-6], [1.4925, -0.995, 0.0])),
     "column_floor": ("limiter_rel_width", _vapour([0.501 * FLOOR_KG_M2, 0.501 * FLOOR_KG_M2], [0.2, 0.1])),
 }
 
