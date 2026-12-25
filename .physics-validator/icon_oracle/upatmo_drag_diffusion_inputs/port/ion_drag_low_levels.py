@@ -4,7 +4,8 @@
 
 No verdict.  ``icon_ion_drag`` at its default, wind (80, -35) m/s, gravity 9.80665 m/s2, latitudes 0.01, 0.7 and 1.5, the three solar
 activities, steps of 300 and 1800 s, every 0.1 km from 5 to 100 km and every 1 km up to 400 km; float32 against float64.  Heights are
-geopotential / gravity.  Every result depends on its own level only, so one derivative per input gives all levels.
+geopotential / gravity.  Every result depends on its own level only, so one derivative per input gives all levels; derivatives are
+compared with themselves and with the largest one, for a relative change of an input, of the same result in the same cell.
 BANK lines: the same comparison on the levels of ``iondrag_columns``, and what ICON's banked results leave of the wind."""
 import importlib.util
 from pathlib import Path
@@ -27,7 +28,7 @@ DEFAULT = {k: getattr(up.IconUpatmoDragConfig(), k) for k in up.ICON_UPATMO_DRAG
 
 
 def scan(activity, dt, dtype):
-    """values (result, latitude, height) and per input the derivatives of the same shape in reverse and in forward mode"""
+    """The inputs, the values (result, latitude, height), and the derivatives (input, result, latitude, height) in reverse and in forward mode"""
     shape, g = (len(LATITUDES), KM.size), up.constants.g_icon
     x = dict(zip(INPUTS, (jnp.full(shape, v, dtype) for v in (80.0, -35.0, 1.0e-4, g, 0.0, 1005.0)), strict=True))
     x["geopotential"] = jnp.broadcast_to(jnp.asarray(1.0e3 * g * KM, dtype), shape)
@@ -38,45 +39,46 @@ def scan(activity, dt, dtype):
         return jnp.stack([t.dudt, t.dvdt, t.dtdt])
     y, back = jax.vjp(f, x)
     rows = [back(jnp.zeros_like(y).at[i].set(1.0))[0] for i in range(len(RESULTS))]
-    slopes = {}
-    for k in INPUTS:
-        forward = jax.jvp(f, (x,), ({n: jnp.ones_like(v) if n == k else jnp.zeros_like(v) for n, v in x.items()},))[1]
-        slopes[k] = [np.asarray(d, np.float64) for d in (jnp.stack([r[k] for r in rows]), forward)]
-    return np.asarray(y, np.float64), slopes
+    reverse = [jnp.stack([r[k] for r in rows]) for k in INPUTS]
+    forward = [jax.jvp(f, (x,), ({n: jnp.ones_like(v) if n == k else jnp.zeros_like(v) for n, v in x.items()},))[1] for k in INPUTS]
+    return (np.stack([np.asarray(x[k], np.float64) for k in INPUTS]), np.asarray(y, np.float64),
+            {m: np.stack([np.asarray(d, np.float64) for d in ds]) for m, ds in (("reverse", reverse), ("forward", forward))})
 
 
-def top(bad):
-    """The highest height at which ``bad`` (latitude, height) is true for any latitude"""
-    return KM[bad.any(axis=0)].max(initial=0.0)
-
-
-def heights(values):
-    return "nowhere" if max(values) == 0.0 else f"up to {min(values):g} to {max(values):g} km"
-
-
-def off(y4, y8, share=0.01):
-    return np.isfinite(y4) & (np.abs(y4 - y8) > share * np.abs(y8))
+def up_to(masks):
+    """The highest height at which a mask (..., height) is true, over the masks (one per solar activity)"""
+    tops = [KM[:m.shape[-1]][m.reshape(-1, m.shape[-1]).any(axis=0)].max(initial=0.0) for m in masks]
+    return "nowhere" if max(tops) == 0.0 else f"up to {min(tops):g} to {max(tops):g} km"
 
 
 def main():
+    low = int((KM < 100.0).sum())
     for dt in (300.0, 1800.0):
-        double, single = ({a: scan(a, dt, d) for a in up._ION_DRAG} for d in (np.float64, np.float32))
-        print(f"STEP {dt:g} s; ranges are over the solar activities")
-        left = [np.hypot(80.0 + dt * y[0], -35.0 + dt * y[1]) / np.hypot(80.0, 35.0) for y, _ in double.values()]
-        for share in (0.5, 0.9, 0.99):
-            print(f"  WIND less than {share:g} of the speed is left after one step {heights([top(x < share) for x in left])}")
-        pairs = [(single[a], double[a]) for a in double]
+        pairs = [(scan(a, dt, np.float32), scan(a, dt, np.float64)) for a in up._ION_DRAG]
+        print(f"STEP {dt:g} s; each range is over the solar activities")
+        left = [np.hypot(80.0 + dt * y[0], -35.0 + dt * y[1])[:, :low] / np.hypot(80.0, 35.0) for _, (_, y, _) in pairs]
+        print("  WIND below 100 km: " + "; ".join(f"less than {s:g} of the speed left after one step {up_to([x < s for x in left])}" for s in (0.5, 0.9, 0.99)))
         for i, name in enumerate(RESULTS):
-            y = [(s[0][i], d[0][i]) for s, d in pairs]
-            print(f"  VALUE {name}: not finite {heights([top(~np.isfinite(a)) for a, _ in y])}; "
-                  f"exactly 0 where float64 is not {heights([top((a == 0.0) & (b != 0.0)) for a, b in y])}; "
-                  f"more than 1 % off {heights([top(off(a, b)) for a, b in y])}, "
-                  f"above 15 km by at most {max(np.abs(a - b)[:, KM > 15.0].max() for a, b in y):.1e}")
-            for k in INPUTS:
-                z = [(s[1][k][m][i], d[1][k][m][i]) for s, d in pairs for m in (0, 1)]
-                if not any(b.any() for _, b in z):
-                    continue
-                print(f"    by {k}: not finite {heights([top(~np.isfinite(a)) for a, _ in z])}; more than 1 % off {heights([top(off(a, b)) for a, b in z])}")
+            y = [(s[1][i], d[1][i]) for s, d in pairs]
+            wrong = [np.isfinite(a) & (np.abs(a - b) > 0.01 * np.abs(b)) for a, b in y]
+            print(f"  VALUE {name}: not finite {up_to([~np.isfinite(a) for a, _ in y])}; exactly 0 where float64 is not {up_to([(a == 0.0) & (b != 0.0) for a, b in y])}; "
+                  f"finite and more than 1 % off {up_to(wrong)}")
+            above = [w & (KM > 15.0) for w in wrong]
+            if any(w.any() for w in above):
+                print(f"    the cells above 15 km that are more than 1 % off: from {min(KM[w.any(axis=0)].min(initial=1e9) for w in above):g} km, float32 "
+                      f"{min(a[w].min(initial=0.0) for w, (a, _) in zip(above, y, strict=True)):.1e} to {max(a[w].max(initial=0.0) for w, (a, _) in zip(above, y, strict=True)):.1e}, "
+                      f"float64 up to {max(np.abs(b[w]).max(initial=0.0) for w, (_, b) in zip(above, y, strict=True)):.1e}")
+            for mode in ("reverse", "forward"):
+                for group in (("u", "v", "qv", "cp"), ("gravity", "geopotential")):
+                    at = [INPUTS.index(k) for k in group]
+                    z = []
+                    for s, d in pairs:
+                        single, double, size = s[2][mode][at, i], d[2][mode][at, i], np.abs(d[0])
+                        largest = (np.abs(d[2][mode][:, i]) * size).max(axis=0)
+                        error = np.abs(single - double)
+                        z.append((~np.isfinite(single), error > 0.01 * np.abs(double), error * size[at] > 0.01 * largest))
+                    print(f"    {mode} derivative by {', '.join(group)}: not finite {up_to([a for a, _, _ in z])}; off by more than 1 % of itself "
+                          f"{up_to([a for _, a, _ in z])}, of the largest derivative of this result there {up_to([a for _, _, a in z])}")
     bank = cp.Bank(HERE.parent / "banked" / "fixtures")
     for label, kw, out in bank.calls("iondrag_columns"):
         km, dt = kw["pgeom1"] / kw["grav"] / 1.0e3, kw["psteplen"]
