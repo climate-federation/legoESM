@@ -57,7 +57,7 @@ def test_every_case_of_the_bank_is_compared(lines):
 
 def test_every_planted_change_is_seen(lines, cp):
     n = len(cp.MUTANTS)
-    assert n == 60 and lines[-1] == f"RESULT mutants: {n} of {n} planted changes are seen -> ALL SEEN"
+    assert n == 62 and lines[-1] == f"RESULT mutants: {n} of {n} planted changes are seen -> ALL SEEN"
 
 
 def test_the_bank_is_the_one_of_the_manifest():
@@ -134,6 +134,27 @@ def test_tracers_keep_their_structure_and_do_not_mix():
     np.testing.assert_array_equal(both["b"], dif((a["q"],))[0])
     np.testing.assert_array_equal(both["a"][0], zero["a"][0])
     assert not np.asarray(zero["b"]).any() and np.asarray(both["b"]).any()
+
+
+def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
+    """why ICON's error return for a vanishing pivot is not ported: pressure increases downward in the columns of the bank"""
+    solve, smallest, x = up.thomas_solve, [], dict(np.load(BANK / "vdfmol_columns.npz"))
+
+    def spy(a, b, c, d):
+        a, b, c = (np.broadcast_to(v, d.shape) for v in (a, b, c))
+        pivot = b[:, 0]
+        smallest.append(pivot.min())
+        for k in range(1, d.shape[1]):
+            pivot = b[:, k] - a[:, k] * c[:, k - 1] / pivot
+            smallest.append(pivot.min())
+        return solve(a, b, c, d)
+    monkeypatch.setattr(up, "thomas_solve", spy)
+    names = "ptm1 ptvm1 pum1 pvm1 pqm1 papm1 paphm1 grav amu".split()
+    t, tv, u, v, q, p, ph, g, am = (jnp.asarray(x[f"in_{k}"]) for k in names)
+    assert (np.diff(ph, axis=1) > 0.0).all() and (np.diff(p, axis=1) > 0.0).all()
+    for dt in (60.0, 1800.0, 1.0e5):
+        up.icon_molecular_diffusion(t, tv, u, v, (q[:, :, 0],), p, ph, g, am, dt)
+    assert len(smallest) == 3 * 4 * 45 and min(smallest) >= 1.0
 
 
 def test_unknown_options_and_levels_raise():

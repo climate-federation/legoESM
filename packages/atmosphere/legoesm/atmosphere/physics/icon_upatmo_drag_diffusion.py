@@ -24,7 +24,7 @@ ICON as it is (findings F1 to F8 of RULES.md), to be weighed by whoever wires th
 
 * :func:`icon_ion_drag` computes the top layer for the range 1 to 0, which ICON passes when the start height lies above
   the model top; the other two kernels return zeros then (F1).  Its Lorentz term is 0/0 at exactly 55 km and stops the
-  wind below 30 km (F2), its ``cp`` already holds the humidity factor it is multiplied with (F3), and its Hall part may
+  wind below 30 km (F2; in single precision it overflows below about 12 km and the result is NaN), its ``cp`` already holds the humidity factor it is multiplied with (F3), and its Hall part may
   have the wrong sense of rotation (F7, not settled);
 * :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level, and
   adds K2 where the frictional part has m2/s2 (F4);

@@ -293,7 +293,8 @@ MUTANTS = {
                                                   "mean(temperature) / constants.T_freeze"),
     "viscosity: product order": (_F, "_viscosity_g_rho", "viscosity * mean(gravity) * density", "viscosity * (mean(gravity) * density)"),
     "diffusion: first row associated as the others": (_V, _VD, "-w[..., :1] * k[..., :1] * r[..., :1]", "-w[..., :1] * kr[..., :1]"),
-    "diffusion: last row associated as the others": (_V, _VD, "-w[..., -1:] * k[..., -1:] * r[..., -1:]", "-w[..., -1:] * kr[..., -1:]"),
+    # not vdfmol_columns: at its lowest level the diffusion is too weak for the last bit to survive in 1 + ...
+    "diffusion: last row associated as the others": (("vdfmol_options",), _VD, "-w[..., -1:] * k[..., -1:] * r[..., -1:]", "-w[..., -1:] * kr[..., -1:]"),
     "diffusion: right-hand side of the first row written as inside": (
         _V, _VD, "(1.0 + f * centre[..., :1]) * x[..., :1] + f * below[..., :1] * x_below[..., :1]",
         "f * ((g + centre[..., :1]) * x[..., :1] + below[..., :1] * x_below[..., :1])"),
@@ -304,10 +305,13 @@ MUTANTS = {
     "diffusion: every tracer takes the first": (_V, _VD, "jax.tree.map(lambda x: tendency(x, 1.0), tracers)",
                                                 "tuple(tendency(tracers[0], 1.0) for _ in tracers)"),
     "diffusion: other explicit weight": (_V, _VD, "1.0 / prandtl, 1.0 - _IMPLICIT_WEIGHT", "1.0 / prandtl, -0.25"),
+    "diffusion: two factors of the explicit part swapped": (_V, _VD, "f, g = explicit * inv_pr", "g, f = explicit * inv_pr"),
     "diffusion: two levels are too few": (("vdfmol_klev2",), _VD, "levels.stop - levels.start < 2", "levels.stop - levels.start < 3"),
     "friction: temperature at the lowest level (F4 repaired)": (
         _F, _FH, "jnp.concatenate([difference(temperature)[..., :-1], difference(u)[..., -1:]], axis=-1)", "difference(temperature)"),
     "friction: half the viscosity at the ends": (_F, _FH, "edge * k[..., :1], inside", "inside * k[..., :1], inside"),
+    "friction: Prandtl factors of the ends and the inside swapped": (_F, _FH, "in_layers(1.0 / _PRANDTL, 0.5 * (1.0 / _PRANDTL))",
+                                                                     "in_layers(0.5 * (1.0 / _PRANDTL), 1.0 / _PRANDTL)"),
     "friction: gradient as a quotient": (_F, _FH, "difference(u) * (1.0 / dp)", "difference(u) / dp"),
     "friction: heat conduction always on": (_F, _FH, "if config.heat_from_conduction", "if True"),
     "friction: v left out": (_F, _FH, "dudp * dudp + dvdp * dvdp", "dudp * dudp"),
@@ -372,8 +376,9 @@ def run_mutants(bank):
 
 
 def measure(bank):
-    """Distance to ICON over all compared calls with defined results: against the largest value of the same column (every value
-    counts), and against the value itself where the port is finite and not 0."""
+    """Distance to ICON over all compared calls with defined results, where the port is finite: in the unit of the result, against the
+    largest value of the same column, and against the value itself where both are not 0.  Values that are not finite or 0 in the
+    port only are counted apart; for the ion drag with the greatest height at which that happens."""
     for dtype in (np.float64, np.float32):
         for name, m in bank.meta.items():
             if name in ("constants", "chain", "vdfmol_small_pivot") or name in fx.NOT_FINITE:
@@ -387,15 +392,19 @@ def measure(bank):
                     if not icon.size:
                         continue
                     x, size = got[k].astype(np.float64), np.abs(icon)
+                    fine = np.isfinite(x)
+                    d, both = np.abs(np.where(fine, x, icon) - icon), fine & (x != 0.0) & (icon != 0.0)
                     peak = np.broadcast_to(size.max(axis=1, keepdims=True), icon.shape)
-                    d, ok = np.abs(x - icon), np.isfinite(x) & (x != 0.0) & (icon != 0.0)
-                    s = stats.setdefault(k, np.zeros(5))
-                    s[0] = max(s[0], (d[peak > 0.0] / peak[peak > 0.0]).max(initial=0.0))
-                    s[1] = max(s[1], (d[ok] / size[ok]).max(initial=0.0))
-                    s[2:] += ((x == 0.0) & (icon != 0.0)).sum(), (~np.isfinite(x)).sum(), icon.size
-            for k, (of_max, of_self, lost, bad, n) in stats.items():
-                print(f"MEASURE as shipped {dtype.__name__} {name} {k}: largest difference {of_max:.1e} of the column's largest value, {of_self:.1e} of "
-                      f"the value itself; {int(lost)} of {int(n)} values are 0 and ICON's are not, {int(bad)} not finite")
+                    s = stats.setdefault(k, np.zeros(8))
+                    s[:4] = np.maximum(s[:4], (d.max(), size.max(), (d[peak > 0.0] / peak[peak > 0.0]).max(initial=0.0),
+                                               (d[both] / size[both]).max(initial=0.0)))
+                    s[4:7] += (fine & (x == 0.0) & (icon != 0.0)).sum(), (~fine).sum(), icon.size
+                    if m["entry"] == "iondrag" and not fine.all():
+                        s[7] = max(s[7], (kw["pgeom1"] / kw["grav"])[kw["jcs"] - 1:kw["jce"]][~fine].max())
+            for k, (d, top, of_max, of_self, lost, bad, n, height) in stats.items():
+                print(f"MEASURE as shipped {dtype.__name__} {name} {k}: largest difference {d:.1e} (ICON's largest value {top:.1e}), {of_max:.1e} of the column's "
+                      f"largest value, {of_self:.1e} of the value itself; {int(lost)} of {int(n)} values are 0 and ICON's are not, {int(bad)} not finite"
+                      + (f", all below {height / 1.0e3:.1f} km" if height else ""))
 
 
 def main():
