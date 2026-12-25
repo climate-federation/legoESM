@@ -1,10 +1,11 @@
 """ICON stochastic shallow convection compiled-oracle harness (compute node, through
 scripts/cluster/icon_physics/build_run_stoch_shallow_oracle.sbatch).
 
-  fixtures LIB OUT_DIR            run every case of fixtures.py; bank inputs as passed (in_*) and results (out_*)
+  fixtures LIB OUT_DIR            run every case of fixtures.py; bank inputs as passed (in_*; in_u: the generator's numbers
+                                  that the cells read, for the replay and the port) and results (out_*)
   replay LIB FIX_DIR OUT_DIR      rerun the cases of FIX_DIR with the banked uniforms in place of the generator; the ones
                                   that are stored as never read are handed out as NaN
-  planted LIB FIX_DIR             control of the replay: one halved uniform must change the cells that read it, no other
+  planted LIB FIX_DIR             control of the replay: one changed uniform must change the cells that read it, no other
   single LIB FIX_DIR              every cell alone in its own call: same result, except the cells listed as "left_over"
   compare DIR_A DIR_B [--sp] [--only PREFIX]
                                   bitwise comparison of every array; file sets, keys and inputs must agree.  With --sp
@@ -306,17 +307,21 @@ def cmd_planted(lib, fix_dir):
     o, good = Oracle(lib, replay=True), True
 
     def changed(name, i, k):
-        """Cells whose results change when uniform k (1-based) of cell i is halved."""
+        """Cells whose results change when uniform k (1-based) of cell i is halved, or, if it is one marked as never read,
+        when it is 0.25 or 0.75 in place of NaN."""
         z, kw = load(fix_dir, name)
-        u = np.where(kw["u"] == fx.SENT, np.nan, kw["u"])
-        u[i, k - 1] *= 0.5
-        out = o.run(kw, u=u)
-        return sorted({int(j) for q in OUT for j in np.flatnonzero(out[q] != z["out_" + q])})
+        old, cells = kw["u"][i, k - 1], set()
+        for new in (0.25, 0.75) if old == fx.SENT else (0.5 * old,):
+            u = np.where(kw["u"] == fx.SENT, np.nan, kw["u"])
+            u[i, k - 1] = new
+            out = o.run(kw, u=u)
+            cells |= {int(j) for q in OUT for j in np.flatnonzero(out[q] != z["out_" + q])}
+        return sorted(cells)
 
     def report(name, i, wants, note=""):
         got = {k: changed(name, i, k) for k in wants}
         ok = got == wants
-        print(f"RESULT control {name} cell {i}{note}: uniform halved -> cells that change: {got}: {'AS EXPECTED' if ok else f'WRONG, expected {wants}'}")
+        print(f"RESULT control {name} cell {i}{note}: uniform changed -> cells that change: {got}: {'AS EXPECTED' if ok else f'WRONG, expected {wants}'}")
         return ok
 
     z, _ = load(fix_dir, "shallow_large")

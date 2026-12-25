@@ -23,7 +23,7 @@ Status: stage A done (compiled oracle, fixtures, controls, coverage). No JAX cod
 | `shallow_stoch_sde_passive` (:637) | not applicable, dead code: its only call (`mo_cumaster.f90:1284-1286`) needs `lpassive`, a PARAMETER that is `.FALSE.` (:510); it would only write diagnostics |
 
 The explicit 5000-cloud scheme (`mo_stoch_explicit`) stays out (scope vote of 2026-12-24). Not routines, hence no rows, and only needed if the scheme is ever wired: the average of temperature, humidity, pressure, wind and surface fluxes over
-neighbouring cells that ICON puts in front of the whole convection scheme (`mo_nwp_conv_interface.f90:405-463`), the seed (:396-401), the moist static energy excess of cells that changed type (`mo_cumaster.f90:1241-1263`) and
+neighbouring cells that ICON puts in front of the whole convection scheme (`mo_nwp_conv_interface.f90:408-463`), the seed (:396-401), the moist static energy excess of cells that changed type (`mo_cumaster.f90:1241-1263`) and
 the block that puts the perturbed flux in place of the bulk flux and switches off cells where it is zero (:1446-1462).
 
 Repository search (RULE 4): `git grep -niE "sakrad|machulsk|weibull|shallow_stoch|stoch_sde|minstd|poisson_distr"` over `*.py *.f90 *.json *.md` at 20e33182ee finds no such closure: only the switch `lstoch_sde=False` of
@@ -40,7 +40,8 @@ The eight parameters are set by ICON's own `sucumf(..., lstoch_sde=.TRUE., ...)`
 **Random numbers.** The scheme's random input is one array u(cell, k), k = 1 ... 5120, the stream of the cell's seed (element k depends on the seed and k only, shown by the sister unit). u(1) decides the active births, u(50) the active deaths,
 u(100) the passive births, u(150) the passive deaths. One number per cloud follows from u(201) on, in the order active born, active dying, passive born, passive dying. In a spin-up u(200) and u(201) decide the first active and
 passive count and the clouds start at u(202). Numbers may be used twice: a negative count (possible after the cap, T9) moves the start of the next group back.
-The oracle records u from the Fortran generator. The bank holds the numbers the cell reads and -999 for the others; `replay` shows that those are not read.
+The oracle records u from the Fortran generator. The bank holds the numbers a cell reads, for a cell in front of a G3 or G4 cell also those which that one reads, the four decision numbers in every cell, and -999 for all others; `replay`
+shows that the numbers marked -999 are not read.
 
 ## Fixtures
 
@@ -56,7 +57,7 @@ it, and must give the same results. -999 marks undefined output: `mfp` and `clnu
 | shallow_edges (118) | area 2^27 m2 so that ties are exact, dt 1 s: 0, -0.0, -0.5, 0.5, 1, 5 clouds, both sides of 0.1 and of the single-precision 0.9; flux 0, -0.0, 5e-324, 1e-30, 0.01, -0.001; for both kinds, shallow and not |
 | shallow_literal (16) | cloud numbers just above the single-precision 0.9 up to the double 0.9 |
 | shallow_fluxes (151) | sensible and latent heat flux from 0, -0.0, 5, -5e-324, -1e-10, -20, -200 W/m2 in all pairs with a finite Bowen ratio; moist static energy excess x g 9.81e-5, 118, 3e4 (in m/s2 J/kg, as `mo_cumaster` passes it), and -50 (never passed by ICON) to reach the floor 1e4 kg/s |
-| shallow_grayzone (24) | `lgrayzone = .TRUE.`: type 1 takes the shallow branch too |
+| shallow_grayzone (24), shallow_gray_ensemble (5) | `lgrayzone = .TRUE.`: type 1 takes the shallow branch too; the second case has type 1 with a spin-up, a capped spin-up and a capped cell |
 | shallow_spinup (52) | 21 spin-ups, each behind a cell with the same seed (G4), one of them with capped births; 10 cells where `lspinup` is set but nothing spins up |
 | shallow_large (11), shallow_cap (8) | up to about 1e4 clouds born or dying: logarithmic start of the Poisson table, negative counts; drawn totals that need exactly 5120, 5121, 10240 and 12200 numbers, shallow and not |
 | shallow_few_deaths (8) | capped cells whose last groups are negative, see G3 |
@@ -75,11 +76,11 @@ Job 11942488 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallo
 | r8 build: `-fdefault-real-8` | `95/99 output arrays bitwise equal; 4 differ, exactly the declared single-precision set -> SP SET MATCHES`: the fluxes, `mfp` and diagnostics of `shallow_literal` |
 | r8k build: the same flags, `.9_4` on lines 167 and 346 of a copy (`banked/literal_r8k.txt`) | `99/99 ... -> BITWISE`: that literal explains every difference the fixtures can show |
 | replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked numbers, NaN for those marked as never read | `98/98 output arrays bitwise equal -> BITWISE` over the 14 scheme cases: the scheme sees the generator only through these numbers |
-| planted failures | `the bitwise comparison rejects oracle vs r8`; halving one uniform (each of the four decision numbers, the first of each group of clouds, the last one) changes that cell only; with a negative number of active births the first death reads the number before u(201); halving u(201) of a spin-up cell changes nothing, halving it in the cell before changes both |
+| planted failures | `the bitwise comparison rejects oracle vs r8`; halving one uniform (each of the four decision numbers, the first of each group of clouds, the last one) changes that cell only; with -7 active births the first death reads u(194), and u(193), marked as never read, may be 0.25 or 0.75 without any change; halving u(201) of a spin-up cell changes nothing, halving it in the cell before changes both |
 | guard | the harness refuses to bank a cell that reads left-over numbers behind a cell with another seed or with too few numbers, and any index outside 1 to 5120 |
 | cap | the counts after the cap agree in every cell with the formula of :405-412, :529-534 recomputed in Python from the counts ICON's Poisson routine draws |
 | time sequence | `30 steps one after another vs all cells in one call: BITWISE` |
-| cloud fluxes | the 1825 born active clouds of `shallow_large` have 1.02 times the mean of their distribution (no acceptance limit; one standard deviation of the mean is 0.03) |
+| cloud fluxes (information, not a control) | the 1825 born active clouds of `shallow_large` have 1.02 times the mean of their distribution (no acceptance limit; one standard deviation of the mean is 0.03) |
 
 A normal run also requires the committed bank: fixtures bitwise, the four listings byte for byte, and the manifest (ICON files, harness files, flags, oracle library, list of fixtures). `FIRST_BANK=1` makes a new bank and ends with
 `ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any edit of a harness file therefore needs a new bank.
@@ -89,11 +90,11 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 | id | condition | outside it |
 |---|---|---|
 | G1 | every Poisson mean is between -0.95 and 1.07e8, the seed is not -2^31, double precision | see G1 to G3 of the sister unit. The means of this scheme are never negative (births: bulk flux >= 0; deaths: only for a number above 0.9) |
-| G2 | latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1206, :1261`) |
-| G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4920 clouds born and dying in one cell and step |
+| G2 | in the shallow branch: latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1204, :1260`). Cells without convection get `dh` = 0 and a bulk flux of 0 (:700); they never evaluate T4, and the fixtures hold such cells with clouds: a port that divides for every cell must keep the result and the gradient finite |
+| G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4921 clouds (4920 in a spin-up) born and dying in one cell and step |
 | G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells starts with 364, 293 and 360 passive clouds (job 11942488, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
-| G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Not reachable with ICON's parameters: passive births have at least 1/27 of the active mean |
-| G6 | fewer than about 3e6 clouds of one kind drawn in a cell | the cap computes a 4-byte integer that overflows; see G5 of the sister unit |
+| G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Unlikely, not excluded: with ICON's parameters the passive mean is at least 1/27 of the active one, and a mean of 160 gives no birth only if u(100) is 0 or below exp(-160). A port must bound the index |
+| G6 | the four counts drawn in a cell add up to at most 3.3e6 | the cap computes `CEILING(e*(n + offset))` as a 4-byte integer (:407-410, :531-532); with one group holding all, the product passes 2^31 near 3.32e6 clouds, with more groups later |
 
 G3 and G4 cells are banked only directly behind a cell with the same seed that generated enough numbers. The left-over numbers are then the cell's own stream and the result is defined. A port that takes the complete array u gives that result for every order of cells:
 u(201) of the cell's own stream decides the first passive count.
@@ -120,10 +121,10 @@ b1 = beta_mf + 1; G() = `tgamma`, called at run time with `kinv + 1`, `b1*kinv +
 | T5 | birth rates (:211-214) | | active `((mfb*area)*af) / ((pow(lambda2, b1)*alpha)*G(b1*kinv + 1))`; passive `((1 - af)*(mfb*area)) / ((pow(lambda1, b1)*alpha)*G(b1*kinv + 1))` |
 | T6 | death rates (:219-286), the same in both branches | | if `number > eps .and. flux > 0`: `m = ((flux*area)*G(beta*kinv + 1)) / max((number*area)*G(b1*kinv + 1), 1e-10)`; `rate = (number*area) / max((pow(m, beta)*alpha)*G(beta*kinv + 1), 1e-10)`; `min(rate, (number*area)/dt)`; else m = 0, rate = 0. dt = 0 gives an infinite limit and mean 0 |
 | T7 | counts (:317-330) | G1 | `poisson_distr(rate*dt, u(k))`, k = 1, 50, 100, 150; rules T4 to T7 of the sister unit |
-| T8 | spin-up (:362-388) | G4 | fluxes `mfb*af`, `(1 - af)*mfb`; numbers `flux_a/mavg2`, `flux_p/mavg1`; `n1 = poisson(number_a*area, u(200))`, `n2 = poisson(number_p*area, u(201))`; fluxes `(n1*mavg2)*rdxy`, `(n2*mavg1)*rdxy`; numbers `n1*rdxy`, `n2*rdxy`; idx = 201 instead of 200 |
-| T9 | cap (:395-412, :526-534) | G3, G5, G6 | `total = idx + counts`; if above 5120: `e = total/5120 - 1`, each count `n - ceil((n + idx*0.25)*e)`, with `idx*0.5` where the cell is not shallow (there are no births there); the sum in single precision (exact); counts can become negative and are used as such |
-| T10 | flux of each cloud (:419-459, :541-566) | | one by one from k = idx + 1 on: `flux = flux +- pow(-(log(1 - u(k))*pow(scale, k_wei)), kinv)*rdxy`, scale `lambda2` (active born), `m_a` (active dying), `lambda1`, `m_p`; the order of the sums matters. The diagnostics `mf_new`, `mf_die` are summed separately from 0 |
-| T11 | numbers (:463, :467, :569, :571) | counts below 2^24 | shallow `number + (born - dying)*rdxy`; otherwise `number - dying*rdxy`; the integer passes through single precision (exact) |
+| T8 | spin-up (:362-388) | G4 | fluxes `mfb*af`, `(1 - af)*mfb`; numbers `flux_a/mavg2`, `flux_p/mavg1`; `n1 = poisson(number_a*area, u(200))`, `n2 = poisson(number_p*area, u(201))`; fluxes `(n1*mavg2)*rdxy`, `(n2*mavg1)*rdxy` with the count in double precision; numbers `float32(n1)*rdxy`, `float32(n2)*rdxy`: rounded above 2^24 = 16777216 clouds, which G1 allows; idx = 201 instead of 200 |
+| T9 | cap (:395-412, :526-534) | G3, G5, G6 (which keeps the counts below 2^24) | `total = idx + counts`; if above 5120: `e = total/5120 - 1`, each count `n - ceil((n + idx*0.25)*e)`, with `idx*0.5` where the cell is not shallow (there are no births there); the sum in single precision (exact); counts can become negative and are used as such |
+| T10 | flux of each cloud (:419-459, :541-566) | | one by one from k = idx + 1 on: `flux = flux +- pow(-(log(1 - u(k))*pow(scale, k_wei)), kinv)*rdxy`, scale `lambda2` (active born), `m_a` (active dying), `lambda1`, `m_p`; the order of the sums matters. Where the cell is not shallow, :545 and :558 compute m again for every cloud from the same numbers: the value of T6. The diagnostics `mf_new`, `mf_die` are summed separately from 0 |
+| T11 | numbers (:463, :467, :569, :571) | counts below 2^24 | shallow `number + (born - dying)*rdxy`; otherwise `number - dying*rdxy`; the integer passes through single precision (exact), as in T8 |
 | T12 | clips (:464-469, :570-574) and removal (:474-487, :579-592) | no NaN | `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays; flux = 0 where `number <= eps` (after `mf_die` has taken it up). All sites: `banked/minmax_sites.txt` |
 | T13 | output (:489-494, :594-599) | | `mfp = flux_a + flux_p`; `clnum = (number_a + number_p)*area`, 0 below 0.1 |
 
@@ -135,7 +136,6 @@ at `number <= eps`, `clnum < 0.1`. Not traced: the convection type, `lgrayzone`,
 `banked/coverage.txt` (gcov, lines and branches). Every line of `shallow_stoch_sde` runs (232 of 232). The only branch never taken is in the compiler's code for the argument list (:66, an `extra_3d` with a zero stride). Never reached although the line runs:
 - the `1e-10` in the scale m of the dying clouds (:221, :238, :260, :275, :545, :558) is never the larger value: the number is above 0.9 clouds there. Unreachable.
 - `shallow_stoch_sde_passive` is compiled and never called (not applicable).
-- `lspinup` together with `lgrayzone` and type 1 is not in the fixtures.
 
 ## Votes
 
@@ -183,5 +183,5 @@ after that one). Do not port them again, and use the sister unit's differentiabl
 
 OPEN FOR COORDINATOR
 - ICON defect G4: every spin-up draws the first passive count from memory of another cell, so ICON's result depends on the block length and the order of cells. The port cannot reproduce that; it uses the cell's own stream. Worth reporting to the ICON developers.
-- ICON defects G3 and G5: only with thousands of clouds per cell and step, for cells far larger than the 20 km at which ICON switches the scheme off.
+- ICON defects G3 and G5 need thousands of clouds born or dying per cell and step. For scale: with `mavg2` = 78643 kg/s a 20 km cell with 0.15 kg/m2/s has about 60 births in 300 s. The switch at 20 km looks at the mean grid spacing; it is no bound on the counts.
 - If the scheme is ever wired: it expects bulk fluxes from profiles averaged over neighbouring cells, four more prognostic fields and the host's switches (`lrestune_off`, `lmflimiter_off`, `lvvcouple`, `lvv_shallow_deep`), see SCOUT.json.

@@ -37,14 +37,16 @@ def host_seed(rng, n):
 def _call(mfb, ktype, lseed, area, clouds, *, shfl=-20.0, lhfl=-150.0, temp_s=295.0, dh=1.0e4, base=6, stretch=1.0, dt=DT,
           spinup=0, gray=0, **over):
     """clouds: active number, active flux, passive number, passive flux; numbers per cell (converted to per m2 as ICON
-    stores them), fluxes in kg/m2/s.  The cloud-base level is 0 where there is no convection, as in ICON."""
+    stores them), fluxes in kg/m2/s.  Where there is no convection the cloud-base level, the bulk flux and the excess dh
+    are 0, as in ICON (mo_cumaster.f90:700): the scheme must not use them there."""
     n = len(lseed)
     full = lambda x, t=np.float64: np.broadcast_to(np.asarray(x, dtype=t), (n,)).copy()  # noqa: E731
     area, ktype = full(area), full(ktype, np.int32)
     num_a, mf_a, num_p, mf_p = (full(x) for x in clouds)
+    off = lambda x: np.where(ktype == 0, 0.0, full(x))  # noqa: E731
     kw = dict(kidia=1, kfdia=n, klev=PHI.size - 1, lspinup=spinup, lgrayzone=gray, ptsphy=float(dt),
               pgeoh=np.multiply.outer(full(stretch), PHI), mbas_con=np.where(ktype == 0, 0, full(base, np.int32)).astype(np.int32),
-              mfb=full(mfb), shfl=full(shfl), lhfl=full(lhfl), temp_s=full(temp_s), dh=full(dh), ktype=ktype,
+              mfb=off(mfb), shfl=full(shfl), lhfl=full(lhfl), temp_s=full(temp_s), dh=off(dh), ktype=ktype,
               lseed=full(lseed, np.int32), cell_area=area, pclnum_a=num_a * (1.0 / area), pclmf_a=mf_a,
               pclnum_p=num_p * (1.0 / area), pclmf_p=mf_p)
     return {**kw, **over}
@@ -113,7 +115,7 @@ def literal():
 
 
 FLUXES = [0.0, -0.0, 5.0, -5e-324, -1e-10, -20.0, -200.0]
-DH = [9.81e-5, 118.0, 3.0e4]                     # about the smallest value mo_cumaster.f90:1206, :1261 can give, a small, a large excess
+DH = [9.81e-5, 118.0, 3.0e4]                     # about the smallest value mo_cumaster.f90:1204, :1260 can give, a small, a large excess
 
 
 def fluxes():
@@ -201,8 +203,16 @@ def spinup(pairs=20):
     return {k: np.concatenate([v, last[k]]) if isinstance(v, np.ndarray) else v for k, v in kw.items()} | {"kfdia": n + 2}
 
 
+def gray_ensemble():
+    """Type 1 with lgrayzone = .TRUE.: a spin-up, a spin-up with capped births (each behind its primer), and a capped cell."""
+    first = (1, *PRIMER[1:])
+    lseed = host_seed(np.random.default_rng(212), 3)[[0, 0, 1, 1, 2]]
+    return ensemble([first, (1, 2000.0, 0.0, 0.0), first, (1, 8000.0, 0.0, 0.0), (1, 4000.0, 900.0, 1200.0)], lseed, gray=1, spinup=1)
+
+
 CASES = dict(mixed=mixed, subrange=subrange, other_params=other_params, dt0=dt0, grayzone=grayzone, edges=edges, literal=literal,
-             fluxes=fluxes, seeds=seeds, large=large, few_deaths=few_deaths, spinup=spinup)      # and cap, evolve: run_oracle.py
+             fluxes=fluxes, seeds=seeds, large=large, few_deaths=few_deaths, spinup=spinup,
+             gray_ensemble=gray_ensemble)                         # and cap, evolve: run_oracle.py
 SP = dict(literal=("pclmf_a", "pclmf_p", "mfp", "x3d"))      # outputs that must change when .9 becomes a double
 
 
