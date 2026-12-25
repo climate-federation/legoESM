@@ -1,0 +1,4 @@
+RESULT coverage shallow_stoch_sde (mo_stoch_sde.f90:62): 232 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :66: & lseed,extra_3d,luse3d,cell_area,lspinup,lgrayzone)
+RESULT coverage shallow_stoch_sde_passive (mo_stoch_sde.f90:637): 0 lines executed, 173 never executed, 0 executed lines with an untaken branch (not applicable, not called)
+RESULT coverage: every ported routine ran, no other did
