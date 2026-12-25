@@ -189,6 +189,7 @@ def _check_switch(name, args, size):
         for i, u in zip(state, us, strict=True):
             x[i] = jnp.asarray(args[i]) * (1.0 + u)
         return sg.switch(name, sg.DEFAULT, x) / size
+    assert len(size) and all((np.asarray(args[i]) != 0.0).all() for i in state)      # a relative change of 0 tests nothing
     us = tuple(jnp.zeros(len(size)) for _ in state)
     check_grads(f, us, **CHECK_SWITCH)
     slopes = np.stack([np.diagonal(np.asarray(j)) for j in jax.jacrev(f, argnums=tuple(range(len(us))))(*us)])

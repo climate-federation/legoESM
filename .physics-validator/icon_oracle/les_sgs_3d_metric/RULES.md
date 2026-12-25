@@ -7,12 +7,12 @@ stability correction, or Deardorff's prognostic subgrid TKE) and the diffusion o
 directions, with the slopes of terrain-following layers in every gradient and flux divergence. ICON uses it only with inwp_turb 5
 or 4 and les_metric = .TRUE.; neither is a default.
 
-Status: stages A (compiled oracle, fixtures, controls, coverage) and B (hard-form JAX port, bitwise against the oracle) are done. Smooth switches,
-contract, parameter table and pull request are still to come. Nothing in the model changed and nothing calls the port.
+Status: stages A (compiled oracle, fixtures, controls, coverage), B (hard-form JAX port, bitwise against the oracle) and C (smooth differentiable default, recorded gaps,
+gradient tests, contract, parameter table) are done. The review of the whole branch by codex and GLM and the pull request are still to come. Nothing in the model calls the port.
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/les_sgs_3d_metric.json`, one row per routine; all flags are false until stage C sets them.
+`docs/icon_port/schemes/les_sgs_3d_metric.json`, one row per routine.
 
 | routine | decision |
 |---|---|
@@ -51,7 +51,8 @@ Files here: `stubs.f90`, `stubs_intp.f90` (framework: storage and loop bounds, n
 - `levels_horizontal_mean` comes from two verbatim spans of `mo_statistics.f90` (:749-872, :995-1018); the MPI sum is a no-op, which is
   what ICON's own `gather_sums_1D` does on one process.
 - A step-by-step run calls the routines in the driver's order (lines 113-193 of the driver are included byte for byte) and banks the arrays after each.
-  ICON's own driver, called once from the same inputs, must give the same bytes: it does in all 12 cases.
+  ICON's own driver, called once from the same inputs, must give the same bytes: it does in all 14 cases
+  (in the two `_winds` cases for the 7 arrays that the edge winds do not reach).
 - The stub of `sync_patch_array` stores a copy of what ICON hands to the halo exchange. That shows three arrays that are local to ICON:
   the new edge wind (`vn_new`), the edge tendency of w (`hor_tend_w`) and theta on half levels (`theta_ic`).
 - One block, `nproma` = 120 (the largest of the three entity counts), every index range = the whole closed sphere.
@@ -81,11 +82,12 @@ The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes
 | `tke_implicit` | terrain | Deardorff, implicit |
 | `tke_explicit` | terrain | Deardorff, explicit, flux profiles on |
 | `tke_explicit_below` | terrain | the same with other values in the level below the TKE array: isolates the out-of-bounds read |
+| `tke_implicit_winds`, `tke_explicit_winds` | terrain | `tke_implicit` and `tke_explicit` with the edge winds at half levels that ICON's own `smagorinsky_model` computes from the same winds, put into the module arrays that the Deardorff path never sets (P2): the oracle of the port's default for them; added in stage C, vote C8 |
 | `tke_edges` | flat | cells with TKE exactly 0, exactly neutral columns, km_min 0.5, a 60 s step (negative TKE is reset) |
 | `tke_band` | terrain | stability length within 3 % of the grid length, km_min 52.5 |
 
 Arms reached (counts over 80 columns x 7 interior half levels, 640 cells, 1080 edge or 378 vertex points; MIN and MAX have no branch at `-O0`, so gcov cannot
-see them and `run_oracle.py` counts them on the banked arrays; job 11942781). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
+see them and `run_oracle.py` counts them on the banked arrays; job 11943072). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
 
 | switch | taken / not taken, points within 1 % |
 |---|---|
@@ -99,20 +101,21 @@ see them and `run_oracle.py` counts them on the banked arrays; job 11942781). `r
 
 ## Controls
 
-Banking job 11942781 (commit 3ea8455a54) made the bank; enforcing job 11942788 (commit 7a84d524c7) ran the committed files against it and ended with `ORACLE_JOB_DONE`. The 757 arrays of the
-bank of stage A (job 11942260) are byte for byte unchanged in it; one case was added. Logs:
+Banking job 11943072 (commit 81460399c1) made the bank; enforcing job 11943095 (commit f12a99b0f8) ran the committed files against it and ended with `ORACLE_JOB_DONE`. The 816 arrays
+(inputs, settings and outputs) of the bank of stage B (job 11942781) are byte for byte unchanged in it, as the 757 of stage A were in that one; stage B added one case, stage C two. The bank has 3.4 MB. Logs:
 `/burg-archive/glab/users/pg2328/_icon2_build/les_sgs_3d_metric/logs/oracle-<job>.out`.
 
-- `r8` (`-fdefault-real-8`): `412/412 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
+- `r8` (`-fdefault-real-8`): `482/482 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
   flag, so the file holds no default-real literal or variable.
-- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `412/412 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
+- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `482/482 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
   apart from P3 below, whose array the fixtures extend.
 - `undef`: signalling NaN in every local, `p_test_run = .FALSE.`, NaN in the work arrays that the driver allocates without setting them:
-  `45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED`. The list with levels is `banked/undefined.txt`.
+  `51 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED`. The list with levels is `banked/undefined.txt`.
   A constant fill of the heap (`MALLOC_PERTURB_`) was tried first and missed the dependence of w, because it cancels in differences.
 - `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new` and the levels 1..nlev of `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
+- the `_winds` cases must differ from `tke_implicit` and `tke_explicit` in exactly `ddt_u`, `ddt_v`, `ddt_w`, `hor_tend_w`, `vn_new`, `w_new`: `RESULT edge winds of the Deardorff path, ...: change [...]`.
 - planted failure: one output changed in its last bit is rejected (`RESULT control: one changed last bit is rejected`).
-- ICON's driver against the step-by-step run: `BITWISE` in all 12 cases (12 arrays each; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
+- ICON's driver against the step-by-step run: `BITWISE` in all 14 cases (12 arrays each, 7 in the `_winds` cases; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
 - a normal run reads the banked inputs and must reproduce the bank, its manifest (fixtures, harness files, ICON's object file) and the five listings.
 
 ## Defects of ICON's Deardorff path at this commit, and how the oracle pins them
@@ -122,16 +125,17 @@ These concern `inwp_turb = 4` only; the Smagorinsky path reads no unset memory (
 | id | defect | evidence | pin |
 |---|---|---|---|
 | P1 | `kh_ie` (:63) is never allocated in this module (the flat module allocates its own), but `prognostic_tke` writes it (:1134, :1142) and `diffuse_scalar` reads it (:2855). ICON's driver crashes | probe `kh_ie`: exit 139 (segmentation fault) | the wrapper allocates it before the call (vote Q2) |
-| P2 | `prognostic_tke` declares local `vn_ie`, `vt_ie` (:766-767) that hide the module arrays. `diffuse_hori_velocity` and `diffuse_vert_velocity` then use the module arrays, which nobody has set | control `undef`: ddt_u, ddt_v, ddt_w, w change at every level they are set | 0, which is what ICON itself sets when `p_test_run` is on (:149-157). With zeros the parts of the metric terms that use the edge winds at half levels vanish on this path; the parts that use the vertex winds (`u_iv`, `v_iv`) and w stay |
+| P2 | `prognostic_tke` declares local `vn_ie`, `vt_ie` (:766-767) that hide the module arrays. `diffuse_hori_velocity` and `diffuse_vert_velocity` then use the module arrays, which nobody has set | control `undef`: ddt_u, ddt_v, ddt_w, w change at every level they are set | 0, which is what ICON itself sets when `p_test_run` is on (:149-157). With zeros the parts of the metric terms that use the edge winds at half levels vanish on this path; the parts that use the vertex winds (`u_iv`, `v_iv`) and w stay. The port's default passes the winds that `prognostic_tke` computes and loses (option `deardorff_edge_winds`, vote C7); the two `_winds` cases bank ICON's result with them |
 | P3 | `diffuse_tke` reads the full-level TKE at level nlev+1 (:3305-3306 and :3416), outside the array. In ICON that is level 1 of the next block, or of the next tracer | probe `tke_bounds`: "Index '9' of dimension 2 of array 'var' above upper bound of 8" | the fixtures give the array a level nlev+1 with random banked values (`in_tke_tracer[:, 8]`, vote Q4) |
 | P4 | `diffuse_tke` reads two unset local values at the lowest half level: `nabla2_ie` at nlev (set for 2..nlev-1, read to nlev) and `km_e` at nlev+1 (then floored by km_min) | control `undef`: TKE at levels nlev and nlev+1 | 0 through `-finit-real=zero` (vote Q3), so `km_e(nlev+1) = km_min` |
 | P5 | `diffuse_tke` multiplies the horizontal TKE gradient by the module `km_ie` (:3346), which the driver has just set to 0 (:147): the horizontal TKE flux is 0 at the half levels ICON computes (2..nlev-1; nlev is P4) | read off the code | none needed: defined behaviour, ported as it is |
 
 Vote Q5 (GLM and codex against Claude): the port's Deardorff step takes the level below the TKE array as a REQUIRED argument; it does not hide a choice.
 
-## Places that look wrong or unfinished in the source, to be ported as they are
+## ICON defects: places that look wrong or unfinished in the source, ported as they are
 
-Read off the code, not tested against a reference. They go into the port's KNOWN LIMITS.
+Read off the code of `src/atm_phy_les/mo_sgs_turbmetric.f90` (line numbers) and its include, not tested against a reference. P1 to P5 above belong to the list. The coordinator collects
+them for the user.
 
 - `smagorinsky_strain_rate.inc:81, 93, 102`: ICON's own notes "todo: vertical metric term multiplicator is missing" (D_13, D_23, D_33).
 - The same file: the slope term of D_12 is subtracted, that of D_22 (:90-91) and D_23 (:98-100) along the same direction is added.
@@ -167,40 +171,45 @@ sum(area rho dz q) by ICON's own tendencies minus the surface source:
 (Synthetic fields with strong small-scale gradients over slopes up to 0.45; the size in a real run is not known. The residual contains the horizontal
 and the vertical part: with slopes, the implicit matrix rows are not symmetric in the thickness weighting either.)
 
-So the same kind of loss as in TMX does occur on terrain. Not decided here: see OPEN FOR COORDINATOR.
+So the same kind of loss as in TMX does occur on terrain. The coordinator's answer (2026-12-24): the conserving default is the user's exemption for TMX only, so this port keeps ICON's
+form in the hard limit and in the default, without a correction and without a setting. The loss is recorded here, in the module docstring and in `__physics_contract__`; the user decides before any wiring.
+The smooth default loses the same: over the 13 moist cases and both species the ratio of the table changes by at most 6e-5 (qv of `smag_band`), and on flat layers it is 1.4e-14 or less (job 11943280).
 
 ## The port (stage B)
 
-`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_les_metric.py`. One existing file changed: in `icon_tmx_horizontal.py` the helper `_at_vertices` lost its underscore.
+`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_les_metric.py`. Existing files changed: the helpers `_at_vertices` of `icon_tmx_horizontal.py` (stage B) and `_sqrt0` of
+`icon_tmx.py` (stage C) lost their underscore, and `param_collector.SPEC_MODULES` has one more line.
 
 | ICON | port |
 |---|---|
-| `drive_subgrid_diffusion_m` | `les_metric_step` (surface fluxes, metrics and grid are inputs; the edge winds of the wind diffusion are 0 for Deardorff, P2) |
+| `drive_subgrid_diffusion_m` | `les_metric_step` (surface fluxes, metrics and grid are inputs; for Deardorff the edge winds of the wind diffusion are the option `deardorff_edge_winds`, P2) |
 | winds at vertices and half levels (:351-397, :831-887) | `interpolate_winds` |
 | `smagorinsky_strain_rate.inc`, the three accumulation loops | `strain_rate`, `strain_at_half_levels` |
 | `smagorinsky_model` from :588 | `smagorinsky_viscosity` |
 | `prognostic_tke` from :1030 | `prognostic_tke`, with `diffuse_tke` called before it |
+| MAX, MIN and IF on the model state | `_max`, `_min`, `_floor_below_top`, `_reset_negative`, `icon_tmx.stability_term_classic` |
 | `diffuse_hori_velocity`, `diffuse_vert_velocity`, `diffuse_scalar`, `diffuse_tke` | the same names; the parts of the wind equations are `_vn_horizontal`, `_vn_vertical_explicit`, `_vn_vertical_implicit`, `_w_horizontal` |
 
 Searched before writing (over `packages`), besides the greps of stage A: `grep -rnE "def [a-z_]*(horizontal|area|global)_?(weighted)?_?mean"` found area-weighted means that also average over the levels
 (`diagnostics/energy_budget.py`) or belong to other grids, so the one-line `_horizontal_mean` is new; `grep -rn "icon_tdma"` led to `thomas_solve`, whose two orders cover both ICON solvers;
 the Deardorff closure of `_future/tke_sgs_plane.py` lives on a plane grid and has 0.51 where ICON has 0.74: only its names for the constants are reused.
 
-Comparison: `port/compare_port.py` calls `les_metric_step` once per case from the banked inputs and compares every banked array. Condition of "bitwise": the XLA flags
+Comparison: `port/compare_port.py` calls `les_metric_step` once per case at `ICON_LES_METRIC_HARD_LIMIT` (the two `_winds` cases with the interpolated edge winds) from the banked inputs and compares every banked array. Condition of "bitwise": the XLA flags
 `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, 64-bit, eager execution, the C library's `pow` (T2) and a cell-by-cell sum in the horizontal mean (T12).
 
 | run | result |
 |---|---|
-| all 12 cases (job 11942909) | `414/415 items bitwise, 1 equal but for the sign of zero, 0 differ` |
-| the port as shipped: no flags, no hooks (job 11942910) | `361/415 items bitwise, 1 equal but for the sign of zero, 53 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
-| 18 mutants, one changed operation each (job 11942912: `49 passed`, the test file and that of `icon_tmx_horizontal.py`) | every one gives a difference, in exactly the arrays the test lists |
-| sweep of all single changes (jobs 11942914 to 11942921, `port/mutation_sweep.py`) | 1064 of 1077 mutants found; the 13 others are explained below |
+| all 14 cases (job 11943278) | `486/487 items bitwise, 1 equal but for the sign of zero, 0 differ` |
+| the hard form as shipped: no flags, no hooks (job 11943279) | `427/487 items bitwise, 1 equal but for the sign of zero, 59 differ`; largest difference 1.3e-12 of the array's largest value (`ddt_temp` of `smag_rest`) |
+| 19 mutants, one changed operation each (job 11943281: `25 passed`) | every one gives a difference, in exactly the arrays the test lists |
+| sweep of all single changes, stage B (jobs 11942914 to 11942921, `port/mutation_sweep.py`) | 1064 of 1077 mutants found; the 13 others are explained below |
+| the same for the 8 functions that stage C changed or added (jobs 11943207, 11943208, 11943209, 11943699) | 237 of 248 mutants found; the 11 others are explained here and under "Switches" |
 
-The bank holds 396 arrays from the 12 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (7 cases) and the TKE tracer (5 cases) count twice, once for the levels ICON sets and once
-to check that it left the others alone: 415 items. The one array
+The bank holds 466 arrays from the 14 cases (and 16 from the metric set-up). `mech_prod` and `bruvais` (7 cases) and the TKE tracer (7 cases) count twice, once for the levels ICON sets and once
+to check that it left the others alone: 487 items. The one array
 with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
 
-All of these ran on commit dcbe3f59db; only this file changed after it. Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
+The first three ran on commit e900deebe9, the sweep of stage B on dcbe3f59db (no function outside those 8 changed after it), that of stage C on b5312792bf and e900deebe9. Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
 time and runs the cases until one array differs. What it did not find:
 
 | survivors | why |
@@ -230,7 +239,7 @@ The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels. Evidence 
 | T1 | `x**2` (include :107-108) | six sites; integer exponent | `x*x`; there is no libm call in the strain rate |
 | T2 | `(ddqz_z_half*area)**0.333333_wp` (:1064) | the only `pow` of the file; real(8) exponent with six digits | glibc `pow` hook; not `cbrt`, not 1/3. Depends on the grid only |
 | T3 | `MAX(0, x)` under the root (:620) | 1 site | `maxsd`: `(x > 0) ? x : 0`, so -0.0 gives +0.0; `fmax_gf10(x, 0)` |
-| T4 | `MAX(km_min, y)`, `MIN(l_grid, l_stable[, 1.8 dz])` | 13 sites. Element-wise forms (:666, 685, 706, 721, 1118, 3260): `(km_min > y) ? km_min : y`; array forms (:1139-1142, 3277): `(y > km_min) ? y : km_min`; MIN left to right | the orders differ only for NaN and signed zero, which no fixture produces |
+| T4 | `MAX(km_min, y)`, `MIN(l_grid, l_stable[, 1.8 dz])` | 13 sites. Element-wise forms (:666, 685, 706, 721, 1118, 3260): `(km_min > y) ? km_min : y`; array forms (:1139-1142, 3277): `(y > km_min) ? y : km_min`; MIN left to right in ICON, the port takes MIN(l_grid, 1.8 dz) first (vote C3), which returns the same operand | the orders differ only for NaN and signed zero, which no fixture produces |
 | T5 | `tdma_solver` (iconmath, :3507) | TKE only; pivots well above 1.2e-38 | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`: the default order of `thomas_solve`, whose guard of 1.2e-38 on the pivot rounds away for pivots of 1/dt or more |
 | T6 | sums and products as written | everywhere | left to right; note the factor order of every flux, for example `- 2/3 * (...) * inv_dz * slope` |
 | T7 | loop index after the loop (:1642-1652, `jk` = nlev) | explicit scheme, lowest level | level nlev |
@@ -249,16 +258,74 @@ Audit records (source spans are in the table; the evidence is the bitwise compar
 | T1, T6, T14 | no fused multiply-add, no reassociation | the as-shipped run differs in the last bits | with other compiler flags |
 | T2 | the C library's `pow` is glibc's | the four Deardorff viscosities and the TKE are bitwise; only reached through `l_grid` | with XLA's own `pow` the last bit may differ |
 | T3, T4 | no NaN, km_min > 0 | disassembly of 14 sites; both sides of every floor are reached | a NaN input: the two operand orders then give different results, as in ICON |
-| T5 | pivots much larger than 1.2e-38 | `tke_implicit`, `tke_edges`, `tke_band`; mutant `tke_solver_order` | row 2 is not diagonally dominant (see "Places that look wrong"): at a pivot of exactly 0 ICON gives infinities, the shared solver clamps the pivot to 1.2e-38 |
+| T5 | pivots much larger than 1.2e-38 | `tke_implicit`, `tke_edges`, `tke_band`; mutant `tke_solver_order` | row 2 is not diagonally dominant (see "ICON defects"): at a pivot of exactly 0 ICON gives infinities, the shared solver clamps the pivot to 1.2e-38 |
 | T7, T8 | nlev >= 6 | mutants `strain_half_weights`, `vn_explicit_level`; eight levels only in the bank | nlev < 6 raises |
 | T9 | the caller does not need the outer half levels | the comparison checks that ICON left them at the start value | - |
 | T10 | padding slots carry index -1 | the 12 pentagon vertices are in the bank | - |
 | T11, T12 | one block, index order | `smag_implicit`, `tke_explicit`, `tke_explicit_below`; mutant `profile_wind_top` | several blocks or MPI ranks change the order of the sum in ICON too |
 | T13 | the two sets of neighbours are the same three edges | mutant `scalar_two_sums` (a divergence plus a mean) is not bitwise | - |
 
-Switches on traced state (RULE 5, stage C): MAX(0, .) under the root; the floors km_min at six places (Smagorinsky: cell, vertex, edge, half-level
-cell; Deardorff: also kh at edges and twice inside `diffuse_tke`); stable or not (dthvdz > 0); MIN of grid and stability length and of 1.8 dz; the reset
-of negative TKE. Not traced: closure, vertical scheme, dry, sampling, scalar kind.
+## Switches (stage C, RULE 5)
+
+The default is smooth: every MAX, MIN and IF on the model state has a C1 form with a relative band of 1 %, or is listed under "Kept exact" below. `ICON_LES_METRIC_HARD_LIMIT` (all widths 0 and
+`deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11943280, `port/smooth_gaps.py`); every case and
+column is stored in `tests/atmosphere/icon_les_metric_smooth_gaps.json`. "Gap of the switch" is what the switch itself returns when only it is smooth.
+
+| site | ICON | smooth form | width field | largest gap of the switch | banked columns in the band |
+|---|---|---|---|---|---|
+| :620 | `SQRT(MAX(0, x))`, x = shear/2 - N2/Pr | `stability_term_classic` (shared with TMX): cubic bridge from 0 at x <= 0 to sqrt(x) at x = width (shear/2 + abs(N2/Pr)) | `positive_part_rel_width` | 0.059 in `smag_band`, 0.015 in the others | 46 |
+| :666, :685, :706, :721 | `MAX(km_min, .)`, Smagorinsky, 4 places | `max_rel`: C1, never below the MAX, exact outside abs(a-b) < width (abs(a)+abs(b))/2 | `limiter_rel_width` | 4.6e-4 | 43, 11, 53, 37 |
+| :1118, :1139, :1140, :1141, :1142 | `MAX(km_min, .)`, Deardorff, 5 places | the same; half level 1 stays exact, its operand is km_min itself | `limiter_rel_width` | 5.7e-4 | 3, 5, 2, 6, 6 |
+| :3260 | `MAX(km_min, .)` of the old viscosity in `diffuse_tke` | the same | `limiter_rel_width` | 4.6e-5 | 4 |
+| :1075, :1078 | `MIN(l_grid, l_stable[, 1.8 dz])` | `min_rel(min(l_grid, 1.8 dz), l_stable)` in stable air: the part that depends on the grid only is taken first and stays exact | `limiter_rel_width` | 2.1e-3 | 65 |
+| :1092 | `IF (tke_new < 0) tke_new = 0.1 tke_old` | `s tke_new + (1-s) 0.1 tke_old`, s = C1 step of tke_new over 0 .. width * size, size = root of the sum of squares of the old TKE and of dt times each of the five budget terms; ICON's form where size is 0 | `comparison_rel_width` | 2.0e-3 | 1 |
+
+Whole step, largest gap over the 14 cases:
+
+| field at its default, the others hard | `km_ic`, `kh_ic` | `ddt_u`, `ddt_v`, `ddt_w` | `ddt_temp`, `ddt_qv`, `ddt_qc` | `tke_new` |
+|---|---|---|---|---|
+| `positive_part_rel_width`, `smag_band` | 0.28, 0.28 | 0.16, 0.19, 0.35 | 0.40, 0.56, 0.44 | - |
+| the same, the four other cases it touches | 0.018, 0.018 | 0.0023, 0.0033, 0.0077 | 0.010, 0.0045, 0.0066 | - |
+| `limiter_rel_width` | 0.0017, 0.0029 | 3.8e-4, 4.8e-4, 7.7e-4 | 0.0021, 0.0012, 0.0011 | 1.7e-5 |
+| `comparison_rel_width` | 0 | 0 | 0 | 0.0020 (one column) |
+| `deardorff_edge_winds` | 0 | 0.11, 0.17, 0.47 | 0 | 0 |
+
+`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.0012 at most.
+
+Invariants. Kept: viscosities at or above km_min, TKE at or above 0 (`test_floors_hold_and_tke_stays_positive`, all cases). None is weakened. Water: see "Water budget".
+
+Kept exact at the default. `test_no_other_choice_on_the_state` compares the source with this list and fails if a comparison, MAX, MIN or selection is added without a switch helper:
+
+- `IF (dthvdz > 0)` (:1067): with TKE, `l_stable = 0.76 sqrt(e/N2)` grows without bound as N2 falls to 0, so the MIN does not act on either side of the test; without TKE there is neither viscosity nor
+  dissipation. Test: `test_neutral_air_has_one_derivative` (20 exactly neutral columns, some levels without TKE).
+- `MAX(km_min, km_e)` in `diffuse_tke` (:3277): its operand is a mean of values that :3260 has floored already, so it acts on the two levels ICON leaves at 0 and on round-off. The first version smoothed it: that added
+  0.25 % of km_min wherever both cells were at the floor (222 edge columns, job 11943038), without any state near a switch. Vote C13, test `test_ties_of_constants_are_not_shifted`.
+- `MIN(l_grid, 1.8 dz)`: grid only. Selections by closure, vertical scheme, dry, sampling, scalar: static.
+
+At a TKE of exactly 0, and at a stability term of exactly 0, the true derivative of the square root is infinite; it is taken as 0 (`icon_tmx.sqrt0`, vote C6), as in the TMX and TKESV ports.
+
+Tests per switch: hard limit bitwise (`test_icon_les_metric_oracle.py`); recorded gaps (`test_gap_of_the_step_is_the_recorded_one`, `test_gap_of_every_switch_alone_is_the_recorded_one`); `check_grads` at banked
+points inside the band, with a derivative that is finite and not 0 (`test_gradient_through_the_switch`, `test_gradient_through_the_reset_of_negative_tke`). Whole step: `check_grads` in 4 cases, finite derivatives with
+respect to every state input in all 14, jit equals eager in 4, float32 in 4.
+
+Are these tests able to fail? 20 planted changes of the smooth form, one at a time in a private copy of the tree (jobs 11943365 to 11943368 on e900deebe9, 11943700 on 3610e8a249; 20 lines `MUTANT <name>: FOUND by ...`), each found by the test meant for it:
+
+| planted change | found by |
+|---|---|
+| band of the TKE reset relative to the old TKE only; root or floors hard at the default; default width of the limiters 0.02 | recorded gaps |
+| floor 1 % too low; no reset of negative TKE | `test_floors_hold_and_tke_stays_positive` |
+| smooth MAX at half level 1, or on the second floor of `diffuse_tke` | `test_ties_of_constants_are_not_shifted`, `test_no_other_choice_on_the_state` |
+| smooth MIN also in unstable air; a jump of the stratification at neutrality | recorded gaps, `test_neutral_air_has_one_derivative` |
+| plain square root of the TKE | finite derivatives (cells without TKE), float32 |
+| no gradient through the TKE in `prognostic_tke`; derivative of the reset off by 1e-3; no gradient through the floors | `test_gradients_of_the_step_at_the_default`, `test_gradient_through_the_reset_of_negative_tke`, `test_gradient_through_the_switch` |
+| edge winds always zero; option not checked | gaps and `test_the_edge_wind_option_reaches_the_winds_only`; `test_bad_setting_raises` |
+| sign of the surface heat and moisture flux, of the surface stress; a spurious shear of 1e-9 m/s; a 64-bit constant | `test_surface_fluxes_have_icons_sign`, `test_water_is_conserved_on_flat_layers_only`; `test_air_at_rest_stays_at_rest`; float32 |
+
+Sweep of single changes at the hard limit, repeated for the functions of stage C: 6 survivors are new. `_max` and `_min`: the test `w == 0` changed to `w == 1` leaves `max_rel` and `min_rel` at width 0, which are the hard MAX and MIN.
+Three in `_reset_negative` and one in `prognostic_tke` (the factor dt of the budget terms) change what only the smooth form reads; the gap table and the gradient tests see it. The 5 others are in the table of stage B.
+The first run of `diffuse_tke` (job 11943285) had run out of memory for compiled code and counted that as "found"; the tool now stops on such an error, and job 11943699 is the valid run. The logs of stage B hold no such error.
+
+Existing code touched: in `icon_tmx.py` the helper `_sqrt0` lost its underscore (5 lines, no operation changed; its tests and those of `icon_tmx_horizontal.py`: job 11943144, `75 passed`), and `param_collector.SPEC_MODULES` has one more line.
 
 ## UNCOVERED
 
@@ -353,6 +420,38 @@ Voted in review round 3 of stage B:
 | B25 | the precision test loads the comparison in a small Python process (A) or other (B) | A | A | A | A |
 | B26 | Exner pressure of 1 at the ground in all fixtures: leave under UNCOVERED (A) or bank one case with 0.95 (B) | B | B | B | B |
 
+Stage C, asked while the first version was being written (GLM saw the text only, codex the repository):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 | three width fields with the names of the other ICON ports, 0.01 each, limiter < 2 and positive part <= 1 (A) or other (B) | A | A | A | A |
+| C2 | floors by `max_rel`, never below km_min; hard where the operand is a constant (A) or other (B) | A | A | A | A |
+| C3 | mixing length: static cap first, then one smooth MIN (A) or each MIN smoothed (B) | A | A | A | A |
+| C4 | `dthvdz > 0` without a width, stated and tested (A) or blended over a width in N2 (B) | A | A | A | A |
+| C5 | reset of negative TKE: band relative to the root of the sum of squares of the budget terms (A) or to the old TKE (B) | A | A | A | A |
+| C6 | `sqrt(e)` at e = 0 has derivative 0; `_sqrt0` of `icon_tmx.py` made public (A) or written again (B) | A | A | A | A |
+| C7 | edge winds of the Deardorff path: option `deardorff_edge_winds`, default "interpolated", hard limit "zero" (A) or default "zero" (B); the coordinator had voted A | A | A | A | A |
+| C8 | evidence for "interpolated": the same functions are bitwise with Smagorinsky (A) or two more oracle cases (B) | B | A, B "if cheap" | B | B |
+| C9 | gap table per case, output and column, over the array's largest value, each field alone and all, plus every switch alone (A) or other (B) | A | A | A | A |
+| C10 | Prandtl number, km_min and Deardorff's coefficients excluded from training until wiring (A) or tiers now (B) | A | A | A | A |
+| C11 | contract "conserves": none, with the measured text (A) or other (B) | A | A | A | A |
+| C12 | direct tests: rest, sign of the surface fluxes, water on flat layers, floors and TKE >= 0, jit, float32 (A) or other (B) | A | A | A | A |
+| C13 | second floor of `diffuse_tke` (:3277): hard (A) or smooth as at first (B) | A | A | A | A |
+| C14 | gradient checks: step 1e-7; tolerance 1e-7 per switch on values of size 1, 1e-5 for the whole step (a tenth of each passes too); derivative finite and not 0; finite derivatives in all cases by one reverse pass with ones (A) or other (B) | A | A | B: every output by itself, a pass with ones checks only the sum | A; a NaN or an infinity in one term stays in the sum |
+| C15 | the reset has one banked point in its band: 5 constructed points in its gradient test (A) or more banked cases (B) | A | A | A | A |
+| C16 | neutral air: slopes agree at the smaller step (A) or stricter (B) | B | A | B: both steps, and compare with the neutral values | B, done |
+| C17 | direct tests: water 1e-12 on flat layers, the recorded loss 2.37e-3 within 1 % on terrain, floors, jit against eager 1e-10, rest exactly 0, signs, float32 (A) or other (B) | A | A | A | A |
+| C18 | test that lists every hard comparison and selection of the source: keep (A) or drop (B) | A | A | A | A |
+| C19 | sweep of single changes repeated for the 8 changed functions (A) or for the whole module (B) | A | B | A | A |
+| C20 | points of the switch gradient tests: where smooth and hard form differ by more than 1e-9 of the value, at most 6 per case, relative changes of every operand (A) or stricter (B) | B | A | B: no empty sample, and operands of 0 need another change | B: the test refuses an empty sample and an operand of 0 |
+| C21 | seeds 0 and 1 of numpy's generator (A) or other (B) | A | A | A | A |
+| C22 | sign test: 50 W/m2 more heat and moisture flux, 0.1 N/m2 more stress, 4 cases (A) or other (B) | A | A | A | A |
+| C23 | file names, `WIDTH_FIELDS`, `ICON_LES_METRIC_HARD_LIMIT` (A) or other (B) | A | A | A | A |
+| C24 | the sweep stops on errors of the compiler or the runtime (A) or other (B) | A | A | A | A |
+
+C13 to C24 were built first and voted afterwards. Not votes but the coordinator's answers of 2026-12-24: no conserving correction and no setting for one; the hard form is the bank (zeros); slopes stay plain inputs;
+ICON's defects are ported and listed.
+
 ## Review of stage B
 
 Round 1, codex on commit 5c4ff255c3, GLM on the module of commit ac3416f69c (pasted): both FIX.
@@ -424,29 +523,25 @@ Round 3 on commit f252f604a2 (bank of job 11942260, enforcing job 11942301), on 
 of round 2 are byte for byte unchanged in the final one; only the four new input arrays were added. GLM's one remaining point, that no enforcing run was shown for
 the new bank, is answered by job 11942301: `379/379 output arrays bitwise equal -> BITWISE`, manifest agrees, `0 of 5 banked listings differ`.
 
-UNASKED decisions: none known. Q13 to Q25 were built first and voted afterwards; all three votes agreed with what was built.
+UNASKED decisions: none known. Q13 to Q25, B13 to B21 and C13 to C24 were built first and voted afterwards; the votes agreed with what was built, or it was changed.
 
 ## OPEN FOR COORDINATOR
 
-1. Water on terrain: ICON's horizontal scalar diffusion does not conserve qv and qc over slopes (1e-3 of the gross change here; round-off on flat layers). Should the
-   port conserve by default with a setting for exact ICON, as decided for TMX? The TMX exemption covers TMX only.
-2. The Deardorff path cannot run in ICON at this commit (P1) and reads unset memory once `kh_ie` is allocated (P2, P4). The bank pins the unset values to 0. Should
-   the port's default use the edge winds that ICON computes and then loses (P2), or the zeros?
-3. The slopes at cells and vertices (`init_vertical_grid_for_les`) do not exist in the repository. The port takes them as plain inputs, so nothing can
-   drive the scheme on a model grid until somebody adds them.
-4. The list "Places that look wrong or unfinished" is ported as it is. Whether any item should be reported to the ICON developers is not decided here.
+1. Water on terrain: ICON's horizontal scalar diffusion does not conserve qv and qc over slopes (qv 1.2e-3 to 3.5e-3 of the sum of the absolute changes on the banked terrain cases, round-off on flat layers). Kept as in ICON,
+   as answered; the user decides before any wiring.
+2. "ICON defects" and P1 to P5 above are to be collected for the user. The Deardorff path cannot run in ICON at this commit (P1).
+3. The slopes at cells and vertices (`init_vertical_grid_for_les`) do not exist in the repository. The port takes them as plain inputs, so nothing can drive the scheme on a model grid until somebody adds them.
 
 ## HANDOFF
 
-Stages A and B are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: stage C.
+Stages A, B and C are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: stage D, the review of the whole branch by codex and GLM, then the pull request. No reviewer has read the smooth default yet (both have voted on its choices).
 
 - Oracle rerun: `sbatch scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch` from a clean tree with `WT` set (see its header). It must end with `ORACLE_JOB_DONE`.
   `FIRST_BANK=1` makes a new bank instead; it is needed after any edit of a harness file, because the manifest pins their hashes. RULES.md and `port/` are not pinned.
-- Port: `icon_les_metric.py`, test `tests/atmosphere/test_icon_les_metric_oracle.py`, comparison `port/compare_port.py` (run it with the two XLA flags; `--case`, `--mutant`, `--as-shipped`).
-- Stage C, switches on traced state in the port: `stability_term_classic(..., 0)` in `smagorinsky_viscosity` (the last argument is its width); every `fmax_gf10(cfg.km_min, .)` and
-  `fmax_gf10(., cfg.km_min)`; in `prognostic_tke` `dthvdz > 0`, the two `fmin_gf10` chains and the reset `new < 0`; in `diffuse_tke` the two floors. The two `jnp.sqrt(e)` have an infinite
-  derivative at a TKE of exactly 0 (`tke_edges` has 48 such points). Hard forms must keep the operand orders of T4.
-- Stage C traps: under the comparison's XLA flags a scatter of ONE scalar crashes the compiler; `.at[:, k].set(0.0)` is fine. The horizontal pieces reuse `icon_tmx_horizontal.py` and
-  `icon_tmx.py`, whose results must not change.
-- `docs/icon_port/schemes/les_sgs_3d_metric.json`: all flags are still false; stage C sets them.
-- Register the module in `SPEC_MODULES` directly after `legoesm.atmosphere.physics.turbulence.icon_vdiff`.
+- Port: `icon_les_metric.py`; tests `tests/atmosphere/test_icon_les_metric_oracle.py` (hard form, mutants) and `test_icon_les_metric_smooth.py` (gaps, gradients, direct tests); `port/compare_port.py` (with the two XLA flags; `--case`,
+  `--mutant`, `--as-shipped`), `port/smooth_gaps.py` (`--summary`, or a file name to write the table).
+- The test measures the gap table again. Any change of a smooth form, a width or the bank needs a new table (`smooth_gaps.py OUT.json`, copied to `tests/atmosphere/icon_les_metric_smooth_gaps.json`) with the reason in the commit.
+- Traps: under the comparison's XLA flags a scatter of ONE scalar crashes the compiler (`.at[:, k].set(0.0)` is fine); the sweep of single changes runs out of code memory (`LLVM ERROR: Unable to allocate section memory`) if one process
+  takes too many functions.
+- Jobs of stage C: comparison 11943278, as shipped 11943279, gap table 11943280 (`RESULT table identical`), oracle test 11943281 (`25 passed`), collection of tests/atmosphere 11943284 (no errors), all on e900deebe9; after it only the
+  sweep tool, one assertion in the smooth test and this file changed.
