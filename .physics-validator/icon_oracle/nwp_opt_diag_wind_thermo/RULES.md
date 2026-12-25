@@ -357,12 +357,12 @@ result is as before, bit for bit (job 11948534), and its own tests pass unchange
 
 ### Search for jumps and corners that nobody named
 
-Every routine at the default along random straight lines through model state (all columns of the random cases at once, 2001 points per line, value and forward derivative; soundings, free_random, alt, low_start and smooth_bands, two seeds for the first
-three). Physical ranges are kept: signed fields vary linearly, non-negative ones as a square, the cover as a sine squared; heights and the sun do not vary. The steepest places are cut eight times into sixteen parts: what keeps its size down to a
-width of 2e-13 is a jump or a corner. The hard form shows them in 22 of 44 searches (22 outputs, value and derivative) on `free_random`; the default shows none, except the wind shear at 5 m above ground, whose range is one rounding error. (Whether there is an
-inversion jumps at the default too; no line crossed the last candidate.) Script `scanD.py`, logs `scanD2_*`, `scanD3_*` in the log directory. The first version let covers and durations become negative and is not used (`scanD_*`).
+Every routine at the default along random straight lines through model state (all columns of `soundings`, `free_random`, `alt` and `low_start` at once, 2001 points per line, value and forward derivative). Physical ranges are kept: signed fields
+vary linearly, non-negative ones as a square, the cover and the stored relative sunshine as a sine squared; heights and the sun do not vary. The steepest places are cut eight times into sixteen parts: what keeps its size down to a width of
+2e-13 is a jump or a corner. The hard form shows them in 22 of 44 searches (22 outputs, value and derivative) on `free_random` (job 11949137). The default (jobs 11949245 to 11949248, on 2dc4956a81) shows the one that is documented, both
+heights of the inversion where the last candidate disappears, and otherwise only round-off: the updraft mask is 1 but for 2e-16, the wind shear at 5 m above ground is 0 but for 2e-15 m/s. Script `scanD.py` in the log directory.
 
-In float32 the values and directional derivatives of all routines on all 400 columns are those of float64 at the same inputs, derivatives to 1 %, but for 21 of 32616 derivatives, in columns within a rounding error of a threshold (`scanF.py`).
+In float32 the values and directional derivatives of all routines on all 400 columns were compared with those of float64 at the same inputs (`scanF.py`, job 11949244): no value or derivative is finite in one precision only, and 21 of 32616 derivatives differ by more than 1 %, in columns inside a band or within a rounding error of a threshold.
 
 ### Tests of the smooth form
 
@@ -635,6 +635,11 @@ Prompts `reviewD1_votes.md` (inside `reviewD1_codex.md`, `reviewD1_glm.md`) and 
 | V2 | test tolerances not voted before: limiter 1e-14 relative with limits 5 and 3, both corners of a ramp 1e-12 relative + 1e-16, its slope 1e-9 absolute; largest w 1e-10 + 1e-16; slope at a cover of 0 at least 1e3 m; exact height limits, weight to 1e-12; weights of the base to 1e-10 (was 1e-6); sun in the zenith against a cosine 1e-12 smaller 1e-9 (A) / change (B) | A | A | A | A |
 | V3 | settings of the single-condition columns that no vote named, as banked (A) / change (B). Base column: 750 m layers, 288 K - 6.5 K/km, 30 % humidity, u = 5 + z/1000, v = z/5000 m/s. Storm level at 3375 m: w 5 m/s, cloud water 1, graupel 2, ice 0.5, snow 0.5, hail 1, liquid on graupel and hail 0.1 g/kg. Covers 0.4 + 0.4, second cloud 0.9. Vorticity 0.01 1/s with w 5 m/s below 7.5 km. Fog 0.1 g/kg ice or 0.2 g/kg water; snow 0.2 g/kg; humidity 20 g/kg. Pressure ladders 300 + 10 j, 500 + 26 j, 600 + 26 j hPa. Inversions at 10 and 20 times the limit on 200 m layers, or +30, +30, +22.5 K. Kinks of 3 and 2 K at the level of a pressure; 15 m/s at one level, 3 m/s below it; stored durations 100 and 1000 s. Traces beside 1e-6 kg/kg of ice fog or 0.1 g/kg of rain | A | B: "no banked column has w >= 10 m/s". There are four: `w = 10`, `w = 10 -ulp`, `updraft of 10 m/s:0.3` and `:0.7`, and the random storms reach 30 m/s | A | A |
 | V4 | planted changes of the smooth form are judged by the gap table with its tolerance, those it cannot see by closed forms (A) / other (B) | A | A | A | A |
+| V5 | guards of the two denominators smooth over the last 1 % BELOW the floor, so the denominator is never below the sum and the charge at most 1; replaces C16 (A) / other (B) | A | A | A | A |
+| V6 | weight that any level counts: sum of the weights "first from the ground up" (A) / 1 minus the product, which float32 loses below 6e-8 (B) | A | A | A | A |
+| V7 | the stored relative sunshine, a result of this function, is cut exactly to 0..100 at the default (A) / smooth cut, documented (B) | A | A | A | A |
+| V8 | lapse rate at the default in float32: a logarithmic layer thickness of 0 replaced by 1 (A) / logarithms from `log1p` of the relative pressure difference (B) | A, then B | A | B | B |
+| V9 | settings of the new tests: floors at 0.3 and 0.7 of the band and 1 % above the floor, with ice 1.4e-15, graupel 1e-3 kg/kg, w 10 m/s, 260 K, covers 1e-7 over 5e-8; charge at most 1 + 1e-12 at 41 points within +-5 %; closed forms 1e-10; `check_grads` step 1e-6, 1e-5 absolute, 1e-4 relative, slope above 1e-3. Night: ratios 0, 0.5, 99.5, 100 kept exactly with slope 1, -3 and 103 cut. float32: a cover 2**-20 above 1/2, slope to 1e-4; pressures 65536 and 65536.0078125 Pa, value to 1e-5. Vorticity 0.01, -0.0101, 0.005 1/s. Weights 0.5 and 0.2 give 0.6. Derivatives of omega, shear and convection height to 1e-10 (A) / three more inputs (B) | A | A | B: the thin layer itself, a ratio at night with 0.3 s of clear-sky sunshine, a mask of 1.5e-8 | A, and the first of codex's inputs (value to 1e-5); the other two are answered in the review record |
 
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
@@ -739,14 +744,16 @@ Round 1, commit 00bf5b6fc6. codex (job 11949129): FIX. GLM (`nwp_opt_diag_wind_t
 Found by the author before round 1: the record said that maxima kept over time never fall, which is false for a maximum by magnitude (vote V1); the docstring gave the gaps at 0.3 of a band as the largest ones, just beyond a threshold
 they are larger; no test told the weight that any level counts from the largest of the weights; the derivatives of the routines without a switch were only tested to be finite.
 
-Round 2, commit d076fe6a33, the change since round 1. codex (job 11949220): FIX. GLM: pending when this was written
+Round 2, commit d076fe6a33, the change since round 1. codex (job 11949220): FIX. GLM (`_2`, the change pasted): SHIP, "No BUG, no new RISK"
 
 | finding | outcome |
 |---|---|
 | codex 1: at night with 0.3 s of clear-sky sunshine (half of the band of 1 % of a step) the ratio goes 50, 25, 12.5 % call after call | true and no drift away from ICON: ICON writes 100 * 0 / 0.3 = 0 at once, the default approaches the same value |
 | codex 2: with two equal logarithms the height inside the thin layer itself is that of its upper edge | HELD. The default takes both logarithms from `log1p` of the relative pressure difference now (vote V8), test inside the layer |
 | codex 3: float32 loses a weight below 6e-8 also in `or_` and in `1 - step`: a mask of 1.5e-8 gives a duration of 0 instead of 9e-7 s | true and without effect: that is the outermost 1.4e-4 of a band, where the step and its slope are still 0 to 4 digits. Not changed (`icon_switches` is shared) |
-| codex 4: the float32 probe hid values that are finite in one precision only | HELD for the probe: counted now |
+| codex 4: the float32 probe hid values that are finite in one precision only | HELD for the probe: counted now, there is none |
+| GLM NIT 1: no test reads the small weight itself in float32 | HELD, one more assertion |
+| GLM NIT 2, 3: `_first` is computed twice in the lapse rate; the replacement value is not named at the call | the first is left (an output diagnostic, clearer as it is); the second is gone with vote V8 |
 
 ## OPEN FOR COORDINATOR
 

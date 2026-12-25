@@ -378,6 +378,8 @@ def test_small_weights_and_thin_layers_in_single_precision():
     slope = jax.grad(lambda c: wt.icon_ceiling(c, f32([11000.0, 1000.0]), f32(0.0), 0))(f32([0.0, 0.5 + x]))[1]
     t, inner = x / (0.01 * (1.0 + x)), 1.0 / (0.01 * (1.0 + x) ** 2)
     np.testing.assert_allclose(slope, -1.0e4 * 6.0 * t * (1.0 - t) * inner, rtol=1e-4)
+    tiny = f32([0.0, 2.7e-8])
+    assert wt._any(tiny) == wt._lowest(tiny, tiny)[1] == tiny[1]
     pres = f32([65536.0, 65536.0078125, 75000.0, 85000.0, 92500.0, 100000.0])
     temp, z = f32([255.0, 256.0, 265.0, 275.0, 280.0, 285.0]), f32([3501.0, 3500.0, 2400.0, 1400.0, 700.0, 100.0])
     value, slopes = jax.value_and_grad(lambda *a: wt.icon_lapse_rate(*a, z, 7.0e4, 8.0e4), (0, 1))(temp, pres)
