@@ -244,6 +244,9 @@ Round 2, commit bee9e03534 (`reviewA2_codex.out`, `reviewA2_glm.answer.txt`). GL
 | codex 2: `slev` 0 in `meta.json` means "absent", not a level | fixed in HANDOFF |
 | GLM 1: the text at the head of `run_oracle.py` did not name one of the branches the coverage gate lets pass | fixed; the bank was written again because its manifest holds the hash of the script |
 
+Round 3, commit b75b632354 (texts only; `reviewA3_codex.out`, codex job 11943075; `reviewA3_glm.answer.txt`): codex SHIP, GLM SHIP. One remark of GLM stays open as a
+remark: H19 does not name the number -1e-20 itself, where the denominator is +0; that value is listed under UNCOVERED.
+
 ## HANDOFF
 
 Stage A is complete. Next: stage B, the hard-form JAX port.
