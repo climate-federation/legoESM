@@ -131,17 +131,18 @@ def test_first_count_of_the_table_has_no_step_below_it(diff):
     np.testing.assert_array_equal(jax.vmap(diff(lambda m: sd.icon_poisson(m, 0.0, 1.0)))(mean), 0.0)
 
 
-def test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero():
-    """Mean 301: the table starts at 1 cloud, P(1) = 6e-129.  u on either side of the jump from 1 to 2 (0.75 and 1.2 P(1)) and
-    in the step from 2 to 3 (100 P(1)): first and second derivative, with the P(0) that the table leaves out."""
-    u = 301.0 * np.exp(-301.0) * np.array([0.75, 1.2, 100.0])
+@pytest.mark.parametrize("mean, m", [(301.0, 1), (310.0, 2)])
+def test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero(mean, m):
+    """The table starts at m clouds, P(m) = 6e-129 and 1e-130.  u on either side of the jump from m to m + 1 (0.75 and 1.2 P(m)) and in
+    the step from m + 1 to m + 2 (100 P(m)): first and second derivative, with the P(m - 1) and P(m - 2) that the table leaves out."""
+    u = np.exp(m * np.log(mean) - mean - es.math.lgamma(m + 1.0)) * np.array([0.75, 1.2, 100.0])
 
     def f(mean):
         return sd.icon_poisson(mean, u, 1.0)
 
-    np.testing.assert_array_equal(sd.icon_poisson(301.0, u), [1.0, 2.0, 2.0])
-    assert (np.abs(jax.jacfwd(f)(301.0)) > 0.1).all()
-    check_grads(f, (301.0,), order=2, modes=("fwd", "rev"), eps=1e-4)
+    np.testing.assert_array_equal(sd.icon_poisson(mean, u), [m, m + 1, m + 1])
+    assert (np.abs(jax.jacfwd(f)(mean)) > 0.1).all()
+    check_grads(f, (mean,), order=2, modes=("fwd", "rev"), eps=1e-4)
 
 
 def test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table():
