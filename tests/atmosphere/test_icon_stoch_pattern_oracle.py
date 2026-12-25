@@ -48,7 +48,7 @@ MUTANT_ARRAYS = {
     "step_phi_single": (18, ("sph_five_scales_nstep3/rcoeff_real[3]", "sph_reinit/rcoeff_real[4]"), "rcoeff_real[0]"),
     "box_muller_pair": (177, ("kernel_box_muller/normals", "sph_default/rcoeff_real[0]"), "/sigma"),
     "packing_halves": (176, ("kernel_box_muller/pack_real", "fou_one_pattern/rcoeff_real[0]"), "/normals"),
-    "packing_length": (88, ("sph_default/rcoeff_imag[0]", "sph_reinit/rcoeff_imag[4]"), "rcoeff_real"),
+    "packing_length": (88, ("sph_default/rcoeff_imag[0]", "sph_reinit/rcoeff_imag[4]"), "fou_"),
     "skip_abs": (14, ("fou_threshold/spg[0]", "fou_two_patterns_two_scales/spg[2]"), "sph_"),
     "plm_index": (38, ("sph_default/spg[0]", "sph_full_band/spg[0]"), "fou_"),
     "plmon_factor": (43, ("kernel_plmon/l10", "kernel_plmon/l250", "sph_default/spg[0]"), "rcoeff"),
