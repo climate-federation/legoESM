@@ -55,10 +55,11 @@ synthetic points of ``port/smooth_gaps.py``; every gap is stored in ``tests/atmo
 NOT SMOOTH.  Whether an echo top is missing: a missing stored value is a flag and never mixed with a height or pressure, so the result
 jumps from missing to a value where the first level comes within the band of the threshold.  The wind speed and the standard deviation of the
 embryos keep ICON's value and their corner at 0, with the derivative 0 there.  A relative band is empty where both numbers are 0: the
-larger of a stored 0 and a new value has the slope 1 from 0 on and 0 for a negative new value (a slightly negative mass), and a hail
-threshold set to 0 is a hard test, which only negative values fail.  At the first level searched, if it and the level above
-are both exactly at the threshold, the interpolation is 0/0 as in ICON: the result stays between the two levels.  A mean mass of
-no particles with no mass (q and n near 0) depends on their ratio.  Bounds on heights are exact: heights are fixed fields.
+larger of a stored 0 and a new value has the slope 1 from 0 on and 0 for a negative new value (a slightly negative mass, or an echo top
+below sea level after one at exactly 0 m), and a hail threshold set to 0 is a hard test, which only negative values fail.  At the first
+level searched, if it and the level above are both exactly at the threshold, the interpolation is 0/0 as in ICON: the result stays
+between the two levels.  A mean mass of no particles with no mass (q and n near 0) depends on their ratio.  Bounds on heights are
+exact: heights are fixed fields.
 
 As in ICON:
 

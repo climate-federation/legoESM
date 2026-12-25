@@ -3,9 +3,10 @@
 * HARD LIMIT: all widths 0 is bitwise the compiled oracle (test_icon_hail_radar_diagnostics_oracle.py).
 * GAP: per number of every banked call, each width at its default (and all of them) against the hard limit, stored in
   icon_hail_radar_smooth_gaps.json (``port/smooth_gaps.py --write``).
-* GRADIENT: for every switch, three points inside its band and one outside (``smooth_gaps.SWITCHES``).
+* GRADIENT: for every switch, three points inside its band and one outside (``smooth_gaps.SWITCHES``); the exact derivatives of the
+  routines without a switch.
 Plus: joins and corners of the bands, stored values call after call, columns without any water, float32, and jit == eager.
-Votes on the numbers used here: vote E in RULES.md of the scheme.
+Votes on the numbers used here: E to J in RULES.md of the scheme.
 """
 import importlib.util
 import inspect
@@ -91,6 +92,46 @@ def test_gradient_through_each_switch_at_the_default(label):
     assert np.isfinite(grad).all() and (np.abs(grad[:3]) > 1e-4).all(), grad
     assert (np.abs(grad - hard)[:3] > 1e-4).all(), (grad, hard)              # inside: carried by the switch
     np.testing.assert_allclose(grad[3], hard[3], rtol=1e-12, atol=1e-15)     # outside: ICON's derivative
+
+
+def _outside_the_bands():
+    """{name: (function, its inputs, its exact derivatives by them)}: the routines without a switch, and the mean diameters where no
+    limit is near.  Six levels; condensates count from level 3, vapour from level 1, diameters from level 1."""
+    k, one = np.arange(6), jnp.ones((1, 6))
+    rho, dz = jnp.array([[0.4, 0.5, 0.7, 0.9, 1.0, 1.1]]), jnp.array([[3000.0, 2500.0, 2000.0, 1500.0, 1000.0, 500.0]])
+    q = [m * one for m in (8.0e-3, 1.0e-3, 2.0e-3, 3.0e-4, 5.0e-4, 7.0e-4, 9.0e-4)]           # vapour and six condensates
+    air, vapour, moist = np.asarray(rho * dz), 1.0 * (k >= 1), 1.0 * (k >= 3)
+    echo, k850 = jnp.array([sg.STORM, sg.STORM[::-1]]), jnp.array([4, 1])
+    embryos = np.array([[10.0, 5.0, 3.0, 1.0, 0.0]])
+    out = {
+        "column water": (lambda rho, qv, *qx: hrd.icon_compute_field_twater(rho=rho, dz=dz, qv=qv, condensates=qx, kstart=1, kstart_moist=3),
+                         (rho, *q), (dz * (vapour * q[0] + moist * sum(q[1:])), air * vapour, *[air * moist] * 6)),
+        "precipitating mass": (lambda qr, qs, qg, qh: hrd.icon_compute_field_q_sedim(qr=qr, qs=qs, qg=qg, qh=qh, kstart_moist=3),
+                               q[:4], [[moist]] * 4),
+        "reflectivity at 850 hPa": (lambda z: hrd.icon_compute_field_dbz850(z, k850), (echo,), (np.eye(6)[k850],)),
+        "mean of the embryos": (lambda d: hrd.icon_compute_hail_statistics(d)[1], (embryos,), (np.full((1, 5), 0.2),)),
+        "spread of the embryos": (lambda d: hrd.icon_compute_hail_statistics(d)[2], (embryos,),
+                                  ((embryos - embryos.mean()) / (4.0 * embryos.std(ddof=1)),)),
+    }
+    for name, p in sg.cp.tables.PARTICLES.items():
+        x = p["x_min"] * (p["x_max"] / p["x_min"]) ** np.array([[0.5, -0.2, 0.1, 0.5, 0.9, 1.2]])        # 1 and 5: beyond the limits
+        mass, number = 1.0e-3 * np.ones((1, 6)), 1.0e-3 / x
+        slope = p["b_geo"] * p["a_geo"] * x ** p["b_geo"] * np.array([0.0, 0.0, 1.0, 1.0, 1.0, 0.0])
+        out[f"diameter, {name}"] = (lambda q, n, p=p: hrd.icon_compute_field_dmean_2mom(p, q, n, 1), (mass, number), (slope / mass, -slope / number))
+    return out
+
+
+@pytest.mark.parametrize("name", sorted(_outside_the_bands()))
+def test_derivative_outside_the_bands_is_the_exact_one(name):
+    """And the second derivatives by finite differences, in units of the inputs."""
+    f, x, want = _outside_the_bands()[name]
+    x = [jnp.asarray(v) for v in x]
+    size = float(jnp.abs(f(*x)).max())
+    check_grads(lambda *s: f(*(a * b for a, b in zip(s, x))) / size, [jnp.ones_like(v) for v in x], order=2, modes=["fwd", "rev"],
+                eps=1e-6, atol=1e-6, rtol=1e-6)
+    slopes = jax.grad(lambda *v: f(*v).sum(), argnums=tuple(range(len(x))))(*x)
+    for slope, exact in zip(slopes, want, strict=True):
+        np.testing.assert_allclose(slope, exact, rtol=1e-12)
 
 
 @pytest.mark.parametrize("label", sorted(sg.SWITCHES))
