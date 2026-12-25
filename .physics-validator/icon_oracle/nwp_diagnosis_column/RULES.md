@@ -1,0 +1,203 @@
+# ICON NWP diagnosis, column arithmetic: ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `nwp_diagnosis_column`. What this is: the arithmetic ICON 2026.10 does once per column in its NWP
+diagnostics driver, `src/atm_phy_nwp/mo_nwp_diagnosis.f90`: vertical integrals of water, cloud cover of the whole column and
+of three height classes, cloud quantities for television, convective base and top, height of the 0 C level, boundary-layer
+height, running averages of fluxes, winds, gusts and turbulent kinetic energy. Nothing here changes the model state.
+Standalone kernels, nothing is wired.
+
+Oracle: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0.
+Status (2026-12-24): compiled oracle and fixtures (stage A) finished. No JAX code exists yet.
+
+## Scope
+
+The file has 12 routines (`docs/icon_port/schemes/nwp_diagnosis_column.json` has one row each).
+
+| routine | line | decision |
+|---|---|---|
+| `nwp_statistics` | 110 | port its atmosphere arithmetic; the parts left out are listed below |
+| `calc_filtered_gusts` | 931 | port; `nwp_dyn_gust` (called at :1045) is ported already by scheme `nwp_util_phys` (`icon_nwp_util_phys.nwp_dyn_gust`) |
+| `calc_moist_integrals` | 1076 | port |
+| `nwp_diag_for_output` | 1460 | port its column arithmetic; the calls and the surface part are listed below |
+| `calcmod` | 1975 | port |
+| `calc_gs_tke` | 3108 | port |
+| `nwp_opt_diagnostics`, `nwp_opt_diagnostics_2` | 2172, 2424 | not applicable - they only decide which routines of other files to call |
+| `nwp_diag_output_1`, `nwp_diag_output_2`, `nwp_diag_output_minmax_micro` | 2512, 2619, 2721 | not applicable - they print global minima and maxima |
+| `nwp_diag_global` | 2951 | not applicable - area-weighted global means with communication, and two sums of such means (vote Q7) |
+
+Parts of the six ported routines that are not converted:
+
+| ICON lines | content | why |
+|---|---|---|
+| :406-457 | runoff, soil-water residual, snow melt, summed over surface tiles | land-surface fields (user decision: atmosphere only) |
+| :493-496, :714-717, :520-531, :740-749 | averages of latent heat from bare soil (`alhfl_bs`) and from plants (`alhfl_pl`) | land-surface fields. `alhfl_bs` sits in the loop of the other turbulent fluxes, so the oracle runs it and the bank has it; the port leaves it out. The plant loop runs over `nlev_soil` = 0 levels in the oracle |
+| :1724-1743 | `t_ice` filled from the soil temperature | surface model (vote Q6; `inwp_surface` = 0 in the oracle) |
+| :1560-1575, :1793-1856, :1945-1946 | precipitation type and weather code: calls, dates, copies of accumulated precipitation for the next call | other units, not converted (scope votes X10 / vote Q4; `inwp_gscp` = 0 in the oracle) |
+| :1708-1721, :1858-1941 | calls of `calsnowlmt`, `cal_cape_cin`, `cal_cape_cin_mu`, `cal_cape_cin_mu_COSMO`, `cal_si_sli_swiss`, `cal_cloudtop` | routines of `mo_opt_nwp_diagnostics.f90`, other port units (vote Q4) |
+| block loops, OpenACC, timers | | framework |
+
+What the repository has for the same purpose (RULE 4; greps of 2026-12-24 over `packages/` and `src/`):
+
+| ICON | repository | verdict at this stage |
+|---|---|---|
+| overlap of cloud layers :1297-1390 | `mcica_generator.cum_cloud_cover_exp_ran`, `tripleclouds_solvers.overlap_matrices` (ecRad), `diagnostics/cloud_overlap.maximum_random_overlap` | READ OFF THE CODE, not measured: a different recursion. ICON combines the cover of everything above with the next layer, using the overlap parameter of the two neighbouring layers; ecRad multiplies conditional clear-sky fractions of layer pairs. ICON also caps the overlap parameter at c(k-1) / c(k). Stage B measures the difference on the bank |
+| decorrelation length :1312-1313 | `ecrad_ifs/ifs_interface.cloud_overlap_decorr_len`: 0.75 + 2.149 cos2(lat) km | same shape, other numbers: ICON `decorr_pole + (decorr_equator - decorr_pole) cos2(lat)`, both 2000 m by default, times a height factor below 3000 m |
+| dead arm `i_overlap = 1` :1203-1300 | `diagnostics/cloud_overlap.maximum_random_overlap` (total cover only) | same recursion, other guard: ICON clips the denominator at 1e-7 and subtracts 1e-7 from the cover, the repo guards at 1e-6. Stage B measures it on `overlap1_*.npz` |
+| vertical integrals :1175-1192, :1400-1430 | `diagnostics/column_integrals.column_mass_integral` | other mass element: rho dz times a deep-atmosphere factor in ICON, dp / g in the repo |
+| saturation in the dry-convection parcel :1631 | `icon_nwp_util_phys` uses `thermo` `tetens_vapor_pressure` with ICON's coefficients | reuse in stage B |
+| running mean and variance, time average, bulk Richardson height, 0 C level, dry-convection top | nothing (`time_avg`, `welford`, `freezing_level`, `htop_dc`, `bulk_richardson`) | new |
+
+## The oracle harness
+
+| id | what | how |
+|---|---|---|
+| O1 | the file USEs about 45 ICON modules and cannot be compiled as it is | `extract.py` copies the six routines WHOLE and byte for byte (declarations, loops, index calls included) into module `diagnosis_icon_x`, together with `time_avg` (`mo_statistics.f90`), `nwp_dyn_gust` and `calc_ustar` (`mo_util_phys.f90`) and the module's own declarations :93-97. The sha256 of every file is pinned; the sha256 of every span is in `banked/extract_manifest.txt` (vote Q1) |
+| O2 | framework objects | `stubs.f90`: storage only, plus `init` (fill with zero), `get_indices_c` (columns 1..nproma), the host form of `set_acc_host_or_device`, and empty date functions. The derived state types and the code that binds a component by name are generated from one table, `extract.py` FIELDS (194 components). Python passes arrays by ICON's component name; a component that is not bound stays NULL and the routine that touches it crashes (vote Q2). That is how the need for `rho` and `ddqz_z_full` in every output run was found (job 11942468) |
+| O3 | routines of other units called by `nwp_diag_for_output` | empty stubs with ICON's argument names; they get scratch arrays filled with NaN, and the driver asserts that these come back untouched and that no other output is NaN, so nothing banked depends on them (vote Q4). The two inside the weather-code block abort if reached |
+| O4 | real ICON modules compiled whole | `mo_kind`, `mo_granules_kind`, `mo_granules_phys`, `mo_physical_constants`, `mo_lookup_tables_constants`, `mo_impl_constants`, `mo_impl_constants_grf`, `mo_thdyn_functions` (saturation pressure, with `init_satpres_coeffs(1)`), `mo_nwp_tuning_config`; `mo_iconlib_kind` and `mo_math_constants` from the externals at ICON's own commits |
+| O5 | the maximum-random overlap that ICON ships as dead code | module `diagnosis_overlap1_x`: a second copy of `calc_moist_integrals` in which `extract.py` changes the one line `i_overlap = 2` to `1` (vote Q3) |
+| O6 | `oracle_wrapper.f90` | types no arithmetic: bind, set a configuration variable by name, call. Land call off, time step equal for all processes |
+| O7 | what the routines do not write | pure outputs are prefilled with NaN; the driver asserts that every one is finite afterwards, except the scratch arrays of O3, the integral of the tracer that has none, and `dyn_gust` in the starting step (`calc_filtered_gusts` does not touch it there). Every other array must come back unchanged (vote Q10) |
+| O8 | builds | gfortran 10.2.0: `-O0 -g -ffp-contract=off` (banked; `-g` only for the line numbers of the MIN / MAX list), the same with `-fdefault-real-8`, the same with `--coverage`. `scripts/cluster/icon_physics/build_run_nwp_diagnosis_oracle.sbatch`; it refuses a dirty tree, a wrong commit, or a modified ICON `src` |
+| O9 | gates of the job | r8 build, coverage build and a second run bitwise equal; a flipped bit and two swapped bindings must be seen; census of the arms of 63 switches with no required arm empty; every unreached line or branch matches a recorded reason; the committed bank must not move |
+
+## Fixtures (vote Q9)
+
+44 calls, inputs before (`in_*`) and outputs after (`out_*`) in `banked/fixtures/<name>.npz` under ICON's component names, configuration
+and scalars in `meta.json`; 1.9 MB. Arrays [column, level], level 0 = model top. All inputs are synthetic: seeded uniform draws and
+designed cells, using only the C library's exp and pow, so they do not depend on the processor. Synthetic stress, not climate.
+
+- Columns: 24 x 40 on a terrain-following grid (top 30 km, orography -20 to 3000 m) of eight temperature types: mid-latitude, polar (no
+  level above freezing), warm nose over frozen ground (two 0 C levels), shallow and deep dry mixed layer, moist marine, near freezing at
+  the ground, noisy. Hydrostatic pressure, layered random cloud cover, seeded winds.
+- `moist_*`: defaults, decorrelation length 1200 m at the pole and 2900 m at the equator, calibration off, cloud cover off (tracer integrals only),
+  a nest with three parent levels and calibration factor 2, 37 designed cover profiles each over sea, land, lake and part land (`moist_edges`: cover 0,
+  1, 1e-7 with neighbours, 0.05 with neighbours, layers across the class boundaries, equal height and cover, alternating layers), the same on a grid
+  wholly below 3000 m. Deep-atmosphere factor 1 in `moist_base`, height dependent in the others that use the 40-level grid. Four tracers: first level 1, 6, 6,
+  and one without an integral.
+- `overlap1_*`: `moist_base` and `moist_edges` through the maximum-random arm.
+- `calcmod_*`: 24 columns, and designed ones (cover 0.5 with neighbours, cover step below 0.001, base pressure 200 and 600 hPa with neighbours,
+  depth 700 hPa with neighbours, two decks, only high cloud).
+- `output_*`: the whole `nwp_diag_for_output` for the three variants of the 0 C level on 24 columns and on 44 designed ones (convective depth 100 m
+  with neighbours; T = 273.15 K with neighbours, all warm, all cold, three crossings; dry convection with buoyancy exactly 0, saturation, the 3000 m cap, a
+  convective base above and below the dry top, surface below, at and above sea level; Richardson number exactly 0.28 with neighbours, several
+  crossings, a start level below 0.28, calm), and with convection off.
+- `gusts_*`, `gstke_*`: time sequences (starting step, regular steps, the step that completes the interval, the first step after a reset; every
+  intermediate state banked) and designed columns for the gusts (mountain mask 0.25 and 1 with neighbours, wind 0, 15 and 30 m/s, envelope top at and
+  above the lowest level, limit on and off).
+- `stat_*`: 48 columns, 16 of them designed (freezing-rain limits, ties of the running extremes, direct shortwave negative, 0 and -0). Averaging and
+  accumulation, turbulence and radiation switched independently, all optional fields on, starting step, first step (weight 1).
+- `chain_1_statistics` runs `nwp_statistics` with all three sub-calls on; `chain_2_output` runs `nwp_diag_for_output` on the state it leaves. The
+  second call of `calc_moist_integrals` repeats the first one bitwise (asserted).
+- No NaN or Inf inputs: ICON defines no handling for them here.
+
+## Translation rules found so far (Fortran pattern, guard, JAX emission)
+
+Read off the source and the banked numbers; stage B confirms or revises each one by the bitwise comparison.
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| D1 | `MAX` / `MIN` with two arguments, 50 compiled sites in the main module and 12 in the variant | gfortran 10.2 -O0 emits one `maxsd` / `minsd` per site; which operand is the destination differs per site and shows only on a (+0, -0) pair or a NaN. `banked/minmax_sites.txt` lists every site with its ICON line | `icon_switches.fmax_gf10` / `fmin_gf10` where a signed zero can reach the site (`MAX(0, net - dif + up)` :632, :846: column 13 of `stat_*` gives +0 for an argument of -0), else `jnp.maximum` / `jnp.minimum` |
+| D2 | `time_avg(old, new, w)` | real(8) | `(1 - w) * old + w * new`, not `old + w (new - old)` |
+| D3 | `x * r_sim_time` with `r_sim_time = 1 / MAX(1e-6, t)` | | multiply by the reciprocal, do not divide |
+| D4 | `MERGE(a, b, mask)` | both arguments are evaluated; no side effects here | `jnp.where` |
+| D5 | overlap loop :1323-1354 | sequential in the level; the total cover is updated first, then exactly one of the three classes, all with the same `alpha`; `a + b - (a * b)`, `alpha * max + (1 - alpha) * ran` | `lax.scan` over levels with (clct, clch, clcm, clcl) as carry |
+| D6 | `alpha = MIN(EXP(-(z(k-1) - z(k)) / (L * prof(k))), c(k-1) / MAX(1e-7, c(k)))` | glibc `exp`; `prof` depends on the nominal grid only | glibc hook for the bitwise comparison |
+| D7 | `EXP((1 + c) / 2 * LOG(MAX(1e-7, c)))` | left to right: `((1 + c) / 2) * LOG(..)`; glibc `exp`, `log` | same grouping, not `c ** ((1 + c) / 2)` |
+| D8 | `COS(lat)`, then `decorr_pole + (decorr_equator-decorr_pole) * zcos_lat*zcos_lat`, which is `((e - p) * cos) * cos`; `COS(0.5*pi/(p1 - p2)*(p - p2))` | glibc `cos`; the first factor of the second one is a compile-time constant `(0.5 * pi) / (p1 - p2)` | host `cos` for the comparison; keep the constant factor |
+| D9 | loop with `EXIT` over nominal heights :1144-1153 | static grid; the factor is set below 3000 m from the ground up, 1 above | `where(z < 3000, ...)` on static heights (same result because nominal heights decrease with the level index) |
+| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | true equality of reals; a found height never equals the surface height because it lies between two full levels | first crossing from the top by a boolean carry |
+| D11 | dry-convection parcel :1624-1641 | sequential upward; `mlab` stops the column at the first level that fails; the parcel temperature is updated before the test | `lax.scan` from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division) with (label, temperature, top) |
+| D12 | Richardson loop :1766-1787 | upward; a later (higher) crossing overwrites the height; the start level resets it to 0 | uppermost crossing |
+| D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | last true level |
+| D14 | `tracer(:, iadv_slev(jt):nlev)` | 1-based first level per tracer, static | slice from `iadv_slev - 1` |
+| D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums run downward from the first level | keep the grouping; accumulate with `lax.scan` or `cumsum` in level order |
+| D16 | integer power `x**2` | gfortran lowers it to `x*x` | `x * x` |
+
+What ICON's formulas do, stated so that nobody "repairs" it in the port:
+
+- The boundary-layer height is the UPPERMOST level where the bulk Richardson number passes 0.28, and 0 if the start level is still below 0.28.
+  The number uses the wind speed at the level itself, not the difference to the lowest level.
+- The high cloud cover is not calibrated; the low and middle ones are, and the total cover is scaled by the ratio of the calibrated to the raw sum of
+  the three, capped at 1 / sqrt(clct) (`MAX(0.05, clct)` in the root).
+- The grid-scale turbulent kinetic energy is half the POPULATION variance of the wind (weight dt / interval).
+- In the starting step the gust routine sets the averages but leaves the gust itself untouched.
+
+## Switches the port has to smooth (RULE 5; for stage C, by vote)
+
+On traced state: `calc_moist_integrals` the maxima and minima of :1326-1351 and :1365-1371; `calcmod` cover >= 0.5 and the level it selects
+(:2077, :2103-2116), step below 0.001, base pressure 200 and 600 hPa, depth cap; `nwp_diag_for_output` depth < 100 m, saturated or non-buoyant
+parcel, 3000 m cap, convective base cap, 0 C crossing and "none found", Ri > 0.28 and the level it selects; `calc_filtered_gusts` the limit
+(:1053-1054); `nwp_statistics` running extremes, freezing-rain condition, direct shortwave >= 0.
+Not on traced state, to be ported exactly: `lcalib_clcov`, `itype_hzerocl`, `lflux_avg`, `itune_gust_diag`, the interval tests on time, `k400`, `k800`
+(set from the reference pressure), `ktop_envel` and the mountain mask (static orography), sea / land masks, `z < 3000 m` (nominal heights), the surface height in
+`MIN(0, z_ifc)`. `mbas_con`, `mtop_con`, `locum` are integers and a flag from the convection scheme: inputs without gradient.
+
+## Evidence (stage A)
+
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_diagnosis_column/oracle_<job>.log`.
+
+| job | commit | what it shows |
+|---|---|---|
+| 11942468 | ee199dc052 | first build; crash on an unbound component (`rho` in `nwp_diag_for_output`), as O2 intends |
+| 11942474 | 263543d7bc | 41 calls; all comparisons bitwise; 78 unreached lines or branches without a recorded reason, so the job failed |
+| 11942502 | c09cb0e357 | THE BANKED RUN (node g259): 44 calls, all gates pass |
+
+Decisive lines of job 11942502:
+
+- `RESULT fixtures fix_oracle: 44 calls banked, 1.94 MB; problems: none`
+- `RESULT compare fix_oracle vs fix_r8: 1572/1572 items (arrays of 44 files + meta.json) BITWISE equal` (the extracted text has no unsuffixed
+  real literal), the same 1572/1572 for the coverage build and for a second run
+- `RESULT selftest: 4/4 planted errors behave as expected` (one flipped bit; `temp` and `tempv` swapped in the binding changes `htop_dc` and `hzerocl`;
+  `mbas_con` and `mtop_con` swapped changes `hbas_con` and `htop_con`; no swap changes nothing)
+- `RESULT census fix_oracle: 63 sites (expected 63); sites with a required arm never taken: none` (`banked/census.txt`). For 14 sites one
+  arm is not required, either a tie that no designed input can hit or an arm that cannot occur; the file says which
+- `RESULT coverage total: 0 gaps without a recorded reason`
+
+## UNCOVERED
+
+Lines and branches of the extracted routines that no fixture reaches (`banked/coverage.txt`), all by decision:
+
+- land: :406-457, the plant loops :523-528 and :741-747;
+- weather code and precipitation type: :1564-1570, :1793-1853, :1945; `t_ice`: :1733-1739;
+- optional calls of other units: :1865-1939;
+- arms of `nwp_dyn_gust` for `itune_gust_diag` other than 4 (`mo_util_phys.f90` :93, :95, the untaken side of :97, :99): `calc_filtered_gusts` is called only with 4;
+  all arms are in the bank of `nwp_util_phys`;
+- compiler branches on two routine headers, the timer switch, and the false side of `ELSEIF (.NOT. lflux_avg)`, which cannot occur.
+
+Not exercised although compiled: more than one block, column ranges that start after 1, tiles, single precision.
+
+## Votes (Claude / GLM / codex; majority wins)
+
+Round A (2026-12-24, before any code): question text and answers in `voteA_*` in the log directory; Claude's picks were written down first.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Q1 | oracle form: A six whole routines copied byte for byte into a generated module, storage-only stubs; B whole file with stubs for all modules; C line ranges between hand-made declarations | A | A | A | A |
+| Q2 | A types and binding by name generated from one table; B hand-written types, positional arguments | A | A | A | A |
+| Q3 | dead maximum-random overlap: A bank it from a copy with the one PARAMETER changed, stage B compares it with the repo function and ports what is missing; B leave it out | A | A | B | A |
+| Q4 | callees of other units: A empty stubs, outputs not banked, weather-code block not entered; B other | A | A | A (give the stubs valid storage) | A, with valid storage |
+| Q5 | `nwp_statistics`: A run whole, land call off, bank and port all atmosphere arithmetic including freezing rain with `t_s`, `t_g` as inputs; B only the generic pieces; C other | A | A | A (name the bare-soil flux as excluded) | A, bare-soil flux excluded |
+| Q6 | `t_ice` fill: A not applicable; B port | A | A | A | A |
+| Q7 | the six other routines: A all not applicable, also `nwp_diag_global`; B port its two sums | A | A | A | A |
+| Q8 | surface drag and boundary-layer height, not named by the coordinator: A port; B leave out | A | A | A | A |
+| Q9 | fixtures: A as proposed; B change | A | B: all three 0 C variants | B: both flux modes, independent turbulence and radiation switches, calibration off, different first tracer levels, deep-atmosphere factor, all 0 C variants, freezing-rain ties | B, all additions made |
+| Q10 | outputs prefilled with NaN, untouched cells and inputs asserted: A fine; B other | A | A | A | A |
+| Q11 | names of directory, job file, port module `physics/icon_nwp_diagnosis.py`, test `test_icon_nwp_diagnosis.py`: A fine; B other | A | A | A | A |
+| Q12 | what is missing | census of MIN / MAX arms | chained run in ICON's order; two runs compared | several Richardson crossings and a subcritical start level; planted bit and swapped bindings | all made |
+
+## Review record
+
+Filled in by the review of the harness (below, HANDOFF).
+
+## OPEN FOR COORDINATOR
+
+None so far.
+
+## HANDOFF
+
+Branch `feat/icon2-nwp_diagnosis_column`. Stage A: oracle and bank finished (job 11942502 on c09cb0e357); harness review by codex and GLM pending.
+
+Next (stage B): write `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py` and
+`.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py` against `banked/fixtures`; measure the three repo functions named under Scope on the
+bank first (`cum_cloud_cover_exp_ran`, `overlap_matrices`, `maximum_random_overlap`). Models to read: `nwp_slowphys_interface_postproc` and `nwp_util_phys`.
