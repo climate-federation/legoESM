@@ -15,13 +15,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax.test_util import check_grads
+from legoesm.atmosphere.physics.convection import _kf_eta as kfe
+from legoesm.core.conservation import dycore_column_energy
 
 from legoesm import constants
-from legoesm.core.conservation import dycore_column_energy
-from legoesm.atmosphere.physics.convection import _kf_eta as K
-from tests.atmosphere.test_kain_fritsch_oracle import _FIX, _OUT, _consts, _run_core, _arms, _meta
+from tests.atmosphere.test_kain_fritsch_oracle import _FIX, _OUT, _arms, _consts, _meta, _run_core
 from tests.atmosphere.test_kf_eta_rule5_local import (
-    _DEFAULT, _GAPS, _provenance, measure_case,
+    _DEFAULT,
+    _GAPS,
+    _provenance,
+    measure_case,
 )
 
 _NEW = ("shear_sign_width_ms", "cbh_splice_width_kft")
@@ -36,13 +39,13 @@ def _poly(x):
 
 def test_original_jumps_and_hard_limit():
     x = jnp.asarray([-1.0, -0.01, 0.0, 0.01, 1.0])
-    np.testing.assert_array_equal(K._shear_sign(x, 0.0), jnp.where(x > 0.0, 1.0, -1.0))
+    np.testing.assert_array_equal(kfe._shear_sign(x, 0.0), jnp.where(x > 0.0, 1.0, -1.0))
     z = jnp.asarray([0.0, 2.99, 3.0, 3.01, 24.99, 25.0, 25.01, 30.0])
     ref = jnp.where(z > 25.0, 2.4, jnp.where(z < 3.0, 0.02, _poly(z)))
-    np.testing.assert_array_equal(K._rcbh(z, 0.0), ref)
+    np.testing.assert_array_equal(kfe._rcbh(z, 0.0), ref)
     np.testing.assert_allclose([float(_poly(3.0) - 0.02), float(2.4 - _poly(25.0))],
                                [-0.000173572, 0.02878198], rtol=1e-6, atol=1e-12)
-    low_eff = [K._cap_c1(1.0 / (1.0 + r), 0.9, _DEFAULT.pefcbh_cap_width)
+    low_eff = [kfe._cap_c1(1.0 / (1.0 + r), 0.9, _DEFAULT.pefcbh_cap_width)
                for r in (0.02, _poly(3.0))]
     np.testing.assert_array_equal(low_eff, [0.9, 0.9])
     high_jump = 0.5 * (1.0 / (1.0 + 2.4) - 1.0 / (1.0 + _poly(25.0)))
@@ -54,28 +57,31 @@ def test_original_jumps_and_hard_limit():
 def test_smooth_default_and_order2_gradients(switch):
     if switch == "D5":
         w = _DEFAULT.shear_sign_width_ms
-        raw = lambda x: K._shear_sign(x, w)
+        def raw(x):
+            return kfe._shear_sign(x, w)
         # Directional shear remains finite when speed difference crosses zero.
         def f(x):
             v = 5.0 * raw(x)
-            pef = K._PEF_C0 + v * (K._PEF_C1 + v * (K._PEF_C2 - v * K._PEF_C3))
-            return K._clip_inside_c1(pef, K._PEF_MIN, K._PEF_MAX, _DEFAULT.pef_clip_width)
+            pef = kfe._PEF_C0 + v * (kfe._PEF_C1 + v * (kfe._PEF_C2 - v * kfe._PEF_C3))
+            return kfe._clip_inside_c1(pef, kfe._PEF_MIN, kfe._PEF_MAX, _DEFAULT.pef_clip_width)
         x = jnp.asarray(0.1 * w, jnp.float64)
         assert -1.0 < float(raw(x)) < 1.0
-        assert float(raw(x)) != float(K._shear_sign(x, 0.0))
+        assert float(raw(x)) != float(kfe._shear_sign(x, 0.0))
     else:
         w = _DEFAULT.cbh_splice_width_kft
         center = 3.0 if switch == "D6-low" else 25.0
         x = jnp.asarray(center + 0.1 * w, jnp.float64)
-        raw = lambda x: K._rcbh(x, w)
-        assert float(raw(x)) != float(K._rcbh(x, 0.0))
+        def raw(x):
+            return kfe._rcbh(x, w)
+        assert float(raw(x)) != float(kfe._rcbh(x, 0.0))
         if switch == "D6-low":
             # Effective PEFCBH is capped: only the raw splice has sensitivity.
             f = raw
-            assert float(K._cap_c1(1.0 / (1.0 + raw(x)), 0.9,
+            assert float(kfe._cap_c1(1.0 / (1.0 + raw(x)), 0.9,
                                    _DEFAULT.pefcbh_cap_width)) == 0.9
         else:
-            f = lambda x: K._cap_c1(1.0 / (1.0 + raw(x)), 0.9,
+            def f(x):
+                return kfe._cap_c1(1.0 / (1.0 + raw(x)), 0.9,
                                     _DEFAULT.pefcbh_cap_width)
     assert np.isfinite(float(jax.grad(f)(x))) and abs(float(jax.grad(f)(x))) > 0.0
     check_grads(f, (x,), order=2, modes=("fwd", "rev"), eps=1e-5)
@@ -87,11 +93,11 @@ def test_smooth_default_and_order2_gradients(switch):
 def test_splices_are_exact_outside_bands_and_safe_at_largest_width():
     for w in (_DEFAULT.cbh_splice_width_kft, 2.0):
         x = jnp.asarray([0.0, 3.0 - w, 3.0 + w, 10.0, 25.0 - w, 25.0 + w, 40.0])
-        np.testing.assert_array_equal(K._rcbh(x, w), K._rcbh(x, 0.0))
+        np.testing.assert_array_equal(kfe._rcbh(x, w), kfe._rcbh(x, 0.0))
         x = jnp.linspace(0.0, 40.0, 4001)
-        assert float(jnp.min(K._rcbh(x, w))) > 0.0
+        assert float(jnp.min(kfe._rcbh(x, w))) > 0.0
     with pytest.raises(ValueError, match="cbh_splice_width_kft"):
-        K.validate_kf_smoothing(_DEFAULT._replace(cbh_splice_width_kft=2.01))
+        kfe.validate_kf_smoothing(_DEFAULT._replace(cbh_splice_width_kft=2.01))
 
 
 @pytest.mark.parametrize("case", [*_NEW, "all"])
@@ -110,7 +116,7 @@ def test_measurement(case):
 
 
 def _run(fx, args, sm):
-    return K.kf_eta_para(*args, dt=300.0, dx=float(fx["dx"]), constants=_consts(fx, "L"),
+    return kfe.kf_eta_para(*args, dt=300.0, dx=float(fx["dx"]), constants=_consts(fx, "L"),
                          trigger=3, warm_rain=True, f_qi=False, f_qs=False,
                          cudt=float(fx["cudt"]), smoothing=sm)
 
@@ -158,7 +164,7 @@ def test_fixture_water_and_energy(mode, arm):
     """
     fx = dict(np.load(_FIX))
     args = _args(fx)
-    sm = {"hard": K.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]
+    sm = {"hard": kfe.KF_HARD, "previous": _PREVIOUS, "default": _DEFAULT}[mode]
     o = _run_core(fx, arm, smoothing=sm)
     args[7] = jnp.asarray(fx[f"rhoe_{_meta(fx, arm)['cs']}_bu"])
     water, scale, energy, bound = _budgets(o, args)
@@ -176,12 +182,12 @@ def test_cost_32_columns():
     # Repeat existing fixture columns cyclically; identical arrays in all arms.
     a = [jnp.take(x, jnp.arange(32) % x.shape[0], axis=0) for x in a]
     results = {}
-    for name, sm in (("hard", K.KF_HARD), ("previous", _PREVIOUS), ("default", _DEFAULT)):
-        def loss(T):
-            o = _run(fx, [*a[:2], T, *a[3:]], sm)
+    for name, sm in (("hard", kfe.KF_HARD), ("previous", _PREVIOUS), ("default", _DEFAULT)):
+        def loss(temp):
+            o = _run(fx, [*a[:2], temp, *a[3:]], sm)
             return jnp.sum(o["dtdt"]) * 1e2 + jnp.sum(o["dqdt"]) * 1e6 + jnp.sum(o["pratec"]) * 1e6
-        def forward(T):
-            o = _run(fx, [*a[:2], T, *a[3:]], sm)
+        def forward(temp):
+            o = _run(fx, [*a[:2], temp, *a[3:]], sm)
             return jnp.concatenate([o[k].ravel() for k in _OUT + ("pratec",)])
         for label, fn in (("forward", forward), ("gradient", jax.grad(loss))):
             f = jax.jit(fn)
@@ -194,8 +200,9 @@ def test_cost_32_columns():
                 start = time.perf_counter()
                 f(a[2]).block_until_ready()
                 elapsed.append(time.perf_counter() - start)
-            results[f"{name}_{label}"] = dict(compile_s=compile_s, median_s=float(np.median(elapsed)),
-                                             samples_s=elapsed, nonfinite=nonfinite)
+            results[f"{name}_{label}"] = dict(
+                compile_s=compile_s, median_s=float(np.median(elapsed)),
+                samples_s=elapsed, nonfinite=nonfinite)
         jax.clear_caches()
     print("COST_CPU_FP64_32", json.dumps(results))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
@@ -217,7 +224,7 @@ def test_zero_width_is_bitwise_previous_implementation():
     exec(compile(source, path, "exec"), prior.__dict__)
     fx = dict(np.load(_FIX))
     a = _args(fx)
-    for sm in (K.KF_HARD, _PREVIOUS):
+    for sm in (kfe.KF_HARD, _PREVIOUS):
         old_sm = prior.KFSmoothing(*(getattr(sm, f) for f in prior.KFSmoothing._fields))
         def run(module, widths):
             def f(args):
@@ -227,37 +234,36 @@ def test_zero_width_is_bitwise_previous_implementation():
                                       cudt=float(fx["cudt"]), smoothing=widths)
                 return {k: o[k] for k in _OUT + ("pratec", "tder", "dmf")}
             return jax.jit(f)(a)
-        old, new = run(prior, old_sm), run(K, sm)
+        old, new = run(prior, old_sm), run(kfe, sm)
         for k in old:
             np.testing.assert_array_equal(new[k], old[k], err_msg=k)
         jax.clear_caches()
 
-
 def test_planted_hardening_and_tie_controls(monkeypatch):
     """The same new assertions fail when each fix is disabled or corrupted."""
-    sign, cbh, validate = K._shear_sign, K._rcbh, K.validate_kf_smoothing
+    sign, cbh, validate = kfe._shear_sign, kfe._rcbh, kfe.validate_kf_smoothing
     with monkeypatch.context() as m:
-        m.setattr(K, "_shear_sign", lambda x, w: sign(x, 0.0))
+        m.setattr(kfe, "_shear_sign", lambda x, w: sign(x, 0.0))
         with pytest.raises(AssertionError):
             test_smooth_default_and_order2_gradients("D5")
         with pytest.raises(AssertionError):
             test_local_gap_per_case()
     for switch in ("D6-low", "D6-high"):
         with monkeypatch.context() as m:
-            m.setattr(K, "_rcbh", lambda x, w: cbh(x, 0.0))
+            m.setattr(kfe, "_rcbh", lambda x, w: cbh(x, 0.0))
             with pytest.raises(AssertionError):
                 test_smooth_default_and_order2_gradients(switch)
             with pytest.raises(AssertionError):
                 test_local_gap_per_case()
     with monkeypatch.context() as m:
-        m.setattr(K, "_shear_sign", lambda x, w: jnp.where(x >= 0.0, 1.0, -1.0))
+        m.setattr(kfe, "_shear_sign", lambda x, w: jnp.where(x >= 0.0, 1.0, -1.0))
         with pytest.raises(AssertionError):
             test_original_jumps_and_hard_limit()
     with monkeypatch.context() as m:
-        m.setattr(K, "validate_kf_smoothing", lambda sm: None)
+        m.setattr(kfe, "validate_kf_smoothing", lambda sm: None)
         with pytest.raises(pytest.fail.Exception):
             test_splices_are_exact_outside_bands_and_safe_at_largest_width()
-    assert K.validate_kf_smoothing is validate
+    assert kfe.validate_kf_smoothing is validate
 
 
 @pytest.mark.parametrize("band", ["D5", "D6-low", "D6-high"])
@@ -342,8 +348,8 @@ def test_local_gap_per_case():
     form and the original polynomial, independent of traced helper execution.
     """
     x = jnp.asarray([-0.04, -0.01, 0.0, 0.01, 0.04])
-    np.testing.assert_allclose(K._shear_sign(x, _DEFAULT.shear_sign_width_ms)
-                               - K._shear_sign(x, 0.0),
+    np.testing.assert_allclose(kfe._shear_sign(x, _DEFAULT.shear_sign_width_ms)
+                               - kfe._shear_sign(x, 0.0),
                                [0.01712, 0.63488, 1.0, -0.63488, -0.01712],
                                rtol=1e-6, atol=1e-12)
     z = jnp.asarray([2.96, 2.99, 3.0, 3.01, 3.04, 24.96, 24.99, 25.0, 25.01, 25.04])
@@ -351,7 +357,7 @@ def test_local_gap_per_case():
             0.0001247776467027729, 8.279591148511887e-6,
             0.0002288565708999223, 0.008971633873959444, 0.01439099,
             -0.009303158685361784, -0.0002646197006567717]
-    np.testing.assert_allclose(K._rcbh(z, _DEFAULT.cbh_splice_width_kft) - K._rcbh(z, 0.0),
+    np.testing.assert_allclose(kfe._rcbh(z, _DEFAULT.cbh_splice_width_kft) - kfe._rcbh(z, 0.0),
                                want, rtol=1e-6, atol=1e-12)
 
 
