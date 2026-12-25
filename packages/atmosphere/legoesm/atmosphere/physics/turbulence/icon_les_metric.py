@@ -62,7 +62,13 @@ _TKE_RESET = 0.1                               # :1093, a negative new TKE becom
 _MIN_LEVELS = 6     # below it ICON's three strain loops (:430-520) overlap and count levels twice
 PROFILES = ("u", "v", "theta", "qv", "qc")     # columns of the flux profiles
 
-_pow = jnp.power    # hook: the oracle comparison swaps in glibc's pow
+# --- hooks: the oracle comparison swaps in glibc's pow and a cell-by-cell sum ---
+_pow = jnp.power
+
+
+def _cell_sum(x):
+    """Sum over cells; ICON adds them one after the other."""
+    return jnp.sum(x, axis=0)
 
 
 class IconLesMetricConfig(NamedTuple):
@@ -202,7 +208,7 @@ def _divergence_plus_mean(flux_e, tend_e, grid):
 
 def _horizontal_mean(x, area):
     """``levels_horizontal_mean`` (mo_statistics.f90)."""
-    return area @ x / jnp.sum(area)
+    return _cell_sum(x * area[:, None]) / _cell_sum(area)
 
 
 # ------------------------------------------------------------------ strain rate

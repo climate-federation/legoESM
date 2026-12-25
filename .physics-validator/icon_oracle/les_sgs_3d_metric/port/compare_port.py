@@ -1,16 +1,18 @@
 """JAX port (physics/turbulence/icon_les_metric.py, hard form) against the banked compiled oracle.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py [--bank DIR] [--case NAME] [--mutant NAME]
+        python compare_port.py [--bank DIR] [--case NAME] [--mutant NAME] [--as-shipped]
 
 One call of ``les_metric_step`` per banked case, from the banked inputs; every array the oracle banked after each of
 ICON's routines is compared, in ICON's call order, so the first line of a failure is the first diverging quantity.
 Bitwise = same shape, dtype and bytes.  Arrays that differ only in the sign of a zero are counted apart (vote B11).
 ``ICON untouched`` items check what the port does not return: ICON left ``mech_prod``/``bruvais`` at the two outer half
 levels, the level below the TKE array and (sampling off) the flux profiles as they were.
-The flags switch off fused multiply-add and algebraic rewrites (the oracle is gfortran -O0 -ffp-contract=off); the one
-``pow`` of the scheme runs through the C library's, which gfortran calls.  Exit 0 = no array differs, 4 = one does.
-``--mutant`` changes ONE operation of the port first (MUTANTS) and must exit 4.
+The flags switch off fused multiply-add and algebraic rewrites (the oracle is gfortran -O0 -ffp-contract=off).  Two
+hooks: the one ``pow`` of the scheme runs through the C library's, which gfortran calls, and the horizontal mean of the
+flux profiles adds the cells one after the other, as ICON does.  Exit 0 = no array differs, 4 = one does.
+``--mutant`` changes ONE operation of the port first and runs the one case named in MUTANTS; it must exit 4.
+``--as-shipped`` leaves the hooks out and prints the largest difference; run it without XLA_FLAGS.
 """
 import argparse
 import importlib.util
@@ -39,30 +41,35 @@ MISMATCH_EXIT = 4
 TKE_INPUTS = dict(tke="tke_now", ddt_tke_adv="ddt_tke_adv", km_ic="km_ic", kh_ic="kh_ic")
 NOT_BANKED = {"vn_ie", "vt_ie"}   # Deardorff only: local to prognostic_tke, compared through what they enter
 
-# name: (function of the port, its text, the changed text)
+# name: (case it is run on, function of the port, its text, the changed text)
 MUTANTS = {
-    "strain_slope_sign": ("strain_rate", "- g[..., 0, 2] * dt", "+ g[..., 0, 2] * dt"),
-    "strain_half_weights": ("strain_at_half_levels", "wgt * d[:, :-1] + (1.0 - wgt) * d[:, 1:]",
+    "strain_slope_sign": ("smag_implicit", "strain_rate", "- g[..., 0, 2] * dt", "+ g[..., 0, 2] * dt"),
+    "strain_half_weights": ("smag_implicit", "strain_at_half_levels", "wgt * d[:, :-1] + (1.0 - wgt) * d[:, 1:]",
                             "wgt * d[:, 1:] + (1.0 - wgt) * d[:, :-1]"),
-    "smag_factor_order": ("smagorinsky_viscosity", "rho_ic[:, 1:-1] * rturb_prandtl(cfg) * m.mixing_length_sq[:, 1:-1]",
+    "smag_factor_order": ("smag_implicit", "smagorinsky_viscosity",
+                          "rho_ic[:, 1:-1] * rturb_prandtl(cfg) * m.mixing_length_sq[:, 1:-1]",
                           "rho_ic[:, 1:-1] * (rturb_prandtl(cfg) * m.mixing_length_sq[:, 1:-1])"),
-    "vn_slope_divergence": ("_vn_horizontal", "_Z_1BY3 * (d11 + d12 + d13)", "_Z_1BY3 * (d11 + d12)"),
-    "vn_explicit_level": ("_vn_vertical_explicit", "0.5 * dwi[:, 1:] * dzh[:, 1:-2]", "0.5 * dwi[:, 1:] * dzh[:, 2:-1]"),
-    "vn_implicit_four_thirds": ("_vn_vertical_implicit", "_Z_4BY3 * m.ddxn_z_half_e", "m.ddxn_z_half_e"),
-    "w_vertex_level": ("_w_horizontal", "m.inv_ddqz_z_half_v[v2][:, :-2]", "m.inv_ddqz_z_half_v[v2][:, 1:-1]"),
-    "w_solver_order": ("diffuse_vert_velocity", 'operation_order="icon_tdma"', 'operation_order="normalised"'),
-    "scalar_surface_sign": ("diffuse_scalar", ".add(sflux * ex_ic", ".add(-sflux * ex_ic"),
-    "scalar_top_slope": ("diffuse_scalar", "(_drop(ft) * m.ddxt_z_full_c).at[:, 0].set(0.0)", "(_drop(ft) * m.ddxt_z_full_c)"),
-    "tke_solver_order": ("diffuse_tke", "thomas_solve(a, b, c, e * (1.0 / dt))",
+    "vn_slope_divergence": ("smag_implicit", "_vn_horizontal", "_Z_1BY3 * (d11 + d12 + d13)", "_Z_1BY3 * (d11 + d12)"),
+    "vn_explicit_level": ("smag_explicit", "_vn_vertical_explicit", "0.5 * dwi[:, 1:] * dzh[:, 1:-2]",
+                          "0.5 * dwi[:, 1:] * dzh[:, 2:-1]"),
+    "vn_implicit_four_thirds": ("smag_implicit", "_vn_vertical_implicit", "_Z_4BY3 * m.ddxn_z_half_e", "m.ddxn_z_half_e"),
+    "w_vertex_level": ("smag_implicit", "_w_horizontal", "m.inv_ddqz_z_half_v[v2][:, :-2]", "m.inv_ddqz_z_half_v[v2][:, 1:-1]"),
+    "w_explicit_factor": ("smag_explicit", "diffuse_vert_velocity", "tend = tend + 2.0 * (up", "tend = tend + (up"),
+    "scalar_surface_sign": ("smag_implicit", "diffuse_scalar", ".add(sflux * ex_ic", ".add(-sflux * ex_ic"),
+    "scalar_top_slope": ("smag_explicit", "diffuse_scalar", "(_drop(ft) * m.ddxt_z_full_c).at[:, 0].set(0.0)",
+                         "(_drop(ft) * m.ddxt_z_full_c)"),
+    "profile_wind_top": ("smag_implicit", "les_metric_step", "jnp.zeros_like(x[:1])", "old[k][:1]"),
+    "tke_solver_order": ("tke_implicit", "diffuse_tke", "thomas_solve(a, b, c, e * (1.0 / dt))",
                          'thomas_solve(a, b, c, e * (1.0 / dt), operation_order="icon_tdma")'),
-    "tke_below_ignored": ("diffuse_tke", "tke_below[:, None]", "tke_full[:, -1:]"),
-    "tke_reset": ("prognostic_tke", "jnp.where(new < 0.0, _TKE_RESET * e, new)", "jnp.where(new < 0.0, 0.0, new)"),
-    "tke_surface_cap": ("prognostic_tke", "l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))", "l_grid"),
+    "tke_below_ignored": ("tke_explicit", "diffuse_tke", "tke_below[:, None]", "tke_full[:, -1:]"),
+    "tke_reset": ("tke_edges", "prognostic_tke", "jnp.where(new < 0.0, _TKE_RESET * e, new)", "jnp.where(new < 0.0, 0.0, new)"),
+    "tke_surface_cap": ("tke_implicit", "prognostic_tke", "l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))", "l_grid"),
+    "tke_old_viscosity": ("tke_implicit", "les_metric_step", "rho_ic, st.km_ic, m, grid)", "rho_ic, st.kh_ic, m, grid)"),
 }
 
 
 def apply_mutant(name):
-    fn, old, new = MUTANTS[name]
+    _, fn, old, new = MUTANTS[name]
     src = inspect.getsource(getattr(les, fn))
     if src.count(old) != 1:
         raise SystemExit(f"mutant {name}: {old!r} occurs {src.count(old)} times in {fn}")
@@ -72,6 +79,10 @@ def apply_mutant(name):
 def c_library_pow(x, y):
     """Concrete arrays only (the step runs eagerly here); numpy's own pow is not used (it depends on the processor)."""
     return jnp.asarray(np.frompyfunc(math.pow, 2, 1)(np.asarray(x), y).astype(np.float64))
+
+
+def cell_by_cell_sum(x):
+    return jnp.asarray(np.add.accumulate(np.asarray(x), axis=0)[-1])
 
 
 def load(bank, case):
@@ -138,13 +149,16 @@ def cases(bank):
     return [f.stem for f in sorted(Path(bank).glob("*.npz")) if f.stem != "grid" and not f.stem.startswith("metrics_")]
 
 
-def compare(bank, names, label):
-    les._pow = c_library_pow
-    total = [0, 0, 0]
+def compare(bank, names, label, hooks=True):
+    if hooks:
+        les._pow, les._cell_sum = c_library_pow, cell_by_cell_sum
+    total, worst = [0, 0, 0], (0.0, "none")
     for case in names:
         cfg, dt, st, m, grid, profiles, i, ref = load(Path(bank), case)
         out = les.les_metric_step(cfg, dt, st, m, grid, profiles)
-        got = {k: verdict(a, b) for k, a, b in compared(out, i, ref)}
+        items = compared(out, i, ref)
+        got = {k: verdict(a, b) for k, a, b in items}
+        worst = max([worst] + [(float(np.abs(np.asarray(a) - b).max() / max(np.abs(b).max(), 1e-300)), f"{case} {k}") for k, a, b in items])
         zero, bad = [k for k, v in got.items() if v == "zero"], {k: v for k, v in got.items() if v not in ("", "zero")}
         for k, v in bad.items():
             print(f"  {case} {k}: DIFFERS, {v}")
@@ -152,7 +166,8 @@ def compare(bank, names, label):
               f"sign of zero: {', '.join(zero) or 'none'}; differ: {', '.join(bad) or 'none'}")
         total = [t + n for t, n in zip(total, (len(got), len(zero), len(bad)))]
     n, zero, bad = total
-    print(f"RESULT {label}: {len(names)} cases, {n - zero - bad}/{n} items bitwise, {zero} equal but for the sign of zero, {bad} differ")
+    print(f"RESULT {label}: {len(names)} cases, {n - zero - bad}/{n} items bitwise, {zero} equal but for the sign of zero, {bad} differ; "
+          f"largest difference {worst[0]:.1e} of the array's largest value ({worst[1]})")
     return MISMATCH_EXIT if bad or not n else 0
 
 
@@ -161,13 +176,15 @@ def main():
     ap.add_argument("--bank", default=BANK)
     ap.add_argument("--case")
     ap.add_argument("--mutant", choices=sorted(MUTANTS))
+    ap.add_argument("--as-shipped", action="store_true")
     a = ap.parse_args()
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} numpy {np.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"node {platform.node()} glibc {platform.libc_ver()[1]}")
     if a.mutant:
         apply_mutant(a.mutant)
-    return compare(a.bank, [a.case] if a.case else cases(a.bank), f"mutant {a.mutant}" if a.mutant else "hard port")
+        return compare(a.bank, [MUTANTS[a.mutant][0]], f"mutant {a.mutant}")
+    return compare(a.bank, [a.case] if a.case else cases(a.bank), "port as shipped" if a.as_shipped else "hard port", not a.as_shipped)
 
 
 if __name__ == "__main__":
