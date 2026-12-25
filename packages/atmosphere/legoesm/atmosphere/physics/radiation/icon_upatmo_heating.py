@@ -13,8 +13,14 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``, one 
 
 HARD FORM ONLY.  Every branch is ICON's: the arithmetic and its order are ICON's, bitwise equal to the compiled routines
 on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64 when ``exp``,
-``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  The
-smooth default of CLAUDE.md RULE 5 is not there yet.
+``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  One
+exception: XLA on the CPU sets subnormal numbers to 0, which turns 20 banked extreme-UV values below 2e-296 K/s into 0.
+With XLA's own functions and default flags the largest relative difference to ICON on the bank is 1.5e-12
+(Schumann-Runge) and 7e-16 (the others).  The smooth default of CLAUDE.md RULE 5 is not there yet.
+
+Single precision: ICON's form of the continuum term, ``(exp + exp - exp) / n2``, cancels at small slant columns.  In
+float32 the Schumann-Runge heating is off by up to 0.35 % on the banked columns (O2 columns from 1.6e12 per cm2) and
+meaningless at the smallest columns of the edge cases; the other two schemes are off by up to 7e-6 (relative).
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
@@ -48,7 +54,7 @@ def _single(*v):
     return np.array(v, np.float32).astype(np.float64)
 
 
-_CM2_PER_M2 = 10000.0
+_ERG_G_PER_J_KG = 10000.0       # 1 J/kg = 1e4 erg/g: the absorption is in erg/(mol s)
 # --- Schumann-Runge continuum and bands (mo_upatmo_phy_srbc.f90) ---
 _MU0_MIN = 1.0e-10                                     # [-] floor of cos(zenith) (:93)
 _P_EFF_HIGH, _P_EFF_LOW = 1.0, 1.0e-2                  # [Pa] the efficiency changes its form here, strict ``>`` (:181)
@@ -173,7 +179,7 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
                          - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2
     src = (src1 + src2) * efficiency
     srb = jnp.where(n2 > _SRB_N2, 1.0 / (_SRB_LINEAR * n2 + _SRB_SQRT * jnp.sqrt(n2)) * f4, _SRB_THIN * f4)
-    heating = vmr_o2 * (src + srb) / (_CM2_PER_M2 * molar_mass * cp)                       # :230
+    heating = vmr_o2 * (src + srb) / (_ERG_G_PER_J_KG * molar_mass * cp)                       # :230
     return jnp.where(_computed(cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
 
 
@@ -201,7 +207,7 @@ def icon_euv_heating(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, co
     flux = icon_euv_flux(seconds, config)
     root = jnp.sqrt(_AIR_MASS_MU2 * (cos_zenith * cos_zenith) + 1.0)[..., None]
     dtype = jnp.result_type(vmr_o2, column_o2, root)
-    scale = jnp.asarray(config.euv_efficiency * constants.N_A_icon / (_CM2_PER_M2 * (dist_sun * dist_sun)), dtype)  # :280
+    scale = jnp.asarray(config.euv_efficiency * constants.N_A_icon / (_ERG_G_PER_J_KG * (dist_sun * dist_sun)), dtype)  # :280
 
     def band(total, b):                                                                    # :291-302, in band order
         o2, n2, o, f = b

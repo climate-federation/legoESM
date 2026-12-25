@@ -172,8 +172,9 @@ def difference(port, icon):
     a, b = np.abs(icon[bad]), np.abs(port[bad])
     with np.errstate(invalid="ignore", divide="ignore"):
         rel = np.abs(port[bad] - icon[bad]) / a
-    return (f"{int(bad.sum())} of {icon.size} values differ, largest relative difference {np.nanmax(rel):.2e}, ICON's values there "
-            f"{np.nanmin(a):.2e} to {np.nanmax(a):.2e}, the port's {np.nanmin(b):.2e} to {np.nanmax(b):.2e}")
+    return (f"{int(bad.sum())} of {icon.size} values differ, largest relative difference {np.nanmax(rel, initial=0.0):.2e}, ICON's values there "
+            f"{np.nanmin(a, initial=np.inf):.2e} to {np.nanmax(a, initial=0.0):.2e}, the port's {np.nanmin(b, initial=np.inf):.2e} to "
+            f"{np.nanmax(b, initial=0.0):.2e}")
 
 
 def subnormal_sum(kw, port, icon):
