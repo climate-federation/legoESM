@@ -372,6 +372,16 @@ def main_reference(tmp_path_factory):
          "tests/__init__.py", "tests/unit/__init__.py", "tests/unit/_cam6_rad_columns.py"],
         cwd=root, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(parent)], input=archive, check=True)
+    # The longwave source of a layer was corrected after the pin.  The pinned tree
+    # gets that one correction, so every other default still has to match.
+    rte = "packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rte/"
+    formula = rte + "monochromatic_two_stream.py"
+    (parent / formula).write_bytes((root / formula).read_bytes())
+    solver = parent / rte / "two_stream.py"
+    call = "lw_diffusive_factor=lw_diffusive_factor,\n  )\n  src_and_properties["
+    assert solver.read_text().count(call) == 1
+    solver.write_text(solver.read_text().replace(call, call.replace(
+        "\n  )", "\n      layer_src=planck_srcs['planck_src'],\n  )")))
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(
         str(p) for p in (parent / "src", parent, *sorted((parent / "packages").iterdir()))),
         "CUDA_VISIBLE_DEVICES": "", "JAX_PLATFORMS": "cpu", "JAX_ENABLE_X64": "1"}
@@ -400,8 +410,9 @@ np.savez(sys.argv[2], source_commit=np.asarray('42d7eb86c7'), **out)
 
 
 def test_defaults_are_bitwise_pre_extraction_main(main_reference):
-    """Default-off dtype, shape AND bytes must match pinned main, including
-    signed zeros. Independent archived package imports are checked in child.
+    """Default-off dtype, shape AND bytes must match pinned main (with today's
+    longwave layer source), including signed zeros. Independent archived package
+    imports are checked in child.
     """
     out = _default_reference_outputs()
     assert set(main_reference) == set(out)
