@@ -141,8 +141,8 @@ _SURFACE_FLUX = 100.0                  # [W/m2] smooth form: what comparison_rel
 # --- clouds ---
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:167, :346)
 _RATE_MIN = 1.0e-10                    # floor of two denominators (:221, :228)
-_LITTLE_FLUX = 0.01                    # [-] smooth form: a flux per cloud below comparison_rel_width *
-#                                        this * (flux of a passive cloud) is little (:219)
+_LITTLE_FLUX = 0.01                    # [-] smooth form: clouds with less than comparison_rel_width *
+#                                        this * (flux of a passive cloud) are nearly without flux
 _CLOUDS_DIAG_MIN = 0.1                 # [-] smaller diagnosed cloud numbers are set to 0 (:494)
 _DEEP, _SHALLOW = 1, 2                 # ktype
 
@@ -159,7 +159,7 @@ class IconStochShallowConfig(NamedTuple):
     active_fraction: float = 0.6           # [-] share of the bulk flux of the active clouds
     passive_cloud_mass_flux: float = 5.0e4   # [kg/s] mean flux of a passive cloud (mavg1)
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
-    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
+    count_width: float = 0.1               # step of a Poisson count from n to n + 1, as a part of
     #                                        the smaller of P(n), P(n + 1); at most 1
     comparison_rel_width: float = 0.01     # C1 steps: upward surface fluxes over width * 100 W/m2,
     #                                        clouds without flux over width * 0.01 * (flux of a
@@ -266,7 +266,7 @@ def icon_shallow_stoch_sde(
     flux on average. Clouds are reduced to those that find a number in ``u`` (T9), so a shorter
     ``u`` changes the result only in cells that would need more. A cell with millions of clouds,
     where ICON's 4-byte integers overflow (G6), gives NaN, at ``count_width`` > 0 also one that is
-    less than one cloud away from that.  The widths of ``config`` are static numbers, its other
+    not more than one cloud away from that.  The widths of ``config`` are static numbers, its other
     fields may be traced.  With ``limiter_rel_width`` 0 reverse-mode derivatives need ``dt`` > 0
     (ICON divides by it)."""
     u = jax.lax.stop_gradient(jnp.asarray(u, jnp.float64))
@@ -388,7 +388,8 @@ def icon_shallow_stoch_sde(
 
         def step(clouds, per_cloud, first):
             """ICON's step for the whole numbers of clouds next to ``clouds``, each with the flux
-            ``per_cloud`` [kg/s], and for the whole counts next to the smooth ones: their mean.
+            ``per_cloud`` [kg/s], and for the whole counts next to the smooth ones: their mean, the
+            scale and the expected number of the dying clouds, the weight left for a spin-up.
             ``first``: the clouds of a spin-up (none of them dies)."""
             there, weight_t = _whole_neighbours(clouds, lambda x: jnp.floor(x) + 1.0)
             number, flux = (_float(there) if first else there) * rdxy, there * per_cloud * rdxy
@@ -402,8 +403,8 @@ def icon_shallow_stoch_sde(
                       * weight_d[da, ta, 0] * weight_d[dp, tp, 1])
             number_t, flux_t, m_t = (jnp.stack([x[ta, 0], x[tp, 1]], axis=1)
                                      for x in (number, flux, m))
-            if spinup and not first:                                    # those spin up instead
-                weight = jnp.where(shallow & (number_t.sum(1) == 0.0), 0.0, weight)
+            empty = shallow & (number_t.sum(1) == 0.0) & (spinup and not first)
+            none, weight = jnp.where(empty, weight, 0.0).sum(0), jnp.where(empty, 0.0, weight)
 
             def one(n, number, flux, m):
                 ends = _groups(n, idx + first, shallow, n_u)
@@ -414,15 +415,13 @@ def icon_shallow_stoch_sde(
                 return jnp.stack([*new, _float(births), _float(deaths), mf_new])
 
             mean = (weight[:, None, None] * jax.vmap(one)(n, number_t, flux_t, m_t)).sum(0)
-            return mean, (weight_t * m).sum(0), (weight_t * death_mean).sum(0)
+            return mean, (weight_t * m).sum(0), (weight_t * death_mean).sum(0), none
 
         clouds = number * area
         some = step_up(clouds > 0.0, clouds, 1.0)
         per_cloud = if_(some, flux, 0.0) * area / jnp.where(clouds > 0.0, clouds, 1.0)
-        mean, m, death_mean = step(clouds, per_cloud, False)
+        mean, m, death_mean, none = step(clouds, per_cloud, False)
         if spinup:
-            none = shallow & (jnp.floor(clouds) == 0.0).all(0)
-            none = jnp.where(none, (1.0 - clouds).prod(0), 0.0)
             mean = mean + none * step(first_clouds(none > 0.0), mavg, True)[0]
         number, flux, mf_die, births, deaths, mf_new = mean
 

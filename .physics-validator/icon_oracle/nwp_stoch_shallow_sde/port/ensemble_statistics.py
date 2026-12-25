@@ -18,8 +18,8 @@ import numpy as np
 from legoesm.atmosphere.physics.convection import icon_stoch_shallow as ss
 
 HARD = ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT
-ARMS = {"ICON": HARD, "default": {}, "count_width alone": {**HARD, "count_width": 1.0}, "count_width .1": {"count_width": 0.1},
-        "count_width .01": {"count_width": 0.01}}
+ARMS = {"ICON": HARD, "default": {}, "count_width alone": {**HARD, "count_width": ss.IconStochShallowConfig().count_width},
+        **{f"count_width {w}": {"count_width": w} for w in (1.0, 0.3, 0.01)}}
 SURFACE = dict(sensible_heat_flux=-20.0, latent_heat_flux=-150.0, temperature=295.0, geopotential_base=9.0e3, mse_excess=1.0e4)
 DT, N_U = 300.0, 400
 CELLS, STEPS, SPIN = 4000, 1000, 200
@@ -130,13 +130,15 @@ def step():
 
         icon = jax.jvp(expected_step(area, clouds, flux, u, spinup), (bulk,), (1.0,))
         show("ICON expected", *icon)
-        for arm in ("default", "count_width alone", "count_width .1"):
+        for arm in ("default", "count_width alone", "count_width 1.0"):
             blocks = [jax.jit(lambda b, k=k, w=ARMS[arm]: jax.jvp(averaged_step(area, clouds, flux, u, w, spinup, k), (b,), (1.0,)))(bulk)
                       for k in range(BLOCKS)]
             v, dv = (np.mean([np.asarray(b[j]) for b in blocks], axis=0) for j in (0, 1))
             show(arm, v, dv)
-            worst = [np.nanmax(np.abs(a - np.asarray(b)) / np.where(np.asarray(b) == 0.0, np.nan, np.abs(np.asarray(b)))) for a, b in zip((v, dv), icon)]
-            print(f"STEP   {arm:17s} largest relative difference from ICON's expected value {worst[0]:.2e}, of its derivative {worst[1]:.2e}", flush=True)
+            unit = np.array([bulk if o.startswith(("flux", "died")) else 1.0 for o in STEP_OUTPUTS])
+            worst = [(np.abs(a - np.asarray(b)) / unit * f).max() for a, b, f in zip((v, dv), icon, (1.0, bulk), strict=True)]
+            print(f"STEP   {arm:17s} largest difference from ICON's expected value {worst[0]:.1e} clouds or bulk fluxes, of its derivative with "
+                  f"respect to the logarithm of the bulk flux {worst[1]:.1e}", flush=True)
 
 
 if __name__ == "__main__":

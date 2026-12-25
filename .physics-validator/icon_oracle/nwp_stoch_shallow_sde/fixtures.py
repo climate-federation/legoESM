@@ -140,7 +140,8 @@ def bands():
     there: parts of clouds below 1, 0.9 and 0.1, small fluxes per cloud, small upward surface fluxes; then 0.3 % on either side of
     the floor 1e4 kg/s of the active flux (with a negative dh, never passed by ICON) and of "every cloud is due to die"."""
     one = PAS / AREA2                                                        # kg/m2/s, flux of one mean passive cloud
-    state = _state_table([0.003, 0.007, 0.093, 0.097, 0.3, 0.7, 0.903, 0.907, 1.0], [0.0, 0.003 * one, 0.007 * one, one],
+    state = _state_table([0.003, 0.007, 0.093, 0.097, 0.3, 0.7, 0.903, 0.907, 1.0],
+                         [0.0, 0.00003 * one, 0.00007 * one, 0.003 * one, 0.007 * one, one],
                          [(0.093, 0.0), (0.0, 0.097), (0.046, 0.047)])
     s, q = np.array([(-0.3, -150.0), (-0.7, -150.0), (-150.0, -0.3), (-150.0, -0.7), (-0.3, -0.7)]).T
     few = (5.0, 5.0 * one, 5.0, 5.0 * one)
