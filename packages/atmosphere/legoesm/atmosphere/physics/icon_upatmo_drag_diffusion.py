@@ -35,7 +35,7 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
   and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
-* in single precision the Hall term overflows below about 13 km and the ion drag is NaN there; above 75 km it is accurate
+* in single precision the Hall term overflows below about 12.6 km and the ion drag is NaN there; above 75 km it is accurate
   to 1e-5 of the column's largest value.  The diffusion is, to 3e-4 (F9).
 
 ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity,

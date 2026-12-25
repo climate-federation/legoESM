@@ -246,17 +246,21 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffu
 
 | job | what | decisive line |
 |---|---|---|
-| 11943102 (commit e23ce04612) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT port-vs-oracle: 290 arrays compared, 5 calls refused, 8 calls with ICON's error return left out, 0 differences -> ALL BITWISE` |
-| same | planted changes, one at a time | `RESULT mutants: 62 of 62 planted changes are seen -> ALL SEEN` |
-| 11943104 (e23ce04612) | the test file | `35 passed` |
+| 11943306 (commit 7e33e287a9) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT port-vs-oracle: 295 arrays compared, 5 calls refused, 8 calls with ICON's error return left out, 0 differences -> ALL BITWISE` |
+| same | planted changes, one at a time | `RESULT mutants: 64 of 64 planted changes are seen -> ALL SEEN` |
+| 11943307 (7e33e287a9) | the test file, which runs both again | `40 passed` |
+| 11943309 (7e33e287a9) | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | `INDICATOR np.log10(float32 2.24) = 0.350248`, `40 passed` |
+| 11943248 (d204707448) | the oracle job with the present bank | `RESULT compare fix_oracle vs fixtures: 106/106 output arrays bitwise equal -> BITWISE`, `ORACLE_JOB_DONE` |
 | 11943106 (e23ce04612) | the rule checks of the porting brief | `3 failed, 15684 passed`: physics contract and parameter spec of the new module (both come in stage C, vote B20), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+
+Module, comparison and test have changed since 7e33e287a9 in one docstring number only.
 
 The 295 arrays: 3 of constants, 78 of ion drag, 96 of diffusion, 33 of friction, 18 + 16 + 9 of the inputs, 8 + 9 + 9 of the interface, 16 of the composed step. The 5 refused calls are 4 with an invalid activity and the Exner call
 without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which ICON stops at a vanishing pivot (vote A15).
 
 ### The port as shipped
 
-`compare_port.py --measure`: XLA's own functions, default flags, no pass or fail (job 11943103, commit e23ce04612; the arithmetic of the module is unchanged since). "Relative" = largest difference divided by the largest value of the same column.
+`compare_port.py --measure`: XLA's own functions, default flags, no pass or fail (jobs 11943103 on e23ce04612 and 11943271 on aea3ad5146, the same numbers). "Relative" = largest difference divided by the largest value of the same column.
 
 | cases | float64, relative | float32, relative | float32, not finite |
 |---|---|---|---|
@@ -401,7 +405,17 @@ Both reviewers worked out F7 themselves and find ICON's direction reversed for a
 | GLM NIT | the solver adds 1.2e-38 to the first pivot, ICON does not | named under rule T6 |
 | GLM NIT | the port is stricter than ICON for levels outside the arrays | added to the docstring |
 | GLM NIT | the clip flag is dropped | votes B12, C7 |
-| own | the control of the running sum was not seen at first: `jax.jit` kept the compiled, unchanged program of the function that calls it (job 11943249) | `plant` clears JAX's caches |
+| own | the control of the running sum, planted as `x + 0.0`, was not seen (jobs 11943249, 11943267): under jit XLA folds `x + 0.0` to `x` and keeps -0, also with `algsimp` switched off (job 11943300); numpy and JAX without jit give +0 | planted as the code before the fix, a scan that starts from 0. Second cause: a jitted function of the module keeps the program compiled before the change of a helper (job 11943310: `planted, caches kept: {}`); `plant` clears JAX's caches |
+
+**Round B2**, the changes of round B1 only, commit aea3ad5146. codex (job 11943272): FIX. GLM: SHIP.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | with one level the new running sum scans zero levels, which JAX refuses without jit | fixed: one level is returned as it is; the same for an empty range of the vapour update; tested under `jax.disable_jit` |
+| codex RISK | the pivot test takes the smallest pivot per level before it asks for finite ones, so an infinite pivot could pass | fixed: every pivot is checked |
+| GLM NIT | does `icon_total_temperature_tendency` check the configuration? | it takes none |
+| GLM NIT | "about 13 km" against 12.6 km | corrected |
+| GLM NIT | the evidence table cites older jobs | updated |
 
 ## HANDOFF
 
