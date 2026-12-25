@@ -71,6 +71,60 @@ def test_thin_absorbing_layer_emits_its_linear_limit(tau):
     assert float(o["src_up"].ravel()[0]) == pytest.approx(want, rel=1e-12)
 
 
+def test_layer_source_is_rte_lw_source_noscat():
+    """Without scattering: RTE's standard longwave solver (mo_rte_solver_kernels.F90
+    lw_source_noscat), source = (1 - t) lev + 2 ((1 - t)/tau - t) (lay - lev)."""
+    r = np.random.default_rng(2)
+    n = 300
+    tau = 10.0 ** r.uniform(-8, 3, n)
+    lay, top, bot = (10.0 ** r.uniform(-6, 1, n) for _ in range(3))
+    o = mts.lw_cell_source_and_properties(_col(tau), _col(0 * tau), _col(bot), _col(top), _col(0 * tau),
+                                          layer_src=_col(lay))
+
+    def noscat(t, lay, lev):
+        x = _D * Decimal(float(t))
+        trans, lay, lev = (-x).exp(), Decimal(float(lay)), Decimal(float(lev))
+        return float(_PI * ((1 - trans) * lev + 2 * ((1 - trans) / x - trans) * (lay - lev)))
+
+    for key, lev in (("src_up", top), ("src_down", bot)):
+        want = np.array([noscat(*a) for a in zip(tau, lay, lev)])
+        np.testing.assert_allclose(np.asarray(o[key]).ravel(), want, rtol=1e-10, atol=1e-13, err_msg=key)
+
+
+def test_thin_layer_emits_at_its_own_temperature():
+    """The edges (a warm sea surface under the lowest layer) must not change it."""
+    tau, s = 1e-6, 2.0
+    for edge in (0.5, 1.0, 4.0):
+        o = mts.lw_cell_source_and_properties(_col([tau]), _col([0.3]), _col([edge * s]), _col([s]), _col([0.4]),
+                                              layer_src=_col([s]))
+        got = float(o["src_up"].ravel()[0] + o["src_down"].ravel()[0])
+        want = 2.0 * math.pi * mts._LW_DIFFUSIVE_FACTOR * tau * (1.0 - 0.3) * s
+        assert got == pytest.approx(want, rel=1e-5), edge
+
+
+def test_sources_stay_between_two_planck_values():
+    """Any scattering, layer value inside or outside its edges: never negative."""
+    r = np.random.default_rng(3)
+    n = 4000
+    tau, g = 10.0 ** r.uniform(-8, 3, n), r.uniform(-0.5, 0.95, n)
+    w = np.where(r.random(n) < 0.2, 1.0, 1 - 10.0 ** r.uniform(-8, 0, n))
+    lay, top, bot = (10.0 ** r.uniform(-3, 1, n) for _ in range(3))
+    o = mts.lw_cell_source_and_properties(_col(tau), _col(w), _col(bot), _col(top), _col(g), layer_src=_col(lay))
+    e = math.pi * np.asarray(mts.lw_cell_source_and_properties(
+        _col(tau), _col(w), _col(0 * tau + 1), _col(0 * tau + 1), _col(g))["src_up"]).ravel() / math.pi
+    for key, lev in (("src_up", top), ("src_down", bot)):
+        got = np.asarray(o[key]).ravel()
+        assert np.all(got >= e * np.minimum(lay, lev) - 1e-12), key
+        assert np.all(got <= e * np.maximum(lay, lev) + 1e-12), key
+
+
+def test_layer_source_gradient():
+    f = lambda t, s: jnp.sum(sum(mts.lw_cell_source_and_properties(  # noqa: E731
+        _col([t]), _col([0.3]), _col([3.0]), _col([2.0]), _col([0.3]), layer_src=_col([s]))[k]
+        for k in ("src_up", "src_down")))
+    check_grads(f, (0.7, 2.2), order=1, modes=("rev", "fwd"), rtol=1e-4, atol=1e-6)
+
+
 def _sw(mu, tau, ssa, g, dtype=jnp.float64):
     return mts.sw_cell_properties(jnp.arccos(jnp.asarray(mu, dtype)), _col(tau, dtype),
                                   _col(ssa, dtype), _col(g, dtype))

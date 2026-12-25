@@ -66,3 +66,41 @@ def test_clear_sky_fluxes_match_rte(z, fp32):
 def test_fixture_reaches_twilight(z):
     """The slant-path floor only shows in columns with mu0 < 0.01."""
     assert np.sum(z["mu0"] < 0.01) >= 5
+
+
+def test_warm_ground_heats_the_lowest_layer(z):
+    """A ground 10 K warmer heats the lowest layer.  Reference: the lowest layer cut
+    into 8 with the same air temperature, so that the jump sits in a thin layer."""
+    ghg = json.loads(str(z["ghg"]))
+    solver = RRTMGP.from_legoesm_config(RRTMGPConfig(
+        S_0=float(z["s0"]), include_clouds=False, overhead_layer=True, compute_fp32=False, gpoint_batch_size=0,
+        gpoint_checkpoint=False, use_optimal_angle=False, use_scan=True, co2_ppmv=ghg["co2"] * 1e6,
+        ch4_ppbv=ghg["ch4"] * 1e9, n2o_ppbv=ghg["n2o"] * 1e9))
+
+    def warming(cut):
+        a = {k: np.asarray(z[k]) for k in ("T", "p_full", "p_half", "q", "o3")}
+        if cut > 1:
+            f = np.arange(1, cut) / cut
+            top, bot = a["p_half"][:, -2:-1], a["p_half"][:, -1:]
+            a["p_half"] = np.concatenate([a["p_half"][:, :-1], top + (bot - top) * f, bot], axis=1)
+            for k in ("T", "q", "o3"):
+                a[k] = np.concatenate([a[k][:, :-1], np.repeat(a[k][:, -1:], cut, axis=1)], axis=1)
+            a["p_full"] = np.concatenate([a["p_full"][:, :-1],
+                                          0.5 * (a["p_half"][:, -cut - 1:-1] + a["p_half"][:, -cut:])], axis=1)
+        dp = np.diff(a["p_half"], axis=1)[:, -cut:]
+        hr = []
+        for jump in (0.0, 10.0):
+            o = solver.solve_columns(
+                T=jnp.asarray(a["T"]), p_full=jnp.asarray(a["p_full"]), p_half=jnp.asarray(a["p_half"]),
+                sfc_temperature=jnp.asarray(a["T"][:, -1] + jump), q_v=jnp.asarray(a["q"]),
+                cos_zenith=jnp.asarray(z["mu0"]), sfc_albedo=jnp.asarray(z["alb"]),
+                sfc_emissivity=jnp.asarray(z["emis"]), o3_vmr=jnp.asarray(a["o3"]),
+                o3_top_vmr=jnp.asarray(z["o3_top"]), ghg_vmr_override=ghg)
+            hr.append(np.sum(np.asarray(o.lw_heating_rate)[:, -cut:] * dp, axis=1) / np.sum(dp, axis=1))
+        return hr[1] - hr[0]
+
+    coarse, fine = warming(1), warming(8)
+    print("lowest layer, change of heating [K/day]: one layer", np.round(coarse * 86400.0, 2).tolist(),
+          "cut in 8", np.round(fine * 86400.0, 2).tolist())
+    assert np.all(fine > 0.0)
+    assert np.all(coarse > 0.4 * fine)  # edge-to-edge source: about 0
