@@ -331,7 +331,7 @@ def above(kw, height):
 @pytest.mark.parametrize("name", FINITE)
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
     """Every call with a result; the composed step: next test.  float32: the two ion-drag cases that reach down to the ground on their levels
-    above 23 km only: below, the Hall term overflows, first in the derivatives (F9); ICON's ion drag starts at 80 km by default"""
+    above 23 km only: below, float32 overflows, first in the derivatives (F9); ICON's ion drag starts at 80 km by default"""
     bank, ran = cp.Bank(BANK), 0
     for label, kw, _ in bank.calls(name):
         entry = bank.meta[name]["entry"]

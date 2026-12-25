@@ -65,17 +65,18 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
   and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
-* in single precision :func:`icon_ion_drag` is not usable below about 23 km (F9).  Measured for steps of 300 and 1800 s, a wind of
-  87 m/s, gravity 9.80665 m/s2 and all three activities, height = geopotential / gravity: NaN up to 12.9 km, and just above, up to
-  13.0 km (300 s) or 13.4 km (1800 s), all three tendencies are EXACTLY 0 WITHOUT A WARNING where two thirds of the wind should go.
-  Above that the values are right, but the derivatives by gravity and geopotential are NaN up to 22 km and up to 22.7 km more than
-  1 % off themselves (not more than 1 % of the largest derivative there); in forward mode with tangents of all inputs the other
-  derivatives are NaN up to 21.4 km too.  Between 29 and 68 km Joule heating below 5e-13 K/s is rounding error, also in its sign.
-  In the bank's ``iondrag_options`` (75 to 400 km) the ion drag is accurate to 1e-5 of the column's largest value;
-* in single precision the diffusion divides
-  (new - old) by dt, so its error is the rounding of the field itself over dt, 1e-7 to 4e-6 of the field down to 1e-10 Pa (300 s)
-  and more in thinner air: 3e-4 of the column's largest tendency in the bank's ``vdfmol_columns``, up to the whole tendency where
-  a profile is nearly uniform or the step very short (F9).
+* in single precision :func:`icon_ion_drag` fails below about 23 km (F9).  Measured for steps of 300 and 1800 s, a wind of 87 m/s,
+  gravity 9.80665 m/s2, the three activities and three latitudes; height = geopotential / gravity.  Up to 12.9 km the tendencies
+  are NaN.  Above that, up to 13.0 km (300 s) or 13.4 km (1800 s), all three are EXACTLY 0 WITHOUT A WARNING, where ICON's formula
+  takes two thirds of the wind.  Higher up the values are right, but the derivatives by gravity and geopotential are NaN up to
+  22 km (an exponential of the drag table overflows) and, for the wind tendencies, more than 1 % off themselves up to 22.7 km.
+  Those by the other inputs are NaN up to 21.4 km in forward mode with tangents for all inputs, and wrong up to 13.9 km for the
+  heating in reverse mode.  Joule heating below 5e-13 K/s, found between 29 and 68 km, can be rounding error, also in its sign,
+  and so can its derivatives, up to 67 km.  In the bank's ``iondrag_options`` (75 to 400 km) the tendencies are accurate to 1e-5
+  of the column's largest value;
+* in single precision the diffusion divides (new - old) by dt, so its error is the rounding of the field itself over dt, 1e-7 to
+  4e-6 of the field down to 1e-10 Pa (300 s) and more in thinner air: 3e-4 of the column's largest tendency in the bank's
+  ``vdfmol_columns``, up to the whole tendency where a profile is nearly uniform or the step very short (F9).
 
 ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity,
 molar mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is
