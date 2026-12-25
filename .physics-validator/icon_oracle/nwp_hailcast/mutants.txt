@@ -1,0 +1,53 @@
+# One planted change of mo_diag_hailcast.f90 per line: name | ICON line | sed substitution.  Each must change a banked output.
+cloud_from_ice_only | 201 | s/ + p_prog_rcf%tracer(jc,kk,jb,iqc)//
+base_from_top | 203 | s/kk .gt. KBAS/kk .lt. KBAS/
+frozen_without_snow | 202 | s/iqs/iqi/
+base_height_half_level | 212 | s/+1,jb/,jb/
+ice_limit_warm_tie | 225 | s/.LE.242.155_wp/.LT.242.155_wp/
+ice_limit_cold_tie | 225 | s/.GT.235.155_wp/.GE.235.155_wp/
+no_negative_water_cut | 244 | s/.LT.0._wp/.LT.-1._wp/
+wdur_min_tie | 285 | s/.gt. wdur_min/.ge. wdur_min/
+updraught_cap | 316 | s/.LT. RTIME/.GT. RTIME/
+inversion_crossing | 325 | s/tk_embryo .GT./tk_embryo .GT. 1.0E3_wp+/
+start_height_asl | 366 | s/ - topography_c(jc,jb)//
+no_exit_outside_levels | 395 | s/IFOUT.EQ.1/IFOUT.EQ.7/
+updraught_factor | 399 | s/1.2_wp/1.0_wp/
+cloud_not_switched_off | 403 | s/CLOUDON = 0/CLOUDON = 1/
+search_from_lev | 434 | s/-1//
+moist_density | 456 | s/0.609_wp/0.608_wp/
+breakup_threshold | 488 | s/WATER.GT.CRIT/WATER.GT.2._wp*CRIT/
+no_cloud_base_exit | 493 | s/.LE. ZBAS(jc,jb)/.LE. -1.E9_wp/
+exit_when_melted | 499 | s/.LT. 1.E-8_wp/.LT. -1.E-8_wp/
+older_temperature | 507 | s/TSm1(jc,hs,jb)$/TS(jc,hs,jb)/
+top_loss | 517 | s/P.lt. /P.lt. 0*/
+all_water | 520 | s/0.001_wp/-0.001_wp/
+below_ground | 522 | s/Z.GT.0_wp/Z.GT.-1.E9_wp/
+too_large | 552 | s/0.254_wp/25.4_wp/
+stored_maximum | 557 | s/dhails .gt. dhail(jc,hs,jb)/.TRUE./
+best_550 | 606 | s/.LT.550/.LE.560/
+best_1800 | 616 | s/.GE.1800/.GT.1810/
+best_large | 616 | s/3.45E08/3.44E08/
+wet_regime | 654 | s/ITYPE.EQ.2/ITYPE.EQ.1/
+ice_efficiency_stone_t | 711 | s/TS/TC/
+ventilation_6000 | 728 | s/RE.GE.6000.0_wp.AND.RE.LT.20000.0_wp/RE.GE.6000.0_wp.AND.RE.LT.19000.0_wp/
+no_sublimation | 760 | s/DGMV .LT. 0._wp/DGMV .GT. 0._wp/
+re_200 | 782 | s/RE.GT.200/RE.GT.210/
+ns_04 | 810 | s/NS.LT.0.4/NS.LT.0.5/
+rime_fit | 823 | s/-1.60_wp/-1.70_wp/
+rime_min | 832 | s/DENSELW=100/DENSELW=110/
+rime_max | 833 | s/DENSELW=900/DENSELW=890/
+ice_layer | 844 | s/700/710/
+soak_limit | 862 | s/SOAKM.GT.SOAK/SOAKM.GT.1.E9_wp*SOAK/
+heat_6000 | 949 | s/RE.LT.20000/RE.LT.19000/
+three_level_mean | 964 | s/TSCm2/TSCm1/
+melting_point_cap | 967 | s/TS.GE.273.155_wp/TS.GE.373.155_wp/
+turns_wet | 971 | s/ITYPE=2/ITYPE=1/
+wet_cold | 976 | s/TCC.LT.0/TCC.LT.-5/
+water_max | 988 | s/FW.GT.1/FW.GT.2/
+water_min | 989 | s/FW.LT.0/FW.LT.-2/
+turns_dry | 992 | s/.LE.1.E-6/.LE.-1.E-6/
+shed_max | 1021 | s/FW.GT.1.0/FW.GT.9.0/
+shed_min | 1022 | s/FW.LT.0.0/FW.LT.-9.0E9/
+wet_bulb_exit | 1088 | s/wcnt = 12/wcnt = wcnt/
+only_melting | 1124 | s/dmdt.gt.0.0/dmdt.gt.9.0/
+no_negative_mass | 1130 | s/newmass.lt.0.0/newmass.lt.-9.0/

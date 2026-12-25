@@ -1,0 +1,86 @@
+{
+ "scheme": "nwp_hailcast",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 72,
+   "name": "hailstone_driver",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "stage B: column arithmetic (cloud base, adiabatic water profile, embryo start level), the time loop of the stone and the largest diameter; the patch and block loops are not applicable"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 572,
+   "name": "TERMINL",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "terminal velocity from the Best number"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 628,
+   "name": "VAPORCLOSE",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "difference of saturation vapour density between stone and air"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 676,
+   "name": "MASSAGR",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "mass growth from cloud water, cloud ice and vapour, density of the new layer"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 895,
+   "name": "HEATBUD",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "heat budget: temperature (dry) or water fraction (wet)"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 1002,
+   "name": "BREAKUP",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "shedding of surface water above the critical mass"
+  },
+  {
+   "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
+   "line": 1030,
+   "name": "MELT",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "melting below the cloud"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5478,
+   "name": "compute_field_dhail",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - only calls hailstone_driver with the updraught duration and wdur_min_hailcast (900 s, mo_io_nml.f90:242); no arithmetic of its own"
+  }
+ ]
+}
