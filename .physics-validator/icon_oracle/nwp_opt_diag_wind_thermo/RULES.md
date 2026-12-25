@@ -836,3 +836,7 @@ What there is
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
 Next: stage E (independent audit). The final head, the reviewers' answers and the pull request are in `verdicts.txt` in the log directory.
+
+IN PROGRESS (2026-12-25 02:58, answer to the first audit of 1cc8416e7e, records only, no code): votes W1 to W11 on settings of the tests and probes that no vote named are asked. Log directory: questions `voteE_questions.md`, `voteE2_questions.md`; codex
+jobs 11950033 and 11950036 (`voteE_codex.out`: A for all but W7, which W11 answers; `voteE2_codex.out`); GLM queue requests `nwp_opt_diag_wind_thermo_voteE_1` and `_2`. `rulesE1.py` writes them into this file with the corrected wording of V11 and the
+closing list of choices; `pr_body_E.md` is the new text of the pull request. After that: one review round of this change (`reviewE1_*`), `verdicts.txt`, `gh pr edit 3122`.
