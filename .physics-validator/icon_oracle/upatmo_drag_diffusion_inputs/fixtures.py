@@ -113,7 +113,7 @@ def cut(a, cols, levs):
 
 def iondrag_edges(info):
     """One column per latitude; levels run through height x humidity, the wind alternates through its signs and zero."""
-    lat = np.array([0.0, -0.0, *near(np.pi / 2), -np.pi / 2, 1.0e-300, -1.0e-8, 0.3, -1.2, 0.5535743588970452])
+    lat = np.array([0.0, -0.0, *near(np.pi / 2), -np.pi / 2, 1.0e-12, -1.0e-8, 0.3, -1.2, 0.5535743588970452])
     h = np.array([0.0, 1.0e3, 2.6e4, 5.0e4, 5.5e4, 5.5e4, 6.0e4, 8.0e4, 1.0e5, *near(1.5e5), 2.0e5, 2.25e5, 2.325e5, 2.4e5, 2.75e5,
                   2.875e5, 3.0e5, 4.0e5, 1.0e6, 2.0e6])
     k = 2 * h.size

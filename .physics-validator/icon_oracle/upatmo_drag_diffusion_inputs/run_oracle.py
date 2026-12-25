@@ -325,9 +325,9 @@ def cmd_facts(bank):
     print(f"  F2 at pgeom1 = 55 km * grav: {int(np.isnan(x55['out_pvom']).sum())} of {x55['out_pvom'].size} wind tendencies are NaN")
     e = z("iondrag_edges")
     h, lat = e["in_pgeom1"] / e["in_grav"], e["in_lat"][:, None]
-    m = (h > 1.2e5) & (h < 2.0e5) & (e["in_pvm1"] == 0.0) & (e["in_pum1"] != 0.0) & (np.abs(lat) > 0.1) & (np.abs(lat) < 1.5)
+    m = (h > 6.5e4) & (h < 5.0e5) & (e["in_pvm1"] == 0.0) & (e["in_pum1"] != 0.0) & (np.abs(lat) > 0.1) & (np.abs(lat) < 1.5)
     turn = np.sign(e["out_pvol"][calls["iondrag_edges"].index("norm_1e-3s")] * e["in_pum1"] * lat)[m]
-    print(f"  F7 purely zonal wind, 120 to 200 km: the meridional tendency has the sign of the Coriolis tendency (-lat * u) in {int((turn < 0).sum())} of {turn.size} cells")
+    print(f"  F7 purely zonal wind, 65 to 500 km: the meridional tendency has the sign of the Coriolis tendency (-lat * u) in {int((turn < 0).sum())} of {turn.size} cells")
     # vdf_mol: column sums weighted with the layer thickness it uses are conserved, for u, v, T and both tracers
     x = z("vdfmol_columns")
     w = np.diff(x["in_paphm1"], axis=1) / x["in_grav"]
