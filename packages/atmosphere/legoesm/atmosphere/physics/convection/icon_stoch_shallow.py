@@ -128,12 +128,14 @@ def icon_shallow_stoch_sde(
     n_u, cells = (u.shape[-1], u.shape[:-1]) if u.ndim else (0, ())
     if not _K_MIN <= n_u <= N_STREAMS:
         raise ValueError(f"u needs {_K_MIN} to {N_STREAMS} numbers per cell, got {n_u}")
-    if jnp.shape(cloud_number)[:1] != (2,) or jnp.shape(cloud_mass_flux)[:1] != (2,):
-        raise ValueError("cloud_number and cloud_mass_flux need a first axis (active, passive)")
+    for name, x in (("cloud_number", cloud_number), ("cloud_mass_flux", cloud_mass_flux)):
+        if jnp.shape(x) != (2, *cells):
+            raise ValueError(f"{name} needs the shape {(2, *cells)}, axis 0 = (active, passive), "
+                             f"got {jnp.shape(x)}")
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
 
-    def f64(x, *kind):
-        return jnp.broadcast_to(jnp.asarray(x, jnp.float64), (*kind, *cells))
+    def f64(x):
+        return jnp.broadcast_to(jnp.asarray(x, jnp.float64), cells)
 
     def kinds(active, passive):
         return jnp.stack([f64(active), f64(passive)])
@@ -145,7 +147,7 @@ def icon_shallow_stoch_sde(
     k_wei, alpha, beta, m0, c1, active, mavg1 = (jnp.asarray(x, jnp.float64) for x in config)
     mfb, area, shfl, lhfl = (f64(x) for x in (mass_flux_bulk, cell_area, sensible_heat_flux,
                                               latent_heat_flux))
-    number, flux = f64(cloud_number, 2), f64(cloud_mass_flux, 2)
+    number, flux = (jnp.asarray(x, jnp.float64) for x in (cloud_number, cloud_mass_flux))
     ktype = jnp.broadcast_to(jnp.asarray(ktype), cells)
     shallow = (ktype == _SHALLOW) | (grayzone & (ktype == _DEEP))        # T3
     rdxy = 1.0 / area
@@ -170,7 +172,7 @@ def icon_shallow_stoch_sde(
     # expected births and deaths, and the draws (:211-286, :317-330; T5, T6, T7)
     share = kinds(active, 1.0 - active)
     birth_rate = share * (mfb * area) / (_pow(scale, b1) * alpha * gam_b1)
-    birth_mean = jnp.where(shallow, birth_rate, 0.0) * dt
+    birth_mean = jnp.where(shallow, birth_rate * dt, 0.0)
     alive = (number > eps) & (flux > 0.0)
     clouds = jnp.where(alive, number * area, 1.0)
     m = jnp.where(alive, flux * area * gam_b / fmax_gf10(clouds * gam_b1, _RATE_MIN), 1.0)

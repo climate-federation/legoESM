@@ -13,7 +13,8 @@ shallow-only input of a cell that is not shallow.  One line per (case, array):
 
 Not compared, and counted in the last line: cells outside i_startidx..i_endidx (ICON skips them, the port has no range).
 A cell with a subnormal number among its inputs is compared with ICON's result for the same cell with a zero of the same sign in
-its place (cases *_flushed), subnormal output read as zero too: XLA on x86 reads subnormal numbers as 0 (RULES.md T14).
+its place (cases *_flushed): XLA on x86 reads subnormal numbers as 0 (RULES.md T14).  A cloud flux that no operation touches comes
+out as it went in; such values are counted in the last line and read as 0 too, any other subnormal output is WRONG.
 
 --mutant NAME  control: ONE operation of the port changed (MUTANTS).
 Exit status 0 = every compared array bitwise, 4 = at least one DIFF, 1 = wrong structure or constant.
@@ -126,6 +127,18 @@ def subnormal(x):
     return (x != 0) & (np.abs(x) < TINY)
 
 
+def zero(x):
+    """A zero of the same sign in place of a subnormal number."""
+    return np.where(subnormal(x), np.copysign(0.0, x), x)
+
+
+def uniforms(z):
+    """The banked uniform numbers, 5120 per cell, NaN where ICON reads none."""
+    u = np.full((z["in_mfb"].size, sd.N_STREAMS), np.nan)
+    u[:, :z["in_u"].shape[1]] = np.where(z["in_u"] == UNREAD, np.nan, z["in_u"])
+    return u
+
+
 def scheme(z, config, u, fill):
     """The port on one banked case; ``fill``: NaN in the inputs that only shallow cells use, where the cell is not shallow."""
     kt, base = z["in_ktype"], z["in_mbas_con"]
@@ -153,24 +166,28 @@ def run_case(name, z, params, rep, skipped, twin):
     inside = np.zeros(n, bool)
     inside[int(z["in_kidia"]) - 1:int(z["in_kfdia"])] = True
     tiny = np.any([subnormal(z["in_" + k]) for k in ("shfl", "lhfl", "pclnum_a", "pclmf_a", "pclnum_p", "pclmf_p", "mfb", "dh", "temp_s")], axis=0)
-    skipped += [int((~inside).sum()), int(tiny.sum())]
-    icon = {k: z["out_" + k].copy() for k in (*OUT, "x3d")}
+    skipped[:2] += [int((~inside).sum()), int(tiny.sum())]
+    icon, banked = {k: z["out_" + k].copy() for k in (*OUT, "x3d")}, uniforms(z)
     if tiny.any():
         t = twin(name)
+        rep.check(f"{name}/twin", all((zero(v) if v.dtype == np.float64 else v).tobytes() == t[k].tobytes()
+                                      for k, v in z.items() if k.startswith("in_") and k != "in_u"))
+        banked[tiny] = uniforms(t)[tiny]
         for k in icon:
             icon[k][tiny] = t["out_" + k][tiny]
     k_wei, kinv, alpha, beta, *rest = params
     rep.check(f"{name}/kinv", kinv == 1.0 / k_wei)
     config = ss.IconStochShallowConfig(k_wei, alpha, beta, *rest)
-    padded = np.full((n, sd.N_STREAMS), np.nan)
-    padded[:, :z["in_u"].shape[1]] = np.where(z["in_u"] == UNREAD, np.nan, z["in_u"])
     own = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(z["in_lseed"])
-    for lab, u, fill in (("", padded, False), ("(own u)", own, True)):
+    for lab, u, fill in (("", banked, False), ("(own u)", own, True)):
         out = scheme(z, config, u, fill)
         mine = {k: getattr(out, f)[a] for k, (f, a) in OUT.items()} | {"x3d": x3d(out, z["in_cell_area"])}
         for k, p in mine.items():
-            p = np.array(p)
-            p[tiny] = np.where(subnormal(p[tiny]), 0.0, p[tiny])
+            if subnormal(p).any():
+                same_as_input = p == z.get("in_" + k, np.nan)
+                rep.check(f"{name}{lab}/{k} subnormal", (same_as_input & tiny)[subnormal(p)].all())
+                skipped[2] += int(subnormal(p).sum())
+                p = zero(p)
             rep.array(f"{name}{lab}/{k}", icon[k][inside], p[inside])
 
 
@@ -192,7 +209,7 @@ def main():
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} libm={not a.no_libm} "
           f"mutant={a.mutant} node {platform.node()}")
     meta = json.loads((a.fixdir / "meta.json").read_text())
-    rep, skipped = Report(), np.zeros(2, int)
+    rep, skipped = Report(), np.zeros(3, int)
     c = ss.IconStochShallowConfig()
     mine = dict(k_wei=c.weibull_shape, kinv=1.0 / c.weibull_shape, alpha_mf=c.lifetime_factor, beta_mf=c.lifetime_exponent, m0=c.active_flux_intercept,
                 C1=c.active_flux_slope, active_fraction=c.active_fraction, mavg1=c.passive_cloud_mass_flux, alv=constants.L_v_icon, cpd=constants.c_pd)
@@ -212,7 +229,7 @@ def main():
             run_case(name, z, meta["cases"][name]["params"], rep, skipped, lambda n: load(n + "_flushed"))
     print(f"RESULT port vs ICON (hard, libm={not a.no_libm}, mutant={a.mutant}, only={a.only!r}): {len(names)} cases, {rep.n} arrays compared, "
           f"{rep.ok} BITWISE, {rep.bad} differ, {rep.wrong} wrong; {skipped[0]} cells outside the range not compared, {skipped[1]} cells with "
-          f"a subnormal input compared with ICON's result for a zero in its place")
+          f"a subnormal input compared with ICON's result for a zero in its place, {skipped[2]} cloud fluxes passed through as subnormal numbers")
     raise SystemExit(1 if rep.wrong else 4 if rep.bad else 0)
 
 
