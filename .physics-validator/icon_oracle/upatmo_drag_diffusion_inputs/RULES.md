@@ -215,8 +215,9 @@ Stage A, 2026-12-24. One prompt with the facts, Claude / GLM / codex (jobs 11942
 | A13 limits that stop the job: vdf_mol column sum 1e-6 of the sum of absolute values, factor 2 of F6 off by 1e-6 (A), or others (B) | A | A | A | A |
 | A14 free numbers of the synthetic columns in `fixtures.py` (seeds, layer spacing, 0.032 Pa at 100 km, amplitudes, sizes, steps) as they stand (A), or changed (B) | A | A | A | A, codex: plus the edge cases of its review, done |
 | A15 stage B compares only the `vdfmol_small_pivot` calls without an error and states ICON's error return as not ported (A), or ports it (B) | A | A | A | A |
+| A16 limit of the energy closure of `iondrag`: 1e-12 (A), 1e-14 (B), 1e-6 (C); codex job 11942893 | A | A | A | A |
 
-A13 to A15 were asked as V13 to V15 in the review of the harness. Open question A11, "what would let a wrong port pass": both asked for a composed column with ICON's hand-over between the routines: case `chain`. codex also asked for planted
+A13 to A15 were asked as V13 to V15 in the review of the harness, A16 as V16 after it. Open question A11, "what would let a wrong port pass": both asked for a composed column with ICON's hand-over between the routines: case `chain`. codex also asked for planted
 mutations of signs, indices, masks and order: they belong to stage B, where there is a port to change.
 
 ## Review record
@@ -233,7 +234,7 @@ mutations of signs, indices, masks and order: they belong to stage B, where ther
 | codex RISK | a clip flag set at equality would hide behind the other columns | call `row_7_alone`; ICON's flag is 0 there |
 | codex RISK | F8 holds for a surface at sea level only | text corrected |
 | codex NIT | the count of the cut-out comparisons held calls without a range | 23 counted instead of 32 |
-| GLM R1 | results might start from 0, so a port that adds to its input could pass | refuted: every output starts from -999 (`run_oracle.py:93`), and ICON's lines set them to 0 themselves (`iondrag:138-140`, interface:966) |
+| GLM R1 | results might start from 0, so a port that adds to its input could pass | refuted: every output starts from -999 (`run_oracle.py:93`; only the humidity of `qv_update` and the given gas profiles go in as inputs), and ICON's lines set them to 0 themselves (`iondrag:138-140`, interface:966) |
 | GLM R2 | the call with an invalid activity and no error code goes on behind a stubbed abort | refuted: ICON returns zeros there and does not abort (`iondrag:189-191`) |
 | GLM NIT | memory not freed in two entries; level numbers of the temperature unset in `oracle_qv_update` | no change: local allocatable arrays are freed on return; the span reads only the numbers of the vapour (`interface:1825`, :1846) |
 | GLM NIT | in `fric_options` the call `all_absent` has the heat-diffusion option on | no change: the name means "no range given"; the calls `*_no_heatdiff` are the ones without the option |
@@ -241,7 +242,14 @@ mutations of signs, indices, masks and order: they belong to stage B, where ther
 
 Both reviewers worked out F7 themselves and find ICON's direction reversed for a positive Hall conductivity; it stays PLAUSIBLE until the paper has been read.
 
-**Round 2** (the changes of round 1 only): running, see the HANDOFF.
+**Round 2**, the changes of round 1 only, commit eb8d5b843c, 2026-12-24. codex (job 11942804): SHIP. GLM: SHIP. No BUG.
+
+| from | finding | result |
+|---|---|---|
+| codex NIT | the HANDOFF still said "twice" for every column; "every output starts from -999" was too broad | both sentences corrected |
+| GLM RISK | the conservation check stops the job for any field whose column has no tendency, also a legitimate one (constant tracer) | kept on purpose: the inputs are fixed, and a column without a tendency proves nothing |
+| GLM NIT | the 23 counted cut-out comparisons hold empty ranges, and miss ranges in `jcs` only | refuted: `check_cut` returns 0 before the comparison when no cell is inside, and compares the number of columns `jce - jcs + 1` |
+| GLM NIT | the bank cannot have shrunk with one more call | refuted by the file sizes: `gas_columns.npz` went from 296958 to 289291 bytes, the cells that are 0 now compress better |
 
 ## HANDOFF
 
@@ -250,6 +258,7 @@ job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg232
 `submit.sh` commits, pushes, moves the job tree and submits the oracle job; `wait_oracle.sh`; `take_bank.sh` copies a new bank into the edit tree).
 
 **Stage A is done.** Proof: job 11942670 on d5add95f18, last line `ORACLE_JOB_DONE`; the decisive lines are quoted under Controls. Commits after it change RULES.md only.
+Reviews of the harness: codex SHIP, GLM SHIP on eb8d5b843c (round 2).
 
 Next, stage B (hard form, bitwise):
 1. Vote first: module names and places (proposal: `iondrag`, `vdf_mol`, `fric_heat` in one file under `physics/turbulence/` or a new `physics/upper_atmosphere` file, the interface
@@ -266,7 +275,7 @@ Next, stage B (hard form, bitwise):
 7. `param_collector.SPEC_MODULES`: insert only directly after `legoesm.atmosphere.physics.turbulence.pbl_height`. New constants go next to the related ones in `legoesm/constants.py`.
 
 OPEN FOR COORDINATOR:
-- F6: ICON's water vapour update changes the column by twice the clipped change instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
+- F6: ICON's water vapour update changes the column by twice the clipped change (once if the column was dry) instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
 - F7 (PLAUSIBLE): the Hall part of the ion drag may have the wrong sign. The port copies it. Worth a look at Hong and Lindzen (1976) before anybody wires it.
 - F1, F2, F3, F4, F8 matter at wiring time: the level range must not start above the model top, not below 80 km without thought, and the heat capacity passed to `iondrag` holds the humidity already.
 - A wiring needs a model top above 75 km, gas profiles, and a deep-atmosphere factor (1 in legoESM).
