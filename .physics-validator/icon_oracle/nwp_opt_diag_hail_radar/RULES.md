@@ -5,7 +5,7 @@ Scheme key `nwp_opt_diag_hail_radar`. Source: ICON release-2026.10-public, commi
 column masses of water, the mean and largest hail size, the energy flux of hail, and the products ICON derives from the radar
 reflectivity. All are output diagnostics: nothing feeds back on the model state.
 
-Status: stage A (compiled oracle, banked fixtures, controls, coverage), stage B (hard-form JAX port, bitwise on the bank) stage C (smooth
+Status: stage A (compiled oracle, banked fixtures, controls, coverage), stage B (hard-form JAX port, bitwise on the bank), stage C (smooth
 differentiable default, tests per switch, contract, parameter spec, records) and stage D (review by codex and GLM, pull request) are done. `## HANDOFF` at the end is what the next stage reads first.
 
 ## Scope: the routine table
@@ -296,13 +296,15 @@ Left as they are, and why
    moves exactly the three points inside the bands of its own switches.
 3. Gradient: `test_gradient_through_each_switch_at_the_default` for all 29 entries of `smooth_gaps.SWITCHES`: `check_grads` forward and reverse, a finite derivative above 1e-4 inside the band that is not the one with that width 0, and equal to
    it outside.
-Besides: value and slope on either side of both ends of every band (and the jump or kink of the hard form at the switch), stored values call after call, missing stored values, two partly reached levels,
-strong echoes, dry columns, float32 against float64, jit against eager, one chain from rain water to echo top.
-`port/smooth_mutants.py` plants 30 changes in the smooth form, one at a time, and runs these tests on each: each makes an assertion fail, without the gap test. The first test that fails:
+Besides: the exact derivatives, and `check_grads` of order 2, of the routines without a switch (`twater`, `q_sedim`, `dbz850`), of the mean and spread of the embryos and of the mean diameter of all six species outside the bands
+(`test_derivative_outside_the_bands_is_the_exact_one`); value and slope on either side of both ends of every band (and the jump or kink of the hard form at the switch), stored values call after call, missing stored values, two partly reached
+levels, strong echoes, dry columns, float32 against float64, jit against eager, one chain from rain water to echo top.
+`port/smooth_mutants.py` plants 37 changes in the smooth form, one at a time, and runs these tests on each: each makes an assertion fail, without the gap test. The first test that fails:
 
 | test | planted changes |
 |---|---|
 | `test_gradient_through_each_switch_at_the_default` | `thresholds_hard`, `cold_hard`, `stored_kinked`, `stored_symmetric`, `no_bridge_at_zero_echo`, `level_above_hard`, `level_itself_kinked`, `level_itself_extrapolated`, `levels_below_count_too`, `weights_not_normalised`, `stored_replaced_at_once`, `hail_weights_or`, `downdraught_hard`, `mass_limits_kinked`, `number_jump`, `number_jump_wrong_way` |
+| `test_derivative_outside_the_bands_is_the_exact_one` | `no_slope_by_vapour`, `no_slope_by_thickness`, `no_slope_by_condensate`, `no_slope_by_rain`, `no_slope_at_850_hPa`, `no_slope_of_the_mean`, `no_slope_by_number` |
 | `test_no_jump_and_no_kink_at_the_ends_of_a_band` | `threshold_band_above`, `bridge_slope` |
 | `test_defaults_and_hard_limit` | `one_default_is_hard`, `widths_above_one` |
 | `test_a_nan_stays_visible_at_the_default` | `nan_dropped_in_maximum`, `nan_dropped_in_weight` |
@@ -315,21 +317,22 @@ strong echoes, dry columns, float32 against float64, jit against eager, one chai
 
 ### Evidence (stages C and D)
 
-Commit 9bf121e180, the last one that changes code or tests; the logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The set of stage C ran on commit 175e42c5fd
-(jobs 11944911 to 11944921) with the same results, for 2 tests and 2 planted changes less.
+Commit 263e4a72e6, the last one that changes code or tests; the logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The same set ran on commit 9bf121e180 (jobs 11945538 to
+11945548), before the first audit, with the same results for 11 tests and 7 planted changes less; since then one sentence of the module's docstring, one test, its planted changes and the notes of the JSON file changed, no arithmetic.
 
-- `cmp`, job 11945538, hard limit: `28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`.
-- `sweep`, job 11945542: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
-- `native`, job 11945543, hard limit with XLA's own functions and default flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output, `-> WITHIN 1e-12`.
-- `gaps`, job 11945544: `RESULT table: comparison_rel_width 92, limiter_rel_width 78, temperature_width_K 22, downdraught_width_m_s 6, all_default 198 entries`, of which 87 (39, 42, 3, 3) are the synthetic points; the same bytes as the
+- `cmp`, job 11947004, hard limit: `28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`.
+- `sweep`, job 11947008: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
+- `native`, job 11947009, hard limit with XLA's own functions and default flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output, `-> WITHIN 1e-12`.
+- `gaps`, job 11947010: `RESULT table: comparison_rel_width 92, limiter_rel_width 78, temperature_width_K 22, downdraught_width_m_s 6, all_default 198 entries`, of which 87 (39, 42, 3, 3) are the synthetic points; the same bytes as the
   stored table.
-- `smooth`, job 11945539: `130 passed`; `test`, job 11945540: `16 passed`; both with numpy's AVX-512 loops off, `nocpu`, job 11945548: `INDICATOR ... = 0.350248`, `146 passed`.
-- `mutants`, job 11945545: `unchanged: PASSES` and `smooth mutants: 30 planted changes, wrong: none`.
-- `neighbours`, job 11945546: tests of the touched `_icon_2mom_setup_ext.py` and of the reflectivity port, `135 passed`. `collect`, job 11945547: all of `tests/atmosphere` in one process, no error.
-- `ratchets`, job 11945541, the ten rule checks and `test_param_collector`: `1 failed, 15733 passed, 4 skipped`. The failure, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, comes from the branch's old base and names no file of
+- `smooth`, job 11947005: `141 passed`; `test`, job 11947006: `16 passed`; both with numpy's AVX-512 loops off, `nocpu`, job 11947014: `INDICATOR ... = 0.350248`, `157 passed`.
+- `mutants`, job 11947011: `unchanged: PASSES` and `smooth mutants: 37 planted changes, wrong: none`.
+- `neighbours`, job 11947012: tests of the touched `_icon_2mom_setup_ext.py` and of the reflectivity port, `135 passed`. `collect`, job 11947013: all of `tests/atmosphere` in one process, no error.
+- `ratchets`, job 11947007, the ten rule checks and `test_param_collector`: `1 failed, 15733 passed, 4 skipped`. The failure, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, comes from the branch's old base and names no file of
   this unit.
-- `extra`, job 11945614: CI's lint selection (`All checks passed!`) and the tests of layout, public surface, import boundaries, latent heat and the federation plan, `3717 passed, 3226 skipped`.
-- Merged with the newest main (c297279173) in a tree that is not pushed, commit 5f3b0696a4, logs in `premerge/`: this unit's tests, job 11945337, `146 passed`; the rule checks, jobs 11945338 and 11945339, `18674 passed, 3234 skipped` and `512 passed`, no failure: the
+- `extra`, job 11947287: CI's lint selection (`All checks passed!`) and the tests of layout, public surface, import boundaries, latent heat and the federation plan, `3442 passed, 3226 skipped`.
+- `constant_inputs`, job 11947015: the constant inputs of the bank (review round D1).
+- Merged with main 37ea1d1fd8 in a tree that is not pushed, commit 263e4a72e6, logs in `premerge/`: this unit's tests, job 11947485, `157 passed`; the rule checks, jobs 11947486 and 11947487, `18698 passed, 3237 skipped` and `518 passed`, no failure: the
   check named above passes there.
 
 ## UNCOVERED
@@ -479,7 +482,26 @@ Vote I, 2026-12-24, on what round D1 brought up (`D/voteI_*`; codex job 11945439
 | I5 | test of dry maxima: six levels of `smooth_gaps.HEIGHT`; layers 1000-5000, 2000-7000, 5000-7000 (from level 2) and 10-20 m (empty); derivative exactly 1 at the last level searched and 0 elsewhere, both precisions; echoes 7, 5, 3, 4, 2, 9 give 4 and 0 | agree | agree | agree | agreed |
 | I6 | the level of 850 hPa is an input and not checked | agree | agree | agree | agreed |
 
-UNASKED: none.
+Vote J, 2026-12-24, after the first audit found input numbers that no vote names (`R/voteJ_*` and `R/voteJ2_*` in the log directory; codex jobs 11946382 and 11947018). Claude's proposal is the text of the row; "text" = the voter agreed with the values and asked for a correction
+or an addition to the wording, which the row has now.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| J1 | `fixtures.py`, columns of `mass`, `echo`, `hail`, `dbz3d`: ground at 0 m in 40 % of the columns, else 0 to 3 km; half levels stretched with exponent 1.6 up to 20 km; temperature 268 to 305 K at sea level, minus 6.5 K/km, not below 205 K, then noise of 1 K; pressure 1e5 Pa exp(-z / 7600 m); density 1.2 kg/m3 exp(-z / 9000 m) within 3 %; the slightly negative masses 1e-14 to 1e-9 | agree | agree | text | agreed |
+| J2 | `mass`: stored condensate 1e-3 to 10^1.5 kg/m2, 40 % zero. `tcond_literal`: on level 3 the temperatures ICON's threshold, the next double, 5e-6 K above it, 263.15, the next double, 250, 263, 263.1, 263.2, 264, 270, 280 K, elsewhere 280 K; density 1, layers of 500 m, k g/kg of tracer k | agree | agree | text | agreed |
+| J3 | `echo`: 14 designed profiles from no echo to 55 dBZ, two of them ramps from 50 at the top to 0 at the ground and from -20 at the top to 55; 26 random storms with a peak of 5 to 60 dBZ, falling off above level 4 to 20 by 0.5 dB times the distance in levels to the power 1.5, noise 3 dB, below -5 dBZ no echo; stored values missing in half of the cells, else 1e4 to 9.5e4 Pa and 500 to 16000 m; level of 850 hPa 1 to 24. `echo_ties`: 1 mm6/m3 outside the tested levels, 1e4 in the storm, 1e5 at the layer bounds, 1e3 under the tie on the top level; stored pressures -1e-300 and 0 Pa; ground at 0 m, half levels 50 m above the full ones | agree | text | text | agreed |
+| J4 | `hailstats`: diameters 0.1 to 100, 30 % zero; designed columns: all 0, all 7.3, one 25, 1 to 5, and 30 in each place over a tenth of random others | agree | agree | agree | agreed |
+| J5 | `hail`: u and v normal with spread 12 m/s, w with 6 m/s, u = v = 0 at the level ICON reads in one column; hail rate 1e-5 to 1e-2 kg/m2/s and energy flux 1e-2 to 1e2 W/m2, 10 % zero each; changed settings of the largest diameter: factor 1, thresholds 0. `meanmass`: numbers -1e3, -1, -1.5e-20, -5e-21, 0, 5e-21, 1e-20, 1e-3, 1, 1e3, 1e6, 1e8 per kg with masses -1e-3, -1e-6, -1e-20, 0, 1e-20, 1e-9, 1e-6, 1e-3 kg/kg. `hail_ties`: away from the tested threshold hail 1e-4 kg/kg, 1 per kg, density 1, rate 1e-2, energy flux 10; the column where only the number per kg passes: density 0.5, 0.02 per kg | agree | text | agree | agreed |
+| J6 | `dbz3d`: droplet numbers `cloud_num` and `acdnc` 1e6 to 10^9.5 per m3; the call from level 1 uses `icpl_aero_gscp` 1, or the rain mu-D relation. `run_oracle.py`: second layout with a third of the columns plus 2 per block, first column 2; abort arms on 12 columns of ones with 6 levels, tracer number 16, species "sleet", scheme 0; the coverage gate lets pass untaken branches in a SUBROUTINE statement and the 3 lines after it, in the text of an abort message and in END SUBROUTINE; time limits 900 and 600 s | agree | agree | text | agreed |
+| J7 | closed-form tests of `test_icon_hail_radar_diagnostics_oracle.py`: column water with 5 levels of 0.5 kg/m3 and 200 m, vapour 10, condensates 1 and 2 g/kg, start levels 1 and 3; cold condensate at 230, 260, 264, 280 K with 4 g/kg in layers of 100 kg/m2 over stored 1.0 and 0.9 kg/m2; echo tops for Z^0.66666 of 1 and 3 around 2, at 9, 6, 4, 1 km and 300, 400, 900, 950 hPa, stored -999, 5e4 Pa, 7e3 m; energy flux with and without wind for 2 g/kg, 5 per kg, u 12, v 16, w -10 m/s on 6 full and 7 half levels, integral on the grid of vote D2; diameters for 1 g/kg and 1 per kg from level 1, density 1 or 0.01, rate 1e-2 or 1e-4, energy flux 1 or 0.1, factor 1.6 | agree | text | text | agreed |
+| J8 | tests of the errors and of the level range in the same file: 2 columns of 3 levels, 1 g/kg and 1000 per kg of every species, 280.001 K, density 1.001; schemes 1, 2, 4 and 7 as valid ones with `icpl_aero_gscp` 1 and 2, rain mu-D relation off, 0 and 9 as unknown ones; arrays of ones (1 x 4) for the other wrong arguments, one stored value for the thresholds 18 and 20 dBZ; droplet number 1e8; start level 2; `tcond_strict` and `echo_strict` as the two changes whose files are named, exit status 4 for a comparison that is not bitwise | agree | text | text | agreed |
+| J9 | `test_icon_hail_radar_diagnostics_smooth.py`: widths tried on arrays of ones (1 column, 6 levels, layer 0 to 1 m); the reflectivity with the widths of its own module: rain 2e-9, 1.05e-8 (inside that module's band) and 1e-3 kg/kg, 280 K, density 1 | agree | agree | agree | agreed |
+| J10 | new test `test_derivative_outside_the_bands_is_the_exact_one`: column water (density 0.4 to 1.1 kg/m3, layers of 3000 to 500 m, vapour 8, condensates 1, 2, 0.3, 0.5, 0.7, 0.9 g/kg, start levels 1 and 3), precipitating mass (8, 1, 2, 0.3 g/kg from level 3), reflectivity on the levels 4 and 1, mean and spread of the embryos 10, 5, 3, 1, 0.5, mean diameter of the six species (1 g/kg, mean masses x_min (x_max/x_min)^t with t = 0.5, -0.2, 0.1, 0.5, 0.9, 1.2, from level 1); `check_grads` of order 2, forward and reverse, eps, atol, rtol 1e-6 in units of the inputs, output divided by its largest value; the first derivatives equal the exact ones to 1e-12 | agree | agree | text | agreed |
+| J11 | seven planted changes for J10 in `port/smooth_mutants.py`, each a `stop_gradient`: vapour, layer thickness, condensates, rain, the 850 hPa level, the mean of the embryos, the particle number | agree | agree | agree | agreed |
+| J12 | bank and harness: start levels 1, 3 and 4 and the optional start level absent, 2, 4 and 9; mean particle masses a factor 10^1.5 beyond the limits (30 in vote A9); ten slots for echo thresholds, the unused ones -999.99; 1 in integer input cells outside the loop range; exit status 7 for an abort arm; at least 2 executed lines per routine in the coverage gate; a bank of 28 files, 126 calls, 152 arrays and 15 tracers, else the comparison stops | agree | agree | text | agreed |
+| J13 | tests of the smooth form: storm of 0, 5, 100, 300, 300, 200 mm6/m3 at 300, 400, 500, 600, 700, 900 hPa and 9, 7.5, 6, 4.5, 3, 1 km; hail rate 1e-2 kg/m2/s and energy flux 10 W/m2 away from their thresholds; layer maximum with 1e3 inside and 1e4 mm6/m3 outside 1000 to 2000 m; the random walk of vote F6 starts at 1000 kg/m2; 0/0 point: distances 1e-9 to 1.5 bands, geometric; strong echoes 0, 1, 1e6, 1e6, 1e7, 1e5 mm6/m3; four processes at a time; sizes of the planted changes as in `smooth_mutants.py` and `compare_port.py` | agree | agree | agree | agreed |
+
+UNASKED: none. The numbers of `fixtures.py`, `run_oracle.py`, the three scripts in `port/` and the two test files were gone through one by one for vote J; the rows of votes A to I that hold the others: A5, A7, A9, A10, B1, C14, D1, D2, E1, E12, E13, F4 to F9, G1 to G4, H1 to H3, I5.
 
 ## Review record of stage A
 
@@ -549,7 +571,7 @@ Round D1, commit d6d212add2, the whole branch (codex job 11945105, `D/D1_codex.o
 | finding | settled |
 |---|---|
 | codex 1 (BUG): in `dbzlmx` a level outside the layer counted as a 0, so in a layer without echo it took the derivative of the level inside | true, a defect of the default's derivative; values were right. Fixed in commit 5f3b0696a4: the level is skipped as in ICON. `test_maximum_of_a_dry_column_has_the_derivative_of_its_lowest_level`, planted change `levels_outside_count_as_zero` |
-| codex 2 (BUG), GLM port 5: the larger of a stored 0 and a new value has a corner at 0 | true, reachable only with a negative mass; vote I1: named in the module, no further width |
+| codex 2 (BUG), GLM port 5: the larger of a stored 0 and a new value has a corner at 0 | true, reached only by a negative new value: a slightly negative mass, or a height below sea level after one at exactly 0 m; vote I1: named in the module, no further width |
 | codex 3: a hail threshold of 0 is a hard test | true, not ICON's default; vote I2: named in the module |
 | codex 4, GLM tests 1: only two routines are checked for their default argument | fixed: all ten and the dispatcher; planted change `one_default_is_hard` |
 | codex 5 (NIT): 0.52 % is 0.522 % for a minimum of the pressure | fixed: 0.53 %, the bound of the test |
@@ -563,7 +585,7 @@ Round D1, commit d6d212add2, the whole branch (codex job 11945105, `D/D1_codex.o
 | GLM tests 4 (NIT): unclear docstring of the strong-echo test | fixed |
 | GLM tests 5 (NIT): the float32 tolerance is relative to the largest value along a band, not to each | kept: vote E13. Near the end of a band the derivative goes to 0; a tolerance relative to each value would ask for more than single precision holds there |
 | GLM tests 6 (NIT): no list of which test notices which planted change | added under "Tests per switch" |
-| GLM hard form 1: an input array that the port ignored would go unnoticed if it were constant | refuted: no input array of the bank is constant, except in the two constructed files `tcond_literal` and `echo_ties` (all 28 files read, `numpy.ptp` per array and per tracer); for its example, `acdnc`, the planted change `aerosol_3d` is caught |
+| GLM hard form 1: an input array that the port ignored would go unnoticed if it were constant | refuted: a constant input stands in three constructed files only, `tcond_literal` (density, layer thickness, every mass, the stored 0), `echo_ties` (the stored heights, -999) and `hail_ties` (the hail mass, 1e-4), and each of them but the stored 0 varies in another file that the same routine reads (all 28 files read, `numpy.ptp` per array and per tracer over the finite cells: job 11947015, `constant_inputs_11947015.log`, script `R/constant_inputs.py`; stored condensate varies in `mass`); for its example, `acdnc`, the planted change `aerosol_3d` is caught |
 | GLM hard form 2 to 4 (NIT): `--native` runs under jit only and allows 70 times the largest difference; a doubled verdict line would hide the first one; the `params` arrays compare host code | kept: votes C15, D1 and D5 fixed the first; the script prints each line once; the `params` arrays are compared with what compiled ICON reports, not with the port itself |
 
 Round D2, commit 6812a846e0, the settlements of D1 (codex job 11945755, `D/D2_codex.out`; GLM `D/D2_glm.answer.txt`): codex SHIP, GLM SHIP.
@@ -575,11 +597,34 @@ Round D2, commit 6812a846e0, the settlements of D1 (codex job 11945755, `D/D2_co
 | GLM (NIT): the jump of the mean mass is moved to n + 1e-20 = -abs(q)/x_max, not spread over -w abs(q)/x_max, so its docstring is wrong | refuted: the step is `le(-number, few)` with the band w `few`, `few` = abs(q)/x_max; the "negative number" switches place their fourth point at 1.5 w `few`, where default and hard form are equal (job 11945544: `1.5: 0.000187836`, difference `+0.000e+00`) |
 | GLM (NIT): `lwindeffect` is not listed in `__param_spec__` | not needed: only fields annotated `float` belong there (`tests/test_param_specs.py`); it is a bool |
 
-Round D3 reads this record; its answers: `verdicts.txt` in the log directory and the pull request.
+Round D3, commit 82aa452054, the record of D2 (codex job 11946011, `D/D3_codex.out`; GLM `D/D3_glm.answer.txt`): codex SHIP, GLM SHIP, no findings.
+
+First independent audit (stage E), commit 82aa452054: no defect in the port, the oracle, the bank, the smooth default or the tests; it failed on four points of the records.
+
+| point | settled |
+|---|---|
+| 1: `twater`, `calc_qsum`, `q_sedim` and `dbz850` are recorded as differentiable, but no test differentiates them; `dmean_2mom` only through the surface routine of hail | fixed: `test_derivative_outside_the_bands_is_the_exact_one`, 11 cases, with seven planted changes (votes J10, J11). It also covers the mean and spread of the embryos away from 0 |
+| 2: a third bank file, `hail_ties`, has a constant input; no log of the check | fixed: row "GLM hard form 1" of round D1, job 11947015 |
+| 3: input numbers of tests and fixtures in no vote | fixed: vote J |
+| 4: round D1 said that only a negative mass reaches the corner of the maximum at a stored 0; the module named only that way too | fixed in both places |
+
+With vote J both reviewers looked at the new test (commit d86fbad66e; codex SHIP, GLM FIX for the wording of four rows of the vote).
+
+| finding | settled |
+|---|---|
+| codex (RISK): the derivative by the layer thickness is not checked, a stopped one would pass | true; added, with the planted change `no_slope_by_thickness` |
+| codex (RISK): an embryo of 0 stays where it is when finite differences scale the inputs | true; the smallest embryo is 0.5 now. The point 0 itself is in `test_derivatives_are_finite_without_water_hail_and_wind` |
+| codex (NIT): the exact slope of the diameter leaves out ICON's 1e-20 beside the number | true, it rounds away; now said in the test |
+| codex (NIT): the exact comparison takes the sum of the outputs, not each entry of the Jacobian | true and enough: every output is one column or one level that depends on its own inputs only, and `check_grads` looks at the outputs one by one along random directions |
+| GLM (RISK): "beyond the limits" is unchecked for a species with a small range of masses | refuted: the test asserts the exact slope 0 at these two points and b D / q inside; it fails if a band reaches a point |
+| GLM (RISK, NIT): the first mean mass appears twice; level numbers from 0 beside "level 1" | the first level is not computed; both now said in the test |
+| GLM (NIT): the inputs are built again for every case; an output of 0 would divide by 0 | kept: it costs nothing, as in the test of the dry columns; a NaN fails the comparison |
+
+Round D4 reads this record; its answers: `verdicts.txt` in the log directory and the pull request.
 
 ## HANDOFF
 
-Stages A to D are complete. Next: stage E, the independent audit.
+Stages A to D are complete; the first audit (stage E) failed on four points of the records, which are settled (see "Review record of stage D"). Next: the second audit, on what changed since commit 82aa452054.
 
 - Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
   output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/out/oracle_<job>/`, logs, prompts and answers
