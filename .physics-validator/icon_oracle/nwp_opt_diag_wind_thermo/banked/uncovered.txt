@@ -70,7 +70,7 @@
   BRANCH 5770#9: taken 0 |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
   BRANCH 5770#11: taken 0 |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
   BRANCH 5770#12: taken 0 (fallthrough) |    max_height = MAXVAL([MAXVAL(z_up_srh(:)), z_up_meanwind, z_up_shear+dz_shear*0.5_wp, z_low_shear+dz_shear*0.5_wp]) ! m AGL
-== vert_integral_vec_1d (5933-5996): 4 of 24 executable lines not executed; 12 of 34 branch outcomes never taken
+== vert_integral_vec_1d (5933-5996): 4 of 24 executable lines not executed; 11 of 34 branch outcomes never taken
   LINE   5958: not executed |      h_offset(:) = 0.0_wp
   LINE   5989: not executed |      DO i = istart, iend
   LINE   5990: not executed |        IF (dz_layer(i) > 1e-20_wp) THEN
@@ -81,7 +81,6 @@
   BRANCH 5955#1: taken 0 |    IF (l_agl) THEN
   BRANCH 5958#0: never executed |      h_offset(:) = 0.0_wp
   BRANCH 5958#1: never executed |      h_offset(:) = 0.0_wp
-  BRANCH 5983#1: taken 0 |        IF (dz_layer(i) > 1e-20_wp) THEN
   BRANCH 5987#0: taken 0 (fallthrough) |    ELSE IF (l_rescale_to_full_thickness) THEN
   BRANCH 5989#0: never executed |      DO i = istart, iend
   BRANCH 5989#1: never executed |      DO i = istart, iend
@@ -97,4 +96,4 @@
   BRANCH 848#5: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
   BRANCH 848#7: taken 0 |  SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
   BRANCH 849#1: taken 0 |                      &             k_inversion,k_ent_zone,lacc)
-RESULT uncovered: 9 lines and 72 branch outcomes in 18 routines
+RESULT uncovered: 9 lines and 71 branch outcomes in 18 routines
