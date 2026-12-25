@@ -286,13 +286,13 @@ stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gap
 
 Whole step, largest gap over the 14 cases:
 
-| field at its default, the others hard | `km_ic`, `kh_ic` | the other viscosities | `ddt_u`, `ddt_v`, `ddt_w` | `hor_tend_w` | `ddt_temp`, `ddt_qv`, `ddt_qc` | `tke_new`, `tke_full_new` |
+| field at its default, the others hard | `km_ic`, `kh_ic` | largest of `km_c`, `km_iv`, `km_ie`; `kh_ie` | `ddt_u`, `ddt_v`, `ddt_w` | `hor_tend_w` | `ddt_temp`, `ddt_qv`, `ddt_qc` | `tke_new`, `tke_full_new` |
 |---|---|---|---|---|---|---|
-| `positive_part_rel_width`, `smag_band` | 0.28, 0.28 | 0.29 | 0.16, 0.19, 0.35 | 0.64 | 0.40, 0.56, 0.44 | - |
-| the same, the four other cases it touches | 0.018, 0.018 | 0.024 | 0.0023, 0.0033, 0.0077 | 0.014 | 0.010, 0.0045, 0.0066 | - |
-| `limiter_rel_width` | 0.0017, 0.0029 | 0.0029 | 3.8e-4, 4.8e-4, 7.7e-4 | 0.0013 | 0.0021, 0.0012, 0.0011 | 1.7e-5, 1.7e-5 |
-| `comparison_rel_width` | 0 | 0 | 0 | 0 | 0 | 0.0020, 0.0027 (one column) |
-| `deardorff_edge_winds` | 0 | 0 | 0.11, 0.17, 0.47 | 0.53 | 0 | 0 |
+| `positive_part_rel_width`, `smag_band` | 0.28, 0.28 | 0.29; - | 0.16, 0.19, 0.35 | 0.64 | 0.40, 0.56, 0.44 | - |
+| the same, the four other cases it touches | 0.018, 0.018 | 0.024; - | 0.0023, 0.0033, 0.0077 | 0.014 | 0.010, 0.0045, 0.0066 | - |
+| `limiter_rel_width` | 0.0017, 0.0029 | 0.0017; 0.0029 | 3.8e-4, 4.8e-4, 7.7e-4 | 0.0013 | 0.0021, 0.0012, 0.0011 | 1.7e-5, 1.7e-5 |
+| `comparison_rel_width` | 0, 0 | 0; 0 | 0 | 0 | 0 | 0.0020, 0.0027 (one column) |
+| `deardorff_edge_winds` | 0, 0 | 0; 0 | 0.11, 0.17, 0.47 | 0.53 | 0 | 0 |
 
 `smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The numbers are rounded. The flux profiles differ by up to about 0.0012, the new winds `vn_new` and `w_new` by about 0.0016 and 0.0069, `diff_tke` by about 3.9e-6.
 
@@ -337,7 +337,7 @@ Sweep of single changes at the hard limit, repeated for the functions of stage C
 Three in `_reset_negative` and one in `prognostic_tke` (the factor dt of the budget terms) change what only the smooth form reads; the gap table and the gradient tests see it. The 5 others are in the table of stage B.
 The first run of `diffuse_tke` (job 11943285) had run out of memory for compiled code and counted that as "found"; the tool now stops on such an error, and job 11943699 is the valid run. The logs of stage B hold no such error.
 
-Existing code touched: in `icon_tmx.py` the helper `_sqrt0` lost its underscore (5 lines, no operation changed; its tests and those of `icon_tmx_horizontal.py`: job 11943144, `75 passed`), and `param_collector.SPEC_MODULES` has one more line.
+Existing code touched: the helpers `_sqrt0` of `icon_tmx.py` (5 lines) and `_at_vertices` of `icon_tmx_horizontal.py` (4 lines) lost their underscore, no operation changed (tests of both modules: job 11943144, `75 passed`; every test file that imports them: job 11943967, `622 passed, 2 skipped`), and `param_collector.SPEC_MODULES` has one more line.
 
 ## UNCOVERED
 
@@ -545,7 +545,20 @@ Round 2 on commit 2840a65b72 (comparison 11944686, tests 11944687 `126 passed`, 
 | GLM | the renaming of the two TMX helpers is not in RULES.md | does not hold: "The port (stage B)" and "Existing code touched" name both; their tests pass (job 11943967: `622 passed, 2 skipped`) |
 | GLM | more function names for the test of hard choices | added: `argmax`, `argmin`, `nan_to_num`, `trunc` |
 
-Planted changes for the tests of rounds 1 and 2, one at a time in a private copy (job 11944688): a comparison that starts with `cfg.`, a call of `jnp.less`, an absolute floor under either band and a plain `import compare_port` in the
+Round 3 on commit 7ac3a87995 (comparison 11944969, tests 11944971 `126 passed`, the same with numpy's AVX-512 loops off 11944975 `126 passed`, rule checks 11944974, planted changes 11944972): GLM SHIP, codex FIX for two wrong numbers in the texts;
+no defect of the module, the tests or the smooth forms.
+
+| from | finding | outcome |
+|---|---|---|
+| codex | `ddt_u` and `ddt_v` do not both change by 0.17: 0.107 and 0.172 | right, each number given |
+| codex | the table of the whole step puts the 0.0029 of `kh_ie` under viscosities | right, separate entries |
+| codex | "within 1.3e-12" is rounded; the gap job of the handoff ran on another commit than the others | "about"; jobs listed by commit |
+| Claude | the rule check that fails is no longer red on main | corrected in the handoff |
+| GLM | "Existing code touched" named one of the two renamed helpers only; round 3 and its jobs not recorded yet | both named; this table |
+
+Round 4 covers these changes of the texts only. Its verdicts and the jobs of the final commit are in the pull request.
+
+Planted changes for the tests of rounds 1 and 2, one at a time in a private copy (jobs 11944688, 11944972): a comparison that starts with `cfg.`, a call of `jnp.less`, a test of the vertical wind against 0, an absolute floor under either band and a plain `import compare_port` in the
 gap script are each found by the test meant for it.
 
 ## Review of the harness
@@ -604,5 +617,5 @@ Stages A to C are complete on branch `feat/icon2-les_sgs_3d_metric`; stage D is 
   (`LLVM ERROR: Unable to allocate section memory`): `jax.clear_caches()` helps.
 - Jobs of stage C: comparison 11943278, as shipped 11943279, gap table 11943280 (`RESULT table identical`), oracle test 11943281 (`25 passed`), collection of tests/atmosphere 11943284 (no errors), all on e900deebe9; after it only the
   sweep tool, the choice of points in one gradient test, one assertion in it and this file changed.
-- Jobs of stage D: gap table of every array 11944556 (on 1742aa6460), planted changes 11944688, comparison 11944686, tests 11944687 (`126 passed`), rule checks 11944689 (`1 failed, 15709 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`,
-  red on main), all on 2840a65b72; tests of the TMX modules 11943967 (`622 passed, 2 skipped`) on 022fe6082e. No line of code of the module changed in stage D, only its docstring.
+- Jobs of stage D. On 1742aa6460: gap table of every array 11944556. On 022fe6082e: tests of the TMX modules 11943967 (`622 passed, 2 skipped`). On 2840a65b72: planted changes 11944688, comparison 11944686, tests 11944687 (`126 passed`), rule checks 11944689
+  (`1 failed, 15709 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, for two DCMIP files that this branch does not touch; red from the base of the branch, corrected on newer main by 02d0f971c6). No line of code of the module changed in stage D, only its docstring.

@@ -25,7 +25,7 @@ stays where all of them vanish at once: neutral air without shear (the stability
 :data:`ICON_LES_METRIC_HARD_LIMIT` is ICON's hard form, bitwise with the compiled Fortran on the 14
 banked cases (but for the sign of zero in ``vt_ie`` of air at rest) under the comparison's XLA
 flags, with glibc's ``pow`` and a cell-by-cell sum in the profile mean (``port/compare_port.py``);
-as shipped, without them, the hard form is within 1.3e-12 of each array's largest value.
+as shipped, without them, the hard form is within about 1.3e-12 of each array's largest value.
 
 KNOWN DIFFERENCES from ICON at the default (largest difference over a banked array's largest
 value, rounded; all of them, per case and column, in
@@ -42,8 +42,8 @@ value, rounded; all of them, per case and column, in
 * ``deardorff_edge_winds``: ICON's wind diffusion reads edge winds at half levels (``vn_ie``,
   ``vt_ie``) that the Deardorff path never sets.  The default passes the ones it computes for the
   strain rate; "zero", the value ICON sets in its test mode, is the hard limit.  Over slopes this
-  changes ``ddt_u``, ``ddt_v`` by about 0.17, ``ddt_w`` by about 0.47 and its part made at the
-  edges by about 0.53.
+  changes ``ddt_u``, ``ddt_v``, ``ddt_w`` by up to about 0.11, 0.17 and 0.47, and the part of
+  ``ddt_w`` made at the edges by up to about 0.53.
 
 Invariants at the default: viscosities stay at or above ``km_min`` and TKE at or above 0, as in
 ICON.  Kept exact: the test ``dthvdz > 0`` (with TKE the stability length is infinite there and the
@@ -56,8 +56,8 @@ KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong 
 
 * Water is not conserved over slopes: the horizontal diffusion of scalars has no layer thickness.
   Change of the total minus the surface source, over the sum of the absolute changes: qv 1.2e-3 to
-  3.5e-3, qc up to 9e-4 on the banked cases with terrain (the same with ICON's hard form), 1e-14 on
-  flat layers.  No correction and no setting for one.
+  3.5e-3, qc up to about 9e-4 on the banked cases with terrain (the same with ICON's hard form),
+  round-off (1e-14) on flat layers.  No correction and no setting for one.
 * Deardorff: ICON reads the TKE one level below its array; here that level is the required input
   ``tke_below``.
 * Deardorff: ICON multiplies the horizontal TKE gradient by a viscosity its driver has just set
