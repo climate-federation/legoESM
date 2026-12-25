@@ -305,7 +305,8 @@ banked call of the tests (all but the option calls and the zero column), slant c
 banked value as a column of its own, the slopes with respect to the gas columns and mu0 are those of float64 (`test_float32_keeps_the_slopes_of_float64`), for the Schumann-Runge routine up to slant columns of 1e34 per cm2.
 
 What float32 still loses in reverse mode (job 11944948, each banked value as a column of its own, slopes between 1e-37 and 1e37 in float64):
-- with respect to mu0 in the Schumann-Runge routine, 180 of 16272, all at slant columns of 1e40 per cm2 (an O2 column of 1e30 per cm2; the whole atmosphere has 4.5e24). They become inaccurate between 1e34 and 1e35;
+- with respect to mu0 in the Schumann-Runge routine, 180 of 16272, all at slant columns of 1e40 per cm2 (an O2 column of 1e30 per cm2; the whole atmosphere has 4.5e24). They become inaccurate between 1e34 and 1e35. Next to mu0 = 1e-10 without a mask, where the
+  sunrise factor is 3e-14, its product with the slope of the heating is lost earlier; the slopes there are off by at most 4.5e-18 K/s per unit of mu0 (job 11945003);
 - with respect to molar mass, heat capacity, pressure, mu0 and NO, 888 in the three routines together, only where the tendency itself is at most 2.5e-30 (Schumann-Runge), 1.1e-23 (extreme UV) and 5.5e-23 K/s (NO);
 - with respect to O in the NO routine, 152 of 1841 (and others are wrong), where O quenches NO completely: the slope is the difference of two nearly equal numbers. Lost slope times mixing ratio is at most 3.2e-14 K/s; the largest tendency there is 3.9e-6 K/s.
 

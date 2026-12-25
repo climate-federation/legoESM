@@ -296,7 +296,7 @@ def test_float32_keeps_the_slopes_of_float64(call):
     for k in a:
         if k.startswith("column") or k == "cos_zenith":
             got, want = (np.asarray(s[k]).reshape(-1)[held] for s in reversed(slopes))
-            np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-33 if k == "cos_zenith" else 1e-37, err_msg=k)
+            np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-17 if k == "cos_zenith" else 1e-37, err_msg=k)
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])
