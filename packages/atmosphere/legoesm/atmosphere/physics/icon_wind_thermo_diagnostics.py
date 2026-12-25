@@ -32,7 +32,7 @@ Properties of ICON a user should know:
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_WIND_THERMO_DIAG_HARD_LIMIT)`` is ICON: bit
 for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of the comparison; with XLA's own functions
-and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
+and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6.1e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
 the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
 band the default is ICON too, up to round-off.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so
 a largest w kept over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Gaps on the banked columns
@@ -192,7 +192,7 @@ _VIS_FIT_MID = (2.74158753e-04, 8.04508715e-02, 9.4148139, 5.78127237e+02, 1.826
 _VIS_FIT_HIGH = (1171.04931497, 117111.72541055)
 _VIS_FIT_3 = (90.0, 257.44, 471.29, 301.85)            # variant 3: cubic in the relative humidity (0..1) [km]
 _VIS_THETA_INV = 5.0                                   # [K] variant 3: haze under an inversion stronger than this
-_VIS_RH_MIN = 1.0                                      # [km]
+_VIS_HAZE_MIN = 1.0                                    # [km] lower limit of the visibility through haze
 _VIS_SHEAR_MIN, _VIS_SHEAR_RANGE, _VIS_SHEAR_TOP = 4.0, 2.0, 10.0   # [m/s], [m/s], [km]
 _EXT_CLOUD, _EXT_ICE, _EXT_RAIN, _EXT_GRAUPEL = 144.7, 327.8, 2.24, 4.0
 _EXT_SNOW_DRY, _EXT_SNOW_WET, _T_SNOW_DRY = 10.0, 6.0, 271.15       # wet from 1 K above on
@@ -309,9 +309,15 @@ def _at(x, k):
     return jnp.take_along_axis(x, jnp.broadcast_to(k, x.shape[:-1])[..., None], axis=-1)[..., 0]
 
 
+def _first(hit):
+    """Weight of each level that it is the first one from the ground up where ``hit``, a weight, holds."""
+    none = jnp.cumprod(1.0 - hit[..., ::-1], axis=-1)[..., ::-1]               # from the ground up to and with this level
+    return hit * jnp.concatenate([none[..., 1:], jnp.ones_like(none[..., :1])], axis=-1)
+
+
 def _any(gate):
-    """Whether any level (neighbour) counts; for weights 1 minus the product of ``1 - weight``."""
-    return jnp.any(gate, axis=-1) if is_bool(gate) else 1.0 - jnp.prod(1.0 - gate, axis=-1)
+    """Whether any level (neighbour) counts; for weights 1 minus the product of ``1 - weight``, summed so that a small one is not lost."""
+    return jnp.any(gate, axis=-1) if is_bool(gate) else jnp.sum(_first(gate), axis=-1)
 
 
 def _lowest(hit, x):
@@ -320,9 +326,8 @@ def _lowest(hit, x):
     if is_bool(hit):
         k = hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)
         return _at(x, k), jnp.any(hit, axis=-1)
-    none = jnp.cumprod(1.0 - hit[..., ::-1], axis=-1)[..., ::-1]               # from the ground up to and with this level
-    first = hit * jnp.concatenate([none[..., 1:], jnp.ones_like(none[..., :1])], axis=-1)
-    found = 1.0 - none[..., 0]
+    first = _first(hit)
+    found = jnp.sum(first, axis=-1)
     return jnp.sum(first * x, axis=-1) / jnp.where(found > 0.0, found, 1.0), found
 
 
@@ -366,7 +371,7 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
 
     def overlap(a, b):
         """``sqrt(a b) / (a + b)``, at most 1/2, with an infinite slope where one of them is 0."""
-        total = _max(sw, fmax_gf10(a + b, _Q_SUM_MIN), _Q_SUM_MIN, a + b)
+        total = _max(sw, fmax_gf10(a + b, _Q_SUM_MIN), a + b, _Q_SUM_MIN, _Q_SUM_MIN)          # never below a + b: at most 1/2
         if root_width == 0:
             return jnp.sqrt(a * b) / total
         # the product of the shares, not a b: traces and their derivatives stay in the range of float32
@@ -409,7 +414,7 @@ def _accumulated_cover(sw, clc, z_mc):
     """Cloud cover seen from the ground, of each layer with all layers below it."""
     # alpha: 1 = the layer overlaps the ones below as much as possible, 0 = at random
     decay = _exp(-(z_mc[..., :-1] - z_mc[..., 1:]) / _CLC_DECORRELATION)
-    ratio = clc[..., 1:] / _max(sw, fmax_gf10(clc[..., :-1], _CLC_EPS), _CLC_EPS, clc[..., :-1])
+    ratio = clc[..., 1:] / _max(sw, fmax_gf10(clc[..., :-1], _CLC_EPS), clc[..., :-1], _CLC_EPS, _CLC_EPS)
     alpha = _min(sw, fmin_gf10(decay, ratio), decay, ratio)
 
     def add_layer(below, layer):
@@ -515,9 +520,12 @@ def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw
         ratio = _max(sw, fmax_gf10(ratio, 0.0), 0.0, ratio, _PERCENT)
         return _min(sw, fmin_gf10(_PERCENT, ratio), _PERCENT, ratio, _PERCENT)
 
+    # the old ratio, a result of this function, is in 0..100 already: a smooth cut would shrink it call after call
+    cut = jnp.where(dursun_r < 0.0, 0.0, jnp.where(dursun_r > _PERCENT, _PERCENT, dursun_r))
+    kept = percent(dursun_r) if config.limiter_rel_width == 0 else cut
     sunny = dursun_m > 0.0
     ratio = percent(stable_div(_PERCENT * dursun, jnp.where(sunny, dursun_m, 1.0)))
-    return dursun, dursun_m, if_(sw.gt("comparison_rel_width", sunny, dursun_m, dt), ratio, percent(dursun_r))
+    return dursun, dursun_m, if_(sw.gt("comparison_rel_width", sunny, dursun_m, dt), ratio, kept)
 
 
 # ------------------------------------------------------------------------------------------ wind and temperature profiles
@@ -538,7 +546,7 @@ def icon_wind_shear(z_mc, z_sfc, wind, heights: Sequence[float]):
 
 def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Temperature gradient dT/dz [K/m] between two pressures [Pa], each at most that of the third-lowest level.
-    0 where both are the same height or one lies above the model top, and for a column of three levels."""
+    0 where both are the same height or one lies above the model top, and for a column of fewer than four levels."""
     sw = _switches(config)
     if pres.shape[-1] < 4:
         return jnp.zeros_like(pres[..., 0])
@@ -546,13 +554,15 @@ def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: Ic
     z_above, z_below = z_mc[..., :-3], z_mc[..., 1:-2]
     t_above, t_below = temp[..., :-3], temp[..., 1:-2]
     log_above, log_below = _log(p_above), _log(p_below)
+    log_depth = log_below - log_above
+    log_depth = sw.safe(log_depth, log_depth > 0.0)        # float32: very thin layers, which the mean over the layers would turn into NaN
 
     def at(p):
         """Height and temperature at a pressure, and whether it was found."""
         limit = pres[..., -3:-2]
         p = _min(sw, fmin_gf10(p, limit), limit, p, limit)
         layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, p_below - p_above)
-        z = z_above + (z_below - z_above) / (log_below - log_above) * (_log(p) - log_above)
+        z = z_above + (z_below - z_above) / log_depth * (_log(p) - log_above)
         t = t_above + (t_below - t_above) / (z_below - z_above) * (z - z_above)
         return _lowest(layer, z)[0], *_lowest(layer, t)
 
@@ -645,7 +655,7 @@ def icon_visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, cosmu0, *, qc
             ice = without(ice, qg, qi_grid)
 
     haze = _haze_visibility(sw, rh, theta_v, k950, variant)
-    haze = _max(sw, fmax_gf10(haze, _VIS_RH_MIN), _VIS_RH_MIN, haze, _VIS_RH_MIN)
+    haze = _max(sw, fmax_gf10(haze, _VIS_HAZE_MIN), _VIS_HAZE_MIN, haze, _VIS_HAZE_MIN)
     du, dv = u[..., -3] - u[..., -1], v[..., -3] - v[..., -1]
     ramp = (sw.sqrt(du * du + dv * dv) - _VIS_SHEAR_MIN) / _VIS_SHEAR_RANGE
     windy = _ramp(sw, fmin_gf10(1.0, fmax_gf10(0.0, ramp)), ramp)

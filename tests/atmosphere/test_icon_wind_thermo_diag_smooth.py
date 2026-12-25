@@ -298,7 +298,7 @@ def test_limiter(part):
     np.testing.assert_allclose(wt._max(sw, None, b, a), a - 6.0 * lost, rtol=1e-14)
     assert wt._max(sw, None, a, b) == a and wt._max(sw, None, a, a) == a and wt._max(sw, None, 0.0, -1.0) == 0.0
     slope = jax.grad(lambda x: wt._max(sw, None, 5.0, x, 5.0))(x)
-    np.testing.assert_allclose(slope, part * (4.0 - 3.0 * part), atol=1e-9)
+    np.testing.assert_allclose(slope, part * (4.0 - 3.0 * part), rtol=0.0, atol=1e-9)
 
 
 def test_first_value_of_a_maximum_grows_with_slope_one():
@@ -326,6 +326,63 @@ def test_largest_w_after_a_reset_has_no_corner():
     for x, value, slope in ((-0.02, 0.0, 0.0), (0.0, 0.0, 0.0), (0.003, 0.003 * 0.3 * 1.7, 0.3 * (4.0 - 0.9)), (0.01, 0.01, 1.0),
                             (5.0, 5.0, 1.0)):
         np.testing.assert_allclose(jax.value_and_grad(largest)(x), (value, slope), rtol=1e-10, atol=1e-16)
+
+
+@pytest.mark.parametrize("part", [0.3, 0.7, -1.0])
+def test_floors_of_the_denominators(part):
+    """ICON's guards against 0/0, 1e-20 kg/kg in the lightning index and a cover of 1e-7 in the overlap: C1 over 1 % below the floor and never
+    below the sum (the cover), so the charge stays at most 1 and the index at most w**2.  ``part`` -1: above the floor, exact."""
+    def floor(x, limit):
+        return max(x, limit) if part < 0.0 else x + (limit - x) * part * (2.0 - part)
+
+    # solid water of 5e-21 kg/kg: graupel 1e-3 times the bridged root at a share of ice of 1.4e-12
+    share = 1.0e-3 * 1.4e-15 / (1.0e-3 + 1.4e-15) ** 2
+    solid = 1.0e-3 * 0.01 * (share / 1.0e-4) ** 2 * (2.5 - 1.5 * share / 1.0e-4)
+    liquid, one = 1.0e-20 * (1.0 - 0.01 * part) - solid, jnp.ones(1)
+
+    def index(change):
+        water = (liquid * (1.0 + change) * one, 0.0 * one, 1.4e-15 * one, 0.0 * one, 1.0e-3 * one)
+        return wt.icon_lpi_column(260.0 * one, jnp.full(2, 10.0), one, *water, kstart=0)[0]
+
+    close(index(0.0), 200.0 * np.sqrt(liquid * solid) / floor(liquid + solid, 1.0e-20))
+    assert max(index(x) for x in np.linspace(-0.05, 0.05, 41)) <= 100.0 * (1.0 + 1e-12)
+
+    sw, middle, low = wt._switches(wt.IconWindThermoDiagConfig()), 1.0e-7 * (1.0 - 0.01 * part), 5.0e-8
+
+    def cover(change):
+        return wt._accumulated_cover(sw, jnp.stack([middle * (1.0 + change), low]), jnp.array([1250.0, 500.0]))[0] / 1.0e-7
+
+    overlap, t = low / floor(middle, 1.0e-7), (middle - low) / 0.01
+    largest, random = low + (middle - low) * t * (2.0 - t), middle + low - middle * low
+    close(cover(0.0), (overlap * largest + (1.0 - overlap) * random) / 1.0e-7)
+    for f in (index, cover):
+        check_grads(f, (0.0,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-5, rtol=1e-4)
+        assert abs(jax.grad(f)(0.0)) > 1e-3
+
+
+def test_ratio_of_the_sunshine_durations_is_kept_at_night():
+    """No clear-sky sunshine yet: the stored ratio, whatever it is within 0..100, does not move call after call, and its slope is 1."""
+    def night(ratio):
+        return wt.icon_sunshine_duration(0.0, 0.0, ratio, 0.0, 0.0, 0.0, -0.2, 1.0e5, 20.0, 60.0, 1361.0, 120.0, 0.01)[2]
+
+    for ratio in (0.0, 0.5, 99.5, 100.0):
+        assert jax.value_and_grad(night)(ratio) == (ratio, 1.0)
+    assert night(-3.0) == 0.0 and night(103.0) == 100.0
+
+
+def test_small_weights_and_thin_layers_in_single_precision():
+    """A cover 1e-6 above the limit has the weight 3e-8, which 1 - (1 - weight) loses in float32; two pressures one step of float32 apart
+    have the same logarithm there: an unused layer must not reach the derivative."""
+    f32 = functools.partial(jnp.array, dtype=jnp.float32)
+    x = 2.0 ** -20
+    slope = jax.grad(lambda c: wt.icon_ceiling(c, f32([11000.0, 1000.0]), f32(0.0), 0))(f32([0.0, 0.5 + x]))[1]
+    t, inner = x / (0.01 * (1.0 + x)), 1.0 / (0.01 * (1.0 + x) ** 2)
+    np.testing.assert_allclose(slope, -1.0e4 * 6.0 * t * (1.0 - t) * inner, rtol=1e-4)
+    pres = f32([65536.0, 65536.0078125, 75000.0, 85000.0, 92500.0, 100000.0])
+    temp, z = f32([255.0, 256.0, 265.0, 275.0, 280.0, 285.0]), f32([3501.0, 3500.0, 2400.0, 1400.0, 700.0, 100.0])
+    value, slopes = jax.value_and_grad(lambda *a: wt.icon_lapse_rate(*a, z, 7.0e4, 8.0e4), (0, 1))(temp, pres)
+    np.testing.assert_allclose(value, wt.icon_lapse_rate(temp, pres, z, 7.0e4, 8.0e4, HARD), rtol=1e-5)
+    assert all(np.isfinite(s).all() and np.abs(s).max() > 0.0 for s in slopes)
 
 
 def test_slope_at_a_cover_of_zero():

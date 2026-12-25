@@ -270,7 +270,7 @@ Trap found on the way (D24): with ICON's loop written literally as one scan over
 ### Round-off
 
 The hard form with XLA's functions and default flags (x64, CPU; job 11945618, seven cases): 267 of 308 arrays are bitwise, the other 41 differ in their last digits. No banked output
-jumps, so no comparison with a visible effect falls on the other side. Largest differences: visibility 1.4e-9 m, clear-sky sunshine 6.0e-11 s, helicity 2.3e-13 m2/s2, wind shear 3.6e-15 m/s, lapse rate 2.8e-17 K/m, relative sunshine 1.4e-14 %.
+jumps, so no comparison with a visible effect falls on the other side. Largest differences: visibility 1.4e-9 m, clear-sky sunshine 6.1e-11 s, helicity 2.3e-13 m2/s2, wind shear 3.6e-15 m/s, lapse rate 2.8e-17 K/m, relative sunshine 1.4e-14 %.
 Eager, only the sunshine and the visibility differ: their functions are XLA's.
 
 ## The smooth default (stage C)
@@ -312,7 +312,7 @@ this width field alone.
 | sunshine, net flux > 1e-4 W/m2 (:5351) | step added or not | weight times the time added | comparison | 16 / 4.3 s of 20 s |
 | sunshine, sine ramp of the irradiance (:5331, :5333) | C1 already | unchanged | - | - |
 | sunshine, ratio once `dursun_m` > 0 (:5370) | old or new ratio | step over 1 % of the time step, between ratios already cut to 0..100 | comparison | 55 / 15 points; random 39 |
-| sunshine, ratio cut to 0..100 (:5373) | corners | C1, exact at 0 and 100 | limiter | 0.15 / 0.063 points |
+| sunshine, ratio cut to 0..100 (:5373) | corners | C1, exact at 0 and 100; the old ratio, a result of this function, is cut exactly (vote D7: a smooth cut shrank a stored 0.5 % to 0.375, 0.229, ... call after call) | limiter | 0.15 / 0.063 points |
 | sunshine, (water / sine)**0.4 at 0 (:5354) | infinite slope | fades below 1e-9 of the air mass | presence | 0.097 / 0.038 s |
 | lapse rate, layer that holds the pressure (:5685, :5699) | corner of the interpolation | mean over 1 % of the layer | comparison | 3.6e-6 / 2.3e-6 K/m |
 | lapse rate, pressure above the model top | 0 | fades to 0 over the first 1 % of the top layer | comparison | in `thresholds`: 6.5e-3 K/m one ulp from the top level |
@@ -331,7 +331,7 @@ this width field alone.
 | visibility, cap of 90 km (:6265), night factor 1.25 and 2.25 (:6275) | corners | C1 | limiter | 250 / 320 m; 0.23 / 0.10 m; 4.2 / 1.8 m |
 | visibility, smaller of haze and hydrometeors (:6281) | corner | C1 | limiter | 31 / 13 m |
 | inversion height, three comparisons of temperature gradients | lowest inversion | mean over the inversions found, weights of `inversion_level_weights` | comparison | 630 / 170 m, both heights |
-| denominator floors 1e-20 (LPI) and 1e-7 (ceiling) | corner | C1 | limiter | no output shows them (vote C16) |
+| denominator floors 1e-20 kg/kg (LPI) and 1e-7 (ceiling), guards against 0/0 | corner | C1 over the last 1 % BELOW the floor, so the denominator is never below the sum (the cover) and the charge stays at most 1 | limiter | only seen with condensate of 1e-20 kg/kg or covers of 1e-7, which no banked column has: closed form, bound and derivative in `test_floors_of_the_denominators` (vote D5, replaces C16) |
 
 What it breaks or changes besides:
 - The result of `icon_lpi_column` for the updraft and the mask of the updraft duration are weights, not booleans (hard form: booleans).
@@ -346,6 +346,7 @@ What it breaks or changes besides:
 Not smooth, and exact:
 - Whether there is an inversion: -99.99 is a flag (vote C4). Both heights jump where the last candidate disappears.
 - Tests on heights (`w_ctmax` below 10 km, helicity and shear layers, wind shear heights, `k950`, the limits of 100 m and 3000 m of the inversion search), on the sun's position (`cosmu0` > 1e-9, sine > 1e-4, twilight), `ktype` and level numbers: not model state.
+- The cut of the stored relative sunshine to 0..100 (vote D7), and `depth > 1e-30 m` in the LPI, a guard against 0/0: the depth is there times a weight that vanishes with it.
 - `MAX(ice, 0)`, `MAX(snow, 0)` in the LPI: at 0 the root that follows has slope 0, the product is C1. `MAX(graupel, 0)` without liquid on it: the ramp is 0 up to 2e-4.
 - A cover, a duration and the grid-scale condensate are not negative; at 0 the derivative is the one towards positive values.
 - A maximum by magnitude (`uh_max`, `vorw_ctmax`) has no derivative at the one point where the new and the stored value are both 0. The one returned follows the new value (vote C20).
