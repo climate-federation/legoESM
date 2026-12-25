@@ -279,7 +279,7 @@ Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522)
 | 11945190 | d1eb1e2953 | both test files with numpy's AVX-512 loops off (`INDICATOR ... = 0.350248`): `351 passed` |
 | 11945189 | d1eb1e2953 | 15 tests of the smooth form pass on the port and fail on one planted change each (stopped parcel in both precisions, vanishing fluxes, kinks, creeping extremes, covers above 1, the four enumerations, wind floor, mixed flag) |
 | 11945187 | d1eb1e2953 | contracts, parameter specs, inline coefficients, constants, private imports, strict validation, reachability, parameter collector: `8314 passed, 2 skipped` |
-| 11945188 | d1eb1e2953 | saturation, dispatch, formulas: `1 failed, 7419 passed, 2 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, two `dcmip` files of the branch's old base |
+| 11945188 | d1eb1e2953 | saturation, dispatch, formulas: `1 failed, 7419 passed, 2 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, two `dcmip` files of the branch's old base that this branch does not touch; main replaced those lines on 2026-12-24 (02d0f971c6), so the check should be green after the merge (not run) |
 | 11945349 to 11945359 | 78c47cbf06 | the whole set again after a change of one docstring sentence: the same results line by line (613 of 613, 21 of 21, 331, 20 and 351 passed, 1867 of 1867, one known failure of the formula check) |
 | 11945803 to 11945813 | 195f7d5054 | the whole set after the gradient tests also required finite outputs: 613 of 613 bitwise (eager and `jit`), 21 of 21 mutants, 30 sites, 583 and 325 of 613 as shipped, 331, 20 and 351 passed, 1867 of 1867, rule checks 8314 passed and 7419 passed with the one known failure; the added check fails on a planted NaN output (11945811) |
 | 11945118 | b74b0a89f2 | `pytest --collect-only tests/atmosphere`: 12838 tests collected, no error |
@@ -498,8 +498,8 @@ GLM on the code of commit d1eb1e2953 (`reviewC2_glm.answer.txt`): FIX for one po
 | dry top: a parcel with a weight above 0 lifted through a layer of 25 km or more can pass the pole of the saturation curve (depends on its temperature) | true, and the hard form has the same formula; out of scope, no layer below 4.5 km is that thick |
 | -500 and -999 are compared exactly | flags, stated in the docstring |
 
-Last round, on commit 195f7d5054: GLM (`reviewC3_glm.answer.txt`, the settlements above and votes T1 to T7) SHIP; codex (job 11945814, `reviewC6_codex.out`) SHIP, with two nits: "can pass" in the row above (done); the gradient tests check only
-the outputs that are returned (left: `compare_port.pairs` and the gap table both refuse a missing output).
+Last round, on commit 195f7d5054: GLM (`reviewC3_glm.answer.txt`, the settlements above and votes T1 to T7) SHIP; codex (job 11945814, `reviewC6_codex.out`) SHIP, with two nits: "can pass" in the row above, and the gradient tests now
+require the complete set of outputs too.
 
 The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 

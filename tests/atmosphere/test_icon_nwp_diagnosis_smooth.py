@@ -203,6 +203,7 @@ def _gradients(m, real, fixed, ref):
         out = cp.port_outputs(m, {**a, **fixed}, base=DEFAULT)
         return sum(jnp.nansum(v) for v in out.values()), out
     g, out = jax.grad(f, has_aux=True)(real)
+    assert out.keys() == ref.keys()
     assert [k for k, v in out.items() if not np.array_equal(np.isfinite(np.asarray(v)), np.isfinite(ref[k]))] == []
     return g
 
