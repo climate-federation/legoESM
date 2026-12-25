@@ -7,9 +7,10 @@ held out; the first that does is frozen.  1000 km because anomalies stay correla
 temperature "new place" is not fully independent.
 Codes per cell: 0 train; 1 held out; 2 buffer, within 350 km of a held-out cell: neither trained on nor scored; 3 within one
 cell of a held-out tower: hidden from training, scored as nothing; 4 permanent ice (Koppen EF) and Antarctica: not used.
-Training towers inside held-out blocks are listed: hide them when gridded data and towers are trained on together.
+Training towers inside held-out blocks and in the buffer are listed: hide both when training on gridded data and towers together.
 Detail votes (author + codex + GLM, 2026-12-25): all of the above unanimous; both reviewers corrected the author on two
-points (buffer cells are not scored as new time; training towers inside held-out blocks are listed).
+points (buffer cells are not scored as new time; training towers inside held-out blocks are listed; GLM: those in the
+buffer too).
 
 Run: make_grid_split.py [--out docs/landbench/grid_split_v1.json] [--store STORE] [--png MAP.png]
 """
@@ -110,8 +111,15 @@ def main(argv=None) -> None:
     ice = (kop == "EF") | (lat < -60)
     main_class = np.array([k[:1] for k in kop])
     seed, held_blocks, fraction = draw(block[~ice], area[~ice], main_class[~ice])
+    if sorted(fraction) != list("ABCDE"):
+        raise ValueError(f"climate classes {sorted(fraction)}, expected A-E")
     towers = pd.read_csv(DOCS / "tower_sites.csv", index_col="site")
     test = set(json.loads((DOCS / "splits_v1.json").read_text())["test_space"])
+    if test - set(towers.index):
+        raise ValueError(f"held-out towers without coordinates: {sorted(test - set(towers.index))}")
+    d = 2 * radius_km() * np.arcsin(np.linalg.norm(xyz(towers.lat, towers.lon) - xyz(lat, lon)[towers.era5_cell], axis=1) / 2)
+    if not np.allclose(d, towers.era5_km, atol=0.1):
+        raise ValueError("tower_sites.csv was made for another order of the land cells")
     out = towers.index.isin(test)
     code = codes(lat, lon, cell, ice, np.isin(block, held_blocks), towers.era5_cell.values[out])
     at = code[towers.era5_cell.values]
@@ -120,13 +128,14 @@ def main(argv=None) -> None:
          "area_fraction": {n: round(float(area[(code == i) & ~ice].sum() / area[~ice].sum()), 4) for i, n in enumerate(NAMES[:4])},
          "cells": {n: int((code == i).sum()) for i, n in enumerate(NAMES)},
          "training_towers_in_held_out_blocks": sorted(towers.index[~out & (at == HELD_OUT)]),
+         "training_towers_in_buffer": sorted(towers.index[~out & (at == BUFFER)]),
          "code_sha256": hashlib.sha256(code.tobytes()).hexdigest(), "git_sha": bt._git_sha()}
     xr.Dataset({"code": ("cell", code), "block": ("cell", block.astype(np.int16))},
                coords={"lat": ("cell", lat), "lon": ("cell", lon), "cell_index": ("cell", cell)},
                attrs={"codes": ", ".join(f"{i} {n}" for i, n in enumerate(NAMES)), "seed": seed, "git_sha": r["git_sha"]}).to_zarr(a.store, mode="w-")
     pathlib.Path(a.out).write_text(json.dumps(r, indent=1) + "\n")
-    print(json.dumps({k: v for k, v in r.items() if k not in ("held_out_blocks", "training_towers_in_held_out_blocks")}, indent=1),
-          len(held_blocks), "blocks;", len(r["training_towers_in_held_out_blocks"]), "of", int((~out).sum()), "training towers inside them")
+    print(json.dumps({k: v for k, v in r.items() if not isinstance(v, list)}, indent=1), len(held_blocks), "blocks;",
+          len(r["training_towers_in_held_out_blocks"]), "training towers inside them,", len(r["training_towers_in_buffer"]), "in the buffer, of", int((~out).sum()))
     if a.png:
         plot(a.png, code, cell, towers, out)
 
@@ -146,8 +155,9 @@ def plot(png, code, cell, towers, out) -> None:
     ax.set(xlim=(-180, 180), ylim=(-60, 84), xticks=[], yticks=[], aspect="equal")
     ax.spines[:].set_visible(False)
     area = np.cos(np.deg2rad(90 - 0.25 * (cell // 1440))) * (code != ICE)
-    f = [100 * area[code == i].sum() / area.sum() for i in range(3)]
-    for c, t in ((colors[0], f"training ({f[0]:.0f} % of ice-free land)"), (colors[1], f"held out, all years ({f[1]:.0f} %)"), (colors[2], f"buffer, not used ({f[2]:.0f} %)")):
+    f = [100 * area[code == i].sum() / area.sum() for i in range(4)]
+    for c, t in ((colors[0], f"training ({f[0]:.0f} % of ice-free land)"), (colors[1], f"held out, all years ({f[1]:.0f} %)"), (colors[2], f"buffer, not used ({f[2]:.0f} %)"),
+                 (colors[3], f"around held-out towers, not used ({f[3]:.1f} %)")):
         ax.plot([], [], "s", ms=11, color=c, label=t)
     ax.plot([], [], "o", ms=6, color="#191919", label="held-out tower")
     ax.legend(loc="lower left", frameon=False, labelcolor="#191919")

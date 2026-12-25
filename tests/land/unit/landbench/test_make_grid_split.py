@@ -9,7 +9,6 @@ import make_grid_split as mg  # noqa: E402
 
 LAT, LON = (a.ravel() for a in np.meshgrid(90 - np.arange(0.5, 180), np.arange(0.5, 360), indexing="ij"))
 AREA = np.cos(np.deg2rad(LAT))
-KM = 111.19  # per degree of latitude
 
 
 def test_blocks_are_contiguous_and_of_equal_area():
@@ -36,7 +35,7 @@ def test_draw_is_reproducible_and_keeps_the_bands():
         mg.draw(b[b < 30], AREA[b < 30], np.where(b[b < 30] == 3, "A", ""))
 
 
-def test_codes(monkeypatch):
+def test_codes():
     lat, lon = (a.ravel() for a in np.meshgrid(np.arange(20, -20.1, -0.25), np.arange(0, 360, 0.25), indexing="ij"))
     cell = np.arange(280 * 1440, 280 * 1440 + len(lat))  # row 280 is 20 N
     held = (np.abs(lat) <= 5) & ((lon >= 355) | (lon < 5))
