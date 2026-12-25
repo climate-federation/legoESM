@@ -177,8 +177,8 @@ def cmd_trace(lib, src, out):
                   not (t["start"][..., 0] == 1).any(), "diameters follow from the traced end": same(d, ref),
                   f"fall speed and vapour difference of {nk} traced steps recomputed by ICON's routines": ok_kernel}
         end = dict(top=(t["end"][..., 3] < a["pres"][:, :1]) & (n > 0), water=np.abs(t["end"][..., 1] - 1) < 1e-3, below_ground=t["end"][..., 2] <= 0, melt=melt)
-        print(f"RESULT trace {name}: " + "; ".join(f"{k}: {'BITWISE' if v else 'NO'}" for k, v in checks.items())
-              + f"; steps per embryo {n[n > 0].min()} to {n.max()}; ends " + ", ".join(f"{k} {int(v.sum())}" for k, v in end.items()))
+        print(f"RESULT trace {name}: " + "; ".join(f"{k}: {'yes' if v else 'NO'}" for k, v in checks.items())
+              + f" -> {'BITWISE' if all(checks.values()) else 'NOT BITWISE'}; steps per embryo {n[n > 0].min()} to {n.max()}; ends " + ", ".join(f"{k} {int(v.sum())}" for k, v in end.items()))
         bad |= not all(checks.values())
         np.savez_compressed(out / f"trace_{name}.npz", out_col=t["col"], out_start=t["start"], out_end=t["end"], out_nstep=n,
                             out_step_columns=np.array(cols), out_step=t["step"][cols][:, :, :nmax])
