@@ -360,7 +360,12 @@ def plant(name):
     if old not in src or old == new:
         raise SystemExit(f"{name}: the text to change is not in {fn}")
     exec(compile("from __future__ import annotations\n" + src.replace(old, new), f"<mutant {name}>", "exec"), space)
-    return lambda: space.update({fn: keep})
+    jax.clear_caches()                                       # else a jitted function that calls fn keeps the unchanged program
+
+    def undo():
+        space.update({fn: keep})
+        jax.clear_caches()
+    return undo
 
 
 def run_mutants(bank):

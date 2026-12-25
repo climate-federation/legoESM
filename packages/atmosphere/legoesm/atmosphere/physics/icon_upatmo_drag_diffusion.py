@@ -14,7 +14,7 @@ ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``:
   :func:`icon_exner_tendency`; ``nwp_upatmo_update`` (:1439): :func:`icon_vapour_update`.
 
 HARD FORM ONLY: ICON's branches, arithmetic and evaluation order.  The smooth default of CLAUDE.md RULE 5 is not there
-yet, and nothing is wired.  Bitwise equal to the compiled routines on the 290 banked arrays
+yet, and nothing is wired.  Bitwise equal to the compiled routines on the 295 banked arrays
 (``.physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/RULES.md``) in float64 when ``exp``, ``log``, ``sin``,
 ``tan`` and ``atan`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  With
 XLA's own functions and default flags the largest differences in the bank's ``*_columns`` cases, relative to the largest
@@ -22,7 +22,8 @@ value of the column, are 2e-14 (ion drag), 1.3e-12 (diffusion of temperature), 4
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; half levels ``(..., nlev + 1)``; ``latitude`` ``(...)`` in
 radians.  Pressure in Pa, molar mass in g/mol, humidity and gases in kg/kg, geopotential above ground in m2/s2.
-Tendencies are positive for a gain: m/s2, K/s, 1/s.  Level ranges are ICON's: static numbers from 1, both ends included.
+Tendencies are positive for a gain: m/s2, K/s, 1/s.  Level ranges are ICON's: static numbers from 1, both ends included,
+moved into the grid by the three kernels; the interface functions raise where ICON's loops would leave the arrays.
 
 ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires this:
 
@@ -288,6 +289,7 @@ def icon_upatmo_gravity(deep_atmosphere_factor):
 def icon_shortwave_efficiency(height, *, chemical_heating=True, config: IconUpatmoDragConfig = IconUpatmoDragConfig()):
     """Factor on the standard short-wave heating (setup:187-194, :227-240): 1 below 70 km, falling linearly to
     ``shortwave_efficiency_min`` at 80 km, where chemical heating takes over; 1 everywhere without chemical heating (static)."""
+    validate_config(config)
     if not chemical_heating:
         return jnp.ones_like(height)
     ramp = fmin_gf10(1.0, fmax_gf10(0.0, 1.0 / (_CHEMICAL_HEAT_TOP - _CHEMICAL_HEAT_BASE) * (height - _CHEMICAL_HEAT_BASE)))

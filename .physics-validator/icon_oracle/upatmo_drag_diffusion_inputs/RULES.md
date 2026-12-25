@@ -92,6 +92,7 @@ Note ICON's names: `pvom` is du/dt, `pvol` is dv/dt.
 | `fric_columns`, `fric_edges`, `fric_klev2`, `fric_klev1` | 3 each | heat-diffusion option absent, off, on |
 | `fric_options` | 21 | the ten ranges, with and without the option |
 | `air_columns` | 9 | `kstart_moist` absent, -3, 0, 1, 20, 44, 45, 99; cloud water and ice also above that level, where ICON ignores them; humidity up to 0.97 |
+| `gas_signed_zero`, `qv_update_signed_zero` | 1 each | added in stage B, review round B1: layers without mass and negative N2, so that amounts of -0 appear, also in the first layer; humidity and tendency of -0, where the clip decision `mv < -dmv` meets equality |
 | `gas_columns`, `gas_klev1` | 2, 1 | six gases; sums above 1 (negative N2), N2 exactly 0, N2 only, layers without mass; the N2 input slot is noise ICON must overwrite |
 | `setup_ramp` | 3 | 70 and 80 km with both neighbouring doubles, inside, below, above; chemical heating on and off; shallow and deep gravity |
 | `merge` | 8 | twelve random tendency fields over five decades, some cancelling; each group on or off, different level ranges |
@@ -102,19 +103,19 @@ Note ICON's names: `pvom` is du/dt, `pvol` is dv/dt.
 The columns are synthetic air (hydrostatic, 0.032 Pa at 100 km, half of them with deep-atmosphere gravity), not a climatology. Random inputs are rounded to 7
 digits; edge values are exact; the banked inputs are what counts.
 
-Size: 27 files in `fixtures/`, 1.12 MB banked in total, 138 compiled calls (the constants and the composed step count as one each).
+Size: 29 files in `fixtures/`, 1.12 MB banked in total, 140 compiled calls (the constants and the composed step count as one each).
 
 ## Controls
 
-Job 11942670, commit d5add95f18, node g161; log `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/oracle_11942670.log`,
+Job 11943248, commit d204707448; log `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/oracle_11943248.log`,
 last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condition.
 
 | control | decisive log line |
 |---|---|
-| coverage build | `compare fix_oracle vs fix_cov: 100/100 output arrays bitwise equal -> BITWISE` |
-| `init` build: local variables preset (signalling NaN, -99999, .TRUE.), array bounds checked | `compare fix_oracle vs fix_init: 100/100 ... -> BITWISE`: these presets show no banked result that depends on an unset variable |
-| `r8` build: `-fdefault-real-8` | `compare fix_oracle vs fix_r8: 100/100 ... -> BITWISE`; the two libraries have the same hash (`224c8d73ef00e208`): there is no single-precision literal in the compiled code |
-| committed bank | `compare fix_oracle vs fixtures: 100/100 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 5 banked listings differ` |
+| coverage build | `compare fix_oracle vs fix_cov: 106/106 output arrays bitwise equal -> BITWISE` |
+| `init` build: local variables preset (signalling NaN, -99999, .TRUE.), array bounds checked | `compare fix_oracle vs fix_init: 106/106 ... -> BITWISE`: these presets show no banked result that depends on an unset variable |
+| `r8` build: `-fdefault-real-8` | `compare fix_oracle vs fix_r8: 106/106 ... -> BITWISE`; the two libraries have the same hash (`224c8d73ef00e208`): there is no single-precision literal in the compiled code |
+| committed bank | `compare fix_oracle vs fixtures: 106/106 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 5 banked listings differ` |
 | one changed bit; a truncated coverage listing | `control: the comparison sees one changed bit in one cell`; `control: a truncated gcov file is rejected` |
 | each real input times 1 + 1e-6, pairs of inputs swapped, `kstart_moist`, ice dropped | `sensitivity: 79 of 79 changes are visible -> ALL SEEN; the N2 input slot is not read` |
 | level and column ranges | `options: 23 calls with a level or column range equal ICON on the cut-out sub-array` (bitwise; calls without a restriction are compared too, but not counted) |
@@ -123,7 +124,7 @@ last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condi
 | repeated call | `iondrag_columns: first call vs repeated as the last call: BITWISE` |
 | a failed gate stops the job | seen for real in job 11942482: `GATE FAILED: facts`, last line `ORACLE_JOB_FAILED` |
 
-The bank was made by job 11942656 (`FIRST_BANK=1`, commit 3210f12949). An edit of a harness file needs a new bank, because the manifest holds their hashes.
+The bank was made by job 11942656 (`FIRST_BANK=1`, commit 3210f12949) and again, with the two signed-zero cases, by job 11943247 (48b0a5a102); the files of the other 26 cases are byte for byte the same. An edit of a harness file needs a new bank, because the manifest holds their hashes.
 
 Plausibility (medians over the synthetic columns, 300 s, `banked/facts.txt`): ion drag 0.015 m/s/day between 80 and 120 km, 280 between 120 and 160 km, 1850 above 250 km, with 0.0003, 35
 and 220 K/day of Joule heating; molecular diffusion changes the temperature by 1.6 K/day between 1e-3 and 0.1 Pa and by 1700 K/day between 1e-5 and 1e-3 Pa, friction by 0.2 and 120 K/day.
@@ -138,7 +139,7 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
 - **F2 The Lorentz term is only usable high up.** It is 0/0 where the geopotential is exactly 55 km times gravity (all 27 values of each tendency are NaN),
   negligible between 30 and 80 km, and its coefficient grows by orders of magnitude per kilometre below that (7e-4 1/s at 26 km, 9e-3 1/s at 25 km from the formula, normal activity),
   so the implicit step takes most of the wind away: the median wind tendency on the synthetic columns is 2300 m/s/day between 20 and 30 km and 3200 m/s/day below. ICON's default start height is 80 km; the namelist allows a lower one.
-- **F3 Humidity enters the Joule heating twice.** `iondrag:229` divides by `(1 + vtmpc2 q) cp`, but the caller passes `cp = cpd + (cpv - cpd) q`
+- **F3 Humidity enters the Joule heating twice.** `iondrag:231` divides by `(1 + vtmpc2 q) cp`, but the caller passes `cp = cpd + (cpv - cpd) q`
   (interface:423, diag:325), which is already `cpd (1 + vtmpc2 q)`. At the humidity of these heights this is nothing (0.0009 % at q = 1e-5).
 - **F4 `fric_heat` with the heat-diffusion option uses the wind for the temperature at the lowest level** (`fric:146`, compare :141), and the option's unit is wrong: it
   adds K^2 where the frictional part has m^2/s^2. Off by default (`mo_upatmo_nml.f90:417`). Ported as it is.
@@ -203,8 +204,8 @@ Switches on traced state, for stage C:
 | `tests/atmosphere/test_icon_upatmo_drag_diffusion_oracle.py` | runs both and pins the number of arrays and left-out calls of every case; pivots, options, level ranges, tracer structures, leading dimensions, dtype |
 
 Differences of interface, none of them arithmetic (votes B3 to B5, B8 to B13):
-- options are strings in `IconUpatmoDragConfig` with ICON's namelist defaults (normal activity, isochoric coupling, no heat from conduction). An unknown one raises ValueError in every function that reads the
-  configuration's strings, also for an empty level range; ICON returns zeros and an error code, or no error if the range is empty;
+- options are strings in `IconUpatmoDragConfig` with ICON's namelist defaults (normal activity, isochoric coupling, no heat from conduction). An unknown one raises ValueError in every function that takes the
+  configuration, also for an empty level range; ICON returns zeros and an error code, or no error if the range is empty;
 - level ranges of the three kernels are ICON's: static integers from 1, both included, moved into the grid, so F1 stays. The loops of the interface are not clamped in ICON: a range with first > last does nothing,
   a level outside the grid raises ValueError (Fortran would leave the array);
 - the column range is not ported. Where a loop of the interface leaves a level alone, the Exner tendency of the port is 0 and the humidity is unchanged;
@@ -235,9 +236,9 @@ Spans are in the T table above. "Caught" = planted changes of `compare_port.py -
 | T14 | group ranges are static | running sum in ICON's order | `sum: order of two terms`, both `level range ... ignored` | - |
 | T15 | | `lax.scan` adding the change first, then subtracting the clipped part | `vapour: sum of the clipped changes`, `clipped part not in the column sum`, `product order` | - |
 | T16 | range known when the function is traced | slices; 0 outside | the four `levels` and `loop` changes, F1 among them | a range that depends on traced data |
-| T17 (new) | columns are added level by level from the top | `lax.scan`, not `jnp.cumsum` | `gas: jnp.cumsum` (1266 of 6480 values differ, by at most 1.4e-15) | - |
+| T17 (new) | the first layer is copied, the others are added level by level (diag:552-561) | `lax.scan` that starts from the first layer, not from 0, and not `jnp.cumsum` | `gas: jnp.cumsum` (1266 of 6480 values differ, by at most 1.4e-15), `gas: sum from 0 instead of the first layer` (a first amount of -0 would become +0) | - |
 
-An equal sign in the clip (`mv <= -dmv` for `mv < -dmv`) changes nothing: at equality the clipped change is the change itself. So no result can tell the two apart, and it is not among the planted changes.
+An equal sign in the clip (`mv <= -dmv` for `mv < -dmv`) changes no number: at equality the clipped change is the change itself. Only the sign of a zero tells the two apart (`vapour: clip at equality`, case `qv_update_signed_zero`).
 
 ### Evidence
 
@@ -250,7 +251,7 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffu
 | 11943104 (e23ce04612) | the test file | `35 passed` |
 | 11943106 (e23ce04612) | the rule checks of the porting brief | `3 failed, 15684 passed`: physics contract and parameter spec of the new module (both come in stage C, vote B20), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
 
-The 290 arrays: 3 of constants, 78 of ion drag, 96 of diffusion, 33 of friction, 18 + 12 + 9 of the inputs, 8 + 9 + 8 of the interface, 16 of the composed step. The 5 refused calls are 4 with an invalid activity and the Exner call
+The 295 arrays: 3 of constants, 78 of ion drag, 96 of diffusion, 33 of friction, 18 + 16 + 9 of the inputs, 8 + 9 + 9 of the interface, 16 of the composed step. The 5 refused calls are 4 with an invalid activity and the Exner call
 without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which ICON stops at a vanishing pivot (vote A15).
 
 ### The port as shipped
@@ -319,12 +320,12 @@ Stage B, 2026-12-24, asked with the facts before the port was committed, Claude 
 | B9 tracers as a pytree (A), or a trailing axis (B) | A | A | A | A |
 | B10 named result (A), or tuples (B) | A | A | A | A |
 | B11 one function per gas, N2 separately (A), or six gases in one array (B) | A | A | A | A |
-| B12 molar-mass field, initial long-wave factor and clip flag not ported (A), or returned (B) | A | A | A, but keep a way to test the clip test | A; an equal sign there changes no result, see above |
+| B12 molar-mass field, initial long-wave factor and clip flag not ported (A), or returned (B) | A | A | A, but keep a way to test the clip test | A; an equal sign there changes only the sign of a zero, see above |
 | B13 one function for the sum with a range per group, None = off; Exner without inputs raises (A), or other (B) | A | A | A | A |
 | B14 names and places of the five constants, the private copy in `icon_aes_graupel.py` left alone (A), or other (B) | A | A | A | A |
 | B15 `jnp.cumsum` if bitwise at 45 levels, else a small scan in the module (A), or promote an existing helper (B) | A | A | A, the scan in any case | A: not bitwise (job 11943050), so the scan |
 | B16 no tolerance; exceptions: NaN by place at 55 km, the calls with an error return, invalid activity raises (A), or other (B) | A | A | A | A |
-| B17 the proposed planted changes (A), or more (B) | A | B | B | B: all additions of both, 62 in total |
+| B17 the proposed planted changes (A), or more (B) | A | B | B | B: all additions of both, 62 in total, 64 after the review |
 | B18 file names (A) | A | A | A | A |
 | B19 print the port as shipped in float64 and float32 (A) | A | A | A | A |
 | B20 table flags ported, oracle_match, tested true, differentiable false; contract and spec in stage C (A), or contract and spec now (B) | A | A, name the two red checks | B | A |
@@ -333,6 +334,19 @@ Open question B21, "what would let a wrong port pass": codex: skipped calls, mis
 `chain` uses the port's own results. GLM: option combinations that are not in the bank (all three couplings, the conduction option and nine level ranges are) and what hides behind the left-out calls.
 Facts the voters disputed: GLM's "zlb > 0, so the diagonal is below 1" overlooks that `zhh = 1 / (p(k-1) - p(k))` is negative (vdfmol:176); `test_every_pivot_of_the_diffusion_is_at_least_one` measures the pivots.
 codex is right that positive viscosity alone is not enough: the docstring names all conditions. GLM's "vdf_mol reads outside its arrays for the range 1 to 0" overlooks the return in vdfmol:146. GLM's doubt about amno: the literal is ICON's (`mo_physical_constants.f90:60`).
+
+Stage B, choices met while building, asked together with review round B1, Claude / GLM / codex (job 11943203).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 running sum by `lax.scan` in the module (A), or `jnp.cumsum` and a tolerance (B) | A | A | A | A |
+| C2 test numbers: seed 0, leading dimensions against flat arrays to 1e-12 relative, time limit 1500 s, pivots on the 24 banked diffusion columns for steps of 60, 1800 and 1e5 s (A), or other (B) | A | A | A, pivots in the solver's order, check that they are finite | A, with that |
+| C3 unknown options refused by every function that takes the configuration (A), or only where an option is used (B) | A | A | A | A |
+| C4 fixed constants, not fields: vapour floor, 70 and 80 km, the ion-drag table (A), or some as fields (B) | A | A | A | A |
+| C5 dtype of the inputs; single precision documented, not guarded (A), or a guard now (B) | A | A | A | A |
+| C6 Exner tendency 0 outside its level range (A), or NaN (B) | A | A | A | A |
+| C7 no clip flag; the equal sign named in this file (A), or the flag after all (B) | A | A | A, and plant the case with zeros | A, with that |
+| C8 `--measure` reports finite cells and counts the others (A), or other (B) | A | A | A | A |
 
 ## Review record
 
@@ -366,6 +380,28 @@ Both reviewers worked out F7 themselves and find ICON's direction reversed for a
 | GLM RISK | the conservation check stops the job for any field whose column has no tendency, also a legitimate one (constant tracer) | kept on purpose: the inputs are fixed, and a column without a tendency proves nothing |
 | GLM NIT | the 23 counted cut-out comparisons hold empty ranges, and miss ranges in `jcs` only | refuted: `check_cut` returns 0 before the comparison when no cell is inside, and compares the number of columns `jce - jcs + 1` |
 | GLM NIT | the bank cannot have shrunk with one more call | refuted by the file sizes: `gas_columns.npz` went from 296958 to 289291 bytes, the cells that are 0 now compress better |
+
+### Stage B
+
+**Round B1**, commit e6d2d52d3b, 2026-12-24. codex (job 11943203): FIX. GLM: SHIP. Both compared the port with the Fortran term by term and found no wrong sign, order, index or constant but the first line below.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | the running sum of the gas amounts starts from 0, ICON copies the first layer: a first amount of -0 becomes +0 | confirmed by the compiled code (new case `gas_signed_zero`), fixed |
+| codex RISK | the pivot test computes `(a c) / pivot`, the solver `a (c / pivot)`; Python's `min` can pass over a NaN | fixed, and the pivots must be finite |
+| codex RISK | the comparison sets every option itself, so wrong defaults would pass | test of the defaults against the lines of ICON's namelist |
+| codex RISK | `icon_exner_tendency` divided on all levels and cut afterwards: a zero temperature outside the range gives NaN gradients | fixed: the inputs are cut first; with a gradient test |
+| codex NIT | F6 is not "twice" for a column below the floor | docstring corrected |
+| codex NIT | name of the factor 10, cv/cp missing in a docstring, `iondrag:229` for :231, "every call" in the test header | corrected |
+| codex NIT | an equal sign in the clip shows in the sign of a zero | text corrected, case `qv_update_signed_zero` and a planted change added |
+| GLM RISK | `icon_shortwave_efficiency` takes the configuration but does not check it | fixed, tested |
+| GLM RISK | the factor of the entropic coupling, the conduction option, `kstart_moist`, the clip and level ranges may not be in the bank | refuted: all are (table of fixtures; the three factors are banked as compiled in `constants`) |
+| GLM RISK | comparing finite cells only hides a wrong NaN | refuted: the comparison looks at every cell and the place of every NaN; only `--measure`, which gives no verdict, counts them apart |
+| GLM RISK | the tests do not run the path with glibc | refuted: they run `compare_port.py` in a subprocess |
+| GLM NIT | the solver adds 1.2e-38 to the first pivot, ICON does not | named under rule T6 |
+| GLM NIT | the port is stricter than ICON for levels outside the arrays | added to the docstring |
+| GLM NIT | the clip flag is dropped | votes B12, C7 |
+| own | the control of the running sum was not seen at first: `jax.jit` kept the compiled, unchanged program of the function that calls it (job 11943249) | `plant` clears JAX's caches |
 
 ## HANDOFF
 

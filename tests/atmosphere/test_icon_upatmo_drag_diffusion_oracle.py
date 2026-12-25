@@ -179,6 +179,7 @@ def test_unknown_options_and_levels_raise():
         cfg = up.IconUpatmoDragConfig(**cfg)
         for call in (lambda: up.icon_ion_drag(*ion, config=cfg), lambda: up.icon_friction_heating(*fri, config=cfg),
                      lambda: up.icon_exner_tendency(a["t"], a["t"], a["q"], a["t"], config=cfg),
+                     lambda: up.icon_shortwave_efficiency(a["zz"], chemical_heating=False, config=cfg),
                      lambda: up.icon_ion_drag(*ion, start_level=5, end_level=2, config=cfg)):
             with pytest.raises(ValueError, match="IconUpatmoDragConfig"):
                 call()
