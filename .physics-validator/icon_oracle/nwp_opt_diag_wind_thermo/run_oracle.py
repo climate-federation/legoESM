@@ -5,6 +5,7 @@
     python run_oracle.py compare <dirA> <dirB> [r8]                    # bitwise, every array of every case
     python run_oracle.py selftest <dir_oracle> <dir_r8>                # planted differences: every gate can fail
     python run_oracle.py uncovered <extract_manifest> <x.gcov>...      # unexecuted lines, never-taken branches
+    python run_oracle.py minmax <extract_manifest> <x.f90> <objdump>   # operand order of every MAX / MIN
 
 Each case is one <case>.npz: inputs ``in_*`` (one row per column, level index 0 = model top), settings ``set_*``, ICON
 outputs ``out_*``.  Level, column and parent numbers are ICON's own 1-based ones.  Every case runs in two layouts (vote
@@ -446,6 +447,72 @@ def uncovered(manifest, gcovs):
     return True
 
 
+# ------------------------------------------------------------------ MAX / MIN operand order
+def origin(code, i, reg, depth=0):
+    """Where the value of an SSE register comes from, reading backwards from instruction ``i`` of -O0 code."""
+    for j in range(i - 1, max(i - 60, -1), -1):
+        op, _, rest = code[j].partition(" ")
+        rest = rest.strip()
+        src, _, dst = rest.rpartition(",")
+        if dst != reg or op.startswith(("ucomi", "comi")):
+            continue
+        if op == "pxor":
+            return "0.0"
+        if op == "movapd":
+            return origin(code, j, src, depth)
+        if op == "movsd" and re.fullmatch(r"-0x[0-9a-f]+\(%rbp\)", src):       # a local variable or a temporary
+            for k in range(j - 1, max(j - 60, -1), -1):
+                if re.fullmatch(rf"movsd\s+(%xmm\d+),{re.escape(src)}", code[k]) and depth < 3:
+                    return f"local {src} = {origin(code, k, code[k].split()[1].split(',')[0], depth + 1)}"
+            return f"local {src}"
+        if op == "movsd" and "(%rip)" in src:
+            return "constant"
+        if op == "movsd":
+            base = src.strip("()").split(",")[0]
+            for k in range(j - 1, max(j - 12, -1), -1):
+                if code[k].endswith("," + base):
+                    last = code[k]
+                    return f"argument by reference {last.split()[1].split(',')[0]}" if last.startswith("mov ") else "array element"
+            return "memory"
+        if op in ("maxsd", "minsd", "addsd", "subsd", "mulsd", "divsd", "cvtss2sd", "cvtsi2sd"):
+            return f"{op} {src}"
+        return op
+    return "?"
+
+
+def minmax(manifest, source, objdump):
+    """One line per maxsd / minsd: ICON line, (p, q) with MAX = p > q ? p : q and MIN = p < q ? p : q, statement text."""
+    icon_line = {m[0]: int(m[1]) for m in re.findall(r"routine (\w+) line (\d+)", pathlib.Path(manifest).read_text())}
+    text = pathlib.Path(source).read_text().splitlines()
+    start = re.compile(r"\s*(?:ELEMENTAL\s+)?(?:SUBROUTINE|FUNCTION)\s+(\w+)\s*\(", re.I)
+    shift = {m[1]: icon_line[m[1]] - i for i, l in enumerate(text, 1) for m in [start.match(l)] if m}
+    code, where, fn, line, n = [], [], "?", 0, 0
+    for l in pathlib.Path(objdump).read_text().splitlines():
+        m = re.match(r"[0-9a-f]+ <.*_MOD_(\w+)>:", l)
+        if m:
+            fn = m[1]
+        m = re.match(r"\S+\.f90:(\d+)", l)
+        if m:
+            line = int(m[1])
+        m = re.match(r"\s+[0-9a-f]+:\t(?!\s*R_X86)(.*)$", l)
+        if m:
+            code.append(re.sub(r"\s+", " ", m[1].split("#")[0]).strip())
+            where.append((fn, line))
+    print("# MAX(a,b) and MIN(a,b) of gfortran 10.2 -O0: MAX = p > q ? p : q, MIN = p < q ? p : q (AT&T maxsd q,p).")
+    names = {k.lower(): k for k in shift}
+    for i, c in enumerate(code):
+        op, _, rest = c.partition(" ")
+        if op not in ("maxsd", "minsd"):
+            continue
+        n += 1
+        q, p = rest.split(",")
+        fn, line = where[i]
+        print(f"{fn}:{line + shift[names[fn]]} {op[:3].upper()} p = {origin(code, i, p)} | q = {origin(code, i, q)} | {text[line - 1].strip()[:110]}")
+    print(f"# {n} sites")
+    gate(n > 0, "MAX / MIN sites found")
+    return True
+
+
 def main(mode, *args):
     r8 = bool(args) and args[-1] == "r8"
     args = args[:-1] if r8 else args
@@ -459,6 +526,8 @@ def main(mode, *args):
         return selftest(*args)
     if mode == "uncovered":
         return uncovered(args[0], args[1:])
+    if mode == "minmax":
+        return minmax(*args)
     raise SystemExit(f"unknown mode {mode!r}")
 
 

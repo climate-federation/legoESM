@@ -68,7 +68,7 @@ shared/mo_impl_constants.f90 configure_model/mo_nwp_tuning_config.f90"
 
 build() {  # build <name> <flags> [<suffix of the extracted files>]
   local name=$1 flags=$2 x=${3:-} O=$OUT/build/$1
-  rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
+  rm -rf "$O"; mkdir -p "$O/mod" "$O/mod_g" "$O/obj"
   $CMAKE -S "$FS" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$flags" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
@@ -131,15 +131,21 @@ echo "library calls: $(objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/opt
   /R_X86_64_PLT32/ {f=$NF; sub(/-0x4$/,"",f); if (f ~ /^(pow|exp|log|log10|sin|asin|sqrt|__powidf2|_gfortran_pow.*)$/) n[fn " " f]++}
   END {for (k in n) print k "x" n[k]}' | sort | paste -sd';')"
 
-# MAX/MIN operand order: every maxsd/minsd of the oracle object with the 24 preceding instructions
-{ echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 24 instructions."
-  echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
-  objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/opt_diag_x.o" | awk '
-      /^[0-9a-f]+ <.*>:$/ {fn=$2}
-      {buf[NR]=$0}
-      /maxsd|minsd/ {print "== " fn; for (i=NR-24; i<=NR; i++) print buf[i]}'
-} > "$OUT/minmax_sites.txt"
-echo "minmax sites: $(grep '^==' "$OUT/minmax_sites.txt" | sort | uniq -c | awk '{print $3 "x" $1}' | paste -sd' ')"
+# MAX/MIN operand order, read from the same code compiled with line numbers (-g changes no instruction: checked)
+O=$OUT/build/oracle
+: > "$OUT/minmax_sites.txt"
+for f in opt_diag_x mo_util_phys; do
+  (cd "$O/obj" && $FC $FLAGS -g -fPIC -cpp -ffree-line-length-none -J"$O/mod_g" -I"$O/mod" -I"$O/fs/src/mod" -c "$OUT/extract/$f.f90" -o "$O/$f.g.o") || fail "-g build of $f"
+  if cmp <(objdump -d --no-show-raw-insn "$O/obj/$f.o" | tail -n +4) <(objdump -d --no-show-raw-insn "$O/$f.g.o" | tail -n +4); then
+    objdump -dl --no-show-raw-insn "$O/$f.g.o" > "$O/$f.objdump"
+    if grep -qE 'maxsd|minsd' "$O/$f.objdump"; then
+      $PY "$PV/run_oracle.py" minmax "$OUT/extract_manifest.txt" "$OUT/extract/$f.f90" "$O/$f.objdump" >> "$OUT/minmax_sites.txt" || fail "minmax $f"
+    fi
+  else
+    fail "-g changes the code of $f"
+  fi
+done
+cat "$OUT/minmax_sites.txt"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"
   for d in fortran-support iconmath; do echo "$d $(git -C "$EXT/$d" rev-parse HEAD)"; done
