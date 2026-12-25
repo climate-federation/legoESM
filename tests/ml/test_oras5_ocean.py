@@ -902,7 +902,8 @@ def _checked_toy(bad_draws, extra):
     T_params = lambda raw: TrainableOceanParams(raw=raw, specs=tuple(LATLON_DYNAMICS_TRAINABLE))
     p = T_params(jnp.zeros(8))
     g0 = jnp.asarray([5e-3, 5e-8, -2e-4, 3e-3, -1.5e-3, 5e-4, 4e-3, -2e-3])
-    loss = lambda q, x: 1.0 + g0 @ q.raw + 0.05 * q.raw @ q.raw
+    # each noise draw has its own loss level, so comparing two different draws cannot agree
+    loss = lambda q, x: 1.0 + 1e-3 * (x["key"][1] % 97) + g0 @ q.raw + 0.05 * q.raw @ q.raw
     keys = []
 
     def vg(q, x):
@@ -914,13 +915,14 @@ def _checked_toy(bad_draws, extra):
 
 @pytest.mark.parametrize("extra", [
     [0, 0, 0, -2.1, -19.9, 7.9, 0, 0],               # an exploded adjoint
-    [0, 0, 0, 0, 0, 1.5e-3, 0, 0],                   # only the weakest mixing parameter is wrong
+    [0, 0, 0, 0, 0, 5e-4, 0, 0],                     # only the weakest mixing parameter, twice too large
     [np.nan] * 8])
 def test_checked_gradient_redraws_the_noise_until_a_finite_difference_agrees(extra):
     p, g0, loss, vg, keys, x = _checked_toy(1, extra)
     (l0, _), g = T.checked_gradient(vg, loss, p, x)
     np.testing.assert_array_equal(np.asarray(g.raw), np.asarray(g0))
-    assert len(keys) == 2 and keys[0] != keys[1] and keys[0] == tuple(np.asarray(x["key"])) and float(l0) == 1.0
+    assert len(keys) == 2 and keys[0] != keys[1] and keys[0] == tuple(np.asarray(x["key"]))
+    assert float(l0) == float(loss(p, {"key": jnp.asarray(keys[1], jnp.uint32)}))
 
 
 def test_checked_gradient_accepts_a_correct_gradient_at_once():
@@ -937,13 +939,22 @@ def test_no_update_from_a_sample_without_a_confirmed_gradient():
     assert len(keys) == T.GRADIENT_CHECK["draws"] == len(set(keys))
     opt = optax.adam(0.05)
     seen = []
-    q, e, _ = T.run_epochs(lambda a, b: (1.0, None), p, p, opt, opt.init(p), [x], range(1), 0, 0.99,
-                           on_epoch=lambda ep, mean, *r: seen.append(mean))
-    assert seen == [1.0]
-    np.testing.assert_array_equal(np.asarray(q.raw), np.asarray(p.raw))
-    np.testing.assert_array_equal(np.asarray(e.raw), np.asarray(p.raw))
+    good, none = type(p)(raw=jnp.ones(8), specs=p.specs), None
+    step = lambda grads: T.run_epochs(lambda a, b: (1.0, grads[b["i"]]), p, p, opt, opt.init(p),
+                                      [{"i": 0}, {"i": 1}], range(1), 0, 0.99,
+                                      on_epoch=lambda ep, mean, *r: seen.append(mean))[0]
+    both, one = step([good, none]), T.run_epochs(lambda a, b: (1.0, good), p, p, opt, opt.init(p), [x],
+                                                 range(1), 0, 0.99)[0]
+    assert seen == [1.0]                              # the skipped sample's loss is still reported
+    np.testing.assert_array_equal(np.asarray(both.raw), np.asarray(one.raw))    # one update, not two
+    with pytest.raises(SystemExit, match="no sample gave a confirmed gradient"):
+        step([none, none])
+    gate = lambda **k: T.energy_access_gate(
+        lambda a, b: ((1.0, {"finite": {}}), good if b["i"] else none), p, [{"i": 0, "key": x["key"]},
+        {"i": 1, "key": x["key"]}], list("abcdefgh"), 35, 0, **k)
     with pytest.raises(SystemExit, match="finite difference confirms"):
-        T.energy_access_gate(lambda a, b: ((1.0, {"finite": {}}), None), p, [x], list("abcdefgh"), 35, 0)
+        gate()
+    assert gate(resumed=True)[1] == dict.fromkeys("abcdefgh", 1.0)    # a resumed run goes on
 
 
 def test_energy_access_gate_all_samples_nonzero_and_first_update_cache():

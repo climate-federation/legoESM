@@ -607,7 +607,7 @@ def state_finiteness(state):
             if hasattr(leaf, "dtype")}
 
 
-GRADIENT_CHECK = {"eps": 1e-4, "tol": 0.05, "draws": 3}
+GRADIENT_CHECK = {"eps": 1e-4, "draws": 3}   # agreement: fd_agrees
 
 
 def checked_gradient(vg, loss_fn, params, sample, label=""):
@@ -617,10 +617,11 @@ def checked_gradient(vg, loss_fn, params, sample, label=""):
     trainings, K_v and A_v up to 1e4 times too large.  (Likely the boundary-layer scheme in a shallow
     well-mixed column, as diagnosed for one start date on 2026-12-12; not repaired.)
     Every parameter is stepped by ``eps`` along the sign of its gradient, so the loss must rise by
-    ``eps * sum|g|`` and an error in a weak parameter counts as much as one in a strong one.  On
-    disagreement the initial noise is redrawn; the gradient is None once every draw is rejected."""
+    ``eps * sum|g|``.  An error below 2 % of ``sum|g|`` passes, which can still be large relative to
+    a weak parameter's own gradient (K_v, B_h).  On disagreement the initial noise is redrawn; the
+    gradient is None once every draw is rejected."""
     import equinox as eqx
-    eps, tol, draws = (GRADIENT_CHECK[k] for k in ("eps", "tol", "draws"))
+    eps, draws = GRADIENT_CHECK["eps"], GRADIENT_CHECK["draws"]
     for draw in range(draws):
         x = sample if draw == 0 else dict(sample, key=jax.random.fold_in(sample["key"], 1000 + draw))
         (loss, aux), g = vg(params, x)
@@ -631,7 +632,7 @@ def checked_gradient(vg, loss_fn, params, sample, label=""):
         if np.isfinite(expected):
             stepped = eqx.tree_at(lambda q: q.raw, params, params.raw + eps * np.sign(raw))
             slope = (float(loss_fn(stepped, x)) - float(loss)) / eps
-        ok = abs(slope - expected) <= tol * expected
+        ok = bool(np.isfinite(slope)) and fd_agrees(expected, slope)
         print(f"[{label}] gradient check draw {draw}: reverse mode {expected:.6e} finite difference "
               f"{slope:.6e} {'accepted' if ok else 'REJECTED'}", flush=True)
         if ok:
@@ -639,11 +640,13 @@ def checked_gradient(vg, loss_fn, params, sample, label=""):
     return (loss, aux), None
 
 
-def energy_access_gate(vg, params, samples, names, epoch, seed):
+def energy_access_gate(vg, params, samples, names, epoch, seed, resumed=False):
     """All samples must be finite; every named knob must be live before any update.
 
     Cache ONLY the first shuffled update, at the exact same parameter/sample objects.
     The other gradients describe the start point and are never used after an update.
+    A sample without a confirmed gradient stops a new run; a ``resumed`` one goes on without it,
+    as the uninterrupted run would.
     """
     from legoesm.training.inert_params import assert_no_inert_over
     order = np.random.default_rng(seed + 1 + epoch).permutation(len(samples))
@@ -652,14 +655,15 @@ def energy_access_gate(vg, params, samples, names, epoch, seed):
         result = wall_call("statistical_access_gate", lambda: vg(params, samples[i]),
                            epoch=int(epoch), sample=int(i))
         (loss, aux), g = result
-        if g is None:
+        if g is None and not resumed:
             raise SystemExit(f"statistical GATE FAILED sample {i}: no noise draw gave a gradient that "
                              "a finite difference confirms")
-        grads = {n: g.raw[j] for j, n in enumerate(names)}
+        grads = {} if g is None else {n: g.raw[j] for j, n in enumerate(names)}
         bad = gate_failure(loss, grads)
         if bad or not all(np.all(np.asarray(v)) for v in aux["finite"].values()):
             raise SystemExit(f"statistical GATE FAILED sample {i}: {bad or 'nonfinite daily state'}")
-        per.append(grads)
+        if g is not None:
+            per.append(grads)
         if first is None:
             first = (params, samples[i], np.asarray(params.raw).copy(),
                      np.asarray(samples[i]["key"]).copy(), result)
@@ -766,7 +770,7 @@ def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay
     import optax
     from legoesm.training.ema import ema_update
     for ep in epochs:
-        losses = []
+        losses, skipped = [], 0
         ss = samples(ep) if callable(samples) else samples   # callable: curriculum / phases
         for i in np.random.default_rng(seed + 1 + ep).permutation(len(ss)):
             loss, g = wall_call("training_gradient", lambda: vg(params, ss[i]),
@@ -775,6 +779,9 @@ def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay
                 on_step(ep, len(losses), i, loss, g)
             if g is None:   # no confirmed gradient (checked_gradient): no update from this sample
                 losses.append(float(loss))
+                skipped += 1
+                if skipped == len(ss):
+                    raise SystemExit(f"epoch {ep}: no sample gave a confirmed gradient")
                 continue
             if not (np.isfinite(float(loss)) and np.all(np.isfinite(np.asarray(g.raw)))):
                 raise SystemExit(f"non-finite loss or gradient at epoch {ep} sample {i}, "
@@ -2023,7 +2030,7 @@ def main(argv=None):
 
     def on_step(ep, k, i, loss, g):
         if a.energy_stage2:
-            epoch_terms.append(dict(sample=int(i), **last_terms))
+            epoch_terms.append(dict(sample=int(i), updated=g is not None, **last_terms))
         print(f"[{label}] epoch {ep} step {k} sample {i} ({dates[i]}) loss {float(loss):.6f} "
               f"raw-space grad { None if g is None else {n: float(g.raw[j]) for j, n in enumerate(kn)} }", flush=True)
 
@@ -2114,7 +2121,8 @@ def main(argv=None):
             for x in cache[key]:
                 x["scale"] = {k: jnp.asarray(v) for k, v in stat_scale.items()}
             if a.energy_stage2 and not statistical_gate_done:
-                first, maxima = energy_access_gate(stat_vg, params, cache[key], kn, ep, a.seed)
+                first, maxima = energy_access_gate(stat_vg, params, cache[key], kn, ep, a.seed,
+                                                   resumed=a.resume_checkpoint is not None)
                 gate_cache.append(first)
                 receipt = dict(scales=stat_scale, start_values=energy_start,
                                train_dates=[str(d) for d in dates], noise_epoch=first_epoch,
