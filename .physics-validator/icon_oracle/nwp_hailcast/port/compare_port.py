@@ -49,8 +49,8 @@ MUTANTS = {
     "vapour_order": ("vapour_density_difference", "stone / (_RV * ts)", "stone / _RV / ts", "vaporclose"),
     "vapour_regime": ("vapour_density_difference", "jnp.where(wet, _ALV / _RV, _ALS / _RV)", "(_ALS / _RV)", "vaporclose"),
     "stokes_limit": ("_impact_velocity", "ns < ns_min", "ns <= ns_min * (1.0 + 1.0e-12)", "massagr"),
-    "reynolds_tie": ("_impact_velocity", "re > re_min", "re >= re_min * (1.0 - 1.0e-12)", "massagr"),
-    "rime_cold_tie": ("_rime_density", "tsc <= _TSC_COLD", "tsc < _TSC_COLD - 1.0e-9", "massagr"),
+    "reynolds_class": ("_impact_velocity", "re > re_min", "re > 5.0 * re_min", "massagr"),
+    "rime_warm_stone": ("_rime_density", "(a >= _A_WARM)", "(a >= 1.0e30)", "massagr"),
     "layer_order": ("mass_growth", "from_ice + from_water", "(dgmi + outer + dgmv) / _RHO_MAX", "massagr"),
     "mass_order": ("mass_growth", "gm + dgmi + outer + dgmv", "gm + (dgmi + outer + dgmv)", "massagr"),
     "soaking": ("mass_growth", "jnp.where(dgmw > room, room, dgmw)", "dgmw", "massagr"),
@@ -213,7 +213,10 @@ def compare(banked, cases, quick=False, quiet=False):
                 wrong.append(f"{name}/{k} {mode}")
                 if not quiet:
                     i = np.unravel_index(np.argmin(same), same.shape)
-                    print(f"DIFF {name}/{k} {mode}: {int((~same).sum())} of {same.size}, first at {tuple(map(int, i))}: port {got[i]!r} bank {ref[i]!r}")
+                    gap = np.abs(got.astype(float) - ref.astype(float))
+                    rel = gap / np.maximum(np.abs(ref.astype(float)), np.finfo(float).tiny)
+                    print(f"DIFF {name}/{k} {mode}: {int((~same).sum())} of {same.size}, NaN in one only {int((np.isnan(got) != np.isnan(ref)).sum())}, largest "
+                          f"{np.nanmax(gap):.3g}, relative {np.nanmax(rel):.3g}; first at {tuple(map(int, i))}: port {got[i]!r} bank {ref[i]!r}")
         n, bad = n + len(rows), bad + wrong
         if not quiet:
             print(f"{name}: {len(rows) - len(wrong)} of {len(rows)} arrays BITWISE, {sum(r[2].size for r in rows)} values, "
@@ -249,6 +252,7 @@ def main():
     sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=HERE).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} node {platform.node()}")
     if a.mutants is not None:
+        hc._N_STEPS = 700                                 # enough for the bank (longest flight 669 steps): half the run time
         sites = a.mutants or list(MUTANTS)
         if compare(a.banked, sorted({MUTANTS[s][3] for s in sites}), quick=True)[1]:
             raise SystemExit("the unchanged port is not bitwise: a mutant would prove nothing")

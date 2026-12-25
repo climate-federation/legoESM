@@ -5,7 +5,7 @@ Scheme key `nwp_hailcast`. Source: ICON release-2026.10-public, commit 7de853356
 An output diagnostic: five hail embryos are followed through the updraught of one column and melted below the cloud; nothing feeds back
 on the model state.
 
-Status: stage A (compiled oracle, banked fixtures, controls, coverage) is done. Stage B (hard-form port) has not started. `## HANDOFF` at the end is what
+Status: stage A (compiled oracle, banked fixtures, controls, coverage) and stage B (hard-form port, bitwise) are done. Stage C (smooth default) has not started. `## HANDOFF` at the end is what
 the next stage reads first.
 
 ## Scope: the routine table
@@ -130,6 +130,48 @@ Three changes do not show in the diameter; they are recorded here instead of tes
 | T8 | time loop of 1441 passes, `IF (sec .lt. TAU)` | sec grows by 5 | at most 1440 working steps; `lax.scan` of 1440 with a frozen state (vote H10) |
 | T9 | wet-bulb loop of `MELT` | at most 11 passes | leaves after the pass in which the change is relatively LARGER than 1e-4 (see below) |
 | T10 | `MASSAGR`, wet growth: water first soaks into the stone (`GM`, `DENSE` change), then the new layer is added | order of the statements :851-888 | keep the order |
+
+## The port (stage B)
+
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_hailcast.py` (vote H11): `icon_hailcast` for the driver, one public function per growth routine
+(`terminal_velocity`, `vapour_density_difference`, `mass_growth`, `heat_budget`, `shed_water`, `melt_below_cloud`). Reused: `icon_switches.fmin_gf10`; ICON's constants from
+`legoesm.constants`. RULE 4 search for this stage: `git grep -nE "hailcast|hailstone|wet_bulb|def _find_level|def .*interp.*pressure"` in `packages/`: the consumer
+`icon_compute_hail_statistics`, `icon_cape_parcel._wet_bulb_C` (Egger/Joss formula, another one) and nothing that computes these routines.
+
+`port/compare_port.py` compares it with the bank under `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`, x64, and glibc's `exp`, `log`, `log10`, `pow`, `sin` as host
+callbacks. "Bitwise" in this file always means under these conditions. It compares the results of the six routines (eager and jit), the diameters with both thresholds, and from `trace/`
+the column profiles, start values, number of steps, end values, and all 21 quantities of every step of the traced columns.
+
+Audit record of the rules, evidence = the job lines under "Evidence of stage B":
+
+| rule | source span | assumption (guard) | what the port writes | fails if |
+|---|---|---|---|---|
+| T1, T2 | all routines | real(8), glibc | `_pow(x, 2.0)`, `_exp` ...: module hooks, `jnp` functions by default | another libm: the module as shipped differs in the last bits |
+| T3 | :598, :653, :702, :724, :772, :944 | constants only | Python doubles, same order of operations | a kind other than real(8) |
+| T4 | :822 | second operand constant | `fmin_gf10(tsc, -1e-6)` | another compiler for NaN or signed zeros |
+| T5 | :419-446 | pressure may be non-monotone | `_find_level`: all pairs tested at once, the first in ICON's search direction by `argmax`; a falling stone with ICON's `LEV = 2` finds nothing | - |
+| T6, T8 | :383-395, :493-508 | 5 s step, 7200 s limit | `lax.scan` of 1440 passes; a stone with `time >= 7200` keeps its whole state | another step or limit: `_N_STEPS` must follow |
+| T7 | :212, :344-353, :390 | half sums are the same three times | full-level height and wind formed once per column, `a + (b - a)*frac` | - |
+| T9 | :1079-1090 | at most 11 passes | 11 passes, a column that has left the loop keeps its value | - |
+| T10 | :855-888 | - | soaked water first, then the layer | - |
+| T11 | :195-206 | first test `kk > KBAS` going up | cloud base = lowest level with cloud, the top level if there is none | - |
+| T12 | :212-256 | recursion upward from the cloud base | `lax.scan` over levels, 0 below the base; the spacing is divided out above the base only | - |
+| T13 | :397-404 | time only grows | `CLOUDON` is not stored: it is `time < updraught time` | a time that could decrease |
+| T14 | :527-540 | sum downward from the cloud base, from 0 | ordered sum by `lax.scan` over the levels, 0 above the base | - |
+| T15 | :317-341 | vote H4, H13, B2 | lowest pair ICON's two tests accept; else the level with the temperature; else no flight | ICON's result there is undefined |
+
+Left out because nothing uses them (vote B3): `PC`, `ESATW`, `RHOOMGW`, the first `RE` in `TERMINL`, argument `DENSA` of `HEATBUD`.
+
+### Evidence of stage B
+
+Logs: `icon_port_jobs/scope2/nwp_hailcast/cmp_<job>.log`, commit 0e7bf0ca98 unless named.
+
+| job | line |
+|---|---|
+| 11949930 | `RESULT port-vs-oracle (hard, libm=True): 6 cases, 46 arrays, 46 BITWISE, 0 differ` (the six routines, 600 points each, eager and jit) |
+| 11949931 | `levels65: 42 of 42 arrays BITWISE, 48669 values` |
+| 11949937 | `storm: 42 of 42 arrays BITWISE, 162141 values` |
+| 11949938 | `regime: 42 of 42 arrays BITWISE, 144532 values` |
 
 ## Places that look wrong in ICON (the port follows ICON; reported to the coordinator)
 
