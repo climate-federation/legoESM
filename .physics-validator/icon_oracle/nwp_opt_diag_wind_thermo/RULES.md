@@ -312,7 +312,7 @@ this width field alone.
 | sunshine, net flux > 1e-4 W/m2 (:5351) | step added or not | weight times the time added | comparison | 16 / 4.3 s of 20 s |
 | sunshine, sine ramp of the irradiance (:5331, :5333) | C1 already | unchanged | - | - |
 | sunshine, ratio once `dursun_m` > 0 (:5370) | old or new ratio | step over 1 % of the time step, between ratios already cut to 0..100 | comparison | 55 / 15 points; random 39 |
-| sunshine, ratio cut to 0..100 (:5373) | corners | C1, exact at 0 and 100; the old ratio, a result of this function, is cut exactly (vote D7: a smooth cut shrank a stored 0.5 % to 0.375, 0.229, ... call after call) | limiter | 0.15 / 0.063 points |
+| sunshine, ratio cut to 0..100 (:5373) | corners | C1, exact at 0 and 100; the old ratio, a result of this function, is cut exactly (vote V7: a smooth cut shrank a stored 0.5 % to 0.375, 0.229, ... call after call) | limiter | 0.15 / 0.063 points |
 | sunshine, (water / sine)**0.4 at 0 (:5354) | infinite slope | fades below 1e-9 of the air mass | presence | 0.097 / 0.038 s |
 | lapse rate, layer that holds the pressure (:5685, :5699) | corner of the interpolation | mean over 1 % of the layer | comparison | 3.6e-6 / 2.3e-6 K/m |
 | lapse rate, pressure above the model top | 0 | fades to 0 over the first 1 % of the top layer | comparison | in `thresholds`: 6.5e-3 K/m one ulp from the top level |
@@ -331,14 +331,14 @@ this width field alone.
 | visibility, cap of 90 km (:6265), night factor 1.25 and 2.25 (:6275) | corners | C1 | limiter | 250 / 320 m; 0.23 / 0.10 m; 4.2 / 1.8 m |
 | visibility, smaller of haze and hydrometeors (:6281) | corner | C1 | limiter | 31 / 13 m |
 | inversion height, three comparisons of temperature gradients | lowest inversion | mean over the inversions found, weights of `inversion_level_weights` | comparison | 630 / 170 m, both heights |
-| denominator floors 1e-20 kg/kg (LPI) and 1e-7 (ceiling), guards against 0/0 | corner | C1 over the last 1 % BELOW the floor, so the denominator is never below the sum (the cover) and the charge stays at most 1 | limiter | only seen with condensate of 1e-20 kg/kg or covers of 1e-7, which no banked column has: closed form, bound and derivative in `test_floors_of_the_denominators` (vote D5, replaces C16) |
+| denominator floors 1e-20 kg/kg (LPI) and 1e-7 (ceiling), guards against 0/0 | corner | C1 over the last 1 % BELOW the floor, so the denominator is never below the sum (the cover) and the charge stays at most 1 | limiter | only seen with condensate of 1e-20 kg/kg or covers of 1e-7, which no banked column has: closed form, bound and derivative in `test_floors_of_the_denominators` (vote V5, replaces C16) |
 
 What it breaks or changes besides:
 - The result of `icon_lpi_column` for the updraft and the mask of the updraft duration are weights, not booleans (hard form: booleans).
 - A negative sum of cloud and rain water, NaN in ICON where there is solid water, adds nothing to the default LPI.
 - Bounds hold: no `MAX`/`MIN` passes the larger or smaller operand, the ratio stays in 0..100, the accumulated cover in 0..1, the largest w kept over time never exceeds the largest value offered and never falls.
 - A maximum by magnitude (`uh_max`, `vorw_ctmax`) CAN fall: while a new value of the other sign is less than 2 % larger in magnitude, the stored value is a mean of both and may be close to 0. A later value that is weaker than ICON's
-  maximum then takes its place. After 0.01 and -0.0101 1/s the default holds 2.5e-5, then 0.005 where ICON keeps -0.0101 (`test_a_maximum_of_the_other_sign_can_lower_the_stored_magnitude`, vote D1). Any continuous form has to pass through 0
+  maximum then takes its place. After 0.01 and -0.0101 1/s the default holds 2.5e-5, then 0.005 where ICON keeps -0.0101 (`test_a_maximum_of_the_other_sign_can_lower_the_stored_magnitude`, vote V1). Any continuous form has to pass through 0
   between the two signs.
 - With two inversions in question the two heights are means; the base is the mean over the SAME searches as the height and therefore not above it. This needs the joint weights "base here and inversion
   found"; the marginal weights that existed also hold the searches that end without an inversion, whose base has moved up to 3000 m.
@@ -346,7 +346,7 @@ What it breaks or changes besides:
 Not smooth, and exact:
 - Whether there is an inversion: -99.99 is a flag (vote C4). Both heights jump where the last candidate disappears.
 - Tests on heights (`w_ctmax` below 10 km, helicity and shear layers, wind shear heights, `k950`, the limits of 100 m and 3000 m of the inversion search), on the sun's position (`cosmu0` > 1e-9, sine > 1e-4, twilight), `ktype` and level numbers: not model state.
-- The cut of the stored relative sunshine to 0..100 (vote D7), and `depth > 1e-30 m` in the LPI, a guard against 0/0: the depth is there times a weight that vanishes with it.
+- The cut of the stored relative sunshine to 0..100 (vote V7), and `depth > 1e-30 m` in the LPI, a guard against 0/0: the depth is there times a weight that vanishes with it.
 - `MAX(ice, 0)`, `MAX(snow, 0)` in the LPI: at 0 the root that follows has slope 0, the product is C1. `MAX(graupel, 0)` without liquid on it: the ramp is 0 up to 2e-4.
 - A cover, a duration and the grid-scale condensate are not negative; at 0 the derivative is the one towards positive values.
 - A maximum by magnitude (`uh_max`, `vorw_ctmax`) has no derivative at the one point where the new and the stored value are both 0. The one returned follows the new value (vote C20).
@@ -354,6 +354,15 @@ Not smooth, and exact:
 
 Existing files changed by stage C: `icon_nwp_util_phys.inversion_level_weights` got two optional arguments, `inversion_only` (vote C5) and `exact_heights` (vote C27); without them every
 result is as before, bit for bit (job 11948534), and its own tests pass unchanged. The pull request names both (coordinator, 2026-12-25). `param_collector.SPEC_MODULES` got one line.
+
+### Search for jumps and corners that nobody named
+
+Every routine at the default along random straight lines through model state (all columns of the random cases at once, 2001 points per line, value and forward derivative; soundings, free_random, alt, low_start and smooth_bands, two seeds for the first
+three). Physical ranges are kept: signed fields vary linearly, non-negative ones as a square, the cover as a sine squared; heights and the sun do not vary. The steepest places are cut eight times into sixteen parts: what keeps its size down to a
+width of 2e-13 is a jump or a corner. The hard form shows them in 22 of 44 searches (22 outputs, value and derivative) on `free_random`; the default shows none, except the wind shear at 5 m above ground, whose range is one rounding error. (Whether there is an
+inversion jumps at the default too; no line crossed the last candidate.) Script `scanD.py`, logs `scanD2_*`, `scanD3_*` in the log directory. The first version let covers and durations become negative and is not used (`scanD_*`).
+
+In float32 the values and directional derivatives of all routines on all 400 columns are those of float64 at the same inputs, derivatives to 1 %, but for 21 of 32616 derivatives, in columns within a rounding error of a threshold (`scanF.py`).
 
 ### Tests of the smooth form
 
@@ -579,7 +588,7 @@ First vote, before the code was written: prompt `voteC_questions.md`; codex job 
 | C13 | a seventh banked case with two columns per switch (A) / the six cases (B) | A | A | A | A |
 | C14 | `config` last, with the default (A) / keyword without default (B) | A | A | A | A |
 | C15 | no trainable parameter in `__param_spec__` (A) / other (B) | A | A | A | A |
-| C16 | denominator floors 1e-20 and 1e-7: the same smooth limiter, no band column, since no output shows them (A) / hard (B) | A | A | A | A |
+| C16 | denominator floors 1e-20 and 1e-7: the same smooth limiter, no band column, since no output shows them (A) / hard (B) | A | A | A | A, replaced after codex's review in stage D, see V5 |
 | C17 | clipped ramps rounded over 1 % of the ramp, snow melting too (A) / melting over 0.1 K (B) | A | A | A | A |
 
 Second and third vote, after the measurements: prompts `reviewC1_*.md`, `reviewC2_*.md`, `reviewC3_*.md`; codex jobs 11945145, 11945376, 11945772; GLM queue requests `nwp_opt_diag_wind_thermo_reviewC_1` (`reviewC1_glm.txt`, on
@@ -614,6 +623,18 @@ Fifth vote, on choices that had been made without one: prompts `voteC5_codex.md`
 | C37 | columns added to `thresholds` in stage A: clear-sky irradiances 119.998, 120.0, 120.003 and 171, 185, 200, 222, 229 W/m2, all inside the ramps 120 +- 0.005 and 200 +- 30; w = 0.5 m/s and one ulp less in the dry cell beside a storm; third wind-shear height 11625 m instead of 6000 m (A) / other values (B) | A | A | A | A |
 
 The prompt called some irradiances of C37 "beside" the ramp; codex corrected this from the code.
+
+### Stage D
+
+Prompts `reviewD1_votes.md` (inside `reviewD1_codex.md`, `reviewD1_glm.md`) and `reviewD2_votes.md`; codex jobs 11949129 and 11949220 (`reviewD1_codex.out`, `reviewD2_codex.out`), GLM queue requests `nwp_opt_diag_wind_thermo_reviewD_1` and `_2`
+(`reviewD1_glm.answer.txt`, `reviewD2_glm.answer.txt`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| V1 | maxima by magnitude with a change of sign: keep the form, correct the record ("maxima never fall"), test it (A) / another form (B) | A | A | A | A |
+| V2 | test tolerances not voted before: limiter 1e-14 relative with limits 5 and 3, both corners of a ramp 1e-12 relative + 1e-16, its slope 1e-9 absolute; largest w 1e-10 + 1e-16; slope at a cover of 0 at least 1e3 m; exact height limits, weight to 1e-12; weights of the base to 1e-10 (was 1e-6); sun in the zenith against a cosine 1e-12 smaller 1e-9 (A) / change (B) | A | A | A | A |
+| V3 | settings of the single-condition columns that no vote named, as banked (A) / change (B). Base column: 750 m layers, 288 K - 6.5 K/km, 30 % humidity, u = 5 + z/1000, v = z/5000 m/s. Storm level at 3375 m: w 5 m/s, cloud water 1, graupel 2, ice 0.5, snow 0.5, hail 1, liquid on graupel and hail 0.1 g/kg. Covers 0.4 + 0.4, second cloud 0.9. Vorticity 0.01 1/s with w 5 m/s below 7.5 km. Fog 0.1 g/kg ice or 0.2 g/kg water; snow 0.2 g/kg; humidity 20 g/kg. Pressure ladders 300 + 10 j, 500 + 26 j, 600 + 26 j hPa. Inversions at 10 and 20 times the limit on 200 m layers, or +30, +30, +22.5 K. Kinks of 3 and 2 K at the level of a pressure; 15 m/s at one level, 3 m/s below it; stored durations 100 and 1000 s. Traces beside 1e-6 kg/kg of ice fog or 0.1 g/kg of rain | A | B: "no banked column has w >= 10 m/s". There are four: `w = 10`, `w = 10 -ulp`, `updraft of 10 m/s:0.3` and `:0.7`, and the random storms reach 30 m/s | A | A |
+| V4 | planted changes of the smooth form are judged by the gap table with its tolerance, those it cannot see by closed forms (A) / other (B) | A | A | A | A |
 
 Reviews of the smooth form in this stage (the adversarial review of the final head is stage D):
 
@@ -695,14 +716,46 @@ could tell; negative liquid water gives NaN only with solid water; the cut-off o
 GLM (`reviewB2_glm.txt`; it saw the changed functions but for `icon_visibility`, the closed-form tests and the record of that commit): SHIP, "No real defect in code, tests, or record".
 
 Round 4. codex on commit c1f5008537 (job 11943754, `reviewB4_codex.out`): SHIP. The module, the tests and the comparison script are those of 574e6cd6fb; later commits change this file and the JSON only.
+## Review record (stage D)
+
+Codex and GLM on the whole branch. Prompts and answers `reviewD<n>_*` in the log directory.
+
+Round 1, commit 00bf5b6fc6. codex (job 11949129): FIX. GLM (`nwp_opt_diag_wind_thermo_reviewD_1`, the whole module code, not the tests): FIX.
+
+| finding | outcome |
+|---|---|
+| codex 1: with 5e-21 kg/kg of cloud water and of solid water the smoothed floor 1e-20 falls below their sum, the charge exceeds 1 and the index w**2 (100.25 for 100 J/kg) | HELD. The floors are smooth from below now (vote V5), test of the closed form, the bound and the derivative |
+| codex 2: float32 loses weights below 6e-8 in `1 - prod(1 - hit)`: no derivative in the first 1e-4 of a band of the ceiling | HELD. `_first` gives the weights, their sum is the weight that there is one (vote V6), test |
+| codex 3: the floor 1e-7 of the ceiling is visible in double precision | HELD, as 1. "No output shows them" of vote C16 was wrong |
+| codex 4: two pressures with the same float32 logarithm: NaN through an unused layer | HELD, see round 2, test |
+| codex 5: at night a stored relative sunshine of 0.5 % shrinks to 0.375, 0.229 % call after call | HELD. The old ratio is cut exactly (vote V7), test. The recorded gap of one column (`soundings` 18, 0.126 points) is gone, the other 677 are unchanged to 2e-12 |
+| codex 6: `atol` without `rtol=0` | HELD |
+| codex 7: 6.03e-11 s is not within 6e-11 s | HELD, 6.1e-11 |
+| GLM 1: the base of the inversion holds the weight of "none found" | refuted: with `inversion_only` the weights of the base are joint with "an inversion is found" and sum to that weight, and the last level is the base that never moved up, ICON's start value (`test_weights_of_the_base_given_an_inversion`). GLM saw a summary of the helper that did not say this |
+| GLM 2: NaN derivative of the wind shear for two levels at the same height | true and without effect: layer thicknesses are the model grid's, never 0 |
+| GLM 3: `depth > 1e-30` is a hard test | named under "Not smooth, and exact" |
+| GLM 4: name `_VIS_RH_MIN`, "a column of three levels" | HELD: `_VIS_HAZE_MIN`, "fewer than four levels" |
+
+Found by the author before round 1: the record said that maxima kept over time never fall, which is false for a maximum by magnitude (vote V1); the docstring gave the gaps at 0.3 of a band as the largest ones, just beyond a threshold
+they are larger; no test told the weight that any level counts from the largest of the weights; the derivatives of the routines without a switch were only tested to be finite.
+
+Round 2, commit d076fe6a33, the change since round 1. codex (job 11949220): FIX. GLM: pending when this was written
+
+| finding | outcome |
+|---|---|
+| codex 1: at night with 0.3 s of clear-sky sunshine (half of the band of 1 % of a step) the ratio goes 50, 25, 12.5 % call after call | true and no drift away from ICON: ICON writes 100 * 0 / 0.3 = 0 at once, the default approaches the same value |
+| codex 2: with two equal logarithms the height inside the thin layer itself is that of its upper edge | HELD. The default takes both logarithms from `log1p` of the relative pressure difference now (vote V8), test inside the layer |
+| codex 3: float32 loses a weight below 6e-8 also in `or_` and in `1 - step`: a mask of 1.5e-8 gives a duration of 0 instead of 9e-7 s | true and without effect: that is the outermost 1.4e-4 of a band, where the step and its slope are still 0 to 4 digits. Not changed (`icon_switches` is shared) |
+| codex 4: the float32 probe hid values that are finite in one precision only | HELD for the probe: counted now |
+
 ## OPEN FOR COORDINATOR
 
 - Nothing open. For the pull request: stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; that was the first merge of main, see "Evidence (stage B)".)
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done: the compiled oracle with seven banked cases, the hard-form port, bit for bit ICON on all of them, and the smooth default with
-recorded gaps. Nothing is wired into a model.
+Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done. Stage D is under way: round 1 (codex FIX, GLM FIX) and round 2 (codex FIX) are answered in the code, see "Review record (stage D)". Nothing is wired
+into a model.
 
 What there is
 - `packages/atmosphere/legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py`: fifteen functions, five widths, `ICON_WIND_THERMO_DIAG_HARD_LIMIT`, `__physics_contract__`, `__param_spec__` (nothing trainable), registered in
@@ -712,11 +765,11 @@ What there is
   `tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json`.
 - `banked/`: seven cases, 400 columns, 588 arrays, 944 kB; names and settings under "Fixture design".
 - `docs/icon_port/schemes/nwp_opt_diag_wind_thermo.json`: 15 rows ported, matched, differentiable and tested, 1 not applicable.
-- Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_edit`, jobs `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_job` (detached). In
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_thermo/`: `runB.sh "<message>" <tag> "<command>" ...` commits what is staged, pushes, moves the job tree and submits one job
-  per command (`$B` = bank, `$C` = comparison script, `$F` = the fixed XLA flags); `go.sh "<message>"` does the same with the oracle job.
+- Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_edit`, jobs `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_wind_thermo_job` (detached). In the log directory
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_thermo/`: `runB.sh "<message>" <tag> "<command>" ...` commits what is staged, pushes, moves the job tree and submits one job per command (`$B` = bank,
+  `$C` = comparison script, `$F` = the fixed XLA flags); `go.sh "<message>"` does the same with the oracle job; `pr_body.md` is the draft of the pull request.
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: stage D (adversarial review by codex and GLM on the final head, pull request; name the two new arguments of `inversion_level_weights` in it). All rule checks are green on the merged head; main was merged twice, a third merge needs the coordinator.
-Open votes: none.
+Next: read the results of the jobs on 2dc4956a81 (`*D3*`, `scanD4_*`, `mutD3*`) and GLM's answer to `nwp_opt_diag_wind_thermo_reviewD_2`, complete the vote table V5 to V9 and the review record, run the rule checks, the tests without
+AVX-512, `--collect-only` and `test_no_undefined_names.py` on the head, then one more round of both reviewers and the pull request.
