@@ -2,7 +2,7 @@
 
 Scheme key `nwp_sppt_core`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0, `src/sppt/`.
 
-Status: **stage A done** (compiled oracle, bank, controls). No JAX code yet. `## HANDOFF` at the end is what the next stage reads first.
+Status: **stages A and B done** (compiled oracle and bank; hard form in JAX, bitwise). The smooth default, contract, parameter spec and rule checks are stage C. `## HANDOFF` at the end is what the next stage reads first.
 
 SPPT (stochastic perturbation of physics tendencies) represents model error in an ensemble: the physics tendencies of a step are multiplied
 by 1 + r, with r a random pattern. ICON uses it only when `lsppt` is set (default off, `mo_sppt_nml.f90:73`), refuses it on global runs, together with
@@ -73,7 +73,7 @@ times too negative; before these columns were set, every value had its sign flip
 
 No height gives a reference pressure of exactly 5000 or 10000 Pa in double precision (`no_tie` in `run_oracle.py` tries every argument of EXP around the root), so ICON's `<=` against `<` at those two levels cannot be told apart by any input.
 
-## Translation rules found so far
+## Translation rules
 
 | rule | Fortran pattern | guard | emission |
 |---|---|---|---|
@@ -86,6 +86,28 @@ No height gives a reference pressure of exactly 5000 or 10000 Pa in double preci
 | T7 | searches for k50, k100, k870 in a loop without EXIT (config:173-192) | heights decrease strictly with the level index: each threshold is met by at most one level | one index per threshold; the level's TOP interface pressure is p50 or p100 |
 | T8 | four consecutive IFs, later ones overwrite (config:198-212) | k100 >= k50 | the ramp only for `k50 < jk < k100`; for `jk <= k50` 0, then for `jk >= k100` 1, so that k50 = k100 gives 1 |
 | T9 | k50, k100, k870, p50, p100 are read although no level met the threshold | model top at or above 50 hPa and lowest half level below 870 hPa, else undefined in ICON | see vote A2 and A3 |
+
+T10 (stage B). Inside ICON's index range the slow tendencies are overwritten, outside they are not touched, so the port selects them with the mask and does not rely on `r = 0`: `(1 + 0) (-0) + fast 0` is +0, not -0.
+
+Audit record. Module `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py`; evidence = the comparison with the bank (`port/compare_port.py`) and the one-site mutant that makes it fail
+(number of the 204 arrays that then differ).
+
+| rule | function | mutant (arrays that differ) | known failure conditions |
+|---|---|---|---|
+| T1 | `icon_sppt_perturb` | `slow_factored` (27) | with XLA's default flags the last product and sum are fused: last-bit differences |
+| T2 | `icon_sppt_perturb` | `conv_no_density` (57), `detrain_ignored` (14) | rho = 0, also in a column that is not active: NaN gradient |
+| T3 | `icon_sppt_tapered_pattern` | `pattern_ramp` (26) | - |
+| - | `icon_sppt_fast_tendency` (:172-179) | `fast_reciprocal` (45) | dt = 0 |
+| T4 | `icon_sppt_apply` | `start_level` (72), `apply_active_ignored` (34) | fused with XLA's default flags, as T1 |
+| T5 | `icon_sppt_apply` | `clip_maximum` (23, all by the sign of zero) | `2 q` overflows |
+| T6 | `icon_sppt_taper` | `taper_mean` (4) | a C library whose exp and log differ from glibc's in the last bit; not measured |
+| T7, T8, T9 | `icon_sppt_taper` | `taper_last_zero` (32) | height tables that ICON leaves undefined: ValueError |
+| T10 | `icon_sppt_perturb` | `perturb_active_ignored` (27) | - |
+| amount added by the clip (not ICON) | `icon_sppt_apply` | `added_sign` (41) | - |
+
+Subnormal numbers: XLA on x86 treats them as zero, so the three `*_subnormal` cases are compared with ICON run in that processor mode (vote B1).
+With XLA's default flags 131 of the 204 arrays stay bitwise; the others (perturbed T, u, v, tracers, added amount) differ by at most 2.21e-16 of the largest value of the array (job 11949974): the compiler fuses `a b + c`.
+A mutant that added `+ 0.0` to the product of T3, meant to change minus zero, changed nothing: XLA removes that addition. It was replaced.
 
 There is no MAX or MIN in the ported lines. The only branch on model state is the clip T5 (kink at 0). The taper depends on heights only.
 
@@ -180,16 +202,55 @@ Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 | B1 numbers below 2.2e-308 | A cases of their own, both sides flushed after the fact; B no such cases; C cases of their own, compared with ICON run in the same processor mode | A, then C | A | C | C |
 | B2 generator settings (seeds, factors 1e-280 and 1e-305, sizes, control builds) | A accept; B change | A, then B | A | B: the settings stay; add the all-ones taper and a planted precision violation | B |
 
+Vote C, 2026-12-25, stage B (Claude's column written before the other answers were read; codex job 11949942 on commit aca6c57d32, GLM on the same code):
+
+| question | options | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 taper | A on the host in double precision with Python's math.exp and math.log, traced heights raise an error; B with jnp | A | A | A | A |
+| C2 a table that is not one column or does not decrease downward | A ValueError; B no check | A | A | A | A |
+| C3 interface | A dicts by name; B arrays with a last axis | A | A | A | A |
+| C4 switches | A `detrain_conv_prec` in the config, default False as ICON's namelist, graupel if "qg" is given; B a graupel switch too | A | A | A | A |
+| C5 `start_level` | A ICON's number from 1, default 1, ValueError outside the grid; B from 0 | A | A | A | A |
+| C6 columns outside the index range | A no mask in `icon_sppt_perturb`; B a mask there too | A, then B (codex's signed zero) | A | B | B |
+| C7 names | A `icon_sppt_fast_tendency`, `icon_sppt_step`; B others | A | A | A | A |
+| C8 a perturbation without a tracer | A ValueError; B ignored | A | A | A | A |
+| C9 tests: bytes, no tolerance, mutants with fixed counts, refusals, amount added | A enough; B add | A, then B | A | B: signed zeros outside the index range, start level when nothing is perturbed, missing cases or fields, the amount added by the step | B, all four added |
+
+Remarks that came with vote C, and what was done:
+
+| from | remark | outcome |
+|---|---|---|
+| codex | BUG: the comparison read six convective species of five | fixed (found by job 11949941 at the same time) |
+| codex | BUG: -0 outside the index range became +0 | fixed: T10, own test |
+| codex | BUG: `start_level` unchecked when nothing is perturbed; 1.5 accepted | fixed: checked first; ValueError and TypeError |
+| codex | BUG: an increment for a tracer that is not water was applied | fixed: ValueError |
+| codex | RISK: missing fields or cases could pass | fixed: the fields must be exactly those ICON wrote, 21 cases |
+| codex | RISK: `taper_rn` multiplied in the script | fixed: `icon_sppt_tapered_pattern`, used by the step and by the comparison |
+| codex | RISK: `config` traced under jit | stated in the docstring: static |
+| codex | NIT: the taper product is line 130, not 131 | corrected here, in the module and in the routine table |
+| GLM (SHIP) | RISK: float32 without `JAX_ENABLE_X64` | as everywhere in the repo; the docstring claims the bits for float64 only |
+| GLM | RISK: a missing "qr" ends in a KeyError | left: ICON always has the five species, and the error names the missing one |
+| GLM | NIT: `start_level` unchecked without water | above |
+| GLM | NIT: OverflowError for heights above 7000 km | left: not a height of an atmosphere model, and it is an error |
+| GLM | NIT: the script does not require the XLA flags | left: it prints them, and the test sets them |
+
+Second check of stage B by codex (commit e57ab4c46b, job 11950015, verdict FIX; "the hard-form arithmetic and branch ordering agree with the supplied ICON source"):
+
+| remark | outcome |
+|---|---|
+| BUG: a density of zero in a column that is not active gives a NaN gradient, because the division is done before the mask | no guard added: a density is positive in ICON's boundary columns too. The docstring now asks for rho > 0 in every column |
+| RISK: the test of the boundary columns did not look at the perturbation of water, and its r was zero | fixed: r = 0.5, and the values are checked in both columns |
+| NIT: surplus fields of a banked array would be ignored | fixed: the number of fields must match, and ICON's unwritten graupel field must be NaN |
+
+Third check: see HANDOFF until both answers are entered here.
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
-  pushes and moves the job tree; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
-- Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949320 at 6c98e05460 made it again from the committed files: `RESULT compare fix_oracle vs fixtures: 21 files, 182 arrays, BITWISE`,
-  all five controls `BITWISE`, `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
-- After the checks: job 11949808 at aa77b732ae with the final harness: bank `BITWISE` against the committed one, all controls and self-tests as above, `SPPT_CORE_ORACLE_JOB_DONE`. `banked/manifest.txt` describes job 11949314, which wrote the bank;
-  the wrapper has gained one assignment since (the start date, 0 as before).
-- Checks of the harness: codex SHIP at 81a238ece8 (job 11949388); at bad2ec6558 (job 11949903) it found the harness changes correct and answered FIX for one sentence of this file, which claimed its verdict in advance (corrected;
-  only this file changed after that). GLM SHIP on the code of aa77b732ae.
-- Next, stage B: `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.py` with the names of vote A7. Compare the `*_subnormal` cases with `flushed_*`, everything else with `out_*`, on the columns of `set_active` where ICON
-  writes nothing elsewhere; the tracers on all columns. Write a test that the port raises on the three height tables of `uninit` in `run_oracle.py`.
+  pushes and moves the job tree; `run.sh <tag> "<command>"` submits a job on it; `cmpB_cmd.sh` runs the comparison and all mutants; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
+- Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949808 at aa77b732ae with the final harness made it again: `BITWISE` against the committed one, all controls and self-tests pass,
+  `SPPT_CORE_ORACLE_JOB_DONE`. Harness: codex SHIP at 81a238ece8 (job 11949388), GLM SHIP on the code of aa77b732ae; only sentences of this file changed after that.
+- Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: job running, see the next commit
+- Next, stage C. The only branch on model state is the clip T5 (kink at 0): smooth form with a width field in `IconSpptConfig` (model: the clip of `icon_upatmo_drag_diffusion.icon_vapour_update`, `core.smooth.positive_part_rel`), hard limit
+  `ICON_SPPT_HARD_LIMIT`, `icon_sppt_apply` then needs `config`; the three tests, one jit-equals-eager check; `__physics_contract__`, `__param_spec__`; known differences in the docstring; flags and notes of the routine table (they still say "to be ported");
+  the rule checks of the brief. The taper depends on the fixed heights only and stays exact.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).

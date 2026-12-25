@@ -15,8 +15,10 @@ runs, together with large-scale forcing and with the two-moment microphysics (``
 This is the HARD form: ICON's operations in ICON's order, bitwise equal to the compiled routines on the 21 banked cases
 (``.physics-validator/icon_oracle/nwp_sppt_core/RULES.md``) in float64 when XLA runs with ``--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp`` and the C library is glibc.  With XLA's default flags the perturbed tendencies of temperature and
-wind, the tracers and the added amounts differ by at most 2.3e-16 of the largest value of the array.  With ``fast`` the tendency of the fast physics (saturation adjustment,
-microphysics, turbulence), already in the state, and ``slow`` the one still to be added by the dynamics, per cell:
+wind, the tracers and the added amounts differ by at most 2.3e-16 of the largest value of the array.
+
+With ``fast`` the tendency of the fast physics (saturation adjustment, microphysics, turbulence), already in the state, and
+``slow`` the one still to be added by the dynamics, per cell:
 
 * temperature and wind: ``(1 + r) slow + fast r``;
 * water: only the perturbation, ``(conv / rho + fast) r``, because the unperturbed tendencies are in the tracers already.
@@ -106,7 +108,7 @@ def icon_sppt_fast_tendency(new, old, dt):
 def icon_sppt_perturb(r, rho, slow, fast, conv, *, active=None, config: IconSpptConfig = IconSpptConfig()):
     """ICON ``pert_tend``: ``(slow tendencies with perturbation, perturbation of the water tendencies)``, two dicts.
 
-    ``r`` from :func:`icon_sppt_tapered_pattern`; ``rho`` [kg/m3].  ``slow`` holds "t" [K/s], "u" and "v" [m/s2]; ``fast`` the
+    ``r`` from :func:`icon_sppt_tapered_pattern`; ``rho`` [kg/m3] > 0 in every column, active or not.  ``slow`` holds "t" [K/s], "u" and "v" [m/s2]; ``fast`` the
     same and "qv", "qc", "qi", "qr", "qs" [1/s], with graupel also "qg"; ``conv`` the convective tendencies of "qv", "qc", "qi"
     [kg/(m3 s)], with ``config.detrain_conv_prec`` also of "qr" and "qs".  Where the mask ``active`` (...) is false (ICON's lateral
     boundary zone) nothing is perturbed.  ``config`` is static under ``jax.jit``."""

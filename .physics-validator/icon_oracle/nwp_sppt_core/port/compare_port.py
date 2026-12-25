@@ -55,6 +55,7 @@ def plant(name):
 
 
 def fields(a, names):
+    assert a.shape[-1] == len(names), (a.shape, names)
     return {k: a[..., i] for i, k in enumerate(names)}
 
 
@@ -91,9 +92,9 @@ def run_case(name, z):
         put("", tracer=q, added=added)
 
     if name.startswith("pert"):
-        perturb(z["in_rn_3d"], fields(z["in_fast"], FAST[:3] + water))
+        perturb(z["in_rn_3d"], fields(z["in_fast"][..., :3 + len(water)], FAST[:3] + water))     # the bank keeps a column for graupel
     elif name.startswith("apply"):
-        apply(fields(z["in_incr"], water))
+        apply(fields(z["in_incr"][..., :len(water)], water))
     else:
         taper = sp.icon_sppt_taper(z["in_height"])
         r = jax.jit(sp.icon_sppt_tapered_pattern)(z["in_rn"], taper)
@@ -121,6 +122,9 @@ def expected(name, z):
     order = {"fast": FAST[:3] + water, "incr": water, "tracer": water + OTHER}
     for key in (k.removeprefix("out_") for k in z if k.startswith("out_")):
         icon = z[prefix + key]
+        if key in ("fast", "incr") and len(water) == 5:         # no graupel: ICON wrote nothing there
+            assert np.isnan(icon[..., -1]).all()
+            icon = icon[..., :-1]
         want |= {f"{key}.{k}": v for k, v in fields(icon, order[key]).items()} if key in order else {key: icon}
     if "out_tracer" in z:
         incr = z["in_incr"] if "in_incr" in z else z["out_incr"]

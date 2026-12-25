@@ -2,7 +2,7 @@
 
 Oracle: ICON's own mo_sppt_core.f90 and mo_sppt_config.f90, compiled whole; bank and rules in
 .physics-validator/icon_oracle/nwp_sppt_core.  All comparisons are exact (identical bytes); the acceptance and the list of
-tests are votes A9 and B9 of its RULES.md."""
+tests are votes A9 and C9 of its RULES.md."""
 import importlib.util
 import os
 import subprocess
@@ -28,7 +28,7 @@ _spec.loader.exec_module(cp)
 HARD_RESULT = "RESULT port-vs-oracle (hard, mutant=None): 21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ"
 # one changed operation of the port -> number of arrays that stop being bitwise
 MUTANT_ARRAYS = {
-    "taper_mean": 4, "taper_last_zero": 32, "pattern_ramp": 0, "fast_reciprocal": 45, "slow_factored": 27, "conv_no_density": 57,
+    "taper_mean": 4, "taper_last_zero": 32, "pattern_ramp": 26, "fast_reciprocal": 45, "slow_factored": 27, "conv_no_density": 57,
     "detrain_ignored": 14, "perturb_active_ignored": 27, "clip_maximum": 23, "start_level": 72, "apply_active_ignored": 34, "added_sign": 41}
 
 
@@ -89,12 +89,14 @@ def test_icon_sppt_apply_refuses_wrong_arguments():
             sp.icon_sppt_apply(tracers, {name: q["qv"]}, 1.0)
 
 
-def test_icon_sppt_boundary_columns_keep_the_sign_of_zero():
-    """Outside ICON's index range the slow tendencies are not touched: -0 stays -0."""
+def test_icon_sppt_boundary_columns_are_not_perturbed():
+    """Outside ICON's index range the slow tendencies are not touched (-0 stays -0) and water gets no perturbation."""
     zero, one = jnp.full((2, 3), -0.0), jnp.ones((2, 3))
     fast = dict.fromkeys(("t", "u", "v", "qv", "qc", "qi", "qr", "qs"), one)
-    slow, water = sp.icon_sppt_perturb(0.0 * one, one, dict.fromkeys(("t", "u", "v"), zero), fast,
+    slow, water = sp.icon_sppt_perturb(0.5 * one, one, dict.fromkeys(("t", "u", "v"), zero), fast,
                                        dict.fromkeys(("qv", "qc", "qi"), one), active=jnp.array([True, False]))
     for x in slow.values():
         assert np.signbit(np.asarray(x)).tolist() == [[False] * 3, [True] * 3]
     assert set(water) == {"qv", "qc", "qi", "qr", "qs"}
+    for name, x in water.items():
+        assert np.asarray(x).tolist() == [[0.5 if name in ("qr", "qs") else 1.0] * 3, [0.0] * 3]
