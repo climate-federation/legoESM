@@ -100,7 +100,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     nonzero,
     not_,
 )
-from legoesm.core.smooth import max_rel, min_rel, validate_smoothing_width
+from legoesm.core.smooth import max_rel, min_rel, stable_div, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -461,7 +461,7 @@ def icon_shallow_stoch_sde(
 
         clouds = number * area
         some = step_up(clouds > 0.0, clouds, 1.0)
-        per_cloud = if_(some, flux, 0.0) * area / jnp.where(clouds > 0.0, clouds, 1.0)
+        per_cloud = stable_div(if_(some, flux, 0.0) * area, jnp.where(clouds > 0.0, clouds, 1.0))
         mean, m, death_mean, none = step(clouds, per_cloud, False)
         if spinup:
             mean = mean + none * step(first_clouds(none > 0.0), mavg, True)[0]

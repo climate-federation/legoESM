@@ -386,6 +386,23 @@ def test_default_gradient_is_finite_in_every_banked_cell_and_jit_equals_eager():
                 np.testing.assert_allclose(np.asarray(a)[..., i], np.asarray(b), rtol=1e-11, atol=1e-14, err_msg=k)
 
 
+@pytest.mark.parametrize("spinup", [False, True])
+def test_derivatives_are_finite_down_to_the_smallest_numbers(spinup):
+    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307 (as the test of the
+    deep scheme: 1 / clouds^2 overflows below 1e-154)."""
+    tiny = 10.0 ** -jnp.arange(1.0, 308.0, 3.0)
+
+    def f(x):                                                                # bulk flux, clouds and fluxes of both kinds
+        o = ss.icon_shallow_stoch_sde(x[0], 2, AREA, *SURFACE.values(), x[1:3] / AREA, x[3:5], U, 300.0, spinup=spinup)
+        return jnp.concatenate([jnp.ravel(v) for v in o])
+
+    for diff in (jax.jacfwd, jax.jacrev):
+        slopes = jax.jit(jax.vmap(diff(f)))
+        for cell in ((tiny, 0.0, 0.0, 0.0, 0.0), (tiny, 3.4, 4.4, ONE, ONE), (0.05, tiny, 4.4, ONE, ONE), (0.05, 3.4, tiny, ONE, tiny * ONE),
+                     (0.0, 3.4, 4.4, tiny, tiny), (0.05, tiny, tiny, 0.0, 0.0), (tiny, tiny, tiny, tiny, tiny)):
+            assert np.isfinite(slopes(jnp.stack([x * jnp.ones_like(tiny) for x in cell], axis=1))).all(), cell
+
+
 def test_uniform_numbers_are_constants():
     g = jax.grad(lambda u: _run([3.4, 4.4], [0.002, 0.002], u=u).mass_flux)(U)
     np.testing.assert_array_equal(g, 0.0)
