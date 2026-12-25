@@ -193,7 +193,8 @@ coefficients and the byte comparison of `nwp_radar_reflectivity/port/compare_por
 
 Changes to existing files: `_icon_2mom_setup_ext.py` has two new public functions, `particle_meanmass(p, q, n, sw)` and `particle_diameter(p, x)`, beside its `particle_mass`; they call the two
 private ones of `_icon_2mom.py` (vote C5), and `particle_meanmass` holds the smooth form of the mean mass (vote E7). `param_collector.SPEC_MODULES` has one more line, directly after `icon_effective_radius`; it
-adds no trainable parameter. No other line of an existing file is changed.
+adds no trainable parameter. Besides these, `_icon_2mom_setup_ext.py` has two import lines for them (one new, `stable_div`; `if_` added to the other) and the constant `_MEANMASS_EPS` (1e-20)
+of `particle_meanmass`; nothing else in an existing file is changed.
 
 `port/compare_port.py FIXTURE_DIR` computes every banked output with the port, eager and under jit, and compares the bytes; the reflectivity on the levels ICON computes, and it must be 0 above them.
 The 15 arrays of the `params` files are host arithmetic, the same code in both runs. The reflectivity runs with the sibling's hard limit, passed explicitly: the sibling's own default is smooth.
@@ -238,10 +239,12 @@ Commit baa94c1ae3; the logs are in the log directory, `<name>_<job>.log`. "Bitwi
 - `cmp`, job 11943701: `RESULT port-vs-oracle (hard form, mutant=''): 28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`. The first run of the port (job 11943262, commit d60b2a683b) was already bitwise.
 - `sweep`, job 11943703: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
 - `native`, job 11943702, the module as shipped with default XLA flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output,
-  `-> WITHIN 1e-12`. In the 12 ties ICON's choice between the two arms can turn over, which moves the echo top by one layer (2500 or 4000 m in `echo_ties`).
+  `-> WITHIN 1e-12`. The spread of the hail embryos is measured against the largest embryo (vote D1), because for five embryos of 7.3 ICON has 0 and the port under jit 9.9e-16 (probe of the second audit, job 11948209; first seen in job 11943263);
+  apart from the 12 ties every number that is not 0 in ICON is within these values of itself (same probe). In the ties ICON's choice between the two arms can turn over, which moves the echo top by one layer (2500 or 4000 m in `echo_ties`).
 - `test`, job 11943704: `16 passed`; the same with numpy's AVX-512 loops off, job 11943705: `INDICATOR ... = 0.350248`, `16 passed`. The final code commit adds one shape assertion to one test: commit 1cd16a45f7, job 11943747, `16 passed`.
 - `neighbours`, job 11943706: the tests of the touched `_icon_2mom_setup_ext.py`, of the reflectivity port, and the checks for private imports and inline coefficients, `510 passed`.
-- Other rule checks, job 11943292 on commit c4c9fbb8c7: `3 failed, 15587 passed`; the three failures are named in HANDOFF.
+- Other rule checks, job 11943292 on commit c4c9fbb8c7: `3 failed, 15587 passed`. The three failures: the contract and the
+  parameter spec of the new module, both delivered in stage C, and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, from the branch's old base.
 
 ## The smooth default (stage C)
 
@@ -317,12 +320,13 @@ levels, strong echoes, dry columns, float32 against float64, jit against eager, 
 
 ### Evidence (stages C and D)
 
-Commit 263e4a72e6, the last one that changes code or tests; the logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The same set, without `constant_inputs`, ran on commit 9bf121e180 (jobs 11945538 to
-11945548, 11945614), before the first audit, with the same results for 11 tests and 7 planted changes less; since then one sentence of the module's docstring, one test, its planted changes and the notes of the JSON file changed, no arithmetic.
+Commit 263e4a72e6; after it only this file and one sentence of the module's docstring changed (second audit), and the whole set runs again on the final head, job numbers in `verdicts.txt` and in the pull request. The logs are in the log directory, `<name>_<job>.log`. "Bitwise" as in stage B: x64, glibc's `exp`, `log` and `tanh`, and the fixed XLA flags. The same set, without `constant_inputs`, ran on commit 9bf121e180 (jobs 11945538 to
+11945548, 11945614), before the first audit, with the same results for 11 tests and 7 planted changes less; between these two commits one sentence of the module's docstring, one test, its planted changes and the notes of the JSON file changed, no arithmetic.
 
 - `cmp`, job 11947004, hard limit: `28 files, 126 calls, arrays bitwise: eager 152/152, jit 152/152 -> ALL BITWISE`.
 - `sweep`, job 11947008: `mutant control, unchanged source, eager: BITWISE` and `mutants: 54/54 caught; not caught: none`.
-- `native`, job 11947009, hard limit with XLA's own functions and default flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output, `-> WITHIN 1e-12`.
+- `native`, job 11947009, hard limit with XLA's own functions and default flags: `35636 numbers and 12 ties`, largest relative difference 1.4e-14 for the reflectivity, at most 4e-16 for every other output
+  (the spread of the embryos against the largest embryo, as in stage B), `-> WITHIN 1e-12`.
 - `gaps`, job 11947010: `RESULT table: comparison_rel_width 92, limiter_rel_width 78, temperature_width_K 22, downdraught_width_m_s 6, all_default 198 entries`, of which 87 (39, 42, 3, 3) are the synthetic points; the same bytes as the
   stored table.
 - `smooth`, job 11947005: `141 passed`; `test`, job 11947006: `16 passed`; both with numpy's AVX-512 loops off, `nocpu`, job 11947014: `INDICATOR ... = 0.350248`, `157 passed`.
@@ -341,6 +345,7 @@ Commit 263e4a72e6, the last one that changes code or tests; the logs are in the 
   tests of array strides and of the optional `lacc` in the argument prologue of a routine, and the clean-up of the character strings of two abort messages. The job fails if any
   other branch is not taken.
 - Not compiled: the EMVORADO arms (`HAVE_RADARFWO`) and OpenACC (`_OPENACC`, `lacc = .TRUE.`).
+- Not run: GPU. Every job of this unit ran on a CPU (`JAX_PLATFORMS=cpu`).
 - Not in the fixtures: NaN or infinite inputs; a particle number of exactly -1e-20 per kg, which makes the denominator of the mean mass zero (vote A11); more than four echo thresholds
   (ICON allows ten; same loop).
 
@@ -632,15 +637,31 @@ Round D4, commit cc9ba76288, the change since D3 (codex job 11947841, `R/D4_code
 | GLM (NIT): point 4 of the audit was "fixed in both places", but three places name the two ways, in different words | reworded: round D1 and the module; "Left as they are" named both since round D2 |
 | GLM (NIT): `extra` fell from 3717 to 3442 passed without a word | the second run had left out two test files (undefined names, sigma pressure); run again with the same seven files as before |
 
-Round D5 reads this record; its answers: `verdicts.txt` in the log directory and the pull request.
+Round D5, commit 439064c288, the record of D4 (codex job 11948003, `R/D5_codex.out`; GLM `R/D5_glm.answer.txt`): codex SHIP, GLM SHIP. One remark of GLM: the excerpt of the log it was given does not show the stored 0 of
+`tcond_literal`. The log itself does (`constant_inputs_11947015.log`: `zero=0 (12 cells)`).
+
+Second independent audit (stage E), commit 439064c288 (its logs: `E2/`): no defect in the port, the oracle, the bank, the smooth default, the tests or the JSON file. It failed on sentences.
+
+| point | settled |
+|---|---|
+| 1: "the three failures are named in HANDOFF" (job 11943292), which named only one of them | true; all three are named under "Evidence (stage B)" now |
+| 2: "No other line of an existing file is changed" left out two import lines and a constant | true; reworded under "The port (stage B)" |
+| 3: the docstring of the module and both `native` entries here give 1.4e-14 and 4e-16 without the spread of five equal embryos, 0 in ICON and 1e-15 in the port | true; added in the three places. The measure itself is vote D1; no arithmetic changed |
+| 4, 5: the pull request left out the same number, and named only one of the two changes of the port's arithmetic that a reviewer caused: the echo top (codex 3 of vote F, commit 4c7192d005) and the layer maximum (codex 1 of round D1, commit 5f3b0696a4) | true; corrected there |
+| 6: the pull request says that GPU is not covered and points to "UNCOVERED", which did not name it | true; added there |
+
+Found while settling these: "`jobs.txt` lists every job" in HANDOFF; the runs merged with main and the audits have their own lists. Reworded.
+
+Round D6 reads this change; its answers: `verdicts.txt` in the log directory and the pull request.
 
 ## HANDOFF
 
-Stages A to D are complete; the first audit (stage E) failed on four points of the records, which are settled (see "Review record of stage D"). Next: the second audit, on what changed since commit 82aa452054.
+Stages A to D are complete. The first audit (stage E) failed on four points of the records, the second one on sentences of the records and of the pull request; all are settled (see "Review record of stage D").
+Next: the third audit, on what changed since commit 439064c288.
 
 - Branch `feat/icon2-nwp_opt_diag_hail_radar`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_opt_diag_hail_radar_edit`, job tree `..._job`, oracle
   output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_opt_diag_hail_radar/out/oracle_<job>/`, logs, prompts and answers
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (stage D in its folder `D/`; `jobs.txt` lists every job; `sync_job.sh` moves the job tree to the pushed head; `submit_oracle.sh [FIRST_BANK=1]`
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_hail_radar/` (stage D in its folder `D/`, the repairs after the audits in `R/` and `R2/`; `jobs.txt` lists the jobs of stages A to D, `premerge/ids` the runs merged with main, `E_jobids.txt` and `E2/jobids.txt` those of the audits; `sync_job.sh` moves the job tree to the pushed head; `submit_oracle.sh [FIRST_BANK=1]`
   submits the oracle job; `runC.sh NAME ["command"]` submits one job: `cmp`, `sweep`, `native`, `gaps` or a command; `finalC.sh [all|text]` the whole set).
 - Proof: the "Evidence" sections of the oracle, of stage B and of stages C and D.
 - Votes E4, E7 and E8 were 2 to 1; codex's objections stand in the tables.

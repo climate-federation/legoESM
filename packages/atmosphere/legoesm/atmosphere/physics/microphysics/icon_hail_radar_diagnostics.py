@@ -24,7 +24,8 @@ moisture, 0-based (ICON's ``kstart_moist`` minus 1).  A condensate the run does 
 HARD FORM.  ``config = IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT)`` (all widths 0): every IF on the state is a ``where``.
 With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is bitwise the compiled
 ICON on every banked number (``port/compare_port.py``); with XLA's own functions and flags the largest relative difference is
-1.4e-14 for the reflectivity and 4e-16 for the rest, except for an echo exactly at a threshold (below).
+1.4e-14 for the reflectivity and 4e-16 for the rest, except for an echo exactly at a threshold (below) and for the spread of five
+equal embryos: for five of 7.3 ICON has 0 and the port under jit 1e-15 (1.4e-16 of the largest embryo).
 :func:`icon_compute_field_dbz3d_lin` has no switch of its own: its ``config`` is that of ``icon_radar_reflectivity``, whose default is
 smooth too; ICON's hard form is ``IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)``.
 
