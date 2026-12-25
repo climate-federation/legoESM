@@ -4,7 +4,9 @@ Scheme key `upatmo_rad_srbc_euv_no`. Source: ICON release-2026.10-public, commit
 7de853356c97db40d9f57105c58e72c3bf822cb0, three files in `src/upatmo/physics/`: `mo_upatmo_phy_srbc.f90` (sha256 `8e5ed67f...caf02`),
 `mo_upatmo_phy_euv.f90` (`3aa8617e...d40a7`), `mo_upatmo_phy_no.f90` (`9a3fb094...67dfe`).
 
-Status: **stage A done** (compiled oracle, fixtures, controls, coverage). No JAX port yet. Nothing is wired.
+Status: **stages A and B done**: compiled oracle, and a JAX port of its hard form (ICON's branches as they are),
+`packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py`, bitwise equal to it under the conditions given in "The port".
+The smooth differentiable default (stage C) does not exist yet. Nothing is wired.
 
 What the routines do. Each returns a temperature tendency [K/s] on (column, level) arrays from plain inputs:
 - `srbc_heating`: absorption of sunlight by O2 in the Schumann-Runge continuum and bands (Strobel 1978, HAMMONIA coefficients), with a
@@ -17,7 +19,7 @@ ICON uses them only when its upper-atmosphere physics is switched on (off by def
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/upatmo_rad_srbc_euv_no.json`, one row per routine; all flags are false until the port exists.
+`docs/icon_port/schemes/upatmo_rad_srbc_euv_no.json`, one row per routine; "differentiable" stays false until stage C.
 
 | routine | file:line | decision |
 |---|---|---|
@@ -36,7 +38,9 @@ Search for existing code (RULE 4), edit tree at 73fadbb1b3, 2026-12-24:
   square root; `packages/coupler/legoesm/driver/orbit.py` builds the orbit of a run (Berger 1978 elements, series or Newton solver for the
   Kepler equation). ICON's default VSOP87 series is not in the repository.
 - Constants: `N_A_icon` and `k_B_icon` in `legoesm/constants.py` are ICON's `avo` and `ak`. ICON's `argas` = 8.314472 is missing
-  (`R_gas_molar` is 8.314510): stage B has to add it next to `N_A_icon`.
+  (`R_gas_molar` is 8.314510): stage B added it as `R_gas_icon`, next to `N_A_icon`.
+- Stage B: MAX is `icon_switches.fmax_gf10`; the glibc hooks of the comparison are those of `aes_muphys/port/compare_port.py`; the column and level masks come
+  from `fixtures.expected_mask`. No other repository function computes any part of these routines.
 
 ## The oracle
 
@@ -171,10 +175,81 @@ Switches on traced state, for stage C:
 
 `euv_flux`, `euv_flux_sq` and `no_heating` have no branch on state (their IFs test options and level bounds).
 
-Possible trap, not tested yet: for exponents between -745 and -708 `EXP` returns a denormal number; `euv_edges` goes through that range, and XLA on the
-CPU may flush it to zero.
+Subnormal numbers: XLA on the CPU sets them to 0, ICON does not. Stage B met this in 20 cells; see "The port".
+
+## The port (stage B, hard form)
+
+| file | role |
+|---|---|
+| `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py` | `icon_srbc_heating`, `icon_euv_heating`, `icon_euv_flux`, `icon_euv_flux_sq`, `icon_no_heating`, `IconUpatmoHeatingConfig` |
+| `packages/core/legoesm/constants.py` | one new constant, `R_gas_icon = 8.314472` |
+| `port/compare_port.py` | the comparison with the bank; `--mutants` the planted changes, `--measure` the port as shipped |
+| `tests/atmosphere/test_icon_upatmo_heating_oracle.py` | runs both, pins the number of arrays, refused calls and subnormal cells of every case; options, leading dimensions, dtype |
+
+Differences of interface, none of them arithmetic (votes B3 to B6):
+- options are strings in `IconUpatmoHeatingConfig`, defaults as in ICON's namelist (normal activity, Lean data, 27-day cycle); an unknown option raises ValueError. That is
+  stricter than ICON in three places: an unknown data set is refused at normal activity too, where ICON ignores it; an unknown cycle is refused, where ICON takes any number but 2 as "no
+  cycle"; and options are checked even when no column is lit or no level is asked for;
+- ICON's index list of sunlit columns is a boolean mask; without it the port tests `cos_zenith > 0` like ICON;
+- ICON's column range is not ported: the port computes every column it gets. The comparison puts the range into the mask, and for NO sets the columns outside to 0;
+- first and last level are ICON's: static integers from 1, both included, moved into the grid.
+
+What "bitwise" means here: the same bytes in float64, +0 and -0 different, a NaN where ICON has a NaN (payload not compared), no tolerance, under two conditions:
+glibc's `exp`, `log10`, `sin` in the three hooks of the module, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. One exception, vote C1: XLA on
+the CPU sets subnormal numbers (below 2.2e-308) to 0. In 20 cells, all extreme UV (18 in `euv_columns`, 2 in `euv_edges`), ICON's sum over the 37 bands is subnormal and its heating, after the
+scaling by about 1e15, between 1e-300 and 2e-296 K/s; the port gives 0. The comparison accepts exactly this: port 0, ICON's band sum below 2.2e-308. To show that nothing else hides there, everything runs a
+second time without XLA (`no_xla`: the same functions of the module, numpy in place of `jax.numpy`, the C library's functions, no flags), and there all values are bitwise, the 20 included.
+
+### Rules as applied, with their audit records
+
+Spans are in the T table above. "Caught" = planted change of `compare_port.py --mutants` that breaks the rule and is seen by the bank.
+
+| rule | assumption (guard) | emission | caught | fails if |
+|---|---|---|---|---|
+| T1 | ICON is built with 4-byte default REAL | `_single(...)`: numpy float32 array widened to float64, times 1e-18 in float64; digits copied by a script from the Fortran text | `euv: tables in double precision` | ICON is built with `-fdefault-real-8` (then the double literals are right) |
+| T2 | literal exact in single precision | plain float | - (no effect) | the literal is changed |
+| T3 | products of PARAMETERs folded left to right in double | module constants and static Python floats in the same order | `no: product order`; `R_gas_icon`, `k_B_icon`, `N_A_icon` enter all of `no_columns` | `euv_efficiency` traced instead of static: same order, one more operation at run time |
+| T4 | `x**2` is `x*x` at `-O0` | `x * x` | `euv: distance to the first power` (power, not rounding) | - |
+| T5 | no reassociation | parentheses only where Fortran has them; `algsimp` off | `srbc: product order`, `euv: division order`, `flux: product order` | XLA's algebraic simplifier is on: last bits differ |
+| T6 | | `-(s * 35) / root` | `euv: division order`, `euv: sign of the exponent` | - |
+| T7 | 37 bands in file order | `lax.scan` over the bands from 0 | `euv: bands summed in reverse` | - |
+| T8 | pressure > 0 | Horner form, `_log10` hook | `srbc: log10 as a ratio of logarithms` | XLA's `log10`: last bits |
+| T9 | `maxsd` with mu0 as destination | `fmax_gf10(cos_zenith, 1e-10)` | `srbc: mu0 floor dropped`, `srbc: mu0 floor only with a list` | - |
+| T10 | whole seconds, as libmtime returns them | `_sin(omega * seconds)`; only the instantaneous index gets the cycle | `flux: 27-day cycle in the mean index too` | a caller passes fractions of a second (ICON drops them) |
+| T11 | temperature, pressure, molar mass, heat capacity > 0 | `-emission / (cp * density)` | `no: sign`, `no: O and NO swapped` | - |
+| T12 | list without repeated columns | mask; static level mask; `where(computed, heating, 0)` | `sunlit: given mask ignored`, `sunlit: horizon included`, `levels: last one dropped`, `levels: not moved into the grid`, and two changes of the comparison itself | - |
+| T13 | strict `>` at 1 Pa, 0.01 Pa and 1e18 per cm2 | nested `where`, both sides evaluated, all finite for n2 > 0 | the three `tie` changes | n2 = 0: 0/0 as in ICON |
+
+### Evidence
+
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. Module and comparison script are those of commit 41e98dd5f2.
+
+| job | what | decisive line |
+|---|---|---|
+| 11942554 (g079) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
+| same | second run without XLA | `RESULT without XLA port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 0 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
+| same | planted changes, one at a time | `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
+| 11942506 | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines quoted below |
+| TESTJOB | the test file | TESTLINE |
+| NOCPUJOB | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | NOCPULINE |
+| 11942556 | the rule checks of the porting brief | `3 failed, 15648 passed`: physics contract and parameter spec of the new module (both come in stage C), and `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main as well |
+
+The 140 arrays are 6 tables, 44 calls of the Schumann-Runge routine, 36 of the extreme-UV routine, 42 flux vectors (39 + 3) and 12 calls of the NO routine; the 9 refused calls are 4 + 3 + 2 with
+an invalid solar option. The bank's `sun.npz` is not compared: distance and seconds are inputs of the port.
+
+### The port as shipped
+
+With XLA's own functions and default flags (`--measure`, no verdict), largest relative difference to ICON of a single value: float64 1.5e-12 for Schumann-Runge (the cancellation of finding F2
+enlarges the last bit of `exp`), 7e-16 for extreme UV and NO. float32: 0.35 % for Schumann-Runge on the two column cases, 7e-6 for extreme UV, 2e-6 for NO; values that are not representable become 0.
+
+- **F6 single precision.** In float32 the continuum term `(exp + exp - exp) / n2` loses its digits below about 1e12 molecules per cm2: 0.35 % at the smallest O2 columns of the column cases (1.6e12),
+  and wrong by orders of magnitude at the smallest columns of `srbc_edges`. The three weights add up to 0, so the same expression with `expm1` in place of `exp` has no cancellation. That changes the
+  last bits against ICON, so it is a question for the smooth default (stage C), not for the hard form.
 
 ## UNCOVERED
+
+The port: extreme-UV options with an invalid orbit (the port has no orbit), the distance and the seconds (inputs), more than one block, NaN inputs, repeated entries of an index list.
+float32 is measured, not compared. The oracle:
 
 `banked/coverage.txt`: no line of the five routines is left unexecuted. The untaken branches are all compiler-made checks, not branches of the text:
 - the descriptor tests of the optional index list and of the function results (srbc:49, euv:155, :321, :399);
@@ -204,6 +279,41 @@ Stage A, 2026-12-24, one prompt (questions with the facts), Claude / GLM / codex
 Open question A10, "what would let a wrong port pass": GLM asked for outputs filled before the call (done, -999) and an edge grid for `no_heating` (done); codex for
 repeated calls, hashes and planted failures for swapped gas columns, distance scaling, band order and ignored list lengths. The first two are done,
 the swaps are in the `sensitivity` control; the rest are mutants of the port and belong to stage B.
+
+Stage B, 2026-12-24, questions with the facts, before the port was committed, Claude / GLM / codex (job 11942337):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 one module `radiation/icon_upatmo_heating.py` (A) or three (B) | A | A | A | A |
+| B2 names `icon_srbc_heating`, ..., spelled-out arguments, arrays (..., nlev) (A) | A | A | A | A |
+| B3 options as strings in a config, ICON's defaults, ValueError for anything else (A), or ICON's integers (B) | A | A | A | A |
+| B4 optional mask of sunlit columns that replaces the test mu0 > 0 (A), or always mu0 > 0 (B) | A | A | A | A |
+| B5 level range as ICON's 1-based integers with its clamping (A), or a mask (B) | A | A | A | A |
+| B6 column range not ported (A) or ported (B) | A | A | A | A |
+| B7 `R_gas_icon` next to `N_A_icon` (A), other name (B) | A | A | A | A |
+| B8 in the config only the extreme-UV efficiency 0.49 (A), nothing (B), also the NO rates (C) | A | A | A | A |
+| B9 zero O2 column: ICON's non-finite value, no guard, stated precondition (A), or a guard now (B) | A | A | A | A |
+| B10 everything else bitwise without tolerance; ValueError exactly where ICON refuses the solar option (A), or other (B) | A | A | B: name the exceptions, the port is stricter | A, and the exceptions are listed above |
+| B11 the proposed planted changes (A), or more (B) | A | A | B: ignored list length, dropped end column, floor only with a list, cycle in both indices, one-bit corruption | A, with all of codex's additions |
+| B12 file names (A) | A | A | A | A |
+| B13 print the port as shipped in float64 and float32 (A) | A | A | A | A |
+
+Open question B14, "what would let a wrong port pass": GLM: undefined extreme-UV tendency with an invalid option (never compared, only the refusal), mu0 between 0 and 1e-10, a list with a dark
+column, exact ties (all in the bank). codex: tables compared on their own, complete cases and call labels, masks and own search both used, hooks that replace only elementary functions (all done).
+
+Stage B, choices met while building, asked together with review round B1, Claude / GLM / codex (VOTE_JOB):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 subnormal numbers: a cell may be 0 in the port if ICON's band sum is subnormal, counted, number pinned to 20 (A), or other (B) | A | G1 | X1 | R1 |
+| C2 second run of the port with numpy in place of XLA, no exception allowed (A), or drop it (B) | A | G2 | X2 | R2 |
+| C3 the ICON call with an unknown data set at normal activity is compared with the port's "lean" (A), or counted as refused (B) | A | G3 | X3 | R3 |
+| C4 results have the dtype of the input arrays; distance and solar flux are converted to it (A), or other (B) | A | G4 | X4 | R4 |
+| C5 distance and seconds are single numbers, as in ICON (A), or may vary by column (B) | A | G5 | X5 | R5 |
+| C6 routine table: ported, oracle_match and tested true now, differentiable false (A), or all false until stage C (B) | A | G6 | X6 | R6 |
+| C7 physics contract and parameter spec come in stage C, two rule checks are red for the new module until then (A), or now (B) | A | G7 | X7 | R7 |
+| C8 float32 loss of the continuum term (F6): hard form stays ICON's, stage C decides about `expm1` (A), or change now (B) | A | G8 | X8 | R8 |
+| C9 tests: random inputs with seed 0, leading dimensions against flat arrays to 1e-12 relative, each planted change stops at the first call that sees it, time limit 1500 s (A), or other (B) | A | G9 | X9 | R9 |
 
 ## Review record
 
@@ -236,31 +346,27 @@ routines and says that the factors are medians; its pressure range was corrected
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
-job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`
-(`jobs.txt` holds the job ids, `submit_oracle.sh` commits, pushes, moves the job tree and submits the oracle job).
+Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3), no pull request yet. Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`: `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
+stdin) commits, pushes and moves the job tree; `go.sh <name> "<command>"` submits a job on it; `submit_oracle.sh` rebuilds the oracle.
 
-**Stage A is done.** Proof: job 11942234 on c0861eb3c9, log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942234.out`, last line `ORACLE_JOB_DONE`; the
-decisive lines are quoted under Controls. Commits after it change RULES.md only.
+**Stage A is done** (job 11942234, `ORACLE_JOB_DONE`). **Stage B is done**: the hard form, its comparison, its test; the proof is the table under Evidence.
 
-Next, stage B (hard form, bitwise):
-1. Vote first: module name and place (proposal: one file next to `radiation/icon_radheat.py`), function names, whether the port takes a mask
-   for sunlit columns and levels, an exception or a code for invalid options, how to state "not finite where ICON is not finite" for
-   `srbc_zero_column`, and the name of the constant for ICON's `argas`.
-2. Inputs of the port: arrays as in ICON, `port_dist_sun` for `euv_heating`, `port_seconds` for `euv_flux`, options as Python values. The sunlit
-   list and the level range are the masks of `fixtures.expected_mask`. In `srbc_edges` and `euv_edges` the first calls name every column.
-3. Tables: take them mechanically from the literals (rule T1; `cmd_facts` in `run_oracle.py` shows how) and compare with `tables.npz`.
-4. The comparison needs glibc hooks for `exp`, `log10` and `sin` and the fixed XLA flags; watch the denormal range in `euv_edges`.
-5. Mutants the voters asked for: swapped gas columns, wrong power of the distance, bands summed in another order, list length ignored, an end
-   column of a restricted range dropped, the mu0 floor applied only with a list.
-6. Load helper scripts in tests under a unique module name (brief section 10, "Test helpers must not share module names").
-7. `param_collector.SPEC_MODULES`: insert only after `legoesm.atmosphere.physics.radiation.ozone_cariolle`.
+Next, stage C (smooth default, tests, records):
+1. Switches on traced state: the table "Switches on traced state, for stage C" above, i.e. three in the Schumann-Runge routine (efficiency at 1 Pa and at 0.01 Pa, bands at 1e18 per cm2), the floor of mu0, and the
+   sunlit test of both solar routines (the extreme UV jumps at the horizon, F5). `icon_no_heating`, `icon_euv_flux` and `icon_euv_flux_sq` have none. A given mask `sunlit` stays exact.
+2. The hard form must stay reachable (`ICON_UPATMO_HEATING_HARD_LIMIT`, widths 0) and bitwise: `compare_port.py` builds its configuration in `config()`, the widths go there.
+3. Derivatives of the hard form that are not finite as written: `sqrt(n2)` and `/ n2` at an O2 column of 0; for dark columns mu0 is floored at 1e-10, so `n2` is 1e10 times the column, which overflows in float32 above
+   3e28 per cm2. `jnp.where` evaluates both sides: check the gradient in dark columns and at small columns.
+4. F6: vote on `expm1` for the continuum term of the default (float32, and columns below about 1e12 per cm2). With it the limit at a column of 0 is finite.
+5. `__physics_contract__` and `__param_spec__`: two rule checks are red for the new module until they exist (`test_physics_contracts.py`, `test_param_specs.py`). `param_collector.SPEC_MODULES`: insert only after
+   `legoesm.atmosphere.physics.radiation.ozone_cariolle`. The one tunable field is `euv_efficiency` (0.49; 0.366 in ICON's comment for a model without explicit NO cooling).
+6. Load helper scripts in tests under a unique module name, as the oracle test does.
 
 OPEN FOR COORDINATOR:
 - F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, but its extreme-UV and non-LTE routines the column from the top. Which one a legoESM
   caller passes is a wiring decision; on the synthetic columns the layer column gives more heating, in the median 2.3 times (0.01 to 1 Pa) and 2.5 times (cells
   above 1 Pa), single cells 2.0 to 3.1 times. Possibly worth a question to the ICON developers.
 - A caller of the extreme-UV routine needs the Sun-Earth distance and the date. The repository's orbit code gives `(a/r)^2`; ICON's VSOP87 is not in it.
-- ICON's gas constant 8.314472 has to be added to `legoesm/constants.py` in stage B (it is missing).
 
 UNASKED: none.

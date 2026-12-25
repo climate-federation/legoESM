@@ -107,5 +107,5 @@ def test_leading_dimensions_and_dtype():
     whole = run(lambda a: a)
     for w, flat in zip(whole, run(lambda a: a.reshape(6, *a.shape[2:])), strict=True):
         assert w.shape == shape and w.dtype == np.float64
-        np.testing.assert_array_equal(w.reshape(6, 4), flat)
+        np.testing.assert_allclose(w.reshape(6, 4), flat, rtol=1e-12)            # not exact: XLA may split its loops differently
     assert all(h.dtype == np.float32 for h in run(lambda a: a, np.float32))
