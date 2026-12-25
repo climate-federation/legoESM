@@ -8,8 +8,9 @@ particle types (two-moment sets only).
 
 A call is a dict: ``label``, ``entry`` (run_oracle.ENTRIES), ``state`` (switches, see STATE), ``arg`` (arguments),
 ``old`` (output -> array with its value before the call), ``ties`` (output, index, neighbour index: a threshold met
-exactly and the next double on the rejecting side, whose results must differ), ``sp`` (outputs that depend on one
-of ICON's single-precision literals, which are the ones the plain -fdefault-real-8 control must change)."""
+exactly and the next double on the rejecting side, whose results must differ), ``differs`` (label of an earlier call of
+the case whose results must differ), ``sp`` (outputs that depend on one of ICON's single-precision literals, which are
+the ones the plain -fdefault-real-8 control must change)."""
 import math
 
 import numpy as np
@@ -25,10 +26,11 @@ TUNED = ("&cfg_nml cfg%nu_r=2.0 cfg%rain_cmu0=5.0 cfg%rain_cmu1=20.0 cfg%rain_cm
 SETS = {**{f"g{k}": dict(gscp=k, nml="") for k in (1, 2, 3)},
         **{f"t{k}": dict(gscp=k, nml="&cfg_nml /") for k in (4, 5, 6, 7, 8)}, "t4x": dict(gscp=4, nml=TUNED)}
 STATE = dict(kmoist=1, graupel=0, twomom=0, icpl=0, mu_dm=0, has_qi=1, has_qs=1, thresh=[])
-# which condensates exist, as ICON sets it (mo_atm_phy_nwp_config.f90:361-373); the last one is not an ICON
-# combination, it only tells the test on cloud ice from the test on snow
+# which condensates exist, as ICON sets it (mo_atm_phy_nwp_config.f90:361-373).  ICON's NWP always has cloud ice and snow
+# (mo_advection_utils.f90:324-366), but the routines test for them: "warm_only" and "qi_only" are not ICON combinations,
+# they only make these two tests visible, each on its own
 MIXES = {
-    "kessler": (dict(has_qi=0, has_qs=0), [2, 4]), "ice": ({}, [2, 3, 4, 5]), "graupel": (dict(graupel=1), [2, 3, 4, 5, 6]),
+    "warm_only": (dict(has_qi=0, has_qs=0), [2, 4]), "ice": ({}, [2, 3, 4, 5]), "graupel": (dict(graupel=1), [2, 3, 4, 5, 6]),
     "twomom": (dict(graupel=1, twomom=1), [2, 3, 4, 5, 6, 7]), "lwf": (dict(graupel=1, twomom=1), [2, 3, 4, 5, 6, 7, 8, 9]),
     "qi_only": (dict(has_qs=0), [2, 3, 4]),
 }
@@ -38,9 +40,9 @@ DEMAX = dict(tune_fac=1.6, prhthresh=5e-4, kefthresh=1.5e-1, qnhthresh=1.5e-2)  
 T10_SP = float(np.float32(263.15))                   # what ICON compares with (literal without _wp) [K]
 
 
-def call(label, entry, state=None, arg=None, old=None, ties=(), sp=()):
+def call(label, entry, state=None, arg=None, old=None, ties=(), differs="", sp=()):
     return dict(label=label, entry=entry, state={**STATE, **(state or {})}, arg=arg or {}, old=old or {},
-                ties=[list(t) for t in ties], sp=list(sp))
+                ties=[list(t) for t in ties], differs=differs, sp=list(sp))
 
 
 def _logu(rng, lo, hi, shape, p_zero=0.0):
@@ -81,7 +83,7 @@ def mass_cases():
     old = dict(tcond_max="tcond_old", tcond10_max="tcond10_old")
     calls = []
     for mix, (st, ids) in MIXES.items():
-        st = {**st, "kmoist": 1 if mix == "kessler" else 4}
+        st = {**st, "kmoist": 1 if mix == "warm_only" else 4}
         calls += [call(f"twater_{mix}", "twater", st, dict(list=ids, slev=0)),
                   call(f"tcond_{mix}", "tcond_max", st, dict(want=1, want10=1), old)]
         if mix != "lwf":
@@ -206,8 +208,17 @@ def hail_cases(name, part):
               call("demaxhail", "demaxhail", st, DEMAX, sp=[] if tuned else ["demax"]),
               call("demaxhail_low", "demaxhail", st, dict(tune_fac=1.0, prhthresh=0.0, kefthresh=0.0, qnhthresh=0.0),
                    sp=[] if tuned else ["demax"])]
+    calls += [call(f"demaxhail_{k}", "demaxhail", st, {**DEMAX, k: v}, differs="demaxhail", sp=[] if tuned else ["demax"])
+              for k, v in dict(tune_fac=1.0, prhthresh=0.0, kefthresh=0.0, qnhthresh=0.0).items()]     # one at a time
     yield "hail", a, calls
     if name == "t4":
+        # the mean particle mass for every sign of mass (levels) and number (columns); the denominator is n + 1e-20
+        num = np.array([-1.0e3, -1.0, -1.5e-20, -5.0e-21, 0.0, 5.0e-21, 1.0e-20, 1.0e-3, 1.0, 1.0e3, 1.0e6, 1.0e8])
+        mass = np.array([-1.0e-3, -1.0e-6, -1.0e-20, 0.0, 1.0e-20, 1.0e-9, 1.0e-6, 1.0e-3])
+        q = np.full((num.size, mass.size, 15), np.nan)
+        for m, k in (("qh", "qnh"), ("qr", "qnr")):
+            q[..., MASS.index(m)], q[..., 9 + NUMBER.index(k)] = mass, num[:, None]
+        yield "meanmass", dict(tracer=q), [call(s, "dmean", {**st, "kmoist": 1}, dict(name=s), sp=["dm"]) for s in ("hail", "rain")]
         # each of the three thresholds met exactly, and one double below it (rho = 1: the product is exact)
         n, nl = 12, 5
         q = np.full((n, nl, 15), np.nan)
@@ -231,8 +242,10 @@ def dbz_cases(gscp, part):
              acdnc=_logu(rng, 6.0, 9.5, (n, NLEV)))
     if gscp <= 3:
         calls = [call(f"icpl{i}", "dbz3d", dict(kmoist=3, icpl=i, graupel=int(gscp == 2))) for i in (0, 1, 2, 3)]
+        calls.append(call("icpl1_k1", "dbz3d", dict(kmoist=1, icpl=1, graupel=int(gscp == 2))))
     else:
-        calls = [call(lab, "dbz3d", dict(kmoist=3, graupel=1, twomom=1, mu_dm=m), sp=["z"]) for lab, m in (("mue", 0), ("mue_dm", 1))]
+        calls = [call(lab, "dbz3d", dict(kmoist=k, graupel=1, twomom=1, mu_dm=m), sp=["z"])
+                 for lab, k, m in (("mue", 3, 0), ("mue_dm", 3, 1), ("mue_dm_k1", 1, 1))]
     yield "dbz3d", a, calls
 
 

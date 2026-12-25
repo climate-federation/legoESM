@@ -8,7 +8,8 @@ scripts/cluster/icon_physics/build_run_opt_diag_hail_radar_oracle.sbatch).
   abort LIB OUT_FILE           the CALL finish arms: each must stop the process with ICON's message
   compare DIR_A DIR_B [--sp]   bitwise comparison of all banked arrays; with --sp the outputs that differ must be exactly those
                                tagged sp in fixtures.py
-  coverage SCHEME_JSON GCOV..  never-executed lines and untaken branches per routine
+  coverage SCHEME_JSON GCOV..  never-executed lines and untaken branches per routine; fails if a line never ran, or if a
+                               branch outside the argument prologue and the text of an abort message was not taken
 
 Every call is made twice: all columns in one block, and spread over blocks 2 to 4 of 5 with a start and an end index
 inside a block and NaN in every input cell outside the loop range.  Both must agree bitwise, and the cells outside
@@ -156,6 +157,10 @@ class Oracle:
         res = {}
         for name, (b, fill) in out.items():
             res[name], rest = lay.gather(b)
+            # ICON must have written every computed cell; the reflectivity has none above kstart_moist
+            due = np.arange(nlev) >= st["kmoist"] - 1 if call["entry"] == "dbz3d" else True
+            if name not in call["old"] and not ((res[name] != SENT) == due).all():
+                raise AssertionError(f"{call['label']}: {name} is not written exactly on the computed cells")
             if not (np.isnan(rest).all() if np.isnan(fill) else (rest == fill).all()):
                 raise AssertionError(f"{call['label']}: {name} outside the loop range is not {fill}")
         return res
@@ -196,14 +201,18 @@ def cmd_set(lib, out_dir, name, src):
     np.savez_compressed(out_dir / f"{name}_params.npz", **{f"out_params__{k}": v for k, v in o.info.items()})
     meta[f"{name}_params"] = dict(set=name, init=fx.SETS[name], calls=[], sp=[] if fx.SETS[name]["gscp"] <= 3 else
                                   ["params__part"] if name == "t4x" else ["params__part", "params__kef_coeff"])
-    first = None
+    first = []                                       # the first call of every case, repeated at the end of the process
     for fname, arrays, calls in todo:
         if fname.endswith("_params"):
             continue
         bank = {f"in_{k}": v for k, v in arrays.items()}
         for call in calls:
             res = both(o, arrays, call)
-            first = first or (arrays, call, res)
+            if call is calls[0]:
+                first.append((arrays, call, res))
+            if call["differs"] and all(same(v, bank[f"out_{call['differs']}__{k}"]) for k, v in res.items()):
+                print(f"RESULT {fname} {call['label']}: same result as {call['differs']} -> THE CHANGED ARGUMENT DOES NOT SHOW")
+                loose += 1
             ncall, nout = ncall + 1, nout + len(res)
             for k, v in res.items():
                 bank[f"out_{call['label']}__{k}"] = v
@@ -215,10 +224,12 @@ def cmd_set(lib, out_dir, name, src):
                     loose += 1
         np.savez_compressed(out_dir / f"{fname}.npz", **bank)
         meta[fname] = dict(set=name, init=fx.SETS[name], calls=calls, sp=[f"{c['label']}__{k}" for c in calls for k in c["sp"]])
-    again = both(o, first[0], first[1])
-    ok = all(same(again[k], v) for k, v in first[2].items())
-    print(f"RESULT {name}: {ncall} calls, {nout} output arrays, each in two block layouts: BITWISE; {ntie - loose} of {ntie} ties decide;"
-          f" first call repeated last: {'BITWISE' if ok else 'DIFFERENT'}")
+    ok = True
+    for arrays, call, res in first:
+        again = both(o, arrays, call)
+        ok = ok and all(same(again[k], v) for k, v in res.items())
+    print(f"RESULT {name}: {ncall} calls, {nout} output arrays, each in two block layouts: BITWISE; {ntie} ties, {loose} ties or changed"
+          f" arguments without effect; first call of each case repeated at the end: {'BITWISE' if ok else 'DIFFERENT'}")
     (out_dir / f"{name}.meta.json").write_text(json.dumps(meta))
     # a control build may move a threshold off its tie: on a replay the comparison of the outputs decides, not the ties
     return 0 if ok and (src or not loose) else 1
@@ -230,9 +241,9 @@ def cmd_mutant(lib, ref, out_dir, sets):
     for name in sets.split(","):
         log = subprocess.run([sys.executable, __file__, "set", str(lib), str(out_dir), name, str(ref)], capture_output=True,
                              text=True, timeout=900)
-        if not (out_dir / f"{name}.meta.json").exists():     # stopped by a check of the harness instead
-            print(f"RESULT mutant {out_dir.name}: set {name} stopped: {(log.stdout + log.stderr).strip().splitlines()[-1]} -> REJECTED")
-            return 0
+        if not (out_dir / f"{name}.meta.json").exists():     # a crash is not a detected change
+            print(f"RESULT mutant {out_dir.name}: set {name} stopped: {(log.stdout + log.stderr).strip().splitlines()[-1]} -> NO RESULT")
+            return 1
         for f in sorted(out_dir.glob(f"{name}_*.npz")):
             za, zb = np.load(ref / f.name), np.load(f)
             differ += [f"{f.stem}:{k[4:]}" for k in za.files if not same(za[k], zb[k])]
@@ -336,7 +347,7 @@ def cmd_coverage(scheme, gcovs):
                 elif m.group(1).strip()[0].isdigit():
                     ran.add(src[0])
             elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
-                untaken[src[0]] = src[1]
+                untaken.setdefault(src[0], [src[1], 0])[1] += 1
         mine = sorted((r for r in rows if (r["name"] == "calc_qsum") == ("diagnose_pres_temp" in gcov.name)), key=lambda r: r["line"])
         for r, end in zip(mine, [x["line"] for x in mine[1:]] + [10**9]):
             nv = {k: v for k, v in never.items() if r["line"] <= k < end}
@@ -346,13 +357,19 @@ def cmd_coverage(scheme, gcovs):
                 print(f"RESULT coverage {r['name']} (:{r['line']}): not compiled (not applicable)")
                 continue
             print(f"RESULT coverage {r['name']} (:{r['line']}): {done} lines executed, {len(nv)} never executed,"
-                  f" {len(ut)} executed lines with an untaken branch")
+                  f" {sum(n for _, n in ut.values())} untaken branches on {len(ut)} executed lines")
+            real = [k for k, (v, _) in ut.items() if k > r["line"] + 3 and "//TRIM(chydrotype)//" not in v
+                    and not v.startswith("END SUBROUTINE")]
+            if nv or real:
+                print(f"RESULT coverage {r['name']}: lines {sorted([*nv, *real])} -> UNCOVERED CODE")
+                bad = 1
             if done < 2:                             # an empty or foreign gcov file must not look like full coverage
                 print(f"RESULT coverage {r['name']} -> NO COVERAGE DATA")
                 bad = 1
-            for lab, d in (("never-executed", nv), ("untaken-branch", ut)):
-                for k, v in sorted(d.items()):
-                    print(f"  UNCOVERED {lab} :{k}: {v[:120]}")
+            for k, v in sorted(nv.items()):
+                print(f"  UNCOVERED never-executed :{k}: {v[:120]}")
+            for k, (v, n) in sorted(ut.items()):
+                print(f"  UNCOVERED {n} untaken :{k}: {v[:120]}")
     return bad
 
 

@@ -19,7 +19,7 @@ next stage reads first.
 | `calc_qsum` (`mo_nh_diagnose_pres_temp.f90:361`) | sum of the condensate masses, called by twater only here | port, inside twater |
 | `compute_field_q_sedim` (1955) | rain + snow + graupel + hail [kg/kg] | port |
 | `compute_field_tcond_max` (2234) | column condensate, whole column and colder than -10 degC, maximum with the stored value [kg/m2] | port |
-| `compute_field_dbz3d_lin` (4088) | picks the fields for the one- or two-moment reflectivity by scheme and aerosol switch | port of the default arm; the arms of the external EMVORADO library (`HAVE_RADARFWO`, :4091-4110, :4136-4145, :4290-4806) are not applicable |
+| `compute_field_dbz3d_lin` (4088) | picks the fields for the one- or two-moment reflectivity by scheme and aerosol switch | port of the default arm; the arms of the external EMVORADO library (`HAVE_RADARFWO`, :4089-4091, :4103-4111, :4128-4136, :4321-4807) are not applicable |
 | `compute_field_dbzcmax` (4815) | column maximum of the reflectivity | port |
 | `compute_field_dbz850` (4879) | reflectivity at a given level index (850 hPa) | port |
 | `compute_field_dbzlmx` (4949) | maximum of the reflectivity between two heights above ground | port |
@@ -69,7 +69,7 @@ the manifest holds the hashes of the harness.
 unassociated, so a routine that read the wrong one would stop.
 
 **First-call state.** The reflectivity routines keep coefficients in SAVE variables from the first call. Every coefficient set runs in its own
-process, and its first call is repeated as the last one: bitwise equal in all nine processes.
+process, and the first call of every case, the reflectivity included, is repeated at the end of the process: bitwise equal in all nine.
 
 ## Fixtures
 
@@ -87,17 +87,18 @@ Seeds and ranges are in `fixtures.py`. Inputs in the bank are what counts: numpy
 | case (sets) | columns x levels | content |
 |---|---|---|
 | `params` (all) | | what the library reports: droplet number, or the particle parameters and the three energy flux coefficients |
-| `mass` (g1) | 36 x 24 | `twater`, `q_sedim`, `tcond_max` for every combination of condensates ICON can have (Kessler, cloud ice, graupel, two-moment, two-moment with liquid on graupel and hail), `kstart_moist` 1 and 4, `opt_slev` absent, 2, 4 and 9, each flag of `tcond_max` alone; one combination ICON does not have (cloud ice without snow) tells the two presence tests apart. Masses 1e-10 to 1e-2, 25 % zero, 5 % slightly negative |
+| `mass` (g1) | 36 x 24 | `twater`, `q_sedim`, `tcond_max` for every combination of condensates ICON can have (cloud ice and snow, graupel, two-moment, two-moment with liquid on graupel and hail), `kstart_moist` 1 and 4, `opt_slev` absent, 2, 4 and 9, each flag of `tcond_max` alone. ICON's NWP always has cloud ice and snow (`mo_advection_utils.f90:324-366`), yet the routines test for them; two combinations ICON does not have (neither of them, cloud ice without snow) make both tests visible. Masses 1e-10 to 1e-2, 25 % zero, 5 % slightly negative |
 | `tcond_literal` (g1) | 12 x 6 | temperatures at the -10 degC threshold, its neighbour, and between the single- and double-precision value of 263.15 |
 | `echo` (g1) | 40 x 24 | reflectivity profiles: none, everywhere, only the lowest or the top level, two layers, increasing and decreasing with height, echo top at the first searched level with weak, strong, zero and equal echo above it, 26 random storms; thresholds 10, 18 (ICON's default), 20, 35.5 dBZ together and 18 alone; stored values missing (-999) or present; `kstart_moist` 1 and 4 |
 | `echo_ties` (g1) | 16 x 8 | echo exactly at each threshold and one double below; a level exactly at 1000 and 2000 m above ground and one double outside; a stored value just below and at 0; an echo exactly at the threshold on the top level |
 | `hailstats` (g1) | 36 x 5 | random diameters with zeros, all zero, all equal, one non-zero, the largest in each of the five places |
-| `hail` (t4, t4x, t7) | 36 x 24 | the mean diameter of all six species, the four surface hail routines, energy flux with and without wind, thresholds at ICON's defaults and at 0. Mean particle masses from x_min/30 to 30 x_max, 5 % zero and 3 % negative numbers; w = 0, -0, 3 m/s and no horizontal wind in one column each |
+| `hail` (t4, t4x, t7) | 36 x 24 | the mean diameter of all six species, the four surface hail routines, energy flux with and without wind; for the largest diameter ICON's factor and thresholds, all four changed together and each changed alone (every change shows in the result). Mean particle masses from x_min/30 to 30 x_max, 5 % zero and 3 % negative numbers; w = 0, -0, 3 m/s and no horizontal wind in one column each |
+| `meanmass` (t4) | 12 x 8 | mean diameter of hail and rain for every sign and size of mass and number, numbers of -1.5e-20, -5e-21, 0 and 5e-21 around the zero of the denominator included |
 | `hail_ties` (t4) | 12 x 5 | hail rate, energy flux and number density exactly at ICON's thresholds and one double below; one column where only the number per kg passes |
-| `dbz3d` (all) | 12 x 24 | schemes 1-3 with `icpl_aero_gscp` 0, 1, 2, 3; schemes 4-8 with and without the rain mu-D relation; `kstart_moist` 3 |
+| `dbz3d` (all) | 12 x 24 | schemes 1-3 with `icpl_aero_gscp` 0, 1, 2, 3; schemes 4-8 with and without the rain mu-D relation; `kstart_moist` 3 and 1 |
 
 **Layouts** (vote A7). Every call runs twice, with all columns in one block and spread over blocks 2 to 4 of 5, with NaN in all input cells outside the loop
-range: bitwise equal, or nothing is written. Cells outside the range hold 0, -HUGE or the caller's value after the call. For
+range: bitwise equal, or nothing is written. Every computed cell must have lost the -999 it held before the call. Cells outside the range hold 0, -HUGE or the caller's value after the call. For
 `dbz3d_lin` the levels above `kstart_moist` are INTENT(OUT) cells that ICON never writes: the bank holds the -999 of the caller there, and the port is
 compared on the computed levels only (vote A12).
 
@@ -112,7 +113,7 @@ compared on the computed levels only (vote A12).
   condensate above -10 degC. Largest relative change of the others than the threshold case: 1.2e-6.
 - `r8k` (the same, but the 104 plain literals of the particle table and 263.15 carry kind 4): bitwise equal to the oracle. So no other single-precision
   literal matters for what the fixtures exercise. The repository's `_icon_2mom_tables.PARTICLES` already holds the single-precision values.
-- 48 planted changes (wrong level, wrong tracer, `>` for `>=`, MIN for MAX, missing density, ...): every one changes a banked output.
+- 48 planted changes (wrong level, wrong tracer, `>` for `>=`, MIN for MAX, missing density, ...): every one changes a banked output (a crash does not count).
 - The comparison rejects `r8`; an empty coverage file is rejected.
 - Eight `CALL finish` arms stop with ICON's message (`banked/abort_cases.txt`).
 - By hand, not a reference: the mean hail diameter is a_geo x^b_geo to 7e-16, and the three energy flux coefficients agree to 2e-15 with
@@ -142,11 +143,13 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, in the job's 
 | H16 | `MAX`/`MIN` of two reals: 11 sites | finite inputs | the operand order shows only for signed zeros and NaN |
 | H17 | `SQRT(SUM((d-mean)**2)/4)`, mean = sum/5 | five embryos | sums start at 0, embryo 1 first |
 | H18 | `icpl_aero_gscp == 1, 2, 3` for schemes 1 and 3, only `1, 2` for scheme 2 | configuration | otherwise the constant droplet number 200e6; scheme 2 with the switch at 3 ignores the aerosol, the other two do not (`dbz3d`: `icpl3` equals `icpl0` in g2 and `icpl1` in g1 and g3) |
-| H19 | `particle_meanmass`: `MIN(MAX(q/(n+1e-20), x_min), x_max)` | no `MAX(q,0)`, `MAX(n,0)` here, unlike the reflectivity | a negative number or mass gives x_min |
+| H19 | `particle_meanmass`: `MIN(MAX(q/(n+1e-20), x_min), x_max)` | no `MAX(q,0)`, `MAX(n,0)` here, unlike the reflectivity | a negative quotient gives x_min; mass and number both negative give the same diameter as both positive; a number between -1e-20 and 0 still has a positive denominator (`meanmass`) |
 
-ICON's own oddities, kept as they are: the energy flux multiplies by the mass of hail per kg of air and not per m3 (:6756-6782), so it lacks the factor rho that its
+ICON's own oddities, kept as they are: the energy flux multiplies by the mass of hail per kg of air and not per m3 (:6776-6781), so it lacks the factor rho that its
 unit W/m2 needs, while the number test of the largest hail diameter does use rho (:6656); the abort message of `compute_field_dmhail_2mom_surf` names the wrong routine;
-for scheme 8 ICON never sets `l2moment` (`mo_atm_phy_nwp_config.f90:361-373`).
+for scheme 8 ICON never sets `l2moment` (`mo_atm_phy_nwp_config.f90:361-373`); the caller of `compute_field_q_sedim` passes the state of the dynamics time level (`prog(nnow)`,
+`mo_pp_tasks.f90:1261, 1354`), the caller of `compute_field_twater` the tracers of the physics time level (`prog(nnow_rcf)`, :1262, :1349). The kernels take one set of tracers, so
+which time level they get is a matter of the later wiring.
 
 ## Switches on traced state, for stage C
 
@@ -157,8 +160,9 @@ Not on traced state: the presence of a species, scheme and aerosol switches, `ks
 
 ## UNCOVERED
 
-- `banked/coverage.txt`: every compiled line of the sixteen routines runs. The 19 untaken branches are all generated by the compiler: the test of the array stride and of the
-  optional `lacc` on the first line of a routine, and the clean-up of the character strings of two abort messages.
+- `banked/coverage.txt`: every compiled line of the sixteen routines runs; the job fails otherwise. 33 branches on 19 lines are not taken. All are generated by the compiler: the
+  tests of array strides and of the optional `lacc` in the argument prologue of a routine, and the clean-up of the character strings of two abort messages. The job fails if any
+  other branch is not taken.
 - Not compiled: the EMVORADO arms (`HAVE_RADARFWO`) and OpenACC (`_OPENACC`, `lacc = .TRUE.`).
 - Not in the fixtures: NaN or infinite inputs; a particle number of exactly -1e-20 per kg, which makes the denominator of the mean mass zero (vote A11); more than four echo thresholds
   (ICON allows ten; same loop).
