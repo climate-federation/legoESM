@@ -118,7 +118,8 @@ def icon_shallow_stoch_sde(
     of the updraft minus environment at cloud base times g (``dh``); all but type and area matter in
     shallow cells only. ``[2, ...]``, axis 0 = (active, passive): ``cloud_number`` [1/m2] and
     ``cloud_mass_flux`` [kg/m2/s], the state. ``u[..., K]`` uniform numbers, K = 5120 in ICON (201
-    to 5120 are accepted); ``dt`` [s]. Mass fluxes are positive upward.
+    to 5120 are accepted); ``dt`` [s], above 0 for reverse-mode derivatives (ICON divides by it).
+    Mass fluxes are positive upward.
 
     ``spinup`` (lspinup): shallow cells without clouds start with an ensemble that carries the bulk
     flux on average. Clouds are reduced to those that find a number in ``u`` (T9), so a shorter

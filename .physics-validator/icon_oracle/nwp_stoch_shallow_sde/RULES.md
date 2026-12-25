@@ -97,8 +97,8 @@ banked inputs, never with inputs made anew.
 | G2 | in the shallow branch: latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1204, :1260`). Cells without convection get `dh` = 0 and a bulk flux of 0 (:700); they never evaluate T4, and the fixtures hold such cells with clouds: a port that divides for every cell must keep the result and the gradient finite |
 | G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4921 clouds (4920 in a spin-up) born and dying in one cell and step |
 | G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells has 364, 293 and 360 passive clouds after its first step (job 11943076, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
-| G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Unlikely, not excluded: with ICON's parameters the passive mean is at least 0.0367 (about 1/27) of the active one, and a mean of 160 gives no birth only if u(100) is 0 or below exp(-160). The port ends every group of clouds at the last number of `u` and counts as many clouds as find one (B4) |
-| G6 | the four counts drawn in a cell add up to at most 3.3e6 | the cap computes `CEILING(e*(n + offset))` as a 4-byte integer (:407-410, :531-532); with one group holding all, the product passes 2^31 near 3.32e6 clouds, with more groups later. The port gives NaN there; 3.2e6 deaths alone give ICON's numbers (job 11943237) |
+| G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Unlikely, not excluded: with ICON's parameters the passive mean is at least 0.0367 (about 1/27) of the active one, and a mean of 160 gives no birth only if u(100) is 0 or below exp(-160). The port ends every group of clouds at the last number of `u` and counts as many clouds as find one (E4) |
+| G6 | the four counts drawn in a cell add up to at most 3.3e6 | the cap computes `CEILING(e*(n + offset))` as a 4-byte integer (:407-410, :531-532); with one group holding all, the product passes 2^31 near 3.32e6 clouds, with more groups later. The port gives NaN there; 3.2e6 deaths alone give ICON's numbers (job 11943360) |
 
 G3 and G4 cells are banked only directly behind a cell with the same seed that generated enough numbers. The left-over numbers are then the cell's own stream and the result is defined. A port that takes the complete array u gives that result for every order of cells:
 u(201) of the cell's own stream decides the first passive count.
@@ -146,16 +146,16 @@ Search before building (RULE 4), `git grep` over `packages/` and `src/`: `sakrad
 of glibc's `tgamma` for host-side constants in the ICON microphysics ports, which exclude traced parameters; `MAX`/`MIN` of gfortran 10.2: `icon_switches.fmax_gf10`, `fmin_gf10`, used; alv and cpd: `constants.L_v_icon`, `constants.c_pd`, equal to ICON's (checked by
 `compare_port.py`).
 
-Result, job 11943229 on 71cf34ac85, x64, glibc's exp, log, pow and tgamma, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11943351 on 83a1dac1b7, x64, glibc's exp, log, pow and tgamma, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `18 cases, 239 arrays compared, 239 BITWISE, 0 differ, 0 wrong; 9 cells outside the range not compared, 70 cells with a subnormal input compared with ICON's result for a zero in its place, 24 cloud fluxes passed through as subnormal numbers`.
 Every scheme case runs twice: with the banked random numbers, NaN in place of every number that is marked as never read; and with the 5120 numbers of the port's own generator for the banked seeds, NaN in place of the bulk flux, surface fluxes, temperature,
 cloud-base geopotential and energy excess of cells that are not shallow. So neither may matter.
 
-As shipped (XLA's default flags, XLA's own functions) the result is not bitwise: 167 of the 239 arrays differ in the last bits (job 11943153, 96a9218d0b). Largest differences over the 15 cases other than `shallow_edges` and `shallow_fluxes` (their `_flushed` twins are in), job
-11943236: none in the four counts of any cell; relative 8.3e-15 in the cloud number, 4.2e-15 in the cloud flux, 2.5e-15 in `mfp` (at most 2e-16 kg/m2/s), 5.1e-15 in the expected births, 3.8e-15 in the expected deaths; `GAMMA` 2.5e-15.
+As shipped (XLA's default flags, XLA's own functions) the result is not bitwise: 167 of the 239 arrays differ in the last bits (job 11943359). Largest differences over the 15 cases other than `shallow_edges` and `shallow_fluxes` (their `_flushed` twins are in), job
+11943358: none in the four counts of any cell; relative 8.3e-15 in the cloud number, 4.2e-15 in the cloud flux, 2.5e-15 in `mfp` (at most 2e-16 kg/m2/s), 5.1e-15 in the expected births, 3.8e-15 in the expected deaths; `GAMMA` 2.5e-15.
 
-Every rule with its evidence. "Seen by": a one-operation change of the port (`MUTANTS` in `compare_port.py`) that the bank catches; in brackets how many of the 14 arrays of its case change. All 26 are caught (jobs 11943231 to 11943234, exit status 4); seven of them are tests. What the bank does not hold is guarded by unit tests; 16 one-place
-changes of the module (the barrier, the bound and the overflow guard of the cap, `FLOAT`, the replaced arguments, the floor of the death rate, NaN, types, refusals) were each seen by the test named for them (job 11943235, `16 changes, 0 missed`).
+Every rule with its evidence. "Seen by": a one-operation change of the port (`MUTANTS` in `compare_port.py`) that the bank catches; in brackets how many of the 14 arrays of its case change. All 26 are caught (jobs 11943353 to 11943356, exit status 4); seven of them are tests. What the bank does not hold is guarded by unit tests; 17 one-place
+changes of the module (the barrier, the bound and the overflow guard of the cap, `FLOAT`, the replaced arguments, the floor of the death rate, NaN, types, refusals) were each seen by the test named for them (job 11943357, `17 changes, 0 missed`).
 
 | rule | in the port | seen by | known failure conditions |
 |---|---|---|---|
@@ -164,7 +164,7 @@ changes of the module (the barrier, the bound and the overflow guard of the cap,
 | T3 shallow branch | `shallow` | `deep_always` (12) | |
 | T4 mean flux of an active cloud | `bowen`, `mavg` | `bowen_no_minimum` (6), `zero_flux_upward` (12), `buoyancy_order` (2), `active_flux_floor` (12) | where the formula is not used its arguments are replaced by 1 (G2: `dh` = 0 in cells without convection), so that values and derivatives stay finite |
 | T5 birth rates | `birth_rate` | `birth_order` (2) | |
-| T6 death rates | `alive`, `m`, `rate` | `death_tie` (8), `death_without_flux` (13), `death_no_limit` (14), `death_order` (2) | the floor 1e-10 of the rate binds only for time steps below 1e-10 s: unit test `test_death_rate_floor`; that of the scale m never (UNCOVERED) |
+| T6 death rates, one code for both branches (at :267 and :282 the compiled `MIN` has its operands the other way round, which could only show with a NaN limit and a finite rate; both come from the same cloud number) | `alive`, `m`, `rate` | `death_tie` (8), `death_without_flux` (13), `death_limit` (14), `death_order` (2) | the floor 1e-10 of the rate binds only for time steps below 1e-10 s: unit test `test_death_rate_floor`; that of the scale m never (UNCOVERED) |
 | T7 counts | `icon_poisson` | `count_number` (14) | outside G1: NaN |
 | T8 spin-up | `if spinup:` | `spinup_order` (8), `spinup_index` (14); beyond 2^24: below | the cell's own u(201) decides the first passive count (G4) |
 | T9 cap | `total`, `excess`, `cut`, `ends` | `cap_offset` (8), `cap_births_elsewhere` (8), `cap_no_negative` (14); counts recomputed in two tests | an `optimization_barrier` keeps the division by the length of `u`: without it XLA's default passes multiply by its reciprocal, and the ceiling turns that rounding into a whole cloud (test `test_cap_keeps_icons_division_under_any_flags`). G5: groups end at the last number. G6: NaN |
@@ -172,13 +172,13 @@ changes of the module (the barrier, the bound and the overflow guard of the cap,
 | T11 numbers | `_float` | `number_order` (8), `no_deaths_sign` (6); beyond 2^24: below | subtracting 0 deaths keeps -0.0, adding 0 births does not: hence the two forms |
 | T12 clips, removal | `fmax_gf10(0.0, x)`, `gone` | `max_zero_sign` (6), `number_tie` (8), `rest_not_counted` (2) | |
 | T13 output | `mass_flux`, `cell_clouds` | `diag_tie` (2) | |
-| T14 subnormal numbers | none (B9) | the 70 cells of `shallow_edges` (36) and `shallow_fluxes` (34) with one | in these cells the port gives, bit for bit, what ICON gives for the zero (cases `*_flushed`; the script checks that their inputs are the same cells). A cloud flux that no operation touches comes out as it went in, 5e-324: 24 values. Physically these are cells without cloud flux or without surface flux |
+| T14 subnormal numbers | none (E9) | the 70 cells of `shallow_edges` (36) and `shallow_fluxes` (34) with one | in these cells the port gives, bit for bit, what ICON gives for the zero (cases `*_flushed`; the script checks that their inputs are the same cells). A cloud flux that no operation touches comes out as it went in, 5e-324: 24 values. Physically these are cells without cloud flux or without surface flux |
 
-T8 and T11 beyond 2^24 clouds, and G6 from inside (not in the bank): job 11943237 (repeats 11943151) runs ICON's compiled routine (library of oracle job 11943076) and the port on 13 cells: 511801 expected deaths where convection is off (seeds 1000 to 1007), 3.2e6 expected deaths (seed
+T8 and T11 beyond 2^24 clouds, and G6 from inside (not in the bank): job 11943360 (repeats 11943151) runs ICON's compiled routine (library of oracle job 11943076) and the port on 13 cells: 511801 expected deaths where convection is off (seeds 1000 to 1007), 3.2e6 expected deaths (seed
 5, convection off and shallow), and a spin-up of 1.75e7 active and 1.8e7 passive clouds (seeds 11 to 13, each behind a cell with the same seed). State, `mfp`, `clnum` and the 20 diagnostics are equal in all 13. The rounding matters there: for seed 1004 the exact count after the cap is
 -50304586, ICON and the port continue with -50304584; for seed 11 both first counts are odd (17501405 and 18336985, job 11943158) and lose one cloud. Both cells are a test.
 
-What the port does where ICON is undefined or has a host around it: one Poisson mean outside G1 gives NaN counts, state and result for both kinds of cloud in the cell; seed -2^31 is the generator's business (sister unit); G3, G4: the cell's own numbers are read; G5, G6 above; no column range; no
+What the port does where ICON is undefined or has a host around it: one Poisson mean outside G1, those of a spin-up included, or an overflow in the cap (G6) gives NaN in the counts, the fluxes born and died, the state and the result of the cell, for both kinds of cloud; seed -2^31 is the generator's business (sister unit); G3, G4: the cell's own numbers are read; G5, G6 above; no column range; no
 message at the cap. ICON's `mfp` and `clnum` exist for every cell in the range, so do the port's. Everything is computed in float64 except `FLOAT` of the counts; `icon_poisson` refuses to run without `jax_enable_x64`. Outputs come back in the type
 `result_type(number, flux, 0.0)` of the state. The counts are constants for the gradient until stage C.
 
@@ -216,25 +216,38 @@ UNASKED: input values of the fixtures that both reviewers read in `fixtures.py` 
 fluxes of 2 to 60 and 20 to 250 W/m2, the initial number and flux of the clouds in the mixed cells, and the lists `LARGE`, `FEW` and `PRIMER` of expected births and deaths. They choose where ICON is sampled and do not enter any acceptance.
 There is no tolerance in this stage: every comparison is bitwise.
 
-Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`; codex job 11943049 `voteB_codex.out`, GLM `voteB_glm.answer.txt`):
+Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`; codex job 11943049 `voteB_codex.out`, GLM `voteB_glm.answer.txt`; items B1 to B15 of the prompts):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| B1 module `icon_stoch_shallow.py`; generator and Poisson draw imported from `icon_stoch_deep.py` | A | A | A | A |
-| B2 the state as two arrays `[2, ...]`, axis 0 = (active, passive) | A | A | A with the exact shape required | A, with codex's stricter shape (C1) |
-| B3 `u[..., K]` with K from 201 to 5120, the cap follows K | A | A | A | A |
-| B4 G5: a group of clouds ends at the last number of `u`, a cloud without a number is not counted | A | A | A | A |
-| B5 the cloud-base geopotential is an input, not profile and level index | A | A | A | A |
-| B6 seven config fields, `kinv` = 1/`weibull_shape`, the other numbers module constants | A | A | A | A |
-| B7 `jax.scipy.special.gamma`, glibc's `tgamma` in the comparison | A | A | A | A |
-| B8 `spinup`, `grayzone` static keywords, default False | A | A | A | A |
-| B9 no code against XLA's flush of subnormal numbers; two banked cases with zeros in their place | A | A | A, outputs compared exactly | A with C3 |
-| B10 surface fluxes with ICON's sign | A | A | A | A |
-| B11 as in the deep scheme: no column range, NaN outside G1 and G6, the cell's own u(201), float64, types, counts constant for the gradient, no message | A | A | A | A |
-| B12 one scan over all K numbers, fluxes computed inside | A | A | A | A |
-| B13 arguments replaced by 1 where the formula for the active flux is not used | A | A | A | A |
-| B14 tests as listed in the prompt, all comparisons exact | A | A | A, plus a test of the state's axis | A with the test |
-| B15 a mutant for every rule, none for the floors 1e-10 | A | A, both floors change nothing for dt > 1e-10 s | the floor of the rate can be seen with dt < 1e-10 s | A, and a unit test for the floor of the rate (C2) |
+| E1 module `icon_stoch_shallow.py`; generator and Poisson draw imported from `icon_stoch_deep.py` | A | A | A | A |
+| E2 the state as two arrays `[2, ...]`, axis 0 = (active, passive) | A | A | A with the exact shape required | A, with codex's stricter shape (F1) |
+| E3 `u[..., K]` with K from 201 to 5120, the cap follows K | A | A | A | A |
+| E4 G5: a group of clouds ends at the last number of `u`, a cloud without a number is not counted | A | A | A | A |
+| E5 the cloud-base geopotential is an input, not profile and level index | A | A | A | A |
+| E6 seven config fields, `kinv` = 1/`weibull_shape`, the other numbers module constants | A | A | A | A |
+| E7 `jax.scipy.special.gamma`, glibc's `tgamma` in the comparison | A | A | A | A |
+| E8 `spinup`, `grayzone` static keywords, default False | A | A | A | A |
+| E9 no code against XLA's flush of subnormal numbers; two banked cases with zeros in their place | A | A | A, outputs compared exactly | A with F3 |
+| E10 surface fluxes with ICON's sign | A | A | A | A |
+| E11 as in the deep scheme: no column range, NaN outside G1 and G6, the cell's own u(201), float64, types, counts constant for the gradient, no message | A | A | A | A |
+| E12 one scan over all K numbers, fluxes computed inside | A | A | A | A |
+| E13 arguments replaced by 1 where the formula for the active flux is not used | A | A | A | A |
+| E14 tests as listed in the prompt, all comparisons exact | A | A | A, plus a test of the state's axis | A with the test |
+| E15 a mutant for every rule, none for the floors 1e-10 | A | A, both floors change nothing for dt > 1e-10 s | the floor of the rate can be seen with dt < 1e-10 s | A, and a unit test for the floor of the rate (F2) |
+
+Settled after the first round of the check (items C1 to C6 of the prompts `reviewB1_codex.md`, `reviewB1_glm.md`; codex job 11943304, GLM `reviewB1_glm.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| F1 the state must have exactly the shape (2, *cells) | A | pending | A | A |
+| F2 the floor 1e-10 of the death rate: unit test with dt = 1e-11 s in place of a bank case | A | pending | A | A |
+| F3 a subnormal cloud flux that no operation touches is counted, must equal the input of its cell, and is then read as 0; the inputs of the `*_flushed` cases are checked | A | pending | A | A |
+| F4 one undefined count makes every output of the cell that depends on the counts NaN | A | pending | A, but the fluxes born and died and a spin-up were left out | A, completed |
+| F5 two guards without effect deleted | A | pending | bring them back for the derivative at dt = 0 | A: they do not make that derivative finite (review record) |
+| F6 numbers in the tests, all comparisons exact: seeds 1 to 7, 1004, 11; `u` of 201, 330, 1000, 5120 numbers; the drawn counts listed in the test file; dt 1e-11, 0.01, 300 s and 0; cells of 1, 1e8, 1e9, 1e12 m2; ICON's numbers for counts beyond 2^24; how many arrays each of the seven tested mutants changes | A | pending | A | A |
+
+UNASKED in stage B: none known. There is no tolerance: every comparison is exact.
 
 ## Review record
 
@@ -302,10 +315,10 @@ codex (job 11943049, `voteB_codex.out`): FIX.
 
 | finding | what was done |
 |---|---|
-| BUG: a state without the axis (active, passive) was broadcast silently; with two cells `[1, 2]` gave both kinds the same numbers | exact shape required, test (C1) |
-| BUG: the comparison read a subnormal output as 0 without saying so | such values are counted, and each must be the untouched input of its cell (C3) |
+| BUG: a state without the axis (active, passive) was broadcast silently; with two cells `[1, 2]` gave both kinds the same numbers | exact shape required, test (F1) |
+| BUG: the comparison read a subnormal output as 0 without saying so | such values are counted, and each must be the untouched input of its cell (F3) |
 | BUG: the two new cases were not in the bank yet, no tests yet | they came with 97ca28fbee |
-| RISK: the floor 1e-10 of the death rate can be seen for dt < 1e-10 s | unit test (C2) |
+| RISK: the floor 1e-10 of the death rate can be seen for dt < 1e-10 s | unit test (F2) |
 | RISK: with dt = -0.0 the expected births of a cell that is not shallow were -0.0 | the product with dt moved inside the selection, as in ICON |
 | RISK: the comparison trusted that the `*_flushed` cases hold the same cells | checked |
 | NIT: T14 was named and not yet written | this file |
@@ -318,6 +331,19 @@ GLM (`voteB_glm.answer.txt`): SHIP. It re-derived T4, the cap, the signs of zero
 | RISK: the diagnostics of cells that are not shallow are definitions (ICON's `lambda2` is not set there) | refuted: ICON stores 0 for them (:602-616), and all 20 diagnostics of these cells are in the bank and bitwise |
 | NIT: an integer state would give float32 output | refuted: float64 with x64 on, `test_state_type_and_float32_parameters` checks it with an int32 state |
 | NIT: without x64 the refusal comes from `icon_poisson`, after JAX has warned about the types | left so, `test_refusals` checks it |
+
+Second round.
+
+codex on f0546c597e (job 11943304, `reviewB1_codex.out`): FIX. All seven findings of the first round are settled.
+
+| finding | what was done |
+|---|---|
+| BUG: with an undefined count the fluxes born and died were 0, not NaN | NaN, tested |
+| BUG: an undefined first count of a spin-up reached only its own kind of cloud | makes the cell NaN, tested with 1.12e8 expected passive clouds |
+| RISK: `clouds` and `m` without their guards: 0/0 in the derivative at dt = 0 | measured (job 11943361, 204 Jacobians of all outputs by all real inputs, dt and the seven parameters, six cells with and without clouds): for dt = 300 s identical with and without the two guards, reverse and forward, no entry NaN. For dt = 0 reverse mode gives NaN with the guards too (1584 entries; 2508 without), because ICON divides by dt. Not brought back; the docstring says that reverse-mode derivatives need dt > 0 |
+| RISK: the two `MAX(..., 1.E-10)` have their operands reversed, a NaN would pass | refuted: `banked/minmax_sites.txt` has the product in xmm1 and `maxsd xmm0, xmm1`, i.e. value > 1e-10 ? value : 1e-10, which is `fmax_gf10(value, 1e-10)`; both give 1e-10 for a NaN |
+| RISK: the `MIN` of the cells that are not shallow has its operands reversed | true and without effect, see T6 |
+| NIT: the mutant `death_no_limit` doubles the limit | now `death_limit` |
 
 ## HANDOFF
 
