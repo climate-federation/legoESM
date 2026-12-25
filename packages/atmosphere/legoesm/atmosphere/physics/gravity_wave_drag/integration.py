@@ -1040,7 +1040,8 @@ def _make_mpas_gwd(
         elif scheme_name == "cam6_ridge":
             # Heat (+ = warming) from the work on the edge winds the core carries,
             # as the turbulence bridge.  KNOWN DEFECT: the other schemes below
-            # keep the cell-wind heat, so their edge budget does not close.
+            # keep the cell-wind heat, so their edge budget does not close
+            # (mcfarlane: -0.0007 to -0.0017 W/m2 on eight production states).
             du_edge_normal = cell_vector_to_edge_normal(
                 du_cell, dv_cell, mesh,
                 dp_cell=p_half_col[:, 1:] - p_half_col[:, :-1])
