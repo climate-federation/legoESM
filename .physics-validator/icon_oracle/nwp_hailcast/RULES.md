@@ -261,11 +261,11 @@ Batch C (tests of stage B, 2026-12-25, commit 4cccb846be). Claude / GLM / codex:
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| C1 module as shipped (XLA's own functions) against the banked diameters, measured 4.0e-14 relative: a) 1e-9, b) 1e-12 | b | no answer yet | b (25 times the measured value) | b |
-| C2 start height with the temperature of the start level moved by 1e-7 K: a) 1e-3 m, b) 1e-4 m (expected 1.5e-5 m) | b | no answer yet | b | b |
-| C3 plausibility bounds: an embryo that starts at a level has more than 1 mm at the ground; largest diameter of `levels65` between 1 and 254 mm: a) keep, b) drop | a | no answer yet | a | a |
-| C4 mutants run with 700 passes of the time loop (longest banked flight 669), after the unchanged port was bitwise with them: a) keep | a | no answer yet | a | a |
-| C5 the two limits that the bank does not see: a) record | a | no answer yet | a | a |
+| C1 module as shipped (XLA's own functions) against the banked diameters, measured 4.0e-14 relative: a) 1e-9, b) 1e-12 | b | b (25 times the measured value; 1e-9 hides drift) | b (25 times the measured value) | b |
+| C2 start height with the temperature of the start level moved by 1e-7 K: a) 1e-3 m, b) 1e-4 m (expected 1.5e-5 m) | b | b | b | b |
+| C3 plausibility bounds: an embryo that starts at a level has more than 1 mm at the ground; largest diameter of `levels65` between 1 and 254 mm: a) keep, b) drop | a | a (catches m against mm) | a | a |
+| C4 mutants run with 700 passes of the time loop (longest banked flight 669), after the unchanged port was bitwise with them: a) keep | a | a | a | a |
+| C5 the two limits that the bank does not see: a) record | a | a | a | a |
 
 Taken from the brief, not voted: names of files and directories, compiler flags, the r8 and coverage builds. Taken from ICON: `wdur_min` = 900 s, five embryos.
 
@@ -327,6 +327,7 @@ Asked for with the votes; this is not the review of stage D.
 | codex, port at 0e7bf0ca98 (job 11949936) | no bug found by reading | - |
 | codex, tests at 4cccb846be (job 11949985) | the number of mutants was taken from the table it checks | the test names 27 |
 | codex, the same | the continuity test passes with constant heights or embryos that never start | the three must start, and the heights must be ordered |
+| GLM, the same (request nwp_hailcast_voteC_1) | an empty table of mutants would pass; the continuity test does not check that the embryo moves | both settled with codex's findings: 27 is written in the test, and the three start heights must be strictly ordered |
 | codex, the same | maximum, mean and deviation do not see a permutation of the embryos | the diameters are compared one by one |
 
 ## HANDOFF
@@ -337,7 +338,7 @@ job ids in `jobs.txt`).
 Stage A done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949796, `ORACLE_JOB_DONE`), votes H1 to H13, review rounds 1 to 4 (codex: SHIP on 776857bc2b; GLM: SHIP on d77395c721).
 
 Stage B: the port, `port/compare_port.py` and `tests/atmosphere/test_icon_hailcast_oracle.py` are written; every banked array is bitwise (172 of 172, job 11950007 on 76bc789937; later commits change only this file; jobs under "Evidence of stage B").
-Votes B1 to B8 and C1 to C5 are in the tables; codex and the author agree on all of C, so those results stand whatever GLM answers (request nwp_hailcast_voteC_1).
+Votes B1 to B8 and C1 to C5 are in the tables; no vote is open.
 
 Next: stage C (smooth default), with `__physics_contract__` and `__param_spec__`, which the module does not have yet: the only two red
 rule checks of job 11950010 (76bc789937: `2 failed, 15682 passed, 4 skipped`; `test_physics_contracts`, `test_param_specs`; green: undefined names, inline coefficients, constants, saturation, private imports, formulas).
