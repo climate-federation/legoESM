@@ -51,13 +51,13 @@ MUTANTS = {
     "deep_always": ("(grayzone & (ktype == _DEEP))", "(ktype == _DEEP)", "shallow_mixed"),                                            # T3
     "bowen_no_minimum": ("s / q + _BOWEN_MIN", "s / q", "shallow_mixed"),                                                             # T4
     "zero_flux_upward": ("(shfl >= 0.0)", "(shfl > 0.0)", "shallow_fluxes"),                                                          # T4
-    "buoyancy_order": ("t * (_VAPOUR_BUOYANCY * c_p)", "t * _VAPOUR_BUOYANCY * c_p", "shallow_mixed"),                                 # T4
+    "buoyancy_order": ("t * (_VAPOUR_BUOYANCY * c_p)", "t * _VAPOUR_BUOYANCY * c_p", "shallow_evolve"),                                # T4
     "active_flux_floor": ("fmax_gf10(_ACTIVE_FLUX_MIN,", "fmax_gf10(0.5 * _ACTIVE_FLUX_MIN,", "shallow_fluxes"),                        # T4
     "birth_order": ("share * (mfb * area)", "share * mfb * area", "shallow_mixed"),                                                   # T5
     "death_tie": ("(number > eps)", "(number >= eps)", "shallow_edges"),                                                              # T6
     "death_without_flux": ("(flux > 0.0)", "(flux >= 0.0)", "shallow_edges"),                                                         # T6
     "death_no_limit": ("clouds / dt)", "2.0 * clouds / dt)", "shallow_edges"),                                                        # T6
-    "death_order": ("alpha * gam_b, _RATE_MIN", "(alpha * gam_b), _RATE_MIN", "shallow_mixed"),                                       # T6
+    "death_order": ("alpha * gam_b, _RATE_MIN", "(alpha * gam_b), _RATE_MIN", "shallow_other_params"),                                # T6
     "count_number": ("pick(_K_DEATHS)", "pick(_K_BIRTHS)", "shallow_mixed"),                                                          # T7
     "spinup_order": ("first * mavg * rdxy", "first * (mavg * rdxy)", "shallow_spinup"),                                               # T8
     "spinup_index": ("jnp.where(empty, idx + 1.0, idx)", "idx", "shallow_spinup"),                                                    # T8
@@ -66,7 +66,7 @@ MUTANTS = {
     "cap_no_negative": ("ends[-1] + group", "ends[-1] + jnp.maximum(group, 0.0)", "shallow_large"),                                   # T9
     "first_flux": ("jnp.arange(1.0, n_u + 1.0)", "jnp.arange(0.0, n_u)", "shallow_mixed"),                                            # T10
     "flux_order": ("kinv) * rdxy", "kinv) / area", "shallow_mixed"),                                                                  # T10
-    "number_order": ("_float(births - deaths), -_float(deaths)) * rdxy", "births * rdxy - deaths * rdxy, -deaths * rdxy)", "shallow_mixed"),  # T11
+    "number_order": ("number + jnp.where(shallow, _float(births - deaths), -_float(deaths)) * rdxy", "number + births * rdxy - deaths * rdxy", "shallow_mixed"),  # T11
     "no_deaths_sign": ("-_float(deaths)", "_float(births - deaths)", "shallow_edges"),                                                # T11
     "max_zero_sign": ("number, flux = fmax_gf10(0.0, number)", "number, flux = jnp.maximum(0.0, number)", "shallow_edges"),            # T12
     "number_tie": ("number <= eps", "number < eps", "shallow_edges"),                                                                 # T12

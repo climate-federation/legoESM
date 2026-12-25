@@ -38,7 +38,15 @@ def test_hard_form_bitwise():
 
 
 # changed operation -> arrays that stop being bitwise (of 14), one of them
-MUTANTS = {}
+MUTANTS = {
+    "one_cloud_double": (8, "shallow_literal/pclmf_a"),
+    "zero_flux_upward": (12, "shallow_fluxes/mfp"),
+    "birth_order": (2, "shallow_mixed/x3d"),
+    "spinup_index": (14, "shallow_spinup/pclnum_p"),
+    "cap_births_elsewhere": (8, "shallow_cap/pclmf_a"),
+    "flux_order": (6, "shallow_mixed/pclmf_a"),
+    "no_deaths_sign": (6, "shallow_edges/pclnum_a"),
+}
 
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))
@@ -68,9 +76,9 @@ def _with_counts(monkeypatch, counts, n_u=sd.N_STREAMS, ktype=2, first=None, **o
     return jax.jit(lambda u: _run(n, u=u, ktype=ktype, config=ss.IconStochShallowConfig(weibull_shape=1.0), **over))(jnp.full((n, n_u), 0.5))
 
 
-def _icon_cap(counts, n_u, idx=200, share=0.25):
+def _icon_cap(counts, n_u, idx=200, share=0.25, ratio=lambda total, n_u: total / n_u):
     """:403-412 (share 0.25) and :529-534 (0.5) in Python."""
-    e = (sum(counts) + idx) / n_u - 1.0
+    e = ratio(sum(counts) + idx, n_u) - 1.0
     return [n - math.ceil((n + idx * share) * e) if e > 0 else n for n in counts]
 
 
@@ -85,7 +93,7 @@ def test_cap_keeps_icons_division_under_any_flags(n_u, drawn, monkeypatch):
     """The flags of this process, under jit.  In all but the last cell total*(1/K) in place of total/K changes a count."""
     out = _with_counts(monkeypatch, drawn, n_u)
     np.testing.assert_array_equal(_counts(out), [_icon_cap(d, n_u) for d in drawn])
-    changed = [[n - math.ceil((n + 50.0) * ((sum(d) + 200) * (1.0 / n_u) - 1.0)) for n in d] != _icon_cap(d, n_u) for d in drawn]
+    changed = [_icon_cap(d, n_u, ratio=lambda total, n_u: total * (1.0 / n_u)) != _icon_cap(d, n_u) for d in drawn]
     assert changed == [True] * (len(drawn) - 1) + [False]
 
 
@@ -104,21 +112,20 @@ def test_cap_of_a_spin_up_and_of_cells_that_are_not_shallow(monkeypatch):
 
 @pytest.mark.parametrize("n_u", [201, 1000, 5120])
 def test_every_cloud_has_a_number(n_u, monkeypatch):
-    """Guard G5: with 4973 to 5017 active births alone ICON reads rn_u(5121).  The port counts as many clouds as find a number:
-    one kind of draw alone, 0 to 3 K clouds, each new cloud brings the same flux."""
+    """Guard G5: with 4973 to 5017 active births alone ICON reads rn_u(5121).  The port counts as many clouds as find a number.
+    Births of one kind alone, 0 to 3 K of them; each new cloud brings the same flux."""
     n = np.arange(0, 3 * n_u, max(1, n_u // 1000))
-    unit = math.log(2.0) * 3.0e-5 * 51200.0 ** 2 * 1.0e-8
-    for group in (0, 2):
+    for kind, mean_flux in enumerate((3.0e-5 * 51200.0 ** 2, 5.0e4)):
         drawn = np.zeros((n.size, 4))
-        drawn[:, group] = n
+        drawn[:, 2 * kind] = n
         out = _with_counts(monkeypatch, drawn, n_u, sensible_heat_flux=0.0)
-        kind = group // 2
-        flux = unit if kind == 0 else math.log(2.0) * 5.0e4 * 1.0e-8
-        np.testing.assert_array_equal(jnp.round(out.mass_flux_born[kind] / flux), jnp.maximum(out.births[kind], 0.0))
-        icon = np.array([_icon_cap(d, n_u)[group] for d in drawn.tolist()])
-        np.testing.assert_array_equal(out.births[kind], np.minimum(icon, n_u - 200) if kind == 0 else out.births[kind])
-        if (n_u, group) == (5120, 0):
-            np.testing.assert_array_equal(n[np.asarray(out.births[0]) != icon], [x for x in n if 4973 <= x <= 5017])
+        one = math.log(2.0) * mean_flux * 1.0e-8
+        np.testing.assert_array_equal(jnp.round(out.mass_flux_born[kind] / one), jnp.maximum(out.births[kind], 0.0))
+        if kind == 0:
+            icon = np.array([_icon_cap(d, n_u)[0] for d in drawn.tolist()])
+            np.testing.assert_array_equal(out.births[0], np.minimum(icon, n_u - 200))
+            if n_u == 5120:
+                assert n[icon > n_u - 200].tolist() == [x for x in n if 4973 <= x <= 5017]
 
 
 def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
@@ -136,9 +143,9 @@ def test_shorter_uniform_array():
     """The result does not depend on the length K of ``u`` as long as the clouds of a cell find a number."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([5, 6, 7])))[1]
     kw = dict(cell_area=1.0e9, cloud_mass_flux=jnp.full((2, 3), 0.02))
-    full, cut = (_run(3, u=x, **kw) for x in (u, u[:, :300]))
+    full, cut = (_run(3, u=x, **kw) for x in (u, u[:, :330]))
     used = 200 + _counts(full).sum(1)
-    assert 230 < used.min() and used.max() < 300
+    assert 250 < used.min() and used.max() < 330
     assert all(np.array_equal(a, b) for a, b in zip(full, cut))
 
 
