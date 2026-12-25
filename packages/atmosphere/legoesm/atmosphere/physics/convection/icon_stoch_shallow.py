@@ -35,31 +35,40 @@ differences on the banked cells (tests/atmosphere/icon_stoch_shallow_smooth_gaps
 alone:
 
 * ``count_width`` = 1. One draw from whole numbers of clouds, below the cap: births and deaths up to
-  0.5 clouds from ICON's, the number of clouds of a kind up to 0.98, the flux up to 16 times that of
+  0.5 clouds from ICON's, the number of clouds of a kind up to 0.97, the flux up to 16 times that of
   a mean passive cloud (a cell with 40 active and 50 passive clouds); in a spin-up 0.7 clouds and a
-  flux of 1.5; behind the cap 1.3 clouds. With the state fed back (0.3, 2, 8 and 32 expected active
-  clouds per cell at a bulk flux of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s) the mean
-  flux is 2.5, 8.4, 2.4 and 0.4 % below ICON's, its standard deviation 7 to 14 % lower and the mean
-  number of clouds within 2 %. The mean flux is lower because the lifetime depends on the flux per
-  cloud, of which a mean of two cells keeps only one. 0.1 keeps it within about 1 % of ICON's, but
-  the derivative of the fed-back state is then much noisier: after 40 steps the mean over 32000
-  cells of 2.5 or 5 km is lost in it.
+  flux of 1.5; behind the cap 1.3 deaths, 1.5 clouds in the cell. With the state fed back (0.3, 2, 8
+  and 32 expected active clouds per cell at a bulk flux of 0.05 kg/m2/s, 4000 cells, steps 201 to
+  1000 of 300 s) the mean flux is 2.5, 8.4, 2.4 and 0.4 % below ICON's, its standard deviation 7 to
+  14 % lower and the mean number of clouds within 2 %. The mean flux is lower because the lifetime
+  depends on the flux per cloud, of which a mean of two cells keeps only one. 0.1 keeps it within
+  about 1 % of ICON's, but the derivative of the fed-back state is then much noisier: after 40 steps
+  the mean over 32000 cells of 2.5 or 5 km is lost in it.
 * Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it lets none of
   less than 0.9 clouds die, removes their flux and does not count less than 0.1; the default lets
   them die, keeps and counts them, and with ``spinup`` a cell with less than one cloud of each kind
-  spins up in part.
+  spins up in part. Largest: 1.76 deaths where ICON has none (0.9 clouds of each kind given), a kept
+  flux of 27 mean passive clouds (all that was given), and in a spin-up 78 clouds, the active ones
+  with the flux of 84 mean passive clouds, where ICON has none (0.001 clouds given).
 * At a whole number of clouds the result is continuous, but its derivative with respect to the
   cloud number is the slope towards the next or the previous cloud (round-off decides).
 * ``comparison_rel_width`` = 0.01. ICON uses the formula for the flux of an active cloud where both
   surface fluxes are upward, else 78643 kg/s, and the two do not meet; here they are blended over
-  the first 1 W/m2 of upward flux. In ICON clouds without flux live on and those with little flux
-  all die in the step; here the change is spread over 0 to 5 kg/s per cloud. The flux of less than
-  0.01 clouds fades to 0 with their number.
+  the first 1 W/m2 of upward flux. Largest: the Weibull scale of new active clouds differs by 1.07
+  times the flux of a mean passive cloud at 0.3 W/m2, by 1.9e8 times where 1e-10 W/m2 and the
+  smallest ``mse_excess`` make ICON's formula huge; the births by 88 where 1e-10 W/m2 and a negative
+  ``mse_excess`` put it on its floor. In ICON clouds without flux live on and those with little flux
+  all die in the step; here the change is spread over 0 to 5 kg/s per cloud. Largest: 8652 expected
+  deaths fewer of 9656 passive clouds with 1 kg/s each and, after the cap, 8273 clouds in that cell.
+  The flux of less than 0.01 clouds fades to 0 with their number. With ``count_width`` 0 ICON's
+  tests at 0.9 and 0.1 clouds are steps from 0.9 to 0.91 and from 0.09 to 0.1: up to the whole flux
+  of the cell (27 mean passive clouds) and 0.1 clouds.
 * ``limiter_rel_width`` = 0.01: expected deaths 0.25 % lower where their number equals that of the
   clouds; active flux 25 kg/s higher at the floor of 1e4 kg/s (which upward surface fluxes and a
-  positive ``mse_excess`` never reach).
+  positive ``mse_excess`` never reach). Largest on the banked cells: 0.0061 of 5 deaths, 12 kg/s.
 * ``positive_part_rel_width`` = 0.01: a flux below 0.01 of a mean passive cloud's is up to 0.0015 of
-  it lower.
+  it lower. With ``count_width`` 0 also a number below 0.01 clouds, by up to 0.0015; ``cell_clouds``
+  is then 0 in place of 0.1 where that takes the sum below ICON's threshold of 0.1.
 
 The derivative with respect to an expected count has the mean 1, but it comes from the draws that
 fall into a step: at an expected count of 3 from 78 % of them (rms 1.4; at ``count_width`` 0.1 from
@@ -145,7 +154,8 @@ __physics_contract__ = {
         "from whole numbers of clouds, count_width alone, without the cap: one step averaged over "
         "the numbers that decide the counts is ICON's expected step "
         "(tests/atmosphere/test_icon_stoch_shallow_smooth.py); every width 0: bitwise ICON on the "
-        "banked cells (test_icon_stoch_shallow_oracle.py)"
+        "banked cells under glibc's exp, log, pow, tgamma and fixed XLA flags "
+        "(test_icon_stoch_shallow_oracle.py)"
     ),
 }
 

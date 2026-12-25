@@ -1,6 +1,7 @@
 """RULE 5 tests of the smooth default of ICON's stochastic shallow convection.
 
-* HARD LIMIT: every width 0 is ICON, bitwise, on the band cells too (test_icon_stoch_shallow_oracle.py).
+* HARD LIMIT: every width 0 is ICON, bitwise under glibc's exp / log / pow / tgamma and fixed XLA flags, on the band cells too
+  (test_icon_stoch_shallow_oracle.py).
 * GAP: per banked cell, each width field alone at its default and all together against the hard limit, stored in
   icon_stoch_shallow_smooth_gaps.json (port/smooth_gaps.py).
 * GRADIENT: at the default, through every switch of RULES.md.

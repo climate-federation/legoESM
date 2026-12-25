@@ -3,9 +3,10 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python smooth_gaps.py FIXTURE_DIR [JSON]
 
 |smooth - hard limit| of ``OUTPUTS`` in every banked shallow case (but the ``*_flushed`` twins), with each width field alone at its default (the others 0) and
-with all at their defaults (``all``).  The hard limit is the compiled ICON bit for bit (compare_port.py); here both forms use XLA's
-own functions.  All 5120 uniform numbers come from the port's generator with the banked seeds: ICON's stream.  Entries above
-``FLOOR`` are stored with ten digits: ``{arm: {case: {output: {cell: gap}}}}``; ``_a`` active, ``_p`` passive clouds.
+with all at their defaults (``all``).  The hard limit is the compiled ICON bit for bit under glibc's exp, log, pow, tgamma and
+fixed XLA flags (compare_port.py); here both forms use XLA's own functions.  All 5120 uniform numbers come from the port's generator
+with the banked seeds: ICON's stream.  Entries above ``FLOOR`` are stored with ten digits: ``{arm: {case: {output: {cell: gap}}}}``;
+``_a`` active, ``_p`` passive clouds.
 """
 import json
 import pathlib

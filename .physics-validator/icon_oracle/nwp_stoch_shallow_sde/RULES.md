@@ -11,7 +11,7 @@ passive. Four numbers per cell are carried from step to step: the number per m2 
 
 ICON has it off by default (`lstoch_sde = .FALSE.`), switches it off above 20 km grid spacing (`mo_atm_phy_nwp_config.f90:385-396`) and refuses it on GPUs.
 
-Status: stages A (compiled oracle, fixtures, controls, coverage), B (JAX port in ICON's hard form, bitwise), C (smooth differentiable default, its tests and records) and D (review by codex and GLM, pull request) done. Nothing in the repository calls or uses the port.
+Status: stages A (compiled oracle, fixtures, controls, coverage), B (JAX port in ICON's hard form, bitwise under glibc's `exp`, `log`, `pow`, `tgamma` and fixed XLA flags), C (smooth differentiable default, its tests and records) and D (review by codex and GLM, pull request) done; the points of the first audit (stage E) are settled. Nothing in the repository calls or uses the port.
 
 ## Scope: the routine table
 
@@ -141,7 +141,7 @@ at `number <= eps`, `clnum < 0.1`. Not traced: the convection type, `lgrayzone`,
 ## The port (stage B)
 
 `packages/atmosphere/legoesm/atmosphere/physics/convection/icon_stoch_shallow.py`: `icon_shallow_stoch_sde`, `IconStochShallowConfig`, `IconStochShallowOutput`. The generator, the Poisson draw (`icon_poisson`) and `N_STREAMS` come from
-`icon_stoch_deep.py` of the sister unit (merged from its branch; this branch can be merged only after that one). Comparison `port/compare_port.py`, tests `tests/atmosphere/test_icon_stoch_shallow_oracle.py`.
+`icon_stoch_deep.py` of the sister unit (merged from its branch, which is in main since #3116). Comparison `port/compare_port.py`, tests `tests/atmosphere/test_icon_stoch_shallow_oracle.py`.
 
 Search before building (RULE 4), `git grep` over `packages/` and `src/`: `sakrad|machulsk|weibull|shallow_stoch` finds nothing outside the two stochastic modules; for `GAMMA` there are `jax.scipy.special.gamma` (used by `microphysics/p3.py`, used here) and calls
 of glibc's `tgamma` for host-side constants in the ICON microphysics ports, which exclude traced parameters; `MAX`/`MIN` of gfortran 10.2: `icon_switches.fmax_gf10`, `fmin_gf10`, used; alv and cpd: `constants.L_v_icon`, `constants.c_pd`, equal to ICON's (checked by
@@ -194,22 +194,22 @@ In a spin-up the choice "no cloud of either kind" starts an ensemble as in ICON,
 
 | switch (ICON lines) | ICON | default | width field, default | largest recorded gap, this width alone |
 |---|---|---|---|---|
-| births, deaths (:317-330; T7) | whole counts | n + r | `count_width` 1.0 | from whole numbers of clouds, below the cap: births and deaths 0.50 clouds (`fluxes`, `mixed`), number of clouds of a kind 0.97 (`fluxes`), flux 16 mean passive clouds (`spinup` cell 40, which does not spin up: 40 active and 50 passive clouds); behind the cap, from cells that hold parts of clouds, 1.25 deaths (`cap`) |
+| births, deaths (:317-330; T7) | whole counts | n + r | `count_width` 1.0 | from whole numbers of clouds, below the cap: births and deaths 0.50 clouds (`fluxes`, `mixed`), number of clouds of a kind 0.97 (`fluxes`), flux 16 mean passive clouds (`spinup` cell 40, which does not spin up: 40 active and 50 passive clouds); from cells that hold parts of clouds, below the cap 1.76 deaths (`edges` cell 86: 0.9 clouds of each kind, which ICON lets live), behind it 1.25 deaths and 1.49 clouds in the cell (`cap` cell 3), 0.94 births (`large` cell 5) |
 | first clouds of a spin-up (:376-380; T8) | whole counts | n + r | `count_width` | 0.70 clouds, flux 1.5 mean passive clouds (`spinup` cell 7) |
-| no cloud of either kind: spin-up (:362; T8) | sum of the numbers = 0 | the part (1 - x_a)(1 - x_p) of a cell with less than one cloud of each kind spins up | `count_width` | 45 clouds, the whole new ensemble (`spinup_bands`: 1e-3 clouds given) |
+| no cloud of either kind: spin-up (:362; T8) | sum of the numbers = 0 | the part (1 - x_a)(1 - x_p) of a cell with less than one cloud of each kind spins up | `count_width` | 78 clouds, 45 active and 33 passive ones with the flux of 84 and 33 mean passive clouds: the whole new ensemble (`spinup_bands` cell 4: 0.001 clouds given) |
 | cap, CEILING, negative counts, choice of the numbers of u, FLOAT (:395-412, :526-534; T9 to T11) | on whole counts | mean of ICON's results at the neighbouring whole counts | `count_width` | in the first row |
-| clouds can die (:219-286; T6): number > 0.9 | all or none | tested at whole numbers. With whole counts: C1 step over 0.9 to 0.91 clouds | `count_width`; `comparison_rel_width` 0.01 | 0.9 expected deaths (`edges`: 0.9 clouds given); 0.85 (`bands`) |
-| the same: flux > 0 | at 0 none dies, just above it all are due to die | C1 step over 0 to 5 kg/s per cloud (0.01 * 0.01 * flux of a passive cloud) | `comparison_rel_width` | all the clouds of the cell: 5 (`edges`, flux 1e-30), 8650 (`cap`, whose passive clouds have 1 kg/s) |
-| flux removed at or below 0.9 clouds (:474-487, :579-592; T12) | 0 or all | at whole numbers; the flux of x < 0.01 clouds fades with a C1 step over 0 to 0.01 clouds. With whole counts: step over 0.9 to 0.91 | `count_width`; `comparison_rel_width` | the whole flux of the cell, for either width |
+| clouds can die (:219-286; T6): number > 0.9 | all or none | tested at whole numbers. With whole counts: C1 step over 0.9 to 0.91 clouds | `count_width`; `comparison_rel_width` 0.01 | 0.9 expected deaths (`edges`: 0.9 clouds given), 1.76 in the draw of cell 86; with whole counts 0.076 (`bands` cell 39: 0.903 clouds), 0.85 where the flux is inside its own band too (cell 37) |
+| the same: flux > 0 | at 0 none dies, just above it all are due to die | C1 step over 0 to 5 kg/s per cloud (0.01 * 0.01 * flux of a passive cloud) | `comparison_rel_width` | 5 expected deaths of 5 clouds (`edges` cell 51, flux 1e-30), 8652 of 9656 (`cap` cell 7, whose passive clouds have 1 kg/s); after the cap 4784 deaths and 8273 clouds there, 2123 births in cell 3, a flux of 1722 mean passive clouds in cell 6 |
+| flux removed at or below 0.9 clouds (:474-487, :579-592; T12) | 0 or all | at whole numbers; the flux of x < 0.01 clouds fades with a C1 step over 0 to 0.01 clouds. With whole counts: step over 0.9 to 0.91 | `count_width`; `comparison_rel_width` | the whole flux of the cell, for either width: 27 mean passive clouds (`edges`) |
 | number below 0.1 clouds is not counted in `clnum` (:494; T13) | 0 or the number | the number. With whole counts: C1 step over 0.09 to 0.1 | `count_width`; `comparison_rel_width` | 0.1 clouds |
-| surface fluxes upward (:181-206; T4) | formula if both are < 0, else 78643 kg/s | formula * w + 78643 * (1 - w), w = product of two C1 steps over 0 to 1 W/m2 of upward flux; where w is below 1e-100 it is 0 and the formula is not evaluated (its derivative would overflow); exactly ICON outside the bands | `comparison_rel_width`, times 100 W/m2 | 1.07 passive clouds in the Weibull scale (`bands`); without bound where the formula gives huge fluxes: 1.9e8 (`fluxes`, -1e-10 W/m2 with the smallest `dh`) |
-| max(1e4, mean flux of an active cloud) (:202; T4) | hard | `max_rel`, band 1 -+ 0.01 | `limiter_rel_width` 0.01; 2 and more are refused, because the smooth minimum of the deaths would turn negative | 11 kg/s (`bands`); 25 kg/s at the floor itself |
+| surface fluxes upward (:181-206; T4) | formula if both are < 0, else 78643 kg/s | formula * w + 78643 * (1 - w), w = product of two C1 steps over 0 to 1 W/m2 of upward flux; where w is below 1e-100 it is 0 and the formula is not evaluated (its derivative would overflow); exactly ICON outside the bands | `comparison_rel_width`, times 100 W/m2 | 1.07 mean passive clouds in the Weibull scale (`bands` cell 116: -0.3 W/m2); without bound where the formula gives huge fluxes: 1.9e8 (`fluxes` cell 129, -1e-10 W/m2 with the smallest `dh`); where it gives the floor (-1e-10 W/m2, `dh` = -50) 88 births (`fluxes` cell 148) and a flux of 16 mean passive clouds (cell 145) |
+| max(1e4, mean flux of an active cloud) (:202; T4) | hard | `max_rel`, band 1 -+ 0.01 | `limiter_rel_width` 0.01; 2 and more are refused, because the smooth minimum of the deaths would turn negative | 12 kg/s (`bands` cell 120; the table holds the Weibull scale, 11 kg/s); 25 kg/s at the floor itself |
 | not more than all clouds die: min(rate, number/dt)*dt (:247; T6) | hard | `min_rel(rate*dt, number)`, band 1 -+ 0.01; finite for dt = 0 | `limiter_rel_width` | 0.0061 of 5 clouds (`bands`) |
 | the two floors 1e-10 (:221, :228; T6) | hard | `max_rel` | `limiter_rel_width` | none in the bank: the first is never reached (UNCOVERED), the second only for dt < 1e-10 s: `test_death_rate_floor` in both test files, 0.25 % at the floor |
 | max(flux, 0) (:464-469, :570-574; T12) | hard | C1, exact from 0.01 mean passive clouds on, never above ICON | `positive_part_rel_width` 0.01 | 0.00147 mean passive clouds |
-| max(number, 0) (the same lines) | hard | at whole numbers. With whole counts: C1, exact from 0.01 clouds on | `count_width`; `positive_part_rel_width` | 0.00147 clouds |
+| max(number, 0) (the same lines) | hard | at whole numbers. With whole counts: C1, exact from 0.01 clouds on | `count_width`; `positive_part_rel_width` | 0.00147 clouds; 0.1 in `clnum` in ten cells (`bands` 6 to 10 and 63 to 67), where the clip takes a sum of 0.1 to 0.09937 and so below ICON's threshold of 0.1, which exists with whole counts only |
 
-Gaps are per banked cell in clouds and in units of a mean passive cloud (5e4 kg/s, or 5e4 kg/s / area), each width alone and all together, for 14 outputs, in `tests/atmosphere/icon_stoch_shallow_smooth_gaps.json` (`port/smooth_gaps.py`, job 11947719). The two `*_flushed` cases are left out: XLA sees them as their twins. The largest entries of all belong to
+Gaps are per banked cell in clouds and in units of a mean passive cloud (5e4 kg/s, or 5e4 kg/s / area), each width alone and all together, for 14 outputs, in `tests/atmosphere/icon_stoch_shallow_smooth_gaps.json` (`port/smooth_gaps.py`, job 11947719). The numbers of the table: largest entry per width, output and kind of cell, and the cause of the 0.1, job 11949062 (`gapmax.py` in the log directory: `TIPPED 10 of 10 cells`); both forms in single cells, job 11949093 (`cells3.py`). The two `*_flushed` cases are left out: XLA sees them as their twins. The largest numbers of clouds and fluxes belong to
 `shallow_cap`: its passive clouds were given 1 kg/s each to make all of them die, which the default takes as "nearly without flux", so that thousands live on.
 
 Not smooth at the default, or no switch on state: (1) at a whole number of clouds the result is continuous, but its derivative with respect to the cloud number is the slope towards one of the two neighbours (which one: round-off). (2) `floor` and `ceil` of counts pick neighbours; their jumps have the weight 0. (3) G1, G6 and undefined input give NaN, G6 also where only
@@ -280,7 +280,7 @@ Tests, on 894258d654: `tests/atmosphere/test_icon_stoch_shallow_smooth.py` (job 
 
 | requirement | test |
 |---|---|
-| hard limit bitwise, on the band cells too | `test_hard_form_bitwise` |
+| hard limit bitwise (glibc's functions, fixed XLA flags), on the band cells too | `test_hard_form_bitwise` |
 | recorded gap of every switch, cell by cell | `test_default_gap_per_cell_is_the_recorded_one`, `test_every_switch_has_a_recorded_gap` |
 | derivative through every switch | `test_check_grads` (cell by cell, 21 outputs by twelve inputs and the seven constants), `test_every_switch_carries_a_derivative` (it changes when that width is 0), `test_default_gradient_is_finite_in_every_banked_cell_and_jit_equals_eager` |
 | between whole numbers | `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps` (ten cells, each choice of a neighbour run through the hard form and weighted by hand), `test_whole_counts_through_the_smooth_code_are_icons` (more than 700 banked cells), `test_whole_number_of_clouds` |
@@ -434,7 +434,7 @@ Second vote, on what came after it, and a check of code and tests (`voteC2_codex
 Input values of tests and scripts that no item of this vote named were accepted in stage D (item D9): the standard cell of `test_check_grads` and its variants, the tiny numbers 1e-1 to 1e-307 in steps of 1000 with the cells they are put in, the random keys, and the sampling of `ensemble_statistics.py loop` (bulk flux 0.05 kg/m2/s, 300 s, 4000
 cells, steps 201 to 1000, four grid spacings). They change no result of the port.
 
-Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2.md`, `voteD3.md`, `voteD4.md`; codex jobs 11946158, 11947322, 11947824, 11948402; GLM `reviewD1_glm.answer.txt`, `voteD2_glm.answer.txt`, `voteD3_glm.answer.txt`, `voteD4_glm.answer.txt`):
+Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2.md`, `voteD3.md`, `voteD4.md`, `voteD5.md`; codex jobs 11946158, 11947322, 11947824, 11948402, 11949099; GLM `reviewD1_glm.answer.txt`, `voteD2_glm.answer.txt`, `voteD3_glm.answer.txt`, `voteD4_glm.answer.txt`, `voteD5_glm.answer.txt`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -447,6 +447,10 @@ Stage D (`voteD1_q.md` inside `reviewD1_codex.md` and `reviewD1_glm.md`, `voteD2
 | D13 `test_budget_of_the_mass_flux` asks for more than 5 cells and kinds whose whole flux is removed (7 at the new default) | A | A | A | A |
 | D14 `test_death_rate_floor` with `limiter_rel_width` alone: lifetime 1e-10 s, dt 5e-11 s, values to 1e-12, derivative to 1e-9 relative against the closed form | A | A | A | A |
 | D15 `ensemble_statistics.py path` draws 400 uniform numbers per cell and step, as `loop` does, not the 330 named in D11. So its random numbers differ from those of the first measurement (rms at 0.1 after 40 steps in 2.5 km cells 54 in place of 13; the ten largest of 32000 cells carry 99 and 81 % of the sum of squares); the choice of D10 stands | A | A | A | A |
+| D16a (asked after the audit, as D16b to D16d) `test_surface_flux_formula_left_out_has_no_derivative`: latent heat fluxes of -1e-60, -5.7e-51, -5.9e-51 (either side of the cut-off of D6) and -0.4 W/m2; 3.4 active and 4.4 passive clouds with 0.002 kg/m2/s each; the derivative is exactly 0 for the first two and negative for the others | A | A | A | A |
+| D16b `test_cells_without_convection`: 0 or NaN in the six inputs that only shallow cells use, hard form and default, derivatives also with respect to the cell area of 1e8 m2 | A | A | A | A |
+| D16c `test_derivative_with_the_state_fed_back`: the "one key" of D12 is `PRNGKey(0)`, with the surface values of `ensemble_statistics.py` (20 and 150 W/m2 upward, 295 K, 9e3 m2/s2, 1e4) | A | A | A | A |
+| D16d `ensemble_statistics.py`: `loop` and `path` with `count_width` 0.5, 0.3 and 0.1 besides the default, `step` with 0.1; the four cells of `step` (1 or 4 km2; 1 and 2, 0 and 3, 5 and 4, no clouds; 1.5e4 to 9e4 kg/s per cloud; bulk flux 0.05 or 0.02 kg/m2/s) | A | A | A | A |
 
 UNASKED: none.
 
@@ -682,17 +686,32 @@ Third round, both on 4d34cd2552: codex SHIP (job 11948526, `reviewD3_codex.out`)
 
 Fourth round, both on feb80e5e98: codex SHIP (job 11948630, `reviewD4_codex.out`), GLM SHIP (`reviewD4_glm.answer.txt`). codex: "to about 1 % of ICON's" can be misread; now "within about 1 %", in the docstring of the module too. The other remarks concern the pull request.
 
-A last round on that wording is in the pull request, so that this file is part of what was reviewed.
+Fifth round, on that wording, both on f29da6b567: codex SHIP (job 11948747, `reviewD5_codex.out`), GLM SHIP (`reviewD5_glm.answer.txt`), no finding.
+
+### Stage E, first audit
+
+On f29da6b567 (jobs 11948910 to 11948916, 11948933, 11948937, 11948995). Code, oracle comparison, tests and bank passed; the records did not:
+
+| finding | what was done |
+|---|---|
+| the docstring gives no size for `comparison_rel_width` and for parts of clouds | given, and those of the other widths completed: 1.5 clouds behind the cap, the largest banked gaps of `limiter_rel_width`, the clip of the number |
+| the switch table misses 1.76 deaths below the cap and 0.1 in `clnum` under `positive_part_rel_width` | all rows read again from the gap file, by width, output and kind of cell (job 11949062). Also missing were 78 clouds of a spin-up in part (the table had 45, one kind), 88 births and the numbers after the cap. The cause the audit suspected for the 0.1 holds: in all ten cells the sum is 0.1 without the clip and 0.09937 with it |
+| `max(1e4, ...)`: 11 kg/s was the gap of the Weibull scale, not of the mean flux | 12 kg/s (found here, not by the audit) |
+| input values of a test that no vote names | D16a. The changes of tests and scripts since vote D9 were read again (`git diff 33002d769a f29da6b567`): D16b to D16d |
+| "bitwise" without its condition in the contract, the head of the smooth tests and `smooth_gaps.py` | named, here in the status line too |
+| pull request: sizes for two widths, #3116 is merged | text of the pull request |
+
+The review round on these changes is named in the pull request, so that this file is part of what was reviewed.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `feat/icon2-nwp_stoch_deep_sde` merged in, last at c04cbf4927: the pull request must merge after that one. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts in
+Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `feat/icon2-nwp_stoch_deep_sde` merged in, last at c04cbf4927; that branch is in main since 2026-12-25 (#3116). Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`: `push.sh` (commit, push, move the job tree), `setD.sh` (starts every job below on the head of a tree), `cmp.sh` (comparison), `tst.sh` (tests), `rules.sh` (rule checks), `gap.sh` (gap table), `stat.sh` (ensemble statistics), `mut.sh` (mutants of the hard form), `unit_mut.sh` (changes seen by the unit
 tests), `mutsm_job.sh` (changes of the smooth form), `shipped.py`, `probe_big.py`, `probeD1.py`, `rulesD.py` (writes the numbers of this file from the logs), `oracle.sh`, `bank.sh` (oracle job, new bank).
 
-Done, all on 894258d654: comparison job 11947717 `267 arrays compared, 267 BITWISE, 0 differ, 0 wrong`; tests jobs 11947715 and 11947716, without numpy's AVX-512 loops job 11947721; rule checks job 11947720; gap table job 11947719, the same bytes as committed; `pytest --collect-only tests/atmosphere` job 11947722, 0 errors. Oracle job 11946155 `ORACLE_JOB_DONE` (33002d769a). The ensemble statistics (jobs 11947342 to 11947350) ran on 6e4d08c747, which has the same code. Commits after 894258d654 change only docstrings, this file and the RULES.md of the sister unit; comparison, tests, rule checks and `tests/test_no_undefined_names.py` were repeated on 665e47572c: jobs 11948265 to 11948269, same results.
+Done, all on 894258d654: comparison job 11947717 `267 arrays compared, 267 BITWISE, 0 differ, 0 wrong`; tests jobs 11947715 and 11947716, without numpy's AVX-512 loops job 11947721; rule checks job 11947720; gap table job 11947719, the same bytes as committed; `pytest --collect-only tests/atmosphere` job 11947722, 0 errors. Oracle job 11946155 `ORACLE_JOB_DONE` (33002d769a). The ensemble statistics (jobs 11947342 to 11947350) ran on 6e4d08c747, which has the same code. Commits after 894258d654 change only docstrings, the text of the contract, this file and the RULES.md of the sister unit; comparison, tests, rule checks and `tests/test_no_undefined_names.py` were repeated on 665e47572c (jobs 11948265 to 11948269) and on f29da6b567 (jobs 11948748 to 11948751), same results, and are repeated on the final head: job numbers in the pull request and in `verdicts.txt` of the log directory.
 
-Next: stage E, the audit. The answers of codex and GLM to the final head are named in `verdicts.txt` of the log directory.
+Next: the second audit (stage E). The answers of codex and GLM to the final head are named in `verdicts.txt`.
 
 Good to know: the default evaluates 64 choices per cell (128 with `spinup`), each with eight look-ups in one cumulative sum over the numbers of `u`; the hard form scans over them. A `u` of a few hundred numbers is enough for cells of a few kilometres. For the derivatives every element of `u` must be a number below 1.
 
