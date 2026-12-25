@@ -199,7 +199,7 @@ glibc's `exp`, `log10`, `sin` in the three hooks of the module, and `XLA_FLAGS='
 the CPU sets subnormal numbers (below 2.2e-308) to 0. In 20 cells, all extreme UV (18 in `euv_columns`, 2 in `euv_edges`), ICON's sum over the 37 bands is subnormal and its heating, after the
 scaling by about 1e15, between 1e-300 and 2e-296 K/s; the port gives 0. The comparison accepts exactly this: port +0, ICON's band sum below 2.2e-308. To show that nothing else hides there, everything runs a
 second time without XLA (`no_xla`: the same functions of the module with numpy in place of `jax.numpy`, also inside `fmax_gf10`, a Python loop in place of `lax.scan`, and Python's `math.exp`, `log10`, `sin`, which are the C
-library's; no flags; the script stops if a result is not a numpy array), and there all values are bitwise, the 20 included. Both runs replace the three hooks, so a separate test checks that the module ships with JAX's functions in them.
+library's; no flags), and there all values are bitwise, the 20 included. Both runs replace the three hooks, so a separate test checks that the module ships with JAX's functions in them.
 
 ### Rules as applied, with their audit records
 
@@ -229,7 +229,7 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_e
 |---|---|---|
 | 11942800 (g011) | `compare_port.py BANK --mutants`, fixed XLA flags, glibc | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
 | same | second run without XLA | `RESULT without XLA port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 0 subnormal cells set to 0, 0 differences -> ALL BITWISE` |
-| same | planted changes, one at a time | `RESULT mutants: 32 of 32 planted changes are seen -> ALL SEEN` |
+| same | planted changes, one at a time | `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
 | 11942801 (g055) | `compare_port.py BANK --measure`, XLA's functions, default flags | the `MEASURE as shipped` lines, table below |
 | TESTJOB | the test file | TESTLINE |
 | NOCPUJOB | the test file with numpy's AVX-512 loops off (stands in for GitHub's machines) | NOCPULINE |
@@ -363,17 +363,19 @@ difference in digits, signs, units, thresholds or order.
 | finding | by | settled |
 |---|---|---|
 | the quoted relative differences left out values that became 0 | codex | `--measure` counts them, gives the largest, covers all calls; docstring and table above rewritten |
-| the exemption for subnormal numbers accepted -0 | codex | +0 only; planted change `euv: -0 where the band sum is 0` |
+| the exemption for subnormal numbers accepted -0 | codex | +0 only, with a test of that function alone (`set_to_zero`) |
 | both comparison runs replace the hooks, a wrong function shipped in one would go unseen | codex | test that the module ships with `jnp.exp`, `jnp.log10`, `jnp.sin` |
 | refusals were derived from the options, ICON's banked error codes never read | codex | every banked code is compared with `fixtures.expected_error` |
-| a shrinking list of planted changes, or an exchanged bank, would pass | codex | "32 of 32" and the sha256 of every banked file (manifest) are pinned by the test |
+| a shrinking list of planted changes, or an exchanged bank, would pass | codex | "31 of 31" and the sha256 of every banked file (manifest) are pinned by the test |
 | a vector of distances would be spread over the levels | codex | ValueError unless distance and seconds are single numbers |
 | `icon_euv_flux_sq` formed weighted sums where ICON copies a table | codex | copies now |
 | valid calls in the error cases were neither compared nor counted | GLM | counted as "accepted without a banked result" (3), pinned |
 | an invalid option in another kind of case would stop the script with a KeyError | GLM | one path for all cases now |
-| the run without XLA could keep an XLA operation if `icon_switches` changed | GLM | the script stops unless the result is a numpy array |
+| the run without XLA could keep an XLA operation if `icon_switches` changed | GLM | the script stops unless the result is a numpy array. That sees only the end of the chain; what the module calls is `jnp`, `lax.scan`, the three hooks and `fmax_gf10`, all four replaced |
 | the exemption used the default efficiency, not the call's | GLM | uses the call's |
 | the run without XLA stops with an error at a pressure of 0 or below | GLM | not changed: an error is not a pass, and the bank holds positive pressures only |
+| "accepted" was concluded from any ValueError that is not about an option (round B2) | codex | such an error stops the script now, with a test |
+| the planted -0 changed ordinary cells too, so it did not show that the exemption refuses -0 (round B2) | codex | replaced by the test of `set_to_zero` |
 | a case with one column would stop the script; the glibc hook comes from another scheme's script; the measured numbers are not pinned | GLM | not changed: no such case; the same reuse as in other ports; measurements have no pass or fail |
 
 ## HANDOFF

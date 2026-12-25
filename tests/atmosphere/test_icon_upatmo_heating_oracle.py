@@ -21,7 +21,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "upatmo_rad_srbc_euv_no"
 BANK = PV / "banked" / "fixtures"
-# arrays compared; calls refused (invalid solar option); calls accepted that have no defined result in ICON (invalid orbit);
+# arrays compared; calls refused (invalid solar option); calls accepted, with nothing banked but ICON's error code;
 # cells whose band sum is subnormal in ICON and 0 in XLA
 CASES = dict(tables=(6, 0, 0, 0), srbc_layer_column=(5, 0, 0, 0), srbc_column_above=(5, 0, 0, 0), srbc_edges=(6, 0, 0, 0),
              srbc_options=(23, 4, 0, 0), srbc_zero_column=(5, 0, 0, 0), euv_columns=(9, 0, 0, 18), euv_single_gas=(1, 0, 0, 0),
@@ -61,7 +61,7 @@ def test_every_case_of_the_bank_is_compared(lines, how):
 
 
 def test_every_planted_change_is_seen(lines):
-    assert lines[-1] == "RESULT mutants: 32 of 32 planted changes are seen -> ALL SEEN"
+    assert lines[-1] == "RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN"
 
 
 def test_the_bank_is_the_one_of_the_manifest():
@@ -90,6 +90,21 @@ def test_the_comparison_sees_single_bits(cp):
                   [[1.0, 0.0, 0.0, 2.0]], [[np.nan, 0.0, np.nan, 2.0]]):
         assert cp.difference(np.array(other), x)
     assert cp.difference(x[:, :3], x) and cp.difference(x.astype(np.float32), x)
+
+
+def test_the_exemption_takes_only_a_positive_zero_for_a_subnormal_band_sum(cp):
+    """for this call ICON's heating is 1.1e15 times the band sum, which is subnormal below 2.2e-308"""
+    kw, sun = dict(solvar_type=1, amu=np.full(6, 28.0), cp=np.full(6, 1000.0)), dict(dist_sun=[1.0])
+    icon = np.array([2.0e-293, 2.0e-293, 3.0e-293, 2.0e-293, 0.0, -2.0e-293])
+    got = np.array([0.0, -0.0, 0.0, 2.0e-293, 0.0, 0.0])
+    assert cp.set_to_zero(kw, sun, got, icon).tolist() == [True, False, False, False, False, True]
+
+
+def test_an_unrelated_error_is_not_a_refused_option(cp):
+    def other():
+        raise ValueError("Incompatible shapes")
+    with pytest.raises(ValueError, match="Incompatible"):
+        cp.refused(other)
 
 
 def test_unknown_options_raise():

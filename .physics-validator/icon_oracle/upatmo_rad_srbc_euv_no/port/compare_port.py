@@ -70,7 +70,7 @@ NO = dict(vmr_o="zo", vmr_no="zno", cp="cp", temperature="tm1", pressure="apm1",
 
 
 def config(kw):
-    act = ACTIVITY[int(kw["solvar_type"])]
+    act = ACTIVITY.get(int(kw["solvar_type"]), "unknown")
     data = int(kw.get("solvar_data", 2))
     # ICON does not look at the data set at normal activity; the port refuses an unknown one always (vote B3)
     data = "lean" if act == "norm" and data not in DATA else DATA.get(data, f"unknown {data}")
@@ -151,7 +151,9 @@ def refused(call):
     try:
         call()
     except ValueError as e:
-        return str(e).startswith("IconUpatmoHeatingConfig")
+        if not str(e).startswith("IconUpatmoHeatingConfig"):
+            raise
+        return True
     return False
 
 
@@ -190,10 +192,12 @@ def difference(port, icon):
             f"{np.nanmax(b, initial=0.0):.2e}")
 
 
-def subnormal_sum(kw, port, icon):
-    """Cells of an extreme-UV call where ICON's sum over the bands is subnormal and not 0: heat = scale sum / (amu cp)"""
+def set_to_zero(kw, port, got, icon):
+    """The one exemption: cells of an extreme-UV call where the port is +0 and ICON's sum over the bands is subnormal, not 0
+    (heating = scale sum / (amu cp))"""
     scale = config(kw).euv_efficiency * iu.constants.N_A_icon / (1.0e4 * port["dist_sun"][0] ** 2)
-    return (icon != 0.0) & (np.abs(icon) < TINY * scale / (kw["amu"] * kw["cp"]))
+    subnormal = (icon != 0.0) & (np.abs(icon) < TINY * scale / (kw["amu"] * kw["cp"]))
+    return subnormal & (got == 0.0) & ~np.signbit(got)
 
 
 COUNTS = "{} arrays compared, {} calls refused as in ICON, {} accepted without a banked result, {} subnormal cells set to 0"
@@ -231,7 +235,7 @@ def compare(bank, name, first_only=False):
         else:
             got, icon = call(), out[results[0]]
             if routine == "euv" and iu.jnp is jnp:
-                lost = subnormal_sum(kw, port, icon) & (got == 0.0) & ~np.signbit(got)
+                lost = set_to_zero(kw, port, got, icon)
                 count[3] += lost.sum()
                 got = np.where(lost, icon, got)
             count[0] += 1
@@ -262,8 +266,6 @@ MUTANTS = {
     "euv: division order": (_E, "icon_euv_heating", "(s * _AIR_MASS_MAX) / root", "s * (_AIR_MASS_MAX / root)"),
     "euv: distance to the first power": (_E, "icon_euv_heating", "(dist_sun * dist_sun)", "dist_sun"),
     "euv: bands summed in reverse": (_E, "icon_euv_heating", "dtype), bands)", "dtype), bands, reverse=True)"),
-    "euv: -0 where the band sum is 0": (("euv_columns",), "icon_euv_heating", "heating = scale * total / (molar_mass * cp)",
-                                        "heating = jnp.where(total == 0.0, -0.0, scale * total / (molar_mass * cp))"),
     "euv: tables in double precision": (("tables",), "_single", "np.array(v, np.float32)", "np.array(v, np.float64)"),
     "flux: 27-day cycle in the mean index too": (("euv_flux",), "icon_euv_flux", "        f107 = f107 *", "        f107a = f107 = f107 *"),
     "flux: sign of the reference index": (("euv_flux",), "icon_euv_flux", "- _EUV_F107_REF", "+ _EUV_F107_REF"),
