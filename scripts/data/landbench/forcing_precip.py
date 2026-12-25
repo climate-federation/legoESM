@@ -10,9 +10,14 @@ and every hour returned here is labelled by its interval START.  MSWEP days are 
 scripts/validate/landbench/check_precip_forcing.py).  The label 2024-01-01T00 lives in its own one-hour store (TAIL).
 
 Detail votes (author + codex + GLM, 2026-12-25), unanimous unless noted: daily store + hourly function; uniform hours when
-the ERA5 day total <= 0.05 mm; no cap on the daily ratio; 2020-12-31 by ratio; fetch the last hour (2:1); ratio of sums.
+the ERA5 day total <= 0.05 mm; no cap on the daily ratio; 2020-12-31 by ratio; fetch the last hour (2:1); ratio of sums;
+float32 (MSWEP reaches 2898 mm/d); init, a finished MSWEP year and the ratio refuse to run twice.
 
-Run: forcing_precip.py init | mswep --year 2000..2020 | ratio | clim --year 2020..2023   (in that order)
+MSWEP is taken as published.  180 of 3.0e9 cell-days exceed 600 mm; many have no ERA5 counterpart (2898 mm in the Atacama on
+2002-07-04, ERA5 10 mm) and look like bad gauge corrections.
+
+Run: forcing_precip.py init | mswep --year 2000..2020 | ratio | clim --year 2020..2023   (in that order).  To change an
+input build a new store (minutes); an interrupted year is simply run again.
 """
 from __future__ import annotations
 
@@ -20,7 +25,6 @@ import argparse
 import os
 import pathlib
 import sys
-from concurrent.futures import ThreadPoolExecutor
 
 import netCDF4
 import numpy as np
@@ -40,7 +44,6 @@ MSWEP_LAST = "2020-12-30"
 ERA5_LAT, ERA5_LON = 90 - 0.25 * np.arange(721), 0.25 * np.arange(1440)
 UNIT_MM = 0.005          # one int16 step of the ERA5 store's total_precipitation (checked against its attrs)
 UNIFORM_BELOW_UNITS = 10  # 0.05 mm: at or below this ERA5 day total the hourly fractions are packing noise
-SCALE_MM, FILL = 0.02, 65535  # uint16 day totals, 0 .. 1310.68 mm
 SECONDS_PER_DAY = 86400.0
 FROM_MSWEP, FROM_RATIO = 1, 2
 
@@ -53,7 +56,7 @@ def parts_dir(store) -> pathlib.Path:
 def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
     """(day, 24, cell) int32 ERA5 rain in UNIT_MM for consecutive UTC days; hour h is the interval h .. h+1."""
     want = pd.date_range(days[0] + pd.Timedelta(hours=1), periods=24 * len(days), freq="h")
-    out = []
+    out, got = [], []
     for path in (ERA5, TAIL):
         g = zarr.open_group(path, mode="r")
         a, at = g["total_precipitation"], g["total_precipitation"].attrs
@@ -65,13 +68,13 @@ def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
             i = t.get_indexer(have)
             if (np.diff(i) != 1).any() or i[0] < 0:
                 raise ValueError(f"{path}: time axis is not hourly over {have[0]} .. {have[-1]}")
+            got += list(have)
             codes = a[i[0]:i[-1] + 1][:, cells] if isinstance(cells, slice) else a.oindex[slice(i[0], i[-1] + 1), cells]
             if (codes == at["_FillValue"]).any():
                 raise ValueError(f"{path}: missing rain inside {have[0]} .. {have[-1]}")
             out.append(codes.astype(np.int32) + int(round(at["add_offset"] / at["scale_factor"])))
-    n = sum(map(len, out))
-    if n != len(want):
-        raise ValueError(f"ERA5 holds {n} of the {len(want)} hours of {days[0].date()} .. {days[-1].date()}")
+    if got != list(want):
+        raise ValueError(f"ERA5 does not hold every hour of {days[0].date()} .. {days[-1].date()} exactly once")
     u = np.concatenate(out)
     if (u < 0).any():
         raise ValueError(f"negative ERA5 rain inside {days[0].date()} .. {days[-1].date()}")
@@ -92,8 +95,10 @@ def load_hourly(first, last, cells=slice(None), store=STORE):
     i = ed.store_times(g).get_indexer(days)
     if (i < 0).any() or (g["day_status"][:][i] != 1).any():
         raise ValueError(f"{store}: days outside the store or not written in {first} .. {last}")
-    codes = g["precip"][i[0]:i[-1] + 1][:, cells]
-    p = hourly_precip(codes * SCALE_MM, era5_units(days, cells))
+    total = g["precip"][i[0]:i[-1] + 1][:, cells]
+    if not np.isfinite(total).all():  # an absent chunk reads back as NaN
+        raise ValueError(f"{store}: missing day totals in {first} .. {last}")
+    p = hourly_precip(total, era5_units(days, cells))
     return pd.date_range(days[0], periods=24 * len(days), freq="h"), p.reshape(24 * len(days), -1).astype(np.float32)
 
 
@@ -129,16 +134,9 @@ def mswep_day(day, w, root=MSWEP) -> np.ndarray:
     return q
 
 
-def pack(mm) -> np.ndarray:
-    c = np.rint(np.asarray(mm, np.float64) / SCALE_MM)
-    if not ((c >= 0) & (c < FILL)).all():
-        raise ValueError(f"day total outside 0 .. {(FILL - 1) * SCALE_MM} mm: max {np.nanmax(mm)}")
-    return c.astype(np.uint16)
-
-
 def _write(g, days, mm) -> None:
     i = ed.store_times(g).get_indexer(days)
-    g["precip"][i[0]:i[-1] + 1] = pack(mm)
+    g["precip"][i[0]:i[-1] + 1] = mm.astype(np.float32)
     g["day_status"][i[0]:i[-1] + 1] = np.ones(len(days), np.uint8)  # after the data: a crash leaves the days redoable
 
 
@@ -147,44 +145,46 @@ def init(store) -> None:
     coords = {k: e[k][:] for k in ("lat", "lon", "cell_index")}
     if not np.array_equal(zarr.open_group(TAIL, mode="r")["cell_index"][:], coords["cell_index"]):
         raise ValueError(f"{TAIL}: land cells differ from {ERA5}")
+    parts_dir(store).mkdir(parents=True)  # raises if any earlier build of this store exists
     days = pd.date_range(*PERIOD)
     idx, w, lat, lon = mswep_weights(coords["cell_index"], MSWEP)
-    parts_dir(store).mkdir(parents=True, exist_ok=True)
     np.savez(parts_dir(store) / "weights.npz", idx=idx, w=w, lat=lat, lon=lon)
     attrs = {"title": "LandBench precipitation forcing, UTC day totals", "mswep": "V2.80 Past Daily", "mswep_last": MSWEP_LAST,
              "source_flag": "1 MSWEP; 2 ERA5 day total x monthly 2000-2020 ratio", "era5": [ERA5, TAIL],
              "hourly": f"forcing_precip.load_hourly (uniform if the ERA5 day total <= {UNIFORM_BELOW_UNITS * UNIT_MM} mm)"}
-    if not ed.publish_store(store, days, coords, attrs, {"precip": ("uint16", FILL, {
-            "units": "mm d-1", "scale_factor": SCALE_MM, "add_offset": 0.0, "_FillValue": FILL})}):
+    if not ed.publish_store(store, days, coords, attrs, {"precip": ("float32", np.nan, {"units": "mm d-1"})}):
         raise FileExistsError(store)
     g = zarr.open_group(store)
     g.create_array("source", data=np.where(days <= MSWEP_LAST, FROM_MSWEP, FROM_RATIO).astype(np.uint8),
                    dimension_names=("time",))
 
 
-def run_mswep(store, year, threads=8) -> None:
-    """Write the MSWEP days of one year and its monthly MSWEP and ERA5 sums over exactly those days."""
+def run_mswep(store, year) -> None:
+    """Write the MSWEP days of one year and its monthly MSWEP and ERA5 sums over exactly those days.
+    Files are read one at a time: netCDF4 / HDF5 is not thread-safe (threads returned wrong values here)."""
+    part = parts_dir(store) / f"{year}.npz"
+    if part.exists():
+        raise FileExistsError(f"{part}: year already built; to change an input build a new store")
     g, w = zarr.open_group(store), dict(np.load(parts_dir(store) / "weights.npz"))
     days = pd.date_range(max(f"{year}-01-01", PERIOD[0]), min(f"{year}-12-31", MSWEP_LAST))
     sums = np.zeros((2, 12, g["precip"].shape[1]))
-    with ThreadPoolExecutor(threads) as ex:
-        for m, d in days.groupby(days.month).items():
-            q = np.stack(list(ex.map(lambda x: mswep_day(x, w, MSWEP), d)))
-            _write(g, d, q)
-            sums[0, m - 1], sums[1, m - 1] = q.sum(0), era5_units(d).sum((0, 1)) * UNIT_MM
-            print(f"{year}-{m:02d} {len(d)} days, max {q.max():.1f} mm", flush=True)
+    for m, d in days.groupby(days.month).items():
+        q = np.stack([mswep_day(x, w, MSWEP) for x in d])
+        _write(g, d, q)
+        sums[0, m - 1], sums[1, m - 1] = q.sum(0), era5_units(d).sum((0, 1)) * UNIT_MM
+        print(f"{year}-{m:02d} {len(d)} days, max {q.max():.1f} mm", flush=True)
     tmp = parts_dir(store) / f"{year}.tmp.npz"
     np.savez(tmp, mswep=sums[0], era5=sums[1])
-    os.replace(tmp, parts_dir(store) / f"{year}.npz")
+    os.replace(tmp, part)
 
 
 def run_ratio(store) -> np.ndarray:
-    """(month, cell) sum(MSWEP) / sum(ERA5) over every MSWEP day; 1 where ERA5 has no rain at all."""
+    """(month, cell) sum(MSWEP) / sum(ERA5) over every MSWEP day; 1 where ERA5 has no rain at all.  Raises if it exists."""
     years = range(pd.Timestamp(PERIOD[0]).year, pd.Timestamp(MSWEP_LAST).year + 1)
     parts = [np.load(parts_dir(store) / f"{y}.npz") for y in years]  # a missing year raises
     q, e = (sum(p[k] for p in parts) for k in ("mswep", "era5"))
     r = np.where(e > 0, q / np.where(e > 0, e, 1), 1.0)
-    zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), overwrite=True,
+    zarr.open_group(store).create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"),
                                         attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020",
                                                     "n_no_era5_rain": int((e == 0).sum()),
                                                     "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})

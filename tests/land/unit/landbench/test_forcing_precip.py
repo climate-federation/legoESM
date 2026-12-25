@@ -13,7 +13,13 @@ import forcing_precip as fp  # noqa: E402
 
 CELLS = np.array([200 * 1440 + 400, 300 * 1440 + 1000, 360 * 1440])  # 40N 100E, 15N 250E, 0N 0E (seam)
 DAYS = pd.date_range("2020-12-29", "2021-01-02")
-MM = {"2020-12-29": 3.0, "2020-12-30": 9.0}  # MSWEP, globally uniform
+# MSWEP 1 deg rain [mm] = day factor x (1 + 10 x row + column / 100): every source cell differs. The cells sit on 1 deg cell
+# corners, so each averages 2 rows (sin-latitude weights) x 2 columns: rows 49|50 & cols 279|280, rows 74|75 & cols 69|70
+# (15N 250E = 110W), rows 89|90 & cols 179|180 (0N 0E: ERA5 longitude seam).
+MM = {"2020-12-29": 0.01, "2020-12-30": 0.03}
+_S = np.sin(np.deg2rad([[40.125, 40, 39.875], [15.125, 15, 14.875], [0.125, 0, -0.125]]))
+_NORTH = (_S[:, 0] - _S[:, 1]) / (_S[:, 0] - _S[:, 2])
+FIELD = 1 + 10 * (np.array([50, 75, 90]) - _NORTH) + np.array([279.5, 69.5, 179.5]) / 100
 
 
 def era5_store(path, times, units, fill_at=None):
@@ -31,12 +37,12 @@ def era5_store(path, times, units, fill_at=None):
 def world(tmp_path, monkeypatch):
     t = pd.date_range(DAYS[0], periods=24 * len(DAYS), freq="h")
     u = np.zeros((len(t), 3), int)
-    u[24 * np.arange(1, 5), 0] = 400    # cell 0: 2 mm labelled 00 UTC = last hour of the PREVIOUS day
+    u[24 * np.arange(1, 5), 0] = [200, 1000, 400, 500]  # cell 0: labelled 00 UTC = last hour of the PREVIOUS day
     u[24 * np.arange(5) + 6, 1] = 200   # cell 1: 1 mm in 05-06 and 3 mm in 06-07 UTC
     u[24 * np.arange(5) + 7, 1] = 600
     u[:, 2] = 0                         # cell 2: ERA5 never rains
     era5_store(tmp_path / "era5.zarr", t, u)
-    era5_store(tmp_path / "tail.zarr", t[-1:] + pd.Timedelta(hours=1), [[400, 0, 0]])
+    era5_store(tmp_path / "tail.zarr", t[-1:] + pd.Timedelta(hours=1), [[600, 0, 0]])
     lat, lon = np.arange(89.5, -90, -1.0), np.arange(-179.5, 180)
     for day, mm in MM.items():
         d = pd.Timestamp(day)
@@ -47,7 +53,8 @@ def world(tmp_path, monkeypatch):
                 f.createVariable(n, "f8", (n,))[:] = v
             f["time"].units, f["time"].calendar = f"days since {day}", "standard"
             v = f.createVariable("precipitation", "f4", ("time", "lat", "lon"))
-            v.units, v[:] = "mm s-1", mm / 86400
+            v.units = "mm s-1"
+            v[:] = mm * (1 + 10 * np.arange(180)[:, None] + np.arange(360) / 100) / 86400
     for k, v in {"ERA5": str(tmp_path / "era5.zarr"), "TAIL": str(tmp_path / "tail.zarr"), "MSWEP": str(tmp_path / "mswep"),
                  "PERIOD": (str(DAYS[0].date()), str(DAYS[-1].date()))}.items():
         monkeypatch.setattr(fp, k, v)
@@ -66,31 +73,42 @@ def build(store):
 def test_end_labels_belong_to_the_previous_hour(world):
     u = fp.era5_units(DAYS)
     assert u.shape == (5, 24, 3)
-    assert (u[:, 23, 0] == 400).all() and u[:, :23, 0].sum() == 0  # incl. the last day, from the tail store
+    assert u[:, 23, 0].tolist() == [200, 1000, 400, 500, 600] and u[:, :23, 0].sum() == 0  # last day: tail store
     assert (u[:, 5, 1] == 200).all() and (u[:, 6, 1] == 600).all()
     assert np.array_equal(fp.era5_units(DAYS[1:3], np.array([2, 0])), u[1:3][:, :, [2, 0]])
 
 
 def test_store_totals_and_sources(world):
     g = build(world / "p.zarr")
-    p = g["precip"][:] * fp.SCALE_MM
-    np.testing.assert_allclose(p[:2], [[3.0] * 3, [9.0] * 3], atol=0.01)
-    r = np.array([12 / 4, 12 / 8, 1.0])  # December: MSWEP 3 + 9 mm over ERA5 2 x 2, 2 x 4, 0 mm
-    np.testing.assert_allclose(g["ratio"][11], r, rtol=1e-6)
-    np.testing.assert_allclose(p[2], [2 * r[0], 4 * r[1], 0], atol=0.01)   # 2020-12-31
-    np.testing.assert_allclose(p[3:], [[2.0, 4.0, 0.0]] * 2, atol=0.01)    # January: no MSWEP day here -> ERA5 rain is absent, 1
+    p = g["precip"][:]
+    np.testing.assert_allclose(p[:2], [0.01 * FIELD, 0.03 * FIELD], rtol=1e-5)
+    r = np.array([0.04 * FIELD[0] / 6, 0.04 * FIELD[1] / 8, 1.0])  # December ERA5 sums 1 + 5, 4 + 4 and 0 mm
+    np.testing.assert_allclose(g["ratio"][11], r, rtol=1e-5)
+    np.testing.assert_allclose(p[2], [2 * r[0], 4 * r[1], 0], rtol=1e-5)           # 2020-12-31
+    np.testing.assert_allclose(p[3:], [[2.5, 4, 0], [3, 4, 0]], rtol=1e-6)         # no January MSWEP day here: ratio 1
     assert g["source"][:].tolist() == [1, 1, 2, 2, 2] and (g["day_status"][:] == 1).all()
     assert g["ratio"].attrs["n_no_era5_rain_but_mswep"] == 1
+
+
+def test_finished_steps_refuse_to_run_twice(world):
+    store = world / "p.zarr"
+    build(store)
+    for f in (lambda: fp.init(store), lambda: fp.run_mswep(store, 2020)):
+        with pytest.raises(FileExistsError):
+            f()
+    with pytest.raises(zarr.errors.ContainsArrayError):
+        fp.run_ratio(store)
 
 
 def test_hourly_closes_on_the_day_total(world):
     build(world / "p.zarr")
     t, h = fp.load_hourly("2020-12-29", "2021-01-02", store=world / "p.zarr")
     assert t[0] == DAYS[0] and len(t) == 120
-    np.testing.assert_allclose(h.reshape(5, 24, 3).sum(1), zarr.open_group(world / "p.zarr")["precip"][:] * fp.SCALE_MM, rtol=1e-6)
-    assert h[23, 0] == pytest.approx(3.0, abs=0.01) and h[:23, 0].sum() == 0
-    np.testing.assert_allclose(h[[5, 6], 1], [0.75, 2.25], atol=0.01)
-    np.testing.assert_allclose(h[:24, 2], 3 / 24, atol=0.001)  # ERA5 dry: uniform
+    np.testing.assert_allclose(h.reshape(5, 24, 3).sum(1), zarr.open_group(world / "p.zarr")["precip"][:], rtol=1e-6)
+    np.testing.assert_allclose(h[23, 0], 0.01 * FIELD[0], rtol=1e-5)
+    assert h[:23, 0].sum() == 0
+    np.testing.assert_allclose(h[[5, 6], 1], [0.0025 * FIELD[1], 0.0075 * FIELD[1]], rtol=1e-5)
+    np.testing.assert_allclose(h[:24, 2], 0.01 * FIELD[2] / 24, rtol=1e-5)  # ERA5 dry: uniform
 
 
 def test_uniform_threshold_is_inclusive():
@@ -102,17 +120,19 @@ def test_uniform_threshold_is_inclusive():
 
 
 def test_bad_inputs_raise(world):
-    with pytest.raises(ValueError, match="day total outside"):
-        fp.pack([np.nan])
-    with pytest.raises(ValueError, match="day total outside"):
-        fp.pack([1400.0])
     fp.init(world / "q.zarr")
     with pytest.raises(FileNotFoundError):  # a year without its sums never yields a ratio
         fp.run_ratio(world / "q.zarr")
     with pytest.raises(ValueError, match="not written"):
         fp.load_hourly("2020-12-29", "2020-12-30", store=world / "q.zarr")
-    with pytest.raises(ValueError, match="of the 24 hours"):
+    zarr.open_group(world / "q.zarr")["day_status"][:] = 1  # status without data, as after a lost chunk
+    with pytest.raises(ValueError, match="missing day totals"):
+        fp.load_hourly("2020-12-29", "2020-12-30", store=world / "q.zarr")
+    with pytest.raises(ValueError, match="exactly once"):
         fp.era5_units(pd.DatetimeIndex(["2021-01-03"]))
+    era5_store(world / "tail.zarr", pd.DatetimeIndex(["2021-01-02T23:00"]), [[1, 1, 1]])  # tail repeats the last hour
+    with pytest.raises(ValueError, match="exactly once"):
+        fp.era5_units(DAYS[-1:])
     t = pd.date_range(DAYS[0], periods=48, freq="h")
     era5_store(world / "era5.zarr", t, np.zeros((48, 3), int), fill_at=(5, 1))
     with pytest.raises(ValueError, match="missing rain"):
@@ -126,7 +146,7 @@ def test_mswep_day_rejects_a_wrong_file(world):
     p = world / "mswep/2020/2020_12_30.nc"
     with netCDF4.Dataset(p, "a") as f:
         f["precipitation"][0, 0, 0] = np.nan  # north pole corner, not under a land cell
-    np.testing.assert_allclose(fp.mswep_day(d, w, fp.MSWEP), 9.0, rtol=1e-5)
+    np.testing.assert_allclose(fp.mswep_day(d, w, fp.MSWEP), 0.03 * FIELD, rtol=1e-5)
     with netCDF4.Dataset(p, "a") as f:
         f["precipitation"][0, :, :] = np.nan
     with pytest.raises(ValueError, match="missing or negative"):
