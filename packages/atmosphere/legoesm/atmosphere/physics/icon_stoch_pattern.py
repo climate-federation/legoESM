@@ -467,7 +467,7 @@ def _skip_weight(real, imag, width):
     """Smooth ``real > 1e-16 .OR. imag > 1e-16`` (:464, module docstring): one-sided steps, exactly 0 where both tests fail."""
     size = jnp.sqrt(real * real + imag * imag + _SKIP_THRESHOLD * _SKIP_THRESHOLD)
     a, b = (step_rel(x - _SKIP_THRESHOLD, size, width) for x in (real, imag))
-    return a + (1 - a) * b               # not 1 - (1 - a) * (1 - b), which rounds small weights to 0 in single precision
+    return a + (1 - a) * b               # not 1 - (1 - a) * (1 - b), which loses small weights in single precision
 
 
 def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):

@@ -171,8 +171,8 @@ def test_single_precision_keeps_small_weights():
 
 @pytest.mark.parametrize("limited_area, reference_lengths", [(False, 8.0), (True, 1.5)], ids=["spherical", "fourier"])
 def test_long_length_scales_have_a_derivative_in_single_precision(limited_area, reference_lengths, monkeypatch):
-    """The sum of the spectrum is below 1e-19 there and its square below the single-precision numbers.  Only the
-    longest wave is left, whose amplitude no longer depends on the length scale."""
+    """The sum of the spectrum is below 1e-19 there and its square below the single-precision numbers.  The
+    amplitude of the longest wave no longer depends on the length scale, the others are far below the tolerance."""
     length = reference_lengths * constants.R_earth * (0.6 if limited_area else 1.0)        # 0.6 rad: twice the box
     config = sp.IconStochPatternConfig(1, length_scale_m=(length,), n_modes=(3,))
     setup = sp.icon_stoch_pattern_setup(config, 360.0, limited_area=limited_area, box=BOX)
