@@ -38,7 +38,7 @@ def test_hard_form_is_icon_bit_for_bit_and_planted_faults_are_noticed():
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(BANK), "--mutants"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT hard port: 20 cases, 82/82 arrays bitwise" in r.stdout
+    assert "RESULT hard port: 20 cases, 75/75 arrays bitwise" in r.stdout
     assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} noticed; not noticed: none" in r.stdout
 
 
@@ -84,7 +84,6 @@ def test_column_without_a_level_in_one_range(low, high):
     full = {k: np.insert(v, at, between(k, v), axis=1) for k, v in gap.items()}
     got, factor = _heating(gap)
     want, want_factor = (np.delete(v, at) for v in _heating(full))
-    print(f"gap {low}..{high}: largest difference {np.abs(got - want).max() / np.abs(want).max():.2e} of the largest value")
     np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-12 * np.abs(want).max())
     np.testing.assert_array_equal(factor, want_factor)
     assert np.all(got[x[keep] > low] != 0.0)

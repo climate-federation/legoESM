@@ -50,7 +50,7 @@ MUTANTS = {
     "other level clipped one too high": ("np.maximum(_I + _OFFSETS, 0)", "np.maximum(_I + _OFFSETS, 1)"),
     "matrix grid one level too low": ("_X_TEMP[37:51]", "_X_TEMP[36:50]"),
     "Planck exponent by division": ("_exp(tinv * _CO2_PLANCK_K)", "_exp(_CO2_PLANCK_K / t)"),
-    "O3 exponential 0 one level higher": ("_N_O3_EXP = 45", "_N_O3_EXP = 46"),
+    "O3 exponent by division": ("_exp(tinv * _O3_PLANCK_K)", "_exp(_O3_PLANCK_K / t)"),
     "recurrence: factors in the order of the escape formula": (
         "h * co2[1:] * (1.0 - lam[1:]) / am[1:] * _HEAT", "_HEAT / am[1:] * co2[1:] * (1.0 - lam[1:]) * h"),
     "atomic oxygen by log1p": ("_log(o + 1.0)", "jnp.log1p(o)"),
@@ -104,6 +104,9 @@ def tables(port, ref):
                "xonenir": port._X_NIR_FADE[1], "one_third": port._ONE_THIRD}
     with np.load(port.ICON_NLTE_TABLE_FILE) as z:
         arrays = {k: z[k] for k in z.files}
+    beyond = port._ON_TEMP_GRID[:port._N_O3] >= 45                  # ICON's so3(46:) = 0, :1532 (vote B14)
+    if not (beyond.any() and np.all(arrays["ao3"][beyond] == 0.0)):
+        raise SystemExit("an O3 coefficient reaches x = 11.25: the port must set the exponential to 0 there")
     return ([(k, v, ref[k]) for d in (grids, matrix, arrays) for k, v in d.items()]
             + [(k, np.float64(v), ref[f"const_{k}"]) for k, v in numbers.items()])
 

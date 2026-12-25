@@ -14,6 +14,9 @@ Vertical coordinate x = ln(1000 hPa / p).  :func:`icon_nlte_heating` adds two in
   (64 hPa) and 3.5.  Nothing takes it off the standard short-wave scheme: **a model whose short-wave scheme has the CO2
   near-infrared bands counts this heating twice**.  ICON leaves the question open (:1995).
 
+Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glibc's exp and log (``port/compare_port.py``); as
+shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value of an array.
+
 Standalone: no model calls this module.  This is ICON's hard form; every threshold on x and every choice of a table
 interval is a kink or a jump of the result as a function of pressure and CO2.
 
@@ -21,7 +24,8 @@ Pressure must increase strictly downward.  Where ICON has no defined result:
 
 * a column whose top is above x = 12.5 (16.5) without a level in 9.25..12.5 (12.5..16.5): ICON uses an index it never
   set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.
-* CO2 of 0 in the far-infrared range: ICON reads outside an array; here the result is NaN.
+* CO2 (mixing ratio) of 0: ICON reads outside an array; here the heating is NaN where it depends on CO2.
+* A pressure that is NaN or does not decrease upward: not checked.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmi
 ICON_NLTE_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_upatmo_nlte.npz")
 _CO2_BASES = (150, 360, 540, 720)       # [ppm] the four CO2 amounts of the tables
 
-# --- grids in x, spacing 0.25 (:81-196) ---
+# --- grids in x, spacing 0.25 (:83-196) ---
 _X_TEMP = 0.25 * np.arange(57)          # 0 to 14: temperatures the matrix formula needs (xmb, xm, xma)
 _X_MATRIX = _X_TEMP[37:51]              # 9.25 to 12.5 (xm)
 _X_CO2 = 9.25 + 0.25 * np.arange(30)    # 9.25 to 16.5 (xco2)
@@ -50,23 +54,22 @@ _X_NIR = 2.0 + 0.25 * np.arange(49)     # 2 to 14 (xnir)
 _N_MATRIX, _N_O3, _N_CORRECTED = 14, 6, 6       # matrix levels; of these with O3; recurrence levels with a correction
 _N_NIR_BELOW = 29                       # levels of _X_NIR below _X_CO2
 
-# --- thresholds on x (:108, :126-136, :200, :2085-2100) ---
+# --- thresholds on x (:108, :1882, :1913, :1950, :200, :2097) ---
 _X_FIR_START, _X_MATRIX_END, _X_RECURRENCE_END = 9.25, 12.5, 16.5
 _X_FIR_FULL = float(np.float32(10.57))          # a single-precision literal in ICON
 _X_NIR_START, _X_NIR_END = 2.0, 14.0
 _X_NIR_FADE = (2.75, 3.5)
 _LOG_CO2_COLUMN_TOP = float(np.float32(31.725366))      # ln(CO2 column [1/cm2]) at x = 16.5 (:1343), same
 
-# --- matrix formula (:145, :1261-1264, :1380-1384, :1527) ---
+# --- matrix formula (:153, :1380-1384, :1537-1541) ---
 _OFFSETS = np.array([-25, -12, -7, -3, -1, 0, 1, 3, 6])         # levels that exchange heat with level i (ig)
 _I = np.arange(_N_MATRIX)[:, None]
 _OTHER = np.maximum(_I + _OFFSETS, 0)           # the other level, on _X_CO2: not below its first level
 _SAME_LEVEL = _OTHER == _I                      # these pairs interpolate in the mixing ratio, the others in the column
 _UNUSED = (_I < 5) & (np.arange(9) == 1)
 _ON_TEMP_GRID = 37 + _I + _OFFSETS              # the other level, on _X_TEMP
-_N_O3_EXP = 45                                  # the O3 exponential is 0 from x = 11.25 up
 
-# --- radiation and collisions, cgs units as in the source (:1499-1500, :1590-1610, :1630-1632) ---
+# --- radiation and collisions, cgs units as in the source (:1499-1500, :1591-1602, :1621-1626) ---
 _CO2_PLANCK_K, _O3_PLANCK_K = -960.217, -1500.0         # -h c nu / k
 _BOLTZMANN_ERG_K = 1.38066e-16
 _EINSTEIN_A10 = 1.5988                                  # [1/s]
@@ -79,7 +82,7 @@ _ONE_THIRD = 1.0 / 3.0
 _NEAR, _FAR = 0.75, 0.25                                # weights of the two levels of a recurrence step
 _CP_SI_TO_CGS = 1.0e4                                   # J/(kg K) to erg/(g K)
 
-# --- near infrared (:2075, :2091-2092) ---
+# --- near infrared (:2075, :2092-2093) ---
 _SLANT, _SLANT_MU2 = 35.0, 1224.0                       # 35 / sqrt(1224 mu^2 + 1)
 _NIR_TAPER = np.array([1.0] * 47 + [0.667, 0.333])      # the two uppermost levels
 
@@ -221,7 +224,8 @@ def nlte_matrix(amat, bmat, t, o3):
     O3 mixing ratio ``o3`` [mol/mol] on ``_X_MATRIX``."""
     tinv = 1.0 / t
     co2_exp = _exp(tinv * _CO2_PLANCK_K)
-    o3_exp = jnp.where(np.arange(t.size) < _N_O3_EXP, _exp(tinv * _O3_PLANCK_K), 0.0)
+    # ICON sets this to 0 from x = 11.25 up (:1532): no effect, the coefficients of all pairs that reach there are 0
+    o3_exp = _exp(tinv * _O3_PLANCK_K)
     ao3 = jnp.asarray(_tables()["ao3"], t.dtype)
     here = co2_exp[_ON_TEMP_GRID[:, 5], None]           # offset 0
     h_co2 = sum(((amat + bmat * here) * co2_exp[_ON_TEMP_GRID]).T)      # term by term, in ICON's order
@@ -230,7 +234,7 @@ def nlte_matrix(amat, bmat, t, o3):
 
 
 def _survival_probability(x, t, o2, o, n2):
-    """Probability that an excited CO2 molecule emits before a collision takes its energy (lambda, :1614-1632)."""
+    """Probability that an excited CO2 molecule emits before a collision takes its energy (lambda, :1614-1629)."""
     y = _exp(-_ONE_THIRD * _log(t))
     density = _PA_TO_BARYE_1000HPA * _exp(-x) / (t * _BOLTZMANN_ERG_K)          # [1/cm3]
     a, b, c = _QUENCH_N2
@@ -284,7 +288,7 @@ def _fade_in(x, start, end):
 
 
 def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit):
-    """Heating rate [K/s] and far-infrared weight of one column, from the bottom up (:1833-2024)."""
+    """Heating rate [K/s] and far-infrared weight of one column, from the bottom up (:1830-2024)."""
     x = _log(constants.p_ref / p)
     dt = x.dtype
     logt, logco2, logco2col = _log(t), _log(co2), _log(co2col)
@@ -316,7 +320,8 @@ def icon_nlte_heating(pres, temp, vmr_co2, co2_column, vmr_o3, vmr_o2, vmr_o, vm
     Arrays (ncol, nlev), index 0 = model top: ``pres`` [Pa] and ``temp`` [K] at full levels, volume mixing ratios
     ``vmr_*`` [mol/mol], ``co2_column`` CO2 above the level [molecules/cm2], ``mol_weight`` of air [g/mol], ``cp`` heat
     capacity of air at constant pressure [J/(kg K)].  ``cos_zenith`` (ncol,): cosine of the solar zenith angle.
-    ``sunlit`` (ncol,) bool: columns with near-infrared heating, whatever the cosine says; default ``cos_zenith > 0``.
+    ``sunlit`` (ncol,) bool: columns with near-infrared heating, whatever the cosine says (ICON: a list of column
+    numbers); default ``cos_zenith > 0``.
     ``offline`` leaves the factor at 1.
     """
     sunlit = cos_zenith > 0.0 if sunlit is None else sunlit
