@@ -75,12 +75,12 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
 - **H2 layouts.** `nlte_heating` runs tight (jcs = 1, jce = kbdim) and padded (jcs = 3, two columns after jce, NaN input); same columns bitwise, and the padding holds ICON's
   initial 0 and 1.
 - **H3 prefill.** Every output starts as NaN (the index of `intp_coeffs` as -99), except the INOUT heating rate of `nlte_nir`. `nlte_set_co2_pre` leaves 92 entries of `refcol` and 20 each of `co2inta`, `co2intb` unset (the skipped pairs i <= 5, j = 2; and
-  `refcol` where both levels are the same). They are NaN in `tables.npz`, checked place by place; no result is NaN, so
-  no banked call uses them. In `nlte_nir` levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
+  `refcol` where both levels are the same). They are NaN in `tables.npz`, checked place by place; outside `heat_probe`, whose NaN come from its
+  own inputs (`nan:prmu0` and `control` have none), no result is NaN, so no banked call uses them. In `nlte_nir` levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
 - **H4** `nlte_set_co2`, `nlte_nir` can pass the CO2 profile through optional arguments or module arrays; both ways give the same bytes. The module
   arrays are NaN before every direct call of `nlte_set_co2` (not before the calls inside `nlte_heating`, which passes them on as arguments). The two table routines are called twice; the second call returns at once (gcov: both arms of `IF (...) RETURN` taken).
 - **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case except `heat_offline`, where ICON leaves it at 1.
-  Between x = 9.25 and 10.57 (455 levels) this shows that Python's x is ICON's; elsewhere the output does not show x, and the census rests on both calling glibc's `log` with the same argument.
+  Between x = 9.25 and 10.57 (485 levels) this shows that Python's x is ICON's; elsewhere the output does not show x, and the census rests on both calling glibc's `log` with the same argument.
 
 ## Fixtures (synthetic, no data file; 1.0 MB)
 
@@ -148,7 +148,7 @@ Read off the Fortran in stage A; how each was applied and verified: "Audit of th
 | N15 | sunlit columns (:1798-1822, :2000-2022): a list that is passed is used as it is, whatever the cosine says, up to `opt_nsunlit` or its size; without a list ICON takes `prmu0 > 0` | ICON's interface makes its list with the same test (`mo_nwp_upatmo_interface.f90:600`) | mask: from the cosine, or passed in. A count without a list is overwritten (case `heat_call_count`) |
 | N16 | arrays reversed to bottom-up and back (:1835, :1842-1850, :1985-1988, :2022) | - | flip once at entry and exit |
 
-MIN/MAX (`banked/minmax_sites.txt`, 4 sites, all in `nlte_heating`), as compiled: `MIN(ratio, 1)` gives 1 for a NaN ratio, `MAX(., 0)` passes its argument on. Both belong to the two
+MIN/MAX (`banked/minmax_sites.txt`, 4 sites, all in `nlte_heating`), as compiled: `MIN(ratio, 1)` gives 1 for a NaN ratio, `MAX(0, v)`, compiled in this order, passes v on. Both belong to the two
 fade-in weights; a NaN ratio needs a NaN pressure, which is not banked: read off the object code only.
 
 ### Switches on traced state (what became of them: stage C)
@@ -244,7 +244,8 @@ Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942
 ## Stage B: the hard-form port
 
 Module `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_nlte.py`, tables `radiation/data/icon_upatmo_nlte.npz` + `.json` (28 kB, 25 arrays of the
-compiled module, copied by `port/extract_tables.py`), comparison `port/compare_port.py`, test `tests/atmosphere/test_icon_upatmo_nlte_oracle.py`. Nothing imports the module.
+compiled module, copied by `port/extract_tables.py`), comparison `port/compare_port.py`, test `tests/atmosphere/test_icon_upatmo_nlte_oracle.py`. No model code imports the module; the parameter collector
+reads its record, which has no trainable field.
 
 "Bitwise" for the port means: at the hard limit, in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
 module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; among the results only `heat_probe` has NaN, among the tables the entries ICON leaves unset). Under these conditions all 22 cases are bitwise:
@@ -389,15 +390,16 @@ the width. Per width alone and all together, per case and column: `tests/atmosph
 - The tests x < 9.25 of a level and of the model top (:1875): the weight and its slope are 0 there.
 - S5 leaves a slope jump at a model top of 16.5, as any level that passes a node of the interpolation.
 
-**A gas that is 0** on levels the scheme does not use gives the right heating, in ICON and here. Its derivative was NaN (0 times infinity) in three ways, all without effect on values: the logarithm has a guard
-(derivative 0 at exactly 0), O3 is interpolated only to the six levels that use it, and an interpolation beyond the ends no longer forms the slope of the last interval (found by codex, check C1). This changes vote A4 (zero gases for the
+**A gas that is 0** on levels the scheme does not use gives the right heating, in ICON and here. Its derivative was NaN (0 times infinity) in four ways, all without effect on values: the logarithm has a guard
+(derivative 0 at exactly 0), O3 is interpolated only to the six levels that use it, and an interpolation beyond the ends no longer forms the slope of the last interval (found by codex, check C1),
+and the near-infrared part, which ICON skips in a dark column, no longer sees the CO2 of such a column (codex, check D1). This changes vote A4 (zero gases for the
 hard limit only) for unused levels; where the scheme uses the 0, both follow the
 arithmetic of ln 0: NaN or 0, depending on which neighbour of a grid point is 0. Atomic oxygen may be 0 anywhere.
 
 **Numbers behind the test tolerances** (jobs 11943922, 11943100; fp64, jaxlib 0.9.1, CPU). The hard limit as shipped 2.4e-15 of the largest value (`escape`); eager against jit 9.7e-16; fp32 against fp64 at the default 1.5e-5 for the heating and
 4.4e-7 for the factor (vote B17); finite differences with step 1e-7 against derivatives 1.4e-7 (relative, 7 switches, 3 directions each); change over +-1e-9 at the edges of the bands at most 2.0e-6 of ICON's jump.
 
-`port/smooth_mutants.py` plants 23 faults, one at a time (every switch hard; its weight without derivative; guards removed; the formulas discontinuous; and so on), and runs the tests named with each: all must fail, and all pass without a fault. It prints
+`port/smooth_mutants.py` plants 24 faults (23 until stage D), one at a time (every switch hard; its weight without derivative; guards removed; the formulas discontinuous; and so on), and runs the tests named with each: all must fail, and all pass without a fault. It prints
 the assertion at which each stops, to be read: any assertion counts, a crash does not. In job 11943875 they are the assertions meant. Four defaults 10 % wider must move the recorded gaps.
 
 ### Votes of stage C

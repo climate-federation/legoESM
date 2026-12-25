@@ -40,7 +40,7 @@ interpolations, among them the changes of formula at x = 12.5 and 16.5, where bo
 tests on x = 9.25 (this level, the model top) are hard too; the far-infrared weight and its slope are 0 there.
 A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0).
 
-Pressure must increase strictly downward.  Where ICON has no defined result:
+Pressure and CO2 column must increase strictly downward.  Where ICON has no defined result:
 
 * a column whose top is above x = 12.5 (16.5) without a level in 9.25..12.5 (12.5..16.5): ICON uses an index it never
   set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.
@@ -420,7 +420,9 @@ def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit
     weight = _fade_in(x, _X_FIR_START, _X_FIR_FULL, config.limiter_rel_width)
     # a column that ends below x = 9.25 has no far-infrared part (:1875), whatever its heat capacity
     heating = jnp.where(x[-1] >= _X_FIR_START, hfir / (_CP_SI_TO_CGS * cp) * weight, 0.0)
-    hnir = nlte_nir(cos_zenith, x, logco2, logco2col, c.co2x, c.co2colx, config=config)
+    # ICON does not read the CO2 of a dark column here (:2000): the logarithm of a 0 would make its derivative NaN
+    lit_logco2 = jnp.where(sunlit > 0, logco2, 0.0)
+    hnir = nlte_nir(cos_zenith, x, lit_logco2, logco2col, c.co2x, c.co2colx, config=config)
     hnir = hnir * _fade_in(x, *_X_NIR_FADE, config.limiter_rel_width)
     return if_(sunlit, heating + hnir, heating), weight
 
