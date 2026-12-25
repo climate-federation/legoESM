@@ -12,7 +12,8 @@ matter), and with the 5120 numbers of the port's own generator for the banked se
 
 Not compared, and counted in the last line: cells outside i_startidx..i_endidx (ICON skips them, the port has no range); ``mfp`` and
 ``clnum`` of cells that are not deep (undefined in ICON; must be 0 in the port); cells whose banked ensemble flux is a
-subnormal number (XLA on x86 reads it as 0, so the port takes ICON's branch for an empty cell).
+subnormal number (XLA on x86 reads it as 0, so the port takes ICON's branch for an empty cell).  For these the script checks
+what may differ and what not: see ``subnormal_cells``.
 
 --mutant NAME  control: ONE operation of the port changed (MUTANTS).
 Exit status 0 = every compared array bitwise, 4 = at least one DIFF, 1 = wrong structure, constant or filler.
@@ -36,14 +37,32 @@ TINY = np.finfo(np.float64).tiny
 # banked column of out_x3d (ICON's extra_3d(:, 1:9, 3)) -> the port's output; number of clouds = number * area
 X3D = ("birth_mean", None, "births", "deaths", "cloud_mass_flux", "mass_flux_born", "mass_flux_died", "mean_flux_per_cloud", "death_mean")
 OUT = dict(pclnum="cloud_number", pclmf="cloud_mass_flux", mfp="mass_flux", clnum="cell_clouds")
-# one-site mutants: (function, exact text, replacement, cases that must show it)
+# one-site mutants, at least one per translation rule: (function, exact text, replacement, cases that must show it)
+_D = "icon_deep_stoch_sde"
 MUTANTS = {
-    "seed_order": ("icon_minstd_state", "optimization_barrier(x * poly) * _MINSTD_A0", "optimization_barrier(x * (poly * _MINSTD_A0))", "rng_"),
-    "scale_division": ("icon_minstd_uniform", "new * _MINSTD_SCALE", "new / _MINSTD_M", "rng_"),
-    "table_order": ("_poisson_one", "p * mean / (i + 1.0)", "p * (mean / (i + 1.0))", "poisson_"),
-    "tie": ("_poisson_one", "u < limit", "u <= limit", "poisson_"),
-    "one_cloud_double": ("icon_deep_stoch_sde", "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_literal"),
-    "flux_order": ("icon_deep_stoch_sde", "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),
+    "seed_order": ("icon_minstd_state", "optimization_barrier(x * poly) * _MINSTD_A0", "optimization_barrier(x * (poly * _MINSTD_A0))", "rng_"),       # T1
+    "seed_nint": ("icon_minstd_state", "smooth_round(jnp.fmod(x, _MINSTD_M), 0)", "jnp.trunc(jnp.fmod(x, _MINSTD_M))", "rng_"),                    # T1
+    "scale_division": ("icon_minstd_uniform", "new * _MINSTD_SCALE", "new / _MINSTD_M", "rng_"),                                                   # T2
+    "all_streams": ("icon_minstd_uniform", "head = state[..., :n]", "head = state", "rng_"),                                                       # T3
+    "table_start": ("_poisson_one", "c[1] < _LOG_P_START", "c[1] < 0.1 * _LOG_P_START", "poisson_"),                                                # T4, T5
+    "log_order": ("_poisson_one", "_log(mean / (c[0] + 1.0))", "(_log(mean) - _log(c[0] + 1.0))", "poisson_"),                                      # T5
+    "table_order": ("_poisson_one", "p * mean / (i + 1.0)", "p * (mean / (i + 1.0))", "poisson_"),                                                  # T6
+    "table_end": ("_poisson_one", "p_next < _P_END", "p_next < 100.0 * _P_END", "poisson_"),                                                        # T6
+    "tie": ("_poisson_one", "u < limit", "u <= limit", "poisson_"),                                                                                 # T7
+    "birth_rate_order": (_D, "mfb * area / (mean_mf * tau) * dt", "mfb * area * dt / (mean_mf * tau)", "deep_mixed"),                               # T8
+    "death_rate_order": (_D, "n_ens * area / tau * dt", "n_ens * area * dt / tau", "deep_mixed"),                                                   # T8
+    "clouds_floor": (_D, "fmax_gf10(n_ens * area, _CLOUDS_MIN)", "fmax_gf10(n_ens * area, 2.0 * _CLOUDS_MIN)", "deep_edges"),                       # T8
+    "one_cloud_double": (_D, "rdxy * _ONE_CLOUD", "rdxy * 0.9", "deep_literal"),                                                                    # T9
+    "empty_by_number": (_D, "(number < eps) & (flux == 0.0)", "(number < eps)", "deep_edges"),                                                      # T10
+    "empty_tie": (_D, "(number < eps) &", "(number <= eps) &", "deep_literal"),                                                                     # T10
+    "cap_offset": (_D, "(n + _CAP_OFFSET) * excess", "(n + 49.0) * excess", "deep_cap"),                                                            # T11
+    "cap_no_negative": (_D, "last_birth = _K_FLUX + births", "last_birth = _K_FLUX + jnp.maximum(births, 0.0)", "deep_large"),                      # T11, T12
+    "first_flux": (_D, "k = jnp.arange(1.0, n_u + 1.0)", "k = jnp.arange(0.0, n_u)", "deep_mixed"),                                                 # T12
+    "flux_order": (_D, "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),                          # T12
+    "number_order": (_D, "number + change", "number + births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
+    "number_tie": (_D, "number <= eps", "number < eps", "deep_literal"),                                                                            # T14
+    "max_zero_sign": (_D, "number = fmax_gf10(0.0, ", "number = jnp.maximum(0.0, ", "deep_nondeep"),                                                # T14
+    "diag_tie": (_D, "clouds < _CLOUDS_DIAG_MIN", "clouds <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
 }
 
 
@@ -100,6 +119,20 @@ def deep(z, params, u):
         z["in_mfb"], z["in_ktype"], z["in_cell_area"], z["in_pclnum"], z["in_pclmf"], u, float(z["in_ptsphy"]))
 
 
+def subnormal_cells(z, s, out, x3d):
+    """Cells whose banked flux is subnormal: number, counts, born and dying flux and the birth mean are ICON's; the flux is
+    ICON's or 0 for a subnormal result; mean flux per cloud and death mean are those of an ensemble without flux (:124-145)."""
+    number, area, mfb, dt = (z[f"in_{k}"][s] if k != "ptsphy" else float(z["in_ptsphy"]) for k in ("pclnum", "cell_area", "mfb", "ptsphy"))
+    m0, tau = sd.IconStochDeepConfig()
+    empty = number < sd._ONE_CLOUD / area
+    n_ens, f_ens = np.where(empty, mfb / m0, number), np.where(empty, mfb, 0.0)
+    flux = np.where(np.abs(z["out_pclmf"][s]) < TINY, 0.0, z["out_pclmf"][s])
+    want = z["out_x3d"][s].copy()
+    want[:, 4], want[:, 7], want[:, 8] = flux, f_ens * area / np.maximum(n_ens * area, sd._CLOUDS_MIN), n_ens * area / tau * dt
+    return (np.array_equal(out.cloud_number[s], z["out_pclnum"][s]) and np.array_equal(out.cloud_mass_flux[s], flux)
+            and np.array_equal(out.mass_flux[s], flux) and np.array_equal(out.cell_clouds[s], z["out_clnum"][s]) and np.array_equal(x3d[s], want))
+
+
 def run_deep(name, z, params, rep, skipped):
     n = z["in_mfb"].size
     inside = np.zeros(n, bool)
@@ -121,9 +154,8 @@ def run_deep(name, z, params, rep, skipped):
         x3d = np.stack([out.cloud_number * z["in_cell_area"] if f is None else getattr(out, f) for f in X3D], axis=1)
         rep.array(f"{name}{lab}/x3d", z["out_x3d"][cells], x3d[cells])
         if subnormal.any():
-            size = [float(np.abs(a[subnormal] - b[subnormal]).max()) for a, b in
-                    ((z["out_pclnum"], out.cloud_number), (z["out_pclmf"], out.cloud_mass_flux), *zip(z["out_x3d"].T, x3d.T))]
-            print(f"{name}{lab}: {int(subnormal.sum())} cells with a subnormal flux, largest difference of number, flux and the nine diagnostics {size}")
+            rep.check(f"{name}{lab}/subnormal", subnormal_cells(z, subnormal, out, x3d))
+            print(f"{name}{lab}: cells with a subnormal flux {np.flatnonzero(subnormal).tolist()}")
 
 
 def run_rng(name, z, rep):
@@ -156,7 +188,7 @@ def run_rng(name, z, rep):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir", type=pathlib.Path)
-    ap.add_argument("--only", default="")
+    ap.add_argument("--only", default="", help="comma-separated prefixes of case names")
     ap.add_argument("--mutant", choices=sorted(MUTANTS))
     ap.add_argument("--no-libm", action="store_true", help="XLA's own exp / log (measurement)")
     a = ap.parse_args()
@@ -176,7 +208,7 @@ def main():
                 a0=sd._MINSTD_A0, a=sd._MINSTD_A, m=sd._MINSTD_M, scale=sd._MINSTD_SCALE)
     for key in sorted(const.keys() | mine.keys()):
         rep.check(f"constant {key}", const.get(key) == mine.get(key))
-    names = [c for c in meta["cases"] if c.startswith(a.only)]
+    names = [c for c in meta["cases"] if c.startswith(tuple(a.only.split(",")))]
     if sorted(meta["cases"]) != sorted(f.stem for f in a.fixdir.glob("*.npz")) or not names:
         raise SystemExit("RESULT WRONG: meta.json and the .npz files do not list the same cases, or none is selected")
     for name in names:

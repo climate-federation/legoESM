@@ -5,6 +5,7 @@ Hard form (stage B of the port): bitwise on every banked case under glibc's exp 
 one-operation changes that show the comparison can fail.  Fixtures and rules:
 ``.physics-validator/icon_oracle/nwp_stoch_deep_sde`` (RULES.md).
 """
+import math
 import os
 import subprocess
 import sys
@@ -57,11 +58,9 @@ def test_one_changed_operation_is_seen(name):
 
 
 def test_generator_and_poisson_draw_as_shipped():
-    """ICON's random numbers bit for bit, and its counts, with XLA's default flags and XLA's own exp / log."""
-    r = _compare("--no-libm", "--only", "rng_", flags="")
-    assert r.returncode == 0 and "60 arrays compared, 60 BITWISE" in r.stdout, r.stdout[-4000:] + r.stderr[-2000:]
-    z = np.load(BANK / "poisson_sweep.npz")
-    np.testing.assert_array_equal(sd.icon_poisson(z["in_mu"], z["in_u"]), z["out_count"])
+    """ICON's random numbers and counts, bit for bit, with XLA's default flags and XLA's own exp / log."""
+    r = _compare("--no-libm", "--only", "rng_,poisson_", flags="")
+    assert r.returncode == 0 and "63 arrays compared, 63 BITWISE" in r.stdout, r.stdout[-4000:] + r.stderr[-2000:]
 
 
 def test_undefined_poisson_mean_gives_nan_and_ends():
@@ -74,14 +73,32 @@ def test_undefined_poisson_mean_gives_nan_and_ends():
 
 
 def test_shorter_uniform_array_caps_the_clouds_at_its_length():
-    """The cap of ICON (5120 numbers) follows the length of ``u``; below it the result does not depend on the length."""
+    """The cap of ICON (5120 numbers, :207-219) follows the length K of ``u``; below it the result does not depend on K."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([5, 6])))[1]
     args = (jnp.array([0.02, 0.05]), 1, 1.0e11, 1.0e-9, 0.02)
     full, cut = (sd.icon_deep_stoch_sde(*args, x, 600.0) for x in (u, u[:, :300]))
-    assert float((full.births + full.deaths).max()) < 200.0
+    assert 0.0 < float((full.births + full.deaths).max()) < 200.0
     np.testing.assert_array_equal(full.mass_flux, cut.mass_flux)
-    many = sd.icon_deep_stoch_sde(1.0, 1, 1.0e11, 1.0e-8, 0.2, u[:1, :300], 600.0)
-    assert float(many.births[0] + many.deaths[0]) <= 200.0
+    # about (111, 222) and (333, 22) clouds drawn, 200 allowed
+    many = sd.icon_deep_stoch_sde(jnp.array([0.1, 0.3]), 1, 1.0e11, jnp.array([1.0e-8, 1.0e-9]), 0.2, u[:, :300], 600.0)
+    for c in range(2):
+        drawn = [int(sd.icon_poisson(m[c], u[c, k])) for m, k in ((many.birth_mean, 0), (many.death_mean, 49))]
+        excess = (sum(drawn) + 100) / 300 - 1.0
+        assert excess > 0.0
+        assert [int(many.births[c]), int(many.deaths[c])] == [n - math.ceil((n + 50) * excess) for n in drawn]
+
+
+def test_state_type_and_float32_parameters():
+    """Computed in float64 whatever the types of the parameters, returned in the type of the state, float64 for integers."""
+    u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([7])))[1]
+    run = lambda number, flux, **kw: sd.icon_deep_stoch_sde(0.02, 1, 1.0e10, number, flux, u, 0.0, sd.IconStochDeepConfig(**kw))  # noqa: E731
+    ref = run(1.0, 0.02)
+    assert ref.mass_flux[0] == 0.02 and run(1, 0.02).mass_flux[0] == 0.02 and run(1, 0.02).mass_flux.dtype == jnp.float64
+    assert run(jnp.float32(1.0), jnp.float32(0.02)).cloud_number.dtype == jnp.float32
+    single = run(1.0, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
+    assert all(np.array_equal(a, b) for a, b in zip(single, ref))
+    state = sd.icon_minstd_uniform(jnp.array([100000.0], jnp.float32))[0]
+    assert float(state[0]) == 100000 * 48271 % (2 ** 31 - 1)
 
 
 def test_refusals():

@@ -19,7 +19,8 @@ Cells that are not deep keep their ensemble unchanged (apart from the clips), al
 
 HARD FORM ONLY.  This is ICON's arithmetic and evaluation order, bitwise equal to the compiled routines on
 the banked fixtures when ``exp`` / ``log`` are glibc's and XLA runs with
-``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  The counts are constants for the gradient.
+``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  One exception: XLA on x86 reads subnormal numbers as 0, so
+an ensemble flux below 2.2e-308 counts as "no clouds yet".  The counts are constants for the gradient.
 
 RANDOM NUMBERS.  The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k - 1]`` = ICON's
 ``rn_u(k)``: k = 1 decides the births, k = 50 the deaths, k = 101, 102, ... are the mass fluxes of the new clouds, then of the
@@ -109,14 +110,18 @@ def icon_minstd_state(seed, n_streams: int = N_STREAMS):
 def icon_minstd_uniform(state, n: int | None = None, mask=True):
     """``uniform_distribution_1d`` (:167): ``(state, u)`` with the next number of the first ``n`` streams (T2, T3).
 
-    ``mask`` False (one block of ``uniform_distribution_2d_masked``): the state is kept and ``u`` is NaN."""
+    ``u[..., min(n, n_streams)]``.  ``mask`` False (one block of ``uniform_distribution_2d_masked``): the state is kept and ``u`` is NaN."""
+    _require_x64("icon_minstd_uniform")
+    state = jnp.asarray(state, jnp.float64)
     head = state[..., :n]
     new = jnp.where(mask, jnp.fmod(head * _MINSTD_A, _MINSTD_M), head)
     return jnp.concatenate([new, state[..., head.shape[-1]:]], -1), jnp.where(mask, new * _MINSTD_SCALE, jnp.nan)
 
 
 def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
-    """``uniform_distribution_2d`` / ``_2d_masked`` (:197, :231): ``(state, u)``, ``u[..., n, n_blocks]`` filled block by block."""
+    """``uniform_distribution_2d`` / ``_2d_masked`` (:197, :231): ``(state, u)``, ``u[..., min(n, n_streams), n_blocks]``
+    filled block by block."""
+    state = jnp.asarray(state, jnp.float64)
     mask = jnp.ones(n_blocks, bool) if mask is None else jnp.asarray(mask, bool)
     state, u = jax.lax.scan(lambda s, m: icon_minstd_uniform(s, n, m), state, mask, length=n_blocks)
     return state, jnp.moveaxis(u, 0, -1)
@@ -140,8 +145,8 @@ def _poisson_one(mean, u):
 def icon_poisson(mean, u):
     """``poisson_distr`` (:199, :310): Poisson-distributed counts (as float64) for uniform numbers ``u``.
 
-    NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above 1.07e8 (G1).  Constant for the
-    gradient."""
+    NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above 2**31/20 - 1 = 1.0737e8 (G1).
+    Constant for the gradient."""
     _require_x64("icon_poisson")
     mean, u = (jax.lax.stop_gradient(jnp.asarray(x, jnp.float64)) for x in (mean, u))
     size = _TABLE_FACTOR * (mean + 1.0)
@@ -157,14 +162,13 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     [m2], ``cloud_number`` [1/m2] and ``cloud_mass_flux`` [kg/m2/s] the state, all ``[...]`` or scalar; ``u[..., K]`` uniform numbers, K = 5120 in
     ICON; births and deaths are reduced to K - 100 clouds in all (T11).  ``dt`` [s].  Fluxes are positive upward."""
     _require_x64("icon_deep_stoch_sde")
-    n_u = u.shape[-1]
+    n_u = jnp.shape(u)[-1]
     if n_u <= _K_FLUX:
         raise ValueError(f"u needs more than {_K_FLUX} numbers per cell, got {n_u}")
-    dtype = jnp.result_type(cloud_number)
-    u = jnp.asarray(u, jnp.float64)
+    dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)                               # float64 for integers
+    u, dt, mean_mf, tau = (jnp.asarray(x, jnp.float64) for x in (u, dt, config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s))
     mfb, area, number, flux = (jnp.broadcast_to(jnp.asarray(x, jnp.float64), u.shape[:-1])
                                for x in (mass_flux_bulk, cell_area, cloud_number, cloud_mass_flux))
-    mean_mf, tau = config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s
     deep = jnp.asarray(ktype) == _DEEP
     rdxy = 1.0 / area
     eps = rdxy * _ONE_CLOUD                                                                   # T9
@@ -198,8 +202,9 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     zero = jnp.zeros_like(flux)
     (flux, mf_new, mf_die), _ = jax.lax.scan(one_cloud, (flux, zero, zero), tuple(jnp.moveaxis(x, -1, 0) for x in (born, died, f_born, f_died)))
 
-    # new state (:249-260, :314-321; T13, T14); MAX(x, 0) of gfortran keeps -0.0
-    number = fmax_gf10(0.0, jnp.where(deep, number + (births - deaths) * rdxy, number))
+    # new state (:249-260, :314-321; T13, T14); FLOAT() is single precision, MAX(x, 0) of gfortran keeps -0.0
+    change = (births - deaths).astype(jnp.float32).astype(jnp.float64) * rdxy
+    number = fmax_gf10(0.0, jnp.where(deep, number + change, number))
     flux = jnp.where(jnp.isnan(number), jnp.nan, jnp.where(number <= eps, 0.0, fmax_gf10(0.0, flux)))
     clouds = number * area
     out = IconStochDeepOutput(
