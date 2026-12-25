@@ -356,6 +356,15 @@ GLM on f0546c597e (`reviewB1_glm.answer.txt`): FIX.
 
 codex on dfd970b663 (job 11943692, `reviewB2_codex.out`): SHIP. It retracts the finding on `MAX`. Three NITs on this file (Jacobians without `u`, where exactly NaN begins, which findings are meant), corrected.
 
+Third round. codex on 2585624587 (job 11943715, `reviewB3_codex.out`): SHIP, three NITs on this file, corrected (GLM's vote on F4, how much of the result line is pinned, the open upper end of the Poisson range).
+
+GLM on 2585624587 (`reviewB2_glm.answer.txt`): FIX. It finds its own bug and the spin-up settled in the module; its new findings do not hold:
+
+| finding | what was done |
+|---|---|
+| BUG: the spin-up part of `test_undefined_poisson_mean_gives_nan` asks for cell 2 of two cells, so the test cannot pass | refuted: that index belongs to the first part, which has three cells; the spin-up part reads cells 0 and 1 (:210-211). The test passes in jobs 11943352, 11943362 and 11943712 (`22 passed`), and fails in each of the three changed modules of job 11943357 |
+| RISK: a later change could make the first count of a spin-up per cell and `.any(0)` wrong | not the code under review: `first` has the axis (active, passive) by construction, like `share` and `mavg`, and the test asks for a finite second cell |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `feat/icon2-nwp_stoch_deep_sde` merged in at bee3f1e64f: the pull request must say that it merges after that one. Edit tree
