@@ -103,6 +103,9 @@ Settings and outputs (one output column per settings row where a table is given;
 | `vis` | `set_vis`: six rows (`itune_vis_diag`, `lhave_graupel`, `icpl_rad_reff`, `icalc_reff`); the undoing of the radiation coupling acts in rows 2 to 4 (coupling 1 and `icalc_reff` not 101) |
 | `inv_height`, `low_ent_zone` | `set_kstart_moist` (also used by `lpi` and `ceiling`) |
 
+What the fixtures do not try to be (vote S11): in `thresholds` density, Exner pressure and potential temperature belong to the quiet column and are not computed again
+after a change of temperature or pressure; time steps and stored durations are not multiples of each other. No routine combines them.
+
 **The LPI and its neighbourhood** (vote Q3). `lpi` comes from the whole ICON routine with a table in which every cell is its own parent,
 its own four children and its only neighbour. The updraft fraction is then 1 where the column has an updraft of at least 0.5 m/s between
 -20 and 0 C, else 0, and where it is 0 the integral is 0 anyway, because both limits are 0.5 m/s in the source (:1202, :1213). So
@@ -169,7 +172,7 @@ What the Fortran requires. The port has to follow all of them; the audit record 
 | D17 | visibility (:6257-6262): `beta = a_c*C**b_c + a_i*C**b_i + ... + 1.0e-10_wp` | left to right. ICON's comment lists other coefficients (snow 10.36 C^0.7776, graupel 8.0) than its code (snow 10 to 6 C^1.0, graupel 4.0) | the code's values |
 | D18 | `ceiling` variant 2 (:1672-1689) | the overlap factor uses the cover of the level BELOW divided by `MAX(1e-7, cover of this level)`; on the lowest level it is 1; without a base: ground + 16000 m. Variant 1 without a base: height of the top full level | carry the accumulated cover upwards |
 | D19 | `dursun_r` (:5368-5374) is updated only where `dursun_m > 0`, but always cut to 0..100 | `dursun_r` without `dursun_m` reads a null pointer in ICON: not run; the port does not offer it (vote Q10) | return the ratio only together with the maximum |
-| D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0 (ice, snow, graupel are): a negative sum gives NaN. For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
+| D20 | `SQRT(q_liqu*q_solid)` in the LPI (:1292) | cloud and rain water are not cut at 0; ice, snow, graupel and (two-moment) the sum graupel + hail are (:1275-1281). A negative sum of cloud and rain water gives NaN. For `inwp_gscp` 7 the liquid on graupel and hail is added AFTER the cut (:1285). Not banked (vote Q13): all fixtures have non-negative cloud water, rain and liquid on graupel and hail | documented input range |
 | D22 | level searches of `wshear` (:5596) and `lapserate` (:5685, :5699) | half-open intervals: `z(jk) <= z < z(jk-1)`, `p(jk-1) < p <= p(jk)`. For a value exactly on an inner level both take the layer ABOVE that level, and the last bits depend on it; at the top full level there is no match and the result is 0 | the same open and closed ends |
 | D23 | sign of `lapserate` (:5718) | `(T(pu) - T(pl)) / (z(pu) - z(pl))`, negative when the air cools with height; ICON's header comment gives only the temperature difference | same sign |
 | D21 | constants | printed by the job: grav 9.80665, rd 287.04, cpd 1004.64, rdv, o_m_rdv, tmelt 273.15 | `constants.*_icon` |
@@ -196,9 +199,10 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_opt_diag_wind_t
 | 11942550 | 22f3718729 | verification of the banked files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (420 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `ORACLE_JOB_DONE` |
 | 11942586 | 7db0420046 | the same, with the final list of `MAX`/`MIN` operands; the harness that codex and GLM reviewed | `# 57 sites`, `ORACLE_JOB_DONE` |
 | 11942679 | 75fad6c75b | after review round 1: twelve more columns in `thresholds`, stricter gates; wrote the banked files as they are now | `RESULT ties: all 15 designed ties visible in ICON's output`; `RESULT selftest: 10 planted differences rejected, clean pairs accepted`; its only failed gate is the comparison with the older bank |
-@FINALROW@
+| 11942728 | 857ba79993 | verification of the banked files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (420 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `ORACLE_JOB_DONE` |
+| 11942784 | dd8ad145ce | the same after review round 2 (the harness as it is now; later commits change this file only) | the lines below, `ORACLE_JOB_DONE` |
 
-Decisive lines of job @FINAL@:
+`banked/manifest.txt` is that of job 11942679, which wrote the fixtures. Decisive lines of job 11942784:
 - `RESULT compare .../fix_oracle vs .../fix_r8k: BITWISE (420 arrays)`, the same for `fix_cov` and `fix_chk`;
 - `RESULT r8 control: differs in ['alt/out_vis', 'free_random/out_vis', 'soundings/out_vis', 'thresholds/out_inv_height', 'thresholds/out_low_ent_zone',
   'thresholds/out_vis'], visibility by at most 1.98e-08 relative -> AS DESIGNED, BITWISE elsewhere (420 arrays)`;
@@ -256,11 +260,49 @@ Prompt `voteA_questions.md`, answers `voteA_codex.out` (job 11942400) and `voteA
 | Q15 | the variants as listed (A) / plus the visibility with `icalc_reff` = 101 (B) | A, then B | A | B | B |
 | Q16 | every comparison bitwise with the sign of zero, no tolerance (A) / other (B) | A | A | A | A |
 
-@VOTES2@
+Choices made while building: asked with the review (prompt `reviewA1_common.md`; codex job 11942636, `reviewA1_codex.out`; GLM queue request
+`nwp_opt_diag_wind_thermo_reviewA_1`, `reviewA1_glm.txt`) and S9 to S11 with round 3.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| S1 | seeds 41, 42, 43 and 31, 32 (32 for `calm_wind`), ranges as in `random_state` (A) / change (B) | A | A | A | A |
+| S2 | closed form of the visibility in ice fog to 1e-15 relative (A) / other (B) | A | A | A | A |
+| S3 | `r8`: visibility within 1.25 times the relative difference of the two logarithms (A) / other (B) | A | A | A | A |
+| S4 | updraft fraction recomputed in numpy as a check of `lpi_env` (A) / drop (B) | A | A | A | A |
+| S5 | non-finite outputs only in `srh` of `calm_wind`, at exactly the three columns without shear (A) / other (B) | A | A | A | A |
+| S6 | `thresholds` as first built (A) / move the 10 km level into its layer and put clear-sky irradiances inside the narrow ramp (B) | A, then B | A | B | B |
+| S7 | `MAX`/`MIN` operands from a second object compiled with `-g`, instructions checked to be identical (A) / other (B) | A | A | A | A |
+| S8 | bank inputs and final outputs only (A) / other (B) | A | A | A | A |
+@S9@
 
 ## Review record (stage A)
 
-@REVIEW@
+Round 1, commit 974215c6a6. codex (job 11942636): FIX. GLM (`reviewA1_glm.txt`, it saw the wrapper, the fixtures and part of the rules): FIX.
+
+| finding | outcome |
+|---|---|
+| codex 1: the 10 km level lay outside its layer | HELD. Moved to the third level; `fixtures.make` refuses a full level outside its layer |
+| codex 2: the updraft flag at exactly 0.5 m/s was not observable, the integral hid it | HELD. Eight columns: a dry cell beside a storm decides whether the storm keeps its LPI |
+| codex 3: the `r8` gate accepted any inversion height in the designed column | HELD. It must get exactly the heights of its twin above both limits; a planted wrong height is rejected |
+| codex 4: the stub ignores the different start levels at the edge of a limited area | HELD as a limit of the harness, see UNCOVERED |
+| codex 5: no clear-sky irradiance inside the 0.01 W/m2 ramp | HELD. Three elevations found by bisection; the job counts the columns inside every ramp |
+| codex 6: operand order of two humidities and four durations not resolved | HELD, stated in rule D6; it cannot have an effect |
+| codex 7: coverage and operand lists were not gates | HELD. The banked lists must be those of the run |
+| codex 8: `Cimax**1.0` is not a `pow` call | HELD. The job counts five `pow` calls in the visibility; rule D5 corrected |
+| codex 9: searches are half-open, 0 at the top full level | HELD. Rule D22, two ties |
+| GLM 1: `k950` should use heights above sea level | refuted: `hag = z_mc - topography_c` (`mo_nwp_phy_init.f90:1370`) |
+| GLM 2: negative hail is not cut | refuted: `MAX(qg + qh, 0)` (:1277); rule D20 now says so |
+| GLM 3: configuration left over from the previous call | refuted by grep: the LPI reads `lhave_graupel`, `l2moment`, `inwp_gscp`, the visibility `lhave_graupel`, `icpl_rad_reff`, `icalc_reff`; the wrapper sets exactly these |
+| GLM 4: `omega` never runs without its optional levels; `esat_water` guard | refuted: the first of the two calls passes none (`oracle_omega(0, 0)`); the guard is covered by the bank of `nwp_cape_parcel` |
+| GLM 5: `lhave_graupel` true with scheme 2 is impossible | refuted: `CASE (2) ... lhave_graupel = .TRUE.` (`mo_atm_phy_nwp_config.f90:362-364`) |
+| GLM 6, 7: time steps that are not multiples; derived fields not computed again | true and without effect; written under "Fixture design" (vote S11) |
+| GLM 8: `low_ent_zone` might be read before it is written | refuted: it is handed over as NaN and every result is finite |
+
+Round 2, commit 857ba79993. codex (job 11942730, `reviewA2_codex.out`): FIX, four points, all HELD and corrected: rule D22 named the wrong layer for a value exactly on a level (both searches take the
+layer above it); the `r8` gate compared numbers, now whole arrays bitwise; the count of 0 at the edge holds for a limited area only; the sunshine columns are inside and outside the ramps, not on
+their edges.
+
+@ROUND3@
 
 ## OPEN FOR COORDINATOR
 
