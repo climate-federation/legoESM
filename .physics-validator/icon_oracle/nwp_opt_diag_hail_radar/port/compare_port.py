@@ -62,7 +62,7 @@ HARD = icon_hail_radar_diagnostics.ICON_HAIL_RADAR_HARD_LIMIT     # the smooth d
 # label: (entries of meta.json that can see it, what changes, source span, replacement)
 MUTANTS = {
     # water
-    "sum_upwards": (("twater", "tcond_max"), "column sums from the surface up", "jnp.moveaxis(x, -1, 0))[0]", "jnp.moveaxis(x, -1, 0), reverse=True)[0]"),
+    "sum_upwards": (("twater", "tcond_max"), "column sums from the surface up", "_fold(jnp.add, jnp.zeros_like(x[..., 0]), x)", "_fold(jnp.add, jnp.zeros_like(x[..., 0]), x[..., ::-1])"),
     "twater_start": (("twater",), "condensates from the upper of the two start levels", "max(kstart_moist, kstart)) + qv", "min(kstart_moist, kstart)) + qv"),
     "twater_list_order": (("twater",), "condensates added in reverse order", "_add(0.0, *condensates)", "_add(0.0, *condensates[::-1])"),
     "twater_product": (("twater",), "(rho q) dz -> rho (q dz)", "(rho * q * dz)[", "(rho * (q * dz))["),

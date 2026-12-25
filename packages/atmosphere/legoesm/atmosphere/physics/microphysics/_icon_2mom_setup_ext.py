@@ -86,7 +86,7 @@ def particle_meanmass(p, q, n, sw):
     # Quotient at most 4 x_max in size, where the limits give exactly x_max or x_min at every legal width: this bound never
     # reaches the result.  Without it the derivative by a tiny number overflows in float32.
     least = jnp.where(few > 0.0, few / 4.0, 1.0)
-    divisor = jnp.where(jnp.abs(number) > few / 4.0, number, jnp.where(number < 0.0, -least, least))
+    divisor = jnp.where(jnp.abs(number) <= few / 4.0, jnp.where(number < 0.0, -least, least), number)
     x = sw.min(sw.max(stable_div(q, divisor), p["x_min"]), p["x_max"])
     at_zero = jnp.where(q > 0.0, p["x_max"], p["x_min"])
     return jnp.where(number < 0.0, if_(sw.le("limiter_rel_width", number >= 0.0, -number, few), at_zero, x), x)

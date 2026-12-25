@@ -78,7 +78,55 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     nonzero,
     not_,
 )
+from legoesm.core.profile_metrics import safe_sqrt_nan
 from legoesm.core.smooth import max_c1, positive_part_c1, stable_div, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP (release-2026.10 mo_opt_nwp_diagnostics) output diagnostics of hydrometeors, hail and radar reflectivity: "
+        "column water and condensate, column and layer maxima of the reflectivity, echo tops, mean and largest hail diameter, "
+        "kinetic energy flux of hail."
+    ),
+    "inputs": {
+        "rho": "kg/m^3", "dz/z_mc/z_ifc": "m", "temp/t": "K", "pres": "Pa", "q*": "kg/kg", "n*": "1/kg", "cloud_num/acdnc": "1/m^3",
+        "u/v/w": "m/s", "dbz3d_lin": "mm^6/m^3 (linear)", "dbzthresh": "dBZ", "hail_gsp_rate": "kg/m^2/s", "kef_hail_s": "W/m^2",
+        "tcond_max/tcond10_max": "kg/m^2 (stored)", "echotop_p": "Pa (stored)", "echotop_z": "m (stored)", "dhail": "any length unit",
+    },
+    "outputs": {
+        "twater/tcond_max/tcond10_max": "kg/m^2", "q_sedim": "kg/kg", "dbz3d_lin/dbz_cmax/dbz_850/dbzlmx": "mm^6/m^3 (linear)",
+        "echotop_p": "Pa", "echotop_z": "m above sea level", "dmean/dmhail/demaxhail": "m", "hail statistics": "unit of dhail",
+        "kef": "W/m^2 per unit of rho (ICON omits the density)",
+    },
+    "sign_convention": (
+        "Heights and w positive upwards, level 0 = model top; the energy flux is positive downwards, onto the surface.  "
+        "Diagnostics: no tendency, no prognostic state is changed."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": "ICON release-2026.10-public 7de853356c mo_opt_nwp_diagnostics.f90; Seifert and Beheng (2006) particle distributions",
+    "idealized_test": (
+        "tests/atmosphere/test_icon_hail_radar_diagnostics_oracle.py: bitwise vs the compiled oracle at the hard limit (gfortran 10.2 -O0, "
+        "glibc exp/log hooks, XLA ISA SSE4_2, algsimp off); echo top between two levels; the energy flux as the integral over the "
+        "mass distribution.  test_icon_hail_radar_diagnostics_smooth.py: RULE 5 stored gaps; check_grads."
+    ),
+}
+
+__param_spec__ = {
+    "IconHailRadarConfig": {
+        "scheme_key": "atm.diag.IconHailRadarConfig",
+        "params": {},
+        "excluded": {
+            "tune_fac": "ICON namelist setting of an output diagnostic; nothing calls the module yet (vote E11)",
+            "prhthresh": "ICON namelist setting of an output diagnostic; nothing calls the module yet (vote E11)",
+            "kefthresh": "ICON namelist setting of an output diagnostic; nothing calls the module yet (vote E11)",
+            "qnhthresh": "ICON namelist setting of an output diagnostic; nothing calls the module yet (vote E11)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote E11)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote E11)",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote E11)",
+            "downdraught_width_m_s": "RULE 5 smoothing width (numerics), not trainable (vote E11)",
+        },
+    },
+}
 
 # --- compute_field_tcond_max ---
 _T_COLD = float(np.float32(263.15))     # [K] ICON's literal has no kind: single precision (:2260)
@@ -129,9 +177,14 @@ def _switches(config) -> Switches:
     return Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0) | widths)
 
 
+def _visible(weight, x):
+    """The step of a NaN is 0: in the smooth form a NaN ``x`` makes its weight NaN instead."""
+    return weight if is_bool(weight) else jnp.where(jnp.isnan(x), x, weight)
+
+
 def _at_least(sw, x, limit):
     """The test ``x >= limit``: a bool, or the weight that is 1 from ``limit`` on and 0 below the band."""
-    return sw.le("comparison_rel_width", x >= limit, limit - x, limit + jnp.abs(x))
+    return _visible(sw.le("comparison_rel_width", x >= limit, limit - x, limit + jnp.abs(x)), x)
 
 
 def _larger(sw, stored, new):
@@ -148,14 +201,18 @@ def _maximum(sw, x, start):
     """MAX over the last axis, from ``start``."""
     if sw.w["limiter_rel_width"] == 0:
         return jnp.max(x, axis=-1, initial=start)
-    return jax.lax.scan(lambda top, level: (_larger(sw, top, level), None), jnp.full_like(x[..., 0], start),
-                        jnp.moveaxis(x, -1, 0))[0]
+    return _fold(lambda top, level: _larger(sw, top, level), jnp.full_like(x[..., 0], start), x)
 
 
 # ------------------------------------------------------------------------------------------ levels
+def _fold(f, start, x):
+    """``f(result so far, x(k))`` over the last axis from index 0, as ICON's loops."""
+    return jax.lax.scan(lambda total, level: (f(total, level), None), start, jnp.moveaxis(x, -1, 0))[0]
+
+
 def _ordered_sum(x):
-    """Sum over the last axis one after the other from index 0, as ICON's loops (``jnp.sum`` may add in another order)."""
-    return jax.lax.scan(lambda total, layer: (total + layer, None), jnp.zeros_like(x[..., 0]), jnp.moveaxis(x, -1, 0))[0]
+    """Sum in the order of the levels (``jnp.sum`` may add in another one)."""
+    return _fold(jnp.add, jnp.zeros_like(x[..., 0]), x)
 
 
 def _from_level(x, k):
@@ -202,7 +259,7 @@ def icon_compute_field_tcond_max(*, rho, dz, temp, qc, qr, qi=None, qs=None, qg=
         tcond_max = _larger(sw, tcond_max, _ordered_sum(layer))
     if tcond10_max is not None:
         temp = temp[..., kstart_moist:]
-        cold = sw.tle(temp <= _T_COLD, temp - _T_COLD)
+        cold = _visible(sw.tle(temp <= _T_COLD, temp - _T_COLD), temp)
         tcond10_max = _larger(sw, tcond10_max, _ordered_sum(if_(cold, layer, 0.0)))
     return tcond_max, tcond10_max
 
@@ -364,7 +421,7 @@ def icon_compute_hail_statistics(dhail, config: IconHailRadarConfig = IconHailRa
     mean = _ordered_sum(dhail) / n
     deviation = dhail - mean[..., None]
     return (_maximum(sw, dhail, -jnp.finfo(dhail.dtype).max), mean,
-            sw.sqrt(_ordered_sum(deviation * deviation) / (n - 1)))
+            safe_sqrt_nan(_ordered_sum(deviation * deviation) / (n - 1)))
 
 
 def _mean_diameter(particle, q, n, config):
@@ -410,7 +467,7 @@ def icon_compute_field_kef_2mom_surf(hail, *, q_hail, n_hail, u=None, v=None, w=
         u, v, w, width = u[..., _K_WIND], v[..., _K_WIND], w[..., _K_W], config.downdraught_width_m_s
         # MIN(w, 0); hard: with the operands as gfortran emits them (banked/minmax_sites.txt)
         down = fmin_gf10(0.0, w) if width == 0 else -positive_part_c1(-w, 1.0 / width)
-        a = _TUNE_V_H * sw.sqrt(u * u + v * v) - _TUNE_V_V * down
+        a = _TUNE_V_H * safe_sqrt_nan(u * u + v * v) - _TUNE_V_V * down
         kef = (kef + a * moments["coeff_v2_kef_hail"] * q * _exp(2.0 * b * log_x)
                + a * a * moments["coeff_v1_kef_hail"] * q * _exp(b * log_x)
                + a * (a * a) * 0.5 * q)
