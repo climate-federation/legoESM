@@ -48,6 +48,16 @@ def test_daily_scores_known_answers():
     weak = st.daily_scores(0.4 * np.cos(W) + anomaly, o, DAYS)
     assert "anom_corr" in weak and "amp_ratio" not in weak
     assert "anom_corr" not in st.daily_scores(o[:270], o[:270], DAYS[:270])  # nine calendar months
+    for noise_level, expected in ((0.9e-3, 0), (1.1e-3, 1)):  # FLAT: a model with next to no variability has no skill
+        r = st.daily_scores(o, 10 + noise_level * (5 * np.cos(W - 1) + anomaly), DAYS)
+        assert r["anom_corr"] == pytest.approx(expected) and ("phase_days" in r) == bool(expected)
+
+
+@pytest.mark.parametrize("level", [0.0, 0.1, -17.3])
+def test_a_constant_tower_record_has_errors_but_no_skill_scores(level):
+    r = st.daily_scores(np.full(N, level) * (1 + 1e-8 * noise(N)), np.full(N, level + 1), DAYS)
+    assert r["bias"] == pytest.approx(1) and r["rmse"] == pytest.approx(1)
+    assert not {"nrmse", "anom_corr", "amp_ratio", "phase_days"} & set(r)
 
 
 @pytest.mark.parametrize("minutes", [30, 60])
@@ -88,6 +98,7 @@ def test_carbon_is_scored_on_measured_daytime_steps():
     some_night = day | (np.random.default_rng(1).random((N, 48)) < 0.2)
     r = one({v: np.where(some_night, o, np.nan) for v in st.UNITS}, {v: np.where(day, o + 2, o + 50) for v in st.UNITS})
     assert set(r) == set(st.CARBON) and r[GPP]["bias"] == pytest.approx(2)  # measured night values do not enter the daytime mean
+    assert r[GPP]["diurnal_rmse_SON"] == pytest.approx(2)  # nor the mean cycle
     few = day & (np.cumsum(day, 1) <= 0.4 * day.sum(1)[:, None])
     assert one({**obs, NEE: np.where(few, o, np.nan)}, {NEE: o}) == {}
 
@@ -128,10 +139,11 @@ def test_bin_fits_and_class_fits():
     c = noise((48, 5))
     y = st.harmonics(days) @ c.T
     y[:, 3] = np.nan
-    y[179:, 4] = np.nan  # too few values
+    y[np.ix_(np.arange(len(days)) % 6 != 0, [4, 6])] = np.nan  # 183 values in all months: enough
+    y[days >= "2012-12-01", 4] = np.nan  # 178: too few
     y[days.month > 9, 5] = np.nan  # nine months
     f = st.bin_fits(y, days)
-    assert np.isnan(f[3:6]).all()
+    assert np.isfinite(y[:, [4, 6]]).sum(0).tolist() == [178, 183] and np.isnan(f[3:6]).all()
     np.testing.assert_allclose(np.delete(f, [3, 4, 5], 0), np.delete(c, [3, 4, 5], 0), atol=1e-9)
     north = np.broadcast_to([1.0, 2, 3, 4, 5], (48, 5))
     fits = np.stack([north, north, st.south(north, -30.0), north + 10, np.full((48, 5), np.nan)])
@@ -155,12 +167,14 @@ def make_store(path, tweak=None):
          for j, k in enumerate(st.UNITS)}
     for a in v.values():
         a[0, time.year < 2015] = np.nan
+        a[SITE["AA-Two"], 1::2] = np.nan  # an hourly tower
     if tweak:
         tweak(v, time)
     ds = xr.Dataset({k: (("site", "time"), a.astype("float32")) for k, a in v.items()},
                     coords={"site": list(SITE), "time": time, "year": [2013, 2014, 2015, 2016], "igbp": ("site", ["GRA"] * 4 + ["GRA", ""])})
     ds["SW_IN_POT"] = ("site", "time"), np.tile(sun.astype("float32"), (ns, 1))
     ds["dt_native_year"] = ("site", "year"), np.array([[0, 0, 30, 30]] + [[30] * 4] * (ns - 1))
+    ds["dt_native_year"][SITE["AA-Two"]] = 60
     ds.to_zarr(path, mode="w")
     return ds
 
@@ -191,6 +205,9 @@ def test_groups_and_baseline_scores(world):
     with pytest.raises(ValueError, match="BB-Hld new_place LE_F_MDS: no model value"):
         st.score(str(d / "base/persistence.zarr"), d / "p", **kw)
     s = st.score(str(d / "base/persistence.zarr"), d / "p", groups=("new_time", "no_record"), **kw)
+    p = zarr.open_group(d / "base/persistence.zarr", mode="r")[LE][SITE["AA-Two"]]
+    np.testing.assert_array_equal(p[1::2], p[::2])  # an hourly value stands for both half-hours
+    np.testing.assert_array_equal(p[48::2], ds[LE].values[SITE["AA-Two"], :-48:2])
     n = s[(s.variable == LE) & (s.score == "rmse")].set_index("group")
     assert n["count"].to_dict() == {"new_time": 4, "no_record": 1}
 
@@ -215,7 +232,8 @@ def test_baselines_never_use_held_out_or_same_day_targets(world):
 def test_submission_checks(world):
     d, ds, kw = world
     kw = {**kw, "towers": str(d / "t.zarr"), "out": d / "x"}
-    m = ds[[LE]].copy()
+    m = ds[[LE]].copy(deep=True)
+    m[LE][SITE["AA-Two"], 1::2] = m[LE].values[SITE["AA-Two"], ::2]
     m.to_zarr(d / "nounit.zarr", mode="w")
     with pytest.raises(ValueError, match="units None"):
         st.score(str(d / "nounit.zarr"), **kw)
@@ -224,8 +242,11 @@ def test_submission_checks(world):
     with pytest.raises(ValueError, match="BB-Hld new_place LE_F_MDS: no model value at 1 measured steps"):
         st.score(str(d / "short.zarr"), **kw)
     m.isel(time=slice(None, None, 2)).to_zarr(d / "hourly.zarr", mode="w")
-    with pytest.raises(ValueError, match="time step"):
+    with pytest.raises(ValueError, match="without gaps"):
         st.score(str(d / "hourly.zarr"), **kw)
+    m.isel(time=np.r_[0, 48:m.sizes["time"]]).to_zarr(d / "chopped.zarr", mode="w")  # its first two stamps are one day apart
+    with pytest.raises(ValueError, match="without gaps"):
+        st.score(str(d / "chopped.zarr"), **kw)
     m.rename({LE: "LE"}).to_zarr(d / "name.zarr", mode="w")
     with pytest.raises(ValueError, match="none of"):
         st.score(str(d / "name.zarr"), **kw)

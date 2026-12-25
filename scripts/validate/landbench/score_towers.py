@@ -8,12 +8,16 @@ Groups: new_time = known site, test years; new_place = held-out site, training y
 no_record = site outside the held-out list but without any measured training-period value, test years.
 Scores per site and variable (summary = median and 25-75 % range over sites):
   daily   LE, H, Rnet, G, soil water, soil temperature: 24-h mean, model and tower through the store's own rule over the
-          same measured steps.  NEE, GPP, RECO: mean over the measured daytime steps (night values are mostly filtered out).
+          same measured steps (a daily submission is compared as it is).  NEE, GPP, RECO: mean over the measured daytime steps (night values are mostly filtered out).
           bias, rmse, nrmse = rmse / observed std; bias_closure = bias against LE or H divided by the site's
           (LE + H) / (Rnet - G), a sensitivity to the unclosed energy balance, not a score.
   season  each series minus its own fit (mean + annual + semi-annual harmonics): anom_corr; amp_ratio and phase_days
-          (positive = model late) of the annual term, where the observed annual cycle stands out.
-  diurnal RMSE between the mean diurnal cycles of a season over the half-hours with enough measurements.
+          (positive = model late) of the annual term, where the observed annual cycle stands out.  phase_days is empty for a
+          model without an annual cycle: compare its site count with that of amp_ratio before comparing medians.
+  diurnal RMSE between the mean diurnal cycles of a season over the half-hours with enough measurements (NEE and GPP: over
+          daytime steps only, like their daily means).
+Carbon days are sampled at the same steps in both series, which alone gives a climatology an anom_corr of about 0.3: read
+the carbon anom_corr against the climatology baseline, not against 0.
 Baselines: climatology = the same harmonics per half-hour, fitted on the site's training years, or the mean fit of the
 training sites of its vegetation class; persistence = the same half-hour of the last earlier measured day, else climatology.
 Persistence uses past targets, so held-out sites are left empty: score it with --groups new_time no_record.
@@ -56,6 +60,7 @@ MIN_AMPLITUDE = 0.5             # observed annual amplitude / std of the anomali
 MIN_CLOSURE_DAYS = 90
 MIN_CLASS = 3                   # fitted sites for a class climatology
 MAX_AGE = 30                    # days that persistence looks back
+FLOAT32 = 1e-6                  # relative resolution of the stores
 FLAT = 1e-3                     # model variability / observed variability below which the model has none
 
 
@@ -98,8 +103,10 @@ def daily_scores(o, m, days) -> dict:
     """Scores of daily series on the days where o is finite."""
     k = np.isfinite(o)
     o, m, days = o[k], m[k], days[k]
-    rmse = np.sqrt(np.mean((m - o) ** 2))
-    r = {"n_days": len(o), "obs_mean": o.mean(), "obs_std": o.std(), "bias": (m - o).mean(), "rmse": rmse, "nrmse": rmse / o.std()}
+    r = {"n_days": len(o), "obs_mean": o.mean(), "obs_std": o.std(), "bias": (m - o).mean(), "rmse": np.sqrt(np.mean((m - o) ** 2))}
+    if np.ptp(o) <= FLOAT32 * np.abs(o).max():  # a constant tower record: nothing to normalise with or correlate to
+        return r
+    r["nrmse"] = r["rmse"] / r["obs_std"]
     if days.month.nunique() >= MIN_MONTHS:
         x = harmonics(days)
         (co, cm) = (np.linalg.lstsq(x, y, rcond=None)[0] for y in (o, m))
@@ -114,13 +121,13 @@ def daily_scores(o, m, days) -> dict:
 
 
 def diurnal_scores(o, m, possible, days) -> dict:
-    """RMSE between the season-mean diurnal cycles at matched steps.  possible: steps that count towards the coverage."""
+    """RMSE between the season-mean diurnal cycles at the measured steps among the possible ones."""
     r = {}
     for s, months in SEASONS.items():
         k = np.isin(days.month, months)
-        ok, steps = np.isfinite(o[k]), possible[k].any(0)
+        ok, steps = np.isfinite(o[k]) & possible[k], possible[k].any(0)
         use = ok.sum(0) >= MIN_BIN
-        if steps.any() and (use & steps).sum() >= steps.sum() / 2:
+        if steps.any() and use.sum() >= steps.sum() / 2:
             d = np.where(ok, m[k] - o[k], 0.0).sum(0)[use] / ok.sum(0)[use]
             r[f"diurnal_rmse_{s}"] = np.sqrt(np.mean(d ** 2))
     return r
@@ -173,17 +180,22 @@ def window(a, y) -> np.ndarray:
     return a.sel(time=slice(f"{y[0]}-01-01", f"{y[-1]}-12-31T23:30")).values.reshape(-1, 48).astype(float)
 
 
-def model_window(ds, v, site, days) -> np.ndarray:
-    step = pd.Timedelta(ds.time.values[1] - ds.time.values[0])
-    if step not in (pd.Timedelta("30min"), pd.Timedelta("1D")):
-        raise ValueError(f"time step {step}: submissions are half-hourly or daily")
-    axis = days if step == pd.Timedelta("1D") else pd.date_range(days[0], periods=48 * len(days), freq="30min")
+def is_daily(time) -> bool:
+    """Cadence of a submission; the whole axis must have it, or a gap could pass a half-hourly store off as a daily one."""
+    steps = {pd.Timedelta(x) for x in np.unique(np.diff(time))}
+    if steps not in ({pd.Timedelta("30min")}, {pd.Timedelta("1D")}):
+        raise ValueError(f"time steps {sorted(map(str, steps))[:3]}: a submission is half-hourly or daily, without gaps")
+    return steps == {pd.Timedelta("1D")}
+
+
+def model_window(ds, v, site, days, daily) -> np.ndarray:
+    axis = days if daily else pd.date_range(days[0], periods=48 * len(days), freq="30min")
     x = ds[v].sel(site=site).reindex(time=axis).values.astype(float)
-    return x if step == pd.Timedelta("1D") else x.reshape(-1, 48)
+    return x if daily else x.reshape(-1, 48)
 
 
 def score_site(args) -> list[dict]:
-    towers, model, site, held, groups, splits = args
+    towers, model, site, held, groups, splits, daily = args
     t, ds = xr.open_zarr(towers, chunks=None).sel(site=site), xr.open_zarr(model, chunks=None)
     train, test = years(splits, t.time.values)
     if held:
@@ -196,7 +208,7 @@ def score_site(args) -> list[dict]:
         if g in groups:
             days = pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")
             obs = {v: window(t[v], y) for v in UNITS}
-            mod = {v: model_window(ds, v, site, days) for v in UNITS if v in ds}
+            mod = {v: model_window(ds, v, site, days, daily) for v in UNITS if v in ds}
             try:
                 r = score_window(obs, mod, window(t.SW_IN_POT, y), t.dt_native_year, days)
             except ValueError as e:
@@ -222,7 +234,8 @@ def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) 
     for v in ds.data_vars:
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
             raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
-    jobs = [(towers, model, x, x in s["test_space"], groups, s) for x in pd.read_csv(sites).site]
+    daily = is_daily(ds.time.values)
+    jobs = [(towers, model, x, x in s["test_space"], groups, s, daily) for x in pd.read_csv(sites).site]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
     out = pathlib.Path(out)
@@ -230,7 +243,8 @@ def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) 
     rows.to_csv(out / "sites.csv", index=False, float_format="%.6g")
     r = summary(rows)
     r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
-    (out / "run.json").write_text(json.dumps({"model": str(model), "towers": str(towers), "groups": list(groups), "git_sha": bt._git_sha()}))
+    (out / "run.json").write_text(json.dumps({"model": str(model), "towers": str(towers), "groups": list(groups), "git_sha": bt._git_sha(),
+                                              "scored": [v for v in UNITS if v in ds], "ignored": [v for v in ds.data_vars if v not in UNITS]}))
     return r
 
 
@@ -328,6 +342,7 @@ def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
             for v, u in UNITS.items():
                 g.create_array(v, shape=(len(names), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan,
                                dimension_names=("site", "time"), attributes={"units": u})
+            zarr.consolidate_metadata(out / f"{k}.zarr")
         list(ex.map(predict_site, [(towers, out, i, x, h, coef[i], days) for i, (x, h) in enumerate(zip(names, held))]))
 
 
@@ -345,6 +360,7 @@ def main(argv=None):
     else:
         r = score(a.model, a.out, a.groups)
         r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]
+        print({k: v for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items() if k in ("scored", "ignored")})
         print(r.pivot(index=["variable", "score"], columns="group", values="value").to_string())
 
 
