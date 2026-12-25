@@ -25,7 +25,8 @@ the two flux functions have no branch on state and are the same in both forms.
 * ``comparison_rel_width`` 0.01, Schumann-Runge: the efficiency at 1 Pa and 0.01 Pa and the band heating at a slant column of
   1e18 per cm2.  ICON jumps there, by 5e-5 and 1.8e-4 of the continuum and 0.15 % of the bands; the default is ICON up to the
   threshold x0, blends the two sides from x0 to 1.0202 x0 and is ICON again above.  In between it is off by at most 1.3e-4 and
-  3.9e-4 of the continuum and 0.22 % of the bands; largest change in the banked columns 7.5e-3 K/day of 26 K/day.
+  3.9e-4 of the continuum and 0.22 % of the bands; largest change in the banked columns of realistic pressures and gases 7.5e-3
+  K/day of 26 K/day.
 * ``limiter_rel_width`` 0.01, Schumann-Runge: ``MAX(1e-10, cos_zenith)`` is C1 within 1 % of 1e-10 and at most 0.25 % larger.
 * ``cos_zenith_width`` 1e-3, both solar routines, without a mask ``sunlit``: the tendency rises from 0 over 0 < cos_zenith <
   1e-3 (the last 0.06 degrees above the horizon, 0.1 % of the sunlit half of the Earth), where ICON has the full value at once.
