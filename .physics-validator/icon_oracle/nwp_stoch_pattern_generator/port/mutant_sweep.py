@@ -33,7 +33,7 @@ SWEEP = {
     "first_order": ("icon_stoch_pattern_spectrum", "1 / jnp.sqrt(1 - phi * phi) * amplitude", "amplitude / jnp.sqrt(1 - phi * phi)"),
     "bm_radius": ("icon_box_muller", "jnp.sqrt(-2 * _log(first))", "jnp.sqrt(-_log(first)) * jnp.sqrt(jnp.float32(2.0))"),
     "threshold_ge": ("icon_stoch_pattern_synthesis", "keep = or_(", "keep = (lambda a, b: a & b)("),
-    "no_skip": ("icon_stoch_pattern_synthesis", "if_(keep, total + _wp(wave), total)", "total + _wp(wave)"),
+    "no_skip": ("icon_stoch_pattern_synthesis", "jnp.where(keep, wave, 0.0)", "wave"),
     "sign_imag_sph": ("icon_stoch_pattern_synthesis", "wave = real * basis.cos_lon[m] - imag * basis.sin_lon[m]\n", "wave = real * basis.cos_lon[m] + imag * basis.sin_lon[m]\n"),
     "fou_product_order": ("icon_stoch_pattern_synthesis", "real * basis.cos_lon[m] * basis.cos_lat[n]", "real * (basis.cos_lon[m] * basis.cos_lat[n])"),
     "sum_single": ("icon_stoch_pattern_synthesis", "basis.legendre[icon_plm_index(n, m)] * _wp(wave)", "_wp(_sp(basis.legendre[icon_plm_index(n, m)]) * wave)"),

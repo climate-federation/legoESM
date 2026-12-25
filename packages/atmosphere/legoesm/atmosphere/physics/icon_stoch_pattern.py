@@ -65,7 +65,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_, or_
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, or_
 from legoesm.core.smooth import validate_smoothing_width
 
 __physics_contract__ = {
@@ -476,7 +476,8 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
             size = jnp.sqrt(real * real + imag * imag + _SKIP_THRESHOLD * _SKIP_THRESHOLD)
             keep = or_(*(switches.gt("comparison_rel_width", x > _SKIP_THRESHOLD, x - _SKIP_THRESHOLD, size)
                          for x in (real, imag)))                                                   # :464
-            return if_(keep, total + _wp(wave), total), None
+            # weight * wave: a coefficient that is not finite shows in the map whatever its weight
+            return total + _wp(keep * wave if setup.comparison_rel_width else jnp.where(keep, wave, 0.0)), None
         wave = real * basis.cos_lon[m] - imag * basis.sin_lon[m]
         return total + basis.legendre[icon_plm_index(n, m)] * _wp(wave), None
 
