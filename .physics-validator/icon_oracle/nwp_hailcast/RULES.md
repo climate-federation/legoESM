@@ -356,7 +356,7 @@ Evidence (second machine; python 3.11, jax 0.9.1, numpy 2.4.3, glibc 2.28):
 | `port/compare_port.py banked` after all changes for stage C | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 172 arrays, 172 BITWISE, 0 differ` |
 | `--mutants` | 27 of 27 noticed (nine runs of three) |
 | 34 one-site changes of the smooth form (bridge, bands moved below the threshold, parts not reduced or forgotten, ice lost in shedding, regimes swapped, unsafe power, liquid fraction above 1, dew point without humidity, hard switches put back, default width, checks removed) | 34 of 34 make the test file fail; four passed at first, for which tests were added or tightened |
-| test files `test_icon_hailcast_smooth.py`, `test_icon_hailcast_oracle.py` | `182 passed` |
+| test files `test_icon_hailcast_smooth.py`, `test_icon_hailcast_oracle.py` | `184 passed` |
 | rule checks of the repository, on the merge with main 2ea55eff7a | `19541 passed, 3245 skipped` |
 | `ruff check src packages scripts tests --select E9,F63,F7,F82` | `All checks passed!` |
 
@@ -432,6 +432,29 @@ Review of stage D:
 | 8, Inkling | **SHIP** | none |
 | 9, codex (FIX) | three docstrings: "a quarter" is "about a quarter"; derivative for a regime handed over as exactly 0 or 1; the gap script did not describe `PARTIAL` | corrected; no code changed |
 | 10, codex (on the diff since round 9) | **SHIP** | none |
+| author, after round 10, on a GPU | the derivative with respect to cloud water where there is none differed between GPU and CPU by up to 2e-4 (double precision): a wet stone of 900 kg/m3 has no room but a rounding error, whose sign chose the branch of `MIN(DGMW, room)` | a stone within 8 roundings of its mass of being full counts as full; vote G |
+| 11, codex (FIX) | BUG: the jump of the derivative now sits at 8 roundings | inherent in a minimum of two numbers that vanish together, listed as NOT SMOOTH; settled by vote G |
+| 11, Inkling (FIX) | the new test does not check the mass gained nor the derivative with respect to density; wording of "10 % to 200 %" | both added; reworded |
+| 12, codex | **SHIP**, vote G: A | none |
+| 12, Inkling (FIX, only LOW, no vote) | where do the 8 roundings come from | measured, below |
+
+Vote G, a stone of 900 kg/m3 without cloud water: A) full within 8 roundings, B) as before, the rounding error decides, C) water enters with a weight that rises over a band of the room: no corner, but
+stones fill up more slowly than in ICON, in every wet flight.  Claude A, codex A: **A**.  Measured over all steps of `storm`, `regime` and `levels65` (371000 stones and steps, 123477 of them full): the room of a full stone is at most
+8 machine epsilons of its mass, and in double precision no other room is below 1e5 epsilons.  The diameters move by at most 7e-14 mm.  Before, 38 embryos of 530 had a derivative that jumped when the inputs moved by 1e-16 (by up to 1 % of its
+largest value); two of them, in the column of `regime` with a level at exactly the start temperature (NOT SMOOTH, first item), still do and jump by more; the other 36 do not any more.
+
+GPU (RTX 5090, jax 0.10.0) against CPU, the three driver cases, difference relative to the largest value: diameters at most 3e-14 in double precision (6e-13 mm) and 2e-5 in single precision (6e-4 mm), default and hard form;
+derivatives with respect to temperature, cloud water and wind at most 3e-10 in double precision, 2e-2 in single precision.
+
+How local the derivative is (double precision, change of the derivative relative to its largest value in the column, per embryo; range over the three cases and the three inputs):
+
+| inputs moved by | median | 90 % | 99 % |
+|---|---|---|---|
+| 1e-5 of their values | 4e-4 to 9e-3 | 0.013 to 0.19 | 0.11 to 2.2 |
+| 1e-4 | 4e-3 to 0.11 | 0.11 to 1.3 | 0.7 to 5.8 |
+| none, but single precision | 8e-5 to 5e-3 | 5e-3 to 0.05 | 0.02 to 0.95 |
+
+Single precision costs less than a change of the inputs by 1e-5: the bands crossed by a flight are narrow, not the arithmetic poor.
 
 ## HANDOFF
 

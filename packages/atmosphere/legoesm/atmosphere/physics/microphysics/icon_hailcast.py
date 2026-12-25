@@ -59,8 +59,12 @@ temperature); a stone that comes to rest exactly at the cloud base; the loss thr
 stone has passed the lowest full level, or has fallen or rested between the two uppermost ones, as in ICON; the test in flight for a stone
 that is all water; the 7200 s limit; the ground, ``z > 0``; and the corners of the linear interpolation between levels.  A relative band is
 empty where both numbers are 0: the pore space of a stone of exactly 900 kg/m3 against the cloud water it collects where there is none.
+This corner stays.  A stone within a rounding error of 900 kg/m3 counts as full: the derivative is the one for added water, none of which soaks in.
 The derivative is set to 0 in an exact tie at the 900 s threshold, where a square root has an infinite one (fall speed 0), and with respect
 to a regime ``wet`` that is handed to a growth routine as exactly 0 or 1 (the weights of a flight arrive there with slope 0).
+
+RANGE OF THE DERIVATIVE.  A flight crosses many narrow bands, so its derivative is exact but local: moving temperature, cloud water and wind by
+1e-5 of their values changes it by 10 % or more in 1 embryo of 100, moving them by 1e-4 in 1 of 10 (banked cases, double precision).
 
 Oracle, translation rules, votes and evidence: ``.physics-validator/icon_oracle/nwp_hailcast/RULES.md``.
 """
@@ -200,6 +204,7 @@ _ALF_CAL, _ALV_CAL, _ALS_CAL, _CI, _CW = 79.7, 597.3, 677.0, 0.5, 1.0
 _AK = (5.8, 0.0184, 1.0e-5)
 _T_WEIGHTS = (0.6, 0.2, 0.2)
 _TDIFF_WET, _FW_DRY = 1.0e-6, 1.0e-6
+_ROUNDINGS = 8.0             # largest error of the pore space of a full stone, in machine epsilons of its mass (measured on the bank)
 # --- MELT (:1050-1132) ---
 _EPS_MELT = 0.622            # const-ok: ICON's literal in MELT; bitwise against the oracle
 _DEW_A, _DEW_B = 2.53e11, 5.42e3
@@ -419,6 +424,8 @@ def mass_growth(*, d, tc, ts, p, dense, densa, fw, vt, xw, xi, dt, wet, delrw, c
     volume = gm1 / dense
     room = _RHO_MAX * volume - gm1
     soaked = sw.min(dgmw, room)
+    if sw.diff:     # no room in a stone of 900 kg/m3: the sign of a rounding error must not decide whether the derivative lets water in
+        soaked = jnp.where(jnp.abs(room) <= _ROUNDINGS * jnp.finfo(room.dtype).eps * gm1, room, soaked)
     gm = if_(wet, gm1 + soaked, gm1)
     dense = if_(wet, (gm1 + soaked) / volume, dense)
     outer = if_(wet, dgmw - soaked, dgmw)

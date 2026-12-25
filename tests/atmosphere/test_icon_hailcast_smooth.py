@@ -172,6 +172,31 @@ def test_density_next_to_where_icon_has_none(name):
     check_grads(g, (0.0,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_full_stone_takes_no_water_in(dtype):
+    """A wet stone of 900 kg/m3 has no room for water, but for a rounding error of either sign.  Where there is no cloud water, that sign must not decide
+    the derivative: water added there stays outside, at 900 kg/m3, and the density keeps still"""
+    eps = float(jnp.finfo(dtype).eps)
+    d, off = (x.ravel() for x in jnp.meshgrid(jnp.linspace(5.0e-3, 5.0e-2, 100, dtype=dtype), jnp.arange(-2, 3, dtype=dtype)))
+    dense = 900.0 * (1.0 + off * eps)
+    rest = {k: dtype(v) for k, v in dict(tc=260.0, ts=265.0, p=5.0e4, densa=0.7, fw=0.1, vt=20.0, xi=0.0, dt=5.0, wet=1.0, delrw=0.0).items()}
+    gm = hc._PI / 6.0 * hc._pow(d, 3.0) * dense
+    room = np.asarray(hc._RHO_MAX * (gm / dense) - gm)
+    assert (room > 0.0).any() and (room < 0.0).any()
+
+    def grown(xw, dense):
+        g = hc.mass_growth(d=d, dense=dense, xw=xw, **rest)
+        return g.dense, g.gm
+    collected = rest["dt"] * hc._PI / 4.0 * d**2 * rest["vt"]
+    for xw in (0.0, 1.0e-3):
+        at, still = (jnp.full_like(d, xw), dense), jnp.zeros_like(d)
+        (new, _), (slope, mass) = jax.jvp(grown, at, (jnp.ones_like(d), still))
+        np.testing.assert_allclose(new, 900.0, rtol=8.0 * eps)
+        np.testing.assert_allclose(mass, collected, rtol=100.0 * eps)
+        assert (np.abs(slope) <= 16.0 * eps * 900.0 * np.asarray(collected / gm)).all()
+        assert (np.abs(jax.jvp(grown, at, (still, jnp.ones_like(d)))[1][0]) <= 16.0 * eps).all()      # filled up again to 900 kg/m3
+
+
 def test_melting_without_humidity():
     """The dew point tends to 0 K as 1/log(humidity): value and slope at humidity 0 are the limits from the moist side, finite in single precision too"""
     def f(r):
