@@ -173,10 +173,11 @@ def test_mswep_day_rejects_a_wrong_file(world):
     with netCDF4.Dataset(p, "a") as f:
         f["precipitation"][0, 0, 0] = np.nan  # north pole corner, not under a land cell
     np.testing.assert_allclose(fp.mswep_day(d, w, fp.MSWEP), 0.03 * FIELD, rtol=1e-5)
-    with netCDF4.Dataset(p, "a") as f:
-        f["precipitation"][0, :, :] = np.nan
-    with pytest.raises(ValueError, match="missing or negative"):
-        fp.mswep_day(d, w, fp.MSWEP)
+    for bad in (np.nan, np.inf):  # an infinite spike must not pass for a false extreme
+        with netCDF4.Dataset(p, "a") as f:
+            f["precipitation"][0, :, :] = bad
+        with pytest.raises(ValueError, match="missing or negative"):
+            fp.mswep_day(d, w, fp.MSWEP)
     with netCDF4.Dataset(p, "a") as f:
         f["time"].units = "days since 2020-12-29"
     with pytest.raises(ValueError, match="time stamp"):
@@ -202,6 +203,10 @@ def test_false_rain_marks_spikes_and_their_ring():
     m = fp.false_rain(q, e, cells)
     assert m[0].tolist() == [True] * 4 + [False] * 4 + [True] * 2  # 49 mm breaks the chain to 500; 599 alone is no spike
     assert m[1].tolist() == [True] * 4 + [False] * 6  # 601 mm is less than 10 x 60.2
+    corner = np.array([100 * 1440 + 5, 101 * 1440 + 6, 102 * 1440 + 8])  # a diagonal neighbour belongs to the ring, a gap ends it
+    assert fp.false_rain(np.array([[700.0, 90, 90]]), np.ones((3, 3)), corner).tolist() == [[True, True, False]]
+    spiral = np.array([100 * 1440 + 1439, 101 * 1440, *(102 * 1440 + np.arange(1, 1439)), 103 * 1440 + 1439, 104 * 1440])
+    assert fp.false_rain(np.r_[700.0, np.full(1441, 90.0)][None], np.ones((3, 1442)), spiral).all()  # more than one turn
     assert not fp.false_rain(np.full((2, 10), 787.0), np.full((4, 10), 78.7), cells).any()
 
 

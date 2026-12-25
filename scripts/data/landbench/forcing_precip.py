@@ -33,7 +33,6 @@ import netCDF4
 import numpy as np
 import pandas as pd
 import zarr
-from scipy import ndimage
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "download"))
 import earthdata as ed  # noqa: E402
@@ -147,7 +146,7 @@ def mswep_day(day, w, root=MSWEP) -> np.ndarray:
                 raise ValueError(f"{path}: {k} differs from the grid the weights were built on")
         a = np.ma.filled(v[0], np.nan).ravel()
     q = (a[w["idx"]] * w["w"]).sum(-1) * SECONDS_PER_DAY
-    if not (q >= 0).all():
+    if not (np.isfinite(q) & (q >= 0)).all():
         raise ValueError(f"{path}: missing or negative rain over land")
     return q
 
@@ -158,12 +157,15 @@ def false_rain(q, e, cell_index) -> np.ndarray:
     odd = (q > RING_MM) & (q > SPIKE_FACTOR * np.maximum(np.maximum(e[:-2], e[1:-1]), e[2:]))
     out, spike = np.zeros(q.shape, bool), odd & (q > SPIKE_MM)
     for k in np.flatnonzero(spike.any(1)):
-        f = np.zeros((2, 721 * 1440), bool)
-        f[0, cell_index[odd[k]]], f[1, cell_index[spike[k]]] = True, True
-        f = np.tile(f.reshape(2, 721, 1440), 2)  # two turns of longitude, so that the seam lies inside
-        lab, _ = ndimage.label(f[0], np.ones((3, 3)))
-        ring = f[0] & np.isin(lab, lab[f[1]])
-        out[k] = (ring[:, :1440] | ring[:, 1440:]).ravel()[cell_index]
+        may, ring = np.zeros((721, 1440), bool), np.zeros((721, 1440), bool)
+        may.flat[cell_index[odd[k]]], ring.flat[cell_index[spike[k]]] = True, True
+        n = 0
+        while n < (n := ring.sum()):  # grow by the 8 neighbours, around the globe, until nothing is added
+            wide = ring.copy()
+            wide[1:] |= ring[:-1]
+            wide[:-1] |= ring[1:]
+            ring = (wide | np.roll(wide, 1, 1) | np.roll(wide, -1, 1)) & may
+        out[k] = ring.ravel()[cell_index]
     return out
 
 
@@ -233,13 +235,11 @@ def run_ratio(store) -> np.ndarray:
     x = pd.concat([pd.read_csv(parts_dir(store) / f"{y}.replaced.csv") for y in years], ignore_index=True)
     x.insert(2, "lat", g["lat"][:][x.cell.astype(int)])
     x.insert(3, "lon", g["lon"][:][x.cell.astype(int)])
-    g.create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,
-                                        attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020, before the cap",
-                                                    "cap_applied_after_mswep_last": RATIO_CAP,
-                                                    "n_no_era5_rain": int((e == 0).sum()),
-                                                    "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})
-    x.to_csv(replaced_csv(store), index=False, float_format="%.6g")
+    x.to_csv(replaced_csv(store), index=False)
     g.attrs["n_mswep_cell_days_replaced_by_era5"] = len(x)
+    g.create_array("ratio", data=r.astype(np.float32), dimension_names=("month", "cell"), fill_value=np.nan,  # last: marks the step as done
+                   attributes={"long_name": "sum(MSWEP)/sum(ERA5), 2000-2020, before the cap", "cap_applied_after_mswep_last": RATIO_CAP,
+                               "n_no_era5_rain": int((e == 0).sum()), "n_no_era5_rain_but_mswep": int(((e == 0) & (q > 0)).sum())})
     return r
 
 

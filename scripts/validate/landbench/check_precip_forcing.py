@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import netCDF4
 import numpy as np
@@ -105,23 +106,32 @@ def time_check(store, month):
 
 
 def replaced(store):
-    """Every listed cell-day holds ERA5's day total and was a spike or touches one; no spike is left; the ring is closed."""
+    """The list of replaced cell-days = the rule applied to the raw MSWEP files; they hold ERA5's day total; no day of the
+    store still has a spike the rule would replace."""
     g, x = zarr.open_group(store, mode="r"), pd.read_csv(fp.replaced_csv(store), parse_dates=["day"])
-    first, left = pd.Timestamp(fp.PERIOD[0]), 0
-    for day, k in x.groupby("day"):
+    w, first, cells = dict(np.load(fp.parts_dir(store) / "weights.npz")), pd.Timestamp(fp.PERIOD[0]), g["cell_index"][:]
+    if x.isna().any(axis=None) or len(x) != g.attrs["n_mswep_cell_days_replaced_by_era5"] or not (
+            np.array_equal(x.lat, g["lat"][:][x.cell]) and np.array_equal(x.lon, g["lon"][:][x.cell])):
+        raise RuntimeError("the list has gaps, another length than the store says, or wrong coordinates")
+
+    def era5(day):
         e = fp.era5_units(pd.date_range(max(day - pd.Timedelta(days=1), first), day + pd.Timedelta(days=1))).sum(1) * fp.UNIT_MM
-        e = e if len(e) == 3 else np.vstack([e[:1], e])
-        p = g["precip"][(day - first).days]
-        if not np.allclose(p[k.cell], e[1][k.cell], rtol=1e-6) or not np.allclose(k.era5_mm, e[1][k.cell], rtol=1e-4):
-            raise RuntimeError(f"{day.date()}: a listed cell does not hold the ERA5 day total")
-        left += int(fp.false_rain(p[None], e, g["cell_index"][:]).sum())
-        with_spikes = p.astype(np.float64)
-        with_spikes[k.cell] = k.mswep_mm
-        if not np.array_equal(np.flatnonzero(fp.false_rain(with_spikes[None], e, g["cell_index"][:])[0]), np.sort(k.cell)):
-            raise RuntimeError(f"{day.date()}: the list is not what the rule gives on the published values")
-    if left or len(x) != g.attrs["n_mswep_cell_days_replaced_by_era5"]:
-        raise RuntimeError(f"{left} false cell-days left, {len(x)} listed")
-    print(f"replaced: {len(x)} cell-days on {x.day.nunique()} days, {(x.mswep_mm > fp.SPIKE_MM).sum()} spikes, MSWEP up to {x.mswep_mm.max():.0f} mm")
+        return e if len(e) == 3 else np.vstack([e[:1], e])
+    with ThreadPoolExecutor(8) as ex:
+        top = np.array(list(ex.map(lambda i: g["precip"][i].max(), range((pd.Timestamp(fp.MSWEP_LAST) - first).days + 1))))
+    high = first + pd.to_timedelta(np.flatnonzero(top > fp.SPIKE_MM), "D")
+    for day in sorted(set(x.day) | set(high)):
+        e, p, k = era5(day), g["precip"][(day - first).days], x[x.day == day].sort_values("cell")
+        raw = fp.mswep_day(day, w, fp.MSWEP)
+        if not np.array_equal(np.flatnonzero(fp.false_rain(raw[None], e, cells)[0]), k.cell):
+            raise RuntimeError(f"{day.date()}: the list is not what the rule gives on the MSWEP file")
+        if not np.allclose(k.mswep_mm, raw[k.cell], rtol=1e-6) or not np.allclose(k.era5_mm, e[1][k.cell], rtol=1e-6):
+            raise RuntimeError(f"{day.date()}: listed amounts are wrong")
+        raw[k.cell] = e[1][k.cell]
+        if not np.allclose(p, raw, rtol=1e-6):
+            raise RuntimeError(f"{day.date()}: the store does not hold ERA5 rain in the listed cells and MSWEP elsewhere")
+    print(f"replaced: {len(x)} cell-days on {x.day.nunique()} days, {(x.mswep_mm > fp.SPIKE_MM).sum()} spikes, MSWEP up to {x.mswep_mm.max():.0f} mm; "
+          f"{len(high)} days keep rain above {fp.SPIKE_MM:.0f} mm, up to {top.max():.0f} mm, which ERA5 supports")
 
 
 def closure(store, png, seed=1):
@@ -137,6 +147,9 @@ def closure(store, png, seed=1):
               f"max hour {h.max():.1f} mm, max day {p.max():.1f} mm")
     parts = [np.load(fp.parts_dir(store) / f"{y}.npz") for y in range(2000, 2021)]
     q, e = (np.stack([x[k].sum(0) for x in parts]) for k in ("mswep", "era5"))
+    gone = pd.read_csv(fp.replaced_csv(store))  # left out of both sums, but ERA5 rain of the forcing all the same
+    for a_sum in (q, e):
+        np.add.at(a_sum, (pd.to_datetime(gone.day).dt.year.values - 2000, gone.cell.values), gone.era5_mm.values)
     n, n21 = (days <= fp.MSWEP_LAST).sum(), (days < "2021-01-01").sum()
     late = np.stack([g["precip"][int(i):int(i) + 61].sum(0, dtype=np.float64) for i in range(n21, len(days), 61)]).sum(0)
     mean = {"MSWEP 2000-2020": q.sum(0) / n, "ERA5 2000-2020": e.sum(0) / n, "forcing 2021-2023": late / (len(days) - n21)}
