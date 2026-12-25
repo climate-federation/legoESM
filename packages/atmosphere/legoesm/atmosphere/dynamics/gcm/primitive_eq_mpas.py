@@ -312,7 +312,8 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     damping_exp_del4: float = 4.0
     damping_ref_stiffness: float = 0.0
     # Appended after existing fields to preserve positional construction.
-    tracer_vertical_scheme: Literal["sb", "van_leer"] = "van_leer"
+    # "ppm" (hybrid only): CAM-FV's parabolas, kord 7, positive definite.
+    tracer_vertical_scheme: Literal["sb", "van_leer", "ppm"] = "van_leer"
     # Condensate MASS tracers of the run's microphysics (its declaration,
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
@@ -693,8 +694,14 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
     = "flux_fct"``."""
     _vert_scheme = config.vert_advection_scheme
-    if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+    if config.tracer_vertical_scheme not in ("sb", "van_leer", "ppm"):
         raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
+    if config.tracer_vertical_scheme == "ppm":
+        if not _hybrid:
+            raise ValueError("tracer_vertical_scheme='ppm' is hybrid-only")
+        if isinstance(dt, (int, float)) and not dt > 0:
+            raise ValueError("tracer_vertical_scheme='ppm' needs the step dt > 0 "
+                             f"(its faces average the mass swept in dt); got {dt!r}")
     # --- 7. Tracer transport (moisture etc.) ---
     # Advect prognostic tracers with the dycore's OWN edge wind (u_3d) and
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
@@ -717,7 +724,7 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
             raise ValueError(f"unknown tracer_horizontal_scheme "
                              f"{config.tracer_horizontal_scheme!r}; expected "
                              "'advective' or 'flux_fct'")
-        if _hybrid and _vert_scheme == "ppm":
+        if _hybrid and "ppm" in (_vert_scheme, config.tracer_vertical_scheme):
             # CAM-FV kord 7, positive definite (te_map's constituents).
             dq = dq + jax.vmap(
                 lambda qk: vertical_advection_hybrid_ppm(

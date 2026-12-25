@@ -358,7 +358,7 @@ class DycoreConfig(NamedTuple):
     # Vertical advection scheme of the MPAS lane for THETA and EDGE WINDS
     # ("sb" | "upwind" | "van_leer" | "ppm"); tracers select separately via
     # ``tracer_vertical_scheme`` (except "ppm", which also transports tracers
-    # and refuses an explicit tracer selection).  DEFAULT "sb" since
+    # and refuses another tracer selection).  DEFAULT "sb" since
     # 2026-11-28 (user approved): the conservative Simmons-Burridge flux-form
     # T transport, on sigma (run on the A = 0 hybrid view, ``sigma_as_hybrid``)
     # and hybrid alike; JW energy rate ~-0.002 W/m^2 vs +0.30 (sigma) /
@@ -492,8 +492,9 @@ class DycoreConfig(NamedTuple):
     spectral_sponge_nu_top_m2s: float = 0.0
     # Pressure-coordinate tracer selector (sigma and hybrid). None resolves
     # per lane: lat-lon/spectral SB, MPAS van Leer. Explicit selections on
-    # height, FV3 and other unsupported lanes remain refused (F2).
-    tracer_vertical_scheme: Literal["sb", "van_leer"] | None = None
+    # height, FV3 and other unsupported lanes remain refused (F2).  "ppm"
+    # (CAM-FV's parabolas) runs on the MPAS hybrid lane only.
+    tracer_vertical_scheme: Literal["sb", "van_leer", "ppm"] | None = None
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
     # Rate [1/s] of the MPAS vertical del4 filter on tracers.  None = follow
@@ -887,11 +888,13 @@ def resolve_tracer_vertical_scheme(value, solver_name, *, mpas_vert_advection_sc
     An explicit selection must be honored by the lane, including direct factory
     callers. Widths only affect van Leer; each can independently be zero.
     MPAS under ``vert_advection_scheme='ppm'`` transports tracers with PPM, so
-    an explicit selection there would be inert and is refused.
+    another selection there would be inert and is refused.
     """
-    if value not in (None, "sb", "van_leer"):
-        raise ValueError("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
-    if (value is not None and solver_name == "mpas_primitive_equations"
+    if value not in (None, "sb", "van_leer", "ppm"):
+        raise ValueError("dycore.tracer_vertical_scheme must be None, 'sb', 'van_leer' or 'ppm'")
+    if value == "ppm" and solver_name != "mpas_primitive_equations":
+        raise ValueError("dycore.tracer_vertical_scheme='ppm' runs on the MPAS lane only")
+    if (value in ("sb", "van_leer") and solver_name == "mpas_primitive_equations"
             and mpas_vert_advection_scheme == "ppm"):
         raise ValueError("dycore.tracer_vertical_scheme is inert under "
                          "mpas_vert_advection_scheme='ppm' (tracers take PPM); use None")
@@ -5740,9 +5743,11 @@ class ExperimentConfig(NamedTuple):
                     "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
                     "'as83'.")
         from legoesm.driver.component_factory import driver_solver_name
-        if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
-            errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
+        if d.tracer_vertical_scheme not in (None, "sb", "van_leer", "ppm"):
+            errors.append("dycore.tracer_vertical_scheme must be None, 'sb', 'van_leer' or 'ppm'")
         else:
+            if d.tracer_vertical_scheme == "ppm" and g.vertical_coord == "sigma":
+                errors.append("dycore.tracer_vertical_scheme='ppm' needs a hybrid vertical_coord")
             try:
                 resolve_tracer_vertical_scheme(
                     d.tracer_vertical_scheme, driver_solver_name(self),
@@ -5814,12 +5819,12 @@ class ExperimentConfig(NamedTuple):
                 f">= 0 [1/s]; got {_nu4t!r}.")
         from legoesm.driver.component_factory import resolve_vertical_form
         _run_vf = resolve_vertical_form(self)
-        if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
+        if d.mpas_vert_advection_scheme == "ppm" and _run_vf == "sb81_theta":
             errors.append(
                 "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "
-                "legacy vertical form only; with dycore.vertical_form="
-                f"{d.vertical_form!r} the shared PE core refuses it. Set "
-                "vertical_form: legacy.")
+                "as83, as83_logmean and legacy vertical forms; with "
+                f"dycore.vertical_form={d.vertical_form!r} the shared PE core "
+                "refuses it.")
         _ppms = d.mpas_vert_ppm_limiter_sharpness
         if (isinstance(_ppms, bool) or not isinstance(_ppms, (int, float))
                 or not (_ppms > 0)):

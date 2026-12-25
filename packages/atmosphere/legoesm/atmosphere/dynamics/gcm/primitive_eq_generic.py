@@ -87,6 +87,7 @@ from legoesm.grids.vertical import (
     sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
+    vertical_advection_hybrid_ppm,
     vertical_advection_hybrid_sb,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
@@ -120,6 +121,9 @@ class PEOperators(NamedTuple):
     p_ceil: float
     vertical_form: str
     face_pairs: Callable[[jax.Array], tuple]      # cell -> ((f1, f2) per face family)
+    # as83: d theta/dt [K/s] by vertical transport, (theta, mass_flux, p_s, coord);
+    # None = the form's own centred, energy-conserving face theta.
+    vertical_theta: Callable[..., jax.Array] | None = None
 
 
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
@@ -356,7 +360,10 @@ def primitive_equation_tendencies(
     if as83:   # mass-weighted theta transport, same face theta as the PGF
         flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_f)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
-        vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
+        if ops.vertical_theta is None:
+            vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
+        else:   # limited face theta: column sum of dp * theta still telescopes
+            vert_T = pi * ops.vertical_theta(theta, vv, p_s, sigma_coord)
         conv_ps = theta * dpi_dps * dps[..., None]
         conv_vgl = jnp.zeros_like(T)
         if moist:
@@ -839,10 +846,26 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     if scheme not in VERTICAL_ADVECTION_SCHEMES:
         raise ValueError(f"unknown vert_advection_scheme {scheme!r}; "
                          f"expected one of {VERTICAL_ADVECTION_SCHEMES}")
+    vertical_form = _resolve_form(vertical_form, config)
+    vertical_theta = None
     if scheme == "ppm":
-        raise ValueError("vert_advection_scheme='ppm' is wired into the MPAS "
-                         "legacy vertical form only; the shared PE core would "
-                         "run it silently inert")
+        if not vertical_form.startswith("as83"):
+            raise ValueError("vert_advection_scheme='ppm' runs under the as83, "
+                             "as83_logmean and legacy vertical forms only; "
+                             f"{vertical_form!r} would run it silently inert")
+        if isinstance(dt, (int, float)) and not dt > 0:
+            raise ValueError("vert_advection_scheme='ppm' needs the step dt > 0 (its "
+                             f"faces average the mass swept in dt); got {dt!r}")
+
+        def vertical_theta(theta, flux, p_s, coord):
+            """CAM-FV parabolas (kord 4, iv 1) for theta.  KNOWN DIFFERENCES to
+            CAM-FV: theta over mass instead of T_v over ln p.  The face theta is no
+            longer the one of the hydrostatic relation: column theta mass stays
+            exact, column energy changes by c_p F (theta_ppm - theta_as83) dpi / g
+            per interface (returned by the energy fixer)."""
+            return vertical_advection_hybrid_ppm(
+                theta, flux, p_s, coord, dt, kord=4, iv=1,
+                sharpness=config.vert_ppm_limiter_sharpness)
     if config.pv_scheme == "energy":
         pv_flux = pv_flux_energy_conserving_3d
     elif config.pv_scheme == "enstrophy":
@@ -853,9 +876,9 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     gops = mpas_neighbour_operators(mesh)
 
     def check_scheme(hybrid):
-        if hybrid and scheme not in ("upwind", "sb"):
+        if hybrid and scheme not in ("upwind", "sb", "ppm"):
             raise ValueError(f"vert_advection_scheme={scheme!r} is sigma-only; "
-                             "the hybrid lane takes 'upwind' or 'sb'.")
+                             "the hybrid lane takes 'upwind', 'sb' or 'ppm'.")
 
     def vorticity_term(ctx, dvel):
         check_scheme(ctx["hybrid"])
@@ -941,14 +964,13 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         d4 = ps_del4(ctx)
         return dps if d4 is None else dps + d4
 
-    vertical_form = _resolve_form(vertical_form, config)
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     return PEOperators(
         gops, lambda f: (cell_to_edge_avg_3d(f, mesh),),
         lambda vel: kinetic_energy_cell_3d(vel[0], mesh),
         vorticity_term, v_dot_grad_L, None, dissipation, tracer_fn, ps_post,
         lambda dvel: dvel, scheme, config.p_floor, config.p_ceil,
-        vertical_form, lambda f: ((f[c1], f[c2]),))
+        vertical_form, lambda f: ((f[c1], f[c2]),), vertical_theta)
 
 
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,

@@ -588,11 +588,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "decision 2026-08-16: conserving form always); "
                              "--no-mpas-conservative-tracer-clamp restores the "
                              "legacy clamp for bit-comparison runs.")
-    parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer"),
+    parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer", "ppm"),
                         default=_DYCORE_DEFAULTS.tracer_vertical_scheme,
                         help="Pressure-coordinate tracer scheme; omitted = lane default (lat-lon/spectral SB, MPAS van Leer). "
-                             "Height and FV3 lanes, and MPAS under --mpas-vert-advection-scheme ppm "
-                             "(PPM transports tracers), require omission.")
+                             "'ppm' = CAM-FV's parabolas, MPAS hybrid lane only.  "
+                             "Height and FV3 lanes require omission; so does MPAS under "
+                             "--mpas-vert-advection-scheme ppm (PPM transports tracers), 'ppm' excepted.")
     parser.add_argument("--tracer-van-leer-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_width,
                         help="Tracer van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")
@@ -705,8 +706,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "0.0642 on that run, 15.6x inside it; needs "
                              "nlev>=4; sigma only).  'ppm' is hybrid only.  "
                              "Under vertical_form as83/as83_logmean (the "
-                             "production deck) the selector is inert: that "
-                             "form's own conservative transport runs, and "
+                             "production deck) 'sb' is that form's own "
+                             "conservative transport, 'ppm' replaces its "
+                             "vertical theta flux by CAM-FV's parabolas, and "
                              "'upwind' is refused.")
     parser.add_argument("--spectral-sponge-nu-top-m2s", type=float, default=None,
                         dest="spectral_sponge_nu_top_m2s",

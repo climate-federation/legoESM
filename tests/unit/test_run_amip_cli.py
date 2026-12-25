@@ -7221,8 +7221,8 @@ def test_positivity_condensate_from_vapour_flag_flows_to_config():
 
 def test_mpas_vert_ppm_flags_flow_to_config():
     """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
-    round-trip into DycoreConfig; ppm needs explicit legacy on hybrid and
-    the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
+    round-trip into DycoreConfig; ppm runs under legacy and as83 on hybrid, not
+    under sb81_theta, and the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
     parser = build_arg_parser()
     hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
            "--discretization", "mpas", "--vertical-coord", "hybrid",
@@ -7232,10 +7232,9 @@ def test_mpas_vert_ppm_flags_flow_to_config():
     assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
     assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
     cfg.validate_strict()
-    # Auto now resolves AS83; a legacy-only switch cannot silently override it.
-    auto = cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto"))
-    with pytest.raises(ValueError, match="wired into the MPAS legacy vertical form only"):
-        auto.validate_strict()
+    cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto")).validate_strict()  # as83
+    with pytest.raises(ValueError, match="as83, as83_logmean and legacy vertical forms"):
+        cfg._replace(dycore=cfg.dycore._replace(vertical_form="sb81_theta")).validate_strict()
     cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm",
                "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))
@@ -7252,6 +7251,28 @@ def test_mpas_vert_ppm_flags_flow_to_config():
          "--mpas-vert-advection-scheme", "ppm"]), parser))
     with pytest.raises(ValueError, match="HYBRID vertical transport"):
         cfg_sig.validate_strict()
+
+
+def test_tracer_vertical_scheme_ppm_flows_to_config():
+    """--tracer-vertical-scheme ppm reaches the MPAS dycore config on the hybrid
+    lane with the temperature scheme left alone; refused on sigma and off MPAS."""
+    from legoesm.driver.config import resolve_tracer_vertical_scheme
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--grid-type", "voronoi",
+            "--discretization", "mpas", "--tracer-vertical-scheme", "ppm"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "hybrid"]), parser))
+    assert (cfg.dycore.tracer_vertical_scheme, cfg.dycore.mpas_vert_advection_scheme) == ("ppm", "sb")
+    cfg.validate_strict()
+    assert resolve_tracer_vertical_scheme(
+        "ppm", "mpas_primitive_equations", mpas_vert_advection_scheme="sb") == "ppm"
+    with pytest.raises(ValueError, match="MPAS lane only"):
+        resolve_tracer_vertical_scheme(
+            "ppm", "latlon_cgrid_primitive_equations", mpas_vert_advection_scheme="sb")
+    sig = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "sigma"]), parser))
+    with pytest.raises(ValueError, match="needs a hybrid vertical_coord"):
+        sig.validate_strict()
 
 
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf"])

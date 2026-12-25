@@ -563,3 +563,95 @@ def test_tv_path_runs_with_a_traced_coordinate():
     f = jax.jit(lambda c: vertical_advection_tv_hybrid_ppm(
         T, q, q, F, p_s, c, 300.0, sharpness=DEFAULT_SHARPNESS))
     assert np.all(np.isfinite(np.asarray(f(coord))))
+
+
+def _shared(state, mesh, coord, dt=300.0, **kw):
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pe
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_tendencies
+    form = kw.pop("form", "as83")
+    return mpas_pe_tendencies(state, mesh, coord, pe.MPASPrimitiveEquationConfig(
+        nu_del2=1.0e5, **kw), vertical_form=form, dt=dt)
+
+
+def _moving_state():
+    """:func:`_mpas_state` with a divergent wind, so the vertical mass flux is not zero."""
+    mesh, coord, state = _mpas_state()
+    u = np.asarray(state.u.data)
+    kick = 10.0 * np.sin(3.0 * np.asarray(mesh.lonEdge))[:, None] * np.cos(np.linspace(0, 6, u.shape[1]))
+    return mesh, coord, state._replace(u=state.u.replace(data=jnp.asarray(u + kick)))
+
+
+def test_shared_core_ppm_replaces_only_the_vertical_transport():
+    """as83 + 'ppm': temperature changes by exactly pi * (PPM - centred) theta
+    transport, winds and surface pressure not at all, and water runs the same
+    PPM as under tracer_vertical_scheme='ppm' alone.  Column theta mass and
+    column water are unchanged."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import mpas_pe_operators
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pe
+    from legoesm.grids import vertical as vt
+    mesh, coord, state = _moving_state()
+    sb, q_only, both = (_shared(state, mesh, coord, **k) for k in (
+        {}, {"tracer_vertical_scheme": "ppm"}, {"vert_advection_scheme": "ppm"}))
+    for f in ("du_dt", "dp_s_dt"):
+        for t in (q_only, both):
+            np.testing.assert_array_equal(getattr(t, f).data, getattr(sb, f).data)
+    np.testing.assert_array_equal(q_only.dT_dt.data, sb.dT_dt.data)
+    qv = [np.asarray(t.tracer_tendencies["q_v"].data) for t in (sb, q_only, both)]
+    np.testing.assert_array_equal(qv[1], qv[2])
+    assert np.abs(qv[1] - qv[0]).max() > 1e-3 * np.abs(qv[0]).max()
+    ps, T = state.p_s.data, state.T.data
+    gops = mpas_pe_operators(mesh, pe.MPASPrimitiveEquationConfig(), None, 300.0,
+                             vertical_form="as83")
+    dp = vt.dp_from_hybrid(coord, ps)
+    cum = jnp.cumsum(gops.grid_ops.divergence(gops.to_face(dp)[0] * state.u.data), axis=-1)
+    F = vt.compute_mass_flux_from_cumsum(cum, cum[..., -1:], coord)
+    assert np.abs(np.asarray(F)).max() > 1e-3
+    P, pi, _ = vt.as83_layer_exner(coord, ps)
+    th = T / pi
+    d_th = (vt.vertical_advection_hybrid_ppm(th, F, ps, coord, 300.0, kord=4, iv=1,
+                                             sharpness=DEFAULT_SHARPNESS)
+            - vt.as83_vertical_theta_flux(th, vt.as83_interface_theta(th, P, pi), F) / dp)
+    got = np.asarray(both.dT_dt.data - sb.dT_dt.data)
+    want = np.asarray(pi * d_th)
+    assert np.abs(want).max() > 1e-7
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-10 * np.abs(want).max()
+                               + 1e-14 * np.abs(np.asarray(sb.dT_dt.data)).max())
+    scale = np.abs(np.asarray(dp * d_th)).sum(-1).max()
+    assert np.abs(np.asarray(dp * d_th).sum(-1)).max() < 1e-12 * scale
+    w = np.asarray(dp) * (qv[1] - qv[0])
+    assert np.abs(w.sum(-1)).max() < 1e-12 * np.abs(w).sum(-1).max()
+
+
+def test_shared_core_ppm_gradient_matches_finite_difference():
+    import jax
+    mesh, coord, state = _moving_state()
+    rng = np.random.default_rng(3)
+    dT = jnp.asarray(rng.standard_normal(state.T.data.shape))
+    dq = 1e-4 * jnp.asarray(rng.standard_normal(state.T.data.shape))
+    w = jnp.asarray(rng.standard_normal(state.T.data.shape))
+
+    def f(e):
+        q = state.tracers["q_v"]
+        s = state._replace(T=state.T.replace(data=state.T.data + e * dT),
+                           tracers={"q_v": q.replace(data=q.data + e * dq)})
+        t = _shared(s, mesh, coord, vert_advection_scheme="ppm")
+        return 1e5 * jnp.sum(w * t.dT_dt.data) + 1e8 * jnp.sum(w * t.tracer_tendencies["q_v"].data)
+
+    g = float(jax.grad(f)(0.0))
+    h = 1e-6
+    fd = float((f(h) - f(-h)) / (2 * h))
+    assert np.isfinite(g) and abs(g) > 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-5)
+
+
+def test_shared_core_ppm_refusals():
+    from legoesm.grids.vertical import create_sigma_coordinate
+    mesh, coord, state = _mpas_state()
+    with pytest.raises(ValueError, match="silently inert"):
+        _shared(state, mesh, coord, form="sb81_theta", vert_advection_scheme="ppm")
+    for k in ({"vert_advection_scheme": "ppm"}, {"tracer_vertical_scheme": "ppm"}):
+        with pytest.raises(ValueError, match="dt > 0"):
+            _shared(state, mesh, coord, dt=0.0, **k)
+    sigma = create_sigma_coordinate(coord.A_full.shape[0])
+    with pytest.raises(ValueError, match="hybrid-only"):
+        _shared(state, mesh, sigma, form="sb81_theta", tracer_vertical_scheme="ppm")
