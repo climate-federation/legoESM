@@ -165,7 +165,7 @@ def run_case(lib, name, fx):
             lib.oracle_escape(I(h.shape[1]), D(fx["flux"][i]), *(ptr(vec(fx[k][i])) for k in
                                                                  ("x", "t", "am", "o2", "o", "co2", "n2")), ptr(h[i]))
         return {"h": h}
-    if name == "nir":
+    if name in ("nir", "nir_bands"):
         return {"hnir": nir_rows(lib, fx)}
     a, b = run_heating(lib, fx, 0, 0), run_heating(lib, fx, 2, 2)
     if not all(same(a[k], b[k]) for k in a):
@@ -199,9 +199,9 @@ def nir_rows(lib, fx):
 # ---------------------------------------------------------------- cases
 def complete(lib, name, fx):
     """Inputs that come from ICON's nlte_set_co2: the arrays ICON keeps in the module."""
-    if name in ("matrix", "recurrence", "nir"):
+    if name in ("matrix", "recurrence", "nir", "nir_bands"):
         c = set_co2_rows(lib, fx)
-        fx.update({k: c[k] for k in {"matrix": ("amat", "bmat"), "recurrence": ("al",), "nir": ("co2x", "co2colx")}[name]})
+        fx.update({k: c[k] for k in {"matrix": ("amat", "bmat"), "recurrence": ("al",)}.get(name, ("co2x", "co2colx"))})
     if name in ("matrix", "recurrence"):
         for k in ("x", "logco2", "logco2col"):
             del fx[k]

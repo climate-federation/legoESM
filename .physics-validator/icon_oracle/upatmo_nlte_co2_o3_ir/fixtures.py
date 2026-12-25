@@ -9,8 +9,8 @@ import math
 import numpy as np
 
 HEAT = ("heat_deep", "heat_tops", "heat_nodes", "heat_gas", "heat_dark", "heat_call_icon", "heat_call_list",
-        "heat_call_count", "heat_call_other", "heat_offline", "heat_probe")
-CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "recurrence", "escape", "nir") + HEAT
+        "heat_call_count", "heat_call_other", "heat_offline", "heat_probe", "heat_bands")
+CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "recurrence", "escape", "nir", "nir_bands") + HEAT
 
 # grids of the scheme (mo_upatmo_phy_nlte.f90:81-196); run_oracle.py compares them with the compiled arrays
 XMB = 0.25 * np.arange(37)
@@ -22,6 +22,11 @@ XCO2 = 9.25 + 0.25 * np.arange(30)
 # recurrence range, start and end of the near-infrared range, start and end of its ramp
 THRESHOLDS = {"xm(1)": 9.25, "xonefir": float(np.float32(10.57)), "xm(klm)": 12.5, "xrf(klrf)": 16.5,
               "xnir(1)": 2.0, "xnir(knir)": 14.0, "xzeronir": 2.75, "xonenir": 3.5}
+# x of a level inside each smoothing band of the port's default (IconNlteConfig, 1 % wide): the fade-ins at a weight of
+# 0.005 and 0.997, half a band outside the near-infrared range; the model top half a band below 16.5
+BANDS = {"far-infrared start": 9.2566, "far-infrared full": 10.566, "near-infrared start": 2.75375,
+         "near-infrared full": 3.49775, "near-infrared end": 14.005, "near-infrared begin": 1.995}
+BAND_TOP, BAND_COSINE = 16.495, 5e-4
 
 
 def seed(name):
@@ -85,6 +90,20 @@ def block(columns, mu0, **extra):
                 nsun=np.int32(-1), offline=np.int32(-1), **extra)
 
 
+def nir_block(rng, columns, mu0):
+    """Arguments of nlte_nir, which leaves levels outside x = 2 to 14 as they come in (its caller passes 0)."""
+    x = np.stack([[math.log(100000.0 / q) for q in c["p"]] for c in columns])
+    return dict(prmu0=mu0, x=x, hnir=rng.uniform(-1e-4, 1e-4, x.shape), logco2=np.log(np.stack([c["co2"] for c in columns])),
+                logco2col=np.log(np.stack([c["co2col"] for c in columns])))
+
+
+def with_level(x, at):
+    """The levels ``x`` with the nearest one moved to ``at``."""
+    x = x.copy()
+    x[np.argmin(np.abs(x - at))] = at
+    return x
+
+
 def tops():
     """Model tops at, one unit in the last place beside, and between all thresholds."""
     v = [0.5, 1.7, 2.3, 3.1, 5.0, 7.7, 9.1, 9.4, 10.0, 11.3, 12.4, 12.6, 13.2, 14.6, 16.4, 16.6, 18.0, 20.5]
@@ -107,10 +126,15 @@ def make(name, K):
         cols = [column(rng, levels(rng, 60, rng.uniform(8.0, 18.0)), K, co2=c)
                 for c in [100e-6, 1500e-6] + [None] * 22]
         mu0 = np.concatenate([[1.0, 0.5, 1e-3, 1e-12, 0.0, -0.3], rng.uniform(0.01, 1.0, 18)])
-        x = np.stack([[math.log(100000.0 / q) for q in c["p"]] for c in cols])
-        # nlte_nir leaves levels outside x = 2 to 14 as they come in (its caller passes 0)
-        return dict(prmu0=mu0, x=x, hnir=rng.uniform(-1e-4, 1e-4, x.shape), logco2=np.log(np.stack([c["co2"] for c in cols])),
-                    logco2col=np.log(np.stack([c["co2col"] for c in cols])))
+        return nir_block(rng, cols, mu0)
+    if name == "nir_bands":
+        cols = [column(rng, with_level(levels(rng, 60, 18.0), BANDS[k]), K) for k in ("near-infrared begin", "near-infrared end")]
+        return nir_block(rng, cols, np.array([0.6, 0.6]))
+    if name == "heat_bands":                                  # one column per smoothing band of the port's default
+        label = list(BANDS)[:-1] + ["model top", "cosine"]    # below x = 2.75 the full scheme has weight 0
+        cols = [column(rng, with_level(levels(rng, 60, 18.0), BANDS[k]), K) for k in label[:-2]]
+        cols += [column(rng, levels(rng, 60, t), K) for t in (BAND_TOP, 18.0)]
+        return block(cols, [0.6] * (len(cols) - 1) + [BAND_COSINE], label=np.array(label))
     if name == "heat_deep":                                   # 90 levels to 125-160 km: all regimes in one column
         n = 20
         cols = [column(rng, levels(rng, 90, t), K) for t in rng.uniform(17.0, 21.0, n)]

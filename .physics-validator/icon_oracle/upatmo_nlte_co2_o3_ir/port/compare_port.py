@@ -1,4 +1,5 @@
-"""The JAX port (radiation/icon_upatmo_nlte.py) against the banked compiled-ICON cases, bitwise.
+"""The JAX port (radiation/icon_upatmo_nlte.py) at its hard limit (all widths 0) against the banked compiled-ICON cases,
+bitwise.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANKED_DIR [--mutants]
@@ -10,10 +11,11 @@ entries ICON leaves unset).  ICON's 1-based index from intp_coeffs and its list 
 (votes B6, B9).
 --mutants   plants the one-site faults MUTANTS in a copy of the port, one at a time: each must make an array of some case
             differ.  A crash is not counted as noticed, it ends the run.
---shipped   the module as it is, with XLA's exp and log: prints the largest differences, no pass or fail (vote B12).
+--shipped   the hard limit of the module as it is, with XLA's exp and log: prints the largest differences, no pass or fail (vote B12).
 Exit status 4 = completed, not bitwise.  Decisive lines start with RESULT.
 """
 import argparse
+import functools
 import importlib.util
 import os
 import pathlib
@@ -32,9 +34,9 @@ from legoesm import constants
 jax.config.update("jax_enable_x64", True)
 HERE = pathlib.Path(__file__).resolve().parent
 MISMATCH_EXIT = 4
-CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "recurrence", "escape", "nir", "heat_nodes",
-         "heat_tops", "heat_call_other", "heat_call_icon", "heat_call_list", "heat_call_count", "heat_offline", "heat_dark",
-         "heat_gas", "heat_probe", "heat_deep")
+CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "recurrence", "escape", "nir", "nir_bands",
+         "heat_nodes", "heat_bands", "heat_tops", "heat_call_other", "heat_call_icon", "heat_call_list", "heat_call_count",
+         "heat_offline", "heat_dark", "heat_gas", "heat_probe", "heat_deep")
 COLUMNS = ("p", "t", "co2", "co2col", "o3", "o2", "o", "n2", "am", "cp", "prmu0")
 _LIN = "yn[k] + (yn[k] - yn[k - 1]) / (xn[k] - xn[k - 1]) * (x - xn[k])"
 # name -> (text of the port, replacement); each site occurs exactly once
@@ -55,13 +57,14 @@ MUTANTS = {
     "recurrence: factors in the order of the escape formula": (
         "h * co2[1:] * (1.0 - lam[1:]) / am[1:] * _HEAT", "_HEAT / am[1:] * co2[1:] * (1.0 - lam[1:]) * h"),
     "atomic oxygen by log1p": ("_log(o + 1.0)", "jnp.log1p(o)"),
-    "O2 and N2 swapped": ("_log(o2), _log(o + 1.0), logco2, _log(n2)", "_log(n2), _log(o + 1.0), logco2, _log(o2)"),
+    "O2 and N2 swapped": (
+        "_log_gas(o2), _log(o + 1.0), logco2, _log_gas(n2)", "_log_gas(n2), _log(o + 1.0), logco2, _log_gas(o2)"),
     "x = 16.5 by the escape formula": ("x <= _X_RECURRENCE_END, intp_lin", "x < _X_RECURRENCE_END, intp_lin"),
     "far-infrared fade-in to 10.57 in double precision": ("float(np.float32(10.57))", "10.57"),
     "weight before the heat capacity": ("hfir / (_CP_SI_TO_CGS * cp) * weight", "hfir * weight / (_CP_SI_TO_CGS * cp)"),
     "no near-infrared heating at x = 14": ("(x <= _X_NIR_END)", "(x < _X_NIR_END)"),
     "factors of the two upper levels swapped": ("[0.667, 0.333]", "[0.333, 0.667]"),
-    "sunlit columns by the cosine only": ("cos_zenith > 0.0 if sunlit is None else sunlit", "cos_zenith > 0.0"),
+    "sunlit columns by the cosine only": ("if sunlit is None:", "if True:"),
 }
 
 
@@ -122,8 +125,9 @@ def sunlit_mask(z):
     return np.isin(np.arange(1, z["prmu0"].size + 1), used)
 
 
-def run(port, name, z):
-    """The port's outputs of one case under ICON's names."""
+def run(port, name, z, config=None):
+    """The port's outputs of one case under ICON's names; ``config``: default the hard limit."""
+    config = port.IconNlteConfig(**port.ICON_NLTE_HARD_LIMIT) if config is None else config
     x = {k: jnp.asarray(v) for k, v in z.items() if v.dtype.kind == "f"}
     if name == "intp_lin":
         y = np.full(z["x"].size, np.nan)
@@ -139,7 +143,7 @@ def run(port, name, z):
         y = jax.jit(port.intp_with_coeffs)(x["x"], x["xn"], x["yn"], f, k)
         return {"f": f, "k": np.where(k > 0, k + 1, 0).astype(np.int32), "y": y}
     if name == "set_co2":
-        return jax.jit(jax.vmap(port.nlte_set_co2))(x["x"], x["logco2"], x["logco2col"])._asdict()
+        return jax.jit(jax.vmap(functools.partial(port.nlte_set_co2, config=config)))(x["x"], x["logco2"], x["logco2col"])._asdict()
     if name == "matrix":
         t = jnp.concatenate([x["tb"], x["t"], x["ta"]], axis=1)
         return {"h": jax.jit(jax.vmap(port.nlte_matrix))(x["amat"], x["bmat"], t, x["o3"])}
@@ -149,10 +153,10 @@ def run(port, name, z):
         return dict(zip(("h", "flux"), out))
     if name == "escape":
         return {"h": jax.jit(jax.vmap(port.nlte_escape))(*(x[k] for k in ("flux", "x", *gases)))}
-    if name == "nir":
-        return {"hnir": jax.jit(jax.vmap(port.nlte_nir))(*(x[k] for k in ("prmu0", "x", "logco2", "logco2col", "co2x",
-                                                                          "co2colx", "hnir")))}
-    kernel = jax.jit(port.icon_nlte_heating, static_argnames="offline")
+    if name in ("nir", "nir_bands"):
+        kernel = jax.jit(jax.vmap(functools.partial(port.nlte_nir, config=config)))
+        return {"hnir": kernel(*(x[k] for k in ("prmu0", "x", "logco2", "logco2col", "co2x", "co2colx", "hnir")))}
+    kernel = jax.jit(functools.partial(port.icon_nlte_heating, config=config), static_argnames="offline")
     out = kernel(*(x[k] for k in COLUMNS), sunlit=sunlit_mask(z), offline=bool(z["offline"] == 1))
     return {"phnlte": out.dtdt, "sclrlw": out.lw_factor}
 

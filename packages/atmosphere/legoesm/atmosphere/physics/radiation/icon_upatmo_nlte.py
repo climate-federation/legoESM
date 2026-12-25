@@ -42,7 +42,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
+from legoesm.core.smooth import min_rel, positive_part_rel, step_rel, validate_smoothing_width
 
 # Arrays of the compiled ICON module, byte for byte (port/extract_tables.py of the records)
 ICON_NLTE_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_upatmo_nlte.npz")
@@ -91,6 +92,19 @@ _NIR_TAPER = np.array([1.0] * 47 + [0.667, 0.333])      # the two uppermost leve
 
 # libm hooks: the oracle comparison swaps in glibc's functions
 _exp, _log = jnp.exp, jnp.log
+
+
+class IconNlteConfig(NamedTuple):
+    """RULE 5 widths, 0 to :data:`_LARGEST_WIDTH`; 0 = ICON's hard form.  x = ln(1000 hPa / p): 0.01 in x is 1 % in pressure."""
+
+    limiter_rel_width: float = 0.01     # MIN and MAX of the two fade-in weights [share of the fade-in range]
+    nir_end_width: float = 0.01         # ends of the near-infrared range, x = 2 and 14 [x]
+    top_width: float = 0.01             # CO2 column at x = 16.5: a tabulated value or the column's own [x of the model top]
+    cos_zenith_width: float = 1.0e-3    # day / night [cosine of the zenith angle]
+
+
+ICON_NLTE_HARD_LIMIT = dict.fromkeys(IconNlteConfig._fields, 0.0)       # IconNlteConfig(**this): ICON
+_LARGEST_WIDTH = IconNlteConfig(1.0, 1.0, 0.25, 1.0)        # top_width: no other point of _X_CO2 within the band
 
 
 class Co2Coefficients(NamedTuple):
@@ -187,19 +201,29 @@ def intp_spl(x1, y1, x2):
 
 
 # ---------------------------------------------------------------------------
-# One column, from the bottom up
+# One column, from the bottom up.  ``config`` is static.
 # ---------------------------------------------------------------------------
 
-def nlte_set_co2(x, logco2, logco2col):
+def _validate_config(config):
+    for name, width, largest in zip(config._fields, config, _LARGEST_WIDTH):
+        validate_smoothing_width(f"IconNlteConfig.{name}", width)
+        if width > largest:
+            raise ValueError(f"IconNlteConfig.{name} must be at most {largest}, got {width!r}")
+
+
+def nlte_set_co2(x, logco2, logco2col, config=IconNlteConfig()):
     """CO2 on the scheme's grid and the coefficients that depend on it (:1328), from the logarithms of mixing ratio
     [mol/mol] and column above [molecules/cm2] on the levels ``x``."""
+    _validate_config(config)
     tab, dt = _tables(), x.dtype
     grid = jnp.asarray(_X_CO2, dt)
     co2x = _exp(intp_lin(grid, x, logco2))
     # below x = 16.5 a column gets a point there; the extra slot is without effect in the other columns
     short = x[-1] < _X_RECURRENCE_END
     x_col = jnp.append(x, jnp.where(short, _X_RECURRENCE_END, x[-1] + 1.0))
-    column = jnp.append(logco2col, jnp.where(short, _LOG_CO2_COLUMN_TOP, logco2col[-1]))
+    own = ~short if config.top_width == 0 else step_rel(
+        x[-1] - (_X_RECURRENCE_END - config.top_width), 1.0, config.top_width)
+    column = jnp.append(logco2col, if_(own, logco2col[-1], _LOG_CO2_COLUMN_TOP))
     co2colx = _exp(intp_lin(grid, x_col, column))
 
     co2 = co2x[:_N_MATRIX, None]
@@ -276,8 +300,9 @@ def nlte_escape(flux, x, t, am, o2, o, co2, n2):
     return _HEAT / am * co2 * (1.0 - lam) * (flux - _exp(_CO2_PLANCK_K / t))
 
 
-def nlte_nir(cos_zenith, x, logco2, logco2col, co2x, co2colx, hnir=0.0):
+def nlte_nir(cos_zenith, x, logco2, logco2col, co2x, co2colx, hnir=0.0, config=IconNlteConfig()):
     """Near-infrared solar heating by CO2 [K/s] on the levels ``x`` (:2040); ``hnir`` is kept outside 2 <= x <= 14."""
+    _validate_config(config)
     tab, dt = _tables(), x.dtype
     slant = _SLANT / jnp.sqrt(_SLANT_MU2 * (cos_zenith * cos_zenith) + 1.0)
     low, n = jnp.asarray(_X_NIR[:_N_NIR_BELOW], dt), _X_NIR.size - _N_NIR_BELOW
@@ -285,52 +310,70 @@ def nlte_nir(cos_zenith, x, logco2, logco2col, co2x, co2colx, hnir=0.0):
     column = jnp.concatenate([_exp(intp_lin(low, x, logco2col)), co2colx[:n]])
     heat = intp_lin(column * slant, jnp.asarray(tab["nir_refcol"].T, dt), jnp.asarray(tab["nir_heat"].T, dt)) * co2
     heat = heat * jnp.asarray(_NIR_TAPER, dt)
-    return jnp.where((x >= _X_NIR_START) & (x <= _X_NIR_END), intp_lin(x, jnp.asarray(_X_NIR, dt), heat), hnir)
+    if (w := config.nir_end_width) == 0:
+        inside = (x >= _X_NIR_START) & (x <= _X_NIR_END)
+    else:       # ICON's value up to the end of the range, fading out beyond it
+        inside = (1.0 - step_rel(_X_NIR_START - x, 1.0, w)) * (1.0 - step_rel(x - _X_NIR_END, 1.0, w))
+    return if_(inside, intp_lin(x, jnp.asarray(_X_NIR, dt), heat), hnir)
 
 
-def _fade_in(x, start, end):
-    return fmax_gf10(0.0, fmin_gf10((x - start) / (end - start), 1.0))       # operand order as compiled
+def _fade_in(x, start, end, width):
+    ratio = (x - start) / (end - start)
+    if width == 0:
+        return fmax_gf10(0.0, fmin_gf10(ratio, 1.0))        # operand order as compiled
+    return positive_part_rel(min_rel(ratio, jnp.ones_like(ratio), width), 1.0, width)
 
 
-def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit):
-    """Heating rate [K/s] and far-infrared weight of one column, from the bottom up (:1830-2024)."""
+def _log_gas(v):
+    """ICON's LOG of an amount that may be 0: -inf there, with derivative 0 instead of infinity."""
+    return jnp.where(v == 0.0, -jnp.inf, _log(jnp.where(v == 0.0, 1.0, v)))
+
+
+def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit, config):
+    """Heating rate [K/s] and far-infrared weight of one column, from the bottom up (:1830-2024).
+    ``sunlit``: bool, or a weight between 0 and 1."""
     x = _log(constants.p_ref / p)
     dt = x.dtype
-    logt, logco2, logco2col = _log(t), _log(co2), _log(co2col)
-    c = nlte_set_co2(x, logco2, logco2col)
+    logt, logco2, logco2col = _log(t), _log_gas(co2), _log_gas(co2col)
+    c = nlte_set_co2(x, logco2, logco2col, config)
 
     matrix_grid, recurrence_grid = jnp.asarray(_X_MATRIX, dt), jnp.asarray(_X_RECURRENCE, dt)
     t_grid = _exp(intp_lin(jnp.asarray(_X_TEMP, dt), x, logt))
-    h_matrix = nlte_matrix(c.amat, c.bmat, t_grid, _exp(intp_lin(matrix_grid, x, _log(o3))))
+    h_matrix = nlte_matrix(c.amat, c.bmat, t_grid, _exp(intp_lin(matrix_grid[:_N_O3], x, _log_gas(o3))))
 
     f, k = intp_coeffs(recurrence_grid, x)
     t_r, am_r, o2_r, o1_r, co2_r, n2_r = (_exp(intp_with_coeffs(recurrence_grid, x, y, f, k)) for y in (
-        logt, _log(am), _log(o2), _log(o + 1.0), logco2, _log(n2)))
+        logt, _log(am), _log_gas(o2), _log(o + 1.0), logco2, _log_gas(n2)))
     h_recurrence, flux = nlte_recurrence(c.al, h_matrix[-1], recurrence_grid, t_r, am_r, o2_r, o1_r - 1.0, co2_r, n2_r)
 
     hfir = jnp.where(x < _X_FIR_START, 0.0,
                      jnp.where(x <= _X_MATRIX_END, intp_lin(x, matrix_grid, h_matrix),
                                jnp.where(x <= _X_RECURRENCE_END, intp_lin(x, recurrence_grid, h_recurrence),
                                          nlte_escape(flux, x, t, am, o2, o, co2, n2))))
-    weight = _fade_in(x, _X_FIR_START, _X_FIR_FULL)
+    weight = _fade_in(x, _X_FIR_START, _X_FIR_FULL, config.limiter_rel_width)
     # a column that ends below x = 9.25 has no far-infrared part (:1875), whatever its heat capacity
     heating = jnp.where(x[-1] >= _X_FIR_START, hfir / (_CP_SI_TO_CGS * cp) * weight, 0.0)
-    hnir = nlte_nir(cos_zenith, x, logco2, logco2col, c.co2x, c.co2colx) * _fade_in(x, *_X_NIR_FADE)
-    return jnp.where(sunlit, heating + hnir, heating), weight
+    hnir = nlte_nir(cos_zenith, x, logco2, logco2col, c.co2x, c.co2colx, config=config)
+    hnir = hnir * _fade_in(x, *_X_NIR_FADE, config.limiter_rel_width)
+    return if_(sunlit, heating + hnir, heating), weight
 
 
 def icon_nlte_heating(pres, temp, vmr_co2, co2_column, vmr_o3, vmr_o2, vmr_o, vmr_n2, mol_weight, cp, cos_zenith, *,
-                      sunlit=None, offline=False):
+                      sunlit=None, offline=False, config: IconNlteConfig = IconNlteConfig()):
     """Heating rate by the infrared bands of CO2 and O3 and the factor for the standard long-wave scheme (:1737).
 
     Arrays (ncol, nlev), index 0 = model top: ``pres`` [Pa] and ``temp`` [K] at full levels, volume mixing ratios
     ``vmr_*`` [mol/mol], ``co2_column`` CO2 above the level [molecules/cm2], ``mol_weight`` of air [g/mol], ``cp`` heat
     capacity of air at constant pressure [J/(kg K)].  ``cos_zenith`` (ncol,): cosine of the solar zenith angle.
     ``sunlit`` (ncol,) bool: columns with near-infrared heating, whatever the cosine says (ICON: a list of column
-    numbers); default ``cos_zenith > 0``.
-    ``offline`` leaves the factor at 1.
+    numbers), on or off without a transition; default ``cos_zenith > 0``, smooth over ``config.cos_zenith_width``.
+    ``offline`` leaves the factor at 1.  ``offline`` and ``config`` (the smoothing widths) are static.
     """
-    sunlit = cos_zenith > 0.0 if sunlit is None else sunlit
+    _validate_config(config)
+    if sunlit is None:
+        w = config.cos_zenith_width
+        sunlit = cos_zenith > 0.0 if w == 0 else step_rel(cos_zenith, 1.0, w)
     profiles = (pres, temp, vmr_co2, co2_column, vmr_o3, vmr_o2, vmr_o, vmr_n2, mol_weight, cp)
-    heating, weight = jax.vmap(_column_heating)(*(a[:, ::-1] for a in profiles), cos_zenith, sunlit)
+    heating, weight = jax.vmap(functools.partial(_column_heating, config=config))(
+        *(a[:, ::-1] for a in profiles), cos_zenith, sunlit)
     return IconNlteHeating(heating[:, ::-1], jnp.ones_like(weight) if offline else 1.0 - weight[:, ::-1])
