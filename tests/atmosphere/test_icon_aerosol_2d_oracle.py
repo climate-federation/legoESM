@@ -93,9 +93,14 @@ def test_a_new_date_needs_no_new_compilation():
     st = {k: jnp.asarray(fx[k]) for k in fx if k not in cp.STATIC and not k.endswith("fire")}
     st.update({k: st.pop(f"{k}_clim") for k in ("bcfire", "ocfire", "so2fire")})
     cfg = ia.IconAerosol2DConfig(i2daero_anthro=1, i2daero_fire=2)
-    step = jax.jit(lambda s: ia.prog_aerosol_2d_anthro(cfg, **st, kstart=15, kend=18, season=s))
+    traces = []                              # not step._cache_size(): JAX drops entries of its shared cache in a long run
+
+    @jax.jit
+    def step(season):
+        traces.append(1)
+        return ia.prog_aerosol_2d_anthro(cfg, **st, kstart=15, kend=18, season=season)
     march, june = (step(ia.get_time_weights((2023, m, 1, 0, 0, 0, 0), "proleptic gregorian")) for m in (3, 6))
-    assert step._cache_size() == 1
+    assert len(traces) == 1
     assert (np.asarray(march) != np.asarray(june)).any()
 
 
