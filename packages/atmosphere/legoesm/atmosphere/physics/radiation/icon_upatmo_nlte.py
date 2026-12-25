@@ -14,12 +14,30 @@ Vertical coordinate x = ln(1000 hPa / p).  :func:`icon_nlte_heating` adds two in
   (64 hPa) and 3.5.  Nothing takes it off the standard short-wave scheme: **a model whose short-wave scheme has the CO2
   near-infrared bands counts this heating twice**.  ICON leaves the question open (:1995).
 
-Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glibc's exp and log
-(``port/compare_port.py``); as shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value
-of an array (jaxlib 0.9.1, CPU).
+Standalone: no model calls this module.
 
-Standalone: no model calls this module.  This is ICON's hard form: as a function of pressure and CO2 the result has
-kinks or jumps at the ends of the ranges and of the fade-ins, and kinks at the nodes of the linear interpolations.
+HARD LIMIT.  ``IconNlteConfig(**ICON_NLTE_HARD_LIMIT)`` (all widths 0) is ICON bit for bit on every banked fixture in fp64
+with fixed XLA flags and glibc's exp and log (``port/compare_port.py``); as shipped, with XLA's exp and log, the largest
+difference is 2.4e-15 of the largest value of an array (jaxlib 0.9.1, CPU).
+
+KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  ICON's switches on pressure and on the zenith angle are C1; outside
+the bands the arithmetic is ICON's.  Sizes: largest difference from compiled ICON over the bank with that width alone
+at its default, per case and column in ``tests/atmosphere/icon_upatmo_nlte_smooth_gaps.json``.
+
+* Fade-in weights (``limiter_rel_width``): MIN and MAX act over 1 % of the fade-in range at both ends.  Weights are at
+  most 0.0025 smaller than ICON's, never larger: 0.0025 in the long-wave factor, 5.2e-3 K/day.
+* End of the near-infrared range (``nir_end_width``): ICON's heating drops to 0 above x = 14 (0.083 Pa); here it fades out
+  from x = 14 to 14.01, 1 % in pressure: 0.54 K/day for a level just above 14, 0.28 K/day in the middle of the band.
+  :func:`nlte_nir` alone does the same below x = 2 (3.4 K/day at x = 1.995), where the full scheme has weight 0.
+* Model top at x = 16.5 (``top_width``): a lower column takes the CO2 column at 16.5 from a tabulated number, a higher one
+  from its own levels.  Here the first goes over into the second while the top rises from 16.49 to 16.5: 0.019 K/day.
+* Day / night (``cos_zenith_width``): just above the horizon ICON has the full near-infrared heating at once, its
+  slant factor ends at 35.  Here it rises over 0 < cos(zenith) < 0.001: 0.22 K/day.  A ``sunlit`` mask that is passed
+  switches hard.
+
+Not smoothed, the value is continuous and only the slope jumps: the nodes and the clamped ends of the linear
+interpolations, among them the changes of formula at x = 12.5 and 16.5, where both formulas give the same value.
+A gas of 0 on levels the scheme does not use has derivative 0 there (ICON takes log 0).
 
 Pressure must increase strictly downward.  Where ICON has no defined result:
 
@@ -28,7 +46,7 @@ Pressure must increase strictly downward.  Where ICON has no defined result:
 * an interpolation whose argument is NaN, which CO2 mixing ratios of 0 lead to (log 0): ICON reads outside an array,
   here the result is NaN.
 * a pressure or temperature that is not positive and finite, or a pressure that does not decrease upward: not checked.
-  A NaN pressure gives a long-wave factor of 0, not NaN (1 with ``offline``).
+  A NaN pressure gives a long-wave factor of NaN, in the hard limit 0 as ICON's MIN does (1 with ``offline``).
 """
 
 from __future__ import annotations
@@ -292,7 +310,7 @@ def nlte_set_co2(x, logco2, logco2col, config=IconNlteConfig()):
 
 def nlte_matrix(amat, bmat, t, o3):
     """Heating by CO2 and O3 [erg/(g s)] on ``_X_MATRIX`` (:1487) from the temperature ``t`` [K] on ``_X_TEMP`` and the
-    O3 mixing ratio ``o3`` [mol/mol] on ``_X_MATRIX``."""
+    O3 mixing ratio ``o3`` [mol/mol] on ``_X_MATRIX``, of which the first ``_N_O3`` levels are used."""
     tinv = 1.0 / t
     co2_exp = _exp(tinv * _CO2_PLANCK_K)
     # ICON sets this to 0 from x = 11.25 up (:1532): no effect, the coefficients of all pairs that reach there are 0

@@ -36,6 +36,8 @@ DEFAULT, HARD = nlte.IconNlteConfig(), nlte.IconNlteConfig(**nlte.ICON_NLTE_HARD
 FIELD = {"far-infrared start": "limiter_rel_width", "far-infrared full": "limiter_rel_width",
          "near-infrared start": "limiter_rel_width", "near-infrared full": "limiter_rel_width",
          "near-infrared end": "nir_end_width", "model top": "top_width", "cosine": "cos_zenith_width"}
+# the level looked at: the one inside the band, the top level, for the cosine one with near-infrared heating
+LEVEL_X = dict(zip(FIELD, (9.2566, 10.566, 2.75375, 3.49775, 14.005, 16.495, 9.0)))
 HEAT_CASES = [c for c in cp.CASES if c.startswith("heat_") and c != "heat_probe"]
 SECONDS_PER_DAY = 86400.0
 
@@ -95,16 +97,16 @@ def test_every_band_has_a_recorded_gap():
 # --- gradients at the default ---
 
 def _switch(name):
-    """(column, its input that moves the switch as a mask on all inputs, level where the default differs most from ICON)."""
+    """(column, its input that moves the switch as a mask on all inputs, level looked at)."""
     columns = _band(name)
-    gap = jnp.abs(_heating(columns, DEFAULT) - _heating(columns, DEFAULT._replace(**{FIELD[name]: 0.0})))
-    level = int(jnp.argmax(gap))
-    assert gap[level] > 0.0
+    level = int(np.argmin(np.abs(_x(columns) - LEVEL_X[name])))
     moves = {k: np.zeros(v.shape) for k, v in columns.items()}
     if name == "cosine":
         moves["prmu0"][0] = 1.0
     else:
-        moves["p"][0, 0 if name == "model top" else level] = 1.0
+        assert abs(_x(columns)[level] - LEVEL_X[name]) < 1e-9
+        moves["p"][0, level] = 1.0
+    assert _heating(columns, DEFAULT)[level] != _heating(columns, DEFAULT._replace(**{FIELD[name]: 0.0}))[level]
     return columns, moves, level
 
 
@@ -190,7 +192,7 @@ def test_no_jump_where_icon_has_one(name, threshold):
         def profile(v):
             if name == "cosine":
                 return _heating(dict(columns, prmu0=jnp.full(1, v)), config)
-            return _heating(_with_level(columns, 0 if name == "model top" else level, v), config)
+            return _heating(_with_level(columns, level, v), config)
         return float(jnp.max(jnp.abs(profile(at + STEP) - profile(at - STEP))))
 
     icon = jump(threshold, HARD)
@@ -206,6 +208,20 @@ def test_the_change_of_formula_is_continuous(threshold, config):
     level = int(np.argmin(np.abs(_x(columns) - threshold)))
     above, below = (_heating(_with_level(columns, level, threshold + s), config) for s in (STEP, -STEP))
     np.testing.assert_allclose(above, below, rtol=0.0, atol=1e-7 * float(jnp.abs(below).max()))
+
+
+@pytest.mark.parametrize("start, end", [(nlte._X_FIR_START, nlte._X_FIR_FULL), nlte._X_NIR_FADE])
+def test_fade_in_weight(start, end):
+    """Monotone, between 0 and ICON's, equal to it outside 1 % of the range at the start and +-1 % at the end."""
+    r = np.linspace(-0.05, 1.05, 4401)
+    x = start + r * (end - start)
+    soft, icon = (np.asarray(nlte._fade_in(jnp.asarray(x), start, end, w)) for w in (DEFAULT.limiter_rel_width, 0.0))
+    assert np.all(np.diff(soft) >= 0.0) and np.all(soft >= 0.0) and np.all(soft <= icon)
+    outside = (r <= 0.0) | ((r > 0.0101) & (r < 0.99)) | (r > 1.0101)
+    assert np.all(soft[outside] == icon[outside])
+    assert 0.0024 < np.max(icon - soft) < 0.0025 + 1e-12
+    at_nan = [float(nlte._fade_in(jnp.nan, start, end, w)) for w in (DEFAULT.limiter_rel_width, 0.0)]
+    assert np.isnan(at_nan[0]) and at_nan[1] == 1.0                 # ICON's MIN gives 1 for a NaN
 
 
 # --- the rest ---
@@ -228,7 +244,7 @@ def test_hard_limit_as_shipped_is_icon_to_rounding(case):
 def test_float32_result_is_near_float64(case):
     single, double = (_run(_columns(case, dtype=t), DEFAULT) for t in (jnp.float32, jnp.float64))
     for a, b in zip(single, double, strict=True):
-        np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-3 * float(jnp.abs(b).max()))
+        np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-4 * float(jnp.abs(b).max()))
 
 
 @pytest.mark.parametrize("case", HEAT_CASES)

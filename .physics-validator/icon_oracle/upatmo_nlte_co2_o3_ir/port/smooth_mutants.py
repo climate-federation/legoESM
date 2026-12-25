@@ -1,0 +1,122 @@
+"""Can the tests of the smooth default fail?  One planted fault of the port at a time, in memory.
+
+    JAX_ENABLE_X64=1 python smooth_mutants.py               # from the root of the repository, about 10 minutes
+
+Each fault replaces one text of radiation/icon_upatmo_nlte.py in its own process; every test named with it (of
+tests/atmosphere/test_icon_upatmo_nlte_smooth.py) must then fail, and all of them pass without a fault.  The gap table is
+measured in another process, which would not see the fault: here it is compared directly, for a port with other widths.
+Exit status 0 only if every fault is seen.  Decisive lines start with RESULT.
+"""
+import importlib.util
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+TESTS = "tests/atmosphere/test_icon_upatmo_nlte_smooth.py"
+GRAD, ENDS, FINITE, JUMP = ("test_gradient_through_each_switch_at_the_default",
+                            "test_gradient_at_both_ends_of_the_near_infrared_range",
+                            "test_gradients_are_finite_on_every_banked_case", "test_no_jump_where_icon_has_one")
+FORMULA, FADE = "test_the_change_of_formula_is_continuous", "test_fade_in_weight"
+# name -> (text that occurs once, its replacement, tests that must fail)
+MUTANTS = {
+    "MIN and MAX hard": ("    if width == 0:\n        return fmax_gf10", "    if True:\n        return fmax_gf10", [
+        f"{GRAD}[far-infrared start]", f"{GRAD}[far-infrared full]", f"{GRAD}[near-infrared start]",
+        f"{GRAD}[near-infrared full]", FADE]),
+    "near-infrared range ends hard": ("if (w := config.nir_end_width) == 0:", "if True:", [
+        f"{GRAD}[near-infrared end]", f"{ENDS}[0-1.995]", f"{ENDS}[1-14.005]", f"{JUMP}[near-infrared end-14.0]"]),
+    "its lower end hard": ("(1.0 - step_rel(_X_NIR_START - x, 1.0, w))", "(x >= _X_NIR_START)", [f"{ENDS}[0-1.995]"]),
+    "model top hard": ("~short if config.top_width == 0 else", "~short if True else", [
+        f"{GRAD}[model top]", f"{JUMP}[model top-16.5]"]),
+    "day / night hard": ("cos_zenith > 0.0 if w == 0 else", "cos_zenith > 0.0 if True else", [
+        f"{GRAD}[cosine]", f"{JUMP}[cosine-0.0]", "test_a_given_mask_switches_hard"]),
+    "a given mask smooth in the cosine": ("    if sunlit is None:\n", (
+        "    if sunlit is not None:\n        sunlit = sunlit * step_rel(cos_zenith, 1.0, config.cos_zenith_width)\n"
+        "    if sunlit is None:\n"), ["test_a_given_mask_switches_hard"]),
+    "plain logarithm of the gases": ("return jnp.where(v == 0.0, -jnp.inf, _log(jnp.where(v == 0.0, 1.0, v)))", "return _log(v)", [
+        f"{FINITE}[heat_gas-float64]", f"{FINITE}[heat_gas-float32]"]),
+    "O3 taken at levels that do not use it": ("intp_lin(matrix_grid[:_N_O3], x,", "intp_lin(matrix_grid, x,", [
+        f"{FINITE}[heat_gas-float64]", f"{FINITE}[heat_gas-float32]"]),
+    "a double-precision number": ("    logt, logco2, logco2col = _log(t)", "    logt, logco2, logco2col = jnp.float64(1.0) * _log(t)", [
+        f"{FINITE}[heat_deep-float32]"]),
+    "single precision with half the digits": ("    dt = x.dtype\n    logt", (
+        "    dt = x.dtype\n    x = x.astype(jnp.float16).astype(dt) if dt == jnp.float32 else x\n    logt"), [
+        "test_float32_result_is_near_float64[heat_deep]"]),
+    "widths not checked": ("        if width > largest:", "        if False:", [
+        "test_illegal_widths_are_refused[limiter_rel_width-1.5]", "test_illegal_widths_are_refused[top_width-0.26]"]),
+    "recurrence from another level": ("nlte_recurrence(c.al, h_matrix[-1],", "nlte_recurrence(c.al, h_matrix[-2],", [
+        f"{FORMULA}[12.5-default]", f"{FORMULA}[12.5-hard]"]),
+    "flux to space 0.1 % off": ("nlte_escape(flux, x,", "nlte_escape(1.001 * flux, x,", [
+        f"{FORMULA}[16.5-default]", f"{FORMULA}[16.5-hard]"]),
+    "offline ignored": ("jnp.ones_like(weight) if offline else", "jnp.ones_like(weight) if False else", [
+        "test_long_wave_factor_stays_between_0_and_1[heat_deep]"]),
+    "Einstein coefficient 1e-9 off": ("_EINSTEIN_A10 = 1.5988 ", "_EINSTEIN_A10 = 1.5988000016 ", [
+        "test_hard_limit_as_shipped_is_icon_to_rounding[heat_deep]", "test_hard_limit_as_shipped_is_icon_to_rounding[recurrence]",
+        "test_hard_limit_as_shipped_is_icon_to_rounding[escape]"]),
+    "jit computes something else": ("    _validate_config(config)\n    if sunlit is None:", (
+        "    _validate_config(config)\n    temp = temp * 1.000001 if isinstance(temp, jax.core.Tracer) else temp\n"
+        "    if sunlit is None:"), ["test_jit_equals_eager_at_the_default"]),
+    "another default": ("cos_zenith_width: float = 1.0e-3", "cos_zenith_width: float = 1.1e-3", [
+        "test_default_widths_are_the_recorded_ones"]),
+}
+WIDER = {"limiter_rel_width: float = 0.01": "0.011", "nir_end_width: float = 0.01": "0.011", "top_width: float = 0.01": "0.011",
+         "cos_zenith_width: float = 1.0e-3": "1.1e-3"}
+
+
+def child(name):
+    import pytest
+    from legoesm.atmosphere.physics.radiation import icon_upatmo_nlte as nlte
+    if name in MUTANTS:
+        old, new, _ = MUTANTS[name]
+        src = pathlib.Path(nlte.__file__).read_text()
+        if src.count(old) != 1:
+            raise SystemExit(f"{name}: {src.count(old)} sites")
+        exec(compile(src.replace(old, new), nlte.__file__, "exec"), nlte.__dict__)
+        chosen = MUTANTS[name][2]
+    else:
+        chosen = sorted({t for m in MUTANTS.values() for t in m[2]})
+    return pytest.main(["-q", "-p", "no:cacheprovider", "--tb=line", "-rA", *(f"{TESTS}::{t}" for t in chosen)])
+
+
+def gap_table():
+    """Every width one tenth larger: the recorded gap of heat_bands must notice each of them."""
+    spec = importlib.util.spec_from_file_location("nlte_smooth_gaps", HERE / "smooth_gaps.py")
+    sg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sg)
+    recorded = json.loads(pathlib.Path("tests/atmosphere/icon_upatmo_nlte_smooth_gaps.json").read_text())
+    ok = True
+    for old, width in {"": "", **WIDER}.items():
+        sg.cp.MUTANTS["wider"] = (old, old.rsplit("=", 1)[0] + "= " + width)
+        port = sg.cp.load_port("wider" if old else None)
+        moved = []
+        for arm, config in sg.arms(port).items():
+            got, want = (t.get("phnlte", {}) for t in (sg.case_gaps(port, HERE.parent / "banked", "heat_bands", config),
+                                                       recorded[arm]["heat_bands"]))
+            if got.keys() != want.keys() or any(abs(got[i] - want[i]) > 1e-6 * want[i] + 1e-12 for i in want):
+                moved.append(arm)
+        expected = sorted([old.split(":")[0], "all_default"]) if old else []
+        ok &= sorted(moved) == expected
+        print(f"RESULT gap table, {old.split(':')[0] or 'no fault'}: moved {moved or 'nowhere'}", flush=True)
+    return ok
+
+
+def main():
+    ok = gap_table()
+    for name in ["no fault", *MUTANTS]:
+        r = subprocess.run([sys.executable, __file__, name], capture_output=True, text=True)
+        failed = {m[1] for m in re.finditer(r"^FAILED \S+::(.+?)(?: - .*)?$", r.stdout, re.M)}
+        passed = {m[1] for m in re.finditer(r"^PASSED \S+::(.+?)$", r.stdout, re.M)}
+        good = not failed and bool(passed) if name == "no fault" else failed == set(MUTANTS[name][2]) and not passed
+        ok &= good
+        print(f"RESULT {name}: {len(failed)} failed, {len(passed)} passed" + ("" if good else f"  NOT AS EXPECTED, passed {sorted(passed)}"),
+              flush=True)
+        if not (failed or passed):
+            print(r.stdout[-2000:], r.stderr[-2000:])
+    print(f"RESULT {'every fault is noticed' if ok else 'NOT ALL AS EXPECTED'}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(child(sys.argv[1]) if len(sys.argv) > 1 else main())
