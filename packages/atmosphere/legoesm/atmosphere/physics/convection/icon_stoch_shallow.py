@@ -18,24 +18,35 @@ per m2 and the mass flux per m2 of each kind are carried from step to step. In e
 
 Where convection is not shallow no cloud is born, and the ensemble goes on losing clouds.
 
-HARD FORM ONLY. This is ICON's arithmetic and evaluation order, bitwise equal to the compiled
-routine on the banked fixtures when ``exp`` / ``log`` / ``pow`` / ``tgamma`` are glibc's and XLA
-runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``. One exception: XLA on x86
-reads subnormal numbers as 0, so a cloud flux below 2.2e-308 counts as none, and a surface flux that
-small as not upward (T14). The counts are constants for the gradient.
+THE DEFAULT IS DIFFERENTIABLE, in the way of ``icon_stoch_deep``: a Poisson count n + r rises
+smoothly from n to n + 1 around ICON's jump, and n + r clouds stand for the mean of ICON's results
+for n clouds (weight 1 - r) and for n + 1 clouds (weight r). This holds for the births, the deaths
+and the clouds that are in the cell (at the same flux per cloud), of both kinds, and for the first
+clouds of a spin-up. ICON's tests on numbers of clouds ("not above 0.9 is none", "no cloud: spin
+up", the cap at 5120 random numbers, counts below zero) are therefore only made at whole numbers.
+
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5): being measured.
+
+HARD FORM. With every width 0 this is ICON's arithmetic and evaluation order, bitwise equal to the
+compiled routine on the banked fixtures when ``exp`` / ``log`` / ``pow`` / ``tgamma`` are glibc's
+and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``. One exception: XLA
+on x86 reads subnormal numbers as 0, so a cloud flux below 2.2e-308 counts as none, and a surface
+flux that small as not upward (T14). The counts are then constants for the gradient.
 
 RANDOM NUMBERS. The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k
 - 1]`` = ICON's ``rn_u(k)``: k = 1, 50, 100, 150 decide the active births, active deaths, passive
 births and passive deaths, k = 200, 201 the clouds of a spin-up, and one number per cloud follows
 from k = 201 on (202 in a spin-up): active born, active dying, passive born, passive dying. Every
-element must hold a number, also those that are not used. ICON's own stream for an integer seed per
-cell is ``icon_minstd_uniform(icon_minstd_state(seed))[1]``; any other source of uniform numbers can
-be used.
+element must hold a number, also those that are not used; they are constants for the gradient.
+ICON's own stream for an integer seed per cell is
+``icon_minstd_uniform(icon_minstd_state(seed))[1]``; any other source of uniform numbers can be
+used.
 
 DOUBLE PRECISION. The scheme computes in float64 and refuses to run without ``jax_enable_x64``.
 """
 from __future__ import annotations
 
+import itertools
 from typing import NamedTuple
 
 import jax
@@ -44,7 +55,73 @@ import numpy as np
 from jax.scipy.special import gamma as _gamma
 from legoesm import constants
 from legoesm.atmosphere.physics.convection.icon_stoch_deep import N_STREAMS, icon_poisson
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    and_,
+    fmax_gf10,
+    fmin_gf10,
+    if_,
+    nonzero,
+    not_,
+)
+from legoesm.core.smooth import max_rel, min_rel, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON's stochastic closure for shallow convection (cloud ensemble, SDE form): random "
+        "births, deaths and mass fluxes of single active and passive clouds perturb the bulk "
+        "cloud-base mass flux"
+    ),
+    "inputs": {
+        "mass_flux_bulk": "kg/m^2/s", "ktype": "1 (convection type, 2 = shallow)",
+        "cell_area": "m^2", "sensible_heat_flux": "W/m^2", "latent_heat_flux": "W/m^2",
+        "temperature": "K", "geopotential_base": "m^2/s^2", "mse_excess": "m/s^2 J/kg",
+        "cloud_number": "1/m^2", "cloud_mass_flux": "kg/m^2/s",
+        "u": "1 (uniform random numbers in [0, 1))", "dt": "s",
+    },
+    "outputs": {
+        "cloud_number": "1/m^2", "cloud_mass_flux": "kg/m^2/s", "mass_flux": "kg/m^2/s",
+        "cell_clouds": "1", "birth_mean": "1", "births": "1", "deaths": "1",
+        "mass_flux_born": "kg/m^2/s", "mass_flux_died": "kg/m^2/s", "born_scale": "kg/s",
+        "died_scale": "kg/s", "death_mean": "1",
+    },
+    "sign_convention": (
+        "mass fluxes positive upward; surface heat fluxes NEGATIVE into the atmosphere (ICON); new "
+        "state = old state + born - died, mass_flux_born and mass_flux_died both >= 0"
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_stoch_sde.f90; Sakradzija et al. (2015, 2016); "
+        "Sakradzija and Hohenegger (2017); Sakradzija and Klocke (2018); Machulskaya and Seifert "
+        "(2019)"
+    ),
+    "idealized_test": (
+        "from whole numbers of clouds one step averaged over the numbers that decide the counts is "
+        "ICON's expected step (tests/atmosphere/test_icon_stoch_shallow_smooth.py); every width 0: "
+        "bitwise ICON on the banked cells (test_icon_stoch_shallow_oracle.py)"
+    ),
+}
+
+__param_spec__ = {
+    "IconStochShallowConfig": {
+        "scheme_key": "atm.conv.IconStochShallowConfig",
+        "excluded": {
+            "weibull_shape": "ICON closure constant (k_wei); tiers/bounds pending",
+            "lifetime_factor": "ICON closure constant (alpha_mf); tiers/bounds pending",
+            "lifetime_exponent": "ICON closure constant (beta_mf); tiers/bounds pending",
+            "active_flux_intercept": "ICON closure constant (m0); tiers/bounds pending",
+            "active_flux_slope": "ICON closure constant (C1); tiers/bounds pending",
+            "active_fraction": "ICON closure constant (active_fraction); tiers/bounds pending",
+            "passive_cloud_mass_flux": "ICON closure constant (mavg1); tiers/bounds pending",
+            "count_width": "numerics: RULE 5 smoothing width, 0 = ICON's whole counts",
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "positive_part_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+        },
+        "params": {},
+    },
+}
 
 _log = jnp.log   # hooks, as _gamma: the oracle comparison swaps in glibc's functions
 _pow = jnp.power
@@ -60,6 +137,7 @@ _BOWEN_MIN = 1.0e-13                   # [-] keeps the Bowen ratio from 0
 _VAPOUR_BUOYANCY = 0.608               # [-] R_v/R_d - 1
 _LES_LENGTH = 51200.0                  # [m] side of the LES domain behind the two coefficients
 _ACTIVE_FLUX_MIN = 1.0e4               # [kg/s]
+_SURFACE_FLUX = 100.0                  # [W/m2] smooth form: what comparison_rel_width is a part of
 # --- clouds ---
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:167, :346)
 _RATE_MIN = 1.0e-10                    # floor of two denominators (:221, :228)
@@ -68,8 +146,8 @@ _DEEP, _SHALLOW = 1, 2                 # ktype
 
 
 class IconStochShallowConfig(NamedTuple):
-    """The constants of the closure (mo_cuparameters.f90:1482-1490); ICON's ``kinv`` is
-    1 / ``weibull_shape``."""
+    """The constants of the closure (mo_cuparameters.f90:1482-1490; ICON's ``kinv`` is
+    1 / ``weibull_shape``) and the widths of the smooth form."""
 
     weibull_shape: float = 0.8             # [-] of the flux distribution of the clouds (k_wei)
     lifetime_factor: float = 0.33          # [s (kg/s)**-lifetime_exponent] (alpha_mf)
@@ -78,6 +156,21 @@ class IconStochShallowConfig(NamedTuple):
     active_flux_slope: float = 0.13        # [-] ... and its slope with the surface fluxes (C1)
     active_fraction: float = 0.6           # [-] share of the bulk flux of the active clouds
     passive_cloud_mass_flux: float = 5.0e4   # [kg/s] mean flux of a passive cloud (mavg1)
+    # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
+    count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
+    #                                        the smaller of P(n), P(n + 1); at most 1
+    comparison_rel_width: float = 0.01     # C1 steps: upward surface fluxes over width * 100 W/m2,
+    #                                        clouds without flux over width * (flux of a passive
+    #                                        cloud), no cloud left and 0.1 clouds over width clouds
+    limiter_rel_width: float = 0.01        # floor of the active flux, all clouds due to die, two
+    #                                        floors 1e-10: C1 band width*(|a| + |b|)
+    positive_part_rel_width: float = 0.01  # number, flux >= 0: C1 band of width clouds,
+    #                                        width * (flux of a passive cloud)
+
+
+STOCH_SHALLOW_WIDTH_FIELDS = ("count_width", "comparison_rel_width", "limiter_rel_width",
+                              "positive_part_rel_width")
+ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT = dict.fromkeys(STOCH_SHALLOW_WIDTH_FIELDS, 0.0)     # ICON
 
 
 class IconStochShallowOutput(NamedTuple):
@@ -87,7 +180,8 @@ class IconStochShallowOutput(NamedTuple):
     cloud_number: jax.Array       # [2, ...] [1/m2] new state (pclnum_a, pclnum_p)
     cloud_mass_flux: jax.Array    # [2, ...] [kg/m2/s] new state (pclmf_a, pclmf_p)
     mass_flux: jax.Array          # [...] [kg/m2/s] perturbed cloud-base mass flux (mfp)
-    cell_clouds: jax.Array        # [...] [-] clouds in the cell (clnum), 0 below 0.1
+    cell_clouds: jax.Array        # [...] [-] clouds in the cell (clnum); with whole counts 0 below
+    #                               0.1
     birth_mean: jax.Array         # [2, ...] [-] expected births in the step
     births: jax.Array             # [2, ...] [-] drawn births after the cap
     deaths: jax.Array             # [2, ...] [-] drawn deaths after the cap
@@ -101,6 +195,51 @@ class IconStochShallowOutput(NamedTuple):
 def _float(n):
     """Fortran ``FLOAT`` of an integer: single precision, exact up to 2**24."""
     return n.astype(jnp.float32).astype(jnp.float64)
+
+
+def _groups(n, idx, shallow, n_u):
+    """Whole counts ``n`` = (active born, active dying, passive born, passive dying) and ``idx``
+    numbers of ``u`` that are used up: the ends ``[5, ...]`` of the four groups of clouds in ``u``,
+    after the cap (:395-412, :526-534; T9), by which counts can become negative.  NaN where ICON's
+    4-byte integers overflow (G6)."""
+    total = idx + n.sum(0)
+    # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
+    # into a whole cloud
+    excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
+    cut = jnp.ceil((n + idx * jnp.where(shallow, _CAP_SHARE, _CAP_SHARE_DECAY)) * excess)
+    cut = cut.at[::2].multiply(shallow)                                 # no births to cut elsewhere
+    fits = (cut.max(0) < _INT4_LIMIT) & (total - cut.sum(0) >= -_INT4_LIMIT)          # G6
+    n = jnp.where(total <= n_u, n, jnp.where(fits, n - cut, jnp.nan))   # a NaN spreads to the cell
+    ends = [idx]
+    for group in n:                                                     # G5: ICON reads rn_u(5121)
+        ends.append(jnp.minimum(ends[-1] + group, n_u))
+    return jnp.stack(ends)
+
+
+def _clouds_in_order(ends, log_u, flux, born_power, died_power, kinv, rdxy):
+    """Whole counts: ``(flux, flux born, flux died)``, cloud by cloud in ICON's order (:419-459,
+    :541-566; T10)."""
+
+    def one_cloud(c, x):
+        f, f_new, f_die = c
+        k, log_u = x
+        inside = (k > ends[:-1]) & (k <= ends[1:])
+        born, died = inside[::2], inside[1::2]
+        cloud = _pow(-(log_u * jnp.where(born, born_power, died_power)), kinv) * rdxy
+        f = jnp.where(born, f + cloud, jnp.where(died, f - cloud, f))
+        f_new = jnp.where(born, f_new + cloud, f_new)
+        return (f, f_new, jnp.where(died, f_die + cloud, f_die)), None
+
+    zero = jnp.zeros_like(flux)
+    numbers = jnp.arange(1.0, log_u.shape[-1] + 1.0), jnp.moveaxis(log_u, -1, 0)
+    return jax.lax.scan(one_cloud, (flux, zero, zero), numbers)[0]
+
+
+def _whole_neighbours(x, upper):
+    """``(n, weight)``, each ``[2, *x.shape]``: x between whole numbers is the mean of the lower one
+    and of ``upper(x)`` with these weights."""
+    low = jnp.floor(x)
+    return jnp.stack([low, upper(x)]), jnp.stack([1.0 - (x - low), x - low])
 
 
 def icon_shallow_stoch_sde(
@@ -118,14 +257,16 @@ def icon_shallow_stoch_sde(
     of the updraft minus environment at cloud base times g (``dh``); all but type and area matter in
     shallow cells only. ``[2, ...]``, axis 0 = (active, passive): ``cloud_number`` [1/m2] and
     ``cloud_mass_flux`` [kg/m2/s], the state. ``u[..., K]`` uniform numbers, K = 5120 in ICON (201
-    to 5120 are accepted); ``dt`` [s], above 0 for reverse-mode derivatives (ICON divides by it).
-    Mass fluxes are positive upward.
+    to 5120 are accepted); ``dt`` [s].  Mass fluxes are positive upward.
 
     ``spinup`` (lspinup): shallow cells without clouds start with an ensemble that carries the bulk
     flux on average. Clouds are reduced to those that find a number in ``u`` (T9), so a shorter
     ``u`` changes the result only in cells that would need more. A cell with millions of clouds,
-    where ICON's 4-byte integers overflow (G6), gives NaN."""
-    u = jnp.asarray(u, jnp.float64)
+    where ICON's 4-byte integers overflow (G6), gives NaN, at ``count_width`` > 0 also one that is
+    less than one cloud away from that.  The widths of ``config`` are static numbers, its other
+    fields may be traced.  With ``limiter_rel_width`` 0 reverse-mode derivatives need ``dt`` > 0
+    (ICON divides by it)."""
+    u = jax.lax.stop_gradient(jnp.asarray(u, jnp.float64))
     n_u, cells = (u.shape[-1], u.shape[:-1]) if u.ndim else (0, ())
     if not _K_MIN <= n_u <= N_STREAMS:
         raise ValueError(f"u needs {_K_MIN} to {N_STREAMS} numbers per cell, got {n_u}")
@@ -133,7 +274,17 @@ def icon_shallow_stoch_sde(
         if jnp.shape(x) != (2, *cells):
             raise ValueError(f"{name} needs the shape {(2, *cells)}, axis 0 = (active, passive), "
                              f"got {jnp.shape(x)}")
+    for k in STOCH_SHALLOW_WIDTH_FIELDS:
+        validate_smoothing_width(k, getattr(config, k))
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
+    w, w_limit = config.count_width, config.limiter_rel_width
+    sw = Switches({k: getattr(config, k) for k in STOCH_SHALLOW_WIDTH_FIELDS[1:]})
+
+    def step_up(hard, x, scale):
+        return sw.gt("comparison_rel_width", hard, x, scale)
+
+    def larger(a, b):
+        return fmax_gf10(a, b) if w_limit == 0 else max_rel(a, b, w_limit)
 
     def f64(x):
         return jnp.broadcast_to(jnp.asarray(x, jnp.float64), cells)
@@ -145,99 +296,141 @@ def icon_shallow_stoch_sde(
         return jnp.stack([u[..., i - 1] for i in k])
 
     dt = jnp.asarray(dt, jnp.float64)
-    k_wei, alpha, beta, m0, c1, active, mavg1 = (jnp.asarray(x, jnp.float64) for x in config)
-    mfb, area, shfl, lhfl = (f64(x) for x in (mass_flux_bulk, cell_area, sensible_heat_flux,
-                                              latent_heat_flux))
+    k_wei, alpha, beta, m0, c1, active, mavg1 = (
+        jnp.asarray(x, jnp.float64) for x in config[:-len(STOCH_SHALLOW_WIDTH_FIELDS)])
+    mfb, area = f64(mass_flux_bulk), f64(cell_area)
     number, flux = (jnp.asarray(x, jnp.float64) for x in (cloud_number, cloud_mass_flux))
     ktype = jnp.broadcast_to(jnp.asarray(ktype), cells)
     shallow = (ktype == _SHALLOW) | (grayzone & (ktype == _DEEP))        # T3
+    shfl, lhfl = (jnp.where(shallow, f64(x), 1.0) for x in (sensible_heat_flux, latent_heat_flux))
     rdxy = 1.0 / area
     eps = rdxy * _ONE_CLOUD                                             # T2
     kinv, b1 = 1.0 / k_wei, beta + 1.0
     gam_1, gam_b, gam_b1 = _gamma(kinv + 1.0), _gamma(beta * kinv + 1.0), _gamma(b1 * kinv + 1.0)
 
     # mean flux per cloud and Weibull scale of the new clouds (:145, :181-206; T1, T4)
-    downward = (shfl >= 0.0) | (lhfl >= 0.0)
-    formula = shallow & ~downward                       # elsewhere the arguments may be 0 (G2)
+    upward = and_(*(step_up(~(x >= 0.0), -x, _SURFACE_FLUX) for x in (shfl, lhfl)))
+    formula = nonzero(upward)                           # elsewhere the arguments may be 0 (G2)
     s, q, t, phi, dh = (jnp.where(formula, f64(x), 1.0) for x in
                         (shfl, lhfl, temperature, geopotential_base, mse_excess))
     bowen = s / q + _BOWEN_MIN
     c_p, l_v = constants.c_pd, constants.L_v_icon
     mavg = ((bowen / (bowen + 1.0) + t * (_VAPOUR_BUOYANCY * c_p) / (bowen * l_v + l_v)) * c1 * phi
             * 0.5 / (t * c_p) * (-s - q) / dh + m0)
-    mavg = jnp.where(downward, m0 * _LES_LENGTH * _LES_LENGTH,
-                     fmax_gf10(_ACTIVE_FLUX_MIN, mavg * _LES_LENGTH * _LES_LENGTH))
+    mavg = if_(upward, larger(_ACTIVE_FLUX_MIN, mavg * _LES_LENGTH * _LES_LENGTH),
+               m0 * _LES_LENGTH * _LES_LENGTH)
     mavg = kinds(mavg, mavg1)
     scale = mavg / gam_1
 
-    # expected births and deaths, and the draws (:211-286, :317-330; T5, T6, T7)
+    # expected births and deaths (:211-286; T5, T6)
     share = kinds(active, 1.0 - active)
     birth_rate = share * (mfb * area) / (_pow(scale, b1) * alpha * gam_b1)
     birth_mean = jnp.where(shallow, birth_rate * dt, 0.0)
-    alive = (number > eps) & (flux > 0.0)
-    clouds = number * area
-    m = jnp.where(alive, flux * area * gam_b / fmax_gf10(clouds * gam_b1, _RATE_MIN), 0.0)
-    rate = fmin_gf10(clouds / fmax_gf10(_pow(m, beta) * alpha * gam_b, _RATE_MIN), clouds / dt)
-    death_mean = jnp.where(alive, rate, 0.0) * dt
-    births = icon_poisson(birth_mean, pick(_K_BIRTHS))
-    deaths = icon_poisson(death_mean, pick(_K_DEATHS))
+    births = icon_poisson(birth_mean, pick(_K_BIRTHS), w)               # :317-330; T7
 
-    # spin-up (:362-388; T8); idx: numbers of u that are used up
+    def dying(number, flux):
+        """Weibull scale of the dying clouds and expected deaths."""
+        clouds = number * area
+        alive = and_(step_up(number > eps, number - eps, rdxy),
+                     step_up(flux > 0.0, flux, number * mavg1))
+        m = flux * area * gam_b / larger(clouds * gam_b1, _RATE_MIN)
+        life = _pow(jnp.where(nonzero(alive), m, 1.0), beta) * alpha * gam_b
+        rate = clouds / larger(life, _RATE_MIN)
+        mean = (fmin_gf10(rate, clouds / dt) * dt if w_limit == 0 else
+                min_rel(rate * dt, clouds, w_limit))                    # dt = 0 stays finite
+        return if_(alive, m, 0.0), if_(alive, mean, 0.0)
+
+    def updated(number, flux, births, deaths, mf_die):
+        """The new state (:463-487, :569-592; T11, T12); gfortran's MAX(x, 0) keeps -0.0, and so
+        does subtracting no deaths where there are no births."""
+        number = number + jnp.where(shallow, _float(births - deaths), -_float(deaths)) * rdxy
+        number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
+        flux = sw.pos(fmax_gf10(0.0, flux), flux, mavg1 * rdxy)
+        left = step_up(~(number <= eps), number - eps, rdxy)
+        return number, if_(left, flux, 0.0), if_(left, mf_die, mf_die + flux)
+
+    def first_clouds(empty):
+        """Clouds of a spin-up (:376-380; T8)."""
+        return icon_poisson(jnp.where(empty, share * mfb / mavg * area, 0.0), pick(_K_SPINUP), w)
+
+    # counts, spin-up (:362-388), cap, flux of each cloud, new state.  idx: numbers of u used up
+    log_u = _log(1.0 - u)
     idx = jnp.full(cells, float(_K_SPINUP[0]))
-    if spinup:
-        empty = shallow & (number[0] + number[1] == 0.0)
-        first = icon_poisson(jnp.where(empty, share * mfb / mavg * area, 0.0), pick(_K_SPINUP))
-        flux = jnp.where(empty, first * mavg * rdxy, flux)
-        number = jnp.where(empty, _float(first) * rdxy, number)
-        # an undefined count of the first clouds makes the cell NaN, as one of the four others does
-        idx = jnp.where(empty, jnp.where(jnp.isnan(first).any(0), jnp.nan, idx + 1.0), idx)
+    if w == 0:
+        m, death_mean = dying(number, flux)
+        deaths = icon_poisson(death_mean, pick(_K_DEATHS), w)
+        if spinup:
+            empty = shallow & (number[0] + number[1] == 0.0)
+            first = first_clouds(empty)
+            flux = jnp.where(empty, first * mavg * rdxy, flux)
+            number = jnp.where(empty, _float(first) * rdxy, number)
+            # an undefined count of the first clouds makes the cell NaN, as one of the others does
+            idx = jnp.where(empty, jnp.where(jnp.isnan(first).any(0), jnp.nan, idx + 1.0), idx)
+        ends = _groups(jnp.stack([births[0], deaths[0], births[1], deaths[1]]), idx, shallow, n_u)
+        births, deaths = (ends[1:] - ends[:-1])[::2], (ends[1:] - ends[:-1])[1::2]
+        flux, mf_new, mf_die = _clouds_in_order(ends, log_u, flux, _pow(scale, k_wei),
+                                                _pow(m, k_wei), kinv, rdxy)
+        number, flux, mf_die = updated(number, flux, births, deaths, mf_die)
+        births, deaths = _float(births), _float(deaths)
+    else:
+        # sums of the clouds' fluxes in units of their Weibull scale
+        total = jnp.cumsum(_pow(-log_u, kinv), axis=-1)
+        total = jnp.concatenate([jnp.zeros_like(total[..., :1]), total], axis=-1)
+        born, weight_b = _whole_neighbours(births, jnp.ceil)            # a whole count has none
 
-    # cap (:395-412, :526-534; T9): the counts can become negative.  Groups in the order of u.
-    n = jnp.stack([births[0], deaths[0], births[1], deaths[1]])
-    total = idx + n.sum(0)
-    # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
-    # into a whole cloud
-    excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
-    cut = jnp.ceil((n + idx * jnp.where(shallow, _CAP_SHARE, _CAP_SHARE_DECAY)) * excess)
-    cut = cut.at[::2].multiply(shallow)                                 # no births to cut elsewhere
-    fits = (cut.max(0) < _INT4_LIMIT) & (total - cut.sum(0) >= -_INT4_LIMIT)          # G6
-    n = jnp.where(total <= n_u, n, jnp.where(fits, n - cut, jnp.nan))   # a NaN spreads to the cell
-    ends = [idx]
-    for group in n:                                                     # G5: ICON reads rn_u(5121)
-        ends.append(jnp.minimum(ends[-1] + group, n_u))
-    ends = jnp.stack(ends)
-    births, deaths = (ends[1:] - ends[:-1])[::2], (ends[1:] - ends[:-1])[1::2]
+        def up_to(k):
+            k = jnp.clip(k, 0.0, n_u).astype(jnp.int32)
+            return jnp.take_along_axis(total, k[..., None], axis=-1)[..., 0]
 
-    # flux of each cloud, summed in ICON's order (:419-459, :541-566; T10)
-    born_power, died_power = _pow(scale, k_wei), _pow(m, k_wei)
+        def step(clouds, per_cloud, first):
+            """ICON's step for the whole numbers of clouds next to ``clouds``, each with the flux
+            ``per_cloud`` [kg/s], and for the whole counts next to the smooth ones: their mean.
+            ``first``: the clouds of a spin-up (none of them dies)."""
+            there, weight_t = _whole_neighbours(clouds, lambda x: jnp.floor(x) + 1.0)
+            number, flux = (_float(there) if first else there) * rdxy, there * per_cloud * rdxy
+            m, death_mean = (jnp.zeros_like(flux),) * 2 if first else dying(number, flux)
+            dead, weight_d = _whole_neighbours(icon_poisson(death_mean, pick(_K_DEATHS), w),
+                                               jnp.ceil)
+            # the 64 choices of a neighbour: clouds there, born, dying, for both kinds
+            ta, tp, ba, bp, da, dp = np.array(list(itertools.product((0, 1), repeat=6))).T
+            n = jnp.stack([born[ba, 0], dead[da, ta, 0], born[bp, 1], dead[dp, tp, 1]], axis=1)
+            weight = (weight_t[ta, 0] * weight_t[tp, 1] * weight_b[ba, 0] * weight_b[bp, 1]
+                      * weight_d[da, ta, 0] * weight_d[dp, tp, 1])
+            number_t, flux_t, m_t = (jnp.stack([x[ta, 0], x[tp, 1]], axis=1)
+                                     for x in (number, flux, m))
+            if spinup and not first:                                    # those spin up instead
+                weight = jnp.where(shallow & (number_t.sum(1) == 0.0), 0.0, weight)
 
-    def one_cloud(c, x):
-        f, f_new, f_die = c
-        k, log_u = x
-        inside = (k > ends[:-1]) & (k <= ends[1:])
-        born, died = inside[::2], inside[1::2]
-        cloud = _pow(-(log_u * jnp.where(born, born_power, died_power)), kinv) * rdxy
-        f = jnp.where(born, f + cloud, jnp.where(died, f - cloud, f))
-        f_new = jnp.where(born, f_new + cloud, f_new)
-        return (f, f_new, jnp.where(died, f_die + cloud, f_die)), None
+            def one(n, number, flux, m):
+                ends = _groups(n, idx + first, shallow, n_u)
+                births, deaths = (ends[1:] - ends[:-1])[::2], (ends[1:] - ends[:-1])[1::2]
+                sums = up_to(jnp.maximum(ends[1:], ends[:-1])) - up_to(ends[:-1])
+                mf_new, mf_die = sums[::2] * scale * rdxy, sums[1::2] * m * rdxy
+                new = updated(number, flux + mf_new - mf_die, births, deaths, mf_die)
+                return jnp.stack([*new, _float(births), _float(deaths), mf_new])
 
-    zero = jnp.zeros_like(flux)
-    numbers = (jnp.arange(1.0, n_u + 1.0), jnp.moveaxis(_log(1.0 - u), -1, 0))
-    (flux, mf_new, mf_die), _ = jax.lax.scan(one_cloud, (flux, zero, zero), numbers)
+            mean = (weight[:, None, None] * jax.vmap(one)(n, number_t, flux_t, m_t)).sum(0)
+            return mean, (weight_t * m).sum(0), (weight_t * death_mean).sum(0)
 
-    # new state (:463-487, :569-592; T11, T12); gfortran's MAX(x, 0) keeps -0.0, and so does
-    # subtracting no deaths where there are no births
-    number = number + jnp.where(shallow, _float(births - deaths), -_float(deaths)) * rdxy
-    number, flux = fmax_gf10(0.0, number), fmax_gf10(0.0, flux)
-    gone = number <= eps
-    mf_die = jnp.where(gone, mf_die + flux, mf_die)
-    flux = jnp.where(gone, 0.0, flux)
+        clouds = number * area
+        some = step_up(clouds > 0.0, clouds, 1.0)
+        per_cloud = if_(some, flux, 0.0) * area / jnp.where(clouds > 0.0, clouds, 1.0)
+        mean, m, death_mean = step(clouds, per_cloud, False)
+        if spinup:
+            none = shallow & (jnp.floor(clouds) == 0.0).all(0)
+            none = jnp.where(none, (1.0 - clouds).prod(0), 0.0)
+            mean = mean + none * step(first_clouds(none > 0.0), mavg, True)[0]
+        number, flux, mf_die, births, deaths, mf_new = mean
+
     flux, mf_new, mf_die = (jnp.where(jnp.isnan(number), jnp.nan, x)
                             for x in (flux, mf_new, mf_die))
-    in_cell = (number[0] + number[1]) * area                            # T13
+    in_cell = (number[0] + number[1]) * area                            # T13; none is below 0.1
+    if w == 0:
+        few = step_up(in_cell < _CLOUDS_DIAG_MIN, _CLOUDS_DIAG_MIN - in_cell, 1.0)
+        in_cell = if_(not_(few), in_cell, 0.0)
     out = IconStochShallowOutput(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=flux[0] + flux[1],
-        cell_clouds=jnp.where(in_cell < _CLOUDS_DIAG_MIN, 0.0, in_cell), birth_mean=birth_mean,
-        births=_float(births), deaths=_float(deaths), mass_flux_born=mf_new, mass_flux_died=mf_die,
-        born_scale=jnp.where(shallow, scale, 0.0), died_scale=m, death_mean=death_mean)
+        cell_clouds=in_cell, birth_mean=birth_mean, births=births, deaths=deaths,
+        mass_flux_born=mf_new, mass_flux_died=mf_die, born_scale=jnp.where(shallow, scale, 0.0),
+        died_scale=m, death_mean=death_mean)
     return jax.tree.map(lambda x: x.astype(dtype), out)

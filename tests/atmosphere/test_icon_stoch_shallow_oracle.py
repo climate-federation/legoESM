@@ -22,6 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_stoch_shallow_sde"
 BANK = PV / "banked" / "fixtures"
+HARD = ss.IconStochShallowConfig(**ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT)       # ICON's switches and whole counts
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 
 
@@ -33,9 +34,9 @@ def _compare(*args):
 def test_hard_form_bitwise():
     r = _compare()
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    # 17 scheme cases twice (banked and own random numbers) x 7 arrays, 1 case for GAMMA
+    # 19 scheme cases twice (banked and own random numbers) x 7 arrays, 1 case for GAMMA
     # with a subnormal input: 36 cells of edges, 34 of fluxes
-    assert ("18 cases, 239 arrays compared, 239 BITWISE, 0 differ, 0 wrong; 9 cells outside the range not compared, 70 cells with a subnormal "
+    assert ("20 cases, 267 arrays compared, 267 BITWISE, 0 differ, 0 wrong; 9 cells outside the range not compared, 70 cells with a subnormal "
             "input compared with ICON's result for a zero in its place, 24 cloud fluxes passed through as subnormal numbers\n") in r.stdout, r.stdout[-2000:]
 
 
@@ -64,7 +65,7 @@ def _run(n, **over):
     """``n`` equal shallow cells of 10 km with a few clouds, u = 0.5."""
     kw = dict(mass_flux_bulk=0.05, ktype=2, cell_area=1.0e8, sensible_heat_flux=-20.0, latent_heat_flux=-150.0, temperature=295.0,
               geopotential_base=9.0e3, mse_excess=1.0e4, cloud_number=jnp.full((2, n), 2.0e-7), cloud_mass_flux=jnp.full((2, n), 0.01),
-              u=jnp.full((n, sd.N_STREAMS), 0.5), dt=300.0) | over
+              u=jnp.full((n, sd.N_STREAMS), 0.5), dt=300.0, config=HARD) | over
     return ss.icon_shallow_stoch_sde(**kw)
 
 
@@ -73,9 +74,9 @@ def _with_counts(monkeypatch, counts, n_u=sd.N_STREAMS, ktype=2, first=None, **o
     Weibull shape 1 and u = 0.5: a new cloud brings (log 2) * scale * 1/area."""
     c = np.array(counts, float)
     draws = iter([c[:, ::2].T, c[:, 1::2].T] + ([] if first is None else [np.array(first, float).T]))
-    monkeypatch.setattr(ss, "icon_poisson", lambda mean, u: jnp.asarray(next(draws)))
+    monkeypatch.setattr(ss, "icon_poisson", lambda mean, u, width: jnp.asarray(next(draws)))
     n = len(c)
-    return jax.jit(lambda u: _run(n, u=u, ktype=ktype, config=ss.IconStochShallowConfig(weibull_shape=1.0), **over))(jnp.full((n, n_u), 0.5))
+    return jax.jit(lambda u: _run(n, u=u, ktype=ktype, config=HARD._replace(weibull_shape=1.0), **over))(jnp.full((n, n_u), 0.5))
 
 
 def _icon_cap(counts, n_u, idx=200, share=0.25, ratio=lambda total, n_u: total / n_u):
@@ -214,8 +215,8 @@ def test_undefined_poisson_mean_gives_nan():
 def test_state_type_and_float32_parameters():
     """Computed in float64 whatever the types of the parameters, returned in the type of the state, float64 for integers."""
     ref = _run(2)
-    config = ss.IconStochShallowConfig(*(jnp.float32(x) for x in (0.5, 0.25, 0.5, 2.0 ** -15, 0.125, 0.5, 5.0e4)))
-    exact = ss.IconStochShallowConfig(0.5, 0.25, 0.5, 2.0 ** -15, 0.125, 0.5, 5.0e4)
+    exact = ss.IconStochShallowConfig(0.5, 0.25, 0.5, 2.0 ** -15, 0.125, 0.5, 5.0e4, **ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT)
+    config = exact._replace(**{k: jnp.float32(x) for k, x in exact._asdict().items() if k not in ss.STOCH_SHALLOW_WIDTH_FIELDS})
     a, b = (_run(2, config=c, dt=d) for c, d in ((config, jnp.float32(300.0)), (exact, 300.0)))
     assert all(np.array_equal(x, y) and x.dtype == jnp.float64 for x, y in zip(a, b)) and not np.array_equal(a.mass_flux, ref.mass_flux)
     single = _run(2, cloud_number=jnp.full((2, 2), 2.0e-7, jnp.float32), cloud_mass_flux=jnp.full((2, 2), 0.01, jnp.float32))

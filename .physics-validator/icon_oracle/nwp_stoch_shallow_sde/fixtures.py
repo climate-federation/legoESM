@@ -128,6 +128,39 @@ def fluxes():
     return _call(0.05, 2, lseed, 1.0e8, (12.0, 12.0 * ACT / 1.0e8, 20.0, 20.0 * PAS / 1.0e8), shfl=s, lhfl=q, dh=d)
 
 
+def _join(*calls):
+    """Several calls with the same scalars as one."""
+    kw = {k: np.concatenate([c[k] for c in calls]) if isinstance(v, np.ndarray) else v for k, v in calls[0].items()}
+    assert all(c[k] == v for c in calls for k, v in kw.items() if not isinstance(v, np.ndarray) and k != "kfdia")
+    return kw | {"kfdia": len(kw["mfb"])}
+
+
+def bands():
+    """0.3 and 0.7 of the way into the bands of the port's smooth default (stage C), dt = 1 s, so that its hard limit meets ICON
+    there: parts of clouds below 1, 0.9 and 0.1, small fluxes per cloud, small upward surface fluxes; then 0.3 % on either side of
+    the floor 1e4 kg/s of the active flux (with a negative dh, never passed by ICON) and of "every cloud is due to die"."""
+    one = PAS / AREA2                                                        # kg/m2/s, flux of one mean passive cloud
+    state = _state_table([0.003, 0.007, 0.093, 0.097, 0.3, 0.7, 0.903, 0.907, 1.0], [0.0, 0.003 * one, 0.007 * one, one],
+                         [(0.093, 0.0), (0.0, 0.097), (0.046, 0.047)])
+    s, q = np.array([(-0.3, -150.0), (-0.7, -150.0), (-150.0, -0.3), (-150.0, -0.7), (-0.3, -0.7)]).T
+    few = (5.0, 5.0 * one, 5.0, 5.0 * one)
+    seeds5 = [20261224, 7, 99999999, -1234567, 11]
+    surface = _call(0.05, 2, seeds5, AREA2, few, shfl=s, lhfl=q, dt=1.0)
+    bowen, t, c_pd, l_v = 20.0 / 150.0, 295.0, 1004.64, 2500800.0            # what _call passes; :185-187 solved for dh
+    rise = (bowen / (bowen + 1.0) + t * 0.608 * c_pd / (bowen * l_v + l_v)) * 0.13 * PHI[5] * 0.5 / (t * c_pd) * 170.0
+    floor = _call(0.05, 2, seeds5[:2], AREA2, few, dh=rise / (np.array([0.997, 1.003]) * 1.0e4 / 51200.0 ** 2 - 3.0e-5), dt=1.0)
+    life = np.array([0.997, 1.003, 0.997, 1.003])                            # s, mean lifetime
+    per_cloud = (life / ALPHA) ** (1.0 / BETA) * math.gamma(3.25)            # kg/s
+    due = _call(0.05, [2, 2, 0, 0], seeds5[:4], AREA2, (5.0, 5.0 * per_cloud / AREA2, 5.0, 5.0 * per_cloud / AREA2), dt=1.0)
+    return _join(state, surface, floor, due)
+
+
+def spinup_bands():
+    """Less than one cloud where lspinup is set: ICON does not spin up, the smooth default does so in part."""
+    a, p = np.array([(0.3, 0.0), (0.7, 0.0), (0.0, 0.3), (0.3, 0.7), (1e-3, 0.0)]).T
+    return _call(0.05, 2, [20261224, 7, 99999999, -1234567, 11], AREA2, (a, a * ACT / AREA2, p, p * PAS / AREA2), spinup=1, dt=1.0)
+
+
 def seeds():
     s = [0, 1, -1, 2, BIG, -BIG, 2 ** 24 + 1, -(2 ** 24) - 1, 123456789, 339292006, -339292006, 16807]
     return _call(0.05, 2, s, 4.0e8, (40.0, 40.0 * ACT / 4.0e8, 60.0, 60.0 * PAS / 4.0e8))
@@ -218,7 +251,7 @@ def flushed(kw):
 
 CASES = dict(mixed=mixed, subrange=subrange, other_params=other_params, dt0=dt0, grayzone=grayzone, edges=edges, literal=literal,
              fluxes=fluxes, seeds=seeds, large=large, few_deaths=few_deaths, spinup=spinup,
-             gray_ensemble=gray_ensemble, edges_flushed=lambda: flushed(edges()),
+             gray_ensemble=gray_ensemble, bands=bands, spinup_bands=spinup_bands, edges_flushed=lambda: flushed(edges()),
              fluxes_flushed=lambda: flushed(fluxes()))            # and cap, evolve: run_oracle.py
 SP = dict(literal=("pclmf_a", "pclmf_p", "mfp", "x3d"))      # outputs that must change when .9 becomes a double
 

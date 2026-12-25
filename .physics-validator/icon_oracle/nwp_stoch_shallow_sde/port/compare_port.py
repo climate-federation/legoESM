@@ -1,4 +1,5 @@
-"""JAX port (convection/icon_stoch_shallow.py) vs the banked compiled-ICON fixtures of this directory, fp64, hard form.
+"""JAX port (convection/icon_stoch_shallow.py) vs the banked compiled-ICON fixtures of this directory, fp64, hard form
+(``ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT``: every width 0).
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py FIXTURE_DIR [--only PREFIX] [--mutant NAME] [--no-libm]
@@ -44,33 +45,34 @@ OUT = dict(pclnum_a=("cloud_number", 0), pclmf_a=("cloud_mass_flux", 0), pclnum_
 X3D = (("birth_mean", 1), ("birth_mean", 0), None, None, ("births", 1), ("deaths", 1), ("births", 0), ("deaths", 0), None, ("mass_flux", ...),
        ("mass_flux_born", 1), ("mass_flux_died", 1), ("mass_flux_born", 0), ("mass_flux_died", 0), ("born_scale", 1), ("born_scale", 0),
        ("died_scale", 1), ("died_scale", 0), ("death_mean", 1), ("death_mean", 0))
-# one-site mutants of icon_shallow_stoch_sde, at least one per translation rule: (exact text, replacement, cases that must show it)
+# one-site mutants of FUNCTIONS, at least one per translation rule: (exact text, replacement, cases that must show it)
+FUNCTIONS = ("_groups", "_clouds_in_order", "icon_shallow_stoch_sde")
 MUTANTS = {
     "scale_reciprocal": ("scale = mavg / gam_1", "scale = mavg * (1.0 / gam_1)", "shallow_mixed"),                                      # T1
     "one_cloud_double": ("rdxy * _ONE_CLOUD", "rdxy * 0.9", "shallow_literal"),                                                       # T2
     "deep_always": ("(grayzone & (ktype == _DEEP))", "(ktype == _DEEP)", "shallow_mixed"),                                            # T3
     "bowen_no_minimum": ("s / q + _BOWEN_MIN", "s / q", "shallow_mixed"),                                                             # T4
-    "zero_flux_upward": ("(shfl >= 0.0)", "(shfl > 0.0)", "shallow_fluxes"),                                                          # T4
+    "zero_flux_upward": ("(x >= 0.0)", "(x > 0.0)", "shallow_fluxes"),                                                          # T4
     "buoyancy_order": ("t * (_VAPOUR_BUOYANCY * c_p)", "t * _VAPOUR_BUOYANCY * c_p", "shallow_evolve"),                                # T4
-    "active_flux_floor": ("fmax_gf10(_ACTIVE_FLUX_MIN,", "fmax_gf10(0.5 * _ACTIVE_FLUX_MIN,", "shallow_fluxes"),                        # T4
+    "active_flux_floor": ("larger(_ACTIVE_FLUX_MIN,", "larger(0.5 * _ACTIVE_FLUX_MIN,", "shallow_fluxes"),                        # T4
     "birth_order": ("share * (mfb * area)", "share * mfb * area", "shallow_mixed"),                                                   # T5
-    "death_tie": ("(number > eps)", "(number >= eps)", "shallow_edges"),                                                              # T6
-    "death_without_flux": ("(flux > 0.0)", "(flux >= 0.0)", "shallow_edges"),                                                         # T6
+    "death_tie": ("(number > eps,", "(number >= eps,", "shallow_edges"),                                                              # T6
+    "death_without_flux": ("(flux > 0.0,", "(flux >= 0.0,", "shallow_edges"),                                                         # T6
     "death_limit": ("clouds / dt)", "2.0 * clouds / dt)", "shallow_edges"),                                                        # T6
-    "death_order": ("alpha * gam_b, _RATE_MIN", "(alpha * gam_b), _RATE_MIN", "shallow_other_params"),                                # T6
-    "count_number": ("pick(_K_DEATHS)", "pick(_K_BIRTHS)", "shallow_mixed"),                                                          # T7
+    "death_order": ("beta) * alpha * gam_b\n", "beta) * (alpha * gam_b)\n", "shallow_other_params"),                                # T6
+    "count_number": ("deaths = icon_poisson(death_mean, pick(_K_DEATHS)", "deaths = icon_poisson(death_mean, pick(_K_BIRTHS)", "shallow_mixed"),                                                          # T7
     "spinup_order": ("first * mavg * rdxy", "first * (mavg * rdxy)", "shallow_spinup"),                                               # T8
     "spinup_index": ("jnp.nan, idx + 1.0)", "jnp.nan, idx)", "shallow_spinup"),                                                    # T8
     "cap_offset": ("(n + idx * ", "(n + 1.02 * idx * ", "shallow_cap"),                                                               # T9
     "cap_births_elsewhere": ("cut.at[::2].multiply(shallow)", "cut", "shallow_cap"),                                                  # T9
     "cap_no_negative": ("ends[-1] + group", "ends[-1] + jnp.maximum(group, 0.0)", "shallow_large"),                                   # T9
-    "first_flux": ("jnp.arange(1.0, n_u + 1.0)", "jnp.arange(0.0, n_u)", "shallow_mixed"),                                            # T10
-    "flux_order": ("kinv) * rdxy", "kinv) / area", "shallow_mixed"),                                                                  # T10
+    "first_flux": ("jnp.arange(1.0, log_u.shape[-1] + 1.0)", "jnp.arange(0.0, log_u.shape[-1])", "shallow_mixed"),                                            # T10
+    "flux_order": ("kinv) * rdxy", "kinv) / (1.0 / rdxy)", "shallow_mixed"),                                                                  # T10
     "number_order": ("number + jnp.where(shallow, _float(births - deaths), -_float(deaths)) * rdxy", "number + births * rdxy - deaths * rdxy", "shallow_mixed"),  # T11
     "no_deaths_sign": ("-_float(deaths)", "_float(births - deaths)", "shallow_edges"),                                                # T11
-    "max_zero_sign": ("number, flux = fmax_gf10(0.0, number)", "number, flux = jnp.maximum(0.0, number)", "shallow_edges"),            # T12
+    "max_zero_sign": ("fmax_gf10(0.0, number)", "jnp.maximum(0.0, number)", "shallow_edges"),            # T12
     "number_tie": ("number <= eps", "number < eps", "shallow_edges"),                                                                 # T12
-    "rest_not_counted": ("mf_die + flux, mf_die)", "mf_die, mf_die)", "shallow_mixed"),                                               # T12
+    "rest_not_counted": ("mf_die, mf_die + flux)", "mf_die, mf_die)", "shallow_mixed"),                                               # T12
     "diag_tie": ("in_cell < _CLOUDS_DIAG_MIN", "in_cell <= _CLOUDS_DIAG_MIN", "shallow_edges"),                                         # T13
 }
 
@@ -90,9 +92,10 @@ def glibc_hook(name, nargs=1):
 
 
 def plant(name):
-    """Redefine the scheme with one operation changed."""
+    """Redefine the function that holds the operation, with that one changed."""
     old, new, _ = MUTANTS[name]
-    src = inspect.getsource(ss.icon_shallow_stoch_sde)
+    src = {f: inspect.getsource(getattr(ss, f)) for f in FUNCTIONS}
+    (src,) = (s for s in src.values() if old in s)
     assert src.count(old) == 1, (old, src.count(old))
     exec(compile("from __future__ import annotations\n" + src.replace(old, new), f"<mutant {name}>", "exec"), vars(ss))
 
@@ -177,7 +180,7 @@ def run_case(name, z, params, rep, skipped, twin):
             icon[k][tiny] = t["out_" + k][tiny]
     k_wei, kinv, alpha, beta, *rest = params
     rep.check(f"{name}/kinv", kinv == 1.0 / k_wei)
-    config = ss.IconStochShallowConfig(k_wei, alpha, beta, *rest)
+    config = ss.IconStochShallowConfig(k_wei, alpha, beta, *rest, **ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT)
     own = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(z["in_lseed"])
     for lab, u, fill in (("", banked, False), ("(own u)", own, True)):
         out = scheme(z, config, u, fill)
