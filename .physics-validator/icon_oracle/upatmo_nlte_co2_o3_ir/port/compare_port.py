@@ -45,7 +45,7 @@ MUTANTS = {
     "intp_lin: multiplies before it divides": (_LIN, "y1 + (y1 - y0) * (x - xn[k]) / (xn[k] - xn[k - 1])"),
     "intp_lin: jnp.interp": (_LIN, "jnp.interp(x, xn, yn)"),
     "intp_coeffs: a node counts to the interval above": ("jnp.sum(xn < x)", "jnp.sum(xn <= x)"),
-    "intp_with_coeffs: from the lower node": ("(y1 - y0) * f + y1", "(y1 - y0) * (1.0 + f) + y0"),
+    "intp_with_coeffs: from the lower node": ("(yn[k] - yn[k - 1]) * f + yn[k]", "(yn[k] - yn[k - 1]) * (1.0 + f) + yn[k - 1]"),
     "intp_spl: a node counts to the interval above": ("jnp.sum(x1 < x2)", "jnp.sum(x1 <= x2)"),
     "sign test: differing signs taken as minus": ("negative == 4]", "negative >= 1]"),
     "extra level also for a top at 16.5": ("short = x[-1] < _X_RECURRENCE_END", "short = x[-1] <= _X_RECURRENCE_END"),
@@ -156,8 +156,8 @@ def run(port, name, z, config=None):
     if name in ("nir", "nir_bands"):
         kernel = jax.jit(jax.vmap(functools.partial(port.nlte_nir, config=config)))
         return {"hnir": kernel(*(x[k] for k in ("prmu0", "x", "logco2", "logco2col", "co2x", "co2colx", "hnir")))}
-    kernel = jax.jit(functools.partial(port.icon_nlte_heating, config=config), static_argnames="offline")
-    out = kernel(*(x[k] for k in COLUMNS), sunlit=sunlit_mask(z), offline=bool(z["offline"] == 1))
+    kernel = jax.jit(port.icon_nlte_heating, static_argnames=("offline", "config"))         # compiled once per shape
+    out = kernel(*(x[k] for k in COLUMNS), sunlit=sunlit_mask(z), offline=bool(z["offline"] == 1), config=config)
     return {"phnlte": out.dtdt, "sclrlw": out.lw_factor}
 
 

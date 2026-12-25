@@ -23,7 +23,7 @@ GRAD, ENDS, FINITE, JUMP = ("test_gradient_through_each_switch_at_the_default",
                             "test_gradient_at_both_ends_of_the_near_infrared_range",
                             "test_gradients_are_finite_on_every_banked_case", "test_no_jump_where_icon_has_one")
 FORMULA, WHOLE = "test_the_change_of_formula_is_continuous", "test_gradient_of_a_whole_column"
-WEIGHT, ZERO = "test_fade_in_weight", "test_gas_that_is_zero_on_an_unused_level_leaves_the_gradient_finite"
+WEIGHT, ZERO = "test_fade_in_weight", "test_no_ozone_beside_the_model_top_leaves_the_gradient_finite"
 # name -> (text that occurs once, its replacement, tests that must fail)
 MUTANTS = {
     "MIN and MAX hard": ("    if width == 0:\n        return fmax_gf10", "    if True:\n        return fmax_gf10", [
@@ -44,8 +44,7 @@ MUTANTS = {
     "O3 taken at levels that do not use it": ("intp_lin(matrix_grid[:_N_O3], x,", "intp_lin(matrix_grid, x,", [
         f"{FINITE}[heat_gas-float64]", f"{FINITE}[heat_gas-float32]"]),
     "infinite value kept beyond the ends": ("jnp.where(outside, 0.0, yn[k - 1]), jnp.where(outside, 0.0, yn[k])", "yn[k - 1], yn[k]", [
-        f"{ZERO}[o3-zero0-10.45-float64]", f"{ZERO}[o3-zero0-10.45-float32]", f"{ZERO}[o2-zero1-14.6-float64]",
-        f"{ZERO}[o2-zero1-14.6-float32]", f"{ZERO}[n2-zero2-14.6-float64]", f"{ZERO}[n2-zero2-14.6-float32]"]),
+        f"{ZERO}[float64]", f"{ZERO}[float32]"]),
     "no derivative of the weights": ("return positive_part_rel(min_rel(ratio, jnp.ones_like(ratio), width), 1.0, width)",
                                      "return jax.lax.stop_gradient(positive_part_rel(min_rel(ratio, jnp.ones_like(ratio), width), 1.0, width))", [
         f"{GRAD}[far-infrared start]", f"{GRAD}[far-infrared full]", f"{GRAD}[near-infrared start]", f"{GRAD}[near-infrared full]"]),

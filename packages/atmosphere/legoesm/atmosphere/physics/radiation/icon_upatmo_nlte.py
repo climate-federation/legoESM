@@ -223,16 +223,11 @@ def intp_lin(x, xn, yn, below=None, above=None):
 @functools.partial(jnp.vectorize, signature="(),(n),(n)->()")
 def _intp_lin(x, xn, yn):
     k = jnp.clip(jnp.sum(xn <= x), 1, xn.size - 1)              # first node above x
-    y0, y1 = _interval(x, xn, yn, k)
+    # beyond the ends y is not used, but an infinite node (logarithm of a gas that is 0) would make its derivative NaN
+    outside = (x <= xn[0]) | (x >= xn[-1])
+    y0, y1 = jnp.where(outside, 0.0, yn[k - 1]), jnp.where(outside, 0.0, yn[k])
     y = y1 + (y1 - y0) / (xn[k] - xn[k - 1]) * (x - xn[k])
     return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
-
-
-def _interval(x, xn, yn, k):
-    """Values at the nodes k-1 and k; 0 at and beyond the ends, where the result does not use them: an infinite one
-    (logarithm of a gas that is 0) would make the derivative NaN."""
-    outside = (x <= xn[0]) | (x >= xn[-1])
-    return jnp.where(outside, 0.0, yn[k - 1]), jnp.where(outside, 0.0, yn[k])
 
 
 @functools.partial(jnp.vectorize, signature="(),(n)->(),()")
@@ -247,8 +242,7 @@ def intp_coeffs(x, xn):
 @functools.partial(jnp.vectorize, signature="(),(n),(n),(),()->()")
 def intp_with_coeffs(x, xn, yn, f, k):
     """Linear interpolation with the factor and the index from :func:`intp_coeffs`, constant beyond the ends."""
-    y0, y1 = _interval(x, xn, yn, k)
-    y = (y1 - y0) * f + y1
+    y = (yn[k] - yn[k - 1]) * f + yn[k]
     return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
 
 

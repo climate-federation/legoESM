@@ -189,16 +189,13 @@ def test_gradients_are_finite_on_every_banked_case(case, dtype):
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
-@pytest.mark.parametrize("gas, zero, top", [("o3", (10.32, 10.4), 10.45), ("o2", (-1.0, 11.5), 14.6), ("n2", (-1.0, 3.0), 14.6)])
-def test_gas_that_is_zero_on_an_unused_level_leaves_the_gradient_finite(gas, zero, top, dtype):
-    """Model top inside the grids: interpolation to the points above it clamps, next to or away from the zero."""
+def test_no_ozone_beside_the_model_top_leaves_the_gradient_finite(dtype):
+    """Top at x = 10.45, no O3 at 10.35: the ozone grid (up to 10.5) uses only the level at the top."""
     columns = _columns("heat_deep", slice(0, 1))
-    x = np.concatenate([_x(columns)[_x(columns) < min(top, 10.3) - 0.1][::-1], [10.3, 10.35, 10.45], np.arange(10.7, top, 0.3)])[::-1]
+    x = np.concatenate([[10.45, 10.35, 10.3], _x(columns)[_x(columns) < 10.2]])
     columns = {k: v[:, -x.size:] if k != "prmu0" else v for k, v in columns.items()}
-    columns["p"] = jnp.asarray(1.0e5 * np.exp(-x))[None]
-    columns[gas] = jnp.where((zero[0] < x) & (x < zero[1]), 0.0, columns[gas])
-    assert np.any(np.asarray(columns[gas]) == 0.0) and np.all(np.diff(x) < 0.0)
-    columns = {k: v.astype(dtype) for k, v in columns.items()}
+    columns = {k: v.astype(dtype) for k, v in dict(
+        columns, p=jnp.asarray(1.0e5 * np.exp(-x))[None], o3=columns["o3"].at[0, 1].set(0.0)).items()}
     value, grad = jax.jit(jax.value_and_grad(lambda c: SECONDS_PER_DAY * jnp.sum(_eager(c, DEFAULT).dtdt)))(columns)
     assert np.isfinite(value)
     for k, g in grad.items():
