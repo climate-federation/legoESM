@@ -245,7 +245,7 @@ SWITCHES = {
     "parts of a cloud": ("count_width", "flux_a", dict(clouds_a=0.4, flux_a=0.5)),
     "first clouds": ("count_width", "clouds_a", dict(clouds_a=0.0, clouds_p=0.0, flux_a=0.0, flux_p=0.0, spinup=True)),
     "spin-up in part": ("count_width", "clouds_p", dict(clouds_a=0.4, clouds_p=0.3, flux_a=0.5, flux_p=0.3, spinup=True)),
-    "cap": ("count_width", "flux_a", dict(area=1.0e9, clouds_a=200.4, clouds_p=300.4, flux_a=210.0, flux_p=100.0)),
+    "cap": ("count_width", "flux_p", dict(area=1.0e9, clouds_a=200.4, clouds_p=300.4, flux_a=210.0, flux_p=100.0)),
     "sensible heat flux upward": ("comparison_rel_width", "born_scale_a", dict(shfl=-0.4)),
     "latent heat flux upward": ("comparison_rel_width", "born_scale_a", dict(lhfl=-0.4)),
     "clouds without flux": ("comparison_rel_width", "death_mean_a", dict(flux_a=3.4 * 0.00004)),
@@ -265,7 +265,7 @@ SWITCHES_WHOLE = {
 
 def _numbers(cell):
     """U with the six numbers that decide a count put into a smooth step of that count: 0.2 of its width before ICON's jump from the whole
-    number below the mean to the next one (deaths: with the whole numbers of clouds below those of the cell)."""
+    number below the mean to the next one (deaths: with the whole numbers of clouds below those of the cell).  Not for means below 0.1."""
     area, clouds = cell["area"], np.array([cell["clouds_a"], cell["clouds_p"]])
     per_cloud = np.array([cell["flux_a"], cell["flux_p"]]) * PASSIVE / area / np.maximum(clouds, 1e-300)
     o = _run(np.floor(clouds), np.floor(clouds) * per_cloud, u=U[:N_U], bulk=cell["bulk"], area=area, dt=cell["dt"], config=HARD, sensible_heat_flux=cell["shfl"],
@@ -275,7 +275,7 @@ def _numbers(cell):
     u = np.array(U[:N_U])
     for ks, means in ((ss._K_BIRTHS, o.birth_mean), (ss._K_DEATHS, o.death_mean), (ss._K_SPINUP, first)):
         for k, mean in zip(ks, np.asarray(means), strict=True):
-            if mean > 0.0:
+            if mean > 0.1:                                      # else the step is so narrow that round-off spoils the difference
                 n = int(mean)
                 p = [math.exp(j * math.log(mean) - mean - math.lgamma(j + 1.0)) for j in range(n + 2)]
                 u[k - 1] = math.fsum(p[:-1]) - 0.2 * DEFAULT.count_width * min(p[-2:])
