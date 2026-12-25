@@ -65,6 +65,43 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_, or_
+from legoesm.core.smooth import validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP (release-2026.10 mo_stoch_pattern_generator) spectral stochastic pattern generator: smooth random maps with "
+        "prescribed length scale, time scale and variance, first-order autoregressive in time, for perturbed physics."
+    ),
+    "inputs": {
+        "uniforms": "1 (float32 random numbers in [0, 1))", "lat": "rad", "lon": "rad", "dtime": "s", "box": "rad",
+        "length_scale_m": "m", "time_scale_s": "s", "variance": "1",
+    },
+    "outputs": {"pattern": "1 (map; ICON's users multiply by 1 + pattern, cut at +-0.5)", "carry.real, carry.imag": "1"},
+    "sign_convention": "A multiplier's deviation from 1: positive strengthens the perturbed tendency. No flux, no tendency, no budget here.",
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_stoch_pattern_generator.f90, mo_math_legendre.f90 (SHTOOLS PlmON); Palmer et al. "
+        "(2009) eqs. 17-19; Berner et al. (2015) eq. A4; Box and Muller (1958); Holmes and Featherstone (2002)"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_stoch_pattern_oracle.py: bitwise vs the compiled oracle at the hard limit (gfortran 10.2 -O0; glibc "
+        "exp/log/sin/cos, XLA ISA SSE4_2, algsimp off); the sum of the squared coefficients is proportional to the variance.  "
+        "test_icon_stoch_pattern_smooth.py: RULE 5 stored gaps; check_grads."
+    ),
+}
+
+__param_spec__ = {
+    "IconStochPatternConfig": {
+        "scheme_key": "atm.stochastic.IconStochPatternConfig",
+        "params": {},                 # the scales are tuples, one entry per scale, which this spec does not cover (vote C9)
+        "excluded": {
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "uniform_floor": "numerics: smallest uniform random number, 0 = ICON",
+        },
+    },
+}
 
 _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc's exp / log / sin / cos (single and double)
 _log = jnp.log
@@ -97,6 +134,12 @@ class IconStochPatternConfig(NamedTuple):
     variance: tuple = (1.0,)                     # spg_variance [-]
     n_modes: tuple = (50,)                       # spg_spec_modes: width of the band; 0: up to wave number 250
     fourier: bool = True                         # spg_fourier_modes: used in a limited area only
+    # --- not in ICON; 0 = ICON (ICON_STOCH_PATTERN_HARD_LIMIT) ---
+    comparison_rel_width: float = 0.01           # Fourier modes left out: C1 step over this fraction of the mode's modulus
+    uniform_floor: float = 2.0**-24              # smallest first uniform of a pair, the smallest non-zero one of ICON's generator
+
+
+ICON_STOCH_PATTERN_HARD_LIMIT = {"comparison_rel_width": 0.0, "uniform_floor": 0.0}   # config._replace(**this): ICON
 
 
 class IconStochPatternSetup(NamedTuple):
@@ -111,6 +154,8 @@ class IconStochPatternSetup(NamedTuple):
     nlen: tuple
     reference_length_m: float     # dlength
     box: tuple | None             # Fourier [rad]: southern and western limit (ICON's lat_ctr, lon_ctr), lat_len, lon_len
+    comparison_rel_width: float
+    uniform_floor: float
 
 
 class IconStochPatternSpectrum(NamedTuple):
@@ -206,6 +251,12 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         raise ValueError(f"n_patterns must be 1 to {_MAX_SCALES}, got {config.n_patterns}")
     if any(len(x) > _MAX_SCALES for x in lists):
         raise ValueError(f"at most {_MAX_SCALES} scales")
+    width, floor = config.comparison_rel_width, config.uniform_floor
+    validate_smoothing_width("IconStochPatternConfig.comparison_rel_width", width)
+    if width > 1.0:                                     # no mode would have its full weight
+        raise ValueError(f"IconStochPatternConfig.comparison_rel_width must be <= 1, got {width!r}")
+    if not (floor == 0 or np.finfo(np.float32).tiny <= np.float32(floor) < 1.0):
+        raise ValueError(f"IconStochPatternConfig.uniform_floor must be 0 or a float32 number below 1, got {floor!r}")
     dtime = float(dtime)                                # Python numbers: ICON works in double here
     length, time, variance = ([float(v) for v in x] + [0.0] * (_MAX_SCALES - len(x)) for x in lists[:3])
     n_modes = [operator.index(v) for v in config.n_modes] + [0] * (_MAX_SCALES - len(config.n_modes))
@@ -246,7 +297,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         nend.append(last)
         nlen.append(length)
     return IconStochPatternSetup(fourier, config.n_patterns, dtime, nstep, tuple(nstart), tuple(nend), tuple(nlen),
-                                 reference_length_m, box)
+                                 reference_length_m, box, float(width), float(floor))
 
 
 def icon_stoch_pattern_draws(setup):
@@ -272,8 +323,9 @@ def icon_stoch_pattern_spectrum(setup, config):
     return IconStochPatternSpectrum(*map(jnp.concatenate, (phis, amplitudes, firsts)))
 
 
-def icon_box_muller(uniforms):
-    """Normals from uniforms, pairs of neighbours along the last axis (``random_normal_bm``, :569-583)."""
+def icon_box_muller(uniforms, floor):
+    """Normals from uniforms, pairs of neighbours along the last axis (``random_normal_bm``, :569-583).  The first
+    number of a pair is raised to ``floor``; 0 is ICON, where a 0 gives infinite or NaN normals."""
     dtype = getattr(uniforms, "dtype", type(uniforms))
     if dtype != np.float32:                             # rounding a double could give 1, which ICON's stream excludes
         raise ValueError(f"the uniforms must be a float32 array, got {dtype}")
@@ -281,6 +333,8 @@ def icon_box_muller(uniforms):
     if uniforms.shape[-1] % 2:
         raise ValueError(f"Box-Muller needs an even number of uniforms, got {uniforms.shape[-1]}")
     first, second = uniforms[..., 0::2], uniforms[..., 1::2]
+    if floor > 0.0:
+        first = jnp.maximum(first, _sp(floor))            # a random number, not state: no smoothing
     radius, angle = jnp.sqrt(-2 * _log(first)), _PI2 * second
     return jnp.stack([radius * _cos(angle), radius * _sin(angle)], axis=-1).reshape(uniforms.shape)
 
@@ -291,7 +345,7 @@ def _normals(setup, uniforms):
     shape = (setup.n_patterns, icon_stoch_pattern_draws(setup))
     if jnp.shape(uniforms) != shape:
         raise ValueError(f"uniforms must have shape {shape}, got {jnp.shape(uniforms)}")
-    normals = icon_box_muller(uniforms)
+    normals = icon_box_muller(uniforms, setup.uniform_floor)
     real, imag, start = [], [], 0
     for first, last, nlen in _bands(setup):               # slices: a gather here crashes XLA without algsimp
         used = (last - first + 1) ** 2 if setup.fourier else sum(range(first + 1, last + 2))
@@ -404,6 +458,7 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     float; the sum runs over the modes in ICON's order.
     """
     modes = _modes(setup)
+    switches = Switches({"comparison_rel_width": setup.comparison_rel_width})
     pattern = _wp(pattern)
     shape = (setup.n_patterns, *basis.cos_lon.shape[1:])
     if pattern.shape != shape:
@@ -418,7 +473,10 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
         if setup.fourier:
             wave = (real * basis.cos_lon[m] * basis.cos_lat[n]
                     - imag * basis.sin_lon[m] * basis.sin_lat[n])
-            return jnp.where((real > _SKIP_THRESHOLD) | (imag > _SKIP_THRESHOLD), total + _wp(wave), total), None
+            size = jnp.sqrt(real * real + imag * imag + _SKIP_THRESHOLD * _SKIP_THRESHOLD)
+            keep = or_(*(switches.gt("comparison_rel_width", x > _SKIP_THRESHOLD, x - _SKIP_THRESHOLD, size)
+                         for x in (real, imag)))                                                   # :464
+            return if_(keep, total + _wp(wave), total), None
         wave = real * basis.cos_lon[m] - imag * basis.sin_lon[m]
         return total + basis.legendre[icon_plm_index(n, m)] * _wp(wave), None
 

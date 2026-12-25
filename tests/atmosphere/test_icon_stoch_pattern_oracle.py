@@ -185,14 +185,14 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
     with pytest.raises(ValueError, match="uniforms must have shape"):
         sp.icon_stoch_pattern_init(setup, spectrum, jnp.zeros((1, 10)))
     with pytest.raises(ValueError, match="even number"):
-        sp.icon_box_muller(jnp.full(3, 0.5, jnp.float32))
+        sp.icon_box_muller(jnp.full(3, 0.5, jnp.float32), 0.0)
     for doubles in (jnp.full(4, 0.5), np.full(4, 0.5), [0.5, 0.5]):
         with pytest.raises(ValueError, match="must be a float32 array"):
-            sp.icon_box_muller(doubles)
+            sp.icon_box_muller(doubles, 0.0)
     jax.config.update("jax_enable_x64", False)                                   # jnp.asarray would round silently
     try:
         with pytest.raises(ValueError, match="must be a float32 array"):
-            sp.icon_box_muller(np.full(4, np.nextafter(1.0, 0.0)))
+            sp.icon_box_muller(np.full(4, np.nextafter(1.0, 0.0)), 0.0)
     finally:
         jax.config.update("jax_enable_x64", True)
     with pytest.raises(ValueError, match="must lie in"):

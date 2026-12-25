@@ -44,8 +44,7 @@ MUTANTS = {
     "packing_halves": ("_normals", "return jnp.concatenate(real, axis=1), jnp.concatenate(imag, axis=1)",
                        "return jnp.concatenate(imag, axis=1), jnp.concatenate(real, axis=1)"),
     "packing_length": ("_normals", "normals[:, start + nlen:start + nlen + used]", "normals[:, start + used:start + 2 * used]"),
-    "skip_abs": ("icon_stoch_pattern_synthesis", "(real > _SKIP_THRESHOLD) | (imag > _SKIP_THRESHOLD)",
-                 "(abs(real) > _SKIP_THRESHOLD) | (abs(imag) > _SKIP_THRESHOLD)"),
+    "skip_abs": ("icon_stoch_pattern_synthesis", "x > _SKIP_THRESHOLD, x -", "abs(x) > _SKIP_THRESHOLD, x -"),
     "plm_index": ("icon_stoch_pattern_synthesis", "icon_plm_index(n, m)", "(icon_plm_index(n, m) + 1)"),
     "plmon_factor": ("icon_plmon", "/ sqr[n + m] / sqr[n - m]\n            f2", "/ (sqr[n + m] * sqr[n - m])\n            f2"),
 }
@@ -125,16 +124,18 @@ def flushed(directory, case, key, value):
         return out.view(value.dtype).reshape(value.shape), z[f"{key}_index"].size
 
 
-def config_of(z):
+def config_of(z, **widths):
+    """The namelist of a fixture, at ICON's hard limit unless ``widths`` says otherwise."""
     return sp.IconStochPatternConfig(
         n_patterns=int(z["set_npat"]), length_scale_m=tuple(z["in_plength"].tolist()),
         time_scale_s=tuple(z["in_ptime"].tolist()), variance=tuple(z["in_pvar"].tolist()),
-        n_modes=tuple(z["in_pmodes"].tolist()), fourier=bool(z["set_plam"]))
+        n_modes=tuple(z["in_pmodes"].tolist()), fourier=bool(z["set_plam"]),
+        **{**sp.ICON_STOCH_PATTERN_HARD_LIMIT, **widths})
 
 
-def run_sequence(name, z, bank, rep):
+def run_sequence(name, z, bank, rep, **widths):
     """``bank(key)``: the banked array in the processor mode of the comparison."""
-    dtime, config = float(z["in_dtime"]), config_of(z)
+    dtime, config = float(z["in_dtime"]), config_of(z, **widths)
     box = tuple(z["in_box"].tolist()) if "in_box" in z.files else None
     setup = sp.icon_stoch_pattern_setup(config, dtime, limited_area=bool(z["set_limited_area"]), box=box)
     n_scales = len(setup.nstart)
@@ -189,9 +190,9 @@ def run_sequence(name, z, bank, rep):
 
 
 def run_box_muller(name, z, rep):
-    rep.array(f"{name}/normals", z["out_normals"], jax.jit(sp.icon_box_muller)(z["in_uniforms"]), finite=False)
+    rep.array(f"{name}/normals", z["out_normals"], jax.jit(sp.icon_box_muller, static_argnums=1)(z["in_uniforms"], 0.0), finite=False)
     n = z["out_pack_real"].size                          # 2n numbers: n real, then n imaginary parts
-    setup = sp.IconStochPatternSetup(False, 1, 0.0, 1, (10,), (13,), (n,), 0.0, None)        # degrees 10 to 13 have 50 modes
+    setup = sp.IconStochPatternSetup(False, 1, 0.0, 1, (10,), (13,), (n,), 0.0, None, 0.0, 0.0)    # degrees 10 to 13 have 50 modes
     real, imag = sp._normals(setup, z["in_pack_uniforms"][None])
     rep.array(f"{name}/pack_real", z["out_pack_real"], real[0])
     rep.array(f"{name}/pack_imag", z["out_pack_imag"], imag[0])
