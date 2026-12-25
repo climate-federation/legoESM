@@ -274,7 +274,7 @@ Left as they are, and why
 - Wind speed and standard deviation of the embryos (vote E8): ICON's value; at exactly 0 the derivative is 0 (`safe_sqrt_nan`). A corner with a bounded slope, no gap.
 - The point where the first level searched and the one above are both exactly at the threshold: 0/0 in the interpolation, in ICON too. The default stays between the two levels and its slope stays below four times their distance per
   band width (`test_echo_top_where_two_neighbours_are_at_the_threshold`). Likewise q = 0 and n = -1e-20 together.
-- Two numbers that are both 0 (votes I1, I2): the bands are relative, so there is none. The larger of a stored 0 and a new value has the slope 1 from 0 on and 0 for a negative new value, which only a slightly negative mass can reach;
+- Two numbers that are both 0 (votes I1, I2): the bands are relative, so there is none. The larger of a stored 0 and a new value has the slope 1 from 0 on and 0 for a negative new value: a slightly negative mass, or an echo top below sea level after one at exactly 0 m;
   between two zeros the derivative goes to the new value (`scale == 0`, vote F2). A hail threshold that the namelist sets to 0 is a hard test that only negative values fail; ICON's three defaults are positive.
 - Comparisons on the state that change neither value nor slope (vote I3). They choose between two expressions that agree there, or keep an arm finite that is not used:
 
@@ -472,7 +472,7 @@ Vote I, 2026-12-24, on what round D1 brought up (`D/voteI_*`; codex job 11945439
 
 | # | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| I1 | a stored 0 and a new value: no relative band, a corner that only a negative mass reaches; named in the module, no further absolute width | agree | agree | agree | agreed |
+| I1 | a stored 0 and a new value: no relative band, a corner that a negative new value reaches (asked as "only a slightly negative mass"; round D2: a height below sea level too); named in the module, no further absolute width | agree | agree | agree | agreed |
 | I2 | a hail threshold set to 0 is a hard test; named in the module, no `ValueError` (ICON accepts it) | agree | agree | agree | agreed |
 | I3 | comparisons that change neither value nor slope get no width and are listed above with the test that shows it | agree | agree | `scale == 0` under "not smooth" as well, because it chooses the derivative at the corner; the rest agreed | agreed; `scale == 0` stands under "Two numbers that are both 0", as codex asks |
 | I4 | the gap of one rounding error (3.6e-12 Pa) stays in the table; measured under fixed XLA flags | agree | agree | agree | agreed |
@@ -566,7 +566,16 @@ Round D1, commit d6d212add2, the whole branch (codex job 11945105, `D/D1_codex.o
 | GLM hard form 1: an input array that the port ignored would go unnoticed if it were constant | refuted: no input array of the bank is constant, except in the two constructed files `tcond_literal` and `echo_ties` (all 28 files read, `numpy.ptp` per array and per tracer); for its example, `acdnc`, the planted change `aerosol_3d` is caught |
 | GLM hard form 2 to 4 (NIT): `--native` runs under jit only and allows 70 times the largest difference; a doubled verdict line would hide the first one; the `params` arrays compare host code | kept: votes C15, D1 and D5 fixed the first; the script prints each line once; the `params` arrays are compared with what compiled ICON reports, not with the port itself |
 
-Round D2 is the review of the settlements; its answers and any later round: `verdicts.txt` in the log directory and the pull request.
+Round D2, commit 6812a846e0, the settlements of D1 (codex job 11945755, `D/D2_codex.out`; GLM `D/D2_glm.answer.txt`): codex SHIP, GLM SHIP.
+
+| finding | settled |
+|---|---|
+| codex (NIT): three sentences of the pull request | corrected there: the reflectivity has a hard limit of its own, "outside the bands" means the hard limit up to the rounding error of vote I4, and 15 of the 152 arrays are computed on the host |
+| codex (NIT): a negative mass is not the only way below a stored 0, a height below sea level is another | true; reworded here (vote I1, "Left as they are") |
+| GLM (NIT): the jump of the mean mass is moved to n + 1e-20 = -abs(q)/x_max, not spread over -w abs(q)/x_max, so its docstring is wrong | refuted: the step is `le(-number, few)` with the band w `few`, `few` = abs(q)/x_max; the "negative number" switches place their fourth point at 1.5 w `few`, where default and hard form are equal (job 11945544: `1.5: 0.000187836`, difference `+0.000e+00`) |
+| GLM (NIT): `lwindeffect` is not listed in `__param_spec__` | not needed: only fields annotated `float` belong there (`tests/test_param_specs.py`); it is a bool |
+
+Round D3 reads this record; its answers: `verdicts.txt` in the log directory and the pull request.
 
 ## HANDOFF
 
