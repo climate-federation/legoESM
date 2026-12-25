@@ -1,0 +1,169 @@
+# ICON stochastic shallow convection closure (cloud ensemble, SDE form): ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `nwp_stoch_shallow_sde`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0, `src/atm_phy_schemes/mo_stoch_sde.f90` (1053 lines).
+The generator (`cloud_random_numbers.f90`) and the Poisson draw (`poisson_distr`, `mo_random_util.f90`) are ported by the sister unit `nwp_stoch_deep_sde` (branch `feat/icon2-nwp_stoch_deep_sde`).
+
+What it does. The Tiedtke-Bechtold scheme computes one bulk cloud-base mass flux per cell for shallow convection. This closure replaces it with the flux of a random ensemble of clouds, of two kinds: active (buoyant) and
+passive. Four numbers per cell are carried from step to step: the number per m2 and the mass flux per m2 of each kind. In a step
+- the mean flux per active cloud, `mavg2`, follows from the surface fluxes, the cloud-base geopotential and the moist static energy excess; passive clouds have 5e4 kg/s;
+- births are Poisson draws: 60 % of bulk flux x area goes to active, 40 % to passive clouds, divided by the flux and life time of the clouds; the flux of each new cloud is a Weibull draw (shape 0.8);
+- deaths are Poisson draws with mean number x dt / life time, where the life time is 0.33 s x (flux per cloud)^0.8; each dying cloud takes a Weibull draw away.
+
+ICON has it off by default (`lstoch_sde = .FALSE.`), switches it off above 20 km grid spacing (`mo_atm_phy_nwp_config.f90:385-396`) and refuses it on GPUs.
+
+Status: stage A done (compiled oracle, fixtures, controls, coverage). No JAX code yet. Nothing in the repository calls or uses these files.
+
+## Scope: the routine table
+
+`docs/icon_port/schemes/nwp_stoch_shallow_sde.json`, one row per routine of the file.
+
+| routine | decision |
+|---|---|
+| `shallow_stoch_sde` (:62) | port |
+| `shallow_stoch_sde_passive` (:637) | not applicable, dead code: its only call (`mo_cumaster.f90:1284-1286`) needs `lpassive`, a PARAMETER that is `.FALSE.` (:510); it would only write diagnostics |
+
+The explicit 5000-cloud scheme (`mo_stoch_explicit`) stays out (scope vote of 2026-12-24). Not routines, hence no rows, and only needed if the scheme is ever wired: the average of temperature, humidity, pressure, wind and surface fluxes over
+neighbouring cells that ICON puts in front of the whole convection scheme (`mo_nwp_conv_interface.f90:405-463`), the seed (:396-401), the moist static energy excess of cells that changed type (`mo_cumaster.f90:1241-1263`) and
+the block that puts the perturbed flux in place of the bulk flux and switches off cells where it is zero (:1446-1462).
+
+Repository search (RULE 4): `git grep -niE "sakrad|machulsk|weibull|shallow_stoch|stoch_sde|minstd|poisson_distr"` over `*.py *.f90 *.json *.md` at 20e33182ee finds no such closure: only the switch `lstoch_sde=False` of
+`convection/_icon_cumastrn.py:191`, the stubs of the Tiedtke-Bechtold oracle, and TKESV (another scheme of an author with the same name). `turbulence/clubb_mf.py` has another Poisson sampler (CAM).
+
+## The oracle
+
+This directory: `stubs.f90` and `replay_rng.f90` (copies of the sister unit's: framework modules without arithmetic; a control, below), `oracle_wrapper.f90` (BIND(C) entries), `fixtures.py` (seeded inputs), `run_oracle.py` (`fixtures`,
+`replay`, `single`, `planted`, `compare`, `coverage`); job file `scripts/cluster/icon_physics/build_run_stoch_shallow_oracle.sbatch`.
+
+gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28. `mo_stoch_sde`, `cloud_random_numbers`, `mo_random_util`, `mo_cuparameters`, `mo_physical_constants`, `mo_granules_phys` and what they need are compiled whole and unmodified.
+The eight parameters are set by ICON's own `sucumf(..., lstoch_sde=.TRUE., ...)`: `k_wei` 0.8, `kinv` 1.25, `alpha_mf` 0.33, `beta_mf` 0.8, `m0` 3e-5, `C1` 0.13, `active_fraction` 0.6, `mavg1` 5e4.
+
+**Random numbers.** The scheme's random input is one array u(cell, k), k = 1 ... 5120, the stream of the cell's seed (element k depends on the seed and k only, shown by the sister unit). u(1) decides the active births, u(50) the active deaths,
+u(100) the passive births, u(150) the passive deaths. One number per cloud follows from u(201) on, in the order active born, active dying, passive born, passive dying. In a spin-up u(200) and u(201) decide the first active and
+passive count and the clouds start at u(202). Numbers may be used twice: a negative count (possible after the cap, T9) moves the start of the next group back.
+The oracle records u from the Fortran generator. The bank holds the numbers the cell reads and -999 for the others; `replay` shows that those are not read.
+
+## Fixtures
+
+`banked/fixtures/*.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (constants; per case the parameters, the outputs that depend on the single-precision literal, the cells that read left-over numbers). 14 scheme cases with 992 cells and one
+case for `GAMMA`, 99 output arrays, @BYTES@ MB banked in total. `out_x3d` holds ICON's 20 extra diagnostics (`luse3d = .TRUE.`, :498-517): passive and active birth mean, passive and active number, passive born, passive dying, active born, active dying, total number,
+total flux, flux of passive born, passive dying, active born, active dying, the scales of the two Weibull distributions, those of the dying passive and active clouds, passive and active death mean. Every call is repeated without them, as ICON makes
+it, and must give the same results. -999 marks undefined output: `mfp` and `clnum` outside the range of cells.
+
+| case (cells) | content |
+|---|---|
+| shallow_mixed (48) | cells of 1 to 20 km, bulk flux 2e-3 to 0.15 kg/m2/s, dt 300 s, types 0 to 3, a quarter without clouds, 15 % with a downward sensible or latent heat flux, seeds from the host's formula |
+| shallow_evolve (480) | 16 cells x 30 steps with the state fed back, types switching, the seed advancing with the clock; stored as 480 independent cells |
+| shallow_edges (118) | area 2^27 m2 so that ties are exact, dt 1 s: 0, -0.0, -0.5, 0.5, 1, 5 clouds, both sides of 0.1 and of the single-precision 0.9; flux 0, -0.0, 5e-324, 1e-30, 0.01, -0.001; for both kinds, shallow and not |
+| shallow_literal (16) | cloud numbers just above the single-precision 0.9 up to the double 0.9 |
+| shallow_fluxes (151) | sensible and latent heat flux from 0, -0.0, 5, -5e-324, -1e-10, -20, -200 W/m2 in all pairs with a finite Bowen ratio; moist static energy excess x g 9.81e-5, 118, 3e4 (in m/s2 J/kg, as `mo_cumaster` passes it), and -50 (never passed by ICON) to reach the floor 1e4 kg/s |
+| shallow_grayzone (24) | `lgrayzone = .TRUE.`: type 1 takes the shallow branch too |
+| shallow_spinup (52) | 21 spin-ups, each behind a cell with the same seed (G4), one of them with capped births; 10 cells where `lspinup` is set but nothing spins up |
+| shallow_large (11), shallow_cap (8) | up to about 1e4 clouds born or dying: logarithmic start of the Poisson table, negative counts; drawn totals that need exactly 5120, 5121, 10240 and 12200 numbers, shallow and not |
+| shallow_few_deaths (8) | capped cells whose last groups are negative, see G3 |
+| shallow_seeds (12), shallow_dt0 (8), shallow_subrange (24), shallow_other_params (32) | special seeds (0, +-1, +-(2^31-1), 2^24+1, ...); dt = 0; only cells 5 to 19 computed; other values of all eight parameters, dt 450 s, cells of 1e9 to 1e10 m2 |
+| gamma (24 arguments) | gfortran's `GAMMA` (glibc `tgamma`) at the arguments the scheme uses, for both parameter sets, and at their neighbours |
+
+## Controls
+
+Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/logs/oracle-@JOB@.out`, commit @SHA@), run against the committed bank, which job @BANKJOB@ made from the same files. Decisive lines:
+
+| control | result |
+|---|---|
+| coverage build | `99/99 output arrays bitwise equal -> BITWISE` |
+| check build: `-fcheck=bounds`, local variables preset to signalling NaN, -99999, `.TRUE.` | `99/99 ... -> BITWISE`: no index out of range, and these presets show no result that depends on an unset local variable |
+| every cell alone in its own call, check build | `983 cells called alone: BITWISE except exactly the listed cells`: the 21 spin-ups and the 4 cells of `few_deaths` read numbers left over from the cell before, no other cell does |
+| r8 build: `-fdefault-real-8` | `95/99 output arrays bitwise equal; 4 differ, exactly the declared single-precision set -> SP SET MATCHES`: the fluxes, `mfp` and diagnostics of `shallow_literal` |
+| r8k build: the same flags, `.9_4` on lines 167 and 346 of a copy (`banked/literal_r8k.txt`) | `99/99 ... -> BITWISE`: that literal explains every difference the fixtures can show |
+| replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked numbers, NaN for those marked as never read | `98/98 output arrays bitwise equal -> BITWISE` over the 14 scheme cases: the scheme sees the generator only through these numbers |
+| planted failures | `the bitwise comparison rejects oracle vs r8`; halving one uniform (each of the four decision numbers, the first of each group of clouds, the last one) changes that cell only; with a negative number of active births the first death reads the number before u(201); halving u(201) of a spin-up cell changes nothing, halving it in the cell before changes both |
+| guard | the harness refuses to bank a cell that reads left-over numbers behind a cell with another seed or with too few numbers, and any index outside 1 to 5120 |
+| cap | the counts after the cap agree in every cell with the formula of :405-412, :529-534 recomputed in Python from the counts ICON's Poisson routine draws |
+| time sequence | `30 steps one after another vs all cells in one call: BITWISE` |
+| cloud fluxes | the 1825 born active clouds of `shallow_large` have 1.02 times the mean of their distribution (no acceptance limit; one standard deviation of the mean is 0.03) |
+
+A normal run also requires the committed bank: fixtures bitwise, the four listings byte for byte, and the manifest (ICON files, harness files, flags, oracle library, list of fixtures). `FIRST_BANK=1` makes a new bank and ends with
+`ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any edit of a harness file therefore needs a new bank.
+
+## Guards: where the port may be compared, and what ICON does outside
+
+| id | condition | outside it |
+|---|---|---|
+| G1 | every Poisson mean is between -0.95 and 1.07e8, the seed is not -2^31, double precision | see G1 to G3 of the sister unit. The means of this scheme are never negative (births: bulk flux >= 0; deaths: only for a number above 0.9) |
+| G2 | latent and sensible flux give a finite Bowen ratio; excess `dh` and temperature are not 0 | an upward latent flux below about 1e-307 W/m2 with a normal sensible flux gives infinity, then NaN; `dh` = 0 divides by zero. ICON passes `dh` >= 9.80665e-5 to shallow cells (`mo_cumaster.f90:1206, :1261`) |
+| G3 | after the cap, no group of clouds reaches beyond the numbers generated for the cell | **ICON defect**, the same as in the deep scheme. After the cap (:405-412, :529-534) an empty group gets a negative count. ICON then generates fewer numbers than it reads when the last groups are negative; the last ones are left over from the cell before, or are uninitialised memory. It needs at least 4920 clouds born and dying in one cell and step |
+| G4 | no spin-up, or the number u(201) of the cell's own stream stands in memory | **ICON defect, on the ordinary spin-up path.** :376 uses u(200) for the first active count, :378 u(201) for the first passive count, but only u(1) to u(200) have been generated for this cell (:308-313). ICON reads what the cell before left there, or uninitialised memory in the first cell of a block. The same cell behind three different cells starts with 364, 293 and 360 passive clouds (job @JOB@, `spin-up defect`). A spin-up needs `lstoch_spinup` and happens in the first call only |
+| G5 | not: 4973 to 5017 active clouds born (4971 to 5018 in a spin-up) and nothing else drawn | ICON reads rn_u(5121) of 5120 (counts scanned with `index_bound.py`, log directory). Not reachable with ICON's parameters: passive births have at least 1/27 of the active mean |
+| G6 | fewer than about 3e6 clouds of one kind drawn in a cell | the cap computes a 4-byte integer that overflows; see G5 of the sister unit |
+
+G3 and G4 cells are banked only directly behind a cell with the same seed that generated enough numbers. The left-over numbers are then the cell's own stream and the result is defined. A port that takes the complete array u gives that result for every order of cells:
+u(201) of the cell's own stream decides the first passive count.
+
+Source facts that are easy to misread:
+- Surface fluxes are negative when they go into the atmosphere. If either is >= 0 the dependence on them is dropped and `mavg2 = m0*51200^2` = 78643 kg/s.
+- Cells that are not shallow go on losing clouds (:258-286, :543-566), unlike in the deep scheme. After the cap their negative counts add clouds: `number - (negative count)`.
+- The "expected value" `mean_m_a` in ICON's comments is a scale, not a mean: flux per cloud / GAMMA(3.25) x GAMMA(2) with ICON's parameters. Dying clouds take on average 0.44 of the mean flux per cloud.
+- In a spin-up the clouds all get the mean flux (`count * mavg2`), not Weibull draws, and the births of the step are added on top. ICON's comment says "40%/60% passive/active"; the code does that.
+- The spin-up test is `number_a + number_p == 0` on the sum.
+- `clnum` is an absolute number, the four state fields are per m2. `z0`, `pi` and the import of `netcdf` are not used.
+
+## Translation rules (gfortran's expression trees, `-fdump-tree-original`, and the object code)
+
+The trees are in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_shallow_sde/out/oracle_<job>/tree/`; `banked/minmax_sites.txt` and `banked/libm_calls.txt` come from the oracle objects. Products and sums below are evaluated as bracketed.
+b1 = beta_mf + 1; G() = `tgamma`, called at run time with `kinv + 1`, `b1*kinv + 1`, `beta_mf*kinv + 1`: take the values from `banked/fixtures/gamma.npz`, Python's `math.gamma` differs in the last bits.
+
+| id | Fortran | guard | what the compiler evaluates |
+|---|---|---|---|
+| T1 | `lambda1` (:145) | | `mavg1 / G(kinv + 1)` |
+| T2 | `eps = .9*rdxy` (:167, :346) | | `rdxy = 1/area`; `eps = rdxy * 0.8999999761581421`: single-precision literal, the only one that matters (control r8k) |
+| T3 | shallow branch (:172, :351) | | type 2, or type 1 with `lgrayzone` |
+| T4 | Bowen ratio, `mavg2`, `lambda2` (:181-206) | G2 | `B = shfl/lhfl + 1e-13`, 0 if `shfl >= 0 .or. lhfl >= 0`; `mavg2 = ((((((B/(B + 1) + (T*c)/(B*alv + alv))*C1)*phi)*0.5)/(T*cpd))*(-shfl - lhfl))/dh + m0` with the folded constant c = 0.608*1004.64 = 610.8211199999999508, phi = `pgeoh(mbas_con)`; then `(mavg2*51200)*51200` and `max(1e4, mavg2)`; with `>= 0` instead `(m0*51200)*51200`; `lambda2 = mavg2/G(kinv + 1)` |
+| T5 | birth rates (:211-214) | | active `((mfb*area)*af) / ((pow(lambda2, b1)*alpha)*G(b1*kinv + 1))`; passive `((1 - af)*(mfb*area)) / ((pow(lambda1, b1)*alpha)*G(b1*kinv + 1))` |
+| T6 | death rates (:219-286), the same in both branches | | if `number > eps .and. flux > 0`: `m = ((flux*area)*G(beta*kinv + 1)) / max((number*area)*G(b1*kinv + 1), 1e-10)`; `rate = (number*area) / max((pow(m, beta)*alpha)*G(beta*kinv + 1), 1e-10)`; `min(rate, (number*area)/dt)`; else m = 0, rate = 0. dt = 0 gives an infinite limit and mean 0 |
+| T7 | counts (:317-330) | G1 | `poisson_distr(rate*dt, u(k))`, k = 1, 50, 100, 150; rules T4 to T7 of the sister unit |
+| T8 | spin-up (:362-388) | G4 | fluxes `mfb*af`, `(1 - af)*mfb`; numbers `flux_a/mavg2`, `flux_p/mavg1`; `n1 = poisson(number_a*area, u(200))`, `n2 = poisson(number_p*area, u(201))`; fluxes `(n1*mavg2)*rdxy`, `(n2*mavg1)*rdxy`; numbers `n1*rdxy`, `n2*rdxy`; idx = 201 instead of 200 |
+| T9 | cap (:395-412, :526-534) | G3, G5, G6 | `total = idx + counts`; if above 5120: `e = total/5120 - 1`, each count `n - ceil((n + idx*0.25)*e)`, with `idx*0.5` where the cell is not shallow (there are no births there); the sum in single precision (exact); counts can become negative and are used as such |
+| T10 | flux of each cloud (:419-459, :541-566) | | one by one from k = idx + 1 on: `flux = flux +- pow(-(log(1 - u(k))*pow(scale, k_wei)), kinv)*rdxy`, scale `lambda2` (active born), `m_a` (active dying), `lambda1`, `m_p`; the order of the sums matters. The diagnostics `mf_new`, `mf_die` are summed separately from 0 |
+| T11 | numbers (:463, :467, :569, :571) | counts below 2^24 | shallow `number + (born - dying)*rdxy`; otherwise `number - dying*rdxy`; the integer passes through single precision (exact) |
+| T12 | clips (:464-469, :570-574) and removal (:474-487, :579-592) | no NaN | `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays; flux = 0 where `number <= eps` (after `mf_die` has taken it up). All sites: `banked/minmax_sites.txt` |
+| T13 | output (:489-494, :594-599) | | `mfp = flux_a + flux_p`; `clnum = (number_a + number_p)*area`, 0 below 0.1 |
+
+Switches on traced state, for stage C: the sign tests of the surface fluxes, the floor 1e4 of `mavg2`, `number > eps .and. flux > 0`, the two `max(..., 1e-10)`, the limit of the death rate, the counts, the spin-up test, the cap, the clips at 0, the removal
+at `number <= eps`, `clnum < 0.1`. Not traced: the convection type, `lgrayzone`, `lspinup`, the seed, the cloud-base index, the range of cells.
+
+## UNCOVERED
+
+`banked/coverage.txt` (gcov, lines and branches). Every line of `shallow_stoch_sde` runs (232 of 232). The only branch never taken is in the compiler's code for the argument list (:66, an `extra_3d` with a zero stride). Never reached although the line runs:
+- the `1e-10` in the scale m of the dying clouds (:221, :238, :260, :275, :545, :558) is never the larger value: the number is above 0.9 clouds there. Unreachable.
+- `shallow_stoch_sde_passive` is compiled and never called (not applicable).
+- `lspinup` together with `lgrayzone` and type 1 is not in the fixtures.
+
+## Votes
+
+@VOTES@
+
+UNASKED: none known. There is no tolerance in this stage: every comparison is bitwise.
+
+## Review record
+
+@REVIEW@
+
+## HANDOFF
+
+Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts (`push.sh` commits, pushes and moves the job
+tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`.
+
+@STATE@
+
+Next, stage B (hard port). First get the sister unit's generator and Poisson draw: from main, or by `git merge --no-edit origin/feat/icon2-nwp_stoch_deep_sde` (allowed for this scheme by the coordinator; the pull request must then say that it merges
+after that one). Do not port them again, and use the sister unit's differentiable count in stage C. To settle by vote first:
+1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`.
+2. Interface: `u` with shape `[..., 5120]` (or fewer, with a stated largest count), as in the deep port. The bank holds -999 where a number is not read: `log(1 - u)` stays finite there.
+3. G3, G4: with the complete stream the port gives the banked result for every cell. The bank keeps each cell's own u(201), so compare cell by cell, not in ICON's order.
+4. `GAMMA`: constants from `gamma.npz` for ICON's parameters; what happens for other parameters (`shallow_other_params` needs them).
+5. The sums over clouds in the order of k (T10): a scan, not a masked `sum`, for the bitwise form.
+6. `mfp` and `clnum` are defined for every cell; cells outside the range have no counterpart in the port.
+
+OPEN FOR COORDINATOR
+- ICON defect G4: every spin-up draws the first passive count from memory of another cell, so ICON's result depends on the block length and the order of cells. The port cannot reproduce that; it uses the cell's own stream. Worth reporting to the ICON developers.
+- ICON defects G3 and G5: only with thousands of clouds per cell and step, for cells far larger than the 20 km at which ICON switches the scheme off.
+- If the scheme is ever wired: it expects bulk fluxes from profiles averaged over neighbouring cells, four more prognostic fields and the host's switches (`lrestune_off`, `lmflimiter_off`, `lvvcouple`, `lvv_shallow_deep`), see SCOUT.json.

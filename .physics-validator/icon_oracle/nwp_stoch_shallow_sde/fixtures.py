@@ -59,13 +59,13 @@ def weather(rng, n):
                 base=rng.integers(5, 8, n), stretch=rng.uniform(0.8, 1.2, n))
 
 
-def bulk(rng, n, smallest=1.0e6):
-    return 10.0 ** rng.uniform(np.log10(2e-3), np.log10(0.15), n), 10.0 ** rng.uniform(np.log10(smallest), np.log10(4e8), n)
+def bulk(rng, n, cells=(1.0e6, 4.0e8)):                                      # 1 km to 20 km cells
+    return 10.0 ** rng.uniform(np.log10(2e-3), np.log10(0.15), n), 10.0 ** rng.uniform(*np.log10(cells), n)
 
 
-def mixed(n=48, seed=201, ktype=None, smallest=1.0e6, **over):
+def mixed(n=48, seed=201, ktype=None, cells=(1.0e6, 4.0e8), **over):
     rng = np.random.default_rng(seed)
-    mfb, area = bulk(rng, n, smallest)                                      # 1 km (or more) to 20 km cells
+    mfb, area = bulk(rng, n, cells)
     num = np.rint(np.outer((0.6 / ACT, 0.4 / PAS), mfb * area) * rng.uniform(0.3, 2.0, (2, n)))
     num[:, rng.random(n) < 0.25] = 0.0
     mf = num * np.array([[ACT], [PAS]]) * rng.uniform(0.5, 1.5, (2, n)) / area
@@ -79,7 +79,7 @@ def subrange():
 
 
 def other_params():
-    return mixed(n=32, seed=203, smallest=1.0e8, dt=450.0)
+    return mixed(n=32, seed=203, cells=(1.0e9, 1.0e10), dt=450.0)      # large cells: with these parameters few clouds are born
 
 
 def dt0():
@@ -113,7 +113,7 @@ def literal():
 
 
 FLUXES = [0.0, -0.0, 5.0, -5e-324, -1e-10, -20.0, -200.0]
-DH = [9.81e-5, 118.0, 3.0e4]                     # about the smallest value mo_cumaster.f90:1260 can give, a small, a large excess
+DH = [9.81e-5, 118.0, 3.0e4]                     # about the smallest value mo_cumaster.f90:1206, :1261 can give, a small, a large excess
 
 
 def fluxes():
