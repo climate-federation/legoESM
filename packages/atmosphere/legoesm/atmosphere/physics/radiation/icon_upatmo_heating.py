@@ -35,16 +35,18 @@ the two flux functions have no branch on state and are the same in both forms.
   nearly equal numbers at small slant columns ``n2`` and 0/0 at 0.  The default writes the same function without the
   cancellation, with a finite value and derivative at 0.  In float64 the two agree to 8e-13 of a
   column's largest heating from 1.6e12 per cm2 on; at 0.1 per cm2 ICON's sum of continuum and bands has the wrong sign.
-  In float32 ICON's form is off by up to 0.35 % at 1.6e12 per cm2 and meaningless far below.
+  In float32 ICON's form is off by up to 0.35 % at 1.6e12 per cm2 (measured on the bank, RULES.md) and meaningless far below.
 
 The per-column table is ``tests/atmosphere/icon_upatmo_heating_smooth_gaps.json``.
 
 Accuracy of the default against 100-digit arithmetic, at the points of ``test_icon_upatmo_heating_smooth.py`` (O2 columns from 0
 to 1e22 per cm2, the ends and the middle of every band): values within 5e-16 (float64) and 4e-7 (float32) relative.
 Single precision has less range.  Extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a column with
-cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.  FORWARD-mode derivatives with respect to
-cos_zenith are not finite where column_o2 / cos_zenith**2 > 3.4e38, the derivative of the slant column itself: a sun within
-1e-8 of the horizon at 3e22 per cm2 (about 700 Pa); reverse mode is finite there.
+cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.
+
+Derivatives through the slant O2 column are 0 where it is above 1e28 per cm2, in both forms: the derivative of the slant column
+itself with respect to cos_zenith can overflow float32 there and turn forward-mode derivatives into NaN.  The heating of such a
+cell is about 6e-9 K/day in air at 1e28 and less above; its value is not touched.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
@@ -135,6 +137,7 @@ _SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
 _SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
 _SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
 _SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
+_N2_NO_SLOPE = 1.0e28                                  # [1/cm2] above it n2 counts as constant in derivatives (not ICON)
 _PHI_SERIES = 3.0e-3                                   # [-] below it (1 - exp(-x)) / x is its series (not ICON)
 # solar-activity factors f_svar(1:4) on the three parts of the continuum and on the bands (:150-164)
 _SRBC_ACTIVITY = {
@@ -248,7 +251,8 @@ def _computed(sw, cos_zenith, sunlit, nlev, start_level, end_level):
 
 def _phi(x):
     """``(1 - exp(-x)) / x`` for ``x >= 0``, 1 at 0.  The series keeps the digits of the derivative, which the quotient's
-    own derivative loses at small ``x``; both sides of the ``where`` get an argument they are finite for."""
+    own derivative loses at small ``x``; the two meet to rounding (3e-16, slopes 6e-13), and both sides of the ``where`` get an
+    argument they are finite for."""
     small = x < _PHI_SERIES
     s, q = jnp.where(small, x, 0.0), jnp.where(small, 1.0, x)
     return jnp.where(small, 1.0 - s / 2 * (1.0 - s / 3 * (1.0 - s / 4 * (1.0 - s / 5))), -jnp.expm1(-q) / q)
@@ -260,8 +264,8 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
 
     ``pressure`` [ppf] Pa, ``cos_zenith`` [prmu0], ``molar_mass`` [am], ``cp``, ``vmr_o2`` [zo2], ``column_o2`` [tto2].
     ``sunlit`` (boolean, one per column) names the columns to compute; None = those with ``cos_zenith > 0``, with a smooth
-    sunrise (``config.cos_zenith_width``).  Levels
-    ``start_level`` to ``end_level`` (static, 1 = model top, None = last level) are computed, the others are 0."""
+    sunrise (``config.cos_zenith_width``).  Levels ``start_level`` to ``end_level`` (static, 1 = model top, None = last level)
+    are computed, the others are 0."""
     validate_config(config)
     f1, f2, f3, f4 = _SRBC_ACTIVITY[config.solar_activity, config.solar_data]
     c0, c1, c2, c3 = _EFF_CHEBYSHEV
@@ -271,6 +275,7 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
         sw.cgt(pressure > _P_EFF_LOW, pressure, _P_EFF_LOW), c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))     # :181-188
     mu0 = max_rel(cos_zenith, _MU0_MIN, width) if width else fmax_gf10(cos_zenith, _MU0_MIN)
     n2 = column_o2 * (1.0 / mu0)[..., None]                                                # slant column, :174, :191
+    n2 = jnp.where(n2 < _N2_NO_SLOPE, n2, jax.lax.stop_gradient(n2))       # the value is n2; d n2 / d mu0 overflows float32
     s1, s2, s3 = _SRC2_SIGMAS
     src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
     if config.continuum_expm1:                 # the three weights add up to 0: the same sum without the cancellation

@@ -191,12 +191,13 @@ EXACT = dict(srbc=exact_srbc, listed=functools.partial(exact_srbc, sunrise=False
 @pytest.mark.parametrize("dtype, value_tol, slope_tol", [(jnp.float64, 1e-14, 1e-11), (jnp.float32, 1e-6, 1e-3)], ids=["float64", "float32"])
 @pytest.mark.parametrize("point", POINTS)
 def test_values_and_derivatives_against_100_digits(point, dtype, value_tol, slope_tol):
-    """Relative tolerances.  Only the slope with respect to the pressure may also be off by ``value_tol`` of value / pressure: it is
-    0 outside the efficiency's middle piece and nearly 0 where the continuum is extinct."""
+    """Relative tolerances.  Only the slopes with respect to pressure and cos_zenith may also be off by ``value_tol`` of value /
+    argument: they are 0 or nearly 0 outside the efficiency's middle piece, where the continuum is extinct, and where the band of
+    the floor 1e-10 begins."""
     entry, x = POINTS[point]
     value, slopes = exact(EXACT[entry], {k: np.asarray(v, dtype) for k, v in x.items()})
     got, reverse, forward = port(entry, x, dtype)
-    floor = {k: value_tol * abs(value / x[k]) if k == "pressure" and x[k] else 0.0 for k in x}
+    floor = {k: value_tol * abs(value / x[k]) if k in ("pressure", "cos_zenith") and x[k] else 0.0 for k in x}
     worst = {k: max(max(abs(d[k] - s) - floor[k], 0.0) / abs(s) if s else abs(d[k]) for d in (reverse, forward)) for k, s in slopes.items()}
     k = max(worst, key=worst.get)
     print(f"EXACT {np.dtype(dtype).name} {point}: value {abs(got / value - 1.0) if value else abs(got):.1e} slopes {worst[k]:.1e} ({k})")
@@ -215,6 +216,8 @@ def test_icons_form_of_the_continuum_cancels_and_the_default_does_not():
     icon_form, default = (abs(heating(1e12, DEFAULT._replace(continuum_expm1=c), jnp.float32) / true - 1.0) for c in (False, True))
     assert default < 1e-6 < 1e-4 < icon_form
     assert not np.isfinite(heating(0.0, HARD, jnp.float64)) and np.isfinite(heating(0.0, DEFAULT, jnp.float64))
+    icon = next(out["heat"] for label, _, _, out in cp.Bank(BANK).calls("srbc_edges") if label == "norm")
+    assert icon.min() < 0.0                                             # at 0.1 molecules per cm2; test_signs_at_the_default: not here
 
 
 # ------------------------------------------------------------------ derivatives
@@ -255,17 +258,12 @@ def test_vjp_is_finite_in_every_banked_column(call, dtype, smooth):
 
 
 @pytest.mark.parametrize("call", VJP)
-def test_float32_forward_derivatives(call):
-    """One input at a time.  In float32 they are finite where the docstring says so: column / cos_zenith**2, the size of the slant
-    column's own derivative, is a float32 number."""
-    entry, kw, _ = VJP[call]
+def test_float32_values_and_forward_derivatives_are_finite(call):
+    """One input at a time; also where the slant column (up to 1e40 per cm2 in ``srbc_edges``) or its derivative overflows"""
     f, a = cp.kernel(*VJP[call], dtype=np.float32, smooth=sg.DEFAULT)
     directions = {k: jnp.stack([jnp.full_like(v, k == j) for j in a]) for k, v in a.items()}
-    out = np.asarray(jax.jit(jax.vmap(lambda t: jax.jvp(f, (a,), (t,))[1]))(directions))
-    finite = np.isfinite(out).all(axis=0)
-    if entry == "srbc":
-        finite |= kw["tto2"] / np.maximum(kw["prmu0"], 1.0e-10)[:, None] ** 2 > 3.0e38
-    assert finite.all() and out[:, finite].any()
+    for out in jax.jit(jax.vmap(lambda t: jax.jvp(f, (a,), (t,))))(directions):
+        assert np.isfinite(np.asarray(out)).all() and np.asarray(out).any()
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])
