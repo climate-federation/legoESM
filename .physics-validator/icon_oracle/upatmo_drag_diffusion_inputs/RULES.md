@@ -408,6 +408,14 @@ Asked in review round C2, Claude / GLM / codex (job 11944068).
 | S15 `smooth_gaps.py` stops if a gap lies between 1e-13 and 1e-11 (A), or other (B) | A | A | A | A |
 | S16 numbers of the property tests: 0.25 % of the floor to 1e-12; 4/27 of the clip's band to 1e-3 on 4001 changes, bounds to 1e-21 at a humidity of 1e-6; water budget 1e-9 (default) and 1e-14 (ICON's form); 55 km against its neighbours 1 m2/s2 away 1e-6; error of the ramp 1e-9; the derivative in a probe column differs from the hard form's by more than 1e-3; random pattern with seed 0 (A), or other (B) | A | A | A | A |
 
+Asked last, on what was built without a vote, before the stage was closed (codex job 11944908).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| S17 `scheme_key` "atm.icon_upatmo_drag_diffusion.IconUpatmoDragConfig", as the neighbouring module does (A), "atm.turb..." (B), other (C) | A | A | A | A |
+| S18 test choices: widths 0.001, 0.2, 1 against 60 digits; `check_grads` of the vapour update on the bank's 10 s call (with the 256 s step some layers keep exactly nothing, a corner where difference quotients are off by 3e-5); five probe columns; 24 planted faults (A), or other (B) | A | A | A | A |
+| S19 one `kernel()` in `compare_port.py` for the bitwise comparison and the derivative tests (A), or a second builder in the tests (B) | A | A | A | A |
+
 Open question S13, "which branch did we miss, what would let a wrong smooth form pass": both found no other branch in the port. codex: test joins, slopes, other widths and a conserving column inside the band on their own, not only by
 recorded gaps. GLM: independent bounds (0.77 w / 8, 4/27 of the band, 0.25 % of the floor) and both joins of every band. All are in the test file. Both corrected the author on the band of S5: about 1 % of eps on either side, not 0.5 %.
 
@@ -527,4 +535,4 @@ OPEN FOR COORDINATOR:
 - The smooth clip of the vapour update breaks a conservation that ICON has: a conserving tendency that leaves a layer with less than about 2 % of its vapour loses up to 0.6 % of that layer's vapour (voted S3; matters only if somebody wires it).
 - A wiring needs a model top above 75 km, gas profiles, and a deep-atmosphere factor (1 in legoESM).
 
-UNASKED: none (votes A1 to A16, B1 to B20, C1 to C8, S1 to S16).
+UNASKED: none (votes A1 to A16, B1 to B20, C1 to C8, S1 to S19).
