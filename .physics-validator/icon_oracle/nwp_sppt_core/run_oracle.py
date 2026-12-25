@@ -421,6 +421,9 @@ def census(d):
             line.append(f"clip: {int(neg.sum())} of {s.size} values negative before the clip ({int(neg[~ACTIVE].sum())} in columns outside the index range, "
                         f"{int(neg[ACTIVE][:, :k0].sum())} above kstart_moist, {int(neg[..., n:].sum())} in tracers that are not water), {int((s == 0).sum())} exactly zero; "
                         f"{int((a['out_tracer'] < 0).sum())} negative after it")
+        n_low = {k[8:]: int((v.view(np.int64) != a["out_" + k[8:]].view(np.int64))[np.isfinite(v)].sum()) for k, v in a.items() if k.startswith("flushed_")}
+        if n_low:
+            line.append(f"values that change when subnormal numbers count as zero: {n_low}")
         print(f"census {p.stem}: " + "; ".join(line or ["no branch on a value"]))
 
 
