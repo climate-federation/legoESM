@@ -126,7 +126,7 @@ def run(port, name, z):
     """The port's outputs of one case under ICON's names."""
     x = {k: jnp.asarray(v) for k, v in z.items() if v.dtype.kind == "f"}
     if name == "intp_lin":
-        y = np.empty(z["x"].size)
+        y = np.full(z["x"].size, np.nan)
         for b in range(4):                                          # bit 0: below given, bit 1: above given
             r = z["bounds"] == b
             y[r] = jax.jit(port.intp_lin)(x["x"][r], x["xn"][r], x["yn"][r], x["below"][r] if b & 1 else None,

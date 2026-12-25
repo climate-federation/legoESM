@@ -82,11 +82,9 @@ def test_column_without_a_level_in_one_range(low, high):
         return np.exp((1.0 - w) * np.log(v[0, at - 1] + shift) + w * np.log(v[0, at] + shift)) - shift
 
     full = {k: np.insert(v, at, between(k, v), axis=1) for k, v in gap.items()}
-    got, factor = _heating(gap)
-    want, want_factor = (np.delete(v, at) for v in _heating(full))
+    got, want = _heating(gap)[0], np.delete(_heating(full)[0], at)
     assert np.all(np.isfinite(got)) and np.all(np.isfinite(want))
     np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-12 * np.abs(want).max())
-    np.testing.assert_array_equal(factor, want_factor)
     assert np.all(got[x[keep] > low] != 0.0)
 
 

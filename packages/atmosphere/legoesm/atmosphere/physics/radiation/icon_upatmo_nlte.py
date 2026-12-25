@@ -16,7 +16,7 @@ Vertical coordinate x = ln(1000 hPa / p).  :func:`icon_nlte_heating` adds two in
 
 Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glibc's exp and log
 (``port/compare_port.py``); as shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value
-of an array.
+of an array (jaxlib 0.9.1, CPU).
 
 Standalone: no model calls this module.  This is ICON's hard form: as a function of pressure and CO2 the result has a
 kink or a jump at every threshold on x and a kink at every node of the linear interpolations.
@@ -27,7 +27,8 @@ Pressure must increase strictly downward.  Where ICON has no defined result:
   set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.
 * an interpolation whose argument is NaN, which CO2 mixing ratios of 0 lead to (log 0): ICON reads outside an array,
   here the result is NaN.
-* a pressure that is not positive and finite, or does not decrease upward: not checked.
+* a pressure or temperature that is not positive and finite, or a pressure that does not decrease upward: not checked.
+  A NaN pressure gives a long-wave factor of 0, not NaN.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmi
 
 # Arrays of the compiled ICON module, byte for byte (port/extract_tables.py of the records)
 ICON_NLTE_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_upatmo_nlte.npz")
-_CO2_BASES = (150, 360, 540, 720)       # [ppm] the four CO2 amounts of the tables
+_CO2_BASES = (150, 360, 540, 720)       # in the names of the tables [ppm]; the amounts themselves: co2bas [mol/mol]
 
 # --- grids in x, spacing 0.25 (:83-196) ---
 _X_TEMP = 0.25 * np.arange(57)          # 0 to 14: temperatures the matrix formula needs (xmb, xm, xma)

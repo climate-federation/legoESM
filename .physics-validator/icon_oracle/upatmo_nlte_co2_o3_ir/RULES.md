@@ -245,7 +245,8 @@ Module `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_nlt
 compiled module, copied by `port/extract_tables.py`), comparison `port/compare_port.py`, test `tests/atmosphere/test_icon_upatmo_nlte_oracle.py`. Nothing imports the module.
 
 "Bitwise" for the port means: in fp64, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and with glibc's `exp` and `log` in place of XLA's (two hooks in the
-module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; only `heat_probe` has NaN). Under these conditions all 20 cases (75 arrays) are bitwise. The module as shipped, with
+module), every value has ICON's bytes; a NaN counts as equal to a NaN (vote B10; among the results only `heat_probe` has NaN, among the tables the entries ICON leaves unset). Under these conditions all 20 cases are bitwise:
+74 arrays, 37 of them tables and constants the port holds, 37 results of routines. The module as shipped, with
 XLA's own `exp` and `log` and default flags, differs by at most 2.4e-15 of the largest value of an array (`escape`; `heat_*`: 1.8e-15).
 
 Search before building (RULE 4), edit tree at `0a2f213691`: `grep -rnE "def (_?interp|_?lerp|.*interp1|.*linear_interp|.*interp_lin|.*piecewise|.*spline|.*regrid_vert)" packages src --include=*.py`
@@ -258,7 +259,7 @@ Evidence: the case that would show a mistake, and the planted fault (control) it
 
 | rule | port | evidence |
 |---|---|---|
-| N1, N2 | the compiled arrays; `10.57` and `31.725366` as `float(np.float32(.))`; literals with `_wp` or exact in single precision (grids, `co2bas` is in the file, 35.) as they are | `tables`: 38 arrays and numbers; faults: both numbers in double precision |
+| N1, N2 | the compiled arrays; `10.57` and `31.725366` as `float(np.float32(.))`; literals with `_wp` or exact in single precision (grids, `co2bas` is in the file, 35.) as they are | `tables`: 37 arrays and numbers; faults: both numbers in double precision |
 | N3 | signs from `a150` ... `b720` of the file; pairs with one sign: `+-exp(intp_lin(ln))`, the 8 others: spline of the value. The spline is evaluated for all pairs and selected | `set_co2`; fault: differing signs taken as minus |
 | N4 | index table `_OTHER`; the 5 unused pairs masked to 0 and given harmless nodes (their entries are NaN in ICON's arrays) | `set_co2`; fault: clipped one level too high |
 | N5 | one more slot in every column: (16.5, `logco2coltop`) if the top is below 16.5, otherwise a point above the top with the top's value, which changes nothing (slope 0) | `set_co2` with tops at 16.5 and one unit beside it; fault: also for a top at 16.5 |
@@ -274,7 +275,7 @@ Evidence: the case that would show a mistake, and the planted fault (control) it
 | N15 | mask `sunlit`, default cosine > 0 (vote B6). A column that ICON's list names twice would be heated twice there; a mask cannot say that, and ICON's interface never does it (vote B15) | `heat_call_*`; fault: cosine only |
 | N16 | flipped once at entry and exit | all `heat_*` cases |
 | N17 | MIN, MAX of the fade-in weights in the compiled operand order: `MIN(ratio, 1)`, then `MAX(0, .)` | `heat_*`; the NaN behaviour is read off the object code |
-| N18 | ICON's tests "column top at x >= 9.25 / 2" are not in the port (vote B7): below these heights every level is selected as 0, not multiplied to 0 | `heat_tops`: 27 columns with a top below 9.25, 3 below 2; test without CO2 |
+| N18 | ICON's test "column top at x >= 9.25" (:1875) is kept: without it a column that ends lower would divide 0 by its heat capacity, NaN if that is NaN or 0 (codex, check B1). The test "top at x >= 2" (:2009) is not in the port: all levels are outside 2 to 14 there and get 0 | 27 columns of the bank with a top below 9.25, 3 below 2; test of a column that ends below 9.25 with zero CO2, zero or NaN heat capacity; fault: no test on the top |
 
 XLA's CPU compiler (jaxlib 0.9.1) ends with a segmentation fault under the two flags when the matrix sum is written as a loop of gathers over constant index rows (jobs 11942401, 11942442, isolated
 in 11942455 and 11942465); the port gathers once and then sums. With default flags the first form ran too.
@@ -289,15 +290,60 @@ Claude / GLM / codex (first ballot: `scope2/upatmo_nlte_co2_o3_ir/voteB_*`, code
 | B2 tables: the compiled arrays as `.npz` + `.json` in `radiation/data` (A); generated Python (B); literals, derived tables recomputed (C) | A | A | A | A |
 | B3 interface: (ncol, nlev), top first, ICON's units, heating rate and long-wave factor in a NamedTuple; inner routines keep ICON's names, one column, bottom up; temperature on 57 levels as one array (A) | A | A | A | A |
 | B4 no level in one of the two ranges: formula chosen level by level (A); NaN (B) | A | A | A | A |
-| B5 zero CO2: no guard, NaN by the arithmetic (A); a floor (B); codex: C, "propagate NaN explicitly, indexing can silently return an endpoint" | A | A | C | A. Codex's concern does not arise: a NaN argument fails both end tests and the formula gives NaN; tested |
+| B5 zero CO2: no guard, NaN by the arithmetic (A); a floor (B); codex: C, "propagate NaN explicitly, indexing can silently return an endpoint" | A | A | C | A. Codex's concern does not arise: a NaN argument fails both end tests of `intp_lin` and the formula gives NaN; tested |
 | B6 sunlit columns: optional mask that wins over the cosine (A); cosine only (B) | A | A | A | A |
-| B7 ICON's tests on the column top: left out (A); kept as masks (B; codex: "zero multiplication cannot suppress NaNs") | A | A | B | A. The zeros are selected, not multiplied; a column without CO2 that ends below x = 9.25 gives exactly 0 (tested) |
+| B7 ICON's tests on the column top: left out (A); kept as masks (B; codex: "zero multiplication cannot suppress NaNs") | A | A | B | first A; after codex showed a case (check B1, finding 1) the far-infrared test is in the port, as codex voted; the near-infrared one stays out, no such case exists |
 | B8 `below`, `above` of `intp_lin`: ported (A) | A | A | A | A |
 | B9 0-based index from `intp_coeffs`, 0 = not used (A) | A | A | A | A |
 | B10 a NaN equals a NaN in the comparison (A); by bytes (B) | A | A | A | A |
 | B11 one-site faults as controls, each must be noticed; a crash does not count (A). GLM added swapped gases and a shifted temperature grid | A | A | A | A |
 | B12 differences of the module as shipped: printed, tolerance voted in stage C (A) | A | A | A | A |
 | B13 file names (A) | A | A | A | A |
+
+Second ballot, with the check of the code (`reviewB_*`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B14 ICON's `so3(46:) = 0` (:1532) left out, the comparison stops if one of the five coefficients behind it is not 0 (A); keep it (B) | A | A | A | A |
+| B15 a column that a list names twice: refused by the comparison, noted here (A); counts (B) | A | A | A | A |
+| B16 pressure not positive, not finite or not decreasing upward: precondition in the docstring, not checked (A); NaN (B) | A | A | A | A |
+| B17 the module follows the dtype of its inputs, bit for bit is claimed for fp64 only, a single-precision test is left to stage C (A); refuse fp32 (B) | A | A | A | A |
+| B18 `float(np.float32(.))` for the two single-precision literals that are not exact, all other numbers as written (A) | A | A | A | A |
+| B19 test of B4: extra level between its neighbours, column 0 of `heat_deep`, cosine -0.5, agreement to 1e-12 of the largest value (measured 4.8e-16 and 2.9e-16, job 11942487) (A) | A | A | A | A |
+| B20 the comparison with its 22 faults runs with every test run, 70 s (A); marked slow (B) | A | A | A | A |
+
+### Check of the port
+
+Check B1, `e32cb4d2f1`: codex (job 11942642) **FIX**, GLM (`reviewB_glm.out`) **SHIP**.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) a column that ends below x = 9.25 with a NaN or zero heat capacity: ICON 0, the port 0/NaN | true, ICON's test on the column top is in the port, new test |
+| codex 2 (BUG) "zero CO2 gives NaN" says too much: a zero at the upper end alone gives exp(-inf) = 0; the test covers a dark column | true; the docstring now speaks of an interpolation with a NaN argument, the test's name of the far-infrared range |
+| codex 3 (RISK) the test of B4 would accept infinities | both profiles must be finite |
+| codex 4 (RISK) `xm` was counted twice; not every array of the bank's tables is compared | counted once (74, before 75); the comparison's docstring names what the port does not hold |
+| codex 5 (NIT) "every choice of a table interval is a kink": not for the spline; the tables have NaN too | true, corrected |
+| codex 6 (NIT) unit of `flux` | dimensionless, said |
+| GLM 1 (RISK) are the nodes of the pairs i = j 150 to 720 while the mixing ratio is about 1e-4 | no: the nodes are `co2bas` from the file, 1.5e-4 to 7.2e-4 [mol/mol]; `_CO2_BASES` only makes the names of the tables. Comment clearer |
+| GLM 2 (NIT) without `so3(46:) = 0` a negative temperature gives 0 times infinity | a positive temperature is now a stated precondition |
+| GLM 3 (NIT) a NaN pressure gives a long-wave factor of 0, not NaN | true, as the compiled MIN does (read off the object code); said in the docstring |
+| GLM 4 (NIT) `np.empty` in the comparison | filled with NaN |
+| GLM 5 (NIT) `constants.p_ref` could change | the comparison stops then, and it runs with the tests |
+| GLM 6 (NIT) the 2.4e-15 has no version | jaxlib 0.9.1, said |
+| GLM 7 (NIT) in the test of B4 the comparison of the long-wave factor cannot fail | removed |
+
+Rule checks (job 11942521): `test_no_canonical_formula_reimpl[brunt_vaisala_tp_form]` took a local variable `g` of the spline for gravity; renamed.
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main already (brief, section 10). `test_physics_scheme_has_valid_contract` stays red until stage C writes the contract.
+
+### Jobs of stage B
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11942486 | `44b7fc5a2a` | first complete comparison: `RESULT hard port: 20 cases, 75/75 arrays bitwise`; `RESULT mutants: 21/22 noticed; not noticed: ['O3 exponential 0 one level higher']` (see N10) |
+| 11942519, 11942520 | `b27c8f6363` | `5 passed`; `RESULT hard port: 20 cases, 75/75 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15` |
+| 11942690 | `1a468d5873` | after check B1: `8 passed`; `RESULT hard port: 20 cases, 74/74 arrays bitwise`; `RESULT mutants: 22/22 noticed; not noticed: none`; as shipped: largest `escape: h 2.4e-15`, `heat_dark: phnlte 1.8e-15` |
+| 11942691 | `1a468d5873` | faults for the seven tests that run in the test process, each makes the test meant for it fail: no test on the column top (2 failed); NaN if the matrix range has no level (1); recurrence started from another level if its range has none (1); floor of 1e-30 on CO2 (1); one entry of `alo` moved by one unit in the last place (1) |
+| 11942692 | `1a468d5873` | `1 failed, 15209 passed, 4 skipped`: the `exner_potential_temperature` check; the inline-coefficient, constants, private-import and saturation checks pass |
 
 ## OPEN FOR COORDINATOR
 
@@ -308,18 +354,19 @@ Claude / GLM / codex (first ballot: `scope2/upatmo_nlte_co2_o3_ir/voteB_*`, code
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stage A is done**: program last changed at `dec96eaee2` (job 11942314, all gates), 20 cases banked (1.0 MB),
-votes A1 to A9 recorded, checked by codex and GLM. Stage B is next: the hard-form JAX port.
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stages A and B are done**: the bank is from job 11942314 (`dec96eaee2`), the port and its comparison last ran in the last job of the table above.
+Stage C is next: smooth default, gradients, contract, parameter record, JSON flags (STAGES.md).
 
-To rerun the oracle (about 2 minutes): `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit> scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch`; the harness directory of the job tree must hold
-no untracked file. `scope2/upatmo_nlte_co2_o3_ir/submit.sh "<message>" <paths>` commits, pushes, moves the job tree and submits it (`NOJOB=1`: commit and push only).
+To rerun the comparison (about 100 s with the faults): `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python <this directory>/port/compare_port.py
+<this directory>/banked --mutants"`; `--shipped` without the flags prints the differences of the module as it is. The oracle itself: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit>
+scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` (about 2 minutes). `scope2/upatmo_nlte_co2_o3_ir/go.sh "<message>" "<paths>" "<command>" ...` commits, pushes, moves the job tree and submits one job per command.
 
-For stage B:
-- Start with the four interpolation functions, then `nlte_set_co2`, `nlte_matrix`, `nlte_recurrence`, `nlte_escape`, `nlte_nir`, last `nlte_heating`. Each has its own case (`intp_coeffs` and `intp_with_coeffs`
-  share one, with separate outputs `f`, `k` and `y`), so a mismatch in `heat_*` can be narrowed down by routine.
-- `exp` and `log` are the only library functions; bitwise needs glibc's.
-- To be voted: what the port does for the inputs ICON does not handle; how sunlit columns come in (mask from the cosine, or passed); where the tables live in the package (data file or generated module);
-  module name and place (`physics/radiation/`).
-- Units: heat capacity goes in as J/(kg K) and is multiplied by 10000 (erg/(g K)); rates come out in K/s; the CO2 column is in molecules/cm2; molar mass in g/mol.
+For stage C:
+- The switches are listed under "Switches on traced state". In the module they sit in `_column_heating` (regimes, fade-in weights, column top, day/night), `nlte_nir` (2 <= x <= 14), `nlte_set_co2` (extra level when the
+  top crosses 16.5) and in the index picks of the interpolations. The column-top test needs no smoothing: the weight is 0 where it acts.
+- Zero gases (log 0) are for the hard limit only (vote A4): their gradient is not finite.
+- XLA's CPU compiler crashes (exit 139) under the comparison's flags on some loops of gathers and, as other ports found, on eager scatters; see the end of "Audit of the rules". Sums over a gathered array and `lax.scan` compile.
+- Left to stage C by vote: tolerance for the module as shipped (B12), a single-precision test (B17). The scheme's JSON still says "to be ported" in every note.
+- Units: heat capacity goes in as J/(kg K) and is multiplied by 10000 (erg/(g K)); rates come out in K/s, positive = warming; the CO2 column is in molecules/cm2; molar mass in g/mol.
 
 Open votes: none. UNASKED decisions: none.
