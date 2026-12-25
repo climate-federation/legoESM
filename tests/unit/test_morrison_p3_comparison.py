@@ -106,26 +106,38 @@ def _run_both(T, q_v, hydro_morrison, hydro_p3, p_full, p_half, rho, dz, dt=300.
     (260.0, 5e-5),    # cold column with ice
 ])
 def test_total_water_conservation(T_sfc, q_i_val):
-    """Sum of water tendencies (v+c+r+i) must balance precipitation loss."""
+    """No column water source; P3 rime is a subset of total ice."""
     T, q_v, hm, hp, p_full, p_half, rho, dz = _make_column(
         T_sfc=T_sfc, q_c_val=1e-4, q_i_val=q_i_val,
     )
 
-    for label, out in [("morrison", _run_both(T, q_v, hm, hp, p_full, p_half, rho, dz)[0]),
-                       ("p3",       _run_both(T, q_v, hm, hp, p_full, p_half, rho, dz)[1])]:
-        # Include dq_s_dt: Morrison uses it for snow; P3 uses it for q_rim.
+    out_m, out_p = _run_both(T, q_v, hm, hp, p_full, p_half, rho, dz)
+    # Manufactured cloud -> rimed-ice transfer: q_i includes q_rim, so the
+    # equal dq_s_dt diagnostic must not turn this closed transfer into water.
+    rate = jnp.full_like(T, 1e-6)
+    zero = jnp.zeros_like(T)
+    riming = out_p._replace(dq_v_dt=zero, dq_c_dt=-rate, dq_r_dt=zero,
+                           dq_i_dt=rate, dq_s_dt=rate)
+    for label, out in [("morrison", out_m), ("p3", out_p), ("p3-riming", riming)]:
+        # Morrison q_s is separate snow; P3 q_s is rime already in q_i.
         # B_rim (dq_g_dt for P3) is [m³/kg_air/s] — excluded from mass sum.
         # Sum over levels: sedimentation redistributes mass vertically so
         # per-level values can be positive (flux from above); only the
         # column integral must be ≤ 0 (precipitation removes mass).
-        col_sum = (out.dq_v_dt + out.dq_c_dt + out.dq_r_dt
-                   + out.dq_i_dt + out.dq_s_dt)
-        col_integrated = jnp.sum(col_sum, axis=-1)  # sum over levels
+        col_sum = out.dq_v_dt + out.dq_c_dt + out.dq_r_dt + out.dq_i_dt
+        if label == "morrison":
+            col_sum = col_sum + out.dq_s_dt
+        # Uniform pressure thickness here: the level sum is proportional to mass.
+        col_integrated = jnp.sum(col_sum, axis=-1)
         max_source = float(jnp.max(col_integrated))
         assert max_source < 1e-8, (
             f"{label} (T_sfc={T_sfc}): spurious column-integrated water source "
             f"= {max_source:.2e} kg/kg/s"
         )
+        if label == "p3-riming":
+            # The closed transfer must expose a fixed bottom-layer water leak.
+            leaking = col_sum.at[..., -1].add(1e-6)
+            assert float(jnp.min(jnp.sum(leaking, axis=-1))) >= 1e-8
 
 
 # ---------------------------------------------------------------------------
