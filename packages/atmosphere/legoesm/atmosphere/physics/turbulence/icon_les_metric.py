@@ -202,7 +202,7 @@ def _divergence_plus_mean(flux_e, tend_e, grid):
 
 def _horizontal_mean(x, area):
     """``levels_horizontal_mean`` (mo_statistics.f90)."""
-    return jnp.sum(x * area[:, None], axis=0) / jnp.sum(area)
+    return area @ x / jnp.sum(area)
 
 
 # ------------------------------------------------------------------ strain rate
@@ -604,9 +604,9 @@ def les_metric_step(cfg: IconLesMetricConfig, dt, st: LesState, m: LesMetrics, g
         if sampling:
             means[name] = mean * _ALV
     if sampling:
-        for k, x in zip("uv", uv):             # the wind columns restart at half level 1 (:1936, :1944)
-            profiles = profiles.at[0, PROFILES.index(k)].set(0.0).at[1:, PROFILES.index(k)].add(x)
-        for k, x in means.items():
-            profiles = profiles.at[:, PROFILES.index(k)].add(x)
-        out["profiles"] = profiles
+        old = dict(zip(PROFILES, profiles.T))
+        # the wind columns restart at half level 1 (:1936, :1944)
+        new = {k: jnp.concatenate([jnp.zeros_like(x[:1]), old[k][1:] + x]) for k, x in zip("uv", uv)}
+        new.update({k: old[k] + x for k, x in means.items()})
+        out["profiles"] = jnp.stack([new.get(k, old[k]) for k in PROFILES], axis=1)
     return out
