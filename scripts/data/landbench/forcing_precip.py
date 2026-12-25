@@ -66,6 +66,10 @@ def replaced_csv(store) -> pathlib.Path:
     return store.with_name(store.name + ".replaced.csv")
 
 
+def replaced_list(store) -> pd.DataFrame:
+    return pd.read_csv(replaced_csv(store), dtype={"cell": int}, parse_dates=["day"])
+
+
 def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
     """(day, 24, cell) int32 ERA5 rain in UNIT_MM for consecutive UTC days; hour h is the interval h .. h+1."""
     cells = cells if isinstance(cells, slice) else np.atleast_1d(cells)
@@ -206,9 +210,10 @@ def run_mswep(store, year) -> None:
         raise FileExistsError(f"{part}: year already built; to change an input build a new store")
     g, w = zarr.open_group(store), dict(np.load(parts_dir(store) / "weights.npz"))
     days = pd.date_range(max(f"{year}-01-01", PERIOD[0]), min(f"{year}-12-31", MSWEP_LAST))
-    cells, sums, replaced = g["cell_index"][:], np.zeros((2, 12, g["precip"].shape[1])), []
+    cells, sums, replaced, raw_max = g["cell_index"][:], np.zeros((2, 12, g["precip"].shape[1])), [], []
     for m, d in days.groupby(days.month).items():
         q = np.stack([mswep_day(x, w, MSWEP) for x in d])
+        raw_max += q.max(1).tolist()  # for the audit: which days had a spike, whatever became of it
         around = pd.date_range(max(d[0] - pd.Timedelta(days=1), pd.Timestamp(PERIOD[0])), d[-1] + pd.Timedelta(days=1))
         e = era5_units(around).sum(1) * UNIT_MM
         e = e if len(e) == len(d) + 2 else np.vstack([e[:1], e])  # the first day of the record has no previous day
@@ -220,7 +225,7 @@ def run_mswep(store, year) -> None:
         print(f"{year}-{m:02d} {len(d)} days, max {np.where(bad, e, q).max():.1f} mm, {len(k)} cell-days replaced", flush=True)
     pd.DataFrame(replaced, columns=REPLACED).to_csv(parts_dir(store) / f"{year}.replaced.csv", index=False)
     tmp = parts_dir(store) / f"{year}.tmp.npz"
-    np.savez(tmp, mswep=sums[0], era5=sums[1])
+    np.savez(tmp, mswep=sums[0], era5=sums[1], raw_max=raw_max)
     os.replace(tmp, part)
 
 
@@ -232,6 +237,8 @@ def run_ratio(store) -> np.ndarray:
     q, e = (sum(p[k] for p in parts) for k in ("mswep", "era5"))
     r = np.where(e > 0, q / np.where(e > 0, e, 1), 1.0)
     g = zarr.open_group(store)
+    if "ratio" in g:
+        raise FileExistsError(f"{store}: ratio already built; to change an input build a new store")
     x = pd.concat([pd.read_csv(parts_dir(store) / f"{y}.replaced.csv") for y in years], ignore_index=True)
     x.insert(2, "lat", g["lat"][:][x.cell.astype(int)])
     x.insert(3, "lon", g["lon"][:][x.cell.astype(int)])
