@@ -24,6 +24,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
+from legoesm import constants  # noqa: E402
 from legoesm.core.precision import PrecisionPolicy, set_policy  # noqa: E402
 from legoesm.grids.factory import create_regional_grid  # noqa: E402
 from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as oml  # noqa: E402
@@ -162,3 +163,54 @@ def test_step_centred_needs_the_old_velocity():
     _, _, u0, v0, _, _, rot, _, _ = _setup("trapezoidal_step", "energy_conserving", "zonal")
     with pytest.raises(ValueError):
         rot(u0, v0)
+
+
+def _balanced_step(time_scheme, flow):
+    """One step from a flow whose Coriolis force the explicit tendency T cancels exactly; returns the
+    largest velocity change over the largest velocity."""
+    _, _, u0, _, _, hv, rot, _, _ = _setup("forward_backward", "four_point", "zonal")
+    prof = u0[6, 8]                                       # depth profile with zero mean
+    v0 = np.zeros(hv.shape)
+    if flow == "meridional":                              # balanced by an east-west T
+        u0, v0 = np.zeros(u0.shape), prof[None, None, :] * (hv > 0)
+        # the forward half adds dt f avg(v0) to u: that increment is -dt T
+        u_rot = np.asarray(rot(u0, v0)[0])
+        us, vs = u0 - (u_rot - u0), v0
+    else:                                                 # balanced by a north-south T
+        v_rot = np.asarray(rot(u0, v0)[1])
+        us, vs = u0, v0 - (v_rot - v0)
+    _, _, _, _, _, _, step, _, _ = _setup(time_scheme, "four_point", "zonal")
+    old = dict(u_old=jnp.asarray(u0), v_old=jnp.asarray(v0)) if time_scheme == "trapezoidal_step" else {}
+    u1, v1 = step(us, vs, **old)
+    return max(np.abs(np.asarray(u1) - u0).max(), np.abs(np.asarray(v1) - v0).max()) / np.abs(prof).max()
+
+
+def test_default_scheme_keeps_balanced_flow_unchanged_in_both_directions():
+    """Geostrophic flow is a fixed point of the default step, for a north-south and an east-west tendency."""
+    default = LatLonCGridOceanConfig.from_flat().coriolis_time_scheme
+    assert default == "trapezoidal_step"
+    for flow in ("zonal", "meridional"):
+        assert _balanced_step(default, flow) < 1e-11, flow
+
+
+def test_forward_backward_accelerates_balanced_zonal_flow_only():
+    """The reason for the default: a balanced zonal flow gains (f dt)^2 per step, a meridional one nothing."""
+    f_dt = 2 * constants.Omega * np.sin(np.deg2rad(20.0)) * DT      # smallest f dt on this grid
+    assert _balanced_step("forward_backward", "zonal") > 0.5 * f_dt ** 2
+    assert _balanced_step("forward_backward", "meridional") < 1e-11
+
+
+def test_long_steps_warn_and_then_raise(recwarn):
+    f = 2 * constants.Omega                                          # the pole
+    oml.check_trapezoidal_coriolis_dt(f, 3600.0)
+    assert not recwarn.list
+    with pytest.warns(UserWarning, match="no longer solved to round-off"):
+        oml.check_trapezoidal_coriolis_dt(f, 7200.0)
+    with pytest.raises(ValueError, match="diverges"):
+        oml.check_trapezoidal_coriolis_dt(f, 14400.0)
+
+
+def test_the_model_step_refuses_a_diverging_rotation():
+    model, st, *_ = _setup("trapezoidal_step", "four_point", "zonal")
+    with pytest.raises(ValueError, match="diverges"):
+        model.step(st, 30000.0)

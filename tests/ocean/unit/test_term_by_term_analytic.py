@@ -324,12 +324,13 @@ class TestInertialOscillation:
         speed_sq = u_top_end**2 + v_top_end**2
         assert abs(speed_sq - U0**2) / U0**2 < 2e-2
 
-    @pytest.mark.parametrize("grid_kind", GRID_KINDS)
-    def test_convergence_under_dt_refinement(self, grid_kind):
+    def _quarter_period_errors(self, grid_kind, time_scheme):
+        """Error against the analytic rotation, and the change on halving dt."""
         grid, z_coord, state, f0 = _make_model(
             grid_kind, center_lat_deg=45.0, n_levels=2,
         )
-        config = _zero_dynamics_config()
+        config = _zero_dynamics_config()._replace(
+            coriolis_time_scheme=time_scheme)
         model = LatLonCGridOceanModel(grid, z_coord=z_coord, config=config)
 
         U0 = 0.1
@@ -343,7 +344,7 @@ class TestInertialOscillation:
         T_period = 2.0 * np.pi / f0
         t_target = T_period / 4.0           # quarter period
 
-        errors = []
+        errors, ends = [], []
         for n_steps in (50, 100, 200):
             dt = t_target / n_steps
             s = _step_many(model, state, dt, n_steps)
@@ -351,18 +352,33 @@ class TestInertialOscillation:
             v_top_end = float(jnp.mean(s.v.data[1:-1, 1:-1, 0]))
             u_exact = U0 * np.cos(f0 * t_target)
             v_exact = -U0 * np.sin(f0 * t_target)
-            err = np.sqrt((u_top_end - u_exact) ** 2 + (v_top_end - v_exact) ** 2)
-            errors.append(err)
+            errors.append(np.hypot(u_top_end - u_exact, v_top_end - v_exact))
+            ends.append((u_top_end, v_top_end))
+        changes = [np.hypot(a[0] - b[0], a[1] - b[1])
+                   for a, b in zip(ends, ends[1:])]
+        return errors, changes
 
-        # Error must decrease under refinement (the model converges
-        # to the analytic solution).  We don't demand a strict O(dt^p)
-        # rate because the split-explicit barotropic time-averaging
-        # introduces a dt-independent floor that pulls the apparent
-        # rate below the underlying Matsuno O(dt^2).
-        for k in range(1, len(errors)):
-            assert errors[k] < errors[k - 1] * 0.95, (
-                f"Error not decreasing under refinement: {errors}"
+    @pytest.mark.parametrize("grid_kind", GRID_KINDS)
+    def test_convergence_under_dt_refinement(self, grid_kind):
+        # The 4-point Coriolis average on this grid leaves an error of about
+        # 5.9e-4 m/s that does not depend on dt.  "forward_backward" is still
+        # above it at these steps (1.6e-3, 8.9e-4, 6.4e-4), so its error falls.
+        fb_err, fb_chg = self._quarter_period_errors(
+            grid_kind, "forward_backward")
+        for k in range(1, len(fb_err)):
+            assert fb_err[k] < fb_err[k - 1] * 0.95, (
+                f"Error not decreasing under refinement: {fb_err}"
             )
+        # The default is on that floor from the first step (6.0e-4), so what
+        # must fall is the change of the solution on halving dt (9.6e-6, then
+        # 3.9e-6; "forward_backward" 7.8e-4, 3.9e-4), and its error must stay
+        # below that of "forward_backward" at every step.
+        cn_err, cn_chg = self._quarter_period_errors(
+            grid_kind, "trapezoidal_step")
+        assert cn_chg[1] < 0.5 * cn_chg[0], cn_chg
+        assert all(c < 0.05 * f for c, f in zip(cn_chg, fb_chg)), (cn_chg, fb_chg)
+        assert all(c < f for c, f in zip(cn_err, fb_err)), (cn_err, fb_err)
+        assert max(cn_err) < 7e-4, cn_err
 
 
 # ===========================================================================
