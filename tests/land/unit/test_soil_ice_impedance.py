@@ -23,7 +23,7 @@ from legoesm.land.multilayer_land import (
     soil_ice_log_impedance,
     step_multilayer_land,
 )
-from legoesm.land.richards import RichardsConfig, solve_richards
+from legoesm.land.richards import RichardsConfig, dry_floor, solve_richards
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig,
@@ -308,14 +308,16 @@ def test_gradient_partially_frozen_matches_fd():
         assert float(gi) == pytest.approx(float(fd), rel=1e-4), i
 
 
-def test_float32_frozen_dry_column_under_jit_scan():
+@pytest.mark.parametrize("at_dry_floor", [False, True])
+def test_float32_frozen_dry_column_under_jit_scan(at_dry_floor):
     hyd = SoilHydraulicsConfig()
     g64 = make_soil_grid()
     grid = g64._replace(**{k: jnp.asarray(getattr(g64, k), jnp.float32)
                            for k in ("dz", "dz_interface", "z_node", "z_interface")})
     nl = grid.n_layers
     cfg = _cfg(True)
-    th0 = jnp.full((2, nl), 0.05, dtype=jnp.float32)  # dry
+    theta_dry = float(dry_floor(hyd)[1]) if at_dry_floor else 0.05
+    th0 = jnp.full((2, nl), theta_dry, dtype=jnp.float32)  # dry
     th0 = th0.at[1].set(float(hyd.theta_sat))          # saturated, fully frozen
     T = jnp.full((2, nl), constants.T_freeze - 20.0, dtype=jnp.float32)
 

@@ -1,0 +1,204 @@
+{
+ "description": "Tables of ICON's non-LTE CO2/O3 infrared scheme (V. Fomichev 1998) as the compiled module holds them: co2bas basic CO2 mixing ratios [mol/mol]; a*, b* matrix coefficients at the four basic amounts, ao3 those of O3; refcol ln of the CO2 column between two levels, co2inta, co2intb coefficients per mixing ratio (ln where the four signs agree), NaN where ICON sets nothing; co2col* CO2 columns above x = 9.25 to 16.5 [molecules/cm2]; uco2ro, alo, cor* escape function and its corrections; nir_refcol, nir_heat slant CO2 column [molecules/cm2] and near-infrared heating per mixing ratio [K/s]",
+ "precision": "most values are single-precision literals of the source, widened to double as ICON does",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "source_sha256": {
+  "src/upatmo/physics/mo_upatmo_phy_nlte.f90": "15be7e8374511c438abae3b2a13924a2f29e08d40436d24b968ad0bd83597c7a"
+ },
+ "extracted_by": ".physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir/port/extract_tables.py",
+ "license": "BSD-3-Clause (ICON: DWD, MPI-M, DKRZ, KIT, ETH, MeteoSwiss)",
+ "arrays": {
+  "co2bas": {
+   "shape": [
+    4
+   ],
+   "dtype": "float64",
+   "sha256": "bdbed47a843b7aeac4f0da78933286a77d68bf5b18f9928c00e74a78ef83849e"
+  },
+  "uco2ro": {
+   "shape": [
+    51
+   ],
+   "dtype": "float64",
+   "sha256": "7f0e76a7c35c2687f015681c161ecb1dd0fa5cac90c77edbad3a8984950df545"
+  },
+  "alo": {
+   "shape": [
+    51
+   ],
+   "dtype": "float64",
+   "sha256": "e472ae18a4b620d8772fe3795901aced6ed651e633f6b55cd6fba78f68912141"
+  },
+  "cor150": {
+   "shape": [
+    6
+   ],
+   "dtype": "float64",
+   "sha256": "22434c8c60e22c431ff47436f02b057253f9de79c6535219c8dd3f780e1ba0a8"
+  },
+  "cor360": {
+   "shape": [
+    6
+   ],
+   "dtype": "float64",
+   "sha256": "512a9fb5de78d1b3d7fb10d12c856196a762f8ea717ddd0a2688468421fc420b"
+  },
+  "cor540": {
+   "shape": [
+    6
+   ],
+   "dtype": "float64",
+   "sha256": "7588256181907222446ebbe03828cf8c9355471f6de81ac758bd409936af7eb9"
+  },
+  "cor720": {
+   "shape": [
+    6
+   ],
+   "dtype": "float64",
+   "sha256": "a352a2f56918440001c70c4db6e4b2fa84a8c4cd623de2a7ff722c524d31b6ce"
+  },
+  "co2col150": {
+   "shape": [
+    30
+   ],
+   "dtype": "float64",
+   "sha256": "6e705b6e2aabb128421d3e8aef3766ed30ee324986edcf76a7f54ef279b732fa"
+  },
+  "co2col360": {
+   "shape": [
+    30
+   ],
+   "dtype": "float64",
+   "sha256": "849c439decfdf465326d38fb704edc73b12b8c54b26a184e5005286487ce72d5"
+  },
+  "co2col540": {
+   "shape": [
+    30
+   ],
+   "dtype": "float64",
+   "sha256": "c3fb82efc0d974f9002e1f565887217002aded05518e9791091b8296788ee971"
+  },
+  "co2col720": {
+   "shape": [
+    30
+   ],
+   "dtype": "float64",
+   "sha256": "3340031b6fed659fe0e84f78d5f5e7ad6782fc97c07420ee59b2b81686c7511d"
+  },
+  "a150": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "6dda74d6aadc419cb0ebcc5037b17882ef2ae4d03123bfdb224ac4bce33b7e8f"
+  },
+  "a360": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "4809157d9af0fa5eed00f0336fa87e2c7d2393bb8b6dae238a7657ac8f4dd3c9"
+  },
+  "a540": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "10db5defd6e4007bf537148815b0f82d86ad80bbf926285692c9d5698e64f860"
+  },
+  "a720": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "207185beba38212a9214bb6a2fc1db21f6be65821ebdc77aa898e589c910bb45"
+  },
+  "b150": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "0b8c6a58720c6fdbfb56730a374186670bc3aebf1abec5e20d9d7a9e6256eb0d"
+  },
+  "b360": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "38eb401a13b0c7216f1510133804e51fe763c6b0630bc8d36be1b2ff9449386d"
+  },
+  "b540": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "580b5013caf28939f8150ac183b7db1e4e6d359712c39b52700b0a89dba6b6d0"
+  },
+  "b720": {
+   "shape": [
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "153ba563441167c74a9170e9962c4dfb9c4f2b16478edc8bc880b7427fcd3b0b"
+  },
+  "ao3": {
+   "shape": [
+    6,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "b7d8da9c8f86c4c5c9278fbfbe894be53a3396f038b1d464ad89aa848ecf2fab"
+  },
+  "refcol": {
+   "shape": [
+    4,
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "2efd1317367b4c6a56d925d55595dfc04326b7b826a75a91139071e706b30af3"
+  },
+  "co2inta": {
+   "shape": [
+    4,
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "28fcd9f27b3bf7c1adf1dbf6f99ca4d2eee5b44ddd2370af363438883a6d40de"
+  },
+  "co2intb": {
+   "shape": [
+    4,
+    14,
+    9
+   ],
+   "dtype": "float64",
+   "sha256": "2d28060b87f166fbe43a8cf940bf27249ba6cf9e60ca4e2ce85d858ad478dc3d"
+  },
+  "nir_refcol": {
+   "shape": [
+    10,
+    49
+   ],
+   "dtype": "float64",
+   "sha256": "98c39a5d54dc7aee65867af8d5324094e2a0e5175496140e78bb79fe2d98978b"
+  },
+  "nir_heat": {
+   "shape": [
+    10,
+    49
+   ],
+   "dtype": "float64",
+   "sha256": "dcabe0d6bd1141e98087c60e0867761aab79895d41a9d0a720c0f41085b8864d"
+  }
+ }
+}

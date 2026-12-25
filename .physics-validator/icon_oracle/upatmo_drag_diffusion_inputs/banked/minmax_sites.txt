@@ -1,0 +1,18 @@
+# gfortran 10.2 -O0 oracle objects: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <oracle_setup>:
+    88fc:	48 01 fa             	add    %rdi,%rdx
+    88ff:	f2 0f 10 02          	movsd  (%rdx),%xmm0
+    8903:	f2 0f 10 15 00 00 00 	movsd  0x0(%rip),%xmm2        # 890b <oracle_setup+0x18b6>
+    890a:	00 
+    890b:	f2 0f 5c c2          	subsd  %xmm2,%xmm0
+    890f:	f2 0f 59 45 b8       	mulsd  -0x48(%rbp),%xmm0
+    8914:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <oracle_setup>:
+    890a:	00 
+    890b:	f2 0f 5c c2          	subsd  %xmm2,%xmm0
+    890f:	f2 0f 59 45 b8       	mulsd  -0x48(%rbp),%xmm0
+    8914:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+    8918:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 8920 <oracle_setup+0x18cb>
+    891f:	00 
+    8920:	f2 0f 5d c1          	minsd  %xmm1,%xmm0

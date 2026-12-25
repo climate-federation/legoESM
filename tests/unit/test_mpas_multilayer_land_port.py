@@ -897,7 +897,7 @@ def test_compute_precision_fp64_refused_on_backend_without_fp64(monkeypatch,
                       microphysics_compute_precision="fp64")
 
 
-def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path):
+def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path, float64):
     """A column carrying a 1e-14 (or 1e-16) water fraction from area-binning
     roundoff leaves setup with an exactly-zero water fraction; real fractions
     and tiny land fractions are kept."""

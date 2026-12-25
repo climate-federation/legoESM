@@ -44,7 +44,7 @@ ICON), the ``MAX(1e-28, mech_prod)`` division floor (safety floor), the
 ``MIN(max_turb_scale, .)`` of the mixing length and ``fract_land > 0.5`` (grid /
 static mask, no traced state), and the ``SQRT`` of both stability terms (continuous,
 not a switch; ``km ~ |S|`` has its physical kink at zero shear, where the derivative
-is taken as 0 instead of ``inf``, ``_sqrt0``, vote V19).
+is taken as 0 instead of ``inf``, ``sqrt0``, vote V19).
 
 Requires ``nlev >= 3`` (ICON's quadratic top / surface extrapolation in
 :func:`full_to_half`).
@@ -284,7 +284,7 @@ def _max(sw, a, b):
     return fmax(a, b) if sw.w["limiter_rel_width"] == 0 else sw.max(a, b)
 
 
-def _sqrt0(y):
+def sqrt0(y):
     """ICON's ``SQRT(y)`` with a finite derivative at ``y = 0`` (vote V19): value
     bitwise ``jnp.sqrt`` (``+-0`` kept, NaN and negative arguments as ``SQRT``), the
     derivative at an exactly-zero argument is 0 instead of ``inf`` (zero shear, where
@@ -324,7 +324,7 @@ def stability_term_classic(mech_prod, bruvais, rpr, positive_part_rel_width):
     (vote V11)."""
     x = 0.5 * mech_prod - rpr * bruvais
     if positive_part_rel_width == 0:
-        return _sqrt0(fmax(x, 0.0))     # MAX(0, x) compiles as (x > 0) ? x : 0 (RULES.md T2)
+        return sqrt0(fmax(x, 0.0))     # MAX(0, x) compiles as (x > 0) ? x : 0 (RULES.md T2)
     return sqrt_positive_part_rel(x, jnp.abs(0.5 * mech_prod) + jnp.abs(rpr * bruvais), positive_part_rel_width)
 
 
@@ -335,14 +335,14 @@ def stability_term_louis(sw, mech_prod, bruvais, rpr, louis_b, louis_factor, ri_
     ri = stable_div(2.0 * bruvais, fmax(mech_prod, _EPS_LOUIS))
     louis = fmin(1.0, _pow(1.0 / (1.0 + louis_b * louis_factor * abs_tanh(ri, ri_abs_width)), _LOUIS_EXP))
     if sw.w["limiter_rel_width"] == 0:
-        return _sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
+        return sqrt0(0.5 * mech_prod * _max(sw, 1.0 - ri * rpr, louis))
     # Smooth default (vote V30): 0.5 mp moved inside the positively homogeneous max_rel,
     # 0.5 mp (1 - Ri rPr) = 0.5 mp - rPr N2 mp / MAX(eps, mp), so the convective branch
     # carries no Ri and its derivative no 0.5 (1 - Ri rPr) - 0.5 rPr mp dRi/dmp cancellation
     # (float32 gradients were off by 2x at mp = 1e-10).  Equal to the ICON form in exact
     # arithmetic; the eps floor stays hard (V21).
     m = jnp.where(mech_prod > _EPS_LOUIS, 1.0, mech_prod / _EPS_LOUIS)
-    return _sqrt0(sw.max(0.5 * mech_prod - rpr * bruvais * m, 0.5 * mech_prod * louis))
+    return sqrt0(sw.max(0.5 * mech_prod - rpr * bruvais * m, 0.5 * mech_prod * louis))
 
 
 def smagorinsky_model(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):

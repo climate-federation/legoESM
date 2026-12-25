@@ -80,7 +80,7 @@ __physics_contract__ = {
 _Z_2BY3 = 2.0 / 3.0      # mo_vdf.f90:1225
 
 
-def _at_vertices(u_vert, v_vert, grid, normal):
+def at_vertices(u_vert, v_vert, grid, normal):
     """Edge-normal (or tangential) wind component at the four diamond vertices, ``[ne, 4, nlev]``."""
     x, y = ((grid.primal_normal_vert_x, grid.primal_normal_vert_y) if normal
             else (grid.dual_normal_vert_x, grid.dual_normal_vert_y))
@@ -102,8 +102,8 @@ def normal_component_at_edge(u, v, grid):
 
 def velocity_gradient_tensor(u_vert, v_vert, w_vert, w, vn_ie, vt_ie, w_ie, inv_dz_e, grid):
     """``compute_velocity_gradient_tensor``: ``[ne, nlev, 3, 3]`` for :func:`icon_tmx.compute_shear`."""
-    vn_v = _at_vertices(u_vert, v_vert, grid, True)
-    vt_v = _at_vertices(u_vert, v_vert, grid, False)
+    vn_v = at_vertices(u_vert, v_vert, grid, True)
+    vt_v = at_vertices(u_vert, v_vert, grid, False)
     w_c = 0.5 * (w[grid.e2c][..., :-1] + w[grid.e2c][..., 1:])
     w_v = 0.5 * (w_vert[grid.e2v][..., :-1] + w_vert[grid.e2v][..., 1:])
     inv_vv = grid.inv_vert_vert_length[:, None]
@@ -170,7 +170,7 @@ def scalar_tendency(cfg: IconTmxConfig, psi, km_ie, rho, dz, grid, factor=1.0):
 def normal_wind_tendency(cfg: IconTmxConfig, vn, u_vert, v_vert, km_c, km_iv, div_c, rho_e, dz, grid):
     """Horizontal part of ``Compute_diffusion_hor_wind``: the edge ``tot_tend`` that
     :func:`icon_tmx.vdiff_hor_wind` completes. ``dz`` as in :func:`scalar_tendency`."""
-    vn_v = _at_vertices(u_vert, v_vert, grid, True)
+    vn_v = at_vertices(u_vert, v_vert, grid, True)
     ut, vt = u_vert[grid.e2c2v], v_vert[grid.e2c2v]
     dx, dy = grid.dual_normal_vert_x[..., None], grid.dual_normal_vert_y[..., None]
     dvt = (ut[:, 3] * dx[:, 3] + vt[:, 3] * dy[:, 3] - ut[:, 2] * dx[:, 2] - vt[:, 2] * dy[:, 2])

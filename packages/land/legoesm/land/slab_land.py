@@ -61,7 +61,7 @@ from legoesm.land.surface_scheme.two_leaf_canopy import (
 )
 from legoesm.land.topmodel_runoff import partition_topmodel_runoff
 from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice, surface_latent_heat
+from legoesm.thermo import latent_heat_fusion, saturation_mixing_ratio, saturation_mixing_ratio_ice, surface_latent_heat
 
 from legoesm import constants
 
@@ -300,7 +300,7 @@ def step_land_with_diagnostics(
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
     # Melt at T_freeze uses L_f(T_freeze) == L_f (W/m²).
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
     if not config.two_layer_soil:
         dT_dt = (Q_net - melt_energy) / heat_cap
         T_soil_new = T_soil + dt * dT_dt
@@ -681,7 +681,7 @@ def _step_land_canopy(
         snow_age_activation_K=config.land_albedo.snow_age_activation_K,
     )
     # melt at T_freeze, L_f(T_freeze) == L_f
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
 
     # Slab energy balance: net energy into soil = G - melt_energy.
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the

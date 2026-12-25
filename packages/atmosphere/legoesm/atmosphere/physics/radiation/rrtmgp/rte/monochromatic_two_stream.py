@@ -492,6 +492,7 @@ def lw_cell_source_and_properties(
     level_src_top: Array,
     asymmetry_factor: Array,
     lw_diffusive_factor: float | Array = _LW_DIFFUSIVE_FACTOR,
+    layer_src: Array | None = None,
 ) -> StatesMap:
   """Compute the longwave two-stream reflectance, transmittance, and sources.
 
@@ -512,6 +513,8 @@ def lw_cell_source_and_properties(
       column total optical depth (``compute_optimal_angles``); pass the
       broadcast secant from ``solve_lw`` when the gas-optics file ships
       ``optimal_angle_fit`` coefficients.
+    layer_src: The Planck source at the layer's own temperature [W / m^2 / sr].
+      None takes the mean of the two faces, i.e. RTE's lw_source_2str.
 
   Returns:
     A dictionary containing the following items:
@@ -535,21 +538,28 @@ def lw_cell_source_and_properties(
   r_diff = diffuse['r_diff']
   t_diff = diffuse['t_diff']
 
-  # Cell-centre sources for the linear-in-tau Planck profile (Toon et al. 1989
-  # eqs 26-27).  With S_t, S_b the top/bottom face sources, dS = S_b - S_t and
-  # G = (1 + R - T) / (tau (gamma1 + gamma2)):
-  #     src_up = pi (S_t (1 - R - T) + dS (G - T))
-  #     src_dn = pi (S_b (1 - R - T) - dS (G - T))
-  # algebraically RTE's lw_source_2str.  1 - R - T and G - T are O(tau) and come
-  # from _diffuse_quantities without cancellation, so no optical-depth cutoff is
-  # needed.  KNOWN DIFFERENCE: RTE zeroes these sources for tau <= 1e-8.
-  delta_src = level_src_bottom - level_src_top
+  # Cell-centre sources (Toon et al. 1989 eqs 26-27).  With S_t, S_b the top and
+  # bottom face sources, S the layer's own source and
+  # G = (1 + R - T) / (tau (gamma1 + gamma2)), each beam sees the slope from the
+  # layer value to the face it leaves through:
+  #     src_up = pi (S_t (1 - R - T) + 2 (S - S_t) (G - T))
+  #     src_dn = pi (S_b (1 - R - T) - 2 (S_b - S) (G - T))
+  # Without scattering this is RTE's lw_source_noscat (its standard longwave
+  # solver) and CAM6's RRTMG; S = (S_t + S_b) / 2 gives RTE's lw_source_2str, which
+  # never sees the layer temperature: a surface warmer than the air, placed on the
+  # lowest face, then doubles the emission error of the lowest layer.
+  # 2 (G - T) / (1 - R - T) lies in [0, 1], so both sources stay between two
+  # Planck values.  1 - R - T and G - T are O(tau) and come from
+  # _diffuse_quantities without cancellation, so no optical-depth cutoff is needed.
+  # KNOWN DIFFERENCE: RTE zeroes these sources for tau <= 1e-8.
+  if layer_src is None:
+    layer_src = 0.5 * (level_src_bottom + level_src_top)
   src_up = math.pi * (
       level_src_top * diffuse['one_minus_r_minus_t']
-      + delta_src * diffuse['g_minus_t'])
+      + 2.0 * (layer_src - level_src_top) * diffuse['g_minus_t'])
   src_down = math.pi * (
       level_src_bottom * diffuse['one_minus_r_minus_t']
-      - delta_src * diffuse['g_minus_t'])
+      - 2.0 * (level_src_bottom - layer_src) * diffuse['g_minus_t'])
   return {
       't_diff': t_diff,
       'r_diff': r_diff,

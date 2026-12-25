@@ -1,0 +1,23 @@
+r8 tables          : co2bas 2.9e-08, uco2ro 2.5e-08, alo 4.0e-08, cor150 2.7e-08, cor360 4.3e-08, cor540 1.9e-08, cor720 2.8e-08, co2col360_full 2.8e-08, a150_full 2.4e-09, a360_full 1.3e-09, a540_full 1.0e-09, a720_full 8.9e-10, b150_full 1.2e-10, b360_full 8.4e-11, b540_full 6.7e-11, b720_full 5.7e-11, ao3_full 4.3e-08, nir_refcol 2.9e-08, nir_heat 5.2e-08, refcol 5.7e-09, co2inta 4.7e-08, co2intb 4.7e-08, co2col150 2.2e-08, co2col360 2.2e-08, co2col540 2.2e-08, co2col720 2.2e-08, a150 2.4e-09, a360 1.3e-09, a540 1.0e-09, a720 4.4e-10, b540 1.7e-11, ao3 1.6e-08, const_xonefir 2.9e-08, const_co2coltop 1.8e-08
+r8 intp_lin        : BITWISE
+r8 intp_spl        : BITWISE
+r8 intp_coeffs     : BITWISE
+r8 set_co2         : co2colx 3.4e-10, amat 1.0e-07, bmat 1.8e-07, al 8.6e-08
+r8 matrix          : h 2.2e-10
+r8 recurrence      : BITWISE
+r8 escape          : BITWISE
+r8 nir             : hnir 1.0e-08
+r8 nir_bands       : hnir 8.1e-09
+r8 heat_deep       : phnlte 1.4e-08, sclrlw 2.3e-07
+r8 heat_tops       : phnlte 1.8e-08, sclrlw 2.3e-07
+r8 heat_nodes      : phnlte 1.1e-08, sclrlw 2.3e-07
+r8 heat_gas        : phnlte 1.6e-08, sclrlw 2.3e-07
+r8 heat_dark       : phnlte 3.0e-08, sclrlw 2.1e-07
+r8 heat_call_icon  : phnlte 4.1e-08, sclrlw 2.1e-07
+r8 heat_call_list  : phnlte 1.9e-08, sclrlw 2.3e-07
+r8 heat_call_count : phnlte 2.3e-08, sclrlw 2.3e-07
+r8 heat_call_other : phnlte 2.8e-08, sclrlw 2.3e-07
+r8 heat_offline    : phnlte 2.0e-08
+r8 heat_probe      : phnlte 4.1e-08, sclrlw 1.8e-07
+r8 heat_bands      : phnlte 1.8e-08, sclrlw 2.3e-07
+RESULT r8: intp_lin, intp_spl, intp_coeffs, recurrence, escape BITWISE, all other cases move with their tables: yes (numbers: largest change / largest value of the array)

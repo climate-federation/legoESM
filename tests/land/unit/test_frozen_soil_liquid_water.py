@@ -173,7 +173,6 @@ def test_two_leaf_surface_inputs_read_liquid(monkeypatch, T_soil, series):
 
 
 def test_clm_ml_receives_a_liquid_theta_psi_pair(monkeypatch):
-    from legoesm.land.canopy import clm_ml_interface
     from legoesm.land.canopy.config import CLMMLCanopyConfig
 
     cfg = _cfg(CLMMLCanopyConfig())
@@ -184,7 +183,7 @@ def test_clm_ml_receives_a_liquid_theta_psi_pair(monkeypatch):
         got.update(kw)
         raise _Stop
 
-    monkeypatch.setattr(clm_ml_interface, "compute_clm_ml_canopy_fluxes", stop)
+    monkeypatch.setattr(multilayer_land, "compute_clm_ml_canopy_fluxes", stop)
     with pytest.raises(_Stop):
         step_multilayer_land(st, _forcing(), cfg, 1.0, _DT, lat=jnp.full(1, 1.0))
     liq = liquid_soil_water(st.theta_soil, st.T_soil, cfg)

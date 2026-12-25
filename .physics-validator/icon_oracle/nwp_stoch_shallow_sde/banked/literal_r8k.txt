@@ -1,0 +1,8 @@
+167c167
+<      eps     = .9*rdxy
+---
+>      eps     = .9_4*rdxy
+346c346
+<       eps     = .9*rdxy
+---
+>       eps     = .9_4*rdxy

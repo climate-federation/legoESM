@@ -62,7 +62,7 @@ class TestSnowSublimation(unittest.TestCase):
         from legoesm.land.slab_land import step_land
 
         ncol = 4
-        config = LandConfig()
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
         dt = 3600.0
         # Cold surface with snow, but empty bucket
         forcing = _make_forcing(ncol, T_lowest=265.0, q_lowest=1e-3,

@@ -742,8 +742,14 @@ def solve_richards(
     theta_floor = theta_from_psi(_psi_dry_floor, hydro_config)
     avail = jnp.maximum((theta_final - theta_floor) * dz[None, :], 0.0)  # (ncol,nlayers) [m]
     avail_total = jnp.sum(avail, axis=1)                             # (ncol,) [m]
-    debit_frac = jnp.minimum(
-        pond_deficit / jnp.maximum(avail_total, 1e-30), 1.0)         # (ncol,) in [0,1]
+    # The derivative of x / 1e-30 with respect to the divisor is NaN in float32,
+    # so an empty column divides by the constant instead.  The fraction itself is
+    # kept there: it is the slope with which new water pays the deficit.
+    debit_frac = jnp.where(                                          # (ncol,) in [0,1]
+        avail_total > 0.0,
+        jnp.minimum(pond_deficit / jnp.where(
+            avail_total > 0.0, jnp.maximum(avail_total, 1e-30), 1.0), 1.0),
+        jnp.minimum(pond_deficit / 1e-30, 1.0))
     theta_final = theta_final - avail * debit_frac[:, None] / dz[None, :]
 
     # Subsurface runoff: gravitational drainage at bottom, reported at the SAME
