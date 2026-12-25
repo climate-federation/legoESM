@@ -125,7 +125,8 @@ __physics_contract__ = {
         "mass fluxes positive upward; surface heat fluxes NEGATIVE into the atmosphere (ICON); "
         "mass_flux_born and mass_flux_died both >= 0; new flux = old flux + born - died, larger "
         "where the clip at 0 acts; not counted: the first clouds of a spin-up, and in the smooth "
-        "form a given flux without a cloud and what fades with less than 0.01 clouds"
+        "form a given flux without a cloud, what fades with less than 0.01 clouds and the up to "
+        "0.0015 passive clouds' flux that the smooth clip (positive_part_rel_width) takes away"
     ),
     "conserves": ["none"],
     "differentiable": True,

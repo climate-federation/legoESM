@@ -184,8 +184,9 @@ def test_whole_counts_through_the_smooth_code_are_icons(monkeypatch):
 
 
 def test_budget_of_the_mass_flux():
-    """count_width alone, in units of a mean passive cloud: new flux = old flux + born - died, and more only where the clip at 0 adds
-    some; what is removed with the last cloud counts as died.  (The hard form shares that code: no comparison with it would tell.)"""
+    """count_width alone, in units of a mean passive cloud: new flux = old flux + born - died, and more only where the clip at 0 gives
+    back some of what died; what is removed with the last cloud counts as died.  (The hard form shares that code: no comparison with it
+    would tell.)  Counted are the cells where clouds are born or die."""
     closed = removed = 0
     for _, _, params, switches, x, u in sg.groups(CASES):
         o = jax.jit(lambda x, u, p=params, s=switches: sg.step(x, u, p, s, sg.ARMS["count_width"]))(x, u)
@@ -193,10 +194,11 @@ def test_budget_of_the_mass_flux():
         ok = (old == 0.0) | ((old > 0.0) & (x["pclnum"] > 0.0))              # a given flux without a cloud is dropped, not counted
         ok &= not switches[0]                                                # the first clouds of a spin-up are no births
         rest, small = new - old - born + died, 1e-11 * (1.0 + old + born)
-        assert (rest >= -small)[ok].all()
-        closed += int((np.abs(rest) <= small)[ok].sum())
-        removed += int(((np.abs(rest) <= small) & (old > 0.01) & (new == 0.0))[ok].sum())
-    assert closed > 1000 and removed > 10
+        assert ((rest >= -small) & (rest <= died + small))[ok].all()
+        shut = ok & (np.abs(rest) <= small) & (born + died > 0.01)
+        closed += int(shut.sum())
+        removed += int((shut & (old > 0.01) & (new == 0.0)).sum())
+    assert closed > 500 and removed > 10
 
 
 @pytest.mark.parametrize("name", sorted(es.CASES))
