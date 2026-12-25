@@ -3,7 +3,7 @@
     JAX_ENABLE_X64=1 python ensemble_statistics.py step        one step, averaged over the numbers that decide the counts
     JAX_ENABLE_X64=1 python ensemble_statistics.py loop AREA   state fed back, 4000 cells of AREA m2, bulk flux 0.05 kg/m2/s
 
-``step`` compares with ICON's expected value: the sum of the hard form over all sets of four counts below 11 with their Poisson
+``step`` compares with ICON's expected value: the sum of the hard form over all sets of four counts below 14 with their Poisson
 probabilities, and its derivative with respect to the bulk flux; the average is taken over 400000 points of a lattice.  In a spin-up
 the four counts are the first clouds and the births (no cloud dies in that step).  In ``loop`` every arm gets the same random
 numbers.  (What one smooth count does: ``ensemble_statistics.py draw`` of nwp_stoch_deep_sde.)  The numbers quoted in RULES.md and
@@ -23,7 +23,7 @@ ARMS = {"ICON": HARD, "default": {}, "count_width alone": {**HARD, "count_width"
 SURFACE = dict(sensible_heat_flux=-20.0, latent_heat_flux=-150.0, temperature=295.0, geopotential_base=9.0e3, mse_excess=1.0e4)
 DT, N_U = 300.0, 400
 CELLS, STEPS, SPIN = 4000, 1000, 200
-POINTS, BLOCKS, COUNTS = 100_000, 4, 11
+POINTS, BLOCKS, COUNTS = 100_000, 4, 14
 DECIDE = {False: (1, 50, 100, 150), True: (200, 201, 1, 100)}                    # rn_u(k) of the four counts of ``step``
 
 

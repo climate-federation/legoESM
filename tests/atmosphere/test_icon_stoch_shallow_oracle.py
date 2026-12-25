@@ -43,7 +43,7 @@ def test_hard_form_bitwise():
 # changed operation -> arrays that stop being bitwise (of 14), one of them
 MUTANTS = {
     "one_cloud_double": (8, "shallow_literal/pclmf_a"),
-    "zero_flux_upward": (12, "shallow_fluxes/mfp"),
+    "zero_flux_upward": (14, "shallow_fluxes/mfp"),
     "birth_order": (2, "shallow_mixed/x3d"),
     "spinup_index": (14, "shallow_spinup/pclnum_p"),
     "cap_births_elsewhere": (8, "shallow_cap/pclmf_a"),

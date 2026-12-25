@@ -2,10 +2,10 @@
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python smooth_gaps.py FIXTURE_DIR [JSON]
 
-|smooth - hard limit| of ``OUTPUTS`` in every banked shallow case, with each width field alone at its default (the others 0) and
+|smooth - hard limit| of ``OUTPUTS`` in every banked shallow case (but the ``*_flushed`` twins), with each width field alone at its default (the others 0) and
 with all at their defaults (``all``).  The hard limit is the compiled ICON bit for bit (compare_port.py); here both forms use XLA's
 own functions.  All 5120 uniform numbers come from the port's generator with the banked seeds: ICON's stream.  Entries above
-``FLOOR`` are stored: ``{arm: {case: {output: {cell: gap}}}}``; ``_a`` active, ``_p`` passive clouds.
+``FLOOR`` are stored with ten digits: ``{arm: {case: {output: {cell: gap}}}}``; ``_a`` active, ``_p`` passive clouds.
 """
 import json
 import pathlib
@@ -29,7 +29,7 @@ INPUTS = ("mfb", "ktype", "cell_area", "shfl", "lhfl", "temp_s", "phi", "dh", "p
 def load(directory):
     """``{case: (inputs INPUTS of the port, constants, (spinup, grayzone), uniform numbers)}``; state arrays [2, cell]."""
     meta = json.loads((pathlib.Path(directory) / "meta.json").read_text())
-    names = [k for k in meta["cases"] if k.startswith("shallow_")]
+    names = [k for k in meta["cases"] if k.startswith("shallow_") and not k.endswith("_flushed")]
     z = {k: {a[3:]: v for a, v in np.load(pathlib.Path(directory) / f"{k}.npz").items() if a.startswith("in_")} for k in names}
     u = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(np.concatenate([z[k]["lseed"] for k in names]))
     out, start = {}, 0
@@ -81,7 +81,7 @@ def gaps(directory):
         for name in cases:
             gap = {k: np.abs(soft[name][k] - hard[name][k]) for k in OUTPUTS}
             assert all(np.isfinite(g).all() for g in gap.values()), (arm, name)
-            table[arm][name] = {k: {str(i): float(g[i]) for i in np.flatnonzero(g > FLOOR)} for k, g in gap.items() if (g > FLOOR).any()}
+            table[arm][name] = {k: {str(i): float(f"{g[i]:.9e}") for i in np.flatnonzero(g > FLOOR)} for k, g in gap.items() if (g > FLOOR).any()}
     return table
 
 

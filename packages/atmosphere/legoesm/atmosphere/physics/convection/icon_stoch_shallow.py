@@ -141,6 +141,8 @@ _SURFACE_FLUX = 100.0                  # [W/m2] smooth form: what comparison_rel
 # --- clouds ---
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:167, :346)
 _RATE_MIN = 1.0e-10                    # floor of two denominators (:221, :228)
+_LITTLE_FLUX = 0.01                    # [-] smooth form: a flux per cloud below comparison_rel_width *
+#                                        this * (flux of a passive cloud) is little (:219)
 _CLOUDS_DIAG_MIN = 0.1                 # [-] smaller diagnosed cloud numbers are set to 0 (:494)
 _DEEP, _SHALLOW = 1, 2                 # ktype
 
@@ -160,8 +162,9 @@ class IconStochShallowConfig(NamedTuple):
     count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
     #                                        the smaller of P(n), P(n + 1); at most 1
     comparison_rel_width: float = 0.01     # C1 steps: upward surface fluxes over width * 100 W/m2,
-    #                                        clouds without flux over width * (flux of a passive
-    #                                        cloud), no cloud left and 0.1 clouds over width clouds
+    #                                        clouds without flux over width * 0.01 * (flux of a
+    #                                        passive cloud), no cloud left and 0.1 clouds over width
+    #                                        clouds
     limiter_rel_width: float = 0.01        # floor of the active flux, all clouds due to die, two
     #                                        floors 1e-10: C1 band width*(|a| + |b|)
     positive_part_rel_width: float = 0.01  # number, flux >= 0: C1 band of width clouds,
@@ -332,7 +335,7 @@ def icon_shallow_stoch_sde(
         """Weibull scale of the dying clouds and expected deaths."""
         clouds = number * area
         alive = and_(step_up(number > eps, number - eps, rdxy),
-                     step_up(flux > 0.0, flux, number * mavg1))
+                     step_up(flux > 0.0, flux, number * mavg1 * _LITTLE_FLUX))
         m = flux * area * gam_b / larger(clouds * gam_b1, _RATE_MIN)
         life = _pow(jnp.where(nonzero(alive), m, 1.0), beta) * alpha * gam_b
         rate = clouds / larger(life, _RATE_MIN)
