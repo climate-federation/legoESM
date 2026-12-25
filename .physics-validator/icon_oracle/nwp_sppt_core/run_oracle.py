@@ -6,7 +6,8 @@ scripts/cluster/icon_physics/build_run_sppt_core_oracle.sbatch; RULES.md in this
   selftest LIB DIR             the comparison must report one flipped bit; each input field must change its own outputs and no others
   census DIR                   how often the banked inputs take each arm of the taper and of the clip (a count of the fixtures, not an oracle)
   coverage GCOV...             lines and branches of the ported routines the fixtures never reach (exit 1 if one has no reason in REASONS)
-  uninit LIB_A LIB_B           height tables for which ICON reads variables it never set: two builds that preset them differently
+  uninit LIB_A LIB_B           height tables for which ICON reads variables it never set: two builds that preset them
+                               differently must disagree (exit 1 if not)
 
 Arrays in the bank are [column, level(, field)], level 0 = model top.  Order of the last axis: ``fast`` T u v qv qc qi qr qs qg;
 ``conv`` qv qc qi qr qs; ``incr`` qv qc qi qr qs qg; ``tracer`` qv qc qi qr qs (qg) then two tracers that are not water.
@@ -26,6 +27,7 @@ FIRST, LAST = np.array([4, 1, 1], np.int32), np.array([8, 8, 5], np.int32)   # F
 NCOL = NPROMA * NBLKS
 ACTIVE = np.concatenate([(np.arange(1, NPROMA + 1) >= a) & (np.arange(1, NPROMA + 1) <= b) for a, b in zip(FIRST, LAST)])
 H_SCAL, DELTA_T, T0SL = 10000.0, 75.0, 288.15                                # mo_sppt_config.f90:119-121
+TINY, SUBNORMAL = 1e-280, 1e-305      # factor of the columns with very small numbers
 
 
 def load(path):
@@ -144,7 +146,7 @@ def pattern(rng, nlev, tap):
     return (0.6 * np.clip(rng.standard_normal((NCOL, 1)), -1.0, 1.0)) * tap[None, :nlev]
 
 
-def pert_inputs(seed, graupel, detrain, nlev=20):
+def pert_inputs(seed, graupel, detrain, nlev=20, tiny=TINY):
     rng = np.random.default_rng(seed)
     shape = (NCOL, nlev)
     ramp = np.clip((np.arange(nlev) - 2.5) / 5.0, 0.0, 1.0)
@@ -153,10 +155,10 @@ def pert_inputs(seed, graupel, detrain, nlev=20):
           "conv": rng.standard_normal(shape + (5,)) * 3e-8, "rho_atm": rng.uniform(0.02, 1.35, shape)}
     fx.update({k: rng.standard_normal(shape) * m for k, m in (("ddt_temp", 3e-4), ("ddt_u_tot", 1e-3), ("ddt_v_tot", 1e-3))})
     # edge columns, all inside ICON's index range
-    fx["rn_3d"][8] = np.resize([0.0, -0.0, -1.0, 1.0, -0.5, 0.6, -0.6, 1e-300, -1e-300, 5e-324, 2.0**-53, -2.0**-53, -2.0, 0.8, -0.8, 3.0], nlev)
+    fx["rn_3d"][8] = np.resize([0.0, -0.0, -1.0, 1.0, -0.5, 0.6, -0.6, tiny, -tiny, tiny / 8.0, 2.0**-53, -2.0**-53, -2.0, 0.8, -0.8, 3.0], nlev)
     for k in ("fast", "conv", "ddt_temp", "ddt_u_tot", "ddt_v_tot"):
         fx[k][9] = np.where(np.arange(nlev).reshape((nlev,) + (1,) * (fx[k].ndim - 2)) % 2, -0.0, 0.0)
-        fx[k][10] *= 1e-303                                     # products and quotients in the subnormal range
+        fx[k][10] *= tiny
         fx[k][11] *= 1e12
     fx["fast"][12] = 0.0
     fx["conv"][13] = 0.0
@@ -165,7 +167,7 @@ def pert_inputs(seed, graupel, detrain, nlev=20):
     return fx
 
 
-def apply_inputs(seed, graupel, kstart, dt, nlev=20):
+def apply_inputs(seed, graupel, kstart, dt, nlev=20, tiny=TINY):
     rng = np.random.default_rng(seed)
     ntr = 5 + graupel + 2
     tr = np.abs(rng.standard_normal((NCOL, nlev, ntr))) * np.r_[3e-3, np.full(ntr - 3, 2e-5), 5e-8, 1e2]
@@ -176,25 +178,25 @@ def apply_inputs(seed, graupel, kstart, dt, nlev=20):
     tr[8, :, :n] = -(incr[8, :, :n] * dt)                        # the sum is exactly zero
     tr[9], incr[9] = -0.0, np.where(np.arange(nlev)[:, None] % 2, -0.0, 0.0)
     tr[10], incr[10] = -np.abs(tr[10]), 0.0
-    tr[11] *= 1e-303                                             # subnormal amounts and increments of the same size
-    incr[11] *= 1e-303
+    tr[11] *= tiny
+    incr[11] *= tiny
     incr[12] = -np.abs(incr[12]) * 1e3                           # takes away far more than there is
     return {"tracer": tr, "incr": incr, "graupel": np.int32(graupel), "kstart_moist": np.int32(kstart), "dt": np.float64(dt)}
 
 
-def calc_inputs(seed, dt, nlev=20):
+def calc_inputs(seed, dt, nlev=20, tiny=TINY):
     rng = np.random.default_rng(seed)
     now = rng.uniform(190.0, 310.0, (NCOL, nlev))
     now[:, ::2] = rng.uniform(0.0, 0.02, (NCOL, (nlev + 1) // 2))
     new = now * (1.0 + 1e-4 * rng.standard_normal(now.shape))
     new[8] = now[8]
     new[9], now[9] = -0.0, 0.0
-    now[10] *= 1e-305
-    new[10] *= 1e-305
+    now[10] *= tiny
+    new[10] *= tiny
     return {"var_new": new, "var_now": now, "dt": np.float64(dt)}
 
 
-def chain_inputs(const, seed=11, nlev=30, dt=20.0):
+def chain_inputs(const, seed=11, nlev=30, dt=20.0, graupel=1, detrain=1, kstart=6):
     """One step in ICON's order (mo_nh_interface_nwp.f90:1495-1516, 2603, 2698) from states before and after the fast physics."""
     rng = np.random.default_rng(seed)
     height = stretched(nlev, 22000.0, 60.0)
@@ -208,19 +210,21 @@ def chain_inputs(const, seed=11, nlev=30, dt=20.0):
     tr_new = tr_old * (1.0 + 0.05 * rng.standard_normal(tr_old.shape))
     empty = rng.uniform(size=(NCOL, nlev, 5)) < 0.15
     tr_new[..., 1:6] = np.where(empty, 0.0, tr_new[..., 1:6])                   # the fast physics has used it up
+    if not graupel:                                                             # no graupel among the tracers
+        tr_old, tr_new = (np.delete(t_, 5, axis=-1) for t_ in (tr_old, tr_new))
     return {"height": height, "rn": 0.6 * np.clip(rng.standard_normal(NCOL), -1.0, 1.0),
             "temp_now": t, "temp": t + 0.02 * rng.standard_normal(t.shape), "tracer_now": tr_old, "tracer": tr_new,
             "ddt_u_turb": 2e-4 * rng.standard_normal(t.shape), "ddt_v_turb": 2e-4 * rng.standard_normal(t.shape),
             "ddt_temp": 1e-4 * rng.standard_normal(t.shape), "ddt_u_tot": 3e-4 * rng.standard_normal(t.shape),
             "ddt_v_tot": 3e-4 * rng.standard_normal(t.shape), "conv": 1e-7 * env * rng.standard_normal((NCOL, nlev, 5)),
-            "rho_atm": rho, "graupel": np.int32(1), "detrain": np.int32(1), "kstart_moist": np.int32(6), "dt": np.float64(dt)}
+            "rho_atm": rho, "graupel": np.int32(graupel), "detrain": np.int32(detrain), "kstart_moist": np.int32(kstart), "dt": np.float64(dt)}
 
 
 def generate(const):
     fx = {k: {"height": v} for k, v in height_tables(const).items()}
     rng = np.random.default_rng(1)
     rn = 0.6 * np.clip(rng.standard_normal(NCOL), -1.0, 1.0)
-    rn[8:12] = 0.0, -0.0, 5e-324, -0.6
+    rn[8:12] = 0.0, -0.0, TINY, -0.6
     fx["taper_rn"] = {"rn": rn, "taper": np.r_[0.0, 0.0, rng.uniform(0.0, 1.0, 6), np.ones(12)]}
     fx["calc_tend"] = calc_inputs(2, 20.0)
     fx["calc_tend_third"] = calc_inputs(3, 1.0 / 3.0)
@@ -230,6 +234,11 @@ def generate(const):
     fx["apply_graupel1_kstart1"] = apply_inputs(8, 1, 1, 20.0)
     fx["apply_graupel0_kstart7"] = apply_inputs(9, 0, 7, 90.0)
     fx["chain"] = chain_inputs(const)
+    fx["chain_graupel0_detrain0"] = chain_inputs(const, seed=15, dt=1.0 / 3.0, graupel=0, detrain=0, kstart=30)   # last level only
+    # numbers below 2.2e-308 are kept apart: XLA on x86 treats them as zero, so the port cannot be bitwise there
+    fx["calc_tend_subnormal"] = calc_inputs(12, 20.0, tiny=SUBNORMAL)
+    fx["pert_subnormal"] = pert_inputs(13, 1, 1, tiny=SUBNORMAL)
+    fx["apply_subnormal"] = apply_inputs(14, 1, 1, 20.0, tiny=SUBNORMAL)
     return fx
 
 
@@ -247,7 +256,8 @@ def run_case(lib, name, fx):
     tap = taper(lib, fx["height"])
     dt = float(fx["dt"])
     fast = [calc_tend(lib, fx["temp"], fx["temp_now"], dt), fx["ddt_u_turb"], fx["ddt_v_turb"]]
-    fast += [calc_tend(lib, fx["tracer"][..., n], fx["tracer_now"][..., n], dt) for n in range(6)]
+    fast += [calc_tend(lib, fx["tracer"][..., n], fx["tracer_now"][..., n], dt) for n in range(5 + int(fx["graupel"]))]
+    fast += [np.full_like(fast[0], np.nan)] * (9 - len(fast))                   # no graupel: ICON has no such tendency
     mid = {"taper": tap, "rn_3d": taper_rn(lib, fx["rn"], tap), "fast": np.stack(fast, axis=-1)}
     out = pert_tend(lib, {**fx, **mid})
     return {**mid, **out, **apply_tend(lib, {**fx, "incr": out["incr"]})}
@@ -272,16 +282,28 @@ def fixtures_mode(lib_path, out_dir, bank=None):
     for name, fx in cases.items():
         out = run_case(lib, name, fx)
         arrs = {("set_" if k in SETTINGS else "in_") + k: v for k, v in fx.items()} | {"out_" + k: v for k, v in out.items()}
-        if any(np.ndim(v) and np.shape(v)[0] == NCOL and np.ndim(v) > 1 for v in fx.values()) or name == "taper_rn":
-            arrs["set_active"] = ACTIVE
-            bad = [k for k, v in out.items() if v.shape[0] == NCOL and not np.isfinite(v[ACTIVE]).all()]
+        if name != "taper_rn" and "height" in fx and "rn" not in fx:
+            written = {"taper": np.ones(out["taper"].shape, bool)}
         else:
-            bad = [k for k, v in out.items() if not np.isfinite(v).all()]
-        if bad and not (bad == ["incr"] and not int(fx["graupel"]) and np.isfinite(out["incr"][ACTIVE][..., :5]).all()):
-            raise SystemExit(f"case {name}: non-finite outputs {bad}")
+            arrs["set_active"] = ACTIVE
+            written = {k: np.broadcast_to(ACTIVE.reshape((NCOL,) + (1,) * (v.ndim - 1)), v.shape).copy() for k, v in out.items() if k != "taper"}
+            written |= {k: np.ones(out[k].shape, bool) for k in ("taper", "tracer", "ddt_temp", "ddt_u_tot", "ddt_v_tot") if k in out}
+            for k, last in (("incr", 5), ("fast", 8)):
+                if k in out and not int(fx["graupel"]):
+                    written[k][..., last] = False
+            if "fast" in out:
+                written["fast"][..., 1:3] = True                 # u and v: the turbulence tendency, an input
+        for k, v in out.items():                                 # finite where ICON writes, still NaN everywhere else
+            if not (np.isfinite(v) == written[k]).all() or not np.isnan(v[~written[k]]).all():
+                raise SystemExit(f"case {name}: {k} is not finite, or written where ICON writes nothing")
+            if k.startswith("ddt_") and not np.array_equal(v[~ACTIVE], fx[k][~ACTIVE]):
+                raise SystemExit(f"case {name}: {k} changed outside the index range")
+        low = sum(int(((np.abs(v) < np.finfo(float).tiny) & (v != 0)).sum()) for v in arrs.values() if v.dtype == np.float64)
+        if (low > 0) != name.endswith("_subnormal"):
+            raise SystemExit(f"case {name}: {low} subnormal numbers")
         np.savez_compressed(out_dir / f"{name}.npz", **arrs)
         total += (out_dir / f"{name}.npz").stat().st_size
-        print(f"case {name}: " + ", ".join(f"{k}{v.shape}" for k, v in out.items()))
+        print(f"case {name}: " + ", ".join(f"{k}{v.shape}" for k, v in out.items()) + (f"; {low} subnormal numbers" if low else ""))
     print(f"RESULT fixtures {len(cases)} cases, {total} bytes, written to {out_dir}")
 
 
@@ -341,8 +363,14 @@ def selftest(lib_path, d):
             for j in range(n):
                 want = {("tracer", j)} if key == "tracer" or j < 5 + g else set()
                 wrong += [(key, j, g)] if changed(apply_tend, fx, key, j) != want else []
+    edge = {}
+    for n in ("taper_edge_below", "taper_edge_above"):          # one double apart: ICON must choose another level for 50 and for 100 hPa
+        with np.load(Path(d) / f"{n}.npz") as z:
+            edge[n] = (int((z["out_taper"] == 0).sum()), int((z["out_taper"] < 1).sum()))
+    edges = edge == {"taper_edge_below": (3, 5), "taper_edge_above": (2, 4)}
+    print(f"RESULT selftest levels above (50, 100) hPa, interfaces one double below or above: {edge} {'AS DESIGNED' if edges else 'WRONG'}")
     print(f"RESULT selftest wiring of 9 fast, 5 convective, 6 increment and 7 or 8 tracer fields: {'AS NAMED' if not wrong else wrong}")
-    return ok and not wrong
+    return ok and edges and not wrong
 
 
 def census(d):
@@ -420,11 +448,13 @@ def uninit(lib_a, lib_b):
     tables = {"top at 20 km, below 50 hPa (k50, p50 never set)": stretched(60, 20000.0, 20.0),
               "top at 14 km, below 100 hPa (k50, k100, p50, p100 never set)": stretched(30, 14000.0, 60.0),
               "lowest half level at 2 km, above 870 hPa (k870 never set)": stretched(30, 20000.0, 60.0) + 2000.0}
-    libs = [load(p)[0] for p in (lib_a, lib_b)]
+    libs, differ = [load(p)[0] for p in (lib_a, lib_b)], []
     for what, h in tables.items():
         a, b = (taper(lib, h) for lib in libs)
+        differ.append(a.tobytes() != b.tobytes())
         print(f"RESULT uninit {what}: preset 0 -> {int((a == 0).sum())} levels 0, {int((a == 1).sum())} levels 1; preset 999 -> "
-              f"{int((b == 0).sum())} levels 0, {int((b == 1).sum())} levels 1; {'SAME' if a.tobytes() == b.tobytes() else 'DIFFERENT'}")
+              f"{int((b == 0).sum())} levels 0, {int((b == 1).sum())} levels 1; {'DIFFERENT' if differ[-1] else 'SAME'}")
+    return all(differ)
 
 
 if __name__ == "__main__":
@@ -440,6 +470,6 @@ if __name__ == "__main__":
     elif mode == "coverage":
         sys.exit(1 if coverage(args) else 0)
     elif mode == "uninit":
-        uninit(*args)
+        sys.exit(0 if uninit(*args) else 1)
     else:
         raise SystemExit(f"unknown mode {mode!r}")

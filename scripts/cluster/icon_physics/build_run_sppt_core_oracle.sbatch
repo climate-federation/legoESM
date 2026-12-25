@@ -40,7 +40,7 @@ OUT=$B/out/${SLURM_JOB_ID:-manual}
 [ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
 [ "$(git -C "$FS" rev-parse HEAD)" = "$(git -C "$ICON" rev-parse HEAD:externals/fortran-support)" ] || { echo "fortran-support not at ICON gitlink"; exit 2; }
 [ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support has local edits"; exit 2; }
-(cd "$ICON" && sha256sum -c "$PV/icon_sources.sha256") || { echo "ICON source hash mismatch"; exit 2; }
+(cd "$ICON" && sha256sum -c "$PV/icon_sources.sha256") && (cd "$FS" && sha256sum -c "$PV/fortran_support_sources.sha256") || { echo "ICON source hash mismatch"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -86,7 +86,7 @@ $R coverage "$OUT"/mo_*.gcov 2>&1 | tee "$OUT/coverage.txt" || fail "coverage"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "fortran-support $(git -C "$FS" rev-parse HEAD)"
   sed 's/^/icon_source /' "$PV/icon_sources.sha256"
-  (cd "$FS" && sha256sum src/mo_iconlib_kind.F90 src/mo_util_stride.F90 src/mo_fortran_tools.F90 src/util_stride.c) | sed 's/^/fortran_support_source /'
+  sed 's/^/fortran_support_source /' "$PV/fortran_support_sources.sha256"
   $FC --version | head -1
   echo "flags $FLAGS -fPIC -cpp -ffree-line-length-none; controls + -fdefault-real-8 | + --coverage | + -fcheck=all | + -finit-integer=0 -finit-real=zero | + -finit-integer=999 -finit-real=inf"
   echo "preprocessor __NO_ICON_LES__, _OPENACC, _OPENMP, HAVE_FC_ATTRIBUTE_CONTIGUOUS undefined"
