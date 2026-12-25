@@ -279,17 +279,24 @@ def test_slope_of_phi_is_finite_at_any_size():
 
 @pytest.mark.parametrize("call", [k for k in VJP if not k.startswith("no_")])
 def test_float32_keeps_the_slopes_of_float64(call):
-    """Reverse mode, for the inputs whose slopes are smallest and largest: every slope above 1e-37 is there, also at slant columns where
-    slopes per molecule per cm2 are below the range of float32"""
+    """Reverse mode, each banked value as a column of its own, for the inputs whose slopes are smallest and largest; the Schumann-Runge
+    routine up to slant O2 columns of 1e34 per cm2 (the whole atmosphere has 4.5e24), where slopes per molecule per cm2 are far below
+    the range of float32"""
+    entry, kw, sun = VJP[call]
+    mu0, n = np.repeat(kw["prmu0"], kw["klev"]), kw["kbdim"] * kw["klev"]
+    kw = {k: v.reshape(-1, 1) if getattr(v, "ndim", 0) == 2 else v for k, v in kw.items()}
+    kw.update(kbdim=n, jce=n, klev=1, prmu0=mu0, idx=np.arange(1, n + 1))
     slopes = []
     for dtype in (np.float64, np.float32):
-        f, a = cp.kernel(*VJP[call], dtype=dtype, smooth=sg.DEFAULT)
+        f, a = cp.kernel(entry, kw, sun, dtype=dtype, smooth=sg.DEFAULT)
         a = {k: v.astype(np.float32).astype(dtype) for k, v in a.items()}
         out, vjp = jax.vjp(jax.jit(f), a)
         slopes.append(vjp(jnp.ones_like(out))[0])
+    held = (entry == "euv") | (kw["tto2"][:, 0] / np.maximum(mu0, 1e-10) <= 1e34)
     for k in a:
         if k.startswith("column") or k == "cos_zenith":
-            np.testing.assert_allclose(slopes[1][k], slopes[0][k], rtol=1e-3, atol=1e-37, err_msg=k)
+            got, want = (np.asarray(s[k]).reshape(-1)[held] for s in reversed(slopes))
+            np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-33 if k == "cos_zenith" else 1e-37, err_msg=k)
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])

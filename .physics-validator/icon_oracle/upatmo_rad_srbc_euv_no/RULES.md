@@ -300,10 +300,14 @@ to pressure and mu0 apart where they are nearly 0 (absolute tolerance in vote C2
 The slant column is computed in units of 2^60 per cm2 (rule T14, vote D32). Per cm2, float32 cannot hold the derivative of the band heating with respect to it above about 1e26 per cm2 (sun below 2.6 degrees at the surface): it is
 below 1e-38, so reverse mode returned 0 for derivatives with respect to the O2 column and mu0 that float32 can hold, 3415 of 17575 for the column in the bank (codex, round D1; job 11944711). In the other direction, the slope of the slant
 column itself, `column / mu0^2`, overflowed next to the horizon and made forward-mode derivatives NaN (codex, round C1); until round D1 that slope was cut there (votes C25, C29). With the unit, both stay in range (job 11944720: none of the
-17575 lost), no value changes in either form, and the cut is gone. Values, forward- and reverse-mode derivatives are finite in float32 in every banked call of the tests (all but the option calls and the zero column), slant columns of 1e40 included,
-for tangents up to 1000 (`test_float32_values_and_forward_derivatives_are_finite`, `test_vjp_is_finite_in_every_banked_column`), and the slopes with respect to the gas columns and mu0 are those of float64 (`test_float32_keeps_the_slopes_of_float64`).
+17575 lost) and the cut is gone. No value changes in float64; in float32 the 456 values of `srbc_edges` that were 0 because the slant column overflowed are there now. Values, forward- and reverse-mode derivatives are finite in float32 in every
+banked call of the tests (all but the option calls and the zero column), slant columns of 1e40 included, for tangents up to 1000 (`test_float32_values_and_forward_derivatives_are_finite`, `test_vjp_is_finite_in_every_banked_column`). With each
+banked value as a column of its own, the slopes with respect to the gas columns and mu0 are those of float64 (`test_float32_keeps_the_slopes_of_float64`), for the Schumann-Runge routine up to slant columns of 1e34 per cm2.
 
-What float32 still loses in the NO routine: slopes with respect to the mixing ratios of O and NO of at most 9e-14 K/s per unit, at the lowest densities of `no_edges` (job 11944711). ICON's order of the products decides that.
+What float32 still loses in reverse mode (job 11944948, each banked value as a column of its own, slopes between 1e-37 and 1e37 in float64):
+- with respect to mu0 in the Schumann-Runge routine, 180 of 16272, all at slant columns of 1e40 per cm2 (an O2 column of 1e30 per cm2; the whole atmosphere has 4.5e24). They become inaccurate between 1e34 and 1e35;
+- with respect to molar mass, heat capacity, pressure, mu0 and NO, 888 in the three routines together, only where the tendency itself is at most 2.5e-30 (Schumann-Runge), 1.1e-23 (extreme UV) and 5.5e-23 K/s (NO);
+- with respect to O in the NO routine, 152 of 1841 (and others are wrong), where O quenches NO completely: the slope is the difference of two nearly equal numbers. Lost slope times mixing ratio is at most 3.2e-14 K/s; the largest tendency there is 3.9e-6 K/s.
 
 `log10(p)` is taken of `fmax_gf10(p, 0.01)`: where p <= 0.01 Pa the logarithm is not used, and at p = 0 its derivative would make the derivative of the whole column NaN. No result changes, in either form.
 

@@ -46,7 +46,8 @@ to 2e24 per cm2, slant columns to 2e28, the ends and the middle of the bands): v
 relative.  Single precision has less range: extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a
 column with cos_zenith = 1e-300 counts as dark).  The slant O2 column is computed in units of 2**60 per cm2, which rounds nothing.
 Per cm2, float32 cannot hold derivatives with respect to it above about 1e26 per cm2 (reverse mode gives 0), nor its own
-derivative with respect to cos_zenith next to the horizon.
+derivative with respect to cos_zenith next to the horizon; in this unit reverse mode has them up to 1e34 per cm2 (the O2 of the
+whole atmosphere is 4.5e24 per cm2).
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
