@@ -388,6 +388,10 @@ def main():
     config = ExperimentConfig(
         grid=GridConfig(grid_type=grid_type, resolution=N, nlev=NLEV),
         dycore=DycoreConfig(discretization=discretization, dt=DT,
+                            # MPAS auto selects AS83, which requires hybrid levels.
+                            # This driver builds pure sigma on every grid.
+                            vertical_form=("sb81_theta" if grid_type == "voronoi"
+                                           else "auto"),
                             # the dycore energy fixer runs on every lane here
                             # but spectral (F15b); there the open sink is recorded
                             energy_fixer=(discretization != "spectral")),
