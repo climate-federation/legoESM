@@ -146,6 +146,12 @@ def test_ke_heating_is_differentiable(prognostic, monkeypatch):
     dt = 150.0
     cfg = CLUBBConfig(trop_cloud_top_press=0.0, prognostic=prognostic, clubb_dt=300.0)
 
+    # Isolate local KE heating, as in the closure test above: the column
+    # fixer otherwise cancels its contribution to the column-total gradient.
+    monkeypatch.setattr(clubb_mod, "column_energy_fixer_heating",
+                        lambda r, m, w: jnp.zeros_like(w * r[..., None]))
+    jax.clear_caches()
+
     def loss(u, heating):
         out = _run(dict(kw, u=u), cfg, dt, heating, monkeypatch)
         return jnp.sum(out.dT_dt * jnp.asarray(_dp(kw)))
