@@ -42,6 +42,11 @@ def test_original_jumps_and_hard_limit():
     np.testing.assert_array_equal(K._rcbh(z, 0.0), ref)
     np.testing.assert_allclose([float(_poly(3.0) - 0.02), float(2.4 - _poly(25.0))],
                                [-0.000173572, 0.02878198], rtol=1e-6, atol=1e-12)
+    low_eff = [K._cap_c1(1.0 / (1.0 + r), 0.9, _DEFAULT.pefcbh_cap_width)
+               for r in (0.02, _poly(3.0))]
+    np.testing.assert_array_equal(low_eff, [0.9, 0.9])
+    high_jump = 0.5 * (1.0 / (1.0 + 2.4) - 1.0 / (1.0 + _poly(25.0)))
+    np.testing.assert_allclose(high_jump, -0.00125552369871559, rtol=1e-6, atol=1e-12)
     print("JUMPS sign=2 RCBH3=-0.000173572 RCBH25=0.02878198")
 
 
@@ -157,7 +162,7 @@ def test_fixture_water_and_energy(mode, arm):
     o = _run_core(fx, arm, smoothing=sm)
     args[7] = jnp.asarray(fx[f"rhoe_{_meta(fx, arm)['cs']}_bu"])
     water, scale, energy, bound = _budgets(o, args)
-    assert np.all(np.abs(water) <= 1e-9 * scale + 1e-30)
+    assert np.all(np.abs(water) <= 1e-9 * scale)
     print("BUDGET", mode, arm, json.dumps(dict(water=water.tolist(), energy_Wm2=energy.tolist(),
                                          energy_bound_Wm2=bound.tolist(),
                                          cbh=np.asarray(o["cbh_kft"]).tolist(),
@@ -175,7 +180,10 @@ def test_cost_32_columns():
         def loss(T):
             o = _run(fx, [*a[:2], T, *a[3:]], sm)
             return jnp.sum(o["dtdt"]) * 1e2 + jnp.sum(o["dqdt"]) * 1e6 + jnp.sum(o["pratec"]) * 1e6
-        for label, fn in (("forward", loss), ("gradient", jax.grad(loss))):
+        def forward(T):
+            o = _run(fx, [*a[:2], T, *a[3:]], sm)
+            return jnp.concatenate([o[k].ravel() for k in _OUT + ("pratec",)])
+        for label, fn in (("forward", forward), ("gradient", jax.grad(loss))):
             f = jax.jit(fn)
             start = time.perf_counter()
             y = f(a[2]).block_until_ready()
@@ -187,7 +195,7 @@ def test_cost_32_columns():
                 f(a[2]).block_until_ready()
                 elapsed.append(time.perf_counter() - start)
             results[f"{name}_{label}"] = dict(compile_s=compile_s, median_s=float(np.median(elapsed)),
-                                             nonfinite=nonfinite)
+                                             samples_s=elapsed, nonfinite=nonfinite)
         jax.clear_caches()
     print("COST_CPU_FP64_32", json.dumps(results))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
@@ -305,19 +313,22 @@ def test_band_column_search(band):
     assert abs(actual - center) < width / 2.0, (band, actual)
     assert abs(actual - target) < 1e-6, (band, actual, target)
     old = _run(fx, a, _PREVIOUS)
-    gaps = {k: float(jnp.max(jnp.abs(o[k] - old[k]))) for k in _OUT + ("pratec",)}
+    gaps = {k: float(jnp.max(jnp.abs(o[k] - old[k]))) for k in _OUT + ("pratec", "peff")}
     w, ws, e, eb = _budgets(o, a)
     ow, ows, oe, oeb = _budgets(old, a)
-    result = dict(actual=actual, target=target, gaps=gaps,
+    result = dict(provenance=_provenance(), actual=actual, target=target, gaps=gaps,
+                  peff=float(o["peff"][0]), previous_peff=float(old["peff"][0]),
                   water=w.tolist(), energy_Wm2=e.tolist(), energy_bound_Wm2=eb.tolist(),
                   previous_water=ow.tolist(), previous_energy_Wm2=oe.tolist())
     print("BAND_BUDGET", band, json.dumps(result))
     if dest := os.environ.get("KF_R2_RECORD_DIR"):
         Path(dest, f"band_{band}.json").write_text(json.dumps(result, indent=2) + "\n")
-    assert np.all(np.abs(w) <= 1e-9 * ws + 1e-30)
-    assert np.all(np.abs(ow) <= 1e-9 * ows + 1e-30)
+    assert np.all(np.abs(w) <= 1e-9 * ws)
+    assert np.all(np.abs(ow) <= 1e-9 * ows)
     records = json.loads((_GAPS.parent / "kf_eta_d5_d6_band_gaps.json").read_text())
-    for k, want in records[band].items():
+    assert records["provenance"]["fixture_sha256"] == _provenance()["fixture_sha256"]
+    assert records["provenance"]["widths"] == _DEFAULT._asdict()
+    for k, want in records["gaps"][band].items():
         np.testing.assert_allclose(gaps[k], want, rtol=1e-6, atol=1e-12)
     assert np.all(np.abs(e) <= eb), (band, e, eb)
     assert np.all(np.abs(oe) <= oeb), (band, "previous", oe, oeb)
