@@ -21,11 +21,41 @@ Arrays are ``[..., nlev]``, half levels ``[..., nlev + 1]``, level 0 = model top
 reflectivity is linear [mm^6/m^3], echo-top thresholds are in dBZ.  ``kstart_moist`` (static) is the highest level with
 moisture, 0-based (ICON's ``kstart_moist`` minus 1).  A condensate the run does not have is ``None``.
 
-HARD FORM ONLY so far (stage B of the port): every IF on the state is a ``where``.  The differentiable default follows in
-stage C.  One exception: the reflectivity itself comes from ``icon_radar_reflectivity``, whose default is already smooth; for
-ICON's hard form pass ``config=IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)`` to
-:func:`icon_compute_field_dbz3d_lin`, as the comparison does.  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is
-bitwise the compiled ICON on every banked number (``port/compare_port.py``).
+HARD FORM.  ``config = IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT)`` (all widths 0): every IF on the state is a ``where``.
+With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is bitwise the compiled
+ICON on every banked number (``port/compare_port.py``); with XLA's own functions and flags the largest relative difference is
+1.4e-14 for the reflectivity and 4e-16 for the rest, except for an echo exactly at a threshold (below).
+:func:`icon_compute_field_dbz3d_lin` has no switch of its own: its ``config`` is that of ``icon_radar_reflectivity``, whose default is
+smooth too; ICON's hard form is ``IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)``.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, vote E).  A test ``x >= limit`` is a weight that is exactly 1 on ICON's side, the tie
+included, and falls to 0 over a band on the other side, as a C1 step.  Outside the bands the default is ICON's number.
+
+KNOWN DIFFERENCES from ICON at the default widths.  Largest gap of each switch in the banked calls and, inside the bands, at the
+synthetic points of ``port/smooth_gaps.py``; every gap is stored in ``tests/atmosphere/icon_hail_radar_smooth_gaps.json``.
+
+* ``comparison_rel_width`` (0.01), thresholds.  A level whose reflectivity is up to 2 % (0.09 dB) below an echo-top threshold is an echo
+  top in part, with its own height: the result is the mean over the partly reached levels, or with a valid stored value if no level
+  reaches the threshold fully.  So a thin echo high above a storm moves the echo top by up to the distance between the two: 204 hPa
+  and 1.9 km in the banked ties, 161 m in the random columns, 193 hPa and 2.9 km a quarter of a band below the threshold.  An echo just
+  above the threshold: 0.17 hPa, 2.2 m; the level above the first one searched just below it: 0.17 hPa, 2.7 m.
+  The largest hail diameter is ICON's number times three such weights (hail rate, number, energy flux), 0 to 3.7 cm where ICON has 0.
+  ``Z^0.66666`` has an infinite slope at Z = 0; below 1 % of the threshold it is a C1 bridge from 0: 0.28 hPa, 4.4 m.
+* ``limiter_rel_width`` (0.01), MAX and MIN.  A new value takes over from the stored one while it exceeds it by 0 to 2 %.  The result never
+  decreases, never passes the true maximum and lacks at most 0.52 % of it, however often it is applied: 0.010 of 2 kg/m^2 of
+  condensate, 2.3 hPa and 32 m of echo top, 0.5 % of a column maximum or of the largest embryo.  Limits of the mean particle mass: 0.08 %
+  of a hail diameter, 0.13 % of the energy flux.  ICON's mean mass jumps from its largest to its smallest value where a particle
+  number falls below -1e-20 with a positive mass (the other way with a negative mass); the default spreads this over the negative
+  numbers down to -0.01 q / x_max, where it differs by up to the whole range (hail: 0.2 mm to 2.3 cm).  No number >= 0 is affected.
+* ``temperature_width_K`` (0.1 K), -10 degC.  A layer up to 0.1 K warmer counts in part for the cold condensate: up to its whole mass,
+  1.0 kg/m^2 in the random columns, 13.5 kg/m^2 in the thick layers of the bank's threshold test.
+* ``downdraught_width_m_s`` (0.1 m/s), MIN(w, 0) in the impact speed of the hail: at most 0.003 m/s, 0.08 % of the energy flux.
+
+NOT SMOOTH.  Whether an echo top is missing: a missing stored value is a flag and never mixed with a height or pressure, so the result
+jumps from missing to a value where the first level comes within the band of the threshold.  The wind speed and the standard deviation of the
+embryos keep ICON's value and their corner at 0, with the derivative 0 there.  At the first level searched, if it and the level above
+are both exactly at the threshold, the interpolation is 0/0 as in ICON: the result stays between the two levels.  A mean mass of
+no particles with no mass (q and n near 0) depends on their ratio.  Bounds on heights are exact: heights are fixed fields.
 
 As in ICON:
 
@@ -40,8 +70,9 @@ As in ICON:
   is transformed with ``pow``, the reflectivity with ``exp`` and ``log``, and the last bit decides;
 * the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
 
-Not as in ICON, outside its range of use: a NaN in a column passes to the maxima (ICON's running MAX can drop it), and with
-``kstart_moist`` >= nlev the echo tops stop with an error (ICON returns the stored values).
+Not as in ICON, outside its range of use: a NaN in a column passes to the maxima (ICON's running MAX can drop it) and, at the
+default widths, through the thresholds (for ICON a NaN is below them); with ``kstart_moist`` >= nlev the echo tops stop with an error
+(ICON returns the stored values).
 
 Not ported: the EMVORADO arms of ``compute_field_dbz3d_lin``; hailcast (``compute_field_dhail``), whose five diameters are an
 input here; the block and column loops.  ICON leaves the reflectivity above ``kstart_moist`` undefined, here it is 0.

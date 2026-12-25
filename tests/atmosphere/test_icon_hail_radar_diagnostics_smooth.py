@@ -99,11 +99,10 @@ def test_no_jump_and_no_kink_at_the_ends_of_a_band(label):
     ends = (0.0, 1.0) if s.x == sg.ONE_SIDED else (-1.0, 1.0)
     d = 1e-9
     x = jnp.array([e + o for e in ends for o in (-d, d)])
+    size = float(np.abs(np.asarray(sg.band(label, jnp.array(s.x), sg.WIDTHS["all_default"]))).max())
 
     def sides(widths):
-        f = lambda v: sg.band(label, v, widths)  # noqa: E731
-        size = float(np.abs(np.asarray(f(jnp.array(s.x)))).max())
-        value, slope = np.asarray(f(x)), np.asarray(jax.grad(lambda v: f(v).sum())(x))
+        value, slope = np.asarray(sg.band(label, x, widths)), np.asarray(jax.grad(lambda v: sg.band(label, v, widths).sum())(x))
         return [np.abs(np.diff(a.reshape(2, 2))).max() / size for a in (value, slope)]
     assert max(sides(sg.WIDTHS["all_default"])) < 1e-6
     if s.x == sg.ONE_SIDED:
