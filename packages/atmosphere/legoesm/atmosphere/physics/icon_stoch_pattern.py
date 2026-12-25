@@ -23,14 +23,16 @@ they are used scale by scale: ``nlen`` numbers for the real, then ``nlen`` for t
 forming the pairs of Box and Muller.  Another type is refused, because a double just below 1 rounds to 1; with
 x64 off JAX itself rounds doubles on the way into a jitted function, where that cannot be seen any more.
 
-This is ICON's arithmetic and evaluation order.  It equals the compiled routines bit for bit on the
-banked call sequences when ``exp`` / ``log`` / ``sin`` / ``cos`` are glibc's and XLA runs with
-``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`` (NaN compared by position; numbers below
-1.18e-38 as under KNOWN DIFFERENCE); with XLA's own functions the last bits differ.  What ICON computes
-in single precision (spectrum, coefficients, normals, sines and cosines) is float32 here; what it computes
-in double (sum over the modes, Legendre functions, the exponential of a step's correlation before it is
-rounded) is JAX's default float.  ICON's precision therefore needs x64 enabled; without it these parts are
-single too and nothing warns.
+HARD LIMIT.  ``config._replace(**ICON_STOCH_PATTERN_HARD_LIMIT)`` is ICON's arithmetic and evaluation order.
+It equals the compiled routines bit for bit on the banked call sequences when ``exp`` / ``log`` / ``sin`` /
+``cos`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`` (NaN
+compared by position; numbers below 1.18e-38 as under KNOWN DIFFERENCES).  With XLA's own functions and
+default flags the last bits differ: coefficients by at most 2.0e-7, maps by at most 1.1e-7 of the largest
+value of their array.  What ICON computes in single precision (spectrum, coefficients, normals, sines and
+cosines) is float32 here; what it computes in double (sum over the modes, Legendre functions, the exponential
+of a step's correlation before it is rounded) is JAX's default float.  ICON's precision therefore needs x64
+enabled; without it these parts are single too and nothing warns (banked maps: at most 2.4e-6 of the largest
+value from ICON's).
 
 KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
 
@@ -41,12 +43,22 @@ KNOWN LIMITS, kept from ICON (RULES.md, Q1-Q12):
   (:176), so it is 1 unless five scales are given;
 * more numbers are drawn than used (``nlen``, :256);
 * the Fourier sum leaves out a mode unless its real or its imaginary part is larger than +1e-16: no
-  absolute value, so a mode with two negative parts is dropped (:464);
-* a uniform of exactly 0 in the first place of a Box-Muller pair gives infinite or NaN normals (:577),
-  and every coefficient that uses one of them stays so for the rest of the run.
+  absolute value, so a mode with two negative parts is dropped (:464).
 
-KNOWN DIFFERENCE.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero, ICON keeps
-them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
+KNOWN DIFFERENCES of the default from ICON (CLAUDE.md RULE 5; RULES.md, stage C):
+
+* ICON adds a Fourier mode if its real or its imaginary part exceeds 1e-16, so the map jumps by the whole other
+  part when one part passes that limit while the other is negative.  Here the mode is multiplied by a weight that
+  rises from 0 at the limit to 1 over ``comparison_rel_width`` (0.01) times the modulus of the coefficient.  A mode
+  that ICON leaves out stays left out; about 0.3 % of the modes (2 * 0.01 / (2 pi)) get a smaller weight.  Three of the 14
+  banked Fourier maps differ, by at most 2.2e-3 of the largest value (8.4e-3 in the case with coefficients
+  near 1e-16).  Spherical harmonics have no such test.  Width 0 is ICON.
+* A uniform of 0 in the first place of a pair counts as ``uniform_floor`` = 2**-24, the smallest other number of
+  ICON's generator.  Floor 0 is ICON: infinite or NaN normals, which stay in the coefficients for the rest of the run.
+* Coefficients that are not finite make a Fourier map NaN; ICON leaves out a mode whose two parts are NaN.
+
+KNOWN DIFFERENCE at every setting.  XLA's CPU backend sets single-precision numbers below 1.18e-38 to zero,
+ICON keeps them.  Where a length scale is so long that coefficients get that small, they are 0 here; the banked
 maps do not change.  When even the longest wave gets that small, the spectrum cannot be normalised and the
 coefficients are not finite: here for length scales above 9.35 Earth radii (Fourier modes: above 1.86 times
 the doubled shorter side of the box), in ICON above 10.2 (2.03).
@@ -253,8 +265,8 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         raise ValueError(f"at most {_MAX_SCALES} scales")
     ramp, floor = config.comparison_rel_width, config.uniform_floor
     validate_smoothing_width("IconStochPatternConfig.comparison_rel_width", ramp)
-    if ramp > 1.0:                                      # no mode would have its full weight
-        raise ValueError(f"IconStochPatternConfig.comparison_rel_width must be <= 1, got {ramp!r}")
+    if ramp >= 1.0:                                     # no mode would have its full weight
+        raise ValueError(f"IconStochPatternConfig.comparison_rel_width must be < 1, got {ramp!r}")
     if not (floor == 0 or np.finfo(np.float32).tiny <= np.float32(floor) < 1.0):
         raise ValueError(f"IconStochPatternConfig.uniform_floor must be 0 or a float32 number below 1, got {floor!r}")
     dtime = float(dtime)                                # Python numbers: ICON works in double here

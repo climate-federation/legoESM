@@ -82,7 +82,8 @@ def main():
         for kind in ("sigma", "gcoeff", "rcoeff", "spg"):
             tag = max((t for t in rep.error if f"/{kind}" in t), key=rep.error.get)
             print(f"RESULT shipped x64={jax.config.jax_enable_x64} {kind}: {rep.error[tag]:.3e} in {tag}")
-        print(f"RESULT shipped integers equal: {all(e == 0.0 for t, e in rep.error.items() if t.rsplit('/')[-1] in ('nstart', 'nend', 'nlen', 'nstep'))}")
+        integers = [e for t, e in rep.error.items() if t.rsplit("/")[-1] in ("nstart", "nend", "nlen", "nstep")]
+        print(f"RESULT shipped integers equal: {max(integers) == 0.0}")
         return
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
     cp.install_glibc()

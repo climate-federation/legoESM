@@ -40,7 +40,7 @@ def test_defaults_and_hard_limit():
     assert HARD == dict.fromkeys(sg.DEFAULT, 0.0)
     setup = sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(1), 360.0)
     assert (setup.comparison_rel_width, setup.uniform_floor) == (WIDTH, FLOOR)
-    for name, bad in (("comparison_rel_width", (-0.1, float("nan"), float("inf"), False, 1.001)),
+    for name, bad in (("comparison_rel_width", (-0.1, float("nan"), float("inf"), False, 1.0)),
                       ("uniform_floor", (-0.1, float("nan"), 1.0, 1.0 - 1e-12, 1e-50))):
         for value in bad:
             with pytest.raises(ValueError, match=name):
@@ -49,7 +49,7 @@ def test_defaults_and_hard_limit():
 
 def _in_ramp(real, imag):
     """Modes that ICON adds and the default adds with less than full weight."""
-    modulus = np.hypot(real, imag)
+    modulus = np.sqrt(real * real + imag * imag + THRESHOLD**2)
     outside = [(x <= THRESHOLD) | (x - THRESHOLD < WIDTH * modulus) for x in (real, imag)]
     return outside[0] & outside[1] & ((real > THRESHOLD) | (imag > THRESHOLD))
 
@@ -92,7 +92,7 @@ def _ramp_part(fraction, other):
     """The part that lies ``fraction`` of the way into its ramp when the other part is ``other`` (width << 1)."""
     x = 0.0
     for _ in range(50):
-        x = THRESHOLD + fraction * WIDTH * np.hypot(x, other)
+        x = THRESHOLD + fraction * WIDTH * np.sqrt(x * x + other * other + THRESHOLD**2)
     return x
 
 
@@ -141,6 +141,16 @@ def test_the_map_is_continuous_where_icon_jumps():
     smooth, hard = largest(setup), largest(setup._replace(comparison_rel_width=0.0))
     assert smooth[1] < 1e-5 * wave and hard[1] > 0.99 * wave
     assert smooth[0] < 0.003 * wave                          # 1.5 / 0.01 per unit, steps of 1e-5
+
+
+def test_the_slope_is_continuous_where_the_other_part_changes_sign():
+    """Real part 0.5 % above 1e-16, inside the ramp also for an imaginary part of 0; measured against
+    |re| + |im| instead of the modulus the slope would jump there by 0.7 of the wave (vote C1)."""
+    _, setup, basis = _fourier(1)
+    slope = jax.jacrev(_synthesis(setup, basis), argnums=1)
+    below, above = (np.asarray(slope(jnp.full((1, 1), 1.005e-16), jnp.full((1, 1), im)))[0, :, 0, 0] for im in (-1e-22, 1e-22))
+    assert np.abs(below).max() > 1e-4
+    np.testing.assert_allclose(above, below, rtol=0.0, atol=1e-4)
 
 
 def _chain(limited_area, n_modes, double, monkeypatch):
