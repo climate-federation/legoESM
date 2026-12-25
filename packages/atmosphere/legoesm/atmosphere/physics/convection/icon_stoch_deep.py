@@ -213,7 +213,9 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     births = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1])
     deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1])
     total = births + deaths + _K_FLUX
-    excess = total / n_u - 1.0
+    # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
+    # into a whole cloud
+    excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
     births, deaths = (jnp.where(total > n_u, n - jnp.ceil((n + _CAP_OFFSET) * excess), n)
                       for n in (births, deaths))
 

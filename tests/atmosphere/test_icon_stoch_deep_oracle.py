@@ -99,6 +99,20 @@ def test_every_capped_birth_has_a_number(n_u, monkeypatch):
     assert float(out.births.max()) == n_u - 100.0
 
 
+@pytest.mark.parametrize("n_u, pairs", [
+    (5120, [(50, 5994), (2510, 2860), (5070, 2083)]),
+    (700, [((t * 7919) % (t - 100), t - 100 - (t * 7919) % (t - 100)) for t in range(701, 1401)])])
+def test_cap_keeps_icons_division_under_any_flags(n_u, pairs, monkeypatch):
+    """The flags of this process, under jit: XLA must not replace total/K by total*(1/K), whose rounding the ceiling turns into
+    a whole cloud (without the barrier 3 of the 3 and 11 of the 700 pairs change; job 11942755)."""
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u: mean)
+    births, deaths = np.array(pairs, float).T
+    out = jax.jit(lambda b, d, u: sd.icon_deep_stoch_sde(b, 1, 1.0, d, 1.0, u, 1.0, sd.IconStochDeepConfig(1.0, 1.0)))(
+        births, deaths, jnp.full((births.size, n_u), 0.5))
+    want = [[n - math.ceil((n + 50) * ((b + d + 100) / n_u - 1.0)) for n in (b, d)] for b, d in pairs]
+    np.testing.assert_array_equal(np.stack([out.births, out.deaths], axis=1), want)
+
+
 def test_cloud_number_change_is_single_precision():
     """ICON's FLOAT (:249, :273-274) rounds counts beyond 2**24.  Values of ICON's compiled routine for one cell of 1 m2 with
     seed 1001 and 333701 expected deaths (job 11942499, RULES.md).  The drawn counts
