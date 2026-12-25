@@ -1,7 +1,8 @@
 """LandBench tower scores: a model against measured eddy-covariance values, and the two trivial baselines it has to beat.
 
 A submission is a zarr store with dims (site, time), the variable names and units of UNITS, and times in the tower's local
-standard time stamping the START of each 30-min step (or of each day: then only the 24-h variables are scored).  A variable
+standard time stamping the START of each 30-min step (or of each day: then only the 24-h variables are scored), which it
+must declare as its attribute time_convention = "TIMESTAMP_START, local standard time".  A variable
 may be absent; a missing value at a measured step is an error, never skipped.
 
 Groups: new_time = known site, test years; new_place = held-out site, training years; both = held-out site, test years;
@@ -155,16 +156,16 @@ def score_window(obs, mod, clim, sw, dt, days) -> list[dict]:
         if k.sum() >= MIN_CLOSURE_DAYS and (rn - g)[k].sum() > 0:
             closure = (le + h)[k].sum() / (rn - g)[k].sum()
 
-    def matched(v, x):
+    def matched(v, x, who):
         """(daily series of the half-hourly x over the tower's measured steps, x on those steps)"""
         x = to_native(x, native)
         if (lost := np.isfinite(obs[v]) & ~np.isfinite(x)).any():
-            missing(v, lost)
+            missing(v, lost, who)
         x = np.where(np.isfinite(obs[v]), x, np.nan)
         return (daytime_mean(x, sw, native) if v in CARBON else day_mean(x, sw, dt, days)), x
 
-    def missing(v, lost):
-        raise ValueError(f"{v}: no model value at {int(lost.sum())} measured steps, first on {days[np.argwhere(lost)[0][0]].date()}")
+    def missing(v, lost, who):
+        raise ValueError(f"{v}: no {who} value at {int(lost.sum())} measured steps, first on {days[np.argwhere(lost)[0][0]].date()}")
     for v, m in mod.items():
         half_hourly = m.ndim == 2
         if v in CARBON and not half_hourly:
@@ -172,18 +173,19 @@ def score_window(obs, mod, clim, sw, dt, days) -> list[dict]:
         o = obs[v]
         od = daytime_mean(o, sw, native) if v in CARBON else daily[v]
         if half_hourly:
-            md, m = matched(v, m)
+            md, m = matched(v, m, "model")
         else:
             md, lost = m, np.isfinite(od) & ~np.isfinite(m)
             if lost.any():
-                missing(v, lost)
+                missing(v, lost, "model")
         if np.isfinite(od).sum() < MIN_DAYS:
             continue
         r = {"variable": v, **daily_scores(od, md, days)}
-        r["rmse_clim"] = np.sqrt(np.nanmean((matched(v, clim[v])[0] - od) ** 2))
-        if not r["rmse_clim"] > 0:
-            raise ValueError(f"{v}: climatology without any error, skill is undefined")
-        r["skill"] = 1 - r["rmse"] / r["rmse_clim"]
+        r["rmse_clim"] = np.sqrt(np.nanmean((matched(v, clim[v], "climatology")[0] - od) ** 2))
+        if "nrmse" in r:  # a constant tower record (a dead sensor) has no skill score
+            if not (np.isfinite(r["rmse"]) and 0 < r["rmse_clim"] < np.inf):
+                raise ValueError(f"{v}: rmse {r['rmse']}, of climatology {r['rmse_clim']}: skill is undefined")
+            r["skill"] = 1 - r["rmse"] / r["rmse_clim"]
         if v in ("LE_F_MDS", "H_F_MDS") and closure > 0:
             r["bias_closure"] = r["bias"] + r["obs_mean"] * (1 - 1 / closure)
         if half_hourly and v in DIURNAL:
@@ -196,6 +198,8 @@ def score_window(obs, mod, clim, sw, dt, days) -> list[dict]:
 def years(splits, time):
     """(training years, test years): training is everything in the store before the first test year."""
     test = splits["test_years"]
+    if test != list(range(test[0], test[-1] + 1)):
+        raise ValueError(f"test years {test} are not consecutive")
     return list(range(pd.Timestamp(time[0]).year, min(test))), test
 
 
@@ -266,32 +270,45 @@ def headline(rows) -> pd.DataFrame:
     return out.rename_axis("skill")
 
 
+def fitted_on(towers, splits: dict) -> dict:
+    """What a climatology depends on: the tower store, the training years and the sites kept out of the fit."""
+    t = xr.open_zarr(towers)
+    train, _ = years(splits, t.time.values)
+    return {"towers": str(towers), "towers_built": t.attrs.get("run_start_utc", ""), "train": [train[0], train[-1]],
+            "held_out": sorted(splits["test_space"])}
+
+
 def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES, climatology=CLIMATOLOGY) -> pd.DataFrame:
     """Write sites.csv, summary.csv, headline.csv and run.json to out; returns the summary.  past_targets: does the model
     read measured targets of earlier days?"""
-    base = xr.open_zarr(climatology).attrs
-    if base.get("title") != TITLE.format("climatology"):
-        raise ValueError(f"{climatology} is not the LandBench climatology baseline")
-    s, ds = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model)
+    s, ds, base = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model), xr.open_zarr(climatology).attrs
+    if base.get("title") != TITLE.format("climatology") or base.get("fitted_on") != fitted_on(towers, s):
+        raise ValueError(f"{climatology} is not the LandBench climatology baseline for this tower store and split: run the baselines command")
+    if ds.attrs.get("time_convention") != bt.TIME_CONVENTION:
+        raise ValueError(f"time_convention {ds.attrs.get('time_convention')!r}, expected {bt.TIME_CONVENTION!r}")
+    listed = pd.read_csv(sites).site
+    if listed.duplicated().any():
+        raise ValueError(f"{sites}: a site is listed twice")
     for v in ds.data_vars:
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
             raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
     daily = is_daily(ds.time.values)
-    jobs = [(towers, model, climatology, x, x in s["test_space"], groups, s, daily) for x in pd.read_csv(sites).site]
+    jobs = [(towers, model, climatology, x, x in s["test_space"], groups, s, daily) for x in listed]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
     if rows.empty:
         raise ValueError(f"nothing scored: {model} has {list(ds.data_vars)}; known are {list(UNITS)}, carbon fluxes only half-hourly")
     scored = [v for v in UNITS if v in set(rows.variable)]
     r, h, out = summary(rows), headline(rows), pathlib.Path(out)
+    run = json.dumps({
+        "model": str(model), "towers": str(towers), "splits": str(splits), "sites": str(sites), "climatology": str(climatology),
+        "climatology_git_sha": base["git_sha"], "groups": list(groups), "git_sha": bt._git_sha(), "uses_past_targets": past_targets,
+        "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored], "not_submitted": [v for v in UNITS if v not in ds.data_vars]})
     out.mkdir(parents=True, exist_ok=True)  # nothing is written before every check has passed
     rows.to_csv(out / "sites.csv", index=False, float_format="%.12g")
     r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
     h.to_csv(out / "headline.csv", float_format="%.4f")
-    (out / "run.json").write_text(json.dumps({
-        "model": str(model), "towers": str(towers), "climatology": str(climatology), "climatology_git_sha": base["git_sha"], "groups": list(groups), "git_sha": bt._git_sha(),
-        "uses_past_targets": past_targets, "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored],
-        "not_submitted": [v for v in UNITS if v not in ds.data_vars]}))
+    (out / "run.json").write_text(run)
     return r
 
 
@@ -383,7 +400,7 @@ def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
         for k in ("climatology", "persistence"):
             time = pd.date_range(days[0], periods=48 * len(days), freq="30min")
             ds = xr.Dataset(coords={"site": names, "time": time}, attrs={
-                "title": TITLE.format(k), "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), "towers": str(towers)})
+                "title": TITLE.format(k), "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), "fitted_on": fitted_on(towers, s)})
             ds.to_zarr(out / f"{k}.zarr", mode="w-", consolidated=False)
             g = zarr.open_group(out / f"{k}.zarr")
             for v, u in UNITS.items():
@@ -407,7 +424,7 @@ def main(argv=None):
     if a.cmd == "baselines":
         baselines(a.out)
     else:
-        r = score(a.model, a.out, a.groups, climatology=a.climatology, past_targets=a.uses_past_targets == "yes")
+        r = score(a.model, a.out, groups=a.groups, climatology=a.climatology, past_targets=a.uses_past_targets == "yes")
         r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]
         print(r.pivot(index=["variable", "score"], columns="group", values="value").to_string())
         for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items():

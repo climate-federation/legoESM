@@ -1,4 +1,5 @@
 """Tower scorer: known answers for every score, matched sampling, site groups, and baselines that cannot see the test data."""
+import functools
 import json
 import pathlib
 import sys
@@ -174,8 +175,13 @@ def test_skill_uses_climatology_on_the_same_steps_and_days():
     assert rows[LE]["rmse_clim"] == pytest.approx(2 * share, abs=0.01) and rows[LE]["skill"] == pytest.approx(0.75, abs=0.01) and rows[LE]["n_days"] == N - 100
     day = {r["variable"]: r for r in st.score_window(o, {LE: np.full(N, 5.0)}, clim, SUN, dt(30), DAYS)}[LE]  # a daily submission: same reference
     assert day["rmse_clim"] == rows[LE]["rmse_clim"]
-    with pytest.raises(ValueError, match="skill is undefined"):
-        st.score_window({v: np.full((N, 48), 3.0) for v in o}, {LE: np.zeros((N, 48))}, {LE: np.full((N, 48), 3.0)}, SUN, dt(30), DAYS)
+    dead = st.score_window({v: np.full((N, 48), 3.0) for v in o}, {LE: np.zeros((N, 48))}, {LE: np.full((N, 48), 3.0)}, SUN, dt(30), DAYS)
+    assert dead[0]["rmse"] == 3 and "skill" not in dead[0]  # a dead sensor does not stop the run and gives no skill
+    for bad, base in ((o[LE], o[LE]), (np.full((N, 48), 1e200), clim[LE])):
+        with np.errstate(over="ignore"), pytest.raises(ValueError, match="skill is undefined"):
+            st.score_window(o, {LE: np.nan_to_num(bad)}, {LE: np.nan_to_num(base)}, SUN, dt(30), DAYS)
+    with pytest.raises(ValueError, match="no climatology value at"):
+        st.score_window(o, {LE: clim[LE]}, {LE: np.where(np.arange(N)[:, None] == 9, np.nan, clim[LE])}, SUN, dt(30), DAYS)
 
 
 def test_headline():
@@ -217,6 +223,7 @@ def make_store(path, tweak=None):
     ds["SW_IN_POT"] = ("site", "time"), np.tile(sun.astype("float32"), (ns, 1))
     ds["dt_native_year"] = ("site", "year"), np.array([[0, 0, 30, 30]] + [[30] * 4] * (ns - 1))
     ds["dt_native_year"][SITE["AA-Two"]] = 60
+    ds.attrs = {"time_convention": st.bt.TIME_CONVENTION, "run_start_utc": f"build of {path.name}"}
     ds.to_zarr(path, mode="w")
     return ds
 
@@ -234,6 +241,20 @@ def world(tmp_path_factory):
 
 def scoring(d, kw):
     return {**kw, "towers": str(d / "t.zarr"), "climatology": str(d / "base/climatology.zarr")}
+
+
+def test_groups_and_baseline_scores_from_the_command_line(world, monkeypatch, capsys):
+    d, _, kw = world
+    for f in (st.score, st.baselines):  # the shared stores of the defaults do not exist in a test
+        monkeypatch.setattr(st, f.__name__, functools.partial(f, towers=str(d / "t.zarr"), **kw))
+    st.main(["score", str(d / "base/persistence.zarr"), "--out", str(d / "cli"), "--uses-past-targets", "yes", "--groups", "new_time",
+             "--climatology", str(d / "base/climatology.zarr")])
+    run = json.loads((d / "cli/run.json").read_text())
+    assert run["groups"] == ["new_time"] and run["uses_past_targets"] is True and "energy" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        st.main(["score", str(d / "base/persistence.zarr"), "--out", str(d / "cli")])  # past targets not declared
+    st.main(["baselines", "--out", str(d / "base_cli")])
+    assert (d / "base_cli/climatology.zarr").is_dir()
 
 
 def test_groups_and_baseline_scores(world):
@@ -286,7 +307,21 @@ def test_submission_checks(world):
     kw = {**scoring(d, kw), "out": d / "x", "past_targets": False}
     with pytest.raises(ValueError, match="is not the LandBench climatology baseline"):
         st.score(str(d / "base/climatology.zarr"), **{**kw, "climatology": str(d / "base/persistence.zarr")})
+    make_store(d / "corrected.zarr")  # a rebuilt tower store, or another split, needs a new climatology
+    (d / "other.json").write_text(json.dumps({"test_space": ["BB-Hld", "AA-Tim"], "test_years": [2015, 2016]}))
+    for change in ({"towers": str(d / "corrected.zarr")}, {"splits": d / "other.json"}):
+        with pytest.raises(ValueError, match="for this tower store and split"):
+            st.score(str(d / "base/climatology.zarr"), **{**kw, **change})
+    (d / "gap.json").write_text(json.dumps({"test_space": ["BB-Hld"], "test_years": [2014, 2016]}))
+    with pytest.raises(ValueError, match="not consecutive"):
+        st.score(str(d / "base/climatology.zarr"), **{**kw, "splits": d / "gap.json"})
+    pd.concat([pd.read_csv(kw["sites"])] * 2).to_csv(d / "twice.csv")
+    with pytest.raises(ValueError, match="listed twice"):
+        st.score(str(d / "base/climatology.zarr"), **{**kw, "sites": d / "twice.csv"})
     m = ds[[LE]].copy(deep=True)
+    m.assign_attrs(time_convention="UTC").to_zarr(d / "utc.zarr", mode="w")
+    with pytest.raises(ValueError, match="time_convention 'UTC'"):
+        st.score(str(d / "utc.zarr"), **kw)
     m[LE][SITE["AA-Two"], 1::2] = m[LE].values[SITE["AA-Two"], ::2]
     m.to_zarr(d / "nounit.zarr", mode="w")
     with pytest.raises(ValueError, match="units None"):
