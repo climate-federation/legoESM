@@ -101,6 +101,11 @@ def _require_x64(name):
         raise ValueError(f"{name} computes in float64 and needs jax_enable_x64")
 
 
+def _float(n):
+    """Fortran ``FLOAT`` of an integer: single precision, exact up to 2**24."""
+    return n.astype(jnp.float32).astype(jnp.float64)
+
+
 def icon_minstd_state(seed, n_streams: int = N_STREAMS):
     """``initialize`` (:110) with ``IRngMinstdVector``: state ``[..., n_streams]`` for integer
     seeds ``[...]`` (T1, T3)."""
@@ -134,6 +139,7 @@ def icon_minstd_uniform(state, n: int | None = None, mask=True):
 def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
     """``uniform_distribution_2d`` / ``_2d_masked`` (:197, :231): ``(state, u)``,
     ``u[..., min(n, n_streams), n_blocks]`` filled block by block."""
+    _require_x64("icon_minstd_uniform_2d")
     state = jnp.asarray(state, jnp.float64)
     mask = jnp.ones(n_blocks, bool) if mask is None else jnp.asarray(mask, bool)
     state, u = jax.lax.scan(lambda s, m: icon_minstd_uniform(s, n, m), state, mask, n_blocks)
@@ -228,9 +234,8 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     clouds = tuple(jnp.moveaxis(x, -1, 0) for x in (born, died, f_born, f_died))
     (flux, mf_new, mf_die), _ = jax.lax.scan(one_cloud, (flux, zero, zero), clouds)
 
-    # new state (:249-260, :314-321; T13, T14); FLOAT() is single precision, gfortran's MAX(x, 0)
-    # keeps -0.0
-    change = (births - deaths).astype(jnp.float32).astype(jnp.float64) * rdxy
+    # new state (:249-260, :314-321; T13, T14); gfortran's MAX(x, 0) keeps -0.0
+    change = _float(births - deaths) * rdxy
     number = fmax_gf10(0.0, jnp.where(deep, number + change, number))
     flux = jnp.where(number <= eps, 0.0, fmax_gf10(0.0, flux))
     flux = jnp.where(jnp.isnan(number), jnp.nan, flux)
@@ -238,6 +243,7 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     out = IconStochDeepOutput(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=jnp.where(deep, flux, 0.0),
         cell_clouds=jnp.where(deep & ~(in_cell < _CLOUDS_DIAG_MIN), in_cell, 0.0),      # T15
-        birth_mean=birth_mean, births=births, deaths=deaths, mass_flux_born=mf_new,
-        mass_flux_died=mf_die, mean_flux_per_cloud=mean_m, death_mean=death_mean)
+        birth_mean=birth_mean, births=_float(births), deaths=_float(deaths),
+        mass_flux_born=mf_new, mass_flux_died=mf_die, mean_flux_per_cloud=mean_m,
+        death_mean=death_mean)
     return jax.tree.map(lambda x: x.astype(dtype), out)

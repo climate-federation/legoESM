@@ -120,7 +120,7 @@ def deep(z, params, u):
 
 
 def diagnostics_without_flux(z, params):
-    """Mean flux per cloud and expected deaths (:124-145) if the ensemble flux is 0, (cells, 2)."""
+    """Mean flux per cloud and expected deaths of deep cells (:124-145) if the ensemble flux is 0, (cells, 2)."""
     number, area, mfb = z["in_pclnum"], z["in_cell_area"], z["in_mfb"]
     empty = number < sd._ONE_CLOUD * (1.0 / area)
     n_ens, f_ens = np.where(empty, mfb / params[0], number), np.where(empty, mfb, 0.0)
@@ -135,7 +135,7 @@ def run_deep(name, z, params, rep, skipped):
     is_deep = z["in_ktype"] == 1
     skipped += [int((~inside).sum()), int((inside & ~is_deep).sum()), int(subnormal.sum())]
     icon_x3d = z["out_x3d"].copy()
-    icon_x3d[subnormal, 7:9] = diagnostics_without_flux(z, params)[subnormal]
+    icon_x3d[subnormal & is_deep, 7:9] = diagnostics_without_flux(z, params)[subnormal & is_deep]
     padded = np.full((n, sd.N_STREAMS), np.nan)
     padded[:, :z["in_u"].shape[1]] = z["in_u"]
     own = jax.jit(lambda s: sd.icon_minstd_uniform(sd.icon_minstd_state(s))[1])(z["in_lseed"])

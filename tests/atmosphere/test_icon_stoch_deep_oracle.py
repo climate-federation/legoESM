@@ -89,21 +89,27 @@ def test_shorter_uniform_array_caps_the_clouds_at_its_length():
 
 
 def test_cloud_number_change_is_single_precision():
-    """ICON's FLOAT (:249) rounds a change beyond 2**24 clouds.  Values of ICON's compiled routine for one cell of 1 m2 with
-    seed 1001 and 333701 expected deaths (job 11942499, RULES.md); 21031189 clouds would give 22532843.5."""
+    """ICON's FLOAT (:249, :273-274) rounds counts beyond 2**24.  Values of ICON's compiled routine for one cell of 1 m2 with
+    seed 1001 and 333701 expected deaths (job 11942499, RULES.md).  The drawn counts
+    are -3206 and -21034395 after the cap; their exact difference 21031189 would give 22532843.5."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([1001])))[1]
     out = sd.icon_deep_stoch_sde(0.0, 1, 1.0, 1501654.5, 33036399000000.004, u, 600.0)
-    assert (int(out.births[0]), int(out.deaths[0]), float(out.cloud_number[0])) == (-3206, -21034395, 22532842.5)
+    assert (int(out.births[0]), int(out.deaths[0]), float(out.cloud_number[0])) == (-3206, -21034396, 22532842.5)
 
 
 def test_state_type_and_float32_parameters():
     """Computed in float64 whatever the types of the parameters, returned in the type of the state, float64 for integers."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([7])))[1]
-    run = lambda number, flux, **kw: sd.icon_deep_stoch_sde(0.02, 1, 1.0e10, number, flux, u, 0.0, sd.IconStochDeepConfig(**kw))  # noqa: E731
-    ref = run(1.0, 0.02)
-    assert ref.mass_flux[0] == 0.02 and run(1, 0.02).mass_flux[0] == 0.02 and run(1, 0.02).mass_flux.dtype == jnp.float64
+
+    def run(number, flux, dt=600.0, **kw):
+        return sd.icon_deep_stoch_sde(0.02, 1, 1.0e10, number, flux, u, dt, sd.IconStochDeepConfig(**kw))
+
+    for number in (1.0, 1):
+        same = run(number, 0.02, dt=0.0)
+        assert same.mass_flux[0] == 0.02 and same.mass_flux.dtype == jnp.float64
     assert run(jnp.float32(1.0), jnp.float32(0.02)).cloud_number.dtype == jnp.float32
-    single = run(1.0, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
+    ref, single = run(1.0, 0.02), run(1.0, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
+    assert float(ref.birth_mean[0]) == 0.02 * 1.0e10 / 5.4e10 * 600.0 != 0.02 * 1.0e10 / float(np.float32(5.4e10)) * 600.0
     assert all(np.array_equal(a, b) for a, b in zip(single, ref))
     state = sd.icon_minstd_uniform(jnp.array([100000.0], jnp.float32))[0]
     assert float(state[0]) == 100000 * 48271 % (2 ** 31 - 1)
