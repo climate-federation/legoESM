@@ -221,11 +221,14 @@ def check_ties(fx, out):
     gate(added == math.floor(fx["dtime"]) and added != fx["dtime"], "ICON adds the INTEGER part of the time step (vote Q12)")
 
 
+LOG_TERM = {4: float(np.float32(-math.log(float(np.float32(0.02))))), 8: -math.log(0.02)}      # -log(0.02) by kind
+
+
 def literal_check(fx, out, promoted):
     """The visibility in ice fog has a closed form; it shows which value of -log(0.02) the build uses (vote Q8)."""
     i = [str(x) for x in fx["label"]].index("ice fog in daylight")
     conc = max(q * rho * 1000.0 for q, rho in zip(fx["tot_qi"][i, -3:].tolist(), fx["rho"][i, -3:].tolist()))
-    log_term = -math.log(0.02) if promoted else float(np.float32(-math.log(float(np.float32(0.02)))))
+    log_term = LOG_TERM[8 if promoted else 4]
     want, got = log_term / (327.8 * conc + 1.0e-10) * 1000.0, float(out["vis"][i, 0])
     print(f"RESULT -log(0.02) as REAL({8 if promoted else 4}) = {log_term!r}: visibility {got!r} m, closed form {want!r} m")
     gate(abs(got - want) <= 1.0e-15 * want, "the visibility in ice fog follows the closed form")
@@ -347,8 +350,9 @@ def plant_in(plant, stem, x):
 
 def compare(a, b, r8=False, plant=None, quiet=False):
     """Bitwise, identical sets of arrays.  r8: the -fdefault-real-8 build promotes the two default-REAL objects of the
-    routines, so exactly the arrays R8_DIFFERS must differ: the visibility by less than 1e-8 relative (REAL(4) against
-    REAL(8) -log(0.02)), and in ``thresholds`` the inversion of the ONE column between the two values of the lapse limit."""
+    routines, so exactly the arrays R8_DIFFERS must differ: the visibility by at most 1.25 times the relative difference of
+    the two values of -log(0.02) (1.59e-8; the night factor (vis/0.05)**0.25 of variants 2 and 3 adds the quarter), and in
+    ``thresholds`` the inversion of the ONE column between the two values of the lapse limit."""
     say = (lambda *_: None) if quiet else print
     a, b = pathlib.Path(a), pathlib.Path(b)
     names = [sorted(f.stem for f in d.glob("*.npz")) for d in (a, b)]
@@ -373,12 +377,12 @@ def compare(a, b, r8=False, plant=None, quiet=False):
             diff.append(f"{stem}/{k}")
             if r8 and k == "out_vis":
                 largest = max(largest, float(np.max(np.abs(xb[k] / xa[k] - 1.0))))
-            elif r8 and [str(x) for x in xa["in_label"][xa[k] != xb[k]]] != [R8_COLUMN]:
+            elif r8 and (xa[k].ndim != 1 or xa["in_label"][xa[k] != xb[k]].tolist() != [R8_COLUMN]):
                 wrong.append(f"{stem}/{k}")
     for k in broken:
         say(f"MISSING OR OF ANOTHER SHAPE {k}")
     if r8:
-        ok = diff == R8_DIFFERS and not broken and not wrong and largest < 1.0e-8
+        ok = diff == R8_DIFFERS and not broken and not wrong and largest <= 1.25 * (LOG_TERM[4] / LOG_TERM[8] - 1.0) * (1.0 + 1.0e-6)
         say(f"RESULT r8 control: differs in {diff}, visibility by at most {largest:.3g} relative -> "
             f"{'AS DESIGNED, BITWISE elsewhere' if ok else 'FAILED'} ({count} arrays)")
         return ok

@@ -113,7 +113,7 @@ def random_state(icon, seed, ncol, nlev, ztop, wide=False):
                                ("qg", 5.0e-3, 5500.0), ("qh", 3.0e-3, 4500.0), ("qgl", 5.0e-4, 4000.0), ("qhl", 5.0e-4, 3500.0)):
         q = (storm + pick(0.0, 0.0, 0.05)) * U(0.0, peak) * bump(agl, centre, 2500.0) * U(0.6, 1.4, ncol, nlev)
         q = np.where(q < 1.0e-9, 0.0, q)
-        near = pick(0.0, 0.0, 1.0) * 10.0 ** U(-8.0, -3.0, ncol, nlev)
+        near = pick(0.0, 0.0, 0.0, 0.0, 0.0, 1.0) * 10.0 ** U(-8.0, -3.0, ncol, nlev)
         f[name] = np.where(ground, near, q)
         if name in ("qi", "qs", "qg", "qh"):              # slightly negative values, as ICON's comment on the LPI describes
             f[name] = np.where(U(0, 1, ncol, nlev) < 0.05, -U(0.0, 1.0e-7, ncol, nlev), f[name])
@@ -122,7 +122,7 @@ def random_state(icon, seed, ncol, nlev, ztop, wide=False):
     f["clc"] = np.select([kind == 0, kind == 1, kind == 2, kind == 3],
                          [0.0 * x, np.where(x < 0.5, 1.0, x), x, 0.4 * x], np.where(U(0, 1, ncol, nlev) < 0.7, 0.0, x))
     # total condensate = grid scale + part of the precipitating species + a subgrid share
-    sub = 1.0e-4 * U(0, 1, ncol, nlev) * (f["clc"] > 0.0)
+    sub = 1.0e-4 * U(0, 1, ncol, nlev) * (f["clc"] > 0.0) * np.where(ground, pick(0.0, 0.0, 0.0, 1.0), 1.0)
     f["tot_qc"] = np.maximum(f["qc"], 0.0) + pick(0.0, 1.0) * f["qr"] + sub
     f["tot_qi"] = np.maximum(f["qi"], 0.0) + pick(0.0, 1.0) * f["qs"] + pick(0.0, 1.0) * f["qg"] + 0.3 * sub
     # radiation at the surface: night, sun at the horizon, low sun, day
@@ -270,6 +270,7 @@ def thresholds(icon):
     add("fog at night", tot_qv=(15, 0.02), cosmu0=(None, 0.0), tot_qc=[(j, 2.0e-4) for j in (13, 14, 15)])
     add("fog, sun just up", tot_qc=[(j, 2.0e-4) for j in (13, 14, 15)], cosmu0=(None, 0.05))
     add("lowest layers above both pressures", pres=[(j, 3.0e4 + 1.0e3 * j) for j in range(16)])
+    add("500 hPa above the model top", pres=[(j, 6.0e4 + 2.6e3 * j) for j in range(16)])
     add("pressure levels on 500 and 850 hPa", pres=[(8, 5.0e4), (13, 8.5e4)])
     # one layer whose potential temperature gradient lies between 2 g/cpd in double and in single precision, and one above both
     lim = 2.0 * c["grav"] / c["cpd"]
@@ -277,6 +278,7 @@ def thresholds(icon):
     neutral = dict(exner=[(j, 1.0) for j in range(16)])
     for label, grad in (("between REAL(8) and REAL(4)", 0.5 * (lim + lim32)), ("above REAL(4)", lim32 * (1.0 + 1.0e-6))):
         add(f"gradient {label} limit", **neutral, temp=[(j, 300.0 if j > 12 else 300.0 + 750.0 * grad) for j in range(16)])
+    add("gradient decreasing upwards", **neutral, temp=[(j, {15: 300.0, 14: 330.0, 13: 360.0}.get(j, 382.5)) for j in range(16)])
     while len(col) % 4:
         add(f"filler {len(col) % 4}", **core, **wind)
     f = finish(icon, base_columns(icon, len(col)))
