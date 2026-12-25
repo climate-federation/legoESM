@@ -412,15 +412,15 @@ def smooth_bands(icon):
         # in both, the cover seen from the ground lies in the middle of its band above 1/2
         cover = bisect(lambda x, r=ratio: r * x + (1.0 - r) * (x + r * x - x * r * x) - above(0.5, 0.5), 0.1, 0.6)
         add(tag("overlap of two layers"), clc=[(8, cover), (9, ratio * cover)])
-        cover = bisect(lambda x, a=above(1.0, part): decay * a * x + (1.0 - decay) * (a * x + x - a * x * x) - above(0.5, 0.5), 0.1, 0.6)
-        add(tag("larger of two covers"), clc=[(8, above(cover, part)), (9, cover)])
+        cover = bisect(lambda x, b=b: decay * (x + b) + (1.0 - decay) * (x + b + x - (x + b) * x) - above(0.5, 0.5), 0.1, 0.6)
+        add(tag("larger of two covers"), clc=[(8, cover + b), (9, cover)])
         # cell tracks
         add(tag("incoming maximum"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, 5.0) for j in range(6, 16)])
         add(tag("largest w"), w=[(6, 5.0), (9, 5.0 + BAND_WIND * part)])
         add(tag("weak updraft"), vor=[(j, 1.0e-2) for j in range(6, 16)], w=[(j, BAND_WIND * part) for j in range(6, 17)])
         add(tag("updraft of 10 m/s"), w=(8, below(10.0, part)))
         add(tag("longest duration"), inc_wup_mask=(None, 1), neighbor_idx=(None, len(col) + 2))
-        add(tag("longest duration, the neighbour"), inc_wdur=(None, above(100.0, part)))
+        add(tag("longest duration, the neighbour"), inc_wdur=(None, 100.0 + ICON_SETTINGS["dtime"] * b))
         # sunshine
         add(tag("net shortwave"), swflxsfc=(None, above(0.0001, part)), swflx_up_sfc=(None, 0.0), swflx_dn_sfc_diff=(None, 0.0))
         add(tag("first sunshine"), **night, inc_dursun_m=(None, dt * b))
@@ -441,7 +441,7 @@ def smooth_bands(icon):
         at = {0.3: 0.15, 0.7: 0.4}[part]                    # beyond 99.1 % the lower limit of 1 km hides the fit
         add(f"humidity 98.2 %:{at}", tot_qv=moist(above(98.2, at)))
         add(tag("saturation"), tot_qv=moist(100.0 * (1.0 - b)))
-        add(tag("larger of two humidities"), tot_qv=[moist(60.0, 14), moist(above(60.0, part))])
+        add(tag("larger of two humidities"), tot_qv=[moist(60.0, 14), moist(60.0 + 100.0 * b)])
         add(tag("inversion of 5 K"), theta_v=[(13, 295.0), (15, 300.0 + 5.0 * b)])
         add(tag("haze visibility 1 km"), tot_qv=(15, 0.02), theta_v=[(13, 295.0), (15, 295.0 + 10.0 / (1.0 + b))])
         for speed, label in ((4.0 + 2.0 * b, "4"), (6.0 - 2.0 * b, "6")):

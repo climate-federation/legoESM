@@ -35,7 +35,7 @@ for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA
 and default flags (CPU, double precision) within 1.4e-9 m of visibility, 6e-11 s of sunshine and 2.3e-13 m2/s2 of helicity on
 the 400 banked columns, and within the last digits elsewhere.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
 band the default is ICON too.  ``MAX`` and ``MIN`` are exact at a tie and never pass the larger (smaller) operand, so maxima kept
-over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps on the banked columns
+over many steps, an accumulated cover that has reached 1 and a ratio of 100 % do not drift.  Largest gaps on the banked columns
 (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
 
 * ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
@@ -261,7 +261,8 @@ def _switches(config) -> Switches:
 def _max(sw, hard, limit, x, scale=None):
     """``MAX(limit, x)``; ``hard`` is the same in ICON's operand order.  Smooth form: exactly ``limit`` while ``x`` does not exceed
     it, C1 over the first ``width * scale`` above it, then exactly ``x``; never above the larger one.  ``scale``: a constant
-    limit or the depth of a ramp; without one ``|limit| + |x|``."""
+    limit, the depth of a ramp or the size of the quantity; without one ``|limit| + |x|``, only where both cannot be 0 or where the
+    result is used with slope 0 there."""
     width = sw.w["limiter_rel_width"]
     if width == 0:
         return hard
@@ -412,7 +413,7 @@ def _accumulated_cover(sw, clc, z_mc):
 
     def add_layer(below, layer):
         cover, a = layer
-        largest, random = _max(sw, fmax_gf10(cover, below), below, cover), cover + below - cover * below
+        largest, random = _max(sw, fmax_gf10(cover, below), below, cover, 1.0), cover + below - cover * below
         total = a * largest + (1.0 - a) * random
         return total, total
 
@@ -474,7 +475,7 @@ def icon_updraft_duration(w, wdur, updraft, wdur_neighbors, updraft_neighbors, d
     active = or_(or_(now, updraft), _any(updraft_neighbors))
     longest = wdur
     for i in range(wdur_neighbors.shape[-1]):
-        longest = _max(sw, jnp.maximum(longest, wdur_neighbors[..., i]), longest, wdur_neighbors[..., i])
+        longest = _max(sw, jnp.maximum(longest, wdur_neighbors[..., i]), longest, wdur_neighbors[..., i], dt)
     return if_(active, longest + float(math.trunc(dt)), 0.0), now
 
 
@@ -594,7 +595,7 @@ def icon_storm_relative_helicity(z_ifc, z_mc, u, v, z_top: Sequence[float], z_me
 # ------------------------------------------------------------------------------------------ visibility, inversion
 def _haze_visibility(sw, rh, theta_v, k950, variant):
     """Visibility [km] through humid air from the relative humidity [%] of the lowest levels."""
-    r = _max(sw, fmax_gf10(rh[..., -1], rh[..., -2]), rh[..., -2], rh[..., -1])
+    r = _max(sw, fmax_gf10(rh[..., -1], rh[..., -2]), rh[..., -2], rh[..., -1], _PERCENT)
     if variant == 3:
         r = _PER_PERCENT * r
         a, b, c, d = _VIS_FIT_3

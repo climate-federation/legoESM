@@ -317,6 +317,25 @@ def test_slope_at_a_cover_of_zero():
         np.testing.assert_allclose(slope[k], forward, rtol=1e-4)
 
 
+def test_equal_zeros_have_one_derivative():
+    """Two humidities of 0, and stored durations of 0 beside an updraft: the slope in both together is the sum of the two slopes, as a
+    derivative demands.  A band relative to the two numbers would have no width there."""
+    def visibility(q):
+        qv = ZERO.at[-2:].set(q)
+        return wt.icon_visibility(300.0 + ZERO, 9.0e4 + ZERO, qv, ZERO, ZERO, ZERO, ZERO, None, 1.0 + ZERO, ZERO, ZERO, 0.5)
+
+    w = jnp.zeros((1, 25)).at[0, 5].set(11.0)
+
+    def duration(near):
+        return wt.icon_updraft_duration(w, jnp.zeros(1), jnp.array([False]), near[None], jnp.zeros((1, 3), bool), 20.0)[0][0]
+
+    for f, n, eps in ((visibility, 2, 1.0e-9), (duration, 3, 1.0e-6)):
+        slope = np.asarray(jax.grad(f)(jnp.zeros(n)))
+        for direction in (np.eye(n)[0], np.eye(n)[1], np.ones(n)):
+            forward = (f(eps * jnp.asarray(direction)) - f(jnp.zeros(n))) / eps
+            np.testing.assert_allclose(slope @ direction, forward, rtol=1e-3, atol=1e-3)
+
+
 def test_heights_of_the_inversion_search_are_exact():
     """ICON looks above 100 m: an inversion whose lower level lies at 101 m counts fully, although a second one follows above it."""
     z = jnp.concatenate([301.0 + 200.0 * jnp.arange(12.0, -1.0, -1.0), jnp.array([101.0, 60.0, 20.0])])[None]
