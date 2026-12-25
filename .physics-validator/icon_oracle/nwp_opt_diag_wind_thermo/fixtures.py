@@ -377,7 +377,7 @@ def smooth_bands(icon):
 
     def rare(share):
         """a / b for which a b / (a + b)**2 is ``share``."""
-        return (1.0 - 2.0 * share - np.sqrt(1.0 - 4.0 * share)) / (2.0 * share)
+        return 2.0 * share / (1.0 - 2.0 * share + np.sqrt(1.0 - 4.0 * share))
 
     def overlap(a, b):
         return np.sqrt(a * b) / (a + b)
@@ -397,7 +397,7 @@ def smooth_bands(icon):
         add(tag("updraft of 0.5 m/s"), **core, w=[(k, below(0.5, part)), (k + 1, below(0.5, part))])
         add(tag("graupel above 2e-4"), **{**core, "qg": (k, 2.0e-4 + 8.0e-4 * b)}, **wind)
         add(tag("graupel below 1e-3"), **{**core, "qg": (k, 1.0e-3 - 8.0e-4 * b)}, **wind)
-        few = float(rare(b))
+        few = float(rare(BAND_REL * b))                      # sqrt(a b) / (a + b) below 0.01
         add(tag("little cloud ice"), **{**core, "qi": (k, few * 2.0e-3)}, **wind)
         add(tag("little snow"), **{**core, "qs": (k, few * 2.0e-3)}, **wind)
         add(tag("little liquid water"), **{**core, "qc": (k, few * 2.0e-3 * 2.0 * float(overlap(5.0e-4, 2.0e-3)))}, **wind)

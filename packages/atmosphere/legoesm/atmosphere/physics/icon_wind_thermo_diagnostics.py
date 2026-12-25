@@ -150,7 +150,7 @@ class IconWindThermoDiagConfig(NamedTuple):
     comparison_rel_width: float = 0.01   # other tests: C1 step over width*(|a|+|b|); layer of a pressure, two heights apart: over this
                                          # part of the layer's thickness; first sunshine: of the time step
     limiter_rel_width: float = 0.01      # MAX, MIN and the corners of ICON's ramps: C1 band of this relative width beyond the limit;
-                                         # roots of the lightning index: where the rarer water species is less than this part
+                                         # sqrt(a b)/(a+b) in the lightning index: C1 below this value
     presence_width: float = 1.0e-9       # [kg/kg] hydrometeors in the visibility, water in the clear-sky sun: C1 step above 0
     wind_width_m_s: float = 0.01         # updraft > 0 in the helicity, wind shear > 0 in the storm motion: C1 over this many m/s
 
@@ -271,7 +271,7 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
     (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must not be negative; the ice species may be."""
     if (qgl is None) != (qhl is None):
         raise ValueError("give both qgl and qhl, or none")
-    sw, root_width = _switches(config), config.limiter_rel_width
+    sw, root_width = _switches(config), config.limiter_rel_width ** 2          # of the argument: the root below limiter_rel_width
     layer = and_(_from(kstart, temp.shape[-1]),
                  sw.le("temperature_width_K", temp <= _TMELT, temp - _TMELT, 1.0),
                  sw.le("temperature_width_K", temp >= _TMELT - _LPI_DEPTH_K, (_TMELT - _LPI_DEPTH_K) - temp, 1.0))
@@ -286,7 +286,7 @@ def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None
         q_g = _max(sw, fmax_gf10(0.0, q_g), 0.0, q_g, jnp.abs(q_g) + qgl + qhl) + qgl + qhl
 
     def overlap(a, b):
-        """``sqrt(a b) / (a + b)``, which has an infinite slope where one of them is 0."""
+        """``sqrt(a b) / (a + b)``, at most 1/2, with an infinite slope where one of them is 0."""
         total = _max(sw, fmax_gf10(a + b, _Q_SUM_MIN), _Q_SUM_MIN, a + b)
         if root_width == 0:
             return jnp.sqrt(a * b) / total
