@@ -299,11 +299,11 @@ def _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy):
     return jax.lax.scan(one_cloud, (flux, zero, zero), clouds)[0]
 
 
-def _mean_of_whole_counts(births, deaths, log_u, result):
-    """Counts between whole numbers, n + r clouds: the mean of ICON's results for n and for n + 1
-    clouds with the weights 1 - r and r, in the births and in the deaths.  ``result(births, deaths,
-    born, died)`` gets whole counts after the cap and the sums of -log(1 - u) over the born and over
-    the dying clouds, and returns the quantities to be averaged."""
+def _between_whole_counts(births, deaths, log_u, result):
+    """Births and deaths between whole numbers: the mean of ICON's results for n and for n + 1 clouds
+    with the weights 1 - r and r.  ``result(births, deaths, born, died)`` gets whole counts after the
+    cap and the sums of -log(1 - u) over the born and over the dying clouds, and returns the
+    quantities to be averaged; they come back stacked on the last axis."""
     n_u = log_u.shape[-1]
     total = jnp.concatenate([jnp.zeros_like(log_u[..., :1]), jnp.cumsum(-log_u, axis=-1)], axis=-1)
 
@@ -318,8 +318,7 @@ def _mean_of_whole_counts(births, deaths, log_u, result):
         died = up_to(last_birth + jnp.maximum(d, 0.0)) - up_to(last_birth)
         return jnp.stack(result(b, d, born, died), axis=-1)
 
-    out = blend_integer_index(births, lambda b: blend_integer_index(deaths, lambda d: whole(b, d)))
-    return tuple(jnp.moveaxis(out, -1, 0))
+    return blend_integer_index(births, lambda b: blend_integer_index(deaths, lambda d: whole(b, d)))
 
 
 def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_mass_flux, u, dt,
@@ -352,45 +351,55 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     one_flux = mean_mf * rdxy                                           # flux of a mean new cloud
     w = config.count_width
 
-    # rates (:109-146; T8, T10); without clouds the deaths are drawn from the ensemble the bulk flux
-    # would have
-    if w == 0:
+    def dying(number, flux):
+        """Expected deaths and mean flux per cloud (:122-146; T8, T10); without clouds those of the
+        ensemble the bulk flux would have."""
         empty = (number < eps) & (flux == 0.0)
         n_ens, f_ens = jnp.where(empty, mfb / mean_mf, number), jnp.where(empty, mfb, flux)
-    else:                       # x < 1 clouds: no cloud with the weight 1 - x, one with the weight x
-        none = 1.0 - smoothstep_quintic((number * area - _ONE_CLOUD * (1.0 - w)) / w)
-        n_ens, f_ens = none * mfb / mean_mf + number, none * mfb + flux
-    mean_m = jnp.where(deep, f_ens * area / sw.max(n_ens * area, _CLOUDS_MIN), 0.0)
-    birth_mean = jnp.where(deep, mfb * area / (mean_mf * tau) * dt, 0.0)
-    death_mean = jnp.where(deep, n_ens * area / tau * dt, 0.0)
+        mean_m = f_ens * area / sw.max(n_ens * area, _CLOUDS_MIN)
+        return tuple(jnp.where(deep, x, 0.0) for x in (n_ens * area / tau * dt, mean_m))
 
-    # number and flux after the clips (:250-260, :314-321; T14); gfortran's MAX(x, 0) keeps -0.0.
-    # ICON removes the flux of less than 0.9 clouds, i.e. of none: parts of a cloud keep theirs
-    no_cloud = eps * (1.0 - w)
-
-    def clipped(number, flux):
+    def clipped(number, flux, none):
+        """The clips and the removal of the flux where no cloud is left (:250-260, :314-321; T14);
+        gfortran's MAX(x, 0) keeps -0.0."""
         number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
-        some = sw.gt("comparison_rel_width", ~(number <= no_cloud), number - no_cloud, rdxy)
+        some = sw.gt("comparison_rel_width", ~(number <= none), number - none, rdxy)
         return number, if_(some, sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)
 
-    # counts (:171-178, :207-219), flux of each cloud (:226-245), number of clouds (:249; T13)
+    # births (:119-121, :171), deaths (:177), cap (:207-219), flux of each cloud (:226-245), number of
+    # clouds (:249; T13)
+    birth_mean = jnp.where(deep, mfb * area / (mean_mf * tau) * dt, 0.0)
     births = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1], w)
-    deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1], w)
     log_u = _log(1.0 - u)
     if w == 0:
+        death_mean, mean_m = dying(number, flux)
+        deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1])
         births, deaths = _capped(births, deaths, n_u)
         flux, mf_new, mf_die = _clouds_in_order(births, deaths, log_u, flux, mean_mf, mean_m, rdxy)
         change = _float(births - deaths) * rdxy
         births, deaths = _float(births), _float(deaths)
-        number, flux = clipped(jnp.where(deep, number + change, number), flux)
+        number, flux = clipped(jnp.where(deep, number + change, number), flux, eps)
     else:
-        def result(b, d, born, died):
-            mf_new, mf_die = born * mean_mf * rdxy, died * mean_m * rdxy
-            new = clipped(number + _float(b - d) * rdxy, flux + mf_new - mf_die)
-            return (_float(b), _float(d), mf_new, mf_die, *new)
+        # A cell between m and m + 1 clouds is the mean of the two, at the same flux per cloud
+        clouds = number * area
+        some = sw.gt("comparison_rel_width", clouds > 0.0, clouds, 1.0)
+        per_cloud = if_(some, flux, 0.0) / jnp.where(clouds > 0.0, clouds, 1.0)
 
-        births, deaths, mf_new, mf_die, *new = _mean_of_whole_counts(births, deaths, log_u, result)
-        kept = clipped(number, flux)
+        def step(m):
+            number, flux = m * rdxy, m * per_cloud
+            death_mean, mean_m = dying(number, flux)
+
+            def result(b, d, born, died):
+                mf_new, mf_die = born * one_flux, died * mean_m * rdxy
+                new = clipped(number + _float(b - d) * rdxy, flux + mf_new - mf_die, 0.0)
+                return (_float(b), _float(d), mf_new, mf_die, death_mean, mean_m, *new)
+
+            deaths = icon_poisson(death_mean, u[..., _K_DEATHS - 1], w)
+            return _between_whole_counts(births, deaths, log_u, result)
+
+        births, deaths, mf_new, mf_die, death_mean, mean_m, *new = jnp.moveaxis(
+            blend_integer_index(clouds, step), -1, 0)
+        kept = clipped(number, flux, 0.0)
         number, flux = (jnp.where(deep, a, b) for a, b in zip(new, kept, strict=True))
     flux = jnp.where(jnp.isnan(number), jnp.nan, flux)
     in_cell = number * area

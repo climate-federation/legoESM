@@ -61,7 +61,7 @@ MUTANTS = {
     "first_flux": (_SUM, "k = jnp.arange(1.0, log_u.shape[-1] + 1.0)", "k = jnp.arange(0.0, log_u.shape[-1])", "deep_mixed"),                                                 # T12
     "flux_order": (_SUM, "log_u * mean_m[..., None] * rdxy[..., None]", "log_u * (mean_m * rdxy)[..., None]", "deep_mixed"),                          # T12
     "number_order": (_D, "_float(births - deaths) * rdxy", "births * rdxy - deaths * rdxy", "deep_mixed"),                                              # T13
-    "number_tie": (_D, "number <= no_cloud", "number < no_cloud", "deep_literal"),                                                                            # T14
+    "number_tie": (_D, "number <= none", "number < none", "deep_literal"),                                                                            # T14
     "max_zero_sign": (_D, "fmax_gf10(0.0, number)", "jnp.maximum(0.0, number)", "deep_nondeep"),                                                # T14
     "diag_tie": (_D, "in_cell < _CLOUDS_DIAG_MIN", "in_cell <= _CLOUDS_DIAG_MIN", "deep_edges"),                                                      # T15
 }
