@@ -199,6 +199,10 @@ Decisive lines of job 11942841:
 | 11943192 | 8a67ba93c1 | 21 single changes of the port's source, each noticed by at least one call; the sets were read off this run, checked for plausibility and then frozen (vote R10) |
 | 11943193 | 8a67ba93c1 | `RESULT sites 31, of which 1 observable on the bank` |
 | 11943239 | 562c571391 | `tests/atmosphere/test_icon_nwp_diagnosis.py`: `16 passed` (node g079): the hard form eagerly and under `jit`, the 21 controls with their frozen sets, the stored repository differences, settings that raise, float32 stays float32 |
+| 11943333 | c32f810ee5 | the same test file with numpy's AVX-512 loops off (`INDICATOR ... = 0.350248`): `16 passed` |
+| 11943403 | 9315a558e5 | as shipped again, with the stricter checks of review round 1: same numbers, `0 zeros of the other sign` |
+| 11943743 | 61f1fd9da4 | the comparison on the present module (only docstrings changed since 8a67ba93c1): 522 of 522 BITWISE, eagerly and under `jit` |
+| 11943769 | 18cdd0cbd2 | the test file with the tests added in review round 1: `18 passed` |
 | 11943240 | 562c571391 | rule checks: `2 failed, 15678 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` fails on main as well; `test_param_specs` misses `__param_spec__`, a deliverable of stage C |
 
 Plausibility of the mutant sets: the accumulation mutant is seen only by `stat_acc*`, the Richardson, 100 m, buoyancy and 0 C mutants only by the designed columns that sit on the
@@ -258,7 +262,7 @@ GLM's answer came while the first comparison ran and changed nothing.
 | R10 | about 15 single-change controls, each with the exact set of calls that must notice, read off the first run and frozen | A | A (doubted the MAX swap: it is observable, 8 calls) | A | A, 21 controls |
 | R11 | what is missing | operand order of every site; as-shipped measurement | designed columns on the guards (cover 1, latitude +-90 degrees: present); a control of the call order (added); width arguments now | sequences replayed; safe denominators in unselected branches (done for the 0 C level) | all made except the width arguments: a parameter that does nothing is against the repository's rules, stage C adds them with their meaning |
 
-| R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | asked in round 2 | asked in round 2 | open |
+| R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | not answered yet | A | A |
 
 Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
@@ -323,6 +327,9 @@ Port review (stage B), round 1 (codex on commit c32f810ee5, job 11943331; GLM in
 | a freezing level exactly at the surface height | GLM | cannot occur with layers of positive thickness (D10) |
 | other `itype_hzerocl` raise | GLM | voted (R7); said in the module docstring now |
 | `ktop_envel` = 1 wraps to the lowest level | GLM | ICON reads outside the array there; the docstring requires at least 2 (D20) |
+
+Round 2 (codex on commit 18cdd0cbd2, job 11943770: SHIP, "No remaining arithmetic bug found"; answer in `reviewB2_codex.out`): one remark, that the first inactive column of the new test on level indices was also a thin
+cloud; it is a deep one now. GLM's answer for this round was still in the queue when this was written.
 
 ## OPEN FOR COORDINATOR
 
