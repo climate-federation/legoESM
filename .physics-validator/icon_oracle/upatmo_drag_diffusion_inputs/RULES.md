@@ -191,7 +191,7 @@ The branches on traced state are listed under "The smooth default".
 |---|---|
 | `packages/atmosphere/legoesm/atmosphere/physics/icon_upatmo_drag_diffusion.py` | `icon_ion_drag`, `icon_molecular_diffusion`, `icon_friction_heating`; `icon_dry_air_mass_and_cp`, `icon_n2_mass_mixing_ratio`, `icon_gas_columns`; `icon_upatmo_gravity`, `icon_shortwave_efficiency`; `icon_total_temperature_tendency`, `icon_exner_tendency`, `icon_vapour_update`; `IconUpatmoDragConfig`, `UpatmoTendencies` |
 | `packages/core/legoesm/constants.py` | five new constants: `R_gas_icon`, `M_o_icon`, `M_no_icon`, `M_n2_icon`, `c_pv_icon` |
-| `port/compare_port.py` | the comparison with the bank; `--mutants` the planted changes, `--measure` the port as shipped |
+| `port/compare_port.py` | the comparison with the bank; `--mutants` the planted changes, `--measure` the hard form with XLA's own functions |
 | `tests/atmosphere/test_icon_upatmo_drag_diffusion_oracle.py` | runs both and pins the number of arrays and left-out calls of every case; pivots, options, level ranges, tracer structures, leading dimensions, dtype |
 
 Differences of interface, none of them arithmetic (votes B3 to B5, B8 to B13):
@@ -249,7 +249,7 @@ Commits after 34a7bf0064 change this file only.
 The 295 arrays: 3 of constants, 78 of ion drag, 96 of diffusion, 33 of friction, 18 + 16 + 9 of the inputs, 8 + 9 + 9 of the interface, 16 of the composed step. The 5 refused calls are 4 with an invalid activity and the Exner call
 without inputs; the 8 left out are the calls of `vdfmol_small_pivot` in which ICON stops at a vanishing pivot (vote A15).
 
-### The port as shipped
+### The hard form with XLA's own functions
 
 `compare_port.py --measure`: XLA's own functions, default flags, no pass or fail (jobs 11943103 on e23ce04612 and 11943271 on aea3ad5146, the same numbers). "Relative" = largest difference divided by the largest value of the same column.
 
@@ -289,6 +289,21 @@ The derivative of `m * sum / total` is formed by `core.smooth.stable_div`: with 
 | `tests/atmosphere/icon_upatmo_drag_diffusion_smooth_gaps.json` | the table, one number per result and column: largest abs(smooth - ICON's form) over the levels / the column's largest abs(ICON's form), stored above 1e-11 |
 | `tests/atmosphere/test_icon_upatmo_drag_diffusion_smooth.py` | recorded gaps; values and derivatives against the same formulas redone with 60 digits at the joins and inside every band and around 55 km, float64 and float32, also for widths 0.001, 0.2 and 1; `check_grads` in every probe column and for every function; finite values and derivatives in every banked column; water budget, range and signs; jit against eager |
 | `port/smooth_mutants.py` | planted faults in a throwaway tree: each must fail the tests named with it |
+
+### Evidence, stage C
+
+Logs in the same folder. All on 06d28f138b, which is the last commit that changed code or tests; later commits change this file only.
+
+| job | what | decisive line |
+|---|---|---|
+| 11944576 | `compare_port.py BANK --mutants` at the hard limit, fixed XLA flags, glibc | `295 arrays compared, 5 calls refused, 8 calls with ICON's error return left out, 0 differences -> ALL BITWISE`, `64 of 64 planted changes are seen -> ALL SEEN` |
+| 11944577 | the gap table made again | `smallest gap above the floor 1e-11: 7.709e-07, largest one below: 8.841e-15`, `GAP TABLE IDENTICAL` |
+| 11944579 | tests of the smooth default | `236 passed, 2 skipped` (the two: ion drag in float32 below 75 km, F9) |
+| 11944578 | tests of the hard form | `40 passed` |
+| 11944581 | both test files with numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `276 passed, 2 skipped` |
+| 11944582 | `smooth_mutants.py`, planted faults of the smooth form in a throwaway tree | `RESULT smooth mutants: 24 of 24 seen as recorded` |
+| 11944583 | the rule checks of the porting brief, `test_param_collector`, `test_param_bounds_agree`, `test_no_bare_latent_heat` | `1 failed, 19151 passed`: the one is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red from the branch's old base |
+| 11944580 | lint | `All checks passed!` |
 
 ## UNCOVERED
 
@@ -385,6 +400,14 @@ Stage C, the smooth default, 2026-12-24, Claude / GLM / codex (job 11943761). Ev
 | S11 test numbers: `check_grads` step 1e-6, tolerances 1e-6; against 60 digits 1e-13 and 1e-10 (float64), 1e-5 and 1e-3 (float32); eager against jit 1e-12 (A), or other (B) | A | A | B: relative steps, tolerances per dtype, independent references, derivatives asserted at the singular points | A; what codex asks for is in the tests. Measured: 3.6e-16 and 8.1e-14, 1.4e-6 and 2.7e-5 |
 | S12 file names (A) | A | A | A | A |
 
+Asked in review round C2, Claude / GLM / codex (job 11944068).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| S14 float32: the forward derivative of the clip is NaN for about 1e-35 kg/kg inside the band: said in the docstring (A), or an own custom derivative (B) | A | A | B | A |
+| S15 `smooth_gaps.py` stops if a gap lies between 1e-13 and 1e-11 (A), or other (B) | A | A | A | A |
+| S16 numbers of the property tests: 0.25 % of the floor to 1e-12; 4/27 of the clip's band to 1e-3 on 4001 changes, bounds to 1e-21 at a humidity of 1e-6; water budget 1e-9 (default) and 1e-14 (ICON's form); 55 km against its neighbours 1 m2/s2 away 1e-6; error of the ramp 1e-9; the derivative in a probe column differs from the hard form's by more than 1e-3; random pattern with seed 0 (A), or other (B) | A | A | A | A |
+
 Open question S13, "which branch did we miss, what would let a wrong smooth form pass": both found no other branch in the port. codex: test joins, slopes, other widths and a conserving column inside the band on their own, not only by
 recorded gaps. GLM: independent bounds (0.77 w / 8, 4/27 of the band, 0.25 % of the floor) and both joins of every band. All are in the test file. Both corrected the author on the band of S5: about 1 % of eps on either side, not 0.5 %.
 
@@ -462,24 +485,46 @@ Both reviewers worked out F7 themselves and find ICON's direction reversed for a
 | GLM NIT | a column with no level at all raises | not a use of these functions; no change |
 | GLM NIT | the row of the rule checks cites an older commit | updated |
 
+### Stage C
+
+**Round C1** (codex, job 11944016, commit e2193de626: FIX) and **round C2** (codex, job 11944068, commit 024b4a07d7: FIX; GLM, the whole of stage C at 024b4a07d7: FIX). Neither found a wrong value, sign or slope of the default in float64.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG, C1 and C2 | in float32 the forward derivative of the clip can overflow | confirmed for one layer of 1 kg/m2, 300 s (job 11944031): NaN at 1e-35 kg/kg, right from 1e-34 on, reverse mode right everywhere; in the docstring with its condition (vote S14) |
+| codex BUG | "loses twice the shortfall" is too strong for a column next to the floor | docstring and switch table corrected |
+| codex RISK | the points meant to be the joins of the floor's band were outside it | now 0.995/1.005 and 1.005/0.995; `test_floor_of_the_default` measures the 0.25 % |
+| codex RISK, GLM RISK | a gap of the two Hall forms below the storage limit passes unseen, the docstring said 1e-14 | `smooth_gaps.py` stops above 1e-13 (vote S15), the docstring says 1e-13 |
+| codex NIT | 9.6e-4 is below the true 9.625e-4 | 9.63e-4 |
+| GLM RISK | a traced width is not refused by a ValueError, and not tested | refuted: `validate_smoothing_width` refuses whatever is not a Python number; test added |
+| GLM RISK | two planted faults were not seen by one of the tests named | that test has columns just outside the bands now; all are seen (Evidence) |
+| GLM NIT | `shortwave_efficiency_min` is not checked, -2 would turn the heating around | no change: ICON's own parameter, no driver sets it |
+| GLM | the 60-digit formulas repeat the port's smooth form, so they check the arithmetic, not the choice | true; the choice is the vote's, its size is in the gap table |
+
+**Round C3**, the changes of round C2 only, commit 06d28f138b. codex (job 11944584): SHIP. GLM: SHIP. No BUG, no RISK.
+
+| from | finding | result |
+|---|---|---|
+| codex NIT, GLM NIT | the refused width in the test is a jax array, not a tracer, although the comment says "also a traced one" | open, for stage D: only the comment is imprecise; the validator refuses both by the same type test |
+| GLM NIT | the 1e-13 of the two Hall forms stands in the docstring and in `smooth_gaps.py` | no change: the script prints what it measures |
+| GLM | the float32 limit between 4e-35 and 1e-34 kg/kg comes from the formula, not from a measurement | true; the docstring says which humidities were measured |
+
 ## HANDOFF
 
 Branch `feat/icon2-upatmo_drag_diffusion_inputs` (from origin/main 20e33182ee). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_drag_diffusion_inputs_edit`,
-job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/` (`jobs.txt` holds the job ids;
-`submit.sh` commits, pushes, moves the job tree and submits the oracle job; `wait_oracle.sh`; `take_bank.sh` copies a new bank into the edit tree).
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_drag_diffusion_inputs/` (`jobs.txt` holds the job ids).
+Scripts there: `ship.sh` commits, pushes and moves the job tree; `run.sh <name> "<command>"` submits a job on it; `finalsC.sh [mut]` submits the whole set of stage C (with `mut` also the planted faults, in a throwaway tree `..._mut`
+that has to be created first and removed afterwards); `submit.sh`, `wait_oracle.sh`, `take_bank.sh` belong to the oracle job.
 
-**Stage A is done** (job 11942670 on d5add95f18, `ORACLE_JOB_DONE`; harness reviewed, codex SHIP, GLM SHIP on eb8d5b843c). **Stage B is done**: the hard form, its comparison and its test; the proof is the table under
-Evidence; codex SHIP and GLM SHIP on 34a7bf0064 (round B3), later commits change this file only. `ship.sh` in the log directory commits, pushes and moves the job tree, `run.sh <name> "<command>"` submits a job on it.
-
-Next, stage C (smooth default). Traced switches, from the table above: the ends of the efficiency ramp (`icon_shortwave_efficiency`, if the heights are traced), the clip and the floor of `icon_vapour_update`. Also to be decided by a vote:
-the removable 0/0 of the Hall term at 55 km (NaN value and gradient in the hard form; `x**3 / expm1(x)`-like form) and its overflow in single precision (F9). Not a switch: the small pivots. `__physics_contract__` (it must say that
-`icon_vapour_update` does not conserve water vapour) and `__param_spec__` are missing (vote B20); `param_collector.SPEC_MODULES`: insert only directly after `legoesm.atmosphere.physics.turbulence.pbl_height`.
-In the pull request: F6 under "Known differences / ICON defects" (coordinator, 2026-12-24); no corrected sign as an option or default.
+**Stages A, B and C are done**; the proof is in the two Evidence tables, the reviews are in the Review record. Next is stage D: adversarial review of the whole branch by codex and GLM, then the pull request.
+In the pull request: F6 under "Known differences / ICON defects" (coordinator, 2026-12-24); no corrected sign as an option or default; the bank has no column inside the band of the clip or of the floor (synthetic probe columns are);
+`test_no_canonical_formula_reimpl[exner_potential_temperature]` is red from the branch's old base. Before it, run `python -m pytest --collect-only -q tests/atmosphere` once on the head.
 
 OPEN FOR COORDINATOR:
 - F6: ICON's water vapour update changes the column by twice the clipped change (once if the column was dry) instead of not at all (plus sign in :1848 against its own comment). Ported as it is; a corrected form is a user decision at wiring time.
 - F7 (PLAUSIBLE): the Hall part of the ion drag may have the wrong sign. The port copies it. Worth a look at Hong and Lindzen (1976) before anybody wires it.
 - F1, F2, F3, F4, F8 matter at wiring time: the level range must not start above the model top, not below 80 km without thought, and the heat capacity passed to `iondrag` holds the humidity already.
+- The smooth clip of the vapour update breaks a conservation that ICON has: a conserving tendency that leaves a layer with less than about 2 % of its vapour loses up to 0.6 % of that layer's vapour (voted S3; matters only if somebody wires it).
 - A wiring needs a model top above 75 km, gas profiles, and a deep-atmosphere factor (1 in legoESM).
 
-UNASKED: none.
+UNASKED: none (votes A1 to A16, B1 to B20, C1 to C8, S1 to S16).
