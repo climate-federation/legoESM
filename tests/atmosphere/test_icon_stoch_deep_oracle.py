@@ -113,6 +113,14 @@ def test_cap_keeps_icons_division_under_any_flags(n_u, pairs, monkeypatch):
     np.testing.assert_array_equal(np.stack([out.births, out.deaths], axis=1), want)
 
 
+def test_cap_beyond_4_byte_integers_gives_nan(monkeypatch):
+    """Guard G5: CEILING (:215-216) is a 4-byte integer.  3.2e6 births lose 1.997e9 clouds, 3.4e6 births would lose 2.25e9."""
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u: mean)
+    out = sd.icon_deep_stoch_sde(jnp.array([3.2e6, 3.4e6]), 1, 1.0, 0.0, 1.0, jnp.full((2, 5120), 0.5), 1.0, sd.IconStochDeepConfig(1.0, 1.0))
+    for x in (out.births, out.cloud_number, out.cloud_mass_flux, out.mass_flux):
+        assert np.isfinite(x[0]) and np.isnan(x[1])
+
+
 def test_cloud_number_change_is_single_precision():
     """ICON's FLOAT (:249, :273-274) rounds counts beyond 2**24.  Values of ICON's compiled routine for one cell of 1 m2 with
     seed 1001 and 333701 expected deaths (job 11942499, RULES.md).  The drawn counts

@@ -60,8 +60,8 @@ _MINSTD_M = 2147483647.0               # 2**31 - 1
 _MINSTD_SCALE = 1.0 / _MINSTD_M        # ICON multiplies by this stored reciprocal
 _STREAM_POLY = (0.05, 0.005)           # spreads the streams: 1 - 0.05 j + 0.005 j**2
 # --- Poisson draw (mo_random_util.f90:219, :244, :272) ---
-_TABLE_FACTOR = 20.0                   # ICON's table has INT(20 (mean + 1)) elements ...
-_TABLE_MAX = 2.0 ** 31                 # ... a 4-byte integer
+_TABLE_FACTOR = 20.0                   # ICON's table has INT(20 (mean + 1)) elements
+_INT4_LIMIT = 2.0 ** 31                # first number a 4-byte integer cannot hold (G1, G5)
 _LOG_P_START = -300.0                  # the table starts at the first count with log(p) >= -300
 _P_END = 1.0e-16                       # and ends behind the maximum where p is below this
 # --- ensemble (mo_stoch_deep.f90) ---
@@ -172,7 +172,7 @@ def icon_poisson(mean, u):
     _require_x64("icon_poisson")
     mean, u = (jax.lax.stop_gradient(jnp.asarray(x, jnp.float64)) for x in (mean, u))
     size = _TABLE_FACTOR * (mean + 1.0)
-    valid = (size >= 1.0) & (size < _TABLE_MAX)
+    valid = (size >= 1.0) & (size < _INT4_LIMIT)
     return jnp.where(valid, jnp.vectorize(_poisson_one)(jnp.where(valid, mean, 0.0), u), jnp.nan)
 
 
@@ -185,7 +185,8 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     the state, all ``[...]`` or scalar; ``u[..., K]`` uniform numbers, K = 5120 in ICON (626 to
     5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
     at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
-    would need more."""
+    would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
+    overflow (G5), gives NaN."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1]
     if not _K_MIN <= n_u <= N_STREAMS:
@@ -216,8 +217,12 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
     # into a whole cloud
     excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
-    births, deaths = (jnp.where(total > n_u, n - jnp.ceil((n + _CAP_OFFSET) * excess), n)
-                      for n in (births, deaths))
+
+    def capped(n):
+        cut = jnp.ceil((n + _CAP_OFFSET) * excess)
+        return jnp.where(total > n_u, n - jnp.where(cut < _INT4_LIMIT, cut, jnp.nan), n)
+
+    births, deaths = capped(births), capped(deaths)
 
     # flux of each cloud, summed in ICON's order (:226-245; T12): log(1 - u) <= 0, so births add and
     # deaths remove flux
