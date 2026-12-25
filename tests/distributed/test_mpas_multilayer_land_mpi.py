@@ -179,7 +179,7 @@ def _build(distributed, mask_path, output_dir=None, fix_mass=True,
            turbulence="none", **extra):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=RES, nlev=NLEV,
-                        vertical_coord="sigma"),
+                        vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=DT,
                             fix_mass=fix_mass),
         output=OutputConfig(output_dir="", diag_days=0),
