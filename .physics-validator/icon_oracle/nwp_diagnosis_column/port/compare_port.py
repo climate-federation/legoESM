@@ -183,29 +183,46 @@ def _up(x):
     return f"math.nextafter({x}, math.inf)"
 
 
+# calls that share a reason to notice
+_EDGES = " output_edges_hzerocl1 output_edges_hzerocl2 output_edges_hzerocl3 output_edges_satpres2"
+_OUTPUT = _EDGES + " output_hzerocl1 output_hzerocl2 output_hzerocl3 output_noconv chain_2_output"
+_CHAIN = " chain_1_statistics chain_2_output"
+_DEEP = "moist_latdep moist_nocalib moist_nocloud moist_nest" + _CHAIN          # volume factor of the deep atmosphere not 1
+_DIRECT = "stat_avg stat_acc stat_avg_all stat_acc_all stat_avg_rad_only stat_acc_rad_only stat_first_step chain_1_statistics"
 MUTANTS = {     # what: (text in the port, its replacement, the calls that must notice)
-    "average as old + w (new - old)": ("(1.0 - weight) * old + weight * new", "old + weight * (new - old)", ()),
-    "accumulation, time step one ulp up": ("f[avg] + x * dt", "f[avg] + x * (dt * (1.0 + 2.0**-52))", ()),
-    "freezing rain limit one ulp up": ("_T_FREEZING_RAIN = _TMELT - 0.5", f"_T_FREEZING_RAIN = {_up('_TMELT - 0.5')}", ()),
+    "average as old + w (new - old)": (
+        "(1.0 - weight) * old + weight * new", "old + weight * (new - old)",
+        "gusts_3_t480 gstke_2_t120 gstke_3_t180 stat_avg stat_avg_all stat_avg_turb_only stat_avg_rad_only stat_first_step chain_1_statistics"),
+    "accumulation, time step one ulp up": (
+        "f[avg] + x * dt", "f[avg] + x * (dt * (1.0 + 2.0**-52))", "stat_acc stat_acc_all stat_acc_turb_only stat_acc_rad_only"),
+    "freezing rain limit one ulp up": (
+        "_T_FREEZING_RAIN = _TMELT - 0.5", f"_T_FREEZING_RAIN = {_up('_TMELT - 0.5')}", "stat_avg_all stat_acc_all chain_1_statistics"),
     "direct shortwave, MAX operands swapped": (
-        'fmax_gf10(out[net] - out["asodifd_s"] + out[diffuse_up], 0.0)', 'fmax_gf10(0.0, out[net] - out["asodifd_s"] + out[diffuse_up])', ()),
-    "interval complete only after its end": (">= interval", "> interval", ()),
-    "mountain mask limit one ulp up": ("_MASK_MIN, _MASK_RANGE = 0.25,", f"_MASK_MIN, _MASK_RANGE = {_up(0.25)},", ()),
-    "gust limit regrouped": ("ff + fac * (gust_lim - ff)", "(1.0 - fac) * ff + fac * gust_lim", ()),
-    "variance from the old mean": ("departure * (wind - mean)", "departure * departure", ()),
-    "layer mass grouped from the right": ("ddqz_z_full * rho * deepatmo_vol_mc", "ddqz_z_full * (rho * deepatmo_vol_mc)", ()),
-    "sums from the ground up": ("0.0 + seqsum(x, 1)", "0.0 + seqsum(x[:, ::-1], 1)", ()),
-    "decorrelation slope one ulp up": ("_DECORR_REF = 800.0, 0.4,", f"_DECORR_REF = 800.0, {_up(0.4)},", ()),
-    "eps_clc one ulp up": ("_EPS_CLC = 1.0e-7", f"_EPS_CLC = {_up(1.0e-7)}", ()),
-    "high cloud one level deeper": ("level <= k400 - 1", "level <= k400", ()),
-    "calibration over sea one ulp up": ("_CALIBFAC_MID_LAND = 1.5,", f"_CALIBFAC_MID_LAND = {_up(1.5)},", ()),
-    "convection exactly 100 m deep dropped": ("h_top - h_bas < _MIN_DEPTH", "h_top - h_bas <= _MIN_DEPTH", ()),
-    "parcel rises at zero buoyancy": ("(buoyancy > 0.0)", "(buoyancy >= 0.0)", ()),
-    "0 C reached only above 0 C": ("(t_below >= _TMELT)", "(t_below > _TMELT)", ()),
-    "surface drag one ulp up": ("return pres_sfc * grad_topo", "return pres_sfc * grad_topo * (1.0 + 2.0**-52)", ()),
-    "critical Richardson number one ulp up": ("_RI_CRIT = 0.28", f"_RI_CRIT = {_up(0.28)}", ()),
-    "cloud depth times 1 / 700 hPa": ("_sum_down(clc * dpres_mc) / _P_DEPTH", "_sum_down(clc * dpres_mc) * (1.0 / _P_DEPTH)", ()),
-    "cover of exactly 0.5 not significant": ("clc >= _CLC_SIGNIFICANT", "clc > _CLC_SIGNIFICANT", ()),
+        'fmax_gf10(out[net] - out["asodifd_s"] + out[diffuse_up], 0.0)', 'fmax_gf10(0.0, out[net] - out["asodifd_s"] + out[diffuse_up])', _DIRECT),
+    "interval complete only after its end": (">= interval", "> interval", "gusts_3_t480"),
+    "mountain mask limit one ulp up": (
+        "_MASK_MIN, _MASK_RANGE = 0.25,", f"_MASK_MIN, _MASK_RANGE = {_up(0.25)},",
+        "gusts_1_t120 gusts_3_t480 gusts_4_t600 gusts_edges_nolimit gusts_edges_limit gusts_edges_nosso chain_1_statistics"),
+    "gust limit regrouped": ("ff + fac * (gust_lim - ff)", "(1.0 - fac) * ff + fac * gust_lim", "gusts_3_t480 gusts_edges_limit"),
+    "variance from the old mean": (
+        "departure * (wind - mean)", "departure * departure", "gstke_1_t60 gstke_2_t120 gstke_3_t180 gstke_4_t240 chain_1_statistics"),
+    "layer mass grouped from the right": ("ddqz_z_full * rho * deepatmo_vol_mc", "ddqz_z_full * (rho * deepatmo_vol_mc)", _DEEP),
+    "sums from the ground up": (
+        "0.0 + seqsum(x, 1)", "0.0 + seqsum(x[:, ::-1], 1)", _DEEP + _OUTPUT + " moist_base overlap1_base calcmod_base calcmod_edges"),
+    "decorrelation slope one ulp up": ("_DECORR_REF = 800.0, 0.4,", f"_DECORR_REF = 800.0, {_up(0.4)},", "moist_edges"),
+    "eps_clc one ulp up": ("_EPS_CLC = 1.0e-7", f"_EPS_CLC = {_up(1.0e-7)}", "moist_edges moist_edges_lowtop"),
+    "high cloud one level deeper": (
+        "level <= k400 - 1", "level <= k400", "moist_base moist_latdep moist_nocalib moist_edges moist_edges_lowtop moist_nest" + _CHAIN),
+    "calibration over sea one ulp up": (
+        "_CALIBFAC_MID_LAND = 1.5,", f"_CALIBFAC_MID_LAND = {_up(1.5)},", "moist_base moist_latdep moist_edges moist_edges_lowtop moist_nest"),
+    "convection exactly 100 m deep dropped": ("h_top - h_bas < _MIN_DEPTH", "h_top - h_bas <= _MIN_DEPTH", _EDGES),
+    "parcel rises at zero buoyancy": ("(buoyancy > 0.0)", "(buoyancy >= 0.0)", _EDGES),
+    "0 C reached only above 0 C": ("(t_below >= _TMELT)", "(t_below > _TMELT)", _EDGES),
+    "surface drag one ulp up": ("return pres_sfc * grad_topo", "return pres_sfc * grad_topo * (1.0 + 2.0**-52)", _OUTPUT),
+    "critical Richardson number one ulp up": ("_RI_CRIT = 0.28", f"_RI_CRIT = {_up(0.28)}", _EDGES),
+    "cloud depth times 1 / 700 hPa": (
+        "_sum_down(clc * dpres_mc) / _P_DEPTH", "_sum_down(clc * dpres_mc) * (1.0 / _P_DEPTH)", _OUTPUT + " calcmod_base calcmod_edges"),
+    "cover of exactly 0.5 not significant": ("clc >= _CLC_SIGNIFICANT", "clc > _CLC_SIGNIFICANT", "calcmod_edges"),
 }
 
 
@@ -215,9 +232,9 @@ def run_mutants(bank):
         if SOURCE.count(old) != 1:
             raise SystemExit(f"mutant '{what}': text occurs {SOURCE.count(old)} times")
         bad, _ = compare(bank, module=variant(SOURCE.replace(old, new)))
-        ok = set(bad) == set(expect)
+        ok = set(bad) == set(expect.split())
         caught += ok
-        print(f"mutant '{what}': {'caught' if ok else 'NOT AS EXPECTED'} by {({k: sorted(v) for k, v in bad.items()})}", flush=True)
+        print(f"mutant '{what}': {'caught' if ok else 'NOT AS EXPECTED'} by {sorted(bad)}", flush=True)
     print(f"RESULT mutants {caught} of {len(MUTANTS)} caught in exactly the expected calls")
     return caught == len(MUTANTS) and caught > 0
 
@@ -301,7 +318,7 @@ def main():
         return shipped(bank, wrap)
     if o.replaced:
         for what, d in replaced(o.fixdir, bank).items():
-            print(f"replaced: {what}: {d:.6e}")
+            print(f"replaced: {what}: {d:.9e}")
         return 0
     if o.sites:
         return run_sites(bank)
