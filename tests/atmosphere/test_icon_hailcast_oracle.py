@@ -85,7 +85,7 @@ def test_crossing_that_rounding_hides_starts_at_the_nearest_level():
     share = (temp[0, 2] - hc._EMBRYO_T[0]) / (temp[0, 2] - temp[0, 1])
     assert (1.0 - share) * pres[0, 2] + share * pres[0, 1] <= pres[0, 1]          # what ICON rejects
     same = jnp.ones((1, 3))
-    c = hc._Column(temp, pres, same, same, same, height, same, same, jnp.asarray([[2]]), height[:, 2:], jnp.asarray([[1000.0]]))
+    c = hc._Column(temp, pres, same, same, same, height, same, same, jnp.asarray([[2]]), height[:, 2:], same, jnp.asarray([[1000.0]]))
     first = hc._start(c, jnp.zeros((1, 1)), jnp.asarray([[True]]))
     assert (np.asarray(first.time) == 0.0).all()
     assert first.lev.tolist() == [[1, 1, 1, 1, 1]] and first.p[0, :2].tolist() == [50000.0, 50000.0] and first.z[0, :2].tolist() == [6000.0, 6000.0]
@@ -109,7 +109,7 @@ def test_module_as_shipped_feeds_the_hail_statistics():
     """With XLA's own functions the diameters are within 1e-12 of ICON's (measured: 4e-14), and they have the shape, the embryo
     axis and the unit that the merged ``icon_compute_hail_statistics`` takes."""
     a, ref = _bank("levels65")
-    d = hc.icon_hailcast(**port.arguments(a))
+    d = hc.icon_hailcast(**port.arguments(a), config=port.HARD)
     np.testing.assert_allclose(d, ref["dhail"], rtol=1.0e-12)
     d = np.asarray(d)
     largest, mean, deviation = icon_compute_hail_statistics(jnp.asarray(d), IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT))

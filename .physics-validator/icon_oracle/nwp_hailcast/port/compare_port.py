@@ -28,6 +28,7 @@ from legoesm.atmosphere.physics.microphysics import icon_hailcast as hc
 
 HERE = pathlib.Path(__file__).resolve().parent
 MISMATCH_EXIT, SURVIVED_EXIT = 4, 5
+HARD = hc.IconHailcastConfig(**hc.ICON_HAILCAST_HARD_LIMIT)
 
 
 def script(name, path):
@@ -43,32 +44,32 @@ CASES = (*OR.KERNELS, *DRIVER)
 
 # site -> (port function, the operation, its replacement, the case that sees it)
 MUTANTS = {
-    "best_number_tie": ("terminal_velocity", "gx < _X1", "gx <= _X1 * (1.0 + 1.0e-3)", "terminl"),
+    "best_number_tie": ("terminal_velocity", "sw.lt(gx, _X1)", "(gx <= _X1 * (1.0 + 1.0e-3))", "terminl"),
     "square_not_pow": ("terminal_velocity", "(anu * anu)", "_pow(anu, 2.0000000001)", "terminl"),
     "fall_speed_order": ("terminal_velocity", "anu * re / (d * densa)", "anu * re / d / densa", "terminl"),
-    "vapour_order": ("vapour_density_difference", "stone / (_RV * ts)", "stone / _RV / ts", "vaporclose"),
-    "vapour_regime": ("vapour_density_difference", "jnp.where(wet, _ALV / _RV, _ALS / _RV)", "(_ALS / _RV)", "vaporclose"),
-    "stokes_limit": ("_impact_velocity", "ns < ns_min", "ns <= ns_min * (1.0 + 1.0e-12)", "massagr"),
-    "reynolds_class": ("_impact_velocity", "re > re_min", "re > 5.0 * re_min", "massagr"),
-    "rime_warm_stone": ("_rime_density", "(a >= _A_WARM)", "(a >= 1.0e30)", "massagr"),
+    "vapour_order": ("_vapour_density", "e / (_RV * t)", "e / _RV / t", "vaporclose"),
+    "vapour_regime": ("vapour_density_difference", "if_(wet, _ALV / _RV, _ALS / _RV)", "(_ALS / _RV)", "vaporclose"),
+    "stokes_limit": ("_impact_velocity", "sw.lt(ns, ns_min)", "(ns <= ns_min * (1.0 + 1.0e-12))", "massagr"),
+    "reynolds_class": ("_impact_velocity", "sw.cgt(re > re_min, re, re_min)", "(re > 5.0 * re_min)", "massagr"),
+    "rime_warm_stone": ("_rime_density", "sw.ge(a, _A_WARM)", "(a >= 1.0e30)", "massagr"),
     "layer_order": ("mass_growth", "from_ice + from_water", "(dgmi + outer + dgmv) / _RHO_MAX", "massagr"),
     "mass_order": ("mass_growth", "gm + dgmi + outer + dgmv", "gm + (dgmi + outer + dgmv)", "massagr"),
-    "soaking": ("mass_growth", "jnp.where(dgmw > room, room, dgmw)", "dgmw", "massagr"),
-    "ventilation_limit": ("_ventilation", "re < _RE2", "re < _RE1", "massagr"),
+    "soaking": ("mass_growth", "sw.min(dgmw, room)", "dgmw", "massagr"),
+    "ventilation_limit": ("_ventilation", "sw.lt(re, _RE2)", "sw.lt(re, _RE1)", "massagr"),
     "heat_history": ("heat_budget", "_T_WEIGHTS[2] * (ts2 - _T0)", "_T_WEIGHTS[2] * (ts1 - _T0)", "heatbud"),
-    "heat_dry_limit": ("heat_budget", "~(fw_wet <= _FW_DRY)", "~(fw_wet < _FW_DRY)", "heatbud"),
+    "heat_dry_limit": ("heat_budget", "~(left <= _FW_DRY)", "~(left < _FW_DRY)", "heatbud"),
     "heat_warm_arm": ("heat_budget", "tcc < 0.0", "tcc < 1.0", "heatbud"),
     "shed_order": ("shed_water", "gm - (fw * gm - crit)", "gm - fw * gm + crit", "breakup"),
     "wet_bulb_exit": ("melt_below_cloud", "/ new > _WET_BULB_REL", "/ new > 1.0e30", "melt"),
     "melt_sign": ("melt_below_cloud", "dmdt > 0.0, 0.0, dmdt", "dmdt > 1.0e30, 0.0, dmdt", "melt"),
-    "profile_cut": ("_column", "a * dz - below < 0.0, 0.0,", "a * dz - below < 0.0, a * dz,", "regime"),
+    "profile_cut": ("_column", "jnp.where(left < 0.0, 0.0, left)", "jnp.where(left < 0.0, a * dz, left)", "regime"),
     "profile_spacing": ("_column", "water / dz, water", "water, water", "levels65"),
     "start_level": ("_start", "(p_start <= p) & (p_start > p_up)", "(p_start <= p) & (p_start > 0.0)", "regime"),
     "falling_top_pair": ("_find_level", "(start > 1)", "(start > 0)", "regime"),
     "updraught_gain": ("_step", "* _UPDRAUGHT_GAIN", "* 1.0", "levels65"),
     "last_step": ("_step", "jnp.where(s.outside, _T_END, s.time + _DT)", "(s.time + _DT)", "regime"),
     "temperature_history": ("_step", "ts2=s.ts)", "ts2=s.ts2)", "levels65"),
-    "layer_mean_base": ("_layer_means", ">= c.base", "> c.base", "levels65"),
+    "layer_mean_base": ("_layer_means", ">= base", "> base", "levels65"),
     "lost_through_the_top": ("_landing", "s.p < c.pres[..., :1]", "s.p < 0.0", "regime"),
 }
 
@@ -82,26 +83,26 @@ def use_libm():
     hc._exp, hc._log, hc._log10, hc._sin, hc._pow = (glibc_hook(*a) for a in (("exp",), ("log",), ("log10",), ("sin",), ("pow", 2)))
 
 
-def growth(name, a):
+def growth(name, a, config=HARD):
     """ICON's results of one growth routine from the port, as arrays."""
     a = {k: jnp.asarray(v) for k, v in a.items()}
     if "ITYPE" in a:
         a["ITYPE"] = a["ITYPE"] == 2
     if name == "terminl":
-        return dict(VT=hc.terminal_velocity(a["DENSA"], a["DENSE"], a["D"], a["TC"]))
+        return dict(VT=hc.terminal_velocity(a["DENSA"], a["DENSE"], a["D"], a["TC"], config))
     if name == "vaporclose":
         return dict(DELRW=hc.vapour_density_difference(a["TS"], a["TC"], a["ITYPE"]))
     if name == "massagr":
         rename = dict(SEKDEL="dt", ITYPE="wet")
-        out = hc.mass_growth(**{rename.get(k, k.lower()): v for k, v in a.items()})
+        out = hc.mass_growth(**{rename.get(k, k.lower()): v for k, v in a.items()}, config=config)
         return {k.upper(): v for k, v in out._asdict().items()}
     if name == "heatbud":
         rename = dict(SEKDEL="dt", ITYPE="wet", TSm1="ts1", TSm2="ts2")
-        ts, fw, wet = hc.heat_budget(**{rename.get(k, k.lower()): v for k, v in a.items() if k != "DENSA"})
-        return dict(TS=ts, FW=fw, ITYPE=(1 + wet).astype(jnp.int32))
+        ts, fw, wet = hc.heat_budget(**{rename.get(k, k.lower()): v for k, v in a.items() if k != "DENSA"}, config=config)
+        return dict(TS=ts, FW=fw, ITYPE=(1 + wet).astype(jnp.int32) if wet.dtype == bool else 1 + wet)
     if name == "breakup":
-        return dict(zip(("D", "GM", "FW"), hc.shed_water(a["DENSE"], a["GM"], a["FW"], a["CRIT"]), strict=True))
-    return dict(D=hc.melt_below_cloud(a["D"], a["TLAYER"], a["PLAYER"], a["RLAYER"], a["LDEPTH"], a["VT"]))
+        return dict(zip(("D", "GM", "FW"), hc.shed_water(a["DENSE"], a["GM"], a["FW"], a["CRIT"], config), strict=True))
+    return dict(D=hc.melt_below_cloud(a["D"], a["TLAYER"], a["PLAYER"], a["RLAYER"], a["LDEPTH"], a["VT"], config))
 
 
 def arguments(a):
@@ -111,21 +112,21 @@ def arguments(a):
                 updraught_time=jnp.asarray(a["wdur"]), **{k: jnp.asarray(a[k]) for k in ("w", "rho", "temp", "pres", "z_ifc", "dhail")})
 
 
-def flight(a):
+def flight(a, config=HARD):
     """``icon_hailcast`` with the default threshold, and the column, the first and the last state of its stones."""
     seen, begin, landing = [], hc._start, hc._landing
 
-    def start(*args):
-        seen.append(begin(*args))
+    def start(*args, **kw):
+        seen.append(begin(*args, **kw))
         return seen[-1]
 
-    def end(c, s):
+    def end(c, s, config):
         seen.extend((c, s))
-        return landing(c, s)
+        return landing(c, s, config)
 
     hc._start, hc._landing = start, end
     try:
-        d = hc.icon_hailcast(**arguments(a))
+        d = hc.icon_hailcast(**arguments(a), config=config)
     finally:
         hc._start, hc._landing = begin, landing
     first, c, last = seen
@@ -137,7 +138,7 @@ def traced(a, ref):
     d, c, first, last = flight(a)
 
     def step(s, _):
-        s, more = hc._step(c, s)
+        s, more = hc._step(c, s, HARD)
         return s, {**s._asdict(), **more}
 
     end, st = jax.lax.scan(step, first, None, length=hc._N_STEPS)
@@ -154,8 +155,8 @@ def traced(a, ref):
                  **{k: hc._between(x, first.lev, first.frac) for k, x in (("zfzl", c.height), ("rfzl", c.qv), ("vufzl", c.w))})
     for i, k in enumerate(OR.START):
         out[f"start_{k}"] = (np.asarray(start[k]).astype(float)[active], ref["out_start"][..., i][active])
-    means = [np.broadcast_to(np.asarray(x), nstep.shape) for x in hc._layer_means(c)]
-    values = dict(d=hc._landing(c, last), fw=last.fw, z=last.z, p=last.p, ldepth=last.z, vt=last.vt, tlayer=means[0], player=means[1], rlayer=means[2])
+    means = [np.broadcast_to(np.asarray(x), nstep.shape) for x in np.moveaxis(np.asarray(c.means)[:, None, :], -1, 0)]
+    values = dict(d=hc._landing(c, last, HARD), fw=last.fw, z=last.z, p=last.p, ldepth=last.z, vt=last.vt, tlayer=means[0], player=means[1], rlayer=means[2])
     for i, k in enumerate(OR.END):
         bank = ref["out_end"][..., i]
         use = active & ~np.isnan(bank) if k.endswith("layer") else active
@@ -193,8 +194,8 @@ def port_pairs(banked, name, quick=False):
             out += [(mode, k, np.asarray(got[k]), ref[k]) for k in ref]
         return out
     if quick:
-        return [("driver", "dhail", np.asarray(hc.icon_hailcast(**arguments(a))), ref["dhail"])]
-    two = jax.jit(lambda x: hc.icon_hailcast(**x, config=hc.IconHailcastConfig(wdur_min_s=OR.FX.WDUR_MIN_2)))(arguments(a))
+        return [("driver", "dhail", np.asarray(hc.icon_hailcast(**arguments(a), config=HARD)), ref["dhail"])]
+    two = jax.jit(lambda x: hc.icon_hailcast(**x, config=HARD._replace(wdur_min_s=OR.FX.WDUR_MIN_2)))(arguments(a))
     with np.load(banked / "trace" / f"trace_{name}.npz") as z:
         one, tr = traced(a, dict(z))
     return [("driver", "dhail", np.asarray(one), ref["dhail"]), ("jit", "dhail_wdur_min_2", np.asarray(two), ref["dhail_wdur_min_2"]),

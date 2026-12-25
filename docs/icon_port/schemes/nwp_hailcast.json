@@ -6,71 +6,71 @@
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 72,
    "name": "hailstone_driver",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "stage B: column arithmetic (cloud base, adiabatic water profile, embryo start level), the time loop of the stone and the largest diameter; the patch and block loops are not applicable"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py icon_hailcast: column arithmetic (cloud base, adiabatic water profile, embryo start level), the time loop of the stone and the largest diameter; the patch and block loops are not applicable. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 572,
    "name": "TERMINL",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "terminal velocity from the Best number"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py terminal_velocity. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 628,
    "name": "VAPORCLOSE",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "difference of saturation vapour density between stone and air"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py vapour_density_difference. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 676,
    "name": "MASSAGR",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "mass growth from cloud water, cloud ice and vapour, density of the new layer"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py mass_growth. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 895,
    "name": "HEATBUD",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "heat budget: temperature (dry) or water fraction (wet)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py heat_budget. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 1002,
    "name": "BREAKUP",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "shedding of surface water above the critical mass"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py shed_water. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/diagnostics/atmosphere/mo_diag_hailcast.f90",
    "line": 1030,
    "name": "MELT",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "melting below the cloud"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hailcast.py melt_below_cloud. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc 2.28's exp, log, log10, pow and sin and fixed XLA flags (port/compare_port.py). Default = C1 form, gaps recorded in tests/atmosphere/icon_hailcast_smooth_gaps.json. Standalone kernel: nothing calls it"
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",

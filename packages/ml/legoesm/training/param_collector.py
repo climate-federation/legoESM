@@ -143,6 +143,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.icon_stoch_pattern",
     "legoesm.atmosphere.physics.microphysics.icon_effective_radius",
     "legoesm.atmosphere.physics.microphysics.icon_hail_radar_diagnostics",
+    "legoesm.atmosphere.physics.microphysics.icon_hailcast",
     "legoesm.atmosphere.physics.tofd",
     "legoesm.atmosphere.physics.turbulence.clubb_mf",
     "legoesm.atmosphere.physics.turbulence.ifs_vdf",
