@@ -7,11 +7,12 @@
 {"arms": {arm: {case: {output: {column: gap}}}}, "sites": {switch: {case: {column: gap}}}}
 
 gap = largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (1 if the
-array is 0); entries up to 1e-12 are left out.  A column is a cell, edge or vertex; for the flux profiles it is the
+array is 0), for every array of the step that differs; entries up to 1e-12 are left out.  A column is a cell, edge or vertex; for the flux profiles it is the
 profile, each with its own largest value.
 arms: the whole step with ONE field of ICON_LES_METRIC_HARD_LIMIT at its default and the others hard, and with "all".
 sites: every switch by itself, as the function that contains it calls it in the hard run: what the switch returns.
-Both sides are the port, in one process, with XLA's own pow; the hard form is bitwise with ICON here (compare_port.py).
+Both sides are the port, in one process, with XLA's own pow and sum; compare_port.py, which swaps in ICON's, shows that the
+hard form is ICON's.
 """
 import argparse
 import importlib.util
@@ -29,7 +30,6 @@ _spec.loader.exec_module(cp)
 les = cp.les
 HARD = les.ICON_LES_METRIC_HARD_LIMIT
 DEFAULT = {k: les.IconLesMetricConfig._field_defaults[k] for k in HARD}
-OUTPUTS = ("ddt_u", "ddt_v", "ddt_w", "ddt_temp", "ddt_qv", "ddt_qc", "km_ic", "kh_ic", "tke_new", "profiles")
 FLOOR = 1.0e-12
 # switch: (function that contains it, helper it calls, which of its calls of that helper)
 SITES = {
@@ -73,7 +73,7 @@ def arm_table():
         for arm, widths in arms.items():
             soft = step(case, widths)
             assert soft.keys() == hard.keys()
-            gaps = {k: column_gaps(soft[k], hard[k], int(k == "profiles")) for k in OUTPUTS if k in hard}
+            gaps = {k: column_gaps(soft[k], hard[k], int(k == "profiles")) for k in hard}
             table[arm][case] = {k: g for k, g in gaps.items() if g}
     return table
 
@@ -130,7 +130,7 @@ def water_residual(case, widths):
 def summary():
     table = {"arms": arm_table(), "sites": site_table()}
     for arm, by_case in table["arms"].items():
-        for out in OUTPUTS:
+        for out in sorted({k for g in by_case.values() for k in g}):
             best = max(((v, case, i) for case, g in by_case.items() for i, v in g.get(out, {}).items()), default=None)
             if best:
                 n = sum(len(g.get(out, {})) for g in by_case.values())

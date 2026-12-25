@@ -18,7 +18,9 @@ solvers are the repository's (``operators_icon``, ``icon_tmx``, ``icon_tmx_horiz
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  The 13 MAX, MIN and IF on the model state have C1
 forms that equal ICON's outside a narrow band (table in ``.physics-validator/icon_oracle/
-les_sgs_3d_metric/RULES.md``, "Switches").  :data:`ICON_LES_METRIC_HARD_LIMIT` is ICON's hard form,
+les_sgs_3d_metric/RULES.md``, "Switches").  The bands are relative to the terms compared, so a kink
+stays where all of them vanish at once: neutral air without shear (viscosity ~ abs(shear)) and a
+cell without TKE and without a TKE budget.  :data:`ICON_LES_METRIC_HARD_LIMIT` is ICON's hard form,
 bitwise with the compiled Fortran on the 14 banked cases under the comparison's XLA flags, with
 glibc's ``pow`` and a cell-by-cell sum in the profile mean (``port/compare_port.py``); as shipped,
 without them, the hard form is within 1.3e-12 of each array's largest value.

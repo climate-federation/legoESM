@@ -153,6 +153,7 @@ them for the user.
 - `diffuse_tke`: the implicit matrix has the factor 2 (slopes + 2), twice that of the explicit form on flat layers; its row 2 subtracts c(jc,1),
   which is 0, instead of c(jc,2) (:3481), so the matrix is not diagonally dominant: with s = 4 K dt / (rho dz^2) at full levels 2 and 3, flat uniform layers give a second pivot
   proportional to 1 + s2 + s3 - s2^2, which can be 0 for any s2 above about 1.6 (codex's example: rho = dz = dt = 1, K 0.5 and 0.25); ICON then divides by 0; the explicit form divides by the full-level thickness (:3420).
+  The last row takes the TKE below the lowest half level as 0, with half the coefficient of the other rows on flat layers and without slopes (:3499-3501); the explicit form reads the array there (P3).
 - `prognostic_tke`: Km = 0.1 l sqrt(e) (:1096) has no density, while every flux and matrix that uses Km and Kh divides by it and Smagorinsky's Kh has it (:618). So the
   coefficient of every flux of the Deardorff path lacks a factor rho. The flat module does the same (`mo_sgs_turbulence.f90:1067`).
 - `prognostic_tke`: the viscosities of the new step are made from the old TKE (:1096), and the shear production uses the old viscosity.
@@ -270,9 +271,9 @@ Audit records (source spans are in the table; the evidence is the bitwise compar
 
 ## Switches (stage C, RULE 5)
 
-The default is smooth: every MAX, MIN and IF on the model state has a C1 form with a relative band of 1 %, or is listed under "Kept exact" below. `ICON_LES_METRIC_HARD_LIMIT` (all widths 0 and
-`deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11943280, `port/smooth_gaps.py`); every case and
-column is stored in `tests/atmosphere/icon_les_metric_smooth_gaps.json`. "Gap of the switch" is what the switch itself returns when only it is smooth.
+The default is smooth: every MAX, MIN and IF on the model state has a C1 form with a relative band of 1 %, or is listed under "Kept exact" below; the points where a relative band has no width are under "Kinks that stay". `ICON_LES_METRIC_HARD_LIMIT` (all widths 0 and
+`deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11943280, `port/smooth_gaps.py`); every gap above 1e-12 is
+stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gaps.json`; what is not in it is equal to 1e-12. "Gap of the switch" is what the switch itself returns when only it is smooth.
 
 | site | ICON | smooth form | width field | largest gap of the switch | banked columns in the band |
 |---|---|---|---|---|---|
@@ -281,7 +282,7 @@ column is stored in `tests/atmosphere/icon_les_metric_smooth_gaps.json`. "Gap of
 | :1118, :1139, :1140, :1141, :1142 | `MAX(km_min, .)`, Deardorff, 5 places | the same; half level 1 stays exact, its operand is km_min itself | `limiter_rel_width` | 5.7e-4 | 3, 5, 2, 6, 6 |
 | :3260 | `MAX(km_min, .)` of the old viscosity in `diffuse_tke` | the same | `limiter_rel_width` | 4.6e-5 | 4 |
 | :1075, :1078 | `MIN(l_grid, l_stable[, 1.8 dz])` | `min_rel(min(l_grid, 1.8 dz), l_stable)` in stable air: the part that depends on the grid only is taken first and stays exact | `limiter_rel_width` | 2.1e-3 | 65 |
-| :1092 | `IF (tke_new < 0) tke_new = 0.1 tke_old` | `s tke_new + (1-s) 0.1 tke_old`, s = C1 step of tke_new over 0 .. width * size, size = root of the sum of squares of the old TKE and of dt times each of the five budget terms; ICON's form where size is 0 | `comparison_rel_width` | 2.0e-3 | 1 |
+| :1092 | `IF (tke_new < 0) tke_new = 0.1 tke_old` | `s tke_new + (1-s) 0.1 tke_old`, s = C1 step of tke_new over 0 .. width * size, size = root of the sum of squares of the old TKE and of dt times each of the five budget terms; ICON's form where size is 0. At tke_new = 0 exactly it gives 0.1 tke_old, ICON 0 | `comparison_rel_width` | 2.0e-3 | 1 |
 
 Whole step, largest gap over the 14 cases:
 
@@ -293,11 +294,11 @@ Whole step, largest gap over the 14 cases:
 | `comparison_rel_width` | 0 | 0 | 0 | 0.0020 (one column) |
 | `deardorff_edge_winds` | 0 | 0.11, 0.17, 0.47 | 0 | 0 |
 
-`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.0012 at most.
+`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.00123 at most.
 
 Invariants. Kept: viscosities at or above km_min, TKE at or above 0 (`test_floors_hold_and_tke_stays_positive`, all cases). None is weakened. Water: see "Water budget".
 
-Kept exact at the default. `test_no_other_choice_on_the_state` compares the source with this list and fails if a comparison, MAX, MIN or selection is added without a switch helper:
+Kept exact at the default. `test_no_other_choice_on_the_state` compares the source with this list and fails if a comparison, or a call of one of the usual JAX functions for MAX, MIN, sign, rounding and selection, is added without a switch helper:
 
 - `IF (dthvdz > 0)` (:1067): with TKE, `l_stable = 0.76 sqrt(e/N2)` grows without bound as N2 falls to 0, so the MIN does not act on either side of the test; without TKE there is neither viscosity nor
   dissipation. Test: `test_neutral_air_has_one_derivative` (20 exactly neutral columns, some levels without TKE).
@@ -306,6 +307,12 @@ Kept exact at the default. `test_no_other_choice_on_the_state` compares the sour
   The first floor (:3260) is smooth (vote D1). The bank feeds it arbitrary old viscosities, also below km_min. In a run they are the last step's result, which is floored already: where both half levels sit on the floor
   (next to each other at 257 points of the result of `tke_band`, 37 of `tke_edges`), the smooth MAX then adds 0.25 % of km_min to the viscosity of the TKE diffusion.
 - `MIN(l_grid, 1.8 dz)`: grid only. Selections by closure, vertical scheme, dry, sampling, scalar: static.
+
+Kinks that stay. The bands are relative to the terms compared, so they have no width where all of these terms are 0 at once (vote D2, test `test_kinks_stay_where_every_term_is_zero`):
+
+- :620 in neutral air without shear: with N2 = 0 the root is |S|, the size of the shear, also at the default. TMX has the same kink.
+- :1092 in a cell without TKE where all but one budget term are 0: the new TKE is MAX(0, dt times that term), as in ICON.
+- In 32-bit, the squares under the root that gives the size of the budget underflow when all terms are below about 1e-19 m2/s2; ICON's hard form is then used (vote D3).
 
 At a TKE of exactly 0, and at a stability term of exactly 0, the true derivative of the square root is infinite; it is taken as 0 (`icon_tmx.sqrt0`, vote C6), as in the TMX and TKESV ports.
 
@@ -454,7 +461,15 @@ Stage C, asked while the first version was being written (GLM saw the text only,
 | C23 | file names, `WIDTH_FIELDS`, `ICON_LES_METRIC_HARD_LIMIT` (A) or other (B) | A | A | A | A |
 | C24 | the sweep stops on errors of the compiler or the runtime (A) or other (B) | A | A | A | A |
 
-C13 to C24 were built first and voted afterwards. Not votes but the coordinator's answers of 2026-12-24: no conserving correction and no setting for one; the hard form is the bank (zeros); slopes stay plain inputs;
+C13 to C24 were built first and voted afterwards.
+
+Stage D, asked in the review rounds of the whole branch; built first and voted afterwards:
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | first floor of `diffuse_tke` (:3260), whose operand in a run is a mean of floored values: smooth, and said so (A) or hard (B) | A | A | A | A |
+
+Not votes but the coordinator's answers of 2026-12-24: no conserving correction and no setting for one; the hard form is the bank (zeros); slopes stay plain inputs;
 ICON's defects are ported and listed.
 
 ## Review of stage B
@@ -493,6 +508,26 @@ Round 3 on commit f9b1ef7e55: codex SHIP, GLM SHIP. Small remarks only:
 | GLM | `--mutant all --case X` ignores X | no change: each mutant names its own case |
 
 After round 3 the module was only wrapped to 100 columns (commit dcbe3f59db): the comparison and the sweep give the same counts as before. No reviewer has read that commit.
+
+## Review of the whole branch (stage D)
+
+Round 1 on commit 022fe6082e (tests, comparison and rule checks: jobs 11943962 to 11943967): codex FIX, GLM SHIP for the module and FIX for the tests and records.
+
+| from | finding | outcome |
+|---|---|---|
+| codex | the reset of negative TKE is not C1 where the old TKE and all budget terms but one are 0; the root of the stability term is abs(shear) in neutral air at rest | right: a relative band has no width there. Listed under "Kinks that stay" and in the docstring, pinned by `test_kinks_stay_where_every_term_is_zero` (vote D2) |
+| codex | in 32-bit the squares in the size of the TKE budget underflow for a TKE of 1e-23 m2/s2, and the hard form acts | right, and listed (vote D3) |
+| codex, GLM | the gap table had 10 of the arrays of the step, the text said all | the table now has every array that differs (vote D4) |
+| codex | `smooth_gaps.py` called its hard run bitwise with ICON, though it does not swap in ICON's `pow` and sum | text corrected |
+| codex | largest gap of the profiles is 0.00123, not at most 0.0012 | fixed |
+| GLM | the test of hard choices misses `jnp.less` and the like, and takes any comparison that starts with `cfg.` for static, also `cfg.km_min > km_e` | right: more names, and static comparisons must match a pattern (vote D5) |
+| GLM | the test on generic module names passes if the name was loaded at collection already | right: the names are removed first (vote D5) |
+| GLM | the gaps are measured again without the XLA flags | does not hold: the `icon_gaps` fixture of `tests/atmosphere/conftest.py` sets them |
+| GLM | negative widths would be accepted | does not hold: `validate_config` refuses them (`test_bad_setting_raises`) |
+| GLM | gradient tests at random points would miss a band of 1 % | does not hold: the points are those where smooth and hard form differ |
+| GLM | the implicit TKE solve ignores the level below, the explicit one reads it | as in ICON; added to "ICON defects" |
+| GLM | at a new TKE of exactly 0 the smooth form gives 0.1 of the old one, ICON 0 | right, added to the table of switches |
+| GLM | some planted changes share the test that finds them | no change: the test found each of them, planted one at a time |
 
 ## Review of the harness
 

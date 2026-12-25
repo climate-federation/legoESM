@@ -15,6 +15,7 @@ import functools
 import importlib.util
 import inspect
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -106,7 +107,9 @@ def test_gap_of_every_switch_alone_is_the_recorded_one(measured, icon_gaps, site
 # ---- which choices are switches
 def _calls_and_choices():
     """``(helper calls, comparisons and hard MAX / MIN / selections)`` per function, from the source"""
-    named = {"fmax_gf10", "fmin_gf10", "where", "maximum", "minimum", "max", "min", "abs", "clip", "sign", "select", "cond", "sqrt"}
+    named = {"fmax_gf10", "fmin_gf10", "where", "maximum", "minimum", "fmax", "fmin", "max", "min", "abs", "clip", "sign", "select",
+             "cond", "switch", "piecewise", "heaviside", "relu", "greater", "greater_equal", "less", "less_equal", "equal",
+             "not_equal", "sort", "round", "floor", "ceil", "sqrt"}
     calls, choices = [], {}
 
     def look(node, function):
@@ -134,8 +137,8 @@ def test_every_switch_is_in_the_table():
 def test_no_other_choice_on_the_state():
     """Everything written without a switch helper: the helpers' own hard forms, static settings, and what RULES.md lists
     under "Kept exact"."""
-    static = ("cfg.", "exner is", "profiles is", "v is", "st.vn.shape", "w == 0")
-    found = {f: sorted(c for c in cs if not c.startswith(static)) for f, cs in _calls_and_choices()[1].items()}
+    static = re.compile(r"(cfg\.\w+|w) == ('\w+'|0)|\w+ is (not )?None|st\.vn\.shape\[1\] < _MIN_LEVELS").fullmatch
+    found = {f: sorted(c for c in cs if not static(c)) for f, cs in _calls_and_choices()[1].items()}
     assert {f: cs for f, cs in found.items() if cs} == {
         "_max": ["fmax_gf10(a, b)"],
         "_min": ["fmin_gf10(a, b)"],
@@ -213,6 +216,18 @@ def test_gradient_through_the_reset_of_negative_tke():
     band = 0.01 * np.sqrt(old**2 + sum(x**2 for x in increments))
     new = np.array([0.1, 0.3, 0.5, 0.7, 0.9]) * band
     _check_switch("_reset_negative", (km_min, new, old, *increments), 0.1 * old + new)
+
+
+def test_kinks_stay_where_every_term_is_zero():
+    """The bands are relative: where all terms of a comparison vanish at once, nothing is smoothed.  The stability term of neutral
+    air is then |shear|, the new TKE of a cell without TKE and with one budget term is ICON's MAX(0, term).  Derivatives are finite."""
+    h = jnp.array([-1e-3, -1e-9, 0.0, 1e-9, 1e-3])
+    cases = {
+        "root": (lambda x: sg.switch("stability_term_classic", sg.DEFAULT, (2.0 * x * x, 0.0 * x, 3.0)), jnp.abs(h), [-1, -1, 0, 1, 1]),
+        "reset": (lambda x: sg.switch("_reset_negative", sg.DEFAULT, (0.001, x, 0.0 * x, x)), jnp.maximum(h, 0.0), [0, 0, 1, 1, 1])}
+    for name, (f, value, slope) in cases.items():
+        np.testing.assert_allclose(f(h), value, rtol=1e-12, err_msg=name)
+        np.testing.assert_allclose(jax.vmap(jax.grad(f))(h), slope, rtol=1e-12, atol=1e-12, err_msg=name)
 
 
 def test_neutral_air_has_one_derivative():
@@ -354,9 +369,11 @@ def test_the_edge_wind_option_reaches_the_winds_only():
     assert changed == {"vn_new", "ddt_u", "ddt_v", "hor_tend_w", "ddt_w", "w_new"}
 
 
-def test_the_harness_leaves_no_generic_module_name():
+def test_the_harness_leaves_no_generic_module_name(monkeypatch):
     """A test of another scheme that says ``import compare_port`` must not get this one."""
-    modules, path = set(sys.modules), list(sys.path)
+    generic, path = ("compare_port", "smooth_gaps", "run_oracle", "fixtures", "extract"), list(sys.path)
+    for name in generic:                                               # this file or another may have loaded them already
+        monkeypatch.delitem(sys.modules, name, raising=False)
     _load_gap_script("les_sgs_3d_metric_smooth_gaps_again")
-    assert not {"compare_port", "smooth_gaps", "run_oracle", "fixtures", "extract"} & (set(sys.modules) - modules)
+    assert not set(generic) & set(sys.modules)
     assert sys.path == path
