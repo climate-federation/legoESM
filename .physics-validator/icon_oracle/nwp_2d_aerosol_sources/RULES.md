@@ -474,7 +474,7 @@ argument, index or order of evaluation in the arithmetic ("no additional sign, u
 | dust tables might miss classes | GLM | refuted: `tables.npz` holds all 23 classes of both sets and all 10 soil types, equal to the port's |
 | the outer MAX(0, flux) stays hard without a recorded reason | GLM | the reason stood here only; now in the docstring too |
 | nothing ties the list of switches to the code; the sweep over the operand order cannot fail and no test runs it | GLM | `--sites` fails on a new MAX, MIN or clip or another count, a test runs it (F7) |
-| derivative at the edges of the bands not tested | GLM | refuted: `tests/unit/test_smooth.py::test_relative_switches_hard_limit_band_and_c1` tests the joins of these helpers, and the formula test pins their shape here |
+| derivative at the edges of the bands not tested | GLM | first refuted by pointing at a test of the helpers, which looks at the middle of the band only (round 2); tested now |
 | `test_jit_equals_eager_at_the_default` compares a constant | GLM | refuted: the script stops with an error at the first differing byte, and the fixture requires exit status 0 |
 | "no dust below the threshold" and "can emit just below the threshold in ICON" | GLM | reworded: below the threshold of this form |
 | NaN humidity not tested | GLM | tested |
@@ -482,6 +482,15 @@ argument, index or order of evaluation in the arithmetic ("no additional sign, u
 | evidence of S14 without a file name; `--shipped` described as "the module as it is imported" | GLM | both corrected |
 | the glibc functions might not be used by some call | GLM | refuted: `exp`, `log`, `power` occur in the module once, in the line that defines the hooks |
 | controls run eagerly only; number of NaNs with other bytes not tested; widths not tested | GLM | no change: the unchanged port is bitwise under jit too; NaN bytes are not claimed (P11); widths are tested in `test_icon_aerosol_2d_smooth.py::test_widths` |
+
+Round 2 on `04b9632d9d`: codex SHIP (job 11943999) with four remarks, all settled.
+
+| finding | by | settled |
+|---|---|---|
+| the refutation about the edges of the bands is wrong: the test it names does not look at a join | codex | right; test of the derivative just inside and outside both edges for all 26 planted columns (F9) |
+| hard limit: the derivative by density can be NaN at calm over dry bare soil | codex | confirmed (job 11944033: `dust2d_edges`, columns "zero aerosol, calm" and "aerosol on the floor"; 0 at the default); the docstring says that the hard limit is not for derivatives (F11) |
+| `--sites` compares two counts, not the sites; `jnp.max` would escape it | codex | the 14 sites are listed by function, kind and observability; `max(` and `min(` count too (F10) |
+| the gap script says "every output" and "any bit" but compares selected outputs between jit and eager | codex | it compares every banked array now, and says which outputs the table holds |
 
 ## HANDOFF
 
@@ -508,7 +517,7 @@ Stage C done (smooth default). Stage D, round 1 of the review done and settled. 
 
 To know:
 1. `MUTANTS` in `compare_port.py` and `break_smooth.py` replace pieces of the port's text: a change of those lines needs the same change there (both stop if a piece is not found exactly once). A new MAX, MIN or clip in the module needs a row in the
-   table of rule S2 and the two numbers `N_SITES`, `N_OBSERVABLE` in `compare_port.py`.
+   table of rule S2 and in `SITES` in `compare_port.py`.
 2. `test_a_new_date_needs_no_new_compilation` counts traces, not entries of JAX's compilation cache, which drops old ones in a long process (job 11943165).
 3. `port/smooth_gaps.py` avoids `.at[0, i].set(x)`: XLA crashed when it compiled that scatter under the fixed flags (jobs 11942966, 11942981).
 4. The entry in `param_collector.SPEC_MODULES` stands directly after `prognostic_aerosol`, as the coordinator asked; it is the only existing file this branch changes.

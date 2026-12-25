@@ -24,7 +24,8 @@ evaluation order is kept, and every MAX / MIN has the operand order that gfortra
 decides what a NaN does (``.physics-validator/icon_oracle/nwp_2d_aerosol_sources/RULES.md``, rules S1 to S13).  In
 float64, with glibc's ``exp`` / ``log`` / ``pow`` and the fixed XLA flags of the comparison, it equals the compiled
 routines bit for bit on every banked array (a NaN counts as equal to a NaN; the case that shows the memory of ICON's
-diffusion coefficients, see below, with all switches on).
+diffusion coefficients, see below, with all switches on).  It is for comparisons, not for derivatives: these are infinite
+or NaN in places, e.g. by the air density where a bare tile is dry and calm.
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5). Every MAX and MIN on traced values, emissions and climatologies
 included, except the two named under "Kept exact", is C1 in a band around its switch point and ICON's outside it
@@ -608,7 +609,7 @@ def prog_aerosol_2d_seas(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, sp_10
 
 # ---------------------------------------------------------------- horizontal diffusion
 def aerosol_2d_diffusion(cfg: IconAerosol2DConfig, aerosol, grid):
-    """``aerosol [ncell, 5]`` after ICON's diffusion step ``max(0, a + K area Laplacian(a))``.
+    """``aerosol [ncell, 5]`` after ICON's diffusion step ``MAX(0, a + K area Laplacian(a))``.
 
     ``grid`` holds ``geofac_n2s``, ``c2e2co`` and ``cell_area`` [m^2] (:class:`~legoesm.grids.icon_grid.ICONGrid`).
     A species that is switched off has K = 0; it is still clipped at 0, and a NaN of a neighbour still reaches it, as

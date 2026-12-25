@@ -117,6 +117,15 @@ def test_gradient_inside_the_band_at_the_default(point):
     check_grads(lambda t: f(t) / slope, (middle,), order=2, modes=("fwd", "rev"), eps=1e-4, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("point", sg.POINTS)
+def test_the_derivative_does_not_jump_at_the_edges_of_the_band(point):
+    """Just inside and just outside, at both edges.  (After the soil water's power 0.68 the slope starts like t**0.36.)"""
+    slope = jax.jit(jax.grad(sg.POINTS[point]))
+    size, step = max(abs(float(slope(t))) for t in sg.POSITIONS), 1e-10
+    for edge in (0.0, 1.0):
+        assert abs(float(slope(edge + step)) - float(slope(edge - step))) < 1e-3 * size, edge
+
+
 KERNELS = ("dust_random", "ssa_random", "so4_random", "scalars", "anthro_fire1", "anthro_fire2", "dust2d_random", "seas_random",
            "diffusion_111")
 RESULT = {"dust": "aod_flux", "ssa": "aod_flux", "so4": "aod_so4", "scalars": "val_now"}

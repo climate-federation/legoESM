@@ -5,15 +5,16 @@
 
 ``bank``: every switch alone (the others hard), and all together (the default as a caller gets it), on the banked cases
 it can act in:
-|port - all-hard port| of every output, column and species, in the unit of the output (optical depth, m/s, 1; dust
-emission in ug/m^2/s).
+|port - all-hard port| per column, in the unit of the output (optical depth, m/s, 1; dust emission in ug/m^2/s), of each
+species of the drivers and of the outputs of the point routines named in :data:`OUTPUTS`.
 ``planted``: columns built so that one switch is at 10, 30, 50, 70, 90 % of the way through its band (:data:`POINTS`),
 through the whole routine: the same difference, all switches smooth, divided by the all-hard value.
 Only non-zero gaps are stored.
 
 Refuses to write if the all-hard port, which runs with XLA's functions here, is not within 1e-12 of compiled ICON (it is
 bitwise ICON with glibc's, compare_port.py); if a column is NaN in one of the two forms only; if the un-jitted port with
-all switches smooth differs from the jitted one in any bit; or if a planted gap does not come from its own switch alone.
+all switches smooth differs from the jitted one in any bit of any array the case has in the bank (NaN equal to NaN); or if
+a planted gap does not come from its own switch alone.
 Columns with a NaN input are left out (the default lets the NaN through, the test file has them).
 """
 import contextlib
@@ -62,9 +63,8 @@ def smooth_only(on):
 
 
 # ---------------------------------------------------------------- banked cases
-def bank_values(case, fx, wrap=jax.jit, widths=ia.ICON_AEROSOL_2D_HARD_LIMIT):
-    """{output, or species: value per column}; ``widths`` = the width fields of the config"""
-    out = cp.port_outputs(case, fx, wrap=wrap, widths=widths)
+def bank_values(case, out):
+    """{output, or species: value per column} of the port's arrays"""
     if "aerosol" in out:
         return {s: np.asarray(out["aerosol"])[:, i] for i, s in enumerate(SPECIES)}
     return {k: np.asarray(out[k]) * (UG if k == "dust_flux" else 1.0) for k in OUTPUTS[case.split("_")[0]]}
@@ -82,8 +82,9 @@ def bank_gaps(bank):
     for case in CASES:
         fx, ref = without_nan_inputs(*bank[case])
         with smooth_only(()):
-            hard = bank_values(case, fx)
-            for k, v in cp.port_outputs(case, fx, wrap=jax.jit).items():
+            out = cp.port_outputs(case, fx, wrap=jax.jit)
+            hard = bank_values(case, out)
+            for k, v in out.items():
                 if k not in ("idx", "time_weight"):
                     b = ref[k]
                     if (np.isnan(v) != np.isnan(b)).any():
@@ -91,12 +92,13 @@ def bank_gaps(bank):
                     distance = max(distance, np.nanmax(np.abs(np.asarray(v) - b)) / np.nanmax(np.abs(b)))
         for arm in (*switches_of(case), "all"):
             if arm == "all":
-                got, eager = (bank_values(case, fx, wrap, widths={}) for wrap in (jax.jit, lambda f: f))
-                if any(cp.one_nan(eager[k]).tobytes() != cp.one_nan(v).tobytes() for k, v in got.items()):
+                out, eager = (cp.port_outputs(case, fx, wrap=wrap, widths={}) for wrap in (jax.jit, lambda f: f))
+                if any(cp.one_nan(np.asarray(eager[k])).tobytes() != cp.one_nan(np.asarray(v)).tobytes() for k, v in out.items()):
                     raise SystemExit(f"{case}: the un-jitted port differs from the jitted one")
             else:
                 with smooth_only((arm,)):
-                    got = bank_values(case, fx)
+                    out = cp.port_outputs(case, fx, wrap=jax.jit)
+            got = bank_values(case, out)
             row = table.setdefault(arm, {}).setdefault(case, {})
             for k, v in got.items():
                 if (np.isnan(v) != np.isnan(hard[k])).any():

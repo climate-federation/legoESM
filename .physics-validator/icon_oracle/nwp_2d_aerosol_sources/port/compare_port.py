@@ -12,8 +12,8 @@ switches, all off (vote P12).
 --mutants  controls: single changes of the port's source text (a constant, the order of two operations, the operand
            order), each of which must change exactly the files listed for it; exit status 4 if not
 --sites    swaps the two operands of one MAX / MIN call site at a time and lists which files notice; a site no file
-           notices has its operand order from the disassembly alone (RULES.md, S2); exit status 4 unless the module has
-           exactly the recorded sites (a MAX or MIN added without a record is found here) and as many are noticed
+           notices has its operand order from the disassembly alone (RULES.md, S2); exit status 4 unless these are the
+           recorded sites (SITES) and the text of the module has no other call of a MAX, MIN or clip
 --shipped  the hard limit with JAX's own functions (run it without XLA_FLAGS); prints how far it is from ICON, no pass
            or fail
 """
@@ -47,7 +47,13 @@ glibc_hook, stats = _aes.glibc_hook, _aes.stats
 
 MISMATCH_EXIT = 4
 N_FILES = 32
-N_SITES, N_OBSERVABLE = 14, 11                         # MAX and MIN call sites of the port (RULES.md, S2)
+# MAX and MIN call sites of the port, top to bottom: function, kind, does a swap of the operands change a bank file (RULES.md, S2)
+SITES = (("calc_hsnow_fac", "MAX", True), ("calc_aerosol_dust_correta_fecan1998", "MAX", True),
+         ("calc_aerosol_dust_mflux_kok2014", "MAX", True), ("<lambda>", "MIN", True),         # the minimum over the levels
+         ("calc_so4_nucleation", "MAX", False), ("calc_so4_nucleation", "MIN", False),
+         ("calc_so4_nucleation", "MAX", True), ("calc_so4_nucleation", "MIN", False), ("calc_so4_nucleation", "MAX", True),
+         ("_washout_and_floor", "MAX", True), ("fire", "MAX", True), ("prog_aerosol_2d_anthro", "MIN", True),
+         ("prog_aerosol_2d_anthro", "MIN", True), ("aerosol_2d_diffusion", "MAX", True))
 LANDUSE = {(11, 12, 13, 19, 14): "GLC2000", (12, 13, 14, 20, 15): "GLOBCOVER2009"}      # ICON's five class numbers
 CALENDAR = {1: "proleptic gregorian", 2: "365 day year", 3: "360 day year"}             # mtime's calendar numbers
 SWITCHES = ("i2daero_dust", "i2daero_seas", "i2daero_anthro", "i2daero_fire")
@@ -284,9 +290,10 @@ def run_sites(bank):
     def patched(f, what):
         def g(a, b):
             caller = sys._getframe(1)
-            line = (caller.f_back if caller.f_code.co_name in ("_max", "_min") else caller).f_lineno
-            seen.setdefault((line, what), {})
-            return f(b, a) if target[0] == (line, what) else f(a, b)
+            caller = caller.f_back if caller.f_code.co_name in ("_max", "_min") else caller
+            site = caller.f_lineno, what, caller.f_code.co_name
+            seen.setdefault(site, {})
+            return f(b, a) if target[0] == site else f(a, b)
         return g
     src = pathlib.Path(port.__file__).read_text().splitlines()
     m.fmax_gf10, m.fmin_gf10 = patched(orig[0], "MAX"), patched(orig[1], "MIN")
@@ -295,14 +302,14 @@ def run_sites(bank):
     for site in sorted(seen):
         target[0] = site
         seen[site] = sorted(compare(bank, m)[0])
-    for (line, what), hit in sorted(seen.items()):
+    for (line, what, _), hit in sorted(seen.items()):
         verdict = f"noticed by {hit}" if hit else "NOT OBSERVABLE"
         print(f"site {what} line {line}: {verdict}: {src[line - 1].strip()[:90]}")
-    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min|maximum|minimum|clip)\(", ln)) for ln in src
+    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min|max|min|maximum|minimum|clip)\(", ln)) for ln in src
                   if not re.search(r"^(?:from|import) |def _|\(a, b\) if width", ln))
     n = sum(map(bool, seen.values()))
     print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {n} observable")
-    return len(seen) == in_text == N_SITES and n == N_OBSERVABLE
+    return in_text == len(SITES) and SITES == tuple((where, what, bool(hit)) for (_, what, where), hit in sorted(seen.items()))
 
 
 def shipped(bank, wrap):
