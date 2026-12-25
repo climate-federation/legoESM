@@ -109,7 +109,7 @@ def _calls_and_choices():
     """``(helper calls, comparisons and hard MAX / MIN / selections)`` per function, from the source"""
     named = {"fmax_gf10", "fmin_gf10", "where", "maximum", "minimum", "fmax", "fmin", "max", "min", "abs", "clip", "sign", "select",
              "cond", "switch", "piecewise", "heaviside", "relu", "greater", "greater_equal", "less", "less_equal", "equal",
-             "not_equal", "sort", "round", "floor", "ceil", "sqrt"}
+             "not_equal", "sort", "argmax", "argmin", "nan_to_num", "round", "trunc", "floor", "ceil", "sqrt"}
     calls, choices = [], {}
 
     def look(node, function):
@@ -137,11 +137,11 @@ def test_every_switch_is_in_the_table():
 def test_no_other_choice_on_the_state():
     """Everything written without a switch helper: the helpers' own hard forms, static settings, and what RULES.md lists
     under "Kept exact"."""
-    static = re.compile(r"(cfg\.\w+|w) == ('\w+'|0)|\w+ is (not )?None|st\.vn\.shape\[1\] < _MIN_LEVELS").fullmatch
+    static = re.compile(r"cfg\.\w+ == ('\w+'|0)|\w+ is (not )?None|st\.vn\.shape\[1\] < _MIN_LEVELS").fullmatch
     found = {f: sorted(c for c in cs if not static(c)) for f, cs in _calls_and_choices()[1].items()}
     assert {f: cs for f, cs in found.items() if cs} == {
-        "_max": ["fmax_gf10(a, b)"],
-        "_min": ["fmin_gf10(a, b)"],
+        "_max": ["fmax_gf10(a, b)", "w == 0"],                         # w: the width
+        "_min": ["fmin_gf10(a, b)", "w == 0"],
         "_floor_below_top": ["fmax_gf10(x[:, :1], cfg.km_min)"],       # half level 1 holds km_min, no state
         "_reset_negative": sorted([
             "jnp.where(new < 0.0, low, new)", "new < 0.0", "size > 0.0",

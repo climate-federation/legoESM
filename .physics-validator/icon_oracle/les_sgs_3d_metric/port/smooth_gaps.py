@@ -7,7 +7,7 @@
 {"arms": {arm: {case: {output: {column: gap}}}}, "sites": {switch: {case: {column: gap}}}}
 
 gap = largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (1 if the
-array is 0), for every array of the step that differs; entries up to 1e-12 are left out.  A column is a cell, edge or vertex; for the flux profiles it is the
+array is 0), for every array of the step; entries up to 1e-12 are left out.  A column is a cell, edge or vertex; for the flux profiles it is the
 profile, each with its own largest value.
 arms: the whole step with ONE field of ICON_LES_METRIC_HARD_LIMIT at its default and the others hard, and with "all".
 sites: every switch by itself, as the function that contains it calls it in the hard run: what the switch returns.

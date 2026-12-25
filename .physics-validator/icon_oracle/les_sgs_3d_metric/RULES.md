@@ -8,7 +8,7 @@ directions, with the slopes of terrain-following layers in every gradient and fl
 or 4 and les_metric = .TRUE.; neither is a default.
 
 Status: stages A (compiled oracle, fixtures, controls, coverage), B (hard-form JAX port, bitwise against the oracle) and C (smooth differentiable default, recorded gaps,
-gradient tests, contract, parameter table) are done. The review of the whole branch by codex and GLM and the pull request are still to come. Nothing in the model calls the port.
+gradient tests, contract, parameter table) are done; codex and GLM reviewed the whole branch in stage D. Nothing in the model calls the port.
 
 ## Scope: the routine table
 
@@ -273,7 +273,7 @@ Audit records (source spans are in the table; the evidence is the bitwise compar
 
 The default is smooth: every MAX, MIN and IF on the model state has a C1 form with a relative band of 1 %, or is listed under "Kept exact" below; the points where a relative band has no width are under "Kinks that stay". `ICON_LES_METRIC_HARD_LIMIT` (all widths 0 and
 `deardorff_edge_winds = "zero"`) is ICON's form. Gaps are the largest |smooth - hard| over the levels of a column, over the largest |hard| of that array in the case (job 11944556, `port/smooth_gaps.py`); every gap above 1e-12 is
-stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gaps.json`; what is not in it is equal to 1e-12. "Gap of the switch" is what the switch itself returns when only it is smooth.
+stored by case, array and column in `tests/atmosphere/icon_les_metric_smooth_gaps.json`; what is not in it is at most 1e-12. "Gap of the switch" is what the switch itself returns when only it is smooth.
 
 | site | ICON | smooth form | width field | largest gap of the switch | banked columns in the band |
 |---|---|---|---|---|---|
@@ -294,7 +294,7 @@ Whole step, largest gap over the 14 cases:
 | `comparison_rel_width` | 0 | 0 | 0 | 0 | 0 | 0.0020, 0.0027 (one column) |
 | `deardorff_edge_winds` | 0 | 0 | 0.11, 0.17, 0.47 | 0.53 | 0 | 0 |
 
-`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The flux profiles differ by 0.00123 at most, the new winds `vn_new` and `w_new` by 0.0016 and 0.0069, `diff_tke` by 3.9e-6.
+`smag_band` was built to sit on the switch: 40 of its 80 columns have N2/Pr within 3 % of half the shear term, so their viscosity is largely made inside the band. The numbers are rounded. The flux profiles differ by up to about 0.0012, the new winds `vn_new` and `w_new` by about 0.0016 and 0.0069, `diff_tke` by about 3.9e-6.
 
 Invariants. Kept: viscosities at or above km_min, TKE at or above 0 (`test_floors_hold_and_tke_stays_positive`, all cases). None is weakened. Water: see "Water budget".
 
@@ -310,7 +310,7 @@ Kept exact at the default. `test_no_other_choice_on_the_state` compares the sour
 
 Kinks that stay. The bands are relative to the terms compared, so they have no width where all of these terms are 0 at once (vote D2, test `test_kinks_stay_where_every_term_is_zero`):
 
-- :620 in neutral air without shear: with N2 = 0 the root is |S|, the size of the shear, also at the default. TMX has the same kink.
+- :620 in neutral air without shear: with N2 = 0 the root is |S|, the size of the shear, also at the default, and so is the diffusivity `kh_ic` made from it (the viscosities sit on their floor there). TMX has the same kink.
 - :1092 in a cell without TKE where all but one budget term are 0: the new TKE is MAX(0, dt times that term), as in ICON.
 - In 32-bit, the squares under the root that gives the size of the budget underflow when all terms are below about 1e-19 m2/s2; ICON's hard form is then used (vote D3).
 
@@ -468,6 +468,10 @@ Stage D, asked in the review rounds of the whole branch; built first and voted a
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | D1 | first floor of `diffuse_tke` (:3260), whose operand in a run is a mean of floored values: smooth, and said so (A) or hard (B) | A | A | A | A |
+| D2 | kinks where all terms vanish at once: keep, state and pin with a test (values 1e-3, 1e-9 and 0 of both signs, tolerance 1e-12) (A) or an absolute floor with units under the widths (B) | A | A | A | A |
+| D3 | 32-bit underflow of the size of the TKE budget: keep and state (A) or a scaled norm (B) | A | A | A | A |
+| D4 | gap table of every array of the step, 12652 entries, 262 kB (A) or of the ten arrays of before (B) | A | A | A | A |
+| D5 | test of hard choices: longer list of names and a pattern for static comparisons, with `w == 0` accepted everywhere (A) or only in `_max` and `_min` (B); generic module names removed first | B | A | B | B |
 
 Not votes but the coordinator's answers of 2026-12-24: no conserving correction and no setting for one; the hard form is the bank (zeros); slopes stay plain inputs;
 ICON's defects are ported and listed.
@@ -519,7 +523,7 @@ Round 1 on commit 022fe6082e (tests, comparison and rule checks: jobs 11943962 t
 | codex | in 32-bit the squares in the size of the TKE budget underflow for a TKE of 1e-23 m2/s2, and the hard form acts | right, and listed (vote D3) |
 | codex, GLM | the gap table had 10 of the arrays of the step, the text said all | the table now has every array that differs (vote D4): 12652 entries instead of 6477, the old ones unchanged (job 11944556) |
 | codex | `smooth_gaps.py` called its hard run bitwise with ICON, though it does not swap in ICON's `pow` and sum | text corrected |
-| codex | largest gap of the profiles is 0.00123, not at most 0.0012 | fixed |
+| codex | largest gap of the profiles is 0.00123, not at most 0.0012 | the numbers are now called rounded |
 | GLM | the test of hard choices misses `jnp.less` and the like, and takes any comparison that starts with `cfg.` for static, also `cfg.km_min > km_e` | right: more names, and static comparisons must match a pattern (vote D5) |
 | GLM | the test on generic module names passes if the name was loaded at collection already | right: the names are removed first (vote D5) |
 | GLM | the gaps are measured again without the XLA flags | does not hold: the `icon_gaps` fixture of `tests/atmosphere/conftest.py` sets them |
@@ -528,6 +532,21 @@ Round 1 on commit 022fe6082e (tests, comparison and rule checks: jobs 11943962 t
 | GLM | the implicit TKE solve ignores the level below, the explicit one reads it | as in ICON; added to "ICON defects" |
 | GLM | at a new TKE of exactly 0 the smooth form gives 0.1 of the old one, ICON 0 | right, added to the table of switches |
 | GLM | some planted changes share the test that finds them | no change: the test found each of them, planted one at a time |
+
+Round 2 on commit 2840a65b72 (comparison 11944686, tests 11944687 `126 passed`, rule checks 11944689, planted changes 11944688): codex FIX, GLM FIX. No defect of the module or its smooth forms.
+
+| from | finding | outcome |
+|---|---|---|
+| codex | the test of hard choices takes `w == 0` for static everywhere, but in `diffuse_vert_velocity` w is the wind | right: accepted in `_max` and `_min` only (vote D5) |
+| codex | largest gaps are given as upper bounds, but are rounded | "about", and the texts say rounded |
+| codex | the kink in neutral air belongs to the stability term and `kh_ic`; the viscosities sit on their floor there | right, both texts corrected |
+| codex, GLM | "what is not in it is equal to 1e-12" | "at most" |
+| GLM | the docstring says bitwise, one array differs in the sign of zero | right, added |
+| GLM | the renaming of the two TMX helpers is not in RULES.md | does not hold: "The port (stage B)" and "Existing code touched" name both; their tests pass (job 11943967: `622 passed, 2 skipped`) |
+| GLM | more function names for the test of hard choices | added: `argmax`, `argmin`, `nan_to_num`, `trunc` |
+
+Planted changes for the tests of rounds 1 and 2, one at a time in a private copy (job 11944688): a comparison that starts with `cfg.`, a call of `jnp.less`, an absolute floor under either band and a plain `import compare_port` in the
+gap script are each found by the test meant for it.
 
 ## Review of the harness
 
@@ -574,7 +593,7 @@ UNASKED decisions: none known. Q13 to Q25, B13 to B21 and C13 to C24 were built 
 
 ## HANDOFF
 
-Stages A, B and C are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: stage D, the review of the whole branch by codex and GLM, then the pull request. No reviewer has read the smooth default yet (both have voted on its choices).
+Stages A to C are complete on branch `feat/icon2-les_sgs_3d_metric`; stage D is the review above and the pull request to main, whose text has the jobs and the two verdicts for the final commit. Next: stage E, the independent audit. The coordinator merges.
 
 - Oracle rerun: `sbatch scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch` from a clean tree with `WT` set (see its header). It must end with `ORACLE_JOB_DONE`.
   `FIRST_BANK=1` makes a new bank instead; it is needed after any edit of a harness file, because the manifest pins their hashes. RULES.md and `port/` are not pinned.
@@ -585,3 +604,5 @@ Stages A, B and C are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: s
   (`LLVM ERROR: Unable to allocate section memory`): `jax.clear_caches()` helps.
 - Jobs of stage C: comparison 11943278, as shipped 11943279, gap table 11943280 (`RESULT table identical`), oracle test 11943281 (`25 passed`), collection of tests/atmosphere 11943284 (no errors), all on e900deebe9; after it only the
   sweep tool, the choice of points in one gradient test, one assertion in it and this file changed.
+- Jobs of stage D: gap table of every array 11944556 (on 1742aa6460), planted changes 11944688, comparison 11944686, tests 11944687 (`126 passed`), rule checks 11944689 (`1 failed, 15709 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`,
+  red on main), all on 2840a65b72; tests of the TMX modules 11943967 (`622 passed, 2 skipped`) on 022fe6082e. No line of code of the module changed in stage D, only its docstring.
