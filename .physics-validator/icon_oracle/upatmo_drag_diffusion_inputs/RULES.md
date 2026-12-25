@@ -157,12 +157,12 @@ Measured numbers are in `banked/facts.txt` (printed by `run_oracle.py facts`).
 - **F8 Ion drag sees too large a height in a deep atmosphere.** It takes geopotential above ground / gravity as the height above ground (surface at sea level assumed here). With ICON's deep-atmosphere terms the geopotential is g0 z / (1 + z/a)
   (`mo_vertical_grid.f90:2515`) and gravity g0 / (1 + z/a)^2, so the quotient is z (1 + z/a): 1.3 % too high at 80 km, 4.7 % at 300 km.
 - **F9 Single precision** (the port; ICON runs in double). Ion drag, measured with `port/ion_drag_low_levels.py` (job 11948345: every 0.1 km from 5 to 100 km, every 1 km to 400 km; steps of 300 and 1800 s,
-  three activities, latitudes 0.01, 0.7 and 1.5, wind (80, -35) m/s, gravity 9.80665; heights are geopotential / gravity). Every height given is the highest one at which the failure occurs, a range is over the activities; it depends on step, wind, latitude and result, and below it not every cell fails. All numbers that are not finite are NaN, none is infinite. With h the Hall coefficient, 1e19 1/s at about 12 km and 1e49 1/s at the ground, and w = 1.5 dt h:
+  three activities, latitudes 0.01, 0.7 and 1.5, wind (80, -35) m/s, gravity 9.80665; heights are geopotential / gravity). Every height given is the highest one at which the failure occurs, a range is over the activities; it depends on step, wind, gravity, latitude and result, and below it not every cell fails. All numbers that are not finite are NaN, none is infinite. With h the Hall coefficient, 1e19 1/s at about 12 km and 1e49 1/s at the ground, and w = 1.5 dt h:
   - *NaN* up to 12.5 to 12.7 km (300 s) or 12.6 to 12.9 km (1800 s): h w u overflows in the numerator (3.4e38). This limit depends on the wind;
   - *exactly 0 without a warning* above that, up to 12.9 to 13.0 km (300 s) or 13.3 to 13.4 km (1800 s): 1 / (1 + w^2) falls below the smallest normal number, 1.2e-38, and counts as 0. The right tendency takes two thirds of the wind away in one step. The formula for h alone, in plain Python (`hall_formula.log` in the log folder), gives the same heights to 0.1 km
     (at most 13.0 and 13.4 km for the zeros, 12.7 and 12.9 km for the NaN). In the bank's `iondrag_columns` du/dt is wrongly 0 in 15 of 6480 cells, at 12.5 to 13.1 km, and NaN in 411, at 1.4 to 12.6 km;
   - *derivatives fail where the wind tendencies are right*: those of all three results by gravity and geopotential are NaN up to 18.8, 20.1 and 21.4 km (low, normal and high activity, reverse mode). This is not the Hall term but the drag table: exp(-s) of its highest layer, s = (height - c) / (d height + e),
-    overflows for -s > 88.7, which is below 18.8, 20.1 and 21.4 km. The drag itself is right, exp(-inf) = 0; its derivative is 0 times infinity. The step, the wind and gravity do not matter. Forward mode multiplies exp(-s) by the change of s first, so the product overflows a little higher: up to 19.4 to 22.0 km for the derivative by gravity (a change of 1 m/s2; job 11947329 lists the inputs one by one). The derivatives of the wind tendencies are more than 1 % off themselves up to 22.7 km; where they are finite and the value is right, the error is never above
+    overflows for -s > 88.7, which is below 18.8, 20.1 and 21.4 km. The drag itself is right, exp(-inf) = 0; its derivative is 0 times infinity. The step, the wind and gravity do not matter. Forward mode multiplies exp(-s) by the change of s first, so the product overflows a little higher: up to 19.4 to 22.0 km for the derivative by gravity (a change of 1 m/s2; job 11947329 lists the inputs one by one). The derivatives of the wind tendencies are more than 1 % off themselves up to 22.7 km (and once higher, see below); where they are finite and the value is right, the error is never above
     1 % of the largest derivative of the same tendency (for relative changes of the inputs) in the same cell. In forward mode the derivatives by u, v, qv and cp are NaN up to 18.8 to 21.4 km as well when tangents of all inputs are given (0 times infinity). In reverse mode those of the heating are wrong up to 13.4 to 13.9 km, half a kilometre above the zeros. In the bank: du/dt finite and its derivative by geopotential NaN in 28 to 45 of 1080 cells per call, up to 21.1 km.
     Above 23 km one of 19260 derivatives of dv/dt by gravity and geopotential is more than 1 % off itself, at 59.9 km, where it is 5.5e-4 of the largest one, and none of du/dt;
   - *Joule heating* is a small difference of large terms where only the Hall part acts: between 29.0 and 67.9 km cells with at most 4.3e-13 K/s are more than 1 % off, 0 or slightly negative (-1.2e-17 K/s), and the error of derivatives of the heating exceeds 1 % of the largest one up to 66.5 km.
@@ -640,6 +640,18 @@ The whole branch, by both reviewers and once more term by term by the agent of t
 | codex NIT, GLM NIT | which case fails at 18 km; "at least 99 %"; where "the values are right" does not hold for the heating; 66.5 instead of 67 km | corrected |
 | codex, GLM | sentences of the pull request: mechanism of the zeros, conditions | corrected |
 
+**Round F2**, commit 7893fa4fc9, only the difference since 09741dba5d. codex (job 11948364): FIX. GLM: SHIP. Both found the findings of round F1 settled.
+
+| from | finding | result |
+|---|---|---|
+| codex BUG | the docstring calls 22.7 km the highest failure, but one derivative of dv/dt at 59.9 km is more than 1 % off itself as well | right: it is named, as in F9 |
+| codex NIT | the exponential itself overflows only up to 21.4 km, up to 22 km it is its forward derivative | said in the docstring |
+| GLM NIT | gravity is missing among the things that move the heights; "25 km" is 25.3 km | corrected |
+| GLM RISK | the rule checks ran before the last change of a docstring | the ones a docstring can touch ran on 7893fa4fc9; the whole set runs again on the final head (`verdicts.txt` in the log folder) |
+| codex, GLM | sentences of the pull request | corrected |
+
+The last round, on the head that carries this text, is recorded in the pull request and in `verdicts.txt`.
+
 ### Evidence, stage D
 
 Logs in the same folder. On f0fbc0ebac unless another commit is named. After it only this file and two lines of the module's docstring changed (round D3).
@@ -661,7 +673,7 @@ Logs in the same folder. On f0fbc0ebac unless another commit is named. After it 
 
 ### Evidence, repair
 
-On a01317f731, the last commit that changed a test. After it only this file, the module's docstring and `port/ion_drag_low_levels.py` changed (round F1). The module's code is unchanged since stage D (`git diff c825e0b2e9` on it: docstring only).
+On a01317f731, the last commit that changed a test. After it only this file, the module's docstring and `port/ion_drag_low_levels.py` changed (rounds F1 and F2; on 7893fa4fc9 the comparison, both test files, lint, `tests/test_no_undefined_names.py`, the physics contracts and the constants check ran again: jobs 11948361 to 11948363, `ALL BITWISE`, `286 passed`, `7586 passed`). The module's code is unchanged since stage D (`git diff c825e0b2e9` on it: docstring only).
 
 | job | what | decisive line |
 |---|---|---|
