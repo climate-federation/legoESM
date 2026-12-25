@@ -13,7 +13,7 @@ FILL = -999.0                      # pre-call content of every output
 NO_ERR = -999                      # pre-call content of the error code
 NOT_FINITE = ("iondrag_55km",)     # 0/0 in the Lorentz term: hard form only
 A_EARTH = 6.371229e6               # const-ok: synthetic deep-atmosphere columns only
-P_TOP = 1.0e-7                     # [Pa] synthetic top pressure
+P_100KM = 0.032                    # [Pa] pressure at 100 km of the synthetic columns
 GASES = ("o3", "o2", "o", "co2", "no", "n2")       # ICON's order 1..6 (checked against info by run_oracle.py)
 
 
@@ -49,12 +49,13 @@ def atmosphere(info, seed, ncol=24, nlev=45, bottom=60.0e3, top=400.0e3):
     q = 10.0 ** (-2.0 - 3.5 * (1.0 - np.exp(-z / 12.0e3)) - 1.5 * logistic((z - 100.0e3) / 10.0e3)) * u(0.5, 1.5, nlev)
     am = np.where(np.arange(ncol)[:, None] % 2 == 0, info["amd"], 16.0 + 12.9 * logistic((180.0e3 - z) / 30.0e3))
     dlnp = grav * -np.diff(zh, axis=1) / (info["argas"] * 1.0e3 / am * t)
-    ph = P_TOP * np.exp(np.concatenate([np.zeros((ncol, 1)), np.cumsum(dlnp, 1)], axis=1))
-    amp = np.minimum(1.0, 0.15 + z / 150.0e3)
+    lnp = np.concatenate([np.zeros((ncol, 1)), np.cumsum(dlnp, 1)], axis=1)
+    ph = P_100KM * np.exp(lnp - np.array([[np.interp(-1.0e5, -zh[i], lnp[i])] for i in range(ncol)]))
+    amp, phase, calm = np.minimum(1.0, 0.15 + z / 150.0e3), np.log1p(z / 3.0e4), logistic((1.2e5 - z) / 2.0e4)
     a = dict(lat=np.linspace(-1.5, 1.5, ncol) + rng.uniform(-0.03, 0.03, ncol), z=z, zh=zh, grav=grav, geopot=geopot, t=t,
              tv=t * (1.0 + (0.6077 + u(-0.02, 0.02, nlev)) * q),
-             q=q, u=amp * (120.0 * np.sin(z / u(6.0e3, 40.0e3) + u(0.0, 6.0)) + u(-20.0, 20.0, nlev)),
-             v=amp * (90.0 * np.cos(z / u(5.0e3, 30.0e3) + u(0.0, 6.0)) + u(-20.0, 20.0, nlev)),
+             q=q, u=amp * (120.0 * np.sin(phase * u(4.0, 10.0) + u(0.0, 6.0)) + calm * u(-6.0, 6.0, nlev)),
+             v=amp * (90.0 * np.cos(phase * u(4.0, 10.0) + u(0.0, 6.0)) + calm * u(-6.0, 6.0, nlev)),
              ph=ph, pf=np.sqrt(ph[:, 1:] * ph[:, :-1]) * u(0.998, 1.002, nlev), am=am,
              cp=(info["cpd"] + (info["cpv"] - info["cpd"]) * q) * u(0.99, 1.01, nlev),
              tracer2=1.0e-3 * logistic((z - 120.0e3) / u(5.0e3, 30.0e3)) * u(0.2, 1.8, nlev))

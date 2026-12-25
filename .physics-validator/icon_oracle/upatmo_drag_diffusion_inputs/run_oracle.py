@@ -53,7 +53,7 @@ ENTRIES = {
     "exner": DIMS + "use_temp:i use_qx:i icoupling:i istart:i iend:i " + _f("exner temp qv temp_tot qx_tot") + _f("total", "io"),
     "qv_update": DIMS + "istart:i iend:i dt_loc:d " + _f("ddt_qv airmass") + _f("qv", "inout") + "constrained:ioi:1",
 }
-POINTWISE_FILL = ("exner", "qv_update", "merge", "air", "gas", "setup")   # spans: cells outside the loops keep the caller's value
+SPANS_KEEP = ("exner", "qv_update", "merge", "air", "gas", "setup")   # spans: cells outside the loops keep the caller's value
 IDS = "norm low high transient o3 o2 o co2 no n2 diag ngas success ncoupling".split()
 CONSTS = ("argas avo tmelt rd rv cpd cpv cvd vtmpc1 vtmpc2 rd_o_cpd grav amd dbl_eps cvdifts zeroz onez effrswmin inv_vtmpc1 cvd_o_cpd "
           "eps_update").split()
@@ -133,7 +133,11 @@ def check_outside(name, entry, kw, out):
         if x.dtype != np.float64:
             continue
         outside = x[~m]
-        want = kw["qv"][~m] if entry == "qv_update" else np.full(outside.shape, fx.FILL if entry in POINTWISE_FILL else 0.0)
+        want = kw["qv"][~m] if entry == "qv_update" else np.full(outside.shape, fx.FILL if entry in SPANS_KEEP else 0.0)
+        if a == "gas":                                    # the five given profiles are untouched everywhere
+            want[:, :5] = kw["gas_in"][~m][:, :5]
+            if not same(x[:, :, :5], kw["gas_in"][:, :, :5]):
+                raise AssertionError(f"{name}: a given gas profile was changed")
         if not same(outside, want):
             raise AssertionError(f"{name}: {a} is not left alone outside the loops")
         if (x[m] == fx.FILL).any():
