@@ -1,0 +1,189 @@
+# ICON hydrometeor, hail and radar diagnostics — ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `nwp_opt_diag_hail_radar`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
+`src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90` (6917 lines, 49 routines, sha256 39e5f10b...7efff99). This unit is fourteen of them:
+column masses of water, the mean and largest hail size, the energy flux of hail, and the products ICON derives from the radar
+reflectivity. All are output diagnostics: nothing feeds back on the model state.
+
+Status: **stage A** (compiled oracle, banked fixtures, controls, coverage). No JAX code exists yet. `## HANDOFF` at the end is what the
+next stage reads first.
+
+## Scope: the routine table
+
+`docs/icon_port/schemes/nwp_opt_diag_hail_radar.json`, 18 rows (vote A1). The other 32 routines of the Fortran file are rows of
+`docs/icon_port/schemes/nwp_cape_parcel.json`, the finished unit of the same file; that file also lists the 17 routines below, as "not applicable" to that unit.
+
+| routine (line) | what it computes | decision |
+|---|---|---|
+| `compute_field_twater` (1843) | column water: vapour plus all condensates, sum of rho q dz [kg/m2] | port |
+| `calc_qsum` (`mo_nh_diagnose_pres_temp.f90:361`) | sum of the condensate masses, called by twater only here | port, inside twater |
+| `compute_field_q_sedim` (1955) | rain + snow + graupel + hail [kg/kg] | port |
+| `compute_field_tcond_max` (2234) | column condensate, whole column and colder than -10 degC, maximum with the stored value [kg/m2] | port |
+| `compute_field_dbz3d_lin` (4088) | picks the fields for the one- or two-moment reflectivity by scheme and aerosol switch | port of the default arm; the arms of the external EMVORADO library (`HAVE_RADARFWO`, :4091-4110, :4136-4145, :4290-4806) are not applicable |
+| `compute_field_dbzcmax` (4815) | column maximum of the reflectivity | port |
+| `compute_field_dbz850` (4879) | reflectivity at a given level index (850 hPa) | port |
+| `compute_field_dbzlmx` (4949) | maximum of the reflectivity between two heights above ground | port |
+| `compute_field_echotop` (5022) | lowest pressure where the reflectivity reaches a threshold, minimum with the stored value [Pa] | port |
+| `compute_field_echotopinm` (5132) | the same as a height above sea level, maximum with the stored value [m] | port |
+| `compute_hail_statistics` (5498) | maximum, mean, sample standard deviation of the five embryo diameters of hailcast | port of the statistics |
+| `compute_field_dhail` (5478) | only calls hailcast | not applicable: hailcast is not converted (coordinator vote Y6: later); its five diameters are plain inputs |
+| `compute_field_dmean_2mom` (6392) | mean-mass diameter of one species, two-moment scheme [m] | port |
+| `compute_field_dmhail_2mom_surf` (6517) | the same for hail on the lowest level | port |
+| `compute_field_demaxhail_2mom_surf` (6593) | largest hail diameter: a factor times the mean one where hail rate, energy flux and number pass thresholds [m] | port |
+| `compute_field_kef_2mom_surf` (6700) | kinetic energy flux of hail on the lowest level, with or without wind | port |
+| `maximize_field_2dr` (6807), `maximize_field_3d2dr` (6861) | a bare MAX of the stored and the new field | not applicable: output bookkeeping (coordinator note) |
+
+RULE 4 search (packages, src/legoesm, scripts): `echo_?top|dbz_?c?max|composite_reflect|hail_?(size|diam|kinetic)|kinetic_energy_flux` finds nothing;
+`def .*(column_integral|column_water|condensate|mean_mass|mean_diam|qsum|water_path)` finds no sum of rho q dz over height
+(`diagnostics/column_integrals.py:column_water_vapor` integrates over pressure). Existing pieces stage B has to use instead of porting:
+
+| ICON routine called here | repository symbol (`atmosphere/physics/microphysics/`) |
+|---|---|
+| `compute_field_dbz_1mom`, `compute_field_dbz_2mom` | `icon_radar_reflectivity.icon_compute_field_dbz_1mom`, `_2mom` and their constants functions |
+| `init_2mom_scheme` | `_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)` |
+| `particle_meanmass`, `particle_diameter` | `_icon_2mom._meanmass`, `_diameter` (private names: a public name is needed first, `tests/test_no_private_cross_imports.py`) |
+| `get_diag_coeffs_2mom` | `_icon_2mom_setup_ext.setup_diag_coeffs(hail)` (the three energy flux coefficients) |
+| `get_cloud_number` | `icon_graupel.icon_1mom_coefficients(...)["cloud_num"]` = 200e6 |
+
+## The oracle
+
+| file | role |
+|---|---|
+| `extract.py` | copies the fifteen routines (the fourteen and `compute_field_dhail`) and `calc_qsum` byte for byte into two generated modules; every line keeps its ICON line number; file sha256 pinned, one sha256 per span in `banked/extract_manifest.txt` |
+| `stubs.f90` | the framework: patch, state, configuration, MPI, timers, reduced to what is read; the hailcast stub leaves its result as the caller set it |
+| `oracle_wrapper.f90` | BIND(C) entries; points ICON's structures at the caller's buffers and forwards; no real arithmetic |
+| `fixtures.py`, `run_oracle.py` | inputs; `fixtures`, `replay`, `mutant`, `abort`, `compare`, `coverage` |
+| `mutants.txt` | 48 planted one-line changes of the extract |
+| `scripts/cluster/icon_physics/build_run_opt_diag_hail_radar_oracle.sbatch` | builds and runs everything; `ORACLE_JOB_DONE` only if no gate failed |
+| `banked/` | `fixtures/*.npz` with `meta.json` (the calls), and six listings and the manifest |
+
+Compiled with gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28. Everything with arithmetic is ICON's own file: `mo_opt_nwp_reflectivity`, the
+one-moment chain up to `microphysics_1mom_schemes`, the two-moment chain up to `mo_2mom_mcrph_main`, `mo_loopindices`, the constants; `mo_exception`
+and `mo_fortran_tools` from fortran-support f15d8eb5, `mo_math_constants` and `mo_lib_loopindices` from iconmath a66ba16b.
+
+Run: `sbatch --export=ALL,WT=<job worktree>,EXPECT_SHA=<full sha>[,FIRST_BANK=1] scripts/cluster/icon_physics/build_run_opt_diag_hail_radar_oracle.sbatch`
+(about 4 minutes). With `FIRST_BANK=1` it writes a new bank and does not enforce the committed one. Any edit of a harness file needs a new bank, because
+the manifest holds the hashes of the harness.
+
+**Two time levels.** ICON passes the dynamics state (rho, w) and the physics state (tracers) separately; the wrapper leaves the other member of each
+unassociated, so a routine that read the wrong one would stop.
+
+**First-call state.** The reflectivity routines keep coefficients in SAVE variables from the first call. Every coefficient set runs in its own
+process, and its first call is repeated as the last one: bitwise equal in all nine processes.
+
+## Fixtures
+
+`banked/fixtures/<set>_<case>.npz`: inputs `in_<name>` (column, level from the model top[, tracer in ICON's order for scheme 7]) and results
+`out_<call>__<output>`. `meta.json` holds per file the calls with every switch and argument, the ties, and the outputs that depend on a single-precision
+literal (`sp`). 27 files, 103 calls, 129 output arrays, 965,426 bytes with the listings.
+Seeds and ranges are in `fixtures.py`. Inputs in the bank are what counts: numpy's `exp` may differ between processors, so the job replays the banked inputs.
+
+| set | scheme | coefficients |
+|---|---|---|
+| g1, g2, g3 | inwp_gscp 1, 2, 3 | mu_rain 0 (ICON default) |
+| t4, t5, t6, t7, t8 | inwp_gscp 4 to 8 | ICON defaults; 7 has its own graupel and hail particles, the other four give the same bytes for the same input |
+| t4x | inwp_gscp 4 | namelist values of nu, mu, rain mu-D, hail x_max, a_geo, b_geo, a_vel, b_vel (`fixtures.TUNED`) |
+
+| case (sets) | columns x levels | content |
+|---|---|---|
+| `params` (all) | | what the library reports: droplet number, or the particle parameters and the three energy flux coefficients |
+| `mass` (g1) | 36 x 24 | `twater`, `q_sedim`, `tcond_max` for every combination of condensates ICON can have (Kessler, cloud ice, graupel, two-moment, two-moment with liquid on graupel and hail), `kstart_moist` 1 and 4, `opt_slev` absent, 2, 4 and 9, each flag of `tcond_max` alone; one combination ICON does not have (cloud ice without snow) tells the two presence tests apart. Masses 1e-10 to 1e-2, 25 % zero, 5 % slightly negative |
+| `tcond_literal` (g1) | 12 x 6 | temperatures at the -10 degC threshold, its neighbour, and between the single- and double-precision value of 263.15 |
+| `echo` (g1) | 40 x 24 | reflectivity profiles: none, everywhere, only the lowest or the top level, two layers, increasing and decreasing with height, echo top at the first searched level with weak, strong, zero and equal echo above it, 26 random storms; thresholds 10, 18 (ICON's default), 20, 35.5 dBZ together and 18 alone; stored values missing (-999) or present; `kstart_moist` 1 and 4 |
+| `echo_ties` (g1) | 16 x 8 | echo exactly at each threshold and one double below; a level exactly at 1000 and 2000 m above ground and one double outside; a stored value just below and at 0; an echo exactly at the threshold on the top level |
+| `hailstats` (g1) | 36 x 5 | random diameters with zeros, all zero, all equal, one non-zero, the largest in each of the five places |
+| `hail` (t4, t4x, t7) | 36 x 24 | the mean diameter of all six species, the four surface hail routines, energy flux with and without wind, thresholds at ICON's defaults and at 0. Mean particle masses from x_min/30 to 30 x_max, 5 % zero and 3 % negative numbers; w = 0, -0, 3 m/s and no horizontal wind in one column each |
+| `hail_ties` (t4) | 12 x 5 | hail rate, energy flux and number density exactly at ICON's thresholds and one double below; one column where only the number per kg passes |
+| `dbz3d` (all) | 12 x 24 | schemes 1-3 with `icpl_aero_gscp` 0, 1, 2, 3; schemes 4-8 with and without the rain mu-D relation; `kstart_moist` 3 |
+
+**Layouts** (vote A7). Every call runs twice, with all columns in one block and spread over blocks 2 to 4 of 5, with NaN in all input cells outside the loop
+range: bitwise equal, or nothing is written. Cells outside the range hold 0, -HUGE or the caller's value after the call. For
+`dbz3d_lin` the levels above `kstart_moist` are INTENT(OUT) cells that ICON never writes: the bank holds the -999 of the caller there, and the port is
+compared on the computed levels only (vote A12).
+
+**Ties** (vote A10). 15 pairs of neighbouring doubles; the fixture run fails unless the two results of a pair differ by more than 1e-6 relative.
+
+## Controls
+
+(job numbers and lines: "Evidence" below)
+
+- `cov` (coverage build) and `chk` (run-time checks of bounds and pointers, local variables preset to signalling NaN, -99999, .TRUE.): bitwise equal to the oracle.
+- `r8` (default reals in double precision): 54 of 129 arrays differ, exactly the declared set: every output that uses the particle table, and the column
+  condensate above -10 degC. Largest relative change of the others than the threshold case: 1.2e-6.
+- `r8k` (the same, but the 104 plain literals of the particle table and 263.15 carry kind 4): bitwise equal to the oracle. So no other single-precision
+  literal matters for what the fixtures exercise. The repository's `_icon_2mom_tables.PARTICLES` already holds the single-precision values.
+- 48 planted changes (wrong level, wrong tracer, `>` for `>=`, MIN for MAX, missing density, ...): every one changes a banked output.
+- The comparison rejects `r8`; an empty coverage file is rejected.
+- Eight `CALL finish` arms stop with ICON's message (`banked/abort_cases.txt`).
+- By hand, not a reference: the mean hail diameter is a_geo x^b_geo to 7e-16, and the three energy flux coefficients agree to 2e-15 with
+  0.5 a^3 M(3b+1), 1.5 a^2 M(2b+1), 1.5 a M(b+1) of the generalised gamma distribution, computed with Python's `math.gamma`.
+
+## Translation rules for stage B
+
+Read from gfortran's own expression trees (`-fdump-tree-original`, in the job's `tree/`), `banked/minmax_sites.txt` and `banked/libm_calls.txt`.
+
+| id | Fortran pattern | guard | what the compiled code does |
+|---|---|---|---|
+| H1 | `Tzero_m_10K = 263.15` without `_wp` (:2260) | the one single-precision literal of these routines | the threshold is `float(np.float32(263.15))` = 263.1499938964844 K, compared with `<=` |
+| H2 | sums over levels `tcond + rho*q*dz`, `twater + rho*q*dz` (:1937, :2341, :2365) | sequential loop | `x + (rho*q)*dz`, from the top level down; never `jnp.sum` |
+| H3 | `SUM(tracer(jc,jk,jb,list))` | list order = tracer index order | starts at 0.0 and adds in list order; vapour is added last (:1925) |
+| H4 | `q_cond` = qc + qr, then qi, qs, qg, qh; `q_sedim` = qr, then qs, qg, qh | presence is configuration, not state | that order; hail only with `l2moment`, graupel only with `lhave_graupel`. The liquid on graupel and hail is in twater only (its list holds every condensate mass, `mo_nonhydro_state.f90:878-924`) |
+| H5 | `slev_moist = MAX(kstart_moist, slev)` | configuration | condensates count from `slev_moist` down, vapour from `slev` down |
+| H6 | initial values | outputs outside the computed levels | `twater`, `q_sedim`, `dmean`, `demax`, `kef`, `dbz850`, `dbzlmx` start at 0; `dbzcmax` at -HUGE; `tcond_max`, `echotop` keep the stored value |
+| H7 | `zthresh = 10**(0.1*dBZ)`, `zzthresh = (zthresh+eps)**0.66666` | configuration | libm `pow`, both; eps = 1e8 TINY = 2.2250738585072014e-300 |
+| H8 | `zzdbz = EXP(0.66666*LOG(z+eps))` | state | libm `log`, product, libm `exp`; not the same rounding as H7. At an echo exactly at the threshold the two can disagree: at 18 and 35.5 dBZ the lower value rounds below the threshold and ICON takes the ELSE arm (the height of the level above, 4000 m in `echo_ties`), at 10 and 20 dBZ it interpolates (2500 m) |
+| H9 | `zzdbzA - zzdbzB > eps .AND. zzdbzA >= zzthresh .AND. zzdbzB < zzthresh` | all three | the first test is implied by the other two; it never decides alone |
+| H10 | interpolation: `zA + (zB-zA)/(zzdbzB-zzdbzA)*(zzthresh-zzdbzA)` | pressure: in LOG(p), then EXP | division first, then the product, then the sum |
+| H11 | search `jk = MAX(kstart_moist,2) .. nlev`, first level with `z >= zthresh` | 1-based levels, top = 1 | the level above (`jk-1`) is the upper point; at the first searched level it was not tested itself: with an echo above the threshold there ICON returns that level |
+| H12 | `IF (echotop_p < 0) new ELSE MIN(old, new)`; `MAX(old, new)` for heights | missing value -999 | the pressure form replaces any negative stored value; the height form relies on -999 being smaller |
+| H13 | `z_agl_low <= zml .AND. zml <= z_agl_up`, `zml = z_mc - z_ifc(nlev+1)` | heights are fixed geometry | both bounds inclusive |
+| H14 | `delta_v = 0.2*SQRT(u**2+v**2) - 0.2*MIN(w,0)` | w positive upwards, on half level nlev-4 (1-based); u, v on level nlev-2 | `x*x`; a downdraught raises the impact speed, an updraught does not lower it |
+| H15 | energy flux: four terms, `delta_v**2` = `x*x`, `delta_v**3` = libgcc `__powidf2` = `x*(x*x)` | | `(c3*q)*e3 + ((dv*c2)*q)*e2 + (((dv*dv)*c1)*q)*e1 + ((dv**3)*0.5)*q` with `e = EXP(p*LOG(x))`, added left to right |
+| H16 | `MAX`/`MIN` of two reals: 11 sites | finite inputs | the operand order shows only for signed zeros and NaN |
+| H17 | `SQRT(SUM((d-mean)**2)/4)`, mean = sum/5 | five embryos | sums start at 0, embryo 1 first |
+| H18 | `icpl_aero_gscp == 1, 2, 3` for schemes 1 and 3, only `1, 2` for scheme 2 | configuration | otherwise the constant droplet number 200e6; scheme 2 with the switch at 3 ignores the aerosol, the other two do not (`dbz3d`: `icpl3` equals `icpl0` in g2 and `icpl1` in g1 and g3) |
+| H19 | `particle_meanmass`: `MIN(MAX(q/(n+1e-20), x_min), x_max)` | no `MAX(q,0)`, `MAX(n,0)` here, unlike the reflectivity | a negative number or mass gives x_min |
+
+ICON's own oddities, kept as they are: the energy flux multiplies by the mass of hail per kg of air and not per m3 (:6756-6782), so it lacks the factor rho that its
+unit W/m2 needs, while the number test of the largest hail diameter does use rho (:6656); the abort message of `compute_field_dmhail_2mom_surf` names the wrong routine;
+for scheme 8 ICON never sets `l2moment` (`mo_atm_phy_nwp_config.f90:361-373`).
+
+## Switches on traced state, for stage C
+
+`T <= 263.15` of the condensate above -10 degC; the search for the first level with `z >= zthresh`, the three tests of the interpolation and the ELSE arm (H8, H11 make the
+echo top jump by a layer); `echotop_p < 0`; every MAX / MIN with a stored value or over levels (`tcond_max` twice, `dbzcmax`, `dbzlmx`, `echotop`, `echotopinm`, hail maximum);
+the three thresholds of the largest hail diameter; `MIN(w,0)`; both limits of the mean mass (repository switch class `limiter`); `SQRT` at zero spread and at zero wind (infinite slope).
+Not on traced state: the presence of a species, scheme and aerosol switches, `kstart_moist`, the level of 850 hPa (an input index), the height test H13 (fixed geometry).
+
+## UNCOVERED
+
+- `banked/coverage.txt`: every compiled line of the sixteen routines runs. The 19 untaken branches are all generated by the compiler: the test of the array stride and of the
+  optional `lacc` on the first line of a routine, and the clean-up of the character strings of two abort messages.
+- Not compiled: the EMVORADO arms (`HAVE_RADARFWO`) and OpenACC (`_OPENACC`, `lacc = .TRUE.`).
+- Not in the fixtures: NaN or infinite inputs; a particle number of exactly -1e-20 per kg, which makes the denominator of the mean mass zero (vote A11); more than four echo thresholds
+  (ICON allows ten; same loop).
+
+## Votes
+
+Vote A, 2026-12-24, before any code (prompt and answers in the log directory, `voteA_*`). Claude proposed (A) everywhere.
+
+| # | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| A1 | 18 JSON rows here, the other 32 stay in `nwp_cape_parcel.json` | A | A | A | A |
+| A2 | verbatim spans on their ICON line numbers | A | A | A | A |
+| A3 | own reduced stubs, real files for everything else | A | A | A | A |
+| A4 | hailcast stub leaves the diameters as passed in | A | A | A | A |
+| A5 | nine coefficient sets, one process each | A | A | A | A (codex: repeat the first call last; done) |
+| A6 | builds oracle, cov, chk, r8, r8k | A | A | A | A |
+| A7 | bank columns; run one block and 3 of 5 blocks | A | A | A | A |
+| A8 | all abort arms in child processes | A | A | A | A |
+| A9 | fixtures as proposed | A | A | B: also `opt_slev` below, at and above `kstart_moist`, all flags of `tcond_max`, both wind settings, all six species, varying `k850` | A, with codex's additions |
+| A10 | ties as pairs one double apart that must differ | A | A | A | A |
+| A11 | NaN, Inf and n = -1e-20 are UNCOVERED | A | A | A | A |
+| A12 | cells ICON never writes: bank -999, compare computed levels | A | A | B: mask and pad after the call | A |
+| A13 | names | A | A | A | A |
+| A14 | what is missing | planted changes | both wind settings; several thresholds in one call; every line covered | first-hit echoes at `kstart_moist` 4 with independent level 3; planted changes of index, tracer and comparison | all done |
+
+## HANDOFF
+
+(filled at the end of the stage)

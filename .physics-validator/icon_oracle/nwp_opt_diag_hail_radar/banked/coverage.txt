@@ -1,0 +1,37 @@
+RESULT coverage compute_field_twater (:1843): 26 lines executed, 0 never executed, 2 executed lines with an untaken branch
+  UNCOVERED untaken-branch :1843: SUBROUTINE compute_field_twater( p_patch, ddqz_z_full, rho, tracer,  &
+  UNCOVERED untaken-branch :1844: idx_list_condensate, twater, opt_slev, lacc )
+RESULT coverage compute_field_q_sedim (:1955): 25 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :1955: SUBROUTINE compute_field_q_sedim( ptr_patch, jg, p_prog_rcf, q_sedim, lacc )
+RESULT coverage compute_field_tcond_max (:2234): 50 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :2237: tcond_max, tcond10_max, lacc )
+RESULT coverage compute_field_dbz3d_lin (:4088): 24 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :4088: SUBROUTINE compute_field_dbz3d_lin(jg, ptr_patch, p_prog,  p_prog_rcf, p_diag, prm_diag, dbz3d_lin, &
+RESULT coverage compute_field_dbzcmax (:4815): 14 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :4815: SUBROUTINE compute_field_dbzcmax( ptr_patch, jg, dbz3d_lin, dbz_cmax, lacc )
+RESULT coverage compute_field_dbz850 (:4879): 13 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :4879: SUBROUTINE compute_field_dbz850( ptr_patch, k850, dbz3d_lin, dbz_850, lacc )
+RESULT coverage compute_field_dbzlmx (:4949): 16 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :4949: SUBROUTINE compute_field_dbzlmx( ptr_patch, jg, z_agl_low, z_agl_up, p_metrics, dbz3d_lin, dbzlmx, lacc )
+RESULT coverage compute_field_echotop (:5022): 32 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :5022: SUBROUTINE compute_field_echotop( ptr_patch, jg, p_diag, dbz3d_lin, echotop_p, lacc )
+RESULT coverage compute_field_echotopinm (:5132): 30 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :5132: SUBROUTINE compute_field_echotopinm( ptr_patch, jg, p_metrics, dbz3d_lin, echotop_z, lacc )
+RESULT coverage compute_field_dhail (:5478): 3 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :5478: SUBROUTINE compute_field_dhail(ptr_patch, p_metrics, p_prog, p_prog_rcf, p_diag,nwp_p_diag, topography_c, dhail)
+RESULT coverage compute_hail_statistics (:5498): 16 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :5498: SUBROUTINE compute_hail_statistics(ptr_patch, p_metrics, p_prog, p_prog_rcf, p_diag,nwp_p_diag, topography_c)
+RESULT coverage compute_field_dmean_2mom (:6392): 57 lines executed, 0 never executed, 3 executed lines with an untaken branch
+  UNCOVERED untaken-branch :6415: &     "Calculation of Dmean for "//TRIM(chydrotype)//" only possible with 2-moment microphysics" )
+  UNCOVERED untaken-branch :6469: &     "Calculation of Dmean for "//TRIM(chydrotype)//" not implemented" )
+  UNCOVERED untaken-branch :6512: END SUBROUTINE compute_field_dmean_2mom
+RESULT coverage compute_field_dmhail_2mom_surf (:6517): 19 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :6517: SUBROUTINE compute_field_dmhail_2mom_surf( ptr_patch, p_prog, p_prog_rcf, dmean, lacc )
+RESULT coverage compute_field_demaxhail_2mom_surf (:6593): 22 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :6594: tune_fac, prhthresh, kefthresh, qnhthresh, demax, lacc )
+RESULT coverage compute_field_kef_2mom_surf (:6700): 26 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :6700: SUBROUTINE compute_field_kef_2mom_surf( ptr_patch, p_prog, p_prog_rcf, p_diag, prm_diag, lwindeffect, kef, lacc )
+RESULT coverage maximize_field_2dr (:6807): not compiled (not applicable)
+RESULT coverage maximize_field_3d2dr (:6861): not compiled (not applicable)
+RESULT coverage calc_qsum (:361): 9 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :361: SUBROUTINE calc_qsum (tracer, qsum, tracer_list, jb, i_startidx, i_endidx, slev, slev_moist, nlev, lacc)
