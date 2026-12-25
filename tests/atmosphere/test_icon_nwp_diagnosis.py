@@ -60,7 +60,7 @@ def test_mutants_are_caught():
 
 
 def test_repository_overlap_functions_against_icon():
-    """The dead maximum-random arm of ICON is not ported: the repository function is within 2e-6 of it (vote B5).  The other two
+    """The dead maximum-random arm of ICON is not ported: the repository function is within 2e-6 of it (vote R5).  The other two
     numbers record why ICON's overlap loop and column sum are ported."""
     got = dict(line.removeprefix("replaced: ").rsplit(": ", 1) for line in _compare("--replaced").splitlines() if line.startswith("replaced: "))
     got = {k: float(v) for k, v in got.items()}

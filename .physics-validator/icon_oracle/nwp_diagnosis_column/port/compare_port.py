@@ -266,8 +266,8 @@ def replaced(fixdir, bank):
     """Repository functions against ICON on the same inputs: {what: largest difference}."""
     from legoesm import constants
     from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_generator import cum_cloud_cover_exp_ran
+    from legoesm.core.column_integrals import column_mass_integral
     from legoesm.diagnostics.cloud_overlap import maximum_random_overlap
-    from legoesm.diagnostics.column_integrals import column_mass_integral
     out = {}
     for name in ("overlap1_base", "overlap1_edges"):                       # dead arm of ICON, one repo call per class of levels
         m, a, _ = bank[name]
