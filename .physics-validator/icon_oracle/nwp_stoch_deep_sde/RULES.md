@@ -146,7 +146,7 @@ Search before building (RULE 4), over `packages/*.py` and `src/*.py`: `git grep`
 `deep_mean_mf|deep_mean_tau` nothing; for `poisson` as a random draw only `turbulence/clubb_mf.py` (other algorithm, other generator). `MAX` of gfortran 10.2: `icon_switches.fmax_gf10`, used. The hooks `_exp`, `_log` for glibc's functions
 follow the other ICON ports.
 
-Result, job 11944558 on 8116e5661f (every width 0), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11944934 on 2827a7d562 (every width 0), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `36 cases, 189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Every deep case runs twice: with the banked uniforms padded with NaN to 5120 (so an unread number that mattered would show), and with the 5120 numbers of the port's own
 generator for the banked seeds. Not compared: 9 cells outside `i_startidx..i_endidx`; `mfp` and `clnum` of 525 cells that are not deep (undefined in ICON, 0 in the port); two diagnostics of 26 cells, rule T16.
 
@@ -247,7 +247,7 @@ What it does to the ensemble (`port/ensemble_statistics.py`; one draw: job 11944
 One draw at an expected count of 3: derivative 0 in 22 % of the draws and rms 1.43 for `count_width` 1; 92 % and 4.5 for 0.1; 99 % and 14 for 0.01 (0.01 expected: 99 % and 12 for `count_width` 1). One step from 0, 1, 2, 4 and 25 clouds, averaged over 1000 x 1000 pairs of u(1), u(50): within 0.13 % of ICON's expected values, derivatives with
 respect to the bulk flux within 0.6 %, which is the error of that grid; ICON's own derivative is 0 in every draw.
 
-Tests: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`, both on 8116e5661f: job 11944559 `74 passed`; with numpy's AVX-512 loops off job 11944561 `74 passed`. `pytest --collect-only tests/atmosphere` (job 11943946): 11992 tests, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11944560,
+Tests: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`, both on 2827a7d562: job 11944935 `74 passed`; with numpy's AVX-512 loops off job 11944937 `74 passed`. `pytest --collect-only tests/atmosphere` (job 11943946): 11992 tests, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11944936,
 `1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names files of other schemes.
 
 | requirement | test |
@@ -410,7 +410,17 @@ random numbers). It holds; vote E1: keep it, it is in the docstring. The neighbo
 | E1 keep and document NaN less than one cloud below G1, G5 and 2^31 - 1 clouds | A | replace the neighbour by m where its result is NaN | A | A (2 of 3) |
 
 codex, NIT: the comment of `cell_clouds` was wrong for whole counts with a smooth cut: corrected. GLM: FIX, because of E1 (outvoted). GLM, RISK: the test at guard G5 compares whole counts
-only because u = 0.5: refuted, the test puts given whole counts in place of the Poisson draw. GLM, NIT: "less than one cloud away from these bounds" is "below" them: corrected. So stage C ends with no open finding but the documented E1; neither reviewer has yet said SHIP on the last head, which is the task of stage D.
+only because u = 0.5: refuted, the test puts given whole counts in place of the Poisson draw. GLM, NIT: "less than one cloud away from these bounds" is "below" them: corrected.
+
+Last vote, on c109bf50e2 (`voteF_codex.md`, `voteF_glm.md`; codex job 11944861: FIX because of F1; GLM `voteF_glm.answer.txt`: SHIP). With F1 corrected, on 2827a7d562, codex job 11945020 (`reviewC4_codex.out`): SHIP. GLM's SHIP is on c109bf50e2; after it only that assertion changed, as its own remark asks.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| F1 `test_cap_sets_in_smoothly`: births 4990 to 4992 in steps of 0.01, 29 deaths; no step above 1.01 times the mean step + 1e-9 | A | A, "its half" is not what the code does | each half by its own difference | each half by itself |
+| F2 undefined input: the untouched cell to 1e-12 relative; `cell_clouds` = number * area to 1e-15 relative | A | A | A | A |
+| F3 cells of `deep_bands` found by their inputs within 1e-4 relative; more than 700 whole-count cells compared | A | A | A | A |
+| F4 guard G5: 1049545 to 1049554 births and as many deaths with 2048 numbers, undefined from 1049551 on; 1.6e6 and 3.319e6 + 0.5 births, 1.6e6 deaths, 5120 numbers | A | A | A | A |
+| F5 MINSTD seed 20261224, area 2^31 m2, the cells written out in the tests | A | A | A | A |
 
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
@@ -498,7 +508,7 @@ Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `
 (`push.sh` commits, pushes and moves the job tree; `cmp.sh` the comparison; `tst.sh` the tests; `mut.sh` all mutants of the hard form; `mutsm.sh` those of the smooth form; `gap.sh` the gap table; `stat.sh` the ensemble statistics; `rules.sh` the rule checks; `oracle.sh` the oracle job; `bank.sh` a new bank)
 in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11944558 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
+Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11944934 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
 
 Next, stage D: the review by codex and GLM and the pull request. Last answers of stage C: under "Votes".
 1. The module is in `convection/icon_stoch_deep.py`; what is new since stage B: `_smooth_count`, `_count_and_table` with its derivative rule, `_capped` and `_clouds_in_order` (moved out of the scheme unchanged), `_between_whole_counts`, and the second arm of `icon_deep_stoch_sde`.
