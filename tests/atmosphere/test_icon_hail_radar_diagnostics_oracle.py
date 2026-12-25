@@ -55,7 +55,7 @@ def test_every_planted_change_is_noticed():
     status, v, tail = _compare("--sweep")
     assert status == 0, tail
     assert v["mutant control, unchanged source, eager"] == "BITWISE", tail
-    assert v["mutants"].endswith("caught; not caught: none"), tail
+    assert v["mutants"] == "54/54 caught; not caught: none", tail
 
 
 @pytest.mark.parametrize("mutant, files", [("tcond_strict", {"g1_tcond_literal"}), ("echo_strict", {"g1_echo_ties"})])
@@ -82,7 +82,8 @@ def test_condensate_colder_than_minus_10_degC():
     temp = jnp.array([[230.0, 260.0, 264.0, 280.0]])
     total, cold = hrd.icon_compute_field_tcond_max(rho=one, dz=100.0 * one, temp=temp, qc=1e-3 * one, qr=1e-3 * one, qh=2e-3 * one,
                                                    tcond_max=jnp.array([1.0]), tcond10_max=jnp.array([0.9]))
-    np.testing.assert_allclose([total[0], cold[0]], [1.6, 0.9], rtol=1e-13)      # 0.8 colder than -10 degC: the stored value stays
+    np.testing.assert_allclose(total, 1.6, rtol=1e-13)
+    assert cold[0] == 0.9                            # 0.8 colder than -10 degC: the stored value stays
 
 
 def test_echo_top_half_way_between_two_levels():
@@ -92,11 +93,13 @@ def test_echo_top_half_way_between_two_levels():
     dbz = (10.0 * math.log10(2.0**p),)
     height, pres = jnp.array([[9e3, 6e3, 4e3, 1e3]] * 2), jnp.array([[3e4, 4e4, 9e4, 9.5e4]] * 2)
     missing = jnp.full((2, 1), -999.0)
-    np.testing.assert_allclose(hrd.icon_compute_field_echotopinm(z, height, missing, dbz), [[5e3], [-999.0]], rtol=1e-12)
-    np.testing.assert_allclose(hrd.icon_compute_field_echotop(z, pres, missing, dbz), [[6e4], [-999.0]], rtol=1e-12)
+    for echo_top, x, middle in ((hrd.icon_compute_field_echotopinm, height, 5e3), (hrd.icon_compute_field_echotop, pres, 6e4)):
+        got = echo_top(z, x, missing, dbz)
+        np.testing.assert_allclose(got[0], middle, rtol=1e-12)
+        assert got[1, 0] == -999.0                   # no echo: the stored value stays
     # stored values: the higher echo top wins
-    np.testing.assert_allclose(hrd.icon_compute_field_echotop(z, pres, jnp.full((2, 1), 5e4), dbz), 5e4)
-    np.testing.assert_allclose(hrd.icon_compute_field_echotopinm(z, height, jnp.full((2, 1), 7e3), dbz), 7e3)
+    np.testing.assert_array_equal(hrd.icon_compute_field_echotop(z, pres, jnp.full((2, 1), 5e4), dbz), 5e4)
+    np.testing.assert_array_equal(hrd.icon_compute_field_echotopinm(z, height, jnp.full((2, 1), 7e3), dbz), 7e3)
 
 
 def test_kinetic_energy_flux_is_the_integral_over_the_mass_distribution():

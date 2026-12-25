@@ -22,7 +22,9 @@ reflectivity is linear [mm^6/m^3], echo-top thresholds are in dBZ.  ``kstart_moi
 moisture, 0-based (ICON's ``kstart_moist`` minus 1).  A condensate the run does not have is ``None``.
 
 HARD FORM ONLY so far (stage B of the port): every IF on the state is a ``where``.  The differentiable default follows in
-stage C.  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is
+stage C.  One exception: the reflectivity itself comes from ``icon_radar_reflectivity``, whose default is already smooth; for
+ICON's hard form pass ``config=IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)`` to
+:func:`icon_compute_field_dbz3d_lin`, as the comparison does.  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc's exp / log it is
 bitwise the compiled ICON on every banked number (``port/compare_port.py``).
 
 As in ICON:
@@ -31,6 +33,9 @@ As in ICON:
   W/m^2 needs;
 * the search for an echo top starts at ``kstart_moist``, at the earliest one level below the model top; the level above the
   first one searched is not tested: if the echo reaches the threshold on both, the result is that level above;
+* the droplet numbers ``cloud_num`` and ``acdnc`` are per m^3 (``mo_nwp_phy_types.f90:92-94``) but the reflectivity takes them
+  for numbers per kg: the mean droplet mass, and with it the reflectivity of the cloud water, lacks a factor rho.  Pass
+  them per m^3 to get ICON's result;
 * an echo exactly at a threshold can fall in either arm of the interpolation, which differ by up to one layer: the threshold
   is transformed with ``pow``, the reflectivity with ``exp`` and ``log``, and the last bit decides;
 * the -10 degC of the condensate is the single-precision 263.15 (263.1499938964844 K).
@@ -77,7 +82,7 @@ _LIQUID_ON_ICE = 7                      # the scheme with prognostic liquid on g
 _DBZ_BASE, _DBZ_FACTOR = 10.0, 0.1
 _RATE_EXPONENT = 0.66666
 _ECHO_EPS = 1.0e8                       # times TINY: keeps LOG(Z) finite [mm^6/m^3]
-# --- compute_field_kef_2mom_surf (PARAMETERs :6728-6729; levels counted from the end of the array) ---
+# --- compute_field_kef_2mom_surf (PARAMETERs :6722-6723; levels counted from the end of the array) ---
 _TUNE_V_H = 0.2                         # share of the horizontal wind in the impact speed
 _TUNE_V_V = 0.2                         # share of a downdraught in the impact speed
 _K_WIND = -3                            # u and v: full level nlev - 2
@@ -178,9 +183,9 @@ def icon_compute_field_dbz3d_lin(c, *, inwp_gscp: int, t, rho, icpl_aero_gscp: i
 
     ``fields``: the other arguments of :func:`icon_compute_field_dbz_1mom` (schemes 1, 2, 3: ``q_cloud``, ``q_rain``, ``q_ice``,
     ``q_snow``, for 2 also ``q_graupel``) or :func:`icon_compute_field_dbz_2mom` (4 to 8: masses and numbers of the six species
-    and ``luse_mu_dm_rain``; ``ql_graupel`` and ``ql_hail`` count for scheme 7 only).  One-moment droplet number [1/kg]: ICON's
-    constant, or with aerosol coupling the surface value ``cloud_num`` ``[...]`` or, for ``icpl_aero_gscp`` = 2, ``acdnc``.
-    ``config``: the smoothing widths of the reflectivity."""
+    and ``luse_mu_dm_rain``; ``ql_graupel`` and ``ql_hail`` count for scheme 7 only).  One-moment droplet number: ICON's
+    constant, or with aerosol coupling the surface value ``cloud_num`` ``[...]`` or, for ``icpl_aero_gscp`` = 2, ``acdnc``,
+    both per m^3 (module docstring).  ``config``: the smoothing widths of the reflectivity, not 0 by default."""
     if inwp_gscp in _AEROSOL_SWITCHES:
         number = jnp.full(t.shape[:-1], c["cloud_num"], t.dtype)
         if icpl_aero_gscp in _AEROSOL_SWITCHES[inwp_gscp]:
@@ -278,8 +283,9 @@ def _mean_diameter(particle, q, n):
 def icon_compute_field_dmean_2mom(particle, q, n, kstart_moist: int = 0):
     """Diameter of the particle of mean mass [m] of one species of the two-moment scheme.
 
-    ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  Never 0:
-    without mass it is the smallest diameter of the species, with mass but no number the largest."""
+    ``particle``: its entry in ``_icon_2mom_tables.init_2mom_scheme(inwp_gscp, cfg)``; ``q`` [kg/kg], ``n`` [1/kg].  The mean
+    mass q / (n + 1e-20) is limited to the range of the species, so a level without particles gets its smallest diameter, not
+    0; 0 only above ``kstart_moist``."""
     return _from_level(_mean_diameter(particle, q, n), kstart_moist)
 
 
@@ -310,6 +316,7 @@ def icon_compute_field_kef_2mom_surf(hail, *, q_hail, n_hail, u=None, v=None, w=
     kef = moments["coeff_v3_kef_hail"] * q * _exp(3.0 * b * log_x)
     if config.lwindeffect:
         u, v = u[..., _K_WIND], v[..., _K_WIND]
+        # MIN(w, 0) with the operands as gfortran emits them (banked/minmax_sites.txt)
         a = _TUNE_V_H * jnp.sqrt(u * u + v * v) - _TUNE_V_V * fmin_gf10(0.0, w[..., _K_W])
         kef = (kef + a * moments["coeff_v2_kef_hail"] * q * _exp(2.0 * b * log_x)
                + a * a * moments["coeff_v1_kef_hail"] * q * _exp(b * log_x)

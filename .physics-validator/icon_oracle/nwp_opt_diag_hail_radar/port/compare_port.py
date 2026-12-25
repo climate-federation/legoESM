@@ -4,7 +4,8 @@
 
 Run under XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp', x64 (compute node).  glibc's exp / log
 / tanh replace the port's hooks; --native keeps XLA's.  Every banked output array is computed by the port, eager and under
-jit; equal means the same bytes, shape and dtype.  The reflectivity is compared on the levels ICON computes (from kstart_moist
+jit; equal means the same bytes, shape and dtype.  The 15 arrays of the "params" files (particle table, flux coefficients,
+droplet number) are host arithmetic: the same code in both runs, and not part of --native.  The reflectivity is compared on the levels ICON computes (from kstart_moist
 down); above them the port must return 0.  Exit 0 = all bitwise, 4 = a completed comparison that is not.
 --mutant   the same comparison (eager only) on a deliberately changed port (control, must exit 4): ONE source span of
            icon_hail_radar_diagnostics.py, which must occur exactly once, is replaced in memory.
@@ -170,6 +171,8 @@ def port_call(mod, init, call):
         got = mod.icon_compute_field_tcond_max(rho=a["rho"], dz=a["dz"], temp=a["temp"], qc=q(a, "qc"), qr=q(a, "qr"), kstart_moist=top,
                                                **ice(a, *have), **{k: a[old[k]] if arg[want] else None
                                                                    for k, want in (("tcond_max", "want"), ("tcond10_max", "want10"))})
+        if [x is None for x in got] != [not arg[want] for want in ("want", "want10")]:
+            raise SystemExit(f"{call['label']}: None for a wanted maximum, or a value for one that is not")
         # not wanted: the port returns None, ICON leaves the stored value
         return {k: a[old[k]] if x is None else x for k, x in zip(("tcond_max", "tcond10_max"), got)}
 
