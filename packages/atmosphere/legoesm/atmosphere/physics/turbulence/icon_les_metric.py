@@ -16,15 +16,44 @@ profiles is a plain sum (``_cell_sum``).  The stencils, the velocity gradients a
 solvers are the repository's (``operators_icon``, ``icon_tmx``, ``icon_tmx_horizontal``,
 ``tridiagonal``).
 
-KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong or unfinished
-(``.physics-validator/icon_oracle/les_sgs_3d_metric/RULES.md`` lists them with line numbers):
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  The 13 MAX, MIN and IF on the model state have C1
+forms that equal ICON's outside a narrow band (table in ``.physics-validator/icon_oracle/
+les_sgs_3d_metric/RULES.md``, "Switches").  :data:`ICON_LES_METRIC_HARD_LIMIT` is ICON's hard form,
+bitwise with the compiled Fortran on the 14 banked cases under the comparison's XLA flags, with
+glibc's ``pow`` and a cell-by-cell sum in the profile mean (``port/compare_port.py``); as shipped,
+without them, the hard form is within 1.3e-12 of each array's largest value.
 
-* On terrain the horizontal diffusion of scalars has no layer thickness, so qv and qc are not
-  conserved (1e-3 of the gross change on the banked cases; round-off on flat layers).
-* Deardorff: ICON's wind diffusion reads edge winds at half levels (``vn_ie``, ``vt_ie``) that
-  this path never sets.  The step uses 0 there, the value ICON sets in its test mode.  (The
-  vertex winds ``u_iv``, ``v_iv`` are set, :884, and used.)  ICON also reads the TKE one level
-  below its array; here that level is the required input ``tke_below``.
+KNOWN DIFFERENCES from ICON at the default (largest difference over a banked array's largest
+value; all of them, per case and column, in ``tests/atmosphere/icon_les_metric_smooth_gaps.json``):
+
+* ``positive_part_rel_width``: ``SQRT(MAX(0, shear/2 - N2/Pr))`` starts smoothly within 1 % of its
+  two terms.  Viscosity 0.018 and tendencies 0.010 in the ordinary cases; 0.28 and 0.56 in the case
+  made of 40 columns with N2/Pr within 3 % of half the shear.
+* ``limiter_rel_width``: the floors ``MAX(km_min, .)`` are at most 0.25 % of ``km_min`` higher, the
+  MIN of grid and stability length at most 0.25 % lower.  Viscosity 0.0017, diffusivity 0.0029,
+  tendencies 0.0021.
+* ``comparison_rel_width``: where ICON would leave a new TKE between 0 and 1 % of the size of its
+  budget terms, it is blended with ICON's reset value (0.1 of the old TKE).  0.0020 of the TKE.
+* ``deardorff_edge_winds``: ICON's wind diffusion reads edge winds at half levels (``vn_ie``,
+  ``vt_ie``) that the Deardorff path never sets.  The default passes the ones it computes for the
+  strain rate; "zero", the value ICON sets in its test mode, is the hard limit.  Over slopes this
+  changes ``ddt_u``, ``ddt_v`` by up to 0.17 and ``ddt_w`` by up to 0.47.
+
+Invariants at the default: viscosities stay at or above ``km_min`` and TKE at or above 0, as in
+ICON.  Kept exact: the test ``dthvdz > 0`` (with TKE the stability length is infinite there and the
+MIN does not act, without TKE there is no viscosity) and the second floor of ``diffuse_tke``, which
+sees means of floored values.  At a TKE or a stability term of exactly 0 the square root has
+derivative 0 instead of infinity (``sqrt0``).
+
+KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong or unfinished
+(RULES.md, "ICON defects", lists them with line numbers):
+
+* Water is not conserved over slopes: the horizontal diffusion of scalars has no layer thickness.
+  Change of the total minus the surface source, over the sum of the absolute changes: qv 1.2e-3 to
+  3.5e-3, qc up to 9e-4 on the banked cases with terrain (the same with ICON's hard form), 1e-14 on
+  flat layers.  No correction and no setting for one.
+* Deardorff: ICON reads the TKE one level below its array; here that level is the required input
+  ``tke_below``.
 * Deardorff: ICON multiplies the horizontal TKE gradient by a viscosity its driver has just set
   to 0.  That term is left out; the slope terms, which use another viscosity, are there.
 * Deardorff, implicit: row 2 of ICON's matrix lacks its own upper coefficient on the diagonal

@@ -11,6 +11,7 @@ Every switch on the model state has three tests:
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import inspect
 import json
@@ -39,6 +40,16 @@ cp = sg.cp
 CASES = cp.cases(cp.BANK)
 GAPS = json.loads(Path(__file__).with_name("icon_les_metric_smooth_gaps.json").read_text())
 ARMS, SITES = GAPS["arms"], GAPS["sites"]
+
+
+@functools.cache
+def _soft(case):
+    return sg.step(case, sg.DEFAULT)
+
+
+@functools.cache
+def _operands(case):
+    return sg.operands(case)
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -143,7 +154,7 @@ def test_no_other_choice_on_the_state():
 def test_ties_of_constants_are_not_shifted(case):
     """The viscosities of half level 1 are km_min itself; the edge viscosity of the TKE diffusion is a mean of floored
     values.  A smooth MAX there would add 0.25 % although no state is near a switch."""
-    soft, hard = sg.step(case, sg.DEFAULT), sg.step(case, sg.HARD)
+    soft, hard = _soft(case), sg.step(case, sg.HARD)
     for k in ("km_iv", "km_ie", "km_ic", "kh_ie"):
         np.testing.assert_array_equal(soft[k][:, 0], hard[k][:, 0], err_msg=k)
     if case not in SITES["TKE diffusion MAX(km_min, km_c) (:3260)"]:
@@ -155,7 +166,7 @@ def _points(site, n=6):
     """``[(helper, arguments, size of the value)]``: up to ``n`` banked points per case where smooth and hard form differ"""
     found = []
     for case in SITES[site]:
-        name, args = sg.operands(case)[site]
+        name, args = _operands(case)[site]
         if name == "_floor_below_top":                                 # a smooth MAX below its first level
             name, args = "_max", (args[0], args[1][:, 1:], args[0])
         soft, hard = (np.asarray(sg.switch(name, w, args)) for w in (sg.DEFAULT, sg.HARD))
@@ -194,7 +205,7 @@ def test_gradient_through_the_switch(site):
 
 def test_gradient_through_the_reset_of_negative_tke():
     """The bank has one point inside this band: five more, with the new TKE put at 0.1 to 0.9 of it."""
-    _, (km_min, new, old, *increments) = sg.operands("tke_edges")["tke_new < 0 (:1092)"]
+    _, (km_min, new, old, *increments) = _operands("tke_edges")["tke_new < 0 (:1092)"]
     at = np.argwhere(np.asarray(old) > 0.0)[::97][:5]
     old, *increments = (np.asarray(x)[tuple(at.T)] for x in (old, *increments))
     band = 0.01 * np.sqrt(old**2 + sum(x**2 for x in increments))
@@ -274,6 +285,8 @@ def test_derivatives_are_finite_in_every_case(case):
     g = pullback(jax.tree.map(jnp.ones_like, out))[0]
     assert not [k for k, v in {**out, **g}.items() if not np.isfinite(np.asarray(v)).all()]
     unused = {"qv", "qc", "lhfl_s"} if cfg.dry else set()
+    if case == "tke_edges":          # flat and implicit: the full-level TKE enters with the slopes and in the explicit scheme only
+        unused |= {"tke_full", "tke_below"}
     assert {k for k, v in g.items() if not np.abs(np.asarray(v)).max() > 0.0} == unused
 
 
@@ -301,7 +314,7 @@ def test_jit_equals_eager_at_the_default(case):
 @pytest.mark.parametrize("case", CASES)
 def test_floors_hold_and_tke_stays_positive(case):
     km_min = cp.load(cp.BANK, case)[0].km_min
-    out = sg.step(case, sg.DEFAULT)
+    out = _soft(case)
     for k in ("km_c", "km_iv", "km_ie", "km_ic", *(["kh_ie"] if "kh_ie" in out else [])):
         assert float(out[k].min()) >= km_min * (1.0 - 1e-15), k
     if "tke_new" in out:
@@ -321,7 +334,7 @@ def test_surface_fluxes_have_icons_sign(case):
     """Heat and moisture fluxes are positive upward and enter the lowest level; the stress is what the surface takes from the
     air in the direction of the wind."""
     st = cp.load(cp.BANK, case)[2]
-    base = sg.step(case, sg.DEFAULT)
+    base = _soft(case)
     more = sg.step(case, sg.DEFAULT, shfl_s=st.shfl_s + 50.0, lhfl_s=st.lhfl_s + 50.0, umfl_s=st.umfl_s + 0.1)
     assert bool((more["ddt_temp"][:, -1] > base["ddt_temp"][:, -1]).all())
     assert bool((more["ddt_qv"][:, -1] > base["ddt_qv"][:, -1]).all())
@@ -339,7 +352,7 @@ def test_water_is_conserved_on_flat_layers_only():
 
 
 def test_the_edge_wind_option_reaches_the_winds_only():
-    a, b = (sg.step("tke_explicit", {**sg.DEFAULT, "deardorff_edge_winds": k}) for k in ("interpolated", "zero"))
+    a, b = _soft("tke_explicit"), sg.step("tke_explicit", {**sg.DEFAULT, "deardorff_edge_winds": "zero"})
     changed = {k for k in a if not np.array_equal(a[k], b[k])}
     assert changed == {"vn_new", "ddt_u", "ddt_v", "hor_tend_w", "ddt_w", "w_new"}
 
