@@ -32,8 +32,8 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
   ICON passes already holds the humidity factor it is multiplied with (F3);
 * :func:`icon_friction_heating` with ``heat_from_conduction`` takes the wind for the temperature at the lowest level,
   and adds K2 where the frictional part has m2/s2 (F4);
-* :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes,
-  because ICON adds what its comment subtracts (F6);
+* :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
+  (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
 * in single precision the Hall term overflows below about 13 km and the ion drag is NaN there; above 75 km it is accurate
   to 1e-5 of the column's largest value.  The diffusion is, to 3e-4 (F9).
 
@@ -71,7 +71,7 @@ _PRANDTL = 0.72                 # [-]
 # --- interface ---
 _CHEMICAL_HEAT_BASE, _CHEMICAL_HEAT_TOP = 70.0e3, 80.0e3            # [m] zeroz, onez (mo_upatmo_phy_chemheat.f90:57-58)
 _VAPOUR_FLOOR = 1000.0 * 2.0**-52     # [kg/m2] eps, 1000 epsilon (interface:1480)
-_G_CM2_PER_KG_M2 = 10.0         # the column amounts are per cm2: 1 kg/m2 = 1/10 g/cm2, ICON divides (diag:520)
+_KG_M2_PER_G_CM2 = 10.0         # the column amounts are per cm2, from masses per m2 (diag:520)
 _MOLAR_MASS = {                 # [g/mol]
     "o3": constants.M_gas_ecrad["o3"], "o2": constants.M_o2_icon, "o": constants.M_o_icon,
     "co2": constants.M_gas_ecrad["co2"], "no": constants.M_no_icon, "n2": constants.M_n2_icon}
@@ -261,12 +261,14 @@ def icon_n2_mass_mixing_ratio(o3, o2, o, co2, no):
 
 
 def _running_sum(x):
-    """Sum from the model top down to and with each level, added one by one as in ICON; jnp.cumsum adds in another order."""
+    """Sum from the model top down to and with each level, one level after the other from the first as in ICON;
+    jnp.cumsum adds in another order."""
     def add(total, term):
         total = total + term
         return total, total
-    _, sums = jax.lax.scan(add, jnp.zeros(x.shape[:-1], x.dtype), jnp.moveaxis(x, -1, 0))
-    return jnp.moveaxis(sums, 0, -1)
+    x = jnp.moveaxis(x, -1, 0)
+    _, sums = jax.lax.scan(add, x[0], x[1:])
+    return jnp.moveaxis(jnp.concatenate([x[:1], sums]), 0, -1)
 
 
 def icon_gas_columns(gas, mass_mixing_ratio, dry_air_mass):
@@ -274,7 +276,7 @@ def icon_gas_columns(gas, mass_mixing_ratio, dry_air_mass):
     [molecules/cm2] of ``gas`` = "o3", "o2", "o", "co2", "no" or "n2" (diag:518-562)."""
     if gas not in _MOLAR_MASS:
         raise ValueError(f"icon_gas_columns: gas must be one of {sorted(_MOLAR_MASS)}, got {gas!r}")
-    column = constants.N_A_icon / _MOLAR_MASS[gas] / _G_CM2_PER_KG_M2 * mass_mixing_ratio * dry_air_mass
+    column = constants.N_A_icon / _MOLAR_MASS[gas] / _KG_M2_PER_G_CM2 * mass_mixing_ratio * dry_air_mass
     return constants.M_air_ecrad / _MOLAR_MASS[gas] * mass_mixing_ratio, column, _running_sum(column)
 
 
@@ -297,7 +299,7 @@ def icon_total_temperature_tendency(diffusion, friction, joule, schumann_runge, 
     """Sum [K/s] of the upper-atmosphere heating rates at constant pressure (interface:963-1035).
 
     ``shortwave``, ``longwave``: heating rates of the standard radiation AT CONSTANT VOLUME.  They are not part of the sum; the
-    host adds them itself, so the sum holds only what their two factors change, (factor - 1) x rate.
+    host adds them itself, so the sum holds only what their two factors change, (factor - 1) x rate, times cv/cp.
     ``drag_levels`` (first three terms), ``radiation_levels`` (the others): (first, last) level, or None = group off."""
     total, nlev = jnp.zeros_like(diffusion), diffusion.shape[-1]
     if drag_levels is not None:
@@ -317,24 +319,27 @@ def icon_exner_tendency(exner, temperature, qv, dtdt=None, dqvdt=None, *, start_
     """Tendency [1/s] of the Exner pressure from ``dtdt`` (at constant pressure) and ``dqvdt``; either may be None
     (interface:1153-1198).  0 outside the level range."""
     validate_config(config)
-    kappa, factor = constants.R_d_icon / constants.c_pd, _COUPLING[config.thermodynamic_coupling]
     if dtdt is None and dqvdt is None:
         raise ValueError("icon_exner_tendency needs dtdt or dqvdt")
+    nlev = exner.shape[-1]
+    levels = _loop_levels(nlev, start_level, end_level)
+    exner, temperature, qv, dtdt, dqvdt = (
+        None if x is None else x[..., levels] for x in (exner, temperature, qv, dtdt, dqvdt))
+    kappa, factor = constants.R_d_icon / constants.c_pd, _COUPLING[config.thermodynamic_coupling]
     if dqvdt is None:                                                                    # three orders of evaluation in ICON
         tendency = kappa * exner * factor * dtdt / temperature
     elif dtdt is None:
         tendency = kappa * exner * dqvdt / (_INV_VTMPC1 + qv)
     else:
         tendency = kappa * exner * (factor * dtdt / temperature + dqvdt / (_INV_VTMPC1 + qv))
-    levels = _loop_levels(exner.shape[-1], start_level, end_level)
-    return _on_all_levels(tendency[..., levels], levels, exner.shape[-1])
+    return _on_all_levels(tendency, levels, nlev)
 
 
 def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None):
     """New specific humidity after ``dt`` seconds of ``dqvdt`` (interface:1817-1851), unchanged outside the level range.
 
     A loss larger than the vapour of a layer is clipped; the column sum of the clipped changes is then spread over the
-    layers in proportion to their vapour.  ICON adds it (F6): the column vapour changes by twice that sum."""
+    layers in proportion to their vapour.  ICON adds it instead of subtracting it: water vapour is not conserved (F6)."""
     levels = _loop_levels(qv.shape[-1], start_level, end_level)
     mass, m = air_mass[..., levels], qv[..., levels] * air_mass[..., levels]
     dm = dt * dqvdt[..., levels] * mass

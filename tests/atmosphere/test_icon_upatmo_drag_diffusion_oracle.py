@@ -1,8 +1,8 @@
 """ICON's upper-atmosphere drag, diffusion, friction and interface arithmetic (physics/icon_upatmo_drag_diffusion.py)
 against the compiled ICON routines, hard form.
 
-Every call banked in .physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/banked must be reproduced byte for byte.  The
-comparison needs glibc's exp / log / sin / tan / atan and fixed XLA flags, so it runs in a subprocess (port/compare_port.py).
+The calls banked in .physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/banked must be reproduced byte for byte, but for
+13 for which ICON has no result (CASES).  The comparison needs glibc's exp / log / sin / tan / atan and fixed XLA flags, so it runs in a subprocess (port/compare_port.py).
 """
 import hashlib
 import importlib.util
@@ -26,8 +26,8 @@ CASES = dict(constants=(3, 0, 0), iondrag_columns=(18, 0, 0), iondrag_edges=(15,
              vdfmol_columns=(12, 0, 0), vdfmol_options=(48, 0, 0), vdfmol_edges=(12, 0, 0), vdfmol_one_tracer=(4, 0, 0),
              vdfmol_no_tracer=(4, 0, 0), vdfmol_klev2=(4, 0, 0), vdfmol_klev1=(4, 0, 0), vdfmol_small_pivot=(8, 0, 8),
              fric_columns=(3, 0, 0), fric_options=(21, 0, 0), fric_edges=(3, 0, 0), fric_klev2=(3, 0, 0), fric_klev1=(3, 0, 0),
-             air_columns=(18, 0, 0), gas_columns=(8, 0, 0), gas_klev1=(4, 0, 0), setup_ramp=(9, 0, 0), merge=(8, 0, 0), exner=(9, 1, 0),
-             qv_update=(8, 0, 0), chain=(16, 0, 0))
+             air_columns=(18, 0, 0), gas_columns=(8, 0, 0), gas_klev1=(4, 0, 0), gas_signed_zero=(4, 0, 0), setup_ramp=(9, 0, 0), merge=(8, 0, 0), exner=(9, 1, 0),
+             qv_update=(8, 0, 0), qv_update_signed_zero=(1, 0, 0), chain=(16, 0, 0))
 
 
 def _verdict(counts):
@@ -57,7 +57,7 @@ def test_every_case_of_the_bank_is_compared(lines):
 
 def test_every_planted_change_is_seen(lines, cp):
     n = len(cp.MUTANTS)
-    assert n == 62 and lines[-1] == f"RESULT mutants: {n} of {n} planted changes are seen -> ALL SEEN"
+    assert n == 64 and lines[-1] == f"RESULT mutants: {n} of {n} planted changes are seen -> ALL SEEN"
 
 
 def test_the_bank_is_the_one_of_the_manifest():
@@ -145,7 +145,7 @@ def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
         pivot = b[:, 0]
         smallest.append(pivot.min())
         for k in range(1, d.shape[1]):
-            pivot = b[:, k] - a[:, k] * c[:, k - 1] / pivot
+            pivot = b[:, k] - a[:, k] * (c[:, k - 1] / pivot)                    # as ICON and the solver
             smallest.append(pivot.min())
         return solve(a, b, c, d)
     monkeypatch.setattr(up, "thomas_solve", spy)
@@ -154,7 +154,21 @@ def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
     assert (np.diff(ph, axis=1) > 0.0).all() and (np.diff(p, axis=1) > 0.0).all()
     for dt in (60.0, 1800.0, 1.0e5):
         up.icon_molecular_diffusion(t, tv, u, v, (q[:, :, 0],), p, ph, g, am, dt)
-    assert len(smallest) == 3 * 4 * 45 and min(smallest) >= 1.0
+    assert len(smallest) == 3 * 4 * 45 and np.isfinite(smallest).all() and np.min(smallest) >= 1.0
+
+
+def test_the_defaults_are_those_of_icons_namelist():
+    """mo_upatmo_nml.f90:279, :417, :416, mo_upatmo_phy_chemheat.f90:59; the comparison sets every option itself"""
+    assert up.IconUpatmoDragConfig()._asdict() == dict(solar_activity="norm", heat_from_conduction=False,
+                                                       thermodynamic_coupling="isochoric", shortwave_efficiency_min=0.23)
+
+
+def test_levels_outside_the_range_do_not_reach_the_gradient():
+    a = _columns()
+    cold = a["t"].at[..., 4:].set(0.0)                                           # division by zero, but not asked for
+    for rates in ((a["t"], a["q"]), (a["t"], None)):
+        g = jax.grad(lambda t: up.icon_exner_tendency(a["t"], t, a["q"], *rates, end_level=4).sum())(cold)  # noqa: B023
+        assert np.isfinite(g).all() and (g[..., :4] != 0.0).all() and not np.asarray(g[..., 4:]).any()
 
 
 def test_unknown_options_and_levels_raise():

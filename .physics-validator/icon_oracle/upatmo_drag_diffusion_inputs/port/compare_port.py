@@ -323,6 +323,8 @@ MUTANTS = {
     "gas: masses of O2 and O swapped": (_G, _GC, "_MOLAR_MASS[gas]", "_MOLAR_MASS[{'o2': 'o', 'o': 'o2'}.get(gas, gas)]"),
     "gas: amounts summed from below": (_G, _GC, "_running_sum(column)", "_running_sum(column[..., ::-1])[..., ::-1]"),
     "gas: jnp.cumsum": (_G, _GC, "_running_sum(column)", "jnp.cumsum(column, axis=-1)"),
+    "gas: sum from 0 instead of the first layer": (("gas_signed_zero",), "_running_sum", "jax.lax.scan(add, x[0], x[1:])",
+                                                   "jax.lax.scan(add, x[0], x[1:])\n    x, sums = x + 0.0, sums + 0.0"),
     "gas: product order": (_G, _GC, "* mass_mixing_ratio * dry_air_mass", "* (mass_mixing_ratio * dry_air_mass)"),
     "gravity: factor to the first power": (("setup_ramp",), "icon_upatmo_gravity", "(deep_atmosphere_factor * deep_atmosphere_factor)",
                                            "deep_atmosphere_factor"),
@@ -344,6 +346,7 @@ MUTANTS = {
     "vapour: clipped part not in the column sum": (_Q, _QV, "total_dm + dm_k - created_k", "total_dm + dm_k"),
     "vapour: sum of the clipped changes": (_Q, _QV, "total_dm + dm_k - created_k", "total_dm + (dm_k - created_k)"),
     "vapour: no floor": (_Q, _QV, "jnp.where(total_m < _VAPOUR_FLOOR, _VAPOUR_FLOOR, total_m)", "total_m"),
+    "vapour: clip at equality": (("qv_update_signed_zero",), _QV, "m < -dm", "m <= -dm"),
     "vapour: product order": (_Q, _QV, "dt * dqvdt[..., levels] * mass", "dt * (dqvdt[..., levels] * mass)"),
     "chain: heating without the drag group": (("chain",), _SUM, "if drag_levels is not None", "if False"),
 }

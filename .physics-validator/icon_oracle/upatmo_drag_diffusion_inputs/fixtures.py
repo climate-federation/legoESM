@@ -258,6 +258,9 @@ def gas_cases(info):
     kw = dict(kbdim=n, klev=k, jcs=1, jce=n, gas_in=gas, mdry=mass)
     yield "gas_columns", "gas", kw, {"all": {}, "columns_3_6": dict(jcs=3, jce=6)}
     yield "gas_klev1", "gas", dict(kw, klev=1, gas_in=gas[:, 9:10], mdry=mass[:, 9:10]), None
+    g = np.zeros((2, 3, 6))                                          # N2 < 0 or > 0 without mass: layer amounts of -0 and +0, also in the first
+    g[0, :, 1], g[0, :, 2], g[1, :, 1] = 0.75, 0.5, 0.25
+    yield "gas_signed_zero", "gas", dict(kbdim=2, klev=3, jcs=1, jce=2, gas_in=g, mdry=np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])), None
 
 
 def setup_cases(info):
@@ -332,6 +335,9 @@ def qv_update_cases(info):
     yield "qv_update", "qv_update", kw, {
         "all": {}, "levels_1_9": dict(iend=9), "levels_3_9": dict(istart=3, iend=9), "dt_10s": dict(dt_loc=10.0), "levels_none": dict(iend=0),
         "row_7_alone": dict(jcs=8, jce=8), "row_1_alone": dict(jcs=2, jce=2), "columns_3_6": dict(jcs=3, jce=6)}
+    q = np.array([[-0.0, -0.0, -0.0], [1.0e-6, -0.0, 0.0]])          # the clip decision at equality of zeros shows in the sign of the result
+    yield "qv_update_signed_zero", "qv_update", dict(kbdim=2, klev=3, jcs=1, jce=2, istart=1, iend=3, dt_loc=dt, ddt_qv=np.array([[-0.0, 0.0, -0.0]] * 2),
+                                                     airmass=np.ones((2, 3)), qv=q), None
 
 
 def cases(info):
