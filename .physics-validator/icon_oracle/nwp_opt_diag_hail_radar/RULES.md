@@ -154,7 +154,7 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, in the job's 
 | H16 | `MAX`/`MIN` of two reals: 11 sites | finite inputs | the operand order shows only for signed zeros and NaN |
 | H17 | `SQRT(SUM((d-mean)**2)/4)`, mean = sum/5 | five embryos | sums start at 0, embryo 1 first |
 | H18 | `icpl_aero_gscp == 1, 2, 3` for schemes 1 and 3, only `1, 2` for scheme 2 | configuration | otherwise the constant droplet number 200e6; scheme 2 with the switch at 3 ignores the aerosol, the other two do not (`dbz3d`: `icpl3` equals `icpl0` in g2 and `icpl1` in g1 and g3) |
-| H19 | `particle_meanmass`: `MIN(MAX(q/(n+1e-20), x_min), x_max)` | no `MAX(q,0)`, `MAX(n,0)` here, unlike the reflectivity | a negative quotient gives x_min; mass and number both negative give the same diameter as both positive; a number between -1e-20 and 0 still has a positive denominator (`meanmass`) |
+| H19 | `particle_meanmass`: `MIN(MAX(q/(n+1e-20), x_min), x_max)` | no `MAX(q,0)`, `MAX(n,0)` here, unlike the reflectivity | the sign of the quotient decides: negative or zero gives x_min. Mass and number both negative give a positive quotient, unless the number lies between -1e-20 and 0, where the denominator is still positive (`meanmass`) |
 
 ICON's own oddities, kept as they are: the energy flux multiplies by the mass of hail per kg of air and not per m3 (:6776-6781), so it lacks the factor rho that its
 unit W/m2 needs, while the number test of the largest hail diameter does use rho (:6656); the abort message of `compute_field_dmhail_2mom_surf` names the wrong routine;
@@ -209,6 +209,9 @@ Vote B, 2026-12-24, on details settled while the harness was written, asked toge
 | B4 | bank cloud ice without snow, labelled as not an ICON combination | agree | agree | agree | agree |
 | B5 | the r8k control marks all 104 plain literals of the particle table | agree | agree | agree | agree |
 
+UNASKED: none. The numbers in `fixtures.py` that vote A9 did not name one by one (seeds, the layer bounds 500-2500 m and 5-30 km beside ICON's 1000-2000 m, the heights of `echo_ties`,
+the namelist values of `t4x`) were in front of both reviewers in round 1; neither asked for a change.
+
 ## Review record of stage A
 
 Round 1, commit 8517f49afa (answers: `reviewA1_codex.out`, `reviewA1_glm.answer.txt` in the log directory). Both answered FIX.
@@ -232,6 +235,14 @@ Round 1, commit 8517f49afa (answers: `reviewA1_codex.out`, `reviewA1_glm.answer.
 | GLM 5: `nlev` is 5 for the hail statistics | true and harmless: that routine reads no level field |
 | GLM 6: `kstart_moist` 3 is not explained | any level is an ordinary setting of ICON (it follows from the height `htop_moist_proc`) |
 
+Round 2, commit bee9e03534 (`reviewA2_codex.out`, `reviewA2_glm.answer.txt`). GLM SHIP, codex FIX for one sentence of this file; nothing in the oracle or the bank.
+
+| finding | settled |
+|---|---|
+| codex 1: H19 said that two negative arguments give the diameter of the two positive ones; `meanmass` shows otherwise for a number between -1e-20 and 0 | fixed: H19 reworded |
+| codex 2: `slev` 0 in `meta.json` means "absent", not a level | fixed in HANDOFF |
+| GLM 1: the text at the head of `run_oracle.py` did not name one of the branches the coverage gate lets pass | fixed; the bank was written again because its manifest holds the hash of the script |
+
 ## HANDOFF
 
 Stage A is complete. Next: stage B, the hard-form JAX port.
@@ -245,7 +256,7 @@ Stage A is complete. Next: stage B, the hard-form JAX port.
   `exp`, `log`, `pow` and `sqrt` are the only library functions (`banked/libm_calls.txt`): the glibc hooks and XLA flags of the other ICON ports apply.
   Needs a vote: the module's place and name (candidate: `microphysics/icon_hail_radar_diagnostics.py`), public names for `_icon_2mom._meanmass` and `_diameter`, whether
   `kstart_moist` stays an argument, and what the reflectivity dispatcher returns above it (ICON leaves those cells undefined).
-- Bank conventions: columns first, level 0 = model top, level numbers in `meta.json` and `in_k850` are ICON's 1-based ones, missing echo top = -999.
+- Bank conventions: columns first, level 0 = model top, level numbers in `meta.json` (`kmoist`, `slev`) and `in_k850` are ICON's 1-based ones, `slev` 0 = the optional argument is absent, missing echo top = -999.
 
 OPEN FOR COORDINATOR
 1. The hail energy flux of ICON lacks the factor rho (see "ICON's own oddities"). The hard form keeps ICON's formula; whether a corrected default is wanted is not decided here.

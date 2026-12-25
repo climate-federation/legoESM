@@ -9,7 +9,7 @@ scripts/cluster/icon_physics/build_run_opt_diag_hail_radar_oracle.sbatch).
   compare DIR_A DIR_B [--sp]   bitwise comparison of all banked arrays; with --sp the outputs that differ must be exactly those
                                tagged sp in fixtures.py
   coverage SCHEME_JSON GCOV..  never-executed lines and untaken branches per routine; fails if a line never ran, or if a
-                               branch outside the argument prologue and the text of an abort message was not taken
+                               branch outside the argument prologue, the text of an abort message and the clean-up at END was not taken
 
 Every call is made twice: all columns in one block, and spread over blocks 2 to 4 of 5 with a start and an end index
 inside a block and NaN in every input cell outside the loop range.  Both must agree bitwise, and the cells outside
