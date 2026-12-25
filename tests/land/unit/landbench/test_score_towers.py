@@ -43,6 +43,8 @@ def test_daily_scores_known_answers():
     assert (r["anom_corr"], r["amp_ratio"], r["phase_days"]) == pytest.approx((1, 1, 0), abs=1e-9)
     r = st.daily_scores(o, 10 + 7.5 * np.cos(W - 1 - 20 * SHIFT) - anomaly, DAYS)
     assert (r["anom_corr"], r["amp_ratio"], r["phase_days"]) == pytest.approx((-1, 1.5, 20), abs=1e-6)  # late = positive
+    r = st.daily_scores(o, 10 + 5 * np.cos(W - 1 + 20 * SHIFT), DAYS)
+    assert (r["phase_days"], r["abs_phase_days"]) == pytest.approx((-20, 20), abs=1e-6)
     r = st.daily_scores(o, np.full(N, 10.0), DAYS)
     assert r["anom_corr"] == 0 and r["amp_ratio"] == pytest.approx(0, abs=1e-9) and "phase_days" not in r
     weak = st.daily_scores(0.4 * np.cos(W) + anomaly, o, DAYS)
@@ -84,6 +86,10 @@ def test_diurnal_rmse_and_season():
     summer = np.isin(DAYS.month, (6, 7, 8))[:, None]
     r = one({**{v: o for v in st.UNITS}}, {LE: o + 10 * summer})[LE]
     assert r["diurnal_rmse_JJA"] == pytest.approx(10) and r["diurnal_rmse_DJF"] == pytest.approx(0, abs=1e-9)
+    first = np.arange(N)[:, None] < 365  # hourly in 2015, half-hourly in 2016; the model is 10 too high in 2015 only
+    mixed = {v: np.where(first & (np.arange(48) % 2 == 1), np.nan, np.where(first, 7.0, o)) for v in st.UNITS}
+    r = {x["variable"]: x for x in st.score_window(mixed, {LE: np.where(first, 17.0, o)}, SUN, dt(30).copy(data=[60, 30]), DAYS)}[LE]
+    assert r["diurnal_rmse_JJA"] == pytest.approx(5)  # not sqrt(5^2 / 2): both half-hours carry the hourly year
     late = one({v: o for v in st.UNITS}, {LE: np.roll(o, 2, 1)})[LE]
     assert late["rmse"] == pytest.approx(0, abs=1e-9) and late["diurnal_rmse_MAM"] > 50  # only the cycle sees a one-hour shift
 

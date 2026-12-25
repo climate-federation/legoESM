@@ -11,8 +11,8 @@ Scores per site and variable (summary = median and 25-75 % range over sites):
           same measured steps (a daily submission is compared as it is).  NEE, GPP, RECO: mean over the measured daytime steps (night values are mostly filtered out).
           bias, rmse, nrmse = rmse / observed std; bias_closure = bias against LE or H divided by the site's
           (LE + H) / (Rnet - G), a sensitivity to the unclosed energy balance, not a score.
-  season  each series minus its own fit (mean + annual + semi-annual harmonics): anom_corr; amp_ratio and phase_days
-          (positive = model late) of the annual term, where the observed annual cycle stands out.  phase_days is empty for a
+  season  each series minus its own fit (mean + annual + semi-annual harmonics): anom_corr; amp_ratio, phase_days
+          (positive = model late) and abs_phase_days (to rank by) of the annual term, where the observed annual cycle stands out.  phase_days is empty for a
           model without an annual cycle: compare its site count with that of amp_ratio before comparing medians.
   diurnal RMSE between the mean diurnal cycles of a season over the half-hours with enough measurements (NEE and GPP: over
           daytime steps only, like their daily means).
@@ -117,6 +117,7 @@ def daily_scores(o, m, days) -> dict:
             r["amp_ratio"] = abs(zm) / abs(zo)
             if abs(zm) > FLAT * abs(zo):
                 r["phase_days"] = np.angle(zm / zo) * 365.25 / (2 * np.pi)
+                r["abs_phase_days"] = abs(r["phase_days"])  # signed shifts near half a year cancel in a median
     return r
 
 
@@ -164,7 +165,8 @@ def score_window(obs, mod, sw, dt, days) -> list[dict]:
         if v in ("LE_F_MDS", "H_F_MDS") and closure > 0:
             r["bias_closure"] = r["bias"] + r["obs_mean"] * (1 - 1 / closure)
         if half_hourly and v in DIURNAL:
-            r |= diurnal_scores(o, m, native & (sw > 0) if v in CARBON else native, days)
+            possible = native & (sw > 0) if v in CARBON else native  # hourly years fill both half-hours, or they would weigh on :00 only
+            r |= diurnal_scores(*(both_halves(z, native) for z in (o, m, possible)), days)
         rows.append(r)
     return rows
 
