@@ -350,8 +350,8 @@ def make(name, icon):
         f = thresholds(icon)
         s.update(dtime=22.5, wshear_heights=(1125.0, 3000.0, 11625.0), srh_heights=(750.0, 3000.0))      # 1125 and 11625 m: full levels
     elif name == "low_start":                                         # the first level used cuts through clouds, storms and inversions
-        f = random_state(icon, 44, 48, 16, 16000.0, wide=True)
-        s["kstart_moist"] = kstart(16000.0, 16, 2500.0)
+        f = random_state(icon, 44, 40, 40, 30000.0)
+        s["kstart_moist"] = kstart(30000.0, 40, 2000.0)
     elif name == "calm_wind":
         f = calm_wind(icon)
     else:
