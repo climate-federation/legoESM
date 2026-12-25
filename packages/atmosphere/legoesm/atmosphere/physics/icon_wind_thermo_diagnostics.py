@@ -562,7 +562,8 @@ def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: Ic
         p = _min(sw, fmin_gf10(p, limit), limit, p, limit)
         layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, p_below - p_above)
         if sw.diff:                                        # the same; in float32 a thin layer loses its digits in the difference of two logarithms
-            z = z_above + (z_below - z_above) * (jnp.log1p((p - p_above) / p_above) / jnp.log1p((p_below - p_above) / p_above))
+            inside = jnp.where(p > p_above, (p - p_above) / p_above, 0.0)                # layers below p have the weight 0
+            z = z_above + (z_below - z_above) * (jnp.log1p(inside) / jnp.log1p((p_below - p_above) / p_above))
         else:
             z = z_above + (z_below - z_above) / (log_below - log_above) * (_log(p) - log_above)
         t = t_above + (t_below - t_above) / (z_below - z_above) * (z - z_above)

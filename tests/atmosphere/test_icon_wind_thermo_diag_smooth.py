@@ -386,6 +386,12 @@ def test_small_weights_and_thin_layers_in_single_precision():
     np.testing.assert_allclose(value, wt.icon_lapse_rate(temp, pres, z, 7.0e4, 8.0e4, HARD), rtol=1e-5)
     assert all(np.isfinite(s).all() and np.abs(s).max() > 0.0 for s in slopes)
     np.testing.assert_allclose(wt.icon_lapse_rate(temp, pres, z, pres[1], 7.5e4), 9.0 / -1100.0, rtol=1e-5)            # in the thin layer itself
+    pres = f32([0.0005, 0.002, 65536.0, 75000.0, 85000.0, 92500.0])            # a pressure 1e8 times smaller than that of an unused layer
+    z = f32([60000.0, 50000.0, 3500.0, 2400.0, 1400.0, 700.0])
+    value, slopes = jax.value_and_grad(lambda *a: wt.icon_lapse_rate(*a, z, 0.001, 7.0e4), (0, 1))(temp, pres)
+    part = np.log(70000.0 / 65536.0) / np.log(75000.0 / 65536.0)
+    np.testing.assert_allclose(value, (255.5 - (265.0 + 10.0 * part)) / (55000.0 - (3500.0 - 1100.0 * part)), rtol=1e-5)
+    assert all(np.isfinite(s).all() for s in slopes)
 
 
 def test_slope_at_a_cover_of_zero():
