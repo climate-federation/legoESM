@@ -170,16 +170,47 @@ def test_plume_optical_depth_is_linear_through_zero(variant, table, bank):
         np.testing.assert_allclose(ratio, 1000.0 * whole.sum(axis=1) / (21.0 * np.log(21.0)), rtol=1e-12)
 
 
+@pytest.mark.parametrize("config", [DEFAULT, HARD], ids=["default", "hard"])
+@pytest.mark.parametrize("variant", ["nwp", "aes"])
+def test_background_passes_a_level_without_plumes(variant, config, bank, table):
+    """Optical depth, albedo and asymmetry of the background come out of a level above 15 km as they went in, with
+    the unit matrix as derivative, also at the ends of their ranges, where a guard on an input would halve or remove a
+    slope.  At albedo 0 the asymmetry is ICON's un-normalised first moment, asymmetry * albedo * depth."""
+    host = [jnp.asarray(bank["switch"][f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
+
+    def mixed(v):
+        background = [jnp.full((1, 16, 1), a) for a in v]
+        out = add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), *background, config=config)
+        return jnp.array([a[0, -1, 0] for a in out[:3]])
+    unit = np.eye(3)
+    for v, want, slope in (((0.2, 0.9, 0.0), (0.2, 0.9, 0.0), unit), ((0.2, 1.0, 1.0), (0.2, 1.0, 1.0), unit),
+                           ((0.2, 0.9, -1.0), (0.2, 0.9, -1.0), unit),
+                           ((0.2, 0.0, 0.5), (0.2, 0.0, 0.0), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.1, 0.0]])):
+        np.testing.assert_allclose(mixed(jnp.array(v)), want, rtol=1e-14)
+        for jacobian in (jax.jacfwd, jax.jacrev):
+            np.testing.assert_allclose(jacobian(mixed)(jnp.array(v)), slope, rtol=1e-12, atol=1e-12)
+
+
 def test_inventory_of_hard_operations():
-    """Every call of the port that can put a kink or a jump on model state, by name.  RULES.md ("Smooth default")
-    says for each why it is exact in the default or harmless; a new one has to be argued there and counted here."""
-    hard = ("abs", "ceil", "clip", "copysign", "fabs", "floor", "fmax", "fmax_gf10", "fmin", "fmin_gf10", "heaviside", "max",
-            "maximum", "min", "minimum", "nan_to_num", "relu", "round", "select", "sign", "where")
-    calls = (n.func for n in ast.walk(ast.parse(inspect.getsource(sp))) if isinstance(n, ast.Call))
+    """Every call of the port that is neither one of its own functions nor in the list of smooth or static ones, and the
+    number of comparisons.  RULES.md ("Smooth default") says why each is exact in the default or harmless; a new one
+    has to be argued there and counted here."""
+    smooth_or_static = {
+        "_cos", "_exp", "_log", "_pow", "_sin", "sqrt", "stable_div", "seqsum", "as_weight",                 # arithmetic
+        "arange", "asarray", "finfo", "moveaxis", "ones_like", "pad", "reshape",                             # arrays
+        "ValueError", "_asdict", "float", "fromkeys", "int", "items", "validate_smoothing_width"}            # static values
+    nodes = list(ast.walk(ast.parse(inspect.getsource(sp))))
+    own = {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    calls = [n.func for n in nodes if isinstance(n, ast.Call)]
     names = collections.Counter(getattr(f, "attr", getattr(f, "id", "")) for f in calls)
-    assert {n: names[n] for n in hard if names[n]} == {
+    assert {n: c for n, c in names.items() if n not in own | smooth_or_static} == {
         "floor": 3, "abs": 1, "copysign": 1, "where": 7,      # static dates; longitude wrap and widths (four of the where)
-        "fmax_gf10": 4, "fmin_gf10": 4}                       # clips under a ramp, hard limits, MIN(1, 700 nm / lambda)
+        "fmax_gf10": 4, "fmin_gf10": 4,                       # clips under a ramp, hard limits, MIN(1, 700 nm / lambda)
+        "if_": 2, "step_rel": 3, "max_rel": 2, "min_rel": 1}  # the switches themselves
+    # 7 on dates, the table or `f is None`, 1 on the plume index, 2 on longitude, 4 on a width; 3 on state: x <= 0,
+    # z >= oro, den > TINY
+    assert sum(isinstance(n, ast.Compare) for n in nodes) == 17
 
 
 def _probe(name, table, bank, config):

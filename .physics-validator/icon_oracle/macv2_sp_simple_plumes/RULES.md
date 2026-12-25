@@ -334,9 +334,9 @@ Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite fo
 
 Hard operations that remain in the smooth form and why they do no harm: the clip of `q` to [0, 1] is still evaluated,
 but the ramp and its slope are 0 where the clip acts; the masks `x <= 0` and `x > TINY` only protect the power and the
-division, and the blend weight and its slope are 0 on their other side. `test_inventory_of_hard_operations` counts the calls of the
-port that can put a kink or a jump on model state (`where` 7, `fmax_gf10` 4, `fmin_gf10` 4, `floor` 3, `abs` 1, `copysign` 1); a new
-one has to be argued here first. It goes by name: a comparison used as a factor does not show in it.
+division, and the blend weight and its slope are 0 on their other side. `test_inventory_of_hard_operations` lists the calls of the
+port that are neither its own functions nor known to be smooth or static (`where` 7, `fmax_gf10` 4, `fmin_gf10` 4, `floor` 3, `step_rel` 3,
+`if_` 2, `max_rel` 2, `min_rel` 1, `abs` 1, `copysign` 1) and counts the comparisons (17); a new one has to be argued here first.
 
 State independent, exact in both forms: longitude wrap and east/west widths (T9, T10), year and week index (T6, T7),
 `MIN(1, 700/lambda)` per band, the `year > 1850` test, the AES cache test.
@@ -427,13 +427,13 @@ Stage D (jobs in the throwaway tree):
 | | both interfaces leave out plumes of fill-value size | years without data |
 | | unchanged | none, 138 passed |
 | 11942421 (commit 5e82a2d7ac; smooth test file only, `threshold`, `linear`, `inventory`, `presence`, `limits`) | plume optical depth clipped at 0 in the wavelength kernel | optical depth linear through zero, both variants; inventory: 3 |
-| | the same written as a mask `aod * (aod > 0)` | @@M2 |
-| | plume column clipped at 0 in the droplet ratio | @@M3 |
-| | mixed optical depth clipped at 0 | @@M4 |
-| | mixed albedo cut to [0, 1] | @@M5 |
-| | layer thickness clipped at 0 | @@M6 |
+| | the same written as a mask `aod * (aod > 0)` | optical depth linear through zero, both variants: 2 (the inventory did not see it) |
+| | plume column clipped at 0 in the droplet ratio | optical depth linear through zero, inventory, limits: 4 |
+| | mixed optical depth clipped at 0 | optical-depth threshold, inventory: 5 |
+| | mixed albedo cut to [0, 1] | optical-depth threshold, inventory: 5 |
+| | layer thickness clipped at 0 | inventory: 1 |
 | | unchanged | none, 26 passed |
-| @@M588 (commit @@C588) | reference year of the droplet factor clamped into the table | @@K588 |
+| 11942517 (commit 38b2b56371) | reference year of the droplet factor clamped into the table | the nine stop cases (`nwp_cloud_num_local_1849`): 1 |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -820,7 +820,7 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
   `dcmip2012/gravity_wave_3_1.py`, which this branch does not touch.
 - Three tests of `tests/unit/test_param_collector.py` (`test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`) fail on this branch (job 11937552, `3 failed, 33 passed`). They come from the branch's old base
-  5aee8e3658 and are green once the branch is merged with main (throwaway merge of 77f14ee546 with main 73fadbb1b3, job 11940469: these, both test files of the
-  scheme and four rule checks, `490 passed`).
+  5aee8e3658 and are green once the branch is merged with main (throwaway merge of 23bfb48840 with main 20e33182ee, job 11942300: these, both test files of the
+  scheme and four rule checks, `527 passed`). `pytest --collect-only tests/atmosphere` ends without an error (job 11942518).
 - The last review round is on the last commit, so its result cannot stand in this file: `verdicts.txt` and the pull request have it.
 - Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-6 above.
