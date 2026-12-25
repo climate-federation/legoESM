@@ -51,6 +51,7 @@ MUTANTS = {
     "root_of_zero": (MODULE, "_TUNE_V_H * safe_sqrt_nan(u * u + v * v)", "_TUNE_V_H * jnp.sqrt(u * u + v * v)"),
     "spread_of_zero": (MODULE, "safe_sqrt_nan(_ordered_sum(deviation * deviation) / (n - 1))", "jnp.sqrt(_ordered_sum(deviation * deviation) / (n - 1))"),
     "no_slope_by_vapour": (MODULE, "max(kstart_moist, kstart)) + qv", "max(kstart_moist, kstart)) + jax.lax.stop_gradient(qv)"),
+    "no_slope_by_thickness": (MODULE, "(rho * q * dz)[", "(rho * q * jax.lax.stop_gradient(dz))["),
     "no_slope_by_condensate": (MODULE, "_add(0.0, *condensates)", "jax.lax.stop_gradient(_add(0.0, *condensates))"),
     "no_slope_by_rain": (MODULE, "_from_level(_add(qr, qs, qg, qh), kstart_moist)", "_from_level(_add(jax.lax.stop_gradient(qr), qs, qg, qh), kstart_moist)"),
     "no_slope_at_850_hPa": (MODULE, "_at(dbz3d_lin, k850)", "_at(jax.lax.stop_gradient(dbz3d_lin), k850)"),

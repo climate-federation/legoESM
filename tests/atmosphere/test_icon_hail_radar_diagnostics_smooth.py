@@ -101,11 +101,12 @@ def _outside_the_bands():
     rho, dz = jnp.array([[0.4, 0.5, 0.7, 0.9, 1.0, 1.1]]), jnp.array([[3000.0, 2500.0, 2000.0, 1500.0, 1000.0, 500.0]])
     q = [m * one for m in (8.0e-3, 1.0e-3, 2.0e-3, 3.0e-4, 5.0e-4, 7.0e-4, 9.0e-4)]           # vapour and six condensates
     air, vapour, moist = np.asarray(rho * dz), 1.0 * (k >= 1), 1.0 * (k >= 3)
+    water = vapour * q[0] + moist * sum(q[1:])
     echo, k850 = jnp.array([sg.STORM, sg.STORM[::-1]]), jnp.array([4, 1])
-    embryos = np.array([[10.0, 5.0, 3.0, 1.0, 0.0]])
+    embryos = np.array([[10.0, 5.0, 3.0, 1.0, 0.5]])
     out = {
-        "column water": (lambda rho, qv, *qx: hrd.icon_compute_field_twater(rho=rho, dz=dz, qv=qv, condensates=qx, kstart=1, kstart_moist=3),
-                         (rho, *q), (dz * (vapour * q[0] + moist * sum(q[1:])), air * vapour, *[air * moist] * 6)),
+        "column water": (lambda rho, dz, qv, *qx: hrd.icon_compute_field_twater(rho=rho, dz=dz, qv=qv, condensates=qx, kstart=1, kstart_moist=3),
+                         (rho, dz, *q), (dz * water, rho * water, air * vapour, *[air * moist] * 6)),
         "precipitating mass": (lambda qr, qs, qg, qh: hrd.icon_compute_field_q_sedim(qr=qr, qs=qs, qg=qg, qh=qh, kstart_moist=3),
                                q[:4], [[moist]] * 4),
         "reflectivity at 850 hPa": (lambda z: hrd.icon_compute_field_dbz850(z, k850), (echo,), (np.eye(6)[k850],)),
@@ -115,7 +116,7 @@ def _outside_the_bands():
     }
     for name, p in sg.cp.tables.PARTICLES.items():
         x = p["x_min"] * (p["x_max"] / p["x_min"]) ** np.array([[0.5, -0.2, 0.1, 0.5, 0.9, 1.2]])        # 1 and 5: beyond the limits
-        mass, number = 1.0e-3 * np.ones((1, 6)), 1.0e-3 / x
+        mass, number = 1.0e-3 * np.ones((1, 6)), 1.0e-3 / x             # ICON's 1e-20 beside the number rounds away
         slope = p["b_geo"] * p["a_geo"] * x ** p["b_geo"] * np.array([0.0, 0.0, 1.0, 1.0, 1.0, 0.0])
         out[f"diameter, {name}"] = (lambda q, n, p=p: hrd.icon_compute_field_dmean_2mom(p, q, n, 1), (mass, number), (slope / mass, -slope / number))
     return out
