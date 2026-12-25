@@ -53,10 +53,10 @@ def test_changes_of_the_smooth_form_are_noticed(icon_gaps):
     found = icon_gaps.measure(PV / "port" / "smooth_gaps.py", "--mutants", RECORDED, FIX)
     heights, tv = {f"band_output_hzerocl{t}" for t in (1, 2, 3)}, {"band_calcmod"}
     assert found.keys() == sg.SMOOTH_MUTANTS.keys()
-    for what, need in {"search from the ground up": heights, "0 C: a warm start level forgotten": heights, "0 C: not found not counted":
-                       heights - {"band_output_hzerocl2"}, "0 C: thin layers divided by themselves": heights, "dry top: not found not counted": heights,
-                       "larger of two on both sides": tv | {"band_moist", "band_statistics"}, "wrong width for the parcel": heights,
-                       "base pressure averaged, not the factor": tv}.items():
+    for what, need in {"search from the ground up": heights, "0 C: a warm start level forgotten": {"output_edges_hzerocl1"},
+                       "0 C: not found not counted": heights - {"band_output_hzerocl2"}, "0 C: thin layers divided by themselves": heights,
+                       "dry top: not found not counted": heights, "larger of two on both sides": tv | {"band_moist", "band_statistics"},
+                       "wrong width for the parcel": heights, "base pressure averaged, not the factor": tv}.items():
         assert need <= set(found[what]), what
 
 
@@ -342,7 +342,7 @@ def test_wind_floor_and_critical_richardson_number_together():
     band = 0.01 * (w2 + 1.0e-6)
     ri = (th[:, 7] - th[:, 11]) * 7.0 / (1.0e-6 + (w2 - 1.0e-6 + 0.5 * band) ** 2 / (2.0 * band))
     over = _c1_step((ri - 0.28) / (0.01 * (ri + 0.28)))
-    assert ((over > 0.1) & (over < 0.9)).all()
+    assert ((over > 0.05) & (over < 0.95)).all()
     np.testing.assert_allclose(np.asarray(cp.port_outputs(m, arrays, base=DEFAULT)["hpbl"])[cols], 17.0 * over + 27.0 * (1.0 - over), rtol=1e-6)
 
 

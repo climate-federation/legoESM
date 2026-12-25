@@ -7,8 +7,8 @@ height, running averages of fluxes, winds, gusts and turbulent kinetic energy. N
 Standalone kernels, nothing is wired.
 
 Oracle: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0.
-Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port (stage B) finished, bitwise on the bank.
-The smooth default (stage C) is not written, so nothing may be trained through the module yet.
+Status (2026-12-24): compiled oracle and fixtures (stage A), hard-form JAX port, bitwise on the bank (stage B), and the smooth differentiable default
+with its tests (stage C) are finished. Next: review by codex and GLM, pull request (stage D).
 
 Port: `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_diagnosis.py`, one function per quantity (vote R1). "Bitwise" below always means:
 fp64, on the CPU, with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` and glibc's `exp`, `log`, `cos` in place of JAX's.
@@ -73,8 +73,8 @@ job 11943181, columns as named):
 
 ## Fixtures (vote Q9)
 
-45 calls, inputs before (`in_*`) and outputs after (`out_*`) in `banked/fixtures/<name>.npz` under ICON's component names, configuration
-and scalars in `meta.json`; 1.9 MB. Arrays [column, level], level 0 = model top. All inputs are synthetic: seeded uniform draws and
+52 calls (45 of stage A, 7 of stage C), inputs before (`in_*`) and outputs after (`out_*`) in `banked/fixtures/<name>.npz` under ICON's component names,
+configuration and scalars in `meta.json`; 2.1 MB. Arrays [column, level], level 0 = model top. All inputs are synthetic: seeded uniform draws and
 designed cells, using only the C library's exp and pow, so they do not depend on the processor. Synthetic stress, not climate. An `in_` array without an
 `out_` array came back unchanged (asserted), so the port must leave it alone.
 
@@ -105,6 +105,9 @@ The designed columns (`*_edges*`) are not one consistent grid: each height array
   accumulation, turbulence and radiation switched independently, all optional fields on, starting step, first step (weight 1).
 - `chain_1_statistics` runs `nwp_statistics` with all three sub-calls on; `chain_2_output` runs `nwp_diag_for_output` on the state it leaves. The
   second call of `calc_moist_integrals` repeats the first one bitwise (asserted).
+- `band_*` (stage C, vote S11): `band_moist`, `band_calcmod`, `band_output_hzerocl1` to `3`, `band_gusts`, `band_statistics`. Four columns per switch of the port's smooth
+  default, placed inside the band of that switch and outside the bands of the others (0.2, 0.4, 0.6, 0.8 of a one-sided band; -0.35, -0.15, 0.15, 0.35 of a two-sided one);
+  `meta.json` names the switch of each column. They are in every bitwise comparison, but not in the census of MIN / MAX arms and not in the frozen sets of the mutants.
 - No NaN or Inf inputs: ICON defines no handling for them here.
 
 ## Translation rules (Fortran pattern, guard, JAX emission, evidence)
@@ -123,10 +126,10 @@ change the comparison fails in exactly the listed calls. "Fails if" is the known
 | D7 | `EXP((1 + c) / 2 * LOG(MAX(1e-7, c)))` (:1366, :1368) | left to right; glibc `exp`, `log` | same grouping, not `c ** ((1 + c) / 2)` | `moist_*` |
 | D8 | `COS(lat)` (:1312); `COS(0.5*pi/(p1 - p2)*(p - p2))` (:2151) | glibc `cos`; `((e - p) * cos) * cos`; the first factor of the second one is a compile-time constant | `_COS_FACTOR = 0.5 * pi / (p1 - p2)`; `math.pi` is ICON's `pi` | `moist_latdep`, `calcmod_edges` |
 | D9 | loop with `EXIT` over nominal heights :1144-1153 | heights decrease with the level index | `where(z < 3000, ...)`, `vct_a` may be traced | all `moist_*`; mutant "decorrelation slope". Fails if nominal heights are not monotonic |
-| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | a found height never equals the surface height: it lies between two full levels | uppermost pair with T < 0 C over T >= 0 C (`argmax`), "none" from `any` | `output_*`; mutant "0 C reached only above 0 C". Fails if `kstart_moist` is the lowest level: no pair is left, ICON returns the "none" value, the port raises (R12, R13) |
-| D11 | dry-convection parcel :1624-1641 | sequential upward; the column stops at the first level that fails; the parcel temperature is updated before the test and frozen afterwards | reverse `lax.scan` from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division) with (temperature, rising, top) | `output_*`; mutant "parcel rises at zero buoyancy" |
-| D12 | Richardson loop :1766-1787 | upward; a higher crossing overwrites; the start level resets to 0. The lowest level has Ri = 0, so a column that ends above 0.28 has a crossing | uppermost crossing by `argmax` | `output_*` with `hpbl`; mutant "critical Richardson number". Fails if `kstart_moist` is the lowest level: ICON leaves the old height, the port raises (R12, R13) |
-| D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | `argmax` on the reversed column | `calcmod_*`; mutant "cover of exactly 0.5" |
+| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | a found height never equals the surface height: it lies between two full levels | chain of weights "level below 0 C" down the column, one-hot at width 0: uppermost pair with T < 0 C over T >= 0 C; "none" is what is left (stage B: `argmax`) | `output_*`; mutant "0 C reached only above 0 C". Fails if `kstart_moist` is the lowest level: no pair is left, ICON returns the "none" value, the port raises (R12, R13) |
+| D11 | dry-convection parcel :1624-1641 | sequential upward; the column stops at the first level that fails; the parcel temperature is updated before the test and frozen afterwards | reverse `lax.scan` for the parcel temperature and the test of each level from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division), cumulative product of the tests from below; the temperature is not frozen where the parcel has stopped, nothing reads it there | `output_*`; mutant "parcel rises at zero buoyancy" |
+| D12 | Richardson loop :1766-1787 | upward; a higher crossing overwrites; the start level resets to 0. The lowest level has Ri = 0, so a column that ends above 0.28 has a crossing | cumulative product of "Ri > 0.28" from the start level down, times "not at the next level" | `output_*` with `hpbl`; mutant "critical Richardson number". Fails if `kstart_moist` is the lowest level: ICON leaves the old height, the port raises (R12, R13) |
+| D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | cumulative product of "cover < 0.5" from the ground up, times "cover >= 0.5" here; the reduction factor is formed for every possible base | `calcmod_*`; mutant "cover of exactly 0.5" |
 | D14 | `tracer(:, iadv_slev(jt):nlev)` | first level per tracer 1-based and static | slice from `first_level - 1` | `moist_*` (first levels 1, 6, 6) |
 | D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums start at +0 and run downward | same grouping; `0.0 + seqsum` | mutants "layer mass grouped from the right", "sums from the ground up" |
 | D16 | integer power `x**2` | gfortran lowers it to `x*x` | `x * x` | `gusts_*`, `output_*` |
@@ -146,15 +149,56 @@ What ICON's formulas do, stated so that nobody "repairs" it in the port:
 - `calc_filtered_gusts` hands the lowest-level wind to `nwp_dyn_gust` twice (:1045-1047), so the envelope term of that function is exactly 0 here.
 - `prev_v10mavg_reset`, `prev_gstkeavg_reset` are only read by these routines; the time loop sets them (`mo_nh_stepping.f90` :527, :531, :1712, :1715).
 
-## Switches the port has to smooth (RULE 5; for stage C, by vote)
+## The smooth default (RULE 5, stage C)
 
-On traced state: `calc_moist_integrals` the maxima and minima of :1326-1351 and :1365-1371; `calcmod` cover >= 0.5 and the level it selects
-(:2077, :2103-2116), step below 0.001, base pressure 200 and 600 hPa, depth cap; `nwp_diag_for_output` depth < 100 m, saturated or non-buoyant
-parcel, 3000 m cap, convective base cap, 0 C crossing and "none found", Ri > 0.28 and the level it selects; `calc_filtered_gusts` the limit
-(:1053-1054); `nwp_statistics` running extremes, freezing-rain condition, direct shortwave >= 0.
-Not on traced state, to be ported exactly: `lcalib_clcov`, `itype_hzerocl`, `lflux_avg`, `itune_gust_diag`, the interval tests on time, `k400`, `k800`
-(set from the reference pressure), `ktop_envel` and the mountain mask (static orography), sea / land masks, `z < 3000 m` (nominal heights), the surface height in
-`MIN(0, z_ifc)`. `mbas_con`, `mtop_con`, `locum` are integers and a flag from the convection scheme: inputs without gradient.
+Forms (votes S1 to S14). `w` is the width of the field named in the table; width 0 is ICON's hard form.
+
+- One-sided test: the C1 step `core.smooth.step_rel`. The exact tie keeps ICON's answer: a strict test (Ri > 0.28, buoyancy > 0, t < limit) is 0 at the threshold and rises on the true side; a
+  test with "or equal" (T >= 0 C, cover >= 0.5, t <= 0 C) is 1 at the threshold and falls on the false side.
+- MIN / MAX with a limit: `max_rel` / `min_rel`, C1 on both sides, band `w (|a| + |b|)`, never below MAX, never above MIN, off by a quarter of a per cent at the tie.
+- Larger of two model values: `old +` C1 positive part of `(new - old)`, band `w (|old| + |new|)`: between `old` and MAX, at most 4/27 of the band below MAX. With `max_rel` a running maximum fed
+  with a constant value would creep above it, and a cover could exceed 1 (vote S2). Extreme temperatures the same with a band in K.
+- Searches: the weights of the levels go through ICON's search; the possible answers have weights that sum to 1. For the 0 C level the state is "no crossing yet, last level below 0 C" and
+  "no crossing yet, last level not below". The tests compare each search with an enumeration of all outcomes of independent tests.
+- Two interpolations divide by the difference of neighbouring levels, which can be 0 or negative when both lie in a band: the difference `d` is replaced by `w/2 + d^2 / (2 w)` for `0 < d < w` and `w/2`
+  below (exact for `d >= w`, that is always outside the bands), so a height is extrapolated by at most two layers (vote S4). ICON's floor 0.001 of the cover step is applied afterwards.
+- Fallbacks (vote S5): where ICON's answer for "nothing found" is a height it takes part in the mean (surface, extrapolated 0 C level, dry top `MIN(0, surface height)`, boundary-layer height 0). The
+  flag -999 is never mixed with a height.
+
+| switch (ICON lines) | smooth form | width field | band columns | largest gap there |
+|---|---|---|---|---|
+| `MAX(gust10, gust)` :343, `MAX(tot_pr_max, rate)` :369, `MAX(kef_hail_max_s, flux)` :379 | larger of two | `positive_part_rel_width` | `gust10`, `tot_pr_max`, `kef_hail_max_s` | 0.043 m/s of 15; 2.9e-6 of 1e-3 kg/m2/s; 2.9e-3 of 1 |
+| `MAX(tilemax, tmax_2m)`, `MIN(tilemin, tmin_2m)` :471-472 | larger of two, band in K | `temperature_width_K` | `tmax_2m`, `tmin_2m` | 0.0144 K |
+| freezing rain :399-401: t_2m, t_g, t_s below 272.65 K; t_2m and t_g at most 273.15 K | steps; OR = 1 - (1-p)(1-q), AND = p q; the MIN(t_g, t_s) as two tests (vote S8) | `temperature_width_K` | `rain_t_2m`, `rain_t_g`, `rain_t_s`, `frost_t_2m`, `frost_t_g` | 0.188 of 0.21 kg/m2 in the step |
+| `MAX(0, net - diffuse + up)` :634, :675, :680, :848, :888, :893 | C1 positive part, band 1 % of the sum of the three | `positive_part_rel_width` | `direct`, `direct_os`, `direct_tan_os` | 0.23 W/m2 |
+| gust limit :1053: `MAX(0, (30 - ff)/15)`; `MIN(1, .)`; :1054 `MIN(gust, limit)` | positive part; `min_rel`; `min_rel` | `positive_part_rel_width`; `limiter_rel_width` twice | `ramp_zero`; `ramp_one`; `limit_min` | 0.029; 0.0062; 0.065 m/s |
+| gust formula :1045 | sister port `icon_nwp_util_phys` | widths of the nested `gust` config | its own bank; here `gusts_*` | 0.33 m/s (`gusts_3_t480`) |
+| overlap parameter :1330: `MIN(exp, ratio)`; `MAX(1e-7, clc)` | `min_rel`; `max_rel` | `limiter_rel_width` | `overlap_min`; `layer_floor` | 1.3e-4; 1.7e-11 |
+| `MAX(clc, cover above)` :1326, :1337, :1343, :1349 | larger of two | `positive_part_rel_width` | `layer_larger` | 1.0e-3 |
+| calibration :1366, :1368 `MIN(factor cover, power)`; `LOG(MAX(1e-7, cover))` | `min_rel`; `max_rel` | `limiter_rel_width` | `calib_low`, `calib_mid`; `sum_floor` | 2.6e-4, 3.3e-4; none (below) |
+| :1370 `MAX(1e-7, sum)`; :1371 `MIN(factor, root)`; `MAX(0.05, clct)` | `max_rel`; `min_rel`; `max_rel` | `limiter_rel_width` | `sum_floor`; `total_root`; `root_floor` | 1.8e-10; 8.9e-4; none (below) |
+| dry parcel :1634: buoyancy > 0; humidity below saturation | step in K; step over 1 % of the two humidities' sum | `temperature_width_K`; `comparison_rel_width` | `buoyancy_first`, `buoyancy`; `saturation` | 179 m, 179 m; 179 m (layer 200 m) |
+| 0 C crossing :1677 | step of `273.15 - T`, search, interpolation | `temperature_width_K` | `zero_nose`, `zero_node`, `zero_none`, `zero_flat`, `zero_thin` | 1198, 4.8, 44, 845, 246 m |
+| extrapolated 0 C level :1700 `MAX(0, .)` | C1 positive part, band 1 % of the two terms' sum | `positive_part_rel_width` | `extrapolated` | 3.0 m |
+| Ri > 0.28 :1778-1783; `MAX(1e-6, u2 + v2)` :1776 | step over 1 % of (Ri + 0.28); `max_rel` | `comparison_rel_width`; `limiter_rel_width` | `richardson`, `richardson_start`; `wind_floor` | 9.0, 15.2; 9.5 m (layer 10 m) |
+| cloud depth :2052 `MIN(1, .)` | `min_rel` | `limiter_rel_width` | `depth_cap` | 1.2e-3 |
+| cover >= 0.5 :2077, base :2103-2116, step floor 0.001 :2113 | step 0.49 to 0.5; search; interpolation; `max_rel` | `comparison_rel_width`; floor `limiter_rel_width` | `cover_alone`, `cover_low_deck`, `cover_deck_edge`, `cover_pair`; `step_floor` | 0.39, 0.21, 4.5e-4, 0.012; 0.016 (floor alone 3.6e-5) |
+| largest cover :2122 | larger of two | `positive_part_rel_width` | `column_larger` | 1.7e-3 |
+| reduction factor :2147-2151: 0 below 200 hPa, cosine, 1 from 600 hPa | C1 positive part of the cosine; the join at 600 hPa is C1 in ICON already | `positive_part_rel_width` | `taper` | 1.0e-3 |
+
+On the 45 other calls the gaps are of the same size except the top of dry convection: up to 1768 m in `output_hzerocl*` and 1590 m in `chain_2_output`. There the parcel is buoyant by 0.02 to 0.05 K at the
+first level and not above, over ground at 1.5 to 2.6 km, and ICON's value for "no dry convection" is 0 m above sea level: the mean lies far below the surface (column 14 of `output_hzerocl1`: ICON 2615 m, default 847 m, surface 2490 m).
+Vote S5 accepted this kind of value; the alternative is ICON's jump from 2615 m to 0 at the threshold, which RULE 5 excludes.
+
+Two floors decide nothing at ICON's settings (vote S10): `SQRT(1 / MAX(0.05, clct))` is at least 4.4 where the floor matters and the factor it limits at most 4 (`max_calibfac_clcl`; with a larger setting it can decide), and
+`LOG(MAX(1e-7, cover))` belongs to the arm of the MIN that is a thousand times larger there. They are smooth all the same; a test shows that they leave no gap, another differentiates the limiter itself there.
+
+Exact in the default form because they do not depend on traced state (vote S6): `lcalib_clcov`, `itype_hzerocl`, `lflux_avg`, `itune_gust_diag`, the interval tests and the floors on time, `k400`, `k800` (set from the reference
+pressure), `ktop_envel` and the mountain mask (static orography), sea / land masks, `z < 3000 m` (nominal heights), the surface height in `MIN(0, z_ifc)`, the caps of the dry top at 3000 m and at the convective base (heights), convective
+depth < 100 m and `hbas_con /= -500` (heights at integer level indices). `mbas_con`, `mtop_con`, `locum` are integers and a flag from the convection scheme: inputs without gradient.
+
+Invariants: covers in [0, 1] (to 4 rounding errors, as ICON's own sum); running extremes monotone, between the old value and ICON's; global = diffuse + direct shortwave at every width; -999 exactly where ICON writes it.
+None is broken by the smooth form.
 
 ## Evidence (stage A)
 

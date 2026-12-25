@@ -33,7 +33,8 @@ KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosph
 on the banked columns, which include columns built inside each band (switch by switch in RULES.md):
 
 * top of dry convection 1.8 km: where the parcel is buoyant by less than 0.1 K at the first level, "no dry convection" takes part in the
-  mean, and ICON writes 0 m above sea level for that on high ground: such a value can lie below the surface.  Within a layer 180 m;
+  mean, and ICON writes 0 m above sea level for that: over ground at 2490 m the default gives 847 m where ICON has 2615 m, or 0 if the
+  parcel is a little colder.  Do not read values below the surface as heights.  Elsewhere a part of one layer (180 m of 200);
 * 0 C level 1.2 km: a warm nose within 0.1 K below 0 C counts in part.  The flag -999 (``itype_hzerocl = 2``) is never mixed with a
   height: it stands exactly where ICON writes it, so the output still jumps there;
 * boundary-layer height 15 m (one layer of the designed grid);
@@ -110,23 +111,20 @@ __physics_contract__ = {
     ),
 }
 
-_TUNING = "ICON namelist tuning; tiers/bounds pending, as the other ICON ports"
-_INTERVAL = "averaging interval of an output field: convention, not a closure"
-_WIDTH = "RULE 5 smoothing width (numerics), not trainable"
 __param_spec__ = {
     "IconNwpDiagnosisConfig": {
         "scheme_key": "atm.icon.IconNwpDiagnosisConfig",
         "excluded": {
-            "max_calibfac_clcl": _TUNING,
-            "decorr_pole_m": _TUNING,
-            "decorr_equator_m": _TUNING,
-            "tune_gustlim_fac": _TUNING,
-            "ff10m_interval_s": _INTERVAL,
-            "gstke_interval_s": _INTERVAL,
-            "temperature_width_K": _WIDTH,
-            "comparison_rel_width": _WIDTH,
-            "limiter_rel_width": _WIDTH,
-            "positive_part_rel_width": _WIDTH,
+            "max_calibfac_clcl": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
+            "decorr_pole_m": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
+            "decorr_equator_m": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
+            "tune_gustlim_fac": "ICON namelist tuning; tiers/bounds pending, as the other ICON ports",
+            "ff10m_interval_s": "averaging interval of an output field: convention, not a closure",
+            "gstke_interval_s": "averaging interval of an output field: convention, not a closure",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
         },
         "params": {},
     },

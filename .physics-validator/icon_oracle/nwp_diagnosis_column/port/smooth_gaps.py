@@ -6,7 +6,8 @@
 First form: ``{call: {arm: {output: {column: gap}}}}``, |smooth - hard|, the largest over the levels, non-zero gaps only.  Arm "all" = every
 width at its default.  The calls band_* (columns inside the bands) also carry one arm per width field with the others at 0, and "gust"
 (only the widths of the nested gust config).
-Second form: one place of the smooth form is changed at a time (SMOOTH_MUTANTS); ``{mutant: [calls whose gaps leave the recorded table]}``.
+Second form: one place of the smooth form is changed at a time (SMOOTH_MUTANTS); ``{mutant: [calls whose gaps leave the recorded table]}``,
+of the calls band_* and output_edges_* (the only ones with a start level above 0 C).
 """
 import importlib.util
 import json
@@ -60,7 +61,7 @@ def moved(now, recorded):
     """Calls with an arm whose gaps are not the recorded ones, to the tolerance of the tests (1e-6 relative, 1e-12)."""
     flat = lambda t: {(a, k, c): v for a, out in t.items() for k, by in out.items() for c, v in by.items()}  # noqa: E731
     out = []
-    for name in recorded:
+    for name in now:
         a, b = flat(now[name]), flat(recorded[name])
         if any(not abs(a.get(k, 0.0) - b.get(k, 0.0)) <= 1e-12 + 1e-6 * abs(b.get(k, 0.0)) for k in a.keys() | b.keys()):
             out.append(name)
@@ -72,6 +73,7 @@ def main():
     bank = cp.load(fixdir)
     if opt:
         recorded, result = json.loads(pathlib.Path(opt[1]).read_text()), {}
+        bank = {k: v for k, v in bank.items() if k.startswith(("band_", "output_edges_"))}
         for what, (old, new) in SMOOTH_MUTANTS.items():
             if cp.SOURCE.count(old) != 1:
                 raise SystemExit(f"mutant '{what}': text occurs {cp.SOURCE.count(old)} times")
