@@ -146,14 +146,14 @@ Search before building (RULE 4), over `packages/*.py` and `src/*.py`: `git grep`
 `deep_mean_mf|deep_mean_tau` nothing; for `poisson` as a random draw only `turbulence/clubb_mf.py` (other algorithm, other generator). `MAX` of gfortran 10.2: `icon_switches.fmax_gf10`, used. The hooks `_exp`, `_log` for glibc's functions
 follow the other ICON ports.
 
-Result, job 11945223 on 24aad3d655, the last commit that changed the module (every width 0), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11945824 on 658d90e34a, the last commit that changed the module (every width 0), x64, glibc's exp and log, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `36 cases, 189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Every deep case runs twice: with the banked uniforms padded with NaN to 5120 (so an unread number that mattered would show), and with the 5120 numbers of the port's own
 generator for the banked seeds. Not compared: 9 cells outside `i_startidx..i_endidx`; `mfp` and `clnum` of 525 cells that are not deep (undefined in ICON, 0 in the port); two diagnostics of 26 cells, rule T16.
 
-As shipped (XLA's default flags, XLA's own exp and log), job 11945328 on 56df8f96f7: 133 of the 189 arrays are bitwise, among them the 60 generator arrays and the 3 Poisson arrays, and the closure differs in the last bits. Largest differences over the 13 deep cases (per output: job 11942976 in stage B, 12 cases): none in the
+As shipped (XLA's default flags, XLA's own exp and log), job 11945825 on 658d90e34a: 133 of the 189 arrays are bitwise, among them the 60 generator arrays and the 3 Poisson arrays, and the closure differs in the last bits. Largest differences over the 13 deep cases (per output: job 11942976 in stage B, 12 cases): none in the
 counts of births and deaths; 1.4e-17 kg/m2/s in the new flux (of 0.067); 1.04e-25 per m2 in the cloud number (of 6.0e-10, 1 of 11 cells of `deep_large`); 7.5e-9 kg/s in the mean flux per cloud (of 2e7); 1.9e-12 expected births (of 12000).
 
-Every rule with its evidence. "Seen by": a one-operation change of the port (`MUTANTS` in `compare_port.py`) that the bank catches; all 23 are caught (jobs 11945303 to 11945306 on 56df8f96f7; exit status 4 or 1), six of them are tests.
+Every rule with its evidence. "Seen by": a one-operation change of the port (`MUTANTS` in `compare_port.py`) that the bank catches; all 23 are caught (jobs 11945838 to 11945841 on 658d90e34a; exit status 4 or 1), six of them are tests.
 
 | rule | in the port | seen by | known failure conditions |
 |---|---|---|---|
@@ -194,8 +194,8 @@ S (`smoothstep_quintic`) centred on it, over w_n = `width` * min(P(n), P(n + 1))
 - averaged over u, whole number n gets exactly the weight P(n): the mean of the count is `mean` and the mean of its derivative is 1 (for mean > 0);
 - the variance is mean - 0.108 `width` * sum over n of min(P(n), P(n + 1)); 0.108 = integral of S (1 - S) over the step = 1/2 - integral of S^2 = 0.10823; the sum is about `mean` far below 1 and tends to 1 for large means;
 - the count never decreases with the mean.
-These are identities in real numbers. The uniform numbers are not: the largest one of ICON's generator is 1 - 4.7e-10, so for an expected count below 3.1e-10 every draw and its derivative are 0 (in float64 at best for one below about 7e-17). ICON's table for a mean above 300 begins at the first count
-with a probability of at least exp(-300); it has no step below it, so u = 0 (seed 0 gives nothing else) gives that count as in ICON, a whole number that jumps with the mean, with the derivative 0; the derivative leaves out the probability below the start, less than exp(-300).
+These are identities in real numbers. The uniform numbers are not: the largest one of ICON's generator is 1 - 4.7e-10, so for an expected count below 3.1e-10 every draw and its derivative are 0 (for one below 1e-16 whatever u is). The smooth count has no step at the two ends of ICON's table. The last count is the one behind which the probability falls below 1e-16; without this rule the largest u below 1 would give up to one cloud more than ICON. For a mean above 300 the table begins at the first count
+with a probability of at least exp(-300): u = 0 (seed 0 gives nothing else) gives that count as in ICON, a whole number that jumps with the mean, with the derivative 0; the derivative leaves out the probability below the start, less than exp(-300).
 The minimum is rounded where the two probabilities are equal (`min_rel`, relative width 0.01), which keeps it C1 and below both. The derivative is a custom rule on the table: at a fixed count i, d P(N < i)/d mean = -P(i - 1), d P(i)/d mean = P(i - 1) - P(i);
 the loops that find i are not differentiated. This count is public for the shallow scheme; with two arguments `icon_poisson` stays ICON's whole count.
 
@@ -218,14 +218,14 @@ Two simpler forms were measured and rejected (4000 cells, 0.1 expected clouds, b
 | S8: max(flux, 0) (:251, :259, :320) | hard | C1, exact from 0.01 mean clouds on, never above ICON | `positive_part_rel_width` 0.01 | 0.00147 mean clouds |
 | S9: max(number, 0) (:250, :314) | hard | deep cells: at whole numbers. Other cells: C1, exact from 0.01 clouds on | `count_width`; `positive_part_rel_width` | 0.00147 clouds |
 
-Gaps are in clouds per cell and in units of a mean cloud (2e7 kg/s, or 2e7 kg/s / area), per banked deep cell, each width alone and all together, in `tests/atmosphere/icon_stoch_deep_smooth_gaps.json` (`port/smooth_gaps.py`, job 11943725; the same bytes from job 11945224 on 24aad3d655).
+Gaps are in clouds per cell and in units of a mean cloud (2e7 kg/s, or 2e7 kg/s / area), per banked deep cell, each width alone and all together, in `tests/atmosphere/icon_stoch_deep_smooth_gaps.json` (`port/smooth_gaps.py`, job 11943725; the same bytes from job 11945826 on 658d90e34a).
 The largest numbers of clouds (3270 births, 524 deaths, 2738 clouds left) belong to cell 1 of `deep_few_deaths`, 1e13 m2 given with 0.45 clouds and a bulk flux for 24750: ICON takes 0.45 as its own ensemble and lets almost no cloud die, the default takes it as an empty cell with the weight 0.55, whose deaths balance the births; with them the cap takes away more births.
 ICON itself never leaves a part of a cloud.
 
 Not smooth at the default, by vote C5 or because it is no switch on state: (1) at a whole number of clouds the result is continuous, but its derivative with respect to the cloud number is the slope towards one of the two neighbours (which one: round-off of number * area). A C1 rounding would set it to 0 there or give up
 ICON's value at whole numbers. (2) `floor` and `ceil` act on counts and pick neighbours; their jumps have the weight 0. (3) The guards G1, G5 and "2^31 - 1 clouds or more in the cell" give NaN, and so does a cell less than one cloud below them, whose upper neighbour is beyond (vote E1) (a whole count has no upper neighbour). (4) Without a bulk flux the expected births are 0 and so is their derivative, in every draw. (5) The convection type and the seed are integers.
 
-What it does to the ensemble (`port/ensemble_statistics.py`; one draw: job 11944059; one step: job 11944060, both on 156eeb99d1; state fed back: jobs 11943840 to 11943843 on 16c5525e51, since when no value of the default changed (the gap table of job 11945224 on 24aad3d655 has the same bytes); bulk flux 0.02 kg/m2/s, dt 600 s, 4000 cells, steps 201 to 1000, the same random numbers for every arm). In units of the expected number of clouds (bulk flux * area / 2e7 kg/s) and of the bulk flux:
+What it does to the ensemble (`port/ensemble_statistics.py`; one draw: job 11945833; one step: job 11945832, both on 658d90e34a; state fed back: jobs 11945899 to 11945902 on 658d90e34a; bulk flux 0.02 kg/m2/s, dt 600 s, 4000 cells, steps 201 to 1000, the same random numbers for every arm). In units of the expected number of clouds (bulk flux * area / 2e7 kg/s) and of the bulk flux:
 
 | expected clouds (cell) | form | mean number | std of the number | mean flux | std of the flux |
 |---|---|---|---|---|---|
@@ -249,7 +249,7 @@ What it does to the ensemble (`port/ensemble_statistics.py`; one draw: job 11944
 One draw at an expected count of 3: derivative 0 in 22 % of the draws and rms 1.43 for `count_width` 1; 92 % and 4.5 for 0.1; 99 % and 14 for 0.01 (0.01 expected: 99 % and 12 for `count_width` 1). One step from 0, 1, 2, 4 and 25 clouds, averaged over 1000 x 1000 pairs of u(1), u(50): within 0.13 % of ICON's expected values, derivatives with
 respect to the bulk flux within 0.6 %, which is the error of that grid; ICON's own derivative is 0 in every draw.
 
-Through 40 steps with the state fed back (`port/ensemble_statistics.py path`, job 11945300 on 56df8f96f7; 4000 cells from no clouds, bulk flux 0.02 kg/m2/s, six sets of random numbers, +- one standard error), derivative of the ensemble mean with respect to the bulk flux:
+Through 40 steps with the state fed back (`port/ensemble_statistics.py path`, job 11945834 on 658d90e34a; 4000 cells from no clouds, bulk flux 0.02 kg/m2/s, six sets of random numbers, +- one standard error), derivative of the ensemble mean with respect to the bulk flux:
 
 | cell | form | d clouds / d bulk flux [m2 s/kg] | d flux / d bulk flux |
 |---|---|---|---|
@@ -258,41 +258,43 @@ Through 40 steps with the state fed back (`port/ensemble_statistics.py path`, jo
 | 50 km | default | 124.84 +- 0.58 | 1.0195 +- 0.0168 |
 | 50 km | ICON (slope between 0.01 and 0.03 kg/m2/s) | 123.09 +- 0.43 | 1.0117 +- 0.0056 |
 
-Tests on 56df8f96f7, after which only texts changed: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`: job 11945308 `75 passed`; with numpy's AVX-512 loops off job 11945307 `75 passed`. `pytest --collect-only tests/atmosphere`
-(job 11945302): `11994/12048 tests collected (54 deselected)`. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11945301, `1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`. It names two DCMIP files that this branch does not touch and comes from the branch's base 73fadbb1b3; main has corrected them since (02d0f971c6).
-On the tree that `git merge-tree` makes of origin/main c297279173 and this branch (no conflict; nothing was merged) the same checks and both test files of the scheme: job 11945330, `15833 passed, 4 skipped`.
+Tests on 658d90e34a, after which only texts changed: `tests/atmosphere/test_icon_stoch_deep_smooth.py` and, for the hard limit, `test_icon_stoch_deep_oracle.py`: job 11945827 `79 passed`; with numpy's AVX-512 loops off job 11945835 `79 passed`. `pytest --collect-only tests/atmosphere`
+(job 11945837): `11998/12052 tests collected (54 deselected)`, no error. Rule checks of brief section 4 and `tests/unit/test_param_collector.py`: job 11945831, `1 failed, 15697 passed, 4 skipped`; the one failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`. It names two DCMIP files that this branch does not touch and comes from the branch's base 73fadbb1b3; main has corrected them since (02d0f971c6).
+On the tree that `git merge-tree` makes of origin/main c297279173 and this branch (no conflict; nothing was merged) the same checks and both test files of the scheme: job 11945836, `15837 passed, 4 skipped`, no failure.
 
 | requirement | test |
 |---|---|
 | hard limit bitwise, on the band cells too | `test_hard_form_bitwise` |
 | recorded gap of every switch, cell by cell | `test_default_gap_per_cell_is_the_recorded_one`, `test_every_switch_has_a_recorded_gap` |
 | derivative through every switch | `test_check_grads`, `test_every_switch_carries_a_derivative` (it changes when that width is 0), `test_count_derivatives` (second order), `test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell` |
+| the two ends of the Poisson table | `test_first_count_of_the_table_has_no_step_below_it`, `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_slope_in_the_middle_of_the_first_step` |
 | what the count means | `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_parts_of_the_count_are_the_poisson_probabilities` |
 | between whole numbers | `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps` (eight calls of the hard form weighted by hand), `test_cap_sets_in_smoothly`, `test_whole_counts_through_the_smooth_code_are_icons` (more than 700 banked cells), `test_whole_number_of_clouds` |
 | derivatives finite for inputs from 0.1 down to 1e-307 | `test_derivatives_are_finite_down_to_the_smallest_numbers` |
 | undefined input | `test_undefined_input_gives_nan_in_its_cell_only`, `test_cap_beyond_4_byte_integers_gives_nan`, `test_more_clouds_than_an_int32_gives_nan`, `test_count_without_a_mean_and_its_limits` |
 
-One changed operation at a time in a private copy of 24aad3d655 (the module has not changed since), whole smooth test file (`mutsm_job.sh` in the log directory); all 17 are caught:
+One changed operation at a time in a private copy of 658d90e34a (the module has not changed since), whole smooth test file (`mutsm_job.sh` in the log directory); all 18 are caught:
 
 | change | failing tests |
 |---|---|
-| the steps of the count are not centred on ICON's jump | 12 of 57 (job 11945228): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count` |
-| width of a step from the upper probability, not from the smaller one | 11 of 57 (job 11945229): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_without_a_mean_and_its_limits`, `test_parts_of_the_count_are_the_poisson_probabilities` |
-| derivative rule: P(i) in place of P(i - 1) | 12 of 57 (job 11945230): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
-| derivative rule: d P(i) without its second term | 16 of 57 (job 11945231): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
-| both neighbours of the cloud number get the whole flux | 7 of 57 (job 11945232): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_every_switch_carries_a_derivative` |
-| both neighbours get the expected deaths of the lower one | 8 of 57 (job 11945244): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_whole_number_of_clouds` |
-| no cap | 7 of 57 (job 11945233): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_cap_sets_in_smoothly`, `test_cap_beyond_4_byte_integers_gives_nan` |
-| a negative number of deaths adds flux | 2 of 57 (job 11945234): `test_default_gap_per_cell_is_the_recorded_one` |
-| a negative number of births removes flux | 4 of 57 (job 11945235): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
-| the first dying cloud is skipped | 9 of 57 (job 11945236): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
-| the flux fades over 0.02 clouds | 1 of 57 (job 11945237): `test_default_gap_per_cell_is_the_recorded_one` |
-| parts below 0.1 clouds are not counted | 2 of 57 (job 11945241): `test_default_gap_per_cell_is_the_recorded_one` |
-| a whole count is averaged with its upper neighbour (weight 0) | 1 of 57 (job 11945238): `test_cap_beyond_4_byte_integers_gives_nan` |
-| no `stop_gradient` on u | 1 of 57 (job 11945239): `test_uniform_numbers_are_constants` |
-| no guard at 2^31 - 1 clouds | 1 of 57 (job 11945240): `test_more_clouds_than_an_int32_gives_nan` |
-| the step of the count divides by its width everywhere (the form before stage D) | 1 of 57 (job 11945242): `test_derivatives_are_finite_down_to_the_smallest_numbers` |
-| flux per cloud with a plain division (the form before stage D) | 1 of 57 (job 11945243): `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| the steps of the count are not centred on ICON's jump | 16 of 61 (job 11945842): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_slope_in_the_middle_of_the_first_step`, `test_parts_of_the_count_are_the_poisson_probabilities` |
+| width of a step from the upper probability, not from the smaller one | 14 of 61 (job 11945843): `test_default_gap_per_cell_is_the_recorded_one`, `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_without_a_mean_and_its_limits`, `test_first_count_of_the_table_has_no_step_below_it`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| derivative rule: P(i) in place of P(i - 1) | 13 of 61 (job 11945844): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_slope_in_the_middle_of_the_first_step`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
+| derivative rule: d P(i) without its second term | 16 of 61 (job 11945845): `test_average_count_and_average_derivative_are_those_of_a_poisson_count`, `test_count_derivatives`, `test_parts_of_the_count_are_the_poisson_probabilities`, `test_check_grads` |
+| both neighbours of the cloud number get the whole flux | 7 of 61 (job 11945846): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_every_switch_carries_a_derivative` |
+| no cap | 7 of 61 (job 11945847): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_cap_sets_in_smoothly`, `test_cap_beyond_4_byte_integers_gives_nan` |
+| a negative number of deaths adds flux | 2 of 61 (job 11945848): `test_default_gap_per_cell_is_the_recorded_one` |
+| a negative number of births removes flux | 4 of 61 (job 11945849): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
+| the first dying cloud is skipped | 9 of 61 (job 11945850): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons` |
+| the flux fades over 0.02 clouds | 1 of 61 (job 11945851): `test_default_gap_per_cell_is_the_recorded_one` |
+| a whole count is averaged with its upper neighbour (weight 0) | 1 of 61 (job 11945852): `test_cap_beyond_4_byte_integers_gives_nan` |
+| no `stop_gradient` on u | 1 of 61 (job 11945853): `test_uniform_numbers_are_constants` |
+| no guard at 2^31 - 1 clouds | 1 of 61 (job 11945854): `test_more_clouds_than_an_int32_gives_nan` |
+| parts below 0.1 clouds are not counted | 2 of 61 (job 11945855): `test_default_gap_per_cell_is_the_recorded_one` |
+| flux per cloud with a plain division (the form before stage D) | 1 of 61 (job 11945856): `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| a step below the first count of the table (the form before stage D) | 2 of 61 (job 11945857): `test_first_count_of_the_table_has_no_step_below_it` |
+| a step above the last count of the table (the form before stage D) | 2 of 61 (job 11945858): `test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table`, `test_derivatives_are_finite_down_to_the_smallest_numbers` |
+| both neighbours get the expected deaths of the lower one | 8 of 61 (job 11945859): `test_default_gap_per_cell_is_the_recorded_one`, `test_between_whole_numbers_the_step_is_the_mean_of_icons_steps`, `test_whole_counts_through_the_smooth_code_are_icons`, `test_whole_number_of_clouds` |
 
 ## UNCOVERED
 
@@ -437,6 +439,17 @@ Last vote, on c109bf50e2 (`voteF_codex.md`, `voteF_glm.md`; codex job 11944861: 
 | F4 guard G5: 1049545 to 1049554 births and as many deaths with 2048 numbers, undefined from 1049551 on; 1.6e6 and 3.319e6 + 0.5 births, 1.6e6 deaths, 5120 numbers | A | A | A | A |
 | F5 MINSTD seed 20261224, area 2^31 m2, the cells written out in the tests | A | A | A | A |
 
+Stage D (H1 to H6 are called G1 to G6 in the prompts; `reviewD1_codex.md` on d1e72d4be2 with H1 to H3 and `reviewD1_glm.md` with H1 to H4 on the code of 9454589eaa; codex job 11945390 `reviewD1_codex.out`; GLM `reviewD1_glm.answer.txt`; H4 of codex, H5 and H6: asked in the second round):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| H1 both divisions of the smooth form through `core.smooth.stable_div`, the one of the count only inside its band (alternative: document the NaN below 1e-154) | A | A | A | A; since H5 the count's step does not need it, see H6 |
+| H2 test of it: 10^-1 to 10^-307 in steps of 10^-3 for bulk flux, number and ensemble flux in six cells; count at u = 0, 0.3, 1 - 2^-53; forward and reverse; finite | A | A, and a known slope at a small mean, zeros at u = 0 and 0.3 | A | A with GLM's additions |
+| H3 settings no earlier vote names. Derivative test of the count: 97 uniforms from 0.02 to 0.98, "rising part" within 0.4 of the middle between two counts. "Whole number of clouds": within 1e-9 of an integer. `ensemble_statistics.py`: keys 3 and 5, 4000 cells, 1000 steps of 600 s, 200 of them spin-up, bulk flux 0.02 kg/m2/s, 626 uniforms, 1000 x 1000 pairs, counts below 80, 400000 uniforms for one draw; `path`: key 7, six sets of numbers, 40 steps, cells of 4e8 and 2.5e9 m2, ICON's slope between 0.01 and 0.03 kg/m2/s | A | A | A | A |
+| H4 no step below the first count of the table for a mean above 300 (alternative: keep the half step at u = 0 and correct its derivative); test at means 301, 500, 1000 and at a mean larger by 1e-7 | A | A | asked | asked |
+| H5 no step above the last count of the table (alternative: document up to one cloud more than ICON for the last 1e-15 of u); test: 200 means from 1e-3 to 1e4, u = 1 - k 2^-53 and k 2^-53, k = 1, 2, 4, 8, within 0.5 of ICON's count; slope of the first step at u = exp(-mean), means 1e-1 to 1e-9: 1.875 / mean to 1e-6 | A | asked | asked | asked |
+| H6 the step of the count divides plainly, as before stage D: after H5 a change of that line alone was seen by no test | A | asked | asked | asked |
+
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
 ## Review record
@@ -522,9 +535,24 @@ in job 11945136 `ORACLE_JOB_DONE`. Its own findings:
 
 | finding | what was done |
 |---|---|
-| BUG: the derivatives of the default were NaN for an expected number of births, or a number of clouds in the cell, above 0 but below 1e-154 (job 11945148): 1 / width^2 of a step of the count and 1 / clouds^2 overflow. The values were right | both divisions through `core.smooth.stable_div`, the one of the count only inside its band; test over 1e-1 to 1e-307; no value changed (gap table: same bytes) |
+| BUG: the derivatives of the default were NaN for an expected number of births, or a number of clouds in the cell, above 0 but below 1e-154 (job 11945148): 1 / width^2 of a step of the count and 1 / clouds^2 overflow. The values were right | the flux per cloud through `core.smooth.stable_div` (H1); the step of the count first the same way, then, with H5, by a plain division again, since its width is now 0 or above width * exp(-301); test over 1e-1 to 1e-307; the gap table keeps its bytes |
 | NIT: the docstring left out the largest recorded gaps, the switch table those of the births (3270) | added |
-| check: 3000 random cells, 85 % of them deep (areas 3e8 to 1e11 m2, dt 30 to 1000 s), derivatives of the 11 outputs with respect to 7 inputs against central differences | all 231000 entries J: the best of the difference quotients with steps 1e-5, 1e-6, 1e-7 is within 1e-3 (abs(J) + 1e-3 (1 + abs(output))) of J, outputs in clouds and mean clouds; forward against reverse 3e-13 (job 11945226, `probeD2.py` in the log directory) |
+| check: 3000 random cells, 85 % of them deep (areas 3e8 to 1e11 m2, dt 30 to 1000 s), derivatives of the 11 outputs with respect to 7 inputs against central differences | all 231000 entries J: the best of the difference quotients with steps 1e-5, 1e-6, 1e-7 is within 1e-3 (abs(J) + 1e-3 (1 + abs(output))) of J, outputs in clouds and mean clouds; forward against reverse 3e-13 (job 11945226, `probeD2.py` in the log directory; the same on 658d90e34a, job 11945829) |
+
+First round, codex on d1e72d4be2 (job 11945390): FIX; GLM on the code of 9454589eaa: SHIP.
+
+| finding | by | what was done |
+|---|---|---|
+| BUG: at u = 0 with a mean above 300 the smooth count is half a cloud below the first count of the table, and its derivative (1.875 at mean 301) is not that of its value | codex | no step below the first count (H4), test |
+| RISK: mean and mean derivative are not exact for uniform numbers of finite resolution; at a mean of 1e-17 every draw is 0 | codex | said with the numbers, docstring and "The smooth default" |
+| RISK: "1e-3 relative" was not what the check in random cells measures | codex | the measure is written out |
+| NIT: stage D done and next at once | codex | status line |
+| RISK: a test that asks only for finite derivatives passes with slopes cut to 0 | GLM | `test_slope_in_the_middle_of_the_first_step`; zeros at u = 0 and 0.3 |
+| RISK: the slope of `path` is compared with a secant; a tolerance would have to be loose | GLM | there is none: `path` prints numbers for the table above, no test uses it |
+| RISK: ICON's hard test for a flux of exactly 0 (:124) is evaluated at the default for cells below 0.9 clouds, so the expected deaths jump there | GLM | refuted: the default evaluates it at whole numbers m of clouds with the flux m * (flux per cloud), so it is true for m = 0 and false for m >= 1 whatever the flux is. Job 11945830: the expected deaths are the same for ensemble fluxes of -1e-12, -1e-300, 0, 1e-300 and 1e-12 kg/m2/s with 0 to 2.5 clouds. Comment added |
+| NIT: comment of `comparison_rel_width` | GLM | rewritten |
+| NIT: `fmax_gf10(0.0, x)` turns the arguments of `MAX(x, 0)` round without saying why | GLM | refuted: T14, `banked/minmax_sites.txt`, mutant `max_zero_sign`; the comment now names the form |
+| NIT: for u above the last limit of the table (about the last 1e-15 below 1) the smooth count is up to one cloud above ICON's | GLM | no step above the last count (H5), test |
 
 ## HANDOFF
 
@@ -532,9 +560,9 @@ Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `
 (`push.sh` commits, pushes and moves the job tree; `cmp.sh` the comparison; `tst.sh` the tests; `mut.sh` all mutants of the hard form; `mutsm.sh` those of the smooth form; `gap.sh` the gap table; `stat.sh` the ensemble statistics; `rules.sh` the rule checks; `oracle.sh` the oracle job; `bank.sh` a new bank)
 in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11945223 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
+Stage A: oracle job 11943411 on f0ec189f2b ends with `ORACLE_JOB_DONE`. Stage B: comparison job 11945824 `189 arrays compared, 189 BITWISE, 0 differ, 0 wrong`. Stage C: jobs in "The smooth default".
 
-Next, stage D: the review by codex and GLM and the pull request. Last answers of stage C: under "Votes".
+Stage D: rounds and findings in "Review record", votes H1 to H6; it ends with the pull request of this branch. Next, stage E: the independent audit.
 1. The module is in `convection/icon_stoch_deep.py`; what is new since stage B: `_smooth_count`, `_count_and_table` with its derivative rule, `_capped` and `_clouds_in_order` (moved out of the scheme unchanged), `_between_whole_counts`, and the second arm of `icon_deep_stoch_sde`.
 2. The shallow scheme (`nwp_stoch_shallow_sde`) must merge after this one. It calls `icon_poisson(mean, u)` for ICON's whole counts; its smooth default should take the third argument and the same reading of parts of clouds (`_between_whole_counts` is private here: make it public if it is to be shared).
 3. Cost: in the default the step is evaluated for two numbers of clouds and four pairs of counts, on one cumulative sum over the numbers of `u` per cell; the hard form scans over them.

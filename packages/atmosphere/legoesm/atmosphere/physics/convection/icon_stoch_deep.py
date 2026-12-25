@@ -36,7 +36,7 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 differences on the banked cells (tests/atmosphere/icon_stoch_deep_smooth_gaps.json):
 
 * ``count_width`` = 1. One draw: births and deaths up to 0.5 clouds from ICON's, the cloud number
-  up to 0.93, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
+  up to 0.933, the flux up to 2.8 times that of a mean cloud; above the cap 1.4 clouds. The variance
   of a count is lower, by 11 % for expected counts far below 1 and by 0.1 % at 100. With the state
   fed back (0.1, 0.4, 1 and 2.5 expected clouds per cell at a bulk flux of 0.02 kg/m2/s, 4000
   cells, steps 201 to 1000 of 600 s) the mean cloud number and the mean flux are within 0.6 % of
@@ -184,7 +184,9 @@ class IconStochDeepConfig(NamedTuple):
     # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
     count_width: float = 1.0               # step of a Poisson count from n to n + 1, as a part of
     #                                        the smaller of P(n), P(n + 1); at most 1
-    comparison_rel_width: float = 0.01     # no cloud left, 0.1 clouds: C1 step over width clouds
+    comparison_rel_width: float = 0.01     # flux removed where no cloud is left: C1 step from 0 to
+    #                                        width clouds; with whole counts from ICON's 0.9 on, and
+    #                                        for its cut below 0.1 diagnosed clouds
     limiter_rel_width: float = 0.01        # floor of the clouds in the mean flux per cloud: C1 band
     #                                        width*(|a| + |b|)
     positive_part_rel_width: float = 0.01  # number, flux >= 0: C1 band of width clouds, width*(mean
@@ -279,12 +281,14 @@ def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
 
 
 def _poisson_one(mean, u):
-    """One draw: count n, P(N < n), P(N = n).  ICON builds the table of the distribution function
-    and bisects it; it never decreases, so walking up to the first element above ``u`` gives the
-    same count."""
-    i, log_p = jax.lax.while_loop(                                 # T4, T5: 0 steps for mean <= 300
+    """One draw: count n, P(N < n), P(N = n), and for the derivative the first count of ICON's table
+    and the probability of the one below it, which P(N < n) leaves out.  ICON builds the table of
+    the distribution function and bisects it; it never decreases, so walking up to the first element
+    above ``u`` gives the same count."""
+    first, log_p = jax.lax.while_loop(                             # T4, T5: 0 steps for mean <= 300
         lambda c: c[1] < _LOG_P_START,
         lambda c: (c[0] + 1.0, _log(mean / (c[0] + 1.0)) + c[1]), (0.0, -mean))
+    p_first = _exp(log_p)
 
     def step(c):
         i, p, limit, _ = c
@@ -293,14 +297,13 @@ def _poisson_one(mean, u):
         here, up = (i, p, limit), (i + 1.0, p_next, limit_next)
         return (*(jnp.where(stop, a, b) for a, b in zip(here, up, strict=True)), stop)
 
-    i, p, limit, _ = jax.lax.while_loop(lambda c: ~c[3], step, (i, _exp(log_p), 0.0, False))
-    return i, limit, p
+    i, p, limit, _ = jax.lax.while_loop(lambda c: ~c[3], step, (first, p_first, 0.0, False))
+    return i, limit, p, first, _p_below(mean, first, p_first)
 
 
-def _p_below(mean, i, limit, p):
-    """P(N = i - 1) from p = P(N = i); 0 at the first count of the table (limit = 0), below which
-    ICON has none.  For a mean above 300 that leaves out a probability below exp(-300)."""
-    return jnp.where(limit > 0.0, p * i / jnp.where(limit > 0.0, mean, 1.0), 0.0)
+def _p_below(mean, i, p):
+    """P(N = i - 1) from p = P(N = i)."""
+    return jnp.where(i > 0.0, p * i / jnp.where(i > 0.0, mean, 1.0), 0.0)
 
 
 @jax.custom_jvp
@@ -310,27 +313,30 @@ def _count_and_table(mean, u):
 
 @_count_and_table.defjvp
 def _count_and_table_jvp(primals, tangents):
-    """At a fixed count i: d P(N < i) / d mean = -P(i - 1), d P(i) / d mean = P(i - 1) - P(i)."""
-    i, limit, p = _count_and_table(*primals)
-    below = _p_below(primals[0], i, limit, p)
-    d_mean = tangents[0]
-    return (i, limit, p), (jnp.zeros_like(i), -below * d_mean, (below - p) * d_mean)
+    """At a fixed count i: d P(i) / d mean = P(i - 1) - P(i); the sum of P from the first count of
+    the table to i - 1 has the derivative P(first - 1) - P(i - 1)."""
+    mean, d_mean = primals[0], tangents[0]
+    i, limit, p, first, cut = _count_and_table(*primals)
+    below, below_cut = _p_below(mean, i, p), _p_below(mean, first - 1.0, cut)
+    slopes = 0.0 * i, cut - below, below - p, 0.0 * i, below_cut - cut
+    return (i, limit, p, first, cut), tuple(x * d_mean for x in slopes)
 
 
 def _smooth_count(mean, u, width):
     """The staircase of ICON's count over ``u`` with C2 steps of the width ``w = width * min(P(n),
     P(n + 1))``, each centred on the jump from n to n + 1: neighbours do not overlap, and what a
-    step adds below the jump it takes away above it."""
-    i, limit, p = _count_and_table(mean, u)
+    step adds below the jump it takes away above it.  No step at the two ends of ICON's table."""
+    i, limit, p, _, _ = _count_and_table(mean, u)
 
     def step(x, p_a, p_b):                                         # 0 to 1 for x = -w/2 to w/2
-        w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)
-        inside = jnp.abs(x) < 0.5 * w       # divide only here: x / w overflows for w = 1e-310
-        t = stable_div(x, jnp.where(inside, w, 1.0)) + 0.5
-        return jnp.where(inside, smoothstep_quintic(t), jnp.where((w > 0.0) & (x > 0.0), 1.0, 0.0))
+        w = width * min_rel(p_a, p_b, _STEP_MIN_REL_WIDTH)         # 0, or above width * exp(-301)
+        t = stable_div(x, jnp.where(w > 0.0, w, 1.0)) + 0.5
+        return jnp.where(w > 0.0, smoothstep_quintic(t), 0.0)
 
-    up = step(u - (limit + p), p, p * mean / (i + 1.0))
-    return i + up - step(limit - u, _p_below(mean, i, limit, p), p)
+    p_next = p * mean / (i + 1.0)
+    p_next = jnp.where((p_next < p) & (p_next < _P_END), 0.0, p_next)     # T6: i is the last count
+    up = step(u - (limit + p), p, p_next)
+    return i + up - step(limit - u, jnp.where(limit > 0.0, _p_below(mean, i, p), 0.0), p)
 
 
 def icon_poisson(mean, u, width: float = 0.0):
@@ -341,8 +347,9 @@ def icon_poisson(mean, u, width: float = 0.0):
     ``mean`` and its derivative is 1 for every width; the variance is lower than ``mean``, by
     0.108 ``width`` times the sum of min(P(n), P(n + 1)) over n, a sum below min(``mean``, 1).  That
     is so in real numbers: with ICON's generator, whose largest number is 1 - 4.7e-10, every draw
-    and its derivative are 0 for a mean below 3.1e-10.  ``u = 0`` with a mean above 300 gives ICON's
-    count, the start of its table, with the derivative 0.
+    and its derivative are 0 for a mean below 3.1e-10 (any ``u``: below 1e-16, where ICON's table
+    ends at 0).  ``u = 0`` with a mean above 300 gives ICON's count, the start of its table, with
+    the derivative 0.
 
     NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above
     2**31/20 - 1 = 1.0737e8 (G1).  ``u`` is constant for the gradient."""
@@ -453,14 +460,14 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     def dying(number, flux):
         """Expected deaths and mean flux per cloud (:122-146; T8, T10); without clouds those of the
         ensemble the bulk flux would have."""
-        empty = (number < eps) & (flux == 0.0)
+        empty = (number < eps) & (flux == 0.0)       # default: m = 0, whatever the flux is
         n_ens, f_ens = jnp.where(empty, mfb / mean_mf, number), jnp.where(empty, mfb, flux)
         mean_m = f_ens * area / sw.max(n_ens * area, _CLOUDS_MIN)
         return tuple(jnp.where(deep, x, 0.0) for x in (n_ens * area / tau * dt, mean_m))
 
     def clipped(number, flux, none):
         """The clips and the removal of the flux where no cloud is left (:250-260, :314-321; T14);
-        gfortran's MAX(x, 0) keeps -0.0."""
+        gfortran's MAX(x, 0) is 0 > x ? 0 : x and keeps -0.0."""
         number = sw.pos(fmax_gf10(0.0, number), number, rdxy)
         some = sw.gt("comparison_rel_width", ~(number <= none), number - none, rdxy)
         return number, if_(some, sw.pos(fmax_gf10(0.0, flux), flux, one_flux), 0.0)

@@ -131,6 +131,35 @@ def test_first_count_of_the_table_has_no_step_below_it(diff):
     np.testing.assert_array_equal(jax.vmap(diff(lambda m: sd.icon_poisson(m, 0.0, 1.0)))(mean), 0.0)
 
 
+def test_derivatives_at_the_first_counts_of_a_table_that_starts_above_zero():
+    """Mean 301: the table starts at 1 cloud, P(1) = 6e-129.  u on either side of the jump from 1 to 2 (0.75 and 1.2 P(1)) and
+    in the step from 2 to 3 (100 P(1)): first and second derivative, with the P(0) that the table leaves out."""
+    u = 301.0 * np.exp(-301.0) * np.array([0.75, 1.2, 100.0])
+
+    def f(mean):
+        return sd.icon_poisson(mean, u, 1.0)
+
+    np.testing.assert_array_equal(sd.icon_poisson(301.0, u), [1.0, 2.0, 2.0])
+    assert (np.abs(jax.jacfwd(f)(301.0)) > 0.1).all()
+    check_grads(f, (301.0,), order=2, modes=("fwd", "rev"), eps=1e-4)
+
+
+def test_count_is_within_half_a_cloud_of_icons_at_the_ends_of_the_table():
+    """The largest uniform numbers below 1 lie above the last limit of ICON's table for many means: no step there either."""
+    mean = jnp.logspace(-3.0, 4.0, 200)
+    u = 1.0 - 2.0 ** -53 * jnp.array([1.0, 2.0, 4.0, 8.0])
+    u = jnp.concatenate([u, 1.0 - u])[:, None]
+    assert float(jnp.abs(sd.icon_poisson(mean, u, 1.0) - sd.icon_poisson(mean, u)).max()) <= 0.5
+
+
+def test_slope_in_the_middle_of_the_first_step():
+    """u = P(N = 0) = exp(-mean): half a cloud, and d count / d mean = S'(1/2) P(0) / P(1) = 1.875 / mean, however small the mean."""
+    mean = 10.0 ** -jnp.arange(1.0, 10.0)
+    count, slope = jax.vmap(lambda m, x: jax.value_and_grad(lambda m: sd.icon_poisson(m, x, 1.0))(m))(mean, jnp.exp(-mean))
+    np.testing.assert_allclose(count, 0.5, rtol=1e-6)                       # one bit of exp(-mean) is 1e-7 of the step at 1e-9
+    np.testing.assert_allclose(slope * mean, 1.875, rtol=1e-6)
+
+
 @pytest.mark.parametrize("mean", [0.5, 7.0, 310.0])
 def test_count_derivatives(mean):
     """First and second derivative of the custom rule, for the first three uniform numbers on either side of ICON's jumps that
@@ -351,13 +380,13 @@ def test_default_gradient_is_finite_and_jit_equals_eager_in_every_banked_cell():
 
 
 def test_derivatives_are_finite_down_to_the_smallest_numbers():
-    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / width^2 of a step
-    and 1 / clouds^2 overflow below 1e-154."""
+    """A bulk flux, a number of clouds or an ensemble flux as a smooth switch of a host leaves them: 10^-1 to 10^-307.  1 / clouds^2 overflows
+    below 1e-154, and so would 1 / width^2 of a step above the last count of the table."""
     tiny = 10.0 ** -jnp.arange(1.0, 308.0, 3.0)
     ones = jnp.ones_like(tiny)
     for diff in (jax.jacfwd, jax.jacrev):
         count = jax.vmap(diff(lambda m: sd.icon_poisson(m, jnp.array([0.0, 0.3, 1.0 - 2.0 ** -53]), 1.0)))(tiny)
-        assert np.isfinite(count).all()
+        assert np.isfinite(count).all() and (count[:, :2] == 0.0).all()
         slopes = jax.jit(jax.vmap(diff(lambda x: jnp.stack(sd.icon_deep_stoch_sde(x[0], 1, AREA, x[1] / AREA, x[2], U, 600.0)))))
         for cell in ((tiny, 0.0, 0.0), (tiny, 3.4, ONE), (5.0 * ONE, tiny, ONE), (5.0 * ONE, tiny, tiny * ONE), (0.0, 3.4, tiny), (tiny, tiny, tiny)):
             assert np.isfinite(slopes(jnp.stack([x * ones for x in cell], axis=1))).all()
