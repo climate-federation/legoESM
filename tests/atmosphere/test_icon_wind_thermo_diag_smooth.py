@@ -209,8 +209,10 @@ def test_gradient_through_every_switch(switch):
         value = f(u0)[name][cols]
         assert (np.abs(np.asarray(value)).max(axis=tuple(range(1, value.ndim))) > 0.0).all()
         unit = jnp.where(value == 0.0, 1.0, value)
+        # the columns also sit on ICON's other limits (total ice = grid-scale ice), where a C1 function has no second derivative: the
+        # finite difference is off by about 1e-6 at a step of 1e-8, and by round-off as much
         check_grads(lambda u, f=f, name=name, unit=unit, cols=cols: f(u)[name][cols] / unit, (u0,), order=1, modes=("fwd", "rev"),
-                    eps=1e-7, atol=1e-6, rtol=1e-4)
+                    eps=1e-8, atol=1e-5, rtol=1e-4)
         for i in cols:
             slope, without = (_relative_slope("smooth_bands", name, i, **{**sg.DEFAULT, field: width})
                               for width in (sg.DEFAULT[field], 0.0))
