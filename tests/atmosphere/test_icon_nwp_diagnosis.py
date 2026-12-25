@@ -20,7 +20,7 @@ from legoesm.atmosphere.physics import icon_nwp_diagnosis as nd  # noqa: E402
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_diagnosis_column"
 FIX = PV / "banked" / "fixtures"
-N_CALLS, N_ARRAYS = 52, 660
+N_CALLS, N_ARRAYS = 52, 613
 
 
 def _load(relpath):

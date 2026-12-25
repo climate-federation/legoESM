@@ -224,7 +224,7 @@ MUTANTS = {     # what: (text in the port, its replacement, the calls that must 
         "_CALIBFAC_MID_LAND = 1.5,", f"_CALIBFAC_MID_LAND = {_up(1.5)},", "moist_base moist_latdep moist_edges moist_edges_lowtop moist_nest"),
     "convection exactly 100 m deep dropped": ("h_top - h_bas < _MIN_DEPTH", "h_top - h_bas <= _MIN_DEPTH", _EDGES),
     "parcel rises at zero buoyancy": ("tgt(buoyancy > 0.0,", "tgt(buoyancy >= 0.0,", _EDGES),
-    "0 C reached only above 0 C": ("tgt(t < _TMELT,", "tgt(t <= _TMELT,", _EDGES),
+    "0 C reached only above 0 C": ("subzero = t < _TMELT", "subzero = t <= _TMELT", _EDGES),
     "surface drag one ulp up": ("return pres_sfc * grad_topo", "return pres_sfc * grad_topo * (1.0 + 2.0**-52)", _OUTPUT),
     "critical Richardson number one ulp up": ("_RI_CRIT = 0.28", f"_RI_CRIT = {_up(0.28)}", _EDGES),
     "cloud depth times 1 / 700 hPa": (

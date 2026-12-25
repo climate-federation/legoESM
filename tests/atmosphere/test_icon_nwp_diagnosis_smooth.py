@@ -226,6 +226,39 @@ def test_single_precision_stays_single_at_the_default(call):
     assert {k: v.dtype for k, v in out.items()} == dict.fromkeys(out, jnp.float32)
 
 
+@pytest.mark.parametrize("call, switch", [*SWITCHES, *COUPLED], ids=["-".join(k) for k in [*SWITCHES, *COUPLED]])
+def test_no_kink_across_the_band(call, switch):
+    """The derivative along a path that enters and leaves the band has no jump: its largest change between neighbouring points falls
+    with their distance."""
+    output, inp, idx, step = ({**SWITCHES, **{k: v[1:] for k, v in COUPLED.items()}}[call, switch])[1:]
+    *_, cols = _columns(call, switch)
+    jump = []
+    for n in (400, 800):
+        f, _, _ = _along(call, np.repeat(cols[1:2], n + 1), inp, idx, step, output, ())
+        s = jnp.linspace(-1.5, 1.5, n + 1)
+        jump.append(np.abs(np.diff(np.asarray(jax.jvp(lambda x: f(x, DEFAULT), (s,), (jnp.ones_like(s),))[1]))).max())
+    assert 0.0 < jump[1] < 0.7 * jump[0]
+
+
+@pytest.mark.parametrize("name", ["moist_base", "moist_latdep", "moist_nocalib", "moist_nest", "calcmod_base", "output_hzerocl1", "output_hzerocl2",
+                                  "output_hzerocl3", "output_noconv", *(k for k in sorted(GAPS) if k.startswith("band_"))])
+def test_the_smooth_form_tends_to_icon(name):
+    """Bands a million times narrower: no gap is left on columns that do not sit within rounding of a threshold."""
+    m, arrays, _ = bank()[name]
+    narrow = HARD._replace(**{k: 1e-6 * getattr(DEFAULT, k) for k in sg.FIELDS})
+    hard, soft = (cp.port_outputs(m, arrays, base=c) for c in (HARD, narrow))
+    for k, h in hard.items():
+        np.testing.assert_allclose(np.asarray(soft[k]), np.asarray(h), rtol=0.0, atol=1e-7 * np.abs(np.asarray(h)).max(), err_msg=k)
+
+
+@pytest.mark.parametrize("name", ["output_hzerocl2", "output_edges_hzerocl2", "band_output_hzerocl2"])
+def test_the_flag_stands_where_icon_writes_it(name):
+    m, arrays, ref = bank()[name]
+    flag = np.asarray(cp.port_outputs(m, arrays, base=DEFAULT)["hzerocl"]) == -999.0
+    np.testing.assert_array_equal(flag, ref["hzerocl"] == -999.0)
+    assert name == "output_hzerocl2" or flag.any()
+
+
 # --------------------------------------------------------------------------- bounds
 @pytest.mark.parametrize("name", [k for k in sorted(GAPS) if k.startswith(("moist", "chain", "band_moist", "calcmod", "band_calcmod", "output"))])
 def test_covers_and_depth_stay_between_0_and_1(name):
@@ -299,6 +332,18 @@ def test_boundary_layer_height_is_the_mean_over_all_outcomes():
         u = jnp.asarray(np.append(np.sqrt(z[:-1] / ri), 1.0))[None]
         got = nd.boundary_layer_height(DEFAULT, th, u, 0.0 * u, jnp.asarray(z)[None], jnp.zeros(1))
         np.testing.assert_allclose(got, _enumerate(over, answer), rtol=1e-10)
+
+
+def test_wind_floor_and_critical_richardson_number_together():
+    """The two switches of one formula, value written out: wind**2 near its floor 1e-6 and Ri inside its band, 17 or 27 m high."""
+    *_, cols = _columns(OUT, "wind_floor")
+    m, arrays, _ = bank()[OUT]
+    w2, th = arrays["u"][cols, 7] ** 2, arrays["theta_v"][cols]
+    band = 0.01 * (w2 + 1.0e-6)
+    ri = (th[:, 7] - th[:, 11]) * 7.0 / (1.0e-6 + (w2 - 1.0e-6 + 0.5 * band) ** 2 / (2.0 * band))
+    over = _c1_step((ri - 0.28) / (0.01 * (ri + 0.28)))
+    assert ((over > 0.1) & (over < 0.9)).all()
+    np.testing.assert_allclose(np.asarray(cp.port_outputs(m, arrays, base=DEFAULT)["hpbl"])[cols], 17.0 * over + 27.0 * (1.0 - over), rtol=1e-6)
 
 
 def test_modified_cover_is_the_mean_over_all_outcomes():

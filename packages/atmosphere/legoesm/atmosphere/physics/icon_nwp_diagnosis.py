@@ -15,9 +15,36 @@ Order in ICON: each physics step runs the filtered gusts (only for ``itune_gust_
 (only if switched on), the moist integrals (only in large-eddy runs), then the statistics, which read the new gust; each output
 step runs the moist integrals, the heights, then ``calcmod``.
 
-STATUS: hard form only (ICON's arithmetic, evaluation order and branches), with one exception: the gust formula is the sister
-port ``icon_nwp_util_phys.nwp_dyn_gust``, whose DEFAULT is smooth (``ICON_NWP_DIAGNOSIS_HARD_LIMIT`` makes it hard).  The smooth
-differentiable default of CLAUDE.md RULE 5 is not written yet, so nothing may be trained through this module.
+Hard form (``config._replace(**ICON_NWP_DIAGNOSIS_HARD_LIMIT)``, all widths 0) = the compiled ICON bitwise on the banked calls, with
+glibc's ``exp``, ``log`` and ``cos`` and the XLA flags of ``.physics-validator/icon_oracle/nwp_diagnosis_column/port/compare_port.py``.
+As shipped (JAX's own functions, no flags, fp64, CPU) the hard form is within 6e-16 of each array's largest value.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Four widths, plus those of the nested gust formula (``icon_nwp_util_phys``):
+
+* ``temperature_width_K`` (0.1 K): 0 C level, buoyancy of the dry parcel, freezing rain, extreme 2 m temperatures;
+* ``comparison_rel_width`` (0.01): critical Richardson number, saturation of the parcel, cloud cover 0.5;
+* ``limiter_rel_width`` (0.01): MIN and MAX with a limit (overlap parameter, calibration, floors, cloud depth, gust limit);
+* ``positive_part_rel_width`` (0.01): MAX(0, x) and the larger of two model values (running extremes, covers).
+
+At an exact tie the default gives ICON's answer except at a two-sided MIN or MAX.  Level searches: every level's test becomes a weight,
+the weights run through ICON's search, and the result is the mean of the per-level answers; one level counts outside the bands.
+
+KNOWN DIFFERENCES from ICON at the default widths, per column in ``tests/atmosphere/icon_nwp_diagnosis_smooth_gaps.json``.  Largest gaps
+on the banked columns, which include columns built inside each band (switch by switch in RULES.md):
+
+* top of dry convection 1.8 km: where the parcel is buoyant by less than 0.1 K at the first level, "no dry convection" takes part in the
+  mean, and ICON writes 0 m above sea level for that on high ground: such a value can lie below the surface.  Within a layer 180 m;
+* 0 C level 1.2 km: a warm nose within 0.1 K below 0 C counts in part.  The flag -999 (``itype_hzerocl = 2``) is never mixed with a
+  height: it stands exactly where ICON writes it, so the output still jumps there;
+* boundary-layer height 15 m (one layer of the designed grid);
+* modified cloud cover 0.47: a cloud with cover 0.49 ... 0.5 counts in part as significant.  Cloud covers 0.003, cloud depth 0.0025;
+* gust 0.33 m/s, extreme gust 0.09 m/s, extreme temperatures 0.015 K (never beyond ICON's extreme, never inside the old one);
+* freezing rain 1.6 kg/m^2 of one 300 s step at 3e-3 kg/m^2/s: all of it is counted in part within 0.1 K of ICON's limits;
+* direct shortwave: at most 4/27 % of the sum of its three terms (0.23 W/m^2 for 50, 80 and 30 W/m^2).
+
+Invariants.  Covers stay in [0, 1] and a running extreme between its old value and ICON's.  Diffuse + direct = global shortwave holds at
+every width.  Not smoothed, because they do not depend on the traced state: tests on time, on heights and on level indices, the
+mountain, land and lake masks.  Heights are fixed fields in ICON; a caller that traces them gets ICON's kinks in them.
 
 Not ported (RULES.md, scope): land accumulations, latent heat of bare soil and plants, ``t_ice`` (surface model), the calls of
 other units (snow limit, CAPE / CIN, showalter and lifted index, cloud top, precipitation type, weather code), and the
@@ -74,11 +101,35 @@ __physics_contract__ = {
         "Turbulent fluxes keep the sign of the input (ICON: positive downward). w positive up. Diagnostics only, no tendency."
     ),
     "conserves": ["none"],
-    "differentiable": False,      # hard form; the smooth default is the next stage of the port
+    "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_nwp/mo_nwp_diagnosis.f90",
     "idealized_test": (
-        "tests/atmosphere/test_icon_nwp_diagnosis.py: bitwise vs the compiled oracle (gfortran 10.2 -O0) on the 45 banked calls."
+        "tests/atmosphere/test_icon_nwp_diagnosis.py: bitwise vs the compiled oracle (gfortran 10.2 -O0) on the 52 banked calls at the "
+        "hard limit; tests/atmosphere/test_icon_nwp_diagnosis_smooth.py: RULE 5 stored gaps, check_grads per switch, the searches against "
+        "an enumeration of all outcomes."
     ),
+}
+
+_TUNING = "ICON namelist tuning; tiers/bounds pending, as the other ICON ports"
+_INTERVAL = "averaging interval of an output field: convention, not a closure"
+_WIDTH = "RULE 5 smoothing width (numerics), not trainable"
+__param_spec__ = {
+    "IconNwpDiagnosisConfig": {
+        "scheme_key": "atm.icon.IconNwpDiagnosisConfig",
+        "excluded": {
+            "max_calibfac_clcl": _TUNING,
+            "decorr_pole_m": _TUNING,
+            "decorr_equator_m": _TUNING,
+            "tune_gustlim_fac": _TUNING,
+            "ff10m_interval_s": _INTERVAL,
+            "gstke_interval_s": _INTERVAL,
+            "temperature_width_K": _WIDTH,
+            "comparison_rel_width": _WIDTH,
+            "limiter_rel_width": _WIDTH,
+            "positive_part_rel_width": _WIDTH,
+        },
+        "params": {},
+    },
 }
 
 # --- ICON constants (mo_physical_constants) ---
@@ -498,7 +549,8 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
         raise ValueError(f"IconNwpDiagnosisConfig.itype_hzerocl must be 1, 2 or 3, got {cfg.itype_hzerocl!r}")
     ks, sw, width = _pairs_from(kstart_moist, temp.shape[1]), _switches(cfg), cfg.temperature_width_K
     t, z = temp[:, ks:], z_mc[:, ks:]
-    cold = as_weight(sw.tgt(t < _TMELT, _TMELT - t), t.dtype)
+    subzero = t < _TMELT
+    cold = as_weight(sw.tgt(subzero, _TMELT - t), t.dtype)
 
     def down(searching, cold_here):
         """Weights of "no crossing yet, last level below 0 C" and "no crossing yet, last level not below 0 C"."""
@@ -510,8 +562,7 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
     rise = jnp.where(rise > 0.0, rise, 1.0) if width == 0 else smooth_max_c1(rise, 0.5 * width, width)
     height = jnp.sum(found.T * (z[:, :-1] + (z[:, :-1] - z[:, 1:]) * (t[:, :-1] - _TMELT) / rise), axis=1)
     if cfg.itype_hzerocl == 2:                                              # -999 is a flag: never mixed with a height
-        share, crossing = jnp.sum(found, axis=0), (t[:, :-1] < _TMELT) & (t[:, 1:] >= _TMELT)
-        some = crossing.any(axis=1)
+        share, some = jnp.sum(found, axis=0), (subzero[:, :-1] & ~subzero[:, 1:]).any(axis=1)
         return jnp.where(some, stable_div(height, jnp.where(some, share, 1.0)), _UNDEF)
     none = z_ifc[:, -1]
     if cfg.itype_hzerocl == 3:
