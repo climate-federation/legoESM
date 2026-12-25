@@ -674,8 +674,13 @@
    "levels_none": {
     "iend": 0
    },
-   "columns_1_1": {
-    "jce": 1
+   "row_7_alone": {
+    "jcs": 8,
+    "jce": 8
+   },
+   "row_1_alone": {
+    "jcs": 2,
+    "jce": 2
    },
    "columns_3_6": {
     "jcs": 3,

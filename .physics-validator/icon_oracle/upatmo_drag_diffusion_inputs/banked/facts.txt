@@ -11,7 +11,7 @@ RESULT facts iondrag: |kinetic energy change + heat| <= 2.2e-16 of the largest c
   iondrag, 250 to 420 km: median |du/dt| 1.85e+03 m/s/day, median Joule heating 222 K/day, largest |du/dt| 4.19e-02 m/s2
   F3 at q = 0.04 the second humidity factor lowers the Joule heating by 3.3 %, at q = 1e-5 by 8.6e-04 %
   F1 range (1, 0): iondrag changes the top layer in 8 of 8 columns; vdf_mol and fric_heat change nothing: True, True
-  F2 at pgeom1 = 55 km * grav: 27 of 27 wind tendencies are NaN
+  F2 at pgeom1 = 55 km * grav: [27, 27, 27] of 27 values of du/dt, dv/dt, dT/dt are NaN
   F7 purely zonal wind, 65 to 500 km: the meridional tendency has the sign of the Coriolis tendency (-lat * u) in 10 of 10 cells
 RESULT facts vdf_mol 300s: column sum of (layer mass x tendency) <= 5.7e-10 of the sum of absolute values
 RESULT facts vdf_mol 60s: column sum of (layer mass x tendency) <= 4.3e-09 of the sum of absolute values
@@ -33,7 +33,8 @@ RESULT facts vdf_mol 1800s: column sum of (layer mass x tendency) <= 1.0e-10 of 
   F6 qv_update row 10 (random): column vapour 3.760e-06 kg/m2, clipped change -1.086e-14, change ICON makes -2.171e-14 = 2.000000 times, -0.000 % of the column
   F6 qv_update row 11 (random): column vapour 8.070e-06 kg/m2, clipped change +8.878e-15, change ICON makes +1.776e-14 = 2.000000 times, +0.000 % of the column
 RESULT facts qv_update: the column changes by 2.000000000 to 2.000000000 times the clipped change (rows 1 to 3); smallest new qv -1.986e-06
+  ICON's flag 'clip took effect' per call: {'all': 1, 'levels_1_9': 1, 'levels_3_9': 1, 'dt_10s': 1, 'levels_none': 0, 'row_7_alone': 0, 'row_1_alone': 1, 'columns_3_6': 1}
   census qv_update (mv against -dmv, below / at / above): 15 / 31 / 134; columns with total below 2.22e-13: 3 of 12
   census efficiency ramp: 13 cells at or below 70 km, 54 inside, 18 at or above 80 km
-  census N2 as the rest: 60 negative, 0 zero, 1020 positive cells
+  census N2 as the rest: 15 negative, 45 zero, 1020 positive cells
 RESULT facts: CLOSED
