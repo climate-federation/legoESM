@@ -895,6 +895,57 @@ def test_from_values_refuses_a_value_outside_its_range_instead_of_clamping():
         TrainableOceanParams.from_values(dict(row, A_h=24999.0), LATLON_DYNAMICS_TRAINABLE)
 
 
+def _checked_toy(bad_draws, extra):
+    """Quadratic loss of 8 parameters; the returned gradient carries ``extra`` on the first ``bad_draws`` draws."""
+    import jax
+    from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE, TrainableOceanParams
+    T_params = lambda raw: TrainableOceanParams(raw=raw, specs=tuple(LATLON_DYNAMICS_TRAINABLE))
+    p = T_params(jnp.zeros(8))
+    g0 = jnp.asarray([5e-3, 5e-8, -2e-4, 3e-3, -1.5e-3, 5e-4, 4e-3, -2e-3])
+    loss = lambda q, x: 1.0 + g0 @ q.raw + 0.05 * q.raw @ q.raw
+    keys = []
+
+    def vg(q, x):
+        keys.append(tuple(np.asarray(x["key"])))
+        g = g0 + 0.1 * q.raw + (jnp.asarray(extra) if len(keys) <= bad_draws else 0.0)
+        return (loss(q, x), {}), T_params(g)
+    return p, g0, loss, vg, keys, {"key": jax.random.PRNGKey(3)}
+
+
+@pytest.mark.parametrize("extra", [
+    [0, 0, 0, -2.1, -19.9, 7.9, 0, 0],               # an exploded adjoint
+    [0, 0, 0, 0, 0, 1.5e-3, 0, 0],                   # only the weakest mixing parameter is wrong
+    [np.nan] * 8])
+def test_checked_gradient_redraws_the_noise_until_a_finite_difference_agrees(extra):
+    p, g0, loss, vg, keys, x = _checked_toy(1, extra)
+    (l0, _), g = T.checked_gradient(vg, loss, p, x)
+    np.testing.assert_array_equal(np.asarray(g.raw), np.asarray(g0))
+    assert len(keys) == 2 and keys[0] != keys[1] and keys[0] == tuple(np.asarray(x["key"])) and float(l0) == 1.0
+
+
+def test_checked_gradient_accepts_a_correct_gradient_at_once():
+    p, g0, loss, vg, keys, x = _checked_toy(0, [0] * 8)
+    _, g = T.checked_gradient(vg, loss, p, x)
+    np.testing.assert_array_equal(np.asarray(g.raw), np.asarray(g0))
+    assert len(keys) == 1
+
+
+def test_no_update_from_a_sample_without_a_confirmed_gradient():
+    import optax
+    p, _, loss, vg, keys, x = _checked_toy(99, [1.0] * 8)
+    assert T.checked_gradient(vg, loss, p, x)[1] is None
+    assert len(keys) == T.GRADIENT_CHECK["draws"] == len(set(keys))
+    opt = optax.adam(0.05)
+    seen = []
+    q, e, _ = T.run_epochs(lambda a, b: (1.0, None), p, p, opt, opt.init(p), [x], range(1), 0, 0.99,
+                           on_epoch=lambda ep, mean, *r: seen.append(mean))
+    assert seen == [1.0]
+    np.testing.assert_array_equal(np.asarray(q.raw), np.asarray(p.raw))
+    np.testing.assert_array_equal(np.asarray(e.raw), np.asarray(p.raw))
+    with pytest.raises(SystemExit, match="finite difference confirms"):
+        T.energy_access_gate(lambda a, b: ((1.0, {"finite": {}}), None), p, [x], list("abcdefgh"), 35, 0)
+
+
 def test_energy_access_gate_all_samples_nonzero_and_first_update_cache():
     import jax
     from types import SimpleNamespace

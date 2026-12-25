@@ -607,6 +607,38 @@ def state_finiteness(state):
             if hasattr(leaf, "dtype")}
 
 
+GRADIENT_CHECK = {"eps": 1e-4, "tol": 0.05, "draws": 3}
+
+
+def checked_gradient(vg, loss_fn, params, sample, label=""):
+    """``vg(params, sample)`` for a noise draw whose gradient a finite difference confirms.
+
+    On some draws the adjoint grows without bound while the loss stays smooth: 4 of 40 gradients in two
+    trainings, K_v and A_v up to 1e4 times too large.  (Likely the boundary-layer scheme in a shallow
+    well-mixed column, as diagnosed for one start date on 2026-12-12; not repaired.)
+    Every parameter is stepped by ``eps`` along the sign of its gradient, so the loss must rise by
+    ``eps * sum|g|`` and an error in a weak parameter counts as much as one in a strong one.  On
+    disagreement the initial noise is redrawn; the gradient is None once every draw is rejected."""
+    import equinox as eqx
+    eps, tol, draws = (GRADIENT_CHECK[k] for k in ("eps", "tol", "draws"))
+    for draw in range(draws):
+        x = sample if draw == 0 else dict(sample, key=jax.random.fold_in(sample["key"], 1000 + draw))
+        (loss, aux), g = vg(params, x)
+        if not np.isfinite(float(loss)):
+            return (loss, aux), g                    # the callers stop on a non-finite loss
+        raw = np.asarray(g.raw)
+        expected, slope = float(np.abs(raw).sum()), float("nan")
+        if np.isfinite(expected):
+            stepped = eqx.tree_at(lambda q: q.raw, params, params.raw + eps * np.sign(raw))
+            slope = (float(loss_fn(stepped, x)) - float(loss)) / eps
+        ok = abs(slope - expected) <= tol * expected
+        print(f"[{label}] gradient check draw {draw}: reverse mode {expected:.6e} finite difference "
+              f"{slope:.6e} {'accepted' if ok else 'REJECTED'}", flush=True)
+        if ok:
+            return (loss, aux), g
+    return (loss, aux), None
+
+
 def energy_access_gate(vg, params, samples, names, epoch, seed):
     """All samples must be finite; every named knob must be live before any update.
 
@@ -620,6 +652,9 @@ def energy_access_gate(vg, params, samples, names, epoch, seed):
         result = wall_call("statistical_access_gate", lambda: vg(params, samples[i]),
                            epoch=int(epoch), sample=int(i))
         (loss, aux), g = result
+        if g is None:
+            raise SystemExit(f"statistical GATE FAILED sample {i}: no noise draw gave a gradient that "
+                             "a finite difference confirms")
         grads = {n: g.raw[j] for j, n in enumerate(names)}
         bad = gate_failure(loss, grads)
         if bad or not all(np.all(np.asarray(v)) for v in aux["finite"].values()):
@@ -738,6 +773,9 @@ def run_epochs(vg, params, ema, opt, opt_state, samples, epochs, seed, ema_decay
                                 epoch=int(ep), sample=int(i))
             if on_step is not None:
                 on_step(ep, len(losses), i, loss, g)
+            if g is None:   # no confirmed gradient (checked_gradient): no update from this sample
+                losses.append(float(loss))
+                continue
             if not (np.isfinite(float(loss)) and np.all(np.isfinite(np.asarray(g.raw)))):
                 raise SystemExit(f"non-finite loss or gradient at epoch {ep} sample {i}, "
                                  f"parameters {params.as_dict()}")
@@ -1898,7 +1936,9 @@ def main(argv=None):
         excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
         ck_meta["energy_config"] = {k: v for k, v in saved_args(a).items() if k not in excluded}
         ck_meta.update(energy_source=energy_source, normalizers=std,
-                       noise_recipe="fold_in(PRNGKey(seed*1000+sample_index), epoch)")
+                       noise_recipe="fold_in(PRNGKey(seed*1000+sample_index), epoch); redraw r of a "
+                                    "rejected gradient: fold_in(that, 1000 + r)",
+                       gradient_check=GRADIENT_CHECK)
     if a.curriculum or a.stat_epochs:
         ck_meta.update(curriculum=stages, stat=[a.stat_epochs, a.stat_spinup_days, a.stat_window_days,
                                                 a.stat_members, a.stat_ic_noise_K, "energy"])
@@ -1985,7 +2025,7 @@ def main(argv=None):
         if a.energy_stage2:
             epoch_terms.append(dict(sample=int(i), **last_terms))
         print(f"[{label}] epoch {ep} step {k} sample {i} ({dates[i]}) loss {float(loss):.6f} "
-              f"raw-space grad { {n: float(g.raw[j]) for j, n in enumerate(kn)} }", flush=True)
+              f"raw-space grad { None if g is None else {n: float(g.raw[j]) for j, n in enumerate(kn)} }", flush=True)
 
     def on_epoch(ep, mean_loss, p_, e_, o_):
         row = {"epoch": ep, "train_loss": mean_loss, "label": label,
@@ -2017,7 +2057,10 @@ def main(argv=None):
     stat_scale = ck_scale
     gate_cache, last_terms, epoch_terms = [], {}, []
     statistical_gate_done = False
-    stat_vg = jax.jit(jax.value_and_grad(stat_loss_with_terms, has_aux=True)) if a.energy_stage2 else None
+    if a.energy_stage2:
+        unchecked_vg = jax.jit(jax.value_and_grad(stat_loss_with_terms, has_aux=True))
+        stat_loss = jax.jit(lambda p, x: stat_loss_with_terms(p, x)[0])
+        stat_vg = lambda p, x: checked_gradient(unchecked_vg, stat_loss, p, x, label)
 
     def training_vg(p, x):
         (loss, aux), g = energy_cached_gradient(gate_cache, stat_vg, p, x)
