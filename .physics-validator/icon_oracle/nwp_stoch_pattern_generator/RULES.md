@@ -149,7 +149,7 @@ is in this module). Reused: `constants.R_earth` (same bits as ICON's `earth_radi
 ### Audit records
 
 Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of `mo_math_legendre.f90`. "Compare" is `port/compare_port.py` under x64 and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp'` (job 11942982). "Mutant" = one of the eight changes the test keeps (job 11942825); "sweep" = one of the 30 further one-operation changes of `port/mutant_sweep.py`
+--xla_disable_hlo_passes=algsimp'` (job 11943216). "Mutant" = one of the eight changes the test keeps (job 11942825); "sweep" = one of the 30 further one-operation changes of `port/mutant_sweep.py`
 (job 11942950, `RESULT mutant_sweep: 30 changes, 27 seen: OK`); the three that were not seen are named below.
 
 | rule | source span | assumptions | evidence | known failure conditions |
@@ -173,7 +173,7 @@ Source spans are lines of `mo_stoch_pattern_generator.f90`, "legendre" those of 
 | T16 (new) the skip test `re > 1e-16 .OR. im > 1e-16` -> `where(..., total + term, total)` | :464 | hard form; the smooth one is stage C | mutant `skip_abs`; sweep `threshold_ge` (both instead of either), `no_skip` caught | none known |
 | T17 (new) the normals of a scale are contiguous -> slices | :536-546 | | with a gather over the modes of two scales XLA itself crashes (segmentation fault, jobs 11942466, 11942524) when `algsimp` is disabled; slices do not | not a matter of values |
 
-### Comparison (job 11942982, commit c27d3e7e0a)
+### Comparison (job 11943216, commit 493bb28998)
 
 `RESULT port-vs-oracle (hard, libm=True, ftz=True, mutant=None): 19 cases, 507 arrays, 398935 values, 507 arrays BITWISE, 0 differ; 635 expected values are ICON's in flush-to-zero mode`
 
@@ -186,10 +186,10 @@ allocates the array itself); the other three error codes are ValueErrors (test).
 The module as shipped (XLA's own functions, default flags, job 11942826): 191 of 507 arrays differ, in the last bits of single precision: coefficients by at most 2.0e-7 of the largest value of their array, maps by at most 1.0e-7
 (4e-8 in absolute terms with spherical harmonics, variance 1). A test of this bound belongs to stage C (vote V7).
 
-Test: `tests/atmosphere/test_icon_stoch_pattern_oracle.py`: `19 passed` (job 11943034), and with numpy's AVX-512 loops off (job 11943035, `INDICATOR ... 0.350248`): `19 passed`.
-Rule checks of the brief (job 11942984): `2 failed, 15648 passed, 4 skipped`; the failures are `test_no_canonical_formula_reimpl[exner_potential_temperature]` (red on main) and the physics contract of the new module, which stage C writes.
+Test: `tests/atmosphere/test_icon_stoch_pattern_oracle.py`: `20 passed` (job 11943217), and with numpy's AVX-512 loops off (job 11943219, `INDICATOR ... 0.350248`): `20 passed`.
+Rule checks of the brief (job 11943218): `2 failed, 15648 passed, 4 skipped`; the failures are `test_no_canonical_formula_reimpl[exner_potential_temperature]` (red on main) and the physics contract of the new module, which stage C writes.
 
-Not reached by the bank, only by in-process tests: the ValueErrors, cells in an array of two dimensions (2 x 2), a traced variance and its gradient. Not run at all: x64 off; more than 31501 random numbers per scale (Q5; the port has no limit there).
+Not reached by the bank, only by in-process tests: the ValueErrors, cells in an array of two dimensions (2 x 2), a traced variance and its gradient. With x64 off only the refusal of double uniforms is tested, no numbers. Not run at all: more than 31501 random numbers per scale (Q5; the port has no limit there, vote B10).
 
 ### KNOWN DIFFERENCE: numbers below 1.18e-38 in single precision
 
@@ -281,6 +281,13 @@ Stage B, closing vote on details chosen while building (prompt `review_B1_body.m
 | V7 | bound for the module as shipped: stage C tests 1e-6 of the largest value, stage B records the measurement (a) / test it now (b) / no test (c) | a | b | a | a |
 | V8 | uniforms in double: documented (a) / ValueError unless float32 (b) | a | b | b | b |
 
+Asked in review rounds 2 to 4:
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| V9 | ICON's third (never-working) check, as many positive mode counts as scales: left out, 0 = whole band with spherical harmonics and ValueError with Fourier modes (a) / kept (b) | a | a | a | a |
+| V10 | a mode count that is not an integer: TypeError (a) / cut to an integer (b) | a | a (its own proposal, round 2) | asked in round 4 | a |
+
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
 ## Review record
@@ -310,10 +317,15 @@ Round 1, GLM: FIX. No difference found in any term, order or kind. Settled: (1) 
 third check, is no longer required); (2) time step given twice: as above; (3) x64 off gives single precision silently: vote B13 stands (a), the docstring now says it; (4) for extreme length scales the coefficients are not finite, not 0: measured and documented;
 (5) the step's correlation is rounded to single after its exponential: said so; (6) an empty array counted as equal: refused.
 
+Round 2, codex at a64857b2a4 (job 11943061): FIX. Settled: (1) float32 time scales gave a step interval of 3 where ICON's double division gives 2: settings and time step are Python doubles now, boundary case tested; (2) only the real coefficients
+were checked for shape: both; (3) with x64 off JAX rounds double uniforms before the check of their type: the type is checked first; (4) T9 overstated the check of the lengths: corrected.
+Round 2, GLM at 4d72e702df: SHIP. Remarks: a mode count of 0.9 gave an empty band with Fourier modes: refused (V10); no upper limit for the number of Fourier modes: stays, vote B10; three names or sentences in docstrings: corrected.
+Round 3, codex at 4d72e702df (job 11943188): FIX, one sentence ("Not run at all: x64 off" although a test runs with it off): corrected; that a jitted caller with x64 off rounds doubles before the port can see them is now said in the docstring. "No further arithmetic mismatch against ICON for supported inputs."
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (507 of 507 arrays bitwise, job 11942982), `port/ftz_control.py` with `banked/ftz/`, `port/mutant_sweep.py`, test file (19 passed, job 11943034).
+- Stage A done (oracle, bank, controls; oracle last run in job 11942137). Stage B done: module, `port/compare_port.py` (507 of 507 arrays bitwise, job 11943216), `port/ftz_control.py` with `banked/ftz/`, `port/mutant_sweep.py`, test file (20 passed, job 11943217).
 - Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. The flush-mode gate needs the compiled library of an oracle job
   (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
