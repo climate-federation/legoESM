@@ -209,17 +209,18 @@ generator runs and stay exact. Everything else works on concrete numbers: settin
 
 | site | ICON | default | field (0 = ICON) | largest recorded gap | invariant broken |
 |---|---|---|---|---|---|
-| Fourier synthesis :464 | the mode counts if `re > 1e-16 .OR. im > 1e-16` | weight times wave; weight = 1 - (1-a)(1-b); a, b = cubic C1 step of `re`, `im` from 0 at 1e-16 to 1 at 1e-16 + 0.01 s; s = sqrt(re**2 + im**2 + 1e-32), the modulus | `comparison_rel_width` = 0.01 | 2.2e-3 of the largest map value (`fou_one_pattern`), 8.4e-3 in `fou_threshold` (coefficients near 1e-16); maps with spherical harmonics: none | none: a mode ICON leaves out stays left out; the map has no budget or sign to keep |
+| Fourier synthesis :464 | the mode counts if `re > 1e-16 .OR. im > 1e-16` | weight times wave; weight = a + (1-a) b; a, b = cubic C1 step of `re`, `im` from 0 at 1e-16 to 1 at 1e-16 + 0.01 s; s = sqrt(re**2 + im**2 + 1e-32), the modulus but for the 1e-32 | `comparison_rel_width` = 0.01 | 2.2e-3 of the largest map value (`fou_one_pattern`), 8.4e-3 in `fou_threshold` (coefficients near 1e-16); maps with spherical harmonics: none | none: a mode ICON leaves out stays left out; the map has no budget or sign to keep |
 
 Not switches, but the default differs from ICON there too:
 
 | site | ICON | default | field |
 |---|---|---|---|
-| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | it counts as 2**-24, the smallest other value of ICON's generator. `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. On both grids no other number changes | `uniform_floor` = 2**-24; 0 = ICON |
-| Fourier synthesis :464 | the test is false for NaN: a mode whose two parts are NaN is left out, and the map is 0 or made of the other modes | the map is NaN | `comparison_rel_width`; 0 = ICON |
+| Box-Muller :577 | a uniform of 0 in the first place of a pair: normals infinite or NaN, and the coefficients that use them for the rest of the run (Q6) | a first uniform below 2**-24, the smallest value but 0 of ICON's generator, counts as 2**-24. `jax.random.uniform` (float32: multiples of 2**-23, read in its source) can return 0 too. Of the numbers of both generators only 0 changes | `uniform_floor` = 2**-24; 0 = ICON |
+| Fourier synthesis :464 | the test is false for NaN: a mode whose two parts are NaN is left out, and the map is 0 or made of the other modes | the map is NaN or infinite | `comparison_rel_width`; 0 = ICON |
 
 `ICON_STOCH_PATTERN_HARD_LIMIT` sets both fields to 0; `compare_port.py` uses it. Why the modulus: with s = |re| + |im|, the first draft, the slope of the map jumps at im = 0 for re within 1 % above 1e-16 (found by codex in the
-vote; test `test_the_slope_is_continuous_...`). A width of 1 or more is refused, because no mode would have its full weight; a floor must be 0 or a normal float32 number below 1.
+vote; test `test_the_slope_is_continuous_...`). A width of 1 or more is refused, because no mode would have its full weight; a floor must be 0 or a normal float32 number below 1. The OR is written a + (1-a) b,
+because 1 - (1-a)(1-b) rounds weights below 6e-8 to 0 in single precision (codex, review round 1). At width 0 the code is the literal `where` of rule T16.
 
 Gaps (`port/smooth_gaps.py`, `tests/atmosphere/icon_stoch_pattern_smooth_gaps.json`, 4 kB): every banked sequence is replayed at the default with glibc's functions and the fixed XLA flags. The coefficients of all 17 sequences and the maps of
 the 12 spherical ones stay bitwise ICON's; per Fourier case, synthesis, pattern and cell |map - ICON's map| / largest |ICON value| of the synthesis is stored where it is not 0. 3 of the 14 Fourier syntheses have a mode in the ramp (one each in
@@ -230,6 +231,8 @@ Tests, `tests/atmosphere/test_icon_stoch_pattern_smooth.py` (hard limit: `test_i
 - gradients in double precision: `check_grads` through the synthesis with parts at 0.3, 0.5 and 0.7 of the ramp; derivative by those parts not zero and not the hard form's, 0 for the mode that is left out, equal to the hard form's for full modes; the map is
   continuous where the hard form jumps; the whole chain by variance, length and time scale, for both kinds of waves, with the single-precision rounding taken out for the finite differences only, and the derivative as shipped
   within 1e-3 of it; finite derivatives at 0, -0, 1e-30, 1e-16 and the next number above, in float32 and float64.
+- small weights in single precision; the derivative of the spectrum by the length scale at 8 Earth radii and at 1.5 times the doubled side of the box, where the sum of the spectrum is so small that a plain quotient has no finite derivative in single precision
+  (`core.smooth.stable_div`, same value).
 - the smallest uniform; coefficients that are not finite; jit equal to eager within 1e-6.
 - the module as shipped, hard limit with XLA's own functions and this process's flags: every array of the 17 sequences within 1e-6 of its largest value; with x64 off within 1e-4.
 
