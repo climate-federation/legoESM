@@ -146,7 +146,7 @@ Search before building (RULE 4), `git grep` over `packages/` and `src/`: `sakrad
 of glibc's `tgamma` for host-side constants in the ICON microphysics ports, which exclude traced parameters; `MAX`/`MIN` of gfortran 10.2: `icon_switches.fmax_gf10`, `fmin_gf10`, used; alv and cpd: `constants.L_v_icon`, `constants.c_pd`, equal to ICON's (checked by
 `compare_port.py`).
 
-Result, job 11943351 on 83a1dac1b7, x64, glibc's exp, log, pow and tgamma, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
+Result, job 11943713 on 2585624587 (the same line in job 11943351 on 83a1dac1b7, to which the jobs below belong; the module differs by one docstring line), x64, glibc's exp, log, pow and tgamma, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`:
 `18 cases, 239 arrays compared, 239 BITWISE, 0 differ, 0 wrong; 9 cells outside the range not compared, 70 cells with a subnormal input compared with ICON's result for a zero in its place, 24 cloud fluxes passed through as subnormal numbers`.
 Every scheme case runs twice: with the banked random numbers, NaN in place of every number that is marked as never read; and with the 5120 numbers of the port's own generator for the banked seeds, NaN in place of the bulk flux, surface fluxes, temperature,
 cloud-base geopotential and energy excess of cells that are not shallow. So neither may matter.
@@ -178,7 +178,7 @@ T8 and T11 beyond 2^24 clouds, and G6 from inside (not in the bank): job 1194336
 5, convection off and shallow), and a spin-up of 1.75e7 active and 1.8e7 passive clouds (seeds 11 to 13, each behind a cell with the same seed). State, `mfp`, `clnum` and the 20 diagnostics are equal in all 13. The rounding matters there: for seed 1004 the exact count after the cap is
 -50304586, ICON and the port continue with -50304584; for seed 11 both first counts are odd (17501405 and 18336985, job 11943158) and lose one cloud. Both cells are a test.
 
-What the port does where ICON is undefined or has a host around it: one Poisson mean outside the range of the generator's table (G1 of the sister unit: finite, -0.95 to 2^31/20 - 1 = 1.0737e8), those of a spin-up included, or an overflow in the cap (G6) gives NaN in the counts, the fluxes born and died, the state and the result of the cell, for both kinds of cloud; seed -2^31 is the generator's business (sister unit); G3, G4: the cell's own numbers are read; G5, G6 above; no column range; no
+What the port does where ICON is undefined or has a host around it: one Poisson mean outside the range of the generator's table (G1 of the sister unit: -0.95 <= mean < 2^31/20 - 1 = 1.0737e8), those of a spin-up included, or an overflow in the cap (G6) gives NaN in the counts, the fluxes born and died, the state and the result of the cell, for both kinds of cloud; seed -2^31 is the generator's business (sister unit); G3, G4: the cell's own numbers are read; G5, G6 above; no column range; no
 message at the cap. ICON's `mfp` and `clnum` exist for every cell in the range, so do the port's. Everything is computed in float64 except `FLOAT` of the counts; `icon_poisson` refuses to run without `jax_enable_x64`. Outputs come back in the type
 `result_type(number, flux, 0.0)` of the state. The counts are constants for the gradient until stage C.
 
@@ -243,11 +243,12 @@ Settled after the first round of the check (items C1 to C6 of the prompts `revie
 | F1 the state must have exactly the shape (2, *cells) | A | A | A | A |
 | F2 the floor 1e-10 of the death rate: unit test with dt = 1e-11 s in place of a bank case | A | A | A | A |
 | F3 a subnormal cloud flux that no operation touches is counted, must equal the input of its cell, and is then read as 0; the inputs of the `*_flushed` cases except `u` are checked (such a cell runs on the numbers of its `*_flushed` twin) | A | A, the inputs except `u` | A | A |
-| F4 one undefined count makes every output of the cell that depends on the counts NaN | A | A, but the fluxes born and died were left out | A, but the fluxes born and died and a spin-up were left out | A, completed |
+| F4 one undefined count makes every output of the cell that depends on the counts NaN | A | not A as written: the fluxes born and died were left out | A, but the fluxes born and died and a spin-up were left out | A, completed |
 | F5 two guards without effect deleted | A | A | bring them back for the derivative at dt = 0 | A: they do not make that derivative finite (review record) |
 | F6 numbers in the tests, all comparisons exact: seeds 1 to 7, 1004, 11; `u` of 201, 330, 1000, 5120 numbers; the drawn counts listed in the test file; dt 1e-11, 0.01, 300 s and 0; cells of 1, 1e8, 1e9, 1e12 m2; ICON's numbers for counts beyond 2^24; how many arrays each of the seven tested mutants changes | A | A | A | A |
 
-UNASKED in stage B: none known. There is no tolerance: every comparison is exact.
+UNASKED in stage B: input values of the unit tests that both reviewers read in the test file but that no vote item named: the standard cell of `_run` (0.05 kg/m2/s, 20 and 150 W/m2 upward, 295 K, 9e3 m2/s2, 1e4, 2e-7 clouds per m2, 0.01 kg/m2/s), the cells of
+`test_cells_without_convection`, the config of the type test, the bulk fluxes of 1.4e5 and 1.4e2 kg/m2/s of the undefined spin-up. They choose where the port is sampled and enter no acceptance. There is no tolerance: every comparison is exact.
 
 ## Review record
 
@@ -350,7 +351,7 @@ GLM on f0546c597e (`reviewB1_glm.answer.txt`): FIX.
 | finding | what was done |
 |---|---|
 | BUG: with an undefined count the fluxes born and died were 0, and the tests left them out | the same as codex's first finding, settled above |
-| RISK: the test pinned the last line of the comparison only up to "9 cells outside the range" | the whole line is pinned, with the 70 cells and 24 values |
+| RISK: the test pinned the last line of the comparison only up to "9 cells outside the range" | everything after the settings is pinned, with the 70 cells and 24 values |
 | NIT: dt = -0.0 | not a time step |
 
 codex on dfd970b663 (job 11943692, `reviewB2_codex.out`): SHIP. It retracts the finding on `MAX`. Three NITs on this file (Jacobians without `u`, where exactly NaN begins, which findings are meant), corrected.
@@ -361,17 +362,19 @@ Branch `feat/icon2-nwp_stoch_shallow_sde`, from origin/main 20e33182ee, with `fe
 `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_shallow_sde_edit`, job tree `..._job`; logs, prompts and small scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_shallow_sde/`: `push.sh` (commit, push, move the job tree), `cmp.sh`
 (comparison), `tst.sh` (tests), `mut.sh`, `mut1.sh` (mutants), `unit_mut.py` (changes seen by the unit tests, needs a throwaway tree and `MUTANT=1`), `shipped.py`, `probe_big.py`, `oracle.sh` (oracle job).
 
-Stage A: oracle job 11943076 on 97ca28fbee ends with `ORACLE_JOB_DONE` (`120/120 output arrays bitwise equal -> BITWISE` against the committed bank). Stage B: see "The port (stage B)" for the jobs.
+Stage A: oracle job 11943076 on 97ca28fbee ends with `ORACLE_JOB_DONE` (`120/120 output arrays bitwise equal -> BITWISE` against the committed bank). Stage B: comparison job 11943713 `239 arrays compared, 239 BITWISE, 0 differ, 0 wrong`, tests job
+11943712 `22 passed`, both on 2585624587; the same tests with numpy's AVX-512 loops off, job 11943362 `22 passed` (on 83a1dac1b7, whose test file differs by one assertion); `pytest --collect-only tests/atmosphere` without error, job 11943714. Later commits change this file only.
 
 Next, stage C:
-1. The differentiable count comes from the sister unit (its vote): merge its branch again when its stage C has it, do not invent a second one. With counts that are not whole numbers the masks in `one_cloud` need the partial last cloud of the sister unit, for four groups in place of two.
+1. The differentiable count comes from the sister unit (its vote): merge its branch again when its stage C is reviewed, do not invent a second one. On 2026-12-24 its stage C was under way (decfdf21b7: a count between whole numbers as the mean of the results for the two whole ones); it changes `icon_stoch_deep.py`, so rerun the hard form here after the merge. With counts that are not whole numbers the masks in `one_cloud` need the partial last cloud of the sister unit, for four groups in place of two.
 2. The other switches on traced state: list after the translation rules. The hard form must stay reachable and bitwise. `(shfl >= 0) | (lhfl >= 0)` is a real jump of ICON: `mavg2` goes from the formula to 78643 kg/s.
-3. `__physics_contract__`, `__param_spec__` (register directly after `legoesm.atmosphere.physics.turbulence.clubb_mf`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on 703bc3d85d, job 11943191: `5 failed, 15689 passed, 4 skipped`; four are
+3. `__physics_contract__`, `__param_spec__` (register directly after `legoesm.atmosphere.physics.turbulence.clubb_mf`), the flags in the JSON record, the rule checks. State of the rule checks of brief section 4 on 83a1dac1b7, job 11943363: `5 failed, 15689 passed, 4 skipped`; four are
    the missing contract and parameter spec of the two stochastic modules (stage C of each unit), the fifth is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which names files of other schemes and is red on main.
 4. Cost: the scan runs over all numbers of `u`, with two powers per number and cell. A `u` of a few hundred numbers is enough for cells of a few kilometres (about 60 births per 300 s in a 20 km cell with 0.15 kg/m2/s).
 5. An unread NaN in `u` passes the hard form; for the derivatives every element of `u` should be a number below 1 (not tested otherwise).
 
 OPEN FOR COORDINATOR
 - ICON defect G4: every spin-up draws the first passive count from memory of another cell, so ICON's result depends on the block length and the order of cells. The port cannot reproduce that; it uses the cell's own stream. Worth reporting to the ICON developers.
-- ICON defects G3 and G5 need thousands of clouds born or dying per cell and step. For scale: with `mavg2` = 78643 kg/s a 20 km cell with 0.15 kg/m2/s has about 60 births in 300 s. The switch at 20 km looks at the mean grid spacing; it is no bound on the counts.
+- ICON defects G3 and G5 need thousands of clouds born or dying per cell and step. For scale: with `mavg2` = 78643 kg/s a 20 km cell with 0.15 kg/m2/s has about 60 births in 300 s. The switch at 20 km looks at the mean grid spacing; it is no bound on the counts. In the same regime the cap creates clouds from nothing: with 511801 expected active deaths
+  where convection is off, a cell without passive clouds has 9914 of them afterwards, without flux (job 11943360, seed 1004). The port follows ICON.
 - If the scheme is ever wired: it expects bulk fluxes from profiles averaged over neighbouring cells, four more prognostic fields and the host's switches (`lrestune_off`, `lmflimiter_off`, `lvvcouple`, `lvv_shallow_deep`), see SCOUT.json.
