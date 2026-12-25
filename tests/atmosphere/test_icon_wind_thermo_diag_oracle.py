@@ -41,7 +41,8 @@ def test_hard_form_bitwise():
     assert f"{N_CASES} cases, {N_ARRAYS} arrays, {N_ARRAYS} BITWISE, 0 differ" in r.stdout, r.stdout[-2000:]
 
 
-# one changed operation -> the outputs of its case that must stop being bitwise; no other output may move
+# one changed operation -> the outputs of its case that must stop being bitwise; no other output may move.  By the data flow only
+# the outputs of the changed function can; which of them its case shows was read from a run
 MUTANT_WITNESS = {
     "omega_sign": "omega omega_sub",
     "omega_order": "omega omega_sub",
@@ -137,11 +138,11 @@ def test_omega_is_negative_in_an_updraft():
 def test_lightning_index_is_w_squared_where_all_water_is_charged():
     """Equal cloud ice, snow and graupel and as much liquid water: every factor but w**2 is 1."""
     q = 2.0e-3 * ONE
-    lpi, updraft = wt.icon_lpi_column(TEMP, 4.0 * ONE_HALF, 500.0 * ONE, q, 0.0 * q, q, q, q)
+    lpi, updraft = wt.icon_lpi_column(TEMP, 4.0 * ONE_HALF, 500.0 * ONE, q, 0.0 * q, q, q, q, kstart=0)
     close(lpi, 16.0)
     assert updraft
     for w, warmer in ((-4.0, 0.0), (0.4, 0.0), (4.0, 80.0)):         # downdraft, weak updraft, no level below 0 C
-        lpi, updraft = wt.icon_lpi_column(TEMP + warmer, w * ONE_HALF, 500.0 * ONE, q, 0.0 * q, q, q, q)
+        lpi, updraft = wt.icon_lpi_column(TEMP + warmer, w * ONE_HALF, 500.0 * ONE, q, 0.0 * q, q, q, q, kstart=0)
         assert lpi == 0.0 and not updraft
     np.testing.assert_array_equal(wt.icon_lpi_environment(jnp.full(3, 7.0), jnp.array([0.4, 0.5, 1.0])), [0.0, 7.0, 7.0])
 
@@ -228,10 +229,12 @@ def test_visibility(variant):
 
     def visibility(qc=zero, qi=zero, mu=0.5, qr=zero, qs=zero, **more):
         if variant == 3:
-            more |= dict(theta_v=300.0 + 3.0e-3 * Z, k950=22)
+            more = dict(theta_v=300.0 * ONE, k950=NLEV - 11) | more                # layers of 50 m: the level centred at 525 m
         return wt.icon_visibility(TEMP, PRES, zero, qc, qi, qr, qs, None, ONE, 5.0 * ONE, zero, mu, config=config, **more)
 
     close(visibility(), {1: 88950.37269485, 2: 88950.37269485, 3: 90000.0}[variant])     # dry clear air: the humidity fit
+    if variant == 3:                                                           # 10 K warmer from 525 m on: twice the 5 K allowed
+        close(visibility(theta_v=300.0 * ONE + 10.0 * (jnp.arange(NLEV) <= NLEV - 11)), 45000.0)
     fog = 3.9120230674743652 / (327.8 * 0.1 + 1.0e-10) * 1000.0                # 0.1 g/m3 of ice; -log(0.02) in single precision
     night = 1.69 * 1609.0 * (fog / 1609.0) ** 0.86 if variant == 1 else fog * 1.25    # (fog / 50 m)**0.25 is less than 1.25
     close(visibility(qi=1.0e-4 * ONE), fog)
@@ -253,7 +256,7 @@ def test_inversion_height():
     top = jnp.array([[1500.0], [2500.0], [20000.0], [3500.0]])                 # none; above the 3000 m searched
     theta = jnp.where(Z < top, 300.0, 315.0 + 3.0e-3 * (Z - top))
     four = [jnp.stack([x] * 4) for x in (Z, Z_HALF, 0.0 * Z)]
-    height, base = wt.icon_inversion_height(*four, theta, jnp.ones((4, NLEV)))
+    height, base = wt.icon_inversion_height(*four, theta, jnp.ones((4, NLEV)), 0)
     none = wt.NO_INVERSION
     np.testing.assert_array_equal(height, [1500.0, 2500.0, none, none])
     np.testing.assert_array_equal(base, [500.0, 2500.0, none, none])
@@ -263,10 +266,10 @@ def test_any_batch_shape():
     """One column without a batch axis, and (1, 2) columns, give the answer of two columns."""
     fx, _ = port.load(PV / "banked", "soundings")
     f = {k: jnp.asarray(v[:2]) for k, v in fx.items() if np.ndim(v) and len(v) == len(fx["label"]) and v.dtype.kind != "U"}
-    f.update(mbas_con=f["mbas_con"] - 1, k950=f["k950"] - 1, inc_uh=f["inc_uh_max"][:, 0], inc_wdur_near=jnp.abs(f["inc_uh_max"]))
+    f.update(mbas_con=f["mbas_con"] - 1, k950=f["k950"] - 1, inc_uh=f["inc_uh_max"][:, 2], inc_wdur_near=jnp.abs(f["inc_uh_max"]))
     routines = {
         "omega": (wt.icon_omega, "w rho"),
-        "lpi": (wt.icon_lpi_column, "temp w ddqz_z_full qc qr qi qs qg qh qgl qhl"),
+        "lpi": (lambda *a: wt.icon_lpi_column(*a, kstart=3), "temp w ddqz_z_full qc qr qi qs qg qh qgl qhl"),
         "ceiling": (lambda clc, z, zi: wt.icon_ceiling(clc, z, zi[..., -1], 3, wt.IconWindThermoDiagConfig(itune_ceiling_diag=2)),
                     "clc z_mc z_ifc"),
         "shallow": (wt.icon_shallow_convection_height, "z_mc mbas_con ktype"),
@@ -302,7 +305,7 @@ def test_unusable_settings_raise():
             wt.icon_lpi_column(TEMP, ONE_HALF, ONE, zero, zero, zero, zero, zero, kstart=kstart)
     for more in (dict(qgl=zero), dict(qhl=zero)):
         with pytest.raises(ValueError, match="qgl and qhl"):
-            wt.icon_lpi_column(TEMP, ONE_HALF, ONE, zero, zero, zero, zero, zero, **more)
+            wt.icon_lpi_column(TEMP, ONE_HALF, ONE, zero, zero, zero, zero, zero, kstart=0, **more)
     for low, kstart in ((slice(-3, None), 0), (slice(-5, None), 2)):           # the search for an inversion needs four levels
         with pytest.raises(ValueError, match="jktop"):
             wt.icon_inversion_height(Z[None, low], Z_HALF[None, low.start - 1:], zero[None, low], TEMP[None, low], ONE[None, low], kstart)

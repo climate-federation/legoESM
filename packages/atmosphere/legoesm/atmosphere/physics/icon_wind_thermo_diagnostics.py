@@ -20,14 +20,15 @@ Output diagnostics only; nothing feeds back on the model state.  One function pe
 Arrays are ``(..., nlev)``, half-level fields (``z_ifc``, ``w``) ``(..., nlev + 1)``; index 0 is the model top, the last half
 level is the surface.  Heights are positive upward and above sea level unless a name says otherwise, ``w`` is positive
 upward, pressure increases downward.  Level indices are 0-based (ICON: 1-based).  ``kstart`` is the first level used, a static
-integer (ICON's ``kstart_moist`` minus 1).  Vorticity, sun elevation, radiation and the convection levels are plain inputs.
+integer without a default (ICON's ``kstart_moist`` minus 1, where its moist physics starts).  Vorticity, sun elevation, radiation
+and the convection levels are plain inputs.
 
 Properties of ICON a user should know:
 
 * :func:`icon_lapse_rate` is dT/dz: negative where the air cools with height;
 * :func:`icon_updraft_duration` counts whole seconds: a time step of 22.5 s adds 22 s;
 * :func:`icon_storm_relative_helicity` has no storm motion without wind shear: it is NaN (0/0) there;
-* the pieces of the humidity fit in :func:`icon_visibility` do not join: the visibility jumps at 40 and 98.2 % humidity.
+* the pieces of the humidity fit in :func:`icon_visibility` (variants 1, 2) do not join: it jumps at 40 and 98.2 % humidity.
 
 HARD FORM ONLY so far: this is ICON's arithmetic and evaluation order, not yet the differentiable default of CLAUDE.md RULE 5.
 Bit for bit ICON on the banked columns with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of
@@ -158,11 +159,12 @@ def icon_omega(w, rho):
     return -(rho * _GRAV * _to_full(w))
 
 
-def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None, kstart: int = 0):
+def icon_lpi_column(temp, w, dz, qc, qr, qi, qs, qg, qh=None, qgl=None, qhl=None, *, kstart: int):
     """Lightning potential index [J/kg] of the column, and whether it has an updraft of 0.5 m/s, both between -20 and 0 C.
 
-    ``qh``: hail, added to the graupel (two-moment schemes).  ``qgl`` and ``qhl``: liquid water on graupel and on hail (ICON's
-    scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must not be negative; the ice species may be."""
+    ``qg``: graupel, always needed (ICON stops the run without it).  ``qh``: hail, added to it (two-moment schemes).  ``qgl`` and
+    ``qhl``: liquid water on graupel and on hail (ICON's scheme 7), both or none.  ``dz``: layer thickness [m].  ``qc + qr`` must
+    not be negative; the ice species may be."""
     if (qgl is None) != (qhl is None):
         raise ValueError("give both qgl and qhl, or none")
     layer = _from(kstart, temp.shape[-1]) & (temp <= _TMELT) & (temp >= _TMELT - _LPI_DEPTH_K)
@@ -193,7 +195,7 @@ def icon_lpi_environment(lpi, updraft_fraction):
     return jnp.where(updraft_fraction < _LPI_FRACTION_MIN, 0.0, lpi)
 
 
-def icon_ceiling(clc, z_mc, z_sfc, kstart: int = 0, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
+def icon_ceiling(clc, z_mc, z_sfc, kstart: int, config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Height above sea level [m] of the lowest cloud base with a cover above 1/2.  Without one: the height of the top level
     (variant 1), 16 km above ground (variant 2, as in observations)."""
     levels = _from(kstart, clc.shape[-1])
@@ -266,14 +268,15 @@ def icon_updraft_duration(w, wdur, updraft, wdur_neighbors, updraft_neighbors, d
 
 
 # ------------------------------------------------------------------------------------------ sunshine
-def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw_down_diffuse_sfc, cosmu0, p_sfc, twater, dt: float,
+def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw_down_diffuse_sfc, cosmu0, p_lowest, twater, dt: float,
                            solar_constant: float, threshold: float, threshold_width: float,
                            config: IconWindThermoDiagConfig = IconWindThermoDiagConfig()):
     """Sunshine duration [s], the duration under a clear sky [s], and their ratio [%], each after one more step of ``dt`` seconds.
 
     The sun shines where the direct irradiance on a plane facing it exceeds ``threshold`` [W/m2]; within half a
-    ``threshold_width`` it counts in part.  ICON uses 120 and 0.01 W/m2 (WMO) or 200 and 60 (MeteoSwiss).  ``sw_net_sfc`` is
-    positive downward.  ``p_sfc`` [Pa]: the pressure of the lowest level; ``twater`` [kg/m2]: total column water."""
+    ``threshold_width`` it counts in part.  ICON uses 120 and 0.01 W/m2 (WMO) or 200 and 60 (MeteoSwiss).  Fluxes [W/m2]:
+    ``sw_net_sfc`` and ``sw_down_diffuse_sfc`` are positive downward, ``sw_up_sfc`` (reflected) positive upward.  ``p_lowest`` [Pa]:
+    pressure of the lowest level; ``twater`` [kg/m2]: total column water."""
     edge = 0.5 * math.pi
 
     def shine(total, irradiance):
@@ -287,7 +290,7 @@ def icon_sunshine_duration(dursun, dursun_m, dursun_r, sw_net_sfc, sw_up_sfc, sw
     sine = _sin(fmax_gf10(0.0, _asin(cosmu0)))
     day = (sw_net_sfc > _SUN_FLUX_MIN) & (sine > _SUN_SIN_MIN)
     sine = jnp.where(day, sine, 1.0)
-    clear = solar_constant * _CS_FACTOR * _exp(-(_CS_AIR * p_sfc / _PA_PER_KPA / _CS_TURBIDITY / sine)
+    clear = solar_constant * _CS_FACTOR * _exp(-(_CS_AIR * p_lowest / _PA_PER_KPA / _CS_TURBIDITY / sine)
                                                - _CS_WATER * _pow(twater / sine, _CS_WATER_EXP))
     dursun_m = shine(dursun_m, jnp.where(day, clear, 0.0))
 
@@ -383,8 +386,8 @@ def icon_visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, cosmu0, *, qc
     ``qv``, ``qc``, ``qi`` are totals (grid scale + subgrid), ``qr``, ``qs``, ``qg`` grid-scale rain, snow, graupel (``qg`` None:
     the scheme has none) [kg/kg].  ``qc_grid`` and ``qi_grid``, grid-scale cloud water and ice, are given only where the totals
     also hold the precipitation for the radiation (ICON: ``icpl_rad_reff`` 1 and ``icalc_reff`` not 101): it is taken out again.
-    ``theta_v`` [K] and ``k950`` are for variant 3: the level is the highest one less than 540.3 m above ground (950 hPa in the standard
-    atmosphere, whatever the pressure is), but not the top level."""
+    ``theta_v`` [K] and ``k950`` are for variant 3: the level is the highest one less than 540.3130233 m above ground (950 hPa in the
+    standard atmosphere, whatever the pressure is), but not the top level."""
     variant = config.itune_vis_diag
     if variant not in (1, 2, 3):
         raise ValueError(f"IconWindThermoDiagConfig.itune_vis_diag must be 1, 2 or 3, got {variant!r}")
@@ -429,7 +432,7 @@ def icon_visibility(temp, pres, qv, qc, qi, qr, qs, qg, rho, u, v, cosmu0, *, qc
     return fmin_gf10(sun * day + (1.0 - sun) * night, haze) * _M_PER_KM
 
 
-def icon_inversion_height(z_mc, z_ifc, qc, temp, exner, kstart: int = 0):
+def icon_inversion_height(z_mc, z_ifc, qc, temp, exner, kstart: int):
     """Heights above sea level [m] of the lowest inversion and of the base of its entrainment zone, the upper edges of the
     levels of :func:`~legoesm.atmosphere.physics.icon_nwp_util_phys.inversion_height_index`; :data:`NO_INVERSION` without one.
     Arrays ``(ncol, nlev)`` with at least four levels, ``kstart`` at most ``nlev - 4``; ``qc`` is the grid-scale cloud water."""
