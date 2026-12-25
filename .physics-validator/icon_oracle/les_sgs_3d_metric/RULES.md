@@ -209,7 +209,7 @@ The bank holds 466 arrays from the 14 cases (and 16 from the metric set-up). `me
 to check that it left the others alone: 487 items. The one array
 with another sign of zero is `vt_ie` of `smag_rest` (air at rest): ICON adds terms that are all -0.0, `operators_icon.nsum` starts from +0.0 (vote B11). No later array sees it.
 
-The first three ran on commit e900deebe9, the sweep of stage B on dcbe3f59db (no function outside those 8 changed after it), that of stage C on b5312792bf and e900deebe9. Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
+The first three ran on commit e900deebe9, the sweep of stage B on dcbe3f59db (no function outside those 8 changed after it), that of stage C on b5312792bf and 3610e8a249. Logs `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/les_sgs_3d_metric/b_<name>_<job>.log`. The sweep changes one operator, number or index of the port at a
 time and runs the cases until one array differs. What it did not find:
 
 | survivors | why |
@@ -541,7 +541,7 @@ Stages A, B and C are complete on branch `feat/icon2-les_sgs_3d_metric`. Next: s
 - Port: `icon_les_metric.py`; tests `tests/atmosphere/test_icon_les_metric_oracle.py` (hard form, mutants) and `test_icon_les_metric_smooth.py` (gaps, gradients, direct tests); `port/compare_port.py` (with the two XLA flags; `--case`,
   `--mutant`, `--as-shipped`), `port/smooth_gaps.py` (`--summary`, or a file name to write the table).
 - The test measures the gap table again. Any change of a smooth form, a width or the bank needs a new table (`smooth_gaps.py OUT.json`, copied to `tests/atmosphere/icon_les_metric_smooth_gaps.json`) with the reason in the commit.
-- Traps: under the comparison's XLA flags a scatter of ONE scalar crashes the compiler (`.at[:, k].set(0.0)` is fine); the sweep of single changes runs out of code memory (`LLVM ERROR: Unable to allocate section memory`) if one process
-  takes too many functions.
+- Traps: under the comparison's XLA flags a scatter of ONE scalar crashes the compiler (`.at[:, k].set(0.0)` is fine); one process that compiles too many variants of the port runs out of memory for compiled code
+  (`LLVM ERROR: Unable to allocate section memory`): `jax.clear_caches()` helps.
 - Jobs of stage C: comparison 11943278, as shipped 11943279, gap table 11943280 (`RESULT table identical`), oracle test 11943281 (`25 passed`), collection of tests/atmosphere 11943284 (no errors), all on e900deebe9; after it only the
-  sweep tool, one assertion in the smooth test and this file changed.
+  sweep tool, the choice of points in one gradient test, one assertion in it and this file changed.

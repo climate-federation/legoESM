@@ -207,8 +207,9 @@ def test_gradient_through_the_switch(site):
 def test_gradient_through_the_reset_of_negative_tke():
     """The bank has one point inside this band: five more, with the new TKE put at 0.1 to 0.9 of it."""
     _, (km_min, new, old, *increments) = _operands("tke_edges")["tke_new < 0 (:1092)"]
-    at = np.argwhere(np.asarray(old) > 0.0)[::97][:5]
-    old, *increments = (np.asarray(x)[tuple(at.T)] for x in (old, *increments))
+    terms = np.stack([np.asarray(x) for x in (old, *increments)])
+    at = np.argwhere((terms != 0.0).all(axis=0))[::60][:5]             # neutral air has no buoyancy term
+    old, *increments = terms[(slice(None), *at.T)]
     band = 0.01 * np.sqrt(old**2 + sum(x**2 for x in increments))
     new = np.array([0.1, 0.3, 0.5, 0.7, 0.9]) * band
     _check_switch("_reset_negative", (km_min, new, old, *increments), 0.1 * old + new)
