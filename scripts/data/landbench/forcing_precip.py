@@ -67,7 +67,7 @@ def replaced_csv(store) -> pathlib.Path:
 
 
 def replaced_list(store) -> pd.DataFrame:
-    return pd.read_csv(replaced_csv(store), dtype={"cell": int}, parse_dates=["day"])
+    return pd.read_csv(replaced_csv(store)).astype({"day": "datetime64[ns]", "cell": int})  # also when the list is empty
 
 
 def era5_units(days: pd.DatetimeIndex, cells=slice(None)) -> np.ndarray:
