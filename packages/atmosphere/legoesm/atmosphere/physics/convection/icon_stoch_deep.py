@@ -347,7 +347,6 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     deep = jnp.asarray(ktype) == _DEEP
     rdxy = 1.0 / area
     eps = rdxy * _ONE_CLOUD                                             # T9
-
     one_flux = mean_mf * rdxy                                           # flux of a mean new cloud
     w = config.count_width
 
@@ -382,6 +381,7 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     else:
         # A cell between m and m + 1 clouds is the mean of the two, at the same flux per cloud
         clouds = number * area
+        clouds = jnp.where(jnp.abs(clouds) < _INT4_LIMIT - 1.0, clouds, jnp.nan)    # m + 1 is int32
         some = sw.gt("comparison_rel_width", clouds > 0.0, clouds, 1.0)
         per_cloud = if_(some, flux, 0.0) / jnp.where(clouds > 0.0, clouds, 1.0)
 
@@ -402,12 +402,14 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
         kept = clipped(number, flux, 0.0)
         number, flux = (jnp.where(deep, a, b) for a, b in zip(new, kept, strict=True))
     flux = jnp.where(jnp.isnan(number), jnp.nan, flux)
-    in_cell = number * area
-    few = sw.gt("comparison_rel_width", in_cell < _CLOUDS_DIAG_MIN, _CLOUDS_DIAG_MIN - in_cell, 1.0)
+    in_cell = number * area                                             # T15; none is below 0.1
+    if w == 0:
+        few = sw.gt("comparison_rel_width", in_cell < _CLOUDS_DIAG_MIN,
+                    _CLOUDS_DIAG_MIN - in_cell, 1.0)
+        in_cell = if_(not_(few), in_cell, 0.0)
     out = IconStochDeepOutput(
         cloud_number=number, cloud_mass_flux=flux, mass_flux=jnp.where(deep, flux, 0.0),
-        cell_clouds=jnp.where(deep, if_(not_(few), in_cell, 0.0), 0.0),                 # T15
-        birth_mean=birth_mean, births=births, deaths=deaths,
-        mass_flux_born=mf_new, mass_flux_died=mf_die, mean_flux_per_cloud=mean_m,
+        cell_clouds=jnp.where(deep, in_cell, 0.0), birth_mean=birth_mean, births=births,
+        deaths=deaths, mass_flux_born=mf_new, mass_flux_died=mf_die, mean_flux_per_cloud=mean_m,
         death_mean=death_mean)
     return jax.tree.map(lambda x: x.astype(dtype), out)
