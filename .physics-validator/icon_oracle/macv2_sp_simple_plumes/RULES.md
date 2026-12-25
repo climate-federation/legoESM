@@ -334,8 +334,12 @@ follows from the formula, for the default only, if the levels below 14 km all li
 (`beta_a = 7`: `q**6` times the ramp is below 1.2e-38, `q**6` alone is not); such a column does not exist in a model.
 
 Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite for `beta_a < 2` (six of the nine plumes of
-`real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`; the test
-`test_hard_height_clip_has_an_infinite_slope` shows it for both.
+`real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`. The test
+`test_hard_height_clip_has_an_infinite_slope` shows it for both clips and both variants on the table `switch` (plume 4: `beta_a` 1.42,
+`beta_b` 1.5): the reverse-mode derivative of the hard form is not finite at the clip, finite at 0.3 of the band, and exactly 0 at the clip
+once this `beta` is 4 for every plume (vote Y47). Central differences across the clip, +-1e-6 of the band, give 1579 (NWP) and 2446
+(AES) at sea level and 504 (both) at 15 km, and 5e-13 with `beta` = 4 (job 11945573). Forward mode cannot show this: every level above 15 km
+gives it 0 times the infinite slope of `beta_b` = 1.5, so the hard derivative of these four probes is NaN inside the band too.
 
 Hard operations that remain in the smooth form and why they do no harm: the clip of `q` to [0, 1] is still evaluated,
 but the ramp and its slope are 0 where the clip acts; the masks `x <= 0` and `x > TINY` only protect the power and the
@@ -446,6 +450,11 @@ Stage D (jobs in the throwaway tree):
 | 11943328 (commit c3d521e39f with the new assertion; `keeps_its_limits` only) | lower droplet limit raised by 5e-13; upper limit raised by 5e-12 | limits of the droplet factor, all four widths: 4 each (with the assertion of c3d521e39f the first passed) |
 | | band of the lower droplet limit four times as wide | limits of the droplet factor, width 1: 1 |
 | | unchanged | none, 4 passed |
+| 11945673 (commit f834eeacfd with the two repaired tests of Y46 and Y47; `gradient_through_the_switch` and `infinite_slope` only) | the ramps of the height clips end at a quarter of the band, so that the default is the hard form at the three probe points | gradient of the four height clips: 4 (with the tests of f834eeacfd: none) |
+| | exponent at sea level `beta_a - 1` at least 3 | infinite slope of the two sea-level clips: 2 (with the tests of f834eeacfd: none); gradient of the two 15 km clips: 2, because the two slopes cross near the probe point 0.3 and there differ by 3e-4 relative (job 11945760) |
+| | exponent at 15 km `beta_b - 1` at least 3 | infinite slope of the two 15 km clips: 2 |
+| | hard power without its derivative; its derivative at the clip made finite (two edits) | infinite slope of all four clips: 4 each |
+| | unchanged | none, 19 passed |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -550,7 +559,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774); Y34: `voteY34_*` (job 11942848); Y35 to Y40: `voteY35_*` (job 11943246); Y41 to Y43: `voteY41_*` (job 11943383); Y44: `voteY44_*` (job 11944025); Y45: `voteY45_*` (jobs 11944521, 11944535). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221); Y32: `voteY32_*` (job 11942422); Y33: `voteY33_*` (job 11942774); Y34: `voteY34_*` (job 11942848); Y35 to Y40: `voteY35_*` (job 11943246); Y41 to Y43: `voteY41_*` (job 11943383); Y44: `voteY44_*` (job 11944025); Y45: `voteY45_*` (jobs 11944521, 11944535); Y46, Y47: `voteY46_*` (job 11945622). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -585,7 +594,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | W9 | names | a | b (`_HARD_FORM` instead of `_HARD_LIMIT`) | a | a (`_HARD_LIMIT` is the name in all ICON ports) |
 | W10 | widths excluded from training, the plume table is input data | a | a | a | a |
 | X1 | hard form without the glibc callbacks: (a) 1e-11 relative, 1e-300 absolute, on the table `switch` | a | a | a | a |
-| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8, at three points inside each band; the magnitude of the derivative exceeds 1e-3 in the scaled variable, and the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | b | b | b |
+| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8, at three points inside each band; the magnitude of the derivative exceeds 1e-3 in the scaled variable, and the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output (the hard one by reverse mode: Y46) | a, then b | b | b | b |
 | X3 | outside the bands 1e-12 relative, 1e-15 absolute; at their ends value within 1e-4, slope within 1e-3, across +-1e-6 of the scaled variable | a | a | a | a |
 | X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | a | a | a |
 | X5 | gap group `limits` keyed by date pair besides `number` | a | a | a | a |
@@ -637,6 +646,8 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y43 | the inputs of the fixture run that no row names in numbers. Latitudes of the columns 9 to 16, whose longitudes are a threshold of the wrap and the first number beyond it ("Fixture design"): 9 and 10, east of plume 1, 3 degrees north of it; 11 and 12, west of it, 3 degrees south; 13 and 14, east of plume 3, 2 degrees north of it; 15 and 16, west of it, 2 degrees south; half levels stretched with the exponent 1.5 to 30 km; orography of column 21 10 m above its third level. Wavelengths 300, 550, 700 nm and its two neighbours, 3470 nm. The dates `EDGE_DATES`, `NWP_ONLY_DATES`, `SYNTHETIC_DATES`, `SYNTHETIC_NWP_ONLY_DATES`, every day of 2005 and 2012 (not for `switch`: GLM's correction), and the pairs `CLOUD_NUM_PAIRS` of `fixtures.py` (those of `real`, `synthetic` and `clamp` one by one in the vote; those of `switch`: Y44). Stop cases: one zero-width band at 14285 cm-1. AES cache check: a second call with all longitudes moved by 1 degree leaves the filled factors unchanged, exactly: (a) accept | a | a | a | a |
 | Y44 | the lists that votes named only by their count. Date pairs (local, reference) of `switch`, 1 July of each year: 1850 against 1851 to 1855 (upper limit), 1856 to 1860 against 1850 (lower limit), 1864 against 1861 to 1865 (floor). Columns that must have a recorded gap above 1e-5: 2, 3 (sea level), 7, 8 (15 km), 11, 12 (orography) of `switch`, 0, 1 of `real` (optical-depth threshold); for the limits the pairs 1, 2, 3, 6, 7, 8, 11, 12, 13, counted from 0. Kernel outputs: 1 July 2005 12:00, 1 January 1851, 24 December 2012; `clamp`: 1 July 2005 12:00, 1 July 1850, 1 July 1851. Stop cases: NWP weights on 1 January 2101, day 0 of 2005, day 366 of 365; NWP interface on 1 January 2101; droplet factor with the local date 1 July 1849; AES interface on 31 December 2100; AES weights at 1849.5, -0.5, -2**-55: (a) accept | a | a | a | a |
 | Y45 | what the prompt of D7 did not state, and the last checks codex named. Tables `real`, `synthetic`, `clamp`: heights -0.0 and +0.0 at the two lowest levels of column 24, thicknesses unchanged; the five surfaces repeat with the column number; column 22 has the orography at its lowest level, column 23 the level nearest 15 km moved to 15000 m; poles: column 19 at longitude 0, column 20 at 180; random longitudes of 21-27 in [-180, 180), of 28-35 in [0, 360), latitudes in [-90, 90). Scripts: `compare_port.py` ends with status 0, 4 (a difference) or 1 (a crash); `smooth_gaps.py` stores non-zero gaps only and stops on a non-finite output. Fixture run: the weights of the AES interface are checked with the first host band only; the eastward longitude widths of plume 1 in ICON's file must be 13 and 80 degrees. Tests: zero background optics in the test of the interfaces on the edge dates; exactly 8 arrays of scattering moments in the gap table and 12 columns of `switch` with the lowest level at or above the orography: (a) accept | a | b (every setting listed is right; the orography of column 21 and the seed should be named too: they are in Y43 and Y19) | a | a |
+| Y46 | the hard derivative that the gradient test compares with (X2): (a) in reverse mode, and it must be finite; tolerance unchanged | a | a | a | a |
+| Y47 | the test of the infinite slope: (a) reverse mode; not finite at the clip, finite at 0.3 of the band, exactly 0 at the clip once this clip's exponent is 4 for all nine plumes, the default finite in both modes; (b) the auditor's repair, forward mode with `beta_b(4)` = 12 for the two sea-level cases | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -810,6 +821,10 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D12 (`reviewD12b_glm.answer`, commit a4ea36dbb5, the difference since c3d521e39f: FIX) 1 | row Y43: "3 degrees north (+260)" and "2 degrees north (+180)" cannot both be exact, the numbers in brackets being no latitudes | they are longitude offsets in degrees from the plume, as under "Fixture design"; the numbers are those of `fixtures.py`; the row says it in words now |
 | GLM D12 2 | the droplet limits end at a width of 2.9/1.55 = 1.8710, by the formula of the band, not somewhere between the measured 1.87 and 1.88 | confirmed (at 0.1 the band of the limit 3 begins where 2.9 < 1.55 width); stated above |
 | codex D23 (job 11945012, commit 73ee097f87, `RULES.md` only: FIX) 1 | the new wording of row Y43 gave both columns of a pair the same longitude offset; the second lies one step beyond the threshold | confirmed; reworded |
+| codex D24 (job 11945096, commit f834eeacfd, `RULES.md` only: SHIP), GLM D13 (`reviewD13b_glm.answer`, same commit: SHIP) | no findings | - |
+| second audit, stage E (commit f834eeacfd; port, oracle, bank, default, votes and pull request text passed) 1 | the check "not the hard derivative" of `test_gradient_through_the_switch` could not fail for five of its 15 probes (the four height clips and `orography-aes`): the hard derivative in forward mode is NaN there, and a NaN is close to nothing | confirmed; reverse mode, which must be finite (vote Y46). The auditor's edit, height ramps that end at a quarter of the band, passed this test before (the recorded gaps and the test of the width caught it, job 11945373) and fails it now (job 11945673). The smallest distance of the two derivatives over the 15 probes is 2.1 % (15 km, x = 0.3: 0.893 against 0.912; job 11945760), the bound 0.1 % |
+| second audit 2 | `test_hard_height_clip_has_an_infinite_slope[sea_level-nwp]` passed with `beta_a(4)` = 4 too, where the slope at sea level is 0 | confirmed, and the same for `sea_level-aes` (job 11945673). In all four cases the forward derivative is NaN inside the band as at the clip (job 11945573). The test has two controls now (vote Y47) |
+| author, after the second audit | is there another comparison in the two test files that a NaN decides? | no: of the 1536 calls of numpy's `assert_allclose`, `assert_array_equal`, `array_equal`, `isclose` and `allclose` in both files, those inside `check_grads` included, nine see a NaN, all in the two tests that expect one (`test_column_without_a_level_below_15_km`, `test_nan_inputs`; job 11945574, `152 passed`) |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -838,7 +853,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y45) and Z; UNASKED: none. (After the first audit every number of the two
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y47) and Z; UNASKED: none. (After the first audit every number of the two
 test files, `fixtures.py` and `run_oracle.py` was compared with the tables: Y35 to Y45.) Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
@@ -879,4 +894,6 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
 - Stage E, first audit (on c3d521e39f): the port, the oracle, the bank, the default and the tests passed; votes were missing and two sentences were wrong. The rows "audit" of the
   table "Stage D" say what was done. Only this file and, in
   `test_icon_macv2sp_smooth.py`, the tolerances of three tests (Y35, Y41) and one docstring (1.88 for 1.9) changed after that head.
-- Next: the auditor's second look; then the coordinator merges. OPEN FOR COORDINATOR: items 1-7 above.
+- Stage E, second audit (on f834eeacfd): no defect in the port, the oracle, the bank or the default; two test checks could not fail. The rows "second audit" of the
+  table "Stage D" say what was done; only this file and two tests of `test_icon_macv2sp_smooth.py` changed after that head.
+- Next: the auditor's look at that difference; then the coordinator merges. OPEN FOR COORDINATOR: items 1-7 above.

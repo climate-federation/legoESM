@@ -248,13 +248,16 @@ SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "surface-nwp", "sur
 
 @pytest.mark.parametrize("name", SWITCHES)
 def test_gradient_through_the_switch(name, table, bank):
-    """At the default: finite, non-zero, equal to finite differences, and not the hard derivative."""
+    """At the default: finite, non-zero, equal to finite differences, and not the hard derivative.  The hard one in
+    reverse mode: in forward mode every level above 15 km gives 0 * infinity (plume 4 has beta_b = 1.5), and
+    a NaN differs from any number."""
     smooth, hard = (jax.jit(_probe(name, table, bank, c)) for c in (DEFAULT, HARD))
     for x in (0.3, 0.45, 0.6):
         d = np.atleast_1d(jax.jacfwd(smooth)(x))
         assert np.isfinite(d).all() and (np.abs(d) > 1e-3).all(), (x, d)
         check_grads(smooth, (x,), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
-        assert not np.isclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3, atol=0.0).any(), x
+        d_hard = np.atleast_1d(jax.jacrev(hard)(x))
+        assert np.isfinite(d_hard).all() and not np.isclose(d, d_hard, rtol=1e-3, atol=0.0).any(), (x, d, d_hard)
 
 
 @pytest.mark.parametrize("name", SWITCHES)
@@ -290,9 +293,14 @@ def test_the_field_sets_the_width(name, table, bank):
 
 @pytest.mark.parametrize("name", HEIGHT_CLIPS)
 def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
-    """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1."""
-    assert not np.isfinite(jax.jacfwd(_probe(name, table, bank, HARD))(0.0))
-    assert np.isfinite(jax.jacfwd(_probe(name, table, bank, DEFAULT))(0.0))
+    """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1.  The hard slope
+    is not finite at the clip, finite inside the band, and 0 at the clip once this exponent is 3 for every plume."""
+    def slope(config, x=0.0, table=table, jacobian=jax.jacrev):
+        return float(jacobian(_probe(name, table, bank, config))(x))
+    exponent = "beta_a" if name.startswith("sea_level") else "beta_b"
+    assert not np.isfinite(slope(HARD)) and np.isfinite(slope(HARD, 0.3))
+    assert slope(HARD, table=table._replace(**{exponent: jnp.full(9, 4.0)})) == 0.0
+    assert np.isfinite(slope(DEFAULT)) and np.isfinite(slope(DEFAULT, jacobian=jax.jacfwd))
 
 
 @pytest.mark.parametrize("variant", ["nwp", "aes", "droplet_factor"])
