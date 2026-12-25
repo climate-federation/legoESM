@@ -351,7 +351,16 @@ Round S (2026-12-24, stage C): question text and answers in `voteS_*` in the log
 | S12 | numbers in the tests: gaps 1e-6 relative, 1e-12 absolute; `check_grads` order 1, both modes, eps 1e-4 of a band, 1e-5; jit 1e-12 relative; covers in [0, 1]: A fine; B other | A | A | B: the same numbers, derivatives asserted non-zero, coupled switches against an independent value | A, with both additions |
 | S13 | `__param_spec__`: A every float excluded with a reason; B other | A | A | A | A |
 | S14 | `MAX(1e-6, wind2)`: A two-sided limiter, tested together with the Ri switch; B other | A | A | A | A |
-| S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | all made |
+| S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | made; ties and band edges through the sweep across each band, not as separate formulas |
+
+Round T (2026-12-24, after review round 1 of stage C; text in `reviewC2_votes.md`, picks in `voteT_claude.txt`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| T1 | larger of two values at 0 and 0: A keep the isolated kink, derivative 1, stated; B an absolute floor in the band (no gradient for dry columns); C other | A | @@T1@@ | A | A |
+| T2 | direct shortwave: A band relative to the norm of the three terms; B other | A | @@T2@@ | A | A |
+| T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | @@T3@@ | A | A |
+| T4 | numbers of the added tests: derivative steps fall by more than 0.7 when the spacing is halved; bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | @@T4@@ | A | A |
 
 Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
 
@@ -440,6 +449,17 @@ Smooth default (stage C), round 1 (commit b0029dd877; codex job 11944873; answer
 | docstring: 1.6 kg/m2 of rain cannot fall in 300 s at 3e-3 kg/m2/s | codex | true, that was the rate of one of the two rain terms; reworded |
 | no test would see a NaN gradient in float32 | codex | true; new test on 13 calls |
 | "each mutant leaves the hard form as it is" is wrong for the reversed search | codex | true; reworded before the answer came |
+
+Round 2 (codex on commit 3aa0f18f6a, job 11945016; answers in `reviewC2_*`): the five other points of round 1 settled, votes T1 to T4 all A; FIX for two points.
+
+| finding | by | settled |
+|---|---|---|
+| dry top: the smooth form let a stopped parcel cool on; lifted through 26 km it passes the pole of the saturation curve (35.86 K), overflow and NaN derivatives from a level that does not count | codex | true for such a grid (in ICON the search ends near 4.5 km); the parcel keeps its temperature where its weight is 0, as in ICON; new test in both precisions, it fails without the change |
+| direct shortwave in float32: the squares of fluxes of 1e-25 W/m2 are 0, the norm too, and a negative residual comes out | codex | true; `jnp.hypot`, which scales first; new test, it fails without the change |
+| evidence cites a job in which one test had failed | codex | true; the table names the jobs on the final commit now |
+| the comment on the mutants still wrong for the second one; "all made" in S15 too strong; dry-top gap within a layer 200 m, not 180 m | codex | reworded |
+
+The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 
 ## OPEN FOR COORDINATOR
 
