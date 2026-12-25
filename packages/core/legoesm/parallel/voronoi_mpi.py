@@ -1393,7 +1393,8 @@ def make_voronoi_mpi_step(
                 sigma_coord.dsigma, dt,
                 level_weight=getattr(config, "budget_ledger_level_weight",
                                      None),
-                layer_dp=sigma_coord.layer_thickness_dp)
+                layer_dp=sigma_coord.layer_thickness_dp,
+                water_species=("q_v",) + tuple(config.condensate_species))
 
         # #2766: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(

@@ -33,6 +33,10 @@ from scipy.spatial import ConvexHull, Delaunay, SphericalVoronoi
 from legoesm import constants
 
 
+# fill for padded (dummy) cells of ``VoronoiMesh.sso`` (std, gamma, theta, sigma)
+SSO_PAD_FILL = (0.0, 1.0, 0.0, 0.0)
+
+
 class VoronoiMesh(NamedTuple):
     """MPAS-style Voronoi mesh for TRiSK discretization.
 
@@ -113,6 +117,9 @@ class VoronoiMesh(NamedTuple):
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
+    # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
+    # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
+    sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
     # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
     # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
     # model driver from ``oro_ridge_path``

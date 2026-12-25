@@ -758,7 +758,7 @@ def main():
         lhflx = rho_low * constants.L_v * C_H * wind * beta * (q_sat_sfc - q_v[..., -1])
         lhflx = jnp.maximum(lhflx, 0.0)  # no dew in simple scheme
         # this script's own bulk pair, charged and inverted with the same constant
-        evap = lhflx / constants.L_v   # latent-ok: deferred #2973
+        evap = lhflx / constants.L_v   # latent-ok: reference energy definition
 
         # Atmospheric tendencies (lowest level)
         dT_BL = constants.g * shflx / (constants.c_pd * dp_low)

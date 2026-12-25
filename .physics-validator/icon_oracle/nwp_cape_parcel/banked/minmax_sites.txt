@@ -1,0 +1,262 @@
+# gfortran 10.2 -O0 oracle object (job 11932350): every maxsd/minsd with the preceding 24 instructions.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__cape_parcel_x_MOD_vert_integral_vec_1d>:
+     669:	comisd %xmm1,%xmm0
+     66d:	setae  %cl
+     670:	movzbl %cl,%ecx
+     673:	and    %edi,%ecx
+     675:	test   %ecx,%ecx
+     677:	je     7c0 <__cape_parcel_x_MOD_vert_integral_vec_1d+0x7c0>
+     67d:	mov    -0x38(%rbp),%ecx
+     680:	movslq %ecx,%rcx
+     683:	imul   %r15,%rcx
+     687:	lea    (%r11,%rcx,1),%rsi
+     68b:	mov    -0x34(%rbp),%ecx
+     68e:	movslq %ecx,%rcx
+     691:	imul   %r13,%rcx
+     695:	add    %rcx,%rsi
+     698:	mov    -0x58(%rbp),%rcx
+     69c:	movsd  (%rcx,%rsi,8),%xmm0
+     6a1:	mov    -0x34(%rbp),%ecx
+     6a4:	movslq %ecx,%rcx
+     6a7:	lea    -0x1(%rcx),%rsi
+     6ab:	mov    -0x98(%rbp),%rcx
+     6b2:	movsd  (%rcx,%rsi,8),%xmm1
+     6b7:	subsd  %xmm1,%xmm0
+     6bb:	mov    0x10(%rbp),%rcx
+     6bf:	movsd  (%rcx),%xmm1
+     6c3:	minsd  %xmm1,%xmm0
+== <__cape_parcel_x_MOD_vert_integral_vec_1d>:
+     6b2:	movsd  (%rcx,%rsi,8),%xmm1
+     6b7:	subsd  %xmm1,%xmm0
+     6bb:	mov    0x10(%rbp),%rcx
+     6bf:	movsd  (%rcx),%xmm1
+     6c3:	minsd  %xmm1,%xmm0
+     6c7:	mov    -0x38(%rbp),%ecx
+     6ca:	add    $0x1,%ecx
+     6cd:	movslq %ecx,%rcx
+     6d0:	imul   %r15,%rcx
+     6d4:	lea    (%r11,%rcx,1),%rsi
+     6d8:	mov    -0x34(%rbp),%ecx
+     6db:	movslq %ecx,%rcx
+     6de:	imul   %r13,%rcx
+     6e2:	add    %rcx,%rsi
+     6e5:	mov    -0x58(%rbp),%rcx
+     6e9:	movsd  (%rcx,%rsi,8),%xmm1
+     6ee:	mov    -0x34(%rbp),%ecx
+     6f1:	movslq %ecx,%rcx
+     6f4:	lea    -0x1(%rcx),%rsi
+     6f8:	mov    -0x98(%rbp),%rcx
+     6ff:	movsd  (%rcx,%rsi,8),%xmm2
+     704:	subsd  %xmm2,%xmm1
+     708:	mov    -0x1f0(%rbp),%rcx
+     70f:	movsd  (%rcx),%xmm2
+     713:	maxsd  %xmm2,%xmm1
+== <__cape_parcel_x_MOD_fqvs>:
+     ba3:	mulsd  %xmm2,%xmm1
+     ba7:	movapd %xmm0,%xmm5
+     bab:	divsd  %xmm1,%xmm5
+     baf:	movq   %xmm5,%rax
+     bb4:	movq   %rax,%xmm0
+     bb9:	callq  bbe <__cape_parcel_x_MOD_fthetae+0x9f>
+			bba: R_X86_64_PLT32	exp-0x4
+     bbe:	mulsd  -0x30(%rbp),%xmm0
+     bc3:	movsd  %xmm0,-0x8(%rbp)
+     bc8:	movsd  -0x8(%rbp),%xmm0
+     bcd:	movq   %xmm0,%rax
+     bd2:	movq   %rax,%xmm0
+     bd7:	leaveq 
+     bd8:	retq   
+
+0000000000000bd9 <__cape_parcel_x_MOD_fqvs>:
+     bd9:	push   %rbp
+     bda:	mov    %rsp,%rbp
+     bdd:	mov    %rdi,-0x18(%rbp)
+     be1:	mov    %rsi,-0x20(%rbp)
+     be5:	mov    -0x18(%rbp),%rax
+     be9:	movsd  (%rax),%xmm0
+     bed:	mov    -0x20(%rbp),%rax
+     bf1:	movsd  (%rax),%xmm1
+     bf5:	minsd  %xmm1,%xmm0
+== <__cape_parcel_x_MOD_cal_si_sli_swiss>:
+    67c9:	mov    -0xe8(%rbp),%rax
+    67d0:	movsd  (%rax,%rdx,8),%xmm0
+    67d5:	mulsd  %xmm0,%xmm0
+    67d9:	addsd  %xmm1,%xmm0
+    67dd:	sqrtsd %xmm0,%xmm0
+    67e1:	movsd  %xmm0,-0x1b0(%rbp)
+    67e9:	pxor   %xmm1,%xmm1
+    67ed:	mov    -0x34(%rbp),%eax
+    67f0:	cltq   
+    67f2:	lea    -0x1(%rax),%rdx
+    67f6:	mov    -0x128(%rbp),%rax
+    67fd:	mov    (%rax,%rdx,4),%eax
+    6800:	cltq   
+    6802:	imul   %r12,%rax
+    6806:	mov    -0x718(%rbp),%rsi
+    680d:	lea    (%rsi,%rax,1),%rdx
+    6811:	mov    -0x34(%rbp),%eax
+    6814:	cltq   
+    6816:	imul   %rbx,%rax
+    681a:	add    %rax,%rdx
+    681d:	mov    -0x40(%rbp),%rax
+    6821:	movsd  (%rax,%rdx,8),%xmm0
+    6826:	subsd  -0x1a0(%rbp),%xmm0
+    682e:	movapd %xmm0,%xmm2
+    6832:	maxsd  %xmm1,%xmm2
+== <__cape_parcel_x_MOD_cal_si_sli_swiss>:
+    6c22:	mov    -0xe8(%rbp),%rax
+    6c29:	movsd  (%rax,%rdx,8),%xmm0
+    6c2e:	mulsd  %xmm0,%xmm0
+    6c32:	addsd  %xmm1,%xmm0
+    6c36:	sqrtsd %xmm0,%xmm0
+    6c3a:	movsd  %xmm0,-0x1b8(%rbp)
+    6c42:	pxor   %xmm1,%xmm1
+    6c46:	mov    -0x34(%rbp),%eax
+    6c49:	cltq   
+    6c4b:	lea    -0x1(%rax),%rdx
+    6c4f:	mov    -0x148(%rbp),%rax
+    6c56:	mov    (%rax,%rdx,4),%eax
+    6c59:	cltq   
+    6c5b:	imul   %r12,%rax
+    6c5f:	mov    -0x718(%rbp),%rdi
+    6c66:	lea    (%rdi,%rax,1),%rdx
+    6c6a:	mov    -0x34(%rbp),%eax
+    6c6d:	cltq   
+    6c6f:	imul   %rbx,%rax
+    6c73:	add    %rax,%rdx
+    6c76:	mov    -0x40(%rbp),%rax
+    6c7a:	movsd  (%rax,%rdx,8),%xmm0
+    6c7f:	subsd  -0x1a0(%rbp),%xmm0
+    6c87:	movapd %xmm0,%xmm3
+    6c8b:	maxsd  %xmm1,%xmm3
+== <__cape_parcel_x_MOD_cal_cape_cin_mu>:
+    8a77:	lea    0x0(,%rax,8),%rdx
+    8a7f:	mov    -0xa8(%rbp),%rax
+    8a86:	lea    (%rdx,%rax,1),%rcx
+    8a8a:	mov    -0x38(%rbp),%eax
+    8a8d:	cltq   
+    8a8f:	imul   -0x630(%rbp),%rax
+    8a97:	mov    -0x638(%rbp),%r11
+    8a9e:	lea    (%r11,%rax,1),%rdx
+    8aa2:	mov    -0x34(%rbp),%eax
+    8aa5:	cltq   
+    8aa7:	imul   %r15,%rax
+    8aab:	add    %rdx,%rax
+    8aae:	lea    0x0(,%rax,8),%rdx
+    8ab6:	mov    -0x90(%rbp),%rax
+    8abd:	add    %rdx,%rax
+    8ac0:	mov    %rcx,%rsi
+    8ac3:	mov    %rax,%rdi
+    8ac6:	callq  8acb <__cape_parcel_x_MOD_cal_cape_cin_mu+0xb95>
+			8ac7: R_X86_64_PLT32	__cape_parcel_x_MOD_dewpoint_water-0x4
+    8acb:	movq   %xmm0,%rax
+    8ad0:	mov    %rax,-0x118(%rbp)
+    8ad7:	movsd  -0x118(%rbp),%xmm1
+    8adf:	movsd  0x0(%rip),%xmm0        # 8ae7 <__cape_parcel_x_MOD_cal_cape_cin_mu+0xbb1>
+			8ae3: R_X86_64_PC32	.rodata+0x10c
+    8ae7:	maxsd  %xmm1,%xmm0
+== <__cape_parcel_x_MOD_cal_cape_cin_mu>:
+    8ac6:	callq  8acb <__cape_parcel_x_MOD_cal_cape_cin_mu+0xb95>
+			8ac7: R_X86_64_PLT32	__cape_parcel_x_MOD_dewpoint_water-0x4
+    8acb:	movq   %xmm0,%rax
+    8ad0:	mov    %rax,-0x118(%rbp)
+    8ad7:	movsd  -0x118(%rbp),%xmm1
+    8adf:	movsd  0x0(%rip),%xmm0        # 8ae7 <__cape_parcel_x_MOD_cal_cape_cin_mu+0xbb1>
+			8ae3: R_X86_64_PC32	.rodata+0x10c
+    8ae7:	maxsd  %xmm1,%xmm0
+    8aeb:	movsd  %xmm0,-0x118(%rbp)
+    8af3:	mov    -0x38(%rbp),%eax
+    8af6:	cltq   
+    8af8:	imul   %r13,%rax
+    8afc:	mov    -0x608(%rbp),%rcx
+    8b03:	lea    (%rcx,%rax,1),%rdx
+    8b07:	mov    -0x34(%rbp),%eax
+    8b0a:	cltq   
+    8b0c:	imul   %r12,%rax
+    8b10:	add    %rax,%rdx
+    8b13:	mov    -0x40(%rbp),%rax
+    8b17:	movsd  (%rax,%rdx,8),%xmm0
+    8b1c:	movapd %xmm0,%xmm1
+    8b20:	divsd  -0x118(%rbp),%xmm1
+    8b28:	movsd  0x0(%rip),%xmm0        # 8b30 <__cape_parcel_x_MOD_cal_cape_cin_mu+0xbfa>
+			8b2c: R_X86_64_PC32	.rodata+0x44
+    8b30:	maxsd  %xmm0,%xmm1
+== <__cape_parcel_x_MOD_calsnowlmt>:
+    c3b0:	cltq   
+    c3b2:	imul   -0x320(%rbp),%rax
+    c3ba:	add    %rax,%rdx
+    c3bd:	mov    -0x80(%rbp),%rax
+    c3c1:	movsd  (%rax,%rdx,8),%xmm0
+    c3c6:	movsd  0x0(%rip),%xmm1        # c3ce <__cape_parcel_x_MOD_calsnowlmt+0x9bc>
+			c3ca: R_X86_64_PC32	.rodata+0x154
+    c3ce:	divsd  %xmm1,%xmm0
+    c3d2:	movsd  %xmm0,-0xf8(%rbp)
+    c3da:	movsd  0x0(%rip),%xmm0        # c3e2 <__cape_parcel_x_MOD_calsnowlmt+0x9d0>
+			c3de: R_X86_64_PC32	.rodata+0x15c
+    c3e2:	mov    -0x38(%rbp),%eax
+    c3e5:	cltq   
+    c3e7:	mov    -0x3a0(%rbp),%rdi
+    c3ee:	imul   %rdi,%rax
+    c3f2:	mov    -0x3a8(%rbp),%rsi
+    c3f9:	lea    (%rsi,%rax,1),%rdx
+    c3fd:	mov    -0x34(%rbp),%eax
+    c400:	cltq   
+    c402:	mov    -0x330(%rbp),%rcx
+    c409:	imul   %rcx,%rax
+    c40d:	add    %rax,%rdx
+    c410:	mov    -0x98(%rbp),%rax
+    c417:	movsd  (%rax,%rdx,8),%xmm1
+    c41c:	maxsd  %xmm1,%xmm0
+== <__cape_parcel_x_MOD_calsnowlmt>:
+    c3e7:	mov    -0x3a0(%rbp),%rdi
+    c3ee:	imul   %rdi,%rax
+    c3f2:	mov    -0x3a8(%rbp),%rsi
+    c3f9:	lea    (%rsi,%rax,1),%rdx
+    c3fd:	mov    -0x34(%rbp),%eax
+    c400:	cltq   
+    c402:	mov    -0x330(%rbp),%rcx
+    c409:	imul   %rcx,%rax
+    c40d:	add    %rax,%rdx
+    c410:	mov    -0x98(%rbp),%rax
+    c417:	movsd  (%rax,%rdx,8),%xmm1
+    c41c:	maxsd  %xmm1,%xmm0
+    c420:	movsd  0x0(%rip),%xmm1        # c428 <__cape_parcel_x_MOD_calsnowlmt+0xa16>
+			c424: R_X86_64_PC32	.rodata+0x15c
+    c428:	mov    -0x38(%rbp),%eax
+    c42b:	cltq   
+    c42d:	imul   %rdi,%rax
+    c431:	lea    (%rsi,%rax,1),%rdx
+    c435:	mov    -0x34(%rbp),%eax
+    c438:	cltq   
+    c43a:	imul   %rcx,%rax
+    c43e:	add    %rax,%rdx
+    c441:	mov    -0x98(%rbp),%rax
+    c448:	movsd  (%rax,%rdx,8),%xmm2
+    c44d:	maxsd  %xmm1,%xmm2
+== <__cape_parcel_x_MOD_calsnowlmt>:
+			c424: R_X86_64_PC32	.rodata+0x15c
+    c428:	mov    -0x38(%rbp),%eax
+    c42b:	cltq   
+    c42d:	imul   %rdi,%rax
+    c431:	lea    (%rsi,%rax,1),%rdx
+    c435:	mov    -0x34(%rbp),%eax
+    c438:	cltq   
+    c43a:	imul   %rcx,%rax
+    c43e:	add    %rax,%rdx
+    c441:	mov    -0x98(%rbp),%rax
+    c448:	movsd  (%rax,%rdx,8),%xmm2
+    c44d:	maxsd  %xmm1,%xmm2
+    c451:	mulsd  -0xf8(%rbp),%xmm0
+    c459:	movsd  0x0(%rip),%xmm1        # c461 <__cape_parcel_x_MOD_calsnowlmt+0xa4f>
+			c45d: R_X86_64_PC32	.data-0x4
+    c461:	mulsd  %xmm1,%xmm2
+    c465:	movsd  0x0(%rip),%xmm1        # c46d <__cape_parcel_x_MOD_calsnowlmt+0xa5b>
+			c469: R_X86_64_PC32	.data+0x4
+    c46d:	addsd  %xmm2,%xmm1
+    c471:	divsd  %xmm1,%xmm0
+    c475:	movsd  %xmm0,-0x100(%rbp)
+    c47d:	movsd  -0x100(%rbp),%xmm1
+    c485:	movsd  0x0(%rip),%xmm0        # c48d <__cape_parcel_x_MOD_calsnowlmt+0xa7b>
+			c489: R_X86_64_PC32	.rodata+0x15c
+    c48d:	maxsd  %xmm1,%xmm0

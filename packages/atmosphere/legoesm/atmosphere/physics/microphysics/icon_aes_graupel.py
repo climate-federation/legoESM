@@ -494,7 +494,7 @@ def _precip(sw, c, iqx, zeta, t, flx, vt, q, q_kp1, rho):
     return q_new, flx_new, _vm(sw, c, iqx, rho_x, rho, t)
 
 
-def _ice_number(sw, c, t, rho):
+def ice_number(sw, c, t, rho):
     return sw.min(c["in_nimax"], c["in_a"] * _exp(c["in_b"] * (c["tmelt"] - t))) / rho
 
 
@@ -723,7 +723,7 @@ def _cell(sw, c, dt, cia, nc, x):
     s["c", "g"] = _cloud_to_graupel(sw, c, t, rho, qc, qg)
     # IF (t < tmelt): cold branch (:255-276); ELSE (:277-283)
     cold = sw.tgt(t < c["tmelt"], c["tmelt"] - t)
-    n_ice = _ice_number(sw, c, t, rho)
+    n_ice = ice_number(sw, c, t, rho)
     m_ice = _ice_mass(sw, c, qi, n_ice)
     x_ice = _ice_sticking(sw, c, t, cia)
     eta_c = _deposition_factor(c, t, qvsi)

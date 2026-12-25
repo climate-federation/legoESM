@@ -1,0 +1,246 @@
+"""CMOR ``clivi``/``clwvi`` count the frozen condensate the radiation READS.
+
+CMIP6: "Includes precipitating frozen hydrometeors ONLY if the precipitating
+hydrometeor affects the calculation of radiative transfer in model."  So cloud
+ice always, snow only in runs whose radiation reads the snow tracer
+(``radiation='ecrad_ifs'``, ``cloud_cam6_snow_in_rad``), graupel never (user
+decision 2026-12-23).
+"""
+from __future__ import annotations
+
+import pytest
+
+
+def _cfg(**kw):
+    from legoesm.driver.config import ExperimentConfig
+    return ExperimentConfig(**kw)
+
+
+@pytest.mark.parametrize("kw, reads", [
+    (dict(radiation="ecrad_ifs"), True),
+    (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+          cloud_cam6_snow_in_rad=True), True),
+    (dict(radiation="rrtmg", cloud_scheme="cam6_clubb",
+          cloud_cam6_snow_in_rad=True), True),
+    # P3's q_s is rime mass, already inside q_i
+    (dict(radiation="ecrad_ifs", microphysics="p3"), False),
+    (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+          cloud_cam6_snow_in_rad=True, microphysics="p3"), False),
+    (dict(radiation="ecrad_ifs", microphysics="ifs_cloudsc"), True),
+    (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb"), False),
+    (dict(radiation="rrtmgp", cloud_scheme="sundqvist",
+          cloud_cam6_snow_in_rad=True), False),
+    (dict(radiation="gray", cloud_scheme="cam6_clubb",
+          cloud_cam6_snow_in_rad=True), False),
+    (dict(), False),
+])
+def test_which_runs_count_snow_and_the_collector_is_told(monkeypatch, kw, reads):
+    import types
+
+    import numpy as np
+
+    from legoesm.driver import model_driver as md
+
+    cfg = _cfg(**kw)
+    assert md.snow_in_radiation(cfg) is reads
+
+    class _Stop(Exception):
+        pass
+
+    seen = {}
+
+    def _capture(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(md, "DiagnosticCollector", _capture)
+    ns = types.SimpleNamespace(
+        config=cfg, _output_dir="",
+        sigma=types.SimpleNamespace(sigma_full=np.ones(2), dsigma=np.ones(2)))
+    with pytest.raises(_Stop):
+        md.ModelDriver._create_diagnostics(ns)
+    assert seen["snow_in_radiation"] is reads
+
+
+def test_no_other_radiation_path_reads_snow_or_graupel():
+    """A third snow reader (or any graupel reader) must extend
+    ``snow_in_radiation`` too; this goes red until someone looks."""
+    import inspect
+
+    from legoesm.atmosphere.physics.radiation import integration
+
+    src = inspect.getsource(integration)
+    for known in (integration._extract_snow_columns,
+                  integration._make_ecrad_ifs_step):
+        body = inspect.getsource(known)
+        assert '"q_s"' in body
+        src = src.replace(body, "")
+    for name in ('"q_s"', "'q_s'", '"q_g"', "'q_g'"):
+        assert name not in src, f"radiation now reads {name}"
+
+
+_SNOW_RUNS = (
+    dict(radiation="ecrad_ifs"),
+    dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+         cloud_cam6_snow_in_rad=True),
+)
+
+
+def _mpas_paths(cfg_kw, **tracer_values):
+    """Driver state to published clivi/clwvi planes on the MPAS lane."""
+    from types import SimpleNamespace as NS
+
+    import jax.numpy as jnp
+    import numpy as np
+
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    from legoesm.driver.model_driver import ModelDriver, snow_in_radiation
+    from legoesm.grids.factory import create_grid
+    from tests.unit.test_mpas_cmip_accumulator_feed import (
+        _as_driver,
+        _make_collector,
+        _synthetic_cell_fields,
+    )
+
+    mesh = create_grid("mpas", 1, lloyd_iterations=1)
+    n = int(mesh.nCells)
+    cfg = NS(T_ice=260.0, output=NS(clear_sky_diag=True), **cfg_kw)
+    dc, sigma_full, _ = _make_collector(mesh)
+    # Same stratiform scheme for every case: only the snow switch differs.
+    dc._cloud_config = build_cloud_config("sundqvist", convective_cloud=False)
+    dc.snow_in_radiation = snow_in_radiation(cfg)
+    f = _synthetic_cell_fields(mesh, sigma_full)
+    shape = np.shape(f["T"])
+    values = dict(q_v=1.0e-10, q_c=2.0e-4, q_i=1.0e-4, q_s=0.0, q_r=0.0, q_g=0.0)
+    values.update(tracer_values)
+    tracers = {k: NS(data=jnp.full(shape, v))
+               for k, v in values.items() if v is not None}
+    driver = _as_driver(NS(
+        state=NS(T=NS(data=f["T"]), p_s=NS(data=f["p_s"]),
+                 u=NS(data=f["u_edge"]), phis=NS(data=f["phis"]),
+                 tracers=tracers),
+        grid=mesh, model=NS(_sfc_diag=None), config=cfg,
+        get_sst_sic=lambda day: (jnp.full(n, 280.0), jnp.zeros(n))))
+    kw = ModelDriver._mpas_cmip_native_kwargs(driver, 0.5, dc)
+    dc.feed_cmip_accumulators_native(0.5, **kw)
+    out = dc._spatial_monthly.finalize(min_sample_fraction=0)
+    return out["field_2d_clivi"], out["field_2d_clwvi"]
+
+
+@pytest.mark.parametrize("cfg_kw", _SNOW_RUNS)
+def test_mpas_snow_counts_when_radiation_reads_it(cfg_kw):
+    import numpy as np
+
+    from legoesm import constants
+
+    dry = _mpas_paths(cfg_kw)
+    snowy = _mpas_paths(cfg_kw, q_s=5.0e-4, q_g=2.0e-4, q_r=3.0e-4)
+    for a, b in zip(dry, snowy):
+        # full snow column mass (p_s = 1e5 Pa), nothing from graupel or rain
+        np.testing.assert_allclose(b - a, 5.0e-4 * 1.0e5 / constants.g, rtol=1e-5)
+    for a, b in zip(dry, _mpas_paths(cfg_kw, q_s=-1.0e-6)):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("cfg_kw", [
+    dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+         cloud_cam6_snow_in_rad=False),
+    dict(radiation="ecrad_ifs", microphysics="p3"),    # q_s = rime, inside q_i
+])
+def test_mpas_snow_is_left_out_when_ignored_or_already_in_q_i(cfg_kw):
+    import numpy as np
+
+    for a, b in zip(_mpas_paths(cfg_kw), _mpas_paths(cfg_kw, q_s=5.0e-4, q_g=2.0e-4)):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_missing_snow_tracer_is_an_error_not_a_low_ice_path():
+    from legoesm.driver.diagnostics import DiagnosticCollector
+
+    with pytest.raises(KeyError, match="q_s"):
+        _mpas_paths(_SNOW_RUNS[0], q_s=None)
+    dc = DiagnosticCollector(nlev=1, sigma_full=[0.5], dsigma=[1.0],
+                             snow_in_radiation=True)
+    with pytest.raises(ValueError, match="snow tracer q_s"):
+        dc._radiative_snow(None)
+
+
+def test_collect_lanes_count_snow_only_when_told():
+    """``DiagnosticCollector.collect`` with zero vs large snow/graupel: the
+    emitted planes are identical by default, and gain exactly the snow column
+    with ``snow_in_radiation``."""
+    import jax.numpy as jnp
+    import numpy as np
+
+    from legoesm import constants
+    from legoesm.core.field import Field
+    from legoesm.core.state import HydrostaticState
+    from legoesm.driver.diagnostics import DiagnosticCollector
+
+    NLAT, NLON, NLEV = 36, 72, 8
+
+    def _run(q_s, q_g, snow_in_radiation=False):
+        coll = DiagnosticCollector(
+            nlev=NLEV, sigma_full=np.linspace(0.06, 0.97, NLEV),
+            dsigma=np.full(NLEV, 1.0 / NLEV), experiment_id="amip",
+            monthly_means=True, cmip_output=True, n_days=30,
+            cmip_resolution_deg=5.0, start_year=1979,
+            snow_in_radiation=snow_in_radiation)
+
+        class _Grid:
+            lat = np.deg2rad(np.linspace(-87.5, 87.5, NLAT))
+            lon = np.deg2rad(np.linspace(2.5, 357.5, NLON))
+
+        coll.set_cmip_grid_info("latlon", grid=_Grid(), start_year=1979)
+        s3, s2 = (NLAT, NLON, NLEV), (NLAT, NLON)
+        state = HydrostaticState(
+            u=Field(jnp.zeros(s3), name="u", dims=("lat", "lon", "level"),
+                    units="m/s"),
+            v=Field(jnp.zeros(s3), name="v", dims=("lat", "lon", "level"),
+                    units="m/s"),
+            T=Field(jnp.full(s3, 265.0), name="T",
+                    dims=("lat", "lon", "level"), units="K"),
+            p_s=Field(jnp.full(s2, 101325.0), name="p_s", dims=("lat", "lon"),
+                      units="Pa"),
+            phis=Field(jnp.zeros(s2), name="phis", dims=("lat", "lon"),
+                       units="m2/s2"),
+        )
+        coll.collect(
+            elapsed_day=5.0, day=5.0, state=state,
+            q_v=jnp.full(s3, 0.003), q_c=jnp.full(s3, 2.0e-4),
+            q_r=jnp.zeros(s3), sst=jnp.full(s2, 290.0), sic=jnp.zeros(s2),
+            precip_total=jnp.zeros(s2), sw_up_toa=jnp.full(s2, 100.0),
+            lw_up_toa=jnp.full(s2, 240.0), sw_net_sfc=jnp.full(s2, 160.0),
+            lw_net_sfc=jnp.full(s2, -60.0), sw_down_toa=jnp.full(s2, 340.0),
+            T_ice=271.35, q_i=jnp.full(s3, 1.0e-4), q_s=q_s, q_g=q_g,
+        )
+        d = coll._spatial_monthly._data_2d
+        out = {}
+        for month in d.values():
+            for k in ("clivi", "clwvi"):
+                if k in month:
+                    e = month[k]
+                    out[k] = np.asarray(e[0] if isinstance(e, tuple) else e,
+                                        dtype=float)
+        return out
+
+    z3 = jnp.zeros((NLAT, NLON, NLEV))
+    dry = _run(z3, z3)
+    # snow 5x the cloud ice, graupel 2x -- if summed, clivi would jump ~8x
+    wet = _run(jnp.full((NLAT, NLON, NLEV), 5.0e-4),
+               jnp.full((NLAT, NLON, NLEV), 2.0e-4))
+
+    assert "clivi" in dry and "clwvi" in dry, "clivi/clwvi were not emitted"
+    assert float(np.nanmax(dry["clivi"])) > 0.0, (
+        "fixture emits zero ice — the comparison would be vacuous")
+    for k in ("clivi", "clwvi"):
+        np.testing.assert_array_equal(
+            dry[k], wet[k],
+            err_msg=f"{k} changed when snow/graupel were "
+                    "added; they are being summed into the ice path again")
+
+    counted = _run(jnp.full((NLAT, NLON, NLEV), 5.0e-4),
+                   jnp.full((NLAT, NLON, NLEV), 2.0e-4), snow_in_radiation=True)
+    for k in ("clivi", "clwvi"):
+        np.testing.assert_allclose(
+            counted[k] - dry[k], 5.0e-4 * 101325.0 / constants.g, rtol=1e-4)

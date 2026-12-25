@@ -1,0 +1,60 @@
+FACT call order chain_default: gas_concs_init set_vmr_h2o set_vmr_co2 set_vmr_ch4 set_vmr_o2 set_vmr_o3 set_vmr_n2o set_vmr_cfc11 set_vmr_cfc12 gas_optics_lw cloud_optics_lw increment1 rte_lw1 gas_optics_sw cloud_optics_sw delta_scale increment2 rte_sw1
+FACT call order chain_clrsky_kinne: set_bc_aeropt_kinne rad_aero_diag gas_concs_init set_vmr_h2o set_vmr_co2 set_vmr_ch4 set_vmr_o2 set_vmr_o3 set_vmr_n2o set_vmr_cfc11 set_vmr_cfc12 gas_optics_lw increment1 rte_lw1 cloud_optics_lw increment2 rte_lw2 gas_optics_sw increment3 rte_sw1 cloud_optics_sw delta_scale increment4 rte_sw2
+FACT ICON SW table (data/rrtmgp-gas-sw-g112.nc) band limits [cm-1] and compiled fractions par / vis / nir:
+FACT   band  1:     820 -    2680   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  2:    2680 -    3250   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  3:    3250 -    4000   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  4:    4000 -    4650   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  5:    4650 -    5150   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  6:    5150 -    6150   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  7:    6150 -    7700   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  8:    7700 -    8050   par 0.000000   vis 0.000000   nir 1.000000
+FACT   band  9:    8050 -   12850   par 0.533725   vis 0.000000   nir 1.000000
+FACT   band 10:   12850 -   16000   par 1.000000   vis 0.476190   nir 0.523810
+FACT   band 11:   16000 -   22650   par 0.550164   vis 1.000000   nir 0.000000
+FACT   band 12:   22650 -   29000   par 0.000000   vis 1.000000   nir 0.000000
+FACT   band 13:   29000 -   38000   par 0.000000   vis 1.000000   nir 0.000000
+FACT   band 14:   38000 -   50000   par 0.000000   vis 1.000000   nir 0.000000
+FACT ICON SW bands in mo_radiation_general.f90 order (wavenum1 - wavenum2), for comparison:
+FACT   1:2600-3250  2:3250-4000  3:4000-4650  4:4650-5150  5:5150-6150  6:6150-7700  7:7700-8050  8:8050-12850  9:12850-16000  10:16000-22650  11:22650-29000  12:29000-38000  13:38000-50000  14:820-2600
+FACT configuration resolved by ICON's init_/eval_aes_*_config for chain_default (isolrad and the run setup are the fixture's): cinhomi=0.8, cinhoml_cfl=0.4, cinhoml_cfo=0.4, cinhoml_del1=2, cinhoml_del2=20, cinhoml_jk=18, cinhoml_lts_height=3200, cinhoml_sf=0.8, coupled_to_aero=0, coupled_to_o3=0, cqx=1e-08, frad_cfc11=1, frad_cfc12=1, frad_ch4=1, frad_co2=1, frad_h2o=1, frad_n2o=1, frad_o2=1, frad_o3=1, fsolrad=1, ghg_cfcvmr1=0, ghg_cfcvmr2=0, ghg_ch4vmr=0, ghg_co2vmr=0, ghg_n2ovmr=0, ico2=0, io3=0, iqc=2, iqi=3, iqs=5, iqt=7, iqv=1, irad_aero=0, irad_cfc11=2, irad_cfc12=2, irad_ch4=2, irad_co2=2, irad_h2o=1, irad_n2o=2, irad_o2=2, irad_o3=0, isolrad=2, jce=12, jcs=1, jks_cloudy=3, klev=20, lclrsky_lw=0, lclrsky_sw=0, lrad_aero_diag=0, nproma=12, nproma_sub=12, ntracer=8, vmr_cfc11=2.145e-10, vmr_cfc12=3.711e-10, vmr_ch4=1.65e-06, vmr_co2=0.000348, vmr_n2o=3.06e-07, vmr_o2=0.20946
+FACT table limits read by the host: cld_lw_radice_lwr=10, cld_lw_radice_upr=180, cld_lw_radliq_lwr=2.5, cld_lw_radliq_upr=21.5, cld_sw_radice_lwr=10, cld_sw_radice_upr=180, cld_sw_radliq_lwr=2.5, cld_sw_radliq_upr=21.5, lw_press_max=109663.3158, lw_press_min=1.005183574, lw_temp_max=355, lw_temp_min=100
+FACT droplet radius at water content / droplet number = 1 (prefactor x breadth parameter): land=0 glacier=0: 6681.174786986542, land=1 glacier=0: 7090.606110980147, land=1 glacier=1: 6681.174786986542, land=0 glacier=1: 6681.174786986542
+FACT compiled constants: amc11=137.3686, amc12=120.914, amch4=16.043, amco2=44.011, amd=28.97, amn2o=44.013, amo2=31.9988, amo3=47.9982, amw=18.0154, droplet_scale=100.0, grav=9.80665, inverse_pressure_scale=0.01, nir_vis_boundary=14500.0, pi=3.141592653589793, pressure_scale=100.0, rd_o_cpd=0.28571428571428575, rhoh2o=1000.0, top_at_1=1.0
+RESULT sides breadth parameter (land and not glacier): continental=5, maritime=15
+RESULT sides clamp_pressure: raised=81, lowered=30, unchanged=868, zero_sign_changed=1
+RESULT sides clamp_temperature: raised=9, lowered=6, unchanged=792, zero_sign_changed=1
+RESULT sides cloud mask (qc + qi >= cqx, level >= jks_cloudy, frad_h2o /= 0): cloudy=1372, below_cqx=14, exactly_cqx=28, above_jks_cloudy=16, switched_off=480
+RESULT sides cloud mass MAX(q m frad, 0): negative_clipped=28, kept=588
+RESULT sides day / night factor (pcos_mu0 > 0): day=140, night=48, zero_or_negative_zero=32
+RESULT sides driver: aerosol option: 0=12, 12=1, 18=1, 19=1, 13=1
+RESULT sides driver: bands with a fractional visible share in the albedo: fractional=16, zero_or_one=206
+RESULT sides driver: cells where a droplet radius from the SCALED path would differ: cells=545
+RESULT sides driver: cells where an ice radius from the SCALED path would differ (cinhomi = 0): cells=68
+RESULT sides driver: clear-sky fluxes (lw, sw): off_off=12, on_on=2, on_off=1, off_on=1
+RESULT sides driver: column range: whole_block=14, sub_range=1, chunks=1
+RESULT sides driver: gas source options: h2o=1=15, co2=2=13, ch4=2=12, n2o=2=12, o3=0=12, o2=2=15, cfc11=2=14, cfc12=2=14, co2=1=1, ch4=3=1, n2o=3=1, o3=1=1, co2=3=1, ch4=13=1, n2o=12=1, cfc11=3=1, cfc12=3=1, h2o=0=1, co2=0=1, ch4=0=1, n2o=0=1, o2=0=1, cfc11=0=1, cfc12=0=1, o3=4=1, o3=5=1, o3=6=1, ch4=12=1, n2o=13=1
+RESULT sides driver: play limited at the call site: raised=16, lowered=15, unchanged=3729
+RESULT sides driver: plev limited at the call site: raised=16, lowered=15, unchanged=3917
+RESULT sides driver: radius for SW = for LW: checked=15, table_limits_differ=1
+RESULT sides driver: tlay limited at the call site: raised=32, lowered=16, unchanged=3712
+RESULT sides driver: tlev limited at the call site: raised=17, lowered=16, unchanged=3915
+RESULT sides droplet radius (zlwp > 0; MAX(relmin, MIN(relmax, r))): no_liquid=334, at_min=14, at_max=4, inside=64
+RESULT sides gas MAX(vmr frad, 0), co2 from a tracer: clipped=1, kept=239
+RESULT sides gas MAX(vmr frad, 0), o3 from a tracer: clipped=1, kept=239
+RESULT sides gas MAX(vmr frad, 0), o3 from the ozone input: clipped=3, kept=717
+RESULT sides gas MAX(vmr frad, 0), vap from a tracer: clipped=14, kept=3346
+RESULT sides ice radius (ziwp > 0; MAX(reimin, MIN(reimax, 1e6 reff))): no_ice=293, at_min=13, at_max=4, inside=106
+RESULT sides leaf cloud_profiles: first cloudy level: at_the_top=1, at_the_bottom=1, below_the_column=1
+RESULT sides leaf gas table variant: index_capped=1, o3_4_coupled=1, o3_5_coupled=1, o3_6=1
+RESULT sides leaf inhomogeneity: atan2 argument lts - del2: negative=64, zero=1, positive=15
+RESULT sides leaf inhomogeneity: land factor used (land and not glacier): land=24, other=72
+RESULT sides leaf inhomogeneity: level index MIN(cinhoml_jk, nlay): limited=1, not_limited=10
+RESULT sides leaf inhomogeneity: stability blend: on=9, off=2
+RESULT sides mu0 = MAX(1e-10, MIN(1, pcos_mu0)): floored=79, capped=16, unchanged=93
+RESULT sides reduce_icon: surface partition (SW and all-sky only): computed=3, skipped=4
+RESULT sides reduce_icon: top_at_1: true=5, false=2
+RESULT sides stability blend of the liquid factor (cinhoml_sf /= cinhoml_cfo): on=15, off=1
+RESULT sides visible fraction of a band MAX(0, MIN(1, x)): zero=12, one=8, between=8
+RESULT sides water path threshold (xm > 1e-7 kg/m2): above=181, not_above=627, exactly_at=4
+RESULT selfcheck identities: 1252 bitwise, 32 within 1e-12, 0 FAILED; switch sides never reached: 0; required sides missing: []

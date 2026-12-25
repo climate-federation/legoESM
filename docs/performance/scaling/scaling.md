@@ -625,7 +625,7 @@ the value at import time and silently break the SPMD/MPI dispatch.
 
 Hoisted (safe — pure functions):
 * ``_resolve_dtype`` and ``cast_pytree`` from ``core.precision``
-* ``hyperdiffusion`` from ``core.operators``
+* Historical: ``hyperdiffusion`` from ``core.operators`` (retired in #3031; the live C-D path applies ``laplacian_compact`` twice)
 * ``pad_halo_4d`` (aliased ``_pad_halo_4d_module``) from ``grids.halo``
 * ``packed_pad_halo_4d`` from ``parallel.cubesphere_exchange``
 * ``packed_pad_halo_mpi_4d`` from ``parallel.halo_exchange``

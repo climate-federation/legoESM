@@ -237,7 +237,8 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     """Rule 0 over terrain (TC2a, J 0.93-1.0), mass fixer OFF: dry mass and
     tracer mass both close to round-off; a uniform q stays uniform to
     round-off (the orography, hence J, is band-limited to the model's active
-    2/3 band, so J*rho_ref*q0 survives the per-step state truncation).
+    2/3 band, so J*rho_ref survives the per-step state truncation and the
+    represented J*rho_prime contribution is cut identically in both fields).
 
     Before the J-weighted prognostics (J rho', J rho q) the grid-space 1/J
     ahead of the spectral projection broke the J-weighted integral: dry and
@@ -254,9 +255,12 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     assert float(J.min()) < 0.95                    # terrain is present
     g = create_gaussian_grid(_N_MAX, radius=c.R_earth / x)
     q0 = 0.01
-    jrq = J[..., None] * jnp.broadcast_to(hc.rho_ref, (g.n_lat, g.n_lon, _NLEV)) * q0
+    # Physical-height terrain initialization has nonzero rho_prime. Uniform
+    # q multiplies the TOTAL represented J*rho, not only its 1-D reference.
+    jrho0_hat = sh_analysis_3d(
+        g, J[..., None] * jnp.broadcast_to(hc.rho_ref, (g.n_lat, g.n_lon, _NLEV)))
     state = state._replace(tracers_hat=state.tracers_hat.replace(
-        data=sh_analysis_3d(g, jrq)[..., None]))
+        data=q0 * (jrho0_hat + state.jrho_prime_hat.data)[..., None]))
     cfg = SpectralNHConfig(
         n_acoustic_substeps=20, semi_implicit_acoustic=True,
         sponge_width=15000.0, sponge_coeff=1.0 / (0.1 * 86400.0),
@@ -275,11 +279,9 @@ def test_tc2a_terrain_dry_and_tracer_mass_close_without_fixer():
     dry = float(model.compute_dry_mass(end)) / m0 - 1.0
     assert abs(dry) < 1e-13, f"terrain dry-mass residual {dry:.3e}"
     assert abs(rel) < 1e-13, f"terrain tracer residual {rel:.3e}"
-    # Uniform q over terrain: J (from the band-limited orography) times the
-    # horizontally uniform rho_ref*q0 lies in the active band, so the
-    # recovered q is uniform at t=0 and after 5 steps.  Measured: 1.8e-13 /
-    # 8.8e-13.  With the untruncated grid terrain (before) it was 3.8e-3 at
-    # t=0, and 1.2e-2 once the state is truncated to the 2/3 band.
+    # Uniform q over terrain: Jrho0 lies in the active band and the SAME
+    # linear truncation acts on Jrho_prime and Jrhoq, so their represented
+    # total densities remain proportional at initialization and after stepping.
     def _q(s):
         rho = hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data) / J[..., None]
         return sh_synthesis_3d(g, s.tracers_hat.data[..., 0]) / J[..., None] / rho

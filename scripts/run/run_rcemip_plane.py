@@ -70,7 +70,7 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     WING_Q_SFC_DEFAULT,
 )
 from legoesm.atmosphere.physics.microphysics.config import (
-    MicrophysicsConfig, apply_microphysics_experiment_flags,
+    MicrophysicsConfig, apply_microphysics_experiment_flags, condensate_mass_slots,
 )
 from legoesm.atmosphere.physics.microphysics.integration import (
     make_microphysics_physics, min_tracer_slots,
@@ -528,6 +528,7 @@ def make_rcemip_physics(
     T_sfc: float = 300.0, p_sfc: float = 101480.0,
     ls_forcing_physics=None,
     mixed_precision: bool = False,
+    condensate_slots=None,
 ):
     """Compose RCEMIP physics_fn — surface + radiation + microphysics.
 
@@ -555,6 +556,7 @@ def make_rcemip_physics(
     if microphysics_config is not None:
         mic = make_microphysics_physics(
             microphysics_config, model_type="plane", dt=dt,
+            condensate_slots=condensate_slots,
         )
         physics_fns.append(_with_fp64_tracers(mic) if mixed_precision else mic)
     if ls_forcing_physics is not None:
@@ -581,6 +583,7 @@ def split_rad_from_other_physics(
     T_sfc: float = 300.0, p_sfc: float = 101480.0,
     ls_forcing_physics=None,
     mixed_precision: bool = False,
+    condensate_slots=None,
 ):
     """Build TWO separate physics callables for the gated-radiation pattern.
 
@@ -608,6 +611,7 @@ def split_rad_from_other_physics(
     if microphysics_config is not None:
         mic = make_microphysics_physics(
             microphysics_config, model_type="plane", dt=dt,
+            condensate_slots=condensate_slots,
         )
         non_rad_fns.append(_with_fp64_tracers(mic) if mixed_precision else mic)
     if ls_forcing_physics is not None:
@@ -674,7 +678,7 @@ def apply_radiation_forward_euler(state, rad_tend, dt):
 
 
 def emit_crm_profiles(state, height_coord, out_dir, label="run",
-                      npz_name=None, verbose=True, *, hail_slot=None):
+                      npz_name=None, verbose=True, *, hail_slot=None, condensate_slots=None):
     """Report CRM convective magnitudes + vertical profiles from a final state
     via :func:`crm_comparison_profiles_plane` (w'^2(z), T/q_v ± std, cloud
     fraction, condensate, CWV, max|w|, precip proxy) and save an npz.  Shared
@@ -684,7 +688,8 @@ def emit_crm_profiles(state, height_coord, out_dir, label="run",
     from legoesm.atmosphere.dynamics.crm.rce_diagnostics import (
         crm_comparison_profiles_plane,
     )
-    prof = crm_comparison_profiles_plane(state, height_coord, hail_slot=hail_slot)
+    prof = crm_comparison_profiles_plane(state, height_coord, hail_slot=hail_slot,
+                                         condensate_slots=condensate_slots)
     zf = _np.asarray(prof.z_full)
     zh = _np.asarray(prof.z_half)
     wvar = _np.asarray(prof.w_var_half)
@@ -1644,6 +1649,8 @@ def build_dycore_config(args):
     """The driver's ``CompressibleEulerConfig`` from resolved ``args``
     (``args.hyperdiff`` must already be resolved, see ``main``)."""
     return CompressibleEulerConfig(
+        # buoyancy loads the scheme's declared condensate-mass slots
+        condensate_slots=condensate_mass_slots(args.microphysics),
         sponge_coeff=args.sponge_coeff,
         sponge_width=args.sponge_width,
         sponge_w_only=True,               # SAM damping.f90: damp w only
@@ -2306,6 +2313,7 @@ def main():
             microphysics_config=microphysics_config,
             dt=args.dt, T_sfc=args.T_sfc, p_sfc=p_sfc_rcemip,
             surface_flux=False,
+            condensate_slots=cfg.condensate_slots,
         )
         rad_physics_fn = None
         if radiation_config is not None:
@@ -2325,6 +2333,7 @@ def main():
             dt=args.dt, T_sfc=args.T_sfc, p_sfc=p_sfc_rcemip,
             surface_flux=not args.no_surface_flux,
             mixed_precision=(args.precision == "mixed"),
+            condensate_slots=cfg.condensate_slots,
         )
         sim_refresh_s = args.radiation_interval * args.dt
         print(f"  RADIATION GATED: refresh every {args.radiation_interval} "
@@ -2349,6 +2358,7 @@ def main():
             T_sfc=args.T_sfc, p_sfc=p_sfc_rcemip,
             surface_flux=not args.no_surface_flux,
             mixed_precision=(args.precision == "mixed"),
+            condensate_slots=cfg.condensate_slots,
         )
         rad_physics_fn = None
 
@@ -2718,6 +2728,7 @@ def main():
             )
             _emit_profile_npz(
                 snap_dir, i + 1, (i + 1) * args.dt, state, hc,
+                condensate_slots=cfg.condensate_slots, hail_slot=option_slots.get("q_h"),
             )
         # Surface + 4-level field snapshots (rce_snapshot) and full-3D viz dumps.
         if _surf_every and (i + 1) % _surf_every == 0:
@@ -2727,11 +2738,11 @@ def main():
             rce_snapshot.save_surface_levels(
                 args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
                 heights_m=_snap_heights, surface_fields=_surface_fields,
-                hail_slot=option_slots.get("q_h"))
+                mass_slots=cfg.condensate_slots, hail_slot=option_slots.get("q_h"))
         if (i + 1) in _snap3d_steps:
             rce_snapshot.save_3d(
                 args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
-                hail_slot=option_slots.get("q_h"))
+                mass_slots=cfg.condensate_slots, hail_slot=option_slots.get("q_h"))
             print(f"  [3D snapshot dumped @ day {(i+1)*args.dt/86400:.1f}]",
                   flush=True)
         if _ckpt_every and (i + 1) % _ckpt_every == 0:
@@ -2856,7 +2867,7 @@ def _supersaturation_diag(state, hc):
 
 
 def _emit_profile_npz(snap_dir: Path, step: int, t_s: float,
-                       state, hc) -> None:
+                       state, hc, condensate_slots=None, *, hail_slot=None) -> None:
     """Save horizontal-mean vertical profiles per snapshot day.
 
     Profiles dumped: T(z), theta'(z), q_v(z), q_c(z), w_RMS(z), CWV(z).
@@ -2890,7 +2901,11 @@ def _emit_profile_npz(snap_dir: Path, step: int, t_s: float,
         condensate_profile_plane, cloud_fraction_profile_plane,
         updraft_mass_flux_plane, vertical_velocity_variance_plane,
     )
-    cond = condensate_profile_plane(state, hc)
+    mass_slots = (None if condensate_slots is None else tuple(condensate_slots)
+                  + (() if hail_slot is None else (hail_slot,)))
+    cond = condensate_profile_plane(
+        state, hc, precip_slots=(2, 4, 5) + (() if hail_slot is None else (hail_slot,)),
+        condensate_slots=mass_slots)
     # Saturation ratio S = e/e_sat,liq per level: mean + domain max, so the
     # supersaturation check is auditable from the saved profiles, not only
     # from the stepwise log.

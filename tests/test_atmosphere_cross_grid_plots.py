@@ -897,6 +897,41 @@ class TestRrtmgpGhgOverrides:
         assert "ch4_ppbv" in d
         assert "n2o_ppbv" in d
 
+    def test_combined_rrtmgp_accepts_the_mpas_core_call(self, monkeypatch):
+        """The MPAS core calls ``physics_fn(..., forcing=...)``; the Held-Suarez
+        + RRTMGP sum used to raise TypeError, so no icosahedral case ran with
+        ``--radiation rrtmgp``."""
+        import types
+
+        import legoesm.atmosphere.physics.combined as combined_mod
+
+        class Field:
+            def __init__(self, data):
+                self.data = data
+
+            def replace(self, data):
+                return Field(data)
+
+        def tend(x):
+            return types.SimpleNamespace(
+                du_dt=Field(x), dT_dt=Field(x), dp_s_dt=Field(x),
+                dphis_dt=Field(x), dv_dt=None, tracer_tendencies=None)
+
+        seen = []
+
+        def fake_make_physics(phys_cfg, model_type, dt, **_kw):
+            def fn(state, grid, sigma_coord, phys_state=None, forcing=None):
+                seen.append(forcing)
+                return tend(1.0), "carry"
+            return fn
+
+        monkeypatch.setattr(combined_mod, "make_physics", fake_make_physics)
+        fn = M._make_rrtmgp_physics(
+            "mpas", dt=200.0, hs_fn=lambda state, grid, sigma: tend(2.0))
+        out, carry = fn(None, None, None, phys_state=None, forcing="FORCING")
+        assert seen == ["FORCING"] and carry == "carry"
+        assert out.dT_dt.data == 3.0
+
     def test_make_rrtmgp_physics_signature_has_ghg_kwargs(self):
         """The function should accept co2_ppmv/ch4_ppbv/n2o_ppbv."""
         import inspect

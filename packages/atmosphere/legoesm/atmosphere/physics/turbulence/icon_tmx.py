@@ -104,6 +104,10 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
+from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
+from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
+from legoesm.atmosphere.physics.turbulence.pbl_height import diagnose_pbl_height
+from legoesm.atmosphere.physics.turbulence.surface_layer import surface_moisture_flux
 from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
@@ -217,6 +221,30 @@ class IconTmxConfig(NamedTuple):
     comparison_rel_width: float = 0.01       # fract_ice > 0.5: C1 step over width*(|a|+|b|)
     ri_abs_width: float = 0.01               # ABS(Ri) -> Ri tanh(Ri/w) [1]
     icon_exact: bool = False                 # True: ICON's form where the default corrects it (icon_tmx_horizontal)
+
+
+class IconTmxLaneConfig(NamedTuple):
+    """``turbulence='icon_tmx'``: ICON's closure and the repo surface layer that feeds it."""
+
+    kernel: IconTmxConfig = IconTmxConfig()
+    surface: SurfaceLayerConfig = SurfaceLayerConfig()
+
+
+def icon_tmx_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho, dt, config,
+                        *, surface_flux):
+    """Column-physics half of TMX: own the surface exchange, change nothing (vote X2).
+
+    TMX mixes edge winds and ``w`` across cells, so it runs on the native state after the
+    column physics (``dynamics/gcm/icon_nh_tmx.py``) with ``surface_flux`` = ``(tau_x, tau_y,
+    shflx, lhflx, ustar)`` as its lower boundary. All tendencies here are zero and
+    the diffusivities, not known here, are NaN. The boundary-layer height is the shared diagnostic.
+    """
+    _, _, shflx, lhflx, ustar = surface_flux
+    zero, unknown = jnp.zeros_like(T), jnp.full_like(T, jnp.nan)
+    return TurbulenceOutput(du_dt=zero, dv_dt=zero, dT_dt=zero, dq_v_dt=zero, Km=unknown, Kh=unknown,
+                            shflx=shflx, lhflx=lhflx, ustar=ustar,
+                            h_pbl=diagnose_pbl_height(T, q_v, u, v, p_full, z_full - z_half[:, -1:]),
+                            evap_sfc=surface_moisture_flux(config.surface, lhflx, T_sfc))
 
 
 TMX_WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width", "ri_abs_width")
@@ -527,11 +555,53 @@ def vdiff_tracer(solver_type, dtime, mair, inv_dzh, kh_ic, sfc_flx, state, co2_s
     return tend, state + tend * dtime
 
 
+def add_evaporation_mass(dtime, mair, evapotrans, *specific):
+    """Air mass after evaporation, and specific contents on it (user decision 2026-12-22).
+
+    ICON keeps ``mair`` fixed, so evaporation displaces dry air. Here the lowest layer gains
+    ``-evapotrans * dtime`` (``evapotrans`` positive down, [kg m-2 s-1]); turbulence swaps equal
+    masses, so no other layer changes (vote W3). ``specific`` are contents per kg of the OLD total
+    (moist) air mass, water with its surface source included (the new states of :func:`vdiff_tracer`): the
+    mass of each, and of dry air, is kept. Returns ``(new_mair, *new_specific)``.
+    """
+    bottom = mair[:, -1]
+    new = bottom - evapotrans * dtime
+    return (mair.at[:, -1].set(new), *(q.at[:, -1].multiply(bottom / new) for q in specific))
+
+
+def cv_moist_icon(qv, qc, qi, qr, qs, qg):
+    """Isochoric heat capacity of moist air [J/(kg K)] of :func:`internal_energy_tmx`."""
+    c = icon_aes_graupel_constants()
+    liquid, ice = qc + qr, qi + qs + qg
+    return c["cvd"] * (1.0 - liquid - ice - qv) + c["cvv"] * qv + c["clw"] * liquid + c["ci"] * ice
+
+
+def evaporation_energy_flux(evapotrans, ta):
+    """``compute_energy_fluxes`` ``ufvs`` (mo_tmx_surface.f90:916) [W/m^2, positive down], with
+    ``ta`` the lowest-level temperature: ICON's air mass is fixed, so vapour displaces dry air."""
+    c = icon_aes_graupel_constants()
+    return ta * evapotrans * (c["cvv"] - c["cvd"])
+
+
+def evaporated_temperature(dtime, mair, evapotrans, ta, temp, qv, qc, qi, qr, qs, qg):
+    """Lowest-layer temperature once the evaporated mass is really added (vote E2).
+
+    ``temp`` and the contents are the new state of ICON's fixed-mass solve, whose surface flux
+    held :func:`evaporation_energy_flux`. The dry-air mass that solve displaced comes back at
+    ``ta`` with its heat capacity ``cvd`` (its ``g z`` share cancels: same level), so the added
+    vapour has brought ``cvv ta + g z cvd/cpd`` per kg. Other layers are unchanged.
+    """
+    old = mair[:, -1] * cv_moist_icon(qv, qc, qi, qr, qs, qg)[:, -1]
+    back = -evapotrans * dtime * icon_aes_graupel_constants()["cvd"]
+    return temp.at[:, -1].set((old * temp[:, -1] + back * ta) / (old + back))
+
+
 def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
-                      qv, qc, qi, qv_new, qc_new, qi_new, state_ta):
-    """Vertical part of ``Compute_diffusion_temperature``: the energy variable of
-    ``cfg.energy_type`` (old moisture) is diffused with the surface energy flux, then
-    converted back with the NEW moisture state; returns ``(tend_ta, new_ta)``."""
+                      qv, qc, qi, qv_new, qc_new, qi_new, state_ta, horizontal_tend=None):
+    """``Compute_diffusion_temperature``: the energy variable of ``cfg.energy_type`` (old
+    moisture) is diffused with the surface energy flux, ``horizontal_tend`` (of the same
+    variable, ``icon_tmx_horizontal.scalar_tendency``) is added, and the sum is converted
+    back with the NEW moisture state; returns ``(tend_ta, new_ta)``."""
     rdtime = 1.0 / dtime
     zfactor = cfg.scale_turb_energy_flux if cfg.use_scale_turb_energy_flux else 1.0
     energy = temp_to_energy(cfg.energy_type, state_ta, ghf, qr, qs, qg, qv, qc, qi)
@@ -540,6 +610,8 @@ def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, q
     a, b, c = diffusion_matrix(inv_mair, inv_dzh, kh_ic, zprefac=zfactor)
     rhs = _bc_rhs(energy, 0.0 * zfactor * inv_mair[:, 0], -(sfc_flx * zfactor * inv_mair[:, -1]))
     tend_e = _solve(cfg.solver_type, a, b, c, rhs, rdtime, energy, jnp.zeros_like(energy))
+    if horizontal_tend is not None:
+        tend_e = tend_e + horizontal_tend
     new_energy = energy + tend_e * dtime
     new_ta = energy_to_temp(cfg.energy_type, new_energy, ghf, qr, qs, qg, qv_new, qc_new, qi_new)
     return (new_ta - state_ta) * rdtime, new_ta
@@ -636,6 +708,16 @@ def compute_shear(vel_grad):
     off_diagonal = _pow(d12, _SQUARE_EXP) + _pow(d13, _SQUARE_EXP) + _pow(d23, _SQUARE_EXP)
     shear = _SHEAR_DIAGONAL * diagonal + _SHEAR_OFF_DIAGONAL * off_diagonal
     return shear, d11 + d22 + d33
+
+
+def shear_from_kinematics(hdef2, hdiv, d13, d23, d33):
+    """:func:`compute_shear` from the shared horizontal kinematics (user decision 2026-12-17).
+
+    ``hdef2``, ``hdiv`` are ``grids.horizontal_kinematics.horizontal_deformation_divergence``;
+    ``d13 = du/dz + dw/dx``, ``d23 = dv/dz + dw/dy`` and ``d33 = dw/dz`` on the same points.
+    ``4 (d11^2 + d22^2) + 2 d12^2 = 2 (hdef2 + hdiv^2)`` exactly. Returns ``(shear, div)``.
+    """
+    return (2.0 * (hdef2 + hdiv**2 + d13**2 + d23**2) + _SHEAR_DIAGONAL * d33**2, hdiv + d33)
 
 
 def update_viscosity_diagnostics(cfg, km_ic, kh_ic, km_sfc, kh_sfc):

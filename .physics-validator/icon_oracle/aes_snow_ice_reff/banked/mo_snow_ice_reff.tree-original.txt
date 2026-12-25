@@ -1,0 +1,154 @@
+ice_reff_moss (real(kind=8) & restrict temp, real(kind=8) & restrict rho, real(kind=8) & restrict qi)
+{
+  real(kind=8) iwc;
+  real(kind=8) __result_ice_reff_moss;
+
+  iwc = (*qi * 1.0e+3) * *rho;
+  if (iwc > 0.0)
+    {
+      {
+        real(kind=8) D.3947;
+
+        D.3947 = iwc;
+        __result_ice_reff_moss = (__builtin_pow (D.3947, 2.159999999999999975575093458246556110680103302001953125e-1) * 8.37999999999999971578290569595992565155029296875e+1) * 9.99999999999999954748111825886258685613938723690807819366e-7;
+      }
+    }
+  else
+    {
+      __result_ice_reff_moss = 9.99999993922529029077850282192230224609375e-9;
+    }
+  L.1:;
+  return __result_ice_reff_moss;
+}
+
+
+reff_funeedles_ice (real(kind=8) & restrict x)
+{
+  real(kind=8) __result_reff_funeedles_ice;
+
+  if (*x > 0.0)
+    {
+      {
+        real(kind=8) D.3950;
+        real(kind=8) D.3951;
+
+        D.3950 = *x;
+        D.3951 = *x;
+        __result_reff_funeedles_ice = reff_coeff_fu_ice[4] / ((reff_coeff_fu_ice[0] * __builtin_pow (D.3950, reff_coeff_fu_ice[1]) + reff_coeff_fu_ice[2] * __builtin_pow (D.3951, reff_coeff_fu_ice[3])));
+      }
+    }
+  else
+    {
+      __result_reff_funeedles_ice = 9.99999993922529029077850282192230224609375e-9;
+    }
+  L.2:;
+  return __result_reff_funeedles_ice;
+}
+
+
+reff_funeedles_snow (real(kind=8) & restrict x)
+{
+  real(kind=8) __result_reff_funeedles_snow;
+
+  if (*x > 0.0)
+    {
+      {
+        real(kind=8) D.3954;
+        real(kind=8) D.3955;
+
+        D.3954 = *x;
+        D.3955 = *x;
+        __result_reff_funeedles_snow = reff_coeff_fu_snow[4] / ((reff_coeff_fu_snow[0] * __builtin_pow (D.3954, reff_coeff_fu_snow[1]) + reff_coeff_fu_snow[2] * __builtin_pow (D.3955, reff_coeff_fu_snow[3])));
+      }
+    }
+  else
+    {
+      __result_reff_funeedles_snow = 9.99999993922529029077850282192230224609375e-9;
+    }
+  L.3:;
+  return __result_reff_funeedles_snow;
+}
+
+
+ice_x (real(kind=8) & restrict temp, real(kind=8) & restrict rho, real(kind=8) & restrict qi)
+{
+  real(kind=8) ncn;
+  real(kind=8) __result_ice_x;
+
+  __result_ice_x = 0.0;
+  if (*temp < 2.731499999999999772626324556767940521240234375e+2)
+    {
+      ncn = ice_number ((real(kind=8) *) temp, (real(kind=8) *) rho);
+      __result_ice_x = *qi / ((ncn + 9.99999993922529029077850282192230224609375e-9));
+    }
+  L.4:;
+  return __result_ice_x;
+}
+
+
+ice_reff_funeedles (real(kind=8) & restrict temp, real(kind=8) & restrict rho, real(kind=8) & restrict qi)
+{
+  real(kind=8) x;
+  real(kind=8) __result_ice_reff_funeedles;
+
+  x = ice_x ((real(kind=8) *) temp, (real(kind=8) *) rho, (real(kind=8) *) qi);
+  __result_ice_reff_funeedles = reff_funeedles_ice (&x);
+  return __result_ice_reff_funeedles;
+}
+
+
+snow_x (real(kind=8) & restrict temp, real(kind=8) & restrict rho, real(kind=8) & restrict qs)
+{
+  real(kind=8) ncn;
+  real(kind=8) __result_snow_x;
+
+  {
+    real(kind=8) D.3965;
+
+    D.3965 = *rho * *qs;
+    ncn = snow_number ((real(kind=8) *) temp, &D.3965);
+  }
+  {
+    real(kind=8) D.3967;
+
+    D.3967 = *rho * *qs;
+    ncn = ncn / snow_lambda (&D.3967, &ncn);
+  }
+  __result_snow_x = (*rho * *qs) / ((ncn + 9.99999993922529029077850282192230224609375e-9));
+  return __result_snow_x;
+}
+
+
+snow_reff_funeedles (real(kind=8) & restrict temp, real(kind=8) & restrict rho, real(kind=8) & restrict qs)
+{
+  real(kind=8) x;
+  real(kind=8) __result_snow_reff_funeedles;
+
+  x = snow_x ((real(kind=8) *) temp, (real(kind=8) *) rho, (real(kind=8) *) qs);
+  __result_snow_reff_funeedles = reff_funeedles_snow (&x);
+  return __result_snow_reff_funeedles;
+}
+
+
+init_reff_funeedles ()
+{
+  real(kind=8) bf1;
+  real(kind=8) bf3;
+
+  reff_coeff_fu_ice[4] = 5.0e-1;
+  reff_coeff_fu_ice[0] = 1.08431814001012600812146047246642410755157470703125e+1;
+  reff_coeff_fu_ice[1] = -3.33333333333333314829616256247390992939472198486328125e-1;
+  reff_coeff_fu_ice[2] = 2.1935544544784253417901709326542913913726806640625e+0;
+  reff_coeff_fu_ice[3] = -3.33333333333333314829616256247390992939472198486328125e-1;
+  reff_coeff_fu_snow[4] = 5.0e-1;
+  reff_coeff_fu_snow[0] = 4.761769212057387079539694241248071193695068359375e+1;
+  reff_coeff_fu_snow[1] = -2.5e-1;
+  reff_coeff_fu_snow[2] = 1.13743131660773266755626309532090090215206146240234375e-1;
+  reff_coeff_fu_snow[3] = -5.0e-1;
+  bf1 = 7.9043052394155444151380152106867171823978424072265625e-1;
+  bf3 = 7.0710678118654757273731092936941422522068023681640625e-1;
+  reff_coeff_fu_snow[0] = reff_coeff_fu_snow[0] * bf1;
+  reff_coeff_fu_snow[2] = reff_coeff_fu_snow[2] * bf3;
+}
+
+

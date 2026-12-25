@@ -357,7 +357,7 @@ __param_spec__ = {
             "q_flux_scale_sigma_lo": {"units": "1", "bounds": (0.0, 1.0), "tunable_tier": 0, "transform": "none", "category": "mechanism_probe", "reference": "lower sigma of the face band q_flux_scale acts on", "shape": None},
             "q_flux_scale_sigma_hi": {"units": "1", "bounds": (0.0, 1.0), "tunable_tier": 0, "transform": "none", "category": "mechanism_probe", "reference": "upper sigma of the face band q_flux_scale acts on", "shape": None},
             "pdf_variance_scale": {"units": "1", "bounds": (0.25, 8.0), "tunable_tier": 2, "transform": "sigmoid", "category": "cloud_pdf", "reference": "multiplier on the DIAGNOSED sub-grid variance entering the PDF closure; 1.0 is the closure's own mixing-length estimate", "shape": None},
-            "mf_alphturb": {"units": "1", "bounds": (0.0, 6.0), "tunable_tier": 2, "transform": "softplus", "category": "clubb_mf_entrainment", "reference": "CAM7 atmos_phys clubb_mf.F90:1113 clubb_mf_alphturb (CAM7 3.0); 0 = off; bounds/tier/transform voted 2026-11-24", "shape": None},
+            "mf_alphturb": {"units": "1", "bounds": (0.0, 6.0), "tunable_tier": 2, "transform": "sigmoid", "category": "clubb_mf_entrainment", "reference": "CAM7 atmos_phys clubb_mf.F90:1113 clubb_mf_alphturb (CAM7 3.0); 0 = off, so a run names it with its start value; bounds/tier voted 2026-11-24, transform 2026-12-22", "shape": None, "explicit_only": True},
         },
     },
 }

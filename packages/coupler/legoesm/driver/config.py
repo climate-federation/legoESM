@@ -701,7 +701,8 @@ _CLUBB_LITE_WARNED = False  # one stand-in warning per process
 
 VALID_TURBULENCE = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff",
+    "icon_tmx", "none",
 )
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
@@ -2825,6 +2826,9 @@ class ExperimentConfig(NamedTuple):
     icon_2mom_lprogmelt: bool = False
     icon_2mom_luse_mu_Dm_rain: bool = False
     icon_2mom_lwf_bound_width_rel: float | None = None
+    # turbulence='icon_tmx': False conserves air, water and energy and smooths the limiters; True selects
+    # ICON's own formulas and unsmoothed limiters (surface fluxes stay this repo's in both).
+    icon_tmx_exact: bool = False
     # --- CAM6 MG2 options for the faithful deck (appended: positional ABI) ---
     # Droplet activation of morrison_prognostic_droplet_number (modal: dropmixnuc on
     # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
@@ -2912,6 +2916,25 @@ class ExperimentConfig(NamedTuple):
         return (d.discretization == "mpas"
                 or normalize_grid_type(self.grid.grid_type) == "mpas"
                 or bool(d.column_lane))
+
+    def validate_icon_tmx_lane(self) -> None:
+        if self.icon_tmx_exact and (self.turbulence != "icon_tmx" or self.turbulence_override is not None):
+            raise ValueError("icon_tmx_exact needs turbulence='icon_tmx' without a turbulence_override "
+                             "(which carries its own icon_exact)")
+        if self.turbulence != "icon_tmx":
+            return
+        d = self.dycore
+        if not (d.model_type == "nonhydrostatic" and d.discretization == "icon" and d.column_lane):
+            raise ValueError(
+                "turbulence='icon_tmx' mixes the native state of the ICON-grid nonhydrostatic model: it needs "
+                "dycore.model_type='nonhydrostatic', discretization='icon' and column_lane=True")
+        if self.physics_parameterization != "none":
+            raise ValueError("icon_tmx cannot run under joint learned physics, which replaces "
+                             "the column turbulence kernel that hands it the surface fluxes")
+        kernel = getattr(getattr(self.turbulence_override, "icon_tmx", None), "kernel", None)
+        if kernel is not None and not (kernel.use_louis_land and kernel.use_louis_ice):
+            raise ValueError("icon_tmx: use_louis_land / use_louis_ice = False need the land and ice "
+                             "fractions, which this lane does not hand over yet")
 
     def validate_icon_vdiff_lane(self) -> None:
         if self.turbulence != "icon_vdiff":
@@ -3202,6 +3225,18 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "turbulence='ifs_vdf' reads SSO_STDH_FILT from a netCDF "
                 "subgrid_orography_path; a per-cell .npz file carries only sgh")
+        if self.turbulence == "ifs_vdf":
+            from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
+                gwd_scheme_is_orographic)
+            if gwd_scheme_is_orographic(str(self.gravity_wave_drag)):
+                errors.append(
+                    "turbulence='ifs_vdf' carries the IFS subgrid-orography drag; "
+                    f"gravity_wave_drag={self.gravity_wave_drag!r} has an orographic "
+                    "part too (double-counted orographic drag)")
+            if self.tofd_beljaars:
+                errors.append(
+                    "turbulence='ifs_vdf' carries the Beljaars turbulent form drag; "
+                    "tofd_beljaars=True would apply it twice (double-counted form drag)")
         if getattr(g, "mpas_mesh_variable", False) and not _mesh_file:
             errors.append(
                 "mpas_mesh_variable is set but mpas_mesh_file is empty; a "
@@ -4434,6 +4469,7 @@ class ExperimentConfig(NamedTuple):
                 f"got {self.convection!r}"
             )
         self.validate_icon_vdiff_lane()
+        self.validate_icon_tmx_lane()
         _valid_turbulence = VALID_TURBULENCE
         if self.turbulence not in _valid_turbulence:
             errors.append(

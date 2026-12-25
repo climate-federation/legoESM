@@ -31,9 +31,12 @@ SETUPS = {
     "sundqvist_n1": ("sundqvist", 1, _SUNDQ),
     "cam6_clubb_n8": ("cam6_clubb", 8, dict(q_c_diagnostic=0.0)),
     "cloud_none": ("none", 8, {}),
+    "icon_koe_n8": ("icon_koe", 8, {}),
 }
 DECKS = {
     "config/amip/amip_sundqvist_l36.yaml": "sundqvist_n8",
+    "config/amip/amip_icon_vdiff.yaml": "sundqvist_n8",
+    "config/amip/amip_icon_turb.yaml": "icon_koe_n8",
     "config/wb/campaign/_mem_base.yaml": "sundqvist_n8",
     "config/wb/campaign/_mem_conv_tiedtke.yaml": "sundqvist_n8",
     "config/wb/campaign/_mem_gwd_mcf.yaml": "sundqvist_n8",
@@ -63,13 +66,17 @@ def load_columns(path):
 
 
 def solve(cols, setup):
+    scheme, n_sub, kw = SETUPS[setup]
+    if scheme == "icon_koe":
+        # This meridian bank has thermodynamic columns, not KOE carries.
+        # run() records the refusal; compare() withholds this setup's score.
+        raise ValueError("ICON KOE optics require cc_tot, qc_tot and qi_tot profiles")
     import jax.numpy as jnp
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
     from legoesm.atmosphere.physics.radiation import integration as rad_int
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
     from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
 
-    scheme, n_sub, kw = SETUPS[setup]
     cc = CloudConfig(scheme="sundqvist" if scheme == "none" else scheme,
                      cloud_optics_inhomogeneity="two_region", cloud_fsd=1.0,
                      cloud_vertical_overlap_optics="max_random", cloud_n_subcolumns=n_sub,

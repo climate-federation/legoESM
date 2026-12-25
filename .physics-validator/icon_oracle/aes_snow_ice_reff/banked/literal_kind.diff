@@ -1,0 +1,20 @@
+81c81
+<     REAL(wp), PARAMETER               :: eps = 1.0e-8    ! Epsilon constant
+---
+>     REAL(wp), PARAMETER               :: eps = 1.0e-8_4    ! Epsilon constant
+106c106
+<     REAL(wp), PARAMETER               :: eps = 1.0e-8    ! Epsilon constant
+---
+>     REAL(wp), PARAMETER               :: eps = 1.0e-8_4    ! Epsilon constant
+127c127
+<        reff_funeedles_snow=1.0e-8
+---
+>        reff_funeedles_snow=1.0e-8_4
+143c143
+<        reff_funeedles_ice=1.0e-8
+---
+>        reff_funeedles_ice=1.0e-8_4
+164c164
+<         ice_reff_moss = 1.0e-8
+---
+>         ice_reff_moss = 1.0e-8_4

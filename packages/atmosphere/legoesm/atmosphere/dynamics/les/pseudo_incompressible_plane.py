@@ -52,6 +52,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
 from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
@@ -149,6 +150,10 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  into tracer slot 0 (BOMEX LHF). 0 ⇒ off.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the smooth
     #                                  |zeta| cap at 10 (most_cooling surface); 0 = hard clip.
+    # condensate-MASS tracer slots of the run's microphysics (its
+    # declaration, microphysics.config.condensate_mass_slots; P3 reuses
+    # slots 4/5 for rime mass/volume): the buoyancy loading reads these.
+    condensate_slots: tuple = CONDENSATE_SLOTS
 
 
 class PseudoIncompressibleForcing(NamedTuple):
@@ -251,9 +256,7 @@ def is_moist(cfg) -> bool:
 
 
 def _theta_rho(theta, tracers, cfg, option_slots=None):
-    """Density potential temperature ``θ_ρ = θ·(1+(R_v/R_d)·q_v)/(1+q_t)`` (θ when
-    dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
-    >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
+    """Density potential temperature using the declared condensate mass and hail."""
     n_state = 0 if tracers is None else tracers.shape[-1]
     if n_state != cfg.n_tracers:
         raise ValueError(f"state carries {n_state} tracer slots, config "
@@ -267,7 +270,7 @@ def _theta_rho(theta, tracers, cfg, option_slots=None):
                              f"shape {tracers.shape}")
         # the shared MPAS dry-density form theta_m / (1 + q_t) (slot 0 vapour,
         # 1-5 condensate), bit for bit the former inline copy
-        condensate = (1, 2, 3, 4, 5)
+        condensate = tuple(cfg.condensate_slots)
         if option_slots is not None:
             hail_slot = dict(option_slots).get("q_h")
             if hail_slot is not None:
@@ -687,6 +690,7 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
     ref = make_anelastic_reference(g.z_c, g.z_f, p_sfc, g.theta0, qv_prof,
                                    dtype=g.z_c.dtype)
     return make_les_microphysics_fn(micro_config, ref, g.dz, dt,
+                                    condensate_slots=g.cfg.condensate_slots,
                                     z_f=g.z_f, latitude_deg=latitude_deg)
 
 

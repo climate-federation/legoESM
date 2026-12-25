@@ -207,6 +207,9 @@ class ZhaoCarrPrecpdResult(NamedTuple):
     snow_sfc: jax.Array        # [kg/m^2/s] (ncol,) the oracle sr*rn/dt
     autoconversion: jax.Array  # [kg/kg/s] condensate -> precipitation
     evaporation: jax.Array     # [kg/kg/s] precipitation -> vapour
+    # [kg/kg] frozen mass falling snow gained with no fusion heat booked in T:
+    # condensate released as snow, minus snow melted by collected cloud water
+    unheated_snow: jax.Array
 
 
 def _check_no_gaussian_f2_override(config: SundqvistConfig) -> None:
@@ -427,9 +430,11 @@ def zhao_carr_precpd(
         tt = jnp.where(
             comput, tt - dtcp * (elwv * err + eliv * ers + eliw * psm1), tt)
         qq = jnp.where(comput, qq + dt * (err + ers), qq)
+        unheated = jnp.where(
+            comput, dt * ((precsl - precsl1) * rconde + ers + psm1), 0.0)
 
         carry = (jnp.maximum(0.0, precrl), jnp.maximum(0.0, precsl), iwl)  # [670-672]
-        return carry, (tt, qq, ww, auto, err + ers)
+        return carry, (tt, qq, ww, auto, err + ers, unheated)
 
     ncol = T.shape[0]
     zeros = jnp.zeros((ncol,), dtype)
@@ -437,7 +442,7 @@ def zhao_carr_precpd(
         T, q_v, cwm, qw, wmin, wmini, layer_mass))
     (precrl1, precsl1, _), ys = jax.lax.scan(
         level, (zeros, zeros, jnp.zeros((ncol,), bool)), xs)
-    t_new, q_new, w_new, auto, evap = (jnp.moveaxis(a, 0, 1) for a in ys)
+    t_new, q_new, w_new, auto, evap, unheated = (jnp.moveaxis(a, 0, 1) for a in ys)
 
     # Negative condensate filled from vapour [686-699] (every column).
     neg = w_new < 0.0
@@ -454,7 +459,7 @@ def zhao_carr_precpd(
     return ZhaoCarrPrecpdResult(
         T=t_fix, q_v=q_fix, cwm=w_fix,
         rain_sfc=(precrl1 + precsl1 - snow) * rdt, snow_sfc=snow * rdt,
-        autoconversion=auto, evaporation=evap,
+        autoconversion=auto, evaporation=evap, unheated_snow=unheated,
     )
 
 
@@ -781,8 +786,8 @@ __physics_contract__ = {
         "(L_v+L_f where gscond's ice-water id is ice); rain "
         "evaporation cools with L_v, snow sublimation with L_v+L_f, melting "
         "with L_f (Zhao-Carr); conversion of condensate to precipitation "
-        "carries no latent heat; the liquid/ice re-split (carries_q_i) heats "
-        "with L_f per kg of ice it adds."
+        "carries no latent heat; the wrapper then sets the fusion heat to L_f "
+        "per kg of ice added to the layer (q_i where carried), falling snow included."
     ),
     "conserves": ["none"],
     "differentiable": True,
@@ -849,18 +854,23 @@ def sundqvist_microphysics(
         share = jnp.where(pos, hydrometeors.q_i / jnp.where(pos, cwm_in, 1.0), 0.0)
         q_c_new, q_i_new, _ = split_condensate(
             T + dT_dt * dt, zc.cwm, share, config.liquid_fraction_clamp_sharpness)
-        # Fusion heat of the re-split, L_f per kg of ice it adds over the ice
-        # the scheme already heated for: the input ice share of the condensate
-        # gscond did not make, plus gscond's ice-id condensation (heated with
-        # L_v + L_f there), so c_pd T + L_v q_v - L_f q_i closes.
-        ice_ref = (share * (zc.cwm - gs.net_condensation * dt)
-                   + gs.ice_condensation * dt)
-        dT_dt = dT_dt + constants.L_f / constants.c_pd * (q_i_new - ice_ref) / dt  # latent-ok: Zhao-Carr oracle constant (hfus)
+        # Fusion heat, L_f per kg of ice beyond what the scheme already heated
+        # for: the input ice, plus gscond's ice-id condensation (heated with
+        # L_v + L_f there), minus the ice that left as snow.  precpd labels its
+        # release rain or snow by its own ice-water id, not by the carried ice
+        # share, and books no heat for the difference.  So
+        # c_pd T + L_v q_v - L_f (q_i + snow leaving the layer) closes.
+        ice_gain = q_i_new - hydrometeors.q_i
         dq_c_dt = (q_c_new - hydrometeors.q_c) / dt
         dq_i_dt = (q_i_new - hydrometeors.q_i) / dt
     else:
+        # All condensate is stored as liquid, so only the snow that leaves may
+        # keep fusion heat: c_pd T + L_v q_v - L_f (snow leaving) closes.
+        ice_gain = 0.0
         dq_c_dt = (zc.cwm - hydrometeors.q_c) / dt
         dq_i_dt = z
+    dT_dt = dT_dt + constants.L_f / constants.c_pd * (  # latent-ok: Zhao-Carr oracle constant (hfus)
+        ice_gain + zc.unheated_snow - gs.ice_condensation * dt) / dt
 
     # Diagnostic-rain semantics (pre-port, not part of the oracle): any q_r
     # passed in is treated as already-falling rain and drained to the surface

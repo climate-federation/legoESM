@@ -1499,7 +1499,7 @@ def _step_multilayer_land_impl(
             constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
                               - constants.T_freeze)
             # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
-            + constants.L_f)  # latent-ok: deferred #2973
+            + constants.L_f)  # latent-ok: reference energy definition
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -1826,7 +1826,7 @@ def _step_multilayer_land_impl(
                 T_soil, theta, config.hydraulics, config.thermal) * dz * (
                     T_soil_new - T_soil)                               # J/m2
             # T_freeze reference
-            W_moved = (constants.rho_water * constants.L_f  # latent-ok: deferred #2973
+            W_moved = (constants.rho_water * constants.L_f  # latent-ok: reference energy definition
                        * dz * (richards_out.theta_new - theta))        # J/m2
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
             # kg; W_moved books the L_f of what the soil takes in.  The sensible
@@ -1835,7 +1835,7 @@ def _step_multilayer_land_impl(
             # accepts; the surface runoff carries its own share away.
             snow_drain_sensible = drainage_heat_to_soil(
                 # T_freeze reference
-                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: deferred #2973
+                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
             E_target = (soil_layer_enthalpy(T_soil, theta, dz, config.hydraulics,
                                             config.thermal)

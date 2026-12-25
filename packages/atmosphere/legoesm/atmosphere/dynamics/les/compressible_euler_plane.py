@@ -55,6 +55,7 @@ from legoesm.atmosphere.physics.turbulence.vreman import (
     VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t as _vreman_nu_t_core)
 from legoesm.atmosphere.physics.turbulence.amd import (
     AMD_DENOM_FLOOR_WIDTH, AMD_FLOOR_WIDTH, amd_nu_t as _amd_nu_t_core)
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.core.field import Field
 from legoesm.core.state import (
     PlaneNonHydrostaticState,
@@ -958,6 +959,7 @@ def sgs_brunt_vaisala_sq(
     sat_blend_rel_width: float = 0.02,
     *,
     hail_slot: int | None = None,
+    condensate_slots: tuple = CONDENSATE_SLOTS,
 ) -> jax.Array:
     """Sub-grid Brunt–Väisälä frequency ``N²`` for the SAM ``dosmagor``
     stratification correction, switching between a CLEAR (virtual-θ) and a
@@ -1067,9 +1069,12 @@ def sgs_brunt_vaisala_sq(
         return -(constants.g / jnp.clip(theta_total, 1.0, None)) * dtheta_dlev
 
     q_v = tracers[..., 0]
-    n_cond = min(n_tr, 6)                      # slots 1..5 = condensate mass
-    if n_cond > 1:
-        q_cond = jnp.sum(tracers[..., 1:n_cond], axis=-1)
+    # condensate-MASS slots the state carries (the scheme's declaration)
+    _cs = [k for k in condensate_slots if k < n_tr]
+    if _cs == list(range(1, len(_cs) + 1)) and _cs:   # contiguous: a slice
+        q_cond = jnp.sum(tracers[..., 1:1 + len(_cs)], axis=-1)
+    elif _cs:
+        q_cond = jnp.sum(tracers[..., jnp.asarray(_cs)], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
     if hail_slot is not None:
@@ -1779,6 +1784,7 @@ def moisture_buoyancy_w_half(
     hmean_fn,
     *,
     hail_slot: int | None = None,
+    condensate_slots: tuple = CONDENSATE_SLOTS,
 ) -> jax.Array:
     """SAM moist buoyancy on ``w`` at half levels (``buoyancy.f90``).
 
@@ -1859,9 +1865,12 @@ def moisture_buoyancy_w_half(
         return jnp.zeros((ny, nx, nlev_half), dtype=tracers.dtype)
 
     q_v = tracers[..., 0]
-    n_cond = min(n_tr, 6)                      # slots 1..5 = condensate mass
-    if n_cond > 1:
-        q_cond = jnp.sum(tracers[..., 1:n_cond], axis=-1)
+    # condensate-MASS slots the state carries (the scheme's declaration)
+    _cs = [k for k in condensate_slots if k < n_tr]
+    if _cs == list(range(1, len(_cs) + 1)) and _cs:   # contiguous: a slice
+        q_cond = jnp.sum(tracers[..., 1:1 + len(_cs)], axis=-1)
+    elif _cs:
+        q_cond = jnp.sum(tracers[..., jnp.asarray(_cs)], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
     if hail_slot is not None:
@@ -1927,6 +1936,7 @@ def _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout=None):
             return jnp.mean(f, axis=(0, 1), keepdims=True)
     return moisture_buoyancy_w_half(
         state.tracers.data, state.theta_prime.data, height_coord, _hmean,
+        condensate_slots=euler_config.condensate_slots,
         hail_slot=getattr(euler_config, "hail_slot", None))
 
 
@@ -2182,6 +2192,7 @@ def plane_compressible_euler_slow_tendencies(
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
             lambda f: jnp.mean(f, axis=(0, 1), keepdims=True),
+            condensate_slots=config.condensate_slots,
             hail_slot=getattr(config, "hail_slot", None),
         )
 
@@ -2341,6 +2352,7 @@ def plane_compressible_euler_slow_tendencies(
             # stay bit-identical.
             n2_sgs = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
+                condensate_slots=config.condensate_slots,
                 hail_slot=getattr(config, "hail_slot", None),
             )
             # DYNAMIC Smagorinsky (Germano/Lilly): replace the fixed

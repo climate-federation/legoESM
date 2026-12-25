@@ -55,6 +55,10 @@ L_f = 3.337e5                   # Latent heat of fusion at 0C [J/kg]
 L_s = L_v + L_f                 # Latent heat of sublimation at 0C [J/kg] (2.8347e6)
 rho_water = 1000.0              # Density of liquid water [kg/m^3]
 rho_ice = 917.0                 # Density of ice [kg/m^3]
+# ICON 2026.10 mo_physical_constants.f90:124, :172, :173 (used by the radar reflectivity port)
+rho_ice_icon = 916.7            # rhoice [kg/m^3]
+K_w_icon = 0.93                 # K_w_0, dielectric factor |K|^2 of liquid water [-]
+K_ice_icon = 0.176              # K_i_0, dielectric factor |K|^2 of ice [-]
 rho_snow = 330.0                # Density of dry snow on sea ice [kg/m^3] (CICE default)
 rho_snow_land = 250.0           # Bulk density of seasonal LAND snow [kg/m^3]: SWE -> depth for
                                 # the CLM5 burial of short plants (user-chosen 2026-10-03)
@@ -120,6 +124,10 @@ M_gas_ecrad = {
     "o3": 47.9982, "co2": 44.011, "ch4": 16.043, "n2o": 44.013,
     "cfc11": 137.3686, "cfc12": 120.914, "hcfc22": 86.469, "ccl4": 153.823,
 }
+# ICON release-2026.10-public mo_physical_constants.f90:54, :58 [g/mol].  ICON's dry air, CO2, CH4, N2O, O3
+# and CFC masses (:51-57, :67) equal the ecRad ones above.
+M_o2_icon = 31.9988             # amo2
+M_h2o_icon = 18.0154            # amw
 
 # ==============================================================================
 # Moisture Parameters
@@ -285,6 +293,8 @@ rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/
 
 L_s_icon = 2.8345e6             # [J/kg] mo_granules_phys.f90:21 als
 Omega_icon = 7.29212e-5          # [rad/s] mo_physical_constants.f90:93 earth_angular_velocity
+dtdz_standardatm_icon = -6.5e-3  # [K/m] mo_physical_constants.f90:163 dtdz_standardatm
+sigma_sb_icon = 5.6704e-8        # [W/(m^2*K^4)] mo_physical_constants.f90:44 stbo (sigma_sb differs)
 
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c) carries its OWN thermodynamic
