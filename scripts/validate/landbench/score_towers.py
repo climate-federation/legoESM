@@ -229,8 +229,6 @@ def summary(rows: pd.DataFrame) -> pd.DataFrame:
 
 def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) -> pd.DataFrame:
     s, ds = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model)
-    if not any(v in ds for v in UNITS):
-        raise ValueError(f"{model}: none of {list(UNITS)}")
     for v in ds.data_vars:
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
             raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
@@ -238,13 +236,16 @@ def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) 
     jobs = [(towers, model, x, x in s["test_space"], groups, s, daily) for x in pd.read_csv(sites).site]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
+    if rows.empty:
+        raise ValueError(f"nothing scored: {model} has {list(ds.data_vars)}; known are {list(UNITS)}, carbon fluxes only half-hourly")
+    scored = [v for v in UNITS if v in set(rows.variable)]
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     rows.to_csv(out / "sites.csv", index=False, float_format="%.6g")
     r = summary(rows)
     r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
     (out / "run.json").write_text(json.dumps({"model": str(model), "towers": str(towers), "groups": list(groups), "git_sha": bt._git_sha(),
-                                              "scored": [v for v in UNITS if v in ds], "ignored": [v for v in ds.data_vars if v not in UNITS]}))
+                                              "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored]}))
     return r
 
 
@@ -360,7 +361,7 @@ def main(argv=None):
     else:
         r = score(a.model, a.out, a.groups)
         r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]
-        print({k: v for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items() if k in ("scored", "ignored")})
+        print({k: v for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items() if k in ("scored", "not_scored")})
         print(r.pivot(index=["variable", "score"], columns="group", values="value").to_string())
 
 

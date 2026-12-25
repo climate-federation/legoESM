@@ -247,6 +247,13 @@ def test_submission_checks(world):
     m.isel(time=np.r_[0, 48:m.sizes["time"]]).to_zarr(d / "chopped.zarr", mode="w")  # its first two stamps are one day apart
     with pytest.raises(ValueError, match="without gaps"):
         st.score(str(d / "chopped.zarr"), **kw)
-    m.rename({LE: "LE"}).to_zarr(d / "name.zarr", mode="w")
-    with pytest.raises(ValueError, match="none of"):
-        st.score(str(d / "name.zarr"), **kw)
+    day = m.fillna(0).resample(time="1D").mean()
+    day[LE].attrs["units"] = "W m-2"
+    day[GPP] = day[LE].assign_attrs(units=st.UNITS[GPP])
+    day[[GPP]].assign(LE=day[LE]).to_zarr(d / "none.zarr", mode="w")  # a daily carbon flux and a misspelt name
+    with pytest.raises(ValueError, match=r"nothing scored: .*'LE'"):
+        st.score(str(d / "none.zarr"), **kw)
+    day.assign(LE=day[LE]).to_zarr(d / "daily.zarr", mode="w")
+    st.score(str(d / "daily.zarr"), **kw)
+    run = json.loads((d / "x/run.json").read_text())
+    assert run["scored"] == [LE] and sorted(run["not_scored"]) == sorted([GPP, "LE"])
