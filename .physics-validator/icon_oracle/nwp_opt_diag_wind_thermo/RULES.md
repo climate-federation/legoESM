@@ -313,6 +313,7 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 | 11943378 | 574e6cd6fb | mutants | `RESULT mutants: 54 of 54 noticed; survived []` |
 | 11943379 | 574e6cd6fb | the test file | `71 passed in 240.40s` |
 | 11943380 | 574e6cd6fb | the test file with numpy's AVX-512 loops off (`nocpu.sbatch`) | `INDICATOR ... = 0.350248`, `71 passed in 262.46s` |
+| 11943757 | c1f5008537 | collection of all tests of `tests/atmosphere` in one process; constants, coefficients and private-import checks | `12681/12735 tests collected (54 deselected)`, no error; `7847 passed, 2 skipped` |
 ## UNCOVERED
 
 Measured by gcov (`banked/uncovered.txt`). Nine executable lines never ran:
@@ -403,13 +404,13 @@ Prompt `voteB_questions.md`; asked together with review round 1: codex job 11943
 | P19 | a level number of a column without shallow convection is replaced by 0 before the lookup (A) / other (B) | A | A | A | A |
 | P20 | a sixth banked case, `low_start` (A) / other (B) | A | A | A | A |
 
-Asked with review rounds 2 and 3 (codex jobs 11943302 and pending; GLM queue request `nwp_opt_diag_wind_thermo_reviewB_2`).
+Asked with review rounds 2 and 3 (codex jobs 11943302 and 11943693; `reviewB2_glm.txt`, GLM queue request `nwp_opt_diag_wind_thermo_reviewB_2`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| P21 | a column of three levels: lapse rate 0, as ICON's empty search gives (A) / raise (B) | A | pending | A | A |
-| P22 | `icon_w_ctmax` as a scan in ICON's order, for the sign of a zero (A) / `jnp.max` (B) | A | pending | A | A |
-| P23 | `kstart` has no default (A) / default 0 (B) | A | pending | pending | A |
+| P21 | a column of three levels: lapse rate 0, as ICON's empty search gives (A) / raise (B) | A | A | A | A |
+| P22 | `icon_w_ctmax` as a scan in ICON's order, for the sign of a zero (A) / `jnp.max` (B) | A | A | A | A |
+| P23 | `kstart` has no default (A) / default 0 (B) | A | A | A | A |
 
 ## Review record (stage A)
 
@@ -473,7 +474,11 @@ Round 1. codex on commit fe2ec6e812 (job 11943124): FIX. GLM on the same module,
 Round 2. codex on commit 85b45bfbb8 (job 11943302): FIX, two points in the tests and one in a docstring, all HELD: the batch test took the incoming helicity of another layer; the visibility
 test gave a `k950` that ICON would not choose on its grid, and no test saw the haze factor under an inversion (now 45 km instead of 90 km for 10 K); the height 540.3130233 m was rounded.
 
-pending
+Round 3. codex on commit ea3de3de93 (job 11943693, `reviewB3_codex.out`): no finding on the module or the tests; FIX for five statements of the record, all HELD and corrected: D12 has no fixture that
+could tell; negative liquid water gives NaN only with solid water; the cut-off of `esat_water`; "bit for bit" does not compare the bits of a NaN; "below 10 km" includes 10 km.
+GLM (`reviewB2_glm.txt`; it saw the changed functions but for `icon_visibility`, the closed-form tests and the record of that commit): SHIP, "No real defect in code, tests, or record".
+
+Round 4. codex on commit c1f5008537 (job 11943754, `reviewB4_codex.out`): SHIP. The module, the tests and the comparison script are those of 574e6cd6fb; later commits change this file and the JSON only.
 ## OPEN FOR COORDINATOR
 
 Nothing open. (Stage A asked for `icon_cape_parcel.py` on the branch; main was merged once with the coordinator's permission, see "Evidence (stage B)".)
