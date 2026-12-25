@@ -151,9 +151,8 @@ class _Stone(NamedTuple):
     gm: jax.Array            # mass
     fw: jax.Array            # water fraction
     wet: jax.Array           # growth regime
-    ts: jax.Array            # temperature of the stone, now and at the two steps before
-    ts1: jax.Array
-    ts2: jax.Array
+    ts: jax.Array            # temperature of the stone; ICON's TSm1 is the same number whenever a step begins
+    ts2: jax.Array           # one step earlier
 
 
 # ------------------------------------------------------------------------------------------------ growth routines
@@ -394,7 +393,7 @@ def _start(c: _Column, topography, active) -> _Stone:
     ts, zero, no = jnp.broadcast_to(te, lev.shape), jnp.zeros_like(d), jnp.zeros(d.shape, bool)
     return _Stone(time=jnp.where(active & (found | touched), 0.0, _T_END), lev=lev, frac=frac, outside=no, p=p0,
                   z=_between(c.height, lev, frac) - topography, tc=ts, densa=_between(c.rho, lev, frac), vt=zero, d=d,
-                  dense=jnp.full_like(d, _EMBRYO_DENSITY), gm=zero, fw=zero, wet=no, ts=ts, ts1=ts, ts2=ts)
+                  dense=jnp.full_like(d, _EMBRYO_DENSITY), gm=zero, fw=zero, wet=no, ts=ts, ts2=ts)
 
 
 def _find_level(p, pres, lev, rising):
@@ -430,13 +429,13 @@ def _step(c: _Column, s: _Stone):
     xw = _between(c.water, lev, frac) * densa * in_updraught
     delrw = vapour_density_difference(s.ts, tc, s.wet)
     g = mass_growth(d=s.d, tc=tc, ts=s.ts, p=p, dense=s.dense, densa=densa, fw=s.fw, vt=vt, xw=xw, xi=xi, dt=_DT, wet=s.wet, delrw=delrw)
-    ts, fw, wet = heat_budget(ts=s.ts, ts1=s.ts1, ts2=s.ts2, fw=s.fw, tc=tc, delrw=delrw, d=g.d, gm1=g.gm1, gm=g.gm,
+    ts, fw, wet = heat_budget(ts=s.ts, ts1=s.ts, ts2=s.ts2, fw=s.fw, tc=tc, delrw=delrw, d=g.d, gm1=g.gm1, gm=g.gm,
                               dgm=g.dgm, dgmw=g.dgmw, dgmi=g.dgmi, di=g.di, re=g.re, ae=g.ae, dt=_DT, wet=s.wet)
     sheds = fw * g.gm > _WATER_ON_SURFACE
     d, gm, fw = (jnp.where(sheds, new, old) for new, old in zip(shed_water(g.dense, g.gm, fw), (g.d, g.gm, fw), strict=True))
     melted = (_ice_diameter(gm, fw, g.dense) < _D_ICE_MIN) & (tc > _T0)
     new = _Stone(time=jnp.where((z <= c.base_height) | melted, _T_END, time), lev=lev, frac=frac, outside=~found, p=p, z=z, tc=tc, densa=densa,
-                 vt=vt, d=d, dense=g.dense, gm=gm, fw=fw, wet=wet, ts=ts, ts1=ts, ts2=s.ts1)
+                 vt=vt, d=d, dense=g.dense, gm=gm, fw=fw, wet=wet, ts=ts, ts2=s.ts)
     flying = s.time < _T_END
     new = jax.tree.map(lambda a, b: jnp.where(flying, a, b), new, s)
     return new, dict(flying=flying, cloudon=in_updraught, rs=rs, vu=vu, xw=xw, xi=xi, delrw=delrw)

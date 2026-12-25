@@ -55,7 +55,7 @@ def test_icon_hailcast_hard_form_bitwise(cases, arrays):
 def test_icon_hailcast_one_site_mutants_fail():
     r = _compare("--mutants")
     assert r.returncode == port.MISMATCH_EXIT, r.stdout[-4000:] + r.stderr[-4000:]
-    assert f"RESULT mutants: {len(port.MUTANTS)} of {len(port.MUTANTS)} noticed" in r.stdout, r.stdout[-2000:]
+    assert "RESULT mutants: 27 of 27 noticed" in r.stdout, r.stdout[-2000:]
 
 
 def test_embryo_without_a_start_level_gives_no_hail():
@@ -99,16 +99,21 @@ def test_start_at_a_level_is_the_limit_of_the_columns_around_it():
     rows = {f: np.repeat(v[2:3], 3, axis=0) for f, v in a.items()}
     rows["temp"][:, k] += [-1.0e-7, 0.0, 1.0e-7]
     _, _, first, _ = port.flight(rows)
-    np.testing.assert_allclose(first.z[:, 0], float(first.z[1, 0]), rtol=0.0, atol=1.0e-3)
+    z = np.asarray(first.z[:, 0])
+    assert (np.asarray(first.time[:, 0]) == 0.0).all()
+    assert z[0] < z[1] < z[2]                             # a warmer level: the embryo's temperature is higher up
+    np.testing.assert_allclose(z, z[1], rtol=0.0, atol=1.0e-4)
 
 
-def test_diameters_feed_the_hail_statistics():
-    """The output has the shape and the embryo axis that the merged ``icon_compute_hail_statistics`` takes, and keeps its unit."""
+def test_module_as_shipped_feeds_the_hail_statistics():
+    """With XLA's own functions the diameters are within 1e-12 of ICON's (measured: 4e-14), and they have the shape, the embryo
+    axis and the unit that the merged ``icon_compute_hail_statistics`` takes."""
     a, ref = _bank("levels65")
     d = hc.icon_hailcast(**port.arguments(a))
-    largest, mean, deviation = icon_compute_hail_statistics(d, IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT))
-    assert largest.shape == (len(a["wdur"]),)
-    np.testing.assert_allclose(largest, ref["dhail"].max(axis=1), rtol=1.0e-9)
-    np.testing.assert_allclose(mean, ref["dhail"].mean(axis=1), rtol=1.0e-9)
-    np.testing.assert_allclose(deviation, ref["dhail"].std(axis=1, ddof=1), rtol=1.0e-9)
+    np.testing.assert_allclose(d, ref["dhail"], rtol=1.0e-12)
+    d = np.asarray(d)
+    largest, mean, deviation = icon_compute_hail_statistics(jnp.asarray(d), IconHailRadarConfig(**ICON_HAIL_RADAR_HARD_LIMIT))
+    np.testing.assert_allclose(largest, d.max(axis=1), rtol=0.0)
+    np.testing.assert_allclose(mean, d.mean(axis=1), rtol=1.0e-12)
+    np.testing.assert_allclose(deviation, d.std(axis=1, ddof=1), rtol=1.0e-12)
     assert 1.0 < float(jnp.max(largest)) < 254.0          # millimetres

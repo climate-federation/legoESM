@@ -67,9 +67,9 @@ MUTANTS = {
     "falling_top_pair": ("_find_level", "(start > 1)", "(start > 0)", "regime"),
     "updraught_gain": ("_step", "* _UPDRAUGHT_GAIN", "* 1.0", "levels65"),
     "last_step": ("_step", "jnp.where(s.outside, _T_END, s.time + _DT)", "(s.time + _DT)", "regime"),
-    "temperature_history": ("_step", "ts2=s.ts1", "ts2=s.ts", "levels65"),
+    "temperature_history": ("_step", "ts2=s.ts)", "ts2=s.ts2)", "levels65"),
     "layer_mean_base": ("_layer_means", ">= c.base", "> c.base", "levels65"),
-    "drop_of_water": ("_landing", "< _ALL_WATER", "< 0.0", "regime"),
+    "lost_through_the_top": ("_landing", "s.p < c.pres[..., :1]", "s.p < 0.0", "regime"),
 }
 
 
