@@ -104,24 +104,40 @@ Not covered by any case: NaN or infinite inputs (ICON defines nothing); heights 
 
 ## Votes
 
-Vote A, 2026-12-25, stage A (Claude's column written before the other answers were read; GLM's answer is still outstanding).
+Vote A, 2026-12-25, stage A (Claude's column written before the other answers were read).
 
 | question | options | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| A1 oracle | A ICON's files whole behind stubs; B copied line spans | A | - | A | A |
-| A2 height tables for which ICON reads unset variables | A not banked, the port refuses them with a ValueError; B extend the rule by its meaning; C reproduce one preset | A | - | A | A |
-| A3 the 870 hPa level | A the port only checks that a level contains it; B the port drops it and accepts tables that do not reach it; C port it | B | - | A | open |
-| A4 clip | A the whole tracer array, as ICON; B water only | A | - | A | A |
-| A5 columns outside ICON's index range | A optional mask argument for the update, the clip everywhere; B no argument | A | - | A | A |
-| A6 `calc_tend` | A a small public function used by the whole chain; B left to the caller | A | - | A | A |
-| A7 names | A `physics/icon_sppt.py`: icon_sppt_taper, icon_sppt_perturb, icon_sppt_apply, IconSpptConfig, ICON_SPPT_HARD_LIMIT; B others | A | - | A | A |
-| A8 water made by the clip | A also returned per cell and tracer; B documentation only | A | - | A | A |
-| A9 fixtures as listed above, identical bytes, no tolerance | A enough; B add | A | - | B: a chain without graupel and without detrainment, kstart_moist = nlev, dt = 1/3 | open; the case is in the bank |
+| A1 oracle | A ICON's files whole behind stubs; B copied line spans | A | A | A | A |
+| A2 height tables for which ICON reads unset variables | A not banked, the port refuses them with a ValueError; B extend the rule by its meaning; C reproduce one preset | A | A | A | A |
+| A3 the 870 hPa level | A the port only checks that a level contains it; B the port drops it and accepts tables that do not reach it; C port it | B | A | A | A |
+| A4 clip | A the whole tracer array, as ICON; B water only | A | A | A | A |
+| A5 columns outside ICON's index range | A optional mask argument for the update, the clip everywhere; B no argument | A | A | A | A |
+| A6 `calc_tend` | A a small public function used by the whole chain; B left to the caller | A | A | A | A |
+| A7 names | A `physics/icon_sppt.py`: icon_sppt_taper, icon_sppt_perturb, icon_sppt_apply, IconSpptConfig, ICON_SPPT_HARD_LIMIT; B others | A | A | A | A |
+| A8 water made by the clip | A also returned per cell and tracer; B documentation only | A | A | A | A |
+| A9 fixtures as listed above, identical bytes, no tolerance | A enough; B add | A | B: negative values in tracers that are not water; negative tracers in columns outside the index range; the port must raise on the tables of A2 | B: a chain without graupel and without detrainment, kstart_moist = nlev, dt = 1/3 | B. codex's chain added; GLM's two kinds of cells were there already (78 to 80 and 37 to 45 values in the two `apply` cases, `banked/census.txt`); the refusal is a test of stage B |
+
+Remarks on the harness that came with the votes, and what was done:
+
+| from | remark | outcome |
+|---|---|---|
+| codex | BUG: only columns inside the index range were checked for finite tracers, the chain's taper not at all | fixed: every output is compared with the mask of what ICON writes |
+| codex | BUG: the preset control printed its result without requiring a difference | fixed: exit 1 if the two presets agree |
+| codex | RISK: the untouched graupel output was accepted whatever it held | fixed: it must still be NaN |
+| codex | RISK: fortran-support hashed after the build only | fixed: `sha256sum -c` before the build |
+| codex | RISK: nothing showed that ICON decides differently on the two sides of 50 and 100 hPa | fixed: `selftest` requires (3, 5) against (2, 4) levels above the two pressures |
+| codex | RISK: for k50 = k100 the level gets 1 | stated in T8; case `taper_one_layer` |
+| GLM | BUG: the time weight of 1 is not established, dates uninitialised | refuted: the stub's dates start at 0 and the wrapper sets the other one; `selftest` shows `rn_3d = (rn + 0.0) taper` to the bit |
+| GLM | RISK: h_scal, t0sl, delta_t are not handed out | they are local PARAMETERs of `configure_sppt` (:119-121) and cannot be; the port copies the literals and the seven tapers in the bank test them |
+| GLM | RISK: `apply_tend` gets a 1x1x1 dummy for the pattern and the fast tendencies | the source is pinned by hash and reads neither; `chk` (array bounds) is bitwise |
+| GLM | RISK: `configure_sppt` may keep state between calls | refuted: the tables in the opposite order give the same bytes (`selftest`) |
+| GLM | RISK: `start_block` must be allocated | it has fixed bounds in the stub |
 
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
   pushes and moves the job tree; `oracle.sh` submits the oracle job; `jobs.txt` holds the job ids).
 - Stage A: job 11949288 at commit 0122a49b24 wrote the bank; every control `BITWISE` (20 files, 174 arrays), `RESULT coverage: 0 unreached lines or branches without a reason`, `SPPT_CORE_ORACLE_JOB_DONE`.
-- Open: GLM's answer to vote A (queue file `icon_port_jobs/glm/q/nwp_sppt_core_voteA_1`), then one codex and GLM check of the finished harness.
+- Open: one codex and GLM check of the finished harness (prompts `checkA_*.md` in the log directory).
 - Next: stage B.
