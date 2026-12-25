@@ -804,7 +804,8 @@ FRESHWATER = {"freshwater_closure": "real_freshwater", "normalize_freshwater": F
 
 
 def runoff_depth(clim_dir, rmap, H_bathy, label):
-    """Depth [m] over which each cell's routed river water enters (NEMO ``ln_rnf_depth_ini``)."""
+    """Depth [m] over which each cell's routed river water enters (NEMO ``ln_rnf_depth_ini``); its
+    largest monthly mean is taken over twelve equal parts of the year, not calendar months."""
     from legoesm.ocean.forcing.runoff_depth import nemo_runoff_depth_map
     from legoesm.ocean.forcing.runoff_mapper import apply_runoff_map
     daily = np.load(clim_dir / "runoff_jra55do_daily.npy", mmap_mode="r")
