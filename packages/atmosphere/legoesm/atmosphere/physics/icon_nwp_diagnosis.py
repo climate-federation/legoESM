@@ -281,7 +281,7 @@ def filtered_gusts(cfg: IconNwpDiagnosisConfig, state: IconGustState, u_10m, v_1
     On mountain points (``mask_mtnpoints_g`` > 0.25) the average takes part of the wind one level above the top of the
     sub-grid orography envelope, ``ktop_envel`` (1-based level, at least 2; ``None``: no orography scheme, lowest level).
     ``gust_lim`` [m/s] limits the gust where ``cfg.tune_gustlim_fac > 0``.  The caller sets the averages to 0 at a reset, as ICON's
-    reset action does (``mo_nh_stepping.f90:1709``); the gust itself is not reset."""
+    reset action does (``mo_nh_stepping.f90:1709``); ``dyn_gust`` keeps its value (only the running maximum ``gust10`` is reset)."""
     if cfg.gust.itune_gust_diag != 4:
         raise ValueError(f"filtered_gusts needs IconNwpDiagnosisConfig.gust.itune_gust_diag = 4, got {cfg.gust.itune_gust_diag!r}")
     if start:
@@ -413,6 +413,13 @@ def _first(hit):
     return jnp.argmax(hit, axis=1)
 
 
+def _pairs_from(kstart_moist, nlev):
+    """0-based level from which neighbouring pairs of levels are searched."""
+    if not 1 <= kstart_moist < nlev:
+        raise ValueError(f"kstart_moist must be between 1 and {nlev - 1} (above the lowest level), got {kstart_moist!r}")
+    return kstart_moist - 1
+
+
 def convective_heights(z_ifc, pres_ifc, locum, mbas_con, mtop_con) -> IconConvectiveHeights:
     """Height [m] and pressure [Pa] of convective base and top from the half levels ``mbas_con``, ``mtop_con`` (1-based) of the
     convection scheme; -500 where it did not run (``locum`` false) or the cloud is thinner than 100 m."""
@@ -453,7 +460,7 @@ def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moi
     ``cfg.itype_hzerocl``."""
     if cfg.itype_hzerocl not in (1, 2, 3):
         raise ValueError(f"IconNwpDiagnosisConfig.itype_hzerocl must be 1, 2 or 3, got {cfg.itype_hzerocl!r}")
-    ks = kstart_moist - 1
+    ks = _pairs_from(kstart_moist, temp.shape[1])
     t, t_below, z, z_below = temp[:, ks:-1], temp[:, ks + 1:], z_mc[:, ks:-1], z_mc[:, ks + 1:]
     crossing = (t < _TMELT) & (t_below >= _TMELT)
     height = z - (z - z_below) * (t - _TMELT) / jnp.where(crossing, t - t_below, 1.0)
@@ -474,7 +481,7 @@ def surface_drag(pres_sfc, grad_topo):
 def boundary_layer_height(theta_v, u, v, z_mc, topography_c, *, kstart_moist: int = 1):
     """Height above the surface [m] of the uppermost level between ``kstart_moist`` (1-based, above the lowest level) and the ground
     where the bulk Richardson number passes 0.28; 0 if it is still at most 0.28 at ``kstart_moist``."""
-    ks = kstart_moist - 1
+    ks = _pairs_from(kstart_moist, theta_v.shape[1])
     th_s, z_s = theta_v[:, -1:], z_mc[:, -1:]
     th, z, u, v = (x[:, ks:-1] for x in (theta_v, z_mc, u, v))
     ri = constants.g_icon / th_s * (th - th_s) * (z - z_s) / fmax_gf10(u * u + v * v, _WIND2_MIN)

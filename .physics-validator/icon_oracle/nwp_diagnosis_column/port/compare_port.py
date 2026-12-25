@@ -290,14 +290,16 @@ def replaced(fixdir, bank):
 
 def shipped(bank, wrap):
     """Per component over all calls: elements that differ, the largest difference relative to the array's largest value (``inf``
-    where only one side is finite)."""
+    where that is not a finite number: one side not finite, or ICON's array all 0 or NaN)."""
     worst, total, same, zeros = {}, 0, 0, 0
     for name, k, a, b in pairs(bank, wrap):
         total, same = total + 1, same + (a.tobytes() == b.tobytes())
         ne = (a != b) & ~(np.isnan(a) & np.isnan(b))
         zeros += int(((a == b) & (np.signbit(a) != np.signbit(b))).sum())
         if ne.any():
-            d = np.where(np.isfinite(a) & np.isfinite(b), np.abs(a - b) / np.nanmax(np.abs(b)), np.inf)[ne].max()
+            with np.errstate(all="ignore"):
+                d = np.abs(a - b)[ne] / np.nanmax(np.abs(b))
+            d = np.where(np.isfinite(d), d, np.inf).max()
             w = worst.setdefault(k, [0, 0.0, ""])
             w[0] += int(ne.sum())
             if d > w[1]:

@@ -123,9 +123,9 @@ change the comparison fails in exactly the listed calls. "Fails if" is the known
 | D7 | `EXP((1 + c) / 2 * LOG(MAX(1e-7, c)))` (:1366, :1368) | left to right; glibc `exp`, `log` | same grouping, not `c ** ((1 + c) / 2)` | `moist_*` |
 | D8 | `COS(lat)` (:1312); `COS(0.5*pi/(p1 - p2)*(p - p2))` (:2151) | glibc `cos`; `((e - p) * cos) * cos`; the first factor of the second one is a compile-time constant | `_COS_FACTOR = 0.5 * pi / (p1 - p2)`; `math.pi` is ICON's `pi` | `moist_latdep`, `calcmod_edges` |
 | D9 | loop with `EXIT` over nominal heights :1144-1153 | heights decrease with the level index | `where(z < 3000, ...)`, `vct_a` may be traced | all `moist_*`; mutant "decorrelation slope". Fails if nominal heights are not monotonic |
-| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | a found height never equals the surface height: it lies between two full levels | uppermost pair with T < 0 C over T >= 0 C (`argmax`), "none" from `any` | `output_*`; mutant "0 C reached only above 0 C". Fails if `kstart_moist` is the lowest level: no pair is left, ICON returns the "none" value, the port stops with a `ValueError` |
+| D10 | `hzerocl /= z_ifc(surface)` as the "found" flag :1675, :1690, :1698 | a found height never equals the surface height: it lies between two full levels | uppermost pair with T < 0 C over T >= 0 C (`argmax`), "none" from `any` | `output_*`; mutant "0 C reached only above 0 C". Fails if `kstart_moist` is the lowest level: no pair is left, ICON returns the "none" value, the port raises (R12, R13) |
 | D11 | dry-convection parcel :1624-1641 | sequential upward; the column stops at the first level that fails; the parcel temperature is updated before the test and frozen afterwards | reverse `lax.scan` from `nlev-1` up to `(ih_clch + ih_clcm) / 2` (integer division) with (temperature, rising, top) | `output_*`; mutant "parcel rises at zero buoyancy" |
-| D12 | Richardson loop :1766-1787 | upward; a higher crossing overwrites; the start level resets to 0. The lowest level has Ri = 0, so a column that ends above 0.28 has a crossing | uppermost crossing by `argmax` | `output_*` with `hpbl`; mutant "critical Richardson number". Fails if `kstart_moist` is the lowest level (ICON leaves the old height; the port stops with a `ValueError`) |
+| D12 | Richardson loop :1766-1787 | upward; a higher crossing overwrites; the start level resets to 0. The lowest level has Ri = 0, so a column that ends above 0.28 has a crossing | uppermost crossing by `argmax` | `output_*` with `hpbl`; mutant "critical Richardson number". Fails if `kstart_moist` is the lowest level: ICON leaves the old height, the port raises (R12, R13) |
 | D13 | `iclbas` search :2074-2081 | downward; the lowest level with cover >= 0.5 wins | `argmax` on the reversed column | `calcmod_*`; mutant "cover of exactly 0.5" |
 | D14 | `tracer(:, iadv_slev(jt):nlev)` | first level per tracer 1-based and static | slice from `first_level - 1` | `moist_*` (first levels 1, 6, 6) |
 | D15 | `(ddqz * rho) * vol`, `sum + z_help * q`, `net - dif + up`, `(grav / th_s) * (th - th_s) * (z - z_s) / MAX(..)` | left to right as written; sums start at +0 and run downward | same grouping; `0.0 + seqsum` | mutants "layer mass grouped from the right", "sums from the ground up" |
@@ -262,7 +262,8 @@ GLM's answer came while the first comparison ran and changed nothing.
 | R10 | about 15 single-change controls, each with the exact set of calls that must notice, read off the first run and frozen | A | A (doubted the MAX swap: it is observable, 8 calls) | A | A, 21 controls |
 | R11 | what is missing | operand order of every site; as-shipped measurement | designed columns on the guards (cover 1, latitude +-90 degrees: present); a control of the call order (added); width arguments now | sequences replayed; safe denominators in unselected branches (done for the 0 C level) | all made except the width arguments: a parameter that does nothing is against the repository's rules, stage C adds them with their meaning |
 
-| R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | not answered yet | A | A |
+| R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | A | A | A |
+| R13 | (review round 2) the error of R12: A a check that names `kstart_moist` and also refuses values below 1, which would slice from the wrong end; B the message of `argmax` | A | A (its proposal) | asked in round 3 | A |
 
 Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
@@ -329,7 +330,14 @@ Port review (stage B), round 1 (codex on commit c32f810ee5, job 11943331; GLM in
 | `ktop_envel` = 1 wraps to the lowest level | GLM | ICON reads outside the array there; the docstring requires at least 2 (D20) |
 
 Round 2 (codex on commit 18cdd0cbd2, job 11943770: SHIP, "No remaining arithmetic bug found"; answer in `reviewB2_codex.out`): one remark, that the first inactive column of the new test on level indices was also a thin
-cloud; it is a deep one now. GLM's answer for this round was still in the queue when this was written.
+cloud; it is a deep one now. 
+GLM on the code of the same commit (answer in `reviewB2_glm.answer.txt`): all settlements of round 1 right, "No number of the port changes"; verdict FIX for three texts and guards:
+
+| finding | settled |
+|---|---|
+| "the gust itself is not reset" against "`gust10` is reset to 0" reads like a contradiction | two fields: `dyn_gust` keeps its value, the running maximum `gust10` is reset; both named now |
+| `--shipped` prints a difference of 0 if ICON's array is all 0 or NaN | true; such a case counts as infinite now |
+| `kstart_moist` outside its range: an unclear error at the lowest level, and a silent wrong slice below 1 | true; one check with a clear message, vote R13, two test cases |
 
 ## OPEN FOR COORDINATOR
 

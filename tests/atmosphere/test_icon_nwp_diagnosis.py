@@ -79,6 +79,8 @@ def _gusts(gust, x, y, **kw):
     ("itype_hzerocl", 2, 4, lambda v, x, y, z: nd.freezing_level(nd.IconNwpDiagnosisConfig(itype_hzerocl=v), y, y, z)),
     ("itype_satpres", 2, 3, lambda v, x, y, z: nd.dry_convection_top(nd.IconNwpDiagnosisConfig(itype_satpres=v), y, y, y, y, y, z, x,
                                                                      ih_clch=1, ih_clcm=2)),
+    ("kstart_moist", 4, 5, lambda v, x, y, z: nd.freezing_level(nd.IconNwpDiagnosisConfig(), y, y, z, kstart_moist=v)),
+    ("kstart_moist", 1, 0, lambda v, x, y, z: nd.boundary_layer_height(y, y, y, y, x, kstart_moist=v)),
     ("itune_gust_diag", 4, 1, lambda v, x, y, z: _gusts(nd.IconNwpUtilPhysConfig(itune_gust_diag=v), x, y, p_sim_time=60.0)),
 ])
 def test_unknown_settings_raise(name, good, bad, call):
