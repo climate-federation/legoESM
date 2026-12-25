@@ -281,6 +281,7 @@ Counts since stage C: 52 banked calls, 613 arrays compared (stage B: 45 and 522)
 | 11945187 | d1eb1e2953 | contracts, parameter specs, inline coefficients, constants, private imports, strict validation, reachability, parameter collector: `8314 passed, 2 skipped` |
 | 11945188 | d1eb1e2953 | saturation, dispatch, formulas: `1 failed, 7419 passed, 2 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, two `dcmip` files of the branch's old base |
 | 11945349 to 11945359 | 78c47cbf06 | the whole set again after a change of one docstring sentence: the same results line by line (613 of 613, 21 of 21, 331, 20 and 351 passed, 1867 of 1867, one known failure of the formula check) |
+| 11945803 to 11945813 | 195f7d5054 | the whole set after the gradient tests also required finite outputs: 613 of 613 bitwise (eager and `jit`), 21 of 21 mutants, 30 sites, 583 and 325 of 613 as shipped, 331, 20 and 351 passed, 1867 of 1867, rule checks 8314 passed and 7419 passed with the one known failure; the added check fails on a planted NaN output (11945811) |
 | 11945118 | b74b0a89f2 | `pytest --collect-only tests/atmosphere`: 12838 tests collected, no error |
 
 The searches are also checked without the port's formulas: 20 random columns each with up to 7 levels inside the bands, against the mean over all outcomes of independent tests (`itertools.product`), for the 0 C level, the
@@ -361,16 +362,17 @@ Round S (2026-12-24, stage C): question text and answers in `voteS_*` in the log
 | S14 | `MAX(1e-6, wind2)`: A two-sided limiter, tested together with the Ri switch; B other | A | A | A | A |
 | S15 | what is missing | sweeps across the band | derivative continuity at the band edges, gaps that vanish with the width, equal -999 masks | analytic checks at ties, overlapping searches, reversed levels, repeated extremes; mutants of the smooth form | made in this form: derivative continuity by a sweep across each band (ties and edges are on it, not separate formulas), convergence at bands 1e-6 as wide (not the proportional law), -999 masks, enumerations, 1000-step extremes, 8 mutants of the smooth form. Not made: monotony of each weight across its band |
 
-Round T (2026-12-24, after review round 1 of stage C; text in `reviewC2_votes.md`, picks in `voteT_claude.txt`).
+Round T (2026-12-24, after review rounds 1 to 5 of stage C, all A; GLM's letters in `reviewC3_glm.answer.txt`; text in `reviewC2_votes.md`, picks in `voteT_claude.txt`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| T1 | larger of two values at 0 and 0: A keep the isolated kink, derivative 1, stated; B an absolute floor in the band (no gradient for dry columns); C other | A | open | A | A |
-| T2 | direct shortwave: A band relative to the norm of the three terms; B other | A | open | A | A |
-| T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | open | A | A |
-| T4 | numbers of the added tests: along the path through a band the largest step of the derivative falls below 0.7 of its value when the spacing is halved (801 points); bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | open | A | A |
-| T5 | floor (1e-10 W/m2)^2 under that norm (after review round 3): A fine; B other | A | open | A | A |
-| T6 | remaining settings: derivative differs from the hard form's by more than 1e-5 of itself in at least 3 of 4 band columns; limiters differentiated at 0.985, 0.997, 1.003, 1.015 of the limit and 1.003, 1.008, 1.012, 1.025 of the old value; path from -1.5 to 1.5 band widths; direct shortwave with an old average of +-1e-9 W/m2 net, derivatives equal to 1e-8, and float32 fluxes 0, 1e-25, 1.005e-25 W/m2; 1000 steps of a running extreme from 0.1 m/s or 0.05 K off its limit; enumeration seeds 1 to 4, 20 columns, 7 levels; coupled columns with a weight between 0.05 and 0.95; float32 gradients on the 7 band calls and 6 others: A fine; B other | A | open | A | A |
+| T1 | larger of two values at 0 and 0: A keep the isolated kink, derivative 1, stated; B an absolute floor in the band (no gradient for dry columns); C other | A | A | A | A |
+| T2 | direct shortwave: A band relative to the norm of the three terms; B other | A | A | A | A |
+| T3 | extrapolated 0 C level: A band 0.1 K in height (15 m); B other | A | A | A | A |
+| T4 | numbers of the added tests: along the path through a band the largest step of the derivative falls below 0.7 of its value when the spacing is halved (801 points); bands 1e-6 as wide leave no gap above 1e-7 of the largest value; enumeration to 1e-12 (0 C level, cover), 1e-10 (Ri), 1e-9 (parcel); limiters at eps 1e-6 to 1e-5; covers at most 1 + 4 rounding errors; coupled floor to 1e-6: A fine; B other | A | A | A | A |
+| T5 | floor (1e-10 W/m2)^2 under that norm (after review round 3): A fine; B other | A | A | A | A |
+| T6 | remaining settings: derivative differs from the hard form's by more than 1e-5 of itself in at least 3 of 4 band columns; limiters differentiated at 0.985, 0.997, 1.003, 1.015 of the limit and 1.003, 1.008, 1.012, 1.025 of the old value; path from -1.5 to 1.5 band widths; direct shortwave with an old average of +-1e-9 W/m2 net, derivatives equal to 1e-8, and float32 fluxes 0, 1e-25, 1.005e-25 W/m2; 1000 steps of a running extreme from 0.1 m/s or 0.05 K off its limit; enumeration seeds 1 to 4, 20 columns, 7 levels; coupled columns with a weight between 0.05 and 0.95; float32 gradients on the 7 band calls and 6 others: A fine; B other | A | A | A | A |
+| T7 | names and signatures added in stage C: `NWP_DIAGNOSIS_WIDTH_FIELDS`, `port/smooth_gaps.py`, the smooth test file and its table, the configuration as first argument of `cloud_depth`, `modified_cloud_cover`, `boundary_layer_height`, bank files `band_*`: A fine; B other | A | A | A | A |
 
 Votes on single numbers fixed in the tests: 522 then 613 arrays, 45 then 52 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9, S12); 1e-4, 1e-5, 1e-12 (S12).
 
@@ -493,8 +495,11 @@ GLM on the code of commit d1eb1e2953 (`reviewC2_glm.answer.txt`): FIX for one po
 | `test_switch_gradient_at_the_default` has eps 1e-4, vote T4 says 1e-6 to 1e-5 | two tests: the switches follow vote S12 (1e-4 of a band), T4 is about the limiters, `test_gradient_of_the_limiters_themselves` has 1e-6 |
 | direct shortwave for 50, 80 and 30 W/m2: 0.147 W/m2, not 0.14 | true for the bound; 0.15 in the docstring (the 0.14 of the switch table is the measured gap of the band column) |
 | `nansum` in the gradient tests hides an output that becomes NaN | true; both tests require each output to be finite where ICON's is now |
-| dry top: a parcel with a weight above 0 lifted through a layer of 25 km or more passes the pole of the saturation curve | true, in ICON as well; out of scope, no layer below 4.5 km is that thick |
+| dry top: a parcel with a weight above 0 lifted through a layer of 25 km or more can pass the pole of the saturation curve (depends on its temperature) | true, and the hard form has the same formula; out of scope, no layer below 4.5 km is that thick |
 | -500 and -999 are compared exactly | flags, stated in the docstring |
+
+Last round, on commit 195f7d5054: GLM (`reviewC3_glm.answer.txt`, the settlements above and votes T1 to T7) SHIP; codex (job 11945814, `reviewC6_codex.out`) SHIP, with two nits: "can pass" in the row above (done); the gradient tests check only
+the outputs that are returned (left: `compare_port.pairs` and the gap table both refuse a missing output).
 
 The mutant "dry top: not found not counted" was not noticed by the band columns, because their fallback height was 0: the columns of `buoyancy_first` lie below sea level now (bank renewed).
 
