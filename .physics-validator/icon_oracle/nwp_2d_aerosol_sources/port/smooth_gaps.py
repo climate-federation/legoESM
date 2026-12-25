@@ -131,8 +131,8 @@ CLIMATOLOGY = 0.1
 
 
 def only_species(i, aod):
-    """``aerosol`` with ``aod`` in the column of species ``i``, 0 in the others.  (Not ``.at[0, i].set``: XLA crashes when it
-    compiles that scatter without its algsimp pass.)"""
+    """``aerosol`` with ``aod`` in the column of species ``i``, 0 in the others.  (Not ``.at[0, i].set``: XLA crashed when it
+    compiled that scatter under the fixed flags.)"""
     return aod[:, None] * np.eye(len(SPECIES))[i]
 
 
