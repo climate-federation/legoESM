@@ -174,6 +174,10 @@ Every rule with its evidence. "Seen by": a one-operation change of the port (`MU
 T13 beyond 2^24 clouds (not in the bank): job 11942499 runs ICON's compiled routine (library of oracle job 11942232) and the port on 8 cells of 1 m2 with 332701 to 339701 expected deaths, seeds 1000 to 1007 (repeated on 2a048c3261 by job 11942771). All 8 cloud numbers and counts are equal. In 4 of them
 (seeds 1001, 1003, 1004, 1007) the difference of the counts before any rounding, as job 11942499 prints it, is odd, and without the rounding the number would be one cloud off. Seed 1001 is a test.
 
+G5 at its edge (not in the bank): job 11942940 runs ICON's compiled routine and the port on single cells of 1e13 m2 (seed 2024), one process per cell. Expected births and deaths of 1.4e6, 1.655e6 and 1.658e6 each, and 0 births with 3.2e6 deaths: counts, cloud
+number and flux equal. 1.661e6 of each, 2e6 of each, 3.4e6 births alone: ICON stops with a segmentation fault (the sum or the reduction overflows and becomes the length of the random sequence), the port gives NaN. 3.4e6 deaths alone: ICON returns a
+wrapped integer (-2144080640 deaths), the port NaN.
+
 What the port does where ICON is undefined or has a host around it: a Poisson mean outside G1 gives a NaN count, and NaN cloud number and flux (ICON: endless loop, or a table of undefined size); seed -2^31 is
 defined (G2: the absolute value is taken in float64); G4: the cell's own numbers are read; no column range; ICON's message about the limit of 5000 clouds (:218) is not printed. counts beyond G5 give NaN too.
 Everything is computed in float64 except `FLOAT` of the counts (T13), which is float32 as in ICON; without `jax_enable_x64` the functions refuse. All outputs come back in the type `result_type(number, flux, 0.0)` of
@@ -323,7 +327,7 @@ FIX, RULES.md only). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX,
 | NIT: RULES.md was not up to date | codex 5 | this text |
 | BUG: five statements of the new RULES.md (bound and origin of the differences under default flags, "everything in float64", type of the state, which job shows the odd differences, what was timed) | codex 6 | corrected; job 11942874 measured the differences per output |
 | BUG: beyond G5 the port returned exact arithmetic where ICON's 4-byte integer overflows | GLM 2 | NaN, as outside G1 (vote C8), test on both sides |
-| BUG: G5 named the sum of births and deaths, the port tested each reduction alone (2e6 births and 2e6 deaths gave numbers) | codex 7 | G5 written with the integers of the source; the sum of the capped counts (:217) overflows as well and is now part of the guard: see the probe below |
+| BUG: G5 named the sum of births and deaths, the port tested each reduction alone (2e6 births and 2e6 deaths gave numbers) | codex 7 | G5 written with the integers of the source; the sum of the capped counts (:217) overflows as well and is now part of the guard; confirmed with ICON's routine ("G5 at its edge") |
 | NIT: a scalar `u` gave an IndexError; "else float64" was wrong for mixed types | codex 7 | corrected |
 
 

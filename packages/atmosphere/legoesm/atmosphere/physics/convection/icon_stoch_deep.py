@@ -218,7 +218,8 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     # into a whole cloud
     excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
     cut_b, cut_d = (jnp.ceil((n + _CAP_OFFSET) * excess) for n in (births, deaths))
-    fits = (jnp.maximum(cut_b, cut_d) < _INT4_LIMIT) & (births + deaths - cut_b - cut_d >= -_INT4_LIMIT)
+    fits = ((jnp.maximum(cut_b, cut_d) < _INT4_LIMIT)                   # G5
+            & (births + deaths - cut_b - cut_d >= -_INT4_LIMIT))
     births, deaths = (jnp.where(total > n_u, jnp.where(fits, n - cut, jnp.nan), n)
                       for n, cut in ((births, cut_b), (deaths, cut_d)))
 
