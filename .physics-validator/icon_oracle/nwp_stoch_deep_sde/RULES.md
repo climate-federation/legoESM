@@ -178,6 +178,8 @@ G5 at its edge (not in the bank): job 11942976 on ef30c82414 runs ICON's compile
 number and flux equal. 1.661e6 of each, 2e6 of each, 3.4e6 births alone: ICON stops with a segmentation fault (the sum or the reduction overflows and becomes the length of the random sequence), the port gives NaN. 3.4e6 deaths alone: ICON returns a
 wrapped integer (-2144080640 deaths), the port NaN.
 
+Cost of one draw: the walk takes about as many steps as the mean, for all cells of a call the largest one. Means up to 1.07e8 are accepted (G1); such a call ends, after about 1e8 steps (not run).
+
 What the port does where ICON is undefined or has a host around it: a Poisson mean outside G1 gives a NaN count, and NaN cloud number and flux (ICON: endless loop, or a table of undefined size); seed -2^31 is
 defined (G2: the absolute value is taken in float64); G4: the cell's own numbers are read; no column range; ICON's message about the limit of 5000 clouds (:218) is not printed. counts beyond G5 give NaN too.
 Everything is computed in float64 except `FLOAT` of the counts (T13), which is float32 as in ICON; without `jax_enable_x64` the functions refuse. All outputs come back in the type `result_type(number, flux, 0.0)` of
@@ -186,7 +188,7 @@ the state: float32 if both parts are float32, float64 if both are integers. The 
 ## UNCOVERED
 
 `banked/coverage.txt` (gcov, lines and branches; the generated code of declarations and ALLOCATE counts as branches there). Of the ported routines the fixtures never reach:
-- `deep_stoch_sde` :293-294 and :308, the cap and the decay loop of cells that are not deep. Unreachable: the death rate is 0 there, so the count is 0. (If :293 were reached, :304-310 would read rn_u up to index 5220 of 5120.)
+- `deep_stoch_sde` :293-294 and :308, the cap and the decay loop of cells that are not deep. Unreachable: the death rate is 0 there, so the count is 0. The port has no code for them. (If :293 were reached, :304-310 would read rn_u up to index 5220 of 5120.)
 - `poisson_distr_array` :263, the message "you have to increase n_alloc". Not reached by any mean of the fixtures, among them the 2000 of `poisson_sweep`; not proved unreachable for every mean.
 - the native-generator arms :124, :151-157, :185, :219, :256-258 of the generator: not applicable. `initialize` is never called without `itype`.
 
@@ -244,14 +246,16 @@ Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`, codex job 11942454
 | B14 NaN for a masked-out block | A | A | A | A |
 | B15 no message at the cap | A | A | A | A |
 | B16 tests as listed in the prompt, all comparisons exact | A | A | default flags for all Poisson cases, exact cap counts | A with both |
-| C1 `u` holds 626 to 5120 numbers per cell, else an error (first 101; codex found the lower bound, T11) | A | pending | A | A |
-| C2 outputs in the type `result_type(number, flux, 0.0)` | A | pending | A, test all-integer states | A with the test |
-| C3 the two diagnostics of T16 are compared with the formula of an ensemble without flux | A | pending | A, say that the state can differ too | A with codex's words |
-| C4 single-precision `FLOAT`, test with ICON's numbers for seed 1001 | A | pending | A | A |
-| C5 a seed that is not an integer is not refused | A | pending | A | A |
-| C6 numbers used in the tests: exact comparisons only; bad Poisson means nan, +-inf, -0.951, -1, 1.08e8; pairs of births and deaths for G5 as listed in the test; `u` of 626, 700 and 5120 numbers; cells of 1, 1e10, 1e11, 1e12 m2; bulk flux 0.1 and 0.06 kg/m2/s for the cap; the exact number of arrays each mutant changes | A | pending | A | A |
-| C7 float output counts; the formula of C3 for deep cells only; test at 1e-9 clouds per m2; the barrier in the cap | A | pending | A | A |
+| C1 `u` holds 626 to 5120 numbers per cell, else an error (first 101; codex found the lower bound, T11) | A | A | A | A |
+| C2 outputs in the type `result_type(number, flux, 0.0)` | A | A | A, test all-integer states | A with the test |
+| C3 the two diagnostics of T16 are compared with the formula of an ensemble without flux | A | A | A, say that the state can differ too | A with codex's words |
+| C4 single-precision `FLOAT`, test with ICON's numbers for seed 1001 | A | A | A | A |
+| C5 a seed that is not an integer is not refused | A | A | A | A |
+| C6 numbers used in the tests: exact comparisons only; bad Poisson means nan, +-inf, -0.951, -1, 1.08e8; pairs of births and deaths for G5 as listed in the test; `u` of 626, 700 and 5120 numbers; cells of 1, 1e10, 1e11, 1e12 m2; bulk flux 0.1 and 0.06 kg/m2/s for the cap; the exact number of arrays each mutant changes | A | A | A | A |
+| C7 float output counts; the formula of C3 for deep cells only; test at 1e-9 clouds per m2; the barrier in the cap | A | A | A | A |
 | C8 counts whose cap overflows ICON's 4-byte integers (G5) give NaN | A | A (its proposal) | A | A |
+
+(C1 to C8: GLM `reviewB8_glm.answer.txt`, codex job 11942977 `reviewB8_codex.out`, on ef30c82414.)
 
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
@@ -314,7 +318,7 @@ Check of the hard port, stage B, first round on dc80226a55: codex FIX (job 11942
 
 Later rounds, findings and answers (codex round 2 on 433f39be4c, job 11942634; round 3 on 053489a511, job 11942669; round 4 on bc92d6f0f3, job 11942702; round 5 on bafb753c91, job 11942746: SHIP with one risk, which was confirmed; round 6 on e6ae606d84, job 11942849:
 FIX, RULES.md only; round 7 on 89e6efafa6, job 11942891: FIX; round 8 on ef30c82414, job 11942977: SHIP with one risk about a test, settled in
-bee3f1e64f). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX, one finding; round 3 on ef30c82414 (`reviewB8_glm.answer.txt`): not yet answered when this was written.
+bee3f1e64f). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX, one finding; round 3 on ef30c82414 (`reviewB8_glm.answer.txt`): SHIP, three remarks.
 
 | finding | by | what was done |
 |---|---|---|
@@ -330,6 +334,7 @@ bee3f1e64f). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX, one fin
 | BUG: beyond G5 the port returned exact arithmetic where ICON's 4-byte integer overflows | GLM 2 | NaN, as outside G1 (vote C8), test on both sides |
 | BUG: G5 named the sum of births and deaths, the port tested each reduction alone (2e6 births and 2e6 deaths gave numbers) | codex 7 | G5 written with the integers of the source; the sum of the capped counts (:217) overflows as well and is now part of the guard; confirmed with ICON's routine ("G5 at its edge") |
 | NIT: a scalar `u` gave an IndexError; "else float64" was wrong for mixed types | codex 7 | corrected |
+| RISK: a mean near the upper bound of G1 (1.07e8) makes the walk take about 1e8 steps and looks like a hang; NIT: ICON's cap of cells that are not deep is not in the port; NIT: float32 outputs were tested for their type only | GLM 3 | said below the rule table; said under UNCOVERED; values compared too |
 | RISK: the test of G5 passed without the first of its two conditions | codex 8 | 3.319e6 births, and as many deaths, added: only the reduction overflows there |
 
 ## HANDOFF

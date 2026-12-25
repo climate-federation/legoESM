@@ -147,7 +147,9 @@ def test_state_type_and_float32_parameters():
     assert float(ref.birth_mean[0]) == 0.02 * 1.0e10 / 5.4e10 * 600.0 != 0.02 * 1.0e10 / float(np.float32(5.4e10)) * 600.0
     single = run(1.0e-9, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
     assert all(np.array_equal(a, b) for a, b in zip(single, ref))
-    assert all(x.dtype == jnp.float32 for x in run(jnp.float32(1.0e-9), jnp.float32(0.02)))
+    state = np.float32(1.0e-9), np.float32(0.02)
+    for x, y in zip(run(*state), run(*map(float, state))):
+        assert x.dtype == jnp.float32 and np.array_equal(x, y.astype(jnp.float32))
     whole, floats = run(3, 1, area=1.0), run(3.0, 1.0, area=1.0)              # 0.67 expected deaths
     assert all(x.dtype == jnp.float64 and np.array_equal(x, y) for x, y in zip(whole, floats))
     state = sd.icon_minstd_uniform(jnp.array([100000.0], jnp.float32))[0]
