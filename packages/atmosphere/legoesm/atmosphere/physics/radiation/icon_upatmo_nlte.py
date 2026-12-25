@@ -18,15 +18,16 @@ Bit for bit ICON's on every banked fixture in fp64 with fixed XLA flags and glib
 (``port/compare_port.py``); as shipped, with XLA's exp and log, the largest difference is 2.4e-15 of the largest value
 of an array.
 
-Standalone: no model calls this module.  This is ICON's hard form; every threshold on x and every choice of a table
-interval is a kink or a jump of the result as a function of pressure and CO2.
+Standalone: no model calls this module.  This is ICON's hard form: as a function of pressure and CO2 the result has a
+kink or a jump at every threshold on x and a kink at every node of the linear interpolations.
 
 Pressure must increase strictly downward.  Where ICON has no defined result:
 
 * a column whose top is above x = 12.5 (16.5) without a level in 9.25..12.5 (12.5..16.5): ICON uses an index it never
   set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.
-* CO2 (mixing ratio) of 0: ICON reads outside an array; here the heating is NaN where it depends on CO2.
-* A pressure that is NaN or does not decrease upward: not checked.
+* an interpolation whose argument is NaN, which CO2 mixing ratios of 0 lead to (log 0): ICON reads outside an array,
+  here the result is NaN.
+* a pressure that is not positive and finite, or does not decrease upward: not checked.
 """
 
 from __future__ import annotations
@@ -171,17 +172,17 @@ def intp_spl(x1, y1, x2):
     h = x1[1:] - x1[:-1]
     e, f, a = [0.0] * n, [0.0] * n, [0.0] * n
     for k in range(n - 2, 0, -1):
-        g = 1.0 / (h[k] * e[k + 1] + 2.0 * (h[k - 1] + h[k]))
-        e[k] = -h[k - 1] * g
-        f[k] = (3.0 * ((y1[k + 1] - y1[k]) / h[k] - (y1[k] - y1[k - 1]) / h[k - 1]) - h[k] * f[k + 1]) * g
+        pivot = 1.0 / (h[k] * e[k + 1] + 2.0 * (h[k - 1] + h[k]))
+        e[k] = -h[k - 1] * pivot
+        f[k] = (3.0 * ((y1[k + 1] - y1[k]) / h[k] - (y1[k] - y1[k - 1]) / h[k - 1]) - h[k] * f[k + 1]) * pivot
     for k in range(1, n - 1):
         a[k] = e[k] * a[k - 1] + f[k]
     a = jnp.stack([jnp.asarray(v, y1.dtype) for v in a])
     i = jnp.clip(jnp.sum(x1 < x2), 1, n - 1) - 1                # interval i..i+1 with x1[i] < x2 <= x1[i+1]
-    g, h2 = x2 - x1[i], h[i]
-    f1, f3 = h2 * h2, g * g
-    return y1[i] + g / h2 * (y1[i + 1] - y1[i] - _ONE_THIRD * (a[i + 1] * (f1 - f3)
-                                                               + a[i] * (2.0 * f1 - 3.0 * g * h2 + f3)))
+    dx, width = x2 - x1[i], h[i]
+    dx2, width2 = dx * dx, width * width
+    return y1[i] + dx / width * (y1[i + 1] - y1[i] - _ONE_THIRD * (
+        a[i + 1] * (width2 - dx2) + a[i] * (2.0 * width2 - 3.0 * dx * width + dx2)))
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +248,8 @@ def _survival_probability(x, t, o2, o, n2):
 
 def nlte_recurrence(al, hb, x, t, am, o2, o, co2, n2):
     """Heating by CO2 [erg/(g s)] on ``_X_RECURRENCE``, going up from ``hb`` at x = 12.5, and the flux at x = 16.5 for
-    :func:`nlte_escape` (:1565).  ``am`` molar mass of air [g/mol], ``o2``, ``o``, ``co2``, ``n2`` [mol/mol]."""
+    :func:`nlte_escape` in units of the Planck exponential (dimensionless) (:1565).  ``am`` molar mass of air [g/mol],
+    ``o2``, ``o``, ``co2``, ``n2`` [mol/mol]."""
     source = _exp(_CO2_PLANCK_K / t)
     lam = _survival_probability(x, t, o2, o, n2)
 
@@ -310,7 +312,8 @@ def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit
                                jnp.where(x <= _X_RECURRENCE_END, intp_lin(x, recurrence_grid, h_recurrence),
                                          nlte_escape(flux, x, t, am, o2, o, co2, n2))))
     weight = _fade_in(x, _X_FIR_START, _X_FIR_FULL)
-    heating = hfir / (_CP_SI_TO_CGS * cp) * weight
+    # a column that ends below x = 9.25 has no far-infrared part (:1875), whatever its heat capacity
+    heating = jnp.where(x[-1] >= _X_FIR_START, hfir / (_CP_SI_TO_CGS * cp) * weight, 0.0)
     hnir = nlte_nir(cos_zenith, x, logco2, logco2col, c.co2x, c.co2colx) * _fade_in(x, *_X_NIR_FADE)
     return jnp.where(sunlit, heating + hnir, heating), weight
 

@@ -5,8 +5,9 @@
     JAX_ENABLE_X64=1 python compare_port.py BANKED_DIR --shipped
 
 The port's ``_exp`` and ``_log`` are swapped for glibc's (the AES graupel harness's hook).  Bitwise = same shape, type and
-bytes, except that a NaN equals a NaN whatever its sign and payload (vote B10; only heat_probe has any).  ICON's 1-based
-index from intp_coeffs and its list of sunlit columns are translated here (votes B6, B9).
+bytes, except that a NaN equals a NaN whatever its sign and payload (vote B10; results: only in heat_probe; tables: the
+entries ICON leaves unset).  ICON's 1-based index from intp_coeffs and its list of sunlit columns are translated here
+(votes B6, B9).
 --mutants   plants the one-site faults MUTANTS in a copy of the port, one at a time: each must make an array of some case
             differ.  A crash is not counted as noticed, it ends the run.
 --shipped   the module as it is, with XLA's exp and log: prints the largest differences, no pass or fail (vote B12).
@@ -96,10 +97,10 @@ def load(directory, name):
 
 
 def tables(port, ref):
-    """Everything the port holds of ICON's module arrays and constants."""
-    grids = {"xmb": port._X_TEMP[:37], "xm": port._X_TEMP[37:51], "xma": port._X_TEMP[51:], "xco2": port._X_CO2,
+    """What the port holds of ICON's module arrays and constants, each once.  Not in the port: the tables from x = 2 up
+    (*_full), of which ICON uses the part from 9.25 up, co2coltop (unused in ICON), the fixture generator's constants."""
+    grids = {"xmb": port._X_TEMP[:37], "xm": port._X_MATRIX, "xma": port._X_TEMP[51:], "xco2": port._X_CO2,
              "xrf": port._X_RECURRENCE, "xnir": port._X_NIR, "ig": port._OFFSETS.astype(float)}
-    matrix = {"xm": port._X_MATRIX}
     numbers = {"xzerofir": port._X_FIR_START, "xonefir": port._X_FIR_FULL, "xzeronir": port._X_NIR_FADE[0],
                "xonenir": port._X_NIR_FADE[1], "one_third": port._ONE_THIRD}
     with np.load(port.ICON_NLTE_TABLE_FILE) as z:
@@ -107,7 +108,7 @@ def tables(port, ref):
     beyond = port._ON_TEMP_GRID[:port._N_O3] >= 45                  # ICON's so3(46:) = 0, :1532 (vote B14)
     if not (beyond.any() and np.all(arrays["ao3"][beyond] == 0.0)):
         raise SystemExit("an O3 coefficient reaches x = 11.25: the port must set the exponential to 0 there")
-    return ([(k, v, ref[k]) for d in (grids, matrix, arrays) for k, v in d.items()]
+    return ([(k, v, ref[k]) for d in (grids, arrays) for k, v in d.items()]
             + [(k, np.float64(v), ref[f"const_{k}"]) for k, v in numbers.items()])
 
 
@@ -157,7 +158,7 @@ def run(port, name, z):
 
 
 def triples(port, directory, name):
-    """[(array, port, ICON)] of one case; every array of the bank must be there."""
+    """[(array, port, ICON)] of one case; except for ``tables`` every array of the bank must be there."""
     z, ref = load(directory, name)
     if name == "tables":
         return tables(port, ref)

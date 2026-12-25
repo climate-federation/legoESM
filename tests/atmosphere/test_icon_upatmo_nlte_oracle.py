@@ -38,7 +38,7 @@ def test_hard_form_is_icon_bit_for_bit_and_planted_faults_are_noticed():
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(BANK), "--mutants"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT hard port: 20 cases, 75/75 arrays bitwise" in r.stdout
+    assert "RESULT hard port: 20 cases, 74/74 arrays bitwise" in r.stdout
     assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} noticed; not noticed: none" in r.stdout
 
 
@@ -84,16 +84,26 @@ def test_column_without_a_level_in_one_range(low, high):
     full = {k: np.insert(v, at, between(k, v), axis=1) for k, v in gap.items()}
     got, factor = _heating(gap)
     want, want_factor = (np.delete(v, at) for v in _heating(full))
+    assert np.all(np.isfinite(got)) and np.all(np.isfinite(want))
     np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-12 * np.abs(want).max())
     np.testing.assert_array_equal(factor, want_factor)
     assert np.all(got[x[keep] > low] != 0.0)
 
 
-def test_no_co2_gives_nan_in_the_far_infrared_range_and_zero_in_a_column_that_ends_below_it():
+def test_no_co2_gives_nan_in_the_far_infrared_range():
     column, x = _dark_column()
     column["co2"] = np.zeros_like(column["co2"])
     heating, factor = _heating(column)
     assert np.all(np.isnan(heating) == (x >= 9.25))
     assert np.all(heating[x < 9.25] == 0.0) and np.all(np.isfinite(factor))
-    heating, factor = _heating({k: v[:, x < 9.25] for k, v in column.items()})
+    assert np.isnan(nlte.intp_lin(np.nan, np.arange(4.0), np.arange(4.0)))      # ICON reads yn(0) (:2261)
+
+
+@pytest.mark.parametrize("field, value", [("co2", 0.0), ("cp", np.nan), ("cp", 0.0)])
+def test_dark_column_that_ends_below_the_far_infrared_range_is_not_heated(field, value):
+    """ICON leaves its initial 0 and 1 there and never looks at the heat capacity (:1795, :1868-1875, :1985-1988)."""
+    column, x = _dark_column()
+    column = {k: v[:, x < 9.25] for k, v in column.items()}
+    column[field] = np.full_like(column[field], value)
+    heating, factor = _heating(column)
     assert np.all(heating == 0.0) and np.all(factor == 1.0)
