@@ -23,10 +23,12 @@ HARD LIMIT.  ``IconAerosol2DConfig(**ICON_AEROSOL_2D_HARD_LIMIT)`` (both widths 
 evaluation order is kept, and every MAX / MIN has the operand order that gfortran 10.2 -O0 chose at its call site, which
 decides what a NaN does (``.physics-validator/icon_oracle/nwp_2d_aerosol_sources/RULES.md``, rules S1 to S13).  In
 float64, with glibc's ``exp`` / ``log`` / ``pow`` and the fixed XLA flags of the comparison, it equals the compiled
-routines bit for bit on every banked array.
+routines bit for bit on every banked array (a NaN counts as equal to a NaN; the case that shows the memory of ICON's
+diffusion coefficients, see below, with all switches on).
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5). Every MAX and MIN on traced values, emissions and climatologies
-included, is C1 in a band around its switch point and ICON's outside it (:data:`_SWITCHES`). Largest change inside
+included, except the two named under "Kept exact", is C1 in a band around its switch point and ICON's outside it
+(:data:`_SWITCHES`; corners that remain are named below). Largest change inside
 each band, measured through the whole routine on columns placed there, and in the banked columns
 (tests/atmosphere/icon_aerosol_2d_smooth_gaps.json):
 
@@ -34,26 +36,31 @@ each band, measured through the whole routine on columns placed there, and in th
   on, and in between lower by at most 0.15 % of that size. Dust emission within 1 % above the threshold friction
   velocity, snow factor between 4.9 and 5 cm, a fire climatology that interpolates to nearly 0, diffusion that nearly
   empties a cell. Soil water within 2 % above Fecan's threshold: there the correction ``x**0.68`` starts with an
-  infinite slope in ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank;
+  infinite slope in ICON and with slope 0 here; dust emission up to 9.0 % higher, correction 0.030 lower in the bank.
+  Without clay the threshold is 0 and the band empty: the correction is ICON's, but such soils emit nothing;
 * ``limiter_rel_width`` (0.01), ``MAX(a, b)`` and ``MIN(a, b)`` within 1 % of each other: 0.25 % beyond the hard limit
   at ``a = b``: caps of the emissions, floor of the optical depth, the two factors of the nucleation, its target
-  against the present optical depth; 0.17 % in the target where two levels are equally favourable to it. Floor of the
+  against the present optical depth. Smallest critical concentration of the levels: 0.25 % lower where two are equal,
+  more with every further equal level and never as much as 1 %; the target rises by less than that. Floor of the
   transfer coefficient: friction velocity 0.13 % higher, dust emission 0.8 %, 14 % in a banked column just above the
   threshold.
 
 What the smooth forms keep: no optical depth below ICON's floor, none negative after the diffusion, no emission above
-its cap, no dust below the threshold or under 5 cm of snow. Diffusion that nearly empties a cell loses up to 0.15 % of
-the terms (ICON's own clip creates aerosol). Corners that remain: the relative band is empty where the other operand
-is exactly 0, i.e. the floor of a species without climatology that rain removes completely, and the diffusion of an
-optical depth of 0. Inside their bands the lower moisture correction and the higher transfer coefficient let a column
-emit that is just below the threshold in ICON.
+its cap, no negative fire source, no dust below the threshold of this form or under 5 cm of snow. That threshold is not
+quite ICON's: inside their bands the lower moisture correction and the higher transfer coefficient let a column emit
+that is just below it in ICON. Diffusion that nearly empties a cell loses up to 0.15 % of the terms (ICON's own clip
+creates aerosol). Corners that remain, because the relative band is empty where the other operand or all terms are
+exactly 0: the floor of a species without climatology that rain removes completely, the diffusion of an optical depth
+of 0, the fire climatology of a column without fire in all three seasons. There the derivative is the one of ICON's
+MAX(0, x), which returns x: for the fires the weights of the parabola, of which one can be negative.
 
 A NaN soil water, transfer coefficient, zenith angle, emission or climatology gives NaN, where ICON's MAX or
 MIN hides it. A NaN temperature or humidity on any of the levels means no nucleation; ICON skips such a level unless
 it is the first.
 
 Kept exact: the two ``MAX(0, .)`` of the nucleation, whose arguments ``(2 aod - 1)**2`` and ``2 r / (r + c)`` cannot
-be negative; selections by land, water and tile masks, tables, seasons and options.
+be negative; selections by land, water and tile masks, tables, seasons and options. The outer ``MAX(0, flux)`` of the
+dust emission stays too, but has nothing left to do: the smooth positive part acts inside the flux.
 
 OTHER DIFFERENCES from ICON's routines, at every width: :func:`aerosol_2d_diffusion` has no memory (ICON's coefficients
 are SAVEd, so a species switched off after a call with it on is still diffused; ICON never changes its switches during a
@@ -281,7 +288,7 @@ def _min(a, b, width):
 def _positive_part(hard, x, scale, width):
     """``hard`` = ICON's ``MAX(0, x)``; for ``width > 0`` C1, its band relative to ``scale``, the size of the terms of
     ``x``.  All terms 0: ``x`` itself, value 0 with ICON's derivative 1."""
-    return hard if width == 0 else jnp.where(scale == 0.0, x, positive_part_rel(x, scale, width))
+    return hard if width == 0 else jnp.where((scale == 0.0) & (x == 0.0), x, positive_part_rel(x, scale, width))
 
 
 _SWITCH_VALUES = {"i2daero_dust": (0, 1), "i2daero_seas": (0, 1), "i2daero_anthro": (0, 1), "i2daero_fire": (0, 1, 2)}
@@ -565,8 +572,8 @@ def prog_aerosol_2d_dust(cfg: IconAerosol2DConfig, this_source: DustSourceConst,
     aod = aerosol[:, _IDU]
     aod = aod - dtime * _rate(cfg.tau_relax_dust_days) * aod
     # what a tile outside the mask holds is not used; 0 keeps a NaN or a plant cover of 1 there out of the derivative
-    plcov_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t = (
-        jnp.where(tile_mask, x, 0.0) for x in (plcov_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t))
+    plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t = (
+        jnp.where(tile_mask, x, 0.0) for x in (plcov_t, frac_t, w_so_t, w_so_ice_t, h_snow_t, tcm_t))
     col = lambda x: x[:, None]  # noqa: E731
     aod_flux, _ = aerosol_dust_aod_source(cfg, this_source, dzsoil, w_so_t, h_snow_t, w_so_ice_t, col(soiltype),
                                           plcov_t, lc_class_t, col(rho), tcm_t, col(u), col(v))
@@ -586,12 +593,13 @@ def prog_aerosol_2d_seas(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, sp_10
     _check(cfg, aerosol)
     if cfg.i2daero_seas == 0:
         return aerosol
+    # not used without open water; 0 keeps a NaN there out of the derivative
+    t_seasfc, frac_water = (jnp.where(open_water, x, 0.0) for x in (t_seasfc, frac_water))
     aod, dt = aerosol[:, _ISS], aerosol.dtype
     relax_ss = _rate(cfg.tau_relax_ss_days)
     relax_merged = jnp.where(llsm, jnp.asarray(_rate(cfg.tau_relax_ss_land_days), dt), jnp.asarray(relax_ss, dt))
     aod = aod + dtime * relax_merged * (0.0 - aod)
     sea = aod + dtime * relax_ss * (aercl_ss - aod)
-    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)   # on land undefined, and kept out of the derivative
     sea = sea + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime
     aod = jnp.where(open_water, sea, aod)
     return aerosol.at[:, _ISS].set(

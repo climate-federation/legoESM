@@ -3,7 +3,8 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
         python smooth_gaps.py BANKED_DIR OUT.json
 
-``bank``: every switch alone (the others hard), and all together, on the banked cases it can act in:
+``bank``: every switch alone (the others hard), and all together (the default as a caller gets it), on the banked cases
+it can act in:
 |port - all-hard port| of every output, column and species, in the unit of the output (optical depth, m/s, 1; dust
 emission in ug/m^2/s).
 ``planted``: columns built so that one switch is at 10, 30, 50, 70, 90 % of the way through its band (:data:`POINTS`),
@@ -61,9 +62,9 @@ def smooth_only(on):
 
 
 # ---------------------------------------------------------------- banked cases
-def bank_values(case, fx, wrap=jax.jit):
-    """{output, or species: value per column}"""
-    out = cp.port_outputs(case, fx, wrap=wrap)
+def bank_values(case, fx, wrap=jax.jit, widths=ia.ICON_AEROSOL_2D_HARD_LIMIT):
+    """{output, or species: value per column}; ``widths`` = the width fields of the config"""
+    out = cp.port_outputs(case, fx, wrap=wrap, widths=widths)
     if "aerosol" in out:
         return {s: np.asarray(out["aerosol"])[:, i] for i, s in enumerate(SPECIES)}
     return {k: np.asarray(out[k]) * (UG if k == "dust_flux" else 1.0) for k in OUTPUTS[case.split("_")[0]]}
@@ -89,12 +90,13 @@ def bank_gaps(bank):
                         raise SystemExit(f"{case}/{k}: NaN where ICON has none, or the reverse")
                     distance = max(distance, np.nanmax(np.abs(np.asarray(v) - b)) / np.nanmax(np.abs(b)))
         for arm in (*switches_of(case), "all"):
-            with smooth_only(ia._SWITCHES if arm == "all" else (arm,)):
-                got = bank_values(case, fx)
-                if arm == "all":
-                    eager = bank_values(case, fx, wrap=lambda f: f)
-                    if any(cp.one_nan(eager[k]).tobytes() != cp.one_nan(v).tobytes() for k, v in got.items()):
-                        raise SystemExit(f"{case}: the un-jitted port differs from the jitted one")
+            if arm == "all":
+                got, eager = (bank_values(case, fx, wrap, widths={}) for wrap in (jax.jit, lambda f: f))
+                if any(cp.one_nan(eager[k]).tobytes() != cp.one_nan(v).tobytes() for k, v in got.items()):
+                    raise SystemExit(f"{case}: the un-jitted port differs from the jitted one")
+            else:
+                with smooth_only((arm,)):
+                    got = bank_values(case, fx)
             row = table.setdefault(arm, {}).setdefault(case, {})
             for k, v in got.items():
                 if (np.isnan(v) != np.isnan(hard[k])).any():
@@ -227,8 +229,8 @@ def planted_gaps():
     table = {}
     for name, f in POINTS.items():
         own, values = name.split(":")[0], {}
-        for arm, on in (("hard", ()), ("own", (own,)), ("others", [s for s in ia._SWITCHES if s != own]), ("all", ia._SWITCHES)):
-            with smooth_only(on):
+        for arm, on in (("hard", ()), ("own", (own,)), ("others", [s for s in ia._SWITCHES if s != own]), ("all", None)):
+            with contextlib.nullcontext() if on is None else smooth_only(on):       # None: CFG, the default widths
                 values[arm] = np.array([float(f(jnp.asarray(t))) for t in POSITIONS])
         if (values["own"] != values["all"]).any() or (values["others"] != values["hard"]).any():
             raise SystemExit(f"planted {name}: another switch acts too: {values}")

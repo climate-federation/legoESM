@@ -11,6 +11,7 @@ Switches: ``icon_aerosol_2d._SWITCHES``, the MAX and MIN on traced values.  Thre
 Beside them: the derivative with respect to every input, against finite differences and finite on the banked columns; values
 outside the masks; NaN inputs; the bounds the smooth forms keep.
 """
+import contextlib
 import importlib.util
 import json
 import math
@@ -174,22 +175,25 @@ def test_derivatives_are_finite_on_every_banked_column(name, dtype):
 
 # ---------------------------------------------------------------- masks, NaN, bounds
 @pytest.mark.parametrize("widths", [HARD, DEFAULT], ids=["hard", "default"])
-@pytest.mark.parametrize("name, mask, fields", [
-    ("dust2d_random", "tile_mask", ("plcov_t", "w_so_t", "w_so_ice_t", "h_snow_t", "tcm_t")),
-    ("seas_random", "open_water", ("t_seasfc",))])
+@pytest.mark.parametrize("name, mask, fields, shared", [
+    ("dust2d_random", "tile_mask", ("plcov_t", "frac_t", "w_so_t", "w_so_ice_t", "h_snow_t", "tcm_t"), ("rho", "u", "v")),
+    ("seas_random", "open_water", ("t_seasfc", "frac_water"), ("sp_10m",))])
 @pytest.mark.parametrize("garbage", [np.nan, 1.0, -9.99e33])
-def test_values_outside_the_mask_do_not_count(name, mask, fields, garbage, widths):
+def test_values_outside_the_mask_do_not_count(name, mask, fields, shared, garbage, widths):
+    """Not in the result, and not in the derivative by the ``shared`` inputs, which every tile of a column uses."""
     fx, _ = _case(name)
     off = ~fx[mask]
     assert off.any() and not off.all()
     bad = {k: np.where(off, garbage, fx[k]) for k in fields}
     if widths is HARD and name == "dust2d_random":            # the power of the hard form is infinitely steep at calm
         fx["u"] = np.where(np.abs(fx["u"]) < 1.0, 1.0, fx["u"])
-    clean, (out, pullback) = _result(name, fx, widths), jax.vjp(lambda x: _result(name, {**fx, **x}, widths), bad)
+    clean, (out, pullback) = _result(name, fx, widths), jax.vjp(
+        lambda x: _result(name, {**fx, **x}, widths), {**bad, **{k: fx[k] for k in shared}})
     assert np.asarray(out).tobytes() == np.asarray(clean).tobytes()
     for k, g in pullback(jnp.ones_like(out))[0].items():
         g = np.asarray(g)
-        assert np.isfinite(g).all() and not g[off].any() and (g[~off] != 0.0).any(), k
+        assert np.isfinite(g).all() and g.any(), k
+        assert k in shared or not g[off].any(), k
 
 
 def test_nan_inputs_at_the_default():
@@ -206,13 +210,14 @@ def test_nan_inputs_at_the_default():
         "dust2d_nan_probe": ["nan:aercl_du", "nan:w_so_t(tile 1)"], "seas_nan_probe": []}
 
 
-def test_a_nan_temperature_means_no_nucleation():
+def test_a_nan_temperature_or_humidity_means_no_nucleation():
     """The MAX(q, 0) kept in both forms hides it.  ICON skips such a level unless it is the first; the default stops at any."""
     fx, _ = cp.load(FIX / "so4_edges.npz")
+    first, last, base, night = (list(fx["label"]).index(k) for k in ("nan:temp(first)", "nan:temp(last)", "base", "night"))
+    fx["cosmu0"][night], fx["relhum"][night, 3] = fx["cosmu0"][base], np.nan           # the base column, last level without humidity
     hard, soft = (np.asarray(_result("so4_edges", fx, w)) for w in (HARD, DEFAULT))
-    first, last, base = (list(fx["label"]).index(k) for k in ("nan:temp(first)", "nan:temp(last)", "base"))
     present = fx["aod_so4"][base]
-    assert hard[first] == soft[first] == soft[last] == present and hard[last] > present and soft[base] > present
+    assert hard[first] == soft[first] == soft[last] == soft[night] == present < min(hard[last], hard[night], soft[base])
 
 
 def test_an_empty_mesh_keeps_the_derivative_of_icon():
@@ -225,6 +230,29 @@ def test_an_empty_mesh_keeps_the_derivative_of_icon():
     (value, slope), (_, hard) = tangent(DEFAULT), tangent(HARD)
     assert not np.asarray(value).any() and np.asarray(slope).any()
     np.testing.assert_array_equal(np.asarray(slope), np.asarray(hard))
+
+
+def test_a_column_without_fire():
+    """All seasons 0: no source, and the derivative of ICON's MAX(0, x), the weights of the parabola half a season before the
+    middle of the second one.  Seasons whose sum is 0 although they are not (no emission is negative) cannot take any away."""
+    def bc(seasons):
+        return sg.anthro_step(2, aod=0.1, fire=2, bcfire=seasons[None])
+    without, weights = float(sg.anthro_step(2, aod=0.1)), np.array([0.375, 0.75, -0.125, 0.0])
+    for form in (contextlib.nullcontext(), sg.smooth_only(())):              # the default, all switches hard
+        with form:
+            assert float(bc(jnp.zeros(4))) == float(bc(1.0e-11 * jnp.asarray([1.0, -1.0, 0.0, 0.0]))) == without
+            np.testing.assert_allclose(np.asarray(jax.grad(bc)(jnp.zeros(4))), 360.0 * 3.0e4 * weights, rtol=1e-12)
+
+
+def test_many_equal_levels_stay_within_one_width():
+    """The minimum over the levels is taken pair by pair, so equal levels add up, but never beyond the band."""
+    n = 40
+    column = jnp.full((1, n), 270.0), jnp.ones((1, n)), jnp.ones(1), jnp.full(1, 1.0e-3)
+
+    def target(*on):
+        with sg.smooth_only(on):
+            return float(ia.calc_so4_nucleation(sg.CFG, 1, n, *column)[0])
+    assert 1.0 < target("critical_level") / target() < 1.01
 
 
 def test_bounds_hold_at_the_default():
@@ -242,7 +270,7 @@ def test_bounds_hold_at_the_default():
     soft, hard = (np.asarray(_result("diffusion_111", fx, w)) for w in (DEFAULT, HARD))
     assert (soft >= 0.0).all() and (soft <= hard).all() and (soft == 0.0).any()
     snow = np.asarray(ia.calc_hsnow_fac(cfg, np.linspace(0.0, 0.1, 100001)))
-    assert snow[0] == 1.0 and (np.diff(snow) <= 0.0).all() and snow[50001:].max() == 0.0
+    assert snow[0] == 1.0 and (np.diff(snow) <= 0.0).all() and snow[50001:].max() == 0.0 == ia.calc_hsnow_fac(cfg, 0.05)
 
 
 def test_signs():

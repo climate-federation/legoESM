@@ -50,6 +50,12 @@ def test_mutants_are_caught():
     assert f"RESULT mutants {N_MUTANTS} of {N_MUTANTS} caught in exactly the expected files" in out, out[-4000:]
 
 
+def test_every_max_and_min_is_a_recorded_site():
+    """14 call sites, no other MAX, MIN or clip in the module; swapping the operands of 11 changes a bank file, the order of
+    the other three is read from ICON's object code."""
+    assert "RESULT sites 14 (calls in the text: 14), of which 11 observable" in _compare("--sites")
+
+
 DRIVERS = {"dust": "dust2d_edges", "seas": "seas_edges", "anthro": "anthro_fire1"}
 
 

@@ -12,9 +12,10 @@ switches, all off (vote P12).
 --mutants  controls: single changes of the port's source text (a constant, the order of two operations, the operand
            order), each of which must change exactly the files listed for it; exit status 4 if not
 --sites    swaps the two operands of one MAX / MIN call site at a time and lists which files notice; a site no file
-           notices has its operand order from the disassembly alone (RULES.md, S2)
---shipped  the module as it is imported, with JAX's own functions (run it without XLA_FLAGS); prints how far it is from
-           ICON, no pass or fail
+           notices has its operand order from the disassembly alone (RULES.md, S2); exit status 4 unless the module has
+           exactly the recorded sites (a MAX or MIN added without a record is found here) and as many are noticed
+--shipped  the hard limit with JAX's own functions (run it without XLA_FLAGS); prints how far it is from ICON, no pass
+           or fail
 """
 import argparse
 import importlib.util
@@ -46,6 +47,7 @@ glibc_hook, stats = _aes.glibc_hook, _aes.stats
 
 MISMATCH_EXIT = 4
 N_FILES = 32
+N_SITES, N_OBSERVABLE = 14, 11                         # MAX and MIN call sites of the port (RULES.md, S2)
 LANDUSE = {(11, 12, 13, 19, 14): "GLC2000", (12, 13, 14, 20, 15): "GLOBCOVER2009"}      # ICON's five class numbers
 CALENDAR = {1: "proleptic gregorian", 2: "365 day year", 3: "360 day year"}             # mtime's calendar numbers
 SWITCHES = ("i2daero_dust", "i2daero_seas", "i2daero_anthro", "i2daero_fire")
@@ -220,9 +222,7 @@ MUTANTS = [
      "in range(tile_mask.shape[1])", "in reversed(range(tile_mask.shape[1]))", ("dust2d_random",)),
     ("sea salt emitted before the relaxation to the climatology",
      "    sea = aod + dtime * relax_ss * (aercl_ss - aod)\n"
-     "    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)   # on land undefined, and kept out of the derivative\n"
      "    sea = sea + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n",
-     "    t_seasfc = jnp.where(open_water, t_seasfc, 0.0)\n"
      "    sea = aod + aerosol_ssa_aod_source(cfg, t_seasfc, sp_10m) * frac_water * dtime\n"
      "    sea = sea + dtime * relax_ss * (aercl_ss - sea)\n", ("seas_edges", "seas_nan_probe", "seas_random")),
     ("floor before the washout",
@@ -298,10 +298,11 @@ def run_sites(bank):
     for (line, what), hit in sorted(seen.items()):
         verdict = f"noticed by {hit}" if hit else "NOT OBSERVABLE"
         print(f"site {what} line {line}: {verdict}: {src[line - 1].strip()[:90]}")
-    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min)\(", ln)) for ln in src
-                  if not re.search(r"import|def _|\(a, b\) if width", ln))
+    in_text = sum(len(re.findall(r"\b(?:f(?:max|min)_gf10|_max|_min|maximum|minimum|clip)\(", ln)) for ln in src
+                  if not re.search(r"^(?:from|import) |def _|\(a, b\) if width", ln))
     n = sum(map(bool, seen.values()))
     print(f"RESULT sites {len(seen)} (calls in the text: {in_text}), of which {n} observable")
+    return len(seen) == in_text == N_SITES and n == N_OBSERVABLE
 
 
 def shipped(bank, wrap):
@@ -357,8 +358,7 @@ def main():
         shipped(bank, wrap)
         return 0
     if a.sites:
-        run_sites(bank)
-        return 0
+        return 0 if run_sites(bank) else MISMATCH_EXIT
     if a.mutants:
         return 0 if run_mutants(bank) else MISMATCH_EXIT
     bad, n, nan_bytes = compare(bank, wrap=wrap)
