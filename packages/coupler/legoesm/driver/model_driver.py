@@ -6753,6 +6753,14 @@ class ModelDriver:
                 cam6_rhmaxi=getattr(self.config, "cloud_cam6_rhmaxi", None),
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
+                # CMIP6 clwvi / clivi count convective cloud water too; the
+                # radiation's own switch says whether this run has it.
+                cam6_conv_water_in_rad=getattr(
+                    self.config, "cloud_cam6_conv_water_in_rad", None),
+                cam6_conv_water_frac_limit=getattr(
+                    self.config, "cloud_cam6_conv_water_frac_limit", None),
+                cam6_rad_gate_log_width=getattr(
+                    self.config, "cloud_cam6_rad_gate_log_width", None),
             )
         from legoesm.atmosphere.physics.microphysics.config import (
             condensate_mass_species)
