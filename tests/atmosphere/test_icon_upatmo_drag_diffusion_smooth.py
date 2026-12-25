@@ -317,6 +317,7 @@ def test_check_grads_of_every_function(name, call):
 
 
 FINITE = [n for n in cp.Bank(BANK).meta if n not in ("constants", "chain")]
+NO_RESULT = dict(iondrag_options=4, exner=1, vdfmol_small_pivot=8)       # calls: invalid activity; no input; ICON's error return (labels t_*, u_*)
 
 
 def above(kw, height):
@@ -330,7 +331,7 @@ def above(kw, height):
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
     """Every call with a result; the composed step: next test.  float32: the two ion-drag cases that reach down to the ground on their levels
     above 75 km only, because the Hall term overflows below 12.6 km (F9); ICON's ion drag starts at 80 km by default"""
-    bank = cp.Bank(BANK)
+    bank, ran = cp.Bank(BANK), 0
     for label, kw, _ in bank.calls(name):
         entry = bank.meta[name]["entry"]
         if (entry == "iondrag" and kw["solvar_type"] not in cp.ACTIVITY or entry == "exner" and not (kw["use_temp"] or kw["use_qx"])
@@ -346,6 +347,8 @@ def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
             return out, back(jax.tree.map(jnp.ones_like, out))[0]
         for x in jax.tree.leaves(jax.jit(both)(a)):
             assert x.dtype == dtype and np.isfinite(np.asarray(x)).all(), label
+        ran += 1
+    assert ran == len(bank.meta[name]["calls"] or [""]) - NO_RESULT.get(name, 0) > 0
 
 
 def composed_step(kw, config, change):
