@@ -239,7 +239,7 @@ def columns():
     put(31, tsfc=318.0, lapse=6.0e-3, base=50.0, wmax=3.0, lwc=1e-7, iwc=0.0, rh=0.03)      # collect: the stone becomes water
     yield "regime", a
 
-    n = 9                                                # another number of levels, smooth profiles
+    n = 12                                               # another number of levels, smooth profiles
     yield "levels65", sounding(n, np.linspace(290.0, 306.0, n), 6.8e-3, np.linspace(15.0, 60.0, n), np.linspace(500.0, 1800.0, n), 12500.0, 2.5e-3, 1e-3,
                                np.linspace(1000.0, 3000.0, n), rh=0.85, nlev=65)
 
