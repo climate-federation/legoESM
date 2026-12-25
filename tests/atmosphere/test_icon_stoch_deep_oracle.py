@@ -68,7 +68,7 @@ def test_undefined_poisson_mean_gives_nan_and_ends():
     bad = jnp.array([jnp.nan, jnp.inf, -jnp.inf, -0.951, -1.0, 1.08e8])
     assert jnp.isnan(sd.icon_poisson(bad, 0.5)).all()
     assert sd.icon_poisson(-0.95, 0.5) == 0.0
-    out = sd.icon_deep_stoch_sde(jnp.array([jnp.nan, 0.01]), 1, 1e10, 1e-9, 0.01, jnp.full((2, 200), 0.5), 600.0)
+    out = sd.icon_deep_stoch_sde(jnp.array([jnp.nan, 0.01]), 1, 1e10, 1e-9, 0.01, jnp.full((2, 700), 0.5), 600.0)
     assert jnp.isnan(out.cloud_number[0]) and jnp.isnan(out.mass_flux[0]) and jnp.isfinite(out.mass_flux[1])
 
 
@@ -76,16 +76,27 @@ def test_shorter_uniform_array_caps_the_clouds_at_its_length():
     """The cap of ICON (5120 numbers, :207-219) follows the length K of ``u``; below it the result does not depend on K."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([5, 6])))[1]
     args = (jnp.array([0.02, 0.05]), 1, 1.0e11, 1.0e-9, 0.02)
-    full, cut = (sd.icon_deep_stoch_sde(*args, x, 600.0) for x in (u, u[:, :300]))
-    assert 0.0 < float((full.births + full.deaths).max()) < 200.0
+    full, cut = (sd.icon_deep_stoch_sde(*args, x, 600.0) for x in (u, u[:, :700]))
+    assert 0.0 < float((full.births + full.deaths).max()) < 600.0
     np.testing.assert_array_equal(full.mass_flux, cut.mass_flux)
-    # about (111, 222) and (333, 22) clouds drawn, 200 allowed
-    many = sd.icon_deep_stoch_sde(jnp.array([0.1, 0.3]), 1, 1.0e11, jnp.array([1.0e-8, 1.0e-9]), 0.2, u[:, :300], 600.0)
+    # about (1111, 2222) and (667, 222) clouds drawn, 600 allowed
+    many = sd.icon_deep_stoch_sde(jnp.array([0.1, 0.06]), 1, 1.0e12, jnp.array([1.0e-8, 1.0e-9]), 0.2, u[:, :700], 600.0)
     for c in range(2):
         drawn = [int(sd.icon_poisson(m[c], u[c, k])) for m, k in ((many.birth_mean, 0), (many.death_mean, 49))]
-        excess = (sum(drawn) + 100) / 300 - 1.0
+        excess = (sum(drawn) + 100) / 700 - 1.0
         assert excess > 0.0
         assert [int(many.births[c]), int(many.deaths[c])] == [n - math.ceil((n + 50) * excess) for n in drawn]
+
+
+@pytest.mark.parametrize("n_u", [626, 5120])
+def test_every_capped_birth_has_a_number(n_u, monkeypatch):
+    """Without deaths the cap leaves the most births.  They must all find a number in ``u``, down to the shortest one allowed:
+    numbers of births from 0 to 3 K are put in place of the Poisson draw, each cloud brings a flux of log 2."""
+    monkeypatch.setattr(sd, "icon_poisson", lambda mean, u: mean)
+    n = jnp.arange(0.0, 3 * n_u, 1 if n_u < 1000 else 20).at[-1].set(n_u - 75.0)      # the maximum is at K - 75
+    out = sd.icon_deep_stoch_sde(n, 1, 1.0, 0.0, 1.0, jnp.full((n.size, n_u), 0.5), 1.0, sd.IconStochDeepConfig(1.0, 1.0))
+    np.testing.assert_array_equal(jnp.round(out.mass_flux_born / jnp.log(2.0)), jnp.maximum(out.births, 0.0))
+    assert float(out.births.max()) == n_u - 100.0
 
 
 def test_cloud_number_change_is_single_precision():
@@ -116,14 +127,14 @@ def test_state_type_and_float32_parameters():
 
 
 def test_refusals():
-    for n_u in (100, 5121):
-        with pytest.raises(ValueError, match="u needs 101 to 5120 numbers"):
+    for n_u in (625, 5121):
+        with pytest.raises(ValueError, match="u needs 626 to 5120 numbers"):
             sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(n_u), 600.0)
     with pytest.raises(ValueError, match="n_streams must be in 1..5120"):
         sd.icon_minstd_state(1, 5121)
     with jax.enable_x64(False):
         for call in (lambda: sd.icon_minstd_state(1), lambda: sd.icon_minstd_uniform(jnp.ones(3)),
                      lambda: sd.icon_minstd_uniform_2d(jnp.ones(3), 3, 2), lambda: sd.icon_poisson(1.0, 0.5),
-                     lambda: sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(200), 600.0)):
+                     lambda: sd.icon_deep_stoch_sde(0.01, 1, 1e10, 0.0, 0.0, jnp.zeros(700), 600.0)):
             with pytest.raises(ValueError, match="jax_enable_x64"):
                 call()

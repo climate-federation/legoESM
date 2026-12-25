@@ -133,7 +133,7 @@ def run_deep(name, z, params, rep, skipped):
     inside[int(z["in_kidia"]) - 1:int(z["in_kfdia"])] = True
     subnormal = inside & (z["in_pclmf"] != 0) & (np.abs(z["in_pclmf"]) < TINY)
     is_deep = z["in_ktype"] == 1
-    skipped += [int((~inside).sum()), int((inside & ~is_deep).sum()), int(subnormal.sum())]
+    skipped += [int((~inside).sum()), int((inside & ~is_deep).sum()), int((subnormal & is_deep).sum())]
     icon_x3d = z["out_x3d"].copy()
     icon_x3d[subnormal & is_deep, 7:9] = diagnostics_without_flux(z, params)[subnormal & is_deep]
     padded = np.full((n, sd.N_STREAMS), np.nan)

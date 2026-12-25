@@ -66,6 +66,7 @@ _P_END = 1.0e-16                       # and ends behind the maximum where p is 
 # --- ensemble (mo_stoch_deep.f90) ---
 _K_BIRTHS, _K_DEATHS, _K_FLUX = 1, 50, 100   # rn_u(1), rn_u(50), fluxes from rn_u(101) (:170-178)
 _CAP_OFFSET = 50.0                     # [-] idx*.5 of the cap (:215-216)
+_K_MIN = 626                           # the cap leaves < K - 100 + 625/K births: K > 625 suffices
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:113, :191)
 _CLOUDS_MIN = 1.0e-10                  # [-] floor of the number in the mean flux per cloud (:141)
 _CLOUDS_DIAG_MIN = 0.1                 # [-] smaller diagnosed cloud numbers are set to 0 (:267)
@@ -180,13 +181,14 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
 
     ``mass_flux_bulk`` [kg/m2/s] cloud-base mass flux of the bulk closure, ``ktype`` convection
     type (1 = deep), ``cell_area`` [m2], ``cloud_number`` [1/m2] and ``cloud_mass_flux`` [kg/m2/s]
-    the state, all ``[...]`` or scalar; ``u[..., K]`` uniform numbers, K = 5120 in ICON; ``dt`` [s].
-    Fluxes are positive upward.  Births and deaths are reduced to at most K - 100 clouds in all
-    (T11), so a shorter ``u`` changes the result only in cells that would need more."""
+    the state, all ``[...]`` or scalar; ``u[..., K]`` uniform numbers, K = 5120 in ICON (626 to
+    5120 are accepted); ``dt`` [s].  Fluxes are positive upward.  Births and deaths are reduced to
+    at most K - 100 clouds in all (T11), so a shorter ``u`` changes the result only in cells that
+    would need more."""
     _require_x64("icon_deep_stoch_sde")
     n_u = jnp.shape(u)[-1]
-    if not _K_FLUX < n_u <= N_STREAMS:
-        raise ValueError(f"u needs {_K_FLUX + 1} to {N_STREAMS} numbers per cell, got {n_u}")
+    if not _K_MIN <= n_u <= N_STREAMS:
+        raise ValueError(f"u needs {_K_MIN} to {N_STREAMS} numbers per cell, got {n_u}")
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
     u, dt = (jnp.asarray(x, jnp.float64) for x in (u, dt))
     mean_mf = jnp.asarray(config.mean_cloud_mass_flux, jnp.float64)
