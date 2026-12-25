@@ -24,8 +24,43 @@ for n clouds (weight 1 - r) and for n + 1 clouds (weight r). This holds for the 
 and the clouds that are in the cell (at the same flux per cloud), of both kinds, and for the first
 clouds of a spin-up. ICON's tests on numbers of clouds ("not above 0.9 is none", "no cloud: spin
 up", the cap at 5120 random numbers, counts below zero) are therefore only made at whole numbers.
+From whole numbers of clouds and with ``count_width`` alone, one step averaged over the random
+numbers that decide the counts is ICON's expected step, and so is its derivative with respect to the
+bulk flux.
 
-KNOWN DIFFERENCES from ICON at the default widths (RULE 5): being measured.
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
+``config._replace(**ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT)`` is ICON, see HARD FORM. Largest
+differences on the banked cells (tests/atmosphere/icon_stoch_shallow_smooth_gaps.json) of each width
+alone:
+
+* ``count_width`` = 0.1. One draw from whole numbers of clouds: births and deaths up to 0.5 clouds
+  from ICON's, 1.1 after the cap; the flux up to 3.7 times that of a mean passive cloud, 6.3 in a
+  spin-up. With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
+  of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s, all widths) the mean flux is 1.0 % below
+  ICON's at 2 clouds and within 0.4 % elsewhere, its standard deviation is 1 to 2 % lower, and the
+  mean number of clouds is 3 % higher at 0.3 clouds and within 0.3 % elsewhere. ``count_width`` = 1,
+  the default of ``icon_stoch_deep``, gives a quieter derivative, but here a mean flux 8 % too low
+  at 2 clouds: the lifetime depends on the flux per cloud, of which a mean of two cells keeps only
+  one.
+* Cells hold parts of clouds, which ICON's cannot. If ICON is given such a cell, it lets none of
+  less than 0.9 clouds die, removes their flux and does not count less than 0.1; the default lets
+  them die, keeps and counts them, and with ``spinup`` a cell with less than one cloud of each kind
+  spins up in part.
+* At a whole number of clouds the result is continuous, but its derivative with respect to the
+  cloud number is the slope towards the next or the previous cloud (round-off decides).
+* ``comparison_rel_width`` = 0.01. ICON uses the formula for the flux of an active cloud where both
+  surface fluxes are upward, else 78643 kg/s, and the two do not meet; here they are blended over
+  the first 1 W/m2 of upward flux. In ICON clouds without flux live on and those with little flux
+  all die in the step; here the change is spread over 0 to 5 kg/s per cloud. The flux of less than
+  0.01 clouds fades to 0 with their number.
+* ``limiter_rel_width`` = 0.01: expected deaths 0.25 % lower where their number equals that of the
+  clouds; active flux 25 kg/s higher at the floor of 1e4 kg/s (which upward surface fluxes and a
+  positive ``mse_excess`` never reach).
+* ``positive_part_rel_width`` = 0.01: a flux below 0.01 of a mean passive cloud's is up to 0.0015 of
+  it lower.
+
+The derivative with respect to an expected count has the mean 1, but it comes from the draws that
+fall into a step: at an expected count of 3 from 8 % of them (rms 4.5).
 
 HARD FORM. With every width 0 this is ICON's arithmetic and evaluation order, bitwise equal to the
 compiled routine on the banked fixtures when ``exp`` / ``log`` / ``pow`` / ``tgamma`` are glibc's
@@ -97,9 +132,10 @@ __physics_contract__ = {
         "(2019)"
     ),
     "idealized_test": (
-        "from whole numbers of clouds one step averaged over the numbers that decide the counts is "
-        "ICON's expected step (tests/atmosphere/test_icon_stoch_shallow_smooth.py); every width 0: "
-        "bitwise ICON on the banked cells (test_icon_stoch_shallow_oracle.py)"
+        "from whole numbers of clouds, count_width alone, one step averaged over the numbers that "
+        "decide the counts is ICON's expected step "
+        "(tests/atmosphere/test_icon_stoch_shallow_smooth.py); every width 0: bitwise ICON on the "
+        "banked cells (test_icon_stoch_shallow_oracle.py)"
     ),
 }
 
@@ -141,8 +177,8 @@ _SURFACE_FLUX = 100.0                  # [W/m2] smooth form: what comparison_rel
 # --- clouds ---
 _ONE_CLOUD = float(np.float32(0.9))    # [-] ICON's .9 is a single-precision literal (:167, :346)
 _RATE_MIN = 1.0e-10                    # floor of two denominators (:221, :228)
-_LITTLE_FLUX = 0.01                    # [-] smooth form: clouds with less than comparison_rel_width *
-#                                        this * (flux of a passive cloud) are nearly without flux
+_LITTLE_FLUX = 0.01                    # [-] smooth form: clouds are nearly without flux below
+#                                        comparison_rel_width * this * (flux of a passive cloud)
 _CLOUDS_DIAG_MIN = 0.1                 # [-] smaller diagnosed cloud numbers are set to 0 (:494)
 _DEEP, _SHALLOW = 1, 2                 # ktype
 

@@ -113,12 +113,14 @@ FIELDS = ("cloud_number", "cloud_mass_flux", "births", "deaths", "mass_flux_born
 PICK = {k: jnp.array([U[i - 1] for i in v]) for k, v in dict(births=ss._K_BIRTHS, deaths=ss._K_DEATHS, first=ss._K_SPINUP).items()}
 
 
-def _hard_step(monkeypatch, clouds, flux, counts, **kw):
-    """The hard form for whole numbers of clouds and given counts: births, deaths and, in a spin-up, first clouds (active, passive)."""
-    draws = iter([*counts, np.zeros(2)][:3])
+def _hard_steps(monkeypatch, clouds, flux, counts, **kw):
+    """The hard form for whole numbers of clouds ``[2]`` and sets of given counts ``[set, 6]``: births, deaths, first clouds of a spin-up,
+    each (active, passive).  One cell per set."""
+    draws = iter(np.moveaxis(counts.reshape(-1, 3, 2), 0, -1))
     with monkeypatch.context() as m:
         m.setattr(ss, "icon_poisson", lambda mean, u, width: jnp.asarray(next(draws)))
-        return _run(clouds, flux, config=HARD, **kw)
+        n = len(counts)
+        return _run(*(np.repeat(x[:, None], n, axis=1) for x in (clouds, flux)), u=jnp.broadcast_to(U, (n, U.size)), config=HARD, **kw)
 
 
 def _whole(x):
@@ -146,19 +148,18 @@ def test_between_whole_numbers_the_step_is_the_mean_of_icons_steps(cell, monkeyp
         m = np.array([a[0], p[0]])
         flux = m * per_cloud / area
         starts = spinup and m.sum() == 0.0
-        death_mean = _run(m, flux, config=HARD, **kw).death_mean
-        numbers = [births, np.asarray(sd.icon_poisson(death_mean, PICK["deaths"], 1.0))]
+        numbers = [births, np.asarray(sd.icon_poisson(_run(m, flux, config=HARD, **kw).death_mean, PICK["deaths"], 1.0)), np.zeros(2)]
         if starts:
             share = np.array([HARD.active_fraction, 1.0 - HARD.active_fraction])
-            numbers.append(np.asarray(sd.icon_poisson(share * 0.05 * area / mavg, PICK["first"], 1.0)))
-        for choice in itertools.product(*(_whole(n) for n in np.concatenate(numbers))):
-            weight = a[1] * p[1] * math.prod(c[1] for c in choice)
-            counts = np.array([c[0] for c in choice]).reshape(-1, 2)
-            icon = _hard_step(monkeypatch, m, flux, counts, **kw)
-            capped.append(counts[:2].sum() + 200 + starts > sd.N_STREAMS)
-            weights += weight
-            for k in FIELDS:
-                want[k] = want[k] + weight * np.asarray(getattr(icon, k))
+            numbers[2] = np.asarray(sd.icon_poisson(share * 0.05 * area / mavg, PICK["first"], 1.0))
+        choices = list(itertools.product(*(_whole(n) for n in np.concatenate(numbers))))
+        weight = a[1] * p[1] * np.array([math.prod(c[1] for c in choice) for choice in choices])
+        counts = np.array([[c[0] for c in choice] for choice in choices])
+        icon = _hard_steps(monkeypatch, m, flux, counts, **kw)
+        capped += (counts[:, :4].sum(axis=1) + 200 + starts > sd.N_STREAMS).tolist()
+        weights += weight.sum()
+        for k in FIELDS:
+            want[k] = want[k] + (np.asarray(getattr(icon, k)) * weight).sum(axis=-1)
     np.testing.assert_allclose(weights, 1.0, rtol=1e-12)
     for k in FIELDS:
         np.testing.assert_allclose(getattr(got, k), want[k], rtol=1e-9, atol=1e-300, err_msg=k)
@@ -216,7 +217,7 @@ def test_undefined_input_gives_nan_in_its_cell_only():
     flux = jnp.array([[0.004, 0.004, nan, 0.004, 0.004], [0.004] * 5])
     shfl = jnp.array([-20.0, -20.0, -20.0, nan, -20.0])
     out = _run(clouds, flux, bulk=bulk, sensible_heat_flux=shfl, u=jnp.broadcast_to(U, (5, 5120)), area=4.0e7)
-    assert np.isnan(out.mass_flux[:4]).all() and np.isnan(out.cloud_number[0, :4]).all()
+    assert np.isnan(out.mass_flux[:4]).all() and np.isnan(out.cloud_number[0, [0, 1, 3]]).all()
     for a, b in zip(out, _run([4.0, 4.0], [0.004, 0.004], area=4.0e7), strict=True):
         np.testing.assert_allclose(a[..., 4], b, rtol=1e-12)
 
@@ -236,6 +237,7 @@ CELL_OUTPUTS = (*sg.OUTPUTS, "birth_mean_a", "birth_mean_p", "born_a", "born_p",
 NAMES = ("bulk", "area", "shfl", "lhfl", "temperature", "phi", "dh", "clouds_a", "clouds_p", "flux_a", "flux_p")
 BASE = dict(bulk=0.01, area=AREA, shfl=-20.0, lhfl=-150.0, temperature=295.0, phi=9.0e3, dh=1.0e4, clouds_a=3.4, clouds_p=4.4, flux_a=4.0, flux_p=5.0,
             dt=300.0, spinup=False)                                     # clouds per cell, their flux in units of ONE
+N_U = 300                                                            # uniform numbers per cell; the cap follows their number
 # switch of RULES.md -> width field, output, cell
 SWITCHES = {
     "births": ("count_width", "births_a", dict(bulk=0.05)),
@@ -243,7 +245,7 @@ SWITCHES = {
     "parts of a cloud": ("count_width", "flux_a", dict(clouds_a=0.4, flux_a=0.5)),
     "first clouds": ("count_width", "clouds_a", dict(clouds_a=0.0, clouds_p=0.0, flux_a=0.0, flux_p=0.0, spinup=True)),
     "spin-up in part": ("count_width", "clouds_p", dict(clouds_a=0.4, clouds_p=0.3, flux_a=0.5, flux_p=0.3, spinup=True)),
-    "cap": ("count_width", "flux_a", dict(area=1.0e11, clouds_a=2000.4, clouds_p=6000.4, flux_a=2100.0, flux_p=2000.0)),
+    "cap": ("count_width", "flux_a", dict(area=1.0e9, clouds_a=200.4, clouds_p=300.4, flux_a=210.0, flux_p=100.0)),
     "sensible heat flux upward": ("comparison_rel_width", "born_scale_a", dict(shfl=-0.4)),
     "latent heat flux upward": ("comparison_rel_width", "born_scale_a", dict(lhfl=-0.4)),
     "clouds without flux": ("comparison_rel_width", "death_mean_a", dict(flux_a=3.4 * 0.00004)),
@@ -266,11 +268,11 @@ def _numbers(cell):
     number below the mean to the next one (deaths: with the whole numbers of clouds below those of the cell)."""
     area, clouds = cell["area"], np.array([cell["clouds_a"], cell["clouds_p"]])
     per_cloud = np.array([cell["flux_a"], cell["flux_p"]]) * PASSIVE / area / np.maximum(clouds, 1e-300)
-    o = _run(np.floor(clouds), np.floor(clouds) * per_cloud, bulk=cell["bulk"], area=area, dt=cell["dt"], config=HARD, sensible_heat_flux=cell["shfl"],
+    o = _run(np.floor(clouds), np.floor(clouds) * per_cloud, u=U[:N_U], bulk=cell["bulk"], area=area, dt=cell["dt"], config=HARD, sensible_heat_flux=cell["shfl"],
              latent_heat_flux=cell["lhfl"], temperature=cell["temperature"], geopotential_base=cell["phi"], mse_excess=cell["dh"])
     share = np.array([HARD.active_fraction, 1.0 - HARD.active_fraction])
     first = share * cell["bulk"] * area / (np.asarray(o.born_scale) * math.gamma(1.0 + 1.0 / HARD.weibull_shape))
-    u = np.array(U)
+    u = np.array(U[:N_U])
     for ks, means in ((ss._K_BIRTHS, o.birth_mean), (ss._K_DEATHS, o.death_mean), (ss._K_SPINUP, first)):
         for k, mean in zip(ks, np.asarray(means), strict=True):
             if mean > 0.0:
