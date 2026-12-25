@@ -4,9 +4,10 @@ For each smooth field alone at its default (the others hard), and for all of the
 ICON bitwise (compare_port.py).  x64, XLA's own functions, the fixed flags of tests/atmosphere/conftest.py.  One number per
 column: the largest |smooth - hard| over the levels, divided by the column's largest |hard|.  Stored where above FLOOR.
 
-Cases: every banked call of the two solar routines that returns a tendency, the zero O2 column excepted (ICON: 0/0), and
-``probe``: SYNTHETIC columns, not oracle output, one inside the band of every switch and outside all others (PROBES), because a
-bank need not hit a 1 % band.  icon_no_heating and the flux functions have no switch.
+Cases: every banked call of the two solar routines that returns a tendency, except the zero O2 column (ICON: 0/0) and the
+option calls (8 columns again and again, about level ranges and column lists); and ``probe``: SYNTHETIC columns, not oracle output,
+one inside the band of every switch and outside all others (PROBES), because a bank need not hit a 1 % band.
+icon_no_heating and the flux functions have no switch.
 
     python smooth_gaps.py BANK GAPS_JSON
 """
@@ -22,7 +23,7 @@ _spec = importlib.util.spec_from_file_location("upatmo_rad_compare_port", HERE /
 cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
-FLOOR = 1.0e-12
+FLOOR = 1.0e-11      # rounding differences of the continuum's two forms stay below 8e-13, the smallest other gap is 1.2e-10
 DEFAULT = {k: cp.iu.IconUpatmoHeatingConfig._field_defaults[k] for k in cp.HARD}
 FIELDS = {**{k: {**cp.HARD, k: v} for k, v in DEFAULT.items()}, "all_default": DEFAULT}
 
@@ -53,7 +54,7 @@ def probe(site):
 def cases(bank):
     """``(case, label, entry, keywords, distance and seconds)`` of every call with a gap"""
     for name, m in bank.meta.items():
-        if m["entry"] in ("srbc", "euv") and name not in cp.fx.NOT_FINITE:
+        if m["entry"] in ("srbc", "euv") and name not in cp.fx.NOT_FINITE and not name.endswith("_options"):
             for label, kw, port, _ in bank.calls(name):
                 if not cp.invalid_solar(m["entry"], kw):
                     yield name, label, m["entry"], kw, port

@@ -115,28 +115,30 @@ def no_xla():
         switches["jnp"] = keep_jnp
 
 
+def kernel(entry, kw, port, dtype=np.float64, smooth=HARD):
+    """``(f, a)``: the port's function of a dict of its traced inputs, and these inputs, for one call of a heating routine"""
+    asarray = iu.jnp.asarray
+    static = dict(start_level=int(kw["istart"]) if kw["has_start"] else 1, end_level=int(kw["iend"]) if kw["has_end"] else None)
+    if entry != "no":
+        mask = column_mask(entry, kw)
+        static.update(sunlit=None if mask is None else asarray(mask), config=config(kw, smooth))
+    f, names = dict(srbc=(iu.icon_srbc_heating, SRBC), euv=(iu.icon_euv_heating, EUV), no=(iu.icon_no_heating, NO))[entry]
+    a = {k: asarray(np.asarray(kw[v]), dtype) for k, v in names.items()}
+    if entry == "euv":
+        a.update({k: asarray(port[k][0], dtype) for k in ("dist_sun", "seconds")})
+    return lambda a: f(**a, **static), a
+
+
 def run(entry, kw, port, dtype=np.float64, smooth=HARD):
     """The port's result for one call, in the hard form unless ``smooth`` says otherwise; jitted unless the port runs without XLA."""
-    xp, jit = iu.jnp, (jax.jit if iu.jnp is jnp else lambda f: f)
-
-    def arrays(names):
-        return {k: xp.asarray(np.asarray(kw[v]), dtype) for k, v in names.items()}
+    jit = jax.jit if iu.jnp is jnp else lambda f: f
     if entry == "euv_flux":
         out = jit(functools.partial(iu.icon_euv_flux, config=config(kw)))(port["seconds"][0])
     elif entry == "euv_flux_sq":
         out = iu.icon_euv_flux_sq(config(kw))
     else:
-        static = dict(start_level=int(kw["istart"]) if kw["has_start"] else 1, end_level=int(kw["iend"]) if kw["has_end"] else None)
-        if entry == "no":
-            out = jit(lambda a: iu.icon_no_heating(**a, **static))(arrays(NO))
-        else:
-            mask = column_mask(entry, kw)
-            static.update(sunlit=None if mask is None else xp.asarray(mask), config=config(kw, smooth))
-        if entry == "srbc":
-            out = jit(lambda a: iu.icon_srbc_heating(**a, **static))(arrays(SRBC))
-        if entry == "euv":
-            sun = {k: xp.asarray(port[k][0], dtype) for k in ("dist_sun", "seconds")}
-            out = jit(lambda a, s: iu.icon_euv_heating(**a, **s, **static))(arrays(EUV), sun)
+        f, a = kernel(entry, kw, port, dtype, smooth)
+        out = jit(f)(a)
     if iu.jnp is np and not isinstance(out, np.ndarray):
         raise SystemExit(f"{entry}: the run without XLA returned {type(out)}")
     out = np.asarray(out)
