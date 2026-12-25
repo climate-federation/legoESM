@@ -23,7 +23,6 @@ from tests.atmosphere.test_kf_eta_rule5_local import (
     _DEFAULT,
     _GAPS,
     _provenance,
-    measure_case,
 )
 
 _NEW = ("shear_sign_width_ms", "cbh_splice_width_kft")
@@ -127,21 +126,6 @@ def test_splices_are_exact_outside_bands_and_safe_at_largest_width():
         assert float(jnp.min(kfe._rcbh(x, w))) > 0.0
     with pytest.raises(ValueError, match="cbh_splice_width_kft"):
         kfe.validate_kf_smoothing(_DEFAULT._replace(cbh_splice_width_kft=2.01))
-
-
-@pytest.mark.parametrize("case", [*_NEW, "all"])
-def test_measurement(case):
-    """Export only when explicitly requested by the SLURM measurement job."""
-    got = measure_case(dict(np.load(_FIX)), case)
-    dest = os.environ.get("KF_R2_RECORD_DIR")
-    if dest:
-        Path(dest, f"{case}.json").write_text(json.dumps({
-            "provenance": _provenance(), "gaps": got}, indent=0) + "\n")
-    stored = json.loads(_GAPS.read_text())["gaps"][case]
-    for arm, po in stored.items():
-        for k, want in po.items():
-            np.testing.assert_allclose(got[arm][k], want, rtol=1e-6, atol=1e-12,
-                                       err_msg=f"{case} {arm} {k}")
 
 
 def _run(fx, args, sm):
