@@ -122,8 +122,10 @@ __physics_contract__ = {
         "died_scale": "kg/s", "death_mean": "1",
     },
     "sign_convention": (
-        "mass fluxes positive upward; surface heat fluxes NEGATIVE into the atmosphere (ICON); new "
-        "state = old state + born - died, mass_flux_born and mass_flux_died both >= 0"
+        "mass fluxes positive upward; surface heat fluxes NEGATIVE into the atmosphere (ICON); "
+        "mass_flux_born and mass_flux_died both >= 0; new flux = old flux + born - died, larger "
+        "where the clip at 0 acts; not counted: the first clouds of a spin-up, and in the smooth "
+        "form a given flux without a cloud and what fades with less than 0.01 clouds"
     ),
     "conserves": ["none"],
     "differentiable": True,

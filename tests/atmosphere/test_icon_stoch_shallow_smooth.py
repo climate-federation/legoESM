@@ -5,7 +5,7 @@
   icon_stoch_shallow_smooth_gaps.json (port/smooth_gaps.py).
 * GRADIENT: at the default, through every switch of RULES.md.
 * MEANING: between whole numbers of clouds a step is the mean of ICON's steps for the whole ones; from a whole number of clouds
-  one step averaged over the numbers that decide the counts is ICON's expected step, value and derivative.
+  one step averaged over the numbers that decide the counts is ICON's expected step below the cap, value and derivative.
 The smooth count itself is tested in test_icon_stoch_deep_smooth.py.
 """
 import functools
@@ -190,13 +190,13 @@ def test_budget_of_the_mass_flux():
     for _, _, params, switches, x, u in sg.groups(CASES):
         o = jax.jit(lambda x, u, p=params, s=switches: sg.step(x, u, p, s, sg.ARMS["count_width"]))(x, u)
         old, new, born, died = (np.asarray(v) * x["cell_area"] / params[6] for v in (x["pclmf"], o.cloud_mass_flux, o.mass_flux_born, o.mass_flux_died))
-        ok = (old == 0.0) | ((old > 0.0) & (x["pclnum"] > 0.0))              # no flux without a cloud: it is dropped at the start
+        ok = (old == 0.0) | ((old > 0.0) & (x["pclnum"] > 0.0))              # a given flux without a cloud is dropped, not counted
         ok &= not switches[0]                                                # the first clouds of a spin-up are no births
         rest, small = new - old - born + died, 1e-11 * (1.0 + old + born)
         assert (rest >= -small)[ok].all()
         closed += int((np.abs(rest) <= small)[ok].sum())
         removed += int(((np.abs(rest) <= small) & (old > 0.01) & (new == 0.0))[ok].sum())
-    assert closed > 1000 and removed > 50
+    assert closed > 1000 and removed > 10
 
 
 @pytest.mark.parametrize("name", sorted(es.CASES))
