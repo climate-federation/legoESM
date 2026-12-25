@@ -178,6 +178,11 @@ Logs: `icon_port_jobs/scope2/nwp_hailcast/cmp_<job>.log`, commit 0e7bf0ca98 unle
 | 11949931 | `levels65: 42 of 42 arrays BITWISE, 48669 values` |
 | 11949937 | `storm: 42 of 42 arrays BITWISE, 162141 values` |
 | 11949938 | `regime: 42 of 42 arrays BITWISE, 144532 values` |
+| 11949962, commit 4cccb846be | module as shipped (XLA's own functions, default flags), no gate: all diameters within 4.0e-14 relative of ICON's; single results of the routines differ more where a point sits on a threshold (fall speed 0.9 %, density of the new layer 2e-4) |
+| 11950007, commit 76bc789937, all cases again | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 172 arrays, 172 BITWISE, 0 differ` |
+| 11950008, 76bc789937 | `RESULT mutants: 27 of 27 noticed; survived []` |
+| 11950009, 76bc789937 | test file: `9 passed in 298.37s` |
+| 11950011, 76bc789937 | `pytest --collect-only tests/atmosphere`: `14693/14747 tests collected (54 deselected)`, no error |
 
 ## Places that look wrong in ICON (the port follows ICON; reported to the coordinator)
 
@@ -256,11 +261,11 @@ Batch C (tests of stage B, 2026-12-25, commit 4cccb846be). Claude / GLM / codex:
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| C1 module as shipped (XLA's own functions) against the banked diameters, measured 4.0e-14 relative: a) 1e-9, b) 1e-12 | b | GLM_C1 | b (25 times the measured value) | b |
-| C2 start height with the temperature of the start level moved by 1e-7 K: a) 1e-3 m, b) 1e-4 m (expected 1.5e-5 m) | b | GLM_C2 | b | b |
-| C3 plausibility bounds: an embryo that starts at a level has more than 1 mm at the ground; largest diameter of `levels65` between 1 and 254 mm: a) keep, b) drop | a | GLM_C3 | a | a |
-| C4 mutants run with 700 passes of the time loop (longest banked flight 669), after the unchanged port was bitwise with them: a) keep | a | GLM_C4 | a | a |
-| C5 the two limits that the bank does not see: a) record | a | GLM_C5 | a | a |
+| C1 module as shipped (XLA's own functions) against the banked diameters, measured 4.0e-14 relative: a) 1e-9, b) 1e-12 | b | no answer yet | b (25 times the measured value) | b |
+| C2 start height with the temperature of the start level moved by 1e-7 K: a) 1e-3 m, b) 1e-4 m (expected 1.5e-5 m) | b | no answer yet | b | b |
+| C3 plausibility bounds: an embryo that starts at a level has more than 1 mm at the ground; largest diameter of `levels65` between 1 and 254 mm: a) keep, b) drop | a | no answer yet | a | a |
+| C4 mutants run with 700 passes of the time loop (longest banked flight 669), after the unchanged port was bitwise with them: a) keep | a | no answer yet | a | a |
+| C5 the two limits that the bank does not see: a) record | a | no answer yet | a | a |
 
 Taken from the brief, not voted: names of files and directories, compiler flags, the r8 and coverage builds. Taken from ICON: `wdur_min` = 900 s, five embryos.
 
@@ -331,11 +336,14 @@ job ids in `jobs.txt`).
 
 Stage A done: harness, bank (job 11949791, `ORACLE_BANKING_RUN_DONE`, 53 of 53 planted changes, control builds bitwise), replay (job 11949796, `ORACLE_JOB_DONE`), votes H1 to H13, review rounds 1 to 4 (codex: SHIP on 776857bc2b; GLM: SHIP on d77395c721).
 
-Stage B: the port, `port/compare_port.py` and `tests/atmosphere/test_icon_hailcast_oracle.py` are written; every banked array is bitwise (jobs under "Evidence of stage B").
-Open in stage B: GLM's votes B and C (requests nwp_hailcast_voteB_1, voteC_1), the mutant run and the full test run of the last commit.
+Stage B: the port, `port/compare_port.py` and `tests/atmosphere/test_icon_hailcast_oracle.py` are written; every banked array is bitwise (172 of 172, job 11950007 on 76bc789937; later commits change only this file; jobs under "Evidence of stage B").
+Votes B1 to B8 and C1 to C5 are in the tables; codex and the author agree on all of C, so those results stand whatever GLM answers (request nwp_hailcast_voteC_1).
 
-Next: stage C (smooth default). No review of the port's code by codex and GLM has taken place apart from the remarks asked for with the votes B and C; stage D does it.
-Traced-state switches the port has now, for stage C: every `jnp.where`, comparison and `argmax` in the module but `jnp.arange(nlev) ...` level masks, `s.time`, and `updraught_time` against its threshold and cap. The time loop
+Next: stage C (smooth default), with `__physics_contract__` and `__param_spec__`, which the module does not have yet: the only two red
+rule checks of job 11950010 (76bc789937: `2 failed, 15682 passed, 4 skipped`; `test_physics_contracts`, `test_param_specs`; green: undefined names, inline coefficients, constants, saturation, private imports, formulas).
+No review of the port's code by codex and GLM has taken place apart from the remarks asked for with the votes B and C; stage D does it.
+Traced-state switches the port has now, for stage C: every `jnp.where`, comparison and `argmax` in the module but the level masks and the clock of the loop;
+whether `updraught_time` (threshold 900 s, cap 2000 s) counts as state is for the vote of stage C. The time loop
 already has a fixed length; `_landing` and `_rime_density` compute both sides of every `where`, so derivatives need safe arguments there (`log10(0)`, powers of negative numbers, division by a fall speed of 0).
 
 OPEN FOR COORDINATOR: the list "Places that look wrong in ICON".
