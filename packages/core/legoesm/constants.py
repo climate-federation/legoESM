@@ -44,6 +44,7 @@ icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 # ==============================================================================
 R_v = 461.51                    # Gas constant for water vapor [J/(kg*K)]
 c_pv = 1846.0                   # Specific heat of water vapor [J/(kg*K)]
+c_pv_icon = 1869.46             # [J/(kg*K)] ICON 2026.10 mo_physical_constants.f90:116 (cpv)
 c_pw = 4218.0                   # Specific heat of liquid water [J/(kg*K)]
 c_pi = 2106.0                   # Specific heat of ice [J/(kg*K)]
 L_v = 2.501e6                   # Latent heat of vaporization at 0C [J/kg]
@@ -128,6 +129,9 @@ M_gas_ecrad = {
 # and CFC masses (:51-57, :67) equal the ecRad ones above.
 M_o2_icon = 31.9988             # amo2
 M_h2o_icon = 18.0154            # amw
+M_o_icon = 15.9994              # amo, atomic oxygen (:59)
+M_no_icon = 30.0061398          # amno (:60)
+M_n2_icon = 28.0134             # amn2 (:61)
 
 # ==============================================================================
 # Moisture Parameters
@@ -453,6 +457,7 @@ M_ch4 = 0.01604246              # [kg/mol] methane (NIST, 16.04246 g/mol)
 # Avogadro's number (CODATA 2019 SI redefinition — exact value).
 N_A = 6.02214076e23             # [1/mol] particles per mole
 N_A_icon = 6.02214179e23        # [1/mol] ICON 2026.10 mo_physical_constants.f90:41 (avo)
+R_gas_icon = 8.314472           # [J/(mol*K)] ICON 2026.10 mo_physical_constants.f90:43 (argas)
 
 # Dobson unit: molecules per m2 in a 10 um layer at 273.15 K / 101325 Pa
 # (Loschmidt 2.6867811e25 m-3 x 1e-5 m, WMO); kg/m2 per DU of ozone is
