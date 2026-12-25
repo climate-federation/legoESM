@@ -258,6 +258,8 @@ GLM's answer came while the first comparison ran and changed nothing.
 | R10 | about 15 single-change controls, each with the exact set of calls that must notice, read off the first run and frozen | A | A (doubted the MAX swap: it is observable, 8 calls) | A | A, 21 controls |
 | R11 | what is missing | operand order of every site; as-shipped measurement | designed columns on the guards (cover 1, latitude +-90 degrees: present); a control of the call order (added); width arguments now | sequences replayed; safe denominators in unselected branches (done for the 0 C level) | all made except the width arguments: a parameter that does nothing is against the repository's rules, stage C adds them with their meaning |
 
+| R12 | (review round 1) `kstart_moist` = the lowest level: A leave the loud error and document it; B return ICON's "none" value and take the old boundary-layer height as an argument | A | asked in round 2 | asked in round 2 | open |
+
 Votes on single numbers fixed in the tests: 522 arrays, 45 calls (counts); 2e-6 (R5); 1e-6 and 1e-12 (R9).
 
 ## Review record
@@ -301,6 +303,26 @@ Round 2 (commit 1b38714c57; codex job 11942760: FIX; GLM: SHIP with two nits; an
 | the scan for `oracle_set` cases relies on its END line repeating the name | GLM | left: if that line changed, the job would stop with a message, not pass |
 
 Round 3 (commit 611aca3df0, the round-2 changes only; codex job 11942978: SHIP, no findings; GLM: SHIP, one wording nit, corrected; answers in `reviewA3_*`).
+
+Port review (stage B), round 1 (codex on commit c32f810ee5, job 11943331; GLM in two parts on the same code; answers in `reviewB1_*`). Both: FIX. No finding changed a number of the port.
+
+| finding | by | settled |
+|---|---|---|
+| with `kstart_moist` = the lowest level the two searches look at an empty range | codex | true: `argmax` raises a `ValueError`, ICON returns its "none" value or leaves the old height. Documented (docstrings, D10, D12), vote R12 |
+| the test on an unknown saturation set would pass without the check, because its arrays do not fit | codex | true; every such test now matches the message and runs the same call with a known setting |
+| the starting step of the gusts is banked with an undefined gust, so a port that clears it would pass | codex, GLM | true; new test with a finite gust |
+| `--shipped` could hide a value that is finite on one side only, and had no key check | codex | true; it shares the strict checks of the comparison now. Repeated: same numbers (job 11943403) |
+| `--shipped` measures the hard configuration, not the default one | codex | true; said so in the script and above. The default is stage C |
+| who resets the running extremes and averages | codex, GLM | ICON's reset action (`mo_nh_stepping.f90` :1709) sets them to `resetval` (`mo_nwp_phy_state.f90`) and then moves `prev_*_reset`; docstrings name the caller and the values. GLM's reading that ICON never clears them does not hold |
+| call order, sign of upward fluxes, unit of averages in the docstring; 43 / 50 / 62 sites | codex | corrected |
+| MIN / MAX operands are not in the order of the Fortran text | GLM | right and intended: `MAX(1.e-6, x)` is compiled with destination `x` at :167 and with destination `1.e-6` at :977 (`banked/minmax_sites.txt`); the port follows the instruction |
+| resolved-drag averages inside a loop over soil levels; no call with `lcalc_extra_avg` | GLM | an artefact of the pasted excerpt: they follow that loop (:534-561), and three calls have the switch on |
+| `mbas_con` = 0 in a column without convection reads outside the array | GLM | no effect: JAX fills with NaN or wraps, and the column gets -500; new test |
+| the cover without calibration is never compared | GLM | it is, by `moist_nocalib` |
+| a NaN inside the column lets ICON leave the boundary-layer height unset | GLM | NaN inputs are outside the scope (Fixtures) |
+| a freezing level exactly at the surface height | GLM | cannot occur with layers of positive thickness (D10) |
+| other `itype_hzerocl` raise | GLM | voted (R7); said in the module docstring now |
+| `ktop_envel` = 1 wraps to the lowest level | GLM | ICON reads outside the array there; the docstring requires at least 2 (D20) |
 
 ## OPEN FOR COORDINATOR
 
