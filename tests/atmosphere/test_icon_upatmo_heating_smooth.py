@@ -216,8 +216,9 @@ def test_icons_form_of_the_continuum_cancels_and_the_default_does_not():
     icon_form, default = (abs(heating(1e12, DEFAULT._replace(continuum_expm1=c), jnp.float32) / true - 1.0) for c in (False, True))
     assert default < 1e-6 < 1e-4 < icon_form
     assert not np.isfinite(heating(0.0, HARD, jnp.float64)) and np.isfinite(heating(0.0, DEFAULT, jnp.float64))
-    icon = next(out["heat"] for label, _, _, out in cp.Bank(BANK).calls("srbc_edges") if label == "norm")
-    assert icon.min() < 0.0                                             # at 0.1 molecules per cm2; test_signs_at_the_default: not here
+    kw, icon = next((kw, out["heat"]) for label, kw, _, out in cp.Bank(BANK).calls("srbc_edges") if label == "norm")
+    smallest = kw["tto2"][0] == 0.1                                     # molecules per cm2, sun in the zenith
+    assert smallest.any() and (icon[0, smallest] < 0.0).all()           # the default is >= 0: test_signs_at_the_default
 
 
 # ------------------------------------------------------------------ derivatives
@@ -259,11 +260,25 @@ def test_vjp_is_finite_in_every_banked_column(call, dtype, smooth):
 
 @pytest.mark.parametrize("call", VJP)
 def test_float32_values_and_forward_derivatives_are_finite(call):
-    """One input at a time; also where the slant column (up to 1e40 per cm2 in ``srbc_edges``) or its derivative overflows"""
+    """One input at a time, with a tangent of 1000; also where the slant column (up to 1e40 per cm2 in ``srbc_edges``) or its
+    derivative overflows"""
     f, a = cp.kernel(*VJP[call], dtype=np.float32, smooth=sg.DEFAULT)
-    directions = {k: jnp.stack([jnp.full_like(v, k == j) for j in a]) for k, v in a.items()}
+    directions = {k: jnp.stack([jnp.full_like(v, 1000.0 * (k == j)) for j in a]) for k, v in a.items()}
     for out in jax.jit(jax.vmap(lambda t: jax.jvp(f, (a,), (t,))))(directions):
         assert np.isfinite(np.asarray(out)).all() and np.asarray(out).any()
+
+
+def test_slope_of_a_huge_slant_column():
+    """2e28 molecules per cm2, a listed column: the heating is about proportional to cos_zenith, so its slope is not small.  float64 has
+    it; in float32 it is 0, as the docstring says, because the slope of the slant column (1e38) is next to the largest number."""
+    x = {**_SRBC, "cos_zenith": 2.0e-10, "column_o2": 4.0e18}
+    value, slopes = exact(EXACT["listed"], x)
+    got, reverse, forward = port("listed", x, jnp.float64)
+    np.testing.assert_allclose([got, reverse["cos_zenith"], forward["cos_zenith"]], [value, *[slopes["cos_zenith"]] * 2], rtol=1e-11)
+    assert 0.9 < slopes["cos_zenith"] * 2.0e-10 / value < 1.1
+    got, reverse, forward = port("listed", x, jnp.float32)
+    np.testing.assert_allclose(got, value, rtol=1e-6)
+    assert reverse["cos_zenith"] == forward["cos_zenith"] == 0.0 and forward["cp"] < 0.0
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])
