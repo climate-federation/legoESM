@@ -133,6 +133,13 @@ def test_icon_stoch_pattern_spectrum_is_traceable_in_the_variance():
     np.testing.assert_allclose(slope, value / 0.7, rtol=1e-5)
 
 
+def test_icon_stoch_pattern_step_interval_is_computed_in_double():
+    """:176 truncates 4320 / (4 * 360.000001) = 2.99999999 to 2; float32 time scales must not make it 3."""
+    scales = dict(FIVE, time_scale_s=(jnp.float32(4320.0),) * 5)
+    assert np.float32(4320.0) / np.float32(4.0 * 360.000001) == 3.0
+    assert sp.icon_stoch_pattern_setup(sp.IconStochPatternConfig(5, **scales), 360.000001).nstep == 2
+
+
 def test_icon_stoch_pattern_divides_the_length_in_double():
     """ICON squares length / radius in double (:193); a float32 length must not make that single."""
     config, setup = _setup(length_scale_m=(jnp.float32(6371230.0),))                  # exact in single
@@ -177,8 +184,15 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
         sp.icon_stoch_pattern_init(setup, spectrum, jnp.zeros((1, 10)))
     with pytest.raises(ValueError, match="even number"):
         sp.icon_box_muller(jnp.full(3, 0.5, jnp.float32))
-    with pytest.raises(ValueError, match="must be float32"):
-        sp.icon_box_muller(jnp.full(4, 0.5))
+    for doubles in (jnp.full(4, 0.5), np.full(4, 0.5), [0.5, 0.5]):
+        with pytest.raises(ValueError, match="must be a float32 array"):
+            sp.icon_box_muller(doubles)
+    jax.config.update("jax_enable_x64", False)                                   # jnp.asarray would round silently
+    try:
+        with pytest.raises(ValueError, match="must be a float32 array"):
+            sp.icon_box_muller(np.full(4, np.nextafter(1.0, 0.0)))
+    finally:
+        jax.config.update("jax_enable_x64", True)
     with pytest.raises(ValueError, match="must lie in"):
         sp.icon_stoch_pattern_basis(setup, [np.nextafter(0.5 * np.pi, 2.0) + 1e-15], [0.0])
     with pytest.raises(ValueError, match="one shape"):
@@ -187,8 +201,10 @@ def test_icon_stoch_pattern_rejects_wrong_settings():
     carry = sp.IconStochPatternCarry(jnp.zeros((1, 629)), jnp.zeros((1, 629)), jnp.int32(0))
     with pytest.raises(ValueError, match="pattern must have shape"):
         sp.icon_stoch_pattern_synthesis(setup, basis, carry, jnp.zeros((2, 1)))
-    with pytest.raises(ValueError, match="coefficients must have shape"):       # else one pattern is given to both
-        sp.icon_stoch_pattern_synthesis(_setup(2)[1], basis, carry, jnp.zeros((2, 2)))
+    two = jnp.zeros((2, 629))
+    for wrong in (carry, carry._replace(real=two), carry._replace(imag=two)):   # else one row is given to both patterns
+        with pytest.raises(ValueError, match="coefficients must have shape"):
+            sp.icon_stoch_pattern_synthesis(_setup(2)[1], basis, wrong, jnp.zeros((2, 2)))
 
 
 def test_icon_plmon_rejects_what_icon_reports_as_error():

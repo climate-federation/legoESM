@@ -204,7 +204,8 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         raise ValueError(f"n_patterns must be 1 to {_MAX_SCALES}, got {config.n_patterns}")
     if any(len(x) > _MAX_SCALES for x in lists):
         raise ValueError(f"at most {_MAX_SCALES} scales")
-    length, time, variance, n_modes = (tuple(x) + (0,) * (_MAX_SCALES - len(x)) for x in lists)    # ICON's five places
+    dtime = float(dtime)                                # Python numbers: ICON works in double here
+    length, time, variance, n_modes = ([float(v) for v in x] + [0.0] * (_MAX_SCALES - len(x)) for x in lists)
     n_scales = sum(x > 0 for x in length[:config.n_patterns])                                      # :132
     used = [j < n_scales for j in range(_MAX_SCALES)]
     if not (n_scales and all(x > 0 for x in length[:n_scales]) and [x > 0 for x in time] == [x > 0 for x in variance] == used):
@@ -225,7 +226,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         box, reference_length_m = None, constants.R_earth
     nstep = max(min(int(min(time) / (_STEPS_PER_TIME_SCALE * dtime)), _NSTEP_MAX), 1)
     nstart, nend, nlen = [], [], []
-    for j, width in enumerate(n_modes[:n_scales]):
+    for j, width in enumerate(map(int, n_modes[:n_scales])):
         if fourier:
             first, last = 1, width
             length = (last - first + 1) * (last - first + 1)
@@ -241,7 +242,7 @@ def icon_stoch_pattern_setup(config, dtime, *, limited_area=False, box=None):
         nstart.append(first)
         nend.append(last)
         nlen.append(length)
-    return IconStochPatternSetup(fourier, config.n_patterns, float(dtime), nstep, tuple(nstart), tuple(nend), tuple(nlen),
+    return IconStochPatternSetup(fourier, config.n_patterns, dtime, nstep, tuple(nstart), tuple(nend), tuple(nlen),
                                  reference_length_m, box)
 
 
@@ -270,9 +271,10 @@ def icon_stoch_pattern_spectrum(setup, config):
 
 def icon_box_muller(uniforms):
     """Normals from uniforms, pairs of neighbours along the last axis (``random_normal_bm``, :569-583)."""
+    dtype = getattr(uniforms, "dtype", type(uniforms))
+    if dtype != np.float32:                             # rounding a double could give 1, which ICON's stream excludes
+        raise ValueError(f"the uniforms must be a float32 array, got {dtype}")
     uniforms = jnp.asarray(uniforms)
-    if uniforms.dtype != jnp.float32:                   # rounding a double could give 1, which ICON's stream excludes
-        raise ValueError(f"the uniforms must be float32, got {uniforms.dtype}")
     if uniforms.shape[-1] % 2:
         raise ValueError(f"Box-Muller needs an even number of uniforms, got {uniforms.shape[-1]}")
     first, second = uniforms[..., 0::2], uniforms[..., 1::2]
@@ -403,8 +405,9 @@ def icon_stoch_pattern_synthesis(setup, basis, carry, pattern):
     shape = (setup.n_patterns, *basis.cos_lon.shape[1:])
     if pattern.shape != shape:
         raise ValueError(f"pattern must have shape {shape}, got {pattern.shape}")
-    if carry.real.shape != (setup.n_patterns, modes.n.size):
-        raise ValueError(f"the coefficients must have shape {(setup.n_patterns, modes.n.size)}, got {carry.real.shape}")
+    if not carry.real.shape == carry.imag.shape == (setup.n_patterns, modes.n.size):
+        raise ValueError(f"the coefficients must have shape {(setup.n_patterns, modes.n.size)}, "
+                         f"got {carry.real.shape} and {carry.imag.shape}")
 
     def add_mode(total, mode):
         n, m, real, imag = mode
