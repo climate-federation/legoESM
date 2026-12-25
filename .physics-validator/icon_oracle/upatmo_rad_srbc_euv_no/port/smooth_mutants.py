@@ -45,20 +45,13 @@ MUTANTS = {
     "step at 1 Pa on ICON's other side": ("pressure, _P_EFF_HIGH)", "pressure, 0.99 * _P_EFF_HIGH)", exact("pressure 1.0")),
     "blended results swapped": ("_EFF_HIGH, if_(\n", "_EFF_LOW, if_(\n", exact("pressure 50.0", "pressure 1.01")),
     "continuum: sign of a term": ("- _SRC2_COEF * f3 * s1", "+ _SRC2_COEF * f3 * s1", exact("O2 column 1e+16")),
-    "coefficient after the derivative": (
-        "(_SRC2_COEF * _SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - _SRC2_COEF * f3 * s1 * _phi(s1 * n2)\n"
-        "                - _SRC2_COEF * (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))",
-        "_SRC2_COEF * (_SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - f3 * s1 * _phi(s1 * n2) - (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))",
-        exact("O2 column 1e+19", dtype="float32")),
     "series: a wrong factor": ("1.0 - s / 4", "1.0 - s / 5", exact("phi join below")),
     "no series": ("small = x < _PHI_SERIES", "small = x == 0.0", exact("O2 column 1e+08")),
     "series of a huge argument": ("jnp.where(small, x, 0.0)", "x", ["test_slope_of_phi_is_finite_at_any_size"]),
     "quotient at 0": ("jnp.where(small, 1.0, x)", "x", exact("O2 column 0e+00")),
     "square root at 0": ("thick = fmax_gf10(n2, _SRB_N2)", "thick = n2", exact("O2 column 0e+00")),
-    "slope of the slant column not cut": ("jax.lax.stop_gradient(inv_mu0))", "inv_mu0)", ["test_float32_values_and_forward_derivatives_are_finite[srbc_edges/norm]"]),
-    "slope of the slant column cut in float64 too": ("jnp.finfo(slope.dtype)", "jnp.finfo(jnp.float32)", ["test_slope_of_a_huge_slant_column"]),
-    "slope with the column cut too": ("n2 = column_o2 * inv_mu0", "n2 = jnp.where(slope < 1e32, column_o2, jax.lax.stop_gradient(column_o2)) * inv_mu0",
-                                      ["test_slope_of_a_huge_slant_column"]),
+    "slant column per cm2": ("_N2_UNIT = 2.0**60", "_N2_UNIT = 1.0", ["test_float32_keeps_the_slopes_of_float64[srbc_edges/norm]",
+                                                                       *exact("O2 column 2e+24, low sun", "listed slant column 2e+28", dtype="float32")]),
     "pressure detached": ("_log10(fmax_gf10(pressure,", "_log10(fmax_gf10(jax.lax.stop_gradient(pressure),", exact("pressure 0.0103")),
     "logarithm of a pressure of 0": ("_log10(fmax_gf10(pressure, _P_EFF_LOW))", "_log10(pressure)", exact("pressure 0")),
     "MAX band half as wide": ("max_rel(cos_zenith, _MU0_MIN, width)", "max_rel(cos_zenith, _MU0_MIN, 0.5 * width)", exact("listed cos_zenith 9.950e-11")),
@@ -72,7 +65,8 @@ MUTANTS = {
                         ["test_defaults_and_hard_limit", *hard("cos_zenith_width")]),
     "widths not checked": ('        validate_smoothing_width(f"IconUpatmoHeatingConfig.{k}", getattr(cfg, k))\n', "        pass\n",
                            ["test_illegal_widths_are_refused[comparison_rel_width--0.01]", "test_illegal_widths_are_refused[cos_zenith_width-True]"]),
-    "wide MAX band allowed": ("if cfg.limiter_rel_width >= 2.0:", "if False:", ["test_illegal_widths_are_refused[limiter_rel_width-2.0]"]),
+    "endless step allowed": ('("comparison_rel_width", 1.0)', '("comparison_rel_width", 9.0)', ["test_illegal_widths_are_refused[comparison_rel_width-1.0]"]),
+    "wide MAX band allowed": ('("limiter_rel_width", 2.0)', '("limiter_rel_width", 9.0)', ["test_illegal_widths_are_refused[limiter_rel_width-2.0]"]),
 }
 
 

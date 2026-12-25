@@ -43,7 +43,8 @@ def test_defaults_and_hard_limit():
     assert set(GAPS) == set(sg.FIELDS) and all(sorted(per) == CASES for per in GAPS.values())
 
 
-@pytest.mark.parametrize("field, bad", [(k, w) for k in iu.WIDTH_FIELDS for w in (-0.01, float("nan"), True)] + [("limiter_rel_width", 2.0)])
+@pytest.mark.parametrize("field, bad", [(k, w) for k in iu.WIDTH_FIELDS for w in (-0.01, float("nan"), True)]
+                         + [("comparison_rel_width", 1.0), ("limiter_rel_width", 2.0)])
 def test_illegal_widths_are_refused(field, bad):
     with pytest.raises(ValueError, match=field):
         iu.icon_euv_flux(0.0, DEFAULT._replace(**{field: bad}))
@@ -173,6 +174,8 @@ _EUV = dict(cos_zenith=0.5, vmr_n2=0.6, vmr_o=0.19, column_o2=2.0e16, column_n2=
 _NO = dict(vmr_o=0.02, vmr_no=1.0e-5, cp=1050.0, temperature=400.0, pressure=1.0e-3, molar_mass=28.5)
 POINTS = {
     **{f"O2 column {c:.0e}": ("srbc", {**_SRBC, "column_o2": c}) for c in (0.0, 1.0, 1e8, 1e12, 1e14, 1e16, 1e17, 1e19, 1e20, 1e22)},
+    "O2 column 2e+24, low sun": ("srbc", {**_SRBC, "cos_zenith": 0.002, "column_o2": 2.0e24}),
+    **{f"listed slant column {c / m:.0e}": ("listed", {**_SRBC, "cos_zenith": m, "column_o2": c}) for m, c in ((1e-9, 1e16), (2e-10, 4e18))},
     **{f"phi join {k}": ("srbc", {**_SRBC, "column_o2": 0.5 * 3.0e-3 / 1.15e-17 * f}) for k, f in (("below", 0.999), ("above", 1.001))},
     **{f"pressure {p}": ("srbc", {**_SRBC, "pressure": p})
        for p in (0, 1.0e-5, 0.01, 0.0101, 0.01 * 1.01 / 0.99, 0.0103, 1.0, 1.01, 1.01 / 0.99, 1.03, 50.0)},
@@ -260,8 +263,7 @@ def test_vjp_is_finite_in_every_banked_column(call, dtype, smooth):
 
 @pytest.mark.parametrize("call", VJP)
 def test_float32_values_and_forward_derivatives_are_finite(call):
-    """One input at a time, with a tangent of 1000; also where the slant column (up to 1e40 per cm2 in ``srbc_edges``) or its
-    derivative overflows"""
+    """One input at a time, with a tangent of 1000; slant columns up to 1e40 per cm2 in ``srbc_edges``"""
     f, a = cp.kernel(*VJP[call], dtype=np.float32, smooth=sg.DEFAULT)
     directions = {k: jnp.stack([jnp.full_like(v, 1000.0 * (k == j)) for j in a]) for k, v in a.items()}
     for out in jax.jit(jax.vmap(lambda t: jax.jvp(f, (a,), (t,))))(directions):
@@ -275,23 +277,19 @@ def test_slope_of_phi_is_finite_at_any_size():
     assert g[0] == -0.5 and np.isfinite(g).all() and (np.diff(g) >= 0.0).all() and (g <= 0.0).all()
 
 
-def test_slope_of_a_huge_slant_column():
-    """2e28 molecules per cm2, a listed column: the heating is about proportional to cos_zenith, so its slope is not small.  float64 has
-    it; in float32 it is 0, as the docstring says, because the slope of the slant column (1e38) is next to the largest number.  The
-    slope with respect to the column stays (at 1e25 per cm2, where float32 can hold it)."""
-    x = {**_SRBC, "cos_zenith": 2.0e-10, "column_o2": 4.0e18}
-    value, slopes = exact(EXACT["listed"], x)
-    got, reverse, forward = port("listed", x, jnp.float64)
-    np.testing.assert_allclose([got, reverse["cos_zenith"], forward["cos_zenith"]], [value, *[slopes["cos_zenith"]] * 2], rtol=1e-11)
-    assert 0.9 < slopes["cos_zenith"] * 2.0e-10 / value < 1.1
-    got, reverse, forward = port("listed", x, jnp.float32)
-    np.testing.assert_allclose(got, value, rtol=1e-6)
-    assert reverse["cos_zenith"] == forward["cos_zenith"] == 0.0 and forward["cp"] < 0.0
-    x = {**x, "cos_zenith": 1.0e-9, "column_o2": 1.0e16}
-    _, slopes = exact(EXACT["listed"], {k: np.float32(v) for k, v in x.items()})
-    _, reverse, forward = port("listed", x, jnp.float32)
-    assert reverse["cos_zenith"] == forward["cos_zenith"] == 0.0
-    np.testing.assert_allclose([reverse["column_o2"], forward["column_o2"]], slopes["column_o2"], rtol=1e-3)
+@pytest.mark.parametrize("call", [k for k in VJP if not k.startswith("no_")])
+def test_float32_keeps_the_slopes_of_float64(call):
+    """Reverse mode, for the inputs whose slopes are smallest and largest: every slope above 1e-37 is there, also at slant columns where
+    slopes per molecule per cm2 are below the range of float32"""
+    slopes = []
+    for dtype in (np.float64, np.float32):
+        f, a = cp.kernel(*VJP[call], dtype=dtype, smooth=sg.DEFAULT)
+        a = {k: v.astype(np.float32).astype(dtype) for k, v in a.items()}
+        out, vjp = jax.vjp(jax.jit(f), a)
+        slopes.append(vjp(jnp.ones_like(out))[0])
+    for k in a:
+        if k.startswith("column") or k == "cos_zenith":
+            np.testing.assert_allclose(slopes[1][k], slopes[0][k], rtol=1e-3, atol=1e-37, err_msg=k)
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])

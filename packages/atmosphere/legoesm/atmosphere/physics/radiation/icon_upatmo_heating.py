@@ -30,25 +30,23 @@ the two flux functions have no branch on state and are the same in both forms.
 * ``limiter_rel_width`` 0.01, Schumann-Runge: ``MAX(1e-10, cos_zenith)`` is C1 within 1 % of 1e-10 and at most 0.25 % larger.
 * ``cos_zenith_width`` 1e-3, both solar routines, without a mask ``sunlit``: the tendency rises from 0 over 0 < cos_zenith <
   1e-3 (the last 0.06 degrees above the horizon, 0.1 % of the sunlit half of the Earth), where ICON has the full value at once.
-  Up to 100 % of a column's heating at the horizon, never above ICON, exactly 0 in the dark.  A given mask is taken as it is, as
-  ICON takes its list: a caller who wants a derivative through sunrise passes none.
+  The factor is between 0 and 1: up to 100 % of a column's heating is missing at the horizon, and the dark is exactly 0.  A given
+  mask is taken as it is, as ICON takes its list: a caller who wants a derivative through sunrise passes none.
 * ``continuum_expm1`` True, Schumann-Runge: not a branch.  ICON's continuum term ``(exp + exp - exp) / n2`` is a difference of
   nearly equal numbers at small slant columns ``n2`` and 0/0 at 0.  The default writes the same function without the
   cancellation, with a finite value and derivative at 0.  In float64 the two agree to 8e-13 of a
   column's largest heating from 1.6e12 per cm2 on; at 0.1 per cm2 ICON's sum of continuum and bands has the wrong sign.
-  In float32 ICON's form is off by up to 0.35 % at 1.6e12 per cm2 (measured on the bank, RULES.md) and meaningless far below.
+  In float32 ICON's form is off by up to 0.35 % in the banked columns of realistic gases (at 1.7e12 per cm2, RULES.md) and
+  meaningless far below.
 
 The per-column table is ``tests/atmosphere/icon_upatmo_heating_smooth_gaps.json``.
 
 Accuracy of the default against 100-digit arithmetic, at the points of ``test_icon_upatmo_heating_smooth.py`` (O2 columns from 0
-to 1e22 per cm2, the ends and the middle of every band): values within 5e-16 (float64) and 4e-7 (float32) relative.
-Single precision has less range.  Extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a column with
-cos_zenith = 1e-300 counts as dark), a slant column above 3.4e38 per cm2 gives 0.
-
-The derivative with respect to cos_zenith through the slant O2 column is 0 where ``column_o2 / mu0**2``, the size of the slant
-column's own slope (``mu0``: cos_zenith with its floor), is above 1e-6 of the largest number of the dtype: 3.4e32 in float32 (the
-sun within 4e-6 of the horizon at 100 Pa, 1e-4 at the surface), never in practice in float64.  Without this an overflow turns
-forward-mode derivatives into NaN.  The value of the heating and the other derivatives are not touched.
+to 2e24 per cm2, slant columns to 2e28, the ends and the middle of the bands): values within 5e-16 (float64) and 4e-7 (float32)
+relative.  Single precision has less range: extreme-UV values of at most 1.1e-23 K/s become 0, inputs below the range are 0 (a
+column with cos_zenith = 1e-300 counts as dark).  The slant O2 column is computed in units of 2**60 per cm2, which rounds nothing.
+Per cm2, float32 cannot hold derivatives with respect to it above about 1e26 per cm2 (reverse mode gives 0), nor its own
+derivative with respect to cos_zenith next to the horizon.
 
 Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
 by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
@@ -132,14 +130,14 @@ _MU0_MIN = 1.0e-10                                     # [-] floor of cos(zenith
 _P_EFF_HIGH, _P_EFF_LOW = 1.0, 1.0e-2                  # [Pa] the efficiency changes its form here, strict ``>`` (:181)
 _EFF_HIGH, _EFF_LOW = 0.7938, 0.8320                   # [-] above 1 Pa, and at 1e-2 Pa and below
 _EFF_CHEBYSHEV = (0.75349, 0.0036, 0.059468, -0.022795)          # [-] cho2, in log10(p / Pa) + 1 (:83)
-_SRC1_COEF, _SRC1_SIGMA = 2.716e6, 1.0e-17             # continuum, first term; cross sections in cm2 (:215-219)
-_SRC2_COEF = 5.902e23
+_N2_UNIT = 2.0**60                                     # [1/cm2] unit of slant columns (not ICON): a power of 2 rounds nothing
+_SRC1_COEF, _SRC1_SIGMA = 2.716e6, 1.0e-17 * _N2_UNIT  # continuum, first term; ICON's cross sections are in cm2 (:215-219)
+_SRC2_COEF = 5.902e23 / _N2_UNIT
 _SRC2_WEIGHT = 0.43883429
-_SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
-_SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
-_SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
+_SRC2_SIGMAS = tuple(s * _N2_UNIT for s in (2.9e-19, 1.7e-18, 1.15e-17))
+_SRB_N2 = 1.0e18 / _N2_UNIT                            # above this slant column the bands are attenuated (:223)
+_SRB_LINEAR, _SRB_SQRT = 1.113e-24 * _N2_UNIT, 5.712e-15 * math.sqrt(_N2_UNIT)
 _SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
-_SLOPE_RANGE = 1.0e-6                                  # [-] share of the largest number d n2 / d mu0 may have (not ICON)
 _PHI_SERIES = 3.0e-3                                   # [-] below it (1 - exp(-x)) / x is its series (not ICON)
 # solar-activity factors f_svar(1:4) on the three parts of the continuum and on the bands (:150-164)
 _SRBC_ACTIVITY = {
@@ -230,8 +228,10 @@ def validate_config(cfg: IconUpatmoHeatingConfig) -> None:
         raise ValueError(f"IconUpatmoHeatingConfig.solar_cycle must be one of {_CYCLES}, got {cfg.solar_cycle!r}")
     for k in WIDTH_FIELDS:
         validate_smoothing_width(f"IconUpatmoHeatingConfig.{k}", getattr(cfg, k))
-    if cfg.limiter_rel_width >= 2.0:     # a wider band contains the |a| cusp at a = 0
-        raise ValueError(f"IconUpatmoHeatingConfig.limiter_rel_width must be < 2, got {cfg.limiter_rel_width!r}")
+    for k, limit in (("comparison_rel_width", 1.0),      # a step ends at x0 (1 + width) / (1 - width)
+                     ("limiter_rel_width", 2.0)):        # a wider band contains the |a| cusp at a = 0
+        if getattr(cfg, k) >= limit:
+            raise ValueError(f"IconUpatmoHeatingConfig.{k} must be < {limit:g}, got {getattr(cfg, k)!r}")
 
 
 def _switches(cfg):
@@ -276,15 +276,12 @@ def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *
     efficiency = if_(sw.cgt(pressure > _P_EFF_HIGH, pressure, _P_EFF_HIGH), _EFF_HIGH, if_(
         sw.cgt(pressure > _P_EFF_LOW, pressure, _P_EFF_LOW), c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))     # :181-188
     mu0 = max_rel(cos_zenith, _MU0_MIN, width) if width else fmax_gf10(cos_zenith, _MU0_MIN)
-    inv_mu0 = (1.0 / mu0)[..., None]
-    slope = column_o2 * inv_mu0 * inv_mu0                        # size of d n2 / d mu0; if it overflows, derivatives are NaN
-    inv_mu0 = jnp.where(slope < _SLOPE_RANGE * jnp.finfo(slope.dtype).max, inv_mu0, jax.lax.stop_gradient(inv_mu0))
-    n2 = column_o2 * inv_mu0                                                               # slant column, :174, :191
+    n2 = column_o2 / _N2_UNIT * (1.0 / mu0)[..., None]                                      # slant column, :174, :191
     s1, s2, s3 = _SRC2_SIGMAS
     src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :215-220
     if config.continuum_expm1:                 # the three weights add up to 0: the same sum without the cancellation
         src2 = (_SRC2_COEF * _SRC2_WEIGHT * f2 * s3 * _phi(s3 * n2) - _SRC2_COEF * f3 * s1 * _phi(s1 * n2)
-                - _SRC2_COEF * (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))    # factors first: s dphi underflows in float32
+                - _SRC2_COEF * (_SRC2_WEIGHT * f2 - f3) * s2 * _phi(s2 * n2))
     else:
         src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
                              - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2

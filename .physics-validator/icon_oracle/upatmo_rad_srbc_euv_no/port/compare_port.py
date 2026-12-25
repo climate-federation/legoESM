@@ -104,7 +104,7 @@ def no_xla():
         return lambda x: np.asarray(np.frompyfunc(f, 1, 1)(x), np.float64)
     switches = iu.fmax_gf10.__globals__
     keep, keep_jnp = dict(vars(iu)), switches["jnp"]
-    vars(iu).update(jnp=np, jax=types.SimpleNamespace(lax=types.SimpleNamespace(scan=_loop, stop_gradient=lambda x: x)), _exp=libm(math.exp),
+    vars(iu).update(jnp=np, jax=types.SimpleNamespace(lax=types.SimpleNamespace(scan=_loop)), _exp=libm(math.exp),
                     _log10=libm(math.log10), _sin=libm(math.sin))
     switches["jnp"] = np
     try:
