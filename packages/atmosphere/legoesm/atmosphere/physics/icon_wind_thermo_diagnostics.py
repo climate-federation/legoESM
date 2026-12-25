@@ -555,12 +555,15 @@ def icon_lapse_rate(temp, pres, z_mc, p_upper: float, p_lower: float, config: Ic
     z_above, z_below = z_mc[..., :-3], z_mc[..., 1:-2]
     t_above, t_below = temp[..., :-3], temp[..., 1:-2]
     log_above, log_below = _log(p_above), _log(p_below)
+    band, width = p_below - p_above, config.comparison_rel_width
+    if width > 0:                                          # the layer above is continued downwards by at most its own thickness
+        band = jnp.minimum(band, jnp.concatenate([band[..., :1], band[..., :-1]], axis=-1) / width)
 
     def at(p):
         """Height and temperature at a pressure, and whether it was found."""
         limit = pres[..., -3:-2]
         p = _min(sw, fmin_gf10(p, limit), limit, p, limit)
-        layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, p_below - p_above)
+        layer = sw.gt("comparison_rel_width", (p_above < p) & (p <= p_below), p - p_above, band)
         if sw.diff:                                        # the same; in float32 a thin layer loses its digits in the difference of two logarithms
             inside = jnp.where(p > p_above, (p - p_above) / p_above, 0.0)                # layers below p have the weight 0
             z = z_above + (z_below - z_above) * (jnp.log1p(inside) / jnp.log1p((p_below - p_above) / p_above))

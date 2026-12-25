@@ -314,7 +314,7 @@ this width field alone.
 | sunshine, ratio once `dursun_m` > 0 (:5370) | old or new ratio | step over 1 % of the time step, between ratios already cut to 0..100 | comparison | 55 / 15 points; random 39 |
 | sunshine, ratio cut to 0..100 (:5373) | corners | C1, exact at 0 and 100; the old ratio, a result of this function, is cut exactly (vote V7: a smooth cut shrank a stored 0.5 % to 0.375, 0.229, ... call after call) | limiter | 0.15 / 0.063 points |
 | sunshine, (water / sine)**0.4 at 0 (:5354) | infinite slope | fades below 1e-9 of the air mass | presence | 0.097 / 0.038 s |
-| lapse rate, layer that holds the pressure (:5685, :5699) | corner of the interpolation | mean over 1 % of the layer | comparison | 3.6e-6 / 2.3e-6 K/m |
+| lapse rate, layer that holds the pressure (:5685, :5699) | corner of the interpolation | mean over 1 % of the layer, at most over the thickness of the layer above (only for layers more than 100 times thinner than the next) | comparison | 3.6e-6 / 2.3e-6 K/m |
 | lapse rate, pressure above the model top | 0 | fades to 0 over the first 1 % of the top layer | comparison | in `thresholds`: 6.5e-3 K/m one ulp from the top level |
 | lapse rate, limit at the third-lowest level (:5662, :5663) | corner | C1 | limiter | 6.3e-6 / 2.8e-6 K/m; random 1.4e-5 |
 | lapse rate, two heights apart by 1e-6 m (:5717) | 0 or the gradient | step over 1 % of the thickness of the layer above the third-lowest level | comparison | 5.3e-3 / 1.8e-3 K/m |
@@ -346,7 +346,7 @@ What it breaks or changes besides:
 Not smooth, and exact:
 - Whether there is an inversion: -99.99 is a flag (vote C4). Both heights jump where the last candidate disappears.
 - Tests on heights (`w_ctmax` below 10 km, helicity and shear layers, wind shear heights, `k950`, the limits of 100 m and 3000 m of the inversion search), on the sun's position (`cosmu0` > 1e-9, sine > 1e-4, twilight), `ktype` and level numbers: not model state.
-- The cut of the stored relative sunshine to 0..100 (vote V7), and `depth > 1e-30 m` in the LPI, a guard against 0/0: the depth is there times a weight that vanishes with it.
+- The cut of the stored relative sunshine to 0..100 (vote V7), the limit of the band of the lapse rate by the layer above (no model grid reaches it), and `depth > 1e-30 m` in the LPI, a guard against 0/0: the depth is there times a weight that vanishes with it.
 - `MAX(ice, 0)`, `MAX(snow, 0)` in the LPI: at 0 the root that follows has slope 0, the product is C1. `MAX(graupel, 0)` without liquid on it: the ramp is 0 up to 2e-4.
 - A cover, a duration and the grid-scale condensate are not negative; at 0 the derivative is the one towards positive values.
 - A maximum by magnitude (`uh_max`, `vorw_ctmax`) has no derivative at the one point where the new and the stored value are both 0. The one returned follows the new value (vote C20).
@@ -468,6 +468,26 @@ Main was merged into the branch a first time at `2ce4aa0bdd` (the coordinator's 
 Main ee43584a76 was merged at `fdc1849592` (coordinator's permission of 2026-12-25 00:31, no conflict, no file of this scheme touched). Reason: `test_no_canonical_formula_reimpl[exner_potential_temperature]` was red on the branch
 for `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`, two files this branch does not touch. It was red on the main merged in stage B too (c3732e4065, job 11947481), and 02d0f971c6 has
 repaired them on main since. All rule checks are green now.
+
+## Evidence (stage D)
+
+The runs on the final head are in the table "What was measured" of the pull request, with their job numbers. Before it:
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11948812, 11948813, 11948814, 11948967, 11948968 | e232038992 (end of stage C) | hard-form tests; smooth tests; ten rule-check files; port against the bank; planted changes | `84 passed`; `101 passed`; `15762 passed, 4 skipped`; `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []` |
+| 11949005 | e232038992 | 39 planted changes of the smooth form, against the gap table (`mutD.py` in the log directory) | `38 of 39 noticed; survived ['any_is_max']`: hence the closed form 0.5 and 0.2 give 0.6 |
+| 11949124 | 00bf5b6fc6 | smooth tests before round 1 | `103 passed` |
+| 11949188 | 65674abae1 | gaps with the changes of round 1, the recorded table | 677 entries; `soundings` column 18 of `dursun_r` is gone, the others within 2e-12 |
+| 11949237, 11949238, 11949241 | 2dc4956a81 | port against the bank; planted changes; hard-form tests | `308 arrays, 308 BITWISE, 0 differ`; `54 of 54 noticed; survived []`; `84 passed` |
+| 11949239, 11949240 | 2dc4956a81 | smooth tests, in two parts | `55 passed`, `53 passed` |
+| 11949242 | 2dc4956a81 | 45 planted changes of the smooth form, against the gap table | `38 of 45 noticed`; the other seven (sums of small weights, sides of the two floors, stored sunshine ratio, thin layers) are for the closed-form tests |
+| 11949331 | 56d00a3eca | these seven, against twelve closed-form tests | `7 of 7 noticed; survived []` |
+| 11949250, 11949251, 11949274 | 2dc4956a81 | ten rule-check files; `test_no_undefined_names.py`, `test_no_bare_latent_heat.py`, `test_param_bounds_agree.py`, `test_federation_plan.py`; CI's lint selection | `15760 passed, 4 skipped`; `3435 passed, 3235 skipped`; no finding |
+| 11949252 | 2dc4956a81 | `--collect-only tests/atmosphere` | `13947/14001 tests collected (54 deselected)`, no error |
+| 11949244 to 11949248 | 2dc4956a81 | float32 against float64; search for jumps and corners | see "Search for jumps and corners" |
+
+The oracle, the bank and `icon_nwp_util_phys.py` are unchanged since stage C, so jobs 11948531, 11948534 and 11948536 stand.
 
 ## UNCOVERED
 
@@ -755,14 +775,30 @@ Round 2, commit d076fe6a33, the change since round 1. codex (job 11949220): FIX.
 | GLM NIT 1: no test reads the small weight itself in float32 | HELD, one more assertion |
 | GLM NIT 2, 3: `_first` is computed twice in the lapse rate; the replacement value is not named at the call | the first is left (an output diagnostic, clearer as it is); the second is gone with vote V8 |
 
+Round 3, commit f652cc325f, the change since round 2. codex (job 11949313): FIX. GLM (`_3`): its answer came after the next changes, see `verdicts.txt`.
+
+| finding | outcome |
+|---|---|
+| codex 1: in float32 a pressure sought that is 1e8 times smaller than that of an unused layer below gives `log1p(-1)`, NaN | HELD. Layers below the pressure sought do not enter the logarithm now, test (0.001 Pa above a layer that starts at 65536 Pa) |
+| codex 2, 3 (NIT): two sentences of this file, on the columns with w at 10 m/s and on the slope at the edge of a band | HELD, corrected |
+
+Round 4, commit 56d00a3eca. codex (job 11949342): FIX.
+
+| finding | outcome |
+|---|---|
+| codex 1: in the 1 % of a layer where the lapse rate takes the layer above in part, a layer above that is 0.008 Pa thin is continued 6000 times its thickness downwards: 6140 K, -1.57 K/m instead of -0.0082 K/m | HELD in principle, no model grid has it (it needs a layer more than 100 times thinner than the next). The band is at most the thickness of the layer above now; for every other grid nothing changes. Test |
+| codex 2: a pressure of 1e-35 Pa overflows float32 | not changed: no atmosphere has it (the limit is 3e-34 Pa) |
+
+The remaining rounds are in `verdicts.txt` and in the pull request.
+
 ## OPEN FOR COORDINATOR
 
-- Nothing open. For the pull request: stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; that was the first merge of main, see "Evidence (stage B)".)
+- Nothing open. Named in the pull request: stage C changed one existing function by two optional arguments (`inversion_level_weights(..., inversion_only=False, exact_heights=False)`, votes C5 and C27). (Stage A asked for `icon_cape_parcel.py` on the branch; that was the first merge of main, see "Evidence (stage B)".)
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done. Stage D is under way: round 1 (codex FIX, GLM FIX) and round 2 (codex FIX) are answered in the code, see "Review record (stage D)". Nothing is wired
-into a model.
+Branch `feat/icon2-nwp_opt_diag_wind_thermo` (pushed). Stages A, B and C are done. Stage D is done: rounds 1 to 4 changed the smooth default (see "Review record (stage D)"), the hard form is the one of stage B.
+Nothing is wired into a model.
 
 What there is
 - `packages/atmosphere/legoesm/atmosphere/physics/icon_wind_thermo_diagnostics.py`: fifteen functions, five widths, `ICON_WIND_THERMO_DIAG_HARD_LIMIT`, `__physics_contract__`, `__param_spec__` (nothing trainable), registered in
@@ -778,5 +814,4 @@ What there is
 
 A change of a smooth form or of a width needs a new table: `python .physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/port/smooth_gaps.py $B --write <json>` under `$F`, then copy it next to the test.
 
-Next: read the results of the jobs on 2dc4956a81 (`*D3*`, `scanD4_*`, `mutD3*`) and GLM's answer to `nwp_opt_diag_wind_thermo_reviewD_2`, complete the vote table V5 to V9 and the review record, run the rule checks, the tests without
-AVX-512, `--collect-only` and `test_no_undefined_names.py` on the head, then one more round of both reviewers and the pull request.
+Next: stage E (independent audit). The reviewers' final answers, the head they saw and the pull request are in `verdicts.txt` in the log directory.
