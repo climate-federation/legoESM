@@ -44,9 +44,11 @@ CONTAINS
   END FUNCTION text
 
   SUBROUTINE oracle_constants(c) BIND(C, name="oracle_constants")
-    REAL(c_double), INTENT(OUT) :: c(12)
-    IF (init_satpres_coeffs(1) /= 0) ERROR STOP 'init_satpres_coeffs'
-    c = (/ tmelt, grav, cpd, rd, vtmpc1, dtdz_standardatm, rdv, o_m_rdv, pi, c1es, c3les, c4les /)
+    REAL(c_double), INTENT(OUT) :: c(14)
+    IF (init_satpres_coeffs(2) /= 0) ERROR STOP 'init_satpres_coeffs'      ! IFS coefficients
+    c(13:14) = (/ c3les, c4les /)
+    IF (init_satpres_coeffs(1) /= 0) ERROR STOP 'init_satpres_coeffs'      ! DWD coefficients (namelist default)
+    c(1:12) = (/ tmelt, grav, cpd, rd, vtmpc1, dtdz_standardatm, rdv, o_m_rdv, pi, c1es, c3les, c4les /)
   END SUBROUTINE oracle_constants
 
   ! Forget every binding; one block of ncol columns, nlev levels; cell-centre latitudes [rad].
@@ -112,6 +114,8 @@ CONTAINS
     CASE ("lflux_avg");         lflux_avg = l
     CASE ("islope_rad");        islope_rad(1) = k
     CASE ("itype_hzerocl");     itype_hzerocl = k
+    CASE ("itype_satpres_coeffs")              ! ICON calls this once at start-up (mo_atmo_nonhydrostatic.f90:331)
+      IF (init_satpres_coeffs(k) /= 0 .OR. k < 1 .OR. k > 2) ERROR STOP 'init_satpres_coeffs'
     CASE ("lenabled_ccov");     atm_phy_nwp_config(1)%lenabled(itccov) = l
     CASE ("lenabled_conv");     atm_phy_nwp_config(1)%lenabled(itconv) = l
     CASE ("inwp_convection");   atm_phy_nwp_config(1)%inwp_convection = k

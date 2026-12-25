@@ -85,13 +85,13 @@ cat "$OUT/fix_oracle.log"
 $R fixtures "$OUT/build_oracle/liboracle.so" "$OUT/fix_again" > "$OUT/fix_again.log" 2>&1 || fail "second run"
 for n in r8 cov again; do $R compare "$OUT/fix_oracle" "$OUT/fix_$n" 2>&1 | tee "$OUT/compare_$n.log" || fail "oracle vs $n"; done
 $R selftest "$OUT/build_oracle/liboracle.so" "$OUT/fix_oracle" 2>&1 | tee "$OUT/selftest.log" || fail "selftest"
-$R census "$OUT/fix_oracle" 2>&1 | tee "$OUT/census.txt" || fail "census"
 $R coverage "$OUT"/diagnosis_icon_x.f90.gcov "$OUT"/diagnosis_overlap1_x.f90.gcov "$OUT/extract/linemap.json" 2>&1 | tee "$OUT/coverage.txt" || fail "coverage"
 for f in diagnosis_icon_x diagnosis_overlap1_x; do
   objdump -dl --no-show-raw-insn "$OUT/build_oracle/obj/$f.o" > "$OUT/$f.objdump.txt" || fail "objdump $f"
 done
 $R minmax "$OUT/diagnosis_icon_x.objdump.txt" "$OUT/diagnosis_overlap1_x.objdump.txt" "$OUT/extract/linemap.json" > "$OUT/minmax_sites.txt" || fail "minmax listing"
 tail -1 "$OUT/minmax_sites.txt"
+$R census "$OUT/fix_oracle" "$OUT/minmax_sites.txt" 2>&1 | tee "$OUT/census.txt" || fail "census"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"
   for d in fortran-support iconmath; do echo "$d $(git -C "$EXT/$d" rev-parse HEAD)"; done

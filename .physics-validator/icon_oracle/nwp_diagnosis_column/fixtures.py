@@ -15,7 +15,7 @@ CONFIG = {  # every configuration variable the routines read, ICON namelist defa
     "lcalib_clcov": 1, "max_calibfac_clcl": 4.0, "decorr_pole": 2000.0, "decorr_equator": 2000.0,
     "itune_gust_diag": 1, "tune_gustlim_fac": 0.0, "tune_gust_factor": 8.0, "tune_gustsso_lim": 100.0,
     "ff10m_interval": 600.0, "gstke_interval": 3600.0, "ldiagnose_tke": 0, "lflux_avg": 1, "islope_rad": 0,
-    "itype_hzerocl": 1, "lenabled_ccov": 1, "lenabled_conv": 1, "inwp_convection": 1, "inwp_sso": 1, "is_les_phy": 0,
+    "itype_hzerocl": 1, "itype_satpres_coeffs": 1, "lenabled_ccov": 1, "lenabled_conv": 1, "inwp_convection": 1, "inwp_sso": 1, "is_les_phy": 0,
     "lcalc_extra_avg": 0, "out_freez_rain_prec": 0, "out_hpbl": 0, "out_ke_hail_s": 0, "out_kef_hail_max_s": 0,
     "out_tot_pr_max": 0, "prev_v10mavg_reset": 0.0, "prev_gstkeavg_reset": 0.0}
 NLEV, TOP, EXPO, NCOL = 40, 30000.0, 1.8, 24
@@ -261,6 +261,7 @@ def output_edges(c):
     add(T=np.full(L, 272.0)), add(T=np.full(L, 272.0), h=2500.0), add(T=np.full(L, tm - 1e-3), h=1.0)      # no level above
     add(T=[250, 255, 262, 274, 271, 275, 276, 270, 272, 274, 276, 277])                # three crossings: the uppermost counts
     add(T=[tm, 260, 262, 264, 268, 270, 272, 274, 275, 276, 277, 278])                # warm start level is not a crossing
+    add(T=[tm, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284])                # start level exactly at tmelt: T(k-1) < tmelt is false
     # dry convection
     base = 290.0
     par = np.empty(L)
@@ -274,6 +275,12 @@ def output_edges(c):
     tie = nz(7, 0.0)
     tie[7] = par[7]                                              # buoyancy exactly 0 stops the parcel
     add(T=col_T(), tv=tie), add(T=col_T(), tv=nz(5, 0.0), qv=0.012), add(T=col_T(), tv=nz(0, 0.0), qv=0.02)
+    def qsat(c3, c4, x, pp):                                     # Tetens curve with ICON's two coefficient sets, to place one input
+        e = c["c1es"] * math.exp(c3 * (x - tm) / (x - c4))
+        return c["rdv"] * e / (pp - c["o_m_rdv"] * e)
+    p7 = 1.0e5 * 0.5 * (math.exp(-zi[7] / 8000.0) + math.exp(-zi[8] / 8000.0))
+    q7 = 0.5 * (qsat(c["c3les"], c["c4les"], par[7], p7) + qsat(c["c3les_ifs"], c["c4les_ifs"], par[7], p7))
+    add(T=col_T(), tv=nz(4, 0.0), qv=q7)                         # humidity between the two saturation curves at level index 7
     add(T=col_T(), tv=nz(4, 0.0), locum=1, bas=9, top=5)         # convective base 400 m caps the dry top
     add(T=col_T(), tv=nz(9, 0.0), locum=1, bas=5, top=3)         # convective base above the dry top
     add(T=col_T(), tv=nz(11, 9.0)), add(T=col_T(), tv=nz(11, 9.0), h=-20.0), add(T=col_T(), tv=nz(11, 9.0), h=700.0)
@@ -321,11 +328,12 @@ def gust_edges():
         rows.append(dict(mask=0.8, ktop=kt, u=6.0, v=-8.0, fr=0.4, lim=25.0))
     rows += [dict(mask=0.0, ktop=10, u=0.0, v=0.0, fr=0.0, lim=5.0), dict(mask=1.0, ktop=10, u=60.0, v=30.0, fr=0.0, lim=90.0),
              dict(mask=1.0, ktop=3, u=22.0, v=0.0, fr=0.0, lim=100.0)]
+    rows += [dict(mask=1.0, ktop=10, u=w, v=0.0, fr=0.0, lim=400.0) for w in (90.0, 180.0)]    # base gust above 100 and 200 m/s
     g = lambda k: np.array([r[k] for r in rows], float)
     n, L = len(rows), 10
     rng = np.random.default_rng(5)
     u, v = g("u")[:, None] * 1.4 + rng.uniform(-3.0, 3.0, (n, L)), g("v")[:, None] * 1.4 + rng.uniform(-3.0, 3.0, (n, L))
-    u[-3], v[-3] = 0.0, 0.0
+    u[-5], v[-5] = 0.0, 0.0
     return dict(u=u, v=v, u_10m=g("u"), v_10m=g("v"), tcm=np.resize([1e-4, 2e-3, 1e-2, 5e-4], n), ktop_envel=g("ktop").astype(np.int32),
                 mask_mtnpoints_g=g("mask"), lc_frac_t=g("fr")[:, None], gust_lim=g("lim"), rng=rng)
 

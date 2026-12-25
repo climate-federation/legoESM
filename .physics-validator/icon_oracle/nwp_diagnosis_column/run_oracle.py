@@ -3,9 +3,10 @@ scripts/cluster/icon_physics/build_run_nwp_diagnosis_oracle.sbatch; RULES.md in 
 
   fixtures LIB OUT_DIR   run every case; bank inputs before and outputs after each call (OUT_DIR/<name>.npz, meta.json)
   compare DIR_A DIR_B    bitwise comparison of every array and of meta.json (exit 0 equal, 4 different, other = crash)
-  selftest LIB DIR       the comparison must see one flipped bit, and u / v swapped in the binding (exit 0 = it does)
-  census DIR             how often each arm of every MIN / MAX / IF on a real field is taken on the banked inputs (numpy re-evaluation of
-                         the switch ARGUMENTS: a census of the fixtures, not an oracle; gcov cannot see MIN / MAX at -O0)
+  selftest LIB DIR       compare must report one planted flipped bit; two components swapped in the binding must show (exit 0 = both)
+  census DIR MINMAX      how often each arm of every MIN / MAX / IF on a real field is taken on the banked inputs (numpy re-evaluation of
+                         the switch ARGUMENTS: a census of the fixtures, not an oracle; gcov cannot see MIN / MAX at -O0);
+                         every line of ICON with a compiled MIN / MAX (listing MINMAX) must have a site
   coverage GCOV... MAP   lines and branches of ICON the fixtures never reach, each with its reason (exit 1 if one has none)
   minmax OBJDUMP... MAP  operand order of every maxsd / minsd
   hashes DIR             content hash of each file for the manifest
@@ -13,12 +14,16 @@ scripts/cluster/icon_physics/build_run_nwp_diagnosis_oracle.sbatch; RULES.md in 
 Entries (oracle_wrapper.f90): six whole ICON routines, plus calc_moist_integrals with the maximum-random overlap switched on.  Array names in the
 bank are ICON's component names (extract.py FIELDS); [column, level], level 0 = model top, no block axis.  Pure outputs are prefilled with NaN.
 Verdict lines start with RESULT.  Bitwise = identical bytes."""
+import contextlib
 import ctypes as C
 import hashlib
 import importlib.util
+import io
 import json
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +40,8 @@ def _load(stem):
 
 
 EX, FX = _load("extract"), _load("fixtures")
-CONSTANTS = ("tmelt", "grav", "cpd", "rd", "vtmpc1", "dtdz_standardatm", "rdv", "o_m_rdv", "pi", "c1es", "c3les", "c4les")
+CONSTANTS = ("tmelt", "grav", "cpd", "rd", "vtmpc1", "dtdz_standardatm", "rdv", "o_m_rdv", "pi", "c1es", "c3les", "c4les",
+             "c3les_ifs", "c4les_ifs")
 NAMES = {}                       # component name -> (Fortran path, kind, pattern); names are unique over the objects
 for _path, (_kind, _pat) in EX.patterns().items():
     if _path.split("%")[1] in NAMES:
@@ -177,6 +183,9 @@ def cmd_fixtures(lib, out_dir):
     for t in (1, 2, 3):
         go(f"output_hzerocl{t}", FX.output({**s, "rng": np.random.default_rng(70)}, itype_hzerocl=t, out_hpbl=int(t != 2)))
         go(f"output_edges_hzerocl{t}", FX.output(FX.output_edges(c), itype_hzerocl=t, out_hpbl=1))
+    a = go("output_edges_satpres2", FX.output(FX.output_edges(c), out_hpbl=1, itype_satpres_coeffs=2))
+    if same(a["htop_dc"], np.load(out_dir / "output_edges_hzerocl1.npz")["out_htop_dc"]):
+        problems.append("output_edges_satpres2: the second set of saturation coefficients changes nothing")
     go("output_noconv", FX.output(FX.columns(c, 8), lenabled_conv=0))
 
     # ---- calc_filtered_gusts: start, three regular steps, interval completed on the last one, then the step after a reset
@@ -187,6 +196,8 @@ def cmd_fixtures(lib, out_dir):
     rng = np.random.default_rng(9)
     for i, (t, cfg) in enumerate((("120", {}), ("240", {}), ("480", dict(ff10m_interval=540.0, tune_gustlim_fac=0.4)),
                                   ("600", dict(ff10m_interval=660.0, prev_v10mavg_reset=480.0, inwp_sso=0)))):
+        if i == 3:                                               # ICON's reset clears the three averages (mo_nwp_phy_state.f90:3937-3966)
+            st = {k: v if k == "dyn_gust" else np.zeros(n) for k, v in st.items()}
         b = {**a, **{k: a[k] * rng.uniform(0.7, 1.3, n) for k in ("u_10m", "v_10m", "tcm")}}
         new = go(f"gusts_{i + 1}_t{t}", FX.gusts(b, st, float(t), 120.0, **cfg))
         st = {k: new[k] for k in FX.GUST_STATE}
@@ -200,10 +211,12 @@ def cmd_fixtures(lib, out_dir):
     st = {k: np.full(w0["tke"].shape if k in ("sgs_tke", "avg_edr") else w0["u"].shape + (3,) * (k[:3] == "pop"), 7.0) for k in FX.TKE_STATE}
     for i, (t, cfg) in enumerate(((0.0, {}), (60.0, {}), (120.0, {}), (180.0, dict(gstke_interval=200.0)),
                                   (240.0, dict(gstke_interval=200.0, prev_gstkeavg_reset=180.0)))):
-        if i == 4:                                               # ICON's reset clears the running fields
-            st = {k: v if k == "gs_tke" else np.zeros_like(v) for k, v in st.items()}
+        if i == 4:                                               # ICON's reset clears all five fields (mo_nwp_phy_state.f90:6426-6482)
+            st = {k: np.zeros_like(v) for k, v in st.items()}
         new = go(f"gstke_{i}_t{int(t)}", FX.gs_tke(FX.tke_winds(20 + i), st, t, 60.0, **cfg))
         st = {k: new[k] for k in FX.TKE_STATE}
+        if i == 0 and not all(same(v, np.zeros_like(v)) for v in st.values()):       # ICON's init() fills with +0; here a stub does
+            problems.append("gstke_0_t0: the starting step must leave +0 in every cell")
 
     # ---- nwp_statistics
     a = FX.stat_inputs(c, 30)
@@ -279,24 +292,31 @@ def cmd_compare(a, b, quiet=False):
 
 
 def cmd_selftest(lib, d):
-    """The comparison sees (1) one flipped bit in one array, (2) a swapped field binding, on every output that depends on it."""
+    """The comparison command must report exactly one planted flipped bit, and a swapped field binding must change what depends on it."""
     ok = []
-    z = dict(np.load(d / "stat_avg.npz"))
-    x = z["out_asodird_s"].copy()
-    x.view(np.uint64)[0] ^= 1
-    ok.append(not same(x, z["out_asodird_s"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / "planted"
+        shutil.copytree(d, bad)
+        z = dict(np.load(bad / "stat_avg.npz"))
+        z["out_asodird_s"].view(np.uint64)[0] ^= 1
+        np.savez_compressed(bad / "stat_avg.npz", **z)
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            status = cmd_compare(d, bad)
+        lines = text.getvalue().splitlines()
+        ok.append(status == 4 and lines[:-1] == ["  stat_avg.npz out_asodird_s: NOT bitwise"] and lines[-1].endswith("NOT bitwise"))
+    print(f"  one flipped bit in stat_avg out_asodird_s: compare returns {status} and names {lines[:-1]}")
     o = Oracle(lib)
     c = o.constants()
     s = FX.columns(c, 7)
     case = FX.output({**s, "rng": np.random.default_rng(70)}, itype_hzerocl=1, out_hpbl=1)
     ref = np.load(d / "output_hzerocl1.npz")
-    diff = {}
-    for label, swap in (("none", None), ("temp <-> tempv", {"temp": "tempv", "tempv": "temp"}), ("mbas_con <-> mtop_con", {"mbas_con": "mtop_con",
-                                                                                                                       "mtop_con": "mbas_con"})):
+    for swap, want in ((None, set()), ({"temp": "tempv", "tempv": "temp"}, {"htop_dc", "hzerocl"}),
+                       ({"mbas_con": "mtop_con", "mtop_con": "mbas_con"}, {"hbas_con", "htop_con"})):
         _, after = o.call(case, swap)
-        diff[label] = sorted(k[4:] for k in ref.files if k.startswith("out_") and not same(ref[k], after[k[4:]]))
-    print(f"  flipped bit seen: {ok[0]}; differing outputs without a swap: {diff['none']}; with {diff}")
-    ok += [diff["none"] == [], {"htop_dc", "hzerocl"} <= set(diff["temp <-> tempv"]), {"hbas_con", "htop_con"} <= set(diff["mbas_con <-> mtop_con"])]
+        diff = sorted(k[4:] for k in ref.files if k.startswith("out_") and not same(ref[k], after[k[4:]]))
+        ok.append(want <= set(diff) if want else diff == [])
+        print(f"  binding swapped {swap}: outputs that change {diff}")
     print(f"RESULT selftest: {sum(ok)}/{len(ok)} planted errors behave as expected")
     return 0 if all(ok) else 1
 
@@ -305,6 +325,26 @@ def cmd_selftest(lib, d):
 def _arms(x, y=0.0):
     """Counts of (x < y, x == y, x > y)."""
     return [int(np.sum(x < y)), int(np.sum(x == y)), int(np.sum(x > y))]
+
+
+def _replay_maxran(g, m, add):
+    """The CASE (1) recursion :1203-1297 of the variant build."""
+    c, top = g("clc"), 1.0 - FX.EPS
+    n, L = c.shape
+    ks, hi, mid = m["kstart_moist"] - 1, m["ih_clch"], m["ih_clcm"]
+
+    def go(clear, ks, ke, line):
+        for k in range(ks, ke):
+            add(f"overlap1 :{line} MAX(clc(k), clc(k-1)) [layer smaller, tie, layer larger]", _arms(c[:, k], c[:, k - 1]))
+            add(f"overlap1 :{line} MIN(clc(k-1), 1 - eps) [below, tie, above]", _arms(c[:, k - 1], top), need=(0, 2))
+            clear = clear * (1.0 - np.maximum(c[:, k], c[:, k - 1])) / (1.0 - np.minimum(c[:, k - 1], top))
+        return clear
+    clear = go(1.0 - c[:, ks], ks + 1, hi, 1218)
+    out = lambda x, line: add(f"overlap1 :{line} MAX(0, 1 - clear - eps) [< 0, tie, > 0]", _arms(1.0 - x - FX.EPS), need=(0, 2))
+    out(clear, 1227)
+    out(go(clear, hi, L, 1239), 1249)
+    out(go(1.0 - c[:, hi], hi + 1, mid, 1262), 1272)
+    out(go(1.0 - c[:, mid], mid + 1, L, 1286), 1295)
 
 
 def _replay_overlap(g, m, add):
@@ -316,7 +356,10 @@ def _replay_overlap(g, m, add):
     zf = 0.5 * (vct[ns:ns + L] + vct[ns + 1:ns + L + 1])
     prof = np.where((zf < 3000.0) & bool(cfg["lcalib_clcov"]), (800.0 + 0.4 * zf) * 0.0005, 1.0)
     if cfg["lcalib_clcov"]:
-        add("moist :1147 nominal height - 3000 m [below, tie, above]", _arms(zf, 3000.0), need=(0, 2))
+        k = L - 1                                                # ICON walks up from the ground and leaves at the first height that fails
+        while k >= 0 and zf[k] < 3000.0:
+            k -= 1
+        add("moist :1147 nominal height < 3000 m on the way up [yes, no: leave the loop]", [L - 1 - k, int(k >= 0)])
     tot, lay = c[:, ks].copy(), np.zeros((3, n))
     lay[0] = c[:, ks]
     for k in range(ks + 1, L):
@@ -324,7 +367,7 @@ def _replay_overlap(g, m, add):
         add("moist :1326 MAX(clc, clct) [layer smaller, tie, layer larger]", _arms(ck, tot))
         add("moist :1330 MAX(eps_clc, clc) [below, tie, above]", _arms(ck, eps))
         e, r = FX.exp(-(g("z_mc")[:, k - 1] - g("z_mc")[:, k]) / (z0 * prof[k])), c[:, k - 1] / np.maximum(eps, ck)
-        add("moist :1329 MIN(exp, ratio) [exp smaller, tie, ratio smaller]", _arms(e, r))
+        add("moist :1330 MIN(exp, ratio) [exp smaller, tie, ratio smaller]", _arms(e, r))
         al = np.minimum(e, r)
         comb = lambda x: al * np.maximum(ck, x) + (1.0 - al) * (ck + x - ck * x)
         tot = comb(tot)
@@ -339,9 +382,9 @@ def _replay_overlap(g, m, add):
     land = g("fr_land") + g("fr_lake") > 0.0
     add("moist :1364 fr_land + fr_lake > 0 [no, yes]", [int(np.sum(~land)), int(np.sum(land))])
     mod = {}
-    for cls, x, f, line in (("low", lay[2], cfg["max_calibfac_clcl"], 1365), ("middle", lay[1], 3.0, 1367)):
+    for cls, x, f, line in (("low", lay[2], cfg["max_calibfac_clcl"], 1366), ("middle", lay[1], 3.0, 1368)):
         fac = np.where(land, f, 1.5)
-        add(f"moist :{line + 1} MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps), need=(0, 2))
+        add(f"moist :{line} MAX(eps_clc, {cls} cover) [below, tie, above]", _arms(x, eps), need=(0, 2))
         pw = FX.exp((1.0 + x) / 2.0 * np.array([FX.math.log(v) for v in np.maximum(eps, x)]))
         add(f"moist :{line} MIN(factor x cover, power) of {cls} cover [factor arm, tie, power arm]", _arms(fac * x, pw), need=(0, 2))
         mod[cls] = np.minimum(fac * x, pw)
@@ -352,21 +395,23 @@ def _replay_overlap(g, m, add):
     add("moist :1371 MIN(factor, SQRT(1 / clct)) [factor, tie, root]", _arms(fac, np.sqrt(1.0 / np.maximum(0.05, tot))), need=(0, 2))
 
 
-def cmd_census(d):
+def cmd_census(d, minmax_file):
     meta = json.loads((d / "meta.json").read_text())
     c, S, need = meta.pop("constants"), {}, {}
     meta.pop("icon")
     tm = c["tmelt"]
 
-    def add(site, counts, need=None, _need=need):
-        """need: indices of the arms that must occur (default all); a tie that cannot be hit exactly is left out."""
+    def add(site, counts, need=None, why="no designed input hits the exact tie", _need=need):
+        """need: indices of the arms that must occur (default all); why: the reason for the ones left out."""
         S[site] = [a + b for a, b in zip(S.get(site, [0] * len(counts)), counts)]
-        _need[site] = need
+        _need[site] = (need, why)
 
     for name, m in meta.items():
         z = np.load(d / f"{name}.npz")
         g = lambda k: z[f"in_{k}"]
         cfg, e, t, dt = m["config"], m["entry"], m["p_sim_time"], m["dt"]
+        if e == "moist_integrals_overlap1":
+            _replay_maxran(g, m, add)
         if e == "moist_integrals" and cfg["lenabled_ccov"]:
             _replay_overlap(g, m, add)
         if e in ("calcmod", "diag_for_output"):
@@ -385,9 +430,16 @@ def cmd_census(d):
             ins = (ib > 1) & (ib < L + 1)
             tp, bt = np.clip(ib - 2, 0, L - 1), np.clip(ib - 1, 0, L - 1)
             step = cl[col, tp] - cl[col, bt]
-            add("calcmod :2111 MAX(0.001, step) [below, tie, above]", _arms(step[ins], 0.001), need=(0, 2))
+            add("calcmod :2113 MAX(0.001, step) [below, tie, above]", _arms(step[ins], 0.001), need=(0, 2))
             pb = np.where(ib == L + 1, g("pres_ifc")[:, L], np.where(ins, (cl[col, tp] - 0.5) / np.maximum(0.001, step)
                                                                     * (g("pres")[col, bt] - g("pres")[col, tp]) + g("pres")[col, tp], 0.0))
+            run = np.zeros(n)
+            for k in range(L):
+                add("calcmod :2122 MAX(cover so far, clc) [layer smaller, tie, layer larger]", _arms(cl[:, k], run))
+                run = np.maximum(run, cl[:, k])
+            arc = pb[(pb >= 2.0e4) & (pb < 6.0e4)]
+            add("calcmod :2151 MAX(0, COS(angle)) [< 0, tie, > 0]", _arms(np.cos(0.5 * np.pi / -4.0e4 * (arc - 6.0e4))),
+                need=(2,), why="the angle lies in (0, pi / 2] and COS of the double pi / 2 is 6e-17 > 0")
             add("calcmod :2147 base pressure - 200 hPa [below, tie, above]", _arms(pb, 2.0e4))
             add("calcmod :2149 base pressure - 600 hPa [below, tie, above]", _arms(pb, 6.0e4))
         if e == "diag_for_output":
@@ -403,7 +455,8 @@ def cmd_census(d):
                 for k in range(L - 2, (m["ih_clch"] + m["ih_clcm"]) // 2 - 2, -1):
                     T = np.where(lab, T - c["grav"] / c["cpd"] * (g("z_mc")[:, k] - g("z_mc")[:, k + 1]), T)
                     buoy = T * (1.0 + c["vtmpc1"] * q) - g("tempv")[:, k]
-                    pv = c["c1es"] * FX.exp(c["c3les"] * (T - tm) / (T - c["c4les"]))
+                    ifs = "_ifs" * (cfg["itype_satpres_coeffs"] == 2)
+                    pv = c["c1es"] * FX.exp(c["c3les" + ifs] * (T - tm) / (T - c["c4les" + ifs]))
                     cond = q - c["rdv"] * pv / (g("pres")[:, k] - c["o_m_rdv"] * pv)
                     add("output :1634 zbuoy in a rising parcel [< 0, == 0, > 0]", _arms(buoy[lab]))
                     add("output :1634 zcond in a buoyant parcel [< 0, == 0, > 0]", _arms(cond[lab & (buoy > 0)]), need=(0, 2))
@@ -411,19 +464,21 @@ def cmd_census(d):
                     top, lab = np.where(go, g("z_ifc")[:, k], top), go
                 got, hb, zs = top > -999.0, z["out_hbas_con"], g("z_ifc")[:, L]
                 add("output :1645 dry-convective top found [no, yes]", [int(np.sum(~got)), int(np.sum(got))])
-                add("output :1646 MIN(top, surface + 3000 m) [top, tie, cap]", _arms(top[got], (zs + 3000.0)[got]), need=(0, 2))
+                add("output :1647 MIN(top, surface + 3000 m) [top, tie, cap]", _arms(top[got], (zs + 3000.0)[got]), need=(0, 2))
                 add("output :1648 hbas_con /= -500 where a dry top was found [undefined, defined]", [int(np.sum(got & (hb == -500.0))), int(np.sum(got & (hb != -500.0)))])
-                add("output :1649 MIN(dry top, convective base) [dry top, tie, base]", _arms(np.minimum(top, zs + 3000.0)[got & (hb != -500.0)], hb[got & (hb != -500.0)]), need=(0, 2))
+                add("output :1650 MIN(dry top, convective base) [dry top, tie, base]", _arms(np.minimum(top, zs + 3000.0)[got & (hb != -500.0)], hb[got & (hb != -500.0)]), need=(0, 2))
                 add("output :1653 MIN(0, surface height) without dry convection [below 0, 0, above]", _arms(zs[~got]))
             T = g("temp")[:, m["kstart_moist"] - 1:]
-            x = ((T[:, :-1] < tm) & (T[:, 1:] >= tm)).sum(axis=1)
+            hits = (T[:, :-1] < tm) & (T[:, 1:] >= tm)
+            x = hits.sum(axis=1)
+            free = np.cumsum(hits, axis=1) - hits == 0           # pairs ICON still looks at: no crossing above (CYCLE at :1675)
             add("output :1677 freezing crossings in the column [0, 1, > 1]", _arms(x, 1))
-            add("output :1677 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]", _arms(T[:, 1:][T[:, :-1] < tm], tm))
-            add("output :1677 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]", _arms(T[:, :-1][T[:, 1:] >= tm], tm))
+            add("output :1677 T(k) - tmelt where T(k-1) < tmelt [< 0, tie, > 0]", _arms(T[:, 1:][free & (T[:, :-1] < tm)], tm))
+            add("output :1677 T(k-1) - tmelt where T(k) >= tmelt [< 0, tie, > 0]", _arms(T[:, :-1][free & (T[:, 1:] >= tm)], tm))
             add(f"output :1686 itype_hzerocl = {cfg['itype_hzerocl']}: column without a crossing [no, yes]", [int(np.sum(x > 0)), int(np.sum(x == 0))])
             if cfg["itype_hzerocl"] == 3:
                 ext = g("z_mc")[:, -1] + (tm - g("temp")[:, -1]) / c["dtdz_standardatm"]
-                add("output :1699 MAX(0, extrapolated height) [< 0, tie, > 0]", _arms(ext[x == 0]), need=(0, 2))
+                add("output :1700 MAX(0, extrapolated height) [< 0, tie, > 0]", _arms(ext[x == 0]), need=(0, 2))
             if cfg["out_hpbl"]:
                 w2, th, zm = g("u") ** 2 + g("v") ** 2, g("theta_v"), g("z_mc")
                 k0 = m["kstart_moist"] - 1
@@ -435,6 +490,13 @@ def cmd_census(d):
                 cr = ((ri[:, :-1] > 0.28) & (ri[:, 1:] <= 0.28)).sum(axis=1)
                 add("output :1779 crossings of 0.28 in the column [0, 1, > 1]", _arms(cr, 1))
                 add("output :1783 Ri at the start level <= 0.28 [no, yes]", [int(np.sum(ri[:, 0] > 0.28)), int(np.sum(ri[:, 0] <= 0.28))])
+        if e == "filtered_gusts" or (e == "statistics" and cfg["itune_gust_diag"] == 4):
+            add("gusts :977 MAX(1e-6, time since the reset) [below, tie, above]", _arms(np.array([t - cfg["prev_v10mavg_reset"]]), 1e-6), need=(0, 2))
+        if e == "gs_tke" or (e == "statistics" and cfg["ldiagnose_tke"]):
+            add("gs_tke :3151 MAX(1e-6, time since the reset) [below, tie, above]", _arms(np.array([t - cfg["prev_gstkeavg_reset"]]), 1e-6), need=(0, 2))
+        if e == "statistics":
+            for line in (167, 170):
+                add(f"stat :{line} MAX(1e-6, p_sim_time) [below, tie, above]", _arms(np.array([t]), 1e-6))
         if e == "filtered_gusts" and t > 1e-6:
             mask = g("mask_mtnpoints_g")
             add("gusts :1029 mask - 0.25 [< 0, tie, > 0]", _arms(mask, 0.25))
@@ -445,15 +507,27 @@ def cmd_census(d):
             add("gusts :980 interval completed [no, yes]", [not full, full])
             if full:
                 add("gusts :1050 tune_gustlim_fac > 0 [no, yes]", [cfg["tune_gustlim_fac"] <= 0, cfg["tune_gustlim_fac"] > 0])
+            ff = np.sqrt(z["out_u_10m_a"] ** 2 + z["out_v_10m_a"] ** 2)
+            if full:                                             # inside nwp_dyn_gust, with itune_gust_diag = 4
+                u1, v1, tcm, fr = g("u")[:, -1], g("v")[:, -1], z["out_tcm_a"], g("lc_frac_t")[:, 0]
+                add("util :88 MAX(0, envelope wind - lowest-level wind) [< 0, tie, > 0]", _arms(np.zeros(len(ff))), need=(1,),
+                    why="calc_filtered_gusts hands over the lowest-level wind twice (:1045-1047), so the difference is exactly 0")
+                add("util :125 MAX(tcm, 5e-4) [below, tie, above]", _arms(tcm, 5e-4))
+                ustar = np.sqrt(np.maximum(tcm, 5e-4) * (u1 * u1 + v1 * v1))
+                x = 0.2 * (ff - (6.0 + 6.0 * fr))
+                add("util :103 MIN(2, 0.2 (ff - offset)) [below, tie, above]", _arms(x, 2.0), need=(0, 2))
+                add("util :103 MAX(0, .) [< 0, tie, > 0]", _arms(x), need=(0, 2))
+                x = 2.0 - (ff + (cfg["tune_gust_factor"] - fr + np.clip(x, 0.0, 2.0)) * ustar) / cfg["tune_gustsso_lim"]
+                add("util :105 MIN(1, 2 - gust / limit) [below, tie, above]", _arms(x, 1.0), need=(0, 2))
+                add("util :105 MAX(0, .) [< 0, tie, > 0]", _arms(x), need=(0, 2))
             if full and cfg["tune_gustlim_fac"] > 0:
-                ff = np.sqrt(z["out_u_10m_a"] ** 2 + z["out_v_10m_a"] ** 2)
                 add("gusts :1053 MAX(0, 30 - ff) [ff > 30, tie, ff < 30]", _arms(30.0 - ff))
                 add("gusts :1053 MIN(1, (30 - ff) / 15) [below, tie, above]", _arms((30.0 - ff) / 15.0, 1.0))
         if e == "gs_tke" and t > 1e-6:
             full = t - cfg["prev_gstkeavg_reset"] + 0.5 * dt >= cfg["gstke_interval"]
             add("gs_tke :3154 interval completed [no, yes]", [not full, full])
         if e == "statistics" and t > 1e-6 and "chain" not in name:
-            add("stat :342 MAX(gust10, dyn + con) [old, tie, new]", _arms(g("dyn_gust") + g("con_gust"), g("gust10")))
+            add("stat :343 MAX(gust10, dyn + con) [old, tie, new]", _arms(g("dyn_gust") + g("con_gust"), g("gust10")))
             if cfg["out_tot_pr_max"]:
                 add("stat :369 MAX(tot_pr_max, rate) [old, tie, new]", _arms(z["out_tot_prec_rate"], g("tot_pr_max")))
             if cfg["out_kef_hail_max_s"]:
@@ -464,23 +538,32 @@ def cmd_census(d):
             if cfg["out_freez_rain_prec"]:
                 a2, a3 = tm - 0.5, np.minimum(g("t_s"), g("t_g"))
                 add("stat :400 t_2m - (tmelt - 0.5) [below, tie, above]", _arms(g("t_2m"), a2))
-                add("stat :400 MIN(t_s, t_g) [t_s, tie, t_g]", _arms(g("t_s"), g("t_g")))
-                add("stat :400 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]", _arms(a3, a2))
+                add("stat :401 MIN(t_s, t_g) [t_s, tie, t_g]", _arms(g("t_s"), g("t_g")))
+                add("stat :401 MIN(t_s, t_g) - (tmelt - 0.5) [below, tie, above]", _arms(a3, a2))
                 rest = (g("t_2m") >= a2) & (a3 >= a2)
                 both = (g("t_2m") <= tm) & (g("t_g") <= tm)
                 add("stat :401 t_2m <= tmelt and t_g <= tmelt where the first two tests fail [no, yes]", [int(np.sum(rest & ~both)), int(np.sum(rest & both))])
             if m["rad"]:
-                add("stat :632, :846 MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]", _arms(z["out_swflxsfc_a"] - z["out_asodifd_s"] + z["out_asodifu_s"]))
+                for line, sfc, dif in ((634, "swflxsfc_a", "asodifu_s"), (675, "swflxsfc_a_os", "asodifu_s_os"), (680, "swflxsfc_a_tan_os", "asodifu_s_tan_os")):
+                    if f"out_{sfc}" in z.files:
+                        line = line if cfg["lflux_avg"] else {634: 848, 675: 888, 680: 893}[line]
+                        add(f"stat :{line} MAX(0, net - diffuse down + diffuse up) [< 0, 0, > 0]", _arms(z[f"out_{sfc}"] - z["out_asodifd_s"] + z[f"out_{dif}"]))
     lim, free = (np.load(d / f"gusts_edges_{k}.npz")["out_dyn_gust"] for k in ("limit", "nolimit"))      # same inputs, limit on / off
     add("gusts :1054 MIN(gust, limit) [limit, gust]", [int(np.sum(lim < free)), int(np.sum(lim == free))])
     zero = []
     for site, counts in S.items():
-        want = need[site] if need[site] is not None else range(len(counts))
+        arms, why = need[site]
+        want = arms if arms is not None else range(len(counts))
         miss = [i for i in want if counts[i] == 0]
-        print(f"  census {site}: {[int(x) for x in counts]}" + ("" if need[site] is None else f"  (required arms {list(want)})"))
+        print(f"  census {site}: {[int(x) for x in counts]}" + ("" if arms is None else f"  (required arms {list(want)}: {why})"))
         zero += [site] if miss else []
     print(f"RESULT census {d.name}: {len(S)} sites (expected {N_SITES}); sites with a required arm never taken: {zero or 'none'}")
-    return 1 if zero or len(S) != N_SITES else 0
+    # every compiled MIN / MAX must have its site in the census: same ICON file and line
+    compiled = set(re.findall(r"^== \S+ (\S+):(\d+)$", minmax_file.read_text(), re.M))
+    counted = {(EX.UTIL if s.startswith("util") else EX.DIAG, x) for s in S for x in re.findall(r":(\d+)", s)}
+    missing = sorted(compiled - counted)
+    print(f"RESULT census against the compiled code: {len(compiled)} source lines with a MIN / MAX, without a census site: {missing or 'none'}")
+    return 1 if zero or missing or not compiled or len(S) != N_SITES else 0
 
 
 # --------------------------------------------------------------------------- coverage, min/max listing, hashes
@@ -576,5 +659,6 @@ if __name__ == "__main__":
     mode, *arg = sys.argv[1:]
     p = [Path(x) for x in arg]
     sys.exit({"fixtures": lambda: cmd_fixtures(*p), "compare": lambda: cmd_compare(*p), "selftest": lambda: cmd_selftest(*p),
-              "census": lambda: cmd_census(*p), "coverage": lambda: cmd_coverage(p[:-1], p[-1]), "minmax": lambda: cmd_minmax(p[:-1], p[-1]),
+              "census": lambda: cmd_census(*p),  # directory, MIN / MAX listing
+              "coverage": lambda: cmd_coverage(p[:-1], p[-1]), "minmax": lambda: cmd_minmax(p[:-1], p[-1]),
               "hashes": lambda: cmd_hashes(*p)}[mode]())
