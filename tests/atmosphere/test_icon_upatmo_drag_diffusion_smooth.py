@@ -5,7 +5,8 @@
   ``probe`` columns, one or two inside the band of each switch (port/smooth_gaps.py): each smooth field alone, and all of them, against
   the hard form; stored in ``icon_upatmo_drag_diffusion_smooth_gaps.json``.
 * VALUES AND DERIVATIVES: against the same formulas redone with 60 digits (``exact_*`` below) at the joins and inside every band
-  and around 55 km; ``check_grads`` in every probe column and for every function; finite in every banked column.
+  and around 55 km; ``check_grads`` in every probe column, for every function and for the composed step; finite in every banked call of a
+  single routine that has a result (float32: the ion drag above 75 km only).
 """
 import functools
 import importlib.util
@@ -79,7 +80,7 @@ def test_every_switch_has_a_recorded_gap():
 
 def test_outside_the_bands_the_default_is_icon():
     """Bit for bit; without jit, because XLA may round two programs differently."""
-    soft = {**sg.DEFAULT, "hall_expm1": False}
+    soft = sg.DEFAULT
     with jax.disable_jit():
         beside = sg.ramp_call(*(c + d for c in (70.0e3, 80.0e3) for d in (-70.0, -50.5, 50.5, 70.0)))        # just outside the two bands
         for label, kw in (("beside", beside), *((x, banked("setup_ramp", x)) for x in ("chemheat_on", "chemheat_off"))):
@@ -327,7 +328,7 @@ def above(kw, height):
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 @pytest.mark.parametrize("name", FINITE)
 def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
-    """Every call with a result; the composed step ``chain`` has no routine of its own.  float32: the ion drag above 75 km only, where ICON
+    """Every call with a result; the composed step: next test.  float32: the ion drag on the levels above 75 km only, where ICON
     uses it (F9: the Hall term overflows below 12.6 km)"""
     bank = cp.Bank(BANK)
     for label, kw, _ in bank.calls(name):
@@ -345,6 +346,44 @@ def test_values_and_vjp_are_finite_in_every_banked_column(name, dtype):
             return out, back(jax.tree.map(jnp.ones_like, out))[0]
         for x in jax.tree.leaves(jax.jit(both)(a)):
             assert x.dtype == dtype and np.isfinite(np.asarray(x)).all(), label
+
+
+def composed_step(kw, config, change):
+    """compare_port.py: run_chain as one function that JAX can follow: temperature, wind and humidity times 1 + ``change``"""
+    a = {k: jnp.asarray(v) for k, v in kw.items()}
+    t, tv, u, v, q = (a[k] * (1.0 + change[i]) for k, i in (("t", 0), ("tv", 0), ("u", 1), ("v", 2), ("tracer", 3)))
+    q, k, dt = q[:, :, 0], t.shape[1], 300.0
+    g, am, eff = up.icon_upatmo_gravity(a["gradh"]) * jnp.ones_like(t), jnp.full_like(t, up.constants.M_air_ecrad), up.icon_shortwave_efficiency(a["z"], config=config)
+    _, cp_air = up.icon_dry_air_mass_and_cp(q, 0.0 * q, 0.0 * q, a["airmass"], kstart_moist=k)
+    ion = up.icon_ion_drag(u, v, q, g, a["geopot"], cp_air, a["lat"], dt, end_level=20, config=config)
+    air = (a["pf"], a["ph"], g, am)
+    dif = up.icon_molecular_diffusion(t, tv, u, v, (q,), *air, dt, end_level=24)
+    fri = up.icon_friction_heating(t, tv, u, v, *air, cp_air, end_level=18, config=config)
+    total = up.icon_total_temperature_tendency(
+        dif.dtdt, fri, ion.dtdt, *(a[f"rad_{x}"] for x in ("srbc", "nlte", "euv", "no", "chemheat", "radsw", "radlw")), eff, a["rad_sclrlw"],
+        drag_levels=(1, 24), radiation_levels=(1, k))
+    return dict(iondrag_pvom=ion.dudt, iondrag_pvol=ion.dvdt, vdfmol_pvom=dif.dudt, vdfmol_pvol=dif.dvdt, merge_total=total,
+                exner_total=up.icon_exner_tendency(a["exner"], t, q, total, dif.tracers[0], config=config),
+                qv_update_qv=up.icon_vapour_update(q, dif.tracers[0], a["airmass"], dt, end_level=24, config=config))
+
+
+def test_gradient_of_the_composed_step():
+    """The step is the banked one (at the hard limit, to 1e-9 of the largest value); at the default check_grads for changes of temperature,
+    wind and humidity with a random pattern, and every one of the four reaches the Exner tendency"""
+    kw, out = next((kw, out) for _, kw, out in cp.Bank(BANK).calls("chain"))
+    icon = composed_step(kw, DEFAULT._replace(**cp.HARD), jnp.zeros(4))
+    size = {k: np.abs(out[k]).max() for k in icon}
+    for k, x in icon.items():
+        np.testing.assert_allclose(np.asarray(x), out[k], rtol=0.0, atol=1e-9 * size[k], err_msg=k)
+    pattern = jnp.asarray(np.random.default_rng(0).uniform(-1.0, 1.0, (4, *kw["t"].shape)))
+    shape = [pattern[0], pattern[1], pattern[2], pattern[3][:, :, None]]
+
+    def f(s):
+        return {k: x / size[k] for k, x in composed_step(kw, DEFAULT, [s[i] * p for i, p in enumerate(shape)]).items()}
+    check_grads(jax.jit(f), (jnp.zeros(4),), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-6)
+    slope = np.abs(np.asarray(jax.jacrev(lambda s: f(s)["exner_total"])(jnp.zeros(4)))).max(axis=(0, 1))
+    print(f"SLOPE composed step, Exner tendency: {slope}")
+    assert np.isfinite(slope).all() and (slope > 0.0).all()
 
 
 def test_a_dry_layer_can_gain_vapour():

@@ -64,10 +64,10 @@ ICON as it is (findings F1 to F9 of RULES.md), to be weighed by whoever wires th
   and adds K2 where the frictional part has m2/s2 (F4);
 * :func:`icon_vapour_update` DOES NOT CONSERVE WATER VAPOUR: the column changes by twice the sum of the clipped changes
   (between once and twice if it held less vapour than the floor), because ICON adds what its comment subtracts (F6);
-* in single precision the Hall term overflows below about 12.6 km and the ion drag is NaN there; above 75 km it is accurate
-  to 1e-5 of the column's largest value.  The diffusion divides (new - old) by dt, so its error is the rounding of the field
-  itself, 1e-7 to 1e-6 of it, over dt: 3e-4 of the column's largest tendency in the bank's ``vdfmol_columns``, but more, up to
-  the whole tendency, where a profile is nearly uniform or the step very short (F9).
+* in single precision the Hall term overflows below about 12.6 km (steps of 300 and 1800 s) and the ion drag is NaN there;
+  above 75 km it is accurate to 1e-5 of the column's largest value.  The diffusion divides (new - old) by dt, so its error is
+  the rounding of the field itself, 1e-7 to 4e-6 of it, over dt: 3e-4 of the column's largest tendency in the bank's
+  ``vdfmol_columns``, but more, up to the whole tendency, where a profile is nearly uniform or the step very short (F9).
 
 ICON's error return of ``vdf_mol`` for a pivot below 100 epsilon is not ported: with a positive time step, gravity,
 molar mass and temperature, and pressure increasing downward, the matrix is 1 plus a diffusion matrix and every pivot is
@@ -108,7 +108,8 @@ __physics_contract__ = {
         "u, v": "m/s", "temperature, virtual_temperature": "K", "qv, qc, qi": "kg/kg", "gases": "kg/kg of dry air",
         "pressure, pressure_half": "Pa", "gravity": "m/s^2", "geopotential": "m^2/s^2 above ground", "molar_mass": "g/mol",
         "cp": "J/(kg K)", "latitude": "rad", "height": "m", "air_mass, dry_air_mass": "kg/m^2 of the layer", "dt": "s",
-        "heating rates": "K/s", "exner": "1", "dqvdt": "1/s",
+        "tracers": "kg/kg (or any unit, then the tendency is that unit per s)", "heating rates": "K/s", "dqvdt": "1/s",
+        "exner, deep_atmosphere_factor, shortwave_efficiency, longwave_scaling": "1",
     },
     "outputs": {
         "dudt, dvdt": "m/s^2", "dtdt, icon_friction_heating, icon_total_temperature_tendency": "K/s", "tracers": "1/s",
@@ -365,7 +366,8 @@ def icon_friction_heating(temperature, virtual_temperature, u, v, pressure, pres
 def icon_dry_air_mass_and_cp(qv, qc, qi, air_mass, *, kstart_moist=None):
     """Mass of dry air [kg/m2] and heat capacity of moist air [J/(kg K)] of each layer (diag:288-338).
 
-    ``kstart_moist`` (static): number of layers from the top in which ICON ignores cloud water and ice; None = 0."""
+    ``kstart_moist`` (static): number of layers from the top in which ICON ignores cloud water and ice.  None (ICON: argument
+    absent): in no layer.  A number is moved into 1..nlev as in ICON, so 0 means the first layer."""
     nlev = qv.shape[-1]
     above = 0 if kstart_moist is None else max(1, min(kstart_moist, nlev))
     dry = 1.0 - qv
@@ -473,7 +475,8 @@ def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None
     dm = dt * dqvdt[..., levels] * mass
     if config.positive_part_rel_width:
         left, size = m + dm, jnp.abs(m) + jnp.abs(dm)
-        kept = clip_q(Switches({"positive_part_rel_width": config.positive_part_rel_width}), left, left, size)
+        # None: the form for a width of 0, which this branch excludes
+        kept = clip_q(Switches({"positive_part_rel_width": config.positive_part_rel_width}), None, left, size)
         created = left - kept                           # < 0 where ICON clips, > 0 inside the band, else 0
         new_dm = jnp.where((left <= 0.0) & (size > 0.0), -m, dm - created)
     else:

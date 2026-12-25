@@ -57,6 +57,8 @@ MUTANTS = {
     "Hall term: linear in height": ("* (x * x) * ratio", "* x * ratio", exact("55 km +1e+04 m2/s2", "55 km -1e+04 m2/s2")),
     "Hall term: exp for expm1": ("jnp.expm1(z_or_1)", "jnp.exp(z_or_1)", exact("55 km +1e+04 m2/s2", "55 km +1e+06 m2/s2")),
     "Hall term detached": ("* (x * x) * ratio", "* jax.lax.stop_gradient(x * x * ratio)", exact("55 km +1e+04 m2/s2")),
+    "viscosity detached": ("_log(1.0 / constants.T_freeze * mean(temperature))", "_log(jax.lax.stop_gradient(1.0 / constants.T_freeze * mean(temperature)))",
+                           ["test_gradient_of_the_composed_step", "test_check_grads_of_every_function[vdfmol_options-]"]),
     "another default": ("efficiency_ramp_width: float = 0.01", "efficiency_ramp_width: float = 0.02",
                         ["test_defaults_and_hard_limit", *hard("efficiency_ramp_width")]),
     "widths not checked": ('        validate_smoothing_width(f"IconUpatmoDragConfig.{name}", width)\n', "",
