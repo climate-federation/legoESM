@@ -30,7 +30,7 @@ def best_step_lag(obs, ref, max_lag=MAX_LAG) -> tuple[int, float]:
     for k in range(-max_lag, max_lag + 1):
         o, r = obs[max(k, 0):len(obs) + min(k, 0)], ref[max(-k, 0):len(ref) - max(k, 0)]
         ok = np.isfinite(o)
-        if ok.sum() < MIN_LAG_STEPS or o[ok].std() == 0:
+        if ok.sum() < MIN_LAG_STEPS or o[ok].std() == 0 or r[ok].std() == 0:
             return 0, np.nan
         c = np.corrcoef(o[ok], r[ok])[0, 1]
         if c > best[1]:
@@ -40,8 +40,6 @@ def best_step_lag(obs, ref, max_lag=MAX_LAG) -> tuple[int, float]:
 
 def site_row(args) -> dict:
     i, site, offset, store, pot = args
-    from legoesm import constants
-    from legoesm.thermo import saturation_vapor_pressure
     g, parts = zarr.open_group(store, mode="r"), ft.fp.parts_dir(store)
     v, f = {k: g[k][i] for k in ft.MET}, {k: g[k + "_flag"][i] for k in ft.MET}
     time = pd.date_range(ft.bt.TIME_START, ft.bt.TIME_END, freq="30min")
@@ -53,8 +51,7 @@ def site_row(args) -> dict:
     row["lag"], row["lag_r"] = best_step_lag(sw, era["SW_IN"])
     yearly = {y: best_step_lag(sw[time.year == y], era["SW_IN"][time.year == y]) for y in time.year.unique()}
     row["years_off"] = " ".join(f"{y}:{k:+d}" for y, (k, r) in yearly.items() if k != 0 and np.isfinite(r))
-    es = np.asarray(saturation_vapor_pressure(v["TA"] + constants.T_freeze)) / 100
-    row["vpd_above_es"] = float((v["VPD"] > es).mean())
+    row["vpd_above_es"] = float((v["VPD"] > ft.saturation_hpa(v["TA"]) * (1 + 1e-5)).mean())
     for k in ft.MET:
         m = f[k] == ft.MEASURED
         row[f"{k}_measured"] = float(m.mean())
@@ -71,8 +68,11 @@ def plot(png, store, sites):
     names = list(g["site"][:])
     time = pd.date_range(ft.bt.TIME_START, ft.bt.TIME_END, freq="30min")
     fig, ax = plt.subplots(3, len(sites), figsize=(4.4 * len(sites), 7.2), layout="constrained", sharex="col", facecolor="white")
-    for j, (s, start) in enumerate(sites):
-        i, k = names.index(s), slice(time.get_loc(pd.Timestamp(start)), time.get_loc(pd.Timestamp(start)) + 48 * 14)
+    for j, s in enumerate(sites):
+        i = names.index(s)
+        gap = (g["TA_flag"][i] != ft.MEASURED).reshape(-1, 48).mean(1)  # 14 days closest to half filled
+        d = int(np.abs(np.convolve(gap, np.ones(14) / 14, "valid") - 0.5).argmin())
+        k, start = slice(48 * d, 48 * (d + 14)), time[48 * d].date()
         for p, v in zip(ax[:, j], ("TA", "SW_IN", "VPD")):
             y, f = g[v][i, k], g[v + "_flag"][i, k]
             p.plot(time[k], np.where(f != ft.MEASURED, y, np.nan), color="#f47230", lw=2, label="filled from ERA5")
@@ -94,14 +94,12 @@ def main(argv=None):
     p.add_argument("--store", default=ft.STORE)
     p.add_argument("--csv", required=True)
     p.add_argument("--png")
-    p.add_argument("--plot-sites", default="US-Ha1:2006-07-01 DE-Tha:2008-06-01 AU-How:2010-01-10 US-SRM:2012-07-01")
+    p.add_argument("--plot-sites", default="US-Ha1 DE-Tha AU-How US-SRM")
     p.add_argument("--workers", type=int, default=16)
     a = p.parse_args(argv)
-    s = pd.read_csv(ft.SITES_CSV, index_col="site")
+    s = ft.site_table(zarr.open_group(a.store, mode="r"))
     t = zarr.open_group(ft.TOWERS, mode="r")
     row = {x: i for i, x in enumerate(t["site"][:])}
-    if list(zarr.open_group(a.store, mode="r")["site"][:]) != list(s.index):
-        raise RuntimeError("sites differ")
     jobs = ((i, x, s.utc_offset_h.iloc[i], a.store, t["SW_IN_POT"][row[x]]) for i, x in enumerate(s.index))
     with ProcessPoolExecutor(a.workers, mp_context=get_context("spawn")) as ex:
         d = pd.DataFrame(list(ex.map(site_row, jobs))).set_index("site")
@@ -114,7 +112,7 @@ def main(argv=None):
     q = d[[c for c in d if c.endswith(("_measured", "_dmean", "_min", "_max"))]].astype(float)
     print(q.describe(percentiles=[0.01, 0.5, 0.99]).T[["min", "1%", "50%", "99%", "max"]].round(2).to_string())
     if a.png:
-        plot(a.png, a.store, [x.split(":") for x in a.plot_sites.split()])
+        plot(a.png, a.store, a.plot_sites.split())
 
 
 if __name__ == "__main__":

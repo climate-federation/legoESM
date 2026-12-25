@@ -113,8 +113,9 @@ def test_correct_monthly_pooled_and_none():
     y, _ = ft.correct(era * (era + 1), era, month, "ratio")  # sums: (2 + 12) / (1 + 3); the mean ratio would be 3
     np.testing.assert_allclose(y, era * 3.5)
     dark = np.where(month == 1, 0.0, era)                      # January has no ERA5 light: pooled ratio, not 1
-    y, f = ft.correct(np.where(month == 1, 0.0, era * 2), dark, month, "ratio")
-    np.testing.assert_allclose(y, dark * 2)
+    dark[999] = 1e-9                                           # ... except one step the fit must not see
+    y, f = ft.correct(np.where(month == 1, 0.0, era * 2) + np.where(np.arange(3000) == 999, np.nan, 0), dark, month, "ratio")
+    np.testing.assert_allclose(y, dark * 2, rtol=1e-12)
     few = np.where(np.arange(3000) < ft.MIN_FIT - 1, 9.0, np.nan)
     assert ft.correct(few, era, month, "add")[1] == ft.RAW and np.array_equal(ft.correct(few, era, month, "add")[0], era)
     assert ft.correct(obs, era, month, None)[1] == ft.RAW
@@ -151,3 +152,31 @@ def test_init_creates_an_unwritten_store_in_table_order(tmp_path, monkeypatch):
     assert all((d[v + "_flag"][:2].values == ft.UNWRITTEN).all() and np.isnan(d[v][:2].values).all() for v in ft.MET)
     with pytest.raises(FileExistsError):
         ft.init(tmp_path / "t.zarr")
+    g = ft.zarr.open_group(tmp_path / "t.zarr")
+    assert len(ft.site_table(g)) == 453
+    g["utc_offset_h"][3] += 0.5
+    with pytest.raises(ValueError, match="another version"):
+        ft.site_table(g)
+
+
+def test_no_potential_radiation_is_not_an_offset():
+    t = pd.date_range("2005-01-01", periods=480, freq="30min")
+    with np.errstate(all="ignore"), pytest.raises((ValueError, IndexError)):
+        off, mis = ft.utc_offset(np.full(480, np.nan), t, 40.0, 0.0)
+        if not mis <= ft.MAX_POT_MISFIT:
+            raise ValueError
+
+
+def test_filled_vpd_stays_below_saturation(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.bt, "TIME_START", "2005-01-01 00:00")
+    monkeypatch.setattr(ft.bt, "TIME_END", "2005-01-10 23:30")
+    for k, v in era5().items():
+        np.save(tmp_path / f"{k}.npy", v[None])
+    np.save(tmp_path / "rain.npy", np.zeros((1, NH)))
+    rows = [f"0,{int(i >= 400)},9,{int(i >= 400)}" for i in range(N)]  # measured: 0 C and an impossible 9 hPa (e_s = 6.1 hPa)
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
+        z.writestr("m.csv", csv(rows, "30min", "TIMESTAMP_START,TA_F_MDS,TA_F_MDS_QC,VPD_F_MDS,VPD_F_MDS_QC").getvalue())
+    _, val, flag = ft.fill_site(("S", [("r", str(tmp_path / "a.zip"), "m.csv")], 0, 0.0, np.full(N, np.nan), str(tmp_path)))
+    np.testing.assert_allclose(val["VPD"][:400], 9)              # measured values are never altered
+    np.testing.assert_allclose(val["VPD"][400:], 6.112, atol=0.01)
+    assert (flag["VPD"][400:] == ft.CORRECTED).all()

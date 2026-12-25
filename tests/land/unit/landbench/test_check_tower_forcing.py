@@ -18,6 +18,6 @@ def test_best_step_lag_sign(late):
 
 
 def test_best_step_lag_needs_enough_data():
-    obs = np.full(5000, np.nan)
-    obs[:100] = 1.0
-    assert np.isnan(ct.best_step_lag(obs, np.arange(5000.0))[1])
+    ref = np.random.default_rng(0).normal(size=5000)
+    assert np.isnan(ct.best_step_lag(np.where(np.arange(5000) < 100, ref, np.nan), ref)[1])
+    assert np.isnan(ct.best_step_lag(ref, np.zeros(5000))[1])  # a flat reference judges nothing

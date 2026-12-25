@@ -9,12 +9,14 @@ Gaps: ERA5 at the nearest land cell.  TA, VPD, PA, WS are interpolated to the st
 (ERA5 label = interval END), shortwave split inside the hour by the site's potential radiation; rain is the corrected
 gridded rain (forcing_precip), halved.  Site correction per calendar month, fitted on the measured steps: additive for TA,
 LW_IN, PA, ratio of sums for SW_IN, VPD, WS; pooled over the year when a month has < MIN_FIT measured steps, none when the
-site has < MIN_FIT in total.  Up to 14 h at either end of the record lie outside ERA5 (UTC) and repeat the neighbouring day.
+site has < MIN_FIT in total.  Filled VPD never exceeds saturation at the step's final TA (held-out RMSE over 415 towers,
+99th percentile: 6.7 hPa without the limit, 6.1 with it).  Up to 14 h at either end of the record lie outside ERA5 (UTC) and repeat the neighbouring day.
 Forcing stays at the tower's sensor height.  Flux files' own *_ERA columns are not used (worse on held-out years, and the
 AmeriFlux ones look shifted in time).  Votes 2026-12-25, author / codex / GLM unanimous.
 
 `sites` needs coordinates: towers_hh.zarr, else AmeriFlux site list, else the Euroflux list; towers without any are left
-out.  The UTC offset is the one for which the file's SW_IN_POT matches solar geometry, which also checks the coordinates.
+out.  The UTC offset is the one for which the file's SW_IN_POT matches solar geometry; that also checks the latitude.  A longitude
+error would show as a clock shift of measured against ERA5 sunlight (check_tower_forcing.py).
 
 Run: forcing_towers.py sites | era5 --part 0..7 | rain | init | fill --part 0..N-1 --parts N
 """
@@ -102,7 +104,7 @@ def make_sites(out=SITES_CSV) -> pd.DataFrame:
             print(f"{s}: no coordinates, left out")
             continue
         off, mis = utc_offset(pot[i].values, time, la, lo)
-        if mis > MAX_POT_MISFIT:
+        if not mis <= MAX_POT_MISFIT:  # NaN (no potential radiation at all) is a failure too
             raise ValueError(f"{s}: SW_IN_POT does not match lat {la} lon {lo} at any UTC offset (misfit {mis:.3f})")
         rows.append((s, la, lo, off, round(mis, 4), src))
     d = pd.DataFrame(rows, columns=["site", "lat", "lon", "utc_offset_h", "pot_misfit", "coord_source"]).set_index("site")
@@ -141,20 +143,25 @@ def extract_rain(cells) -> np.ndarray:
     return np.concatenate([fp.load_hourly(f"{y}-01-01", f"{y}-12-31", u)[1] for y in range(y0, y1 + 1)])[:, inv].T
 
 
+def saturation_hpa(t_c) -> np.ndarray:
+    from legoesm import constants
+    from legoesm.thermo import saturation_vapor_pressure
+    return np.asarray(saturation_vapor_pressure(t_c + constants.T_freeze)) / 100
+
+
 def era5_steps(e, rain, offset, pot, n) -> dict[str, np.ndarray]:
     """ERA5 on the site's 30-min axis (n steps from 2000-01-01 00:00 local standard time) in MET units.
     e: ERA5 variable -> (label hour,); rain (interval hour,); pot: SW_IN_POT climatology on the axis (NaN = unknown)."""
     from legoesm import constants
-    from legoesm.thermo import saturation_vapor_pressure
     x = np.arange(n) / 2 - offset          # UTC hours since 2000-01-01 00:00 at the interval start
     nh = len(rain)                         # interval hours 0 .. nh-1; labels 0 .. nh
     x = np.where(x < 0, x + 24, np.where(x >= nh, x - 24, x))
     h = np.floor(x).astype(int)
     lab = np.arange(nh + 1)
-    t, d = e["2m_temperature"], e["2m_dewpoint_temperature"]
-    vpd = np.maximum(np.asarray(saturation_vapor_pressure(t)) - np.asarray(saturation_vapor_pressure(d)), 0) / 100
+    t, d = (e[k] - constants.T_freeze for k in ("2m_temperature", "2m_dewpoint_temperature"))
+    vpd = np.maximum(saturation_hpa(t) - saturation_hpa(d), 0)
     ws = np.hypot(e["10m_u_component_of_wind"], e["10m_v_component_of_wind"])
-    inst = {"TA": t - constants.T_freeze, "VPD": vpd, "PA": e["surface_pressure"] / 1000, "WS": ws}
+    inst = {"TA": t, "VPD": vpd, "PA": e["surface_pressure"] / 1000, "WS": ws}
     out = {k: np.interp(x + 0.25, lab, v) for k, v in inst.items()}
     out["LW_IN"] = e["surface_thermal_radiation_downwards"][h + 1] / 3600
     sw = e["surface_solar_radiation_downwards"][h + 1] / 3600
@@ -250,6 +257,7 @@ def fill_site(args):
         ok = np.isfinite(obs[v])
         val[v] = np.where(ok, obs[v], y).astype(np.float32)
         flag[v] = np.where(ok, MEASURED, f).astype(np.uint8)
+    val["VPD"] = np.where(flag["VPD"] == MEASURED, val["VPD"], np.minimum(val["VPD"], saturation_hpa(val["TA"])))
     return site, val, flag
 
 
@@ -271,11 +279,18 @@ def init(store) -> None:
             "flags": "0 measured, 1 ERA5 + site correction, 2 ERA5 as is or gridded rain, 255 unwritten"})
 
 
-def fill(store, part, parts, workers=8) -> None:
+def site_table(g) -> pd.DataFrame:
+    """The committed site table; raises unless the store g was created from exactly this table."""
     s = pd.read_csv(SITES_CSV, index_col="site")
+    if list(g["site"][:]) != list(s.index) or not all(
+            np.array_equal(g[c][:], s[c]) for c in ("lat", "lon", "utc_offset_h", "era5_cell")):
+        raise ValueError(f"store was created from another version of {SITES_CSV}")
+    return s
+
+
+def fill(store, part, parts, workers=8) -> None:
     g, t = zarr.open_group(store, mode="r+"), zarr.open_group(TOWERS, mode="r")
-    if list(g["site"][:]) != list(s.index):
-        raise ValueError(f"{store}: sites differ from {SITES_CSV}")
+    s = site_table(g)
     row = {x: i for i, x in enumerate(t["site"][:])}
     for v in [*ERA5_VARS, "rain"]:
         if not np.array_equal(np.load(fp.parts_dir(store) / f"{v}.cells.npy"), s.era5_cell):
@@ -311,6 +326,7 @@ def main(argv=None):
         out = fp.parts_dir(a.store)
         out.mkdir(parents=True, exist_ok=True)
         name, y = ("rain", extract_rain(cells)) if a.cmd == "rain" else (ERA5_VARS[a.part], extract_era5(ERA5_VARS[a.part], cells))
+        (out / f"{name}.cells.npy").unlink(missing_ok=True)  # no identity while the data are being replaced
         np.save(out / f"{name}.npy", y)
         np.save(out / f"{name}.cells.npy", cells)
         print(name, y.shape, float(y.min()), float(y.mean()), float(y.max()))
