@@ -85,6 +85,8 @@ _DAYS_360 = 30
 _DAYS_MID_MONTH = (31, 30, 31, 31)                    # January, April, July, October
 _DAYS_MONTH_BEFORE = (31, 31, 30, 30)                 # December, March, June, September
 _NON_LEAP_YEAR = 2023
+_CLOCK = (24, 60, 60, 1000)                           # hours, minutes, seconds, milliseconds
+_N_SEASON = 4
 _CALENDARS = ("proleptic gregorian", "365 day year", "360 day year")
 
 
@@ -104,7 +106,7 @@ class IconAerosol2DConfig(NamedTuple):
     tau_relax_so4_days: float = 5.0
     tau_relax_dust_days: float = 12.0
     # --- washout and floor ---
-    washout_scale_m2_kg: float = 0.2  # optical depth lost per kg/m^2 of rain and snow
+    washout_scale_m2_kg: float = 0.2  # fraction of the optical depth lost per kg/m^2 of rain and snow
     minfrac: float = 0.025            # smallest optical depth as a fraction of the climatology
     # --- dust ---
     atune: float = 1.0                # factor on the soil-moisture threshold of Fecan (Zender et al. 2003: 5)
@@ -175,7 +177,9 @@ def calc_aerosol_dust_correta_fecan1998(cfg: IconAerosol2DConfig, wgrav, f_clay)
 
 
 def calc_aerosol_dust_corrz0_raupach1993(plcov):
-    """Roughness correction [1] of the threshold friction velocity (Raupach 1993); NaN above a plant cover of 0.9967."""
+    """Roughness correction [1] of the threshold friction velocity (Raupach 1993).
+
+    NaN for a plant cover above ``1 - exp(-2/0.35)`` = 0.9967015; ICON's cover is at most 0.9."""
     lambda_p = _RAUPACH_LAMBDA * _log(1.0 - plcov)
     return jnp.sqrt((1.0 - 0.5 * lambda_p) * (1.0 + _RAUPACH_BETA * lambda_p))
 
@@ -253,8 +257,9 @@ def get_time_weights(date, calendar: str) -> SeasonWeights:
         raise ValueError(f"calendar must be one of {_CALENDARS}, got {calendar!r}")
     year, month, day, *clock = (int(v) for v in date)
     gregorian, days_360 = calendar == _CALENDARS[0], calendar == _CALENDARS[2]
-    if not 1 <= month <= 12 or not 1 <= day <= (
-            _DAYS_360 if days_360 else _calendar.monthrange(year if gregorian else _NON_LEAP_YEAR, month)[1]):
+    if (len(clock) != len(_CLOCK) or not all(0 <= c < n for c, n in zip(clock, _CLOCK, strict=True))
+            or not 1 <= month <= 12 or not 1 <= day <= (
+            _DAYS_360 if days_360 else _calendar.monthrange(year if gregorian else _NON_LEAP_YEAR, month)[1])):
         raise ValueError(f"no such date in the calendar {calendar!r}: {tuple(date)}")
     quarter, month_of_quarter = divmod(month, 3)      # December, March, June, September open a season
     cur = quarter % 4 + 1
@@ -333,8 +338,10 @@ def prog_aerosol_2d_anthro(cfg: IconAerosol2DConfig, aerosol, dtime, rcucov, exn
     _check(cfg, aerosol)
     if cfg.i2daero_anthro == 0:
         return aerosol
-    if cfg.i2daero_fire > 0 and any(x is None for x in (bcfire, ocfire, so2fire)):
-        raise ValueError(f"i2daero_fire = {cfg.i2daero_fire} needs bcfire, ocfire and so2fire")
+    if cfg.i2daero_fire > 0:
+        shape = (aerosol.shape[0], _N_SEASON)[:cfg.i2daero_fire]
+        if any(x is None or jnp.shape(x) != shape for x in (bcfire, ocfire, so2fire)):
+            raise ValueError(f"i2daero_fire = {cfg.i2daero_fire} needs bcfire, ocfire and so2fire of shape {shape}")
     if cfg.i2daero_fire == 2 and season is None:
         raise ValueError("i2daero_fire = 2 needs season = get_time_weights(date, calendar)")
     scalfac_clim = jnp.asarray(llsm, aerosol.dtype)   # MERGE(1, 0, llsm); a product, so a NaN climatology passes

@@ -5,6 +5,7 @@ banked in .physics-validator/icon_oracle/nwp_2d_aerosol_sources (RULES.md).
 """
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,10 +71,20 @@ def test_a_species_that_is_off_is_unchanged(species):
 @pytest.mark.parametrize("name", ["dust_random", "ssa_random", "so4_random", "scalars", "anthro_fire1", "anthro_fire2",
                                   "dust2d_random", "seas_random", "diffusion_111"])
 def test_float32_state_stays_float32(name):
-    """No constant, table or switch promotes a float32 state, although x64 is on."""
-    out = cp.port_outputs(name, _case(name, np.float32))
+    """No constant, table or switch promotes a float32 state, although x64 is on: no array on the way is float64
+    (looking at the result alone would miss it, the drivers write into a float32 array)."""
+    traced = []
+
+    def record(f):
+        def g(*a):
+            traced.append(str(jax.make_jaxpr(f)(*a)))
+            return f(*a)
+        return g
+    out = cp.port_outputs(name, _case(name, np.float32), wrap=record)
     kinds = {k: np.asarray(v).dtype for k, v in out.items() if k not in ("idx", "time_weight")}
     assert set(kinds.values()) == {np.dtype(np.float32)}, kinds
+    assert traced and "f32[" in traced[0]
+    assert not re.findall(r"\w+:f64\[\d+[^ ]*", traced[0])
 
 
 def test_a_new_date_needs_no_new_compilation():
@@ -88,14 +99,14 @@ def test_a_new_date_needs_no_new_compilation():
 
 
 A = jnp.ones((2, 5))
-ONES = [jnp.ones(2)] * 30
+ONES = [jnp.ones(2)] * 13
 DATE = (2023, 3, 1, 0, 0, 0, 0)
 
 
-def _anthro(kstart=1, kend=3, **config):
+def _anthro(kstart=1, kend=3, fire=None, **config):
     column = [jnp.ones((2, 3))] * 3
     return ia.prog_aerosol_2d_anthro(ia.IconAerosol2DConfig(**{"i2daero_anthro": 1, **config}), A, 360.0, 0.05, *column,
-                                     *ONES[:13], jnp.ones(2, dtype=bool), kstart, kend)
+                                     *ONES, jnp.ones(2, dtype=bool), kstart, kend, fire, fire, fire)
 
 
 @pytest.mark.parametrize("call, text", [
@@ -105,11 +116,17 @@ def _anthro(kstart=1, kend=3, **config):
     (lambda: ia.get_time_weights((2024, 2, 29, 0, 0, 0, 0), "365 day year"), "no such date"),
     (lambda: ia.get_time_weights((2024, 1, 31, 0, 0, 0, 0), "360 day year"), "no such date"),
     (lambda: ia.get_time_weights((2024, 13, 1, 0, 0, 0, 0), "360 day year"), "no such date"),
+    (lambda: ia.get_time_weights((2025, 3, 1, 24, 0, 0, 0), "proleptic gregorian"), "no such date"),
+    (lambda: ia.get_time_weights((2025, 3, 1, 0, 0, 0, 1000), "proleptic gregorian"), "no such date"),
+    (lambda: ia.get_time_weights((2025, 3, 1), "proleptic gregorian"), "no such date"),
     (lambda: _anthro(i2daero_anthro=2), "i2daero_anthro must be"),
     (lambda: _anthro(i2daero_dust=2), "i2daero_dust must be"),
     (lambda: _anthro(i2daero_seas=-1), "i2daero_seas must be"),
     (lambda: _anthro(i2daero_fire=3), "i2daero_fire must be"),
     (lambda: _anthro(i2daero_fire=1), "needs bcfire"),
+    (lambda: _anthro(i2daero_fire=2, fire=jnp.ones((2, 3))), "needs bcfire"),
+    (lambda: _anthro(i2daero_fire=1, fire=jnp.ones((2, 4))), "needs bcfire"),
+    (lambda: _anthro(i2daero_fire=2, fire=jnp.ones((2, 4))), "needs season"),
     (lambda: _anthro(kstart=0), "kstart <= kend"),
     (lambda: _anthro(kstart=3, kend=2), "kstart <= kend"),
     (lambda: _anthro(kend=4), "kstart <= kend"),
@@ -119,11 +136,3 @@ def _anthro(kstart=1, kend=3, **config):
 def test_unknown_settings_raise(call, text):
     with pytest.raises(ValueError, match=text):
         call()
-
-
-def test_the_fire_climatology_needs_a_season():
-    cfg = ia.IconAerosol2DConfig(i2daero_anthro=1, i2daero_fire=2)
-    clim = dict.fromkeys(("bcfire", "ocfire", "so2fire"), jnp.ones((2, 4)))
-    with pytest.raises(ValueError, match="needs season"):
-        ia.prog_aerosol_2d_anthro(cfg, A, 360.0, 0.05, *[jnp.ones((2, 3))] * 3, *ONES[:13], jnp.ones(2, dtype=bool),
-                                  1, 3, **clim)

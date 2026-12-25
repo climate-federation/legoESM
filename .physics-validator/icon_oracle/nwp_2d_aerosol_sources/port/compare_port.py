@@ -1,7 +1,7 @@
 """JAX port (atmosphere/physics/microphysics/icon_aerosol_2d.py) vs the banked compiled-ICON outputs, bitwise.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
-        python compare_port.py FIXTURE_DIR [--jit] [--mutants] [--sites] [--shipped]
+        python compare_port.py FIXTURE_DIR [--jit | --mutants | --sites] [--shipped]
 
 Default: every banked output array against the port with glibc ``exp`` / ``log`` / ``pow`` (host callbacks); one line
 per fixture file, exit status 4 unless every array has identical bytes.  A NaN counts as equal where ICON has a NaN
@@ -320,8 +320,10 @@ def shipped(bank, wrap):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
-    for flag in ("--jit", "--mutants", "--sites", "--shipped"):
-        ap.add_argument(flag, action="store_true")
+    ap.add_argument("--shipped", action="store_true")
+    one = ap.add_mutually_exclusive_group()              # the controls run the eager comparison
+    for flag in ("--jit", "--mutants", "--sites"):
+        one.add_argument(flag, action="store_true")
     a = ap.parse_args()
     if not a.shipped:
         for m in (port, nup):
