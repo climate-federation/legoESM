@@ -189,15 +189,16 @@ def test_cell_tracks(config):
 
 
 def test_hard_form_close_to_a_threshold():
-    """Inputs inside the bands of the smooth default, where only the hard form gives the closed form."""
+    """Inputs just beyond a threshold, inside the bands of the smooth default: the hard form gives the closed form, the default lies
+    between the two sides."""
     helicity = functools.partial(wt.icon_updraft_helicity_max, Z_HALF, 2.0 * ONE_HALF, -0.01 * ONE, 2000.0, 5000.0, 59.0)
     close(helicity(HARD), -60.0)
-    assert helicity() != helicity(HARD)
-    for nlev, want in ((3, 0.0), (4, -6.5e-3)):                                # 1 Pa below the top level
+    assert -60.0 < helicity() < 59.0
+    for nlev, want in ((3, 0.0), (4, -6.5e-3)):                                # 1 Pa below the top level; three levels: no search
         low = slice(-nlev, None)
         rate = functools.partial(wt.icon_lapse_rate, TEMP[low], PRES[low], Z[low], PRES[-4] + 1.0, PRES[-3])
         close(rate(HARD), want)
-        assert (rate() != rate(HARD)) == (nlev == 4)
+        assert rate() == 0.0 if nlev == 3 else want < rate() < 0.0
 
 
 def test_of_two_equal_maxima_icon_keeps_the_lower_one():

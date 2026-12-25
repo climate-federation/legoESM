@@ -352,7 +352,7 @@ result is as before, its own tests pass unchanged (job 11945369: 248 passed). `p
 
 `tests/atmosphere/test_icon_wind_thermo_diag_smooth.py`: the recorded gap of every column (each width alone, and all; `icon_gaps`); every band column moves when the width of its switch is set to 0; `check_grads` and
 a finite, non-zero derivative through every switch, different from the one without the switch; a finite gradient of every output on all 400 columns, in float32 on two cases, and jit equal to eager; the limit of bands a million times
-narrower (random columns: the hard form to 1e-9); closed forms of the blends; C1 at 0 of the largest w, slope at a cover of 0; exact height limits; the base never above the inversion. The closed-form tests of `test_icon_wind_thermo_diag_oracle.py` run on the default and on the hard form; `test_hard_form_close_to_a_threshold` holds the inputs inside a band, where only the hard form gives the closed form.
+narrower (random columns: the hard form to 1e-9); closed forms of the blends; C1 at 0 of the largest w, slope at a cover of 0; exact height limits; the base never above the inversion. The closed-form tests of `test_icon_wind_thermo_diag_oracle.py` run on the default and on the hard form; `test_hard_form_close_to_a_threshold` holds two inputs just beyond a threshold: closed form for the hard form, between the two sides for the default.
 
 ## Evidence (stage A)
 
@@ -431,6 +431,8 @@ Main was merged into the branch once, at `2ce4aa0bdd` (the coordinator's permiss
 | 11947481 | c3732e4065 (merge base, main of that time) | `test_no_formula_reimpl.py` | `1 failed, 28 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]` |
 | 11947482 | tree of `git merge-tree` of 161e9d3d68 and main 37ea1d1fd8, no conflict, not a commit | ten rule-check files, `test_no_bare_latent_heat.py` (new on main), `test_param_collector.py`, `test_param_bounds_agree.py`, the hard-form tests | `19294 passed, 3237 skipped`, no failure |
 | 11947483 | the same tree | smooth tests, both test files of `icon_nwp_util_phys` | `304 passed` |
+| 11948005 | 12ba11be7e | hard-form tests with the restored one | `84 passed` |
+| 11948004 | 12ba11be7e | two planted errors in the module, the tests of the cell tracks and of the profiles | unchanged `6 passed`; larger magnitude only if larger by 1.5: `test_cell_tracks[hard]` and the restored test fail; layer 2 Pa lower: only the restored test fails |
 
 ### Rule check that is red here
 
@@ -603,6 +605,8 @@ Reviews of the smooth form in this stage (the adversarial review of the final he
 | 3 | codex, job 11945772 | 3f26a7e34f | FIX | float32 overflow in the roots of the LPI at traces of 2e-19. Held; the roots are taken of the shares now |
 | 3 | GLM | 3f26a7e34f, three functions | SHIP | asks that the branch not taken in `positive_part_rel` be safe at 0/0: `core.smooth._unit_ramp` divides only inside the band, and finite gradients at a cover of 0 and without condensate are in the tests |
 | 4 | codex, job 11946160, and GLM | 98a32fb04c, the changes of round 3 | SHIP, SHIP | none |
+| 5 | codex, job 11947492, and GLM | 161e9d3d68, test choices only (votes C34 to C37) | FIX, SHIP | two hard-form checks close to a threshold had been lost: restored |
+| 6 | codex, job 11948006, and GLM (request `nwp_opt_diag_wind_thermo_reviewC_6`, `reviewC6_glm.txt`) | 12ba11be7e, the restored test and this record | SHIP, SHIP | GLM: "default differs from the hard form" is also true for NaN. Held, the test asks for a value between the two sides now. codex: a linear profile cannot show a wrong interpolation. True for this test; the bank shows it (planted change `lapse_linear`: `not bitwise: lapserate`). codex: docstring for three levels, corrected. GLM: the ban on a second merge might hold for stage C only. Refuted, the answer has no such limit |
 
 ## Review record (stage A)
 
