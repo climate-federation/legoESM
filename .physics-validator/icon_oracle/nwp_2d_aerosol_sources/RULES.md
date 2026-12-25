@@ -446,7 +446,7 @@ Asked in the repair after the audit (below), because no earlier question had nam
 | G1 | column without fire: the derivative equals time step x scale factor x (0.375, 0.75, -0.125, 0) exactly; all factors are integers or eighths, so no processor rounds them (B: relative tolerance 1e-12, as before) | A | A | A | A |
 | G2 | the same test: optical depth 0.1 before the step; seasons 1e-11 x (1, -1, 0, 0) kg/m^2/s, whose sum is 0, give the value without fire, exactly, in both forms (B: change) | A | A | A | A |
 | G3 | vote D3 holds for all 86 pairs (its question said 83) (B: change) | A | A | A | A |
-| G4 | settings the earlier questions did not spell out: planted columns (wind 20 m/s for the transfer coefficient; 250 K, up to 0.1 K between the levels and cosine of the zenith angle 0.9 for the critical level; near 243 K and 0.9 for the supersaturation; optical depth 0.2 for the nucleation; else 220 K, 0.05, 1; emission, fire and floor columns with 280 K, Exner function 1, 1 g/kg, 360 s; sum of the seasons about 1.3e-11 kg/m^2/s; diffusion with cells of 1e8 m^2 and optical depth 0.1); 40 equal levels with humidity 1, cosine 1, optical depth 1e-3, limit 1.01; empty mesh: derivative along the banked aerosol equal to the hard form's, exactly; no-recompilation test: 1 March and 1 June 2023, levels 15 to 18 (B: change) | A | A | A | A |
+| G4 | settings the earlier questions did not spell out: planted columns (wind 20 m/s for the transfer coefficient; 250 K, up to 0.1 K between the levels and cosine of the zenith angle 0.9 for the critical level; near 243 K and 0.9 for the supersaturation; optical depth 0.2 for the nucleation; else 220 K, 0.05, 1; emission, fire and floor columns of the anthropogenic driver with 280 K, Exner function 1, 1 g/kg, 360 s (the question did not say that the floor of dust takes no temperature and that of sea salt one of 290 K, which is not used without open water); sum of the seasons about 1.3e-11 kg/m^2/s; diffusion with cells of 1e8 m^2 and optical depth 0.1); 40 equal levels with humidity 1, cosine 1, optical depth 1e-3, limit 1.01; empty mesh: derivative along the banked aerosol equal to the hard form's, exactly; no-recompilation test: 1 March and 1 June 2023, levels 15 to 18 (B: change) | A | A | A | A |
 | G5 | soil-moisture gap against the wind: written into the docstring and this file, gap table as it is (B: planted columns at a weaker wind as well; C: another smooth form) | A | A | B: with the excess relative to ICON's emission at 12 m/s | A |
 
 UNASKED: none.
@@ -553,6 +553,13 @@ It found no defect in the arithmetic, the oracle, the bank or the ability of the
 | "dust emission up to 9.0 % higher" holds for five positions in the band at 12 m/s only; the gap grows towards the threshold wind without limit | confirmed (job 11945623), docstring corrected, table above (G5); the docstring now names the wind of the transfer-coefficient number too |
 | "8.5e-14 after a driver or the diffusion" is 8.430e-14 in the logs | corrected |
 
+Round 6 on `b3875f26c4`, the repair only: codex SHIP (job 11945821), GLM not asked (request withdrawn before it was sent, to settle codex's two remarks first).
+
+| finding | by | settled |
+|---|---|---|
+| "all jobs below ran on `ba910b7f09`" does not hold for the last row, the oracle built again | codex | corrected |
+| G4: 280 K holds for the floor columns of the anthropogenic driver only | codex | corrected |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -562,7 +569,7 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
 on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage C done (smooth default). Stage D: five rounds of review, the audit and its repair (above). All jobs below ran on `ba910b7f09`, the last commit that changes code, tests or tools (module: docstring only since `ec2cb5ee21`); what follows it is text in this file.
+Stage C done (smooth default). Stage D: five rounds of review, the audit, its repair and a sixth round (above); the round on this text itself is in `verdicts.txt` in the log directory. All jobs below but the last ran on `ba910b7f09`, the last commit that changes code, tests or tools (module: docstrings only since `ec2cb5ee21`); what follows it is text in this file.
 
 | job (log in the log directory) | what it did | decisive log line |
 |---|---|---|
