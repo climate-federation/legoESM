@@ -1,6 +1,6 @@
 # ICON prognostic 2-D aerosol sources: dust, sea salt, anthropogenic, fire, SO4 nucleation, diffusion - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage D, adversarial review** (compiled oracle, banked fixtures, JAX port whose hard form is bitwise, smooth differentiable default with recorded gaps). Not wired to any model.
+Status: **stage D, reviewed, audited and repaired** (compiled oracle, banked fixtures, JAX port whose hard form is bitwise, smooth differentiable default with recorded gaps). Not wired to any model.
 
 "Bitwise" said of the oracle builds means equal bytes, NaN included, without any condition; said of the port it has the conditions named under "The port".
 
@@ -185,7 +185,7 @@ condition all 89 arrays of the 32 files are bitwise equal, eager and under jit (
 
 As shipped (XLA's own functions and default flags), called eagerly, 79 of the 89 arrays are bitwise and the largest relative difference is 4.4e-16 (job 11944695; the hard limit). Under `jax.jit` 31 are; the rest
 is round-off: at most 1.8e-8 of the dust flux, in the column whose wind is 1e-9 above the threshold, where `ustar**2 - ustart**2` cancels; 2.8e-12 of the snow factor at 4.9999 cm of snow, for the same reason; 2.6e-13 of the roughness correction, and so of the threshold, at a plant cover of 0.9967;
-8.5e-14 of the optical depth after a driver or the diffusion (job 11944696). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
+8.4e-14 of the optical depth after a driver or the diffusion (job 11944696). There, three optical depths that are NaN in ICON are numbers: a NaN climatology at a
 sea point does not reach the aerosol (S5), as if land mask times climatology were compiled as a selection (not checked in XLA's output).
 
 `port/compare_port.py` runs the comparison (`--jit`), the controls (`--mutants`), the operand-order sweep (`--sites`) and the measurement as shipped (`--shipped`);
@@ -235,10 +235,10 @@ repeat `diffusion_111` (`diffusion_memory`) or are the NaN probes.
 
 | switch (field: P = positive part, L = limiter) | ICON | size that sets the band | bank | band | what the smooth form keeps or breaks |
 |---|---|---|---|---|---|
-| `soil_moisture` P | `MAX(0, w - wt)**0.68` | w + wt | correction 1.073 lower by 0.030; optical depth 3.8e-4 of 0.67 higher | dust +9.0 % | correction never above ICON's; slope 0 instead of infinite at the threshold |
+| `soil_moisture` P | `MAX(0, w - wt)**0.68` | w + wt | correction 1.073 lower by 0.030; optical depth 3.8e-4 of 0.67 higher | dust +9.0 % at 12 m/s, more at weaker winds (below) | correction never above ICON's; slope 0 instead of infinite at the threshold |
 | `dust_threshold` P | `MAX(0, flux)`, flux ~ u*^2 - ut^2 | u*^2 + ut^2 | emission 0.017 of 0.039 ug/m^2/s lower | -81 % at 10 %, -1 % at 90 % | no emission below the threshold; at most 15 % of the emission at the upper end of the band (u* 1 % above) |
 | `snow` P | `MAX(0, 1 - 20 h)` | 1 + 20 h | factor 0.0029 of 0.0062 lower | -81 % at 10 %, -1 % at 90 % | 0 from 5 cm on; band from 4.9 to 5 cm |
-| `transfer_coefficient` L | `MAX(tcm, 5e-4)` in `calc_ustar` | both | u* 5.8e-4 of 0.461 m/s higher; emission 14 % higher just above the threshold | dust +0.77 % | never below the floor |
+| `transfer_coefficient` L | `MAX(tcm, 5e-4)` in `calc_ustar` | both | u* 5.8e-4 of 0.461 m/s higher; emission 14 % higher just above the threshold wind | dust +0.77 % at 20 m/s | never below the floor |
 | `critical_level` L | `MIN` over the levels | both | optical depth 4.5e-5 of 0.025 higher | +0.17 % (two levels) | minimum not above ICON's and not 1 % below it; several equal levels add up (below) |
 | `present_sulphate` L | `MIN(1, (2a-1)^2)` | both | optical depth 6.1e-4 of 0.24 lower at a = 0 | -0.25 % | factor at most 1 |
 | `supersaturation` L | `MIN(1, 2r/(r+c))` | both | optical depth 1.2e-3 of 0.50 lower at 243 K, saturated | -0.25 % | factor at most 1 |
@@ -252,6 +252,15 @@ The positive part is lower than ICON's by `x (1 - t)^2`, at most 4/27 of the ban
 
 - Dust threshold: the positive part acts on u*^2 - ut^2 inside the product, which is the same as acting on the flux because it is homogeneous (vote C3). Where it is 0 the factor (u*/ut)^e, infinitely steep at calm for e < 1, is
   not taken. ICON's `MAX(0, flux)` stays after it and has nothing left to do.
+- **Soil moisture against the wind** (vote G5). The emission contains the factor u*^2 - ut^2, so a slightly lower threshold ut counts more, relative to ICON, the nearer the wind is to the threshold wind, where ICON's emission goes to 0;
+  there the relative gap has no upper limit. Scan of the dust source of the planted column (loam, soil water in the band, no snow, plant cover 0.05, transfer coefficient 2e-3, density 1.2) at 49 positions of the soil-moisture band, only this switch smooth
+  (job 11945623, `probe_R1.py` in the log directory; the audit's job 11945553 found the same relative numbers):
+
+  | wind [m/s] | 12 | 10 | 9 | 8.5 | 8 | 7.9 | 7.6 |
+  |---|---|---|---|---|---|---|---|
+  | largest excess, relative to ICON's emission of the same column | 9.3 % | 12 % | 15 % | 20 % | 35 % | 91 % | no limit: 7 of the 49 columns emit where ICON emits nothing |
+  | largest excess, relative to ICON's largest emission at 12 m/s | 8.1 % | 3.7 % | 2.1 % | 1.5 % | 1.0 % | 0.9 % | 0.7 % |
+
 - A column just below the threshold in ICON can emit at the default, because the moisture correction is lower and the transfer coefficient higher inside their bands.
 - **Kept exact** (vote C6): the two inner `MAX(0, .)` of the nucleation. Their arguments, `(2a-1)^2` and a ratio of positive numbers, are negative by round-off at most. Also exact, because they do not depend on the state: land, tile and
   open-water masks, tables, switches, season numbers, levels.
@@ -398,7 +407,7 @@ UNASKED: none.
 | C17 | file names | A | A | A | A |
 | D1 | recorded gaps: absolute on the bank (dust emission in ug/m^2/s), relative on the planted columns; rtol 1e-6, atol 1e-12, same non-zero columns | A | A | A | A |
 | D2 | gradient test settings of C14 with the position in the band as variable; the slope differs from the hard form's by more than 10 % | A | A | A | A |
-| D3 | derivative by every input of nine banked cases (86 pairs): random relative changes (seed 5), step 1e-6, tolerances 1e-5 | A | A | A | A |
+| D3 | derivative by every input of nine banked cases (86 pairs; the question said 83, a miscount: the test had 86 then too, 77 passed and 9 failed in job 11943011 on `9b6d38266a`; confirmed as G3): random relative changes (seed 5), step 1e-6, tolerances 1e-5 | A | A | A | A |
 | D4 | left out of "all derivatives finite": NaN inputs, plant cover above 0.9967 | A | A | A | A |
 | D5 | garbage NaN, 1, -9.99e33 outside the masks: bytes equal, derivative 0; winds below 1 m/s set to 1 m/s for the hard dust case | A | A | A | A |
 | D6 | the NaN columns that ICON hides are listed by name | A | A | A | A |
@@ -427,8 +436,18 @@ UNASKED: none.
 | F7 | `--sites` fails unless the module has exactly the 14 recorded MAX / MIN calls, 11 of them observable, and a test runs it (B: prints only) | A | A | A | A |
 | F8 | three additions to the tests: snow factor 0 at exactly 5 cm; NaN humidity on the last level; derivatives by wind and density with NaN, 1, -9.99e33 outside the masks (B: change) | A | A | A | A |
 | F9 | the derivative 1e-10 of the band width inside and outside each edge differs by less than 1e-3 of the largest slope inside the band, 26 planted columns (B: other step or tolerance) | A | A | A | A |
-| F10 | `--sites` compares the 14 call sites with a list (function, kind, observable) and finds every other call of a MAX, MIN or clip by a search of the module's text (B: other) | A, then B | A, and name more functions | B: in the syntax tree, a text search can miss or invent a call | B: the syntax tree; with GLM's names |
+| F10 | `--sites` compares the 14 call sites with a list (function, kind, observable) and finds other calls of a MAX, MIN or clip by their names in the module's text (B: other) | A, then B | A, and name more functions | B: in the syntax tree, a text search can miss or invent a call | B: the syntax tree; with GLM's names |
 | F11 | the hard limit keeps ICON's formula, whose derivative by density is NaN at calm over a dry bare tile; the docstring says that it is not meant for derivatives (B: guard the power at width 0 too) | A | A | A | A |
+
+Asked in the repair after the audit (below), because no earlier question had named them (GLM request voteR_1, codex job 11945636 of 2026-12-24):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| G1 | column without fire: the derivative equals time step x scale factor x (0.375, 0.75, -0.125, 0) exactly; all factors are integers or eighths, so no processor rounds them (B: relative tolerance 1e-12, as before) | A | A | A | A |
+| G2 | the same test: optical depth 0.1 before the step; seasons 1e-11 x (1, -1, 0, 0) kg/m^2/s, whose sum is 0, give the value without fire, exactly, in both forms (B: change) | A | A | A | A |
+| G3 | vote D3 holds for all 86 pairs (its question said 83) (B: change) | A | A | A | A |
+| G4 | settings the earlier questions did not spell out: planted columns (wind 20 m/s for the transfer coefficient; 250 K, up to 0.1 K between the levels and cosine of the zenith angle 0.9 for the critical level; near 243 K and 0.9 for the supersaturation; optical depth 0.2 for the nucleation; else 220 K, 0.05, 1; emission, fire and floor columns with 280 K, Exner function 1, 1 g/kg, 360 s; sum of the seasons about 1.3e-11 kg/m^2/s; diffusion with cells of 1e8 m^2 and optical depth 0.1); 40 equal levels with humidity 1, cosine 1, optical depth 1e-3, limit 1.01; empty mesh: derivative along the banked aerosol equal to the hard form's, exactly; no-recompilation test: 1 March and 1 June 2023, levels 15 to 18 (B: change) | A | A | A | A |
+| G5 | soil-moisture gap against the wind: written into the docstring and this file, gap table as it is (B: planted columns at a weaker wind as well; C: another smooth form) | A | A | B: with the excess relative to ICON's emission at 12 m/s | A |
 
 UNASKED: none.
 
@@ -516,6 +535,24 @@ Round 4 on `627238f117`, the difference since round 3 only: codex SHIP (job 1194
 | F11 speaks of a sentence of the docstring that is not in the difference | GLM | refuted: it came with `b8681dee16` ("It is for comparisons, not for derivatives") |
 | the site count leaves out the bodies of `_max` and `_min`, so a clip added there would escape | codex | open remark, no change: the two one-line functions hold nothing else today |
 
+Round 5 on `d6dc855b32`, text of this file only: codex SHIP (job 11945156), GLM SHIP (request reviewD5_1), which took back its FIX of round 4.
+
+| finding | by | settled |
+|---|---|---|
+| the log of the planted `jnp.amax (...)` does not show the planted line | codex | shown again with the line in the log (job 11945281): the test of the sites fails |
+| row F10 says "every other call", but a maximum written as `jnp.where(a > b, a, b)` escapes a search by name | GLM | row reworded; open remark, as the one of round 4: the search goes by names |
+| "later commits change this file only" goes stale with the next code commit | GLM | the hand-over is renewed with every head |
+
+## Audit of `d6dc855b32` (an agent that wrote none of this; it changed nothing)
+
+It found no defect in the arithmetic, the oracle, the bank or the ability of the tests to fail, and two points in the repository, besides three sentences of the pull request:
+
+| finding | settled |
+|---|---|
+| the tolerance 1e-12 and the probe seasons of `test_a_column_without_fire` were in no vote, so "UNASKED: none" was not true; the question of D3 said 83 pairs, not 86 | votes G1 to G3; the comparison is exact now; all settings of the two test files and the gap script were compared with the questions once more, and those found not to be spelled out were asked in G4 |
+| "dust emission up to 9.0 % higher" holds for five positions in the band at 12 m/s only; the gap grows towards the threshold wind without limit | confirmed (job 11945623), docstring corrected, table above (G5); the docstring now names the wind of the transfer-coefficient number too |
+| "8.5e-14 after a driver or the diffusion" is 8.430e-14 in the logs | corrected |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -525,18 +562,18 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done: harness job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached", three times "BITWISE (540 arrays)", "ORACLE_JOB_DONE"; repeated by job 11942313
 on `05a35fb330`. Three review rounds of the harness, both SHIP. Stage B done (hard form; review rounds above).
 
-Stage C done (smooth default). Stage D, four rounds of review done and settled (above). All jobs below ran on `5119ba4f5f`; later commits change this file only.
+Stage C done (smooth default). Stage D: five rounds of review, the audit and its repair (above). All jobs below ran on `ba910b7f09`, the last commit that changes code, tests or tools (module: docstring only since `ec2cb5ee21`); what follows it is text in this file.
 
 | job (log in the log directory) | what it did | decisive log line |
 |---|---|---|
-| 11944691, 11944692 | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
-| 11944693, 11944694 | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (MAX or MIN calls in the module: 14), of which 11 observable`, `EXIT=0` |
-| 11944695, 11944696 | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
-| 11944697; 11944698; 11944703 | both test files in one process: ordinary; numpy's AVX-512 loops off; that and XLA code for AVX2 machines | `307 passed` three times; `INDICATOR ... = 0.350248` in the last two |
-| 11944702 | `break_smooth.py`: 12 switches made hard, 25 other single breaks | `RESULT 37 of 37 breaks noticed` |
-| 11944704 | gap table; the two columns of job 11943364 again; bare latent heat (a rule of newer main), parameter collector, parameter bounds, federation plan; CI's selection of ruff | `SAME TABLE`; no input with a NaN derivative; `3468 passed, 3225 skipped`; `All checks passed!` |
-| 11944699, 11944700 | the rule checks of the brief | `15539 passed, 4 skipped`; `1 failed, 149 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
-| 11944701 | `tests/atmosphere` collected in one process | `12799/12853 tests collected`, no error |
+| 11945686, 11945687 | port at the hard limit against the bank, eager and jit | `89 arrays of 32 files, 89 BITWISE, 0 differ`, twice |
+| 11945688, 11945689 | controls; operand order site by site | `RESULT mutants 17 of 17 caught in exactly the expected files`; `RESULT sites 14 (MAX or MIN calls in the module: 14), of which 11 observable`, `EXIT=0` |
+| 11945691, 11945692 | hard limit as shipped, eager and jit | `79 of 89 arrays BITWISE, largest relative difference 4.413e-16`; `31 of 89 arrays BITWISE, largest relative difference 1.800e-08, ... 3 elements NaN on one side only` |
+| 11945693; 11945694; 11945698 | both test files in one process: ordinary; numpy's AVX-512 loops off; that and XLA code for AVX2 machines | `307 passed` three times; `INDICATOR ... = 0.350248` in the last two |
+| 11945700 | `break_smooth.py`: 12 switches made hard, 25 other single breaks | `RESULT 37 of 37 breaks noticed` |
+| 11945699 | gap table; bare latent heat (a rule of newer main), parameter collector, parameter bounds, federation plan; CI's selection of ruff | `SAME TABLE`; `3468 passed, 3225 skipped`; `All checks passed!` |
+| 11945695, 11945696 | the rule checks of the brief | `15539 passed, 4 skipped`; `1 failed, 149 passed`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, about two DCMIP files this branch does not touch |
+| 11945697 | `tests/atmosphere` collected in one process | `12799/12853 tests collected`, no error |
 | 11943335 on `992892add9` | oracle built again, bank replayed (the harness has not changed since) | `BITWISE (540 arrays)` for each of the three control builds and for the replay, `ORACLE_JOB_DONE` |
 
 To know:
