@@ -4,7 +4,7 @@
         python mutation_sweep.py [--first CASE] [FUNCTION ...]
 
 Takes every function of icon_les_metric.py (or the named ones) and changes one thing at a time: + to -, - to +, * to /, / to *, a unary minus
-dropped, a number in an expression times 1.5 (0 becomes 1), an integer index plus 1.  Each mutant runs the cases until one array
+dropped, a number in an expression times 1.5 (0 becomes 1), an integer index minus 1 (0 becomes 1).  Each mutant runs the cases until one array
 of the bank differs in value.  A mutant that raises counts as found.  Survivors are printed with their source line: each
 one is either an equivalent change or a gap of the bank, to be explained in RULES.md.  ``--first``: the case to try first.
 """
@@ -15,6 +15,7 @@ import inspect
 import sys
 import time
 
+import jax
 import numpy as np
 from compare_port import BANK, c_library_pow, cases, cell_by_cell_sum, compared, les, load
 
@@ -32,7 +33,7 @@ def mutate(node, in_index):
         return "minus dropped"
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
         old = node.value
-        node.value = old + 1 if in_index else (1.5 * old or 1.0)
+        node.value = (old - 1 if old else 1) if in_index else (1.5 * old or 1.0)
         return f"{old} -> {node.value}"
     return None
 
@@ -45,6 +46,7 @@ def sites(fn):
 
 
 def main():
+    jax.config.update("jax_enable_x64", True)
     les._pow, les._cell_sum = c_library_pow, cell_by_cell_sum
     ap = argparse.ArgumentParser()
     ap.add_argument("functions", nargs="*")
@@ -80,7 +82,7 @@ def main():
             found += bool(where)
             if not where:
                 survivors += 1
-                print(f"  SURVIVOR {fn.name}:{node.lineno}:{node.col_offset} {what} | {lines[node.lineno - 1].strip()}", flush=True)
+                print(f"  SURVIVOR {fn.name}:{node.lineno} {what}, now {ast.unparse(node)} | {lines[node.lineno - 1].strip()}", flush=True)
         les.__dict__[fn.name] = original
         n += len(todo)
         print(f"RESULT {fn.name}: {found}/{len(todo)} mutants found ({time.time() - t0:.0f} s)", flush=True)

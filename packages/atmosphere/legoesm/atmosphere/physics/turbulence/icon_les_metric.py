@@ -10,7 +10,8 @@ without its allocation, halo exchange and surface scheme: surface fluxes are pla
 Fields are ``[ncell|nedge|nvertex, nlev]`` (full levels) or ``[..., nlev+1]`` (half levels), index 0 =
 model top; ``grid`` is an :class:`legoesm.grids.icon_grid.ICONGrid`.  1 = edge-normal, 2 =
 edge-tangential, 3 = vertical (z up).  Eddy viscosities are density-weighted for Smagorinsky
-[kg/(m s)] and, as in ICON, not for Deardorff.  Every expression keeps the Fortran evaluation order.
+[kg/(m s)] and, as in ICON, not for Deardorff.  Every expression keeps the Fortran evaluation order, or one that gives the same bits
+(a factor of 2 taken out); the horizontal mean of the flux profiles is a plain sum (``_cell_sum``).
 The stencils, the velocity gradients and the column solvers are the repository's
 (``operators_icon``, ``icon_tmx``, ``icon_tmx_horizontal``, ``tridiagonal``).
 
@@ -25,6 +26,10 @@ KNOWN LIMITS: ICON's source is ported as it is, with the places that look wrong 
   required input ``tke_below``.
 * Deardorff: ICON multiplies the horizontal TKE gradient by a viscosity its driver has just set to 0.
   That term is left out; the slope terms, which use another viscosity, are there.
+* Deardorff, implicit: row 2 of ICON's matrix lacks its own upper coefficient on the diagonal (:3481).  Once
+  ``4 K dt / (rho dz**2)`` exceeds about 1.6 a pivot can reach 0 and the TKE tendency is then meaningless.
+* Deardorff: ICON's viscosity carries no density, but every flux that uses it needs one (Smagorinsky has it),
+  so all diffusion on this path is too weak or too strong by the factor ``rho``.
 """
 from __future__ import annotations
 
@@ -291,10 +296,11 @@ def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, 
     c = -2.0 * km_c[:, 1:] * dz[:, 1:] * dzh * inv_rho * (dnf[:, 1:] * dnh + dtf[:, 1:] * dth + 2.0)
     a, c = a.at[:, 0].set(0.0), c.at[:, -1].set(0.0)
     b = 1.0 / dt - a - c
-    b = b.at[:, 0].set(1.0 / dt)               # ICON subtracts c of level 1 (= 0) in row 2 (:3481)
+    # ICON subtracts c of level 1 (= 0) in row 2 (:3481), so this row is not diagonally dominant
+    b = b.at[:, 0].set(1.0 / dt)
     b = b.at[:, -1].add(2.0 * km_c[:, -1] * dz[:, -1] * dzh[:, -1] * inv_rho[:, -1])
     e = tke[:, 1:-1]
-    # tdma_solver divides by the pivot: the solver's default order (its 1e-38 guard rounds away, b >= 1/dt)
+    # tdma_solver divides by the pivot: the solver's default order.  Its guard only acts on pivots below 1e-38
     return tend + 1.0 / dt * (thomas_solve(a, b, c, e * (1.0 / dt)) - e)
 
 

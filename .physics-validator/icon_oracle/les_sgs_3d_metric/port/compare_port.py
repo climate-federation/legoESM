@@ -26,12 +26,10 @@ import sys
 from pathlib import Path
 
 import jax
-
-jax.config.update("jax_enable_x64", True)
-import jax.numpy as jnp  # noqa: E402
-import numpy as np  # noqa: E402
-from legoesm.atmosphere.physics.turbulence import icon_les_metric as les  # noqa: E402
-from legoesm.grids.icon_grid import ICONGrid  # noqa: E402
+import jax.numpy as jnp
+import numpy as np
+from legoesm.atmosphere.physics.turbulence import icon_les_metric as les
+from legoesm.grids.icon_grid import ICONGrid
 
 HERE = Path(__file__).resolve().parent
 BANK = HERE.parent / "banked" / "fixtures"
@@ -184,6 +182,7 @@ def main():
     ap.add_argument("--mutant", choices=[*sorted(MUTANTS), "all"])
     ap.add_argument("--as-shipped", action="store_true")
     a = ap.parse_args()
+    jax.config.update("jax_enable_x64", True)      # not at import: a test module loads this file
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} numpy {np.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"node {platform.node()} glibc {platform.libc_ver()[1]}")

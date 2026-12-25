@@ -142,7 +142,10 @@ Read off the code, not tested against a reference. They go into the port's KNOWN
 - `diffuse_vert_velocity`, implicit: the matrix has (slopes + 2) (:2328-2336) where the explicit form has 2 (1 + slopes) (:2291-2301).
 - `diffuse_scalar`: one of the slope terms, `metric_tend_e`, is set to 0 at the lowest level (:2822), while the slope part of the horizontal gradient stays (:2855-2862); the explicit scheme leaves out the tangential slope at the top and lowest level.
 - `diffuse_tke`: the implicit matrix has the factor 2 (slopes + 2), twice that of the explicit form on flat layers; its row 2 subtracts c(jc,1),
-  which is 0, instead of c(jc,2) (:3481); the explicit form divides by the full-level thickness (:3420).
+  which is 0, instead of c(jc,2) (:3481), so the matrix is not diagonally dominant: on flat layers a pivot reaches 0 once 4 K dt / (rho dz^2) is between about 1.6 and 2.4
+  (codex's example: rho = dz = dt = 1, K of level 2 0.5 and of level 3 0.25 give a second pivot of exactly 0; ICON then divides by 0); the explicit form divides by the full-level thickness (:3420).
+- `prognostic_tke`: Km = 0.1 l sqrt(e) (:1096) has no density, while every flux and matrix that uses Km and Kh divides by it and Smagorinsky's Kh has it (:618). So on the
+  Deardorff path all diffusion is off by the factor rho. The flat module does the same (`mo_sgs_turbulence.f90:1067`).
 - `prognostic_tke`: the viscosities of the new step are made from the old TKE (:1096), and the shear production uses the old viscosity.
 
 ## Water budget (coordinator's question about mass)
@@ -212,7 +215,7 @@ The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels. Evidence 
 | T2 | `(ddqz_z_half*area)**0.333333_wp` (:1064) | the only `pow` of the file; real(8) exponent with six digits | glibc `pow` hook; not `cbrt`, not 1/3. Depends on the grid only |
 | T3 | `MAX(0, x)` under the root (:620) | 1 site | `maxsd`: `(x > 0) ? x : 0`, so -0.0 gives +0.0; `fmax_gf10(x, 0)` |
 | T4 | `MAX(km_min, y)`, `MIN(l_grid, l_stable[, 1.8 dz])` | 13 sites. Element-wise forms (:666, 685, 706, 721, 1118, 3260): `(km_min > y) ? km_min : y`; array forms (:1139-1142, 3277): `(y > km_min) ? y : km_min`; MIN left to right | the orders differ only for NaN and signed zero, which no fixture produces |
-| T5 | `tdma_solver` (iconmath, :3507) | TKE only, b diagonally dominant | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`: the default order of `thomas_solve`, whose guard of 1.2e-38 on the pivot rounds away for pivots of 1/dt or more |
+| T5 | `tdma_solver` (iconmath, :3507) | TKE only; pivots well above 1.2e-38 | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`: the default order of `thomas_solve`, whose guard of 1.2e-38 on the pivot rounds away for pivots of 1/dt or more |
 | T6 | sums and products as written | everywhere | left to right; note the factor order of every flux, for example `- 2/3 * (...) * inv_dz * slope` |
 | T7 | loop index after the loop (:1642-1652, `jk` = nlev) | explicit scheme, lowest level | level nlev |
 | T8 | strain at half levels accumulated in three loops (:430-520) | nlev >= 6 (below that the top and bottom loops overlap and count levels twice) | half level k = `wgtfac_e(k)*D(k-1)` first (the level above), then `+ (1-wgtfac_e(k))*D(k)`. These weights are the other way round than in `vn_ie` and in the repository's `full_to_half`, which cannot be used here; the top and lowest half level start from 0 and add three terms in loop order |
@@ -230,7 +233,7 @@ Audit records (source spans are in the table; the evidence is the bitwise compar
 | T1, T6, T14 | no fused multiply-add, no reassociation | the as-shipped run differs in the last bits | with other compiler flags |
 | T2 | the C library's `pow` is glibc's | the four Deardorff viscosities and the TKE are bitwise; only reached through `l_grid` | with XLA's own `pow` the last bit may differ |
 | T3, T4 | no NaN, km_min > 0 | disassembly of 14 sites; both sides of every floor are reached | a NaN input: the two operand orders then give different results, as in ICON |
-| T5 | pivots much larger than 1.2e-38, i.e. any finite time step | `tke_implicit`, `tke_edges`, `tke_band`; mutant `tke_solver_order` | an infinite time step |
+| T5 | pivots much larger than 1.2e-38 | `tke_implicit`, `tke_edges`, `tke_band`; mutant `tke_solver_order` | row 2 is not diagonally dominant (see "Places that look wrong"): at a pivot of exactly 0 ICON gives infinities, the shared solver clamps the pivot to 1.2e-38 |
 | T7, T8 | nlev >= 6 | mutants `strain_half_weights`, `vn_explicit_level`; eight levels only in the bank | nlev < 6 raises |
 | T9 | the caller does not need the outer half levels | the comparison checks that ICON left them at the start value | - |
 | T10 | padding slots carry index -1 | the 12 pentagon vertices are in the bank | - |
@@ -242,6 +245,10 @@ cell; Deardorff: also kh at edges and twice inside `diffuse_tke`); stable or not
 of negative TKE. Not traced: closure, vertical scheme, dry, sampling, scalar kind.
 
 ## UNCOVERED
+
+- Port: the slope of the model top. `ddxn_z_half_e` at half level 1 is 0 in both metric sets, as on every ICON grid (the top is flat), so the tangential wind difference that multiplies it in the explicit
+  wind scheme (:1588-1589) could be anything; it was checked against the source by reading only. The sweep below found no other term of this kind.
+- Port: any number of levels but 8, and time steps large enough for the zero pivot of `diffuse_tke`.
 
 - Lateral boundary rows, nests, more than one block, halo exchange, MPI sums, mixed precision, OpenACC, OpenMP and the `__LOOP_EXCHANGE` loop order.
 - `msg_level` printing (one line per routine except `prognostic_tke`, never executed) and the unknown-scheme fall-through of the two SELECT CASE blocks
@@ -305,7 +312,39 @@ Stage B, asked before the port was committed (GLM saw the text only, codex the r
 | B11 | shared stencil sums; sign of zero counted apart and pinned (A) or separate sums (B) | A | A | A | A |
 | B12 | the test runs the comparison in a subprocess with fixed flags, and mutants (A) or other (B) | A | A | A | A |
 
-@@VOTES2@@
+Built first and voted in review round 1 of stage B:
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B13 | Deardorff's c_k, c_eps_0, c_eps_1, stable_length_coeff and the 1.8 of the lowest level are config fields; 0.333333, 1e-5 m and the reset factor 0.1 module constants (A), all constants (B), all fields (C) | A | A | A | A |
+| B14 | containers `LesState`, `LesMetrics`, `LesWinds`, `LesViscosity`; the step returns one dict with ICON's names, intermediates included (A) or other (B) | A | A | A | A |
+| B15 | horizontal mean: plain sum, ICON's order swapped in by the comparison (A) or a loop over cells (B) | A | A | A | A |
+| B16 | stability length: divide by 1 where the air is not stable and select afterwards (A) or other (B) | A | A | A | A |
+| B17 | mutants with the exact set of arrays they change (A) or other (B) | A | A | A | A |
+| B18 | the ValueError tests are enough for stage B (A) or more (B) | A | B: a dry case, other settings | B: precision isolation, nonzero top slope | B: precision test added; dry and other settings were banked already; the top slope is under UNCOVERED |
+| B19 | profile columns u, v, theta, qv, qc (A) or other (B) | A | A | A | A |
+| B20 | Deardorff returns `vn_ie`, `vt_ie` as computed for the strain rate, although the wind diffusion uses zeros (A) or other (B) | A | A | A | A |
+| B21 | TKE solve in the shared solver's default order: accept (A) or other (B) | A | A | A, with the corrected statement on pivots | A |
+@@VOTES3@@
+
+## Review of stage B
+
+Round 1, codex on commit 5c4ff255c3, GLM on the module of commit ac3416f69c (pasted): both FIX.
+
+| from | finding | outcome |
+|---|---|---|
+| codex | loading `compare_port.py` in the test switched 64-bit on for the whole test process | fixed: only its `main` does; test added |
+| codex | T5 claimed safe pivots for every time step; ICON's row 2 has 1/dt alone on the diagonal, so a pivot can be exactly 0 | right: T5, the module's KNOWN LIMITS and "Places that look wrong" corrected |
+| codex | the tangential wind difference at the model top is multiplied by a slope that is 0 in both metric sets | right: listed under UNCOVERED; it is 0 on every ICON grid |
+| codex | "every expression keeps the Fortran evaluation order" is too strong (T14, profile mean) | fixed |
+| codex | the log of the first mutant run shows `scalar_top_slope` not found | right: on `smag_explicit` the scalar diffusivity is 0 at half level 2 (stable air). The mutant now runs on `tke_explicit` and is found |
+| GLM | the vertex winds `u_iv`, `v_iv` should be zero for Deardorff too | does not hold: ICON sets them on this path (:884-887), and the three terrain cases with Deardorff are bitwise with them |
+| GLM | does the cap 1.8 dz of the lowest level bind anywhere? | yes, below both lengths at 14 to 18 points per terrain case (table of the switches), and the mutant `tke_surface_cap` is found |
+| GLM | `mech_prod`, `bruvais` exist for Smagorinsky only; the docstring did not say so | fixed |
+| GLM | the implicit wind solve uses the default Thomas order | does not hold: it passes `icon_tdma` |
+| GLM | bank a dry case and one with other settings | the bank has them: `smag_dry_floor` is dry, with Prandtl 0.7 and km_min 20 |
+
+@@ROUND2@@
 
 ## Review of the harness
 

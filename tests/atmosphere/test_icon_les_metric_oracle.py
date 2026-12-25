@@ -79,6 +79,15 @@ def test_one_changed_operation_changes_the_expected_arrays(mutant, mutant_run):
     assert set(line.split("differing arrays: ")[1].split(", ")) == MUTANT_HITS[mutant]
 
 
+def test_loading_the_comparison_leaves_the_precision_alone():
+    """This file loads it at import: 64-bit must not leak into the other tests of the process."""
+    code = (f"import importlib.util as u, jax; s = u.spec_from_file_location('m', {str(SCRIPT)!r}); m = u.module_from_spec(s); "
+            "s.loader.exec_module(m); assert not jax.config.jax_enable_x64")
+    env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=dict(env, JAX_PLATFORMS="cpu"), cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+
+
 @pytest.mark.parametrize("field,value", [("closure", "smag"), ("vertical_scheme", "semi")])
 def test_unknown_setting_raises(field, value):
     with pytest.raises(ValueError, match=field):
