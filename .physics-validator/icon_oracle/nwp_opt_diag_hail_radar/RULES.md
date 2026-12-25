@@ -207,7 +207,7 @@ Round 1, commit 8517f49afa (answers: `reviewA1_codex.out`, `reviewA1_glm.answer.
 | finding | settled |
 |---|---|
 | codex 1: ICON calls `compute_field_q_sedim` with the dynamics time level, the wrapper passes the tracers' one | true, a property of ICON's caller; the kernel takes one tracer array. Recorded under "ICON's own oddities" |
-| codex 2: a crashed planted change counted as detected | fixed: "NO RESULT", which fails the job; all 48 had shown output differences already |
+| codex 2: a crashed planted change counted as detected | fixed: only a difference in a written output counts; all 48 had shown one already |
 | codex 3: an unwritten cell keeps a finite -999 and passes | fixed: every computed cell is checked |
 | codex 4: reflectivity always from level 3 | fixed: one more call per set from level 1 |
 | codex 5: the four parameters of the largest diameter changed only together | fixed: each alone, and each must change the result |

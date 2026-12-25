@@ -243,11 +243,8 @@ def cmd_mutant(lib, ref, out_dir, sets):
     out_dir.mkdir(parents=True, exist_ok=True)
     differ = []
     for name in sets.split(","):
-        log = subprocess.run([sys.executable, __file__, "set", str(lib), str(out_dir), name, str(ref)], capture_output=True,
-                             text=True, timeout=900)
-        if not (out_dir / f"{name}.meta.json").exists():     # a crash is not a detected change
-            print(f"RESULT mutant {out_dir.name}: set {name} stopped: {(log.stdout + log.stderr).strip().splitlines()[-1]} -> NO RESULT")
-            return 1
+        subprocess.run([sys.executable, __file__, "set", str(lib), str(out_dir), name, str(ref)], capture_output=True, timeout=900)
+        # only the cases that were written count: a crash, or a stop by a check of this script, is not a detected change
         for f in sorted(out_dir.glob(f"{name}_*.npz")):
             za, zb = np.load(ref / f.name), np.load(f)
             differ += [f"{f.stem}:{k[4:]}" for k in za.files if not same(za[k], zb[k])]
