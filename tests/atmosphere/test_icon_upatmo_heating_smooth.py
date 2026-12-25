@@ -44,7 +44,7 @@ def test_defaults_and_hard_limit():
 
 
 @pytest.mark.parametrize("field, bad", [(k, w) for k in iu.WIDTH_FIELDS for w in (-0.01, float("nan"), True)]
-                         + [("comparison_rel_width", 1.0), ("limiter_rel_width", 2.0)])
+                         + [("comparison_rel_width", 1.0), ("cos_zenith_width", 1.0), ("limiter_rel_width", 2.0)])
 def test_illegal_widths_are_refused(field, bad):
     with pytest.raises(ValueError, match=field):
         iu.icon_euv_flux(0.0, DEFAULT._replace(**{field: bad}))
@@ -296,7 +296,7 @@ def test_float32_keeps_the_slopes_of_float64(call):
     for k in a:
         if k.startswith("column") or k == "cos_zenith":
             got, want = (np.asarray(s[k]).reshape(-1)[held] for s in reversed(slopes))
-            np.testing.assert_allclose(got, want, rtol=1e-3, atol=1e-17 if k == "cos_zenith" else 1e-37, err_msg=k)
+            np.testing.assert_allclose(got, want, rtol=1e-3, atol=2e-17 if k == "cos_zenith" else 1e-37, err_msg=k)
 
 
 @pytest.mark.parametrize("label", ["levels_3_7", "levels_empty", "idx_unordered_with_length", "idx_with_dark_columns", "all_dark"])

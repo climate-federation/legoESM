@@ -230,6 +230,7 @@ def validate_config(cfg: IconUpatmoHeatingConfig) -> None:
     for k in WIDTH_FIELDS:
         validate_smoothing_width(f"IconUpatmoHeatingConfig.{k}", getattr(cfg, k))
     for k, limit in (("comparison_rel_width", 1.0),      # a step ends at x0 (1 + width) / (1 - width)
+                     ("cos_zenith_width", 1.0),          # the ramp ends at cos_zenith = width
                      ("limiter_rel_width", 2.0)):        # a wider band contains the |a| cusp at a = 0
         if getattr(cfg, k) >= limit:
             raise ValueError(f"IconUpatmoHeatingConfig.{k} must be < {limit:g}, got {getattr(cfg, k)!r}")

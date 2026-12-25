@@ -66,6 +66,7 @@ MUTANTS = {
     "widths not checked": ('        validate_smoothing_width(f"IconUpatmoHeatingConfig.{k}", getattr(cfg, k))\n', "        pass\n",
                            ["test_illegal_widths_are_refused[comparison_rel_width--0.01]", "test_illegal_widths_are_refused[cos_zenith_width-True]"]),
     "endless step allowed": ('("comparison_rel_width", 1.0)', '("comparison_rel_width", 9.0)', ["test_illegal_widths_are_refused[comparison_rel_width-1.0]"]),
+    "ramp beyond the zenith allowed": ('("cos_zenith_width", 1.0)', '("cos_zenith_width", 9.0)', ["test_illegal_widths_are_refused[cos_zenith_width-1.0]"]),
     "wide MAX band allowed": ('("limiter_rel_width", 2.0)', '("limiter_rel_width", 9.0)', ["test_illegal_widths_are_refused[limiter_rel_width-2.0]"]),
 }
 

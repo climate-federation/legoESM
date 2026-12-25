@@ -187,7 +187,7 @@ Subnormal numbers: XLA on the CPU sets them to 0, ICON does not. Stage B met thi
 | `tests/atmosphere/test_icon_upatmo_heating_oracle.py` | runs both, pins the number of arrays, refused calls and subnormal cells of every case; options, leading dimensions, dtype |
 | `port/smooth_gaps.py`, `tests/atmosphere/icon_upatmo_heating_smooth_gaps.json` | the gaps of the smooth default to the hard limit, measured and recorded |
 | `tests/atmosphere/test_icon_upatmo_heating_smooth.py` | the smooth default: gaps, derivatives, sunrise, signs |
-| `port/smooth_mutants.py` | 29 changes of the smooth default, each must fail the tests named with it |
+| `port/smooth_mutants.py` | 30 changes of the smooth default, each must fail the tests named with it |
 
 Differences of interface, none of them arithmetic (votes B3 to B6):
 - options are strings in `IconUpatmoHeatingConfig`, defaults as in ICON's namelist (normal activity, Lean data, 27-day cycle); an unknown option raises ValueError. That is
@@ -306,7 +306,7 @@ banked value as a column of its own, the slopes with respect to the gas columns 
 
 What float32 still loses in reverse mode (job 11944948, each banked value as a column of its own, slopes between 1e-37 and 1e37 in float64):
 - with respect to mu0 in the Schumann-Runge routine, 180 of 16272, all at slant columns of 1e40 per cm2 (an O2 column of 1e30 per cm2; the whole atmosphere has 4.5e24). They become inaccurate between 1e34 and 1e35. Next to mu0 = 1e-10 without a mask, where the
-  sunrise factor is 3e-14, its product with the slope of the heating is lost earlier; the slopes there are off by at most 4.5e-18 K/s per unit of mu0 (job 11945003);
+  sunrise factor is 3e-14, its product with the slope of the heating is lost earlier; the slopes there are off by at most 4.6e-18 K/s per unit of mu0 (job 11945003);
 - with respect to molar mass, heat capacity, pressure, mu0 and NO, 888 in the three routines together, only where the tendency itself is at most 2.5e-30 (Schumann-Runge), 1.1e-23 (extreme UV) and 5.5e-23 K/s (NO);
 - with respect to O in the NO routine, 152 of 1841 (and others are wrong), where O quenches NO completely: the slope is the difference of two nearly equal numbers. Lost slope times mixing ratio is at most 3.2e-14 K/s; the largest tendency there is 3.9e-6 K/s.
 
