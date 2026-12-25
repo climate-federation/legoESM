@@ -11,8 +11,9 @@ ICON's six routines are split by quantity:
   :func:`boundary_layer_height`;
 * ``calcmod``: :func:`cloud_depth`, :func:`modified_cloud_cover`.
 
-Order in ICON: each physics step runs gusts, grid-scale TKE, (large-eddy runs only) the moist integrals, then the statistics,
-which read the new gust; each output step runs the moist integrals, the heights, then ``calcmod``.
+Order in ICON: each physics step runs the filtered gusts (only for ``itune_gust_diag = 4``, not its default), the grid-scale TKE
+(only if switched on), the moist integrals (only in large-eddy runs), then the statistics, which read the new gust; each output
+step runs the moist integrals, the heights, then ``calcmod``.
 
 STATUS: hard form only (ICON's arithmetic, evaluation order and branches), with one exception: the gust formula is the sister
 port ``icon_nwp_util_phys.nwp_dyn_gust``, whose DEFAULT is smooth (``ICON_NWP_DIAGNOSIS_HARD_LIMIT`` makes it hard).  The smooth
@@ -23,7 +24,8 @@ other units (snow limit, CAPE / CIN, showalter and lifted index, cloud top, prec
 maximum-random overlap that ICON keeps as dead code (``diagnostics.cloud_overlap.maximum_random_overlap`` gives it).
 
 Conventions.  Arrays are ``[ncol, nlev]`` (half levels ``nlev + 1``), level 0 = model top; every column is computed.  LEVEL INDICES
-passed as arguments are ICON's 1-based values.  Heights are above sea level, fluxes positive downward.  Times are seconds
+passed as arguments are ICON's 1-based values.  Heights are above sea level.  Net and downward radiative fluxes are positive
+downward, upward ones positive upward; the other fluxes keep the caller's sign (ICON: positive downward).  Times are seconds
 since the start of the run.  ``start=True`` is ICON's starting step (``p_sim_time <= 1e-6``): the caller decides it, so the
 time itself may be traced.
 
@@ -199,7 +201,9 @@ def nwp_statistics(cfg: IconNwpDiagnosisConfig, fields: dict, *, dt, p_sim_time,
 
     ``fields``: ICON's component names -> arrays ``[ncol]`` (``lwflxall`` ``[ncol, levels]``, level 0 = top of the atmosphere): the
     instantaneous fields and the previous value of every running one.  Returns the fields ICON writes for this ``setup``.
-    A missing field raises ``KeyError``.  Averages are per second, accumulations (``lflux_avg=False``) times seconds."""
+    A missing field raises ``KeyError``.  An average keeps the unit of its flux, an accumulation (``lflux_avg=False``) is flux times
+    seconds.  ICON's time loop, here the caller, resets the running extremes at intervals of their own (``mo_nwp_phy_state.f90``):
+    ``gust10``, ``tot_pr_max``, ``kef_hail_max_s`` to 0, ``tmax_2m`` to -999, ``tmin_2m`` to 999."""
     f, out = fields, {}
     rate = f["prec_gsp_rate"]
     if setup.convection:
@@ -444,7 +448,8 @@ def dry_convection_top(cfg: IconNwpDiagnosisConfig, temp, tempv, pres, qv, z_mc,
 
 
 def freezing_level(cfg: IconNwpDiagnosisConfig, temp, z_mc, z_ifc, *, kstart_moist: int = 1):
-    """Height of the uppermost 0 C level [m] below level ``kstart_moist`` (1-based); without one see ``cfg.itype_hzerocl``."""
+    """Height of the uppermost 0 C level [m] below level ``kstart_moist`` (1-based, above the lowest level); without one see
+    ``cfg.itype_hzerocl``."""
     if cfg.itype_hzerocl not in (1, 2, 3):
         raise ValueError(f"IconNwpDiagnosisConfig.itype_hzerocl must be 1, 2 or 3, got {cfg.itype_hzerocl!r}")
     ks = kstart_moist - 1
@@ -466,8 +471,8 @@ def surface_drag(pres_sfc, grad_topo):
 
 
 def boundary_layer_height(theta_v, u, v, z_mc, topography_c, *, kstart_moist: int = 1):
-    """Height above the surface [m] of the uppermost level between ``kstart_moist`` (1-based) and the ground where the bulk Richardson
-    number passes 0.28; 0 if it is still at most 0.28 at ``kstart_moist``."""
+    """Height above the surface [m] of the uppermost level between ``kstart_moist`` (1-based, above the lowest level) and the ground
+    where the bulk Richardson number passes 0.28; 0 if it is still at most 0.28 at ``kstart_moist``."""
     ks = kstart_moist - 1
     th_s, z_s = theta_v[:, -1:], z_mc[:, -1:]
     th, z, u, v = (x[:, ks:-1] for x in (theta_v, z_mc, u, v))

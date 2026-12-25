@@ -69,16 +69,31 @@ def test_repository_overlap_functions_against_icon():
     assert max(v for k, v in got.items() if k.startswith("maximum_random_overlap")) <= 2.0e-6
 
 
-@pytest.mark.parametrize("call", [
-    lambda x, y: nd.freezing_level(nd.IconNwpDiagnosisConfig(itype_hzerocl=0), y, y, y),
-    lambda x, y: nd.freezing_level(nd.IconNwpDiagnosisConfig(itype_hzerocl=4), y, y, y),
-    lambda x, y: nd.dry_convection_top(nd.IconNwpDiagnosisConfig(itype_satpres=3), *[y] * 6, x, ih_clch=1, ih_clcm=2),
-    lambda x, y: nd.filtered_gusts(nd.IconNwpDiagnosisConfig(gust=nd.IconNwpUtilPhysConfig()), nd.IconGustState(x, x, x, x),
-                                   x, x, x, y, y, x, x, x, dt=60.0, p_sim_time=60.0),
+def _gusts(gust, x, y, **kw):
+    return nd.filtered_gusts(nd.IconNwpDiagnosisConfig(gust=gust), nd.IconGustState(x, x, x, 40.0 * x), 2.0 * x, 3.0 * x, 4.0 * x, y, y, x, x, x,
+                             dt=60.0, **kw)
+
+
+@pytest.mark.parametrize("name, good, bad, call", [
+    ("itype_hzerocl", 3, 0, lambda v, x, y, z: nd.freezing_level(nd.IconNwpDiagnosisConfig(itype_hzerocl=v), y, y, z)),
+    ("itype_hzerocl", 2, 4, lambda v, x, y, z: nd.freezing_level(nd.IconNwpDiagnosisConfig(itype_hzerocl=v), y, y, z)),
+    ("itype_satpres", 2, 3, lambda v, x, y, z: nd.dry_convection_top(nd.IconNwpDiagnosisConfig(itype_satpres=v), y, y, y, y, y, z, x,
+                                                                     ih_clch=1, ih_clcm=2)),
+    ("itune_gust_diag", 4, 1, lambda v, x, y, z: _gusts(nd.IconNwpUtilPhysConfig(itune_gust_diag=v), x, y, p_sim_time=60.0)),
 ])
-def test_unknown_settings_raise(call):
-    with pytest.raises(ValueError):
-        call(jnp.ones(2), jnp.ones((2, 5)))
+def test_unknown_settings_raise(name, good, bad, call):
+    """The same call works with a known setting, so the error is about the setting."""
+    a = jnp.ones(2), jnp.ones((2, 5)), jnp.ones((2, 6))
+    call(good, *a)
+    with pytest.raises(ValueError, match=name):
+        call(bad, *a)
+
+
+def test_starting_step_keeps_the_gust():
+    """ICON's starting step sets the averages and does not touch the gust (:985-1004); the bank cannot show it, its gust is undefined there."""
+    x = jnp.ones(2)
+    out = _gusts(nd.IconNwpUtilPhysConfig(itune_gust_diag=4), x, jnp.ones((2, 5)), p_sim_time=0.0, start=True)
+    assert [v.tolist() for v in out] == [[2.0, 2.0], [3.0, 3.0], [4.0, 4.0], [40.0, 40.0]]
 
 
 def test_statistics_need_their_fields():

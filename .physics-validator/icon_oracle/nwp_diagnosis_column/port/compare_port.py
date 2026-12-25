@@ -11,7 +11,8 @@ compared array has identical bytes.  The arrays, the time and the time step ente
 --sites     swaps the two operands of one MIN / MAX of the port at a time and lists the calls that notice; a site nobody notices
             has its operand order from the disassembly alone
 --replaced  how far three functions of the repository are from ICON on the same inputs (RULES.md, scope)
---shipped   the module as it is imported: JAX's own exp / log / cos (run it without XLA_FLAGS); no pass or fail
+--shipped   the hard configuration with the module's own functions: JAX's exp / log / cos (run it without XLA_FLAGS); no pass or fail.
+            Not the default configuration: its gust formula is smooth
 Not compared: ``alhfl_bs`` (land surface, not ported), the tracer without an integral, and the four covers of the
 ``overlap1_*`` calls (dead code in ICON, not ported: see --replaced).
 """
@@ -149,20 +150,26 @@ def load(fixdir):
     return bank
 
 
-def compare(bank, wrap=lambda f: f, module=nd):
-    """``{call: {component: stats}}`` of the arrays that are not bitwise, and the number compared."""
-    bad, n = {}, 0
+def pairs(bank, wrap=lambda f: f, module=nd):
+    """``(call, component, port, oracle)`` for every array; both sides must have the same names, shapes and types."""
     for name, (m, arrays, ref) in bank.items():
         res = port_outputs(m, arrays, wrap, module)
         if set(res) != set(ref):
             raise SystemExit(f"{name}: written by one side only: {sorted(set(res) ^ set(ref))}")
         for k, v in res.items():
-            a, b = np.asarray(v), ref[k]
+            a, b = np.asarray(v), np.ascontiguousarray(ref[k])
             if a.shape != b.shape or a.dtype != b.dtype or a.size == 0:
                 raise SystemExit(f"{name}/{k}: port {a.dtype}{a.shape}, oracle {b.dtype}{b.shape}")
-            n += 1
-            if a.tobytes() != np.ascontiguousarray(b).tobytes():
-                bad.setdefault(name, {})[k] = stats(a, b)
+            yield name, k, a, b
+
+
+def compare(bank, wrap=lambda f: f, module=nd):
+    """``{call: {component: stats}}`` of the arrays that are not bitwise, and the number compared."""
+    bad, n = {}, 0
+    for name, k, a, b in pairs(bank, wrap, module):
+        n += 1
+        if a.tobytes() != b.tobytes():
+            bad.setdefault(name, {})[k] = stats(a, b)
     return bad, n
 
 
@@ -282,23 +289,23 @@ def replaced(fixdir, bank):
 
 
 def shipped(bank, wrap):
-    """Per component over all calls: elements that differ, the largest difference relative to the array's largest value."""
-    worst, total, same = {}, 0, 0
-    for name, (m, arrays, ref) in bank.items():
-        for k, v in port_outputs(m, arrays, wrap).items():
-            a, b = np.asarray(v), ref[k]
-            total, same = total + 1, same + (a.tobytes() == np.ascontiguousarray(b).tobytes())
-            ne = (a != b) & ~(np.isnan(a) & np.isnan(b))
-            if ne.any():
-                d = np.where(ne, np.abs(a - b), 0.0) / np.nanmax(np.abs(b))
-                w = worst.setdefault(k, [0, 0.0, ""])
-                w[0] += int(ne.sum())
-                if d.max() > w[1]:
-                    w[1:] = float(d.max()), name
+    """Per component over all calls: elements that differ, the largest difference relative to the array's largest value (``inf``
+    where only one side is finite)."""
+    worst, total, same, zeros = {}, 0, 0, 0
+    for name, k, a, b in pairs(bank, wrap):
+        total, same = total + 1, same + (a.tobytes() == b.tobytes())
+        ne = (a != b) & ~(np.isnan(a) & np.isnan(b))
+        zeros += int(((a == b) & (np.signbit(a) != np.signbit(b))).sum())
+        if ne.any():
+            d = np.where(np.isfinite(a) & np.isfinite(b), np.abs(a - b) / np.nanmax(np.abs(b)), np.inf)[ne].max()
+            w = worst.setdefault(k, [0, 0.0, ""])
+            w[0] += int(ne.sum())
+            if d > w[1]:
+                w[1:] = float(d), name
     for k, (n, rel, name) in sorted(worst.items(), key=lambda x: -x[1][1]):
         print(f"{k}: {n} elements differ, largest difference {rel:.3e} of the array's largest value ({name})")
     print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest difference {max([w[1] for w in worst.values()], default=0.0):.3e} "
-          f"of the array's largest value")
+          f"of the array's largest value; {zeros} zeros of the other sign")
 
 
 def main():
