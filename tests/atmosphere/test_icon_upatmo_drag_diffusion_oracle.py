@@ -1,5 +1,5 @@
 """ICON's upper-atmosphere drag, diffusion, friction and interface arithmetic (physics/icon_upatmo_drag_diffusion.py)
-against the compiled ICON routines, hard form.
+against the compiled ICON routines, at the hard limit (widths 0); the smooth default: test_icon_upatmo_drag_diffusion_smooth.py.
 
 The calls banked in .physics-validator/icon_oracle/upatmo_drag_diffusion_inputs/banked must be reproduced byte for byte, but for
 13 for which ICON has no result (CASES).  The comparison needs glibc's exp / log / sin / tan / atan and fixed XLA flags, so it runs in a subprocess (port/compare_port.py).
@@ -159,8 +159,9 @@ def test_every_pivot_of_the_diffusion_is_at_least_one(monkeypatch):
 
 def test_the_defaults_are_those_of_icons_namelist():
     """mo_upatmo_nml.f90:279, :417, :416, mo_upatmo_phy_chemheat.f90:59; the comparison sets every option itself"""
-    assert up.IconUpatmoDragConfig()._asdict() == dict(solar_activity="norm", heat_from_conduction=False,
-                                                       thermodynamic_coupling="isochoric", shortwave_efficiency_min=0.23)
+    options = {k: v for k, v in up.IconUpatmoDragConfig()._asdict().items() if k not in up.ICON_UPATMO_DRAG_HARD_LIMIT}
+    assert options == dict(solar_activity="norm", heat_from_conduction=False, thermodynamic_coupling="isochoric",
+                           shortwave_efficiency_min=0.23)
 
 
 def test_levels_outside_the_range_do_not_reach_the_gradient():

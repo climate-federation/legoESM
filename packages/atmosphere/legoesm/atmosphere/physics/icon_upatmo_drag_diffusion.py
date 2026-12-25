@@ -49,7 +49,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, clip_q, fmax_gf10, fmin_gf10
-from legoesm.core.smooth import max_rel, smooth_max_c1, smooth_min_c1, validate_smoothing_width
+from legoesm.core.smooth import max_rel, smooth_max_c1, smooth_min_c1, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
@@ -444,5 +444,5 @@ def icon_vapour_update(qv, dqvdt, air_mass, dt, *, start_level=1, end_level=None
     (total_dm, total_m), _ = jax.lax.scan(add, (zero, zero), tuple(jnp.moveaxis(x, -1, 0) for x in (dm, created, m)))
     width = config.limiter_rel_width
     total_m = max_rel(total_m, _VAPOUR_FLOOR, width) if width else jnp.where(total_m < _VAPOUR_FLOOR, _VAPOUR_FLOOR, total_m)
-    dm = new_dm + m * total_dm[..., None] / total_m[..., None]
+    dm = new_dm + stable_div(m * total_dm[..., None], total_m[..., None])       # x / y; its derivative does not underflow in float32
     return qv.at[..., levels].set((m + dm) / mass)

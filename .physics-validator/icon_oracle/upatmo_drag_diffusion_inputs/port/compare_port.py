@@ -352,7 +352,7 @@ MUTANTS = {
     "exner: order with humidity only": (_X, _EX, "kappa * exner * dqvdt / (_INV_VTMPC1 + qv)\n", "kappa * exner * (dqvdt / (_INV_VTMPC1 + qv))\n"),
     "exner: qv missing in the denominator": (_X, _EX, "temperature + dqvdt / (_INV_VTMPC1 + qv)", "temperature + dqvdt / _INV_VTMPC1"),
     "loop: last level dropped": (_X, "_loop_levels", "slice(start_level - 1, end_level)", "slice(start_level - 1, end_level - 1)"),
-    "vapour: excess subtracted (F6 repaired)": (_Q, _QV, "dm + m * total_dm", "dm - m * total_dm"),
+    "vapour: excess subtracted (F6 repaired)": (_Q, _QV, "new_dm + stable_div", "new_dm - stable_div"),
     "vapour: no clip": (_Q, _QV, "jnp.where(clipped, -m, dm)", "dm"),
     "vapour: clipped part not in the column sum": (_Q, _QV, "total_dm + dm_k - created_k", "total_dm + dm_k"),
     "vapour: sum of the clipped changes": (_Q, _QV, "total_dm + dm_k - created_k", "total_dm + (dm_k - created_k)"),

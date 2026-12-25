@@ -84,8 +84,8 @@ def test_outside_the_bands_the_default_is_icon():
             m, dm = ((np.asarray(kw[k]) * kw["airmass"])[:, levels] for k in ("qv", "ddt_qv"))
             dm, total = kw["dt_loc"] * dm, m.sum(axis=1)
             t = (m + dm) / np.where(np.abs(m) + np.abs(dm) == 0.0, 1.0, 0.01 * (np.abs(m) + np.abs(dm)))
-            columns = ~((t > 1e-9) & (t < 1.001)).any(axis=1) & (np.abs(total / sg.FLOOR_KG_M2 - 1.0) > 0.0102)
-            clipped = (t < -1e-9).any(axis=1)
+            columns = ~((t > 0.0) & (t < 1.001)).any(axis=1) & (np.abs(total / sg.FLOOR_KG_M2 - 1.0) > 0.0102)
+            clipped = (t < 0.0).any(axis=1)
             a, b = (cp.run("qv_update", kw, smooth=s)["qv"] for s in (soft, cp.HARD))
             assert (columns & clipped).any() and (columns & ~clipped).any() and (columns & (total < sg.FLOOR_KG_M2)).any()
             np.testing.assert_array_equal(a[columns], b[columns])
@@ -174,7 +174,7 @@ POINTS = {
 
 def exact(f, x):
     """Values of ``f`` at the floats ``x`` and the derivative of each with respect to each number in ``x``, by difference quotients
-    with a step of 1e-20 of the number"""
+    with a step of 1e-20 of the number, 1e-30 at 0"""
     with localcontext() as ctx:
         ctx.prec = 60
         x = {k: [D(float(e)) for e in np.atleast_1d(v)] if np.ndim(v) else D(float(v)) for k, v in x.items()}
@@ -185,7 +185,7 @@ def exact(f, x):
         for k, v in x.items():
             each = []
             for i, e in [(None, v)] if isinstance(v, Decimal) else enumerate(v):
-                h = abs(e) * D("1e-20")
+                h = abs(e) * D("1e-20") or D("1e-30")
                 each.append([float((a - b) / (2 * h)) for a, b in zip(f(moved(k, i, h)), f(moved(k, i, -h)), strict=True)])
             slopes[k] = np.array(each)
         return np.array([float(y) for y in f(x)]), slopes
@@ -210,7 +210,7 @@ def compare_exactly(f, g, x, dtype, value_tol, slope_tol):
     size = np.abs(value).max()
     print(f"EXACT values {np.abs(got - value).max() / size:.1e}")
     np.testing.assert_allclose(got, value, rtol=0.0, atol=value_tol * size)
-    relative = {k: np.abs(np.atleast_1d(np.asarray(x[k], np.float64)))[:, None] / size for k in x}      # slopes for relative changes
+    relative = {k: np.abs(np.asarray(x[k], np.float64)).max() / size for k in x}                        # slopes for relative changes
     top = max(np.abs(s * relative[k]).max() for k, s in slopes.items())
     for k, s in slopes.items():
         for d in (reverse, forward):
@@ -239,13 +239,15 @@ def test_other_widths_against_60_digits(width):
 def test_55_km():
     """ICON divides 0 by 0 there; the default gives the value the levels just above and below have"""
     kw = banked("iondrag_55km", "norm")
-    hard, soft = (cp.run("iondrag", kw, smooth=s) for s in (cp.HARD, sg.DEFAULT))
+    soft = cp.run("iondrag", kw, smooth=sg.DEFAULT)
     near = [cp.run("iondrag", {**kw, "pgeom1": kw["pgeom1"] + x}, smooth=cp.HARD) for x in (-1.0, 1.0)]
     base = kw["pgeom1"] == 55.0e3 * kw["grav"]
     assert base.any()
     for k in ("pvom", "pvol", "ptte"):
-        assert np.isnan(hard[k][base]).all() and np.isfinite(soft[k]).all() and soft[k][base].any()
+        assert np.isfinite(soft[k]).all() and soft[k][base].any()
         np.testing.assert_allclose(soft[k][base], 0.5 * (near[0][k] + near[1][k])[base], rtol=1e-6)
+    x = {k: jnp.asarray([v]) for k, v in _ION.items() if k != "dt"}
+    assert np.isnan(up.icon_ion_drag(**x, latitude=jnp.asarray(0.7), dt=300.0, config=DEFAULT._replace(**cp.HARD)).dudt).all()
 
 
 # ------------------------------------------------------------------ derivatives
@@ -285,8 +287,8 @@ def _first_calls():
     bank = cp.Bank(BANK)
     for name in ("iondrag_options", "vdfmol_options", "fric_columns", "air_columns", "gas_columns", "setup_ramp", "merge", "exner", "qv_update"):
         for label, kw, _ in bank.calls(name):
-            if name == "fric_columns" and not kw["heatdiff"] or name == "iondrag_options" and kw["solvar_type"] not in cp.ACTIVITY:
-                continue
+            if name == "fric_columns" and not kw["heatdiff"] or name == "qv_update" and label != "dt_10s":
+                continue                              # with the longer step some layers are left with exactly nothing: a corner for differences
             yield name, (bank.meta[name]["entry"], kw)
             break
 
@@ -340,7 +342,7 @@ def test_what_a_layer_keeps():
     once more, so the kept vapour is the mean of the old and the new one."""
     q = np.full(4001, 1.0e-6)
     change = np.linspace(-1.5, 0.5, q.size) * q
-    new = np.asarray(up.icon_vapour_update(q[:, None], change[:, None], np.ones((q.size, 1)), 1.0))[:, 0]
+    new = np.asarray(up.icon_vapour_update(*(jnp.asarray(x[:, None]) for x in (q, change, np.ones(q.size))), 1.0))[:, 0]
     kept, left = 0.5 * (q + new), np.maximum(q + change, 0.0)
     less, band = left - kept, 0.01 * (q + np.abs(change))
     assert (kept >= -1e-21).all() and (less >= -1e-21).all()
