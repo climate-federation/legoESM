@@ -204,7 +204,8 @@ def calcmod_edges():
 
 
 # --------------------------------------------------------------------------- nwp_diag_for_output
-OUT_IN = ("vct_a", "z_ifc", "z_mc", "temp", "tempv", "pres", "pres_ifc", "dpres_mc", "theta_v", "u", "v", "topography_c", "clc")
+OUT_IN = ("vct_a", "z_ifc", "z_mc", "temp", "tempv", "pres", "pres_ifc", "dpres_mc", "theta_v", "u", "v", "topography_c", "clc",
+          "ddqz_z_full", "rho")
 SCRATCH = ("snowlmt", "cape_ml", "cin_ml")      # handed to the empty stubs of other port units
 
 
@@ -213,6 +214,7 @@ def output(s, moist_case=None, **cfg):
     rng, (n, L) = s["rng"], s["clc"].shape
     a = {k: s[k] for k in OUT_IN}
     a["tracer"] = s["qv"][:, :, None] if moist_case is None else moist_case["arrays"]["tracer"]
+    a["deepatmo_vol_mc"] = np.ones(L)                            # calc_moist_integrals forms rho dz before it looks for a tracer
     mbas = rng.integers(L // 2, L + 2, n).astype(np.int32)
     mtop = np.maximum(mbas - rng.integers(0, 12, n), 1).astype(np.int32)
     a.update(locum=np.asarray(rng.random(n) < 0.7, np.int32), mbas_con=mbas, mtop_con=mtop, grad_topo=rng.uniform(-0.05, 0.05, (2, n)))
@@ -298,7 +300,7 @@ def output_edges(c):
     T, tv = get("T"), get("tv")
     p_ifc = 1.0e5 * exp(-z_ifc / 8000.0)
     s = dict(vct_a=zi, z_ifc=z_ifc, z_mc=get("z") + h[:, None], temp=T, tempv=tv, pres_ifc=p_ifc, pres=0.5 * (p_ifc[:, :-1] + p_ifc[:, 1:]),
-             dpres_mc=p_ifc[:, 1:] - p_ifc[:, :-1], theta_v=get("th"), u=get("u"), v=np.zeros((n, L)), topography_c=h,
+             dpres_mc=p_ifc[:, 1:] - p_ifc[:, :-1], ddqz_z_full=z_ifc[:, :-1] - z_ifc[:, 1:], rho=np.ones((n, L)), theta_v=get("th"), u=get("u"), v=np.zeros((n, L)), topography_c=h,
              clc=0.3 * rng.random((n, L)), qv=get("qv")[:, None] * np.ones((n, L)), rng=rng, classes=(2, 4), kstart=1)
     s["override"] = dict(locum=get("locum").astype(np.int32), mbas_con=get("bas").astype(np.int32), mtop_con=get("top").astype(np.int32))
     return s
