@@ -1,0 +1,26 @@
+{
+ "scheme": "nwp_stoch_shallow_sde",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_sde.f90",
+   "line": 62,
+   "name": "shallow_stoch_sde",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "To be ported. Compiled oracle and fixtures exist (.physics-validator/icon_oracle/nwp_stoch_shallow_sde/). Off by default in ICON (lstoch_sde = .FALSE.) and switched off above 20 km grid spacing. Its random numbers (cloud_random_numbers.f90, poisson_distr) belong to nwp_stoch_deep_sde."
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_sde.f90",
+   "line": 637,
+   "name": "shallow_stoch_sde_passive",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10: its only call (mo_cumaster.f90:1284-1286) needs lpassive, PARAMETER .FALSE. (mo_cumaster.f90:510)"
+  }
+ ]
+}
