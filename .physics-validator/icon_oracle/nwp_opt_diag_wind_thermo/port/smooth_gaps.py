@@ -5,7 +5,7 @@
 
 |smooth - hard limit| of every output with each width field alone at its default (the others 0) and with all at default
 (``all``); the largest over the settings of an output.  The hard limit is the compiled ICON bit for bit (compare_port.py);
-here both forms use XLA's own functions.  Only non-zero entries are stored: ``{"gap": {arm: {case: {output: {column: gap}}}},
+here both forms use XLA's own functions.  Only gaps above FLOOR (round-off) are stored: ``{"gap": {arm: {case: {output: {column: gap}}}},
 "flag": {arm: {case: {output: [columns]}}}}``; a column is in ``flag`` where one form gives a number and the other none (NaN, or no
 inversion).
 """
@@ -22,6 +22,7 @@ from legoesm.atmosphere.physics import icon_wind_thermo_diagnostics as wt
 DEFAULT = {k: getattr(wt.IconWindThermoDiagConfig(), k) for k in wt.WIND_THERMO_DIAG_WIDTH_FIELDS}
 ARMS = {**{k: {k: v} for k, v in DEFAULT.items()}, "all": DEFAULT}
 # control, not in the table: bands a million times narrower.  What still differs from the hard form is an error of the smooth one
+FLOOR = 1e-12                                           # the absolute tolerance of icon_gaps.check
 NARROW = {"narrow": {k: 1e-6 * v for k, v in DEFAULT.items()}}
 
 
@@ -30,7 +31,7 @@ def by_column(soft, hard):
     soft, hard = (np.asarray(x, dtype=float).reshape(len(hard), -1) for x in (soft, hard))
     none_soft, none_hard = (np.isnan(x) | (x == wt.NO_INVERSION) for x in (soft, hard))
     gap = np.where(none_soft | none_hard, 0.0, np.abs(soft - hard)).max(axis=1)
-    return {str(i): float(gap[i]) for i in np.flatnonzero(gap)}, np.flatnonzero((none_soft != none_hard).any(axis=1)).tolist()
+    return {str(i): float(gap[i]) for i in np.flatnonzero(gap > FLOOR)}, np.flatnonzero((none_soft != none_hard).any(axis=1)).tolist()
 
 
 def gaps(directory, arms):

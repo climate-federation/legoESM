@@ -27,12 +27,40 @@ Properties of ICON a user should know:
 
 * :func:`icon_lapse_rate` is dT/dz: negative where the air cools with height;
 * :func:`icon_updraft_duration` counts whole seconds: a time step of 22.5 s adds 22 s;
-* :func:`icon_storm_relative_helicity` has no storm motion without wind shear: it is NaN (0/0) there;
-* the pieces of the humidity fit in :func:`icon_visibility` (variants 1, 2) do not join: it jumps at 40 and 98.2 % humidity.
+* ICON's :func:`icon_storm_relative_helicity` has no storm motion without wind shear: NaN (0/0) in the hard form;
+* the pieces of the humidity fit in :func:`icon_visibility` (variants 1, 2) do not join: ICON jumps at 40 and 98.2 % humidity.
 
-HARD FORM ONLY so far: this is ICON's arithmetic and evaluation order, not yet the differentiable default of CLAUDE.md RULE 5.
-Bit for bit ICON on the banked columns with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of
-the comparison.  Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/RULES.md``.
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_WIND_THERMO_DIAG_HARD_LIMIT)`` is ICON: bit
+for bit with glibc's ``exp``, ``log``, ``sin``, ``asin`` and ``pow`` and the XLA flags of the comparison; with XLA's own functions
+and default flags (CPU, double precision) within @ROUND@ on the 400 banked columns.  Each switch is a C1 ramp
+on one side of ICON's threshold; outside its band the default is ICON too.  ``MAX`` and ``MIN`` are exact at a tie and never pass the
+larger (smaller) operand, so maxima kept over many steps, a cover of 1 and a ratio of 100 % do not drift.  Largest gaps on
+the banked columns (tests/atmosphere/icon_wind_thermo_diag_smooth_gaps.json), at 0.3 of the band unless noted:
+
+* ``temperature_width_K`` = 0.1.  A level up to 0.1 K warmer than 0 C or colder than -20 C counts in part in the lightning index:
+  5.0 J/kg, 19 J/kg if it is the only one (the whole index at the limit itself).
+* ``comparison_rel_width`` = 0.01.  Cover 0.500 to 0.510: the ceiling is a mean with the next cloudy level above it, or with ICON's
+  height for "no ceiling"; 3.2 km (10.4 km one ulp above 0.5), 1.2 km in the random columns.  A new maximum of the other sign that is
+  up to 2 % larger in magnitude than the old one replaces it in part: 430 m2/s2, 0.016 1/s.  Updraft of 9.8 to 10 m/s: a duration
+  of 94 s where ICON has 0.  Updraft of 0.49 to 0.5 m/s: 0.05 J/kg; a share of 0.49 to 0.5 of the neighbours with an updraft:
+  4.8 J/kg.  Humidity fit 56 m at 40 %, 570 m at 99 %.  Sunshine: net flux of 1.00e-4 to 1.02e-4 W/m2 16 s; ratio 55 % until the
+  clear-sky duration has reached 1 % of a time step.  Lapse rate: 3.6e-6 K/m where the pressure lies just below a level, 5.3e-3 K/m
+  (nearly all of it) where both pressures are close to the third-lowest level.  A weak inversion below a strong one: the mean of both, 630 m.
+* ``limiter_rel_width`` = 0.01.  Visibility 420 m (two nearly equal humidities, saturation, the 90 km cap), lightning index 0.7 J/kg,
+  largest w 0.09 m/s, relative sunshine 0.15 %, updraft duration 0.17 s, lapse rate 1.4e-5 K/m.
+* ``presence_width`` = 1e-9 kg/kg.  Hydrometeors below it do not dim fully: 5 m of visibility.  Water column below 1e-9 of the air mass:
+  0.1 s of clear-sky sunshine.
+* ``wind_width_m_s`` = 0.01.  Updrafts below 1 cm/s: 0.08 m2/s2 of helicity.  Wind shear below 1 cm/s: the storm moves
+  with the mean wind plus a part of the 7.5 m/s: 29 m2/s2; a finite value without shear, where ICON has NaN.
+
+The updraft flag of :func:`icon_lpi_column` and the mask of :func:`icon_updraft_duration` are bools in the hard form and weights 0..1 at the
+default.  Where cloud and rain water add up to less than 0 the default lightning index is 0, ICON's can be NaN.
+
+NOT SMOOTH: whether there is an inversion.  -99.99 is a flag and never mixed into a height, so both heights jump where the last candidate
+disappears.  Exact because they do not depend on the model state: tests on heights and on the sun's position, level numbers and type
+of the convection.  A cloud cover and hydrometeors in the lightning index are cut at 0 as in ICON.
+
+Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_opt_diag_wind_thermo/RULES.md``.
 """
 from __future__ import annotations
 

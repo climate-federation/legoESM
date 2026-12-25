@@ -20,6 +20,8 @@ from jax.test_util import check_grads
 from legoesm.atmosphere.physics import icon_nwp_util_phys as util
 from legoesm.atmosphere.physics import icon_wind_thermo_diagnostics as wt
 
+from legoesm import constants
+
 jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_opt_diag_wind_thermo"
@@ -102,6 +104,7 @@ SWITCHES = {
     "strength of the inversion": (C, "inv_height low_ent_zone"),
     "strongest layer of the inversion": (C, "inv_height low_ent_zone"),
 }
+FIXED = ("z_mc", "z_ifc", "ddqz_z_full", "cosmu0")         # not model state: tests on them are exact, with corners
 OTHER_COLUMNS = ("filler", "longest duration, the neighbour", "dry updraft beside it", "quiet")
 
 
@@ -110,13 +113,13 @@ def _columns(switch):
 
 
 @functools.cache
-def _routine(case, names, **widths):
+def _routine(case, name, fixed=(), **widths):
     """``f(relative changes of the floating-point inputs) -> {output: array}``, jitted; its gradient of ``sum(seed * output)``; zero
-    changes."""
+    changes.  Inputs named in ``fixed`` do not change."""
     fx = CASES[case]
-    (names, fn, args), = [r for r in port.routines(fx, **widths) if names in r[0]]
-    args = [jnp.asarray(fx[k]) for k in args.split()]
-    state = [i for i, a in enumerate(args) if jnp.issubdtype(a.dtype, jnp.floating)]
+    (names, fn, args), = [r for r in port.routines(fx, **widths) if name in r[0]]
+    inputs, args = args.split(), [jnp.asarray(fx[k]) for k in args.split()]
+    state = [i for i, a in enumerate(args) if jnp.issubdtype(a.dtype, jnp.floating) and inputs[i] not in fixed]
 
     @jax.jit
     def f(changes):
@@ -125,14 +128,16 @@ def _routine(case, names, **widths):
             a[i] = a[i] * (1.0 + d)
         return dict(zip(names, fn(*a), strict=True))
 
-    grad = jax.jit(jax.grad(lambda u, name, seed: jnp.sum(f(u)[name] * seed), allow_int=True), static_argnums=1)
+    grad = jax.jit(jax.grad(lambda u, name, seed: jnp.sum(f(u)[name] * seed)), static_argnums=1)
     return f, grad, tuple(jnp.zeros_like(args[i]) for i in state)
 
 
 def _relative_slope(case, name, i, **widths):
     """The derivative of the relative change of output ``name`` in column ``i`` with respect to those of all inputs, as one vector."""
-    f, grad, u0 = _routine(case, name, **widths)
+    f, grad, u0 = _routine(case, name, FIXED, **widths)
     value = np.asarray(f(u0)[name])
+    if value.dtype.kind == "i":                              # the mask of the hard form
+        return 0.0
     seed = np.zeros_like(value)
     seed[i] = np.where(value[i] == 0.0, 0.0, 1.0 / np.where(value[i] == 0.0, 1.0, value[i]))
     return np.concatenate([np.asarray(g).ravel() for g in grad(u0, name, jnp.asarray(seed))])
@@ -190,15 +195,16 @@ def test_every_switch_moves_its_columns(band_outputs):
             for name in outputs.split():
                 assert TABLE["gap"]["all"]["smooth_bands"][name].get(str(i), 0.0) > 0.0, (BANDS[i], name)
                 default, without = (np.asarray(band_outputs[key][name][i], dtype=float) for key in (None, field))
-                # 1e-5: more than the 3e-6 that two nearly equal humidities make in the visibility of every quiet column
-                assert np.abs(default - without).max() > 1e-5 * np.abs(without).max(), (BANDS[i], name)
+                # two nearly equal humidities change the visibility of every quiet column by 3e-6
+                least = 1e-5 if name == "vis" else 1e-6
+                assert np.abs(default - without).max() > least * np.abs(without).max(), (BANDS[i], name)
 
 
 @pytest.mark.parametrize("switch", sorted(SWITCHES))
 def test_gradient_through_every_switch(switch):
     field, outputs = SWITCHES[switch]
     for name in outputs.split():
-        f, _, u0 = _routine("smooth_bands", name, **sg.DEFAULT)
+        f, _, u0 = _routine("smooth_bands", name, FIXED, **sg.DEFAULT)
         cols = np.array(_columns(switch))
         value = f(u0)[name][cols]
         assert (np.abs(np.asarray(value)).max(axis=tuple(range(1, value.ndim))) > 0.0).all()
@@ -223,7 +229,9 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case):
             seed = jnp.where(jnp.isfinite(x), 1.0, 0.0)      # omega on the levels ICON was not asked for
             assert k == "omega_sub" or np.isfinite(x).all(), k
             assert all(np.isfinite(g).all() for g in grad(u0, k, seed)), k
-            np.testing.assert_allclose(np.asarray(x), np.asarray(eager[k]), rtol=1e-12, atol=1e-14, err_msg=k)
+            # the sunshine ramp of 0.01 W/m2 enlarges the round-off of an irradiance of 120 W/m2
+            np.testing.assert_allclose(np.asarray(x), np.asarray(eager[k]), rtol=1e-11 if k.startswith("dursun") else 1e-12, atol=1e-14,
+                                       err_msg=k)
 
 
 def test_smooth_logic_is_icons_outside_the_bands(icon_gaps):
@@ -311,11 +319,24 @@ def test_lightning_index_of_a_partly_counted_layer(part):
     """All water charged: w**2 of the levels that count.  A single level just above 0 C counts with its weight, although a mean over
     this level alone would be w**2 for any weight."""
     q, s = jnp.full(24, 2.0e-3), 1.0 - step(part)
-    temp = jnp.where(jnp.arange(24) == 12, 273.15 + 0.1 * part, 300.0)
+    temp = jnp.where(jnp.arange(24) == 12, constants.T_freeze + 0.1 * part, 300.0)
     lpi, updraft = wt.icon_lpi_column(temp, jnp.full(25, 4.0), jnp.full(24, 500.0), q, ZERO, q, q, q, kstart=0)
     close(lpi, 16.0 * s)
     close(updraft, s)
     close(wt.icon_lpi_environment(7.0, 0.5 * (1.0 - 0.01 * part) / (1.0 + 0.01 * part)), 7.0 * s)
+
+
+def test_negative_liquid_water_adds_no_lightning():
+    """ICON takes the root of a negative number: NaN.  At the default the level adds nothing, and the derivatives are finite."""
+    q, temp = jnp.full(24, 2.0e-3), jnp.full(24, 260.0)
+
+    def index(qc, config=wt.IconWindThermoDiagConfig()):
+        return wt.icon_lpi_column(temp, jnp.full(25, 4.0), jnp.full(24, 500.0), qc, ZERO, q, q, q, kstart=0, config=config)[0]
+
+    qc = q.at[:12].set(-1.0e-9)
+    assert np.isnan(index(qc, HARD))
+    close(index(qc), 8.0)
+    assert np.isfinite(jax.grad(index)(qc)).all()
 
 
 def test_updraft_duration_of_a_partial_updraft():
