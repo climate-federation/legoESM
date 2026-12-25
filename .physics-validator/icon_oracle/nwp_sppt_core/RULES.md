@@ -2,7 +2,7 @@
 
 Scheme key `nwp_sppt_core`. Source: ICON release-2026.10-public, commit 7de853356c97db40d9f57105c58e72c3bf822cb0, `src/sppt/`.
 
-Status: **stages A and B done** (compiled oracle and bank; hard form in JAX, bitwise). The smooth default, contract, parameter spec and rule checks are stage C. `## HANDOFF` at the end is what the next stage reads first.
+Status: **stages A to D done**: compiled oracle and bank; hard form in JAX, bitwise; smooth default, contract, parameter spec and rule checks (`## Stage C`); reviews.
 
 SPPT (stochastic perturbation of physics tendencies) represents model error in an ensemble: the physics tendencies of a step are multiplied
 by 1 + r, with r a random pattern. ICON uses it only when `lsppt` is set (default off, `mo_sppt_nml.f90:73`), refuses it on global runs, together with
@@ -253,7 +253,63 @@ GLM: SHIP on the first version (vote C). Second check by GLM (code of commit e57
 | RISK: the extent of the clip (inactive columns, levels above the start level) is not pinned by the bank | refuted: `banked/census.txt` counts negative tracers there, ICON's whole tracer array is compared, and compiled ICON clips them |
 | NIT: an empty dict of tracers ends in StopIteration | left: a call without tracers has no meaning, and it is an error |
 
-GLM has not yet answered SHIP on the present head; that belongs to the review of stage D.
+GLM has not answered SHIP on the last head of stage B, and was not available for stage D (see `## Stage C`).
+
+## Stage C: smooth default
+
+The clip T5 in `icon_sppt_apply` is the only branch on model state. `IconSpptConfig()` replaces it by the shared one-sided C1 clip (`icon_switches.clip_q`, `core.smooth.positive_part_rel`) over the band
+0 < q + dq < 0.01 (|q| + |dq|); `ICON_SPPT_HARD_LIMIT` (width 0) is ICON. What differs, and by how much, is in the module docstring; the recorded gaps (per tracer and column, relative to the column's largest value)
+are in `tests/atmosphere/icon_sppt_smooth_gaps.json`, written by `port/smooth_gaps.py`: at most 9.1e-4 in the banked cases, 2.7e-3 in the synthetic columns that sit in the band.
+
+Measured on a second machine (python 3.11, jax 0.9.1, numpy 2.4.3; glibc 2.28 for the numbers below, the result is the same with 2.39):
+
+| check | result |
+|---|---|
+| `tests/atmosphere/test_icon_sppt_smooth.py`, `test_icon_sppt_oracle.py` (comparison with the bank and the twelve mutants of the hard form included) | `63 passed` |
+| nine one-site changes of the smooth form (width doubled, scale without the change / the tracer / its sign, tendencies used where nothing is treated, hard form only, other default, no limit on the width, amount taken from the hard form) | 9 of 9 make the test file fail |
+| rule checks of the repository (constants, saturation, formulas, contracts, parameter specs, inline coefficients, dispatch, private imports, validation) | `15798 passed, 4 skipped`; on the merge with main 2ea55eff7a `19541 passed, 3245 skipped` |
+| `ruff check src packages scripts tests --select E9,F63,F7,F82` | `All checks passed!` |
+
+GLM WAS NOT AVAILABLE for stages C and D (its tool does not exist on this machine). A local model, Inkling 2 Mini, voted and reviewed in its place. It is weaker than GLM; the reviews below should be read with that in mind.
+
+Vote D, stage C (the author's column written before the other answers were read; codex was asked twice, because its sandbox could not read the files the first time):
+
+| question | options | Claude | Inkling | codex | result |
+|---|---|---|---|---|---|
+| D1 form of the clip | A one-sided C1 clip shared with the other ports, band relative to abs(q) + abs(dq); B absolute band; C softplus | A | A | A | A |
+| D2 default width | A 0.01, as the other ICON ports; B other | A | A | A | A |
+| D3 widths above 1 | A ValueError, because the band would reach tracers that nothing perturbs; B allowed | A | A | A | A |
+| D4 a cell without a change | A the band closes, value and derivative are ICON's; B a fixed absolute band; C (codex) the same, described more exactly | A | A | C | A, with codex's wording |
+| D5 recorded gaps | A per tracer and column, relative to the column's largest value, subnormal numbers as 0, plus synthetic columns in the band; B change | A | A | B: say how signed zeros and subnormal numbers count | A, with codex's addition |
+| D6 tolerances: exact rational arithmetic 1e-13 (float64), 1e-5 (float32); check_grads 1e-6; shortfall 1e-3; budget 1e-14; jit against eager 1e-12 | A accept; B change | A | A | B: add points at the edges of the band | A, with codex's addition |
+| D7 the choices of stage B listed as UNASKED | A accept; B change | A | A | B: use the integer that `operator.index` returns | A, with codex's addition |
+| D8 the water that the smooth clip removes is part of the returned amount, with a negative sign | A accept and record; B other | A | A | A | A |
+
+Review of stage D:
+
+| round, from | remark | outcome |
+|---|---|---|
+| 2, codex (FIX) | BUG: the default can keep one last bit more than ICON just below the upper edge of the band | confirmed: 11 % of the points there, 2.2e-16 relative; the edge is shared code and stays; stated in the docstring, tested |
+| 2, codex | BUG: at q = dq = 0 the hard form has the derivative 1 in JAX, not 1/2 | confirmed; docstring and test corrected |
+| 2, codex | RISK: a negative tracer that nothing perturbs becomes -0 instead of +0 | stated in the docstring; the gap counts them as equal |
+| 2, codex | RISK: `start_level` was checked through `operator.index`, but the original object was used | fixed, with a test |
+| 2, codex | NIT: the shortfall bound needs abs(q) and abs(dq); two test docstrings | corrected |
+| 1, Inkling (FIX) | BUG: a cell that nothing perturbs is smoothed | refuted: x = q never lies inside 0 < x < 0.01 abs(q); the sentence in the docstring that caused it was reworded |
+| 3, codex (FIX) | BUG: the band overflows for a float64 tracer of 1e308 | left: tracers are mixing ratios in kg/kg, at most 1 |
+| 3, codex | RISK: the test of the banked cases asks for a strict shortfall in the band, which rounding can hide | left: the bank is fixed and passes; the shortfall in general has its own test with a rounding term |
+| 3, codex | RISK: the test of a step without a pattern ignored the tracers | fixed: they are compared |
+| 3, codex | NIT: the docstring of the shared clip promises "never above the hard clip" without the last bit | shared file, not touched here; the exception is in this module's docstring |
+| 3, codex | NIT: a layer that contains both 50 and 100 hPa gets the taper 1 | stated in the docstring |
+| 3, Inkling | ran out of its answer length without a verdict; its doubt about the taper is refuted by the bitwise tables | none |
+| 4, codex (FIX, all in the shared `core/smooth.py`) | BUG: in float32 the clip and its forward derivative lose accuracy or overflow for tracers within some 100 times the smallest normal number (about 1e-36) | known limit of the shared helper, which this change does not touch; also in the text of the pull request |
+| 4, Inkling | **SHIP**, remarks without a change | none |
+| 5, codex (FIX) | BUG: the hard clip overflows for a float32 tracer of 2e38 | refuted: `(ABS(q) + q) * 0.5` is ICON's own expression |
+| 5, codex | RISK: the gap script skips the returned amounts | fixed: it asserts that they differ from ICON's by what the tracer differs; a wrong amount of 1e-9 was tried and is noticed |
+| 6, codex (**SHIP**) | RISK: an undefined tendency in a column that is not treated reaches the derivative for the time step | fixed: it is replaced by 0 before use; `test_an_untreated_column_reaches_no_derivative`; hard form still bitwise, gaps byte-identical |
+| 6, codex | RISK: the gap script writes a report of the probe alone if the folder is wrong | left: the test compares the keys and fails |
+| 7, codex (**SHIP**, the final code) | RISK: an undefined FAST tendency of an inactive column still reaches the derivative for the pattern, through `icon_sppt_perturb` | left: the host must hand over defined numbers there; ICON does not compute in such columns |
+| 7, Inkling (**SHIP**) | NIT: the masked tendency is masked a second time in the sum; the new test does not look at `start_level` | left: the second mask keeps ICON's bits of an untreated tracer; both masks are one array |
+
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_sppt_core`, trees `_icon2_nwp_sppt_core_edit` and `_icon2_nwp_sppt_core_job`; logs and prompts in `icon_port_jobs/scope2/nwp_sppt_core/` (`push.sh "<message>"` commits what is staged,
@@ -261,9 +317,5 @@ GLM has not yet answered SHIP on the present head; that belongs to the review of
 - Stage A: job 11949314 at commit 44eddf8586 wrote the bank (21 cases, 182 arrays, 1.2 MB); job 11949808 at aa77b732ae with the final harness made it again: `BITWISE` against the committed one, all controls and self-tests pass,
   `SPPT_CORE_ORACLE_JOB_DONE`. Harness: codex SHIP at 81a238ece8 (job 11949388), GLM SHIP on the code of aa77b732ae; only sentences of this file changed after that.
 - Stage B: comparison `21 cases, 204 arrays, 109116 values, 204 arrays BITWISE, 0 differ` (job 11949974 at 93e88d0db3, job 11950013 at e57ab4c46b); all twelve mutants differ. Test file `tests/atmosphere/test_icon_sppt_oracle.py`: `22 passed` (job 11950019 at 8e8d34e2f6), comparison bitwise there too and `tests/test_no_undefined_names.py` passed (job 11950020). Codex SHIP at 8e8d34e2f6 (job 11950021); GLM's second check said FIX for the placeholder that 8e8d34e2f6 replaced (table above); no code of the port changed after it except docstrings.
-- UNASKED, to be put into the vote of stage C (they came out of the review remarks; both reviewers saw the first four in the code, there was no three-way vote): the name `icon_sppt_tapered_pattern`; ValueError for an increment of a tracer that is not
-  water; TypeError for a start level that is not an integer; the choice and the number of the mutants; no guard for a density of zero in inactive columns (precondition in the docstring, codex SHIP); no message of its own for an empty dict of tracers or a missing species.
-- Next, stage C. The only branch on model state is the clip T5 (kink at 0): smooth form with a width field in `IconSpptConfig` (model: the clip of `icon_upatmo_drag_diffusion.icon_vapour_update`, `core.smooth.positive_part_rel`), hard limit
-  `ICON_SPPT_HARD_LIMIT`, `icon_sppt_apply` then needs `config`; the three tests, one jit-equals-eager check; `__physics_contract__`, `__param_spec__`; known differences in the docstring; flags and notes of the routine table (they still say "to be ported");
-  the rule checks of the brief. The taper depends on the fixed heights only and stays exact.
+- Stages C and D: `## Stage C`. No vote is open. The module is standalone: nothing calls it.
 - Open for the coordinator: F1 and F2 (ICON's taper for low model tops and nested domains) are worth reporting to the ICON developers; the clip creates water (F3, vote A8).
