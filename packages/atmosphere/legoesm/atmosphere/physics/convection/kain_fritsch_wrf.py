@@ -25,7 +25,7 @@ KNOWN NON-CONSERVING PATH (#2280): the host frozen-MSE residual on warm-rain
 fixtures reaches -2441.528904155 W/m2 (column 10, trigger 1, default widths;
 dt=300 s, instantaneous rate over TIMEC). Hard-width maximum magnitude is
 2422.030210102 W/m2. Signed residual regressions preserve this defect as
-measured debt, not a conservation certificate; see ``test_kf_eta_energy.py``.
+measured debt, not a conservation certificate; see ``.physics-validator/kf_eta/test_energy_ledger.py``.
 
 What this wrapper adds, and nothing else (each is a recorded seam choice):
 

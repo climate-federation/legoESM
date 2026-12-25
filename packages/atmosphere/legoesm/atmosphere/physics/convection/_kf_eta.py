@@ -14,7 +14,8 @@ widths (hard: -2422.030210102 W/m2), as an instantaneous convective-time
 rate with model dt=300 s. Signed per-arm/mode/column residuals are banked in
 the energy section of ``kf_eta_rule5_gaps.json``; water remains tested at roundoff. Oracle
 agreement is not energy closure. Internal plume thermodynamics are unresolved;
-the read-only operator ledger is in ``test_kf_eta_energy.py``.
+the read-only operator ledger is in 
+``.physics-validator/kf_eta/test_energy_ledger.py``.
 
 NOT RULE 5 COMPLIANT: reached only through the opt-in
 ``KainFritschConfig.variant = "wrf_kfeta"`` (``kain_fritsch_wrf.py``); every

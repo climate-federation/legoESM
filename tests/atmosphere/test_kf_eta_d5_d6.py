@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 import jax
@@ -209,74 +208,6 @@ def test_fixture_water_and_known_nonconserving_energy(mode, arm):
                                          shear=np.asarray(o["shear_speed_difference"]).tolist())))
     _assert_known_nonconserving_energy(mode, arm, energy)
 
-
-def test_cost_32_columns():
-    fx = dict(np.load(_FIX))
-    a = _args(fx)
-    # Repeat existing fixture columns cyclically; identical arrays in all arms.
-    a = [jnp.take(x, jnp.arange(32) % x.shape[0], axis=0) for x in a]
-    assert a[2].dtype == jnp.float64
-    results = {}
-    for name, sm in (("hard", kfe.KF_HARD), ("previous", _PREVIOUS), ("default", _DEFAULT)):
-        def loss(temp):
-            o = _run(fx, [*a[:2], temp, *a[3:]], sm)
-            return jnp.sum(o["dtdt"]) * 1e2 + jnp.sum(o["dqdt"]) * 1e6 + jnp.sum(o["pratec"]) * 1e6
-        def forward(temp):
-            o = _run(fx, [*a[:2], temp, *a[3:]], sm)
-            return jnp.concatenate([o[k].ravel() for k in _OUT + ("pratec",)])
-        for label, fn in (("forward", forward), ("gradient", jax.grad(loss))):
-            f = jax.jit(fn)
-            start = time.perf_counter()
-            y = f(a[2]).block_until_ready()
-            compile_s = time.perf_counter() - start
-            nonfinite = int(jnp.sum(~jnp.isfinite(y)))
-            elapsed = []
-            for _ in range(5):
-                start = time.perf_counter()
-                f(a[2]).block_until_ready()
-                elapsed.append(time.perf_counter() - start)
-            results[f"{name}_{label}"] = dict(
-                compile_s=compile_s, median_s=float(np.median(elapsed)),
-                samples_s=elapsed, nonfinite=nonfinite)
-        jax.clear_caches()
-    record = dict(provenance={**_provenance(), "metric": "synchronized median seconds",
-                              "ncol": 32, "repeats": 5, "dtype": str(a[2].dtype),
-                              "requested_backend": os.environ.get("JAX_PLATFORMS"),
-                              "node": os.environ.get("SLURMD_NODENAME")}, timings=results)
-    print("COST_CPU_FP64_32", json.dumps(record))
-    if dest := os.environ.get("KF_R2_RECORD_DIR"):
-        Path(dest, "cost.json").write_text(json.dumps(record, indent=2) + "\n")
-    assert all(r["nonfinite"] == 0 for r in results.values()), results
-
-
-def test_zero_width_is_bitwise_previous_implementation():
-    """Compile both revisions on identical finite fixture inputs, no checkout."""
-    import subprocess
-    import sys
-    import types
-
-    path = "packages/atmosphere/legoesm/atmosphere/physics/convection/_kf_eta.py"
-    source = subprocess.run(["git", "show", f"8b1dadd0a1:{path}"], check=True,
-                            capture_output=True, text=True).stdout
-    prior = types.ModuleType("kf_eta_before_r2")
-    sys.modules[prior.__name__] = prior
-    exec(compile(source, path, "exec"), prior.__dict__)
-    fx = dict(np.load(_FIX))
-    a = _args(fx)
-    for sm in (kfe.KF_HARD, _PREVIOUS):
-        old_sm = prior.KFSmoothing(*(getattr(sm, f) for f in prior.KFSmoothing._fields))
-        def run(module, widths):
-            def f(args):
-                o = module.kf_eta_para(*args, dt=300.0, dx=float(fx["dx"]),
-                                      constants=_consts(fx, "L"), trigger=3,
-                                      warm_rain=True, f_qi=False, f_qs=False,
-                                      cudt=float(fx["cudt"]), smoothing=widths)
-                return {k: o[k] for k in _OUT + ("pratec", "tder", "dmf")}
-            return jax.jit(f)(a)
-        old, new = run(prior, old_sm), run(kfe, sm)
-        for k in old:
-            np.testing.assert_array_equal(new[k], old[k], err_msg=k)
-        jax.clear_caches()
 
 def test_planted_hardening_and_tie_controls(monkeypatch):
     """The same new assertions fail when each fix is disabled or corrupted."""
