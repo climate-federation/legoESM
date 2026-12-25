@@ -24,7 +24,8 @@ HARD FORM ONLY. This is ICON's arithmetic and evaluation order, bitwise equal to
 routines on the banked fixtures when ``exp`` / ``log`` are glibc's and XLA runs with
 ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``. One exception: XLA on x86 reads
 subnormal numbers as 0, so in a cell with less than 0.9 clouds a flux below 2.2e-308 counts as "no
-clouds yet" for the expected deaths. The counts are constants for the gradient.
+clouds yet", which changes the expected (and possibly the drawn) deaths. The counts are constants
+for the gradient.
 
 RANDOM NUMBERS. The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k
 - 1]`` = ICON's ``rn_u(k)``: k = 1 decides the births, k = 50 the deaths, k = 101, 102, ... are

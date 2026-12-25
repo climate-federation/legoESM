@@ -112,16 +112,18 @@ def test_state_type_and_float32_parameters():
     """Computed in float64 whatever the types of the parameters, returned in the type of the state, float64 for integers."""
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.array([7])))[1]
 
-    def run(number, flux, dt=600.0, **kw):
-        return sd.icon_deep_stoch_sde(0.02, 1, 1.0e10, number, flux, u, dt, sd.IconStochDeepConfig(**kw))
+    def run(number, flux, area=1.0e10, **kw):
+        out = sd.icon_deep_stoch_sde(0.02, 1, area, number, flux, u, 600.0, sd.IconStochDeepConfig(**kw))
+        assert all(np.isfinite(x).all() for x in out)
+        return out
 
-    for number in (1.0, 1):
-        same = run(number, 0.02, dt=0.0)
-        assert same.mass_flux[0] == 0.02 and same.mass_flux.dtype == jnp.float64
-    assert run(jnp.float32(1.0), jnp.float32(0.02)).cloud_number.dtype == jnp.float32
-    ref, single = run(1.0, 0.02), run(1.0, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
+    ref = run(1.0e-9, 0.02)
     assert float(ref.birth_mean[0]) == 0.02 * 1.0e10 / 5.4e10 * 600.0 != 0.02 * 1.0e10 / float(np.float32(5.4e10)) * 600.0
+    single = run(1.0e-9, 0.02, mean_cloud_mass_flux=jnp.float32(2.0e7), mean_cloud_lifetime_s=jnp.float32(2700.0))
     assert all(np.array_equal(a, b) for a, b in zip(single, ref))
+    assert all(x.dtype == jnp.float32 for x in run(jnp.float32(1.0e-9), jnp.float32(0.02)))
+    whole, floats = run(3, 1, area=1.0), run(3.0, 1.0, area=1.0)              # 0.67 expected deaths
+    assert all(x.dtype == jnp.float64 and np.array_equal(x, y) for x, y in zip(whole, floats))
     state = sd.icon_minstd_uniform(jnp.array([100000.0], jnp.float32))[0]
     assert float(state[0]) == 100000 * 48271 % (2 ** 31 - 1)
 
