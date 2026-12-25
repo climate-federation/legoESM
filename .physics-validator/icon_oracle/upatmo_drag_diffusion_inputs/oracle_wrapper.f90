@@ -162,7 +162,7 @@ CONTAINS
   END SUBROUTINE oracle_air
 
   ! update_diagnostic_variables: N2 as the rest, volume mixing ratios, columns (mo_upatmo_phy_diag.f90:349-353, :457-469,
-  ! :518-520, :537-562).  gas is in and out: the N2 slot is overwritten, the others are the input profiles.
+  ! :518-520, :537-562).  ICON overwrites the N2 slot; whatever gas_in holds there must not matter.
   SUBROUTINE oracle_gas(kbdim, klev, jcs, jce, gas_in, mdry, gas, vmr, col, cumcol) BIND(C, name='oracle_gas')
     INTEGER(c_int), VALUE :: kbdim, klev, jcs, jce
     REAL(c_double), INTENT(IN) :: gas_in(kbdim,klev,6), mdry(kbdim,klev)
@@ -179,7 +179,7 @@ CONTAINS
     upatmo_nwp => cfg
     ALLOCATE(prm_upatmo_diag%gas(kbdim,klev,1,ngas), prm_upatmo_diag%mdry(kbdim,klev,1), opt_gas_vmr(kbdim,klev,1,ngas), &
       & opt_gas_col(kbdim,klev,1,ngas), opt_gas_cumcol(kbdim,klev,1,ngas))
-    prm_upatmo_diag%gas(:,:,1,:) = gas_in; prm_upatmo_diag%gas(:,:,1,igasDiag) = gas(:,:,igasDiag)
+    prm_upatmo_diag%gas(:,:,1,:) = gas_in
     prm_upatmo_diag%mdry(:,:,1) = mdry
     opt_gas_vmr(:,:,1,:) = vmr; opt_gas_col(:,:,1,:) = col; opt_gas_cumcol(:,:,1,:) = cumcol
 #include "gas_start.inc"

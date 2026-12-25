@@ -134,8 +134,8 @@ def check_outside(name, entry, kw, out):
             continue
         outside = x[~m]
         want = kw["qv"][~m] if entry == "qv_update" else np.full(outside.shape, fx.FILL if entry in SPANS_KEEP else 0.0)
-        if a == "gas":                                    # the five given profiles are untouched everywhere
-            want[:, :5] = kw["gas_in"][~m][:, :5]
+        if a == "gas":                                    # five given profiles; the N2 slot is overwritten inside the loops only
+            want = kw["gas_in"][~m]
             if not same(x[:, :, :5], kw["gas_in"][:, :, :5]):
                 raise AssertionError(f"{name}: a given gas profile was changed")
         if not same(outside, want):
@@ -160,7 +160,7 @@ def check_cut(o, name, entry, kw, out):
     for a, x in out.items():
         if x.dtype == np.float64 and not same(x[cols][:, s - 1:e], part[a]):
             raise AssertionError(f"{name}: {a} differs from ICON on the cut-out sub-array")
-    return 1
+    return int((s, e, n) != (1, kw["klev"], kw["kbdim"]))          # full calls are compared too, but not counted
 
 
 def run_chain(o):
@@ -307,7 +307,10 @@ def cmd_facts(bank):
     du, dv, dT = (x[f"out_{a}"][0] for a in ("pvom", "pvol", "ptte"))
     dke = (u + 0.5 * dt * du) * dt * du + (v + 0.5 * dt * dv) * dt * dv
     heat = dt * dT * (1.0 + c["vtmpc2"] * x["in_pqm1"]) * x["in_pcp"]
-    print(f"RESULT facts iondrag: |kinetic energy change + heat| <= {np.abs(dke + heat).max() / np.abs(dke).max():.1e} of the largest change")
+    miss = np.abs(dke + heat).max() / np.abs(dke).max()
+    print(f"RESULT facts iondrag: |kinetic energy change + heat| <= {miss:.1e} of the largest change")
+    if not miss < 1.0e-12:
+        bad.append("iondrag energy")
     height = x["in_pgeom1"] / x["in_grav"]
     for lo, hi in ((0, 20), (20, 30), (30, 50), (60, 80), (80, 120), (120, 160), (160, 250), (250, 420)):
         m = (height >= lo * 1e3) & (height < hi * 1e3)
@@ -322,7 +325,10 @@ def cmd_facts(bank):
           f"{not z('vdfmol_options')['out_ptte'][calls['vdfmol_options'].index('levels_start_above_model_top')].any()}, "
           f"{not z('fric_options')['out_ptte_fc'][calls['fric_options'].index('levels_start_above_model_top')].any()}")
     x55 = z("iondrag_55km")
-    print(f"  F2 at pgeom1 = 55 km * grav: {int(np.isnan(x55['out_pvom']).sum())} of {x55['out_pvom'].size} wind tendencies are NaN")
+    nan = [int(np.isnan(x55[f"out_{a}"]).sum()) for a in ("pvom", "pvol", "ptte")]
+    print(f"  F2 at pgeom1 = 55 km * grav: {nan} of {x55['out_pvom'].size} values of du/dt, dv/dt, dT/dt are NaN")
+    if nan != [x55["out_pvom"].size] * 3:
+        bad.append("NaN at 55 km")
     e = z("iondrag_edges")
     h, lat = e["in_pgeom1"] / e["in_grav"], e["in_lat"][:, None]
     m = (h > 6.5e4) & (h < 5.0e5) & (e["in_pvm1"] == 0.0) & (e["in_pum1"] != 0.0) & (np.abs(lat) > 0.1) & (np.abs(lat) < 1.5)
@@ -334,7 +340,10 @@ def cmd_facts(bank):
     for i, lab in enumerate(calls["vdfmol_columns"]):
         worst = 0.0
         for d in (*(x[f"out_{a}"][i] for a in ("ptte", "pvom", "pvol")), *np.moveaxis(x["out_pqte"][i], 2, 0)):
-            worst = max(worst, (np.abs((w * d).sum(1)) / (w * np.abs(d)).sum(1)).max())
+            size = (w * np.abs(d)).sum(1)
+            if not (np.isfinite(size) & (size > 0.0)).all():
+                raise AssertionError(f"vdf_mol {lab}: a column without a finite, non-zero tendency proves nothing")
+            worst = max(worst, float((np.abs((w * d).sum(1)) / size).max()))
         print(f"RESULT facts vdf_mol {lab}: column sum of (layer mass x tendency) <= {worst:.1e} of the sum of absolute values")
         if worst > 1.0e-6:
             bad.append("vdf_mol conservation")
@@ -363,12 +372,18 @@ def cmd_facts(bank):
     if max(abs(v - 2.0) for v in r) > 1.0e-6:
         bad.append("qv_update factor 2")
     print(f"RESULT facts qv_update: the column changes by {min(r):.9f} to {max(r):.9f} times the clipped change (rows 1 to 3); smallest new qv {x['out_qv'][0].min():.3e}")
+    flags = dict(zip(calls["qv_update"], x["out_constrained"][:, 0].tolist()))
+    print(f"  ICON's flag 'clip took effect' per call: {flags}")
+    if (flags["all"], flags["row_7_alone"], flags["row_1_alone"]) != (1, 0, 1):
+        bad.append("clip flag")
     mv, dmv = q * m, dt * x["in_ddt_qv"] * m
     print(f"  census qv_update (mv against -dmv, below / at / above): {int((mv < -dmv).sum())} / {int((mv == -dmv).sum())} / {int((mv > -dmv).sum())}; "
           f"columns with total below {c['eps_update']:.2e}: {int((total < c['eps_update']).sum())} of {len(total)}")
     s = z("setup_ramp")["in_z_mc"]
     print(f"  census efficiency ramp: {int((s <= c['zeroz']).sum())} cells at or below 70 km, {int(((s > c['zeroz']) & (s < c['onez'])).sum())} inside, {int((s >= c['onez']).sum())} at or above 80 km")
     g = z("gas_columns")["out_gas"][0][:, :, 5]
+    if not (g == 0).any():
+        bad.append("no exact zero of N2")
     print(f"  census N2 as the rest: {int((g < 0).sum())} negative, {int((g == 0).sum())} zero, {int((g > 0).sum())} positive cells")
     print(f"RESULT facts: {'CLOSED' if not bad else 'NOT CLOSED ' + str(bad)}")
     return 1 if bad else 0

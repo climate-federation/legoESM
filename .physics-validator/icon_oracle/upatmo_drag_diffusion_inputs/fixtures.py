@@ -253,7 +253,7 @@ def gas_cases(info):
     gas, mass = r7(gas), r7(mass * (1.0 - a["q"]))
     gas[1, :, :5] = 0.0                                              # all N2
     gas[2, ::3, 1], gas[2, ::3, 2] = 0.7, 0.6                        # sum above 1: N2 < 0
-    gas[3, :, 1] = 1.0                                               # exact cancellation against the 1 ICON starts from
+    gas[3, :, :5], gas[3, :, 1] = 0.0, 1.0                           # exact cancellation against the 1 ICON starts from: N2 = 0
     mass[4, ::2] = 0.0
     kw = dict(kbdim=n, klev=k, jcs=1, jce=n, gas_in=gas, mdry=mass)
     yield "gas_columns", "gas", kw, {"all": {}, "columns_3_6": dict(jcs=3, jce=6)}
@@ -331,7 +331,7 @@ def qv_update_cases(info):
     kw = dict(kbdim=n, klev=k, jcs=1, jce=n, istart=1, iend=k, dt_loc=dt, ddt_qv=d, airmass=mass, qv=q)
     yield "qv_update", "qv_update", kw, {
         "all": {}, "levels_1_9": dict(iend=9), "levels_3_9": dict(istart=3, iend=9), "dt_10s": dict(dt_loc=10.0), "levels_none": dict(iend=0),
-        "columns_1_1": dict(jce=1), "columns_3_6": dict(jcs=3, jce=6)}
+        "row_7_alone": dict(jcs=8, jce=8), "row_1_alone": dict(jcs=2, jce=2), "columns_3_6": dict(jcs=3, jce=6)}
 
 
 def cases(info):
