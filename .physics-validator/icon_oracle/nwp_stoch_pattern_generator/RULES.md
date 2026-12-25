@@ -333,7 +333,8 @@ Round 4 at 845206bfb2: codex (job 11943274) SHIP, GLM SHIP. After it only this r
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Next, stage C. One branch on traced state: the skip test (:464, rule T16). Physics contract (`test_physics_contracts` is red for the module until then), parameter spec, direct unit test, flags in the JSON file. A uniform of 0 (Q6) is OPEN FOR COORDINATOR 2.
   Test of the module as shipped at 1e-6 of the largest value (vote V7), and a run without x64 (nothing measured yet). `sqrt(-2 log u)` has an infinite derivative at u = 1; draws carry no gradient. Do not index the normals with a gather (T17).
-- Open votes: none.
+- UNASKED in stage B, seen by both reviewers in the code but never put to a vote; stage C puts them into its first vote: (1) ValueErrors for wrong shapes (latitude against longitude, uniforms, pattern, coefficients) and for `cnorm` other than 0 or 1
+  (ICON takes every other value as 0); (2) settings of the tests written after vote V6: length scale 6371230 m, five time scales of 4320 s with a time step of 360.000001 s, whole band at 100 km.
 
 OPEN FOR COORDINATOR:
 1. Q8: the realised variance is about 25 times smaller than the namelist's with spherical harmonics (whole spectrum kept), and with Fourier modes about 840 times smaller in the mean over the periodic domain; a user of the kernel has to know. The hard form stays ICON's.
