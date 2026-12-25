@@ -178,7 +178,7 @@ Logs: `icon_port_jobs/scope2/nwp_hailcast/cmp_<job>.log`, commit 0e7bf0ca98 unle
 | 11949931 | `levels65: 42 of 42 arrays BITWISE, 48669 values` |
 | 11949937 | `storm: 42 of 42 arrays BITWISE, 162141 values` |
 | 11949938 | `regime: 42 of 42 arrays BITWISE, 144532 values` |
-| 11949962, commit 4cccb846be | module as shipped (XLA's own functions, default flags), no gate: all diameters within 4.0e-14 relative of ICON's; single results of the routines differ more where a point sits on a threshold (fall speed 0.9 %, density of the new layer 2e-4) |
+| 11949962, commit 4cccb846be | module as shipped (XLA's own functions, default flags), no gate: all diameters within 4.01e-14 relative of ICON's; single results of the routines differ more where a point sits on a threshold (fall speed 0.9 %, density of the new layer 2e-4) |
 | 11950007, commit 76bc789937, all cases again | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 172 arrays, 172 BITWISE, 0 differ` |
 | 11950008, 76bc789937 | `RESULT mutants: 27 of 27 noticed; survived []` |
 | 11950009, 76bc789937 | test file: `9 passed in 298.37s` |
@@ -315,6 +315,9 @@ finding as codex's, settled); that no planted change leaves a variable unset has
 GLM has not seen the two gates that changed after d77395c721; codex has (round 4).
 
 Round 4, commit 776857bc2b. codex (job 11949797): SHIP. No findings.
+
+UNASKED in stage B (probe settings of tests and one simplification; the next vote can take them): the stored diameters are raised by 1e-3 mm in the test of `undefined`; the three-level column of the test of B2; the sizes of
+the 27 mutant changes; `TSm1` is not stored (exact, T16).
 
 ## Remarks of the voters on the code of stage B
 
