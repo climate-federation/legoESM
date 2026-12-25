@@ -97,7 +97,7 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 | G2 | the seed is not -2^31 | `ABS` overflows |
 | G3 | double precision, at most 5120 streams | the MINSTD state needs integers up to 1e14, which single precision cannot hold; `initialize` with more than 5120 streams writes beyond its state array (:142-146), whatever the size of the output |
 | G4 | capped births with few deaths: births + 100 uniforms are read | **ICON defect.** After the cap (:213-219) the count of deaths can be negative (0 deaths always become -1 or less). ICON then generates births + deaths + 100 uniforms, fewer than the births + 100 it reads (:223-236); the last ones are left over from the cell before, or are uninitialised memory. The same cell behind three different cells gives three results (0.0098518, 0.0098642, 0.0098562 kg/m2/s). Banked only behind a cell with the same seed, where the left-over numbers are the cell's own stream; a port with the complete array u gives that result for every order of cells. It needs more than 5020 births and deaths in one cell and step |
-| G5 | births + deaths drawn in a cell are at most 3.3e6 (the port gives NaN beyond it) | the cap computes `CEILING((n + 50)*(total/5120 - 1))` as a 4-byte integer (:215-216); the product passes 2^31 near 3.3e6 clouds of one kind |
+| G5 | the integers of the cap fit 4 bytes: each reduction `CEILING((n + 50)*(total/5120 - 1))` is below 2^31 and the sum of the capped counts is not below -2^31. That holds up to about 3.3e6 births and deaths drawn in a cell (less for a `u` shorter than 5120 numbers in the port) | beyond it `CEILING` (:215-216) or the sum (:217) overflows; the port gives NaN |
 
 Source facts that are easy to misread:
 - For cells that are not deep the comment (:283-286) says the ensemble keeps decaying. It does not: `death_rate` is set for deep cells only (:104, :145), so no cloud dies there and the ensemble is frozen until
@@ -175,9 +175,9 @@ T13 beyond 2^24 clouds (not in the bank): job 11942499 runs ICON's compiled rout
 (seeds 1001, 1003, 1004, 1007) the difference of the counts before any rounding, as job 11942499 prints it, is odd, and without the rounding the number would be one cloud off. Seed 1001 is a test.
 
 What the port does where ICON is undefined or has a host around it: a Poisson mean outside G1 gives a NaN count, and NaN cloud number and flux (ICON: endless loop, or a table of undefined size); seed -2^31 is
-defined (G2: the absolute value is taken in float64); G4: the cell's own numbers are read; no column range; ICON's message about the limit of 5000 clouds (:218) is not printed. a cap whose reduction does not fit a 4-byte integer (G5) gives NaN too.
-Everything is computed in float64 except `FLOAT` of the counts (T13), which is float32 as in ICON; without `jax_enable_x64` the functions refuse. All outputs come back in the type `result_type(number, flux, 0.0)`: float32 if both
-parts of the state are float32, else float64. The drawn counts are constants for the gradient until stage C.
+defined (G2: the absolute value is taken in float64); G4: the cell's own numbers are read; no column range; ICON's message about the limit of 5000 clouds (:218) is not printed. counts beyond G5 give NaN too.
+Everything is computed in float64 except `FLOAT` of the counts (T13), which is float32 as in ICON; without `jax_enable_x64` the functions refuse. All outputs come back in the type `result_type(number, flux, 0.0)` of
+the state: float32 if both parts are float32, float64 if both are integers. The drawn counts are constants for the gradient until stage C.
 
 ## UNCOVERED
 
@@ -247,7 +247,7 @@ Stage B, hard port (prompts `voteB_codex.md`, `voteB_glm.md`, codex job 11942454
 | C5 a seed that is not an integer is not refused | A | pending | A | A |
 | C6 numbers used in the tests: exact comparisons only; bad Poisson means nan, +-inf, -0.951, -1, 1.08e8; `u` of 626, 700 and 5120 numbers; cells of 1, 1e10, 1e11, 1e12 m2; bulk flux 0.1 and 0.06 kg/m2/s for the cap; the exact number of arrays each mutant changes | A | pending | A | A |
 | C7 float output counts; the formula of C3 for deep cells only; test at 1e-9 clouds per m2; the barrier in the cap | A | pending | A | A |
-| C8 a reduction by the cap that does not fit a 4-byte integer (G5) gives NaN | A | A (its proposal) | pending | |
+| C8 counts whose cap overflows ICON's 4-byte integers (G5) give NaN | A | A (its proposal) | A | A |
 
 UNASKED: none known. There is no tolerance in stages A and B: every comparison is exact.
 
@@ -323,6 +323,8 @@ FIX, RULES.md only). GLM round 2 on 2a048c3261 (`reviewB6_glm.answer.txt`): FIX,
 | NIT: RULES.md was not up to date | codex 5 | this text |
 | BUG: five statements of the new RULES.md (bound and origin of the differences under default flags, "everything in float64", type of the state, which job shows the odd differences, what was timed) | codex 6 | corrected; job 11942874 measured the differences per output |
 | BUG: beyond G5 the port returned exact arithmetic where ICON's 4-byte integer overflows | GLM 2 | NaN, as outside G1 (vote C8), test on both sides |
+| BUG: G5 named the sum of births and deaths, the port tested each reduction alone (2e6 births and 2e6 deaths gave numbers) | codex 7 | G5 written with the integers of the source; the sum of the capped counts (:217) overflows as well and is now part of the guard: see the probe below |
+| NIT: a scalar `u` gave an IndexError; "else float64" was wrong for mixed types | codex 7 | corrected |
 
 
 ## HANDOFF

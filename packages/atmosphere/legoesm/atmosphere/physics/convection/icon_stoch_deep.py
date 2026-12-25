@@ -188,7 +188,7 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     would need more.  A cell with millions of clouds, where the 4-byte integers of ICON's cap
     overflow (G5), gives NaN."""
     _require_x64("icon_deep_stoch_sde")
-    n_u = jnp.shape(u)[-1]
+    n_u = jnp.shape(u)[-1] if jnp.ndim(u) else 0
     if not _K_MIN <= n_u <= N_STREAMS:
         raise ValueError(f"u needs {_K_MIN} to {N_STREAMS} numbers per cell, got {n_u}")
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
@@ -217,12 +217,10 @@ def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_ma
     # the barrier keeps XLA from dividing by a product with 1/n_u: the ceiling turns that rounding
     # into a whole cloud
     excess = total / jax.lax.optimization_barrier(jnp.float64(n_u)) - 1.0
-
-    def capped(n):
-        cut = jnp.ceil((n + _CAP_OFFSET) * excess)
-        return jnp.where(total > n_u, n - jnp.where(cut < _INT4_LIMIT, cut, jnp.nan), n)
-
-    births, deaths = capped(births), capped(deaths)
+    cut_b, cut_d = (jnp.ceil((n + _CAP_OFFSET) * excess) for n in (births, deaths))
+    fits = (jnp.maximum(cut_b, cut_d) < _INT4_LIMIT) & (births + deaths - cut_b - cut_d >= -_INT4_LIMIT)
+    births, deaths = (jnp.where(total > n_u, jnp.where(fits, n - cut, jnp.nan), n)
+                      for n, cut in ((births, cut_b), (deaths, cut_d)))
 
     # flux of each cloud, summed in ICON's order (:226-245; T12): log(1 - u) <= 0, so births add and
     # deaths remove flux
