@@ -7,6 +7,7 @@ measure those causes. All numerical execution belongs on compute nodes.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import sys
@@ -36,7 +37,29 @@ def _instrumented():
     src = original
     anchor = '        TG=T0, QG=Q0, KLCL=KLCL,'
     assert src.count(anchor) == 1
-    src = src.replace(anchor, '        audit=jnp.zeros((13, NP), dtype),\n' + anchor)
+    src = src.replace(anchor, '        audit=jnp.zeros((15, NP), dtype),\n' + anchor)
+    anchor = '    def advect(X, src, OMG, FXM, nstep, dtime):\n'
+    assert src.count(anchor) == 1
+    replay = '''    def energy_transport(X, src, OMG, FXM, nstep, dtime):
+        def step(c, s):
+            state, total = c
+            nxt = _upstream_step(state, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD, uw)
+            pure = _upstream_step(state, OMG, FXM, inc, LTOPD, kk,
+                                  lambda fin, fout: fin - fout, dtime, EMSD, uw)
+            return (jnp.where(s < nstep, nxt, state),
+                    total + jnp.where(s < nstep, pure - state, 0.0)), None
+        (_, total), _ = jax.lax.scan(step, (X, zf), jnp.arange(_MAX_SUBSTEPS, dtype=i32))
+        return total
+
+'''
+    src = src.replace(anchor, replay + anchor)
+    anchor = '        THTAG = THPA\n'
+    assert src.count(anchor) == 1
+    src = src.replace(anchor, '''        audit_trth = energy_transport(jnp.where(inc, THTA0, 0.0), th_src,
+                                        OMG, FXM, NSTEP, DTIME)
+        audit_trq = energy_transport(jnp.where(inc, Q0, 0.0), q_src,
+                                       OMG, FXM, NSTEP, DTIME)
+''' + anchor)
     for suffix in ('B4s', 'B4'):
         indent = '            ' if suffix == 'B4s' else '        '
         line = indent + 'n["TG"] = _w(a, TG, c["TG"])  # kfsw: ' + suffix + '\n'
@@ -47,6 +70,7 @@ def _instrumented():
             'jnp.where(inc, (dd_th + F["DER"] * THTA0) * TIMEC * EMSD, 0.0)',
             'jnp.where(inc, (dd_q + F["DER"] * Q0) * TIMEC * EMSD, 0.0)',
             'THPA', 'QPA', 'QG', 'THTA0', 'TG', 'P0', 'Q0', 'T0', 'inc.astype(dtype)',
+            'audit_trth', 'audit_trq',
         ]
         added = indent + 'n["audit"] = _w(a, jnp.stack([\n'
         added += ''.join(indent + '    ' + e + ',\n' for e in expressions)
@@ -74,7 +98,7 @@ def _ledger(o, args, kc):
     fin-fout, including transport of already injected plume material.
     """
     a = np.asarray(o["audit"])[:, :, 1:-1]
-    uth, uq, dth, dq, thpa, qpa, qg, th0, tg, p, q0, t0, inc = np.moveaxis(a, 1, 0)
+    uth, uq, dth, dq, thpa, qpa, qg, th0, tg, p, q0, t0, inc, replay_th, replay_q = np.moveaxis(a, 1, 0)
     inc = inc.astype(bool)
     mass = np.asarray(args[5] * args[7])
     invex0 = 1.0 / np.asarray(kfe._exner(jnp.asarray(p), jnp.asarray(q0)))
@@ -88,6 +112,13 @@ def _ledger(o, args, kc):
 
     trth = thpa - th0 - uth - dth
     trq = np.where(inc, qpa - q0 - uq - dq, 0.0)
+    # Independent fin-fout accumulation catches source misattribution which a
+    # telescoping total alone cannot see. Bounds include rounded stored states.
+    eps = np.finfo(np.float64).eps
+    for inferred, replay, state in ((trth, replay_th, th0), (trq, replay_q, q0)):
+        error = np.abs(inferred - replay)
+        allowance = 64 * eps * (np.abs(state) + np.abs(inferred) + np.abs(replay))
+        assert np.all(error <= allowance), ("transport replay", error, allowance)
     parts = dict(
         updraft_exchange=col(kc.cp * uth * invex0 + constants.L_v * uq),
         downdraft_exchange=col(kc.cp * dth * invex0 + constants.L_v * dq),
@@ -108,6 +139,12 @@ def _ledger(o, args, kc):
     parts["feedback_melt_dry_cp"] = col(-kfe._RLF * ice)
     parts["feedback_melt_moist_cp"] = col(kfe._RLF * ice * (1.0 - kc.cp / cpm))
     parts["host_dry_cp"] = np.sum(mass * (constants.c_pd - kc.cp) * np.asarray(o["dtdt"]), axis=-1)
+    thermal = col(kc.cp * ((thpa - th0) * invex0
+                          + np.where(inc, thpa * (invexg - invex0), 0.0)
+                          - kfe._RLF * ice / cpm))
+    parts["temperature_roundoff"] = np.sum(mass * kc.cp * np.asarray(o["dtdt"]), axis=-1) - thermal
+    state_roundoff = col(64 * eps * kc.cp * (np.abs(t0) + np.abs(tg)))
+    assert np.all(np.abs(parts["temperature_roundoff"]) <= state_roundoff)
     _, _, residual, bound = _budgets(o, args)
     parts["roundoff_remainder"] = residual - sum(parts.values())
     assert np.all(np.abs(parts["roundoff_remainder"]) <= bound), (parts, bound)
@@ -150,7 +187,10 @@ def test_energy_operator_ledger(monkeypatch, mode, arm):
     reference_energy = _budgets(ref, args)[2]
     if mode == "hard":
         np.testing.assert_allclose(residual, reference_energy, rtol=oracle._TOL, atol=1e-9)
-    provenance = {**_provenance(), "metric": "signed host column energy residual W/m2"}
+    provenance = {**_provenance(), "metric": "signed host column energy residual W/m2",
+                  "core_sha256": hashlib.sha256(Path(kfe.__file__).read_bytes()).hexdigest(),
+                  "probe_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  "active_widths": sm._asdict(), "constants": kc._asdict()}
     record = dict(provenance=provenance, arm=arm, mode=mode, meta=meta,
                   window="instantaneous rate over timec_s; applied for model_dt_s",
                   model_dt_s=meta["dt"], timec_s=np.asarray(o["timec"]).tolist(),
@@ -192,7 +232,7 @@ def test_prescribed_subsidence_known_energy(width):
     o["pratec"] = jnp.zeros((1,))
     z = jnp.zeros_like(theta)
     o["audit"] = jnp.stack([z, z, z, z, step, z, z, theta,
-                            step / ex, p, z, theta / ex, inc.astype(theta.dtype)])[None, ...]
+                            step / ex, p, z, theta / ex, inc.astype(theta.dtype), step - theta, z])[None, ...]
     o["audit_keep"] = jnp.ones((1,))
     o["timec"] = o["audit_timec"] = jnp.asarray([dt])
     o["audit_ice"] = jnp.zeros((1, 2))
@@ -202,7 +242,22 @@ def test_prescribed_subsidence_known_energy(width):
     parts = _ledger(o, args, oracle._consts(dict(np.load(oracle._FIX)), "L"))
     np.testing.assert_allclose(parts["subsidence_theta"], [want], rtol=1e-12, atol=1e-9)
     assert abs(got) > 1.0
-    for bad in (0.0, -got):
+    # Perturb the actual captured source, not a scalar fed to a comparator.
+    # The independent transport replay must expose the misattribution.
+    for sign in (-1.0, 1.0):
+        bad = {**o, "audit": o["audit"].at[0, 0, 1].set(sign)}
         with pytest.raises(AssertionError):
-            np.testing.assert_allclose(bad, want, rtol=1e-12, atol=1e-9)
+            _ledger(bad, args, oracle._consts(dict(np.load(oracle._FIX)), "L"))
     print("PRESCRIBED_SUBSIDENCE", width, "energy_Wm2", got, "analytic_Wm2", want)
+
+
+def test_prescribed_subsidence_control_rejects_reversed_transport(monkeypatch):
+    original = kfe._upstream_step
+
+    def reversed_step(x, *args, **kwargs):
+        return x - (original(x, *args, **kwargs) - x)
+
+    monkeypatch.setattr(kfe, "_upstream_step", reversed_step)
+    for width in (0.0, _DEFAULT.omg_upwind_width_pas):
+        with pytest.raises(AssertionError):
+            test_prescribed_subsidence_known_energy(width)
