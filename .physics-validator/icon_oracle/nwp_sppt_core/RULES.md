@@ -69,7 +69,7 @@ the graupel fields without graupel). Order of the last axis: `fast` T u v qv qc 
 
 Edge columns of the `pert` cases: column 8 has r = 0, -0, -1, 1, -0.5, 0.6, -0.6, 1e-280, -1e-280, 1.25e-281, 2^-53, -2^-53, -2, 0.8, -0.8, 3; column 9 only zero and minus-zero tendencies; 10 and 11 tendencies times 1e-280 and 1e12;
 12 no fast, 13 no convective tendencies; 14 the convective part cancels the fast one. Of the `apply` cases: column 8 sums that are exactly zero; 9 minus zeros; 10 negative tracers without increment; 11 times 1e-280; 12 increments a thousand
-times too negative; before these columns were set, every value had its sign flipped with probability 0.05 (final counts in `banked/census.txt`). All other values are random draws (seeds in `generate`) with these scales: tendencies of T 3e-4 K/s, of wind 1e-3 m/s2, of water 1e-7 1/s; r is 0.6 times a normal draw cut at +-1, times a ramp.
+times too negative; before these columns were set, every value had its sign flipped with probability 0.05 (`banked/census.txt` counts the negative values after the increment and before the clip). All other values are random draws (seeds in `generate`) with these scales: tendencies of T 3e-4 K/s, of wind 1e-3 m/s2, of water 1e-7 1/s; r is 0.6 times a normal draw cut at +-1, times a ramp.
 
 No height gives a reference pressure of exactly 5000 or 10000 Pa in double precision (`no_tie` in `run_oracle.py` tries every argument of EXP around the root), so ICON's `<=` against `<` at those two levels cannot be told apart by any input.
 
@@ -150,6 +150,8 @@ First check of the finished harness by codex (commit 26581d241e, job 11949303, v
 Second check by codex (commit 9326e08311, job 11949351, verdict FIX; "no evidence that the current bank contains incorrect numerical results"): the results in the flushed mode were not checked for unwritten and
 non-finite values (fixed: the same check for both runs); the probe of the processor mode compared floating-point numbers, which itself flushes (fixed: it looks at the stored bits); the planted function changed more than its literal
 (fixed: one literal in double-precision code); three sentences of this file said more than was shown (corrected).
+
+Third check by codex (commit 81a238ece8, job 11949388): **VERDICT: SHIP**; one remark on the wording of the 0.05 above, corrected.
 
 Vote B, 2026-12-25 (Claude's first pick written before the answers were read):
 
