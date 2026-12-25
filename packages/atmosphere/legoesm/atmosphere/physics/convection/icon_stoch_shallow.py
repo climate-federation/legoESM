@@ -359,8 +359,8 @@ def icon_shallow_stoch_sde(
                         (shfl, lhfl, temperature, geopotential_base, mse_excess))
     bowen = s / q + _BOWEN_MIN
     c_p, l_v = constants.c_pd, constants.L_v_icon
-    mavg = ((bowen / (bowen + 1.0) + t * (_VAPOUR_BUOYANCY * c_p) / (bowen * l_v + l_v)) * c1 * phi
-            * 0.5 / (t * c_p) * (-s - q) / dh + m0)
+    mavg = ((stable_div(bowen, bowen + 1.0) + t * (_VAPOUR_BUOYANCY * c_p) / (bowen * l_v + l_v))
+            * c1 * phi * 0.5 / (t * c_p) * (-s - q) / dh + m0)
     mavg = if_(upward, larger(_ACTIVE_FLUX_MIN, mavg * _LES_LENGTH * _LES_LENGTH),
                m0 * _LES_LENGTH * _LES_LENGTH)
     mavg = jnp.where(jnp.isnan(shfl + lhfl), jnp.nan, mavg)             # a smooth step hides a NaN
