@@ -57,7 +57,7 @@ def _run(clouds, flux, u=U, bulk=0.05, area=AREA, dt=300.0, ktype=2, config=DEFA
 def test_defaults_and_refused_widths():
     assert sg.DEFAULT == {"count_width": 0.1, "comparison_rel_width": 0.01, "limiter_rel_width": 0.01, "positive_part_rel_width": 0.01}
     assert dict.fromkeys(sg.DEFAULT, 0.0) == ss.ICON_NWP_STOCH_SHALLOW_SDE_HARD_LIMIT
-    for name, values in [*((k, (-0.1, True, float("nan"))) for k in sg.DEFAULT), ("count_width", (1.5,))]:
+    for name, values in [*((k, (-0.1, True, float("nan"))) for k in sg.DEFAULT), ("count_width", (1.5,)), ("limiter_rel_width", (2.0,))]:
         for bad in values:
             with pytest.raises(ValueError, match=name):
                 _run([1.0, 1.0], [0.0, 0.0], config=DEFAULT._replace(**{name: bad}))
@@ -405,6 +405,31 @@ def test_derivatives_are_finite_down_to_the_smallest_numbers(spinup):
         slopes = jax.jit(jax.vmap(diff(f)))
         for cell in cells:
             assert np.isfinite(slopes(jnp.stack([x * jnp.ones_like(tiny) for x in cell], axis=1))).all(), cell
+
+
+def test_surface_flux_formula_left_out_has_no_derivative():
+    """Below the weight 1e-100 (an upward flux of 5.8e-51 W/m2) the arguments of the formula are replaced: nothing of it may reach the
+    derivative.  Above it the derivative is that of the blend: the formula gives more than 78643 kg/s here."""
+    def f(lhfl):
+        return _run([3.4, 4.4], [0.002, 0.002], latent_heat_flux=lhfl).born_scale[0]
+
+    slopes = np.asarray(jax.vmap(jax.grad(f))(jnp.array([-1e-60, -5.7e-51, -5.9e-51, -0.4])))
+    assert (slopes[:2] == 0.0).all() and (slopes[2:] < 0.0).all()
+
+
+def test_death_rate_floor():
+    """The second floor 1e-10 of RULES.md, reached only below dt = 1e-10 s and hence by no banked cell: a lifetime of 1e-10 s, five clouds,
+    limiter_rel_width alone.  max_rel(a, a, w) = a (1 + w / 4), and with a growing alone its logarithm has half the slope."""
+    c, dt, w = DEFAULT, 5.0e-11, DEFAULT.limiter_rel_width
+    per_cloud = (1.0e-10 / c.lifetime_factor) ** (1.0 / c.lifetime_exponent) * math.gamma(3.25)             # m = flux / GAMMA(3.25)
+
+    def deaths(per_cloud, config):
+        return _run([5.0, 5.0], jnp.full(2, 5.0 * per_cloud / AREA), dt=dt, config=config).death_mean[0]
+
+    hard, soft = (deaths(per_cloud, HARD._replace(limiter_rel_width=x)) for x in (0.0, w))
+    np.testing.assert_allclose([hard, soft], [2.5, 2.5 / (1.0 + w / 4.0)], rtol=1e-12)
+    slope = jax.grad(lambda d: deaths(per_cloud * (1.0 + d), HARD._replace(limiter_rel_width=w)))(0.0)
+    np.testing.assert_allclose(slope, -0.5 * c.lifetime_exponent * 2.5 / (1.0 + w / 4.0), rtol=1e-9)
 
 
 def test_uniform_numbers_are_constants():

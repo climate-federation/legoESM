@@ -34,9 +34,10 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).
 differences on the banked cells (tests/atmosphere/icon_stoch_shallow_smooth_gaps.json) of each width
 alone:
 
-* ``count_width`` = 0.1. One draw from whole numbers of clouds: births and deaths up to 0.5 clouds
-  from ICON's, 1.1 after the cap; the flux up to 3.7 times that of a mean passive cloud, 6.3 in a
-  spin-up. With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
+* ``count_width`` = 0.1. One draw from whole numbers of clouds, below the cap: births and deaths up
+  to 0.5 clouds from ICON's, the number of clouds up to 0.75, the flux up to 6.3 times that of a
+  mean passive cloud (a cell with 40 active and 50 passive clouds); in a spin-up 0.41 clouds with
+  their flux. With the state fed back (0.3, 2, 8 and 32 expected active clouds per cell at a bulk flux
   of 0.05 kg/m2/s, 4000 cells, steps 201 to 1000 of 300 s, all widths) the mean flux is 1.0 % below
   ICON's at 2 clouds and within 0.4 % elsewhere, its standard deviation is 1 to 2 % lower, and the
   mean number of clouds is 3 % higher at 0.3 clouds and within 0.3 % elsewhere. ``count_width`` = 1,
@@ -323,6 +324,8 @@ def icon_shallow_stoch_sde(
                              f"got {jnp.shape(x)}")
     for k in STOCH_SHALLOW_WIDTH_FIELDS:
         validate_smoothing_width(k, getattr(config, k))
+    if config.limiter_rel_width >= 2.0:             # the C1 minimum of two numbers >= 0 turns negative
+        raise ValueError(f"limiter_rel_width must be < 2, got {config.limiter_rel_width!r}")
     dtype = jnp.result_type(cloud_number, cloud_mass_flux, 0.0)         # float64 for integers
     w, w_limit = config.count_width, config.limiter_rel_width
     sw = Switches({k: getattr(config, k) for k in STOCH_SHALLOW_WIDTH_FIELDS[1:]})
@@ -345,11 +348,12 @@ def icon_shallow_stoch_sde(
     dt = jnp.asarray(dt, jnp.float64)
     k_wei, alpha, beta, m0, c1, active, mavg1 = (
         jnp.asarray(x, jnp.float64) for x in config[:-len(STOCH_SHALLOW_WIDTH_FIELDS)])
-    mfb, area = f64(mass_flux_bulk), f64(cell_area)
+    area = f64(cell_area)
     number, flux = (jnp.asarray(x, jnp.float64) for x in (cloud_number, cloud_mass_flux))
     ktype = jnp.broadcast_to(jnp.asarray(ktype), cells)
     shallow = (ktype == _SHALLOW) | (grayzone & (ktype == _DEEP))        # T3
     shfl, lhfl = (jnp.where(shallow, f64(x), 1.0) for x in (sensible_heat_flux, latent_heat_flux))
+    mfb = jnp.where(shallow, f64(mass_flux_bulk), 0.0)
     rdxy = 1.0 / area
     eps = rdxy * _ONE_CLOUD                                             # T2
     kinv, b1 = 1.0 / k_wei, beta + 1.0
@@ -358,6 +362,7 @@ def icon_shallow_stoch_sde(
     # mean flux per cloud and Weibull scale of the new clouds (:145, :181-206; T1, T4)
     upward = and_(*(step_up(~(x >= 0.0), -x, _SURFACE_FLUX) for x in (shfl, lhfl)))
     formula = as_weight(upward, jnp.float64) > _WEIGHT_MIN      # elsewhere q may be 0 (G2)
+    upward = and_(upward, formula)
     s, q, t, phi, dh = (jnp.where(formula, f64(x), 1.0) for x in
                         (shfl, lhfl, temperature, geopotential_base, mse_excess))
     bowen = s / q + _BOWEN_MIN

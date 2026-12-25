@@ -171,19 +171,25 @@ def test_shorter_uniform_array():
     assert all(np.array_equal(a, b) for a, b in zip(full, cut))
 
 
-def test_cells_without_convection():
-    """There ICON passes dh = 0, no bulk flux and no cloud base (mo_cumaster.f90:700): no NaN, not in the derivatives either."""
+@pytest.mark.parametrize("config", [HARD, ss.IconStochShallowConfig()], ids=["hard", "default"])
+@pytest.mark.parametrize("unused", [0.0, jnp.nan])
+def test_cells_without_convection(unused, config):
+    """There ICON passes dh = 0, no bulk flux and no cloud base (mo_cumaster.f90:700); all but type, area and state may also be undefined:
+    no NaN, not in the derivatives either."""
     n = 5                                                               # shallow, shallow with downward flux, off, off and empty, mid-level
     u = sd.icon_minstd_uniform(sd.icon_minstd_state(jnp.arange(1, n + 1)))[1]
     alive = jnp.array([1.0, 1.0, 1.0, 0.0, 1.0])
     x = dict(mass_flux_bulk=jnp.array([0.05, 0.05, 0.0, 0.0, 0.05]), sensible_heat_flux=jnp.array([-20.0, 20.0, 0.0, -20.0, -20.0]),
              latent_heat_flux=jnp.array([-150.0, -150.0, 0.0, 0.0, -150.0]), temperature=jnp.full(n, 290.0),
              geopotential_base=jnp.array([9.0e3, 9.0e3, 0.0, 0.0, 9.0e3]), mse_excess=jnp.array([1.0e4, 1.0e4, 0.0, 0.0, 0.0]),
-             cloud_number=2.0e-7 * jnp.stack([alive, alive]), cloud_mass_flux=0.01 * jnp.stack([alive, alive]))
+             cloud_number=2.0e-7 * jnp.stack([alive, alive]), cloud_mass_flux=0.01 * jnp.stack([alive, alive]), cell_area=jnp.full(n, 1.0e8))
+    if unused != 0.0:
+        for k in ("mass_flux_bulk", "sensible_heat_flux", "latent_heat_flux", "temperature", "geopotential_base", "mse_excess"):
+            x[k] = x[k].at[2:].set(unused)
 
     def total(x):
-        out = _run(n, u=u, ktype=jnp.array([2, 2, 0, 0, 3]), **x)
-        return out.mass_flux.sum(), out
+        out = _run(n, u=u, ktype=jnp.array([2, 2, 0, 0, 3]), config=config, **x)
+        return sum(v.sum() for v in out), out
     grad, out = jax.grad(total, has_aux=True)(x)
     assert all(np.isfinite(v).all() for v in (*out, *grad.values()))
     assert (np.asarray(out.births).sum(0) > 0).tolist() == [True, True, False, False, False]
