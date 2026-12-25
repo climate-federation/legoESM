@@ -429,14 +429,15 @@ slope at mu0 = 2e-10 and 4e18 per cm2 to 1e-11 in float64 (elasticity between 0.
 
 Stage D changed some of these points and tests: D33 below.
 
-Stage D, Claude / GLM / codex. D30 and D31 were asked in round D1 (codex job 11944585), D32 and D33 in round D2, GLM had all four in round D2:
+Stage D, Claude / GLM / codex. codex answered D30 and D31 in round D1 (job 11944585), D32 and D33 in round D2 (job 11944926), D34 in round D3; GLM all five in round D3:
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| D30 `comparison_rel_width` >= 1 refused, because the step ends at x0 (1 + w) / (1 - w) (A), or allowed (B) | A | round D2 | A | A |
-| D31 the settings of the tests listed below that no earlier vote names (A), or other (B) | A | round D2 | A | A |
-| D32 slant column in units of 2^60 per cm2 in both forms, no cut of its slope (A; replaces C25 and C29), or the units of ICON with the cut and a documented loss in float32 (B) | A | round D2 | round D2 | open |
-| D33 new points and tests: O2 column 2e24 per cm2 at mu0 = 0.002, listed slant columns 1e25 and 2e28, all in the 100-digit test (they replace the test of the cut); float32 against float64 reverse-mode slopes of the gas columns and mu0 in every banked solar call of the gradient tests, 1e-3 relative and 1e-37 absolute (A), or other (B) | A | round D2 | round D2 | open |
+| D30 `comparison_rel_width` >= 1 refused, because the step ends at x0 (1 + w) / (1 - w) (A), or allowed (B) | A | round D3 | A | A |
+| D31 the settings of the tests listed below that no earlier vote names (A), or other (B) | A | round D3 | A | A |
+| D32 slant column in units of 2^60 per cm2 in both forms, no cut of its slope (A; replaces C25 and C29), or the units of ICON with the cut and a documented loss in float32 (B) | A | round D3 | A | A |
+| D33 new points and tests: O2 column 2e24 per cm2 at mu0 = 0.002, listed slant columns 1e25 and 2e28, all in the 100-digit test (they replace the test of the cut); float32 against float64 reverse-mode slopes of the gas columns and mu0 in every banked solar call of the gradient tests, 1e-3 relative and 1e-37 absolute (A), or other (B) | A | round D3 | A | A |
+| D34 the float32 against float64 test of D33 with each banked value as a column of its own, Schumann-Runge up to slant O2 columns of 1e34 per cm2, absolute tolerance 1e-37 for the gas columns and 1e-17 K/s per unit for mu0 (A), or other (B) | A | round D3 | round D3 | open |
 
 D31 in full: `test_outside_the_bands_the_default_is_icon` on four calls, eager, bitwise; `test_sunrise` at mu0 = -0.3, -1e-300, -0, 0, 1e-12, 1e-6, 2e-4, 5e-4, 9.99e-4, 1e-3, 0.02 and 1 on one banked column; `test_flux_and_efficiency_are_differentiable` at day 9634.5
 and second 8.324e8; `test_eager_equals_jit` on five calls, `test_one_column_at_a_time` on two; the cancellation test at 0.1 Pa and mu0 = 1; in the oracle file the shape (2, 3, 4) and the input ranges of `test_leading_dimensions_and_dtype`, and the six
@@ -536,26 +537,35 @@ Round D1 on be69548c11: codex (job 11944585) FIX. The request to GLM was still w
 | 0.35 % is not located at 1.6e12 per cm2 | codex | located: 1.7e12 per cm2 (job 11944711) |
 | "both ends of every band" and "all banked calls" are too broad | codex | narrowed |
 
+Round D2 on e2c7abb3c1: codex (job 11944926) FIX, votes D32 and D33 A; it found the scaling right and exact in both dtypes. The request to GLM was still waiting and was withdrawn again.
+
+| finding | by | settled |
+|---|---|---|
+| float32 reverse mode still loses the slope with respect to mu0 at an O2 column of 1e30 per cm2 and mu0 = 2e-10 | codex | confirmed (job 11944948: 0 instead of 6.3e-16), not changed: that column is 200000 times the O2 of the atmosphere. The range is stated (1e34 per cm2) here and in the docstring |
+| the new test adds up the levels of a column, so a lost slope with respect to mu0 can hide | codex | each banked value is a column of its own now (D34) |
+| only a part of what float32 still loses is written down | codex | full list above, from job 11944948; the sentence on the NO routine was wrong (it is not the lowest densities) |
+| "no value changes in either form" is wrong for float32 | codex | corrected |
+
 ## HANDOFF
 
 Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
 job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/` (stage D in `stageD/`): `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
 stdin) commits, pushes and moves the job tree; `go.sh <name> "<command>"` submits a job on it; `full.sh` submits the whole verification set; `submit_oracle.sh` rebuilds the oracle.
 
-**Stages A, B and C are done**, stage D is at the final review rounds. Proof on 8170beac2f, the last commit that changes code; the oracle harness is unchanged since job 11944538:
+**Stages A, B and C are done**, stage D is at the final review rounds. Proof on 5ae686ceec, the last commit that changes code; the oracle harness is unchanged since job 11944538:
 
-| job on 8170beac2f | what | decisive line |
+| job on 5ae686ceec | what | decisive line |
 |---|---|---|
-| 11944742 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
-| 11944740 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
-| 11944739 | `test_icon_upatmo_heating_smooth.py` | `335 passed` |
-| 11944744 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
-| 11944741 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 29 of 29 seen as recorded` |
-| 11944748 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `379 passed` |
-| 11944743 | `compare_port.py --measure` | the `MEASURE` lines of "The port as shipped"; the only change since job 11942924 is 216 instead of 672 values lost in float32 in `srbc_edges` |
-| 11944747 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 10), not in a file of this branch |
-| 11944746 | `pytest --collect-only tests/atmosphere` | `12298/12352 tests collected (54 deselected)`, no error |
-| 11944745 | ruff on the files of this scheme | `All checks passed!` |
+| 11945025 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
+| 11945023 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
+| 11945022 | `test_icon_upatmo_heating_smooth.py` | `335 passed` |
+| 11945027 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
+| 11945024 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 29 of 29 seen as recorded` |
+| 11945031 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `379 passed` |
+| 11945026 | `compare_port.py --measure` | the `MEASURE` lines of "The port as shipped"; the only change since job 11942924 is 216 instead of 672 values lost in float32 in `srbc_edges` |
+| 11945030 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 10), not in a file of this branch |
+| 11945029 | `pytest --collect-only tests/atmosphere` | `12298/12352 tests collected (54 deselected)`, no error |
+| 11945028 | ruff on the files of this scheme | `All checks passed!` |
 
 Next, stage E (independent audit): `verdicts.txt` in the log directory names the head both reviewers accepted and the pull request.
 1. Read "The smooth default", then the module; the smooth forms are in `icon_srbc_heating` and `_computed`.
