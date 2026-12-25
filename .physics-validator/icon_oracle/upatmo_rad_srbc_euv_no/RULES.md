@@ -4,7 +4,7 @@ Scheme key `upatmo_rad_srbc_euv_no`. Source: ICON release-2026.10-public, commit
 7de853356c97db40d9f57105c58e72c3bf822cb0, three files in `src/upatmo/physics/`: `mo_upatmo_phy_srbc.f90` (sha256 `8e5ed67f...caf02`),
 `mo_upatmo_phy_euv.f90` (`3aa8617e...d40a7`), `mo_upatmo_phy_no.f90` (`9a3fb094...67dfe`).
 
-Status: **stages A, B and C done**: compiled oracle; a JAX port, `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py`, whose hard limit (ICON's
+Status: **stages A to C done, stage D (review) under way**: compiled oracle; a JAX port, `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_upatmo_heating.py`, whose hard limit (ICON's
 branches as they are) is bitwise equal to it under the conditions given in "The port"; a smooth differentiable default, section "The smooth default". Nothing is wired.
 
 What the routines do. Each returns a temperature tendency [K/s] on (column, level) arrays from plain inputs:
@@ -187,7 +187,7 @@ Subnormal numbers: XLA on the CPU sets them to 0, ICON does not. Stage B met thi
 | `tests/atmosphere/test_icon_upatmo_heating_oracle.py` | runs both, pins the number of arrays, refused calls and subnormal cells of every case; options, leading dimensions, dtype |
 | `port/smooth_gaps.py`, `tests/atmosphere/icon_upatmo_heating_smooth_gaps.json` | the gaps of the smooth default to the hard limit, measured and recorded |
 | `tests/atmosphere/test_icon_upatmo_heating_smooth.py` | the smooth default: gaps, derivatives, sunrise, signs |
-| `port/smooth_mutants.py` | 31 changes of the smooth default, each must fail the tests named with it |
+| `port/smooth_mutants.py` | 29 changes of the smooth default, each must fail the tests named with it |
 
 Differences of interface, none of them arithmetic (votes B3 to B6):
 - options are strings in `IconUpatmoHeatingConfig`, defaults as in ICON's namelist (normal activity, Lean data, 27-day cycle); an unknown option raises ValueError. That is
@@ -223,11 +223,12 @@ Spans are in the T table above. "Caught" = planted change of `compare_port.py --
 | T11 | temperature, pressure, molar mass, heat capacity > 0 | `-emission / (cp * density)` | `no: sign`, `no: O and NO swapped` | - |
 | T12 | list without repeated columns | mask; static level mask; `if_(computed, heating, 0)` | `sunlit: given mask ignored`, `sunlit: horizon included`, `levels: last one dropped`, `levels: not moved into the grid`, and two changes of the comparison itself | - |
 | T13 | strict `>` at 1 Pa, 0.01 Pa and 1e18 per cm2 | nested `if_` (`where` at width 0), both sides evaluated, all finite for n2 > 0 | the three `tie` changes | n2 = 0: 0/0 as in ICON |
+| T14 (not ICON) | a product or quotient with a power of 2 is exact unless the result leaves the range | the slant column n2 is held in units of 2^60 per cm2, and every constant it meets is scaled to match (`_N2_UNIT`), the root's by 2^30 | the whole comparison (no digit moves); `slant column per cm2` of `smooth_mutants.py` for the reason | O2 columns below 1e-289 per cm2 in float64 |
 
 ### Evidence
 
 Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`. These are the jobs of stage B: all but the rule checks ran on commit aabc5fcc22.
-Stage C changed the module; the same comparisons on its last code commit are under HANDOFF.
+Stages C and D changed the module; the same comparisons on the last code commit are under HANDOFF.
 
 | job | what | decisive line |
 |---|---|---|
@@ -253,13 +254,13 @@ value, over the values that are not 0 in the port; the values that are 0 there a
 | Schumann-Runge columns and options | 1.5e-12 | none | 3.5e-3 | none |
 | extreme-UV columns, single gases, options | 6.6e-16 | 18, at most 2.0e-296 K/s | 6.0e-6 | 1150, at most 1.1e-23 K/s |
 | NO columns, edges, options | 5.3e-16 | none | 1.9e-6 | 20, at most 6.0e-30 K/s |
-| `srbc_edges` | 1.4e-12 | none | 7.5e10 (F6) | 672, at most 6.8e-3 K/s |
+| `srbc_edges` | 1.4e-12 | none | 7.5e10 (F6) | 216, at most 6.8e-3 K/s |
 | `euv_edges` | 5.8e-16 | 2, at most 1.3e-298 K/s | 6.6e-6 | 180, at most 5.2e-2 K/s |
 
 1.5e-12 is the cancellation of finding F2: it enlarges the last bit of `exp`. The edge cases hold inputs that float32 cannot carry (job 11942810 lists the lost values by column): mu0 = 1e-300 becomes 0, so that column
-counts as dark in the call with ICON's own search, and all lost values above 1e-23 K/s are in it; the others are at most 1.2e-25 (Schumann-Runge, slant columns that overflow) and 8.1e-24 K/s (extreme UV).
+counts as dark in the call with ICON's own search. All 216 lost Schumann-Runge values are in it, and all lost extreme-UV values above 1e-23 K/s; the other extreme-UV ones are at most 8.1e-24 K/s.
 
-- **F6 single precision.** In float32 the continuum term `(exp + exp - exp) / n2` loses its digits below about 1e12 molecules per cm2: 0.35 % at the smallest O2 columns of the column cases (1.6e12),
+- **F6 single precision.** In float32 the continuum term `(exp + exp - exp) / n2` loses its digits below about 1e12 molecules per cm2: up to 0.35 % in the column cases (at 1.7e12, job 11944711; their smallest column is 1.6e12),
   and wrong by orders of magnitude at the smallest columns of `srbc_edges`. The three weights add up to 0, so the same expression with `expm1` in place of `exp` has no cancellation. That changes the
   last bits against ICON: the smooth default does it (`continuum_expm1`), the hard limit does not.
 
@@ -278,28 +279,31 @@ Repository rule 5: every branch on model state is smooth at the default and ICON
 
 Not a branch: `continuum_expm1` (default True) writes the continuum term `5.902e23 (f3 e1 + (w f2 - f3) e2 - w f2 e3) / n2`, `ei = exp(-si n2)`, as `5.902e23 (w f2 s3 phi(s3 n2) - f3 s1 phi(s1 n2) -
 (w f2 - f3) s2 phi(s2 n2))` with `phi(x) = (1 - exp(-x)) / x`. The two are equal because the three weights add up to 0. This removes the cancellation (F2, F6) and the 0/0 at a column of 0. `phi` is
-`-expm1(-x) / x`, and below x = 0.003 its series to the fourth power, because the derivative of the quotient loses digits there. The factor 5.902e23 is multiplied into each cross section first: a cross section times
-the derivative of `phi` alone underflows in float32 (found by the 100-digit test: a forward-mode slope off by 3 % at 1e19 per cm2).
+`-expm1(-x) / x`, and below x = 0.003 its series to the fourth power, because the derivative of the quotient loses digits there.
 
 What stays exact: a mask given by the caller (vote C12: ICON's list; `mu0` is not tested then, so there is no derivative through sunrise), the level range, the options. `fmax_gf10(n2, 1e18)` under the root of the band term
 has no width in either form: it changes no result, since the value is used only for `n2 > 1e18`, and it keeps the derivative of the root finite at `n2 = 0` (vote C23).
 
-Invariants at the default: both solar tendencies >= 0, exactly 0 for mu0 <= 0 without a mask, and never above ICON because of the sunrise ramp; the NO tendency <= 0. None is broken. What the ramp costs: columns with 0 < mu0 < 0.001
-are 0.1 % of the sunlit half of the Earth, and lose half of their heating on average over that range.
+Invariants at the default: both solar tendencies >= 0, exactly 0 for mu0 <= 0 without a mask; the NO tendency <= 0. None is broken. The sunrise ramp multiplies by a factor between 0 and 1; the other smooth forms can lie on either side of
+ICON. What the ramp costs: columns with 0 < mu0 < 0.001 are 0.1 % of the sunlit half of the Earth, and the factor is 1/2 in the mean over that range.
 
 Recorded gaps (`port/smooth_gaps.py`): for every column of the banked calls (option calls and the zero column left out, vote C20) and six synthetic `probe` columns, one inside each band, the largest |smooth - hard| over the levels
 divided by the column's largest |hard|, for each field alone and for the whole default. The table has 241 entries. Largest change in the columns of realistic pressures and gases (`srbc_layer_column`,
 `srbc_column_above`, `euv_columns`): 7.5e-3 K/day where ICON has 26.3 K/day, one of 5 columns that touch a band. In `srbc_edges` the gap of `continuum_expm1` reaches 1.04, in the columns of
 high sun: they hold cells with a slant column of 0.1 molecules per cm2, where ICON's own value is a rounding error (F2).
 
-Accuracy against the formulas redone with 100 digits (test `test_values_and_derivatives_against_100_digits`, 50 points: O2 columns from 0 to 1e22 per cm2, both ends and the middle of every band, `phi` on both sides of its
+Accuracy against the formulas redone with 100 digits (test `test_values_and_derivatives_against_100_digits`, 53 points: O2 columns from 0 to 2e24 and slant columns to 2e28 per cm2, both ends and the middle of every band but the
+dark end of sunrise, `phi` on both sides of its
 switch, sunrise, absent gases): values within 4.4e-16 in float64 and 3.6e-7 in float32; forward and reverse derivatives within 8.8e-13 and 3.2e-4 relative, the slopes with respect
 to pressure and mu0 apart where they are nearly 0 (absolute tolerance in vote C21).
 
-The derivative with respect to mu0 through the slant column n2 is 0 where its size, `column / mu0^2`, is above 1e-6 of the largest number of the dtype (`stop_gradient` on 1 / mu0, both forms, no value changes; votes C25, C29). In float32 that is 3.4e32: the sun
-within 4e-6 of the horizon at 100 Pa, 1e-4 at the surface; in float64 (1.8e302) it never happens. Reason: an overflow of that slope makes forward-mode derivatives NaN (codex, round C1). A first version cut at n2 = 1e28 in both dtypes, which
-also removed slopes float64 can represent (codex, round C2). The slope with respect to the column never overflows and is kept. With the cut, values, forward- and reverse-mode derivatives are finite in float32 in all banked calls, slant columns of 1e40 included, for tangents up to 1000
-(`test_float32_values_and_forward_derivatives_are_finite`, `test_vjp_is_finite_in_every_banked_column`, `test_slope_of_a_huge_slant_column`).
+The slant column is computed in units of 2^60 per cm2 (rule T14, vote D32). Per cm2, float32 cannot hold the derivative of the band heating with respect to it above about 1e26 per cm2 (sun below 2.6 degrees at the surface): it is
+below 1e-38, so reverse mode returned 0 for derivatives with respect to the O2 column and mu0 that float32 can hold, 3415 of 17575 for the column in the bank (codex, round D1; job 11944711). In the other direction, the slope of the slant
+column itself, `column / mu0^2`, overflowed next to the horizon and made forward-mode derivatives NaN (codex, round C1); until round D1 that slope was cut there (votes C25, C29). With the unit, both stay in range (job 11944720: none of the
+17575 lost), no value changes in either form, and the cut is gone. Values, forward- and reverse-mode derivatives are finite in float32 in every banked call of the tests (all but the option calls and the zero column), slant columns of 1e40 included,
+for tangents up to 1000 (`test_float32_values_and_forward_derivatives_are_finite`, `test_vjp_is_finite_in_every_banked_column`), and the slopes with respect to the gas columns and mu0 are those of float64 (`test_float32_keeps_the_slopes_of_float64`).
+
+What float32 still loses in the NO routine: slopes with respect to the mixing ratios of O and NO of at most 9e-14 K/s per unit, at the lowest densities of `no_edges` (job 11944711). ICON's order of the products decides that.
 
 `log10(p)` is taken of `fmax_gf10(p, 0.01)`: where p <= 0.01 Pa the logarithm is not used, and at p = 0 its derivative would make the derivative of the whole column NaN. No result changes, in either form.
 
@@ -402,11 +406,11 @@ Stage C, choices met while building, asked with review round C1, Claude / GLM / 
 | C22 `limiter_rel_width` >= 2 refused, as in `icon_radheat.py` (A) | A | A | A | A |
 | C23 no width for `fmax_gf10(n2, 1e18)` (A) | A | A | A | A |
 | C24 "differentiable" false for `euv_flux_sq` (constant data), true for the other four (A) | A | A | A | A |
-| C25 slope of the slant column cut where it would overflow the dtype (A), or above 1e28 per cm2 in both dtypes (B, Claude's first proposal, refused by codex), or only documented (C) | A | A | A | A |
+| C25 (superseded by D32) slope of the slant column cut where it would overflow the dtype (A), or above 1e28 per cm2 in both dtypes (B, Claude's first proposal, refused by codex), or only documented (C) | A | A | A | A |
 | C26 `log10(fmax_gf10(p, 0.01))` in both forms (A) | A | A | A | A |
 | C27 absolute part of the slope tolerance for pressure and mu0 only (A) | A | A | A | A |
 | C28 the settings listed after C21 (A) | A | A | A | A |
-| C29 the cut detaches 1 / mu0, so the slope with respect to the column stays (A), or the whole slant column (B) | A | A (its proposal) | A | A |
+| C29 (superseded by D32) the cut detaches 1 / mu0, so the slope with respect to the column stays (A), or the whole slant column (B) | A | A (its proposal) | A | A |
 
 C25 to C27 were asked in rounds C2 and C3 (codex jobs 11943405, 11943763), C28 in job 11943849 and in GLM's round C3, C29 in round C5 (codex job 11943995).
 
@@ -417,6 +421,21 @@ float32 at 1e12 per cm2: default within 1e-6, ICON's form off by more than 1e-4.
 
 C28 in full: probe columns at 1.01 Pa, 0.0101 Pa, a slant column of 1.01e18, a listed mu0 of 1.002e-10, and mu0 = 4e-4 for both solar routines; the 50 points of the 100-digit test; float32 forward mode with tangents of 1000; the
 slope at mu0 = 2e-10 and 4e18 per cm2 to 1e-11 in float64 (elasticity between 0.9 and 1.1), the value to 1e-6 in float32; the slope with respect to the column at mu0 = 1e-9 and 1e16 per cm2 to 1e-3 in float32; `phi` at eight points from 0 to 1e30; one column at a time and the derivative with respect to the efficiency to 1e-12.
+
+Stage D changed some of these points and tests: D33 below.
+
+Stage D, Claude / GLM / codex. D30 and D31 were asked in round D1 (codex job 11944585), D32 and D33 in round D2, GLM had all four in round D2:
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D30 `comparison_rel_width` >= 1 refused, because the step ends at x0 (1 + w) / (1 - w) (A), or allowed (B) | A | round D2 | A | A |
+| D31 the settings of the tests listed below that no earlier vote names (A), or other (B) | A | round D2 | A | A |
+| D32 slant column in units of 2^60 per cm2 in both forms, no cut of its slope (A; replaces C25 and C29), or the units of ICON with the cut and a documented loss in float32 (B) | A | round D2 | round D2 | open |
+| D33 new points and tests: O2 column 2e24 per cm2 at mu0 = 0.002, listed slant columns 1e25 and 2e28, all in the 100-digit test (they replace the test of the cut); float32 against float64 reverse-mode slopes of the gas columns and mu0 in every banked solar call of the gradient tests, 1e-3 relative and 1e-37 absolute (A), or other (B) | A | round D2 | round D2 | open |
+
+D31 in full: `test_outside_the_bands_the_default_is_icon` on four calls, eager, bitwise; `test_sunrise` at mu0 = -0.3, -1e-300, -0, 0, 1e-12, 1e-6, 2e-4, 5e-4, 9.99e-4, 1e-3, 0.02 and 1 on one banked column; `test_flux_and_efficiency_are_differentiable` at day 9634.5
+and second 8.324e8; `test_eager_equals_jit` on five calls, `test_one_column_at_a_time` on two; the cancellation test at 0.1 Pa and mu0 = 1; in the oracle file the shape (2, 3, 4) and the input ranges of `test_leading_dimensions_and_dtype`, and the six
+hand-made cells of the exemption test.
 
 ## Review record
 
@@ -499,32 +518,44 @@ Round C2 on c3a2aca9a7, codex only (job 11943405: FIX; the request to GLM was st
 Round C3: codex (job 11943763, on 0d74360081) SHIP, one remark (the docstring wrote the cut with cos_zenith instead of the floored mu0), worked in; GLM (on a5edc15125) SHIP, one remark: the cut also removes the
 slope with respect to the column, which cannot overflow. codex on a5edc15125 (job 11943849): SHIP, no remark. GLM's remark is worked in (e0962c9249; test, mutant); round C5 on that difference: SHIP from codex (job 11943995) and from GLM, no finding.
 
+Stage D, final review of the whole change by both. Before it, on 7287020ebc, everything ran again: 11944480 (140 arrays bitwise, 31 of 31), 11944478 (44 passed), 11944477 (301 passed), 11944479 (31 of 31), 11944482 (table identical), 11944486 (345 passed without
+AVX-512 loops), 11944485 (1 failed, 15709 passed, 4 skipped, the failure known on main), 11944538 (oracle built again: bank reproduced bitwise, `ORACLE_JOB_DONE`). One sentence of the docstring was corrected first: 7.5e-3 K/day is the largest change
+in the banked columns of realistic air, not in all banked columns (2.6 K/day of 1.4e4 K/day in `srbc_edges`).
+
+Round D1 on be69548c11: codex (job 11944585) FIX. The request to GLM was still waiting and was withdrawn, because the code changed. codex found no difference to the Fortran in signs, units, index base, coefficients, precision of literals, MAX, logarithm, powers or order.
+
+| finding | by | settled |
+|---|---|---|
+| float32: at 2e24 molecules per cm2 and mu0 = 0.002 the derivative with respect to the slant column is subnormal, so reverse mode returns 0 for derivatives with respect to mu0 and the column that float32 can hold | codex | confirmed (job 11944711: 0 instead of 3.15e-10 and -3.15e-37; 3415 slopes of the bank). Slant column in units of 2^60 per cm2 (D32, job 11944720: none lost), three points, a test over the bank, a planted change |
+| "never above ICON" is true of the sunrise ramp only | codex | reworded here and in the docstring |
+| 0.35 % is not located at 1.6e12 per cm2 | codex | located: 1.7e12 per cm2 (job 11944711) |
+| "both ends of every band" and "all banked calls" are too broad | codex | narrowed |
+
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3), no pull request yet. Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
-job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`: `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
-stdin) commits, pushes and moves the job tree; `go.sh <name> "<command>"` submits a job on it; `submit_oracle.sh` rebuilds the oracle.
+Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/` (stage D in `stageD/`): `jobs.txt` holds the job ids; `ship.sh <paths>` (message on
+stdin) commits, pushes and moves the job tree; `go.sh <name> "<command>"` submits a job on it; `full.sh` submits the whole verification set; `submit_oracle.sh` rebuilds the oracle.
 
-**Stage A is done** (job 11942234, `ORACLE_JOB_DONE`), **stage B is done** (hard form), **stage C is done** (smooth default, tests, contract, parameter spec, routine table). Proof of B and C on the last commit that changes code:
+**Stages A, B and C are done**, stage D is at the final review rounds. Proof on 8170beac2f, the last commit that changes code; the oracle harness is unchanged since job 11944538:
 
-| job on e0962c9249 | what | decisive line |
+| job on 8170beac2f | what | decisive line |
 |---|---|---|
-| 11943988 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
-| 11943986 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
-| 11943985 | `test_icon_upatmo_heating_smooth.py` | `301 passed` |
-| 11943990 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
-| 11943987 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 31 of 31 seen as recorded` |
-| 11943994 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `345 passed` |
-| 11943989 | `compare_port.py --measure` | the 22 `MEASURE` lines are those of job 11942924 |
-| 11943993 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 10), not in a file of this branch |
-| 11943992 | `pytest --collect-only tests/atmosphere` | `12264/12318 tests collected (54 deselected)`, no error |
-| 11943991 | ruff on the files of this scheme | `All checks passed!` |
+| 11944742 | `compare_port.py BANK --mutants`, fixed XLA flags, glibc's functions | `RESULT jitted port-vs-oracle: 140 arrays compared, 9 calls refused as in ICON, 3 accepted without a banked result, 20 subnormal cells set to 0, 0 differences -> ALL BITWISE`; the same without XLA with 0 subnormal cells; `RESULT mutants: 31 of 31 planted changes are seen -> ALL SEEN` |
+| 11944740 | `test_icon_upatmo_heating_oracle.py` | `44 passed` |
+| 11944739 | `test_icon_upatmo_heating_smooth.py` | `335 passed` |
+| 11944744 | `smooth_gaps.py`, compared byte for byte with the stored table | `GAPS_IDENTICAL`; `RESULT smallest gap above the floor 1e-11: 1.228e-10, largest one below: 7.952e-13` |
+| 11944741 | `smooth_mutants.py` on a copy of the commit | `RESULT smooth mutants: 29 of 29 seen as recorded` |
+| 11944748 | both test files, numpy's AVX-512 loops off | `INDICATOR np.log10(float32 2.24) = 0.350248`, `379 passed` |
+| 11944743 | `compare_port.py --measure` | the `MEASURE` lines of "The port as shipped"; the only change since job 11942924 is 216 instead of 672 values lost in float32 in `srbc_edges` |
+| 11944747 | rule checks of the porting brief, and `test_param_collector.py`, `test_param_bounds_agree.py` | `1 failed, 15709 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail on main (porting brief, section 10), not in a file of this branch |
+| 11944746 | `pytest --collect-only tests/atmosphere` | `12298/12352 tests collected (54 deselected)`, no error |
+| 11944745 | ruff on the files of this scheme | `All checks passed!` |
 
-Next, stage D (adversarial review by codex and GLM, then the pull request):
+Next, stage E (independent audit): `verdicts.txt` in the log directory names the head both reviewers accepted and the pull request.
 1. Read "The smooth default", then the module; the smooth forms are in `icon_srbc_heating` and `_computed`.
 2. `port/smooth_mutants.py` rewrites the module: run it on a copy (`smoothmut.sh` in the log directory unpacks the commit in node-local scratch).
 3. Say "bitwise" only with its conditions (glibc's `exp`, `log10`, `sin`, fixed XLA flags, 20 subnormal cells); the port as shipped differs by the numbers under "The port as shipped".
-4. Before the pull request: `pytest --collect-only tests/atmosphere` with 0 errors, and the two test files once with numpy's AVX-512 loops off (`nocpu.sbatch`).
 
 OPEN FOR COORDINATOR:
 - F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, but its extreme-UV and non-LTE routines the column from the top. Which one a legoESM
