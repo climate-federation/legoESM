@@ -701,7 +701,7 @@ def _expect_w(W, umf, f, kk):
     return jnp.sum(jnp.stack(_expect(W, {k: v for k, v in g.items()}, kk)) ** 2)
 
 
-def _weights(seed=3, n=12, K=3, wc=None):
+def _top_weight_inputs(seed=3, n=12, K=3, wc=None):
     rng = np.random.default_rng(seed)
     kk = jnp.arange(n + 2)
     h1, h2 = 0.2 * rng.random(n + 2), 0.1 * rng.random(n + 2)
@@ -714,7 +714,7 @@ def _weights(seed=3, n=12, K=3, wc=None):
 
 
 def test_top_weights_sum_to_p_convecting_and_reduce_to_the_oracle_let():
-    kk, E1, E2, s, CW, K, n = _weights()
+    kk, E1, E2, s, CW, K, n = _top_weight_inputs()
     W = kfe._top_weights(E1, E2, s, CW, kk, K, K + 1, n, K)
     # tops at or below LCL = K + 1 are no-convection members: zero weight
     p_conv = 1.0 - float(jnp.sum((E1 + E2)[K:K + 2]))
