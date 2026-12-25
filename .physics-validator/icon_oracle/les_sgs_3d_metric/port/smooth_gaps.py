@@ -39,7 +39,6 @@ SITES = {
     "Smagorinsky MAX(km_min, km_ie) (:706)": ("smagorinsky_viscosity", "_max", 2),
     "Smagorinsky MAX(km_min, km_ic) (:721)": ("smagorinsky_viscosity", "_max", 3),
     "TKE diffusion MAX(km_min, km_c) (:3260)": ("diffuse_tke", "_max", 0),
-    "TKE diffusion MAX(km_min, km_e) (:3277)": ("diffuse_tke", "_max", 1),
     "MIN(l_grid, l_stable) (:1075, :1078)": ("prognostic_tke", "_min", 0),
     "tke_new < 0 (:1092)": ("prognostic_tke", "_reset_negative", 0),
     "Deardorff MAX(km_min, km_c) (:1118)": ("prognostic_tke", "_max", 0),

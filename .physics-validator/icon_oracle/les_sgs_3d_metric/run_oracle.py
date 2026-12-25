@@ -48,6 +48,8 @@ DRIVER = dict(ddt_u=(C, K), ddt_v=(C, K), ddt_w=(C, H), w=(C, H), ddt_temp=(C, K
               km_ic=(C, H), kh_ic=(C, H), profiles=(H, 5))     # what ICON's driver leaves in its arguments, both closures
 
 
+# cases with edge_winds: arrays that must differ from the same case without; ICON's driver cannot give them
+EDGE_WINDS = ["ddt_u", "ddt_v", "ddt_w", "hor_tend_w", "profiles", "vn_new", "w_new"]
 LOCAL_LEVELS = dict(diff_tke=slice(1, -1), hor_tend_w=slice(1, None))
 
 
@@ -111,14 +113,29 @@ def load(o, metric, st, unpinned, state=None, **kw):
             o.put(name, state[name], *shape)
 
 
+def edge_winds(o, metric, state, st):
+    """``vn_ie``, ``vt_ie`` as ICON's smagorinsky_model leaves them in the module arrays, from the same winds"""
+    load(o, metric, {**st, "inwp_turb": fx.SMAG}, False, state)
+    for step in (0, 1, 2):
+        o.step(step)
+    winds = {k: o.get(k, E, H) for k in ("vn_ie", "vt_ie")}
+    o.step(11)
+    return winds
+
+
 def run_case(o, metric, state, st, unpinned):
     tke = st["inwp_turb"] == fx.IPROG
+    winds = edge_winds(o, metric, state, st) if st.get("edge_winds") else {}
     load(o, metric, st, unpinned, state)
     out = {}
     for step, gets in [BEGIN] + (TKE if tke else SMAG) + WIND_DIFFUSION + [THETA] + (DRY if st["dry"] else MOIST):
         o.step(step)
         if step == 0 and unpinned:
             o.step(14)                                    # NaN in the work arrays not set so far
+        if step == 4:
+            for name, a in winds.items():
+                o.put(name, a, E, H)
+            out.update(winds)
         for name, spec in gets.items():
             out[name] = o.get(*spec)
     for name, levels in LOCAL_LEVELS.items():             # arrays local to ICON: only the levels it sets
@@ -131,6 +148,8 @@ def run_case(o, metric, state, st, unpinned):
     load(o, metric, st, unpinned, state)                  # ICON's own driver from the same inputs
     o.step(12)
     names = dict(DRIVER, **(dict(tke_new=(C, H), tke_tracer=(C, K + 1)) if tke else dict(mech_prod=(C, H), bruvais=(C, H))))
+    if winds:
+        names = {k: v for k, v in names.items() if k not in EDGE_WINDS and k != "w"}
     differ = []
     for name, spec in names.items():
         if not same(o.get(name, *spec), {"w": out["w_new"], "tke_tracer": out.get("tke_tracer_new")}.get(name, out.get(name))):
@@ -224,6 +243,11 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         below = sorted(k for k in a if not (same(a[k][:, :K], b[k][:, :K]) if k == "tke_tracer_new" else same(a[k], b[k])))
         print(f"RESULT level below the TKE array: changes {below}")
         bad += bool(empty) + (len(total) != 42) + (below != ["diff_tke", "tke_new", "tke_tracer_new"])
+        for scheme, changed in (("implicit", [k for k in EDGE_WINDS if k != "profiles"]), ("explicit", EDGE_WINDS)):
+            a, b = runs[f"tke_{scheme}"], runs[f"tke_{scheme}_winds"]
+            winds = sorted(k for k in a if not same(a[k], b[k]))
+            print(f"RESULT edge winds of the Deardorff path, {scheme}: change {winds}")
+            bad += winds != changed
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
     print(f"RESULT fixtures {outdir}: {len(fx.CASES)} cases, {n_out} output arrays, {size} bytes -> {'OK' if not bad else 'FAILED'}")
     return 1 if bad else 0

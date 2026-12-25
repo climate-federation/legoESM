@@ -350,7 +350,9 @@ def diffuse_tke(cfg: IconLesMetricConfig, dt, tke, tke_full, tke_below, rho_ic, 
     # level 1 is never set and stays 0 (:147); so does level nlev+1 at edges (RULES.md P4)
     km_c = jnp.concatenate([jnp.zeros_like(km_c[:, :1]), km_c], axis=1)
     km_e = op.cell_to_edge(km_c, grid)
-    km_e = _max(cfg, jnp.concatenate([km_e, jnp.zeros_like(km_e[:, :1])], axis=1), cfg.km_min)
+    # hard: means of floored values stay above the floor, so this MAX acts on the two levels of zeros
+    # and on round-off only; a smooth one would add 0.25 % wherever both cells are at the floor
+    km_e = fmax_gf10(jnp.concatenate([km_e, jnp.zeros_like(km_e[:, :1])], axis=1), cfg.km_min)
     var = jnp.concatenate([tke_full, tke_below[:, None]], axis=1)              # RULES.md P3
     var_v = op.cell_to_vertex(tke_full, grid)
     var_v = jnp.concatenate([var_v, var_v[:, -1:]], axis=1)

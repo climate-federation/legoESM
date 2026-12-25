@@ -27,6 +27,9 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "tke_explicit": ("terrain", 8, {}, dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
     # the same case with another value in the level below the TKE tracer: isolates the out-of-bounds read
     "tke_explicit_below": ("terrain", 8, dict(below_seed=80), dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
+    # the first two again, with ICON's own edge winds at half levels in the module arrays that this path never sets (vote C8)
+    "tke_implicit_winds": ("terrain", 7, {}, dict(inwp_turb=IPROG, edge_winds=1)),
+    "tke_explicit_winds": ("terrain", 8, {}, dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1, edge_winds=1)),
     # exactly neutral columns (uniform flat layers), cells without TKE, a step long enough for negative TKE
     "tke_edges": ("flat", 9, dict(edges=True), dict(inwp_turb=IPROG, km_min=0.5, dt=60.0)),
     "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=52.5)),

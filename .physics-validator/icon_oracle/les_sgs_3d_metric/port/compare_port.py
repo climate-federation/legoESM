@@ -38,7 +38,7 @@ fx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fx)      # numpy only: case table and ICON's option numbers
 MISMATCH_EXIT = 4
 TKE_INPUTS = dict(tke="tke_now", ddt_tke_adv="ddt_tke_adv", km_ic="km_ic", kh_ic="kh_ic")
-NOT_BANKED = {"vn_ie", "vt_ie"}   # Deardorff only: local to prognostic_tke, compared through what they enter
+NOT_BANKED = {"vn_ie", "vt_ie"}   # Deardorff without edge_winds: local to prognostic_tke, compared through what they enter
 
 # name: (case it is run on, function of the port, its text, the changed text)
 MUTANTS = {
@@ -66,6 +66,7 @@ MUTANTS = {
     "tke_below_ignored": ("tke_explicit", "diffuse_tke", "tke_below[:, None]", "tke_full[:, -1:]"),
     "tke_reset": ("tke_edges", "_reset_negative", "jnp.where(new < 0.0, low, new)", "jnp.where(new < 0.0, 0.0, new)"),
     "tke_surface_cap": ("tke_implicit", "prognostic_tke", "l_grid.at[:, -1].set(fmin_gf10(l_grid[:, -1], cap))", "l_grid"),
+    "tke_edge_winds": ("tke_explicit_winds", "les_metric_step", 'cfg.deardorff_edge_winds == "zero"', "True"),
     "tke_old_viscosity": ("tke_implicit", "les_metric_step", "rho_ic, st.km_ic, m, grid)", "rho_ic, st.kh_ic, m, grid)"),
 }
 
@@ -102,6 +103,8 @@ def load(bank, case, widths=les.ICON_LES_METRIC_HARD_LIMIT):
     metric = {k.split("_", 1)[1]: mz[k] for k in mz.files}
     metric.update({k: v for k, v in i.items() if k in metric})          # smag_band has its own mixing length
     smag = st["inwp_turb"] == fx.SMAG
+    if st.get("edge_winds"):                          # the bank's cases of the option "interpolated"
+        widths = {**widths, "deardorff_edge_winds": "interpolated"}
     cfg = les.IconLesMetricConfig(
         closure="smagorinsky" if smag else "deardorff", vertical_scheme="explicit" if st["vert_scheme_type"] == fx.EXPLICIT else "implicit",
         dry=bool(st["dry"]), turb_prandtl=st["turb_prandtl"], km_min=st["km_min"], **widths)
