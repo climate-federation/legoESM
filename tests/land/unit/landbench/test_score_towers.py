@@ -161,6 +161,34 @@ def test_bin_fits_and_class_fits():
     np.testing.assert_allclose(jan @ st.south(north, -1.0).T, jul @ north.T, atol=0.1)
 
 
+def table(rmse, sites=3, groups=st.GROUPS, variables=tuple(st.UNITS)):
+    return pd.DataFrame([{"site": f"S{i}", "group": g, "variable": v, "n_days": 200 + i, "rmse": rmse(v, g, i)}
+                         for v in variables for g in groups for i in range(sites)])
+
+
+def test_headline():
+    clim = table(lambda v, g, i: 10.0 * (i + 1))
+    share = {"energy": 0.5, "carbon": 0.2, "soil": -0.4}
+    of = {v: k for k, vs in st.VARIABLE_GROUPS.items() for v in vs}
+    extra = {"new_time": 0.0, "new_place": 0.1, "both": 0.2, "no_record": 9.0}
+    skill = {(v, g, i): share[of[v]] - extra[g] - 5.0 * (i == 2) for v in st.UNITS for g in st.GROUPS for i in range(3)}  # one bad site
+    model = table(lambda v, g, i: 10.0 * (i + 1) * (1 - skill[v, g, i]))
+    h = st.headline(model, clim)
+    assert h.loc[LE].dropna().to_dict() == pytest.approx({g: 0.5 - x for g, x in extra.items()})
+    assert h.loc[["energy", "carbon", "soil"], "new_time"].tolist() == pytest.approx([0.5, 0.2, -0.4])
+    assert h.loc["all", "new_time"] == pytest.approx(0.1)  # groups weigh the same, not variables (0.2 over the nine)
+    assert h.loc["all", "overall"] == pytest.approx(0.1 - 0.1)  # mean of the three groups, no_record left out
+    part = st.headline(model[~model.variable.isin(["SWC_F_MDS_1", *st.CARBON])], clim)
+    assert part.loc["soil", "new_time"] == pytest.approx(-0.2) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
+    assert part.loc["all", "new_time"] == pytest.approx(0.1) and np.isnan(part.loc[NEE, "new_time"])
+    some = st.headline(model[model.group != "both"], clim)
+    assert np.isnan(some.loc["all", "overall"]) and some.loc["all", "new_place"] == pytest.approx(0.0, abs=1e-12)
+    assert st.headline(clim, clim).loc["all", "overall"] == 0
+    for a, b in ((model, clim[1:]), (model[1:], clim), (model, clim.assign(n_days=clim.n_days + 1)), (model, clim.assign(rmse=0.0))):
+        with pytest.raises(ValueError, match="without the same days"):
+            st.headline(a, b)
+
+
 SITE = {"AA-New": 0, "AA-Tim": 1, "AA-Two": 2, "AA-Tri": 3, "BB-Hld": 4, "CC-Sou": 5}  # AA-New: no training record
 
 
@@ -196,10 +224,15 @@ def world(tmp_path_factory):
     return d, ds, kw
 
 
+def scoring(d, kw):
+    return {**kw, "towers": str(d / "t.zarr"), "climatology": d / "base/scores_climatology/sites.csv"}
+
+
 def test_groups_and_baseline_scores(world):
     d, ds, kw = world
-    kw = {**kw, "towers": str(d / "t.zarr")}
+    kw = scoring(d, kw)
     st.score(str(d / "base/climatology.zarr"), d / "s", **kw)
+    assert pd.read_csv(d / "s/headline.csv", index_col="skill").loc["all"].abs().max() < 1e-4  # climatology against itself
     r = pd.read_csv(d / "s/sites.csv")
     got = r[r.variable == LE].set_index(["group", "site"]).n_days
     assert got.to_dict() == {("no_record", "AA-New"): 731, ("new_time", "AA-Tim"): 731, ("new_time", "AA-Two"): 731, ("new_time", "AA-Tri"): 731,
@@ -210,7 +243,10 @@ def test_groups_and_baseline_scores(world):
     assert r[(r.variable == LE) & r.site.isin(["AA-New", "BB-Hld"])].groupby("site").bias.mean().to_dict() == pytest.approx({"AA-New": 2, "BB-Hld": -2}, abs=0.1)
     with pytest.raises(ValueError, match="BB-Hld new_place LE_F_MDS: no model value"):
         st.score(str(d / "base/persistence.zarr"), d / "p", **kw)
-    s = st.score(str(d / "base/persistence.zarr"), d / "p", groups=("new_time", "no_record"), **kw)
+    s = st.score(str(d / "base/persistence.zarr"), d / "p", groups=("new_time", "no_record"), past_targets=True, **kw)
+    h = pd.read_csv(d / "p/headline.csv", index_col="skill")
+    assert list(h) == ["new_time", "no_record", "overall"] and np.isfinite(h.loc["all", "new_time"]) and np.isnan(h.loc["all", "overall"])
+    assert json.loads((d / "p/run.json").read_text())["uses_past_targets"] is True
     p = zarr.open_group(d / "base/persistence.zarr", mode="r")[LE][SITE["AA-Two"]]
     np.testing.assert_array_equal(p[1::2], p[::2])  # an hourly value stands for both half-hours
     np.testing.assert_array_equal(p[48::2], ds[LE].values[SITE["AA-Two"], :-48:2])
@@ -237,7 +273,7 @@ def test_baselines_never_use_held_out_or_same_day_targets(world):
 
 def test_submission_checks(world):
     d, ds, kw = world
-    kw = {**kw, "towers": str(d / "t.zarr"), "out": d / "x"}
+    kw = {**scoring(d, kw), "out": d / "x"}
     m = ds[[LE]].copy(deep=True)
     m[LE][SITE["AA-Two"], 1::2] = m[LE].values[SITE["AA-Two"], ::2]
     m.to_zarr(d / "nounit.zarr", mode="w")
@@ -268,3 +304,4 @@ def test_submission_checks(world):
     st.score(str(d / "daily.zarr"), **kw)
     run = json.loads((d / "x/run.json").read_text())
     assert run["scored"] == [LE] and sorted(run["not_scored"]) == sorted([GPP, "LE"])
+    assert run["not_submitted"] == [v for v in st.UNITS if v not in (LE, GPP)] and run["uses_past_targets"] is False

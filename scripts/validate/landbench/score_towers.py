@@ -18,11 +18,16 @@ Scores per site and variable (summary = median and 25-75 % range over sites):
           daytime steps only, like their daily means).
 Carbon days are sampled at the same steps in both series, which alone gives a climatology an anom_corr of about 0.3: read
 the carbon anom_corr against the climatology baseline, not against 0.
+Headline: skill = 1 - rmse / rmse of the climatology baseline (0 = no better, 1 = perfect), daily values, per site; median over
+sites; mean over the variables of each VARIABLE_GROUPS entry; mean over the three; mean over new_time, new_place and both.
+no_record is shown, not averaged in.  A variable that was not or could not be scored counts as skill 0, as if climatology
+had been submitted.  Without one of the site groups there is no overall number.
 Baselines: climatology = the same harmonics per half-hour, fitted on the site's training years, or the mean fit of the
 training sites of its vegetation class; persistence = the same half-hour of the last earlier measured day, else climatology.
 Persistence uses past targets, so held-out sites are left empty: score it with --groups new_time no_record.
 
 Run (Slurm): score_towers.py baselines --out DIR | score_towers.py score MODEL.zarr --out DIR [--groups ...]
+[--uses-past-targets]
 """
 from __future__ import annotations
 
@@ -51,6 +56,8 @@ UNITS = {"LE_F_MDS": "W m-2", "H_F_MDS": "W m-2", "NETRAD": "W m-2", "G_F_MDS": 
 CARBON = ("NEE_VUT_REF", "GPP_NT_VUT_REF", "RECO_NT_VUT_REF")
 DIURNAL = ("LE_F_MDS", "H_F_MDS", "NETRAD", "G_F_MDS", "NEE_VUT_REF", "GPP_NT_VUT_REF")
 GROUPS = ("new_time", "new_place", "both", "no_record")
+CLIMATOLOGY = "/burg/glab/projects/LandBench/baselines/towers/scores_climatology/sites.csv"
+VARIABLE_GROUPS = {"energy": ("NETRAD", "LE_F_MDS", "H_F_MDS", "G_F_MDS"), "carbon": CARBON, "soil": ("SWC_F_MDS_1", "TS_F_MDS_1")}
 SEASONS = {"DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
 # All voted (author, codex, GLM; 2026-12-25)
 MIN_DAYS, MIN_MONTHS = 180, 10  # scored days per site and variable; calendar months for anything seasonal
@@ -232,7 +239,30 @@ def summary(rows: pd.DataFrame) -> pd.DataFrame:
     return x.groupby(["group", "variable", "score"]).value.describe()[["count", "25%", "50%", "75%"]].reset_index()
 
 
-def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) -> pd.DataFrame:
+def headline(rows, climatology) -> pd.DataFrame:
+    """Skill against climatology per site group: one column per group, rows = variables, variable groups, "all"; and the
+    column "overall".  rows, climatology: the per-site tables of a model and of the climatology baseline."""
+    key = ["site", "group", "variable"]
+    same = climatology[climatology.variable.isin(rows.variable) & climatology.group.isin(rows.group)]
+    x = rows.merge(same, on=key, how="outer", suffixes=("", "_clim"), validate="1:1")
+    bad = x[(x.n_days != x.n_days_clim) | ~(x.rmse_clim > 0)]
+    if len(bad):
+        raise ValueError(f"{len(bad)} rows without the same days in the climatology baseline, first {bad[key].iloc[0].tolist()}: "
+                         "was the baseline scored with this scorer and tower store?")
+    skill = (1 - x.rmse / x.rmse_clim).groupby([x.variable, x.group]).median().unstack().reindex(UNITS)
+    skill = skill.reindex(columns=[g for g in GROUPS if g in skill])
+    means = pd.DataFrame({k: skill.loc[list(v)].fillna(0).mean() for k, v in VARIABLE_GROUPS.items()}).T
+    means.loc["all"] = means.mean()
+    out = pd.concat([skill, means])
+    main = list(GROUPS[:3])
+    out["overall"] = out[main].mean(axis=1) if set(main) <= set(out) else np.nan
+    out.loc[list(UNITS), "overall"] = np.nan  # a variable may lack a site group: only the filled means are averaged
+    return out.rename_axis("skill")
+
+
+def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES, climatology=CLIMATOLOGY, past_targets=False) -> pd.DataFrame:
+    """Write sites.csv, summary.csv, headline.csv and run.json to out; returns the summary.
+    climatology: sites.csv of the climatology baseline, None if the model is that baseline."""
     s, ds = json.loads(pathlib.Path(splits).read_text()), xr.open_zarr(model)
     for v in ds.data_vars:
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
@@ -249,8 +279,12 @@ def score(model, out, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES) 
     rows.to_csv(out / "sites.csv", index=False, float_format="%.6g")
     r = summary(rows)
     r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
-    (out / "run.json").write_text(json.dumps({"model": str(model), "towers": str(towers), "groups": list(groups), "git_sha": bt._git_sha(),
-                                              "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored]}))
+    h = headline(rows, rows if climatology is None else pd.read_csv(climatology))
+    h.to_csv(out / "headline.csv", float_format="%.4f")
+    (out / "run.json").write_text(json.dumps({
+        "model": str(model), "towers": str(towers), "climatology": str(climatology), "groups": list(groups), "git_sha": bt._git_sha(),
+        "uses_past_targets": past_targets, "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored],
+        "not_submitted": [v for v in UNITS if v not in ds.data_vars]}))
     return r
 
 
@@ -350,6 +384,7 @@ def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
                                dimension_names=("site", "time"), attributes={"units": u})
             zarr.consolidate_metadata(out / f"{k}.zarr")
         list(ex.map(predict_site, [(towers, out, i, x, h, coef[i], days) for i, (x, h) in enumerate(zip(names, held))]))
+    score(out / "climatology.zarr", out / "scores_climatology", towers=towers, splits=splits, sites=sites, climatology=None)
 
 
 def main(argv=None):
@@ -360,14 +395,17 @@ def main(argv=None):
     q.add_argument("model")
     q.add_argument("--out", required=True)
     q.add_argument("--groups", nargs="+", choices=GROUPS, default=GROUPS)
+    q.add_argument("--uses-past-targets", action="store_true", help="the model reads measured targets of earlier days")
     a = p.parse_args(argv)
     if a.cmd == "baselines":
         baselines(a.out)
     else:
-        r = score(a.model, a.out, a.groups)
+        r = score(a.model, a.out, a.groups, past_targets=a.uses_past_targets)
         r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]
-        print({k: v for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items() if k in ("scored", "not_scored")})
         print(r.pivot(index=["variable", "score"], columns="group", values="value").to_string())
+        for k, v in json.loads((pathlib.Path(a.out) / "run.json").read_text()).items():
+            print(f"{k}: {v}")
+        print(pd.read_csv(pathlib.Path(a.out) / "headline.csv").to_string(index=False))
 
 
 if __name__ == "__main__":
