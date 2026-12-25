@@ -75,9 +75,9 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from legoesm.core.smooth import stable_div, step_rel, validate_smoothing_width
 
 from legoesm import constants
-from legoesm.core.smooth import stable_div, step_rel, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (

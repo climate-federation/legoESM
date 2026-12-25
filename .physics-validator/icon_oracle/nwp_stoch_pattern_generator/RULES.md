@@ -220,7 +220,7 @@ Not switches, but the default differs from ICON there too:
 
 `ICON_STOCH_PATTERN_HARD_LIMIT` sets both fields to 0; `compare_port.py` uses it. Why the modulus: with s = |re| + |im|, the first draft, the slope of the map jumps at im = 0 for re within 1 % above 1e-16 (found by codex in the
 vote; test `test_the_slope_is_continuous_...`). A width of 1 or more is refused, because no mode would have its full weight; a floor must be 0 or a normal float32 number below 1. The OR is written a + (1-a) b,
-because 1 - (1-a)(1-b) rounds weights below 6e-8 to 0 in single precision (codex, review round 1). At width 0 the code is the literal `where` of rule T16.
+because 1 - (1-a)(1-b) can round weights below 6e-8 to 0 in single precision (codex, review round 1). At width 0 the code is the literal `where` of rule T16.
 
 Gaps (`port/smooth_gaps.py`, `tests/atmosphere/icon_stoch_pattern_smooth_gaps.json`, 4 kB): every banked sequence is replayed at the default with glibc's functions and the fixed XLA flags. The coefficients of all 17 sequences and the maps of
 the 12 spherical ones stay bitwise ICON's; per Fourier case, synthesis, pattern and cell |map - ICON's map| / largest |ICON value| of the synthesis is stored where it is not 0. 3 of the 14 Fourier syntheses have a mode in the ramp (one each in
@@ -240,8 +240,13 @@ Evidence (logs `<name>_<job>.log`):
 - hard limit: job 11944000 (7d34716809; no line of the arithmetic changed since), `507 arrays BITWISE, 0 differ`. It failed in the first run (job 11943708: `493 arrays BITWISE, 14 differ`, all Fourier maps), because a loop variable of the set-up overwrote the width; fixed in ee4845a54d.
 - gaps: job 11944001 (7d34716809), `RESULT smooth_gaps: 424 arrays other than Fourier maps, 0 differ, 0 not comparable`. Writing the OR as a + (1-a) b moved the stored values by at most 2.3e-8 of themselves.
 - as shipped: job 11944002 (7d34716809): largest differences `rcoeff 1.977e-07`, `spg 1.015e-07`; with x64 off `rcoeff 1.977e-07`, `spg 2.329e-06` (`sph_short_capped`), which times ten, rounded up to a power of ten, gives the limit 1e-4 (vote C8).
-- controls of the tests: job 11944416, running.
-- final test and rule-check jobs: to be entered.
+- the tests can fail (job 11944416 at e2ca178dd7, one change of the module at a time in a throwaway tree, `mutants_C.py` in the log directory; unchanged: `22 passed`; number of failing tests in brackets): product instead of OR (4), OR as 1 - (1-a)(1-b) (1, small weights), |re| + |im| instead of the
+  modulus (2), always hard (5), ramp from 0 instead of 1e-16 (1), twice the width (3), the loop variable as width (4), no floor (2), twice the floor (1), wave masked by a weight of 0 (4), derivative of the amplitude cut (3), plain quotient in the
+  normalisation, spherical (1) and Fourier (1), amplitudes 3e-6 too large (1, as shipped with x64 on), 3e-4 too large (2, as shipped with and without x64).
+  Job 11944750 at ffe361213b: nothing added under the root of the modulus (3 tests fail, the two of finite derivatives among them), normals larger by 1e-5 under jit only (3, both jit tests among them).
+- at 74ab25b46b (after it only comments, the order of two imports and this file changed): smooth tests `22 passed` (job 11944470); oracle tests `20 passed` (job 11944471), its eight mutants included; both files with numpy's AVX-512 loops off `42 passed` (job 11944475, `INDICATOR ... 0.350248`);
+  `mutant_sweep: 30 changes, 27 seen: OK` (job 11944473), as in stage B; rule checks of the brief and `tests/unit/test_param_collector.py` (job 11944472): `1 failed, 15697 passed, 4 skipped`, the failure is
+  `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on main. `pytest --collect-only tests/atmosphere` without errors: job 11943953 at d86e233800.
 
 ## UNCOVERED (`banked/coverage.txt`)
 
@@ -356,8 +361,9 @@ Closing vote on details chosen while building (review round 1):
 | D1 | a floor must be 0 or, as float32, a normal number below 1; else ValueError (a) / other (b) | a | a | a | a |
 | D2 | test settings: whole chain with variance 0.7, length 1e6 m (globe) or 2e5 m (box of 0.3 x 0.3 rad), time scale 3600 s, step 360 s, 20 modes, init and two steps, uniforms from numpy seed 3 without 0, largest derivative by each scale above 1e-4; slope test at real part 1.005e-16, imaginary part -1e-22 and 1e-22, equal within 1e-4; not finite: (NaN, NaN), (inf, NaN), (-inf, -1); normals below 5.8; jit: 12 modes, key 5 (a) / other (b) | a | a | a | a, plus the single-precision case (codex) |
 | D3 | flags and notes of the JSON file (a) / other (b) | a | a | b: 264 pairs, not 464; "only 0" holds for the generator's numbers | b, both corrected before GLM saw them |
-| D4 | OR written a + (1-a) b, literal `where` at width 0 (a) / other (b) | a | a | (asked) |  |
-| D5 | `stable_div` in the normalisation of the spectrum; tests at 8 Earth radii and 1.5 times the doubled side of the box, single against double precision within 1e-4 absolute; slopes of small weights within 1e-3 relative (a) / other (b) | a | a | (asked) |  |
+| D4 | OR written a + (1-a) b, literal `where` at width 0 (a) / other (b) | a | a | a | a |
+| D5 | `stable_div` in the normalisation of the spectrum; tests at 8 Earth radii and 1.5 times the doubled side of the box, single against double precision within 1e-4 absolute; slopes of small weights within 1e-3 relative (a) / other (b) | a | a | a | a |
+| D6 | (asked) | | | | |
 
 Not decisions (dictated by ICON, the brief or the coordinator's note): compiler, flags, pins, uniforms as inputs, `ntime` = 0, box as an input, exact quirks. The sign check of the layout was added at codex's request and reviewed by both in round 2. UNASKED: none.
 
@@ -401,13 +407,15 @@ has 264: corrected; (3) a coefficient that is not finite makes the map NaN or in
 (5) the derivative of the spectrum by a length scale so long that its sum is below 1e-19 overflowed in single precision: `stable_div`, test added, and the plain quotient fails it (below); (6) `icon_box_muller` has a new required argument: no other caller
 exists, the function is new on this branch (vote C4); (7) the ramp scale is the modulus but for 1e-32 under the root: said so.
 Round 1, GLM at 7d34716809: SHIP. Settled: the largest gap is 8.4e-3 and is named first now; the step 2**-24 of ICON's generator is measured (above); the contract says what is static. Not changed: the test of long length scales does not ask for a
-non-zero derivative, because only the longest wave is left there and its amplitude does not depend on the length scale; the test with x64 off sets it on again without asking for its former value, because the test module itself switches it on when it is loaded.
-Round 2: pending.
+non-zero derivative, because the amplitude of the longest wave does not depend on the length scale there and all others are far below the tolerance; the test with x64 off sets it on again without asking for its former value, because the test module itself switches it on when it is loaded.
+Round 2, codex at 74ab25b46b (job 11944469): FIX for two sentences ("I found no implementation bug"): the usual form of OR *can* round small weights to 0, it does not always; at 1.5 times the doubled box side the longest wave is not the only one left, the
+others are negligible. Both corrected.
+Round 3: asked.
 
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done (oracle, bank, controls; job 11943276 at 845206bfb2, `ORACLE_JOB_DONE`); stage B done (codex and GLM SHIP at 845206bfb2); stage C done: see Stage C and its review record.
+- Stage A done (oracle, bank, controls; job 11943276 at 845206bfb2, `ORACLE_JOB_DONE`); stage B done (codex and GLM SHIP at 845206bfb2); stage C done: smooth default, tests, contract, parameter spec, JSON flags; jobs under Stage C, codex and GLM SHIP as in its review record.
 - Rerun the comparison: `run.sbatch <job tree> <commit> "XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python .physics-validator/icon_oracle/nwp_stoch_pattern_generator/port/compare_port.py
   .physics-validator/icon_oracle/nwp_stoch_pattern_generator/banked"` (20 s); `--mutant NAME`, `--no-libm`, `--no-ftz`, `--case NAME`. Gap table: the same flags, `port/smooth_gaps.py <banked> <out.json>`; as shipped: `port/smooth_gaps.py <banked>
   --shipped`, without the flags. The flush-mode gate needs the compiled library of an oracle job (`_icon2_build/nwp_stoch_pattern_generator/out/11942137/build/oracle/liboracle.so`) and `LD_LIBRARY_PATH=/burg/opt/gcc-10.2.0/lib64`.
