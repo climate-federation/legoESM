@@ -223,12 +223,10 @@ def nlte_matrix(amat, bmat, t, o3):
     co2_exp = _exp(tinv * _CO2_PLANCK_K)
     o3_exp = jnp.where(np.arange(t.size) < _N_O3_EXP, _exp(tinv * _O3_PLANCK_K), 0.0)
     ao3 = jnp.asarray(_tables()["ao3"], t.dtype)
-    here = co2_exp[_ON_TEMP_GRID[:, 5]]         # offset 0
-    h_co2 = h_o3 = 0.0
-    for j, other in enumerate(_ON_TEMP_GRID.T):         # ICON's order of the sum
-        h_co2 = h_co2 + (amat[:, j] + bmat[:, j] * here) * co2_exp[other]
-        h_o3 = h_o3 + ao3[:, j] * o3_exp[other[:_N_O3]]
-    return jnp.concatenate([h_co2[:_N_O3] + h_o3 * o3[:_N_O3], h_co2[_N_O3:]])
+    here = co2_exp[_ON_TEMP_GRID[:, 5], None]           # offset 0
+    h_co2 = sum(((amat + bmat * here) * co2_exp[_ON_TEMP_GRID]).T)      # term by term, in ICON's order
+    h_o3 = sum((ao3 * o3_exp[_ON_TEMP_GRID[:_N_O3]]).T) * o3[:_N_O3]
+    return jnp.concatenate([h_co2[:_N_O3] + h_o3, h_co2[_N_O3:]])
 
 
 def _survival_probability(x, t, o2, o, n2):
