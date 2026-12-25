@@ -15373,7 +15373,6 @@ class ModelDriver:
             from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
                 BULK_PROPERTY_FILES, STRAT_PROPERTY_FILES)
             from legoesm.atmosphere.physics.turbulence.integration import resolved_clubb_config
-            from pathlib import Path
             # same species, same order as the radiation setup (rad_constituents)
             _bulk_pp = (([f for _, f in BULK_PROPERTY_FILES] if _cam6_rad_aer.bulk_file is not None else [])
                         + ([f for _, _, f in STRAT_PROPERTY_FILES]
