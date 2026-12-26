@@ -456,6 +456,8 @@ def test_melt_day():
     assert sg.melt_day(t, z, 0.5) == 5.5 and sg.melt_day(t, z, 0.1) == 8.5
     i = np.array([0, 1, 2, 3, 4, 8, 9, 10, 11])  # days 5 to 7 are not measured: the middle of 4 and 8
     assert sg.melt_day(t[i], z[i], 0.5) == 6
+    inch = np.array([0, 304.8, 200, 30.48, 30.48, 30.48, 30.48, 30.48, 30.48, 0], "f4")  # a tenth of the peak, but not in float32
+    assert float(inch[3]) > 0.1 * float(inch[1]) and sg.melt_day(np.arange(10), inch, 0.1) == 2.5
     snowfall = np.array([0, 100, 5, 60, 60, 60, 60, 60, 40, 5, 5, 5.0])  # one low day is not the end
     assert sg.melt_day(t, snowfall, 0.5) == 7.5
     for again, day in ((6, 6.5), (7, 0.5)):  # low from day 1, but 60 again on this day: four further low days are too few, five are enough
@@ -487,6 +489,16 @@ def test_melt_scores():
         assert r[f"{n}_failed"][:3].tolist() == [0, 0.25, 1] and np.isnan(r[f"{n}_mae"][2])  # no snow in one of four years; a tenth of the measured peak
         assert np.isnan(r[f"{n}_failed"][3:]).all()  # too little snow, too few complete years, not in use
         assert (r[f"{n}_bias_clim"][:3] == 10).all() and (r[f"{n}_failed_clim"][:3] == 0).all()
+
+
+def test_melt_dates_reach_the_summary(world, tmp_path, monkeypatch):
+    """The southern stations of the test world peak in January and hold half of it in May; it has one complete water year."""
+    d, t, clim = world
+    monkeypatch.setattr(sg, "MIN_MELTS", 1)
+    s = sg.summary({"swe_stations": sg.score_target(("swe_stations", submit(tmp_path / "m.zarr", {"swe": last(t["swe"])}), clim))}).set_index(["score", "group"])
+    for g in sg.GROUPS:
+        assert s.loc[("half_melt_mae", g), "50%"] == 0 and s.loc[("half_melt_failed", g), "50%"] == 0 and s.loc[("half_melt_mae_clim", g), "50%"] > 0
+    assert ("melt_out_mae", "both") not in s.index
 
 
 def test_late_test(world, tmp_path, monkeypatch):

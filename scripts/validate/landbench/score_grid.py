@@ -385,7 +385,7 @@ class Model:
 def melt_day(t, z, left, floor=0.0) -> float:
     """Day on which z falls to the share left of its peak and stays there for the next BELOW values, NaN if never or without a peak above floor."""
     p = int(np.argmax(z))
-    low = z <= left * z[p]
+    low = z <= left * z[p] * (1 + 1e-6)  # gauges report in steps of 0.1 inch: exactly a tenth of the peak is common, float32 must not decide
     stays = [i for i in range(p + 1, len(z)) if low[i:i + BELOW + 1].all()]
     return (t[stays[0] - 1] + t[stays[0]]) / 2 if stays and z[p] > floor else np.nan
 
