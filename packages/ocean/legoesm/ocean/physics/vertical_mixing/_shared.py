@@ -795,6 +795,14 @@ def latitude_background_diffusivity(lat_deg, N2, cfg):
     return K_bg.astype(dtype)
 
 
+def mixing_heat_flux(surface_forcing):
+    """Surface heat flux [W/m2, >0 into ocean] that changes the surface temperature, or ``None``:
+    ``q_net`` without the part that the dilution by rain and evaporation takes back."""
+    q_net = getattr(surface_forcing, "q_net", None)
+    dilution = getattr(surface_forcing, "q_water_dilution", None)
+    return q_net if q_net is None or dilution is None else q_net - dilution
+
+
 def surface_buoyancy_flux(
     q_net,
     fw,

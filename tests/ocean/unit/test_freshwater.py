@@ -1059,7 +1059,7 @@ def test_surface_water_heat_flux_closes_the_heat_budget(closure):
         left_behind = 0.0
     carried = (c.c_sw * (rain * air - evap * T) + snow * (c.c_pi * jnp.minimum(air, 0.0) - c.L_f))
     np.testing.assert_allclose(gained + left_behind, carried, rtol=0.0, atol=1e-6)
-    # Evaporating water takes nothing but itself (15 decimals of 28 degC), and forgetting the
-    # flux would cool that cell: the size of the defect this term removes.
+    # Water evaporating at the surface temperature leaves that temperature alone; without its
+    # heat in the flux, the dilution alone would warm the cell.
     np.testing.assert_allclose(T_new[0], T[0], rtol=1e-13)
     assert abs(float(q[0])) > 5.0

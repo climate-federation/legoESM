@@ -39,6 +39,7 @@ from legoesm.ocean.vertical import (
 from legoesm.ocean.physics.convection.config import OceanConvectionConfig
 from legoesm.ocean.physics.vertical_mixing._shared import (
     eos_salinity,
+    mixing_heat_flux,
     surface_buoyancy_flux,
     compute_N2,
     latitude_background_diffusivity,
@@ -664,7 +665,7 @@ def _surface_buoyancy_flux(surface_forcing, state, constants_config,
     freshwater/salt are absent).
     """
     sf = surface_forcing
-    q_net = getattr(sf, "q_net", None) if sf else None
+    q_net = mixing_heat_flux(sf)
     fw = getattr(sf, "freshwater", None) if sf else None
     salt = getattr(sf, "salt_flux", None) if sf else None
     # Grid-agnostic kernel (#518 item 1).  Lat-lon convention: the real
