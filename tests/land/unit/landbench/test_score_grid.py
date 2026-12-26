@@ -283,11 +283,15 @@ def test_submissions_that_are_refused(world, tmp_path):
     with pytest.raises(ValueError, match="day = 'UTC'"):
         sg.score(submit(tmp_path / "local.zarr", {"lst_1030": x}, day="local"), clim, tmp_path / "x")
     for name, change, match in (("celsius", lambda g: g["lst_1030"].attrs.update(units="degC"), "units 'degC'"),
-                                ("order", lambda g: g["cell_index"].__setitem__(slice(None), CELL[::-1]), "another order")):
+                                ("order", lambda g: g["cell_index"].__setitem__(slice(None), CELL[::-1]), "in their order")):
         p = submit(tmp_path / f"{name}.zarr", {"lst_1030": x})
         change(zarr.open_group(p, mode="r+"))
         with pytest.raises(ValueError, match=match):
             sg.score(p, clim, tmp_path / "x")
+    xr.Dataset({"lst_1030": (("time", "cell"), x[:, ::-1], {"units": "K"}), "cell_index": ("label", CELL)}, coords={"time": TEST}, attrs={"day": "UTC"}).to_zarr(
+        tmp_path / "loose.zarr", consolidated=False)  # labels that do not belong to the reversed cells
+    with pytest.raises(ValueError, match="along the dimension cell"):
+        sg.score(tmp_path / "loose.zarr", clim, tmp_path / "x")
     g = zarr.open_group(d / "raw/modis_cmg/MOD11C1.zarr", mode="r+")
     try:
         g.attrs["created_utc"] = "2026-02-02"  # a rebuilt store

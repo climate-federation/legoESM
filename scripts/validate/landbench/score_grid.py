@@ -396,11 +396,11 @@ def pool():
 
 
 def score(model, climatology, out) -> pd.DataFrame:
-    g, out, y = zarr.open_group(model, mode="r"), pathlib.Path(out), test_years()
-    if g.attrs.get("day") != "UTC" or not ed.store_times(g).equals(pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")):
+    g, out, y = xr.open_zarr(model, chunks=None), pathlib.Path(out), test_years()
+    if g.attrs.get("day") != "UTC" or not g.indexes["time"].equals(pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")):
         raise ValueError(f"{model}: needs every UTC day of {y[0]}-{y[-1]} and the attribute day = 'UTC'")
-    if not np.array_equal(g["cell_index"][:], land()["cell"]):
-        raise ValueError(f"{model}: other cells, or another order, than the ERA5 land cells")
+    if g["cell_index"].dims != ("cell",) or not np.array_equal(g["cell_index"].values, land()["cell"]):
+        raise ValueError(f"{model}: cell_index along the dimension cell must be the ERA5 land cells in their order")
     names = [k for k, t in TARGETS.items() if all(v in g for v in t.model)]
     if not names:
         raise ValueError(f"{model}: none of {list(UNITS)}")
