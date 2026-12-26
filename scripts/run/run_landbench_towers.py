@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""LandBench: legoESM's land model at the flux towers, written as a submission for scripts/validate/landbench/score_towers.py.
+
+Same model as the global driver (build_physics and physics_step of run_lmip_biophys.py): the two-leaf canopy template TEMPLATE
+without its values tuned on ERA5 (TUNED), i.e. literature defaults.  Weather: the benchmark's half-hourly tower forcing and
+monthly CO2; 30-min steps in local standard time on the real calendar.  Soil and monthly leaf area: the ~1 degree surface map
+at the tower.  Nothing measured at the towers but the weather is read.
+
+Plant type: the tower's IGBP class and Koeppen climate through the table of run_ec_site.py; C4 grass or crop where the map
+cell holds more C4 than C3 of that group; the most common type of the map cell where the class is unknown or not in the table.
+Spin-up: the years SPINUP repeated from the mean air temperature and half-saturated soil until no layer changes by more than
+TOL_THETA and TOL_T from one cycle to the next, at most MAX_CYCLES cycles.  Unsettled towers are listed (attribute "settled").
+Submitted: fluxes as step means, G at the surface; soil temperature and LIQUID soil water at SENSOR_DEPTH, mean of the values at
+the start and the end of the step.  Net carbon exchange and respiration are not modelled (carbon pools off).
+All choices voted by author, codex and GLM, 2026-12-25.
+
+Run (Slurm): run_landbench_towers.py init OUT.zarr | run OUT.zarr --part I/N | check OUT.zarr
+Towers are independent columns, so any number of parts may run at the same time.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+import types
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import xarray as xr  # noqa: E402
+import yaml  # noqa: E402
+import zarr  # noqa: E402
+
+_REPO = pathlib.Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(_REPO), str(_REPO / "scripts/data/landbench"), str(_REPO / "scripts/validate/landbench")]
+import build_tower_store as bt  # noqa: E402
+import score_towers as st  # noqa: E402
+from legoesm import constants  # noqa: E402
+from legoesm.diagnostics.water_budget import land_water_content_multilayer  # noqa: E402
+from legoesm.land.boundary_data import init_land_surface_data, make_step_land_params_updater  # noqa: E402
+from legoesm.land.forcing.landbench import STEP_S, noleap_day, read_co2, tower_forcing  # noqa: E402
+from legoesm.land.lmip_config import validate_config  # noqa: E402
+from legoesm.land.multilayer_land import init_multilayer_land_state, liquid_soil_water  # noqa: E402
+from legoesm.land.soil_grid import make_soil_grid  # noqa: E402
+from legoesm.land.surface_params import CLM5_PFT_NAMES  # noqa: E402
+from scripts.run.run_ec_site import _CLM_PFT_BY_CLIMATE  # noqa: E402
+from scripts.run.run_lmip_biophys import _args_from_config, build_physics, physics_step  # noqa: E402
+
+FORCING = "/burg/glab/projects/LandBench/forcing/towers_met_hh.zarr"
+CO2 = _REPO / "docs/landbench/co2_global_monthly.csv"
+SURFDATA = "/burg-archive/glab/users/pg2328/legoESM/data/legoesm_surfdata_c260716.nc"
+TEMPLATE = _REPO / "templates/land/biophysics/lmip_biophys_2deg.yaml"
+TUNED = ("albedo", "glacier_albedo_vis", "glacier_albedo_nir", "root_depth_per_pft", "theta_wp_per_pft", "theta_fc_per_pft")
+YEARS, SPINUP, MAX_CYCLES = (2000, 2020), (2000, 2004), 20
+TOL_THETA, TOL_T = 1e-3, 1e-2  # m3/m3, K
+SENSOR_DEPTH = 0.05            # m; the store does not say how deep the shallowest sensor is
+IGBP_CODE = {"ENF": 0, "EBF": 1, "DNF": 2, "DBF": 3, "MF": 4, "CSH": 5, "OSH": 6, "WSA": 7, "SAV": 8, "GRA": 9, "CRO": 10, "CNM": 12}
+BOREAL = ("Dfc", "Dfd", "Dsc", "Dsd", "Dwc", "Dwd", "ET", "EF")
+C4_OF = {"c3_grass": "c4_grass", "crop_c3": "crop_c4"}
+SUBMITTED = ("LE_F_MDS", "H_F_MDS", "NETRAD", "G_F_MDS", "GPP_NT_VUT_REF", "SWC_F_MDS_1", "TS_F_MDS_1")
+UMOL_S = 1e6 / (constants.M_C * 86400)  # gC m-2 day-1 -> umolCO2 m-2 s-1
+
+
+def plant_type(igbp: str, koppen: str, cover) -> tuple[int, str]:
+    """(CLM5 plant type, "class" or "map") of a tower; cover = fractions (17,) of the map cell."""
+    cover = np.asarray(cover)
+    if igbp[:3] not in IGBP_CODE or not koppen:
+        return int(cover.argmax()), "map"
+    climate = "tropical" if koppen[0] == "A" else "boreal" if koppen in BOREAL else "temperate"
+    p = _CLM_PFT_BY_CLIMATE[IGBP_CODE[igbp[:3]]][climate]
+    if (c4 := C4_OF.get(CLM5_PFT_NAMES[p])) and cover[CLM5_PFT_NAMES.index(c4)] > cover[p]:
+        p = CLM5_PFT_NAMES.index(c4)
+    return p, "class"
+
+
+def configuration() -> dict:
+    """The template's configuration without its tuned values, with this machine's surface map."""
+    d = yaml.safe_load(TEMPLATE.read_text())
+    for k in TUNED:
+        del d["physics"][k]
+    d["surfdata"]["path"] = SURFDATA
+    return d
+
+
+class Towers:
+    """The model at some towers: parameters, step function and start state."""
+
+    def __init__(self, sites, lat, lon, igbp, koppen, surfdata=None):
+        args = _args_from_config(validate_config(configuration()), argparse.Namespace(output_dir="", n_devices=1, restart_from=""))
+        cfg, self.step_fn, self.multilayer, glacier, roots = build_physics(args)
+        grid = types.SimpleNamespace(lat=np.deg2rad(lat), lon=np.deg2rad(np.asarray(lon) % 360), grid_area=np.ones(len(sites)))
+        self.cfg, _, gsd = init_land_surface_data(args.surfdata if surfdata is None else surfdata, grid, cfg, 1.0, glacier_alb=glacier, pft_root_params=roots)
+        cover = np.asarray(gsd.pft_frac)
+        if cover.shape[0] != 1:
+            raise ValueError("expected a surface map of one year")
+        self.sites, self.plants = list(sites), [plant_type(i, k, c) for i, k, c in zip(igbp, koppen, cover[0])]
+        gsd = gsd._replace(pft_frac=jnp.asarray(np.eye(cover.shape[2])[[p for p, _ in self.plants]][None], cover.dtype))
+        self.params, self.lat, self.year = make_step_land_params_updater(gsd, self.cfg.surface_scheme, glacier_alb=glacier, pft_root_params=roots), jnp.asarray(grid.lat), float(gsd.years[0])
+        soil = make_soil_grid(self.cfg.soil_grid)
+        self.dz = jnp.asarray(soil.dz)
+        self.at_sensor = jnp.asarray([np.interp(SENSOR_DEPTH, np.asarray(soil.z_node), e) for e in np.eye(len(soil.dz))])  # weights of the layers
+        self.spin = jax.jit(lambda s, xs: jax.lax.scan(lambda c, x: (self.step(c, x)[0], None), s, xs)[0])
+        self.run = jax.jit(lambda s, xs: jax.lax.scan(self.step, s, xs))
+
+    def start(self, t_air):
+        s = init_multilayer_land_state(len(self.sites), self.cfg, T_init=288.0)  # the temperature is replaced here
+        return s._replace(T_soil=jnp.broadcast_to(jnp.asarray(t_air)[:, None], s.T_soil.shape))
+
+    def sensor(self, s):
+        return liquid_soil_water(s.theta_soil, s.T_soil, self.cfg) @ self.at_sensor, s.T_soil @ self.at_sensor
+
+    def water(self, s):
+        """All water of the column [kg/m2]."""
+        w = land_water_content_multilayer(s.theta_soil, self.dz, s.snow_depth, 1.0, surface_water=s.surface_water)
+        return w if s.W_canopy is None else w + s.W_canopy
+
+    def step(self, state, x):
+        forcing, doy = x
+        land, lai = self.params(state.theta_soil[:, 0], doy, self.year)
+        new, _, rejected, v = physics_step(self.step_fn, self.multilayer, state, forcing, self.cfg, STEP_S, self.lat, land, lai, doy, None)
+        (w0, t0), (w1, t1) = self.sensor(state), self.sensor(new)
+        return new, {
+            "LE_F_MDS": v["lhflx"], "H_F_MDS": v["shflx"], "NETRAD": v["Rnet"], "G_F_MDS": v["G_soil"], "GPP_NT_VUT_REF": v["GPP"] * UMOL_S,
+            "SWC_F_MDS_1": 50 * (w0 + w1), "TS_F_MDS_1": (t0 + t1) / 2 - constants.T_freeze,
+            "rejected": rejected, "water_in": (forcing.precip_total - v["ET"] / 86400 - v["runoff"]) * STEP_S}
+
+
+def forcing_of(sites, years, store=FORCING, co2=CO2):
+    """((forcing, day of the year), start times) of whole years as scan input; the day counts from 0 like the global driver's."""
+    n = len(pd.date_range(f"{years[0]}-01-01", f"{years[1] + 1}-01-01", freq="30min", inclusive="left"))
+    f, time = tower_forcing(store, sites, f"{years[0]}-01-01", n, read_co2(co2))
+    return (f, jnp.asarray(noleap_day(time) - 1 + (time.hour + time.minute / 60).values)), time
+
+
+def spin_up(m: Towers, xs, max_cycles=MAX_CYCLES) -> tuple:
+    """(state, cycles run, settled (tower,), last change of soil water and temperature (tower,))"""
+    s = m.start(xs[0].T_lowest.mean(0))
+    for k in range(1, max_cycles + 1):
+        new = m.spin(s, xs)
+        dw, dt = (np.abs(np.asarray(getattr(new, v) - getattr(s, v))).max(1) for v in ("theta_soil", "T_soil"))
+        s, settled = new, (dw < TOL_THETA) & (dt < TOL_T)
+        print(f"cycle {k}: {settled.sum()} of {len(settled)} settled, largest change {dw.max():.4f} m3/m3, {dt.max():.3f} K", flush=True)
+        if settled.all():
+            break
+    return s, k, settled, dw, dt
+
+
+def init(out) -> None:
+    s, listed = st.load_split(st.SPLITS, st.SITES)
+    names, time = listed.site.values.astype(str), pd.date_range(f"{YEARS[0]}-01-01", f"{YEARS[1] + 1}-01-01", freq="30min", inclusive="left")
+    xr.Dataset(coords={"site": names, "time": time}, attrs={
+        "title": "LandBench tower submission: legoESM land model, untuned", "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(),
+        "configuration": json.dumps(configuration()), "forcing": FORCING, "spinup_years": list(SPINUP), "sensor_depth_m": SENSOR_DEPTH,
+    }).to_zarr(out, mode="w-", consolidated=False)
+    g = zarr.open_group(out)
+    for v in SUBMITTED:
+        g.create_array(v, shape=(len(names), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan, dimension_names=("site", "time"), attributes={"units": st.UNITS[v]})
+    zarr.consolidate_metadata(out)
+    (pathlib.Path(out) / "parts").mkdir()
+
+
+def run(out, part: str, sites=None) -> pd.DataFrame:
+    """One part of the towers: spin-up, then YEARS into the store; returns and writes one row per tower."""
+    i, n = (int(x) for x in part.split("/"))
+    g, t = zarr.open_group(out), xr.open_zarr(st.TOWERS)
+    names = [str(x) for x in g["site"][:]]
+    todo = sites or names[i::n]
+    c, t = pd.read_csv(st.SITES).set_index("site").loc[todo], t[["igbp", "koppen"]].sel(site=todo).load()
+    m = Towers(todo, c.lat.values, c.lon.values, t.igbp.values.astype(str), t.koppen.values.astype(str))
+    xs, _ = forcing_of(todo, SPINUP)
+    s, cycles, settled, dw, dt = spin_up(m, xs)
+    del xs
+    time0, rejected, residual, imbalance = pd.Timestamp(f"{YEARS[0]}-01-01"), 0, 0.0, 0.0
+    for y in range(YEARS[0], YEARS[1] + 1):
+        xs, time = forcing_of(todo, (y, y))
+        w = m.water(s)
+        s, o = m.run(s, xs)
+        o = {k: np.asarray(v) for k, v in o.items()}
+        first = int((time[0] - time0) / pd.Timedelta("30min"))
+        for v in SUBMITTED:
+            for j, name in enumerate(todo):
+                g[v][names.index(name), first:first + len(time)] = o[v][:, j].astype("f4")
+        rejected = rejected + o["rejected"].sum(0)
+        residual = np.maximum(residual, np.abs(np.asarray(m.water(s) - w) - np.nansum(o["water_in"], 0)))
+        imbalance = np.maximum(imbalance, np.abs(np.nanmean(o["NETRAD"] - o["LE_F_MDS"] - o["H_F_MDS"] - o["G_F_MDS"], 0)))
+        print(f"{y}: rejected steps so far {int(rejected.sum())}, water {residual.max():.2e} kg/m2, energy {imbalance.max():.2e} W/m2", flush=True)
+    r = pd.DataFrame({"site": todo, "plant_type": [CLM5_PFT_NAMES[p] for p, _ in m.plants], "plant_type_from": [x for _, x in m.plants], "cycles": cycles, "settled": settled,
+                      "last_change_theta": dw, "last_change_T": dt, "rejected_steps": rejected, "water_residual_kg_m2_yr": residual, "energy_residual_W_m2": imbalance})
+    r.to_csv(pathlib.Path(out) / "parts" / f"{i}_of_{n}.csv", index=False)
+    return r
+
+
+def check(out) -> pd.DataFrame:
+    """Collect the parts; raises unless every tower ran once, without a rejected step or a missing value."""
+    files = sorted((pathlib.Path(out) / "parts").glob("*.csv"))
+    r = pd.concat([pd.read_csv(f) for f in files]).set_index("site")
+    g = zarr.open_group(out)
+    names = [str(x) for x in g["site"][:]]
+    if sorted(r.index) != sorted(names):
+        raise ValueError(f"{len(r)} rows for {len(names)} towers in {len(files)} parts")
+    r = r.loc[names]
+    r["missing"] = [sum(int(np.isnan(g[v][i]).sum()) for v in SUBMITTED) for i in range(len(names))]
+    r.to_csv(pathlib.Path(out) / "towers.csv")
+    g.attrs["settled"] = r.index[r.settled].tolist()
+    zarr.consolidate_metadata(out)
+    if (bad := r[(r.rejected_steps > 0) | (r.missing > 0)]).size:
+        raise ValueError(f"not a submission: rejected steps or missing values at {len(bad)} towers\n{bad.to_string()}")
+    return r
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("cmd", choices=["init", "run", "check"])
+    p.add_argument("out")
+    p.add_argument("--part", default="0/1", help="I/N: every N-th tower, starting with the I-th (from 0)")
+    a = p.parse_args(argv)
+    if a.cmd == "init":
+        init(a.out)
+    else:
+        print((run(a.out, a.part) if a.cmd == "run" else check(a.out)).to_string())
+
+
+if __name__ == "__main__":
+    main()
