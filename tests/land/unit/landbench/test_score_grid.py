@@ -460,6 +460,8 @@ def test_late_test(world, tmp_path, monkeypatch):
     assert head.index.tolist() == ["soil_stations", "swe_stations"] and head.columns.tolist() == ["both", "new_time"] and (head.loc["soil_stations"] > 0.99).all()
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["late_test.csv", "run.json", "soil_stations.npz", "summary.csv", "swe_stations.npz"]
     assert json.loads((tmp_path / "out/run.json").read_text())["test_years"] == [2013, 2014]
+    q = pd.read_csv(tmp_path / "out/summary.csv").query("target == 'swe_stations' and score == 'skill'").set_index("group")
+    assert np.allclose(head.loc["swe_stations", "new_time"], q.loc["new_time", "50%"], rtol=1e-3) and abs(q.loc["new_time", "75%"] - q.loc["new_time", "50%"]) > 0.01
     r = sg.score_target(("swe_stations", m, clim, True))
     use = np.isin(r["code"], (0, 1))
     assert (r["n"][use] == 730).all() and np.allclose(r["rmse"][use], 20, atol=1e-3)
