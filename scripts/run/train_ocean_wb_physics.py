@@ -1214,7 +1214,9 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
     """PROBE ONLY: members ``OWB_ENS_MEMBERS`` ("i-j") of an ``OWB_ENSEMBLE``-member ensemble from
     ORAS5 on ``OWB_ENS_DATE``, each with white T noise ``OWB_ENS_SIGMA`` K (seed = member) on every
     wet cell, run ``OWB_ENS_DAYS`` days under identical ERA5 forcing at ``params``; daily surface
-    T/S/u/v/eta and T near 100 m saved per member (float32) for the predictability analysis."""
+    T/S/u/v/eta and T near 100 m saved per member (float32) for the predictability analysis.
+    ``OWB_ENS_PROFILES``: also every 5 days the area-mean T profile of 30-60 N and 30-60 S, model and ORAS5
+    on the same cells (``Tprof``/``Tprof_o``: record, band, level)."""
     import os
     date = np.datetime64(os.environ["OWB_ENS_DATE"])
     n_days = int(os.environ.get("OWB_ENS_DAYS", "365"))
@@ -1226,23 +1228,34 @@ def ens_probe(a, O, params, base_cfg, state0, run_day, wet3, um, vm, base, place
     one_day = jax.jit(lambda c, p, f: run_day(c, p.to_latlon_config(base_cfg), f))
     frc = [jax.tree.map(lambda v: v[0], forcing_arrays(a, date + np.timedelta64(k, "D"), 1,
                                                         lat_rad, lon_rad)) for k in range(n_days)]
+    prof = bool(os.environ.get("OWB_ENS_PROFILES"))
+    lat_d = np.asarray(lat_c)
+    bands = [np.cos(np.deg2rad(lat_d)) * ((b * lat_d > 30.0) & (b * lat_d < 60.0)) for b in (1, -1)]
     for m in range(lo, hi + 1):
         noise = np.random.default_rng(m).standard_normal(wet3.shape) * sigma * wet3
         c = O.set_state_fields(state0, dict(ic, T=ic["T"] + jnp.asarray(noise)))
         out = {k: [] for k in ("T0", "S0", "u0", "v0", "eta", "T100")}
+        if prof:
+            out.update(Tprof=[], Tprof_o=[])
         t0 = time.time()
         for k in range(n_days):
             c = one_day(c, params, frc[k])
             f = O.state_fields(c)
             day = {"T0": f["T"][..., 0], "S0": f["S"][..., 0], "u0": f["u"][..., 0],
                    "v0": f["v"][..., 0], "eta": f["eta"], "T100": f["T"][..., k100]}
+            if prof and k % 5 == 4:   # every 5th day: reading ORAS5 is slow
+                o, ov = O.day_to_fields(O.load_day(a.store, date + np.timedelta64(k + 1, "D")), wet3, um, vm)
+                w = np.stack([b[:, None, None] * ov["T"] for b in bands])
+                n = np.maximum(w.sum((1, 2)), 1e-30)   # 0 cells on a level -> profile value 0
+                day["Tprof"] = (w * np.asarray(f["T"])).sum((1, 2)) / n
+                day["Tprof_o"] = (w * o["T"]).sum((1, 2)) / n
             day = {key: np.asarray(arr, np.float32) for key, arr in day.items()}
             if not all(np.isfinite(v).all() for v in day.values()):   # never save a non-finite day
                 print(f"[ens] member {m} non-finite at day {k + 1}: TRUNCATED", flush=True)
                 break
             for key, arr in day.items():
                 out[key].append(arr)
-        np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]),
+        np.savez(a.out / f"ens_{date}_m{m:02d}.npz", lat=lat_c, k100=k100, z100=float(z_full[k100]), z_full=z_full,
                  sigma=sigma, params=json.dumps({k: float(v) for k, v in params.as_dict().items()}), wet0=wet3[..., 0],
                  wet100=wet3[..., k100], um0=np.asarray(um)[..., 0], vm0=np.asarray(vm)[..., 0],
                  requested_days=n_days, **{k: np.stack(v) for k, v in out.items()})
