@@ -141,7 +141,7 @@ def world(tmp_path_factory):
     # stations: two in the first cell of every patch, one in the next
     at = np.concatenate([i[[0, 0, 1]] for i in WHERE])
     xr.Dataset({"swe": (("time", "cell"), t["swe"][1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
-                "area": ("cell", np.ones(len(at))), "lat": ("cell", LAT[at])},
+                "area": ("cell", np.arange(len(at)) + 1.0), "lat": ("cell", LAT[at])},  # areas in the store do not matter
                coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / "targets/swe_snotel.zarr", consolidated=False)
     g = d / "clim"
     sg.main(["fit", "--out", str(g)])
@@ -449,6 +449,10 @@ def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
         monkeypatch.setattr(sg.Obs, "read", flat)
         sg.fit("swe_stations", tmp_path)
         assert np.load(tmp_path / "swe_stations.npz")["coef"][0, 3, 0] == pytest.approx(want, abs=1e-6)
+    sg.Climatology(tmp_path, "swe_stations")
+    monkeypatch.setattr(sg, "weights", lambda c, use: c["area"])
+    with pytest.raises(ValueError, match="fitted for another store"):
+        sg.Climatology(tmp_path, "swe_stations")
 
 
 def test_mascons(world):
@@ -527,3 +531,5 @@ def test_weighted_quantiles():
     assert sg.quantiles(np.array([3.0, 1.0, 2.0]), np.array([1.0, 1.0, 8.0])).tolist() == [2, 2, 2]
     assert sg.quantiles(np.array([3.0, 1.0, 2.0]), np.array([8.0, 1.0, 1.0])).tolist() == [3, 3, 3]
     assert sg.quantiles(np.arange(5.0), np.ones(5)).tolist() == [1, 2, 3]
+    third = 1 / 3  # 1 + 3 thirds is half of 4, though its sum is a little below 2
+    assert sg.quantiles(np.array([0, 0.1, 0.2, 0.3, 0.8, 0.9]), np.array([1, third, third, third, 1, 1]))[1] == 0.3

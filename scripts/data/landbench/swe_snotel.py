@@ -60,7 +60,7 @@ def build(store) -> None:
     keep = ((s.height - s.cell_height).abs() <= MAX_DZ) & s.cell.isin(land) & x.notna().any().values
     s, x = s[keep.values], x.loc[:, keep.values]
     xr.Dataset({"swe": (("time", "cell"), x.values, {"units": "mm"}), "land_cell": (("cell", "part"), s.cell.values[:, None]), "weight": (("cell", "part"), np.ones((len(s), 1))),
-                "area": ("cell", np.ones(len(s))), "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values),
+                "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values),
                 "height": ("cell", s.height.values, {"units": "m"}), "cell_height": ("cell", s.cell_height.values, {"units": "m"}), "station": ("cell", np.array(list(s.index)))},
                coords={"time": DAYS, "cell_index": ("cell", s.stationId.astype(int).values)},
                attrs={"title": "LandBench snow water target", "source": "SNOTEL, NRCS AWDB, element WTEQ, flags V and E", **info,

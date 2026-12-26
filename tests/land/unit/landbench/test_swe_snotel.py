@@ -44,7 +44,7 @@ def test_build_and_check(root):
     g = xr.open_zarr(out, consolidated=False).load()
     assert g.station.values.tolist() == ["1:OR:SNTL", "2:OR:SNTL", "3:OR:SNTL"]  # 1400 m is within 200 m of 1200 m, 1401 m is not
     assert g.cell_index.values.tolist() == [1, 2, 3] and g.land_cell.values[:, 0].tolist() == [LAND[0], LAND[0], LAND[1]]
-    assert g.area.values.tolist() == [1, 1, 1] and g.swe.attrs["units"] == "mm" and np.isnan(zarr.open_group(out)["swe"].fill_value)
+    assert g.swe.attrs["units"] == "mm" and np.isnan(zarr.open_group(out)["swe"].fill_value)
     np.testing.assert_allclose(g.swe.values[:5, 0], [25.4, np.nan, 0, np.nan, np.nan], rtol=1e-6)  # no estimate, no snow depth, no empty value
     assert g.swe.values[-1, 1] == pytest.approx(76.2) and np.isfinite(g.swe.values).sum() == 4
     sw.main(["check", "--store", str(out)])

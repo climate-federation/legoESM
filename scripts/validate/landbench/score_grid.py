@@ -151,7 +151,7 @@ def one_degree(cell_1deg: tuple) -> dict:
 def listed(store) -> dict:
     """The mascons of GRACE or the SNOTEL stations, whose stores list their ERA5 cells; as one_degree()."""
     g = zarr.open_group(f"{ROOT}/{store}", mode="r")
-    m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:], MIN_MASCON, by_land=False)
+    m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:] if store == _GRACE else 1.0, MIN_MASCON, by_land=False)
     if store == _GRACE:
         m["code"][g["glacier"][:] > MAX_GLACIER] = 255
     return m
@@ -405,10 +405,10 @@ def score_target(args) -> dict:
 
 
 def quantiles(x, w, q=(0.25, 0.5, 0.75)) -> np.ndarray:
-    """Weighted quantiles: the smallest x at which the weights up to it reach the share q."""
+    """Weighted quantiles: the smallest x at which the weights up to it reach the share q (three thirds count as one)."""
     i = np.argsort(x, kind="stable")
     c = np.cumsum(w[i])
-    return x[i][np.minimum(np.searchsorted(c, np.asarray(q) * c[-1]), len(x) - 1)]
+    return x[i][np.minimum(np.searchsorted(c, np.asarray(q) * c[-1] * (1 - 1e-12)), len(x) - 1)]
 
 
 def summary(cells: dict) -> pd.DataFrame:
