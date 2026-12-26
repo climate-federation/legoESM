@@ -869,6 +869,21 @@ def band_pole_flags():
     return True, True
 
 
+def refuse_split_latitude(what: str) -> None:
+    """Raise if latitude is split over ranks or devices.
+
+    For operators that read a neighbouring latitude row from their own array:
+    right on one block, silently wrong at every cut.
+    """
+    mesh = _spmd_lat_mesh()
+    if (mesh.shape["lat"] > 1 if mesh is not None
+            else band_pole_flags() != (True, True)):
+        raise NotImplementedError(
+            f"{what} has no latitude halo exchange: on latitude bands it "
+            "would read the wrong row at every cut. Run it without a split "
+            "latitude axis, or select another option.")
+
+
 def _clamp_pole_pad_rows(x_ext: jnp.ndarray, halo: int,
                          south_is_pole, north_is_pole) -> jnp.ndarray:
     """Overwrite beyond-pole pad rows with the nearest PHYSICAL row.
