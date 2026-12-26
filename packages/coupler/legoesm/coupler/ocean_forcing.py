@@ -1,6 +1,6 @@
 """Sea-ice -> ocean surface-forcing mappers for forced (OMIP) and coupled runs.
 
-Three public entry points:
+Four public entry points:
 
 * ``ice_ocean_forcing_from_ice_response(ice_resp, fracs)`` — the validated
   ICE-ONLY mapper (sign / conservation suite ``tests/unit/test_ice_ocean_two_way.py``)
@@ -13,6 +13,8 @@ Three public entry points:
 * ``omip_sea_ice_surface_forcing(...)`` — the forced-ocean (OMIP) driver step:
   advance a slab sea-ice tile one step and hand the partition to
   ``blend_ice_ocean_forcing``, returning the BLENDED forcing + new ice state.
+* ``add_surface_water_heat(sf, fw, ...)`` — the heat of the rain, snow and
+  evaporation the ocean receives, added to ``q_net`` after the ice blend.
 
 Promoted out of ``coupler/_future/`` (2026-06-30) for the OMIP runner's
 prognostic sea-ice tile — the first forced-ocean use of the F11 ice->ocean
@@ -44,9 +46,10 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from legoesm import constants
 from legoesm.core.coupling_fields import TileResponse
 from legoesm.coupler.tile_fractions import TileFractions
-from legoesm.ocean.freshwater import FreshwaterForcing
+from legoesm.ocean.freshwater import FreshwaterForcing, surface_water_heat_flux
 from legoesm.ocean.state import OceanSurfaceForcing
 
 # --- under-ice shortwave transmittance (Grenfell & Maykut 1977 / NEMO
@@ -427,7 +430,25 @@ def omip_sea_ice_surface_forcing(
     return new_ice, fw, sf
 
 
+def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, *,
+                           precip_total, precip_snow, T_air_K, ocean_sst_K):
+    """Add to ``sf.q_net`` the heat of the rain, snow and evaporation in ``fw``.
+
+    Call once, AFTER any sea-ice blend: ``fw`` then holds the water the ocean really receives,
+    so the heat needs no open-water weight of its own (precipitation is full-cell under ice
+    without a snow reservoir).  For a ``q_net`` made of radiation, sensible and latent heat only;
+    the CORE-II / NEMO bulk (``blk_oce_2``) contains these terms already.  ``precip_total`` and
+    ``precip_snow`` [kg/m2/s] are the atmosphere's, and only set the snow share of ``fw.precip``.
+    """
+    raining = precip_total > 0.0
+    snow = fw.precip * jnp.where(raining, precip_snow / jnp.where(raining, precip_total, 1.0), 0.0)
+    return sf._replace(q_net=sf.q_net + surface_water_heat_flux(
+        fw.precip - snow, snow, fw.evap,
+        ocean_sst_K - constants.T_freeze, T_air_K - constants.T_freeze))
+
+
 __all__ = [
+    "add_surface_water_heat",
     "blend_ice_ocean_forcing",
     "ice_ocean_forcing_from_ice_response",
     "omip_sea_ice_surface_forcing",

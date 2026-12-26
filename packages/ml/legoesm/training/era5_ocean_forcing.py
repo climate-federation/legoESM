@@ -13,7 +13,9 @@ ORAS5 sea-ice climatology, no restoring.  Two modes:
   (``tau_x = -rho Cd |U| u``, opposite to the wind), so tau = -(ewss, nsss).
 
 Both go through ``blend_ice_ocean_forcing`` with a ZERO ice response, i.e. stress, evaporation
-and heat/SW scale with ``1 - A``; precipitation and runoff stay full-cell (vote 3-0).
+and heat/SW scale with ``1 - A``; precipitation and runoff stay full-cell (vote 3-0).  The heat
+of that rain (at the 2 m temperature), snow (with its heat of fusion) and evaporation (at SST) is
+added to q_net last, for exactly the water the ocean receives (user decision 2026-12-26).
 """
 from __future__ import annotations
 
@@ -60,7 +62,8 @@ def _zero_ice_response(like):
 def surface_forcing(mode, a, sst_C, runoff, ice_frac, ocean_mask, *, lat_rad=None,
                     lon_rad=None, day=0.0, ref_year=1993, coupler_cfg=None, cos_zenith=None):
     """One model day's ``(FreshwaterForcing, OceanSurfaceForcing)`` from an ERA5 day."""
-    from legoesm.coupler.ocean_forcing import blend_ice_ocean_forcing, open_water_bulk_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, blend_ice_ocean_forcing, open_water_bulk_forcing)
     from legoesm.ocean.freshwater import FreshwaterForcing
     from legoesm.ocean.state import OceanSurfaceForcing
 
@@ -81,6 +84,9 @@ def surface_forcing(mode, a, sst_C, runoff, ice_frac, ocean_mask, *, lat_rad=Non
                                  tau_x=-g("ewss"), tau_y=-g("nsss"), freshwater=None)
     else:
         raise ValueError(f"unknown forcing mode {mode!r}; expected 'bulk' or 'prescribed'")
-    return blend_ice_ocean_forcing(open_sf=sf, open_fw=fw, ice_resp=_zero_ice_response(sf.q_net),
-                                   ice_concentration=jnp.asarray(ice_frac),
-                                   ocean_mask=ocean_mask, sw_partition="prescaled")
+    fw, sf = blend_ice_ocean_forcing(open_sf=sf, open_fw=fw, ice_resp=_zero_ice_response(sf.q_net),
+                                     ice_concentration=jnp.asarray(ice_frac),
+                                     ocean_mask=ocean_mask, sw_partition="prescaled")
+    return fw, add_surface_water_heat(
+        sf, fw, precip_total=slc.prra + slc.prsn, precip_snow=slc.prsn,
+        T_air_K=slc.tas, ocean_sst_K=sst_C + constants.T_freeze)

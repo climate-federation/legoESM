@@ -35,7 +35,8 @@ def _run(mode, ice=0.0, sst=20.0, **over):
 
 def test_prescribed_signs_and_values():
     fw, sf = _run("prescribed")
-    np.testing.assert_allclose(sf.q_net, 180.0 - 50.0 - 20.0 - 100.0)
+    water = constants.rho_water * constants.c_sw * (3e-8 * (290.0 - constants.T_freeze) - 4e-8 * 20.0)
+    np.testing.assert_allclose(sf.q_net, 180.0 - 50.0 - 20.0 - 100.0 + water)
     np.testing.assert_allclose(sf.tau_x, -0.1)          # coupler convention: stress on the air
     np.testing.assert_allclose(fw.evap, 4e-8 * constants.rho_water)   # positive up
     np.testing.assert_allclose(fw.precip, 3e-8 * constants.rho_water)
@@ -52,10 +53,27 @@ def test_bulk_stress_matches_coupler_sign_and_heat_loss():
 @pytest.mark.parametrize("mode", ["bulk", "prescribed"])
 def test_full_ice_cover_scales_air_sea_fluxes_only(mode):
     fw, sf = _run(mode, ice=1.0)
-    for x in (sf.q_net, sf.tau_x, sf.tau_y, sf.sw_down, fw.evap):
+    for x in (sf.tau_x, sf.tau_y, sf.sw_down, fw.evap):
         np.testing.assert_allclose(x, 0.0, atol=1e-12)
+    np.testing.assert_allclose(          # what is left is the heat of the full-cell rain
+        sf.q_net, fw.precip * constants.c_sw * (290.0 - constants.T_freeze), rtol=1e-12)
     np.testing.assert_allclose(fw.runoff, 1e-5)
     assert (np.asarray(fw.precip) > 0).all()
+
+
+@pytest.mark.parametrize("mode", ["bulk", "prescribed"])
+def test_water_heat_follows_the_water_the_ocean_receives(mode):
+    """Snow and evaporation at 40 % ice: evaporation counts for the open 60 %, snow for the whole
+    cell, each once.  Differences against the same day without snow isolate the snow's heat."""
+    day = dict(ice=0.4, sst=1.0, t2m=268.0, d2m=265.0)
+    fw, sf = _run(mode, tp=3e-8, sf=2e-8, **day)
+    fw0, sf0 = _run(mode, tp=0.0, sf=0.0, **day)
+    rho, air = constants.rho_water, 268.0 - constants.T_freeze
+    np.testing.assert_allclose(sf.q_net - sf0.q_net, rho * (
+        1e-8 * constants.c_sw * air + 2e-8 * (constants.c_pi * air - constants.L_f)), rtol=1e-9)
+    if mode == "prescribed":
+        np.testing.assert_allclose(
+            sf0.q_net, 0.6 * (180.0 - 50.0 - 20.0 - 100.0 - 4e-8 * rho * constants.c_sw * 1.0))
 
 
 def test_unknown_mode_raises():
