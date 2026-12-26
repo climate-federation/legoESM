@@ -618,8 +618,12 @@ def compute_voronoi_to_latlon_weights(
     """Precompute the area-mean weights from Voronoi cells to lat-lon boxes.
 
     A Voronoi cell is the set of points nearest to its centre, so the share of a box
-    that a cell covers is counted on ``m x m`` points of equal area per box, about four
-    per cell diameter (4 <= m <= 40).
+    that a cell covers is the area of the points nearest to it, on ``m x m`` points
+    per box, at least four per distance between the closest neighbours (every cell is
+    seen, whatever the size of the box).  The column adapters of the cube and ICON
+    cores pass centres of quadrilaterals and triangles: there a point close to a shared
+    edge can count for the neighbour (5 % of the area on the C48 cube, 0.7 % on ICON;
+    box means of cell noise are then 5 to 9 % of their rms off).
 
     Parameters
     ----------
@@ -640,27 +644,32 @@ def compute_voronoi_to_latlon_weights(
     n_src = src_xyz.shape[0]
     tree = cKDTree(src_xyz)
 
-    # ponytail: counted shares; exact polygon overlap if output budgets must close.
-    m = int(np.clip(np.ceil(4.0 * (np.pi / n_lat) / np.sqrt(4.0 * np.pi / n_src)), 4, 40))
-    step = (np.arange(m) + 0.5) / m
-    lon = np.deg2rad(lon_cent[:, None] + (step - 0.5) * 360.0 / n_lon)      # (n_lon, m)
-    sin_edge = np.sin(np.deg2rad(np.clip(cell_edges_from_centers(lat_cent), -90.0, 90.0)))
-    keys, counts = [], []
+    # ponytail: sampled shares; exact polygon overlap if output budgets must close.
+    edges = (np.array([-90.0, 90.0]) if n_lat == 1
+             else np.clip(cell_edges_from_centers(lat_cent), -90.0, 90.0))
+    box_size = np.deg2rad(max(360.0 / n_lon, np.diff(edges).max()))
+    m = max(4, int(np.ceil(4.0 * box_size / tree.query(src_xyz, k=2)[0][:, 1].min())))
+    lon = np.deg2rad(lon_cent[:, None]
+                     + ((np.arange(m) + 0.5) / m - 0.5) * 360.0 / n_lon)     # (n_lon, m)
+    keys, shares = [], []
     for j in range(n_lat):
-        lat = np.arcsin(sin_edge[j] + step * (sin_edge[j + 1] - sin_edge[j]))
-        points = latlon_to_xyz(*np.broadcast_arrays(lat, lon[..., None]))   # (n_lon, m, m, 3)
+        sub = np.deg2rad(np.linspace(edges[j], edges[j + 1], m + 1))
+        area = np.diff(np.sin(sub))
+        points = latlon_to_xyz(*np.broadcast_arrays(
+            0.5 * (sub[1:] + sub[:-1]), lon[..., None]))                     # (n_lon, m, m, 3)
         cell = tree.query(points.reshape(n_lon, m * m, 3))[1]
-        key, count = np.unique(
-            (j * n_lon + np.arange(n_lon))[:, None] * n_src + cell, return_counts=True)
+        key, point = np.unique(
+            (j * n_lon + np.arange(n_lon))[:, None] * n_src + cell, return_inverse=True)
         keys.append(key)
-        counts.append(count)
+        shares.append(np.bincount(point.ravel(), weights=np.tile(area, n_lon * m))
+                      / (m * area.sum()))
     box, cell = np.divmod(np.concatenate(keys), n_src)       # sorted by box
     first = np.searchsorted(box, np.arange(n_lat * n_lon))
     column = np.arange(box.size) - first[box]
     idx = np.repeat(cell[first][:, None], column.max() + 1, axis=1)
     w = np.zeros(idx.shape)
     idx[box, column] = cell
-    w[box, column] = np.concatenate(counts) / m**2
+    w[box, column] = np.concatenate(shares)
     return VoronoiToLatLonWeights(
         idx=idx.astype(np.int64), w=w,
         n_lat=n_lat, n_lon=n_lon, lat_cent=lat_cent, lon_cent=lon_cent,

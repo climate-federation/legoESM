@@ -96,6 +96,24 @@ def test_box_means_see_every_cell(mesh):
     assert error(nearest)[0] > 0.3 and error(nearest)[1] > 0.005, error(nearest)
 
 
+@pytest.mark.parametrize("n, n_lon, n_lat", [
+    (20000, 2, 1), (20000, 4, 2), (20000, 72, 36), (500, 72, 36)])
+def test_no_cell_is_lost_on_any_box_size(n, n_lon, n_lat):
+    """Equal-area centres (Fibonacci lattice): from one row of two boxes to boxes smaller
+    than a cell, every cell reaches the output with about its 1/n of the sphere."""
+    k = np.arange(n) + 0.5
+    rows = -90.0 + 180.0 / n_lat * (np.arange(n_lat) + 0.5)
+    w = compute_voronoi_to_latlon_weights(
+        np.arcsin(1.0 - 2.0 * k / n), np.mod(np.pi * (1.0 + 5.0 ** 0.5) * k, 2.0 * np.pi),
+        n_lon=n_lon, n_lat=n_lat, lat_cent=rows)
+    s = np.sin(np.deg2rad(np.linspace(-90.0, 90.0, n_lat + 1)))
+    box = np.repeat(np.diff(s) / (2.0 * n_lon), n_lon)
+    share = n * np.bincount(w.idx.ravel(), weights=(box[:, None] * w.w).ravel(), minlength=n)
+    np.testing.assert_allclose(share.mean(), 1.0, rtol=1e-12)
+    assert share.min() > 0.5 and share.max() < 1.6, (share.min(), share.max())
+    assert share.std() < 0.1, share.std()
+
+
 def test_3d_field(mesh):
     w = compute_voronoi_to_latlon_weights(
         np.asarray(mesh.latCell), np.asarray(mesh.lonCell),
