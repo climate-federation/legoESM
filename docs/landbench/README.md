@@ -34,8 +34,8 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 | Train on | sites in `train`, years 2000-2014 | cells with code 0, years 2000-2014 |
 | Never train on | sites in `test_space`, any year | codes 1 (held out), 2 (buffer) and 3 (beside a held-out tower), any year; 4 is ice, not used |
 
-- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period.
-- Radiation (1 degree) and water storage (3 degrees) come on larger cells that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
+- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage and runoff about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period.
+- Radiation (1 degree), water storage (3 degrees) and runoff (river basins) come on larger areas that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
 - Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets. Photosynthesis and respiration of the towers are allowed: they are split from measured carbon exchange, and the tower store keeps only steps with a measured one.
@@ -76,6 +76,7 @@ Values are means over the day and over the cell, except the surface temperatures
 | `snow_cover` | % | `snow_terra`, `snow_aqua` | covered part of the cell |
 | `swe` | mm | `swe_stations` | snow water equivalent |
 | `water_storage` | mm | `water_storage` | all water on and in the land; any constant offset that keeps it within 100,000 mm of 0 |
+| `runoff` | mm d-1 | `runoff` | all water leaving the cell to rivers, at the surface and below |
 | `sw_up` | W m-2 | `sw_up`, `albedo` | reflected shortwave |
 | `sw_down` | W m-2 | `albedo` | incoming shortwave of the model's forcing; needed with `sw_up` for the albedo, not scored alone |
 | `lw_up` | W m-2 | `lw_up` | emitted and reflected longwave |
@@ -127,6 +128,7 @@ Groups at the towers: energy, carbon, soil. Groups on the grid, with their units
 | water | soil_moisture | `soil_moisture`, `soil_stations` |
 | water | snow | `snow_terra`, `snow_aqua`, `swe_stations` |
 | water | storage | `water_storage` |
+| water | runoff | `runoff` |
 | energy | radiation | `sw_up`, `lw_up`, `net_radiation` |
 | energy | albedo | `albedo` |
 | energy | surface_temperature | `lst_1030`, `lst_1330`, `lst_2230`, `lst_0130` |
@@ -171,6 +173,6 @@ The tower rows need a half-hourly submission. At the evaporation curve, tower an
 - On the grid, soil moisture (satellite and stations) and water storage are compared without their mean, because layers and levels differ. At the towers the mean of soil water counts.
 - Snow and soil stations lie in the United States only, and the snow stations are those within 200 m of the mean height of their cell.
 - Fluorescence starts in 2018, so its climatology is fitted on the other test years; it is never a training target.
-- River runoff is not scored yet.
+- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the only records that flag estimated days. Those days are left out, so cold rivers lack most winter months. `kge` stands beside the skill.
 
 Rules, thresholds and the votes behind them are in the docstrings of the two scorers and of the builders in `scripts/data/landbench`.

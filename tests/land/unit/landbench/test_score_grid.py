@@ -14,6 +14,7 @@ import zarr
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/validate/landbench"))
 import score_grid as sg  # noqa: E402
 
+REAL_TARGETS = sg.TARGETS  # the test world changes one of them
 DAYS = pd.date_range("2012-12-31", "2016-12-31")
 TEST = pd.date_range("2015-01-01", "2016-12-31")
 
@@ -35,7 +36,7 @@ LAND = np.where(np.arange(len(CELL)) % 7 == 3, 0.95, 1.0)  # a little water in e
 # mean, annual amplitude, day-to-day scatter of the true daily fields
 FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.2, 0.05), "sif": (0.5, 0.3, 0.1),
           "sw_up": (60, 20, 6), "sw_down": (250, 0, 0), "lw_up": (380, 60, 10), "net_radiation": (80, 50, 10),
-          "water_storage": (3000, 100, 40), "swe": (400, 150, 40), "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
+          "water_storage": (3000, 100, 40), "runoff": (3, 1, 0.5), "swe": (400, 150, 40), "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
 
 
 def truth(v):
@@ -89,6 +90,7 @@ def world(tmp_path_factory):
     mp.setattr(sg, "DOCS", d / "docs")
     mp.setattr(sg, "pool", lambda: ThreadPoolExecutor(1))
     mp.setattr(sg.gs, "climate", lambda lat, lon: KOP)
+    mp.setattr(sg, "TARGETS", {**sg.TARGETS, "runoff": sg.TARGETS["runoff"]._replace(min_n=20)})  # two years of months here, not six
     sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.listed.cache_clear()
     (d / "docs").mkdir()
     (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016], "late_test_years": [2013, 2014]}))
@@ -138,6 +140,17 @@ def world(tmp_path_factory):
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
                coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
         d / "targets/water_storage_grace.zarr", consolidated=False)
+    # rivers: the same areas as basins; no value on three days of March and nine of June
+    month, daily = day.to_period("M"), ((t["runoff"][1:][:, part] * cos * LAND[part]).sum(2) / (cos * LAND[part]).sum(1))
+    valid = ~((day.month == 3) & (day.day < 4) | (day.month == 6) & (day.day < 10))[:, None] & np.ones((1, len(part)), bool)
+    q = pd.DataFrame(np.where(valid, daily, np.nan)).groupby(month).mean()
+    q[q.index.month == 6] = np.nan
+    start = q.index.to_timestamp()
+    xr.Dataset({"runoff": (("time", "cell"), q.values.astype("f4")), "valid": (("day", "cell"), (valid & (day.month != 6)[:, None]).astype("u1")), "land_cell": (("cell", "part"), CELL[part]),
+                "weight": (("cell", "part"), cos * LAND[part] / cos.sum(1, keepdims=True)), "area": ("cell", 770 * cos.sum(1)), "lat": ("cell", LAT[part].mean(1)), "lon": ("cell", LON[part].mean(1)),
+                "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
+               coords={"time": start + pd.Timedelta(days=14), "day": day, "cell_index": ("cell", np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
+        d / "targets/runoff_rivers.zarr", consolidated=False)
     # stations: two in the first cell of every patch, one in the next
     at = np.concatenate([i[[0, 0, 1]] for i in WHERE])
     for name, v, x in (("swe_snotel", "swe", t["swe"]), ("soil_moisture_stations", "sm", t["soil_moisture"] + 0.07)):
@@ -183,8 +196,8 @@ def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_
     assert np.allclose(head.loc[["lst_1330", "lst_0130"]], 0, atol=1e-9) and (head.loc["soil_moisture"] > 0.97).all()
     assert s["soil_moisture", "both", "bias"] == pytest.approx(0.1, abs=1e-3) and s["snow_terra", "both", "bias"] == pytest.approx(10, abs=0.1)
     assert s["snow_terra", "both", "rmse"] == pytest.approx(10, abs=0.1)
-    # absent variables count as 0: one of three units of water, a quarter-weighted unit of energy
-    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx(((head.loc["soil_moisture", "both"] + head.loc["soil_stations", "both"]) / 2 + 2 / 3 * head.loc["snow_aqua", "both"]) / 3, abs=1e-6)
+    # absent variables count as 0: one of four units of water, a quarter-weighted unit of energy
+    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx(((head.loc["soil_moisture", "both"] + head.loc["soil_stations", "both"]) / 2 + 2 / 3 * head.loc["snow_aqua", "both"]) / 4, abs=1e-6)
     assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
 
 
@@ -369,6 +382,40 @@ def test_one_degree_cells(world, monkeypatch):
     assert np.allclose(o["area"] / np.cos(np.deg2rad(o["lat"])), [0.88, 0.71, 0.99, 0.99, 0.12], atol=0.02)
     v = np.where(c["land"] == 0.5, 1.0, 0.0)
     assert (v[o["idx"][1]] * o["w"][1]).sum() == pytest.approx(9 * 0.5 / (9 * 0.5 + 7), abs=0.01)  # weighted by land, not by cells
+
+
+def test_runoff(world, tmp_path):
+    d, t, clim = world
+    x = last(t["runoff"])
+    bad = (TEST.month == 3) & (TEST.day < 4) | (TEST.month == 6)
+    r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": np.where(bad[:, None], 1000.0, x)}), clim))  # a flood on days without a measurement
+    use = np.isin(r["code"], (0, 1))
+    assert use.sum() == 16 and (r["n"][use] == 22).all() and np.nanmax(r["rmse"][use]) < 1e-5 and np.allclose(r["kge"][use], 1, atol=1e-4)
+    assert (r["kge_clim"][use] < 0.99).all() and np.isfinite(r["kge_clim"][use]).all()
+    level = sg.score_target(("runoff", submit(tmp_path / "level.zarr", {"runoff": x + 1}), clim))
+    assert np.allclose(level["rmse"][use], 1, atol=1e-4) and np.allclose(level["bias"][use], 1, atol=1e-4)  # the mean counts
+    s = sg.summary({"runoff": level}).set_index(["score", "group"])
+    assert s.loc[("kge", "both"), "50%"] < 1 and ("kge_clim", "new_time") in s.index
+    monthly = sg.Obs("runoff")
+    assert (monthly.last - monthly.first).days.max() == 30 and np.isnan(monthly.read(5, 0)).all()  # June
+
+
+def test_runoff_target():
+    t = REAL_TARGETS["runoff"]
+    assert (t.min_n, t.floor, t.demean) == (36, 0.05, False) and sg.HEADLINE["water"]["runoff"] == ("runoff",)
+
+
+def test_kge():
+    y = np.array([[1.0, 2, 3, 4, np.nan]]).T @ np.ones((1, 4))
+    x = np.stack([y[:, 0], 2 * np.nan_to_num(y[:, 0], nan=99), 5 - y[:, 0], np.full(5, 2.0)], 1)
+    k = sg.kge(y, x)
+    assert k[:3] == pytest.approx([1, 1 - 2 ** 0.5, -1]) and np.isnan(k[3])  # doubled: spread and mean off by one each; mirrored: r = -1
+
+
+def test_basins_of_a_box_weigh_at_most_its_land():
+    c = {"w": np.ones((4, 2)), "area": np.array([60.0, 60, 60, 10]), "box": np.array([0, 0, 0, 1]), "box_area": np.array([90.0, 90, 90, 50])}
+    assert sg.weights(c, np.array([True, True, False, True])).tolist() == pytest.approx([45, 45, 45, 10])
+    assert sg.weights(c, np.array([True, False, False, True]))[0] == 60
 
 
 def test_water_storage(world, tmp_path):
@@ -635,11 +682,11 @@ def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
 
 
 def test_headline_weights():
-    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(17)))
+    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(18)))
     rows = [(g, k, "skill", 5, 0, x * f, 0) for k, x in v.items() for g, f in (("new_time", 1), ("both", 3))]
     h = sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"]))["new_time"]
     snow, rad, lst = (v["snow_terra"] + v["snow_aqua"] + v["swe_stations"]) / 3, (v["sw_up"] + v["lw_up"] + v["net_radiation"]) / 3, sum(v[k] for k in v if k.startswith("lst")) / 4
-    water, energy, veg = ((v["soil_moisture"] + v["soil_stations"]) / 2 + snow + v["water_storage"]) / 3, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
+    water, energy, veg = ((v["soil_moisture"] + v["soil_stations"]) / 2 + snow + v["water_storage"] + v["runoff"]) / 4, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
     assert np.allclose(h[["water", "energy", "vegetation", "all"]], [water, energy, veg, (water + energy + veg) / 3])
     assert sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])).loc["all", "overall"] == pytest.approx(2 * h["all"])
 
