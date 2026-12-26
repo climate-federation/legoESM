@@ -59,8 +59,14 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
 
 @pytest.mark.parametrize("deck", ["_cam6_control", "_cam6_faithful"])
 def test_cam6_decks_add_no_validation_error_to_production(deck):
-    prod = _errors(_launched(_AMIP / "amip_production.yaml"))
-    new = [e for e in _errors(_launched(_AMIP / f"amip_production{deck}.yaml")) if e not in prod]
+    known = _errors(_launched(_AMIP / "amip_production.yaml"))
+    cfg = _launched(_AMIP / f"amip_production{deck}.yaml")
+    tofd = _launched(_AMIP / "amip_tofd_beljaars.yaml")     # the deck that introduced the file
+    assert pathlib.Path(cfg.tofd_sgh30_path).name == pathlib.Path(tofd.tofd_sgh30_path).name != ""
+    assert cfg.tofd_sgh30_sha256 == tofd.tofd_sgh30_sha256
+    if not pathlib.Path(cfg.tofd_sgh30_path).is_file():     # the deck's file exists on its cluster only
+        known += ["Invalid ExperimentConfig:", "  tofd_beljaars requires an existing tofd_sgh30_path"]
+    new = [e for e in _errors(cfg) if e not in known]
     assert not new, new
 
 
