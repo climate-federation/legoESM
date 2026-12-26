@@ -37,7 +37,7 @@ def _frozen_condensate(state, condensate=("q_i", "q_s", "q_g")):
     The phase-completeness input for the energy tracker (#1354/#1515): the
     conserved column energy carries −L_f·q_frozen.  Sums whatever frozen
     species the active microphysics carries (Morrison: q_i/q_s/q_g; warm-rain:
-    none → None → vapor-only moist static energy, byte-identical legacy).
+    none → None → vapor-only energy).
     """
     tr = getattr(state, "tracers", None)
     if not tr:
@@ -678,13 +678,12 @@ class DiagnosticCollector:
                     f"the native {n_lat_native} x {n_lon_native} {grid_type} "
                     "grid", "bilinear interpolation (periodic in longitude)")
         elif grid_type in ("mpas", "voronoi") and grid is not None:
-            # SCVT/Voronoi unstructured cells → regular lat-lon via IDW
-            # k-nearest weights (the AMIP forcing path does the inverse,
-            # lat-lon→cells, with the same KD-tree idea).  ``latCell`` /
-            # ``lonCell`` are in radians.
+            # SCVT/Voronoi unstructured cells → means over the regular lat-lon
+            # boxes.  ``latCell`` / ``lonCell`` are in radians.
             from legoesm.grids.regridding import (
                 compute_voronoi_to_latlon_weights,
             )
+            from legoesm.io.cmor_output import LAT_SAMPLING_BOX_MEAN
             self._voronoi_regrid_weights = compute_voronoi_to_latlon_weights(
                 np.asarray(grid.latCell), np.asarray(grid.lonCell),
                 n_lon=self._cmip_nlon, n_lat=self._cmip_nlat,
@@ -692,11 +691,11 @@ class DiagnosticCollector:
             )
             if self.cf_writer is not None:
                 self.cf_writer.require_centre_sampling_on_append = True
-            _k = int(self._voronoi_regrid_weights.idx.shape[1])
+                self.cf_writer.lat_sampling = LAT_SAMPLING_BOX_MEAN
             self._set_cmip_regridded_grid(
                 f"the MPAS Voronoi (SCVT) mesh of "
                 f"{np.asarray(grid.latCell).size} cells",
-                f"inverse-distance weighting of the {_k} nearest cell centres")
+                "area-weighted means of the overlapping cells")
 
     def _set_cmip_regridded_grid(self, source: str, method: str) -> None:
         """Stamp CMIP6 ``grid_label="gr"`` and a ``grid`` description on the
@@ -1080,7 +1079,8 @@ class DiagnosticCollector:
         return self._cloud_config._replace(clubb_cf_override_p_min_pa=0.0)
 
     def _cam6_cloud_kwargs(self, cloud_fraction, conv_mass_flux_up,
-                           conv_icwmr, lat_deg, p_s, ncol, nlev):
+                           conv_icwmr, lat_deg, p_s, ncol, nlev,
+                           mf_cloudfrac=None, mf_qc=None):
         """Extra ``compute_cloud_properties`` kwargs for cloud_scheme
         'cam6_clubb': the CLUBB cloud fraction + deep-convection carries, lat
         [rad] and interface pressures.  For any other scheme: the advected
@@ -1124,10 +1124,14 @@ class DiagnosticCollector:
                 jnp.asarray(conv_mass_flux_up), (ncol, nlev + 1)),
             conv_icwmr=jnp.reshape(jnp.asarray(conv_icwmr), (ncol, nlev)),
             clubb_config=self._clubb_config,
+            **{k: jnp.reshape(jnp.asarray(v), (ncol, nlev)) for k, v in (
+                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc))
+               if v is not None},
         )
 
     def _clt_percent(self, T, p_s, q_v, q_c, q_i=None, *, cloud_fraction=None,
-                     conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None):
+                     conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None,
+                     mf_cloudfrac=None, mf_qc=None):
         """Total cloud cover [%] under MAXIMUM-RANDOM overlap, or ``None``.
 
         SHARED by the cube/lat-lon :meth:`collect` path and the lean MPAS
@@ -1186,7 +1190,7 @@ class DiagnosticCollector:
             q_ice=q_ice_col,
             **self._cam6_cloud_kwargs(
                 cloud_fraction, conv_mass_flux_up, conv_icwmr, lat_deg,
-                p_s, ncol, nlev),
+                p_s, ncol, nlev, mf_cloudfrac, mf_qc),
         )
         return np.asarray(
             jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
@@ -1380,12 +1384,11 @@ class DiagnosticCollector:
         self.energy_tracker.update(
             state.T.data, q_v, state.u.data, state.v.data,
             state.phis.data, state.p_s.data,
-            self.dsigma, self.sigma_full,
+            self.dsigma,
             sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
             elapsed_seconds=elapsed_s,
             area_weights=_aw,
             dp=self._dp(state.p_s.data),
-            p_full=self._p_full(state.p_s.data),
             q_frozen=_frozen_condensate(state, self.condensate_mass),
         )
 
@@ -1847,12 +1850,11 @@ class DiagnosticCollector:
             self.energy_tracker.update(
                 state.T.data, q_v, state.u.data, _v_data,
                 state.phis.data, state.p_s.data,
-                self.dsigma, self.sigma_full,
+                self.dsigma,
                 sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
                 elapsed_seconds=elapsed_day * 86400.0,
                 area_weights=_aw,
                 dp=self._dp(state.p_s.data),
-                p_full=self._p_full(state.p_s.data),
                 q_frozen=_frozen_condensate(state, self.condensate_mass),
             )
 
@@ -1890,6 +1892,8 @@ class DiagnosticCollector:
         cloud_fraction=None,
         conv_mass_flux_up=None,
         conv_icwmr=None,
+        mf_cloudfrac=None,
+        mf_qc=None,
         q_v=None,
         q_c=None,
         q_i=None,
@@ -2054,7 +2058,11 @@ class DiagnosticCollector:
               sub-grid in-cloud condensate floor (the diagnostic-fraction
               schemes sundqvist / xu_randall; ``resolved`` has no floor),
               plus the *q_s* column when the collector's
-              ``snow_in_radiation`` is set; graupel is never included.  Reported in mass units,
+              ``snow_in_radiation`` is set; graupel is never included.
+              Under ``cam6_conv_water_in_rad`` the water inside deep
+              convective clouds (CLUBB-MF's plumes included) is counted as the
+              radiation counts it (CMIP6: "both large-scale and convective
+              cloud").  Reported in mass units,
               so the cloud-optics sub-grid inhomogeneity and partial-coverage
               thinning factors (radiative-transfer corrections, not mass) are
               pinned off.
@@ -2333,7 +2341,8 @@ class DiagnosticCollector:
                     T_np, p_s_np, q_v_np, q_c_np, q_i_np,
                     cloud_fraction=cloud_fraction,
                     conv_mass_flux_up=conv_mass_flux_up,
-                    conv_icwmr=conv_icwmr, lat_deg=lat_deg)
+                    conv_icwmr=conv_icwmr, lat_deg=lat_deg,
+                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc)
                 if clt_field is not None:
                     r = self._regrid_to_latlon_2d(clt_field)
                     if r is not None:
@@ -2397,7 +2406,8 @@ class DiagnosticCollector:
                     q_ice=None if q_i_np is None else jnp.asarray(q_i_np),
                     **self._cam6_cloud_kwargs(
                         cloud_fraction, conv_mass_flux_up, conv_icwmr,
-                        lat_deg, p_s_np, *np.shape(T_np)[-2:]),
+                        lat_deg, p_s_np, *np.shape(T_np)[-2:],
+                        mf_cloudfrac, mf_qc),
                 )
                 self._cloud_paths_radiative = True
                 # Per-layer grid-mean paths [kg/m2] -> column path.
@@ -2853,8 +2863,7 @@ class DiagnosticCollector:
         if not merged:
             return
         if getattr(self.cf_writer, "require_centre_sampling_on_append", False):
-            from legoesm.io.cmor_output import LAT_SAMPLING_CENTRES
-            merged[_SIDECAR_SAMPLING_KEY] = np.array(LAT_SAMPLING_CENTRES)
+            merged[_SIDECAR_SAMPLING_KEY] = np.array(self.cf_writer.lat_sampling)
         path = Path(path)
         tmp_path = path.parent / (path.name + ".tmp")
         try:
@@ -2885,15 +2894,14 @@ class DiagnosticCollector:
         with np.load(str(path), allow_pickle=False) as npz:
             stamp = (str(npz[_SIDECAR_SAMPLING_KEY])
                      if _SIDECAR_SAMPLING_KEY in npz.files else None)
-            from legoesm.io.cmor_output import (
-                LAT_SAMPLING_CENTRES, LatSamplingMismatchError)
-            if (stamp != LAT_SAMPLING_CENTRES and getattr(
-                    self.cf_writer, "require_centre_sampling_on_append", False)):
+            from legoesm.io.cmor_output import LatSamplingMismatchError
+            if (getattr(self.cf_writer, "require_centre_sampling_on_append", False)
+                    and stamp != self.cf_writer.lat_sampling):
                 raise LatSamplingMismatchError(
-                    f"{path}: CMOR accumulators written before lat-lon output "
-                    "was sampled at its labelled cell centres (rows were "
-                    "pole-to-pole). Resuming would mix both grids in the open "
-                    "month. Resume with the code that wrote it, or delete the "
+                    f"{path}: CMOR accumulators with lat-lon sampling "
+                    f"{stamp or 'pole-to-pole'!r}, this code writes "
+                    f"{self.cf_writer.lat_sampling!r}. Resuming would mix both in the "
+                    "open month. Resume with the code that wrote it, or delete the "
                     "sidecar to drop the partial month.")
             for full_key in npz.files:
                 for prefix in namespaced:
@@ -3165,6 +3173,15 @@ class DiagnosticCollector:
                 if self.snow_in_radiation else
                 "Precipitating snow/graupel are excluded: this run's "
                 "radiation does not read them (CMIP6 definition).")
+            _conv_note = (
+                "Includes the water inside deep convective clouds, as this "
+                "run's radiation does (CAM6 conv_water_4rad).  "
+                if getattr(self._cloud_config, "cam6_conv_water_in_rad", 0) else
+                "It is also NOT necessarily what the radiation solved with: "
+                "this diagnostic is stratiform-only and gets no CLUBB "
+                "cloud-fraction override, so a run using the convective cloud "
+                "add-on or a CLUBB cloud fraction in radiation will see those "
+                "in rsut/rsutcs but not here.  ")
             _cloud_notes = {
                 "clwvi": ("DIAGNOSTIC condensed-water path: column integral "
                           "of the grid-mean liquid+ice condensate from the "
@@ -3174,13 +3191,8 @@ class DiagnosticCollector:
                           "xu_randall; cloud_scheme='resolved' has no floor "
                           "and reports the explicit condensate).  So it is "
                           "NOT the prognostic condensed water mass -- the "
-                          "floor is not carried by the water budget.  It is "
-                          "also NOT necessarily what the radiation solved "
-                          "with: this diagnostic is stratiform-only and gets "
-                          "no CLUBB cloud-fraction override, so a run using "
-                          "the convective cloud add-on or a CLUBB cloud "
-                          "fraction in radiation will see those in "
-                          "rsut/rsutcs but not here.  " + _snow_note +
+                          "floor is not carried by the water budget.  "
+                          + _conv_note + _snow_note +
                           "  A condensate loading "
                           "in kg m-2, not an optical path -- the cloud-optics "
                           "sub-grid inhomogeneity and partial-coverage "

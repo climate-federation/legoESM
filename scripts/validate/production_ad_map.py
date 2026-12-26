@@ -617,6 +617,20 @@ def install_spies(record):
         setattr(comb, name, factory)
 
 
+def hold_cloud_sample():
+    """Draw the radiation's cloud subcolumns from one fixed seed per column.
+
+    The model seeds them with the digits of the bottom pressure and stops that
+    gradient, because the draw is a sampling device.  A finite difference of a
+    step moves the pressure, so it also sees a new draw: 17 % of the temperature
+    response of one coupled step at res 2, against 4e-6 with the draw held
+    (#2679).  The state then differs from a production run by the other draw."""
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    golden = 0.5 * (5.0 ** 0.5 - 1.0)
+    subcolumns.cam_seed_shift = lambda p_full: jnp.mod(
+        golden * jnp.arange(1, p_full.shape[0] + 1, dtype=p_full.dtype), 1.0)
+
+
 def _git_sha():
     """Short HEAD SHA for the receipt header ('unknown' outside a checkout or
     without git on PATH -- sbatch nodes)."""
@@ -1042,6 +1056,11 @@ def build_parser():
                          "spies record (norad = the cadence's no-radiation step)")
     ap.add_argument("--rad-fp64", action="store_true",
                     help="RRTMGP solve in fp64 (diagnostic: FD vs fp32 roundoff)")
+    ap.add_argument("--hold-cloud-sample", default=True,
+                    action=argparse.BooleanOptionalAction,
+                    help="fixed seed per column for the radiation's cloud "
+                         "subcolumns, in AD and FD alike; off = the model's "
+                         "draw, which a finite difference redraws (#2679)")
     ap.add_argument("--per-knob", action="store_true",
                     help="params stage: AD vs FD per knob instead of one direction")
     ap.add_argument("--only", default="",
@@ -1116,12 +1135,15 @@ def main(argv=None):
     print(f"stage={a.stage} res={a.resolution} n_steps={a.n_steps} "
           f"x64={jax.config.jax_enable_x64} backend={jax.default_backend()} "
           f"schedule={a.schedule} checkpoints={a.checkpoints} "
-          f"storage={a.storage} sha={_git_sha()}", flush=True)
+          f"storage={a.storage} hold_cloud_sample={a.hold_cloud_sample} "
+          f"sha={_git_sha()}", flush=True)
     print(f"CODE {code_provenance()}", flush=True)
     if a.stash_modules and a.stage != "physics":
         raise SystemExit("--stash-modules applies to --stage physics only")
     if a.stash_grads and a.stage != "step":
         raise SystemExit("--stash-grads applies to --stage step only")
+    if a.hold_cloud_sample:
+        hold_cloud_sample()
     rec = {}
     failed = []   # --check-windows verdict rows that did not PASS
     if a.stage == "eqns":
@@ -1137,6 +1159,11 @@ def main(argv=None):
         rest = rest + ["--no-physics-module-checkpoint"]
     t0 = time.time()
     drv = build_driver(rest, a.resolution, a.n_steps)
+    if a.hold_cloud_sample and drv.config.rrtmgp_column_chunk_size > 0:
+        raise SystemExit("--hold-cloud-sample numbers the columns the radiation "
+                         "sees, so with --radiation-column-chunk every block "
+                         "would repeat the same seeds; drop the chunking or "
+                         "pass --no-hold-cloud-sample")
     exp = drv.export_mpas_step()
     print(f"built+exported in {time.time() - t0:.1f} s; ncol="
           f"{exp['state'].T.data.shape}, physics every "

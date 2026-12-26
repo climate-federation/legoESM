@@ -63,7 +63,7 @@ def _spatially_varying_forcing(ncol, seed):
 
 def _scatter_forcing(forcing, layout, n):
     return AtmToSurface(**{
-        k: _scatter_flat_columns(jnp.asarray(v), layout, n)
+        k: None if v is None else _scatter_flat_columns(jnp.asarray(v), layout, n)
         for k, v in forcing._asdict().items()
     })
 
@@ -74,9 +74,14 @@ def _rank():
 
 
 def _advance(state, forcing, config, n_steps):
+    # Compiled as in the driver; run eagerly, the step compiles so many small
+    # programs that LLVM aborts.
+    @jax.jit
+    def step(s):
+        return step_multilayer_land(s, forcing, config, U_min=1.0, dt=600.0)[0]
+
     for _ in range(n_steps):
-        state, _resp, _ = step_multilayer_land(
-            state, forcing, config, U_min=1.0, dt=600.0)
+        state = step(state)
     return state
 
 

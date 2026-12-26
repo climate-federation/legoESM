@@ -4540,6 +4540,10 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         ice_lw_cap_width=float(getattr(config, 'rrtmgp_ice_lw_cap_width', 0.25)),
         liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
         cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
+        held_heating_mass_rescale=bool(getattr(
+            config, 'rad_held_heating_mass_rescale', False)),
+        ghg_profile=getattr(config, 'rrtmgp_ghg_profile', 'uniform'),
+        ghg_trcmix_width=getattr(config, 'rrtmgp_ghg_trcmix_width', 0.01),
         **lane_fields,
     )
 
@@ -4678,6 +4682,14 @@ def _build_rrtmgp_radiation_fn(config):
             cloud_rho_ice=cloud_rho_ice,
             cloud_fraction=cloud_fraction,
         )
+        if (ghg_vmr_override is not None
+                and rrtmg_config.ghg_profile == "cam_trcmix"):
+            from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (
+                apply_cam_trcmix,
+            )
+            _rad_kwargs["ghg_vmr_override"] = apply_cam_trcmix(
+                ghg_vmr_override, lat_col, p_full_col,
+                rrtmg_config.ghg_trcmix_width)
         if o3_top_vmr_col is not None:  # overhead-layer ozone
             _rad_kwargs["o3_top_vmr"] = o3_top_vmr_col
         if open_ocean_frac_col is not None:
@@ -4898,10 +4910,11 @@ def _zm_overrides(config):
     """ZM leaf overrides from the flat zm_* scalars; refuses them when the run
     does not select zhang_mcfarlane (they would be silently inert)."""
     from legoesm.driver.config import (
-        ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
+        ZM_CHOICE_FIELDS, ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
     )
 
-    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS}
+    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
+             **ZM_CHOICE_FIELDS}
     given = [f for f in table if getattr(config, f, None) is not None]
     if given and config.convection != "zhang_mcfarlane":
         raise ValueError(
@@ -4934,6 +4947,13 @@ def _zm_overrides(config):
             v = getattr(config, f)
             validate_trigger_width(v)
             out[ZM_TRIGGER_FIELDS[f]] = float(v)
+        if f in ZM_CHOICE_FIELDS:
+            from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+                parcel_heat_capacities,
+            )
+            v = getattr(config, f)
+            parcel_heat_capacities(v)
+            out[ZM_CHOICE_FIELDS[f]] = v
     return out
 
 
@@ -5363,6 +5383,14 @@ def thread_morrison_scalars(config, scheme, micro_config):
          getattr(config, "morrison_cirrus_T_width_K", None)),
         ("morrison_cirrus_rel_width", "cirrus_rel_width",
          getattr(config, "morrison_cirrus_rel_width", None)),
+        ("morrison_hetfrz_T_width_K", "hetfrz_T_width_K",
+         getattr(config, "morrison_hetfrz_T_width_K", None)),
+        ("morrison_hetfrz_rel_width", "hetfrz_rel_width",
+         getattr(config, "morrison_hetfrz_rel_width", None)),
+        ("morrison_melt_sharpness", "melt_sharpness",
+         getattr(config, "morrison_melt_sharpness", None)),
+        ("morrison_ice_nuc_radius", "ice_nuc_radius",
+         getattr(config, "morrison_ice_nuc_radius", None)),
         ("morrison_boutle_fsd_factor", "boutle_fsd_factor",
          getattr(config, "morrison_boutle_fsd_factor", None)),
         ("morrison_boutle_overcast_ramp_width", "boutle_overcast_ramp_width",
@@ -5403,13 +5431,16 @@ def thread_morrison_scalars(config, scheme, micro_config):
                             "morrison_specified_nc_droplet_sedimentation"])
     _acc_ice = getattr(config, "morrison_mg2_snow_accretes_ice",
                        _ExpCfg._field_defaults["morrison_mg2_snow_accretes_ice"])
+    _acc_rain = getattr(config, "morrison_mg2_snow_accretes_rain",
+                        _ExpCfg._field_defaults["morrison_mg2_snow_accretes_rain"])
     for _nm, _v in (("morrison_sed_cfl_substeps", _sed_sub),
                     ("morrison_sed_cfl_substeps_strict", _sed_strict),
                     ("morrison_do_graupel", _graupel),
                     ("morrison_warm_rain_incloud", _incloud),
                     ("morrison_prognostic_droplet_number", _prog_nc),
                     ("morrison_specified_nc_droplet_sedimentation", _sed_spec),
-                    ("morrison_mg2_snow_accretes_ice", _acc_ice)):
+                    ("morrison_mg2_snow_accretes_ice", _acc_ice),
+                    ("morrison_mg2_snow_accretes_rain", _acc_rain)):
         if not isinstance(_v, bool):
             raise TypeError(f"{_nm} must be a bool, got {_v!r}")
     if not isinstance(_sed_max, int) or isinstance(_sed_max, bool) or _sed_max < 1:
@@ -5438,6 +5469,16 @@ def thread_morrison_scalars(config, scheme, micro_config):
         "morrison_specified_nc_droplet_sedimentation"] else _sed_spec)
     _acc_ice = (None if _acc_ice is _ExpCfg._field_defaults[
         "morrison_mg2_snow_accretes_ice"] else _acc_ice)
+    _acc_rain = (None if _acc_rain is _ExpCfg._field_defaults[
+        "morrison_mg2_snow_accretes_rain"] else _acc_rain)
+    _standin = getattr(config, "morrison_cirrus_mixed_phase_standin",
+                       _ExpCfg._field_defaults["morrison_cirrus_mixed_phase_standin"])
+    _standin = (None if _standin == _ExpCfg._field_defaults[
+        "morrison_cirrus_mixed_phase_standin"] else _standin)
+    _ni_cap = getattr(config, "morrison_cirrus_number_cap",
+                      _ExpCfg._field_defaults["morrison_cirrus_number_cap"])
+    _ni_cap = (None if _ni_cap == _ExpCfg._field_defaults[
+        "morrison_cirrus_number_cap"] else _ni_cap)
     _cirrus = getattr(config, "morrison_cirrus_nucleation",
                       _ExpCfg._field_defaults["morrison_cirrus_nucleation"])
     _cirrus = (None if _cirrus == _ExpCfg._field_defaults["morrison_cirrus_nucleation"]
@@ -5450,7 +5491,8 @@ def thread_morrison_scalars(config, scheme, micro_config):
             and _sed_strict is None and _sed_max is None and _graupel is None
             and _wrs is None and _incloud is None and _prog_nc is None
             and _sed_spec is None and _cirrus is None and _relvar is None
-            and _acc_ice is None):
+            and _acc_ice is None and _acc_rain is None and _standin is None
+            and _ni_cap is None):
         return micro_config
     from legoesm.atmosphere.physics.microphysics.config import (
         apply_microphysics_experiment_flags,
@@ -5466,6 +5508,9 @@ def thread_morrison_scalars(config, scheme, micro_config):
         morrison_specified_nc_droplet_sedimentation=_sed_spec,
         morrison_cirrus_nucleation=_cirrus,
         morrison_relvar_scheme=_relvar,
+        morrison_mg2_snow_accretes_rain=_acc_rain,
+        morrison_cirrus_mixed_phase_standin=_standin,
+        morrison_cirrus_number_cap=_ni_cap,
         morrison_mg2_snow_accretes_ice=_acc_ice)
 
 
@@ -5708,10 +5753,12 @@ def apply_surface_flux_config(tc, config):
             "ocean from land (the MPAS bridge's ocean fraction, or the tiled "
             "mosaic surface); this run has neither. Grid is "
             f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
+    _dew = bool(getattr(config, "cam_dew_limiter", False))
+    _dew_w = float(getattr(config, "cam_dew_limiter_rel_width", 0.01))
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw and sitl is None):
+            and not qsal and not lyw and sitl is None and not _dew):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5744,6 +5791,10 @@ def apply_surface_flux_config(tc, config):
     tc = materialize_sub_config(tc)
     sub = getattr(tc, tc.scheme, None)  # e.g. tc.louis; "none" => None, safe
     if sub is None or getattr(sub, "surface", None) is None:
+        if _dew:
+            raise ValueError(
+                f"cam_dew_limiter needs a turbulence scheme with a surface "
+                f"layer; {tc.scheme!r} has none, so the limiter would not run.")
         return tc
     surf = sub.surface
     if sbs != "constant":
@@ -5777,6 +5828,8 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(unstable_scheme=sus)
     if lyw:
         surf = surf._replace(**lyw)
+    if _dew:
+        surf = surf._replace(cam_dew_limiter=True, cam_dew_limiter_rel_width=_dew_w)
     if sitl is not None:
         # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
         # said nothing, so a turbulence override's own value stands; any
@@ -5856,6 +5909,46 @@ def turbulence_config_for(config):
             )
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(prognostic=True))
+        # CAM6's liquid saturation curve in CLUBB (cam_saturation_curves):
+        # same threading and refusal.  None => CLUBBConfig's own formula.
+        _sc = getattr(config, "cam_saturation_curves", None)
+        if _sc is not None:
+            from legoesm.driver.config import CAM_SATURATION_CURVES
+            if _sc not in CAM_SATURATION_CURVES:
+                raise ValueError(
+                    "cam_saturation_curves must be one of "
+                    f"{tuple(CAM_SATURATION_CURVES)}; got {_sc!r}")
+            if tc.scheme != "clubb":
+                raise ValueError(
+                    "cam_saturation_curves selects CLUBB's liquid saturation "
+                    f"curve; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(
+                saturation_formula=CAM_SATURATION_CURVES[_sc]))
+        # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
+        # same threading and refusal.  None => CLUBBConfig's own value.
+        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        _hc_given = [f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None]
+        _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
+        if _hc:
+            for f in _hc_given:
+                leaf, legal = CLUBB_HOST_CHOICES[f]
+                if _hc[leaf] not in legal:
+                    raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
+            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
+                    or not getattr(config, "clubb_liquid_partition", False)):
+                raise ValueError(
+                    f"{_hc_given} are read only by prognostic CLUBB with the "
+                    f"liquid partition; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(**_hc))
         # CLUBB's two-sided cloud-liquid exchange with the host (CAM
         # clubb_intr.F90).  Same threading and the same refusal as the flag
         # above, plus a prognostic requirement: the liquid the closure writes
@@ -6066,6 +6159,18 @@ def turbulence_config_for(config):
                 f"and does not select it (override scheme={tc.scheme!r}, "
                 f"clubb_mf={getattr(tc, 'clubb_mf', None)!r}). Set "
                 "TurbulenceConfig(clubb_mf=True) on the override.")
+    if getattr(config, "cam_saturation_curves", None) is not None:
+        raise ValueError(
+            "cam_saturation_curves is set but an explicit turbulence_override "
+            "is in force; the override is authoritative, so set "
+            "CLUBBConfig(saturation_formula=...) on it instead.")
+    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    _hc_set = sorted(f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None)
+    if _hc_set:
+        raise ValueError(
+            f"{_hc_set} are set but an explicit turbulence_override is in "
+            "force; set them in the override's CLUBBConfig instead.")
     if getattr(config, "clubb_q_flux_scale", None) is not None:
         # Same reason as the prognostic refusal above, and the same rule as
         # validate_strict: the override is authoritative, so the
@@ -6176,7 +6281,7 @@ def gwd_config_for(config):
     is applied per-leaf independently of which names appear in the string.
     Static Python floats — trace-time constants, no retrace.
     """
-    from legoesm.driver.config import refuse_bool_floats
+    from legoesm.driver.config import CAM6_RIDGE_DECK_FIELDS, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
@@ -6198,6 +6303,10 @@ def gwd_config_for(config):
         effgw_oro=float(getattr(config, "mcfarlane_effgw_oro",
                                 gc.mcfarlane.effgw_oro)),
     )
+    # CAM6 ridge scheme: every deck row cam6_ridge_<field>.
+    rd = gc.cam6_ridge._replace(**{
+        f: type(getattr(gc.cam6_ridge, f))(getattr(config, f"cam6_ridge_{f}"))
+        for f in CAM6_RIDGE_DECK_FIELDS if hasattr(config, f"cam6_ridge_{f}")})
     # Hines (non-orographic) launch rms wind + launch pressure.
     hn = gc.hines._replace(
         total_rms_wind=float(getattr(config, "hines_total_rms_wind",
@@ -6257,7 +6366,7 @@ def gwd_config_for(config):
         frontal=fr,
         beres=br,
     )
-    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec)
+    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec, cam6_ridge=rd)
 
 
 def _resolve_gwd(config):

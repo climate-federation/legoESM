@@ -46,9 +46,9 @@ DIFFERENTIABLE — AT THE HOST/TRACE BOUNDARY, FEEDS TRACED LEAVES (confirmed):
                                   ``RegularGridInterpolator``).  ``climatology_interp_indices``
                                   has a second consumer, ``ocean/forcing/qflux.py``
                                   (``qflux_at_time``), also host-side.
-  forcing/jra55_do.py             ``jra55_to_freshwater(slice, lhflx)`` consumes the
-                                  bulk-flux solver's TRACED ``tile_resp.lhflx``
-                                  (run_omip.py:1945) and feeds
+  forcing/jra55_do.py             ``jra55_to_freshwater(slice, evap=evap)`` consumes the
+                                  bulk-flux solver's TRACED
+                                  ``tile_resp.surface_mass_flux`` and feeds
                                   ``LatLonCGridOceanModel.step(freshwater=...)``.
                                   ``jra55_to_atm_surface`` builds the traced
                                   ``AtmToSurface`` (run_omip.py:1901, :2036).
@@ -958,8 +958,8 @@ class TestAMIPForcingInterpGrad:
 # ==========================================================================
 
 class TestJRA55BridgeGrad:
-    """``jra55_to_freshwater`` takes the coupler's TRACED ``lhflx``
-    (run_omip.py:1945 ``fw = jra55_to_freshwater(slc, tile_resp.lhflx)``) and
+    """``jra55_to_freshwater`` takes the coupler's TRACED water flux
+    (``jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)`` in run_omip) and
     its output feeds ``model.step(freshwater=...)`` — a live ocean gradient
     path.  ``jra55_to_atm_surface`` builds the traced ``AtmToSurface``."""
 
@@ -980,32 +980,30 @@ class TestJRA55BridgeGrad:
             prra=f(0.0, 1e-5), prsn=f(0.0, 1e-6), friver=f(0.0, 1e-5),
         )
 
-    def test_evaporation_partial_is_exactly_one_over_latent_heat(self):
+    def test_evaporation_partial_is_exactly_one(self):
         from legoesm.forcing.jra55_do import jra55_to_freshwater
 
         slc = self._slice()
-        lhflx = jnp.asarray(np.full(slc.tas.shape, 80.0))
+        evap = jnp.asarray(np.full(slc.tas.shape, 3e-5))
 
         g = jax.grad(
-            lambda lh: jnp.sum(jra55_to_freshwater(slc, lh).evap))(lhflx)
-        assert jnp.allclose(g, 1.0 / constants.L_v, rtol=1e-14, atol=0), (
-            "E = L_h / L_v; a changed constant or a sign flip shows up here"
-        )
+            lambda e: jnp.sum(jra55_to_freshwater(slc, evap=e).evap))(evap)
+        assert jnp.all(g == 1.0)    # a sign flip shows up here
 
-        # Precip / runoff are pass-through and MUST NOT depend on lhflx.
+        # Precip / runoff are pass-through and MUST NOT depend on evap.
         g_p = jax.grad(
-            lambda lh: jnp.sum(jra55_to_freshwater(slc, lh).precip))(lhflx)
+            lambda e: jnp.sum(jra55_to_freshwater(slc, evap=e).precip))(evap)
         assert jnp.all(g_p == 0.0)
 
     def test_freshwater_precip_and_runoff_partials(self):
         from legoesm.forcing.jra55_do import jra55_to_freshwater
 
         slc = self._slice()
-        lhflx = jnp.asarray(np.full(slc.tas.shape, 80.0))
+        evap = jnp.asarray(np.full(slc.tas.shape, 3e-5))
 
         def loss(prra, friver):
             s = slc._replace(prra=prra, friver=friver)
-            fw = jra55_to_freshwater(s, lhflx)
+            fw = jra55_to_freshwater(s, evap=evap)
             return jnp.sum(fw.precip) + jnp.sum(fw.runoff)
 
         g_p, g_r = jax.grad(loss, argnums=(0, 1))(slc.prra, slc.friver)

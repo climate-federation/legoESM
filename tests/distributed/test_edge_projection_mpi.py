@@ -68,7 +68,12 @@ def test_owned_edges_equal_serial_bitwise(setup, weights, monkeypatch):
     np.testing.assert_array_equal(got, want, err_msg=f"{weights}: owned edges differ from serial")
 
     # control: without the owner refresh the poisoned halo reaches the cut edges
+    import legoesm.grids.voronoi as voronoi
     import legoesm.parallel.voronoi_mpi as vm
-    monkeypatch.setattr(vm, "get_matching_voronoi_layout", lambda m: None)
+    with monkeypatch.context() as no_layout:
+        no_layout.setattr(vm, "get_matching_voronoi_layout", lambda m: None)
+        with pytest.raises(ValueError, match="exchange layout"):
+            cell_vector_to_edge_normal(*args, **kw)
+    monkeypatch.setattr(voronoi, "_owner_cell_values", lambda m, *fields: fields)
     stale = np.asarray(cell_vector_to_edge_normal(*args, **kw))[:own]
     assert not np.array_equal(stale, want), "a poisoned halo changed nothing: the test cannot fail"

@@ -69,7 +69,7 @@ def test_switch_defaults_off():
     # readjust, early-reset and sedimentation-reset widths of 2026-11-01 (#2216),
     # then the specified-number droplet sedimentation switch, the qsfm and cirrus
     # fields, then the opt-in Boutle (2014) relvar fields
-    assert MorrisonConfig._fields[-15:-1] == (
+    assert MorrisonConfig._fields[-20:-6] == (
         "prognostic_droplet_number", "mg2_presence_ramp_top", "mg2_frozen_rain_ice_ramp_frac",
         "mg2_drop_readjust_log_width", "mg2_drop_early_reset_log_width",
         "mg2_drop_sed_reset_log_width", "specified_nc_droplet_sedimentation",
@@ -77,5 +77,12 @@ def test_switch_defaults_off():
         "relvar_scheme", "boutle_fsd_factor", "boutle_overcast_ramp_width")
     assert MorrisonConfig._field_defaults["relvar_scheme"] == "cam6_clubb"
     # then MG2 snow-collects-ice (CAM6 prai/nprai), enabled by B25
-    assert MorrisonConfig._fields[-1] == "mg2_snow_accretes_ice"
+    assert MorrisonConfig._fields[-6] == "mg2_snow_accretes_ice"
     assert MorrisonConfig._field_defaults["mg2_snow_accretes_ice"] is True
+    # then the CAM6 collection / freezing options, all at main's behaviour
+    assert MorrisonConfig._fields[-5:] == (
+        "mg2_snow_accretes_rain", "cirrus_mixed_phase_standin", "cirrus_number_cap",
+        "hetfrz_T_width_K", "hetfrz_rel_width")
+    assert MorrisonConfig._field_defaults["mg2_snow_accretes_rain"] is False
+    assert MorrisonConfig._field_defaults["cirrus_mixed_phase_standin"] == "cooper"
+    assert MorrisonConfig._field_defaults["cirrus_number_cap"] == "none"

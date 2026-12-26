@@ -95,8 +95,10 @@ def time_check(store, month):
     k = np.flatnonzero(np.abs(la) < 50)
     sw = a[i0:i0 + 24 * len(days)][:, k[::40]] * a.attrs["scale_factor"] + a.attrs["add_offset"]
     print(f"{month} SSRD label minus solar noon: {solar_label_offset(sw, lo[k[::40]], days):+.3f} h (interval end = +0.5)")
-    tp = (e["total_precipitation"][i0:i0 + 24 * len(days)][:, ::20].astype(np.int32) + 32760) * fp.UNIT_MM
-    q = g["precip"][i0 // 24:i0 // 24 + len(days)][:, ::20]
+    gone = fp.replaced_list(store)  # cells holding ERA5 rain in this month say nothing about the MSWEP day
+    c = np.setdiff1d(np.arange(0, len(la), 20), gone.cell[gone.day.isin(days)])
+    tp = (e["total_precipitation"][i0:i0 + 24 * len(days)][:, c].astype(np.int32) + 32760) * fp.UNIT_MM
+    q = g["precip"][i0 // 24:i0 // 24 + len(days)][:, c]
     lag, r = best_lag(tp, q)
     c = np.cumsum(np.concatenate([np.zeros((1, tp.shape[1])), tp]), 0)
     top = np.minimum(24 * np.arange(len(days)) + 25 + CONTROL_LAG_H, len(tp))
@@ -120,10 +122,10 @@ def replaced(store):
     last = (pd.Timestamp(fp.MSWEP_LAST) - first).days + 1
     with ThreadPoolExecutor(8) as ex:
         top = np.array(list(ex.map(lambda i: g["precip"][i].max(), range(last))))
-    raw_top = np.concatenate([np.load(fp.parts_dir(store) / f"{y}.npz")["raw_max"] for y in range(first.year, 2021)])  # before any replacement
-    if len(raw_top) != last:
-        raise RuntimeError(f"{len(raw_top)} raw day maxima for {last} days")
-    high = first + pd.to_timedelta(np.flatnonzero(np.maximum(top, raw_top) > fp.SPIKE_MM), "D")
+    raw_top = np.concatenate([np.load(fp.parts_dir(store) / f"{y}.npz")["raw_max"] for y in range(first.year, pd.Timestamp(fp.MSWEP_LAST).year + 1)])  # before any replacement
+    if len(raw_top) != last or not np.isfinite(top).all():
+        raise RuntimeError(f"{len(raw_top)} raw day maxima for {last} days, {(~np.isfinite(top)).sum()} days missing in the store")
+    high = first + pd.to_timedelta(np.flatnonzero((top > fp.SPIKE_MM) | (raw_top > fp.SPIKE_MM)), "D")
     for day in sorted(set(x.day) | set(high)):
         e, p, k = era5(day), g["precip"][(day - first).days], x[x.day == day].sort_values("cell")
         raw = fp.mswep_day(day, w, fp.MSWEP)
@@ -158,7 +160,7 @@ def closure(store, png, seed=1):
         np.add.at(a_sum, (gone.day.dt.year.values - 2000, gone.cell.values), gone.era5_mm.values)
     n, n21 = (days <= fp.MSWEP_LAST).sum(), (days < "2021-01-01").sum()
     late = np.stack([g["precip"][int(i):int(i) + 61].sum(0, dtype=np.float64) for i in range(n21, len(days), 61)]).sum(0)
-    mean = {"MSWEP 2000-2020": q.sum(0) / n, "ERA5 2000-2020": e.sum(0) / n, "forcing 2021-2023": late / (len(days) - n21)}
+    mean = {"forcing 2000-2020": q.sum(0) / n, "ERA5 2000-2020": e.sum(0) / n, "forcing 2021-2023": late / (len(days) - n21)}
     for k, v in mean.items():
         print(f"land mean {k}: {(v * a).sum() / a.sum():.3f} mm/day")
     if png:
@@ -173,7 +175,7 @@ def plot(png, g, mean):
     ink, soft = "#191919", "#666666"
     seq = LinearSegmentedColormap.from_list("seq", ["#e8f2fe", "#9dc8f7", "#338ced", "#1757ac", "#0a2c5c"])
     div = LinearSegmentedColormap.from_list("div", ["#8f2a10", "#f47230", "#efefef", "#338ced", "#0e3d7e"])
-    q, e, f = (mean[k] for k in ("MSWEP 2000-2020", "ERA5 2000-2020", "forcing 2021-2023"))
+    q, e, f = (mean[k] for k in ("forcing 2000-2020", "ERA5 2000-2020", "forcing 2021-2023"))
     ratio = np.where(e * 365.25 > 10, q / np.maximum(e, 1e-9), np.nan)
     rows = [("Rain forcing 2000-2020 (MSWEP)", q * 365.25, seq, [0, 100, 250, 500, 750, 1000, 1500, 2000, 3000, 5000], "mm per year"),
             ("MSWEP / ERA5, 2000-2020 (grey: ERA5 below 10 mm per year)", ratio, div, [.4, .6, .8, .9, .95, 1.05, 1.1, 1.25, 1.67, 2.5], "ratio"),

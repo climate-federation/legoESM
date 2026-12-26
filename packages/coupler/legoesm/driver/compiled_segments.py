@@ -1003,10 +1003,12 @@ _ConvectiveSegmentForcing = namedtuple(
     "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
 
 
-# Canonical GHG species ordering for the ghg_vmr array.  The three halogens
-# are present only when the GHG file carries them (else RRTMGP's fixed means);
-# a key missing here is silently dropped from every compiled lane.
-GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4")
+# Canonical GHG species ordering for the ghg_vmr array.  The optional species
+# (three halogens, CO, NO2) are present only when the GHG file carries them
+# (else RRTMGP's fixed means); a key missing here is silently dropped from
+# every compiled lane (test_adapt_cmip6_ghg pins the list to the loader's).
+GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4",
+                     "co", "no2")
 
 
 def ghg_dict_to_array(ghg_dict: dict | None) -> jax.Array:
@@ -2131,7 +2133,7 @@ def finalize_split_step(carry, lz, statics):
         p_full = p_s_new[..., None] * statics.sigma_full
         q_sat = saturation_mixing_ratio(T_upd, p_full)
         excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-        T_upd = T_upd + constants.L_v * excess / constants.c_pd
+        T_upd = T_upd + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
         # The condensed excess rains out WITH its mass (F13): p_s falls by
         # the column's excess and every moisture field is re-weighted, so
         # the dry mass is untouched (removing it at fixed p_s left the rain
