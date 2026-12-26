@@ -29,7 +29,7 @@ Model and tower use the same measured steps; curves have N_BINS bins with equal 
                 days with Rnet > MIN_RNET, per bin the ratio of the sums (one day with LE + H near 0 cannot spoil it).  Tower and
                 model are each binned by their OWN soil water, whose levels differ between depths: the curve shows the response,
                 soil_rank_corr (rank correlation of the two soil waters) whether the model is dry on the right days.
-                A model whose soil water never changes gets one ratio in all bins.
+                A model whose soil water never changes gets one ratio in all bins; a tower whose ratios leave EF_RANGE is not scored.
   GPP_VPD       GPP, divided by its mean, against the measured VPD: half-hours with measured GPP, VPD and SW_IN > MIN_SUN, on days
                 with GPP above GROWING of its 95th percentile.  mean_ratio = model / tower mean GPP.
   LE_dry_days, GPP_dry_days   errors of the daytime means on the DRY share of days with the lowest measured soil water within the six
@@ -88,9 +88,9 @@ N_BINS = 5
 MIN_RNET = 100.0                # W m-2, daytime mean of an EF day
 MIN_SUN = 300.0                 # W m-2
 GROWING = 0.3                   # of the 95th percentile of daily GPP
-DRY = 0.1                       # share of the days with the lowest soil water
+DRY = 0.1                       # share of the days with the lowest soil water; equal values stay together, and beyond twice the share the record is too flat
 MIN_EF_DAYS, MIN_GPP_STEPS, MIN_DRY_DAYS = 200, 1000, 30
-EF_RANGE = (-1.0, 2.0)          # ratios of a model beyond it, or without LE + H > 0 (upper end), count as its ends
+EF_RANGE = (-1.0, 2.0)          # a ratio of a model beyond it counts as its nearer end, one without LE + H > 0 as the end further from the tower's
 MIN_CLASS = 3                   # fitted sites for a class climatology
 MAX_AGE = 30                    # days that persistence looks back
 FLOAT32 = 1e-6                  # relative resolution of the stores
@@ -224,10 +224,10 @@ def bins(x) -> np.ndarray:
 
 
 def ef_curve(soil, le, h) -> np.ndarray:
-    """LE / (LE + H) per bin of soil water; a bin without days takes the ratio of all days."""
+    """LE / (LE + H) per bin of soil water, NaN without LE + H > 0; a bin without days takes the ratio of all days."""
     k = bins(soil)
     le, both = (np.where(np.bincount(k, minlength=N_BINS) > 0, np.bincount(k, x, N_BINS), x.sum()) for x in (le, le + h))
-    return np.clip(np.divide(le, both, out=np.full(N_BINS, EF_RANGE[1]), where=both > 0), *EF_RANGE)
+    return np.divide(le, both, out=np.full(N_BINS, np.nan), where=both > 0)
 
 
 def process_rows(obs, mod, clim, met, sw, dt, days) -> list[dict]:
@@ -249,11 +249,14 @@ def process_rows(obs, mod, clim, met, sw, dt, days) -> list[dict]:
         def day_values(s):
             return [daytime_mean(s[v] * same, sw, native)[use] for v in (water, le, h)]
         o = day_values(obs)
-        if len(set(bins(o[0]))) == N_BINS and (np.bincount(bins(o[0]), o[1] + o[2]) > 0).all():
+        tower, (low, high) = ef_curve(*o), EF_RANGE
+        if len(set(bins(o[0]))) == N_BINS and ((tower >= low) & (tower <= high)).all():
             def ef(s):
                 m = day_values(s)
                 a, b = (pd.Series(x[0]).rank() for x in (o, m))
-                return {"curve_rmse": rms(ef_curve(*m) - ef_curve(*o)), "soil_rank_corr": a.corr(b) if b.nunique() > 1 else 0.0}
+                c = ef_curve(*m)
+                c = np.where(np.isnan(c), np.where(tower > (low + high) / 2, low, high), np.clip(c, low, high))
+                return {"curve_rmse": rms(c - tower), "soil_rank_corr": a.corr(b) if b.nunique() > 1 else 0.0}
             add("EF_SWC", ef, n_days=int(use.sum()))
 
     daily = daytime_mean(obs[gpp], sw, native)
@@ -272,7 +275,7 @@ def process_rows(obs, mod, clim, met, sw, dt, days) -> list[dict]:
         o = daytime_mean(obs[v], sw, native)
         k = np.isfinite(o + soil) & np.isin(days.month, warmest)
         dry = soil[k] <= np.quantile(soil[k], DRY) if k.any() else np.zeros(0, bool)
-        if min(dry.sum(), (~dry).sum()) >= MIN_DRY_DAYS:
+        if MIN_DRY_DAYS <= dry.sum() <= 2 * DRY * len(dry):
             def errors(s):
                 e = (daytime_mean(np.where(np.isfinite(obs[v]), s[v], np.nan), sw, native) - o)[k]
                 a, b = ({"bias_dry": x.mean(), "rmse_dry": rms(x)} for x in (e[dry], e[~dry]))
@@ -313,8 +316,8 @@ def model_window(ds, v, site, days, daily) -> np.ndarray:
 
 def score_site(args) -> list[dict]:
     towers, model, climatology, forcing, site, held, groups, splits, daily = args
-    t, met = (xr.open_zarr(x, chunks=None).sel(site=site) for x in (towers, forcing))
-    ds, base = xr.open_zarr(model, chunks=None), xr.open_zarr(climatology, chunks=None)
+    t, ds, base = xr.open_zarr(towers, chunks=None).sel(site=site), xr.open_zarr(model, chunks=None), xr.open_zarr(climatology, chunks=None)
+    met = None if daily else xr.open_zarr(forcing, chunks=None).sel(site=site)
     train, test = years(splits, t.time.values)
     if held:
         todo = {"new_place": train, "both": test}
@@ -330,7 +333,8 @@ def score_site(args) -> list[dict]:
             clim = {v: model_window(base, v, site, days, False) for v in mod}
             try:
                 r = score_window(obs, mod, clim, window(t.SW_IN_POT, y), t.dt_native_year, days)
-                r += process_rows(obs, mod, clim, {v: window(met[v], y) for v in MET}, window(t.SW_IN_POT, y), t.dt_native_year, days)
+                if not daily:
+                    r += process_rows(obs, mod, clim, {v: window(met[v], y) for v in MET}, window(t.SW_IN_POT, y), t.dt_native_year, days)
             except ValueError as e:
                 raise ValueError(f"{site} {g} {e}") from e
             rows += [{"site": site, "group": g, **x} for x in r]
@@ -349,7 +353,7 @@ def summary(rows: pd.DataFrame) -> pd.DataFrame:
 
 def headline(rows) -> pd.DataFrame:
     """Skill per site group (columns, and "overall") for every variable, every variable group and "all" of them."""
-    skill = rows.groupby(["variable", "group"]).skill.median().unstack().reindex(UNITS)
+    skill = rows[rows.variable.isin(list(UNITS))].groupby(["variable", "group"]).skill.median().unstack().reindex(UNITS)
     skill = skill.reindex(columns=[g for g in GROUPS if g in skill])
     means = pd.DataFrame({k: skill.loc[list(v)].fillna(0).mean() for k, v in VARIABLE_GROUPS.items()}).T
     means.loc["all"] = means.mean()

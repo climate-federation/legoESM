@@ -452,17 +452,20 @@ def test_soil_stations(world, tmp_path):
 
 def test_melt_day():
     t = np.arange(12)
-    z = np.array([0, 50, 100, 90, 80, 60, 40, 30, 20, 9, 8, 0.0])
-    assert sg.melt_day(t, z, 0.5) == 5.5 and sg.melt_day(t, z, 0.1) == 8.5
-    i = np.array([0, 1, 2, 3, 4, 8, 9, 10, 11])  # days 5 to 7 are not measured: the middle of 4 and 8
-    assert sg.melt_day(t[i], z[i], 0.5) == 6
+    z = np.array([0, 50, 100, 80, 40, 30, 9, 8, 7, 6, 5, 0.0])
+    assert sg.melt_day(t, z, 0.5) == 3.5 and sg.melt_day(t, z, 0.1) == 5.5
+    assert np.isnan(sg.melt_day(t[:-1], z[:-1], 0.1)) and sg.melt_day(t[:-1], z[:-1], 0.5) == 3.5  # only four values follow the first low one
+    i = np.array([0, 1, 2, 3, 6, 7, 8, 9, 10, 11])  # days 4 and 5 are not measured: the middle of 3 and 6
+    assert sg.melt_day(t[i], z[i], 0.5) == 4.5
     inch = np.array([0, 304.8, 200, 30.48, 30.48, 30.48, 30.48, 30.48, 30.48, 0], "f4")  # a tenth of the peak, but not in float32
-    assert float(inch[3]) > 0.1 * float(inch[1]) and sg.melt_day(np.arange(10), inch, 0.1) == 2.5
-    snowfall = np.array([0, 100, 5, 60, 60, 60, 60, 60, 40, 5, 5, 5.0])  # one low day is not the end
-    assert sg.melt_day(t, snowfall, 0.5) == 7.5
+    assert float(inch[3]) > 0.1 * float(inch[1])
+    assert sg.melt_day(np.arange(10), inch, 0.1) == sg.melt_day(np.arange(10), inch.astype(float), 0.1) == 2.5  # tower and model are read with different precision
+    snowfall = np.array([0, 100, 5, 60, 60, 40, 5, 5, 5, 5, 5, 5.0])  # one low day is not the end
+    assert sg.melt_day(t, snowfall, 0.5) == 4.5
+    u = np.arange(20)
     for again, day in ((6, 6.5), (7, 0.5)):  # low from day 1, but 60 again on this day: four further low days are too few, five are enough
-        assert sg.melt_day(t, np.where(t == 0, 100.0, np.where(t == again, 60, 5)), 0.5) == day
-    assert np.isnan(sg.melt_day(t, np.full(12, 100.0), 0.5)) and np.isnan(sg.melt_day(t, 0 * z, 0.5)) and np.isnan(sg.melt_day(t, z, 0.5, 100)) and np.isfinite(sg.melt_day(t, z, 0.5, 99))
+        assert sg.melt_day(u, np.where(u == 0, 100.0, np.where(u == again, 60, 5)), 0.5) == day
+    assert np.isnan(sg.melt_day(t, np.full(12, 100.0), 0.5)) and np.isnan(sg.melt_day(t, 0 * z, 0.5)) and np.isnan(sg.melt_day(t, z, 0.5, 101)) and np.isfinite(sg.melt_day(t, z, 0.5, 100))
 
 
 def test_melt_scores():

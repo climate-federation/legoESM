@@ -164,6 +164,10 @@ def test_it_learns_without_reading_held_out_values(world):
     (path / "2.eqx").write_bytes((path / "1.eqx").read_bytes())
     with pytest.raises(ValueError, match="different tower stores or splits"):
         ls.predict(path / "q.zarr", [path / "0.eqx", path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
+    del other["fitted_on"]
+    (path / "2.eqx.json").write_text(json.dumps(other))
+    with pytest.raises(ValueError, match="do not say what they were fitted on"):
+        ls.predict(path / "q.zarr", [path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)

@@ -211,7 +211,9 @@ def test_evaporative_fraction_against_soil_water():
     assert wrong_days["curve_rmse"] == pytest.approx(np.sqrt(0.08), abs=2e-3) and wrong_days["soil_rank_corr"] == pytest.approx(-1)
     constant = process(obs, {**obs, SOIL: 0 * obs[SOIL]})["EF_SWC"]  # one ratio, 0.4, everywhere
     assert constant["curve_rmse"] == pytest.approx(np.sqrt(0.02), abs=2e-3) and constant["soil_rank_corr"] == 0
-    assert process(obs, {**obs, LE: 0 * SUN, H: 0 * SUN})["EF_SWC"]["curve_rmse"] == pytest.approx(np.sqrt(np.mean((2 - np.arange(2, 7) / 10) ** 2)), abs=2e-3)
+    none = process(obs, {**obs, LE: 0 * SUN, H: 0 * SUN})["EF_SWC"]["curve_rmse"]  # no flux: the end of EF_RANGE further from the tower, 2 or (for 0.6) -1
+    assert none == pytest.approx(np.sqrt(np.mean(np.array([1.8, 1.7, 1.6, 1.5, 1.6]) ** 2)), abs=2e-3)
+    assert "EF_SWC" not in process({**obs, LE: 0 * SUN + 150, H: 0 * SUN - 100}, obs)  # a measured fraction of 3
     assert process(obs, {**obs, LE: 900 + SUN, H: -800 - SUN})["EF_SWC"]["curve_rmse"] == pytest.approx(np.sqrt(np.mean((2 - np.arange(2, 7) / 10) ** 2)), abs=2e-3)
     ref = process(obs, obs, clim={**obs, SOIL: 0 * obs[SOIL]})["EF_SWC"]
     assert ref["curve_rmse"] == 0 and ref["curve_rmse_clim"] == constant["curve_rmse"] and ref["soil_rank_corr_clim"] == 0
@@ -279,6 +281,8 @@ def test_errors_on_dry_days():
     for x in r.values():
         assert x["n_days"] == 37 and (x["bias_dry"], x["rmse_dry"], x["bias_dry_minus_other"], x["rmse_dry_minus_other"]) == pytest.approx((7, 7, 9, 5))
         assert x["bias_dry_clim"] == pytest.approx(-49)
+    gaps = np.random.default_rng(7).random((N, 48)) < 0.2  # absurd model values where the tower has none
+    assert dry_rows({**obs, LE: np.where(gaps, np.nan, obs[LE])}, {LE: np.where(gaps, 1e6, model[LE])})["LE_dry_days"]["rmse_dry"] == pytest.approx(7)
     south = dry_rows(obs, model, {"TA": np.repeat(np.cos(W)[:, None], 48, 1)})["LE_dry_days"]
     assert south["bias_dry"] > 500  # there October to March is the warm half
     assert process(obs, {v: x[:, 0] for v, x in model.items()}) == {}  # a daily submission
@@ -288,6 +292,8 @@ def test_errors_on_dry_days():
         few = np.where((np.cumsum(warm) <= days)[:, None], obs[SOIL], np.nan)
         assert bool(dry_rows({**obs, SOIL: few}, model)) == there
     assert dry_rows({**obs, SOIL: 0 * SUN}, model) == {}  # soil water that never changes has no dry days
+    for level, there in ((0.19, True), (0.21, False)):  # days that share the lowest value, up to twice the share DRY
+        assert bool(dry_rows({**obs, SOIL: every_step(np.maximum(rank, np.quantile(rank[warm], level)))}, model)) == there
 
 
 @pytest.mark.parametrize("name", ["EF_SWC", "GPP_VPD", "LE_dry_days", "GPP_dry_days"])
@@ -315,6 +321,8 @@ def test_headline():
     part = st.headline(rows[~rows.variable.isin(["SWC_F_MDS_1", *st.CARBON])])
     assert part.loc["soil", "new_time"] == pytest.approx(-0.05) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
     assert part.loc["all", "new_time"] == pytest.approx(0.15) and np.isnan(part.loc[NEE, "new_time"])
+    process = pd.DataFrame([{"site": "S0", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])  # a group with nothing but a process score
+    assert "both" not in st.headline(pd.concat([rows[rows.group != "both"], process]))
     some = st.headline(rows[rows.group != "both"])
     assert np.isnan(some.loc["all", "overall"]) and some.loc["all", "new_place"] == pytest.approx(0.0, abs=1e-12)
 
@@ -482,7 +490,7 @@ def test_submission_checks(world):
         with pytest.raises(ValueError, match="expected time only"):
             st.score(str(d / "dims.zarr"), **kw)
     day.assign(LE=day[LE]).to_zarr(d / "daily.zarr", mode="w")
-    st.score(str(d / "daily.zarr"), **kw)
+    st.score(str(d / "daily.zarr"), **{**kw, "forcing": str(d / "nowhere.zarr")})  # only the process scores of half-hourly values need it
     run = json.loads((d / "x/run.json").read_text())
     assert run["scored"] == [LE] and sorted(run["not_scored"]) == sorted([GPP, "LE"])
     assert run["not_submitted"] == [v for v in st.UNITS if v not in (LE, GPP)] and run["uses_past_targets"] is False

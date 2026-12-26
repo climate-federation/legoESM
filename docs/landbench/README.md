@@ -147,7 +147,7 @@ It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per 
 | Row | Question | Main score |
 |---|---|---|
 | `EF_SWC` (towers) | How does evaporation respond to drying soil? | `curve_rmse`: error of the evaporative fraction in five classes of soil water |
-| `GPP_VPD` (towers) | How does photosynthesis respond to dry air? | `curve_rmse`: error of GPP, relative to its mean, in five classes of vapour pressure deficit |
+| `GPP_VPD` (towers) | How does photosynthesis respond to dry air? | `curve_rmse`: error of GPP, relative to its own mean, in five classes of vapour pressure deficit; `mean_ratio`: that mean, model / tower. A model with far too little GPP can still have the right curve |
 | `LE_dry_days`, `GPP_dry_days` (towers) | How large are the errors on the driest tenth of the warm days? | `rmse_dry`, `bias_dry` |
 | `swe_stations` (grid) | When does the snow melt? | `half_melt_mae`, `melt_out_mae`: error in days of the date when half, and nine tenths, of the peak has gone |
 
