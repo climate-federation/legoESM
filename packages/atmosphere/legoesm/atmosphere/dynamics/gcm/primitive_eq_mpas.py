@@ -268,10 +268,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``vert4_flux_form_tracers``.  Empty = unused (bit-identical).
     vert4_log_form_tracers: tuple = ()
     # Shared PE core vertical form (``primitive_eq_generic.VERTICAL_FORMS``).
-    # "legacy" (default) runs :func:`mpas_legacy_pe_tendencies`, this lane's
-    # pre-core body, unchanged; the driver fills it from
-    # ``DycoreConfig.vertical_form``.  Appended at the tuple END.
-    vertical_form: str = "legacy"
+    # "as83" (default, as the driver and the lat-lon core): kinetic and
+    # potential energy exchange exactly.  "legacy" is this lane's pre-core
+    # body :func:`mpas_legacy_pe_tendencies`, whose pressure work does not
+    # balance (energy drift 9e-8 in 6000 s, whatever the time step).
+    vertical_form: str = "as83"
     # ASKED(user), 2026-11-15: smooth hybrid tracer reconstruction.
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]

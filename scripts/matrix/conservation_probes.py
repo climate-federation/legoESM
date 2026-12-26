@@ -1786,7 +1786,7 @@ def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
     )
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
     from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
-    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.grids.vertical import as83_lid_window_work, create_sigma_coordinate
     mesh = probe_mesh(4)
     sigma = create_sigma_coordinate(8)
     state = to_run_precision(_pe_ic(
@@ -1806,7 +1806,13 @@ def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
                                st.p_s.data[:, None] * sigma.dsigma,
                                mesh.latCell, area, mesh.radius)
 
-    return integrate("pe_mpas", momentum=momentum,
+    def lid_work(before, after, dt_):
+        # the sigma lid (sigma_top p_s) moves: the air above does work on it
+        return jnp.sum(area * as83_lid_window_work(
+            sigma, before.T.data, before.p_s.data, after.T.data, after.p_s.data,
+            state.phis.data))
+
+    return integrate("pe_mpas", momentum=momentum, step_work=lid_work,
                      evolving=lambda st: (st.u, st.T, st.p_s), model=model, variant="ico4L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,

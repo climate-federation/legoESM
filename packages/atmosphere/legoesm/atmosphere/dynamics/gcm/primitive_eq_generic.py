@@ -977,6 +977,12 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
     if return_thermo_terms:
         raise ValueError(f"vertical_form={vertical_form!r} has no thermo-term "
                          "diagnostics (legacy only)")
+    if vertical_form.startswith("as83") and not isinstance(
+            sigma_coord, HybridSigmaPressureCoordinate):
+        # sigma is the hybrid coordinate with A = 0 (same view, and the same
+        # moving lid, as the lat-lon lane above)
+        from legoesm.grids.vertical import sigma_as_hybrid
+        sigma_coord = sigma_as_hybrid(sigma_coord)
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
                             fence_pv_flux=fence_pv_flux)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
