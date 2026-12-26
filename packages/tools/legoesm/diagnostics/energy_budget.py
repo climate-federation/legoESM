@@ -5,7 +5,7 @@ TOA and surface radiative fluxes, and track the energy budget for
 validating conservation in climate simulations.  The budget stores the
 column's TOTAL energy (:func:`process_ledger.column_total_energy`), not its
 moist static energy: heating a hydrostatic column at fixed surface pressure
-raises the latter by (c_pd + R_d)/c_pd = 1.29 times the heat put in.
+raises the latter by about (c_pd + R_d)/c_pd, 1.28 times the heat put in.
 
 The tracker records TOA minus atmospheric storage change:
     toa_minus_dE_dt = R_TOA - dE/dt
@@ -446,7 +446,7 @@ class EnergyBudgetTracker:
     # At each diagnostic step:
     budget = tracker.update(
         T, q_v, u, v, phis, p_s, dsigma,
-        sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
+        sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
         dt_since_last,
     )
     # At the end:
@@ -492,10 +492,10 @@ class EnergyBudgetTracker:
         ``q_frozen`` (summed frozen condensate q_i+q_s+q_g, same shape as
         ``q_v``) makes the column energy phase-complete (#1354/#1515): without
         it, vapor→ice deposition and liquid→ice freezing read as a spurious
-        energy source.  ``None`` keeps the vapor-only energy.  What is left of
-        the closure is the enthalpy of the water mass itself (c_pd T of the
-        vapour that joins or leaves the column, about 0.1 W/m² over ten days,
-        zero in a steady climate): no flux here carries it.
+        energy source.  ``None`` keeps the vapor-only energy.  Not in the
+        budget: the enthalpy of the water itself (c_pd T of the vapour that
+        joins the column and of the rain and snow that leave it, about
+        0.1 W/m² over ten days); no flux here carries it.
 
         Parameters
         ----------

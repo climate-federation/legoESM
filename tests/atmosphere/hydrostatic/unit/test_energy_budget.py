@@ -346,28 +346,36 @@ class TestEnergyBudgetTracker:
         # Warming → positive tendency
         assert budget.dE_dt > 0.0
 
-    @pytest.mark.parametrize("process", ["radiation", "deposition"])
+    @pytest.mark.parametrize("process", ["radiation", "deposition", "inflow"])
     def test_stored_energy_is_the_heat_put_in(self, process):
         """A hydrostatic column heated at fixed surface pressure stores exactly
-        the heat it got; vapour that turns to ice stores nothing.  (The moist
-        static energy, stored until 2026-12-26, gains c_pd + R_d per kelvin.)"""
+        the heat it got; vapour that turns to ice stores nothing; air that joins
+        the column brings its enthalpy, latent and surface potential energy.
+        (The moist static energy, stored until 2026-12-26, gains c_pd + R_d per
+        kelvin and per added kilogram.)"""
         T, q_v, u, v, phis, p_s, dsigma, _ = self._make_state(T_val=250.0)
         phis, dt = phis + 5.0e3, 3600.0
         dT = 0.01 * jnp.linspace(1.0, 3.0, T.shape[-1])       # K, more heat low down
         dq = 1.0e-4 * jnp.ones_like(q_v)
         heat = float(jnp.sum(constants.c_pd * dT * dsigma) * p_s.ravel()[0] / constants.g / dt)
         zero = jnp.zeros_like(p_s)
-        states, flux = {
-            "radiation": (((T, q_v, 0.0 * dq), (T + dT, q_v, 0.0 * dq)), heat),
-            "deposition": (((T, q_v, 0.0 * dq),
-                            (T + (constants.L_v + constants.L_f) * dq / constants.c_pd, q_v - dq, dq)), 0.0),
+        dps = 10.0                                             # Pa
+        joined = (constants.c_pd * 250.0 + constants.L_v * 0.005 + 5.0e3) * dps / constants.g / dt
+        state = (T, q_v, 0.0 * dq, p_s)
+        after, flux = {
+            "radiation": ((T + dT, q_v, 0.0 * dq, p_s), heat),
+            "deposition": ((T + (constants.L_v + constants.L_f) * dq / constants.c_pd,
+                            q_v - dq, dq, p_s), 0.0),
+            "inflow": ((T, q_v, 0.0 * dq, p_s + dps), joined),
         }[process]
         tracker = EnergyBudgetTracker()
-        for i, (Ti, qi, fi) in enumerate(states):
-            budget = tracker.update(Ti, qi, u, v, phis, p_s, dsigma, zero + flux, zero, zero, zero, zero,
+        for i, (Ti, qi, fi, ps) in enumerate((state, after)):
+            budget = tracker.update(Ti, qi, u, v, phis, ps, dsigma, zero + flux, zero, zero, zero, zero,
                                     elapsed_seconds=i * dt, q_frozen=fi)
-        npt.assert_allclose(budget.dE_dt, flux, atol=1e-6 * heat)
-        npt.assert_allclose(budget.toa_minus_dE_dt, 0.0, atol=1e-6 * heat)
+        # E is about 2.6e9 J/m2: single precision resolves it to 0.1 W/m2 here.
+        tol = (1e-6 if jax.config.jax_enable_x64 else 1e-2) * heat
+        npt.assert_allclose(budget.dE_dt, flux, atol=tol)
+        npt.assert_allclose(budget.toa_minus_dE_dt, 0.0, atol=tol)
 
     def test_record_from_reduced_means_equals_update(self):
         """record() fed update()'s own global means reproduces every series

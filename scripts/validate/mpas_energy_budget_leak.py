@@ -60,9 +60,9 @@ cannot be fitted afterwards.  The column energy is
     E = int (c_p*T + L_v*q_v - L_f*q_frozen + KE) dp/g + Phi_s*p_s/g
 
 (files written before 2026-12-26: the moist static energy, with Phi of every
-layer under the integral, so LEAK carries 0.286 * d/dt int c_p*T dp/g: 0.7
-W/m^2 rms over ten-day windows of 1979, averaging out over a steady year) and
-the flux list above contains NO precipitation term.  So when frozen
+layer under the integral, so LEAK carries about 0.28 * d/dt int c_p*T dp/g: 0.7
+W/m^2 rms over ten-day windows of 1979, small over a period that ends as warm
+as it began) and the flux list above contains NO precipitation term.  So when frozen
 condensate PRECIPITATES out, q_frozen falls, the ``-L_f*q_frozen`` term rises,
 and E rises with nothing on the flux side to match it.  That reads as a
 spurious energy SOURCE of
@@ -258,6 +258,8 @@ def main(argv=None) -> int:
     leak, leak_new = closure_leak(t)
 
     print(provenance)
+    print("NOTE: dE/dt of files written before 2026-12-26 is that of the moist "
+          "static energy; their LEAK carries about 0.28 * d/dt int c_p*T dp/g.")
     print(f"{args.timeseries}  ({int(keep.sum())} samples after day "
           f"{args.skip_days:g} of {len(days)}; first sample always dropped, "
           "dE_dt is zero there by construction)")
