@@ -1,0 +1,90 @@
+# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__opt_diag_hail_radar_x_MOD_compute_field_kef_2mom_surf>:
+     621:	48 8b 85 c0 f1 ff ff 	mov    -0xe40(%rbp),%rax
+     628:	48 8b 40 20          	mov    0x20(%rax),%rax
+     62c:	48 0f af c2          	imul   %rdx,%rax
+     630:	48 01 c8             	add    %rcx,%rax
+     633:	f2 0f 10 18          	movsd  (%rax),%xmm3
+     637:	66 0f ef d2          	pxor   %xmm2,%xmm2
+     63b:	f2 0f 5d d3          	minsd  %xmm3,%xmm2
+== <__opt_diag_hail_radar_x_MOD_compute_hail_statistics>:
+    2617:	48 01 c1             	add    %rax,%rcx
+    261a:	48 8b 85 20 ff ff ff 	mov    -0xe0(%rbp),%rax
+    2621:	48 8b 80 f8 02 00 00 	mov    0x2f8(%rax),%rax
+    2628:	48 0f af c1          	imul   %rcx,%rax
+    262c:	48 01 f0             	add    %rsi,%rax
+    262f:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    2633:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_hail_statistics>:
+    268e:	48 01 c1             	add    %rax,%rcx
+    2691:	48 8b 85 20 ff ff ff 	mov    -0xe0(%rbp),%rax
+    2698:	48 8b 80 f8 02 00 00 	mov    0x2f8(%rax),%rax
+    269f:	48 0f af c1          	imul   %rcx,%rax
+    26a3:	48 01 f0             	add    %rsi,%rax
+    26a6:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    26aa:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_hail_statistics>:
+    2700:	48 01 c1             	add    %rax,%rcx
+    2703:	48 8b 85 20 ff ff ff 	mov    -0xe0(%rbp),%rax
+    270a:	48 8b 80 f8 02 00 00 	mov    0x2f8(%rax),%rax
+    2711:	48 0f af c1          	imul   %rcx,%rax
+    2715:	48 01 f0             	add    %rsi,%rax
+    2718:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    271c:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_hail_statistics>:
+    2778:	48 01 c1             	add    %rax,%rcx
+    277b:	48 8b 85 20 ff ff ff 	mov    -0xe0(%rbp),%rax
+    2782:	48 8b 80 f8 02 00 00 	mov    0x2f8(%rax),%rax
+    2789:	48 0f af c1          	imul   %rcx,%rax
+    278d:	48 01 f0             	add    %rsi,%rax
+    2790:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    2794:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_echotopinm>:
+    370b:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    370e:	48 98                	cltq   
+    3710:	49 0f af c6          	imul   %r14,%rax
+    3714:	48 01 c2             	add    %rax,%rdx
+    3717:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+    371b:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    3720:	f2 0f 5f 45 b8       	maxsd  -0x48(%rbp),%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_echotop>:
+    4158:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    415b:	48 98                	cltq   
+    415d:	48 0f af c3          	imul   %rbx,%rax
+    4161:	48 01 c2             	add    %rax,%rdx
+    4164:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+    4168:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    416d:	f2 0f 5d 45 b8       	minsd  -0x48(%rbp),%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_dbzlmx>:
+    4701:	8b 4d cc             	mov    -0x34(%rbp),%ecx
+    4704:	48 63 c9             	movslq %ecx,%rcx
+    4707:	48 0f af cb          	imul   %rbx,%rcx
+    470b:	48 01 ce             	add    %rcx,%rsi
+    470e:	48 8b 4d c0          	mov    -0x40(%rbp),%rcx
+    4712:	f2 0f 10 0c f1       	movsd  (%rcx,%rsi,8),%xmm1
+    4717:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_dbzcmax>:
+    504a:	8b 55 cc             	mov    -0x34(%rbp),%edx
+    504d:	48 63 d2             	movslq %edx,%rdx
+    5050:	49 0f af d5          	imul   %r13,%rdx
+    5054:	48 01 d6             	add    %rdx,%rsi
+    5057:	48 8b 55 a8          	mov    -0x58(%rbp),%rdx
+    505b:	f2 0f 10 0c f2       	movsd  (%rdx,%rsi,8),%xmm1
+    5060:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_tcond_max>:
+    a547:	f2 0f 10 04 c8       	movsd  (%rax,%rcx,8),%xmm0
+    a54c:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    a54f:	48 98                	cltq   
+    a551:	48 8d 48 ff          	lea    -0x1(%rax),%rcx
+    a555:	48 8b 85 70 ff ff ff 	mov    -0x90(%rbp),%rax
+    a55c:	f2 0f 10 0c c8       	movsd  (%rax,%rcx,8),%xmm1
+    a561:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__opt_diag_hail_radar_x_MOD_compute_field_tcond_max>:
+    a845:	f2 0f 10 04 c8       	movsd  (%rax,%rcx,8),%xmm0
+    a84a:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    a84d:	48 98                	cltq   
+    a84f:	48 8d 48 ff          	lea    -0x1(%rax),%rcx
+    a853:	48 8b 85 70 ff ff ff 	mov    -0x90(%rbp),%rax
+    a85a:	f2 0f 10 0c c8       	movsd  (%rax,%rcx,8),%xmm1
+    a85f:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0

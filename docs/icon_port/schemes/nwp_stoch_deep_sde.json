@@ -1,0 +1,106 @@
+{
+ "scheme": "nwp_stoch_deep_sde",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_deep.f90",
+   "line": 48,
+   "name": "deep_stoch_sde",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_deep_stoch_sde): one step of the Plant-Craig cloud ensemble for deep convection. The uniform random numbers are an input. Off by default in ICON (lstoch_deep = .FALSE.). Bitwise vs compiled ICON on the banked fixtures at the hard limit with glibc exp/log and fixed XLA flags (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py); smooth default with recorded gaps (test_icon_stoch_deep_smooth.py). Not wired."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 110,
+   "name": "initialize",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_minstd_state): state of the generator from an integer seed. MINSTD generator only; the native-generator arm (Fortran's own generator) is compiler dependent and requested by no ICON caller. Whole-number arithmetic: no derivative. Bitwise vs compiled ICON on the banked fixtures, with XLA's default flags too (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py). Not wired."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 167,
+   "name": "uniform_distribution_1d",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_minstd_uniform): next number of each stream. MINSTD generator only; the native-generator arm (Fortran's own generator) is compiler dependent and requested by no ICON caller. Whole-number arithmetic: no derivative. Bitwise vs compiled ICON on the banked fixtures, with XLA's default flags too (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py). Not wired."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 197,
+   "name": "uniform_distribution_2d",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_minstd_uniform_2d): blocks of numbers. MINSTD generator only; the native-generator arm (Fortran's own generator) is compiler dependent and requested by no ICON caller. Whole-number arithmetic: no derivative. Bitwise vs compiled ICON on the banked fixtures, with XLA's default flags too (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py). Not wired."
+  },
+  {
+   "file": "src/atm_phy_schemes/cloud_random_numbers.f90",
+   "line": 231,
+   "name": "uniform_distribution_2d_masked",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_minstd_uniform_2d with mask): blocks of numbers, only where the mask is true. MINSTD generator only; the native-generator arm (Fortran's own generator) is compiler dependent and requested by no ICON caller. Whole-number arithmetic: no derivative. Bitwise vs compiled ICON on the banked fixtures, with XLA's default flags too (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py). Not wired."
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 34,
+   "name": "add_random_noise_global",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field with Fortran's own generator for test cases; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 141,
+   "name": "add_random_noise_3d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 168,
+   "name": "add_random_noise_2d",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - perturbs a model field; not called by the stochastic convection"
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 199,
+   "name": "poisson_distr_array",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_poisson): Poisson counts from uniform numbers by the inverse distribution function; width 0 = ICON's whole counts, above 0 a smooth count with the same mean. Bitwise vs compiled ICON on the banked fixtures at the hard limit with glibc exp/log and fixed XLA flags (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py); smooth form in test_icon_stoch_deep_smooth.py. Not wired."
+  },
+  {
+   "file": "src/shared/mo_random_util.f90",
+   "line": 310,
+   "name": "poisson_distr_scalar",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported (atmosphere/physics/convection/icon_stoch_deep.icon_poisson, scalar arguments): one-element call of poisson_distr_array. Bitwise vs compiled ICON on the banked fixtures at the hard limit with glibc exp/log and fixed XLA flags (.physics-validator/icon_oracle/nwp_stoch_deep_sde/RULES.md; tests/atmosphere/test_icon_stoch_deep_oracle.py); smooth form in test_icon_stoch_deep_smooth.py. Not wired."
+  }
+ ]
+}

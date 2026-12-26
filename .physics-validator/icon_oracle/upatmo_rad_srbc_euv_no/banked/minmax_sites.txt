@@ -1,0 +1,10 @@
+# gfortran 10.2 -O0 oracle objects: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_upatmo_phy_srbc_MOD_srbc_heating>:
+     b1d:	00 
+     b1e:	8b 45 b8             	mov    -0x48(%rbp),%eax
+     b21:	48 98                	cltq   
+     b23:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+     b27:	48 8b 85 e0 fd ff ff 	mov    -0x220(%rbp),%rax
+     b2e:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+     b33:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1

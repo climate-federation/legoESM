@@ -1,0 +1,32 @@
+  tables: unwritten entries {'refcol': 92, 'co2inta': 20, 'co2intb': 20}, at the expected places
+  set_co2: the four uniform CO2 profiles are the basis amounts to 3.6e-16 (relative), 0 of 120 values exactly
+  heat_deep: x bit for bit ICON's on the 123 levels between x = 9.25 and 10.57
+  heat_tops: x bit for bit ICON's on the 94 levels between x = 9.25 and 10.57
+  heat_nodes: x bit for bit ICON's on the 44 levels between x = 9.25 and 10.57
+  heat_gas: x bit for bit ICON's on the 55 levels between x = 9.25 and 10.57
+  heat_dark: x bit for bit ICON's on the 9 levels between x = 9.25 and 10.57
+  heat_call_icon: x bit for bit ICON's on the 18 levels between x = 9.25 and 10.57
+  heat_call_list: x bit for bit ICON's on the 21 levels between x = 9.25 and 10.57
+  heat_call_count: x bit for bit ICON's on the 19 levels between x = 9.25 and 10.57
+  heat_call_other: x bit for bit ICON's on the 20 levels between x = 9.25 and 10.57
+  heat_probe: x bit for bit ICON's on the 52 levels between x = 9.25 and 10.57
+  heat_probe NaN levels per column: {'control': 0, 'zero:o3': 5, 'zero:o2': 16, 'zero:n2': 16, 'nan:t': 9, 'nan:o3': 3, 'nan:cp': 1, 'nan above:t': 11, 'nan above:o2': 11, 'nan above:o': 11, 'nan above:n2': 11, 'nan above:am': 3, 'nan:prmu0': 0}
+  heat_bands: x bit for bit ICON's on the 30 levels between x = 9.25 and 10.57
+census of heat_deep alone (self-test: the gate must see missing sides)
+census xm(1)      = 9.25              : levels <   959  =   0  >   841;  column tops <   0  =  0  >  20
+census xonefir    = 10.569999694824219: levels <  1082  =   0  >   718;  column tops <   0  =  0  >  20
+census xm(klm)    = 12.5              : levels <  1257  =   0  >   543;  column tops <   0  =  0  >  20
+census xrf(klrf)  = 16.5              : levels <  1611  =   0  >   189;  column tops <   0  =  0  >  20
+census xnir(1)    = 2.0               : levels <   250  =   0  >  1550;  column tops <   0  =  0  >  20
+census xnir(knir) = 14.0              : levels <  1389  =   0  >   411;  column tops <   0  =  0  >  20
+census xzeronir   = 2.75              : levels <   329  =   0  >  1471;  column tops <   0  =  0  >  20
+census xonenir    = 3.5               : levels <   406  =   0  >  1394;  column tops <   0  =  0  >  20
+census of all nlte_heating cases
+census xm(1)      = 9.25              : levels <  5423  =   6  >  2867;  column tops <  27  =  1  > 121
+census xonefir    = 10.569999694824219: levels <  5933  =   2  >  2361;  column tops <  32  =  1  > 116
+census xm(klm)    = 12.5              : levels <  6605  =   6  >  1685;  column tops <  42  =  1  > 106
+census xrf(klrf)  = 16.5              : levels <  7754  =   6  >   536;  column tops <  64  =  1  >  84
+census xnir(1)    = 2.0               : levels <  1851  =   6  >  6439;  column tops <   3  =  1  > 145
+census xnir(knir) = 14.0              : levels <  7065  =   6  >  1225;  column tops <  53  =  1  >  95
+census xzeronir   = 2.75              : levels <  2351  =   6  >  5939;  column tops <   7  =  1  > 141
+census xonenir    = 3.5               : levels <  2801  =   6  >  5489;  column tops <  11  =  1  > 137

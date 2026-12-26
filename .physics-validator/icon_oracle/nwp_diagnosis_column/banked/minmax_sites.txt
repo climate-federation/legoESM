@@ -1,0 +1,494 @@
+# gfortran 10.2 -O0: every maxsd / minsd with the 6 lines before it, and the ICON line of the statement it belongs to.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== __diagnosis_icon_x_MOD_calc_ustar atm_phy_nwp/mo_util_phys.f90:125
+       8:	mov    %rsi,-0x20(%rbp)
+       c:	mov    %rdx,-0x28(%rbp)
+      10:	mov    -0x18(%rbp),%rax
+      14:	movsd  (%rax),%xmm1
+      18:	movsd  0x0(%rip),%xmm0        # 20 <__diagnosis_icon_x_MOD_calc_ustar+0x20>
+      20:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:88
+      c6:	addsd  %xmm4,%xmm5
+      ca:	movapd %xmm5,%xmm0
+      ce:	sqrtsd %xmm0,%xmm0
+      d2:	addsd  %xmm3,%xmm1
+      d6:	sqrtsd %xmm1,%xmm1
+      da:	subsd  %xmm1,%xmm0
+      de:	maxsd  %xmm2,%xmm0
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:95
+     14d:	movsd  %xmm0,-0x8(%rbp)
+     152:	jmp    17d <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x11b>
+     154:	pxor   %xmm1,%xmm1
+     158:	movsd  0x0(%rip),%xmm0        # 160 <__diagnosis_icon_x_MOD_nwp_dyn_gust+0xfe>
+     160:	subsd  -0x10(%rbp),%xmm0
+     165:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:103
+     1e7:	movsd  0x0(%rip),%xmm1        # 1ef <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x18d>
+     1ef:	movsd  -0x20(%rbp),%xmm0
+     1f4:	subsd  -0x8(%rbp),%xmm0
+     1f9:	movapd %xmm0,%xmm2
+     1fd:	movsd  0x0(%rip),%xmm0        # 205 <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x1a3>
+     205:	mulsd  %xmm2,%xmm0
+     209:	minsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:103
+     1f4:	subsd  -0x8(%rbp),%xmm0
+     1f9:	movapd %xmm0,%xmm2
+     1fd:	movsd  0x0(%rip),%xmm0        # 205 <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x1a3>
+     205:	mulsd  %xmm2,%xmm0
+     209:	minsd  %xmm0,%xmm1
+     20d:	pxor   %xmm0,%xmm0
+     211:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:105
+     251:	movsd  (%rax),%xmm3
+     255:	movsd  -0x38(%rbp),%xmm0
+     25a:	movapd %xmm0,%xmm2
+     25e:	divsd  %xmm3,%xmm2
+     262:	movsd  0x0(%rip),%xmm0        # 26a <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x208>
+     26a:	subsd  %xmm2,%xmm0
+     26e:	minsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_nwp_dyn_gust atm_phy_nwp/mo_util_phys.f90:105
+     25a:	movapd %xmm0,%xmm2
+     25e:	divsd  %xmm3,%xmm2
+     262:	movsd  0x0(%rip),%xmm0        # 26a <__diagnosis_icon_x_MOD_nwp_dyn_gust+0x208>
+     26a:	subsd  %xmm2,%xmm0
+     26e:	minsd  %xmm0,%xmm1
+     272:	pxor   %xmm0,%xmm0
+     276:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_gs_tke atm_phy_nwp/mo_nwp_diagnosis.f90:3151
+     3e9:	movsd  0x0(%rip),%xmm1        # 3f1 <__diagnosis_icon_x_MOD_calc_gs_tke+0xc1>
+     3f1:	mov    -0xb0(%rbp),%rax
+     3f8:	movsd  (%rax),%xmm0
+     3fc:	mov    -0xd0(%rbp),%rax
+     403:	movsd  0x35b0(%rax),%xmm2
+     40b:	subsd  %xmm2,%xmm0
+     40f:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calcmod atm_phy_nwp/mo_nwp_diagnosis.f90:2052
+    1d06:	mov    0xc80(%rax),%rax
+    1d0d:	imul   %rcx,%rax
+    1d11:	add    %rsi,%rax
+    1d14:	movsd  (%rax),%xmm0
+    1d18:	movsd  0x0(%rip),%xmm2        # 1d20 <__diagnosis_icon_x_MOD_calcmod+0x4a6>
+    1d20:	divsd  %xmm2,%xmm0
+    1d24:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calcmod atm_phy_nwp/mo_nwp_diagnosis.f90:2113
+    2113:	mov    0x2e60(%rdx),%rdx
+    211a:	imul   %rcx,%rdx
+    211e:	add    %rsi,%rdx
+    2121:	movsd  (%rdx),%xmm2
+    2125:	subsd  %xmm2,%xmm0
+    2129:	movapd %xmm0,%xmm2
+    212d:	maxsd  %xmm1,%xmm2
+== __diagnosis_icon_x_MOD_calcmod atm_phy_nwp/mo_nwp_diagnosis.f90:2122
+    242a:	add    %rdx,%rsi
+    242d:	mov    -0xa8(%rbp),%rdx
+    2434:	mov    0x2e60(%rdx),%rdx
+    243b:	imul   %rsi,%rdx
+    243f:	add    %rdi,%rdx
+    2442:	movsd  (%rdx),%xmm1
+    2446:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calcmod atm_phy_nwp/mo_nwp_diagnosis.f90:2151
+    2554:	movapd %xmm0,%xmm1
+    2558:	movsd  0x0(%rip),%xmm0        # 2560 <__diagnosis_icon_x_MOD_calcmod+0xce6>
+    2560:	mulsd  %xmm0,%xmm1
+    2564:	movq   %xmm1,%rax
+    2569:	movq   %rax,%xmm0
+    256e:	callq  2573 <__diagnosis_icon_x_MOD_calcmod+0xcf9>
+    2573:	maxsd  -0xb8(%rbp),%xmm0
+== __diagnosis_icon_x_MOD_nwp_diag_for_output atm_phy_nwp/mo_nwp_diagnosis.f90:1647
+    3ba1:	mov    0x90(%rdx),%rdx
+    3ba8:	imul   %rcx,%rdx
+    3bac:	add    %rsi,%rdx
+    3baf:	movsd  (%rdx),%xmm2
+    3bb3:	movsd  0x0(%rip),%xmm1        # 3bbb <__diagnosis_icon_x_MOD_nwp_diag_for_output+0x1547>
+    3bbb:	addsd  %xmm2,%xmm1
+    3bbf:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_diag_for_output atm_phy_nwp/mo_nwp_diagnosis.f90:1650
+    3d06:	add    %rdx,%rcx
+    3d09:	mov    0x50(%rbp),%rdx
+    3d0d:	mov    0x10a0(%rdx),%rdx
+    3d14:	imul   %rcx,%rdx
+    3d18:	add    %rsi,%rdx
+    3d1b:	movsd  (%rdx),%xmm1
+    3d1f:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_diag_for_output atm_phy_nwp/mo_nwp_diagnosis.f90:1653
+    3dca:	add    %rdx,%rcx
+    3dcd:	mov    0x10(%rbp),%rdx
+    3dd1:	mov    0x90(%rdx),%rdx
+    3dd8:	imul   %rcx,%rdx
+    3ddc:	add    %rsi,%rdx
+    3ddf:	movsd  (%rdx),%xmm1
+    3de3:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_diag_for_output atm_phy_nwp/mo_nwp_diagnosis.f90:1700
+    476c:	movsd  (%rdx),%xmm3
+    4770:	movsd  0x0(%rip),%xmm0        # 4778 <__diagnosis_icon_x_MOD_nwp_diag_for_output+0x2104>
+    4778:	subsd  %xmm3,%xmm0
+    477c:	movsd  0x0(%rip),%xmm3        # 4784 <__diagnosis_icon_x_MOD_nwp_diag_for_output+0x2110>
+    4784:	divsd  %xmm3,%xmm0
+    4788:	addsd  %xmm2,%xmm0
+    478c:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_diag_for_output atm_phy_nwp/mo_nwp_diagnosis.f90:1776
+    53ff:	add    %rdi,%rcx
+    5402:	movsd  (%rcx),%xmm0
+    5406:	movapd %xmm0,%xmm1
+    540a:	mulsd  %xmm0,%xmm1
+    540e:	movsd  0x0(%rip),%xmm0        # 5416 <__diagnosis_icon_x_MOD_nwp_diag_for_output+0x2da2>
+    5416:	addsd  %xmm2,%xmm1
+    541a:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1326
+    c371:	add    %rax,%rdx
+    c374:	mov    0x28(%rbp),%rax
+    c378:	mov    0xbd0(%rax),%rax
+    c37f:	imul   %rdx,%rax
+    c383:	add    %rcx,%rax
+    c386:	movsd  (%rax),%xmm1
+    c38a:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1330
+    c56b:	add    %rax,%rdx
+    c56e:	mov    0x28(%rbp),%rax
+    c572:	mov    0x2e60(%rax),%rax
+    c579:	imul   %rdx,%rax
+    c57d:	add    %rcx,%rax
+    c580:	movsd  (%rax),%xmm1
+    c584:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1330
+    c733:	mov    0x28(%rbp),%rax
+    c737:	mov    0x2e60(%rax),%rax
+    c73e:	imul   %rdx,%rax
+    c742:	add    %rcx,%rax
+    c745:	movsd  (%rax),%xmm1
+    c749:	divsd  -0x160(%rbp),%xmm1
+    c751:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1337
+    c94c:	add    %rdx,%rcx
+    c94f:	mov    0x28(%rbp),%rdx
+    c953:	mov    0xac8(%rdx),%rdx
+    c95a:	imul   %rcx,%rdx
+    c95e:	add    %rsi,%rdx
+    c961:	movsd  (%rdx),%xmm1
+    c965:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1343
+    cca8:	add    %rdx,%rcx
+    ccab:	mov    0x28(%rbp),%rdx
+    ccaf:	mov    0xb78(%rdx),%rdx
+    ccb6:	imul   %rcx,%rdx
+    ccba:	add    %rsi,%rdx
+    ccbd:	movsd  (%rdx),%xmm1
+    ccc1:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1349
+    cfac:	add    %rdx,%rcx
+    cfaf:	mov    0x28(%rbp),%rdx
+    cfb3:	mov    0xb20(%rdx),%rdx
+    cfba:	imul   %rcx,%rdx
+    cfbe:	add    %rsi,%rdx
+    cfc1:	movsd  (%rdx),%xmm1
+    cfc5:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1366
+    d347:	add    %rax,%rdx
+    d34a:	mov    0x28(%rbp),%rax
+    d34e:	mov    0xb20(%rax),%rax
+    d355:	imul   %rdx,%rax
+    d359:	add    %rcx,%rax
+    d35c:	movsd  (%rax),%xmm1
+    d360:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1366
+    d45b:	callq  d460 <__diagnosis_icon_x_MOD_calc_moist_integrals+0x1f9a>
+    d460:	movapd %xmm0,%xmm5
+    d464:	mulsd  -0x178(%rbp),%xmm5
+    d46c:	movq   %xmm5,%rax
+    d471:	movq   %rax,%xmm0
+    d476:	callq  d47b <__diagnosis_icon_x_MOD_calc_moist_integrals+0x1fb5>
+    d47b:	minsd  -0x160(%rbp),%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1368
+    d4c7:	add    %rax,%rdx
+    d4ca:	mov    0x28(%rbp),%rax
+    d4ce:	mov    0xb78(%rax),%rax
+    d4d5:	imul   %rdx,%rax
+    d4d9:	add    %rcx,%rax
+    d4dc:	movsd  (%rax),%xmm1
+    d4e0:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1368
+    d5d8:	callq  d5dd <__diagnosis_icon_x_MOD_calc_moist_integrals+0x2117>
+    d5dd:	movapd %xmm0,%xmm7
+    d5e1:	mulsd  -0x178(%rbp),%xmm7
+    d5e9:	movq   %xmm7,%rax
+    d5ee:	movq   %rax,%xmm0
+    d5f3:	callq  d5f8 <__diagnosis_icon_x_MOD_calc_moist_integrals+0x2132>
+    d5f8:	minsd  -0x160(%rbp),%xmm0
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1370
+    d6eb:	mov    0x28(%rbp),%rax
+    d6ef:	mov    0xac8(%rax),%rax
+    d6f6:	imul   %rdx,%rax
+    d6fa:	add    %rcx,%rax
+    d6fd:	movsd  (%rax),%xmm1
+    d701:	addsd  %xmm2,%xmm1
+    d705:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1371
+    d7b6:	mov    0x28(%rbp),%rax
+    d7ba:	mov    0xbd0(%rax),%rax
+    d7c1:	imul   %rdx,%rax
+    d7c5:	add    %rcx,%rax
+    d7c8:	movsd  (%rax),%xmm1
+    d7cc:	movapd %xmm1,%xmm2
+    d7d0:	maxsd  %xmm0,%xmm2
+== __diagnosis_icon_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1371
+    d7cc:	movapd %xmm1,%xmm2
+    d7d0:	maxsd  %xmm0,%xmm2
+    d7d4:	movsd  -0x58(%rbp),%xmm1
+    d7d9:	movsd  0x0(%rip),%xmm0        # d7e1 <__diagnosis_icon_x_MOD_calc_moist_integrals+0x231b>
+    d7e1:	divsd  %xmm2,%xmm0
+    d7e5:	sqrtsd %xmm0,%xmm0
+    d7e9:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:977
+    e331:	movsd  0x0(%rip),%xmm1        # e339 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x1c0>
+    e339:	mov    -0xd0(%rbp),%rax
+    e340:	movsd  (%rax),%xmm0
+    e344:	mov    0x10(%rbp),%rax
+    e348:	movsd  0x35a8(%rax),%xmm2
+    e350:	subsd  %xmm2,%xmm0
+    e354:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:1029
+    e8b0:	mov    0x170(%rax),%rax
+    e8b7:	imul   %rdx,%rax
+    e8bb:	add    %rcx,%rax
+    e8be:	movsd  (%rax),%xmm0
+    e8c2:	movsd  0x0(%rip),%xmm2        # e8ca <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x751>
+    e8ca:	subsd  %xmm2,%xmm0
+    e8ce:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:1029
+    e8c2:	movsd  0x0(%rip),%xmm2        # e8ca <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x751>
+    e8ca:	subsd  %xmm2,%xmm0
+    e8ce:	maxsd  %xmm1,%xmm0
+    e8d2:	movsd  0x0(%rip),%xmm1        # e8da <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x761>
+    e8da:	movsd  0x0(%rip),%xmm2        # e8e2 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x769>
+    e8e2:	divsd  %xmm2,%xmm0
+    e8e6:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:1053
+    f2ad:	pxor   %xmm1,%xmm1
+    f2b1:	movsd  0x0(%rip),%xmm0        # f2b9 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x1140>
+    f2b9:	subsd  -0x80(%rbp),%xmm0
+    f2be:	movsd  0x0(%rip),%xmm2        # f2c6 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x114d>
+    f2c6:	divsd  %xmm2,%xmm0
+    f2ca:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:1053
+    f2b9:	subsd  -0x80(%rbp),%xmm0
+    f2be:	movsd  0x0(%rip),%xmm2        # f2c6 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x114d>
+    f2c6:	divsd  %xmm2,%xmm0
+    f2ca:	maxsd  %xmm0,%xmm1
+    f2ce:	movsd  0x0(%rip),%xmm0        # f2d6 <__diagnosis_icon_x_MOD_calc_filtered_gusts+0x115d>
+    f2d6:	movapd %xmm1,%xmm2
+    f2da:	minsd  %xmm0,%xmm2
+== __diagnosis_icon_x_MOD_calc_filtered_gusts atm_phy_nwp/mo_nwp_diagnosis.f90:1054
+    f3b6:	imul   %rdx,%rax
+    f3ba:	add    %rcx,%rax
+    f3bd:	movsd  (%rax),%xmm0
+    f3c1:	subsd  -0x80(%rbp),%xmm0
+    f3c6:	mulsd  -0x88(%rbp),%xmm0
+    f3ce:	addsd  -0x80(%rbp),%xmm0
+    f3d3:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:167
+    f5a2:	mov    (%rax),%eax
+    f5a4:	mov    %eax,-0x64(%rbp)
+    f5a7:	movsd  0x0(%rip),%xmm0        # f5af <__diagnosis_icon_x_MOD_nwp_statistics+0x13e>
+    f5af:	mov    -0xf8(%rbp),%rax
+    f5b6:	movsd  (%rax),%xmm1
+    f5ba:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:170
+    f5c6:	divsd  %xmm1,%xmm0
+    f5ca:	movsd  %xmm0,-0x70(%rbp)
+    f5cf:	movsd  0x0(%rip),%xmm0        # f5d7 <__diagnosis_icon_x_MOD_nwp_statistics+0x166>
+    f5d7:	mov    -0xf8(%rbp),%rax
+    f5de:	movsd  (%rax),%xmm1
+    f5e2:	maxsd  %xmm0,%xmm1
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:343
+   100e5:	mov    0x48(%rbp),%rax
+   100e9:	mov    0xd30(%rax),%rax
+   100f0:	imul   %rcx,%rax
+   100f4:	add    %rsi,%rax
+   100f7:	movsd  (%rax),%xmm1
+   100fb:	addsd  %xmm2,%xmm1
+   100ff:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:369
+   10604:	add    %rax,%rcx
+   10607:	mov    0x48(%rbp),%rax
+   1060b:	mov    0x2ac0(%rax),%rax
+   10612:	imul   %rcx,%rax
+   10616:	add    %rsi,%rax
+   10619:	movsd  (%rax),%xmm1
+   1061d:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:379
+   1074b:	add    %rax,%rcx
+   1074e:	mov    0x48(%rbp),%rax
+   10752:	mov    0x1308(%rax),%rax
+   10759:	imul   %rcx,%rax
+   1075d:	add    %rsi,%rax
+   10760:	movsd  (%rax),%xmm1
+   10764:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:401
+   109e3:	mov    0x38(%rbp),%rax
+   109e7:	mov    0x20(%rax),%rax
+   109eb:	imul   %rcx,%rax
+   109ef:	add    %rsi,%rax
+   109f2:	movsd  (%rax),%xmm1
+   109f6:	movapd %xmm1,%xmm2
+   109fa:	minsd  %xmm0,%xmm2
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:471
+   11987:	add    %rax,%rcx
+   1198a:	mov    0x48(%rbp),%rax
+   1198e:	mov    0x2908(%rax),%rax
+   11995:	imul   %rcx,%rax
+   11999:	add    %rsi,%rax
+   1199c:	movsd  (%rax),%xmm1
+   119a0:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:472
+   11a7b:	add    %rax,%rcx
+   11a7e:	mov    0x48(%rbp),%rax
+   11a82:	mov    0x2960(%rax),%rax
+   11a89:	imul   %rcx,%rax
+   11a8d:	add    %rsi,%rax
+   11a90:	movsd  (%rax),%xmm1
+   11a94:	minsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:634
+   13547:	mov    0x48(%rbp),%rax
+   1354b:	mov    0x3e8(%rax),%rax
+   13552:	imul   %rdx,%rax
+   13556:	add    %rcx,%rax
+   13559:	movsd  (%rax),%xmm0
+   1355d:	addsd  %xmm2,%xmm0
+   13561:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:675
+   13d11:	mov    0x48(%rbp),%rax
+   13d15:	mov    0x440(%rax),%rax
+   13d1c:	imul   %rdx,%rax
+   13d20:	add    %rcx,%rax
+   13d23:	movsd  (%rax),%xmm0
+   13d27:	addsd  %xmm2,%xmm0
+   13d2b:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:680
+   13e65:	mov    0x48(%rbp),%rax
+   13e69:	mov    0x498(%rax),%rax
+   13e70:	imul   %rdx,%rax
+   13e74:	add    %rcx,%rax
+   13e77:	movsd  (%rax),%xmm0
+   13e7b:	addsd  %xmm2,%xmm0
+   13e7f:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:848
+   15c7e:	mov    0x48(%rbp),%rax
+   15c82:	mov    0x3e8(%rax),%rax
+   15c89:	imul   %rcx,%rax
+   15c8d:	add    %rsi,%rax
+   15c90:	movsd  (%rax),%xmm0
+   15c94:	addsd  %xmm2,%xmm0
+   15c98:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:888
+   1645f:	mov    0x48(%rbp),%rax
+   16463:	mov    0x440(%rax),%rax
+   1646a:	imul   %rcx,%rax
+   1646e:	add    %rsi,%rax
+   16471:	movsd  (%rax),%xmm0
+   16475:	addsd  %xmm2,%xmm0
+   16479:	maxsd  %xmm1,%xmm0
+== __diagnosis_icon_x_MOD_nwp_statistics atm_phy_nwp/mo_nwp_diagnosis.f90:893
+   165b3:	mov    0x48(%rbp),%rax
+   165b7:	mov    0x498(%rax),%rax
+   165be:	imul   %rcx,%rax
+   165c2:	add    %rsi,%rax
+   165c5:	movsd  (%rax),%xmm0
+   165c9:	addsd  %xmm2,%xmm0
+   165cd:	maxsd  %xmm1,%xmm0
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1218
+     c3d:	mov    0x28(%rbp),%rdx
+     c41:	mov    0x2e60(%rdx),%rdx
+     c48:	imul   %rsi,%rdx
+     c4c:	add    %rdi,%rdx
+     c4f:	movsd  (%rdx),%xmm1
+     c53:	movapd %xmm1,%xmm3
+     c57:	maxsd  %xmm0,%xmm3
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1218
+     cb5:	mov    0x2e60(%rdx),%rdx
+     cbc:	imul   %rsi,%rdx
+     cc0:	add    %rdi,%rdx
+     cc3:	movsd  (%rdx),%xmm1
+     cc7:	movsd  0x0(%rip),%xmm0        # ccf <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0xccf>
+     ccf:	movapd %xmm1,%xmm2
+     cd3:	minsd  %xmm0,%xmm2
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1227
+     d5e:	mov    -0x70(%rbp),%rax
+     d62:	movsd  (%rax,%rcx,8),%xmm2
+     d67:	movsd  0x0(%rip),%xmm0        # d6f <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0xd6f>
+     d6f:	subsd  %xmm2,%xmm0
+     d73:	movsd  0x0(%rip),%xmm2        # d7b <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0xd7b>
+     d7b:	subsd  %xmm2,%xmm0
+     d7f:	maxsd  %xmm1,%xmm0
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1239
+     edf:	mov    0x28(%rbp),%rdx
+     ee3:	mov    0x2e60(%rdx),%rdx
+     eea:	imul   %rsi,%rdx
+     eee:	add    %rdi,%rdx
+     ef1:	movsd  (%rdx),%xmm1
+     ef5:	movapd %xmm1,%xmm3
+     ef9:	maxsd  %xmm0,%xmm3
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1239
+     f57:	mov    0x2e60(%rdx),%rdx
+     f5e:	imul   %rsi,%rdx
+     f62:	add    %rdi,%rdx
+     f65:	movsd  (%rdx),%xmm1
+     f69:	movsd  0x0(%rip),%xmm0        # f71 <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0xf71>
+     f71:	movapd %xmm1,%xmm2
+     f75:	minsd  %xmm0,%xmm2
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1249
+    1000:	mov    -0x70(%rbp),%rax
+    1004:	movsd  (%rax,%rcx,8),%xmm2
+    1009:	movsd  0x0(%rip),%xmm0        # 1011 <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x1011>
+    1011:	subsd  %xmm2,%xmm0
+    1015:	movsd  0x0(%rip),%xmm2        # 101d <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x101d>
+    101d:	subsd  %xmm2,%xmm0
+    1021:	maxsd  %xmm1,%xmm0
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1262
+    120d:	mov    0x28(%rbp),%rdx
+    1211:	mov    0x2e60(%rdx),%rdx
+    1218:	imul   %rsi,%rdx
+    121c:	add    %rdi,%rdx
+    121f:	movsd  (%rdx),%xmm1
+    1223:	movapd %xmm1,%xmm3
+    1227:	maxsd  %xmm0,%xmm3
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1262
+    1285:	mov    0x2e60(%rdx),%rdx
+    128c:	imul   %rsi,%rdx
+    1290:	add    %rdi,%rdx
+    1293:	movsd  (%rdx),%xmm1
+    1297:	movsd  0x0(%rip),%xmm0        # 129f <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x129f>
+    129f:	movapd %xmm1,%xmm2
+    12a3:	minsd  %xmm0,%xmm2
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1272
+    132e:	mov    -0x70(%rbp),%rax
+    1332:	movsd  (%rax,%rcx,8),%xmm2
+    1337:	movsd  0x0(%rip),%xmm0        # 133f <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x133f>
+    133f:	subsd  %xmm2,%xmm0
+    1343:	movsd  0x0(%rip),%xmm2        # 134b <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x134b>
+    134b:	subsd  %xmm2,%xmm0
+    134f:	maxsd  %xmm1,%xmm0
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1286
+    153b:	mov    0x28(%rbp),%rdx
+    153f:	mov    0x2e60(%rdx),%rdx
+    1546:	imul   %rsi,%rdx
+    154a:	add    %rdi,%rdx
+    154d:	movsd  (%rdx),%xmm1
+    1551:	movapd %xmm1,%xmm3
+    1555:	maxsd  %xmm0,%xmm3
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1286
+    15b3:	mov    0x2e60(%rdx),%rdx
+    15ba:	imul   %rsi,%rdx
+    15be:	add    %rdi,%rdx
+    15c1:	movsd  (%rdx),%xmm1
+    15c5:	movsd  0x0(%rip),%xmm0        # 15cd <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x15cd>
+    15cd:	movapd %xmm1,%xmm2
+    15d1:	minsd  %xmm0,%xmm2
+== __diagnosis_overlap1_x_MOD_calc_moist_integrals atm_phy_nwp/mo_nwp_diagnosis.f90:1295
+    165c:	mov    -0x70(%rbp),%rax
+    1660:	movsd  (%rax,%rcx,8),%xmm2
+    1665:	movsd  0x0(%rip),%xmm0        # 166d <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x166d>
+    166d:	subsd  %xmm2,%xmm0
+    1671:	movsd  0x0(%rip),%xmm2        # 1679 <__diagnosis_overlap1_x_MOD_calc_moist_integrals+0x1679>
+    1679:	subsd  %xmm2,%xmm0
+    167d:	maxsd  %xmm1,%xmm0
+# 62 sites

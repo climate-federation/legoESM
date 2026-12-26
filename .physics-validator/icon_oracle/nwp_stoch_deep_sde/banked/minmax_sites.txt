@@ -1,0 +1,50 @@
+# gfortran 10.2 -O0 oracle objects: every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+     882:	f2 0f 10 04 ca       	movsd  (%rdx,%rcx,8),%xmm0
+     887:	66 0f 28 c8          	movapd %xmm0,%xmm1
+     88b:	f2 0f 59 8d e0 fe ff 	mulsd  -0x120(%rbp),%xmm1
+     892:	ff 
+     893:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 89b <__mo_stoch_deep_MOD_deep_stoch_sde+0x89b>
+     89a:	00 
+     89b:	f2 0f 5f c8          	maxsd  %xmm0,%xmm1
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+    1195:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+    1198:	48 98                	cltq   
+    119a:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    119e:	48 8b 45 20          	mov    0x20(%rbp),%rax
+    11a2:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    11a7:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    11ab:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+    11c1:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+    11c4:	48 98                	cltq   
+    11c6:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    11ca:	48 8b 45 28          	mov    0x28(%rbp),%rax
+    11ce:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    11d3:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    11d7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+    1225:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+    1228:	48 98                	cltq   
+    122a:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    122e:	48 8b 45 28          	mov    0x28(%rbp),%rax
+    1232:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1237:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    123b:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+    182d:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+    1830:	48 98                	cltq   
+    1832:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    1836:	48 8b 45 20          	mov    0x20(%rbp),%rax
+    183a:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    183f:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    1843:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_stoch_deep_MOD_deep_stoch_sde>:
+    1891:	8b 45 c4             	mov    -0x3c(%rbp),%eax
+    1894:	48 98                	cltq   
+    1896:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    189a:	48 8b 45 28          	mov    0x28(%rbp),%rax
+    189e:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    18a3:	66 0f ef c0          	pxor   %xmm0,%xmm0
+    18a7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0

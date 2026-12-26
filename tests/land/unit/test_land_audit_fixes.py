@@ -62,7 +62,7 @@ class TestSnowSublimation(unittest.TestCase):
         from legoesm.land.slab_land import step_land
 
         ncol = 4
-        config = LandConfig()
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
         dt = 3600.0
         # Cold surface with snow, but empty bucket
         forcing = _make_forcing(ncol, T_lowest=265.0, q_lowest=1e-3,
@@ -124,11 +124,14 @@ class TestSnowSublimation(unittest.TestCase):
                                f"Deposition should increase snow: {snow_old} -> {snow_new}, lhflx={lhflx}")
 
     def test_bucket_unchanged_during_snow_sublimation(self):
-        """W_bucket should not change from snow sublimation."""
+        """W_bucket should not change from snow sublimation.
+
+        Bare surface scheme: leaves above the snow do draw on the bucket
+        (test_slab_canopy_snow_latent.py)."""
         from legoesm.land.slab_land import step_land
 
         ncol = 4
-        config = LandConfig()
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
         dt = 3600.0
         # Snow-covered, no rain or melt — sublimation only
         forcing = _make_forcing(ncol, T_lowest=265.0, q_lowest=1e-4,

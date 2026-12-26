@@ -1,0 +1,7 @@
+# gfortran 10.2 -O0 oracle objects: external call SITES per routine (sites, not executed calls), without the
+# gfortran run-time and module procedures.  A power that is not listed is folded or expanded inline.
+<__mo_upatmo_phy_euv_MOD_euv_flux>: sin 1
+<__mo_upatmo_phy_euv_MOD_euv_heating>: exp 1
+<__mo_upatmo_phy_no_MOD_no_heating>: exp 1
+<__mo_upatmo_phy_srbc_MOD_srbc_heating>: exp 4
+<__mo_upatmo_phy_srbc_MOD_srbc_heating>: log10 1

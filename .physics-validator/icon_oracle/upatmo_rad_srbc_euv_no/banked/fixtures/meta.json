@@ -1,0 +1,1504 @@
+{
+ "tables": {
+  "entry": "tables",
+  "sp": [
+   "al",
+   "so2",
+   "sn2",
+   "so",
+   "f74113",
+   "ai"
+  ],
+  "calls": null
+ },
+ "srbc_layer_column": {
+  "entry": "srbc",
+  "sp": [],
+  "calls": {
+   "norm": {
+    "solvar_type": 1,
+    "solvar_data": 2
+   },
+   "low_rottman": {
+    "solvar_type": 2,
+    "solvar_data": 1
+   },
+   "low_lean": {
+    "solvar_type": 2,
+    "solvar_data": 2
+   },
+   "high_rottman": {
+    "solvar_type": 3,
+    "solvar_data": 1
+   },
+   "high_lean": {
+    "solvar_type": 3,
+    "solvar_data": 2
+   }
+  }
+ },
+ "srbc_column_above": {
+  "entry": "srbc",
+  "sp": [],
+  "calls": {
+   "norm": {
+    "solvar_type": 1,
+    "solvar_data": 2
+   },
+   "low_rottman": {
+    "solvar_type": 2,
+    "solvar_data": 1
+   },
+   "low_lean": {
+    "solvar_type": 2,
+    "solvar_data": 2
+   },
+   "high_rottman": {
+    "solvar_type": 3,
+    "solvar_data": 1
+   },
+   "high_lean": {
+    "solvar_type": 3,
+    "solvar_data": 2
+   }
+  }
+ },
+ "srbc_edges": {
+  "entry": "srbc",
+  "sp": [],
+  "calls": {
+   "norm": {
+    "solvar_type": 1,
+    "solvar_data": 2
+   },
+   "low_rottman": {
+    "solvar_type": 2,
+    "solvar_data": 1
+   },
+   "low_lean": {
+    "solvar_type": 2,
+    "solvar_data": 2
+   },
+   "high_rottman": {
+    "solvar_type": 3,
+    "solvar_data": 1
+   },
+   "high_lean": {
+    "solvar_type": 3,
+    "solvar_data": 2
+   },
+   "norm_own_search": {
+    "has_idx": 0,
+    "nidx": 0,
+    "idx": []
+   }
+  }
+ },
+ "srbc_options": {
+  "entry": "srbc",
+  "sp": [],
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_below_1": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": -4
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
+   },
+   "idx_all_columns": {
+    "has_idx": 1,
+    "nidx": 8,
+    "idx": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "idx": {
+    "has_idx": 1,
+    "nidx": 3,
+    "idx": [
+     2,
+     5,
+     7
+    ]
+   },
+   "idx_unordered_with_length": {
+    "has_idx": 1,
+    "nidx": 8,
+    "idx": [
+     7,
+     2,
+     5,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "has_nsun": 1,
+    "nsun": 3
+   },
+   "idx_truncated": {
+    "has_idx": 1,
+    "nidx": 5,
+    "idx": [
+     8,
+     1,
+     4,
+     5,
+     7
+    ],
+    "has_nsun": 1,
+    "nsun": 2
+   },
+   "idx_with_dark_columns": {
+    "has_idx": 1,
+    "nidx": 3,
+    "idx": [
+     1,
+     3,
+     6
+    ]
+   },
+   "idx_ignores_column_range": {
+    "has_idx": 1,
+    "nidx": 2,
+    "idx": [
+     1,
+     8
+    ],
+    "jcs": 3,
+    "jce": 6
+   },
+   "length_without_idx": {
+    "has_nsun": 1,
+    "nsun": 1
+   },
+   "no_sunlit_column": {
+    "has_nsun": 1,
+    "nsun": 0
+   },
+   "idx_length_zero": {
+    "has_idx": 1,
+    "nidx": 2,
+    "idx": [
+     1,
+     2
+    ],
+    "has_nsun": 1,
+    "nsun": 0
+   },
+   "idx_empty": {
+    "has_idx": 1,
+    "nidx": 0,
+    "idx": []
+   },
+   "all_dark": {
+    "prmu0": [
+     -0.5,
+     0.0,
+     -0.0,
+     -1.0,
+     -1e-300,
+     -0.2,
+     0.0,
+     -0.9
+    ]
+   },
+   "with_error_code": {
+    "has_err": 1
+   },
+   "error_transient": {
+    "solvar_type": 4,
+    "has_err": 1
+   },
+   "error_data_low": {
+    "solvar_type": 2,
+    "solvar_data": 3,
+    "has_err": 1
+   },
+   "error_data_high": {
+    "solvar_type": 3,
+    "solvar_data": 0,
+    "has_err": 1
+   },
+   "norm_ignores_data": {
+    "solvar_type": 1,
+    "solvar_data": 3,
+    "has_err": 1
+   },
+   "invalid_without_error_code": {
+    "solvar_type": 4
+   }
+  }
+ },
+ "srbc_zero_column": {
+  "entry": "srbc",
+  "sp": [],
+  "calls": {
+   "norm": {
+    "solvar_type": 1,
+    "solvar_data": 2
+   },
+   "low_rottman": {
+    "solvar_type": 2,
+    "solvar_data": 1
+   },
+   "low_lean": {
+    "solvar_type": 2,
+    "solvar_data": 2
+   },
+   "high_rottman": {
+    "solvar_type": 3,
+    "solvar_data": 1
+   },
+   "high_lean": {
+    "solvar_type": 3,
+    "solvar_data": 2
+   }
+  }
+ },
+ "euv_columns": {
+  "entry": "euv",
+  "sp": [
+   "heat"
+  ],
+  "calls": {
+   "default": {},
+   "low_std_perihelion": {
+    "solvar_type": 2,
+    "solcyc_type": 1,
+    "idate": [
+     2000,
+     1,
+     3,
+     5,
+     0,
+     0,
+     0
+    ]
+   },
+   "low_day27": {
+    "solvar_type": 2,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "high_day27": {
+    "solvar_type": 3,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "high_std": {
+    "solvar_type": 3,
+    "solcyc_type": 1
+   },
+   "norm_std": {
+    "solcyc_type": 1
+   },
+   "kepler": {
+    "orbit_type": 2,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "kepler_eccentric": {
+    "orbit_type": 2,
+    "solvar_type": 3,
+    "solcyc_type": 1,
+    "cecc": 0.3,
+    "clonp": 100.0
+   },
+   "perpetual_1992": {
+    "solvar_type": 2,
+    "lyr_perp": 1,
+    "yr_perp": 1992,
+    "idate": [
+     2004,
+     10,
+     7,
+     3,
+     0,
+     0,
+     0
+    ]
+   }
+  }
+ },
+ "euv_single_gas": {
+  "entry": "euv",
+  "sp": [
+   "heat"
+  ],
+  "calls": null
+ },
+ "euv_edges": {
+  "entry": "euv",
+  "sp": [
+   "heat"
+  ],
+  "calls": {
+   "list": {},
+   "own_search": {
+    "has_idx": 0,
+    "nidx": 0,
+    "idx": []
+   }
+  }
+ },
+ "euv_options": {
+  "entry": "euv",
+  "sp": [
+   "heat"
+  ],
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_below_1": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": -4
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
+   },
+   "idx_all_columns": {
+    "has_idx": 1,
+    "nidx": 8,
+    "idx": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "idx": {
+    "has_idx": 1,
+    "nidx": 3,
+    "idx": [
+     2,
+     5,
+     7
+    ]
+   },
+   "idx_unordered_with_length": {
+    "has_idx": 1,
+    "nidx": 8,
+    "idx": [
+     7,
+     2,
+     5,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "has_nsun": 1,
+    "nsun": 3
+   },
+   "idx_truncated": {
+    "has_idx": 1,
+    "nidx": 5,
+    "idx": [
+     8,
+     1,
+     4,
+     5,
+     7
+    ],
+    "has_nsun": 1,
+    "nsun": 2
+   },
+   "idx_with_dark_columns": {
+    "has_idx": 1,
+    "nidx": 3,
+    "idx": [
+     1,
+     3,
+     6
+    ]
+   },
+   "idx_ignores_column_range": {
+    "has_idx": 1,
+    "nidx": 2,
+    "idx": [
+     1,
+     8
+    ],
+    "jcs": 3,
+    "jce": 6
+   },
+   "length_without_idx": {
+    "has_nsun": 1,
+    "nsun": 1
+   },
+   "no_sunlit_column": {
+    "has_nsun": 1,
+    "nsun": 0
+   },
+   "idx_length_zero": {
+    "has_idx": 1,
+    "nidx": 2,
+    "idx": [
+     1,
+     2
+    ],
+    "has_nsun": 1,
+    "nsun": 0
+   },
+   "idx_empty": {
+    "has_idx": 1,
+    "nidx": 0,
+    "idx": []
+   },
+   "all_dark": {
+    "prmu0": [
+     -0.5,
+     0.0,
+     -0.0,
+     -1.0,
+     -1e-300,
+     -0.2,
+     0.0,
+     -0.9
+    ]
+   },
+   "with_error_code": {
+    "has_err": 1
+   },
+   "other_cycle_number_is_std": {
+    "solcyc_type": 0
+   },
+   "cycle_std": {
+    "solcyc_type": 1
+   }
+  }
+ },
+ "euv_errors": {
+  "entry": "euv_error",
+  "sp": [],
+  "calls": {
+   "solvar": {
+    "solvar_type": 4
+   },
+   "orbit": {
+    "orbit_type": 3
+   },
+   "both": {
+    "solvar_type": 4,
+    "orbit_type": 0
+   },
+   "none": {},
+   "solvar_without_code": {
+    "solvar_type": 4,
+    "has_err": 0
+   },
+   "orbit_without_code": {
+    "orbit_type": 3,
+    "has_err": 0
+   }
+  }
+ },
+ "euv_flux": {
+  "entry": "euv_flux",
+  "sp": [
+   "flux"
+  ],
+  "calls": {
+   "solvar1_cycle1_date0": {
+    "solvar_type": 1,
+    "solcyc_type": 1,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date0": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date1": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date2": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     14,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date3": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date4": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     28,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date5": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1989,
+     12,
+     25,
+     3,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date6": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     1850,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date7": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     2000,
+     2,
+     29,
+     23,
+     59,
+     59,
+     999
+    ]
+   },
+   "solvar1_cycle2_date8": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     6,
+     21,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar1_cycle2_date9": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     12,
+     31,
+     23,
+     59,
+     59,
+     500
+    ]
+   },
+   "solvar1_cycle2_date10": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "solvar1_cycle2_date11": {
+    "solvar_type": 1,
+    "solcyc_type": 2,
+    "idate": [
+     2100,
+     7,
+     4,
+     6,
+     1,
+     2,
+     3
+    ]
+   },
+   "solvar2_cycle1_date0": {
+    "solvar_type": 2,
+    "solcyc_type": 1,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date0": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date1": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date2": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     14,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date3": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date4": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     28,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date5": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1989,
+     12,
+     25,
+     3,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date6": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     1850,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date7": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     2000,
+     2,
+     29,
+     23,
+     59,
+     59,
+     999
+    ]
+   },
+   "solvar2_cycle2_date8": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     6,
+     21,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar2_cycle2_date9": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     12,
+     31,
+     23,
+     59,
+     59,
+     500
+    ]
+   },
+   "solvar2_cycle2_date10": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "solvar2_cycle2_date11": {
+    "solvar_type": 2,
+    "solcyc_type": 2,
+    "idate": [
+     2100,
+     7,
+     4,
+     6,
+     1,
+     2,
+     3
+    ]
+   },
+   "solvar3_cycle1_date0": {
+    "solvar_type": 3,
+    "solcyc_type": 1,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date0": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date1": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date2": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     14,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date3": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date4": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1990,
+     1,
+     28,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date5": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1989,
+     12,
+     25,
+     3,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date6": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     1850,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date7": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     2000,
+     2,
+     29,
+     23,
+     59,
+     59,
+     999
+    ]
+   },
+   "solvar3_cycle2_date8": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     6,
+     21,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "solvar3_cycle2_date9": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     2016,
+     12,
+     31,
+     23,
+     59,
+     59,
+     500
+    ]
+   },
+   "solvar3_cycle2_date10": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "solvar3_cycle2_date11": {
+    "solvar_type": 3,
+    "solcyc_type": 2,
+    "idate": [
+     2100,
+     7,
+     4,
+     6,
+     1,
+     2,
+     3
+    ]
+   }
+  }
+ },
+ "euv_flux_sq": {
+  "entry": "euv_flux_sq",
+  "sp": [],
+  "calls": {
+   "norm": {},
+   "low": {
+    "solvar_type": 2
+   },
+   "high": {
+    "solvar_type": 3
+   }
+  }
+ },
+ "euv_flux_sq_error": {
+  "entry": "euv_flux_sq_error",
+  "sp": [],
+  "calls": {
+   "with_code": {},
+   "without_code": {
+    "has_err": 0
+   }
+  }
+ },
+ "sun": {
+  "entry": "sun",
+  "sp": [],
+  "calls": {
+   "vsop87_date0": {
+    "orbit_type": 1,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date1": {
+    "orbit_type": 1,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date2": {
+    "orbit_type": 1,
+    "idate": [
+     1990,
+     1,
+     14,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date3": {
+    "orbit_type": 1,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date4": {
+    "orbit_type": 1,
+    "idate": [
+     1990,
+     1,
+     28,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date5": {
+    "orbit_type": 1,
+    "idate": [
+     1989,
+     12,
+     25,
+     3,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date6": {
+    "orbit_type": 1,
+    "idate": [
+     1850,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date7": {
+    "orbit_type": 1,
+    "idate": [
+     2000,
+     2,
+     29,
+     23,
+     59,
+     59,
+     999
+    ]
+   },
+   "vsop87_date8": {
+    "orbit_type": 1,
+    "idate": [
+     2016,
+     6,
+     21,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "vsop87_date9": {
+    "orbit_type": 1,
+    "idate": [
+     2016,
+     12,
+     31,
+     23,
+     59,
+     59,
+     500
+    ]
+   },
+   "vsop87_date10": {
+    "orbit_type": 1,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "vsop87_date11": {
+    "orbit_type": 1,
+    "idate": [
+     2100,
+     7,
+     4,
+     6,
+     1,
+     2,
+     3
+    ]
+   },
+   "kepler_date0": {
+    "orbit_type": 2,
+    "idate": [
+     1990,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date1": {
+    "orbit_type": 2,
+    "idate": [
+     1990,
+     1,
+     7,
+     18,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date2": {
+    "orbit_type": 2,
+    "idate": [
+     1990,
+     1,
+     14,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date3": {
+    "orbit_type": 2,
+    "idate": [
+     1990,
+     1,
+     21,
+     6,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date4": {
+    "orbit_type": 2,
+    "idate": [
+     1990,
+     1,
+     28,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date5": {
+    "orbit_type": 2,
+    "idate": [
+     1989,
+     12,
+     25,
+     3,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date6": {
+    "orbit_type": 2,
+    "idate": [
+     1850,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date7": {
+    "orbit_type": 2,
+    "idate": [
+     2000,
+     2,
+     29,
+     23,
+     59,
+     59,
+     999
+    ]
+   },
+   "kepler_date8": {
+    "orbit_type": 2,
+    "idate": [
+     2016,
+     6,
+     21,
+     12,
+     0,
+     0,
+     0
+    ]
+   },
+   "kepler_date9": {
+    "orbit_type": 2,
+    "idate": [
+     2016,
+     12,
+     31,
+     23,
+     59,
+     59,
+     500
+    ]
+   },
+   "kepler_date10": {
+    "orbit_type": 2,
+    "idate": [
+     2026,
+     12,
+     24,
+     17,
+     45,
+     10,
+     0
+    ]
+   },
+   "kepler_date11": {
+    "orbit_type": 2,
+    "idate": [
+     2100,
+     7,
+     4,
+     6,
+     1,
+     2,
+     3
+    ]
+   }
+  }
+ },
+ "no_columns": {
+  "entry": "no",
+  "sp": [],
+  "calls": null
+ },
+ "no_edges": {
+  "entry": "no",
+  "sp": [],
+  "calls": null
+ },
+ "no_options": {
+  "entry": "no",
+  "sp": [],
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_below_1": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": -4
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
+   }
+  }
+ }
+}

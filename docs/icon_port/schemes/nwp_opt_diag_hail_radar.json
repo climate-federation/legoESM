@@ -1,0 +1,186 @@
+{
+ "scheme": "nwp_opt_diag_hail_radar",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1843,
+   "name": "compute_field_twater",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_twater. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); no switch on the state, linear in the masses; derivatives compared with the exact ones. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 1955,
+   "name": "compute_field_q_sedim",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_q_sedim. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); no switch on the state, linear in the masses; derivatives compared with the exact ones. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 2234,
+   "name": "compute_field_tcond_max",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_tcond_max. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4088,
+   "name": "compute_field_dbz3d_lin",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dbz3d_lin. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); no switch of its own; the smooth default and its gaps are those of icon_radar_reflectivity.py. Standalone kernel: nothing calls it. Default arm only (Rayleigh approximation); the arms of the external EMVORADO library (HAVE_RADARFWO) are not applicable"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4815,
+   "name": "compute_field_dbzcmax",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dbzcmax. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4879,
+   "name": "compute_field_dbz850",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dbz850. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); no switch: picks a given level; derivative compared with the exact one. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 4949,
+   "name": "compute_field_dbzlmx",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dbzlmx. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5022,
+   "name": "compute_field_echotop",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_echotop. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch; whether an echo top is missing stays a flag. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5132,
+   "name": "compute_field_echotopinm",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_echotopinm. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch; whether an echo top is missing stays a flag. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5478,
+   "name": "compute_field_dhail",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - only calls the hail growth model hailcast (mo_diag_hailcast), which is not converted (coordinator vote Y6: later); its result, the five embryo diameters, is a plain input of compute_hail_statistics"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 5498,
+   "name": "compute_hail_statistics",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_hail_statistics. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it. The call of hailcast before the statistics is not applicable, see compute_field_dhail"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6392,
+   "name": "compute_field_dmean_2mom",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dmean_2mom. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch; derivatives of the six species compared with the exact ones outside the bands. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6517,
+   "name": "compute_field_dmhail_2mom_surf",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_dmhail_2mom_surf. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6593,
+   "name": "compute_field_demaxhail_2mom_surf",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_demaxhail_2mom_surf. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6700,
+   "name": "compute_field_kef_2mom_surf",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py icon_compute_field_kef_2mom_surf. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); smooth default (RULE 5) with recorded gaps and check_grads per switch. Standalone kernel: nothing calls it. ICON's formula lacks the air density its unit W/m2 needs; kept"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6807,
+   "name": "maximize_field_2dr",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - output bookkeeping: a bare MAX of the stored and the new field (coordinator note)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90",
+   "line": 6861,
+   "name": "maximize_field_3d2dr",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - output bookkeeping: a bare MAX of the stored field and all levels of the new one (coordinator note)"
+  },
+  {
+   "file": "src/atm_dyn_iconam/mo_nh_diagnose_pres_temp.f90",
+   "line": 361,
+   "name": "calc_qsum",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_hail_radar_diagnostics.py inside icon_compute_field_twater. Hard form bitwise vs the compiled oracle on the banked fixtures with glibc's exp, log and tanh and fixed XLA flags (port/compare_port.py); no switch on the state, linear in the masses; derivatives compared with the exact ones. Standalone kernel: nothing calls it. Called by compute_field_twater only here; the other routines of its file belong to the dynamical core"
+  }
+ ]
+}

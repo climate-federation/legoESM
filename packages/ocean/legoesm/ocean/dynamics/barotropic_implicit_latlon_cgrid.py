@@ -957,8 +957,8 @@ def _make_multigrid_preconditioner_banded(
     allreduce — the multinode weak-scaling reduction-latency wall.
 
     Per level: a 2x-coarsened band layout (:func:`_coarse_band_hierarchy`); the
-    coarse geometry is the GLOBAL coarse ``create_latlon_grid`` SLICED to the
-    band (:func:`slice_latlon_grid_to_band`); band-aware faces
+    coarse geometry is that of the GLOBAL coarse ``create_latlon_grid`` SLICED to
+    the band (:func:`slice_cgrid_geometry_to_band`); band-aware faces
     (:func:`_faces_from_cell_depth_banded`, edge v-faces span the rank cut, only
     true poles walled); the production Helmholtz ``A_op`` (halo-exchanges
     internally) + a comm-free zonal-line smoother.  The 2x2 cell-depth/mask
@@ -973,7 +973,7 @@ def _make_multigrid_preconditioner_banded(
     correct — so it is allowed (degraded, not wrong), as in the serial case.
     """
     from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
-    from legoesm.parallel.latlon_mpi import slice_latlon_grid_to_band
+    from legoesm.parallel.latlon_mpi import slice_cgrid_geometry_to_band
 
     if is_tripolar(grid):
         raise ValueError(
@@ -1012,16 +1012,11 @@ def _make_multigrid_preconditioner_banded(
         if lvl == 0:
             g = grid
         else:
-            # Global coarse grid sliced to THIS band, THEN ensure_geometry (the
-            # production order; slice_latlon_grid_to_band needs the LatLonGrid's
-            # lat_v, which ensure_geometry drops, and is regular-grid-safe —
-            # unlike slice_cgrid_geometry_to_band, which assumes a tripolar
-            # fold).  Uniform dlat => the band-edge metrics are consistent
-            # across ranks.
-            g = ensure_geometry(slice_latlon_grid_to_band(
-                create_latlon_grid(
-                    n_lat=blay.n_lat_global, n_lon=blay.n_lon_global),
-                blay, skip_total_area_reduce=True))
+            # Metrics of the GLOBAL coarse grid first, THEN the slice:
+            # ensure_geometry gives the first and last v-face of whatever it is
+            # handed zero width (a pole), so on a band it would wall the cut.
+            g = slice_cgrid_geometry_to_band(ensure_geometry(create_latlon_grid(
+                n_lat=blay.n_lat_global, n_lon=blay.n_lon_global)), blay)
         H_u, H_v, u_mask, v_mask = _faces_from_cell_depth_banded(Hc, m, blay)
         A_op = _make_helmholtz(H_u, H_v, coeff, g, m, u_mask, v_mask)
         smoother = _make_zonal_line_preconditioner(H_u, H_v, coeff, g, m)
@@ -1294,8 +1289,8 @@ def _global_max_stopgrad(local_max: jnp.ndarray) -> jnp.ndarray:
     if _ax is not None:
         return jax.lax.stop_gradient(jax.lax.pmax(val, _ax))
     if is_multi_process():
-        from legoesm.parallel.reductions import allreduce_mpi
-        return jax.lax.stop_gradient(allreduce_mpi(val, op="max"))
+        from legoesm.parallel.reductions import global_max_mpi
+        return jax.lax.stop_gradient(global_max_mpi(val))
     return val
 
 

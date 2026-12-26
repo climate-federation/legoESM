@@ -59,23 +59,9 @@ from legoesm.driver.config import (  # noqa: E402
     OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
+from tests.distributed.test_mpas_multilayer_land_mpi import _shared_tmpdir  # noqa: E402
 
 RES, NLEV, DT, DAYS = 3, 20, 300.0, 1     # level 3 = 642 cells
-
-
-def _shared_tmpdir(prefix):
-    """One directory, made by rank 0 and broadcast.
-
-    Each rank calling ``mkdtemp`` gets its OWN directory, so only rank 0 would
-    find the checkpoint it writes; and ``/tmp`` is node-local, so a multi-node
-    run needs the shared filesystem anyway.
-    """
-    comm = MPI.COMM_WORLD
-    d = None
-    if comm.Get_rank() == 0:
-        d = tempfile.mkdtemp(prefix=prefix, dir=os.environ.get(
-            "LEGOESM_TEST_SHARED_TMP", "/work/bd1083/b309178/diffESM"))
-    return comm.bcast(d, root=0)
 
 
 def _build(distributed, output_dir=None):
@@ -85,7 +71,7 @@ def _build(distributed, output_dir=None):
     # surface energy budget to integrate.
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=RES, nlev=NLEV,
-                        vertical_coord="sigma"),
+                        vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=DT),
         output=OutputConfig(output_dir="", diag_days=0),
         days=DAYS, dataset="analytical", radiation="gray",
