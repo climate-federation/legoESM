@@ -6761,8 +6761,10 @@ class ModelDriver:
                     self.config, "cloud_cam6_conv_water_frac_limit", None),
                 cam6_rad_gate_log_width=getattr(
                     self.config, "cloud_cam6_rad_gate_log_width", None),
-                # CLUBB-MF's plume cloud, as radiation combines it with ZM's.
-                clubb_mf_cloud=bool(getattr(self.config, "clubb_mf", False)) or None,
+                # CLUBB-MF's plume cloud, as radiation combines it with ZM's
+                # (cam6_clubb only; other schemes have no deep cloud to join).
+                clubb_mf_cloud=(_cloud_scheme == "cam6_clubb" and bool(
+                    getattr(self.config, "clubb_mf", False))) or None,
                 mf_cldfrac_fac=getattr(
                     self.config, "cloud_clubb_mf_cldfrac_fac", None),
             )
