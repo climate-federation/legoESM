@@ -3414,9 +3414,10 @@ class _PPMSwitch:
     strict or not as in the source.  A finite sharpness replaces each
     comparison ``lhs < rhs`` by the weight ``sigmoid(sharpness * z)`` with
     ``z = (rhs - lhs) / (|lhs| + |rhs|)``, a relative difference in
-    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and an equality test
-    ``x == 0`` by ``exp(-(sharpness * x / |x|)^2)``; the branches are then
-    blended with that weight.  The relative form keeps the limiter
+    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and the sign of a
+    difference by the same weight of its ratio to a neighbouring one
+    (:meth:`positive`, :meth:`opposite`); the branches are then blended with
+    that weight.  The relative form keeps the limiter
     positively homogeneous (scaling the field scales its transport), so a
     tracer with a uniform ratio to its bulk keeps that ratio under its own
     limiter too.  A comparison against zero gives z = +-1 and stays sharp
@@ -3435,17 +3436,27 @@ class _PPMSwitch:
             return lhs < rhs if strict else lhs <= rhs
         from legoesm.core.smooth import sigmoid_switch
         lhs = jnp.broadcast_to(lhs, jnp.shape(rhs)) if jnp.ndim(lhs) == 0 else lhs
-        d = rhs - lhs
-        den = jnp.abs(lhs) + jnp.abs(rhs) + self.floor
-        z = jnp.where(den > 0, d / jnp.where(den > 0, den, 1.0), 0.0)
+        z = self.ratio(rhs - lhs, jnp.abs(lhs) + jnp.abs(rhs) + self.floor)
         return sigmoid_switch(z, self.sharpness)
 
-    def eq0(self, x):
+    @staticmethod
+    def ratio(x, den):
+        """``x / den`` for ``den >= 0``, and 0 where ``den**2``, which the
+        derivative divides by, underflows (tracers reach 1e-140 in real states)."""
+        ok = den > float(jnp.finfo(den.dtype).tiny) ** 0.5
+        return jnp.where(ok, x / jnp.where(ok, den, 1.0), 0.0)
+
+    def positive(self, x, scale):
+        """``x > 0``, blended where ``|x|`` is below about ``4 scale / sharpness``."""
         if self.hard:
-            return x == 0
-        den = jnp.abs(x)
-        z = jnp.where(den > 0, x / jnp.where(den > 0, den, 1.0), 0.0)
-        return jnp.exp(-(self.sharpness * z) ** 2)
+            return x > 0
+        from legoesm.core.smooth import sigmoid_switch
+        return sigmoid_switch(self.ratio(x, scale), self.sharpness)
+
+    def opposite(self, x, y):
+        """``x y < 0``, blended where one is small against the other."""
+        big = jnp.maximum(jnp.abs(x), jnp.abs(y))
+        return self.positive(-self.ratio(x, big) * y, big)
 
     @staticmethod
     def both(w1, w2):
@@ -3474,24 +3485,24 @@ class _PPMSwitch:
         return self.pick(self.lt(jnp.zeros_like(b[0]), b[0], strict=False), aa, -aa)
 
 
-def _kmppm(sw, dm, a, al, ar, a6, lmt):
+def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
     """mapz_module.F90 kmppm (:1092-1198) on stacked cells; returns
     ``(al, ar, a6)``.  ``lmt`` 0: standard PPM constraint; 1: Lin's full
-    monotonicity constraint; 2: positive definite constraint."""
+    monotonicity constraint; 2: positive definite constraint.  ``flat`` (lmt 0):
+    the decision ``dm == 0``."""
     if lmt == 0:
-        da1 = ar - al
-        da2 = da1 * da1
-        a6da = a6 * da1
-        lo = sw.lt(a6da[0], -da2[0])            # a6da < -da2
-        hi = sw.lt(da2[0], a6da[0])             # a6da >  da2
+        # a6 da1 against -+da1^2, both divided by |da1| (the squares underflow)
+        da1 = ar[0] - al[0]
+        a6s, size = a6[0] * jnp.sign(da1), jnp.abs(da1)
+        lo = sw.lt(a6s, -size)
+        hi = sw.lt(size, a6s)
         a6_lo = 3.0 * (al - a)
         a6_hi = 3.0 * (ar - a)
         al_n = sw.pick(lo, al, sw.pick(hi, ar - a6_hi, al))
         ar_n = sw.pick(lo, al - a6_lo, ar)
         a6_n = sw.pick(lo, a6_lo, sw.pick(hi, a6_hi, a6))
-        z = sw.eq0(dm[0])                       # dm == 0: flat cell
-        return (sw.pick(z, a, al_n), sw.pick(z, a, ar_n),
-                sw.pick(z, jnp.zeros_like(a6), a6_n))
+        return (sw.pick(flat, a, al_n), sw.pick(flat, a, ar_n),
+                sw.pick(flat, jnp.zeros_like(a6), a6_n))
     if lmt == 1:
         qmp = 2.0 * dm
         al = a - sw.sign(sw.min2(sw.abs(qmp), sw.abs(al - a)), qmp)
@@ -3500,10 +3511,9 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt):
     if lmt == 2:
         dlr = ar - al
         out = sw.lt(sw.abs(dlr)[0], -a6[0])     # |ar - al| < -a6
-        # a6 < 0 wherever ``out`` holds; elsewhere fmin's value is discarded,
-        # so the divisor there only has to be finite and non-zero.
-        a6s = jnp.where(a6[0] < 0, a6[0], -1.0)
-        fmin = a[0] + 0.25 * dlr[0] ** 2 / a6s + a6[0] / 12.0
+        # a6 < 0 wherever ``out`` holds; elsewhere fmin's value is discarded.
+        fmin = (a[0] - 0.25 * dlr[0] * sw.ratio(dlr[0], jnp.maximum(-a6[0], 0.0))
+                + a6[0] / 12.0)
         act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin)))
         flat = sw.both(sw.lt(a[0], ar[0]), sw.lt(a[0], al[0]))
         rgt = sw.lt(al[0], ar[0])                # ar > al
@@ -3543,9 +3553,9 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     -----
     Every Fortran k loop here reads only arrays written by earlier loops, so
     each is vectorised over k with static level masks.  The tie-breaking of
-    Fortran ``max``/``min`` never changes a value.  The two divisions whose
-    value can be discarded (by ``df2`` in steepz and by ``a6`` in kmppm
-    lmt 2) get a finite stand-in divisor where the quotient is not used.
+    Fortran ``max``/``min`` never changes a value.  The divisions by ``df2``
+    (steepz) and by ``a6`` (kmppm lmt 2) are written so that neither they nor
+    their derivatives overflow (:meth:`_PPMSwitch.ratio`).
     """
     if iv not in (-1, 0, 1):
         raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (-1, 0 or 1)")
@@ -3592,11 +3602,13 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     f = (S(rat, 1) - rat) / (dpm1 + dp + dpp1)             # k = 2..km-1
     fp, fm = S(f, 1), S(f, -1)
     dg2 = (fp - fm) * ((dpp1 - dpm1) ** 2 + d4 * d4p1)
-    df2b = df2[0]
-    ratio = (-0.1875 * dg2 / jnp.where(df2b != 0, df2b, 1.0))[None]
-    alfa_v = sw.max2(jnp.zeros_like(ratio), sw.min2(ratio, jnp.full_like(ratio, 0.5)))[0]
-    nonzero = (df2b != 0) if sw.hard else 1.0 - sw.eq0(df2b)
-    cond = sw.both(sw.lt(fp * fm, jnp.zeros_like(fm)), nonzero)
+    # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without the pole at df2 = 0:
+    # up / max(|df2|, 2 up), up = 0.1875 |dg2| where dg2 and df2 differ in sign
+    size = jnp.abs(df2[0])
+    up = 0.1875 * jnp.abs(dg2) * sw.positive(
+        -jnp.sign(dg2) * df2[0], jnp.abs(delqm1[0]) + jnp.abs(delq[0]))
+    alfa_v = sw.ratio(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
+    cond = sw.opposite(fp, fm)
     alfa = jnp.where(lev(3, km - 2), sw.pick(cond, alfa_v, jnp.zeros_like(alfa_v)), 0.0)
     alm1 = S(alfa, -1)
     al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
@@ -3654,8 +3666,13 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     def _apply(mask, new):
         return tuple(jnp.where(mask, n, o) for n, o in zip(new, (al, ar, a6)))
 
+    # dc == 0, a local extreme.  Smooth form: from the signs of the differences to
+    # the neighbours, since the blended dc is small there but not zero.  The first and
+    # last layer have one neighbour; the constraint itself makes them flat at dc = 0.
+    flat = (dc[0] == 0) if sw.hard else jnp.where(
+        lev(2, km - 1), sw.opposite(delqm1[0], delq[0]), 0.0)
     # top two layers: standard PPM constraint
-    al, ar, a6 = _apply(lev(1, 2), _kmppm(sw, dc, a, al, ar, a6, 0))
+    al, ar, a6 = _apply(lev(1, 2), _kmppm(sw, dc, a, al, ar, a6, 0, flat))
     m_mid = lev(3, km - 2)
     if kord >= 7:
         h2 = S(dc, 1) - S(dc, -1)                 # k = 2..km-1
@@ -3680,7 +3697,7 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
         al, ar, a6 = _apply(m_mid, _kmppm(sw, dc, a, al, ar, a6, 1))
     # bottom two layers: A6 recomputed, standard PPM constraint
     a6_b = 3.0 * (2.0 * a - (al + ar))
-    al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0))
+    al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0, flat))
     return al, ar, a6
 
 
@@ -3760,12 +3777,10 @@ def vertical_advection_hybrid_ppm(
     constraint would have clipped exactly.  The choice of donor by the sign
     of the mass flux blends within ``flux_smoothing_width`` [Pa/s] of zero, as
     in the van Leer operator (0 = CAM's hard choice).
-    The limiter's comparisons against ZERO (``abs``, ``sign``, the flat-cell
-    ``dm == 0`` test) see a relative difference of exactly +-1 and so stay
-    hard at any finite sharpness; ``abs`` is continuous and ``sign`` multiplies
-    a magnitude that vanishes with ``dm``, so AD is exact almost everywhere,
-    but these are not smoothed (follow-up: an absolute-width form; the wind
-    edges of ``iv = -1`` have one).  Valid for
+    ``abs`` and ``sign`` of a slope see a relative difference of exactly +-1 and
+    stay hard at any finite sharpness.  Both are continuous where they are used (a
+    slope changes sign only at a local extreme, where its limited value is zero
+    on both sides); the wind edges of ``iv = -1`` have an absolute width.  Valid for
     a vertical Courant number ``c <= 1`` (measured about 0.01 at L32, dt
     300 s); larger ``c`` is not guarded.
     """

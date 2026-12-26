@@ -62,7 +62,7 @@ mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried 
 # subtropical low-cloud decks reflect 12.5 / 16.5 W/m2 more sunlight and reach
 # CESM2's range.  KNOWN COST: the mean map error rises by 0.02 / 0.05 (CESM2 = 1),
 # from more cold cloud over the tropical seas.
-mpas_vert_advection_scheme: ppm        # heat; the column energy still closes
+mpas_vert_advection_scheme: ppm        # heat; the energy fixer closes the global budget
 tracer_vertical_scheme: ppm            # water, ice, rain, snow and their numbers
 # The centred vertical transport damps nothing: the wind over tropical seas
 # zigzags from layer to layer 3 to 4 times as much as in CAM6 (-75 to -45 C).

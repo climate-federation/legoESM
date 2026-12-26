@@ -120,6 +120,15 @@ def test_gradient_through_the_mixing():
     check_grads(f, (jnp.zeros(FX["T"].shape),), order=1, modes=("fwd", "rev"), eps=1e-2, rtol=1e-6, atol=1e-9)
 
 
+def test_an_empty_column_keeps_its_derivative():
+    """Rain added to one layer of columns without rain comes out mixed, with its mass."""
+    dq = jnp.zeros(FX["T"].shape).at[:, -4].set(1.0)
+    _, out = jax.jvp(lambda q: q + DT * _call({"q_r": q}, hydrometeor_mixing="cam6").dq_hydrometeors_dt["q_r"],
+                     (jnp.zeros_like(dq),), (dq,))
+    np.testing.assert_allclose((np.asarray(out) * DP).sum(1), (np.asarray(dq) * DP).sum(1), rtol=1e-12)
+    assert np.abs(np.asarray(out - dq)).max() > 1e-3                                # and is mixed
+
+
 @pytest.mark.parametrize("detrain", [False, True])
 def test_mesh_lane_applies_it(mpas_case, detrain):                                 # noqa: F811
     """The MPAS lane hands over the tracers it carries, returns their tendencies next to the detrained ice, and keeps

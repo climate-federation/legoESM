@@ -1538,12 +1538,12 @@ def _step_multilayer_land_impl(
     # not raw precip, since interception removed the intercepted part upstream.
     max_soil_evap = jnp.maximum(
         extractable_water / dt + infil_rain + melt_rate, 0.0)
+    # The canopy's own stores supply the wet-leaf evaporation (phase 2 below), so a
+    # frozen or dry root zone does not block it.  It is reserved here, outside the
+    # soil cap and the bare/root partition below (whose canopy share excludes it),
+    # and never funds transpiration or bare-soil evaporation.
+    _snow_reserved = _liq_reserved = 0.0                  # kg m-2 s-1
     if _canopy_snow_on:
-        # The canopy snow store supplies its own sublimation (phase 2 below),
-        # so a frozen root zone does not block it.  Only the share of the
-        # wet-leaf demand the phase split would draw from SNOW is exempt from
-        # the soil cap: the snow store never funds transpiration, bare-soil
-        # evaporation or the liquid store's share.
         if surface_out.Tf_Sun is None or surface_out.Tf_Sh is None:
             raise ValueError("canopy_snow needs the two-leaf leaf temperatures")
         _cs = config.canopy_snow
@@ -1555,12 +1555,19 @@ def _step_multilayer_land_impl(
         _snow_supply, _liq_share = split_wet_evap(
             _cold * _dem_wet, (1.0 - _cold) * _dem_wet, _snocan_mid, _liq_av,
             _cs.relative_width)
-        # Reserved first, outside the soil cap and the bare/root partition
-        # below (whose canopy share excludes it), then added back to the canopy
-        # stream; phase 2 draws exactly this from the snow store.
         _snow_reserved = min_rel(_snow_supply / dt, jnp.maximum(soil_evap_demand, 0.0),
                                  _cs.relative_width)
-        soil_evap_demand = soil_evap_demand - _snow_reserved
+        _liq_reserved = min_rel(
+            _liq_share / dt, jnp.maximum(soil_evap_demand, 0.0) - _snow_reserved,
+            _cs.relative_width)
+    elif _do_intercept:
+        _liq_reserved = jnp.minimum(
+            jnp.minimum(jnp.maximum(surface_out.LE_wet_canopy, 0.0) / _L_v_T, _W_int / dt),
+            jnp.maximum(soil_evap_demand, 0.0))
+    _wet_leaf = _canopy_snow_on or _do_intercept
+    if _wet_leaf:
+        _wet_evap = _snow_reserved + _liq_reserved
+        soil_evap_demand = soil_evap_demand - _wet_evap
     soil_evap = jnp.minimum(soil_evap_demand, max_soil_evap)
 
     # --- Root water uptake partition ---
@@ -1584,8 +1591,8 @@ def _step_multilayer_land_impl(
     # for it.
     f_veg = jnp.clip(w_frac_rz, 0.0, 1.0)
     _le_canopy_part = surface_out.LE_canopy
-    if _canopy_snow_on and _le_canopy_part is not None:
-        _le_canopy_part = _le_canopy_part - _snow_reserved * _L_v_T
+    if _wet_leaf and _le_canopy_part is not None:
+        _le_canopy_part = _le_canopy_part - _wet_evap * _L_v_T
     if _partial_cover:
         # The soil stream is transpiration plus the snow-FREE share of the ground
         # latent, split like any snow-free cell.
@@ -1600,59 +1607,26 @@ def _step_multilayer_land_impl(
         evap_bare, evap_transp = _partition_latent_root_top(
             soil_evap, has_snow, f_veg,
             _le_canopy_part, surface_out.LE_soil)
-    if _canopy_snow_on:
-        evap_transp = evap_transp + _snow_reserved
-        soil_evap = soil_evap + _snow_reserved
 
-    # --- Canopy interception, phase 2: deplete the store by the wet-leaf flux --
-    # The canopy energy balance already computed the wet-leaf evaporation
-    # (``surface_out.LE_wet_canopy``, the fwet share of the boosted LE — a real
-    # interception-loss latent flux, NOT re-labelled transpiration).  That water
-    # is drawn from the store; the REST of the canopy latent stays transpiration
-    # from the root zone.  Cap the draw by the store (fwet is bounded, so this
-    # rarely bites); any store shortfall reverts that flux to the soil sink, so
-    # the total soil+canopy water budget closes against precip - ET - runoff and
-    # the reported LE is unchanged.
+    # --- Canopy interception, phase 2: the stores pay the wet-leaf evaporation --
+    # The canopy energy balance already computed that flux (``surface_out.
+    # LE_wet_canopy``, the fwet share of the boosted LE: a real interception loss,
+    # not re-labelled transpiration).  CLM5 CanopyFluxesMod 1257-1272: leaves at or
+    # below freezing (CLM's one t_veg; here the sunlit-fraction-weighted mean leaf
+    # temperature) draw snow first then liquid, warmer leaves the reverse.  What the
+    # stores cannot supply stays with the soil, so precip - ET - runoff closes.
     W_canopy_new = state.W_canopy
     W_canopy_snow_new = state.W_canopy_snow
-    _wet_evap = jnp.zeros_like(evap_transp)
     _E_canopy_snow = jnp.zeros_like(evap_transp)   # canopy-snow sublimation [kg m-2 s-1]
-    if _canopy_snow_on:
-        # CLM5 CanopyFluxesMod 1257-1272: the wet-leaf evaporation leaves the
-        # stores, leaves at or below freezing (CLM's one t_veg; here the sunlit-
-        # fraction-weighted mean leaf temperature) drawing snow first, warmer
-        # leaves liquid first.  Capped, like the liquid store alone, by the
-        # transpiration stream it re-sources (max_soil_evap counts the snow
-        # store's supply), so the reported vapour mass is unchanged.
-        # The snow share is the reservation made at the cap (it already sits in
-        # evap_transp); the liquid share keeps its phase-split value, capped by
-        # the rest of the transpiration stream it re-sources (the liquid
-        # store's own substitution rule).
-        _from_snow = _snow_reserved * dt
-        _from_liq = min_rel(_liq_share, jnp.maximum(evap_transp * dt - _from_snow, 0.0),
-                            _cs.relative_width)
-        W_canopy_snow_new = _snocan_mid - _from_snow
+    if _wet_leaf:
+        soil_evap = soil_evap + _wet_evap
+        if _canopy_snow_on:
+            W_canopy_snow_new = _snocan_mid - _snow_reserved * dt
+            _E_canopy_snow = _snow_reserved
         if _do_intercept:
-            W_canopy_new = _W_int - _from_liq
-        _E_canopy_snow = _from_snow / dt
-        # Both stores' draw is the wet-leaf evaporation: it leaves the root-zone
-        # sink and re-enters the reported evaporation after hydrology.
-        _wet_evap = (_from_snow + _from_liq) / dt
-        evap_transp = evap_transp - _wet_evap
-    elif _do_intercept:
-        _wet_evap_demand = jnp.maximum(
-            surface_out.LE_wet_canopy, 0.0) / _L_v_T   # kg m-2 s-1
-        # Cap by BOTH the store (can't evaporate water it doesn't hold) AND the
-        # transpiration the caller is about to draw (the wet-leaf flux re-sources
-        # transpiration; drawing more than that from the store would remove more
-        # surface water than the reported atmospheric latent flux — codex).
-        _wet_evap = jnp.minimum(
-            jnp.minimum(_wet_evap_demand, _W_int / dt),
-            jnp.maximum(evap_transp, 0.0))
-        W_canopy_new = jnp.maximum(_W_int - _wet_evap * dt, 0.0)
-        # Wet-leaf water came from the store, so remove it from the root-zone
-        # transpiration sink; wet_evap <= evap_transp keeps this >= 0.
-        evap_transp = evap_transp - _wet_evap
+            W_canopy_new = jnp.maximum(_W_int - _liq_reserved * dt, 0.0)
+    else:
+        _wet_evap = jnp.zeros_like(evap_transp)
 
     if layered:
         # FINAL combined pack+soil solve with the converged ground flux (plus the

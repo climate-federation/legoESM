@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7906)
+Table of contents (sections, in order; flag reference table at line 7909)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -7303,8 +7303,11 @@ def clubb_step(
             [flip_vertical(x) for x in hydrometeors.values()], Kmh_zm, wm_zt,
             rho_ds_zm, invrs_rho_ds_zt, dt, gr, l_implemented=True)
         # Where Kmh dt / dz^2 > 1 the solve leaves holes.  CAM fills them from
-        # nothing (qneg3 after clubb_tend_cam); here the same column pays.
-        mixed = [conservative_positive_clip(x, gr.dzt / invrs_rho_ds_zt)[0] for x in mixed]
+        # nothing (qneg3 after clubb_tend_cam); here the same column pays.  A column
+        # without holes passes as it is, so an empty one keeps its derivatives.
+        mixed = [jnp.where((x < 0.0).any(-1, keepdims=True),
+                           conservative_positive_clip(x, gr.dzt / invrs_rho_ds_zt)[0], x)
+                 for x in mixed]
         diags = dict(diags, hydrometeors={
             n: flip_vertical(x) for n, x in zip(hydrometeors, mixed)})
 
