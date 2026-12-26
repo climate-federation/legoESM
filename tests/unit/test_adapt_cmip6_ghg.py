@@ -356,3 +356,67 @@ def test_cesm_file_refuses_other_inputs(tmp_path):
     with pytest.raises(SystemExit, match="cannot be combined"):
         m.main(["--cesm-file", str(src), "--co2", str(src),
                 "--out", str(tmp_path / "o.nc")])
+
+
+def _cam6_lbc_ds():
+    """Synthetic CAM6 LBC layout: (time, lat) mol/mol, YYYYMMDD ``date``."""
+    years = np.arange(1978, 1981)
+    lat = np.linspace(-89.5, 89.5, 6)
+    mk = lambda v: (("time", "lat"), np.outer(v, np.ones(lat.size)), {"units": "mol/mol"})
+    return xr.Dataset(
+        {"CO2_LBC": mk(3.36e-4 + 1e-6 * (years - 1978)), "CH4_LBC": mk(1.56e-6 + 0 * years),
+         "N2O_LBC": mk(3.0e-7 + 0 * years), "CFC11eq_LBC": mk(3.5e-10 + 1e-11 * (years - 1978)),
+         "CF2CL2_LBC": mk(2.8e-10 + 0 * years), "date": (("time",), years * 10000 + 702)},
+        coords={"lat": lat})
+
+
+def test_cam6_lbc_gives_cam6_gas_set_through_real_loader(tmp_path):
+    """CFC-11-eq in, the five absent absorbers as explicit zeros, and those
+    zeros reach the radiation's gas dictionary instead of the fixed means."""
+    m = _mod()
+    out = m.adapt_cam6_lbc(_cam6_lbc_ds())
+    assert set(out.data_vars) == {"CO2", "CH4", "N2O", "CFC_11", "CFC_12", *m.CAM6_ZERO_GASES}
+    np.testing.assert_allclose(out["time"].values, [1978.5, 1979.5, 1980.5])
+    path = tmp_path / "ghg.nc"
+    out.to_netcdf(path)
+    from legoesm.forcing.external import (
+        GHGConfig, _load_ghg_annual_file, get_ghg_at_time, ghg_concentrations_to_vmr)
+    _load_ghg_annual_file.cache_clear()
+    _, data = _load_ghg_annual_file(str(path))
+    np.testing.assert_allclose(data["CFC_11"], [3.5e-10, 3.6e-10, 3.7e-10], rtol=1e-12)
+    vmr = ghg_concentrations_to_vmr(get_ghg_at_time(
+        GHGConfig(source="annual_file", path=str(path), start_year=1979), 182.5))
+    np.testing.assert_allclose(vmr["cfc11"], 3.6e-10, rtol=1e-12)   # the EQUIVALENT, not CFC-12
+    np.testing.assert_allclose(vmr["cfc12"], 2.8e-10, rtol=1e-12)
+    np.testing.assert_allclose(vmr["co2"], 3.37e-4, rtol=1e-12)
+    for gas in ("cfc22", "ccl4", "cf4", "co", "no2"):
+        assert vmr[gas] == 0.0, gas
+    with pytest.raises(ValueError, match="not a CAM6 LBC"):
+        m.adapt_cam6_lbc(_cam6_lbc_ds().drop_vars("CFC11eq_LBC"))
+
+
+def test_five_gas_file_leaves_co_and_no2_to_the_fixed_means(tmp_path):
+    """A file without the optional species yields no co/no2 key at all."""
+    m = _mod()
+    path = tmp_path / "ghg.nc"
+    m.adapt_cesm_ghg(_cesm_ghg_ds()).to_netcdf(path)
+    from legoesm.forcing.external import (
+        GHGConfig, _load_ghg_annual_file, get_ghg_at_time, ghg_concentrations_to_vmr)
+    _load_ghg_annual_file.cache_clear()
+    vmr = ghg_concentrations_to_vmr(get_ghg_at_time(
+        GHGConfig(source="annual_file", path=str(path), start_year=2), 182.5))
+    assert not {"co", "no2", "cfc22", "ccl4", "cf4"} & set(vmr)
+
+
+def test_every_loader_gas_is_packed_by_the_compiled_lanes():
+    """A gas the loader can return but GHG_SPECIES_ORDER lacks would reach the
+    column lanes and silently fall back to the fixed mean on the compiled ones."""
+    from legoesm.driver.compiled_segments import (
+        GHG_SPECIES_ORDER, ghg_array_to_dict, ghg_dict_to_array)
+    from legoesm.forcing.external import _GHG_OPTIONAL_HALOGENS
+    gases = {g for _, g in _GHG_OPTIONAL_HALOGENS.values()} | {"co2", "ch4", "n2o", "cfc11", "cfc12"}
+    assert gases == set(GHG_SPECIES_ORDER)
+    vmr = {g: float(i) for i, g in enumerate(sorted(gases))}       # includes an exact zero
+    keys = tuple(k for k in GHG_SPECIES_ORDER if k in vmr)
+    back = ghg_array_to_dict(ghg_dict_to_array(vmr), keys)
+    assert {k: float(v) for k, v in back.items()} == vmr

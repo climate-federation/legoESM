@@ -321,6 +321,8 @@ __param_spec__ = {
             "qsfm_freeze_ramp_K": "numerics: smoothing width of the qsfm freezing switch (RULE 5), not a closure",
             "cirrus_T_width_K": "numerics: smoothing width of the cirrus nucleation temperature switches (RULE 5), not a closure",
             "cirrus_rel_width": "numerics: relative smoothing width of the cirrus nucleation switches (RULE 5), not a closure",
+            "hetfrz_T_width_K": "numerics: smoothing width of the CNT freezing temperature switches (RULE 5), not a closure",
+            "hetfrz_rel_width": "numerics: relative smoothing width of the CNT freezing switches (RULE 5), not a closure",
             "nuc_T_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "nuc_rh_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
             "saturation_sharpness": "numerics: solver/smoothing/tolerance/iteration parameter",
@@ -347,7 +349,7 @@ __param_spec__ = {
             "N_i_nuc_max": {"units": "1/m^3", "bounds": (1e5, 5e6), "tunable_tier": 3, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Morrison et al. (2005)", "shape": None},
             "cooper_a": {"units": "1/K", "bounds": (0.1, 0.9), "tunable_tier": 2, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Cooper (1986)", "shape": None},
             "cooper_T_act": {"units": "K", "bounds": (255.0, 273.0), "tunable_tier": 2, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Cooper (1986)", "shape": None},
-            "ice_nuc_radius": {"units": "m", "bounds": (3e-06, 3e-05), "tunable_tier": 3, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Morrison et al. (2005)", "shape": None},
+            "ice_nuc_radius": {"units": "m", "bounds": (5e-07, 3e-05), "tunable_tier": 3, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Morrison et al. (2005)", "shape": None},
             # --- Homogeneous ice nucleation (Ren & MacKenzie 2005 / Koop 2000) ---
             "koop_s_hom_a": {"units": "1", "bounds": (1.5, 7.0), "tunable_tier": 3, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Ren & MacKenzie (2005)", "shape": None},
             "koop_s_hom_b": {"units": "1/K", "bounds": (0.001, 0.012), "tunable_tier": 3, "transform": "sigmoid", "category": "ice_nucleation", "reference": "Ren & MacKenzie (2005)", "shape": None},
@@ -1064,7 +1066,9 @@ class MorrisonConfig(NamedTuple):
     # intercept N0G, a legoESM Marshall-Palmer closure — SAM graupel is itself
     # two-moment) by default, or double-moment (PSD slope LAMG from prognostic
     # N_g) when N_g is supplied; SAM module_mp_graupel.f90: AG=19.3, BG=0.37,
-    # RHOG=400, LAMMING/LAMMAXG slope limits. do_graupel=False ⇒ frozen-rain→snow.
+    # RHOG=400, LAMMING/LAMMAXG slope limits. do_graupel=False ⇒ frozen-rain→snow,
+    # and graupel already in the state on entry joins snow (same ice phase:
+    # water and energy unchanged; no process would act on it otherwise).
     do_graupel: bool = True
     rho_graupel: float = 400.0          # SAM RHOG graupel bulk density [kg/m³]
     fall_a_g: float = 19.3              # SAM AG graupel fall-speed coeff
@@ -1365,6 +1369,35 @@ class MorrisonConfig(NamedTuple):
     # (warm_rain_incloud=True with a prognostic snow number).  True (default)
     # = MG2; False explicitly disables this ice-to-snow transfer.
     mg2_snow_accretes_ice: bool = True
+    # CAM6 MG2 accrete_rain_snow (pracs/npracs; appended, positional ABI): snow
+    # collects rain below freezing (mass to snow with the heat of fusion, the
+    # collected drops leave the rain number).  Read ONLY in the CAM6 MG2 mode.
+    # False (default) = no such sink (byte-identical); True = MG2.
+    mg2_snow_accretes_rain: bool = False
+    # What stands in for CAM6's mixed-phase freezing scheme under
+    # cirrus_nucleation="cam6_liu_penner": "cooper" (default) keeps the Cooper
+    # deposition source above 235.15 K; "none" turns it off; "cam6_bulk" is
+    # CAM's prescribed bulk-aerosol configuration (use_hetfrz_classnuc false):
+    # Cooper off, the Meyers term in naai, MG2 Bigg immersion freezing of cloud
+    # droplets (limited by nnuccd) and contact freezing on bulk dust (nacon);
+    # "cam6_hetfrz" is CAM6's CMIP6 configuration (use_hetfrz_classnuc true):
+    # Cooper and Meyers off, MG2 reads the classical-nucleation immersion,
+    # contact and deposition rates of cam6_hetfrz_classnuc (hetfrz=).
+    cirrus_mixed_phase_standin: str = "cooper"
+    # MG2's cap of the ice-number process tendency at the nuclei limit
+    # nimax = naai x ice-cloud fraction inside the nucleation gate, 0 outside
+    # (micro_mg2_0.F90:1117-1136, :1974-1976): "none" (default, unchanged) or
+    # "mg2_nimax".  Read only under cirrus_nucleation="cam6_liu_penner"; smooth
+    # factor of width cirrus_rel_width (0 = MG2's hard cap); the removed
+    # crystals are returned as MicrophysicsOutput.ni_cap_sink.
+    cirrus_number_cap: str = "none"
+    # RULE 5 widths of the cam6_hetfrz switches on model state (APPENDED AT THE
+    # TUPLE END, positional ABI; KNOWN DIFFERENCE in cam6_hetfrz_classnuc and the
+    # MG2 hetfrz branch): temperature thresholds [K], and the relative band of
+    # the value thresholds, mins and maxes.  0 = CAM6's hard switches.  Their own
+    # fields so cirrus tuning cannot move the CNT freezing (vote 20 B7).
+    hetfrz_T_width_K: float = 0.1
+    hetfrz_rel_width: float = 0.01
 
 
 RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
@@ -1377,8 +1410,12 @@ RELVAR_SCHEMES = ("cam6_clubb", "boutle2014")
 # validators (GLM 2026-09-22: three independent 1024s can drift apart).
 SED_CFL_SUBSTEPS_MAX_LIMIT = 1024
 
+# MorrisonConfig.cirrus_number_cap values (validated by the applier and the scheme).
+CIRRUS_NUMBER_CAPS = ("none", "mg2_nimax")
 # MorrisonConfig.cirrus_nucleation values (validated by the applier and the scheme).
 CIRRUS_NUCLEATION_SCHEMES = ("fixed", "cam6_liu_penner")
+# MorrisonConfig.cirrus_mixed_phase_standin values (validated by the applier and the scheme).
+CIRRUS_MIXED_PHASE_STANDINS = ("cooper", "none", "cam6_bulk", "cam6_hetfrz")
 
 
 class ThompsonConfig(NamedTuple):
@@ -1570,6 +1607,9 @@ def apply_microphysics_experiment_flags(
     morrison_cirrus_nucleation: str | None = None,
     morrison_relvar_scheme: str | None = None,
     morrison_mg2_snow_accretes_ice: bool | None = None,
+    morrison_mg2_snow_accretes_rain: bool | None = None,
+    morrison_cirrus_mixed_phase_standin: str | None = None,
+    morrison_cirrus_number_cap: str | None = None,
 ):
     """Thread ExperimentConfig-level microphysics switches onto a per-scheme
     sub-config NamedTuple, raising LOUDLY on a scheme that lacks the field.
@@ -1806,6 +1846,38 @@ def apply_microphysics_experiment_flags(
                 f"scheme (got {scheme!r}).")
         scheme_config = scheme_config._replace(
             mg2_snow_accretes_ice=morrison_mg2_snow_accretes_ice)
+    if morrison_mg2_snow_accretes_rain is not None:
+        if not isinstance(morrison_mg2_snow_accretes_rain, bool):
+            raise TypeError("morrison_mg2_snow_accretes_rain must be a bool, got "
+                            f"{morrison_mg2_snow_accretes_rain!r}")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_mg2_snow_accretes_rain is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            mg2_snow_accretes_rain=morrison_mg2_snow_accretes_rain)
+    if morrison_cirrus_mixed_phase_standin is not None:
+        if morrison_cirrus_mixed_phase_standin not in CIRRUS_MIXED_PHASE_STANDINS:
+            raise ValueError(
+                f"morrison_cirrus_mixed_phase_standin={morrison_cirrus_mixed_phase_standin!r}; "
+                f"choose one of {CIRRUS_MIXED_PHASE_STANDINS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_mixed_phase_standin is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_mixed_phase_standin=morrison_cirrus_mixed_phase_standin)
+    if morrison_cirrus_number_cap is not None:
+        if morrison_cirrus_number_cap not in CIRRUS_NUMBER_CAPS:
+            raise ValueError(
+                f"morrison_cirrus_number_cap={morrison_cirrus_number_cap!r}; "
+                f"choose one of {CIRRUS_NUMBER_CAPS}.")
+        if scheme != "morrison":
+            raise ValueError(
+                "morrison_cirrus_number_cap is only read by the morrison "
+                f"scheme (got {scheme!r}).")
+        scheme_config = scheme_config._replace(
+            cirrus_number_cap=morrison_cirrus_number_cap)
     if morrison_cirrus_nucleation is not None:
         if morrison_cirrus_nucleation not in CIRRUS_NUCLEATION_SCHEMES:
             raise ValueError("morrison_cirrus_nucleation must be one of "

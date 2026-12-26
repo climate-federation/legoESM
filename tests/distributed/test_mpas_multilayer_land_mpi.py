@@ -179,7 +179,7 @@ def _build(distributed, mask_path, output_dir=None, fix_mass=True,
            turbulence="none", **extra):
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=RES, nlev=NLEV,
-                        vertical_coord="sigma"),
+                        vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=DT,
                             fix_mass=fix_mass),
         output=OutputConfig(output_dir="", diag_days=0),
@@ -758,15 +758,15 @@ def test_land_solves_owned_columns_only_and_the_halo_gets_the_owners(
 
     monkeypatch.setattr(ml, "step_multilayer_land_with_diagnostics", spy)
     # Every land field the atmosphere consumes leaves the land block through
-    # this exchange (the 11-field land call: skin T, albedo, humidity, SH, LH,
-    # evaporation, soil beta, stress): at EVERY land call none may carry a
+    # this exchange (the land call: skin T, albedo, humidity, SH, LH,
+    # evaporation, soil beta, stress, radiative T, emissivity): at EVERY land call none may carry a
     # NaN, and every halo row must hold its owner's value.
     import legoesm.driver.model_driver as md
     real_ex, n_ex = md._exchange_halo_cell_fields, []
 
     def checked_ex(halo_ex, fields):
         out = real_ex(halo_ex, fields)
-        if isinstance(fields, tuple) and len(fields) == 11:
+        if isinstance(fields, tuple):  # the ICON exchange passes an array
             n_ex.append(1)
             p = d._voronoi_layout.partition
             no, halo = int(p.n_owned_cells), np.asarray(

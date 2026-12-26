@@ -54,6 +54,7 @@ __param_spec__ = {
             "cam6_deepcu_frac_limit": "numerics: threshold below which the deep-convective fraction is zeroed (clubb_intr frac_limit)",
             "cam6_deepcu_ic_limit": "numerics: in-cloud water floor below which the deep-convective fraction is zeroed (clubb_intr ic_limit)",
             "cam6_conv_water_frac_limit": "numerics: conv_water_frac_limit, the fraction below which conv_water_4rad drops a cloud part (CAM6 namelist 0.01)",
+            "rad_incloud_cf_floor": "numerics: smallest cloud fraction dividing the grid-mean water path handed to radiation (CAM 1e-4); a floor, not a tunable",
             "cam6_rad_gate_log_width": "numerics: RULE 5 smoothing width (ln space) of the CAM6 convective-water and snow-in-radiation thresholds; 0 = CAM6's hard switches",
             "cloud_inhomogeneity_factor": "Cahalan plane-parallel-bias reduction, default 1.0 (homogeneous, no reduction) = the physical ceiling; not a well-posed sigmoid tunable (default on the bound)",
         },
@@ -495,6 +496,15 @@ class CloudConfig(NamedTuple):
     mf_deepcu_cap_sharpness: float = 1000.0
     mf_deepcu_frac_gate_sharpness: float = 1000.0
     mf_deepcu_ic_gate_sharpness: float = 1.0e13
+    # Floor on the cloud fraction that divides the grid-mean water path handed
+    # to the radiation solver (McICA / subcolumn lanes).  CAM
+    # cloud_diagnostics.F90:388-398 uses 1e-4; 1e-3 = this model's value before
+    # the switch existed.  A hard max, as in CAM.
+    rad_incloud_cf_floor: float = 1.0e-3
+    # Saturation curves of the cldfrc2m ice-stratus fraction: "legoesm" (shared
+    # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
+    # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
+    cam6_saturation_curves: str = "legoesm"
 
 
 def build_cloud_config(
@@ -542,6 +552,8 @@ def build_cloud_config(
     cam6_rad_gate_log_width: float | None = None,
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
+    rad_incloud_cf_floor: float | None = None,
+    cam6_saturation_curves: str | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -609,7 +621,9 @@ def build_cloud_config(
                         ("cam6_rad_prognostic_nc", cam6_rad_prognostic_nc),
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
-                        ("mf_cldfrac_fac", mf_cldfrac_fac)):
+                        ("mf_cldfrac_fac", mf_cldfrac_fac),
+                        ("rad_incloud_cf_floor", rad_incloud_cf_floor),
+                        ("cam6_saturation_curves", cam6_saturation_curves)):
         if _val is not None:
             overrides[_name] = _val
     for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),

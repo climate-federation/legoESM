@@ -123,7 +123,7 @@ def test_finished_steps_refuse_to_run_twice(world):
     for f in (lambda: fp.init(store), lambda: fp.run_mswep(store, 2020), lambda: fp.run_ratio(store)):
         with pytest.raises(FileExistsError):
             f()
-    assert fp.replaced_csv(store).read_text() == listed and len(fp.replaced_list(store)) == 0
+    assert fp.replaced_csv(store).read_text() == listed and len(fp.replaced_list(store).day.dt.year) == 0
 
 
 def test_hourly_closes_on_the_day_total(world):

@@ -23,12 +23,25 @@ Two CESM layouts the loaders in ``legoesm.forcing.external`` cannot read as-is:
     ``plev`` in Pa.  The 5-day record spacing is kept (the loader interpolates
     any monotonic multi-record axis).
 
+``h2o_ch4ox``  ``atm/cam/chem/.../H2OemissionCH4oxidationx2_3D_L70_*.nc``
+    (CAM6 ``h2o_ch4ox_ext_file``: H2O production by CH4 oxidation, ``CH4_CHML``
+    [/cm3/s] on the WACCM L70 hybrid grid, lat-lon, monthly records for
+    decadal years only, read by CAM with ``INTERP_MISSING_MONTHS``).  Each
+    column is interpolated LINEARLY in pressure (CAM ``vert_interp``) from
+    ``hyam*P0 + hybm*PS`` onto ``hyam*P0 + hybm*1e5`` Pa, then zonally
+    averaged (vote V1 A).  Every month of every year asked for is filled with
+    CAM's year weight between the bracketing file years' same month
+    (``tracer_data.F90`` fill_in_months; vote V3 A) and dated from ``date``
+    (the file's ``time`` is corrupt for its late records; vote V4 A).
+
 Usage::
 
     python scripts/data/adapt_cesm_forcing.py volcanic --in <volc.nc> \\
         --out volcanic_cmip6_from_cesm.nc --years 1978 2014
     python scripts/data/adapt_cesm_forcing.py ozone --in <ozone_strataero.nc> \\
         --out ozone_cam6_plev.nc --years 1978 2014
+    python scripts/data/adapt_cesm_forcing.py h2o_ch4ox --in <H2Oemission.nc> \\
+        --out h2o_ch4ox_cam6_plev_zm.nc --years 1978 2015
 """
 
 from __future__ import annotations
@@ -115,11 +128,12 @@ def adapt_volcanic(ds, first_year: int, last_year: int):
 
 
 def _interp_logp(p_src: np.ndarray, q_src: np.ndarray,
-                 p_tgt: np.ndarray) -> np.ndarray:
+                 p_tgt: np.ndarray, log_p: bool = True) -> np.ndarray:
     """Interpolate ``q`` along its LAST axis from ``p_src`` to ``p_tgt`` in
-    log-pressure; constant extrapolation beyond the source column."""
-    lp_src = np.log(p_src)
-    lp_tgt = np.log(p_tgt)
+    log-pressure (``log_p=False``: in pressure); constant extrapolation
+    beyond the source column."""
+    lp_src = np.log(p_src) if log_p else p_src
+    lp_tgt = np.log(p_tgt) if log_p else p_tgt
     lead = q_src.shape[:-1]
     flat_p = lp_src.reshape(-1, lp_src.shape[-1])
     flat_q = q_src.reshape(-1, q_src.shape[-1])
@@ -191,10 +205,78 @@ def adapt_ozone(ds, first_year: int, last_year: int, ps_ref_pa: float = 1.0e5):
     )
 
 
+def cam_fill_in_months(file_years: np.ndarray, file_months: np.ndarray,
+                       year: int, month: int) -> tuple[int, int, float]:
+    """CAM INTERP_MISSING_MONTHS for ``month`` of ``year``: the file records
+    (indices i1, i2) of that month in the bracketing years y1 <= year <= y2
+    and the weight w of i1, ``(y2 - year) / (y2 - y1)`` (noleap: CAM's
+    ``(datatimes(3) - datatimem) / deltat``); w = 1 when the year is on file."""
+    on = np.nonzero(file_months == month)[0]
+    yrs = file_years[on]
+    lo, hi = on[yrs <= year], on[yrs >= year]
+    if lo.size == 0 or hi.size == 0:
+        raise ValueError(f"no file year brackets {year}-{month:02d}")
+    i1 = int(lo[np.argmax(file_years[lo])])
+    i2 = int(hi[np.argmin(file_years[hi])])
+    y1, y2 = int(file_years[i1]), int(file_years[i2])
+    return i1, i2, 1.0 if y1 == y2 else (y2 - year) / (y2 - y1)
+
+
+def adapt_h2o_ch4ox(ds, first_year: int, last_year: int,
+                    ps_ref_pa: float = 1.0e5):
+    """CAM6 CH4-oxidation H2O production -> monthly zonal mean on fixed
+    pressure levels [Pa], every month of ``first_year``..``last_year``."""
+    for v in ("CH4_CHML", "PS", "hyam", "hybm", "P0", "date"):
+        if v not in ds:
+            raise ValueError(f"expected CESM h2o_ch4ox variable {v!r}")
+    if ds["CH4_CHML"].attrs.get("units") != "/cm3/s":
+        raise ValueError("CH4_CHML units are not '/cm3/s'")
+    fy, fm, fd = _split_date(ds["date"].values)
+    hyam = np.asarray(ds["hyam"].values, dtype=np.float64)
+    hybm = np.asarray(ds["hybm"].values, dtype=np.float64)
+    p0 = float(ds["P0"].values)
+    p_tgt = np.sort(hyam * p0 + hybm * ps_ref_pa)
+    zm = {}
+
+    def record(i):
+        if i not in zm:
+            r = ds.isel(time=i)
+            ps = np.asarray(r["PS"].transpose("lat", "lon").values, np.float64)
+            x = np.asarray(r["CH4_CHML"].transpose("lat", "lon", "lev").values,
+                           np.float64)
+            p_src = hyam * p0 + hybm * ps[..., None]
+            zm[i] = _interp_logp(p_src, x, p_tgt, log_p=False).mean(axis=1)
+        return zm[i]
+
+    out, t = [], []
+    for y in range(first_year, last_year + 1):
+        for m in range(1, 13):
+            i1, i2, w = cam_fill_in_months(fy, fm, y, m)
+            out.append(w * record(i1) + (1.0 - w) * record(i2))
+            t.append((y - 1850) * 365 + _NOLEAP_CUM[m - 1] + fd[i1] - 1)
+    import xarray as xr
+    return xr.Dataset(
+        data_vars={"H2O_CH4OX": (("time", "plev", "lat"),
+                                 np.transpose(np.asarray(out), (0, 2, 1)),
+                                 {"units": "molecules/cm3/s",
+                                  "long_name": "H2O production by CH4 oxidation "
+                                               "(CAM6 CH4_CHML), zonal mean"})},
+        coords={"time": ("time", np.asarray(t, np.float64),
+                         {"units": _TIME_UNITS, "calendar": "noleap"}),
+                "plev": ("plev", p_tgt, {"units": "Pa"}),
+                "lat": ("lat", np.asarray(ds["lat"].values, np.float64),
+                        {"units": "degrees_north"})},
+        attrs={"legoesm_adapted": (
+            "scripts/data/adapt_cesm_forcing.py h2o_ch4ox: linear-p to "
+            f"hyam*P0+hybm*{ps_ref_pa:g} Pa, zonal mean, CAM fill_in_months "
+            f"year weights, years {first_year}-{last_year}")},
+    )
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("kind", choices=("volcanic", "ozone"))
+    p.add_argument("kind", choices=("volcanic", "ozone", "h2o_ch4ox"))
     p.add_argument("--in", dest="in_file", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--years", type=int, nargs=2, required=True,
@@ -207,7 +289,8 @@ def main(argv=None) -> int:
     a = parse_args(argv)
     ds = xr.open_dataset(a.in_file, decode_times=False)
     try:
-        fn = adapt_volcanic if a.kind == "volcanic" else adapt_ozone
+        fn = {"volcanic": adapt_volcanic, "ozone": adapt_ozone,
+              "h2o_ch4ox": adapt_h2o_ch4ox}[a.kind]
         out = fn(ds, a.years[0], a.years[1])
         out.to_netcdf(a.out)
     finally:
