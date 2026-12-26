@@ -66,10 +66,8 @@ def gauges() -> pd.DataFrame:
         h = pd.read_csv(RAW / f"caravan_outlines/attributes/{s}/attributes_hydroatlas_{s}.csv", index_col="gauge_id", usecols=["gauge_id", "dor_pc_pva"])
         out.append(d.join(h).assign(set=s, number=d.index.str.removeprefix(f"{s}_")))
     d = pd.concat(out).rename_axis("id").reset_index().drop_duplicates("number").set_index("number")
-    d["country"] = np.where(d.index.str.fullmatch(r"\d{8,15}"), "US", "CA")
-    if not d.index[d.country == "CA"].str.fullmatch(r"\d{2}[A-Z]{2}\d{3}").all():
-        raise ValueError("gauge numbers of neither agency")
-    return d[(d.area > 0.9 * MIN_KM2) & (d.area < 1.1 * MAX_KM2) & (d.dor_pc_pva <= 10 * MAX_REGULATION)].sort_index()  # HydroATLAS stores % x 10
+    d["country"] = np.where(d.index.str.fullmatch(r"\d{8,15}"), "US", np.where(d.index.str.fullmatch(r"\d{2}[A-Z]{2}\d{3}"), "CA", ""))  # the rest: Mexico, no flags
+    return d[(d.country != "") & (d.area > 0.9 * MIN_KM2) & (d.area < 1.1 * MAX_KM2) & (d.dor_pc_pva <= 10 * MAX_REGULATION)].sort_index()  # HydroATLAS stores % x 10
 
 
 def fetch_all(session=None) -> None:
@@ -189,7 +187,7 @@ def build(store) -> None:
     start = mean.index.to_timestamp()
     xr.Dataset({"runoff": (("time", "cell"), mean.values.astype("float32"), {"units": "mm d-1"}), "valid": (("day", "cell"), valid.astype("u1")),
                 "land_cell": (("cell", "part"), pad("land_cell", -1).astype(int)), "weight": (("cell", "part"), pad("weight", 0.0)), "area": ("cell", g.km2.values, {"units": "km2"}),
-                "lat": ("cell", g.gauge_lat.values), "lon": ("cell", g.gauge_lon.values), "gauge": ("cell", g.index.values.astype(str)), "country": ("cell", g.country.values.astype(str)),
+                "lat": ("cell", g.gauge_lat.values), "lon": ("cell", g.gauge_lon.values), "gauge": ("cell", np.array(list(g.index))), "country": ("cell", np.array(list(g.country))),
                 "glacier": ("cell", ws.glacier_share(d, cell).values), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
                coords={"time": start + pd.Timedelta(days=14), "day": x.index.values, "cell_index": ("cell", np.arange(len(g)))},
                attrs={"title": "LandBench river target", "source": f"USGS NWIS daily values; {HYDAT}; outlines {CARAVAN}", **info, "git_sha": ed.git_sha(), "created_utc": ed.utcnow()}
