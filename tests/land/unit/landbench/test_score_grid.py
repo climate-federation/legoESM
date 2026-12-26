@@ -35,7 +35,7 @@ LAND = np.where(np.arange(len(CELL)) % 7 == 3, 0.95, 1.0)  # a little water in e
 # mean, annual amplitude, day-to-day scatter of the true daily fields
 FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.2, 0.05), "sif": (0.5, 0.3, 0.1),
           "sw_up": (60, 20, 6), "sw_down": (250, 0, 0), "lw_up": (380, 60, 10), "net_radiation": (80, 50, 10),
-          "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
+          "water_storage": (3000, 100, 40), "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
 
 
 def truth(v):
@@ -89,7 +89,7 @@ def world(tmp_path_factory):
     mp.setattr(sg, "DOCS", d / "docs")
     mp.setattr(sg, "pool", lambda: ThreadPoolExecutor(1))
     mp.setattr(sg.gs, "climate", lambda lat, lon: KOP)
-    sg.land.cache_clear(), sg.one_degree.cache_clear()
+    sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.mascons.cache_clear()
     (d / "docs").mkdir()
     (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016]}))
     (d / "docs/grid_split_v1.json").write_text(json.dumps({"code_sha256": hashlib.sha256(CODE.tobytes()).hexdigest()}))
@@ -127,11 +127,22 @@ def world(tmp_path_factory):
         return np.stack(out, 1).astype("f4")
     up, lw, net = (coarse(t[v][1:]) for v in ("sw_up", "lw_up", "net_radiation"))
     put(d / "raw/ceres_syn1deg_day.zarr", day, one, {k: (x, {}, np.float32(3.4028235e38)) for k, x in zip(sg.NET, (up + 100, up, net - 100 + lw, lw))})
+    # GRACE: four mascons of 8 x 8 cells in each patch, periods of 15 days
+    part = np.stack([i.reshape(17, 17)[a:a + 8, b:b + 8].ravel() for i in WHERE for a in (0, 8) for b in (0, 8)])
+    cos = np.cos(np.deg2rad(LAT[part]))
+    a = pd.date_range("2013-01-01", "2016-12-17", freq="15D")
+    tws = window(t["water_storage"], a, 0, 14)[:, part]
+    tws = ((tws * cos * LAND[part]).sum(2) / (cos * LAND[part]).sum(1) - 2900).astype("f4")
+    xr.Dataset({"tws": (("time", "cell"), tws), "uncertainty": (("time", "cell"), np.full_like(tws, 5)), "land_cell": (("cell", "part"), CELL[part]),
+                "weight": (("cell", "part"), cos * LAND[part] / cos.sum(1, keepdims=True)), "area": ("cell", cos.sum(1)), "lat": ("cell", LAT[part].mean(1)),
+                "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
+               coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
+        d / "targets/water_storage_grace.zarr", consolidated=False)
     g = d / "clim"
     sg.main(["fit", "--out", str(g)])
     yield d, t, g
     mp.undo()
-    sg.land.cache_clear(), sg.one_degree.cache_clear()
+    sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.mascons.cache_clear()
 
 
 def submit(path, fields, **attrs):
@@ -166,8 +177,8 @@ def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_
     assert np.allclose(head.loc[["lst_1330", "lst_0130"]], 0, atol=1e-9) and (head.loc["soil_moisture"] > 0.97).all()
     assert s["soil_moisture", "both", "bias"] == pytest.approx(0.1, abs=1e-3) and s["snow_terra", "both", "bias"] == pytest.approx(10, abs=0.1)
     assert s["snow_terra", "both", "rmse"] == pytest.approx(10, abs=0.1)
-    # absent variables count as 0: one of two units of water, a quarter-weighted unit of energy
-    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx((head.loc["soil_moisture", "both"] + head.loc["snow_aqua", "both"]) / 2, abs=1e-6)
+    # absent variables count as 0: one of three units of water, a quarter-weighted unit of energy
+    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx((head.loc["soil_moisture", "both"] + head.loc["snow_aqua", "both"]) / 3, abs=1e-6)
     assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
 
 
@@ -354,6 +365,65 @@ def test_one_degree_cells(world, monkeypatch):
     assert (v[o["idx"][1]] * o["w"][1]).sum() == pytest.approx(9 * 0.5 / (9 * 0.5 + 7), abs=0.01)  # weighted by land, not by cells
 
 
+def test_water_storage(world, tmp_path):
+    d, t, clim = world
+    year = ((TEST - TEST[0]) / pd.Timedelta(days=365.25)).values[:, None]
+    m = submit(tmp_path / "m.zarr", {"water_storage": last(t["water_storage"]) + 500 + 60 * year})
+    r = sg.score_target(("water_storage", m, clim))
+    trained, held = r["code"] == 0, r["code"] == 1
+    assert trained.sum() == held.sum() == 8 and np.isfinite(r["skill"]).sum() == 16 and (r["n"][trained | held] == 48).all()
+    free = r["skill_detrended"][trained | held]
+    assert free.min() > 0.99 and np.nanmax(r["skill"]) < 0.8
+    assert np.nanmedian(r["rmse"]) == pytest.approx(60 * 2 / 12 ** 0.5, rel=0.03)  # a trend of 60 mm a year over two years
+    assert np.allclose(r["ceiling"], 1 - 5 / r["rmse_clim"], equal_nan=True)
+    head = sg.score(m, clim, tmp_path / "out")
+    s = pd.read_csv(tmp_path / "out/summary.csv")
+    assert set(s.score) == {"skill", "rmse", "rmse_clim", "anom_corr", "ceiling", "skill_detrended"}  # any offset is allowed, so no bias
+    assert head.loc["water/storage", "both"] == pytest.approx(s[(s.score == "skill") & (s.group == "both")]["50%"].item(), abs=1e-4)
+    g = zarr.open_group(d / "targets/water_storage_grace.zarr", mode="r+")
+    a, b = np.flatnonzero(trained)[:2]
+    k = np.flatnonzero(pd.DatetimeIndex(xr.open_zarr(d / "targets/water_storage_grace.zarr", consolidated=False).period_start.values) >= "2015")
+    old = g["uncertainty"][:]
+    try:
+        u = np.full_like(old, 1e6)  # outside the test years it does not matter
+        u[k] = 5
+        u[k, a], u[k, b] = 0.999 * r["rmse_clim"][a], 1.001 * r["rmse_clim"][b]
+        g["uncertainty"][:] = u
+        q = sg.score_target(("water_storage", m, clim))
+        assert np.isfinite(q["skill"][[a, b]]).tolist() == [True, False] and np.isfinite(q["skill"]).sum() == 15
+        assert q["ceiling"][a] == pytest.approx(0.001, abs=1e-5)
+    finally:
+        g["uncertainty"][:] = old
+
+
+def test_mascons(world):
+    d, t, clim = world
+    g = zarr.open_group(d / "targets/water_storage_grace.zarr", mode="r+")
+    old = {k: g[k][:] for k in ("weight", "land_cell", "glacier")}
+    first = np.flatnonzero(sg.mascons()["code"] == 0)[:6]
+    try:
+        w, c, i = old["weight"].copy(), old["land_cell"].copy(), old["glacier"].copy()
+        share = w.sum(1)
+        w[first[0]] *= 0.79 / share[first[0]]
+        w[first[1]] *= 0.81 / share[first[1]]
+        i[first[2]], i[first[3]] = 0.011, 0.009
+        c[first[4], 5] = CELL[CODE == 2][0]                       # one cell of the buffer
+        w[first[5], 3:], c[first[5], 3:] = w[first[5], 3:] * 0, -1  # empty places, and too little land
+        g["weight"][:], g["land_cell"][:], g["glacier"][:] = w, c, i
+        sg.mascons.cache_clear()
+        m = sg.mascons()
+        assert m["code"][first].tolist() == [255, 0, 255, 0, 255, 255]
+        assert np.allclose(m["w"].sum(1), 1) and np.allclose(m["area"][first[1]], 0.81 * g["area"][:][first[1]])
+        v = m["w"][first[5]]
+        assert (v[3:] == 0).all() and np.allclose(v[:3], w[first[5], :3] / w[first[5], :3].sum())
+        with pytest.raises(ValueError, match="fitted for another store"):
+            sg.Climatology(clim, "water_storage")
+    finally:
+        for k, x in old.items():
+            g[k][:] = x
+        sg.mascons.cache_clear()
+
+
 def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
     d, t, clim = world
     read = sg.Obs.read
@@ -387,11 +457,11 @@ def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
 
 
 def test_headline_weights():
-    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(14)))
+    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(15)))
     rows = [(g, k, "skill", 5, 0, x * f, 0) for k, x in v.items() for g, f in (("new_time", 1), ("both", 3))]
     h = sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"]))["new_time"]
     snow, rad, lst = (v["snow_terra"] + v["snow_aqua"]) / 2, (v["sw_up"] + v["lw_up"] + v["net_radiation"]) / 3, sum(v[k] for k in v if k.startswith("lst")) / 4
-    water, energy, veg = (v["soil_moisture"] + snow) / 2, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
+    water, energy, veg = (v["soil_moisture"] + snow + v["water_storage"]) / 3, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
     assert np.allclose(h[["water", "energy", "vegetation", "all"]], [water, energy, veg, (water + energy + veg) / 3])
     assert sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])).loc["all", "overall"] == pytest.approx(2 * h["all"])
 
