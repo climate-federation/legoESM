@@ -5,7 +5,7 @@ sloping runs are as rare as among V, so not interpolated).  Left out: estimates 
 A value holds at the start of the local day.  Only stations whose height is within MAX_DZ of the mean height of their ERA5 land
 cell (vote 3:0): snow depends on height, and half of the stations stand more than 200 m above the cell.
 Store: swe (time, cell) [mm], NaN = no measurement; one "cell" per station with cell_index = station number; land_cell = the ERA5
-cell that holds it; area = 1 / number of stations in that cell, so that every cell counts once.
+cell that holds it.  Every land cell counts once: the scorer splits its weight among the stations it uses.
 
 Run (build needs the network, for the ERA5 heights): swe_snotel.py build | check
 """
@@ -60,7 +60,7 @@ def build(store) -> None:
     keep = ((s.height - s.cell_height).abs() <= MAX_DZ) & s.cell.isin(land) & x.notna().any().values
     s, x = s[keep.values], x.loc[:, keep.values]
     xr.Dataset({"swe": (("time", "cell"), x.values, {"units": "mm"}), "land_cell": (("cell", "part"), s.cell.values[:, None]), "weight": (("cell", "part"), np.ones((len(s), 1))),
-                "area": ("cell", 1 / s.groupby("cell").cell.transform("size").values), "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values),
+                "area": ("cell", np.ones(len(s))), "lat": ("cell", s.latitude.values), "lon": ("cell", s.longitude.values),
                 "height": ("cell", s.height.values, {"units": "m"}), "cell_height": ("cell", s.cell_height.values, {"units": "m"}), "station": ("cell", np.array(list(s.index)))},
                coords={"time": DAYS, "cell_index": ("cell", s.stationId.astype(int).values)},
                attrs={"title": "LandBench snow water target", "source": "SNOTEL, NRCS AWDB, element WTEQ, flags V and E", **info,

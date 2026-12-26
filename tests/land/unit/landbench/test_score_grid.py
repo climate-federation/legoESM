@@ -141,7 +141,7 @@ def world(tmp_path_factory):
     # stations: two in the first cell of every patch, one in the next
     at = np.concatenate([i[[0, 0, 1]] for i in WHERE])
     xr.Dataset({"swe": (("time", "cell"), t["swe"][1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
-                "area": ("cell", np.tile([0.5, 0.5, 1.0], len(WHERE))), "lat": ("cell", LAT[at])},
+                "area": ("cell", np.ones(len(at))), "lat": ("cell", LAT[at])},
                coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / "targets/swe_snotel.zarr", consolidated=False)
     g = d / "clim"
     sg.main(["fit", "--out", str(g)])
@@ -291,7 +291,7 @@ def test_submissions_that_are_refused(world, tmp_path):
     hole[50, np.flatnonzero(CODE == 1)[0]] = np.nan
     with pytest.raises(ValueError, match="no valid model value at 1 measured days of 1 scored cells"):
         sg.score(submit(tmp_path / "hole.zarr", {"lst_1030": hole}), clim, tmp_path / "x")
-    for bad, v in ((1e200, "lst_1030"), (-1e9, "soil_moisture"), (np.inf, "lst_1030")):  # would drop out of the median, or hide the scatter
+    for bad, v in ((1e200, "lst_1030"), (-1e9, "soil_moisture"), (np.inf, "lst_1030"), (-2.0, "swe")):  # would drop out of the median, or hide the scatter
         y = last(t[v])
         y[50, 7] = bad
         with pytest.raises(ValueError, match="1 values outside"):
@@ -428,11 +428,27 @@ def test_snow_stations(world, tmp_path):
         mp.setattr(sg.Obs, "read", gaps)
         q = sg.score_target(("swe_stations", tmp_path / "m.zarr", clim))
         assert np.isfinite(q["skill"][:3]).tolist() == [False, True, True] and q["n"][[0, 2]].tolist() == [729, 730]
+        assert q["area"][:3].tolist() == [1, 1, 1]  # the one left in the first cell has all its weight
         mp.setattr(sg.Obs, "read", short)
         o = sg.Obs("swe_stations")
         off = np.where(np.arange(15) == 0, 9.9, 10.1)  # mm by which the climatology errs
         mp.setattr(sg.Climatology, "__call__", lambda self, days: np.stack([o.read(k, None) for k in o.day.get_indexer(days)]) + off)
         assert np.isfinite(sg.score_target(("swe_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
+
+
+def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
+    """Stations in one cell share its weight; one without training values has no part in it, whatever it measures later."""
+    d, t, clim = world
+    read = sg.Obs.read
+    level = np.r_[0.0, 0.0, 120.0, np.zeros(12)]
+    for first, want in ((0.0, 60), (np.nan, 60)):
+        def flat(self, k, full, first=first):
+            y = read(self, k, full) * 0 + level
+            y[0] = first if self.day[k].year < 2015 else 0.0
+            return np.where(np.arange(15) < 3, y, np.nan)
+        monkeypatch.setattr(sg.Obs, "read", flat)
+        sg.fit("swe_stations", tmp_path)
+        assert np.load(tmp_path / "swe_stations.npz")["coef"][0, 3, 0] == pytest.approx(want, abs=1e-6)
 
 
 def test_mascons(world):

@@ -152,7 +152,7 @@ def listed(store) -> dict:
     """The mascons of GRACE or the SNOTEL stations, whose stores list their ERA5 cells; as one_degree()."""
     g = zarr.open_group(f"{ROOT}/{store}", mode="r")
     m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:], MIN_MASCON, by_land=False)
-    if "glacier" in g:
+    if store == _GRACE:
         m["code"][g["glacier"][:] > MAX_GLACIER] = 255
     return m
 
@@ -172,6 +172,14 @@ def coarse(src, w, lat, area, least, by_land=True) -> dict:
     by = np.stack([np.where(k.reshape(kop.shape) == i, w, 0).sum(1) * (names[i] != "") for i in range(len(names))], 1)
     return {"lat": lat, "area": area * share, "code": np.where(same & (share >= least), first, 255), "koppen": names[by.argmax(1)],
             "idx": np.where(inside, idx, 0), "w": w / np.where(share > 0, share, 1)[:, None]}
+
+
+def weights(c, use) -> np.ndarray:
+    """Area of the cells c; stations in one land cell share its weight among those in use, so that neither an unused one nor test years count."""
+    if "w" not in c or c["w"].shape[1] > 1:
+        return c["area"]
+    at = c["idx"][:, 0]
+    return c["area"] / np.maximum(np.bincount(at[use], minlength=at.max() + 1)[at], 1)
 
 
 def cells_of(store, cell_index) -> dict:
@@ -289,7 +297,7 @@ def fit(name, out) -> None:
         own = trained & (n.sum(0) >= o.t.min_n) & ((n > 0).sum(0) >= 2)
         coef = solve(xx, xy, own)
         s = np.where(o.cells["lat"][None] < 0, SOUTH[:, None], 1)  # (5, cell): the south in northern phase
-        w = o.cells["area"]
+        w = weights(o.cells, trained & (n.sum(0) > 0))
         gx, gy = xx * (s[:, None] * s[None]).reshape(25, -1) * w, xy * s * w
         for c in np.unique(o.cells["koppen"]):
             here = o.cells["koppen"] == c
@@ -307,7 +315,7 @@ def fitted_on(name) -> dict:
     g = zarr.open_group(f"{ROOT}/{TARGETS[name].store}", mode="r")
     c = cells_of(TARGETS[name].store, g["cell_index"][:])
     axes = [g[k][:].tobytes() for k in ("time", "cell_index", "day_status", "period_start", "period_end") if k in g] + [c["area"].tobytes(), "|".join(c["koppen"]).encode(), c["code"].tobytes()]
-    axes = hashlib.sha256(b"".join(axes) + "".join(map(inspect.getsource, (composites, Obs, solve, fit))).encode()).hexdigest()
+    axes = hashlib.sha256(b"".join(axes) + "".join(map(inspect.getsource, (composites, Obs, solve, weights, fit))).encode()).hexdigest()
     return {"root": ROOT, "store": TARGETS[name].store, "created": str(g.attrs.get("created_utc", "")), "axes": axes, "rule": str(TARGETS[name]),
             "test_years": test_years(), "limits": [MIN_LAND, MIN_MASCON, MAX_GLACIER, MIN_CLASS, MIN_OTHER, *NO_COMPOSITE]}
 
@@ -339,7 +347,7 @@ class Model:
 
     def days_of(self, v, i, j) -> np.ndarray:
         x, (lo, hi) = self.vars[v][i:j].values.astype(np.float64), LIMITS[v]
-        slack = 1e-3 * (hi - lo)
+        slack = 1e-3 * min(hi - lo, 1e3)
         if (bad := (x < lo - slack) | (x > hi + slack)).any():
             raise ValueError(f"{v}: {int(bad.sum())} values outside {lo} .. {hi} {UNITS[v]} between {self.days[i].date()} and {self.days[j - 1].date()}, such as {x[bad][0]}")
         return x
@@ -393,7 +401,7 @@ def score_target(args) -> dict:
     f = {"bias": e, "rmse": rmse, "rmse_clim": base, "skill": 1 - rmse / np.where(base > 0, base, 1), "anom_corr": corr}
     if name == "water_storage":
         f |= {"bias": np.full(len(use), np.nan), "ceiling": 1 - noise / np.where(base > 0, base, 1), "skill_detrended": 1 - free[0] / np.where(free[1] > 0, free[1], np.nan)}
-    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": o.cells["area"], **{a: np.where(scored, b, np.nan) for a, b in f.items()}}
+    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **{a: np.where(scored, b, np.nan) for a, b in f.items()}}
 
 
 def quantiles(x, w, q=(0.25, 0.5, 0.75)) -> np.ndarray:
