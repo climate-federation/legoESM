@@ -1,0 +1,21 @@
+RESULT coverage hailstone_driver (:72): 192 lines executed, 0 never executed, 9 untaken branches on 5 executed lines
+  UNCOVERED 2 untaken :72: SUBROUTINE hailstone_driver ( ptr_patch, p_metrics, p_prog, p_prog_rcf, p_diag, wdur,topography_c, wdur_min, &
+  UNCOVERED 1 untaken :73: dhail )
+  UNCOVERED 1 untaken :298: ELSE IF (hs == 5) THEN
+  UNCOVERED 4 untaken :383: DO dum_temp = 0, nint(TAU), nint(secdel)
+  UNCOVERED 1 untaken :401: ELSEIF (SEC .GE. RTIME) THEN
+RESULT coverage TERMINL (:572): 21 lines executed, 0 never executed, 0 untaken branches on 0 executed lines
+RESULT coverage VAPORCLOSE (:628): 13 lines executed, 0 never executed, 0 untaken branches on 0 executed lines
+RESULT coverage MASSAGR (:676): 99 lines executed, 0 never executed, 7 untaken branches on 7 executed lines
+  UNCOVERED 1 untaken :730: ELSEIF(RE.GE.20000.0_wp) THEN
+  UNCOVERED 1 untaken :788: ELSEIF (NS.GT.10._wp) THEN
+  UNCOVERED 1 untaken :797: ELSEIF (NS.GT.10._wp) THEN
+  UNCOVERED 1 untaken :806: ELSEIF (NS.GT.10) THEN
+  UNCOVERED 1 untaken :809: ELSEIF (RE.LE.20._wp) THEN
+  UNCOVERED 1 untaken :815: ELSEIF (NS.GT.10._wp) THEN
+  UNCOVERED 1 untaken :825: ELSEIF (TSCELSIUS.GT.-5._wp) THEN
+RESULT coverage HEATBUD (:895): 37 lines executed, 0 never executed, 2 untaken branches on 2 executed lines
+  UNCOVERED 1 untaken :951: ELSEIF(RE.GE.20000.0_wp) THEN
+  UNCOVERED 1 untaken :973: ELSE IF (ITYPE.EQ.2) THEN
+RESULT coverage BREAKUP (:1002): 9 lines executed, 0 never executed, 0 untaken branches on 0 executed lines
+RESULT coverage MELT (:1030): 45 lines executed, 0 never executed, 0 untaken branches on 0 executed lines
