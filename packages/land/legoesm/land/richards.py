@@ -86,12 +86,10 @@ __param_spec__ = {
 }
 
 # psi_on_curve: halvings of the bracket in ln(-psi), its wet end [m], Newton steps
-# after them, the least capacity [1/m] these and the gradient divide by (its inverse
-# has to fit in float32).
+# after them.
 _N_PAIR_HALVINGS = 10
 _WET_END_PSI = -1.0e-6
 _N_PAIR_NEWTON = 6
-_TINY_CAPACITY = 1.0e-20
 
 # --- numerics: explicit-flux CFL limiter (Courant 1928) ---
 # Courant-number safety factor for the explicit gravity-drainage / infiltration
@@ -244,7 +242,7 @@ def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
         return theta_from_psi(h, hydro_config) - theta
 
     def over_capacity(y, cap):
-        ok = active & (cap > _TINY_CAPACITY)
+        ok = active & (cap >= jnp.finfo(cap.dtype).tiny)     # 1 / cap is finite
         return jnp.where(ok, y / jnp.where(ok, cap, 1.0), 0.0)
 
     def solve(f, out):

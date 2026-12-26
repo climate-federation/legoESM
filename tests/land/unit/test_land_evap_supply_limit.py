@@ -112,7 +112,7 @@ def test_psi_on_curve_reaches_the_water_content(curve, dtype):
     start = -jnp.logspace(-1.0, 4.9, 60)
     start = jnp.concatenate([start, jnp.asarray([-1000.0, -8192.0])]).astype(dtype)
     lo, hi = (float(jnp.max(theta_from_psi(jnp.asarray(h), hyd))) for h in (floor, -0.05))
-    dry = theta_from_psi(jnp.asarray([-1000.0, -8192.0, -30000.0]), hyd)     # Lu: C < 1e-12 1/m
+    dry = theta_from_psi(jnp.asarray([-1000.0, -8192.0, -3.0e4, -2.0e5]), hyd)   # Lu: C < 1e-20 1/m
     target = jnp.concatenate([jnp.linspace(lo, hi, 80)[1:], jnp.asarray([0.02]), dry]).astype(dtype)
     psi0, theta = (x.ravel() for x in jnp.meshgrid(start, target))
     on = jnp.ones(theta.shape, bool)
@@ -126,7 +126,9 @@ def test_psi_on_curve_reaches_the_water_content(curve, dtype):
     # the gradient is that of the solved equation: d psi / d theta = 1 / C
     slope = jax.grad(lambda t: jnp.sum(psi_on_curve(psi0, t, on, hyd, jnp.asarray(floor, dtype))))(theta)
     _, cap = jax.jvp(lambda h: theta_from_psi(h, hyd), (psi,), (jnp.ones_like(psi),))
-    np.testing.assert_allclose(slope * cap, 1.0, rtol=1e-5)
+    normal = np.asarray(cap) >= np.finfo(dtype).tiny
+    assert normal.mean() > 0.95
+    np.testing.assert_allclose(np.asarray(slope * cap)[normal], 1.0, rtol=1e-5)
 
 
 @pytest.mark.parametrize("curve", ["pdi", "lu"])
