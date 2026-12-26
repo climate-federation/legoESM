@@ -156,7 +156,7 @@
 
 2. **Surface albedo improvements** (`surface_albedo.py`): Comprehensive surface albedo parameterizations — latitude-dependent vegetation albedo, snow aging/cover fraction with Tanh decay, temperature-dependent sea ice albedo (sigmoid transition), ocean zenith-angle-dependent albedo (Briegleb 1992). Snow budget added to both slab and multi-layer land models. All disabled by default for backward compatibility. See §4.3, §4.4.
 
-3. **Energy budget closure validation** (`diagnostics/energy_budget.py`): Column-integrated moist static energy ∫(c_p·T + L_v·q + Φ + ½v²) dp/g with hydrostatic geopotential via `jax.lax.scan`. `EnergyBudgetTracker` computes residual R_TOA − dE/dt at each diagnostic interval. TOA net radiation now tracked through the full physics return chain. See §7.3.
+3. **Energy budget closure validation** (`diagnostics/energy_budget.py`): Column total energy ∫(c_p·T + L_v·q_v − L_f·q_frozen + ½v²) dp/g + Φ_s·p_s/g. `EnergyBudgetTracker` computes residual R_TOA − dE/dt at each diagnostic interval. TOA net radiation now tracked through the full physics return chain. See §7.3.
 
 4. **Monthly-mean diagnostics** (`diagnostics/monthly_means.py`): `MonthlyAccumulator` bins cubed-sphere fields into zonal-mean latitude bands, accumulates 3D vertical profiles, and tracks global-mean scalars per calendar month. Saves to NPZ for post-processing. See §7.3.
 
@@ -1914,7 +1914,7 @@ Computed during runtime at configurable intervals:
 
 #### Energy Budget Closure (`diagnostics/energy_budget.py`)
 
-Column-integrated moist static energy: E = ∫(c_p·T + L_v·q + Φ + ½v²) dp/g, computed via hydrostatic geopotential integration with `jax.lax.scan`. `EnergyBudgetTracker` accumulates timeseries of R_TOA, column energy, dE/dt, and residual (R_TOA − dE/dt). Also provides `toa_net_radiation()`, `surface_net_radiation()`, `surface_energy_flux()` utility functions.
+Column total energy: E = ∫(c_p·T + L_v·q_v − L_f·q_frozen + ½v²) dp/g + Φ_s·p_s/g (`process_ledger.column_total_energy`). `EnergyBudgetTracker` accumulates timeseries of R_TOA, column energy, dE/dt, and residual (R_TOA − dE/dt). Also provides `toa_net_radiation()`, `surface_net_radiation()`, `surface_energy_flux()` utility functions.
 
 #### Monthly Means (`diagnostics/monthly_means.py`)
 

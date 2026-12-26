@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Stop hook: remind (once per session) to run the mandatory Codex adversarial
-review when the working tree has a major numerics/physics change and no recent
-review artifact.
+"""Stop hook: remind (once per session) to get the independent review when the
+working tree has a major numerics/physics change and no recent review artifact.
 
-CLAUDE.md makes a Codex adversarial review MANDATORY after any substantial
-numerics/physics/parallel/dycore/ocean/coupler change. This hook is the
+CLAUDE.md ("How to work") asks for one independent review (codex and GLM) of any
+substantive numerics/physics/parallel/dycore/ocean/coupler change. This hook is the
 enforcement nudge: on Stop, if such a change is uncommitted and no review patch
 was produced recently, it injects a one-time reminder so "done" isn't declared
 without the review.
@@ -126,9 +125,9 @@ def main() -> None:
     reason = (
         "Harness reminder (require_review_artifact): a numerics/physics change is "
         "uncommitted (touched " + listed + ") and no Codex review "
-        "patch was produced in the last 2h. CLAUDE.md requires the iterate-with-"
-        "codex loop (/codex:adversarial-review --wait -> fix -> /codex:review --wait) "
-        "before declaring done. This advisory fires once per session."
+        "patch was produced in the last 2h. CLAUDE.md asks for one independent review "
+        "(codex and GLM) before the PR, then one look at the fixes. "
+        "This advisory fires once per session."
     )
     # Advisory, NOT a block: ``decision: block`` made every session open
     # with a "Stop hook blocking error" banner (2026-06-12 user request).

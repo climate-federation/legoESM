@@ -16,6 +16,32 @@ def _cfg(**kw):
     return ExperimentConfig(**kw)
 
 
+def _collector_kwargs(monkeypatch, cfg):
+    """What ``ModelDriver._create_diagnostics`` hands to the collector."""
+    import types
+
+    import numpy as np
+
+    from legoesm.driver import model_driver as md
+
+    class _Stop(Exception):
+        pass
+
+    seen = {}
+
+    def _capture(**kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(md, "DiagnosticCollector", _capture)
+    ns = types.SimpleNamespace(
+        config=cfg, _output_dir="",
+        sigma=types.SimpleNamespace(sigma_full=np.ones(2), dsigma=np.ones(2)))
+    with pytest.raises(_Stop):
+        md.ModelDriver._create_diagnostics(ns)
+    return seen
+
+
 @pytest.mark.parametrize("kw, reads", [
     (dict(radiation="ecrad_ifs"), True),
     (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
@@ -35,31 +61,11 @@ def _cfg(**kw):
     (dict(), False),
 ])
 def test_which_runs_count_snow_and_the_collector_is_told(monkeypatch, kw, reads):
-    import types
-
-    import numpy as np
-
-    from legoesm.driver import model_driver as md
+    from legoesm.driver.model_driver import snow_in_radiation
 
     cfg = _cfg(**kw)
-    assert md.snow_in_radiation(cfg) is reads
-
-    class _Stop(Exception):
-        pass
-
-    seen = {}
-
-    def _capture(**kwargs):
-        seen.update(kwargs)
-        raise _Stop
-
-    monkeypatch.setattr(md, "DiagnosticCollector", _capture)
-    ns = types.SimpleNamespace(
-        config=cfg, _output_dir="",
-        sigma=types.SimpleNamespace(sigma_full=np.ones(2), dsigma=np.ones(2)))
-    with pytest.raises(_Stop):
-        md.ModelDriver._create_diagnostics(ns)
-    assert seen["snow_in_radiation"] is reads
+    assert snow_in_radiation(cfg) is reads
+    assert _collector_kwargs(monkeypatch, cfg)["snow_in_radiation"] is reads
 
 
 def test_no_other_radiation_path_reads_snow_or_graupel():
@@ -86,8 +92,12 @@ _SNOW_RUNS = (
 )
 
 
-def _mpas_paths(cfg_kw, **tracer_values):
-    """Driver state to published clivi/clwvi planes on the MPAS lane."""
+def _mpas_paths(cfg_kw, cloud=None, carry=None, want=("clivi", "clwvi"),
+                **tracer_values):
+    """Driver state to published clivi/clwvi planes on the MPAS lane.
+    ``cloud`` = (cloud config, CLUBB config) of the collector, ``carry`` =
+    (cloud fraction, updraft mass flux, in-cloud convective water[, plume cloud
+    fraction, plume water])."""
     from types import SimpleNamespace as NS
 
     import jax.numpy as jnp
@@ -108,6 +118,10 @@ def _mpas_paths(cfg_kw, **tracer_values):
     dc, sigma_full, _ = _make_collector(mesh)
     # Same stratiform scheme for every case: only the snow switch differs.
     dc._cloud_config = build_cloud_config("sundqvist", convective_cloud=False)
+    if cloud is not None:
+        from legoesm.grids.vertical import create_sigma_coordinate
+        dc._cloud_config, dc._clubb_config = cloud
+        dc.vcoord = create_sigma_coordinate(len(sigma_full))
     dc.snow_in_radiation = snow_in_radiation(cfg)
     f = _synthetic_cell_fields(mesh, sigma_full)
     shape = np.shape(f["T"])
@@ -121,10 +135,17 @@ def _mpas_paths(cfg_kw, **tracer_values):
                  tracers=tracers),
         grid=mesh, model=NS(_sfc_diag=None), config=cfg,
         get_sst_sic=lambda day: (jnp.full(n, 280.0), jnp.zeros(n))))
+    if carry is not None:
+        driver._mpas_phys_state = NS(
+            cloud_fraction=jnp.full(shape, carry[0]),
+            conv_mass_flux_up=jnp.full((shape[0], shape[1] + 1), carry[1]),
+            conv_icwmr=jnp.full(shape, carry[2]),
+            mf_cloudfrac=jnp.full(shape, carry[3] if carry[3:] else 0.0),
+            mf_qc=jnp.full(shape, carry[4] if carry[4:] else 0.0))
     kw = ModelDriver._mpas_cmip_native_kwargs(driver, 0.5, dc)
     dc.feed_cmip_accumulators_native(0.5, **kw)
     out = dc._spatial_monthly.finalize(min_sample_fraction=0)
-    return out["field_2d_clivi"], out["field_2d_clwvi"]
+    return tuple(out[f"field_2d_{name}"] for name in want)
 
 
 @pytest.mark.parametrize("cfg_kw", _SNOW_RUNS)
@@ -152,6 +173,80 @@ def test_mpas_snow_is_left_out_when_ignored_or_already_in_q_i(cfg_kw):
 
     for a, b in zip(_mpas_paths(cfg_kw), _mpas_paths(cfg_kw, q_s=5.0e-4, q_g=2.0e-4)):
         np.testing.assert_array_equal(a, b)
+
+
+def test_mpas_convective_water_counts_when_radiation_reads_it(monkeypatch):
+    """CMIP6 clwvi covers "both large-scale and convective cloud".  The gain is
+    CAM6's grid-mean convective water: deep fraction 0.1 ln(1 + 500 M), zero in
+    the lowest layer, times the in-cloud water, split like the layer cloud (one
+    third ice here)."""
+    import numpy as np
+
+    from legoesm import constants
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from tests.unit.test_mpas_cmip_accumulator_feed import NLEV
+
+    kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb", turbulence="clubb")
+    mass_flux, in_cloud = 0.01, 4.0e-4
+    paths = []
+    for mode in (0, 1):
+        with monkeypatch.context() as patch:
+            seen = _collector_kwargs(
+                patch, _cfg(**kw, cloud_cam6_conv_water_in_rad=mode))
+        paths.append(_mpas_paths(
+            kw, cloud=(seen["cloud_config"], seen["clubb_config"]),
+            carry=(0.5, mass_flux, in_cloud)))
+    above_lowest = 1.0e5 * float(np.sum(create_sigma_coordinate(NLEV).dsigma[:-1]))
+    gain = (0.1 * np.log(1.0 + 500.0 * mass_flux) * in_cloud
+            * above_lowest / constants.g)
+    (ice_off, all_off), (ice_on, all_on) = paths
+    np.testing.assert_allclose(all_on - all_off, gain, rtol=1e-4)
+    np.testing.assert_allclose(ice_on - ice_off, gain / 3.0, rtol=1e-4)
+
+
+@pytest.mark.parametrize("factor", [None, 5.0])
+def test_mpas_plume_water_counts_when_radiation_reads_it(monkeypatch, factor):
+    """CLUBB-MF without deep convection: radiation counts the plume cloud, ten times
+    its area (CAM7 clubb_mf_cldfrac_fac; a run can set it) with its in-cloud water,
+    not in the lowest layer; the published paths and the cloud cover do too.  Without
+    the switch the plume carries change nothing."""
+    import numpy as np
+
+    from legoesm import constants
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from tests.unit.test_mpas_cmip_accumulator_feed import NLEV
+
+    kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb", turbulence="clubb",
+              cloud_cam6_conv_water_in_rad=1)
+    area, in_plume = 0.02, 4.0e-4
+    paths = []
+    for mf, carry in ((True, (0.5, 0.0, 0.0)), (True, (0.5, 0.0, 0.0, area, in_plume)),
+                      (False, (0.5, 0.0, 0.0, area, in_plume))):
+        run = dict(kw, clubb_mf=mf, clubb_prognostic=mf,
+                   cloud_clubb_mf_cldfrac_fac=factor if mf else None)
+        with monkeypatch.context() as patch:
+            seen = _collector_kwargs(patch, _cfg(**run))
+        paths.append(_mpas_paths(
+            run, cloud=(seen["cloud_config"], seen["clubb_config"]), carry=carry,
+            want=("clivi", "clwvi", "clt")))
+    above_lowest = 1.0e5 * float(np.sum(create_sigma_coordinate(NLEV).dsigma[:-1]))
+    cover = (factor or 10.0) * area
+    gain = cover * in_plume * above_lowest / constants.g
+    (ice_off, all_off, clt_off), (ice_on, all_on, clt_on), (_, all_no, clt_no) = paths
+    np.testing.assert_allclose(all_on - all_off, gain, rtol=1e-2)
+    np.testing.assert_allclose(ice_on - ice_off, gain / 3.0, rtol=1e-2)
+    np.testing.assert_allclose(clt_on - clt_off, 100.0 * cover, rtol=1e-2)
+    np.testing.assert_allclose(all_no, all_off, rtol=1e-12)
+    np.testing.assert_allclose(clt_no, clt_off, rtol=1e-12)
+
+
+def test_plume_cloud_is_asked_for_only_with_the_scheme_that_has_it(monkeypatch):
+    """A clubb_mf run whose cloud scheme has no deep cloud (gray radiation runs the
+    flux alone) still builds its collector."""
+    run = dict(radiation="gray", turbulence="clubb", clubb_prognostic=True, clubb_mf=True)
+    with monkeypatch.context() as patch:
+        cloud = _collector_kwargs(patch, _cfg(**run, cloud_scheme="sundqvist"))["cloud_config"]
+    assert cloud.scheme == "sundqvist" and not cloud.clubb_mf_cloud
 
 
 def test_missing_snow_tracer_is_an_error_not_a_low_ice_path():

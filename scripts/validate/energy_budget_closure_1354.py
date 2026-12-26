@@ -4,7 +4,7 @@
 The EnergyBudgetTracker records, per diag step, the global area-weighted:
   toa_net = sw_down_toa - sw_up_toa - lw_up_toa      [positive down]
   sw_net_sfc, lw_net_sfc                             [positive INTO surface]
-  dE_dt   = d/dt (column moist static energy)
+  dE_dt   = d/dt (column total energy)
   toa_minus_dE_dt = toa_net - dE_dt   (saved as energy_toa_minus_dE_dt;
                                       legacy files: energy_residual)
 and the driver records hfss (SH), hfls (LH)          [positive UP into atm].
@@ -20,8 +20,9 @@ atmospheric budget is  dE_dt = toa_net - F_sfc_net.  So the numerical LEAK is
 VERDICT: LEAK ~ 0 = the budget closes (warming, if any, is a genuine flux
 imbalance).  A large LEAK is NOT automatically a bookkeeping bug -- see caveat.
 
-CAVEAT (GLM review, DECISIVE): the tracker's E is moist static energy with a
-fixed c_pd / L_v.  If the model conserves a slightly different energy, dE_dt
+CAVEAT (GLM review, DECISIVE): the tracker's E has a fixed c_pd / L_v, and in
+files written before 2026-12-26 it is the moist static energy, whose dE_dt
+carries an extra R_d/c_pd = 0.286 of the enthalpy change.  If the model conserves a slightly different energy, dE_dt
 carries a definitional offset that scales with d/dt of column water and with
 precipitation -- both of which GROW during the runaway -- so "large and growing"
 does NOT distinguish an instrument offset from a real leak.  The verdict is the
