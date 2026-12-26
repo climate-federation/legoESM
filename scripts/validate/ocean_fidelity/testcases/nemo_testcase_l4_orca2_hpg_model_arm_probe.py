@@ -125,7 +125,7 @@ def run(oracle_root: Path, model_root: Path, *, plant: bool = False) -> dict:
     from legoesm.ocean.dynamics.latlon_cgrid_operators import (
         nemo_hpg_sco_literal_cgrid,
     )
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from netCDF4 import Dataset
 
     gravity = NEMO_CONSTANTS_CONFIG.g
@@ -315,7 +315,7 @@ def run(oracle_root: Path, model_root: Path, *, plant: bool = False) -> dict:
         "format": "nemo-testcase-l4-orca2-hpg-model-arm-probe-v1",
         "case": "ORCA2",
         "constants": {"g": gravity, "rho_0": rho_0_nominal,
-                      "source": "legoesm.ocean.constants_config."
+                      "source": "legoesm.core.ocean_constants."
                                 "NEMO_CONSTANTS_CONFIG"},
         "status": "AT-BAR" if first is None else "DEBT",
         "first_non_bit_operand": first,

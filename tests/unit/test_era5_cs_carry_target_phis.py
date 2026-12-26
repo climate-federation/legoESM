@@ -86,4 +86,4 @@ def test_cubedsphere_carry_seeds_the_ice_skin_like_a_restart():
     assert off.ice_T_skin is None
     skin = np.asarray(on.ice_T_skin)
     assert skin.shape == (6, 4, 4)
-    np.testing.assert_array_equal(skin, constants.T_freeze_ocean)
+    np.testing.assert_array_equal(skin, np.full_like(skin, constants.T_freeze_ocean))

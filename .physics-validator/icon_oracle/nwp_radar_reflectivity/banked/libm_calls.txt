@@ -1,0 +1,12 @@
+# gfortran 10.2 -O0 oracle object: external call SITES per routine (sites, not executed calls), without the
+# gfortran run-time and module procedures. __powidf2(x, 3) is libgcc's x * (x * x).
+# A power or GAMMA that is not listed is folded or expanded inline.
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: exp 10
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: free 4
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: log 9
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: pow 5
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: __powidf2 4
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_1mom>: tgamma 8
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>: exp 1
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>: free 2
+<__mo_opt_nwp_reflectivity_MOD_compute_field_dbz_2mom>: log 9

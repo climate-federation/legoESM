@@ -143,6 +143,15 @@ def _load_parent_commit_modules(
                 cwd=REPO_ROOT,
                 text=True,
             )
+            # Rebase historical imports onto the verbatim shared definitions;
+            # the parent implementation and its numerical comparison stay intact.
+            src = src.replace(
+                "from legoesm.ocean.constants_config import ",
+                "from legoesm.core.ocean_constants import ",
+            ).replace(
+                "from legoesm.ocean.eos import nemo_eos_fzp\n",
+                "from legoesm.core.seawater_freezing import nemo_eos_fzp\n",
+            )
             mod = types.ModuleType(mod_name)
             mod.__file__ = f"<git:{rev}:{rel_path}>"
             sys.modules[mod_name] = mod

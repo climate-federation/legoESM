@@ -7,9 +7,8 @@ test_icon_turb_transfer_smooth.py.
 * GAP: per banked turbdiff call, output and column, each width field at its default
   (others 0) and all fields at their defaults vs the hard limit, stored in
   icon_turb_diffusion_smooth_gaps.json, asserted at rtol 1e-6 / atol 1e-12 plus the
-  non-zero pattern. The original cases use smooth_gaps.py --routine turbdiff --write.
-  The five forcing-smoothed calls use the same run and column_gaps helpers at
-  frcsmot=0.2 on both sides and are stored under all_default.
+  non-zero pattern (smooth_gaps.py --routine turbdiff --write).  The five forcing-smoothed
+  calls (frcsmot=0.2 on both sides) are stored under all_default.
 * GRADIENT: at the default, ``check_grads`` order 2 on the init call and a time-step call
   (relative perturbation of the state inputs) per width field, and the VJP differs from
   the one with that field hard (its smoothing carries derivative); ``check_grads`` runs
@@ -41,11 +40,8 @@ GAPS = json.loads(Path(__file__).with_name("icon_turb_diffusion_smooth_gaps.json
 # bitwise with them in) set to 0, so derivatives through them are finite
 CALLS = {c["file"]: (c, {k: jnp.where(jnp.isfinite(v), v, 0.0) for k, v in a.items()})
          for c, _, a in sg.turbdiff_calls(PV / "banked")}
-SMOOTHED_CALLS = {
-    f"mode{mode}/{c['file']}": (c, a, mode)
-    for mode in (1, 2)
-    for c, _, a in sg.turbdiff_calls(PV / "banked" / "smoothing" / f"mode{mode}")
-}
+SMOOTHED_CALLS = {f"mode{mode}/{c['file']}" for mode in (1, 2)
+                  for c, _, _ in sg.turbdiff_calls(PV / "banked" / "smoothing" / f"mode{mode}")}
 DEFAULTS = {"limiter_rel_width": 0.01, "positive_part_rel_width": 0.01,
             "comparison_rel_width": 0.01}
 STATE = ("u", "v", "t", "qv", "qc", "tke", "tkvm", "tkvh", "rcld", "t_g", "qv_s", "ps")
@@ -65,35 +61,16 @@ def test_defaults_and_bank():
     assert sg.default_widths() == DEFAULTS
     assert set(DEFAULTS) == set(GAPS) - {"all_default"}
     assert {c["linit"] for c, _ in CALLS.values()} == {1, 0}
-    assert set(GAPS["all_default"]) == CALLS.keys() | SMOOTHED_CALLS.keys()
+    assert set(GAPS["all_default"]) == CALLS.keys() | SMOOTHED_CALLS
 
 
-def _assert_recorded_gap(gaps, recorded):
-    assert set(gaps) == set(recorded)
+@pytest.mark.parametrize("field, name", [(f, n) for f in sorted(DEFAULTS) for n in sorted(CALLS)]
+                         + [("all_default", n) for n in sorted(CALLS.keys() | SMOOTHED_CALLS)])
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PV / "smooth_gaps.py", PV / "banked", "--routine", "turbdiff", "--write")[field][name]
+    assert gaps.keys() == GAPS[field][name].keys()
     for k, gap in gaps.items():
-        rec = np.zeros_like(gap)
-        for i, v in recorded[k].items():
-            rec[int(i)] = v
-        np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12, err_msg=k)
-        assert np.array_equal(gap > 0.0, rec > 0.0), k
-
-
-@pytest.mark.parametrize("name", sorted(CALLS))
-@pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
-def test_default_gap_per_column_is_the_recorded_one(field, name):
-    c, a = CALLS[name]
-    hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
-    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    _assert_recorded_gap(sg.column_gaps(sg.run(widths, c, a), hard), GAPS[field][name])
-
-
-@pytest.mark.parametrize("name", sorted(SMOOTHED_CALLS))
-def test_forcing_smoothed_default_gap_per_column_is_the_recorded_one(name):
-    c, a, mode = SMOOTHED_CALLS[name]
-    options = {"frcsmot": 0.2, "imode_frcsmot": mode}
-    hard = sg.run(dict(it.ICON_TURB_HARD_LIMIT, **options), c, a)
-    soft = sg.run(dict(DEFAULTS, **options), c, a)
-    _assert_recorded_gap(sg.column_gaps(soft, hard), GAPS["all_default"][name])
+        icon_gaps.check(gap, GAPS[field][name][k])
 
 
 def test_vert_smooth_magnitude_bounds_signed_forcing():

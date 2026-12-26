@@ -1,0 +1,1535 @@
+{
+ "limiter_rel_width": {
+  "chain_aero18": {},
+  "chain_aero19": {},
+  "chain_chunked": {},
+  "chain_cinhomi_0": {},
+  "chain_clrsky_kinne": {},
+  "chain_default": {},
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {},
+  "chain_gas_tracer": {},
+  "chain_gas_zero": {},
+  "chain_noblend_land": {},
+  "chain_ozone4": {},
+  "chain_ozone5": {},
+  "chain_ozone6_coupled": {},
+  "chain_shifted": {},
+  "chain_synthetic_bands": {
+   "lw_re_cryst": {
+    "3": 8.61029134862603e-06
+   }
+  },
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {
+   "tgt": {
+    "5": 0.0025,
+    "9": 0.0025,
+    "11": 0.002499999999999884,
+    "13": 0.0024999999999998834
+   }
+  },
+  "leaf_edge/clamp_play": {
+   "tgt": {
+    "5": 0.00250000000000004,
+    "7": 0.002499999999999936,
+    "8": 0.002499999999999936,
+    "9": 0.00250000000000004,
+    "10": 0.0024999999999999354,
+    "11": 0.0024999999999999072,
+    "12": 0.002499999999999936,
+    "13": 0.0024999999999999072
+   }
+  },
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {
+   "re_cryst": {
+    "0": 0.0024999999999999367,
+    "1": 0.0024999999999999367,
+    "2": 0.0024999999999999367,
+    "3": 0.0024999999999999367
+   }
+  },
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {
+   "value": {
+    "0": 0.00040766145422004425,
+    "1": 0.001620858853894105,
+    "2": 0.001582497104885173,
+    "3": 0.0003948353943146067
+   }
+  },
+  "probe_play_floor": {
+   "value": {
+    "0": 0.00040523580792633325,
+    "1": 0.001617698100110202,
+    "2": 0.0015792595418852968,
+    "3": 0.0003924609462286635
+   }
+  },
+  "probe_play_cap": {
+   "value": {
+    "0": 0.0004076614542201027,
+    "1": 0.001620858853894054,
+    "2": 0.001582497104885189,
+    "3": 0.000394835394314558
+   }
+  },
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {
+   "value": {
+    "0": 0.000405235807926374,
+    "1": 0.001617698100110232,
+    "2": 0.001579259541885288,
+    "3": 0.0003924609462287328
+   }
+  },
+  "probe_ice_radius_cap": {
+   "value": {
+    "0": 0.0004076614542201412,
+    "1": 0.001620858853894091,
+    "2": 0.001582497104885129,
+    "3": 0.00039483539431459905
+   }
+  },
+  "probe_droplet_radius_floor": {
+   "value": {
+    "0": 0.00041842520460200205,
+    "1": 0.0016568024867478215,
+    "2": 0.0015414928522627684,
+    "3": 0.0003800903531948872
+   }
+  },
+  "probe_droplet_radius_cap": {
+   "value": {
+    "0": 0.00042090242902832655,
+    "1": 0.0016598794669889574,
+    "2": 0.0015448004689584767,
+    "3": 0.0003824140403635667
+   }
+  }
+ },
+ "temperature_width_K": {
+  "chain_aero18": {},
+  "chain_aero19": {},
+  "chain_chunked": {},
+  "chain_cinhomi_0": {},
+  "chain_clrsky_kinne": {},
+  "chain_default": {},
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {},
+  "chain_gas_tracer": {},
+  "chain_gas_zero": {},
+  "chain_noblend_land": {},
+  "chain_ozone4": {},
+  "chain_ozone5": {},
+  "chain_ozone6_coupled": {},
+  "chain_shifted": {},
+  "chain_synthetic_bands": {},
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {
+   "tgt": {
+    "0": 5.494505494506744e-05,
+    "1": 3.521126760560178e-05
+   }
+  },
+  "leaf_edge/clamp_tzero": {
+   "tgt": {
+    "1": 3.521126760563381e-05,
+    "2": 3.521126760563381e-05
+   }
+  },
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {
+   "value": {
+    "0": 1.9999999999953388e-05,
+    "1": 7.999999999995566e-05,
+    "2": 7.999200079987567e-05,
+    "3": 1.9994001799413563e-05
+   }
+  },
+  "probe_temperature_cap": {
+   "value": {
+    "0": 5.634278953177874e-06,
+    "1": 2.253584608011875e-05,
+    "2": 2.2535211267553114e-05,
+    "3": 5.633802816928309e-06
+   }
+  },
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "pressure_width_Pa": {
+  "chain_aero18": {},
+  "chain_aero19": {},
+  "chain_chunked": {},
+  "chain_cinhomi_0": {},
+  "chain_clrsky_kinne": {},
+  "chain_default": {},
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {},
+  "chain_gas_tracer": {},
+  "chain_gas_zero": {},
+  "chain_noblend_land": {},
+  "chain_ozone4": {},
+  "chain_ozone5": {},
+  "chain_ozone6_coupled": {},
+  "chain_shifted": {},
+  "chain_synthetic_bands": {},
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {
+   "tgt": {
+    "3": 0.007505999378950812,
+    "10": 1.480297366166875e-16
+   }
+  },
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {
+   "value": {
+    "0": 0.6399999999999999,
+    "1": 0.3599999999999999,
+    "2": 0.15999999999999998,
+    "3": 0.03999999999999989
+   }
+  },
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "cos_zenith_width": {
+  "chain_aero18": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_aero19": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_chunked": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_cinhomi_0": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_clrsky_kinne": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_default": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_frad_h2o_0": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_gas_scenario_tanh": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_gas_tracer": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_gas_zero": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_noblend_land": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_ozone4": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_ozone5": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_ozone6_coupled": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_shifted": {
+   "mu0": {
+    "2": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "3": 1.0
+   }
+  },
+  "chain_synthetic_bands": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {
+   "value": {
+    "0": 0.6399997120001123,
+    "1": 0.35999995800000306,
+    "2": 0.16000002133333055,
+    "3": 0.04000002700000238
+   }
+  },
+  "probe_mu0_cap": {
+   "value": {
+    "0": 3.2025620496429146e-05,
+    "1": 9.605763458073343e-05,
+    "2": 0.00014405762304925269,
+    "3": 0.0001280256051210412
+   }
+  },
+  "probe_day_night": {
+   "value": {
+    "0": 0.8959999999999999,
+    "1": 0.6479999999999998,
+    "2": 0.35200000000000004,
+    "3": 0.10399999999999991
+   }
+  },
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "presence_width": {
+  "chain_aero18": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_aero19": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_chunked": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_cinhomi_0": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_clrsky_kinne": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_default": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_gas_tracer": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_gas_zero": {},
+  "chain_noblend_land": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091437e-05
+   }
+  },
+  "chain_ozone4": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_ozone5": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_ozone6_coupled": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_shifted": {
+   "lw_zlwp": {
+    "6": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "6": 2.0733169875091434e-05
+   }
+  },
+  "chain_synthetic_bands": {
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {
+   "value": {
+    "0": 9.567999999999957e-08,
+    "1": 3.308799999999995e-07,
+    "2": 6.220799999999996e-07,
+    "3": 8.780799999999999e-07
+   }
+  },
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "positive_part_rel_width": {
+  "chain_aero18": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_aero19": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_chunked": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_cinhomi_0": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   }
+  },
+  "chain_clrsky_kinne": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_default": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_gas_tracer": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_gas_zero": {},
+  "chain_noblend_land": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.00510692700422326
+   }
+  },
+  "chain_ozone4": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_ozone5": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_ozone6_coupled": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_shifted": {
+   "lw_ziwp": {
+    "6": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "6": 0.005106927004223258
+   }
+  },
+  "chain_synthetic_bands": {
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000003,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_ice_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000003,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "vmr_width": {
+  "chain_aero18": {},
+  "chain_aero19": {},
+  "chain_chunked": {},
+  "chain_cinhomi_0": {},
+  "chain_clrsky_kinne": {},
+  "chain_default": {},
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {},
+  "chain_gas_tracer": {},
+  "chain_gas_zero": {},
+  "chain_noblend_land": {},
+  "chain_ozone4": {},
+  "chain_ozone5": {},
+  "chain_ozone6_coupled": {},
+  "chain_shifted": {},
+  "chain_synthetic_bands": {},
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {},
+  "leaf_edge/particle_size": {},
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {
+   "value": {
+    "0": 0.6399999999999999,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000014,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_co2_tracer_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.3599999999999999,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_o3_tracer_floor": {
+   "value": {
+    "0": 0.6400000000000001,
+    "1": 0.36000000000000004,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_o3_input_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.3599999999999999,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_path_threshold": {},
+  "probe_ice_radius_gate": {},
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "comparison_rel_width": {
+  "chain_aero18": {},
+  "chain_aero19": {},
+  "chain_chunked": {},
+  "chain_cinhomi_0": {},
+  "chain_clrsky_kinne": {},
+  "chain_default": {},
+  "chain_frad_h2o_0": {},
+  "chain_gas_scenario_tanh": {},
+  "chain_gas_tracer": {},
+  "chain_gas_zero": {},
+  "chain_noblend_land": {},
+  "chain_ozone4": {},
+  "chain_ozone5": {},
+  "chain_ozone6_coupled": {},
+  "chain_shifted": {},
+  "chain_synthetic_bands": {},
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {},
+  "leaf_edge/clamp_play": {},
+  "leaf_edge/clamp_tlev": {},
+  "leaf_edge/clamp_tzero": {},
+  "leaf_edge/cloud_mass": {
+   "zlwp": {
+    "1": 0.001,
+    "8": 0.001
+   },
+   "ziwp": {
+    "1": 0.001,
+    "8": 0.001
+   }
+  },
+  "leaf_edge/particle_size": {
+   "re_cryst": {
+    "0": 0.9444444444444444,
+    "1": 0.9444444444444444,
+    "2": 0.9444444444444444,
+    "3": 0.9444444444444444
+   }
+  },
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {},
+  "probe_plev_cap": {},
+  "probe_play_floor": {},
+  "probe_play_cap": {},
+  "probe_temperature_floor": {},
+  "probe_temperature_cap": {},
+  "probe_mu0_floor": {},
+  "probe_mu0_cap": {},
+  "probe_day_night": {},
+  "probe_cloud_mask": {},
+  "probe_liquid_floor": {},
+  "probe_ice_floor": {},
+  "probe_vapour_floor": {},
+  "probe_co2_tracer_floor": {},
+  "probe_o3_tracer_floor": {},
+  "probe_o3_input_floor": {},
+  "probe_path_threshold": {
+   "value": {
+    "0": 0.8944469386727548,
+    "1": 0.6445196691364417,
+    "2": 0.3485336322791495,
+    "3": 0.10246555657247942
+   }
+  },
+  "probe_ice_radius_gate": {
+   "value": {
+    "0": 0.6719999999999999,
+    "1": 0.4859999999999999,
+    "2": 0.2639999999999999,
+    "3": 0.07799999999999976
+   }
+  },
+  "probe_ice_radius_floor": {},
+  "probe_ice_radius_cap": {},
+  "probe_droplet_radius_floor": {},
+  "probe_droplet_radius_cap": {}
+ },
+ "all": {
+  "chain_aero18": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_aero19": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_chunked": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_cinhomi_0": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   }
+  },
+  "chain_clrsky_kinne": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_default": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_frad_h2o_0": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_gas_scenario_tanh": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_gas_tracer": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_gas_zero": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   }
+  },
+  "chain_noblend_land": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "sw_ziwp": {
+    "8": 0.00510692700422326
+   }
+  },
+  "chain_ozone4": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_ozone5": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_ozone6_coupled": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "chain_shifted": {
+   "mu0": {
+    "2": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "3": 1.0
+   },
+   "lw_zlwp": {
+    "6": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "6": 0.00510692700422326
+   },
+   "sw_zlwp": {
+    "6": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "6": 0.005106927004223258
+   }
+  },
+  "chain_synthetic_bands": {
+   "mu0": {
+    "4": 9.974659986866641e-15
+   },
+   "toa_flux": {
+    "5": 1.0,
+    "10": 1.0
+   },
+   "lw_zlwp": {
+    "8": 2.0733169875091437e-05
+   },
+   "lw_ziwp": {
+    "8": 0.00510692700422326
+   },
+   "lw_re_cryst": {
+    "3": 8.61029134862603e-06
+   },
+   "sw_zlwp": {
+    "8": 2.0733169875091434e-05
+   },
+   "sw_ziwp": {
+    "8": 0.005106927004223258
+   }
+  },
+  "leaf_default/clamp_plev": {},
+  "leaf_default/clamp_play": {},
+  "leaf_default/clamp_tlev": {},
+  "leaf_default/clamp_tlay": {},
+  "leaf_default/cloud_mass": {},
+  "leaf_default/particle_size": {},
+  "leaf_edge/clamp_plev": {
+   "tgt": {
+    "3": 0.007505999378950812,
+    "5": 0.0025,
+    "9": 0.0025,
+    "10": 1.480297366166875e-16,
+    "11": 0.002499999999999884,
+    "13": 0.0024999999999998834
+   }
+  },
+  "leaf_edge/clamp_play": {
+   "tgt": {
+    "5": 0.00250000000000004,
+    "7": 0.002499999999999936,
+    "8": 0.002499999999999936,
+    "9": 0.00250000000000004,
+    "10": 0.0024999999999999354,
+    "11": 0.0024999999999999072,
+    "12": 0.002499999999999936,
+    "13": 0.0024999999999999072
+   }
+  },
+  "leaf_edge/clamp_tlev": {
+   "tgt": {
+    "0": 5.494505494506744e-05,
+    "1": 3.521126760560178e-05
+   }
+  },
+  "leaf_edge/clamp_tzero": {
+   "tgt": {
+    "1": 3.521126760563381e-05,
+    "2": 3.521126760563381e-05
+   }
+  },
+  "leaf_edge/cloud_mass": {
+   "zlwp": {
+    "1": 0.001,
+    "8": 0.001
+   },
+   "ziwp": {
+    "1": 0.001,
+    "8": 0.001
+   }
+  },
+  "leaf_edge/particle_size": {
+   "re_cryst": {
+    "0": 0.9444444444444444,
+    "1": 0.9444444444444444,
+    "2": 0.9444444444444444,
+    "3": 0.9444444444444444
+   }
+  },
+  "leaf_edge/particle_size_unit": {},
+  "leaf_edge/cloud_profiles_jks1": {},
+  "leaf_edge/cloud_profiles_jks24": {},
+  "leaf_edge/cloud_profiles_jks25": {},
+  "probe_plev_floor": {
+   "value": {
+    "0": 0.6399999999999999,
+    "1": 0.3599999999999999,
+    "2": 0.15999999999999998,
+    "3": 0.03999999999999989
+   }
+  },
+  "probe_plev_cap": {
+   "value": {
+    "0": 0.00040766145422004425,
+    "1": 0.001620858853894105,
+    "2": 0.001582497104885173,
+    "3": 0.0003948353943146067
+   }
+  },
+  "probe_play_floor": {
+   "value": {
+    "0": 0.00040523580792633325,
+    "1": 0.001617698100110202,
+    "2": 0.0015792595418852968,
+    "3": 0.0003924609462286635
+   }
+  },
+  "probe_play_cap": {
+   "value": {
+    "0": 0.0004076614542201027,
+    "1": 0.001620858853894054,
+    "2": 0.001582497104885189,
+    "3": 0.000394835394314558
+   }
+  },
+  "probe_temperature_floor": {
+   "value": {
+    "0": 1.9999999999953388e-05,
+    "1": 7.999999999995566e-05,
+    "2": 7.999200079987567e-05,
+    "3": 1.9994001799413563e-05
+   }
+  },
+  "probe_temperature_cap": {
+   "value": {
+    "0": 5.634278953177874e-06,
+    "1": 2.253584608011875e-05,
+    "2": 2.2535211267553114e-05,
+    "3": 5.633802816928309e-06
+   }
+  },
+  "probe_mu0_floor": {
+   "value": {
+    "0": 0.6399997120001123,
+    "1": 0.35999995800000306,
+    "2": 0.16000002133333055,
+    "3": 0.04000002700000238
+   }
+  },
+  "probe_mu0_cap": {
+   "value": {
+    "0": 3.2025620496429146e-05,
+    "1": 9.605763458073343e-05,
+    "2": 0.00014405762304925269,
+    "3": 0.0001280256051210412
+   }
+  },
+  "probe_day_night": {
+   "value": {
+    "0": 0.8959999999999999,
+    "1": 0.6479999999999998,
+    "2": 0.35200000000000004,
+    "3": 0.10399999999999991
+   }
+  },
+  "probe_cloud_mask": {
+   "value": {
+    "0": 9.567999999999957e-08,
+    "1": 3.308799999999995e-07,
+    "2": 6.220799999999996e-07,
+    "3": 8.780799999999999e-07
+   }
+  },
+  "probe_liquid_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000003,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_ice_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000003,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_vapour_floor": {
+   "value": {
+    "0": 0.6399999999999999,
+    "1": 0.35999999999999993,
+    "2": 0.16000000000000014,
+    "3": 0.04000000000000011
+   }
+  },
+  "probe_co2_tracer_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.3599999999999999,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_o3_tracer_floor": {
+   "value": {
+    "0": 0.6400000000000001,
+    "1": 0.36000000000000004,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_o3_input_floor": {
+   "value": {
+    "0": 0.64,
+    "1": 0.3599999999999999,
+    "2": 0.16000000000000014,
+    "3": 0.03999999999999999
+   }
+  },
+  "probe_path_threshold": {
+   "value": {
+    "0": 0.8944469386727548,
+    "1": 0.6445196691364417,
+    "2": 0.3485336322791495,
+    "3": 0.10246555657247942
+   }
+  },
+  "probe_ice_radius_gate": {
+   "value": {
+    "0": 0.6719999999999999,
+    "1": 0.4859999999999999,
+    "2": 0.2639999999999999,
+    "3": 0.07799999999999976
+   }
+  },
+  "probe_ice_radius_floor": {
+   "value": {
+    "0": 0.000405235807926374,
+    "1": 0.001617698100110232,
+    "2": 0.001579259541885288,
+    "3": 0.0003924609462287328
+   }
+  },
+  "probe_ice_radius_cap": {
+   "value": {
+    "0": 0.0004076614542201412,
+    "1": 0.001620858853894091,
+    "2": 0.001582497104885129,
+    "3": 0.00039483539431459905
+   }
+  },
+  "probe_droplet_radius_floor": {
+   "value": {
+    "0": 0.00041842520460200205,
+    "1": 0.0016568024867478215,
+    "2": 0.0015414928522627684,
+    "3": 0.0003800903531948872
+   }
+  },
+  "probe_droplet_radius_cap": {
+   "value": {
+    "0": 0.00042090242902832655,
+    "1": 0.0016598794669889574,
+    "2": 0.0015448004689584767,
+    "3": 0.0003824140403635667
+   }
+  }
+ }
+}

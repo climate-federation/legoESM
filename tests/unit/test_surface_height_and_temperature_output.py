@@ -51,6 +51,7 @@ def test_driver_land_closure_uses_grid_height(coordinate):
     np.testing.assert_array_equal(forcing.T_lowest, T[:, -1])
 
 
+@pytest.mark.usefixtures("float64")
 def test_two_leaf_height_and_temperature_are_paired_jit_and_grad():
     from legoesm.land.surface_scheme.two_leaf_canopy import compute_two_leaf_canopy_fluxes
     forcing = _forcing()
@@ -74,7 +75,7 @@ def test_two_leaf_height_and_temperature_are_paired_jit_and_grad():
     np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-8)
     assert np.max(np.abs(np.asarray(actual - run(forcing, config)))) > .1
     np.testing.assert_allclose(jax.jit(f)(height), actual, rtol=1e-8, atol=1e-8)
-    gradient = jax.grad(lambda z: jnp.sum(f(z)))(height)
+    gradient = jax.jit(jax.grad(lambda z: jnp.sum(f(z))))(height)
     assert np.all(np.isfinite(gradient))
     assert np.max(np.abs(gradient)) > 1e-6
 
@@ -222,6 +223,7 @@ def test_clm_warm_step_uses_new_height_and_one_temperature_correction():
     from tests.land.integration.test_clm_ml_jit_forward import _warm_start, _forcing as clm_forcing
     from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
     old, grid_info, kw = _warm_start()
+    assert old.mlcanopy.ncan_canopy[1] > 0
     forcing = clm_forcing(jnp.array([295.]))._replace(z_lowest=jnp.array([62.]))
     _, new = compute_clm_ml_canopy_fluxes(
         T_soil_top=kw['Ts'][:, 0], forcing=forcing,
@@ -233,3 +235,17 @@ def test_clm_warm_step_uses_new_height_and_one_temperature_correction():
     np.testing.assert_allclose(ml.zw_profile[1, ml.ncan_canopy[1]], 62.)
     np.testing.assert_allclose(ml.thref_forcing[1], 295. + constants.lapse_rate_clmml * 62.)
     assert ml.zw_profile.shape == old.mlcanopy.zw_profile.shape
+
+
+def test_clm_float32_cold_start_reaches_pad_initialization(monkeypatch):
+    from tests.land.integration.test_clm_ml_jit_forward import _warm_start
+    from legoesm.land.canopy.clm_ml_backend.multilayer_canopy import MLCanopyFluxesMod
+
+    def reached_pad(num_filter, filter_patch, mlcanopy_inst):
+        assert mlcanopy_inst.zref_forcing.dtype == jnp.float32
+        raise RuntimeError("float32 cold start reached PAD initialization")
+
+    monkeypatch.setattr(MLCanopyFluxesMod, "getPADparameters", reached_pad)
+    with jax.enable_x64(False):
+        with pytest.raises(RuntimeError, match="^float32 cold start reached PAD initialization$"):
+            _warm_start()

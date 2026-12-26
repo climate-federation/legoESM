@@ -40,6 +40,9 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
 | O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
 | O4 | V41 column loops and call sequence | one block, cited `@icon FILE:START-END` spans, real compiled numerics | `check_transcription.py` compares the executable glue to the cited source after whitespace/comment normalization and explicit adapters for supplied horizontal contractions, array/pointer arguments, init and process calls |
+| O5 | horizontal loops of `mo_vdf.f90` (:835-875, :1116-1159, :1324-1430, :1482-1490, :1774-1893) and the call sequence `mo_vdf_atmo.f90:364-430` | the wrapper's locals carry ICON's names; one block, no halo | `extract.py` writes the line ranges byte for byte to `*.inc`, `oracle_horizontal.f90` `#include`s them; no hand transcription |
+| T17 | neighbour sums (`cells2edges/verts_scalar`, `rbf_vec_interpol_*`, `geofac_div`, `e_bln_c_s`) | real `mo_icon_interpolation_scalar.f90`, `mo_intp_rbf.f90` and libiconmath | `operators_icon.nsum` (`jnp.sum`; order verified only for eager x64 CPU under the strict flags); an all `-0.0` sum gives `+0.0` (vote Z) |
+| T18 | pentagon vertices | ICON repeats a valid neighbour index with coefficient 0 | repo pads with -1 and masks; `horizontal.py::setup` substitutes the last valid index for the oracle |
 
 ## Scope (vote V7)
 
@@ -83,6 +86,39 @@ closure is in `mo_tmx_smagorinsky` and is ported).
 
 NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 `mo_vdf_sfc_memory`), OO constructors / `Init` / `Compute` dispatch that only move pointers.
+
+## Horizontal terms (stage 3)
+
+Port: `turbulence/icon_tmx_horizontal.py`; oracle: `oracle_horizontal.f90`; fixtures and run:
+`horizontal.py`; compare: `port/compare_horizontal.py`; bank: `banked/horizontal` (80-cell
+icosahedral `grid.npz`, 7 levels, terrain-dependent layer thickness; cases `smooth`,
+`scaled_floor`, `rest`, `band`).
+
+- Oracle, default-real-8 and coverage builds bitwise equal; the stage-1 and stage-2 banks are
+  reproduced bitwise by the extended build (gate in the build script).
+- Port at the hard limit with `icon_exact=True`, x64 eager, strict flags: 82 of 84 arrays bitwise;
+  `rest/vt_e` and `rest/grad` differ in the sign of zero only (T17). Controls: a flipped 2/3 divergence sign,
+  a transposed gradient tensor (seen only in `grad`; the shear and its trace are symmetric) and the
+  corrected edge-to-vertex distance both fail.
+- Executed lines: 100 % of the extracted `mo_vdf_atmo` routines and of `oracle_horizontal.f90`.
+- KNOWN DIFFERENCE `icon_exact` (module docstring): edge-to-vertex distance in the `w` diffusion.
+- UNCOVERED: more than one block, halo exchange, limited-area boundaries, mixed precision, OpenACC,
+  and ICON's own construction of the cell RBF coefficients (`mo_intp_rbf_coeffs.f90:805-1178`; the grid
+  builder uses its stencil, Gaussian kernel and scale, tested by convergence, not against compiled ICON).
+
+| id | question | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | edge-to-vertex distance by default, ICON's under the exact setting | A | A | A |
+| Q2 | 80-cell grid (A) vs 320 (B) | A | A | B |
+| Q3 | cell RBF coefficients in `ICONGrid` | A | A | A |
+| H1 | `icon_exact: bool = False` (A) vs another name (B) | A | B | A |
+| H2 | `ICON_TMX_HARD_LIMIT` stays widths-only | A | A | A |
+| H3 | bank the grid with the fixtures | A | A | A |
+| H4 | `c2e2c2e`, `rbf_vec_coeff_c1/c2` (icon4py names) | A | A | A |
+| H5 | verbatim line ranges (A) vs transcription (B) | A | A | A |
+| H6 | fourth case inside the smoothing band (B) | B | A | B |
+| H7 | per-row stored gaps, coverage asserted | A | A | A |
+| Z | sign of zero as its own asserted class (A) | A | A | A |
 
 ## Evidence
 
@@ -399,3 +435,115 @@ grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic he
 hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
 build its own. The dycore supplies the horizontal inputs to the V41 column kernels.
 TMX wiring and the driver-lane multi-step drift test start once that helper lands.
+
+## User decisions 2026-12-22 (ICON-grid model) and how they fit the one of 2026-12-17
+
+TMX goes into the ICON-grid model first, conserving by default; one setting (`icon_exact`) restores
+ICON's exact behaviour. The 2026-12-17 decision stands for the default: horizontal deformation comes
+from the shared helper (`grids/horizontal_kinematics.py`). ICON's own gradient-tensor shear
+(`icon_tmx_horizontal.horizontal_diagnostics`) is the `icon_exact=True` form. Nothing selects either
+yet; the wiring PR does. The diffusion tendencies were never covered by the helper.
+
+Review of the horizontal port, round 1 (head 01b2b83e3c), codex FIX: (1) the compare skipped `grad`,
+`shear`, `div_stress`; now compared, with the transpose control; (2) cell RBF coefficients had no
+independent check; the test now verifies ICON's defining equations on both branches of the scale
+formula; (3) partition test covers `c2e2c2e` and both coefficient arrays; (4) `icon_exact` moved to
+the end of the config; (5) docstring claims narrowed.
+
+Round 2 (head c2fe70ede1): GLM SHIP, codex FIX: (1) the distance control, its recorded gap and the
+gradient test now leave `icon_exact` at the config's own default; (2) the gradient-tensor inventory note
+names its sign-of-zero difference; (3) the tangential-wind call passes ICON's `opt_rlend` (outputs
+unchanged); (4) the RBF scale below 125 m is tested.
+Round 3 (head adcfa87143): GLM SHIP, codex FIX: the sub-125 m case of the RBF system test underflowed
+(coarse angles on a small sphere), so the scale formula is now tested directly; the inventory says the
+interface normal wind is checked only through its vertical differences.
+Round 4 (head 4f213e7331): GLM SHIP, codex FIX: Gaussian RBF rows that underflow (small sphere, few
+cells) gave 0/0, as in ICON; those rows now use the kernel relative to the nearest edge, all other rows
+are unchanged, and the system test has that case back. The evaluation-order claim is limited to the
+verified configuration.
+Round 5 (head e104d2ebd4): codex FIX: the relative kernel still gave 0/0 where the nearest edge is
+perpendicular to the wanted component. Voted 3/3 (codex, GLM, Claude): the relative kernel is removed,
+the weights are ICON's plain formula again, and a non-finite weight raises (test_rbf_underflow_raises).
+
+## Conserving form (2026-12-23), votes on the wiring
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| W1 | TMX in the lane step: before the column physics (A), after its tendencies (B), inside the pipeline (C) | B | B | B | B |
+| W2 | surface fluxes: bulk scheme's fluxes handed to TMX as boundary condition, not applied twice (A), applied by the pipeline (B), port ICON's TMX surface first (C) | A | A | A | A |
+| W3 | evaporation mass: every layer's density follows its water (A), only the lowest layer gains the evaporated mass (B) | A, then B | A | B | B |
+| W4 | scalar flux over terrain: edge thickness weighting (A), global correction (B) | A | A | A | A |
+| W5 | same weighting for the wind tendencies (A), ICON's form (B) | B, then A | A | A | A |
+| W6 | one PR (A), kernels first, wiring second (B) | B | B | B | B |
+
+W3: Claude moved to B on codex's argument (turbulence swaps equal air masses) and because the user's
+decision names the lowest layer. W5 is applied to the vertical wind as well (Claude, GLM).
+codex note: the exact oracle form needs `icon_exact=True` AND `ICON_TMX_HARD_LIMIT`.
+
+Round 1 (head 727c1cc125): codex SHIP (thickness for `w` too: A; two LOW), GLM FIX. Fixed: no test tied each
+stress to its own side's thickness (`test_each_stress_carries_its_own_thickness`, which also separates the `w`
+thickness from the `w` distance); half-level thickness is inverted on interior levels only; the flat-layer
+claim names the `w` distance. Refuted: "interpolated thickness can be <= 0": `c_lin_e` is a distance ratio
+and `c_intp` a sum of products of lengths, all positive (asserted in the same test). Not done: a convergence
+study of the wind form on terrain; it is documented as not an exact momentum budget.
+
+Round 2 (head 66f87e76ec): codex SHIP, GLM SHIP; the four side-swap mutants fail (job 11921261).
+
+### Wiring details (2026-12-23)
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| X1 | surface fluxes from the shared surface layer of all turbulence schemes (A), constant bulk plus a stress of the same coefficient (B) | A | A | A | A |
+| X2 | `icon_tmx` is a pipeline kernel that owns the surface, has zero tendencies and publishes the fluxes (A), the lane computes them (B) | A | A | A | A |
+| X3 | evaporated mass arrives at rest (A), with the bottom wind (B) | A | A | A | A |
+| E1 | energy variable: ICON's moist internal energy, lane residual measured (A), the lane's simplified energy (B) | A | A | A | A |
+| E2 | evaporated mass brings `cvv ta` (A), ICON's `(cvv - cvd) ta` only (B) | A | A | A | A |
+
+E2: both reviewers corrected the wording: the mass also brings its `g z cvd/cpd`. `evaporated_temperature`
+does so after ICON's unchanged solve, by returning the displaced dry air at `ta`. `evaporation_energy_flux`
+is bitwise equal to the compiled `compute_energy_fluxes` (`port/compare_energy_fluxes.py`, 1000 columns).
+
+| id | question (native step, default form) | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Y1 | dissipation heat: loss of the model's own kinetic energy, edge winds and `w` (A), ICON's cell winds (B) | A | A | A | A |
+| Y2 | diffuse the prognostic edge wind (A), ICON's edge-cell-edge route (B) | A | A | A | A |
+| Y3 | momentum of surface water: smooth positive part (A), hard maximum (B), `vn m/m'` for both signs (C) | A, then C | A, then C | B | C |
+
+Y3: codex found that A creates momentum inside its band. C is exact and smooth without a parameter; it
+replaces X3's separate rule for dew (dew leaving with the layer wind), whose turbulent momentum the stress
+already carries. codex voted before C was proposed.
+
+| id | question (selector `turbulence="icon_tmx"`) | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Z1 | exact ICON: one run-level bool selecting ICON's formulas and zero widths (A), formulas only (B), Python override only (C) | A | A | A | A |
+| Z2 | heat handed to TMX by default: `shflx + lhflx - L_v evap` as the other schemes (A), `shflx` alone (B); exact form always `shflx` | A | A | A | A |
+| Z3 | `Km`, `Kh` of the column-physics output, not known there: NaN (A), zero (B) | A | A | A | A |
+| Z4 | with `microphysics="none"`: refuse like every water-moving scheme of this lane (A), allow (B) | A | A | A | A |
+| Z5 | committed run file: only what the lane needs (A), built on an AMIP deck (B) | A | A | A | A |
+| Z6 | `run_amip --discretization icon` implies the nonhydrostatic model (A), separate JSON and script (B) | A | A | A | A |
+| Z7 | name `icon_tmx_exact` | A | not asked | A | A |
+
+Z1: "exact" covers the formulas and limiters. The surface fluxes stay the repo's shared surface layer
+(GLM, codex: promise no bitwise parity of a run). Z2: the published sensible heat stays uncorrected
+(codex). Z6: a missing `--column-lane` or another grid stops at the command line (GLM, codex).
+
+### Evidence for the lane (2026-12-23)
+
+- UNCOVERED by a compiled oracle: the composition in `tmx_step`, i.e. ICON's `Compute` (mo_vdf.f90:182-281) with
+  its call order and old/new arguments. It is checked by reading; ICON's object framework is not built here. The
+  single kernels it calls are bitwise.
+- E1 residual, `port/probe_lane.py energy`: synthetic moist windy state over terrain (320 cells, 12 levels, 600 s),
+  global mean sensible heat 127 W/m2 and `L_v E` 102 W/m2. In the energy the lane's sedimentation test uses
+  (`c_vd T + L_v q_v + g z + K`) the default misses -1.2 W/m2: -0.4 without any surface flux, most of the rest (estimate, 0.8 % of 127 W/m2)
+  because ICON heats air of heat capacity `c_v,moist`, 0.8 % above `c_vd` there. ICON's form misses -9.7 W/m2.
+  In ICON's own internal energy the default closes to 1e-12 (`test_default_closes_energy`).
+- The surface exchange is explicit, as in ICON. `port/probe_lane.py cold`: 230 K air at 10 m/s over 273-303 K
+  water, 50 m bottom layer, 12 steps: the lowest temperature never passes the water's at dt 600 s and 1800 s.
+- One simulated day from `config/icon_port/icon_nh_tmx.yaml` (1280 cells, 20 levels, dt 600 s) completes.
+
+Wiring round 1: codex FIX (head 3c62da5801), GLM SHIP. Fixed: with land or coupler fluxes the bulk
+exchange read hydrostatic heights and density, without them ICON's own; both now read ICON's column
+(`test_icon_tmx_surface_exchange_uses_one_column_with_and_without_land`, fails on the old code). The
+boundary-layer height included the terrain height (author). Documented: `q_snocpymlt` and CO2 are left out.
+The mixing assertion now uses zero surface fluxes. Not changed: no stability guard on the explicit
+horizontal terms (GLM; ICON has none), NaN `Km`/`Kh` (vote Z3).

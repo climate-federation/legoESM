@@ -893,13 +893,20 @@ def _remat_module(fn):
     that branches in Python on such a leaf still can.  The module markers
     (``_wants_forcing`` ...) are kept.  A module that exchanges MPI halos
     (``_has_mpi_exchange``) is returned as is: JAX refuses a side effect
-    under ``jax.checkpoint`` in reverse mode."""
+    under ``jax.checkpoint`` in reverse mode.  Cell-wind projections can
+    also exchange through the current grid layout; decide that at call time
+    so serial and one-rank calls retain their checkpoints."""
     if getattr(fn, "_has_mpi_exchange", False):
         return fn
     import equinox as eqx
 
     @functools.wraps(fn)
     def call(state, grid, sigma_coord, **kw):
+        if getattr(fn, "_projects_cell_winds", False):
+            from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+            layout = get_voronoi_projection_layout(grid)
+            if layout is not None and layout.n_ranks >= 2:
+                return fn(state, grid, sigma_coord, **kw)
         arrays, static = eqx.partition(kw, eqx.is_array)
 
         def body(s, a):
@@ -1186,7 +1193,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
             defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
-            icon_koe=_icon_koe, koe_config=config.icon_koe, icon_mtnmask=icon_mtnmask)
+            icon_koe=_icon_koe, koe_config=config.icon_koe, icon_mtnmask=icon_mtnmask,
+            detrained_snow_species=(
+                "q_s" if "q_s" in condensate_mass_species(
+                    config.microphysics.scheme) else "q_i"))
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
         _conv_entry = tagged_fns[-1]
@@ -1368,8 +1378,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
     # Water MASS species only — the canonical shared tuple (number
     # concentrations deliberately excluded; see its docstring).
-    from legoesm.diagnostics.process_ledger import LEDGER_WATER_SPECIES
-    _LEDGER_WATER = LEDGER_WATER_SPECIES
+    # P3's rime slots (q_s mass inside q_i, q_g volume) are not water mass.
+    _LEDGER_WATER = ("q_v",) + condensate_mass_species(
+        config.microphysics.scheme) + ("q_h",)
 
     def _module_ledger_row(t, p_s, dsigma, dp=None):
         """One module's per-column ``[water, energy]`` from its OWN tendency.
@@ -1875,7 +1886,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 _dp = sigma_coord.layer_thickness_dp(state_m.p_s.data)
                 _tr_out, _T_out, _ = after_convection_positivity(
                     _tr_in, state_m.T.data, _dp,
-                    condensate=condensate_mass_species(config.microphysics.scheme))
+                    condensate=_LEDGER_WATER[1:])
                 # The borrow belongs to convection: frozen with it, the
                 # correction is a constant for the derivative (forward unchanged).
                 _T_out = apply_freeze_update("convection", _T_out, state_m.T.data, _grad)
@@ -2107,6 +2118,7 @@ def _make_nonhydrostatic_combined(config: PhysicsConfig, dt: float) -> Callable:
         # silent no-op.
         tagged_fns.append((make_radiation_physics(
             config.radiation, "nonhydrostatic",
+            condensate_slots=condensate_mass_slots(config.microphysics.scheme),
             use_clubb_cloud_fraction=config.radiation.use_clubb_cloud_fraction,
         ), False, None))
     if config.convection.scheme != "none":
@@ -2288,6 +2300,7 @@ def _make_spectral_pe_combined(
         # the fn that advertises ``_wants_phys_state_ro``.
         tagged_fns.append((make_radiation_physics(
             config.radiation, "spectral_pe",
+            condensate_slots=condensate_mass_slots(config.microphysics.scheme),
             sfc_albedo_override=sfc_albedo_override,
             sfc_emissivity_override=sfc_emissivity_override,
             use_clubb_cloud_fraction=config.radiation.use_clubb_cloud_fraction,
@@ -2369,7 +2382,7 @@ def _make_spectral_pe_combined(
     if budget_ledger:
         from legoesm.core.conservation import conservation_accumulator
         from legoesm.diagnostics.process_ledger import (
-            LEDGER_WATER_SPECIES, ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
+            ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
             ROW_RADIATION, ROW_TURBULENCE, ledger_entry_column, zero_ledger_column,
         )
         from legoesm.grids.gaussian import sh_synthesis_3d
@@ -2481,7 +2494,8 @@ def _make_spectral_pe_combined(
                 if ledger is not None:
                     dq = None
                     tracers = t.tracers or {}
-                    for name in LEDGER_WATER_SPECIES:
+                    for name in (("q_v",) + condensate_mass_species(
+                            config.microphysics.scheme) + ("q_h",)):
                         if name in tracers:
                             rate = _grid_data(tracers[name]).reshape(grid.n_lat * grid.n_lon, -1)
                             dq = rate if dq is None else dq + rate

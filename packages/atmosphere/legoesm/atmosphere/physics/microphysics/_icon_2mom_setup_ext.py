@@ -22,9 +22,11 @@ import math
 
 import jax.numpy as jnp
 
+from legoesm.core.smooth import stable_div
+
 from . import _icon_2mom as kernel
 from . import _icon_2mom_tables as tables
-from .icon_switches import fmax
+from .icon_switches import fmax, if_
 
 __physics_contract__ = {
     "summary": "ICON particle geometry and liquid fraction with host-side size-distribution setup",
@@ -46,6 +48,7 @@ __physics_contract__ = {
 _gamma = tables._gamma
 _log10 = jnp.log10
 _LWF_EPS = 1e-20  # ICON particle_lwf_idx denominator regularization
+_MEANMASS_EPS = {"mm_eps": 1e-20}  # ICON particle_meanmass, added to the number
 _RAIN_LEFT_SCALE = 4.0  # ICON rain_mue_dm_relation, left-arm tanh argument
 _DIAG_KINETIC_FACTOR = 0.5  # coeff-ok: ICON hail kinetic energy factor
 # mo_2mom_mcrph_setup.f90:61–62
@@ -69,6 +72,29 @@ def particle_mass(p, diameter):
     in the source expression.
     """
     return kernel._exp((1.0 / p["b_geo"]) * kernel._log(diameter / p["a_geo"]))
+
+
+def particle_meanmass(p, q, n, sw):
+    """Mean particle mass q / (n + 1e-20), limited to [x_min, x_max] of the particle.
+
+    ICON does not cut off negative numbers: for q > 0 its result jumps from x_max to x_min where n falls below -1e-20 (for
+    q < 0 from x_min to x_max).  ``limiter_rel_width`` = w > 0 makes the two limits C1 and spreads this jump over
+    -w |q| / x_max < n + 1e-20 < 0; no n >= 0 is affected by the latter.  Recorded gaps: ``icon_hail_radar_diagnostics``."""
+    if sw.w["limiter_rel_width"] == 0:
+        return kernel._meanmass(_MEANMASS_EPS, q, n, p["x_min"], p["x_max"], sw)
+    number, few = n + _MEANMASS_EPS["mm_eps"], jnp.abs(q) / p["x_max"]
+    # Quotient at most 4 x_max in size, where the limits give exactly x_max or x_min at every legal width: this bound never
+    # reaches the result.  Without it the derivative by a tiny number overflows in float32.
+    least = jnp.where(few > 0.0, few / 4.0, 1.0)
+    divisor = jnp.where(jnp.abs(number) <= few / 4.0, jnp.where(number < 0.0, -least, least), number)
+    x = sw.min(sw.max(stable_div(q, divisor), p["x_min"]), p["x_max"])
+    at_zero = jnp.where(q > 0.0, p["x_max"], p["x_min"])
+    return jnp.where(number < 0.0, if_(sw.le("limiter_rel_width", number >= 0.0, -number, few), at_zero, x), x)
+
+
+def particle_diameter(p, x):
+    """Diameter from mass, a_geo x^b_geo. Requires x > 0."""
+    return kernel._diameter({"p_a_geo": p["a_geo"], "p_b_geo": p["b_geo"]}, "p", x)
 
 
 def particle_normdiameter(p, diameter, sw):

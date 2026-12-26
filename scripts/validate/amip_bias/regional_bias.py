@@ -91,6 +91,18 @@ LAND_ONLY = {"Sahara 18-30N", "Arabia 18-30N", "Kalahari", "Australia int",
 LAND_PCT = 50.0
 
 
+def run_condensate_mass(run):
+    """The run's condensate-MASS species, from the microphysics its manifest
+    resolved (P3's q_s/q_g hold rime mass inside q_i / rime volume)."""
+    import json
+    from legoesm.atmosphere.physics.microphysics.config import (
+        condensate_mass_species)
+    with open(f"{ROOT}/{run}/run_manifest.json") as fh:
+        man = json.load(fh)
+    return condensate_mass_species(
+        man["config"]["resolved_config"]["microphysics"])
+
+
 def _load_model(run, var):
     """The run's monthly CMOR file for ``var`` from whichever monthly table
     holds it (Amon; LImon for snw; SImon for siconc), newest file.

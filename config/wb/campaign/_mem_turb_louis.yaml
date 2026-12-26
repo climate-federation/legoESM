@@ -69,7 +69,8 @@ loss:
   ps_scale: 1000.0
 neural_gcm:
   spatial_embedding: false
-  surface_drag_confounded: builder_refuses_classical_scheme
+  surface_drag: true
+  surface_drag_scheme: louis
   nn_hidden: 256
   nn_layers: 4
 sfno:

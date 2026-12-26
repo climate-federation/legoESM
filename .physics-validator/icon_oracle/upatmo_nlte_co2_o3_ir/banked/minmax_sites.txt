@@ -1,0 +1,74 @@
+# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the preceding 16 instructions.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_upatmo_phy_nlte_MOD_nlte_heating>:
+    34f7:	add    %rax,%rdi
+    34fa:	mov    $0x1,%ecx
+    34ff:	cmp    %rsi,%rcx
+    3502:	jg     355a <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x2038>
+    3504:	lea    (%rcx,%rdi,1),%rdx
+    3508:	mov    -0x2d8(%rbp),%rax
+    350f:	movsd  (%rax,%rdx,8),%xmm0
+    3514:	movsd  0x0(%rip),%xmm1        # 351c <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x1ffa>
+			3518: R_X86_64_PC32	.rodata+0xa2bc
+    351c:	subsd  %xmm1,%xmm0
+    3520:	movapd %xmm0,%xmm1
+    3524:	movsd  0x0(%rip),%xmm0        # 352c <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x200a>
+			3528: R_X86_64_PC32	.rodata+0xa2c4
+    352c:	divsd  %xmm0,%xmm1
+    3530:	movsd  0x0(%rip),%xmm0        # 3538 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x2016>
+			3534: R_X86_64_PC32	.rodata+0xa24c
+    3538:	minsd  %xmm0,%xmm1
+== <__mo_upatmo_phy_nlte_MOD_nlte_heating>:
+    34ff:	cmp    %rsi,%rcx
+    3502:	jg     355a <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x2038>
+    3504:	lea    (%rcx,%rdi,1),%rdx
+    3508:	mov    -0x2d8(%rbp),%rax
+    350f:	movsd  (%rax,%rdx,8),%xmm0
+    3514:	movsd  0x0(%rip),%xmm1        # 351c <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x1ffa>
+			3518: R_X86_64_PC32	.rodata+0xa2bc
+    351c:	subsd  %xmm1,%xmm0
+    3520:	movapd %xmm0,%xmm1
+    3524:	movsd  0x0(%rip),%xmm0        # 352c <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x200a>
+			3528: R_X86_64_PC32	.rodata+0xa2c4
+    352c:	divsd  %xmm0,%xmm1
+    3530:	movsd  0x0(%rip),%xmm0        # 3538 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x2016>
+			3534: R_X86_64_PC32	.rodata+0xa24c
+    3538:	minsd  %xmm0,%xmm1
+    353c:	pxor   %xmm0,%xmm0
+    3540:	maxsd  %xmm1,%xmm0
+== <__mo_upatmo_phy_nlte_MOD_nlte_heating>:
+    50c5:	add    %rax,%rdi
+    50c8:	mov    $0x1,%eax
+    50cd:	cmp    %rsi,%rax
+    50d0:	jg     5128 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3c06>
+    50d2:	lea    (%rax,%rdi,1),%rcx
+    50d6:	mov    -0x2d8(%rbp),%rdx
+    50dd:	movsd  (%rdx,%rcx,8),%xmm0
+    50e2:	movsd  0x0(%rip),%xmm1        # 50ea <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3bc8>
+			50e6: R_X86_64_PC32	.rodata+0xa2dc
+    50ea:	subsd  %xmm1,%xmm0
+    50ee:	movapd %xmm0,%xmm1
+    50f2:	movsd  0x0(%rip),%xmm0        # 50fa <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3bd8>
+			50f6: R_X86_64_PC32	.rodata+0xa2e4
+    50fa:	divsd  %xmm0,%xmm1
+    50fe:	movsd  0x0(%rip),%xmm0        # 5106 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3be4>
+			5102: R_X86_64_PC32	.rodata+0xa24c
+    5106:	minsd  %xmm0,%xmm1
+== <__mo_upatmo_phy_nlte_MOD_nlte_heating>:
+    50cd:	cmp    %rsi,%rax
+    50d0:	jg     5128 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3c06>
+    50d2:	lea    (%rax,%rdi,1),%rcx
+    50d6:	mov    -0x2d8(%rbp),%rdx
+    50dd:	movsd  (%rdx,%rcx,8),%xmm0
+    50e2:	movsd  0x0(%rip),%xmm1        # 50ea <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3bc8>
+			50e6: R_X86_64_PC32	.rodata+0xa2dc
+    50ea:	subsd  %xmm1,%xmm0
+    50ee:	movapd %xmm0,%xmm1
+    50f2:	movsd  0x0(%rip),%xmm0        # 50fa <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3bd8>
+			50f6: R_X86_64_PC32	.rodata+0xa2e4
+    50fa:	divsd  %xmm0,%xmm1
+    50fe:	movsd  0x0(%rip),%xmm0        # 5106 <__mo_upatmo_phy_nlte_MOD_nlte_heating+0x3be4>
+			5102: R_X86_64_PC32	.rodata+0xa24c
+    5106:	minsd  %xmm0,%xmm1
+    510a:	pxor   %xmm0,%xmm0
+    510e:	maxsd  %xmm1,%xmm0

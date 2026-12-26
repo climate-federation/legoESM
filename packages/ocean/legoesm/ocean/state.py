@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from legoesm import constants
 from legoesm.core.field import Field
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import FreezingPointConfig
 
 # Seawater freezing point in degC (model T is in degC), captured at MODULE scope

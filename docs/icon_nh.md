@@ -155,6 +155,15 @@ column lanes:
   `surface_layer.implicit_bulk_surface_fluxes`; measured, the explicit law
   crossed the skin there too above 15-19 m/s at an 1800 s physics step on
   L32/L40 (44 m/s at 600 s);
+* `turbulence="icon_tmx"` (off by default, this lane only): ICON's 3D Smagorinsky
+  turbulence (AES TMX) mixes the native state after the column physics
+  (`icon_nh_tmx.tmx_step`). The column physics computes the surface fluxes with
+  the shared surface layer and hands them over; it changes nothing itself. The
+  default conserves air, water and energy (user decision 2026-12-22);
+  `icon_tmx_exact` selects ICON's formulas and unsmoothed limiters. It is the
+  one scheme exempt from reporting the water it moves (same decision).
+  Start from `config/icon_port/icon_nh_tmx.yaml` with `run_amip.py`; votes and
+  evidence in `.physics-validator/icon_oracle/aes_tmx/RULES.md`;
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
@@ -180,7 +189,7 @@ column lanes:
   (test `test_icon_nh_driver_lane.py::test_restart_is_bitwise`);
 * moist: SUPPORTED SET (owner decision 2026-12-03) microphysics whose
   config reports half-level sedimentation fluxes (`conserving_sedimentation`;
-  Kessler today), `convection="none"`, `turbulence="none"`,
+  Kessler today), `convection="none"`, `turbulence="none"` or `"icon_tmx"`,
   `physics_update_steps=1`; everything else moist is refused at build time
   (`component_factory._icon_moist_refusals`), and water tendencies arriving
   without `sed_flux_half` raise at trace time; a moist
@@ -335,10 +344,18 @@ the public single-device compilation is reported separately in the gradient
 diagnostic. On the synthetic two-tracer terrain fixture, sharded versus
 replicated-global input gradients agree within 4.1e-12 relative, including
 both tracers within 1.1e-15, at the unchanged 1e-10 test gate. The constant
-passive tracer's gradient differs by 1.71465928e-4 between the public
-single-device and replicated-global compilations; that separate diagnostic
-remains OPEN, not certified as passing. No transport scheme, smoothing width
-or gradient tolerance was changed to obtain this result. The unsupported GPU transpose
+passive tracer's gradient historically differed by 1.71465928e-4 between the
+public single-device and replicated-global compilations. The 2026-12-24
+follow-up (JAX 0.10.2) reproduces 1.377201475e-4 and identifies compiler-sensitive
+roundoff near the relative slope limiter's non-differentiable origin. Both
+compilations use a zero computational derivative at the exact origin at
+positive width; roundoff-displaced arguments follow different local paths.
+The smooth non-constant tracer agrees to 1.3e-15 and passes two central-FD
+step sizes in each compilation. No production transport, smoothing width or
+AD rule was changed. The same follow-up adds read-only startup source/model
+inventories and measures a real cached ERA5 L40 start. Full provenance,
+controls and unimplemented design choices are in
+[issue_2982_report.md](atmosphere/issue_2982_report.md). The unsupported GPU transpose
 cost claim has been removed. The benchmark only checks finiteness of padded
 rows and performs no inventory/loss sum.
 

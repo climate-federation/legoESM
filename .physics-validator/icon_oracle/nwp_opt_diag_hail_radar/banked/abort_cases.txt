@@ -1,0 +1,8 @@
+twater_tracer_id: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnostics:compute_field_twater: tracer ID exceeds size of tracer container
+tcond_no_flag: exit 7; ICON message: FINISH PE:     0 compute_field_tcond_max: at least one of the two flags must be set to .TRUE.
+dmean_one_moment: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnosticscompute_field_dmean_2mom: Calculation of Dmean for hail only possible with 2-moment microphysics
+dmean_unknown: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnosticscompute_field_dmean_2mom: Calculation of Dmean for sleet not implemented
+dmhail_one_moment: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnosticscompute_field_demaxhail_2mom_surf: Calculation of dm_hail_s only possible with 2-moment microphysics
+demaxhail_one_moment: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnosticscompute_field_demaxhail_2mom_surf: Calculation of demax_hail_s only possible with 2-moment microphysics
+kef_one_moment: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnosticscompute_field_kef_2mom_surf: Calculation of KEF_HAIL_S only possible with 2-moment microphysics
+dbz3d_scheme: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_diagnostics: compute_field_dbz3d_lin: dbz3d-computation not available for this microphysics scheme! Available for inwp_gscp=1,2,4,5,6 or 7

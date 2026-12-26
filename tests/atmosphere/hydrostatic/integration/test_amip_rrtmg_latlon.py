@@ -46,11 +46,11 @@ from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_la
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
 from legoesm.atmosphere.physics.radiation.rrtmgp_radiation import rrtmgp_radiation
-from legoesm.atmosphere.physics.radiation.solar import daily_mean_insolation
+from legoesm.core.solar import daily_mean_insolation
 from legoesm.atmosphere.physics.convection.config import SBMConfig
 from legoesm.atmosphere.physics.convection.sbm import sbm_convection
 from legoesm import constants
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.time_utils import day_to_calendar
 
 
 def _make_synthetic_forcing(path, n_lat=18, n_lon=36):

@@ -1,0 +1,52 @@
+{
+ "description": "ICON 2026.10 NWP ozone climatology tables for radiation (irad_o3 = 7, 9, 79, 97): GEMS (IFS 37r2 su_gozoclim) and MACC (IFS 41r1) monthly zonal-mean ozone volume mixing ratio [mol/mol] on 64 latitudes (-88.59375 .. 88.59375 deg, south to north) x 91 pressure levels, with the level pressures zrefp [Pa] and the month tables zmday [day], zytime [min] of calc_o3_gems",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "source_sha256": {
+  "src/atm_phy_schemes/mo_o3_util.f90": "2f0b05ea72a46bfeadadbc854049428cadd17810f1ffc7eda4b3d788f329e5b9",
+  "src/atm_phy_schemes/mo_o3_gems_data.f90": "499e064f6c4f8e69ef9f250571b521ce37a9a280ec6b282f75be891587c0fe7a",
+  "src/atm_phy_schemes/mo_o3_macc_data.f90": "74f21bf132bea1b1b7eb5f3f8a70437f60e781ad28eba05150456bb42f6bf554"
+ },
+ "extracted_by": ".physics-validator/icon_oracle/nwp_ozone_gems_macc_climatology/extract_tables.py",
+ "license": "Apache-2.0 (ECMWF; modified for ICON)",
+ "arrays": {
+  "rghg7": {
+   "shape": [
+    64,
+    91,
+    12
+   ],
+   "dtype": "float64",
+   "sha256": "85da8e02ec197cb7675d058d54fa4ee99563ac3b0998634e1e6505a0bf082f4e"
+  },
+  "rghg7_macc": {
+   "shape": [
+    64,
+    91,
+    12
+   ],
+   "dtype": "float64",
+   "sha256": "4b21b8df73ec1c2078f97ced6167a604045de626b02531d749898b42659db17b"
+  },
+  "zrefp": {
+   "shape": [
+    91
+   ],
+   "dtype": "float64",
+   "sha256": "dbd00f0d487401a7ff89153a57aa6cb3f715139ecbf80f9a65d8f71a4a1d3d96"
+  },
+  "zmday": {
+   "shape": [
+    12
+   ],
+   "dtype": "float64",
+   "sha256": "e64d1912b40bd37631afd26e140e30746ba7a09c12955f78806ac07b288cb208"
+  },
+  "zytime": {
+   "shape": [
+    12
+   ],
+   "dtype": "float64",
+   "sha256": "ad45b84f32e5054355c550e0572adafd2717d6ee7ea494859a3a08ab376dc23f"
+  }
+ }
+}

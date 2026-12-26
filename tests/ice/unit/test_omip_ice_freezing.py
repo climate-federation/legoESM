@@ -15,7 +15,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.tripole import create_synthetic_tripole
 from legoesm.ice import SeaIceConfig, step_sea_ice
 from legoesm.ice.config import BrineConfig
-from legoesm.ocean.eos import nemo_eos_fzp
+from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.freshwater import salt_flux_salinity_tendency
 from legoesm.ocean.state import OceanSurfaceForcing
 import scripts.run.run_omip_core2 as runner

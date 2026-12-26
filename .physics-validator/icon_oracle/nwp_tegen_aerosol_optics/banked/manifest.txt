@@ -1,0 +1,46 @@
+worktree_sha 41bba79c4c19e98383b5f3396a2ef8fbab45d88c
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+GNU Fortran (GCC) 10.2.0
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+flags_cov -O0 -ffp-contract=off --coverage
+flags_chk -O0 -ffp-contract=off -fcheck=all -finit-real=snan
+flags_inl -O0 -ffp-contract=off -ffrontend-optimize -finline-matmul-limit=1000
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g055 job 11932866
+libgfortran 98ce48b8ab3c4923f3a356ae3b1fbc816623fc7103d184306efc7c46c19bb7a8
+python 3.11.15 numpy 2.4.3
+lib_oracle 715a4115b1a1b114ba119109710760795e544456a7a2e4a6ae94d9d2f5c6f42e
+lib_r8 73b482274f43b051cff72ad64403a6c83e0a451a1c51806f5ef693bbb6e8f218
+lib_cov 71fe015caab28a3642eb0ae2f72ded4fdf71b906f06b2c4c8ef8812ab5653f2b
+lib_chk 84e2ac2f5f8de4c7635e2e6a6d0fe1093c5411959945c00b8bb5158575bab00b
+lib_inl c40173656dba9783cb5c2263eb7cba9fb303ff1b0267cc8a018bb15f83263b56
+fixture 3d312f5ebd54e0dbc5c27676072c5f6593b3bc9bef6ac93a3e58dd0f8689f4bb  ./aod550.npz
+fixture 64ea91db1ac6815503542a613b1a83dacb61ebeb65a45e400016723d72d4af99  ./bands_ckd_band.npz
+fixture e81a0b8eacc35cf3c3b3eb6a482cb8838aaf7bc203f2d05dc314f32b9b37143b  ./bands_ckd_gpoint.npz
+fixture 82231735d60af4de13f8157b3396dac843f27e01f6294a3a7089dcb9b21fd152  ./bands_lw_only.npz
+fixture 519ed392cbe061164b398d1bdbb8f69efa8a905f58576dbc4d5b3294a090e406  ./bands_rrtm.npz
+fixture 7938cd8671bb41ff0feabc2d7671fc9948ecc65a5aa753aaa5270dc29019774b  ./bands_single.npz
+fixture 918db8b0e283db7984a944b37d975ae93efd013fc9c22343d2fa12a92c0f2224  ./bands_sw_only.npz
+fixture c12c1eb46abc6b143259bfa50335ece25d715d039a0bf3793ecabea718c5063e  ./tables.npz
+fixture 62f3a5756ac3c6ee87b8b8e702df8f583f71a42e1945934f3a7107f7ac6b2f90  ./tegen_000.npz
+fixture 72134eef64949ab308e5bf7b238c2e5b93c62122d8dc0a04266c8cf3053629f5  ./tegen_001.npz
+fixture d59959cb1c4678f8a8313a1240d368fce7571ac42d87ef507d417143ee70c02d  ./tegen_010.npz
+fixture 3835c4bfd69aa340f307ce9fa7315b4a4157e86c58a8fd55619e9b1095d85bbb  ./tegen_011.npz
+fixture 45358d730ed061466daf9de3df5842e336561d7c552621ce56411c62e6dc5013  ./tegen_100.npz
+fixture 5cddda0d99a0606750cb585d82e33c972c4e371ba273f6a9589c0a9d1cfa2f9f  ./tegen_101.npz
+fixture 15248fd0d9322a4f10ba469c43b4c244ad9cadce1dad11dcede274a70c3f09f8  ./tegen_110.npz
+fixture f340b23023f41ebbb12ea36cf83655ef98354267f19d1e1be258ae368bb29fe5  ./tegen_111.npz
+fixture 9cf48e089c3babde936986aea0b87ccaa319e869ceb1d0ebe33bf4fc9e94253b  ./tegen_edges_000.npz
+fixture 3e068b69f165b6fa5196cb98c5ba74fd068b18682e1a29d99e84b5f783d820f2  ./tegen_edges_111.npz
+fixture 23fbc90e88604d152b6deed3909890d5d1a8c2c1d418bf28709796eaea586b66  ./tegen_nan_probe.npz
+fixture 1cce98b7d87c1027e2ad896d444cadc6b9ac5c9765fdf48feeebac50bb220737  ./tegen_satpres2.npz
+fixture 5b4abe8d7d7ea4aab49abd3fa31480a8d265d43f89e786ae70f391364f7258b8  ./tune_dust_03.npz
+fixture cf105548723c58e7d83930001c530a8fc4c32006fdff6332bca3b6904620b816  ./tune_dust_0.npz
+fixture ec427c8b8faf1a538dc5a78c40e9c6e101b18a7638a47bcae3a50f250c341c00  ./tune_dust_1.npz
+fixture b978d150e553bcab8c1f594b9e73eac89351c5444eda9987542fb610c3fad97a  ./vinterp_137.npz
+fixture e5e2d8bd2f342417a87b47369597d153cfff143ade27c24c7c1b2b8deb3051bf  ./vinterp_21.npz
+fixture ee4590f127e8a85f56f873a387a1199f2ece4ffd62eaf96f39aa891ba0fcb83d  ./vinterp_60.npz
+fixture df0b66211b82e41a202548f87fdbccfff0aa43e97000b98d1c2a63e807bd12db  ./vinterp_nan_probe.npz

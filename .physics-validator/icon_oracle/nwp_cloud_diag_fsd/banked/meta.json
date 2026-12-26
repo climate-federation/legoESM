@@ -1,0 +1,324 @@
+{
+ "cd_gauss_base": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_qcrit_low": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 0.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_qcrit_high": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 2.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_clc075": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.75,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_satpres_ifs": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 2,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_subdomain": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 3,
+   "iie": 30,
+   "iks": 4,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_gauss_split_pressure": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 2,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": true
+  }
+ },
+ "cd_rh_base": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 1,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_rh_clc075": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 1,
+   "itype_satpres": 1,
+   "clc_diag": 0.75,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_rh_satpres_ifs": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 1,
+   "itype_satpres": 2,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_rh_subdomain": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 1,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 3,
+   "iie": 30,
+   "iks": 4,
+   "ike": 14,
+   "split": false
+  }
+ },
+ "cd_rh_split_pressure": {
+  "kind": "cloud_diag",
+  "opts": {
+   "itype_wcld": 1,
+   "itype_satpres": 1,
+   "clc_diag": 0.5,
+   "q_crit": 1.6,
+   "iis": 1,
+   "iie": 32,
+   "iks": 1,
+   "ike": 14,
+   "split": true
+  }
+ },
+ "fsd_base": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_no_ice": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 0,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_subdomain": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 3,
+   "kfdia": 30,
+   "kstart": 4,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_subdomain_bg4": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 3,
+   "kfdia": 30,
+   "kstart": 4,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 4.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_bg075": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 0.75,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_bg4": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 4.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_gridlen13": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 13.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_gridlen2": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 2.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": false
+  }
+ },
+ "fsd_flipped": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "synthetic",
+   "flip": true
+  }
+ },
+ "fsd_chain_koe_outputs": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "koe_outputs",
+   "flip": false
+  }
+ },
+ "fsd_chain_koe_strato": {
+  "kind": "calculate_fsd_mod",
+  "opts": {
+   "kidia": 1,
+   "kfdia": 32,
+   "kstart": 1,
+   "lcalculate_ice_fsd": 1,
+   "fsd_background": 1.0,
+   "fsd_gridlen": 80.0,
+   "zcldlim": 1e-08,
+   "source": "koe_strato",
+   "flip": false
+  }
+ }
+}

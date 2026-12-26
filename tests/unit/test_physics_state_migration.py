@@ -297,16 +297,23 @@ def test_gaussian_grid_checkpoint_rejects_missing_icon_turbulence(tmp_path, monk
         driver.load_checkpoint(tmp_path / "gaussian.npz")
 
 
+@pytest.mark.usefixtures("float32_policy")
 def test_default_physics_matches_pre_icon_bytes():
-    """Compare CPU JAX 0.9.1 x64 outputs banked at 015e78f294.
+    """Compare CPU JAX 0.9.1 outputs banked at 015e78f294.
+
+    The fixture mixes float64 physics carries with float32 tendencies.
+    Enable x64 array availability while selecting the fp32 precision policy
+    explicitly to reproduce those dtype requirements.
 
     Run _default_physics_sample and _default_physics_arrays against that
     checkout and save the returned arrays with np.savez_compressed.
     Perturbing default Smagorinsky changes the nonzero wind tendency.
     """
+    import jax
     from pathlib import Path
 
-    seeded, tendencies, carried = _default_physics_sample()
+    with jax.enable_x64():
+        seeded, tendencies, carried = _default_physics_sample()
     assert bool(jnp.any(tendencies.du_dt.data != 0))
     actual = _default_physics_arrays((seeded, tendencies, carried))
     fixture = Path(__file__).with_name("fixtures") / "default_physics_015e78f294.npz"

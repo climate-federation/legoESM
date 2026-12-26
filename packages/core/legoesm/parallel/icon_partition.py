@@ -35,7 +35,7 @@ import numpy as np
 # Connectivity fields of ICONGrid and the entity their VALUES index.
 _CONN_TARGET = {"c2e": "e", "c2v": "v", "c2e2c": "c", "c2e2co": "c",
                 "e2c": "c", "e2v": "v", "e2c2v": "v", "e2c2e": "e",
-                "e2c2eo": "e", "v2e": "e", "v2c": "c"}
+                "e2c2eo": "e", "c2e2c2e": "e", "v2e": "e", "v2c": "c"}
 _COUNT_FIELD = {"n_cells": "c", "n_edges": "e", "n_vertices": "v"}
 
 

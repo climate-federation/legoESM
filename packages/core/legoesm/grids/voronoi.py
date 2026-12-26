@@ -33,6 +33,10 @@ from scipy.spatial import ConvexHull, Delaunay, SphericalVoronoi
 from legoesm import constants
 
 
+# fill for padded (dummy) cells of ``VoronoiMesh.sso`` (std, gamma, theta, sigma)
+SSO_PAD_FILL = (0.0, 1.0, 0.0, 0.0)
+
+
 class VoronoiMesh(NamedTuple):
     """MPAS-style Voronoi mesh for TRiSK discretization.
 
@@ -113,6 +117,9 @@ class VoronoiMesh(NamedTuple):
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
+    # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
+    # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
+    sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
 
     # ------------------------------------------------------------------
     # GridProtocol properties
@@ -2238,8 +2245,8 @@ def _owner_cell_values(mesh, *fields):
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
     then carried that difference into the surface winds."""
-    from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
-    lay = get_matching_voronoi_layout(mesh)
+    from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+    lay = get_voronoi_projection_layout(mesh)
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field

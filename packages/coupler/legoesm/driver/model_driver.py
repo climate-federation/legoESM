@@ -6,6 +6,7 @@ checkpointing into a single reusable class.
 """
 from __future__ import annotations
 
+import functools
 import gc
 import logging
 import os
@@ -25,7 +26,7 @@ from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.thermo import saturation_mixing_ratio
-from legoesm.forcing.time_utils import daily_forcing_bucket, day_to_calendar
+from legoesm.core.time_utils import daily_forcing_bucket, day_to_calendar
 
 from legoesm.core.bulk_flux import GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 from legoesm.core.conservation import (
@@ -608,6 +609,21 @@ def trace_windows(spec: str | None, rank: str, n_windows: str | None = None,
             for k in range(nw)]
 
 
+def snow_in_radiation(cfg) -> bool:
+    """True when the run's radiation reads the snow tracer: ecRad (snow joins
+    the ice) or CAM6 snow in RRTMGP.  CMIP6 then counts snow in clivi/clwvi.
+    False where the scheme's q_s is not condensate mass: P3's is rime, already
+    in q_i."""
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
+    if "q_s" not in condensate_mass_species(getattr(cfg, "microphysics", "none")):
+        return False
+    radiation = getattr(cfg, "radiation", "none")
+    return radiation == "ecrad_ifs" or (
+        radiation in ("rrtmg", "rrtmgp")
+        and getattr(cfg, "cloud_scheme", "none") == "cam6_clubb"
+        and bool(getattr(cfg, "cloud_cam6_snow_in_rad", False)))
+
+
 def _standalone_cloud_config(cfg, cloud_scheme: str,
                              allow_convective_cloud: bool = False):
     """Tuned ``CloudConfig`` for the standalone (MPAS/spectral) radiation path.
@@ -1027,7 +1043,7 @@ def _mpas_zenith_ocean_albedo(lat, day, orbit=None):
     Polar night gives ``f_day -> 0``; the floor keeps ``mu`` finite there and
     the albedo is irrelevant because there is no sunlight to reflect.
     """
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         daily_mean_insolation, daylight_fraction, earth_sun_distance_factor,
     )
     from legoesm.surface_albedo import OceanAlbedoConfig, ocean_albedo
@@ -2247,7 +2263,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         # for MODEST column counts, not full-AMIP resolution (the masked-vmap
         # rewrite, S3, removes the unroll).  MPI/SPMD is refused at the scatter
         # (the 1-based mlcanopy array does not match the per-column remap).
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             CIRCULAR_ORBIT_OBLIQUITY_DEG,
         )
         from legoesm.driver.orbit import experiment_orbit
@@ -2722,6 +2738,7 @@ class ModelDriver:
                 grid=config.grid._replace(grid_type=canonical_grid_type),
             )
         config.validate_icon_vdiff_lane()
+        config.validate_icon_tmx_lane()
         self.config = config
         # Cube-vertex halo fill is a module global read at trace time, so it
         # is applied here, before anything is traced.  Only the cubed-sphere
@@ -4404,15 +4421,18 @@ class ModelDriver:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
         ``SSO_STDH_FILT``) for its turbulent orographic form drag, read from
         ``subgrid_orography_path`` through the same loader and remap as the
-        GWD's ``SSO_STDH``.  Required; never defaulted (vote 9 G9)."""
+        GWD's ``SSO_STDH``, and the Lott-Miller SSO_STDH/K/L/M for its SSO drag
+        (``load_sso_lott_miller``).  Required; never defaulted (vote 9 G9)."""
         if not sso_path:
             raise ValueError(
                 "turbulence=ifs_vdf needs subgrid_orography_path: a file carrying "
                 "SSO_STDH_FILT (the filtered subgrid orography std for its form drag).")
-        from legoesm.grids.topography import load_subgrid_orography
+        from legoesm.grids.topography import load_sso_lott_miller, load_subgrid_orography
         filt = load_subgrid_orography(self.grid, sso_path, var_name="SSO_STDH_FILT").astype(dtype)
+        sso = jax.tree_util.tree_map(lambda a: a.astype(dtype),
+                                     load_sso_lott_miller(self.grid, sso_path))
         try:
-            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt)
+            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt, sso=sso)
         except (TypeError, ValueError, AttributeError) as e:
             raise ValueError(
                 "turbulence=ifs_vdf runs on the MPAS lane only; grid type "
@@ -4424,7 +4444,7 @@ class ModelDriver:
                     f"filtered subgrid orography has {filt.shape[0]} columns "
                     f"but the rank-local mesh has {int(_lm.nCells)}")
             self._voronoi_layout = self._voronoi_layout._replace(
-                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt))
+                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt, sso=sso))
         logger.info("  Filtered subgrid orography (IFS VDF form drag): %s (max=%.0f m)",
                     sso_path, float(jnp.max(filt)))
 
@@ -4907,7 +4927,7 @@ class ModelDriver:
 
     def _init_state(self) -> None:
         """Initialize atmospheric state and moisture."""
-        from legoesm.diagnostics.column_integrals import column_water_vapor
+        from legoesm.core.column_integrals import column_water_vapor
 
         cfg = self.config
         # Backstop: SW is not a runnable ModelDriver equation set (the public
@@ -6479,7 +6499,7 @@ class ModelDriver:
         365.25-day year (the IFS's leap-day wobble, kept for parity).  Returns
         the two forcing arrays (C8a)."""
         from legoesm.atmosphere.physics.radiation.ecrad_ifs import ifs_aerosol
-        from legoesm.forcing.time_utils import day_to_date
+        from legoesm.core.time_utils import day_to_date
         cfg = self.config
         if getattr(self, "_ecrad_cams", None) is None:
             self._ecrad_cams = ifs_aerosol.load_cams_2d(cfg.ecrad_ifs_aerosol_file)
@@ -6734,8 +6754,11 @@ class ModelDriver:
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
             )
+        from legoesm.atmosphere.physics.microphysics.config import (
+            condensate_mass_species)
         self.diagnostics = DiagnosticCollector(
             nlev=self.config.grid.nlev,
+            condensate_mass=condensate_mass_species(self.config.microphysics),
             sigma_full=self.sigma.sigma_full,
             vcoord=self.sigma,
             dsigma=self.sigma.dsigma,
@@ -6759,6 +6782,7 @@ class ModelDriver:
             start_year=self.config.start_year,
             cloud_config=diag_cloud_config,
             clubb_config=diag_clubb_config,
+            snow_in_radiation=snow_in_radiation(self.config),
             # tas 2 m profile uses the SAME MOST bulk scheme and stable-branch
             # functions as the surface fluxes (defaults are byte-identical:
             # "constant" keeps the historical coare3 profile stand-in).
@@ -11516,7 +11540,9 @@ class ModelDriver:
             _qfrz_e = None
             if self.state.tracers is not None:
                 for _fk in ("q_i", "q_s", "q_g", "q_h"):
-                    if _fk in self.state.tracers:
+                    # Declared condensate mass only (not P3's rime slots).
+                    if (_fk in self.state.tracers
+                            and _fk in self._water_mass_names()):
                         _fd = self.state.tracers[_fk].data
                         _qfrz_e = _fd if _qfrz_e is None else _qfrz_e + _fd
 
@@ -11548,7 +11574,7 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
-            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: deferred #2973
+            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:
@@ -12310,6 +12336,7 @@ class ModelDriver:
         # which the collector skips rather than publishing a zero.
         q_c = None
         q_i = None
+        q_s = None
         _out_cfg = getattr(getattr(self, "config", None), "output", None)
         if (getattr(_out_cfg, "clear_sky_diag", False)
                 and state.tracers is not None):
@@ -12317,6 +12344,8 @@ class ModelDriver:
                 q_c = state.tracers["q_c"].data
             if "q_i" in state.tracers:
                 q_i = state.tracers["q_i"].data
+            if snow_in_radiation(self.config):
+                q_s = state.tracers["q_s"].data
         # Flux fields (slots of the sfc_diag contract: 2 precip
         # [kg/m2/s], 3 lw_up_toa, 4 sw_up_toa, 5 sw_down_toa, 6 shflx,
         # 7 lhflx) — INTERVAL MEANS from the per-step accumulator when
@@ -12453,6 +12482,7 @@ class ModelDriver:
             q_v=q_v,
             q_c=q_c,
             q_i=q_i,
+            q_s=q_s,
             u_east=u_east,
             v_north=v_north,
             precip=precip,
@@ -13697,15 +13727,15 @@ class ModelDriver:
         lane's columns: :func:`era5_to_height_columns` (the ICON-NH column
         lane)."""
         from legoesm.training.era5_to_state import (
-            era5_to_height_columns, load_era5_ic,
+            era5_icon_inventory, era5_to_height_columns, load_era5_ic,
         )
         cfg = self.config
         if not cfg.ic_path:
             raise ValueError("ic='era5' needs ic_path")
-        col = era5_to_height_columns(
-            load_era5_ic(cfg.ic_path, cfg.start_year,
-                         allow_flat_phis=cfg.era5_allow_flat_phis),
-            lat, lon, z_s, z_target, moist=moist)
+        source = load_era5_ic(cfg.ic_path, cfg.start_year,
+                              allow_flat_phis=cfg.era5_allow_flat_phis)
+        col = era5_to_height_columns(source, lat, lon, z_s, z_target, moist=moist)
+        col["era5_inventory"] = functools.partial(era5_icon_inventory, source)
         logger.info(
             "  ERA5 IC on height levels: %s year %s; %d of %d points above the "
             "store's top level (held constant); lowest-level p [%.0f, %.0f] Pa",
@@ -15382,7 +15412,7 @@ class ModelDriver:
                 CARIOLLE_TRACER, cariolle_daily_coefficients,
                 icon_cariolle_coefficients, load_cariolle_coefficients)
             # (a later function-local import makes the name local here too)
-            from legoesm.forcing.time_utils import daily_forcing_bucket
+            from legoesm.core.time_utils import daily_forcing_bucket
             _trc0 = self.state.tracers[CARIOLLE_TRACER]
             _car_lat = np.rad2deg(np.asarray(self._owned_p_s_and_lat()[1])).reshape(-1)
             if _car_lat.size != _trc0.data.shape[0]:
@@ -16655,7 +16685,7 @@ class ModelDriver:
             self._land_n_held_total = 0
             self._land_n_held_steps = 0
 
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 cos_zenith_angle as _cza,
             )
             _lml_lon = jnp.asarray(self.grid.lonCell).reshape(-1)
@@ -16903,7 +16933,7 @@ class ModelDriver:
         # (a zero-step link rebuilds nothing).
         # (Imported here: the later function-local import makes the name local
         # to this whole function.)
-        from legoesm.forcing.time_utils import daily_forcing_bucket
+        from legoesm.core.time_utils import daily_forcing_bucket
 
         def _mid_forcing_day(abs_step):
             """Daily external forcing is on and ``abs_step`` opens no new
@@ -17548,7 +17578,7 @@ class ModelDriver:
         # sub-step count (device array; reported and reset per window, and
         # flushed after the loop so a partial window is not lost).
         _sed_req_window = None
-        from legoesm.forcing.time_utils import daily_forcing_bucket
+        from legoesm.core.time_utils import daily_forcing_bucket
         _qv_smooth_jit = make_mpas_qv_smooth_fn(
             self.grid, _qv_smooth_nu, DT, self.sigma, nu4=_qv_smooth_nu4,
             halo_refresh=_qv_halo_refresh,
@@ -17981,7 +18011,7 @@ class ModelDriver:
                     # McICA seed time (radiation_scheme.F90:390-405, vote
                     # S3a): NINDAT = the run start date (model day 0 on the
                     # insolation calendar), NSTEP*TSTEP = elapsed model time
-                    from legoesm.forcing.time_utils import day_to_date
+                    from legoesm.core.time_utils import day_to_date
                     _forcing["model_seconds"] = jnp.asarray(
                         float(_force_day) * 86400.0)  # coeff-ok: s per day
                     _forcing["model_start_day_of_month"] = jnp.asarray(
@@ -18866,7 +18896,7 @@ class ModelDriver:
                 _cwv_field = None
                 if (self.state.tracers is not None
                         and "q_v" in self.state.tracers):
-                    from legoesm.diagnostics.column_integrals import (
+                    from legoesm.core.column_integrals import (
                         column_water_vapor,
                     )
                     _cwv_field = column_water_vapor(
@@ -19609,7 +19639,7 @@ class ModelDriver:
         )
         from legoesm.atmosphere.physics.radiation.gray import gray_radiation
         from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
         # Realistic orbit (Berger 1978) for this legacy spectral dry-gray path;

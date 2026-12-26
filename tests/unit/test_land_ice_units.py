@@ -95,13 +95,16 @@ class Test13d_ConstantsCrossCheck:
 
 class Test13e_CouplingInterface:
     def test_land_T_sfc_matches(self):
+        from legoesm.land.surface_scheme import SimpleSEBConfig
+
         state = LandState(
             T_soil=_field(285.0, "T_soil", "K"),
             W_bucket=_field(50.0, "W_bucket", "kg/m2"),
             snow_depth=_field(0.0, "snow_depth", "kg/m2"),
             snow_age=_field(0.0, "snow_age", "s"),
         )
-        new_state, resp, _ = step_land(state, make_forcing(), LandConfig(), 1.0, DT)
+        config = LandConfig(surface_scheme=SimpleSEBConfig())
+        new_state, resp, _ = step_land(state, make_forcing(), config, 1.0, DT)
         # T_sfc in response should equal updated T_soil
         assert jnp.allclose(resp.T_sfc, new_state.T_soil.data, atol=1e-10)
 

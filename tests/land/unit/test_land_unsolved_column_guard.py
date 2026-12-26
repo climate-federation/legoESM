@@ -327,14 +327,15 @@ def test_the_hold_count_is_actually_logged():
         if node.args and isinstance(node.args[0], ast.Constant):
             logged.append(str(node.args[0].value))
     assert logged, "no logger warnings found in the production lane at all"
-    hold_messages = [m for m in logged if "held" in m.lower()]
+    hold_messages = [m for m in logged
+                     if "column-steps" in m.lower() and "held" in m.lower()]
     assert hold_messages, (
         "the production lane logs no warning about held columns, so the count "
         f"is computed and thrown away. Messages found: {logged[:6]}")
     # Column-steps alone cannot separate one column failing every step from
     # many columns failing once, and those are different problems, so the
     # number of steps that held has to be reported too.
-    assert "steps" in hold_messages[0].lower()
+    assert "on %d of those steps" in hold_messages[0].lower()
     # Accepted fallbacks and guard rejections are reported too (D4).
     assert any("fallback" in m.lower() and "rejected" in m.lower()
                for m in logged), logged[:8]

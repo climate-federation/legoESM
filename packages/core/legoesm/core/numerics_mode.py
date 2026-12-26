@@ -28,6 +28,12 @@ NUMERICS_MODES = ("nemo_exact", "nemo_fast")
 
 _MODE = jax.make_user_context(None)
 
+# The slot of legoesm.parallel.voronoi_mpi's cell-vector projections.  Every slot
+# belongs to the key of EVERY jitted function, so one created during a run throws
+# away all programs compiled before it.  This module is loaded with legoesm.core;
+# voronoi_mpi is first imported while a step is traced.
+PROJECTION_LAYOUT = jax.make_user_context(None)
+
 
 def current_numerics() -> str | None:
     """The active numerics mode, or ``None`` outside every scope.

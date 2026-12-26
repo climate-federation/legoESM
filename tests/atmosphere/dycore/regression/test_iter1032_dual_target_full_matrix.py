@@ -149,7 +149,7 @@ def test_iter1032_cosine_bell_mass_conserves(cdgrid_setup):
     # negative ``mass_init``).  Centralized helper uses
     # ``abs(baseline)`` and is NaN-aware.  Same migration as
     # iter-157 / iter-159 sweep.
-    from legoesm.diagnostics import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     drift = compute_relative_drift([mass_init, mass_final])
     assert drift < 5e-7, (
         f"Cosine bell mass drift = {drift:.3e} > 5e-7.  "

@@ -44,7 +44,7 @@ def _insolation_weighted_cosine(lat, lon, doy, hour, orbit):
     intervals at sunrise and sunset. Equal endpoints also cover a zero-duration
     diagnostic call (instantaneous geometry).
     """
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
 
     mu = jax.vmap(lambda d, h: cos_zenith_angle(lat, lon, d, h, orbit=orbit))(doy, hour)
     low = jnp.minimum(mu[:-1], mu[1:])
@@ -2287,7 +2287,7 @@ class CoupledESMDriver:
         doy, _ = self._atm._calendar_for_radiation(day)
         lat = self._atm._grid_lat
         if lat is not None:
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 daily_mean_insolation, earth_sun_distance_factor,
             )
             # Solar constant from legoesm.constants per CLAUDE.md.
@@ -3410,7 +3410,7 @@ class CoupledESMDriver:
         if (self._last_sfc_response is not None
                 and self._last_atm_precip is not None
                 and dt_segment > 0.0):
-            from legoesm.diagnostics.column_integrals import column_water_vapor
+            from legoesm.core.column_integrals import column_water_vapor
             from legoesm.diagnostics.water_budget import atm_moisture_residual
             atm_area = getattr(self._atm.grid, "grid_area", None)
             _st = self._atm.state
@@ -3480,7 +3480,7 @@ class CoupledESMDriver:
                 and _foa is not None
                 and dt_segment > 0.0):
             try:
-                from legoesm.diagnostics.column_integrals import (
+                from legoesm.core.column_integrals import (
                     column_water_vapor,
                 )
                 from legoesm.diagnostics.water_budget import (
@@ -3497,7 +3497,9 @@ class CoupledESMDriver:
                     # (same (1/g) INT q dp mass weighting); each accessor is
                     # None when that species is not carried (dry/kessler).
                     w_atm = column_water_vapor(self._atm.current_tracer("q_v"), p_s, dsig)
-                    for _qn in ("q_c", "q_r", "q_i", "q_s", "q_g"):
+                    # condensate MASS only (the microphysics declaration;
+                    # P3's q_s/q_g hold rime mass inside q_i / rime volume)
+                    for _qn in self._atm._water_mass_names()[1:]:
                         _qx = self._atm.current_tracer(_qn)
                         if _qx is not None:
                             w_atm = w_atm + column_water_vapor(_qx, p_s, dsig)

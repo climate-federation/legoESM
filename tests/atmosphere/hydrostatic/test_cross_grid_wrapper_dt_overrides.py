@@ -125,26 +125,14 @@ def test_amip_cross_grid_wrapper_dt_overrides_match_ladder():
         )
 
 
-def test_rce_cross_grid_wrapper_has_no_dt_overrides():
-    """The RCE wrapper (iter-7) uses a 4-field GRID_TABLE without a
-    DT_OVERRIDE column. The auto-dt ladder picks dt at run_rce.py
-    invocation time (iter-24 refactor). Lock this contract."""
+def test_rce_cross_grid_wrapper_pins_only_the_latlon_dt():
+    """Lat-lon has no dt ladder (auto_dt_rce raises), so its row must carry
+    the timestep measured in #2970. The other rows leave dt to run_rce.py."""
     script = REPO_ROOT / "scripts" / "run" / "run_rce_cross_grid.sh"
-    text = script.read_text()
-    match = re.search(r"GRID_TABLE=\((.*?)\)", text, re.DOTALL)
-    assert match, "RCE wrapper missing GRID_TABLE"
-    body = match.group(1)
-    for line in body.splitlines():
-        s = line.strip().strip('"').strip("'")
-        if not s or s.startswith("#"):
-            continue
-        # RCE GRID_TABLE format: grid:resolution:discretization:folder
-        # (4 fields). If it grows past 4, the wrapper started carrying
-        # per-grid overrides — refresh this test.
-        n_fields = len(s.split(":"))
-        assert n_fields == 4, (
-            f"RCE GRID_TABLE entry {s!r} has {n_fields} fields; "
-            "iter-24 refactor pushed dt selection into run_rce.py. "
-            "If the wrapper now carries explicit overrides, refresh "
-            "this test."
-        )
+    body = _GRID_TABLE_RE.search(script.read_text()).group("body")
+    rows = [line.strip().strip('"').split(":") for line in body.splitlines() if line.strip()]
+    assert {r[0]: r[4:] for r in rows} == {
+        "cubed_sphere": [], "latlon": ["75"], "voronoi": [], "gaussian": []}
+    # The loop must read the fifth field and pass it on.
+    assert "read -r GRID RES DISC FOLDER DT <<<" in script.read_text()
+    assert '${DT:+--dt "$DT"}' in script.read_text()

@@ -3471,7 +3471,8 @@ def _preload_jra55_full_cache(jra55_state):
     - ``cache_length_days``: float, total cache duration
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import JRA55_VARIABLES, RECORDS_PER_DAY
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ds = xr.open_zarr(str(cache_path), decode_times=False)
@@ -3545,7 +3546,7 @@ def _jra55_block_record_window(start_step_idx, n_steps, dt,
     ``legoesm.forcing.jra55_do.load_jra55_slice`` (no silent synthetic
     forcing from a clamped stale record).
     """
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_length_days = n_cache_records / RECORDS_PER_DAY
     start_day = start_step_idx * dt / 86400.0
@@ -3666,9 +3667,8 @@ def _preload_jra55_raw_records(start_step_idx, n_steps, dt, jra55_state):
       body to compute interpolation weights
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import (
-        JRA55_VARIABLES, RECORDS_PER_DAY,
-    )
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ref_year = jra55_state["ref_year"]
@@ -4099,10 +4099,10 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, solar_declination,
     )
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     coupler_cfg = jra55_state["coupler_cfg"]
     co2_ppmv = float(jra55_state["co2_ppmv"])

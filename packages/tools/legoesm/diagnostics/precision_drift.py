@@ -221,7 +221,7 @@ class PrecisionDriftChecker:
         # iter-78/80/83/87 floor pathology that manufactures spurious huge
         # drift for a near-zero / rest-state reference.  Matches the
         # precision_health_report delegation below.
-        from legoesm.diagnostics.conservation_drift import (
+        from legoesm.core.conservation_drift import (
             compute_relative_drift,
         )
         last = self.snapshots[-1]
@@ -417,7 +417,7 @@ def precision_health_report(
         # helper (and to keep the ``legoesm.diagnostics``
         # package's drift-normalization conventions in one
         # place), delegate to the canonical helper.
-        from legoesm.diagnostics.conservation_drift import (
+        from legoesm.core.conservation_drift import (
             compute_relative_drift,
         )
         dE_rel = compute_relative_drift([energy_prev, energy_now])

@@ -1,0 +1,10 @@
+File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_nwp/mo_nh_diagnose_pmsl.f90'
+Lines executed:100.00% of 114
+Branches executed:100.00% of 104
+Taken at least once:80.77% of 104
+Calls executed:100.00% of 7
+File '/burg-archive/glab/users/pg2328/_icon2_build/nwp_pmsl/out/pmsl_11933101/extract/pmsl_vert_interp_x.f90'
+Lines executed:100.00% of 65
+Branches executed:100.00% of 95
+Taken at least once:83.16% of 95
+Calls executed:100.00% of 3

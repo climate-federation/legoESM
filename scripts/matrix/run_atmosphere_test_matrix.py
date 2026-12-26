@@ -695,7 +695,7 @@ def _compute_drift(values: list[float]) -> float:
     """Relative drift of a scalar diagnostic series.
 
     Thin wrapper that delegates to the shared helper
-    ``legoesm.diagnostics.conservation_drift.compute_relative_drift``.
+    ``legoesm.core.conservation_drift.compute_relative_drift``.
     The wrapper exists so that the dozens of internal callsites in
     this script can stay terse (``_compute_drift(diag["mass"])``) and
     so that the iter-83 / iter-86 unit tests retain a stable target
@@ -707,7 +707,7 @@ def _compute_drift(values: list[float]) -> float:
 
     Returns ``|values[-1] - values[0]| / max(|values[0]|, 1.0)``.
     """
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     return compute_relative_drift(values)
 
 
@@ -726,7 +726,7 @@ def _apply_mass_drift_tolerance(
     *, n_samples: int | None = None,
 ) -> tuple[bool, str]:
     """Thin wrapper that delegates to the centralized
-    ``legoesm.diagnostics.conservation_drift.apply_drift_tolerance``
+    ``legoesm.core.conservation_drift.apply_drift_tolerance``
     helper specialized for ``label="mass"``
     (iter-128 codex iter-127-followup LOW-1: previously the
     atmosphere runner had its own near-identical copy of the
@@ -736,7 +736,7 @@ def _apply_mass_drift_tolerance(
     Behaviour and signature are unchanged from iter-117–iter-120:
     NaN-aware, n_samples-aware, idempotent on already-failed runs.
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_drift_tolerance,
     )
     return apply_drift_tolerance(
@@ -1932,9 +1932,11 @@ def _make_rrtmgp_physics(model_type: str, dt: float, hs_fn=None,
             )
             return summed, phys_state_out
     else:
-        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies
-        def combined_fn(state, grid, sigma_coord, phys_state=None):
-            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord, phys_state=phys_state)
+        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies.
+        # The MPAS core also passes ``forcing=``; the other cores do not.
+        def combined_fn(state, grid, sigma_coord, phys_state=None, **core_kwargs):
+            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord,
+                                      phys_state=phys_state, **core_kwargs)
             rrtmgp_tend = rrtmgp_result[0] if isinstance(rrtmgp_result, tuple) else rrtmgp_result
             phys_state_out = rrtmgp_result[1] if isinstance(rrtmgp_result, tuple) else None
             hs_tend = hs_fn(state, grid, sigma_coord)
@@ -4397,7 +4399,7 @@ def run_cosine_bell(tc: TestCase, output_dir: Path, days: float, *,
             # iter-157: migrated from inline
             # ``abs(mass_final - _mass_init) / abs(_mass_init)`` to the
             # ``_compute_drift`` wrapper (which delegates to the centralized
-            # ``legoesm.diagnostics.conservation_drift.compute_relative_drift``).
+            # ``legoesm.core.conservation_drift.compute_relative_drift``).
             # For cosine_bell ``_mass_init`` is always large positive (cosine
             # bell has a positive background), so the happy-path numerical
             # behavior is unchanged.  The helper adds NaN-aware behavior so

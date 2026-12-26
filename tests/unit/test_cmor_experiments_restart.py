@@ -470,7 +470,7 @@ class TestDiagnosticCollector(unittest.TestCase):
         boundary key the same way."""
         import xarray as xr
         from legoesm.driver.diagnostics import DiagnosticCollector
-        from legoesm.forcing.time_utils import day_to_calendar
+        from legoesm.core.time_utils import day_to_calendar
 
         def _dkey(abs_day):
             doy, _ = day_to_calendar(abs_day)

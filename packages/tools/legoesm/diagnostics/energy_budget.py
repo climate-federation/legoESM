@@ -30,7 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.diagnostics.column_integrals import column_water_vapor
+from legoesm.core.column_integrals import column_water_vapor
 
 
 TOA_MINUS_DE_DT_KEY = "energy_toa_minus_dE_dt"

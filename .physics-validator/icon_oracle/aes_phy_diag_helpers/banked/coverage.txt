@@ -1,0 +1,11 @@
+gcov -b -c of the --coverage build after one run of every fixture case
+File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_aes/mo_aes_phy_diag.f90'
+Lines executed:48.15% of 81
+Branches executed:29.17% of 48
+Taken at least once:29.17% of 48
+No calls
+routine surface_fractions :34-130 NOT CALLED (not ported): 30 executable lines, never executed 30
+routine droplet_number :134-205 CALLED: 26 executable lines, never executed 0, branch outcomes never taken 0
+routine get_cvair :209-246 CALLED: 13 executable lines, never executed 0, branch outcomes never taken 0
+routine initialize :250-291 NOT CALLED (not ported): 12 executable lines, never executed 12
+RESULT coverage: 0 UNCOVERED lines / branch outcomes in the called routines

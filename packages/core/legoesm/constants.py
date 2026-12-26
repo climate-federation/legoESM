@@ -44,6 +44,7 @@ icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 # ==============================================================================
 R_v = 461.51                    # Gas constant for water vapor [J/(kg*K)]
 c_pv = 1846.0                   # Specific heat of water vapor [J/(kg*K)]
+c_pv_icon = 1869.46             # [J/(kg*K)] ICON 2026.10 mo_physical_constants.f90:116 (cpv)
 c_pw = 4218.0                   # Specific heat of liquid water [J/(kg*K)]
 c_pi = 2106.0                   # Specific heat of ice [J/(kg*K)]
 L_v = 2.501e6                   # Latent heat of vaporization at 0C [J/kg]
@@ -55,6 +56,10 @@ L_f = 3.337e5                   # Latent heat of fusion at 0C [J/kg]
 L_s = L_v + L_f                 # Latent heat of sublimation at 0C [J/kg] (2.8347e6)
 rho_water = 1000.0              # Density of liquid water [kg/m^3]
 rho_ice = 917.0                 # Density of ice [kg/m^3]
+# ICON 2026.10 mo_physical_constants.f90:124, :172, :173 (used by the radar reflectivity port)
+rho_ice_icon = 916.7            # rhoice [kg/m^3]
+K_w_icon = 0.93                 # K_w_0, dielectric factor |K|^2 of liquid water [-]
+K_ice_icon = 0.176              # K_i_0, dielectric factor |K|^2 of ice [-]
 rho_snow = 330.0                # Density of dry snow on sea ice [kg/m^3] (CICE default)
 rho_snow_land = 250.0           # Bulk density of seasonal LAND snow [kg/m^3]: SWE -> depth for
                                 # the CLM5 burial of short plants (user-chosen 2026-10-03)
@@ -120,6 +125,13 @@ M_gas_ecrad = {
     "o3": 47.9982, "co2": 44.011, "ch4": 16.043, "n2o": 44.013,
     "cfc11": 137.3686, "cfc12": 120.914, "hcfc22": 86.469, "ccl4": 153.823,
 }
+# ICON release-2026.10-public mo_physical_constants.f90:54, :58 [g/mol].  ICON's dry air, CO2, CH4, N2O, O3
+# and CFC masses (:51-57, :67) equal the ecRad ones above.
+M_o2_icon = 31.9988             # amo2
+M_h2o_icon = 18.0154            # amw
+M_o_icon = 15.9994              # amo, atomic oxygen (:59)
+M_no_icon = 30.0061398          # amno (:60)
+M_n2_icon = 28.0134             # amn2 (:61)
 
 # ==============================================================================
 # Moisture Parameters
@@ -278,6 +290,8 @@ rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/
 
 L_s_icon = 2.8345e6             # [J/kg] mo_granules_phys.f90:21 als
 Omega_icon = 7.29212e-5          # [rad/s] mo_physical_constants.f90:93 earth_angular_velocity
+dtdz_standardatm_icon = -6.5e-3  # [K/m] mo_physical_constants.f90:163 dtdz_standardatm
+sigma_sb_icon = 5.6704e-8        # [W/(m^2*K^4)] mo_physical_constants.f90:44 stbo (sigma_sb differs)
 
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c) carries its OWN thermodynamic
@@ -443,6 +457,7 @@ M_ch4 = 0.01604246              # [kg/mol] methane (NIST, 16.04246 g/mol)
 # Avogadro's number (CODATA 2019 SI redefinition — exact value).
 N_A = 6.02214076e23             # [1/mol] particles per mole
 N_A_icon = 6.02214179e23        # [1/mol] ICON 2026.10 mo_physical_constants.f90:41 (avo)
+R_gas_icon = 8.314472           # [J/(mol*K)] ICON 2026.10 mo_physical_constants.f90:43 (argas)
 
 # Dobson unit: molecules per m2 in a 10 um layer at 273.15 K / 101325 Pa
 # (Loschmidt 2.6867811e25 m-3 x 1e-5 m, WMO); kg/m2 per DU of ozone is

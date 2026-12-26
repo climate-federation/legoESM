@@ -78,7 +78,7 @@ regressions vs the prior summary, and **exits non-zero** on any FAIL/ERROR/empty
 selection (so CI gates on it directly).
 
 **Conservation gates** (`legoesm.experiments.matrix.gates`) all wrap the single
-centralized drift convention in `legoesm.diagnostics.conservation_drift`
+centralized drift convention in `legoesm.core.conservation_drift`
 (`compute_relative_drift` + `apply_drift_tolerance`), with per-component
 tolerances in one `CONS_THRESH`:
 

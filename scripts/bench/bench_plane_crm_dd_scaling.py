@@ -349,7 +349,8 @@ def main(argv=None):
             grid, hc, tm, radiation_config=rad_cfg,
             microphysics_config=mp_cfg, dt=rargs.dt, T_sfc=rargs.T_sfc,
             p_sfc=rcp.P_SFC_RCEMIP, surface_flux=not rargs.no_surface_flux,
-            mixed_precision=(bargs.precision == "mixed"))
+            mixed_precision=(bargs.precision == "mixed"),
+            condensate_slots=cfg.condensate_slots)
         physics = {}
         for name, fn in (("non_rad", non_rad_fn), ("rad", rad_fn)):
             if fn is None:

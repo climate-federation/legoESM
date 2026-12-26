@@ -886,7 +886,9 @@ def _icon_moist_refusals(config) -> None:
     scheme capability (static config, never traced values):
 
     * convection / turbulence: they move water between layers without
-      reporting those fluxes (the winds would keep that water's momentum);
+      reporting those fluxes (the winds would keep that water's momentum).
+      ``icon_tmx`` alone is exempt (user decision 2026-12-22): it mixes water,
+      wind and energy together on the native state;
     * a microphysics scheme whose driver config does not report them
       (``conserving_sedimentation`` is the reporting switch; Kessler's is on).
 
@@ -904,7 +906,7 @@ def _icon_moist_refusals(config) -> None:
     if not moist:
         return
     bad = [f"{k}={getattr(config, k)!r}" for k in ("convection", "turbulence")
-           if getattr(config, k) != "none"]
+           if getattr(config, k) not in ("none", "icon_tmx")]
     if config.physics_update_steps != 1:
         # the cadence scales the water tendencies, not the sedimentation
         # fluxes (vote A: author, codex, GLM)
@@ -1182,8 +1184,11 @@ def create_atmosphere_dycore(
                     f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
                     f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
         from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
-            SpeedyPrimitiveEquationModel)
-        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
+            SpeedyDycoreConfig, SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(
+            grid=grid, sigma_coord=sigma, config=SpeedyDycoreConfig(
+                condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                    t.name for t in option_tracers(config) if t.name == "q_h")))
 
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")
@@ -1408,8 +1413,13 @@ def create_atmosphere_dycore(
         metrics = build_icon_metrics(icon_native_grid,
                                      ICONVerticalConfig(num_levels=int(nlev)),
                                      topography=icon_topography)
-        return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
-                               sigma, grid, T_init=float(config.T_init))
+        model = ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
+                                sigma, grid, T_init=float(config.T_init))
+        if config.turbulence == "icon_tmx":
+            from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+            from legoesm.driver.physics_pipeline import turbulence_config_for
+            model.tmx = materialize_sub_config(turbulence_config_for(config)).icon_tmx.kernel
+        return model
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
@@ -1647,6 +1657,13 @@ def create_atmosphere_dycore(
             hyperdiff_rho_coeff=0.0,
             hyperdiff_w_coeff=0.0,
             semi_implicit_acoustic=False,
+            # Full Klemp-Wilhelmson split (horizontal + vertical acoustics
+            # on the substep, explicit vertical): the vertical-only split
+            # (flag False) is unstable at every dt tested for modes with both
+            # horizontal and vertical structure (#82, nh_plane probe).
+            # Acoustic bound (explicit vertical, flat): combined substep
+            # Courant c_s*(dt/n_acoustic_substeps)*sqrt(dx^-2+dy^-2+dz^-2) < 1.
+            substep_horizontal_acoustic=True,
             use_coriolis=False,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2).

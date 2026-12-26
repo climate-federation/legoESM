@@ -3,7 +3,8 @@
 For each smoothing field of ``IconCloudiceConfig`` and each banked
 fixture: run the port with that field at its default width and every other
 field at 0 (hard), and with all fields at 0 (the oracle-bitwise hard form),
-both on the default XLA path, x64.  Gap per fixture column = max over the
+both x64 under ICON_EXACT_XLA_FLAGS (tests/atmosphere/conftest.py).
+Gap per fixture column = max over the
 OUT/INOUT arrays of max_k |soft - hard| / max(max |hard| over the whole
 fixture array, 1e-300) (vote D24).  ``all_default`` (all widths at their defaults): every field at its default.
 

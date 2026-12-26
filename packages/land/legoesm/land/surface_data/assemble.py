@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 
 from legoesm.grids.regridding import conservative_regrid_latlon
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_data.sources.clm5_surfdata import (
     read_clm5_cover_veg,
     CLM5SurfdataConfig,

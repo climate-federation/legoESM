@@ -351,7 +351,7 @@ def test_restart_refuses_nonfinite_checkpoint_skin(tmp_path):
     skin = np.asarray(d["ice_T_skin"]).copy()
     skin[0] = np.nan
     d["ice_T_skin"] = skin
-    bad = tmp_path / "checkpoint_day_0001.npz"
+    bad = good  # keep the writing run's adjacent provenance manifest
     np.savez(bad, **d)
 
     repo = Path(__file__).resolve().parents[2]

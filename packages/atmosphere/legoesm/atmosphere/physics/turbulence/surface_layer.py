@@ -333,7 +333,7 @@ def latent_enthalpy_correction(lhflx, evap):
     the surface charged the constant.
     """
     # moist-enthalpy reference L_v of the atmosphere
-    return lhflx - constants.L_v * evap   # latent-ok: deferred #2973
+    return lhflx - constants.L_v * evap   # latent-ok: reference energy definition
 
 
 # --- constant-coefficient bulk exchange (ExperimentConfig.C_H / C_E defaults) ---

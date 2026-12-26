@@ -61,8 +61,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from legoesm.atmosphere.physics.radiation import solar
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core import solar
+from legoesm.core.solar import (
     OrbitalParameters,
     _orbital_solar_longitude,  # white-box: the Berger series core (tests/ is
     #                            excluded from the private-import ratchet)

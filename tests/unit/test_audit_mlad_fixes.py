@@ -283,7 +283,7 @@ class TestDiagonalR:
 # Finding 8: normalization clamps variance before sqrt
 # ---------------------------------------------------------------------------
 
-from legoesm.ml.normalization import compute_normalization_stats
+from legoesm.core.normalization import compute_normalization_stats
 
 
 class TestNormalizationGrad:

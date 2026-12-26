@@ -103,7 +103,7 @@ def site_extra(site):
     p = ds.pressure.values.astype(float)
     good = fs.clean_flux(f, 0.10)  # cache min u* (rebuild.sbatch --min-ustar 0.10)
     rho = p / (C.R_d * f["t_flux"])
-    moist = np.where(np.isfinite(f["le"]), VIRTUAL_COEFF * f["t_flux"] * f["le"] / (rho * C.L_v), np.nan)  # latent-ok: deferred #2973
+    moist = np.where(np.isfinite(f["le"]), VIRTUAL_COEFF * f["t_flux"] * f["le"] / (rho * C.L_v), np.nan)  # latent-ok: diagnostic conversion
     z_t, z_u = ds.z_t.values.astype(float), ds.z_u.values.astype(float)
     theta = ds.temp.values.astype(float) + fs.potential_temperature_offset(z_t)  # table temp is absolute T [K]
     ztm = np.nanmedian(np.where(np.isfinite(theta), z_t, np.nan), axis=0)

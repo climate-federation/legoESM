@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (AMD_DENOM_FLOOR_WIDTH,
                                                         AMD_FLOOR_WIDTH)
 from legoesm.atmosphere.physics.turbulence.vreman import VREMAN_BBETA_GUARD_WIDTH
 from legoesm import constants
+from legoesm.core.conservation import CONDENSATE_SLOTS
 from legoesm.thermo import density_temperature, modified_moist_potential_temperature
 
 
@@ -172,7 +173,8 @@ class CompressibleEulerConfig(NamedTuple):
                                           # Only active when
                                           # semi_implicit_acoustic=True.
     substep_horizontal_acoustic: bool = False
-                                          # Plane SI dycore only. When True the
+                                          # Plane dycore only (SI or explicit
+                                          # vertical acoustics). When True the
                                           # horizontal pressure gradient AND the
                                           # mass-continuity divergence are moved
                                           # OUT of the slow tendency and INTO the
@@ -192,6 +194,16 @@ class CompressibleEulerConfig(NamedTuple):
                                           # theta_0/rho_0. Substepping the
                                           # horizontal acoustic terms lowers their
                                           # effective CFL to c_s*dt/(nsub*dx) << 1.
+                                          # The vertical-only split (False) is
+                                          # unstable at every dt tested for
+                                          # grid-scale modes with horizontal +
+                                          # vertical structure (the explicit
+                                          # 200 m warm bubble blows up at dt=0.5
+                                          # AND dt=0.1 s); use True (subject to
+                                          # the full split's own combined
+                                          # substep acoustic CFL,
+                                          # c_s*dt_s*sqrt(dx^-2+dy^-2+dz^-2) < 1
+                                          # for an explicit vertical leg).
                                           # Default False preserves the iter-183
                                           # coarse-grid contract bit-for-bit.
     # The following two knobs are consumed ONLY by the doubly-periodic
@@ -488,6 +500,10 @@ class CompressibleEulerConfig(NamedTuple):
                                           # rounding-safe combinations, and the
                                           # dry-mass fixer sums run in fp64.
     hail_slot: int | None = None         # plane CRM slot from option_tracers
+    # condensate-MASS tracer slots of the run's microphysics (its
+    # declaration, microphysics.config.condensate_mass_slots; P3 reuses
+    # slots 4/5 for rime mass/volume): the buoyancy loading reads these.
+    condensate_slots: tuple = CONDENSATE_SLOTS
 
 
 # ==============================================================================
@@ -505,7 +521,7 @@ class CompressibleEulerConfig(NamedTuple):
 #: (``water_vapour_slot`` / ``condensate_slots``) so a run carrying passive
 #: tracers names its layout explicitly (``water_vapour_slot=None``: no water).
 NH_VAPOUR_SLOT = 0
-NH_CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
+NH_CONDENSATE_SLOTS = CONDENSATE_SLOTS
 
 
 def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,

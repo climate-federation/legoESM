@@ -20,7 +20,7 @@ from legoesm.core.precision import cast_pytree
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
 from legoesm.ocean.dynamics.advection_mpas import (
     compute_upup_cells,

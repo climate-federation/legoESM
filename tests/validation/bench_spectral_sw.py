@@ -137,7 +137,7 @@ def plot_conservation(result, name, filename):
     # the baseline is exactly 0.  Migrated to the shared helper
     # for the iter-78/80 floor convention (1.0 floor returns
     # absolute drift in natural units when baseline is near zero).
-    from legoesm.diagnostics.conservation_drift import relative_drift_series
+    from legoesm.core.conservation_drift import relative_drift_series
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
 
     axes[0].plot(t, relative_drift_series(result["mass"]), "b-", lw=1.5)
@@ -247,7 +247,7 @@ def main():
     h_err_max = np.max(np.abs(h_final - h_init))
     h_err_rms = np.sqrt(np.mean((h_final - h_init)**2))
     # iter-93: same audit followup; migrate scalar drift to helper.
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     mass_drift = compute_relative_drift(res2["mass"])
     energy_drift = compute_relative_drift(res2["energy"])
 
