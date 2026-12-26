@@ -3,7 +3,7 @@
 Kept: volumetric values above 0 and up to MAX_SM (exact zeros are mostly dead sensors), on days when the soil at the same depth is
 above 0 C: the sensors see liquid water only, and a model's soil moisture may include ice.  A day without a soil temperature is
 left out.  SCAN: flags V (valid) and E (edited), first sensor at 2 inches.  USCRN: the columns SOIL_MOISTURE_5_DAILY and
-SOIL_TEMP_5_DAILY; its provider leaves out frozen soil already.  Days are the station's local days.
+SOIL_TEMP_5_DAILY; its provider leaves out most frozen soil already.  Days are the station's local days.
 Store: as swe_snotel.py, variable sm [m3 m-3]; cell_index = station number (SCAN) or WBAN number (USCRN).
 
 Run: soil_moisture_stations.py fetch (SCAN soil temperature, needs the network) | build | check
@@ -75,7 +75,7 @@ def scan() -> tuple[pd.DataFrame, pd.DataFrame]:
 def uscrn() -> tuple[pd.DataFrame, pd.DataFrame]:
     d = pd.concat([pd.read_csv(f, sep=r"\s+", header=None, usecols=list(USCRN)).rename(columns=USCRN) for f in sorted(glob.glob(f"{ROOT}/raw/uscrn/*/*.txt"))], ignore_index=True)
     d = d.dropna(subset=["station"]).astype({"station": int})  # two rows of 2000 have no number
-    s = d.groupby("station")[["latitude", "longitude"]].last()
+    s = d[["station", "latitude", "longitude"]].drop_duplicates().set_index("station")  # one that moved is there twice: values() refuses it
     d["date"] = pd.to_datetime(d.date.astype(str)).dt.strftime("%Y-%m-%d")
     return d[(d.soil_c > 0)].assign(station="USCRN:" + d.station.astype(str)), s.assign(number=s.index).rename(index="USCRN:{}".format)
 
@@ -84,6 +84,8 @@ def values() -> tuple[pd.DataFrame, pd.DataFrame]:
     """(day, station) soil moisture of unfrozen soil, and the stations in the same order."""
     d, s = (pd.concat(x) for x in zip(scan(), uscrn()))
     d = d[(d.sm > 0) & (d.sm <= MAX_SM)]
+    if s.index.has_duplicates:
+        raise ValueError(f"stations with several places: {s.index[s.index.duplicated()].tolist()}")
     x = d.assign(date=pd.to_datetime(d.date)).pivot(index="date", columns="station", values="sm").reindex(sw.DAYS)  # a day given twice is an error
     return x, s.loc[x.columns]
 
@@ -107,7 +109,7 @@ def check(store, n=10, seed=0) -> None:
     sm, warm = {}, set()
     for f in glob.glob(f"{ROOT}/raw/uscrn/*/*.txt"):
         for r in map(str.split, open(f)):
-            if (k := f"USCRN:{r[0]}") in pick:
+            if (k := "USCRN:" + r[0].lstrip("0")) in pick:  # 04222 is station 4222
                 sm[k, f"{r[1][:4]}-{r[1][4:6]}-{r[1][6:]}"] = float(r[18])
                 if float(r[23]) > 0:
                     warm.add((k, f"{r[1][:4]}-{r[1][4:6]}-{r[1][6:]}"))

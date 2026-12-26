@@ -24,8 +24,8 @@ WARM = [(A, 1, f"2000-01-0{i}", f, "V") for i, f in ((1, 33), (2, 32), (3, 40), 
 STEP = 97  # number of a USCRN station
 
 
-def crnd(date, moist, temp, number=STEP):
-    return " ".join(map(str, [number, date, 2.4, -99.95, 40.05, *[1.0] * 13, moist, *[-99.0] * 4, temp, *[-9999.0] * 4]))
+def crnd(date, moist, temp, number=f"{STEP:05d}", lon=-99.95):
+    return " ".join(map(str, [number, date, 2.4, lon, 40.05, *[1.0] * 13, moist, *[-99.0] * 4, temp, *[-9999.0] * 4]))
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def root(tmp_path, monkeypatch):
     x = pd.DataFrame(MOIST, columns=["station", "ordinal", "height_depth", "date", "value_pct", "qc_flag"]).assign(element="SMS")
     x[:5].to_csv(tmp_path / "raw/scan/scan_daily_000.csv", index=False), x[5:].to_csv(tmp_path / "raw/scan/scan_daily_001.csv", index=False)
     pd.DataFrame(WARM, columns=["station", "ordinal", "date", "value_degF", "qc_flag"]).to_csv(tmp_path / "raw/scan_soil_temperature/scan_soil_temperature_000.csv", index=False)
-    (tmp_path / "raw/scan/stations.json").write_text(json.dumps([{"stationTriplet": k, "stationId": k[0], "latitude": a, "longitude": b} for k, (a, b) in SCAN.items()]))
+    (tmp_path / "raw/scan/stations.json").write_text(json.dumps([{"stationTriplet": k, "stationId": k[0], "latitude": a, "longitude": b} for k, (a, b) in reversed(SCAN.items())]))
     (tmp_path / "raw/uscrn/2000/CRND0103-2000-NC_A.txt").write_text(crnd(20001115, -99.0, -9999.0, "NaN") + "\n")
     (tmp_path / "raw/uscrn/2010/CRND0103-2010-NE_B.txt").write_text("\n".join([crnd(20100101, 0.3, 0.1), crnd(20100102, 0.31, 0.0), crnd(20100103, 0.32, -9999.0), crnd(20100104, -99.0, 5.0)]) + "\n")
     xr.Dataset(coords={"lat": ("cell", 90 - 0.25 * (LAND // 1440)), "lon": ("cell", 0.25 * (LAND % 1440)), "cell_index": ("cell", LAND)}, attrs={"grid_shape": [721, 1440]}).to_zarr(
@@ -74,6 +74,12 @@ def test_numbers_must_differ(root):
         sm.main(["build", "--store", str(root / "w.zarr")])
 
 
+def test_a_station_that_moved_is_refused(root):
+    (root / "raw/uscrn/2000/CRND0103-2000-NE_B.txt").write_text(crnd(20000101, 0.3, 5.0, lon=-99.7) + "\n")
+    with pytest.raises(ValueError, match="several places"):
+        sm.values()
+
+
 def test_fetch(root, monkeypatch, capsys):
     asked = []
 
@@ -85,7 +91,7 @@ def test_fetch(root, monkeypatch, capsys):
     monkeypatch.setattr(sm.awdb, "BATCH", 2)
     out = root / "f"
     sm.fetch(out)
-    assert asked == [[A, B], [C]] and (out / "scan_soil_temperature_000.csv").read_text().splitlines() == ["station,ordinal,date,value_degF,qc_flag", f"{A},1,2000-01-01,41,V", f"{A},1,2000-01-02,,M"]
+    assert asked == [[C, B], [A]] and (out / "scan_soil_temperature_000.csv").read_text().splitlines() == ["station,ordinal,date,value_degF,qc_flag", f"{C},1,2000-01-01,41,V", f"{C},1,2000-01-02,,M"]
     m = json.loads((out / "manifest.json").read_text())
     assert m["source_unit"] == "degF" and len(m["files"]) == 2
     sm.fetch(out)
