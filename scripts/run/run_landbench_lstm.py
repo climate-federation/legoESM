@@ -216,7 +216,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
             if sum(e) < best:
                 best = sum(e)
                 eqx.tree_serialise_leaves(ckpt, net)
-                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "git_sha": bt._git_sha()}
+                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha()}
             running = []
     meta["history"] = history
     pathlib.Path(f"{ckpt}.json").write_text(json.dumps(meta))

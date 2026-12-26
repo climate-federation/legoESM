@@ -67,6 +67,8 @@ def test_a_day_sees_completed_days_and_its_own_half_hour(monkeypatch):
     d = np.abs(np.asarray(net(daily, now.at[1, 5].add(1), site)) - y).max(2) > 0
     assert np.argwhere(d).tolist() == [[1, 5]]
     assert (np.abs(np.asarray(net(daily, now, site + 1)) - y).max((1, 2)) > 0).all()
+    with pytest.raises(ValueError, match="days of history"):
+        net(daily[1:], now, site)
 
 
 def test_past_days(monkeypatch):
@@ -126,6 +128,10 @@ def test_static_inputs(world):
     early = ls.days_of("2000-01-01", "2002-12-31").year < 2002
     assert np.allclose(now[train][:, early, :, :7].mean((0, 1, 2)), 0, atol=1e-2) and np.allclose(daily[train][:, early].std((0, 1)), 1, atol=1e-2)
     assert now[0, 0, 24, 8] < -0.99 and now[0, 0, 12, 7] > 0.99  # noon and 06:00
+    table, igbp = pd.read_csv(world[0] / "sites.csv"), ["GRA", "ENF", "", "CSHs"] * 3
+    later = daily.copy()
+    later[5, ~early] += 9  # the weather of the test year is not part of a tower's mean weather
+    np.testing.assert_array_equal(ls.static(table, igbp, later, train), ls.static(table, igbp, daily, train))
 
 
 def test_it_learns_without_reading_held_out_values(world):
@@ -133,10 +139,14 @@ def test_it_learns_without_reading_held_out_values(world):
     metas = [ls.train(path / f"{k}.eqx", k, 1500, path / "towers.zarr", path / "met.zarr") for k in (0, 1)]
     for m in metas:
         assert np.abs(m["mean"] + m["std"]).max() < 1000  # no POISON in the scaling
-        assert m["new_towers"] < 0.05 and m["new_years"] < 0.05 and set(m["validation_towers"]).isdisjoint(HELD)
+        assert m["new_towers"] < 0.05 and m["new_years"] < 0.05 
+        assert sorted(m["validation_towers"] + m["fitted_towers"]) == SITES[:10]  # each training tower on one side, no held-out one
     assert metas[0]["validation_towers"] == metas[1]["validation_towers"]
-    ls.predict(path / "p.zarr", [path / "0.eqx", path / "1.eqx"], path / "towers.zarr", path / "met.zarr")
-    d = xr.open_zarr(path / "p.zarr")
+    for out, runs in (("0", [0]), ("1", [1]), ("p", [0, 1])):
+        ls.predict(path / f"{out}.zarr", [path / f"{k}.eqx" for k in runs], path / "towers.zarr", path / "met.zarr")
+    d, one, two = (xr.open_zarr(path / f"{k}.zarr") for k in ("p", "0", "1"))
+    np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
+    assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
     assert len(T) // 48 % 5 == 1  # so the last window overlaps four days of the one before
     test = T.year == 2002
