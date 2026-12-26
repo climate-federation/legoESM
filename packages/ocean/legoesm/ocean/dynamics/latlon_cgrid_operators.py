@@ -34,6 +34,7 @@ from legoesm.core.smooth import max_rel, min_rel, sqrt_c1, stable_div, step_rel
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.latlon import LatLonGrid  # noqa: F401 — kept for type compat
 from legoesm.grids.halo_latlon import (
+    refuse_split_latitude,
     get_meridionally_periodic, lat_faces_from_north, meridional_periodicity)
 from legoesm.grids.operators_latlon_cgrid import (
     pad_ns_zero,
@@ -3645,6 +3646,8 @@ def _om4_mom6_tendency(u, v, grid, *, C2, Cu2, C4, Cu4, Kh_sin_lat, Kh_sin_power
                        resolution_fn, bound_coef, dt, mask=None, u_mask=None, v_mask=None,
                        nu2_sponge_h=None, width):
     """OM4p5 lateral friction with MOM6's definitions (see om4p25_lateral_friction_tendency_cgrid)."""
+    if nu2_sponge_h is not None:
+        refuse_split_latitude("the sponge viscosity nu2_sponge_h")
     S_h = smagorinsky_viscosity_cgrid(u, v, grid, 1.0, mask=mask, u_mask=u_mask, v_mask=v_mask)  # area_h |D|
     D_T, D_S = strain_rate_cgrid(u, v, grid, mask=mask, u_mask=u_mask, v_mask=v_mask)
     S_q = smagorinsky_viscosity_q_cgrid(D_T, D_S, grid, 1.0, mask=mask)                          # area_q |D|
@@ -4763,6 +4766,7 @@ def nemo_hpg_sco_literal_cgrid(
     fold_north_geometry: bool = False,
 ) -> tuple[jnp.ndarray, ...]:
     """Run NEMO's SCO recurrence identically inside and outside outer JIT."""
+    refuse_split_latitude("pgf_scheme='nemo_sco'")
     fold = getattr(grid, "fold", None)
     north_fold_density = (
         fold is not None and bool(getattr(fold, "is_active", False)))
@@ -5754,6 +5758,8 @@ def pv_flux_al81_partial_cell(
       partial cells.  Mon. Wea. Rev. 126, 3248-3270.  (min-rule for
       vertex thickness.)
     """
+    if north_fold_grid is not None:
+        refuse_split_latitude("the EEN north-fold halo row")
     # --- 1. PV at vertices ----------------------------------------
     # ``q = (f + ζ)/h_vtx`` (ABSOLUTE vorticity, NEMO ``np_CRV`` EEN) when
     # ``f_vtx`` is given, else ``q = ζ/h_vtx`` (relative-only, ``np_RVO``).

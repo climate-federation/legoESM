@@ -174,6 +174,10 @@ class MicrophysicsOutput(NamedTuple):
     prec_h: jax.Array | None = None
     dqgl_dt: jax.Array | None = None
     dqhl_dt: jax.Array | None = None
+    # Optional: ice crystals removed by MG2's cap of the ice-number process
+    # tendency at the nuclei limit [1/(kg s), >= 0]; the explicit sink of the
+    # ice-number budget.  None unless MorrisonConfig.cirrus_number_cap is on.
+    ni_cap_sink: jax.Array | None = None
 
 
 def make_zero_hydrometeors(

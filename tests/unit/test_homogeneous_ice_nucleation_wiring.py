@@ -232,7 +232,8 @@ class TestMorrisonScalarOverlay:
                           ("morrison_k_au", "k_au"),
                           ("morrison_fall_a_i", "fall_a_i"),
                           ("morrison_ice_snow_d_auto", "ice_snow_d_auto"),
-                          ("morrison_hom_ice_nuc_N", "hom_ice_nuc_N")):
+                          ("morrison_hom_ice_nuc_N", "hom_ice_nuc_N"),
+                          ("morrison_ice_nuc_radius", "ice_nuc_radius")):
             assert getattr(e, exp) == getattr(m, leaf), (exp, leaf)
 
     @pytest.mark.parametrize("exp,leaf,val", [
@@ -244,6 +245,7 @@ class TestMorrisonScalarOverlay:
         ("morrison_fall_a_i", "fall_a_i", 2100.0),
         ("morrison_ice_snow_d_auto", "ice_snow_d_auto", 100.0e-6),
         ("morrison_hom_ice_nuc_N", "hom_ice_nuc_N", 1.0e5),
+        ("morrison_ice_nuc_radius", "ice_nuc_radius", 1.0e-6),
     ])
     def test_each_scalar_reaches_its_leaf(self, exp, leaf, val):
         if exp == "morrison_hom_ice_nuc_N":
@@ -357,7 +359,9 @@ class TestMorrisonScalarOverlay:
         from legoesm.driver.config import ExperimentConfig
         for field, bad in (("morrison_fall_a_i", 10.0),
                            ("morrison_ice_snow_d_auto", 5e-3),
-                           ("morrison_hom_ice_nuc_N", 1e9)):
+                           ("morrison_hom_ice_nuc_N", 1e9),
+                           ("morrison_ice_nuc_radius", 4e-7),
+                           ("morrison_ice_nuc_radius", 4e-5)):
             with pytest.raises(Exception, match=field):
                 kw = {field: bad}
                 if field == "morrison_hom_ice_nuc_N":
@@ -378,7 +382,8 @@ class TestMorrisonScalarOverlay:
                            ("k_au", "morrison_k_au"),
                            ("fall_a_i", "morrison_fall_a_i"),
                            ("ice_snow_d_auto", "morrison_ice_snow_d_auto"),
-                           ("hom_ice_nuc_N", "morrison_hom_ice_nuc_N")):
+                           ("hom_ice_nuc_N", "morrison_hom_ice_nuc_N"),
+                           ("ice_nuc_radius", "morrison_ice_nuc_radius")):
             assert M[f"atm.micro.MorrisonConfig.{leaf}"] == flat
 
     def test_tuning_catalog_agrees_with_the_leaf_default(self):
@@ -503,3 +508,18 @@ class TestRound3Findings:
         assert d["config_schema_version"] == 2
         got = experiment_config_from_dict(d)
         assert got.morrison_dep_coeff == 1e-3
+
+
+def test_ice_nuc_radius_cli_round_trip():
+    """--morrison-ice-nuc-radius (a deck key of the CAM6 faithful deck) reaches
+    MorrisonConfig.ice_nuc_radius; the default leaves the leaf at its default."""
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+    from legoesm.driver.physics_pipeline import registry_scheme_config
+    from scripts.run.run_amip import build_arg_parser, build_config_from_args
+
+    d = build_config_from_args(build_arg_parser().parse_args([]))
+    assert d.morrison_ice_nuc_radius == MorrisonConfig().ice_nuc_radius
+    cfg = build_config_from_args(build_arg_parser().parse_args(
+        ["--microphysics", "morrison", "--morrison-ice-nuc-radius", "1e-6"]))
+    assert cfg.morrison_ice_nuc_radius == 1e-6
+    assert registry_scheme_config(cfg).ice_nuc_radius == 1e-6

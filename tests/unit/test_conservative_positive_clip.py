@@ -523,6 +523,33 @@ class TestGlobalResidualRedistribution:
         np.testing.assert_allclose(t_out, t_in, rtol=1e-12)
         assert float(out["q_v"].min()) >= 0.0
 
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_non_finite_cell_does_not_delete_the_rest_of_the_field(self, bad):
+        """Budget: with a non-finite global total nothing is rescaled, so
+        every other column leaves exactly as the column borrow left it (its
+        column integrals conserved).  The old factor was 0 here: the whole
+        finite field was deleted (measured 2026-12-01)."""
+        from legoesm.core.conservation import (
+            conservative_positive_clip, conservative_positive_clip_global,
+        )
+        q, w = self._spiky(seed=3)
+        q = q.at[5, 2].set(bad)
+        col, _ = conservative_positive_clip(q, w)
+        out, _ = conservative_positive_clip_global(q, w)
+        keep = np.arange(q.shape[0]) != 5
+        assert float(np.asarray(col)[keep].sum()) > 0.0
+        np.testing.assert_array_equal(np.asarray(out)[keep],
+                                      np.asarray(col)[keep])
+        # the bad cell itself stays visible to the finite guard (-inf too)
+        assert not np.isfinite(float(out[5, 2]))
+        # and a finite field is returned exactly as before the change
+        q0, _ = self._spiky(seed=3)
+        ref = conservative_positive_clip_global(q0, w)[0]
+        resid = jnp.maximum(jnp.sum(conservative_positive_clip(q0, w)[0] * w)
+                            - jnp.sum(q0 * w), 0.0)
+        assert float(resid) > 0.0 and float(jnp.sum(ref * w)) == pytest.approx(
+            float(jnp.sum(q0 * w)), rel=1e-12)
+
     def test_identical_to_column_variant_when_no_negative_columns(self):
         from legoesm.core.conservation import (
             conservative_positive_clip, conservative_positive_clip_global,
@@ -720,6 +747,52 @@ class TestConservingFormAlways:
         assert bool((out["N_c"][0] == 0.0).all())
         created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
         np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
+
+    def test_per_step_saturation_adjustment_closes_energy_and_water(self):
+        """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
+        L_v, the energy the driver budgets) while the rain is still in it.  The
+        rain then leaves with its mass: the column loses exactly that water and,
+        p_s being lower, c_pd times its mean temperature per kg of rain."""
+        from types import SimpleNamespace
+
+        from legoesm import constants
+        from legoesm.core.conservation import WATER_MASS_SPECIES
+        from legoesm.driver.model_driver import ModelDriver
+        from legoesm.grids.vertical import create_sigma_coordinate
+
+        raw, T, p_s, _ = self._raw_columns()
+        sigma = create_sigma_coordinate(5)
+        raw = {k: jnp.abs(v) for k, v in raw.items()}
+        T, dt = jnp.full_like(T, 235.0), 300.0
+        out = {}
+        driver = SimpleNamespace(
+            sigma=sigma, state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True),
+            grid=None, _qv_smooth_coeff=0.0,
+            _water_mass_names=lambda: WATER_MASS_SPECIES,
+            _per_step_moist=lambda: raw,
+            _set_per_step_moist=lambda moist, ps: out.update(moist, p_s=ps),
+        )
+        physics = SimpleNamespace(**{f"d{k}_dt": jnp.zeros_like(v) for k, v in raw.items()})
+        T_out, rain = ModelDriver._per_step_moisture_update(
+            driver, physics, T, dt, sigma.dsigma, sat_adjust=True,
+            hyperdiffusion_3d=lambda q, grid, coeff: jnp.zeros_like(q))
+        assert float(jnp.min(rain)) > 0.0
+        q_left = out["q_v"] * (out["p_s"] / p_s)[:, None]      # per old layer mass
+        np.testing.assert_allclose(
+            constants.c_pd * T_out + constants.L_v * q_left,
+            constants.c_pd * T + constants.L_v * raw["q_v"], rtol=1e-13)
+        np.testing.assert_allclose(p_s - out["p_s"], rain * constants.g * dt, rtol=1e-10)
+
+        def energy(temp, q_v, ps):      # column total on its own layer mass [J/m2]
+            return jnp.sum((constants.c_pd * temp + constants.L_v * q_v)
+                           * sigma.dsigma, axis=-1) * ps / constants.g
+
+        with_rain = rain * dt * constants.c_pd * jnp.sum(T_out * sigma.dsigma, axis=-1)
+        before = energy(T, raw["q_v"], p_s)
+        assert float(jnp.min(with_rain / before)) > 1e-6      # a sink the check can see
+        np.testing.assert_allclose(
+            energy(T_out, out["q_v"], out["p_s"]) + with_rain, before, rtol=1e-13)
 
     @pytest.mark.parametrize("energy_consistent", [False, True])
     def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):

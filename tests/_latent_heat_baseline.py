@@ -35,7 +35,7 @@ LATENT_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 10,
     'packages/core/legoesm/core/bulk_flux.py': 1,
     'packages/coupler/legoesm/coupler/mpas_adapter.py': 1,
-    'packages/coupler/legoesm/driver/compiled_segments.py': 1,
+    'packages/coupler/legoesm/driver/compiled_segments.py': 0,
     'packages/coupler/legoesm/driver/model_driver.py': 0,
     'packages/coupler/legoesm/driver/physics_pipeline.py': 3,
     'packages/ice/legoesm/ice/config.py': 1,
@@ -92,13 +92,13 @@ DEFERRED_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 0,
     'packages/core/legoesm/core/conservation.py': 0,
     'packages/coupler/legoesm/driver/functional_rollout.py': 0,
-    'packages/coupler/legoesm/driver/model_driver.py': 1,
+    'packages/coupler/legoesm/driver/model_driver.py': 0,
     'packages/land/legoesm/land/carbon/climate_features.py': 0,
     'packages/land/legoesm/land/multilayer_land.py': 0,
     'packages/land/legoesm/land/slab_land.py': 0,
     'packages/land/legoesm/land/snow_budget.py': 0,
     'packages/land/legoesm/land/snow_column.py': 0,
-    'packages/tools/legoesm/forcing/jra55_do.py': 1,
+    'packages/tools/legoesm/forcing/jra55_do.py': 0,
     'scripts/plot/plot_les_positivity_water_budget.py': 0,
     'scripts/run/rce_checkpoint.py': 0,
     'scripts/plot/plot_rf02_inversion_flux_probe.py': 0,
@@ -213,6 +213,12 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/oracle/clubb_glue/build_inputs.py': {
         'CAM6 CLUBB oracle constant',
     },
+    'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': {
+        'ndrop_bam oracle constant',
+    },
+    'scripts/validate/oracle/cam_qneg4/make_fixture.py': {
+        'CAM6 qneg4 oracle constant',
+    },
     'scripts/validate/oracle/clubb_mf/make_fixture.py': {
         'clubb_mf oracle fixture constants',
     },
@@ -277,6 +283,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'reference energy definition',
     },
     'packages/core/legoesm/core/conservation.py': {
+        'reference energy definition',
+    },
+    'packages/coupler/legoesm/driver/compiled_segments.py': {
         'reference energy definition',
     },
     'packages/coupler/legoesm/driver/functional_rollout.py': {
@@ -372,6 +381,8 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/tools/legoesm/diagnostics/energy_budget.py': 2,
     'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
+    'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': 1,
+    'scripts/validate/oracle/cam_qneg4/make_fixture.py': 2,
     'scripts/validate/oracle/cam6_sequencing/make_fixture.py': 3,
     'scripts/validate/oracle/clubb_glue/build_inputs.py': 1,
     'scripts/validate/oracle/clubb_mf/make_fixture.py': 2,
@@ -396,8 +407,9 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
     'packages/core/legoesm/core/conservation.py': 6,
+    'packages/coupler/legoesm/driver/compiled_segments.py': 1,
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,
-    'packages/coupler/legoesm/driver/model_driver.py': 1,
+    'packages/coupler/legoesm/driver/model_driver.py': 2,
     'packages/land/legoesm/land/carbon/climate_features.py': 1,
     'packages/land/legoesm/land/multilayer_land.py': 3,
     'packages/land/legoesm/land/snow_column.py': 1,

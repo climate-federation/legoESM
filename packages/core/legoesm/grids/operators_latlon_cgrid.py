@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from legoesm import constants  # noqa: F401 (kept for parity with the source module)
 from legoesm.grids.latlon import LatLonGrid  # noqa: F401 — type compat
+from legoesm.grids.halo_latlon import refuse_split_latitude
 
 
 def pad_ns_zero(interior: jnp.ndarray) -> jnp.ndarray:
@@ -287,6 +288,7 @@ def north_neighbor_T(
     refuses non-local/no-fold grids: callers select it only for an executed
     north-fold branch and retain their historical wall/roll path otherwise.
     """
+    refuse_split_latitude("the T-point north neighbour")
     fold = getattr(grid, "fold", None)
     if rolled is not None:
         if not pivot_ghost:
