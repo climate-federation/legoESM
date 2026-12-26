@@ -2517,18 +2517,22 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
                                  held_state.runoff_surface),
         runoff_subsurface=jnp.where(bad, 0.0, held_state.runoff_subsurface))
 
-    # Inert-surface response for a reverted column.
+    # Inert-surface response for a reverted column.  Albedo and emissivity are those
+    # of the step: they follow from the start-of-step state, so the radiation used
+    # them already and the next step will have them again.
     T_prev = land_skin_temperature(state, config)
-    eps = jnp.full(ncol, config.emissivity_land)
+
+    def _of_step(x, fallback):
+        x = jnp.broadcast_to(jnp.asarray(x), (ncol,))
+        return jnp.where(jnp.isfinite(x), x, fallback)
+
+    albedo = _of_step(surface_out.albedo if albedo is None else albedo, config.albedo_land)
+    eps = _of_step(surface_out.emissivity, config.emissivity_land)
     # Grey-body upward LW of the exported (T_rad, emissivity) pair: the
     # emission PLUS the reflected (1 - eps) * La, so the radiation's LW
     # boundary eps*sigma*T_rad^4 + (1 - eps)*La reproduces this field
     # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
-    # The albedo this step absorbed with is the one of the start-of-step state,
-    # which the radiation used and which the next step will absorb with.
-    albedo = jnp.asarray(surface_out.albedo if albedo is None else albedo).reshape(-1)
-    albedo = jnp.where(jnp.isfinite(albedo), albedo, config.albedo_land)
     # Snowfall leaves as water at T_freeze.  The layered pack counts its cold
     # content; the bulk pack takes snow in at T_freeze.
     melt = constants.L_f                         # latent-ok: reference energy definition

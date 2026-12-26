@@ -206,6 +206,7 @@ def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
         new, _response(), forcing=f,
         **(dict(snow_T_layers=jnp.full((_NCOL, 2), 270.0)) if layered else {}))
     assert bool(mask[1]) and float(resp.albedo[1]) == 0.25
+    assert float(resp.emissivity[1]) == 0.97            # the step's, not the fallback
     assert float(resp.freshwater_flux[1]) == rain + snow
     assert float(resp.surface_mass_flux[1]) == 0.0
     assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
