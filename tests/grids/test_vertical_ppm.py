@@ -232,92 +232,92 @@ def test_T_path_step_zero_is_the_limit_of_small_steps():
 # column and field: (parabola sub-layer means, face values), relative to the
 # column maximum.  Re-measure when the smooth form or its default changes.
 # The largest are columns inside the blend of the steepening's switch, where CAM's
-# edge value jumps (rf02 col 14 theta: 0.14 K at the inversion).
+# edge value jumps (rf02 col 14 theta: 0.10 K at the inversion).
 GAPS_DEFAULT = [
-    (1.5903674766e-16, 6.0274927362e-14),  # c1 col 0 theta
-    (1.0204871699e-05, 2.2885833434e-05),  # c1 col 0 q_v
-    (5.6162657363e-07, 1.8330949426e-09),  # c1 col 0 q_c
-    (1.7113940773e-11, 3.6551873576e-11),  # c1 col 0 q_r
+    (3.2308315287e-13, 6.8580621509e-13),  # c1 col 0 theta
+    (1.6050244218e-12, 2.2729308393e-12),  # c1 col 0 q_v
+    (5.9371205481e-08, 3.9797346776e-08),  # c1 col 0 q_c
+    (1.0033657952e-08, 8.1748476758e-09),  # c1 col 0 q_r
     (7.9575754352e-17, 5.3634058433e-14),  # c1 col 1 theta
-    (1.3127648917e-07, 2.6812569803e-07),  # c1 col 1 q_v
-    (8.6389999258e-16, 9.9866839142e-14),  # c1 col 1 q_c
-    (1.7122792014e-15, 2.0642477039e-14),  # c1 col 1 q_r
+    (1.2634720192e-13, 2.7976566773e-13),  # c1 col 1 q_v
+    (5.3126805125e-08, 5.0219252924e-08),  # c1 col 1 q_c
+    (1.2808542975e-08, 1.3314136186e-08),  # c1 col 1 q_r
     (7.9281944449e-17, 2.4577402779e-14),  # c1 col 2 theta
-    (8.0008719044e-09, 1.7027718291e-08),  # c1 col 2 q_v
+    (2.3783918957e-13, 4.8665916687e-13),  # c1 col 2 q_v
     (1.9253320787e-14, 3.8720567361e-14),  # c1 col 2 q_c
-    (1.1519508754e-12, 8.8778212794e-13),  # c1 col 2 q_r
-    (8.9989420425e-07, 1.8389563433e-06),  # c1 col 3 theta
-    (5.8809628322e-09, 8.6533416758e-11),  # c1 col 3 q_v
-    (2.0057958147e-05, 1.0529475132e-06),  # c1 col 3 q_c
+    (1.0795498020e-08, 8.6979422999e-09),  # c1 col 2 q_r
+    (9.7318598600e-12, 2.3970493485e-12),  # c1 col 3 theta
+    (8.9280587947e-13, 2.0054533588e-12),  # c1 col 3 q_v
+    (2.8043766034e-07, 1.6354568728e-07),  # c1 col 3 q_c
     (8.1695631937e-16, 7.0024827375e-14),  # c1 col 3 q_r
-    (1.5757622133e-16, 1.8676721633e-13),  # c1 col 4 theta
-    (4.0763458559e-09, 3.6093212096e-11),  # c1 col 4 q_v
-    (8.4376324755e-16, 1.8791812899e-13),  # c1 col 4 q_c
-    (1.3142322303e-14, 4.0699731704e-14),  # c1 col 4 q_r
+    (1.1195790525e-13, 2.3557645088e-13),  # c1 col 4 theta
+    (1.6887997212e-12, 3.9664912927e-12),  # c1 col 4 q_v
+    (5.0437520078e-08, 3.3451296674e-08),  # c1 col 4 q_c
+    (1.7382413756e-08, 1.2114059432e-08),  # c1 col 4 q_r
     (1.5963453445e-16, 1.0376244740e-14),  # c1 col 5 theta
-    (1.1960493141e-05, 2.6294185177e-05),  # c1 col 5 q_v
-    (9.0672207257e-11, 1.8699407901e-10),  # c1 col 5 q_c
+    (4.3069994194e-13, 9.0493840281e-13),  # c1 col 5 q_v
+    (1.9995795028e-07, 3.6260515565e-07),  # c1 col 5 q_c
     (1.3799538572e-15, 3.4038861810e-14),  # c1 col 5 q_r
-    (2.9168899823e-14, 5.3938685679e-14),  # c1 col 6 theta
-    (1.8291747676e-05, 3.6870337090e-05),  # c1 col 6 q_v
+    (4.5802306421e-13, 9.9106885582e-13),  # c1 col 6 theta
+    (4.4146878640e-13, 3.8318386321e-13),  # c1 col 6 q_v
     (3.5786576196e-16, 9.3850296074e-14),  # c1 col 6 q_c
-    (5.1061311598e-13, 7.8886143051e-13),  # c1 col 6 q_r
+    (3.9313882329e-09, 3.5416454834e-09),  # c1 col 6 q_r
     (7.9311293740e-17, 1.7583313822e-13),  # c1 col 7 theta
-    (2.0524517227e-05, 4.5182603777e-13),  # c1 col 7 q_v
+    (2.8993981151e-08, 6.1759430688e-08),  # c1 col 7 q_v
     (1.4154510052e-15, 3.1611739117e-14),  # c1 col 7 q_c
     (1.4588308088e-16, 2.3885923110e-14),  # c1 col 7 q_r
     (1.5893416034e-16, 1.9151566321e-14),  # c1 col 8 theta
-    (3.7305783824e-05, 6.5463978737e-05),  # c1 col 8 q_v
+    (2.6572322392e-12, 5.7028848810e-12),  # c1 col 8 q_v
     (1.1869828739e-15, 3.2932180402e-13),  # c1 col 8 q_c
-    (2.1504877592e-15, 5.0894876968e-14),  # c1 col 8 q_r
-    (3.2924025525e-09, 7.3373988572e-09),  # c1 col 9 theta
-    (2.1326164282e-05, 1.9434843267e-06),  # c1 col 9 q_v
-    (1.1221710401e-09, 2.2875571964e-09),  # c1 col 9 q_c
-    (9.4515178592e-16, 1.3238426015e-13),  # c1 col 9 q_r
-    (1.5746335433e-16, 1.1258629834e-13),  # c1 col 10 theta
-    (3.5701158420e-07, 2.9979833598e-08),  # c1 col 10 q_v
+    (9.7103023266e-10, 1.3907434421e-09),  # c1 col 8 q_r
+    (5.9109626545e-13, 1.2569365843e-12),  # c1 col 9 theta
+    (1.9313581182e-12, 4.0109654737e-12),  # c1 col 9 q_v
+    (1.5533738326e-07, 2.4439596544e-07),  # c1 col 9 q_c
+    (7.7513502529e-09, 1.5085086863e-08),  # c1 col 9 q_r
+    (1.1923058268e-10, 2.4738205487e-10),  # c1 col 10 theta
+    (1.2698110127e-08, 2.5331921732e-08),  # c1 col 10 q_v
     (1.5512203019e-15, 4.4125166586e-13),  # c1 col 10 q_c
     (2.3647979766e-15, 3.4289570661e-14),  # c1 col 10 q_r
     (1.5723563313e-16, 1.0660575926e-13),  # c1 col 11 theta
-    (6.7285734837e-06, 6.7518910048e-07),  # c1 col 11 q_v
+    (2.1077057740e-12, 4.3363389648e-12),  # c1 col 11 q_v
     (2.3358071437e-15, 6.4113878841e-14),  # c1 col 11 q_c
     (2.0535206216e-15, 6.6611075163e-14),  # c1 col 11 q_r
-    (3.7585415911e-05, 8.8802690733e-05),  # rf02 col 12 theta
-    (2.1040502363e-08, 1.4399445843e-09),  # rf02 col 12 q_v
+    (2.0370033780e-10, 2.9945183305e-12),  # rf02 col 12 theta
+    (5.4090768603e-14, 1.1895498781e-13),  # rf02 col 12 q_v
     (2.5205761258e-16, 3.0080462452e-13),  # rf02 col 12 q_c
-    (2.8721718649e-05, 3.2343707883e-05),  # rf02 col 13 theta
+    (1.6356493593e-12, 3.7182451009e-12),  # rf02 col 13 theta
     (7.1317105607e-16, 3.3340746871e-14),  # rf02 col 13 q_v
     (2.2073077968e-16, 3.3349024951e-13),  # rf02 col 13 q_c
-    (2.1670753753e-04, 4.5336379637e-04),  # rf02 col 14 theta
-    (7.1110814036e-16, 3.6088738123e-14),  # rf02 col 14 q_v
-    (1.2026780736e-10, 3.4685012896e-12),  # rf02 col 14 q_c
-    (5.4072038090e-05, 3.4325445940e-05),  # rf02 col 15 theta
-    (2.0089756363e-05, 3.0206680539e-13),  # rf02 col 15 q_v
-    (2.2716500573e-09, 2.5875101053e-11),  # rf02 col 15 q_c
-    (5.3434040464e-05, 3.7021882001e-05),  # rf02 col 16 theta
-    (7.9453842329e-14, 4.0711305052e-13),  # rf02 col 16 q_v
-    (1.5309172323e-10, 1.3732173479e-12),  # rf02 col 16 q_c
-    (5.3510173431e-05, 9.9262399758e-05),  # rf02 col 17 theta
-    (7.8884188234e-16, 7.7657100861e-14),  # rf02 col 17 q_v
-    (2.1229977681e-08, 2.2205991615e-13),  # rf02 col 17 q_c
-    (5.3524454088e-05, 9.9767113486e-05),  # rf02 col 18 theta
-    (5.9662488844e-15, 1.0791891364e-13),  # rf02 col 18 q_v
-    (2.1674165812e-11, 2.1131182339e-13),  # rf02 col 18 q_c
-    (5.3175452270e-05, 9.3215338845e-05),  # rf02 col 19 theta
-    (2.6731509824e-12, 1.5062979665e-13),  # rf02 col 19 q_v
+    (1.5305937206e-04, 3.2020841751e-04),  # rf02 col 14 theta
+    (2.4497675435e-13, 4.3590929004e-13),  # rf02 col 14 q_v
+    (4.3282548019e-14, 2.2507962841e-13),  # rf02 col 14 q_c
+    (1.4073306303e-10, 2.9661892252e-10),  # rf02 col 15 theta
+    (1.6463524130e-13, 3.0224345265e-13),  # rf02 col 15 q_v
+    (4.5630463607e-14, 6.8984468279e-13),  # rf02 col 15 q_c
+    (1.6531779969e-08, 2.9749505151e-13),  # rf02 col 16 theta
+    (5.5380382800e-13, 1.2266126367e-12),  # rf02 col 16 q_v
+    (4.3552507975e-15, 1.3728139092e-12),  # rf02 col 16 q_c
+    (2.9708768544e-08, 6.1554464197e-08),  # rf02 col 17 theta
+    (5.5534468517e-13, 7.7832399057e-14),  # rf02 col 17 q_v
+    (2.6866117557e-15, 2.2272636248e-13),  # rf02 col 17 q_c
+    (2.0476452659e-08, 4.4955887666e-08),  # rf02 col 18 theta
+    (5.5705462010e-13, 1.1059495175e-13),  # rf02 col 18 q_v
+    (2.4353145877e-15, 2.1131176786e-13),  # rf02 col 18 q_c
+    (1.0010431400e-07, 2.1676178682e-07),  # rf02 col 19 theta
+    (5.5826288537e-13, 1.2133089345e-12),  # rf02 col 19 q_v
     (1.2855311955e-16, 1.9450086988e-13),  # rf02 col 19 q_c
-    (4.7355604533e-05, 8.7105117875e-05),  # rf02 col 20 theta
-    (4.3214350049e-07, 9.6642761636e-07),  # rf02 col 20 q_v
-    (3.4164033362e-08, 8.8627413502e-11),  # rf02 col 20 q_c
-    (2.9429157831e-05, 3.2543586025e-05),  # rf02 col 21 theta
-    (1.9840026161e-05, 4.1825320360e-05),  # rf02 col 21 q_v
-    (7.7062819414e-05, 6.5701372769e-06),  # rf02 col 21 q_c
-    (2.4452555006e-05, 2.6749852790e-05),  # rf02 col 22 theta
-    (3.0252788494e-06, 6.2103064059e-14),  # rf02 col 22 q_v
-    (2.4257194605e-06, 1.2284476400e-07),  # rf02 col 22 q_c
-    (2.7894619988e-05, 5.7369887517e-05),  # rf02 col 23 theta
-    (2.8000738344e-08, 6.1713655847e-08),  # rf02 col 23 q_v
-    (1.7064855229e-05, 3.7610928808e-05),  # rf02 col 23 q_c
+    (6.8688788013e-08, 9.9014989872e-12),  # rf02 col 20 theta
+    (5.5600600643e-13, 1.9983535974e-13),  # rf02 col 20 q_v
+    (4.3556491852e-15, 4.3787085044e-13),  # rf02 col 20 q_c
+    (4.0101557878e-10, 8.3250299871e-10),  # rf02 col 21 theta
+    (5.5913337067e-13, 8.6992070107e-13),  # rf02 col 21 q_v
+    (2.2942883191e-13, 7.2994122380e-13),  # rf02 col 21 q_c
+    (5.5035051222e-10, 1.1455917178e-09),  # rf02 col 22 theta
+    (5.5946141376e-13, 1.0326191425e-12),  # rf02 col 22 q_v
+    (1.7771848880e-09, 3.0575366284e-09),  # rf02 col 22 q_c
+    (6.3928845699e-10, 1.4220171229e-09),  # rf02 col 23 theta
+    (2.4007063938e-13, 4.4290200998e-13),  # rf02 col 23 q_v
+    (4.9207841313e-08, 8.5771818367e-08),  # rf02 col 23 q_c
 ]
 
 
@@ -334,17 +334,15 @@ def test_smooth_default_gap_is_the_recorded_one():
 def test_gradient_through_the_smooth_limiter():
     """RULE 5: finite second-order gradients at the default sharpness (check
     against finite differences), and the smooth switch is on the gradient
-    path: the derivative differs from the hard limit's on an RF02 column
-    whose mixed layer puts limiter comparisons inside the transition."""
-    c = next(x for x in CASES if x["group"] == "rf02" and x["name"] == "q_v")
-    dp = jnp.asarray(np.diff(c["edges"]))
-    F = jnp.asarray(c["F"])
+    path: the derivative differs from the hard limit's on the RF02 column
+    whose inversion lies inside the blend of the steepening's switch."""
+    c = next(x for x in CASES if x["col"] == 14 and x["name"] == "theta")
+    dp, F, q = (jnp.asarray(x) for x in (np.diff(c["edges"]), c["F"], c["q"]))
 
     def tend(q, s):
-        return jnp.sum(ppm_flux_tendency(q, F, dp, c["dt"], kord=7, iv=0, sharpness=s) ** 2)
+        return 1e6 * jnp.sum(ppm_flux_tendency(q, F, dp, c["dt"], kord=4, iv=1, sharpness=s) ** 2)
 
-    q = jnp.asarray(c["q"])
-    check_grads(lambda x: tend(x, DEFAULT_SHARPNESS), (q,), order=2, eps=1e-9)
+    check_grads(lambda x: tend(x, DEFAULT_SHARPNESS), (q,), order=2, eps=1e-6, rtol=1e-4)
     g_s = jax.grad(tend)(q, DEFAULT_SHARPNESS)
     g_h = jax.grad(tend)(q, HARD)
     assert bool(jnp.all(jnp.isfinite(g_s))) and float(jnp.max(jnp.abs(g_s))) > 0
@@ -374,8 +372,58 @@ def test_gradient_where_two_neighbours_are_equal(iv, kord):
         return 1e7 * ppm_flux_tendency(q + 1e-3 * x, F, dp, 0.0, kord=kord, iv=iv,
                                        sharpness=DEFAULT_SHARPNESS)
 
-    check_grads(f, (jnp.zeros(8),), order=1, modes=("fwd", "rev"), eps=1e-7, rtol=1e-4,
+    check_grads(f, (jnp.zeros(8),), order=1, modes=("fwd", "rev"), eps=1e-8, rtol=1e-4,
                 atol=1e-6)
+
+
+@pytest.mark.parametrize("sharpness", [1.7, 30.0])
+@pytest.mark.parametrize("iv,kord,draw", [
+    (1, 4, lambda r: 280.0 + r.integers(0, 4, (2000, 12))),
+    (1, 4, lambda r: 1.0 * r.integers(-2, 3, (2000, 12))),
+    (0, 7, lambda r: 1.0 * r.integers(0, 5, (2000, 12))),
+    (-1, 4, lambda r: 1.0 * r.integers(-3, 4, (2000, 12)))])
+def test_derivative_has_no_jump(iv, kord, draw, sharpness):
+    """Columns of small integers put many of the limiter's comparisons exactly on
+    their switch.  The derivative along a random direction is the same on both sides
+    of the tie, also for a sharpness low enough to blend everywhere."""
+    r = np.random.default_rng(3)
+    q, v = jnp.asarray(draw(r)), jnp.asarray(r.normal(size=(2000, 12)))
+    dp = jnp.asarray(np.where(r.random((2000, 1)) < 0.5, 1.0, r.integers(1, 4, (2000, 12))))
+    q = q.at[jnp.abs(q).max(1) == 0.0, 0].set(1.0)
+
+    @jax.jit
+    @jax.vmap
+    def slopes(q, v, dp):
+        f = lambda x: jnp.stack([y[0] for y in ppm2m_profile(  # noqa: E731
+            (q + x * v)[None], dp, iv=iv, kord=kord, sharpness=sharpness)])
+        return jnp.stack([jax.jvp(f, (x,), (1.0,))[1] for x in (-1e-11, 0.0, 1e-11)])
+
+    d = np.asarray(slopes(q, v, dp))
+    assert np.isfinite(d).all()
+    size = np.maximum(np.abs(d).max((1, 2, 3)), 1.0)
+    assert (np.abs(d[:, 2] - d[:, 0]).max((1, 2)) / size).max() < 1e-3
+
+
+def test_derivative_has_no_jump_at_the_default():
+    """The steepening's switch on its tie: a linear profile that doubles its slope."""
+    q, dp = jnp.asarray([1.0, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20]), jnp.ones(12)
+    d = [jax.jvp(lambda x: ppm2m_profile(q.at[5].add(x)[None], dp, iv=1, kord=4,
+                                         sharpness=DEFAULT_SHARPNESS)[0][0], (x,), (1.0,))[1]
+         for x in (-1e-12, 1e-12)]
+    np.testing.assert_allclose(d[0], d[1], rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("dtype, size", [(jnp.float64, 2.0 ** -250), (jnp.float32, 2.0 ** -30)])
+def test_hard_limit_does_not_depend_on_the_size_of_the_field(dtype, size):
+    """CAM's limiter compares, adds and divides by layer thicknesses only: the same
+    column at 1e-76 (float32 1e-9) of its size gives the same parabolas bit for bit."""
+    for c in CASES:
+        iv, kord = _kind(c["name"])
+        q, dp = jnp.asarray(c["q"], dtype), jnp.asarray(np.diff(c["edges"]), dtype)
+        prof = lambda x: np.stack([np.asarray(y[0]) for y in ppm2m_profile(  # noqa: E731
+            x[None], dp, iv=iv, kord=kord, sharpness=HARD)])  # noqa: B023
+        q = jnp.where(jnp.abs(q) > 1e-12 * jnp.abs(q).max(), q, 0.0)      # no subnormals
+        np.testing.assert_array_equal(prof(q * dtype(size)) / size, prof(q))
 
 
 @pytest.mark.parametrize("dtype, decades", [(jnp.float64, 300.0), (jnp.float32, 37.0)])
@@ -403,16 +451,17 @@ def test_gradient_is_finite_for_vanishing_tracers(iv, kord, dtype, decades):
 @pytest.mark.parametrize("dtype, largest", [(jnp.float64, 1e-70), (jnp.float32, 1e-5)])
 @pytest.mark.parametrize("iv,kord", [(1, 4), (0, 7)])
 def test_limiter_has_no_jump_in_the_size_of_the_field(iv, kord, dtype, largest):
-    """The same profile, ever smaller (steps of 1 %): its scaled parabolas change
-    smoothly even where the amounts are too small for the relative comparisons."""
+    """The same profile, ever smaller (steps of 1 %): its scaled parabolas stay the
+    same, and change smoothly to the blended form below 1e-77 (float32 3e-10)."""
     size = largest * 0.99 ** np.arange(7000)
     shape = np.array([1.0, 2.0, 3.0, 4.0, 3.5, 6.0, 5.0, 7.0])
     prof = jax.vmap(lambda q: jnp.stack([x[0] for x in ppm2m_profile(
         q[None], jnp.ones(8, dtype), iv=iv, kord=kord, sharpness=DEFAULT_SHARPNESS)]))
     p = np.asarray(prof(jnp.asarray(size[:, None] * shape, dtype))) / size[:, None, None]
     assert np.abs(np.diff(p, axis=0)).max() < 0.1, np.abs(np.diff(p, axis=0)).max()
+    # float32 rounding is 1 % of the blending width of the ties in this profile
     np.testing.assert_allclose(p[0], np.asarray(prof(jnp.asarray(shape[None], dtype)))[0],
-                               rtol=1e-3, atol=1e-3)
+                               rtol=0, atol=1e-2 if dtype == jnp.float32 else 1e-9)
 
 
 @pytest.mark.parametrize("iv,kord", [(1, 4), (0, 7), (-1, 4)])
@@ -845,23 +894,23 @@ def _wind_centred(q, F, dp):
 # Measured at the default sharpness 1e4, per case: (parabola gap relative to the
 # column maximum, distance to CAM-FV after one day as a share of its change).
 WIND_GAPS_DEFAULT = [
-    (1.5100830032e-11, 2.4344620113e-03),  # column 0 U, 32 levels
-    (2.9175786745e-08, 5.2163894114e-03),  # column 0 V, 32 levels
-    (2.7625996332e-05, 9.1898958007e-03),  # column 16 U, 32 levels
-    (1.0829846016e-07, 5.0062571536e-03),  # column 16 V, 32 levels
-    (8.8639949311e-08, 3.1819930592e-03),  # column 32 U, 32 levels
-    (1.7162967259e-09, 5.9937093423e-03),  # column 32 V, 32 levels
-    (9.6582287197e-15, 1.7075902084e-03),  # column 48 U, 32 levels
-    (2.2082581890e-11, 1.9892174321e-03),  # column 48 V, 32 levels
-    (3.1171649170e-14, 2.9020085626e-03),  # column 64 U, 32 levels
-    (9.5214035279e-08, 6.3985874244e-03),  # column 64 V, 32 levels
-    (5.4627056375e-09, 3.6482897040e-03),  # column 80 U, 32 levels
-    (2.1341981390e-16, 2.0273783271e-03),  # column 80 V, 32 levels
-    (1.0242303850e-15, 7.5978734364e-03),  # column 96 U, 32 levels
-    (2.7523236709e-06, 1.7874031444e-02),  # column 96 V, 32 levels
-    (1.6402220988e-16, 1.7399346616e-02),  # column 112 U, 32 levels
-    (5.1138704046e-05, 2.1690538037e-02),  # column 112 V, 32 levels
-    (5.3507459342e-08, 2.3917034247e-03),  # column 0 U, 40 levels
+    (2.1175091586e-11, 2.4351133022e-03),  # column 0 U, 32 levels
+    (3.3150124281e-10, 5.2770214884e-03),  # column 0 V, 32 levels
+    (1.7729506618e-12, 9.1930188125e-03),  # column 16 U, 32 levels
+    (1.8999159880e-10, 5.0080783402e-03),  # column 16 V, 32 levels
+    (8.7479224602e-11, 3.1869580407e-03),  # column 32 U, 32 levels
+    (3.1114625208e-10, 5.9910333799e-03),  # column 32 V, 32 levels
+    (1.0539059179e-11, 1.6856671807e-03),  # column 48 U, 32 levels
+    (7.0079003201e-10, 1.9869078120e-03),  # column 48 V, 32 levels
+    (9.9685910733e-11, 2.9017891257e-03),  # column 64 U, 32 levels
+    (3.2324553084e-10, 6.3984621517e-03),  # column 64 V, 32 levels
+    (2.0933833263e-10, 3.6647865356e-03),  # column 80 U, 32 levels
+    (2.2094824229e-10, 2.0285753530e-03),  # column 80 V, 32 levels
+    (2.0310716142e-11, 7.5965790797e-03),  # column 96 U, 32 levels
+    (3.2359769003e-11, 1.7918156200e-02),  # column 96 V, 32 levels
+    (3.0033655791e-11, 1.7397491545e-02),  # column 112 U, 32 levels
+    (2.1617505754e-10, 2.1726131103e-02),  # column 112 V, 32 levels
+    (2.1175091586e-11, 2.3910896872e-03),  # column 0 U, 40 levels
 ]
 
 

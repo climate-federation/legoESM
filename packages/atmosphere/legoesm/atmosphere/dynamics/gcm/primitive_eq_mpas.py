@@ -281,7 +281,7 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     nu_vert4_tracer: float | None = None
     # Sharpness of the PPM limiter's branch decisions under
     # vert_advection_scheme='ppm' (RULE 5): inf = CAM-FV's ppm2m exactly, a
-    # finite value blends branches within about 4/sharpness relative.
+    # finite value blends branches within about 4/sharpness of 1 % of the field (of 1 m/s).
     vert_ppm_limiter_sharpness: float = 1.0e4
     # Terrain and variable-mesh options (ENSO fork port; shared PE core only,
     # the legacy vertical form refuses them).  Horizontal tracer transport:

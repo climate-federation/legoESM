@@ -3383,7 +3383,9 @@ def _face_minus_cell_tendency(field, mass_flux, q_face, dp):
 
 
 PPM_KORDS = (4, 7)
-_PPM_WIND_SCALE = 1.0      # m/s: comparisons of winds with zero blend within 4/sharpness of it
+# Size the smooth limiter judges a difference by (blend width 4 / sharpness of it)
+_PPM_SCALAR_REF = 0.01     # of the column's root mean square
+_PPM_WIND_REF = 1.0        # m/s
 
 
 def _ppm_shift(x, n):
@@ -3412,46 +3414,46 @@ class _PPMSwitch:
     bulk's branches and its transport is linear in the twin (proposal
     section 3).  ``sharpness = inf`` gives Fortran's comparisons exactly,
     strict or not as in the source.  A finite sharpness replaces each
-    comparison ``lhs < rhs`` by the weight ``sigmoid(sharpness * z)`` with
-    ``z = (rhs - lhs) / (|lhs| + |rhs| + scale)``, a relative difference in
-    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and the branches are
-    blended with that weight.  A comparison against zero has z = +-1 unless
-    ``scale`` names the size it is judged by (the layer mean for a tracer's
-    edge, 1 m/s for a wind); then it blends within about
-    ``4 scale / sharpness`` of zero.  The relative form keeps the limiter
-    positively homogeneous (scaling the field scales its transport), so a
-    tracer with a uniform ratio to its bulk keeps that ratio under its own
-    limiter too.
+    decision ``d > 0`` (``lhs < rhs``: ``d = rhs - lhs``) by the weight
+    ``sigmoid(sharpness x / sqrt(1 + x^2))``, ``x = d / ref`` (``legoesm.core.
+    smooth.sigmoid_switch``), and blends the branches with it.  ``ref`` is the
+    size a difference is judged by.  It is the same for every decision in a
+    column, also those against zero, so each blends within ``4 ref / sharpness``
+    and the profile has a continuous derivative for every input.
     """
 
-    def __init__(self, sharpness):
+    def __init__(self, sharpness, ref):
         self.hard = sharpness == math.inf
         self.sharpness = sharpness
+        self.ref = ref
 
-    @staticmethod
-    def ratio(x, den):
-        """``x / den`` for ``den >= 0``, falling smoothly to 0 (with its first
-        derivative) where ``den`` is below 1e-77, in float32 3e-10: tracers reach
-        1e-140 in real states, and two derivatives must stay finite there."""
-        least = float(jnp.finfo(den.dtype).tiny) ** 0.25
-        return x / (den + least) * (den / (den + least))
-
-    def positive(self, z):
-        """The decision ``z > 0`` for a ratio ``z``."""
+    def quotient(self, x, den):
+        """``x / den`` for ``den >= 0``, 0 at ``den = 0``; the smooth form keeps
+        ``den`` above ``ref / sharpness``."""
         if self.hard:
-            return z > 0
-        from legoesm.core.smooth import sigmoid_switch
-        return sigmoid_switch(z, self.sharpness)
+            return jnp.where(den > 0, x / jnp.where(den > 0, den, 1.0), 0.0)
+        least = self.ref / self.sharpness
+        return x / (den + least * (least / (den + least)))
 
-    def lt(self, lhs, rhs, strict=True, scale=0.0):
+    def positive(self, d):
+        """The decision ``d > 0``."""
+        if self.hard:
+            return d > 0
+        from legoesm.core.smooth import sigmoid_switch
+        x = d / self.ref
+        return sigmoid_switch(x / jnp.sqrt(1.0 + x * x), self.sharpness)
+
+    def lt(self, lhs, rhs, strict=True):
         if self.hard:
             return lhs < rhs if strict else lhs <= rhs
-        return self.positive(self.ratio(rhs - lhs, jnp.abs(lhs) + jnp.abs(rhs) + scale))
+        return self.positive(rhs - lhs)
 
     def opposite(self, x, y):
-        """``x y < 0``, blended where one is small against the other."""
-        big = jnp.maximum(jnp.abs(x), jnp.abs(y))
-        return self.positive(-self.ratio(x, big) * self.ratio(y, big))
+        """The decision ``x y < 0``."""
+        if self.hard:
+            return jnp.sign(x) * jnp.sign(y) < 0
+        x, y = self.positive(x), self.positive(y)
+        return x + y - 2.0 * x * y
 
     @staticmethod
     def both(w1, w2):
@@ -3465,11 +3467,11 @@ class _PPMSwitch:
         return b + w * (a - b)
 
     # value operations on stacked arrays (bulk at index 0)
-    def max2(self, x, y, scale=0.0):
-        return self.pick(self.lt(y[0], x[0], strict=False, scale=scale), x, y)
+    def max2(self, x, y):
+        return self.pick(self.lt(y[0], x[0], strict=False), x, y)
 
-    def min2(self, x, y, scale=0.0):
-        return self.pick(self.lt(x[0], y[0], strict=False, scale=scale), x, y)
+    def min2(self, x, y):
+        return self.pick(self.lt(x[0], y[0], strict=False), x, y)
 
     def abs(self, x):
         return self.pick(self.lt(jnp.zeros_like(x[0]), x[0], strict=False), x, -x)
@@ -3486,13 +3488,10 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
     monotonicity constraint; 2: positive definite constraint.  ``flat`` (lmt 0):
     the decision ``dm == 0``."""
     if lmt == 0:
-        # a6 da1 < -da1^2 and a6 da1 > da1^2, over the larger of the two squared
-        # (tracers' squares underflow)
+        # without products, which underflow for vanishing tracers
         da1 = ar[0] - al[0]
-        big = jnp.maximum(jnp.abs(a6[0]), jnp.abs(da1))
-        r6, r1 = sw.ratio(a6[0], big), sw.ratio(da1, big)
-        lo = sw.positive(-0.5 * (r6 + r1) * r1)
-        hi = sw.positive(0.5 * (r6 - r1) * r1)
+        lo = sw.opposite(a6[0] + da1, da1)      # a6 da1 < -da1^2
+        hi = sw.opposite(da1 - a6[0], da1)      # a6 da1 >  da1^2
         a6_lo = 3.0 * (al - a)
         a6_hi = 3.0 * (ar - a)
         al_n = sw.pick(lo, al, sw.pick(hi, ar - a6_hi, al))
@@ -3507,13 +3506,13 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
         return al, ar, 3.0 * (2.0 * a - (al + ar))
     if lmt == 2:
         dlr = ar - al
-        out = sw.lt(sw.abs(dlr)[0], -a6[0])     # |ar - al| < -a6
+        size, bend = sw.abs(dlr)[0], sw.abs(a6)[0]
+        out = sw.lt(size, -a6[0])                # |ar - al| < -a6
         # The parabola's minimum a + dlr^2 / (4 a6) + a6 / 12 counts only where ``out``
-        # holds, |dlr| < -a6; elsewhere |dlr| keeps the discarded quotient small.
-        fmin = (a[0] - 0.25 * dlr[0] * sw.ratio(
-            dlr[0], sw.pick(out, -a6[0], jnp.abs(dlr[0]))) + a6[0] / 12.0)
-        act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin),
-                                 scale=jnp.abs(a[0]) + jnp.abs(a6[0])))
+        # holds; elsewhere |dlr| keeps the discarded quotient small.
+        fmin = (a[0] - 0.25 * dlr[0] * sw.quotient(dlr[0], sw.pick(out, bend, size))
+                + a6[0] / 12.0)
+        act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin)))
         flat = sw.both(sw.lt(a[0], ar[0]), sw.lt(a[0], al[0]))
         rgt = sw.lt(al[0], ar[0])                # ar > al
         a6_l = 3.0 * (al - a)
@@ -3546,7 +3545,12 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
         (Huynh's constraint, quasi monotone, plus the positive definite
         constraint for iv = 0: CAM-FV's constituents).
     sharpness : ``inf`` = the Fortran branches exactly; finite = the smooth
-        decisions of :class:`_PPMSwitch` (RULE 5).
+        decisions of :class:`_PPMSwitch` (RULE 5).  They blend within
+        ``4 / sharpness`` of 1 % of the column's root mean square (scalars) or
+        of 1 m/s (winds).  The scalar form scales with the field, like CAM's: a
+        tracer with a uniform ratio to another keeps it.  Such a form has no
+        derivative at zero, so columns below 1e-77 (float32 3e-10) get the
+        blended, linear one.
 
     Notes
     -----
@@ -3554,7 +3558,7 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     each is vectorised over k with static level masks.  The tie-breaking of
     Fortran ``max``/``min`` never changes a value.  The divisions by ``df2``
     (steepz) and by ``a6`` (kmppm lmt 2) are written so that neither they nor
-    their derivatives overflow (:meth:`_PPMSwitch.ratio`).
+    their derivatives overflow (:meth:`_PPMSwitch.quotient`).
     """
     if iv not in (-1, 0, 1):
         raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (-1, 0 or 1)")
@@ -3565,11 +3569,20 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     km = a.shape[-1]
     if km < 4:
         raise ValueError(f"ppm2m_profile needs at least 4 levels; got {km}")
-    sw = _PPMSwitch(sharpness)
     S = _ppm_shift
+    unit, ref = 1.0, jnp.full((1,), _PPM_WIND_REF, a.dtype)
+    if iv != -1 and sharpness < math.inf:
+        # In units of the column's largest value: tracers fall to 1e-140, where squares
+        # underflow.  All below scales with the field, so ``unit`` cancels.
+        least = float(jnp.finfo(a.dtype).tiny) ** 0.25
+        unit = jax.lax.stop_gradient(jnp.max(jnp.abs(a[0]), -1, keepdims=True)) + least
+        a = a / unit
+        ref = _PPM_SCALAR_REF * jnp.sqrt(
+            jnp.mean(a[0] * a[0], -1, keepdims=True) + (least / unit) ** 2)
+    sw, end = _PPMSwitch(sharpness, ref), _PPMSwitch(sharpness, ref[..., 0])
+    am1, ap1 = S(a, -1), S(a, 1)
     lev = lambda lo, hi: _ppm_levels(km, lo, hi)  # noqa: E731
     zero = jnp.zeros_like(a)
-    am1, ap1 = S(a, -1), S(a, 1)
     dpm1, dpp1 = S(dp, -1), S(dp, 1)
     delq = ap1 - a                     # Fortran delq(k) = a(k+1) - a(k)
     delqm1 = S(delq, -1)               # delq(k-1)
@@ -3599,15 +3612,21 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     # steepz: decisions and the steepening weight alfa from the bulk
     rat = delqm1[0] / d4                                   # k = 2..km
     f = (S(rat, 1) - rat) / (dpm1 + dp + dpp1)             # k = 2..km-1
-    fp, fm = S(f, 1), S(f, -1)
-    dg2 = (fp - fm) * ((dpp1 - dpm1) ** 2 + d4 * d4p1)
-    # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without the pole at df2 = 0:
-    # up / max(|df2|, 2 up), up = 0.1875 |dg2| where dg2 and df2 differ in sign
-    size = jnp.abs(df2[0])
-    up = 0.1875 * jnp.abs(dg2) * sw.positive(-jnp.sign(dg2) * sw.ratio(
-        df2[0], jnp.abs(delqm1[0]) + jnp.abs(delq[0])))
-    alfa_v = sw.ratio(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
+    dz2 = (dpp1 - dpm1) ** 2 + d4 * d4p1
+    fp, fm = S(f, 1) * dz2, S(f, -1) * dz2                 # in the field's unit
+    dg2 = fp - fm
+    # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without its pole at df2 = 0:
+    # up / max(|df2|, 2 up) with up = max(0, -+0.1875 dg2) for df2 > 0 and < 0
+    size = sw.abs(df2)[0]
+
+    def steep(y):
+        up = 0.1875 * y * sw.positive(y)
+        return sw.quotient(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
+
+    alfa_v = sw.pick(sw.positive(df2[0]), steep(-dg2), steep(dg2))
     cond = sw.opposite(fp, fm)
+    if sw.hard:
+        cond = cond & (df2[0] != 0)
     alfa = jnp.where(lev(3, km - 2), sw.pick(cond, alfa_v, jnp.zeros_like(alfa_v)), 0.0)
     alm1 = S(alfa, -1)
     al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
@@ -3615,10 +3634,9 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
 
     def wind_edge(mean, edge):
         """0 where the edge value and the layer mean differ in sign, else the
-        one of smaller magnitude (mapz_module.F90, iv = -1).  Winds cross zero,
-        so these comparisons carry an absolute width."""
-        z, w = jnp.zeros_like(mean), _PPM_WIND_SCALE
-        return sw.max2(sw.min2(mean, z, w), sw.min2(sw.max2(mean, z, w), edge, w), w)
+        one of smaller magnitude (mapz_module.F90, iv = -1)."""
+        z = jnp.zeros_like(mean)
+        return end.max2(end.min2(mean, z), end.min2(end.max2(mean, z), edge))
 
     # top: area-preserving cubic with zero second derivative at the top
     d1, d2 = dp[..., 0], dp[..., 1]
@@ -3630,11 +3648,11 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     al2 = qm - 0.25 * ct1 * d1 * d2 * (d2 + 3.0 * d1)
     al1 = d1 * (2.0 * ct1 * d1 ** 2 - ct3) + al2
     dc1 = 0.5 * (a_1 - al1)
-    al2 = sw.max2(sw.min2(a_1, a_2), al2)
-    al2 = sw.min2(sw.max2(a_1, a_2), al2)
+    al2 = end.max2(end.min2(a_1, a_2), al2)
+    al2 = end.min2(end.max2(a_1, a_2), al2)
     if iv == 0:
-        al1 = sw.max2(jnp.zeros_like(al1), al1, jnp.abs(a_1[0]))
-        al2 = sw.max2(jnp.zeros_like(al2), al2, jnp.abs(a_1[0]))
+        al1 = end.max2(jnp.zeros_like(al1), al1)
+        al2 = end.max2(jnp.zeros_like(al2), al2)
     elif iv == -1:
         al1 = a_1 if km > 32 else wind_edge(a_1, al1)
 
@@ -3648,10 +3666,10 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     alk = qm - cb1 * d1 * d2 * (d2 + 3.0 * d1)
     ark = d1 * (8.0 * cb1 * d1 ** 2 - cb3) + alk
     dck = 0.5 * (ark - a_k)
-    alk = sw.max2(sw.min2(a_k, a_km1), alk)
-    alk = sw.min2(sw.max2(a_k, a_km1), alk)
+    alk = end.max2(end.min2(a_k, a_km1), alk)
+    alk = end.min2(end.max2(a_k, a_km1), alk)
     if iv == 0:
-        ark = sw.max2(jnp.zeros_like(ark), ark, jnp.abs(a_k[0]))
+        ark = end.max2(jnp.zeros_like(ark), ark)
     elif iv == -1:
         ark = wind_edge(a_k, ark)
 
@@ -3695,7 +3713,7 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     # bottom two layers: A6 recomputed, standard PPM constraint
     a6_b = 3.0 * (2.0 * a - (al + ar))
     al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0, flat))
-    return al, ar, a6
+    return al * unit, ar * unit, a6 * unit
 
 
 def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None,
@@ -3768,16 +3786,13 @@ def vertical_advection_hybrid_ppm(
     CAM-FV's (tests: tests/grids/test_vertical_ppm.py, fixture
     tests/grids/oracle_fixtures/cam_fv_ppm2m.npz).  At a finite sharpness the
     limiter and the twin fallback blend their branches where the compared
-    quantities differ by less than about 4/sharpness relative; the gaps
+    quantities differ by less than about 4/sharpness of 1 % of the field (of
+    1 m/s for a wind, :func:`ppm2m_profile`); the gaps
     measured on the fixture columns are stored in that test.  The smoothing
     can leave small negative face values where kord 7's positive definite
     constraint would have clipped exactly.  The choice of donor by the sign
     of the mass flux blends within ``flux_smoothing_width`` [Pa/s] of zero, as
-    in the van Leer operator (0 = CAM's hard choice).
-    ``abs`` and ``sign`` of a slope see a relative difference of exactly +-1 and
-    stay hard at any finite sharpness.  Both are continuous where they are used (a
-    slope changes sign only at a local extreme, where its limited value is zero
-    on both sides); the wind edges of ``iv = -1`` have an absolute width.  Valid for
+    in the van Leer operator (0 = CAM's hard choice).  Valid for
     a vertical Courant number ``c <= 1`` (measured about 0.01 at L32, dt
     300 s); larger ``c`` is not guarded.
     """
