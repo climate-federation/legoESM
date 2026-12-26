@@ -39,7 +39,7 @@ MPI = pytest.importorskip("mpi4py.MPI")
 from legoesm.grids.halo import set_halo_backend
 from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
 from legoesm.parallel.latlon_mpi import (
-    make_latlon_band_layout, slice_latlon_grid_to_band,
+    make_latlon_band_layout, slice_cgrid_geometry_to_band,
 )
 from legoesm.ocean.dynamics.barotropic_implicit_latlon_cgrid import (
     _coarse_band_hierarchy,
@@ -92,7 +92,7 @@ def test_banded_mg_matches_serial_under_mpi():
     # --- distributed: build + apply the banded V-cycle on this rank's band ---
     set_halo_backend("mpi", layout)
     try:
-        grid_local = ensure_geometry(slice_latlon_grid_to_band(grid_raw, layout))
+        grid_local = slice_cgrid_geometry_to_band(ensure_geometry(grid_raw), layout)
         mg_banded = _make_multigrid_preconditioner_banded(
             H_cell[s:e], coeff, grid_local, mask[s:e], layout)
         # A_op halos span the rank cuts; all ranks run in lock-step (equal bands).
@@ -138,7 +138,7 @@ def test_banded_mg_is_a_real_solve_under_mpi():
 
     set_halo_backend("mpi", layout)
     try:
-        grid_local = ensure_geometry(slice_latlon_grid_to_band(grid_raw, layout))
+        grid_local = slice_cgrid_geometry_to_band(ensure_geometry(grid_raw), layout)
         mg_banded = _make_multigrid_preconditioner_banded(
             H_cell[s:e], coeff, grid_local, mask[s:e], layout)
         out_local = np.asarray(mg_banded(r_global[s:e]))

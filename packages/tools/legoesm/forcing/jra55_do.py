@@ -913,7 +913,7 @@ def load_jra55_block(
 #     slice = load_jra55_slice(cache, day)
 #     atm   = jra55_to_atm_surface(slice, lat_rad, lon_rad, day)
 #     resp  = ocean_tile_response(atm, sst, u_o, v_o, coupler_cfg)
-#     fw    = jra55_to_freshwater(slice, resp.lhflx)
+#     fw    = jra55_to_freshwater(slice, evap=resp.surface_mass_flux)
 #     state = model.step(state, dt, freshwater=fw, surface_forcing=...)
 #
 # Both functions are pure JAX and AD-clean.  Neither accesses disk —
@@ -1039,12 +1039,10 @@ def jra55_to_atm_surface(
 
 def jra55_to_freshwater(
     slice: JRA55Slice,
-    lhflx,
     *,
-    evap=None,
-    L_v: float | None = None,
+    evap,
 ) -> FreshwaterForcing:
-    """Bridge a JRA55Slice + computed latent heat flux into
+    """Bridge a JRA55Slice + the computed evaporation into
     :class:`FreshwaterForcing`.
 
     Constructs the four-field freshwater struct that
@@ -1052,8 +1050,7 @@ def jra55_to_freshwater(
     convention follows ``ocean.freshwater``:
 
     - ``precip``: rainfall + snowfall, positive into ocean.
-    - ``evap``: derived from latent heat flux via ``E = L_h / L_v``.
-      Positive **upward** (out of ocean), matching the
+    - ``evap``: positive **upward** (out of ocean), matching the
       :class:`FreshwaterForcing` contract.
     - ``runoff``: pass-through ``slice.friver``.  This is the *raw*
       conservative regrid output, i.e., it lives on the source land
@@ -1068,23 +1065,16 @@ def jra55_to_freshwater(
     Parameters
     ----------
     slice : JRA55Slice
-    lhflx : jax.Array, shape matching slice fields
-        Latent heat flux from the bulk-flux solver, **W/m², positive
-        upward** (as returned by :func:`ocean_tile_response`).
-    L_v : float, optional
-        Latent heat of vaporisation [J/kg]. Defaults to
-        ``constants.L_v``.
+    evap : jax.Array, shape matching slice fields
+        Water flux of the bulk-flux solver, **kg/m²/s, positive upward**
+        (``surface_mass_flux`` of :func:`ocean_tile_response`).  Not the
+        latent heat flux: dividing it by a constant latent heat would not
+        give the water the solver evaporated.
 
     Returns
     -------
     FreshwaterForcing
     """
-    if evap is None:
-        # Legacy heat-only entry: the caller has no water flux.  The tile
-        # path (run_omip) passes ``evap=tile.surface_mass_flux`` instead.
-        # heat-only legacy entry, no surface temperature in scope
-        L = constants.L_v if L_v is None else L_v   # latent-ok: deferred #2973
-        evap = lhflx / L
     return FreshwaterForcing(
         precip=slice.prra + slice.prsn,
         evap=evap,

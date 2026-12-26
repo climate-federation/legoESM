@@ -33,7 +33,7 @@ from legoesm.core.precision import cast as _cast
 from legoesm.core.precision import cast_pytree
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
-from legoesm.grids.halo_latlon import meridional_periodicity, set_meridionally_flat
+from legoesm.grids.halo_latlon import meridional_periodicity, set_meridionally_flat, refuse_split_latitude
 from legoesm.grids.latlon import (
     LatLonGrid,
     compute_v_face_coords,
@@ -13451,6 +13451,9 @@ class LatLonCGridOceanModel:
             a_t = jnp.asarray(a_t, dtype=dtype)
             a_u = jnp.asarray(a_u, dtype=dtype)
             a_v = jnp.asarray(a_v, dtype=dtype)
+
+            refuse_split_latitude(
+                "tke_shear_metric_source='nemo_qco_live_face'")
 
             def _qco_r3(eta):
                 if r3_recip:
