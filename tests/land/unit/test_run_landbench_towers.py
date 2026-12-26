@@ -55,6 +55,13 @@ def test_configuration_is_the_template_without_the_tuned_values():
     assert (d["physics"]["surface_scheme"], d["physics"]["bulk_scheme"], d["physics"]["enable_freeze_thaw"]) == ("two_leaf_canopy", "most", True)
 
 
+def test_forcing_covers_whole_years_on_the_model_clock(monkeypatch):
+    monkeypatch.setattr(lt, "tower_forcing", lambda store, sites, start, n, co2: (sites, pd.date_range(start, periods=n, freq="30min")))
+    (f, day), time = lt.forcing_of(["x"], (2003, 2004))
+    assert f == ["x"] and (time[0], time[-1]) == (pd.Timestamp("2003-01-01"), pd.Timestamp("2004-12-31 23:30"))
+    assert day[:3].tolist() == [0, 1 / 48, 2 / 48] and day[-1] == pytest.approx(365 - 1 / 48) and float(day.max()) < 365
+
+
 class State(NamedTuple):
     theta_soil: np.ndarray
     T_soil: np.ndarray
