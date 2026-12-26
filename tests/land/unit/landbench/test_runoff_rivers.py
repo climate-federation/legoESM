@@ -29,6 +29,8 @@ def test_straight_runs():
     s = rr.straight(x)
     assert np.flatnonzero(s[:, 0]).tolist() == list(range(10, 20)) == np.flatnonzero(s[:, 1]).tolist()  # ten days on a line, however flat; nine are not enough
     assert not s[:, 2:].any()  # constant, dry, a natural recession, a line with a gap: all stay
+    bent = lambda r: 50 + np.cumsum(r ** np.arange(12.0))[:, None]  # noqa: E731  steps that grow by the factor r
+    assert rr.straight(bent(1.0005)).all() and not rr.straight(bent(1.005)).any()
 
 
 def test_months():
@@ -125,7 +127,7 @@ def test_store(root):
 
     def cell_lost(b):
         b.weight.values[:, 0] = 0
-    for name, change in (("runoff", lambda b: b.runoff.values.__imul__(1.001)), ("weight", lambda b: b.weight.values.__imul__(0.9)), ("shave", lambda b: b.weight.values.__imul__(0.985)), ("day", day_lost), ("mask", lambda b: b.valid.values.__setitem__((125, 0), 0)), ("number", lambda b: b.days.values.__iadd__(1)), ("cell", cell_lost)):
+    for name, change in (("runoff", lambda b: b.runoff.values.__imul__(1.001)), ("weight", lambda b: b.weight.values.__imul__(0.9)), ("shave", lambda b: b.weight.values.__imul__(0.985)), ("moved", lambda b: b.weight.values.__setitem__((1, slice(0, 6)), np.roll(b.weight.values[1, :6], 1))), ("day", day_lost), ("mask", lambda b: b.valid.values.__setitem__((125, 0), 0)), ("number", lambda b: b.days.values.__iadd__(1)), ("cell", cell_lost)):
         bad = g.copy(deep=True)
         change(bad)
         bad.to_zarr(root / f"{name}.zarr", consolidated=False)
@@ -166,11 +168,21 @@ def test_candidates(root):
     assert CA not in rr.gauges().index
 
 
+def test_damaged_archive(tmp_path):
+    p = tmp_path / "a.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("x", b"river" * 100)
+    rr.whole(p)
+    p.write_bytes(p.read_bytes().replace(b"riverriver", b"riverRiver", 1))
+    with pytest.raises(ValueError, match="x is damaged"):
+        rr.whole(p)
+
+
 def test_fetch(root, monkeypatch):
     raw, asked = root / "raw", []
     (raw / "caravan_outlines/done").write_text("")
     (raw / "nwis_rivers/sites.tsv").unlink()
-    monkeypatch.setattr(rr, "fetch", lambda url, dest, **k: asked.append(url) or dest)
+    monkeypatch.setattr(rr, "fetch", lambda url, dest, session, validate: asked.append(url) or validate(dest) or dest)
     monkeypatch.setattr(rr.nwis, "run", lambda out, ids, a, b, session=None: asked.append((ids, a, b)))
     text, last = "# comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\n", [2]
     monkeypatch.setattr(rr, "get_json", lambda url, params, session=None, as_text=False: text + "".join(f"USGS\t{s}\t{a}\n" for s, a in list(zip(params["sites"].split(","), ("10.5", "", "7")))[:last[0]]))

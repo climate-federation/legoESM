@@ -352,7 +352,7 @@ def fitted_on(name) -> dict:
     """What the climatology depends on; a value changed in place, without a new store, is not noticed."""
     g = zarr.open_group(f"{ROOT}/{TARGETS[name].store}", mode="r")
     c = cells_of(TARGETS[name].store, g["cell_index"][:])
-    axes = [g[k][:].tobytes() for k in ("time", "cell_index", "day_status", "period_start", "period_end") if k in g] + [c["area"].tobytes(), "|".join(c["koppen"]).encode(), c["code"].tobytes()]
+    axes = [g[k][:].tobytes() for k in ("time", "cell_index", "day_status", "period_start", "period_end") if k in g] + [c[k].tobytes() for k in ("area", "box", "box_area") if k in c] + ["|".join(c["koppen"]).encode(), c["code"].tobytes()]
     axes = hashlib.sha256(b"".join(axes) + "".join(map(inspect.getsource, (composites, Obs, solve, weights, fit))).encode()).hexdigest()
     return {"root": ROOT, "store": TARGETS[name].store, "created": str(g.attrs.get("created_utc", "")), "axes": axes, "rule": str(TARGETS[name]),
             "test_years": test_years(), "limits": [MIN_LAND, MIN_MASCON, MAX_GLACIER, MIN_CLASS, MIN_OTHER, *NO_COMPOSITE]}
@@ -443,7 +443,7 @@ def kge(y, x) -> np.ndarray:
         warnings.simplefilter("ignore", RuntimeWarning)
         x = np.where(np.isfinite(y), x, np.nan)
         my, mx, sy, sx = np.nanmean(y, 0), np.nanmean(x, 0), np.nanstd(y, 0), np.nanstd(x, 0)
-        flat_y, flat_x = (np.nanmax(z, 0) == np.nanmin(z, 0) for z in (y, x))  # their computed spread need not be 0
+        flat_y, flat_x = (np.nanmax(z, 0) - np.nanmin(z, 0) <= 1e-6 * np.nanmax(np.abs(z), 0) for z in (y, x))  # rounding gives a constant some spread
         r = np.where(flat_x, 0, np.nanmean((y - my) * (x - mx), 0) / (sy * sx))
         k = 1 - np.sqrt((r - 1) ** 2 + (sx / sy - 1) ** 2 + (mx / my - 1) ** 2)
     return np.where(np.isfinite(k) & ~flat_y, k, np.nan)

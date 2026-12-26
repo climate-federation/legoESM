@@ -73,6 +73,12 @@ def gauges() -> pd.DataFrame:
     return d[(d.country != "") & (d.area > 0.9 * MIN_KM2) & (d.area < 1.1 * MAX_KM2) & (d.dor_pc_pva <= 10 * MAX_REGULATION)].sort_index()  # HydroATLAS stores % x 10
 
 
+def whole(path) -> None:
+    with zipfile.ZipFile(path) as z:
+        if bad := z.testzip():
+            raise ValueError(f"{path}: {bad} is damaged")
+
+
 def fetch_all(session=None) -> None:
     out = RAW / "caravan_outlines"
     if not (out / "done").exists():
@@ -84,7 +90,7 @@ def fetch_all(session=None) -> None:
                     (out / name).parent.mkdir(parents=True, exist_ok=True)
                     (out / name).write_bytes(t.extractfile(m).read())
         write_atomic(out / "done", f"{CARAVAN}\n")
-    p = fetch(HYDAT, RAW / "hydat" / HYDAT.rsplit("/", 1)[1], session=session, validate=lambda f: zipfile.ZipFile(f).testzip())
+    p = fetch(HYDAT, RAW / "hydat" / HYDAT.rsplit("/", 1)[1], session=session, validate=whole)
     write_manifest(p.parent, "hydat", p.stem, [file_entry(p, HYDAT)])
     ids = gauges().query("country == 'US'").index.tolist()
     nwis.run(RAW / "nwis_rivers", ids, str(DAYS[0].date()), str(DAYS[-1].date()), session=session)

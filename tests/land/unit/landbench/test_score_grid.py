@@ -394,11 +394,26 @@ def test_runoff(world, tmp_path):
     r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": flood}), clim))
     g = zarr.open_group(d / "targets/runoff_rivers.zarr", mode="r+")
     assert np.array_equal(c["area"], g["area"][:]) and (g["weight"][:].sum(1) < 0.995).all()  # the whole basin counts, not its ERA5 land
+    lat, lon = g["lat"][0], g["lon"][0]
+    inside = ((90 - LAT) // 5 == (90 - lat) // 5) & (LON // 5 == lon // 5)
+    assert c["box_area"][0] == pytest.approx((np.cos(np.deg2rad(LAT)) * LAND)[inside].sum() * (0.25 * 111.195) ** 2, rel=1e-4)  # km2
     use = np.isin(r["code"], (0, 1))
     assert use.sum() == 16 and (r["n"][use] == 22).all() and np.nanmax(r["rmse"][use]) < 1e-5 and np.allclose(r["kge"][use], 1, atol=1e-4)
     assert (r["kge_clim"][use] < 0.99).all() and np.isfinite(r["kge_clim"][use]).all()
     level = sg.score_target(("runoff", submit(tmp_path / "level.zarr", {"runoff": x + 1}), clim))
     assert np.allclose(level["rmse"][use], 1, atol=1e-4) and np.allclose(level["bias"][use], 1, atol=1e-4)  # the mean counts
+    third = sg.score_target(("runoff", submit(tmp_path / "third.zarr", {"runoff": np.full_like(x, 1 / 3)}), clim))  # constant, but its monthly means differ by rounding
+    o = sg.Obs("runoff")
+    k = np.flatnonzero(o.day.year >= 2015)
+    y = np.stack([o.read(int(i), 0) for i in k])
+    assert np.allclose(third["kge"][use], 1 - np.sqrt(2 + (1 / 3 / np.nanmean(y, 0) - 1) ** 2)[use], atol=1e-6)
+    with pytest.MonkeyPatch.context() as mp:  # other weights, another climatology
+        mp.setattr(sg, "BOX", 10)
+        sg.listed.cache_clear()
+        with pytest.raises(ValueError):
+            sg.Climatology(clim, "runoff")
+    sg.listed.cache_clear()
+    sg.Climatology(clim, "runoff")
     s = sg.summary({"runoff": level}).set_index(["score", "group"])
     assert s.loc[("kge", "both"), "50%"] < 1 and ("kge_clim", "new_time") in s.index
     monthly = sg.Obs("runoff")
