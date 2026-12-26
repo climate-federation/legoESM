@@ -150,6 +150,24 @@ def test_psi_on_curve_second_derivative(curve):
                                    -c2 / c**3, rtol=1e-8)
 
 
+@pytest.mark.parametrize("curve", ["pdi", "lu"])
+def test_give_back_to_a_dry_fine_soil_in_float32(curve):
+    """n_vg = 1.09, drier than theta_r: the approximate inverse is -inf in float32,
+    and the psi built from its difference was NaN."""
+    with jax.enable_x64(False):
+        hyd = SoilHydraulicsConfig(retention_curve=curve, n_vg=1.09)
+        grid = make_soil_grid(SoilGridConfig(n_layers=8, total_depth=3.0))
+        psi = -jnp.logspace(4.0, 4.7, 8)[None, :]
+        theta = theta_from_psi(psi, hyd)
+        assert float(theta.max()) < hyd.theta_r
+        assert not np.isfinite(psi_from_theta(theta, hyd)).any()
+        # one iteration cannot converge, so water goes back to the soil
+        out = solve_richards(psi, theta, grid, hyd, RichardsConfig(max_iter=1), jnp.asarray([1.0e-8]),
+                             jnp.zeros((1, 8)), 1800.0, surface_water=jnp.zeros(1))
+        assert not bool(out.converged[0]) and out.psi_new.dtype == jnp.float32
+        np.testing.assert_allclose(theta_from_psi(out.psi_new, hyd), out.theta_new, rtol=0, atol=1e-7)
+
+
 def test_solve_richards_raises_on_unknown_retention_curve():
     hyd = SoilHydraulicsConfig(retention_curve="no_such_curve")
     grid = make_soil_grid(SoilGridConfig(n_layers=8, total_depth=3.0))

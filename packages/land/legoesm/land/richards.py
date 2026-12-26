@@ -883,7 +883,6 @@ def solve_richards(
     # Signed per-layer change [m], + = water added to the layer (z down, so
     # this is storage, not a flux): returned deficit minus taken-back excess.
     adjust = unsat_room * give_frac[:, None] - unsat_avail * take_frac[:, None]
-    theta_old = theta_final
     theta_final = theta_final + adjust / dz[None, :]
     # Masked-out layers get a mid-curve theta so the unused psi_from_theta branch
     # stays finite (no NaN cotangent from saturated layers under reverse mode).
@@ -891,14 +890,9 @@ def solve_richards(
     theta_mid = 0.5 * (theta_floor + hydro_config.theta_sat)
     theta_safe = jnp.where(touched, theta_final, theta_mid)
     if _shift_psi:
-        # PDI / Lu: a reset through the approximate inverse would move psi off
-        # the solved (psi, theta) pair by the full inverse error even for a
-        # round-off adjustment; the difference vanishes with the adjustment.
-        theta_old_safe = jnp.where(touched, theta_old, theta_mid)
-        # Difference first: added to psi_final it would round psi in float32.
-        psi_new_c = psi_final + (psi_from_theta(theta_safe, hydro_config)
-                                 - psi_from_theta(theta_old_safe, hydro_config))
-        psi_new_c = psi_on_curve(psi_new_c, theta_safe, touched, hydro_config,
+        # PDI / Lu: from the solved psi, not from their approximate inverse, which
+        # is off the curve and overflows in float32 for a dry fine soil.
+        psi_new_c = psi_on_curve(psi_final, theta_safe, touched, hydro_config,
                                  _psi_dry_floor)
     else:
         psi_new_c = psi_from_theta(theta_safe, hydro_config)
