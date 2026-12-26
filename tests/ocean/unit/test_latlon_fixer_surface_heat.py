@@ -251,6 +251,15 @@ def test_source_budget_and_uniform_drift_correction(basin, monkeypatch, oi, case
                 np.sum(np.asarray(r.data) * thickness(m, off), axis=-1)
                 for r in (rate.dT_dt, rate.dS_dt)])
             expected += total(m, state, implicit_columns)
+    # Without the fixer the ocean must really gain what the sources gave.  Forward Euler
+    # conserves to round-off.  The others extrapolate concentrations: 1e-6 of the source here,
+    # but not small while fresh water changes the layer thickness, which is what they need the
+    # fixer for.
+    error = np.abs(total(m, state, content(m, off) - content(m, state)) - expected)
+    if oi == "forward_euler":
+        assert np.all(error <= roundoff(m, state)), (error, expected)
+    elif not fw_columns["heat"]:
+        assert np.all(error <= 1e-4 * np.max(np.abs(expected))), (error, expected)
     on = advance(m, state, **forcing)
     assert_budget(m, state, on, expected)
     assert_uniform_correction(state, on, off)
