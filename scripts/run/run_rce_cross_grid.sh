@@ -36,6 +36,13 @@ GRID_TABLE=(
     "gaussian:21:spectral:spectral"
 )
 
+# The plot step reads every grid folder under OUTPUT, old cube runs included.
+if [ -e "$OUTPUT/hydrostatic/rce/cubed_sphere" ]; then
+    echo "ERROR: $OUTPUT/hydrostatic/rce/cubed_sphere holds older cube results that" >&2
+    echo "would be plotted beside this run. Move them away or use another OUTPUT." >&2
+    exit 1
+fi
+
 for ENTRY in "${GRID_TABLE[@]}"; do
     IFS=':' read -r GRID RES DISC FOLDER DT <<< "$ENTRY"
     OUTDIR="$OUTPUT/hydrostatic/rce/$FOLDER/$RES"

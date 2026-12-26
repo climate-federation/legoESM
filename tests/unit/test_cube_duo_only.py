@@ -35,10 +35,10 @@ def test_every_legacy_cube_atmosphere_selection_raises(dynamics, discretization,
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parents[2]
                                  / 'scripts/run/run_rce.py'),
-             '--grid-type', 'cubed_sphere', '--discretization', 'cdgrid'],
+             '--grid-type', 'cubed_sphere'],
             capture_output=True, text=True, timeout=120)
         assert result.returncode != 0
-        assert 'ValueError' in result.stderr and 'fv3_duo' in result.stderr
+        assert 'run_amip.py --column-lane' in ' '.join(result.stderr.split())
         for column_lane in (False, True):
             for integrator in ('leapfrog_si', 'semi_implicit'):
                 unsupported = ExperimentConfig(
