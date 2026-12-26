@@ -65,10 +65,13 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
+    CLUBB_HOST_CHOICES,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
     GridConfig,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     ExperimentConfig,
@@ -91,6 +94,8 @@ _RESOLVERS = {
     "turbulence_config_for": (
         lambda c: pp.turbulence_config_for(c),
         [_CLUBB, dict(_CLUBB, clubb_mf=True),
+         # the dew-limit band is read only with the limiter on
+         dict(_CLUBB, cam_dew_limiter=True),
          dict(turbulence="clubb", clubb_q_flux_scale=1.5,
               clubb_q_flux_scale_sigma_band=(0.5, 0.9)),
          dict(turbulence="louis", surface_bulk_scheme="coare3", land_mask_path="land.nc"),
@@ -98,6 +103,10 @@ _RESOLVERS = {
               land_beta_soil=True, topography="elevation.nc", radiation="gray"),
          {"turbulence": "louis"}, {"turbulence": "tke"},
          {"turbulence": "holtslag_boville"},
+         # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
+         # needs the MPAS macro/micro sub-cycle and its cloud scheme
+         # (validate_strict).
+         _MG,
          dict(turbulence="icon_tmx", grid=GridConfig(grid_type="mpas"),
               dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon", column_lane=True))],
     ),
@@ -137,6 +146,11 @@ _RESOLVERS = {
          dict(_MG, morrison_prognostic_droplet_number=True),
          dict(_MG, morrison_warm_rain_incloud=True, homogeneous_ice_nucleation=True,
               morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc"),
+         # The CNT freezing widths are legal only where they are read.
+         dict(_MG, morrison_prognostic_droplet_number=True, morrison_warm_rain_incloud=True,
+              homogeneous_ice_nucleation=True,
+              morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc",
+              morrison_cirrus_mixed_phase_standin="cam6_hetfrz", hetfrz_aerosol_file="cnt.npz"),
          # Same gate shape for the hom-nucleation number: validate_strict
          # refuses morrison_hom_ice_nuc_N without the hom flag (silently-
          # inert guard), so the flag-on host makes it legally probeable.
@@ -205,9 +219,15 @@ _STRING_ALTS = {
     "morrison_relvar_scheme": "boutle2014",
     "morrison_warm_rain_scheme": "kk2000",
     "morrison_cirrus_nucleation": "fixed",
+    "morrison_cirrus_mixed_phase_standin": "none",
+    "morrison_cirrus_number_cap": "mg2_nimax",
     "sea_ice_tile_law": "ice_most",
     "seifert_beheng_variant": "icon_2mom",
     "zm_land_fraction": "none",
+    "zm_parcel_heat_capacities": "cam6",
+    "cam_saturation_curves": "goff_gratch",
+    "clubb_mixing_length_thvm": "clubb",
+    "clubb_host_thetal_form": "cam22",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)
@@ -269,7 +289,12 @@ _CFG_NAMES = ("config", "cfg")
 _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
-                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
+                 "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
+                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
+                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES,
+                 # gwd_config_for reads cam6_ridge_<f> for f in this table
+                 "CAM6_RIDGE_DECK_FIELDS": tuple(
+                     f"cam6_ridge_{f}" for f in CAM6_RIDGE_DECK_FIELDS)}
 
 
 def _spec_midpoint(field):
@@ -381,6 +406,9 @@ def _candidates(field, value) -> list:
         # yields a value.  Substring matching on the annotation string would
         # read "float" out of ``dict[str, float] | None`` and invent 1.5.
         args = typing.get_args(_HINTS.get(field))
+        if set(args) == {str, type(None)}:        # an opt-in string choice
+            alt = _STRING_ALTS.get(field)
+            return [alt] if alt is not None else []
         scalars = [a for a in args if a in _SCALARS]
         other = [a for a in args if a not in _SCALARS and a is not type(None)]
         if len(scalars) != 1 or other:

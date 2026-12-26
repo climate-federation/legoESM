@@ -11,11 +11,13 @@ Aquaplanet or land-planet experiment:
 Operator-split coupling: dynamics step, then physics step each timestep.
 
 Usage:
-    JAX_ENABLE_X64=1 python scripts/run_rce.py --days 200
-    JAX_ENABLE_X64=1 python scripts/run_rce.py --mode land --days 100
-    JAX_ENABLE_X64=1 python scripts/run_rce.py --resolution 24 --dt 300 --days 500
-    JAX_ENABLE_X64=1 python scripts/run_rce.py --grid-type gaussian --truncation 21
-    JAX_ENABLE_X64=1 python scripts/run_rce.py --grid-type latlon --resolution 32
+    JAX_ENABLE_X64=1 python scripts/run/run_rce.py --resolution 32 --dt 75 --days 200
+    JAX_ENABLE_X64=1 python scripts/run/run_rce.py --resolution 32 --dt 75 --mode land
+    JAX_ENABLE_X64=1 python scripts/run/run_rce.py --grid-type gaussian --truncation 21
+    JAX_ENABLE_X64=1 python scripts/run/run_rce.py --grid-type voronoi --resolution 4
+
+The default lat-lon grid needs an explicit ``--dt``: no automatic timestep has
+been measured for it (75 s ran 30 days at resolution 32, #2970).
 """
 
 from __future__ import annotations
@@ -84,11 +86,11 @@ def main():
                              "two_layer (50m mixed + 200m deep)")
     parser.add_argument("--days", type=int, default=200)
     parser.add_argument("--resolution", type=int, default=16,
-                        help="Grid resolution (N for cubed-sphere, n_max for spectral, etc.)")
+                        help="Grid resolution (latitudes, spectral n_max, mesh subdivision)")
     parser.add_argument("--nlev", type=int, default=20)
     parser.add_argument("--dt", type=float, default=None,
-                        help="Timestep [s]. Auto: 600 for N<=24, 300 "
-                             "for N>24 on cubed_sphere/latlon/gaussian; "
+                        help="Timestep [s]; required on latlon. Auto on gaussian: "
+                             "600 for N<=24, shorter above; "
                              "300 unconditionally on voronoi/MPAS (V4 "
                              "blows up at dt>=450 in the cross-grid "
                              "smoke).")
@@ -126,23 +128,21 @@ def main():
                              "needs resolved condensate; 'resolved' is the CRM "
                              "convention (cf from explicit q_c only).")
     parser.add_argument("--output", type=str, default=None)
-    parser.add_argument("--grid-type", type=str, default="cubed_sphere",
+    parser.add_argument("--grid-type", type=str, default="latlon",
                         choices=["cubed_sphere", "gaussian", "latlon", "voronoi"],
-                        help="Horizontal grid type")
+                        help="Horizontal grid type (cubed_sphere is refused: "
+                             "run it with run_amip.py)")
     parser.add_argument("--discretization", type=str, default=None,
-                        choices=["fv3_duo", "cdgrid", "centered", "spectral",
-                                 "latlon_fv", "finite_volume",
-                                 "latlon_cgrid", "mpas"],
+                        choices=["centered", "spectral", "latlon_fv",
+                                 "finite_volume", "latlon_cgrid", "mpas"],
                         help="Discretization method.  ``latlon_fv`` is a "
                              "legacy shorthand for ``--grid-type latlon "
                              "--discretization finite_volume`` (lat-lon "
                              "C-grid solver); using it implies the "
                              "lat-lon grid.  ``finite_volume`` on its own "
                              "stays on whatever ``--grid-type`` is "
-                             "selected. Cube requires fv3_duo and refuses the "
-                             "unported RCE adapter. ``centered`` and ``latlon_cgrid`` are "
-                             "supported on latlon "
-                             "and latlon respectively.")
+                             "selected.  Default: ``latlon_cgrid``, ``spectral`` "
+                             "or ``mpas``, by grid.")
     parser.add_argument("--truncation", type=int, default=None,
                         help="Spectral truncation (T21, T42, etc.). Sets grid_type=gaussian.")
     # Detect whether ``--grid-type`` was passed explicitly so the
@@ -154,9 +154,15 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.grid_type == "cubed_sphere":
+        # The cube's energy fixer lives in the column model, not in the bare
+        # core this script would step (#3101).
+        parser.error("--grid-type cubed_sphere has no energy fixer in this "
+                     "script; run the cube with scripts/run/run_amip.py "
+                     "--column-lane")
     if args.discretization is None:
-        args.discretization = ("fv3_duo" if args.grid_type == "cubed_sphere"
-                               else "cdgrid")
+        args.discretization = {"latlon": "latlon_cgrid", "gaussian": "spectral",
+                               "voronoi": "mpas"}[args.grid_type]
 
     # iter-71 (mirrors iter-67/70 on run_rce_mpi_long.py): validate
     # numeric CLI args reject NaN/inf + out-of-range values with
@@ -221,8 +227,8 @@ def main():
     # ``component_factory._DRIVER_SUPPORTED`` for the lat-lon C-grid
     # solver.  The alias is meaningful only on the lat-lon grid; on
     # any other grid_type it would silently re-route to a different
-    # solver (e.g. cubed_sphere/finite_volume → CDGrid), which is not
-    # what a user typing ``--discretization latlon_fv`` is asking for.
+    # solver, which is not what a user typing ``--discretization
+    # latlon_fv`` is asking for.
     # When the user did NOT explicitly choose ``--grid-type``, infer
     # ``latlon``; when they did, fail fast on a mismatch instead of
     # silently overriding the explicit grid choice.
@@ -247,18 +253,13 @@ def main():
 
     # The grid-specific adapters (init function, to_grid_arrays,
     # apply_T_update, apply_friction) below are tied to the unique
-    # model class supported on each grid (cubed_sphere → CDGrid,
-    # gaussian → Spectral, latlon → CGridLatLon, voronoi → MPAS).
+    # model class supported on each grid (gaussian → Spectral,
+    # latlon → CGridLatLon, voronoi → MPAS).
     # Reject mismatched (grid_type, discretization) combinations up
     # front so the spectral adapter is never paired with a non-spectral
     # state, etc.  Driver factory would catch this too, but the message
     # here is more direct for a user who wired the script wrong.
-    if args.grid_type == "cubed_sphere" and args.discretization != "fv3_duo":
-        raise ValueError(
-            "Cubed-sphere atmosphere requires fv3_duo; "
-            f"retired or unsupported discretization {args.discretization!r}.")
     _expected_disc = {
-        "cubed_sphere": {"fv3_duo"},
         "gaussian": {"spectral"},
         "latlon": {"finite_volume", "centered", "latlon_cgrid"},
         "voronoi": {"mpas"},
@@ -284,7 +285,10 @@ def main():
     if args.dt is not None:
         DT = args.dt
     else:
-        DT = auto_dt_rce(args.grid_type, N)
+        try:
+            DT = auto_dt_rce(args.grid_type, N)
+        except ValueError as exc:
+            raise SystemExit(f"error: --dt rejected: {exc}") from None
     OUTPUT_DIR = Path(args.output or f"results/rce_{args.mode}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -298,10 +302,7 @@ def main():
     grid_type = args.grid_type
     discretization = args.discretization
 
-    if grid_type == "cubed_sphere":
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        grid = create_cubed_sphere(N)
-    elif grid_type == "gaussian":
+    if grid_type == "gaussian":
         from legoesm.grids.gaussian import create_gaussian_grid
         grid = create_gaussian_grid(N)
     elif grid_type == "latlon":
@@ -341,16 +342,13 @@ def main():
     # module) and re-raise everything else.
     try:
         from legoesm.core.cfl import (
-            cfl_max_dt, estimate_min_dx_cubed_sphere,
-            estimate_min_dx_gaussian, estimate_min_dx_icosahedral,
+            cfl_max_dt, estimate_min_dx_gaussian, estimate_min_dx_icosahedral,
             estimate_min_dx_latlon,
         )
     except ImportError as _exc:
         print(f"  CFL advisory unavailable ({_exc!r}); skipping.")
     else:
-        if grid_type == "cubed_sphere":
-            _dx_min = estimate_min_dx_cubed_sphere(N)
-        elif grid_type == "latlon":
+        if grid_type == "latlon":
             _dx_min = estimate_min_dx_latlon(N)
         elif grid_type == "gaussian":
             _dx_min = estimate_min_dx_gaussian(N)
@@ -415,10 +413,7 @@ def main():
     # ---------------------------------------------------------------
     # Initial atmospheric state (isothermal 280 K, at rest)
     # ---------------------------------------------------------------
-    if grid_type == "cubed_sphere":
-        from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init
-        state = held_suarez_init(grid, sigma, T_init=280.0)
-    elif grid_type == "voronoi":
+    if grid_type == "voronoi":
         from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
         state = held_suarez_init_mpas(grid, sigma, T_init=280.0)
     elif grid_type == "gaussian":
@@ -495,7 +490,6 @@ def main():
                 & jnp.all(jnp.isfinite(s.p_s.data))
             )
     else:
-        # cubed_sphere & latlon both expose HydrostaticState with u, v.
         def to_grid_arrays(s):
             return s.T.data, s.p_s.data, s.u.data, s.v.data
 
@@ -621,10 +615,7 @@ def main():
 
     # Grid-specific hyperdiffusion (spectral/voronoi handle diffusion in dycore)
     _apply_hyperdiff = None
-    if grid_type == "cubed_sphere":
-        from legoesm.core.operators_3d import hyperdiffusion_3d
-        _apply_hyperdiff = lambda q, coeff: hyperdiffusion_3d(q, grid, coeff)
-    elif grid_type == "latlon":
+    if grid_type == "latlon":
         from legoesm.core.operators_latlon_3d import hyperdiffusion_3d as hyperdiffusion_3d_ll
         _apply_hyperdiff = lambda q, coeff: hyperdiffusion_3d_ll(q, grid, coeff)
 
@@ -812,15 +803,14 @@ def main():
         # Hyperdiffusion on q_v (dampen 2Δx noise; spectral/voronoi handle in dycore)
         if _apply_hyperdiff is not None:
             dq_smooth = _apply_hyperdiff(q_v, HYPERDIFF)
-            if grid_type == "latlon":
-                # The existing smoother conserves area*q, not area*dp*q.
-                q_smooth = restore_level_mass(
-                    (q_v + dt * dq_smooth).reshape(-1, NLEV),
-                    q_v.reshape(-1, NLEV),
-                    sigma.layer_thickness_dp(p_s).reshape(-1, NLEV),
-                    grid.grid_area.reshape(-1), clip=True,
-                ).reshape(q_v.shape)
-                dq_smooth = (q_smooth - q_v) / dt
+            # The existing smoother conserves area*q, not area*dp*q.
+            q_smooth = restore_level_mass(
+                (q_v + dt * dq_smooth).reshape(-1, NLEV),
+                q_v.reshape(-1, NLEV),
+                sigma.layer_thickness_dp(p_s).reshape(-1, NLEV),
+                grid.grid_area.reshape(-1), clip=True,
+            ).reshape(q_v.shape)
+            dq_smooth = (q_smooth - q_v) / dt
             dq_dt = dq_dt + dq_smooth
 
         return dT_dt, dq_dt, T_sfc_new, T_deep, W_new, precip, q_c_detrain
@@ -852,7 +842,7 @@ def main():
                                         morrison_config)
             def up(f, t, *, water=True):
                 raw = rs(f) + dt * t
-                if grid_type != "cubed_sphere" and water:
+                if water:
                     raw = conservative_positive_clip_global(
                         raw, ph[:, 1:] - ph[:, :-1], area=grid.grid_area.reshape(-1))[0]
                 else:
@@ -895,7 +885,7 @@ def main():
           f"SBM convection + {_micro_label} microphysics")
     print("=" * 70)
     _grid_labels = {
-        "cubed_sphere": f"C{N}", "gaussian": f"T{N}",
+        "gaussian": f"T{N}",
         "latlon": f"LL{N}", "voronoi": f"V{N}",
     }
     print(f"  Grid:     {_grid_labels[grid_type]}/L{NLEV} ({grid_type}/{discretization})"
@@ -925,13 +915,12 @@ def main():
                                  N_c=_z3, N_r=_z3, N_i=_z3)
 
     water_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
-    if grid_type != "cubed_sphere":
-        water = {"q_v": q_v}
-        if USE_MORRISON:
-            water.update({k: getattr(hydro, k) for k in water_names[1:]})
-        state = state._replace(tracers={
-            k: Field(v, name=k, units="kg/kg") for k, v in water.items()
-        })
+    water = {"q_v": q_v}
+    if USE_MORRISON:
+        water.update({k: getattr(hydro, k) for k in water_names[1:]})
+    state = state._replace(tracers={
+        k: Field(v, name=k, units="kg/kg") for k, v in water.items()
+    })
 
     for step in range(n_steps):
         # (1) Dynamics only (no inline physics)
@@ -943,12 +932,11 @@ def main():
         # / Perot reconstruction.
         T_grid, p_s_grid, u_grid, v_grid = to_grid_arrays(state)
 
-        if grid_type != "cubed_sphere":
-            q_v = state.tracers["q_v"].data
-            if USE_MORRISON:
-                hydro = hydro._replace(**{
-                    k: state.tracers[k].data for k in water_names[1:]})
-                q_c_rad = hydro.q_c
+        q_v = state.tracers["q_v"].data
+        if USE_MORRISON:
+            hydro = hydro._replace(**{
+                k: state.tracers[k].data for k in water_names[1:]})
+            q_c_rad = hydro.q_c
 
         # (2) Operator-split physics
         _T_deep_in = T_deep if IS_TWO_LAYER else jnp.zeros(shape_2d)
@@ -962,9 +950,8 @@ def main():
             T_deep = _T_deep_out
         new_T = T_grid + DT * dT_dt
         q_raw = q_v + DT * dq_dt
-        q_v = (jnp.maximum(q_raw, 0.0) if grid_type == "cubed_sphere" else
-               conservative_positive_clip_global(
-                   q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0])
+        q_v = conservative_positive_clip_global(
+            q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0]
 
         # (3) Grid-scale condensation
         if USE_MORRISON:
@@ -976,9 +963,8 @@ def main():
                 new_T, p_s_grid, q_v, hydro, DT)
             new_T = new_T + DT * dT_m
             q_raw = q_v + DT * dqv_m
-            q_v = (jnp.maximum(q_raw, 0.0) if grid_type == "cubed_sphere" else
-                   conservative_positive_clip_global(
-                       q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0])
+            q_v = conservative_positive_clip_global(
+                q_raw, sigma.layer_thickness_dp(p_s_grid), area=grid.grid_area)[0]
             q_c_rad = hydro.q_c
             state = apply_T_update(state, new_T)
             precip = precip + micro_precip
@@ -1000,34 +986,33 @@ def main():
             if IS_LAND:
                 W_bucket = jnp.clip(W_bucket + DT * ls_precip, 0.0, W_max)
 
-        if grid_type != "cubed_sphere":
-            # All increments above use the same pre-physics layer masses.
-            # Book their net source ONCE, then remap onto the new pressure.
-            water = {"q_v": q_v}
-            if USE_MORRISON:
-                water.update({k: getattr(hydro, k) for k in water_names[1:]})
-            tracers, p_s_new = apply_physics_water_mass(
-                state.tracers,
-                {k: (v - state.tracers[k].data) / DT for k, v in water.items()},
-                p_s_grid, sigma, DT,
-            )
-            if grid_type == "gaussian":
-                # Same pressure-increment projection/remap as the spectral
-                # apply_grid_physics_increments bridge: preserve tracer mass
-                # on the pressure the truncated basis can actually represent.
-                lnps_hat = state.lnps_hat.data + sh_analysis(
-                    grid, jnp.log(p_s_new / p_s_grid))
-                p_s_eff = jnp.exp(sh_synthesis(grid, lnps_hat))
-                _, tracers = shift_ps_keep_tracer_mass(
-                    p_s_new, tracers, sigma, p_s_eff - p_s_new)
-                state = state._replace(
-                    lnps_hat=state.lnps_hat.replace(data=lnps_hat), tracers=tracers)
-            else:
-                state = state._replace(p_s=state.p_s.replace(data=p_s_new), tracers=tracers)
-            q_v = tracers["q_v"].data
-            if USE_MORRISON:
-                hydro = hydro._replace(**{k: tracers[k].data for k in water_names[1:]})
-                q_c_rad = hydro.q_c
+        # All increments above use the same pre-physics layer masses.
+        # Book their net source ONCE, then remap onto the new pressure.
+        water = {"q_v": q_v}
+        if USE_MORRISON:
+            water.update({k: getattr(hydro, k) for k in water_names[1:]})
+        tracers, p_s_new = apply_physics_water_mass(
+            state.tracers,
+            {k: (v - state.tracers[k].data) / DT for k, v in water.items()},
+            p_s_grid, sigma, DT,
+        )
+        if grid_type == "gaussian":
+            # Same pressure-increment projection/remap as the spectral
+            # apply_grid_physics_increments bridge: preserve tracer mass
+            # on the pressure the truncated basis can actually represent.
+            lnps_hat = state.lnps_hat.data + sh_analysis(
+                grid, jnp.log(p_s_new / p_s_grid))
+            p_s_eff = jnp.exp(sh_synthesis(grid, lnps_hat))
+            _, tracers = shift_ps_keep_tracer_mass(
+                p_s_new, tracers, sigma, p_s_eff - p_s_new)
+            state = state._replace(
+                lnps_hat=state.lnps_hat.replace(data=lnps_hat), tracers=tracers)
+        else:
+            state = state._replace(p_s=state.p_s.replace(data=p_s_new), tracers=tracers)
+        q_v = tracers["q_v"].data
+        if USE_MORRISON:
+            hydro = hydro._replace(**{k: tracers[k].data for k in water_names[1:]})
+            q_c_rad = hydro.q_c
 
         # (4) Rayleigh friction
         state = apply_friction(state, fric_decay)

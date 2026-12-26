@@ -132,7 +132,7 @@ def test_rce_cross_grid_wrapper_pins_only_the_latlon_dt():
     body = _GRID_TABLE_RE.search(script.read_text()).group("body")
     rows = [line.strip().strip('"').split(":") for line in body.splitlines() if line.strip()]
     assert {r[0]: r[4:] for r in rows} == {
-        "cubed_sphere": [], "latlon": ["75"], "voronoi": [], "gaussian": []}
+        "latlon": ["75"], "voronoi": [], "gaussian": []}
     # The loop must read the fifth field and pass it on.
     assert "read -r GRID RES DISC FOLDER DT <<<" in script.read_text()
     assert '${DT:+--dt "$DT"}' in script.read_text()

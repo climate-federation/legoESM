@@ -13,7 +13,6 @@ Run under MPI::
 from __future__ import annotations
 
 import os
-import tempfile
 
 import numpy as np
 import pytest
@@ -28,15 +27,7 @@ from legoesm.driver.config import (  # noqa: E402
     OutputConfig,
 )
 from legoesm.driver import model_driver as md  # noqa: E402
-
-
-def _shared_tmpdir(prefix):
-    comm = MPI.COMM_WORLD
-    d = None
-    if comm.Get_rank() == 0:
-        d = tempfile.mkdtemp(prefix=prefix, dir=os.environ.get(
-            "LEGOESM_TEST_SHARED_TMP", "/work/bd1083/b309178/diffESM"))
-    return comm.bcast(d, root=0)
+from tests.distributed.test_mpas_multilayer_land_mpi import _shared_tmpdir  # noqa: E402
 
 
 def test_ledger_runs_and_writes_global_rows_under_mpi():

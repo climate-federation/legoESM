@@ -84,6 +84,7 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, OceanZStarCoordinate, compute_ocean_jacobian,
 )
+from legoesm.grids.halo_latlon import refuse_split_latitude
 
 __physics_contract__ = {
     "summary": (
@@ -1143,6 +1144,7 @@ def compute_nemo_native_slopes(
     retain the historical static-face construction.  Partial-step and
     ice-shelf geometry remain out of scope (risfdep=0, mikt=1).
     """
+    refuse_split_latitude("the NEMO-native GM/Redi slopes")
     zeps = 1.0e-20
     dtype = rho.dtype
     _uv_source_rounding = cfg.slope_uv_source_rounding
@@ -2002,6 +2004,7 @@ def nemo_kappa_gm_to_faces(kappa_t, u_surf_mask, v_surf_mask):
     ``kappa_t`` columns; ``v_surf_mask`` (n_lat, n_lon) NORTH-face analogue.
     Returns ``(kappa_u, kappa_v)``, each (n_lat, n_lon).
     """
+    refuse_split_latitude("the NEMO GM coefficient")
     ax_y, ax_x = 0, 1
     kappa_u = 0.5 * (kappa_t + jnp.roll(kappa_t, -1, ax_x)) * u_surf_mask
     kappa_v = 0.5 * (kappa_t + jnp.roll(kappa_t, -1, ax_y)) * v_surf_mask
@@ -2355,6 +2358,7 @@ def nemo_eiv_bolus_transport(
     (NEMO ``traadv``: the eiv velocity is added to the advecting velocity
     BEFORE the tracer scheme).  Axes: ``(lat=jj, lon=ji, lev=jk)``.
     """
+    refuse_split_latitude("the NEMO eddy-induced transport")
     ax_y, ax_x, ax_z = 0, 1, 2
     if isinstance(kappa_GM, jnp.ndarray) and kappa_GM.ndim == 3:
         aeiu = jnp.broadcast_to(kappa_GM, out_shape)
@@ -2479,6 +2483,7 @@ def nemo_iso_face_masks(u_mask, v_mask, act, *, grid=None, north_fold=False):
     (traldf_iso_a33) so the two sides of the explicit/implicit split build
     their stencils from IDENTICAL masks (#1226).
     """
+    refuse_split_latitude("the NEMO iso-neutral face masks")
     umask = u_mask[:, 1:, jnp.newaxis] * act * jnp.roll(act, -1, axis=1)
     # Neighbour evaluated after the slice: keeps the pre-fold program order.
     vmask = v_mask[1:, :, jnp.newaxis] * act * (
@@ -2520,6 +2525,7 @@ def nemo_iso_w_kappa_sums(
     bit-identical.  Returns ``(ksum_u, cnt_u, ksum_v, cnt_v)``, all
     (n_lat, n_lon, nlev).
     """
+    refuse_split_latitude("the NEMO iso-neutral operator")
     ax_y, ax_x, ax_z = 0, 1, 2
     up = lambda a: jnp.roll(a, +1, ax_z)     # level k-1 view
     aht_v_ = aht if aht_v is None else aht_v
@@ -2625,6 +2631,7 @@ def nemo_iso_a33(aht, umask, vmask, wmask, wslpi, wslpj,
     diverge (#1226).  ``aht_v`` (default ``None`` -> reuse ``aht``): see
     ``nemo_iso_w_kappa_sums``.
     """
+    refuse_split_latitude("the NEMO iso-neutral operator")
     if evaluation not in ("normalized_square", "nemo_literal"):
         raise ValueError(
             "nemo_iso_a33 evaluation must be 'normalized_square' or "
@@ -2831,6 +2838,7 @@ def nemo_iso_lap_tracer_tendency_latlon_cgrid(
       (mode-(b) approximation; corr 0.96, amplitude ~1.35).  The documented
       follow-up is native four-position slopes to tighten amplitude toward 1.
     """
+    refuse_split_latitude("the NEMO iso-neutral operator")
     # ponytail: v1 places legoESM's single interface slope field (S_x,S_y) at
     # both the u/v-point (tracer level) and w-point NEMO positions — the
     # mode-(b) 0.96 placement.  Native four-position slopes (uslp/vslp@tracer,
