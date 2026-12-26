@@ -43,12 +43,12 @@ def noleap_day(time: pd.DatetimeIndex) -> np.ndarray:
     """Day of a 365-day year (1 = 1 January, whole numbers), as the solar and monthly-climatology routines count:
     29 February repeats day 59, so every later date has the same number in all years."""
     d = time.dayofyear.values
-    return d - (time.is_leap_year & (d > 59))
+    return d - (time.is_leap_year & (d > 59))  # coeff-ok: calendar, 28 February is day 59
 
 
 def model_day(time: pd.DatetimeIndex) -> np.ndarray:
     """Days since 1 January 00:00 in a 365-day year, with the hour as a fraction: the land driver's clock for monthly maps."""
-    return noleap_day(time) - 1 + (time.hour.values + time.minute.values / 60) / 24
+    return noleap_day(time) - 1 + (time.hour.values + time.minute.values / 60) / 24  # coeff-ok: 24 hours in a day
 
 
 def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSurface, pd.DatetimeIndex]:
@@ -86,7 +86,7 @@ def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSu
     e = np.maximum(np.asarray(saturation_vapor_pressure(jnp.asarray(t_k))) - x["VPD"] * 100.0, 0.0)
     q = constants.epsilon * e / (p - (1.0 - constants.epsilon) * e)
     rain = x["P"] / STEP_S
-    utc = time.values[:, None] + (900 - np.round(place["utc_offset_h"] * 3600)).astype("timedelta64[s]")[None]  # centre of the step
+    utc = time.values[:, None] + (STEP_S / 2 - np.round(place["utc_offset_h"] * 3600)).astype("timedelta64[s]")[None]  # centre of the step
     utc = pd.DatetimeIndex(utc.ravel())
     hour = (utc.hour + utc.minute / 60).values.reshape(n_steps, -1)
     lat, lon = (np.deg2rad(place[k])[None] for k in ("lat", "lon"))
