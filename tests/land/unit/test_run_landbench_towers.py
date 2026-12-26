@@ -119,7 +119,7 @@ def small(tmp_path, monkeypatch):
     monkeypatch.setattr(lt, "YEARS", (2000, 2001))
 
     class Model:
-        reject = missing = None
+        reject, missing, rejected_steps = None, None, 18  # in each of the two years; 35 of 35,088 steps are allowed
 
         def __init__(self, sites, *_):
             self.sites, self.plants = sites, [(13, "class")] * len(sites)
@@ -133,7 +133,7 @@ def small(tmp_path, monkeypatch):
             o = {v: self.code + 1e5 * i + np.asarray(xs)[:, None] % 9e4 for i, v in enumerate(lt.SUBMITTED)}
             o |= {k: np.zeros((n, len(self.sites))) for k in ("rejected", "unsolved", "G_corrected_by", "water_in")}
             if Model.reject in self.sites:
-                o["rejected"][5, self.sites.index(Model.reject)] = True
+                o["rejected"][:Model.rejected_steps, self.sites.index(Model.reject)] = True
             if Model.missing in self.sites:
                 o["TS_F_MDS_1"][7, self.sites.index(Model.missing)] = np.inf
             return s, o
@@ -194,6 +194,15 @@ def test_a_bad_step_is_not_a_submission(small, what, monkeypatch):
     lt.run(out, "0/1")
     with pytest.raises(ValueError, match="(?s)not a submission.* 1 towers.*BB-Two"):
         lt.check(out)
+
+
+def test_a_few_held_steps_are_listed(small, monkeypatch):
+    out, model = small
+    monkeypatch.setattr(model, "reject", "BB-Two")
+    monkeypatch.setattr(model, "rejected_steps", 17)
+    lt.init(out)
+    lt.run(out, "0/1")
+    assert lt.check(out).rejected_steps.tolist() == [0, 34, 0]
 
 
 @pytest.mark.parametrize("reverted, held", [(False, False), (True, False), (False, True)])
