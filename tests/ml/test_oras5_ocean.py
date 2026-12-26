@@ -1041,6 +1041,26 @@ def test_energy_manifest_binds_both_date_lists_and_geometry(tmp_path):
         T.energy_manifest(path)
 
 
+def test_scoring_version_may_differ_from_the_training_only_in_script_and_tests(tmp_path):
+    import subprocess
+    def git(*args):
+        return subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    def commit(name, text):
+        path = tmp_path / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text)
+        git('add', name); git('commit', '-q', '-m', name)
+        return {'commit': git('rev-parse', 'HEAD'), 'dirty': 0}
+    git('init', '-q')
+    script = 'scripts/run/train_ocean_wb_physics.py'
+    first = commit(script, 'a')
+    commit(script, 'b')
+    allowed = commit('tests/ml/test_x.py', 'x')
+    assert T.same_model_source(first, first, tmp_path) and T.same_model_source(first, allowed, tmp_path)
+    assert not T.same_model_source(first, dict(allowed, dirty=1), tmp_path)
+    changed_model = commit('packages/ocean/model.py', 'm')
+    assert not T.same_model_source(first, changed_model, tmp_path)
+
+
 def test_energy_eval_keeps_nan_dates_and_transient_unscored_failure(tmp_path):
     scales = dict(mean=2.,var=4.,spec=8.)
     protocol = dict(dates=['a','b'],scales=scales,geometry='mesh',start_values={'A_h':120000.})

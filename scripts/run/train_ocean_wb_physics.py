@@ -572,6 +572,21 @@ def energy_digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+def same_model_source(training, now, repo=REPO):
+    """May code version ``now`` score a training made with version ``training``?  Yes if both are
+    clean commits that differ in nothing but this script and the tests, so the packages (model, loss
+    terms, data) are the same.  This script assembles the step and the loss: whoever changes it must
+    see that those stay as they were, and the receipt names both versions."""
+    if training == now:
+        return True
+    if training["dirty"] or now["dirty"]:
+        return False
+    changed = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--name-only", training["commit"], now["commit"]],
+        check=True, capture_output=True, text=True).stdout.splitlines()
+    return all(f == "scripts/run/train_ocean_wb_physics.py" or f.startswith("tests/") for f in changed)
+
+
 def energy_write_json(path, value):
     """Atomic partial receipts; JSON NaN is deliberately preserved, as in eval.json."""
     path = Path(path)
@@ -1327,6 +1342,7 @@ def main(argv=None):
     # mask separates inside a cell; this needs the model's own wet levels, hence a second setup.
     wet_nlev = ((np.asarray(state0.land_mask.data)[..., None] > 0)
                 & np.asarray(model.z_coord.is_active)).sum(axis=-1)
+    fu_mask, fv_mask = fu, fv            # as read off the native mask, before the repair
     fu, fv, closed = O.close_false_openings(
         np.isfinite(nat.values), nat.latitude.values, nat.longitude.values, fu, fv, wet_nlev)
     print(f"[{label}] false coastal openings closed: {len(closed)} faces, "
@@ -1554,7 +1570,8 @@ def main(argv=None):
         training = json.loads((a.energy_training_dir / "run_meta.json").read_text())
         scale_receipt = json.loads((a.energy_training_dir / "energy_scales.json").read_text())
         scales = scale_receipt["scales"]
-        if training["energy_source"] != energy_source or scale_receipt["source"] != energy_source:
+        if scale_receipt["source"] != training["energy_source"] or not same_model_source(
+                training["energy_source"], energy_source):
             raise ValueError("energy evaluation source differs from training/BEFORE scales")
         if scale_receipt["train_dates"] != training["dates"]:
             raise ValueError("BEFORE scale training dates differ from training metadata")
@@ -1579,8 +1596,8 @@ def main(argv=None):
             for name, actual, historical in (
                     ("depth cap", cap, np.load(old / "oras5_depth_cap.npy")),
                     ("dz", dz, np.loadtxt(old / "dz.txt")),
-                    ("face u", fu, old_faces["face_nlev_u"]),
-                    ("face v", fv, old_faces["face_nlev_v"])):
+                    ("face u", fu_mask, old_faces["face_nlev_u"]),
+                    ("face v", fv_mask, old_faces["face_nlev_v"])):
                 if not np.array_equal(actual, historical):
                     raise ValueError(f"historical eval geometry differs: {name}")
         protocol = dict(manifest_sha256=energy_digest(a.energy_eval_manifest.read_bytes()),
@@ -1591,7 +1608,7 @@ def main(argv=None):
                         deterministic_days=a.days, stat_window_days=a.stat_window_days,
                         members=a.stat_members, noise_K=a.stat_ic_noise_K,
                         forcing=a.forcing, dt=a.dt, config=energy_digest(str(base_cfg)),
-                        source=energy_source,
+                        source=energy_source, training_source=training["energy_source"],
                         historical_normalizers="UNVERIFIED: historical numeric std not saved; "
                         "recomputed by unchanged six-day pooled IC normalizer")
         before = (json.loads((a.energy_before_dir / "energy_eval.json").read_text())
