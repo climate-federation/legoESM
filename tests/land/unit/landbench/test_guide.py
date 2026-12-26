@@ -33,6 +33,12 @@ def test_grid_variables():
     assert {r[0]: set(r[2].split(", ")) for r in rows} == {v: {k for k, t in sg.TARGETS.items() if v in t.model} for v in sg.UNITS}
 
 
+def test_statements_about_the_grid_scorer():
+    assert "within 100,000 mm of 0" in TEXT and sg.LIMITS["water_storage"] == (-1e5, 1e5)
+    assert {k for k, t in sg.TARGETS.items() if t.demean} == {"soil_moisture", "soil_stations", "water_storage"}  # "compared without their mean"
+    assert sg.TARGETS["albedo"].model == ("sw_up", "sw_down")
+
+
 def test_headline():
     want = [[g, u, ", ".join(t)] for g, units in sg.HEADLINE.items() for u, t in units.items()]
     assert table("headline") == want

@@ -19,7 +19,7 @@ There are two submissions, scored on their own. Send one or both.
 |---|---|---|
 | Weather at the towers | `ROOT/forcing/towers_met_hh.zarr` | 30 min, 2000-2023, no gaps; `<name>_flag`: 0 measured, 1 ERA5 with a site correction, 2 ERA5 or gridded rain |
 | Weather on the grid | `ROOT/raw/era5_land_hourly.zarr` | hourly; the time stamp is the END of the hour; radiation and rain are sums over it |
-| Rain on the grid | `ROOT/forcing/precip_daily.zarr` | mm per UTC day, use it instead of ERA5 rain; hourly: `load_hourly` in `scripts/data/landbench/forcing_precip.py` |
+| Rain on the grid | `ROOT/forcing/precip_daily.zarr` | mm per UTC day, use it instead of ERA5 rain; hourly: `load_hourly` in `scripts/data/landbench/forcing_precip.py`, whose time stamp is the START of the hour: move the ERA5 stamps back by one hour before joining the two |
 | CO2 | `docs/landbench/co2_global_monthly.csv` | one global value per month |
 | Tower places | `docs/landbench/tower_sites.csv` | latitude, longitude, UTC offset, ERA5 cell |
 | Land fraction of the cells | `ROOT/targets/land_fraction.zarr` | cells with any land are included |
@@ -37,7 +37,7 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 - Nothing measured in 2015-2020 may be used for training, tuning or choosing a model.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
-- Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets.
+- Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets. Photosynthesis and respiration of the towers are allowed: they are split from measured carbon exchange, and the tower store keeps only steps with a measured one.
 
 ## Tower submission
 
@@ -74,9 +74,9 @@ Values are means over the day and over the cell, except the surface temperatures
 | `soil_moisture` | m3 m-3 | `soil_moisture`, `soil_stations` | surface layer, about 5 cm |
 | `snow_cover` | % | `snow_terra`, `snow_aqua` | covered part of the cell |
 | `swe` | mm | `swe_stations` | snow water equivalent |
-| `water_storage` | mm | `water_storage` | all water on and in the land; any constant offset |
+| `water_storage` | mm | `water_storage` | all water on and in the land; any constant offset that keeps it within 100,000 mm of 0 |
 | `sw_up` | W m-2 | `sw_up`, `albedo` | reflected shortwave |
-| `sw_down` | W m-2 | `albedo` | incoming shortwave of the model's forcing |
+| `sw_down` | W m-2 | `albedo` | incoming shortwave of the model's forcing; needed with `sw_up` for the albedo, not scored alone |
 | `lw_up` | W m-2 | `lw_up` | emitted and reflected longwave |
 | `net_radiation` | W m-2 | `net_radiation` | positive downward |
 | `lst_1030` | K | `lst_1030` | radiometric surface temperature at 10:30 local solar time |
@@ -98,7 +98,7 @@ xr.Dataset({"swe": (("time", "cell"), swe, {"units": "mm"})},          # swe: yo
 
 ## Scoring
 
-Leave out a variable the model does not have: it counts as skill 0. A missing value where something was measured stops the scorer; on the grid so does an impossible one. Run both as Slurm jobs:
+Leave out a variable the model does not have: it counts as skill 0. A missing value where something was measured stops the scorer. On the grid so does an impossible value (outside `LIMITS` in `score_grid.py`) in any cell, scored or not, and an albedo outside 0 to 1 where one was measured. Run both as Slurm jobs:
 
 ```bash
 python scripts/validate/landbench/score_towers.py score MY_TOWERS.zarr --out MY_SCORES --uses-past-targets no
@@ -116,7 +116,7 @@ Each writes into a new folder `headline.csv` (the numbers to quote) and `summary
 | `new_time` | trained on | 2015-2020 |
 | `new_place` (towers only) | held out | 2000-2014 |
 | `both` | held out | 2015-2020 |
-| `no_record` (towers only, not averaged in) | towers without measurements before 2015 | 2015-2020 |
+| `no_record` (towers only, not averaged in) | towers of the training list without any measurement before 2015 | 2015-2020 |
 
 Groups at the towers: energy, carbon, soil. Groups on the grid, with their units:
 
@@ -138,7 +138,7 @@ Groups at the towers: energy, carbon, soil. Groups on the grid, with their units
 - Tower baselines so far, overall skill: climatology 0 by definition, LSTM 0.273, untuned legoESM land model -0.092 (0.291 and 0.072 without ground heat flux, which the towers measure at a depth and models give at the surface: quote both).
 - Persistence (the last measured day) reaches 0.40, but only at known towers and only because it reads past measurements.
 - Water storage: satellite noise keeps even a perfect model near 0.45 to 0.60; compare with `ceiling` in `summary.csv`.
-- Soil moisture and water storage are compared without their mean, because layers and levels differ.
+- On the grid, soil moisture (satellite and stations) and water storage are compared without their mean, because layers and levels differ. At the towers the mean of soil water counts.
 - Snow and soil stations lie in the United States only, and the snow stations are those within 200 m of the mean height of their cell.
 - Fluorescence starts in 2018, so its climatology is fitted on the other test years; it is never a training target.
 - River runoff is not scored yet.
