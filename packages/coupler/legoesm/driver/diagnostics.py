@@ -1080,7 +1080,8 @@ class DiagnosticCollector:
         return self._cloud_config._replace(clubb_cf_override_p_min_pa=0.0)
 
     def _cam6_cloud_kwargs(self, cloud_fraction, conv_mass_flux_up,
-                           conv_icwmr, lat_deg, p_s, ncol, nlev):
+                           conv_icwmr, lat_deg, p_s, ncol, nlev,
+                           mf_cloudfrac=None, mf_qc=None):
         """Extra ``compute_cloud_properties`` kwargs for cloud_scheme
         'cam6_clubb': the CLUBB cloud fraction + deep-convection carries, lat
         [rad] and interface pressures.  For any other scheme: the advected
@@ -1124,10 +1125,14 @@ class DiagnosticCollector:
                 jnp.asarray(conv_mass_flux_up), (ncol, nlev + 1)),
             conv_icwmr=jnp.reshape(jnp.asarray(conv_icwmr), (ncol, nlev)),
             clubb_config=self._clubb_config,
+            **{k: jnp.reshape(jnp.asarray(v), (ncol, nlev)) for k, v in (
+                ("mf_cloudfrac", mf_cloudfrac), ("mf_qc", mf_qc))
+               if v is not None},
         )
 
     def _clt_percent(self, T, p_s, q_v, q_c, q_i=None, *, cloud_fraction=None,
-                     conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None):
+                     conv_mass_flux_up=None, conv_icwmr=None, lat_deg=None,
+                     mf_cloudfrac=None, mf_qc=None):
         """Total cloud cover [%] under MAXIMUM-RANDOM overlap, or ``None``.
 
         SHARED by the cube/lat-lon :meth:`collect` path and the lean MPAS
@@ -1186,7 +1191,7 @@ class DiagnosticCollector:
             q_ice=q_ice_col,
             **self._cam6_cloud_kwargs(
                 cloud_fraction, conv_mass_flux_up, conv_icwmr, lat_deg,
-                p_s, ncol, nlev),
+                p_s, ncol, nlev, mf_cloudfrac, mf_qc),
         )
         return np.asarray(
             jnp.reshape(maximum_random_overlap(cloud_props.cloud_fraction),
@@ -1888,6 +1893,8 @@ class DiagnosticCollector:
         cloud_fraction=None,
         conv_mass_flux_up=None,
         conv_icwmr=None,
+        mf_cloudfrac=None,
+        mf_qc=None,
         q_v=None,
         q_c=None,
         q_i=None,
@@ -2052,7 +2059,11 @@ class DiagnosticCollector:
               sub-grid in-cloud condensate floor (the diagnostic-fraction
               schemes sundqvist / xu_randall; ``resolved`` has no floor),
               plus the *q_s* column when the collector's
-              ``snow_in_radiation`` is set; graupel is never included.  Reported in mass units,
+              ``snow_in_radiation`` is set; graupel is never included.
+              Under ``cam6_conv_water_in_rad`` the water inside deep
+              convective clouds (CLUBB-MF's plumes included) is counted as the
+              radiation counts it (CMIP6: "both large-scale and convective
+              cloud").  Reported in mass units,
               so the cloud-optics sub-grid inhomogeneity and partial-coverage
               thinning factors (radiative-transfer corrections, not mass) are
               pinned off.
@@ -2331,7 +2342,8 @@ class DiagnosticCollector:
                     T_np, p_s_np, q_v_np, q_c_np, q_i_np,
                     cloud_fraction=cloud_fraction,
                     conv_mass_flux_up=conv_mass_flux_up,
-                    conv_icwmr=conv_icwmr, lat_deg=lat_deg)
+                    conv_icwmr=conv_icwmr, lat_deg=lat_deg,
+                    mf_cloudfrac=mf_cloudfrac, mf_qc=mf_qc)
                 if clt_field is not None:
                     r = self._regrid_to_latlon_2d(clt_field)
                     if r is not None:
@@ -2395,7 +2407,8 @@ class DiagnosticCollector:
                     q_ice=None if q_i_np is None else jnp.asarray(q_i_np),
                     **self._cam6_cloud_kwargs(
                         cloud_fraction, conv_mass_flux_up, conv_icwmr,
-                        lat_deg, p_s_np, *np.shape(T_np)[-2:]),
+                        lat_deg, p_s_np, *np.shape(T_np)[-2:],
+                        mf_cloudfrac, mf_qc),
                 )
                 self._cloud_paths_radiative = True
                 # Per-layer grid-mean paths [kg/m2] -> column path.
@@ -3163,6 +3176,15 @@ class DiagnosticCollector:
                 if self.snow_in_radiation else
                 "Precipitating snow/graupel are excluded: this run's "
                 "radiation does not read them (CMIP6 definition).")
+            _conv_note = (
+                "Includes the water inside deep convective clouds, as this "
+                "run's radiation does (CAM6 conv_water_4rad).  "
+                if getattr(self._cloud_config, "cam6_conv_water_in_rad", 0) else
+                "It is also NOT necessarily what the radiation solved with: "
+                "this diagnostic is stratiform-only and gets no CLUBB "
+                "cloud-fraction override, so a run using the convective cloud "
+                "add-on or a CLUBB cloud fraction in radiation will see those "
+                "in rsut/rsutcs but not here.  ")
             _cloud_notes = {
                 "clwvi": ("DIAGNOSTIC condensed-water path: column integral "
                           "of the grid-mean liquid+ice condensate from the "
@@ -3172,13 +3194,8 @@ class DiagnosticCollector:
                           "xu_randall; cloud_scheme='resolved' has no floor "
                           "and reports the explicit condensate).  So it is "
                           "NOT the prognostic condensed water mass -- the "
-                          "floor is not carried by the water budget.  It is "
-                          "also NOT necessarily what the radiation solved "
-                          "with: this diagnostic is stratiform-only and gets "
-                          "no CLUBB cloud-fraction override, so a run using "
-                          "the convective cloud add-on or a CLUBB cloud "
-                          "fraction in radiation will see those in "
-                          "rsut/rsutcs but not here.  " + _snow_note +
+                          "floor is not carried by the water budget.  "
+                          + _conv_note + _snow_note +
                           "  A condensate loading "
                           "in kg m-2, not an optical path -- the cloud-optics "
                           "sub-grid inhomogeneity and partial-coverage "
