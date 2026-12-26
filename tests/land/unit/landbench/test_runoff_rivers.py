@@ -15,8 +15,9 @@ import zarr
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landbench"))
 import runoff_rivers as rr  # noqa: E402
 
-US, CA, OFF, SMALL, MEXICO = "01234567", "05AB001", "07654321", "00000009", "10037"
-BOX = {US: (-100.125, 40.125, -99.625, 40.625), CA: (-110.0, 50.0, -109.0, 50.5), OFF: (-90.0, 40.0, -89.0, 41.0), SMALL: (-95.0, 40.0, -94.9, 40.1), MEXICO: (-100.0, 40.0, -99.0, 41.0)}
+US, CA, OFF, SMALL, TIDE, MEXICO = "01234567", "05AB001", "07654321", "00000009", "08888888", "10037"
+ASKED = [SMALL, US, OFF, TIDE]
+BOX = {US: (-100.125, 40.125, -99.625, 40.625), CA: (-110.0, 50.0, -109.0, 50.5), OFF: (-90.0, 40.0, -89.0, 41.0), SMALL: (-95.0, 40.0, -94.9, 40.1), TIDE: (-105.0, 45.0, -104.5, 45.5), MEXICO: (-100.0, 40.0, -99.0, 41.0)}
 KM2 = {k: (x1 - x0) * (y1 - y0) * np.cos(np.deg2rad((y0 + y1) / 2)) * 111.195 ** 2 for k, (x0, y0, x1, y1) in BOX.items()}
 MARCH = pd.date_range("2000-03-01", "2000-03-31")
 
@@ -59,7 +60,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(rr, "RAW", raw)
     monkeypatch.setattr(rr, "DAYS", pd.date_range("2000-01-01", "2000-12-31"))
     monkeypatch.setattr(rr, "TEST", "2000-08-01")
-    sets = {"hysets": (US, CA, SMALL), "camels": (US, OFF, MEXICO)}
+    sets = {"hysets": (US, CA, SMALL), "camels": (US, OFF, TIDE, MEXICO)}
     for s, ids in sets.items():
         a, o = raw / f"caravan_outlines/attributes/{s}", raw / f"caravan_outlines/shapefiles/{s}"
         a.mkdir(parents=True), o.mkdir(parents=True)
@@ -73,14 +74,15 @@ def root(tmp_path, monkeypatch):
                 w.record(f"{s}_{i}")
     n = raw / "nwis_rivers"
     n.mkdir()
-    rows = [[i, str(d.date()), 100 + k % 3, "A", 1] for i in (US, OFF, SMALL) for k, d in enumerate(rr.DAYS)]
+    rows = [[i, str(d.date()), 100 + k % 3, "A", 1] for i in ASKED for k, d in enumerate(rr.DAYS)]
     late = {f"{US} 2000-04-{d:02d}": q for d, q in ((1, "A e"), (2, "P"), (3, "A [4]"))}  # 27 of 30 days left
     ramp = {str(d.date()): 200 + 7 * k for first in ("2000-07-27", "2000-09-05") for k, d in enumerate(pd.date_range(first, periods=10))}  # the first one crosses into the test years
     rows = [[a, b, 9e5 if f"{a} {b}" in late else ramp.get(b, v), late.get(f"{a} {b}", q), m] for a, b, v, q, m in rows]
+    next(r for r in rows if r[:2] == [TIDE, "2000-10-10"])[2] = -0.5  # the river turns once
     rows += [[US, "2000-05-04", 77, "A", 2], [US, "2000-05-05", 102, "A", 2]]  # a second method: another value (neither counts), the same value
     pd.DataFrame(rows, columns=rr.nwis.HEADER).to_csv(n / "nwis_dv_000.csv", index=False)
-    rr.write_manifest(n, "test", "1", [{"file": "nwis_dv_000.csv", "sha256": rr.sha256_file(n / "nwis_dv_000.csv"), "sites": [US, OFF, SMALL]}], start="2000-01-01", end="2000-12-31", parameterCd="00060", statCd="00003")
-    pd.DataFrame({"site_no": [US, OFF, SMALL], "drain_area_va": [KM2[US] / 1.609344 ** 2 * 1.105, KM2[OFF] / 1.609344 ** 2 * 1.12, KM2[SMALL] / 1.609344 ** 2]}).to_csv(n / "sites.tsv", sep="\t", index=False)
+    rr.write_manifest(n, "test", "1", [{"file": "nwis_dv_000.csv", "sha256": rr.sha256_file(n / "nwis_dv_000.csv"), "sites": ASKED}], start="2000-01-01", end="2000-12-31", parameterCd="00060", statCd="00003")
+    pd.DataFrame({"site_no": ASKED, "drain_area_va": [KM2[k] / 1.609344 ** 2 * {US: 1.105, OFF: 1.12}.get(k, 1) for k in ASKED]}).to_csv(n / "sites.tsv", sep="\t", index=False)
     (raw / "hydat").mkdir()
     db = sqlite3.connect(tmp_path / "x.sqlite3")
     flow = {"STATION_NUMBER": CA, "YEAR": 2000}
@@ -104,7 +106,7 @@ def root(tmp_path, monkeypatch):
 def test_store(root):
     rr.main(["build", "--store", str(root / "s.zarr")])
     g = xr.open_zarr(root / "s.zarr", consolidated=False).load()
-    assert g.gauge.values.tolist() == [US, CA] and g.country.values.tolist() == ["US", "CA"]  # one basin too small, one 12 % off the stated area
+    assert g.gauge.values.tolist() == [US, CA] and g.country.values.tolist() == ["US", "CA"]  # one basin too small, one 12 % off the stated area, one with a tide
     assert g.area.values == pytest.approx([KM2[US], KM2[CA]], rel=1e-3)
     u, c = g.runoff.sel(cell=0).to_series(), g.runoff.sel(cell=1).to_series()
     mm = lambda q, k: q * 86400 / KM2[k] / 1000  # noqa: E731
@@ -140,30 +142,30 @@ def test_store(root):
 
 def test_incomplete_download(root):
     n = root / "raw/nwis_rivers"
-    assert len(rr.batches([US, OFF, SMALL])) == 1
+    assert len(rr.batches(ASKED)) == 1
     with pytest.raises(ValueError, match="not the finished download"):
-        rr.batches([US, OFF, SMALL, "09999999"])
+        rr.batches([*ASKED, "09999999"])
     m = json.loads((n / "manifest.json").read_text())
     for k, other in (("start", "2015-01-01"), ("end", "2000-06-30"), ("statCd", "00001"), ("parameterCd", "00065")):
         (n / "manifest.json").write_text(json.dumps({**m, k: other}))
         with pytest.raises(ValueError, match="not the finished download"):
-            rr.batches([US, OFF, SMALL])
+            rr.batches(ASKED)
     (n / "manifest.json").write_text(json.dumps(m))
     (n / "sites.tsv").write_text(f"site_no\tdrain_area_va\n{US}\t100\n")
     with pytest.raises(ValueError, match="other gauges"):
-        rr.united_states([US, OFF, SMALL])
+        rr.united_states(ASKED)
     (n / "nwis_dv_001.csv").write_text("left over")
     with pytest.raises(ValueError, match="not the finished download"):
-        rr.batches([US, OFF, SMALL])
+        rr.batches(ASKED)
     (n / "nwis_dv_001.csv").unlink()
     (n / "nwis_dv_000.csv").write_text("cut")
     with pytest.raises(ValueError, match="not the finished download"):
-        rr.batches([US, OFF, SMALL])
+        rr.batches(ASKED)
 
 
 def test_candidates(root):
     g = rr.gauges()
-    assert g.index.tolist() == sorted([US, CA, OFF, SMALL]) and g.set[US] == "hysets"  # a gauge in both sets once
+    assert g.index.tolist() == sorted([CA, *ASKED]) and g.set[US] == "hysets"  # a gauge in both sets once
     p = root / "raw/caravan_outlines/attributes/hysets/attributes_hydroatlas_hysets.csv"
     d = pd.read_csv(p)
     d.loc[d.gauge_id == f"hysets_{CA}", "dor_pc_pva"] = 101  # 10.1 %
@@ -187,12 +189,12 @@ def test_fetch(root, monkeypatch):
     (raw / "nwis_rivers/sites.tsv").unlink()
     monkeypatch.setattr(rr, "fetch", lambda url, dest, session, validate: asked.append(url) or validate(dest) or dest)
     monkeypatch.setattr(rr.nwis, "run", lambda out, ids, a, b, session=None: asked.append((ids, a, b)))
-    text, last = "# comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\n", [2]
-    monkeypatch.setattr(rr, "get_json", lambda url, params, session=None, as_text=False: text + "".join(f"USGS\t{s}\t{a}\n" for s, a in list(zip(params["sites"].split(","), ("10.5", "", "7")))[:last[0]]))
-    with pytest.raises(ValueError, match=f"no site record for .'{OFF}'"):
+    text, last = "# comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\n", [3]
+    monkeypatch.setattr(rr, "get_json", lambda url, params, session=None, as_text=False: text + "".join(f"USGS\t{s}\t{a}\n" for s, a in list(zip(params["sites"].split(","), ("10.5", "", "7", "8")))[:last[0]]))
+    with pytest.raises(ValueError, match=f"no site record for .'{TIDE}'"):
         rr.main(["fetch"])
-    asked.clear(), last.__setitem__(0, 3)
+    asked.clear(), last.__setitem__(0, 4)
     rr.main(["fetch"])
-    assert asked == [rr.HYDAT, ([SMALL, US, OFF], "2000-01-01", "2000-12-31")]
-    assert (raw / "nwis_rivers/sites.tsv").read_text().splitlines() == ["site_no\tdrain_area_va", f"{SMALL}\t10.5", f"{US}\t", f"{OFF}\t7"]
+    assert asked == [rr.HYDAT, (ASKED, "2000-01-01", "2000-12-31")]
+    assert (raw / "nwis_rivers/sites.tsv").read_text().splitlines() == ["site_no\tdrain_area_va", f"{SMALL}\t10.5", f"{US}\t", f"{OFF}\t7", f"{TIDE}\t8"]
     assert json.loads((raw / "hydat/manifest.json").read_text())["source"] == "hydat"

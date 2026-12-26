@@ -6,7 +6,8 @@ Canada         HYDAT; kept: days without a symbol, and D (dry); left out: E (est
 Rivers with ice lose most of their winter months this way.  Runs of STRAIGHT or more days that rise or fall by the same step
 are interpolated, whatever their flag, and left out too; constant and dry spells stay.  Training years are judged without the test years.
 Basins: outlines and reservoir data of Caravan 1.6 (HYSETS, CAMELS-US); MIN_KM2 to MAX_KM2; reservoirs hold at most
-MAX_REGULATION % of the annual flow; the area of the outline is within MAX_AREA_ERROR of the area the agency states.
+MAX_REGULATION % of the annual flow; the area of the outline is within MAX_AREA_ERROR of the area the agency states;
+the river never flows backwards on a day kept, which happens where tide or the level of a lake reaches the gauge.
 Discharge is divided by the area of the outline, over which the scorer averages the model.
 Store: runoff (time = month, cell = basin) [mm/day], mean over the days kept, where at least MIN_DAYS of the month's days are;
 valid (day, cell): the days behind these means, so that the model is averaged over the same ones; days (time, cell): their number; land_cell, weight (cell, part):
@@ -190,7 +191,7 @@ def build(store) -> None:
     for n in g.index:
         at, km2 = shares(shape[n])
         total = km2.sum()
-        why = ("no days" if n not in q else "size" if not MIN_KM2 <= total <= MAX_KM2 else "no stated area" if not stated.get(n, np.nan) > 0
+        why = ("no days" if n not in q else "flows backwards" if (q[n] < 0).any() else "size" if not MIN_KM2 <= total <= MAX_KM2 else "no stated area" if not stated.get(n, np.nan) > 0
                else "area differs" if abs(total / stated[n] - 1) > MAX_AREA_ERROR else "")
         if why:
             lost[why] = lost.get(why, 0) + 1
