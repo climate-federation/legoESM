@@ -144,9 +144,10 @@ def _run(new_state, response, converged=None, forcing=None, **old_fields):
     return old, (held, held_resp, mask, n_held)
 
 
-def _net_radiation(resp, forcing, c):
+def _heat_received(resp, forcing, c):
+    """Net radiation plus the geothermal heat [W/m2]."""
     return float((1.0 - resp.albedo[c]) * forcing.sw_down[c] + forcing.lw_down[c]
-                 - resp.lw_up[c])
+                 - resp.lw_up[c] + _CFG.thermal.Q_geothermal)
 
 
 def test_a_healthy_step_is_untouched():
@@ -179,7 +180,7 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))
     # the held column stores nothing: its net radiation goes back as sensible heat
     assert float(held_resp.shflx[1]) == pytest.approx(
-        _net_radiation(held_resp, _forcing(), 1), abs=1e-10)
+        _heat_received(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     assert float(held_resp.T_sfc[1]) == pytest.approx(float(old.T_soil[1, 0]))
     assert float(held_resp.q_surface[1]) == pytest.approx(0.005)  # = q_air
@@ -195,8 +196,8 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
 def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     """Its state goes back to the start of the step, so rain and snowfall leave as
     runoff, and the radiation it absorbed (with the albedo of the step, 0.25) leaves
-    as sensible heat less the heat that melted the snowfall.  The layered pack also
-    counts the cold content of that snow."""
+    as sensible heat, with the geothermal heat and less the heat that melted the
+    snowfall.  The layered pack also counts the cold content of that snow."""
     rain, snow = 3e-4, 1e-4
     f = _forcing()._replace(precip_total=jnp.full(_NCOL, rain + snow),
                             precip_snow=jnp.full(_NCOL, snow), T_lowest=jnp.full(_NCOL, 263.15))
@@ -211,7 +212,7 @@ def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     assert float(resp.surface_mass_flux[1]) == 0.0
     assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
     melt = constants.L_f + (constants.c_pi * (constants.T_freeze - 263.15) if layered else 0.0)
-    left = (_net_radiation(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
+    left = (_heat_received(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
             - melt * snow)
     assert abs(left) < 1e-10, left
     g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
@@ -249,7 +250,7 @@ def test_a_non_converged_column_is_held_even_though_it_is_finite():
         new, resp, converged=jnp.array([True, False, True]))
     assert np.allclose(np.asarray(held.T_soil[1]), np.asarray(old.T_soil[1]))
     assert float(held_resp.shflx[1]) == pytest.approx(
-        _net_radiation(held_resp, _forcing(), 1), abs=1e-10)
+        _heat_received(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     for c in (0, 2):
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))

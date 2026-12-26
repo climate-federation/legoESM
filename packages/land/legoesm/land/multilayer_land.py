@@ -2353,13 +2353,13 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
 
     A NON-FINITE column is REVERTED (held): its state (soil, snow, ponding,
     carbon, canopy cache) goes back to the start of the step.  Since it stores
-    nothing, its tile response returns what it received: the absorbed sunlight
-    and the net longwave of the exported surface (previous skin temperature) as
-    sensible heat, less the heat that melts its snowfall, and the precipitation
-    as surface runoff.  It evaporates nothing.  ``albedo`` is that of the state it
-    keeps, which the radiation of this step used and which it exports again
-    (default ``surface_out.albedo``).  The exported surface reaches the atmosphere
-    with the next radiation solve, as for every other column.
+    nothing, its tile response returns what it received: the absorbed sunlight,
+    the net longwave of the exported surface (previous skin temperature) and the
+    geothermal heat as sensible heat, less the heat that melts its snowfall, and the
+    precipitation as surface runoff.  It evaporates nothing.  ``albedo`` is that of
+    the state it keeps, which the radiation of this step used and which it exports
+    again (default ``surface_out.albedo``).  The exported surface reaches the
+    atmosphere with the next radiation solve, as for every other column.
 
     A FINITE UNSOLVED column, when ``fallback_ok`` (the caller closed its energy
     into sensible heat: two-leaf canopy, no elevation bands), is ACCEPTED, the
@@ -2535,8 +2535,10 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     melt = constants.L_f                         # latent-ok: reference energy definition
     if state.snow_T_layers is not None:
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_air, 0.0)
-    # W/m2, positive up: what the surface absorbed, less that melt
-    sensible = (1.0 - albedo) * sw_down + lw_down - lw_up - melt * snowfall
+    # W/m2, positive up: what the surface absorbed and what the soil column gets from
+    # below, less that melt
+    sensible = ((1.0 - albedo) * sw_down + lw_down - lw_up
+                + config.thermal.Q_geothermal - melt * snowfall)
     inert = dict(
         T_sfc=T_prev, T_rad=T_prev,
         albedo=albedo,

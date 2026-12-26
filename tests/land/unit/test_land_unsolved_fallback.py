@@ -123,12 +123,13 @@ def test_a_finite_unsolved_column_is_accepted_and_the_guards_revert_the_rest():
     # accepted column advanced, kept its fluxes
     assert float(st.T_soil[1, 0]) == 290.0
     assert float(resp.shflx[1]) == -150.0 and float(resp.lhflx[1]) == 20.0
-    # reverted columns: old state, the net radiation goes back as sensible heat
+    # reverted columns: old state, net radiation and geothermal heat leave as sensible heat
     f = _forcing()
     for c in (2, 3):
         assert float(st.T_soil[c, 0]) == 300.0
         Rn = (1.0 - resp.albedo[c]) * f.sw_down[c] + f.lw_down[c] - resp.lw_up[c]
-        assert float(resp.shflx[c]) == pytest.approx(float(Rn), abs=1e-10)
+        assert float(resp.shflx[c]) == pytest.approx(
+            float(Rn) + _CFG.thermal.Q_geothermal, abs=1e-10)
         assert float(resp.lhflx[c]) == 0.0
     # converged column untouched
     assert float(st.T_soil[0, 0]) == 301.0 and float(resp.shflx[0]) == 40.0
@@ -281,7 +282,7 @@ def test_a_held_column_closes_its_step(forced_unsolved):
     np.testing.assert_array_equal(new.T_soil[1], st.T_soil[1])
     assert float(r.freshwater_flux[1]) == 2e-4 and float(r.surface_mass_flux[1]) == 0.0
     Rn = (1.0 - r.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r.lw_up[1]
-    assert abs(float(Rn - r.shflx[1] - r.lhflx[1])) < 1e-9
+    assert abs(float(Rn + cfg.thermal.Q_geothermal - r.shflx[1] - r.lhflx[1])) < 1e-9
 
 
 @pytest.mark.parametrize("scheme", ["simple", "bands", "canopy", "canopy at night"])
@@ -318,7 +319,7 @@ def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
     assert float(r2.albedo[0] - r1.albedo[0]) > 1e-2         # snowfall does brighten
     np.testing.assert_allclose(r2.albedo[1], r1.albedo[1], rtol=0, atol=1e-15)
     left = ((1.0 - r1.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r2.lw_up[1]
-            - r2.shflx[1] - r2.lhflx[1] - constants.L_f * rate)
+            + cfg.thermal.Q_geothermal - r2.shflx[1] - r2.lhflx[1] - constants.L_f * rate)
     assert abs(float(left)) < 1e-10, left
 
 
