@@ -133,7 +133,7 @@ def world(tmp_path_factory):
     a = pd.date_range("2013-01-01", "2016-12-17", freq="15D")
     tws = window(t["water_storage"], a, 0, 14)[:, part]
     tws = ((tws * cos * LAND[part]).sum(2) / (cos * LAND[part]).sum(1) - 2900).astype("f4")
-    xr.Dataset({"tws": (("time", "cell"), tws), "uncertainty": (("time", "cell"), np.full_like(tws, 5)), "land_cell": (("cell", "part"), CELL[part]),
+    xr.Dataset({"tws": (("time", "cell"), tws), "uncertainty": (("time", "cell"), np.full_like(tws, 5) + 2 * (-1) ** np.arange(len(a))[:, None]), "land_cell": (("cell", "part"), CELL[part]),
                 "weight": (("cell", "part"), cos * LAND[part] / cos.sum(1, keepdims=True)), "area": ("cell", cos.sum(1)), "lat": ("cell", LAT[part].mean(1)),
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
                coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
@@ -372,10 +372,18 @@ def test_water_storage(world, tmp_path):
     r = sg.score_target(("water_storage", m, clim))
     trained, held = r["code"] == 0, r["code"] == 1
     assert trained.sum() == held.sum() == 8 and np.isfinite(r["skill"]).sum() == 16 and (r["n"][trained | held] == 48).all()
-    free = r["skill_detrended"][trained | held]
-    assert free.min() > 0.99 and np.nanmax(r["skill"]) < 0.8
+    assert r["skill_detrended"][trained | held].min() > 0.99 and np.nanmax(r["skill"]) < 0.8
     assert np.nanmedian(r["rmse"]) == pytest.approx(60 * 2 / 12 ** 0.5, rel=0.03)  # a trend of 60 mm a year over two years
-    assert np.allclose(r["ceiling"], 1 - 5 / r["rmse_clim"], equal_nan=True)
+    assert np.allclose(r["ceiling"], 1 - 29 ** 0.5 / r["rmse_clim"], equal_nan=True)  # rms of 3 and 7 mm
+    rough = last(t["water_storage"]) + 60 * year + 30 * np.sin(np.arange(len(TEST)) / 40)[:, None]
+    q = sg.score_target(("water_storage", submit(tmp_path / "r.zarr", {"water_storage": rough}), clim))
+    o = sg.Obs("water_storage")
+    k, day = o.within(2015, 2016), np.arange(48.0)
+    j = np.flatnonzero(trained)[3]
+    obs, i = o.arrays[0][:][k, j], TEST.get_indexer(o.first[k])
+    model = np.array([rough[a:a + 15] @ np.bincount(o.cells["idx"][j], o.cells["w"][j], len(CELL)) for a in i]).mean(1)
+    left = [v - np.polyval(np.polyfit(day, v, 1), day) for v in (model - obs, sg.Climatology(clim, "water_storage")(o.day[k])[:, j] - obs)]
+    assert q["skill_detrended"][j] == pytest.approx(1 - left[0].std() / left[1].std(), abs=1e-4) and q["skill_detrended"][j] < 0.9
     head = sg.score(m, clim, tmp_path / "out")
     s = pd.read_csv(tmp_path / "out/summary.csv")
     assert set(s.score) == {"skill", "rmse", "rmse_clim", "anom_corr", "ceiling", "skill_detrended"}  # any offset is allowed, so no bias
@@ -409,15 +417,17 @@ def test_mascons(world):
         i[first[2]], i[first[3]] = 0.011, 0.009
         c[first[4], 5] = CELL[CODE == 2][0]                       # one cell of the buffer
         w[first[5], 3:], c[first[5], 3:] = w[first[5], 3:] * 0, -1  # empty places, and too little land
-        g["weight"][:], g["land_cell"][:], g["glacier"][:] = w, c, i
+        g["glacier"][:] = i  # changes nothing but which mascons are used
+        sg.mascons.cache_clear()
+        with pytest.raises(ValueError, match="fitted for another store"):
+            sg.Climatology(clim, "water_storage")
+        g["weight"][:], g["land_cell"][:] = w, c
         sg.mascons.cache_clear()
         m = sg.mascons()
         assert m["code"][first].tolist() == [255, 0, 255, 0, 255, 255]
         assert np.allclose(m["w"].sum(1), 1) and np.allclose(m["area"][first[1]], 0.81 * g["area"][:][first[1]])
         v = m["w"][first[5]]
         assert (v[3:] == 0).all() and np.allclose(v[:3], w[first[5], :3] / w[first[5], :3].sum())
-        with pytest.raises(ValueError, match="fitted for another store"):
-            sg.Climatology(clim, "water_storage")
     finally:
         for k, x in old.items():
             g[k][:] = x

@@ -60,8 +60,8 @@ def test_value_of_a_mascon():
     x[:, MASCON == A] = 7
     i, j = np.nonzero(MASCON == A)
     x[:, i[:6], j[:6]], x[1] = -1, x[1] * 2
-    x[0, i[6:9], j[6:9]] = x[1, i[6:9], j[6:9]] = 50
-    land[i[6:9], j[6:9]] = False
+    x[:, i[6:26], j[6:26]] = 50  # more than half of the mascon is sea
+    land[i[6:26], j[6:26]] = False
     assert ws.pick(x, MASCON, land, [A, B]).tolist() == [[7, 0], [14, 0]]
 
 
@@ -93,8 +93,14 @@ def test_build_and_check(files, capsys):
     np.testing.assert_allclose(g.area, 720 / 120 * (np.sin(np.deg2rad(33)) - 0.5))
     assert g.glacier.values[1] == 0 and g.glacier.values[0] == pytest.approx((0.125 + 0.5) / 3)   # 0, 0.25 and 0.5 E are nearest to 0 E
     ws.main(["check", "--store", str(out)])
-    assert "2 of 2 mascons" in capsys.readouterr().out
+    assert "values of all 2 agree" in capsys.readouterr().out
     z = zarr.open_group(out, mode="r+")
+    for v in ("tws", "uncertainty"):
+        z[v][1, 1] += 1
+        with pytest.raises(RuntimeError, match=f"mascon {A}: {v} is not"):
+            ws.check(out)
+        z[v][1, 1] -= 1
+    ws.check(out)
     z["weight"][0, 0] += 1e-4
     with pytest.raises(RuntimeError, match=f"mascon {B}: weights differ"):
         ws.check(out, n=2)
@@ -102,10 +108,16 @@ def test_build_and_check(files, capsys):
         ws.main(["build", "--store", str(out)])
 
 
-def test_glaciers_across_the_edge_of_the_map(files):
+def test_glaciers_across_the_edge_of_the_map(files, monkeypatch):
     cell = np.array([200 * 1440 + 1439, 200 * 1440 + 1435])  # 359.75 E is nearest to 0 E, 358.75 E to itself
     d = pd.DataFrame({"mascon": [1, 2, 2], "land_cell": [0, 0, 1], "weight": [0.5, 0.1, 0.3]})
     assert ws.glacier_share(d, cell).round(6).tolist() == [1, 0.25]
+    with xr.open_dataset(ws.SURFACE) as s:
+        s.load()
+    s.where(s.lon != 0).to_netcdf(files[0] / "hole.nc")
+    monkeypatch.setattr(ws, "SURFACE", str(files[0] / "hole.nc"))
+    with pytest.raises(ValueError, match="no glacier fraction"):
+        ws.glacier_share(d, cell)
 
 
 def test_refused_files(files):

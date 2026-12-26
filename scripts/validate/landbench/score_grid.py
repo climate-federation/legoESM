@@ -232,7 +232,7 @@ class Obs:
         return y
 
     def noise(self, k) -> np.ndarray:
-        """(cell,) root mean square of the product's own uncertainty over the samples k."""
+        """(cell,) root mean square of the product's own uncertainty over the samples k (GRACE solutions have no gaps, the builder refuses them)."""
         return np.sqrt((zarr.open_group(f"{ROOT}/{self.t.store}", mode="r")["uncertainty"][:][self.at[k]].astype(float) ** 2).mean(0))
 
     def within(self, y0, y1) -> np.ndarray:

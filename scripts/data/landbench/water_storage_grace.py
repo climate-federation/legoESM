@@ -65,11 +65,11 @@ def members(mascon, land, cell_index, land_fraction) -> pd.DataFrame:
 
 
 def pick(x, mascon, land, ids) -> np.ndarray:
-    """(time, id) the value on most land pixels of each mascon."""
+    """(time, id) the value on most land pixels of each mascon; which pixels belong together is read off the first solution."""
     out = np.empty((len(x), len(ids)))
     for j, k in enumerate(ids):
         v = x[:, (mascon == k) & land]
-        _, which, n = np.unique(v, axis=1, return_index=True, return_counts=True)
+        _, which, n = np.unique(v[0], return_index=True, return_counts=True)
         out[:, j] = v[:, which[n.argmax()]]
     return out
 
@@ -83,6 +83,8 @@ def glacier_share(d, cell_index) -> pd.Series:
         lat, lon = 90 - 0.25 * (cell_index // 1440), 0.25 * (cell_index % 1440)
         g = g.isel(lon=np.r_[0:g.lon.size, 0]).assign_coords(lon=np.r_[g.lon.values, 360.0])  # 359.9 E is next to 0
         x = g.sel(lat=xr.DataArray(lat), lon=xr.DataArray(lon), method="nearest").values / 100
+    if not np.isfinite(x[d.land_cell]).all():
+        raise ValueError(f"{SURFACE}: no glacier fraction at some land cells")
     return (d.weight * x[d.land_cell]).groupby(d.mascon).sum() / d.groupby("mascon").weight.sum()
 
 
@@ -108,7 +110,7 @@ def build(store) -> None:
                 "period_start": ("time", x["first"][keep]), "period_end": ("time", x["last"][keep] + pd.Timedelta(days=1))},
                coords={"time": x["time"][keep], "cell_index": ("cell", ids)},
                attrs={"title": "LandBench water storage target", "source": RAW, "sha256": hashlib.sha256(pathlib.Path(RAW).read_bytes()).hexdigest(), "surface": SURFACE, **info,
-                      "git_sha": ed.git_sha(), "created_utc": ed.utcnow()}).chunk({"time": 1}).to_zarr(store, mode="w-", consolidated=False)
+                      "git_sha": ed.git_sha(), "created_utc": ed.utcnow()}).to_zarr(store, mode="w-", consolidated=False)
     print("solutions", int(keep.sum()), "| mascons with land", len(ids), "| at least 80 % land", int((weight.sum(1) >= 0.8).sum()))
 
 
@@ -134,11 +136,12 @@ def check(store, n=40, seed=0) -> None:
         want = {a: b / total for a, b in want.items() if b > 0}
         if got.keys() != want.keys() or max(abs(got[a] - want[a]) for a in want) > 1e-6:
             raise RuntimeError(f"mascon {k}: weights differ from those by hand")
-    pixel = np.stack([x["tws"][:, r, c] for r, c in (np.argwhere((x["mascon"] == k) & x["land"])[-1] for k in g.cell_index.values)], 1)
-    same = np.isclose(g.tws.values, pixel[:g.sizes["time"]], atol=1e-3).all(0)
-    print(f"check: weights of {min(n, len(same))} mascons agree; values equal their last land pixel at {same.sum()} of {len(same)} mascons (two hold two values)")
-    if (~same).sum() > 2:
-        raise RuntimeError(f"mascons {g.cell_index.values[~same]} differ from the file")
+    for j, k in enumerate(g.cell_index.values):
+        for v in ("tws", "uncertainty"):
+            pixels = x[v][:g.sizes["time"], (x["mascon"] == k) & x["land"]]
+            if not np.isclose(pixels, g[v].values[:, [j]], rtol=1e-6, atol=1e-3).all(0).mean() > 0.5:
+                raise RuntimeError(f"mascon {k}: {v} is not the value on most of its land pixels")
+    print(f"check: weights of {min(n, g.sizes['cell'])} mascons and values of all {g.sizes['cell']} agree with the file")
 
 
 def main(argv=None) -> None:
