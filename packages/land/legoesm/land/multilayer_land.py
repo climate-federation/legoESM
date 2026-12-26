@@ -2518,8 +2518,7 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         runoff_subsurface=jnp.where(bad, 0.0, held_state.runoff_subsurface))
 
     # Inert-surface response for a reverted column.  Albedo and emissivity are those
-    # of the step: they follow from the start-of-step state, so the radiation used
-    # them already and the next step will have them again.
+    # the step computed with, as a solved column would export them.
     T_prev = land_skin_temperature(state, config)
 
     def _of_step(x, fallback):
