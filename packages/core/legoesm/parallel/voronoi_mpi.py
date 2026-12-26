@@ -283,8 +283,6 @@ def make_voronoi_partition_layout(
     )
 
     local_mesh = build_local_mesh(global_mesh, partition)
-    if n_ranks > 1:
-        local_mesh = local_mesh._replace(mpi_rank=rank)
     halo_ex = VoronoiHaloExchange(partition, backend="mpi")
 
     # Ownership masks: True for owned, False for halo

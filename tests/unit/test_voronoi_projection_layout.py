@@ -212,7 +212,9 @@ def test_one_ranks_part_without_a_layout_raises_on_several_ranks(
         monkeypatch, n_ranks, halo_depth):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.parallel import reductions
-    from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
+    from legoesm.parallel.sharded_dynamics import _pad_local_mesh_to
+    from legoesm.parallel.voronoi_partition import (
+        build_local_mesh, partition_voronoi_mesh, reorder_voronoi_for_sharding)
     monkeypatch.setattr(vm, "_active_voronoi_layout", None)
     mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=2)
 
@@ -220,7 +222,7 @@ def test_one_ranks_part_without_a_layout_raises_on_several_ranks(
         one = jnp.ones((m.areaCell.shape[0], 2))
         return cell_vector_to_edge_normal(one, one, m)
 
-    parts = [vm.make_voronoi_partition_layout(mesh, r, n_ranks, halo_depth=halo_depth).local_mesh
+    parts = [build_local_mesh(mesh, partition_voronoi_mesh(mesh, n_ranks, r, halo_depth=halo_depth))
              for r in range(n_ranks)]
     if halo_depth == 12:                               # the halo covers the sphere
         assert parts[0].nCells == mesh.nCells
@@ -228,8 +230,10 @@ def test_one_ranks_part_without_a_layout_raises_on_several_ranks(
     monkeypatch.setattr(reductions, "mpi_world_size", lambda: n_ranks)
     padded = reorder_voronoi_for_sharding(mesh, 4)
     assert padded.nCells > mesh.nCells
-    for whole in (mesh, padded):                       # a whole mesh on every rank: allowed
-        project(whole)
+    part = parts[0]
+    sharded = _pad_local_mesh_to(part, part.nCells, part.nEdges, part.nVertices)
+    for other in (mesh, padded, sharded):              # whole meshes, one device's part: allowed
+        project(other)
     for part in parts:
         with pytest.raises(ValueError, match="exchange layout"):
             project(part)

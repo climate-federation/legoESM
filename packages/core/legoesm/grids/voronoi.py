@@ -120,8 +120,8 @@ class VoronoiMesh(NamedTuple):
     # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
     # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
     sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
-    # rank whose part of a larger mesh this is; set only by
-    # voronoi_mpi.make_voronoi_partition_layout on several ranks (#3099)
+    # rank whose part of a larger mesh this is; set by build_local_mesh, cleared
+    # by the device-sharded lane, which needs no exchange layout (#3099)
     mpi_rank: int | None = None
 
     # ------------------------------------------------------------------
