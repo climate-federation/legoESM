@@ -27,8 +27,8 @@ from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_heat_capacity,
     compute_thermal_conductivity,
-    melt_snow_node_excess, snow_thermal_conductivity, solve_snow_node_soil_thermal,
-    solve_soil_thermal)
+    melt_snow_node_excess, snow_thermal_conductivity, soil_layer_enthalpy,
+    solve_snow_node_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
 
@@ -113,7 +113,7 @@ def test_snow_node_flux_balance_uses_whole_pack_resistance(partial):
 @pytest.mark.parametrize("n_sub,ft,src,partial", [
     (1, False, False, False), (4, False, False, False), (1, True, False, False),
     (4, False, True, False), (1, False, False, True), (1, True, True, True),
-    (4, False, True, True)])
+    (4, False, True, True), (4, True, True, True)])
 def test_column_enthalpy_ledger(n_sub, ft, src, partial):
     """dE = (G + Q_geo + sum(layer_source)) dt + (swe' - swe) c_ice (T_s - Tf)."""
     T, theta = _column()
@@ -132,10 +132,8 @@ def test_column_enthalpy_ledger(n_sub, ft, src, partial):
                                           empty_cover_swe=50.0 if partial else 0.0)
     flux = G + _TH.Q_geothermal + (jnp.sum(S, axis=-1) if src else 0.0)
     if ft:
-        # Freeze/thaw: the solver's identity is in the linearised metric (the
-        # apparent heat capacity at the start temperature), one step.
-        C = compute_apparent_heat_capacity(T, theta, _HYD, th)
-        dE = (jnp.sum(C * _GRID.dz * (Tn - T), axis=-1)
+        dE = (jnp.sum(soil_layer_enthalpy(Tn, theta, _GRID.dz, _HYD, th)
+                      - soil_layer_enthalpy(T, theta, _GRID.dz, _HYD, th), axis=-1)
               + constants.c_pi * swe_new * (Ts - _TF)
               - constants.c_pi * swe_old * (T_s0 - _TF))
     else:
@@ -706,27 +704,16 @@ def _true_soil_dH(T0, T1, theta, th, n=4000):
     return jnp.sum(jnp.mean(Cq, -1) * (T1 - T0) * _GRID.dz, axis=-1)
 
 
-# Measured true-enthalpy residuals of the final solve [W/m2], sub-stepped /
-# one 1800 s step, node ON vs main's bulk path (node off) on the same column
-# and forcing (2026-10-06; the node-off numbers are pinned by
-# test_freeze_thaw_bulk_path_is_not_better_than_the_node below):
-#   cold snowfall, soil Tf-0.3 K:   on 0.47 / 2.10    off 109.9 / 234.2
-#   rain on frozen soil Tf-4 K:     on 11.5 / 171.4   off  26.6 / 587.7
-#   near-freezing melt, Tf-0.2 K:   on 0.16 / 2.12    off   0.23 / 2.41
-# The residual is the apparent-heat-capacity linearisation of main's soil
-# scheme (main's own rain-on-frozen test measures 44 W/m2); the node does not
-# add to it.  The node covers the snow-cover fraction f = tanh(SWE/crit)
-# (f = 0.29 and 0.10 here), so the bare share (1-f) of the flux reaches the
-# near-freezing soil directly and the residual moves from the whole-cover
-# node values above toward the node-off ones (2026-10-22, sub-stepped):
-#   cold snowfall 62.35 W/m2, rain on frozen 25.95 W/m2.
-# Limits below sit just above these measured node-on values.
+# One land step across the curtain.  Kept at the temperature of the linear
+# sub-steps the final solve missed (W/m2, node on | off): cold snowfall 62 | 110,
+# rain on frozen soil 26 | 27; each sub-step now holds the heat it was given.
 _FT_CASES = {
     "cold_snowfall": dict(T0=-0.3, th=0.30, swe=15.0, Ts=262.0, Ta=258.0,
-                          P=1.0e-5, Ps=1.0e-5, limit=63.0, fusion=False),
+                          P=1.0e-5, Ps=1.0e-5, fusion=False),
     "rain_on_frozen": dict(T0=-4.0, th=0.20, swe=5.0, Ts=None, Ta=276.0,
-                           P=2.0e-4, Ps=0.0, limit=26.0, fusion=True),
+                           P=2.0e-4, Ps=0.0, fusion=True),
 }
+_FT_TOL = 1e-4   # W/m2: the quadrature of _true_soil_dH, not the solve
 
 
 @pytest.mark.parametrize("case", sorted(_FT_CASES))
@@ -735,9 +722,9 @@ def test_freeze_thaw_final_solve_with_snow_node(monkeypatch, case):
     final solve receives the moisture fusion source and the freeze/thaw
     sub-steps, its result is the step's state, and the column's TRUE enthalpy
     (curtain-integrated soil + snow node, minus the fusion heat of the water
-    Richards moved) closes against the boundary heat within the stated limit
-    and better than the same solve as one 1800 s step.  ``rain_on_frozen`` is
-    the thaw/infiltration case (water freezing into the soil under a pack)."""
+    Richards moved) closes against the boundary heat; the plain linear solve
+    does not.  ``rain_on_frozen`` is the thaw/infiltration case (water freezing
+    into the soil under a pack)."""
     c = _FT_CASES[case]
     from legoesm.land import multilayer_land
     from legoesm.land.soil_thermal import (liquid_water_content,
@@ -785,11 +772,9 @@ def test_freeze_thaw_final_solve_with_snow_node(monkeypatch, case):
                 - (G + th.Q_geothermal) * dt)
 
     assert (abs(float(fusion[0])) / dt > 10.0) == c["fusion"], fusion / dt
-    r6 = float(resid(Ts1, T1)[0])
-    Ts_one, T_one = real(*a, **{**k, "n_substeps": 1})
-    r1 = float(resid(Ts_one, T_one)[0])
-    assert abs(r6) < 0.5 * abs(r1), (r6, r1)
-    assert abs(r6) / dt < c["limit"], r6 / dt          # W/m2
+    r = float(resid(Ts1, T1)[0]) / dt                  # W/m2
+    r_lin = float(resid(*real(*a, **{**k, "linear": True}))[0]) / dt
+    assert abs(r) < _FT_TOL and abs(r_lin) > 20.0, (r, r_lin)
 
 
 def test_snow_node_with_layered_snowpack_is_refused():
@@ -805,11 +790,8 @@ def test_snow_node_with_layered_snowpack_is_refused():
 
 
 @pytest.mark.parametrize("case", sorted(_FT_CASES))
-def test_freeze_thaw_bulk_path_is_not_better_than_the_node(monkeypatch, case):
-    """The comparison behind the limits above: main's bulk path (node OFF) on
-    the same column and forcing has a true-enthalpy residual ABOVE the node-on
-    limit, so the limit is the soil scheme's linearisation error and the node
-    does not add to it."""
+def test_freeze_thaw_final_solve_without_snow_node(monkeypatch, case):
+    """The same column and forcing on the plain bulk path (node OFF)."""
     c = _FT_CASES[case]
     from legoesm.land import multilayer_land
     from legoesm.land.soil_thermal import liquid_water_content
@@ -841,9 +823,13 @@ def test_freeze_thaw_bulk_path_is_not_better_than_the_node(monkeypatch, case):
 
     fusion = constants.rho_water * constants.L_f * jnp.sum(
         _GRID.dz * (ice(T0, th1) - ice(T0, st.theta_soil)), axis=-1)
-    r = (_true_soil_dH(T0, T1, th1, th) - fusion
-         - (G + th.Q_geothermal) * dt) / dt
-    assert abs(float(r[0])) > c["limit"], float(r[0])
+
+    def resid(Tn):
+        return float(((_true_soil_dH(T0, Tn, th1, th) - fusion) / dt
+                      - (G + th.Q_geothermal))[0])                    # W/m2
+
+    r, r_lin = resid(T1), resid(real(*a, **{**k, "linear": True}))
+    assert abs(r) < _FT_TOL and abs(r_lin) > 20.0, (r, r_lin)
 
 
 # --- SimpleSEB over the snow node and the smooth skin cap (#1882) -----------
@@ -981,7 +967,7 @@ def test_tentative_node_solve_is_affine_in_the_flux_with_freeze_thaw():
         return solve_snow_node_soil_thermal(
             jnp.array([_TF - 0.05, 265.0]), jnp.array([10.0, 30.0]), T, theta,
             _GRID, _HYD, th, G, 1800.0, snow_cover=jnp.array([0.7, 1.0]),
-            empty_cover_swe=0.0)
+            empty_cover_swe=0.0, linear=True)
 
     (s0, g0), (s1, g1), (sg, gg) = (tent(jnp.full(2, x)) for x in (0.0, 1.0, 150.0))
     np.testing.assert_allclose(np.asarray(sg), np.asarray(s0 + 150.0 * (s1 - s0)),
@@ -1031,7 +1017,7 @@ def test_simple_seb_final_solve_takes_the_consistent_flux(monkeypatch, ft):
     Tn, Tg = solve_snow_node_soil_thermal(
         st.T_snow, st.snow_depth, st.T_soil, st.theta_soil, _GRID, _HYD,
         cfg.thermal, G, 1800.0, snow_cover=fc,
-        empty_cover_swe=cfg.land_albedo.snow_depth_crit)
+        empty_cover_swe=cfg.land_albedo.snow_depth_crit, linear=True)
     skin = fc * snow_skin_cap(Tn, _W) + (1 - fc) * Tg[:, 0]
     ref = land_skin_temperature(st, cfg)
     np.testing.assert_allclose(

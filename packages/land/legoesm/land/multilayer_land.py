@@ -894,6 +894,7 @@ def _step_multilayer_land_impl(
         # Canopy surface scheme: Newton closure with Picard loop that
         # advances soil thermal tentatively between passes.  These run before
         # Richards on unchanged theta, so they carry no moisture fusion source.
+        # Tentative skins only, nothing is stored: the plain linear solves.
         def _soil_thermal_cb(G, dt_):
             if layered:
                 # Tentative combined pack+soil solve; the SEB boundary is the
@@ -901,7 +902,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_snow, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_)
+                    config.hydraulics, config.thermal, G, dt_, linear=True)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_snow)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -911,12 +912,12 @@ def _step_multilayer_land_impl(
                 _Ts, _Tg = solve_snow_node_soil_thermal(
                     T_snow0, snow, T_soil, theta, grid,
                     config.hydraulics, config.thermal, G, dt_, snow_cover=f_snow,
-                    empty_cover_swe=config.land_albedo.snow_depth_crit)
+                    empty_cover_swe=config.land_albedo.snow_depth_crit, linear=True)
                 return _node_skin(_Ts, _Tg[:, 0], f_snow, config.thermal)
             T_tent = solve_soil_thermal(
                 T_soil, theta, grid,
                 config.hydraulics, config.thermal,
-                G, dt_,
+                G, dt_, linear=True,
             )
             return T_tent[:, 0]
 
@@ -1682,7 +1683,8 @@ def _step_multilayer_land_impl(
             config.hydraulics, config.thermal,
             G_surface + evap_excess_energy_pre, dt,
             surface_conductance=surface_out.surface_conductance,
-            T_snow_top_ref=T_pack_top_ref)
+            T_snow_top_ref=T_pack_top_ref,
+            linear=True)   # re-equilibrated below, with the water Richards moves
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2]: the Robin term
