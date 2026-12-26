@@ -68,7 +68,7 @@ def composite_mean(x, middle):
     out = []
     for m in middle:
         use = []
-        for a in DAYS[(DAYS.dayofyear - 1) % 8 == 0]:
+        for a in DAYS[((DAYS.dayofyear - 1) % 8 == 0) & (DAYS != "2016-02-18")]:  # that one was never made
             span = [b for b in pd.date_range(a, periods=8) if b.year == a.year]
             if m - pd.Timedelta(days=7) <= a + len(span) * pd.Timedelta(hours=12) < m + pd.Timedelta(days=7):
                 use += [b for b in span if b in DAYS]
@@ -171,7 +171,7 @@ def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_
     assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
 
 
-def test_fits(world):
+def test_fits(world, tmp_path):
     d, t, clim = world
     with np.load(clim / "lst_1030.npz") as f:
         coef, own = f["coef"][0], f["own"][0]
@@ -184,6 +184,18 @@ def test_fits(world):
     assert np.allclose(north[0], np.average(coef[same], axis=0, weights=w[same]), atol=1e-6)  # every cell has every day
     flip = coef[CODE == 0] * np.where(LAT[CODE == 0] < 0, sg.SOUTH[:, None], 1).T
     assert np.allclose(south[0] * sg.SOUTH, np.average(flip, axis=0, weights=w[CODE == 0]), atol=1e-6)  # class Aw: nobody trained, all cells
+    kop = sg.land()["koppen"]
+    old = kop.copy()
+    try:
+        kop[CODE == 0] = np.where(KOP[CODE == 0] == "Cfb", "", "Dfb")
+        kop[CODE == 1] = ""
+        sg.fit("lst_1030", tmp_path)
+        with np.load(tmp_path / "lst_1030.npz") as f:  # "" is no class: all training cells, not the southern ones
+            assert np.allclose(f["coef"][0][(CODE == 1) & (LAT < 0)][0], south[0]) and np.allclose(f["coef"][0][(CODE == 1) & (LAT > 0)][0], south[0] * sg.SOUTH)
+        with pytest.raises(ValueError, match="fitted for another store"):
+            sg.Climatology(clim, "lst_1030")  # other climate classes than those of the fit
+    finally:
+        kop[:] = old
     with np.load(clim / "sif.npz") as f:
         assert f["coef"].shape == (3, len(CELL), 5) and f["own"].all() and f["years"].tolist() == [2014, 2015, 2016]
 
@@ -261,7 +273,7 @@ def test_submissions_that_are_refused(world, tmp_path):
     hole[50, np.flatnonzero(CODE == 2)[0]] = np.nan  # in the buffer: allowed
     assert sg.score(submit(tmp_path / "ok.zarr", {"lst_1030": hole}), clim, tmp_path / "ok").loc["lst_1030", "both"] > 0.99
     hole[50, np.flatnonzero(CODE == 1)[0]] = np.nan
-    with pytest.raises(ValueError, match="no model value at 1 measured days of 1 scored cells"):
+    with pytest.raises(ValueError, match="no valid model value at 1 measured days of 1 scored cells"):
         sg.score(submit(tmp_path / "hole.zarr", {"lst_1030": hole}), clim, tmp_path / "x")
     for bad, v in ((1e200, "lst_1030"), (-1e9, "soil_moisture"), (np.inf, "lst_1030")):  # would drop out of the median, or hide the scatter
         y = last(t[v])
@@ -290,7 +302,7 @@ def test_packed_submission(world, tmp_path):
     d, t, clim = world
     p = tmp_path / "packed.zarr"
     ds = xr.Dataset({"lst_1030": (("time", "cell"), last(t["lst_1030"]), {"units": "K"})}, coords={"time": TEST, "cell_index": ("cell", CELL)}, attrs={"day": "UTC"})
-    ds.to_zarr(p, consolidated=False, encoding={"lst_1030": {"dtype": "int16", "scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768}})
+    ds.to_zarr(p, consolidated=False, encoding={"lst_1030": {"dtype": "int16", "scale_factor": 0.01, "add_offset": 300.0, "_FillValue": -32768}})
     assert sg.score(str(p), clim, tmp_path / "out").loc["lst_1030", "both"] > 0.99
 
 
@@ -300,13 +312,33 @@ def test_days_of_a_leaf_area_value():
     assert [str(x.date()) for x in last_day] == ["2015-01-08", "2015-01-24", "2015-02-09"]
 
 
+def test_missing_composites_and_impossible_albedo(world, tmp_path):
+    first, last_day = sg.composites(pd.DatetimeIndex(["2016-02-13", "2016-02-27"]))  # 18 February 2016 was never made
+    assert [str(x.date()) for x in (*first, *last_day)] == ["2016-02-02", "2016-02-26", "2016-02-17", "2016-03-04"]
+    d, t, clim = world
+    for k, (up, down) in enumerate(((-0.1, -0.5), (20, 1e-9), (20, 19), (0, 0))):
+        x = {v: last(t[v]) for v in ("sw_up", "sw_down")}
+        x["sw_up"][:, 5], x["sw_down"][:, 5] = up, down
+        with pytest.raises(ValueError, match="albedo: no valid model value at .* 1 scored cells, first cell 5"):
+            sg.score_target(("albedo", submit(tmp_path / f"{k}.zarr", x), clim))
+
+
+def test_no_anomalies_means_no_correlation(world, tmp_path):
+    d, t, clim = world
+    c, y = sg.Climatology(clim, "lst_1330")(TEST), last(t["lst_1330"])
+    for k, (f, want) in enumerate(((1e-2, 1), (1e-4, 0), (0, 0))):
+        r = sg.score_target(("lst_1330", submit(tmp_path / f"{k}.zarr", {"lst_1330": c + f * (y - c)}), clim))["anom_corr"]
+        assert np.nanmin(r) == pytest.approx(want, abs=1e-3) and np.nanmax(r) == pytest.approx(want, abs=1e-3)
+
+
 def test_one_degree_cells(world, monkeypatch):
     c = {k: v.copy() for k, v in sg.land().items()}
     at = [int((90 - la) // 1) * 360 + int(lo + 180) for la, lo in ((42.5, 101.5), (42.5, 102.5), (41.5, 101.5), (41.5, 102.5), (44.5, 101.5))]
     inside = [(abs(LAT - la) < 0.4) & (abs(LON - lo) < 0.4) for la, lo in ((42.5, 101.5), (42.5, 102.5), (41.5, 101.5), (41.5, 102.5))]
     c["land"][inside[0]], c["land"][inside[1]] = 0.8, 0.5        # 9 of 16 cell areas: 0.89 and 0.72 of the 1-degree cell is land
     c["code"][np.flatnonzero(inside[2])[0]] = 2                  # one cell of the buffer
-    c["koppen"][inside[3]] = "Aw"
+    c["koppen"][inside[3]] = np.where(np.arange(inside[3].sum()) < 2, "Aw", "")  # the few with a class decide
+    c["koppen"][(abs(LAT - 41.5) < 0.6) & (abs(LON - 102.5) < 0.6) & ~inside[3]] = ""
     monkeypatch.setattr(sg, "land", lambda: c)
     sg.one_degree.cache_clear()
     o = sg.one_degree(tuple(at))
