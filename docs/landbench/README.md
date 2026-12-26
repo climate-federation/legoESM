@@ -9,7 +9,7 @@ There are two submissions, scored on their own. Send one or both.
 | | Towers | Grid |
 |---|---|---|
 | Where | 453 flux towers | 394,899 land cells of 0.25 degrees |
-| Time step | 30 minutes (daily is accepted: then energy and soil are scored, and carbon counts as skill 0) | days, UTC |
+| Time step | 30 minutes (daily is accepted: then energy and soil are scored, and carbon counts as skill 0; carbon alone is refused) | days, UTC |
 | Compared with | measured fluxes, soil water and temperature | satellites, snow and soil stations |
 | Scorer | `scripts/validate/landbench/score_towers.py` | `scripts/validate/landbench/score_grid.py` |
 
@@ -18,8 +18,8 @@ There are two submissions, scored on their own. Send one or both.
 | What | Where | Notes |
 |---|---|---|
 | Weather at the towers | `ROOT/forcing/towers_met_hh.zarr` | 30 min, 2000-2023, no gaps; `<name>_flag`: 0 measured, 1 ERA5 with a site correction, 2 ERA5 or gridded rain |
-| Weather on the grid | `ROOT/raw/era5_land_hourly.zarr` | hourly; the time stamp is the END of the hour; radiation and rain are sums over it |
-| Rain on the grid | `ROOT/forcing/precip_daily.zarr` | mm per UTC day, use it instead of ERA5 rain; hourly: `load_hourly` in `scripts/data/landbench/forcing_precip.py`, whose time stamp is the START of the hour: move the ERA5 stamps back by one hour before joining the two |
+| Weather on the grid | `ROOT/raw/era5_land_hourly.zarr` | hourly; temperature, humidity, pressure and wind hold AT the time stamp; radiation and rain are sums over the hour that ENDS there |
+| Rain on the grid | `ROOT/forcing/precip_daily.zarr` | mm per UTC day, use it instead of ERA5 rain; hourly: `load_hourly` in `scripts/data/landbench/forcing_precip.py`, stamped at the START of the hour: before joining, move the stamps of ERA5 radiation (only) back by one hour |
 | CO2 | `docs/landbench/co2_global_monthly.csv` | one global value per month |
 | Tower places | `docs/landbench/tower_sites.csv` | latitude, longitude, UTC offset, ERA5 cell |
 | Land fraction of the cells | `ROOT/targets/land_fraction.zarr` | cells with any land are included |
@@ -34,7 +34,7 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 | Train on | sites in `train`, years 2000-2014 | cells with code 0, years 2000-2014 |
 | Never train on | sites in `test_space`, any year | codes 1 (held out), 2 (buffer) and 3 (beside a held-out tower), any year; 4 is ice, not used |
 
-- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model.
+- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
 - Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets. Photosynthesis and respiration of the towers are allowed: they are split from measured carbon exchange, and the tower store keeps only steps with a measured one.
@@ -98,7 +98,7 @@ xr.Dataset({"swe": (("time", "cell"), swe, {"units": "mm"})},          # swe: yo
 
 ## Scoring
 
-Leave out a variable the model does not have: it counts as skill 0. A missing value where something was measured stops the scorer. On the grid so does an impossible value (outside `LIMITS` in `score_grid.py`) in any cell, scored or not, and an albedo outside 0 to 1 where one was measured. Run both as Slurm jobs:
+Leave out a variable the model does not have: it counts as skill 0. A missing value where something was measured stops the scorer. Safest is a complete store: hourly towers need both half-hours, and a satellite value needs every day it stands for. On the grid so does an impossible value (outside `LIMITS` in `score_grid.py`) in any cell, scored or not, and an albedo outside 0 to 1, or no incoming shortwave over 16 days, where an albedo was measured. Run both as Slurm jobs:
 
 ```bash
 python scripts/validate/landbench/score_towers.py score MY_TOWERS.zarr --out MY_SCORES --uses-past-targets no
