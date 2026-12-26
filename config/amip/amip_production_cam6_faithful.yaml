@@ -34,18 +34,36 @@ physics_height_form: cam_fv            # CAM finite-volume geopotential heights
 cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
 zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
 
+# ---- terrain ----------------------------------------------------------------
+# The cam6 launcher names CESM2's own surface height (ETOPO); CAM's tool has
+# already smoothed it, so it is not smoothed again.
+topo_smoothing: 0
+
 # ---- smoothing of the resolved fields ---------------------------------------
 # Production's explicit smoothers of heat, wind and water are off.  Chosen
 # 2026-12-25 from 30-day January and July pairs on 120 km (mean map error over
 # eight fields, CESM2 = 1): 1.43 / 1.19 with them, 1.27 / 1.18 with these rows.
-# The up-down filter on temperature stays (mpas_nu_vert4_T): without it the two
-# top layers drift apart by about 12 K in 30 days.
+# The up-down filter on temperature stays: without it the two top layers drift
+# apart by about 12 K in 30 days.  CAM has no such filter; a tenth of production's
+# strength is enough, because the parabolic transport below damps layer-to-layer
+# noise itself.
 k_h_scale: 0.0                         # no sideways temperature diffusion
 a_h_scale: 0.0                         # no background wind viscosity ...
 mpas_sponge_del2_base_scale: 0.375     # ... but the top sponge keeps its strength
 mpas_qv_smooth_del4_m4s: 0.0           # no vapour smoother ...
 mpas_tracer_horizontal_scheme: flux_fct  # ... flux-corrected transport limits the extremes
+mpas_nu_vert4_t: 2.0e-7                # up-down filter on temperature, a tenth of production's
 mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried condensate into the stratosphere
+
+# ---- vertical transport by the resolved flow: CAM-FV's parabolas --------------
+# Limited parabolas as in CAM-FV (te_map.F90), in place of the centred form for
+# heat and van Leer's limiter for water, which wear down the humidity step on top
+# of low cloud.  30-day pairs, January 1979 / July 1979, 120 km: the three
+# subtropical low-cloud decks reflect 12.5 / 16.5 W/m2 more sunlight and reach
+# CESM2's range.  KNOWN COST: the mean map error rises by 0.02 / 0.05 (CESM2 = 1),
+# from more cold cloud over the tropical seas.
+mpas_vert_advection_scheme: ppm        # heat; the column energy still closes
+tracer_vertical_scheme: ppm            # water, ice, rain, snow and their numbers
 # The centred vertical transport damps nothing: the wind over tropical seas
 # zigzags from layer to layer 3 to 4 times as much as in CAM6 (-75 to -45 C).
 mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F90, kord 4)
@@ -171,7 +189,13 @@ morrison_cirrus_number_cap: mg2_nimax
 # dcnt/dcntmod, branch fix/cam6-fm-hetfrz); was the bulk-aerosol freezing
 # (cam6_bulk, ADDED 2026-12-09).  Widths: RULE 5 smooth defaults (0 = CAM).
 morrison_cirrus_mixed_phase_standin: cam6_hetfrz
-hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_cam6bias_2026-11/cam6_parity/inputdata/hetfrz_cesm2dust_r1_mpas6.npz
+# The file takes dust and soot inside droplets as 0.12 times the amount outside
+# (cloudborne_ratio).  INTERIM: that value gives the mean freezing rate of an
+# unchanged CESM 2.1 run on 1 January 1979 (124 ocean columns: 0.10 in the
+# Southern Ocean, 0.13 in the northern oceans); its own shares are 0.16 to 0.20.
+# The December file took 1 and froze about four times as much.  To be replaced by
+# the fields of a full reference year.
+hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/hetfrz_cesm2dust_r012_mpas6.npz
 morrison_hetfrz_T_width_K: 0.1
 morrison_hetfrz_rel_width: 0.01
 # New-crystal seed radius: CAM6 MG2 mi0 = 4/3 pi rhoi (1 um)^3 (micro_mg_utils.F90:126,150),
@@ -189,3 +213,7 @@ cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 
 # share only).  Measured: binds in 0 of 4096 July columns.
 cam_dew_limiter: true
 cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)
+
+# ---- snow and trees (CLM5) ----------------------------------------------------
+land_canopy_snow_masking: true         # trees hide the snow on the ground
+land_canopy_snow: true                 # snow held on leaves and branches brightens them

@@ -20,7 +20,8 @@ _CAM6 = {
     "morrison_prognostic_droplet_number": True, "cloud_cam6_rad_prognostic_nc": True,
     "morrison_cirrus_nucleation": "cam6_liu_penner", "morrison_cirrus_number_cap": "mg2_nimax",
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
-    "cam_dry_adjustment": True, "cam_dew_limiter": True,
+    "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0,
+    "land_canopy_snow_masking": True, "land_canopy_snow": True,
 }
 
 _PATHS = [w for f in ("ic-path", "forcing-path", "sic-path", "solar-file", "ozone-file", "ghg-file",
@@ -53,6 +54,8 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
     assert f.tofd_beljaars and not f.morrison_do_graupel
     assert (prod.tofd_beljaars, prod.morrison_do_graupel) == (False, True)
     assert [c.dycore.mpas_wind_vertical_scheme for c in (prod, f)] == ["form", "ppm"]
+    assert [(c.dycore.mpas_vert_advection_scheme, c.dycore.tracer_vertical_scheme, c.dycore.mpas_nu_vert4_T)
+            for c in (prod, f)] == [("sb", "van_leer", 2.0e-6), ("ppm", "ppm", 2.0e-7)]
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
               "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
         assert getattr(f, k) and not getattr(prod, k), k
