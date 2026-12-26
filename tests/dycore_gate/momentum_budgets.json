@@ -325,7 +325,7 @@
   },
   "pe_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=e3c938ee60",
+    "variant": "ico4L8 cfg=d1acc8695a",
     "mass0": 5.201843945109927e+18,
     "energy0": [
      1.2943361650131162e+24
@@ -354,7 +354,7 @@
   },
   "pe_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=963c37681a",
+    "variant": "ico4L8 cfg=60e85e16b4",
     "mass0": 5.201843944627785e+18,
     "energy0": [
      1.2943361562344143e+24
@@ -633,7 +633,7 @@
   },
   "nh_mpas.fp32": {
    "deck": {
-    "variant": "ico4L20 cfg=5c4f93ce9a",
+    "variant": "ico4L20 cfg=84e76dc881",
     "mass0": 5.276444055484448e+18,
     "energy0": [
      1.4088053249239705e+24
@@ -721,7 +721,7 @@
   },
   "nh_plane.fp64.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=aa1751d8e7",
+    "variant": "20x4x20 cfg=ca3fe26d05",
     "mass0": 12118982150.93695,
     "energy0": [
      2637129406033958.0
@@ -760,7 +760,7 @@
   },
   "nh_plane.fp32.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=495e55bf2d",
+    "variant": "20x4x20 cfg=a479d25641",
     "mass0": 12118982139.528795,
     "energy0": [
      2637129399498907.5

@@ -176,7 +176,7 @@
     "mass_rel_max": 1.9685327180232443e-16,
     "energy_rel_max": 6.314491087760216e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-    "variant": "ico4L8 cfg=e3c938ee60"
+    "variant": "ico4L8 cfg=d1acc8695a"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); initial integrals re-measured 2026-12-22 on float64 grids and noise (the stored ones came from float32-built decks)"
   },
@@ -349,7 +349,7 @@
     "mass_rel_max": 3.881401877914848e-16,
     "energy_rel_max": 1.6734661963244058e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=17da14de07"
+    "variant": "ico4L20 cfg=b840fe6e8e"
    },
    "note": "legacy, may only decrease: measured max over the run (fp64, fixers off, 2 pythons 2026-12-26) x1.25, rounded up to 2 significant digits, floor 1e-13; energy is the EXACT dry total energy (KE + c_v T + g z, the matrix's _mpas_nh_dry_energy_fn, staggered w KE); the probe steps with energy_fixer=False.  Until 2026-12-26 the drift was 3.1e-6: the top sponge relaxed u and theta' too; it now damps w only"
   },
@@ -403,7 +403,7 @@
     "mass_rel_max": 1.4164669508969728e-15,
     "energy_rel_max": 2.4537846324177143e-08,
     "solver": "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-    "variant": "20x4x20 cfg=aa1751d8e7"
+    "variant": "20x4x20 cfg=ca3fe26d05"
    },
    "note": "legacy, may only decrease: measured max over the run (fp64, fixers off, 2 pythons 2026-12-26) x1.25, rounded up to 2 significant digits, floor 1e-13; energy is the EXACT dry total energy.  Until 2026-12-26 mass drifted 2.9e-6 (all-field top sponge, now w only) and the probe ran the split with the horizontal acoustic terms at the long step (#3060), now sub-stepped"
   },
