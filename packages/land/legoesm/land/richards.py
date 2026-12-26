@@ -33,6 +33,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import math
+
 import jax
 import jax.numpy as jnp
 
@@ -83,10 +85,11 @@ __param_spec__ = {
     },
 }
 
-# Newton steps that put psi back on theta(psi) after the water give-back, for the
-# curves without an exact inverse (PDI, Lu), and the least capacity [1/m] they
-# divide by.
-_N_PAIR_NEWTON = 4
+# psi_on_curve: halvings of the bracket in ln(-psi), its wet end [m], Newton steps
+# after them, the least capacity [1/m] these divide by.
+_N_PAIR_HALVINGS = 10
+_WET_END_PSI = -1.0e-6
+_N_PAIR_NEWTON = 6
 _TINY_CAPACITY = 1.0e-12
 
 # --- numerics: explicit-flux CFL limiter (Courant 1928) ---
@@ -221,6 +224,54 @@ class RichardsOutput(NamedTuple):
     water_created: jnp.ndarray  # (ncol,) remaining signed budget residual [m]:
     #   dStorage - (flux_top - sum(sink dz) - runoff) dt - refill
     converged: jnp.ndarray     # (ncol,) bool; False = last iterate kept (residual in water_created)
+
+
+def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
+                 dry_floor_psi):
+    """Suction head [m] with theta_from_psi(psi) = ``theta``, from the guess ``psi``.
+
+    For the curves whose inverse is only approximate (PDI, Lu).  Halving a bracket
+    in ln(-psi) gives a safe start, used where the guess is not closer already.
+    Newton steps on the exact forward curve follow, in psi (converges towards
+    saturation) and in ln(-psi) (converges on the dry branch, where theta is
+    nearly linear in it); the closer one is kept if it improves.  The slope is the
+    curve's own derivative: a finite difference in psi is 0 in float32 beyond
+    about 1e3 m.  Entries that are not ``active`` return ``psi`` unchanged.
+
+    The gradient is that of the solved equation, d psi = (d theta - d curve) / C."""
+    def curve(h):
+        return theta_from_psi(h, hydro_config)
+
+    frozen = jax.lax.stop_gradient
+    goal, floor = frozen(theta), frozen(dry_floor_psi)
+    dry = jnp.broadcast_to(jnp.log(-floor), theta.shape).astype(theta.dtype)
+    wet = jnp.full_like(theta, math.log(-_WET_END_PSI))
+    for _ in range(_N_PAIR_HALVINGS):
+        mid = 0.5 * (dry + wet)
+        too_dry = frozen(curve(-jnp.exp(mid))) < goal
+        dry, wet = jnp.where(too_dry, mid, dry), jnp.where(too_dry, wet, mid)
+    out = jnp.where(active, frozen(psi), -1.0)
+    best = jnp.abs(goal - frozen(curve(out)))
+
+    def keep_closer(trial, out, best):
+        trial = jnp.clip(trial, floor, 0.0)          # theta in [floor, sat]
+        miss = jnp.abs(goal - frozen(curve(trial)))
+        return jnp.where(miss < best, trial, out), jnp.minimum(miss, best)
+
+    def newton_step(h, target):
+        here, cap = jax.jvp(curve, (h,), (jnp.ones_like(h),))
+        cap = frozen(cap)
+        ok = active & (cap > _TINY_CAPACITY)
+        return jnp.where(ok, (target - here) / jnp.where(ok, cap, 1.0), 0.0)
+
+    out, best = keep_closer(-jnp.exp(0.5 * (dry + wet)), out, best)
+    for _ in range(_N_PAIR_NEWTON):
+        step = frozen(newton_step(out, goal))
+        below = jnp.minimum(out, _WET_END_PSI)
+        in_log = below * jnp.exp(jnp.clip(step / below, -1.0, 1.0))
+        out, best = keep_closer(out + step, *keep_closer(in_log, out, best))
+    step = newton_step(out, theta)
+    return jnp.where(active, out + (step - frozen(step)), psi)
 
 
 def solve_richards(
@@ -848,24 +899,14 @@ def solve_richards(
         # Difference first: added to psi_final it would round psi in float32.
         psi_new_c = psi_final + (psi_from_theta(theta_safe, hydro_config)
                                  - psi_from_theta(theta_old_safe, hydro_config))
-        # Then Newton steps on the exact theta(psi), kept where they come closer
-        # (at the dry end the capacity collapses and a step can overshoot).
-        for _ in range(_N_PAIR_NEWTON):
-            psi_c = jnp.where(touched, psi_new_c, -1.0)
-            gap = theta_safe - theta_from_psi(psi_c, hydro_config)
-            cap = moisture_capacity(psi_c, theta_safe, hydro_config)
-            ok = touched & (cap > _TINY_CAPACITY)
-            psi_try = jnp.clip(psi_c + jnp.where(ok, gap / jnp.where(ok, cap, 1.0), 0.0),
-                               _psi_dry_floor, 0.0)     # theta in [floor, sat]
-            better = ok & (jnp.abs(theta_safe - theta_from_psi(psi_try, hydro_config))
-                           < jnp.abs(gap))
-            psi_new_c = jnp.where(better, psi_try, psi_new_c)
+        psi_new_c = psi_on_curve(psi_new_c, theta_safe, touched, hydro_config,
+                                 _psi_dry_floor)
     else:
         psi_new_c = psi_from_theta(theta_safe, hydro_config)
     psi_final = jnp.where(touched, psi_new_c, psi_final)
     # theta keeps the exact adjustment (water conserved on every curve).  PDI / Lu
     # invert only approximately (round trip off by up to ~0.08 m3/m3), so psi is
-    # moved to theta by the Newton steps above; resetting theta from psi instead
+    # moved to theta by psi_on_curve; resetting theta from psi instead
     # destroyed ~0.3 kg/m2 per step on a dry column.
     # A deficit the unsaturated room could not take back (a ponded, saturated
     # column whose last unconverged iterate lost water: measured up to 4 mm per
