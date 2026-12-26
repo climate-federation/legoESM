@@ -6761,6 +6761,10 @@ class ModelDriver:
                     self.config, "cloud_cam6_conv_water_frac_limit", None),
                 cam6_rad_gate_log_width=getattr(
                     self.config, "cloud_cam6_rad_gate_log_width", None),
+                # CLUBB-MF's plume cloud, as radiation combines it with ZM's.
+                clubb_mf_cloud=bool(getattr(self.config, "clubb_mf", False)) or None,
+                mf_cldfrac_fac=getattr(
+                    self.config, "cloud_clubb_mf_cldfrac_fac", None),
             )
         from legoesm.atmosphere.physics.microphysics.config import (
             condensate_mass_species)
@@ -12452,6 +12456,9 @@ class ModelDriver:
                 conv_mass_flux_up=_ps_carry.conv_mass_flux_up,
                 conv_icwmr=_ps_carry.conv_icwmr,
             )
+            if getattr(self.config, "clubb_mf", False):
+                _cam6_carry.update(mf_cloudfrac=_ps_carry.mf_cloudfrac,
+                                   mf_qc=_ps_carry.mf_qc)
         elif "cloud_fraction_ifs" in (getattr(state, "tracers", None) or {}):
             # IFS CLOUDSC: clt/clivi read the advected fraction radiation
             # reads (votes VC24, VC40)
