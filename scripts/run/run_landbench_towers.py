@@ -173,17 +173,20 @@ def spin_up(m: Towers, xs, max_cycles=MAX_CYCLES) -> tuple:
     return s, r
 
 
-def init(out) -> None:
+def create_store(out, variables, **attrs) -> None:
+    """An empty submission: every tower of the benchmark, half-hours of YEARS."""
     s, listed = st.load_split(st.SPLITS, st.SITES)
     names, time = listed.site.values.astype(str), pd.date_range(f"{YEARS[0]}-01-01", f"{YEARS[1] + 1}-01-01", freq="30min", inclusive="left")
-    xr.Dataset(coords={"site": names, "time": time}, attrs={
-        "title": "LandBench tower submission: legoESM land model, untuned", "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(),
-        "configuration": json.dumps(configuration()), "forcing": FORCING, "spinup_years": list(SPINUP), "sensor_depth_m": SENSOR_DEPTH,
-    }).to_zarr(out, mode="w-", consolidated=False)
+    xr.Dataset(coords={"site": names, "time": time}, attrs={"time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), **attrs}).to_zarr(out, mode="w-", consolidated=False)
     g = zarr.open_group(out)
-    for v in SUBMITTED:
+    for v in variables:
         g.create_array(v, shape=(len(names), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan, dimension_names=("site", "time"), attributes={"units": st.UNITS[v]})
     zarr.consolidate_metadata(out)
+
+
+def init(out) -> None:
+    create_store(out, SUBMITTED, title="LandBench tower submission: legoESM land model, untuned", configuration=json.dumps(configuration()),
+                 forcing=FORCING, spinup_years=list(SPINUP), sensor_depth_m=SENSOR_DEPTH)
     (pathlib.Path(out) / "parts").mkdir()
 
 
