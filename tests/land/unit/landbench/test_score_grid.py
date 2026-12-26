@@ -140,14 +140,15 @@ def world(tmp_path_factory):
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
                coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
         d / "targets/water_storage_grace.zarr", consolidated=False)
-    # rivers: the same areas as basins; no value on three days of March (others in every second basin) and nine of June
-    month, daily = day.to_period("M"), ((t["runoff"][1:][:, part] * cos * LAND[part]).sum(2) / (cos * LAND[part]).sum(1))
+    # rivers: the same areas as basins, of which the last piece is no ERA5 land; a basin counts with all it has in a land cell; no value on three days of March (others in every second basin) and nine of June
+    piece = cos * (np.arange(cos.shape[1]) < cos.shape[1] - 1)
+    month, daily = day.to_period("M"), (t["runoff"][1:][:, part] * piece).sum(2) / piece.sum(1)
     valid = np.stack([~((day.month == 3) & (day.day < 4 if j % 2 else day.day > 28) | (day.month == 6) & (day.day < 10)) for j in range(len(part))], 1)
     q = pd.DataFrame(np.where(valid, daily, np.nan)).groupby(month).mean()
     q[q.index.month == 6] = np.nan
     start = q.index.to_timestamp()
     xr.Dataset({"runoff": (("time", "cell"), q.values.astype("f4")), "valid": (("day", "cell"), (valid & (day.month != 6)[:, None]).astype("u1")), "days": (("time", "cell"), pd.DataFrame(valid & (day.month != 6)[:, None]).groupby(month).sum().values.astype("i4")), "land_cell": (("cell", "part"), CELL[part]),
-                "weight": (("cell", "part"), cos * LAND[part] / cos.sum(1, keepdims=True)), "area": ("cell", 770 * cos.sum(1)), "lat": ("cell", LAT[part].mean(1)), "lon": ("cell", LON[part].mean(1)),
+                "weight": (("cell", "part"), piece / cos.sum(1, keepdims=True)), "area": ("cell", 770 * cos.sum(1)), "lat": ("cell", LAT[part].mean(1)), "lon": ("cell", LON[part].mean(1)),
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
                coords={"time": start + pd.Timedelta(days=14), "day": day, "cell_index": ("cell", np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
         d / "targets/runoff_rivers.zarr", consolidated=False)
@@ -390,7 +391,7 @@ def test_runoff(world, tmp_path):
     c = sg.listed(sg._RIVER)
     for j in range(16):  # a flood in every basin on its own days without a measurement
         bad = (TEST.month == 3) & (TEST.day < 4 if j % 2 else TEST.day > 28) | (TEST.month == 6)
-        flood[np.ix_(bad, c["idx"][j])] = 1000
+        flood[np.ix_(bad, c["idx"][j][c["w"][j] > 0])] = 1000
     r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": flood}), clim))
     g = zarr.open_group(d / "targets/runoff_rivers.zarr", mode="r+")
     assert np.array_equal(c["area"], g["area"][:]) and (g["weight"][:].sum(1) < 0.995).all()  # the whole basin counts, not its ERA5 land

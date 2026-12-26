@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 import shapefile
 import xarray as xr
+import zarr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landbench"))
 import runoff_rivers as rr  # noqa: E402
@@ -83,7 +84,8 @@ def root(tmp_path, monkeypatch):
     (raw / "hydat").mkdir()
     db = sqlite3.connect(tmp_path / "x.sqlite3")
     flow = {"STATION_NUMBER": CA, "YEAR": 2000}
-    months = [{**flow, "MONTH": m, **{f"FLOW{k}": 50.0 if k <= pd.Period(f"2000-{m}").days_in_month else None for k in range(1, 32)}, **{f"FLOW_SYMBOL{k}": None for k in range(1, 32)}} for m in (3, 4, 7)]
+    months = [{**flow, "MONTH": m, **{f"FLOW{k}": 50.0 if k <= pd.Period(f"2000-{m}").days_in_month else None for k in range(1, 32)}, **{f"FLOW_SYMBOL{k}": None for k in range(1, 32)}} for m in (3, 4, 7, 8)]
+    months[3].update({f"FLOW{k}": 0.0 for k in range(1, 32)})  # a dry month
     months[0].update(FLOW1=0.0, FLOW_SYMBOL1="D", FLOW2=9e5, FLOW_SYMBOL2="E", FLOW3=9e5, FLOW_SYMBOL3="A", FLOW4=9e5, FLOW_SYMBOL4="B", FLOW_SYMBOL5="")
     months[1].update({f"FLOW_SYMBOL{k}": "B" for k in range(1, 5)})  # 26 of 30 days: no April
     pd.DataFrame(months).to_sql("DLY_FLOWS", db, index=False)
@@ -111,7 +113,8 @@ def test_store(root):
     may = [100 + k[i] for i, d in enumerate(rr.DAYS) if d.month == 5 and d.day != 4]
     april = [100 + k[i] for i, d in enumerate(rr.DAYS) if d.month == 4 and d.day > 3]
     assert u[at[5]] == pytest.approx(mm(np.mean(may) * 0.3048 ** 3, US), rel=1e-3) and u[at[4]] == pytest.approx(mm(np.mean(april) * 0.3048 ** 3, US), rel=1e-3)
-    assert c[at[3]] == pytest.approx(mm(50 * 27 / 28, CA), rel=1e-3) and c[at[7]] == pytest.approx(mm(50, CA), rel=1e-3) and c.notna().sum() == 2
+    assert c[at[3]] == pytest.approx(mm(50 * 27 / 28, CA), rel=1e-3) and c[at[7]] == pytest.approx(mm(50, CA), rel=1e-3) and c[at[8]] == 0 and c.notna().sum() == 3
+    assert np.isnan(zarr.open_group(root / "s.zarr", mode="r")["runoff"].fill_value)  # 0 is a value, not a gap
     v = g.valid.sel(day=MARCH).values
     assert g.valid.sel(cell=0, day=["2000-05-03", "2000-05-04", "2000-05-05"]).values.tolist() == [1, 0, 1]
     assert g.valid.sel(cell=0, day=slice("2000-07-01", "2000-08-31")).values.all() and np.isnan(u[at[9]])  # a line through the end of the training years stays; the other one takes September away
