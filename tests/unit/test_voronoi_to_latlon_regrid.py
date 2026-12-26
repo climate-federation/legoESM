@@ -97,9 +97,9 @@ def test_box_means_see_every_cell(mesh):
 
 
 @pytest.mark.parametrize("n, n_lon, n_lat", [
-    (20000, 2, 1), (20000, 4, 2), (20000, 72, 36), (500, 72, 36)])
+    (20000, 4, 2), (20000, 8, 4), (20000, 72, 36), (500, 72, 36)])
 def test_no_cell_is_lost_on_any_box_size(n, n_lon, n_lat):
-    """Equal-area centres (Fibonacci lattice): from one row of two boxes to boxes smaller
+    """Equal-area centres (Fibonacci lattice): from boxes of 90 degrees to boxes smaller
     than a cell, every cell reaches the output with about its 1/n of the sphere."""
     k = np.arange(n) + 0.5
     rows = -90.0 + 180.0 / n_lat * (np.arange(n_lat) + 0.5)
@@ -112,6 +112,13 @@ def test_no_cell_is_lost_on_any_box_size(n, n_lon, n_lat):
     np.testing.assert_allclose(share.mean(), 1.0, rtol=1e-12)
     assert share.min() > 0.5 and share.max() < 1.6, (share.min(), share.max())
     assert share.std() < 0.1, share.std()
+
+
+def test_a_single_output_row_is_refused(mesh):
+    """One row has no neighbour to place its edges by; the files' bounds would be wrong."""
+    with pytest.raises(ValueError, match="at least 2 output rows"):
+        compute_voronoi_to_latlon_weights(
+            np.asarray(mesh.latCell), np.asarray(mesh.lonCell), n_lon=2, n_lat=1)
 
 
 def test_3d_field(mesh):

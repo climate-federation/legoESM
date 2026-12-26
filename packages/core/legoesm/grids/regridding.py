@@ -645,8 +645,9 @@ def compute_voronoi_to_latlon_weights(
     tree = cKDTree(src_xyz)
 
     # ponytail: sampled shares; exact polygon overlap if output budgets must close.
-    edges = (np.array([-90.0, 90.0]) if n_lat == 1
-             else np.clip(cell_edges_from_centers(lat_cent), -90.0, 90.0))
+    if n_lat < 2:
+        raise ValueError(f"box means need at least 2 output rows (<= 90 degrees), got {n_lat}")
+    edges = np.clip(cell_edges_from_centers(lat_cent), -90.0, 90.0)
     box_size = np.deg2rad(max(360.0 / n_lon, np.diff(edges).max()))
     m = max(4, int(np.ceil(4.0 * box_size / tree.query(src_xyz, k=2)[0][:, 1].min())))
     lon = np.deg2rad(lon_cent[:, None]
