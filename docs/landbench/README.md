@@ -9,7 +9,7 @@ There are two submissions, scored on their own. Send one or both.
 | | Towers | Grid |
 |---|---|---|
 | Where | 453 flux towers | 394,899 land cells of 0.25 degrees |
-| Time step | 30 minutes (daily is accepted, then only daily scores) | days, UTC |
+| Time step | 30 minutes (daily is accepted: then energy and soil are scored, and carbon counts as skill 0) | days, UTC |
 | Compared with | measured fluxes, soil water and temperature | satellites, snow and soil stations |
 | Scorer | `scripts/validate/landbench/score_towers.py` | `scripts/validate/landbench/score_grid.py` |
 
@@ -24,7 +24,7 @@ There are two submissions, scored on their own. Send one or both.
 | Tower places | `docs/landbench/tower_sites.csv` | latitude, longitude, UTC offset, ERA5 cell |
 | Land fraction of the cells | `ROOT/targets/land_fraction.zarr` | cells with any land are included |
 
-Also allowed: maps of land cover, vegetation class and soil. A model may spin up on any weather before the test years.
+Also allowed: maps of land cover, vegetation class and soil. Physical land models spin up to equilibrium before they start in 2000, for example by repeating years of the training period.
 
 ## What may be used for training
 
@@ -36,12 +36,16 @@ Also allowed: maps of land cover, vegetation class and soil. A model may spin up
 
 - Nothing measured in 2015-2020 may be used for training, tuning or choosing a model.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
-- A model may read measured targets of EARLIER days at places it may train on, never of the same or a later day. Say so with `--uses-past-targets yes`.
+- A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
 - Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets.
 
 ## Tower submission
 
-A zarr store with the dimensions `(site, time)`, the attribute `time_convention = "TIMESTAMP_START, local standard time"`, and these variables with this attribute `units`:
+A zarr store with the dimensions `(site, time)` and the attribute `time_convention = "TIMESTAMP_START, local standard time"`: every time stamp is the start of its half-hour (or day) in the tower's standard time.
+- `site`: all 453 names of `docs/landbench/tower_sites.csv`, held-out ones too.
+- `time`: without gaps from 2000-01-01 to 2020-12-31, because held-out towers are scored in 2000-2014 as well.
+
+Variables, each with this attribute `units`:
 
 <!-- towers -->
 | Variable | Units | Group |
@@ -62,7 +66,7 @@ They are net radiation, latent, sensible and ground heat flux, net carbon exchan
 ## Grid submission
 
 A zarr store with the dimensions `(time, cell)`: every UTC day from 2015-01-01 to 2020-12-31, the cells in the order of `cell_index` in the ERA5 store, the coordinate `cell_index`, and the attribute `day = "UTC"`.
-Values are means over the day and over the cell. Each variable carries its attribute `units`:
+Values are means over the day and over the cell, except the surface temperatures: those are taken at the given local solar time (UTC + longitude / 15 h) within the UTC day. Each variable carries its attribute `units`:
 
 <!-- grid -->
 | Variable | Units | Scored as | Meaning |
@@ -101,9 +105,11 @@ python scripts/validate/landbench/score_towers.py score MY_TOWERS.zarr --out MY_
 python scripts/validate/landbench/score_grid.py score MY_GRID.zarr --climatology /burg/glab/projects/LandBench/baselines/grid/climatology --out MY_GRID_SCORES
 ```
 
-Each writes `headline.csv` (the numbers to quote) and `summary.csv` (every score with its spread over places).
+If the grid scorer says that the climatology "was fitted for another store, split or rule", the code has changed since: run `score_grid.py fit --out MY_CLIMATOLOGY` and pass that folder.
 
-**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
+Each writes into a new folder `headline.csv` (the numbers to quote) and `summary.csv` (every score with its spread over places).
+
+**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
 
 | Column | Places | Years |
 |---|---|---|

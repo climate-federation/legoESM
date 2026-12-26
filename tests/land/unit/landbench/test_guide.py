@@ -4,6 +4,8 @@ import pathlib
 import re
 import sys
 
+import pytest
+
 REPO = pathlib.Path(__file__).parents[4]
 sys.path.insert(0, str(REPO / "scripts/validate/landbench"))
 import score_grid as sg  # noqa: E402
@@ -22,6 +24,7 @@ def test_tower_variables():
     assert {v: u for v, u, _ in rows} == st.UNITS and len(rows) == len(st.UNITS)
     assert {g: tuple(v for v, _, h in rows if h == g) for g in st.VARIABLE_GROUPS} == st.VARIABLE_GROUPS
     assert '`time_convention = "TIMESTAMP_START, local standard time"`' in TEXT and "TIMESTAMP_START, local standard time" in st.__doc__
+    assert "energy and soil are scored, and carbon counts as skill 0" in TEXT and "of each day: then only the 24-h variables are scored" in st.__doc__
 
 
 def test_grid_variables():
@@ -41,6 +44,23 @@ def test_split_and_files():
     assert f"{sum(grid['cells'].values()):,} land cells" in TEXT
     files = set(re.findall(r"(?:scripts|docs)/[\w/]+\.\w+", TEXT))
     assert len(files) >= 7 and all((REPO / f).exists() for f in files)
+    stores = set(re.findall(r"ROOT/([\w/]+\.zarr)", TEXT))
+    code = "".join(f.read_text() for f in (REPO / "scripts").glob("*/landbench/**/*.py"))
+    assert len(stores) >= 5 and all(f"/{x}" in code for x in stores)
     if pathlib.Path(sg.ROOT).exists():
-        stores = set(re.findall(r"ROOT/([\w/]+\.zarr)", TEXT))
-        assert len(stores) >= 5 and all((pathlib.Path(sg.ROOT) / s).exists() for s in stores)
+        assert all((pathlib.Path(sg.ROOT) / x).exists() for x in stores)
+
+
+def test_commands(monkeypatch):
+    """The printed commands pass the option parsers and reach score() with the printed files."""
+    class Reached(Exception):
+        pass
+
+    def reached(*a, **k):
+        raise Reached(*a)
+    for name, mod, files in (("score_towers", st, ("MY_TOWERS.zarr", "MY_SCORES")), ("score_grid", sg, ("MY_GRID.zarr", f"{sg.ROOT}/baselines/grid/climatology", "MY_GRID_SCORES"))):
+        monkeypatch.setattr(mod, "score", reached)
+        with pytest.raises(Reached) as e:
+            mod.main(re.search(rf"^python scripts/validate/landbench/{name}.py (.*)$", TEXT, re.M).group(1).split())
+        assert e.value.args == files
+    assert "was fitted for another store, split or rule" in TEXT and "was fitted for another store, split or rule" in (REPO / "scripts/validate/landbench/score_grid.py").read_text()
