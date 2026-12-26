@@ -173,6 +173,6 @@ The tower rows need a half-hourly submission. At the evaporation curve, tower an
 - On the grid, soil moisture (satellite and stations) and water storage are compared without their mean, because layers and levels differ. At the towers the mean of soil water counts.
 - Snow and soil stations lie in the United States only, and the snow stations are those within 200 m of the mean height of their cell.
 - Fluorescence starts in 2018, so its climatology is fitted on the other test years; it is never a training target.
-- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the only records that flag estimated days. Those days are left out, so cold rivers lack most winter months. Gauges reached by tide or the level of a lake, where the flow turns negative, are left out. A basin counts with at least 36 months in 2015-2020 and a climatology that errs by at least 0.05 mm/day. `kge` stands beside the skill.
+- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the records at hand that flag estimated days. Those days are left out, so cold rivers lack most winter months. Gauges reached by tide or the level of a lake, where the flow turns negative, are left out. A basin counts with at least 36 months in 2015-2020 and a climatology that errs by at least 0.05 mm/day. `kge` stands beside the skill.
 
 Rules, thresholds and the votes behind them are in the docstrings of the two scorers and of the builders in `scripts/data/landbench`.
