@@ -616,6 +616,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="sharpness of the PPM limiter's branch decisions "
                              "under --mpas-vert-advection-scheme ppm; inf = "
                              "CAM-FV's hard limiter exactly")
+    parser.add_argument("--mpas-wind-vertical-scheme", choices=("form", "ppm"),
+                        default=_DYCORE_DEFAULTS.mpas_wind_vertical_scheme,
+                        dest="mpas_wind_vertical_scheme",
+                        help="vertical transport of the MPAS winds: 'form' = the "
+                             "vertical form's own (as83: centred), 'ppm' = CAM-FV's "
+                             "parabolas for winds (hybrid; needs the energy fixer)")
     parser.add_argument("--mpas-tracer-horizontal-scheme",
                         choices=("advective", "flux_fct"),
                         default=_DYCORE_DEFAULTS.mpas_tracer_horizontal_scheme,
@@ -3848,6 +3854,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         positivity_condensate_from_vapour=args.positivity_condensate_from_vapour,
         mpas_vert_advection_scheme=args.mpas_vert_advection_scheme,
         mpas_vert_ppm_limiter_sharpness=args.mpas_vert_ppm_limiter_sharpness,
+        mpas_wind_vertical_scheme=args.mpas_wind_vertical_scheme,
         mpas_tracer_horizontal_scheme=args.mpas_tracer_horizontal_scheme,
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,

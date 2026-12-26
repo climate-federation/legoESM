@@ -52,6 +52,7 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
     assert f.morrison_droplet_activation == "cam6_modal"
     assert f.tofd_beljaars and not f.morrison_do_graupel
     assert (prod.tofd_beljaars, prod.morrison_do_graupel) == (False, True)
+    assert [c.dycore.mpas_wind_vertical_scheme for c in (prod, f)] == ["form", "ppm"]
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
               "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
         assert getattr(f, k) and not getattr(prod, k), k

@@ -1277,6 +1277,7 @@ def create_atmosphere_dycore(
             positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
+            wind_vertical_scheme=dc.mpas_wind_vertical_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             vertical_form=resolve_vertical_form(config),

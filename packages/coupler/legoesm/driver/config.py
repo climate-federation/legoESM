@@ -581,6 +581,11 @@ class DycoreConfig(NamedTuple):
     # Positive own bases require energy_fixer=True (damping KE returned as heat).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_sponge_del2_base_scale: float = 0.0
+    # Vertical transport of the MPAS winds (shared PE core): "form" = the
+    # vertical form's own (as83: centred, damps nothing); "ppm" = CAM-FV's
+    # parabolas for winds (te_map.F90, kord 4), hybrid only.  They remove
+    # kinetic energy, which energy_fixer (required) returns as heat.
+    mpas_wind_vertical_scheme: Literal["form", "ppm"] = "form"
 
 
 class EvaluationConfig(NamedTuple):
@@ -5844,6 +5849,14 @@ class ExperimentConfig(NamedTuple):
         if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct"):
             errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective' "
                           f"or 'flux_fct'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        if d.mpas_wind_vertical_scheme not in ("form", "ppm"):
+            errors.append("dycore.mpas_wind_vertical_scheme must be 'form' or 'ppm'; "
+                          f"got {d.mpas_wind_vertical_scheme!r}.")
+        elif d.mpas_wind_vertical_scheme == "ppm" and g.vertical_coord == "sigma":
+            errors.append("dycore.mpas_wind_vertical_scheme='ppm' needs a hybrid vertical_coord")
+        elif d.mpas_wind_vertical_scheme == "ppm" and not d.energy_fixer:
+            errors.append("dycore.mpas_wind_vertical_scheme='ppm' requires energy_fixer=True "
+                          "(it returns the kinetic energy the parabolas remove as heat)")
         _fw = d.mpas_fct_smoothing_width
         if (isinstance(_fw, (int, float)) and not isinstance(_fw, bool)
                 and math.isfinite(_fw) and _fw > 5.0 ** 0.5 - 1.0):
@@ -5861,6 +5874,7 @@ class ExperimentConfig(NamedTuple):
              d.mpas_tracer_horizontal_scheme == "flux_fct"),
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
+            ("mpas_wind_vertical_scheme='ppm'", d.mpas_wind_vertical_scheme == "ppm"),
             ("mpas_ps_del4_t_ref_K != default",
              d.mpas_ps_del4_t_ref_K != DycoreConfig._field_defaults["mpas_ps_del4_t_ref_K"]))
             if on]

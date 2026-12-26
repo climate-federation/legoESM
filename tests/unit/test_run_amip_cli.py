@@ -7275,6 +7275,30 @@ def test_tracer_vertical_scheme_ppm_flows_to_config():
         sig.validate_strict()
 
 
+def test_mpas_wind_vertical_scheme_flows_to_config():
+    """--mpas-wind-vertical-scheme ppm reaches the MPAS dycore config; refused on
+    sigma, on the legacy form, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, *extra]), parser))
+
+    ppm = ("--mpas-wind-vertical-scheme", "ppm")
+    assert cfg("--vertical-coord", "hybrid").dycore.mpas_wind_vertical_scheme == "form"
+    on = cfg("--vertical-coord", "hybrid", *ppm)
+    assert on.dycore.mpas_wind_vertical_scheme == "ppm"
+    on.validate_strict()
+    for match, bad in (
+            ("needs a hybrid vertical_coord", cfg("--vertical-coord", "sigma", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", "--vertical-form", "legacy", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", *ppm, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf"])
 def test_mpas_nu_vert4_tracer_rejects_invalid(bad):
     parser = build_arg_parser()

@@ -5,6 +5,7 @@ section 5 that run as unit tests.
 Oracle: the unmodified CAM-FV map1_ppm (cam_cesm2_1_rel_60), run offline by
 scripts/validate/oracle/cam_fv_ppm2m/make_fixture.py into
 tests/grids/oracle_fixtures/cam_fv_ppm2m.npz (12 C1 columns, 12 RF02 states).
+Winds: make_wind_fixture.py into cam_fv_ppm2m_wind.npz (columns of a CESM run).
 """
 from __future__ import annotations
 
@@ -536,7 +537,7 @@ def test_ppm_is_refused_on_the_sigma_lane():
             state, mesh, sigma, pe.MPASPrimitiveEquationConfig(vert_advection_scheme="ppm"))
 
 
-@pytest.mark.parametrize("bad", [dict(kord=5), dict(iv=-1), dict(sharpness=0.0)])
+@pytest.mark.parametrize("bad", [dict(kord=5), dict(iv=2), dict(sharpness=0.0)])
 def test_unported_options_raise(bad):
     kw = dict(kord=7, iv=0, sharpness=HARD) | bad
     with pytest.raises(ValueError):
@@ -656,3 +657,159 @@ def test_shared_core_ppm_refusals():
     sigma = create_sigma_coordinate(coord.A_full.shape[0])
     with pytest.raises(ValueError, match="hybrid-only"):
         _shared(state, mesh, sigma, form="sb81_theta", tracer_vertical_scheme="ppm")
+
+
+# ------------------------------------------------------- winds (kord 4, iv -1)
+def _wind_cases():
+    d = np.load(FIXTURE.with_name("cam_fv_ppm2m_wind.npz"))
+    return [dict(c, dt=float(d["dt"]),
+                 **{k: d[f"case{j}_{k}"] for k in ("edges", "F", "q", "sub", "day")})
+            for j, c in enumerate(json.loads(str(d["meta"]))["cases"])]
+
+
+def _wind_parabola_gap(c, sharpness, iv=-1):
+    prof = ppm2m_profile(jnp.asarray(c["q"])[None], jnp.asarray(np.diff(c["edges"])),
+                         iv=iv, kord=4, sharpness=sharpness)
+    gap = _sub_means(*(np.asarray(x[0]) for x in prof)) - c["sub"]
+    return np.max(np.abs(gap)) / np.max(np.abs(c["q"]))
+
+
+def _wind_day_gap(c, tend):
+    """rms distance to CAM-FV after one day of steady vertical motion, as a share
+    of the rms change CAM-FV makes: SSP-RK54 at 112.5 s against te_map's cycle
+    (the layers move for 900 s, then map1_ppm maps them back)."""
+    from legoesm.timestepping.ssp_rk54 import ssp_rk54_step_scan
+    F, dp, dt = jnp.asarray(c["F"]), jnp.asarray(np.diff(c["edges"])), 112.5
+    q, _ = jax.lax.scan(lambda q, _: (ssp_rk54_step_scan(q, lambda x: tend(x, F, dp, dt), dt), None),
+                        jnp.asarray(c["q"]), None, length=768)
+    return float(np.sqrt(np.mean((np.asarray(q) - c["day"]) ** 2)
+                         / np.mean((c["day"] - c["q"]) ** 2)))
+
+
+def _wind_ppm(q, F, dp, dt):
+    return ppm_flux_tendency(q, F, dp, dt, kord=4, iv=-1, sharpness=DEFAULT_SHARPNESS)
+
+
+def _wind_centred(q, F, dp, dt):
+    face = jnp.pad(0.5 * (q[1:] + q[:-1]), (1, 1))
+    return (-(F[1:] * face[1:] - F[:-1] * face[:-1]) + q * (F[1:] - F[:-1])) / dp
+
+
+# Measured at the default sharpness 1e4, per case: (parabola gap relative to the
+# column maximum, distance to CAM-FV after one day as a share of its change).
+WIND_GAPS_DEFAULT = [
+    (1.5100830032e-11, 2.1228112957e-03),  # column 0 U, 32 levels
+    (2.9175786745e-08, 4.7125109652e-03),  # column 0 V, 32 levels
+    (2.7625996332e-05, 8.0048664135e-03),  # column 16 U, 32 levels
+    (1.0829846016e-07, 4.9372520956e-03),  # column 16 V, 32 levels
+    (8.8639949311e-08, 2.8303991649e-03),  # column 32 U, 32 levels
+    (1.7162967259e-09, 5.1683965434e-03),  # column 32 V, 32 levels
+    (9.6582287197e-15, 1.4479419561e-03),  # column 48 U, 32 levels
+    (2.2082581890e-11, 1.8261103893e-03),  # column 48 V, 32 levels
+    (3.1171649170e-14, 2.5851979522e-03),  # column 64 U, 32 levels
+    (9.5214035279e-08, 5.3510555229e-03),  # column 64 V, 32 levels
+    (5.4627056375e-09, 3.0127519131e-03),  # column 80 U, 32 levels
+    (2.1341981390e-16, 1.7035694736e-03),  # column 80 V, 32 levels
+    (1.0242303850e-15, 6.4320642371e-03),  # column 96 U, 32 levels
+    (2.7523236709e-06, 1.4810341244e-02),  # column 96 V, 32 levels
+    (1.6402220988e-16, 1.4731546561e-02),  # column 112 U, 32 levels
+    (5.1138704046e-05, 1.6907271804e-02),  # column 112 V, 32 levels
+    (5.3507459342e-08, 2.0816753358e-03),  # column 0 U, 40 levels
+]
+
+
+def test_wind_parabolas_match_cam_fv():
+    """sharpness = inf: CAM-FV's wind parabolas to 1e-12 of the column maximum, on
+    32 levels and on 40 (first-order top edge); the rules for the top and the
+    bottom edge both bind in the fixture, where iv = 1 misses it."""
+    cases = _wind_cases()
+    assert {c["levels"] for c in cases} == {32, 40}
+    assert sum(c["top_rule"] for c in cases) > 9 and sum(c["bottom_rule"] for c in cases) > 3
+    for c in cases:
+        assert _wind_parabola_gap(c, HARD) <= 1e-12, (c["column"], c["wind"])
+        if c["top_rule"] or c["bottom_rule"]:
+            assert _wind_parabola_gap(c, HARD, iv=1) > 1e-9
+
+
+def test_wind_default_gaps_are_the_recorded_ones():
+    """RULE 5 and the flux form's KNOWN DIFFERENCE: per case, the smooth limiter's
+    mismatch and the distance to CAM-FV after one day.  The centred form ends far
+    from CAM-FV."""
+    cases = _wind_cases()
+    assert len(cases) == len(WIND_GAPS_DEFAULT)
+    for c, (par0, day0) in zip(cases, WIND_GAPS_DEFAULT):
+        par, day = _wind_parabola_gap(c, DEFAULT_SHARPNESS), _wind_day_gap(c, _wind_ppm)
+        assert abs(par - par0) <= max(1e-6 * par0, 1e-12), (c["column"], c["wind"], par, par0)
+        assert abs(day - day0) <= 1e-6 * day0, (c["column"], c["wind"], day, day0)
+        assert _wind_day_gap(c, _wind_centred) > 5.0 * day
+
+
+def test_gradient_through_the_wind_limiter():
+    """RULE 5: second-order gradients at the default sharpness match finite
+    differences, through zero-crossing winds."""
+    c = next(x for x in _wind_cases() if x["top_rule"] and x["bottom_rule"] and x["levels"] == 32)
+    assert c["q"].min() < 0.0 < c["q"].max()
+    F, dp = jnp.asarray(c["F"]), jnp.asarray(np.diff(c["edges"]))
+    f = lambda q: 1e6 * jnp.sum(_wind_ppm(q, F, dp, c["dt"]) ** 2)  # noqa: E731
+    q = jnp.asarray(c["q"])
+    check_grads(f, (q,), order=2, eps=1e-6)
+    g = jax.grad(f)(q)
+    assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0
+
+
+@pytest.mark.parametrize("form", ["as83", "as83_logmean"])
+def test_shared_core_wind_ppm_replaces_only_the_wind_transport(form):
+    """wind_vertical_scheme='ppm': of all terms of the core only the vertical
+    transport of the wind changes, into the parabolas on the core's own face
+    mass flux.  Column momentum stays that of the centred form to round-off, and
+    a wind without vertical shear keeps a zero tendency."""
+    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as pg
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+        MPASPrimitiveEquationConfig)
+    from legoesm.grids import vertical as vt
+    mesh, coord, state = _moving_state()
+    u, ps = state.u.data, state.p_s.data
+
+    def run(scheme):
+        ops = pg.mpas_pe_operators(mesh, MPASPrimitiveEquationConfig(
+            nu_del2=1.0e5, wind_vertical_scheme=scheme), state.tracers, 300.0,
+            vertical_form=form)
+        return ops, pg.primitive_equation_tendencies(
+            state.T.data, (u,), ps, state.phis.data, coord, ops, tracers=state.tracers)
+
+    ops, ((du0,), dT0, dps0, tr0, c0) = run("form")
+    ppm, ((du1,), dT1, dps1, tr1, c1) = run("ppm")
+    np.testing.assert_array_equal(dT1, dT0)
+    np.testing.assert_array_equal(dps1, dps0)
+    np.testing.assert_array_equal(tr1["q_v"].data, tr0["q_v"].data)
+    F, pf = ops.to_face(c0["vert_vel"])[0], ops.to_face(ps[:, None])[0][:, 0]
+    want = vt.vertical_advection_hybrid_ppm(u, F, pf, coord, 300.0, kord=4, iv=-1,
+                                            sharpness=DEFAULT_SHARPNESS)
+    np.testing.assert_array_equal(c1["terms"]["vert_mom"][0], want)
+    old = vt.vertical_advection_hybrid_sb(u, F, pf, coord)
+    np.testing.assert_array_equal(c0["terms"]["vert_mom"][0], old)
+    d = np.asarray(want - old)
+    assert np.abs(d).max() > 1e-3 * np.abs(np.asarray(old)).max() > 0.0
+    np.testing.assert_allclose(np.asarray(du1 - du0), d, rtol=0,
+                               atol=1e-13 * np.abs(np.asarray(du0)).max())
+    m = np.asarray(c0["dp_face"][0]) * d
+    assert np.abs(m.sum(-1)).max() < 1e-12 * np.abs(m).sum(-1).max()
+    flat = ppm.vertical_wind(jnp.broadcast_to(u[:, :1], u.shape), F, pf, coord)
+    assert np.abs(np.asarray(flat)).max() < 1e-12 * np.abs(d).max()
+
+
+def test_shared_core_wind_ppm_refusals():
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+        MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
+    from legoesm.grids.vertical import create_sigma_coordinate
+    mesh, coord, state = _mpas_state()
+    sigma = create_sigma_coordinate(coord.A_full.shape[0])
+    for match, grid, kw in (
+            ("dt > 0", coord, dict(dt=0.0)), ("hybrid-only", sigma, dict(form="sb81_theta")),
+            ("silently inert", coord, dict(form="legacy")),
+            ("unknown wind_vertical_scheme", coord, dict(wind_vertical_scheme="typo"))):
+        with pytest.raises(ValueError, match=match):
+            _shared(state, mesh, grid, **{"wind_vertical_scheme": "ppm", **kw})
+    with pytest.raises(ValueError, match="requires energy_fixer=True"):
+        MPASPrimitiveEquationModel(mesh, coord, MPASPrimitiveEquationConfig(
+            vertical_form="as83", wind_vertical_scheme="ppm"))

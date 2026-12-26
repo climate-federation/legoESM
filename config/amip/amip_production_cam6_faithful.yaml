@@ -46,6 +46,9 @@ mpas_sponge_del2_base_scale: 0.375     # ... but the top sponge keeps its streng
 mpas_qv_smooth_del4_m4s: 0.0           # no vapour smoother ...
 mpas_tracer_horizontal_scheme: flux_fct  # ... flux-corrected transport limits the extremes
 mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried condensate into the stratosphere
+# The centred vertical transport damps nothing: the wind over tropical seas
+# zigzags from layer to layer 3 to 4 times as much as in CAM6 (-75 to -45 C).
+mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F90, kord 4)
 
 # ---- CLUBB host interface ---------------------------------------------------
 clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm

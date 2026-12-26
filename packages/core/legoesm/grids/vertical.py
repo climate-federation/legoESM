@@ -3526,8 +3526,9 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
         field (index 0) and, in twin mode, a twin (index 1) that takes every
         branch decision from the bulk.
     dp : (..., km) layer thickness [Pa], the ``delp`` of ppm2m.
-    iv : 0 (positive definite scalar) or 1 (other fields).  Winds (iv = -1)
-        are not ported.
+    iv : 0 (positive definite scalar), 1 (other scalars) or -1 (winds: the
+        outer edge values of the top and the bottom layer stay between 0 and
+        the layer mean; with more than 32 levels the top one is the mean).
     kord : 4 (Lin's full monotonicity constraint, CAM-FV's T_v) or 7
         (Huynh's constraint, quasi monotone, plus the positive definite
         constraint for iv = 0: CAM-FV's constituents).
@@ -3542,8 +3543,8 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     value can be discarded (by ``df2`` in steepz and by ``a6`` in kmppm
     lmt 2) get a finite stand-in divisor where the quotient is not used.
     """
-    if iv not in (0, 1):
-        raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (0 or 1)")
+    if iv not in (-1, 0, 1):
+        raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (-1, 0 or 1)")
     if kord not in PPM_KORDS:
         raise ValueError(f"ppm2m_profile: kord={kord!r} not ported; one of {PPM_KORDS}")
     if not (sharpness > 0):
@@ -3597,6 +3598,12 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
     al = jnp.where(lev(4, km - 2), al_st, al)
 
+    def wind_edge(mean, edge):
+        """0 where the edge value and the layer mean differ in sign, else the
+        one of smaller magnitude (mapz_module.F90, iv = -1)."""
+        z = jnp.zeros_like(mean)
+        return sw.max2(sw.min2(mean, z), sw.min2(sw.max2(mean, z), edge))
+
     # top: area-preserving cubic with zero second derivative at the top
     d1, d2 = dp[..., 0], dp[..., 1]
     a_1, a_2 = a[..., 0], a[..., 1]
@@ -3612,6 +3619,8 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     if iv == 0:
         al1 = sw.max2(jnp.zeros_like(al1), al1)
         al2 = sw.max2(jnp.zeros_like(al2), al2)
+    elif iv == -1:
+        al1 = a_1 if km > 32 else wind_edge(a_1, al1)
 
     # bottom: area-preserving cubic with zero second derivative at the surface
     d1, d2 = dp[..., -1], dp[..., -2]
@@ -3627,6 +3636,8 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     alk = sw.min2(sw.max2(a_k, a_km1), alk)
     if iv == 0:
         ark = sw.max2(jnp.zeros_like(ark), ark)
+    elif iv == -1:
+        ark = wind_edge(a_k, ark)
 
     al = al.at[..., 0].set(al1).at[..., 1].set(al2).at[..., -1].set(alk)
     dc = dc.at[..., 0].set(dc1).at[..., -1].set(dck)

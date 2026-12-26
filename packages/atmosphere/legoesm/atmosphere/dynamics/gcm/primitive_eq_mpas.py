@@ -334,6 +334,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # dynamics window returns its energy loss as heat before physics.
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     sponge_del2_base: float = 0.0
+    # Vertical transport of the edge winds in the shared PE core.  "form" = the
+    # vertical form's own (as83: centred, conserves kinetic energy and damps
+    # nothing); "ppm" (hybrid only) = CAM-FV's parabolas for winds, kord 4, which
+    # damp layer-to-layer noise.  Model steps require energy_fixer=True with it.
+    wind_vertical_scheme: Literal["form", "ppm"] = "form"
 
 
 # ============================================================================
@@ -838,11 +843,11 @@ def mpas_legacy_pe_tendencies(
     """
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     if (config.tracer_horizontal_scheme != "advective" or config.K_h_pressure_surfaces
-            or config.edge_scaled_damping):
+            or config.edge_scaled_damping or config.wind_vertical_scheme != "form"):
         raise ValueError(
-            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping "
-            "are wired into the shared PE core only; the legacy vertical form "
-            "would run them silently inert")
+            "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping / "
+            "wind_vertical_scheme are wired into the shared PE core only; the legacy "
+            "vertical form would run them silently inert")
     # Typo guard on the static tracer-form selection, whether or not the
     # filter runs (nu_vert4_T = 0 or <= 2 levels) and whether or not the state
     # carries tracers: a misspelled name is an error, never silently unused.
@@ -1392,6 +1397,9 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
             raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
+        if self.config.wind_vertical_scheme == "ppm" and not self.config.energy_fixer:
+            raise ValueError("wind_vertical_scheme='ppm' requires energy_fixer=True "
+                             "to return the kinetic energy it removes as heat")
         # Owner decision 2026-08-16: conserving form always, and any
         # NON-conserving form must announce itself. Static Python at build
         # time (never in traced code).

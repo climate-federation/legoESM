@@ -124,6 +124,9 @@ class PEOperators(NamedTuple):
     # as83: d theta/dt [K/s] by vertical transport, (theta, mass_flux, p_s, coord);
     # None = the form's own centred, energy-conserving face theta.
     vertical_theta: Callable[..., jax.Array] | None = None
+    # hybrid: dv/dt [m/s2] of one face family by vertical transport, (vel, face mass
+    # flux, face p_s, coord); None = vertical_momentum_advection.
+    vertical_wind: Callable[..., jax.Array] | None = None
 
 
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
@@ -349,9 +352,12 @@ def primitive_equation_tendencies(
         vv_face = ops.to_face(p_s[..., None] * vv)
     else:
         vv_face = ops.to_face(vv)
+    if ops.vertical_wind is not None and not hybrid:
+        raise ValueError("wind_vertical_scheme='ppm' is hybrid-only")
     terms["vert_mom"] = tuple(
         vertical_momentum_advection(v, vf, pf, mom_coord, mom_hybrid, vert_scheme,
                                     centred=as83)
+        if ops.vertical_wind is None else ops.vertical_wind(v, vf, pf, mom_coord)
         for v, vf, pf in zip(vel, vv_face, ps_face))
     dvel = tuple(d + a for d, a in zip(dvel, terms["vert_mom"]))
 
@@ -869,6 +875,27 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             return vertical_advection_hybrid_ppm(
                 theta, flux, p_s, coord, dt, kord=4, iv=1,
                 sharpness=config.vert_ppm_limiter_sharpness)
+    vertical_wind = None
+    if config.wind_vertical_scheme == "ppm":
+        if isinstance(dt, (int, float)) and not dt > 0:
+            raise ValueError("wind_vertical_scheme='ppm' needs the step dt > 0 (its "
+                             f"faces average the mass swept in dt); got {dt!r}")
+
+        def vertical_wind(u, flux, p_s, coord):
+            """CAM-FV's parabolas for winds (te_map.F90 maps u and v with map1_ppm,
+            kord 4, iv -1).  KNOWN DIFFERENCES to CAM-FV: the edge-normal wind
+            instead of the D-grid u and v; a flux form in every dynamics step
+            instead of a remap of the Lagrangian layers once per vertical
+            sub-cycle (same damping over a day: tests/grids/test_vertical_ppm.py).
+            Column momentum is that of the centred form; the kinetic energy the
+            parabolas take out is returned as uniform heating by ``energy_fixer``,
+            as CAM's global energy fixer does."""
+            return vertical_advection_hybrid_ppm(
+                u, flux, p_s, coord, dt, kord=4, iv=-1,
+                sharpness=config.vert_ppm_limiter_sharpness)
+    elif config.wind_vertical_scheme != "form":
+        raise ValueError(f"unknown wind_vertical_scheme {config.wind_vertical_scheme!r}; "
+                         "expected 'form' or 'ppm'")
     if config.pv_scheme == "energy":
         pv_flux = pv_flux_energy_conserving_3d
     elif config.pv_scheme == "enstrophy":
@@ -973,7 +1000,7 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         lambda vel: kinetic_energy_cell_3d(vel[0], mesh),
         vorticity_term, v_dot_grad_L, None, dissipation, tracer_fn, ps_post,
         lambda dvel: dvel, scheme, config.p_floor, config.p_ceil,
-        vertical_form, lambda f: ((f[c1], f[c2]),), vertical_theta)
+        vertical_form, lambda f: ((f[c1], f[c2]),), vertical_theta, vertical_wind)
 
 
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,
