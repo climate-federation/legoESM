@@ -4,10 +4,11 @@ Only records that flag their estimated days are used (user, 2026-12-26), so both
 United States  USGS NWIS daily mean discharge; kept: days with the single code A (approved), so neither e (estimated) nor P (provisional).
 Canada         HYDAT; kept: days without a symbol, and D (dry); left out: E (estimated), B (ice, estimated), A (part of the day).
 Rivers with ice lose most of their winter months this way.  Runs of STRAIGHT or more days that rise or fall by the same step
-are interpolated, whatever their flag, and left out too; constant and dry spells stay.  Training years are judged without the test years.
+are interpolated, whatever their flag, and left out too; constant and dry spells stay.  The runs in the
+training years are found without the test years.
 Basins: outlines and reservoir data of Caravan 1.6 (HYSETS, CAMELS-US); MIN_KM2 to MAX_KM2; reservoirs hold at most
 MAX_REGULATION % of the annual flow; the area of the outline is within MAX_AREA_ERROR of the area the agency states;
-the river never flows backwards on a day kept, which happens where tide or the level of a lake reaches the gauge.
+the river never flows backwards on a day kept in the whole record, which happens where tide or the level of a lake reaches the gauge.
 Discharge is divided by the area of the outline, over which the scorer averages the model.
 Store: runoff (time = month, cell = basin) [mm/day], mean over the days kept, where at least MIN_DAYS of the month's days are;
 valid (day, cell): the days behind these means, so that the model is averaged over the same ones; days (time, cell): their number; land_cell, weight (cell, part):

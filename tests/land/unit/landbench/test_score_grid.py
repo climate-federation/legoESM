@@ -442,6 +442,8 @@ def test_kge():
     assert sg.kge(y[:4, :1], 2.5 - 6e-7 * np.array([[-1.5, -0.5, 0.5, 1.5]]).T) == pytest.approx(1 - 5 ** 0.5, abs=1e-5)  # nearly constant, but in the wrong sense
     tenth = np.full((7, 1), 0.1)
     assert tenth.std() > 0  # by rounding
+    single = np.random.default_rng(0).gamma(1, 1e3, (500, 1)).astype("f4")
+    assert sg.kge(single[::-1], single) == sg.kge(single[::-1].astype(float), single.astype(float))
     assert np.isnan(sg.kge(tenth, np.arange(7.0)[:, None])) and sg.kge(np.arange(1.0, 8)[:, None], tenth) == pytest.approx(1 - (2 + (0.1 / 4 - 1) ** 2) ** 0.5)  # the measurement alone decides which cells have one
 
 
