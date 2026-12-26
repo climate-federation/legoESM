@@ -22,6 +22,7 @@ _CAM6 = {
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
     "cam_dry_adjustment": True, "cam_dew_limiter": True, "topo_smoothing": 0,
     "land_canopy_snow_masking": True, "land_canopy_snow": True,
+    "land_canopy_interception": True,
 }
 
 _PATHS = [w for f in ("ic-path", "forcing-path", "sic-path", "solar-file", "ozone-file", "ghg-file",

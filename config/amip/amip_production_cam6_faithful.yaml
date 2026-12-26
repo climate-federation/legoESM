@@ -217,3 +217,4 @@ cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 
 # ---- snow and trees (CLM5) ----------------------------------------------------
 land_canopy_snow_masking: true         # trees hide the snow on the ground
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
+land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
