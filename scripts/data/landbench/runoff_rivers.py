@@ -9,7 +9,7 @@ Basins: outlines and reservoir data of Caravan 1.6 (HYSETS, CAMELS-US); MIN_KM2 
 MAX_REGULATION % of the annual flow; the area of the outline is within MAX_AREA_ERROR of the area the agency states.
 Discharge is divided by the area of the outline, over which the scorer averages the model.
 Store: runoff (time = month, cell = basin) [mm/day], mean over the days kept, where at least MIN_DAYS of the month's days are;
-valid (day, cell): the days behind these means, so that the model is averaged over the same ones; land_cell, weight (cell, part):
+valid (day, cell): the days behind these means, so that the model is averaged over the same ones; days (time, cell): their number; land_cell, weight (cell, part):
 ERA5 land cells of a basin and the share of the basin's area in each; area [km2]; glacier: glacier share of the basin in
 legoESM's surface data; period_start, period_end (first day after the month).  Days are local days, which the scorer pairs with the UTC days of a model.  There is no routing: water needs days
 to weeks to reach the gauge of a large basin, which a month mostly hides.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import pathlib
 import sqlite3
 import sys
@@ -54,7 +55,7 @@ MAX_REGULATION = 10    # % of the annual flow
 MAX_AREA_ERROR = 0.10
 MIN_DAYS = 0.9
 STRAIGHT = 10          # days
-SAME_STEP = 0.01       # relative difference between two steps that count as the same
+SAME_STEP = 0.001      # relative difference between two steps in a row that count as the same: less than 1 % over a run of STRAIGHT days
 TEST = "2015-01-01"
 FOOT, MILE = 0.3048, 1.609344  # m, km
 SECONDS = 86400
@@ -89,13 +90,16 @@ def fetch_all(session=None) -> None:
     nwis.run(RAW / "nwis_rivers", ids, str(DAYS[0].date()), str(DAYS[-1].date()), session=session)
     text = [get_json(SITES, {"format": "rdb", "siteOutput": "expanded", "sites": ",".join(ids[i:i + 100])}, session=session, as_text=True) for i in range(0, len(ids), 100)]
     d = pd.concat([pd.read_csv(io.StringIO(t), sep="\t", comment="#", dtype=str).iloc[1:] for t in text])
+    if set(d.site_no) != set(ids):
+        raise ValueError(f"no site record for {sorted(set(ids) - set(d.site_no))}")
     write_atomic(RAW / "nwis_rivers/sites.tsv", d[["site_no", "drain_area_va"]].drop_duplicates().to_csv(sep="\t", index=False))
 
 
 def batches(ids) -> list:
     """The files of the US download, which must be the complete one for the gauges ids."""
     files, rows = sorted((RAW / "nwis_rivers").glob("nwis_dv_*.csv")), read_manifest_rows(RAW / "nwis_rivers")
-    if {f.name for f in files} != set(rows) or {s for r in rows.values() for s in r["sites"]} != set(ids) or any(sha256_file(f) != rows[f.name]["sha256"] for f in files):
+    asked = json.loads((RAW / "nwis_rivers/manifest.json").read_text())
+    if [asked[k] for k in ("start", "end", "parameterCd", "statCd")] != [str(DAYS[0].date()), str(DAYS[-1].date()), "00060", nwis.STAT_MEAN] or {f.name for f in files} != set(rows) or {s for r in rows.values() for s in r["sites"]} != set(ids) or any(sha256_file(f) != rows[f.name]["sha256"] for f in files):
         raise ValueError(f"{RAW}/nwis_rivers is not the finished download of these gauges: run fetch again, after removing files that its manifest does not list")
     return files
 
@@ -106,6 +110,8 @@ def united_states(ids) -> tuple[pd.DataFrame, pd.Series]:
     d = d[(d.qualifiers == "A") & d.value_cfs.notna()].drop_duplicates(["site_no", "date", "value_cfs"])
     d = d[~d.duplicated(["site_no", "date"], keep=False)]  # two methods, two values: neither
     s = pd.read_csv(RAW / "nwis_rivers/sites.tsv", sep="\t", dtype={"site_no": str}).set_index("site_no").drain_area_va
+    if set(s.index) != set(ids):
+        raise ValueError(f"{RAW}/nwis_rivers/sites.tsv has other gauges: run fetch again")
     return d.assign(date=pd.to_datetime(d.date)).pivot(index="date", columns="site_no", values="value_cfs").reindex(DAYS) * FOOT ** 3, s * MILE ** 2
 
 
@@ -197,6 +203,7 @@ def build(store) -> None:
     d = pd.concat([p.assign(mascon=i, land_cell=pd.Index(cell).get_indexer(p.land_cell)) for i, p in enumerate(parts)])
     start = mean.index.to_timestamp()
     xr.Dataset({"runoff": (("time", "cell"), mean.values.astype("float32"), {"units": "mm d-1"}), "valid": (("day", "cell"), valid.astype("u1")),
+                "days": (("time", "cell"), pd.DataFrame(valid, x.index).groupby(x.index.to_period("M")).sum().values.astype("i4")),
                 "land_cell": (("cell", "part"), pad("land_cell", -1).astype(int)), "weight": (("cell", "part"), pad("weight", 0.0)), "area": ("cell", g.km2.values, {"units": "km2"}),
                 "lat": ("cell", g.gauge_lat.values), "lon": ("cell", g.gauge_lon.values), "gauge": ("cell", np.array(list(g.index))), "country": ("cell", np.array(list(g.country))),
                 "glacier": ("cell", ws.glacier_share(d, cell).values), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
@@ -239,7 +246,7 @@ def check(store, n=12, seed=0) -> None:
                 by.setdefault(d[:7], []).append(k)
         by = {m: k for m, k in by.items() if len(k) >= MIN_DAYS * size[m]}
         want = [np.mean([q[k] for k in by[str(t)[:7]]]) * FOOT ** 3 * SECONDS / float(g.area[j]) / 1000 if str(t)[:7] in by else np.nan for t in g.time.values]
-        if np.flatnonzero(g.valid.values[:, j]).tolist() != sorted(sum(by.values(), [])) or not np.allclose(g.runoff.values[:, j], want, rtol=1e-5, atol=1e-7, equal_nan=True):
+        if np.flatnonzero(g.valid.values[:, j]).tolist() != sorted(sum(by.values(), [])) or g.days.values[:, j].tolist() != [len(by.get(str(t)[:7], [])) for t in g.time.values] or not np.allclose(g.runoff.values[:, j], want, rtol=1e-5, atol=1e-7, equal_nan=True):
             raise RuntimeError(f"gauge {site} differs from the files")
     for j in rng.choice(len(names), n, replace=False):
         p = shapely.make_valid(shapely.geometry.shape(shape[names[j]]))
@@ -250,7 +257,7 @@ def check(store, n=12, seed=0) -> None:
         at, count = np.unique((np.rint((90 - lat[k]) * 4) * 1440 + np.rint(lon[k] * 4) % 1440).astype(int), return_counts=True)
         got, want = pd.Series(g.weight.values[j], g.land_cell.values[j]), pd.Series(count / k.sum(), at)
         off = got[got > 0].sub(want[[a in cell for a in at]], fill_value=0).abs().max()
-        if off > 0.02 or abs(k.mean() * np.deg2rad(x1 - x0) * (np.sin(np.deg2rad(y1)) - np.sin(np.deg2rad(y0))) * (constants.R_earth / 1000) ** 2 / float(g.area[j]) - 1) > 0.03:
+        if off > 0.02 or abs(got.sum() - want[[a in cell for a in at]].sum()) > 0.01 or abs(k.mean() * np.deg2rad(x1 - x0) * (np.sin(np.deg2rad(y1)) - np.sin(np.deg2rad(y0))) * (constants.R_earth / 1000) ** 2 / float(g.area[j]) - 1) > 0.03:
             raise RuntimeError(f"gauge {names[j]}: weights or area differ from points in the outline (largest {off:.3f})")
     print(f"check: {n} random US gauges agree with the files, weights and areas of {n} random basins with points in the outline")
 

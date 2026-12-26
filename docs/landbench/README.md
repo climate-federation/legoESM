@@ -34,7 +34,7 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 | Train on | sites in `train`, years 2000-2014 | cells with code 0, years 2000-2014 |
 | Never train on | sites in `test_space`, any year | codes 1 (held out), 2 (buffer) and 3 (beside a held-out tower), any year; 4 is ice, not used |
 
-- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage and runoff about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period. For runoff they are the ends of the month, and `valid` holds the days measured, which are local days compared with your UTC days.
+- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage and runoff about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period. For runoff they are the ends of the month, and `valid` holds the days measured, which are local days compared with your UTC days; whether a month has a value can depend on the nine days after it, so use one as past input only from the tenth day after its month on.
 - Radiation (1 degree), water storage (3 degrees) and runoff (river basins) come on larger areas that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
@@ -111,7 +111,7 @@ If the grid scorer says that the climatology "was fitted for another store, spli
 
 Each writes into a new folder `headline.csv` (the numbers to quote) and `summary.csv` (every score with its spread over places).
 
-**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
+**Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; river basins by their whole area, but all basins in a box of 5 degrees together by at most the land area of the box; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
 
 | Column | Places | Years |
 |---|---|---|
@@ -173,6 +173,6 @@ The tower rows need a half-hourly submission. At the evaporation curve, tower an
 - On the grid, soil moisture (satellite and stations) and water storage are compared without their mean, because layers and levels differ. At the towers the mean of soil water counts.
 - Snow and soil stations lie in the United States only, and the snow stations are those within 200 m of the mean height of their cell.
 - Fluorescence starts in 2018, so its climatology is fitted on the other test years; it is never a training target.
-- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the only records that flag estimated days. Those days are left out, so cold rivers lack most winter months. `kge` stands beside the skill.
+- Runoff is scored as monthly means of river basins of 1,000 to 50,000 km2 in the United States and Canada, the only records that flag estimated days. Those days are left out, so cold rivers lack most winter months. A basin counts with at least 36 months in 2015-2020 and a climatology that errs by at least 0.05 mm/day. `kge` stands beside the skill.
 
 Rules, thresholds and the votes behind them are in the docstrings of the two scorers and of the builders in `scripts/data/landbench`.

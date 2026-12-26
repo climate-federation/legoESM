@@ -146,7 +146,7 @@ def world(tmp_path_factory):
     q = pd.DataFrame(np.where(valid, daily, np.nan)).groupby(month).mean()
     q[q.index.month == 6] = np.nan
     start = q.index.to_timestamp()
-    xr.Dataset({"runoff": (("time", "cell"), q.values.astype("f4")), "valid": (("day", "cell"), (valid & (day.month != 6)[:, None]).astype("u1")), "land_cell": (("cell", "part"), CELL[part]),
+    xr.Dataset({"runoff": (("time", "cell"), q.values.astype("f4")), "valid": (("day", "cell"), (valid & (day.month != 6)[:, None]).astype("u1")), "days": (("time", "cell"), pd.DataFrame(valid & (day.month != 6)[:, None]).groupby(month).sum().values.astype("i4")), "land_cell": (("cell", "part"), CELL[part]),
                 "weight": (("cell", "part"), cos * LAND[part] / cos.sum(1, keepdims=True)), "area": ("cell", 770 * cos.sum(1)), "lat": ("cell", LAT[part].mean(1)), "lon": ("cell", LON[part].mean(1)),
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", start), "period_end": ("time", start + pd.offsets.MonthBegin())},
                coords={"time": start + pd.Timedelta(days=14), "day": day, "cell_index": ("cell", np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
@@ -403,12 +403,13 @@ def test_runoff(world, tmp_path):
     assert s.loc[("kge", "both"), "50%"] < 1 and ("kge_clim", "new_time") in s.index
     monthly = sg.Obs("runoff")
     assert (monthly.last - monthly.first).days.max() == 30 and np.isnan(monthly.read(5, 0)).all()  # June
-    was = g["valid"][:]
-    for lost in (slice(None), slice(40, 80)):
-        g["valid"][lost] = 0
-        with pytest.raises(ValueError, match="without their days"):
+    for name, lost in (("valid", slice(None)), ("valid", (45, 3)), ("day", 45), ("days", slice(None))):  # all days, one of one basin, a date, their number
+        was = g[name][:]
+        g[name][lost] = 5000 if name == "day" else 0
+        with pytest.raises(ValueError, match="without the days"):
             sg.Obs("runoff")
-        g["valid"][:] = was
+        g[name][:] = was
+    sg.Obs("runoff")
 
 
 def test_runoff_target():
@@ -421,7 +422,9 @@ def test_kge():
     x = np.stack([y[:, 0], 2 * np.nan_to_num(y[:, 0], nan=99), 5 - y[:, 0], np.full(5, 2.0)], 1)
     k = sg.kge(y, x)
     assert k == pytest.approx([1, 1 - 2 ** 0.5, -1, 1 - 2.04 ** 0.5])  # doubled: spread and mean off by one each; mirrored: r = -1; constant 2: r = 0
-    assert np.isnan(sg.kge(np.stack([np.ones(5), np.arange(-2.0, 3)], 1), np.ones((5, 2)))).all()  # the measurement alone decides which cells have one
+    assert np.isnan(sg.kge(np.stack([np.ones(5), np.arange(-2.0, 3)], 1), np.ones((5, 2)))).all()
+    tenth = np.full((7, 1), 0.1, "f4")  # its computed spread is not 0
+    assert np.isnan(sg.kge(tenth, np.arange(7.0)[:, None])) and sg.kge(np.arange(1.0, 8)[:, None], tenth) == pytest.approx(1 - (2 + (0.1 / 4 - 1) ** 2) ** 0.5)  # the measurement alone decides which cells have one
 
 
 def test_basins_of_a_box_weigh_at_most_its_land():

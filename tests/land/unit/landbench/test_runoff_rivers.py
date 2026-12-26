@@ -76,8 +76,8 @@ def root(tmp_path, monkeypatch):
     rows = [[a, b, 9e5 if f"{a} {b}" in late else ramp.get(b, v), late.get(f"{a} {b}", q), m] for a, b, v, q, m in rows]
     rows += [[US, "2000-05-04", 77, "A", 2], [US, "2000-05-05", 102, "A", 2]]  # a second method: another value (neither counts), the same value
     pd.DataFrame(rows, columns=rr.nwis.HEADER).to_csv(n / "nwis_dv_000.csv", index=False)
-    rr.write_manifest(n, "test", "1", [{"file": "nwis_dv_000.csv", "sha256": rr.sha256_file(n / "nwis_dv_000.csv"), "sites": [US, OFF, SMALL]}])
-    pd.DataFrame({"site_no": [US, OFF, SMALL], "drain_area_va": [KM2[US] / 1.609344 ** 2 * 1.09, KM2[OFF] / 1.609344 ** 2 * 1.12, KM2[SMALL] / 1.609344 ** 2]}).to_csv(n / "sites.tsv", sep="\t", index=False)
+    rr.write_manifest(n, "test", "1", [{"file": "nwis_dv_000.csv", "sha256": rr.sha256_file(n / "nwis_dv_000.csv"), "sites": [US, OFF, SMALL]}], start="2000-01-01", end="2000-12-31", parameterCd="00060", statCd="00003")
+    pd.DataFrame({"site_no": [US, OFF, SMALL], "drain_area_va": [KM2[US] / 1.609344 ** 2 * 1.105, KM2[OFF] / 1.609344 ** 2 * 1.12, KM2[SMALL] / 1.609344 ** 2]}).to_csv(n / "sites.tsv", sep="\t", index=False)
     (raw / "hydat").mkdir()
     db = sqlite3.connect(tmp_path / "x.sqlite3")
     flow = {"STATION_NUMBER": CA, "YEAR": 2000}
@@ -125,7 +125,7 @@ def test_store(root):
 
     def cell_lost(b):
         b.weight.values[:, 0] = 0
-    for name, change in (("runoff", lambda b: b.runoff.values.__imul__(1.001)), ("weight", lambda b: b.weight.values.__imul__(0.9)), ("day", day_lost), ("cell", cell_lost)):
+    for name, change in (("runoff", lambda b: b.runoff.values.__imul__(1.001)), ("weight", lambda b: b.weight.values.__imul__(0.9)), ("shave", lambda b: b.weight.values.__imul__(0.985)), ("day", day_lost), ("mask", lambda b: b.valid.values.__setitem__((125, 0), 0)), ("number", lambda b: b.days.values.__iadd__(1)), ("cell", cell_lost)):
         bad = g.copy(deep=True)
         change(bad)
         bad.to_zarr(root / f"{name}.zarr", consolidated=False)
@@ -138,6 +138,15 @@ def test_incomplete_download(root):
     assert len(rr.batches([US, OFF, SMALL])) == 1
     with pytest.raises(ValueError, match="not the finished download"):
         rr.batches([US, OFF, SMALL, "09999999"])
+    m = json.loads((n / "manifest.json").read_text())
+    for k, other in (("start", "2015-01-01"), ("end", "2000-06-30"), ("statCd", "00001"), ("parameterCd", "00065")):
+        (n / "manifest.json").write_text(json.dumps({**m, k: other}))
+        with pytest.raises(ValueError, match="not the finished download"):
+            rr.batches([US, OFF, SMALL])
+    (n / "manifest.json").write_text(json.dumps(m))
+    (n / "sites.tsv").write_text(f"site_no\tdrain_area_va\n{US}\t100\n")
+    with pytest.raises(ValueError, match="other gauges"):
+        rr.united_states([US, OFF, SMALL])
     (n / "nwis_dv_001.csv").write_text("left over")
     with pytest.raises(ValueError, match="not the finished download"):
         rr.batches([US, OFF, SMALL])
@@ -163,9 +172,12 @@ def test_fetch(root, monkeypatch):
     (raw / "nwis_rivers/sites.tsv").unlink()
     monkeypatch.setattr(rr, "fetch", lambda url, dest, **k: asked.append(url) or dest)
     monkeypatch.setattr(rr.nwis, "run", lambda out, ids, a, b, session=None: asked.append((ids, a, b)))
-    text = "# comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\nUSGS\t{}\t10.5\n"
-    monkeypatch.setattr(rr, "get_json", lambda url, params, session=None, as_text=False: text.format(params["sites"].split(",")[0]))
+    text, last = "# comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\n", [2]
+    monkeypatch.setattr(rr, "get_json", lambda url, params, session=None, as_text=False: text + "".join(f"USGS\t{s}\t{a}\n" for s, a in list(zip(params["sites"].split(","), ("10.5", "", "7")))[:last[0]]))
+    with pytest.raises(ValueError, match=f"no site record for .'{OFF}'"):
+        rr.main(["fetch"])
+    asked.clear(), last.__setitem__(0, 3)
     rr.main(["fetch"])
     assert asked == [rr.HYDAT, ([SMALL, US, OFF], "2000-01-01", "2000-12-31")]
-    assert (raw / "nwis_rivers/sites.tsv").read_text().splitlines() == ["site_no\tdrain_area_va", f"{SMALL}\t10.5"]
+    assert (raw / "nwis_rivers/sites.tsv").read_text().splitlines() == ["site_no\tdrain_area_va", f"{SMALL}\t10.5", f"{US}\t", f"{OFF}\t7"]
     assert json.loads((raw / "hydat/manifest.json").read_text())["source"] == "hydat"

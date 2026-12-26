@@ -128,7 +128,6 @@ GROUPS = {"new_time": 0, "both": gs.HELD_OUT}
 MIN_LAND = 0.9      # land part of a scored 1-degree cell
 MIN_MASCON = 0.8    # and of a scored mascon
 MAX_GLACIER = 0.01  # glacier share of its land
-MIN_DAYS = 0.9      # of a month of runoff, as in runoff_rivers.py
 BOX = 5             # degrees: the basins of a box weigh at most as much as its land
 MIN_CLASS = 30      # training cells with their own fit for a class climatology, else all training cells
 MIN_OTHER = 20      # SIF: values in the other two years
@@ -253,9 +252,10 @@ class Obs:
         self.day, self.first, self.last = (x[self.at] for x in (time, first, last))
         if name == "runoff":
             self.valid = pd.DataFrame(g["valid"][:] == 1, pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"d": ("day", g["day"][:], dict(g["day"].attrs))})).d.values))
-            share = np.stack([self.valid.reindex(pd.date_range(a, b), fill_value=False).values.mean(0) for a, b in zip(self.first, self.last)])
-            if (np.isfinite(g["runoff"][:][self.at]) & (share < MIN_DAYS)).any():
-                raise ValueError(f"{self.t.store}: months with a value but without their days")
+            self.valid = self.valid.reindex(pd.date_range(self.first[0], self.last[-1]), fill_value=False)
+            n = np.stack([self.valid.loc[a:b].values.sum(0) for a, b in zip(self.first, self.last)])
+            if not np.array_equal(n, g["days"][:][self.at]) or (np.isfinite(g["runoff"][:][self.at]) & (n == 0)).any():
+                raise ValueError(f"{self.t.store}: months without the days behind their value")
         if (self.last < self.first).any():
             raise ValueError(f"{self.t.store}: a value without days")
         self.cells = cells_of(self.t.store, g["cell_index"][:])
@@ -443,9 +443,10 @@ def kge(y, x) -> np.ndarray:
         warnings.simplefilter("ignore", RuntimeWarning)
         x = np.where(np.isfinite(y), x, np.nan)
         my, mx, sy, sx = np.nanmean(y, 0), np.nanmean(x, 0), np.nanstd(y, 0), np.nanstd(x, 0)
-        r = np.nanmean((y - my) * (x - mx), 0) / sy / np.where(sx > 0, sx, 1)
+        flat_y, flat_x = (np.nanmax(z, 0) == np.nanmin(z, 0) for z in (y, x))  # their computed spread need not be 0
+        r = np.where(flat_x, 0, np.nanmean((y - my) * (x - mx), 0) / (sy * sx))
         k = 1 - np.sqrt((r - 1) ** 2 + (sx / sy - 1) ** 2 + (mx / my - 1) ** 2)
-    return np.where(np.isfinite(k), k, np.nan)
+    return np.where(np.isfinite(k) & ~flat_y, k, np.nan)
 
 
 def score_target(args) -> dict:
