@@ -1517,7 +1517,7 @@ def vordiv_from_uv_3d(
     A_oc2, B_oc2 = AB_oc2[..., 0], AB_oc2[..., 1]
     A_dmu, B_dmu = AB_dmu[..., 0], AB_dmu[..., 1]
 
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a
+    im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
     div_hat = im_over_a[:, None] * A_oc2 - one_over_a * B_dmu

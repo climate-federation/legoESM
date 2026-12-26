@@ -87,6 +87,7 @@ from legoesm.core.field import Field
 from legoesm.core.operators_3d import (
     vertical_advection_height,
 )
+from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.sponge import sponge_profile
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -207,7 +208,10 @@ class SpectralNHConfig(NamedTuple):
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-
+    # True: the top sponge damps w only (no mass, momentum or heat removed).
+    # False: also relaxes vorticity, divergence and theta' to zero, a momentum
+    # and energy sink.
+    sponge_w_only: bool = True
 
 
 # =============================================================================
@@ -398,7 +402,7 @@ def spectral_nh_slow_tendencies(
     abs_vor = vor + grid.f[..., None]
 
     # --- 8. Spectral operators ---
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a
+    im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
     # Vorticity fluxes
@@ -553,13 +557,15 @@ def spectral_nh_slow_tendencies(
 
     # --- 16. Sponge layer damping ---
     if config.sponge_coeff > 0:
-        sponge = sponge_profile(
-            height_coord.z_full, H, config.sponge_width, config.sponge_coeff,
-        )  # (nlev,)
-        # Damp vorticity, divergence, theta toward reference
-        dvor_hat = dvor_hat - sponge * state.vor_hat.data
-        ddiv_hat = ddiv_hat - sponge * state.div_hat.data
-        dtheta_p_hat = dtheta_p_hat - sponge * state.theta_prime_hat.data
+        if not config.sponge_w_only:
+            sponge = sponge_profile(
+                height_coord.z_full, H, config.sponge_width,
+                config.sponge_coeff,
+            )  # (nlev,)
+            # Damp vorticity, divergence, theta toward reference
+            dvor_hat = dvor_hat - sponge * state.vor_hat.data
+            ddiv_hat = ddiv_hat - sponge * state.div_hat.data
+            dtheta_p_hat = dtheta_p_hat - sponge * state.theta_prime_hat.data
         # Damp w at half-levels (matching cubed-sphere and MPAS dycores)
         sponge_half = sponge_profile(
             height_coord.z_half, H, config.sponge_width, config.sponge_coeff,
@@ -1207,6 +1213,12 @@ class SpectralCompressibleEulerModel:
         allow_unsupported_backend: bool = False,
         legoesm_config=None,
     ):
+        # The transforms set the working precision: fp64 coordinates on an
+        # fp32 grid (create_gaussian_grid run_dtype) would mix dtypes in the
+        # acoustic column solve.  Unchanged arrays when both are fp64.
+        height_coord, terrain_metric = jax.tree.map(
+            lambda x: x.astype(grid.Pnm.dtype) if isinstance(x, jax.Array)
+            else x, (height_coord, terrain_metric))
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or SpectralNHConfig()
@@ -1269,8 +1281,9 @@ class SpectralCompressibleEulerModel:
             # with :func:`band_limited_orography`.  Checked on the Jacobian
             # the solver consumes: max over points of |J - P(J)| / J (the
             # uniform-tracer error it would cause), tolerance max(1e-10,
-            # 10 * dtype eps); the fp64 projection's own round-off in z_s is
-            # <= 6.5e-13 relative (TC1/TC2a, T21-T85).
+            # 10 * eps of the coarser of J and the transforms); the fp64
+            # projection's own round-off in z_s is <= 6.5e-13 relative
+            # (TC1/TC2a, T21-T85).
             J = terrain_metric.jacobian
             if self._use_cpu_for_spectral:     # same device as self.grid
                 J = jax.device_put(J, self._cpu_device)
@@ -1287,7 +1300,8 @@ class SpectralCompressibleEulerModel:
                     "z_s < H everywhere)")
             _off = float(jnp.max(jnp.abs(J - band_limited_orography(
                 self.grid, J, self.config.dealiasing_fraction)) / J))
-            _tol = max(1e-10, 10.0 * float(jnp.finfo(J.dtype).eps))
+            _tol = max(1e-10, *(10.0 * float(jnp.finfo(x.dtype).eps)
+                                for x in (J, self.grid.Pnm)))
             if not _off <= _tol:
                 raise ValueError(
                     "spectral NH terrain is not band-limited to the active "
@@ -1585,7 +1599,9 @@ class SpectralCompressibleEulerModel:
                 and self.config.anchor_mass_to_initial
                 and self._target_mass is None):
             self._target_mass = self.compute_dry_mass(state)
-        return self._step_jit(state, dt, physics_fn)
+        # fp64 coordinates promote an fp32 state inside the step
+        return match_leaf_dtypes(
+            self._step_jit(state, dt, physics_fn), state)
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(self, state: SpectralNHState, dt: float,
@@ -2075,7 +2091,7 @@ def dcmip25_tc3_init_spectral(
 
     ``balanced=True`` (default): the Klemp et al. (2015) / DCMIP2016
     reduced-radius construction -- zonal wind ``u = u_eq(z) cos(lat)`` and
-    theta', rho' in hydrostatic + cyclostrophic balance
+    theta', rho' in hydrostatic + cyclostrophic balance, vapour included
     (:func:`~legoesm.atmosphere.dynamics.gcm.dcmip2025_ic.cyclostrophic_balance_theta_exner`),
     with the sounding as the equatorial profile.  ``balanced=False``: the
     former IC shared with the cube / MPAS arms -- latitude-independent
@@ -2124,6 +2140,11 @@ def dcmip25_tc3_init_spectral(
     z_full = height_coord.z_full
     T_sounding, _, p_sounding = _squall_line_sounding(z_full, p)
 
+    RH_profile = jnp.clip(
+        p["RH_low"] * jnp.exp(-z_full / p["RH_transition_z"]),
+        p["RH_high"], p["RH_low"])
+    q_v_profile = RH_profile * saturation_mixing_ratio(T_sounding, p_sounding)
+
     u_profile = p["U_c"] + p["U_s"] * jnp.minimum(z_full / p["z_s"], 1.0)
     u_grid = jnp.ones((n_lat, n_lon, nlev), dtype=jnp.float64) * u_profile[None, None, :]
     if balanced:
@@ -2146,7 +2167,7 @@ def dcmip25_tc3_init_spectral(
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
     if balanced:
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(   # (n_lat, nlev)
-            small_grid.lat, height_coord, u_profile)
+            small_grid.lat, height_coord, u_profile, q_v_profile, "total")
         ones = jnp.ones((1, n_lon, 1))
         theta_bal_p = theta_bal_p[:, None, :] * ones     # (n_lat, n_lon, nlev)
         rho_bal_p = rho_bal_p[:, None, :] * ones
@@ -2156,11 +2177,6 @@ def dcmip25_tc3_init_spectral(
     # Prognostic is J*rho' (flat here, J = 1).
     rho_p_hat = sh_analysis_3d(
         small_grid, terrain_metric.jacobian[..., None] * rho_bal_p)
-
-    RH_profile = jnp.clip(
-        p["RH_low"] * jnp.exp(-z_full / p["RH_transition_z"]),
-        p["RH_high"], p["RH_low"])
-    q_v_profile = RH_profile * saturation_mixing_ratio(T_sounding, p_sounding)
 
     q_v_grid = jnp.ones((n_lat, n_lon, nlev), dtype=jnp.float64) * q_v_profile[None, None, :]
     q_c_grid = jnp.zeros((n_lat, n_lon, nlev), dtype=jnp.float64)

@@ -52,9 +52,9 @@ import numpy as np
 
 from legoesm import constants
 from scripts.matrix.conservation_probes import (
-    assert_fp64_state,
+    assert_run_precision,
     config_digest,
-    promote_fp64,
+    to_run_precision,
     require_x64,
     solver_id,
 )
@@ -401,15 +401,15 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         if fresh and callable(getattr(type(m), "reset", None)):
             type(m).reset(m)
         if name == "moist_pe_mpas":
-            assert_fp64_state(st, "MPAS PE probe input state")
+            assert_run_precision(st, "MPAS PE probe input state")
         result = type(m).step(m, st, dt)
         if name == "moist_pe_mpas":
-            assert_fp64_state(result, "MPAS PE probe output state")
+            assert_run_precision(result, "MPAS PE probe output state")
         return result
 
     t0 = time.time()
-    base = promote_fp64(base)
-    dry_base = promote_fp64(dry_base)
+    base = to_run_precision(base)
+    dry_base = to_run_precision(dry_base)
     z1 = _step(model, base, fresh=True)
     fz = _finite(name, "the zero-moisture step", dynamics(z1))
     sch0 = _schema(fz)
@@ -435,7 +435,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     moist_out = {}
     water_out = {}
     for leg in legs:
-        moist = promote_fp64(add_moisture(base, leg))
+        moist = to_run_precision(add_moisture(base, leg))
         # the moist state differs from base ONLY in moisture: every dry
         # prognostic bit-identical, some other leaf changed
         bad = sorted(_mismatch(dynamics(moist), d0))
@@ -470,14 +470,14 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             _water_checked(name, f"the {leg} step", w0, w0, w1),
             # cumulative: the second output against the leg input too
             _water_checked(name, f"the second {leg} step", w0, w0, w2)]
-        sd1 = _step(model, promote_fp64(dry_equivalent(base, leg, Q_AMP)),
+        sd1 = _step(model, to_run_precision(dry_equivalent(base, leg, Q_AMP)),
                     fresh=True)
         fd = _finite(name, f"the {leg} dry-equivalent step", dynamics(sd1),
                      sch0)
         fd2 = _finite(name, f"the second {leg} dry-equivalent step",
                       dynamics(_step(model, sd1)), sch0)
         fh = (_finite(name, "the half-amplitude step", dynamics(
-            _step(model, promote_fp64(
+            _step(model, to_run_precision(
                 dry_equivalent(base, leg, 0.5 * Q_AMP)), fresh=True)), sch0)
             if leg == "vapour" else None)
         per = {}
@@ -767,7 +767,7 @@ def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
     grid = sp.create_speedy_grid(30)
     sigma = sp.speedy_sigma_coordinate(8)
-    dry = promote_fp64(sp.speedy_rest_state(grid, sigma))
+    dry = to_run_precision(sp.speedy_rest_state(grid, sigma))
     model = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     T = np.asarray(sh_synthesis_3d(grid, dry.T_hat.data))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
@@ -820,7 +820,7 @@ def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None, layout="bulk"):
     grid = create_latlon_grid(n_lat=36, radius=constants.R_earth,
                               omega=constants.Omega)
     sigma = create_sigma_coordinate(8)
-    dry = promote_fp64(hydrostatic_to_cgrid(held_suarez_init_latlon(
+    dry = to_run_precision(hydrostatic_to_cgrid(held_suarez_init_latlon(
         grid, sigma, T_init=280.0, perturbation_amplitude=0.0), grid))
     dry = dry._replace(tracers={})
     model = CGridLatLonPrimitiveEquationModel(
@@ -870,13 +870,13 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None, layout="bulk"):
     )
     from scripts.matrix.conservation_probes import probe_mesh
     mesh = probe_mesh(4)
-    assert_fp64_state(mesh, "MPAS PE probe mesh")
+    assert_run_precision(mesh, "MPAS PE probe mesh")
     if cfg is not None and cfg.vertical_form.startswith("as83"):
         # MPAS refuses as83 on sigma (its lid moves with p_s): fixed-lid levels
         sigma = standard_hybrid_levels(8)
     else:
         sigma = create_sigma_coordinate(8)
-    dry = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0,
+    dry = to_run_precision(held_suarez_init_mpas(mesh, sigma, T_init=280.0,
                                              perturbation_amplitude=0.0))
     dry = dry._replace(tracers=None)
     model = MPASPrimitiveEquationModel(mesh, sigma, cfg or MPASPrimitiveEquationConfig(
@@ -1069,9 +1069,9 @@ def probe_moist_nh_spectral(n_max=21, nlev=20, *, cfg=None, dry_cfg=None):
            * level_profile(nlev))
     cond = kessler_species()
     tr0 = state.tracers_hat.data
-    dry = promote_fp64(state._replace(tracers_hat=state.tracers_hat.replace(
+    dry = to_run_precision(state._replace(tracers_hat=state.tracers_hat.replace(
         data=jnp.zeros(tr0.shape[:-1] + (1,), tr0.dtype))))
-    base = promote_fp64(state._replace(tracers_hat=state.tracers_hat.replace(
+    base = to_run_precision(state._replace(tracers_hat=state.tracers_hat.replace(
         data=jnp.zeros(tr0.shape[:-1] + (1 + len(cond),), tr0.dtype))))
     jr = jac[..., None] * rho_tot
     slots = ("q_v",) + cond
@@ -1145,9 +1145,9 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
            [:, None] * level_profile(nlev))
     cond = kessler_species()
-    dry = promote_fp64(state._replace(tracers=state.tracers.replace(
+    dry = to_run_precision(state._replace(tracers=state.tracers.replace(
         data=jnp.zeros(pat.shape + (0,)))))
-    base = promote_fp64(state._replace(tracers=state.tracers.replace(
+    base = to_run_precision(state._replace(tracers=state.tracers.replace(
         data=jnp.zeros(pat.shape + (1 + len(cond),)))))
 
     def add(st, leg):
@@ -1231,8 +1231,8 @@ def probe_moist_nh_icon(*, cfg=None, dry_cfg=None):
            [:, None] * level_profile(nlev))
     cond = kessler_species()
     names = ("q_v",) + cond
-    dry = promote_fp64(state)
-    base = promote_fp64(state._replace(
+    dry = to_run_precision(state)
+    base = to_run_precision(state._replace(
         tracers=jnp.zeros(pat.shape + (len(names),)),
         marchuk_even=jnp.asarray(0.0, jnp.float64)))
 
@@ -1322,7 +1322,7 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
     model = cls(grid, hc, tm, base_cfg)
     dry_model = cls(grid, hc, tm, base_cfg._replace(moist_buoyancy=False)
                     if dry_cfg is None else dry_cfg)
-    rest = promote_fp64(make_rest_state(grid, hc, dtype=jnp.float64))
+    rest = to_run_precision(make_rest_state(grid, hc, dtype=jnp.float64))
     # independent x AND y structure (a row-broadcast or y-averaging bug
     # changes the response)
     x = np.asarray(grid.xc, np.float64)
@@ -1346,7 +1346,7 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
         data=jnp.zeros(pat.shape + (len(slots),))))
 
     def to_state(ph):
-        return promote_fp64(model.to_spectral(ph)) if spectral else ph
+        return to_run_precision(model.to_spectral(ph)) if spectral else ph
 
     def add(st, leg):
         qd = leg_q(leg, pat, cond)

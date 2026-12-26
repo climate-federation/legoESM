@@ -766,22 +766,22 @@ class TestT29SpectralMass:
         original_blend = se._blend
         blends = []
 
-        def blend(x, y, a, b, tracer_mass, increment=False):
-            out = original_blend(x, y, a, b, tracer_mass, increment)
+        def blend(x, y, b, tracer_mass):
+            out = original_blend(x, y, b, tracer_mass)
             assert tracer_mass is None            # generic linear blend
             for leaf in ("jrho_prime_hat", "tracers_hat"):
                 np.testing.assert_allclose(
                     getattr(out, leaf).data,
-                    a * getattr(x, leaf).data + b * getattr(y, leaf).data,
+                    (1.0 - b) * getattr(x, leaf).data + b * getattr(y, leaf).data,
                     rtol=0, atol=1e-15 * float(jnp.max(jnp.abs(getattr(x, leaf).data))))
-            blends.append((a, b))
+            blends.append(b)
             return out
 
         monkeypatch.setattr(model, "_build_se_functions", build)
         monkeypatch.setattr(se, "_blend", blend)
         with jax.disable_jit():
             model.step(state, 1.0)
-        assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
+        assert blends == [0.25, 2.0 / 3.0], blends
         assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
         for tr_rate, dry_rate, size in rows["slow"]:
             assert size > 0                           # tracers really advected

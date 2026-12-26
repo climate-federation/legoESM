@@ -106,6 +106,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     compute_exner_perturbation,
     moist_theta_factors,
 )
+from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
@@ -163,6 +164,9 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # Global total-energy fixer: energy a step loses (damping, time truncation)
     # returns as a uniform heating, net of the work done by physics.
     energy_fixer: bool = True
+    # True: the top sponge damps w only (no mass, momentum or heat removed).
+    # False: also relaxes u and theta' to zero, a momentum and energy sink.
+    sponge_w_only: bool = True
 
 
 class _CEDissipation(NamedTuple):
@@ -364,8 +368,9 @@ def mpas_compressible_euler_slow_tendencies(
         height_coord.z_full, height_coord.H,
         config.sponge_width, config.sponge_coeff,
     )
-    du_dt_3d = du_dt_3d - sponge * u_3d
-    dtheta_p_dt = dtheta_p_dt - sponge * theta_p
+    if not config.sponge_w_only:
+        du_dt_3d = du_dt_3d - sponge * u_3d
+        dtheta_p_dt = dtheta_p_dt - sponge * theta_p
 
     sponge_half = sponge_profile(
         height_coord.z_half, height_coord.H,
@@ -960,7 +965,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             # (UnexpectedTracerError; gh-417, same class as the
             # primitive_eq_cdgrid A1-gate bug).  Thread the per-call
             # pre-step mass instead (telescoping fixer semantics).
-        return self._step_jit(state, dt, physics_fn, target_mass)
+        # fp64 coordinates promote an fp32 state inside the step
+        return match_leaf_dtypes(
+            self._step_jit(state, dt, physics_fn, target_mass), state)
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(

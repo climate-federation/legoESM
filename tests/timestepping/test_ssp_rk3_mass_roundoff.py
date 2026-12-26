@@ -18,6 +18,7 @@ roundoff of the stage updates) and checks:
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import jax
 
@@ -26,6 +27,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.timestepping import semi_implicit
+from legoesm.timestepping.dispatch import available_integrators, dispatch_integrator
 from legoesm.timestepping.pytree_ops import pytree_axpy, pytree_linear_combination
 from legoesm.timestepping.ssp_rk3 import integrate_scan, ssp_rk3_step, ssp_rk3_step_scan
 
@@ -56,8 +59,9 @@ def _problem():
     return h0, tendency
 
 
-def _rel_drift_eps(step, n_steps):
+def _rel_drift_eps(step, n_steps, dtype=jnp.float64):
     s0, tend = _problem()
+    s0 = {k: v.astype(dtype) for k, v in s0.items()}
     run = jax.jit(lambda s: jax.lax.fori_loop(
         0, n_steps, lambda i, x: step(x, tend, 1.0), s))
     s1 = run(s0)
@@ -65,8 +69,29 @@ def _rel_drift_eps(step, n_steps):
     for k in s0:
         m0 = math.fsum(np.asarray(s0[k]).tolist())
         m1 = math.fsum(np.asarray(s1[k]).tolist())
-        out.append(abs(m1 - m0) / m0 / _EPS)
+        out.append(abs(m1 - m0) / m0 / float(jnp.finfo(dtype).eps))
     return max(out)
+
+
+def _ssp_rk3_step_si(state, tendency_fn, dt):
+    """The semi-implicit SSP-RK3 with an identity implicit correction."""
+    return semi_implicit.ssp_rk3_step_si(
+        state, tendency_fn, dt, SimpleNamespace(Gamma=jnp.zeros((1, 1))), None)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32], ids=["fp64", "fp32"])
+@pytest.mark.parametrize("name", [*available_integrators(), "ssp_rk3_si"])
+def test_every_integrator_keeps_the_mass(name, dtype, monkeypatch):
+    """No shared integrator may rescale the state: with stage weights that do
+    not sum to one the 5-stage schemes lost 2.3e-8 of the mass per fp32 step
+    and gained 1e-15 per fp64 step (the published weights sum to 1 + 9e-16)."""
+    monkeypatch.setattr(semi_implicit, "si_correction", lambda y, *_: y)
+
+    def step(state, tendency_fn, dt):
+        if name == "ssp_rk3_si":
+            return _ssp_rk3_step_si(state, tendency_fn, dt)
+        return dispatch_integrator(state, tendency_fn, dt, name)
+    assert _rel_drift_eps(step, _N_LONG, dtype) <= _TOL_EPS
 
 
 @pytest.mark.parametrize("step", [ssp_rk3_step, ssp_rk3_step_scan],

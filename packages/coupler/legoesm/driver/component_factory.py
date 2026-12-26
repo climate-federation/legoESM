@@ -1502,12 +1502,9 @@ def create_atmosphere_dycore(
                 "Use model_type='hydrostatic' or drop "
                 "--held-suarez-forcing.")
         # Precision -> FV3DuoConfig.storage_dtype (coarse policy,
-        # 2026-08-28). fp64 is the certified default. fp32/mixed are
-        # accepted here and mapped; the MODEL then gives the authoritative
-        # "runtime not yet wired" message (the dtype-uniformity gates + the
-        # config field are in place, but the in-phase fp64 workspaces + grid
-        # metrics are not yet threaded). Mapping rather than refusing here
-        # keeps the single source of truth in FV3DuoDynamicsModel.__init__.
+        # 2026-08-28). fp64 is the certified default; fp32 runs the whole
+        # step uniformly in float32 (conservation probes pe_/nh_cubed_sphere
+        # in fp32); "mixed" is refused below.
         _PRECISION_TO_DTYPE = {
             "fp64": "float64", "float64": "float64",
             # mixed_fp64_storage keeps fp64 STORAGE (only compute/accumulate
@@ -1515,34 +1512,14 @@ def create_atmosphere_dycore(
             # certified path, runnable today.
             "mixed_fp64_storage": "float64",
             "fp32": "float32", "float32": "float32",
-            # "mixed" resolves to fp32 storage; a true per-op mixed split
-            # (fp64 pressure column / energy fixer) is a later increment,
-            # so the model refuses it with that note until then.
-            "mixed": "float32",
         }
         _storage_dtype = _PRECISION_TO_DTYPE.get(config.precision)
         if _storage_dtype is None:
             raise ValueError(
                 f"fv3_duo: unsupported precision={config.precision!r}; "
-                f"expected one of {sorted(_PRECISION_TO_DTYPE)}.")
-        if _storage_dtype != "float64":
-            # fp32 / mixed (fp32-storage) map through, but the RUNTIME is
-            # not yet wired (the ~57 in-phase fp64 workspace allocations +
-            # the fp64 grid metrics/halo tables must be threaded to the
-            # storage dtype, and the pressure column / energy fixer kept
-            # fp64 for a true mixed mode). Refuse at the FACTORY (config
-            # level) so a driver run fails on the config, not deep in the
-            # model -- keeping "fp64" in the message as the supported
-            # value. The model carries an independent NotImplementedError
-            # guard for a DIRECT FV3DuoConfig(storage_dtype=...)
-            # construction that bypasses this factory. Tracked: fv3
-            # fp32/mixed increment 2.
-            raise ValueError(
-                f"fv3_duo currently runs precision='fp64' only "
-                f"(mixed_fp64_storage also resolves to uniform fp64); "
-                f"precision={config.precision!r} -> storage_dtype="
-                f"{_storage_dtype!r} needs the fp32/mixed RUNTIME which is "
-                f"not yet wired. Use fp64.")
+                f"expected one of {sorted(_PRECISION_TO_DTYPE)} (a per-"
+                f"operation 'mixed' split is not implemented; use fp64 or "
+                f"fp32).")
         if config.distributed and config.distributed_mode != "spmd":
             raise ValueError(
                 f"fv3_duo distributed runs are SPMD-only "
@@ -2309,8 +2286,20 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
 
 def refuse_unwired_driver_lane(model) -> None:
     """Raise for a dycore the factory builds but the ModelDriver experiment loop
-    cannot run (ICON-NH: its state is ICON's, not the MPAS ``Field`` state, and
-    initialization / physics coupling are not wired)."""
+    cannot run: the driver initializes and couples a hydrostatic state, which is
+    not the state of ICON-NH or of the height-coordinate MPAS / spectral NH
+    cores (their first step would fail on a missing field)."""
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+        MPASCompressibleEulerModel)
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
+        SpectralCompressibleEulerModel)
+    if isinstance(model, (MPASCompressibleEulerModel,
+                          SpectralCompressibleEulerModel)):
+        raise NotImplementedError(
+            f"{type(model).__name__}: the ModelDriver builds a hydrostatic "
+            "initial state and cannot run this nonhydrostatic core; step the "
+            "model directly or use scripts/matrix/run_atmosphere_test_matrix.py "
+            "--only nh")
     from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONNonhydrostaticModel
     if isinstance(model, ICONNonhydrostaticModel):
         raise NotImplementedError(

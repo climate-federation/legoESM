@@ -271,7 +271,7 @@ def test_microphysics_water_closure_with_fp32_inputs_after_satadj_fix():
     assert abs(fp32_in - ref) <= MICRO_FP32_TOL * scale, ((fp32_in - ref) / scale)
 
 
-def test_rounding_safe_rk3_equals_plain_in_fp64():
+def test_mixed_precision_switch_changes_nothing_in_fp64():
     a, grid, hc, tm, cfg, state, physics, _ = _build("float64")
     plain = PlaneCompressibleEulerModel(grid, hc, tm, cfg).step(
         state, dt=a.dt, physics_fn=physics)
@@ -282,15 +282,6 @@ def test_rounding_safe_rk3_equals_plain_in_fp64():
         x = np.asarray(getattr(plain, name).data)
         y = np.asarray(getattr(safe, name).data)
         np.testing.assert_allclose(y, x, rtol=1e-11, atol=1e-12 * np.abs(x).max())
-
-
-def test_rounding_safe_combinations_reject_other_integrators():
-    a, grid, hc, tm, cfg, state, _, _ = _build("float64")
-    with pytest.raises(ValueError, match="ssp_rk3 only"):
-        split_explicit_step(
-            state, lambda s: s, lambda s, *_: s, a.dt,
-            SplitExplicitConfig(outer_integrator="ssp_rk54",
-                                rounding_safe_combinations=True))
 
 
 def test_mixed_step_gradient_flows_and_matches_fp64():

@@ -318,27 +318,20 @@ def test_driver_route_selects_the_moist_arm(row):
 
 # ---- the driver-initialized state (the factory product, the driver's IC) ---
 
-#: in-scope rows whose ``ModelDriver.setup()`` (Kessler deck) yields no state
-#: the factory product's class step can consume: row -> (exception, text).
-#: Measured 2026-12-02 on main: the driver initializes a HYDROSTATIC state
-#: container for the NH spectral and NH MPAS rows (the NH class step reads
-#: ``jrho_prime_hat`` / ``rho_prime``), and refuses the plane grid in
-#: setup.  Pre-existing driver gaps, outside the gate; if one starts
-#: working this test fails until the row is checked like the others.
-DRIVER_STATE_UNAVAILABLE = {
+#: in-scope rows ``ModelDriver.setup()`` refuses, because the driver
+#: initializes a HYDROSTATIC global state: row -> (exception, text).  If one
+#: starts working its test fails until the row is checked like the others.
+DRIVER_SETUP_REFUSED = {
     ("nonhydrostatic", "plane", "plane"):
-        (ValueError, "unknown grid_type 'plane'"),
+        (NotImplementedError, "use the plane drivers"),
     ("nonhydrostatic", "spectral", "gaussian"):
-        (AttributeError, "jrho_prime_hat"),
-    ("nonhydrostatic", "mpas", "mpas"): (AttributeError, "rho_prime"),
+        (NotImplementedError, "cannot run this nonhydrostatic core"),
+    ("nonhydrostatic", "mpas", "mpas"):
+        (NotImplementedError, "cannot run this nonhydrostatic core"),
     # #2754: the ModelDriver runs ICON-NH only on its column lane
-    # (refuse_unwired_driver_lane); setup refuses the bare core
     ("nonhydrostatic", "icon", "mpas"):
         (NotImplementedError, "only on its column lane"),
 }
-#: rows whose setup() itself raises the DRIVER_STATE_UNAVAILABLE refusal
-DRIVER_SETUP_REFUSED = frozenset({("nonhydrostatic", "plane", "plane"),
-                                  ("nonhydrostatic", "icon", "mpas")})
 #: rows whose production lane keeps the moisture in its OWN carry and puts
 #: it into the dycore state inside the compiled step
 #: (``_rebuild_state(advect_moisture=True)``): checked through the
@@ -420,7 +413,6 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
     # the SAME deck as the factory product (SPEEDY: T30/L8, 2400 s, no
     # fixer); the driver builds its grid and levels from it
     cfg = deck_config(row, "kessler")
-    unavailable = DRIVER_STATE_UNAVAILABLE.get(row)
     from legoesm.core.precision import get_policy, set_policy
     # ModelDriver.setup() installs the deck's precision policy process-wide;
     # restore it afterwards so no later test builds under a leaked policy
@@ -428,7 +420,8 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
     request.addfinalizer(lambda: set_policy(prev))
     d = ModelDriver(cfg, output_dir=str(tmp_path))
     if row in DRIVER_SETUP_REFUSED:
-        with pytest.raises(unavailable[0], match=unavailable[1]):
+        refused = DRIVER_SETUP_REFUSED[row]
+        with pytest.raises(refused[0], match=refused[1]):
             d.setup()
         return
     d.setup()
@@ -442,10 +435,6 @@ def test_driver_initialized_state_carries_and_keeps_moisture(row, tmp_path, requ
     assert not errs, "\n".join(errs)
     state = d._fv3_duo_fresh_ic() if disc == "fv3_duo" else d.state
     dt = float(d.config.dycore.dt)
-    if unavailable is not None:
-        with pytest.raises(unavailable[0], match=unavailable[1]):
-            type(m).step(m, state, dt)
-        return
     names = tuple(d.tracer_registry.names)
     assert names == ("q_v",) + _KESSLER, names
     q0 = _driver_moisture(row, state, names, getattr(m, "grid", None))

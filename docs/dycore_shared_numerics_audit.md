@@ -34,7 +34,7 @@ Y = has it, n = lacks it, (d) = only via the driver, - = not applicable.
 | spectral filter / dealias | - | - | - | - | - | - | Y exp + 2/3 | 2/3 only | - | Y sharp 2/3 | - | via spectral_plane | - |
 | Shapiro | n | n | n | n | n | n | - | - | - | n | Y (only one) | n | n |
 | time filter (leapfrog) | - | - | - | - | - | - | Y RAW | - | Y SPEEDY RAW | - | - | - | - |
-| top Rayleigh sponge | **GAP** (tau>0 refused) | Y + (d) | latlon lane | (d) only | Y sin2 | Y kernel | Y sigma sin2 | Y sin2 | Y m=0 drag | **GAP** | **GAP** | Y sin2/SAM (all 5 fields; w-only if `sponge_w_only=True`) | Y (ICON damp) |
+| top Rayleigh sponge | **GAP** (tau>0 refused) | Y + (d) | latlon lane | (d) only | Y sin2 | Y kernel | Y sigma sin2 | Y sin2 | Y m=0 drag | **GAP** | **GAP** | Y sin2/SAM (w only; all 5 fields if `sponge_w_only=False`) | Y (ICON damp) |
 | top del2 sponge | Y (on) | n | MPAS lane | Y (off) | n | - | Y CAM-SE 4/2/1 | n | Y | - | - | - | - |
 | tridiagonal solve | inline (Fortran) | - | - | - | - | shared | - | shared | - | shared | BiCGSTAB | shared | inline `_thomas` |
 | semi-implicit | FV3 riem | n | n | n | **GAP** (explicit only) | shared SI | shared HS | SI acoustic | SPEEDY SI | projection | Poisson | SI | ICON implicit w |

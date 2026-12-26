@@ -2,8 +2,8 @@
 
 SAM ``damping.f90`` damps the VERTICAL velocity ONLY (``w/(1+taudamp)``);
 u/v/θ/ρ are untouched, so the sponge absorbs gravity waves while leaving the
-anvil-level horizontal wind + thermodynamics intact. ``sponge_w_only=True``
-makes the plane dycore match that; the default (False) damps all 5 fields.
+anvil-level horizontal wind + thermodynamics intact. ``sponge_w_only=True``,
+the default, makes the plane dycore match that; False damps all 5 fields.
 
 These tests isolate the sponge term: with the SAME state, the only difference
 between the two configs is the u/v/θ/ρ sponge damping, so the tendency
@@ -107,9 +107,9 @@ def test_w_only_preserves_upper_level_wind_tendency():
         np.asarray(tw.du_dt.data)[..., -1], rtol=0.0, atol=1e-13)
 
 
-def test_w_only_config_default_false():
-    """Back-compat: default keeps the 5-field sponge + sin² profile."""
-    assert CompressibleEulerConfig().sponge_w_only is False
+def test_w_only_is_the_default():
+    """The default sponge removes no mass, momentum or heat."""
+    assert CompressibleEulerConfig().sponge_w_only is True
     assert CompressibleEulerConfig().sponge_profile_shape == "sin2"
 
 

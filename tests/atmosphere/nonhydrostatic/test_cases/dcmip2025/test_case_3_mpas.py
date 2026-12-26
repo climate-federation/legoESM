@@ -220,7 +220,7 @@ def dcmip25_tc3_init_mpas(
             tc3_balanced_perturbations,
         )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(
-            small_mesh.latCell, height_coord, u_profile)
+            small_mesh.latCell, height_coord, u_profile, q_v_profile, "dry")
     else:
         theta_bal_p = jnp.zeros((nCells, n_levels))
         rho_bal_p = jnp.zeros((nCells, n_levels))

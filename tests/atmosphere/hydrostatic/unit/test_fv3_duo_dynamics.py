@@ -525,7 +525,7 @@ class TestComponentFactoryDispatch:
         (dict(microphysics="sundqvist"), "silently inert"),
         (dict(turbulence="louis"), "silently inert"),
         (dict(gravity_wave_drag="rayleigh"), "silently inert"),
-        (dict(precision="fp32"), "fp64"),
+        (dict(precision="mixed"), "fp64"),
         # HS is now SUPPORTED on the hydrostatic arm (certified 3-pass
         # step); the NH combination stays refused as uncertified.
         (dict(held_suarez_forcing=True, model_type="nonhydrostatic"),

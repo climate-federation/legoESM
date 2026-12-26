@@ -72,6 +72,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core import operators_icon as op
+from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.smooth import (
     smooth_max_c1,
     smooth_min_c1,
@@ -790,10 +791,12 @@ class ICONNonhydrostaticModel:
                                                lsq_pinv=self.lsq_pinv))
 
     def step(self, state: ICONNHState, dt):
-        return self._step(state, jnp.asarray(dt, state.rho.dtype))[0]
+        return self.step_with_fluxes(state, dt)[0]
 
     def step_with_fluxes(self, state: ICONNHState, dt):
-        return self._step(state, jnp.asarray(dt, state.rho.dtype))
+        new, prep = self._step(state, jnp.asarray(dt, state.rho.dtype))
+        # the fp64 grid and metrics promote an fp32 state inside the step
+        return match_leaf_dtypes(new, state), prep
 
     def compute_dry_mass(self, state: ICONNHState) -> jax.Array:
         """Air mass ``sum(area * dz * rho)`` [kg] of the dry core (the dycore

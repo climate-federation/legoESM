@@ -3315,6 +3315,11 @@ def isothermal_rest_state_spectral(
     # Topography in spectral space
     phis_hat_data = sh_analysis(grid, phis_grid)
 
+    # an fp32 grid runs an fp32 state (it is built in the accumulator dtype)
+    cdt = jnp.complex64 if grid.Pnm.dtype == jnp.float32 else _cdt
+    vor_hat, div_hat, T_hat, lnps_hat, phis_hat_data = (
+        x.astype(cdt) for x in (vor_hat, div_hat, T_hat, lnps_hat, phis_hat_data))
+
     return SpectralHydrostaticState(
         vor_hat=Field(data=vor_hat, name="vor_hat", dims=dims_3d, units="1/s"),
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),

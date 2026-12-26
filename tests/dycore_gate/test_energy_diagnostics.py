@@ -246,7 +246,7 @@ def test_boussinesq_energy_wright_dynamic_enthalpy_converges():
     zq = zo[..., None] * si                              # z_j .. 0
     T = np.broadcast_to(np.asarray(st.T.data)[..., None, None], zq.shape)
     S = np.broadcast_to(np.asarray(st.S.data)[..., None, None], zq.shape)
-    with cp._fp64_policy():
+    with cp._run_policy():
         rho = np.asarray(eos(jnp.asarray(T), jnp.asarray(S),
                              jnp.asarray(-rho0 * g * zq)))
     hdag = -g * simpson(rho - rho0, x=si, axis=-1) * (-zo)

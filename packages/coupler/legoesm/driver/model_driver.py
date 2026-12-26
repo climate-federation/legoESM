@@ -3613,7 +3613,7 @@ class ModelDriver:
         check_soil_hydraulics_stamp({"soil_hydraulics": _ic_stamp}, ic_path)
 
     def _reject_shallow_water_unrunnable(self) -> None:
-        """Shallow-water is not a runnable ModelDriver equation set.
+        """Shallow-water (and the plane core) cannot run in the ModelDriver.
 
         ``_init_state`` builds a hydrostatic primitive-equation state
         (``held_suarez_init`` / ``isothermal_rest_state_spectral``), never a
@@ -3630,6 +3630,11 @@ class ModelDriver:
                 "state.  Use "
                 "`scripts/matrix/run_atmosphere_test_matrix.py --only sw` "
                 "(it constructs the SW model + initial state directly).")
+        if self.config.grid.grid_type == "plane":
+            raise NotImplementedError(
+                "the plane core is not runnable via ModelDriver (no global "
+                "state or forcing on a plane); use the plane drivers "
+                "scripts/run/run_*_plane.py")
 
     def _resolve_ice_skin(self) -> None:
         """Resolve the ice skin and the sea-ice albedo "auto" settings (#2106).
@@ -3995,6 +4000,11 @@ class ModelDriver:
             # mpas aliases (voronoi, icosahedral, mpas_voronoi) are normalised
             # to "mpas" at the config boundary (driver.config.normalize_grid_type).
             kwargs = {"lloyd_iterations": 50} if gc.grid_type == "mpas" else {}
+            if gc.grid_type == "gaussian":
+                # precision="fp32" is a float32 / complex64 spectral run (the
+                # Legendre tables are still built in float64)
+                kwargs["run_dtype"] = (jnp.float32 if self.config.precision == "fp32"
+                                       else jnp.float64)
             if getattr(gc, "mpas_mesh_file", ""):
                 # grid_type is mpas or an alias (refused above otherwise)
                 # Saved mesh: the same cells in the same order on every
@@ -4008,7 +4018,7 @@ class ModelDriver:
                 # rotation rate, the ones the SPEEDY dycore integrates on
                 from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
                     create_speedy_grid)
-                global_grid = create_speedy_grid(int(gc.resolution))
+                global_grid = create_speedy_grid(int(gc.resolution), **kwargs)
             else:
                 global_grid = create_grid(gc.grid_type, gc.resolution, **kwargs)
             # MPAS / Voronoi cell-partition MPI: partition the global mesh

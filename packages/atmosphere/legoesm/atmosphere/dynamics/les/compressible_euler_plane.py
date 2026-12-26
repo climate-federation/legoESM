@@ -2199,10 +2199,7 @@ def plane_compressible_euler_slow_tendencies(
     # 9. Rayleigh sponge layer (top-of-model damping). Zero when
     #    ``config.sponge_coeff == 0`` — the profile evaluates to zero
     #    below ``H - sponge_width`` and reaches ``sponge_coeff`` at
-    #    the model top. The same sponge taper is applied to u, v, and
-    #    theta' at full levels and to w at half levels; this matches
-    #    the MPAS NH dycore pattern in
-    #    :func:`compressible_euler_mpas.mpas_compressible_euler_slow_tendencies`.
+    #    the model top (w at half levels, the other fields at full levels).
     _sponge_shape = getattr(config, "sponge_profile_shape", "sin2")
     sponge_full = sponge_profile(
         height_coord.z_full, height_coord.H,
@@ -2213,12 +2210,11 @@ def plane_compressible_euler_slow_tendencies(
         config.sponge_width, config.sponge_coeff, shape=_sponge_shape,
     )                                         # (nlev+1,)
     # SAM ``damping.f90`` damps the VERTICAL velocity ONLY (``w/(1+taudamp)``);
-    # u/v/θ/ρ are untouched, so the sponge absorbs gravity waves while leaving
-    # the anvil-level horizontal wind + thermodynamics intact. With
-    # ``sponge_w_only=True`` (static config bool) legoESM matches that; the
-    # default damps all 5 fields (the MPAS-style sponge). The CRM run-scripts
-    # set True + ``sponge_width=0.4·H`` (SAM ``nub=0.6``, top 40%).
-    if not getattr(config, "sponge_w_only", False):
+    # u/v/θ/ρ are untouched, so the sponge absorbs gravity waves without
+    # removing mass, momentum or heat. That is the default (also MPAS-A, WRF
+    # damp_opt=3 and ICON); ``sponge_w_only=False`` damps all 5 fields. The
+    # CRM run-scripts use ``sponge_width=0.4·H`` (SAM ``nub=0.6``, top 40%).
+    if not config.sponge_w_only:
         du_dt = du_dt - sponge_full * u
         dv_dt = dv_dt - sponge_full * v
         dtheta_p_dt = dtheta_p_dt - sponge_full * theta_p
@@ -3589,7 +3585,6 @@ class PlaneCompressibleEulerModel:
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
-            rounding_safe_combinations=self.config.mixed_precision,
         )
 
         conservative = state_local.tracers.data.shape[-1] > 0
@@ -3726,8 +3721,7 @@ class PlaneCompressibleEulerModel:
                 stepped = _hold_tracer_mass(stepped, rho_before, self.height_coord)
         # Mixed precision: the step carried tracers in fp64; store them (and
         # every other leaf) in the state's own dtypes once, here.
-        return (_cast_like(stepped, state_local) if self.config.mixed_precision
-                else stepped)
+        return _cast_like(stepped, state_local)
 
     def _split_step(self, state, slow_tendency_fn, acoustic_update_fn, dt,
                     se_config, tracer_mass):
@@ -3780,7 +3774,6 @@ class PlaneCompressibleEulerModel:
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
-            rounding_safe_combinations=self.config.mixed_precision,
         )
         conservative = state.tracers.data.shape[-1] > 0
 
@@ -3883,5 +3876,5 @@ class PlaneCompressibleEulerModel:
                 width_rel=(physics_fn.icon_2mom_lwf_bound_width_rel
                            if "qgl" in options or "qhl" in options else None))
             state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
-        return (_cast_like(state_new, state) if self.config.mixed_precision
-                else state_new)
+        # fp64 coordinates promote an fp32 state inside the step
+        return _cast_like(state_new, state)

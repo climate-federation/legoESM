@@ -75,7 +75,8 @@ from legoesm.core.operators_fv_latlon_3d import (
     cgrid_fv_flux_divergence_latlon_3d,
     cgrid_fv_scalar_advection_latlon_3d,
 )
-from legoesm.core.precision import cast_pytree, finalize_to_storage
+from legoesm.core.precision import (cast_pytree, finalize_to_storage,
+                                     match_leaf_dtypes)
 from legoesm.core.sponge import sponge_profile
 from legoesm.core.state import HydrostaticState, with_dyn_tendencies
 from legoesm.grids.halo import get_halo_backend
@@ -2193,6 +2194,10 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # storage == accumulate, i.e. every mode except mixed.
         state_out = finalize_to_storage(
             cast_pytree(state_new, None, "storage"))
+        # Under fp32 with x64 on, fp64 coordinates promote the 3-D fields too:
+        # return them as they came.  p_s keeps the fixer's precision.
+        state_out = match_leaf_dtypes(state_out, state)._replace(
+            p_s=state_out.p_s)
         # #2704: the returned terrain IS the input terrain, bit for bit and
         # in its own dtype (the checkpoint restart compares it exactly).
         state_out = state_out._replace(phis=state.phis)

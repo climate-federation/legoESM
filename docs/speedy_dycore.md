@@ -499,7 +499,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
     s = sp.speedy_rest_state(grid, sigma)
     noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
                                            perturbation_amplitude=0.1)
-    state = promote_fp64(s._replace(T_hat=s.T_hat.replace(
+    state = to_run_precision(s._replace(T_hat=s.T_hat.replace(
         data=s.T_hat.data + noise.T_hat.data)))
     model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
 

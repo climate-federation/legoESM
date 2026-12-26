@@ -12,11 +12,14 @@ fixer OFF and returns a :class:`ProbeResult`:
   ``|X(t) - X(0)| / |X(0)|`` (end-step cancellation cannot hide drift), plus
   the end-step values for reference.
 
-The probes run in fp64 only: :func:`require_x64` refuses to run otherwise and
-:func:`integrate` checks every floating leaf of the state is float64 before
-and after the run (an fp32 initial condition runs the first step in fp32 and
-shows up as a spurious ~1e-7 mass jump -- the matrix's
-``_state_run_precision`` promotion is applied to every state here).
+* ``momentum_drift_max`` -- the maximum drift of the conserved momentum over
+  the run, as the equivalent uniform wind change [m/s] (axial absolute angular
+  momentum on the sphere, linear x and y momentum on the plane).
+
+Every probe runs in fp64 and in fp32 (``run_probe(name, "fp32")``).  x64 stays
+on in both (:func:`require_x64`): :func:`integrate` checks after every step that
+each floating leaf still has the run's precision, so an fp32 core that promotes
+its state to fp64 fails, and the budgets are summed in fp64 either way.
 
 Where the atmosphere test matrix has a diagnostic for a core
 (``scripts/matrix/run_atmosphere_test_matrix.py``: ``_pe_total_energy``,
@@ -95,6 +98,12 @@ class ProbeResult:
     #: moving-boundary budgets. Positive work adds energy to the domain.
     energy_raw_rel_max: float = math.nan
     energy_work_end: float = 0.0
+    #: max drift of the momentum integral over the run, as the uniform wind
+    #: change [m/s] that carries it: |M(t) - M(0)| / sum(r dm) (axial absolute
+    #: angular momentum on the sphere; linear x, y momentum on the plane, r = 1).
+    #: A relative drift would be blind: the planet's own rotation is ~95 % of M.
+    momentum_drift_max: float = math.nan
+    precision: str = "fp64"
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -118,30 +127,38 @@ def solver_id(obj) -> str:
     return f"{target.__module__}.{target.__qualname__}"
 
 
-_WIDE = {jnp.dtype(jnp.float32): jnp.float64,
-         jnp.dtype(jnp.float16): jnp.float64,
-         jnp.dtype(jnp.complex64): jnp.complex128}
+#: precision of the stepped core: every probe runs in both.  x64 stays on in
+#: either, so an fp32 core that promotes one leaf to fp64 is caught, and the
+#: budgets of an fp32 run are still summed in fp64.
+PRECISIONS = {"fp64": (jnp.float64, jnp.complex128),
+              "fp32": (jnp.float32, jnp.complex64)}
+_run_dtypes = PRECISIONS["fp64"]
 
 
-def promote_fp64(state):
-    """The matrix's fp64 run-precision promotion (``_state_run_precision``):
-    every real floating leaf to float64, complex leaves to complex128."""
-    require_x64()
-
-    def _up(x):
-        if isinstance(x, jax.Array) and x.dtype in _WIDE:
-            return x.astype(_WIDE[x.dtype])
+def _cast(state, dtypes):
+    def one(x):
+        if isinstance(x, jax.Array) and jnp.issubdtype(x.dtype, jnp.inexact):
+            return x.astype(dtypes[int(jnp.issubdtype(x.dtype,
+                                                      jnp.complexfloating))])
         return x
-    return jax.tree.map(_up, state)
+    return jax.tree.map(one, state)
 
 
-def assert_fp64_state(state, where: str) -> None:
+def to_run_precision(state):
+    """Every real / complex floating leaf at the run's precision (fp64: the
+    matrix's ``_state_run_precision``)."""
+    require_x64()
+    return _cast(state, _run_dtypes)
+
+
+def assert_run_precision(state, where: str) -> None:
     bad = sorted({str(leaf.dtype) for leaf in jax.tree_util.tree_leaves(state)
                   if hasattr(leaf, "dtype")
                   and jnp.issubdtype(leaf.dtype, jnp.inexact)
-                  and leaf.dtype not in (jnp.float64, jnp.complex128)})
+                  and leaf.dtype not in _run_dtypes})
     if bad:
-        raise TypeError(f"{where}: non-fp64 inexact state leaves {bad}")
+        raise TypeError(f"{where}: inexact state leaves {bad}, the run is "
+                        f"{jnp.dtype(_run_dtypes[0])}")
 
 
 def rel_drift(initial: float, value: float) -> float:
@@ -191,22 +208,26 @@ def _leaf_moved(x, y) -> bool:
         return False
     dx, dy = x[ok], y[ok]
     scale = max(float(np.max(np.abs(dx))), float(np.max(np.abs(dy))), 1e-300)
+    if x.dtype in PRECISIONS["fp32"]:
+        # near a steady state one fp32 step moves less than 64 ulps
+        return not np.array_equal(x, y)
     eps = float(np.finfo(x.dtype).eps)
     return bool(np.sqrt(np.mean(np.abs(dy - dx) ** 2)) > MOVE_ULPS * eps * scale)
 
 
-def _state_ok(state) -> bool:
-    """Every inexact leaf finite and at fp64 / complex128 (Python float /
-    complex scalar leaves must be finite too)."""
-    for x in jax.tree_util.tree_leaves(state):
-        if isinstance(x, (float, complex)) and not np.isfinite(x):
-            return False
+def _state_fault(state) -> str:
+    """The first inexact leaf that is non-finite or off the run precision
+    (Python float / complex scalar leaves must be finite too); "" if none."""
+    for path, x in jax.tree_util.tree_leaves_with_path(state):
+        name = jax.tree_util.keystr(path)
         if hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.inexact):
-            if x.dtype not in (jnp.float64, jnp.complex128):
-                return False
-            if not bool(np.all(np.isfinite(np.asarray(x)))):
-                return False
-    return True
+            if x.dtype not in _run_dtypes:
+                return f"{name} is {x.dtype}"
+        elif not isinstance(x, (float, complex)):
+            continue
+        if not bool(np.all(np.isfinite(np.asarray(x)))):
+            return f"{name} is non-finite"
+    return ""
 
 
 _FIXER_FIELD = re.compile(r"(^|_)(fix|fixer|anchor)(_|$)|fixer")
@@ -969,7 +990,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
               step_fn: Callable | None = None, solver: str | None = None,
               config=None, calls: Callable | None = None, notes: str = "",
               energy_diagnostic: str = "exact",
-              step_work: Callable | None = None) -> ProbeResult:
+              step_work: Callable | None = None,
+              momentum: Callable | None = None) -> ProbeResult:
     """Step ``n_steps`` times, tracking the max relative mass/energy drift
     over EVERY step.  ``diags(state) -> (mass, energy)``; ``energy`` may be a
     tuple of separately conserved quantities (e.g. ocean heat, salt): its
@@ -977,6 +999,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     Optional ``step_work(before, after, dt)`` returns external work [J]
     for a single-component energy budget: positive INTO the domain, so the
     residual is E(t) - E(0) - accumulated work. It never changes the state.
+    ``momentum(state) -> (components, scale)``: the momentum integrals and
+    sum(r dm) (:func:`_axial_momentum`).
 
     The stepped solver is ``model``: its class's own ``step`` is called
     (``type(model).step``) and its identity is ``solver_id(model)``.  Only a
@@ -1120,13 +1144,17 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     mesh_id = mesh_sha(level) if level is not None else None
     variant = (f"{variant} "
                f"cfg={config_digest((step_config, repr(defaults), impl, mesh_id))}")
-    assert_fp64_state(state, f"{name} initial state")
-    if not _state_ok(state):
-        raise ValueError(f"{name}: non-finite initial state")
+    assert_run_precision(state, f"{name} initial state")
+    if _state_fault(state):
+        raise ValueError(f"{name}: initial state: {_state_fault(state)}")
     if not evolving(state):
         raise ValueError(f"{name}: evolving() names no prognostic field")
-    m0, *_ = _components(diags(state)[0])
-    e0 = _components(diags(state)[1])
+    def wide(st):               # diagnostics always summed in fp64
+        return _cast(st, PRECISIONS["fp64"])
+    m0, *_ = _components(diags(wide(state))[0])
+    e0 = _components(diags(wide(state))[1])
+    p0, p_scale = momentum(wide(state)) if momentum else ((), math.nan)
+    p_max = 0.0 if momentum else math.nan
     if not e0:
         raise ValueError(f"{name}: empty energy diagnostic")
     if step_work is not None and len(e0) != 1:
@@ -1135,7 +1163,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
     e_comp = [0.0] * len(e0)
-    bad_state = False
+    fault = ""
     def _schema(st):
         return {jax.tree_util.keystr(p): (np.shape(x), getattr(x, "dtype", None))
                 for p, x in jax.tree_util.tree_leaves_with_path(st)}
@@ -1148,25 +1176,36 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # liveness: step 1 must move SOME declared prognostic (from rest, a
     # field driven by another -- e.g. salt advected by a flow that starts
     # at zero -- may only start on step 2); every later step must move
-    # EVERY declared prognostic
+    # EVERY declared prognostic -- in fp32 SOME: a slow field (ocean salt)
+    # moves less than one fp32 ulp per step; that every field evolves is
+    # proven by the fp64 run of the same deck
+    every = all if _run_dtypes == PRECISIONS["fp64"] else any
     live = True
     for i in range(n_steps):
         prev = state
         state = step(state, dt)
         moved = [_differs(x, y) for x, y in
                  zip(evolving(prev), evolving(state), strict=True)]
-        live = live and (any(moved) if i == 0 else all(moved))
+        live = live and (any(moved) if i == 0 else every(moved))
         # latched: non-finite, non-fp64, or any leaf whose dtype/shape
         # changed (e.g. a float prognostic replaced by an int array)
         sch = _schema(state)
         if schema_ref is None:
             schema_ref = sch
-            bad_state = bad_state or any(
-                schema0[k] != v for k, v in sch.items() if k in schema0)
-        bad_state = bad_state or not _state_ok(state) or sch != schema_ref
-        m_d, e_d = diags(state)
+        changed = [k for k, v in sch.items()
+                   if v != (schema0.get(k, v) if i == 0 else schema_ref.get(k))]
+        fault = fault or _state_fault(state) or (
+            f"shape/dtype of {changed or 'the tree'} changed"
+            if changed or sch.keys() != schema_ref.keys() else "")
+        fault = fault and (fault if ": step" in fault
+                           else f"{fault}: step {i + 1}")
+        m_d, e_d = diags(wide(state))
         if step_work is not None:
-            work += float(step_work(prev, state, dt))
+            work += float(step_work(wide(prev), wide(state), dt))
+        if momentum is not None:
+            for a, b in zip(p0, momentum(wide(state))[0], strict=True):
+                p_max = _latch_max(p_max, abs(float(b) - float(a))
+                                   / float(p_scale))
         m_rel = rel_drift(m0, _components(m_d)[0])
         e_rel = 0.0
         for j, (a, b) in enumerate(zip(e0, _components(e_d), strict=True)):
@@ -1178,8 +1217,9 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         e_max = _latch_max(e_max, e_rel)
     jax.block_until_ready(jax.tree.leaves(state))
     wall = time.time() - t0
-    if bad_state:
-        m_max = e_max = math.nan       # a non-finite / non-fp64 state fails
+    if fault:                          # non-finite / off-precision: fails
+        m_max = e_max = p_max = math.nan
+        notes = f"BAD STATE ({fault}); {notes}"
         e_comp = [math.nan] * len(e0)
     changed = live            # an exact periodic return is not a stall
     return ProbeResult(name=name, solver=solver, variant=variant,
@@ -1190,7 +1230,10 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        state_changed=changed, dt=float(dt),
                        mass0=m0, energy0=list(e0),
                        energy_component_rel_max=list(e_comp),
-                       energy_raw_rel_max=raw_max, energy_work_end=work)
+                       energy_raw_rel_max=raw_max, energy_work_end=work,
+                       momentum_drift_max=p_max,
+                       precision="fp64" if _run_dtypes == PRECISIONS["fp64"]
+                       else "fp32")
 
 
 @contextlib.contextmanager
@@ -1223,6 +1266,33 @@ def _matrix():
     return matrix
 
 
+def _axial_momentum(u_east, layer_mass, lat, area, radius,
+                    omega=constants.Omega):
+    """``((M,), sum r dm)``: the absolute axial angular momentum
+    ``sum (r^2 Omega + r u) dm`` (the shared FV3 ``compute_aam`` column sum)
+    and the moment arm that turns a drift of M into a wind [m/s].
+    ``layer_mass`` is mass per area, level axis last."""
+    from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
+    col = functools.partial(aam_column_from_layer_mass, delp=layer_mass,
+                            lat=lat, area=area, radius=float(radius), g=1.0)
+    return ((jnp.sum(col(u_east, omega=omega)),),
+            jnp.sum(col(jnp.ones_like(u_east), omega=0.0)))
+
+
+#: probes whose frozen mass/energy deck cannot test momentum (at rest, no mean
+#: wind, or a mountain torque): ``ic="flow"`` runs them in a wind over a
+#: surface without torque.  Every hydrostatic core then runs ONE initial
+#: state, the DCMIP-2016 baroclinic wave the cube probes always run.
+FLOW_DECKS = ("pe_spectral", "pe_speedy", "pe_latlon", "pe_mpas", "nh_icon",
+              "nh_plane", "nh_plane_spectral")
+
+
+def _pe_ic(ic, rest, flow):
+    if ic not in ("rest", "flow"):
+        raise ValueError(f"ic must be 'rest' or 'flow', got {ic!r}")
+    return rest() if ic == "rest" else flow()
+
+
 # ---------------------------------------------------------------------------
 # Atmosphere shallow water
 # ---------------------------------------------------------------------------
@@ -1235,8 +1305,8 @@ def probe_sw_spectral(n_steps=20, dt=600.0):
         williamson_test2_spectral,
     )
     from legoesm.grids.gaussian import create_gaussian_grid
-    grid = create_gaussian_grid(n_max=21)
-    state = promote_fp64(williamson_test2_spectral(grid))
+    grid = create_gaussian_grid(n_max=21, run_dtype=_run_dtypes[0])
+    state = to_run_precision(williamson_test2_spectral(grid))
     model = SpectralShallowWaterModel(grid, SpectralSWConfig())
     area = grid.grid_area
 
@@ -1248,7 +1318,12 @@ def probe_sw_spectral(n_steps=20, dt=600.0):
              + 0.5 * constants.g * jnp.sum(h**2 * area))
         return mass, e
 
-    return integrate("sw_spectral",
+    def momentum(st):
+        gp = spectral_to_grid(st, grid)
+        return _axial_momentum(gp['u'][..., None], gp['h'][..., None],
+                               grid.lat2d, area, grid.radius)
+
+    return integrate("sw_spectral", momentum=momentum,
                      evolving=lambda st: (st.phi_hat, st.vor_hat, st.div_hat),
                      model=model, variant="T21",
                      state=state, diags=diags,
@@ -1264,7 +1339,7 @@ def probe_sw_latlon(n_steps=20, dt=300.0):
     from legoesm.grids.latlon import create_latlon_grid
     grid = create_latlon_grid(n_lat=72, radius=constants.R_earth,
                               omega=constants.Omega)
-    state = promote_fp64(williamson_test2_cgrid(grid))
+    state = to_run_precision(williamson_test2_cgrid(grid))
     model = CGridLatLonShallowWaterModel(grid, CGridLatLonShallowWaterConfig(
         fix_mass=False, anchor_mass_to_initial=False))
     m = _matrix()
@@ -1275,10 +1350,20 @@ def probe_sw_latlon(n_steps=20, dt=300.0):
         d = m._modon_energy_enstrophy_latlon(st, grid)
         return jnp.sum(st.h * area), d["energy_total_E"]
 
-    return integrate("sw_latlon",
+    def momentum(st):
+        u = 0.5 * (st.u[:, :-1] + st.u[:, 1:])   # = face u on face-mean mass
+        return _axial_momentum(u[..., None], st.h[..., None], grid.lat2d,
+                               area, grid.radius)
+
+    return integrate("sw_latlon", momentum=momentum,
                      evolving=lambda st: (st.h, st.u, st.v), model=model, variant="72x144",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, notes="W2, 72x144, fixers off")
+
+
+def _mpas_u_east(u_edge, mesh):
+    from legoesm.grids.voronoi import reconstruct_cell_velocity
+    return reconstruct_cell_velocity(u_edge, mesh)[0]
 
 
 def probe_sw_mpas(n_steps=40, dt=300.0):
@@ -1294,7 +1379,7 @@ def probe_sw_mpas(n_steps=40, dt=300.0):
         williamson_test2_mpas,
     )
     mesh = probe_mesh(4)
-    state = promote_fp64(williamson_test2_mpas(mesh))
+    state = to_run_precision(williamson_test2_mpas(mesh))
     model = MPASShallowWaterModel(mesh, MPASShallowWaterConfig(
         fix_mass=False, anchor_mass_to_initial=False, fix_energy=False))
     area = jnp.asarray(mesh.areaCell, jnp.float64)
@@ -1305,10 +1390,22 @@ def probe_sw_mpas(n_steps=40, dt=300.0):
         pe = 0.5 * constants.g * jnp.sum(((h + h_s)**2 - h_s**2) * area)
         return jnp.sum(h * area), ke + pe
 
-    return integrate("sw_mpas",
+    def momentum(st):
+        return _axial_momentum(_mpas_u_east(st.u.data[:, None], mesh),
+                               st.h.data[:, None], mesh.latCell, area,
+                               mesh.radius)
+
+    return integrate("sw_mpas", momentum=momentum,
                      evolving=lambda st: (st.h, st.u), model=model, variant="ico4",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, notes="W2, subdiv-4, fixers off")
+
+
+def _duo_momentum(u_east, layer_mass, duo):
+    from legoesm.grids.fv3_native_gridstruct import FV3_OMEGA, FV3_RADIUS_M
+    return _axial_momentum(jnp.asarray(u_east), jnp.asarray(layer_mass),
+                           np.radians(duo.lat_deg), duo.area, FV3_RADIUS_M,
+                           FV3_OMEGA)
 
 
 def probe_sw_cubed_sphere(n_steps=6, dt=None):
@@ -1322,8 +1419,8 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
     # build_duo_sw imports the stepper at call time: it binds the counting
     # wrapper, so integrate() can PROVE each step went through the core
     with count_calls(stepper_mod, "advance_duo_outer_step") as calls:
-        duo = build_duo_sw(2, 24)
-    state = promote_fp64(duo.state)
+        duo = build_duo_sw(2, 24, dtype=_run_dtypes[0])
+    state = to_run_precision(duo.state)
     # the adapter's step closes over its SW config (SWConfig): no fixer
     for v in list(inspect.getclosurevars(duo.step).nonlocals.values()) \
             + [duo]:
@@ -1340,13 +1437,17 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
         d = m._modon_energy_enstrophy_cube(st, duo)
         return float(np.sum(h * duo.area)), d["energy_total_E"]
 
+    def momentum(st):
+        return _duo_momentum(duo.winds(st)[0][..., None],
+                             duo.h(st)[..., None], duo)
+
     nl = inspect.getclosurevars(duo.step).nonlocals
     return integrate("sw_cubed_sphere", step_fn=step_fn, calls=calls,
                      solver=solver_id(core), variant="km=1 C24", state=state,
                      config={"sw_cfg": nl["sw_cfg"], "n_split": nl["n_split"],
                              "beta": nl["CUBE_PGRAD_BETA"]},
                      evolving=lambda st: (st["delp"], st["u"], st["v"]),
-                     diags=diags, n_steps=n_steps,
+                     diags=diags, momentum=momentum, n_steps=n_steps,
                      dt=duo.dt if dt is None else dt,
                      notes=f"W2; {duo.note}")
 
@@ -1355,7 +1456,10 @@ def probe_sw_cubed_sphere(n_steps=6, dt=None):
 # Atmosphere hydrostatic 3D PE
 # ---------------------------------------------------------------------------
 
-def probe_pe_spectral(n_steps=20, dt=600.0):
+def probe_pe_spectral(n_steps=20, dt=600.0, ic="rest"):
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
+        baroclinic_wave_init_spectral,
+    )
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig,
         SpectralPrimitiveEquationModel,
@@ -1364,10 +1468,12 @@ def probe_pe_spectral(n_steps=20, dt=600.0):
     )
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
-    grid = create_gaussian_grid(n_max=21)
+    grid = create_gaussian_grid(n_max=21, run_dtype=_run_dtypes[0])
     sigma = create_sigma_coordinate(8)
-    state = promote_fp64(isothermal_rest_state_spectral(
-        grid, sigma, perturbation_amplitude=0.1))
+    state = to_run_precision(_pe_ic(
+        ic, lambda: isothermal_rest_state_spectral(
+            grid, sigma, perturbation_amplitude=0.1),
+        lambda: baroclinic_wave_init_spectral(grid, sigma)))
     model = SpectralPrimitiveEquationModel(grid, sigma, SpectralPEConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     m = _matrix()
@@ -1382,6 +1488,7 @@ def probe_pe_spectral(n_steps=20, dt=600.0):
                 m._pe_total_energy(gp['T'], ke, ps, phis, sigma, area))
 
     return integrate("pe_spectral",
+                     momentum=lambda st: _spectral_pe_momentum(st, grid, sigma),
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat, st.lnps_hat),
                      model=model, variant="T21L8",
                      state=state, diags=diags,
@@ -1389,7 +1496,14 @@ def probe_pe_spectral(n_steps=20, dt=600.0):
                      notes="isothermal rest + 0.1 K noise, T21/8L, fixers off")
 
 
-def probe_pe_speedy(n_steps=20, dt=2400.0):
+def _spectral_pe_momentum(st, grid, sigma):
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_pe_to_grid
+    gp = spectral_pe_to_grid(st, grid, sigma)
+    return _axial_momentum(gp['u'], gp['p_s'][..., None] * sigma.dsigma,
+                           grid.lat2d, grid.grid_area, grid.radius, grid.omega)
+
+
+def probe_pe_speedy(n_steps=20, dt=2400.0, ic="rest"):
     """SPEEDY (``speedy_pe``) on its own T30 96x48 grid and L8 sigma: the
     SPEEDY rest atmosphere + 0.1 K noise, legoESM default config (no fixer
     exists on this core).  Mass ``speedy_global_mass``; energy the core's
@@ -1398,20 +1512,34 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         isothermal_rest_state_spectral,
     )
-    grid = sp.create_speedy_grid(30)
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
+        baroclinic_wave_init_spectral,
+    )
     sigma = sp.speedy_sigma_coordinate(8)
-    s = sp.speedy_rest_state(grid, sigma)
-    noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
-                                           perturbation_amplitude=0.1)
-    state = promote_fp64(s._replace(T_hat=s.T_hat.replace(
-        data=s.T_hat.data + noise.T_hat.data)))
-    model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+
+    def rest():
+        s = sp.speedy_rest_state(grid, sigma)
+        noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
+                                               perturbation_amplitude=0.1)
+        return s._replace(T_hat=s.T_hat.replace(
+            data=s.T_hat.data + noise.T_hat.data))
+    if ic == "rest":
+        grid = sp.create_speedy_grid(30)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+    else:    # the constants the wave is balanced in (the matrix's SPEEDY lane)
+        grid = sp.create_speedy_grid(30, radius=constants.R_earth,
+                                     omega=constants.Omega)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g))
+    state = to_run_precision(_pe_ic(
+        ic, rest, lambda: baroclinic_wave_init_spectral(grid, sigma)))
 
     def diags(st):
         return (sp.speedy_global_mass(st, grid, model.config),
                 sp.speedy_total_energy(st, grid, sigma, model.config))
 
     return integrate("pe_speedy",
+                     momentum=lambda st: _spectral_pe_momentum(st, grid, sigma),
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat,
                                           st.lnps_hat),
                      model=model, variant="T30L8", state=state, diags=diags,
@@ -1421,7 +1549,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
                            "kept)")
 
 
-def probe_nh_icon(n_steps=20, dt=900.0):
+def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
     """ICON-NH (``icon_nh``) on the deck of
     ``scripts/matrix/icon_nh_conservation_probe.py`` (ICON level-3 grid,
     20 SLEVE levels to 30 km, perturbed JW wave over a 2 km Gaussian
@@ -1438,13 +1566,25 @@ def probe_nh_icon(n_steps=20, dt=900.0):
         mod = importlib.util.module_from_spec(spec)
         _sys.modules[name] = mod
         spec.loader.exec_module(mod)
-    model, state = mod.build_probe()
-    state = promote_fp64(state)
+    # the mountain's pressure torque is a real momentum source: the "flow"
+    # deck keeps the wave's own zonally symmetric surface, which has none
+    model, state = mod.build_probe(mountain={"mountain": True,
+                                             "flow": False}[ic])
+    state, grid, metrics = to_run_precision((state, model.grid, model.metrics))
+    if _run_dtypes != PRECISIONS["fp64"]:    # built in fp64, run on fp32 geometry
+        model = type(model)(grid, metrics, model.config, model.tracer_config)
 
     def diags(st):
         return model.compute_dry_mass(st), model.compute_total_energy(st)
 
-    return integrate("nh_icon",
+    def momentum(st):
+        from legoesm.core.operators_icon import rbf_cell
+        g = model.grid
+        return _axial_momentum(rbf_cell(st.vn, g)[0],
+                               st.rho * model.metrics.ddqz_z_full, g.cell_lat,
+                               g.cell_area, g.radius)
+
+    return integrate("nh_icon", momentum=momentum,
                      evolving=lambda st: (st.vn, st.w, st.rho, st.exner,
                                           st.theta_v),
                      model=model,
@@ -1456,7 +1596,7 @@ def probe_nh_icon(n_steps=20, dt=900.0):
                            "set (dissipative_heating off)")
 
 
-def probe_pe_latlon(n_steps=20, dt=30.0):
+def probe_pe_latlon(n_steps=20, dt=30.0, ic="rest"):
     # Lat-lon C-grid PE is CFL-limited at poles where dx -> 0;
     # at 36x72 with the default polar filter dt=30 s is the stable bound.
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -1465,6 +1605,7 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
         hydrostatic_to_cgrid,
     )
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import create_sigma_coordinate
 
@@ -1472,8 +1613,9 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
                               omega=constants.Omega)
     sigma = create_sigma_coordinate(8)
     # the matrix's lat-lon PE path: cell-centre IC -> C-grid state
-    state = promote_fp64(hydrostatic_to_cgrid(
-        held_suarez_init_latlon(grid, sigma, T_init=280.0), grid))
+    state = to_run_precision(hydrostatic_to_cgrid(_pe_ic(
+        ic, lambda: held_suarez_init_latlon(grid, sigma, T_init=280.0),
+        lambda: baroclinic_wave_init_latlon(grid, sigma)), grid))
     model = CGridLatLonPrimitiveEquationModel(
         grid, sigma, CGridLatLonPrimitiveEquationConfig(
             fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
@@ -1487,7 +1629,12 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
     def diags(st):
         return jnp.sum(st.p_s * area) / constants.g, energy(st)
 
-    return integrate("pe_latlon",
+    def momentum(st):
+        u = 0.5 * (st.u[:, :-1] + st.u[:, 1:])   # = face u on face-mean mass
+        return _axial_momentum(u, st.p_s[..., None] * sigma.dsigma,
+                               grid.lat2d, area, grid.radius)
+
+    return integrate("pe_latlon", momentum=momentum,
                      evolving=lambda st: (st.u, st.v, st.T, st.p_s), model=model, variant="36x72L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
@@ -1495,16 +1642,19 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
 
-def probe_pe_mpas(n_steps=20, dt=300.0):
+def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
         MPASPrimitiveEquationModel,
     )
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
     from legoesm.grids.vertical import create_sigma_coordinate
     mesh = probe_mesh(4)
     sigma = create_sigma_coordinate(8)
-    state = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0))
+    state = to_run_precision(_pe_ic(
+        ic, lambda: held_suarez_init_mpas(mesh, sigma, T_init=280.0),
+        lambda: baroclinic_wave_init_mpas(mesh, sigma)))
     model = MPASPrimitiveEquationModel(mesh, sigma, MPASPrimitiveEquationConfig(
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     m = _matrix()
@@ -1514,7 +1664,12 @@ def probe_pe_mpas(n_steps=20, dt=300.0):
     def diags(st):
         return jnp.sum(st.p_s.data * area) / constants.g, energy(st)
 
-    return integrate("pe_mpas",
+    def momentum(st):
+        return _axial_momentum(_mpas_u_east(st.u.data, mesh),
+                               st.p_s.data[:, None] * sigma.dsigma,
+                               mesh.latCell, area, mesh.radius)
+
+    return integrate("pe_mpas", momentum=momentum,
                      evolving=lambda st: (st.u, st.T, st.p_s), model=model, variant="ico4L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
@@ -1597,7 +1752,8 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     # deck.  Vote recorded in docs/dycore_acceptance.md.  The budgets were
     # re-frozen 2026-12-13 on the (H, te) pair (codex round 1 of that day).
     model = FV3DuoDynamicsModel(duo.grid, duo.model.config._replace(
-        hydrostatic=hydrostatic, d_con=FV3_PROBE_D_CON))
+        hydrostatic=hydrostatic, d_con=FV3_PROBE_D_CON,
+        storage_dtype=str(jnp.dtype(_run_dtypes[0]))))
     if hydrostatic:
         state = duo.state              # the IC does not depend on d_con
     else:
@@ -1633,6 +1789,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
         delp = np.asarray(b["state"]["delp"], np.float64)[:, sl, sl, :]
         return float(np.sum(delp.sum(-1) * area)), energy(b)
 
+    def momentum(b):
+        return _duo_momentum(duo.winds(b)[0],
+                             np.asarray(b["state"]["delp"])[:, sl, sl, :], duo)
+
     cfg = model.config
     variant = f"hydrostatic={cfg.hydrostatic} km={cfg.km} eta={cfg.eta} C36"
     note = duo.note if hydrostatic else duo.note.replace(
@@ -1653,8 +1813,8 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
                                          b["q"][0])
                      + (() if hydrostatic else (b["state"]["w"],
                                                 b["state"]["delz"])),
-                     state=promote_fp64(state), diags=diags,
-                     n_steps=n_steps, dt=dt, notes=note,
+                     state=to_run_precision(state), diags=diags,
+                     momentum=momentum, n_steps=n_steps, dt=dt, notes=note,
                      energy_diagnostic="exact")
 
 
@@ -1671,18 +1831,20 @@ def probe_nh_cubed_sphere(n_steps=12):
 # ---------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _fp64_policy():
-    """Full fp64 policy for construction and stepping, restored on exit.
-
-    State promotion alone cannot recover geometry built under fp32.
+def _run_policy(precision: str = "fp64"):
+    """Full fp64 or fp32 policy for construction and stepping, restored on
+    exit.  State promotion alone cannot recover geometry built under fp32.
     """
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-    old = get_policy()
-    set_policy(PrecisionPolicy.fp64())
+    global _run_dtypes
+    old = get_policy(), _run_dtypes
+    _run_dtypes = PRECISIONS[precision]
+    set_policy(getattr(PrecisionPolicy, precision)())
     try:
         yield
     finally:
-        set_policy(old)
+        set_policy(old[0])
+        _run_dtypes = old[1]
 
 
 def _ocean_diags(state, z, area, energy=None):
@@ -1706,6 +1868,15 @@ def _ocean_diags(state, z, area, energy=None):
     if energy is None:
         raise TypeError("_ocean_diags: the total-energy function is required")
     return vol, (energy(state), heat, salt_c)
+
+
+def _ocean_momentum(state, z, u_east, lat, area, radius):
+    """Boussinesq: the layer mass is the wet layer thickness (rho_0 = 1)."""
+    from legoesm.ocean.vertical import compute_layer_thickness
+    h_k = compute_layer_thickness(state.eta.data, state.H_bathy.data, z,
+                                  min_water_column_m=1.0)
+    return _axial_momentum(u_east, h_k * state.land_mask.data[..., None],
+                           lat, area, radius)
 
 
 def _ocean_total_energy_fn(config, z, *, grid_type, grid, cell_velocity=None):
@@ -1782,11 +1953,6 @@ _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
 
 
 def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
-    with _fp64_policy():
-        return _probe_ocean_cubed_sphere(n_steps, dt)
-
-
-def _probe_ocean_cubed_sphere(n_steps, dt):
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     from legoesm.ocean.init import rest_state_ocean
@@ -1795,13 +1961,20 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
 
     grid = create_cubed_sphere(12, gnomonic="ed")
     z = create_ocean_z_star(8, H_max=4000.0)
-    state = promote_fp64(_ssh_bump(rest_state_ocean(grid, z),
+    state = to_run_precision(_ssh_bump(rest_state_ocean(grid, z),
                                    grid.lat, grid.lon))
     model = OceanModel(grid, z, OceanConfig(
         barotropic_staggering="fv3_duo", **_OCEAN_FIXERS_OFF))
     energy = _ocean_total_energy_fn(model.config, z,
                                     grid_type="cubed_sphere", grid=grid)
+    def momentum(s):
+        a = grid.angle[..., None]
+        return _ocean_momentum(
+            s, z, jnp.cos(a) * s.u.data - jnp.sin(a) * s.v.data, grid.lat,
+            grid.area, grid.radius)
+
     return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
+                     momentum=momentum,
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
@@ -1809,11 +1982,6 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
 
 
 def probe_ocean_latlon(n_steps=20, dt=600.0):
-    with _fp64_policy():
-        return _probe_ocean_latlon(n_steps, dt)
-
-
-def _probe_ocean_latlon(n_steps, dt):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
@@ -1824,13 +1992,19 @@ def _probe_ocean_latlon(n_steps, dt):
                               omega=constants.Omega)
     z = create_ocean_z_star(8, H_max=4000.0)
     lat2, lon2 = jnp.meshgrid(grid.lat, grid.lon, indexing="ij")
-    state = promote_fp64(_ssh_bump(rest_state_latlon_cgrid_ocean(grid, z),
+    state = to_run_precision(_ssh_bump(rest_state_latlon_cgrid_ocean(grid, z),
                                    lat2, lon2))
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
         **_OCEAN_FIXERS_OFF, fix_eta_drift=False))
     energy = _ocean_total_energy_fn(model.config, z, grid_type="latlon",
                                     grid=grid)
+    def momentum(s):
+        u = s.u.data
+        return _ocean_momentum(s, z, 0.5 * (u[:, :-1] + u[:, 1:]), lat2,
+                               grid.area, grid.radius)
+
     return integrate("ocean_latlon", model=model, variant="36x72L8",
+                     momentum=momentum,
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, grid.area, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
@@ -1838,11 +2012,6 @@ def _probe_ocean_latlon(n_steps, dt):
 
 
 def probe_ocean_mpas(n_steps=20, dt=600.0):
-    with _fp64_policy():
-        return _probe_ocean_mpas(n_steps, dt)
-
-
-def _probe_ocean_mpas(n_steps, dt):
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
     from legoesm.ocean.init_mpas import rest_state_mpas_ocean
     from legoesm.ocean.mpas_config import MPASOceanConfig
@@ -1850,12 +2019,17 @@ def _probe_ocean_mpas(n_steps, dt):
 
     mesh = probe_mesh(3)
     z = create_ocean_z_star(8, H_max=4000.0)
-    state = promote_fp64(_ssh_bump(rest_state_mpas_ocean(mesh, z),
+    state = to_run_precision(_ssh_bump(rest_state_mpas_ocean(mesh, z),
                                    mesh.latCell, mesh.lonCell))
     model = MPASOceanModel(mesh, z, MPASOceanConfig(**_OCEAN_FIXERS_OFF))
     energy = _ocean_total_energy_fn(model.config, z, grid_type="mpas",
                                     grid=mesh)
+    def momentum(s):
+        return _ocean_momentum(s, z, _mpas_u_east(s.u.data, mesh),
+                               mesh.latCell, mesh.areaCell, mesh.radius)
+
     return integrate("ocean_mpas", model=model, variant="ico3L8",
+                     momentum=momentum,
                      evolving=_ocean_evolving, state=state,
                      diags=lambda s: _ocean_diags(s, z, mesh.areaCell, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
@@ -1866,10 +2040,9 @@ def _probe_ocean_mpas(n_steps, dt):
 # Non-hydrostatic: total energy through the shared NH formula
 # ---------------------------------------------------------------------------
 
-def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead, *,
-               exact=True):
+def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead):
     """EXACT dry total energy of the NH height-coordinate cores (spectral,
-    MPAS): ``legoesm.core.conservation.compute_nh_energy`` in its exact
+    MPAS, plane): ``legoesm.core.conservation.compute_nh_energy`` in its exact
     form, KE + c_v T + g z weighted rho J dz dA, with
     ``T = (theta_ref + theta') * (exner_ref + pi')`` where pi' is the
     cores' OWN equation of state
@@ -1883,10 +2056,6 @@ def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead, *,
     z_full as ``[None, None, None, :]``); ``lead`` leading singleton axes are
     added to every field so a (n_lat, n_lon, nlev) Gaussian field (lead=1) or
     a (nCells, nlev) Voronoi field (lead=2) has that rank.
-
-    ``exact=False`` is the original approximate form (``T = theta *
-    exner_ref``, KE of the averaged w), kept ONLY for the ungated plane
-    probe so its frozen deck fingerprint (``energy0``) is unchanged.
     """
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
@@ -1901,8 +2070,6 @@ def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead, *,
     tm = SimpleNamespace(jacobian=jacobian.reshape((1,) * lead
                                                    + jacobian.shape))
     grid = SimpleNamespace(area=area.reshape((1,) * lead + area.shape))
-    if not exact:
-        return compute_nh_energy(st, grid, hcoord, tm)["total_energy"]
     pi_p = compute_exner_perturbation(rho_p, theta_p, hcoord)
     return compute_nh_energy(st, grid, hcoord, tm,
                              exner_prime=pi_p.reshape((1,) * lead
@@ -1915,9 +2082,9 @@ _NH_NOTE = ("energy = EXACT dry total energy (compute_nh_energy exact form: "
             "pi') with pi' the core's own EOS compute_exner_perturbation, "
             "w KE 0.25(w_lo^2 + w_hi^2)); rigid lid, dry (no tracers); "
             "flat terrain (mountain_height=0) so z_full is the physical "
-            "height; sponge + del-4 hyperdiffusion ON (matrix TC1 settings): "
-            "they dissipate KE without returning it as heat, so the drift "
-            "is the core's real energy change, not round-off")
+            "height; sponge (w only) + del-4 hyperdiffusion ON (matrix TC1 "
+            "settings): they dissipate KE without returning it as heat, so "
+            "the drift is the core's real energy change, not round-off")
 
 
 def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
@@ -1930,11 +2097,12 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
     )
     from legoesm.grids.gaussian import create_gaussian_grid, sh_synthesis_3d, uv_from_vordiv_3d
 
-    grid = create_gaussian_grid(n_max)
+    grid = create_gaussian_grid(n_max, run_dtype=_run_dtypes[0])
     df = SpectralNHConfig._field_defaults["dealiasing_fraction"]
     state, hc, tm = dcmip25_tc1_init_spectral(
         grid, n_levels=nlev, params={"mountain_height": 0.0},
         dealiasing_fraction=df)
+    hc, tm = to_run_precision((hc, tm))
     # matrix TC1 (sef=1): dt = max(0.5, 6*21/N), nu4 = 2.338e15*(21/N)^4
     dt = max(0.5, 6.0 * (21.0 / n_max))
     cfg = SpectralNHConfig(
@@ -1958,12 +2126,19 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
         e = _nh_energy(u_c / cos3, v_c / cos3, w, th, rho_p, hc, jac, area, 1)
         return model.compute_dry_mass(s), e
 
-    return integrate("nh_spectral",
+    def momentum(s):
+        u_c = uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data)[0]
+        rho_p = sh_synthesis_3d(g, s.jrho_prime_hat.data) / jac[..., None]
+        return _axial_momentum(
+            u_c / cos3, (hc.rho_ref + rho_p) * jac[..., None] * hc.dz,
+            g.lat2d, area, g.radius)
+
+    return integrate("nh_spectral", momentum=momentum,
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.w_hat,
                                           st.theta_prime_hat,
                                           st.jrho_prime_hat),
                      model=model, variant=f"T{n_max}L{nlev}",
-                     state=promote_fp64(state),
+                     state=to_run_precision(state),
                      diags=diags, n_steps=n_steps, dt=dt,
                      notes=f"DCMIP25 TC1 flat, fixers off; {_NH_NOTE}",
                      energy_diagnostic="exact")
@@ -1985,6 +2160,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
     mesh = probe_mesh(level)
     state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
+    hc, tm, base_state = to_run_precision((hc, tm, base_state))
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
     cfg = MPASCompressibleEulerConfig(
@@ -2004,20 +2180,48 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
         return (compute_nh_dry_mass_mpas(s.rho_prime.data, hc, tm, mesh),
                 energy(s))
 
-    return integrate("nh_mpas",
+    def momentum(s):
+        return _axial_momentum(
+            _mpas_u_east(s.u.data, mesh),
+            (hc.rho_ref + s.rho_prime.data) * tm.jacobian[..., None] * hc.dz,
+            mesh.latCell, mesh.areaCell, mesh.radius)
+
+    return integrate("nh_mpas", momentum=momentum,
                      evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime), model=model,
-                     variant=f"ico{level}L{nlev}", state=promote_fp64(state),
+                     variant=f"ico{level}L{nlev}", state=to_run_precision(state),
                      diags=diags, n_steps=n_steps, dt=dt,
                      notes=("DCMIP25 TC1 flat, fixers off; energy = the "
                             "matrix's _mpas_nh_dry_energy_fn (EXACT: EOS "
                             "temperature, physical height, TRiSK KE; "
-                            "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge + del-4 ON (matrix "
+                            "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge (w only) + del-4 ON (matrix "
                             "TC1 settings): they dissipate KE without "
                             "returning it as heat"),
                      energy_diagnostic="exact")
 
 
-def probe_nh_plane(n_steps=20, dt=0.5):
+#: "flow" deck of the plane probes: the bubble in a uniform wind (u, v) [m/s]
+_PLANE_WIND = (10.0, 5.0)
+
+
+def _add_wind(st, grid):
+    """``_PLANE_WIND`` with a cross wind that varies along x: the deck does not
+    vary along y, where a uniform v would (correctly) never change."""
+    wave = jnp.sin(2.0 * jnp.pi * grid.xc / (grid.nx * grid.dx))
+    return st._replace(
+        u=st.u.replace(data=st.u.data + _PLANE_WIND[0]),
+        v=st.v.replace(data=st.v.data + _PLANE_WIND[1]
+                       * (1.0 + 0.5 * wave[None, :, None])))
+
+
+def _plane_momentum(st, grid, hc, tm):
+    """Linear x and y momentum and the air mass (doubly periodic, no Coriolis
+    force and a flat bottom: both are conserved)."""
+    dm = ((hc.rho_ref + st.rho_prime.data) * tm.jacobian[..., None]
+          * grid.area_T[..., None] * hc.dz)
+    return (jnp.sum(st.u.data * dm), jnp.sum(st.v.data * dm)), jnp.sum(dm)
+
+
+def probe_nh_plane(n_steps=20, dt=0.5, ic="rest"):
     """Doubly-periodic plane NH core (the driver's plane_compressible_euler),
     the CI warm-bubble deck of tests/validation/test_plane_nh_rising_thermal
     (20x4x20, dx 200 m, Lz 4 km, sponge 0.05/1 km, explicit acoustic, no
@@ -2034,9 +2238,10 @@ def probe_nh_plane(n_steps=20, dt=0.5):
     from legoesm.grids.vertical import create_height_coordinate
 
     grid = create_plane_grid(nx=20, ny=4, nlev=20, dx=200.0, dy=200.0,
-                             dtype=jnp.float64)
+                             dtype=_run_dtypes[0])
     hc = create_height_coordinate(grid.nlev, H=4000.0)
     tm = make_flat_plane_terrain_metric(grid, hc)
+    hc, tm = to_run_precision((hc, tm))
     model = PlaneCompressibleEulerModel(grid, hc, tm, CompressibleEulerConfig(
         sponge_coeff=0.05, sponge_width=1000.0, hyperdiff_coeff=0.0,
         hyperdiff_rho_coeff=0.0, hyperdiff_w_coeff=0.0,
@@ -2047,42 +2252,30 @@ def probe_nh_plane(n_steps=20, dt=0.5):
                  + ((hc.z_full[None, None, :] - 2000.0) / 1000.0) ** 2)
     th = jnp.broadcast_to(2.0 * jnp.cos(0.5 * jnp.pi * r) ** 2 * (r < 1.0),
                           (grid.ny, grid.nx, grid.nlev))
-    base = make_rest_state(grid, hc, dtype=jnp.float64)
-    state = promote_fp64(base._replace(
+    base = make_rest_state(grid, hc, dtype=_run_dtypes[0])
+    base = _pe_ic(ic, lambda: base, lambda: _add_wind(base, grid))
+    state = to_run_precision(base._replace(
         theta_prime=base.theta_prime.replace(data=th),
         rho_prime=base.rho_prime.replace(data=-hc.rho_ref * th / hc.theta_ref)))
     area = jnp.asarray(grid.area_T, jnp.float64)
 
     def diags(st):
         e = _nh_energy(st.u.data, st.v.data, st.w.data, st.theta_prime.data,
-                       st.rho_prime.data, hc, tm.jacobian, area, 1,
-                       exact=False)
+                       st.rho_prime.data, hc, tm.jacobian, area, 1)
         return compute_dry_mass_plane(st, grid, hc, tm), e
 
     return integrate("nh_plane",
+                     momentum=lambda st: _plane_momentum(st, grid, hc, tm),
                      evolving=lambda st: (st.u, st.v, st.w, st.theta_prime,
                                           st.rho_prime),
                      model=model, variant="20x4x20",
                      state=state, diags=diags,
-                     n_steps=n_steps, dt=dt, energy_diagnostic="none",
-                     notes=("warm bubble, fixers off; energy NOT gated: the "
-                            "reported value is the approximate "
-                            "compute_nh_energy form (T from the reference "
-                            "Exner, 1.6e-4), kept for the frozen deck; the "
-                            "EXACT form (exact=True) reads 2.6e-4 because "
-                            "this deck is unstable (sponge off: exact "
-                            "energy 6.8e-9 at step 10, 2.7e-4 at 20, 0.52 at "
-                            "30, NaN by 40; the same blow-up with the "
-                            "sponge on; the validation deck's finiteness "
-                            "tests are xfail): the default split "
-                            "(substep_horizontal_acoustic=False) is "
-                            "linearly unstable (open PR #3060); re-gate on "
-                            "the exact energy with "
-                            "substep_horizontal_acoustic=True after #3060 "
-                            "merges"))
+                     n_steps=n_steps, dt=dt, energy_diagnostic="exact",
+                     notes="warm bubble, fixers off, full acoustic split "
+                           "(the driver's); energy = the exact dry total")
 
 
-def probe_nh_plane_spectral(n_steps=20, dt=0.5):
+def probe_nh_plane_spectral(n_steps=20, dt=0.5, ic="rest"):
     """The spectral-state plane NH core (``SpectralPlaneCompressibleEuler
     Model``: the FD plane step between rfft2 transforms, plus the 2/3-rule
     dealias filter it adds by default) on the nh_plane warm-bubble deck,
@@ -2100,9 +2293,10 @@ def probe_nh_plane_spectral(n_steps=20, dt=0.5):
     from legoesm.grids.vertical import create_height_coordinate
 
     grid = create_plane_grid(nx=20, ny=4, nlev=20, dx=200.0, dy=200.0,
-                             dtype=jnp.float64)
+                             dtype=_run_dtypes[0])
     hc = create_height_coordinate(grid.nlev, H=4000.0)
     tm = make_flat_plane_terrain_metric(grid, hc)
+    hc, tm = to_run_precision((hc, tm))
     model = SpectralPlaneCompressibleEulerModel(
         grid, hc, tm, CompressibleEulerConfig(
             sponge_coeff=0.05, sponge_width=1000.0, hyperdiff_coeff=0.0,
@@ -2113,26 +2307,32 @@ def probe_nh_plane_spectral(n_steps=20, dt=0.5):
                  + ((hc.z_full[None, None, :] - 2000.0) / 1000.0) ** 2)
     th = jnp.broadcast_to(2.0 * jnp.cos(0.5 * jnp.pi * r) ** 2 * (r < 1.0),
                           (grid.ny, grid.nx, grid.nlev))
-    base = make_rest_state(grid, hc, dtype=jnp.float64)
-    phys = promote_fp64(base._replace(
+    base = make_rest_state(grid, hc, dtype=_run_dtypes[0])
+    base = _pe_ic(ic, lambda: base, lambda: _add_wind(base, grid))
+    phys = to_run_precision(base._replace(
         theta_prime=base.theta_prime.replace(data=th),
         rho_prime=base.rho_prime.replace(data=-hc.rho_ref * th / hc.theta_ref)))
-    state = promote_fp64(model.to_spectral(phys))
+    state = to_run_precision(model.to_spectral(phys))
+
+    area = jnp.asarray(grid.area_T, jnp.float64)
 
     def diags(st):
         ph = model.to_physical(st)
-        return compute_dry_mass_plane(ph, grid, hc, tm), jnp.float64(0.0)
+        e = _nh_energy(ph.u.data, ph.v.data, ph.w.data, ph.theta_prime.data,
+                       ph.rho_prime.data, hc, tm.jacobian, area, 1)
+        return compute_dry_mass_plane(ph, grid, hc, tm), e
 
     return integrate("nh_plane_spectral",
+                     momentum=lambda st: _plane_momentum(
+                         model.to_physical(st), grid, hc, tm),
                      evolving=lambda st: (st.u_hat, st.v_hat, st.w_hat,
                                           st.theta_prime_hat,
                                           st.rho_prime_hat),
                      model=model, variant="20x4x20",
                      state=state, diags=diags,
-                     n_steps=n_steps, dt=dt, energy_diagnostic="none",
-                     notes=("warm bubble through the spectral wrapper, "
-                            "fixers off; energy NOT gated (no plane energy "
-                            "diagnostic, as nh_plane)"))
+                     n_steps=n_steps, dt=dt, energy_diagnostic="exact",
+                     notes="the nh_plane deck through the spectral wrapper; "
+                           "energy = the exact dry total")
 
 
 # ---------------------------------------------------------------------------
@@ -2140,11 +2340,6 @@ def probe_nh_plane_spectral(n_steps=20, dt=0.5):
 # ---------------------------------------------------------------------------
 
 def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
-    with _fp64_policy():
-        return _probe_ocean_spectral(n_steps, dt, n_max)
-
-
-def _probe_ocean_spectral(n_steps, dt, n_max):
     from legoesm.core.field import Field
     from legoesm.grids.gaussian import (
         create_gaussian_grid,
@@ -2161,14 +2356,14 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
     from legoesm.ocean.state import SpectralOceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
-    grid = create_gaussian_grid(n_max)
+    grid = create_gaussian_grid(n_max, run_dtype=_run_dtypes[0])
     z = create_ocean_z_star(8, H_max=4000.0)
     # AQUAPLANET (land_lat_threshold=90): with a land mask the spectral
     # ocean is documented unsupported (Gibbs ringing at the coast, issue #99)
     # and loses 4.0e-5 volume / 2.0e-5 heat+salt in 20 steps (T21L8, land
     # poleward of 80 deg, measured 2026-12-01), above the gate's 1e-5
     # ceiling -- recorded as debt in docs/dycore_acceptance.md.
-    state = promote_fp64(rest_state_spectral_ocean(
+    state = to_run_precision(rest_state_spectral_ocean(
         grid, z, H_max=4000.0, land_lat_threshold=90.0))
     # the same SSH bump + salinity anomaly as the grid-point ocean probes,
     # analysed to spectral space (from rest the aquaplanet only moves at
@@ -2198,20 +2393,27 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
         model.config, z, grid_type="spectral",
         grid=SimpleNamespace(area=area), cell_velocity=winds)
 
-    def diags(s):
+    def view_of(s):
         # grid-space view of the spectral state for the shared _ocean_diags
         def as_field(x):
             return Field(data=x, name="x", dims=(), units="")
-        view = SimpleNamespace(
+        return SimpleNamespace(
             eta=as_field(sh_synthesis(g, s.eta_hat.data).real),
             T=as_field(sh_synthesis_3d(g, s.T_hat.data).real),
             S=as_field(sh_synthesis_3d(g, s.S_hat.data).real),
             H_bathy=as_field(sh_synthesis(g, s.H_bathy_hat.data).real),
             land_mask=s.land_mask_grid,
             vor_hat=s.vor_hat.data, div_hat=s.div_hat.data)
-        return _ocean_diags(view, z, area, energy)
 
-    return integrate("ocean_spectral", model=model,
+    def diags(s):
+        return _ocean_diags(view_of(s), z, area, energy)
+
+    def momentum(s):
+        view = view_of(s)
+        return _ocean_momentum(view, z, winds(view)[0], g.lat2d, area,
+                               g.radius)
+
+    return integrate("ocean_spectral", model=model, momentum=momentum,
                      evolving=lambda st: (st.eta_hat, st.vor_hat, st.div_hat,
                                           st.T_hat, st.S_hat),
                      variant=f"T{n_max}L8 aquaplanet", state=state,
@@ -2251,12 +2453,13 @@ PROBES: dict[str, Callable[[], ProbeResult]] = {
 }
 
 
-def run_probe(name: str) -> ProbeResult:
-    """Run one probe; an exception becomes an ``ERROR`` result (NaN drifts)."""
+def run_probe(name: str, precision: str = "fp64", **deck) -> ProbeResult:
+    """Run one probe; an exception becomes an ``ERROR`` result (NaN drifts).
+    ``deck`` goes to the probe function (e.g. ``ic="wave"``)."""
     t0 = time.time()
     try:
-        with _fp64_policy():
-            result = PROBES[name]()
+        with _run_policy(precision):
+            result = PROBES[name](**deck)
         if result.name != name:
             raise RuntimeError(f"probe {name!r} reported name {result.name!r}")
         return result
@@ -2267,4 +2470,5 @@ def run_probe(name: str) -> ProbeResult:
                            mass_rel_end=math.nan, energy_rel_end=math.nan,
                            n_steps=0, wall=time.time() - t0,
                            x64=bool(jax.config.jax_enable_x64),
-                           status="ERROR", notes=tb[:300])
+                           status="ERROR", notes=tb[:300],
+                           precision=precision)

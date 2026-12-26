@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 import jax
 
 from legoesm.timestepping.pytree_ops import pytree_axpy as _pytree_axpy
-from legoesm.timestepping.pytree_ops import pytree_linear_combination as _pytree_linear_combination
+from legoesm.timestepping.pytree_ops import pytree_increment as _pytree_increment
 from legoesm.timestepping.scan_loop import integrate_scan_generic
 
 State = TypeVar("State")
@@ -43,9 +43,10 @@ def ssp_rk34_step(
     f1 = tendency_fn(u1)
     u2 = _pytree_axpy(u1, f1, 0.5 * dt)
 
-    # Stage 3
+    # Stage 3: 2/3 * state + 1/3 * u2 in increment form (the weights sum to
+    # one exactly, so conserved integrals do not drift)
     f2 = tendency_fn(u2)
-    u3 = _pytree_linear_combination(state, u2, 2.0 / 3.0, 1.0 / 3.0)
+    u3 = _pytree_increment(state, u2, 1.0 / 3.0)
     u3 = _pytree_axpy(u3, f2, (1.0 / 6.0) * dt)
 
     # Stage 4

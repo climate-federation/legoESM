@@ -17,6 +17,7 @@ from scripts.matrix.conservation_probes import PROBES, ProbeResult, config_diges
 from tests.dycore_gate.checks import CEILING, check_budget_table, check_probe_result
 from tests.dycore_gate.registry import REGISTRY
 from tests.dycore_gate.test_budget_freeze import FROZEN_LEGACY, FROZEN_PENDING_TARGET
+from tests.dycore_gate.test_momentum_precision import MOMENTUM_LIMITS
 
 BUDGETS = json.loads(
     (Path(__file__).with_name("budgets.json")).read_text())["probes"]
@@ -35,6 +36,9 @@ def test_probe_within_budget(name):
     print(result)
     errs = check_probe_result(result, BUDGETS.get(name), REGISTRY,
                               FROZEN_LEGACY)
+    if not result.momentum_drift_max <= MOMENTUM_LIMITS[name]:
+        errs.append(f"{name}: momentum drift {result.momentum_drift_max:.3e} "
+                    f"m/s over the limit {MOMENTUM_LIMITS[name]:.3e}")
     assert not errs, "\n".join(errs)
 
 
@@ -350,7 +354,7 @@ def test_integrate_refuses_ambiguous_solver():
 
 def test_integrate_rejects_fp32_state():
     import jax.numpy as jnp
-    with pytest.raises(TypeError, match="non-fp64"):
+    with pytest.raises(TypeError, match="the run is float64"):
         _toy_run([1.0], state=jnp.ones(3, jnp.float32))
 
 
@@ -1682,7 +1686,7 @@ def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path)
 @pytest.mark.parametrize("level", [3, 4])
 def test_pinned_mesh_tracks_production_without_building_on_load(level, monkeypatch):
     from legoesm.grids import voronoi
-    with cp._fp64_policy():
+    with cp._run_policy():
         monkeypatch.setenv("LEGOESM_MESH_CACHE_DISABLE", "1")
         fresh = voronoi.create_voronoi_mesh(level)
         monkeypatch.setattr(voronoi, "create_voronoi_mesh", lambda *a, **k: pytest.fail("build on load"))

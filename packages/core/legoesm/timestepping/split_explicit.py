@@ -30,7 +30,7 @@ from typing import Callable, NamedTuple, TypeVar
 import jax
 
 from legoesm.timestepping.pytree_ops import pytree_axpy as _pytree_axpy
-from legoesm.timestepping.pytree_ops import pytree_linear_combination as _pytree_linear_combination
+from legoesm.timestepping.pytree_ops import pytree_increment as _pytree_increment
 
 State = TypeVar("State")
 
@@ -68,11 +68,6 @@ class SplitExplicitConfig(NamedTuple):
     """Configuration for split-explicit time integration."""
     n_substeps: int = 6
     outer_integrator: str = "ssp_rk3"  # "ssp_rk3" | "ssp_rk34"/"ssp34" | "ssp_rk54"/"ssp45" | "ws_rk3"
-    # fp32-storage-safe SSP-RK3: stage combinations in increment form
-    # x + b*(y - x) (tracers too, as rho*q under conservative transport), so
-    # small increments are not rounded away against the stored value. Equal
-    # in exact arithmetic.
-    rounding_safe_combinations: bool = False
     # The acoustic loop applies the slow tendency every substep (MPAS-A
     # ``atm_advance_acoustic_step``, WRF): ``acoustic_update_fn`` receives
     # the UNFORCED stage state and must add ``dt_substep * slow_tend`` in
@@ -265,10 +260,6 @@ def split_explicit_step(
         State after one time step.
     """
     integrator = config.outer_integrator.lower()
-    if config.rounding_safe_combinations and integrator not in ("ssp_rk3", "ssp3", "rk3"):
-        raise ValueError(
-            "rounding_safe_combinations is implemented for ssp_rk3 only; "
-            f"got outer_integrator={config.outer_integrator!r}.")
     if integrator in ("ssp_rk3", "ssp3", "rk3"):
         return _split_explicit_ssp_rk3(
             state, slow_tendency_fn, acoustic_update_fn, dt, config,
@@ -320,16 +311,14 @@ def _split_explicit_ssp_rk3(
     k1_stepped = _rk_stage_with_acoustics(
         k1, tend_1, dt, 1.0, acoustic_update_fn, config, k1, tracer_mass,
     )
-    k2 = _blend(state, k1_stepped, 0.75, 0.25, tracer_mass,
-               config.rounding_safe_combinations)
+    k2 = _blend(state, k1_stepped, 0.25, tracer_mass)
 
     # Stage 3: k3 = 1/3 * state + 2/3 * (k2 + dt * F(k2) + acoustic)
     tend_2 = slow_tendency_fn(k2)
     k2_stepped = _rk_stage_with_acoustics(
         k2, tend_2, dt, 1.0, acoustic_update_fn, config, k2, tracer_mass,
     )
-    return _blend(state, k2_stepped, 1.0 / 3.0, 2.0 / 3.0, tracer_mass,
-                  config.rounding_safe_combinations)
+    return _blend(state, k2_stepped, 2.0 / 3.0, tracer_mass)
 
 
 def _split_explicit_ws_rk3(
@@ -376,11 +365,6 @@ def _split_explicit_ws_rk3(
     return stage_in
 
 
-def _increment_combination(x, y, b):
-    """``x + b*(y - x)``: equals ``(1-b)*x + b*y``, rounding only the increment."""
-    return jax.tree.map(lambda xi, yi: xi + b * (yi - xi), x, y)
-
-
 def _split_explicit_ssp_rk54(
     state: State,
     slow_tendency_fn: Callable[[State], State],
@@ -390,9 +374,8 @@ def _split_explicit_ssp_rk54(
 ) -> State:
     """SSP-RK(5,4) outer integrator with acoustic substeps at each stage."""
     # Coefficients from Spiteri & Ruuth (2002), same as ssp_rk54_step.
-    a20, a21 = 0.444370493651235, 0.555629506348765
-    a30, a32 = 0.620101851488403, 0.379898148511597
-    a40, a43 = 0.178079954393132, 0.821920045606868
+    # Stage blends in increment form: the first weight of each row is implied.
+    a21, a32, a43 = 0.555629506348765, 0.379898148511597, 0.821920045606868
     a52, a53, a54 = 0.517231671970585, 0.096059710526147, 0.386708617503269
     b10 = 0.391752226571890
     b21 = 0.368410593050371
@@ -409,21 +392,21 @@ def _split_explicit_ssp_rk54(
 
     # Stage 2
     f1 = slow_tendency_fn(u1)
-    u2_base = _pytree_linear_combination(state, u1, a20, a21)
+    u2_base = _pytree_increment(state, u1, a21)
     u2 = _rk_stage_with_acoustics(
         u2_base, f1, dt, b21, acoustic_update_fn, config,
     )
 
     # Stage 3
     f2 = slow_tendency_fn(u2)
-    u3_base = _pytree_linear_combination(state, u2, a30, a32)
+    u3_base = _pytree_increment(state, u2, a32)
     u3 = _rk_stage_with_acoustics(
         u3_base, f2, dt, b32, acoustic_update_fn, config,
     )
 
     # Stage 4
     f3 = slow_tendency_fn(u3)
-    u4_base = _pytree_linear_combination(state, u3, a40, a43)
+    u4_base = _pytree_increment(state, u3, a43)
     u4 = _rk_stage_with_acoustics(
         u4_base, f3, dt, b43, acoustic_update_fn, config,
     )
@@ -431,8 +414,9 @@ def _split_explicit_ssp_rk54(
     # Stage 5
     f4 = slow_tendency_fn(u4)
     u5_base = jax.tree.map(
-        lambda s2, s3, s4: a52 * s2 + a53 * s3 + a54 * s4,
-        u2, u3, u4,
+        lambda s0, s2, s3, s4: s0 + (
+            a52 * (s2 - s0) + a53 * (s3 - s0) + a54 * (s4 - s0)),
+        state, u2, u3, u4,
     )
     f54 = jax.tree.map(lambda ff3, ff4: b53 * ff3 + b54 * ff4, f3, f4)
     return _rk_stage_with_acoustics(
@@ -463,7 +447,7 @@ def _split_explicit_ssp_rk34(
 
     # Stage 3: u3 = 2/3 u0 + 1/3 u2 + 1/6 dt F(u2)
     f2 = slow_tendency_fn(u2)
-    u3_base = _blend(state, u2, 2.0 / 3.0, 1.0 / 3.0, tracer_mass)
+    u3_base = _blend(state, u2, 1.0 / 3.0, tracer_mass)
     u3 = _rk_stage_with_acoustics(
         u3_base, f2, dt, 1.0 / 6.0, acoustic_update_fn, config,
         u2, tracer_mass,
@@ -476,33 +460,19 @@ def _split_explicit_ssp_rk34(
     )
 
 
-def _blend(x, y, a, b, tracer_mass, increment=False):
-    """``a*x + b*y``; with ``tracer_mass`` the tracers blend as ``rho*q``.
-
-    ``increment`` (``rounding_safe_combinations``, needs ``a + b == 1``):
-    ``x + b*(y - x)``, which rounds only the increment in low-precision
-    storage; equal to ``a*x + b*y`` in exact arithmetic.
-    """
-    if increment:
-        if abs(a + b - 1.0) > 1e-12:
-            raise ValueError(f"increment-form blend needs a + b == 1, got {a} + {b}")
-        out = _increment_combination(x, y, b)
-    else:
-        out = _pytree_linear_combination(x, y, a, b)
+def _blend(x, y, b, tracer_mass):
+    """``(1 - b)*x + b*y`` in increment form (``pytree_ops.pytree_increment``);
+    with ``tracer_mass`` the tracers blend as ``rho*q``."""
+    out = _pytree_increment(x, y, b)
     if tracer_mass is None:
         return out
     tm = tracer_mass
     if tm.mass is not None:
         mx, my = tm.mass(x), tm.mass(y)
-        mq = mx + b * (my - mx) if increment else a * mx + b * my
-        return tm.with_mass(out, mq)
-    if increment:
-        mx = tm.density(x)[..., None] * tm.tracers(x)
-        my = tm.density(y)[..., None] * tm.tracers(y)
-        mq = mx + b * (my - mx)
-    else:
-        mq = (a * tm.density(x)[..., None] * tm.tracers(x)
-              + b * tm.density(y)[..., None] * tm.tracers(y))
+        return tm.with_mass(out, mx + b * (my - mx))
+    mx = tm.density(x)[..., None] * tm.tracers(x)
+    my = tm.density(y)[..., None] * tm.tracers(y)
+    mq = mx + b * (my - mx)
     return tm.with_tracers(out, mq / tm.density(out)[..., None])
 
 

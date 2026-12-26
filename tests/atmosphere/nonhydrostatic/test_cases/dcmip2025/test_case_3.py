@@ -185,7 +185,8 @@ def dcmip25_tc3_init(
             tc3_balanced_perturbations,
         )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(
-            small_grid.lat.reshape(-1), height_coord, u_profile)
+            small_grid.lat.reshape(-1), height_coord, u_profile,
+            q_v_profile, "dry")
         theta_bal_p = theta_bal_p.reshape(shape_3d)
         rho_bal_p = rho_bal_p.reshape(shape_3d)
     else:

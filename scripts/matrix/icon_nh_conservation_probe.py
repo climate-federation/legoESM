@@ -49,8 +49,9 @@ def solver_id(obj) -> str:
 
 
 def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
-                dissipative_heating: bool = False):
-    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain.
+                dissipative_heating: bool = False, mountain: bool = True):
+    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain
+    (``mountain=False``: over the wave's own zonally symmetric surface).
     ``dissipative_heating`` (legoESM addition) is OFF for the gate probe:
     reference ICON (user decision 2026-12-01, second round: the closure is
     exact per operator but raised the measured total drift)."""
@@ -64,7 +65,8 @@ def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
 
     grid = build_icon_grid(probe_mesh(PROBE_LEVEL))
     topo = np.asarray(gaussian_mountain(np.asarray(grid.cell_lon), np.asarray(grid.cell_lat),
-                                        grid.radius))
+                                        grid.radius)
+                      if mountain else ic.jablonowski_williamson_topography(grid))
     vcfg = ICONVerticalConfig(num_levels=PROBE_NLEV, model_top_height=PROBE_TOP,
                               rayleigh_damping_height=0.75 * PROBE_TOP)
     mcfg = ICONMetricsConfig() if divdamp else ICONMetricsConfig(

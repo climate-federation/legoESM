@@ -1,11 +1,11 @@
 # Dycore acceptance gate
 
 No dycore is accepted unless it passes the atmosphere test matrix and its
-fp64 mass and energy conservation budgets. The gate has three tiers.
+mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
 
 | tier | what | where | when |
 |---|---|---|---|
-| 1 | registry exhaustiveness, fp64 conservation probes vs budgets, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
+| 1 | registry exhaustiveness, conservation probes vs budgets (fp64 and fp32), dycore swap through the driver, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
 | 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
 | 3 | protection | `.github/CODEOWNERS` | always |
 
@@ -32,19 +32,29 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - The tier-2 shim fails any case that steps them.
 - **Probes** (`scripts/matrix/conservation_probes.py`, CLI
   `scripts/matrix/check_conservation_all.py`).
-  - Each probe runs a short fp64 integration with every fixer off.
+  - Each probe runs a short integration with every fixer off, in fp64 and
+    in fp32 (`run_probe(name, "fp32")`, CLI `--precision fp32`). x64 stays
+    on in both: the budgets are summed in fp64.
   - It reports the solver class and variant it actually stepped. The harness
     calls that class's own `step`. A function core, such as the cube
     shallow-water lane, must hand the harness a `count_calls` counter on
     the registered function. Every step must call that function exactly
     once.
-  - It reports the MAX |relative drift| of mass and energy over all steps.
-  - Every returned state must be finite and fp64. A NaN latches.
+  - It reports the MAX |relative drift| of mass and energy over all steps,
+    and the MAX momentum drift as the equivalent uniform wind change [m/s]:
+    axial absolute angular momentum on the sphere, linear x and y momentum on
+    the plane. (A relative drift would be hidden by the planet's rotation.)
+  - Every returned state must be finite and in the run's precision: a core
+    that hands back fp64 fields in an fp32 run fails. A NaN latches.
+  - `test_momentum_precision.py` holds the momentum limits, the fp32 limits
+    and the limits of the decks with wind (`FLOW_DECKS`, CLI `--ic flow`).
   - The declared prognostic set is complete per core: for the ocean, eta,
     velocities, T and S, with a salinity anomaly in the initial condition;
     for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
   - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
-    round-off alone does not count.
+    round-off alone does not count. In fp32 one changed bit counts, and one
+    moving field is enough: a slow field (ocean salt) moves less than one
+    fp32 ulp per step.
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact
@@ -479,12 +489,9 @@ tier 1.
       production `ModelDriver.run()` (`test_icon_column_lane_moisture_in_buoyancy`:
       two Kessler steps; with the shared density temperature behind the
       lane's `tv_factor` forced dry, vn and w change).
-    - NH spectral, NH MPAS: `setup()` initializes a HYDROSTATIC state
-      container, which the NH class step cannot consume
-      (`jrho_prime_hat` / `rho_prime` missing); plane: `setup()` refuses
-      the plane grid. Pre-existing driver gaps (also on main), pinned in
-      `DRIVER_STATE_UNAVAILABLE`: if one starts working, the test fails
-      until the row is checked like the others.
+    - NH spectral, NH MPAS and plane: `setup()` refuses them too, because the
+      driver initializes a hydrostatic global state. If one starts working,
+      its test fails until the row is checked like the others.
   - Rows the driver refuses to run moist are listed with the refusal text
     (`DRIVER_MOIST_REFUSED`: FV3 duo NH, "Kessler is hydrostatic-only"); if
     the driver starts accepting one, the test fails until a route is added.
@@ -848,29 +855,23 @@ diagnostics; see "Known debt"):
   `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
   the dissipated kinetic energy is not returned as heat, so neither form
   closes exactly: legacy debt.
-- NH total energy (exact since 2026-12-23).  Spectral (T21L20) and MPAS
-  (ico4L20) DCMIP25 TC1: drift 3.71e-6 / 3.12e-6 (limits 4.7e-6 / 3.9e-6,
-  unchanged), the same to 4 digits as the old proxy because pi' = 0 at the
-  TC1 IC.  The drift is the top sponge (matrix TC1 settings): sponge and
-  del-4 off 4.7e-14 (spectral; proxy form 1.5e-12) / 1.3e-11 (MPAS,
-  sponge off alone 1.7e-11; 1.3e-15 before main #3040/#3053 changed the
-  core; the w-KE form moves E by < 2e-16 on this deck).  The MPAS probe steps main #3040's default-on
-  `energy_fixer` off (fixers off).  The probe
-  decks are frozen with the sponge on, so their energy gate is a sponge
-  tripwire, not an inviscid conservation claim (open: an adiabatic
-  companion `target` probe).
+- NH total energy (exact since 2026-12-23), spectral (T21L20) and MPAS
+  (ico4L20) DCMIP25 TC1: drift 6.3e-13 / 1.7e-11.  Until 2026-12-26 it was
+  3.71e-6 / 3.12e-6, and momentum 1.1e-1 / 8.3e-2 m/s, because the top sponge
+  relaxed the horizontal wind and theta' to zero.  The sponge now damps the
+  vertical wind only (`sponge_w_only=True`; as MPAS-A, WRF `damp_opt=3`, ICON
+  and SAM), in the plane core too.  The MPAS probe steps main #3040's
+  default-on `energy_fixer` off (fixers off).
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
-- The plane NH core loses 2.9e-6 of its mass over 10 s with the fixer off;
-  the driver runs it with the fixer on (the loss is the sponge: 1.9e-15
-  with it off).  Its energy is not gated.  The exact NH energy shows why:
-  the 20x4x20 warm-bubble deck is UNSTABLE (sponge off: 6.8e-9 at step 10,
-  2.7e-4 at 20, 0.52 at 30, NaN by 40; the same with the sponge on; the
-  validation deck's finiteness tests are xfail).  Root cause (open PR
-  #3060): the default split (`substep_horizontal_acoustic=False`) is
-  linearly unstable.  The probe keeps the approximate form so its frozen
-  deck is unchanged; re-gate it on the exact energy with
-  `substep_horizontal_acoustic=True` after #3060 merges.
+- The plane NH cores conserve mass to round-off and the exact energy to
+  2.5e-8 (10 s, warm bubble at rest), 2.8e-7 with wind.  Until 2026-12-26 the
+  defaults were the all-field sponge (mass 2.9e-6) and a split that steps the
+  horizontal acoustic terms at the long step, which is linearly unstable
+  (#3060); `substep_horizontal_acoustic=True` is now the default, as in every
+  plane driver.
+- Momentum: ICON-NH 5.4e-3 m/s in 5 h and SPEEDY 4.0e-3 m/s in 13 h with
+  wind.  @MOM@
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy (exact since 2026-12-23): E drift 1.97e-8 (lat-lon),
