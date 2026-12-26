@@ -27,6 +27,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.land import multilayer_land as ml
+from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     FALLBACK_MAX_FLUX_W_M2,
@@ -34,10 +35,11 @@ from legoesm.land.multilayer_land import (
     _hold_unsolved_columns,
 )
 from legoesm.land.richards import psi_dry_floor
+from legoesm.land.snow_bands import ElevationSnowBandConfig, band_elevation_anomalies
 from legoesm.land.soil_grid import SoilGridConfig
 from legoesm.land.soil_hydraulics import theta_from_psi
 from legoesm.land.state import MultiLayerLandState
-from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.land.surface_scheme.base import SurfaceFluxOutput
 import legoesm.land.surface_scheme.two_leaf_canopy as tl
 
@@ -280,6 +282,44 @@ def test_a_held_column_closes_its_step(forced_unsolved):
     assert float(r.freshwater_flux[1]) == 2e-4 and float(r.surface_mass_flux[1]) == 0.0
     Rn = (1.0 - r.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r.lw_up[1]
     assert abs(float(Rn - r.shflx[1] - r.lhflx[1])) < 1e-9
+
+
+@pytest.mark.parametrize("scheme", ["simple", "bands", "canopy", "canopy at night"])
+def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
+    """Step 1 is solved.  In step 2 snow falls on both columns and a NaN humidity
+    holds column 1.  It exports the albedo of step 1 again, which the radiation of
+    step 2 used: not one with the snow it returned, nor the canopy's constant night
+    value.  Its sensible heat is the radiation it got with that albedo, less the heat
+    that melts its snowfall."""
+    n, canopy, rate = 2, scheme.startswith("canopy"), 1e-3       # snowfall [kg/m2/s]
+    cfg = MultiLayerLandConfig(
+        soil_grid=SoilGridConfig(n_layers=4, total_depth=2.0), snow_albedo_feedback=True,
+        surface_scheme=TwoLeafCanopyConfig() if canopy else SimpleSEBConfig(),
+        elev_bands=(ElevationSnowBandConfig(band_elevation_anomalies(jnp.full(n, 200.0)))
+                    if scheme == "bands" else None))
+    st = ml.init_multilayer_land_state(n, cfg, T_init=263.0, theta_init=0.2)
+    if canopy:
+        st = st._replace(snow_depth=jnp.full(n, 5.0))
+
+    def step(s, f):
+        return ml.step_multilayer_land_with_diagnostics(
+            s, f, cfg, 1.0, 1800.0, lat=jnp.full(n, 1.1),
+            land_params=bare_canopy_params(n) if canopy else None)
+
+    f = _forcing2(sw=200.0, lw=200.0)._replace(
+        T_lowest=jnp.full(n, 263.0), q_lowest=jnp.full(n, 1e-3))
+    st1, r1, _c, so1 = step(st, f)
+    f = f._replace(precip_total=jnp.full(n, rate), precip_snow=jnp.full(n, rate),
+                   q_lowest=f.q_lowest.at[1].set(jnp.nan))
+    if scheme == "canopy at night":
+        f = f._replace(sw_down=jnp.zeros(n), cos_zenith=jnp.zeros(n))
+    _st2, r2, _c, so2 = step(st1, f)
+    assert not bool(so1.held.any()) and np.asarray(so2.held).tolist() == [False, True]
+    assert float(r2.albedo[0] - r1.albedo[0]) > 1e-2         # snowfall does brighten
+    np.testing.assert_allclose(r2.albedo[1], r1.albedo[1], rtol=0, atol=1e-15)
+    left = ((1.0 - r1.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r2.lw_up[1]
+            - r2.shflx[1] - r2.lhflx[1] - constants.L_f * rate)
+    assert abs(float(left)) < 1e-10, left
 
 
 def test_the_fallback_flux_carries_a_gradient(forced_unsolved):

@@ -1198,24 +1198,29 @@ def _step_multilayer_land_impl(
         # the band axis).  Inactive where cos_zenith is a constant placeholder.
         _cz = forcing.cos_zenith[:, None]
         _alb_fn = lambda a: snow_albedo(a, config.land_albedo, cos_zenith=_cz)
+
+        def _band_radiation(T_sfc, base, snow_b, age_b, ice_b):
+            if config.snow_albedo_feedback and lat is not None:
+                # Snow-free base = ``albedo_land`` (per-cell CLM map / lp.albedo_veg, or
+                # the config scalar carrying the trainable pft_alb) so the base flows to
+                # the gradient — NOT the latitude-band veg albedo, which would zero
+                # pft_alb.
+                alpha = band_albedo(
+                    snow_b, age_b, jnp.broadcast_to(base, T_sfc.shape),
+                    _cover_fn, _alb_fn, ice_bands=ice_b, cfg=bands)
+            else:
+                alpha = jnp.broadcast_to(
+                    jnp.reshape(base, (-1, 1)), (ncol, bands.band_dz.shape[-1]))
+            return band_net_radiation(
+                T_sfc, alpha, forcing.sw_down, forcing.lw_down, emissivity, bands)
+
         _T_sfc_band = T_surface[:, None] - bands.lapse_rate_K_m * bands.band_dz
         _band_surviving = ((snowfall_bands * dt > 1e-6)
                            & (_T_sfc_band < constants.T_freeze))
         _bands_eff = state.snow_bands + jnp.where(
             _band_surviving, snowfall_bands * dt, 0.0)
-        if config.snow_albedo_feedback and lat is not None:
-            # Snow-free base = ``albedo_land`` (per-cell CLM map / lp.albedo_veg, or the
-            # config scalar carrying the trainable pft_alb) so the base flows to the
-            # gradient — NOT the latitude-band veg albedo, which would zero pft_alb.
-            _base = jnp.broadcast_to(albedo_land, T_surface.shape)
-            alpha_bands = band_albedo(
-                _bands_eff, state.snow_age_bands, _base, _cover_fn, _alb_fn,
-                ice_bands=ice_bands_in, cfg=bands)
-        else:
-            alpha_bands = jnp.broadcast_to(
-                jnp.reshape(albedo_land, (-1, 1)), (ncol, bands.band_dz.shape[-1]))
-        band_rad = band_net_radiation(
-            T_surface, alpha_bands, forcing.sw_down, forcing.lw_down, emissivity, bands)
+        band_rad = _band_radiation(
+            T_surface, albedo_land, _bands_eff, state.snow_age_bands, ice_bands_in)
         # surface_out.G_soil = sw_net + lw_net - shflx - lhflx; swap the radiation.
         G_surface = band_rad.sw_net_agg + band_rad.lw_net_agg - shflx - lhflx
     else:
@@ -2055,60 +2060,53 @@ def _step_multilayer_land_impl(
         # Post-step banded albedo + up-welling LW for the atmosphere: the SAME
         # flux-weighted band radiation as the pre-step (gap 1), so the coupler sees a
         # consistent albedo (alpha_eff) and banded LW emission (not a cell-mean value).
-        if config.snow_albedo_feedback and lat is not None:
-            _base_new = jnp.broadcast_to(albedo_land_post, T_surface_new.shape)
-            _cz_new = forcing.cos_zenith[:, None]
-            alpha_bands_new = band_albedo(
-                snow_bands_new, snow_age_bands_new, _base_new,
-                lambda s: jnp.clip(
-                    snow_cover_fraction(s, config.land_albedo)
-                    * (1.0 if config.land_albedo.snow_cover_scale is None
-                       else jnp.asarray(config.land_albedo.snow_cover_scale)[:, None]),
-                    0.0, 1.0),
-                lambda a: snow_albedo(a, config.land_albedo, cos_zenith=_cz_new),
-                ice_bands=ice_bands_new, cfg=bands)
-        else:
-            alpha_bands_new = jnp.broadcast_to(
-                jnp.reshape(albedo_land_post, (-1, 1)), (ncol, bands.band_dz.shape[-1]))
-        band_rad_new = band_net_radiation(
-            T_surface_new, alpha_bands_new, forcing.sw_down, forcing.lw_down,
-            emissivity, bands)
+        band_rad_new = _band_radiation(
+            T_surface_new, albedo_land_post, snow_bands_new, snow_age_bands_new,
+            ice_bands_new)
         alpha_new = band_rad_new.alpha_eff
         lw_up_new = band_rad_new.lw_up_agg
+        alpha_start = _band_radiation(
+            T_surface, albedo_land, state.snow_bands, state.snow_age_bands,
+            ice_bands_in).alpha_eff
     else:
-        if _alpha_applied is not None:
-            # Same bands, same snow layering, POST-step snow and soil water:
-            # the export feeds the NEXT radiation call, whose canopy will
-            # absorb with the post-step state (codex).  Absorption this step
-            # used the pre-step bands (``_alpha_applied``); the two differ only
-            # by one step's snow and top-layer water change.
-            _lp_new = rewet_soil_bands(_lp_soil, richards_out.theta_new[:, 0])
-            _band_new = lambda a: compute_land_albedo(
-                lat, snow_new, snow_age_new, config.land_albedo,
-                base_albedo=jnp.broadcast_to(a, T_surface_new.shape))
-            _vis_new, _nir_new = _band_new, _band_new
-            if config.canopy_snow_masking:
-                _vis_new, _nir_new = (
-                    _canopy_masked_band(_band_new, _lp_new, LAI_override,
-                                        snow_new, config, ib, forcing,
-                                        snocan=W_canopy_snow_new
-                                        if _canopy_snow_on else None)
-                    for ib in (0, 1))
-            alpha_new = broadband_albedo(_vis_new(_lp_new.ALB_VIS),
-                                         _nir_new(_lp_new.ALB_NIR))
-        elif getattr(_lp_soil, "ALB_VIS_DRY", None) is not None:
-            # Two-leaf without snow layering: the soil bands at the post-step
-            # water, i.e. what the next step absorbs with (same hand-off as
-            # above, minus snow).
-            _lp_new = rewet_soil_bands(_lp_soil, richards_out.theta_new[:, 0])
-            alpha_new = broadband_albedo(_lp_new.ALB_VIS, _lp_new.ALB_NIR)
-        elif config.snow_albedo_feedback and lat is not None:
-            # Per-cell base albedo (CLM PFT / trainable), consistent with the SEB.
-            alpha_new = compute_land_albedo(
-                lat, snow_new, snow_age_new, config.land_albedo,
-                base_albedo=jnp.broadcast_to(albedo_land_post, T_surface_new.shape))
-        else:
-            alpha_new = surface_out.albedo
+        def _export_albedo(theta_top, base, snow_x, snow_age_x, snocan_x):
+            """Albedo exported for a state: what the next step absorbs with."""
+            if _alpha_applied is not None:
+                # Same bands, same snow layering, POST-step snow and soil water:
+                # the export feeds the NEXT radiation call, whose canopy will
+                # absorb with the post-step state (codex).  Absorption this step
+                # used the pre-step bands (``_alpha_applied``); the two differ only
+                # by one step's snow and top-layer water change.
+                lp_x = rewet_soil_bands(_lp_soil, theta_top)
+                band = lambda a: compute_land_albedo(
+                    lat, snow_x, snow_age_x, config.land_albedo,
+                    base_albedo=jnp.broadcast_to(a, T_surface_new.shape))
+                vis, nir = band, band
+                if config.canopy_snow_masking:
+                    vis, nir = (
+                        _canopy_masked_band(band, lp_x, LAI_override, snow_x,
+                                            config, ib, forcing,
+                                            snocan=snocan_x
+                                            if _canopy_snow_on else None)
+                        for ib in (0, 1))
+                return broadband_albedo(vis(lp_x.ALB_VIS), nir(lp_x.ALB_NIR))
+            if getattr(_lp_soil, "ALB_VIS_DRY", None) is not None:
+                # Two-leaf without snow layering: the soil bands at the state's
+                # water, i.e. what the next step absorbs with (same hand-off as
+                # above, minus snow).
+                lp_x = rewet_soil_bands(_lp_soil, theta_top)
+                return broadband_albedo(lp_x.ALB_VIS, lp_x.ALB_NIR)
+            if config.snow_albedo_feedback and lat is not None:
+                # Per-cell base albedo (CLM PFT / trainable), consistent with the SEB.
+                return compute_land_albedo(
+                    lat, snow_x, snow_age_x, config.land_albedo,
+                    base_albedo=jnp.broadcast_to(base, T_surface_new.shape))
+            return surface_out.albedo
+
+        alpha_new = _export_albedo(richards_out.theta_new[:, 0], albedo_land_post,
+                                   snow_new, snow_age_new, W_canopy_snow_new)
+        alpha_start = _export_albedo(theta[:, 0], albedo_land, state.snow_depth,
+                                     snow_age, state.W_canopy_snow)
         # lw_up recomputed with post-step surface T and surface scheme's
         # effective emissivity (canopy RT vs scalar land emissivity).
         _, _, lw_up_new = surface_radiation_fluxes(
@@ -2275,8 +2273,7 @@ def _step_multilayer_land_impl(
      _fb_mask, _n_fb, _fb_rej_mask, _n_fb_rej) = _hold_unsolved_columns(
         state, new_state, response, surface_out, forcing, config, ncol,
         carbon_old=carbon_state, carbon_new=carbon_state_new,
-        fallback_ok=_fallback_ok,
-        albedo=surface_out.albedo if bands is None else band_rad.alpha_eff)
+        fallback_ok=_fallback_ok, albedo=alpha_start)
     if _canopy_snow_on:
         # A held column's store and fluxes were reverted: so is its diagnostic.
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(
@@ -2357,11 +2354,12 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     A NON-FINITE column is REVERTED (held): its state (soil, snow, ponding,
     carbon, canopy cache) goes back to the start of the step.  Since it stores
     nothing, its tile response returns what it received: the absorbed sunlight
-    (``albedo``, the one the step absorbed with; default ``surface_out.albedo``)
     and the net longwave of the exported surface (previous skin temperature) as
     sensible heat, less the heat that melts its snowfall, and the precipitation
-    as surface runoff.  It evaporates nothing.  The exported surface reaches the
-    atmosphere with the next radiation solve, as for every other column.
+    as surface runoff.  It evaporates nothing.  ``albedo`` is that of the state it
+    keeps, which the radiation of this step used and which it exports again
+    (default ``surface_out.albedo``).  The exported surface reaches the atmosphere
+    with the next radiation solve, as for every other column.
 
     A FINITE UNSOLVED column, when ``fallback_ok`` (the caller closed its energy
     into sensible heat: two-leaf canopy, no elevation bands), is ACCEPTED, the
@@ -2517,8 +2515,8 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
                                  held_state.runoff_surface),
         runoff_subsurface=jnp.where(bad, 0.0, held_state.runoff_subsurface))
 
-    # Inert-surface response for a reverted column.  Albedo and emissivity are those
-    # the step computed with, as a solved column would export them.
+    # Inert-surface response for a reverted column.  The emissivity is that of the
+    # step, as a solved column exports it.
     T_prev = land_skin_temperature(state, config)
 
     def _of_step(x, fallback):
