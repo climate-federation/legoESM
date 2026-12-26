@@ -57,16 +57,20 @@ def test_weights():
 
 def test_value_of_a_mascon():
     x, land = np.zeros((2, 360, 720)), np.ones(MASCON.shape, bool)
-    x[:, MASCON == A] = 7
-    i, j = np.nonzero(MASCON == A)
-    x[:, i[:6], j[:6]], x[1] = -1, x[1] * 2
-    x[:, i[6:26], j[6:26]] = 50  # more than half of the mascon is sea
+    i, j = np.nonzero(MASCON == A)  # 36 pixels: 6 and 10 of land with two values, between them 20 of sea
     land[i[6:26], j[6:26]] = False
-    assert ws.pick(x, MASCON, land, [A, B], [True, True]).tolist() == [[7, 0], [14, 0]]
-    x[0, MASCON == A] = 5  # alike in the first solution, told apart by the second
-    assert ws.pick(x, MASCON, land, [A, B], [True, True]).tolist() == [[5, 0], [14, 0]]
-    x[1, i[26:31], j[26:31]] = 3  # a test year must not change which pixels are taken
-    assert ws.pick(x, MASCON, land, [A], [True, False])[1, 0] == x[1, i[0], j[0]]
+
+    def values(t, first, sea, rest):
+        x[t, i, j] = np.r_[[first] * 6, [sea] * 20, rest]
+        return ws.pick(x, MASCON, land, [A, B], [True, t == 1 and known])[:, 0].tolist()
+    known = True
+    values(0, -1, 50, [7] * 10)
+    assert values(1, -2, 50, [14] * 10) == [7, 14]
+    values(0, 5, 50, [5] * 10)                         # alike in the first solution, told apart by the second
+    assert values(1, -2, 50, [14] * 10) == [5, 14]
+    known = False                                      # the second is a test year: it must not decide
+    values(0, 5, 50, [5] * 10)
+    assert values(1, -2, 50, [14] * 10) == [5, -2]
 
 
 @pytest.fixture
