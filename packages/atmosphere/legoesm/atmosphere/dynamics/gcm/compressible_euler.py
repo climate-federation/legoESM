@@ -131,7 +131,10 @@ class CompressibleEulerConfig(NamedTuple):
     small_earth_factor: float = 1.0
     use_coriolis: bool = True       # Set False for f=0 tests (e.g. DCMIP TC3)
     semi_implicit_acoustic: bool = False  # Use tridiagonal solve for acoustic substeps
-    outer_integrator: str = "ssp_rk3"  # "ssp_rk3" | "ssp_rk34"/"ssp34" | "ssp_rk54"/"ssp45"
+    # "ws_rk3" (WRF, MPAS-A) | "ssp_rk3" | "ssp_rk34"/"ssp34". The Shu-Osher
+    # blends of the ssp ones are first order for the substepped sound waves and
+    # leak their energy (ten times ws_rk3's error on the warm-bubble deck).
+    outer_integrator: str = "ws_rk3"
     fix_mass: bool = False            # Apply NH mass conservation fixer
     anchor_mass_to_initial: bool = False  # Anchor to initial mass (prevents drift)
     acoustic_off_centering: float = 0.0   # Off-centering parameter beta for acoustic steps
@@ -690,6 +693,17 @@ def _moist_acoustic_thetas(theta_p_c, theta_total, theta_rho_fn):
     return theta_p_c + delta, theta_rho, theta_p_c + delta
 
 
+def interface_mean(a: jax.Array, dz: jax.Array) -> jax.Array:
+    """Thickness-weighted mean of a full-level ``a`` at the inner interfaces.
+
+    With density in ``a`` this is half the mass of the two layers over the
+    distance of their centres: the weight of ``w**2`` in the kinetic energy, so
+    a mass flux built on it does exactly the work the pressure force does.
+    Equal to the plain mean on a uniform grid.
+    """
+    return (a[..., :-1] * dz[:-1] + a[..., 1:] * dz[1:]) / (dz[:-1] + dz[1:])
+
+
 def acoustic_column_kernel(
     w_c: jax.Array,
     theta_p_c: jax.Array,
@@ -701,7 +715,9 @@ def acoustic_column_kernel(
     g: float,
     theta_vert_van_leer: bool = False,
     theta_rho_fn=None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+    flux_form: bool = False,
+    pi_damp: jax.Array | None = None,
+) -> tuple[jax.Array, ...]:
     """Single forward-backward acoustic substep (column-local algebra).
 
     This kernel encapsulates the vertical-only update of ``(w, theta',
@@ -738,6 +754,13 @@ def acoustic_column_kernel(
     (w_new, theta_p_new, rho_p_new)
         Updated arrays with the same shapes as the inputs. Rigid w
         boundaries preserved.
+        ``flux_form=True`` leaves theta to the caller and returns
+        ``(w_new, rho_w, rho_p_new, lost)``: ``rho_w`` is the upward mass flux
+        [kg/m^2/s] at the ``nlev+1`` interfaces the density update used, on
+        :func:`interface_mean` density. ``pi_damp`` (full levels) is then an
+        Exner perturbation that pushes w on top of the state's own; ``lost``
+        is the kinetic energy [J/m^3] that push takes at the inner interfaces
+        (``None`` without it).
     """
     c_p = constants.c_pd
     dz = height_coord.dz
@@ -754,9 +777,8 @@ def acoustic_column_kernel(
         theta_p_c, theta_total, theta_rho_fn)
     pi_p = compute_exner_perturbation(rho_p_c, theta_eos_p, height_coord)
 
-    dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / (
-        0.5 * (dz[:-1] + dz[1:])
-    )
+    dz_inner = 0.5 * (dz[:-1] + dz[1:])
+    dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
 
     theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
 
@@ -769,12 +791,19 @@ def acoustic_column_kernel(
         + buoyancy
     )
 
+    damp = 0.0
+    if pi_damp is not None:
+        damp = c_p * theta_half_inner * (
+            pi_damp[..., :-1] - pi_damp[..., 1:]) / dz_inner / J[..., None]
+        dw_dt_inner = dw_dt_inner - damp
+
     w_new = w_c.at[..., 1:-1].set(
         w_c[..., 1:-1] + dt_s * dw_dt_inner
     )
 
     # --- Backward: update rho' using continuity ---
-    rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
+    rho_half = (interface_mean(rho_total, dz) if flux_form
+                else 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]))
     pad_axes_w = ((0, 0),) * (w_new.ndim - 1)
     rho_w = jnp.pad(rho_half * w_new[..., 1:-1], (*pad_axes_w, (1, 1)))
 
@@ -784,6 +813,10 @@ def acoustic_column_kernel(
     rho_p_new = rho_p_c - dt_s * vert_div
     if beta != 0.0:
         rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
+    if flux_form:
+        lost = (None if pi_damp is None
+                else dt_s * rho_w[..., 1:-1] * damp * J[..., None])
+        return (w_new, rho_w, rho_p_new, lost)
 
     # --- Backward: update theta' using vertical w advection ---
     nlev = theta_total.shape[-1]
@@ -1029,6 +1062,56 @@ def precompute_si_tridiag_bands(
     return (a_tri, b_tri, c_tri)
 
 
+def flux_form_si_bands(
+    theta: jax.Array,
+    rho: jax.Array,
+    height_coord: HeightCoordinate,
+    J: jax.Array,
+    dt_s: float,
+    g: float,
+    implicit_buoyancy: bool = False,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Tridiagonal bands for ``semi_implicit_acoustic_column_kernel(...,
+    flux_form=True)``: what the new w does, through its own mass and theta
+    flux, to the pressure force (and buoyancy) on it, linear about the total
+    ``theta`` and ``rho`` ``(..., nlev)`` of the RK stage (WRF
+    ``calc_coef_w``).
+
+    :func:`precompute_si_tridiag_bands` drops the density of the flux and is
+    linear about the reference state. The difference is a force on w that no
+    pressure change backs, a drag that grows with the substep.
+    """
+    dz, dz_half = height_coord.dz, height_coord.dz_half
+    J = J[..., None]
+    rho_half = interface_mean(rho, dz)
+    theta_half = 0.5 * (theta[..., :-1] + theta[..., 1:])
+    exner = (constants.R_d * rho * theta / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+    # dpi = -dt/(J dz) dpi_drt (flux_above - flux_below), flux = rho theta w
+    dpi_drt = constants.R_d / constants.c_vd * exner / (rho * theta)
+    flux = rho_half * theta_half
+    push = dt_s ** 2 * constants.c_pd * theta_half / (dz_half * J ** 2)
+    upper = push * dpi_drt[..., :-1] / dz[:-1]        # through the layer above
+    lower = push * dpi_drt[..., 1:] / dz[1:]          # through the layer below
+    above, diag, below = -upper, (upper + lower) * flux, -lower
+    if implicit_buoyancy:
+        theta_0 = height_coord.theta_ref
+        lift = dt_s ** 2 * g / (theta_0[:-1] + theta_0[1:]) / J
+        b_upper = lift / (rho[..., :-1] * dz[:-1])
+        b_lower = lift / (rho[..., 1:] * dz[1:])
+        # _vertical_flux_transport of theta: half the jump per interface
+        jump = 0.5 * rho_half * (theta[..., :-1] - theta[..., 1:])
+        diag = diag + (b_upper + b_lower) * jump
+    pad = ((0, 0),) * (theta.ndim - 1)
+    a_tri = above[..., 1:] * flux[..., :-1]
+    c_tri = below[..., :-1] * flux[..., 1:]
+    if implicit_buoyancy:
+        a_tri = a_tri + b_upper[..., 1:] * jump[..., :-1]
+        c_tri = c_tri + b_lower[..., :-1] * jump[..., 1:]
+    return (jnp.pad(a_tri, (*pad, (1, 0))), 1.0 + diag,
+            jnp.pad(c_tri, (*pad, (0, 1))))
+
+
 def semi_implicit_acoustic_column_kernel(
     w_c: jax.Array,
     theta_p_c: jax.Array,
@@ -1043,7 +1126,8 @@ def semi_implicit_acoustic_column_kernel(
     si_w_vertical_filter_nu: float = 0.0,
     theta_vert_van_leer: bool = False,
     theta_rho_fn=None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+    flux_form: bool = False,
+) -> tuple[jax.Array, ...]:
     """Single semi-implicit acoustic substep (column-local algebra).
 
     Layout-agnostic counterpart of :func:`acoustic_column_kernel`.
@@ -1073,6 +1157,10 @@ def semi_implicit_acoustic_column_kernel(
     to the mean-state stratification ``dtheta_ref/dz`` and closes the
     w<->theta gravity-wave feedback that otherwise grows at coarse
     vertical resolution.
+
+    ``flux_form=True`` returns ``(w_new, rho_w, rho_p_new, lost)`` as in
+    :func:`acoustic_column_kernel`; ``lost`` is the kinetic energy [J/m^3] the
+    w filter removed at the inner interfaces (``None`` without the filter).
     """
     c_p = constants.c_pd
     R_d = constants.R_d
@@ -1184,13 +1272,18 @@ def semi_implicit_acoustic_column_kernel(
     # uses below and that is carried to the next substep — w_new is the
     # single source of truth after the SI filter. At nu=0 this is
     # bit-identical: w_new[..., 1:-1] == w_inner_new (pad-then-slice).
-    rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
+    rho_half = (interface_mean(rho_total, dz) if flux_form
+                else 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]))
     rho_w = jnp.pad(rho_half * w_new[..., 1:-1], (*pad_axes_w, (1, 1)))
     vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
     vert_div = vert_div / J[..., None]
     rho_p_new = rho_p_c - dt_s * vert_div
     if beta != 0.0:
         rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
+    if flux_form:
+        lost = (0.5 * rho_half * (w_interior**2 - w_filt**2)
+                if si_w_vertical_filter_nu > 0.0 else None)
+        return (w_new, rho_w, rho_p_new, lost)
 
     # --- Backward: update theta' using w-advection of theta_total ---
     if theta_vert_van_leer and nlev > 2:

@@ -140,14 +140,12 @@ def test_consumers_bind_the_shared_symbols():
     from legoesm.atmosphere.dynamics.gcm import (
         compressible_euler_mpas, primitive_eq_mpas, spectral_nh, spectral_pe)
     from legoesm.atmosphere.dynamics.les import (
-        compressible_euler_plane, compressible_euler_plane_halo, les_vertical_mapping)
+        compressible_euler_plane, les_vertical_mapping)
     for mod in (spectral_nh, compressible_euler_mpas, compressible_euler_plane,
                 les_vertical_mapping):
         assert mod.sponge_profile is sponge.sponge_profile, mod.__name__
     for mod in (spectral_nh, compressible_euler_mpas, compressible_euler_plane):
         assert mod.w_sponge_step is sponge.w_sponge_step, mod.__name__
-    assert (compressible_euler_plane_halo.plane_all_field_sponge
-            is compressible_euler_plane.plane_all_field_sponge)
     assert spectral_pe.sigma_sponge_taper is sponge.sigma_sponge_taper
     assert primitive_eq_mpas.del2_sponge_multiplier is sponge.del2_sponge_multiplier
     from legoesm.atmosphere import dynamics

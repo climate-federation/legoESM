@@ -45,8 +45,10 @@ from legoesm.atmosphere.dynamics.les import plane_operators as _plane_ops
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
     acoustic_column_kernel,
+    compute_exner_perturbation,
+    flux_form_si_bands,
+    interface_mean,
     semi_implicit_acoustic_column_kernel,
-    precompute_si_tridiag_bands,
 )
 from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
@@ -380,8 +382,9 @@ def _acoustic_fp64(acoustic_update_fn):
     """Mixed precision: acoustic substeps on fp64 copies of the state and slow
     tendency, result stored back in the state's dtypes. fp32 acoustics miss the
     1 h RCEMIP1 acceptance (w 4.6e-3, rho' 1.7e-4 vs fp64); fp64 passes."""
-    def wrapped(state, slow_tend, *rest):
-        out = acoustic_update_fn(_to_fp64(state), _to_fp64(slow_tend), *rest)
+    def wrapped(state, slow_tend, *rest, **kw):
+        out = acoustic_update_fn(
+            _to_fp64(state), _to_fp64(slow_tend), *rest, **_to_fp64(kw))
         if isinstance(out, PlaneNonHydrostaticState):
             return _cast_like(out, state)
         # (state, (Fx, Fy)): the time-integrated mass fluxes stay fp64, they
@@ -777,8 +780,106 @@ _weno5_advection_x = functools.partial(_weno5_advection, axis=1)
 _weno5_advection_y = functools.partial(_weno5_advection, axis=0)
 
 
+# --------------------------------------------------------------------- #
+# Transport on continuity's own mass flux                               #
+# --------------------------------------------------------------------- #
+
+
+def _face_value(f, flux, axis, scheme):
+    """Value on the faces between points ``i-1`` and ``i`` along ``axis``
+    (periodic), upwinded by the sign of the transporting ``flux``."""
+    f_im1 = jnp.roll(f, 1, axis=axis)
+    if scheme == "centered":
+        return 0.5 * (f_im1 + f)
+    if scheme == "upwind1":
+        return jnp.where(flux >= 0.0, f_im1, f)
+    if scheme == "van_leer":
+        from legoesm.core.flux_limiters import van_leer_face_values
+        phi_pos, phi_neg = van_leer_face_values(
+            jnp.roll(f, 2, axis=axis), f_im1, f, jnp.roll(f, -1, axis=axis))
+    elif scheme == "weno5":
+        from legoesm.core.weno import weno5_z
+        phi_pos, phi_neg = weno5_z(
+            [jnp.roll(f, k, axis=axis) for k in (3, 2, 1, 0, -1, -2)])
+    else:
+        raise ValueError(
+            f"Unknown horizontal advection scheme: {scheme!r}. Expected one of "
+            f"{sorted(HORIZONTAL_ADVECTION_HALO_REQUIREMENT)}.")
+    return jnp.where(flux >= 0.0, phi_pos, phi_neg)
+
+
+def _flux_transport(f, flux_x, flux_y, grid, scheme):
+    """Horizontal transport of ``f`` by mass fluxes on the faces of its own
+    control volumes (index ``i``: between points ``i-1`` and ``i``).
+
+    Returns ``(gain, lost_x, lost_y)``. ``gain`` is
+    ``-(div(F f_face) - f div F)``: with a mass ``m`` that obeys
+    ``dm/dt = -div F``, ``df/dt = gain/m`` conserves ``sum(m f)`` for any face
+    value. ``lost_*`` is the kinetic energy each face takes out of
+    ``sum(m f**2/2)`` [per volume and second]: zero for centred faces,
+    positive for upwind ones. It has to come back as heat.
+    """
+    gain, lost = 0.0, []
+    for axis, flux, d in ((1, flux_x, grid.dx), (0, flux_y, grid.dy)):
+        low = jnp.roll(f, 1, axis=axis)
+        face = _face_value(f, flux, axis, scheme)
+        # what cell i gains and what cell i-1 loses through their common face
+        gain = gain + (flux * (face - f)
+                       - jnp.roll(flux * (face - low), -1, axis=axis)) / d
+        lost.append(flux * (low - f) * (face - 0.5 * (low + f)) / d)
+    return gain, *lost
+
+
+def _theta_faces(theta_p, rho, wind, axis, scheme):
+    """``(theta_c, dev)`` on the faces between points ``i-1`` and ``i``, both
+    as theta'.
+
+    ``theta_c`` is the mean of ``rho theta`` over the mean of ``rho``. The
+    pressure force ``-c_p theta_c grad(pi')`` times that mean density is then
+    ``-grad(p)`` (``dp = c_p rho theta dpi``; the mean is off the exact chord by
+    ``(dpi/pi)**2 / 3``, 1e-7 for a strong bubble), so it moves no net
+    momentum, and as the theta of the mass flux it takes from the internal
+    energy exactly the work of that force. ``dev`` is what the advection scheme
+    adds to a centred value: mixing, to be moved as heat.
+    """
+    def mean(a):
+        return 0.5 * (jnp.roll(a, 1, axis=axis) + a)
+    centred = mean(theta_p)
+    return (mean(rho * theta_p) / mean(rho),
+            jnp.zeros_like(theta_p) if scheme == "centered"
+            else _face_value(theta_p, wind, axis, scheme) - centred)
+
+
+def _enthalpy_flux_gain(dev_x, dev_y, exner, grid):
+    """``rho dtheta/dt`` in cells from ``dev`` = mass flux times theta
+    deviation on the faces, moved as enthalpy ``c_p pi dev``: no wind has paid
+    for the work a theta flux does against the pressure difference."""
+    return -divergence_vlast(
+        dev_x * interp_cell_to_xface_vlast(exner, grid),
+        dev_y * interp_cell_to_yface_vlast(exner, grid), grid) / exner
+
+
+def _vertical_flux_transport(f, flux_up, dz):
+    """The same for the vertical with centred values: ``f`` at ``n`` levels
+    (index 0 = top), upward mass flux at the ``n - 1`` levels between them,
+    layer thickness ``dz``. Loses no kinetic energy."""
+    half = 0.5 * flux_up * (f[..., 1:] - f[..., :-1])
+    pad = ((0, 0),) * (f.ndim - 1)
+    return (jnp.pad(half, (*pad, (1, 0))) + jnp.pad(half, (*pad, (0, 1)))) / dz
+
+
+def _interface_to_full(a, height_coord):
+    """Amount per volume at the inner interfaces -> full levels, half to each
+    neighbour: ``sum(a dz_half)`` is kept."""
+    half = 0.5 * a * height_coord.dz_half
+    pad = ((0, 0),) * (a.ndim - 1)
+    return (jnp.pad(half, (*pad, (1, 0)))
+            + jnp.pad(half, (*pad, (0, 1)))) / height_coord.dz
+
+
 def _variable_K_diffusion_vlast(
     field_yxz: jax.Array, K_yxz: jax.Array, grid: PlaneGrid,
+    return_dissipation: bool = False,
 ) -> jax.Array:
     """Conservative variable-coefficient diffusion ``∇·(K ∇field)``.
 
@@ -804,6 +905,10 @@ def _variable_K_diffusion_vlast(
         Diffusion coefficient. **Must match ``field_yxz.shape``** —
         the caller is responsible for interpolating K to the right
         vertical layout (e.g. half-level K for half-level w).
+    return_dissipation : bool
+        Also return the rate at which this takes ``field**2 / 2`` away, half
+        of every face's ``K (df/dx)**2`` to each side: its sum is exactly
+        ``-sum(field * tendency)``.
     """
     if K_yxz.shape != field_yxz.shape:
         raise ValueError(
@@ -822,13 +927,21 @@ def _variable_K_diffusion_vlast(
     flux_yp = K_yface_plus * (jnp.roll(field_yxz, -1, axis=0) - field_yxz)
     flux_ym = K_yface_minus * (field_yxz - jnp.roll(field_yxz, 1, axis=0))
 
-    return (flux_xp - flux_xm) / (grid.dx ** 2) + (
+    tend = (flux_xp - flux_xm) / (grid.dx ** 2) + (
         flux_yp - flux_ym
     ) / (grid.dy ** 2)
+    if not return_dissipation:
+        return tend
+    lost_x = flux_xm * (field_yxz - jnp.roll(field_yxz, 1, axis=1))
+    lost_y = flux_ym * (field_yxz - jnp.roll(field_yxz, 1, axis=0))
+    return tend, 0.5 * (
+        (lost_x + jnp.roll(lost_x, -1, axis=1)) / grid.dx ** 2
+        + (lost_y + jnp.roll(lost_y, -1, axis=0)) / grid.dy ** 2)
 
 
 def vertical_K_diffusion_full(
     field_yxz: jax.Array, K_yxz: jax.Array, height_coord: HeightCoordinate,
+    return_dissipation: bool = False,
 ) -> jax.Array:
     """Conservative vertical SGS flux ``∂_z(K ∂_z field)`` for FULL-level fields.
 
@@ -864,6 +977,10 @@ def vertical_K_diffusion_full(
     tracer stack ``(ny, nx, nlev, n_tracers)``), all diffused with the same K.
     Calling once on the stack replaces a ``vmap`` over the trailing axis, which
     XLA compiled into a slow, materialised padded copy.
+
+    ``return_dissipation=True`` also returns the rate at which this takes
+    ``field**2 / 2`` away (same mass measure, half of every interface's
+    ``K (df/dz)**2`` to each side); fields without trailing axes only.
     """
     n_extra = field_yxz.ndim - K_yxz.ndim
     if n_extra < 0 or field_yxz.shape[:K_yxz.ndim] != K_yxz.shape:
@@ -898,11 +1015,16 @@ def vertical_K_diffusion_full(
         lev(flux, slice(1, None)) - lev(flux, slice(None, -1)),
         -lev(flux, slice(-1, None)),
     ], axis=vert)                                               # nlev levels
-    return div / (rho_full * dz_full)
+    tend = div / (rho_full * dz_full)
+    if not return_dissipation:
+        return tend
+    lost = flux * (field_yxz[..., 1:] - field_yxz[..., :-1]) / dz_half
+    return tend, _interface_to_full(lost, height_coord) / rho_full
 
 
 def vertical_K_diffusion_w(
     w_yxz: jax.Array, K_full: jax.Array, height_coord: HeightCoordinate,
+    return_dissipation: bool = False,
 ) -> jax.Array:
     """Vertical SGS flux ``∂_z(K ∂_z w)`` for the HALF-level ``w`` (SGS-VERT #81).
 
@@ -920,7 +1042,8 @@ def vertical_K_diffusion_w(
     The rigid top/bottom boundaries (``w=0`` there) are preserved by padding the
     interior-interface tendency with zeros — the boundary w is held by the BC,
     not diffused. Dissipative for the resolved KE in the mass measure
-    (``Σ w·tend·ρ_w·dz_half ≤ 0``).
+    (``Σ w·tend·ρ_w·dz_half ≤ 0``); ``return_dissipation=True`` also returns
+    that loss per reference mass at the cell centres, ``K (dw/dz)**2``.
     """
     dz_full = height_coord.dz                       # (nlev,) cell thickness
     dz_half = height_coord.dz_half                  # (nlev-1,) full→full dist
@@ -934,7 +1057,10 @@ def vertical_K_diffusion_w(
     tend_interior = (
         flux_full[..., 1:] - flux_full[..., :-1]) / (rho_iface * dz_half)
     pad_axes = ((0, 0),) * (tend_interior.ndim - 1)
-    return jnp.pad(tend_interior, (*pad_axes, (1, 1)))         # (..., nlev+1)
+    tend = jnp.pad(tend_interior, (*pad_axes, (1, 1)))         # (..., nlev+1)
+    if not return_dissipation:
+        return tend
+    return tend, K_full * ((w_yxz[..., 1:] - w_yxz[..., :-1]) / dz_full) ** 2
 
 
 def safe_sqrt_strain(strain_mag_sq: jax.Array) -> jax.Array:
@@ -1971,11 +2097,32 @@ def plane_compressible_euler_slow_tendencies(
     terrain_metric: TerrainMetric,
     config: CompressibleEulerConfig,
     conservative_tracers: bool = False,
+    horizontal_mean=None,
 ) -> PlaneNonHydrostaticTendencies:
     """Slow (advective + PG + Coriolis) tendencies for the plane NH dycore.
 
+    Conservation
+    ------------
+    ``u``, ``v`` and ``w`` ride continuity's own mass flux, averaged to their
+    control volumes (:func:`_flux_transport`): with ``m`` the mass of a
+    control volume, ``m df/dt = -(div(F f_face) - f div F)`` conserves
+    momentum for any face value and kinetic energy for centred ones.  What an
+    upwind face, an eddy viscosity or a hyperdiffusion takes out of the
+    kinetic energy is known face by face and returns as heat
+    ``c_p pi rho dtheta`` in the cells next to it.  Eddy viscosities and
+    hyperdiffusion are scaled by ``rho_ref / rho``, so that they conserve the
+    momentum the state has; those of ``theta'`` move enthalpy
+    (``c_p pi rho dtheta``), not theta, because a theta flux through a
+    pressure difference does work that no wind has paid for.  The Coriolis
+    force is the same product ``rho f u v`` in both wind equations.  The
+    exceptions are external by design: ``sponge_w_only=False`` pulls every
+    field to the reference state, and a geostrophic wind drives the flow.
+
+    With ``substep_horizontal_acoustic`` (default) theta is moved in the
+    acoustic loop, on the mass flux of every substep.
+
     ``conservative_tracers=True`` (the model step, #2641): tracer advection
-    is left to :func:`plane_conservative_tracer_stage`, and the SGS tracer
+    is left to :func:`plane_conservative_stage`, and the SGS tracer
     tendency is returned as ``rho_ref*tend/rho`` so that multiplying by the
     stage density gives the SGS operator's own conserved mass flux.
 
@@ -2009,6 +2156,9 @@ def plane_compressible_euler_slow_tendencies(
     terrain_metric : TerrainMetric
         Jacobian (always ``1`` on a flat plane).
     config : CompressibleEulerConfig
+    horizontal_mean : callable, optional
+        ``(ny, nx, nlev) -> (1, 1, nlev)`` domain mean of the moist buoyancy
+        (default: the mean of the arrays; a rank passes the global one).
 
     Returns
     -------
@@ -2030,185 +2180,140 @@ def plane_compressible_euler_slow_tendencies(
     )
 
     # 1. Exner perturbation (column-local; reused from shared module).
-    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-        compute_exner_perturbation,
-    )
     pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
+    exner = height_coord.exner_ref + pi_p
+    dz = height_coord.dz
 
-    # 2. C-grid pressure gradient. ``grad_x_vlast(pi_p)`` returns
-    #    the x-face gradient ``(pi[j,i] - pi[j,i-1])/dx`` — exactly
-    #    where ``u`` lives. ``theta_total`` is at cell centres;
-    #    interpolate to the x-face so the PG operand co-locates with
-    #    its target tendency.
-    # When substep_horizontal_acoustic is set, the horizontal PG moves
-    # into the acoustic substep loop (full Skamarock-Klemp split). Skip
-    # it here so it is not double-counted (and not integrated at the
-    # unstable outer-dt CFL).
-    substep_horiz = getattr(config, "substep_horizontal_acoustic", False)
-    if substep_horiz:
-        du_pg = jnp.zeros_like(u)
-        dv_pg = jnp.zeros_like(v)
-    else:
-        grad_pi_x_xface = grad_x_vlast(pi_p, grid)
-        grad_pi_y_yface = grad_y_vlast(pi_p, grid)
-        theta_xface = interp_cell_to_xface_vlast(theta_total, grid)
-        theta_yface = interp_cell_to_yface_vlast(theta_total, grid)
-        du_pg = -c_p * theta_xface * grad_pi_x_xface
-        dv_pg = -c_p * theta_yface * grad_pi_y_yface
+    scheme = getattr(config, "horizontal_advection_scheme", "upwind1")
+    # ADV-SPLIT (#86): the winds may use their own scheme (e.g. "centered" =
+    # SAM's non-diffusive advect2_mom) while scalars keep the monotone
+    # van_leer. None ⇒ the scalar scheme.
+    mscheme = getattr(
+        config, "horizontal_momentum_advection_scheme", None) or scheme
+    horizontal_advection_halo_width(config)      # raises on an unknown scheme
 
-    # 3. Coriolis (optional). f at cell centre; interpolate to the
-    #    target face so f·u_cross acts at the proper Arakawa-C
-    #    location. f varies in y → on the beta-plane the y-face has
-    #    a different f than the cell centre (Codex review
-    #    2026-05-24); f_xface is identical to f_centre because
-    #    x-face shares yc with the cell, but we still interpolate
-    #    for symmetry + so the f-plane / beta-plane branch is
-    #    handled uniformly.
+    # 2. Mass fluxes on the C-grid faces; ``rho_xface`` is also the mass of
+    #    the u control volume (half of each neighbour cell).
+    rho_xface = interp_cell_to_xface_vlast(rho_total, grid)
+    rho_yface = interp_cell_to_yface_vlast(rho_total, grid)
+    flux_x = rho_xface * u
+    flux_y = rho_yface * v
+
+    # 3. Pressure gradient, continuity and theta transport. With
+    #    substep_horizontal_acoustic all three are in the acoustic substep
+    #    (full Skamarock-Klemp split): nothing here, or they would count
+    #    twice and run at the unstable outer-dt CFL.
+    du_dt = dv_dt = 0.0
+    dtheta_p_dt = jnp.zeros_like(theta_p)
+    drho_p_dt = jnp.zeros_like(rho_p)
+    if not getattr(config, "substep_horizontal_acoustic", False):
+        # One theta per face for the force and the flux: the work the
+        # pressure does on the wind is what the internal energy loses.
+        theta_x, dev_x = _theta_faces(theta_p, rho_total, u, 1, scheme)
+        theta_y, dev_y = _theta_faces(theta_p, rho_total, v, 0, scheme)
+        du_dt = -c_p * (theta_0 + theta_x) * grad_x_vlast(pi_p, grid)
+        dv_dt = -c_p * (theta_0 + theta_y) * grad_y_vlast(pi_p, grid)
+        div = divergence_vlast(flux_x, flux_y, grid)
+        drho_p_dt = -div
+        dtheta_p_dt = (
+            theta_p * div
+            - divergence_vlast(flux_x * theta_x, flux_y * theta_y, grid)
+            + _enthalpy_flux_gain(flux_x * dev_x, flux_y * dev_y, exner, grid)
+        ) / rho_total
+
+    # Kinetic energy taken out of the resolved flow [W/m^3] at cell centres;
+    # step 12 returns it as heat.
+    heat = jnp.zeros_like(theta_p)
+
+    # 4. rho' hyperdiffusion as a mass flux, F = K grad(lap rho'), whose
+    #    divergence is the usual -K lap(lap rho'). The winds and theta ride it
+    #    like any other mass flux, and the work it does through the pressure
+    #    difference comes out of the heat.
+    if config.hyperdiff_rho_coeff > 0.0:
+        lap_rho = laplacian_vlast(rho_p, grid)
+        diff_x = config.hyperdiff_rho_coeff * grad_x_vlast(lap_rho, grid)
+        diff_y = config.hyperdiff_rho_coeff * grad_y_vlast(lap_rho, grid)
+        drho_p_dt = drho_p_dt - divergence_vlast(diff_x, diff_y, grid)
+        dtheta_p_dt = dtheta_p_dt + _flux_transport(
+            theta_p, diff_x, diff_y, grid, "centered")[0] / rho_total
+        heat = heat - c_p * (
+            interp_xface_to_cell_vlast(
+                diff_x * interp_cell_to_xface_vlast(theta_total, grid)
+                * grad_x_vlast(pi_p, grid), grid)
+            + interp_yface_to_cell_vlast(
+                diff_y * interp_cell_to_yface_vlast(theta_total, grid)
+                * grad_y_vlast(pi_p, grid), grid))
+        flux_x, flux_y = flux_x + diff_x, flux_y + diff_y
+
+    # 5. Coriolis (optional): both winds feel the same rho f u v of a cell, so
+    #    the force does no work. SAM coriolis.f90: f acts on the DEPARTURE
+    #    from the geostrophic reference wind (ug0(k), vg0(k)) — otherwise the
+    #    large-scale balanced mean wind is spuriously spun up by an inertial
+    #    oscillation. ug0/vg0 are (nlev,) base-state profiles on
+    #    height_coord; None ⇒ zero (RCE / no-mean-wind).
+    u_center = interp_xface_to_cell_vlast(u, grid)
+    v_center = interp_yface_to_cell_vlast(v, grid)
     if config.use_coriolis:
-        f_3d = grid.f_y[:, :, None]
-        f_xface = interp_cell_to_xface_vlast(f_3d, grid)
-        f_yface = interp_cell_to_yface_vlast(f_3d, grid)
-        v_xface = interp_yface_to_xface_vlast(v, grid)
-        u_yface = interp_xface_to_yface_vlast(u, grid)
-        # SAM coriolis.f90: f acts on the DEPARTURE from the geostrophic
-        # reference wind (ug0(k), vg0(k)), not the full wind — otherwise the
-        # large-scale balanced mean wind is spuriously spun up by an inertial
-        # oscillation. ug0/vg0 are (nlev,) base-state profiles on height_coord;
-        # None ⇒ zero (RCE / no-mean-wind ⇒ reduces to the full-wind form).
+        rho_f = rho_total * grid.f_y[:, :, None]
         v_ref = (0.0 if height_coord.v_geo0 is None
                  else height_coord.v_geo0[None, None, :])
         u_ref = (0.0 if height_coord.u_geo0 is None
                  else height_coord.u_geo0[None, None, :])
-        du_cor = f_xface * (v_xface - v_ref)
-        dv_cor = -f_yface * (u_yface - u_ref)
-    else:
-        du_cor = jnp.zeros_like(u)
-        dv_cor = jnp.zeros_like(v)
+        du_dt = du_dt + interp_cell_to_xface_vlast(
+            rho_f * (v_center - v_ref), grid) / rho_xface
+        dv_dt = dv_dt - interp_cell_to_yface_vlast(
+            rho_f * (u_center - u_ref), grid) / rho_yface
 
-    # 4. Mass continuity (flux form): ``drho'/dt = -div(rho · u)``.
-    #    ``rho_total`` lives at cell centres; interpolate to each face
-    #    so the mass flux has the same staggering as the velocity.
-    # Horizontal mass-flux divergence. With substep_horizontal_acoustic
-    # the FULL continuity (horizontal + vertical) is integrated in the
-    # acoustic substep, so the slow tendency contributes no continuity
-    # term here (only sponge/hyperdiff on rho' below).
-    if substep_horiz:
-        drho_p_dt = jnp.zeros_like(rho_p)
-    else:
-        rho_xface = interp_cell_to_xface_vlast(rho_total, grid)
-        rho_yface = interp_cell_to_yface_vlast(rho_total, grid)
-        drho_p_dt = -divergence_vlast(rho_xface * u, rho_yface * v, grid)
-
-    # 5. Theta advection (advective form). Theta at cell centre;
-    #    advect with the cell-centre velocity formed by face→cell
-    #    averaging of u, v. Scheme selected by config.
-    #    horizontal_advection_scheme:
-    #    - "upwind1" (cheap, 1st-order, dispersive, dt-constrained).
-    #    - "van_leer" (2nd-order TVD, stencil 4, monotone — iter-183
-    #      production default: 3x wall-time speedup vs upwind1 at
-    #      dt=20 thanks to lower numerical diffusion).
-    #    - "weno5" (5th-order WENO-Z, stencil 6 — least grid-scale
-    #      dispersion but ~3x per-step cost; opt-in for sharp-front
-    #      problems where dispersion matters more than throughput).
-    _ADV_PAIRS = {
-        "weno5": (_weno5_advection_x, _weno5_advection_y),
-        "van_leer": (_van_leer_advection_x, _van_leer_advection_y),
-        "centered": (centered_advection_x, centered_advection_y),
-        "upwind1": (_upwind_advection_x, _upwind_advection_y),
-    }
-    scheme = getattr(config, "horizontal_advection_scheme", "upwind1")
-    if scheme not in _ADV_PAIRS:
-        # iter-194: list the active registry instead of a hardcoded string so a
-        # future scheme in HORIZONTAL_ADVECTION_HALO_REQUIREMENT auto-surfaces.
-        raise ValueError(
-            f"Unknown horizontal_advection_scheme: {scheme!r}. "
-            f"Expected one of {sorted(HORIZONTAL_ADVECTION_HALO_REQUIREMENT)}."
-        )
-    adv_x, adv_y = _ADV_PAIRS[scheme]
-    # POSITIVITY GUARD (codex CRM-dycore review): the CRM tracers
-    # (q_v, q_c, q_r, q_i, q_s, q_g, N_c, N_r, N_i, …) are all
-    # positive-definite. WENO5-Z is 5th-order but NOT positivity-
-    # preserving, so it drives q<0 that then feeds microphysics as a
-    # spurious source. Advect TRACERS with the monotone van_leer
-    # limiter when weno5 is selected; θ′ (signed) keeps weno5 for its
-    # low tropopause dispersion. van_leer's 2-cell halo ⊆ weno5's
-    # 3-cell halo ⇒ never under-halos. Mirrors SAM (monotone scalars,
-    # non-diffusive θ/momentum) and the ADV-SPLIT momentum path below.
-    if scheme == "weno5":
-        tadv_x, tadv_y = _van_leer_advection_x, _van_leer_advection_y
-    else:
-        tadv_x, tadv_y = adv_x, adv_y
-    # ADV-SPLIT (#86): MOMENTUM legs (u/v/w) may use a separate scheme (e.g.
-    # "centered" = SAM-faithful non-diffusive advect2_mom) while scalars keep the
-    # monotone van_leer. None ⇒ momentum = scalar scheme (legacy, both same).
-    mscheme = getattr(
-        config, "horizontal_momentum_advection_scheme", None) or scheme
-    if mscheme not in _ADV_PAIRS:
-        raise ValueError(
-            f"Unknown horizontal_momentum_advection_scheme: {mscheme!r}. "
-            f"Expected one of {sorted(HORIZONTAL_ADVECTION_HALO_REQUIREMENT)}."
-        )
-    madv_x, madv_y = _ADV_PAIRS[mscheme]
-    u_center = interp_xface_to_cell_vlast(u, grid)
-    v_center = interp_yface_to_cell_vlast(v, grid)
-    dtheta_p_dt = (
-        adv_x(theta_p, u_center, grid.dx)
-        + adv_y(theta_p, v_center, grid.dy)
-    )
-
-    # 6. Horizontal momentum advection — Arakawa-C. u lives at x-face;
-    #    advect by (u-at-x-face, v-at-x-face). v→x-face via 4-pt
-    #    corner average. Symmetric for v. Uses the MOMENTUM scheme
-    #    (madv; ADV-SPLIT #86 — may be centred/non-diffusive while
-    #    scalars stay monotone van_leer).
-    v_at_xface = interp_yface_to_xface_vlast(v, grid)
-    u_at_yface = interp_xface_to_yface_vlast(u, grid)
-    du_adv = (
-        madv_x(u, u, grid.dx)
-        + madv_y(u, v_at_xface, grid.dy)
-    )
-    dv_adv = (
-        madv_x(v, u_at_yface, grid.dx)
-        + madv_y(v, v, grid.dy)
-    )
-
-    # 7. Vertical advection of u, v by full-level w.
-    du_vert = _vertical_advection_plane(u, w, height_coord, J)
-    dv_vert = _vertical_advection_plane(v, w, height_coord, J)
-
-    du_dt = du_adv + du_vert + du_pg + du_cor
-    dv_dt = dv_adv + dv_vert + dv_pg + dv_cor
-
-    # 8. w slow part: horizontal advection of w (advective form on
-    #    half-level w; interpolate u, v to cell centre then average
-    #    to interface for the upwind side selection).
-    w_full = 0.5 * (w[..., :-1] + w[..., 1:])
-    dw_full = (
-        madv_x(w_full, u_center, grid.dx)
-        + madv_y(w_full, v_center, grid.dy)
-    )
-    # Re-map to half levels: interior is the average of adjacent full
-    # values; top and bottom interfaces stay rigid (zero) so the
-    # acoustic substep's BC convention is preserved.
-    pad_axes = ((0, 0),) * (dw_full.ndim - 1)
-    dw_dt = jnp.pad(
-        0.5 * (dw_full[..., :-1] + dw_full[..., 1:]),
-        (*pad_axes, (1, 1)),
-    )
+    # 6. Momentum transport by the mass fluxes averaged to the control volumes
+    #    of u and v (between two u: a cell centre in x, a corner in y) and of
+    #    w (half of the layer above, half of the layer below).
+    w_inner = w[..., 1:-1]
+    rho_half = interface_mean(rho_total, dz)
+    pad_w = ((0, 0),) * (w.ndim - 1) + ((1, 1),)
+    flux_z = rho_half * w_inner                   # upward, inner interfaces
+    gain_u, lost_ux, lost_uy = _flux_transport(
+        u, interp_cell_to_xface_vlast(flux_x, grid),
+        interp_cell_to_xface_vlast(flux_y, grid), grid, mscheme)
+    gain_v, lost_vx, lost_vy = _flux_transport(
+        v, interp_cell_to_yface_vlast(flux_x, grid),
+        interp_cell_to_yface_vlast(flux_y, grid), grid, mscheme)
+    gain_w, lost_wx, lost_wy = _flux_transport(
+        w_inner, interface_mean(flux_x, dz), interface_mean(flux_y, dz),
+        grid, mscheme)
+    flux_zz = jnp.pad(flux_z, pad_w)              # rigid lids
+    du_dt = du_dt + (gain_u + _vertical_flux_transport(
+        u, interp_cell_to_xface_vlast(flux_z, grid), dz)) / rho_xface
+    dv_dt = dv_dt + (gain_v + _vertical_flux_transport(
+        v, interp_cell_to_yface_vlast(flux_z, grid), dz)) / rho_yface
+    # The lids hold w = 0, so their half layers need no equation.
+    dw_inner = (gain_w + _vertical_flux_transport(
+        w, 0.5 * (flux_zz[..., :-1] + flux_zz[..., 1:]), 1.0,
+    )[..., 1:-1] / height_coord.dz_half) / rho_half
+    if mscheme != "centered":
+        corner = lost_uy + lost_vx                # at the corner (i-1/2, j-1/2)
+        heat = heat + (
+            jnp.roll(lost_ux, -1, axis=1) + jnp.roll(lost_vy, -1, axis=0)
+            + interp_xface_to_cell_vlast(
+                interp_yface_to_cell_vlast(corner, grid), grid)
+            + _interface_to_full(
+                interp_xface_to_cell_vlast(lost_wx, grid)
+                + interp_yface_to_cell_vlast(lost_wy, grid), height_coord))
+    dw_dt = jnp.pad(dw_inner, pad_w)
 
     # 8b. SAM moist buoyancy on w (vapour-virtual + condensate loading),
     #     frozen for this RK stage. The dry θ' buoyancy lives in the
     #     acoustic substep; this adds the moist part SAM's buoyancy.f90
-    #     carries. Perturbation from the SERIAL horizontal mean.
-    # Apply the moist buoyancy here (once per RK stage) ONLY when the acoustic
-    # loop does NOT carry it. With acoustic_moist_buoyancy=True (default) the moist
-    # buoyancy is added INSIDE the acoustic substeps instead (consistent frequency
-    # with the dry θ' buoyancy), which fixes the convective-updraft runaway.
+    #     carries. Apply it here (once per RK stage) ONLY when the acoustic
+    #     loop does NOT carry it. With acoustic_moist_buoyancy=True (default)
+    #     it is added INSIDE the acoustic substeps instead (consistent
+    #     frequency with the dry θ' buoyancy), which fixes the
+    #     convective-updraft runaway.
     if config.moist_buoyancy and not getattr(
             config, "acoustic_moist_buoyancy", True):
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
-            lambda f: jnp.mean(f, axis=(0, 1), keepdims=True),
+            horizontal_mean or (
+                lambda f: jnp.mean(f, axis=(0, 1), keepdims=True)),
             condensate_slots=config.condensate_slots,
             hail_slot=getattr(config, "hail_slot", None),
         )
@@ -2236,42 +2341,33 @@ def plane_compressible_euler_slow_tendencies(
     #     hyperdiff CFL bound is documented at the module docstring
     #     level for users that want to set coefficients near the
     #     stability limit.
+    # Reference over actual mass (u, v and w control volumes) and enthalpy:
+    # with these factors an operator that conserves the reference-weighted sum
+    # conserves momentum and enthalpy.
+    ref_x, ref_y = rho_0 / rho_xface, rho_0 / rho_yface
+    rho_0_half = height_coord.rho_ref_half
+    ref_w = jnp.pad(rho_0_half[1:-1] / rho_half, pad_w)
+    ref_h = rho_0 / (rho_total * exner)
     if config.hyperdiff_coeff > 0.0:
-        du_dt = du_dt - config.hyperdiff_coeff * laplacian_vlast(
-            laplacian_vlast(u, grid), grid,
-        )
-        dv_dt = dv_dt - config.hyperdiff_coeff * laplacian_vlast(
-            laplacian_vlast(v, grid), grid,
-        )
-        dtheta_p_dt = dtheta_p_dt - config.hyperdiff_coeff * laplacian_vlast(
-            laplacian_vlast(theta_p, grid), grid,
-        )
-    if config.hyperdiff_rho_coeff > 0.0:
-        drho_p_dt = drho_p_dt - config.hyperdiff_rho_coeff * laplacian_vlast(
-            laplacian_vlast(rho_p, grid), grid,
-        )
-    # Explicit vertical Laplacian dissipation on theta_p.
-    # Form: nu_v * (theta_p[k+1] - 2*theta_p[k] + theta_p[k-1]) / dz_k^2
-    # with rigid (zero-gradient → here zero-value) boundary at k=0 and
-    # k=nlev-1 via jnp.pad. Damps the buoyancy/PG feedback loop that
-    # blows up the dycore at dt > 0.5 s on dx ~ 2 km coarse-vertical
-    # grids. dz uses the full-level half-spacing for consistency with
-    # the acoustic-substep theta gradient.
+        nu = config.hyperdiff_coeff
+        lap_u = laplacian_vlast(u, grid)
+        lap_v = laplacian_vlast(v, grid)
+        du_dt = du_dt - nu * ref_x * laplacian_vlast(lap_u, grid)
+        dv_dt = dv_dt - nu * ref_y * laplacian_vlast(lap_v, grid)
+        heat = heat + nu * rho_0 * (
+            interp_xface_to_cell_vlast(lap_u ** 2, grid)
+            + interp_yface_to_cell_vlast(lap_v ** 2, grid))
+        dtheta_p_dt = dtheta_p_dt - (
+            nu * height_coord.exner_ref * ref_h * laplacian_vlast(
+                laplacian_vlast(theta_p, grid), grid))
+    # Explicit vertical diffusion of theta', the no-flux operator of the SGS.
+    # Damps the buoyancy/PG feedback loop that blows up the dycore at
+    # dt > 0.5 s on dx ~ 2 km coarse-vertical grids.
     if getattr(config, "vertical_theta_diffusion", 0.0) > 0.0:
-        nu_v = config.vertical_theta_diffusion
-        # Centred 2nd-order Laplacian on the (..., k) axis with rigid
-        # BC. dz_half[k] is the spacing between full levels k and k+1.
-        dz_half = height_coord.dz_half  # shape (nlev-1,)
-        # Compute interior 2nd derivative.
-        tp_above = theta_p[..., 2:]
-        tp_below = theta_p[..., :-2]
-        tp_centre = theta_p[..., 1:-1]
-        dz_avg = 0.5 * (dz_half[:-1] + dz_half[1:])  # (nlev-2,)
-        d2_theta_inner = (tp_above - 2.0 * tp_centre + tp_below) / (dz_avg ** 2)
-        # Pad with zeros at top/bottom so boundary tendencies are zero.
-        pad_axes_v = ((0, 0),) * (theta_p.ndim - 1)
-        d2_theta = jnp.pad(d2_theta_inner, (*pad_axes_v, (1, 1)))
-        dtheta_p_dt = dtheta_p_dt + nu_v * d2_theta
+        dtheta_p_dt = dtheta_p_dt + ref_h * vertical_K_diffusion_full(
+            theta_p, jnp.broadcast_to(
+                config.vertical_theta_diffusion * height_coord.exner_ref,
+                theta_p.shape), height_coord)
 
     if config.hyperdiff_w_coeff > 0.0:
         # ``w`` lives on half levels; the laplacian wrapper applies in
@@ -2280,9 +2376,12 @@ def plane_compressible_euler_slow_tendencies(
         # boundary values at ``[..., 0]`` and ``[..., -1]`` stay at
         # zero because laplacian of a uniformly-zero boundary plane is
         # zero.
-        dw_dt = dw_dt - config.hyperdiff_w_coeff * laplacian_vlast(
-            laplacian_vlast(w, grid), grid,
-        )
+        lap_w = laplacian_vlast(w, grid)
+        dw_dt = dw_dt - config.hyperdiff_w_coeff * ref_w * laplacian_vlast(
+            lap_w, grid)
+        heat = heat + _interface_to_full(
+            (config.hyperdiff_w_coeff * rho_0_half * lap_w ** 2)[..., 1:-1],
+            height_coord)
 
     # 11. Smagorinsky-Lilly LES eddy viscosity (PR3c). Adds
     #     ``K_m * Lap(u/v)`` to horizontal momentum, ``K_m / Pr *
@@ -2382,24 +2481,30 @@ def plane_compressible_euler_slow_tendencies(
         # diffusion so the operand and diffusivity co-locate.
         K_m_xface = interp_cell_to_xface_vlast(K_m, grid)
         K_m_yface = interp_cell_to_yface_vlast(K_m, grid)
-        du_dt = du_dt + _variable_K_diffusion_vlast(u, K_m_xface, grid)
-        dv_dt = dv_dt + _variable_K_diffusion_vlast(v, K_m_yface, grid)
         K_h = K_m / sgs_prandtl
-        dtheta_p_dt = dtheta_p_dt + _variable_K_diffusion_vlast(
-            theta_p, K_h, grid,
-        )
-        # SGS-VERT (#81): add the VERTICAL SGS flux ∂_z(K ∂_z φ) so the
-        # Smagorinsky closure is fully 3D like SAM (gated; default off).
-        # u/v use their face-co-located K (same diffusivity as the
-        # horizontal leg); θ'/tracers use K_h; w uses cell-centre K_m. The
-        # no-flux scalar BC + rigid-w BC live inside the helpers (surface
-        # fluxes are applied separately by the surface scheme).
-        if config.sgs_vertical_diffusion:
-            du_dt = du_dt + vertical_K_diffusion_full(u, K_m_xface, height_coord)
-            dv_dt = dv_dt + vertical_K_diffusion_full(v, K_m_yface, height_coord)
-            dtheta_p_dt = dtheta_p_dt + vertical_K_diffusion_full(
-                theta_p, K_h, height_coord,
-            )
+        K_enthalpy = K_h * height_coord.exner_ref
+
+        # SGS-VERT (#81): with sgs_vertical_diffusion the closure is fully 3D
+        # like SAM (gated; default off). u/v use their face-co-located K (same
+        # diffusivity as the horizontal leg); θ'/tracers use K_h; w uses the
+        # cell-centre K_m. The no-flux scalar BC + rigid-w BC live inside the
+        # helpers (surface fluxes are applied separately by the surface
+        # scheme).
+        def sgs(f, K):
+            tend, lost = _variable_K_diffusion_vlast(f, K, grid, True)
+            if config.sgs_vertical_diffusion:
+                tend_z, lost_z = vertical_K_diffusion_full(
+                    f, K, height_coord, True)
+                tend, lost = tend + tend_z, lost + lost_z
+            return tend, lost
+
+        sgs_u, lost_u = sgs(u, K_m_xface)
+        sgs_v, lost_v = sgs(v, K_m_yface)
+        du_dt = du_dt + ref_x * sgs_u
+        dv_dt = dv_dt + ref_y * sgs_v
+        heat = heat + rho_0 * (interp_xface_to_cell_vlast(lost_u, grid)
+                               + interp_yface_to_cell_vlast(lost_v, grid))
+        dtheta_p_dt = dtheta_p_dt + ref_h * sgs(theta_p, K_enthalpy)[0]
         # SGS-SCALAR (iter-60): SAM `sgs.f90:664-675` SGS-diffuses EVERY scalar
         # (`do k=1,nmicro_fields: call diffuse_scalar(micro_field(:,:,:,k),tkh)`)
         # — q_v + all hydrometeor mass + number fields — with the same eddy
@@ -2429,11 +2534,20 @@ def plane_compressible_euler_slow_tendencies(
         K_m_half = jnp.pad(
             K_m_half_interior, (*pad_axes, (1, 1)),
         )
-        dw_dt = dw_dt + _variable_K_diffusion_vlast(w, K_m_half, grid)
+        sgs_w, lost_w = _variable_K_diffusion_vlast(w, K_m_half, grid, True)
+        heat = heat + _interface_to_full(
+            (rho_0_half * lost_w)[..., 1:-1], height_coord)
         if config.sgs_vertical_diffusion:
-            dw_dt = dw_dt + vertical_K_diffusion_w(w, K_m, height_coord)
+            sgs_wz, lost_wz = vertical_K_diffusion_w(
+                w, K_m, height_coord, True)
+            sgs_w = sgs_w + sgs_wz
+            heat = heat + rho_0 * lost_wz
+        dw_dt = dw_dt + ref_w * sgs_w
 
-    # 12. Tracer advection. Advective form via upwind on cell-centre
+    # 12. The lost kinetic energy as heat at fixed density.
+    dtheta_p_dt = dtheta_p_dt + heat / (c_p * exner * rho_total)
+
+    # 13. Tracer advection. Advective form via upwind on cell-centre
     #     velocities (face-averaged from ``u``, ``v`` — the C-grid
     #     pairing for cell-centred scalars). vmap over the trailing
     #     tracer axis. The VERTICAL scheme is config-selected (D5):
@@ -2450,6 +2564,20 @@ def plane_compressible_euler_slow_tendencies(
             f"Unknown vertical_tracer_advection: {vert_tracer_scheme!r}. "
             f"Expected 'centered' or 'van_leer'."
         )
+    _ADV_PAIRS = {
+        "weno5": (_weno5_advection_x, _weno5_advection_y),
+        "van_leer": (_van_leer_advection_x, _van_leer_advection_y),
+        "centered": (centered_advection_x, centered_advection_y),
+        "upwind1": (_upwind_advection_x, _upwind_advection_y),
+    }
+    # POSITIVITY GUARD (codex CRM-dycore review): the CRM tracers
+    # (q_v, q_c, q_r, q_i, q_s, q_g, N_c, N_r, N_i, …) are all
+    # positive-definite. WENO5-Z is 5th-order but NOT positivity-
+    # preserving, so it drives q<0 that then feeds microphysics as a
+    # spurious source. Advect TRACERS with the monotone van_leer
+    # limiter when weno5 is selected; θ′ (signed) keeps weno5 for its
+    # low tropopause dispersion.
+    tadv_x, tadv_y = _ADV_PAIRS["van_leer" if scheme == "weno5" else scheme]
     tracers = state.tracers.data
     if conservative_tracers:
         dtracers_dt = jnp.zeros_like(tracers)
@@ -2508,364 +2636,243 @@ def _c_pd_constant() -> float:
 # --------------------------------------------------------------------- #
 
 
+def _halo_pad(layout, width=None):
+    """``(pad, crop)`` for stencils written with periodic rolls.
+
+    One process (``layout=None``) needs neither: the rolls wrap over the whole
+    plane. A rank pads its slab from its neighbours, runs the same rolls and
+    drops the ring; what the rolls wrap wrongly never leaves the ring when
+    ``width`` (default ``layout.halo``) covers the stencil.
+    """
+    if layout is None:
+        return (lambda *a: list(a)), (lambda a: a)
+    from legoesm.parallel.plane_mpi import packed_exchange_halo_plane_yxz
+    if width is not None:
+        layout = layout._replace(halo=width)
+    h = layout.halo
+    return (functools.partial(packed_exchange_halo_plane_yxz, layout=layout),
+            lambda a: a[h:-h, h:-h])
+
+
+def padded_plane_grid(grid: PlaneGrid, halo: int) -> PlaneGrid:
+    """``grid`` with the shape of a slab padded by ``halo`` on every side
+    (same spacing; ``f_y`` and the coordinates stay those of the interior)."""
+    return grid._replace(nx=grid.nx + 2 * halo, ny=grid.ny + 2 * halo)
+
+
 def plane_acoustic_substeps(
     state: PlaneNonHydrostaticState,
-    slow_tend: PlaneNonHydrostaticTendencies,
     dt_s: float,
     n_substeps: int,
-    config: SplitExplicitConfig,
-    height_coord: HeightCoordinate,
-    terrain_metric: TerrainMetric,
-    euler_config: CompressibleEulerConfig,
-    layout=None,
-) -> PlaneNonHydrostaticState:
-    """Run ``n_substeps`` forward-backward acoustic substeps on the plane.
-
-    Thin wrapper around
-    :func:`compressible_euler.acoustic_column_kernel` — no duplicated
-    vertical algebra. The kernel is driven by ``jax.lax.fori_loop`` and
-    operates on the ``(ny, nx, nlev)`` plane layout via the natural
-    last-axis broadcast (the kernel slices ``[..., k]`` for the
-    vertical index).
-
-    Parameters
-    ----------
-    state : PlaneNonHydrostaticState
-        State after the slow-tendency axpy update.
-    slow_tend : PlaneNonHydrostaticTendencies
-        Slow tendencies; unused by the column kernel (column-local
-        vertical update only), retained in the signature for parity
-        with the MPAS / cubed-sphere acoustic-substep interface.
-    dt_s : float
-        Substep size in seconds.
-    n_substeps : int
-        Number of substeps per outer stage.
-    config : SplitExplicitConfig
-        Outer split-explicit configuration (unused inside; kept for
-        signature compatibility).
-    height_coord : HeightCoordinate
-    terrain_metric : TerrainMetric
-        Provides ``jacobian`` of shape ``(ny, nx)`` — broadcasts to the
-        horizontal leading axes of the kernel inputs.
-    euler_config : CompressibleEulerConfig
-        Carries ``g`` and ``acoustic_off_centering``.
-
-    Returns
-    -------
-    PlaneNonHydrostaticState
-        Updated ``(w, theta_prime, rho_prime)``. ``u``, ``v``, ``phis``,
-        and ``tracers`` are unchanged because the acoustic substep is
-        vertical-only.
-    """
-    del slow_tend, config  # signature parity with other dycores
-    g = euler_config.g
-    J = terrain_metric.jacobian
-    beta = euler_config.acoustic_off_centering
-
-    w = state.w.data
-    theta_p = state.theta_prime.data
-    rho_p = state.rho_prime.data
-
-    # Python-loop unroll (n_substeps is compile-time static via
-    # SplitExplicitConfig). See semi-implicit variant for full rationale.
-    b_moist = _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout)
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _ in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = acoustic_column_kernel(
-            w_final, theta_p_final, rho_p_final,
-            height_coord, J, dt_s, beta, g,
-            theta_vert_van_leer=(
-                getattr(euler_config, "acoustic_theta_advection", "centered")
-                == "van_leer"),
-        )
-        if b_moist is not None:  # frozen moist buoyancy each substep (see si_horizontal)
-            w_final = (w_final + dt_s * b_moist).at[..., 0].set(0.0).at[..., -1].set(0.0)
-
-    return PlaneNonHydrostaticState(
-        u=state.u,
-        v=state.v,
-        w=state.w.replace(data=w_final),
-        theta_prime=state.theta_prime.replace(data=theta_p_final),
-        rho_prime=state.rho_prime.replace(data=rho_p_final),
-        phis=state.phis,
-        tracers=state.tracers,
-    )
-
-
-def plane_acoustic_substeps_semi_implicit(
-    state: PlaneNonHydrostaticState,
-    slow_tend: PlaneNonHydrostaticTendencies,
-    dt_s: float,
-    n_substeps: int,
-    config: SplitExplicitConfig,
-    height_coord: HeightCoordinate,
-    terrain_metric: TerrainMetric,
-    euler_config: CompressibleEulerConfig,
-    layout=None,
-) -> PlaneNonHydrostaticState:
-    """Semi-implicit acoustic substeps on the plane via per-column
-    Thomas tridiagonal solve.
-
-    Lifts the vertical acoustic CFL constraint that limits the
-    forward-backward variant to ``dt ≲ dx/c_s``. Permits outer
-    ``dt`` ~ 30-60 s at dx=2 km (advective CFL bound only).
-
-    Thin wrapper around
-    :func:`compressible_euler.semi_implicit_acoustic_column_kernel`
-    — column-local algebra, no duplicated vertical math. Signature
-    parity with :func:`plane_acoustic_substeps`.
-    """
-    del slow_tend, config  # signature parity with other dycores
-    g = euler_config.g
-    J = terrain_metric.jacobian
-    beta = euler_config.acoustic_off_centering
-    implicit_buoyancy = euler_config.implicit_buoyancy
-
-    w = state.w.data
-    theta_p = state.theta_prime.data
-    rho_p = state.rho_prime.data
-
-    # Loop-invariant tridiag bands — hoisted once, reused n_substeps times.
-    tri_bands = precompute_si_tridiag_bands(
-        height_coord, J, dt_s, g, implicit_buoyancy,
-        nlev=theta_p.shape[-1],
-    )
-
-    # n_substeps is compile-time static (from SplitExplicitConfig field),
-    # so a Python for-loop fully unrolls the substep sequence — XLA then
-    # has straight-line HLO across iterations and can fuse the post-cuSPARSE
-    # tail of one substep with the pre-cuSPARSE head of the next. This
-    # replaces ``lax.fori_loop`` which kept the substeps as a while-loop and
-    # prevented inter-iteration fusion.
-    si_w_filter_nu = float(getattr(
-        euler_config, "si_w_vertical_filter_nu", 0.0,
-    ))
-    b_moist = _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout)
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _ in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = (
-            semi_implicit_acoustic_column_kernel(
-                w_final, theta_p_final, rho_p_final,
-                height_coord, J, dt_s, beta, g,
-                implicit_buoyancy=implicit_buoyancy,
-                precomputed_tridiag=tri_bands,
-                si_w_vertical_filter_nu=si_w_filter_nu,
-                theta_vert_van_leer=(
-                    getattr(euler_config, "acoustic_theta_advection", "centered")
-                    == "van_leer"),
-            )
-        )
-        if b_moist is not None:  # frozen moist buoyancy each substep (see si_horizontal)
-            w_final = (w_final + dt_s * b_moist).at[..., 0].set(0.0).at[..., -1].set(0.0)
-
-    return PlaneNonHydrostaticState(
-        u=state.u,
-        v=state.v,
-        w=state.w.replace(data=w_final),
-        theta_prime=state.theta_prime.replace(data=theta_p_final),
-        rho_prime=state.rho_prime.replace(data=rho_p_final),
-        phis=state.phis,
-        tracers=state.tracers,
-    )
-
-
-def _substep_vertical_acoustic_leg(
-    w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g, euler_config,
-    tri_bands,
-):
-    """Vertical leg of one full-split acoustic substep: ``w`` forward,
-    vertical continuity, vertical theta advection (shared column kernels).
-
-    ``semi_implicit_acoustic=True``: vertically implicit (the tridiagonal
-    ``semi_implicit_acoustic_column_kernel``, CM1 ``psolver=3`` / WRF);
-    ``False``: vertically explicit forward-backward
-    (``acoustic_column_kernel``, the Klemp-Wilhelmson 1978 / CM1
-    ``psolver=2`` split).  Off-centering is passed as 0 in both: the SI
-    caller applies it once to the full (vertical + horizontal) divergence;
-    the explicit split runs without it (``validate_plane_config`` refuses
-    beta > 0 there).  The explicit leg's stability bound is the COMBINED
-    substep Courant number ``c_s dt_s sqrt(dx^-2 + dy^-2 + dz^-2) < 1``
-    (flat, constant-coefficient limit), not each direction separately.
-    ``implicit_buoyancy`` / ``si_w_vertical_filter_nu`` are SI-only (as in
-    the vertical-only explicit path).
-    """
-    theta_vvl = (getattr(euler_config, "acoustic_theta_advection", "centered")
-                 == "van_leer")
-    if not euler_config.semi_implicit_acoustic:
-        return acoustic_column_kernel(
-            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, 0.0, g,
-            theta_vert_van_leer=theta_vvl,
-        )
-    return semi_implicit_acoustic_column_kernel(
-        w_c, theta_p_c, rho_p_c,
-        height_coord, J, dt_s, 0.0, g,
-        implicit_buoyancy=euler_config.implicit_buoyancy,
-        precomputed_tridiag=tri_bands,
-        si_w_vertical_filter_nu=float(getattr(
-            euler_config, "si_w_vertical_filter_nu", 0.0)),
-        theta_vert_van_leer=theta_vvl,
-    )
-
-
-def plane_acoustic_substeps_si_horizontal(
-    state: PlaneNonHydrostaticState,
-    slow_tend: PlaneNonHydrostaticTendencies,
-    dt_s: float,
-    n_substeps: int,
-    config: SplitExplicitConfig,
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: CompressibleEulerConfig,
     grid: PlaneGrid,
     layout=None,
+    eval_state: PlaneNonHydrostaticState | None = None,
     return_mass_flux: bool = False,
+    slow_tend: PlaneNonHydrostaticState | None = None,
 ):
-    """Full Skamarock-Klemp split-explicit acoustic substep on the plane.
+    """``n_substeps`` forward-backward acoustic substeps of ``dt_s`` seconds.
 
-    ``return_mass_flux=True`` also returns the time-integrated horizontal
-    mass fluxes ``(Fx, Fy)`` [kg/m^2] the continuity update applied, for
-    :func:`plane_conservative_tracer_stage`.
+    Per substep:
 
-    Unlike :func:`plane_acoustic_substeps_semi_implicit` (vertical-only),
-    this integrates BOTH the horizontal and vertical acoustic terms on the
-    short substep ``dt_s = dt/n_substeps``:
-
-    Per substep (forward-backward):
       1. pi' from (rho', theta') via the EOS perturbation.
-      2. u,v forward update by the horizontal pressure gradient
-         ``-c_p * theta_face * grad(pi')`` (the term removed from the
-         slow tendency when ``substep_horizontal_acoustic=True``).
-      3. w vertical update + vertical continuity + vertical theta
-         advection via the shared column kernel: implicit in the vertical
-         with ``semi_implicit_acoustic=True``, explicit forward-backward
-         (Klemp-Wilhelmson 1978; CM1 ``psolver=2``) with ``False`` — see
-         :func:`_substep_vertical_acoustic_leg`.
-      4. rho' backward update with the HORIZONTAL mass-flux divergence
-         using the just-updated u,v (the vertical part is already in the
-         column kernel).
+      2. u, v forward by the horizontal pressure gradient
+         ``-c_p * theta_face * grad(pi')``.
+      3. w forward and the vertical mass flux by the shared column kernel, on
+         the old pressure (explicit) or on the one the horizontal flow of 2
+         leaves (implicit): vertically implicit (tridiagonal; CM1 ``psolver=3`` / WRF) with
+         ``semi_implicit_acoustic=True``, explicit forward-backward
+         (Klemp-Wilhelmson 1978; CM1 ``psolver=2``) with ``False``. The
+         explicit leg's stability bound is the COMBINED substep Courant number
+         ``c_s dt_s sqrt(dx^-2 + dy^-2 + dz^-2) < 1``.
+      4. rho' backward with the divergence of the new winds' mass flux.
+      5. rho*theta backward with that same mass flux, so ``sum(rho theta)``
+         changes only by rounding and a uniform theta stays uniform.
 
-    This lowers the horizontal-acoustic CFL from ``c_s*dt/dx`` to
-    ``c_s*dt/(n_substeps*dx)``.  More fundamentally, it is the stable
-    split: with the horizontal PG + divergence held in the slow tendency
-    while the vertical acoustics are substepped
-    (``substep_horizontal_acoustic=False``), grid-scale modes with both
-    horizontal and vertical structure grow at every dt tested (0.1-0.5 s
-    on a 200 m grid; growth rate per unit time ~proportional to dt), so
-    the 2 K warm bubble NaNs within ~20-60 s (#82; the nh_plane probe).
-    Requires the caller to pass ``grid`` for the horizontal C-grid
-    operators.
+    The pressure force and the theta flux use one theta per face, so what the
+    pressure force gives the wind is exactly what the internal energy loses.
+    Horizontally it is the mean of :func:`_theta_faces`, taken once from
+    ``eval_state`` (the state the slow tendency was evaluated at; default
+    ``state``) and held over the substeps; at the interfaces it is the 2-point
+    mean of the current theta. What an upwind scheme adds to the centred value
+    (``acoustic_theta_advection="van_leer"`` in the vertical) moves as a flux
+    of enthalpy, not of theta: no wind has paid for the work a theta flux does
+    against the pressure difference.
 
-    ``slow_tend`` is unused here: the slow forcing is applied once per
-    RK3 stage (``_rk_stage_with_acoustics``) before the substep loop, the
-    same convention the vertical-only SI substep uses.
+    ``substep_horizontal_acoustic=False`` leaves 2 and the horizontal parts
+    of 4 and 5 to the slow tendency (grid-scale modes with both horizontal and
+    vertical structure then grow at every dt tested, #82).
+
+    ``acoustic_off_centering`` = beta damps sound waves (WRF ``smdiv``): the
+    pressure force sees ``pi' + beta (pi' - pi' of the last substep)``, and the
+    kinetic energy the extra force takes returns as heat. Horizontal, and
+    vertical in the explicit leg (the implicit one is backward Euler, which
+    damps by itself). Continuity keeps the wind's own mass flux: scaling it by
+    ``1 + beta`` instead moves mass faster than the wind.
+
+    ``slow_tend`` (per second, laid out like the state) is added in every
+    substep, as in WRF and MPAS-A. In one lump before the loop it leaves an
+    energy error of first order in the time step.
+
+    ``layout`` (multi-rank): two packed halo rounds per substep, (theta',
+    rho') and the mass fluxes; the column part is local.
+
+    ``return_mass_flux=True`` also returns, for
+    :func:`plane_conservative_stage`, the time integrals of the horizontal mass
+    fluxes ``Fx, Fy`` [kg/m^2/s] the continuity update applied and of the
+    pressure force per volume ``-dp/dx, -dp/dy`` [N/m^3].
     """
-    del slow_tend
     g = euler_config.g
     J = terrain_metric.jacobian
     beta = euler_config.acoustic_off_centering
-    implicit_buoyancy = euler_config.implicit_buoyancy
+    horizontal = getattr(euler_config, "substep_horizontal_acoustic", False)
+    van_leer = (getattr(euler_config, "acoustic_theta_advection", "centered")
+                == "van_leer")
     c_p = _c_pd_constant()
+    dz = height_coord.dz
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
 
-    u = state.u.data
-    v = state.v.data
-    w = state.w.data
-    theta_p = state.theta_prime.data
-    rho_p = state.rho_prime.data
+    u, v, w, theta_p, rho_p = (f.data for f in (
+        state.u, state.v, state.w, state.theta_prime, state.rho_prime))
+    implicit = euler_config.semi_implicit_acoustic
+    if implicit:
+        kernel = functools.partial(
+            semi_implicit_acoustic_column_kernel,
+            # loop-invariant bands, built once
+            precomputed_tridiag=flux_form_si_bands(
+                *sanitize_theta_rho(theta_0 + theta_p, rho_0 + rho_p),
+                height_coord, J, dt_s, g, euler_config.implicit_buoyancy),
+            si_w_vertical_filter_nu=float(getattr(
+                euler_config, "si_w_vertical_filter_nu", 0.0)))
+    else:
+        kernel = acoustic_column_kernel
+    # Frozen SAM moist buoyancy (vapour-virtual + condensate loading), applied
+    # EACH substep so the condensate-loading drag balances the dry θ' buoyancy
+    # at the same frequency (fixes the updraft runaway).
+    ev = state if eval_state is None else eval_state
+    w_force = _acoustic_moist_buoyancy_w(
+        ev, height_coord, euler_config, layout)
+    slow_u = slow_v = slow_theta = slow_rho = 0.0
+    if slow_tend is not None:
+        slow_u, slow_v, slow_theta, slow_rho = (f.data for f in (
+            slow_tend.u, slow_tend.v, slow_tend.theta_prime,
+            slow_tend.rho_prime))
+        w_force = slow_tend.w.data + (0.0 if w_force is None else w_force)
 
-    tri_bands = (precompute_si_tridiag_bands(
-        height_coord, J, dt_s, g, implicit_buoyancy,
-        nlev=theta_p.shape[-1],
-    ) if euler_config.semi_implicit_acoustic else None)
+    pad, crop = _halo_pad(layout)
+    pgrid = grid if layout is None else padded_plane_grid(grid, layout.halo)
+    if horizontal:
+        scheme = getattr(euler_config, "horizontal_advection_scheme", "upwind1")
+        theta_e, rho_e, u_e, v_e = pad(
+            ev.theta_prime.data, ev.rho_prime.data, ev.u.data, ev.v.data)
+        rho_e = rho_0 + rho_e
+        theta_x, dev_x = _theta_faces(theta_e, rho_e, u_e, 1, scheme)
+        theta_y, dev_y = _theta_faces(theta_e, rho_e, v_e, 0, scheme)
 
-    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-        compute_exner_perturbation,
-    )
-
-    b_moist = _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout)
-    u_c, v_c, w_c, theta_p_c, rho_p_c = u, v, w, theta_p, rho_p
-    flux_x = jnp.zeros_like(u)
-    flux_y = jnp.zeros_like(v)
+    pi_last = None
+    sums = [jnp.zeros_like(u)] * 4      # Fx, Fy, x and y pressure push
+    # A Python loop: n_substeps is static, and straight-line code lets XLA
+    # fuse across substeps.
     for _ in range(int(n_substeps)):
-        theta_total, rho_total = sanitize_theta_rho(
-            theta_0 + theta_p_c, rho_0 + rho_p_c,
-        )
-        # 1+2. Horizontal pressure gradient -> forward u, v update.
-        pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
-        grad_pi_x = grad_x_vlast(pi_p, grid)
-        grad_pi_y = grad_y_vlast(pi_p, grid)
-        theta_xface = interp_cell_to_xface_vlast(theta_total, grid)
-        theta_yface = interp_cell_to_yface_vlast(theta_total, grid)
-        u_new = u_c + dt_s * (-c_p * theta_xface * grad_pi_x)
-        v_new = v_c + dt_s * (-c_p * theta_yface * grad_pi_y)
+        theta_p_pad, rho_p_pad = (
+            pad(theta_p, rho_p) if horizontal else (theta_p, rho_p))
+        pi_p = compute_exner_perturbation(rho_p_pad, theta_p_pad, height_coord)
+        local = crop if horizontal else (lambda a: a)
+        exner = height_coord.exner_ref + local(pi_p)
+        pi_damp = (None if beta == 0.0 or pi_last is None
+                   else beta * (pi_p - pi_last))
+        # rho * (theta_new - theta) = -dt (div(F theta_face) - theta div F):
+        # the increment, so that fp32 keeps it.
+        div, gain, dtheta = -slow_rho, 0.0, slow_theta
+        heat = 0.0                  # [J/m^3], kinetic energy lost to damping
+        if horizontal:
+            rho_pad = sanitize_theta_rho(
+                theta_0 + theta_p_pad, rho_0 + rho_p_pad)[1]
+            rho_x = interp_cell_to_xface_vlast(rho_pad, pgrid)
+            rho_y = interp_cell_to_yface_vlast(rho_pad, pgrid)
+            dpi_x = grad_x_vlast(pi_p, pgrid)
+            dpi_y = grad_y_vlast(pi_p, pgrid)
+            du = -c_p * (theta_0 + theta_x) * dpi_x
+            dv = -c_p * (theta_0 + theta_y) * dpi_y
+            # c_p rho theta: dp = c_p rho theta dpi
+            dp_dpi = c_p * rho_pad * (theta_0 + theta_p_pad)
+            push_x = -interp_cell_to_xface_vlast(dp_dpi, pgrid) * dpi_x
+            push_y = -interp_cell_to_yface_vlast(dp_dpi, pgrid) * dpi_y
+            if pi_damp is not None:
+                damp_x = -grad_x_vlast(dp_dpi * pi_damp, pgrid)
+                damp_y = -grad_y_vlast(dp_dpi * pi_damp, pgrid)
+                push_x, push_y = push_x + damp_x, push_y + damp_y
+                damp_x, damp_y = damp_x / rho_x, damp_y / rho_y
+                du, dv = du + damp_x, dv + damp_y
+            u = u + dt_s * (crop(du) + slow_u)
+            v = v + dt_s * (crop(dv) + slow_v)
+            # backward: density at the start of the substep, new winds
+            fx = crop(rho_x) * u
+            fy = crop(rho_y) * v
+            fx_pad, fy_pad = pad(fx, fy)
+            div_flux = crop(divergence_vlast(fx_pad, fy_pad, pgrid))
+            div = div + div_flux
+            gain = theta_p * div_flux - crop(divergence_vlast(
+                fx_pad * theta_x, fy_pad * theta_y, pgrid))
+            if scheme != "centered":
+                gain = gain + crop(_enthalpy_flux_gain(
+                    fx_pad * dev_x, fy_pad * dev_y,
+                    height_coord.exner_ref + pi_p, pgrid))
+            if pi_damp is not None:
+                heat = -dt_s * crop(
+                    interp_xface_to_cell_vlast(fx_pad * damp_x, pgrid)
+                    + interp_yface_to_cell_vlast(fy_pad * damp_y, pgrid))
+            if return_mass_flux:
+                sums = [a + dt_s * b for a, b in zip(
+                    sums, (fx, fy, crop(push_x), crop(push_y)))]
+        else:
+            u, v = u + dt_s * slow_u, v + dt_s * slow_v
+        if implicit:
+            # The implicit w answers the pressure AFTER the horizontal flow
+            # (WRF, MPAS-A, ICON). Solved on the old pressure it fights a
+            # vertical convergence the horizontal flow has already carried
+            # off: a vertical viscosity of c_s^2 dt_s on every updraft.
+            rho_p = rho_p - dt_s * div
+            theta_p = theta_p + dt_s * (gain / (rho_0 + rho_p) + dtheta)
+            div, gain, dtheta = 0.0, 0.0, 0.0
+        if w_force is not None:     # before the kernel: the mass flux feels it
+            w = (w + dt_s * w_force).at[..., 0].set(0.0).at[..., -1].set(0.0)
+        explicit_damp = ({} if pi_damp is None or implicit
+                         else {"pi_damp": local(pi_damp)})
+        w, rho_w, rho_p_new, lost = kernel(
+            w, theta_p, rho_p, height_coord, J, dt_s, 0.0, g, flux_form=True,
+            **explicit_damp)
+        rho_p_new = rho_p_new - dt_s * div
+        theta = theta_0 + theta_p
+        gain = gain + _vertical_flux_transport(
+            theta, rho_w[..., 1:-1], dz) / J[..., None]
+        if lost is not None:
+            heat = heat + _interface_to_full(lost, height_coord)
+        if van_leer:
+            departure = rho_w[..., 1:-1] * (
+                tracer_vertical_face_value(
+                    theta[..., None], rho_w[..., None], "van_leer")[..., 1:-1, 0]
+                - 0.5 * (theta[..., :-1] + theta[..., 1:]))
+            enthalpy = jnp.pad(
+                departure * 0.5 * (exner[..., :-1] + exner[..., 1:]),
+                ((0, 0),) * (w.ndim - 1) + ((1, 1),))
+            gain = gain + (enthalpy[..., 1:] - enthalpy[..., :-1]) / (
+                exner * dz * J[..., None])
+        theta_p = theta_p + (dt_s * gain + heat / (c_p * exner)) / (
+            rho_0 + rho_p_new) + dt_s * dtheta
+        rho_p, pi_last = rho_p_new, pi_p
 
-        # 3. Vertical acoustic implicit (w) + vertical continuity +
-        #    vertical theta advection (shared column kernel).
-        #    Pass beta=0.0 here so the kernel does NOT off-center the
-        #    vertical continuity in isolation — we apply Skamarock-Klemp
-        #    off-centering to the FULL (vertical + horizontal) divergence
-        #    below, so both legs receive consistent acoustic damping
-        #    (cavecrew review: asymmetric off-centering between the
-        #    vertical and horizontal continuity breaks the f-b stencil).
-        w_new, theta_p_new, rho_p_vert = _substep_vertical_acoustic_leg(
-            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g,
-            euler_config, tri_bands,
-        )
-        # 3b. Frozen SAM moist buoyancy (vapour-virtual + condensate loading) on
-        #     w, applied EACH substep so the condensate-loading drag balances the
-        #     dry θ' buoyancy at the same frequency (fixes the updraft runaway).
-        if b_moist is not None:
-            w_new = (w_new + dt_s * b_moist).at[..., 0].set(0.0).at[..., -1].set(0.0)
-
-        # 4. Horizontal mass-flux divergence (backward: uses new u, v).
-        #    rho_total reflects the pre-update rho_p_c (forward-backward
-        #    convention: the mass flux uses the state at the start of the
-        #    substep, the velocity from the just-completed forward step).
-        rho_xface = interp_cell_to_xface_vlast(rho_total, grid)
-        rho_yface = interp_cell_to_yface_vlast(rho_total, grid)
-        horiz_div = divergence_vlast(
-            rho_xface * u_new, rho_yface * v_new, grid,
-        )
-        rho_p_new = rho_p_vert - dt_s * horiz_div
-        # Off-center the FULL divergence update (Skamarock-Klemp 2008).
-        # rho_p_vert already carries -dt_s*vert_div (kernel, beta=0), so
-        # rho_p_new now carries the total -dt_s*(vert+horiz)_div; apply
-        # the off-centering blend once on the combined result.
-        if beta != 0.0:
-            rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
-        if return_mass_flux:
-            flux_x = flux_x + (1.0 + beta) * dt_s * rho_xface * u_new
-            flux_y = flux_y + (1.0 + beta) * dt_s * rho_yface * v_new
-
-        u_c, v_c, w_c, theta_p_c, rho_p_c = (
-            u_new, v_new, w_new, theta_p_new, rho_p_new,
-        )
-
-    out = PlaneNonHydrostaticState(
-        u=state.u.replace(data=u_c),
-        v=state.v.replace(data=v_c),
-        w=state.w.replace(data=w_c),
-        theta_prime=state.theta_prime.replace(data=theta_p_c),
-        rho_prime=state.rho_prime.replace(data=rho_p_c),
-        phis=state.phis,
-        tracers=state.tracers,
+    out = state._replace(
+        u=state.u.replace(data=u),
+        v=state.v.replace(data=v),
+        w=state.w.replace(data=w),
+        theta_prime=state.theta_prime.replace(data=theta_p),
+        rho_prime=state.rho_prime.replace(data=rho_p),
     )
-    return (out, (flux_x, flux_y)) if return_mass_flux else out
-
-
-def _tracer_face_value(f, flux, axis, scheme):
-    """Tracer value on the C-grid faces between cells ``i-1`` and ``i`` along
-    ``axis`` (periodic), upwinded by the sign of the transporting ``flux``."""
-    f_im1 = jnp.roll(f, 1, axis=axis)
-    if scheme == "centered":
-        return 0.5 * (f_im1 + f)
-    if scheme == "upwind1":
-        return jnp.where(flux >= 0.0, f_im1, f)
-    from legoesm.core.flux_limiters import van_leer_face_values
-    phi_pos, phi_neg = van_leer_face_values(
-        jnp.roll(f, 2, axis=axis), f_im1, f, jnp.roll(f, -1, axis=axis))
-    return jnp.where(flux >= 0.0, phi_pos, phi_neg)
+    return (out, tuple(sums)) if return_mass_flux else out
 
 
 def tracer_vertical_face_value(f, flux, scheme):
@@ -2886,7 +2893,7 @@ def tracer_vertical_face_value(f, flux, scheme):
     return jnp.where(flux <= 0.0, phi_pos, phi_neg)
 
 
-def plane_conservative_tracer_stage(
+def plane_conservative_stage(
     base: PlaneNonHydrostaticState,
     eval_state: PlaneNonHydrostaticState,
     state_slow: PlaneNonHydrostaticState,
@@ -2897,8 +2904,15 @@ def plane_conservative_tracer_stage(
     height_coord: HeightCoordinate,
     config: CompressibleEulerConfig,
     layout=None,
+    transport_steps: int = 1,
 ) -> PlaneNonHydrostaticState:
-    """Mass-conserving tracer update of one split-explicit RK stage (#2641).
+    """Mass-conserving end of one split-explicit RK stage: tracers (#2641) and
+    horizontal momentum.
+
+    The slow tendency moved the winds with the mass flux of the evaluation
+    state, the acoustic loop moved the air with its own.
+    :func:`_wind_on_stage_flux` settles the difference, so that ``sum(rho u)``
+    changes by the slow forces alone, to rounding.
 
     MPAS-A / WRF: tracers ride the mass flux continuity used over the stage,
     reconstructed from the evaluation state, in flux form::
@@ -2907,59 +2921,68 @@ def plane_conservative_tracer_stage(
                       + [G q_f]_below - [G q_f]_above + dt_eff rho_eval dq_slow
 
     ``F_h`` is ``dt_eff * rho_face * u`` at the evaluation state (the slow
-    continuity flux), or the acoustic accumulation ``(Fx, Fy)`` returned
+    continuity flux), or the acoustic accumulation ``Fx, Fy`` returned
     with the state when the horizontal is substepped; ``G`` is the
     time-integrated upward mass flux, recovered exactly from the acoustic
     density change because vertical acoustic continuity is a pure flux
     divergence between rigid lids. ``dq_slow`` carries SGS and physics.
     Tracer mass ``sum(rho q dV)`` is conserved to round-off; a uniform ``q``
-    stays uniform unless a non-flux term (sponge, rho' hyperdiffusion,
-    physics, mass fixer) changes ``rho``. Flat terrain only (J = 1, asserted
-    at model construction). ``layout`` (multi-rank) pads with the packed halo
+    stays uniform unless a non-flux term (sponge, physics, mass fixer)
+    changes ``rho``. Flat terrain only (J = 1, asserted at model
+    construction). ``layout`` (multi-rank) pads with the packed halo
     exchange; serial pads periodically.
+
+    A cell cannot send out more tracer than it has when the fluxes carry the
+    ``q`` of the state they are taken from: ``eval_state`` is ``base``, or
+    (Shu-Osher) a part of it. ``ws_rk3`` steps from ``base`` with the fluxes
+    of a later state, so there the caller passes the tracers of ``base`` and,
+    for the last stage, ``transport_steps=3``: SSP-RK3 over the stage on its
+    frozen mass flux, third order in ``q`` and as positive as one step.
     """
-    from legoesm.atmosphere.dynamics.les import plane_operators_halo as oh
-    if layout is None:
-        h = 2
-
-        def pad(*arrs):
-            return [jnp.pad(a, ((h, h), (h, h)) + ((0, 0),) * (a.ndim - 2),
-                            mode="wrap") for a in arrs]
-    else:
-        from legoesm.parallel.plane_mpi import packed_exchange_halo_plane_yxz
-        h = layout.halo
-
-        def pad(*arrs):
-            return packed_exchange_halo_plane_yxz(*arrs, layout=layout)
-
+    pad, crop = _halo_pad(layout)
+    h = 2 if layout is None else layout.halo
+    pgrid = grid if layout is None else padded_plane_grid(grid, h)
     rho_0 = height_coord.rho_ref
     dz = height_coord.dz
-    q_e = eval_state.tracers.data
-    ny, nx, nlev, n_tr = q_e.shape
-    q_flat = q_e.reshape(ny, nx, nlev * n_tr)
     if isinstance(acoustic_out, PlaneNonHydrostaticState):
-        out = acoustic_out
+        out, flux, push = acoustic_out, None, None
         _, rho_e_flux = sanitize_theta_rho(
             height_coord.theta_ref + eval_state.theta_prime.data,
             rho_0 + eval_state.rho_prime.data,
         )
         rho_pad, u_pad, v_pad = pad(
             rho_e_flux, eval_state.u.data, eval_state.v.data)
-        fx_pad = dt_eff * interp_cell_to_xface_vlast(rho_pad, grid) * u_pad
-        fy_pad = dt_eff * interp_cell_to_yface_vlast(rho_pad, grid) * v_pad
+        fx_pad = dt_eff * interp_cell_to_xface_vlast(rho_pad, pgrid) * u_pad
+        fy_pad = dt_eff * interp_cell_to_yface_vlast(rho_pad, pgrid) * v_pad
         # The slow horizontal flux already reached rho via the slow tendency.
         drho_vert = out.rho_prime.data - state_slow.rho_prime.data
     else:
-        out, (flux_x, flux_y) = acoustic_out
-        fx_pad, fy_pad = pad(flux_x, flux_y)
+        out, (*flux, push_x, push_y) = acoustic_out
+        push = push_x, push_y
+        fx_pad, fy_pad = pad(*flux)
         drho_vert = (out.rho_prime.data - state_slow.rho_prime.data
-                     + oh.divergence_vlast_halo(fx_pad, fy_pad, grid, h))
-    # The packed exchange needs equal-shape slabs: tracers go separately.
-    q_pad, = pad(q_flat)
+                     + crop(divergence_vlast(fx_pad, fy_pad, pgrid)))
     # Upward mass through interface j (0 = top) = column gain above it.
     g_inner = jnp.cumsum(drho_vert * dz, axis=-1)[..., :-1]
+    out = _wind_on_stage_flux(
+        base, eval_state, state_slow, out, flux, g_inner, push, slow_tend,
+        dt_eff, grid, height_coord, layout)
+
+    ny, nx, nlev, n_tr = base.tracers.data.shape
+    if n_tr == 0:
+        return out
+    if config.hyperdiff_rho_coeff > 0.0:
+        # The air rho' hyperdiffusion moved brings its tracers along.
+        pad2, crop2 = _halo_pad(layout, 2)
+        grid2 = grid if layout is None else padded_plane_grid(grid, 2)
+        lap_rho = laplacian_vlast(pad2(eval_state.rho_prime.data)[0], grid2)
+        diff_x, diff_y = pad(*(
+            dt_eff * config.hyperdiff_rho_coeff * crop2(grad(lap_rho, grid2))
+            for grad in (grad_x_vlast, grad_y_vlast)))
+        fx_pad, fy_pad = fx_pad + diff_x, fy_pad + diff_y
     pad_w = ((0, 0),) * (g_inner.ndim - 1) + ((1, 1),)
     g_flux = jnp.pad(g_inner, pad_w)[..., None]          # (ny, nx, nlev+1, 1)
+    fx, fy = fx_pad[..., None], fy_pad[..., None]
 
     scheme = getattr(config, "horizontal_advection_scheme", "upwind1")
     h_scheme = "van_leer" if scheme == "weno5" else scheme
@@ -2969,183 +2992,100 @@ def plane_conservative_tracer_stage(
         # face values, and tracer mass would leak at rank boundaries.
         raise ValueError(
             f"van_leer tracer faces need a halo of 2; layout.halo={h}.")
-    q_pad = q_pad.reshape(q_pad.shape[:2] + (nlev, n_tr))
-    fx = fx_pad[..., None]
-    fy = fy_pad[..., None]
-    # Roll-based faces on the padded slab: only the outer ring wraps wrongly,
-    # and the interior divergence never reads it (halo >= stencil reach).
-    tx = fx * _tracer_face_value(q_pad, fx, 1, h_scheme)
-    ty = fy * _tracer_face_value(q_pad, fy, 0, h_scheme)
-    div_h = jax.vmap(lambda a, b: oh.divergence_vlast_halo(a, b, grid, h),
-                     in_axes=-1, out_axes=-1)(tx, ty)
-    gq = g_flux * tracer_vertical_face_value(q_e, g_flux, v_scheme)
-    gain_z = (gq[..., 1:, :] - gq[..., :-1, :]) / dz[:, None]
-    rho_b = plane_total_density(base, height_coord)[..., None]
-    rho_e = plane_total_density(eval_state, height_coord)[..., None]
-    rho_o = plane_total_density(out, height_coord)[..., None]
-    mq = (rho_b * base.tracers.data - div_h + gain_z
-          + dt_eff * rho_e * slow_tend.tracers.data)
+    rho_b, rho_e, rho_o = (
+        plane_total_density(x, height_coord)[..., None]
+        for x in (base, eval_state, out))
+    source = dt_eff * rho_e * slow_tend.tracers.data
+
+    def moved(q):
+        """Tracer mass the stage brings into each cell when ``q`` rides it."""
+        # The packed exchange needs equal-shape slabs: tracers go separately.
+        q_pad = pad(q.reshape(ny, nx, nlev * n_tr))[0]
+        q_pad = q_pad.reshape(q_pad.shape[:2] + (nlev, n_tr))
+        # Roll-based faces on the padded slab: only the outer ring wraps
+        # wrongly, and the interior divergence never reads it.
+        tx = fx * _face_value(q_pad, fx, 1, h_scheme)
+        ty = fy * _face_value(q_pad, fy, 0, h_scheme)
+        div_h = crop(jax.vmap(lambda a, b: divergence_vlast(a, b, pgrid),
+                              in_axes=-1, out_axes=-1)(tx, ty))
+        gq = g_flux * tracer_vertical_face_value(q, g_flux, v_scheme)
+        return (gq[..., 1:, :] - gq[..., :-1, :]) / dz[:, None] - div_h + source
+
+    mq_b = rho_b * base.tracers.data
+    mq = mq_b + moved(eval_state.tracers.data)
+    if transport_steps == 3:
+        # each step starts with the tracers and the air of the one before
+        mq = mq_b + 0.25 * (mq + moved(mq / rho_o) - mq_b)
+        mq = mq_b + 2.0 / 3.0 * (mq + moved(mq / (0.5 * (rho_b + rho_o))) - mq_b)
+    elif transport_steps != 1:
+        raise ValueError(f"transport_steps={transport_steps}: 1 or 3")
     return out._replace(tracers=out.tracers.replace(data=mq / rho_o))
 
 
-def plane_acoustic_substeps_si_horizontal_halo(
-    state: PlaneNonHydrostaticState,
-    slow_tend: PlaneNonHydrostaticTendencies,
-    dt_s: float,
-    n_substeps: int,
-    config: SplitExplicitConfig,
-    height_coord: HeightCoordinate,
-    terrain_metric: TerrainMetric,
-    euler_config: CompressibleEulerConfig,
-    grid: PlaneGrid,
-    layout,
-    return_mass_flux: bool = False,
-):
-    """Halo-aware full Skamarock-Klemp split-explicit acoustic substep.
+def _wind_on_stage_flux(base, eval_state, state_slow, out, flux, flux_z, push,
+                        slow_tend, dt_eff, grid, height_coord, layout):
+    """``u`` and ``v`` of ``out`` with their momentum in flux form.
 
-    ``return_mass_flux`` as in :func:`plane_acoustic_substeps_si_horizontal`
-    (interior-shape fluxes).
+    Wanted, with ``m`` the mass of a wind's control volume, ``F`` the stage's
+    time-integrated mass flux (``flux = (Fx, Fy)`` of the acoustic loop, or
+    ``None`` when the slow tendency moved the air horizontally; ``flux_z``
+    upward at the inner interfaces), ``S`` the slow forces and ``push`` the
+    time-integrated pressure force of the acoustic loop::
 
-    Multi-rank counterpart of
-    :func:`plane_acoustic_substeps_si_horizontal`: same forward-backward
-    scheme, but every horizontal stencil reads a halo-padded slab
-    instead of a ``jnp.roll`` over the (absent) global array. Per
-    substep it issues exactly TWO packed halo rounds:
+        m_out u_out = m_base u_base - div(F u_face) + dt S + push
 
-    1. ``(theta', rho')`` before the update — the Exner perturbation
-       and the sanitized ``theta_total``/``rho_total`` are pointwise,
-       so they are computed ON the padded slabs; the C-grid pressure
-       gradient and face interpolations then produce interior-shape
-       ``u``/``v`` updates.
-    2. the horizontal mass fluxes ``(rho_xface*u_new, rho_yface*v_new)``
-       — re-padded so the backward C-grid divergence closes on the
-       interior.
+    The slow tendency ``du`` gave ``dt du`` with the flux ``F_e`` and mass
+    ``m_e`` of the evaluation state. The rest, all of it from quantities a
+    stage apart (second order in dt), is::
 
-    The vertical implicit solve, vertical continuity and vertical theta
-    advection reuse the shared column kernel (column-local, no MPI).
-    At ``layout.n_ranks == 1`` the packed exchange degenerates to
-    ``jnp.pad(mode='wrap')`` and this function reproduces the serial
-    substep (same stencil arithmetic on wrapped halos).
+        m_out du_rest = (u_base - u_e) (m_base - m_out)
+                        - [div(dF u_e) - u_e div dF] + dt (m_e - m_out) du,
 
-    ``layout`` and ``n_substeps`` are static, so the Python substep
-    loop unrolls at trace time with one sendrecv token chain per
-    exchange.
+    ``dF = F - dt F_e``, with centred face values; the loop pushed the wind
+    ``u_loop`` from ``u_slow`` with the density and theta of other moments, so
+    ``push - m_out (u_loop - u_slow)`` comes on top.
     """
-    del slow_tend
-    from legoesm.atmosphere.dynamics.les import plane_operators_halo as oh
-    from legoesm.parallel.plane_mpi import packed_exchange_halo_plane_yxz
+    dz = height_coord.dz
+    pad, crop = _halo_pad(layout, 2)
+    pgrid = grid if layout is None else padded_plane_grid(grid, 2)
+    (rho_b, rho_e, rho_o, u_b, u_e, du, v_b, v_e, dv) = pad(
+        *(plane_total_density(s, height_coord) for s in (base, eval_state, out)),
+        base.u.data, eval_state.u.data, slow_tend.u.data,
+        base.v.data, eval_state.v.data, slow_tend.v.data)
+    # one level less than the rest: its own exchange
+    dflux_z, = pad(flux_z - dt_eff * interface_mean(
+        plane_total_density(eval_state, height_coord), dz)
+        * eval_state.w.data[..., 1:-1])
+    dflux_x = dflux_y = jnp.zeros_like(u_e)
+    if flux is not None:
+        dflux_x, dflux_y = pad(*flux)
+        dflux_x = dflux_x - dt_eff * interp_cell_to_xface_vlast(
+            rho_e, pgrid) * u_e
+        dflux_y = dflux_y - dt_eff * interp_cell_to_yface_vlast(
+            rho_e, pgrid) * v_e
 
-    g = euler_config.g
-    J = terrain_metric.jacobian
-    beta = euler_config.acoustic_off_centering
-    implicit_buoyancy = euler_config.implicit_buoyancy
-    c_p = _c_pd_constant()
-    theta_0 = height_coord.theta_ref
-    rho_0 = height_coord.rho_ref
-    h = layout.halo
+    def rest(to_face, f_b, f_e, df, push=None, pushed=None):
+        moved = _flux_transport(
+            f_e, to_face(dflux_x, pgrid), to_face(dflux_y, pgrid), pgrid,
+            "centered")[0] + _vertical_flux_transport(
+                f_e, to_face(dflux_z, pgrid), dz)
+        m_out = to_face(rho_o, pgrid)
+        settled = crop(((f_b - f_e) * (to_face(rho_b, pgrid) - m_out) + moved
+                        + dt_eff * (to_face(rho_e, pgrid) - m_out) * df)
+                       / m_out)
+        if push is None:
+            return settled
+        return settled + (push / crop(m_out) - pushed)
 
-    u = state.u.data
-    v = state.v.data
-    w = state.w.data
-    theta_p = state.theta_prime.data
-    rho_p = state.rho_prime.data
-
-    tri_bands = (precompute_si_tridiag_bands(
-        height_coord, J, dt_s, g, implicit_buoyancy,
-        nlev=theta_p.shape[-1],
-    ) if euler_config.semi_implicit_acoustic else None)
-
-    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-        compute_exner_perturbation,
-    )
-
-    b_moist = _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout)
-    u_c, v_c, w_c, theta_p_c, rho_p_c = u, v, w, theta_p, rho_p
-    flux_x = jnp.zeros_like(u)
-    flux_y = jnp.zeros_like(v)
-    for _ in range(int(n_substeps)):
-        # Exchange 1: θ', ρ'. sanitize + Exner are pointwise, so the
-        # padded totals/π' are exact on the halo ring; the reach-1
-        # C-grid stencils below then close on the interior.
-        theta_p_pad, rho_p_pad = packed_exchange_halo_plane_yxz(
-            theta_p_c, rho_p_c, layout=layout,
-        )
-        theta_total_pad, rho_total_pad = sanitize_theta_rho(
-            theta_0 + theta_p_pad, rho_0 + rho_p_pad,
-        )
-        # 1+2. Horizontal pressure gradient -> forward u, v update
-        #      (interior-shape results from the padded slabs).
-        pi_p_pad = compute_exner_perturbation(
-            rho_p_pad, theta_p_pad, height_coord,
-        )
-        grad_pi_x = oh.grad_x_vlast_halo(pi_p_pad, grid, h)
-        grad_pi_y = oh.grad_y_vlast_halo(pi_p_pad, grid, h)
-        theta_xface = oh.interp_cell_to_xface_vlast_halo(
-            theta_total_pad, grid, h,
-        )
-        theta_yface = oh.interp_cell_to_yface_vlast_halo(
-            theta_total_pad, grid, h,
-        )
-        u_new = u_c + dt_s * (-c_p * theta_xface * grad_pi_x)
-        v_new = v_c + dt_s * (-c_p * theta_yface * grad_pi_y)
-
-        # 3. Vertical acoustic implicit (w) + vertical continuity +
-        #    vertical theta advection (shared column kernel; column-
-        #    local, interior arrays). beta=0.0 here — the Skamarock-
-        #    Klemp off-centering is applied ONCE on the combined
-        #    vertical+horizontal divergence below, exactly like the
-        #    serial si_horizontal substep.
-        w_new, theta_p_new, rho_p_vert = _substep_vertical_acoustic_leg(
-            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, g,
-            euler_config, tri_bands,
-        )
-        # 3b. Frozen SAM moist buoyancy on w, each substep (layout-aware
-        #     global mean inside the helper when configured).
-        if b_moist is not None:
-            w_new = (w_new + dt_s * b_moist).at[..., 0].set(0.0).at[..., -1].set(0.0)
-
-        # 4. Horizontal mass-flux divergence (backward: uses new u, v;
-        #    mass flux uses the start-of-substep rho_total).
-        rho_xface = oh.interp_cell_to_xface_vlast_halo(
-            rho_total_pad, grid, h,
-        )
-        rho_yface = oh.interp_cell_to_yface_vlast_halo(
-            rho_total_pad, grid, h,
-        )
-        # Exchange 2: re-pad the interior fluxes so the C-grid
-        # divergence closes on the interior.
-        flux_u_pad, flux_v_pad = packed_exchange_halo_plane_yxz(
-            rho_xface * u_new, rho_yface * v_new, layout=layout,
-        )
-        horiz_div = oh.divergence_vlast_halo(flux_u_pad, flux_v_pad, grid, h)
-        rho_p_new = rho_p_vert - dt_s * horiz_div
-        # Off-center the FULL divergence update (Skamarock-Klemp 2008),
-        # once, on the combined vertical+horizontal result.
-        if beta != 0.0:
-            rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
-        if return_mass_flux:
-            flux_x = flux_x + (1.0 + beta) * dt_s * rho_xface * u_new
-            flux_y = flux_y + (1.0 + beta) * dt_s * rho_yface * v_new
-
-        u_c, v_c, w_c, theta_p_c, rho_p_c = (
-            u_new, v_new, w_new, theta_p_new, rho_p_new,
-        )
-
-    out = PlaneNonHydrostaticState(
-        u=state.u.replace(data=u_c),
-        v=state.v.replace(data=v_c),
-        w=state.w.replace(data=w_c),
-        theta_prime=state.theta_prime.replace(data=theta_p_c),
-        rho_prime=state.rho_prime.replace(data=rho_p_c),
-        phis=state.phis,
-        tracers=state.tracers,
-    )
-    return (out, (flux_x, flux_y)) if return_mass_flux else out
-
-
-# --------------------------------------------------------------------- #
-# Config validation                                                     #
-# --------------------------------------------------------------------- #
+    x_push = y_push = ()
+    if push is not None:
+        x_push = push[0], out.u.data - state_slow.u.data
+        y_push = push[1], out.v.data - state_slow.v.data
+    return out._replace(
+        u=out.u.replace(data=out.u.data + rest(
+            interp_cell_to_xface_vlast, u_b, u_e, du, *x_push)),
+        v=out.v.replace(data=out.v.data + rest(
+            interp_cell_to_yface_vlast, v_b, v_e, dv, *y_push)))
 
 
 def plane_total_density(state, height_coord):
@@ -3158,11 +3098,18 @@ def plane_total_density(state, height_coord):
     return height_coord.rho_ref.astype(dt) + rho_p.astype(dt)
 
 
-def _hold_tracer_mass(state, rho_before, height_coord):
-    """Rescale ``q`` so a density-only mass fix leaves ``rho*q`` unchanged."""
-    rho_after = plane_total_density(state, height_coord)
-    return state._replace(tracers=state.tracers.replace(
-        data=state.tracers.data * (rho_before / rho_after)[..., None]))
+def _hold_scalar_mass(state, rho_before, height_coord):
+    """Rescale theta and ``q`` so a density-only mass fix leaves ``rho*theta``
+    and ``rho*q`` unchanged."""
+    ratio = rho_before / plane_total_density(state, height_coord)
+    theta_p = state.theta_prime.data
+    # theta_ref (ratio - 1) last: exactly theta' when nothing was fixed
+    return state._replace(
+        theta_prime=state.theta_prime.replace(
+            data=(theta_p * ratio + height_coord.theta_ref * (ratio - 1.0)
+                  ).astype(theta_p.dtype)),
+        tracers=state.tracers.replace(
+            data=state.tracers.data * ratio[..., None]))
 
 
 def validate_plane_config(config: CompressibleEulerConfig) -> None:
@@ -3177,7 +3124,7 @@ def validate_plane_config(config: CompressibleEulerConfig) -> None:
     - ``use_coriolis``
     - ``acoustic_off_centering``
     - ``fix_mass``, ``anchor_mass_to_initial``
-    - ``outer_integrator`` (any valid SSP-RK choice)
+    - ``outer_integrator`` (``ws_rk3``, ``ssp_rk3``, ``ssp_rk34``)
 
     Unsupported in PR2b (raise):
     - ``semi_implicit_acoustic`` — needs tridiagonal column solve in
@@ -3188,7 +3135,7 @@ def validate_plane_config(config: CompressibleEulerConfig) -> None:
       — biharmonic damping lands in PR3.
     """
     # semi_implicit_acoustic now supported via
-    # plane_acoustic_substeps_semi_implicit (per-column Thomas solve
+    # plane_acoustic_substeps (per-column Thomas solve
     # using the shared semi_implicit_acoustic_column_kernel).
     # ``sponge_coeff > 0``: the top sponge acts on ``w`` after the RK step
     # (``_split_step``), or with ``sponge_w_only=False`` on all fields inside
@@ -3204,26 +3151,11 @@ def validate_plane_config(config: CompressibleEulerConfig) -> None:
     # them up front rather than silently treating them as off.
     # substep_horizontal_acoustic moves the horizontal PG + continuity
     # OUT of the slow tendency into the full-split acoustic substep
-    # (plane_acoustic_substeps_si_horizontal), whose vertical leg is
+    # (plane_acoustic_substeps), whose vertical leg is
     # implicit (semi_implicit_acoustic=True) or explicit forward-backward
     # (False, Klemp-Wilhelmson / CM1 psolver=2). Both combinations are
     # supported; the step dispatch routes every substep_horizontal_acoustic
     # config there, so the horizontal PG is never dropped.
-    # In the explicit full split the Skamarock-Klemp (1+beta) blend of the
-    # divergence update damps nothing (the forward-backward amplification
-    # matrix keeps determinant 1) and only shrinks the stability limit by
-    # 1/sqrt(1+beta), so refuse beta > 0 there (it is a vertically-implicit
-    # damping; the explicit KW split uses none).
-    if (getattr(config, "substep_horizontal_acoustic", False)
-            and not config.semi_implicit_acoustic
-            and config.acoustic_off_centering != 0.0):
-        raise ValueError(
-            f"acoustic_off_centering={config.acoustic_off_centering!r} with "
-            "substep_horizontal_acoustic=True and semi_implicit_acoustic="
-            "False: off-centering damps nothing in the explicit full split "
-            "and narrows its stability limit. Use 0.0, or "
-            "semi_implicit_acoustic=True."
-        )
     for name, value in (
         ("hyperdiff_coeff", config.hyperdiff_coeff),
         ("hyperdiff_rho_coeff", config.hyperdiff_rho_coeff),
@@ -3513,10 +3445,9 @@ class PlaneCompressibleEulerModel:
         Each rank owns a local slab. Halo exchange via
         :func:`packed_exchange_halo_plane_yxz` per slow-tendency call.
         Acoustic substeps are vertical-only (column-local, no MPI)
-        unless ``substep_horizontal_acoustic=True``, which routes to
-        the halo-aware full Skamarock-Klemp substep
-        (:func:`plane_acoustic_substeps_si_horizontal_halo` — two
-        packed halo rounds per acoustic substep).
+        unless ``substep_horizontal_acoustic=True``: then
+        :func:`plane_acoustic_substeps` makes two packed halo rounds per
+        substep.
 
         Multi-rank runs a cached jit'd split-explicit core (mpi4jax
         sendrecv traces inside ``jax.jit`` — one token chain per
@@ -3551,13 +3482,10 @@ class PlaneCompressibleEulerModel:
             # step() honours substep_horizontal_acoustic.
             return self.step(state_local, dt)
 
-        # Full Skamarock-Klemp split on multi-rank: the halo-aware
-        # SI-horizontal substep (plane_acoustic_substeps_si_horizontal_halo)
-        # exchanges (θ', ρ') + the mass fluxes on EVERY acoustic substep
-        # (two packed rounds/substep) and the halo slow tendency drops
-        # the horizontal PG + continuity so nothing is double-counted.
-        # The vertical leg is implicit or explicit per
-        # semi_implicit_acoustic (_substep_vertical_acoustic_leg).
+        # With the full Skamarock-Klemp split every acoustic substep exchanges
+        # (θ', ρ') + the mass fluxes (two packed rounds/substep) and the halo
+        # slow tendency drops the horizontal PG + continuity so nothing is
+        # double-counted.
         substep_horiz = getattr(
             self.config, "substep_horizontal_acoustic", False,
         )
@@ -3581,6 +3509,7 @@ class PlaneCompressibleEulerModel:
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
+            slow_in_acoustic=True,
         )
 
         conservative = state_local.tracers.data.shape[-1] > 0
@@ -3604,29 +3533,11 @@ class PlaneCompressibleEulerModel:
                 tracers=s.tracers.replace(data=tend.dtracers_dt.data),
             )
 
-        if substep_horiz:
-            # Full split (horizontal + vertical acoustics substepped); the
-            # vertical leg is implicit or explicit per semi_implicit_acoustic.
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps_si_horizontal_halo(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
-                    self.grid, layout, return_mass_flux=conservative,
-                )
-        elif self.config.semi_implicit_acoustic:
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps_semi_implicit(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
-                    layout=layout,  # enables exact global moist-mean when configured
-                )
-        else:
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
-                    layout=layout,  # enables exact global moist-mean when configured
-                )
+        def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg, eval_state):
+            return plane_acoustic_substeps(
+                s, dt_s, n_sub, self.height_coord, self.terrain_metric,
+                self.config, self.grid, layout=layout, eval_state=eval_state,
+                return_mass_flux=substep_horiz, slow_tend=slow_tend)
 
         # Build + cache a JIT'd split-explicit core.  The eager multi-rank
         # path host-syncs on every op and every mpi4jax halo ``sendrecv``,
@@ -3652,8 +3563,7 @@ class PlaneCompressibleEulerModel:
             bool(substep_horiz), id(f_pad_cached), conservative,
             bool(self.config.mixed_precision),
         )
-        tracer_mass = (self._tracer_mass_hooks(layout) if conservative
-                       else None)
+        tracer_mass = self._mass_hooks(layout)
         if (getattr(self, "_jit_halo_core", None) is None
                 or getattr(self, "_jit_halo_key", None) != _jit_key):
             def _halo_core(s):
@@ -3713,8 +3623,7 @@ class PlaneCompressibleEulerModel:
                 stepped, target, self.grid, self.height_coord,
                 self.terrain_metric, layout, owned_mask,
             )
-            if conservative:
-                stepped = _hold_tracer_mass(stepped, rho_before, self.height_coord)
+            stepped = _hold_scalar_mass(stepped, rho_before, self.height_coord)
         # Mixed precision: the step carried tracers in fp64; store them (and
         # every other leaf) in the state's own dtypes once, here.
         return _cast_like(stepped, state_local)
@@ -3730,9 +3639,6 @@ class PlaneCompressibleEulerModel:
         slow tendencies stored in the state's dtypes. The caller casts the
         result back to the storage dtypes after the dry-mass fixer, so tracers
         are rounded to fp32 once per step."""
-        from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-            compute_exner_perturbation,
-        )
         if self.config.mixed_precision:
             state = state._replace(tracers=state.tracers.replace(
                 data=state.tracers.data.astype(jnp.float64)))
@@ -3760,18 +3666,37 @@ class PlaneCompressibleEulerModel:
             w=out.w.replace(data=w * decay),
             theta_prime=out.theta_prime.replace(data=theta_p + dtheta))
 
-    def _tracer_mass_hooks(self, layout=None) -> TracerMassHooks:
-        """Conservative tracer transport for the split-explicit step (#2641)."""
+    def _mass_hooks(self, layout=None) -> TracerMassHooks:
+        """RK blends act on ``rho*theta`` and ``rho*q`` (#2641), so both keep
+        their sums; theta' rides as the last slot of the tracer array. The
+        blended rho is the same blend, so blending ``rho*theta'`` is blending
+        ``rho*theta``, and a resting state stays at rest exactly."""
+        def scalars(s):
+            return jnp.concatenate(
+                [s.tracers.data, s.theta_prime.data[..., None]], axis=-1)
+
+        def with_scalars(s, q):
+            return s._replace(
+                tracers=s.tracers.replace(data=q[..., :-1]),
+                theta_prime=s.theta_prime.replace(
+                    data=q[..., -1].astype(s.theta_prime.data.dtype)))
+
+        from_base = self.config.outer_integrator.lower() == "ws_rk3"
+
+        def finish_stage(base, eval_state, *stage, transport_steps=1):
+            if from_base:
+                eval_state = eval_state._replace(tracers=base.tracers)
+            return plane_conservative_stage(
+                base, eval_state, *stage, grid=self.grid,
+                height_coord=self.height_coord, config=self.config,
+                layout=layout, transport_steps=transport_steps)
+
         return TracerMassHooks(
             density=lambda s: plane_total_density(s, self.height_coord),
-            tracers=lambda s: s.tracers.data,
-            with_tracers=lambda s, q: s._replace(
-                tracers=s.tracers.replace(data=q)),
-            finish_stage=functools.partial(
-                plane_conservative_tracer_stage, grid=self.grid,
-                height_coord=self.height_coord, config=self.config,
-                layout=layout),
-        )
+            tracers=scalars, with_tracers=with_scalars,
+            finish_stage=finish_stage, acoustic_eval_state=True,
+            finish_last_stage=functools.partial(
+                finish_stage, transport_steps=3))
 
     # ------------------------------------------------------------------
     # JIT boundary
@@ -3792,6 +3717,7 @@ class PlaneCompressibleEulerModel:
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
+            slow_in_acoustic=True,
         )
         conservative = state.tracers.data.shape[-1] > 0
 
@@ -3843,32 +3769,17 @@ class PlaneCompressibleEulerModel:
                 tracers=s.tracers.replace(data=tend.dtracers_dt.data),
             )
 
-        if getattr(config, "substep_horizontal_acoustic", False):
-            # Full split (horizontal + vertical acoustics substepped); the
-            # vertical leg is implicit or explicit per semi_implicit_acoustic.
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps_si_horizontal(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, config,
-                    self.grid, return_mass_flux=conservative,
-                )
-        elif config.semi_implicit_acoustic:
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps_semi_implicit(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, config,
-                )
-        else:
-            def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
-                return plane_acoustic_substeps(
-                    s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, config,
-                )
+        def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg, eval_state):
+            return plane_acoustic_substeps(
+                s, dt_s, n_sub, self.height_coord, self.terrain_metric, config,
+                self.grid, eval_state=eval_state,
+                return_mass_flux=getattr(
+                    config, "substep_horizontal_acoustic", False),
+                slow_tend=slow_tend)
 
-        tracer_mass = self._tracer_mass_hooks() if conservative else None
         state_new = self._split_step(
             state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
-            tracer_mass)
+            self._mass_hooks())
 
         if self.config.fix_mass and target_mass is not None:
             # ``target_mass`` is already the anomaly target (see
@@ -3882,9 +3793,8 @@ class PlaneCompressibleEulerModel:
                 self.terrain_metric,
                 background_mass=jnp.zeros((), target_mass.dtype),
             )
-            if conservative:
-                state_new = _hold_tracer_mass(
-                    state_new, rho_before, self.height_coord)
+            state_new = _hold_scalar_mass(
+                state_new, rho_before, self.height_coord)
         centered = (config.horizontal_advection_scheme == "centered"
                     or config.vertical_tracer_advection == "centered")
         if options and ("q_h" in options or centered):

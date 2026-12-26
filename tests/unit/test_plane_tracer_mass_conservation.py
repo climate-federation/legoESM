@@ -143,6 +143,34 @@ def test_uniform_tracer_stays_uniform(method):
     assert float(jnp.max(jnp.abs(state.tracers.data / 7e-3 - 1.0))) < 1e-13
 
 
+@pytest.mark.parametrize("integrator", ["ws_rk3", "ssp_rk3", "ssp_rk34"])
+def test_sharp_tracer_stays_positive_and_bounded(integrator):
+    """A one-cell blob in clean air: q stays in [0, 1] with every stepper.
+    ws_rk3 steps from the old state with the fluxes of a later one; without the
+    sub-steps on the frozen stage flux it takes out more than a cell holds."""
+    model, state = _model(outer_integrator=integrator, n_acoustic_substeps=6,
+                          horizontal_advection_scheme="van_leer",
+                          vertical_tracer_advection="van_leer")
+    q = jnp.zeros(state.u.data.shape + (1,)).at[3, 4, 4].set(1.0)
+    state = _perturbed(model, state, q)
+    state = state._replace(
+        u=state.u.replace(data=state.u.data + 20.0),
+        v=state.v.replace(data=state.v.data - 15.0))
+    for _ in range(10):
+        state = model.step(state, dt=5.0)
+        q = state.tracers.data
+        assert float(q.min()) >= 0.0
+        assert float(q[..., 0].max()) <= 1.0 + 1e-12
+
+
+def test_uniform_tracer_rides_the_density_hyperdiffusion():
+    model, state = _model(hyperdiff_rho_coeff=1e8)
+    state = _perturbed(model, state, jnp.ones(state.u.data.shape + (1,)))
+    for _ in range(3):
+        state = model.step(state, dt=2.0)
+    assert float(jnp.abs(state.tracers.data - 1.0).max()) < 1e-13
+
+
 def test_rk54_with_tracers_refused():
     model, state = _model(outer_integrator="ssp_rk54")
     state = _perturbed(model, state, _varying_q(state.u.data.shape))
@@ -166,12 +194,12 @@ def test_tracer_step_gradient():
 
 def test_face_values_take_the_upwind_donor():
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
-        _tracer_face_value, tracer_vertical_face_value)
+        _face_value, tracer_vertical_face_value)
     step = jnp.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])          # jump at face 3
     for scheme in ("upwind1", "van_leer"):
         f = step[None, :, None, None]
-        assert float(_tracer_face_value(f, jnp.ones_like(f), 1, scheme)[0, 3, 0, 0]) == 0.0
-        assert float(_tracer_face_value(f, -jnp.ones_like(f), 1, scheme)[0, 3, 0, 0]) == 1.0
+        assert float(_face_value(f, jnp.ones_like(f), 1, scheme)[0, 3, 0, 0]) == 0.0
+        assert float(_face_value(f, -jnp.ones_like(f), 1, scheme)[0, 3, 0, 0]) == 1.0
     f = step[None, None, :, None]                              # index 0 = top
     up = jnp.ones((1, 1, 7, 1))
     assert float(tracer_vertical_face_value(f, up, "van_leer")[0, 0, 3, 0]) == 1.0

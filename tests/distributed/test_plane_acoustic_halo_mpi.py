@@ -2,7 +2,7 @@
 
 Splits a global state across ranks, runs the halo-aware full
 Skamarock-Klemp acoustic substep locally
-(:func:`plane_acoustic_substeps_si_horizontal_halo`), gathers, and
+(:func:`plane_acoustic_substeps`), gathers, and
 compares against the serial substep on the SAME global state. Also runs
 the full ``step_halo`` with ``substep_horizontal_acoustic=True`` (the
 path that previously raised ``NotImplementedError`` on multi-rank)
@@ -30,8 +30,7 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (  # noqa: 
     PlaneCompressibleEulerModel,
     make_flat_plane_terrain_metric,
     make_rest_state,
-    plane_acoustic_substeps_si_horizontal,
-    plane_acoustic_substeps_si_horizontal_halo,
+    plane_acoustic_substeps,
 )
 from legoesm.grids.plane import create_plane_grid  # noqa: E402
 from legoesm.grids.vertical import create_height_coordinate  # noqa: E402
@@ -39,7 +38,6 @@ from legoesm.parallel.plane_mpi import (  # noqa: E402
     gather_plane_field,
     make_plane_pencil_layout,
 )
-from legoesm.timestepping.split_explicit import SplitExplicitConfig  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
@@ -110,12 +108,10 @@ def _slice_state_to_rank(state, layout):
 
 
 def _cfg(semi_implicit=True):
-    # Explicit vertical leg (Klemp-Wilhelmson full split) refuses
-    # off-centering; SI keeps the production beta = 0.1.
     return CompressibleEulerConfig(
         semi_implicit_acoustic=semi_implicit,
         substep_horizontal_acoustic=True,
-        acoustic_off_centering=0.1 if semi_implicit else 0.0,
+        acoustic_off_centering=0.1,
         n_acoustic_substeps=4,
         sponge_coeff=0.05, sponge_width=5_000.0,
         smagorinsky_cs=0.0, use_coriolis=False, fix_mass=False,
@@ -134,13 +130,11 @@ def test_acoustic_si_horizontal_halo_multirank(mpi_layout, semi_implicit):
     hc = create_height_coordinate(NLEV, H=20_000.0)
     tm_global = make_flat_plane_terrain_metric(grid_global, hc)
     cfg = _cfg(semi_implicit)
-    se_cfg = SplitExplicitConfig(n_substeps=cfg.n_acoustic_substeps)
 
     state_global = _build_state(grid_global, hc)
-    ref = plane_acoustic_substeps_si_horizontal(
-        state_global, None, 0.5, cfg.n_acoustic_substeps, se_cfg,
-        hc, tm_global, cfg, grid_global,
-    )
+    ref = plane_acoustic_substeps(
+        state_global, 0.5, cfg.n_acoustic_substeps, hc, tm_global, cfg,
+        grid_global)
 
     local_grid = create_plane_grid(
         nx=mpi_layout.nx_local, ny=mpi_layout.ny_local, nlev=NLEV,
@@ -149,10 +143,9 @@ def test_acoustic_si_horizontal_halo_multirank(mpi_layout, semi_implicit):
     local_tm = make_flat_plane_terrain_metric(local_grid, hc)
     local_state = _slice_state_to_rank(state_global, mpi_layout)
 
-    local_out = plane_acoustic_substeps_si_horizontal_halo(
-        local_state, None, 0.5, cfg.n_acoustic_substeps, se_cfg,
-        hc, local_tm, cfg, local_grid, mpi_layout,
-    )
+    local_out = plane_acoustic_substeps(
+        local_state, 0.5, cfg.n_acoustic_substeps, hc, local_tm, cfg,
+        local_grid, layout=mpi_layout)
 
     for fld in ("u", "v", "w", "theta_prime", "rho_prime"):
         gathered = gather_plane_field(
@@ -192,22 +185,19 @@ def test_acoustic_si_horizontal_halo_yslab(mpi_layout, semi_implicit):
     hc = create_height_coordinate(NLEV, H=20_000.0)
     tm_global = make_flat_plane_terrain_metric(grid_global, hc)
     cfg = _cfg(semi_implicit)
-    se_cfg = SplitExplicitConfig(n_substeps=cfg.n_acoustic_substeps)
     state_global = _build_state(grid_global, hc)
-    ref = plane_acoustic_substeps_si_horizontal(
-        state_global, None, 0.5, cfg.n_acoustic_substeps, se_cfg,
-        hc, tm_global, cfg, grid_global,
-    )
+    ref = plane_acoustic_substeps(
+        state_global, 0.5, cfg.n_acoustic_substeps, hc, tm_global, cfg,
+        grid_global)
     local_grid = create_plane_grid(
         nx=layout.nx_local, ny=layout.ny_local, nlev=NLEV,
         dx=2_000.0, dy=2_000.0, dtype=jnp.float64,
     )
     local_tm = make_flat_plane_terrain_metric(local_grid, hc)
-    local_out = plane_acoustic_substeps_si_horizontal_halo(
-        _slice_state_to_rank(state_global, layout), None, 0.5,
-        cfg.n_acoustic_substeps, se_cfg, hc, local_tm, cfg,
-        local_grid, layout,
-    )
+    local_out = plane_acoustic_substeps(
+        _slice_state_to_rank(state_global, layout), 0.5,
+        cfg.n_acoustic_substeps, hc, local_tm, cfg, local_grid,
+        layout=layout)
     for fld in ("u", "v", "w", "theta_prime", "rho_prime"):
         gathered = gather_plane_field(getattr(local_out, fld).data, layout)
         if layout.rank == 0:

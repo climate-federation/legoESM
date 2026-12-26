@@ -75,7 +75,7 @@ def test_bench_dd_scaling_single_rank_smoke():
         f"per_step={per_step_ms} ms outside (0, 60s) range."
     )
     # iter-256 (Codex iter-252..255 round-1 HIGH#1): no-op detector.
-    # Real slow_tendency_jit_split on 12x12x8 measures ~6 ms.
+    # The real slow tendency on 12x12x8 measures ~6 ms.
     # An elided pipeline would land at microseconds. Floor at
     # 0.05 ms catches a fully-elided kernel.
     assert per_step_ms > 0.05, (

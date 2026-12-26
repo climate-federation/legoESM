@@ -1,11 +1,9 @@
-"""Parity + gating tests for the halo-aware SI-horizontal acoustic substep.
+"""The acoustic loop of the plane core: with and without a halo layout, and
+against independently written stencils.
 
 At ``layout.n_ranks == 1`` the packed halo exchange devolves to
-``jnp.pad(mode='wrap')`` and the halo-aware operators reduce to the serial
-``jnp.roll`` stencils, so :func:`plane_acoustic_substeps_si_horizontal_halo`
-must reproduce :func:`plane_acoustic_substeps_si_horizontal` bit-for-bit —
-the same contract the halo slow tendency already satisfies
-(``test_plane_slow_tend_halo.py``). Multi-rank correctness is covered by
+``jnp.pad(mode='wrap')``, so :func:`plane_acoustic_substeps` with a layout must
+reproduce the call without one. Multi-rank correctness is covered by
 ``tests/distributed/test_plane_acoustic_halo_mpi.py`` under ``mpirun``.
 """
 
@@ -21,8 +19,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     make_flat_plane_terrain_metric,
     make_rest_state,
-    plane_acoustic_substeps_si_horizontal,
-    plane_acoustic_substeps_si_horizontal_halo,
+    plane_acoustic_substeps,
     plane_compressible_euler_slow_tendencies,
     validate_plane_config,
 )
@@ -32,7 +29,6 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane_halo import (
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import create_height_coordinate
 from legoesm.parallel.plane_mpi import make_plane_pencil_layout
-from legoesm.timestepping.split_explicit import SplitExplicitConfig
 
 jax.config.update("jax_enable_x64", True)
 
@@ -81,18 +77,15 @@ def _setup(moist=False, beta_oc=0.0, semi_implicit=True):
 
 
 def _run_both(grid, hc, tm, cfg, state, layout, n_sub=4, dt_s=0.5):
-    se_cfg = SplitExplicitConfig(n_substeps=n_sub)
-    serial = plane_acoustic_substeps_si_horizontal(
-        state, None, dt_s, n_sub, se_cfg, hc, tm, cfg, grid,
-    )
-    halo = plane_acoustic_substeps_si_horizontal_halo(
-        state, None, dt_s, n_sub, se_cfg, hc, tm, cfg, grid, layout,
-    )
+    serial = plane_acoustic_substeps(
+        state, dt_s, n_sub, hc, tm, cfg, grid)
+    halo = plane_acoustic_substeps(
+        state, dt_s, n_sub, hc, tm, cfg, grid, layout=layout)
     return serial, halo
 
 
 @pytest.mark.parametrize("semi_implicit, beta_oc",
-                         [(True, 0.0), (True, 0.1), (False, 0.0)])
+                         [(True, 0.0), (True, 0.1), (False, 0.0), (False, 0.1)])
 def test_si_horizontal_halo_matches_serial_single_rank(beta_oc, semi_implicit):
     grid, hc, tm, cfg, state, layout = _setup(
         beta_oc=beta_oc, semi_implicit=semi_implicit)
@@ -169,24 +162,33 @@ def test_full_split_explicit_vertical_uses_explicit_column_kernel():
                           .at[..., -1].set(0.0)),
         theta_prime=state.theta_prime.replace(data=col(state.theta_prime)),
         rho_prime=state.rho_prime.replace(data=col(state.rho_prime)))
-    out = plane_acoustic_substeps_si_horizontal(
-        state, None, 0.5, 1, SplitExplicitConfig(n_substeps=1), hc, tm, cfg,
-        grid)
-    w, th, rho = acoustic_column_kernel(
+    out = plane_acoustic_substeps(state, 0.5, 1, hc, tm, cfg, grid)
+    w, _, rho = acoustic_column_kernel(
         state.w.data, state.theta_prime.data, state.rho_prime.data, hc,
         tm.jacobian, 0.5, 0.0, cfg.g)
     np.testing.assert_array_equal(np.asarray(out.w.data), np.asarray(w))
-    np.testing.assert_array_equal(np.asarray(out.theta_prime.data),
-                                  np.asarray(th))
-    np.testing.assert_array_equal(np.asarray(out.rho_prime.data),
-                                  np.asarray(rho))
+    np.testing.assert_allclose(np.asarray(out.rho_prime.data),
+                               np.asarray(rho), rtol=0, atol=1e-16)
+    # theta rides that mass flux: rho theta in flux form, centred faces
+    rho_old = np.asarray(hc.rho_ref + state.rho_prime.data)
+    th_old = np.asarray(hc.theta_ref + state.theta_prime.data)
+    flux = np.zeros(w.shape)
+    flux[..., 1:-1] = 0.5 * (rho_old[..., 1:] + rho_old[..., :-1]) * np.asarray(
+        w)[..., 1:-1]
+    flux[..., 1:-1] *= 0.5 * (th_old[..., 1:] + th_old[..., :-1])
+    rho_th = rho_old * th_old - 0.5 * (
+        flux[..., :-1] - flux[..., 1:]) / np.asarray(hc.dz)
+    np.testing.assert_allclose(
+        np.asarray(out.theta_prime.data + hc.theta_ref),
+        rho_th / np.asarray(hc.rho_ref + rho), rtol=1e-14, atol=0)
     assert float(jnp.max(jnp.abs(out.u.data))) == 0.0
 
 
 def test_full_split_explicit_horizontal_legs_manufactured():
     """One explicit full-split substep on a 3-D non-uniform state, checked
     against independently written C-grid stencils: u, v forward by
-    -c_p theta_face d(pi')/dx with substep-start state; rho' = vertical
+    -c_p theta_face d(pi')/dx with substep-start state, theta_face = mean
+    (rho theta) / mean(rho); rho' = vertical
     kernel result - dt * div(rho_face u_new) (explicit np.roll indexing,
     x-face i between cells i-1 and i); returned mass fluxes are the
     dt-weighted face fluxes that close that rho' increment exactly."""
@@ -198,9 +200,8 @@ def test_full_split_explicit_horizontal_legs_manufactured():
     grid, hc, tm, cfg, state, _ = _setup(semi_implicit=False)
     cfg = cfg._replace(sponge_coeff=0.0)
     dt_s = 0.3
-    out, (fx, fy) = plane_acoustic_substeps_si_horizontal(
-        state, None, dt_s, 1, SplitExplicitConfig(n_substeps=1), hc, tm,
-        cfg, grid, return_mass_flux=True)
+    out, (fx, fy, push_x, push_y) = plane_acoustic_substeps(
+        state, dt_s, 1, hc, tm, cfg, grid, return_mass_flux=True)
     th = np.asarray(hc.theta_ref + state.theta_prime.data)
     rho = np.asarray(hc.rho_ref + state.rho_prime.data)
     pi = np.asarray(compute_exner_perturbation(
@@ -209,10 +210,11 @@ def test_full_split_explicit_horizontal_legs_manufactured():
     cp = constants.c_pd
     xm = lambda a: np.roll(a, 1, axis=1)  # noqa: E731  cell i-1
     ym = lambda a: np.roll(a, 1, axis=0)  # noqa: E731  cell j-1
-    u_new = np.asarray(state.u.data) - dt_s * cp * 0.5 * (th + xm(th)) * (
-        pi - xm(pi)) / dx
-    v_new = np.asarray(state.v.data) - dt_s * cp * 0.5 * (th + ym(th)) * (
-        pi - ym(pi)) / dy
+    m = rho * th
+    u_new = np.asarray(state.u.data) - dt_s * cp * (m + xm(m)) / (
+        rho + xm(rho)) * (pi - xm(pi)) / dx
+    v_new = np.asarray(state.v.data) - dt_s * cp * (m + ym(m)) / (
+        rho + ym(rho)) * (        pi - ym(pi)) / dy
     np.testing.assert_allclose(np.asarray(out.u.data), u_new, rtol=0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(out.v.data), v_new, rtol=0, atol=1e-12)
     Fx = 0.5 * (rho + xm(rho)) * u_new
@@ -228,14 +230,56 @@ def test_full_split_explicit_horizontal_legs_manufactured():
     np.testing.assert_allclose(np.asarray(fx), dt_s * Fx, rtol=1e-12, atol=0)
     np.testing.assert_allclose(np.asarray(fy), dt_s * Fy, rtol=1e-12, atol=0)
     assert float(np.max(np.abs(div))) > 0.0
+    # The pressure push is -dp/dx (dp = c_p rho theta dpi) and moves no net
+    # momentum: its sum is the chord error of dp, (dpi/pi)^2 of its size.
+    for push, up in ((push_x, xm), (push_y, ym)):
+        push = np.asarray(push)
+        p = constants.p_ref * np.asarray(
+            hc.exner_ref + pi) ** (constants.c_pd / constants.R_d)
+        want = -dt_s * (p - up(p)) / (dx if up is xm else dy)
+        np.testing.assert_allclose(push, want, rtol=1e-4,
+                                   atol=1e-6 * np.abs(want).max())
+        assert abs(push.sum()) < 1e-6 * np.abs(push).sum()
 
 
-def test_full_split_explicit_vertical_rejects_off_centering():
-    """The (1+beta) divergence blend damps nothing in the explicit
-    forward-backward split (amplification determinant stays 1) and shrinks
-    its stability limit, so beta > 0 is refused there."""
-    cfg = CompressibleEulerConfig(
-        semi_implicit_acoustic=False, substep_horizontal_acoustic=True,
-        acoustic_off_centering=0.1)
-    with pytest.raises(ValueError, match="acoustic_off_centering"):
-        validate_plane_config(cfg)
+@pytest.mark.parametrize("semi_implicit", [True, False])
+def test_off_centering_damps_sound_and_returns_the_heat(semi_implicit):
+    """acoustic_off_centering takes kinetic energy out of a sound wave without
+    touching the total energy, the mass or the momentum. (The old form scaled
+    continuity by 1 + beta: mass moved faster than the wind.)"""
+    from legoesm import constants
+    grid, hc, tm, cfg, state, _ = _setup(semi_implicit=semi_implicit)
+    k = 2 * np.pi * jnp.arange(_NX) / _NX
+    calm = make_rest_state(grid, hc, dtype=jnp.float64)
+    rho1 = 1e-3 * jnp.cos(k)[None, :, None] * hc.rho_ref
+    # adiabatic: rho theta moves with rho at fixed theta
+    start = calm._replace(rho_prime=calm.rho_prime.replace(
+        data=jnp.broadcast_to(rho1, calm.rho_prime.data.shape)))
+
+    def run(beta):
+        s = plane_acoustic_substeps(
+            start, 0.5, 60, hc, tm, cfg._replace(acoustic_off_centering=beta),
+            grid)
+        rho = hc.rho_ref + s.rho_prime.data
+        rho_x = 0.5 * (rho + jnp.roll(rho, 1, axis=1))
+        rho_h = 0.5 * (rho[..., 1:] + rho[..., :-1])
+        ke = 0.5 * jnp.sum(rho_x * s.u.data ** 2) + 0.5 * jnp.sum(
+            rho_h * s.w.data[..., 1:-1] ** 2)
+        pi = (constants.R_d * rho * (hc.theta_ref + s.theta_prime.data)
+              / constants.p_ref) ** (constants.R_d / constants.c_vd)
+        total = ke + jnp.sum(rho * (
+            constants.c_vd * pi * (hc.theta_ref + s.theta_prime.data)
+            + cfg.g * hc.z_full))
+        available = ke + 0.5 * jnp.sum((constants.c_pd * hc.theta_ref / 340.0
+                                        * (pi - hc.exner_ref)) ** 2 * hc.rho_ref)
+        return (float(available), float(total), float(jnp.sum(rho)),
+                float(jnp.sum(rho_x * s.u.data) / jnp.sum(rho)))
+
+    free, damped = run(0.0), run(0.1)
+    lost = free[0] - damped[0]
+    assert lost > 0.03 * free[0]                         # it damps
+    # and the heat is back (the implicit leg loses a little by itself: compare
+    # with the undamped run, not with the start)
+    assert abs(damped[1] - free[1]) < 0.02 * lost
+    np.testing.assert_allclose(damped[2], free[2], rtol=1e-14)
+    assert abs(damped[3]) < 1e-12

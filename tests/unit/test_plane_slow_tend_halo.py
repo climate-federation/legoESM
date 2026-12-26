@@ -193,19 +193,6 @@ def test_halo_vertical_sgs_is_not_inert():
                              - np.asarray(getattr(off, fld).data))) > 0.0, fld
 
 
-def test_jit_split_fast_path_honours_momentum_split():
-    """The upwind1 / no-SGS / no-tracer fast path must not drop the momentum
-    scheme: it falls back to the full halo kernel, which matches serial."""
-    from legoesm.atmosphere.dynamics.les.compressible_euler_plane_halo import (
-        slow_tendency_jit_split,
-    )
-    grid, hc, tm, cfg, state, layout = _setup()
-    cfg = cfg._replace(horizontal_momentum_advection_scheme="centered")
-    expected = plane_compressible_euler_slow_tendencies(state, grid, hc, tm, cfg)
-    actual = slow_tendency_jit_split(state, grid, hc, tm, cfg, layout)
-    _eq_tendencies(actual, expected)
-
-
 def test_halo_rejects_dynamic_smagorinsky():
     grid, hc, tm, cfg, state, layout = _setup()
     cfg = cfg._replace(smagorinsky_cs=0.19, smagorinsky_dynamic=True)

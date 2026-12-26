@@ -172,7 +172,7 @@ def test_model_hands_the_evaluation_state_to_the_acoustic_loop(monkeypatch):
 
 def test_five_stage_integrator_is_refused():
     model, state = _tc2a(2, 6, cfg={"outer_integrator": "ssp_rk54"})
-    with pytest.raises(ValueError, match="supports ssp_rk3 and ssp_rk34"):
+    with pytest.raises(ValueError, match="ssp_rk3 and ssp_rk34"):
         model.step(state, 6.0)
 
 

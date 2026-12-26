@@ -53,6 +53,10 @@ class TracerMassHooks(NamedTuple):
 
     ``acoustic_eval_state=True`` also passes ``eval_state=`` to
     ``acoustic_update_fn``, for transport done inside the acoustic loop.
+
+    ``finish_last_stage`` replaces ``finish_stage`` in the last ``ws_rk3``
+    stage: the only one whose tracers are kept, so the only one that has to
+    move them to full order.
     """
 
     density: Callable
@@ -62,6 +66,7 @@ class TracerMassHooks(NamedTuple):
     mass: Callable | None = None
     with_mass: Callable | None = None
     acoustic_eval_state: bool = False
+    finish_last_stage: Callable | None = None
 
 
 class SplitExplicitConfig(NamedTuple):
@@ -280,7 +285,7 @@ def split_explicit_step(
             # Stage 5 applies two evaluation states' tendencies under one
             # acoustic run, so no single stage mass flux carries the tracers.
             raise ValueError(
-                "Conservative tracer transport supports ssp_rk3 and ssp_rk34; "
+                "Conservative tracer transport supports ws_rk3, ssp_rk3 and ssp_rk34; "
                 f"outer_integrator={config.outer_integrator!r} mixes two "
                 "evaluation states in one acoustic stage."
             )
@@ -344,20 +349,22 @@ def _split_explicit_ws_rk3(
     (higher order in dt) and the substep error; on the dry TC1 gate deck
     the energy error then falls with the substep length.
 
-    The substep is ``dt / n_substeps`` in every stage (stage k takes
-    ``n_substeps * beta_k`` substeps), so ``n_substeps`` must be a multiple
-    of 6.  KNOWN DIFFERENCE to MPAS-A: MPAS-A takes ONE dt/3 substep in
+    Stage k takes ``ceil(n_substeps * beta_k)`` substeps: ``dt / n_substeps``
+    long in every stage when ``n_substeps`` is a multiple of 6 (as WRF asks),
+    never longer otherwise.  KNOWN DIFFERENCE to MPAS-A: MPAS-A takes ONE dt/3 substep in
     stage 1, which needs its implicit vertical acoustics; these acoustic
     loops are explicit, so stage 1 keeps the dt / n_substeps substep.
     """
     n = config.n_substeps
-    if type(n) is not int or n <= 0 or n % 6:
-        raise ValueError(
-            f"ws_rk3 needs a positive n_substeps divisible by 6 (one substep length in "
-            f"the dt/3, dt/2, dt stages), got {n}")
+    if type(n) is not int or n <= 0:
+        raise ValueError(f"ws_rk3 needs a positive integer n_substeps, got {n}")
     stage_in = state
-    for beta, k in ((1.0 / 3.0, n // 3), (0.5, n // 2), (1.0, n)):
+    for beta, k in ((1.0 / 3.0, -(-n // 3)), (0.5, -(-n // 2)), (1.0, n)):
         tend = slow_tendency_fn(stage_in)
+        if (beta == 1.0 and tracer_mass is not None
+                and tracer_mass.finish_last_stage is not None):
+            tracer_mass = tracer_mass._replace(
+                finish_stage=tracer_mass.finish_last_stage)
         stage_in = _rk_stage_with_acoustics(
             state, tend, dt, beta, acoustic_update_fn,
             config._replace(n_substeps=k), stage_in, tracer_mass,

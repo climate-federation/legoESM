@@ -135,24 +135,15 @@ def test_plane_config_validation_rejects_amd_incompatibilities():
 
 
 def test_amd_falls_back_on_halo_fast_path_not_silently_inviscid():
-    """Regression: the JIT-split halo fast path (`slow_tendency_jit_split`) must
-    NOT silently run inviscid for an 'amd' config.
-
-    amd_c and smagorinsky_cs both default to 0.0, so unless the fast-path guard
-    lists the closure by NAME an 'amd' config trips none of its
-    (smag_cs>0 / tracers / coriolis / non-upwind1 / w_hyperdiff) fall-back
-    conditions and skips the SGS block entirely (inviscid).  With the guard
-    fixed, an 'amd' config falls back to the eager halo kernel, which then hits
-    the explicit single-rank NotImplementedError guard — proving AMD is routed,
-    not dropped.  (Reachable in production via scripts/bench/bench_dd_scaling.py.)
-    """
+    """AMD is not verified on several ranks: the halo path must say so, never
+    run without SGS."""
     import jax.numpy as jnp
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         CompressibleEulerConfig)
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
         make_flat_plane_terrain_metric, make_rest_state)
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane_halo import (
-        slow_tendency_jit_split)
+        plane_compressible_euler_slow_tendencies_halo)
     from legoesm.grids.plane import create_plane_grid
     from legoesm.grids.vertical import create_stretched_height_coordinate
     from legoesm.parallel.plane_mpi import make_plane_pencil_layout
@@ -164,9 +155,7 @@ def test_amd_falls_back_on_halo_fast_path_not_silently_inviscid():
     layout = make_plane_pencil_layout(
         rank=0, n_ranks=1, n_ranks_y=1, n_ranks_x=1, ny_global=8, nx_global=8)
     state = make_rest_state(grid, hc, dtype=jnp.float64)
-    # AMD is the SOLE fall-back trigger: 0 tracers (make_rest_state default),
-    # smag_cs=0, w_hyperdiff=0, upwind1 (all defaults); coriolis OFF.
     cfg = CompressibleEulerConfig(
         turbulence_closure="amd", amd_c=0.3, use_coriolis=False)
     with pytest.raises(NotImplementedError, match="single-rank"):
-        slow_tendency_jit_split(state, grid, hc, tm, cfg, layout)
+        plane_compressible_euler_slow_tendencies_halo(state, grid, hc, tm, cfg, layout)

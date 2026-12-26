@@ -112,14 +112,15 @@ def main():
         theta_prime=local_state.theta_prime.replace(data=kick),
     )
 
-    # Use jit-split slow tendency directly (skips eager step_halo).
+    # The slow tendency alone (a proxy for the full step's cost).
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane_halo import (
-        slow_tendency_jit_split,
+        plane_compressible_euler_slow_tendencies_halo,
     )
 
+    @jax.jit
     def one_step(s):
-        # Just compute slow tendency (proxy for full step cost).
-        return slow_tendency_jit_split(s, local_grid, hc, local_tm, cfg, layout)
+        return plane_compressible_euler_slow_tendencies_halo(
+            s, local_grid, hc, local_tm, cfg, layout)
 
     # Warmup.
     for _ in range(args.n_warmup):

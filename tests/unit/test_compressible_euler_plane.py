@@ -104,7 +104,7 @@ def test_construct_rejects_non_flat_terrain():
 
 def test_validate_plane_config_accepts_semi_implicit_acoustic():
     """semi_implicit_acoustic now supported via per-column Thomas
-    solve (plane_acoustic_substeps_semi_implicit)."""
+    solve (plane_acoustic_substeps)."""
     cfg = _minimal_config(semi_implicit_acoustic=True)
     validate_plane_config(cfg)  # no raise
 

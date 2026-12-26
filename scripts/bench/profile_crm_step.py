@@ -17,7 +17,7 @@ closures::
                               vertical advection, sponge, hyperdiff,
                               Smag).
   * acoustic_substeps_x12   — one call to
-                              ``plane_acoustic_substeps_semi_implicit``
+                              ``plane_acoustic_substeps``
                               with ``n_substeps=12`` (the per-stage cost
                               of the 12-iter fori_loop the production
                               path runs three times per RK3 step).
@@ -72,7 +72,7 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (  # noqa: 
     PlaneCompressibleEulerModel,
     make_flat_plane_terrain_metric,
     make_rest_state,
-    plane_acoustic_substeps_semi_implicit,
+    plane_acoustic_substeps,
     plane_compressible_euler_slow_tendencies,
     laplacian_vlast,
 )
@@ -81,7 +81,6 @@ from legoesm.grids.plane import create_plane_grid  # noqa: E402
 from legoesm.grids.vertical import (  # noqa: E402
     create_stretched_height_coordinate,
 )
-from legoesm.timestepping.split_explicit import SplitExplicitConfig  # noqa: E402
 
 
 # ===========================================================================
@@ -195,22 +194,13 @@ def main() -> int:
     # the per-RK-stage cost of the inner fori_loop. Production runs it
     # three times per outer step.
     # ----------------------------------------------------------------------
-    se_cfg = SplitExplicitConfig(
-        n_substeps=cfg.n_acoustic_substeps,
-        outer_integrator=cfg.outer_integrator,
-    )
-    # Build a zero "slow tendency" pytree (acoustic substep only uses it
-    # for signature parity; the column kernel never reads it).
-    zero_tend = jax.tree.map(
-        lambda x: jnp.zeros_like(x) if hasattr(x, "shape") else x, state,
-    )
     dt_substep = float(dt) / cfg.n_acoustic_substeps
     n_sub_12 = int(cfg.n_acoustic_substeps)
     n_sub_1 = 1
 
     _acoustic_jit_12 = jax.jit(
-        lambda s: plane_acoustic_substeps_semi_implicit(
-            s, zero_tend, dt_substep, n_sub_12, se_cfg, hc, tm, cfg,
+        lambda s: plane_acoustic_substeps(
+            s, dt_substep, n_sub_12, hc, tm, cfg, grid,
         ),
     )
 
@@ -218,8 +208,8 @@ def main() -> int:
         return _acoustic_jit_12(state)
 
     _acoustic_jit_1 = jax.jit(
-        lambda s: plane_acoustic_substeps_semi_implicit(
-            s, zero_tend, dt_substep, n_sub_1, se_cfg, hc, tm, cfg,
+        lambda s: plane_acoustic_substeps(
+            s, dt_substep, n_sub_1, hc, tm, cfg, grid,
         ),
     )
 
