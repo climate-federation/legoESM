@@ -38,6 +38,7 @@ def test_statements_about_the_grid_scorer():
     assert "within 100,000 mm of 0" in TEXT and sg.LIMITS["water_storage"] == (-1e5, 1e5)
     assert {k for k, t in sg.TARGETS.items() if t.demean} == {"soil_moisture", "soil_stations", "water_storage"}  # "compared without their mean"
     assert "2021-01-01 to 2023-12-31" in TEXT and sg.test_years(late=True) == [2021, 2022, 2023] and {f"`{v}`" for k in sg.LATE for v in sg.TARGETS[k].model} <= set(TEXT.split())
+    assert f"needs {sg.MIN_LATE} measured days in at least two" in TEXT
     assert sg.TARGETS["albedo"].model == ("sw_up", "sw_down")
     assert {"first", "last", "cells"} <= set(re.findall(r"self\.(\w+)", inspect.getsource(sg.Obs)))  # what the guide sends readers to
 

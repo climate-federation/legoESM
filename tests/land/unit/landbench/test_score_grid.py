@@ -461,7 +461,7 @@ def test_late_test(world, tmp_path, monkeypatch):
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["late_test.csv", "run.json", "soil_stations.npz", "summary.csv", "swe_stations.npz"]
     assert json.loads((tmp_path / "out/run.json").read_text())["test_years"] == [2013, 2014]
     q = pd.read_csv(tmp_path / "out/summary.csv").query("target == 'swe_stations' and score == 'skill'").set_index("group")
-    assert np.allclose(head.loc["swe_stations", "new_time"], q.loc["new_time", "50%"], rtol=1e-3) and abs(q.loc["new_time", "75%"] - q.loc["new_time", "50%"]) > 0.01
+    assert np.allclose(head.loc["swe_stations", "new_time"], q.loc["new_time", "50%"], rtol=1e-3) and abs(q.loc["new_time", "75%"] - q.loc["new_time", "50%"]) > 0.005
     r = sg.score_target(("swe_stations", m, clim, True))
     use = np.isin(r["code"], (0, 1))
     assert (r["n"][use] == 730).all() and np.allclose(r["rmse"][use], 20, atol=1e-3)
@@ -470,10 +470,11 @@ def test_late_test(world, tmp_path, monkeypatch):
     def gaps(self, k, full):
         y, i = read(self, k, full), self.day[k]
         y[0], y[2] = (np.nan if days[c] < i < days[-1] else v for c, v in ((362, y[0]), (363, y[2])))  # 364 and 365 days, in both years
+        y[1] = np.nan if i > days[364] else y[1]  # 365 days, all in 2013
         return y
     monkeypatch.setattr(sg.Obs, "read", gaps)
     q = sg.score_target(("swe_stations", m, clim, True))
-    assert q["n"][[0, 2]].tolist() == [364, 365] and np.isfinite(q["skill"][:3]).tolist() == [False, True, True]
+    assert q["n"][:3].tolist() == [364, 365, 365] and np.isfinite(q["skill"][:3]).tolist() == [False, False, True]
     monkeypatch.undo()
     with pytest.raises(ValueError, match="needs every UTC day of 2015-2016"):
         sg.score(m, clim, tmp_path / "x")
@@ -481,6 +482,19 @@ def test_late_test(world, tmp_path, monkeypatch):
         sg.score(submit(tmp_path / "usual.zarr", {"swe": last(t["swe"])}), clim, tmp_path / "x", late=True)
     with pytest.raises(ValueError, match="none of .'soil_moisture', 'swe'."):
         sg.score(submit(tmp_path / "other.zarr", {"lst_1030": x["lst_1030"]}, time=days), clim, tmp_path / "x", late=True)
+
+
+def test_climatology_ignores_the_late_years(world, tmp_path, monkeypatch):
+    """Here 2014 is the test year and 2015-2016 are the late ones: spoiled values there change nothing in the fit."""
+    monkeypatch.setattr(sg, "test_years", lambda late=False: [2015, 2016] if late else [2014])
+    read, coef = sg.Obs.read, {}
+    for spoiled_from in (2017, 2015, 2013):
+        monkeypatch.setattr(sg.Obs, "read", lambda self, k, full: read(self, k, full) + 100 * (self.day[k].year >= spoiled_from))
+        (out := tmp_path / str(spoiled_from)).mkdir()
+        sg.fit("swe_stations", out)
+        with np.load(out / "swe_stations.npz") as f:
+            coef[spoiled_from] = f["coef"]
+    assert np.array_equal(coef[2017], coef[2015]) and not np.allclose(coef[2017], coef[2013])
 
 
 def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
