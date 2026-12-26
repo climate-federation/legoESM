@@ -342,9 +342,13 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # damp layer-to-layer noise.  Model steps require energy_fixer=True with it.
     wind_vertical_scheme: Literal["form", "ppm"] = "form"
     # Weight of the upwind third-order part under tracer_horizontal_scheme =
-    # "flux_fct3": 1.0 as CAM sets it for its MPAS core (mpas_coef_3rd_order),
-    # 0.25 = MPAS-A's own default, 0 = fourth order.
+    # "flux_fct3" and theta_horizontal_scheme = "mpas3": 1.0 as CAM sets it for its
+    # MPAS core (mpas_coef_3rd_order), 0.25 = MPAS-A's own default, 0 = fourth order.
     tracer_coef_3rd_order: float = 1.0
+    # Sideways transport of theta (as83 forms).  "form" = the centred face theta of the
+    # pressure force (closes the column energy, damps nothing); "mpas3" = MPAS-A's
+    # third-order edge value.  Model steps require energy_fixer=True with it.
+    theta_horizontal_scheme: Literal["form", "mpas3"] = "form"
 
 
 # ============================================================================
@@ -855,11 +859,12 @@ def mpas_legacy_pe_tendencies(
     """
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
     if (config.tracer_horizontal_scheme != "advective" or config.K_h_pressure_surfaces
-            or config.edge_scaled_damping or config.wind_vertical_scheme != "form"):
+            or config.edge_scaled_damping or config.wind_vertical_scheme != "form"
+            or config.theta_horizontal_scheme != "form"):
         raise ValueError(
             "tracer_horizontal_scheme / K_h_pressure_surfaces / edge_scaled_damping / "
-            "wind_vertical_scheme are wired into the shared PE core only; the legacy "
-            "vertical form would run them silently inert")
+            "wind_vertical_scheme / theta_horizontal_scheme are wired into the shared PE "
+            "core only; the legacy vertical form would run them silently inert")
     # Typo guard on the static tracer-form selection, whether or not the
     # filter runs (nu_vert4_T = 0 or <= 2 levels) and whether or not the state
     # carries tracers: a misspelled name is an error, never silently unused.
@@ -1413,6 +1418,9 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         if self.config.wind_vertical_scheme == "ppm" and not self.config.energy_fixer:
             raise ValueError("wind_vertical_scheme='ppm' requires energy_fixer=True "
                              "to return the kinetic energy it removes as heat")
+        if self.config.theta_horizontal_scheme == "mpas3" and not self.config.energy_fixer:
+            raise ValueError("theta_horizontal_scheme='mpas3' requires energy_fixer=True "
+                             "(its edge theta is not the one of the pressure force)")
         # Owner decision 2026-08-16: conserving form always, and any
         # NON-conserving form must announce itself. Static Python at build
         # time (never in traced code).
@@ -1435,7 +1443,8 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # third-order edge stencil: host-side, once per mesh (a rank's partition too)
         self._adv_coefs = (
             mpas_advection_coefficients(mesh, partial=True)
-            if self.config.tracer_horizontal_scheme == "flux_fct3" else None)
+            if self.config.tracer_horizontal_scheme == "flux_fct3"
+            or self.config.theta_horizontal_scheme == "mpas3" else None)
         # iter-11: lazy fp64 mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
         # Operator-split physics carry (prognostic TKE / convection state).

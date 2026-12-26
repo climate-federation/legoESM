@@ -7304,6 +7304,29 @@ def test_mpas_third_order_tracer_transport_flows_to_config():
             bad.validate_strict()
 
 
+def test_mpas_third_order_theta_flows_to_config():
+    """--mpas-theta-horizontal-scheme mpas3 reaches the MPAS dycore config; refused off
+    the as83 forms, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third = ("--mpas-theta-horizontal-scheme", "mpas3")
+    assert cfg().dycore.mpas_theta_horizontal_scheme == "form"
+    on = cfg(*third, "--mpas-tracer-coef-3rd-order", "0.25")
+    assert on.dycore.mpas_theta_horizontal_scheme == "mpas3"
+    on.validate_strict()
+    for match, bad in (
+            ("wired into the as83", cfg("--vertical-form", "sb81_theta", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
 def test_mpas_wind_vertical_scheme_flows_to_config():
     """--mpas-wind-vertical-scheme ppm reaches the MPAS dycore config; refused on
     sigma, on the legacy form, off MPAS and without the energy fixer."""

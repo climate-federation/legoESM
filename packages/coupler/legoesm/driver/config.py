@@ -588,8 +588,14 @@ class DycoreConfig(NamedTuple):
     # kinetic energy, which energy_fixer (required) returns as heat.
     mpas_wind_vertical_scheme: Literal["form", "ppm"] = "form"
     # Weight of the upwind third-order part under mpas_tracer_horizontal_scheme =
-    # "flux_fct3", in [0, 1]: 1.0 = CAM's mpas_coef_3rd_order, 0.25 = MPAS-A's own.
+    # "flux_fct3" and mpas_theta_horizontal_scheme = "mpas3", in [0, 1]: 1.0 = CAM's
+    # mpas_coef_3rd_order, 0.25 = MPAS-A's own.
     mpas_tracer_coef_3rd_order: float = 1.0
+    # Sideways transport of the MPAS potential temperature (shared PE core, as83):
+    # "form" = centred, paired with the pressure force; "mpas3" = MPAS-A's third-order
+    # edge value, as CAM's MPAS core (mpas_theta_adv_order 3); energy_fixer (required)
+    # returns the energy the pair no longer closes.
+    mpas_theta_horizontal_scheme: Literal["form", "mpas3"] = "form"
 
 
 class EvaluationConfig(NamedTuple):
@@ -5857,10 +5863,21 @@ class ExperimentConfig(NamedTuple):
         if isinstance(_c3, bool) or not isinstance(_c3, (int, float)) or not 0.0 <= _c3 <= 1.0:
             errors.append(f"dycore.mpas_tracer_coef_3rd_order must be in [0, 1]; got {_c3!r}.")
         elif (_c3 != DycoreConfig._field_defaults["mpas_tracer_coef_3rd_order"]
-              and d.mpas_tracer_horizontal_scheme != "flux_fct3"):
+              and d.mpas_tracer_horizontal_scheme != "flux_fct3"
+              and d.mpas_theta_horizontal_scheme != "mpas3"):
             errors.append("dycore.mpas_tracer_coef_3rd_order is read by "
-                          "mpas_tracer_horizontal_scheme='flux_fct3' only; with "
-                          f"{d.mpas_tracer_horizontal_scheme!r} it would be silently inert.")
+                          "mpas_tracer_horizontal_scheme='flux_fct3' and "
+                          "mpas_theta_horizontal_scheme='mpas3' only; here it would be "
+                          "silently inert.")
+        if d.mpas_theta_horizontal_scheme not in ("form", "mpas3"):
+            errors.append("dycore.mpas_theta_horizontal_scheme must be 'form' or 'mpas3'; "
+                          f"got {d.mpas_theta_horizontal_scheme!r}.")
+        elif d.mpas_theta_horizontal_scheme == "mpas3" and not d.energy_fixer:
+            errors.append("dycore.mpas_theta_horizontal_scheme='mpas3' requires "
+                          "energy_fixer=True (its edge theta is not the pressure force's)")
+        elif d.mpas_theta_horizontal_scheme == "mpas3" and not _run_vf.startswith("as83"):
+            errors.append("dycore.mpas_theta_horizontal_scheme='mpas3' is wired into the "
+                          f"as83 vertical forms; got {_run_vf!r}.")
         if d.mpas_wind_vertical_scheme not in ("form", "ppm"):
             errors.append("dycore.mpas_wind_vertical_scheme must be 'form' or 'ppm'; "
                           f"got {d.mpas_wind_vertical_scheme!r}.")
@@ -5887,6 +5904,7 @@ class ExperimentConfig(NamedTuple):
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
             ("mpas_wind_vertical_scheme='ppm'", d.mpas_wind_vertical_scheme == "ppm"),
+            ("mpas_theta_horizontal_scheme='mpas3'", d.mpas_theta_horizontal_scheme == "mpas3"),
             ("mpas_ps_del4_t_ref_K != default",
              d.mpas_ps_del4_t_ref_K != DycoreConfig._field_defaults["mpas_ps_del4_t_ref_K"]))
             if on]

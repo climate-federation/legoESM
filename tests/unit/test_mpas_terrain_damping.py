@@ -33,7 +33,12 @@ from legoesm.core.operators_voronoi import (
     mpas_advection_coefficients,
 )
 from legoesm.core.state import MPASHydrostaticState
-from legoesm.grids.vertical import make_cam6_l32_levels, pressure_from_hybrid
+from legoesm.grids.vertical import (
+    as83_layer_exner,
+    dp_from_hybrid,
+    make_cam6_l32_levels,
+    pressure_from_hybrid,
+)
 from legoesm.grids.voronoi import create_voronoi_mesh
 
 MESH = create_voronoi_mesh(2, lloyd_iterations=5)
@@ -489,6 +494,78 @@ def test_flux_fct_reaches_the_tracers_only():
             _tend(base._replace(**kw), dt=0.0)
     with pytest.raises(ValueError, match="tracer_horizontal_scheme"):
         _tend(base._replace(tracer_horizontal_scheme="fct"))
+
+
+def _theta3(width):
+    return MPASPrimitiveEquationConfig(vertical_form="as83", theta_horizontal_scheme="mpas3",
+                                       fct_upwind_width_ms=width)
+
+
+def test_third_order_theta_replaces_only_the_sideways_heat_flux():
+    """dT/dt changes by -pi div(u dp_e (theta_3 - theta_centred)) / dp with MPAS-A's edge
+    value (own loop, hard wind sign), nothing else moves, and the mass of theta in every
+    layer closes."""
+    s, base = _state(), MPASPrimitiveEquationConfig(vertical_form="as83")
+    a, b = _tend(base), _tend(_theta3(0.0))
+    for f in ("du_dt", "dp_s_dt"):
+        assert jnp.array_equal(getattr(a, f).data, getattr(b, f).data)
+    assert jnp.array_equal(a.tracer_tendencies["q_v"].data, b.tracer_tendencies["q_v"].data)
+    pi, dp, u = as83_layer_exner(SIGMA, s.p_s.data)[1], dp_from_hybrid(SIGMA, s.p_s.data), s.u.data
+    th = s.T.data / pi
+    d = _third_order_edge_value(th[..., None], u, 1.0)[..., 0] - 0.5 * (th[C1] + th[C2])
+    want = -pi * divergence_cell_3d(u * 0.5 * (dp[C1] + dp[C2]) * d, MESH) / dp
+    got = b.dT_dt.data - a.dT_dt.data
+    assert float(jnp.abs(want).max()) > 1e-6
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-9 * float(jnp.abs(want).max()))
+    m = MESH.areaCell[:, None] * dp * got / pi
+    assert float(jnp.abs(m.sum(0)).max() / jnp.abs(m).sum(0).max()) < 1e-11
+
+
+def _slow_state():
+    """:func:`_state` with every wind at the smooth sign's own speed, some at rest."""
+    s, rng = _state(), np.random.default_rng(5)
+    u = 2e-4 * np.array(s.u.data)
+    u[rng.random(u.shape) < 0.05] = 0.0
+    return s._replace(u=s.u.replace(data=jnp.asarray(u)))
+
+
+def _theta3_gap():
+    """max|dT(smooth wind sign) - dT(hard)| over max|dT(hard) - dT(centred)|."""
+    hard, smooth, centred = (_tend(c, _slow_state()).dT_dt.data for c in (
+        _theta3(0.0), _theta3(1.0e-3), MPASPrimitiveEquationConfig(vertical_form="as83")))
+    return float(jnp.abs(smooth - hard).max() / jnp.abs(hard - centred).max())
+
+
+# RULE 5: the gap at the default width where the winds are ~1e-3 m/s (at 1 m/s it is 0)
+_THETA3_GAP = 0.11799330276438633
+
+
+def test_third_order_theta_default_gap_and_gradient():
+    assert _theta3_gap() == pytest.approx(_THETA3_GAP, rel=1e-5)
+    s = _slow_state()
+    r = jnp.asarray(np.random.default_rng(6).standard_normal(s.T.data.shape))
+
+    centred = MPASPrimitiveEquationConfig(vertical_form="as83")
+
+    def f(T, v):                               # the option's own part of dT/dt
+        st = s._replace(T=s.T.replace(data=1e2 * T), u=s.u.replace(data=1e-3 * v))
+        return 1e7 * jnp.sum(r * (_tend(_theta3(1.0e-3), st).dT_dt.data
+                                  - _tend(centred, st).dT_dt.data))
+
+    check_grads(f, (s.T.data / 1e2, s.u.data / 1e-3), order=1, modes=("fwd", "rev"),
+                eps=1e-5, rtol=1e-5)
+
+
+def test_third_order_theta_refusals():
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationModel
+    for match, kw, form in (("wired into the as83", {}, "sb81_theta"),
+                            ("silently inert", {}, "legacy"),
+                            ("unknown theta_horizontal_scheme", dict(theta_horizontal_scheme="x"), "as83")):
+        cfg = _theta3(1.0e-3)._replace(vertical_form=form, **kw)
+        with pytest.raises(ValueError, match=match):
+            mpas_pe_tendencies(_state(), MESH, SIGMA, cfg, dt=DT)
+    with pytest.raises(ValueError, match="requires energy_fixer=True"):
+        MPASPrimitiveEquationModel(MESH, SIGMA, _theta3(1.0e-3))
 
 
 def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():

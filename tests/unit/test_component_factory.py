@@ -1026,6 +1026,18 @@ def test_tracer_horizontal_scheme_reaches_the_mpas_dycore(scheme, coef):
                                      make_cam6_l32_levels())
     assert model.config.tracer_horizontal_scheme == scheme
     assert model.config.tracer_coef_3rd_order == coef
+    assert model.config.theta_horizontal_scheme == "form"
+
+
+def test_theta_horizontal_scheme_reaches_the_mpas_dycore():
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    cfg = _make_config(grid_type="mpas", discretization="mpas", nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        mpas_theta_horizontal_scheme="mpas3", energy_fixer=True))
+    model = create_atmosphere_dycore(cfg, create_grid("mpas", 1, lloyd_iterations=2),
+                                     make_cam6_l32_levels())
+    assert model.config.theta_horizontal_scheme == "mpas3" and model._adv_coefs is not None
 
 
 @pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid")])

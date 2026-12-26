@@ -126,9 +126,11 @@ def test_mpas_step_conserves_total_energy_with_the_fixer(mpas):
     np.testing.assert_array_equal(np.asarray(on.u.data), np.asarray(off.u.data))
 
 
-@pytest.mark.parametrize("option", ["vert_advection_scheme", "wind_vertical_scheme"])
-def test_mpas_parabolic_vertical_transport_closes_with_the_fixer(mpas, option):
-    """as83 with CAM-FV's parabolas for theta or for the wind: the limited face
+@pytest.mark.parametrize("option", ["vert_advection_scheme", "wind_vertical_scheme",
+                                    "theta_horizontal_scheme"])
+def test_mpas_transport_options_close_with_the_fixer(mpas, option):
+    """as83 with CAM-FV's parabolas for theta or for the wind, or with MPAS-A's
+    third-order theta sideways (over uneven surface pressure): the face
     value is not the energy-conserving one, so without damping the two schemes
     end at different total energies (the wind's parabolas lose the energy of
     layer-to-layer noise); the fixer returns the parabola's change to round-off."""
@@ -145,14 +147,18 @@ def test_mpas_parabolic_vertical_transport_closes_with_the_fixer(mpas, option):
     lev = jnp.arange(32)
     s0 = s0._replace(u=s0.u.replace(data=s0.u.data + 2.0 * (-1.0) ** lev + 10.0 * jnp.sin(
         3.0 * mesh.lonEdge)[:, None] * jnp.cos(0.2 * lev)))
+    if option == "theta_horizontal_scheme":   # layers that are no pressure surfaces
+        s0 = s0._replace(p_s=s0.p_s.replace(data=s0.p_s.data * (
+            1.0 + 0.1 * jnp.sin(2.0 * mesh.lonCell) * jnp.cos(mesh.latCell))))
     e0 = _mpas_energy(s0, mesh, coord)
 
     def rel(parabolas, fixer):
         s = s0
         model = MPASPrimitiveEquationModel(mesh, coord, MPASPrimitiveEquationConfig(
             vertical_form="as83", fix_mass=False, energy_fixer=True,
-            **({option: "ppm"} if parabolas else {})))
-        # the model refuses the wind option without the fixer: take it out here
+            **({option: "mpas3" if option == "theta_horizontal_scheme" else "ppm"}
+               if parabolas else {})))
+        # the model refuses two of the options without the fixer: take it out here
         model.config = model.config._replace(energy_fixer=fixer)
         for _ in range(4):
             s = model.step(s, DT)

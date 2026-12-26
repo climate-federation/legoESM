@@ -634,8 +634,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         default=_DYCORE_DEFAULTS.mpas_tracer_coef_3rd_order,
                         dest="mpas_tracer_coef_3rd_order",
                         help="weight in [0, 1] of the upwind third-order part under "
-                             "--mpas-tracer-horizontal-scheme flux_fct3 (CAM 1.0, "
+                             "--mpas-tracer-horizontal-scheme flux_fct3 and "
+                             "--mpas-theta-horizontal-scheme mpas3 (CAM 1.0, "
                              "MPAS-A 0.25, 0 = fourth order)")
+    parser.add_argument("--mpas-theta-horizontal-scheme", choices=("form", "mpas3"),
+                        default=_DYCORE_DEFAULTS.mpas_theta_horizontal_scheme,
+                        dest="mpas_theta_horizontal_scheme",
+                        help="sideways transport of the MPAS potential temperature: "
+                             "'form' = centred, paired with the pressure force; "
+                             "'mpas3' = MPAS-A's third-order edge value, as CAM's MPAS "
+                             "core (as83; needs the energy fixer)")
     parser.add_argument("--mpas-fct-smoothing-width", type=float,
                         default=_DYCORE_DEFAULTS.mpas_fct_smoothing_width,
                         dest="mpas_fct_smoothing_width",
@@ -3864,6 +3872,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_wind_vertical_scheme=args.mpas_wind_vertical_scheme,
         mpas_tracer_horizontal_scheme=args.mpas_tracer_horizontal_scheme,
         mpas_tracer_coef_3rd_order=args.mpas_tracer_coef_3rd_order,
+        mpas_theta_horizontal_scheme=args.mpas_theta_horizontal_scheme,
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,

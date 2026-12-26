@@ -213,6 +213,7 @@
     ],
     "mpas_vert_advection_scheme": "sb",
     "mpas_vert_ppm_limiter_sharpness": 10000.0,
+    "mpas_theta_horizontal_scheme": "form",
     "mpas_tracer_coef_3rd_order": 1.0,
     "mpas_wind_vertical_scheme": "form",
     "persistent_dgrid": false,
