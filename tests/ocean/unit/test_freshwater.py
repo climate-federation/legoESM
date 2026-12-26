@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
@@ -1019,3 +1020,46 @@ class TestLatLonSaltNormalizationWiring:
         # nonzero global mean of the flux), by well above float32 rounding noise.
         dS = float(jnp.max(jnp.abs(st_on.S.data[..., 0] - st_off.S.data[..., 0])))
         assert dS > 1e-4, f"normalize_freshwater had no effect on latlon S (dS={dS})"
+
+
+@pytest.mark.parametrize("closure", ["virtual", "real"])
+def test_surface_water_heat_flux_closes_the_heat_budget(closure):
+    """Heat flux of the water + temperature dilution of either closure = the enthalpy the water
+    carries: evaporation at SST changes no temperature, rain mixes at its own temperature,
+    snow costs its heat of fusion."""
+    c = constants
+    from legoesm.ocean.freshwater import (
+        real_freshwater_dilution_tendencies, real_freshwater_entry, surface_water_heat_flux,
+        virtual_closure_temperature_twin)
+
+    rho, h0, dt = 1025.0, 10.0, 1800.0
+    T = jnp.asarray([28.0, 28.0, 2.0, 15.0], jnp.float64)
+    air = jnp.asarray([25.0, 31.0, -8.0, 12.0], jnp.float64)
+    evap = jnp.asarray([5e-5, 0.0, 0.0, 3e-5], jnp.float64)
+    rain = jnp.asarray([0.0, 2e-4, 0.0, 1e-4], jnp.float64)
+    snow = jnp.asarray([0.0, 0.0, 4e-5, 0.0], jnp.float64)
+    z, one = jnp.zeros(4, jnp.float64), jnp.ones(4, jnp.float64)
+    fw = FreshwaterForcing(precip=rain + snow, evap=evap, runoff=z, ice_fw=z)
+    q = surface_water_heat_flux(rain, snow, evap, T, air)
+    F = (rain + snow - evap) / rho
+    if closure == "virtual":                              # fixed volume: only T - T_water counts
+        T_new = T + dt * (q / (rho * c.c_sw * h0)
+                          + virtual_closure_temperature_twin(fw, T, h0 * one, rho, one))
+        gained = rho * c.c_sw * h0 * (T_new - T) / dt
+        left_behind = rho * c.c_sw * F * T                # heat of the resident water displaced
+    else:                                                 # one layer: volume and heat both move
+        h1 = h0 + dt * F
+        # the z-star step keeps h T; q_net and the dilution act on the new thickness
+        T1 = T * h0 / h1
+        entry, heat = real_freshwater_entry(fw, F, h1[:, None], one, rho, T1[:, None])
+        _, dT = real_freshwater_dilution_tendencies(
+            F, 35.0 * one[:, None], T1[:, None], h1[:, None], one, F_entry=entry, entry_heat=heat)
+        T_new = T1 + dt * (dT[:, 0] + q / (rho * c.c_sw * h1))
+        gained = rho * c.c_sw * (h1 * T_new - h0 * T) / dt
+        left_behind = 0.0
+    carried = (c.c_sw * (rain * air - evap * T) + snow * (c.c_pi * jnp.minimum(air, 0.0) - c.L_f))
+    np.testing.assert_allclose(gained + left_behind, carried, rtol=0.0, atol=1e-6)
+    # Evaporating water takes nothing but itself (15 decimals of 28 degC), and forgetting the
+    # flux would cool that cell: the size of the defect this term removes.
+    np.testing.assert_allclose(T_new[0], T[0], rtol=1e-13)
+    assert abs(float(q[0])) > 5.0
