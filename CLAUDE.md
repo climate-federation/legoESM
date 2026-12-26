@@ -204,8 +204,10 @@ Results cannot be compared when a scientific choice is not visible in the config
 ## Skills and guidelines to use by default
 User, 2026-12-26: use Matt Pocock's skills, ECC (`affaan-m/ECC`) and the Karpathy-inspired
 guidelines (`multica-ai/andrej-karpathy-skills`) by default. Before you start a piece of
-work, load the skill that fits it best from the table (at most two, once per session),
-without being asked. If a plugin is missing, say so and go on.
+work, load the skills that fit it best from the table, without being asked: at most two
+for the work itself, plus the rows for your own check and the PR body when you get there.
+A skill already loaded in the session needs no reloading. If a plugin is missing, say so
+and go on.
 
 The four Karpathy guidelines hold for every code change and need no loading:
 - Think before coding: state your assumptions, and say so when a simpler way exists.
