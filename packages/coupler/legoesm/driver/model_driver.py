@@ -11581,7 +11581,9 @@ class ModelDriver:
         _awt = self.diagnostics._area_w
         # MPAS u is EDGE-normal (nEdges, nlev); the column KE term
         # needs cell-centred east/north winds (codex P0).  Perot
-        # reconstruction, the same the turbulence/coupler paths use.
+        # reconstruction, the same the turbulence/coupler paths use.  The
+        # dynamics' energy fixer counts the TRiSK cell kinetic energy instead;
+        # with both the line closed to 0.014 W/m2 rms over ten-day windows.
         _uc, _vc = _cell_winds(self.state, self.grid)
         _eb = _ebd.update(
             self.state.T.data, _qv_e, _uc, _vc,

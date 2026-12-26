@@ -377,6 +377,19 @@ class TestEnergyBudgetTracker:
         npt.assert_allclose(budget.dE_dt, flux, atol=tol)
         npt.assert_allclose(budget.toa_minus_dE_dt, 0.0, atol=tol)
 
+    @pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs the fp64 accumulator")
+    def test_single_precision_state_is_summed_in_double(self):
+        """1/128 Pa more air over 1 km of terrain, winds of 100 m/s: the change of
+        the energy is resolved although the products round to 64 and 5e-4 in fp32."""
+        from legoesm.diagnostics.process_ledger import column_total_energy
+        p_s = jnp.asarray([1.0e5, 1.0e5 + 1.0 / 128.0], jnp.float32)
+        phis, wind = jnp.full(2, 1.0e4, jnp.float32), jnp.full((2, 4), 100.0 + 1.0 / 1024.0, jnp.float32)
+        cold, dsigma = jnp.zeros((2, 4), jnp.float32), jnp.full(4, 0.25, jnp.float32)
+        e = column_total_energy(p_s, dsigma, cold, u=wind, phis=phis)
+        kinetic = 0.5 * (100.0 + 1.0 / 1024.0) ** 2
+        npt.assert_allclose(float(e[1] - e[0]), (1.0e4 + kinetic) / 128.0 / constants.g, rtol=1e-6)
+        npt.assert_allclose(float(e[0]), (1.0e4 + kinetic) * 1.0e5 / constants.g, rtol=1e-12)
+
     def test_record_from_reduced_means_equals_update(self):
         """record() fed update()'s own global means reproduces every series
         exactly (the multi-rank MPAS lane reduces the means itself)."""
