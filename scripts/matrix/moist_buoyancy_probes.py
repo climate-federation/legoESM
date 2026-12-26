@@ -742,8 +742,10 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None, layout="bulk"):
         add_moisture=lambda st, leg: st._replace(
             tracers=tr(leg_q(leg, pat, cond))),
         dry_equivalent=dry_eq,
+        # the mass fixer sets the global mean of ln p_s, apart from the waves
         dynamics=lambda s: {"vor_hat": s.vor_hat, "div_hat": s.div_hat,
-                            "T_hat": s.T_hat, "lnps_hat": s.lnps_hat},
+                            "T_hat": s.T_hat, "lnps_mean": s.lnps_hat.data[:1],
+                            "lnps_hat": s.lnps_hat.data[1:]},
         # from rest the pressure gradient drives divergence; vorticity is
         # the secondary (Coriolis) response
         response_fields={leg: ("div_hat",) for leg in LEG_KINDS}, condensate=cond,

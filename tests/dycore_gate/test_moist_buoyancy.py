@@ -36,7 +36,8 @@ from tests.dycore_gate.checks import (
     driver_route_verdict_failures,
     moist_gate_verdict,
     moist_probe_owner,
-    mpas_driver_dry_failures,
+    DRIVER_DRY_ROUNDOFF,
+    driver_dry_failures,
     route_pending,
 )
 from tests.dycore_gate.registry import DRIVER_ROWS, GATED, REGISTRY, Entry
@@ -1219,60 +1220,41 @@ def test_factory_hail_option_loads_each_bulk_species_once(row, monkeypatch):
     assert not hail_option_dry_debt_failures(row, result.dry_maxdiff)
 
 
-# Raw round-2 measurements of UNRESOLVED option-vs-dry bitwise debt.
-# Regression limits below are 10x these repeated measurements, not strict
-# bitwise-parity acceptance allowances.
-_HAIL_OPTION_DRY_CEILING = {
-    ("hydrostatic", "spectral", "gaussian"): {
-        "lnps_hat": (7.105427357601002e-15, 4.467143906068795e-16),
-        "T_hat@2": (1.6155871338926322e-27, 1.1250897028748757e-28)},
-    ("hydrostatic", "latlon_cgrid", "latlon"): {},
-}
-
-
 def hail_option_dry_debt_failures(row, differences):
-    if row == ("hydrostatic", "mpas", "mpas"):
-        return mpas_driver_dry_failures(differences)
-    ceilings = _HAIL_OPTION_DRY_CEILING[row]
-    return [field for field, values in differences.items()
-            if field not in ceilings or len(values) != 2
-            or not all(np.isfinite(v) and 0 <= v <= 10 * bound
-                       for v, bound in zip(values, ceilings[field]))]
+    """The hail product against the dry one: the bounds of its driver route;
+    a route without any must be bitwise."""
+    probe = DRIVER_MOIST_ROUTES[row][0]
+    return (driver_dry_failures(probe, differences)
+            if probe in DRIVER_DRY_ROUNDOFF else list(differences))
 
 
-def test_hail_option_dry_debt_tracker_rejects_growth_and_new_fields():
-    row = ("hydrostatic", "spectral", "gaussian")
-    baseline = _HAIL_OPTION_DRY_CEILING[row]
-    assert not hail_option_dry_debt_failures(row, baseline)
-    assert not hail_option_dry_debt_failures(
-        row, {k: tuple(10 * v for v in pair) for k, pair in baseline.items()})
-    field = "lnps_hat"
-    assert baseline[field][0] > 0
+@pytest.mark.parametrize("row", [
+    ("hydrostatic", "mpas", "mpas"), ("hydrostatic", "spectral", "gaussian")],
+    ids=lambda r: r[1])
+def test_driver_roundoff_rejects_growth_and_new_fields(row):
+    probe = DRIVER_MOIST_ROUTES[row][0]
+    bounds = DRIVER_DRY_ROUNDOFF[probe]
+    bounds = {k: np.broadcast_to(v, 2) for k, v in bounds.items()}
+    differences = {k: list(10 * v) for k, v in bounds.items()}
+    assert not driver_dry_failures(probe, differences)
+    assert not hail_option_dry_debt_failures(row, differences)
+    for field, (most, rms) in bounds.items():
+        assert most >= rms > 0
+        for bad in ([11 * most, rms], [most, 11 * rms],
+                    [float("nan"), 0], [float("inf"), 0], [-1, 0], [0], []):
+            assert driver_dry_failures(probe, {**differences, field: bad})
+    # a wave in the surface pressure is no round-off of the global mean
+    assert driver_dry_failures(probe, {**differences, "lnps_hat": [1e-30, 0]})
+    assert driver_dry_failures(probe, {**differences, "u": [0, 0]})
     assert hail_option_dry_debt_failures(
-        row, {**baseline, field: (11 * baseline[field][0], baseline[field][1])})
-    assert hail_option_dry_debt_failures(row, {**baseline, "new_field": (0, 0)})
-    for malformed in ((), (0,), (0, 0, 0), (float("nan"), 0)):
-        assert hail_option_dry_debt_failures(row, {field: malformed})
-    assert hail_option_dry_debt_failures(
-        ("hydrostatic", "latlon_cgrid", "latlon"), {field: (0, 0)})
+        ("hydrostatic", "latlon_cgrid", "latlon"), {"lnps_hat": (0, 0)})
 
 
-def test_mpas_driver_roundoff_is_bounded_and_scoped():
+def test_driver_roundoff_is_scoped():
     from dataclasses import replace
 
-    from tests.dycore_gate.checks import MPAS_DRIVER_DRY_ROUNDOFF
-
     differences = {k: [10 * v, 10 * v]
-                   for k, v in MPAS_DRIVER_DRY_ROUNDOFF.items()}
-    assert not mpas_driver_dry_failures(differences)
-    row = ("hydrostatic", "mpas", "mpas")
-    assert not hail_option_dry_debt_failures(row, differences)
-    for field, measured in MPAS_DRIVER_DRY_ROUNDOFF.items():
-        assert measured > 0
-        for bad in ([11 * measured, measured], [measured, 11 * measured],
-                    [float("nan"), 0], [float("inf"), 0], [-1, 0], [0]):
-            assert mpas_driver_dry_failures({**differences, field: bad})
-    assert mpas_driver_dry_failures({**differences, "u": [0, 0]})
+                   for k, v in DRIVER_DRY_ROUNDOFF["moist_pe_mpas"].items()}
     result = replace(_fake_result("correct"), name="moist_pe_mpas",
                      solver="legoesm.atmosphere.dynamics.gcm."
                             "primitive_eq_mpas.MPASPrimitiveEquationModel",

@@ -10,6 +10,8 @@ import math
 import pkgutil
 import re
 
+import numpy as np
+
 from tests.dycore_gate.registry import (
     EXEMPT,
     EXEMPT_CATEGORIES,
@@ -917,18 +919,35 @@ def check_moist_coverage(registry: dict[str, Entry], moist_probes: set,
 # Python 3.11); local round4 fp64 was bitwise. Author Codex, Claude and GLM
 # vote: only this driver route gets 10x these field/step-specific maxima.
 # This bounds route parity; it does not relax any conservation budget.
-MPAS_DRIVER_DRY_ROUNDOFF = {
-    "p_s": 2.9103830456733704e-11,
-    "p_s@2": 5.820766091346741e-11,
-    "u@2": 4.738570861021611e-15,
+# Spectral PE (2026-12-26, two equal configurations): the global-mean ln p_s
+# the mass fixer sets, one ulp (2.0e-15 of the mass), and the temperature it
+# reaches one step later; which step shows it depends on how XLA fuses the sum.
+# A number bounds max|diff| and rms alike, a pair one each.
+DRIVER_DRY_ROUNDOFF = {
+    "moist_pe_mpas": {
+        "p_s": 2.9103830456733704e-11,
+        "p_s@2": 5.820766091346741e-11,
+        "u@2": 4.738570861021611e-15,
+    },
+    "moist_pe_spectral": {
+        "lnps_mean": 7.105427357601002e-15,
+        "lnps_mean@2": 7.105427357601002e-15,
+        "T_hat@2": (1.6155871338926322e-27, 1.1250897028748757e-28),
+    },
+}
+#: probe -> the solver its bound was measured on
+_DRY_ROUNDOFF_SOLVER = {
+    "moist_pe_mpas": "primitive_eq_mpas.MPASPrimitiveEquationModel",
+    "moist_pe_spectral": "spectral_pe.SpectralPrimitiveEquationModel",
 }
 
 
-def mpas_driver_dry_failures(differences) -> list[str]:
+def driver_dry_failures(probe, differences) -> list[str]:
+    bounds = DRIVER_DRY_ROUNDOFF[probe]
     return [field for field, values in differences.items()
-            if field not in MPAS_DRIVER_DRY_ROUNDOFF or len(values) != 2
-            or not all(math.isfinite(v) and 0 <= v <=
-                       10 * MPAS_DRIVER_DRY_ROUNDOFF[field] for v in values)]
+            if field not in bounds or len(values) != 2
+            or not all(math.isfinite(v) and 0 <= v <= 10 * b for v, b in
+                       zip(values, np.broadcast_to(bounds[field], 2)))]
 
 
 def check_moist_result(result, registry: dict[str, Entry],
@@ -1017,9 +1036,9 @@ def check_moist_result(result, registry: dict[str, Entry],
                     f"prediction ratio={rt:.4g} cos={ct:.4g} (need "
                     f"{MOIST_RATIO_LO}..{MOIST_RATIO_HI}, cos >= "
                     f"{MOIST_COS_MIN})")
-    bounded_route = (driver_route and name == "moist_pe_mpas" and
+    bounded_route = (driver_route and name in DRIVER_DRY_ROUNDOFF and
                      result.solver == "legoesm.atmosphere.dynamics.gcm."
-                     "primitive_eq_mpas.MPASPrimitiveEquationModel")
+                     + _DRY_ROUNDOFF_SOLVER[name])
     mismatch_keys = []
     for text in result.dry_mismatch:
         match = re.fullmatch(r"(\w+)( \(second step\))?: max\|diff\|=\S+ rms=\S+",
@@ -1031,7 +1050,8 @@ def check_moist_result(result, registry: dict[str, Entry],
     if not result.dry_bitwise and (not result.dry_maxdiff or not coherent):
         out["probe"].append("zero-moisture mismatch lacks coherent numeric evidence")
     bounded_ok = (bounded_route and bool(result.dry_maxdiff) and
-                  coherent and not mpas_driver_dry_failures(result.dry_maxdiff))
+                  coherent and not driver_dry_failures(
+                      name, result.dry_maxdiff))
     if not result.dry_bitwise and not bounded_ok:
         out["dry_bitwise"].append(
             f"{name}: zero moisture is not bit-identical to the dry "

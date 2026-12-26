@@ -852,8 +852,11 @@ diagnostics; see "Known debt"):
     (its NH arm's zero-moisture parity with the dry arm passes since
     #2756).
   The driver-route holds of the spectral and MPAS PE were removed
-  2026-12-22 (spectral bit-identical on float64-built grids; MPAS driver
-  parity bounded at measured round-off as detailed above).
+  2026-12-22 (MPAS driver parity bounded at measured round-off as detailed
+  above; spectral bit-identical on float64-built grids until 2026-12-26, when
+  a merge of main changed how the compiler fuses the mass fixer's sum: its
+  global-mean ln p_s may differ by round-off, `DRIVER_DRY_ROUNDOFF`; every
+  other coefficient must be bitwise).
   An entry may now hold no direct class (`fails: []`) only while it
   holds a driver-route class or a driver-state gap.
 - The retired cube shallow-water classes, measured as the cube-ocean
