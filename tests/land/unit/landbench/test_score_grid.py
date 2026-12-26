@@ -140,9 +140,9 @@ def world(tmp_path_factory):
                 "glacier": ("cell", np.zeros(len(part))), "period_start": ("time", a), "period_end": ("time", a + pd.Timedelta(days=15))},
                coords={"time": a + pd.Timedelta(days=7.5), "cell_index": ("cell", 100 + np.arange(len(part)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(
         d / "targets/water_storage_grace.zarr", consolidated=False)
-    # rivers: the same areas as basins; no value on three days of March and nine of June
+    # rivers: the same areas as basins; no value on three days of March (others in every second basin) and nine of June
     month, daily = day.to_period("M"), ((t["runoff"][1:][:, part] * cos * LAND[part]).sum(2) / (cos * LAND[part]).sum(1))
-    valid = ~((day.month == 3) & (day.day < 4) | (day.month == 6) & (day.day < 10))[:, None] & np.ones((1, len(part)), bool)
+    valid = np.stack([~((day.month == 3) & (day.day < 4 if j % 2 else day.day > 28) | (day.month == 6) & (day.day < 10)) for j in range(len(part))], 1)
     q = pd.DataFrame(np.where(valid, daily, np.nan)).groupby(month).mean()
     q[q.index.month == 6] = np.nan
     start = q.index.to_timestamp()
@@ -386,9 +386,14 @@ def test_one_degree_cells(world, monkeypatch):
 
 def test_runoff(world, tmp_path):
     d, t, clim = world
-    x = last(t["runoff"])
-    bad = (TEST.month == 3) & (TEST.day < 4) | (TEST.month == 6)
-    r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": np.where(bad[:, None], 1000.0, x)}), clim))  # a flood on days without a measurement
+    x, flood = last(t["runoff"]), last(t["runoff"])
+    c = sg.listed(sg._RIVER)
+    for j in range(16):  # a flood in every basin on its own days without a measurement
+        bad = (TEST.month == 3) & (TEST.day < 4 if j % 2 else TEST.day > 28) | (TEST.month == 6)
+        flood[np.ix_(bad, c["idx"][j])] = 1000
+    r = sg.score_target(("runoff", submit(tmp_path / "m.zarr", {"runoff": flood}), clim))
+    g = zarr.open_group(d / "targets/runoff_rivers.zarr", mode="r+")
+    assert np.array_equal(c["area"], g["area"][:]) and (g["weight"][:].sum(1) < 0.995).all()  # the whole basin counts, not its ERA5 land
     use = np.isin(r["code"], (0, 1))
     assert use.sum() == 16 and (r["n"][use] == 22).all() and np.nanmax(r["rmse"][use]) < 1e-5 and np.allclose(r["kge"][use], 1, atol=1e-4)
     assert (r["kge_clim"][use] < 0.99).all() and np.isfinite(r["kge_clim"][use]).all()
@@ -398,6 +403,12 @@ def test_runoff(world, tmp_path):
     assert s.loc[("kge", "both"), "50%"] < 1 and ("kge_clim", "new_time") in s.index
     monthly = sg.Obs("runoff")
     assert (monthly.last - monthly.first).days.max() == 30 and np.isnan(monthly.read(5, 0)).all()  # June
+    was = g["valid"][:]
+    for lost in (slice(None), slice(40, 80)):
+        g["valid"][lost] = 0
+        with pytest.raises(ValueError, match="without their days"):
+            sg.Obs("runoff")
+        g["valid"][:] = was
 
 
 def test_runoff_target():
@@ -409,7 +420,8 @@ def test_kge():
     y = np.array([[1.0, 2, 3, 4, np.nan]]).T @ np.ones((1, 4))
     x = np.stack([y[:, 0], 2 * np.nan_to_num(y[:, 0], nan=99), 5 - y[:, 0], np.full(5, 2.0)], 1)
     k = sg.kge(y, x)
-    assert k[:3] == pytest.approx([1, 1 - 2 ** 0.5, -1]) and np.isnan(k[3])  # doubled: spread and mean off by one each; mirrored: r = -1
+    assert k == pytest.approx([1, 1 - 2 ** 0.5, -1, 1 - 2.04 ** 0.5])  # doubled: spread and mean off by one each; mirrored: r = -1; constant 2: r = 0
+    assert np.isnan(sg.kge(np.stack([np.ones(5), np.arange(-2.0, 3)], 1), np.ones((5, 2)))).all()  # the measurement alone decides which cells have one
 
 
 def test_basins_of_a_box_weigh_at_most_its_land():

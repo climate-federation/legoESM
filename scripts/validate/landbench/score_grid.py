@@ -128,6 +128,7 @@ GROUPS = {"new_time": 0, "both": gs.HELD_OUT}
 MIN_LAND = 0.9      # land part of a scored 1-degree cell
 MIN_MASCON = 0.8    # and of a scored mascon
 MAX_GLACIER = 0.01  # glacier share of its land
+MIN_DAYS = 0.9      # of a month of runoff, as in runoff_rivers.py
 BOX = 5             # degrees: the basins of a box weigh at most as much as its land
 MIN_CLASS = 30      # training cells with their own fit for a class climatology, else all training cells
 MIN_OTHER = 20      # SIF: values in the other two years
@@ -181,6 +182,7 @@ def listed(store) -> dict:
     if store == _RIVER:
         c, box = land(), lambda lat, lon: ((90 - lat) // BOX * 360 + lon % 360 // BOX).astype(int)
         size = np.bincount(box(c["lat"], 0.25 * (c["cell"] % 1440)), c["area"], minlength=180 // BOX * 360 + 360) * (0.25 * np.deg2rad(1) * constants.R_earth / 1000) ** 2
+        m["area"] = g["area"][:]  # all of it drains to the gauge
         m["box"] = box(m["lat"], g["lon"][:])
         m["box_area"] = size[m["box"]]
     return m
@@ -251,6 +253,9 @@ class Obs:
         self.day, self.first, self.last = (x[self.at] for x in (time, first, last))
         if name == "runoff":
             self.valid = pd.DataFrame(g["valid"][:] == 1, pd.DatetimeIndex(xr.decode_cf(xr.Dataset({"d": ("day", g["day"][:], dict(g["day"].attrs))})).d.values))
+            share = np.stack([self.valid.reindex(pd.date_range(a, b), fill_value=False).values.mean(0) for a, b in zip(self.first, self.last)])
+            if (np.isfinite(g["runoff"][:][self.at]) & (share < MIN_DAYS)).any():
+                raise ValueError(f"{self.t.store}: months with a value but without their days")
         if (self.last < self.first).any():
             raise ValueError(f"{self.t.store}: a value without days")
         self.cells = cells_of(self.t.store, g["cell_index"][:])
@@ -433,12 +438,12 @@ def melt_scores(o, model, clim, use, years) -> dict:
 
 
 def kge(y, x) -> np.ndarray:
-    """(cell,) Kling-Gupta efficiency of x (sample, cell) against y, over the samples where y is finite; NaN for a constant y or x, or a mean y of 0."""
+    """(cell,) Kling-Gupta efficiency of x (sample, cell) against y, over the samples where y is finite; NaN for a constant y or a mean y of 0; a constant x has correlation 0."""
     with warnings.catch_warnings(), np.errstate(divide="ignore", invalid="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
         x = np.where(np.isfinite(y), x, np.nan)
         my, mx, sy, sx = np.nanmean(y, 0), np.nanmean(x, 0), np.nanstd(y, 0), np.nanstd(x, 0)
-        r = np.nanmean((y - my) * (x - mx), 0) / (sy * sx)
+        r = np.nanmean((y - my) * (x - mx), 0) / sy / np.where(sx > 0, sx, 1)
         k = 1 - np.sqrt((r - 1) ** 2 + (sx / sy - 1) ** 2 + (mx / my - 1) ** 2)
     return np.where(np.isfinite(k), k, np.nan)
 

@@ -3,15 +3,15 @@
 Only records that flag their estimated days are used (user, 2026-12-26), so both agencies are read directly:
 United States  USGS NWIS daily mean discharge; kept: days with the single code A (approved), so neither e (estimated) nor P (provisional).
 Canada         HYDAT; kept: days without a symbol, and D (dry); left out: E (estimated), B (ice, estimated), A (part of the day).
-Rivers with ice lose most of their winter months this way.  Runs of STRAIGHT or more days on a sloping straight line are
-interpolated, whatever their flag, and left out too; constant and dry spells stay.
+Rivers with ice lose most of their winter months this way.  Runs of STRAIGHT or more days that rise or fall by the same step
+are interpolated, whatever their flag, and left out too; constant and dry spells stay.  Training years are judged without the test years.
 Basins: outlines and reservoir data of Caravan 1.6 (HYSETS, CAMELS-US); MIN_KM2 to MAX_KM2; reservoirs hold at most
-MAX_REGULATION % of the annual flow; the outline agrees with the area the agency states within MAX_AREA_ERROR.
+MAX_REGULATION % of the annual flow; the area of the outline is within MAX_AREA_ERROR of the area the agency states.
 Discharge is divided by the area of the outline, over which the scorer averages the model.
 Store: runoff (time = month, cell = basin) [mm/day], mean over the days kept, where at least MIN_DAYS of the month's days are;
 valid (day, cell): the days behind these means, so that the model is averaged over the same ones; land_cell, weight (cell, part):
 ERA5 land cells of a basin and the share of the basin's area in each; area [km2]; glacier: glacier share of the basin in
-legoESM's surface data; period_start, period_end (first day after the month).  Days are local days.  There is no routing: water needs days
+legoESM's surface data; period_start, period_end (first day after the month).  Days are local days, which the scorer pairs with the UTC days of a model.  There is no routing: water needs days
 to weeks to reach the gauge of a large basin, which a month mostly hides.
 Votes of author, codex and GLM, 2026-12-26: 3:0 on every rule above but the first.
 
@@ -39,7 +39,7 @@ sys.path[:0] = [str(_HERE), str(_HERE / "download")]
 import earthdata as ed  # noqa: E402
 import nwis_camels as nwis  # noqa: E402
 import water_storage_grace as ws  # noqa: E402
-from _common import fetch, file_entry, get_json, write_atomic, write_manifest  # noqa: E402
+from _common import fetch, file_entry, get_json, read_manifest_rows, sha256_file, write_atomic, write_manifest  # noqa: E402
 
 ROOT = "/burg/glab/projects/LandBench"
 RAW = pathlib.Path(f"{ROOT}/raw")
@@ -54,6 +54,8 @@ MAX_REGULATION = 10    # % of the annual flow
 MAX_AREA_ERROR = 0.10
 MIN_DAYS = 0.9
 STRAIGHT = 10          # days
+SAME_STEP = 0.01       # relative difference between two steps that count as the same
+TEST = "2015-01-01"
 FOOT, MILE = 0.3048, 1.609344  # m, km
 SECONDS = 86400
 
@@ -90,9 +92,17 @@ def fetch_all(session=None) -> None:
     write_atomic(RAW / "nwis_rivers/sites.tsv", d[["site_no", "drain_area_va"]].drop_duplicates().to_csv(sep="\t", index=False))
 
 
-def united_states() -> tuple[pd.DataFrame, pd.Series]:
+def batches(ids) -> list:
+    """The files of the US download, which must be the complete one for the gauges ids."""
+    files, rows = sorted((RAW / "nwis_rivers").glob("nwis_dv_*.csv")), read_manifest_rows(RAW / "nwis_rivers")
+    if {f.name for f in files} != set(rows) or {s for r in rows.values() for s in r["sites"]} != set(ids) or any(sha256_file(f) != rows[f.name]["sha256"] for f in files):
+        raise ValueError(f"{RAW}/nwis_rivers is not the finished download of these gauges: run fetch again, after removing files that its manifest does not list")
+    return files
+
+
+def united_states(ids) -> tuple[pd.DataFrame, pd.Series]:
     """(day, gauge) discharge [m3/s] of the days kept, stated area [km2]."""
-    d = pd.concat([pd.read_csv(f, dtype={"site_no": str, "qualifiers": str}) for f in sorted((RAW / "nwis_rivers").glob("nwis_dv_*.csv"))])
+    d = pd.concat([pd.read_csv(f, dtype={"site_no": str, "qualifiers": str}) for f in batches(ids)])
     d = d[(d.qualifiers == "A") & d.value_cfs.notna()].drop_duplicates(["site_no", "date", "value_cfs"])
     d = d[~d.duplicated(["site_no", "date"], keep=False)]  # two methods, two values: neither
     s = pd.read_csv(RAW / "nwis_rivers/sites.tsv", sep="\t", dtype={"site_no": str}).set_index("site_no").drain_area_va
@@ -118,10 +128,10 @@ def canada(ids) -> tuple[pd.DataFrame, pd.Series]:
 
 
 def straight(x) -> np.ndarray:
-    """(day, gauge): inside a run of STRAIGHT or more days on a sloping straight line."""
+    """(day, gauge): inside a run of STRAIGHT or more days that rise or fall by the same step."""
     d = np.diff(x, axis=0)
     with np.errstate(invalid="ignore"):
-        same = (np.abs(np.diff(d, axis=0)) <= 1e-4 * np.abs(x[1:-1])) & (np.abs(d[1:]) > 1e-3 * np.abs(x[1:-1]))  # day k + 1 is on the line of its neighbours
+        same = (np.abs(np.diff(d, axis=0)) <= SAME_STEP * np.abs(d[1:])) & (d[1:] != 0)  # day k + 1 is on the line of its neighbours
     out, n = np.zeros(x.shape, bool), STRAIGHT - 2
     run = np.lib.stride_tricks.sliding_window_view(same, n, axis=0).all(-1)
     for k in range(STRAIGHT):
@@ -162,14 +172,14 @@ def outlines(g) -> dict:
 def build(store) -> None:
     cell, info = ed.era5_land(f"{ROOT}/raw/era5_land_hourly.zarr")
     g = gauges()
-    (us, a), (ca, b) = united_states(), canada(g.index[g.country == "CA"])
+    (us, a), (ca, b) = united_states(g.index[g.country == "US"]), canada(g.index[g.country == "CA"])
     q, stated, shape = pd.concat([us, ca], axis=1), pd.concat([a, b]), outlines(g)
     rows, parts, lost = [], [], {}
     for n in g.index:
         at, km2 = shares(shape[n])
         total = km2.sum()
         why = ("no days" if n not in q else "size" if not MIN_KM2 <= total <= MAX_KM2 else "no stated area" if not stated.get(n, np.nan) > 0
-               else "area differs" if abs(stated[n] / total - 1) > MAX_AREA_ERROR else "")
+               else "area differs" if abs(total / stated[n] - 1) > MAX_AREA_ERROR else "")
         if why:
             lost[why] = lost.get(why, 0) + 1
             continue
@@ -177,13 +187,14 @@ def build(store) -> None:
         parts.append(pd.DataFrame({"land_cell": at, "weight": km2 / total})[np.isin(at, cell)])
     g = g.loc[[n for n, _ in rows]].assign(km2=[t for _, t in rows])
     x = q[g.index] * SECONDS / g.km2 / 1000  # m3/s over km2 -> mm/day
-    x = x.mask(straight(x.values))
+    late = x.index >= TEST
+    x = x.mask(np.concatenate([straight(x.values[~late]), straight(x.values[late])]))
     mean, valid = monthly(x)
     keep = mean.notna().any().values
     g, mean, valid, parts = g[keep], mean.loc[:, keep], valid[:, keep], [p for p, k in zip(parts, keep) if k]
     n = max(map(len, parts))
     pad = lambda k, none: np.stack([np.r_[p[k].values, np.full(n - len(p), none)] for p in parts])  # noqa: E731
-    d = pd.concat([p.assign(mascon=i, land_cell=np.searchsorted(cell, p.land_cell)) for i, p in enumerate(parts)])
+    d = pd.concat([p.assign(mascon=i, land_cell=pd.Index(cell).get_indexer(p.land_cell)) for i, p in enumerate(parts)])
     start = mean.index.to_timestamp()
     xr.Dataset({"runoff": (("time", "cell"), mean.values.astype("float32"), {"units": "mm d-1"}), "valid": (("day", "cell"), valid.astype("u1")),
                 "land_cell": (("cell", "part"), pad("land_cell", -1).astype(int)), "weight": (("cell", "part"), pad("weight", 0.0)), "area": ("cell", g.km2.values, {"units": "km2"}),
@@ -196,7 +207,8 @@ def build(store) -> None:
 
 
 def check(store, n=12, seed=0) -> None:
-    """Random basins against the files read line by line, and their weights against points spread over the outline."""
+    """Random US gauges, days and months, against the files read line by line; weights of random basins against points spread over the outline."""
+    cell = set(ed.era5_land(f"{ROOT}/raw/era5_land_hourly.zarr")[0].tolist())
     g, rng = xr.open_zarr(store, consolidated=False).load(), np.random.default_rng(seed)
     names, c = g.gauge.values, gauges()
     shape = outlines(c.loc[names])
@@ -208,14 +220,26 @@ def check(store, n=12, seed=0) -> None:
             site, day, value, code, _ = line.rstrip("\n").split(",")
             if site in pick and code == "A" and value:
                 flow[site].setdefault(day, set()).add(float(value))
+    days = [str(d)[:10] for d in g.day.values]
     for site, j in pick.items():
-        days = [str(d)[:10] for d in g.day.values[g.valid.values[:, j] == 1]]
-        by = {}
-        for d in days:
-            (v,) = flow[site][d]
-            by.setdefault(d[:7], []).append(v * FOOT ** 3 * SECONDS / float(g.area[j]) / 1000)
-        want = [np.mean(by[str(t)[:7]]) if str(t)[:7] in by else np.nan for t in g.time.values]
-        if not np.allclose(g.runoff.values[:, j], want, rtol=1e-5, atol=1e-7, equal_nan=True):
+        q = [next(iter(flow[site][d])) if len(flow[site].get(d, ())) == 1 else None for d in days]
+        drop, run = set(), []
+        for k, d in enumerate(days):  # run: the days so far that keep the same step
+            if q[k] is None or d == TEST:
+                run = []
+            if q[k] is not None:
+                step = q[k] - q[run[-1]] if run else 0
+                old = q[run[-1]] - q[run[-2]] if len(run) > 1 else step
+                run = [*run, k] if run and step and abs(step - old) <= SAME_STEP * abs(step) else [k - 1, k] if run and step else [k]
+                drop |= set(run) if len(run) >= STRAIGHT else set()
+        by, size = {}, {}
+        for k, d in enumerate(days):
+            size[d[:7]] = size.get(d[:7], 0) + 1
+            if q[k] is not None and k not in drop:
+                by.setdefault(d[:7], []).append(k)
+        by = {m: k for m, k in by.items() if len(k) >= MIN_DAYS * size[m]}
+        want = [np.mean([q[k] for k in by[str(t)[:7]]]) * FOOT ** 3 * SECONDS / float(g.area[j]) / 1000 if str(t)[:7] in by else np.nan for t in g.time.values]
+        if np.flatnonzero(g.valid.values[:, j]).tolist() != sorted(sum(by.values(), [])) or not np.allclose(g.runoff.values[:, j], want, rtol=1e-5, atol=1e-7, equal_nan=True):
             raise RuntimeError(f"gauge {site} differs from the files")
     for j in rng.choice(len(names), n, replace=False):
         p = shapely.make_valid(shapely.geometry.shape(shape[names[j]]))
@@ -224,8 +248,8 @@ def check(store, n=12, seed=0) -> None:
         lon = rng.uniform(x0, x1, len(lat))
         k = shapely.contains_xy(p, lon, lat)
         at, count = np.unique((np.rint((90 - lat[k]) * 4) * 1440 + np.rint(lon[k] * 4) % 1440).astype(int), return_counts=True)
-        got = pd.Series(g.weight.values[j], g.land_cell.values[j])
-        off = (got[got > 0] - pd.Series(count / k.sum(), at).reindex(got[got > 0].index).fillna(0)).abs().max()
+        got, want = pd.Series(g.weight.values[j], g.land_cell.values[j]), pd.Series(count / k.sum(), at)
+        off = got[got > 0].sub(want[[a in cell for a in at]], fill_value=0).abs().max()
         if off > 0.02 or abs(k.mean() * np.deg2rad(x1 - x0) * (np.sin(np.deg2rad(y1)) - np.sin(np.deg2rad(y0))) * (constants.R_earth / 1000) ** 2 / float(g.area[j]) - 1) > 0.03:
             raise RuntimeError(f"gauge {names[j]}: weights or area differ from points in the outline (largest {off:.3f})")
     print(f"check: {n} random US gauges agree with the files, weights and areas of {n} random basins with points in the outline")

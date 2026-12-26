@@ -25,10 +25,10 @@ def test_straight_runs():
     slope, short = np.full(40, 5.0), np.full(40, 5.0)
     slope[10:20], short[10:19] = 7 + t[:10], 7 + t[:9]
     slope[20:], short[19:] = 30 + 3 * np.sin(t[20:]), 30 + 3 * np.sin(t[19:])
-    x = np.stack([slope, short, np.full(40, 5.0), np.zeros(40), 9 * 0.9 ** t, np.where(t == 14, np.nan, slope)], 1)
+    x = np.stack([slope, 2000 - slope / 10, short, np.full(40, 5.0), np.zeros(40), 9 * 0.98 ** t, np.where(t == 14, np.nan, slope)], 1)
     s = rr.straight(x)
-    assert np.flatnonzero(s[:, 0]).tolist() == list(range(10, 20))  # ten days on a line; nine are not enough
-    assert not s[:, 1:].any()  # constant, dry, a natural recession, a line with a gap: all stay
+    assert np.flatnonzero(s[:, 0]).tolist() == list(range(10, 20)) == np.flatnonzero(s[:, 1]).tolist()  # ten days on a line, however flat; nine are not enough
+    assert not s[:, 2:].any()  # constant, dry, a natural recession, a line with a gap: all stay
 
 
 def test_months():
@@ -55,6 +55,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(rr, "ROOT", str(tmp_path))
     monkeypatch.setattr(rr, "RAW", raw)
     monkeypatch.setattr(rr, "DAYS", pd.date_range("2000-01-01", "2000-12-31"))
+    monkeypatch.setattr(rr, "TEST", "2000-08-01")
     sets = {"hysets": (US, CA, SMALL), "camels": (US, OFF, MEXICO)}
     for s, ids in sets.items():
         a, o = raw / f"caravan_outlines/attributes/{s}", raw / f"caravan_outlines/shapefiles/{s}"
@@ -71,9 +72,11 @@ def root(tmp_path, monkeypatch):
     n.mkdir()
     rows = [[i, str(d.date()), 100 + k % 3, "A", 1] for i in (US, OFF, SMALL) for k, d in enumerate(rr.DAYS)]
     late = {f"{US} 2000-04-{d:02d}": q for d, q in ((1, "A e"), (2, "P"), (3, "A [4]"))}  # 27 of 30 days left
-    rows = [[a, b, 9e5 if f"{a} {b}" in late else v, late.get(f"{a} {b}", q), m] for a, b, v, q, m in rows]
-    rows += [[US, "2000-05-04", 77, "A", 2], [US, "2000-05-05", 101, "A", 2]]  # a second method: another value (neither counts), the same value
+    ramp = {str(d.date()): 200 + 7 * k for first in ("2000-07-27", "2000-09-05") for k, d in enumerate(pd.date_range(first, periods=10))}  # the first one crosses into the test years
+    rows = [[a, b, 9e5 if f"{a} {b}" in late else ramp.get(b, v), late.get(f"{a} {b}", q), m] for a, b, v, q, m in rows]
+    rows += [[US, "2000-05-04", 77, "A", 2], [US, "2000-05-05", 102, "A", 2]]  # a second method: another value (neither counts), the same value
     pd.DataFrame(rows, columns=rr.nwis.HEADER).to_csv(n / "nwis_dv_000.csv", index=False)
+    rr.write_manifest(n, "test", "1", [{"file": "nwis_dv_000.csv", "sha256": rr.sha256_file(n / "nwis_dv_000.csv"), "sites": [US, OFF, SMALL]}])
     pd.DataFrame({"site_no": [US, OFF, SMALL], "drain_area_va": [KM2[US] / 1.609344 ** 2 * 1.09, KM2[OFF] / 1.609344 ** 2 * 1.12, KM2[SMALL] / 1.609344 ** 2]}).to_csv(n / "sites.tsv", sep="\t", index=False)
     (raw / "hydat").mkdir()
     db = sqlite3.connect(tmp_path / "x.sqlite3")
@@ -89,8 +92,8 @@ def root(tmp_path, monkeypatch):
     lat, lon = (x.ravel() for x in np.meshgrid(np.arange(39, 52, 0.25), np.arange(-112, -88, 0.25), indexing="ij"))
     cell = np.sort(((90 - lat) * 4 * 1440 + lon % 360 * 4).astype(int))
     cell = cell[cell != rr.shares(rr.outlines(rr.gauges())[CA])[0][0]]  # a cell of the Canadian basin is no land
-    monkeypatch.setattr(rr.ed, "era5_land", lambda p: (cell, {"land": "test"}))
-    monkeypatch.setattr(rr.ws, "glacier_share", lambda d, c: d.groupby("mascon").weight.sum())
+    monkeypatch.setattr(rr.ed, "era5_land", lambda p: (cell[::-1], {"land": "test"}))
+    monkeypatch.setattr(rr.ws, "glacier_share", lambda d, c: d.assign(x=c[d.land_cell]).groupby("mascon").x.max())  # not a glacier: which cells it is asked for
     return tmp_path
 
 
@@ -108,17 +111,40 @@ def test_store(root):
     assert u[at[5]] == pytest.approx(mm(np.mean(may) * 0.3048 ** 3, US), rel=1e-3) and u[at[4]] == pytest.approx(mm(np.mean(april) * 0.3048 ** 3, US), rel=1e-3)
     assert c[at[3]] == pytest.approx(mm(50 * 27 / 28, CA), rel=1e-3) and c[at[7]] == pytest.approx(mm(50, CA), rel=1e-3) and c.notna().sum() == 2
     v = g.valid.sel(day=MARCH).values
+    assert g.valid.sel(cell=0, day=["2000-05-03", "2000-05-04", "2000-05-05"]).values.tolist() == [1, 0, 1]
+    assert g.valid.sel(cell=0, day=slice("2000-07-01", "2000-08-31")).values.all() and np.isnan(u[at[9]])  # a line through the end of the training years stays; the other one takes September away
+    assert g.glacier.values.tolist() == g.land_cell.max("part").values.tolist()
     assert v[:6, 1].tolist() == [1, 0, 0, 0, 1, 1] and v[:, 0].all() and g.valid.sel(day="2000-04").values[:, 1].sum() == 0
     assert g.period_start.values[2] == np.datetime64("2000-03-01") and g.period_end.values[2] == np.datetime64("2000-04-01")
     _, km2 = rr.shares(rr.outlines(rr.gauges())[CA])
     assert g.weight.values[0].sum() == pytest.approx(1) and g.weight.values[1].sum() == pytest.approx(1 - km2[0] / km2.sum()) and km2[0] > 0.03 * km2.sum() and (g.land_cell.values[0][g.weight.values[0] == 0] == -1).all()
     rr.check(root / "s.zarr", n=1)
-    for name, change in (("runoff", 1.001), ("weight", 0.9)):
+    def day_lost(b):
+        b.valid.values[125, 0] = 0
+        b.runoff.values[4, 0] = mm(np.mean([100 + k[i] for i in range(121, 152) if i not in (124, 125)]) * 0.3048 ** 3, US)
+
+    def cell_lost(b):
+        b.weight.values[:, 0] = 0
+    for name, change in (("runoff", lambda b: b.runoff.values.__imul__(1.001)), ("weight", lambda b: b.weight.values.__imul__(0.9)), ("day", day_lost), ("cell", cell_lost)):
         bad = g.copy(deep=True)
-        bad[name] = bad[name] * change
+        change(bad)
         bad.to_zarr(root / f"{name}.zarr", consolidated=False)
         with pytest.raises(RuntimeError, match="differ"):
             [rr.check(root / f"{name}.zarr", n=1, seed=s) for s in range(4)]
+
+
+def test_incomplete_download(root):
+    n = root / "raw/nwis_rivers"
+    assert len(rr.batches([US, OFF, SMALL])) == 1
+    with pytest.raises(ValueError, match="not the finished download"):
+        rr.batches([US, OFF, SMALL, "09999999"])
+    (n / "nwis_dv_001.csv").write_text("left over")
+    with pytest.raises(ValueError, match="not the finished download"):
+        rr.batches([US, OFF, SMALL])
+    (n / "nwis_dv_001.csv").unlink()
+    (n / "nwis_dv_000.csv").write_text("cut")
+    with pytest.raises(ValueError, match="not the finished download"):
+        rr.batches([US, OFF, SMALL])
 
 
 def test_candidates(root):
