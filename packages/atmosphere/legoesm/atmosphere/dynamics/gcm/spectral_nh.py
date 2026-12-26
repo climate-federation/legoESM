@@ -569,28 +569,12 @@ def spectral_nh_slow_tendencies(
 
     # --- 17. Spectral hyperdiffusion ---
     if config.hyperdiff_coeff > 0:
-        # Batch the three pointwise spectral hyperdiffusions (vor, div,
-        # theta_prime) into one call by stacking spectral coefficients
-        # along a trailing axis.  ``spectral_hyperdiffusion_3d`` is
-        # purely element-wise (``damping * coeffs``), so the trailing
-        # axis is a passive batch — same exploit as Loop 120 in
-        # spectral PE.  3 kernel launches → 1.
-        n_sh_h, nlev_h = state.vor_hat.data.shape
-        _vdt_hat = jnp.stack(
-            [
-                state.vor_hat.data,
-                state.div_hat.data,
-                state.theta_prime_hat.data,
-            ],
-            axis=-1,
-        )  # (n_sh, nlev, 3)
-        _hd_stack = spectral_hyperdiffusion_3d(
-            grid, _vdt_hat.reshape(n_sh_h, nlev_h * 3),
-            config.hyperdiff_coeff, config.hyperdiff_order,
-        ).reshape(n_sh_h, nlev_h, 3)
-        dvor_hat = dvor_hat + _hd_stack[..., 0]
-        ddiv_hat = ddiv_hat + _hd_stack[..., 1]
-        dtheta_p_hat = dtheta_p_hat + _hd_stack[..., 2]
+        def _hd(c, **kw):
+            return spectral_hyperdiffusion_3d(
+                grid, c, config.hyperdiff_coeff, config.hyperdiff_order, **kw)
+        dvor_hat = dvor_hat + _hd(state.vor_hat.data, wind=True)
+        ddiv_hat = ddiv_hat + _hd(state.div_hat.data, wind=True)
+        dtheta_p_hat = dtheta_p_hat + _hd(state.theta_prime_hat.data)
 
     # --- 18. Physics tendencies ---
     if physics_tendency is not None:

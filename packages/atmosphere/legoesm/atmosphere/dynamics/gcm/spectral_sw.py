@@ -249,6 +249,7 @@ def spectral_sw_tendencies(
         )  # (n_sh, 2)
         _hd_pair = spectral_hyperdiffusion_3d(
             grid, _vd_hat, config.hyperdiff_coeff, config.hyperdiff_order,
+            wind=True,
         )
         dvor_hat = dvor_hat + _hd_pair[..., 0]
         ddiv_hat = ddiv_hat + _hd_pair[..., 1]

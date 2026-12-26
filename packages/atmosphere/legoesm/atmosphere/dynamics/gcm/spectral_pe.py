@@ -62,6 +62,7 @@ from legoesm.grids.gaussian import (
     sh_analysis_oc2_3d,
     sh_analysis_oc2_dmu_3d,
     sh_synthesis,
+    sh_wind_laplacian_eigenvalue,
     sh_synthesis_3d,
     sh_synthesis_H,
     spectral_gradient_3d,
@@ -1144,22 +1145,13 @@ def spectral_pe_tendencies(
         hyperdiff_coeff = hyperdiff_coeff * config.si_hyperdiff_boost
 
     if hyperdiff_coeff > 0 and not config.implicit_hyperdiff:
-        # Batch the three pointwise spectral hyperdiffusions (vor, div,
-        # T) into one call by stacking the spectral coefficients along
-        # a trailing axis.  ``spectral_hyperdiffusion_3d`` is just
-        # ``damping[:, None] * coeffs`` — element-wise multiplication
-        # with the trailing axis as a passive batch — so 3 separate
-        # kernel launches collapse to 1 fused multiply on the thicker
-        # tensor.  Same-axis pattern as Loops 93 / 97 for the SH
-        # transforms above.
-        n_sh_h, nlev_h = state.vor_hat.data.shape
-        _vdT_hat = jnp.stack(
-            [state.vor_hat.data, state.div_hat.data, state.T_hat.data], axis=-1,
-        )  # (n_sh, nlev, 3)
-        base_diff_stack = spectral_hyperdiffusion_3d(
-            grid, _vdT_hat.reshape(n_sh_h, nlev_h * 3),
-            hyperdiff_coeff, config.hyperdiff_order,
-        ).reshape(n_sh_h, nlev_h, 3)
+        def _hd(c, **kw):
+            return spectral_hyperdiffusion_3d(
+                grid, c, hyperdiff_coeff, config.hyperdiff_order, **kw)
+        base_diff_stack = jnp.stack(
+            [_hd(state.vor_hat.data, wind=True),
+             _hd(state.div_hat.data, wind=True),
+             _hd(state.T_hat.data)], axis=-1)  # (n_sh, nlev, 3)
 
         if config.hyperdiff_pscale > 0:
             # Level-dependent scaling: (p_ref/p_k)^exponent
@@ -2147,10 +2139,13 @@ class SpectralPrimitiveEquationModel:
         dt_eff = 2.0 * dt if 'leapfrog' in integrator else dt
         # Multiplicative filter: exp(-nu * eig * dt_eff)
         self._hyperdiff_filter = jnp.exp(-nu * eig * dt_eff)
+        # winds: vector Laplacian, solid-body rotation undamped
+        self._hyperdiff_filter_vor = jnp.exp(
+            -nu * sh_wind_laplacian_eigenvalue(self.grid) ** order * dt_eff
+        ).astype(self._hyperdiff_filter.dtype)
         # Iter-69: precompute the squared variant used for divergence
-        # (``div`` gets 2× stronger damping than ``vor`` / ``T``).
-        # Avoids the per-step ``hf ** 2`` op and broadcasts cleanly.
-        self._hyperdiff_filter_div = self._hyperdiff_filter ** 2
+        # (``div`` gets 2× stronger damping than ``vor``).
+        self._hyperdiff_filter_div = self._hyperdiff_filter_vor ** 2
         self._hyperdiff_filter_dt = dt
 
     def _apply_implicit_hyperdiff(self, state):
@@ -2163,9 +2158,10 @@ class SpectralPrimitiveEquationModel:
         if self._hyperdiff_filter is None:
             return state
         hf_3d = self._hyperdiff_filter[:, None]  # (n_sh, 1) for 3D fields
+        hf_vor_3d = self._hyperdiff_filter_vor[:, None]
         hf_div_3d = self._hyperdiff_filter_div[:, None]
         out = state._replace(
-            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * hf_3d),
+            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * hf_vor_3d),
             div_hat=state.div_hat.replace(data=state.div_hat.data * hf_div_3d),
             T_hat=state.T_hat.replace(data=state.T_hat.data * hf_3d),
             # lnps and phis are NOT diffused (mass conservation)
