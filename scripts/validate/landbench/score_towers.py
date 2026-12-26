@@ -432,7 +432,7 @@ def digest(path) -> str:
 def compare(a, b, out, splits=SPLITS) -> pd.DataFrame:
     """Difference of the headlines of two folders of scores, a minus b, for the site groups of both, with its interval over the same draws."""
     x, y = (json.loads((pathlib.Path(d) / "run.json").read_text()) for d in (a, b))
-    differ = [k for k in ("towers", "towers_built", "climatology", "climatology_git_sha", "splits_sha256") if x.get(k) != y.get(k)]
+    differ = [k for k in ("towers", "towers_built", "climatology", "climatology_git_sha", "splits_sha256") if x.get(k) is None or x.get(k) != y.get(k)]
     if differ or x.get("splits_sha256") != digest(splits):
         raise ValueError(f"{a} and {b} were not scored alike, or not with {splits}: {differ or 'splits_sha256'}")
     tables = [pd.read_csv(pathlib.Path(x) / "sites.csv") for x in (a, b)]

@@ -378,6 +378,9 @@ def test_compare(tmp_path):
     for other, what in (("c", "splits_sha256"), ("e", "'towers'"), ("f", "towers_built")):
         with pytest.raises(ValueError, match=what):
             st.compare(tmp_path / "a", tmp_path / other, tmp_path / "x.csv", tmp_path / "splits.json")
+    (tmp_path / "f/run.json").write_text(json.dumps({k: v for k, v in run.items() if k != "towers_built"}))
+    with pytest.raises(ValueError, match="towers_built"):  # neither says it: older scores
+        st.compare(tmp_path / "f", tmp_path / "f", tmp_path / "x.csv", tmp_path / "splits.json")
     with pytest.raises(ValueError, match="splits_sha256"):  # alike, but not with this split
         st.compare(tmp_path / "c", tmp_path / "d", tmp_path / "x.csv", tmp_path / "splits.json")
 
