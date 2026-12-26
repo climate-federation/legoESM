@@ -193,6 +193,10 @@ def run(out, part: str, sites=None) -> pd.DataFrame:
     g, t = zarr.open_group(out), xr.open_zarr(st.TOWERS)
     names = [str(x) for x in g["site"][:]]
     todo, done = sites or names[i::n], pathlib.Path(out) / "parts" / f"{i}_of_{n}.csv"
+    if other := [f.name for f in done.parent.glob("*.csv") if not f.stem.endswith(f"_of_{n}")]:
+        raise ValueError(f"{out} was written in another number of parts ({other[0]}): start a new store")
+    if g.attrs["git_sha"] != bt._git_sha():
+        raise ValueError(f"{out} was started by another version of the code ({g.attrs['git_sha']}): start a new store")
     done.unlink(missing_ok=True)  # an interrupted rerun must not pass for the earlier one
     c, t = pd.read_csv(st.SITES).set_index("site").loc[todo], t[["igbp", "koppen"]].sel(site=todo).load()
     m = Towers(todo, c.lat.values, c.lon.values, t.igbp.values.astype(str), t.koppen.values.astype(str))

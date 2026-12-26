@@ -174,6 +174,18 @@ def test_an_interrupted_rerun_does_not_pass_for_the_first_run(small, monkeypatch
         lt.check(out)
 
 
+def test_one_store_one_split_one_version(small, monkeypatch):
+    out, _ = small
+    lt.init(out)
+    lt.run(out, "0/1")
+    with pytest.raises(ValueError, match="another number of parts"):
+        lt.run(out, "0/2")
+    lt.check(out)
+    monkeypatch.setattr(lt.bt, "_git_sha", lambda: "other")
+    with pytest.raises(ValueError, match="another version"):
+        lt.run(out, "0/1")
+
+
 @pytest.mark.parametrize("what", ["reject", "missing"])
 def test_a_bad_step_is_not_a_submission(small, what, monkeypatch):
     out, model = small
