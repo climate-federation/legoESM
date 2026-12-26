@@ -49,6 +49,7 @@ from legoesm.core.weno import (
     weno_upwind,
 )
 from legoesm.grids.halo_latlon import (
+    refuse_split_latitude,
     get_meridionally_flat,
     pad_with_pole_bc_lat,
     pad_with_pole_bc_lat_multi,
@@ -7060,6 +7061,7 @@ def _een_fold_image_v_row(
     """
     if not enabled:
         return h_v, v, h_u, u, u_mask_3d, v_mask_3d
+    refuse_split_latitude("een_fold_image_v_row=True")
     fold = getattr(grid, "fold", None)
     if fold is None or not bool(fold.is_active):
         raise ValueError(

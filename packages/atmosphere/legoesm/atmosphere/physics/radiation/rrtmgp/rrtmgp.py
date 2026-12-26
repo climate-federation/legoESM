@@ -471,6 +471,7 @@ class RRTMGP:
       )
 
   @staticmethod
+  @jax.ensure_compile_time_eval()  # the cache must not keep tracers of a caller's jit
   def _build_optics_and_vmr(config):
       """Build (or retrieve from cache) optics scheme and VMR library.
 

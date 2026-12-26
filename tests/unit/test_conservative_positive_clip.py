@@ -748,6 +748,52 @@ class TestConservingFormAlways:
         created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
         np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
 
+    def test_per_step_saturation_adjustment_closes_energy_and_water(self):
+        """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
+        L_v, the energy the driver budgets) while the rain is still in it.  The
+        rain then leaves with its mass: the column loses exactly that water and,
+        p_s being lower, c_pd times its mean temperature per kg of rain."""
+        from types import SimpleNamespace
+
+        from legoesm import constants
+        from legoesm.core.conservation import WATER_MASS_SPECIES
+        from legoesm.driver.model_driver import ModelDriver
+        from legoesm.grids.vertical import create_sigma_coordinate
+
+        raw, T, p_s, _ = self._raw_columns()
+        sigma = create_sigma_coordinate(5)
+        raw = {k: jnp.abs(v) for k, v in raw.items()}
+        T, dt = jnp.full_like(T, 235.0), 300.0
+        out = {}
+        driver = SimpleNamespace(
+            sigma=sigma, state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True),
+            grid=None, _qv_smooth_coeff=0.0,
+            _water_mass_names=lambda: WATER_MASS_SPECIES,
+            _per_step_moist=lambda: raw,
+            _set_per_step_moist=lambda moist, ps: out.update(moist, p_s=ps),
+        )
+        physics = SimpleNamespace(**{f"d{k}_dt": jnp.zeros_like(v) for k, v in raw.items()})
+        T_out, rain = ModelDriver._per_step_moisture_update(
+            driver, physics, T, dt, sigma.dsigma, sat_adjust=True,
+            hyperdiffusion_3d=lambda q, grid, coeff: jnp.zeros_like(q))
+        assert float(jnp.min(rain)) > 0.0
+        q_left = out["q_v"] * (out["p_s"] / p_s)[:, None]      # per old layer mass
+        np.testing.assert_allclose(
+            constants.c_pd * T_out + constants.L_v * q_left,
+            constants.c_pd * T + constants.L_v * raw["q_v"], rtol=1e-13)
+        np.testing.assert_allclose(p_s - out["p_s"], rain * constants.g * dt, rtol=1e-10)
+
+        def energy(temp, q_v, ps):      # column total on its own layer mass [J/m2]
+            return jnp.sum((constants.c_pd * temp + constants.L_v * q_v)
+                           * sigma.dsigma, axis=-1) * ps / constants.g
+
+        with_rain = rain * dt * constants.c_pd * jnp.sum(T_out * sigma.dsigma, axis=-1)
+        before = energy(T, raw["q_v"], p_s)
+        assert float(jnp.min(with_rain / before)) > 1e-6      # a sink the check can see
+        np.testing.assert_allclose(
+            energy(T_out, out["q_v"], out["p_s"]) + with_rain, before, rtol=1e-13)
+
     @pytest.mark.parametrize("energy_consistent", [False, True])
     def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):
         """A net-negative vapour column has nothing to borrow from: it is

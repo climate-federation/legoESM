@@ -817,6 +817,7 @@ def build_local_mesh(
         return jnp.where(valid, g2l_map[safe], -1).astype(jnp.int32)
 
     return VoronoiMesh(
+        mpi_rank=partition.rank if partition.n_ranks > 1 else None,
         nCells=partition.n_local_cells,
         nEdges=partition.n_local_edges,
         nVertices=partition.n_local_vertices,

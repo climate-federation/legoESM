@@ -220,16 +220,14 @@ def _setup(T_init, n_layers=4, depth=2.0):
     return cfg, st
 
 
-def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
+def test_a_fallback_with_large_ground_flux_is_energy_closed_and_advances(
         forced_unsolved, monkeypatch):
-    """Hot soil (340 K) under 301 K air at night: the cold-state ground flux is
-    clipped to -500 W/m2, so the fallback fluxes do not close by themselves.
-    The fold must put the clipped remainder into sensible heat so Rn_ext =
-    SH + LE + G for the column (measured: the unclipped cold-state SH is ~4.2e3
-    W/m2 and the fold, ~-3.9e3, brings the EXPORTED SH to ~270 W/m2, inside the
-    1000 W/m2 guard), and the column must ADVANCE over four steps.  Reverted
-    (old hold): T_soil frozen, n_held = 1 per step."""
-    cfg, st = _setup(340.0)
+    """Hot soil (330 K) under 301 K air at night: the cold-state ground flux is
+    beyond the [-500, 700] W/m2 clip that used to discard the rest of it.  The
+    soil must receive all of it, Rn_ext = SH + LE + G must hold, and the column
+    must ADVANCE over four steps.  (From 340 K the sensible heat, ~1.2e3 W/m2,
+    is over the 1000 W/m2 guard and the column is held.)"""
+    cfg, st = _setup(330.0)
     f = _forcing2(sw=0.0)
     calls = []
     real = ml.solve_soil_thermal
@@ -237,8 +235,11 @@ def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
     sig = inspect.signature(real)
 
     def spy(*a, **k):
-        calls.append(sig.bind(*a, **k).arguments["G_surface"])
-        return real(*a, **k)
+        out = real(*a, **k)
+        G = sig.bind(*a, **k).arguments["G_surface"]
+        # the soil receives the explicit flux less the semi-implicit correction
+        calls.append(G - out[1] if k.get("return_robin_flux") else G)
+        return out
 
     monkeypatch.setattr(ml, "solve_soil_thermal", spy)
 
@@ -246,20 +247,18 @@ def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
         calls.clear()
         new, r, _c, so = ml.step_multilayer_land_with_diagnostics(
             s, f, cfg, 1.0, 1800.0, lat=jnp.full(2, 0.3))
-        X = so.lhflx - r.lhflx
-        fold = r.shflx - so.shflx - X
         E = so.Rn_ext - r.shflx - r.lhflx - calls[-1]
-        return new, (new.T_soil[:, 0], so.n_held, so.n_fallback, fold, E,
+        return new, (new.T_soil[:, 0], so.n_held, so.n_fallback, calls[-1], E,
                      so.converged)
 
-    _, (T_top, n_held, n_fb, fold, E, conv) = jax.jit(
+    _, (T_top, n_held, n_fb, G, E, conv) = jax.jit(
         lambda s: jax.lax.scan(body, s, None, length=4))(st)
     assert not bool(jnp.any(conv[:, 1])) and bool(jnp.all(conv[:, 0]))
     assert int(jnp.sum(n_held)) == 0, "the unsolved column was reverted"
     assert int(jnp.sum(n_fb)) == 4
-    assert float(jnp.abs(fold[0, 1])) > 5.0, fold        # non-vacuity: clip active
+    assert float(G[0, 1]) < -500.0, G                   # non-vacuity: the old clip would bind
     assert float(jnp.max(jnp.abs(E[:, 1]))) < 1e-9, E
-    T1 = np.concatenate([[340.0], np.asarray(T_top[:, 1])])
+    T1 = np.concatenate([[330.0], np.asarray(T_top[:, 1])])
     assert np.all(np.abs(np.diff(T1)) > 1e-3), T1          # it advances every step
     assert np.all(np.abs(np.diff(T1)) < FALLBACK_MAX_TOP_SOIL_CHANGE_K)
 

@@ -120,6 +120,9 @@ class VoronoiMesh(NamedTuple):
     # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
     # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
     sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
+    # rank whose part of a larger mesh this is; set by build_local_mesh, cleared
+    # by the device-sharded lane, which needs no exchange layout (#3099)
+    mpi_rank: int | None = None
     # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
     # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
     # model driver from ``oro_ridge_path``
@@ -2248,9 +2251,17 @@ def _owner_cell_values(mesh, *fields):
     through, and without such a layout (serial, one rank, a global mesh) the
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
-    then carried that difference into the surface winds."""
+    then carried that difference into the surface winds.  One rank's part of a
+    mesh without a layout is an error on several ranks (#3099)."""
     from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
     lay = get_voronoi_projection_layout(mesh)
+    if lay is None and getattr(mesh, "mpi_rank", None) is not None:
+        from legoesm.parallel.reductions import mpi_world_size
+        if mpi_world_size() > 1:
+            raise ValueError(
+                "cell-to-edge projection on one rank's part of a Voronoi mesh without "
+                "its exchange layout: the winds at the cut would be wrong. Call it "
+                "inside the MPI step, or arm the layout with initialize_voronoi_mpi.")
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field

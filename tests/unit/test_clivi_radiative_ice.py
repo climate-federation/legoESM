@@ -92,10 +92,12 @@ _SNOW_RUNS = (
 )
 
 
-def _mpas_paths(cfg_kw, cloud=None, carry=None, **tracer_values):
+def _mpas_paths(cfg_kw, cloud=None, carry=None, want=("clivi", "clwvi"),
+                **tracer_values):
     """Driver state to published clivi/clwvi planes on the MPAS lane.
     ``cloud`` = (cloud config, CLUBB config) of the collector, ``carry`` =
-    (cloud fraction, updraft mass flux, in-cloud convective water)."""
+    (cloud fraction, updraft mass flux, in-cloud convective water[, plume cloud
+    fraction, plume water])."""
     from types import SimpleNamespace as NS
 
     import jax.numpy as jnp
@@ -137,11 +139,13 @@ def _mpas_paths(cfg_kw, cloud=None, carry=None, **tracer_values):
         driver._mpas_phys_state = NS(
             cloud_fraction=jnp.full(shape, carry[0]),
             conv_mass_flux_up=jnp.full((shape[0], shape[1] + 1), carry[1]),
-            conv_icwmr=jnp.full(shape, carry[2]))
+            conv_icwmr=jnp.full(shape, carry[2]),
+            mf_cloudfrac=jnp.full(shape, carry[3] if carry[3:] else 0.0),
+            mf_qc=jnp.full(shape, carry[4] if carry[4:] else 0.0))
     kw = ModelDriver._mpas_cmip_native_kwargs(driver, 0.5, dc)
     dc.feed_cmip_accumulators_native(0.5, **kw)
     out = dc._spatial_monthly.finalize(min_sample_fraction=0)
-    return out["field_2d_clivi"], out["field_2d_clwvi"]
+    return tuple(out[f"field_2d_{name}"] for name in want)
 
 
 @pytest.mark.parametrize("cfg_kw", _SNOW_RUNS)
@@ -198,6 +202,51 @@ def test_mpas_convective_water_counts_when_radiation_reads_it(monkeypatch):
     (ice_off, all_off), (ice_on, all_on) = paths
     np.testing.assert_allclose(all_on - all_off, gain, rtol=1e-4)
     np.testing.assert_allclose(ice_on - ice_off, gain / 3.0, rtol=1e-4)
+
+
+@pytest.mark.parametrize("factor", [None, 5.0])
+def test_mpas_plume_water_counts_when_radiation_reads_it(monkeypatch, factor):
+    """CLUBB-MF without deep convection: radiation counts the plume cloud, ten times
+    its area (CAM7 clubb_mf_cldfrac_fac; a run can set it) with its in-cloud water,
+    not in the lowest layer; the published paths and the cloud cover do too.  Without
+    the switch the plume carries change nothing."""
+    import numpy as np
+
+    from legoesm import constants
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from tests.unit.test_mpas_cmip_accumulator_feed import NLEV
+
+    kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb", turbulence="clubb",
+              cloud_cam6_conv_water_in_rad=1)
+    area, in_plume = 0.02, 4.0e-4
+    paths = []
+    for mf, carry in ((True, (0.5, 0.0, 0.0)), (True, (0.5, 0.0, 0.0, area, in_plume)),
+                      (False, (0.5, 0.0, 0.0, area, in_plume))):
+        run = dict(kw, clubb_mf=mf, clubb_prognostic=mf,
+                   cloud_clubb_mf_cldfrac_fac=factor if mf else None)
+        with monkeypatch.context() as patch:
+            seen = _collector_kwargs(patch, _cfg(**run))
+        paths.append(_mpas_paths(
+            run, cloud=(seen["cloud_config"], seen["clubb_config"]), carry=carry,
+            want=("clivi", "clwvi", "clt")))
+    above_lowest = 1.0e5 * float(np.sum(create_sigma_coordinate(NLEV).dsigma[:-1]))
+    cover = (factor or 10.0) * area
+    gain = cover * in_plume * above_lowest / constants.g
+    (ice_off, all_off, clt_off), (ice_on, all_on, clt_on), (_, all_no, clt_no) = paths
+    np.testing.assert_allclose(all_on - all_off, gain, rtol=1e-2)
+    np.testing.assert_allclose(ice_on - ice_off, gain / 3.0, rtol=1e-2)
+    np.testing.assert_allclose(clt_on - clt_off, 100.0 * cover, rtol=1e-2)
+    np.testing.assert_allclose(all_no, all_off, rtol=1e-12)
+    np.testing.assert_allclose(clt_no, clt_off, rtol=1e-12)
+
+
+def test_plume_cloud_is_asked_for_only_with_the_scheme_that_has_it(monkeypatch):
+    """A clubb_mf run whose cloud scheme has no deep cloud (gray radiation runs the
+    flux alone) still builds its collector."""
+    run = dict(radiation="gray", turbulence="clubb", clubb_prognostic=True, clubb_mf=True)
+    with monkeypatch.context() as patch:
+        cloud = _collector_kwargs(patch, _cfg(**run, cloud_scheme="sundqvist"))["cloud_config"]
+    assert cloud.scheme == "sundqvist" and not cloud.clubb_mf_cloud
 
 
 def test_missing_snow_tracer_is_an_error_not_a_low_ice_path():

@@ -62,6 +62,50 @@ def test_spies_record_first_concrete_call_and_keep_markers(monkeypatch):
     assert float(args[0][0]) == 1.0 and kw == {"scale": 2.0}
 
 
+def test_held_cloud_sample_does_not_see_the_pressure(monkeypatch):
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    p = jnp.asarray([[5.0e4, 1.0e5 + 0.25], [5.0e4, 1.0e5 + 0.25]])
+    cf = jnp.asarray([[0.3, 0.6], [0.3, 0.6]])
+
+    def mask(p):
+        return subcolumns.generate_subcolumns(cf, 8, subcolumns.cam_seed_shift(p), width=1e-3)
+
+    assert not jnp.array_equal(mask(p), mask(p + 0.3))      # production: a new draw
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
+    pam.hold_cloud_sample()
+    assert jnp.array_equal(mask(p), mask(p + 0.3))
+    assert not jnp.array_equal(mask(p)[:, 0], mask(p)[:, 1])   # columns still differ
+    parse = pam.build_parser().parse_args
+    assert parse(["--stage", "step"]).hold_cloud_sample
+    assert not parse(["--stage", "step", "--no-hold-cloud-sample"]).hold_cloud_sample
+
+
+def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
+
+    class Exported(Exception):
+        pass
+
+    def export():
+        raise Exported
+
+    def run(chunk, *flags):
+        monkeypatch.setattr(pam, "build_driver", lambda *a: SimpleNamespace(
+            config=SimpleNamespace(rrtmgp_column_chunk_size=chunk),
+            export_mpas_step=export))
+        pam.main(["--stage", "step", *flags])
+
+    with pytest.raises(SystemExit, match="radiation-column-chunk"):
+        run(64)
+    with pytest.raises(Exported):
+        run(0)
+    with pytest.raises(Exported):
+        run(64, "--no-hold-cloud-sample")
+
+
 def test_state_roundtrip_helpers():
     import collections
 

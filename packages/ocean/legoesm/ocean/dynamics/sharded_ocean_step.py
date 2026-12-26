@@ -68,8 +68,9 @@ from legoesm.parallel.latlon_spmd import (
 # instead of folding their own last row), AND keep ``total_area`` GLOBAL (the
 # area-weighted-mean denominator must not become band-local).  Build a band
 # layout with ``make_latlon_band_layout(rank, n_dev, n_lat, n_lon, fold)`` then
-# call ``slice_cgrid_geometry_to_band(geom, layout)`` (curvilinear tripole /
-# eORCA025) or ``slice_latlon_grid_to_band(grid, layout)`` (regular lat-lon ½°).
+# call ``slice_cgrid_geometry_to_band(geom, layout)``, on a regular lat-lon grid
+# with ``geom = ensure_geometry(grid)`` of the GLOBAL grid: ``ensure_geometry`` of
+# a band gives its end v-faces zero width, a wall at the cut.
 # latlon_mpi defers its ``from mpi4py import MPI`` to function scope, so these
 # pure slicers import without requiring mpi4py.  See omip-multinode-spmd-scope.
 

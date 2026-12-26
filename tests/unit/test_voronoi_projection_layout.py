@@ -205,3 +205,37 @@ def test_copied_mesh_in_step_keeps_the_exchange(case):
     with vm._ProjectionLayout(lay).scope():
         np.testing.assert_array_equal(
             transformed_copy(jnp.asarray(copy.nEdges)), jnp.full((1, 2), 5.0))
+
+
+@pytest.mark.parametrize("n_ranks, halo_depth", [(2, 2), (5, 2), (2, 12)])
+def test_one_ranks_part_without_a_layout_raises_on_several_ranks(
+        monkeypatch, n_ranks, halo_depth):
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.parallel import reductions
+    from legoesm.parallel.sharded_dynamics import _pad_local_mesh_to
+    from legoesm.parallel.voronoi_partition import (
+        build_local_mesh, partition_voronoi_mesh, reorder_voronoi_for_sharding)
+    monkeypatch.setattr(vm, "_active_voronoi_layout", None)
+    mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=2)
+
+    def project(m):
+        one = jnp.ones((m.areaCell.shape[0], 2))
+        return cell_vector_to_edge_normal(one, one, m)
+
+    parts = [build_local_mesh(mesh, partition_voronoi_mesh(mesh, n_ranks, r, halo_depth=halo_depth))
+             for r in range(n_ranks)]
+    if halo_depth == 12:                               # the halo covers the sphere
+        assert parts[0].nCells == mesh.nCells
+    project(parts[0])                                  # one process: allowed
+    monkeypatch.setattr(reductions, "mpi_world_size", lambda: n_ranks)
+    padded = reorder_voronoi_for_sharding(mesh, 4)
+    assert padded.nCells > mesh.nCells
+    part = parts[0]
+    sharded = _pad_local_mesh_to(part, part.nCells, part.nEdges, part.nVertices)
+    for other in (mesh, padded, sharded):              # whole meshes, one device's part: allowed
+        project(other)
+    for part in parts:
+        with pytest.raises(ValueError, match="exchange layout"):
+            project(part)
+        with pytest.raises(ValueError, match="exchange layout"):
+            jax.jit(project)(part)                     # the mark survives a traced copy

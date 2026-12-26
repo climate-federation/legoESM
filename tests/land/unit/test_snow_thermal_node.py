@@ -1119,13 +1119,15 @@ def test_simple_seb_melting_pack_skin_never_above_freezing():
 # 2026-11-19 on main b8a2cf6693: the two-leaf step under the cap changed on
 # main since the 2026-11-11 measurement (cold case -3.2 %, warm +0.03 %); the
 # cap form and width did not.  Two JAX builds (0.9.2, 0.10.0) agree to 1e-9.
+# Warm case re-measured 2026-12-25 (+0.03 %): the layer-integrated root fractions
+# (#2929) change its transpiration; its parent still gives the previous values.
 _TWO_LEAF_CAP_GAPS = {
     "cold_in_band": (273.10, 268.0, dict(T=262.0),
                      (4.5283149017905089e-04, 5.8189459196000826e-04,
                       5.4440675882005962e-04)),
     "warm_sun_in_band": (273.13, 270.0, dict(T=285.0, sw=700.0, lw=340.0),
-                         (5.0233954647183054e-04, 6.4412861001983401e-04,
-                          4.5637296688028073e-04)),
+                         (5.0234300681495374e-04, 6.4432378945866733e-04,
+                          4.5651137321556234e-04)),
     "cold_outside_band": (270.0, 268.0, dict(T=262.0), (0.0, 0.0, 0.0)),
 }
 
