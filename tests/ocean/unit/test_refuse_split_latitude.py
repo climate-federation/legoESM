@@ -93,6 +93,7 @@ def test_nemo_sco_pressure_gradient_refuses_a_band_and_runs_on_one_block(band):
     (bbl_adv, "bbl_static_geometry"),
     (bbl_adv, "nemo_bbl_static_geometry"),
     (ocean_pe_latlon_cgrid, "_een_fold_image_v_row"),
+    (ocean_model_latlon_cgrid, "_coriolis_pair_operator"),
 ])
 def test_operator_calls_the_refusal(band, module, name):
     """Called on a band, each operator stops before it touches its operands."""

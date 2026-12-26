@@ -3614,25 +3614,31 @@ class LatLonCGridOceanConfig(NamedTuple):
     momentum_face_mask: str = "2d"
     # Time scheme of the baroclinic Coriolis rotation of the matsuno_split
     # path (_forward_backward_coriolis_3d).
-    # "forward_backward" (default, bit-identical): u' with the old v', then
+    # "forward_backward" (default until 2026-12-25): u' with the old v', then
     #   v' with the new u', in that order every step.  For collocated
     #   velocities one step changes the kinetic energy by (1/2)(f dt)^2
     #   (u'^2 - v'^2) to leading order, so zonal flow gains energy every step
     #   (Sielecki 1968); with the pressure gradient applied before the
     #   rotation a zonal geostrophic jet keeps growing (1.2 percent of the
     #   energy of a zonal flow per step at 20N to 32N with dt = 1800 s,
-    #   tests/ocean/unit/test_coriolis_time_scheme.py).
+    #   tests/ocean/unit/test_coriolis_time_scheme.py).  The rotation starts
+    #   from the velocity after the explicit tendency T, so under a steady
+    #   north-south T it settles at v' = -dt T: a flow of f dt times the
+    #   geostrophic current towards high pressure (none for an east-west T).
     # "trapezoidal": Crank-Nicolson rotation, x1 = x0 + dt L((x0 + x1)/2),
     #   with the same spatial operator L, solved by fixed-point iteration.
     #   Exactly energy neutral for any dt when L is (as here, to the
     #   residual of the metric terms) skew in the kinetic energy norm.
-    # "trapezoidal_step": the same rotation centred on the whole step,
+    # "trapezoidal_step" (default): the same rotation centred on the whole step,
     #   u1 = u0 + dt T + dt L((u0 + u1)/2), u0 the velocity before the explicit
-    #   tendency T.  The energy change is exactly dt times the work of T on the
-    #   centred velocity, so a forward pressure gradient balanced by Coriolis
-    #   adds no (1/2) dt^2 |T|^2 (about (f dt)^2 of the energy of geostrophic
-    #   flow per step with "trapezoidal"; docs/88 5.5 of the ENSO project).
-    coriolis_time_scheme: str = "forward_backward"
+    #   tendency T.  With an energy neutral L and a converged solve the energy
+    #   change is exactly dt times the work of T on the centred velocity
+    #   ("four_point" below leaves its small spatial residual), so a forward
+    #   pressure gradient balanced by Coriolis adds no (1/2) dt^2 |T|^2 (about
+    #   (f dt)^2 of the energy of geostrophic flow per step with "trapezoidal";
+    #   docs/88 5.5 of the ENSO project).
+    #   Steady balance L u = -T is exact in both directions.
+    coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
     # "four_point" (default, bit-identical): f at the face times the 4-point
     #   average of the other component.  Not exactly energy neutral on the
