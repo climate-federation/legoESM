@@ -64,12 +64,12 @@ def members(mascon, land, cell_index, land_fraction) -> pd.DataFrame:
     return d
 
 
-def pick(x, mascon, land, ids) -> np.ndarray:
-    """(time, id) the value on most land pixels of each mascon; which pixels belong together is read off the first solution."""
+def pick(x, mascon, land, ids, known) -> np.ndarray:
+    """(time, id) the value on most land pixels of each mascon; which pixels belong together is read off the solutions known (training years)."""
     out = np.empty((len(x), len(ids)))
     for j, k in enumerate(ids):
         v = x[:, (mascon == k) & land]
-        _, which, n = np.unique(v[0], return_index=True, return_counts=True)
+        _, which, n = np.unique(v[known], axis=1, return_index=True, return_counts=True)
         out[:, j] = v[:, which[n.argmax()]]
     return out
 
@@ -104,7 +104,7 @@ def build(store) -> None:
     row = np.sin(np.deg2rad(np.linspace(-90, 90, 361)))
     area = pd.DataFrame({"m": x["mascon"].ravel(), "a": np.repeat(np.diff(row), 720), "lat": np.repeat(LAT, 720)}).assign(al=lambda t: t.a * t.lat).groupby("m")[["a", "al"]].sum().loc[ids]
     dims, mm = ("time", "cell"), {"units": "mm"}
-    xr.Dataset({**{k: (dims, pick(x[k][keep], x["mascon"], x["land"], ids).astype(np.float32), mm) for k in ("tws", "uncertainty")},
+    xr.Dataset({**{k: (dims, pick(x[k][keep], x["mascon"], x["land"], ids, x["last"][keep] < "2015-01-01").astype(np.float32), mm) for k in ("tws", "uncertainty")},
                 "land_cell": (("cell", "part"), land_cell), "weight": (("cell", "part"), weight), "area": ("cell", area.a.values),
                 "lat": ("cell", (area.al / area.a).values), "glacier": ("cell", glacier_share(d, cell).loc[ids].values),
                 "period_start": ("time", x["first"][keep]), "period_end": ("time", x["last"][keep] + pd.Timedelta(days=1))},
@@ -121,6 +121,10 @@ def check(store, n=40, seed=0) -> None:
     globe = np.zeros(721 * 1440)
     globe[f.cell_index.values] = f.land_fraction.values
     x = read(RAW)
+    keep = x["last"] <= END
+    for k, want in (("time", x["time"]), ("period_start", x["first"]), ("period_end", x["last"] + pd.Timedelta(days=1))):
+        if not np.array_equal(g[k].values, want[keep].values):
+            raise RuntimeError(f"{k}: not the solutions of the file up to {END}")
     band = lambda a, b: abs(np.sin(np.deg2rad(b)) - np.sin(np.deg2rad(a)))  # noqa: E731
     for j in rng.permutation(g.sizes["cell"])[:n]:
         k, want = int(g.cell_index[j]), {}
@@ -136,10 +140,10 @@ def check(store, n=40, seed=0) -> None:
         want = {a: b / total for a, b in want.items() if b > 0}
         if got.keys() != want.keys() or max(abs(got[a] - want[a]) for a in want) > 1e-6:
             raise RuntimeError(f"mascon {k}: weights differ from those by hand")
-    for j, k in enumerate(g.cell_index.values):
-        for v in ("tws", "uncertainty"):
-            pixels = x[v][:g.sizes["time"], (x["mascon"] == k) & x["land"]]
-            if not np.isclose(pixels, g[v].values[:, [j]], rtol=1e-6, atol=1e-3).all(0).mean() > 0.5:
+    for v in ("tws", "uncertainty"):
+        value = x[v][keep]
+        for j, k in enumerate(g.cell_index.values):
+            if not np.isclose(value[:, (x["mascon"] == k) & x["land"]], g[v].values[:, [j]], rtol=1e-6, atol=1e-3).all(0).mean() > 0.5:
                 raise RuntimeError(f"mascon {k}: {v} is not the value on most of its land pixels")
     print(f"check: weights of {min(n, g.sizes['cell'])} mascons and values of all {g.sizes['cell']} agree with the file")
 

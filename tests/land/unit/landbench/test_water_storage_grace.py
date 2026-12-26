@@ -62,7 +62,11 @@ def test_value_of_a_mascon():
     x[:, i[:6], j[:6]], x[1] = -1, x[1] * 2
     x[:, i[6:26], j[6:26]] = 50  # more than half of the mascon is sea
     land[i[6:26], j[6:26]] = False
-    assert ws.pick(x, MASCON, land, [A, B]).tolist() == [[7, 0], [14, 0]]
+    assert ws.pick(x, MASCON, land, [A, B], [True, True]).tolist() == [[7, 0], [14, 0]]
+    x[0, MASCON == A] = 5  # alike in the first solution, told apart by the second
+    assert ws.pick(x, MASCON, land, [A, B], [True, True]).tolist() == [[5, 0], [14, 0]]
+    x[1, i[26:31], j[26:31]] = 3  # a test year must not change which pixels are taken
+    assert ws.pick(x, MASCON, land, [A], [True, False])[1, 0] == x[1, i[0], j[0]]
 
 
 @pytest.fixture
@@ -95,6 +99,10 @@ def test_build_and_check(files, capsys):
     ws.main(["check", "--store", str(out)])
     assert "values of all 2 agree" in capsys.readouterr().out
     z = zarr.open_group(out, mode="r+")
+    assert np.isnan(z["tws"].fill_value) and np.isnan(z["uncertainty"].fill_value)  # an anomaly of 0 is a value
+    g.isel(time=slice(0, 2)).to_zarr(d / "short.zarr", consolidated=False)
+    with pytest.raises(RuntimeError, match="time: not the solutions"):
+        ws.check(d / "short.zarr")
     for v in ("tws", "uncertainty"):
         z[v][1, 1] += 1
         with pytest.raises(RuntimeError, match=f"mascon {A}: {v} is not"):
