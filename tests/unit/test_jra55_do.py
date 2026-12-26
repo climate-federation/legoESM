@@ -649,8 +649,7 @@ def test_atm_surface_cos_zenith_varies_with_day_at_fixed_point():
 
 def test_freshwater_field_shapes_and_types():
     slc = _make_synthetic_slice(shape=(6, 12))
-    lhflx = jnp.full((6, 12), 100.0)  # W/m²
-    fw = jra55_to_freshwater(slc, lhflx)
+    fw = jra55_to_freshwater(slc, evap=jnp.full((6, 12), 4e-5))
     assert isinstance(fw, FreshwaterForcing)
     for fname in ("precip", "evap", "runoff", "ice_fw"):
         arr = getattr(fw, fname)
@@ -659,7 +658,7 @@ def test_freshwater_field_shapes_and_types():
 
 def test_freshwater_precip_is_rain_plus_snow():
     slc = _make_synthetic_slice()
-    fw = jra55_to_freshwater(slc, jnp.zeros((4, 8)))
+    fw = jra55_to_freshwater(slc, evap=jnp.zeros((4, 8)))
     np.testing.assert_allclose(
         np.asarray(fw.precip),
         np.asarray(slc.prra + slc.prsn),
@@ -667,21 +666,15 @@ def test_freshwater_precip_is_rain_plus_snow():
     )
 
 
-def test_freshwater_evap_from_lhflx():
-    """E [kg/m²/s] = L_h [W/m²] / L_v [J/kg]."""
-    slc = _make_synthetic_slice()
-    lhflx = jnp.full((4, 8), 250.0)  # W/m² (typical tropical ocean)
-    fw = jra55_to_freshwater(slc, lhflx)
-    expected_evap = 250.0 / constants.L_v
-    np.testing.assert_allclose(np.asarray(fw.evap), expected_evap, rtol=1e-12)
-    # Sanity: a typical tropical L_h ~250 W/m² gives E ~1e-4 kg/m²/s
-    # (= ~8.6 mm/day) — within an order of magnitude of climatology.
-    assert 5e-5 < float(fw.evap[0, 0]) < 2e-4
+def test_freshwater_evap_is_the_water_flux_unchanged():
+    evap = jnp.linspace(-1e-5, 1e-4, 32).reshape(4, 8)  # kg/m²/s, + upward
+    fw = jra55_to_freshwater(_make_synthetic_slice(), evap=evap)
+    np.testing.assert_array_equal(np.asarray(fw.evap), np.asarray(evap))
 
 
 def test_freshwater_runoff_passthrough():
     slc = _make_synthetic_slice()
-    fw = jra55_to_freshwater(slc, jnp.zeros((4, 8)))
+    fw = jra55_to_freshwater(slc, evap=jnp.zeros((4, 8)))
     np.testing.assert_array_equal(
         np.asarray(fw.runoff), np.asarray(slc.friver),
     )
@@ -689,19 +682,8 @@ def test_freshwater_runoff_passthrough():
 
 def test_freshwater_ice_fw_zero_in_tropical_omip():
     slc = _make_synthetic_slice()
-    fw = jra55_to_freshwater(slc, jnp.full((4, 8), 100.0))
+    fw = jra55_to_freshwater(slc, evap=jnp.full((4, 8), 4e-5))
     np.testing.assert_allclose(np.asarray(fw.ice_fw), 0.0, atol=0.0)
-
-
-def test_freshwater_custom_L_v():
-    """Caller can override L_v, e.g. for sublimation."""
-    slc = _make_synthetic_slice()
-    lhflx = jnp.full((4, 8), 300.0)
-    custom_L = constants.L_s  # latent heat of sublimation
-    fw = jra55_to_freshwater(slc, lhflx, L_v=custom_L)
-    np.testing.assert_allclose(
-        np.asarray(fw.evap), 300.0 / custom_L, rtol=1e-12,
-    )
 
 
 # ----------------------------------------------------------------------------
@@ -718,9 +700,8 @@ def test_glue_functions_are_differentiable():
     def loss(tas):
         slc2 = slc._replace(tas=tas)
         atm = jra55_to_atm_surface(slc2, lat, lon, day=10.0)
-        # Mock lhflx that depends on tas (for AD chain).
-        lhflx = 10.0 * (slc2.tas - 280.0)
-        fw = jra55_to_freshwater(slc2, lhflx)
+        # Mock evaporation that depends on tas (for AD chain).
+        fw = jra55_to_freshwater(slc2, evap=4e-6 * (slc2.tas - 280.0))
         return jnp.sum(atm.rho_lowest ** 2) + jnp.sum(fw.evap ** 2)
 
     grads = jax.grad(loss)(slc.tas)
@@ -738,12 +719,12 @@ def test_glue_jit_compiles():
     lon = jnp.zeros((1, 8))
 
     @jax.jit
-    def go(slice_obj, lhflx):
+    def go(slice_obj, evap):
         atm = jra55_to_atm_surface(slice_obj, lat, lon, day=10.0)
-        fw = jra55_to_freshwater(slice_obj, lhflx)
+        fw = jra55_to_freshwater(slice_obj, evap=evap)
         return atm.rho_lowest.sum() + fw.evap.sum()
 
-    out = go(slc, jnp.full((4, 8), 100.0))
+    out = go(slc, jnp.full((4, 8), 4e-5))
     assert jnp.isfinite(out)
 
 

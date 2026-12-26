@@ -44,10 +44,10 @@ def _stub(*, T_soil_top, forcing, canopy_state, **_):
 ], ids=["warm_air_hvap", "cold_air_hsub"])
 def test_clm_ml_water_is_its_latent_heat_over_what_it_charged(
         monkeypatch, T_soil, T_air, L_charged):
-    import legoesm.land.canopy.clm_ml_interface as clm
+    from legoesm.land import multilayer_land
     from legoesm.land.multilayer_land import (
         init_multilayer_land_state, step_multilayer_land_with_diagnostics)
-    monkeypatch.setattr(clm, "compute_clm_ml_canopy_fluxes", _stub)
+    monkeypatch.setattr(multilayer_land, "compute_clm_ml_canopy_fluxes", _stub)
     cfg = MultiLayerLandConfig(surface_scheme=CLMMLCanopyConfig())
     s0 = init_multilayer_land_state(1, cfg, T_init=T_soil, theta_init=0.30)
     assert float(s0.snow_depth[0]) == 0.0

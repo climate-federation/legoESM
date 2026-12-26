@@ -210,7 +210,7 @@ def test_clm_ml_snow_ground_mass_is_its_charge(monkeypatch, T_air, L_charged):
     sublimation heat the driver passes in (#1875), reported as ``L_soil``.  The
     stub mirrors that contract; the driver must pass the snow weight 1 and
     L_s(T_surface) and invert each stream with its own charge."""
-    import legoesm.land.canopy.clm_ml_interface as clm
+    from legoesm.land import multilayer_land
     from legoesm.land.canopy.config import CLMMLCanopyConfig
     from legoesm.land.surface_scheme.base import SurfaceFluxOutput
     seen = {}
@@ -229,7 +229,7 @@ def test_clm_ml_snow_ground_mass_is_its_charge(monkeypatch, T_air, L_charged):
             stomatal_ratio=o, LE_soil=25.0 * o, LE_canopy=15.0 * o,
             L_soil=L_soil), canopy_state
 
-    monkeypatch.setattr(clm, "compute_clm_ml_canopy_fluxes", _stub)
+    monkeypatch.setattr(multilayer_land, "compute_clm_ml_canopy_fluxes", _stub)
     cfg = MultiLayerLandConfig(surface_scheme=CLMMLCanopyConfig())
     s0 = init_multilayer_land_state(1, cfg, T_init=265.0, theta_init=0.30)
     s0 = s0._replace(snow_depth=jnp.full(1, 60.0))

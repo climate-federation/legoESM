@@ -2131,7 +2131,7 @@ def finalize_split_step(carry, lz, statics):
         p_full = p_s_new[..., None] * statics.sigma_full
         q_sat = saturation_mixing_ratio(T_upd, p_full)
         excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-        T_upd = T_upd + constants.L_v * excess / constants.c_pd
+        T_upd = T_upd + constants.L_v * excess / constants.c_pd  # latent-ok: reference energy definition
         # The condensed excess rains out WITH its mass (F13): p_s falls by
         # the column's excess and every moisture field is re-weighted, so
         # the dry mass is untouched (removing it at fixed p_s left the rain
