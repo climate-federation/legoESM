@@ -723,8 +723,9 @@ class TestConservingFormAlways:
 
     def test_per_step_saturation_adjustment_closes_energy_and_water(self):
         """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
-        L_v, the energy the driver budgets) and rains out exactly the water that
-        leaves the column."""
+        L_v, the energy the driver budgets) while the rain is still in it.  The
+        rain then leaves with its mass: the column loses exactly that water and,
+        p_s being lower, c_pd times its mean temperature per kg of rain."""
         from types import SimpleNamespace
 
         from legoesm import constants
@@ -755,6 +756,16 @@ class TestConservingFormAlways:
             constants.c_pd * T_out + constants.L_v * q_left,
             constants.c_pd * T + constants.L_v * raw["q_v"], rtol=1e-13)
         np.testing.assert_allclose(p_s - out["p_s"], rain * constants.g * dt, rtol=1e-10)
+
+        def energy(temp, q_v, ps):      # column total on its own layer mass [J/m2]
+            return jnp.sum((constants.c_pd * temp + constants.L_v * q_v)
+                           * sigma.dsigma, axis=-1) * ps / constants.g
+
+        with_rain = rain * dt * constants.c_pd * jnp.sum(T_out * sigma.dsigma, axis=-1)
+        before = energy(T, raw["q_v"], p_s)
+        assert float(jnp.min(with_rain / before)) > 1e-6      # a sink the check can see
+        np.testing.assert_allclose(
+            energy(T_out, out["q_v"], out["p_s"]) + with_rain, before, rtol=1e-13)
 
     @pytest.mark.parametrize("energy_consistent", [False, True])
     def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):
