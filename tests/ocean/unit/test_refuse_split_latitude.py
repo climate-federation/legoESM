@@ -1,8 +1,8 @@
 """Options without a latitude halo exchange refuse a split latitude axis."""
 import ast
 import inspect
+from types import SimpleNamespace
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -19,6 +19,7 @@ from legoesm.ocean.dynamics import (
 from legoesm.ocean.physics import bbl_adv
 from legoesm.ocean.physics.lateral_mixing import gm_redi_latlon_cgrid
 from legoesm.parallel.latlon_mpi import make_latlon_band_layout
+from legoesm.parallel.latlon_spmd import activate_latlon_spmd_halo, deactivate_latlon_spmd_halo
 
 
 @pytest.fixture
@@ -43,12 +44,12 @@ def test_one_block_is_accepted(band):
     refuse_split_latitude("this option")
 
 
-@pytest.mark.parametrize("n_lat_devices, refused", [(1, False), (2, True)])
-def test_spmd_mesh(n_lat_devices, refused):
-    if jax.device_count() < n_lat_devices:
-        pytest.skip("needs two devices")
-    mesh = jax.sharding.Mesh(np.array(jax.devices()[:n_lat_devices]), ("lat",))
-    set_halo_backend("spmd", mesh)
+@pytest.mark.parametrize("n_lat, n_lon, refused", [(1, 2, False), (2, 1, True)])
+def test_spmd_mesh(n_lat, n_lon, refused):
+    """The activator the ocean step uses; only the names and sizes of the axes
+    are read, so a stand-in mesh needs no second device."""
+    activate_latlon_spmd_halo(SimpleNamespace(
+        axis_names=("lat", "lon"), shape={"lat": n_lat, "lon": n_lon}))
     try:
         if refused:
             with pytest.raises(NotImplementedError):
@@ -56,7 +57,7 @@ def test_spmd_mesh(n_lat_devices, refused):
         else:
             refuse_split_latitude("this option")
     finally:
-        set_halo_backend("local")
+        deactivate_latlon_spmd_halo()
 
 
 def test_nemo_sco_pressure_gradient_refuses_a_band_and_runs_on_one_block(band):
