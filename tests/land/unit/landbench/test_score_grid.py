@@ -33,7 +33,7 @@ for _i, (_, _c, _k) in zip(WHERE, PATCHES):
 LAT, LON = 90 - 0.25 * (CELL // 1440), 0.25 * (CELL % 1440)
 LAND = np.where(np.arange(len(CELL)) % 7 == 3, 0.95, 1.0)  # a little water in every seventh cell
 # mean, annual amplitude, day-to-day scatter of the true daily fields
-FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.3, 0.1), "sif": (0.5, 0.3, 0.1),
+FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.2, 0.05), "sif": (0.5, 0.3, 0.1),
           "sw_up": (60, 20, 6), "sw_down": (250, 0, 0), "lw_up": (380, 60, 10), "net_radiation": (80, 50, 10),
           "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
 
