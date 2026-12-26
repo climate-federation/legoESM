@@ -98,13 +98,14 @@ _SW_DECKS = {
 }
 
 
-def build_duo_sw(test_num: int, n: int):
+def build_duo_sw(test_num: int, n: int, *, dtype=None):
     """Six-face duo SW setup for Williamson 2/5/6 or colliding modons (8).
 
     Returns a namespace with ``state`` (face-stacked JAX dict), ``dt``
     (= the deck's ``dt_atmos`` outer block), ``step(state, dt)``,
     ``h(state)`` (fluid depth, (6, n, n)), ``winds(state)``, geometry,
-    ``radius`` and a provenance ``note``.
+    ``radius`` and a provenance ``note``.  ``dtype`` (default float64) is
+    the precision of the stepped state and metrics.
     """
     import jax
     jax.config.update("jax_enable_x64", True)
@@ -174,7 +175,7 @@ def build_duo_sw(test_num: int, n: int):
             states.append(st)
 
     sw_cfg = SWConfig.from_mapping({**SW_CFG_CASE8, "d4_bg": deck["d4_bg"]})
-    jctx = build_jax_duo_stepper_context(ctx)
+    jctx = build_jax_duo_stepper_context(ctx, dtype=dtype)
     jstep = make_full_acoustic_step_sixface_jit()
     n_split = deck["n_split"]
 
@@ -202,8 +203,11 @@ def build_duo_sw(test_num: int, n: int):
             f"g={FV3_GRAV})")
     if test_num == 5:
         note += "; W5 mountain at Williamson (270E,30N) like other grids"
+    state = states_to_jax(states)
+    if dtype is not None:
+        state = {k: v.astype(dtype) for k, v in state.items()}
     return SimpleNamespace(
-        ctx=ctx, state=states_to_jax(states), dt=deck["dt_atmos"],
+        ctx=ctx, state=state, dt=deck["dt_atmos"],
         n_split=n_split, step=step, h=h, winds=winds, lon_deg=lon_deg,
         lat_deg=lat_deg, area=area, radius=FV3_RADIUS_M, grav=FV3_GRAV,
         note=note)

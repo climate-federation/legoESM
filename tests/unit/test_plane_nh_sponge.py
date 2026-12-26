@@ -7,8 +7,9 @@ boundary. PR2d wires it through
 ``sponge_profile`` taper. These tests confirm the sponge:
 
 1. Stays at rest when ``sponge_coeff > 0`` is the only setting.
-2. Damps a uniform ``u`` placed in the top layers towards zero;
-   leaves a uniform ``u`` near the surface unchanged.
+2. With ``sponge_w_only=False`` damps a uniform ``u`` placed in the top
+   layers towards zero and leaves a uniform ``u`` near the surface
+   unchanged; the default (vertical wind only) leaves ``u`` alone.
 3. Sponge profile evaluates to zero below ``H - sponge_width`` and to
    ``sponge_coeff`` exactly at the model top.
 """
@@ -66,7 +67,8 @@ def test_sponge_profile_reaches_coeff_at_model_top():
 # --------------------------------------------------------------------- #
 
 
-def _setup_with_sponge(sponge_coeff=0.5, sponge_width=10.0e3, nlev=10, H=20.0e3):
+def _setup_with_sponge(sponge_coeff=0.5, sponge_width=10.0e3, nlev=10,
+                       H=20.0e3, **kw):
     grid = create_plane_grid(
         nx=4, ny=4, nlev=nlev, dx=1.0e3, dy=1.0e3, dtype=jnp.float64,
     )
@@ -81,6 +83,7 @@ def _setup_with_sponge(sponge_coeff=0.5, sponge_width=10.0e3, nlev=10, H=20.0e3)
         semi_implicit_acoustic=False,
         use_coriolis=False,
         fix_mass=False,
+        **kw,
     )
     model = PlaneCompressibleEulerModel(grid, height_coord, terrain, config)
     return model, grid, height_coord
@@ -110,6 +113,7 @@ def test_sponge_damps_u_in_top_layers_but_leaves_surface_layers_alone():
     sponge_coeff = 0.5
     model, grid, height_coord = _setup_with_sponge(
         sponge_coeff=sponge_coeff, sponge_width=sponge_width, nlev=nlev, H=H,
+        sponge_w_only=False,
     )
     state = make_rest_state(grid, height_coord, dtype=jnp.float64)
     u_uniform = jnp.ones_like(state.u.data)
@@ -136,3 +140,12 @@ def test_sponge_damps_u_in_top_layers_but_leaves_surface_layers_alone():
     u_bottom_initial = float(jnp.mean(u_uniform[..., -1]))
     u_bottom_new = float(jnp.mean(u_new[..., -1]))
     assert u_bottom_new == pytest.approx(u_bottom_initial, abs=1.0e-12)
+
+
+def test_default_sponge_leaves_the_horizontal_wind_alone():
+    """The default sponge is no momentum sink: a uniform wind stays uniform."""
+    model, grid, height_coord = _setup_with_sponge()
+    state = make_rest_state(grid, height_coord, dtype=jnp.float64)
+    u = jnp.ones_like(state.u.data)
+    out = model.step(state._replace(u=state.u.replace(data=u)), dt=0.1)
+    assert float(jnp.max(jnp.abs(out.u.data - u))) < 1.0e-12

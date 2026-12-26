@@ -116,11 +116,13 @@ class CompressibleEulerConfig(NamedTuple):
     hyperdiff_w_coeff: float = 0.0
     sponge_width: float = 10000.0   # Sponge layer width from model top [m]
     sponge_coeff: float = 0.05      # Maximum Rayleigh damping rate [1/s]
-    sponge_w_only: bool = False     # If True, the top sponge damps ONLY w
-                                    # (SAM damping.f90: w/(1+taudamp); u/v/θ/ρ
-                                    # untouched ⇒ anvil wind+thermo preserved).
-                                    # False = damp all 5 fields (MPAS-style).
-                                    # Plane dycore only; SAM-faithful CRM = True.
+    sponge_w_only: bool = True      # The top sponge damps ONLY w (SAM
+                                    # damping.f90, MPAS-A, WRF, ICON) and
+                                    # returns its kinetic energy as heat: it
+                                    # removes no mass, horizontal momentum or
+                                    # energy. False = also relax u, v, theta' and
+                                    # rho' to the reference: a sink of all three.
+                                    # Plane dycore only.
     sponge_profile_shape: str = "sin2"   # Sponge taper: "sin2" (gentle) or
                                     # "sam_rational" (SAM damping.f90
                                     # zzz/(1+zzz), ramps fast after the base).
@@ -172,7 +174,7 @@ class CompressibleEulerConfig(NamedTuple):
                                           # (dz~1000 m) with stratified ICs.
                                           # Only active when
                                           # semi_implicit_acoustic=True.
-    substep_horizontal_acoustic: bool = False
+    substep_horizontal_acoustic: bool = True
                                           # Plane dycore only (SI or explicit
                                           # vertical acoustics). When True the
                                           # horizontal pressure gradient AND the
@@ -204,8 +206,6 @@ class CompressibleEulerConfig(NamedTuple):
                                           # substep acoustic CFL,
                                           # c_s*dt_s*sqrt(dx^-2+dy^-2+dz^-2) < 1
                                           # for an explicit vertical leg).
-                                          # Default False preserves the iter-183
-                                          # coarse-grid contract bit-for-bit.
     # The following two knobs are consumed ONLY by the doubly-periodic
     # plane non-hydrostatic dycore
     # (:mod:`legoesm.atmosphere.dynamics.les.compressible_euler_plane`).

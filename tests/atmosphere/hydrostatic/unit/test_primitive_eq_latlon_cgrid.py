@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.grids.latlon import create_latlon_grid
@@ -802,7 +803,8 @@ class TestTracerTransport:
         assert jnp.allclose(state.tracers["q_v"], 0.01, atol=1e-8)
 
     def test_physics_tracer_tendency_applied(self, grid, sigma):
-        """Physics dq_v/dt = +1 s^-1 for one step must change q_v by exactly dt."""
+        """Physics dq_v/dt = +1 s^-1 for one step adds exactly dt * dp of
+        water, and that water weighs: q_v is it over the new layer mass."""
         from legoesm.core.state import HydrostaticState, HydrostaticTendencies
         from legoesm.core.field import Field
 
@@ -835,11 +837,14 @@ class TestTracerTransport:
         dt = 1.0
         state_new = model.step(state, dt, physics_fn=dummy_physics)
 
-        expected = dt * 1.0  # dq_v/dt = 1, applied for dt seconds
-        assert "q_v" in state_new.tracers
-        assert jnp.allclose(state_new.tracers["q_v"], expected, atol=1e-10), (
-            f"q_v should be {expected}, got {float(jnp.mean(state_new.tracers['q_v']))}"
-        )
+        dp0 = sigma.layer_thickness_dp(state.p_s)
+        dp1 = sigma.layer_thickness_dp(state_new.p_s)
+        np.testing.assert_allclose(
+            jnp.sum(state_new.tracers["q_v"] * dp1, axis=-1),
+            jnp.sum(dt * dp0, axis=-1), rtol=1e-10)
+        np.testing.assert_allclose(
+            state_new.p_s - state.p_s,
+            jnp.sum(dt * dp0, axis=-1), rtol=1e-10)
 
 
 # ==============================================================================

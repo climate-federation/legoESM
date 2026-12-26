@@ -4117,7 +4117,7 @@ def build_segment_fn(
 # wrong by O(1) once a cloud moved further than its own width — worse than the
 # density-bounded error it avoided.  Storing them per mass is the density-aware
 # transport that exclusion was waiting for (2026-08-14).
-_ADVECTED_TRACER_NAMES = (
+ADVECTED_TRACER_NAMES = (
     "q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
 )
 
@@ -4180,7 +4180,7 @@ def _rebuild_state(carry: SegmentCarry, model, advect_moisture: bool = False,
         _units = {t.name: t.units for t in make_full_moisture_registry().tracers}
         tracers = {
             nm: Field(getattr(carry, nm), name=nm, dims=_d3, units=_units[nm])
-            for nm in _ADVECTED_TRACER_NAMES if getattr(carry, nm) is not None
+            for nm in ADVECTED_TRACER_NAMES if getattr(carry, nm) is not None
         }
         if carry.option_moisture is not None:
             units = option_tracer_units()

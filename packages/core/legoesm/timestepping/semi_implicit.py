@@ -546,27 +546,25 @@ def ssp_rk3_step_si(
     SpectralHydrostaticState
         State after one time step.
     """
-    # Stage s: y <- a_s * state + b_s * SI(y + dt * F(y)), with
-    # (a, b) = (0, 1), (3/4, 1/4), (1/3, 2/3).  One scan body instead of three
-    # inlined copies of tendency_fn (all physics), so the compiled program holds
-    # it once.  Stage 1 passes k1 through untouched (0 * inf would be NaN).
-    def _stage(y, ab):
-        a, b = ab
+    # Stage s: y <- state + b_s * (SI(y + dt * F(y)) - state), b = 1, 1/4, 2/3
+    # (increment form of a * state + b * SI with a = 1 - b: the weights sum to
+    # one exactly, so conserved integrals do not drift).  One scan body instead
+    # of three inlined copies of tendency_fn (all physics), so the compiled
+    # program holds it once.  Stage 1 passes k1 through untouched (0 * inf would be NaN).
+    def _stage(y, b):
         tend = tendency_fn(y)
         y_step = si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt)
         return jax.tree.map(
             lambda xi, yi: jnp.where(
-                a == 0.0, yi,
-                a.astype(jnp.real(xi).dtype) * xi
-                + b.astype(jnp.real(yi).dtype) * yi),
+                b == 1.0, yi,
+                xi + b.astype(jnp.real(yi).dtype) * (yi - xi)),
             state, y_step), None
 
     _dt = _si_dtype(si_data.Gamma)
-    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=_dt),
-               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt))
+    weights = jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt)
     # scan needs a type-stable carry; a lane whose SI matrices promote the
     # state (complex64 state, float64 matrices) keeps the unrolled stages.
-    out = jax.eval_shape(lambda y: _stage(y, (weights[0][1], weights[1][1]))[0],
+    out = jax.eval_shape(lambda y: _stage(y, weights[1])[0],
                          state)
     if jax.tree.structure(out) == jax.tree.structure(state) and all(
             o.dtype == jnp.result_type(x) for o, x in
@@ -575,7 +573,7 @@ def ssp_rk3_step_si(
         return k3
     y = state
     for i in range(3):
-        y, _ = _stage(y, (weights[0][i], weights[1][i]))
+        y, _ = _stage(y, weights[i])
     return y
 
 

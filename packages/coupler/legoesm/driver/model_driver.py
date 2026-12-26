@@ -3625,7 +3625,7 @@ class ModelDriver:
         check_soil_hydraulics_stamp({"soil_hydraulics": _ic_stamp}, ic_path)
 
     def _reject_shallow_water_unrunnable(self) -> None:
-        """Shallow-water is not a runnable ModelDriver equation set.
+        """Shallow-water (and the plane core) cannot run in the ModelDriver.
 
         ``_init_state`` builds a hydrostatic primitive-equation state
         (``held_suarez_init`` / ``isothermal_rest_state_spectral``), never a
@@ -3642,6 +3642,11 @@ class ModelDriver:
                 "state.  Use "
                 "`scripts/matrix/run_atmosphere_test_matrix.py --only sw` "
                 "(it constructs the SW model + initial state directly).")
+        if self.config.grid.grid_type == "plane":
+            raise NotImplementedError(
+                "the plane core is not runnable via ModelDriver (no global "
+                "state or forcing on a plane); use the plane drivers "
+                "scripts/run/run_*_plane.py")
 
     def _resolve_ice_skin(self) -> None:
         """Resolve the ice skin and the sea-ice albedo "auto" settings (#2106).
@@ -4007,6 +4012,11 @@ class ModelDriver:
             # mpas aliases (voronoi, icosahedral, mpas_voronoi) are normalised
             # to "mpas" at the config boundary (driver.config.normalize_grid_type).
             kwargs = {"lloyd_iterations": 50} if gc.grid_type == "mpas" else {}
+            if gc.grid_type == "gaussian":
+                # precision="fp32" is a float32 / complex64 spectral run (the
+                # Legendre tables are still built in float64)
+                kwargs["run_dtype"] = (jnp.float32 if self.config.precision == "fp32"
+                                       else jnp.float64)
             if getattr(gc, "mpas_mesh_file", ""):
                 # grid_type is mpas or an alias (refused above otherwise)
                 # Saved mesh: the same cells in the same order on every
@@ -4020,7 +4030,7 @@ class ModelDriver:
                 # rotation rate, the ones the SPEEDY dycore integrates on
                 from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
                     create_speedy_grid)
-                global_grid = create_speedy_grid(int(gc.resolution))
+                global_grid = create_speedy_grid(int(gc.resolution), **kwargs)
             else:
                 global_grid = create_grid(gc.grid_type, gc.resolution, **kwargs)
             # MPAS / Voronoi cell-partition MPI: partition the global mesh
@@ -9926,9 +9936,30 @@ class ModelDriver:
                 logger.error("  ICON convective sidecar write failed at step %d, day %.17g: %s",
                              *checkpoint, exc)
 
-    def _moisture_advection_active(self) -> bool:
-        """The retired C/D-grid moisture switch cannot select duo transport."""
+    def _latlon_moist_in_dycore(self) -> bool:
+        """Moist lat-lon gridpoint run (single-device compiled / per-step
+        lanes and the lat-band SPMD operator-split lane): its moisture
+        rides the C-grid dycore state (transport + buoyancy)."""
         cfg = self.config
+        return (cfg.grid.grid_type == "latlon"
+                and not cfg.dycore.column_lane
+                and cfg.dycore.discretization in (
+                    "finite_volume", "centered", "latlon_cgrid")
+                and (cfg.microphysics != "none" or cfg.convection != "none"
+                     or cfg.turbulence != "none"))
+
+    def _moisture_advection_active(self) -> bool:
+        """The retired C/D-grid moisture switch cannot select duo transport.
+
+        The single-device lat-lon gridpoint lane (compiled segments and the
+        per-step loop) ALWAYS carries its moisture in the dycore state on a
+        moist run: the C-grid PE step advects it flux-form and loads it into
+        buoyancy (T_rho in the geopotential / PGF / omega-alpha), the MPAS /
+        spectral design.  A dry run (no microphysics / convection /
+        turbulence) keeps the column-locked path, byte-identical."""
+        cfg = self.config
+        if self._latlon_moist_in_dycore():
+            return True
         if not getattr(cfg, "moisture_advection", False):
             return False
         if cfg.grid.grid_type == "cubed_sphere":
@@ -21380,7 +21411,8 @@ class ModelDriver:
                 fix_mass=cfg.dycore.fix_mass,
                 rad_update_steps=ctx["RAD_UPDATE_STEPS"],
                 start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-                persistent_cgrid=self._persistent_cgrid_active())
+                persistent_cgrid=self._persistent_cgrid_active(),
+                advect_moisture=self._latlon_moist_in_dycore())
             sharded_step = None
         else:
             sharded_segment = None
@@ -21389,7 +21421,8 @@ class ModelDriver:
                 fix_mass=cfg.dycore.fix_mass,
                 rad_update_steps=ctx["RAD_UPDATE_STEPS"],
                 start_day=START_DAY + self._insolation_day_offset, ghg_keys=ghg_keys,
-                persistent_cgrid=self._persistent_cgrid_active())
+                persistent_cgrid=self._persistent_cgrid_active(),
+                advect_moisture=self._latlon_moist_in_dycore())
         from legoesm.parallel.latlon_spmd import to_vface_lower
 
         def _v_full(v_lower):
@@ -23683,11 +23716,27 @@ class ModelDriver:
         if FIX_DRY_MASS:
             self._carry_aux["target_dry_mass"] = _target_dry
 
+        _moist_in_dycore = self._latlon_moist_in_dycore()
+
         def _dycore_step():
+            if _moist_in_dycore:
+                # Standard moisture rides the dycore; option tracers are
+                # attached below from the run's full registry as on main.
+                from legoesm.core.field import Field
+                from legoesm.driver.compiled_segments import (
+                    ADVECTED_TRACER_NAMES)
+                _tr_slot = self.state.tracers
+                self.state = self.state._replace(tracers={
+                    nm: Field(data=self.tracers[nm], name=nm,
+                              dims=("lat", "lon", "level"), units="kg/kg")
+                    for nm in ADVECTED_TRACER_NAMES
+                    if self.tracers.get(nm) is not None})
             self._attach_option_moisture()
             self.state = _dyn_model.step_with_physics(self.state, DT)
-            if option_tracers(cfg):
+            if _moist_in_dycore or option_tracers(cfg):
                 self.tracers.update({k: field.data for k, field in self.state.tracers.items()})
+            if _moist_in_dycore and not option_tracers(cfg):
+                self.state = self.state._replace(tracers=_tr_slot)
             if FIX_DRY_MASS:
                 self._per_step_fix_dry_mass(_target_dry, _owned_mask)
 

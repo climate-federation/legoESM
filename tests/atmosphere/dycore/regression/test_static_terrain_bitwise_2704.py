@@ -296,8 +296,8 @@ def _spy_stage_terrain(monkeypatch, lane):
 def _assert_all_input_terrain(seen, t0, what):
     jax.effects_barrier()
     assert seen, f"{what}: the spy saw no stage tendency"
-    moved = [i for i, t in enumerate(seen)
-             if t.dtype != t0.dtype or t.tobytes() != t0.tobytes()]
+    # by value: an fp64 compute policy widens the fp32 state exactly
+    moved = [i for i, t in enumerate(seen) if not np.array_equal(t, t0)]
     assert not moved, (f"{what}: stages {moved} of {len(seen)} saw a terrain "
                        "other than the step's input")
 

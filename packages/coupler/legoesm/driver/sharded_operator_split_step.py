@@ -60,7 +60,8 @@ from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     CGridLatLonHydrostaticState, cgrid_to_hydrostatic, face_to_cell_winds)
 from legoesm.driver.compiled_segments import (
-    SegmentCarry, SegmentForcing, GRID_SHAPED_FORCING_FIELDS, MOIST_FIELDS, carry_moist,
+    ADVECTED_TRACER_NAMES, SegmentCarry, SegmentForcing,
+    GRID_SHAPED_FORCING_FIELDS, carry_moist,
     fix_segment_dry_mass, mass_fixer_energy_dT, split_physics_single_rank,
     finalize_split_step,
     ghg_array_to_dict)
@@ -387,9 +388,40 @@ def _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in):
     return (carry.T, u_in, v_in, carry.p_s, carry.phis)
 
 
+def _dyn_tracers(carry, advect_moisture: bool) -> dict:
+    """The moisture the C-grid band step carries: every present
+    ``ADVECTED_TRACER_NAMES`` field of the carry with ``advect_moisture``
+    (flux-form transport + T_rho buoyancy, the compiled serial lane's
+    ``_rebuild_state(advect_moisture=True)``), or the full run registry
+    with option moisture; else none (column-locked)."""
+    if carry.option_moisture is not None:
+        return {nm: value for nm, value in carry_moist(carry).items()
+                if value is not None}
+    if not advect_moisture:
+        return {}
+    return {nm: getattr(carry, nm) for nm in ADVECTED_TRACER_NAMES
+            if getattr(carry, nm) is not None}
+
+
+def _post_dyn_moist(carry, out_cgrid, advect_moisture: bool):
+    """Post-band moisture: retain carry values only for fields not sent;
+    reject any sent field the step dropped.
+    ``None`` without advection or option moisture."""
+    if not advect_moisture and carry.option_moisture is None:
+        return None
+    missing = sorted(set(_dyn_tracers(carry, advect_moisture))
+                     - set(out_cgrid.tracers or {}))
+    if missing:
+        raise ValueError("C-grid band step dropped advected tracers: "
+                         + ", ".join(missing))
+    moist = carry_moist(carry)
+    moist.update(dict(out_cgrid.tracers or {}))
+    return moist
+
+
 def make_sharded_operator_split_step(
     model, mesh, statics, *, fix_mass, rad_update_steps, start_day,
-    ghg_keys=None, persistent_cgrid=False,
+    ghg_keys=None, persistent_cgrid=False, advect_moisture=False,
 ):
     """Build ``sharded_split_step(carry, forcing) -> carry`` — one operator-split
     atmosphere step, lat-band-sharded (or serial when ``mesh is None``).
@@ -476,8 +508,7 @@ def make_sharded_operator_split_step(
             _u_in, _v_in = carry.u, carry.v
         cstate = CGridLatLonHydrostaticState(
             u=u_face, v=v_face, T=carry.T, p_s=carry.p_s, phis=carry.phis,
-            tracers=({} if carry.option_moisture is None else
-                     {k: v for k, v in carry_moist(carry).items() if v is not None}))
+            tracers=_dyn_tracers(carry, advect_moisture))
         out_cgrid, _ = model._step_cgrid_impl(
             cstate, dt, physics_fn=None, phys_state=None,
             grid=band_geom, sigma_coord=sigma_coord,
@@ -487,6 +518,10 @@ def make_sharded_operator_split_step(
         )
         hs_out = cgrid_to_hydrostatic(out_cgrid, band_geom)
         T_new, p_s_new = hs_out.T.data, hs_out.p_s.data
+        # advect_moisture: the physics (and the dry-mass fixer) act on the
+        # POST-ADVECTION moisture, as the compiled serial lane's
+        # ``split_physics_single_rank(moist=...)``; None = column-locked
+        moist = _post_dyn_moist(carry, out_cgrid, advect_moisture)
         u_cc, v_cc = hs_out.u.data, hs_out.v.data
         if persistent_cgrid:
             # The finalizer writes these native arrays back into the carry.
@@ -528,18 +563,19 @@ def make_sharded_operator_split_step(
         # --- Dry mass fixer (global_area_sum is lat-band-psum-aware): the
         # DRY integral, moisture re-weighted so the correction is dry air
         # (F13; same shared fixer as the compiled segment) ---
-        moist = carry_moist(carry)
-        if carry.option_moisture is not None:
-            moist.update(out_cgrid.tracers)
         if fix_mass:
             _p_s_pre_mf = p_s_new
             p_s_new, _fxm = fix_segment_dry_mass(
-                p_s_new, moist,
+                p_s_new, carry_moist(carry) if moist is None else moist,
                 carry.target_mass, band_geom, statics.dsigma,
                 water_names=statics.water_names)
-            carry = carry._replace(
-                **{nm: _fxm[nm] for nm in MOIST_FIELDS if _fxm[nm] is not None})
-            moist = _fxm
+            if moist is None or carry.option_moisture is not None:
+                carry = carry._replace(
+                    **{nm: _fxm[nm] for nm in ADVECTED_TRACER_NAMES
+                       if _fxm[nm] is not None})
+            if moist is not None:
+                moist.update({_nm: v for _nm, v in _fxm.items()
+                              if v is not None})
             # outside the dycore energy window: return its energy as heat
             _dT_mf = mass_fixer_energy_dT(
                 model, T_new, u_cc, v_cc, carry.phis, _p_s_pre_mf, p_s_new,
@@ -702,7 +738,7 @@ def make_sharded_operator_split_step(
 
 def make_sharded_operator_split_segment(
     model, mesh, statics, *, fix_mass, rad_update_steps, start_day,
-    ghg_keys=None, persistent_cgrid=False,
+    ghg_keys=None, persistent_cgrid=False, advect_moisture=False,
 ):
     """Build ``sharded_split_segment(carry, forcing, n_steps) -> carry``.
 
@@ -753,8 +789,7 @@ def make_sharded_operator_split_segment(
             _u_in, _v_in = carry.u, carry.v
         cstate = CGridLatLonHydrostaticState(
             u=u_face, v=v_face, T=carry.T, p_s=carry.p_s, phis=carry.phis,
-            tracers=({} if carry.option_moisture is None else
-                     {k: v for k, v in carry_moist(carry).items() if v is not None}),
+            tracers=_dyn_tracers(carry, advect_moisture),
         )
         out_cgrid, _ = model._step_cgrid_impl(
             cstate, dt, physics_fn=None, phys_state=None,
@@ -765,6 +800,10 @@ def make_sharded_operator_split_segment(
         )
         hs_out = cgrid_to_hydrostatic(out_cgrid, band_geom)
         T_new, p_s_new = hs_out.T.data, hs_out.p_s.data
+        # advect_moisture: the physics (and the dry-mass fixer) act on the
+        # POST-ADVECTION moisture, as the compiled serial lane's
+        # ``split_physics_single_rank(moist=...)``; None = column-locked
+        moist = _post_dyn_moist(carry, out_cgrid, advect_moisture)
         u_cc, v_cc = hs_out.u.data, hs_out.v.data
         if persistent_cgrid:
             u_new, v_new = out_cgrid.u, to_vface_lower(out_cgrid.v)
@@ -793,21 +832,22 @@ def make_sharded_operator_split_segment(
                 p_s_new,
             )
 
-        moist = carry_moist(carry)
-        if carry.option_moisture is not None:
-            moist.update(out_cgrid.tracers)
         if fix_mass:
             _p_s_pre_mf = p_s_new
             p_s_new, _fxm = fix_segment_dry_mass(
-                p_s_new, moist,
+                p_s_new, carry_moist(carry) if moist is None else moist,
                 carry.target_mass, band_geom, statics.dsigma,
                 **({"water_names": statics.water_names}
                    if carry.option_moisture is not None else {}),
             )
-            carry = carry._replace(
-                **{nm: _fxm[nm] for nm in MOIST_FIELDS if _fxm[nm] is not None}
-            )
-            moist = _fxm
+            if moist is None or carry.option_moisture is not None:
+                carry = carry._replace(
+                    **{nm: _fxm[nm] for nm in ADVECTED_TRACER_NAMES
+                       if _fxm[nm] is not None}
+                )
+            if moist is not None:
+                moist.update({_nm: v for _nm, v in _fxm.items()
+                              if v is not None})
             _dT_mf = mass_fixer_energy_dT(
                 model, T_new, u_cc, v_cc, carry.phis, _p_s_pre_mf, p_s_new,
                 band_geom, ke=_ke_out, extra_deficit=_cut,

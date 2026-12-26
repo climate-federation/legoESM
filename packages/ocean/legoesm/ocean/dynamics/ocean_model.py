@@ -38,6 +38,7 @@ from legoesm.ocean.vertical import (
 from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.field import Field
 from legoesm.core.precision import cast, cast_pytree, resolve_dtype
+from legoesm.timestepping.pytree_ops import pytree_increment
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
@@ -427,21 +428,19 @@ class OceanModel:
                     S=st.S.replace(data=st.S.data + a * dt * k.dS_dt.data),
                 )
 
-            def _comb(sa, sb, wa, wb):  # wa*sa + wb*sb per field
-                return sa._replace(
-                    u=sa.u.replace(data=wa * sa.u.data + wb * sb.u.data),
-                    v=sa.v.replace(data=wa * sa.v.data + wb * sb.v.data),
-                    T=sa.T.replace(data=wa * sa.T.data + wb * sb.T.data),
-                    S=sa.S.replace(data=wa * sa.S.data + wb * sb.S.data),
-                )
+            def _comb(sa, sb, b):
+                # (1-b)*sa + b*sb per field, in increment form: the weights
+                # sum to one exactly, so heat and salt are not rescaled
+                return sa._replace(**{
+                    n: pytree_increment(getattr(sa, n), getattr(sb, n), b)
+                    for n in ("u", "v", "T", "S")})
 
             s1 = _upd(state, _bc(state), 1.0)
-            s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.75, 0.25)
+            s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.25)
             # state_mid = state + dt*(k1/6 + k2/6 + 2*k3/3)
             rk3_stages = ((state, 1.0 / 6.0), (s1, 1.0 / 6.0),
                           (s2, 2.0 / 3.0))
-            state_mid = _comb(state, _upd(s2, _bc(s2), 1.0),
-                              1.0 / 3.0, 2.0 / 3.0)
+            state_mid = _comb(state, _upd(s2, _bc(s2), 1.0), 2.0 / 3.0)
         else:
             # --- 1. Baroclinic tendencies ---
             tend = self._compute_tendencies(state, surface_forcing, dt, diffusion_dt)

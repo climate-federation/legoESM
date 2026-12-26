@@ -11,6 +11,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def _load_matrix_module():
     script = (Path(__file__).resolve().parents[2]
@@ -104,3 +106,46 @@ def test_known_failure_passthrough_for_unregistered():
     tc = _tc("held_suarez", "cubed_sphere", "hybrid")   # not registered
     for s in ("PASS", "FAIL", "ERROR", "SKIP"):
         assert mod._apply_known_failure(tc, s, 200.0, _BLOWUP) == s
+
+
+# --- Held-Suarez wind ceiling ------------------------------------------------
+
+def test_held_suarez_wind_ceiling_uses_the_peak_and_catches_nan():
+    f = mod._apply_held_suarez_wind_ceiling
+    assert f(True, "n", [0.0, 35.2, 30.0], "gray") == (True, "n")
+    assert f(True, "n", [150.0], "gray") == (True, "n")
+    # an excursion that recovers before the end still fails
+    ok, notes = f(True, "n", [10.0, 731.0, 20.0], "gray")
+    assert not ok and "WIND CEILING" in notes and "731.0" in notes
+    assert not f(True, "n", [10.0, float("nan"), 20.0], "gray")[0]
+    assert not f(True, "n", [], "gray")[0]
+    assert not f(False, "n", [10.0], "gray")[0]
+    # any label but rrtmgp runs the Held-Suarez forcing
+    assert not f(True, "n", [731.0], "Gray")[0]
+    # real-radiation rows are not idealised: unchanged
+    assert f(True, "n", [731.0], "rrtmgp") == (True, "n")
+
+
+@pytest.mark.parametrize("runner, case", [
+    ("run_held_suarez", "held_suarez"), ("run_held_suarez", "held_suarez_topo"),
+    ("run_amip", "amip")])
+def test_wind_ceiling_is_applied_to_the_recorded_wind(
+        monkeypatch, tmp_path, runner, case):
+    """The spectral row: its blow-up metric is a temperature (~280), so the
+    ceiling must see the wind series, not that metric."""
+    class Seen(Exception):
+        pass
+
+    def ceiling(ok, notes, series, radiation):
+        raise Seen(list(series), radiation)
+
+    real = mod._run_timeloop
+    monkeypatch.setattr(mod, "_run_timeloop", lambda step, state, dt, n, *a, **k:
+                        real(lambda s, _dt: s, state, dt, 2, *a[:3], 1, *a[4:], **k))
+    monkeypatch.setattr(mod, "_apply_held_suarez_wind_ceiling", ceiling)
+    tc = next(t for t in mod._build_test_matrix()
+              if t.case == case and t.grid_type == "spectral")
+    with pytest.raises(Seen) as seen:
+        getattr(mod, runner)(tc, tmp_path, 1.0)
+    series, radiation = seen.value.args
+    assert len(series) >= 2 and max(series) < 1.0 and radiation == "gray"

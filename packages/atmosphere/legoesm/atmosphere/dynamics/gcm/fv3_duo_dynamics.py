@@ -467,17 +467,10 @@ class FV3DuoDynamicsModel:
             raise TypeError(
                 f"FV3DuoDynamicsModel: config must be an FV3DuoConfig, got "
                 f"{type(config).__name__}")
-        # COARSE precision policy (2026-08-28). The dtype gates are now
-        # uniformity gates (require_uniform_float_jax) and this config
-        # carries a storage_dtype, but the fp32/mixed RUNTIME is not yet
-        # wired: the in-phase workspace allocations (~57 jnp.float64 zeros
-        # across the phase modules) and the grid metrics / halo tables are
-        # still fp64-pinned, so an fp32 step would trip a uniformity gate
-        # the moment an fp64 workspace meets the f32 carry. Refuse it HERE,
-        # loudly, with the remainder named -- rather than deep in a phase
-        # -- until that surgery lands. fp64 is the certified default and is
-        # byte-identical (uniform-f64 passes every gate exactly as strict-
-        # f64 did).
+        # COARSE precision policy (2026-08-28): the whole step runs uniformly
+        # in ``storage_dtype`` (state, metrics, halo tables, workspaces); the
+        # uniformity gates (require_uniform_float_jax) refuse a mixture.
+        # fp64 is the certified default.
         # Normalise once (np.dtype gives a loud ValueError on a bad
         # string, not a silent mismatch later). self._storage_dtype is the
         # single source of truth the per-step boundary guard checks the

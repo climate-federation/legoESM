@@ -33,6 +33,7 @@ _TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38
 
 from legoesm.core.field import Field
 from legoesm.core.operators import is_distributed
+from legoesm.core.precision import match_leaf_dtypes
 from legoesm.parallel.reductions import global_sum_mpi
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -334,7 +335,7 @@ def spectral_ocean_tendencies(
     # the flux-form ``div_hv`` for the w cumulative integral.
 
     # --- 8. Spectral operators (moved up so we can compute div_hv) ---
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a
+    im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
     # Small pre-batch: just (hu_cos, hv_cos) → hu_oc2, hv_dmu.
@@ -786,7 +787,8 @@ class SpectralOceanModel(IntegrationMixin):
             result = _spectral_conservation_fixer(
                 result, state, self.grid, self.z_coord, self.config,
             )
-        return result
+        # fp64 coordinates promote an fp32 state inside the step
+        return match_leaf_dtypes(result, state)
 
     @partial(jax.jit, static_argnums=(0,))
     def _step_on_cpu(

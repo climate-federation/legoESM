@@ -232,3 +232,21 @@ def test_moist_buoyancy_ad_safe():
 
     g = jax.grad(loss)(tr)
     assert bool(jnp.all(jnp.isfinite(g)))
+
+
+def test_hail_loading_counts_declared_option_once_and_ignores_number_slot():
+    """The standard slot 6 is number, while hail occupies its declared option."""
+    grid, hc = _grid_hc()
+    shape = (grid.ny, grid.nx, grid.nlev)
+    q = jnp.zeros(shape).at[0, 0, :].set(0.002)
+    theta = jnp.zeros(shape)
+    standard = jnp.zeros(shape + (6,)).at[..., 1].set(q)
+    option = jnp.zeros(shape + (10,)).at[..., 9].set(q)
+    option = option.at[..., 6].set(100.0 * q)
+    reference = moisture_buoyancy_w_half(standard, theta, hc, _hmean)
+    actual = moisture_buoyancy_w_half(option, theta, hc, _hmean, hail_slot=9)
+    np.testing.assert_array_equal(actual, reference)
+    assert float(jnp.max(jnp.abs(reference))) > 0
+    np.testing.assert_array_equal(
+        moisture_buoyancy_w_half(option, theta, hc, _hmean),
+        jnp.zeros_like(reference))

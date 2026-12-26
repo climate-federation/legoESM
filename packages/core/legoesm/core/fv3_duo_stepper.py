@@ -1035,10 +1035,10 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
         vc6 = vc6 * boundary.cmask_y
 
     # --- d_sw1 per face ---------------------------------------------
-    zx = jnp.zeros((npx, n), dtype=jnp.float64)
-    zy = jnp.zeros((n, npx), dtype=jnp.float64)
-    zcx = jnp.zeros((npx, m_a), dtype=jnp.float64)
-    zcy = jnp.zeros((m_a, npx), dtype=jnp.float64)
+    zx = jnp.zeros((npx, n), dtype=states["delp"].dtype)
+    zy = jnp.zeros((n, npx), dtype=states["delp"].dtype)
+    zcx = jnp.zeros((npx, m_a), dtype=states["delp"].dtype)
+    zcy = jnp.zeros((m_a, npx), dtype=states["delp"].dtype)
     w6 = _state_w(states)
     def sw1(gs, fl, delp, pt, w, uc, vc, cmx, cmy, wet):
         return d_sw1_duo(delp, pt, w, uc, vc, zx, zy, zcx, zcy,
@@ -1136,7 +1136,7 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
         # AVERAGED B arrays.  The 0.0 background is the NumPy twin's
         # (`np.full(..., 0.0)`), not the 1e30 workspace sentinel.
         kee = ubbtemp * vbbtemp
-        ke = jnp.zeros((m_a + 1, m_a + 1), dtype=jnp.float64)
+        ke = jnp.zeros((m_a + 1, m_a + 1), dtype=u.dtype)
         ke = ke.at[ring, ring].set(0.5 * (kee + ubb * vbb))
         s4 = d_sw4_duo(u, v, a12["ut"], a12["vt"], ke, fl, bd, npx, npx,
                        dt=dt)

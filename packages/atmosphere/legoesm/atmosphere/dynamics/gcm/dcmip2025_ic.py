@@ -360,29 +360,48 @@ def cyclostrophic_balance_theta_exner(lat, z, theta_eq, exner_eq, u_eq,
     return th_out, ex_out
 
 
-def tc3_balanced_perturbations(lat, height_coord, u_eq):
+def tc3_balanced_perturbations(lat, height_coord, u_eq, q_v, density):
     """``(theta', rho')`` at latitudes ``lat`` (any 1-D point set: Gaussian
     latitudes, MPAS cell centres, flattened cube cells) for the balanced
     TC3 state with ``u = u_eq(z) cos(lat)`` -- the shared construction all
     TC3 arms discretize on their native grid.
 
-    theta and exner come from :func:`cyclostrophic_balance_theta_exner`
-    with the dycore's reference profiles as the equatorial column, and
-    rho' from the equation of state exner = (R_d rho theta / p0)^(R_d/c_v)
-    as a ratio to the reference (exactly 0 at the equator).  Returns jax
-    arrays of shape ``(len(lat), nlev)``.
+    The vapour profile ``q_v`` (nlev,) weighs on the column, so the balance is
+    solved for the potential temperature the core's pressure gradient takes
+    (``theta_pgf`` of :func:`~legoesm.atmosphere.dynamics.gcm.
+    compressible_euler.moist_theta_factors`, called with the core's
+    ``density``): the equatorial column keeps theta_ref and the reference
+    surface pressure, and its exner is re-integrated hydrostatically with the
+    vapour.  :func:`cyclostrophic_balance_theta_exner` gives theta_pgf and
+    exner at ``lat``; theta follows from theta_pgf and rho' from the equation
+    of state exner = (R_d rho theta_eos / p0)^(R_d/c_v) as a ratio to the
+    reference (exactly 0 at the equator for ``q_v = 0``).  Returns jax arrays
+    of shape ``(len(lat), nlev)``.
     """
     import numpy as np
 
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        moist_theta_factors,
+    )
     lat = np.asarray(lat, dtype=np.float64).ravel()
-    th, ex = cyclostrophic_balance_theta_exner(
-        lat, height_coord.z_full, height_coord.theta_ref,
-        height_coord.exner_ref, u_eq)
-    th = jnp.asarray(th)
-    ex = jnp.asarray(ex)
-    theta_ref = height_coord.theta_ref[None, :]
-    theta_p = th - theta_ref
-    rho_p = height_coord.rho_ref[None, :] * (
-        (ex / height_coord.exner_ref[None, :])
-        ** (constants.c_vd / constants.R_d) * theta_ref / th - 1.0)
-    return theta_p, rho_p
+    q_v = jnp.asarray(q_v, jnp.float64)
+    # theta_eos / theta and theta_pgf / theta: functions of the water only
+    eos_m1, pgf = (np.asarray(f)[0] for f in moist_theta_factors(
+        jnp.ones((1, q_v.size)), q_v[None, :, None], density=density))
+    z = np.asarray(height_coord.z_full, dtype=np.float64)
+    theta_ref = np.asarray(height_coord.theta_ref, dtype=np.float64)
+    exner_ref = np.asarray(height_coord.exner_ref, dtype=np.float64)
+    # exner - exner_ref = (g/c_p) int_0^z (1/theta_ref - 1/theta_pgf) dz
+    up = np.argsort(z)
+    f = constants.g / constants.c_pd * (1.0 / theta_ref
+                                        - 1.0 / (theta_ref * pgf))[up]
+    d_ex = np.empty_like(z)
+    d_ex[up] = f[0] * z[up][0] + np.concatenate(
+        [[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]) * np.diff(z[up]))])
+    th_pgf, ex = cyclostrophic_balance_theta_exner(
+        lat, z, theta_ref * pgf, exner_ref + d_ex, u_eq)
+    theta = th_pgf / pgf
+    rho_p = np.asarray(height_coord.rho_ref) * (
+        (ex / exner_ref) ** (constants.c_vd / constants.R_d)
+        * theta_ref / (theta * (1.0 + eos_m1)) - 1.0)
+    return jnp.asarray(theta - theta_ref), jnp.asarray(rho_p)

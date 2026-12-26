@@ -7908,11 +7908,12 @@ class LatLonCGridOceanModel:
             u1 = u0 + dt_mom * du_dt_pert
             v1 = v0 + dt_mom * dv_dt_pert
             p1u, p1v = _mom_pert(u1, v1)
-            u2 = 0.75 * u0 + 0.25 * (u1 + dt_mom * p1u)
-            v2 = 0.75 * v0 + 0.25 * (v1 + dt_mom * p1v)
+            # (blends in increment form: the weights sum to one exactly)
+            u2 = u0 + 0.25 * ((u1 + dt_mom * p1u) - u0)
+            v2 = v0 + 0.25 * ((v1 + dt_mom * p1v) - v0)
             p2u, p2v = _mom_pert(u2, v2)
-            u_star = (1.0 / 3.0) * u0 + (2.0 / 3.0) * (u2 + dt_mom * p2u)
-            v_star = (1.0 / 3.0) * v0 + (2.0 / 3.0) * (v2 + dt_mom * p2v)
+            u_star = u0 + (2.0 / 3.0) * ((u2 + dt_mom * p2u) - u0)
+            v_star = v0 + (2.0 / 3.0) * ((v2 + dt_mom * p2v) - v0)
         elif getattr(_cfg_b, "momentum_time_integrator",
                      "euler") == "rk3_ws":
             # NEMO WS-RK3 restarts each stage from u0 with the prior stage RHS

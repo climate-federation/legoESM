@@ -106,7 +106,8 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     compute_exner_perturbation,
     moist_theta_factors,
 )
-from legoesm.core.sponge import sponge_profile
+from legoesm.core.precision import match_leaf_dtypes
+from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
@@ -143,7 +144,7 @@ class MPASCompressibleEulerConfig(NamedTuple):
     K_h: float = 0.0               # scalar diffusion [m²/s]
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
-    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
+    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; all-field sponge: step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6
     use_coriolis: bool = True
     outer_integrator: str = "ssp_rk3"
@@ -163,6 +164,10 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # Global total-energy fixer: energy a step loses (damping, time truncation)
     # returns as a uniform heating, net of the work done by physics.
     energy_fixer: bool = True
+    # True: the top sponge damps w only, once after the RK step, and returns its
+    # kinetic energy as heat (no mass, horizontal momentum or energy removed).
+    # False: also relaxes u and theta' to zero, a momentum and energy sink.
+    sponge_w_only: bool = True
 
 
 class _CEDissipation(NamedTuple):
@@ -359,20 +364,7 @@ def mpas_compressible_euler_slow_tendencies(
     du_dt_3d = du_dt_3d + _vertical_momentum_transport(
         u_3d, omega, rho_total, dz, J, c1, c2)
 
-    # --- 3. Sponge layer ---
-    sponge = sponge_profile(
-        height_coord.z_full, height_coord.H,
-        config.sponge_width, config.sponge_coeff,
-    )
-    du_dt_3d = du_dt_3d - sponge * u_3d
-    dtheta_p_dt = dtheta_p_dt - sponge * theta_p
-
-    sponge_half = sponge_profile(
-        height_coord.z_half, height_coord.H,
-        config.sponge_width, config.sponge_coeff,
-    )
-
-    # --- 4. w tendency (slow part: horizontal advection + sponge) ---
+    # --- 3. w tendency (slow part: horizontal advection) ---
     # ``div_uw_3d`` was already computed via the batched divergence
     # block above.  Use it together with ``div_u_3d`` to assemble the
     # horizontal w-advection in advective form: -v·∇w ≈ -(div(u*w) -
@@ -386,7 +378,16 @@ def mpas_compressible_euler_slow_tendencies(
         0.5 * (w_adv_full[:, :-1] + w_adv_full[:, 1:]),
         ((0, 0), (1, 1)),
     )
-    dw_dt = dw_dt - sponge_half * w
+
+    # --- 4. All-field sponge (the w-only one is applied after the RK step) ---
+    if not config.sponge_w_only:
+        sponge, sponge_half = (
+            sponge_profile(z, height_coord.H, config.sponge_width,
+                           config.sponge_coeff)
+            for z in (height_coord.z_full, height_coord.z_half))
+        du_dt_3d = du_dt_3d - sponge * u_3d
+        dtheta_p_dt = dtheta_p_dt - sponge * theta_p
+        dw_dt = dw_dt - sponge_half * w
 
     # --- 5. Tracer advection ---
     n_tracers = tracers.shape[-1] if tracers.ndim > 1 else 0
@@ -894,7 +895,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 rho_ref=base_state.rho, theta_ref=base_state.theta,
                 exner_ref=base_state.exner)
         self._theta_coefs = mpas_advection_coefficients(mesh)
-        # Largest rate the sponge applies (w is held at 0 on the lid).
+        # Largest rate of the all-field sponge, a slow tendency of the explicit
+        # RK stages (w is held at 0 on the lid); the w-only one always decays.
         z = np.concatenate([np.asarray(height_coord.z_full),
                             np.asarray(height_coord.z_half)[1:-1]])
         self._sponge_rate_max = float(jnp.max(sponge_profile(
@@ -929,8 +931,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         physics_fn=None,
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
-        ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
-        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
+        ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses an
+        all-field sponge rate * dt above the integrator's limit when ``dt`` is concrete;
         a traced ``dt`` cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
@@ -938,7 +940,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         refuse_unthreaded_stateful_physics(
             physics_fn, None, where="NH MPAS step()")
         limit = _sponge_rate_dt_max(self.config.outer_integrator)
-        if not isinstance(dt, jax.core.Tracer) and (
+        if not self.config.sponge_w_only and not isinstance(
+                dt, jax.core.Tracer) and (
                 self._sponge_rate_max * float(dt) > limit):
             raise ValueError(
                 f"NH MPAS sponge: rate * dt = {self._sponge_rate_max:.4g} 1/s "
@@ -960,7 +963,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             # (UnexpectedTracerError; gh-417, same class as the
             # primitive_eq_cdgrid A1-gate bug).  Thread the per-call
             # pre-step mass instead (telescoping fixer semantics).
-        return self._step_jit(state, dt, physics_fn, target_mass)
+        # fp64 coordinates promote an fp32 state inside the step
+        return match_leaf_dtypes(
+            self._step_jit(state, dt, physics_fn, target_mass), state)
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(
@@ -1095,6 +1100,19 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
             tracer_mass=tracer_mass,
         )._replace(phis=state.phis)  # static terrain (#2704), input bytes
+        if config.sponge_w_only and config.sponge_coeff > 0.0:
+            _, loading, _, _, T_m = energy_terms(_energy_fields(state_new))
+            # in the dtype it is stored in: only what that wind loses heats
+            w = state_new.w.data.astype(state.w.data.dtype)
+            decay, dtheta = w_sponge_step(
+                w, theta_ref + state_new.theta_prime.data, T_m,
+                w_sponge_rate(self._hc_dyn.z_half, self._hc_dyn.H,
+                              config.sponge_width, config.sponge_coeff),
+                dt, loading)
+            state_new = state_new._replace(
+                w=state_new.w.replace(data=w * decay),
+                theta_prime=state_new.theta_prime.replace(
+                    data=state_new.theta_prime.data + dtheta))
 
         # iter-8: anchored dry-mass fixer (opt-in via fix_mass +
         # anchor_mass_to_initial).  Uniform additive correction to

@@ -1,7 +1,9 @@
 """dt-stability regression test for the plane CRM dycore.
 
-Pins the bare-dycore stability boundary documented in
-``CRM_implementation.md`` (finding F1):
+Pins the stability boundary of the legacy split
+(``substep_horizontal_acoustic=False``: the horizontal acoustic terms at the
+long step) documented in ``CRM_implementation.md`` (finding F1), and that the
+full split, the default, removes it:
 
     dt = 0.5 s -> stable  (max|w| < 0.05 m/s through 100 steps)
     dt = 1.0 s -> stable  (max|w| < 0.05 m/s through 100 steps)
@@ -74,7 +76,7 @@ def _build_model(dt: float, n_acoustic: int = None):
         hyperdiff_coeff=5.0e6,
         hyperdiff_rho_coeff=5.0e6,
         hyperdiff_w_coeff=5.0e6,
-        semi_implicit_acoustic=True,
+        semi_implicit_acoustic=True, substep_horizontal_acoustic=False,
         acoustic_off_centering=0.1,
         use_coriolis=False,
         fix_mass=True, anchor_mass_to_initial=True,
@@ -208,10 +210,10 @@ def test_bare_dycore_clean_ic_bit_stable_up_to_10s(dt):
 # --------------------------------------------------------------------------
 # #82 (iter-61): substep_horizontal_acoustic=True LIFTS the dt-stability limit.
 # The F1 "dt=2 s blows up" boundary above is ENTIRELY the
-# substep_horizontal_acoustic=False default (the horizontal acoustic mode is
+# substep_horizontal_acoustic=False split (the horizontal acoustic mode is
 # integrated at the OUTER dt). With the full Skamarock-Klemp split, dt=2 AND
 # dt=4 are STABLE (measured max|w| 0.015 / 0.025 m/s vs 182 m/s at dt=2 without
-# it). GATE/LBA drivers + the RCE driver (iter-61) default this ON.
+# it). It is the default since 2026-12-26.
 # --------------------------------------------------------------------------
 
 def _build_model_substep(dt: float):

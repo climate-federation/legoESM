@@ -1,0 +1,98 @@
+{
+  "_doc": "MOIST_PENDING (CODEOWNERS-protected): open violations of the STRICT moist-buoyancy rule, being fixed on the tracking branch. May only SHRINK (tests/dycore_gate/test_moist_buoyancy.py ratchets it against the base commit and a frozen copy). Each probe still RUNS, xfail(strict=True): a fix makes it XPASS and fails the gate until the entry (or the fixed class) is removed. 'fails' = the held-open legs / 'dry_bitwise'; any other failure is a hard gate failure. 'held_ratio' = each held leg's failure signature (0.0 = passive: moisture leaves the gated fields bit-unchanged; else [ratio, cos] per field, kept within MOIST_HELD_TOL); 'held_dry' = the held q=0-vs-dry max |diff| per field (may not grow beyond MOIST_HELD_DRY_FACTOR or appear in a new field). Measured 2026-12-01 on e58acc332a. 'driver_route' = what the driver-route probe (the production factory's moist/dry configs) is additionally held to: extra 'fails', its own held_ratio / held_dry signatures; same shrink-only rules. Since #2756 (2026-12-13) an entry may hold NO direct class ('fails': []) when it holds a 'driver_route' class or a 'driver_state' gap ('driver_state' = the driver-initialized dycore state carries no moisture; xfail(strict) on test_driver_initialized_state_carries_and_keeps_moisture, removable only). Held leg signatures are [ratio, cos] after one step, [ratio2, cos2] after two and [ratio_t, cos_t] of the second transition (extended 2026-12-13, first pair unchanged); held_dry keys '<field>@2' are the second step's zero-moisture mismatch.",
+  "pending": {
+    "moist_pe_cubed_sphere": {
+      "fails": [
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed"
+      ],
+      "held_ratio": {
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": {
+          "u": [
+            1.883,
+            0.785,
+            1.973,
+            0.815,
+            2.039,
+            0.839
+          ],
+          "v": [
+            1.617,
+            0.564,
+            1.867,
+            0.642,
+            2.076,
+            0.707
+          ]
+        }
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "vapour PASSES (ratio 0.9999 on the moist=True arm); NO condensate loading: the wind response to a 2 g/kg condensate anomaly (Kessler cloud or rain slot) is exactly 0 (only sphum enters, via zvir), so the mixed leg reads the vapour-only response (ratio 1.88 u, 1.62 v)",
+      "driver_route": {
+        "held_ratio": {
+          "mixed": {
+            "u": [
+              1.89,
+              0.788,
+              1.982,
+              0.819,
+              2.052,
+              0.844
+            ],
+            "v": [
+              1.643,
+              0.57,
+              1.896,
+              0.649,
+              2.11,
+              0.715
+            ]
+          }
+        },
+        "reason": "same failures as the direct probe; the factory deck (km=5, production damping) gives its own mixed-leg signature"
+      }
+    },
+    "moist_nh_cubed_sphere": {
+      "fails": [
+        "condensate:q_c",
+        "condensate:q_r",
+        "mixed"
+      ],
+      "held_ratio": {
+        "condensate:q_c": 0.0,
+        "condensate:q_r": 0.0,
+        "mixed": {
+          "u": [
+            1.884,
+            0.787,
+            1.972,
+            0.816,
+            2.037,
+            0.839
+          ],
+          "v": [
+            1.628,
+            0.567,
+            1.868,
+            0.643,
+            2.068,
+            0.707
+          ],
+          "w": [
+            -0.274,
+            -0.275,
+            -0.048,
+            -0.043,
+            0.187,
+            0.153
+          ]
+        }
+      },
+      "branch": "work/moist-buoyancy",
+      "reason": "vapour PASSES (ratio 0.9999); NO condensate loading (response to a cloud or rain anomaly exactly 0; mixed leg ratio 1.88 u, 1.63 v, -0.27 w) (zero-moisture parity with the dry arm PASSES since #2756, re-measured 2026-12-13)"
+    }
+  }
+}
