@@ -283,8 +283,8 @@ def test_a_held_column_closes_its_step(forced_unsolved):
 
 
 def test_the_fallback_flux_carries_a_gradient(forced_unsolved):
-    """A held column exports zero flux, so its gradient is exactly zero; an
-    accepted fallback column's sensible heat responds to the forcing."""
+    """An accepted fallback column's sensible heat responds to the forcing (a held
+    column's would be 0.95, the absorbed share of the longwave)."""
     cfg, st = _setup(305.0, n_layers=8, depth=3.0)
 
     def sh(lw):
@@ -295,4 +295,4 @@ def test_the_fallback_flux_carries_a_gradient(forced_unsolved):
     (v, nfb), g = jax.jit(jax.value_and_grad(sh, has_aux=True))(380.0)
     assert int(nfb) == 1
     assert np.isfinite(float(v)) and np.isfinite(float(g))
-    assert abs(float(g)) > 1e-3, g
+    assert abs(float(g)) > 1e-3 and abs(float(g) - cfg.emissivity_land) > 1e-3, g

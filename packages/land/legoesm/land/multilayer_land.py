@@ -2355,8 +2355,8 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
 
     A NON-FINITE column is REVERTED (held): its state (soil, snow, ponding,
     carbon, canopy cache) goes back to the start of the step.  Since it stores
-    nothing, its tile response returns what it received: the net radiation of
-    the exported surface (previous skin temperature, constant albedo) as
+    nothing, its tile response returns what it received: the absorbed sunlight
+    and the net longwave of the exported surface (previous skin temperature) as
     sensible heat, less the heat that melts its snowfall, and the precipitation
     as surface runoff.  It evaporates nothing.
 
@@ -2502,9 +2502,10 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         **{name: _hold_field(getattr(new_state, name), getattr(state, name),
                              _cache_mask if name == "canopy_x" else bad)
            for name in new_state._fields})
-    sw_down, lw_down, precip, snowfall = (
-        jnp.asarray(x).reshape(-1) for x in (
-            forcing.sw_down, forcing.lw_down, forcing.precip_total, forcing.precip_snow))
+    lw_down = jnp.asarray(forcing.lw_down).reshape(-1)
+    snowfall = jnp.asarray(forcing.precip_snow).reshape(-1)
+    precip = jnp.asarray(forcing.precip_total).reshape(-1)
+    precip = jnp.where(jnp.isfinite(precip), precip, 0.0)
     held_state = held_state._replace(
         runoff_surface=jnp.where(bad, precip.astype(held_state.runoff_surface.dtype),
                                  held_state.runoff_surface),
@@ -2518,18 +2519,29 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     # boundary eps*sigma*T_rad^4 + (1 - eps)*La reproduces this field
     # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
+    # The albedo this step absorbed with is the one of the start-of-step state,
+    # which the radiation used and which the next step will absorb with.
+    albedo = jnp.asarray(surface_out.albedo).reshape(-1)
+    albedo = jnp.where(jnp.isfinite(albedo), albedo, config.albedo_land)
+    # Snowfall leaves as water at T_freeze.  The layered pack counts its cold
+    # content; the bulk pack takes snow in at T_freeze.
+    melt = constants.L_f                         # latent-ok: reference energy definition
+    if state.snow_T_layers is not None:
+        melt = melt + constants.c_pi * jnp.maximum(
+            constants.T_freeze - jnp.asarray(forcing.T_lowest).reshape(-1), 0.0)
+    # W/m2, positive up: what the surface absorbed, less that melt
+    sensible = ((1.0 - albedo) * jnp.asarray(forcing.sw_down).reshape(-1)
+                + lw_down - lw_up - melt * snowfall)
     inert = dict(
         T_sfc=T_prev, T_rad=T_prev,
-        albedo=jnp.full(ncol, config.albedo_land),
+        albedo=albedo,
         emissivity=eps,
         z0=jnp.full(ncol, config.z0_land),
         # Equal to the air, so any consumer that forms a humidity GRADIENT from
         # this field gets zero.
         q_surface=jnp.asarray(forcing.q_lowest).reshape(-1),
         lw_up=lw_up,
-        # W/m2, up: Rn - L_f * snowfall, which leaves melted at T_freeze (L_f)
-        shflx=((1.0 - config.albedo_land) * sw_down + lw_down - lw_up
-               - constants.L_f * snowfall),
+        shflx=jnp.where(jnp.isfinite(sensible), sensible, 0.0),
         freshwater_flux=precip,                  # kg/m2/s, out of the column
     )
 

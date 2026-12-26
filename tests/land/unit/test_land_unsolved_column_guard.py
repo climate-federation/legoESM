@@ -130,8 +130,8 @@ def _forcing():
         has_precipitation=jnp.ones(n))
 
 
-def _run(new_state, response, converged=None, forcing=None):
-    old = _state([280.0, 281.0, 282.0], [0.30, 0.31, 0.32])
+def _run(new_state, response, converged=None, forcing=None, **old_fields):
+    old = _state([280.0, 281.0, 282.0], [0.30, 0.31, 0.32])._replace(**old_fields)
     out = SurfaceFluxOutput(
         shflx=response.shflx, lhflx=response.lhflx, tau_x=response.tau_x,
         tau_y=response.tau_y, sw_net=jnp.zeros(_NCOL), lw_net=jnp.zeros(_NCOL),
@@ -191,24 +191,40 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
     assert float(held_resp.lhflx[2]) == 60.0
 
 
-def test_a_held_column_returns_the_water_and_the_energy_it_received():
+@pytest.mark.parametrize("layered", [False, True])
+def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     """Its state goes back to the start of the step, so rain and snowfall leave as
-    runoff, and the net radiation leaves as sensible heat less the heat that melted
-    the snowfall."""
+    runoff, and the radiation it absorbed (with the albedo of the step, 0.25) leaves
+    as sensible heat less the heat that melted the snowfall.  The layered pack also
+    counts the cold content of that snow."""
     rain, snow = 3e-4, 1e-4
     f = _forcing()._replace(precip_total=jnp.full(_NCOL, rain + snow),
-                            precip_snow=jnp.full(_NCOL, snow))
+                            precip_snow=jnp.full(_NCOL, snow), T_lowest=jnp.full(_NCOL, 263.15))
     new = _new_state()
     new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
-    _, (held, resp, mask, _n) = _run(new, _response(), forcing=f)
-    assert bool(mask[1])
+    _, (held, resp, mask, _n) = _run(
+        new, _response(), forcing=f,
+        **(dict(snow_T_layers=jnp.full((_NCOL, 2), 270.0)) if layered else {}))
+    assert bool(mask[1]) and float(resp.albedo[1]) == 0.25
     assert float(resp.freshwater_flux[1]) == rain + snow
     assert float(resp.surface_mass_flux[1]) == 0.0
     assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
+    melt = constants.L_f + (constants.c_pi * (constants.T_freeze - 263.15) if layered else 0.0)
     left = (_net_radiation(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
-            - constants.L_f * snow)
+            - melt * snow)
     assert abs(left) < 1e-10, left
     assert float(resp.freshwater_flux[0]) == 0.0        # a healthy column's own runoff
+
+
+@pytest.mark.parametrize("name", ["sw_down", "precip_total", "precip_snow", "T_lowest"])
+def test_a_non_finite_forcing_does_not_leave_a_held_column(name):
+    f = _forcing()
+    f = f._replace(**{name: getattr(f, name).at[1].set(jnp.nan)})
+    new = _new_state()
+    new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
+    _, (held, resp, _mask, _n) = _run(new, _response(), forcing=f)
+    for x in (*held, resp.shflx, resp.lhflx, resp.freshwater_flux, resp.lw_up):
+        assert x is None or bool(jnp.all(jnp.isfinite(x))), name
 
 
 def test_a_non_converged_column_is_held_even_though_it_is_finite():
