@@ -328,6 +328,33 @@ def test_headline():
     assert np.isnan(some.loc["all", "overall"]) and some.loc["all", "new_place"] == pytest.approx(0.0, abs=1e-12)
 
 
+def skills(values, group="new_time", variable=RN):
+    return pd.DataFrame([{"site": s, "group": group, "variable": variable, "skill": x} for s, x in values.items()])
+
+
+def test_bootstrap_draws_whole_clusters():
+    splits = {"clusters": [["A", "B"]], "test_space": ["H1", "H2"]}
+    known, held = skills({"A": 0.0, "B": 10.0, "C": 4.0}), skills({"H1": 1.0, "H2": 2.0}, "both")
+    (b,) = st.bootstrap([pd.concat([known, held])], splits)
+    # two units, {A, B} and C: both draws the cluster (1/4) gives the median of 0, 0, 10, 10; else 4.  Single towers would also give 0, 2, 7, 10
+    share = b[RN, "new_time"].value_counts(normalize=True)
+    assert set(share.index) == {4.0, 5.0} and share[5.0] == pytest.approx(0.25, abs=0.04) and len(b) == st.N_DRAWS == 2000
+    share = b[RN, "both"].value_counts(normalize=True)  # the held-out towers are drawn apart, always two of them
+    assert set(share.index) == {1.0, 1.5, 2.0} and share[1.5] == pytest.approx(0.5, abs=0.04)
+    pd.testing.assert_frame_equal(b, st.bootstrap([pd.concat([known, held])], splits)[0])  # the same numbers every time
+    shifted = pd.concat([known, held]).assign(skill=lambda x: x.skill - 0.25)
+    b, c = st.bootstrap([pd.concat([known, held]), shifted], splits)  # the same draws for both models
+    assert np.allclose((b - c)[RN][["new_time", "both"]], 0.25)
+    process = pd.DataFrame([{"site": "A", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])
+    pd.testing.assert_frame_equal(st.bootstrap([pd.concat([known, held, process])], splits)[0], b)
+
+
+def test_interval():
+    x = pd.DataFrame({("a", "g"): np.arange(1001.0), ("b", "g"): np.r_[np.nan, np.arange(1000.0)]})
+    r = st.interval(pd.Series({("a", "g"): 400.0, ("b", "g"): 1.0, ("c", "g"): np.nan}), x)
+    assert r.loc[("a", "g")].tolist() == [400, 25, 975] and r.loc[("b", "g"), "value"] == 1 and r.loc[("b", "g"), ["low", "high"]].isna().all() and len(r) == 2
+
+
 SITE = {"AA-New": 0, "AA-Tim": 1, "AA-Two": 2, "AA-Tri": 3, "BB-Hld": 4, "CC-Sou": 5}  # AA-New: no training record
 
 
@@ -359,7 +386,7 @@ def make_store(path, tweak=None):
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     d = tmp_path_factory.mktemp("towers")
-    (d / "splits.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2015, 2016]}))
+    (d / "splits.json").write_text(json.dumps({"train": [x for x in SITE if x != "BB-Hld"], "test_space": ["BB-Hld"], "test_years": [2015, 2016], "clusters": [["AA-Tim", "AA-Two"]]}))
     pd.DataFrame({"site": list(SITE), "lat": [50.0] * 5 + [-35.0]}).to_csv(d / "sites.csv", index=False)
     kw = {"splits": d / "splits.json", "sites": d / "sites.csv"}
     ds = make_store(d / "t.zarr")
@@ -385,7 +412,7 @@ def test_groups_and_baseline_scores_from_the_command_line(world, monkeypatch, ca
     assert (d / "base_cli/climatology.zarr").is_dir()
 
 
-def test_groups_and_baseline_scores(world):
+def test_groups_and_baseline_scores(world, monkeypatch):
     d, ds, kw = world
     kw = scoring(d, kw)
     st.score(str(d / "base/climatology.zarr"), d / "s", past_targets=False, **kw)
@@ -410,6 +437,17 @@ def test_groups_and_baseline_scores(world):
     assert json.loads((d / "p/run.json").read_text())["uses_past_targets"] is True
     a, b = (pd.read_csv(d / x / "sites.csv").query("group == 'new_time' and variable == @LE").set_index("site").rmse for x in ("p", "s"))
     assert h.loc[LE, "new_time"] == pytest.approx((1 - a / b).median(), abs=1e-4) and abs(h.loc[LE, "new_time"]) > 0.01
+    u = pd.read_csv(d / "p/uncertainty.csv", index_col=["skill", "group"])
+    assert u.loc[("all", "new_time"), "value"] == h.loc["all", "new_time"] and u.loc[("all", "new_time"), ["low", "high"]].isna().all()  # one draw in 256 is AA-New alone
+    assert pd.read_csv(d / "s/uncertainty.csv", index_col=["skill", "group"]).loc[("all", "both")].tolist() == [0, 0, 0]
+    monkeypatch.setattr(st, "SPLITS", None)
+    c = st.compare(d / "p", d / "s", d / "difference.csv", splits=kw["splits"])  # persistence minus climatology, whose skill is 0
+    assert set(c.index.get_level_values("group")) == {"new_time", "no_record"} and np.allclose(c.loc["all"].loc["new_time"], u.loc["all"].loc["new_time"], atol=1e-4, equal_nan=True)
+    assert len(pd.read_csv(d / "difference.csv")) == len(c)
+    (d / "s2").mkdir()
+    (d / "s2/run.json").write_text(json.dumps({**json.loads((d / "s/run.json").read_text()), "climatology_git_sha": "another"}))
+    with pytest.raises(ValueError, match="climatology_git_sha"):
+        st.compare(d / "p", d / "s2", d / "x.csv", splits=kw["splits"])
     p = zarr.open_group(d / "base/persistence.zarr", mode="r")[LE][SITE["AA-Two"]]
     np.testing.assert_array_equal(p[1::2], p[::2])  # an hourly value stands for both half-hours
     np.testing.assert_array_equal(p[48::2], ds[LE].values[SITE["AA-Two"], :-48:2])

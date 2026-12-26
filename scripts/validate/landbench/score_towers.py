@@ -23,6 +23,11 @@ Headline: skill = 1 - rmse / rmse_clim (0 = no better than climatology, 1 = perf
 the error of the climatology baseline computed in the same run from the same steps and days; median over sites; mean over the variables of each VARIABLE_GROUPS entry; mean over the three; mean over new_time, new_place and both.
 no_record is shown, not averaged in.  A variable that was not or could not be scored counts as skill 0, as if climatology
 had been submitted.  Without one of the site groups there is no overall number.
+Uncertainty of the headline (uncertainty.csv): 95 % interval over N_DRAWS bootstrap samples of the towers.  Whole clusters of the split
+(towers within 40 km) are drawn with replacement, held-out and other towers apart, the same draw for all variables and site
+groups.  `compare` does it for the difference of two models over the same draws; an interval without 0 means that another choice
+of towers would hardly turn the ranking.  It covers the choice of towers, not that of the years or a model's random seed.
+
 Process scores, beside the headline and never in it; each also for the climatology (<score>_clim), the value to read it against.
 Model and tower use the same measured steps; curves have N_BINS bins with equal numbers of values, equal values share a bin.
   EF_SWC        evaporative fraction LE / (LE + H) against soil water: per day the means over the common measured daytime steps,
@@ -44,7 +49,7 @@ training sites of its vegetation class; persistence = the same half-hour of the 
 Persistence uses past targets, so held-out sites are left empty: score it with --groups new_time no_record.
 
 Run (Slurm): score_towers.py baselines --out DIR | score_towers.py score MODEL.zarr --out DIR
---uses-past-targets yes|no [--groups ...] [--climatology STORE.zarr]
+--uses-past-targets yes|no [--groups ...] [--climatology STORE.zarr] | score_towers.py compare SCORES_A SCORES_B --out FILE.csv
 """
 from __future__ import annotations
 
@@ -53,6 +58,7 @@ import json
 import os
 import pathlib
 import sys
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 
@@ -79,6 +85,7 @@ GROUPS = (*HEADLINE_GROUPS, "no_record")
 TITLE = "LandBench tower baseline: {}"
 CLIMATOLOGY = "/burg/glab/projects/LandBench/baselines/towers/climatology.zarr"
 VARIABLE_GROUPS = {"energy": ("NETRAD", "LE_F_MDS", "H_F_MDS", "G_F_MDS"), "carbon": CARBON, "soil": ("SWC_F_MDS_1", "TS_F_MDS_1")}
+HEADLINE_ROWS = [*UNITS, *VARIABLE_GROUPS, "all"]
 SEASONS = {"DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
 # All voted (author, codex, GLM; 2026-12-25)
 MIN_DAYS, MIN_MONTHS = 180, 10  # scored days per site and variable; calendar months for anything seasonal
@@ -86,6 +93,7 @@ MIN_DAY_FRACTION = 0.5          # measured part of the daytime steps for a carbo
 MIN_BIN = 10                    # values per half-hour of a mean diurnal cycle; half of the half-hours must reach it
 MIN_AMPLITUDE = 0.5             # observed annual amplitude / std of the anomalies, for amp_ratio and phase_days
 MIN_CLOSURE_DAYS = 90
+N_DRAWS, INTERVAL = 2000, (0.025, 0.975)
 N_BINS = 5
 MIN_RNET = 100.0                # W m-2, daytime mean of an EF day
 MIN_SUN = 300.0                 # W m-2
@@ -353,15 +361,64 @@ def summary(rows: pd.DataFrame) -> pd.DataFrame:
     return x.groupby(["group", "variable", "score"]).value.describe()[["count", "25%", "50%", "75%"]].reset_index()
 
 
+def roll_up(skill) -> np.ndarray:
+    """(..., UNITS, GROUPS) median skills, NaN = not scored -> (..., HEADLINE_ROWS, GROUPS and "overall"): the means of the headline."""
+    filled, names = np.where(np.isnan(skill), 0.0, skill), list(UNITS)
+    means = [filled[..., [names.index(v) for v in x], :].mean(-2) for x in VARIABLE_GROUPS.values()]
+    means = np.stack([*means, np.mean(means, 0)], -2)
+    means = np.where(np.isnan(skill).all(-2, keepdims=True), np.nan, means)  # a site group without any score
+    out = np.concatenate([skill, means], -2)
+    return np.concatenate([out, out[..., [GROUPS.index(g) for g in HEADLINE_GROUPS]].mean(-1, keepdims=True)], -1)
+
+
+def wide(rows) -> pd.DataFrame:
+    """Skill of every tower (rows) for every variable of UNITS and site group (columns)."""
+    columns = pd.MultiIndex.from_product([UNITS, GROUPS], names=["variable", "group"])
+    return rows[rows.variable.isin(list(UNITS))].set_index(["site", "variable", "group"]).skill.unstack(["variable", "group"]).reindex(columns=columns)
+
+
+def median(x) -> np.ndarray:
+    """(UNITS, GROUPS) medians over the towers."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # columns without any tower
+        return np.nanmedian(x, 0).reshape(len(UNITS), len(GROUPS))
+
+
 def headline(rows) -> pd.DataFrame:
     """Skill per site group (columns, and "overall") for every variable, every variable group and "all" of them."""
-    skill = rows[rows.variable.isin(list(UNITS))].groupby(["variable", "group"]).skill.median().unstack().reindex(UNITS)
-    skill = skill.reindex(columns=[g for g in GROUPS if g in skill])
-    means = pd.DataFrame({k: skill.loc[list(v)].fillna(0).mean() for k, v in VARIABLE_GROUPS.items()}).T
-    means.loc["all"] = means.mean()
-    out = pd.concat([skill, means])
-    out["overall"] = out.reindex(columns=list(HEADLINE_GROUPS)).mean(axis=1, skipna=False)
-    return out.rename_axis("skill")
+    out = pd.DataFrame(roll_up(median(wide(rows).values)), index=pd.Index(HEADLINE_ROWS, name="skill"), columns=[*GROUPS, "overall"])
+    return out.drop(columns=[g for g in GROUPS if out[g].isna().all()])
+
+
+def bootstrap(tables, splits: dict) -> list[pd.DataFrame]:
+    """Headlines of N_DRAWS samples of the towers, (draw, (skill, group)) for each of the tables of site scores; the same draws for all."""
+    cluster = {x: str(i) for i, c in enumerate(splits["clusters"]) for x in c}
+    tables = [wide(t) for t in tables]
+    towers = tables[0].index.union(tables[-1].index)
+    members = {c: np.flatnonzero(towers.map(lambda x: cluster.get(x, x)) == c) for c in sorted({cluster.get(x, x) for x in towers})}
+    held, rng = {cluster.get(x, x) for x in splits["test_space"]}, np.random.default_rng(0)
+    strata = [[c for c in members if (c in held) == h] for h in (True, False)]
+    drawn = [np.concatenate([members[c] for s in strata if s for c in rng.choice(s, len(s))]) for _ in range(N_DRAWS)]
+    names = pd.MultiIndex.from_product([HEADLINE_ROWS, [*GROUPS, "overall"]], names=["skill", "group"])
+    return [pd.DataFrame(roll_up(np.stack([median(x[d]) for d in drawn])).reshape(N_DRAWS, -1), columns=names) for x in (t.reindex(towers).values for t in tables)]
+
+
+def interval(value: pd.Series, samples: pd.DataFrame) -> pd.DataFrame:
+    """value with its INTERVAL over the samples; none where a sample lacks it (a site group too small to be drawn every time)."""
+    low, high = (samples.quantile(q).where(samples.notna().all()) for q in INTERVAL)
+    return pd.DataFrame({"value": value, "low": low, "high": high}).rename_axis(["skill", "group"]).dropna(subset="value")
+
+
+def compare(a, b, out, splits=SPLITS) -> pd.DataFrame:
+    """Difference of the headlines of two folders of scores, a minus b, for the site groups of both, with its interval over the same draws."""
+    runs = [json.loads((pathlib.Path(x) / "run.json").read_text()) for x in (a, b)]
+    if differ := [k for k in ("towers", "climatology", "climatology_git_sha") if runs[0][k] != runs[1][k]]:
+        raise ValueError(f"{a} and {b} were not scored alike: {differ} differ")
+    tables = [pd.read_csv(pathlib.Path(x) / "sites.csv") for x in (a, b)]
+    x, y = bootstrap(tables, json.loads(pathlib.Path(splits).read_text()))
+    r = interval((headline(tables[0]) - headline(tables[1])).stack(future_stack=True), x - y)
+    r.to_csv(out, float_format="%.4f")
+    return r
 
 
 def load_split(splits, sites) -> tuple[dict, pd.DataFrame]:
@@ -402,6 +459,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
         raise ValueError(f"nothing scored: {model} has {list(ds.data_vars)}; known are {list(UNITS)}, carbon fluxes only half-hourly")
     scored = [v for v in UNITS if v in set(rows.variable)]
     r, h, out = summary(rows), headline(rows), pathlib.Path(out)
+    u = interval(h.stack(future_stack=True), bootstrap([rows], s)[0])
     run = json.dumps({
         "model": str(model), "towers": str(towers), "splits": str(splits), "sites": str(sites), "climatology": str(climatology),
         "climatology_git_sha": base["git_sha"], "groups": list(groups), "git_sha": bt._git_sha(), "uses_past_targets": past_targets,
@@ -410,6 +468,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
     rows.to_csv(out / "sites.csv", index=False, float_format="%.12g")
     r.to_csv(out / "summary.csv", index=False, float_format="%.6g")
     h.to_csv(out / "headline.csv", float_format="%.4f")
+    u.to_csv(out / "uncertainty.csv", float_format="%.4f")
     (out / "run.json").write_text(run)
     return r
 
@@ -522,9 +581,15 @@ def main(argv=None):
     q.add_argument("--groups", nargs="+", choices=GROUPS, default=GROUPS)
     q.add_argument("--uses-past-targets", choices=["yes", "no"], required=True, help="does the model read measured targets of earlier days?")
     q.add_argument("--climatology", default=CLIMATOLOGY, help="store of the climatology baseline")
+    q = sub.add_parser("compare")
+    q.add_argument("a")
+    q.add_argument("b")
+    q.add_argument("--out", required=True)
     a = p.parse_args(argv)
     if a.cmd == "baselines":
         baselines(a.out)
+    elif a.cmd == "compare":
+        print(compare(a.a, a.b, a.out).round(3).to_string())
     else:
         r = score(a.model, a.out, groups=a.groups, climatology=a.climatology, past_targets=a.uses_past_targets == "yes")
         r["value"] = [f"{m:.3g} [{lo:.3g}, {hi:.3g}] n={int(n)}" for n, lo, m, hi in r[["count", "25%", "50%", "75%"]].values]

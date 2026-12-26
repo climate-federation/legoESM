@@ -140,6 +140,16 @@ For the years after the main test: a second grid store with `swe`, `soil_moistur
 The climatology is the same, fitted on 2000-2014. A station needs 365 measured days in total, spread over at least two of the three years.
 It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per target, in the columns `new_time` and `both`. A variable left out has no row, and nothing of it counts in the headline.
 
+### Is the difference between two models real?
+
+`uncertainty.csv` of the tower scorer gives every headline number with a 95 % interval: how far it would move with another choice of towers. To rank two models compare them directly; towers that are hard for both then cancel:
+
+```bash
+python scripts/validate/landbench/score_towers.py compare SCORES_A SCORES_B --out DIFFERENCE.csv
+```
+
+An interval that contains 0 means that the towers cannot tell the two models apart. The interval does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
+
 ### Process scores
 
 `summary.csv` holds further scores that never count in the headline. Read each against the same score of the climatology (`..._clim`).

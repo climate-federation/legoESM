@@ -83,6 +83,10 @@ def test_commands(monkeypatch):
         with pytest.raises(Reached) as e:
             mod.main(re.search(rf"^python scripts/validate/landbench/{name}.py (.*)$", TEXT, re.M).group(1).split())
         assert e.value.args == files
+    monkeypatch.setattr(st, "compare", reached)
+    with pytest.raises(Reached) as e:
+        st.main(re.search(r"^python scripts/validate/landbench/score_towers.py (compare .*)$", TEXT, re.M).group(1).split())
+    assert e.value.args == ("SCORES_A", "SCORES_B", "DIFFERENCE.csv") and "uncertainty.csv" in TEXT and st.INTERVAL == (0.025, 0.975)
     with pytest.raises(Reached) as e:
         sg.main("score m --climatology c --out o --late".split())
     assert e.value.args == ("m", "c", "o", True)
