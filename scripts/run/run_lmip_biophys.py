@@ -372,37 +372,10 @@ def _report_eluc(args, gsd) -> None:
     print(f"  wrote {out}")
 
 
-def run(args) -> int:
-    out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
-    grid = make_grid(args.grid_type, args.resolution)
-    lat_rad, lon_rad = grid_latlon_rad(grid)
-    ncol = lat_rad.shape[0]
-
-    # Estimate the PEAK forcing pytree memory (ONE year at a time — chunked
-    # scan runs per-year).  Fail fast with a concrete size + suggested fix if
-    # a single year's forcing wouldn't fit in a soft budget (24 GiB —
-    # comfortable on a 40 GB A100).  1 year of hourly at 2° ≈ 16 GiB float64.
-    _ATM_TO_SURFACE_N_FIELDS = 14                # T, q, p, wind, sw, lw, precip, snow, cos_z, ρ, CO2, ...
-    _BYTES_PER_ELEM = 8                           # float64
-    _STEPS_PER_YEAR_MAX = int(365.0 * 86400.0 / max(float(args.dt), 1.0))
-    peak_year_steps = min(int(args.n_steps), _STEPS_PER_YEAR_MAX)
-    est_bytes = peak_year_steps * ncol * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
-    est_gib = est_bytes / (1024 ** 3)
-    _FORCING_BUDGET_GIB = 24.0
-    if est_gib > _FORCING_BUDGET_GIB:
-        print(f"ERROR: per-year forcing pytree ({est_gib:.1f} GiB) exceeds the "
-              f"soft budget ({_FORCING_BUDGET_GIB} GiB).", file=sys.stderr)
-        print(f"  peak_year_steps={peak_year_steps} x ncol={ncol} x "
-              f"~{_ATM_TO_SURFACE_N_FIELDS} fields x {_BYTES_PER_ELEM} B\n",
-              file=sys.stderr)
-        print("Options:", file=sys.stderr)
-        print("  - Coarser grid (e.g. biophysics/smoke_4deg template)",
-              file=sys.stderr)
-        print("  - Larger dt (fewer steps per year)", file=sys.stderr)
-        print("  - CPU with more host RAM: qsub -l select=…:mem=128GB",
-              file=sys.stderr)
-        return 2
-
+def build_physics(args):
+    """Land model of a validated configuration: ``(land config, step function,
+    is_multilayer, glacier albedo pair or None, per-PFT root tables or None)``.
+    Shared by every driver that steps this model, so they cannot drift apart."""
     # --- land config: SAME as run_lmip_smoke (carbon stays at its default
     #     "none"); --surface-scheme picks two-leaf canopy or SimpleSEB. ---
     # Explicit dispatch — raise on an unknown selector rather than silently
@@ -527,6 +500,180 @@ def run(args) -> int:
             f"unknown land_mode {args.land_mode!r} (expected 'multilayer' or 'slab')")
     base_cfg = resolve_land_config(args.land_mode, base_cfg)
     is_multilayer = (args.land_mode == "multilayer")
+    return base_cfg, step_fn, is_multilayer, _glacier_alb, _pft_root
+
+
+def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
+                 land_params, lai_diag, doy, carbon, *, carbon_prognostic=False,
+                 cstate=None, cphi=None):
+    """One model step with its diagnostics and the per-column NaN-revert guard:
+    ``(state, carbon, reverted, values, surf_out)``.  JAX-pure; columns are
+    independent.  ``surf_out`` is the land step's own SurfaceFluxOutput (None for
+    the slab): what the step itself absorbed, solved and held."""
+    ncol = forcing_t.sw_down.shape[0]
+    zeros = jnp.zeros(ncol)                  # placeholder for multilayer-only values
+    # Multilayer uses the diagnostics variant (4-tuple) so surface_out.gpp is
+    # reachable; slab keeps the 3-tuple.  ``is_multilayer`` is static.
+    if is_multilayer:
+        # Prognostic: the pools come from the CARRY and the evolved pools are
+        # kept.  Prescribed (default): the closure constant goes in and the
+        # returned pools are discarded, exactly as before.
+        new_state, resp, carbon_new, surf_out = step_fn(
+            state, forcing_t, cfg, U_MIN, dt,
+            lat=lat, land_params=land_params, doy=doy,
+            carbon_state=(carbon if carbon_prognostic else cstate),
+            soil_frozen_fraction=cphi)
+    else:
+        new_state, resp, carbon_new = step_fn(
+            state, forcing_t, cfg, U_MIN, dt,
+            lat=lat, land_params=land_params, doy=doy)
+        surf_out = None
+    # GPP [gC/m2/day]: the canopy's gross primary production (surface_out.gpp,
+    # gC/m2/s).  None for schemes that don't produce it (simple_seb biophysics)
+    # -> reported as 0.  ET [mm/day]: latent-heat-equivalent evapotranspiration
+    # lhflx / L_v (positive = surface -> atmosphere; over snow this is the
+    # sublimation-equivalent water flux).
+    if surf_out is not None and surf_out.gpp is not None:
+        gpp_day = surf_out.gpp * _SEC_PER_DAY
+    else:
+        gpp_day = zeros
+    et_mmday = resp.surface_mass_flux * _SEC_PER_DAY   # the land's own water flux
+    # Transpiration + soil-evaporation split [mm/day]: the canopy's per-component
+    # latent (LE_canopy = sunlit+shaded leaf transpiration, LE_soil = ground
+    # evaporation), converted to a water flux.  None for simple_seb (single skin,
+    # no canopy/soil partition) -> 0.  transp + soil_evap ~ ET (modulo snow
+    # sublimation).  Net radiation [W/m2], positive INTO the surface = absorbed
+    # SW + net LW = sw_down*(1-albedo) + lw_down - lw_up (scheme-agnostic; the
+    # reported albedo/lw_up already reflect the canopy RT).
+    if surf_out is not None and surf_out.LE_canopy is not None:
+        # Inverse of the L_v(T) the canopy charged: two_leaf_canopy's lam is
+        # L_v(T_soil_top), the PRE-step top-soil temperature (resp.T_sfc is
+        # the canopy-air temperature, a different number).
+        from legoesm.thermo import latent_heat_vaporization as _lv_T
+        _L_charge = _lv_T(state.T_soil[:, 0])
+        transp = surf_out.LE_canopy / _L_charge * _SEC_PER_DAY
+        soil_evap = surf_out.LE_soil / _L_charge * _SEC_PER_DAY
+    else:
+        transp = zeros
+        soil_evap = zeros
+    rnet = (forcing_t.sw_down * (1.0 - resp.albedo)
+            + forcing_t.lw_down - resp.lw_up)
+    # Available variables per step -> selected by each tape's spec.
+    values = {
+        "T_sfc": resp.T_sfc, "albedo": resp.albedo,
+        "shflx": resp.shflx, "lhflx": resp.lhflx,
+        "runoff": resp.freshwater_flux,
+        "precip": forcing_t.precip_total,
+        "LAI": lai_diag,
+        "GPP": gpp_day,
+        "ET": et_mmday,
+        "transp": transp,
+        "soil_evap": soil_evap,
+        "Rnet": rnet,
+    }
+    if is_multilayer:
+        values["T_soil_top"] = new_state.T_soil[:, 0]
+        values["theta_soil_top"] = new_state.theta_soil[:, 0]
+        values["snow_depth"] = new_state.snow_depth
+    else:
+        values["T_soil_top"] = zeros
+        values["theta_soil_top"] = zeros
+        values["snow_depth"] = zeros
+    # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
+    # Columns are independent, so if a column's state update goes non-finite,
+    # revert THAT column to its previous state (jnp.where): a diverging boreal
+    # cell can no longer poison its own future steps (it holds a finite state
+    # and may recover from a transient), and it never corrupts the run-level
+    # PASS/FAIL.  The reverted step's diagnostics are untrustworthy, so mask
+    # them to NaN; ``reverted`` (0/1) is tape-able as a per-cell failure-rate
+    # map and ``revert_count`` accumulates a per-cell total for the summary.
+    # TWO masks, because the dependency is one-way.  Carbon consumes the
+    # physics (C_fol -> LAI -> conductance), the physics does not consume a
+    # pool within the step, so a diverging litter pool must NOT freeze that
+    # column's soil temperature and moisture as well.  Carbon reverts when
+    # EITHER it or the physics it ate went bad; physics reverts only on its
+    # own.  Within carbon the revert stays all-or-nothing per column —
+    # reverting one pool and not another would break mass closure.
+    reverted = _nonfinite_per_col(new_state, ncol)     # (ncol,) bool
+    reverted_carbon = (reverted | _nonfinite_per_col(carbon_new, ncol)
+                       if carbon_prognostic else reverted)
+    def _revert_with(mask):
+        def _f(n, o):
+            if getattr(n, "ndim", 0) < 1 or n.shape[0] != ncol:
+                return n
+            m = mask.reshape((ncol,) + (1,) * (n.ndim - 1))
+            return jnp.where(m, o, n)
+        return _f
+    _revert = _revert_with(reverted)
+    new_state = jax.tree_util.tree_map(_revert, new_state, state)
+    carbon_next = (jax.tree_util.tree_map(
+                       _revert_with(reverted_carbon), carbon_new, carbon)
+                   if carbon_prognostic else carbon)
+    values = {k: jnp.where(reverted, jnp.nan, v) for k, v in values.items()}
+    values["reverted"] = reverted.astype(jnp.float64)
+    # Carbon diagnostics come from the POST-revert carry, and are deliberately
+    # NOT NaN-masked like the fluxes above.  Two reasons.  (1) After a revert
+    # the trajectory this run actually reports has dC = 0 for that column, so
+    # NBP = 0 is the CONSISTENT tendency -- it reconciles with the monthly
+    # change in C_total, where NaN would assert "unknown" about a state that
+    # is known.  (2) accumulate_tape_step sums with a plain `.at[].add()`, so
+    # it is NOT NaN-aware: one reverted step would turn that column's whole
+    # averaging window -- and any global mean taken from it -- into NaN.
+    # The `reverted` tape above carries the fraction of the window that was
+    # reverted, which is the honest flag; a zero without that flag would be
+    # the misleading combination, and it is available on every tape.
+    # Differencing is exact for whatever the pools hold (it cannot miss a
+    # sink the way NPP - Rh can), and this driver runs float64, so the
+    # large-stock cancellation that would swamp a float32 difference does
+    # not bite here.
+    if carbon_prognostic:
+        _c_tot = _column_carbon(carbon_next)
+        values["C_total"] = _c_tot
+        values["C_soil"] = (carbon_next.C_som_active + carbon_next.C_som_slow
+                            + carbon_next.C_som_passive)
+        values["C_veg"] = (carbon_next.C_lab + carbon_next.C_fol
+                           + carbon_next.C_root + carbon_next.C_wood)
+        values["NBP"] = (_c_tot - _column_carbon(carbon)) / dt * _SEC_PER_DAY
+    else:
+        values["C_total"] = zeros
+        values["C_soil"] = zeros
+        values["C_veg"] = zeros
+        values["NBP"] = zeros
+    return new_state, carbon_next, reverted, values, surf_out
+
+
+def run(args) -> int:
+    out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
+    grid = make_grid(args.grid_type, args.resolution)
+    lat_rad, lon_rad = grid_latlon_rad(grid)
+    ncol = lat_rad.shape[0]
+
+    # Estimate the PEAK forcing pytree memory (ONE year at a time — chunked
+    # scan runs per-year).  Fail fast with a concrete size + suggested fix if
+    # a single year's forcing wouldn't fit in a soft budget (24 GiB —
+    # comfortable on a 40 GB A100).  1 year of hourly at 2° ≈ 16 GiB float64.
+    _ATM_TO_SURFACE_N_FIELDS = 14                # T, q, p, wind, sw, lw, precip, snow, cos_z, ρ, CO2, ...
+    _BYTES_PER_ELEM = 8                           # float64
+    _STEPS_PER_YEAR_MAX = int(365.0 * 86400.0 / max(float(args.dt), 1.0))
+    peak_year_steps = min(int(args.n_steps), _STEPS_PER_YEAR_MAX)
+    est_bytes = peak_year_steps * ncol * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
+    est_gib = est_bytes / (1024 ** 3)
+    _FORCING_BUDGET_GIB = 24.0
+    if est_gib > _FORCING_BUDGET_GIB:
+        print(f"ERROR: per-year forcing pytree ({est_gib:.1f} GiB) exceeds the "
+              f"soft budget ({_FORCING_BUDGET_GIB} GiB).", file=sys.stderr)
+        print(f"  peak_year_steps={peak_year_steps} x ncol={ncol} x "
+              f"~{_ATM_TO_SURFACE_N_FIELDS} fields x {_BYTES_PER_ELEM} B\n",
+              file=sys.stderr)
+        print("Options:", file=sys.stderr)
+        print("  - Coarser grid (e.g. biophysics/smoke_4deg template)",
+              file=sys.stderr)
+        print("  - Larger dt (fewer steps per year)", file=sys.stderr)
+        print("  - CPU with more host RAM: qsub -l select=…:mem=128GB",
+              file=sys.stderr)
+        return 2
+
+    base_cfg, step_fn, is_multilayer, _glacier_alb, _pft_root = build_physics(args)
 
     config, _params_nominal, gsd = init_land_surface_data(
         args.surfdata, grid, base_cfg, args.start_doy, glacier_alb=_glacier_alb,
@@ -838,8 +985,6 @@ def run(args) -> int:
     print("tapes: " + " | ".join(
         f"{t.name}(freq={t.freq},avg={t.average},vars={len(t.vars)})" for t in tape_specs))
 
-    _ZEROS = jnp.zeros(ncol_step)                  # slab-mode placeholder for multilayer-only vars
-
     # PRESCRIBED carbon state (fixed leaf carbon -> fixed LAI = C_fol/LCMA).  The
     # Farquhar branch of compute_effective_beta needs BOTH the differland scheme
     # and a non-None carbon state; with the scheme set and the state missing the
@@ -937,134 +1082,11 @@ def run(args) -> int:
                 ),
                 land_params_t,
             )
-        # Multilayer uses the diagnostics variant (4-tuple) so surface_out.gpp is
-        # reachable; slab keeps the 3-tuple.  ``is_multilayer`` is static.
-        if is_multilayer:
-            # Prognostic: the pools come from the CARRY and the evolved pools are
-            # kept.  Prescribed (default): the closure constant goes in and the
-            # returned pools are discarded, exactly as before.
-            new_state, resp, carbon_new, surf_out = step_fn(
-                state, forcing_t, cfg_in, U_MIN, dt,
-                lat=lat_in, land_params=land_params_t, doy=doy_t,
-                carbon_state=(carbon if _carbon_prognostic else cstate_in),
-                soil_frozen_fraction=cphi_in)
-        else:
-            new_state, resp, carbon_new = step_fn(
-                state, forcing_t, cfg_in, U_MIN, dt,
-                lat=lat_in, land_params=land_params_t, doy=doy_t)
-            surf_out = None
-        # GPP [gC/m2/day]: the canopy's gross primary production (surface_out.gpp,
-        # gC/m2/s).  None for schemes that don't produce it (simple_seb biophysics)
-        # -> reported as 0.  ET [mm/day]: latent-heat-equivalent evapotranspiration
-        # lhflx / L_v (positive = surface -> atmosphere; over snow this is the
-        # sublimation-equivalent water flux).
-        if surf_out is not None and surf_out.gpp is not None:
-            gpp_day = surf_out.gpp * _SEC_PER_DAY
-        else:
-            gpp_day = _ZEROS
-        et_mmday = resp.surface_mass_flux * _SEC_PER_DAY   # the land's own water flux
-        # Transpiration + soil-evaporation split [mm/day]: the canopy's per-component
-        # latent (LE_canopy = sunlit+shaded leaf transpiration, LE_soil = ground
-        # evaporation), converted to a water flux.  None for simple_seb (single skin,
-        # no canopy/soil partition) -> 0.  transp + soil_evap ~ ET (modulo snow
-        # sublimation).  Net radiation [W/m2], positive INTO the surface = absorbed
-        # SW + net LW = sw_down*(1-albedo) + lw_down - lw_up (scheme-agnostic; the
-        # reported albedo/lw_up already reflect the canopy RT).
-        if surf_out is not None and surf_out.LE_canopy is not None:
-            # Inverse of the L_v(T) the canopy charged: two_leaf_canopy's lam is
-            # L_v(T_soil_top), the PRE-step top-soil temperature (resp.T_sfc is
-            # the canopy-air temperature, a different number).
-            from legoesm.thermo import latent_heat_vaporization as _lv_T
-            _L_charge = _lv_T(state.T_soil[:, 0])
-            transp = surf_out.LE_canopy / _L_charge * _SEC_PER_DAY
-            soil_evap = surf_out.LE_soil / _L_charge * _SEC_PER_DAY
-        else:
-            transp = _ZEROS
-            soil_evap = _ZEROS
-        rnet = (forcing_t.sw_down * (1.0 - resp.albedo)
-                + forcing_t.lw_down - resp.lw_up)
-        # Available variables per step -> selected by each tape's spec.
-        values = {
-            "T_sfc": resp.T_sfc, "albedo": resp.albedo,
-            "shflx": resp.shflx, "lhflx": resp.lhflx,
-            "runoff": resp.freshwater_flux,
-            "precip": forcing_t.precip_total,
-            "LAI": lai_diag,
-            "GPP": gpp_day,
-            "ET": et_mmday,
-            "transp": transp,
-            "soil_evap": soil_evap,
-            "Rnet": rnet,
-        }
-        if is_multilayer:
-            values["T_soil_top"] = new_state.T_soil[:, 0]
-            values["theta_soil_top"] = new_state.theta_soil[:, 0]
-            values["snow_depth"] = new_state.snow_depth
-        else:
-            values["T_soil_top"] = _ZEROS
-            values["theta_soil_top"] = _ZEROS
-            values["snow_depth"] = _ZEROS
-        # --- atomic per-column NaN-revert guard (ported from run_ec_site) ---
-        # Columns are independent, so if a column's state update goes non-finite,
-        # revert THAT column to its previous state (jnp.where): a diverging boreal
-        # cell can no longer poison its own future steps (it holds a finite state
-        # and may recover from a transient), and it never corrupts the run-level
-        # PASS/FAIL.  The reverted step's diagnostics are untrustworthy, so mask
-        # them to NaN; ``reverted`` (0/1) is tape-able as a per-cell failure-rate
-        # map and ``revert_count`` accumulates a per-cell total for the summary.
-        # TWO masks, because the dependency is one-way.  Carbon consumes the
-        # physics (C_fol -> LAI -> conductance), the physics does not consume a
-        # pool within the step, so a diverging litter pool must NOT freeze that
-        # column's soil temperature and moisture as well.  Carbon reverts when
-        # EITHER it or the physics it ate went bad; physics reverts only on its
-        # own.  Within carbon the revert stays all-or-nothing per column —
-        # reverting one pool and not another would break mass closure.
-        reverted = _nonfinite_per_col(new_state, ncol_step)     # (ncol_step,) bool
-        reverted_carbon = (reverted | _nonfinite_per_col(carbon_new, ncol_step)
-                           if _carbon_prognostic else reverted)
-        def _revert_with(mask):
-            def _f(n, o):
-                if getattr(n, "ndim", 0) < 1 or n.shape[0] != ncol_step:
-                    return n
-                m = mask.reshape((ncol_step,) + (1,) * (n.ndim - 1))
-                return jnp.where(m, o, n)
-            return _f
-        _revert = _revert_with(reverted)
-        new_state = jax.tree_util.tree_map(_revert, new_state, state)
-        carbon_next = (jax.tree_util.tree_map(
-                           _revert_with(reverted_carbon), carbon_new, carbon)
-                       if _carbon_prognostic else carbon)
+        new_state, carbon_next, reverted, values, _ = physics_step(
+            step_fn, is_multilayer, state, forcing_t, cfg_in, dt, lat_in,
+            land_params_t, lai_diag, doy_t, carbon,
+            carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in)
         revert_count = revert_count + reverted.astype(revert_count.dtype)
-        values = {k: jnp.where(reverted, jnp.nan, v) for k, v in values.items()}
-        values["reverted"] = reverted.astype(jnp.float64)
-        # Carbon diagnostics come from the POST-revert carry, and are deliberately
-        # NOT NaN-masked like the fluxes above.  Two reasons.  (1) After a revert
-        # the trajectory this run actually reports has dC = 0 for that column, so
-        # NBP = 0 is the CONSISTENT tendency -- it reconciles with the monthly
-        # change in C_total, where NaN would assert "unknown" about a state that
-        # is known.  (2) accumulate_tape_step sums with a plain `.at[].add()`, so
-        # it is NOT NaN-aware: one reverted step would turn that column's whole
-        # averaging window -- and any global mean taken from it -- into NaN.
-        # The `reverted` tape above carries the fraction of the window that was
-        # reverted, which is the honest flag; a zero without that flag would be
-        # the misleading combination, and it is available on every tape.
-        # Differencing is exact for whatever the pools hold (it cannot miss a
-        # sink the way NPP - Rh can), and this driver runs float64, so the
-        # large-stock cancellation that would swamp a float32 difference does
-        # not bite here.
-        if _carbon_prognostic:
-            _c_tot = _column_carbon(carbon_next)
-            values["C_total"] = _c_tot
-            values["C_soil"] = (carbon_next.C_som_active + carbon_next.C_som_slow
-                                + carbon_next.C_som_passive)
-            values["C_veg"] = (carbon_next.C_lab + carbon_next.C_fol
-                               + carbon_next.C_root + carbon_next.C_wood)
-            values["NBP"] = (_c_tot - _column_carbon(carbon)) / dt * _SEC_PER_DAY
-        else:
-            values["C_total"] = _ZEROS
-            values["C_soil"] = _ZEROS
-            values["C_veg"] = _ZEROS
-            values["NBP"] = _ZEROS
         new_accums = {}
         for tape in tape_specs:                    # unrolled at trace time
             new_accums[tape.name] = accumulate_tape_step(
