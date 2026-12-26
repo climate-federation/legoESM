@@ -979,6 +979,11 @@ BOUTLE14_X_KM_RANGE = (0.01, 1000.0)
 # with CLUBB's fraction as both).
 MG2_MINCLD = 1.0e-4       # micro_mg_utils.F90:123 mincld [-]
 MG2_QSMALL = 1.0e-18      # micro_mg_utils.F90 qsmall [kg/kg]
+# Gradient only: smallest condensate [kg/kg] the gradient follows (0.1 mg/kg; about
+# 1 % of the rain and snow and under 0.1 % of the cloud water and ice lie below).
+# Below it the size slope (N/q)^(1/3) steers whole-layer amounts, so the exact
+# derivative holds only for changes smaller than the trace itself.
+MG2_TRACE_GRADIENT_FLOOR = 1.0e-7
 MG2_QRIC_MAX = 0.01       # micro_mg2_0.F90:1316 in-precip rain cap [kg/kg]
 
 
@@ -1318,6 +1323,7 @@ def mg2_ice_sedimentation(q_i, N_i_kg, icldm, rho, p_half, dt, n_substeps_max, c
     q_ic = q_i / icldm
     _, lami = mg2_ice_slope(q_ic, jnp.maximum(N_i_kg, 0.0) / icldm, config.rho_cloud_ice, dcs,
                             log_width=slope_log_width, floor_rel_width=config.mg2_slope_floor_rel_width)
+    lami = mg2_absent_gradient_gate(lami, q_i)   # a trace must not steer the inflow
     vt, vn = mg2_ice_fall_speeds(lami, rho, config)
     on = mg2_presence(q_ic, presence_top)
     n0 = mg2_presence(q_i, presence_top) * jnp.maximum(N_i_kg, 0.0)
@@ -1577,8 +1583,7 @@ def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
 
 def mg2_absent_gradient_gate(x, mass):
     """``x`` unchanged in value; held constant for the gradient where the
-    hydrometeor ``mass`` [kg/kg] is below ``MG2_QSMALL`` (MG2's own "absent"
-    threshold).
+    hydrometeor ``mass`` [kg/kg] is below ``MG2_TRACE_GRADIENT_FLOOR``.
 
     KNOWN DIFFERENCE (gradient only, forward bitwise): MG2 switches its
     processes off below qsmall but keeps computing with the sub-threshold
@@ -1586,14 +1591,22 @@ def mg2_absent_gradient_gate(x, mass):
     slopes), where the derivative of an O(1) ratio of two 1e-220 .. 1e-290
     amounts is ~1/amount.  Those derivatives compounded to a physics-call
     adjoint of 1e75 against a finite difference of 1e3
-    (.physics-validator/mg2_absent_gradient_gate/README.md).  Gated, the
-    gradient carries no sensitivity to an amount the scheme treats as
-    absent; it is discontinuous at ``MG2_QSMALL`` and does not cover tiny
-    intermediates created inside one call.  Holding an input constant also
+    (.physics-validator/mg2_absent_gradient_gate/README.md).  Between qsmall
+    and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
+    growth of the layer and the fall speed of everything that arrives from
+    above, with one-call gains up to 1e13 where the real response saturates at
+    the trace amount.  Gated, the gradient carries no sensitivity to such amounts;
+    it is discontinuous at the floor and does not cover tiny intermediates
+    created inside one call.  A held sedimentation slope drops everything that
+    enters it, also where the layer held more than the floor on entry: density,
+    process coefficients and the slope bounds (``lamr_max``) keep no gradient
+    through the fall speed of a trace layer, only through the layers above the
+    floor.  This holds in every lane that runs the scheme (spectral, MPAS,
+    cubed sphere, single column).  Holding an input constant also
     moves, rather than removes, sensitivity: where the scheme deletes a
     sub-threshold amount, d(q_new)/d(q_old) reads 1 instead of 0.  ``jnp.where`` (a select) keeps a
     non-finite cotangent in a gated cell from leaking as NaN."""
-    return jnp.where(mass < MG2_QSMALL, jax.lax.stop_gradient(x), x)
+    return jnp.where(mass < MG2_TRACE_GRADIENT_FLOOR, jax.lax.stop_gradient(x), x)
 
 
 def mg2_droplet_effective_radius(q_c_ic, N_c_ic, rho, **widths):

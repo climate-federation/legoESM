@@ -302,6 +302,9 @@ def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
     # cldfrc2m_do_subgrid_growth: aist's call also returns qsatfac's ramp
     # term (clubb_intr.F90:2556-2558); MG2 completes it into qsfm (:880).
     _sub_growth = bool(getattr(cloud_config, "cam6_do_subgrid_growth", False))
+    # Gradient only: a trace has aist = q_i / 1e-7, and Morrison holds that q_i;
+    # held here too, or the slope 1e7 stays without the q_i / aist that cancels it.
+    q_i_col = mg2_absent_gradient_gate(q_i_col, q_i_col)
     _aist = cam6_ice_stratus_fraction(
         q_v_col, T_col, p_full_col, q_i_col, lat_col, cloud_config,
         p_half_col[:, :-1],
@@ -930,7 +933,7 @@ def _make_hydrostatic_microphysics(
         _nv = {k: number_per_mass_to_per_volume(_n[k], rho) for k in ("N_c", "N_r")}
         if scheme_name == "morrison":
             # Gradient-only gate (forward bitwise): no sensitivity to a
-            # hydrometeor below MG2's absent threshold, nor to its number
+            # hydrometeor below the trace floor, nor to its number
             # (see mg2_absent_gradient_gate).  Numbers are keyed on their own
             # mass (N_c->q_c, N_r->q_r, N_i->q_i, N_s->q_s); the per-volume
             # ones are gated AFTER the density conversion so the absent
@@ -1058,7 +1061,7 @@ def _make_hydrostatic_microphysics(
                 # post-CLUBB state, before the microphysics (as npccn above).
                 _kw["naai"] = cam6_cirrus_naai(
                     T_col, q_v_col, p_full_col, p_half_col, hydrometeors.q_c,
-                    hydrometeors.q_i, _get_tracer("N_i"), _kw["cloud_fraction"],
+                    hydrometeors.q_i, _n["N_i"], _kw["cloud_fraction"],
                     phys_state, forcing, cirrus_aerosol,
                     jnp.asarray(grid.latCell).reshape(ncol),
                     scheme_config.cirrus_T_width_K, scheme_config.cirrus_rel_width)

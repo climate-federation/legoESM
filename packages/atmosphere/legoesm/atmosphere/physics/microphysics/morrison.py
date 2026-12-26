@@ -95,6 +95,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     KK2000_CAM6_QC_MAX,
     MG2_QRIC_MAX,
     MG2_QSMALL,
+    mg2_absent_gradient_gate,
     mg2_presence,
     mg2_frozen_rain_ice_fraction,
     mg2_size_bounded_nc,
@@ -476,6 +477,10 @@ def morrison_microphysics(
     # Resolve the SAM/MG flavor into concrete parameters (static Python branch
     # on the config string — no traced control flow).
     config = resolve_morrison_flavor(config)
+    # Gradient only, forward bitwise: here, so that every grid's wrapper has it.
+    hydrometeors = hydrometeors._replace(**{
+        k: mg2_absent_gradient_gate(v, getattr(hydrometeors, "q_" + k[2:]))
+        for k, v in hydrometeors._asdict().items() if v is not None})
     ncol, nlev = T.shape
     _prog_nc = bool(getattr(config, "prognostic_droplet_number", False))
     # RULE 5 widths of MG2's early droplet size reset (micro_mg2_0.F90:1296),
@@ -2303,9 +2308,11 @@ def morrison_microphysics(
             _in_p = q_r_sed / precip_frac > MG2_QSMALL
             _den = jnp.where(_in_p, rho * q_r_sed, 1.0)
             _lamr_s = jnp.clip(
-                safe_pow(jnp.pi * constants.rho_water * _N_r_post / _den,
+                safe_pow(stable_div(jnp.pi * constants.rho_water * _N_r_post, _den),
                          1.0 / 3.0),
                 config.lamr_min, config.lamr_max)
+            # a trace must not steer the gradient of the inflow from above
+            _lamr_s = mg2_absent_gradient_gate(_lamr_s, q_r_sed)
             V_t_r = jnp.where(_in_p, jnp.minimum(
                 config.fall_a_r * cons4 * safe_pow(_lamr_s, -config.fall_b_r)
                 * _rhof_r, _VT_CAP_RAIN * _rhof_r), 0.0)
@@ -2335,6 +2342,7 @@ def morrison_microphysics(
         _ns_post = jnp.maximum(N_s + dN_s_src * dt, 0.0)
         _, _lams_sed = mg2_snow_slope(q_s_sed / precip_frac,
                                       _ns_post / precip_frac, config)
+        _lams_sed = mg2_absent_gradient_gate(_lams_sed, q_s_sed)
         V_t_s, V_n_s = mg2_snow_fall_speeds(_lams_sed, rho, config)
         N_s_sed = jnp.where(q_s_sed < MG2_QSMALL, 0.0, _ns_post)
         snow_sed_reserve = None
