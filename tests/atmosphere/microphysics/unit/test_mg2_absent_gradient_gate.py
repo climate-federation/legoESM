@@ -1,6 +1,7 @@
-"""Gradient-only gate at the Morrison entry of the hydrostatic microphysics
-wrapper: hydrometeor masses below MG2_QSMALL, and their numbers, are held
-constant for the gradient; the forward is bitwise unchanged.
+"""Gradient-only gate of trace hydrometeors through the hydrostatic microphysics
+wrapper: masses below MG2_TRACE_GRADIENT_FLOOR, and their numbers, are held constant
+for the gradient; the forward is bitwise unchanged.  The gate at the scheme's own
+entry, for every grid, is tested in test_mg2_trace_size_gradient.py.
 
 Measured motivation (.physics-validator/mg2_absent_gradient_gate/README.md):
 sub-threshold amounts of 1e-220 .. 1e-290 drove per-operation derivative
@@ -16,8 +17,10 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 import legoesm.atmosphere.physics.microphysics.integration as integ  # noqa: E402
+import legoesm.atmosphere.physics.microphysics.morrison as morrison  # noqa: E402
 from legoesm.atmosphere.physics.microphysics._warm_rain import (  # noqa: E402
     MG2_QSMALL,
+    MG2_TRACE_GRADIENT_FLOOR,
     mg2_absent_gradient_gate,
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
@@ -30,7 +33,7 @@ SPECIES = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
 
 
 def test_helper_value_identity_gradient_gated_and_no_nan_leak():
-    m = jnp.asarray([1e-290, 1e-19, 1e-18, 1e-6])
+    m = jnp.asarray([1e-290, 1e-19, MG2_TRACE_GRADIENT_FLOOR, 1e-6])
     x = jnp.asarray([3.0, 2.0, 1.0, 5.0])
     assert bool(jnp.all(mg2_absent_gradient_gate(x, m) == x))
     g = jax.grad(lambda y: jnp.sum(mg2_absent_gradient_gate(y, m) * 7.0))(x)
@@ -62,7 +65,7 @@ def setup():
     present = {k: jnp.asarray(rng.uniform(size=shp) > 0.5) for k in MASS}
     tr = {"q_v": jnp.asarray(10.0 ** rng.uniform(-5, -2, shp))}
     for k in MASS:
-        tr[k] = jnp.where(present[k], 10.0 ** rng.uniform(-8, -4, shp),
+        tr[k] = jnp.where(present[k], 10.0 ** rng.uniform(np.log10(MG2_TRACE_GRADIENT_FLOOR), -4, shp),
                           10.0 ** rng.uniform(-290, -20, shp))
     for k in NUMBER_MASS:
         tr[k] = jnp.asarray(10.0 ** rng.uniform(3, 7, shp))   # numbers always "large"
@@ -71,7 +74,8 @@ def setup():
 
 def _physics(monkeypatch=None, bypass=False):
     if bypass:
-        monkeypatch.setattr(integ, "mg2_absent_gradient_gate", lambda x, m: x)
+        for mod in (integ, morrison):
+            monkeypatch.setattr(mod, "mg2_absent_gradient_gate", lambda x, m: x)
     cfg = MicrophysicsConfig(scheme="morrison",
                              morrison=MorrisonConfig(warm_rain_scheme="kk2000"))
     return integ.make_microphysics_physics(cfg, "hydrostatic", dt=300.0)

@@ -25,6 +25,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: E402
 from legoesm.atmosphere.physics.microphysics import morrison as M  # noqa: E402
 from legoesm.atmosphere.physics.microphysics._warm_rain import (  # noqa: E402
     mg2_limited_sink,
@@ -158,11 +159,17 @@ def _dni_dt(args, kwargs, level, q_i=None, cf=None):
     return M.morrison_microphysics(*args, **kw).dN_i_dt[0, level:level + 2]
 
 
-def test_scheme_ice_number_tendency_derivative_matches_the_finite_difference(column):
+def test_scheme_ice_number_tendency_derivative_matches_the_finite_difference(column, monkeypatch):
     """d(dN_i/dt at the level and the one below)/d(q_i, cloud fraction at the
     level) on the saved column: AD equals the stored central differences
     (converged over six decades of step); the gated factor gave 1e5 times
-    more (stored, -3.106e9 against -3.106e4)."""
+    more (stored, -3.106e9 against -3.106e4).
+
+    The sink leaves 1e-11 kg/kg of ice in this layer, so the scheme holds its
+    fall speed for the gradient (MG2_TRACE_GRADIENT_FLOOR).  That hold is off
+    here to see the product rule; what it drops is 2 crystals/kg per step for
+    10 % more ice, next to 2e3 1/kg in the layer above."""
+    monkeypatch.setattr(W, "MG2_TRACE_GRADIENT_FLOOR", 0.0)
     fix, args, kwargs = column
     k = fix["level"]
     assert float(args[2].N_i[0, k]) == 0.0 and float(args[2].q_i[0, k]) > 1.0e-7

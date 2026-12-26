@@ -1,0 +1,152 @@
+"""A trace of condensate must not steer the gradient of a whole layer.
+
+The size slope ``(N/q)^(1/3)`` of a trace sets the fall speed of everything that
+arrives from above, so ``d(out)/dq`` is right only for changes smaller than the
+trace.  Gradient only: condensate below ``MG2_TRACE_GRADIENT_FLOOR`` is held at
+the scheme's entry, which every grid's wrapper goes through, and so is the slope
+in the MG2 fall speeds where the layer holds less than that after its own
+sources and sinks.
+"""
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+jax.config.update("jax_enable_x64", True)
+
+from legoesm import constants  # noqa: E402
+from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: E402
+from legoesm.atmosphere.physics.microphysics import morrison as M  # noqa: E402
+from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig  # noqa: E402
+from legoesm.atmosphere.physics.microphysics.output import HydrometeorState  # noqa: E402
+
+DT, LEV, NLEV = 200.0, 6, 10
+CFG = MorrisonConfig(warm_rain_scheme="kk2000", warm_rain_incloud=True,
+                     sed_cfl_substeps=True, sed_cfl_substeps_max=64)
+# slope [1/m] of particles that fall about one 200 m layer per step, bulk density
+# [kg/m^3], temperature [K], vapour near saturation [kg/kg]
+SPECIES = {"r": (2.0e4, constants.rho_water, 285.0, 1.2e-2),
+           "s": (5.0e3, CFG.rho_snow, 260.0, 1.5e-3)}
+
+
+def _number(k, trace):
+    lam, density, _, _ = SPECIES[k]
+    return lam ** 3 * trace / (np.pi * density)
+
+
+def _step(hyd, T, q_v):
+    one = jnp.ones((1, NLEV))
+    p_half = 8.0e4 + constants.g * 200.0 * jnp.arange(NLEV + 1.0)[None, :]
+    return M.morrison_microphysics(T * one, q_v * one, hyd, 8.0e4 * one, p_half, one,
+                                   200.0 * one, DT, CFG, cloud_fraction=0.0 * one)
+
+
+def _after(k, trace, number):
+    """Rain or snow [kg/kg] after one step; ``trace`` sits below a shaft."""
+    z = jnp.zeros((1, NLEV))
+    q = z.at[0, 3:6].set(3.0e-5).at[0, LEV].set(trace)
+    n = (z + _number(k, 3.0e-5)).at[0, LEV].set(number)
+    hyd = HydrometeorState(*[z] * 9)._replace(**{f"q_{k}": q, f"N_{k}": n})
+    return (q + DT * getattr(_step(hyd, *SPECIES[k][2:]), f"dq_{k}_dt"))[0]
+
+
+def _steepest(k, trace, number):
+    return float(jnp.max(jnp.abs(jax.jacfwd(lambda t: _after(k, t, number))(trace))))
+
+
+def _unfix(monkeypatch):
+    monkeypatch.setattr(jax.lax, "stop_gradient", lambda x: x)
+
+
+@pytest.mark.parametrize("k", sorted(SPECIES))
+@pytest.mark.parametrize("trace", (1.0e-10, 2.0e-8))
+def test_a_trace_does_not_steer_the_shaft(k, trace, monkeypatch):
+    number = _number(k, trace)
+    assert _steepest(k, trace, number) < 5.0
+    fixed = np.asarray(_after(k, trace, number))
+    _unfix(monkeypatch)
+    # the exact derivative is far steeper than the real response to 1e-6 kg/kg
+    exact = _steepest(k, trace, number)
+    real = float(jnp.max(jnp.abs(_after(k, trace + 1.0e-6, number) - fixed))) / 1.0e-6
+    assert exact > 30.0 and exact > 5.0 * real, (exact, real)
+    np.testing.assert_array_equal(fixed, np.asarray(_after(k, trace, number)))   # forward bitwise
+
+
+@pytest.mark.parametrize("k", sorted(SPECIES))
+def test_slope_hold_covers_a_trace_the_entry_gate_missed(k, monkeypatch):
+    """Rain or snow above the floor on entry can shrink to a trace before it
+    falls.  Stand-in: the entry gate on the mass is switched off, the hold is not."""
+    held = M.mg2_absent_gradient_gate
+    monkeypatch.setattr(M, "mg2_absent_gradient_gate",
+                        lambda x, m: x if x is m else held(x, m))
+    assert _steepest(k, 1.0e-10, _number(k, 1.0e-10)) < 5.0
+
+
+def test_scheme_entry_holds_every_trace_and_its_number(monkeypatch):
+    """Called directly, as every grid's wrapper does: no wrapper gate involved."""
+    z = jnp.zeros((1, NLEV))
+    # numbers inside the size bounds: a clamped slope has no gradient to hold
+    hyd = HydrometeorState(*[z + 1.0e-9] * 5, N_c=z + 1.0e8, N_r=z + _number("r", 1.0e-9),
+                           N_i=z + 80.0, N_s=z + _number("s", 1.0e-9))
+
+    def heat_and_water(h):
+        o = _step(h, 260.0, 1.8e-3)
+        return jnp.sum(o.dT_dt) + 1.0e3 * sum(
+            jnp.sum(jnp.arange(1.0, NLEV + 1.0) * getattr(o, f"dq_{x}_dt")) for x in "rsi")
+
+    g = jax.grad(heat_and_water)(hyd)
+    assert all(float(jnp.max(jnp.abs(v))) == 0.0 for v in g if v is not None), g
+    _unfix(monkeypatch)
+    g = jax.grad(heat_and_water)(hyd)
+    size = {k: float(jnp.max(jnp.abs(getattr(g, k))))
+            for k in ("q_r", "q_s", "q_i", "N_r", "N_s", "N_i")}
+    assert min(size.values()) > 0.0, size
+
+
+@pytest.mark.parametrize("q_i,held", ((1.0e-9, True), (1.0e-5, False)))
+def test_ice_fall_speed_follows_only_substantial_ice(q_i, held):
+    one, dp = jnp.ones((1, 3)), 2000.0
+    cfg = M.resolve_morrison_flavor(CFG)
+    fall = lambda n: W.mg2_ice_sedimentation(  # noqa: E731
+        q_i * one, n * one, one, 0.5 * one, 3.0e4 + dp * jnp.arange(4.0)[None, :], DT, 8,
+        cfg, cfg.ice_snow_d_auto, presence_top=cfg.mg2_presence_ramp_top,
+        slope_log_width=cfg.mg2_ice_slope_log_width)[0].sum()
+    assert (float(jax.grad(fall)(q_i / 1.0e-11)) == 0.0) is held
+
+
+@pytest.mark.parametrize("k", sorted(SPECIES))
+def test_a_substantial_amount_keeps_its_exact_gradient(k, monkeypatch):
+    amount = 1.0e-5
+    jac = lambda: np.asarray(  # noqa: E731
+        jax.jacfwd(lambda t: _after(k, t, _number(k, amount)))(amount))
+    kept = jac()
+    _unfix(monkeypatch)
+    np.testing.assert_allclose(kept, jac(), rtol=1.0e-12)
+
+
+def test_ice_cloud_fraction_ignores_the_trace_the_scheme_holds(monkeypatch):
+    """A trace has aist = q_i / 1e-7.  With only the scheme's q_i held, d(aist)/dq_i
+    = 1e7 stayed without the in-cloud ice q_i / aist that cancels it."""
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.microphysics.integration import (
+        _incloud_liquid_cloud_fraction)
+
+    one = jnp.ones((1, 1))
+
+    def fraction(q_i):
+        return _incloud_liquid_cloud_fraction(
+            SimpleNamespace(cloud_fraction=0.0 * one), 1.0e-4 * one, 220.0 * one, 2.5e4 * one,
+            jnp.array([[2.4e4, 2.6e4]]), q_i * one, jnp.zeros(1), CloudConfig(scheme="cam6_clubb"),
+            SimpleNamespace(trop_cloud_top_press=0.0, trop_cloud_taper_lnp_width=0.1))[0][0, 0]
+
+    trace, substantial = 1.0e-10, 3.0e-7
+    held, kept = jax.grad(fraction)(trace), jax.grad(fraction)(substantial)
+    value = fraction(trace)
+    _unfix(monkeypatch)
+    assert float(held) == 0.0 and float(jax.grad(fraction)(trace)) > 1.0e6
+    assert float(kept) == float(jax.grad(fraction)(substantial))
+    assert float(value) == float(fraction(trace)) > 0.0   # forward bitwise
