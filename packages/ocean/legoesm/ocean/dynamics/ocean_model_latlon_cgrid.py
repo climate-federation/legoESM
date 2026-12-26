@@ -3177,6 +3177,7 @@ def _coriolis_pair_operator(grid, h_u, h_v, dtype):
         raise ValueError(
             'coriolis_baroclinic_operator="energy_conserving" does not '
             "support a tripolar fold")
+    refuse_split_latitude('coriolis_baroclinic_operator="energy_conserving"')
     f_T = jnp.asarray(grid.f_T, dtype)
     A_T = jnp.asarray(grid.area_T, dtype)
     w_u = h_u * (jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype))[..., None]
@@ -3222,7 +3223,8 @@ def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
     A pass contracts the error by |f| dt / 2.  Below |f| dt = 2 the truncated solve only
     damps inertial motion (amplitude lost per step: 1e-8 at 0.52, 2e-4 at 1.05, 2e-2 at
     1.5); from 2 on it diverges, where "forward_backward" is unstable as well.  Does
-    nothing when ``dt_mom`` is traced or ``f_abs_max`` is None.
+    nothing when ``dt_mom`` is traced or ``f_abs_max`` is None: a caller that traces the
+    time step itself (``jit``, ``vmap`` or ``grad`` over ``dt``) must check it beforehand.
     """
     if f_abs_max is None or isinstance(dt_mom, jax.core.Tracer):
         return

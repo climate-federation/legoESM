@@ -210,6 +210,18 @@ def test_long_steps_warn_and_then_raise(recwarn):
         oml.check_trapezoidal_coriolis_dt(f, 14400.0)
 
 
+@pytest.mark.parametrize("entry", ["step", "segment", "serial segment"])
+def test_the_sharded_entries_refuse_a_diverging_rotation(entry):
+    """They trace the time step, so the check must run before that."""
+    from legoesm.ocean.dynamics.sharded_ocean_step import make_sharded_ocean_segment, make_sharded_ocean_step
+    model, st, *_ = _setup("trapezoidal_step", "four_point", "zonal")
+    model._ensure_vertex_mask(st)
+    mesh = None if entry == "serial segment" else jax.sharding.Mesh(np.array(jax.devices()[:1]), ("lat",))
+    run = make_sharded_ocean_step(model, mesh) if entry == "step" else make_sharded_ocean_segment(model, mesh, 2)
+    with pytest.raises(ValueError, match="diverges"):
+        run(st, 30000.0)
+
+
 def test_the_model_step_refuses_a_diverging_rotation():
     model, st, *_ = _setup("trapezoidal_step", "four_point", "zonal")
     with pytest.raises(ValueError, match="diverges"):

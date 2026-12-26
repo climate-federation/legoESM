@@ -3631,10 +3631,12 @@ class LatLonCGridOceanConfig(NamedTuple):
     #   residual of the metric terms) skew in the kinetic energy norm.
     # "trapezoidal_step" (default): the same rotation centred on the whole step,
     #   u1 = u0 + dt T + dt L((u0 + u1)/2), u0 the velocity before the explicit
-    #   tendency T.  The energy change is exactly dt times the work of T on the
-    #   centred velocity, so a forward pressure gradient balanced by Coriolis
-    #   adds no (1/2) dt^2 |T|^2 (about (f dt)^2 of the energy of geostrophic
-    #   flow per step with "trapezoidal"; docs/88 5.5 of the ENSO project).
+    #   tendency T.  With an energy neutral L and a converged solve the energy
+    #   change is exactly dt times the work of T on the centred velocity
+    #   ("four_point" below leaves its small spatial residual), so a forward
+    #   pressure gradient balanced by Coriolis adds no (1/2) dt^2 |T|^2 (about
+    #   (f dt)^2 of the energy of geostrophic flow per step with "trapezoidal";
+    #   docs/88 5.5 of the ENSO project).
     #   Steady balance L u = -T is exact in both directions.
     coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
