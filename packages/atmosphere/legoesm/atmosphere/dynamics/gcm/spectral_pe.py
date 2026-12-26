@@ -85,6 +85,8 @@ from legoesm.grids.vertical import (
     local_quadratic_dT_dp,
     pressure_from_hybrid,
     sb81_full_level_ln_p,
+    sb81_omega_over_p_dyn,
+    sb81_omega_over_p_dyn_sigma,
     vertical_advection,
     vertical_advection_hybrid,
     vertical_advection_hybrid_sb,
@@ -406,8 +408,6 @@ class SpectralPEConfig(NamedTuple):
     # hyperdiffusion which is unstable with leapfrog time integration.
     # Set implicit_hyperdiff=True to use this instead of explicit.
     implicit_hyperdiff: bool = False
-    # Pressure floor for adiabatic heating (limits 1/p at model top)
-    p_floor: float = 10.0           # Pa; adiabatic uses max(p, p_floor) to prevent omega/p overflow
     # Robert-Asselin-Williams filter for leapfrog (controls computational mode)
     robert_asselin_coeff: float = 0.05  # Filter coefficient γ (0 = off, 0.05-0.1 typical)
     # Williams 2009 α parameter.  0.53 is conditionally stable and is
@@ -593,7 +593,7 @@ def _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord):
     total = cumsum_dp[..., -1:]
     mass_flux = compute_mass_flux_from_cumsum(cumsum_dp, total, sigma_coord)
     dlnps_dt = -total[..., 0] / (p_s * sigma_coord.B_range)
-    return mass_flux, dlnps_dt
+    return mass_flux, dlnps_dt, cumsum_dp
 
 
 def _lnps_gradients(grid, lnps_hat, dfdlon_lnps):
@@ -614,7 +614,7 @@ def spectral_host_omega(state, grid, sigma_coord, fields):
     dx, dy = _lnps_gradients(grid, lnps_hat, dlon)
     v_grad_lnps = fields["u"] * dx[..., None] + fields["v"] * dy[..., None]
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-        mass_flux, dlnps_dt = _hybrid_continuity(
+        mass_flux, dlnps_dt, _ = _hybrid_continuity(
             fields["div"], dp_from_hybrid(sigma_coord, p_s), p_s, v_grad_lnps, sigma_coord)
         return compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
     sigma_dot, total = _compute_sigma_dot_gaussian(fields["div"] + v_grad_lnps, sigma_coord)
@@ -832,10 +832,7 @@ def spectral_pe_tendencies(
     # --- 3. Pressure ---
     p_s = jnp.exp(lnps)
     if _hybrid:
-        p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)  # (n_lat, n_lon, nlev)
-    else:
-        p_full = p_s[..., None] * sigma_coord.sigma_full  # (n_lat, n_lon, nlev)
 
     # --- 4. Geopotential ---
     # Moisture enters buoyancy (CAM-EUL, with the user rule's condensate
@@ -877,7 +874,8 @@ def spectral_pe_tendencies(
         # both the mass flux (shared boundary closure) and, via the last
         # entry, the surface-pressure tendency in step 8 — one cross-level
         # collective per RK3 stage under level-sharding, as before.
-        mass_flux, dlnps_dt_grid = _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord)
+        mass_flux, dlnps_dt_grid, _cumsum_dp = _hybrid_continuity(
+            div, dp, p_s, v_grad_lnps, sigma_coord)
         sigma_dot = None   # hybrid path uses ``mass_flux`` instead
         _D_total_sigma_full = None
     else:
@@ -1046,16 +1044,23 @@ def spectral_pe_tendencies(
     else:
         vert_adv_T = _vadv_sigma(T, sigma_dot, sigma_coord)
 
-    # Adiabatic heating: kappa * T * omega / p
+    # Adiabatic heating kappa * T_v * omega / p.  omega/p takes the
+    # Simmons-Burridge (1981) weights of the hydrostatic integral above, so
+    # the column's conversion equals the work of the pressure gradient force
+    # and total energy is conserved; the arithmetic mean omega / p used until
+    # 2026-12-26 was another discretization and leaked (docs/dycore_acceptance).
+    # Moist: alpha = R_d T_v / p pairs with the T_v PGF and geopotential
+    # (c_p dry, CAM-EUL).
     if _hybrid:
-        omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt_grid, sigma_coord)
+        omega_over_p = sb81_omega_over_p_dyn(
+            _cumsum_dp, sigma_coord, p_s, dp_s_dt_grid)
     else:
-        omega = _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt_grid, sigma_coord)
-    p_adiab = jnp.maximum(p_full, config.p_floor) if config.p_floor > 0 else p_full
-    # omega*alpha with the moist specific volume alpha = R_d T_v / p: the
-    # conversion that pairs with the T_v PGF + geopotential (SB81 energy
-    # identity unchanged with T -> T_v in all three; c_p dry, CAM-EUL).
-    adiabatic = kappa * Tv * omega / p_adiab
+        # cumsum((D + v.grad ln p_s) dsigma), read back from sigma-dot (no
+        # second cross-level collective).
+        omega_over_p = sb81_omega_over_p_dyn_sigma(
+            sigma_coord.fractional_sigma * _D_total_sigma_full - sigma_dot[..., 1:],
+            sigma_coord, dlnps_dt_grid)
+    adiabatic = kappa * Tv * omega_over_p
 
     # Material derivative correction: kappa * T * v . grad_eta(ln p)
     # Sigma reuses the v·∇lnps hoisted to step 7; hybrid uses the SB81 ∇ln p_k.

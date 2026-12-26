@@ -110,11 +110,11 @@ def compute_tau_matrix(
     divergence coupling is the adiabatic term:
 
         dT'_k/dt = kappa * T_ref * (omega/p)_k,
-        (omega/p)_k = d(ln p_s)/dt + sigma_dot_k / sigma_k,
 
-    where ``d(ln p_s)/dt`` and ``sigma_dot`` are diagnosed from the
-    divergence ``D`` by the SAME shared operators the model integrates with
-    (continuity + :func:`compute_sigma_dot` + :func:`compute_pressure_velocity`).
+    with ``omega/p`` the Simmons-Burridge (1981) conversion the model
+    integrates with (:func:`~legoesm.grids.vertical.sb81_omega_over_p_dyn` and
+    its sigma form), diagnosed from the divergence ``D``.
+
     Note the surface pressure ``p_s`` cancels in ``omega/p``, so ``tau`` is
     independent of the reference pressure.  Because this ``tau`` is the exact
     linearization of the model's own thermodynamics, the gravity-wave
@@ -133,8 +133,7 @@ def compute_tau_matrix(
     ----------
     sigma_coord : SigmaCoordinate or HybridSigmaPressureCoordinate
         Vertical coordinate.  Hybrid coordinates are linearized at
-        ``p_s = p_ref`` via their sigma-compatibility views (``sigma_full``,
-        ``dsigma``, ``fractional_sigma``).
+        ``p_s = p_ref``.
     T_ref : float
         Reference temperature [K].
 
@@ -142,37 +141,33 @@ def compute_tau_matrix(
     -------
     tau : jax.Array, shape (nlev, nlev)
     """
-    # Reuse the model's shared vertical operators — never re-derive sigma_dot
-    # or omega here (CLAUDE.md: reuse shared numerics).  Function-scope import
-    # avoids a core->grids top-level cycle.
-    from legoesm.grids.vertical import compute_sigma_dot, compute_pressure_velocity
+    # Reuse the model's shared vertical operators (CLAUDE.md: reuse shared
+    # numerics).  Function-scope import avoids a core->grids top-level cycle.
+    from legoesm.grids.vertical import (
+        sb81_omega_over_p_dyn,
+        sb81_omega_over_p_dyn_sigma,
+    )
 
     kappa = constants.kappa
     nlev = sigma_coord.n_levels
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
-
     _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
-    if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
-    else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
-        sigma_range = 1.0 - sigma_top
-
-    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=_dt)
-    p_ref = jnp.asarray(constants.p_ref, dtype=_dt)
-    p_full = sigma_full * p_ref  # reference full-level pressure (p_ref cancels)
+    sigma_coord = jax.tree.map(
+        lambda x: x.astype(_dt) if hasattr(x, "dtype") else x, sigma_coord)
+    p_ref = jnp.asarray(getattr(sigma_coord, "p_ref", 1.0), dtype=_dt)
 
     def adiabatic_of_D(D: jax.Array) -> jax.Array:
         # Continuity: d(ln p_s)/dt = -D_total / sigma_range.
-        D_total = jnp.sum(D * dsigma)
-        dlnps_dt = -D_total / sigma_range
-        dp_s_dt = p_ref * dlnps_dt
-        # sigma_dot and omega from the shared discrete operators.
-        sigma_dot = compute_sigma_dot(D, sigma_coord)
-        omega = compute_pressure_velocity(sigma_dot, p_ref, dp_s_dt, sigma_coord)
-        return kappa * T_ref * omega / p_full  # = adiabatic dT'/dt
+        if _hybrid:
+            cumsum = jnp.cumsum(D * sigma_coord.dsigma_eff) * p_ref
+            omega_over_p = sb81_omega_over_p_dyn(
+                cumsum, sigma_coord, p_ref, -cumsum[-1] / sigma_coord.B_range)
+        else:
+            cumsum = jnp.cumsum(D * sigma_coord.dsigma)
+            omega_over_p = sb81_omega_over_p_dyn_sigma(
+                cumsum, sigma_coord,
+                -cumsum[-1] / (1.0 - sigma_coord.sigma_half[0]))
+        return kappa * T_ref * omega_over_p  # = adiabatic dT'/dt
 
     # ``adiabatic_of_D`` is EXACTLY linear in D, so its Jacobian is the
     # operator matrix; dT'/dt = -tau @ D  =>  tau = -d(adiabatic)/dD.

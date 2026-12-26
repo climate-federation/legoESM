@@ -1129,7 +1129,6 @@ def create_atmosphere_dycore(
             # The leapfrog path is semi-implicit (needs the SI matrices the
             # euler/leapfrog SI steps consume); ssp_rk54 stays explicit.
             semi_implicit=_spectral_leapfrog,
-            p_floor=200.0,
             # Full band n <= N, as CAM-EUL (user decision 2026-11-27; vote
             # 2026-11-27 Q4: the truncation axis follows the decision, the
             # del4 stays the deck's explicit hyperdiff_scale -- T31 has no
