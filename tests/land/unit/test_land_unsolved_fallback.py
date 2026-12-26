@@ -38,6 +38,7 @@ from legoesm.land.richards import psi_dry_floor
 from legoesm.land.snow_bands import ElevationSnowBandConfig, band_elevation_anomalies
 from legoesm.land.soil_grid import SoilGridConfig
 from legoesm.land.soil_hydraulics import theta_from_psi
+from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.state import MultiLayerLandState
 from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.land.surface_scheme.base import SurfaceFluxOutput
@@ -285,21 +286,24 @@ def test_a_held_column_closes_its_step(forced_unsolved):
     assert abs(float(Rn + cfg.thermal.Q_geothermal - r.shflx[1] - r.lhflx[1])) < 1e-9
 
 
-@pytest.mark.parametrize("scheme", ["simple", "bands", "canopy", "canopy at night"])
+@pytest.mark.parametrize("scheme", ["simple", "bands", "layered", "node", "canopy",
+                                    "canopy at night"])
 def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
     """Step 1 is solved.  In step 2 snow falls on both columns and a NaN humidity
     holds column 1.  It exports the albedo of step 1 again, which the radiation of
     step 2 used: not one with the snow it returned, nor the canopy's constant night
     value.  Its sensible heat is the radiation it got with that albedo, less the heat
-    that melts its snowfall."""
+    that melts its snowfall, cold content included where the snow scheme counts it."""
     n, canopy, rate = 2, scheme.startswith("canopy"), 1e-3       # snowfall [kg/m2/s]
     cfg = MultiLayerLandConfig(
         soil_grid=SoilGridConfig(n_layers=4, total_depth=2.0), snow_albedo_feedback=True,
         surface_scheme=TwoLeafCanopyConfig() if canopy else SimpleSEBConfig(),
+        snow_scheme="layered" if scheme == "layered" else "bulk",
+        thermal=SoilThermalConfig(snow_insulation=scheme == "node"),
         elev_bands=(ElevationSnowBandConfig(band_elevation_anomalies(jnp.full(n, 200.0)))
                     if scheme == "bands" else None))
     st = ml.init_multilayer_land_state(n, cfg, T_init=263.0, theta_init=0.2)
-    if canopy:
+    if canopy or scheme == "node":
         st = st._replace(snow_depth=jnp.full(n, 5.0))
 
     def step(s, f):
@@ -318,8 +322,12 @@ def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
     assert not bool(so1.held.any()) and np.asarray(so2.held).tolist() == [False, True]
     assert float(r2.albedo[0] - r1.albedo[0]) > 1e-2         # snowfall does brighten
     np.testing.assert_allclose(r2.albedo[1], r1.albedo[1], rtol=0, atol=1e-15)
+    T_fall = {"layered": 263.0, "node": st1.T_snow[1] if scheme == "node" else None}.get(
+        scheme, constants.T_freeze)
+    assert scheme != "node" or float(T_fall) < constants.T_freeze - 5.0
+    melt = constants.L_f + constants.c_pi * (constants.T_freeze - T_fall)
     left = ((1.0 - r1.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r2.lw_up[1]
-            + cfg.thermal.Q_geothermal - r2.shflx[1] - r2.lhflx[1] - constants.L_f * rate)
+            + cfg.thermal.Q_geothermal - r2.shflx[1] - r2.lhflx[1] - melt * rate)
     assert abs(float(left)) < 1e-10, left
 
 
