@@ -50,6 +50,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     boutle2014_relvar,
     check_boutle2014_cell_size,
     mg2_absent_gradient_gate,
+    mg2_number_floor,
 )
 from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E501
     ActivationConfig,
@@ -940,9 +941,10 @@ def _make_hydrostatic_microphysics(
             # number cannot reach T, p or q_v through rho either.
             _absent = {k: _q["q_" + k[2]] for k in ("N_c", "N_r", "N_i", "N_s")}
             _n = {k: (None if v is None else
-                      mg2_absent_gradient_gate(v, _absent[k]))
+                      mg2_absent_gradient_gate(v, _absent[k], mg2_number_floor(k)))
                   for k, v in _n.items()}
-            _nv = {k: mg2_absent_gradient_gate(v, _absent[k]) for k, v in _nv.items()}
+            _nv = {k: mg2_absent_gradient_gate(v, _absent[k], mg2_number_floor(k))
+                   for k, v in _nv.items()}
             _q = {k: mg2_absent_gradient_gate(v, v) for k, v in _q.items()}
         hydrometeors = HydrometeorState(
             q_c=_q["q_c"],

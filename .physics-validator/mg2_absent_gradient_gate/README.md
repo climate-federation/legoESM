@@ -150,10 +150,13 @@ non-vacuity; no new constants or private imports.
 
 Sections 2 and 3 describe the first version (hold below `MG2_QSMALL` = 1e-18, in the
 hydrostatic/MPAS wrapper only).  Since then `mg2_absent_gradient_gate` holds below
-`MG2_TRACE_GRADIENT_FLOOR` = 1e-7 and `morrison_microphysics` applies it itself, so
-every lane has it.  It also holds the rain, snow and ice sedimentation slopes where
-the layer's mass after its sources is a trace, the ice cloud fraction of a trace, and
-the ice number the CAM6 cirrus activation reads.  Reason: between the two values the
-size slope `(N/q)^(1/3)` of a trace sets the fall speed of the inflow from above, with
-one-call gains up to 1e13.  The two limiter gates still use `MG2_QSMALL`.
+`MG2_TRACE_GRADIENT_FLOOR` = 1e-7 (grid-mean mass) and `morrison_microphysics` applies
+it itself, so every lane has it.  It also holds the droplet, rain, snow and ice
+sedimentation slopes where the layer's mass after its sources is a trace, the ice cloud
+fraction of a trace, and the ice number the CAM6 cirrus activation reads.  Reason:
+between the two values the size slope `(N/q)^(1/3)` of a trace sets the fall speed of
+the inflow from above, with one-call gains up to 1e13.
+Exception: the droplet number keeps `MG2_QSMALL`.  The CAM6 activation returns
+`rho (target - N_c)/dt` and the scheme adds `rho N_c`; holding only the latter leaves
+`-N_c drho`.  The two limiter gates still use `MG2_QSMALL`.
 Tests: `tests/atmosphere/microphysics/unit/test_mg2_trace_size_gradient.py`.

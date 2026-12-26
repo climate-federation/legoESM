@@ -75,7 +75,7 @@ def setup():
 def _physics(monkeypatch=None, bypass=False):
     if bypass:
         for mod in (integ, morrison):
-            monkeypatch.setattr(mod, "mg2_absent_gradient_gate", lambda x, m: x)
+            monkeypatch.setattr(mod, "mg2_absent_gradient_gate", lambda x, m, floor=None: x)
     cfg = MicrophysicsConfig(scheme="morrison",
                              morrison=MorrisonConfig(warm_rain_scheme="kk2000"))
     return integ.make_microphysics_physics(cfg, "hydrostatic", dt=300.0)

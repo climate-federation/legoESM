@@ -85,8 +85,8 @@ def test_slope_hold_covers_what_shrinks_to_a_trace_within_the_step(k, entry, q_v
     before it falls (rain 3e-12, snow 5e-8 kg/kg), and that trace's slope is held."""
     number, falling, gate = _number(k, entry), [], M.mg2_absent_gradient_gate
     with monkeypatch.context() as spy:
-        spy.setattr(M, "mg2_absent_gradient_gate", lambda x, m: falling.append(
-            float(m[0, LEV]) if x is not m else 0.0) or gate(x, m))
+        spy.setattr(M, "mg2_absent_gradient_gate", lambda x, m, floor=None: falling.append(
+            float(m[0, LEV]) if x is not m else 0.0) or gate(x, m, floor))
         _after(k, entry, number, q_v)
     assert any(W.MG2_QSMALL < m < W.MG2_TRACE_GRADIENT_FLOOR < entry for m in falling), falling
     assert _steepest(k, entry, number, q_v) < 1.0
@@ -114,7 +114,8 @@ def test_forward_is_bitwise_and_the_reverse_gradient_finite(flavor, dtype, compi
         return sum(jnp.sum(weight * getattr(o, f"dq_{x}_dt")) for x in "vcris") + 1.0e-3 * jnp.sum(weight * o.dT_dt)
 
     f = lambda *a: jax.value_and_grad(total, argnums=(0, 1))(*a)  # noqa: E731
-    run = lambda: (jax.jit(f) if compiled else f)(dtype(1.0), dtype(268.0))  # noqa: E731
+    # a new function each time: jax reuses the program of one it has compiled before
+    run = lambda: (jax.jit(lambda *a: f(*a)) if compiled else f)(dtype(1.0), dtype(268.0))  # noqa: E731
     value, grads = run()
     assert all(np.isfinite(float(g)) and float(g) != 0.0 for g in grads), grads
     _unfix(monkeypatch)
@@ -164,10 +165,9 @@ def test_a_trace_of_rain_leaves_single_precision_gradients_finite(monkeypatch):
     assert not np.isfinite(float(g)) and float(plain) == float(value)   # forward bitwise
 
 
-@pytest.mark.parametrize("q_i,slope", ((1.0e-9, 0.0), (1.0e-5, 1.0)))
-def test_cirrus_activation_reads_the_ice_number_the_scheme_holds(q_i, slope, monkeypatch):
-    """CAM6's cirrus target adds the ice already there and MG2 subtracts it again:
-    with only one of the two held, a trace's number keeps half of a cancellation."""
+def _mpas_wrapper(monkeypatch, scheme_output, cfg_fields, **setup):
+    """The MPAS microphysics wrapper on a small mesh, its scheme's output edited by
+    ``scheme_output(out, hydrometeors, kwargs)``; returns ``run(tracers, dT)``."""
     import sys
     from pathlib import Path
     from types import SimpleNamespace
@@ -181,26 +181,71 @@ def test_cirrus_activation_reads_the_ice_number_the_scheme_holds(q_i, slope, mon
     from test_physics_macmic import _moist_setup
 
     real = mi.morrison_microphysics
-    monkeypatch.setattr(mi, "cam6_cirrus_naai", lambda T, qv, p, ph, qc, qi, N_i, *a, **k: N_i)
-    monkeypatch.setattr(mi, "morrison_microphysics",
-                        lambda *a, **k: real(*a, **k)._replace(dN_i_dt=k["naai"]))
-    cfg = _production_morrison()._replace(nc_from_aerosol=False, homogeneous_ice_nucleation=True,
-                                          cirrus_nucleation="cam6_liu_penner")
+    monkeypatch.setattr(mi, "morrison_microphysics", lambda T, qv, hyd, *a, **k: scheme_output(
+        real(T, qv, hyd, *a, **k), hyd, k))
     fn = mi.make_microphysics_physics(
-        MicrophysicsConfig(scheme="morrison", morrison=cfg), "mpas", 600.0,
+        MicrophysicsConfig(scheme="morrison", morrison=_production_morrison()._replace(
+            nc_from_aerosol=False, **cfg_fields)), "mpas", 600.0,
         cloud_config=CloudConfig(scheme="cam6_clubb"), clubb_config=CLUBBConfig(),
-        relvar_from_clubb=True, cirrus_aerosol=object())
+        relvar_from_clubb=True, **setup)
     mesh, sigma, state = _moist_setup()
     shape = state.T.data.shape
-    field = lambda name, v: state.T.replace(data=jnp.full(shape, v), name=name)  # noqa: E731
-    ps = SimpleNamespace(cloud_fraction=jnp.full(shape, 0.5), relvar=jnp.ones(shape))
+    half = jnp.full(shape, 0.5)
+    ps = SimpleNamespace(cloud_fraction=half, cloud_fraction_old=half, relvar=jnp.ones(shape))
 
-    def number(n):
-        tr = dict(state.tracers, q_i=field("q_i", q_i), N_i=field("N_i", 1.0e4 * n),
-                  N_s=field("N_s", 3.0e4))
-        return fn(state._replace(tracers=tr), mesh, sigma, phys_state=ps).tracer_tendencies["N_i"].data.mean()
+    def run(tracers, dT=0.0):
+        tr = {k: state.T.replace(data=jnp.full(shape, v), name=k) for k, v in tracers.items()}
+        s = state._replace(T=state.T.replace(data=state.T.data + dT), tracers=dict(state.tracers, **tr))
+        out = fn(s, mesh, sigma, phys_state=ps)   # with prognostic droplets: (tendencies, carry)
+        return (out[0] if type(out) is tuple else out).tracer_tendencies
+    return run
 
+
+@pytest.mark.parametrize("q_i,slope", ((1.0e-9, 0.0), (1.0e-5, 1.0)))
+def test_cirrus_activation_reads_the_ice_number_the_scheme_holds(q_i, slope, monkeypatch):
+    """CAM6's cirrus target adds the ice already there and MG2 subtracts it again:
+    with only one of the two held, a trace's number keeps half of a cancellation."""
+    from legoesm.atmosphere.physics.microphysics import integration as mi
+    monkeypatch.setattr(mi, "cam6_cirrus_naai", lambda T, qv, p, ph, qc, qi, N_i, *a, **k: N_i)
+    run = _mpas_wrapper(monkeypatch, lambda out, hyd, k: out._replace(dN_i_dt=k["naai"]),
+                        dict(homogeneous_ice_nucleation=True, cirrus_nucleation="cam6_liu_penner"),
+                        cirrus_aerosol=object())
+    number = lambda n: run(dict(q_i=q_i, N_i=1.0e4 * n, N_s=3.0e4))["N_i"].data.mean()  # noqa: E731
     assert float(jax.grad(number)(1.0)) == pytest.approx(1.0e4 * slope)
+
+
+@pytest.mark.parametrize("both_live", (True, False))
+def test_droplet_activation_leaves_no_density_gradient_of_the_old_number(both_live, monkeypatch):
+    """Activation returns rho (target - N_c)/dt and the scheme adds rho N_c: per mass
+    the sum is the target, whatever the temperature.  Control: rho N_c held alone."""
+    from legoesm.atmosphere.physics.microphysics import integration as mi
+    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import Cam6AerosolActivation
+    monkeypatch.setattr(mi, "cam6_activation_npccn",
+                        lambda T, qv, p, ph, N_c, *a, **k: (1.0e-6 - N_c) / 600.0)
+    if not both_live:
+        for module in (mi, M):
+            monkeypatch.setattr(module, "mg2_number_floor", lambda name: W.MG2_TRACE_GRADIENT_FLOOR)
+    run = _mpas_wrapper(monkeypatch, lambda out, hyd, k: out._replace(dN_c_dt=hyd.N_c / 600.0 + k["npccn"]),
+                        dict(prognostic_droplet_number=True),
+                        cam6_activation=Cam6AerosolActivation(None, None, None, 1.0e5, 0, 1))
+    total = lambda dT: run(dict(q_c=1.0e-8, N_c=1.0e4, N_s=3.0e4), dT)["N_c"].data.mean()  # noqa: E731
+    slope = abs(float(jax.grad(total)(0.0)))   # half a pair: N_c/(600 s T) ~ 0.06 per K
+    assert slope < 1.0e-9 if both_live else slope > 0.01, slope
+
+
+@pytest.mark.parametrize("q_c,held", ((1.0e-8, True), (1.0e-5, False)))
+def test_droplet_fall_speed_follows_only_substantial_water(q_c, held):
+    one, cfg = jnp.ones((1, 3)), M.resolve_morrison_flavor(CFG)
+    number = q_c * 2.0e12   # mean droplet mass 5e-13 kg: inside the size bounds
+    fall = lambda n: W.mg2_droplet_fall_coefficients(  # noqa: E731
+        q_c * one, n * one, one, 285.0 * one, one, presence_top=cfg.mg2_presence_ramp_top)[0].sum()
+    assert (float(jax.grad(fall)(number)) == 0.0) is held
+
+
+def test_every_field_of_the_state_can_be_present():
+    """Hail, its number and the liquid on graupel included: the hold finds a mass for each."""
+    hyd = HydrometeorState(*[jnp.full((1, NLEV), 1.0e-9)] * len(HydrometeorState._fields))
+    assert np.isfinite(np.asarray(_step(hyd, 260.0, 1.5e-3).dT_dt)).all()
 
 
 @pytest.mark.parametrize("q_i,held", ((1.0e-9, True), (1.0e-5, False)))

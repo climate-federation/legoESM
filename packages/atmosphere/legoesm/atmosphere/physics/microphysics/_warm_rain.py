@@ -1259,6 +1259,8 @@ def mg2_droplet_fall_coefficients(q_c, N_c_kg, lcldm, T, rho, *, presence_top, *
     q_ic = jnp.where(has_c, q_c / lcldm, 0.0)
     n_ic = jnp.where(has_c, jnp.maximum(N_c_kg / lcldm, 0.0), 0.0)
     _, pgam, lamc = mg2_size_dist_liq(q_ic, n_ic * rho, rho, **widths)
+    # a trace must not steer the inflow
+    pgam, lamc = (mg2_absent_gradient_gate(x, q_c) for x in (pgam, lamc))
     # MG2 gates the fall speed at qcic >= qsmall but the size distribution at
     # qcic > qsmall, so qcic == qsmall exactly divides by lamc = 0 there (inf
     # in the Fortran too); such a cell falls at 0 here.
@@ -1581,9 +1583,10 @@ def mg2_snow_number_limiter(nsagg, N_s, nsrc, dt, omsm, live):
     return nsagg * jnp.where(act, ratio, 1.0), trig & ~act
 
 
-def mg2_absent_gradient_gate(x, mass):
+def mg2_absent_gradient_gate(x, mass, floor=None):
     """``x`` unchanged in value; held constant for the gradient where the
-    hydrometeor ``mass`` [kg/kg] is below ``MG2_TRACE_GRADIENT_FLOOR``.
+    hydrometeor ``mass`` [kg/kg] is below ``floor`` (``MG2_TRACE_GRADIENT_FLOOR``;
+    ``MG2_QSMALL`` for the droplet number, see :func:`mg2_number_floor`).
 
     KNOWN DIFFERENCE (gradient only, forward bitwise): MG2 switches its
     processes off below qsmall but keeps computing with the sub-threshold
@@ -1595,18 +1598,31 @@ def mg2_absent_gradient_gate(x, mass):
     and the floor the size slope ``(N/q)^(1/3)`` of a trace sets the vapour
     growth of the layer and the fall speed of everything that arrives from
     above, with one-call gains up to 1e13 where the real response saturates at
-    the trace amount.  Gated, the gradient carries no sensitivity to such amounts;
+    the trace amount.  Gated, the gradient does not pass through such an amount or slope;
     it is discontinuous at the floor and does not cover tiny intermediates
     created inside one call.  A held sedimentation slope drops everything that
     enters it, also where the layer held more than the floor on entry: density,
     process coefficients and the slope bounds (``lamr_max``) keep no gradient
     through the fall speed of a trace layer, only through the layers above the
-    floor.  This holds in every lane that runs the scheme (spectral, MPAS,
-    cubed sphere, single column).  Holding an input constant also
+    floor.  The key is the GRID-MEAN mass, also where the scheme sizes particles in
+    cloud or in precipitation: a thin cloud with a grid mean below the floor is held.
+    This holds in every lane that runs the scheme (spectral, MPAS, cubed sphere,
+    single column).  Holding an input constant also
     moves, rather than removes, sensitivity: where the scheme deletes a
     sub-threshold amount, d(q_new)/d(q_old) reads 1 instead of 0.  ``jnp.where`` (a select) keeps a
     non-finite cotangent in a gated cell from leaking as NaN."""
-    return jnp.where(mass < MG2_TRACE_GRADIENT_FLOOR, jax.lax.stop_gradient(x), x)
+    floor = MG2_TRACE_GRADIENT_FLOOR if floor is None else floor
+    return jnp.where(mass < floor, jax.lax.stop_gradient(x), x)
+
+
+def mg2_number_floor(name):
+    """``floor`` of :func:`mg2_absent_gradient_gate` for the hydrometeor field ``name``.
+
+    The droplet number is per volume in the scheme and per mass in the CAM6
+    activation, which subtracts it and hands back ``rho (target - N_c)/dt``.  A held
+    ``rho N_c`` would leave ``-N_c drho`` there, so it follows the gradient down to
+    ``MG2_QSMALL``; the fall speed of a droplet trace is held on its own."""
+    return MG2_QSMALL if name == "N_c" else MG2_TRACE_GRADIENT_FLOOR
 
 
 def mg2_droplet_effective_radius(q_c_ic, N_c_ic, rho, **widths):
