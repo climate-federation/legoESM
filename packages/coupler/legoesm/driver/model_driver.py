@@ -18954,8 +18954,9 @@ class ModelDriver:
                             "physically meaningful share; the rest are "
                             "ocean columns whose land output is "
                             "discarded), on %d of those steps (a held "
-                            "column's energy and water budgets do not "
-                            "close); %d column-steps on %d steps since "
+                            "column stores nothing: net radiation goes back "
+                            "as sensible heat, precipitation as runoff); "
+                            "%d column-steps on %d steps since "
                             "the run began — at step %d",
                             _window_cols, _HARD_SAT_LOG_CADENCE_STEPS,
                             _window_land, _window_steps,

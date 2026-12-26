@@ -2354,10 +2354,11 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     * some leaf of the new state or of the tile response came back non-finite.
 
     A NON-FINITE column is REVERTED (held): its state (soil, snow, ponding,
-    carbon, canopy cache) goes back to the start of the step and its tile
-    response reports no turbulent exchange and no runoff, with a surface
-    temperature equal to the (finite) previous top-soil temperature and a
-    surface humidity equal to the air's.
+    carbon, canopy cache) goes back to the start of the step.  Since it stores
+    nothing, its tile response returns what it received: the net radiation of
+    the exported surface (previous skin temperature, constant albedo) as
+    sensible heat, less the heat that melts its snowfall, and the precipitation
+    as surface runoff.  It evaporates nothing.
 
     A FINITE UNSOLVED column, when ``fallback_ok`` (the caller closed its energy
     into sensible heat: two-leaf canopy, no elevation bands), is ACCEPTED, the
@@ -2501,10 +2502,22 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         **{name: _hold_field(getattr(new_state, name), getattr(state, name),
                              _cache_mask if name == "canopy_x" else bad)
            for name in new_state._fields})
+    sw_down, lw_down, precip, snowfall = (
+        jnp.asarray(x).reshape(-1) for x in (
+            forcing.sw_down, forcing.lw_down, forcing.precip_total, forcing.precip_snow))
+    held_state = held_state._replace(
+        runoff_surface=jnp.where(bad, precip.astype(held_state.runoff_surface.dtype),
+                                 held_state.runoff_surface),
+        runoff_subsurface=jnp.where(bad, 0.0, held_state.runoff_subsurface))
 
     # Inert-surface response for a reverted column.
     T_prev = land_skin_temperature(state, config)
     eps = jnp.full(ncol, config.emissivity_land)
+    # Grey-body upward LW of the exported (T_rad, emissivity) pair: the
+    # emission PLUS the reflected (1 - eps) * La, so the radiation's LW
+    # boundary eps*sigma*T_rad^4 + (1 - eps)*La reproduces this field
+    # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
+    lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
     inert = dict(
         T_sfc=T_prev, T_rad=T_prev,
         albedo=jnp.full(ncol, config.albedo_land),
@@ -2513,12 +2526,11 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         # Equal to the air, so any consumer that forms a humidity GRADIENT from
         # this field gets zero.
         q_surface=jnp.asarray(forcing.q_lowest).reshape(-1),
-        # Grey-body upward LW of the exported (T_rad, emissivity) pair: the
-        # emission PLUS the reflected (1 - eps) * La, so the radiation's LW
-        # boundary eps*sigma*T_rad^4 + (1 - eps)*La reproduces this field
-        # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
-        lw_up=(eps * constants.sigma_sb * T_prev ** 4
-               + (1.0 - eps) * jnp.asarray(forcing.lw_down).reshape(-1)),
+        lw_up=lw_up,
+        # W/m2, up: Rn - L_f * snowfall, which leaves melted at T_freeze (L_f)
+        shflx=((1.0 - config.albedo_land) * sw_down + lw_down - lw_up
+               - constants.L_f * snowfall),
+        freshwater_flux=precip,                  # kg/m2/s, out of the column
     )
 
     def _hold_response(name, leaf):

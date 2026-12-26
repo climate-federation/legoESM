@@ -121,10 +121,13 @@ def test_a_finite_unsolved_column_is_accepted_and_the_guards_revert_the_rest():
     # accepted column advanced, kept its fluxes
     assert float(st.T_soil[1, 0]) == 290.0
     assert float(resp.shflx[1]) == -150.0 and float(resp.lhflx[1]) == 20.0
-    # reverted columns: old state, no exchange
+    # reverted columns: old state, the net radiation goes back as sensible heat
+    f = _forcing()
     for c in (2, 3):
         assert float(st.T_soil[c, 0]) == 300.0
-        assert float(resp.shflx[c]) == 0.0 and float(resp.lhflx[c]) == 0.0
+        Rn = (1.0 - resp.albedo[c]) * f.sw_down[c] + f.lw_down[c] - resp.lw_up[c]
+        assert float(resp.shflx[c]) == pytest.approx(float(Rn), abs=1e-10)
+        assert float(resp.lhflx[c]) == 0.0
     # converged column untouched
     assert float(st.T_soil[0, 0]) == 301.0 and float(resp.shflx[0]) == 40.0
     assert abs(FALLBACK_MAX_FLUX_W_M2 - 1000.0) < 1e-12
@@ -261,6 +264,22 @@ def test_a_fallback_with_large_ground_flux_is_energy_closed_and_advances(
     T1 = np.concatenate([[330.0], np.asarray(T_top[:, 1])])
     assert np.all(np.abs(np.diff(T1)) > 1e-3), T1          # it advances every step
     assert np.all(np.abs(np.diff(T1)) < FALLBACK_MAX_TOP_SOIL_CHANGE_K)
+
+
+def test_a_held_column_closes_its_step(forced_unsolved):
+    """From 340 K the fallback flux is over the guard and the column is held: its
+    store does not change, its rain runs off and its net radiation leaves as
+    sensible heat."""
+    cfg, st = _setup(340.0)
+    f = _forcing2(sw=400.0)._replace(precip_total=jnp.full(2, 2e-4))
+    new, r, _c, so = ml.step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=jnp.full(2, 0.3))
+    assert bool(so.held[1]) and not bool(so.held[0])
+    np.testing.assert_array_equal(new.theta_soil[1], st.theta_soil[1])
+    np.testing.assert_array_equal(new.T_soil[1], st.T_soil[1])
+    assert float(r.freshwater_flux[1]) == 2e-4 and float(r.surface_mass_flux[1]) == 0.0
+    Rn = (1.0 - r.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r.lw_up[1]
+    assert abs(float(Rn - r.shflx[1] - r.lhflx[1])) < 1e-9
 
 
 def test_the_fallback_flux_carries_a_gradient(forced_unsolved):

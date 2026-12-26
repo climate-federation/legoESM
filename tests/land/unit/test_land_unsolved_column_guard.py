@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.land.config import MultiLayerLandConfig, SoilGridConfig
 from legoesm.land.state import MultiLayerLandState
@@ -129,7 +130,7 @@ def _forcing():
         has_precipitation=jnp.ones(n))
 
 
-def _run(new_state, response, converged=None):
+def _run(new_state, response, converged=None, forcing=None):
     old = _state([280.0, 281.0, 282.0], [0.30, 0.31, 0.32])
     out = SurfaceFluxOutput(
         shflx=response.shflx, lhflx=response.lhflx, tau_x=response.tau_x,
@@ -139,8 +140,13 @@ def _run(new_state, response, converged=None):
         albedo=response.albedo, emissivity=response.emissivity, z0=response.z0,
         converged=converged)
     held, held_resp, _carbon, mask, n_held = _hold_unsolved_columns(
-        old, new_state, response, out, _forcing(), _CFG, _NCOL)[:5]
+        old, new_state, response, out, forcing or _forcing(), _CFG, _NCOL)[:5]
     return old, (held, held_resp, mask, n_held)
+
+
+def _net_radiation(resp, forcing, c):
+    return float((1.0 - resp.albedo[c]) * forcing.sw_down[c] + forcing.lw_down[c]
+                 - resp.lw_up[c])
 
 
 def test_a_healthy_step_is_untouched():
@@ -171,8 +177,9 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
     # columns 0 and 2 advanced as computed
     for c in (0, 2):
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))
-    # the held column exchanges nothing
-    assert float(held_resp.shflx[1]) == 0.0
+    # the held column stores nothing: its net radiation goes back as sensible heat
+    assert float(held_resp.shflx[1]) == pytest.approx(
+        _net_radiation(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     assert float(held_resp.T_sfc[1]) == pytest.approx(float(old.T_soil[1, 0]))
     assert float(held_resp.q_surface[1]) == pytest.approx(0.005)  # = q_air
@@ -182,6 +189,26 @@ def test_a_non_finite_column_is_reverted_and_its_neighbours_are_not():
     # neighbours keep their fluxes
     assert float(held_resp.shflx[0]) == 40.0
     assert float(held_resp.lhflx[2]) == 60.0
+
+
+def test_a_held_column_returns_the_water_and_the_energy_it_received():
+    """Its state goes back to the start of the step, so rain and snowfall leave as
+    runoff, and the net radiation leaves as sensible heat less the heat that melted
+    the snowfall."""
+    rain, snow = 3e-4, 1e-4
+    f = _forcing()._replace(precip_total=jnp.full(_NCOL, rain + snow),
+                            precip_snow=jnp.full(_NCOL, snow))
+    new = _new_state()
+    new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
+    _, (held, resp, mask, _n) = _run(new, _response(), forcing=f)
+    assert bool(mask[1])
+    assert float(resp.freshwater_flux[1]) == rain + snow
+    assert float(resp.surface_mass_flux[1]) == 0.0
+    assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
+    left = (_net_radiation(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
+            - constants.L_f * snow)
+    assert abs(left) < 1e-10, left
+    assert float(resp.freshwater_flux[0]) == 0.0        # a healthy column's own runoff
 
 
 def test_a_non_converged_column_is_held_even_though_it_is_finite():
@@ -195,7 +222,8 @@ def test_a_non_converged_column_is_held_even_though_it_is_finite():
     old, (held, held_resp, mask, n_held) = _run(
         new, resp, converged=jnp.array([True, False, True]))
     assert np.allclose(np.asarray(held.T_soil[1]), np.asarray(old.T_soil[1]))
-    assert float(held_resp.shflx[1]) == 0.0
+    assert float(held_resp.shflx[1]) == pytest.approx(
+        _net_radiation(held_resp, _forcing(), 1), abs=1e-10)
     assert float(held_resp.lhflx[1]) == 0.0
     for c in (0, 2):
         assert np.allclose(np.asarray(held.T_soil[c]), np.asarray(new.T_soil[c]))
