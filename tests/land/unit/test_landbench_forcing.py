@@ -65,6 +65,11 @@ def test_leap_years_do_not_shift_the_sun():
     assert d.tolist() == [59, 59, 60, 365, 60, 365, 172, 172]
 
 
+def test_model_day():
+    d = lb.model_day(pd.DatetimeIndex(["2000-01-01 00:00", "2000-01-01 12:00", "2000-01-16 12:00", "2001-12-31 23:30", "2004-12-31 23:30", "2004-02-29 18:00"]))
+    np.testing.assert_allclose(d, [0, 0.5, 15.5, 365 - 1 / 48, 365 - 1 / 48, 58.75])  # 15.5 = centre of January in the monthly maps
+
+
 def test_refusals(store, tmp_path):
     for kw, match in ((dict(sites=["XX-No"]), "no forcing for"), (dict(start="1999-12-31 23:30"), "does not cover"), (dict(start="2000-03-31 23:00"), "does not cover"),
                       (dict(start="2000-01-01 00:10"), "does not cover")):

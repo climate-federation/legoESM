@@ -507,7 +507,9 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
                  land_params, lai_diag, doy, carbon, *, carbon_prognostic=False,
                  cstate=None, cphi=None):
     """One model step with its diagnostics and the per-column NaN-revert guard:
-    ``(state, carbon, reverted, values)``.  JAX-pure; columns are independent."""
+    ``(state, carbon, reverted, values, surf_out)``.  JAX-pure; columns are
+    independent.  ``surf_out`` is the land step's own SurfaceFluxOutput (None for
+    the slab): what the step itself absorbed, solved and held."""
     ncol = forcing_t.sw_down.shape[0]
     zeros = jnp.zeros(ncol)                  # placeholder for multilayer-only values
     # Multilayer uses the diagnostics variant (4-tuple) so surface_out.gpp is
@@ -573,9 +575,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["T_soil_top"] = new_state.T_soil[:, 0]
         values["theta_soil_top"] = new_state.theta_soil[:, 0]
         values["snow_depth"] = new_state.snow_depth
-        values["G_soil"] = surf_out.G_soil         # into the ground [W/m2]
     else:
-        values["G_soil"] = zeros
         values["T_soil_top"] = zeros
         values["theta_soil_top"] = zeros
         values["snow_depth"] = zeros
@@ -639,7 +639,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["C_soil"] = zeros
         values["C_veg"] = zeros
         values["NBP"] = zeros
-    return new_state, carbon_next, reverted, values
+    return new_state, carbon_next, reverted, values, surf_out
 
 
 def run(args) -> int:
@@ -1082,7 +1082,7 @@ def run(args) -> int:
                 ),
                 land_params_t,
             )
-        new_state, carbon_next, reverted, values = physics_step(
+        new_state, carbon_next, reverted, values, _ = physics_step(
             step_fn, is_multilayer, state, forcing_t, cfg_in, dt, lat_in,
             land_params_t, lai_diag, doy_t, carbon,
             carbon_prognostic=_carbon_prognostic, cstate=cstate_in, cphi=cphi_in)

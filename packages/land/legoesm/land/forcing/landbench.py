@@ -46,6 +46,11 @@ def noleap_day(time: pd.DatetimeIndex) -> np.ndarray:
     return d - (time.is_leap_year & (d > 59))
 
 
+def model_day(time: pd.DatetimeIndex) -> np.ndarray:
+    """Days since 1 January 00:00 in a 365-day year, with the hour as a fraction: the land driver's clock for monthly maps."""
+    return noleap_day(time) - 1 + (time.hour.values + time.minute.values / 60) / 24
+
+
 def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSurface, pd.DatetimeIndex]:
     """Forcing (step, site) of ``n_steps`` steps from the local time ``start``, and the start times of the steps.
 
