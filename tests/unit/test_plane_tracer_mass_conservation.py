@@ -238,3 +238,17 @@ def test_conservative_sgs_tendency_is_active_and_mass_neutral():
     mass_tend = jnp.sum(rho * tend * model.height_coord.dz[:, None], axis=(0, 1, 2))
     assert float(jnp.max(jnp.abs(tend))) > 0.0
     assert float(jnp.max(jnp.abs(mass_tend))) < 1e-12 * float(jnp.sum(jnp.abs(rho * tend)))
+
+
+@pytest.mark.parametrize("nlev", [1, 2, 3])
+def test_vertical_van_leer_takes_the_donor_cell_in_short_columns(nlev):
+    """Two layers used to fall back to the centred value: an empty layer then
+    exported tracer."""
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
+        tracer_vertical_face_value,
+    )
+    q = jnp.zeros((nlev, 1)).at[0].set(1.0)
+    up = tracer_vertical_face_value(q, jnp.ones((nlev + 1, 1)), "van_leer")
+    down = tracer_vertical_face_value(q, -jnp.ones((nlev + 1, 1)), "van_leer")
+    if nlev > 1:
+        assert float(up[1, 0]) == 0.0 and float(down[1, 0]) == 1.0

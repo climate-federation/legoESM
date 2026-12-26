@@ -176,7 +176,8 @@ class TestAdvectionTendencyCRM:
 
     def test_minus_u_dtheta_dx(self):
         m = 2
-        grid, hc, tm, cfg, st = _build()
+        # the default split moves theta in the sound steps, not here
+        grid, hc, tm, cfg, st = _build(substep_horizontal_acoustic=False)
         ny, nx, nlev = st.u.data.shape
         kx = 2.0 * np.pi * m / (nx * grid.dx)
         xc = jnp.asarray(grid.xc, jnp.float64)

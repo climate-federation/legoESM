@@ -95,6 +95,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm.atmosphere.physics._shared import buoyancy_coefficient
 from legoesm.core.state import NonHydrostaticState, NonHydrostaticTendencies
 from legoesm.grids.vertical import HeightCoordinate, TerrainMetric
 from legoesm.timestepping.split_explicit import SplitExplicitConfig
@@ -758,9 +759,10 @@ def acoustic_column_kernel(
         ``(w_new, rho_w, rho_p_new, lost)``: ``rho_w`` is the upward mass flux
         [kg/m^2/s] at the ``nlev+1`` interfaces the density update used, on
         :func:`interface_mean` density. ``pi_damp`` (full levels) is then an
-        Exner perturbation that pushes w on top of the state's own; ``lost``
-        is the kinetic energy [J/m^3] that push takes at the inner interfaces
-        (``None`` without it).
+        Exner perturbation that pushes w on top of the state's own. ``lost``
+        [J/m^3, inner interfaces] is the work the state's own force does on
+        ``rho_w`` less the kinetic energy w gains: what the push takes, and
+        ``rho (w_new - w)^2 / 2`` because w moves at its new value.
     """
     c_p = constants.c_pd
     dz = height_coord.dz
@@ -814,8 +816,8 @@ def acoustic_column_kernel(
     if beta != 0.0:
         rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
     if flux_form:
-        lost = (None if pi_damp is None
-                else dt_s * rho_w[..., 1:-1] * damp * J[..., None])
+        lost = rho_half * (0.5 * (dt_s * dw_dt_inner) ** 2
+                           + dt_s * w_new[..., 1:-1] * damp)
         return (w_new, rho_w, rho_p_new, lost)
 
     # --- Backward: update theta' using vertical w advection ---
@@ -1096,7 +1098,8 @@ def flux_form_si_bands(
     above, diag, below = -upper, (upper + lower) * flux, -lower
     if implicit_buoyancy:
         theta_0 = height_coord.theta_ref
-        lift = dt_s ** 2 * g / (theta_0[:-1] + theta_0[1:]) / J
+        lift = 0.5 * dt_s ** 2 / J * buoyancy_coefficient(
+            0.5 * (theta_0[:-1] + theta_0[1:]), gravity=g)
         b_upper = lift / (rho[..., :-1] * dz[:-1])
         b_lower = lift / (rho[..., 1:] * dz[1:])
         # _vertical_flux_transport of theta: half the jump per interface
@@ -1159,8 +1162,7 @@ def semi_implicit_acoustic_column_kernel(
     vertical resolution.
 
     ``flux_form=True`` returns ``(w_new, rho_w, rho_p_new, lost)`` as in
-    :func:`acoustic_column_kernel`; ``lost`` is the kinetic energy [J/m^3] the
-    w filter removed at the inner interfaces (``None`` without the filter).
+    :func:`acoustic_column_kernel`; the filter's loss is in ``lost`` too.
     """
     c_p = constants.c_pd
     R_d = constants.R_d
@@ -1281,8 +1283,10 @@ def semi_implicit_acoustic_column_kernel(
     if beta != 0.0:
         rho_p_new = (1.0 + beta) * rho_p_new - beta * rho_p_c
     if flux_form:
-        lost = (0.5 * rho_half * (w_interior**2 - w_filt**2)
-                if si_w_vertical_filter_nu > 0.0 else None)
+        # work the solved force does on the mass flux, less what w keeps
+        w_old, w_flux = w_c[..., 1:-1], w_new[..., 1:-1]
+        lost = rho_half * (w_flux * (w_inner_new - w_old)
+                           - 0.5 * (w_flux - w_old) * (w_flux + w_old))
         return (w_new, rho_w, rho_p_new, lost)
 
     # --- Backward: update theta' using w-advection of theta_total ---

@@ -830,24 +830,58 @@ def _flux_transport(f, flux_x, flux_y, grid, scheme):
     return gain, *lost
 
 
-def _theta_faces(theta_p, rho, wind, axis, scheme):
-    """``(theta_c, dev)`` on the faces between points ``i-1`` and ``i``, both
-    as theta'.
+def _chord_excess(exner, axis):
+    """``x`` such that ``c_p mean(rho theta) (1 + x) dpi`` IS the pressure
+    difference of the points ``i-1`` and ``i``. ``rho theta ~ pi**n`` with
+    ``n = c_v/R_d``; ``x`` is the ratio of the integral mean of ``pi**n`` to
+    the two-point mean, to 6th order in ``h = dpi / (2 pi)`` (1e-13 for a
+    pressure jump of a tenth). Without it the pressure force pushes the domain
+    as a whole wherever the pressure field is not symmetric."""
+    from legoesm import constants
+    low = jnp.roll(exner, 1, axis=axis)
+    n = constants.c_vd / constants.R_d
+    a = n * (n - 1.0)
+    h2 = ((exner - low) / (exner + low)) ** 2
+    return -h2 * (a / 3.0 - h2 * a * (a / 6.0 - (n - 2.0) * (n - 3.0) / 30.0))
 
-    ``theta_c`` is the mean of ``rho theta`` over the mean of ``rho``. The
-    pressure force ``-c_p theta_c grad(pi')`` times that mean density is then
-    ``-grad(p)`` (``dp = c_p rho theta dpi``; the mean is off the exact chord by
-    ``(dpi/pi)**2 / 3``, 1e-7 for a strong bubble), so it moves no net
-    momentum, and as the theta of the mass flux it takes from the internal
-    energy exactly the work of that force. ``dev`` is what the advection scheme
-    adds to a centred value: mixing, to be moved as heat.
-    """
+
+def _internal_energy_curvature(drt_drt, rt, exner):
+    """``e'' drt**2 / 2`` [J/m^3], the second-order change of the internal
+    energy ``e ~ (rho theta)**gamma`` at ``rt = rho theta``; the first-order
+    one is ``c_p pi drt``."""
+    from legoesm import constants
+    return 0.5 * constants.c_pd * constants.R_d / constants.c_vd * (
+        exner * drt_drt / rt)
+
+
+def _theta_faces(theta_p, theta_0, rho, exner, axis):
+    """theta' on the faces between points ``i-1`` and ``i``: the exact
+    ``rho theta`` of the pressure difference (:func:`_chord_excess`) over the
+    mean of ``rho``. The pressure force ``-c_p theta grad(pi')`` times that
+    mean density is then ``-grad(p)`` and moves no net momentum, and as the
+    theta of the mass flux it takes from the internal energy exactly the work
+    of that force."""
     def mean(a):
         return 0.5 * (jnp.roll(a, 1, axis=axis) + a)
-    centred = mean(theta_p)
-    return (mean(rho * theta_p) / mean(rho),
-            jnp.zeros_like(theta_p) if scheme == "centered"
-            else _face_value(theta_p, wind, axis, scheme) - centred)
+    centred = mean(rho * theta_p) / mean(rho)
+    return centred + (theta_0 + centred) * _chord_excess(exner, axis)
+
+
+def _theta_departures(theta_p, axis, scheme):
+    """What the advection scheme adds to the centred theta of a face, for a
+    flux towards ``+`` and towards ``-``: mixing, to be moved as heat."""
+    if scheme == "centered":
+        return (0.0, 0.0)
+    centred = 0.5 * (jnp.roll(theta_p, 1, axis=axis) + theta_p)
+    return tuple(_face_value(theta_p, side, axis, scheme) - centred
+                 for side in (1.0, -1.0))
+
+
+def _upwind_flux(flux, departures):
+    """``flux`` times the departure of its own upwind side: continuous where
+    the flux turns."""
+    return (jnp.maximum(flux, 0.0) * departures[0]
+            + jnp.minimum(flux, 0.0) * departures[1])
 
 
 def _enthalpy_flux_gain(dev_x, dev_y, exner, grid):
@@ -2209,8 +2243,9 @@ def plane_compressible_euler_slow_tendencies(
     if not getattr(config, "substep_horizontal_acoustic", False):
         # One theta per face for the force and the flux: the work the
         # pressure does on the wind is what the internal energy loses.
-        theta_x, dev_x = _theta_faces(theta_p, rho_total, u, 1, scheme)
-        theta_y, dev_y = _theta_faces(theta_p, rho_total, v, 0, scheme)
+        theta_x, theta_y = (
+            _theta_faces(theta_p, theta_0, rho_total, exner, axis)
+            for axis in (1, 0))
         du_dt = -c_p * (theta_0 + theta_x) * grad_x_vlast(pi_p, grid)
         dv_dt = -c_p * (theta_0 + theta_y) * grad_y_vlast(pi_p, grid)
         div = divergence_vlast(flux_x, flux_y, grid)
@@ -2218,7 +2253,10 @@ def plane_compressible_euler_slow_tendencies(
         dtheta_p_dt = (
             theta_p * div
             - divergence_vlast(flux_x * theta_x, flux_y * theta_y, grid)
-            + _enthalpy_flux_gain(flux_x * dev_x, flux_y * dev_y, exner, grid)
+            + _enthalpy_flux_gain(
+                _upwind_flux(flux_x, _theta_departures(theta_p, 1, scheme)),
+                _upwind_flux(flux_y, _theta_departures(theta_p, 0, scheme)),
+                exner, grid)
         ) / rho_total
 
     # Kinetic energy taken out of the resolved flow [W/m^3] at cell centres;
@@ -2693,7 +2731,7 @@ def plane_acoustic_substeps(
 
     The pressure force and the theta flux use one theta per face, so what the
     pressure force gives the wind is exactly what the internal energy loses.
-    Horizontally it is the mean of :func:`_theta_faces`, taken once from
+    Horizontally it is that of :func:`_theta_faces`, taken once from
     ``eval_state`` (the state the slow tendency was evaluated at; default
     ``state``) and held over the substeps; at the interfaces it is the 2-point
     mean of the current theta. What an upwind scheme adds to the centred value
@@ -2706,10 +2744,11 @@ def plane_acoustic_substeps(
     vertical structure then grow at every dt tested, #82).
 
     ``acoustic_off_centering`` = beta damps sound waves (WRF ``smdiv``): the
-    pressure force sees ``pi' + beta (pi' - pi' of the last substep)``, and the
-    kinetic energy the extra force takes returns as heat. Horizontal, and
-    vertical in the explicit leg (the implicit one is backward Euler, which
-    damps by itself). Continuity keeps the wind's own mass flux: scaling it by
+    pressure force sees ``pi' + beta (pi' - pi' of the last substep)``.
+    Horizontal, and vertical in the explicit leg (the implicit one is backward
+    Euler, which damps by itself). The energy all damping takes, and the
+    second-order error of the forward-backward step, return as heat: a substep
+    keeps the total energy to third order in ``dt_s``. Continuity keeps the wind's own mass flux: scaling it by
     ``1 + beta`` instead moves mass faster than the wind.
 
     ``slow_tend`` (per second, laid out like the state) is added in every
@@ -2766,12 +2805,18 @@ def plane_acoustic_substeps(
     pgrid = grid if layout is None else padded_plane_grid(grid, layout.halo)
     if horizontal:
         scheme = getattr(euler_config, "horizontal_advection_scheme", "upwind1")
-        theta_e, rho_e, u_e, v_e = pad(
-            ev.theta_prime.data, ev.rho_prime.data, ev.u.data, ev.v.data)
-        rho_e = rho_0 + rho_e
-        theta_x, dev_x = _theta_faces(theta_e, rho_e, u_e, 1, scheme)
-        theta_y, dev_y = _theta_faces(theta_e, rho_e, v_e, 0, scheme)
+        theta_e, rho_e = pad(ev.theta_prime.data, ev.rho_prime.data)
+        exner_e = height_coord.exner_ref + compute_exner_perturbation(
+            rho_e, theta_e, height_coord)
+        theta_x, theta_y = (
+            _theta_faces(theta_e, theta_0, rho_0 + rho_e, exner_e, axis)
+            for axis in (1, 0))
+        dev_x, dev_y = (_theta_departures(theta_e, axis, scheme)
+                        for axis in (1, 0))
 
+    # what a face needs of the slow force on its wind
+    slow_x, slow_y = (pad(slow_u, slow_v) if horizontal and slow_tend is not None
+                      else (0.0, 0.0))
     pi_last = None
     sums = [jnp.zeros_like(u)] * 4      # Fx, Fy, x and y pressure push
     # A Python loop: n_substeps is static, and straight-line code lets XLA
@@ -2787,7 +2832,13 @@ def plane_acoustic_substeps(
         # rho * (theta_new - theta) = -dt (div(F theta_face) - theta div F):
         # the increment, so that fp32 keeps it.
         div, gain, dtheta = -slow_rho, 0.0, slow_theta
-        heat = 0.0                  # [J/m^3], kinetic energy lost to damping
+        theta, rho = theta_0 + theta_p, rho_0 + rho_p
+        slow_rt = dt_s * (slow_rho * theta + rho * slow_theta)
+        # Energy [J/m^3] the substep would lose. The pressure force p takes
+        # rho u_new p from the internal energy and gives the wind
+        # rho (u_old + u_new) p / 2, the share of p in the kinetic energy;
+        # damping takes its work. rho theta: see the end of the substep.
+        heat = 0.0
         if horizontal:
             rho_pad = sanitize_theta_rho(
                 theta_0 + theta_p_pad, rho_0 + rho_p_pad)[1]
@@ -2799,8 +2850,12 @@ def plane_acoustic_substeps(
             dv = -c_p * (theta_0 + theta_y) * dpi_y
             # c_p rho theta: dp = c_p rho theta dpi
             dp_dpi = c_p * rho_pad * (theta_0 + theta_p_pad)
-            push_x = -interp_cell_to_xface_vlast(dp_dpi, pgrid) * dpi_x
-            push_y = -interp_cell_to_yface_vlast(dp_dpi, pgrid) * dpi_y
+            exner_pad = height_coord.exner_ref + pi_p
+            push_x = -dpi_x * interp_cell_to_xface_vlast(dp_dpi, pgrid) * (
+                1.0 + _chord_excess(exner_pad, 1))
+            push_y = -dpi_y * interp_cell_to_yface_vlast(dp_dpi, pgrid) * (
+                1.0 + _chord_excess(exner_pad, 0))
+            damp_x = damp_y = 0.0
             if pi_damp is not None:
                 damp_x = -grad_x_vlast(dp_dpi * pi_damp, pgrid)
                 damp_y = -grad_y_vlast(dp_dpi * pi_damp, pgrid)
@@ -2819,12 +2874,12 @@ def plane_acoustic_substeps(
                 fx_pad * theta_x, fy_pad * theta_y, pgrid))
             if scheme != "centered":
                 gain = gain + crop(_enthalpy_flux_gain(
-                    fx_pad * dev_x, fy_pad * dev_y,
-                    height_coord.exner_ref + pi_p, pgrid))
-            if pi_damp is not None:
-                heat = -dt_s * crop(
-                    interp_xface_to_cell_vlast(fx_pad * damp_x, pgrid)
-                    + interp_yface_to_cell_vlast(fy_pad * damp_y, pgrid))
+                    _upwind_flux(fx_pad, dev_x), _upwind_flux(fy_pad, dev_y),
+                    exner_pad, pgrid))
+            lost_x = 0.5 * dt_s * rho_x * du * (du + slow_x) - fx_pad * damp_x
+            lost_y = 0.5 * dt_s * rho_y * dv * (dv + slow_y) - fy_pad * damp_y
+            heat = dt_s * crop(interp_xface_to_cell_vlast(lost_x, pgrid)
+                               + interp_yface_to_cell_vlast(lost_y, pgrid))
             if return_mass_flux:
                 sums = [a + dt_s * b for a, b in zip(
                     sums, (fx, fy, crop(push_x), crop(push_y)))]
@@ -2835,22 +2890,27 @@ def plane_acoustic_substeps(
             # (WRF, MPAS-A, ICON). Solved on the old pressure it fights a
             # vertical convergence the horizontal flow has already carried
             # off: a vertical viscosity of c_s^2 dt_s on every updraft.
+            moved_rt = dt_s * (gain - (div + slow_rho) * theta)
             rho_p = rho_p - dt_s * div
             theta_p = theta_p + dt_s * (gain / (rho_0 + rho_p) + dtheta)
             div, gain, dtheta = 0.0, 0.0, 0.0
+            theta, rho = theta_0 + theta_p, rho_0 + rho_p
         if w_force is not None:     # before the kernel: the mass flux feels it
             w = (w + dt_s * w_force).at[..., 0].set(0.0).at[..., -1].set(0.0)
+        w_slow = w
         explicit_damp = ({} if pi_damp is None or implicit
                          else {"pi_damp": local(pi_damp)})
         w, rho_w, rho_p_new, lost = kernel(
             w, theta_p, rho_p, height_coord, J, dt_s, 0.0, g, flux_form=True,
             **explicit_damp)
         rho_p_new = rho_p_new - dt_s * div
-        theta = theta_0 + theta_p
         gain = gain + _vertical_flux_transport(
             theta, rho_w[..., 1:-1], dz) / J[..., None]
-        if lost is not None:
-            heat = heat + _interface_to_full(lost, height_coord)
+        if w_force is not None:
+            lost = lost + 0.5 * dt_s * (
+                interface_mean(rho, dz) * (w - w_slow)[..., 1:-1]
+                * w_force[..., 1:-1])
+        heat = heat + _interface_to_full(lost, height_coord)
         if van_leer:
             departure = rho_w[..., 1:-1] * (
                 tracer_vertical_face_value(
@@ -2861,6 +2921,15 @@ def plane_acoustic_substeps(
                 ((0, 0),) * (w.ndim - 1) + ((1, 1),))
             gain = gain + (enthalpy[..., 1:] - enthalpy[..., :-1]) / (
                 exner * dz * J[..., None])
+        # A flux takes c_p pi drt at the pressure its force is taken at: the
+        # old one, for the implicit w the new one, for a slow source the mean.
+        # The internal energy changes by the curve between the two.
+        drt = (rho_p_new - rho_p) * theta + dt_s * (gain + rho * dtheta)
+        total, old_less_new = (
+            (moved_rt + slow_rt + drt, moved_rt - drt) if implicit
+            else (drt, drt - slow_rt))
+        heat = heat - _internal_energy_curvature(
+            total * old_less_new, rho * theta, exner)
         theta_p = theta_p + (dt_s * gain + heat / (c_p * exner)) / (
             rho_0 + rho_p_new) + dt_s * dtheta
         rho_p, pi_last = rho_p_new, pi_p
@@ -2883,7 +2952,7 @@ def tracer_vertical_face_value(f, flux, scheme):
     pad = ((0, 0),) * (f.ndim - 2) + ((2, 2), (0, 0))
     fp = jnp.pad(f, pad, mode="edge")
     f_above, f_below = fp[..., 1:nlev + 2, :], fp[..., 2:nlev + 3, :]
-    if scheme == "centered" or nlev <= 2:
+    if scheme == "centered":
         return 0.5 * (f_above + f_below)
     from legoesm.core.flux_limiters import van_leer_face_values
     # Increasing index is downward, so downward flow (flux <= 0) is the
@@ -3086,6 +3155,32 @@ def _wind_on_stage_flux(base, eval_state, state_slow, out, flux, flux_z, push,
             interp_cell_to_xface_vlast, u_b, u_e, du, *x_push)),
         v=out.v.replace(data=out.v.data + rest(
             interp_cell_to_yface_vlast, v_b, v_e, dv, *y_push)))
+
+
+def _blend_momentum(x, y, b, out, grid, height_coord, layout):
+    """Runge-Kutta blend ``out = (1 - b) x + b y`` with its winds blended as
+    momentum, ``m_out u_out = (1 - b) m_x u_x + b m_y u_y``. The kinetic energy
+    a blend takes stays out: it cancels what the forward-Euler stages gain."""
+    pad, crop = _halo_pad(layout, 1)
+    pgrid = grid if layout is None else padded_plane_grid(grid, 1)
+    rho_y, rho_o = (plane_total_density(s, height_coord) for s in (y, out))
+    padded = pad(rho_y, rho_o)
+
+    def blend(name, m_y, m_o):
+        field = getattr(out, name)
+        a = getattr(x, name).data
+        return {name: field.replace(data=(
+            a + b * m_y / m_o * (getattr(y, name).data - a)
+            ).astype(field.data.dtype))}
+
+    ends = ((0, 0),) * (rho_o.ndim - 1) + ((1, 1),)     # w = 0 at the lids
+    return out._replace(
+        **blend("u", *(crop(interp_cell_to_xface_vlast(r, pgrid))
+                       for r in padded)),
+        **blend("v", *(crop(interp_cell_to_yface_vlast(r, pgrid))
+                       for r in padded)),
+        **blend("w", *(jnp.pad(interface_mean(r, height_coord.dz), ends,
+                               constant_values=1.0) for r in (rho_y, rho_o))))
 
 
 def plane_total_density(state, height_coord):
@@ -3696,7 +3791,10 @@ class PlaneCompressibleEulerModel:
             tracers=scalars, with_tracers=with_scalars,
             finish_stage=finish_stage, acoustic_eval_state=True,
             finish_last_stage=functools.partial(
-                finish_stage, transport_steps=3))
+                finish_stage, transport_steps=3),
+            finish_blend=functools.partial(
+                _blend_momentum, grid=self.grid,
+                height_coord=self.height_coord, layout=layout))
 
     # ------------------------------------------------------------------
     # JIT boundary

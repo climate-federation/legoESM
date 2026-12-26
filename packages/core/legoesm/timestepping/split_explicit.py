@@ -57,6 +57,10 @@ class TracerMassHooks(NamedTuple):
     ``finish_last_stage`` replaces ``finish_stage`` in the last ``ws_rk3``
     stage: the only one whose tracers are kept, so the only one that has to
     move them to full order.
+
+    ``finish_blend(x, y, b, out)`` completes the blend ``out`` of ``x`` and
+    ``y``: a wind blended as a plain mean loses the momentum
+    ``b (1 - b) (m_x - m_y)(u_x - u_y)``.
     """
 
     density: Callable
@@ -67,6 +71,7 @@ class TracerMassHooks(NamedTuple):
     with_mass: Callable | None = None
     acoustic_eval_state: bool = False
     finish_last_stage: Callable | None = None
+    finish_blend: Callable | None = None
 
 
 class SplitExplicitConfig(NamedTuple):
@@ -480,7 +485,8 @@ def _blend(x, y, b, tracer_mass):
     mx = tm.density(x)[..., None] * tm.tracers(x)
     my = tm.density(y)[..., None] * tm.tracers(y)
     mq = mx + b * (my - mx)
-    return tm.with_tracers(out, mq / tm.density(out)[..., None])
+    out = tm.with_tracers(out, mq / tm.density(out)[..., None])
+    return out if tm.finish_blend is None else tm.finish_blend(x, y, b, out)
 
 
 def _rk_stage_with_acoustics(

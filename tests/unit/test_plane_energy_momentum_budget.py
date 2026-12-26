@@ -18,6 +18,7 @@ from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     PlaneCompressibleEulerModel,
     make_flat_plane_terrain_metric,
     make_rest_state,
+    plane_acoustic_substeps,
     plane_compressible_euler_slow_tendencies,
 )
 from legoesm.grids.plane import create_plane_grid
@@ -114,9 +115,17 @@ def test_operator_moves_no_mass_momentum_or_energy(knobs):
 
 
 @functools.lru_cache(maxsize=None)
-def _run(dt, t_end=10.0, **knobs):
+def _run(dt, t_end=10.0, push=0.0, **knobs):
+    """``push``: height [K] of a second, lopsided bubble with a pressure of
+    its own, which sends out sound."""
     grid, hc, tm, s = _setup(
         noise=False, f0=1e-2 if knobs.get("use_coriolis") else 0.0)
+    lump = push * jnp.exp(
+        -((grid.xc[None, :, None] - 900.0) / 250.0) ** 2
+        - ((grid.yc[:, None, None] - 300.0) / 300.0) ** 2
+        - ((hc.z_full - 1000.0) / 500.0) ** 2)
+    s = s._replace(theta_prime=s.theta_prime.replace(
+        data=s.theta_prime.data + lump))
     cfg = {**QUIET, "horizontal_advection_scheme": "van_leer",
            "n_acoustic_substeps": 12, **knobs}
     model = PlaneCompressibleEulerModel(
@@ -141,20 +150,38 @@ def _knobs(**k):
            acoustic_off_centering=0.1, sponge_coeff=0.05, sponge_width=1000.0,
            **ALL_DIFFUSION)])
 def test_step_conserves_mass_and_momentum(knobs):
-    drift, _ = _run(0.5, **knobs)
-    # ssp_rk3 blends u, not rho u: the one momentum error left, second order
-    limit = 1e-7 if knobs.get("outer_integrator") == "ssp_rk3" else 1e-12
-    assert abs(drift[0]) < limit and abs(drift[1]) < limit, drift
+    # the lopsided bubble: a symmetric one hides a net pressure force
+    drift, _ = _run(0.5, 5.0, push=20.0, **knobs)
+    assert abs(drift[0]) < 1e-12 and abs(drift[1]) < 1e-12, drift
     assert abs(drift[2]) < 1e-14, drift
-    assert abs(drift[3]) < 3e-9, drift
 
 
 @pytest.mark.parametrize("implicit", [False, True])
 def test_energy_error_falls_with_the_time_step(implicit):
     k = dict(semi_implicit_acoustic=implicit, implicit_buoyancy=implicit)
-    coarse, fine = _run(0.5, **k)[0][3], _run(0.25, **k)[0][3]
-    assert abs(coarse) < 1e-9
-    assert 1.6 < coarse / fine < 2.6, (coarse, fine)
+    assert abs(_run(0.5, **k)[0][3]) < 1e-11
+    loud = [abs(_run(dt, 5.0, push=20.0, **k)[0][3]) for dt in (0.5, 0.25)]
+    assert loud[0] < 1.5e-8 and loud[0] / loud[1] > 3.0, loud
+
+
+def test_stepper_with_blends_loses_little_energy():
+    assert abs(_run(0.5, outer_integrator="ssp_rk3")[0][3]) < 3e-9
+
+
+def test_theta_flux_is_continuous_where_the_wind_turns():
+    """The upwind side follows the flux that moves theta. Taken from the wind
+    of the evaluation state, theta jumped by the full upwind part when that
+    wind changed its sign."""
+    grid, hc, tm, s = _setup(noise=False)
+    cfg = CompressibleEulerConfig(
+        **{**QUIET, "horizontal_advection_scheme": "upwind1"})
+    still = s._replace(u=s.u.replace(data=jnp.zeros_like(s.u.data)))
+
+    def theta(u0):
+        ev = still._replace(u=s.u.replace(data=jnp.full_like(s.u.data, u0)))
+        return plane_acoustic_substeps(
+            still, 0.05, 1, hc, tm, cfg, grid, eval_state=ev).theta_prime.data
+    assert float(jnp.abs(theta(1e-9) - theta(-1e-9)).max()) < 1e-12
 
 
 def test_rotation_does_no_work():
@@ -164,7 +191,7 @@ def test_rotation_does_no_work():
     drift, _ = _run(0.5, use_coriolis=True)
     assert abs(drift[0]) > 0.1 and abs(drift[1]) > 0.1      # it turned
     assert abs(drift[2]) < 1e-14, drift
-    assert abs(drift[3]) < 5e-10, drift
+    assert abs(drift[3]) < 5e-11, drift
 
 
 def test_implicit_sound_does_not_brake_the_updraft():
