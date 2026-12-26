@@ -33,6 +33,13 @@ cells if fewer than MIN_CLASS cells of the class have their own fit, or without 
 the values it was fitted on.  SIF has no training years: each year against a fit of the cell's other two, a retrospective
 reference.
 
+Snowmelt timing at the snow stations, in summary.csv beside the skill and never in the headline: half_melt and melt_out are the days on
+which the snow has fallen to the share MELT of its own peak and stays there for the next BELOW measured days; between two
+measured days the middle counts.  Water years (October to July) inside the test years, measured on MIN_YEAR of the days, with a
+measured peak of MIN_PEAK mm; the model is read on the measured days.  Per station with MIN_MELTS such years: _mae and _bias in
+days (positive = model late) over the years in which the model has a date, _failed = share of years in which it has none (no
+snow, less than a tenth of the measured peak, or no end of it).  _clim: the same for the climatology.
+
 Late test (--late): the stations of LATE in 2021-2023, for a submission that covers those years instead.  Same rules and the same
 climatology of 2000-2014, at least MIN_LATE days; shown beside the headline, never part of it.
 
@@ -117,6 +124,8 @@ MIN_MASCON = 0.8    # and of a scored mascon
 MAX_GLACIER = 0.01  # glacier share of its land
 MIN_CLASS = 30      # training cells with their own fit for a class climatology, else all training cells
 MIN_OTHER = 20      # SIF: values in the other two years
+MELT = {"half_melt": 0.5, "melt_out": 0.1}
+MIN_YEAR, MIN_PEAK, MIN_MELTS, BELOW = 0.9, 50, 3, 5
 LATE = ("swe_stations", "soil_stations")
 MIN_LATE = 365      # scored days per station in the late test
 NO_COMPOSITE = ("2000-02-10", "2001-06-18", "2001-06-26", "2016-02-18", "2022-10-16")  # 8-day LAI composites that do not exist (download records)
@@ -373,6 +382,36 @@ class Model:
         return x[0]
 
 
+def melt_day(t, z, left, floor=0.0) -> float:
+    """Day on which z falls to the share left of its peak and stays there for the next BELOW values, NaN if never or without a peak above floor."""
+    p = int(np.argmax(z))
+    low = z <= left * z[p]
+    stays = [i for i in range(p + 1, len(z)) if low[i:i + BELOW + 1].all()]
+    return (t[stays[0] - 1] + t[stays[0]]) / 2 if stays and z[p] > floor else np.nan
+
+
+def melt_scores(o, model, clim, use, years) -> dict:
+    """Snowmelt timing (see the top): score -> (cell,); model and clim: samples k, days -> (sample, cell)."""
+    rows = []
+    for y in years[1:]:
+        season = pd.date_range(f"{y - 1}-10-01", f"{y}-07-31")
+        k = np.flatnonzero(o.day.isin(season))
+        z = threads(lambda i: o.read(i, 0), k)
+        x, c, t = np.concatenate([model(b) for b in batches(k, 64)]), clim(o.day[k]), (o.day[k] - season[0]).days.values
+        ok = np.isfinite(z)
+        for j in np.flatnonzero(use & (ok.sum(0) >= MIN_YEAR * len(season)) & (np.where(ok, z, 0).max(0) >= MIN_PEAK)):
+            i, peak = ok[:, j], z[ok[:, j], j].max()
+            for name, left in MELT.items():
+                if np.isfinite(a := melt_day(t[i], z[i, j], left)):
+                    rows += [(j, f"{name}_{{}}{who}", melt_day(t[i], v[i, j], left, 0.1 * peak) - a) for who, v in (("", x), ("_clim", c))]
+    out = {}
+    for (name, j), e in pd.DataFrame(rows, columns=["cell", "name", "error"]).groupby(["name", "cell"]).error:
+        if len(e) >= MIN_MELTS:
+            for s, v in (("mae", e.abs().mean()), ("bias", e.mean()), ("failed", e.isna().mean())):
+                out.setdefault(name.format(s), np.full(len(use), np.nan))[j] = v
+    return out
+
+
 def score_target(args) -> dict:
     """Per-cell scores of one target: n, bias, rmse, rmse_clim, skill (NaN where not scored) and anom_corr; water storage: ceiling, skill_detrended."""
     name, model, climatology, *late = args
@@ -409,6 +448,8 @@ def score_target(args) -> dict:
     f = {"bias": e, "rmse": rmse, "rmse_clim": base, "skill": 1 - rmse / np.where(base > 0, base, 1), "anom_corr": corr}
     if name == "water_storage":
         f |= {"bias": np.full(len(use), np.nan), "ceiling": 1 - noise / np.where(base > 0, base, 1), "skill_detrended": 1 - free[0] / np.where(free[1] > 0, free[1], np.nan)}
+    if name == "swe_stations":
+        f |= melt_scores(o, m, clim, scored, test)
     return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **{a: np.where(scored, b, np.nan) for a, b in f.items()}}
 
 
@@ -423,7 +464,7 @@ def summary(cells: dict) -> pd.DataFrame:
     rows = []
     for name, r in cells.items():
         for g, code in GROUPS.items():
-            for s in (x for x in ("skill", "rmse", "rmse_clim", "bias", "anom_corr", "ceiling", "skill_detrended") if x in r):
+            for s in (x for x in ("skill", "rmse", "rmse_clim", "bias", "anom_corr", "ceiling", "skill_detrended", *(x for x in r if x.startswith(tuple(MELT)))) if x in r):
                 ok = (r["code"] == code) & np.isfinite(r[s])
                 if ok.any():
                     rows.append((g, name, s, int(ok.sum()), *quantiles(r[s][ok], r["area"][ok])))

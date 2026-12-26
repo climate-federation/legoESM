@@ -44,6 +44,15 @@ def test_statements_about_the_grid_scorer():
     assert {"first", "last", "cells"} <= set(re.findall(r"self\.(\w+)", inspect.getsource(sg.Obs)))  # what the guide sends readers to
 
 
+def test_process_scores():
+    text = TEXT.split("### Process scores")[1].split("\n## ")[0]
+    code = (REPO / "scripts/validate/landbench/score_towers.py").read_text()
+    for row in ("EF_SWC", "GPP_VPD", "LE_dry_days", "GPP_dry_days"):
+        assert f"`{row}`" in text and f'"{row}"' in code
+    assert {f"{n}_{s}" for n in sg.MELT for s in ("mae", "failed")} <= set(re.findall(r"`(\w+)`", text)) and sg.MELT == {"half_melt": 0.5, "melt_out": 0.1}
+    assert st.N_BINS == 5 and st.DRY == 0.1 and "five classes" in text and "driest tenth" in text
+
+
 def test_headline():
     want = [[g, u, ", ".join(t)] for g, units in sg.HEADLINE.items() for u, t in units.items()]
     assert table("headline") == want

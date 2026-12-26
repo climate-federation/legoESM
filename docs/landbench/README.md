@@ -140,6 +140,19 @@ For the years after the main test: a second grid store with `swe`, `soil_moistur
 The climatology is the same, fitted on 2000-2014. A station needs 365 measured days in total, spread over at least two of the three years.
 It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per target, in the columns `new_time` and `both`. A variable left out has no row, and nothing of it counts in the headline.
 
+### Process scores
+
+`summary.csv` holds further scores that never count in the headline. Read each against the same score of the climatology (`..._clim`).
+
+| Row | Question | Main score |
+|---|---|---|
+| `EF_SWC` (towers) | How does evaporation respond to drying soil? | `curve_rmse`: error of the evaporative fraction in five classes of soil water |
+| `GPP_VPD` (towers) | How does photosynthesis respond to dry air? | `curve_rmse`: error of GPP, relative to its mean, in five classes of vapour pressure deficit |
+| `LE_dry_days`, `GPP_dry_days` (towers) | How large are the errors on the driest tenth of the warm days? | `rmse_dry`, `bias_dry` |
+| `swe_stations` (grid) | When does the snow melt? | `half_melt_mae`, `melt_out_mae`: error in days of the date when half, and nine tenths, of the peak has gone |
+
+The tower rows need a half-hourly submission. At the evaporation curve, tower and model are each sorted by their own soil water; `soil_rank_corr` tells whether the model is dry on the right days. `half_melt_failed` and `melt_out_failed` give the share of years in which the model has no such date: those years are missing in the error, so quote both.
+
 ## Reading the scores
 
 - Tower baselines so far, overall skill: climatology 0 by definition, LSTM 0.273, untuned legoESM land model -0.092 (0.291 and 0.072 without ground heat flux, which the towers measure at a depth and models give at the surface: quote both).

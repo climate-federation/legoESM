@@ -450,6 +450,45 @@ def test_soil_stations(world, tmp_path):
         assert np.isfinite(sg.score_target(("soil_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
 
 
+def test_melt_day():
+    t = np.arange(12)
+    z = np.array([0, 50, 100, 90, 80, 60, 40, 30, 20, 9, 8, 0.0])
+    assert sg.melt_day(t, z, 0.5) == 5.5 and sg.melt_day(t, z, 0.1) == 8.5
+    i = np.array([0, 1, 2, 3, 4, 8, 9, 10, 11])  # days 5 to 7 are not measured: the middle of 4 and 8
+    assert sg.melt_day(t[i], z[i], 0.5) == 6
+    snowfall = np.array([0, 100, 5, 60, 60, 60, 60, 60, 40, 5, 5, 5.0])  # one low day is not the end
+    assert sg.melt_day(t, snowfall, 0.5) == 7.5
+    for again, day in ((6, 6.5), (7, 0.5)):  # low from day 1, but 60 again on this day: four further low days are too few, five are enough
+        assert sg.melt_day(t, np.where(t == 0, 100.0, np.where(t == again, 60, 5)), 0.5) == day
+    assert np.isnan(sg.melt_day(t, np.full(12, 100.0), 0.5)) and np.isnan(sg.melt_day(t, 0 * z, 0.5)) and np.isnan(sg.melt_day(t, z, 0.5, 100)) and np.isfinite(sg.melt_day(t, z, 0.5, 99))
+
+
+def test_melt_scores():
+    """Triangular snow packs with a peak of 200 mm on 1 March, 4 mm less per day: half gone after 25 days, 90 % after 45."""
+    class Station:
+        day = pd.date_range("2014-01-01", "2018-12-31")
+
+        def read(self, i, full):
+            return obs[i]
+    since = np.array([(d - pd.Timestamp(d.year + (d.month >= 10), 3, 1)).days for d in Station.day], float)
+
+    def pack(peak, late):
+        return np.clip(peak * np.where(since < late, 1 + (since - late) / 100, 1 - (since - late) / 50), 0, None)
+    obs = np.stack([pack(200.0, 0)] * 6, 1)
+    obs[:, 3] = pack(49.0, 0)  # too little snow
+    gap = np.isin(Station.day.year, (2015, 2016)) & (Station.day.month == 1)
+    obs[gap, 4] = np.nan  # 31 of 304 days missing in two of the four water years
+    mod = np.stack([pack(100.0, 7), np.where((Station.day >= "2015-10-01") & (Station.day < "2016-10-01"), 0, pack(200.0, -4)), pack(19.0, 0), pack(49.0, 0), pack(200.0, 0), pack(200.0, 0)], 1)
+    clim = np.stack([pack(200.0, 10)] * 6, 1)
+    r = sg.melt_scores(Station(), lambda k: mod[k], lambda days: clim[Station.day.get_indexer(days)], np.arange(6) != 5, [2014, 2015, 2016, 2017, 2018])
+    assert set(r) == {f"{n}_{s}{c}" for n in ("half_melt", "melt_out") for s in ("mae", "bias", "failed") for c in ("", "_clim")}
+    for n in ("half_melt", "melt_out"):
+        assert r[f"{n}_mae"][:2].tolist() == r[f"{n}_bias"][:2].tolist()[:1] + [4] == [7, 4] and r[f"{n}_bias"][1] == -4
+        assert r[f"{n}_failed"][:3].tolist() == [0, 0.25, 1] and np.isnan(r[f"{n}_mae"][2])  # no snow in one of four years; a tenth of the measured peak
+        assert np.isnan(r[f"{n}_failed"][3:]).all()  # too little snow, too few complete years, not in use
+        assert (r[f"{n}_bias_clim"][:3] == 10).all() and (r[f"{n}_failed_clim"][:3] == 0).all()
+
+
 def test_late_test(world, tmp_path, monkeypatch):
     """The stations alone, in the late years (here 2013-2014), from a submission of those years; no headline."""
     d, t, clim = world

@@ -23,6 +23,20 @@ Headline: skill = 1 - rmse / rmse_clim (0 = no better than climatology, 1 = perf
 the error of the climatology baseline computed in the same run from the same steps and days; median over sites; mean over the variables of each VARIABLE_GROUPS entry; mean over the three; mean over new_time, new_place and both.
 no_record is shown, not averaged in.  A variable that was not or could not be scored counts as skill 0, as if climatology
 had been submitted.  Without one of the site groups there is no overall number.
+Process scores, beside the headline and never in it; each also for the climatology (<score>_clim), the value to read it against.
+Model and tower use the same measured steps; curves have N_BINS bins with equal numbers of values, equal values share a bin.
+  EF_SWC        evaporative fraction LE / (LE + H) against soil water: per day the means over the common measured daytime steps,
+                days with Rnet > MIN_RNET, per bin the ratio of the sums (one day with LE + H near 0 cannot spoil it).  Tower and
+                model are each binned by their OWN soil water, whose levels differ between depths: the curve shows the response,
+                soil_rank_corr (rank correlation of the two soil waters) whether the model is dry on the right days.
+                A model whose soil water never changes gets one ratio in all bins.
+  GPP_VPD       GPP, divided by its mean, against the measured VPD: half-hours with measured GPP, VPD and SW_IN > MIN_SUN, on days
+                with GPP above GROWING of its 95th percentile.  mean_ratio = model / tower mean GPP.
+  LE_dry_days, GPP_dry_days   errors of the daytime means on the DRY share of days with the lowest measured soil water within the six
+                warmest calendar months, and the same minus the errors on the other days of these months.  The days are chosen from the tower alone, so a
+                model that is dry at another time counts as wrong: these are errors on dry days, not a pure response.
+They need half-hourly values: a daily submission gets none.
+
 Baselines: climatology = the same harmonics per half-hour, fitted on the site's training years, or the mean fit of the
 training sites of its vegetation class; persistence = the same half-hour of the last earlier measured day, else climatology.
 Persistence uses past targets, so held-out sites are left empty: score it with --groups new_time no_record.
@@ -50,6 +64,8 @@ sys.path.insert(0, str(_REPO / "scripts/data/landbench"))
 import build_tower_store as bt  # noqa: E402
 
 TOWERS = "/burg/glab/projects/LandBench/towers_hh.zarr"
+FORCING = "/burg/glab/projects/LandBench/forcing/towers_met_hh.zarr"
+MET = ("VPD", "SW_IN", "TA", "VPD_flag", "SW_IN_flag")
 SPLITS = _REPO / "docs/landbench/splits_v2.json"
 SITES = _REPO / "docs/landbench/tower_sites.csv"  # towers with coordinates, hence with forcing
 UNITS = {"LE_F_MDS": "W m-2", "H_F_MDS": "W m-2", "NETRAD": "W m-2", "G_F_MDS": "W m-2", "NEE_VUT_REF": "umolCO2 m-2 s-1",
@@ -68,6 +84,13 @@ MIN_DAY_FRACTION = 0.5          # measured part of the daytime steps for a carbo
 MIN_BIN = 10                    # values per half-hour of a mean diurnal cycle; half of the half-hours must reach it
 MIN_AMPLITUDE = 0.5             # observed annual amplitude / std of the anomalies, for amp_ratio and phase_days
 MIN_CLOSURE_DAYS = 90
+N_BINS = 5
+MIN_RNET = 100.0                # W m-2, daytime mean of an EF day
+MIN_SUN = 300.0                 # W m-2
+GROWING = 0.3                   # of the 95th percentile of daily GPP
+DRY = 0.1                       # share of the days with the lowest soil water
+MIN_EF_DAYS, MIN_GPP_STEPS, MIN_DRY_DAYS = 200, 1000, 30
+EF_RANGE = (-1.0, 2.0)          # ratios of a model beyond it, or without LE + H > 0 (upper end), count as its ends
 MIN_CLASS = 3                   # fitted sites for a class climatology
 MAX_AGE = 30                    # days that persistence looks back
 FLOAT32 = 1e-6                  # relative resolution of the stores
@@ -195,6 +218,69 @@ def score_window(obs, mod, clim, sw, dt, days) -> list[dict]:
     return rows
 
 
+def bins(x) -> np.ndarray:
+    """Number of the equal-count bin of every value; equal values share a bin."""
+    return ((pd.Series(x).rank().values - 0.5) / len(x) * N_BINS).astype(int)
+
+
+def ef_curve(soil, le, h) -> np.ndarray:
+    """LE / (LE + H) per bin of soil water; a bin without days takes the ratio of all days."""
+    k = bins(soil)
+    le, both = (np.where(np.bincount(k, minlength=N_BINS) > 0, np.bincount(k, x, N_BINS), x.sum()) for x in (le, le + h))
+    return np.clip(np.divide(le, both, out=np.full(N_BINS, EF_RANGE[1]), where=both > 0), *EF_RANGE)
+
+
+def process_rows(obs, mod, clim, met, sw, dt, days) -> list[dict]:
+    """Process scores (see the top) of one window, one row per process; met: the forcing MET as (day, 48); the rest as in score_window."""
+    le, h, rn, water, gpp = "LE_F_MDS", "H_F_MDS", "NETRAD", "SWC_F_MDS_1", "GPP_NT_VUT_REF"
+    native, rows = native_steps(dt, days), []
+    half_hourly = {v for v, x in mod.items() if x.ndim == 2}
+    model, ref = ({v: to_native(s[v], native) for v in half_hourly} for s in (mod, clim))
+
+    def add(name, scores, **n):
+        rows.append({"variable": name, **n, **scores(model), **{f"{k}_clim": x for k, x in scores(ref).items()}})
+
+    def rms(x):
+        return np.sqrt(np.mean(x ** 2))
+
+    same = np.where(np.isfinite(obs[le] + obs[h] + obs[rn] + obs[water]), 1.0, np.nan)
+    use = daytime_mean(obs[rn] * same, sw, native) > MIN_RNET
+    if {le, h, water} <= half_hourly and use.sum() >= MIN_EF_DAYS:
+        def day_values(s):
+            return [daytime_mean(s[v] * same, sw, native)[use] for v in (water, le, h)]
+        o = day_values(obs)
+        if len(set(bins(o[0]))) == N_BINS and (np.bincount(bins(o[0]), o[1] + o[2]) > 0).all():
+            def ef(s):
+                m = day_values(s)
+                a, b = (pd.Series(x[0]).rank() for x in (o, m))
+                return {"curve_rmse": rms(ef_curve(*m) - ef_curve(*o)), "soil_rank_corr": a.corr(b) if b.nunique() > 1 else 0.0}
+            add("EF_SWC", ef, n_days=int(use.sum()))
+
+    daily = daytime_mean(obs[gpp], sw, native)
+    if gpp in half_hourly and np.isfinite(daily).any():
+        k = native & np.isfinite(obs[gpp]) & (met["VPD_flag"] == 0) & (met["SW_IN_flag"] == 0) & (met["SW_IN"] > MIN_SUN)
+        k &= (daily > GROWING * np.nanpercentile(daily, 95))[:, None]
+        b, level = bins(met["VPD"][k]), obs[gpp][k].mean() if k.any() else 0.0
+        if k.sum() >= MIN_GPP_STEPS and len(set(b)) == N_BINS and level > 0:
+            def curve(x):
+                return np.bincount(b, x) / np.bincount(b) / max(x.mean(), 1e-3 * level)
+            add("GPP_VPD", lambda s: {"curve_rmse": rms(curve(s[gpp][k]) - curve(obs[gpp][k])), "mean_ratio": s[gpp][k].mean() / level}, n_steps=int(k.sum()))
+
+    warmest = pd.Series(met["TA"].mean(1)).groupby(days.month).mean().nlargest(6).index
+    soil = daytime_mean(obs[water], sw, native)
+    for v in [v for v in (le, gpp) if v in half_hourly]:
+        o = daytime_mean(obs[v], sw, native)
+        k = np.isfinite(o + soil) & np.isin(days.month, warmest)
+        dry = soil[k] <= np.quantile(soil[k], DRY) if k.any() else np.zeros(0, bool)
+        if min(dry.sum(), (~dry).sum()) >= MIN_DRY_DAYS:
+            def errors(s):
+                e = (daytime_mean(np.where(np.isfinite(obs[v]), s[v], np.nan), sw, native) - o)[k]
+                a, b = ({"bias_dry": x.mean(), "rmse_dry": rms(x)} for x in (e[dry], e[~dry]))
+                return a | {f"{n}_minus_other": a[n] - b[n] for n in a}
+            add({le: "LE_dry_days", gpp: "GPP_dry_days"}[v], errors, n_days=int(dry.sum()))
+    return rows
+
+
 def years(splits, time):
     """(training years, test years): training is everything in the store before the first test year."""
     test = splits["test_years"]
@@ -226,8 +312,9 @@ def model_window(ds, v, site, days, daily) -> np.ndarray:
 
 
 def score_site(args) -> list[dict]:
-    towers, model, climatology, site, held, groups, splits, daily = args
-    t, ds, base = xr.open_zarr(towers, chunks=None).sel(site=site), xr.open_zarr(model, chunks=None), xr.open_zarr(climatology, chunks=None)
+    towers, model, climatology, forcing, site, held, groups, splits, daily = args
+    t, met = (xr.open_zarr(x, chunks=None).sel(site=site) for x in (towers, forcing))
+    ds, base = xr.open_zarr(model, chunks=None), xr.open_zarr(climatology, chunks=None)
     train, test = years(splits, t.time.values)
     if held:
         todo = {"new_place": train, "both": test}
@@ -243,6 +330,7 @@ def score_site(args) -> list[dict]:
             clim = {v: model_window(base, v, site, days, False) for v in mod}
             try:
                 r = score_window(obs, mod, clim, window(t.SW_IN_POT, y), t.dt_native_year, days)
+                r += process_rows(obs, mod, clim, {v: window(met[v], y) for v in MET}, window(t.SW_IN_POT, y), t.dt_native_year, days)
             except ValueError as e:
                 raise ValueError(f"{site} {g} {e}") from e
             rows += [{"site": site, "group": g, **x} for x in r]
@@ -286,7 +374,7 @@ def fitted_on(towers, splits: dict) -> dict:
             "held_out": sorted(splits["test_space"])}
 
 
-def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES, climatology=CLIMATOLOGY) -> pd.DataFrame:
+def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLITS, sites=SITES, climatology=CLIMATOLOGY, forcing=FORCING) -> pd.DataFrame:
     """Write sites.csv, summary.csv, headline.csv and run.json to out; returns the summary.  past_targets: does the model
     read measured targets of earlier days?"""
     (s, listed), ds, base = load_split(splits, sites), xr.open_zarr(model), xr.open_zarr(climatology).attrs
@@ -301,7 +389,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
         if v in UNITS and ds[v].attrs.get("units") != UNITS[v]:
             raise ValueError(f"{v}: units {ds[v].attrs.get('units')!r}, expected {UNITS[v]!r}")
     daily = is_daily(ds.time.values)
-    jobs = [(towers, model, climatology, x, x in s["test_space"], groups, s, daily) for x in listed.site]
+    jobs = [(towers, model, climatology, forcing, x, x in s["test_space"], groups, s, daily) for x in listed.site]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
     if rows.empty:
