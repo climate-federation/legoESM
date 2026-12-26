@@ -284,6 +284,23 @@ def open_cam6_radiation_aerosol(physprops_dir, lat_rad, lon_rad, *, bulk_path, s
         delta_scale=bool(delta_scale))
 
 
+def cam6_radiation_aerosol_mmr(setup: Cam6RadiationAerosol, forcing, T, p_full, p_half, lat_rad):
+    """CAM's ``rad_cnst`` aerosol mixing ratios at the model levels: ``(mmr (nspecies,
+    ncol, nlev) [kg/kg] in ``setup.names`` order, {radius name: (ncol, nlev) [m]})``.
+    The same species feed radiation and bulk droplet activation (ndrop_bam)."""
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import cam_chem_tropopause_level
+    from legoesm.atmosphere.physics.microphysics import cam6_aerosol_climatology as clim
+    mmr, rad = {}, {}
+    if setup.bulk_file is not None:
+        mmr.update(clim.bulk_aerosol_at_model_levels(forcing["cam6_bulk_aerosol"], setup.bulk_file, p_full))
+    if setup.strat_file is not None:
+        keep = clim.strat_aerosol_keep(p_full, lat_rad, cam_chem_tropopause_level(T, p_full, p_half, lat_rad),
+                                       setup.strat_config)
+        m, rad = clim.strat_aerosol_at_model_levels(forcing["cam6_strat_aerosol"], setup.strat_file, p_full, keep)
+        mmr.update(m)
+    return jnp.stack([mmr[n] for n in setup.names]).astype(T.dtype), rad
+
+
 def cam6_radiation_aerosol_inputs(setup: Cam6RadiationAerosol, forcing, T, p_full, p_half, q_v, lat_rad):
     """The solver's per-band aerosol for one radiation call, columns top-down:
     ``(optical depth, single-scattering albedo, asymmetry)`` (ncol, nlev, 14) in
@@ -294,19 +311,10 @@ def cam6_radiation_aerosol_inputs(setup: Cam6RadiationAerosol, forcing, T, p_ful
     humidity = q / CAM-table qsat (legoesm.thermo).  Prescribed fields only: no
     model water, mass or energy is changed here."""
     from legoesm import constants
-    from legoesm.atmosphere.physics.clouds.cloud_fraction import cam_chem_tropopause_level
-    from legoesm.atmosphere.physics.microphysics import cam6_aerosol_climatology as clim
     from legoesm.thermo import saturation_specific_humidity_cam_table
-    mmr, rad = {}, {}
-    if setup.bulk_file is not None:
-        mmr.update(clim.bulk_aerosol_at_model_levels(forcing["cam6_bulk_aerosol"], setup.bulk_file, p_full))
-    if setup.strat_file is not None:
-        keep = clim.strat_aerosol_keep(p_full, lat_rad, cam_chem_tropopause_level(T, p_full, p_half, lat_rad),
-                                       setup.strat_config)
-        m, rad = clim.strat_aerosol_at_model_levels(forcing["cam6_strat_aerosol"], setup.strat_file, p_full, keep)
-        mmr.update(m)
+    mmr, rad = cam6_radiation_aerosol_mmr(setup, forcing, T, p_full, p_half, lat_rad)
     dry = (p_half[:, 1:] - p_half[:, :-1]) * (1.0 - q_v) / constants.g
-    mass = jnp.stack([mmr[n] for n in setup.names]).astype(T.dtype) * dry
+    mass = mmr * dry
     radius = {i: rad[r].astype(T.dtype) for i, r in enumerate(setup.radius_names) if r is not None}
     rh = q_v / saturation_specific_humidity_cam_table(T, p_full)
     tau, tau_w, tau_w_g, tau_w_f, lw = cam6_aerosol_optics(setup.species, mass, rh, radius, setup.optics_config)

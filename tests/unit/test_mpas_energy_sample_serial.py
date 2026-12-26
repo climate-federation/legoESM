@@ -41,10 +41,10 @@ def _direct(d, tracker, elapsed_day):
     uc, vc = _cell_winds(d.state, d.grid)
     return tracker.update(
         d.state.T.data, tr["q_v"].data, uc, vc, d.state.phis.data, p_s,
-        dg.dsigma, dg.sigma_full,
+        dg.dsigma,
         sd[5].data, sd[4].data, sd[3].data, sd[0].data, sd[1].data,
         elapsed_seconds=elapsed_day * 86400.0, area_weights=dg._area_w,
-        dp=dg._dp(p_s), p_full=dg._p_full(p_s), q_frozen=tr["q_i"].data)
+        dp=dg._dp(p_s), q_frozen=tr["q_i"].data)
 
 
 def test_serial_sample_equals_direct_tracker_update(drv):

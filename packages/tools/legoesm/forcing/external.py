@@ -1195,7 +1195,7 @@ def _ozone_unit_factor(units: str, varname: str) -> float:
 
 
 @lru_cache(maxsize=16)
-def _load_monthly_zonal_with_levels(path: str, varname: str):
+def _load_monthly_zonal_with_levels(path: str, varname: str, units: str | None = None):
     """Like ``_load_monthly_zonal_anchored`` but also returns pressure levels
     for multi-year files.
 
@@ -1217,6 +1217,9 @@ def _load_monthly_zonal_with_levels(path: str, varname: str):
       radiation kernel — which consumes vmr — sees physically
       consistent values regardless of the file's native unit.  The
       conversion is logged at info-level when applied.
+
+    ``units`` given: a non-ozone field whose file ``units`` attribute must
+    equal it exactly; its data are returned as stored (no conversion).
     """
     ds = _open_forcing_dataset(path)
     if varname not in ds.data_vars:
@@ -1225,9 +1228,13 @@ def _load_monthly_zonal_with_levels(path: str, varname: str):
     var = ds[varname]
     data = np.asarray(var.values, dtype=np.float64)
     var_units = var.attrs.get("units", "")
+    if units is not None and var_units != units:
+        ds.close()
+        raise ValueError(f"{varname!r} in {path!r} has units {var_units!r}, "
+                         f"expected {units!r}")
     # Apply the vmr conversion (no-op for CMIP6 vmro3, multiplicative
     # for tro3 / kg-kg-1 / ppm-style files).
-    factor = _ozone_unit_factor(var_units, varname)
+    factor = 1.0 if units is not None else _ozone_unit_factor(var_units, varname)
     if factor != 1.0:
         logger.info(
             f"[ozone-loader] Converting {varname!r} from units={var_units!r} "
@@ -1954,6 +1961,11 @@ _GHG_OPTIONAL_HALOGENS = {
     "CFC_22": ("cfc22_pptv", "cfc22"),
     "CCl4": ("ccl4_pptv", "ccl4"),
     "CF4": ("cf4_pptv", "cf4"),
+    # Not halogens, same mechanism: a file may carry them (the CAM6 set
+    # writes zeros: CAM6 passes RRTMG zero CO and RRTMG has no NO2); absent,
+    # RRTMGP keeps its fixed global means.
+    "CO": ("co_pptv", "co"),
+    "NO2": ("no2_pptv", "no2"),
 }
 
 
@@ -2156,6 +2168,38 @@ def get_ozone_at_time(config: OzoneConfig, day: float,
         return ozone_on_grid
     else:
         return {"lat": lat, "ozone": ozone_interp}
+
+
+# CAM6 h2o_ch4ox_ext_file: H2O production by methane oxidation, zonal mean on
+# fixed pressure levels (scripts/data/adapt_cesm_forcing.py h2o_ch4ox).
+H2O_CH4OX_VARNAME = "H2O_CH4OX"
+H2O_CH4OX_UNITS = "molecules/cm3/s"
+
+
+def h2o_ch4ox_time_index(path: str, day: float, start_year: int) -> float:
+    """Fractional record index of simulation ``day`` in the adapted CAM6
+    CH4-oxidation H2O file (record ``floor`` + time weight), with the
+    multi-year reader's coverage check (never cycled: a one-year file
+    serves that year only).  Every physics step (vote S2 C)."""
+    mid_days, first_date, _, _, _ = _load_monthly_zonal_with_levels(
+        path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS)
+    return float(_interp_monthly_noncyclic(
+        mid_days, np.arange(len(mid_days), dtype=np.float64),
+        _simday_to_file_day(day, start_year, first_date), path))
+
+
+def h2o_ch4ox_records(path: str, i0: int, lat_grid: jnp.ndarray):
+    """Records ``i0`` and ``i0 + 1`` [molecules/cm3/s] at the columns'
+    latitudes ``lat_grid`` [rad], each (ncol, nplev), and ``plev`` [Pa]
+    ascending: what the physics blends in time and interpolates to its
+    levels every step."""
+    _, _, lat, plev, data = _load_monthly_zonal_with_levels(
+        path, H2O_CH4OX_VARNAME, H2O_CH4OX_UNITS)
+    i1 = min(i0 + 1, data.shape[0] - 1)
+    order = np.argsort(plev)
+    return (np.asarray(_interp_zonal_to_grid(lat, data[i0], lat_grid))[:, order],
+            np.asarray(_interp_zonal_to_grid(lat, data[i1], lat_grid))[:, order],
+            plev[order])
 
 
 # ==============================================================================
