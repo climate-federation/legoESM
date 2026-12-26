@@ -237,6 +237,16 @@ def _land_columns_to_local(arr, partition):
     return arr
 
 
+@functools.lru_cache(maxsize=1)
+def _all_finite_jit():
+    """Compiled "every leaf finite" scalar (the lat-lon lane's in-graph
+    blow-up reduction, reused)."""
+    from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
+        state_finite_scalar,
+    )
+    return jax.jit(state_finite_scalar)
+
+
 def _wait_for_mpi_device_work():
     """Block until every dispatched mpi4jax op has run.  Host mpi4py
     collectives share COMM_WORLD with mpi4jax, whose ops execute on the XLA
@@ -725,6 +735,8 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         cam6_rad_specified_nc=getattr(cfg, "cloud_cam6_rad_specified_nc", None),
         cam6_rad_prognostic_nc=getattr(cfg, "cloud_cam6_rad_prognostic_nc", None),
         cam6_rad_gate_log_width=getattr(cfg, "cloud_cam6_rad_gate_log_width", None),
+        rad_incloud_cf_floor=getattr(cfg, "cloud_rad_incloud_cf_floor", None),
+        cam6_saturation_curves=getattr(cfg, "cam_saturation_curves", None),
         cap_floor_on=getattr(cfg, "cloud_cap_floor_on", None),
         cap_floor_lat_deg=getattr(cfg, "cloud_cap_floor_lat_deg", None),
         cap_floor_p_max_pa=getattr(cfg, "cloud_cap_floor_p_max_pa", None),
@@ -4398,6 +4410,7 @@ class ModelDriver:
         if getattr(self.config, "turbulence", "none") == "ifs_vdf":
             self._attach_ifs_vdf_sigflt(sso_path, _sd)
 
+        self._attach_cam6_ridges(_sd)
         if self.config.tofd_beljaars:
             self._attach_tofd_sgh30()
 
@@ -4416,6 +4429,39 @@ class ModelDriver:
         if self._voronoi_layout is not None:
             self._voronoi_layout = self._voronoi_layout._replace(
                 local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
+
+    def _attach_cam6_ridges(self, dtype) -> None:
+        """gravity_wave_drag=cam6_ridge: CAM's ridge table from
+        ``oro_ridge_path`` at this (rank-local) mesh's cell centres."""
+        path = getattr(self.config, "oro_ridge_path", "")
+        if str(getattr(self.config, "gravity_wave_drag", "none")) != "cam6_ridge":
+            if path:
+                logger.warning(
+                    "  oro_ridge_path=%s set but gravity_wave_drag is not "
+                    "cam6_ridge: file NOT loaded", path)
+            return
+        if not path:
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge needs oro_ridge_path (the ridge "
+                "table built by scripts/data/build_cam6_ridges.py)")
+        if not hasattr(self.grid, "oro_ridges"):
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge runs on the MPAS lane only; grid "
+                f"type {type(self.grid).__name__} has no oro_ridges field")
+        from legoesm.grids.topography import load_cam6_ridges
+        rdg = jnp.asarray(load_cam6_ridges(
+            self.grid.latCell, self.grid.lonCell, path), dtype=dtype)
+        self.grid = self.grid._replace(oro_ridges=rdg)
+        if self._voronoi_layout is not None:
+            _lm = self._voronoi_layout.local_mesh
+            if rdg.shape[0] != int(_lm.nCells):
+                raise ValueError(
+                    f"ridge table has {rdg.shape[0]} columns but the "
+                    f"rank-local mesh has {int(_lm.nCells)}")
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=_lm._replace(oro_ridges=rdg))
+        logger.info("  CAM6 ridges: %s (%d per cell, max height %.0f m)",
+                    path, rdg.shape[1], float(jnp.max(rdg[..., 0])))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
@@ -6475,7 +6521,8 @@ class ModelDriver:
         q_v_col = jnp.asarray(q_v).reshape(ncol, nlev)
         p_full = self.sigma.pressure_at_full(p_s).reshape(ncol, nlev)
         p_half = self.sigma.pressure_at_half(p_s).reshape(ncol, nlev + 1)
-        pmid, pint, rpdel, zm = cam6_activation_columns(T_col, q_v_col, p_full, p_half)
+        pmid, pint, rpdel, zm = cam6_activation_columns(
+            T_col, q_v_col, p_full, p_half, phys_cfg.height_form)
         n_max = nsubmix_upper_bound(T_col, pmid, pint, rpdel, zm, dt_micro, top_lev)
         with read_pinned_netcdf(Path(data_dir) / PPE_RAW_FILE, PPE_SHA256) as d:
             file_lat = np.asarray(d["lat"][:], dtype=np.float64)
@@ -6753,6 +6800,8 @@ class ModelDriver:
                 cam6_rhmaxi=getattr(self.config, "cloud_cam6_rhmaxi", None),
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
+                cam6_saturation_curves=getattr(
+                    self.config, "cam_saturation_curves", None),
                 # CMIP6 clwvi / clivi count convective cloud water too; the
                 # radiation's own switch says whether this run has it.
                 cam6_conv_water_in_rad=getattr(
@@ -8573,10 +8622,16 @@ class ModelDriver:
                             backups.append((b, p))
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Blow-up dump: backup step failed: {exc!r}")
+        # No CMOR sidecar for a blow-up dump: its name is not renamed below,
+        # so it would replace a healthy same-day checkpoint's sidecar.
+        _sup = getattr(self, "_suppress_cmor_sidecar", False)
+        self._suppress_cmor_sidecar = True
         try:
             self.save_checkpoint(step, day)
         except Exception as exc:  # noqa: BLE001 — forensics must never mask the blowup
             logger.warning(f"Blow-up dump: state write failed (non-fatal): {exc!r}")
+        finally:
+            self._suppress_cmor_sidecar = _sup
         if _is_root:
             try:
                 src = next((c for c in candidates if c.exists()), None)
@@ -9846,9 +9901,9 @@ class ModelDriver:
         The TERMINAL checkpoint of a COMPLETED run writes one too: the end-of-
         run CMOR write pops every period it wrote, so the sidecar holds only
         the withheld in-progress month/day a run-extending restart needs
-        (#2866)."""
+        (#2866).  :meth:`_write_blowup_state` suppresses it."""
         diag = getattr(self, "diagnostics", None)
-        if diag is None:
+        if diag is None or getattr(self, "_suppress_cmor_sidecar", False):
             return
         try:
             sidecar = (self._output_dir
@@ -11750,21 +11805,55 @@ class ModelDriver:
         return out
 
     def _checkpoint_state_finite(self) -> bool:
-        """True iff every prognostic (u, T, p_s, phis) is finite.  Under a
+        """True iff every prognostic (u, T, p_s, phis, every tracer, and the
+        v of the cell-wind column lanes) is finite.  Under a
         cell partition each rank sees only its own cells, so the verdict is
         AND-reduced across ranks: a NaN on one rank must stop every rank,
         or that rank breaks out while its peers walk into the checkpoint's
-        collectives and hang."""
+        collectives and hang.  Tracers are included because nothing else
+        stops on them: a NaN rain number ran 30 days and was scored
+        (2026-12-01)."""
         s = self.state
-        ok = bool(jnp.all(jnp.isfinite(s.u.data))
-                  & jnp.all(jnp.isfinite(s.T.data))
-                  & jnp.all(jnp.isfinite(s.p_s.data))
-                  & jnp.all(jnp.isfinite(s.phis.data)))
+        _v = getattr(s, "v", None)
+        # One compiled reduction and one host sync: the check runs every step.
+        ok = bool(_all_finite_jit()((
+            s.u.data, s.T.data, s.p_s.data, s.phis.data,
+            _v.data if hasattr(_v, "data") else _v,
+            *(_f.data if hasattr(_f, "data") else _f
+              for _f in (s.tracers or {}).values()))))
         if _is_mpas_cell_partitioned(self):
             from mpi4py import MPI as _MPI
             _wait_for_mpi_device_work()
             ok = bool(_MPI.COMM_WORLD.allreduce(ok, op=_MPI.LAND))
         return ok
+
+    def _nonfinite_report(self) -> str:
+        """This rank's non-finite fields: name, count, first (cell, level)
+        and, for cell fields, that cell's lat/lon [rad].  Host-side, failure
+        path only."""
+        s = self.state
+        mesh = (self._voronoi_layout.local_mesh
+                if getattr(self, "_voronoi_layout", None) is not None
+                else getattr(self.model, "mesh", None))
+        fields = {"u": s.u, "T": s.T, "p_s": s.p_s, "phis": s.phis,
+                  **(s.tracers or {})}
+        if getattr(s, "v", None) is not None:
+            fields["v"] = s.v
+        out = []
+        for name, f in fields.items():
+            a = np.asarray(f.data if hasattr(f, "data") else f)
+            bad = ~np.isfinite(a)
+            if not bad.any():
+                continue
+            first = tuple(int(i) for i in np.argwhere(bad)[0])
+            where = ""
+            lat = getattr(mesh, "latCell", None)
+            if lat is not None and a.shape[0] == np.shape(lat)[0]:
+                where = (f" lat {float(np.asarray(lat)[first[0]]):.4f}"
+                         f" lon {float(np.asarray(mesh.lonCell)[first[0]]):.4f}")
+            out.append(f"{name}: {int(bad.sum())} non-finite, first index "
+                       f"{first}{where}")
+        return "; ".join(out) or "none on this rank"
 
     def _mpas_global_diag(self, T_data, p_s_data, u_data, cwv_field,
                           ni_field=None):
@@ -14618,6 +14707,7 @@ class ModelDriver:
         # cubed-sphere/lat-lon).  Includes RRTMGP + Held-Suarez forcing
         # when radiation is configured.
         from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.dry_adjustment import DryAdjustmentConfig
         from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig
         from legoesm.atmosphere.physics.radiation.ozone_cariolle import OzoneCariolleConfig
         from legoesm.atmosphere.physics.radiation.config import RadiationConfig
@@ -14822,6 +14912,7 @@ class ModelDriver:
         phys_cfg = PhysicsConfig(
             tofd_beljaars=cfg.tofd_beljaars, tofd=cfg.tofd,
             module_checkpoint=cfg.physics_module_checkpoint,
+            height_form=cfg.physics_height_form,
             radiation=RadiationConfig(
                 scheme=_rad_scheme if _rad_scheme != "none" else "none",
                 # cfg.S_0 (--solar-s0) is the constant-solar TSI on every lane;
@@ -14887,6 +14978,10 @@ class ModelDriver:
                                   if cfg.ghg_forcing == "constant" else None)),
             cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem),
                                           variant=cfg.ozone_chem_variant),
+            cam6_h2o_ch4ox=bool(cfg.cam6_h2o_ch4ox_file),
+            dry_adjustment=DryAdjustmentConfig(
+                enabled=bool(cfg.cam_dry_adjustment),
+                gate_width_K=cfg.cam_dry_adjustment_gate_width_K),
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
@@ -15203,7 +15298,7 @@ class ModelDriver:
                 f"{DT_PHYS / cfg.cld_macmic_num_steps:.1f} s inside each "
                 "physics step, after the convective increment")
         _cam6_act, _cam6_hw = None, None
-        if cfg.morrison_prognostic_droplet_number:
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_modal":
             _cam6_act, _cam6_hw = self._cam6_activation_setup(
                 phys_cfg, DT_PHYS / cfg.cld_macmic_num_steps)
             logger.info(
@@ -15238,6 +15333,26 @@ class ModelDriver:
                 f"  CAM6 cirrus nucleation (Liu-Penner, pre-existing ice): prescribed "
                 f"aerosol from {cfg.cirrus_aerosol_file}, top_lev={_cirrus_setup.top_lev}")
 
+        _hetfrz_setup = None
+        if cfg.morrison_cirrus_mixed_phase_standin == "cam6_hetfrz":
+            # CAM6 CMIP6 droplet freezing (hetfrz_classnuc): same cells, clock and
+            # top_lev (trop_cloud_top_lev) as the cirrus aerosol above.
+            from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
+                load_hetfrz_setup)
+            _hetfrz_setup = load_hetfrz_setup(cfg.hetfrz_aerosol_file, _cirrus_setup.top_lev)
+            _nh_file = int(np.load(cfg.hetfrz_aerosol_file)["PS"].shape[-1])
+            _nh_want = (int(np.prod(np.shape(_ps_chk))) if _cirrus_cells is None
+                        else int(_vl_cir.partition.nCells_global))
+            if _nh_file != _nh_want:
+                raise ValueError(f"hetfrz_aerosol_file has {_nh_file} cells, the run's "
+                                 f"{'global mesh' if _cirrus_cells is not None else 'columns'} "
+                                 f"{_nh_want}")
+            logger.info(
+                f"  CAM6 CMIP6 droplet freezing (classical nucleation, Meyers off): aerosol "
+                f"from {cfg.hetfrz_aerosol_file}, cloud-borne = "
+                f"{_hetfrz_setup.cloudborne_ratio} x interstitial, top_lev="
+                f"{_hetfrz_setup.aerosol.top_lev}")
+
         _cam6_rad_aer = None
         if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
             from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
@@ -15263,6 +15378,30 @@ class ModelDriver:
                 f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
                 f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
                 f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_bulk":
+            from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+                trop_cloud_top_lev)
+            from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+                Cam6BulkActivation, load_bulk_aerosol_props)
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                BULK_PROPERTY_FILES, STRAT_PROPERTY_FILES)
+            from legoesm.atmosphere.physics.turbulence.integration import resolved_clubb_config
+            # same species, same order as the radiation setup (rad_constituents)
+            _bulk_pp = (([f for _, f in BULK_PROPERTY_FILES] if _cam6_rad_aer.bulk_file is not None else [])
+                        + ([f for _, _, f in STRAT_PROPERTY_FILES]
+                           if _cam6_rad_aer.strat_file is not None else []))
+            _pref_mid = np.asarray(self.sigma.pressure_at_full(jnp.asarray(constants.p_ref)))
+            _cam6_act = Cam6BulkActivation(
+                _cam6_rad_aer, load_bulk_aerosol_props(
+                    [Path(cfg.cam6_radiation_aerosol_physprops_dir) / f for f in _bulk_pp]),
+                trop_cloud_top_lev(_pref_mid,
+                                   resolved_clubb_config(phys_cfg.turbulence).trop_cloud_top_press),
+                float(cfg.morrison_bulk_activation_qc_log_width),
+                float(cfg.morrison_bulk_activation_cf_log_width))
+            logger.info(
+                f"  CAM6 droplet activation: BULK (ndrop_bam) on the CAM radiation aerosol, "
+                f"{len(_bulk_pp)} species, top_lev={_cam6_act.top_lev}, log widths cloud water "
+                f"{_cam6_act.qc_log_width}, cloud fraction {_cam6_act.cf_log_width}")
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
@@ -15282,6 +15421,7 @@ class ModelDriver:
                                 mynn_initflag=mynn_initflag,
                                 cam6_activation=_cam6_act,
                                 cirrus_aerosol=_cirrus_setup,
+                                hetfrz_aerosol=_hetfrz_setup,
                                 cam6_radiation_aerosol=_cam6_rad_aer,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
@@ -16890,6 +17030,8 @@ class ModelDriver:
         _last_force_day = None
         _cam6_held = None
         _cirrus_held = None
+        _ch4ox_held = None
+        _hetfrz_held = None
         # External CMIP6 forcing (ozone file / aerosol / transient GHG) on
         # the MPAS path: threaded through the same per-step TRACED
         # ``forcing`` dict as T_sfc, refreshed at daily cadence.  The
@@ -17112,6 +17254,9 @@ class ModelDriver:
                 "zc_T_prev",
                 "zc_q_v_prev",
                 "zc_p_s_prev",
+                # rad_heating_p_s: zero = no radiation step yet; the held
+                # heating is then used as held until the next radiation step.
+                "rad_heating_p_s",
                 # mf_cloudfrac / mf_qc (2026-11-23, vote): CAM7 CLUBB-MF
                 # plume cloud lag carry; zero = no plume cloud, the state of
                 # any run before the option (MF off writes nothing else).
@@ -17775,7 +17920,9 @@ class ModelDriver:
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
                     or _cirrus_setup is not None
-                    or _cam6_rad_aer is not None):
+                    or _hetfrz_setup is not None
+                    or _cam6_rad_aer is not None
+                    or cfg.cam6_h2o_ch4ox_file):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
                 # ``START_DAY + step*DT`` rounds differently from the unbroken
                 # run's ``0 + (start_step+step)*DT`` (1 ulp at step 219 of a
@@ -18010,7 +18157,7 @@ class ModelDriver:
                         day_to_date(self._insolation_day(0.0),
                                     ref_year=int(cfg.start_year))[2],
                         dtype=jnp.int32)
-                if _cam6_act is not None:
+                if _cam6_hw is not None:
                     # CAM prescribed_aero_adv: the two monthly records held on
                     # device, reloaded when the bracket moves, linearly
                     # interpolated to this step's start time (noleap days since
@@ -18030,6 +18177,14 @@ class ModelDriver:
                     _cirrus_held, _forcing["cirrus_aerosol"] = cirrus_aerosol_forcing(
                         cfg.cirrus_aerosol_file, _cirrus_setup, _force_day % NOLEAP_ONE_YR,
                         held=_cirrus_held, cells=_cirrus_cells)
+                if _hetfrz_setup is not None:
+                    # CNT freezing aerosol: linear mixing ratios, same record handling.
+                    from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (  # noqa: E501
+                        HETFRZ_FIELDS)
+                    _hetfrz_held, _forcing["hetfrz_aerosol"] = cirrus_aerosol_forcing(
+                        cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
+                        _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
+                        fields=HETFRZ_FIELDS, suffix="")
                 if _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
@@ -18046,6 +18201,28 @@ class ModelDriver:
                             (_force_day % NOLEAP_ONE_YR if _cam6_rad_aer.strat_file.cyclic
                              else serial_noleap_days(int(cfg.start_year), _force_day)),
                             _cam6_rad_held[1])
+                if cfg.cam6_h2o_ch4ox_file:
+                    # CAM6 h2o_ch4ox_ext_file, every step as CAM (vote S2 C):
+                    # the bracketing records held on device, reloaded when the
+                    # bracket moves; the physics blends them with this step's
+                    # time weight and interpolates to this step's pressures.
+                    from legoesm.forcing.external import (
+                        h2o_ch4ox_records, h2o_ch4ox_time_index)
+                    _cdt = self.state.T.data.dtype
+                    _cx = h2o_ch4ox_time_index(cfg.cam6_h2o_ch4ox_file,
+                                               _force_day, int(cfg.start_year))
+                    _ci0 = int(np.floor(_cx))
+                    if _ch4ox_held is None or _ch4ox_held[0] != _ci0:
+                        _clo, _chi, _cpl = h2o_ch4ox_records(
+                            cfg.cam6_h2o_ch4ox_file, _ci0,
+                            jnp.asarray(self._owned_p_s_and_lat()[1]).reshape(-1))
+                        _ch4ox_held = (_ci0, jnp.asarray(_clo, _cdt),
+                                       jnp.asarray(_chi, _cdt),
+                                       jnp.asarray(_cpl, _cdt))
+                    _forcing["h2o_ch4ox_lo"] = _ch4ox_held[1]
+                    _forcing["h2o_ch4ox_hi"] = _ch4ox_held[2]
+                    _forcing["h2o_ch4ox_plev"] = _ch4ox_held[3]
+                    _forcing["h2o_ch4ox_w"] = jnp.asarray(_cx - _ci0, _cdt)
                 # Surface heat fluxes for the convective diurnal-cycle CAPE
                 # subtraction, which is what delays land storms from noon to
                 # late afternoon.  They are the PREVIOUS step's: turbulence
@@ -18277,6 +18454,11 @@ class ModelDriver:
                         (self._voronoi_layout.local_mesh
                          if self._voronoi_layout is not None else self.model.mesh),
                         self.model.sigma_coord, _phys_state, _forcing))
+            # Handles the checkpoint writer reads and the step replaces
+            # (``_last``: the column adapters' native state).
+            _pre_step = (self.state, getattr(self.model, "_sfc_diag", None),
+                         self._mynn_col_pending,
+                         getattr(self.model, "_last", None))
             if self._mpas_step_export is not None:
                 # Differentiable-step export (review F9): hand the production
                 # closures built above to mpas_diff_step and stop BEFORE the
@@ -18360,6 +18542,40 @@ class ModelDriver:
                         _led_accum = (_ls if _led_accum is None
                                       else _led_accum + _ls)
                         _led_nsteps += 1
+            # Per-step finite tripwire (winds, T, p_s, terrain, EVERY tracer),
+            # placed before the eager ice/land/post-step edits and before the
+            # persisted physics-carry handle is refreshed, so the dump below
+            # is the PRE-step restart set of the failing step (state, physics
+            # carry, land, ice, flux lags; the step's forcing is not dumped,
+            # it follows from the model day).  The compiled step is
+            # untouched.  One bad tracer cell covers the globe within a day
+            # and is absorbed by the microphysics into finite, wrong
+            # tendencies, so the run must stop here.
+            if not self._checkpoint_state_finite():
+                _bad_day = START_DAY + (step + 1) * DT / 86400.0
+                run_status = f"BLOWUP at day {_bad_day - START_DAY:.1f}"
+                logger.error(
+                    "%s: non-finite state after step %d (abs step %d, day "
+                    "%.6f), rank %s: %s.  Writing the PRE-step state as "
+                    "blowup_state for replay; run invalid for scoring.",
+                    run_status, step, start_step + step + 1, _bad_day,
+                    getattr(self, "_mpi_rank", 0), self._nonfinite_report())
+                # Swap the pre-step set in for the dump only: after the loop
+                # the driver must still hold the failing state, as on every
+                # other blow-up path (end-of-run summary, timeseries).
+                _bad = (self.state, getattr(self.model, "_sfc_diag", None),
+                        self._mynn_col_pending,
+                        getattr(self.model, "_last", None))
+                for _set in (_pre_step, _bad):
+                    (self.state, self.model._sfc_diag,
+                     self._mynn_col_pending) = _set[:3]
+                    if hasattr(self.model, "_last"):
+                        self.model._last = _set[3]
+                    if _set is _pre_step:
+                        self._write_blowup_state(
+                            start_step + step,
+                            START_DAY + step * DT / 86400.0)
+                break
             if _land_presc_on:
                 from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
                 from legoesm.forcing.prescribed_land import prescribed_land_external_budget

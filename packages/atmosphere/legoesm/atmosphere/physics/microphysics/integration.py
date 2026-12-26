@@ -55,11 +55,23 @@ from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E5
     ActivationConfig,
     activated_nc_field,
 )
-from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import aerosol_at_model_levels
+from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+    Cam6AerosolActivation,
+    aerosol_at_model_levels,
+)
 from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
     cirrus_aerosol_at_model_levels,
 )
-from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import cam6_microp_aero_npccn
+from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
+    cam6_microp_aero_inputs,
+    cam6_microp_aero_npccn,
+)
+from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import cam6_hetfrz_rates
+from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+    Cam6BulkActivation,
+    cam6_bulk_contact_nacon,
+    cam6_bulk_npccn,
+)
 from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import cam6_naai, wsubi_from_wp2
 from legoesm.atmosphere.physics.microphysics.config import (
     MICROPHYSICS_PRECISION_MODULE,
@@ -95,6 +107,9 @@ from legoesm.atmosphere.physics.microphysics.sdm import sdm_microphysics
 from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
 from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
 from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+    cam6_radiation_aerosol_mmr,
+)
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
@@ -280,6 +295,7 @@ def min_tracer_slots(scheme_name: str, scheme_config=None) -> int:
 
 from legoesm.atmosphere.physics._shared import compute_layer_dz as _compute_heights_from_sigma
 from legoesm.atmosphere.physics._shared import compute_rho as _compute_rho
+from legoesm.atmosphere.physics._shared import require_height_form
 
 
 def _incloud_liquid_cloud_fraction(phys_state, q_v_col, T_col, p_full_col,
@@ -347,6 +363,8 @@ def make_microphysics_physics(
     cam6_activation=None,
     cirrus_aerosol=None,
     gradient=None,
+    hetfrz_aerosol=None,
+    height_form: str = "pressure_thickness",
     *, condensate_slots=None,
 ) -> Callable:
     """Create a physics function for microphysics matching a model's signature.
@@ -380,6 +398,11 @@ def make_microphysics_physics(
     gradient : PhysicsGradientConfig, optional
         Derivative treatment (``PhysicsConfig.gradient``): the Morrison
         kernel's backward override.  hydrostatic/mpas lanes only.
+    hetfrz_aerosol : cam6_hetfrz_classnuc.HetfrzSetup, optional
+        Start-up constants of the CNT freezing aerosol; required by, and read
+        only under, Morrison ``cirrus_mixed_phase_standin="cam6_hetfrz"``
+        (hydrostatic/mpas lanes), which then reads
+        ``forcing["hetfrz_aerosol"]`` every step.
 
     Returns
     -------
@@ -398,6 +421,7 @@ def make_microphysics_physics(
             "microphysics; this lane would silently use the constant.")
     require_relvar_for_kk2000_cam6(microphysics_config, relvar_from_clubb)
     require_relvar_scheme_lane(microphysics_config, model_type)
+    require_height_form(height_form, model_type)
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
     elif gradient is not None:
@@ -413,7 +437,12 @@ def make_microphysics_physics(
                                             relvar_from_clubb=relvar_from_clubb,
                                             cam6_activation=cam6_activation,
                                             cirrus_aerosol=cirrus_aerosol,
-                                            gradient=gradient)
+                                            gradient=gradient,
+                                            hetfrz_aerosol=hetfrz_aerosol,
+                                            height_form=height_form)
+    elif hetfrz_aerosol is not None:
+        raise ValueError(f"hetfrz_aerosol is wired on the hydrostatic/mpas lanes only "
+                         f"(got model_type={model_type!r}).")
     elif cirrus_aerosol is not None:
         raise ValueError(f"cirrus_aerosol is wired on the hydrostatic/mpas lanes only "
                          f"(got model_type={model_type!r}).")
@@ -752,6 +781,8 @@ def _make_hydrostatic_microphysics(
     cam6_activation=None,
     cirrus_aerosol=None,
     gradient=None,
+    hetfrz_aerosol=None,
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create microphysics physics_fn for PrimitiveEquationModel.
 
@@ -811,12 +842,29 @@ def _make_hydrostatic_microphysics(
     if cam6_activation is not None and not _prog_nc:
         raise ValueError("cam6_activation is read only under "
                          "prognostic_droplet_number=True.")
+    if cam6_activation is not None and not isinstance(
+            cam6_activation, (Cam6AerosolActivation, Cam6BulkActivation)):
+        raise TypeError("cam6_activation must be a Cam6AerosolActivation (modal) or a "
+                        f"Cam6BulkActivation (bulk), got {type(cam6_activation).__name__}")
+    _bulk_act = isinstance(cam6_activation, Cam6BulkActivation)
     _cirrus_lp = getattr(scheme_config, "cirrus_nucleation", "fixed") == "cam6_liu_penner"
     if _cirrus_lp and (cirrus_aerosol is None or not _incloud):
         raise ValueError('cirrus_nucleation="cam6_liu_penner" needs the prescribed '
                          "aerosol setup (cirrus_aerosol) and warm_rain_incloud=True.")
     if cirrus_aerosol is not None and not _cirrus_lp:
         raise ValueError('cirrus_aerosol is read only under cirrus_nucleation="cam6_liu_penner".')
+    _bulk_frz = getattr(scheme_config, "cirrus_mixed_phase_standin", "cooper") == "cam6_bulk"
+    if _bulk_frz and not _bulk_act:
+        raise ValueError('cirrus_mixed_phase_standin="cam6_bulk" (CAM\'s bulk-aerosol droplet '
+                         "freezing) needs bulk droplet activation (a Cam6BulkActivation), whose "
+                         "aerosol supplies the contact nuclei.")
+    _hetfrz = getattr(scheme_config, "cirrus_mixed_phase_standin", "cooper") == "cam6_hetfrz"
+    if _hetfrz and (hetfrz_aerosol is None or not _prog_nc):
+        raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" (CAM6 CMIP6 classical-nucleation '
+                         "freezing) needs its aerosol setup (hetfrz_aerosol) and "
+                         "prognostic_droplet_number=True.")
+    if hetfrz_aerosol is not None and not _hetfrz:
+        raise ValueError('hetfrz_aerosol is read only under cirrus_mixed_phase_standin="cam6_hetfrz".')
 
     def physics_fn(
         state: HydrostaticState,
@@ -1044,10 +1092,20 @@ def _make_hydrostatic_microphysics(
                 # CAM6 microp_aero_run immediately before micro_mg (user
                 # decision 2026-10-24, 2), on this sub-step's post-CLUBB state.
                 _ast = _kw["cloud_fraction"]
-                _npccn = cam6_activation_npccn(
-                    T_col, q_v_col, p_full_col, p_half_col, _n["N_c"],
-                    hydrometeors.q_c, hydrometeors.q_i, _ast, phys_state, forcing,
-                    cam6_activation, dt)
+                if _bulk_act:
+                    _npccn, _bulk_mmr = cam6_bulk_activation_npccn(
+                        T_col, p_full_col, p_half_col, _n["N_c"], hydrometeors.q_c,
+                        hydrometeors.q_i, _ast, phys_state, forcing, cam6_activation, dt,
+                        jnp.asarray(grid.latCell).reshape(ncol))
+                    if _bulk_frz:
+                        _kw["nacon"] = cam6_bulk_contact_nacon(
+                            _bulk_mmr, T_col, p_full_col, cam6_activation.props,
+                            cam6_activation.top_lev)
+                else:
+                    _npccn = cam6_activation_npccn(
+                        T_col, q_v_col, p_full_col, p_half_col, _n["N_c"],
+                        hydrometeors.q_c, hydrometeors.q_i, _ast, phys_state, forcing,
+                        cam6_activation, dt, height_form)
                 _kw["npccn"] = number_per_mass_to_per_volume(_npccn, rho)
                 # pbuf CLDO = ast from top_lev down (micro_mg_cam.F90:1829)
                 _below = jnp.arange(nlev) >= cam6_activation.top_lev
@@ -1061,7 +1119,15 @@ def _make_hydrostatic_microphysics(
                     hydrometeors.q_i, _get_tracer("N_i"), _kw["cloud_fraction"],
                     phys_state, forcing, cirrus_aerosol,
                     jnp.asarray(grid.latCell).reshape(ncol),
-                    scheme_config.cirrus_T_width_K, scheme_config.cirrus_rel_width)
+                    scheme_config.cirrus_T_width_K, scheme_config.cirrus_rel_width,
+                    meyers=_bulk_frz)
+            if _hetfrz:
+                # CAM6 microp_aero_run -> hetfrz_classnuc_cam_calc after the droplet
+                # activation and ice nucleation, on the same pre-microphysics state.
+                _kw["hetfrz"] = cam6_hetfrz_frz(
+                    T_col, p_full_col, hydrometeors.q_c, _n["N_c"], _ast, forcing,
+                    hetfrz_aerosol, dt, scheme_config.hetfrz_T_width_K,
+                    scheme_config.hetfrz_rel_width)
             _kw.update(sundqvist_lane_kwargs(
                 scheme_name, grid, ncol,
                 state.tracers is not None and "q_i" in state.tracers,
@@ -1225,16 +1291,19 @@ def _make_hydrostatic_microphysics(
     return physics_fn
 
 
-def cam6_activation_columns(T_col, q_v_col, p_full_col, p_half_col):
+def cam6_activation_columns(T_col, q_v_col, p_full_col, p_half_col,
+                            height_form="pressure_thickness"):
     """``(pmid, pint, rpdel, zm)`` for CAM6 droplet activation, top-first: the
     heights are the hydrostatic ones the lane's turbulence (CLUBB) uses."""
-    zm, _ = compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
+    zm, _ = compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col,
+                                       form=height_form)
     rpdel = 1.0 / (p_half_col[:, 1:] - p_half_col[:, :-1])
     return p_full_col, p_half_col, rpdel, zm
 
 
 def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_c, q_i,
-                          ast, phys_state, forcing, setup, dtmicro):
+                          ast, phys_state, forcing, setup, dtmicro,
+                          height_form="pressure_thickness"):
     """CAM6 ``microp_aero_run`` npccn [1/kg/s] from the prescribed aerosol in
     ``forcing["cam6_aerosol"]`` and the carried CLUBB / CLDO fields."""
     aer = None if forcing is None else forcing.get("cam6_aerosol")
@@ -1243,7 +1312,8 @@ def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_
             "prognostic_droplet_number=True but no forcing['cam6_aerosol'] reached "
             "the microphysics; the driver must thread the CAM6 aerosol climatology.")
     ncol, nlev = T_col.shape
-    pmid, pint, rpdel, zm = cam6_activation_columns(T_col, q_v_col, p_full_col, p_half_col)
+    pmid, pint, rpdel, zm = cam6_activation_columns(
+        T_col, q_v_col, p_full_col, p_half_col, height_form)
     aer_num, aer_mass = aerosol_at_model_levels(aer, setup, pmid)
     return cam6_microp_aero_npccn(
         N_c_per_kg, T_col, pmid, pint, rpdel, zm, q_c, q_i,
@@ -1253,8 +1323,23 @@ def cam6_activation_npccn(T_col, q_v_col, p_full_col, p_half_col, N_c_per_kg, q_
         aer_num, aer_mass, setup.props, setup.top_lev, setup.n_max)
 
 
+def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q_i, ast,
+                               phys_state, forcing, setup, dtmicro, lat_rad):
+    """CAM6 ``microp_aero_run`` bulk-aerosol ``(npccn [1/kg/s], mmr)`` from the CAM
+    radiation aerosol in ``forcing`` (the same species and mixing ratios radiation reads,
+    returned as ``mmr`` for the contact nuclei) and CLUBB's wp2 carry."""
+    ncol, nlev = T_col.shape
+    mmr, _ = cam6_radiation_aerosol_mmr(setup.aerosol, forcing, T_col, p_full_col, p_half_col,
+                                        lat_rad)
+    wsub, _ = cam6_microp_aero_inputs(q_c, q_i, phys_state.clubb_wp2_iface.reshape(ncol, nlev + 1),
+                                      setup.top_lev)
+    return cam6_bulk_npccn(N_c_per_kg, T_col, p_full_col, q_c, wsub, ast, mmr, setup.props,
+                           setup.top_lev, dtmicro, setup.qc_log_width,
+                           setup.cf_log_width), mmr
+
+
 def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,
-                     phys_state, forcing, setup, lat_rad, T_width_K, rel_width):
+                     phys_state, forcing, setup, lat_rad, T_width_K, rel_width, meyers=False):
     """CAM6 activated ice number naai [1/kg] (microp_aero_run's wsubi and
     nucleate_ice_cam_calc) from ``forcing["cirrus_aerosol"]``, CLUBB's wp2 carry,
     the CAM chem tropopause and ``ast``."""
@@ -1272,7 +1357,21 @@ def cam6_cirrus_naai(T_col, q_v_col, p_full_col, p_half_col, q_c, q_i, N_i, ast,
     wsubi = wsubi_from_wp2(wp2.reshape(ncol, nlev + 1), setup.top_lev)
     return cam6_naai(T_col, q_v_col, p_full_col, q_c, q_i, N_i, ast, wsubi,
                      a["num_a1"], a["num_a2"], a["num_a3"], a["dst_a3"], a["ncl_a3"],
-                     a["so4_a3"], troplev, setup.top_lev, T_width_K, rel_width)
+                     a["so4_a3"], troplev, setup.top_lev, T_width_K, rel_width, meyers=meyers)
+
+
+def cam6_hetfrz_frz(T_col, p_full_col, q_c, N_c_per_kg, ast, forcing, setup, dtmicro, T_width_K,
+                    rel_width):
+    """CAM6 CMIP6 ``(frzimm, frzcnt, frzdep)`` [1/cm^3/s] (hetfrz_classnuc_cam_calc) from
+    ``forcing["hetfrz_aerosol"]`` (linear in time and pressure) and ``ast``."""
+    aer = None if forcing is None else forcing.get("hetfrz_aerosol")
+    if aer is None:
+        raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" but no '
+                         "forcing['hetfrz_aerosol'] reached the microphysics.")
+    a = cirrus_aerosol_at_model_levels(aer, setup.aerosol, p_full_col, log=False)
+    rates = with_precision_override(MICROPHYSICS_PRECISION_MODULE)(cam6_hetfrz_rates)
+    return rates(T_col, p_full_col, q_c, N_c_per_kg, ast, a, setup.cloudborne_ratio, setup.props,
+                 dtmicro, setup.aerosol.top_lev, T_width_K, rel_width)
 
 
 # ===========================================================================
