@@ -320,6 +320,37 @@ def test_trigger_width_cli_reaches_the_zm_config():
             == ZhangMcFarlaneConfig().trigger_width_J_kg)
 
 
+def test_parcel_heat_capacities_cli_reaches_the_zm_config():
+    cfg = _mpas(_parse(["--convection", "zhang_mcfarlane",
+                        "--zm-parcel-heat-capacities", "cam6"]))
+    assert cfg.zm_parcel_heat_capacities == "cam6"
+    cfg.validate_strict()
+    assert convection_config_for(cfg).zhang_mcfarlane.parcel_heat_capacities == "cam6"
+    unset = _mpas(_parse(["--convection", "zhang_mcfarlane"]))
+    assert unset.zm_parcel_heat_capacities is None
+    assert convection_config_for(unset).zhang_mcfarlane.parcel_heat_capacities == "legoesm"
+    with pytest.raises(SystemExit):
+        _parse(["--convection", "zhang_mcfarlane", "--zm-parcel-heat-capacities", "cam"])
+
+
+@pytest.mark.parametrize("value", ["cam", "CAM6", "", 4188.0, True])
+def test_parcel_heat_capacities_unknown_name_refused(value):
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 zm_parcel_heat_capacities=value))
+    with pytest.raises(ValueError, match="zm_parcel_heat_capacities"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="parcel_heat_capacities"):
+        convection_config_for(cfg)
+
+
+def test_parcel_heat_capacities_refused_off_zhang_mcfarlane():
+    cfg = _mpas(ExperimentConfig(convection="bechtold", zm_parcel_heat_capacities="cam6"))
+    with pytest.raises(ValueError, match="zm_parcel_heat_capacities"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="Zhang-McFarlane"):
+        convection_config_for(cfg)
+
+
 def test_production_deck_names_the_trigger_width_at_its_default():
     import yaml
     deck = yaml.safe_load(_DECK.read_text())
