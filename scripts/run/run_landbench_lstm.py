@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """LandBench's simple AI baseline at the flux towers: one LSTM for all towers, written as a submission for score_towers.py.
 
-A daily LSTM reads the HISTORY completed days before a day (daily means of the seven weather variables of the benchmark's tower
-forcing) and what is known of the site: vegetation class, latitude, soil texture of the surface map, mean weather of 2000-2014.  A
+A daily LSTM reads the completed days before a day, HISTORY of them for the first day of a WINDOW and up to WINDOW - 1 more for the
+others (daily means of the seven weather variables of the benchmark's tower forcing), and what is known of the site: vegetation class, latitude, soil texture of the surface map, mean weather of 2000-2014.  A
 small network turns its state, the current half-hour's weather, the local time of day and the site into the nine target variables.
 No leaf area, no CO2, no measured flux of any day as input; a held-out tower is predicted like any other.
 
 Training: training towers in the training years only (nothing else is read).  Loss: squared error over the measured half-hours of
-a WINDOW of days, each variable in units of its training standard deviation; towers are drawn with equal probability, and the
-variables measured in a window count the same.  Early stopping on a tenth of the training towers (whole 40 km clusters, all
+a WINDOW of days, each variable in units of its training standard deviation; towers are drawn with equal probability, and every
+variable measured in a window counts the same, however few its values (the scores are medians over towers per variable).  Hourly
+towers are compared with the mean of both half-hours, like in the scorer.  Early stopping on a tenth of the training towers (whole 40 km clusters, all
 years) and on VAL_YEARS of the others, half and half; neither is trained on.  Submission = mean of the runs of several seeds.
 Voted by author, codex and GLM, 2026-12-25 (network size, optimizer and lengths: author).
 
@@ -45,7 +46,7 @@ VAL_YEARS, VAL_SHARE = (2013, 2014), 0.1
 HISTORY, WINDOW = 365, 30         # days
 HIDDEN, BATCH, STEPS, EVERY = 128, 128, 20000, 500
 LEARNING_RATE = 1e-3
-YEAR_2000 = 366                   # days: 2000 stands in for the year before the record
+LEAP_DAY = 59                     # index of 29 February 2000
 
 
 class Net(eqx.Module):
@@ -150,16 +151,19 @@ def windows(measured, allowed) -> np.ndarray:
 
 
 def past(first_days) -> np.ndarray:
-    """(.., HISTORY + WINDOW - 1) indices of the days the LSTM reads for the WINDOW days from first_days; before 2000: the same days of 2000."""
+    """(.., HISTORY + WINDOW - 1) indices of the days the LSTM reads for the WINDOW days from first_days; 1999: the same dates of 2000."""
     i = np.asarray(first_days)[..., None] + np.arange(-HISTORY, WINDOW - 1)
-    return np.where(i < 0, i + YEAR_2000, i)
+    j = i + 365
+    return np.where(i < 0, j + (j >= LEAP_DAY), i)
 
 
 # --- training --------------------------------------------------------------------------------------------------------
-def loss(net, daily, now, site, y):
-    """Mean over the variables measured in each window of the mean squared error over their measured half-hours."""
-    ok = jnp.isfinite(y)
-    e = jnp.where(ok, jax.vmap(net)(daily, now, site) - jnp.where(ok, y, 0), 0) ** 2
+def loss(net, daily, now, site, y, hourly):
+    """Mean over all (window, variable) with a measurement of the mean squared error over the measured half-hours; on hourly days
+    (window, day) the value stored at the full hour stands for both halves."""
+    ok, p = jnp.isfinite(y), jax.vmap(net)(daily, now, site)
+    p = p.at[:, :, ::2].set(jnp.where(hourly[:, :, None, None], (p[:, :, ::2] + p[:, :, 1::2]) / 2, p[:, :, ::2]))
+    e = jnp.where(ok, p - jnp.where(ok, y, 0), 0) ** 2
     n = ok.sum((1, 2))
     return (e.sum((1, 2)) / jnp.maximum(n, 1)).sum() / jnp.maximum((n > 0).sum(), 1)
 
@@ -171,8 +175,11 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
     daily, now, fixed = daily[is_train], now[is_train], fixed[is_train]
     y = read(towers, names, TARGETS, f"{max(years)}-12-31")  # training towers and years, nothing else
     val = validation_towers(names, json.loads(pathlib.Path(st.SPLITS).read_text())["clusters"], np.random.default_rng(0))  # the same for every seed
-    late = np.isin(days_of(FIRST_DAY, f"{max(years)}-12-31").year, VAL_YEARS)
+    year = days_of(FIRST_DAY, f"{max(years)}-12-31").year.values
+    late, hourly = np.isin(year, VAL_YEARS), xr.open_zarr(towers).dt_native_year.sel(site=names, year=year).values == 60
     m, d = scale(y[~val][:, ~late], (0, 1, 2))
+    if not np.isfinite([m, d]).all():
+        raise ValueError(f"a variable without training data: mean {m}, standard deviation {d}")
     y, measured = (y - m) / d, np.isfinite(y).any((2, 3))
     fit = windows(measured, ~val[:, None] & ~late)
     check = [windows(measured, a) for a in (val[:, None] & np.ones_like(late), ~val[:, None] & late)]
@@ -183,7 +190,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
     def put(i, k):
         """Batch of the windows that start on day k at tower i."""
         days = k[:, None] + np.arange(WINDOW)
-        return [jnp.asarray(a) for a in (daily[i[:, None], past(k)], now[i[:, None], days], fixed[i], y[i[:, None], days])]
+        return [jnp.asarray(a) for a in (daily[i[:, None], past(k)], now[i[:, None], days], fixed[i], y[i[:, None], days], hourly[i[:, None], days])]
 
     net = Net(fixed.shape[1], jax.random.PRNGKey(seed))
     opt = create_optimizer(TrainingConfig(lr=LEARNING_RATE, total_steps=steps, warmup_steps=steps // 20))
@@ -225,12 +232,12 @@ def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
     create_store(out, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
     g, n = zarr.open_group(out), daily.shape[1]
-    starts = np.append(np.arange(0, n - WINDOW, WINDOW), n - WINDOW)  # the last window overlaps the one before
+    starts = np.append(np.arange(0, n - WINDOW, WINDOW), n - WINDOW)  # the last window may overlap the one before, whose days stay
     for i in range(len(listed)):
         x = [jnp.asarray(daily[i][past(starts)]), jnp.asarray(now[i][starts[:, None] + np.arange(WINDOW)]), jnp.asarray(np.broadcast_to(fixed[i], (len(starts), fixed.shape[1])))]
         y = np.mean([np.asarray(run(net, *x)) * np.array(a["std"]) + np.array(a["mean"]) for net, a in zip(nets, metas)], 0)
         z = np.empty((n, 48, len(TARGETS)), "f4")
-        for k, b in zip(starts, y):
+        for k, b in zip(starts[::-1], y[::-1]):
             z[k:k + WINDOW] = b
         for j, v in enumerate(TARGETS):
             g[v][i] = z[..., j].ravel()

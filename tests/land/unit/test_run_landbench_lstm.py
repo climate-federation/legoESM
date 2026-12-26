@@ -31,15 +31,18 @@ def world(tmp_path, monkeypatch):
     x = {"SW_IN": 600 * sun * rng.uniform(0.3, 1, (12, n // 48)).repeat(48, 1), "WS": wind.repeat(48, 1)}
     x |= {v: x["SW_IN"] / 100 + 5 for v in ls.WEATHER if v not in x}  # no noise to learn by heart
     le = 0.5 * x["SW_IN"] + 50 * np.roll(wind, 1, 1).repeat(48, 1)
-    y = {v: np.full((12, n), np.nan) for v in ls.TARGETS} | {"LE_F_MDS": le.copy(), "TS_F_MDS_1": 10 + 0.01 * x["SW_IN"]}
+    y = {v: k + 0.01 * x["SW_IN"] for k, v in enumerate(ls.TARGETS)} | {"LE_F_MDS": le.copy()}
     y["LE_F_MDS"][rng.random((12, n)) < 0.3] = np.nan
-    for v in ("LE_F_MDS", "TS_F_MDS_1"):
+    for v in ls.TARGETS:
+        y[v][3, ::2] = (y[v][3, ::2] + y[v][3, 1::2]) / 2  # an hourly tower
+        y[v][3, 1::2] = np.nan
         y[v][10:] = POISON
         y[v][:, T.year == 2002] = POISON
     co = {"site": SITES, "time": T}
     enc = {"time": {"units": "minutes since 2000-01-01 00:00:00", "dtype": "int64"}}
     xr.Dataset({k: (("site", "time"), v.astype("f4")) for k, v in x.items()}, coords=co).to_zarr(tmp_path / "met.zarr", encoding=enc)
-    xr.Dataset({k: (("site", "time"), v.astype("f4")) for k, v in y.items()} | {"igbp": ("site", ["GRA", "ENF", "", "CSHs"] * 3)}, coords=co).to_zarr(tmp_path / "towers.zarr", encoding=enc)
+    xr.Dataset({k: (("site", "time"), v.astype("f4")) for k, v in y.items()} | {"igbp": ("site", ["GRA", "ENF", "", "CSHs"] * 3), "dt_native_year": (("site", "year"), np.where(np.arange(12)[:, None] == 3, 60, 30) * np.ones((1, 3), int))},
+               coords=co | {"year": [2000, 2001, 2002]}).to_zarr(tmp_path / "towers.zarr", encoding=enc)
     pd.DataFrame({"site": SITES, "lat": np.linspace(-40, 60, 12), "lon": 10.0}).to_csv(tmp_path / "sites.csv", index=False)
     (tmp_path / "split.json").write_text(json.dumps({"train": SITES[:10], "test_space": HELD, "test_years": [2002], "clusters": [["S0", "S1", "S2"], ["S10", "S11"]]}))
     lat, lon = np.linspace(-85, 85, 18), np.arange(0, 360, 20.0)
@@ -47,7 +50,7 @@ def world(tmp_path, monkeypatch):
     xr.Dataset({"pft_frac": (("year", "npft", "lat", "lon"), f(1, 17)), "monthly_lai": (("month", "npft", "lat", "lon"), f(12, 17)), "soil_color": (("lat", "lon"), f()),
                 **{k: (("layer", "lat", "lon"), f(2) * lat[None, :, None]) for k in ("sand_pct", "clay_pct", "organic")}}, coords={"lat": lat, "lon": lon}).to_netcdf(tmp_path / "surf.nc")
     for m, k, v in ((ls.st, "SPLITS", tmp_path / "split.json"), (ls.st, "SITES", tmp_path / "sites.csv"), (ls, "LAST_DAY", "2002-12-31"), (ls, "SURFDATA", tmp_path / "surf.nc"), (ls, "VAL_YEARS", (2001,)), (ls, "VAL_SHARE", 0.2),
-                    (ls, "HISTORY", 6), (ls, "WINDOW", 4), (ls, "HIDDEN", 32), (ls, "BATCH", 32), (ls, "EVERY", 100), (ls, "LEARNING_RATE", 5e-3), (lt, "YEARS", (2000, 2002))):
+                    (ls, "HISTORY", 6), (ls, "WINDOW", 5), (ls, "HIDDEN", 32), (ls, "BATCH", 32), (ls, "EVERY", 100), (ls, "LEARNING_RATE", 5e-3), (lt, "YEARS", (2000, 2002))):
         monkeypatch.setattr(m, k, v)
     return tmp_path, le
 
@@ -73,13 +76,31 @@ def test_past_days(monkeypatch):
     assert ls.past([1]).tolist() == [[364, 365, 0, 1]]  # 30 and 31 December 2000 stand in for 1999
 
 
+def test_1999_is_2000_without_its_leap_day(monkeypatch):
+    monkeypatch.setattr(ls, "HISTORY", 365)
+    monkeypatch.setattr(ls, "WINDOW", 1)
+    dates = pd.date_range("2000-01-01", "2000-12-31")[ls.past([0])[0]]
+    assert dates.strftime("%m-%d").tolist() == pd.date_range("1999-01-01", "1999-12-31").strftime("%m-%d").tolist()
+
+
 def test_loss_counts_measured_variables_once():
     y = np.full((2, 1, 48, 9), np.nan)
     y[0, 0, :4, 0], y[0, 0, 7, 1], y[1, 0, :, 0] = 2.0, 3.0, 1.0
     zero = lambda daily, now, site: jnp.zeros((1, 48, 9))
     x = jnp.zeros((2, 1))
-    assert float(ls.loss(zero, x, x, x, jnp.asarray(y))) == pytest.approx((4 + 9 + 1) / 3)
-    assert float(ls.loss(zero, x, x, x, jnp.full((2, 1, 48, 9), jnp.nan))) == 0
+    no = jnp.zeros((2, 1), bool)
+    assert float(ls.loss(zero, x, x, x, jnp.asarray(y), no)) == pytest.approx((4 + 9 + 1) / 3)
+    assert float(ls.loss(zero, x, x, x, jnp.full((2, 1, 48, 9), jnp.nan), no)) == 0
+
+
+def test_loss_of_an_hourly_tower_takes_both_halves():
+    saw = lambda daily, now, site: jnp.broadcast_to(jnp.tile(jnp.array([1.0, 3.0]), 24)[None, :, None], (2, 48, 9))
+    y = np.full((1, 2, 48, 9), np.nan)
+    y[0, 0, ::2, 0] = 2.0  # hourly day: the mean of 1 and 3
+    y[0, 1, :, 1] = np.tile([1.0, 3.0], 24)  # half-hourly day
+    x = jnp.zeros((1, 1))
+    assert float(ls.loss(saw, x, x, x, jnp.asarray(y), jnp.array([[True, False]]))) == 0
+    assert float(ls.loss(saw, x, x, x, jnp.asarray(y), jnp.array([[False, False]]))) == pytest.approx(0.5)
 
 
 def test_windows(monkeypatch):
@@ -111,12 +132,14 @@ def test_it_learns_without_reading_held_out_values(world):
     path, le = world
     metas = [ls.train(path / f"{k}.eqx", k, 1500, path / "towers.zarr", path / "met.zarr") for k in (0, 1)]
     for m in metas:
-        assert max(np.abs(m["mean"][0]), m["std"][0]) < 1000  # no POISON in the scaling
+        assert np.abs(m["mean"] + m["std"]).max() < 1000  # no POISON in the scaling
         assert m["new_towers"] < 0.05 and m["new_years"] < 0.05 and set(m["validation_towers"]).isdisjoint(HELD)
     assert metas[0]["validation_towers"] == metas[1]["validation_towers"]
     ls.predict(path / "p.zarr", [path / "0.eqx", path / "1.eqx"], path / "towers.zarr", path / "met.zarr")
     d = xr.open_zarr(path / "p.zarr")
-    assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and np.isfinite(d.LE_F_MDS.values).all()
+    assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
+    assert len(T) // 48 % 5 == 1  # so the last window overlaps four days of the one before
     test = T.year == 2002
     for i in (0, 10, 11):  # sunlight of the same half-hour and wind of the day before, at a known and at the held-out towers
         assert np.sqrt(np.mean((d.LE_F_MDS.values[i, test] - le[i, test]) ** 2)) < 0.25 * le[i, test].std()
+        assert np.sqrt(np.mean((d.LE_F_MDS.values[i, -96:] - le[i, -96:]) ** 2)) < 0.4 * le[i, test].std()  # the last two days too
