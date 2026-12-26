@@ -439,6 +439,7 @@ def test_kge():
     k = sg.kge(y, x)
     assert k == pytest.approx([1, 1 - 2 ** 0.5, -1, 1 - 2.04 ** 0.5])  # doubled: spread and mean off by one each; mirrored: r = -1; constant 2: r = 0
     assert np.isnan(sg.kge(np.stack([np.ones(5), np.arange(-2.0, 3)], 1), np.ones((5, 2)))).all()
+    assert sg.kge(y[:4, :1], 2.5 - 6e-7 * np.array([[-1.5, -0.5, 0.5, 1.5]]).T) == pytest.approx(1 - 5 ** 0.5, abs=1e-5)  # nearly constant, but in the wrong sense
     tenth = np.full((7, 1), 0.1, "f4")  # its computed spread is not 0
     assert np.isnan(sg.kge(tenth, np.arange(7.0)[:, None])) and sg.kge(np.arange(1.0, 8)[:, None], tenth) == pytest.approx(1 - (2 + (0.1 / 4 - 1) ** 2) ** 0.5)  # the measurement alone decides which cells have one
 

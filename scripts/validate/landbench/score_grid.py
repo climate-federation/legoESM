@@ -441,10 +441,10 @@ def kge(y, x) -> np.ndarray:
     """(cell,) Kling-Gupta efficiency of x (sample, cell) against y, over the samples where y is finite; NaN for a constant y or a mean y of 0; a constant x has correlation 0."""
     with warnings.catch_warnings(), np.errstate(divide="ignore", invalid="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
-        x = np.where(np.isfinite(y), x, np.nan)
+        y, x = np.asarray(y, float), np.where(np.isfinite(y), x, np.nan)
         my, mx, sy, sx = np.nanmean(y, 0), np.nanmean(x, 0), np.nanstd(y, 0), np.nanstd(x, 0)
-        flat_y, flat_x = (np.nanmax(z, 0) - np.nanmin(z, 0) <= 1e-6 * np.nanmax(np.abs(z), 0) for z in (y, x))  # rounding gives a constant some spread
-        sy, sx = np.where(flat_y, 0, sy), np.where(flat_x, 0, sx)
+        flat_y, flat_x = (np.nanmax(z, 0) - np.nanmin(z, 0) <= 1e-12 * np.nanmax(np.abs(z), 0) for z in (y, x))  # rounding gives a constant some spread
+        sy = np.where(flat_y, 0, sy)
         r = np.where(flat_x, 0, np.nanmean((y - my) * (x - mx), 0) / (sy * sx))
         k = 1 - np.sqrt((r - 1) ** 2 + (sx / sy - 1) ** 2 + (mx / my - 1) ** 2)
     return np.where(np.isfinite(k), k, np.nan)
