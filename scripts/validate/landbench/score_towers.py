@@ -25,8 +25,9 @@ no_record is shown, not averaged in.  A variable that was not or could not be sc
 had been submitted.  Without one of the site groups there is no overall number.
 Uncertainty of the headline (uncertainty.csv): 95 % interval over N_DRAWS bootstrap samples of the towers.  Whole clusters of the split
 (towers within 40 km) are drawn with replacement, held-out and other towers apart, the same draw for all variables and site
-groups.  `compare` does it for the difference of two models over the same draws; an interval without 0 means that another choice
-of towers would hardly turn the ranking.  It covers the choice of towers, not that of the years or a model's random seed.
+groups.  `compare` does it for the difference of two models over the same draws; an interval without 0 means that another sample of
+such towers would hardly turn the ranking.  It covers the choice of towers, not that of the years or a model's random seed.  No
+interval is given where a scored variable rests on a single cluster or a draw loses it; with few towers (count in summary.csv) it is rough.
 
 Process scores, beside the headline and never in it; each also for the climatology (<score>_clim), the value to read it against.
 Model and tower use the same measured steps; curves have N_BINS bins with equal numbers of values, equal values share a bin.
@@ -54,6 +55,7 @@ Run (Slurm): score_towers.py baselines --out DIR | score_towers.py score MODEL.z
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -361,12 +363,12 @@ def summary(rows: pd.DataFrame) -> pd.DataFrame:
     return x.groupby(["group", "variable", "score"]).value.describe()[["count", "25%", "50%", "75%"]].reset_index()
 
 
-def roll_up(skill) -> np.ndarray:
-    """(..., UNITS, GROUPS) median skills, NaN = not scored -> (..., HEADLINE_ROWS, GROUPS and "overall"): the means of the headline."""
-    filled, names = np.where(np.isnan(skill), 0.0, skill), list(UNITS)
+def roll_up(skill, zero) -> np.ndarray:
+    """(..., UNITS, GROUPS) median skills -> (..., HEADLINE_ROWS, GROUPS and "overall"): the means of the headline.  zero (UNITS, GROUPS): not
+    scored, counts as skill 0; any other NaN makes its means NaN."""
+    filled, names = np.where(zero, 0.0, skill), list(UNITS)
     means = [filled[..., [names.index(v) for v in x], :].mean(-2) for x in VARIABLE_GROUPS.values()]
     means = np.stack([*means, np.mean(means, 0)], -2)
-    means = np.where(np.isnan(skill).all(-2, keepdims=True), np.nan, means)  # a site group without any score
     out = np.concatenate([skill, means], -2)
     return np.concatenate([out, out[..., [GROUPS.index(g) for g in HEADLINE_GROUPS]].mean(-1, keepdims=True)], -1)
 
@@ -384,36 +386,53 @@ def median(x) -> np.ndarray:
         return np.nanmedian(x, 0).reshape(len(UNITS), len(GROUPS))
 
 
+def not_scored(rows, skill) -> np.ndarray:
+    """(UNITS, GROUPS): no skill although the site group has towers."""
+    return np.isnan(skill) & np.isin(GROUPS, rows.group[rows.variable.isin(list(UNITS))])
+
+
 def headline(rows) -> pd.DataFrame:
     """Skill per site group (columns, and "overall") for every variable, every variable group and "all" of them."""
-    out = pd.DataFrame(roll_up(median(wide(rows).values)), index=pd.Index(HEADLINE_ROWS, name="skill"), columns=[*GROUPS, "overall"])
+    skill = median(wide(rows).values)
+    out = pd.DataFrame(roll_up(skill, not_scored(rows, skill)), index=pd.Index(HEADLINE_ROWS, name="skill"), columns=[*GROUPS, "overall"])
     return out.drop(columns=[g for g in GROUPS if out[g].isna().all()])
 
 
 def bootstrap(tables, splits: dict) -> list[pd.DataFrame]:
     """Headlines of N_DRAWS samples of the towers, (draw, (skill, group)) for each of the tables of site scores; the same draws for all."""
     cluster = {x: str(i) for i, c in enumerate(splits["clusters"]) for x in c}
-    tables = [wide(t) for t in tables]
-    towers = tables[0].index.union(tables[-1].index)
-    members = {c: np.flatnonzero(towers.map(lambda x: cluster.get(x, x)) == c) for c in sorted({cluster.get(x, x) for x in towers})}
+    skills = [wide(t) for t in tables]
+    towers = skills[0].index.union(skills[-1].index)
+    unit = np.array([cluster.get(x, x) for x in towers])
+    members = {c: np.flatnonzero(unit == c) for c in sorted(set(unit))}
     held, rng = {cluster.get(x, x) for x in splits["test_space"]}, np.random.default_rng(0)
     strata = [[c for c in members if (c in held) == h] for h in (True, False)]
     drawn = [np.concatenate([members[c] for s in strata if s for c in rng.choice(s, len(s))]) for _ in range(N_DRAWS)]
     names = pd.MultiIndex.from_product([HEADLINE_ROWS, [*GROUPS, "overall"]], names=["skill", "group"])
-    return [pd.DataFrame(roll_up(np.stack([median(x[d]) for d in drawn])).reshape(N_DRAWS, -1), columns=names) for x in (t.reindex(towers).values for t in tables)]
+    out = []
+    for rows, x in zip(tables, (s.reindex(towers).values for s in skills)):
+        single = np.array([len(set(unit[np.isfinite(c)])) == 1 for c in x.T]).reshape(len(UNITS), len(GROUPS))
+        samples = np.where(single, np.nan, np.stack([median(x[d]) for d in drawn]))
+        out.append(pd.DataFrame(roll_up(samples, not_scored(rows, median(x))).reshape(N_DRAWS, -1), columns=names))
+    return out
 
 
 def interval(value: pd.Series, samples: pd.DataFrame) -> pd.DataFrame:
-    """value with its INTERVAL over the samples; none where a sample lacks it (a site group too small to be drawn every time)."""
+    """value with its INTERVAL over the samples; none where a sample lacks it."""
     low, high = (samples.quantile(q).where(samples.notna().all()) for q in INTERVAL)
     return pd.DataFrame({"value": value, "low": low, "high": high}).rename_axis(["skill", "group"]).dropna(subset="value")
 
 
+def digest(path) -> str:
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
 def compare(a, b, out, splits=SPLITS) -> pd.DataFrame:
     """Difference of the headlines of two folders of scores, a minus b, for the site groups of both, with its interval over the same draws."""
-    runs = [json.loads((pathlib.Path(x) / "run.json").read_text()) for x in (a, b)]
-    if differ := [k for k in ("towers", "climatology", "climatology_git_sha") if runs[0][k] != runs[1][k]]:
-        raise ValueError(f"{a} and {b} were not scored alike: {differ} differ")
+    x, y = (json.loads((pathlib.Path(d) / "run.json").read_text()) for d in (a, b))
+    differ = [k for k in ("towers", "climatology", "climatology_git_sha", "splits_sha256") if x.get(k) != y.get(k)]
+    if differ or x.get("splits_sha256") != digest(splits):
+        raise ValueError(f"{a} and {b} were not scored alike, or not with {splits}: {differ or 'splits_sha256'}")
     tables = [pd.read_csv(pathlib.Path(x) / "sites.csv") for x in (a, b)]
     x, y = bootstrap(tables, json.loads(pathlib.Path(splits).read_text()))
     r = interval((headline(tables[0]) - headline(tables[1])).stack(future_stack=True), x - y)
@@ -461,7 +480,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
     r, h, out = summary(rows), headline(rows), pathlib.Path(out)
     u = interval(h.stack(future_stack=True), bootstrap([rows], s)[0])
     run = json.dumps({
-        "model": str(model), "towers": str(towers), "splits": str(splits), "sites": str(sites), "climatology": str(climatology),
+        "model": str(model), "towers": str(towers), "splits": str(splits), "splits_sha256": digest(splits), "sites": str(sites), "climatology": str(climatology),
         "climatology_git_sha": base["git_sha"], "groups": list(groups), "git_sha": bt._git_sha(), "uses_past_targets": past_targets,
         "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored], "not_submitted": [v for v in UNITS if v not in ds.data_vars]})
     out.mkdir(parents=True, exist_ok=True)  # nothing is written before every check has passed

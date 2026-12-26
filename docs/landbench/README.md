@@ -142,13 +142,13 @@ It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per 
 
 ### Is the difference between two models real?
 
-`uncertainty.csv` of the tower scorer gives every headline number with a 95 % interval: how far it would move with another choice of towers. To rank two models compare them directly; towers that are hard for both then cancel:
+`uncertainty.csv` of the tower scorer gives every headline number with a 95 % interval: how far it would move with another sample of such towers (groups of neighbouring towers are redrawn as a whole). To rank two models compare them directly; towers that are hard for both then cancel:
 
 ```bash
 python scripts/validate/landbench/score_towers.py compare SCORES_A SCORES_B --out DIFFERENCE.csv
 ```
 
-An interval that contains 0 means that the towers cannot tell the two models apart. The interval does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
+An interval that contains 0 means that these towers cannot tell the two models apart. An empty interval means too few towers to give one, and with a dozen or so towers (`count` in `summary.csv`) it is rough. It does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
 
 ### Process scores
 

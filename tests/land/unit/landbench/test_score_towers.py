@@ -322,6 +322,8 @@ def test_headline():
     part = st.headline(rows[~rows.variable.isin(["SWC_F_MDS_1", *st.CARBON])])
     assert part.loc["soil", "new_time"] == pytest.approx(-0.05) and part.loc["carbon", "new_time"] == 0  # not scored = climatology
     assert part.loc["all", "new_time"] == pytest.approx(0.15) and np.isnan(part.loc[NEE, "new_time"])
+    dead = rows[rows.group != "both"], pd.DataFrame([{"site": "S0", "group": "both", "variable": LE, "skill": np.nan}])  # only a constant record there
+    assert st.headline(pd.concat(dead)).loc[["energy", "all"], "both"].tolist() == [0, 0] and np.isfinite(st.headline(pd.concat(dead)).loc["all", "overall"])
     process = pd.DataFrame([{"site": "S0", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])  # a group with nothing but a process score
     assert "both" not in st.headline(pd.concat([rows[rows.group != "both"], process]))
     some = st.headline(rows[rows.group != "both"])
@@ -347,6 +349,35 @@ def test_bootstrap_draws_whole_clusters():
     assert np.allclose((b - c)[RN][["new_time", "both"]], 0.25)
     process = pd.DataFrame([{"site": "A", "group": "both", "variable": "GPP_VPD", "curve_rmse": 0.1}])
     pd.testing.assert_frame_equal(st.bootstrap([pd.concat([known, held, process])], splits)[0], b)
+
+
+def test_bootstrap_without_enough_towers():
+    splits = {"clusters": [["A", "B"]], "test_space": []}
+    rows = pd.concat([skills({"A": 0.1, "B": 0.3, "C": 0.2, "D": 0.2}), skills({"A": 0.5, "B": 0.6}, variable=LE), skills({"A": 0.4, "C": 0.6}, variable=GPP)])
+    (b,) = st.bootstrap([rows], splits)
+    b = b.xs("new_time", axis=1, level="group")
+    assert b[RN].notna().all() and b[LE].isna().all()  # LE rests on one cluster: no spread to see
+    assert 0 < b[GPP].isna().sum() < 400 and (b[GPP].isna() == b["carbon"].isna()).all()  # a draw of D alone (1 in 27) has no GPP: not 0
+    assert b["energy"].isna().all() and b["all"].isna().all() and (b["soil"] == 0).all()  # soil water and temperature were never scored
+    assert st.headline(rows).loc[["energy", "soil"], "new_time"].tolist() == pytest.approx([(0.2 + 0.55) / 4, 0])
+
+
+def test_compare(tmp_path):
+    x = np.arange(12) / 12
+    (tmp_path / "splits.json").write_text(json.dumps({"clusters": [], "test_space": []}))
+    run = {"towers": "t", "climatology": "c", "climatology_git_sha": "g", "splits_sha256": st.digest(tmp_path / "splits.json")}
+    for name, y, change in (("a", x, {}), ("b", 0.3 + x ** 2, {}), ("c", x, {"splits_sha256": "other"}), ("d", x, {"splits_sha256": "other"}), ("e", x, {"towers": "other"})):
+        (tmp_path / name).mkdir()
+        skills({f"T{i}": v for i, v in enumerate(y)}).to_csv(tmp_path / name / "sites.csv", index=False)
+        (tmp_path / name / "run.json").write_text(json.dumps({**run, **change}))
+    ab, ba = (st.compare(tmp_path / p, tmp_path / q, tmp_path / "out.csv", tmp_path / "splits.json").loc[RN].loc["new_time"] for p, q in ("ab", "ba"))
+    assert ab.value == pytest.approx(5.5 / 12 - (0.3 + (25 + 36) / 288)) and ab.low < ab.value < ab.high < 0  # medians of the 6th and 7th tower
+    assert ba.tolist() == pytest.approx([-ab.value, -ab.high, -ab.low], abs=2e-3)
+    for other, what in (("c", "splits_sha256"), ("e", "towers")):
+        with pytest.raises(ValueError, match=what):
+            st.compare(tmp_path / "a", tmp_path / other, tmp_path / "x.csv", tmp_path / "splits.json")
+    with pytest.raises(ValueError, match="splits_sha256"):  # alike, but not with this split
+        st.compare(tmp_path / "c", tmp_path / "d", tmp_path / "x.csv", tmp_path / "splits.json")
 
 
 def test_interval():
@@ -439,7 +470,7 @@ def test_groups_and_baseline_scores(world, monkeypatch):
     assert h.loc[LE, "new_time"] == pytest.approx((1 - a / b).median(), abs=1e-4) and abs(h.loc[LE, "new_time"]) > 0.01
     u = pd.read_csv(d / "p/uncertainty.csv", index_col=["skill", "group"])
     assert u.loc[("all", "new_time"), "value"] == h.loc["all", "new_time"] and u.loc[("all", "new_time"), ["low", "high"]].isna().all()  # one draw in 256 is AA-New alone
-    assert pd.read_csv(d / "s/uncertainty.csv", index_col=["skill", "group"]).loc[("all", "both")].tolist() == [0, 0, 0]
+    assert pd.read_csv(d / "s/uncertainty.csv", index_col=["skill", "group"]).loc[("all", "both")].isna().tolist() == [False, True, True]  # one held-out tower
     monkeypatch.setattr(st, "SPLITS", None)
     c = st.compare(d / "p", d / "s", d / "difference.csv", splits=kw["splits"])  # persistence minus climatology, whose skill is 0
     assert set(c.index.get_level_values("group")) == {"new_time", "no_record"} and np.allclose(c.loc["all"].loc["new_time"], u.loc["all"].loc["new_time"], atol=1e-4, equal_nan=True)
