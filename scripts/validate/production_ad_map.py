@@ -1159,6 +1159,11 @@ def main(argv=None):
         rest = rest + ["--no-physics-module-checkpoint"]
     t0 = time.time()
     drv = build_driver(rest, a.resolution, a.n_steps)
+    if a.hold_cloud_sample and drv.config.rrtmgp_column_chunk_size > 0:
+        raise SystemExit("--hold-cloud-sample numbers the columns the radiation "
+                         "sees, so with --radiation-column-chunk every block "
+                         "would repeat the same seeds; drop the chunking or "
+                         "pass --no-hold-cloud-sample")
     exp = drv.export_mpas_step()
     print(f"built+exported in {time.time() - t0:.1f} s; ncol="
           f"{exp['state'].T.data.shape}, physics every "

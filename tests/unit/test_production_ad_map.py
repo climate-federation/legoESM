@@ -80,6 +80,32 @@ def test_held_cloud_sample_does_not_see_the_pressure(monkeypatch):
     assert not parse(["--stage", "step", "--no-hold-cloud-sample"]).hold_cloud_sample
 
 
+def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)   # restored after the test
+
+    class Exported(Exception):
+        pass
+
+    def export():
+        raise Exported
+
+    def run(chunk, *flags):
+        monkeypatch.setattr(pam, "build_driver", lambda *a: SimpleNamespace(
+            config=SimpleNamespace(rrtmgp_column_chunk_size=chunk),
+            export_mpas_step=export))
+        pam.main(["--stage", "step", *flags])
+
+    with pytest.raises(SystemExit, match="radiation-column-chunk"):
+        run(64)
+    with pytest.raises(Exported):
+        run(0)
+    with pytest.raises(Exported):
+        run(64, "--no-hold-cloud-sample")
+
+
 def test_state_roundtrip_helpers():
     import collections
 
