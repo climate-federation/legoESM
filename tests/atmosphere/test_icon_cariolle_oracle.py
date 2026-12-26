@@ -109,7 +109,12 @@ def test_oracle_script_recreates_banked_inputs(name, bank):
     saved = {k: v for k, v in bank[name].items() if not k.startswith("out_")}
     assert live.keys() == saved.keys()
     for k in live:
-        np.testing.assert_array_equal(live[k], saved[k], err_msg=k)
+        if (name, k) == ("synthetic", "plev"):
+            # np.geomspace: the last bit inside the grid depends on the processor.
+            np.testing.assert_array_max_ulp(live[k], saved[k], maxulp=1)
+            np.testing.assert_array_equal(live[k][[0, -1]], saved[k][[0, -1]], err_msg=k)
+        else:
+            np.testing.assert_array_equal(live[k], saved[k], err_msg=k)
 
 
 def test_a8_mutant_is_rejected_by_cold_daylight_columns(bank):
