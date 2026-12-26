@@ -34,7 +34,14 @@ _AUDITED = [
 ]
 
 # Reading the raw flag is legitimate only inside these canonical helpers.
-_HELPER_DEFS = {"is_tripolar", "fold_is_local"}
+_HELPER_DEFS = {"is_tripolar", "fold_is_local"} | {
+    # Ask "is this a tripole?", and select the owning band separately.
+    "north_fold_mask", "cell_to_cgrid_winds", "fold_vface_row",
+    "neumann_fill_cgrid", "nemo_een_ene_vertex_coriolis",
+    # Refuse a split latitude axis (refuse_split_latitude).
+    "north_neighbor_T", "nemo_hpg_sco_literal_cgrid",
+    "pv_flux_al81_partial_cell", "_een_fold_image_v_row",
+}
 
 
 def _is_active_access(node: ast.AST) -> bool:

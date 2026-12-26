@@ -128,7 +128,7 @@ def test_resolved_cloud_config_reads_later_settings(cl):
                     cam6_rhmini=0.76, cam6_rhmaxi=0.99, cam6_rhminis=0.92,
                     cam6_rhmaxis=0.98, cam6_do_subgrid_growth=True,
                     cam6_conv_water_frac_limit=0.02, cam6_snow_optics_file="snow.nc",
-                    cam6_rad_gate_log_width=0.03, cap_floor_on=True,
+                    cam6_rad_gate_log_width=0.03, rad_incloud_cf_floor=1e-4, cap_floor_on=True,
                     cap_floor_lat_deg=75., cap_floor_p_max_pa=75000.,
                     cap_floor_cf=0.6, cap_floor_q_c=6e-5)
     exp = {**_EXP, **{f"cloud_{k}": v for k, v in settings.items()},

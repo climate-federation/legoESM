@@ -58,6 +58,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.column_integrals import column_mass_integral
+from legoesm.core.conservation import conservation_accumulator
 
 # Fixed row order — the (n_process, 2) ledger arrays index rows by this
 # tuple and columns by ``LEDGER_COLUMNS``.
@@ -338,7 +339,8 @@ def column_total_energy(p_s, dsigma, T, *, u=None, v=None, phis=None,
     adjustment.  Omitting it over flat ground costs nothing; omitting it over
     topography does not.
     """
-    ref = jnp.asarray(p_s)
+    acc = conservation_accumulator()      # promote before the products below round
+    ref = jnp.asarray(p_s, acc)
     if phis is not None and level_weight is not None:
         # The surface term is the boundary term of the WHOLE-column
         # integration by parts. A band integral has its own geopotential
@@ -365,6 +367,7 @@ def column_total_energy(p_s, dsigma, T, *, u=None, v=None, phis=None,
         for w in (u, v):
             if w is None:
                 continue
+            w = jnp.asarray(w, acc)
             ke = w * w if ke is None else ke + w * w
         total = total + _col(ke, 0.5)
     total = total + _col(q_v, constants.L_v) - _col(q_ice, constants.L_f)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention)

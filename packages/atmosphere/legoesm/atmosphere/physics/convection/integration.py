@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
     compute_moisture_convergence,
     compute_rho,
+    require_height_form,
     diagnose_grid_w_from_omega,
     moisture_convergence_supported,
     zero_like_tracers,
@@ -402,6 +403,7 @@ def make_convection_physics(
     koe_config=None,
     icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
 
@@ -458,12 +460,14 @@ def make_convection_physics(
     # ``(nCells,)``.  Without this branch the MPAS combined path (which
     # passes ``model_type="mpas"`` through to all sub-physics factories)
     # crashes the moment convection is enabled on an MPAS run.
+    require_height_form(height_form, model_type, convection_config.scheme,
+                        ("zhang_mcfarlane", "none"))
     if model_type in ("hydrostatic", "mpas"):
         physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
             defer_to_cloudsc=defer_to_cloudsc,
             detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
-            icon_mtnmask=icon_mtnmask)
+            icon_mtnmask=icon_mtnmask, height_form=height_form)
         if model_type == "mpas":
             physics_fn._projects_cell_winds = True
         return physics_fn
@@ -521,6 +525,7 @@ def _make_hydrostatic_convection(
     koe_config=None,
     icon_mtnmask=None,
     detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -1033,6 +1038,7 @@ def _make_hydrostatic_convection(
                         pref_edge=sigma_coord.pressure_at_half(
                             jnp.asarray(constants.p_ref, dtype=T_col.dtype)),
                         tracers=_convtran1_columns(state.tracers, ncol, nlev),
+                        height_form=height_form,
                     )
                 conv_prog_out = prog_new_profile
             elif is_w_grid_consumer:
