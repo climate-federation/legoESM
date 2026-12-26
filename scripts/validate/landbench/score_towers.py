@@ -32,9 +32,11 @@ Model and tower use the same measured steps; curves have N_BINS bins with equal 
                 A model whose soil water never changes gets one ratio in all bins; a tower whose ratios leave EF_RANGE is not scored.
   GPP_VPD       GPP, divided by its mean, against the measured VPD: half-hours with measured GPP, VPD and SW_IN > MIN_SUN, on days
                 with GPP above GROWING of its 95th percentile.  mean_ratio = model / tower mean GPP.
+                (A model is divided by at least 0.1 % of the tower's mean, so one without GPP is not perfect.)
   LE_dry_days, GPP_dry_days   errors of the daytime means on the DRY share of days with the lowest measured soil water within the six
                 warmest calendar months, and the same minus the errors on the other days of these months.  The days are chosen from the tower alone, so a
                 model that is dry at another time counts as wrong: these are errors on dry days, not a pure response.
+                Days with equal soil water stay together; a tower where that selects more than twice DRY is not scored.
 They need half-hourly values: a daily submission gets none.
 
 Baselines: climatology = the same harmonics per half-hour, fitted on the site's training years, or the mean fit of the
@@ -88,7 +90,7 @@ N_BINS = 5
 MIN_RNET = 100.0                # W m-2, daytime mean of an EF day
 MIN_SUN = 300.0                 # W m-2
 GROWING = 0.3                   # of the 95th percentile of daily GPP
-DRY = 0.1                       # share of the days with the lowest soil water; equal values stay together, and beyond twice the share the record is too flat
+DRY = 0.1                       # share of the days with the lowest soil water
 MIN_EF_DAYS, MIN_GPP_STEPS, MIN_DRY_DAYS = 200, 1000, 30
 EF_RANGE = (-1.0, 2.0)          # a ratio of a model beyond it counts as its nearer end, one without LE + H > 0 as the end further from the tower's
 MIN_CLASS = 3                   # fitted sites for a class climatology
@@ -396,7 +398,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
     jobs = [(towers, model, climatology, forcing, x, x in s["test_space"], groups, s, daily) for x in listed.site]
     with pool() as ex:
         rows = pd.DataFrame([r for x in ex.map(score_site, jobs) for r in x])
-    if rows.empty:
+    if rows.empty or not rows.variable.isin(list(UNITS)).any():  # process scores alone make no headline
         raise ValueError(f"nothing scored: {model} has {list(ds.data_vars)}; known are {list(UNITS)}, carbon fluxes only half-hourly")
     scored = [v for v in UNITS if v in set(rows.variable)]
     r, h, out = summary(rows), headline(rows), pathlib.Path(out)

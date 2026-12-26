@@ -3,6 +3,7 @@ import functools
 import json
 import pathlib
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -414,6 +415,15 @@ def test_groups_and_baseline_scores(world):
     np.testing.assert_array_equal(p[48::2], ds[LE].values[SITE["AA-Two"], :-48:2])
     n = s[(s.variable == LE) & (s.score == "rmse")].set_index("group")
     assert n["count"].to_dict() == {"new_time": 4, "no_record": 1}
+
+
+def test_process_scores_alone_are_refused(world, monkeypatch):
+    d, _, kw = world
+    monkeypatch.setattr(st, "pool", lambda: ThreadPoolExecutor(1))  # other processes would not see the next line
+    monkeypatch.setattr(st, "MIN_DAYS", 10 ** 6)
+    with pytest.raises(ValueError, match="nothing scored"):
+        st.score(str(d / "base/climatology.zarr"), d / "none", past_targets=False, **scoring(d, kw))
+    assert not (d / "none").exists()
 
 
 def test_baselines_never_use_held_out_or_same_day_targets(world):
