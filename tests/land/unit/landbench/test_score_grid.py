@@ -91,7 +91,7 @@ def world(tmp_path_factory):
     mp.setattr(sg.gs, "climate", lambda lat, lon: KOP)
     sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.listed.cache_clear()
     (d / "docs").mkdir()
-    (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016]}))
+    (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016], "late_test_years": [2013, 2014]}))
     (d / "docs/grid_split_v1.json").write_text(json.dumps({"code_sha256": hashlib.sha256(CODE.tobytes()).hexdigest()}))
     xr.Dataset({"code": ("cell", CODE)}, coords={"cell_index": ("cell", CELL)}).to_zarr(d / "grid_split_v1.zarr")
     xr.Dataset(coords={"lat": ("cell", LAT), "lon": ("cell", LON), "cell_index": ("cell", CELL)}, attrs={"grid_shape": [721, 1440]}).to_zarr(
@@ -151,8 +151,8 @@ def world(tmp_path_factory):
     sg.land.cache_clear(), sg.one_degree.cache_clear(), sg.listed.cache_clear()
 
 
-def submit(path, fields, **attrs):
-    xr.Dataset({v: (("time", "cell"), x.astype("f8"), {"units": sg.UNITS[v]}) for v, x in fields.items()}, coords={"time": TEST, "cell_index": ("cell", CELL)},
+def submit(path, fields, time=TEST, **attrs):
+    xr.Dataset({v: (("time", "cell"), x.astype("f8"), {"units": sg.UNITS[v]}) for v, x in fields.items()}, coords={"time": time, "cell_index": ("cell", CELL)},
                attrs={"day": "UTC", **attrs}).to_zarr(path, consolidated=False)
     return str(path)
 
@@ -448,6 +448,37 @@ def test_soil_stations(world, tmp_path):
         o = sg.Obs("soil_stations")
         mp.setattr(sg.Climatology, "__call__", lambda self, days: np.stack([o.read(k, None) for k in o.day.get_indexer(days)]) + off[TEST.get_indexer(days)])
         assert np.isfinite(sg.score_target(("soil_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
+
+
+def test_late_test(world, tmp_path, monkeypatch):
+    """The stations alone, in the late years (here 2013-2014), from a submission of those years; no headline."""
+    d, t, clim = world
+    days = pd.date_range("2013-01-01", "2014-12-31")
+    x = {v: t[v][1:len(days) + 1] for v in ("swe", "soil_moisture", "lst_1030")}
+    m = submit(tmp_path / "m.zarr", {**x, "swe": x["swe"] + 20}, time=days)
+    head = sg.score(m, clim, tmp_path / "out", late=True)
+    assert head.index.tolist() == ["soil_stations", "swe_stations"] and head.columns.tolist() == ["both", "new_time"] and (head.loc["soil_stations"] > 0.99).all()
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["late_test.csv", "run.json", "soil_stations.npz", "summary.csv", "swe_stations.npz"]
+    assert json.loads((tmp_path / "out/run.json").read_text())["test_years"] == [2013, 2014]
+    r = sg.score_target(("swe_stations", m, clim, True))
+    use = np.isin(r["code"], (0, 1))
+    assert (r["n"][use] == 730).all() and np.allclose(r["rmse"][use], 20, atol=1e-3)
+    read = sg.Obs.read
+
+    def gaps(self, k, full):
+        y, i = read(self, k, full), self.day[k]
+        y[0], y[2] = (np.nan if days[c] < i < days[-1] else v for c, v in ((362, y[0]), (363, y[2])))  # 364 and 365 days, in both years
+        return y
+    monkeypatch.setattr(sg.Obs, "read", gaps)
+    q = sg.score_target(("swe_stations", m, clim, True))
+    assert q["n"][[0, 2]].tolist() == [364, 365] and np.isfinite(q["skill"][:3]).tolist() == [False, True, True]
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="needs every UTC day of 2015-2016"):
+        sg.score(m, clim, tmp_path / "x")
+    with pytest.raises(ValueError, match="needs every UTC day of 2013-2014"):
+        sg.score(submit(tmp_path / "usual.zarr", {"swe": last(t["swe"])}), clim, tmp_path / "x", late=True)
+    with pytest.raises(ValueError, match="none of .'soil_moisture', 'swe'."):
+        sg.score(submit(tmp_path / "other.zarr", {"lst_1030": x["lst_1030"]}, time=days), clim, tmp_path / "x", late=True)
 
 
 def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):

@@ -33,7 +33,10 @@ cells if fewer than MIN_CLASS cells of the class have their own fit, or without 
 the values it was fitted on.  SIF has no training years: each year against a fit of the cell's other two, a retrospective
 reference.
 
-Run (Slurm): score_grid.py fit --out CLIMATOLOGY [--targets ...] | score_grid.py score MODEL.zarr --climatology CLIMATOLOGY --out DIR
+Late test (--late): the stations of LATE in 2021-2023, for a submission that covers those years instead.  Same rules and the same
+climatology of 2000-2014, at least MIN_LATE days; shown beside the headline, never part of it.
+
+Run (Slurm): score_grid.py fit --out CLIMATOLOGY [--targets ...] | score_grid.py score MODEL.zarr --climatology CLIMATOLOGY --out DIR [--late]
 """
 from __future__ import annotations
 
@@ -114,12 +117,14 @@ MIN_MASCON = 0.8    # and of a scored mascon
 MAX_GLACIER = 0.01  # glacier share of its land
 MIN_CLASS = 30      # training cells with their own fit for a class climatology, else all training cells
 MIN_OTHER = 20      # SIF: values in the other two years
+LATE = ("swe_stations", "soil_stations")
+MIN_LATE = 365      # scored days per station in the late test
 NO_COMPOSITE = ("2000-02-10", "2001-06-18", "2001-06-26", "2016-02-18", "2022-10-16")  # 8-day LAI composites that do not exist (download records)
 SOUTH = np.array([1, -1, -1, 1, 1])  # half a year later: the annual terms change sign
 
 
-def test_years() -> list[int]:
-    return json.loads((DOCS / "splits_v2.json").read_text())["test_years"]
+def test_years(late=False) -> list[int]:
+    return json.loads((DOCS / "splits_v2.json").read_text())["late_test_years" if late else "test_years"]
 
 
 @functools.lru_cache(1)
@@ -340,8 +345,8 @@ class Climatology:
 class Model:
     """Window means of a submission on the cells of a target."""
 
-    def __init__(self, path, obs):
-        g, self.o, y = xr.open_zarr(path, chunks=None), obs, test_years()
+    def __init__(self, path, obs, late=False):
+        g, self.o, y = xr.open_zarr(path, chunks=None), obs, test_years(late)
         self.days = pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")
         self.vars = {v: g[v] for v in obs.t.model}
         for v, a in self.vars.items():
@@ -370,9 +375,9 @@ class Model:
 
 def score_target(args) -> dict:
     """Per-cell scores of one target: n, bias, rmse, rmse_clim, skill (NaN where not scored) and anom_corr; water storage: ceiling, skill_detrended."""
-    name, model, climatology = args
+    name, model, climatology, *late = args
     o, clim = Obs(name), Climatology(climatology, name)
-    m, test, use = Model(model, o), test_years(), np.isin(o.cells["code"], list(GROUPS.values()))
+    m, test, use = Model(model, o, *late), test_years(*late), np.isin(o.cells["code"], list(GROUPS.values()))
     k = o.within(test[0], test[-1])
     s, n, lost = np.zeros((12, len(use))), np.zeros((len(test), len(use))), np.zeros(len(use), int)
     for b in batches(k, max(1, 64 // int((o.last - o.first).days.max() + 1))):
@@ -394,7 +399,7 @@ def score_target(args) -> dict:
         corr = np.where(vp <= 1e-9 * pp, np.nan, np.where(vq <= FLAT ** 2 * vp, 0.0, (pq - p * q) / np.sqrt(vp * vq)))
         noise = o.noise(k) if name == "water_storage" else np.zeros(len(use))
         free = [np.sqrt(np.maximum(v - (tz - t * z) ** 2 / (tt - t ** 2), 0)) for v, tz, z in ((mse, te, e), (ref, tr, r))]  # rmse without the trend
-    scored = (total >= o.t.min_n) & ((n > 0).sum(0) >= 2) & (base > 0) & (base >= np.maximum(o.t.floor, noise))
+    scored = (total >= (MIN_LATE if any(late) else o.t.min_n)) & ((n > 0).sum(0) >= 2) & (base > 0) & (base >= np.maximum(o.t.floor, noise))
     if (lost[scored] > 0).any():
         raise ValueError(f"{name}: no valid model value at {int(lost[scored].sum())} measured days of {int((lost[scored] > 0).sum())} scored cells, first cell {np.flatnonzero(scored & (lost > 0))[0]}")
     if not np.isfinite(rmse[scored]).all():
@@ -442,25 +447,25 @@ def pool():
     return ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1)), mp_context=get_context("spawn"))
 
 
-def score(model, climatology, out) -> pd.DataFrame:
-    g, out, y = xr.open_zarr(model, chunks=None), pathlib.Path(out), test_years()
+def score(model, climatology, out, late=False) -> pd.DataFrame:
+    g, out, y = xr.open_zarr(model, chunks=None), pathlib.Path(out), test_years(late)
     if g.attrs.get("day") != "UTC" or not g.indexes["time"].equals(pd.date_range(f"{y[0]}-01-01", f"{y[-1]}-12-31")):
         raise ValueError(f"{model}: needs every UTC day of {y[0]}-{y[-1]} and the attribute day = 'UTC'")
     if g["cell_index"].dims != ("cell",) or not np.array_equal(g["cell_index"].values, land()["cell"]):
         raise ValueError(f"{model}: cell_index along the dimension cell must be the ERA5 land cells in their order")
-    names = [k for k, t in TARGETS.items() if all(v in g for v in t.model)]
+    names = [k for k, t in TARGETS.items() if all(v in g for v in t.model) and (k in LATE or not late)]
     if not names:
-        raise ValueError(f"{model}: none of {list(UNITS)}")
+        raise ValueError(f"{model}: none of {sorted({v for k in LATE for v in TARGETS[k].model}) if late else list(UNITS)}")
     with pool() as ex:
-        cells = dict(zip(names, ex.map(score_target, [(k, model, climatology) for k in names])))
+        cells = dict(zip(names, ex.map(score_target, [(k, model, climatology, late) for k in names])))
     table = summary(cells)
-    head = headline(table)
+    head = table[table.score == "skill"].pivot(index="target", columns="group", values="50%") if late else headline(table)
     run = json.dumps({"model": str(model), "climatology": str(climatology), "targets": names, "test_years": y, "git_sha": bt._git_sha()}, indent=1)
     out.mkdir(parents=True)
     for k, r in cells.items():
         np.savez_compressed(out / f"{k}.npz", **r)
     table.to_csv(out / "summary.csv", index=False, float_format="%.5g")
-    head.to_csv(out / "headline.csv", float_format="%.4f")
+    head.to_csv(out / ("late_test.csv" if late else "headline.csv"), float_format="%.4f")
     (out / "run.json").write_text(run + "\n")
     return head
 
@@ -475,13 +480,14 @@ def main(argv=None):
     q.add_argument("model")
     q.add_argument("--climatology", required=True)
     q.add_argument("--out", required=True)
+    q.add_argument("--late", action="store_true", help="the stations in the late test years, beside the headline")
     a = p.parse_args(argv)
     if a.cmd == "fit":
         pathlib.Path(a.out).mkdir(parents=True, exist_ok=True)
         for k in a.targets:
             fit(k, a.out)
     else:
-        print(score(a.model, a.climatology, a.out).round(3).to_string())
+        print(score(a.model, a.climatology, a.out, a.late).round(3).to_string())
 
 
 if __name__ == "__main__":

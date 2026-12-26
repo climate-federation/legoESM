@@ -108,6 +108,8 @@ python scripts/validate/landbench/score_grid.py score MY_GRID.zarr --climatology
 
 If the grid scorer says that the climatology "was fitted for another store, split or rule", the code has changed since: run `score_grid.py fit --out MY_CLIMATOLOGY` and pass that folder.
 
+Late test: a second grid store with `swe` and `soil_moisture` from 2021-01-01 to 2023-12-31, scored with `--late` at the snow and soil stations. It writes `late_test.csv`, which stands beside the headline and never counts in it.
+
 Each writes into a new folder `headline.csv` (the numbers to quote) and `summary.csv` (every score with its spread over places).
 
 **Skill = 1 - error of the model / error of the climatology.** 1 is perfect, 0 is no better than the seasonal cycle of 2000-2014, below 0 is worse. It is computed per place, then the median is taken over places (on the grid weighted by land area; at the snow and soil stations every cell counts the same, shared by its stations), then plain means over the targets of a unit, the units of a group, the groups, and the kinds of places:
