@@ -202,12 +202,14 @@ Results cannot be compared when a scientific choice is not visible in the config
   attributable yet.
 
 ## Skills and guidelines to use by default
-User, 2026-12-26: use Matt Pocock's skills, ECC (`affaan-m/ECC`) and the Karpathy-inspired
-guidelines (`multica-ai/andrej-karpathy-skills`) by default. Before you start a piece of
-work, load the skills that fit it best from the table, without being asked: at most two
-for the work itself, plus the rows for your own check and the PR body when you get there.
-A skill already loaded in the session needs no reloading. If a plugin is missing, say so
-and go on.
+User, 2026-12-26: use Matt Pocock's skills and the Karpathy-inspired guidelines
+(`multica-ai/andrej-karpathy-skills`) by default. Before you start a piece of work, load
+the skills that fit it best from the table, without being asked: at most two for the work
+itself, plus the rows for your own check and the PR body when you get there. A skill
+already loaded in the session needs no reloading. If a plugin is missing, say so and go on.
+
+ECC (`affaan-m/ECC`) stays off (user, 2026-12-26: it costs about 50,000 tokens a session).
+For a session that needs it, run `claude plugin enable ecc@ecc`, and disable it afterwards.
 
 The four Karpathy guidelines hold for every code change and need no loading:
 - Think before coding: state your assumptions, and say so when a simpler way exists.
@@ -222,20 +224,16 @@ The four Karpathy guidelines hold for every code change and need no loading:
 | work | load |
 |---|---|
 | a bug, blow-up, drift or slowdown | `mattpocock-skills:diagnosing-bugs` |
-| a new feature or a bug fix in code | `mattpocock-skills:tdd`, `ecc:python-testing` |
+| a new feature or a bug fix in code | `mattpocock-skills:tdd` |
 | the interface of a module | `mattpocock-skills:codebase-design` |
-| Python structure and typing | `ecc:python-patterns` |
-| training and evaluation code | `ecc:mle-workflow` |
-| a literature search | `ecc:scientific-thinking-literature-review` |
 | your one own check of a diff, before codex and GLM | `mattpocock-skills:code-review` |
 | a PR body | `mattpocock-skills:pr`, plus the review verdicts |
 | CLAUDE.md, skills or agent briefs | `mattpocock-skills:writing-for-agents` |
 
 This file and the user's own instructions win over any skill:
 - Where a skill says to ask or confirm (test seams, unclear details), "Who decides" applies.
-- Skill reviewers and ECC agents are part of your one own check. They do not replace the
-  codex and GLM reviews, and their suggestions are applied only if they trace to the
-  request.
+- Skill reviewers are part of your one own check. They do not replace the codex and GLM
+  reviews, and their suggestions are applied only if they trace to the request.
 - Tests, builds and benchmarks that a skill runs go through SLURM (RULE 1c).
 - Generic advice on constants, error handling, coverage targets or file layout gives way
   to the rules here. The issue tracker is GitHub Issues through `gh`.
