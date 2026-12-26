@@ -57,7 +57,7 @@ def world(tmp_path, monkeypatch):
 def test_a_day_sees_completed_days_and_its_own_half_hour(monkeypatch):
     monkeypatch.setattr(ls, "HISTORY", 6)
     net = ls.Net(3, jax.random.PRNGKey(0))
-    daily, now, site = (jax.random.normal(jax.random.PRNGKey(k), s) for k, s in ((1, (6 + 4 - 1, 7)), (2, (4, 48, 9)), (3, (3,))))
+    daily, now, site = (jax.random.normal(jax.random.PRNGKey(k), s, jnp.float32) for k, s in ((1, (6 + 4 - 1, 7)), (2, (4, 48, 9)), (3, (3,))))
     y = np.asarray(net(daily, now, site))
     assert y.shape == (4, 48, 9)
     # the last completed day before predicted day 2 is row HISTORY + 1 of daily
