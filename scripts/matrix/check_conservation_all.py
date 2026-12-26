@@ -33,10 +33,13 @@ def main(argv=None) -> int:
         require_x64,
         run_probe,
     )
-    require_x64()
-    names = list(PROBES) if args.probe is None else [args.probe]
+    names = [args.probe] if args.probe else list(FLOW_DECKS if args.ic else PROBES)
     if args.probe is not None and args.probe not in PROBES:
         raise SystemExit(f"unknown probe {args.probe!r}; known: {sorted(PROBES)}")
+    if args.ic is not None and args.probe not in (None, *FLOW_DECKS):
+        parser.error(f"--ic {args.ic}: {args.probe} has no such deck; "
+                     f"known: {sorted(FLOW_DECKS)}")
+    require_x64()
     deck = {} if args.ic is None else {"ic": args.ic}
     rows = []
     if not args.json:
@@ -46,8 +49,7 @@ def main(argv=None) -> int:
               f"status  solver [variant]")
         print("-" * 130)
     for name in names:
-        r = run_probe(name, args.precision, **(deck if name in FLOW_DECKS
-                                               else {}))
+        r = run_probe(name, args.precision, **deck)
         rows.append(r.as_dict())
         if not args.json:
             print(f"{r.name:20s}  {r.mass_rel_max:10.3e}  {r.energy_rel_max:10.3e}  "

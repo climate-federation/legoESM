@@ -79,9 +79,9 @@ from legoesm.atmosphere.dynamics.les import plane_operators_halo as oh
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig, compute_exner_perturbation,
 )
-from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     centered_advection, full_level_centred_d_dz, moisture_buoyancy_w_half,
+    plane_all_field_sponge,
     plane_total_density, safe_sqrt_strain, sgs_brunt_vaisala_sq,
     vertical_advection_van_leer_plane, vertical_K_diffusion_full,
     vertical_K_diffusion_w,
@@ -689,28 +689,10 @@ def plane_compressible_euler_slow_tendencies_halo(
             hail_slot=getattr(config, "hail_slot", None),
         )
 
-    # 9. Rayleigh sponge (column-local).
-    _sponge_shape = getattr(config, "sponge_profile_shape", "sin2")
-    sponge_full = sponge_profile(
-        height_coord.z_full, height_coord.H,
-        config.sponge_width, config.sponge_coeff, shape=_sponge_shape,
-    )
-    sponge_half = sponge_profile(
-        height_coord.z_half, height_coord.H,
-        config.sponge_width, config.sponge_coeff, shape=_sponge_shape,
-    )
-    # ``sponge_w_only`` mirrors the serial path (SAM damping.f90 = w only) so
-    # serial==halo holds for BOTH values (iter-47 D4).
-    if not getattr(config, "sponge_w_only", False):
-        du_dt = du_dt - sponge_full * u
-        dv_dt = dv_dt - sponge_full * v
-        dtheta_p_dt = dtheta_p_dt - sponge_full * theta_p
-        # Codex iter-2026-05 finding: serial path applies rho' sponge too
-        # (compressible_euler_plane.py:1008, commit aa0a8d75); halo path
-        # was missing it which caused drho_p_dt to diverge by O(1e-4) from
-        # the serial reference.
-        drho_p_dt = drho_p_dt - sponge_full * rho_p
-    dw_dt = dw_dt - sponge_half * w
+    # 9. All-field Rayleigh sponge (column-local, shared with the serial path).
+    du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt = plane_all_field_sponge(
+        (du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt),
+        (u, v, w, theta_p, rho_p), height_coord, config)
 
     # 10. Biharmonic hyperdiffusion. Two laplacian passes →
     #     need re-exchange between passes since the first lap output
@@ -1112,19 +1094,9 @@ def _slow_tendency_phase2_jit(
     )
 
     # Sponge.
-    sponge_full = sponge_profile(
-        height_coord.z_full, height_coord.H,
-        cfg.sponge_width, cfg.sponge_coeff,
-    )
-    sponge_half = sponge_profile(
-        height_coord.z_half, height_coord.H,
-        cfg.sponge_width, cfg.sponge_coeff,
-    )
-    du_dt = du_dt - sponge_full * u
-    dv_dt = dv_dt - sponge_full * v
-    dtheta_p_dt = dtheta_p_dt - sponge_full * theta_p
-    drho_p_dt = drho_p_dt - sponge_full * rho_p
-    dw_dt = dw_dt - sponge_half * w
+    du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt = plane_all_field_sponge(
+        (du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt),
+        (u, v, w, theta_p, rho_p), height_coord, cfg)
 
     # Hyperdiffusion (2nd laplacian pass on padded inter outputs).
     if cfg.hyperdiff_coeff > 0.0:

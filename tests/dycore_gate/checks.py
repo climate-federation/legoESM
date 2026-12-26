@@ -394,8 +394,8 @@ _UPGRADE_KEYS = ("energy_rel_max", "energy_component_rel_max")
 def _energy_upgrade_failures(base: dict, head: dict, what: str,
                              upgrades: dict) -> tuple[dict, list[str]]:
     """Admit the REVIEWED energy-diagnostic upgrades: a probe whose base
-    ``energy_diagnostic`` is ``proxy`` / ``content`` and whose head is
-    ``exact`` measures a different quantity, so its energy limits and deck
+    ``energy_diagnostic`` is ``proxy`` / ``content`` / ``none`` and whose head
+    is ``exact`` measures a different quantity, so its energy limits and deck
     ``energy0`` are not comparable to the base's.  For a probe listed in
     ``upgrades[probe] = {"base": {...}, "schedule": {...}, "identity":
     [...], "mass0": {"base": m, "head": m'}, "energy0": [...],
@@ -417,7 +417,7 @@ def _energy_upgrade_failures(base: dict, head: dict, what: str,
         b, h = bp.get(name), hp.get(name)
         if not (isinstance(b, dict) and isinstance(h, dict)):
             continue
-        if not (b.get("energy_diagnostic") in ("proxy", "content")
+        if not (b.get("energy_diagnostic") in ("proxy", "content", "none")
                 and h.get("energy_diagnostic") == "exact"):
             continue
         where = f"{what}/probes/{name}"

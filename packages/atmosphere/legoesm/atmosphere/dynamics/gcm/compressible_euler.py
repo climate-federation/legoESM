@@ -117,9 +117,10 @@ class CompressibleEulerConfig(NamedTuple):
     sponge_width: float = 10000.0   # Sponge layer width from model top [m]
     sponge_coeff: float = 0.05      # Maximum Rayleigh damping rate [1/s]
     sponge_w_only: bool = True      # The top sponge damps ONLY w (SAM
-                                    # damping.f90, MPAS-A, WRF, ICON): it
+                                    # damping.f90, MPAS-A, WRF, ICON) and
+                                    # returns its kinetic energy as heat: it
                                     # removes no mass, horizontal momentum or
-                                    # heat. False = also relax u, v, theta' and
+                                    # energy. False = also relax u, v, theta' and
                                     # rho' to the reference: a sink of all three.
                                     # Plane dycore only.
     sponge_profile_shape: str = "sin2"   # Sponge taper: "sin2" (gentle) or

@@ -247,6 +247,7 @@ ROUTE_DECK_RES = {"latlon": 36, "mpas": 4}
 DRIVER_ROUTE_LAYOUT = {
     ("nonhydrostatic", "plane", "plane"): "kessler",
     ("hydrostatic", "spectral", "gaussian"): "standard",
+    ("hydrostatic", "speedy", "gaussian"): "standard",
     ("hydrostatic", "centered", "latlon"): "standard",
     ("hydrostatic", "finite_volume", "latlon"): "standard",
     ("hydrostatic", "latlon_cgrid", "latlon"): "standard",
@@ -1304,7 +1305,7 @@ def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
     mesh = mesh._replace(areaCell=mesh.areaCell.astype(jnp.float32))
     assert mesh.areaCell.dtype == jnp.float32
     monkeypatch.setattr(cp, "probe_mesh", lambda level: mesh)
-    with pytest.raises(TypeError, match="MPAS PE probe mesh.*non-fp64"):
+    with pytest.raises(TypeError, match="MPAS PE probe mesh.*float32.*run is float64"):
         probe_moist_pe_mpas()
 
 
@@ -1372,11 +1373,12 @@ def test_measure_fails_a_compiled_only_dry_divergence(monkeypatch):
     assert len(comp) == len(r.dry_mismatch), r.dry_mismatch
 
 
-#: the REVIEWED compiled dry-parity caps (2026-12-23, ~100x the measured
+#: the REVIEWED compiled dry-parity caps (2026-12-23; theta' 2026-12-26, when
+#: its largest value fell 4e4-fold and its noise did not; ~100x the measured
 #: worst; scripts/matrix/moist_buoyancy_probes.py): raising one, or adding a
 #: probe/field, is a review change here
 FROZEN_DRY_PARITY_COMPILED_REL = {
-    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-10,
+    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-6,
                       "u": 1e-14},
 }
 

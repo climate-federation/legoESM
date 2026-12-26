@@ -76,7 +76,7 @@ def test_energy_closes_over_mountain_with_damping(wet, extra):
                                          "energy_fixer": on})
         state = _wet(state) if wet else state
         rel[on] = abs(_change(model, state, _run(model, state)))
-    assert rel[False] > 1e-7, rel              # the leak is there without it
+    assert rel[False] > 1e-8, rel              # the leak is there without it
     assert rel[True] < 1e-14, rel
 
 
@@ -142,13 +142,13 @@ def test_only_temperature_is_touched():
     a, b = on.step(state, 6.0), off.step(state, 6.0)
     for f in ("u", "w", "rho_prime", "tracers"):
         np.testing.assert_array_equal(getattr(a, f).data, getattr(b, f).data, err_msg=f)
-    # The heating is the same dT everywhere.
+    # The correction (of either sign) is the same dT everywhere.
     T = [(on._hc_dyn.theta_ref + s.theta_prime.data) * (
         c.R_d * (on._hc_dyn.rho_ref + s.rho_prime.data)
         * (on._hc_dyn.theta_ref + s.theta_prime.data) / c.p_ref) ** (c.R_d / c.c_vd)
         for s in (a, b)]
     dT = np.asarray(T[0] - T[1])
-    assert dT.min() > 0.0
+    assert np.abs(dT).min() > 1e-7
     np.testing.assert_allclose(dT, dT.mean(), atol=1e-12)
 
 

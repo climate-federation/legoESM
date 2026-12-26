@@ -13,7 +13,7 @@ from tests.dycore_gate.checks import check_ratchet
 
 HERE = Path(__file__).parent
 REPO = HERE.parents[1]
-FILES = ("budgets.json", "matrix_manifest.json")
+FILES = ("budgets.json", "momentum_budgets.json", "matrix_manifest.json")
 
 
 def _base(ref: str, name: str):
@@ -117,6 +117,23 @@ def test_tightening_passes():
     assert check_ratchet(BASE, head, "x") == []
     _case(head).pop("range_waivers")                 # waiver fixed away
     assert check_ratchet(BASE, head, "x") == []
+
+
+def test_planted_momentum_and_fp32_limits_cannot_loosen():
+    base = json.loads((HERE / "momentum_budgets.json").read_text())
+    assert check_ratchet(base, base, "x") == []
+    for key in ("mass_rel_max", "energy_rel_max", "momentum_max"):
+        head = json.loads(json.dumps(base))
+        head["runs"]["pe_mpas.fp32.flow"][key] *= 2.0
+        errs = check_ratchet(base, head, "x")
+        assert len(errs) == 1 and "raised" in errs[0], errs
+    head = json.loads(json.dumps(base))
+    head["runs"]["pe_mpas.fp32.flow"]["deck"]["mass0"] *= 1.01
+    head["runs"]["pe_mpas.fp64.flow"]["deck"]["energy0"] = [1.0]
+    errs = check_ratchet(base, head, "x")
+    assert len(errs) == 2 and all("changed" in e for e in errs), errs
+    del head["runs"]["pe_mpas.fp32.flow"]
+    assert any("removed" in e for e in check_ratchet(base, head, "x"))
 
 
 def test_legacy_to_target_and_skip_to_pass_are_tightening():

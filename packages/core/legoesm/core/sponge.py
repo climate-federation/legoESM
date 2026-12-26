@@ -32,6 +32,8 @@ import math
 
 import jax.numpy as jnp
 
+from legoesm import constants
+
 #: Taper names accepted by :func:`sponge_taper` / :func:`sponge_profile`.
 SPONGE_SHAPES = ("sin2", "sam_rational")
 
@@ -97,6 +99,36 @@ def sponge_profile(z_full, H: float, sponge_width: float, sponge_coeff: float,
     """
     return sponge_rate(sponge_fraction_height(z_full, H, sponge_width),
                        sponge_coeff, shape)
+
+
+def w_sponge_rate(z_half, H: float, sponge_width: float, sponge_coeff: float,
+                  shape: str = "sin2"):
+    """:func:`sponge_profile` at the half levels for :func:`w_sponge_step`; 0 at
+    the ground, where ``w`` is a boundary condition (a deep sponge reaches it)."""
+    return jnp.where(z_half > 0.0, sponge_profile(
+        z_half, H, sponge_width, sponge_coeff, shape), 0.0)
+
+
+def w_sponge_step(w, theta, T, rate_half, dt, loading=1.0):
+    """One step of a sponge on the vertical wind that keeps the total energy:
+    ``(decay, dtheta)`` of ``w <- decay * w``, ``theta <- theta + dtheta``.
+
+    ``decay = exp(-rate_half dt)`` never amplifies, at any ``dt``; it has the
+    dtype of ``w``, and the heat is that of the wind ``decay * w`` as rounded:
+    a decay that rounds to one heats nothing.  Half of the
+    kinetic energy ``w^2/2`` of a half level belongs to each adjacent layer;
+    what a layer loses heats it at fixed density, where
+    ``T ~ theta^(c_p/c_v)``, so ``c_v T`` rises by exactly that amount.
+    ``w``, ``rate_half``: (..., nlev+1); ``theta`` and ``T = theta exner``:
+    (..., nlev); ``loading``: total over dry mass where the core's density is
+    the dry one.
+    """
+    decay = jnp.exp(-rate_half * dt).astype(w.dtype)
+    damped = decay * w
+    lost = 0.5 * (w - damped) * (w + damped)
+    heat = 0.5 * loading * (lost[..., :-1] + lost[..., 1:])
+    return decay, theta * jnp.expm1(
+        constants.c_vd / constants.c_pd * jnp.log1p(heat / (constants.c_vd * T)))
 
 
 def sigma_sponge_taper(sigma_full, sigma_top, shape: str = "sin2"):

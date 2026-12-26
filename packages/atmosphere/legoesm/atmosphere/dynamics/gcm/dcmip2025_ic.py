@@ -393,7 +393,8 @@ def tc3_balanced_perturbations(lat, height_coord, u_eq, q_v, density):
     exner_ref = np.asarray(height_coord.exner_ref, dtype=np.float64)
     # exner - exner_ref = (g/c_p) int_0^z (1/theta_ref - 1/theta_pgf) dz
     up = np.argsort(z)
-    f = (constants.g / constants.c_pd / theta_ref * (1.0 - 1.0 / pgf))[up]
+    f = constants.g / constants.c_pd * (1.0 / theta_ref
+                                        - 1.0 / (theta_ref * pgf))[up]
     d_ex = np.empty_like(z)
     d_ex[up] = f[0] * z[up][0] + np.concatenate(
         [[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]) * np.diff(z[up]))])

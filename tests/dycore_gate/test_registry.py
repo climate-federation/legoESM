@@ -168,8 +168,10 @@ FROZEN_WRAPPER_SOURCE = {
     # Main dd80ec00fe (2026-12-19, #2806): ERA5 initial state and terrain only;
     # the step's delegation is unchanged.
     # Main bb64ca2248 (2026-12-19, #2975): one source comment only.
+    # Main 1f9b8c0ce9 (2026-12-26): a log line with the ERA5 start inventory
+    # and icon_tmx turbulence after the column physics; delegation unchanged.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "945bb9e89f3126cd",
+        "c78f92328fce60a9",
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":

@@ -320,11 +320,13 @@ def _ratio_cos(rm, rd):
 #: field's max|.| (a field not listed must be bitwise).  Measured (MPAS NH
 #: after main #3040, fp64 CPU, standalone AND under pytest, steps 1 and 2;
 #: worst of the four): w 2.7e-8 (a near-rest perturbation: its round-off
-#: is large relative to it), rho' 2.6e-10, theta' 5.3e-13, u 2.2e-17
+#: is large relative to it), rho' 2.6e-10, theta' 1.1e-8 (1.5e-16 K; 5.3e-13
+#: while the sponge also relaxed theta', whose largest value was then 4e4 times
+#: larger: the noise itself is unchanged and the bound is lower in K), u 2.2e-17
 #: (u ~ 20 m/s: 4.4e-16 m/s).  Each bound is ~100x its worst (u ~450x,
 #: i.e. 2e-13 m/s); a compiled-only scheme divergence is O(1) relative.
 DRY_PARITY_COMPILED_REL: dict[str, dict[str, float]] = {
-    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-10,
+    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-6,
                       "u": 1e-14},
 }
 
@@ -754,14 +756,14 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None, layout="bulk"):
               "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
 
 
-def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
+def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None, layout="bulk"):
     """SPEEDY (``speedy_pe``) on its T30 96x48 grid and L8 sigma, from the
     SPEEDY rest atmosphere (flat ln p_s, the SPEEDY lapse-rate T profile).
     Moisture enters through the density temperature (geopotential at level
     n-1, ``R (T_rho - Tref) grad ln p_s`` at level n); the dry equivalent
     adds ``T * density_temperature_rel`` to T.  Grid-space tracer dict
-    q_v + every bulk condensate species (the core loads every
-    ``CONDENSATE_TRACERS`` species it carries).  The model is reset before
+    q_v + the condensate species of ``layout`` (the core loads those its
+    config names).  The model is reset before
     each run (its leapfrog keeps level n-1: :func:`measure`'s ``fresh``)."""
     from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
@@ -772,7 +774,7 @@ def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
     T = np.asarray(sh_synthesis_3d(grid, dry.T_hat.data))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
            * level_profile(sigma.n_levels))
-    cond = bulk_species()
+    cond = bulk_species(layout)
 
     def tr(qd):
         return {n: jnp.asarray(a) for n, a in qd.items()}

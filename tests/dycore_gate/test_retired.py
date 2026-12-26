@@ -118,7 +118,11 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # _ENERGY_FIXER_SOLVERS / refuse_unwired_energy_fixer admit
 # "mpas_compressible_euler"; the freeze commit's component_factory.py
 # hashes to dc76807602bca1f2 and that diff is the only change.
-FROZEN_DRIVER_FACTORY_SOURCE = "624ef6928a642f81"
+# 2026-12-26: main 1f9b8c0ce9 passes SPEEDY its condensate names and ICON its
+# icon_tmx turbulence; here the FV3 cube accepts fp32 (and refuses mixed), the
+# plane sub-steps the horizontal acoustic terms, and the NH MPAS / spectral
+# cores are refused by name. Solver selection is unchanged.
+FROZEN_DRIVER_FACTORY_SOURCE = "8dfc791e955125d5"
 
 
 def driver_factory_source_hash() -> str:

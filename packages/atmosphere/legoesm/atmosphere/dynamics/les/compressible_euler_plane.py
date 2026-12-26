@@ -48,7 +48,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     semi_implicit_acoustic_column_kernel,
     precompute_si_tridiag_bands,
 )
-from legoesm.core.sponge import sponge_profile
+from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2 as _lasd_cs2
 from legoesm.atmosphere.physics.turbulence.vreman import (
@@ -1947,6 +1947,23 @@ def _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout=None):
 _VALID_TURBULENCE_CLOSURES = ("smagorinsky", "molecular", "none", "vreman", "amd")
 
 
+def plane_all_field_sponge(tendencies, fields, height_coord, config):
+    """``(du, dv, dw, dtheta', drho')`` with the ``sponge_w_only=False`` top
+    sponge added: it relaxes ``(u, v, w, theta', rho')`` to zero, a sink of mass,
+    momentum and heat.  Column-local: the serial and halo paths share it.  The
+    default w-only sponge is applied after the RK step (``_split_step``).  The
+    CRM run scripts use ``sponge_width = 0.4 H`` (SAM ``nub=0.6``).
+    """
+    if config.sponge_w_only:
+        return tendencies
+    rate_full, rate_half = (
+        sponge_profile(z, height_coord.H, config.sponge_width,
+                       config.sponge_coeff, shape=config.sponge_profile_shape)
+        for z in (height_coord.z_full, height_coord.z_half))
+    return tuple(t - (rate_half if k == 2 else rate_full) * f
+                 for k, (t, f) in enumerate(zip(tendencies, fields, strict=True)))
+
+
 def plane_compressible_euler_slow_tendencies(
     state: PlaneNonHydrostaticState,
     grid: PlaneGrid,
@@ -2196,30 +2213,10 @@ def plane_compressible_euler_slow_tendencies(
             hail_slot=getattr(config, "hail_slot", None),
         )
 
-    # 9. Rayleigh sponge layer (top-of-model damping). Zero when
-    #    ``config.sponge_coeff == 0`` — the profile evaluates to zero
-    #    below ``H - sponge_width`` and reaches ``sponge_coeff`` at
-    #    the model top (w at half levels, the other fields at full levels).
-    _sponge_shape = getattr(config, "sponge_profile_shape", "sin2")
-    sponge_full = sponge_profile(
-        height_coord.z_full, height_coord.H,
-        config.sponge_width, config.sponge_coeff, shape=_sponge_shape,
-    )                                         # (nlev,)
-    sponge_half = sponge_profile(
-        height_coord.z_half, height_coord.H,
-        config.sponge_width, config.sponge_coeff, shape=_sponge_shape,
-    )                                         # (nlev+1,)
-    # SAM ``damping.f90`` damps the VERTICAL velocity ONLY (``w/(1+taudamp)``);
-    # u/v/θ/ρ are untouched, so the sponge absorbs gravity waves without
-    # removing mass, momentum or heat. That is the default (also MPAS-A, WRF
-    # damp_opt=3 and ICON); ``sponge_w_only=False`` damps all 5 fields. The
-    # CRM run-scripts use ``sponge_width=0.4·H`` (SAM ``nub=0.6``, top 40%).
-    if not config.sponge_w_only:
-        du_dt = du_dt - sponge_full * u
-        dv_dt = dv_dt - sponge_full * v
-        dtheta_p_dt = dtheta_p_dt - sponge_full * theta_p
-        drho_p_dt = drho_p_dt - sponge_full * rho_p
-    dw_dt = dw_dt - sponge_half * w
+    # 9. All-field Rayleigh sponge (``sponge_w_only=False``).
+    du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt = plane_all_field_sponge(
+        (du_dt, dv_dt, dw_dt, dtheta_p_dt, drho_p_dt),
+        (u, v, w, theta_p, rho_p), height_coord, config)
 
     # 10. Biharmonic hyperdiffusion. ``-coeff * ∇⁴f`` with the
     #     discrete 5-point laplacian applied twice; biharmonic damping
@@ -3193,10 +3190,9 @@ def validate_plane_config(config: CompressibleEulerConfig) -> None:
     # semi_implicit_acoustic now supported via
     # plane_acoustic_substeps_semi_implicit (per-column Thomas solve
     # using the shared semi_implicit_acoustic_column_kernel).
-    # ``sponge_coeff > 0`` is now supported (PR2d) — the Rayleigh
-    # sponge is applied inside ``plane_compressible_euler_slow_tendencies``
-    # to ``u``, ``v``, ``theta'`` at full levels and ``w`` at half
-    # levels via the shared ``sponge_profile`` taper.
+    # ``sponge_coeff > 0``: the top sponge acts on ``w`` after the RK step
+    # (``_split_step``), or with ``sponge_w_only=False`` on all fields inside
+    # the slow tendency; both use the shared ``sponge_profile`` taper.
     # ``hyperdiff_coeff`` and friends are now supported (PR3a) — the
     # biharmonic ``-coeff * Lap(Lap(field))`` term is added to the
     # slow tendency in
@@ -3725,22 +3721,44 @@ class PlaneCompressibleEulerModel:
 
     def _split_step(self, state, slow_tendency_fn, acoustic_update_fn, dt,
                     se_config, tracer_mass):
-        """``split_explicit_step``; mixed precision runs it with the tracers
-        promoted to fp64 for the whole step (all RK stages, conservative
-        transport and blends), fp64 acoustic substeps, and slow tendencies
-        stored in the state's dtypes. The caller casts the result back to the
-        storage dtypes after the dry-mass fixer, so tracers are rounded to
-        fp32 once per step."""
-        if not self.config.mixed_precision:
-            return split_explicit_step(
-                state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
-                tracer_mass=tracer_mass)
-        state = state._replace(tracers=state.tracers.replace(
-            data=state.tracers.data.astype(jnp.float64)))
-        return split_explicit_step(
-            state, lambda x: _cast_like(slow_tendency_fn(x), x),
-            _acoustic_fp64(acoustic_update_fn), dt, se_config,
+        """``split_explicit_step``, then the w-only top sponge (SAM
+        ``damping.f90``, MPAS-A, WRF damp_opt=3, ICON), which returns the
+        kinetic energy it takes as heat (those models drop it).
+
+        Mixed precision runs the step with the tracers promoted to fp64 (all RK
+        stages, conservative transport and blends), fp64 acoustic substeps, and
+        slow tendencies stored in the state's dtypes. The caller casts the
+        result back to the storage dtypes after the dry-mass fixer, so tracers
+        are rounded to fp32 once per step."""
+        from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+            compute_exner_perturbation,
+        )
+        if self.config.mixed_precision:
+            state = state._replace(tracers=state.tracers.replace(
+                data=state.tracers.data.astype(jnp.float64)))
+            slow, acoustic_update_fn = (
+                slow_tendency_fn, _acoustic_fp64(acoustic_update_fn))
+
+            def slow_tendency_fn(x):
+                return _cast_like(slow(x), x)
+        out = split_explicit_step(
+            state, slow_tendency_fn, acoustic_update_fn, dt, se_config,
             tracer_mass=tracer_mass)
+        cfg, hc = self.config, self.height_coord
+        if not cfg.sponge_w_only or cfg.sponge_coeff <= 0.0:
+            return out
+        # in the dtype it is stored in: only what that wind loses heats
+        w = out.w.data.astype(state.w.data.dtype)
+        theta_p = out.theta_prime.data
+        theta = hc.theta_ref + theta_p
+        decay, dtheta = w_sponge_step(
+            w, theta, theta * (hc.exner_ref + compute_exner_perturbation(
+                out.rho_prime.data, theta_p, hc)),
+            w_sponge_rate(hc.z_half, hc.H, cfg.sponge_width, cfg.sponge_coeff,
+                          cfg.sponge_profile_shape), dt)
+        return out._replace(
+            w=out.w.replace(data=w * decay),
+            theta_prime=out.theta_prime.replace(data=theta_p + dtheta))
 
     def _tracer_mass_hooks(self, layout=None) -> TracerMassHooks:
         """Conservative tracer transport for the split-explicit step (#2641)."""

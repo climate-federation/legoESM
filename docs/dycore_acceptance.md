@@ -46,15 +46,35 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     the plane. (A relative drift would be hidden by the planet's rotation.)
   - Every returned state must be finite and in the run's precision: a core
     that hands back fp64 fields in an fp32 run fails. A NaN latches.
-  - `test_momentum_precision.py` holds the momentum limits, the fp32 limits
-    and the limits of the decks with wind (`FLOW_DECKS`, CLI `--ic flow`).
+  - `momentum_budgets.json` holds the momentum limits, the fp32 limits and
+    the limits of the decks with wind (`FLOW_DECKS`, CLI `--ic flow`), under
+    the same ratchet as `budgets.json`. `test_momentum_precision.py` makes
+    these runs and refuses one with another solver, grid, time step, step
+    count, start mass, start energy or start fields (mean,
+    one projection and rms of each prognostic one).
+    An fp32 run also reports the part of a step's arithmetic done in fp64
+    (`fp64_share`, from the traces of the first and second step: a core may
+    widen its fp32 state and round the result back; copies do not count, and
+    a `while` loop in fp64 counts as all of it, since the trace does not know
+    its length).  An ocean's total energy, heat and salt have a limit each.  It is under 0.04 (mass and energy sums) in every core but two
+    oceans that solve in fp64 by design: the cube (0.91, the barotropic FV3
+    solver) and lat-lon (0.16, flux divergences); their limits may only shrink.
+  - `test_dycore_swap.py` picks every core by name in one deck, steps it
+    directly, then through the driver's own time loop (`ModelDriver.run`),
+    in fp64 and fp32: the loop must step the named core for the asked time,
+    return every field, change each as the core does on its own (within 20 %:
+    the driver adds surface physics), and keep the precision, units and
+    staggering.  The cores the driver refuses (NH spectral, NH MPAS, bare ICON,
+    plane) and the shallow-water ones swap by name in `run_probe(name,
+    precision)`, which the budget and momentum tests call for each of them.
   - The declared prognostic set is complete per core: for the ocean, eta,
     velocities, T and S, with a salinity anomaly in the initial condition;
     for FV3, delp, pt, u, v and the tracer, plus w and delz for NH.
   - A field "moves" only if its RMS change exceeds 64 ulps of its scale;
-    round-off alone does not count. In fp32 one changed bit counts, and one
-    moving field is enough: a slow field (ocean salt) moves less than one
-    fp32 ulp per step.
+    round-off alone does not count. In fp32 one changed bit counts, some
+    field must move in every step and every field once per run: a slow field
+    moves less than one fp32 ulp per step (the salt of the cube ocean less
+    than one in the whole run, `FP32_STILL`).
   - Liveness: the first step must move some prognostic. Every later step
     must move every declared prognostic. A field driven from rest may start
     on step 2. A core that stalls, entirely or in one field, fails. An exact
@@ -97,7 +117,11 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
 - A NEW target probe needs a deck at least as long as the reviewed
   `TARGET_MIN_DECK` for its family (`checks.py`), so a candidate cannot
   qualify on a shortened run. Fields hidden from `repr` are included,
-    and arrays are hashed by their bytes. Flipping any scheme switch under an unchanged probe label makes a
+    and arrays are hashed by their values. (In an fp32 run arrays enter by
+    their shape and dtype alone: a grid metric computed in 32 bit differs in
+    the last bit between NumPy versions. `test_momentum_precision.py` compares
+    their values with those of the fp64 run, whose digest binds them.)
+    Flipping any scheme switch under an unchanged probe label makes a
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
@@ -153,7 +177,7 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     - a changed frozen identity, schedule or deck, or a legacy allowance
       moved to another solver or variant;
     - a weaker or different energy diagnostic (only an upgrade to `exact`
-      is a tightening); an upgrade from `proxy`/`content` to `exact`
+      is a tightening); an upgrade from `proxy`/`content`/`none` to `exact`
       measures another quantity, so its energy limits and deck `energy0`
       re-freeze ONLY as listed in the reviewed `FROZEN_ENERGY_UPGRADES`
       (`test_budget_freeze.py`: exact `energy0`, limits at or under the
@@ -177,7 +201,8 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     `nh_plane_spectral`. It adds dealiasing and spectral hyperdiffusion to
     the plane core, so it is not an unchanged wrapper. It pre-dates the
     gate, so it is frozen as legacy debt at mass 3.7e-6, the plane core's
-    debt. Energy is ungated, as for `nh_plane`.
+    debt. (2026-12-26: mass is round-off and the exact energy is gated, for
+    both plane cores.)
   - The five single-column drivers are EXEMPT under the new frozen,
     shrink-only `single_column` category.
   - Discovery skips `typing.Protocol` contracts and classes whose `step` is
@@ -353,7 +378,7 @@ tier 1.
     steps are bit-identical.  The COMPILED steps stay bounded too: per
     field, max|diff| <= `DRY_PARITY_COMPILED_REL[probe][field]` x the dry
     field's max|.| (about 100x the measured worst: w 3e-6, rho' 3e-8,
-    theta' 1e-10, u 1e-14; an unlisted field must be bitwise).  The eager
+    theta' 1e-6, u 1e-14; an unlisted field must be bitwise).  The eager
     scope is frozen (`FROZEN_EAGER_DRY_PARITY`).
   - A run resets a core's run-anchored state at its first step, as a
     production run starts: a first-step mass-fixer target snapshot (MPAS
@@ -860,8 +885,18 @@ diagnostics; see "Known debt"):
   3.71e-6 / 3.12e-6, and momentum 1.1e-1 / 8.3e-2 m/s, because the top sponge
   relaxed the horizontal wind and theta' to zero.  The sponge now damps the
   vertical wind only (`sponge_w_only=True`; as MPAS-A, WRF `damp_opt=3`, ICON
-  and SAM), in the plane core too.  The MPAS probe steps main #3040's
-  default-on `energy_fixer` off (fixers off).
+  and SAM), in the plane core too, and returns the kinetic energy it takes as
+  heat, which those models drop.  It acts once after the RK step, as an exact
+  exponential decay whose heat is the kinetic energy that decay took, so the
+  column energy closes to round-off at any time step (`tests/core/
+  test_sponge.py`); what the spectral core cuts of the heating at its band
+  comes back as a uniform warming of the level, and the ground wind, a
+  boundary condition, is not damped; in the cores, with 1 m/s of `w` in the sponge, the energy
+  lost to it goes from 1.4e-11 to under 1e-14 (relative, 0.2 s;
+  `test_sponge_energy.py`).  The spectral core moves theta vertically in
+  advective form, an energy error linear in `w` (3e-12 in 0.1 s for a uniform
+  1 m/s updraft): it cancels when the mean `w` is zero.  The MPAS probe steps
+  main #3040's default-on `energy_fixer` off (fixers off).
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
 - The plane NH cores conserve mass to round-off and the exact energy to
@@ -871,7 +906,15 @@ diagnostics; see "Known debt"):
   (#3060); `substep_horizontal_acoustic=True` is now the default, as in every
   plane driver.
 - Momentum: ICON-NH 5.4e-3 m/s in 5 h and SPEEDY 4.0e-3 m/s in 13 h with
-  wind.  @MOM@
+  wind; neither scheme conserves axial angular momentum exactly.  ICON's is
+  its spatial truncation: 4.7e-3 at icon3 and 2.1e-3 at icon4 (both at a
+  450 s step), while halving the probe's step only gives 4.8e-3.  SPEEDY's is
+  mostly its leapfrog's: without the top drag 5.1e-3 at dt 2400 s and 1.1e-3
+  at 1200 s.
+- fp32 heat and salt of the oceans drift 1e-6 to 3e-6 in a day (160 steps of
+  600 s), from a rest state whose T and S are the same in every column: every
+  column rounds the same way.  With T varying by column the heat drift is
+  1.4e-7 (MPAS) and 2.9e-8 (lat-lon).  In fp64 it is round-off.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy (exact since 2026-12-23): E drift 1.97e-8 (lat-lon),
@@ -955,6 +998,19 @@ diagnostics; see "Known debt"):
   energy-fixer-off and 3.0652 pre-#3040, i.e. the default-on energy fixer's
   uniform heating (#3040) offsets part of the squall line's theta' change.
   Limit 3.9 -> 3.5, floor 1.53 -> 1.40.
+- Nonhydrostatic rows re-measured 2026-12-26 (fp64 CPU), because the top
+  sponge now damps the vertical wind only and returns its energy as heat, and
+  the TC3 start is balanced with its water vapour:
+  - icosahedral TC2, dry total energy: drift 1.248e-6 -> 3.95e-8 (limit
+    4.94e-8, floor 1.98e-8); nothing else of that row changed;
+  - icosahedral and spectral TC3: the mean theta' drift falls from 2.79 and
+    2.54 to 1.4e-3 and 1.1e-3 of its start value;
+  - spectral TC1 and TC2 were already stale (main now starts them from a
+    terrain-balanced state, so their drifts are relative to a start that is no
+    longer zero).  In absolute terms: TC1 mean rho' 3.1e-12 -> 3.2e-12, mean
+    theta' 4.0e-5 -> 3.9e-5 K; TC2 mean rho' 3.9e-6 -> 3.5e-6, mean theta'
+    2.3e-3 -> 5.6e-3 K, now that of the icosahedral row (5.5e-3 K), where the
+    old sponge pulled theta' back to the reference.
 - Cube hydrostatic energy column: main #2748 made it H = te +
   p_top*Phi_top (te moved to `total_energy_fv3_te`).  The ten affected
   cases were re-frozen on H (initial te identical to the old baseline);

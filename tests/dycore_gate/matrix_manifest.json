@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze.",
+ "provenance": "Historical baseline: fp64 (JAX_ENABLE_X64=1) --quick atmosphere matrix, CPU, main-equivalent code of 2026-11-30 (upstream/main 635112fa93 lineage; the runs did not stamp a SHA); latlon from the newer rerun (identical drifts); one-off authorized round-3 refresh 2026-12-22: 48 PASS latlon/icosahedral cases from source-equivalent round-2 outputs plus three merged-source NH reruns (#3028); main model source efbeacc887/d9e316a685. Failed ico AMIP and all other grids retain their old entries; latlon rest_state_topo energy retains 1e-12. Full old/new values and execution context: /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/matrix_values.json and matrix_provenance.json. Second refresh 2026-12-22 (voted 3-0): the 19 spectral, cubed_sphere and icon cases that failed because their baselines predate float64 grids (#3019), plus the latlon/icosahedral/spectral amip rows from 300 K and latlon rest_state_topo at half step (owner decisions); drift limits only lowered, except the three amip temperature-proxy limits 0.11 to 0.15. Script and table: i2750/round6/refreeze. 2026-12-26: the TC2 and TC3 rows of icosahedral and the TC1, TC2 and TC3 rows of spectral re-measured (CPU, fp64) for the vertical-wind-only top sponge that returns its energy as heat and the moist-balanced TC3 start; the spectral TC1 and TC2 rows were already stale (terrain-balanced start of main): their drifts are now relative to a non-zero start, in absolute terms the same or, for the mean theta of TC2, that of the icosahedral row.",
  "budget_rule": "legacy: max over the run of |X(t)-X(0)|/|X(0)| (abs mode |X(t)-X(0)| when |X(0)|<1e-10) of the matrix mass_proxy/energy_proxy, x1.25, rounded up to 2 significant digits, floored at 1e-12 (the CSV's 13-digit resolution); frozen legacy debt, may only decrease. Many energy_proxy rows are forced or dissipative cases (Held-Suarez, W5, modons, AMIP): there the budget freezes the run's energy change, it is not a conservation claim.",
  "grids": {
   "cubed_sphere": {
@@ -33786,9 +33786,9 @@
      "nh_total_energy": {
       "column": "total_energy",
       "mode": "rel",
-      "measured": 1.2479100435654231e-06,
-      "max": 1.5598875544567789e-06,
-      "min": 6.239550217827116e-07,
+      "measured": 3.952026231344949e-08,
+      "max": 4.940032789181186e-08,
+      "min": 1.9760131156724744e-08,
       "x0": 3.118526868342e+21,
       "times_days": [
        0.0,
@@ -33859,28 +33859,7 @@
         "<f8",
         null
        ],
-       "rho_prime_3d": [
-        [
-         11,
-         181,
-         360,
-         40
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "u": [
-        [
-         11,
-         181,
-         360
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "w_colmax": [
+       "w_mid": [
         [
          11,
          181,
@@ -33901,11 +33880,32 @@
         "<f8",
         null
        ],
-       "w_mid": [
+       "w_colmax": [
         [
          11,
          181,
          360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "rho_prime_3d": [
+        [
+         11,
+         181,
+         360,
+         40
         ],
         0,
         "<f8",
@@ -33929,30 +33929,11 @@
         "<f8",
         null
        ],
-       "rho_prime_3d": [
-        [
-         11,
-         10242,
-         40
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "u": [
+       "w_mid": [
         [
          11,
          181,
          360
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "w_colmax": [
-        [
-         11,
-         10242
         ],
         0,
         "<f8",
@@ -33968,11 +33949,30 @@
         "<f8",
         null
        ],
-       "w_mid": [
+       "w_colmax": [
+        [
+         11,
+         10242
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "u": [
         [
          11,
          181,
          360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "rho_prime_3d": [
+        [
+         11,
+         10242,
+         40
         ],
         0,
         "<f8",
@@ -34035,25 +34035,25 @@
         0.002777777777777778
        ],
        "first": {
-        "rho_prime_3d": [
-         0.00012673793946448207,
-         0.002480405690986696
+        "w_mid": [
+         0.0,
+         0.0
         ],
-        "u": [
-         -0.0027245804135382578,
-         0.3858878609336036
+        "theta_prime_3d": [
+         -0.15498691559588593,
+         0.9799463842973076
         ],
         "w_colmax": [
          0.0,
          0.0
         ],
-        "theta_prime_3d": [
-         -0.1537429252929644,
-         0.9779376311860978
+        "u": [
+         -0.0027245804135382677,
+         0.3858878609336037
         ],
-        "w_mid": [
-         0.0,
-         0.0
+        "rho_prime_3d": [
+         -0.0026074449385724862,
+         0.008334437618519165
         ]
        },
        "evolves": [
@@ -34064,31 +34064,7 @@
         "w_mid"
        ],
        "changes": {
-        "rho_prime_3d": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "w_colmax": [
+        "w_mid": [
          true,
          true,
          true,
@@ -34112,7 +34088,31 @@
          true,
          true
         ],
-        "w_mid": [
+        "w_colmax": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -34154,25 +34154,25 @@
         0.002777777777777778
        ],
        "first": {
-        "rho_prime_3d": [
-         8.417708197992584e-05,
-         0.0018069512012970008
+        "w_mid": [
+         0.0,
+         0.0
         ],
-        "u": [
-         -0.0027245804135382578,
-         0.3858878609336036
+        "theta_prime_3d": [
+         -0.10316718501084822,
+         0.7163486240859093
         ],
         "w_colmax": [
          0.0,
          0.0
         ],
-        "theta_prime_3d": [
-         -0.1023399063796027,
-         0.7148619847335903
+        "u": [
+         -0.0027245804135382677,
+         0.3858878609336037
         ],
-        "w_mid": [
-         0.0,
-         0.0
+        "rho_prime_3d": [
+         -0.002648235527322505,
+         0.008497514448203658
         ]
        },
        "evolves": [
@@ -34183,31 +34183,7 @@
         "w_mid"
        ],
        "changes": {
-        "rho_prime_3d": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "w_colmax": [
+        "w_mid": [
          true,
          true,
          true,
@@ -34231,7 +34207,31 @@
          true,
          true
         ],
-        "w_mid": [
+        "w_colmax": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "u": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -34274,18 +34274,18 @@
       ],
       "mass": {
        "mode": "rel",
-       "measured": 2.1384048547178988e-12,
-       "max": 2.7e-12,
+       "measured": 0.0,
+       "max": 1e-12,
        "min": 0.0,
-       "x0": 8.41770749303e-05,
+       "x0": -0.002648235534033,
        "quantity": "mean_rho_prime"
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.7943295818918954,
-       "max": 3.5,
-       "min": 1.3971647909459477,
-       "x0": -0.1023462655409,
+       "measured": 0.001437767732474092,
+       "max": 0.0018,
+       "min": 0.000718883866237046,
+       "x0": -0.1031735441334,
        "quantity": "mean_theta_prime"
       }
      },
@@ -45014,7 +45014,7 @@
         "<f8",
         null
        ],
-       "u": [
+       "v": [
         [
          11,
          181,
@@ -45024,7 +45024,7 @@
         "<f8",
         null
        ],
-       "wind_speed": [
+       "u": [
         [
          11,
          181,
@@ -45044,7 +45044,7 @@
         "<f8",
         null
        ],
-       "rho_prime_3d": [
+       "theta_prime_3d": [
         [
          11,
          181,
@@ -45055,12 +45055,11 @@
         "<f8",
         null
        ],
-       "theta_prime_3d": [
+       "wind_speed": [
         [
          11,
          181,
-         360,
-         40
+         360
         ],
         0,
         "<f8",
@@ -45076,11 +45075,12 @@
         "<f8",
         null
        ],
-       "v": [
+       "rho_prime_3d": [
         [
          11,
          181,
-         360
+         360,
+         40
         ],
         0,
         "<f8",
@@ -45104,7 +45104,7 @@
         "<f8",
         null
        ],
-       "u": [
+       "v": [
         [
          11,
          34,
@@ -45114,7 +45114,7 @@
         "<f8",
         null
        ],
-       "wind_speed": [
+       "u": [
         [
          11,
          34,
@@ -45134,7 +45134,7 @@
         "<f8",
         null
        ],
-       "rho_prime_3d": [
+       "theta_prime_3d": [
         [
          11,
          34,
@@ -45145,12 +45145,11 @@
         "<f8",
         null
        ],
-       "theta_prime_3d": [
+       "wind_speed": [
         [
          11,
          34,
-         68,
-         40
+         68
         ],
         0,
         "<f8",
@@ -45166,11 +45165,12 @@
         "<f8",
         null
        ],
-       "v": [
+       "rho_prime_3d": [
         [
          11,
          34,
-         68
+         68,
+         40
         ],
         0,
         "<f8",
@@ -45232,11 +45232,11 @@
         0.020833333333333332
        ],
        "first": {
-        "u": [
-         12.691436041444607,
-         6.133092873214911
+        "v": [
+         -1.558714572547656e-34,
+         1.2247617713993392e-16
         ],
-        "wind_speed": [
+        "u": [
          12.691436041444607,
          6.133092873214911
         ],
@@ -45244,21 +45244,21 @@
          0.0,
          0.0
         ],
-        "rho_prime_3d": [
-         0.0,
-         0.0
-        ],
         "theta_prime_3d": [
-         0.0,
-         0.0
+         4.71597945883221e-06,
+         9.891845196147954e-05
+        ],
+        "wind_speed": [
+         12.691436041444607,
+         6.133092873214911
         ],
         "w_colmax": [
-         0.0,
-         0.0
+         1.02084684686456e-07,
+         2.1381369606939222e-07
         ],
-        "v": [
-         -1.558714572547656e-34,
-         1.2247617713993392e-16
+        "rho_prime_3d": [
+         -1.3365238303403263e-08,
+         4.0103835451166805e-07
         ]
        },
        "evolves": [
@@ -45271,7 +45271,7 @@
         "v"
        ],
        "changes": {
-        "u": [
+        "v": [
          true,
          true,
          true,
@@ -45283,7 +45283,7 @@
          true,
          true
         ],
-        "wind_speed": [
+        "u": [
          true,
          true,
          true,
@@ -45307,7 +45307,7 @@
          true,
          true
         ],
-        "rho_prime_3d": [
+        "theta_prime_3d": [
          true,
          true,
          true,
@@ -45319,7 +45319,7 @@
          true,
          true
         ],
-        "theta_prime_3d": [
+        "wind_speed": [
          true,
          true,
          true,
@@ -45343,7 +45343,7 @@
          true,
          true
         ],
-        "v": [
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -45385,11 +45385,11 @@
         0.020833333333333332
        ],
        "first": {
-        "u": [
-         12.924887670418098,
-         5.994360127147897
+        "v": [
+         3.4120281367690823e-34,
+         1.2224807924144212e-16
         ],
-        "wind_speed": [
+        "u": [
          12.924887670418098,
          5.994360127147897
         ],
@@ -45397,21 +45397,21 @@
          0.0,
          0.0
         ],
-        "rho_prime_3d": [
-         0.0,
-         0.0
-        ],
         "theta_prime_3d": [
-         0.0,
-         0.0
+         4.90298750083547e-06,
+         0.00010729959254615883
+        ],
+        "wind_speed": [
+         12.924887670418098,
+         5.994360127147897
         ],
         "w_colmax": [
-         0.0,
-         0.0
+         1.0403087393521678e-07,
+         2.3424645716364476e-07
         ],
-        "v": [
-         3.4120281367690823e-34,
-         1.2224807924144212e-16
+        "rho_prime_3d": [
+         -1.3895230396686747e-08,
+         4.349969586062062e-07
         ]
        },
        "evolves": [
@@ -45424,7 +45424,7 @@
         "v"
        ],
        "changes": {
-        "u": [
+        "v": [
          true,
          true,
          true,
@@ -45436,7 +45436,7 @@
          true,
          true
         ],
-        "wind_speed": [
+        "u": [
          true,
          true,
          true,
@@ -45460,7 +45460,7 @@
          true,
          true
         ],
-        "rho_prime_3d": [
+        "theta_prime_3d": [
          true,
          true,
          true,
@@ -45472,7 +45472,7 @@
          true,
          true
         ],
-        "theta_prime_3d": [
+        "wind_speed": [
          true,
          true,
          true,
@@ -45496,7 +45496,7 @@
          true,
          true
         ],
-        "v": [
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -45538,18 +45538,18 @@
        0.02083333
       ],
       "mass": {
-       "mode": "abs",
-       "measured": 3.131240474352e-12,
-       "max": 4e-12,
-       "min": 0.0,
-       "x0": 0.0
+       "mode": "rel",
+       "measured": 0.00014965928316668808,
+       "max": 0.00019,
+       "min": 7.482964158334404e-05,
+       "x0": -2.110367037162e-08
       },
       "energy": {
-       "mode": "abs",
-       "measured": 4.04029649451e-05,
-       "max": 5.1e-05,
-       "min": 2.020148247255e-05,
-       "x0": 0.0
+       "mode": "rel",
+       "measured": 5.207929463281225,
+       "max": 6.6,
+       "min": 2.6039647316406125,
+       "x0": 7.446507543935e-06
       }
      },
      "identity": {
@@ -45592,7 +45592,38 @@
         "<f8",
         null
        ],
+       "rho_prime_3d": [
+        [
+         11,
+         181,
+         360,
+         40
+        ],
+        0,
+        "<f8",
+        null
+       ],
        "u": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "w_colmax": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
         [
          11,
          181,
@@ -45612,27 +45643,6 @@
         "<f8",
         null
        ],
-       "w_mid": [
-        [
-         11,
-         181,
-         360
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "rho_prime_3d": [
-        [
-         11,
-         181,
-         360,
-         40
-        ],
-        0,
-        "<f8",
-        null
-       ],
        "theta_prime_3d": [
         [
          11,
@@ -45644,17 +45654,7 @@
         "<f8",
         null
        ],
-       "w_colmax": [
-        [
-         11,
-         181,
-         360
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "v": [
+       "w_mid": [
         [
          11,
          181,
@@ -45682,7 +45682,38 @@
         "<f8",
         null
        ],
+       "rho_prime_3d": [
+        [
+         11,
+         34,
+         68,
+         40
+        ],
+        0,
+        "<f8",
+        null
+       ],
        "u": [
+        [
+         11,
+         34,
+         68
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "w_colmax": [
+        [
+         11,
+         34,
+         68
+        ],
+        0,
+        "<f8",
+        null
+       ],
+       "v": [
         [
          11,
          34,
@@ -45702,27 +45733,6 @@
         "<f8",
         null
        ],
-       "w_mid": [
-        [
-         11,
-         34,
-         68
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "rho_prime_3d": [
-        [
-         11,
-         34,
-         68,
-         40
-        ],
-        0,
-        "<f8",
-        null
-       ],
        "theta_prime_3d": [
         [
          11,
@@ -45734,17 +45744,7 @@
         "<f8",
         null
        ],
-       "w_colmax": [
-        [
-         11,
-         34,
-         68
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "v": [
+       "w_mid": [
         [
          11,
          34,
@@ -45810,33 +45810,33 @@
         0.003472222222222222
        ],
        "first": {
+        "rho_prime_3d": [
+         -0.005116890390207175,
+         0.019867265136296604
+        ],
         "u": [
          12.691436041444605,
          6.1330928732149115
+        ],
+        "w_colmax": [
+         0.038030027410607015,
+         0.07390875322244495
+        ],
+        "v": [
+         5.7808637544971325e-34,
+         1.2247617713993395e-16
         ],
         "wind_speed": [
          12.691436041444605,
          6.1330928732149115
         ],
+        "theta_prime_3d": [
+         1.1592050903429196,
+         2.8000802788884083
+        ],
         "w_mid": [
          0.0,
          0.0
-        ],
-        "rho_prime_3d": [
-         0.0,
-         0.0
-        ],
-        "theta_prime_3d": [
-         0.0,
-         0.0
-        ],
-        "w_colmax": [
-         0.0,
-         0.0
-        ],
-        "v": [
-         5.7808637544971325e-34,
-         1.2247617713993395e-16
         ]
        },
        "evolves": [
@@ -45849,42 +45849,6 @@
         "v"
        ],
        "changes": {
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "wind_speed": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "w_mid": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
         "rho_prime_3d": [
          true,
          true,
@@ -45897,7 +45861,7 @@
          true,
          true
         ],
-        "theta_prime_3d": [
+        "u": [
          true,
          true,
          true,
@@ -45922,6 +45886,42 @@
          true
         ],
         "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "theta_prime_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "w_mid": [
          true,
          true,
          true,
@@ -45963,33 +45963,33 @@
         0.003472222222222222
        ],
        "first": {
+        "rho_prime_3d": [
+         -0.004902632658481221,
+         0.02006122400488704
+        ],
         "u": [
          12.924887670418098,
          5.994360127147897
+        ],
+        "w_colmax": [
+         0.03863691240032844,
+         0.07839698238886778
+        ],
+        "v": [
+         1.1195717323773551e-33,
+         1.2224807924144217e-16
         ],
         "wind_speed": [
          12.924887670418098,
          5.994360127147897
         ],
+        "theta_prime_3d": [
+         1.1127905899329231,
+         2.84627416855907
+        ],
         "w_mid": [
          0.0,
          0.0
-        ],
-        "rho_prime_3d": [
-         0.0,
-         0.0
-        ],
-        "theta_prime_3d": [
-         0.0,
-         0.0
-        ],
-        "w_colmax": [
-         0.0,
-         0.0
-        ],
-        "v": [
-         1.1195717323773551e-33,
-         1.2224807924144217e-16
         ]
        },
        "evolves": [
@@ -46002,42 +46002,6 @@
         "v"
        ],
        "changes": {
-        "u": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "wind_speed": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
-        "w_mid": [
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true,
-         true
-        ],
         "rho_prime_3d": [
          true,
          true,
@@ -46050,7 +46014,7 @@
          true,
          true
         ],
-        "theta_prime_3d": [
+        "u": [
          true,
          true,
          true,
@@ -46075,6 +46039,42 @@
          true
         ],
         "v": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "wind_speed": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "theta_prime_3d": [
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true
+        ],
+        "w_mid": [
          true,
          true,
          true,
@@ -46121,18 +46121,18 @@
        0.00347222
       ],
       "mass": {
-       "mode": "abs",
-       "measured": 3.859332457249e-06,
-       "max": 4.9e-06,
-       "min": 1.9296662286245e-06,
-       "x0": 0.0
+       "mode": "rel",
+       "measured": 0.0010266305853287442,
+       "max": 0.0013,
+       "min": 0.0005133152926643721,
+       "x0": -0.003445843052559
       },
       "energy": {
-       "mode": "abs",
-       "measured": 0.002337377444827,
-       "max": 0.003,
-       "min": 0.0011686887224135,
-       "x0": 0.0
+       "mode": "rel",
+       "measured": 0.0070899738953747495,
+       "max": 0.0089,
+       "min": 0.0035449869476873747,
+       "x0": 0.7925445418305
       }
      },
      "identity": {
@@ -46175,7 +46175,7 @@
         "<f8",
         null
        ],
-       "u": [
+       "v": [
         [
          11,
          181,
@@ -46186,16 +46186,6 @@
         null
        ],
        "wind_speed": [
-        [
-         11,
-         181,
-         360
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "w_mid": [
         [
          11,
          181,
@@ -46216,6 +46206,16 @@
         "<f8",
         null
        ],
+       "w_mid": [
+        [
+         11,
+         181,
+         360
+        ],
+        0,
+        "<f8",
+        null
+       ],
        "theta_prime_3d": [
         [
          11,
@@ -46227,7 +46227,7 @@
         "<f8",
         null
        ],
-       "w_colmax": [
+       "u": [
         [
          11,
          181,
@@ -46237,7 +46237,7 @@
         "<f8",
         null
        ],
-       "v": [
+       "w_colmax": [
         [
          11,
          181,
@@ -46265,7 +46265,7 @@
         "<f8",
         null
        ],
-       "u": [
+       "v": [
         [
          11,
          34,
@@ -46276,16 +46276,6 @@
         null
        ],
        "wind_speed": [
-        [
-         11,
-         34,
-         68
-        ],
-        0,
-        "<f8",
-        null
-       ],
-       "w_mid": [
         [
          11,
          34,
@@ -46306,6 +46296,16 @@
         "<f8",
         null
        ],
+       "w_mid": [
+        [
+         11,
+         34,
+         68
+        ],
+        0,
+        "<f8",
+        null
+       ],
        "theta_prime_3d": [
         [
          11,
@@ -46317,7 +46317,7 @@
         "<f8",
         null
        ],
-       "w_colmax": [
+       "u": [
         [
          11,
          34,
@@ -46327,7 +46327,7 @@
         "<f8",
         null
        ],
-       "v": [
+       "w_colmax": [
         [
          11,
          34,
@@ -46394,33 +46394,33 @@
         0.002777777777777778
        ],
        "first": {
-        "u": [
-         0.9518577031083418,
-         0.45998196549111653
+        "v": [
+         -1.513315118978307e-36,
+         4.297547634926984e-18
         ],
         "wind_speed": [
          0.9518577031083418,
          0.45998196549111653
         ],
+        "rho_prime_3d": [
+         -0.00011195107046163062,
+         0.0035344338982375404
+        ],
         "w_mid": [
          0.0,
          0.0
         ],
-        "rho_prime_3d": [
-         0.0001268760868103895,
-         0.0024828470006065294
-        ],
         "theta_prime_3d": [
-         -0.15404264372556883,
-         0.9788526294287088
+         -0.15529873970822416,
+         0.9808831313622574
+        ],
+        "u": [
+         0.9518577031083418,
+         0.45998196549111653
         ],
         "w_colmax": [
          0.0,
          0.0
-        ],
-        "v": [
-         -1.513315118978307e-36,
-         4.297547634926984e-18
         ]
        },
        "evolves": [
@@ -46433,7 +46433,7 @@
         "v"
        ],
        "changes": {
-        "u": [
+        "v": [
          true,
          true,
          true,
@@ -46457,7 +46457,7 @@
          true,
          true
         ],
-        "w_mid": [
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -46469,7 +46469,7 @@
          true,
          true
         ],
-        "rho_prime_3d": [
+        "w_mid": [
          true,
          true,
          true,
@@ -46493,7 +46493,7 @@
          true,
          true
         ],
-        "w_colmax": [
+        "u": [
          true,
          true,
          true,
@@ -46505,7 +46505,7 @@
          true,
          true
         ],
-        "v": [
+        "w_colmax": [
          true,
          true,
          true,
@@ -46547,33 +46547,33 @@
         0.002777777777777778
        ],
        "first": {
-        "u": [
-         0.9693665752813535,
-         0.4495770095360905
+        "v": [
+         -1.5993881891105072e-35,
+         4.914251562118706e-18
         ],
         "wind_speed": [
          0.9693665752813535,
          0.4495770095360905
         ],
+        "rho_prime_3d": [
+         -0.00011451074015672726,
+         0.0035240308926148723
+        ],
         "w_mid": [
          0.0,
          0.0
         ],
-        "rho_prime_3d": [
-         0.000124325314474351,
-         0.002443324199805578
-        ],
         "theta_prime_3d": [
-         -0.15098132241752873,
-         0.9634417296787164
+         -0.1522122688993606,
+         0.9654416289876596
+        ],
+        "u": [
+         0.9693665752813535,
+         0.4495770095360905
         ],
         "w_colmax": [
          0.0,
          0.0
-        ],
-        "v": [
-         -1.5993881891105072e-35,
-         4.914251562118706e-18
         ]
        },
        "evolves": [
@@ -46586,7 +46586,7 @@
         "v"
        ],
        "changes": {
-        "u": [
+        "v": [
          true,
          true,
          true,
@@ -46610,7 +46610,7 @@
          true,
          true
         ],
-        "w_mid": [
+        "rho_prime_3d": [
          true,
          true,
          true,
@@ -46622,7 +46622,7 @@
          true,
          true
         ],
-        "rho_prime_3d": [
+        "w_mid": [
          true,
          true,
          true,
@@ -46646,7 +46646,7 @@
          true,
          true
         ],
-        "w_colmax": [
+        "u": [
          true,
          true,
          true,
@@ -46658,7 +46658,7 @@
          true,
          true
         ],
-        "v": [
+        "w_colmax": [
          true,
          true,
          true,
@@ -46701,17 +46701,17 @@
       ],
       "mass": {
        "mode": "rel",
-       "measured": 9.38502451995131e-12,
-       "max": 1.2e-11,
+       "measured": 3.8759774047867835e-12,
+       "max": 4.9e-12,
        "min": 0.0,
-       "x0": 8.417707500946e-05
+       "x0": -0.0001547990144402
       },
       "energy": {
        "mode": "rel",
-       "measured": 2.5436466911249944,
-       "max": 3.2,
-       "min": 1.2718233455624972,
-       "x0": -0.1025500285195
+       "measured": 0.0010919421882817303,
+       "max": 0.0014,
+       "min": 0.0005459710941408652,
+       "x0": -0.1033844543342
       }
      },
      "identity": {

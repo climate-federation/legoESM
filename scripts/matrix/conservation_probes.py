@@ -35,6 +35,7 @@ adapters (``scripts/matrix/_cube_duo_adapters.py``).
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import functools
 import inspect
@@ -52,6 +53,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.extend.core import Var
 
 from legoesm import constants
 
@@ -90,6 +92,9 @@ class ProbeResult:
     #: initial-condition / grid fingerprint
     mass0: float = math.nan
     energy0: list = dataclasses.field(default_factory=list)
+    #: mean, projection on cos(array index) and rms of each prognostic field
+    #: of the start state (a mirrored or reversed wind has the same rms)
+    fields0: list = dataclasses.field(default_factory=list)
     #: per-component max relative energy drift (the order of ``energy0``):
     #: a budget may bound each component separately
     #: (``energy_component_rel_max``)
@@ -104,6 +109,9 @@ class ProbeResult:
     #: A relative drift would be blind: the planet's own rotation is ~95 % of M.
     momentum_drift_max: float = math.nan
     precision: str = "fp64"
+    #: fp32 runs: the part of one step's floating-point work done in fp64
+    #: (:func:`fp64_share`)
+    fp64_share: float = math.nan
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -199,6 +207,10 @@ def _differs(a, b) -> bool:
 #: scale (a round-off-only update is not evolution)
 MOVE_ULPS = 64
 
+#: (probe, field) that may stand still in fp32: its change over the whole fp64
+#: run is under half an fp32 ulp (cube ocean salt: 6.2e-8 of 1.9e-6 g/kg)
+FP32_STILL = {("ocean_cubed_sphere", "S")}
+
 
 def _leaf_moved(x, y) -> bool:
     if x.dtype.kind not in "fc":
@@ -213,6 +225,97 @@ def _leaf_moved(x, y) -> bool:
         return not np.array_equal(x, y)
     eps = float(np.finfo(x.dtype).eps)
     return bool(np.sqrt(np.mean(np.abs(dy - dx) ** 2)) > MOVE_ULPS * eps * scale)
+
+
+def start_fields(fields) -> list:
+    """``ProbeResult.fields0``."""
+    out = []
+    for x in map(np.asarray, jax.tree.leaves(fields)):
+        x = np.stack([x.real, x.imag]).ravel()
+        out.append([float(np.mean(x)), float(np.mean(x * np.cos(np.arange(x.size)))),
+                    float(np.sqrt(np.mean(x ** 2)))])
+    return out
+
+
+#: primitives that move or convert numbers and compute none
+_MOVES = frozenset((
+    "broadcast_in_dim", "concatenate", "convert_element_type", "copy", "copy_p",
+    "dynamic_slice", "dynamic_update_slice", "gather", "pad", "reshape", "rev",
+    "select_n", "slice", "split", "squeeze", "stop_gradient", "transpose"))
+
+
+def _operations(eqn) -> int:
+    """Size of an equation's arithmetic: its largest array, for a contraction
+    result times summed length."""
+    size = max(int(np.prod(getattr(v.aval, "shape", ())))
+               for v in (*eqn.invars, *eqn.outvars))
+    if eqn.primitive.name == "dot_general":
+        shape = eqn.invars[0].aval.shape
+        size = int(np.prod(eqn.outvars[0].aval.shape)) * int(np.prod(
+            [shape[i] for i in eqn.params["dimension_numbers"][0][0]]))
+    return size
+
+
+def fp64_share(step, state) -> float:
+    """Part of the floating-point arithmetic of ``step(state)`` (operations in
+    its trace that reach what it returns, loops counted by their length, no
+    data movement) that is fp64; 1.0 if a ``while`` loop, whose length the
+    trace does not know, computes in fp64.  A step may widen its fp32 state,
+    compute in fp64 and round the result back; the dtype of the state cannot
+    tell."""
+    count = {False: 0, True: 0}
+
+    def inner(params):
+        for v in params.values():
+            for x in v if isinstance(v, (tuple, list)) else (v,):
+                x = getattr(x, "jaxpr", x)
+                if hasattr(x, "eqns"):
+                    yield x
+
+    def live(jaxpr, wanted):
+        """Equations the wanted results need (the compiler drops the others
+        too), last first, and every variable those equations read."""
+        used = {v for v, w in zip(jaxpr.outvars, wanted, strict=True)
+                if w and isinstance(v, Var)}
+        eqns = []
+        for eqn in reversed(jaxpr.eqns):
+            if eqn.effects or used.intersection(eqn.outvars):
+                eqns.append(eqn)
+                used.update(v for v in eqn.invars if isinstance(v, Var))
+        return eqns, used
+
+    def walk(jaxpr, times, wanted=None):
+        eqns, used = live(jaxpr, wanted or [True] * len(jaxpr.outvars))
+        for eqn in eqns:
+            n = times * (eqn.params["length"] if eqn.primitive.name == "scan" else 1)
+            subs = list(inner(eqn.params))
+            wanted = [v in used for v in eqn.outvars]
+            if eqn.primitive.name == "scan":    # a carry another one needs
+                body, before = subs[0], None
+                carry = body.invars[eqn.params["num_consts"]:][
+                    :eqn.params["num_carry"]]
+                while wanted != before:
+                    before, (_, needs) = wanted, live(body, wanted)
+                    wanted = [w or (i < len(carry) and carry[i] in needs)
+                              for i, w in enumerate(wanted)]
+            loop, before = eqn.primitive.name == "while", count[True]
+            for sub in subs:
+                walk(sub, n, wanted if not loop and
+                     len(sub.outvars) == len(wanted) else None)
+            if loop and count[True] > before:
+                count[True] = math.inf
+            if subs or eqn.primitive.name in _MOVES:
+                continue
+            dtypes = [v.aval.dtype for v in (*eqn.invars, *eqn.outvars)
+                      if jnp.issubdtype(getattr(v.aval, "dtype", int), jnp.inexact)]
+            if dtypes:      # a comparison returns no float and still computes
+                count[any(d in PRECISIONS["fp64"] for d in dtypes)] += (
+                    n * _operations(eqn))
+    # no argument: everything is staged out all the same, and a core that knows
+    # the state it last returned (a leapfrog) still gets that one
+    walk(jax.make_jaxpr(lambda: step(state))().jaxpr, 1)
+    return 1.0 if count[True] == math.inf else (
+        count[True] / max(sum(count.values()), 1))
 
 
 def _state_fault(state) -> str:
@@ -928,6 +1031,12 @@ def _canonical(obj, _depth: int = 0):
                              "fingerprint")
         exponent = None
         tags = None
+        if (a.ndim and a.dtype.kind in "fc"
+                and _run_dtypes != PRECISIONS["fp64"]):
+            # grid metrics computed in 32 bit differ in the last bit between
+            # two NumPy versions: test_fp32_arrays_are_those_of_the_fp64_run
+            # compares the values with those the fp64 digest binds
+            return ("array", a.shape, repr(a.dtype.descr))
         if a.dtype.kind in "fc":
             exponent, data, tags = _rounded_floats(a)
         else:
@@ -1151,6 +1260,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         raise ValueError(f"{name}: evolving() names no prognostic field")
     def wide(st):               # diagnostics always summed in fp64
         return _cast(st, PRECISIONS["fp64"])
+    fields0 = start_fields(evolving(wide(state)))
     m0, *_ = _components(diags(wide(state))[0])
     e0 = _components(diags(wide(state))[1])
     p0, p_scale = momentum(wide(state)) if momentum else ((), math.nan)
@@ -1176,17 +1286,29 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # liveness: step 1 must move SOME declared prognostic (from rest, a
     # field driven by another -- e.g. salt advected by a flow that starts
     # at zero -- may only start on step 2); every later step must move
-    # EVERY declared prognostic -- in fp32 SOME: a slow field (ocean salt)
-    # moves less than one fp32 ulp per step; that every field evolves is
-    # proven by the fp64 run of the same deck
-    every = all if _run_dtypes == PRECISIONS["fp64"] else any
+    # EVERY declared prognostic -- in fp32 SOME, and every one at least once
+    # in the run: a slow field (ocean salt) may move less than one fp32 ulp
+    # in a single step
+    fp32 = _run_dtypes != PRECISIONS["fp64"]
     live = True
+    ever = [(name, getattr(x, "name", "")) in FP32_STILL for x in evolving(state)]
+    share = 0.0 if fp32 else math.nan
     for i in range(n_steps):
+        if fp32 and i < 2:          # a leapfrog starts with another step
+            # a copy of the model: its attributes would keep traced values.
+            # The cube's ``step`` reads its sub-step count on the host; its
+            # one-step segment is the same step without that
+            m = copy.copy(model)
+            share = max(share, fp64_share(
+                m.make_segment_fn(1, dt).raw if hasattr(m, "make_segment_fn")
+                else functools.partial(type(m).step, m, dt=dt)
+                if m is not None else lambda s: step(s, dt), state))
         prev = state
         state = step(state, dt)
         moved = [_differs(x, y) for x, y in
                  zip(evolving(prev), evolving(state), strict=True)]
-        live = live and (any(moved) if i == 0 else every(moved))
+        live = live and (any if i == 0 or fp32 else all)(moved)
+        ever = [a or b for a, b in zip(ever, moved, strict=True)]
         # latched: non-finite, non-fp64, or any leaf whose dtype/shape
         # changed (e.g. a float prognostic replaced by an int array)
         sch = _schema(state)
@@ -1221,17 +1343,18 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         m_max = e_max = p_max = math.nan
         notes = f"BAD STATE ({fault}); {notes}"
         e_comp = [math.nan] * len(e0)
-    changed = live            # an exact periodic return is not a stall
+    # an exact periodic return is not a stall
+    changed = live and (all(ever) or not fp32 or n_steps == 1)
     return ProbeResult(name=name, solver=solver, variant=variant,
                        mass_rel_max=m_max, energy_rel_max=e_max,
                        mass_rel_end=m_rel, energy_rel_end=e_rel,
                        n_steps=n_steps, wall=wall, x64=True, notes=notes,
                        energy_diagnostic=energy_diagnostic,
                        state_changed=changed, dt=float(dt),
-                       mass0=m0, energy0=list(e0),
+                       mass0=m0, energy0=list(e0), fields0=fields0,
                        energy_component_rel_max=list(e_comp),
                        energy_raw_rel_max=raw_max, energy_work_end=work,
-                       momentum_drift_max=p_max,
+                       momentum_drift_max=p_max, fp64_share=share,
                        precision="fp64" if _run_dtypes == PRECISIONS["fp64"]
                        else "fp32")
 
@@ -1291,6 +1414,12 @@ def _pe_ic(ic, rest, flow):
     if ic not in ("rest", "flow"):
         raise ValueError(f"ic must be 'rest' or 'flow', got {ic!r}")
     return rest() if ic == "rest" else flow()
+
+
+def _pe_note(ic):
+    """The start states of the hydrostatic probes, by deck."""
+    return {"rest": "atmosphere at rest",
+            "flow": "Jablonowski-Williamson baroclinic wave"}[ic]
 
 
 # ---------------------------------------------------------------------------
@@ -1483,9 +1612,8 @@ def probe_pe_spectral(n_steps=20, dt=600.0, ic="rest"):
         gp = spectral_pe_to_grid(st, grid, sigma)
         ps = gp['p_s']
         ke = 0.5 * (gp['u']**2 + gp['v']**2)
-        phis = jnp.zeros_like(ps)
         return (jnp.sum(ps * area) / constants.g,
-                m._pe_total_energy(gp['T'], ke, ps, phis, sigma, area))
+                m._pe_total_energy(gp['T'], ke, ps, gp['phis'], sigma, area))
 
     return integrate("pe_spectral",
                      momentum=lambda st: _spectral_pe_momentum(st, grid, sigma),
@@ -1493,7 +1621,7 @@ def probe_pe_spectral(n_steps=20, dt=600.0, ic="rest"):
                      model=model, variant="T21L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
-                     notes="isothermal rest + 0.1 K noise, T21/8L, fixers off")
+                     notes=f"T21/8L, {_pe_note(ic)}, fixers off")
 
 
 def _spectral_pe_momentum(st, grid, sigma):
@@ -1524,11 +1652,12 @@ def probe_pe_speedy(n_steps=20, dt=2400.0, ic="rest"):
         return s._replace(T_hat=s.T_hat.replace(
             data=s.T_hat.data + noise.T_hat.data))
     if ic == "rest":
-        grid = sp.create_speedy_grid(30)
+        grid = sp.create_speedy_grid(30, run_dtype=_run_dtypes[0])
         model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
     else:    # the constants the wave is balanced in (the matrix's SPEEDY lane)
         grid = sp.create_speedy_grid(30, radius=constants.R_earth,
-                                     omega=constants.Omega)
+                                     omega=constants.Omega,
+                                     run_dtype=_run_dtypes[0])
         model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
             rgas=constants.R_d, akap=constants.kappa, grav=constants.g))
     state = to_run_precision(_pe_ic(
@@ -1544,9 +1673,8 @@ def probe_pe_speedy(n_steps=20, dt=2400.0, ic="rest"):
                                           st.lnps_hat),
                      model=model, variant="T30L8", state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="proxy",
-                     notes="SPEEDY rest atmosphere + 0.1 K noise, T30L8 "
-                           "96x48, legoESM default (n = 0 ln p_s tendency "
-                           "kept)")
+                     notes=f"T30L8 96x48, {_pe_note(ic)}, "
+                           "legoESM default (n = 0 ln p_s tendency kept)")
 
 
 def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
@@ -1591,8 +1719,9 @@ def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
                      variant=f"icon{mod.PROBE_LEVEL}L{mod.PROBE_NLEV}",
                      state=state, diags=diags, n_steps=n_steps, dt=dt,
                      energy_diagnostic="exact",
-                     notes="ICON-NH JW perturbed wave over a 2 km Gaussian "
-                           "mountain, icon3 L20 top 30 km, reference option "
+                     notes="ICON-NH JW perturbed wave over "
+                           + ("a 2 km Gaussian mountain" if ic == "mountain"
+                              else "its own surface") + ", icon3 L20 top 30 km, reference option "
                            "set (dissipative_heating off)")
 
 
@@ -1639,7 +1768,7 @@ def probe_pe_latlon(n_steps=20, dt=30.0, ic="rest"):
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
                      step_work=lambda before, after, dt_: lid_step(before, after),
-                     notes="HS isothermal rest IC (no forcing), fixers off")
+                     notes=f"{_pe_note(ic)}, no forcing, fixers off")
 
 
 def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
@@ -1673,7 +1802,7 @@ def probe_pe_mpas(n_steps=20, dt=300.0, ic="rest"):
                      evolving=lambda st: (st.u, st.T, st.p_s), model=model, variant="ico4L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
-                     notes="HS isothermal rest IC (no forcing), fixers off")
+                     notes=f"{_pe_note(ic)}, no forcing, fixers off")
 
 
 #: FV3 duo probes' ``d_con`` (dissipative heating): FV3DuoConfig's default
@@ -2082,9 +2211,9 @@ _NH_NOTE = ("energy = EXACT dry total energy (compute_nh_energy exact form: "
             "pi') with pi' the core's own EOS compute_exner_perturbation, "
             "w KE 0.25(w_lo^2 + w_hi^2)); rigid lid, dry (no tracers); "
             "flat terrain (mountain_height=0) so z_full is the physical "
-            "height; sponge (w only) + del-4 hyperdiffusion ON (matrix TC1 "
-            "settings): they dissipate KE without returning it as heat, so "
-            "the drift is the core's real energy change, not round-off")
+            "height; sponge (w only, its KE returned as heat) + del-4 "
+            "hyperdiffusion ON (matrix TC1 settings): del-4 dissipates KE "
+            "without returning it as heat, so the drift is the core's real energy change, not round-off")
 
 
 def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
@@ -2193,9 +2322,10 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
                      notes=("DCMIP25 TC1 flat, fixers off; energy = the "
                             "matrix's _mpas_nh_dry_energy_fn (EXACT: EOS "
                             "temperature, physical height, TRiSK KE; "
-                            "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge (w only) + del-4 ON (matrix "
-                            "TC1 settings): they dissipate KE without "
-                            "returning it as heat"),
+                            "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge (w only, its "
+                            "KE returned as heat) + del-4 ON (matrix TC1 "
+                            "settings): del-4 dissipates KE without returning "
+                            "it as heat"),
                      energy_diagnostic="exact")
 
 
@@ -2213,12 +2343,28 @@ def _add_wind(st, grid):
                        * (1.0 + 0.5 * wave[None, :, None])))
 
 
+def _plane_energy(st, hc, tm, area):
+    """Exact dry total energy; a cell takes half the kinetic energy of each of
+    its faces, so a face wind carries the mass of the face."""
+    return sum(0.5 * _nh_energy(
+        jnp.roll(st.u.data, k, axis=1), jnp.roll(st.v.data, k, axis=0),
+        st.w.data, st.theta_prime.data, st.rho_prime.data, hc, tm.jacobian,
+        area, 1) for k in (0, -1))
+
+
 def _plane_momentum(st, grid, hc, tm):
     """Linear x and y momentum and the air mass (doubly periodic, no Coriolis
-    force and a flat bottom: both are conserved)."""
+    force and a flat bottom: both are conserved).  The winds live on faces and
+    carry the mass of the face, as in the core's mass fluxes."""
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
+        interp_cell_to_xface_vlast,
+        interp_cell_to_yface_vlast,
+    )
     dm = ((hc.rho_ref + st.rho_prime.data) * tm.jacobian[..., None]
           * grid.area_T[..., None] * hc.dz)
-    return (jnp.sum(st.u.data * dm), jnp.sum(st.v.data * dm)), jnp.sum(dm)
+    return ((jnp.sum(st.u.data * interp_cell_to_xface_vlast(dm, grid)),
+             jnp.sum(st.v.data * interp_cell_to_yface_vlast(dm, grid))),
+            jnp.sum(dm))
 
 
 def probe_nh_plane(n_steps=20, dt=0.5, ic="rest"):
@@ -2260,8 +2406,7 @@ def probe_nh_plane(n_steps=20, dt=0.5, ic="rest"):
     area = jnp.asarray(grid.area_T, jnp.float64)
 
     def diags(st):
-        e = _nh_energy(st.u.data, st.v.data, st.w.data, st.theta_prime.data,
-                       st.rho_prime.data, hc, tm.jacobian, area, 1)
+        e = _plane_energy(st, hc, tm, area)
         return compute_dry_mass_plane(st, grid, hc, tm), e
 
     return integrate("nh_plane",
@@ -2271,7 +2416,7 @@ def probe_nh_plane(n_steps=20, dt=0.5, ic="rest"):
                      model=model, variant="20x4x20",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="exact",
-                     notes="warm bubble, fixers off, full acoustic split "
+                     notes=f"warm bubble, {ic} deck, fixers off, full acoustic split "
                            "(the driver's); energy = the exact dry total")
 
 
@@ -2318,9 +2463,8 @@ def probe_nh_plane_spectral(n_steps=20, dt=0.5, ic="rest"):
 
     def diags(st):
         ph = model.to_physical(st)
-        e = _nh_energy(ph.u.data, ph.v.data, ph.w.data, ph.theta_prime.data,
-                       ph.rho_prime.data, hc, tm.jacobian, area, 1)
-        return compute_dry_mass_plane(ph, grid, hc, tm), e
+        return (compute_dry_mass_plane(ph, grid, hc, tm),
+                _plane_energy(ph, hc, tm, area))
 
     return integrate("nh_plane_spectral",
                      momentum=lambda st: _plane_momentum(
@@ -2331,7 +2475,7 @@ def probe_nh_plane_spectral(n_steps=20, dt=0.5, ic="rest"):
                      model=model, variant="20x4x20",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="exact",
-                     notes="the nh_plane deck through the spectral wrapper; "
+                     notes=f"the nh_plane {ic} deck through the spectral wrapper; "
                            "energy = the exact dry total")
 
 
