@@ -236,27 +236,27 @@ def test_T_path_step_zero_is_the_limit_of_small_steps():
 GAPS_DEFAULT = [
     (3.2308315287e-13, 6.8580621509e-13),  # c1 col 0 theta
     (1.6050244218e-12, 2.2729308393e-12),  # c1 col 0 q_v
-    (5.9371205481e-08, 3.9797346776e-08),  # c1 col 0 q_c
-    (1.0033657952e-08, 8.1748476758e-09),  # c1 col 0 q_r
+    (5.9566492759e-08, 3.9942375014e-08),  # c1 col 0 q_c
+    (1.0033879499e-08, 8.1748476758e-09),  # c1 col 0 q_r
     (7.9575754352e-17, 5.3634058433e-14),  # c1 col 1 theta
     (1.2634720192e-13, 2.7976566773e-13),  # c1 col 1 q_v
-    (5.3126805125e-08, 5.0219252924e-08),  # c1 col 1 q_c
-    (1.2808542975e-08, 1.3314136186e-08),  # c1 col 1 q_r
+    (5.3247683535e-08, 5.0309697522e-08),  # c1 col 1 q_c
+    (1.2817264117e-08, 1.3323411390e-08),  # c1 col 1 q_r
     (7.9281944449e-17, 2.4577402779e-14),  # c1 col 2 theta
     (2.3783918957e-13, 4.8665916687e-13),  # c1 col 2 q_v
     (1.9253320787e-14, 3.8720567361e-14),  # c1 col 2 q_c
-    (1.0795498020e-08, 8.6979422999e-09),  # c1 col 2 q_r
+    (1.0804026749e-08, 8.6919993093e-09),  # c1 col 2 q_r
     (9.7318598600e-12, 2.3970493485e-12),  # c1 col 3 theta
     (8.9280587947e-13, 2.0054533588e-12),  # c1 col 3 q_v
-    (2.8043766034e-07, 1.6354568728e-07),  # c1 col 3 q_c
+    (2.8047736427e-07, 1.6353281464e-07),  # c1 col 3 q_c
     (8.1695631937e-16, 7.0024827375e-14),  # c1 col 3 q_r
     (1.1195790525e-13, 2.3557645088e-13),  # c1 col 4 theta
     (1.6887997212e-12, 3.9664912927e-12),  # c1 col 4 q_v
-    (5.0437520078e-08, 3.3451296674e-08),  # c1 col 4 q_c
-    (1.7382413756e-08, 1.2114059432e-08),  # c1 col 4 q_r
+    (5.0552876362e-08, 3.3537181737e-08),  # c1 col 4 q_c
+    (1.7403270328e-08, 1.2105548883e-08),  # c1 col 4 q_r
     (1.5963453445e-16, 1.0376244740e-14),  # c1 col 5 theta
     (4.3069994194e-13, 9.0493840281e-13),  # c1 col 5 q_v
-    (1.9995795028e-07, 3.6260515565e-07),  # c1 col 5 q_c
+    (2.0001243122e-07, 3.6263115748e-07),  # c1 col 5 q_c
     (1.3799538572e-15, 3.4038861810e-14),  # c1 col 5 q_r
     (4.5802306421e-13, 9.9106885582e-13),  # c1 col 6 theta
     (4.4146878640e-13, 3.8318386321e-13),  # c1 col 6 q_v
@@ -272,7 +272,7 @@ GAPS_DEFAULT = [
     (9.7103023266e-10, 1.3907434421e-09),  # c1 col 8 q_r
     (5.9109626545e-13, 1.2569365843e-12),  # c1 col 9 theta
     (1.9313581182e-12, 4.0109654737e-12),  # c1 col 9 q_v
-    (1.5533738326e-07, 2.4439596544e-07),  # c1 col 9 q_c
+    (1.5539086263e-07, 2.4444810072e-07),  # c1 col 9 q_c
     (7.7513502529e-09, 1.5085086863e-08),  # c1 col 9 q_r
     (1.1923058268e-10, 2.4738205487e-10),  # c1 col 10 theta
     (1.2698110127e-08, 2.5331921732e-08),  # c1 col 10 q_v
@@ -411,6 +411,28 @@ def test_derivative_has_no_jump_at_the_default():
                                          sharpness=DEFAULT_SHARPNESS)[0][0], (x,), (1.0,))[1]
          for x in (-1e-12, 1e-12)]
     np.testing.assert_allclose(d[0], d[1], rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("sharpness", [HARD, DEFAULT_SHARPNESS, 1.7])
+def test_a_uniform_wind_stays_uniform_however_weak(sharpness):
+    """The outer edge of a wind is compared with zero, inside the blend for winds
+    below 1e-3 m/s; the blend must not bend a uniform profile."""
+    dp = jnp.asarray(np.linspace(300.0, 900.0, 8))
+    for u in (2.0 ** -70, -3e-4, 1e-3, 1.0, -40.0):
+        al, ar, a6 = (np.asarray(x[0]) / u for x in ppm2m_profile(
+            jnp.full((1, 8), u), dp, iv=-1, kord=4, sharpness=sharpness))
+        np.testing.assert_allclose(al, 1.0, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(ar, 1.0, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(a6, 0.0, atol=1e-12)
+
+
+def test_no_division_by_zero_at_an_extreme_sharpness():
+    """The steepening's denominator stays positive where every decision is a half."""
+    big = 2.0 ** 63
+    q = jnp.asarray([0.0, 0.0, -big, 0.0, 1.0, 0.0, big, 0.0, 0.0, 0.0, 0.0, 0.0])
+    f = lambda x: jnp.stack([y[0] for y in ppm2m_profile(  # noqa: E731
+        x[None], jnp.ones(12), iv=-1, kord=4, sharpness=2.0 ** -60)])
+    assert bool(jnp.isfinite(f(q)).all()) and bool(jnp.isfinite(jax.jacrev(f)(q)).all())
 
 
 @pytest.mark.parametrize("dtype, size", [(jnp.float64, 2.0 ** -250), (jnp.float32, 2.0 ** -30)])
@@ -906,7 +928,7 @@ WIND_GAPS_DEFAULT = [
     (3.2324553084e-10, 6.3984621517e-03),  # column 64 V, 32 levels
     (2.0933833263e-10, 3.6647865356e-03),  # column 80 U, 32 levels
     (2.2094824229e-10, 2.0285753530e-03),  # column 80 V, 32 levels
-    (2.0310716142e-11, 7.5965790797e-03),  # column 96 U, 32 levels
+    (2.9456567140e-11, 7.5965797347e-03),  # column 96 U, 32 levels
     (3.2359769003e-11, 1.7918156200e-02),  # column 96 V, 32 levels
     (3.0033655791e-11, 1.7397491545e-02),  # column 112 U, 32 levels
     (2.1617505754e-10, 2.1726131103e-02),  # column 112 V, 32 levels

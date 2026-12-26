@@ -3616,14 +3616,14 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     fp, fm = S(f, 1) * dz2, S(f, -1) * dz2                 # in the field's unit
     dg2 = fp - fm
     # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without its pole at df2 = 0:
-    # up / max(|df2|, 2 up) with up = max(0, -+0.1875 dg2) for df2 > 0 and < 0
-    size = sw.abs(df2)[0]
+    # up / max(|df2|, 2 up), up = 0.1875 |dg2| where dg2 and df2 differ in sign
+    size, bend = sw.abs(df2)[0], 0.1875 * sw.abs(dg2[None])[0]
 
-    def steep(y):
-        up = 0.1875 * y * sw.positive(y)
+    def steep(differ):
+        up = bend * differ
         return sw.quotient(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
 
-    alfa_v = sw.pick(sw.positive(df2[0]), steep(-dg2), steep(dg2))
+    alfa_v = sw.pick(sw.positive(df2[0]), steep(sw.positive(-dg2)), steep(sw.positive(dg2)))
     cond = sw.opposite(fp, fm)
     if sw.hard:
         cond = cond & (df2[0] != 0)
@@ -3635,8 +3635,16 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     def wind_edge(mean, edge):
         """0 where the edge value and the layer mean differ in sign, else the
         one of smaller magnitude (mapz_module.F90, iv = -1)."""
-        z = jnp.zeros_like(mean)
-        return end.max2(end.min2(mean, z), end.min2(end.max2(mean, z), edge))
+        if end.hard:
+            z = jnp.zeros_like(mean)
+            return end.max2(end.min2(mean, z), end.min2(end.max2(mean, z), edge))
+        # as a share of the way from the mean to the edge value: a uniform wind stays
+        # uniform however weak it is
+        size, way = end.abs(mean)[0], end.abs(edge - mean)[0]
+        cross = end.opposite(mean[0], edge[0])
+        share = end.pick(cross, end.quotient(size, end.pick(cross, way, size)),
+                         1.0 - end.lt(size, end.abs(edge)[0]))
+        return mean + share * (edge - mean)
 
     # top: area-preserving cubic with zero second derivative at the top
     d1, d2 = dp[..., 0], dp[..., 1]
