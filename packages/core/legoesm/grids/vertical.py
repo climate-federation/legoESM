@@ -3413,50 +3413,45 @@ class _PPMSwitch:
     section 3).  ``sharpness = inf`` gives Fortran's comparisons exactly,
     strict or not as in the source.  A finite sharpness replaces each
     comparison ``lhs < rhs`` by the weight ``sigmoid(sharpness * z)`` with
-    ``z = (rhs - lhs) / (|lhs| + |rhs|)``, a relative difference in
-    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and the sign of a
-    difference by the same weight of its ratio to a neighbouring one
-    (:meth:`positive`, :meth:`opposite`); the branches are then blended with
-    that weight.  The relative form keeps the limiter
+    ``z = (rhs - lhs) / (|lhs| + |rhs| + scale)``, a relative difference in
+    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and the branches are
+    blended with that weight.  A comparison against zero has z = +-1 unless
+    ``scale`` names the size it is judged by (the layer mean for a tracer's
+    edge, 1 m/s for a wind); then it blends within about
+    ``4 scale / sharpness`` of zero.  The relative form keeps the limiter
     positively homogeneous (scaling the field scales its transport), so a
     tracer with a uniform ratio to its bulk keeps that ratio under its own
-    limiter too.  A comparison against zero gives z = +-1 and stays sharp
-    at any sharpness above about 40 in float64, unless ``floor`` (in the
-    field's unit) is added to the denominator: then it blends within about
-    ``4 floor / sharpness`` of zero.
+    limiter too.
     """
 
-    def __init__(self, sharpness, floor=0.0):
+    def __init__(self, sharpness):
         self.hard = sharpness == math.inf
         self.sharpness = sharpness
-        self.floor = floor
-
-    def lt(self, lhs, rhs, strict=True):
-        if self.hard:
-            return lhs < rhs if strict else lhs <= rhs
-        from legoesm.core.smooth import sigmoid_switch
-        lhs = jnp.broadcast_to(lhs, jnp.shape(rhs)) if jnp.ndim(lhs) == 0 else lhs
-        z = self.ratio(rhs - lhs, jnp.abs(lhs) + jnp.abs(rhs) + self.floor)
-        return sigmoid_switch(z, self.sharpness)
 
     @staticmethod
     def ratio(x, den):
-        """``x / den`` for ``den >= 0``, and 0 where ``den**2``, which the
-        derivative divides by, underflows (tracers reach 1e-140 in real states)."""
-        ok = den > float(jnp.finfo(den.dtype).tiny) ** 0.5
-        return jnp.where(ok, x / jnp.where(ok, den, 1.0), 0.0)
+        """``x / den`` for ``den >= 0``, falling smoothly to 0 (with its first
+        derivative) where ``den`` is below 1e-77, in float32 3e-10: tracers reach
+        1e-140 in real states, and two derivatives must stay finite there."""
+        least = float(jnp.finfo(den.dtype).tiny) ** 0.25
+        return x / (den + least) * (den / (den + least))
 
-    def positive(self, x, scale):
-        """``x > 0``, blended where ``|x|`` is below about ``4 scale / sharpness``."""
+    def positive(self, z):
+        """The decision ``z > 0`` for a ratio ``z``."""
         if self.hard:
-            return x > 0
+            return z > 0
         from legoesm.core.smooth import sigmoid_switch
-        return sigmoid_switch(self.ratio(x, scale), self.sharpness)
+        return sigmoid_switch(z, self.sharpness)
+
+    def lt(self, lhs, rhs, strict=True, scale=0.0):
+        if self.hard:
+            return lhs < rhs if strict else lhs <= rhs
+        return self.positive(self.ratio(rhs - lhs, jnp.abs(lhs) + jnp.abs(rhs) + scale))
 
     def opposite(self, x, y):
         """``x y < 0``, blended where one is small against the other."""
         big = jnp.maximum(jnp.abs(x), jnp.abs(y))
-        return self.positive(-self.ratio(x, big) * y, big)
+        return self.positive(-self.ratio(x, big) * self.ratio(y, big))
 
     @staticmethod
     def both(w1, w2):
@@ -3470,11 +3465,11 @@ class _PPMSwitch:
         return b + w * (a - b)
 
     # value operations on stacked arrays (bulk at index 0)
-    def max2(self, x, y):
-        return self.pick(self.lt(y[0], x[0], strict=False), x, y)
+    def max2(self, x, y, scale=0.0):
+        return self.pick(self.lt(y[0], x[0], strict=False, scale=scale), x, y)
 
-    def min2(self, x, y):
-        return self.pick(self.lt(x[0], y[0], strict=False), x, y)
+    def min2(self, x, y, scale=0.0):
+        return self.pick(self.lt(x[0], y[0], strict=False, scale=scale), x, y)
 
     def abs(self, x):
         return self.pick(self.lt(jnp.zeros_like(x[0]), x[0], strict=False), x, -x)
@@ -3491,11 +3486,13 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
     monotonicity constraint; 2: positive definite constraint.  ``flat`` (lmt 0):
     the decision ``dm == 0``."""
     if lmt == 0:
-        # a6 da1 against -+da1^2, both divided by |da1| (the squares underflow)
+        # a6 da1 < -da1^2 and a6 da1 > da1^2, over the larger of the two squared
+        # (tracers' squares underflow)
         da1 = ar[0] - al[0]
-        a6s, size = a6[0] * jnp.sign(da1), jnp.abs(da1)
-        lo = sw.lt(a6s, -size)
-        hi = sw.lt(size, a6s)
+        big = jnp.maximum(jnp.abs(a6[0]), jnp.abs(da1))
+        r6, r1 = sw.ratio(a6[0], big), sw.ratio(da1, big)
+        lo = sw.positive(-0.5 * (r6 + r1) * r1)
+        hi = sw.positive(0.5 * (r6 - r1) * r1)
         a6_lo = 3.0 * (al - a)
         a6_hi = 3.0 * (ar - a)
         al_n = sw.pick(lo, al, sw.pick(hi, ar - a6_hi, al))
@@ -3511,10 +3508,12 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
     if lmt == 2:
         dlr = ar - al
         out = sw.lt(sw.abs(dlr)[0], -a6[0])     # |ar - al| < -a6
-        # a6 < 0 wherever ``out`` holds; elsewhere fmin's value is discarded.
-        fmin = (a[0] - 0.25 * dlr[0] * sw.ratio(dlr[0], jnp.maximum(-a6[0], 0.0))
-                + a6[0] / 12.0)
-        act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin)))
+        # The parabola's minimum a + dlr^2 / (4 a6) + a6 / 12 counts only where ``out``
+        # holds, |dlr| < -a6; elsewhere |dlr| keeps the discarded quotient small.
+        fmin = (a[0] - 0.25 * dlr[0] * sw.ratio(
+            dlr[0], sw.pick(out, -a6[0], jnp.abs(dlr[0]))) + a6[0] / 12.0)
+        act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin),
+                                 scale=jnp.abs(a[0]) + jnp.abs(a6[0])))
         flat = sw.both(sw.lt(a[0], ar[0]), sw.lt(a[0], al[0]))
         rgt = sw.lt(al[0], ar[0])                # ar > al
         a6_l = 3.0 * (al - a)
@@ -3605,8 +3604,8 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without the pole at df2 = 0:
     # up / max(|df2|, 2 up), up = 0.1875 |dg2| where dg2 and df2 differ in sign
     size = jnp.abs(df2[0])
-    up = 0.1875 * jnp.abs(dg2) * sw.positive(
-        -jnp.sign(dg2) * df2[0], jnp.abs(delqm1[0]) + jnp.abs(delq[0]))
+    up = 0.1875 * jnp.abs(dg2) * sw.positive(-jnp.sign(dg2) * sw.ratio(
+        df2[0], jnp.abs(delqm1[0]) + jnp.abs(delq[0])))
     alfa_v = sw.ratio(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
     cond = sw.opposite(fp, fm)
     alfa = jnp.where(lev(3, km - 2), sw.pick(cond, alfa_v, jnp.zeros_like(alfa_v)), 0.0)
@@ -3614,14 +3613,12 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
     al = jnp.where(lev(4, km - 2), al_st, al)
 
-    sw0 = _PPMSwitch(sharpness, floor=_PPM_WIND_SCALE)
-
     def wind_edge(mean, edge):
         """0 where the edge value and the layer mean differ in sign, else the
         one of smaller magnitude (mapz_module.F90, iv = -1).  Winds cross zero,
         so these comparisons carry an absolute width."""
-        z = jnp.zeros_like(mean)
-        return sw0.max2(sw0.min2(mean, z), sw0.min2(sw0.max2(mean, z), edge))
+        z, w = jnp.zeros_like(mean), _PPM_WIND_SCALE
+        return sw.max2(sw.min2(mean, z, w), sw.min2(sw.max2(mean, z, w), edge, w), w)
 
     # top: area-preserving cubic with zero second derivative at the top
     d1, d2 = dp[..., 0], dp[..., 1]
@@ -3636,8 +3633,8 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     al2 = sw.max2(sw.min2(a_1, a_2), al2)
     al2 = sw.min2(sw.max2(a_1, a_2), al2)
     if iv == 0:
-        al1 = sw.max2(jnp.zeros_like(al1), al1)
-        al2 = sw.max2(jnp.zeros_like(al2), al2)
+        al1 = sw.max2(jnp.zeros_like(al1), al1, jnp.abs(a_1[0]))
+        al2 = sw.max2(jnp.zeros_like(al2), al2, jnp.abs(a_1[0]))
     elif iv == -1:
         al1 = a_1 if km > 32 else wind_edge(a_1, al1)
 
@@ -3654,7 +3651,7 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     alk = sw.max2(sw.min2(a_k, a_km1), alk)
     alk = sw.min2(sw.max2(a_k, a_km1), alk)
     if iv == 0:
-        ark = sw.max2(jnp.zeros_like(ark), ark)
+        ark = sw.max2(jnp.zeros_like(ark), ark, jnp.abs(a_k[0]))
     elif iv == -1:
         ark = wind_edge(a_k, ark)
 
