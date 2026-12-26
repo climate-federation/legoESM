@@ -439,12 +439,15 @@ def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, *,
     without a snow reservoir).  For a ``q_net`` made of radiation, sensible and latent heat only;
     the CORE-II / NEMO bulk (``blk_oce_2``) contains these terms already.  ``precip_total`` and
     ``precip_snow`` [kg/m2/s] are the atmosphere's, and only set the snow share of ``fw.precip``.
+    ``sf.q_water_dilution`` tells vertical mixing which part of this heat changes no temperature.
     """
     raining = precip_total > 0.0
     snow = fw.precip * jnp.where(raining, precip_snow / jnp.where(raining, precip_total, 1.0), 0.0)
-    return sf._replace(q_net=sf.q_net + surface_water_heat_flux(
-        fw.precip - snow, snow, fw.evap,
-        ocean_sst_K - constants.T_freeze, T_air_K - constants.T_freeze))
+    sst_C = ocean_sst_K - constants.T_freeze
+    return sf._replace(
+        q_net=sf.q_net + surface_water_heat_flux(
+            fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze),
+        q_water_dilution=(fw.precip - fw.evap) * constants.c_sw * sst_C)
 
 
 __all__ = [
