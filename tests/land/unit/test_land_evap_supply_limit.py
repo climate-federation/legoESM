@@ -112,7 +112,8 @@ def test_psi_on_curve_reaches_the_water_content(curve, dtype):
     start = -jnp.logspace(-1.0, 4.9, 60)
     start = jnp.concatenate([start, jnp.asarray([-1000.0, -8192.0])]).astype(dtype)
     lo, hi = (float(jnp.max(theta_from_psi(jnp.asarray(h), hyd))) for h in (floor, -0.05))
-    target = jnp.concatenate([jnp.linspace(lo, hi, 80)[1:], jnp.asarray([0.02])]).astype(dtype)
+    dry = theta_from_psi(jnp.asarray([-1000.0, -8192.0, -30000.0]), hyd)     # Lu: C < 1e-12 1/m
+    target = jnp.concatenate([jnp.linspace(lo, hi, 80)[1:], jnp.asarray([0.02]), dry]).astype(dtype)
     psi0, theta = (x.ravel() for x in jnp.meshgrid(start, target))
     on = jnp.ones(theta.shape, bool)
     psi = psi_on_curve(psi0, theta, on, hyd, jnp.asarray(floor, dtype))
@@ -126,6 +127,25 @@ def test_psi_on_curve_reaches_the_water_content(curve, dtype):
     slope = jax.grad(lambda t: jnp.sum(psi_on_curve(psi0, t, on, hyd, jnp.asarray(floor, dtype))))(theta)
     _, cap = jax.jvp(lambda h: theta_from_psi(h, hyd), (psi,), (jnp.ones_like(psi),))
     np.testing.assert_allclose(slope * cap, 1.0, rtol=1e-5)
+
+
+@pytest.mark.parametrize("curve", ["pdi", "lu"])
+def test_psi_on_curve_second_derivative(curve):
+    """d2 psi / d theta2 = -theta'' / C^3 of the forward curve."""
+    hyd = SoilHydraulicsConfig(retention_curve=curve)
+    floor = dry_floor(hyd)[0]
+
+    def wet(h):
+        return jnp.sum(theta_from_psi(h, hyd))
+
+    def head(theta):
+        return psi_on_curve(jnp.asarray(-1.0), theta, jnp.asarray(True), hyd, floor)
+
+    for theta in (0.1, 0.2, 0.35):
+        psi = head(jnp.asarray(theta))
+        c, c2 = jax.grad(wet)(psi), jax.grad(jax.grad(wet))(psi)
+        np.testing.assert_allclose(jax.grad(jax.grad(head))(jnp.asarray(theta)),
+                                   -c2 / c**3, rtol=1e-8)
 
 
 def test_solve_richards_raises_on_unknown_retention_curve():

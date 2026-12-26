@@ -86,11 +86,12 @@ __param_spec__ = {
 }
 
 # psi_on_curve: halvings of the bracket in ln(-psi), its wet end [m], Newton steps
-# after them, the least capacity [1/m] these divide by.
+# after them, the least capacity [1/m] these and the gradient divide by (its inverse
+# has to fit in float32).
 _N_PAIR_HALVINGS = 10
 _WET_END_PSI = -1.0e-6
 _N_PAIR_NEWTON = 6
-_TINY_CAPACITY = 1.0e-12
+_TINY_CAPACITY = 1.0e-20
 
 # --- numerics: explicit-flux CFL limiter (Courant 1928) ---
 # Courant-number safety factor for the explicit gravity-drainage / infiltration
@@ -238,40 +239,40 @@ def psi_on_curve(psi, theta, active, hydro_config: SoilHydraulicsConfig,
     curve's own derivative: a finite difference in psi is 0 in float32 beyond
     about 1e3 m.  Entries that are not ``active`` return ``psi`` unchanged.
 
-    The gradient is that of the solved equation, d psi = (d theta - d curve) / C."""
-    def curve(h):
-        return theta_from_psi(h, hydro_config)
+    Derivatives of any order are those of the solved equation (custom_root)."""
+    def residual(h):
+        return theta_from_psi(h, hydro_config) - theta
 
-    frozen = jax.lax.stop_gradient
-    goal, floor = frozen(theta), frozen(dry_floor_psi)
-    dry = jnp.broadcast_to(jnp.log(-floor), theta.shape).astype(theta.dtype)
-    wet = jnp.full_like(theta, math.log(-_WET_END_PSI))
-    for _ in range(_N_PAIR_HALVINGS):
-        mid = 0.5 * (dry + wet)
-        too_dry = frozen(curve(-jnp.exp(mid))) < goal
-        dry, wet = jnp.where(too_dry, mid, dry), jnp.where(too_dry, wet, mid)
-    out = jnp.where(active, frozen(psi), -1.0)
-    best = jnp.abs(goal - frozen(curve(out)))
-
-    def keep_closer(trial, out, best):
-        trial = jnp.clip(trial, floor, 0.0)          # theta in [floor, sat]
-        miss = jnp.abs(goal - frozen(curve(trial)))
-        return jnp.where(miss < best, trial, out), jnp.minimum(miss, best)
-
-    def newton_step(h, target):
-        here, cap = jax.jvp(curve, (h,), (jnp.ones_like(h),))
-        cap = frozen(cap)
+    def over_capacity(y, cap):
         ok = active & (cap > _TINY_CAPACITY)
-        return jnp.where(ok, (target - here) / jnp.where(ok, cap, 1.0), 0.0)
+        return jnp.where(ok, y / jnp.where(ok, cap, 1.0), 0.0)
 
-    out, best = keep_closer(-jnp.exp(0.5 * (dry + wet)), out, best)
-    for _ in range(_N_PAIR_NEWTON):
-        step = frozen(newton_step(out, goal))
-        below = jnp.minimum(out, _WET_END_PSI)
-        in_log = below * jnp.exp(jnp.clip(step / below, -1.0, 1.0))
-        out, best = keep_closer(out + step, *keep_closer(in_log, out, best))
-    step = newton_step(out, theta)
-    return jnp.where(active, out + (step - frozen(step)), psi)
+    def solve(f, out):
+        best = jnp.abs(f(out))
+
+        def keep_closer(trial, out, best):
+            trial = jnp.clip(trial, dry_floor_psi, 0.0)      # theta in [floor, sat]
+            miss = jnp.abs(f(trial))
+            return jnp.where(miss < best, trial, out), jnp.minimum(miss, best)
+
+        dry = jnp.broadcast_to(jnp.log(-dry_floor_psi), out.shape).astype(out.dtype)
+        wet = jnp.full_like(out, math.log(-_WET_END_PSI))
+        for _ in range(_N_PAIR_HALVINGS):
+            mid = 0.5 * (dry + wet)
+            too_dry = f(-jnp.exp(mid)) < 0.0
+            dry, wet = jnp.where(too_dry, mid, dry), jnp.where(too_dry, wet, mid)
+        out, best = keep_closer(-jnp.exp(0.5 * (dry + wet)), out, best)
+        for _ in range(_N_PAIR_NEWTON):
+            miss, cap = jax.jvp(f, (out,), (jnp.ones_like(out),))
+            step = over_capacity(-miss, cap)
+            below = jnp.minimum(out, _WET_END_PSI)
+            in_log = below * jnp.exp(jnp.clip(step / below, -1.0, 1.0))
+            out, best = keep_closer(out + step, *keep_closer(in_log, out, best))
+        return out
+
+    root = jax.lax.custom_root(residual, jnp.where(active, psi, -1.0), solve,
+                               lambda g, y: over_capacity(y, g(jnp.ones_like(y))))
+    return jnp.where(active, root, psi)
 
 
 def solve_richards(
