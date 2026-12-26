@@ -127,10 +127,9 @@ def _budget_lines(out):
 
 
 def test_soil_budget_closes_and_sees_a_linear_solve(monkeypatch, tmp_path, capsys):
-    """The budget closes with freeze/thaw off (constant heat capacity, to
-    rounding) and on (to the quadrature); a solve that keeps the linear
-    temperatures across the curtain does not close, while the instrument's own
-    checks (discrete flux identity, hand sub-stepping) hold throughout."""
+    """The budget closes to the printed 0.001 W/m2 with freeze/thaw off and on; a
+    solve that keeps the linear temperatures across the curtain does not, while the
+    instrument's own checks (discrete flux identity, hand sub-stepping) hold."""
     import functools
 
     from legoesm import constants
@@ -146,7 +145,7 @@ def test_soil_budget_closes_and_sees_a_linear_solve(monkeypatch, tmp_path, capsy
         assert lin < 1e-6 and sub < 1e-9, (lin, sub)
         return abs(r)
 
-    assert residual(control=True) < 1e-6 and residual(control=False) < 1e-6
+    assert residual(control=True) < 1e-3 and residual(control=False) < 1e-3
     monkeypatch.setattr(multilayer_land, "solve_soil_thermal", functools.partial(
         multilayer_land.solve_soil_thermal, linear=True))
-    assert residual(control=False) > 1e-3
+    assert residual(control=False) > 1e-2

@@ -264,10 +264,10 @@ def moisture_fusion_heat_source(
     layers, is melted there at the layer's expense.
 
     KNOWN NON-CONSERVING CONVENTION (CLM5 has it too): moving water carries no
-    sensible heat.  The layer keeps its temperature, so its enthalpy changes by
-    ``E(T, theta_new) - E(T, theta_old)`` less the fusion heat above, and nothing
-    is booked for it: -0.06 W/m2 over land in the mean of a year (120 km AMIP
-    land, ERA5 forcing 1979).
+    sensible heat.  The layer keeps its temperature, so the sensible part of
+    ``E(T, theta_new) - E(T, theta_old)`` (all but ``rho_water L_f dz`` times the
+    change of liquid) is booked nowhere: -0.06 W/m2 over land in the mean of a
+    year (120 km AMIP land, ERA5 forcing 1979).
     """
     # Same dtype for both moisture states, so unchanged water gives exactly 0.
     theta_old = jnp.asarray(theta_old).astype(jnp.result_type(theta_old, theta_new))
