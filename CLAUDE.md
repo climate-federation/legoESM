@@ -42,7 +42,7 @@ The user checks the work by eye.
   sent file or an inline chart, not a path) with the numbers behind it, next to the
   baseline on the same axes.
 - If nothing new has finished, show the latest existing figure or the baseline, labelled
-  as such.
+  as such. If no figure applies (documentation, a merge), say so in one clause.
 - Use Okabe-Ito colours, axis labels with units, and a title with run, dates and sample
   count. Label synthetic data. Look at the figure before you send it.
 - Plot scripts go in `scripts/plot/` and run through SLURM. Ask subagents for figures too.
@@ -209,7 +209,8 @@ itself, plus the rows for your own check and the PR body when you get there. A s
 already loaded in the session needs no reloading. If a plugin is missing, say so and go on.
 
 ECC (`affaan-m/ECC`) stays off (user, 2026-12-26: it costs about 50,000 tokens a session).
-For a session that needs it, run `claude plugin enable ecc@ecc`, and disable it afterwards.
+Turn it on only when the user asks for it (`claude plugin enable ecc@ecc`), and off again
+afterwards.
 
 The four Karpathy guidelines hold for every code change and need no loading:
 - Think before coding: state your assumptions, and say so when a simpler way exists.
