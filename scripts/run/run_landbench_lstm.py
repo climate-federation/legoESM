@@ -55,8 +55,8 @@ class Net(eqx.Module):
 
     def __init__(self, n_static: int, key):
         a, b = jax.random.split(key)
-        self.cell = eqx.nn.LSTMCell(len(WEATHER) + n_static, HIDDEN, key=a)
-        self.head = eqx.nn.MLP(HIDDEN + len(WEATHER) + 2 + n_static, len(TARGETS), HIDDEN, 2, key=b)
+        self.cell = eqx.nn.LSTMCell(len(WEATHER) + n_static, HIDDEN, dtype=jnp.float32, key=a)
+        self.head = eqx.nn.MLP(HIDDEN + len(WEATHER) + 2 + n_static, len(TARGETS), HIDDEN, 2, dtype=jnp.float32, key=b)
 
     def __call__(self, daily, now, site):
         """daily (HISTORY + days - 1, 7), now (days, 48, 7 + 2), site (n_static,) -> (days, 48, 9).  A day sees completed days only."""
@@ -66,7 +66,7 @@ class Net(eqx.Module):
         def day(state, x):
             state = self.cell(jnp.concatenate([x, site]), state)
             return state, state[0]
-        zero = jnp.zeros(self.cell.hidden_size)
+        zero = jnp.zeros(self.cell.hidden_size, jnp.float32)
         h = jax.lax.scan(day, (zero, zero), daily)[1][-now.shape[0]:]
         x = jnp.concatenate([jnp.broadcast_to(h[:, None], (*now.shape[:2], h.shape[-1])), now, jnp.broadcast_to(site, (*now.shape[:2], site.size))], -1)
         return jax.vmap(jax.vmap(self.head))(x)
@@ -225,12 +225,12 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
 
 # --- prediction ------------------------------------------------------------------------------------------------------
 def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
-    from scripts.run.run_landbench_towers import create_store
     listed, _, daily, now, fixed = inputs(towers, forcing)
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
-    create_store(out, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
+    time = pd.date_range(FIRST_DAY, periods=48 * daily.shape[1], freq="30min")
+    st.create_store(out, listed.site.values.astype(str), time, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
     g, n = zarr.open_group(out), daily.shape[1]
     starts = np.append(np.arange(0, n - WINDOW, WINDOW), n - WINDOW)  # the last window may overlap the one before, whose days stay
     for i in range(len(listed)):

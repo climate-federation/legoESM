@@ -13,7 +13,6 @@ import xarray as xr
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
 from scripts.run import run_landbench_lstm as ls  # noqa: E402
-from scripts.run import run_landbench_towers as lt  # noqa: E402
 
 SITES = [f"S{i}" for i in range(12)]
 HELD = ["S10", "S11"]
@@ -50,7 +49,7 @@ def world(tmp_path, monkeypatch):
     xr.Dataset({"pft_frac": (("year", "npft", "lat", "lon"), f(1, 17)), "monthly_lai": (("month", "npft", "lat", "lon"), f(12, 17)), "soil_color": (("lat", "lon"), f()),
                 **{k: (("layer", "lat", "lon"), f(2) * lat[None, :, None]) for k in ("sand_pct", "clay_pct", "organic")}}, coords={"lat": lat, "lon": lon}).to_netcdf(tmp_path / "surf.nc")
     for m, k, v in ((ls.st, "SPLITS", tmp_path / "split.json"), (ls.st, "SITES", tmp_path / "sites.csv"), (ls, "LAST_DAY", "2002-12-31"), (ls, "SURFDATA", tmp_path / "surf.nc"), (ls, "VAL_YEARS", (2001,)), (ls, "VAL_SHARE", 0.2),
-                    (ls, "HISTORY", 6), (ls, "WINDOW", 5), (ls, "HIDDEN", 32), (ls, "BATCH", 32), (ls, "EVERY", 100), (ls, "LEARNING_RATE", 5e-3), (lt, "YEARS", (2000, 2002))):
+                    (ls, "HISTORY", 6), (ls, "WINDOW", 5), (ls, "HIDDEN", 32), (ls, "BATCH", 32), (ls, "EVERY", 100), (ls, "LEARNING_RATE", 5e-3)):
         monkeypatch.setattr(m, k, v)
     return tmp_path, le
 
@@ -69,6 +68,19 @@ def test_a_day_sees_completed_days_and_its_own_half_hour(monkeypatch):
     assert (np.abs(np.asarray(net(daily, now, site + 1)) - y).max((1, 2)) > 0).all()
     with pytest.raises(ValueError, match="days of history"):
         net(daily[1:], now, site)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_a_trained_net_loads_whatever_the_precision_of_the_process(tmp_path, x64):
+    ls.eqx.tree_serialise_leaves(tmp_path / "n.eqx", ls.Net(3, jax.random.PRNGKey(0)))
+    before = jax.config.jax_enable_x64
+    try:
+        jax.config.update("jax_enable_x64", x64)
+        net = ls.eqx.tree_deserialise_leaves(tmp_path / "n.eqx", ls.Net(3, jax.random.PRNGKey(1)))
+        out = net(jnp.ones((ls.HISTORY, 7), "f4"), jnp.ones((1, 48, 9), "f4"), jnp.ones(3, "f4"))
+    finally:
+        jax.config.update("jax_enable_x64", before)
+    assert {a.dtype.name for a in jax.tree.leaves(ls.eqx.filter(net, ls.eqx.is_array))} == {"float32"} and out.dtype == jnp.float32
 
 
 def test_past_days(monkeypatch):
