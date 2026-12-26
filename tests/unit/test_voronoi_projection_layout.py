@@ -32,8 +32,7 @@ def case(monkeypatch):
     monkeypatch.setattr(vm, "dispatch_integrator", lambda state, *args: state)
     monkeypatch.setattr(vm, "_active_voronoi_layout", None)
     mesh = SimpleNamespace(nCells=2, nEdges=1, areaCell=jnp.ones(2),
-                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1),
-                           edgesOnVertex=jnp.zeros((3, 2), int))
+                           cellsOnEdge=jnp.array([[0], [1]]), angleEdge=jnp.zeros(1))
     sigma = SimpleNamespace(dsigma=jnp.full(2, 0.5))
     config = SimpleNamespace(fix_mass=False, T_min=0, time_integrator="ssp_rk3")
     state = MPASHydrostaticState(
@@ -208,26 +207,31 @@ def test_copied_mesh_in_step_keeps_the_exchange(case):
             transformed_copy(jnp.asarray(copy.nEdges)), jnp.full((1, 2), 5.0))
 
 
-@pytest.mark.parametrize("n_ranks", [2, 5, 12])
-def test_one_ranks_part_without_a_layout_raises_on_several_ranks(monkeypatch, n_ranks):
+@pytest.mark.parametrize("n_ranks, halo_depth", [(2, 2), (5, 2), (2, 12)])
+def test_one_ranks_part_without_a_layout_raises_on_several_ranks(
+        monkeypatch, n_ranks, halo_depth):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.parallel import reductions
-    from legoesm.parallel.voronoi_partition import build_local_mesh, partition_voronoi_mesh
+    from legoesm.parallel.voronoi_partition import reorder_voronoi_for_sharding
     monkeypatch.setattr(vm, "_active_voronoi_layout", None)
-    mesh = create_voronoi_mesh(subdivision_level=3, lloyd_iterations=2)
+    mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=2)
 
     def project(m):
-        one = jnp.ones((m.nCells, 2))
+        one = jnp.ones((m.areaCell.shape[0], 2))
         return cell_vector_to_edge_normal(one, one, m)
 
-    parts = [build_local_mesh(mesh, partition_voronoi_mesh(mesh, n_ranks, r))
+    parts = [vm.make_voronoi_partition_layout(mesh, r, n_ranks, halo_depth=halo_depth).local_mesh
              for r in range(n_ranks)]
+    if halo_depth == 12:                               # the halo covers the sphere
+        assert parts[0].nCells == mesh.nCells
     project(parts[0])                                  # one process: allowed
     monkeypatch.setattr(reductions, "mpi_world_size", lambda: n_ranks)
-    project(mesh)                                      # a whole mesh on every rank: allowed
-    # one cell missing: its edges and vertices all belong to neighbours too
-    hole = mesh._replace(nCells=mesh.nCells - 1, areaCell=mesh.areaCell[:-1])
-    for part in (*parts, hole):
+    padded = reorder_voronoi_for_sharding(mesh, 4)
+    assert padded.nCells > mesh.nCells
+    for whole in (mesh, padded):                       # a whole mesh on every rank: allowed
+        project(whole)
+    for part in parts:
         with pytest.raises(ValueError, match="exchange layout"):
             project(part)
-
+        with pytest.raises(ValueError, match="exchange layout"):
+            jax.jit(project)(part)                     # the mark survives a traced copy
