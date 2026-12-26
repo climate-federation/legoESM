@@ -19,8 +19,8 @@ Everything below is energy INTO THE ATMOSPHERIC COLUMN, positive:
     (``radiation/integration.py:504``).  Radiation absorbed by the SURFACE
     LEAVES the column, so it enters as ``-(sw_net_sfc + lw_net_sfc)``.
   * ``hfss`` / ``hfls`` are positive UP, from surface into the column, so they
-    enter as ``+hfss + hfls``.  ``E`` is column MOIST static energy, so the
-    latent flux belongs in it.
+    enter as ``+hfss + hfls``.  ``E`` includes the latent energy of vapour, so
+    the latent flux belongs in it.
 
   dE/dt = toa_net - (sw_net_sfc + lw_net_sfc) + hfss + hfls + LEAK
 
@@ -38,9 +38,9 @@ READING (pre-registered):
   LEAK > 0        => energy created internally (LEAK enters dE/dt as a source).
                      A physics bookkeeping bug, and very likely #1515 too.
   LEAK ~ 0        => the budget CLOSES.  The warming is then either a real
-                     boundary-flux error, or MSE COMPENSATION -- the column
-                     warming while it dries, so that moist static energy barely
-                     moves while T rises.
+                     boundary-flux error, or COMPENSATION -- the column
+                     warming while it dries, so that its energy barely moves
+                     while T rises.
 
 THE FOLLOW-UP, computed here so one run answers both (GLM review).  If the
 budget closes, splitting dE/dt into its THERMAL and LATENT parts separates
@@ -57,9 +57,12 @@ predicts the SECOND -- so this is a real test of that report, not a formality.
 A PREDICTION, WRITTEN BEFORE THE INTERVAL-MEAN RUN LANDED (2026-09-05), so it
 cannot be fitted afterwards.  The column energy is
 
-    E = int (c_p*T + L_v*q_v - L_f*q_frozen + Phi + KE) dp/g
+    E = int (c_p*T + L_v*q_v - L_f*q_frozen + KE) dp/g + Phi_s*p_s/g
 
-and the flux list above contains NO precipitation term.  So when frozen
+(files written before 2026-12-26: the moist static energy, with Phi of every
+layer under the integral, so LEAK carries 0.286 * d/dt int c_p*T dp/g: 0.7
+W/m^2 rms over ten-day windows of 1979, averaging out over a steady year) and
+the flux list above contains NO precipitation term.  So when frozen
 condensate PRECIPITATES out, q_frozen falls, the ``-L_f*q_frozen`` term rises,
 and E rises with nothing on the flux side to match it.  That reads as a
 spurious energy SOURCE of
@@ -77,7 +80,7 @@ a physics bookkeeping bug -- the fix is then to add the frozen-precipitation
 energy flux to the budget, not to hunt the physics.  If the leak is much LARGER
 than the bound, the gap cannot explain it and the physics hunt is back on.
 
-AND WHAT THIS CANNOT SEE (also GLM): moist-static-energy closure is blind to a
+AND WHAT THIS CANNOT SEE (also GLM): this closure is blind to a
 precipitation MASS-flux inconsistency that does not also mis-state the latent
 heating.  The water budget is a separate question, so the run's own
 ``moisture_residual`` (E - P - dW/dt) is printed alongside rather than left for

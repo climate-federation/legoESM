@@ -14,6 +14,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy.testing as npt
+import pytest
 
 from legoesm import constants
 from legoesm.diagnostics.energy_budget import (
@@ -320,7 +321,7 @@ class TestEnergyBudgetTracker:
         sw_down_toa, sw_up_toa, lw_up_toa, sw_sfc, lw_sfc = self._make_fluxes()
 
         budget = tracker.update(
-            T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+            T, q_v, u, v, phis, p_s, dsigma,
             sw_down_toa, sw_up_toa, lw_up_toa, sw_sfc, lw_sfc,
             elapsed_seconds=0.0,
         )
@@ -334,16 +335,39 @@ class TestEnergyBudgetTracker:
         T1, q_v, u, v, phis, p_s, dsigma, sigma_full = self._make_state(nlev=nlev, T_val=280.0)
         fluxes = self._make_fluxes()
 
-        tracker.update(T1, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        tracker.update(T1, q_v, u, v, phis, p_s, dsigma,
                        *fluxes, elapsed_seconds=0.0)
 
         T2 = jnp.full_like(T1, 281.0)  # 1K warming
-        budget = tracker.update(T2, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        budget = tracker.update(T2, q_v, u, v, phis, p_s, dsigma,
                                 *fluxes, elapsed_seconds=3600.0)
 
         assert budget.dE_dt != 0.0
         # Warming → positive tendency
         assert budget.dE_dt > 0.0
+
+    @pytest.mark.parametrize("process", ["radiation", "deposition"])
+    def test_stored_energy_is_the_heat_put_in(self, process):
+        """A hydrostatic column heated at fixed surface pressure stores exactly
+        the heat it got; vapour that turns to ice stores nothing.  (The moist
+        static energy, stored until 2026-12-26, gains c_pd + R_d per kelvin.)"""
+        T, q_v, u, v, phis, p_s, dsigma, _ = self._make_state(T_val=250.0)
+        phis, dt = phis + 5.0e3, 3600.0
+        dT = 0.01 * jnp.linspace(1.0, 3.0, T.shape[-1])       # K, more heat low down
+        dq = 1.0e-4 * jnp.ones_like(q_v)
+        heat = float(jnp.sum(constants.c_pd * dT * dsigma) * p_s.ravel()[0] / constants.g / dt)
+        zero = jnp.zeros_like(p_s)
+        states, flux = {
+            "radiation": (((T, q_v, 0.0 * dq), (T + dT, q_v, 0.0 * dq)), heat),
+            "deposition": (((T, q_v, 0.0 * dq),
+                            (T + (constants.L_v + constants.L_f) * dq / constants.c_pd, q_v - dq, dq)), 0.0),
+        }[process]
+        tracker = EnergyBudgetTracker()
+        for i, (Ti, qi, fi) in enumerate(states):
+            budget = tracker.update(Ti, qi, u, v, phis, p_s, dsigma, zero + flux, zero, zero, zero, zero,
+                                    elapsed_seconds=i * dt, q_frozen=fi)
+        npt.assert_allclose(budget.dE_dt, flux, atol=1e-6 * heat)
+        npt.assert_allclose(budget.toa_minus_dE_dt, 0.0, atol=1e-6 * heat)
 
     def test_record_from_reduced_means_equals_update(self):
         """record() fed update()'s own global means reproduces every series
@@ -351,9 +375,9 @@ class TestEnergyBudgetTracker:
         T1, q_v, u, v, phis, p_s, dsigma, sigma_full = self._make_state(T_val=280.0)
         fluxes = self._make_fluxes()
         a = EnergyBudgetTracker()
-        a.update(T1, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        a.update(T1, q_v, u, v, phis, p_s, dsigma,
                  *fluxes, elapsed_seconds=0.0)
-        a.update(T1 + 1.0, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        a.update(T1 + 1.0, q_v, u, v, phis, p_s, dsigma,
                  *fluxes, elapsed_seconds=3600.0)
         b = EnergyBudgetTracker()
         for i in range(2):
@@ -375,10 +399,10 @@ class TestEnergyBudgetTracker:
         sw_sfc = jnp.full((6, 4, 4), 200.0)
         lw_sfc = jnp.full((6, 4, 4), -60.0)
 
-        tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                        sw_down_toa, sw_up_toa, lw_up_toa, sw_sfc, lw_sfc,
                        elapsed_seconds=0.0)
-        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                                 sw_down_toa, sw_up_toa, lw_up_toa, sw_sfc, lw_sfc,
                                 elapsed_seconds=3600.0)
 
@@ -396,7 +420,7 @@ class TestEnergyBudgetTracker:
         sw_sfc = jnp.full((6, 4, 4), 200.0)
         lw_sfc = jnp.full((6, 4, 4), -60.0)
 
-        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                                 sw_down_toa, sw_up_toa, lw_up_toa, sw_sfc, lw_sfc,
                                 elapsed_seconds=0.0)
         npt.assert_allclose(budget.toa_net, 5.0, atol=1e-10)
@@ -407,9 +431,9 @@ class TestEnergyBudgetTracker:
         T, q_v, u, v, phis, p_s, dsigma, sigma_full = self._make_state()
         fluxes = self._make_fluxes()
 
-        tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                        *fluxes, elapsed_seconds=0.0)
-        tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                        *fluxes, elapsed_seconds=3600.0)
 
         s = tracker.summary()
@@ -423,7 +447,7 @@ class TestEnergyBudgetTracker:
         fluxes = self._make_fluxes()
 
         for i in range(5):
-            tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+            tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                            *fluxes, elapsed_seconds=float(i * 3600))
 
         assert len(tracker.times) == 5
@@ -436,7 +460,7 @@ class TestEnergyBudgetTracker:
         T, q_v, u, v, phis, p_s, dsigma, sigma_full = self._make_state()
         fluxes = self._make_fluxes()
 
-        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+        budget = tracker.update(T, q_v, u, v, phis, p_s, dsigma,
                                 *fluxes, elapsed_seconds=0.0)
         # c_p * T * p_s / g ≈ 1005 * 280 * 1e5 / 9.81 ≈ 2.87e9 J/m²
         assert 1e9 < budget.column_energy < 5e9
@@ -552,11 +576,11 @@ class TestTrackerAreaWeighting:
         area = jnp.cos(lat)[:, None] * jnp.ones((1, nlon))
 
         plain = EnergyBudgetTracker().update(
-            T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+            T, q_v, u, v, phis, p_s, dsigma,
             sw_down, sw_up, lw_up, sw_sfc, lw_sfc, elapsed_seconds=0.0,
         )
         wtd = EnergyBudgetTracker().update(
-            T, q_v, u, v, phis, p_s, dsigma, sigma_full,
+            T, q_v, u, v, phis, p_s, dsigma,
             sw_down, sw_up, lw_up, sw_sfc, lw_sfc, elapsed_seconds=0.0,
             area_weights=area,
         )
@@ -623,7 +647,7 @@ def test_tracker_is_grid_agnostic(shape_h, area_shape):
     # two updates so dE_dt / residual are populated (the first seeds them)
     for k, day in enumerate((0.0, 1.0)):
         b = trk.update(
-            T + k * 2.0, q_v, u, v, phis, p_s, dsigma, sigma_full,
+            T + k * 2.0, q_v, u, v, phis, p_s, dsigma,
             sw_down_toa=fl * 340.0, sw_up_toa=fl * 100.0, lw_up_toa=fl * 240.0,
             sw_net_sfc=fl * 170.0, lw_net_sfc=fl * (-60.0),
             elapsed_seconds=day * 86400.0, area_weights=area,
@@ -657,10 +681,8 @@ def test_tracker_area_weighting_changes_the_mean():
     kw = dict(sw_down_toa=fl * 340.0, sw_up_toa=fl * 100.0, lw_up_toa=fl * 235.0,
               sw_net_sfc=fl * 170.0, lw_net_sfc=fl * (-60.0),
               elapsed_seconds=0.0)
-    b_w = EnergyBudgetTracker().update(T, q_v, z, z, phis, p_s, dsigma,
-                                       sigma_full, area_weights=area, **kw)
-    b_u = EnergyBudgetTracker().update(T, q_v, z, z, phis, p_s, dsigma,
-                                       sigma_full, area_weights=None, **kw)
+    b_w = EnergyBudgetTracker().update(T, q_v, z, z, phis, p_s, dsigma, area_weights=area, **kw)
+    b_u = EnergyBudgetTracker().update(T, q_v, z, z, phis, p_s, dsigma, area_weights=None, **kw)
     assert abs(b_w.column_energy - b_u.column_energy) > 1.0
 
 
