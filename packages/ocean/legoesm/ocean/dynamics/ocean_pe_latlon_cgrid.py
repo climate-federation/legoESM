@@ -5378,6 +5378,46 @@ def _bc_external_surface_forcing(
             diag_surface_stress_u, diag_surface_stress_v)
 
 
+def latlon_cgrid_explicit_tracer_sources(state, grid, z_coord, config,
+                                        surface_forcing=None, sponge=None, *, geometry=None):
+    """External tracer rates, using the same kernels and routing as the RHS.
+
+    Interior mixing is excluded; shortwave includes only the deposited light.
+    Withheld surface and sponge rates belong to the implicit solve instead.
+    """
+    from legoesm.ocean.physics.combined import make_ocean_physics
+
+    T, S = state.T.data, state.S.data
+    mask = state.land_mask.data
+    if geometry is None:
+        h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord,
+                                    min_water_column_m=config.min_water_column_m)
+        J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord,
+                                   min_water_column_m=config.min_water_column_m)
+    else:
+        J, h = geometry
+    dT, dS = jnp.zeros_like(T), jnp.zeros_like(S)
+    zu, zv = jnp.zeros_like(state.u.data), jnp.zeros_like(state.v.data)
+    if config.physics is not None:
+        phys = config.physics
+        if config.surface_forcing_implicit:
+            phys = phys._replace(
+                surface_forcing=phys.surface_forcing._replace(scheme="none"))
+        _, _, dT, dS, *_ = _bc_physics_tendencies(
+            zu, zv, dT, dS,
+            make_ocean_physics(phys, surface_only=True, apply_vertical_diffusion=False),
+            state, grid, z_coord, surface_forcing, state.u.data, state.v.data)
+    _, _, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
+        zu, zv, dT, dS, surface_forcing, state.u.data, state.v.data,
+        T, S, h, z_coord, J, grid, config.rho_0, mask, mask[..., None], config)
+    active = (z_coord.is_active.astype(T.dtype)
+              if isinstance(z_coord, OceanPartialCellCoordinate) else None)
+    _, _, dT, dS, _, _ = _bc_sponge_relaxation(
+        zu, zv, dT, dS, T, S, state.u.data, state.v.data, sponge, grid,
+        include_tracers=not config.sponge_forcing_implicit, active=active)
+    return dT * mask[..., None], dS * mask[..., None]
+
+
 def _bc_sponge_relaxation(du_dt, dv_dt, dT_dt, dS_dt, T, S, u, v, sponge, grid,
                           *, include_tracers=True, active=None):
     """Stage 10c: sponge-layer relaxation of T/S (and optionally u/v) toward

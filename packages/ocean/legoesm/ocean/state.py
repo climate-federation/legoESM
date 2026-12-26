@@ -698,6 +698,10 @@ class LatLonCGridOceanState(NamedTuple):
     S_incr_prev: object = None
     u_incr_prev: object = None
     v_incr_prev: object = None
+    # External part of the previous AB2 explicit increment: (heat [K m],
+    # salt [PSU m]), stacked (lat, lon, 2). Transport drift in T/S_incr_prev
+    # cannot be used to recover this budget. Zero at a cold start.
+    fixer_forcing_prev: object = None
     # NEMO Modified-Leap-Frog "before" state Nbb (t-dt) for
     # outer_integrator="leapfrog": the previous-step (Robert-Asselin-filtered)
     # now-fields, carried so the leapfrog explicit combine X(Naa)=X(Nbb)+2dt·RHS
