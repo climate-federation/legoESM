@@ -715,9 +715,6 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     if config.tracer_vertical_scheme == "ppm":
         if not _hybrid:
             raise ValueError("tracer_vertical_scheme='ppm' is hybrid-only")
-        if isinstance(dt, (int, float)) and not dt > 0:
-            raise ValueError("tracer_vertical_scheme='ppm' needs the step dt > 0 "
-                             f"(its faces average the mass swept in dt); got {dt!r}")
     # --- 7. Tracer transport (moisture etc.) ---
     # Advect prognostic tracers with the dycore's OWN edge wind (u_3d) and
     # vertical mass flux (mass_flux for hybrid / sigma_dot for σ), so moisture
@@ -746,11 +743,13 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                              f"{config.tracer_horizontal_scheme!r}; expected "
                              "'advective', 'flux_fct' or 'flux_fct3'")
         if _hybrid and "ppm" in (_vert_scheme, config.tracer_vertical_scheme):
-            # CAM-FV kord 7, positive definite (te_map's constituents).
+            # CAM-FV kord 7, positive definite (te_map's constituents); edge
+            # values (step 0), as this runs inside the time integrator's stages.
             dq = dq + jax.vmap(
                 lambda qk: vertical_advection_hybrid_ppm(
-                    qk, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
-                    sharpness=config.vert_ppm_limiter_sharpness),
+                    qk, mass_flux, p_s, sigma_coord, 0.0, kord=7, iv=0,
+                    sharpness=config.vert_ppm_limiter_sharpness,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width),
                 in_axes=-1, out_axes=-1)(q)
         else:
             dq = dq + jax.vmap(
@@ -904,10 +903,6 @@ def mpas_legacy_pe_tendencies(
             "on sigma."
         )
 
-    if _vert_scheme == "ppm" and isinstance(dt, (int, float)) and not dt > 0:
-        raise ValueError(
-            "vert_advection_scheme='ppm' needs the step dt > 0 (its faces "
-            f"integrate over the mass swept in dt); got dt={dt!r}")
     _nu4_tr = config.nu_vert4_tracer
     if _nu4_tr is not None and not (math.isfinite(_nu4_tr) and _nu4_tr >= 0.0):
         raise ValueError(
@@ -1162,18 +1157,18 @@ def mpas_legacy_pe_tendencies(
             # CAM-FV te_map's temperature step: T_v mapped over ln p with
             # kord 4, divided by 1 + zvir q_v of the vapour after its own
             # kord 7 step.  Same quantity as the theta form below.
-            _sharp = config.vert_ppm_limiter_sharpness
+            # Step 0 (the limit), as this runs inside the integrator's stages.
+            _ppm = dict(sharpness=config.vert_ppm_limiter_sharpness,
+                        flux_smoothing_width=config.tracer_van_leer_flux_width)
             if state.tracers is not None and "q_v" in state.tracers:
                 _qv = state.tracers["q_v"].data
                 _dqv = vertical_advection_hybrid_ppm(
-                    _qv, mass_flux, p_s, sigma_coord, dt, kord=7, iv=0,
-                    sharpness=_sharp)
+                    _qv, mass_flux, p_s, sigma_coord, 0.0, kord=7, iv=0, **_ppm)
             else:
                 _qv = jnp.zeros_like(T_3d)
                 _dqv = jnp.zeros_like(T_3d)
             vert_thermo_T = vertical_advection_tv_hybrid_ppm(
-                T_3d, _qv, _dqv, mass_flux, p_s, sigma_coord, dt,
-                sharpness=_sharp)
+                T_3d, _qv, _dqv, mass_flux, p_s, sigma_coord, 0.0, **_ppm)
         else:
             vert_thermo_T = vertical_advection_theta_hybrid(
                 T_3d, mass_flux, p_s, sigma_coord,
@@ -1418,6 +1413,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         if self.config.wind_vertical_scheme == "ppm" and not self.config.energy_fixer:
             raise ValueError("wind_vertical_scheme='ppm' requires energy_fixer=True "
                              "to return the kinetic energy it removes as heat")
+        if (self.config.vert_advection_scheme == "ppm" and not self.config.energy_fixer
+                and self.config.vertical_form.startswith("as83")):
+            raise ValueError("vert_advection_scheme='ppm' requires energy_fixer=True under the "
+                             "as83 forms (its face theta is not the one of the hydrostatic relation)")
         if self.config.theta_horizontal_scheme == "mpas3" and not self.config.energy_fixer:
             raise ValueError("theta_horizontal_scheme='mpas3' requires energy_fixer=True "
                              "(its edge theta is not the one of the pressure force)")

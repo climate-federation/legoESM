@@ -2859,6 +2859,10 @@ class ExperimentConfig(NamedTuple):
     # by the PDF closure becomes cloud water, CESM 2.1).  None = the scheme
     # default ("off").  Prognostic CLUBB with the liquid partition only.
     clubb_rcm_supersat: str | None = None
+    # CLUBBConfig.rcm_supersat_rel_width: RULE 5 width of that step's test
+    # RH > 1, relative to the saturation mixing ratio [1]; 0 = CESM's hard
+    # test.  None = the scheme default (1e-3).  Needs clubb_rcm_supersat="cam21".
+    clubb_rcm_supersat_rel_width: float | None = None
     # CLUBBConfig.hydrometeor_mixing: "off" | "cam6" (CLUBB's eddy diffusivity
     # also mixes cloud ice, rain, snow and their numbers).  None = the scheme
     # default ("off").  Prognostic CLUBB on the MPAS lane only.
@@ -3072,6 +3076,16 @@ class ExperimentConfig(NamedTuple):
                     + (" and a turbulence_override, which bypasses the "
                        "threading" if self.turbulence_override is not None else "")
                     + " (it would be inert)")
+        if self.clubb_rcm_supersat_rel_width is not None:
+            if self.clubb_rcm_supersat != "cam21":
+                errors.append("clubb_rcm_supersat_rel_width needs clubb_rcm_supersat='cam21'; "
+                              f"got {self.clubb_rcm_supersat!r} (it would be inert)")
+            from legoesm.core.smooth import validate_smoothing_width
+            try:
+                validate_smoothing_width("clubb_rcm_supersat_rel_width",
+                                         self.clubb_rcm_supersat_rel_width)
+            except ValueError as exc:
+                errors.append(str(exc))
         if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
             errors.append(
                 "physics_height_form must be one of ('pressure_thickness', "
@@ -5850,6 +5864,11 @@ class ExperimentConfig(NamedTuple):
                 "as83, as83_logmean and legacy vertical forms; with "
                 f"dycore.vertical_form={d.vertical_form!r} the shared PE core "
                 "refuses it.")
+        if (d.mpas_vert_advection_scheme == "ppm" and not d.energy_fixer
+                and _run_vf.startswith("as83")):
+            errors.append("dycore.mpas_vert_advection_scheme='ppm' requires energy_fixer=True "
+                          "under the as83 vertical forms (its face theta is not the one of "
+                          "the hydrostatic relation).")
         _ppms = d.mpas_vert_ppm_limiter_sharpness
         if (isinstance(_ppms, bool) or not isinstance(_ppms, (int, float))
                 or not (_ppms > 0)):

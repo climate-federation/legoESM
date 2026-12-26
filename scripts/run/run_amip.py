@@ -2057,6 +2057,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "becomes cloud water (CESM 2.1, always on there); "
                              "off = it stays vapour (CESM 2.2). Default: the "
                              "scheme's own (off).")
+    parser.add_argument("--clubb-rcm-supersat-rel-width", type=float, default=None,
+                        dest="clubb_rcm_supersat_rel_width",
+                        help="CLUBBConfig.rcm_supersat_rel_width: smoothing width "
+                             "of that step's test RH > 1, relative to the "
+                             "saturation mixing ratio; 0 = CESM's hard test. "
+                             "Needs --clubb-rcm-supersat cam21. Default: the "
+                             "scheme's own (1e-3).")
     parser.add_argument("--clubb-hydrometeor-mixing", type=str, default=None,
                         choices=("off", "cam6"),
                         dest="clubb_hydrometeor_mixing",
@@ -4185,6 +4192,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
         clubb_host_thetal_form=args.clubb_host_thetal_form,
         clubb_rcm_supersat=args.clubb_rcm_supersat,
+        clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,

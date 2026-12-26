@@ -188,7 +188,8 @@ def test_hard_limit_T_path_matches_map1_ppm_on_log_pe(j, moist_step):
     assert err_face <= 1e-6
     got = np.asarray(ppm_tv_lnp_tendency(
         jnp.asarray(c["T"]), jnp.asarray(c["q_v"]), jnp.asarray(dq_v),
-        jnp.asarray(c["F"]), jnp.asarray(c["edges"]), dt, sharpness=HARD))
+        jnp.asarray(c["F"]), jnp.asarray(c["edges"]), dt, sharpness=HARD,
+        flux_smoothing_width=0.0))
     assert np.max(np.abs(got - want)) <= 1e-6 * np.max(np.abs(want))
 
 
@@ -209,7 +210,7 @@ def test_hybrid_lane_T_path_matches_map1_ppm_on_log_pe(j):
     got = np.asarray(vertical_advection_tv_hybrid_ppm(
         jnp.asarray(c["T"])[None], jnp.asarray(c["q_v"])[None], jnp.asarray(dq_v)[None],
         jnp.asarray(c["F"])[None], jnp.asarray([c["edges"][-1]]), coord, c["dt"],
-        sharpness=HARD))[0]
+        sharpness=HARD, flux_smoothing_width=0.0))[0]
     assert np.max(np.abs(got - want)) <= 1e-6 * np.max(np.abs(want))
 
 
@@ -372,6 +373,69 @@ def test_temperature_path_refuses_a_zero_pressure_top():
                                          p_s, coord, 300.0, sharpness=HARD)
 
 
+@pytest.mark.parametrize("iv,kord", [(1, 4), (-1, 4), (0, 7)])
+def test_gradient_where_the_vertical_motion_reverses(iv, kord):
+    """RULE 5: between two plateaus the donors differ, so the hard choice of donor
+    gives the tendency a kink where the mass flux crosses zero.  At the default width
+    first and second derivatives match finite differences there; at width 0 the
+    one-sided slopes are the two donors'."""
+    q = jnp.asarray([1.0] * 5 + [2.0] * 5)
+    dp = jnp.full(10, 1.0e3)
+    rng = np.random.default_rng(1)
+    w = jnp.asarray(rng.standard_normal(10))
+
+    def f(x, width=1e-6):
+        F = jnp.zeros(11).at[5].set(1e-6 * x)              # x in units of the width
+        return 1e9 * jnp.sum(w * ppm_flux_tendency(
+            q, F, dp, 0.0, kord=kord, iv=iv, sharpness=DEFAULT_SHARPNESS,
+            flux_smoothing_width=width))
+
+    for x in (0.0, 0.3):
+        check_grads(f, (jnp.asarray(x),), order=2, eps=1e-4)
+    slope = [float((f(s * 1e-3, 0.0) - f(0.0, 0.0)) / (s * 1e-3)) for s in (1.0, -1.0)]
+    assert abs(slope[0] - slope[1]) > 0.1 * max(map(abs, slope))
+    np.testing.assert_allclose(jax.grad(f)(0.0), 0.5 * sum(slope), rtol=1e-6)
+
+
+def test_flux_width_changes_the_upwind_flux_by_at_most_half_the_width():
+    """The KNOWN DIFFERENCE of the smooth donor choice: |F_smooth - F_hard| <=
+    width / 2 per interface, times the difference of the two donors."""
+    coord, p_s, F, q = _l32(2)
+    dp = dp_from_hybrid(coord, p_s)
+    al, ar, a6 = ppm2m_profile(q[None], dp, iv=0, kord=7, sharpness=HARD)
+    hard, smooth = (ppm_swept_face_values(al, ar, a6, F, dp, 0.0, flux_smoothing_width=s)[0]
+                    for s in (0.0, 1e-6))
+    donors = jnp.abs(ar[0][..., :-1] - al[0][..., 1:])
+    gap = jnp.abs(F * (smooth - hard))[..., 1:-1]
+    assert bool(jnp.all(gap <= 0.5e-6 * donors * (1 + 1e-9) + 1e-22))
+    assert float(jnp.max(gap)) > 0.0
+
+
+def test_edge_values_are_exact_in_runge_kutta_and_swept_means_are_not():
+    """A quadratic profile (which the parabolas hold exactly) in a constant mass
+    flux, one SSP-RK3 step: with the edge values (step 0) the interior gives the
+    exactly moved profile; means over the mass swept in the step add a F^2 dt^2,
+    the change in time that the stages already carry."""
+    km, h, F0, dt, a = 24, 1.0e3, 0.5, 300.0, 1.0e-9
+    p = h * np.arange(km + 1)
+    mean = lambda s: jnp.asarray(  # noqa: E731
+        ((p[1:] - s) ** 3 - (p[:-1] - s) ** 3) * a / (3.0 * h))
+    q0, dp = mean(-1.0e5), jnp.full(km, h)           # monotone: no limiter acts
+    F = jnp.full(km + 1, F0).at[0].set(0.0).at[-1].set(0.0)
+
+    def step(length):
+        f = lambda q: ppm_flux_tendency(q, F, dp, length, kord=4, iv=1,  # noqa: E731
+                                        sharpness=HARD, flux_smoothing_width=0.0)
+        q1 = q0 + dt * f(q0)
+        q2 = 0.75 * q0 + 0.25 * (q1 + dt * f(q1))
+        return q0 / 3.0 + 2.0 / 3.0 * (q2 + dt * f(q2))
+
+    inner, once = slice(9, -9), a * (F0 * dt) ** 2
+    exact = mean(-1.0e5 + F0 * dt)
+    assert float(jnp.max(jnp.abs(step(0.0) - exact)[inner])) < 1e-6 * once
+    np.testing.assert_allclose((step(dt) - exact)[inner], once, rtol=1e-6)
+
+
 # ------------------------------------------------- 2. constants, conservation
 def _l32(seed, ncol=6):
     """CAM L32 columns with varying p_s and a continuity-built mass flux
@@ -501,8 +565,8 @@ def test_mpas_lane_temperature_is_the_te_map_path():
             nu_del2=1.0e5, vert_advection_scheme="sb"), dt=300.0,
         return_thermo_terms=True)
     F = terms.sigma_dot * jnp.maximum(p_s[:, None], 1.0)
-    dqv = vertical_advection_hybrid_ppm(qv, F, p_s, coord, 300.0, kord=7, iv=0, sharpness=s)
-    want = vertical_advection_tv_hybrid_ppm(state.T.data, qv, dqv, F, p_s, coord, 300.0,
+    dqv = vertical_advection_hybrid_ppm(qv, F, p_s, coord, 0.0, kord=7, iv=0, sharpness=s)
+    want = vertical_advection_tv_hybrid_ppm(state.T.data, qv, dqv, F, p_s, coord, 0.0,
                                             sharpness=s)
     scale = float(jnp.max(jnp.abs(want)))
     assert float(jnp.max(jnp.abs(terms.vert_adv - want))) <= 1e-12 * scale
@@ -542,15 +606,6 @@ def test_unported_options_raise(bad):
     kw = dict(kord=7, iv=0, sharpness=HARD) | bad
     with pytest.raises(ValueError):
         ppm2m_profile(jnp.ones((1, 1, 8)), jnp.ones((1, 8)), **kw)
-
-
-def test_ppm_refuses_a_python_zero_step():
-    from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pe
-    mesh, coord, state = _mpas_state()
-    with pytest.raises(ValueError, match="dt > 0"):
-        pe.mpas_legacy_pe_tendencies(
-            state, mesh, coord,
-            pe.MPASPrimitiveEquationConfig(vert_advection_scheme="ppm"), dt=0.0)
 
 
 def test_tv_path_runs_with_a_traced_coordinate():
@@ -610,7 +665,7 @@ def test_shared_core_ppm_replaces_only_the_vertical_transport(form):
     assert np.abs(np.asarray(F)).max() > 1e-3
     P, pi, _ = vt.as83_layer_exner(coord, ps)
     th = T / pi
-    d_th = (vt.vertical_advection_hybrid_ppm(th, F, ps, coord, 300.0, kord=4, iv=1,
+    d_th = (vt.vertical_advection_hybrid_ppm(th, F, ps, coord, 0.0, kord=4, iv=1,
                                              sharpness=DEFAULT_SHARPNESS)
             - vt.as83_vertical_theta_flux(th, vt.as83_interface_theta(th, P, pi), F) / dp)
     got = np.asarray(both.dT_dt.data - sb.dT_dt.data)
@@ -647,13 +702,15 @@ def test_shared_core_ppm_gradient_matches_finite_difference():
 
 
 def test_shared_core_ppm_refusals():
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+        MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
     from legoesm.grids.vertical import create_sigma_coordinate
     mesh, coord, state = _mpas_state()
     with pytest.raises(ValueError, match="silently inert"):
         _shared(state, mesh, coord, form="sb81_theta", vert_advection_scheme="ppm")
-    for k in ({"vert_advection_scheme": "ppm"}, {"tracer_vertical_scheme": "ppm"}):
-        with pytest.raises(ValueError, match="dt > 0"):
-            _shared(state, mesh, coord, dt=0.0, **k)
+    with pytest.raises(ValueError, match="requires energy_fixer=True"):
+        MPASPrimitiveEquationModel(mesh, coord, MPASPrimitiveEquationConfig(
+            vertical_form="as83", vert_advection_scheme="ppm"))
     sigma = create_sigma_coordinate(coord.A_full.shape[0])
     with pytest.raises(ValueError, match="hybrid-only"):
         _shared(state, mesh, sigma, form="sb81_theta", tracer_vertical_scheme="ppm")
@@ -680,17 +737,17 @@ def _wind_day_gap(c, tend):
     (the layers move for 900 s, then map1_ppm maps them back)."""
     from legoesm.timestepping.ssp_rk54 import ssp_rk54_step_scan
     F, dp, dt = jnp.asarray(c["F"]), jnp.asarray(np.diff(c["edges"])), 112.5
-    q, _ = jax.lax.scan(lambda q, _: (ssp_rk54_step_scan(q, lambda x: tend(x, F, dp, dt), dt), None),
+    q, _ = jax.lax.scan(lambda q, _: (ssp_rk54_step_scan(q, lambda x: tend(x, F, dp), dt), None),
                         jnp.asarray(c["q"]), None, length=768)
     return float(np.sqrt(np.mean((np.asarray(q) - c["day"]) ** 2)
                          / np.mean((c["day"] - c["q"]) ** 2)))
 
 
-def _wind_ppm(q, F, dp, dt):
-    return ppm_flux_tendency(q, F, dp, dt, kord=4, iv=-1, sharpness=DEFAULT_SHARPNESS)
+def _wind_ppm(q, F, dp):
+    return ppm_flux_tendency(q, F, dp, 0.0, kord=4, iv=-1, sharpness=DEFAULT_SHARPNESS)
 
 
-def _wind_centred(q, F, dp, dt):
+def _wind_centred(q, F, dp):
     face = jnp.pad(0.5 * (q[1:] + q[:-1]), (1, 1))
     return (-(F[1:] * face[1:] - F[:-1] * face[:-1]) + q * (F[1:] - F[:-1])) / dp
 
@@ -698,23 +755,23 @@ def _wind_centred(q, F, dp, dt):
 # Measured at the default sharpness 1e4, per case: (parabola gap relative to the
 # column maximum, distance to CAM-FV after one day as a share of its change).
 WIND_GAPS_DEFAULT = [
-    (1.5100830032e-11, 2.1228112957e-03),  # column 0 U, 32 levels
-    (2.9175786745e-08, 4.7125109652e-03),  # column 0 V, 32 levels
-    (2.7625996332e-05, 8.0048664135e-03),  # column 16 U, 32 levels
-    (1.0829846016e-07, 4.9372520956e-03),  # column 16 V, 32 levels
-    (8.8639949311e-08, 2.8303991649e-03),  # column 32 U, 32 levels
-    (1.7162967259e-09, 5.1683965434e-03),  # column 32 V, 32 levels
-    (9.6582287197e-15, 1.4479419561e-03),  # column 48 U, 32 levels
-    (2.2082581890e-11, 1.8261103893e-03),  # column 48 V, 32 levels
-    (3.1171649170e-14, 2.5851979522e-03),  # column 64 U, 32 levels
-    (9.5214035279e-08, 5.3510555229e-03),  # column 64 V, 32 levels
-    (5.4627056375e-09, 3.0127519131e-03),  # column 80 U, 32 levels
-    (2.1341981390e-16, 1.7035694736e-03),  # column 80 V, 32 levels
-    (1.0242303850e-15, 6.4320642371e-03),  # column 96 U, 32 levels
-    (2.7523236709e-06, 1.4810341244e-02),  # column 96 V, 32 levels
-    (1.6402220988e-16, 1.4731546561e-02),  # column 112 U, 32 levels
-    (5.1138704046e-05, 1.6907271804e-02),  # column 112 V, 32 levels
-    (5.3507459342e-08, 2.0816753358e-03),  # column 0 U, 40 levels
+    (1.5100830032e-11, 2.4348547598e-03),  # column 0 U, 32 levels
+    (2.9175786745e-08, 5.2029802125e-03),  # column 0 V, 32 levels
+    (2.7625996332e-05, 9.1915146388e-03),  # column 16 U, 32 levels
+    (1.0829846016e-07, 5.0075742381e-03),  # column 16 V, 32 levels
+    (8.8639949311e-08, 3.1819766244e-03),  # column 32 U, 32 levels
+    (1.7162967259e-09, 5.9878693515e-03),  # column 32 V, 32 levels
+    (9.6582287197e-15, 1.6827934883e-03),  # column 48 U, 32 levels
+    (2.2082581890e-11, 2.0000363951e-03),  # column 48 V, 32 levels
+    (3.1171649170e-14, 2.9018358329e-03),  # column 64 U, 32 levels
+    (9.5214035279e-08, 6.3986285949e-03),  # column 64 V, 32 levels
+    (5.4627056375e-09, 3.6481594364e-03),  # column 80 U, 32 levels
+    (2.1341981390e-16, 2.0285633002e-03),  # column 80 V, 32 levels
+    (1.0242303850e-15, 7.5960256256e-03),  # column 96 U, 32 levels
+    (2.7523236709e-06, 1.7874029538e-02),  # column 96 V, 32 levels
+    (1.6402220988e-16, 1.7394406915e-02),  # column 112 U, 32 levels
+    (5.1138704046e-05, 2.1689497624e-02),  # column 112 V, 32 levels
+    (5.3507459342e-08, 2.3922677441e-03),  # column 0 U, 40 levels
 ]
 
 
@@ -750,11 +807,30 @@ def test_gradient_through_the_wind_limiter():
     c = next(x for x in _wind_cases() if x["top_rule"] and x["bottom_rule"] and x["levels"] == 32)
     assert c["q"].min() < 0.0 < c["q"].max()
     F, dp = jnp.asarray(c["F"]), jnp.asarray(np.diff(c["edges"]))
-    f = lambda q: 1e6 * jnp.sum(_wind_ppm(q, F, dp, c["dt"]) ** 2)  # noqa: E731
+    f = lambda q: 1e6 * jnp.sum(_wind_ppm(q, F, dp) ** 2)  # noqa: E731
     q = jnp.asarray(c["q"])
     check_grads(f, (q,), order=2, eps=1e-6)
     g = jax.grad(f)(q)
     assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0
+
+
+@pytest.mark.parametrize("k", [0, -1], ids=["top", "bottom"])
+def test_gradient_where_an_outer_wind_crosses_zero(k):
+    """RULE 5: the outer edge value is held between 0 and the layer mean, a kink where
+    that mean crosses zero.  The comparisons with zero carry a width (4e-4 m/s at the
+    default), so derivatives through the crossing match finite differences; the hard
+    limit has two slopes there."""
+    dp = jnp.full(10, 1.0e3)
+
+    def f(x, s=DEFAULT_SHARPNESS):                    # x in 1e-4 m/s
+        u = jnp.full(10, -1.0).at[k].set(1e-4 * x)
+        al, ar, _ = ppm2m_profile(u[None], dp, iv=-1, kord=4, sharpness=s)
+        return 1e4 * (al[0, 0] if k == 0 else ar[0, -1])
+
+    for x in (0.0, 0.7):
+        check_grads(f, (jnp.asarray(x),), order=2, eps=1e-3)
+    slope = [float((f(s * 1e-3, HARD) - f(0.0, HARD)) / (s * 1e-3)) for s in (1.0, -1.0)]
+    assert abs(slope[0] - slope[1]) > 0.5, slope
 
 
 @pytest.mark.parametrize("form", ["as83", "as83_logmean"])
@@ -783,7 +859,7 @@ def test_shared_core_wind_ppm_replaces_only_the_wind_transport(form):
     np.testing.assert_array_equal(dps1, dps0)
     np.testing.assert_array_equal(tr1["q_v"].data, tr0["q_v"].data)
     F, pf = ops.to_face(c0["vert_vel"])[0], ops.to_face(ps[:, None])[0][:, 0]
-    want = vt.vertical_advection_hybrid_ppm(u, F, pf, coord, 300.0, kord=4, iv=-1,
+    want = vt.vertical_advection_hybrid_ppm(u, F, pf, coord, 0.0, kord=4, iv=-1,
                                             sharpness=DEFAULT_SHARPNESS)
     np.testing.assert_array_equal(c1["terms"]["vert_mom"][0], want)
     old = vt.vertical_advection_hybrid_sb(u, F, pf, coord)
@@ -805,7 +881,7 @@ def test_shared_core_wind_ppm_refusals():
     mesh, coord, state = _mpas_state()
     sigma = create_sigma_coordinate(coord.A_full.shape[0])
     for match, grid, kw in (
-            ("dt > 0", coord, dict(dt=0.0)), ("hybrid-only", sigma, dict(form="sb81_theta")),
+            ("hybrid-only", sigma, dict(form="sb81_theta")),
             ("silently inert", coord, dict(form="legacy")),
             ("unknown wind_vertical_scheme", coord, dict(wind_vertical_scheme="typo"))):
         with pytest.raises(ValueError, match=match):

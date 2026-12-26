@@ -479,3 +479,24 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     with pytest.raises(ValueError, match=field):
         turbulence_config_for(cfg._replace(turbulence_override=TurbulenceConfig(
             scheme="clubb", clubb=CLUBBConfig(prognostic=True), liquid_partition=True)))
+
+
+def test_supersat_width_reaches_clubb_or_is_refused():
+    """The RULE 5 width of the CESM 2.1 condensation step, its hard limit 0 included."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    name, on = "clubb_rcm_supersat_rel_width", ["--clubb-rcm-supersat", "cam21"]
+    leaf = lambda c: materialize_sub_config(turbulence_config_for(c)).clubb.rcm_supersat_rel_width  # noqa: E731
+    assert leaf(_exp(on)) == CLUBBConfig().rcm_supersat_rel_width
+    for w in (0.0, 5.0e-3):
+        cfg = _exp([*on, "--clubb-rcm-supersat-rel-width", str(w)])
+        assert leaf(cfg) == w and not _errors(cfg, name)
+    for bad in (cfg._replace(clubb_rcm_supersat="off"), cfg._replace(clubb_rcm_supersat=None),
+                cfg._replace(**{name: -1.0}), cfg._replace(**{name: False})):
+        assert _errors(bad, name), bad
+        with pytest.raises(ValueError, match=name):
+            turbulence_config_for(bad)
+    with pytest.raises(ValueError, match=name):
+        turbulence_config_for(cfg._replace(clubb_rcm_supersat=None, turbulence_override=TurbulenceConfig(
+            scheme="clubb", clubb=CLUBBConfig(prognostic=True), liquid_partition=True)))

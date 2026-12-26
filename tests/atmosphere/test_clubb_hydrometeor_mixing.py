@@ -87,6 +87,29 @@ def test_a_well_mixed_field_stays_and_one_substep_agrees_with_the_solver(monkeyp
     assert (got <= full * (1.0 + 1e-12)).all() and (got < full).any()
 
 
+@pytest.mark.parametrize("dt", [300.0, 600.0])
+def test_strong_mixing_leaves_no_holes_and_keeps_the_column(monkeypatch, dt):
+    """Rain in one layer under a diffusivity whose explicit half overdraws that layer: the solve alone goes
+    negative (CAM then creates the missing mass); the step returns nothing below zero with the column's mass."""
+    holes, real = [], C.diffuse_eddy_scalars
+
+    def strong(scalars, Kmh_zm, *a, **k):
+        if len(scalars) != 1:                                                       # heat and total water
+            return real(scalars, Kmh_zm, *a, **k)
+        out = real(scalars, jnp.full_like(Kmh_zm, 300.0).at[:, 0].set(0.0).at[:, -1].set(0.0), *a, **k)
+        jax.debug.callback(lambda x: holes.append(float(x)), out[0].min())
+        return out
+
+    monkeypatch.setattr(C, "diffuse_eddy_scalars", strong)
+    q = jnp.zeros(FX["T"].shape).at[:, -4].set(1.0e-3)
+    out = _call({"q_r": q}, dt=dt, hydrometeor_mixing="cam6")
+    after = np.asarray(q + dt * out.dq_hydrometeors_dt["q_r"])
+    jax.effects_barrier()
+    assert len(holes) == dt / 300.0 and holes[0] < -1.0e-5, holes
+    assert after.min() > -1.0e-18
+    np.testing.assert_allclose((after * DP).sum(1), (np.asarray(q) * DP).sum(1), rtol=1e-13)
+
+
 def test_gradient_through_the_mixing():
     from jax.test_util import check_grads
     x = {n: jnp.asarray(FX[n]) for n in ("q_s",)}
@@ -140,3 +163,14 @@ def test_refusals():
         _call(None, hydrometeor_mixing="cam6")
     with pytest.raises(ValueError, match="hydrometeor_mixing='off' but"):
         _call(hyd)
+
+
+def test_the_single_column_driver_refuses_what_it_cannot_do():
+    """integrate_clubb_column has no ice, rain or snow to hand over: the option must not be ignored there."""
+    x = {k: jnp.asarray(FX[k]) for k in FX.files}
+    p_full = 0.5 * (x["p_half"][:, 1:] + x["p_half"][:, :-1])
+    z_full, z_half = compute_heights_from_sigma(x["T"], x["p_half"], q_v=x["q_v"], form="cam_fv")
+    with pytest.raises(ValueError, match="handed over none"):
+        C.integrate_clubb_column(
+            x["u"], x["v"], x["T"], x["q_v"], p_full, x["p_half"], z_full, z_half, x["T_sfc"], 0.0 * x["T_sfc"] + 1e-2,
+            300.0, 1, C.CLUBBConfig(prognostic=True, hydrometeor_mixing="cam6"), lat=x["lat"])

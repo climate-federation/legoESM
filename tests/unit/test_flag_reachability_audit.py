@@ -106,7 +106,7 @@ _RESOLVERS = {
          # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
          # needs the MPAS macro/micro sub-cycle and its cloud scheme
          # (validate_strict).
-         _MG,
+         _MG, dict(_MG, clubb_rcm_supersat="cam21"),
          dict(turbulence="icon_tmx", grid=GridConfig(grid_type="mpas"),
               dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon", column_lane=True))],
     ),

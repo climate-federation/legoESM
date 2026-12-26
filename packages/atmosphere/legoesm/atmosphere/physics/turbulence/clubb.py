@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7901)
+Table of contents (sections, in order; flag reference table at line 7906)
 -----------------------------------------------------------------------------
-  1. [line  381] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
-  2. [line  503] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
+  1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
+  2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  868] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  869] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1199] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1200] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1407] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1408] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1582] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1583] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2033] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2145] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2034] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2146] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2326] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2327] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2514] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2595] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2515] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2596] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2919] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2920] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3280] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3281] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4245] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4246] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4310] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4311] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4982] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4983] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5276] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5277] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5691] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5692] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6534] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6536] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -149,6 +149,7 @@ from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
     implicit_vertical_diffusion_theta,
 )
+from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.smooth import (
     positive_part_rel,
     smooth_max as _smooth_max_lse,
@@ -6148,7 +6149,8 @@ def diffuse_eddy_scalars(scalars, Kmh_zm, wm_zt, rho_ds_zm, invrs_rho_ds_zt,
     Crank-Nicholson with ``Kmh_zm`` and no background diffusivity, zero flux at
     the surface and the top, mean advection only without a host model.  Flux
     form: ``sum(rho_ds_zt dzt x)`` of every column is unchanged.  Like the
-    reference it is not positive definite where ``Kmh dt / dz^2`` is large.
+    reference it is not positive definite where ``Kmh dt / dz^2`` is large;
+    :func:`clubb_step` fills the holes of hydrometeors within the column.
     """
     zeros = jnp.zeros((scalars[0].shape[0],), dtype=scalars[0].dtype)
     lhs_diff = diffusion_zt_lhs(Kmh_zm, zeros, invrs_rho_ds_zt, rho_ds_zm, gr)
@@ -7038,6 +7040,12 @@ def clubb_step(
     """
     ncol, nlev = T.shape
     params = config.params
+    if (hydrometeor_mixing_form(config) != "off") != (hydrometeors is not None):
+        raise ValueError(
+            f"CLUBBConfig hydrometeor_mixing={config.hydrometeor_mixing!r} but the "
+            f"host handed over {'none' if hydrometeors is None else sorted(hydrometeors)}: "
+            "the MPAS turbulence lane passes ice, rain and snow when the option is on, "
+            "no other lane does.")
 
     # The liquid exchange is keyed on the host supplying its cloud liquid: the
     # factory passes q_c iff TurbulenceConfig.liquid_partition (a static Python
@@ -7294,6 +7302,9 @@ def clubb_step(
         mixed = diffuse_eddy_scalars(
             [flip_vertical(x) for x in hydrometeors.values()], Kmh_zm, wm_zt,
             rho_ds_zm, invrs_rho_ds_zt, dt, gr, l_implemented=True)
+        # Where Kmh dt / dz^2 > 1 the solve leaves holes.  CAM fills them from
+        # nothing (qneg3 after clubb_tend_cam); here the same column pays.
+        mixed = [conservative_positive_clip(x, gr.dzt / invrs_rho_ds_zt)[0] for x in mixed]
         diags = dict(diags, hydrometeors={
             n: flip_vertical(x) for n, x in zip(hydrometeors, mixed)})
 
@@ -7487,7 +7498,7 @@ def clubb_turbulence_prognostic(
     of air): with ``config.hydrometeor_mixing = "cam6"`` they are diffused in
     every sub-step with that sub-step's diffusivity (CAM's eddy scalars) and
     their net tendencies come back in ``TurbulenceOutput.dq_hydrometeors_dt``;
-    column mass is unchanged.
+    column mass is unchanged and nothing turns negative.
 
     Returns ``(TurbulenceOutput, clubb_moments_new)``; the second element flows
     back into ``PhysicsState.clubb_moments`` via the carry machinery.
@@ -7497,12 +7508,6 @@ def clubb_turbulence_prognostic(
             "q_flux_scale is a diagnostic-CLUBB mechanism probe; the prognostic "
             "closure transports rtm inside its own solver and does not read it "
             f"(got {config.q_flux_scale}).")
-    if (hydrometeor_mixing_form(config) != "off") != (hydrometeors is not None):
-        raise ValueError(
-            f"CLUBBConfig hydrometeor_mixing={config.hydrometeor_mixing!r} but the "
-            f"host handed over {'none' if hydrometeors is None else sorted(hydrometeors)}: "
-            "the MPAS turbulence lane passes ice, rain and snow when the option is on, "
-            "no other lane does.")
     # Working dtype = the moment carry's dtype (the lax.scan carry below must
     # come back in it).  Every float array input is cast to it (downcast
     # included): under JAX_ENABLE_X64 an fp32 run hands this function some

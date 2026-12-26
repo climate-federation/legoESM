@@ -867,28 +867,23 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             raise ValueError("vert_advection_scheme='ppm' is wired into the as83, "
                              "as83_logmean and legacy vertical forms only; "
                              "'sb81_theta' would run it silently inert")
-        if isinstance(dt, (int, float)) and not dt > 0:
-            raise ValueError("vert_advection_scheme='ppm' needs the step dt > 0 (its "
-                             f"faces average the mass swept in dt); got {dt!r}")
 
         def vertical_theta(theta, flux, p_s, coord):
-            """CAM-FV parabolas (kord 4, iv 1) for theta.  KNOWN DIFFERENCES to
+            """CAM-FV parabolas (kord 4, iv 1) for theta; edge values (step 0), as
+            this runs inside the time integrator's stages.  KNOWN DIFFERENCES to
             CAM-FV: theta over mass instead of T_v over ln p; the moist part
             theta_v - theta keeps the centred face.  The face theta is no longer
             the one of the hydrostatic relation: column theta mass stays exact,
             column energy changes at the rate c_p F (theta_ppm - theta_as83)
             (pi_below - pi_above) / g summed over the interfaces (theta_ppm the
-            swept-mass mean face value), which ``energy_fixer`` (on by default in
-            the driver, off on the raw dycore) returns."""
+            donor parabola's edge value), which ``energy_fixer`` (required by the
+            model under the as83 forms) returns."""
             return vertical_advection_hybrid_ppm(
-                theta, flux, p_s, coord, dt, kord=4, iv=1,
-                sharpness=config.vert_ppm_limiter_sharpness)
+                theta, flux, p_s, coord, 0.0, kord=4, iv=1,
+                sharpness=config.vert_ppm_limiter_sharpness,
+                flux_smoothing_width=config.tracer_van_leer_flux_width)
     vertical_wind = None
     if config.wind_vertical_scheme == "ppm":
-        if isinstance(dt, (int, float)) and not dt > 0:
-            raise ValueError("wind_vertical_scheme='ppm' needs the step dt > 0 (its "
-                             f"faces average the mass swept in dt); got {dt!r}")
-
         def vertical_wind(u, flux, p_s, coord):
             """CAM-FV's parabolas for winds (te_map.F90 maps u and v with map1_ppm,
             kord 4, iv -1).  KNOWN DIFFERENCES to CAM-FV: the edge-normal wind
@@ -899,8 +894,9 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             parabolas take out is returned as uniform heating by ``energy_fixer``,
             as CAM's global energy fixer does."""
             return vertical_advection_hybrid_ppm(
-                u, flux, p_s, coord, dt, kord=4, iv=-1,
-                sharpness=config.vert_ppm_limiter_sharpness)
+                u, flux, p_s, coord, 0.0, kord=4, iv=-1,
+                sharpness=config.vert_ppm_limiter_sharpness,
+                flux_smoothing_width=config.tracer_van_leer_flux_width)
     elif config.wind_vertical_scheme != "form":
         raise ValueError(f"unknown wind_vertical_scheme {config.wind_vertical_scheme!r}; "
                          "expected 'form' or 'ppm'")
