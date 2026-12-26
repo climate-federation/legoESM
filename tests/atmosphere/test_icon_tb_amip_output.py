@@ -17,7 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 # The last commit that changed output files on purpose (box means on the MPAS writer).
-BASE = "4b1c529b270bbdb7886ee3b3caec87a202223e17"
+BASE = "ee62071fe506bd615363c03aa43baf749b81e57d"
 DT = 120.0
 START = 31.0 - 2.5 * DT / 86400.0
 RUN_DAYS = 4.0 * DT / 86400.0
