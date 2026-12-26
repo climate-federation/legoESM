@@ -216,7 +216,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
             if sum(e) < best:
                 best = sum(e)
                 eqx.tree_serialise_leaves(ckpt, net)
-                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha()}
+                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
             running = []
     meta["history"] = history
     pathlib.Path(f"{ckpt}.json").write_text(json.dumps(meta))
@@ -227,10 +227,12 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
 def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
     listed, _, daily, now, fixed = inputs(towers, forcing)
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
+    if any(m["fitted_on"] != metas[0]["fitted_on"] for m in metas):
+        raise ValueError("the runs were fitted on different tower stores or splits")
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
     time = pd.date_range(FIRST_DAY, periods=48 * daily.shape[1], freq="30min")
-    st.create_store(out, listed.site.values.astype(str), time, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
+    st.create_store(out, listed.site.values.astype(str), time, TARGETS, title=f"LandBench tower baseline: LSTM, mean of {len(ckpts)} runs", fitted_on=metas[0]["fitted_on"], runs=json.dumps([{k: a[k] for k in ("seed", "step", "new_towers", "new_years", "git_sha")} for a in metas]))
     g, n = zarr.open_group(out), daily.shape[1]
     starts = np.append(np.arange(0, n - WINDOW, WINDOW), n - WINDOW)  # the last window may overlap the one before, whose days stay
     for i in range(len(listed)):

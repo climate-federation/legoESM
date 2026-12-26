@@ -157,6 +157,13 @@ def test_it_learns_without_reading_held_out_values(world):
     for out, runs in (("0", [0]), ("1", [1]), ("p", [0, 1])):
         ls.predict(path / f"{out}.zarr", [path / f"{k}.eqx" for k in runs], path / "towers.zarr", path / "met.zarr")
     d, one, two = (xr.open_zarr(path / f"{k}.zarr") for k in ("p", "0", "1"))
+    assert d.attrs["fitted_on"] == ls.st.fitted_on(path / "towers.zarr", ls.st.load_split(ls.st.SPLITS, ls.st.SITES)[0])  # or the scorer refuses it
+    other = json.loads((path / "1.eqx.json").read_text())
+    other["fitted_on"]["train"] = [2000, 2002]
+    (path / "2.eqx.json").write_text(json.dumps(other))
+    (path / "2.eqx").write_bytes((path / "1.eqx").read_bytes())
+    with pytest.raises(ValueError, match="different tower stores or splits"):
+        ls.predict(path / "q.zarr", [path / "0.eqx", path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
