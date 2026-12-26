@@ -57,6 +57,7 @@ clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation 
 # storms, against 0.4 here (124 ocean columns, 1 January 1979).
 clubb_host_thetal_form: cam22
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
+clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3

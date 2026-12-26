@@ -57,7 +57,9 @@ from legoesm.atmosphere.physics.thermodynamics import (
 )
 from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
 from legoesm.atmosphere.physics.turbulence.clubb import (
+    MIXED_HYDROMETEORS,
     CLUBBConfig,
+    hydrometeor_mixing_form,
     init_clubb_moments,
     pack_clubb_moments,
 )
@@ -547,6 +549,17 @@ def _clubb_mf_kwargs(turbulence_config, phys_state, ncol):
         return {}
     pblh = getattr(phys_state, "pblh", None) if phys_state is not None else None
     return {"mf_pblh": None if pblh is None else jnp.reshape(pblh, (ncol,))}
+
+
+def _hydrometeor_mixing_kwargs(carry_field, config, tracers, shape):
+    """``{"hydrometeors": {name: (ncol, nlev)}}`` for prognostic CLUBB with
+    ``hydrometeor_mixing`` on (whatever of MIXED_HYDROMETEORS the host carries),
+    else ``{}``.  Static on the config."""
+    if carry_field != "clubb_moments" or hydrometeor_mixing_form(config) == "off":
+        return {}
+    return {"hydrometeors": {
+        n: jnp.asarray(getattr(tracers[n], "data", tracers[n])).reshape(shape)
+        for n in MIXED_HYDROMETEORS if n in (tracers or {})}}
 
 
 def _prognostic_clubb_lat_kwargs(carry_field, lat_fn):
@@ -2249,6 +2262,8 @@ def _make_mpas_turbulence(
                 **_sfc_kw,
                 **_prognostic_clubb_lat_kwargs(carry_field, _mesh_lat),
                 **_clubb_mf_kwargs(turbulence_config, phys_state, nCells),
+                **_hydrometeor_mixing_kwargs(carry_field, step_config,
+                                             state.tracers, (nCells, nlev)),
                 **_mynn_kw,
                 **_ysu_lane_kwargs(carry_field, nCells, land_fraction=f_land,
                                    cell_area=mesh.grid_area),
@@ -2359,19 +2374,21 @@ def _make_mpas_turbulence(
                 )
             else:
                 tracer_tends["q_c"] = turb_out.dq_c_dt.reshape(_qc_raw.shape)
+        # CLUBB's mixing of ice, rain, snow and their numbers
+        _exchange = dict(turb_out.dq_hydrometeors_dt or {})
         if scheme_name in ("mynn25", "ifs_vdf", "icon_turb", "icon_vdiff"):
             # These schemes publish condensate exchange once. ICON publishes
             # liquid diffusion only. MYNN (N6), IFS VDF (REPQMI) and ICON TTE can
             # also publish ice exchange.
-            for _nm, _dq in (("q_c", turb_out.dq_c_dt),
-                             ("q_i", turb_out.dq_i_dt)):
-                if _dq is None:
-                    continue
-                _raw = state.tracers[_nm]
-                tracer_tends[_nm] = (
-                    _raw.replace(data=_dq.reshape(_raw.data.shape),
-                                 name=f"d{_nm}_dt_turb")
-                    if hasattr(_raw, "replace") else _dq.reshape(_raw.shape))
+            _exchange = {"q_c": turb_out.dq_c_dt, "q_i": turb_out.dq_i_dt}
+        for _nm, _dq in _exchange.items():
+            if _dq is None:
+                continue
+            _raw = state.tracers[_nm]
+            tracer_tends[_nm] = (
+                _raw.replace(data=_dq.reshape(_raw.data.shape),
+                             name=f"d{_nm}_dt_turb")
+                if hasattr(_raw, "replace") else _dq.reshape(_raw.shape))
         if _det is not None:
             for _nm, _d, _u in zip(("q_c", "q_i", "N_c", "N_i"), _det[1:],
                                    ("kg/kg/s", "kg/kg/s", "1/kg/s", "1/kg/s")):

@@ -128,6 +128,8 @@ def test_diagnostic_clubb_refuses_the_prognostic_only_choice():
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(host_thetal_form="cam22"))
     with pytest.raises(ValueError, match="rcm_supersat.*prognostic"):
         clubb_mod.clubb_turbulence(*args, CLUBBConfig(rcm_supersat="cam21"))
+    with pytest.raises(ValueError, match="hydrometeor_mixing.*prognostic"):
+        clubb_mod.clubb_turbulence(*args, CLUBBConfig(hydrometeor_mixing="cam6"))
     # the form is the host map of the LIQUID exchange: without it the choice would be inert
     for choice in (dict(host_thetal_form="cam22"), dict(rcm_supersat="cam21")):
         cfg = _bare(**choice)
@@ -448,6 +450,7 @@ def _errors(cfg, name):
     ("--clubb-mixing-length-thvm", "clubb_mixing_length_thvm", "mixing_length_thvm", "clubb", "host"),
     ("--clubb-host-thetal-form", "clubb_host_thetal_form", "host_thetal_form", "cam22", "cam21"),
     ("--clubb-rcm-supersat", "clubb_rcm_supersat", "rcm_supersat", "cam21", "off"),
+    ("--clubb-hydrometeor-mixing", "clubb_hydrometeor_mixing", "hydrometeor_mixing", "cam6", "off"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config

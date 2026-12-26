@@ -142,6 +142,7 @@
   "clubb_gamma_coefb": null,
   "clubb_host_omega": false,
   "clubb_host_thetal_form": null,
+  "clubb_hydrometeor_mixing": null,
   "clubb_liquid_partition": false,
   "clubb_mf": false,
   "clubb_mf_alphturb": null,

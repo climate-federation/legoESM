@@ -168,5 +168,6 @@ coupled path relies on the real dycore. Characterizer:
   `w_th_s`/`w_qv_s` into it is cross-cutting (`PhysicsState` override fields
   + the shared `turb_fn` dispatch signature) → human-directed PR.
 - Optional: BOMEX/DYCOMS profiles; long coupled run; thread `phys_state`
-  through nonhydro/spectral_pe to lift their fail-fast; edsclr
-  (passive-scalar) transport through CLUBB.
+  through nonhydro/spectral_pe to lift their fail-fast; CLUBB's
+  passive-scalar transport (edsclr) for tracers other than ice, rain, snow
+  and their numbers (`CLUBBConfig.hydrometeor_mixing="cam6"`, MPAS lane).

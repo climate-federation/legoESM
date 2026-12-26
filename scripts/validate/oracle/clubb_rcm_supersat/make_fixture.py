@@ -1,6 +1,6 @@
-"""Fixture of tests/atmosphere/test_clubb_rcm_supersat_cesm21.py from an original CESM 2.1 run.
+"""Fixtures of tests/atmosphere/test_clubb_{rcm_supersat_cesm21,hydrometeor_mixing}.py from an original CESM 2.1 run.
 
-Usage: make_fixture.py H4.nc H5.nc OUT.npz
+Usage: make_fixture.py H4.nc H5.nc OUT.npz [H6.nc MIXING_OUT.npz]
 
 Input: one day (1 January 1979, every 30-min physics step) of a CESM 2.1 FHIST f09 L32 run of the unchanged Fortran,
 with the model state recorded after each stage of the physics step (``STG_*``, (time, stage, lev, ncol)), the physics
@@ -9,7 +9,9 @@ surface fluxes (``SFI_*``) at 124 ocean columns.  Stage 6 is the state handed to
 stage 7 the state after it (with deep convection's detrained condensate; cases with any are not used).
 
 Eight cases: in four latitude bands the states at the 75th and 95th percentile of the column cloud water that the
-original gains in that call.
+original gains in that call.  The mixing fixture has the same inputs plus cloud ice, rain, snow and their numbers before
+and after the call, in columns into which deep convection detrains nothing (H6: process rates): for each of the three
+masses the column at the 75th percentile and the one with the largest change.
 """
 import sys
 
@@ -61,3 +63,18 @@ np.savez_compressed(sys.argv[3], **{k: v[cases] for k, v in out.items()})
 print("cases (time step, column, latitude, gain g/m2):",
       [(int(c // h4["lat"].size), int(c % h4["lat"].size), round(float(deg[c]), 1), round(float(gain[c] / constants.g * 1e3), 2))
        for c in cases])
+
+if len(sys.argv) > 4:
+    h6 = netCDF4.Dataset(sys.argv[4])
+    quiet = np.flatnonzero(((field(h6, "DPDLFICE") == 0) & (field(h6, "DPDLFLIQ") == 0)).all(1))
+    cases = []
+    for ours, cam in (("q_i", "CLDICE"), ("q_r", "RAINQM"), ("q_s", "SNOWQM"),
+                      ("N_i", "NUMICE"), ("N_r", "NUMRAI"), ("N_s", "NUMSNO")):
+        out[ours], out[ours + "_after"] = stage(cam, 6), stage(cam, 7)
+        if ours[0] == "q":
+            change = (np.abs(out[ours + "_after"] - out[ours]) * dp).sum(1)[quiet]
+            order = quiet[np.argsort(change)]
+            cases += [order[int(0.75 * (len(order) - 1))], order[-1]]
+    np.savez_compressed(sys.argv[5], **{k: v[cases] for k, v in out.items()})
+    print("mixing cases (time step, column, latitude):",
+          [(int(c // h4["lat"].size), int(c % h4["lat"].size), round(float(deg[c]), 1)) for c in cases])

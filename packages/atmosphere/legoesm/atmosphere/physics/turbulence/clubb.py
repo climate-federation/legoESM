@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7830)
+Table of contents (sections, in order; flag reference table at line 7901)
 -----------------------------------------------------------------------------
   1. [line  381] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  503] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  863] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  868] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1194] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1199] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1382] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1407] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1557] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1582] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2008] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2120] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2033] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2145] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2301] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2326] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2489] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2570] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2514] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2595] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2894] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2919] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3255] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3280] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4220] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4245] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4285] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4310] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4957] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  4982] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5251] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5276] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5666] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5691] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6497] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6534] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -821,6 +821,11 @@ class CLUBBConfig(NamedTuple):
     # neither release.
     rcm_supersat: str = "off"
     rcm_supersat_rel_width: float = 1.0e-3
+    # Vertical mixing of the host's cloud ice, rain, snow and their numbers
+    # (HYDROMETEOR_MIXING_FORMS): "off" = CLUBB moves only vapour and cloud
+    # liquid (this scheme's history); "cam6" = MIXED_HYDROMETEORS are diffused
+    # with c_K10h * Kh_zm in every sub-step, as CAM does (diffuse_eddy_scalars).
+    hydrometeor_mixing: str = "off"
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1259,6 +1264,12 @@ def sat_mixrat_liq_gfdl(p: jax.Array, T: jax.Array, floor_sharpness: float) -> j
 MIXING_LENGTH_THVM = ("host", "clubb")
 HOST_THETAL_FORMS = ("cam21", "cam22")
 RCM_SUPERSAT_FORMS = ("off", "cam21")
+HYDROMETEOR_MIXING_FORMS = ("off", "cam6")
+# What "cam6" mixes: CAM6's transported constituents that this model carries as
+# host tracers (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud
+# liquid (closure), droplet number (lq(ixnumliq) = .false., mixed by the
+# activation scheme).  Graupel, which CAM6 does not have, goes with snow.
+MIXED_HYDROMETEORS = ("q_i", "q_r", "q_s", "q_g", "N_i", "N_r", "N_s")
 
 
 def host_thetal_form(config) -> str:
@@ -1287,6 +1298,16 @@ def rcm_supersat_form(config) -> str:
     if form not in RCM_SUPERSAT_FORMS:
         raise ValueError(
             f"CLUBBConfig rcm_supersat must be one of {RCM_SUPERSAT_FORMS}; "
+            f"got {form!r}")
+    return form
+
+
+def hydrometeor_mixing_form(config) -> str:
+    """``config.hydrometeor_mixing`` (static dispatch; raises on an unknown name)."""
+    form = config.hydrometeor_mixing
+    if form not in HYDROMETEOR_MIXING_FORMS:
+        raise ValueError(
+            f"CLUBBConfig hydrometeor_mixing must be one of {HYDROMETEOR_MIXING_FORMS}; "
             f"got {form!r}")
     return form
 
@@ -1332,6 +1353,10 @@ def refuse_prognostic_only_choices(config, where: str) -> None:
         raise ValueError(
             f"CLUBBConfig rcm_supersat={config.rcm_supersat!r} is read only by "
             f"prognostic CLUBB with the liquid partition; {where} would ignore it")
+    if hydrometeor_mixing_form(config) != "off":
+        raise ValueError(
+            f"CLUBBConfig hydrometeor_mixing={config.hydrometeor_mixing!r} is read "
+            f"only by prognostic CLUBB; {where} would ignore it")
 
 
 def liquid_saturation(config):
@@ -6114,30 +6139,42 @@ def pvertinterp(p_mid: jax.Array, p_out: float, x: jax.Array) -> jax.Array:
                      jnp.where(p_out <= p_mid[:, -1], x[:, -1], interp))
 
 
+def diffuse_eddy_scalars(scalars, Kmh_zm, wm_zt, rho_ds_zm, invrs_rho_ds_zt,
+                         dt, gr: CLUBBGrid, l_implemented=False):
+    """``scalars`` (list of ``(ngrdcol, nzt)``) after one step of eddy diffusion.
+
+    The eddy-scalar half of ``advance_windm_edsclrm``
+    (advance_windm_edsclrm_module.F90:437-500, CLUBB_CESM r8099):
+    Crank-Nicholson with ``Kmh_zm`` and no background diffusivity, zero flux at
+    the surface and the top, mean advection only without a host model.  Flux
+    form: ``sum(rho_ds_zt dzt x)`` of every column is unchanged.  Like the
+    reference it is not positive definite where ``Kmh dt / dz^2`` is large.
+    """
+    zeros = jnp.zeros((scalars[0].shape[0],), dtype=scalars[0].dtype)
+    lhs_diff = diffusion_zt_lhs(Kmh_zm, zeros, invrs_rho_ds_zt, rho_ds_zm, gr)
+    lhs = windm_edsclrm_lhs(lhs_diff, _xm_lhs_ma_zt(wm_zt, gr, l_implemented), dt,
+                            invrs_rho_ds_zt, rho_ds_zm, zeros,
+                            jnp.ones_like(scalars[0]), gr)   # no implicit sfc flux
+    return _batched_tridiag_solve([
+        (lhs, windm_edsclrm_rhs(lhs_diff, x, jnp.zeros_like(x), dt)) for x in scalars])
+
+
 def expldiff_rtm_thlm(rtm, thlm, Kh_zm, c_K10h, wm_zt, rho_ds_zm,
                       invrs_rho_ds_zt, p_in_Pa_zt, dt, gr: CLUBBGrid,
                       l_implemented=False):
     """Explicit eddy-scalar diffusion of ``rtm``/``thlm`` (CAM default on).
 
-    Copies of ``thlm``/``rtm`` are diffused as eddy scalars exactly as
-    ``advance_windm_edsclrm`` treats them: Crank-Nicholson with
-    ``Kmh_zm = c_K10h * Kh_zm`` and no background diffusivity, the same
-    mean-advection operator as um/vm, zero surface flux (the surface flux is
-    already in ``advance_xm_wpxp``) and zero top flux.  The diffused copies
+    Copies of ``thlm``/``rtm`` are diffused as eddy scalars
+    (:func:`diffuse_eddy_scalars`, ``Kmh_zm = c_K10h * Kh_zm``) with zero
+    surface flux: that is already in ``advance_xm_wpxp``.  The diffused copies
     replace ``thlm``/``rtm`` only in columns where
     ``thlm(700 hPa) - thlm(1000 hPa) < 20 K`` (``pvertinterp`` of the
     undiffused ``thlm``).  ``l_implemented`` drops the mean advection, as
     for um/vm.  Returns ``(rtm, thlm)``.
     """
-    ng = rtm.shape[0]
-    zeros = jnp.zeros((ng,), dtype=rtm.dtype)
-    lhs_diff = diffusion_zt_lhs(Kh_zm * c_K10h, zeros, invrs_rho_ds_zt, rho_ds_zm, gr)
-    lhs = windm_edsclrm_lhs(lhs_diff, _xm_lhs_ma_zt(wm_zt, gr, l_implemented), dt,
-                            invrs_rho_ds_zt, rho_ds_zm, zeros,
-                            jnp.ones_like(rtm), gr)   # no implicit sfc flux
-    thl_ed, rt_ed = _batched_tridiag_solve([
-        (lhs, windm_edsclrm_rhs(lhs_diff, thlm, jnp.zeros_like(thlm), dt)),
-        (lhs, windm_edsclrm_rhs(lhs_diff, rtm, jnp.zeros_like(rtm), dt))])
+    thl_ed, rt_ed = diffuse_eddy_scalars(
+        [thlm, rtm], Kh_zm * c_K10h, wm_zt, rho_ds_zm, invrs_rho_ds_zt, dt, gr,
+        l_implemented=l_implemented)
     weak = (pvertinterp(p_in_Pa_zt, _EXPLDIFF_P_UPPER_PA, thlm)
             - pvertinterp(p_in_Pa_zt, _EXPLDIFF_P_LOWER_PA, thlm)
             < _EXPLDIFF_DTHL_MAX_K)[:, None]
@@ -6916,6 +6953,7 @@ def clubb_step(
     mf_pblh: jax.Array | None = None,
     mf_lts: jax.Array | None = None,
     mf_tke: jax.Array | None = None,
+    hydrometeors: dict[str, jax.Array] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, CLUBBMomentState, dict]:
     """Bridge one prognostic CLUBB step from legoESM top-down column inputs.
 
@@ -7244,6 +7282,20 @@ def clubb_step(
             or getattr(config.surface, "prescribed_tau_x_pa", None) is not None
             or getattr(config.surface, "prescribed_tau_y_pa", None) is not None),
         Lscale_from_thvm=_thvm_rebuild)
+    if hydrometeors is not None:
+        # Passive in CLUBB, so mixed here with this step's own diffusivity.
+        # CAM passes no flux across the top of CLUBB's domain: each interface
+        # takes the taper weight of the layer above it.
+        Kmh_zm = diags["Kh_zm"] * params.c_K10h
+        if config.trop_cloud_top_press > 0.0:
+            Kmh_zm = Kmh_zm.at[:, :-1].multiply(flip_vertical(trop_cloud_top_taper(
+                p_full, config.trop_cloud_top_press,
+                config.trop_cloud_taper_lnp_width)))
+        mixed = diffuse_eddy_scalars(
+            [flip_vertical(x) for x in hydrometeors.values()], Kmh_zm, wm_zt,
+            rho_ds_zm, invrs_rho_ds_zt, dt, gr, l_implemented=True)
+        diags = dict(diags, hydrometeors={
+            n: flip_vertical(x) for n, x in zip(hydrometeors, mixed)})
 
     # ---- Map advanced means back to top-down tendencies ----
     u_new = flip_vertical(new_state.um)
@@ -7368,6 +7420,7 @@ def clubb_turbulence_prognostic(
     omega_cam_layer_density: bool = False,
     clubb_mf: bool = False,
     mf_pblh: jax.Array | None = None,
+    hydrometeors: dict[str, jax.Array] | None = None,
 ) -> tuple[TurbulenceOutput, jax.Array]:
     """Prognostic CLUBB scheme entry (``scheme="clubb"``, ``prognostic=True``).
 
@@ -7430,6 +7483,12 @@ def clubb_turbulence_prognostic(
     sub-step at the held host layer density (CAM computes ``wm_zt`` once, before
     its ``nadv`` loop, clubb_intr.F90:1677 cam_cesm2_1_rel_60). ``None``: ``wm = 0``.
 
+    **Hydrometeors** (``hydrometeors``, ``{name: (ncol, nlev)}`` top-down, per kg
+    of air): with ``config.hydrometeor_mixing = "cam6"`` they are diffused in
+    every sub-step with that sub-step's diffusivity (CAM's eddy scalars) and
+    their net tendencies come back in ``TurbulenceOutput.dq_hydrometeors_dt``;
+    column mass is unchanged.
+
     Returns ``(TurbulenceOutput, clubb_moments_new)``; the second element flows
     back into ``PhysicsState.clubb_moments`` via the carry machinery.
     """
@@ -7438,6 +7497,12 @@ def clubb_turbulence_prognostic(
             "q_flux_scale is a diagnostic-CLUBB mechanism probe; the prognostic "
             "closure transports rtm inside its own solver and does not read it "
             f"(got {config.q_flux_scale}).")
+    if (hydrometeor_mixing_form(config) != "off") != (hydrometeors is not None):
+        raise ValueError(
+            f"CLUBBConfig hydrometeor_mixing={config.hydrometeor_mixing!r} but the "
+            f"host handed over {'none' if hydrometeors is None else sorted(hydrometeors)}: "
+            "the MPAS turbulence lane passes ice, rain and snow when the option is on, "
+            "no other lane does.")
     # Working dtype = the moment carry's dtype (the lax.scan carry below must
     # come back in it).  Every float array input is cast to it (downcast
     # included): under JAX_ENABLE_X64 an fp32 run hands this function some
@@ -7464,10 +7529,10 @@ def clubb_turbulence_prognostic(
     config = jax.tree.map(_traced_to_wd, config)
     (u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho, dt,
      sfc_wpthlp, sfc_wprtp, sfc_upwp, sfc_vpwp, surface_flux, rad_dT_dt, q_c,
-     lat, omega) = jax.tree.map(_to_wd, (
+     lat, omega, hydrometeors) = jax.tree.map(_to_wd, (
         u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho, dt,
         sfc_wpthlp, sfc_wprtp, sfc_upwp, sfc_vpwp, surface_flux, rad_dT_dt,
-        q_c, lat, omega))
+        q_c, lat, omega, hydrometeors))
     moments = unpack_clubb_moments(clubb_moments)
     _top_kw = {}
     if config.trop_cloud_top_press > 0.0:
@@ -7552,7 +7617,9 @@ def clubb_turbulence_prognostic(
             T_sfc, q_sfc, rho, dt, config, *_sfc_bcs(rho),
             radht_zt=radht_zt, omega=omega, routec_inversion=routec_inversion,
             clubb_mf=clubb_mf, mf_pblh=mf_pblh, mf_lts=_mf_lts_host, mf_tke=_mf_tke_host,
-            omega_cam_layer_density=omega_cam_layer_density, **_liq_kw, **_top_kw)
+            omega_cam_layer_density=omega_cam_layer_density,
+            hydrometeors=hydrometeors, **_liq_kw, **_top_kw)
+        hyd_f = diags.pop("hydrometeors", None)
         shflx, lhflx, ustar = diags["shflx"], diags["lhflx"], diags["ustar"]
         sfc_energy_in = diags["sfc_energy_in"]
         clubbtop = diags.get("clubbtop")
@@ -7577,7 +7644,7 @@ def clubb_turbulence_prognostic(
         # sub-step, not every sub-step's residuals (forward values unchanged).
         @jax.checkpoint
         def _sub(carry, _):
-            u_c, v_c, T_c, q_c_col, ql_c, m_c = carry
+            u_c, v_c, T_c, q_c_col, ql_c, hyd_c, m_c = carry
             # HOST density on every sub-step (CAM: rho_ds once, before the nadv
             # loop).  With the heights fixed, a density re-derived from the
             # evolving T_v made CLUBB's conserved mass sum(rho dz) drift off the
@@ -7591,15 +7658,17 @@ def clubb_turbulence_prognostic(
                 T_sfc, q_sfc, rho, dt_sub, config, *_sfc_bcs(rho),
                 radht_zt=radht_zt, omega=omega, routec_inversion=routec_inversion,
             clubb_mf=clubb_mf, mf_pblh=mf_pblh, mf_lts=_mf_lts_host, mf_tke=_mf_tke_host,
-                omega_cam_layer_density=omega_cam_layer_density, **_top_kw,
+                omega_cam_layer_density=omega_cam_layer_density,
+                hydrometeors=hyd_c, **_top_kw,
                 **({"q_c": ql_c} if _liq_on else {}))
             ql_new = ql_c + dt_sub * diag["dq_c_dt"] if _liq_on else ql_c
             carry = (u_c + dt_sub * du, v_c + dt_sub * dv, T_c + dt_sub * dT,
-                     q_c_col + dt_sub * dq, ql_new, m_new)
+                     q_c_col + dt_sub * dq, ql_new, diag.pop("hydrometeors", None),
+                     m_new)
             return carry, diag
 
-        (u_f, v_f, T_f, q_f, ql_f, new_moments), diag_stk = jax.lax.scan(
-            _sub, (u, v, T, q_v, qc_init, moments), xs=None, length=n_sub)
+        (u_f, v_f, T_f, q_f, ql_f, hyd_f, new_moments), diag_stk = jax.lax.scan(
+            _sub, (u, v, T, q_v, qc_init, hydrometeors, moments), xs=None, length=n_sub)
         du_dt = (u_f - u) / dt
         dv_dt = (v_f - v) / dt
         dT_dt = (T_f - T) / dt
@@ -7650,7 +7719,7 @@ def clubb_turbulence_prognostic(
     # over the depth where CLUBB runs: as CAM, the levels below clubbtop
     # (clubb_intr.F90 2138-2150, k = clubbtop+1..pver), the whole column when
     # trop_cloud_top_press is off.  Liquid reference: q_c carries no latent
-    # term; CLUBB moves no ice.
+    # term; the mixing of ice and snow leaves their column amounts unchanged.
     resid, dp_g = column_energy_residual(
         u, v, du_dt, dv_dt, dT_dt, dq_v_dt, p_half, dt, sfc_energy_in)
     if config.trop_cloud_top_press > 0.0:
@@ -7695,7 +7764,9 @@ def clubb_turbulence_prognostic(
         # sub-step's advance (clubb_intr.F90:1915, :1997, surface interface
         # included) and the end-of-sub-cycle wp2 left in WP2_nadv (:1987).
         Kh_iface=Kh_iface, wp2_iface=flip_vertical(new_moments.wp2),
-        mf_cloudfrac=mf_cf_a, mf_qc=mf_qc_a)
+        mf_cloudfrac=mf_cf_a, mf_qc=mf_qc_a,
+        dq_hydrometeors_dt=(None if hydrometeors is None else {
+            n: (hyd_f[n] - x) / dt for n, x in hydrometeors.items()}))
     return output, pack_clubb_moments(new_moments)
 
 

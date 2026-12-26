@@ -2036,6 +2036,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "becomes cloud water (CESM 2.1, always on there); "
                              "off = it stays vapour (CESM 2.2). Default: the "
                              "scheme's own (off).")
+    parser.add_argument("--clubb-hydrometeor-mixing", type=str, default=None,
+                        choices=("off", "cam6"),
+                        dest="clubb_hydrometeor_mixing",
+                        help="CLUBBConfig.hydrometeor_mixing: cam6 = CLUBB's "
+                             "eddy diffusivity also mixes cloud ice, rain, snow "
+                             "and their numbers (as in CAM6); off = only vapour "
+                             "and cloud liquid move. Default: the scheme's own "
+                             "(off).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -4153,6 +4161,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
         clubb_host_thetal_form=args.clubb_host_thetal_form,
         clubb_rcm_supersat=args.clubb_rcm_supersat,
+        clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
