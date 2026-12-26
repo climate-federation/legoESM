@@ -52,8 +52,10 @@ from legoesm import constants
 from legoesm.thermo import saturation_specific_humidity
 from legoesm.timestepping.tridiagonal import thomas_solve_batched
 from legoesm.atmosphere.physics._shared import (
+    cam_fv_heights,
     compute_layer_dz,
     compute_rho,
+    validate_height_form,
     virtual_temperature,
 )
 from legoesm.atmosphere.physics.thermodynamics import (
@@ -132,6 +134,7 @@ def compute_column_geometry(
     p_full: jax.Array,
     p_half: jax.Array,
     q_v: jax.Array | None = None,
+    height_form: str = "pressure_thickness",
 ) -> Tuple[jax.Array, jax.Array, jax.Array]:
     """Compute layer thickness, density, and surface-relative height.
 
@@ -144,8 +147,13 @@ def compute_column_geometry(
     mass-flux closure when omitted.  Levels are ordered top-down, so
     ``z[:, -1]`` is the surface.
     """
-    dz = compute_layer_dz(T, p_half, q_v=q_v)
     rho = compute_rho(T, p_full, q_v=q_v)
+    if validate_height_form(height_form) == "cam_fv":
+        # CAM finite-volume geopotential: dz is the interface-height
+        # difference, z the pressure-weighted mean height of the layer.
+        z, z_half = cam_fv_heights(T, p_half, q_v)
+        return z_half[:, :-1] - z_half[:, 1:], rho, z
+    dz = compute_layer_dz(T, p_half, q_v=q_v)
     # Full-level (cell-centre) height above the surface.  Cumulative
     # ``cumsum(dz[::-1])[::-1]`` gives the height of the *top* of each
     # layer (interface above the level); subtracting half the local

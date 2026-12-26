@@ -449,7 +449,7 @@ The driver writes no figures by default; pass `--plot`, or run
 | Vertical profiles | T(sigma) and q_v(sigma) | Both |
 | 2D snapshots | Maps at selected days | Both |
 | TOA net radiation | R_TOA = SW↓ - SW↑ - LW↑ [W/m²] | Both |
-| Column energy | Moist static energy [J/m²] | Both |
+| Column energy | Total energy: enthalpy, latent, kinetic, surface geopotential [J/m²] | Both |
 | Energy tendency dE/dt | Column energy change rate [W/m²] | Both |
 | Energy residual | R_TOA − dE/dt [W/m²] | Both |
 | Monthly zonal means | Latitude-binned monthly averages | `--monthly-means` |

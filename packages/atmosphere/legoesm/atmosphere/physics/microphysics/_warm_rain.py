@@ -2849,6 +2849,74 @@ def mg2_accrete_cloud_ice_snow(T, rho, q_iic, N_iic, q_sic, lams, n0s, config,
     return w * jnp.clip(q_iic, 0.0), w * jnp.clip(N_iic, 0.0)
 
 
+# --- CAM6 MG2 accrete_rain_snow (micro_mg_utils.F90; Ikawa and Saito 1991) ---
+_PRACS_ECR = 1.0                       # collection efficiency ecr
+_PRACS_NV_C1, _PRACS_NV_C2 = 1.7, 0.3  # number velocity difference sqrt(1.7 (unr-uns)^2 + 0.3 unr uns)
+_PRACS_M_C0 = 5.0                      # mass bracket (0.5 d + 2) d + 5, d = lamr/lams
+
+
+def mg2_rain_fall_speeds(lamr, rho, config):
+    """MG2 rain mass- and number-weighted fall speeds ``(umr, unr)`` on the slope
+    ``lamr > 0`` [1/m]: ``min(arn Gamma(4+br)/6 | Gamma(1+br) lamr^-br, 9.1 rhof)``,
+    ``arn = fall_a_r rhof``, ``rhof = (rho_su/rho)^0.54`` (no density floor, as MG2)."""
+    rhof = safe_pow(config.rho_su / rho, _FALL_RHO_EXPONENT)
+    lam_b = safe_pow(lamr, -config.fall_b_r)
+    cap = _UMR_FALL_CAP * rhof
+    umr = jnp.minimum(config.fall_a_r * (math.gamma(4.0 + config.fall_b_r) / 6.0) * lam_b * rhof, cap)
+    unr = jnp.minimum(config.fall_a_r * math.gamma(1.0 + config.fall_b_r) * lam_b * rhof, cap)
+    return umr, unr
+
+
+def mg2_presence_at(q, threshold, top):
+    """:func:`mg2_presence` for a test at ``q >= threshold`` instead of qsmall: the same
+    C2 step over the same number of decades (``threshold`` to ``threshold top/qsmall``);
+    hard where ``top <= qsmall``."""
+    return mg2_presence(q * (MG2_QSMALL / threshold), top)
+
+
+def mg2_accrete_rain_snow(T, rho, q_ric, q_sic, lamr, n0r, lams, n0s, config,
+                          cold_width_K, presence_top):
+    """MG2 ``accrete_rain_snow``: rain collected by snow, in-precip
+    ``(pracs [kg/kg/s], npracs [1/kg/s])``::
+
+        F      = pi ecr rho n0r n0s / (lamr^3 lams),   d = lamr/lams
+        pracs  = F pi rho_w sqrt((1.2 umr - 0.95 ums)^2 + 0.08 ums umr) / lamr^3 ((0.5 d + 2) d + 5)
+        npracs = F/2 sqrt(1.7 (unr - uns)^2 + 0.3 unr uns) ((d + 1) d + 1)
+
+    where ``qric >= icsmall`` and ``qsic >= icsmall`` (1e-8) and ``T <= T_freeze``.
+    ``n0r``, ``n0s`` per kg; fall speeds from :func:`mg2_rain_fall_speeds` and
+    :func:`mg2_snow_fall_speeds` on the same slopes.  Rain mass goes to snow (with
+    the heat of fusion), the collected drops leave the rain number; no snow-number
+    source.
+
+    RULE 5: the two presence tests are :func:`mg2_presence_at` (C2 step from icsmall
+    over the decades of ``presence_top``; hard at ``presence_top <= qsmall``) and
+    ``T <= T_freeze`` is the C2 cold step of the other MG2 snow collections, or MG2's
+    inclusive test at ``cold_width_K == 0`` (static, as in
+    :func:`mg2_accrete_cloud_ice_snow`).  KNOWN DIFFERENCE: exactly 0 AT T_freeze at
+    every positive width, where MG2 collects; reduced within ``cold_width_K`` below 0 C and for rain or snow between 1e-8 and
+    1e-8 presence_top/qsmall.  Slopes are replaced by 1 only where the presence
+    factor is exactly 0 (a value guard)."""
+    on = (mg2_presence_at(q_ric, _KK2000_CAM6_QC_MIN, presence_top)
+          * mg2_presence_at(q_sic, _KK2000_CAM6_QC_MIN, presence_top))
+    if cold_width_K == 0.0:
+        cold = jnp.asarray(T <= constants.T_freeze, dtype=T.dtype)
+    else:
+        cold = smoothstep_quintic((constants.T_freeze - T) / cold_width_K)
+    has = (q_ric >= _KK2000_CAM6_QC_MIN) & (q_sic >= _KK2000_CAM6_QC_MIN) & (lamr > 0.0) & (lams > 0.0)
+    lr, ls = jnp.where(has, lamr, 1.0), jnp.where(has, lams, 1.0)
+    umr, unr = mg2_rain_fall_speeds(lr, rho, config)
+    ums, uns = mg2_snow_fall_speeds(ls, rho, config)
+    common = jnp.pi * _PRACS_ECR * rho * n0r * n0s / (lr ** 3 * ls)
+    d = lr / ls
+    vm = jnp.sqrt(jnp.where(has, (_VDIFF_C1 * umr - _VDIFF_C2 * ums) ** 2 + _VDIFF_C3 * ums * umr, 1.0))
+    vn = jnp.sqrt(jnp.where(has, _PRACS_NV_C1 * (unr - uns) ** 2 + _PRACS_NV_C2 * unr * uns, 1.0))
+    pracs = common * jnp.pi * constants.rho_water * vm / lr ** 3 * ((0.5 * d + 2.0) * d + _PRACS_M_C0)
+    npracs = common * 0.5 * vn * ((d + 1.0) * d + 1.0)
+    w = jnp.where(has, on * cold, 0.0)
+    return w * pracs, w * npracs
+
+
 def bigg_cold_step(T, config):
     """How much of the Bigg rain-freezing rate is on: SAM and CAM6 MG2 freeze
     rain only where ``T < 269.15 K`` (hard).  Here the C2 step, 0 at 269.15 K
@@ -2924,6 +2992,76 @@ def rain_freezing_bigg_mg2(q_ric, N_ric, lamr, T, rho, precip_frac, config):
     mnuccr = nnuccr * _BIGG_MNUCCR_PREFACTOR * jnp.pi * constants.rho_water / lam3
     return (jnp.where(active, cold * mnuccr * precip_frac, 0.0),
             jnp.where(active, cold * nnuccr * precip_frac * rho, 0.0))
+
+
+# --- MG2 droplet immersion / contact freezing (micro_mg_utils.F90 immersion_freezing,
+#     contact_freezing; identical in CESM 2.2.2 micro_pumas_utils) -- MG2's own literals ---
+_MG2_IMM_SHAPE_DIV = 6.0              # pi/6 in nnuccc and mnuccc
+_MG2_CONTACT_T_REF_K = 270.16         # tcnt = (270.16 - T)**1.3
+_MG2_CONTACT_T_EXP = 1.3
+_MG2_AIR_VISC = 1.8e-5                # viscosity = 1.8e-5 (T/298)**0.85 [kg/(m s)]
+_MG2_AIR_VISC_T_REF_K = 298.0
+_MG2_AIR_VISC_EXP = 0.85
+_MG2_AIR_MOLAR_MASS = 28.96e-3        # [kg/mol], mean free path
+_MG2_R_UNIVERSAL = 8.314409           # [J/(mol K)], mean free path
+_MG2_BOLTZMANN = 1.381e-23            # [J/K], aerosol Brownian diffusivity
+_MG2_MFP_SPEED_FACTOR = 8.0           # mean thermal speed sqrt(8 R T/(pi M)) in the mean free path
+_MG2_SLIP = (1.257, 0.4, 1.1)         # Cunningham slip correction
+_MG2_CONTACT_MASS_DIV = 3.0           # pi/3 in mnucct
+# microp_aero.F90 bulk branch: rn_dst [m], the contact-nuclei radii of the four dust bins
+MG2_DUST_CONTACT_RADII_M = (0.258e-6, 0.717e-6, 1.576e-6, 3.026e-6)
+
+
+def _rising3(x):
+    """``rising_factorial(x, 3)`` (micro_mg_utils.F90 rising_factorial_integer)."""
+    return x * (x + 1.0) * (x + 2.0)
+
+
+def mg2_droplet_freezing(T, p, q_cic, N_cic, pgam, lamc, relvar, nacon, config):
+    """CAM6 MG2 heterogeneous freezing of CLOUD DROPLETS under CAM's bulk-aerosol
+    configuration (use_hetfrz_classnuc = .false.): Bigg immersion freezing
+    ``immersion_freezing`` and contact freezing on dust ``contact_freezing``
+    (micro_mg_utils.F90; microp_uniform = .false.).  In-cloud rates
+    ``(mnuccc, nnuccc, mnucct, nnucct)`` [kg/kg/s, 1/kg/s]::
+
+        nnuccc = pi/6 ncic rf(pgam+1,3) bimm (exp(aimm (T_freeze - T)) - 1)/lamc^3
+        mnuccc = var_coef(relvar,2) nnuccc pi/6 rhow rf(pgam+4,3)/lamc^3
+        contact = sum_b ndfaer_b nacon_b (270.16 - T)^1.3,  ndfaer = kB T nslip/(6 pi mu r)
+        mnucct = var_coef(relvar,4/3) contact pi ncic (pgam+1)/lamc pi/3 rhow rf(pgam+2,3)/lamc^3
+        nnucct = var_coef(relvar,1/3) 2 contact pi ncic (pgam+1)/lamc
+
+    where ``qcic >= qsmall``, times :func:`bigg_cold_step` (MG2's ``T < 269.15 K``,
+    the rain-freezing step and width; hard at ``melt_sharpness = inf``).  ``N_cic``
+    [1/kg] in-cloud, ``pgam``/``lamc`` from :func:`mg2_size_dist_liq`, ``nacon``
+    (4, ...) [1/m^3] dust number per bin with radii :data:`MG2_DUST_CONTACT_RADII_M`.
+    RULE 5: ``qcic >= qsmall`` is :func:`mg2_presence` (hard at
+    ``mg2_presence_ramp_top <= qsmall``), as in the cam6_hetfrz branch; KNOWN
+    DIFFERENCE: reduced for in-cloud water in 1e-18..1e-17 kg/kg.  The runaway limit on nnuccc
+    (micro_mg2_0.F90:1549-1557) is the caller's: it needs MG2's nnuccd."""
+    active = (q_cic >= MG2_QSMALL) & (lamc > 0.0)
+    cold = bigg_cold_step(T, config) * mg2_presence(q_cic, config.mg2_presence_ramp_top)
+    lc = jnp.where(active, lamc, 1.0)
+    lam3 = lc ** 3
+    dt_ = T.dtype
+    nnuccc = (jnp.pi / _MG2_IMM_SHAPE_DIV * N_cic * _rising3(pgam + 1.0) * config.bigg_bimm
+              * (jnp.exp(config.bigg_aimm * (constants.T_freeze - T)) - 1.0) / lam3)
+    mnuccc = (mg2_var_coef(relvar, 2.0, dt_) * nnuccc * jnp.pi / _MG2_IMM_SHAPE_DIV
+              * constants.rho_water * _rising3(pgam + 4.0) / lam3)
+    tcnt = jnp.maximum(_MG2_CONTACT_T_REF_K - T, 0.0) ** _MG2_CONTACT_T_EXP
+    visc = _MG2_AIR_VISC * (T / _MG2_AIR_VISC_T_REF_K) ** _MG2_AIR_VISC_EXP
+    mfp = 2.0 * visc / (p * jnp.sqrt(_MG2_MFP_SPEED_FACTOR * _MG2_AIR_MOLAR_MASS / (jnp.pi * _MG2_R_UNIVERSAL * T)))
+    a, b, c = _MG2_SLIP
+    contact = jnp.zeros_like(T)
+    for k, r in enumerate(MG2_DUST_CONTACT_RADII_M):      # dot_product, bin order
+        nslip = 1.0 + (mfp / r) * (a + b * jnp.exp(-(c * r / mfp)))
+        ndfaer = _MG2_BOLTZMANN * T * nslip / (6.0 * jnp.pi * visc * r)
+        contact = contact + ndfaer * (nacon[k] * tcnt)
+    contact_factor = contact * jnp.pi * N_cic * (pgam + 1.0) / lc
+    mnucct = (mg2_var_coef(relvar, 4.0 / 3.0, dt_) * contact_factor * jnp.pi
+              / _MG2_CONTACT_MASS_DIV * constants.rho_water * _rising3(pgam + 2.0) / lam3)
+    nnucct = mg2_var_coef(relvar, 1.0 / 3.0, dt_) * 2.0 * contact_factor
+    on = lambda x: jnp.where(active, cold * x, 0.0)  # noqa: E731
+    return on(mnuccc), on(nnuccc), on(mnucct), on(nnucct)
 
 
 def snow_deposition_m2005(q_v, q_s, N_s, q_sat_i, T, p, rho, config, dt=None):
