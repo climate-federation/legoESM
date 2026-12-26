@@ -1,0 +1,402 @@
+"""Unit tests for scripts/validate/landbench/score_grid.py on a small synthetic world."""
+import hashlib
+import json
+import pathlib
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+import zarr
+
+sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/validate/landbench"))
+import score_grid as sg  # noqa: E402
+
+DAYS = pd.date_range("2012-12-31", "2016-12-31")
+TEST = pd.date_range("2015-01-01", "2016-12-31")
+
+
+def patch(lat0, lon0):
+    """Row-major numbers of 17 x 17 cells (4 x 4 degrees) from lat0 southward and lon0 eastward."""
+    return ((round((90 - lat0) * 4) + np.arange(17))[:, None] * 1440 + round(lon0 * 4) + np.arange(17)).ravel()
+
+
+# trained (north), held out, buffer, trained (south), held out with a class nobody was trained on
+PATCHES = ((patch(44, 100), 0, "Dfb"), (patch(44, 110), 1, "Dfb"), (patch(44, 120), 2, "Dfb"), (patch(-40, 100), 0, "Cfb"), (patch(-40, 110), 1, "Aw"))
+CELL = np.sort(np.concatenate([p for p, *_ in PATCHES]))
+WHERE = [np.searchsorted(CELL, p) for p, *_ in PATCHES]
+CODE, KOP = np.zeros(len(CELL), np.uint8), np.empty(len(CELL), "U3")
+for _i, (_, _c, _k) in zip(WHERE, PATCHES):
+    CODE[_i], KOP[_i] = _c, _k
+LAT, LON = 90 - 0.25 * (CELL // 1440), 0.25 * (CELL % 1440)
+LAND = np.where(np.arange(len(CELL)) % 7 == 3, 0.95, 1.0)  # a little water in every seventh cell
+# mean, annual amplitude, day-to-day scatter of the true daily fields
+FIELDS = {"soil_moisture": (0.3, 0.1, 0.02), "snow_cover": (45, 20, 5), "lai": (3.5, 1.3, 0.4), "fpar": (0.5, 0.2, 0.05), "sif": (0.5, 0.3, 0.1),
+          "sw_up": (60, 20, 6), "sw_down": (250, 0, 0), "lw_up": (380, 60, 10), "net_radiation": (80, 50, 10),
+          "lst_1030": (295, 15, 3), "lst_1330": (300, 18, 3), "lst_2230": (280, 12, 3), "lst_0130": (278, 11, 3)}
+
+
+def truth(v):
+    mean, amp, noise = FIELDS[v]
+    w = 2 * np.pi * (DAYS.dayofyear.values[:, None] - 0.5) / 365.25
+    rng = np.random.default_rng(sum(map(ord, v)))
+    slow = rng.standard_normal((len(DAYS) // 16 + 2, 1)).repeat(16, 0)[:len(DAYS)]  # survives the means over 8 to 16 days
+    return mean * (1 + 0.1 * np.sin(np.arange(len(CELL))) - 0.1 * (LAT < 0)) + np.where(LAT < 0, -1, 1) * -amp * np.cos(w) + noise * (slow + 0.3 * rng.standard_normal((len(DAYS), len(CELL))))
+
+
+def put(path, time, cell, arrays, status=None, **coords):
+    n = len(time)
+    xr.Dataset(coords={"time": time, "cell_index": ("cell", cell), **coords}).to_zarr(path, consolidated=False)
+    g = zarr.open_group(path)
+    g.attrs["created_utc"] = "2026-01-01"
+    for k, (x, attrs, fill) in arrays.items():
+        a = g.create_array(k, shape=x.shape, chunks=(1, x.shape[1]), dtype=x.dtype, fill_value=fill, dimension_names=("time", "cell"), attributes=attrs)
+        a[:] = x
+    if status is not False:
+        g.create_array("day_status", data=np.ones(n, "u1") if status is None else status, chunks=(n,), dimension_names=("time",))
+
+
+def window(x, stamp, a, b):
+    i = DAYS.get_indexer(stamp)
+    return np.stack([x[j + a:j + b + 1].mean(0) for j in i])
+
+
+def composite_mean(x, middle):
+    """Mean over the days of the 8-day composites (starting on days 1, 9, ... 361 of the year) with their midpoint in the 14 days."""
+    out = []
+    for m in middle:
+        use = []
+        for a in DAYS[((DAYS.dayofyear - 1) % 8 == 0) & (DAYS != "2016-02-18")]:  # that one was never made
+            span = [b for b in pd.date_range(a, periods=8) if b.year == a.year]
+            if m - pd.Timedelta(days=7) <= a + len(span) * pd.Timedelta(hours=12) < m + pd.Timedelta(days=7):
+                use += [b for b in span if b in DAYS]
+        out.append(x[DAYS.get_indexer(use)].mean(0))
+    return np.stack(out)
+
+
+def coded(x, scale, fill):
+    return np.round(x / scale).astype("i2"), {"scale_factor": scale, "add_offset": 0.0}, fill
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    d = tmp_path_factory.mktemp("grid")
+    t = {v: truth(v) for v in FIELDS}
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sg, "ROOT", str(d))
+    mp.setattr(sg, "DOCS", d / "docs")
+    mp.setattr(sg, "pool", lambda: ThreadPoolExecutor(1))
+    mp.setattr(sg.gs, "climate", lambda lat, lon: KOP)
+    sg.land.cache_clear(), sg.one_degree.cache_clear()
+    (d / "docs").mkdir()
+    (d / "docs/splits_v2.json").write_text(json.dumps({"test_years": [2015, 2016]}))
+    (d / "docs/grid_split_v1.json").write_text(json.dumps({"code_sha256": hashlib.sha256(CODE.tobytes()).hexdigest()}))
+    xr.Dataset({"code": ("cell", CODE)}, coords={"cell_index": ("cell", CELL)}).to_zarr(d / "grid_split_v1.zarr")
+    xr.Dataset(coords={"lat": ("cell", LAT), "lon": ("cell", LON), "cell_index": ("cell", CELL)}, attrs={"grid_shape": [721, 1440]}).to_zarr(
+        d / "raw/era5_land_hourly.zarr", consolidated=False)
+    xr.Dataset({"land_fraction": ("cell", LAND)}, coords={"cell_index": ("cell", CELL)}).to_zarr(d / "targets/land_fraction.zarr", consolidated=False)
+    day, period = DAYS[1:], pd.date_range(pd.Timestamp("2000-01-08") + 340 * pd.Timedelta(days=14), "2016-12-20", freq="14D")
+    count = np.full((len(day), len(CELL)), 25, "u2")
+    put(d / "targets/soil_moisture_cci.zarr", day, CELL, {"sm": (window(t["soil_moisture"], day, -1, 0).astype("f4"), {}, np.nan)})
+    for p, (a, b) in {"MOD": ("lst_1030", "lst_2230"), "MYD": ("lst_1330", "lst_0130")}.items():
+        put(d / f"raw/modis_cmg/{p}11C1.zarr", day, CELL, {
+            "LST_Day_CMG": coded(t[a][1:], 0.02, 0), "LST_Day_CMG_count": (count, {}, 0), "LST_Night_CMG": coded(t[b][1:], 0.02, 0), "LST_Night_CMG_count": (count, {}, 0)})
+        put(d / f"raw/modis_cmg/{p}10C1.zarr", day, CELL, {"Day_CMG_Snow_Cover": (np.round(t["snow_cover"][1:]).astype("i2"), {}, 255), "Day_CMG_Snow_Cover_count": (count, {}, 0)})
+    al = window(t["sw_up"], period, -8, 7) / window(t["sw_down"], period, -8, 7)
+    n14 = count[:len(period)]
+    put(d / "raw/modis_cmg/MCD43C3.zarr", period, CELL, {
+        **{f"Albedo_{k}_shortwave": coded(al + e, 0.001, 32767) for k, e in (("WSA", 0.02), ("BSA", -0.02))}, **{f"Albedo_{k}_shortwave_count": (n14, {}, 0) for k in ("WSA", "BSA")}})
+    put(d / "raw/modis_lai/MOD15A2H.zarr", period, CELL, {
+        "Lai_500m": coded(composite_mean(t["lai"], period), 0.1, 255), "Lai_500m_count": (n14, {}, 0),
+        "Fpar_500m": coded(composite_mean(t["fpar"], period), 0.01, 255), "Fpar_500m_count": (n14, {}, 0)})
+    p8 = pd.DatetimeIndex([x for y in (2014, 2015, 2016) for x in pd.date_range(f"{y}-01-01", f"{y}-12-31", freq="8D")])
+    end = pd.DatetimeIndex([*p8[1:], pd.Timestamp("2017-01-01")])
+    sif = np.stack([t["sif"][DAYS.get_loc(a):DAYS.get_loc(b - pd.Timedelta(days=1)) + 1].mean(0) for a, b in zip(p8, end)]).astype("f4")
+    put(d / "raw/tropomi_sif/TROPOMI_SIF_caltech.zarr", p8, CELL, {"dcSIF": (sif, {}, np.nan), "count": (np.full(sif.shape, 40, "u4"), {}, 0)}, status=False, period_end=("time", end))
+    # CERES: means over the land cells of each 1-degree cell; edge cells of the 0.25-degree grid count half
+    one = np.array([r * 360 + c for r in range(180) for c in range(360) if any(
+        lat0 - 4 < 89.5 - r < lat0 and lon0 < c - 179.5 < lon0 + 4 for lat0, lon0 in ((44, 100), (44, 110), (44, 120), (-40, 100), (-40, 110)))])
+    def coarse(x):
+        out = []
+        for c in one:
+            la, lo = 89.5 - c // 360, c % 360 - 179.5
+            w = np.maximum(0, np.minimum(LAT + 0.125, la + 0.5) - np.maximum(LAT - 0.125, la - 0.5)) * np.maximum(0, np.minimum(LON + 0.125, lo + 0.5) - np.maximum(LON - 0.125, lo - 0.5)) * np.cos(np.deg2rad(LAT)) * LAND
+            out.append(x @ w / w.sum())
+        return np.stack(out, 1).astype("f4")
+    up, lw, net = (coarse(t[v][1:]) for v in ("sw_up", "lw_up", "net_radiation"))
+    put(d / "raw/ceres_syn1deg_day.zarr", day, one, {k: (x, {}, np.float32(3.4028235e38)) for k, x in zip(sg.NET, (up + 100, up, net - 100 + lw, lw))})
+    g = d / "clim"
+    sg.main(["fit", "--out", str(g)])
+    yield d, t, g
+    mp.undo()
+    sg.land.cache_clear(), sg.one_degree.cache_clear()
+
+
+def submit(path, fields, **attrs):
+    xr.Dataset({v: (("time", "cell"), x.astype("f8"), {"units": sg.UNITS[v]}) for v, x in fields.items()}, coords={"time": TEST, "cell_index": ("cell", CELL)},
+               attrs={"day": "UTC", **attrs}).to_zarr(path, consolidated=False)
+    return str(path)
+
+
+def last(x):
+    return x[-len(TEST):].copy()
+
+
+def test_perfect_model(world, tmp_path):
+    d, t, clim = world
+    head = sg.score(submit(tmp_path / "m.zarr", {v: last(x) for v, x in t.items()}), clim, tmp_path / "out")
+    assert (head.loc[list(sg.TARGETS)] > 0.9).all().all(), head  # what is left is the rounding of the products
+    assert head.loc["all", "overall"] > 0.97
+    s = pd.read_csv(tmp_path / "out/summary.csv").set_index(["target", "group", "score"])
+    assert s.loc[("lst_1030", "new_time", "rmse"), "50%"] < 0.01 and s.loc[("lst_1030", "new_time", "rmse"), "cells"] == 2 * 289
+    assert s.loc[("sw_up", "both", "rmse"), "50%"] < 0.02 and s.loc[("sw_up", "both", "rmse"), "cells"] == 2 * 16  # buffer cells are not scored
+    for v, step in (("lai", 0.1), ("fpar", 0.01), ("lst_2230", 0.02), ("snow_aqua", 1)):
+        assert s.loc[(v, "new_time", "rmse"), "50%"] == pytest.approx(step / 12 ** 0.5, rel=0.1)
+    assert abs(s.loc[("albedo", "new_time", "bias"), "50%"]) < 2e-3 and s.loc[("lai", "both", "anom_corr"), "50%"] > 0.95
+
+
+def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_path):
+    d, t, clim = world
+    c = {v: sg.Climatology(clim, v)(TEST) for v in ("lst_1330", "lst_0130")}
+    m = submit(tmp_path / "m.zarr", {**c, "soil_moisture": last(t["soil_moisture"]) + 0.1, "snow_cover": last(t["snow_cover"]) + 10})
+    head = sg.score(m, clim, tmp_path / "out")
+    s = pd.read_csv(tmp_path / "out/summary.csv").set_index(["target", "group", "score"])["50%"]
+    assert np.allclose(head.loc[["lst_1330", "lst_0130"]], 0, atol=1e-9) and (head.loc["soil_moisture"] > 0.97).all()
+    assert s["soil_moisture", "both", "bias"] == pytest.approx(0.1, abs=1e-3) and s["snow_terra", "both", "bias"] == pytest.approx(10, abs=0.1)
+    assert s["snow_terra", "both", "rmse"] == pytest.approx(10, abs=0.1)
+    # absent variables count as 0: one of two units of water, a quarter-weighted unit of energy
+    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx((head.loc["soil_moisture", "both"] + head.loc["snow_aqua", "both"]) / 2, abs=1e-6)
+    assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
+
+
+def test_fits(world, tmp_path):
+    d, t, clim = world
+    with np.load(clim / "lst_1030.npz") as f:
+        coef, own = f["coef"][0], f["own"][0]
+    assert (own == (CODE == 0)).all()
+    amp = np.where(LAT < 0, 15, -15)
+    assert np.allclose(coef[:, 1], amp, atol=1.5)  # held-out cells too: the class fit, in the phase of their hemisphere
+    north, south = (coef[(CODE == 1) & (k * LAT > 0)] for k in (1, -1))
+    assert np.ptp(north, 0).max() < 1e-9 and np.ptp(south, 0).max() < 1e-9
+    same, w = (CODE == 0) & (KOP == "Dfb"), np.cos(np.deg2rad(LAT)) * LAND
+    assert np.allclose(north[0], np.average(coef[same], axis=0, weights=w[same]), atol=1e-6)  # every cell has every day
+    flip = coef[CODE == 0] * np.where(LAT[CODE == 0] < 0, sg.SOUTH[:, None], 1).T
+    assert np.allclose(south[0] * sg.SOUTH, np.average(flip, axis=0, weights=w[CODE == 0]), atol=1e-6)  # class Aw: nobody trained, all cells
+    kop = sg.land()["koppen"]
+    old = kop.copy()
+    try:
+        kop[CODE == 0] = np.where(KOP[CODE == 0] == "Cfb", "", "Dfb")
+        kop[CODE == 1] = ""
+        sg.fit("lst_1030", tmp_path)
+        with np.load(tmp_path / "lst_1030.npz") as f:  # "" is no class: all training cells, not the southern ones
+            assert np.allclose(f["coef"][0][(CODE == 1) & (LAT < 0)][0], south[0]) and np.allclose(f["coef"][0][(CODE == 1) & (LAT > 0)][0], south[0] * sg.SOUTH)
+        with pytest.raises(ValueError, match="fitted for another store"):
+            sg.Climatology(clim, "lst_1030")  # other climate classes than those of the fit
+    finally:
+        kop[:] = old
+    with np.load(clim / "sif.npz") as f:
+        assert f["coef"].shape == (3, len(CELL), 5) and f["own"].all() and f["years"].tolist() == [2014, 2015, 2016]
+
+
+def test_only_allowed_values_enter_a_fit(world, tmp_path, monkeypatch):
+    """Held-out cells and test years may hold anything without changing the climatology; a SIF year never sees itself."""
+    d, t, clim = world
+    read = sg.Obs.read
+
+    def other(self, k, full):
+        y = read(self, k, full)
+        if self.name == "sif":
+            return y + 5 * (self.day[k].year == 2015)
+        return np.where(np.isin(self.cells["code"], (0,)), y, 999.0) + 99 * (self.day[k].year >= 2015)
+    monkeypatch.setattr(sg.Obs, "read", other)
+    for v in ("lst_1030", "sw_up", "sif"):
+        sg.fit(v, tmp_path)
+        with np.load(clim / f"{v}.npz") as a, np.load(tmp_path / f"{v}.npz") as b:
+            same = [np.allclose(x, y) for x, y in zip(a["coef"], b["coef"])]
+            i = same.index(True)
+            assert same == ([False, True, False] if v == "sif" else [True]) and np.allclose(a["lo"][i], b["lo"][i]) and np.allclose(a["hi"][i], b["hi"][i])
+
+
+def test_pixels_status_and_limits(world):
+    d, t, clim = world
+    g = zarr.open_group(d / "raw/modis_cmg/MOD11C1.zarr", mode="r+")
+    n = g["LST_Day_CMG_count"][3]
+    try:
+        g["LST_Day_CMG_count"][3] = np.where(np.arange(len(CELL)) % 2, 12, 13).astype("u2")  # of 25
+        g["day_status"][5] = 2
+        o = sg.Obs("lst_1030")
+        assert np.isfinite(o.read(3, np.full(len(CELL), 25))).tolist() == (np.arange(len(CELL)) % 2 == 0).tolist()
+        assert np.isnan(o.read(3, np.zeros(len(CELL)))).all()  # never seen in the training years
+        assert DAYS[1:][5] not in o.day and len(o.day) == len(DAYS) - 2
+        g["day_status"][5] = 3
+        with pytest.raises(ValueError, match="status codes"):
+            sg.Obs("lst_1030")
+        g["day_status"][5] = 0
+        with pytest.raises(ValueError, match="1 days not written"):
+            sg.Obs("lst_1030")
+    finally:
+        g["LST_Day_CMG_count"][3], g["day_status"][5] = n, 1
+    c = sg.Climatology(clim, "lst_1030")
+    c.hi = c.hi * 0 + 290
+    assert c(TEST[:400]).max() == 290
+    o = sg.Obs("soil_moisture")
+    assert o.day[o.within(2015, 2016)[0]] == pd.Timestamp("2015-01-02")  # the first file of 2015 needs a day of 2014
+
+
+def test_cells_too_short_or_too_quiet_are_not_scored(world, monkeypatch, tmp_path):
+    d, t, clim = world
+    read = sg.Obs.read
+
+    def gaps(self, k, full):
+        y, day = read(self, k, full), self.day[k]
+        if self.name == "snow_terra":
+            y[0:3] = 0.0  # no snow in the test years ...
+        else:
+            y[0] = np.nan if day.year == 2016 else y[0]                 # one year only
+            y[1] = y[1] if day.year == 2015 and day.dayofyear <= 59 or day == TEST[-1] else np.nan  # 60 days in two years
+            y[2] = y[2] if day.year == 2015 and day.dayofyear <= 58 or day == TEST[-1] else np.nan  # 59
+        return y
+    m = submit(tmp_path / "m.zarr", {"snow_cover": last(t["snow_cover"]), "lst_1030": last(t["lst_1030"])})
+    monkeypatch.setattr(sg.Obs, "read", gaps)
+    r = sg.score_target(("lst_1030", m, clim))
+    assert np.isfinite(r["skill"][:4]).tolist() == [False, True, False, True] and r["n"][1] == 60
+    monkeypatch.setattr(sg.Climatology, "__call__", lambda self, days: np.broadcast_to(np.where(np.arange(len(CELL)) == 1, 0.9, 1.1), (len(days), len(CELL))))
+    assert np.isfinite(sg.score_target(("snow_terra", m, clim))["skill"][:3]).tolist() == [True, False, True]  # climatology off by 1.1, 0.9 per cent
+
+
+def test_submissions_that_are_refused(world, tmp_path):
+    d, t, clim = world
+    x = last(t["lst_1030"])
+    hole = x.copy()
+    hole[50, np.flatnonzero(CODE == 2)[0]] = np.nan  # in the buffer: allowed
+    assert sg.score(submit(tmp_path / "ok.zarr", {"lst_1030": hole}), clim, tmp_path / "ok").loc["lst_1030", "both"] > 0.99
+    hole[50, np.flatnonzero(CODE == 1)[0]] = np.nan
+    with pytest.raises(ValueError, match="no valid model value at 1 measured days of 1 scored cells"):
+        sg.score(submit(tmp_path / "hole.zarr", {"lst_1030": hole}), clim, tmp_path / "x")
+    for bad, v in ((1e200, "lst_1030"), (-1e9, "soil_moisture"), (np.inf, "lst_1030")):  # would drop out of the median, or hide the scatter
+        y = last(t[v])
+        y[50, 7] = bad
+        with pytest.raises(ValueError, match="1 values outside"):
+            sg.score(submit(tmp_path / f"{v}{bad}.zarr", {v: y}), clim, tmp_path / "x")
+    with pytest.raises(ValueError, match="day = 'UTC'"):
+        sg.score(submit(tmp_path / "local.zarr", {"lst_1030": x}, day="local"), clim, tmp_path / "x")
+    for name, change, match in (("celsius", lambda g: g["lst_1030"].attrs.update(units="degC"), "units 'degC'"),
+                                ("order", lambda g: g["cell_index"].__setitem__(slice(None), CELL[::-1]), "in their order")):
+        p = submit(tmp_path / f"{name}.zarr", {"lst_1030": x})
+        change(zarr.open_group(p, mode="r+"))
+        with pytest.raises(ValueError, match=match):
+            sg.score(p, clim, tmp_path / "x")
+    xr.Dataset({"lst_1030": (("time", "cell"), x[:, ::-1], {"units": "K"}), "cell_index": ("label", CELL)}, coords={"time": TEST}, attrs={"day": "UTC"}).to_zarr(
+        tmp_path / "loose.zarr", consolidated=False)  # labels that do not belong to the reversed cells
+    with pytest.raises(ValueError, match="along the dimension cell"):
+        sg.score(tmp_path / "loose.zarr", clim, tmp_path / "x")
+    g = zarr.open_group(d / "raw/modis_cmg/MOD11C1.zarr", mode="r+")
+    try:
+        g.attrs["created_utc"] = "2026-02-02"  # a rebuilt store
+        with pytest.raises(ValueError, match="fitted for another store"):
+            sg.score(tmp_path / "ok.zarr", clim, tmp_path / "x")
+    finally:
+        g.attrs["created_utc"] = "2026-01-01"
+    assert not (tmp_path / "x").exists()
+
+
+def test_packed_submission(world, tmp_path):
+    d, t, clim = world
+    p = tmp_path / "packed.zarr"
+    ds = xr.Dataset({"lst_1030": (("time", "cell"), last(t["lst_1030"]), {"units": "K"})}, coords={"time": TEST, "cell_index": ("cell", CELL)}, attrs={"day": "UTC"})
+    ds.to_zarr(p, consolidated=False, encoding={"lst_1030": {"dtype": "int16", "scale_factor": 0.01, "add_offset": 300.0, "_FillValue": -32768}})
+    assert sg.score(str(p), clim, tmp_path / "out").loc["lst_1030", "both"] > 0.99
+
+
+def test_days_of_a_leaf_area_value():
+    first, last_day = sg.composites(pd.DatetimeIndex(["2015-01-03", "2015-01-17", "2015-01-31"]))
+    assert [str(x.date()) for x in first] == ["2014-12-27", "2015-01-09", "2015-01-25"]  # composites start on 27 Dec (5 days), 1, 9, 17, 25 Jan, 2 Feb
+    assert [str(x.date()) for x in last_day] == ["2015-01-08", "2015-01-24", "2015-02-09"]
+
+
+def test_missing_composites_and_impossible_albedo(world, tmp_path):
+    first, last_day = sg.composites(pd.DatetimeIndex(["2016-02-13", "2016-02-27"]))  # 18 February 2016 was never made
+    assert [str(x.date()) for x in (*first, *last_day)] == ["2016-02-02", "2016-02-26", "2016-02-17", "2016-03-04"]
+    d, t, clim = world
+    for k, (up, down) in enumerate(((-0.1, -0.5), (20, 1e-9), (20, 19), (0, 0))):
+        x = {v: last(t[v]) for v in ("sw_up", "sw_down")}
+        x["sw_up"][:, 5], x["sw_down"][:, 5] = up, down
+        with pytest.raises(ValueError, match="albedo: no valid model value at .* 1 scored cells, first cell 5"):
+            sg.score_target(("albedo", submit(tmp_path / f"{k}.zarr", x), clim))
+
+
+def test_no_anomalies_means_no_correlation(world, tmp_path):
+    d, t, clim = world
+    c, y = sg.Climatology(clim, "lst_1330")(TEST), last(t["lst_1330"])
+    for k, (f, want) in enumerate(((1e-2, 1), (1e-4, 0), (0, 0))):
+        r = sg.score_target(("lst_1330", submit(tmp_path / f"{k}.zarr", {"lst_1330": c + f * (y - c)}), clim))["anom_corr"]
+        assert np.nanmin(r) == pytest.approx(want, abs=1e-3) and np.nanmax(r) == pytest.approx(want, abs=1e-3)
+
+
+def test_one_degree_cells(world, monkeypatch):
+    c = {k: v.copy() for k, v in sg.land().items()}
+    at = [int((90 - la) // 1) * 360 + int(lo + 180) for la, lo in ((42.5, 101.5), (42.5, 102.5), (41.5, 101.5), (41.5, 102.5), (44.5, 101.5))]
+    inside = [(abs(LAT - la) < 0.4) & (abs(LON - lo) < 0.4) for la, lo in ((42.5, 101.5), (42.5, 102.5), (41.5, 101.5), (41.5, 102.5))]
+    c["land"][inside[0]], c["land"][inside[1]] = 0.8, 0.5        # 9 of 16 cell areas: 0.89 and 0.72 of the 1-degree cell is land
+    c["code"][np.flatnonzero(inside[2])[0]] = 2                  # one cell of the buffer
+    c["koppen"][inside[3]] = np.where(np.arange(inside[3].sum()) < 2, "Aw", "")  # the few with a class decide
+    c["koppen"][(abs(LAT - 41.5) < 0.6) & (abs(LON - 102.5) < 0.6) & ~inside[3]] = ""
+    monkeypatch.setattr(sg, "land", lambda: c)
+    sg.one_degree.cache_clear()
+    o = sg.one_degree(tuple(at))
+    sg.one_degree.cache_clear()
+    assert o["code"].tolist() == [255, 255, 255, 0, 255]         # the last one lies on the northern edge: an eighth of it is land
+    assert o["koppen"][3] == "Aw" and np.allclose(o["w"].sum(1), 1)
+    assert np.allclose(o["area"] / np.cos(np.deg2rad(o["lat"])), [0.88, 0.71, 0.99, 0.99, 0.12], atol=0.02)
+    v = np.where(c["land"] == 0.5, 1.0, 0.0)
+    assert (v[o["idx"][1]] * o["w"][1]).sum() == pytest.approx(9 * 0.5 / (9 * 0.5 + 7), abs=0.01)  # weighted by land, not by cells
+
+
+def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
+    d, t, clim = world
+    read = sg.Obs.read
+
+    def few(self, k, full):
+        y, day = read(self, k, full), self.day[k]
+        if self.name == "sif":
+            y[0] = np.nan if day.year == 2014 else y[0]
+        else:
+            y[0] = y[0] if day.year == 2013 and day.dayofyear <= 58 or day == pd.Timestamp("2014-12-31") else np.nan  # 59 days
+            y[1] = y[1] if day.year == 2013 else np.nan                                                                    # one year
+            y[2] = y[2] if day.year == 2013 and day.dayofyear <= 59 or day == pd.Timestamp("2014-12-31") else np.nan  # 60 days in two years
+        return y
+    monkeypatch.setattr(sg.Obs, "read", few)
+    for v in ("lst_1030", "sif"):
+        sg.fit(v, tmp_path)
+    with np.load(tmp_path / "lst_1030.npz") as f:
+        assert f["own"][0, :4].tolist() == [False, False, True, True] and np.array_equal(f["coef"][0, 0], f["coef"][0, 1])
+        assert not np.allclose(f["coef"][0, 0], np.load(clim / "lst_1030.npz")["coef"][0, 0], atol=1e-3)
+        pooled = f["coef"][0, 0]
+    with np.load(tmp_path / "sif.npz") as f:  # 2015 and 2016 need values in the other two years
+        assert f["own"][:, 0].tolist() == [True, False, False] and np.isnan(f["coef"][1, 0]).all()
+
+    def none(self, k, full):
+        y = few(self, k, full)
+        y[1] = np.nan
+        return y
+    monkeypatch.setattr(sg.Obs, "read", none)
+    sg.fit("lst_1030", tmp_path)
+    assert not np.array_equal(np.load(tmp_path / "lst_1030.npz")["coef"][0, 0], pooled)  # cells without an own fit count in the class fit
+
+
+def test_headline_weights():
+    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(14)))
+    rows = [(g, k, "skill", 5, 0, x * f, 0) for k, x in v.items() for g, f in (("new_time", 1), ("both", 3))]
+    h = sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"]))["new_time"]
+    snow, rad, lst = (v["snow_terra"] + v["snow_aqua"]) / 2, (v["sw_up"] + v["lw_up"] + v["net_radiation"]) / 3, sum(v[k] for k in v if k.startswith("lst")) / 4
+    water, energy, veg = (v["soil_moisture"] + snow) / 2, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
+    assert np.allclose(h[["water", "energy", "vegetation", "all"]], [water, energy, veg, (water + energy + veg) / 3])
+    assert sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])).loc["all", "overall"] == pytest.approx(2 * h["all"])
+
+
+def test_weighted_quantiles():
+    assert sg.quantiles(np.array([3.0, 1.0, 2.0]), np.array([1.0, 1.0, 8.0])).tolist() == [2, 2, 2]
+    assert sg.quantiles(np.array([3.0, 1.0, 2.0]), np.array([8.0, 1.0, 1.0])).tolist() == [3, 3, 3]
+    assert sg.quantiles(np.arange(5.0), np.ones(5)).tolist() == [1, 2, 3]
