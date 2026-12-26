@@ -44,6 +44,7 @@ from legoesm.ocean.physics.vertical_mixing.tke import (
 )
 from legoesm.ocean.physics.vertical_mixing._shared import (
     eos_salinity,
+    mixing_heat_flux,
     surface_buoyancy_flux,
 )
 from legoesm.ocean.vertical import (
@@ -360,7 +361,7 @@ def _run_mpas_kpp(state: MPASOceanState, mesh, z_coord, surface_forcing, cfg,
     # Surface forcing channels (None → KPP uses interior proxies).
     tau_x = getattr(surface_forcing, "tau_x", None) if surface_forcing else None
     tau_y = getattr(surface_forcing, "tau_y", None) if surface_forcing else None
-    q_net = getattr(surface_forcing, "q_net", None) if surface_forcing else None
+    q_net = mixing_heat_flux(surface_forcing)
     fw = getattr(surface_forcing, "freshwater", None) if surface_forcing else None
     salt = getattr(surface_forcing, "salt_flux", None) if surface_forcing else None
 

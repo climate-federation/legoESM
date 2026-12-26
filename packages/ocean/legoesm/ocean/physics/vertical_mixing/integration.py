@@ -26,6 +26,7 @@ from legoesm.ocean.physics.vertical_mixing.epbl import (
 )
 from legoesm.ocean.physics.vertical_mixing._shared import (
     eos_salinity,
+    mixing_heat_flux,
     surface_buoyancy_flux,
 )
 from legoesm.ocean.physics.tendencies import make_none_physics_fn, wrap_ocean_tendencies
@@ -228,7 +229,7 @@ def _make_kpp(config: VerticalMixingConfig,
         # ``kpp_vertical_mixing`` so KPP still runs unforced.
         tau_x = getattr(surface_forcing, "tau_x", None) if surface_forcing else None
         tau_y = getattr(surface_forcing, "tau_y", None) if surface_forcing else None
-        q_net = getattr(surface_forcing, "q_net", None) if surface_forcing else None
+        q_net = mixing_heat_flux(surface_forcing)
         fw    = getattr(surface_forcing, "freshwater", None) if surface_forcing else None
         salt  = getattr(surface_forcing, "salt_flux", None) if surface_forcing else None
 
@@ -383,7 +384,7 @@ def _make_epbl(config: VerticalMixingConfig,
 
         tau_x = getattr(surface_forcing, "tau_x", None) if surface_forcing else None
         tau_y = getattr(surface_forcing, "tau_y", None) if surface_forcing else None
-        q_net = getattr(surface_forcing, "q_net", None) if surface_forcing else None
+        q_net = mixing_heat_flux(surface_forcing)
         fw = getattr(surface_forcing, "freshwater", None) if surface_forcing else None
         salt = getattr(surface_forcing, "salt_flux", None) if surface_forcing else None
         # Missing forcing is an error, as in MOM6: a zero would run the
