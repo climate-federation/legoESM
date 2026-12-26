@@ -413,7 +413,9 @@ def bootstrap(tables, splits: dict) -> list[pd.DataFrame]:
     for rows, x in zip(tables, (s.reindex(towers).values for s in skills)):
         single = np.array([len(set(unit[np.isfinite(c)])) == 1 for c in x.T]).reshape(len(UNITS), len(GROUPS))
         samples = np.where(single, np.nan, np.stack([median(x[d]) for d in drawn]))
-        out.append(pd.DataFrame(roll_up(samples, not_scored(rows, median(x))).reshape(N_DRAWS, -1), columns=names))
+        full = median(x)
+        zero = not_scored(rows, full) & ~np.isnan(full).all(0)  # a site group without any score: nothing to draw
+        out.append(pd.DataFrame(roll_up(samples, zero).reshape(N_DRAWS, -1), columns=names))
     return out
 
 
@@ -430,7 +432,7 @@ def digest(path) -> str:
 def compare(a, b, out, splits=SPLITS) -> pd.DataFrame:
     """Difference of the headlines of two folders of scores, a minus b, for the site groups of both, with its interval over the same draws."""
     x, y = (json.loads((pathlib.Path(d) / "run.json").read_text()) for d in (a, b))
-    differ = [k for k in ("towers", "climatology", "climatology_git_sha", "splits_sha256") if x.get(k) != y.get(k)]
+    differ = [k for k in ("towers", "towers_built", "climatology", "climatology_git_sha", "splits_sha256") if x.get(k) != y.get(k)]
     if differ or x.get("splits_sha256") != digest(splits):
         raise ValueError(f"{a} and {b} were not scored alike, or not with {splits}: {differ or 'splits_sha256'}")
     tables = [pd.read_csv(pathlib.Path(x) / "sites.csv") for x in (a, b)]
@@ -480,7 +482,7 @@ def score(model, out, *, past_targets, groups=GROUPS, towers=TOWERS, splits=SPLI
     r, h, out = summary(rows), headline(rows), pathlib.Path(out)
     u = interval(h.stack(future_stack=True), bootstrap([rows], s)[0])
     run = json.dumps({
-        "model": str(model), "towers": str(towers), "splits": str(splits), "splits_sha256": digest(splits), "sites": str(sites), "climatology": str(climatology),
+        "model": str(model), "towers": str(towers), "towers_built": base["fitted_on"]["towers_built"], "splits": str(splits), "splits_sha256": digest(splits), "sites": str(sites), "climatology": str(climatology),
         "climatology_git_sha": base["git_sha"], "groups": list(groups), "git_sha": bt._git_sha(), "uses_past_targets": past_targets,
         "scored": scored, "not_scored": [v for v in ds.data_vars if v not in scored], "not_submitted": [v for v in UNITS if v not in ds.data_vars]})
     out.mkdir(parents=True, exist_ok=True)  # nothing is written before every check has passed

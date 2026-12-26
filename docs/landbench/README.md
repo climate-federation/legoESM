@@ -148,7 +148,7 @@ It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per 
 python scripts/validate/landbench/score_towers.py compare SCORES_A SCORES_B --out DIFFERENCE.csv
 ```
 
-An interval that contains 0 means that these towers cannot tell the two models apart. An empty interval means too few towers to give one, and with a dozen or so towers (`count` in `summary.csv`) it is rough. It does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
+An interval that contains 0 means that these towers cannot tell the two models apart. An empty interval means that too few independent groups of towers were scored to give one, and with a dozen or so towers (`count` in `summary.csv`) it is rough. It does not cover the choice of years or the random seed of a trained model. The grid scorer has no such interval yet.
 
 ### Process scores
 

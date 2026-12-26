@@ -359,21 +359,23 @@ def test_bootstrap_without_enough_towers():
     assert b[RN].notna().all() and b[LE].isna().all()  # LE rests on one cluster: no spread to see
     assert 0 < b[GPP].isna().sum() < 400 and (b[GPP].isna() == b["carbon"].isna()).all()  # a draw of D alone (1 in 27) has no GPP: not 0
     assert b["energy"].isna().all() and b["all"].isna().all() and (b["soil"] == 0).all()  # soil water and temperature were never scored
+    dead = pd.concat([rows, skills({x: np.nan for x in "ABCD"}, "both")])  # a site group with constant records only
+    assert (st.headline(dead).loc["all", "both"], st.bootstrap([dead], splits)[0]["all", "both"].isna().all()) == (0, True)
     assert st.headline(rows).loc[["energy", "soil"], "new_time"].tolist() == pytest.approx([(0.2 + 0.55) / 4, 0])
 
 
 def test_compare(tmp_path):
     x = np.arange(12) / 12
     (tmp_path / "splits.json").write_text(json.dumps({"clusters": [], "test_space": []}))
-    run = {"towers": "t", "climatology": "c", "climatology_git_sha": "g", "splits_sha256": st.digest(tmp_path / "splits.json")}
-    for name, y, change in (("a", x, {}), ("b", 0.3 + x ** 2, {}), ("c", x, {"splits_sha256": "other"}), ("d", x, {"splits_sha256": "other"}), ("e", x, {"towers": "other"})):
+    run = {"towers": "t", "towers_built": "1", "climatology": "c", "climatology_git_sha": "g", "splits_sha256": st.digest(tmp_path / "splits.json")}
+    for name, y, change in (("a", x, {}), ("b", 0.3 + x ** 2, {}), ("c", x, {"splits_sha256": "other"}), ("d", x, {"splits_sha256": "other"}), ("e", x, {"towers": "other"}), ("f", x, {"towers_built": "2"})):
         (tmp_path / name).mkdir()
         skills({f"T{i}": v for i, v in enumerate(y)}).to_csv(tmp_path / name / "sites.csv", index=False)
         (tmp_path / name / "run.json").write_text(json.dumps({**run, **change}))
     ab, ba = (st.compare(tmp_path / p, tmp_path / q, tmp_path / "out.csv", tmp_path / "splits.json").loc[RN].loc["new_time"] for p, q in ("ab", "ba"))
     assert ab.value == pytest.approx(5.5 / 12 - (0.3 + (25 + 36) / 288)) and ab.low < ab.value < ab.high < 0  # medians of the 6th and 7th tower
     assert ba.tolist() == pytest.approx([-ab.value, -ab.high, -ab.low], abs=2e-3)
-    for other, what in (("c", "splits_sha256"), ("e", "towers")):
+    for other, what in (("c", "splits_sha256"), ("e", "'towers'"), ("f", "towers_built")):
         with pytest.raises(ValueError, match=what):
             st.compare(tmp_path / "a", tmp_path / other, tmp_path / "x.csv", tmp_path / "splits.json")
     with pytest.raises(ValueError, match="splits_sha256"):  # alike, but not with this split
