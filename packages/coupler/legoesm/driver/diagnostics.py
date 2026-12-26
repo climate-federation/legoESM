@@ -678,13 +678,12 @@ class DiagnosticCollector:
                     f"the native {n_lat_native} x {n_lon_native} {grid_type} "
                     "grid", "bilinear interpolation (periodic in longitude)")
         elif grid_type in ("mpas", "voronoi") and grid is not None:
-            # SCVT/Voronoi unstructured cells → regular lat-lon via IDW
-            # k-nearest weights (the AMIP forcing path does the inverse,
-            # lat-lon→cells, with the same KD-tree idea).  ``latCell`` /
-            # ``lonCell`` are in radians.
+            # SCVT/Voronoi unstructured cells → means over the regular lat-lon
+            # boxes.  ``latCell`` / ``lonCell`` are in radians.
             from legoesm.grids.regridding import (
                 compute_voronoi_to_latlon_weights,
             )
+            from legoesm.io.cmor_output import LAT_SAMPLING_BOX_MEAN
             self._voronoi_regrid_weights = compute_voronoi_to_latlon_weights(
                 np.asarray(grid.latCell), np.asarray(grid.lonCell),
                 n_lon=self._cmip_nlon, n_lat=self._cmip_nlat,
@@ -692,11 +691,11 @@ class DiagnosticCollector:
             )
             if self.cf_writer is not None:
                 self.cf_writer.require_centre_sampling_on_append = True
-            _k = int(self._voronoi_regrid_weights.idx.shape[1])
+                self.cf_writer.lat_sampling = LAT_SAMPLING_BOX_MEAN
             self._set_cmip_regridded_grid(
                 f"the MPAS Voronoi (SCVT) mesh of "
                 f"{np.asarray(grid.latCell).size} cells",
-                f"inverse-distance weighting of the {_k} nearest cell centres")
+                "area-weighted means of the overlapping cells")
 
     def _set_cmip_regridded_grid(self, source: str, method: str) -> None:
         """Stamp CMIP6 ``grid_label="gr"`` and a ``grid`` description on the
@@ -2864,8 +2863,7 @@ class DiagnosticCollector:
         if not merged:
             return
         if getattr(self.cf_writer, "require_centre_sampling_on_append", False):
-            from legoesm.io.cmor_output import LAT_SAMPLING_CENTRES
-            merged[_SIDECAR_SAMPLING_KEY] = np.array(LAT_SAMPLING_CENTRES)
+            merged[_SIDECAR_SAMPLING_KEY] = np.array(self.cf_writer.lat_sampling)
         path = Path(path)
         tmp_path = path.parent / (path.name + ".tmp")
         try:
@@ -2896,15 +2894,14 @@ class DiagnosticCollector:
         with np.load(str(path), allow_pickle=False) as npz:
             stamp = (str(npz[_SIDECAR_SAMPLING_KEY])
                      if _SIDECAR_SAMPLING_KEY in npz.files else None)
-            from legoesm.io.cmor_output import (
-                LAT_SAMPLING_CENTRES, LatSamplingMismatchError)
-            if (stamp != LAT_SAMPLING_CENTRES and getattr(
-                    self.cf_writer, "require_centre_sampling_on_append", False)):
+            from legoesm.io.cmor_output import LatSamplingMismatchError
+            if (getattr(self.cf_writer, "require_centre_sampling_on_append", False)
+                    and stamp != self.cf_writer.lat_sampling):
                 raise LatSamplingMismatchError(
-                    f"{path}: CMOR accumulators written before lat-lon output "
-                    "was sampled at its labelled cell centres (rows were "
-                    "pole-to-pole). Resuming would mix both grids in the open "
-                    "month. Resume with the code that wrote it, or delete the "
+                    f"{path}: CMOR accumulators with lat-lon sampling "
+                    f"{stamp or 'pole-to-pole'!r}, this code writes "
+                    f"{self.cf_writer.lat_sampling!r}. Resuming would mix both in the "
+                    "open month. Resume with the code that wrote it, or delete the "
                     "sidecar to drop the partial month.")
             for full_key in npz.files:
                 for prefix in namespaced:
