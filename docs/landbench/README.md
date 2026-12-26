@@ -137,7 +137,7 @@ Groups at the towers: energy, carbon, soil. Groups on the grid, with their units
 ### Late test
 
 For the years after the main test: a second grid store with `swe`, `soil_moisture` or both from 2021-01-01 to 2023-12-31, scored with `--late` at the snow and soil stations.
-The climatology is the same, fitted on 2000-2014. A station needs 365 measured days in at least two of the three years.
+The climatology is the same, fitted on 2000-2014. A station needs 365 measured days in total, spread over at least two of the three years.
 It writes `late_test.csv` instead of `headline.csv`: the skill in 2021-2023 per target, in the columns `new_time` and `both`. A variable left out has no row, and nothing of it counts in the headline.
 
 ## Reading the scores

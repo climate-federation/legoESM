@@ -476,6 +476,8 @@ def test_late_test(world, tmp_path, monkeypatch):
     q = sg.score_target(("swe_stations", m, clim, True))
     assert q["n"][:3].tolist() == [364, 365, 365] and np.isfinite(q["skill"][:3]).tolist() == [False, False, True]
     monkeypatch.undo()
+    with pytest.raises(FileExistsError):  # so a late run never writes into the folder of a headline
+        sg.score(m, clim, tmp_path / "out", late=True)
     with pytest.raises(ValueError, match="needs every UTC day of 2015-2016"):
         sg.score(m, clim, tmp_path / "x")
     with pytest.raises(ValueError, match="needs every UTC day of 2013-2014"):
@@ -484,17 +486,17 @@ def test_late_test(world, tmp_path, monkeypatch):
         sg.score(submit(tmp_path / "other.zarr", {"lst_1030": x["lst_1030"]}, time=days), clim, tmp_path / "x", late=True)
 
 
-def test_climatology_ignores_the_late_years(world, tmp_path, monkeypatch):
-    """Here 2014 is the test year and 2015-2016 are the late ones: spoiled values there change nothing in the fit."""
+def test_climatology_ignores_the_test_years(world, tmp_path, monkeypatch):
+    """Here 2014 is the test year and 2015-2016 are the late ones: spoiled values in either change nothing in the fit."""
     monkeypatch.setattr(sg, "test_years", lambda late=False: [2015, 2016] if late else [2014])
     read, coef = sg.Obs.read, {}
-    for spoiled_from in (2017, 2015, 2013):
+    for spoiled_from in (2017, 2015, 2014, 2013):
         monkeypatch.setattr(sg.Obs, "read", lambda self, k, full: read(self, k, full) + 100 * (self.day[k].year >= spoiled_from))
         (out := tmp_path / str(spoiled_from)).mkdir()
         sg.fit("swe_stations", out)
         with np.load(out / "swe_stations.npz") as f:
             coef[spoiled_from] = f["coef"]
-    assert np.array_equal(coef[2017], coef[2015]) and not np.allclose(coef[2017], coef[2013])
+    assert np.array_equal(coef[2017], coef[2015]) and np.array_equal(coef[2017], coef[2014]) and not np.allclose(coef[2017], coef[2013])
 
 
 def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
