@@ -89,7 +89,11 @@ from legoesm.grids.gaussian import (
     vordiv_from_uv_3d,
 )
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinate
-from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
+from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+    SpectralHydrostaticState,
+    lnps_with_mass as speedy_lnps_with_mass,
+    quadrature_mass as _quadrature_mass,
+)
 from legoesm.atmosphere.dynamics.gcm.gaussian_fv_transport import gaussian_fv_metrics
 from legoesm.timestepping.time_filters import raw_filter_sequential
 
@@ -441,38 +445,6 @@ def speedy_density_temperature_increment(T, tracers, condensate=None):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         moist_density_temperature)
     return moist_density_temperature(T, tracers, condensate) - T
-
-
-def speedy_lnps_with_mass(lnps_hat, mass, grid):
-    """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
-    and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
-    ``c_0 = ln(mass / sum(grid_area exp(L'))) / Y_00``, ``L'`` the synthesis
-    of the n > 0 modes and ``Y_00`` the transform's OWN synthesis of a unit
-    l = 0 coefficient (1/sqrt(4 pi) analytically; dividing by the value the
-    synthesis multiplies with).  The incoming n = 0 coefficient is not read;
-    the n > 0 modes are returned unchanged.
-
-    One refinement step follows, against the mass of the ACTUAL synthesis
-    of the result: the first estimate's rounding (the ``ln`` of an O(1e5)
-    ratio, and ``synthesis(L' + c_0 e_0) != L' + c_0 Y_00`` bitwise) is
-    nearly the same every step on a slowly varying state, so without it the
-    mass drifted SYSTEMATICALLY (-6e-16 per step, 2.7e-13 in 12 d of
-    Held-Suarez).  The correction is ``ln`` of a ratio near 1 (precise),
-    leaving the final rounding of the coefficient (~1e-15 of the mass, not
-    sign-biased: 2e-14 in 12 d; fp32: up to 5e-7).  The global sums are fp64
-    in an fp32 run too: in fp32 they lost 9e-6 of the mass in 20 steps."""
-    shape = lnps_hat.at[0].set(0.0)
-    y00 = sh_synthesis(grid, jnp.zeros_like(lnps_hat).at[0].set(1.0))[0, 0]
-    c = jnp.log(mass / _quadrature_mass(shape, grid)) / y00
-    first = shape.at[0].set(c.astype(lnps_hat.dtype))
-    r = jnp.log(mass / _quadrature_mass(first, grid)) / y00
-    return first.at[0].add(r.astype(lnps_hat.dtype))
-
-
-def _quadrature_mass(lnps_hat, grid):
-    """``sum(grid_area exp(ln p_s))`` [Pa m^2], in fp64 at any run precision."""
-    return jnp.sum(grid.grid_area * jnp.exp(
-        sh_synthesis(grid, lnps_hat.astype(jnp.complex128))))
 
 
 def _with_mass(mass, grid, *states):

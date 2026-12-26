@@ -1818,6 +1818,55 @@ def spectral_dry_mass(grid, sigma_coord, state, *, water_names=None) -> jnp.ndar
     return jnp.sum(dry * grid.grid_area.astype(acc))
 
 
+def lnps_with_mass(lnps_hat, mass, grid):
+    """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
+    and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
+    ``c_0 = ln(mass / sum(grid_area exp(L'))) / Y_00``, ``L'`` the synthesis
+    of the n > 0 modes and ``Y_00`` the transform's OWN synthesis of a unit
+    l = 0 coefficient (1/sqrt(4 pi) analytically; dividing by the value the
+    synthesis multiplies with).  The incoming n = 0 coefficient is not read;
+    the n > 0 modes are returned unchanged.
+
+    One refinement step follows, against the mass of the ACTUAL synthesis
+    of the result: the first estimate's rounding (the ``ln`` of an O(1e5)
+    ratio, and ``synthesis(L' + c_0 e_0) != L' + c_0 Y_00`` bitwise) is
+    nearly the same every step on a slowly varying state, so without it the
+    mass drifted SYSTEMATICALLY (-6e-16 per step, 2.7e-13 in 12 d of
+    Held-Suarez).  The correction is ``ln`` of a ratio near 1 (precise),
+    leaving the final rounding of the coefficient (~1e-15 of the mass, not
+    sign-biased: 2e-14 in 12 d; fp32: up to 5e-7).  The global sums are fp64
+    in an fp32 run too: in fp32 they lost 9e-6 of the mass in 20 steps."""
+    shape = lnps_hat.at[0].set(0.0)
+    y00 = sh_synthesis(grid, jnp.zeros_like(lnps_hat).at[0].set(1.0))[0, 0]
+    c = jnp.log(mass / quadrature_mass(shape, grid)) / y00
+    first = shape.at[0].set(c.astype(lnps_hat.dtype))
+    r = jnp.log(mass / quadrature_mass(first, grid)) / y00
+    return first.at[0].add(r.astype(lnps_hat.dtype))
+
+
+def quadrature_mass(lnps_hat, grid):
+    """``sum(grid_area exp(ln p_s))`` [Pa m^2], in fp64 at any run precision."""
+    return jnp.sum(grid.grid_area * jnp.exp(
+        sh_synthesis(grid, lnps_hat.astype(jnp.complex128))))
+
+
+def mass_rate(state, tend, grid):
+    """Rate of :func:`quadrature_mass` [Pa m^2 / s] under the tendency
+    ``tend`` at ``state``: zero for the dynamics, the water that enters and
+    leaves the air for the physics."""
+    lnps, dlnps = state.lnps_hat.data, tend.lnps_hat.data
+    wide = jnp.complex128
+    return jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, lnps.astype(wide)))
+                   * sh_synthesis(grid, dlnps.astype(wide)))
+
+
+def with_mass(state, mass, grid):
+    """``state`` with the global mean of ln p_s diagnosed from ``mass``
+    (:func:`lnps_with_mass`); every other mode is unchanged."""
+    return state._replace(lnps_hat=state.lnps_hat.replace(
+        data=lnps_with_mass(state.lnps_hat.data, mass, grid)))
+
+
 def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass, *,
                             water_names=None):
     """Restore the global DRY mass to ``target_dry_mass`` (review 2026-10-10
@@ -2331,27 +2380,37 @@ class SpectralPrimitiveEquationModel:
             n_substeps = int(self.config.si_substeps)
             dt_si = dt / float(n_substeps)
 
+            def si_substep(_, pair):
+                return ssp_rk3_step_si(
+                    pair[0], tendency_fn, dt_si, si_data, self.grid,
+                    mass=pair[1], mass_rate=partial(mass_rate, grid=self.grid))
+
+            pair = (state, quadrature_mass(state.lnps_hat.data, self.grid))
             if n_substeps == 1:
-                result = ssp_rk3_step_si(
-                    state, tendency_fn, dt_si, si_data, self.grid,
-                )
+                pair = si_substep(0, pair)
             else:
-                def si_substep(_, s):
-                    return ssp_rk3_step_si(
-                        s, tendency_fn, dt_si, si_data, self.grid,
-                    )
-                result = jax.lax.fori_loop(0, n_substeps, si_substep, state)
-        elif sfc:
+                pair = jax.lax.fori_loop(0, n_substeps, si_substep, pair)
+            result = with_mass(*pair, self.grid)
+        else:
+            # The air mass is integrated beside the state with the state's own
+            # stage weights, and the global mean of ln p_s follows from it: a
+            # Runge-Kutta combination of ln p_s levels does not keep
+            # sum(exp(ln p_s)) (2e-11 in 20 steps).
+            def pair_fn(pair):
+                s = pair[0]
+                tend, extra = (tendency_fn((s, None)) if sfc
+                               else (tendency_fn(s), None))
+                return tend, (mass_rate(s, tend, self.grid), extra)
+
             _acc0 = jax.tree.map(
                 lambda x: jnp.zeros(x.shape, x.dtype),
-                jax.eval_shape(lambda s: tendency_fn((s, None))[1], state))
-            result, _acc = dispatch_integrator(
-                (state, _acc0), tendency_fn, dt, self.config.time_integrator)
-            sfc_rate = jax.tree.map(lambda a: a / dt, _acc)
-        else:
-            result = dispatch_integrator(
-                state, tendency_fn, dt, self.config.time_integrator,
-            )
+                jax.eval_shape(lambda s: pair_fn((s, None))[1][1], state))
+            mass0 = quadrature_mass(state.lnps_hat.data, self.grid)
+            result, (mass, _acc) = dispatch_integrator(
+                (state, (mass0, _acc0)), pair_fn, dt, self.config.time_integrator)
+            result = with_mass(result, mass, self.grid)
+            if sfc:
+                sfc_rate = jax.tree.map(lambda a: a / dt, _acc)
         return result._replace(phis_hat=phis_in), sfc_rate
 
     def _post_step(self, result, target_mass=None):
@@ -2363,7 +2422,8 @@ class SpectralPrimitiveEquationModel:
 
     def _post_step_dynamics(self, result):
         """Sponge, spectral filter, 2/3 state truncation, implicit
-        hyperdiffusion: the dissipative operators on the spectral state."""
+        hyperdiffusion: the dissipative operators on the spectral state.  The
+        truncation of ln p_s keeps the air mass."""
         # Apply implicit sponge filter (unconditionally stable)
         if self._sponge_factor is not None:
             result = apply_sponge_filter(result, self._sponge_factor, self._sponge_factor_T)
@@ -2415,20 +2475,23 @@ class SpectralPrimitiveEquationModel:
 
         Multiplies vor/div/T (3D) and lnps (2D) by the 0/1 dealiasing
         mask — the SAME fields whose tendencies are masked in
-        ``spectral_pe_tendencies``.  ``phis_hat`` is static forcing and
-        is never truncated; grid-space tracers are handled by the tracer
+        ``spectral_pe_tendencies``.  The air mass is kept (the mean of
+        ln p_s follows it).  ``phis_hat`` is static forcing and is never
+        truncated; grid-space tracers are handled by the tracer
         filter.  No-op when ``dealiasing_fraction == 0``.
         """
         if self._dealias_state is None:
             return state
         m2 = self._dealias_state
         m3 = m2[:, None]
-        return state._replace(
+        out = state._replace(
             vor_hat=state.vor_hat.replace(data=state.vor_hat.data * m3),
             div_hat=state.div_hat.replace(data=state.div_hat.data * m3),
             T_hat=state.T_hat.replace(data=state.T_hat.data * m3),
             lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data * m2),
         )
+        return with_mass(
+            out, quadrature_mass(state.lnps_hat.data, self.grid), self.grid)
 
     def _apply_mass_fixer(self, state, target_mass=None):
         """Rescale ``lnps_hat[0]`` so the global integral matches ``_target_mass``.
@@ -2816,9 +2879,14 @@ class SpectralPrimitiveEquationModel:
             gamma = self.config.robert_asselin_coeff
             alpha = self.config.robert_asselin_alpha
             if gamma > 0:
-                state_n_filtered, state_np1_filtered = robert_asselin_filter(
-                    self._state_prev, state, state_np1, gamma, alpha=alpha,
-                )
+                # the filter mixes the levels' air masses, not their ln p_s means
+                levels = (self._state_prev, state, state_np1)
+                state_n_filtered, state_np1_filtered = (
+                    with_mass(st, m, self.grid) for st, m in zip(
+                        robert_asselin_filter(*levels, gamma, alpha=alpha),
+                        robert_asselin_filter(
+                            *(quadrature_mass(x.lnps_hat.data, self.grid)
+                              for x in levels), gamma, alpha=alpha)))
                 # The RA mix re-injects O(γ) upper-third power from the
                 # time-n / time-(n-1) states into BOTH outputs — truncate
                 # them so the band-limit is exact on the returned state
@@ -2934,6 +3002,33 @@ class SpectralPrimitiveEquationModel:
         # ``sfc``: the lagged physics' surface precip (#2277), or None.
         return tendency_fn, sfc
 
+    def _with_mass_step(self, step_fn, tendency_fn, start, dt_eff):
+        """``step_fn(tendency_fn)``, which evaluates the tendency once and
+        advances ``start`` over ``dt_eff``, with the air mass advanced by the
+        same tendency (:func:`mass_rate`) instead of through ln p_s."""
+        rate = []
+
+        def recorded(s):
+            tend = tendency_fn(s)
+            rate.append(mass_rate(s, tend, self.grid))
+            return tend
+        out = step_fn(recorded)
+        (r,) = rate
+        return with_mass(
+            out, quadrature_mass(start.lnps_hat.data, self.grid) + dt_eff * r,
+            self.grid)
+
+    def _euler_si(self, state, tendency_fn, dt):
+        return self._with_mass_step(
+            lambda f: euler_si_step(state, f, dt, self._si_data, self.grid),
+            tendency_fn, state, dt)
+
+    def _leapfrog_si(self, state_n, state_nm1, tendency_fn, dt):
+        return self._with_mass_step(
+            lambda f: leapfrog_si_step(
+                state_n, state_nm1, f, dt, self._si_data_lf, self.grid),
+            tendency_fn, state_nm1, 2.0 * dt)
+
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _euler_si_jit(self, state, dt, physics_fn=None):
         """JIT-compiled Euler + SI step (leapfrog startup), optionally with physics.
@@ -2949,10 +3044,9 @@ class SpectralPrimitiveEquationModel:
             # physics evaluated here, so its precip is the applied one.
             tendency_fn, sfc = self._make_fixed_physics_tendency_fn(
                 physics_fn, state)
-            return euler_si_step(
-                state, tendency_fn, dt, self._si_data, self.grid), sfc
+            return self._euler_si(state, tendency_fn, dt), sfc
         tendency_fn = self._make_tendency_fn(physics_fn)
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _euler_si_with_forcing_jit(self, state, dt, physics_fn, forcing_data):
@@ -2965,10 +3059,9 @@ class SpectralPrimitiveEquationModel:
         if _emits_sfc_precip(physics_fn):
             tendency_fn, sfc = self._make_fixed_physics_tendency_fn(
                 physics_fn, state, forcing_data)
-            return euler_si_step(
-                state, tendency_fn, dt, self._si_data, self.grid), sfc
+            return self._euler_si(state, tendency_fn, dt), sfc
         tendency_fn = self._make_tendency_fn(physics_fn, forcing_data)
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 3, 4))
     def _leapfrog_si_jit(self, state_n, state_nm1, dt, physics_fn=None):
@@ -2982,9 +3075,7 @@ class SpectralPrimitiveEquationModel:
         """
         tendency_fn, sfc = self._make_leapfrog_tendency_fn(
             physics_fn, state_nm1)
-        out = leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        out = self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
         return (out, sfc) if _emits_sfc_precip(physics_fn) else out
 
     @partial(jax.jit, static_argnums=(0, 3, 4))
@@ -3001,9 +3092,7 @@ class SpectralPrimitiveEquationModel:
         """
         tendency_fn, sfc = self._make_leapfrog_tendency_fn(
             physics_fn, state_nm1, forcing_data)
-        out = leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        out = self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
         return (out, sfc) if _emits_sfc_precip(physics_fn) else out
 
     @partial(jax.jit, static_argnums=(0, 2))
@@ -3020,7 +3109,7 @@ class SpectralPrimitiveEquationModel:
             return spectral_pe_tendencies(
                 s, self.grid, self.sigma_coord, self.config, phys_tend,
             )
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0,))
     def _dyn_tendency_grid_jit(self, state):
@@ -3040,9 +3129,7 @@ class SpectralPrimitiveEquationModel:
             return spectral_pe_tendencies(
                 s, self.grid, self.sigma_coord, self.config, phys_tend,
             )
-        return leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        return self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _step_jit(

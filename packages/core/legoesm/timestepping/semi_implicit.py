@@ -515,6 +515,8 @@ def ssp_rk3_step_si(
     dt: float,
     si_data: SemiImplicitData,
     grid: GaussianGrid,
+    mass=None,
+    mass_rate=None,
 ):
     """SSP-RK3 step with semi-implicit gravity wave correction.
 
@@ -535,41 +537,52 @@ def ssp_rk3_step_si(
         Precomputed matrices.
     grid : GaussianGrid
         Gaussian grid.
+    mass, mass_rate : optional
+        A conserved scalar and its rate ``mass_rate(state, tendency)``,
+        integrated with the state's own stage weights; the return value is then
+        ``(state, mass)``.  (The correction leaves the global means alone: the
+        divergence has none.)
 
     Returns
     -------
     SpectralHydrostaticState
         State after one time step.
     """
+    if mass_rate is None:
+        def mass_rate(y, tend):
+            return 0.0
+    start = (state, jnp.zeros(()) if mass is None else mass)
+
     # Stage s: y <- state + b_s * (SI(y + dt * F(y)) - state), b = 1, 1/4, 2/3
     # (increment form of a * state + b * SI with a = 1 - b: the weights sum to
     # one exactly, so conserved integrals do not drift).  One scan body instead
     # of three inlined copies of tendency_fn (all physics), so the compiled
     # program holds it once.  Stage 1 passes k1 through untouched (0 * inf would be NaN).
-    def _stage(y, b):
+    def _stage(ym, b):
+        y, m = ym
         tend = tendency_fn(y)
-        y_step = si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt)
+        y_step = (si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt),
+                  m + dt * mass_rate(y, tend))
         return jax.tree.map(
             lambda xi, yi: jnp.where(
                 b == 1.0, yi,
                 xi + b.astype(jnp.real(yi).dtype) * (yi - xi)),
-            state, y_step), None
+            start, y_step), None
 
     _dt = _si_dtype(si_data.Gamma)
     weights = jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt)
     # scan needs a type-stable carry; a lane whose SI matrices promote the
     # state (complex64 state, float64 matrices) keeps the unrolled stages.
-    out = jax.eval_shape(lambda y: _stage(y, weights[1])[0],
-                         state)
-    if jax.tree.structure(out) == jax.tree.structure(state) and all(
+    out = jax.eval_shape(lambda y: _stage(y, weights[1])[0], start)
+    if jax.tree.structure(out) == jax.tree.structure(start) and all(
             o.dtype == jnp.result_type(x) for o, x in
-            zip(jax.tree.leaves(out), jax.tree.leaves(state))):
-        k3, _ = jax.lax.scan(_stage, state, weights)
-        return k3
-    y = state
-    for i in range(3):
-        y, _ = _stage(y, weights[i])
-    return y
+            zip(jax.tree.leaves(out), jax.tree.leaves(start))):
+        y, _ = jax.lax.scan(_stage, start, weights)
+    else:
+        y = start
+        for i in range(3):
+            y, _ = _stage(y, weights[i])
+    return y[0] if mass is None else y
 
 
 def euler_si_step(
