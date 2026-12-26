@@ -16585,8 +16585,8 @@ class ModelDriver:
                 # delivered ~a tenth of the solved flux -- Amazon latent heat
                 # 78 W/m2 offline vs 7 coupled, land 10 K cold in 30 days).
                 # A column whose surface solve was rejected is HELD: its
-                # state is reverted and it conserves neither energy nor water
-                # over that step. The land step is inside a compiled region
+                # state is reverted and it hands back the energy and water it
+                # received. The land step is inside a compiled region
                 # where a print is not available on a GPU-only runtime, so the
                 # count comes out here and the loop below reports it. Without
                 # that, a run whose land is quietly frozen somewhere looks
@@ -18774,15 +18774,14 @@ class ModelDriver:
                         # Land runoff [kg/m2/s per land area] over this call's
                         # samples, booked as one impulse in the coupling
                         # window the land debited it in (K3-V4).
-                        # A reverted column keeps its old state, runoff
-                        # included, and discharges nothing (K3-V11).
+                        # A reverted column stores nothing: its runoff is
+                        # its precipitation.
                         _ro = jnp.asarray(
                             self._land_ml_state.runoff_surface
                             + self._land_ml_state.runoff_subsurface
                         ).reshape(-1)
-                        _rv = jnp.asarray(_land_held_step).reshape(-1) > 0.5
                         _hb_runoff_now = jnp.where(
-                            (_f_land_cells > 0.0) & ~_rv,
+                            _f_land_cells > 0.0,
                             _f_land_cells * _ro * _land_call_n, 0.0)
                     if _PHASE_TIMERS:
                         jax.block_until_ready(_land_T_skin)
@@ -18954,8 +18953,9 @@ class ModelDriver:
                             "physically meaningful share; the rest are "
                             "ocean columns whose land output is "
                             "discarded), on %d of those steps (a held "
-                            "column's energy and water budgets do not "
-                            "close); %d column-steps on %d steps since "
+                            "column stores nothing: net radiation goes back "
+                            "as sensible heat, precipitation as runoff); "
+                            "%d column-steps on %d steps since "
                             "the run began — at step %d",
                             _window_cols, _HARD_SAT_LOG_CADENCE_STEPS,
                             _window_land, _window_steps,
