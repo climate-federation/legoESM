@@ -213,18 +213,27 @@ def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     left = (_net_radiation(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
             - melt * snow)
     assert abs(left) < 1e-10, left
+    g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
+        jnp.full(_NCOL, 0.25))
+    np.testing.assert_allclose(g, [0.0, -300.0, 0.0])     # W/m2 per unit of albedo
     assert float(resp.freshwater_flux[0]) == 0.0        # a healthy column's own runoff
 
 
-@pytest.mark.parametrize("name", ["sw_down", "precip_total", "precip_snow", "T_lowest"])
+@pytest.mark.parametrize("name", ["sw_down", "lw_down", "precip_total", "precip_snow",
+                                  "T_lowest", "q_lowest"])
 def test_a_non_finite_forcing_does_not_leave_a_held_column(name):
+    """Neither the state, nor the response, nor the gradient with respect to the
+    albedo of the step."""
     f = _forcing()
     f = f._replace(**{name: getattr(f, name).at[1].set(jnp.nan)})
     new = _new_state()
     new = new._replace(T_soil=new.T_soil.at[1, 0].set(jnp.nan))
     _, (held, resp, _mask, _n) = _run(new, _response(), forcing=f)
-    for x in (*held, resp.shflx, resp.lhflx, resp.freshwater_flux, resp.lw_up):
+    for x in (*held, *resp):
         assert x is None or bool(jnp.all(jnp.isfinite(x))), name
+    g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
+        jnp.full(_NCOL, 0.25))
+    assert bool(jnp.all(jnp.isfinite(g))), (name, g)
 
 
 def test_a_non_converged_column_is_held_even_though_it_is_finite():
