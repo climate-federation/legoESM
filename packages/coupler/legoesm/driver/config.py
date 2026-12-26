@@ -509,8 +509,9 @@ class DycoreConfig(NamedTuple):
     # shared PE core only: vertical_form != "legacy").  Threaded by
     # ``component_factory`` into MPASPrimitiveEquationConfig fields of the
     # same name without the ``mpas_`` prefix:
-    # horizontal tracer transport "advective" (centred) or "flux_fct" (flux
-    # form + Zalesak FCT); the FCT switches' RULE 5 widths (relative, and the
+    # horizontal tracer transport "advective" (centred), "flux_fct" (flux
+    # form + Zalesak FCT) or "flux_fct3" (the same with MPAS-A's third-order edge
+    # value, as CAM's MPAS core); the FCT switches' RULE 5 widths (relative, and the
     # upwind speed scale in m/s; 0 = hard);
     # K_h temperature diffusion on pressure surfaces (CAM3 eq. 3.84 leading
     # term); per-edge damping scaled by meshDensity with exponents for the
@@ -586,6 +587,9 @@ class DycoreConfig(NamedTuple):
     # parabolas for winds (te_map.F90, kord 4), hybrid only.  They remove
     # kinetic energy, which energy_fixer (required) returns as heat.
     mpas_wind_vertical_scheme: Literal["form", "ppm"] = "form"
+    # Weight of the upwind third-order part under mpas_tracer_horizontal_scheme =
+    # "flux_fct3", in [0, 1]: 1.0 = CAM's mpas_coef_3rd_order, 0.25 = MPAS-A's own.
+    mpas_tracer_coef_3rd_order: float = 1.0
 
 
 class EvaluationConfig(NamedTuple):
@@ -5846,9 +5850,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_vert_ppm_limiter_sharpness must be a number > 0 "
                 f"(inf = CAM-FV's hard limiter); got {_ppms!r}.")
-        if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct"):
-            errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective' "
-                          f"or 'flux_fct'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct", "flux_fct3"):
+            errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective', "
+                          f"'flux_fct' or 'flux_fct3'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        _c3 = d.mpas_tracer_coef_3rd_order
+        if isinstance(_c3, bool) or not isinstance(_c3, (int, float)) or not 0.0 <= _c3 <= 1.0:
+            errors.append(f"dycore.mpas_tracer_coef_3rd_order must be in [0, 1]; got {_c3!r}.")
+        elif (_c3 != DycoreConfig._field_defaults["mpas_tracer_coef_3rd_order"]
+              and d.mpas_tracer_horizontal_scheme != "flux_fct3"):
+            errors.append("dycore.mpas_tracer_coef_3rd_order is read by "
+                          "mpas_tracer_horizontal_scheme='flux_fct3' only; with "
+                          f"{d.mpas_tracer_horizontal_scheme!r} it would be silently inert.")
         if d.mpas_wind_vertical_scheme not in ("form", "ppm"):
             errors.append("dycore.mpas_wind_vertical_scheme must be 'form' or 'ppm'; "
                           f"got {d.mpas_wind_vertical_scheme!r}.")
@@ -5870,8 +5882,8 @@ class ExperimentConfig(NamedTuple):
                     or not (math.isfinite(_ev) and _ev >= 0.0)):
                 errors.append(f"dycore.{_ek} must be a finite number >= 0; got {_ev!r}.")
         _terrain = [k for k, on in (
-            ("mpas_tracer_horizontal_scheme='flux_fct'",
-             d.mpas_tracer_horizontal_scheme == "flux_fct"),
+            (f"mpas_tracer_horizontal_scheme={d.mpas_tracer_horizontal_scheme!r}",
+             d.mpas_tracer_horizontal_scheme in ("flux_fct", "flux_fct3")),
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
             ("mpas_wind_vertical_scheme='ppm'", d.mpas_wind_vertical_scheme == "ppm"),

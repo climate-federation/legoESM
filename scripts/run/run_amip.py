@@ -623,12 +623,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "vertical form's own (as83: centred), 'ppm' = CAM-FV's "
                              "parabolas for winds (hybrid; needs the energy fixer)")
     parser.add_argument("--mpas-tracer-horizontal-scheme",
-                        choices=("advective", "flux_fct"),
+                        choices=("advective", "flux_fct", "flux_fct3"),
                         default=_DYCORE_DEFAULTS.mpas_tracer_horizontal_scheme,
                         dest="mpas_tracer_horizontal_scheme",
                         help="MPAS horizontal tracer transport (shared PE core): "
-                             "'advective' (centred) or 'flux_fct' (flux form + "
-                             "Zalesak FCT)")
+                             "'advective' (centred), 'flux_fct' (flux form + "
+                             "Zalesak FCT) or 'flux_fct3' (the same with MPAS-A's "
+                             "third-order edge value, as CAM's MPAS core)")
+    parser.add_argument("--mpas-tracer-coef-3rd-order", type=float,
+                        default=_DYCORE_DEFAULTS.mpas_tracer_coef_3rd_order,
+                        dest="mpas_tracer_coef_3rd_order",
+                        help="weight in [0, 1] of the upwind third-order part under "
+                             "--mpas-tracer-horizontal-scheme flux_fct3 (CAM 1.0, "
+                             "MPAS-A 0.25, 0 = fourth order)")
     parser.add_argument("--mpas-fct-smoothing-width", type=float,
                         default=_DYCORE_DEFAULTS.mpas_fct_smoothing_width,
                         dest="mpas_fct_smoothing_width",
@@ -3856,6 +3863,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         mpas_vert_ppm_limiter_sharpness=args.mpas_vert_ppm_limiter_sharpness,
         mpas_wind_vertical_scheme=args.mpas_wind_vertical_scheme,
         mpas_tracer_horizontal_scheme=args.mpas_tracer_horizontal_scheme,
+        mpas_tracer_coef_3rd_order=args.mpas_tracer_coef_3rd_order,
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,

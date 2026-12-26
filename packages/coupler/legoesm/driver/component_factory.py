@@ -1262,6 +1262,7 @@ def create_atmosphere_dycore(
             nu_vert4_tracer=dc.mpas_nu_vert4_tracer,
             vert_ppm_limiter_sharpness=float(dc.mpas_vert_ppm_limiter_sharpness),
             tracer_horizontal_scheme=dc.mpas_tracer_horizontal_scheme,
+            tracer_coef_3rd_order=float(dc.mpas_tracer_coef_3rd_order),
             fct_smoothing_width=float(dc.mpas_fct_smoothing_width),
             fct_upwind_width_ms=float(dc.mpas_fct_upwind_width_ms),
             K_h_pressure_surfaces=bool(dc.mpas_kh_pressure_surfaces),

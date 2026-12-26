@@ -7275,6 +7275,35 @@ def test_tracer_vertical_scheme_ppm_flows_to_config():
         sig.validate_strict()
 
 
+def test_mpas_third_order_tracer_transport_flows_to_config():
+    """--mpas-tracer-horizontal-scheme flux_fct3 and its coefficient reach the MPAS
+    dycore config; the coefficient is bounded and refused where nothing reads it."""
+    from legoesm.parallel.voronoi_mpi import required_halo_depth
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third, coef = ("--mpas-tracer-horizontal-scheme", "flux_fct3"), "--mpas-tracer-coef-3rd-order"
+    on = cfg(*third)
+    assert (on.dycore.mpas_tracer_horizontal_scheme, on.dycore.mpas_tracer_coef_3rd_order) == (
+        "flux_fct3", 1.0)
+    on.validate_strict()
+    quarter = cfg(*third, coef, "0.25")
+    assert quarter.dycore.mpas_tracer_coef_3rd_order == 0.25
+    quarter.validate_strict()
+    assert [required_halo_depth(s) for s in ("advective", "flux_fct", "flux_fct3")] == [2, 3, 3]
+    for match, bad in (
+            (r"in \[0, 1\]", cfg(*third, coef, "1.5")), (r"in \[0, 1\]", cfg(*third, coef, "nan")),
+            ("silently inert", cfg("--mpas-tracer-horizontal-scheme", "flux_fct", coef, "0.25")),
+            ("shared PE core only", cfg("--vertical-form", "legacy", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid")))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
 def test_mpas_wind_vertical_scheme_flows_to_config():
     """--mpas-wind-vertical-scheme ppm reaches the MPAS dycore config; refused on
     sigma, on the legacy form, off MPAS and without the energy fixer."""

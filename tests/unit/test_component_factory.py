@@ -1015,6 +1015,19 @@ def test_wind_vertical_scheme_reaches_the_mpas_dycore(scheme):
     assert model.config.wind_vertical_scheme == scheme
 
 
+@pytest.mark.parametrize("scheme,coef", [("flux_fct", 1.0), ("flux_fct3", 1.0), ("flux_fct3", 0.25)])
+def test_tracer_horizontal_scheme_reaches_the_mpas_dycore(scheme, coef):
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    cfg = _make_config(grid_type="mpas", discretization="mpas", nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        mpas_tracer_horizontal_scheme=scheme, mpas_tracer_coef_3rd_order=coef))
+    model = create_atmosphere_dycore(cfg, create_grid("mpas", 1, lloyd_iterations=2),
+                                     make_cam6_l32_levels())
+    assert model.config.tracer_horizontal_scheme == scheme
+    assert model.config.tracer_coef_3rd_order == coef
+
+
 @pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid")])
 def test_factory_resolves_default_from_actual_coordinate(grid_type, discretization):
     from legoesm.grids.factory import create_grid

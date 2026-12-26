@@ -62,6 +62,7 @@ from legoesm.core.operators_voronoi import (
     gradient_edge,
     gradient_edge_3d,
     kinetic_energy_cell_3d,
+    mpas_advection_coefficients,
     potential_vorticity_vertex_3d,
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
@@ -286,9 +287,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # the legacy vertical form refuses them).  Horizontal tracer transport:
     # "advective" (centred two-cell average: semi-discretely conserves layer
     # tracer mass with the continuity's mean-of-cells dp_edge, but is neither
-    # positive nor damping) or "flux_fct"
+    # positive nor damping), "flux_fct"
     # (flux form on the continuity's layer mass flux, upwind + Zalesak FCT,
-    # ``tracer_transport_mpas.tracer_horizontal_flux_fct``).
+    # ``tracer_transport_mpas.tracer_horizontal_flux_fct``) or "flux_fct3" (the
+    # same with MPAS-A's third-order edge value, see ``tracer_coef_3rd_order``).
     tracer_horizontal_scheme: str = "advective"
     # RULE 5 widths of the FCT switches: relative band of its min/max, sign
     # splits and donor/acceptor blend (dimensionless), and the upwind
@@ -339,6 +341,10 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # nothing); "ppm" (hybrid only) = CAM-FV's parabolas for winds, kord 4, which
     # damp layer-to-layer noise.  Model steps require energy_fixer=True with it.
     wind_vertical_scheme: Literal["form", "ppm"] = "form"
+    # Weight of the upwind third-order part under tracer_horizontal_scheme =
+    # "flux_fct3": 1.0 as CAM sets it for its MPAS core (mpas_coef_3rd_order),
+    # 0.25 = MPAS-A's own default, 0 = fourth order.
+    tracer_coef_3rd_order: float = 1.0
 
 
 # ============================================================================
@@ -694,10 +700,11 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                             mass_flux, sigma_dot, p_s, _dps_del4,
                             _filter_weight, physics_tendency=None, dt=0.0,
-                            dp=None, dp_edge=None):
+                            dp=None, dp_edge=None, adv_coefs=None):
     """Tracer tendency dict (``None`` for a dry state).  ``dp``/``dp_edge``:
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
-    = "flux_fct"``."""
+    = "flux_fct"`` and ``"flux_fct3"``; ``adv_coefs``: the latter's edge stencil
+    (the model's own; built here when absent, seconds on a coarse mesh)."""
     _vert_scheme = config.vert_advection_scheme
     if config.tracer_vertical_scheme not in ("sb", "van_leer", "ppm"):
         raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
@@ -719,16 +726,21 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
     if tracers is not None and len(tracers) > 0:
         _tnames = list(tracers.keys())
         q = jnp.stack([tracers[k].data for k in _tnames], axis=-1)
-        if config.tracer_horizontal_scheme == "flux_fct":
+        if config.tracer_horizontal_scheme in ("flux_fct", "flux_fct3"):
+            if config.tracer_horizontal_scheme == "flux_fct":
+                adv_coefs = None
+            elif adv_coefs is None:
+                adv_coefs = mpas_advection_coefficients(mesh, partial=True)
             dq = tracer_horizontal_flux_fct(q, u_3d, dp, dp_edge, mesh, dt,
                                             config.fct_smoothing_width,
-                                            config.fct_upwind_width_ms)
+                                            config.fct_upwind_width_ms, adv_coefs,
+                                            config.tracer_coef_3rd_order)
         elif config.tracer_horizontal_scheme == "advective":
             dq = tracer_horizontal_advection(q, u_3d, mesh)
         else:
             raise ValueError(f"unknown tracer_horizontal_scheme "
                              f"{config.tracer_horizontal_scheme!r}; expected "
-                             "'advective' or 'flux_fct'")
+                             "'advective', 'flux_fct' or 'flux_fct3'")
         if _hybrid and "ppm" in (_vert_scheme, config.tracer_vertical_scheme):
             # CAM-FV kord 7, positive definite (te_map's constituents).
             dq = dq + jax.vmap(
@@ -1350,13 +1362,14 @@ def _vertical_advection_edge(
 # ============================================================================
 
 def mpas_model_tendencies(state, mesh, sigma_coord, config, physics_tendency=None,
-                          dt=0.0, *, return_thermo_terms=False, fence_pv_flux=False):
+                          dt=0.0, *, return_thermo_terms=False, fence_pv_flux=False,
+                          adv_coefs=None):
     """The model's tendency RHS: the shared PE core with ``config.vertical_form``
     (the multi-device sharder calls it with a rank-local mesh and the config)."""
     return mpas_pe_tendencies(
         state, mesh, sigma_coord, config, physics_tendency, dt,
         vertical_form=config.vertical_form, return_thermo_terms=return_thermo_terms,
-        fence_pv_flux=fence_pv_flux)
+        fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
 
 
 class MPASPrimitiveEquationModel(IntegrationMixin):
@@ -1419,6 +1432,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         # under SPMD sharding XLA folds this value as a compile-time
         # constant and avoids the live-time reduction.
         self._total_area = float(jnp.sum(mesh.areaCell))
+        # third-order edge stencil: host-side, once per mesh (a rank's partition too)
+        self._adv_coefs = (
+            mpas_advection_coefficients(mesh, partial=True)
+            if self.config.tracer_horizontal_scheme == "flux_fct3" else None)
         # iter-11: lazy fp64 mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
         # Operator-split physics carry (prognostic TKE / convection state).
@@ -1448,7 +1465,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
     ) -> MPASHydrostaticTendencies:
         return mpas_model_tendencies(
             state, self.mesh, self.sigma_coord, self.config,
-            physics_tendency=physics_tendency, dt=dt,
+            physics_tendency=physics_tendency, dt=dt, adv_coefs=self._adv_coefs,
         )
 
     def step(
@@ -1588,6 +1605,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             tend = mpas_model_tendencies(
                 s, self.mesh, self.sigma_coord, self.config,
                 physics_tendency=None, dt=dt,
+                adv_coefs=self._adv_coefs,
             )
             # Pin every tendency leaf to the state's dtype.  Under an fp32
             # compute policy with x64 enabled, the f64 mesh-geometry

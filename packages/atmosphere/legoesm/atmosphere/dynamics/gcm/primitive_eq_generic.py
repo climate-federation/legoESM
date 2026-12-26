@@ -826,10 +826,11 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
 
 def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0.0, *,
                       vertical_form: str | None = None,
-                      fence_pv_flux: bool = False) -> PEOperators:
+                      fence_pv_flux: bool = False, adv_coefs: Any = None) -> PEOperators:
     """MPAS / TRiSK plug-ins (fields ``(nCells|nEdges, nlev)``).  ``fence_pv_flux``
     puts the value-neutral optimization barrier of the sharded step on the
-    energy-conserving PV flux, as the legacy body does."""
+    energy-conserving PV flux, as the legacy body does.  ``adv_coefs``: the mesh's
+    third-order edge stencil for ``tracer_horizontal_scheme = "flux_fct3"``."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         edge_damping_scales,
         mpas_momentum_dissipation,
@@ -936,9 +937,10 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     if config.K_h_pressure_surfaces and not config.K_h > 0:
         raise ValueError("K_h_pressure_surfaces needs K_h > 0 (it corrects the K_h "
                          "temperature diffusion; inert otherwise)")
-    if (config.tracer_horizontal_scheme == "flux_fct" and isinstance(dt, (int, float))
-            and not dt > 0):
-        raise ValueError(f"tracer_horizontal_scheme='flux_fct' needs dt > 0 (got {dt!r})")
+    if (config.tracer_horizontal_scheme in ("flux_fct", "flux_fct3")
+            and isinstance(dt, (int, float)) and not dt > 0):
+        raise ValueError(f"tracer_horizontal_scheme={config.tracer_horizontal_scheme!r} "
+                         f"needs dt > 0 (got {dt!r})")
 
     def dissipation(ctx, dvel, dT):
         du = mpas_momentum_dissipation(dvel[0], ctx["vel"][0], mesh, config, scales)
@@ -988,7 +990,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         return mpas_tracer_tendencies(
             tracers, ctx["vel"][0], mesh, ctx["sigma_coord"], config, hybrid,
             ctx["vert_vel"] if hybrid else None, None if hybrid else ctx["vert_vel"],
-            ctx["p_s"], ps_del4(ctx), w, dt=dt, dp=ctx["dp"], dp_edge=ctx["dp_face"][0])
+            ctx["p_s"], ps_del4(ctx), w, dt=dt, dp=ctx["dp"], dp_edge=ctx["dp_face"][0],
+            adv_coefs=adv_coefs)
 
     def ps_post(ctx, dps):
         d4 = ps_del4(ctx)
@@ -1006,7 +1009,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,
                        physics_tendency: Any = None, dt: float = 0.0, *,
                        vertical_form: str | None = None,
-                       return_thermo_terms: bool = False, fence_pv_flux: bool = False):
+                       return_thermo_terms: bool = False, fence_pv_flux: bool = False,
+                       adv_coefs: Any = None):
     """MPAS PE tendencies.  ``"legacy"`` runs the lane's pre-core body unchanged
     (physics tendency, thermo-term diagnostics and the PV-flux fence included);
     the other forms refuse a physics tendency and the thermo-term diagnostics."""
@@ -1030,7 +1034,7 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
         raise ValueError(f"vertical_form={vertical_form!r} has no thermo-term "
                          "diagnostics (legacy only)")
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
-                            fence_pv_flux=fence_pv_flux)
+                            fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
         tracers=state.tracers, condensate=config.condensate_species)
