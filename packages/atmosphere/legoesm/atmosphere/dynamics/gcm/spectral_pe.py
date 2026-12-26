@@ -1095,7 +1095,9 @@ def spectral_pe_tendencies(
     _Tphi_hat = _Tphi_lnps_hat[:, : nlev_T * 2].reshape(-1, nlev_T, 2)
     _dT_grid_hat = _Tphi_hat[..., 0]
     _Phi_hat = _Tphi_hat[..., 1]
-    _dlnps_hat_pre = _Tphi_lnps_hat[:, nlev_T * 2]
+    _dlnps_hat_pre = without_mass_source(
+        state.lnps_hat.data, _Tphi_lnps_hat[:, nlev_T * 2]
+        if _dealias is None else _Tphi_lnps_hat[:, nlev_T * 2] * _dealias, grid)
     dT_hat = -flux_T_div + _dT_grid_hat
     # Apply the deferred ``-∇²(Φ)`` contribution to the divergence
     # tendency now that ``Phi_hat`` is available from the batch.
@@ -1303,10 +1305,8 @@ def spectral_pe_tendencies(
         _w_tr = grid.grid_area.astype(_acc)[..., None]
         _dp_tr = sigma_coord.layer_thickness_dp(p_s).astype(_acc)
         _b_tr = (sigma_coord.dB if is_hybrid else sigma_coord.dsigma)
-        _dlnps_dyn = (_dlnps_hat_pre if _dealias is None
-                      else _dlnps_hat_pre * _dealias)
         _dps_dt = (p_s.astype(_acc)
-                   * sh_synthesis(grid, _dlnps_dyn).astype(_acc))
+                   * sh_synthesis(grid, _dlnps_hat_pre).astype(_acc))
         if config.fix_mass and config.anchor_mass_to_initial:
             _ps_acc = p_s.astype(_acc)
             _dps_dt = _dps_dt - _ps_acc * (
@@ -1842,14 +1842,31 @@ def quadrature_mass(lnps_hat, grid):
         sh_synthesis(grid, lnps_hat.astype(jnp.complex128))))
 
 
+def lnps_mass_rate(lnps_hat, dlnps_hat, grid):
+    """Rate of :func:`quadrature_mass` [Pa m^2 / s], in fp64."""
+    wide = jnp.complex128
+    return jnp.sum(grid.grid_area
+                   * jnp.exp(sh_synthesis(grid, lnps_hat.astype(wide)))
+                   * sh_synthesis(grid, dlnps_hat.astype(wide)))
+
+
 def mass_rate(state, tend, grid):
     """Rate of :func:`quadrature_mass` [Pa m^2 / s] under the tendency
     ``tend`` at ``state``: zero for the dynamics, the water that enters and
     leaves the air for the physics."""
-    lnps, dlnps = state.lnps_hat.data, tend.lnps_hat.data
-    wide = jnp.complex128
-    return jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, lnps.astype(wide)))
-                   * sh_synthesis(grid, dlnps.astype(wide)))
+    return lnps_mass_rate(state.lnps_hat.data, tend.lnps_hat.data, grid)
+
+
+def without_mass_source(lnps_hat, dlnps_hat, grid):
+    """``dlnps_hat`` with the n = 0 rate at which ``lnps_hat`` keeps its
+    :func:`quadrature_mass`. Continuity gives d(p_s)/dt with zero global mean,
+    but the truncation to the resolved modes keeps the plain mean of
+    d(ln p_s)/dt, not the p_s-weighted one that is the mass: a rough p_s
+    gained 1e-8 of the air in 2000 s."""
+    c = (lnps_mass_rate(lnps_hat, dlnps_hat, grid)
+         / quadrature_mass(lnps_hat, grid))
+    return dlnps_hat.at[0].add(
+        (-c * math.sqrt(4.0 * math.pi)).astype(dlnps_hat.dtype))
 
 
 def with_mass(state, mass, grid):

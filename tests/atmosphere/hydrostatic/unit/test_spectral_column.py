@@ -76,7 +76,7 @@ def sigma():
 
 def _cfg(grid, **over):
     base = dict(hyperdiff_coeff=hyperdiff_coeff_for_efold(grid, 0.5 * 3600.0),
-                hyperdiff_order=2, time_integrator="ssp_rk54", p_floor=200.0,
+                hyperdiff_order=2, time_integrator="ssp_rk54",
                 dealiasing_fraction=0.667, fix_mass=False,
                 anchor_mass_to_initial=False)
     base.update(over)

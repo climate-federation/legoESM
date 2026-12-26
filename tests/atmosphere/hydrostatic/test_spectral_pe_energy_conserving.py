@@ -353,3 +353,22 @@ def test_grad_flows_through_sb_and_frictional_heating(grid, sigma):
     g = jax.grad(loss)(state.T_hat.data)
     assert bool(jnp.all(jnp.isfinite(g.real))) and float(
         jnp.abs(g).max()) > 0.0
+
+
+@pytest.mark.parametrize("fraction", [0.0, 2.0 / 3.0])
+def test_dynamics_add_no_air_over_rough_surface_pressure(grid, sigma, fraction):
+    """Truncating d(ln p_s)/dt keeps its plain mean, not the p_s-weighted one
+    that is the mass."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import mass_rate
+    state = _balanced_state(grid, sigma)
+    noise = sh_analysis(grid, jax.random.normal(
+        jax.random.PRNGKey(3), (grid.n_lat, grid.n_lon)))
+    rough = state.lnps_hat.data + 0.05 * noise.at[0].set(0.0)
+    state = state._replace(lnps_hat=state.lnps_hat.replace(data=rough))
+    tend = spectral_pe_tendencies(
+        state, grid, sigma, SpectralPEConfig(dealiasing_fraction=fraction))
+    dps = jnp.exp(sh_synthesis(grid, rough)) * sh_synthesis(
+        grid, tend.lnps_hat.data)
+    size = float(jnp.sum(grid.grid_area * jnp.abs(dps)))
+    assert size > 0.0
+    assert abs(float(mass_rate(state, tend, grid))) < 1e-13 * size
