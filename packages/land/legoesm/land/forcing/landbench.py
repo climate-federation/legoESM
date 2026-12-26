@@ -10,6 +10,7 @@ store's own gap filling uses (:func:`legoesm.thermo.saturation_vapor_pressure`).
 A measured VPD a little above that saturation (instrument formulas differ) gives
 zero vapour, never a negative one.
 CO2: the benchmark's global monthly mean, constant within a month.
+Heights: the store has none, so the model takes its configured reference height.
 """
 from __future__ import annotations
 
@@ -38,6 +39,13 @@ def read_co2(path) -> dict[tuple[int, int], float]:
         return {(int(r["year"]), int(r["month"])): float(r["co2_ppm"]) for r in rows}
 
 
+def noleap_day(time: pd.DatetimeIndex) -> np.ndarray:
+    """Day of a 365-day year (1 = 1 January, whole numbers), as the solar and monthly-climatology routines count:
+    29 February repeats day 59, so every later date has the same number in all years."""
+    d = time.dayofyear.values
+    return d - (time.is_leap_year & (d > 59))
+
+
 def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSurface, pd.DatetimeIndex]:
     """Forcing (step, site) of ``n_steps`` steps from the local time ``start``, and the start times of the steps.
 
@@ -50,6 +58,9 @@ def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSu
     if missing := sorted(set(sites) - set(names)):
         raise ValueError(f"{store} has no forcing for {missing}")
     row = np.array([names.index(s) for s in sites])
+    place = {k: g[k][:][row].astype(np.float64) for k in ("lat", "lon", "utc_offset_h")}
+    if not all(np.isfinite(v).all() for v in place.values()):
+        raise ValueError(f"{store}: a site without coordinates or UTC offset among {list(sites)}")
     unit, _, origin = g["time"].attrs["units"].partition(" since ")
     if unit != "minutes":
         raise ValueError(f"{store}: time in {unit}")
@@ -70,12 +81,14 @@ def tower_forcing(store, sites, start, n_steps: int, co2: dict) -> tuple[AtmToSu
     e = np.maximum(np.asarray(saturation_vapor_pressure(jnp.asarray(t_k))) - x["VPD"] * 100.0, 0.0)
     q = constants.epsilon * e / (p - (1.0 - constants.epsilon) * e)
     rain = x["P"] / STEP_S
-    utc = time.values[:, None] + (900 - np.round(g["utc_offset_h"][:][row] * 3600)).astype("timedelta64[s]")[None]  # centre of the step
+    utc = time.values[:, None] + (900 - np.round(place["utc_offset_h"] * 3600)).astype("timedelta64[s]")[None]  # centre of the step
     utc = pd.DatetimeIndex(utc.ravel())
     hour = (utc.hour + utc.minute / 60).values.reshape(n_steps, -1)
-    lat, lon = (np.deg2rad(g[k][:][row])[None] for k in ("lat", "lon"))
-    cosz = np.asarray(cos_solar_zenith(lat, lon, utc.dayofyear.values.reshape(n_steps, -1), hour))  # 0 at night
+    lat, lon = (np.deg2rad(place[k])[None] for k in ("lat", "lon"))
+    cosz = np.asarray(cos_solar_zenith(lat, lon, noleap_day(utc).reshape(n_steps, -1), hour))  # 0 at night
     ppm = np.array([co2[y, m] for y, m in zip(time.year, time.month)])[:, None]
+    if not (np.isfinite(ppm) & (ppm > 0)).all():
+        raise ValueError(f"CO2 missing between {time[0]} and {time[-1]}")
     full = np.ones_like(t_k)
     fields = dict(
         sw_down=x["SW_IN"], lw_down=x["LW_IN"], precip_total=rain,
