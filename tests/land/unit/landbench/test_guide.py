@@ -1,4 +1,5 @@
 """docs/landbench/README.md says what the scorers do: variables, units, targets, groups, years, files."""
+import inspect
 import json
 import pathlib
 import re
@@ -37,6 +38,7 @@ def test_statements_about_the_grid_scorer():
     assert "within 100,000 mm of 0" in TEXT and sg.LIMITS["water_storage"] == (-1e5, 1e5)
     assert {k for k, t in sg.TARGETS.items() if t.demean} == {"soil_moisture", "soil_stations", "water_storage"}  # "compared without their mean"
     assert sg.TARGETS["albedo"].model == ("sw_up", "sw_down")
+    assert {"first", "last", "cells"} <= set(re.findall(r"self\.(\w+)", inspect.getsource(sg.Obs)))  # what the guide sends readers to
 
 
 def test_headline():

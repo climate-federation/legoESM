@@ -34,7 +34,8 @@ Also allowed: maps of land cover, vegetation class and soil. Physical land model
 | Train on | sites in `train`, years 2000-2014 | cells with code 0, years 2000-2014 |
 | Never train on | sites in `test_space`, any year | codes 1 (held out), 2 (buffer) and 3 (beside a held-out tower), any year; 4 is ice, not used |
 
-- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day.
+- Nothing measured in 2015-2020 may be used for training, tuning or choosing a model. Some satellite values stand for many days (albedo 16, leaf area 14, water storage about 30): use one only if all its days lie in 2000-2014, and as past input only if all its days lie before the predicted day. `Obs(target)` in `score_grid.py` gives the exact days as `first` and `last`; those of leaf area can end a few days after its 14-day period.
+- Radiation (1 degree) and water storage (3 degrees) come on larger cells that can mix training and held-out land: train only where `Obs(target).cells["code"]` is 0.
 - Training on towers and grid together: also leave out the towers that `grid_split_v1.json` lists inside held-out blocks and in the buffer.
 - A machine-learning model may read measured targets of EARLIER days at places it may train on, never of the same or a later day, and never at held-out places. The tower scorer always asks: `--uses-past-targets yes` or `no`.
 - Gap-filled or modelled products (FLUXCOM-X, GLEAM, CSIF, filled leaf area) are no training targets. Photosynthesis and respiration of the towers are allowed: they are split from measured carbon exchange, and the tower store keeps only steps with a measured one.
