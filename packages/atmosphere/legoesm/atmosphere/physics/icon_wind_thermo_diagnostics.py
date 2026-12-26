@@ -63,7 +63,9 @@ the default.  A level where cloud and rain water add up to less than 0 adds noth
 
 NOT SMOOTH: whether there is an inversion.  -99.99 is a flag and never mixed into a height, so both heights jump where the last candidate
 disappears.  A maximum by magnitude has no derivative at the one point where the new and the stored value are both 0; the one returned
-follows the new value.  The old relative sunshine is cut to 0..100 exactly: results of this function are inside.  Exact because they do not
+follows the new value.  ``icon_visibility`` with ``qi_grid``: at a level with snow, no grid-scale ice and negative graupel
+the total ice minus the snow is a rounding error, whose sign picks the branch, so the derivative jumps there.
+The old relative sunshine is cut to 0..100 exactly: results of this function are inside.  Exact because they do not
 depend on the model state: tests on heights and on the sun's position, level numbers and type of the convection.  ``MAX(ice species, 0)``
 in the lightning index is ICON's: at 0 the root that follows has slope 0.
 
