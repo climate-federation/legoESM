@@ -11581,17 +11581,18 @@ class ModelDriver:
         _awt = self.diagnostics._area_w
         # MPAS u is EDGE-normal (nEdges, nlev); the column KE term
         # needs cell-centred east/north winds (codex P0).  Perot
-        # reconstruction, the same the turbulence/coupler paths use.
+        # reconstruction, the same the turbulence/coupler paths use.  The
+        # dynamics' energy fixer counts the TRiSK cell kinetic energy instead;
+        # with both the line closed to 0.014 W/m2 rms over ten-day windows.
         _uc, _vc = _cell_winds(self.state, self.grid)
         _eb = _ebd.update(
             self.state.T.data, _qv_e, _uc, _vc,
             self.state.phis.data, p_s_data,
-            self.diagnostics.dsigma, self.diagnostics.sigma_full,
+            self.diagnostics.dsigma,
             _sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns,
             elapsed_seconds=elapsed_day * 86400.0,
             area_weights=_awt,
             dp=self.diagnostics._dp(p_s_data),
-            p_full=self.diagnostics._p_full(p_s_data),
             q_frozen=_qfrz_e,
         )
         return {
@@ -11641,9 +11642,7 @@ class ModelDriver:
         """
         from mpi4py import MPI as _MPI
 
-        from legoesm.diagnostics.energy_budget import (
-            column_moist_static_energy,
-        )
+        from legoesm.diagnostics.process_ledger import column_total_energy
         _wait_for_mpi_device_work()
         comm = _MPI.COMM_WORLD
         root = comm.Get_rank() == 0
@@ -11679,13 +11678,10 @@ class ModelDriver:
             owned = vl.owned_mask_cells
             n_loc = int(owned.shape[0])
             uc, vc = _cell_winds(self.state, self.grid, u_override=u_ex)
-            E = column_moist_static_energy(
-                self.state.T.data, q_v, uc, vc, self.state.phis.data,
-                p_s_data, self.diagnostics.dsigma,
-                self.diagnostics.sigma_full,
-                dp=self.diagnostics._dp(p_s_data),
-                p_full=self.diagnostics._p_full(p_s_data),
-                q_frozen=q_frozen)
+            E = column_total_energy(
+                p_s_data, self.diagnostics.dsigma, self.state.T.data,
+                u=uc, v=vc, phis=self.state.phis.data, q_v=q_v,
+                q_ice=q_frozen, dp=self.diagnostics._dp(p_s_data))
             area = self.diagnostics._area_w
             w = jnp.where(owned, 1.0 if area is None else area, 0.0)
             fields = [E, *rad] + [jnp.zeros_like(E) if f is None else f

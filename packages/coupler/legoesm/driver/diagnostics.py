@@ -37,7 +37,7 @@ def _frozen_condensate(state, condensate=("q_i", "q_s", "q_g")):
     The phase-completeness input for the energy tracker (#1354/#1515): the
     conserved column energy carries −L_f·q_frozen.  Sums whatever frozen
     species the active microphysics carries (Morrison: q_i/q_s/q_g; warm-rain:
-    none → None → vapor-only moist static energy, byte-identical legacy).
+    none → None → vapor-only energy).
     """
     tr = getattr(state, "tracers", None)
     if not tr:
@@ -1380,12 +1380,11 @@ class DiagnosticCollector:
         self.energy_tracker.update(
             state.T.data, q_v, state.u.data, state.v.data,
             state.phis.data, state.p_s.data,
-            self.dsigma, self.sigma_full,
+            self.dsigma,
             sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
             elapsed_seconds=elapsed_s,
             area_weights=_aw,
             dp=self._dp(state.p_s.data),
-            p_full=self._p_full(state.p_s.data),
             q_frozen=_frozen_condensate(state, self.condensate_mass),
         )
 
@@ -1847,12 +1846,11 @@ class DiagnosticCollector:
             self.energy_tracker.update(
                 state.T.data, q_v, state.u.data, _v_data,
                 state.phis.data, state.p_s.data,
-                self.dsigma, self.sigma_full,
+                self.dsigma,
                 sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
                 elapsed_seconds=elapsed_day * 86400.0,
                 area_weights=_aw,
                 dp=self._dp(state.p_s.data),
-                p_full=self._p_full(state.p_s.data),
                 q_frozen=_frozen_condensate(state, self.condensate_mass),
             )
 
