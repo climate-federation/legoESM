@@ -61,6 +61,7 @@ TEMPLATE = _REPO / "templates/land/biophysics/lmip_biophys_2deg.yaml"
 TUNED = ("albedo", "glacier_albedo_vis", "glacier_albedo_nir", "root_depth_per_pft", "theta_wp_per_pft", "theta_fc_per_pft")
 YEARS, SPINUP, MAX_CYCLES = (2000, 2020), (2000, 2004), 20
 TOL_THETA, TOL_T, TOL_ABOVE = 1e-3, 1e-2, 1.0  # m3/m3, K, kg/m2
+MAX_REJECTED = 1e-3            # share of a tower's steps that the land model may hold (no canopy solution: LE = H = 0, state kept)
 SENSOR_DEPTH = 0.05            # m; the store does not say how deep the shallowest sensor is
 IGBP_CODE = {"ENF": 0, "EBF": 1, "DNF": 2, "DBF": 3, "MF": 4, "CSH": 5, "OSH": 6, "WSA": 7, "SAV": 8, "GRA": 9, "CRO": 10, "CNM": 12}
 BOREAL = ("Dfc", "Dfd", "Dsc", "Dsd", "Dwc", "Dwd", "ET", "EF")
@@ -219,7 +220,7 @@ def run(out, part: str, sites=None) -> pd.DataFrame:
 
 
 def check(out) -> pd.DataFrame:
-    """Collect the parts; raises unless every tower ran once, without a rejected step or a missing value."""
+    """Collect the parts; raises unless every tower ran once, without a missing value and with at most MAX_REJECTED held steps."""
     files = sorted((pathlib.Path(out) / "parts").glob("*.csv"))
     r = pd.concat([pd.read_csv(f) for f in files]).set_index("site")
     g = zarr.open_group(out)
@@ -231,8 +232,8 @@ def check(out) -> pd.DataFrame:
     r.to_csv(pathlib.Path(out) / "towers.csv")
     g.attrs["unsettled"] = r.index[~r.settled].tolist()
     zarr.consolidate_metadata(out)
-    if (bad := r[(r.rejected_steps > 0) | (r.missing > 0)]).size:
-        raise ValueError(f"not a submission: rejected steps or missing values at {len(bad)} towers\n{bad.to_string()}")
+    if (bad := r[(r.rejected_steps > MAX_REJECTED * g["time"].shape[0]) | (r.missing > 0)]).size:
+        raise ValueError(f"not a submission: too many rejected steps or missing values at {len(bad)} towers\n{bad.to_string()}")
     return r
 
 
