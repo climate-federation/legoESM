@@ -258,14 +258,16 @@ def moisture_fusion_heat_source(
     ``rho_water * L_f * [ice(T, theta_new) - ice(T, theta_old)] * dz / dt``:
     ice created releases heat, ice removed absorbs it.  ``T_soil`` MUST be the
     start-of-step temperature: with the thermal solve that follows, the layer
-    enthalpy then closes to round-off, except for the first convention below.
+    enthalpy then closes to round-off, except for the sensible heat of moving water.
 
-    Conventions: ice that leaves a layer by drainage, roots or evaporation, or
-    moves between layers, is melted there at the layer's expense.  KNOWN
-    NON-CONSERVING CONVENTION (CLM5 has it too): moving water carries no
-    sensible heat, so a layer gains or loses ``c_w (T - T_freeze)`` per kg with
-    its water; -0.06 W/m2 over land in the mean of a year (120 km AMIP land,
-    ERA5 forcing 1979).
+    Ice that leaves a layer by drainage, roots or evaporation, or moves between
+    layers, is melted there at the layer's expense.
+
+    KNOWN NON-CONSERVING CONVENTION (CLM5 has it too): moving water carries no
+    sensible heat.  The layer keeps its temperature, so its enthalpy changes by
+    ``E(T, theta_new) - E(T, theta_old)`` less the fusion heat above, and nothing
+    is booked for it: -0.06 W/m2 over land in the mean of a year (120 km AMIP
+    land, ERA5 forcing 1979).
     """
     # Same dtype for both moisture states, so unchanged water gives exactly 0.
     theta_old = jnp.asarray(theta_old).astype(jnp.result_type(theta_old, theta_new))
