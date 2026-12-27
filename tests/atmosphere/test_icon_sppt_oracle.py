@@ -29,7 +29,7 @@ HARD_RESULT = "RESULT port-vs-oracle (hard, mutant=None): 21 cases, 204 arrays, 
 # one changed operation of the port -> number of arrays that stop being bitwise
 MUTANT_ARRAYS = {
     "taper_mean": 4, "taper_last_zero": 32, "pattern_ramp": 26, "fast_reciprocal": 45, "slow_factored": 27, "conv_no_density": 57,
-    "detrain_ignored": 14, "perturb_active_ignored": 27, "clip_maximum": 23, "start_level": 72, "apply_active_ignored": 34, "added_sign": 41}
+    "detrain_ignored": 14, "perturb_active_ignored": 21, "clip_maximum": 23, "start_level": 72, "apply_active_ignored": 34, "added_sign": 41}
 
 
 def _compare(*args):

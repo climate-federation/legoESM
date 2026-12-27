@@ -102,7 +102,7 @@ Audit record. Module `packages/atmosphere/legoesm/atmosphere/physics/icon_sppt.p
 | T5 | `icon_sppt_apply` | `clip_maximum` (23, all by the sign of zero) | `2 q` overflows |
 | T6 | `icon_sppt_taper` | `taper_mean` (4) | a C library whose exp and log differ from glibc's in the last bit; not measured |
 | T7, T8, T9 | `icon_sppt_taper` | `taper_last_zero` (32) | height tables that ICON leaves undefined: ValueError |
-| T10 | `icon_sppt_perturb` | `perturb_active_ignored` (27) | - |
+| T10 | `icon_sppt_perturb` | `perturb_active_ignored` (21; 27 before the step masked its inputs) | - |
 | amount added by the clip (not ICON) | `icon_sppt_apply` | `added_sign` (41) | - |
 
 Subnormal numbers: XLA on x86 treats them as zero, so the three `*_subnormal` cases are compared with ICON run in that processor mode (vote B1).
