@@ -1597,6 +1597,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "soil conductivity x 10**(-e * ice fraction). Active "
                              "only with --land-soil-freeze-thaw. Default 6 (CLM5); "
                              "0 = no impedance; range 0..10.")
+    parser.add_argument("--land-ice-sheet-firn-density-kg-m3",
+                        dest="land_ice_sheet_firn_density_kg_m3", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_ice_sheet_firn_density_kg_m3,
+                        help="Ice sheets of the multilayer land take up heat like snow and "
+                             "firn of this density (CLM5; 300..600) instead of deep ice. "
+                             "Default: deep ice. Requires --use-multilayer-land.")
     parser.add_argument("--land-soil-vg-air-entry-m", dest="land_soil_vg_air_entry_m",
                         type=float, default=_EXPERIMENT_DEFAULTS.land_soil_vg_air_entry_m,
                         help="Air-entry head [m] of the modified van Genuchten soil "
@@ -4154,6 +4160,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
+        land_ice_sheet_firn_density_kg_m3=args.land_ice_sheet_firn_density_kg_m3,
         land_canopy_stress_b0=args.land_canopy_stress_b0,
         land_canopy_interception=args.land_canopy_interception,
         land_canopy_snow_masking=args.land_canopy_snow_masking,

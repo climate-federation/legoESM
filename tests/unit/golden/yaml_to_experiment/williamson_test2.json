@@ -344,6 +344,7 @@
   "land_fraction_source": "topography",
   "land_gs_max": 0.3,
   "land_ic_path": "",
+  "land_ice_sheet_firn_density_kg_m3": null,
   "land_infil_suction_boost": 2.0,
   "land_infiltration_excess": true,
   "land_interface_flux": "legacy_dual",

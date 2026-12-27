@@ -2403,6 +2403,14 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
+    # Heat uptake of ice sheets, after freeze/thaw (it reads the frozen mixture).
+    _rho_firn = config.land_ice_sheet_firn_density_kg_m3
+    if _rho_firn is not None:
+        from legoesm.land.clm_surface_map import firn_glacier_thermal
+        cfg = cfg._replace(thermal=firn_glacier_thermal(
+            cfg.thermal, surface_map, cfg.hydraulics, float(_rho_firn)))
+    logger.info("  land ice sheets: %s", "deep ice" if _rho_firn is None
+                else f"snow and firn of {_rho_firn:g} kg/m3")
     _csm = bool(config.land_canopy_snow_masking)
     cfg = cfg._replace(canopy_snow_masking=_csm)
     logger.info("  land canopy snow masking (trees hide snow): %s",

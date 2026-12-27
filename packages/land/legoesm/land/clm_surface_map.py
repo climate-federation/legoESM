@@ -216,6 +216,9 @@ TUNED_SOIL_ALB_SCALE_MULTILAYER = 1.4017
 # column under-represents -> damps the polar seasonal over-amplitude.  Calibrated:
 # fixes the Antarctica seasonal-amplitude bias +2.62 -> -0.02 K.
 TUNED_GLACIER_CBOOST_MULTILAYER = 3.4524
+# --- ice sheets as snow and firn (Jordan 1991, as CLM5): :func:`firn_glacier_thermal` ---
+_GLACIER_PORE_WATER = 0.28      # [m3/m3] frozen water our glacier columns hold (0.25 to 0.30)
+_GLACIER_COLD_K = 240.0         # [K] all pore water but the residual film is ice
 # scalar fallback Ch (PFT mean) for the rare no-grid path where the per-cell map
 # (clm_multilayer_ch) cannot be built; the per-cell value is used when a grid exists.
 TUNED_CH_MULTILAYER = float(np.mean(_TUNED_PFT_CH_MULTILAYER))
@@ -607,6 +610,37 @@ def clm_multilayer_thermal_config(surface_map: dict):
         surface_map["glacier_frac"], _TUNED_PFT_KSCALE_MULTILAYER,
         _TUNED_PFT_CSCALE_MULTILAYER, TUNED_GLACIER_CBOOST_MULTILAYER)
     return SoilThermalConfig(C_soil=c_eff.reshape(-1, 1), k_solid=k_eff.reshape(-1, 1))
+
+
+def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: float):
+    """``thermal`` of :func:`clm_multilayer_thermal_config` with the glacier share of each cell taking up heat
+    like snow and firn of ``density_kg_m3`` instead of deep ice.
+
+    CLM5 has a snow and firn pack on its ice sheets; the deep-ice endpoint (conductivity of ice, heat capacity of
+    ice x ``TUNED_GLACIER_CBOOST_MULTILAYER``, fitted offline to skin temperature) exchanges about three times its
+    heat over the year.  Targets: conductivity of Jordan (1991) and ``density x c_ice``.  The solver knows only the
+    soil mixture, so the solid part of each cell is set to give these EFFECTIVE values in its own pore space with
+    ``_GLACIER_PORE_WATER`` frozen in it; other water contents shift them by the water's own share.  The glacier
+    endpoints are exchanged after the bake: soil part, area weights and the offline default stay as they are.
+    Constant in time, so the soil's energy budget is untouched."""
+    from legoesm.land.soil_thermal import (
+        compute_apparent_heat_capacity, compute_thermal_conductivity, snow_thermal_conductivity)
+    solid = 1.0 - hydraulics.theta_sat
+    water = jnp.minimum(_GLACIER_PORE_WATER, hydraulics.theta_sat)
+    # both mixtures at solid-part values 0 and 1: the capacity is linear in C_soil, the conductivity in
+    # k_solid ** solid
+    c_water = compute_apparent_heat_capacity(
+        jnp.full_like(water, _GLACIER_COLD_K), water, hydraulics, thermal._replace(C_soil=0.0))
+    k_0, k_1 = (compute_thermal_conductivity(water, hydraulics, thermal._replace(k_solid=x)) for x in (0.0, 1.0))
+    c_firn = (density_kg_m3 * constants.c_pi - c_water) / solid
+    ratio = (snow_thermal_conductivity(density_kg_m3) - k_0) / (k_1 - k_0)
+    if not bool((c_firn > 0.0).all() and (ratio > 0.0).all()):
+        raise ValueError(f"firn density {density_kg_m3} kg/m3: the frozen pore water alone stores or conducts more")
+    share = jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0).reshape(-1, 1)
+    c_ice = constants.rho_ice * constants.c_pi * TUNED_GLACIER_CBOOST_MULTILAYER
+    return thermal._replace(
+        C_soil=thermal.C_soil + share * (c_firn - c_ice),
+        k_solid=thermal.k_solid + share * (ratio ** (1.0 / solid) - constants.k_ice_default))
 
 
 def clm_multilayer_ch(surface_map: dict):
