@@ -310,6 +310,54 @@ def _backend_paths(cc, monkeypatch, q_cloud, **rad):
     return seen
 
 
+def test_floor_at_cams_value_is_cams_division():
+    """cloud_diagnostics.F90:391: q / max(1e-4, cld) (the 5 g/kg cap lives in
+    main's conv-water path, cloud_fraction.cam6 conv_water_in_rad)."""
+    lwp, iwp = _Q * _DP / _G, 0.3 * _Q * _DP / _G
+    got = sub.in_cloud_paths(_CF, lwp, iwp, cf_floor=1.0e-4)
+    want = np.asarray(lwp) / np.maximum(1.0e-4, np.asarray(_CF))
+    np.testing.assert_allclose(got[0], want, rtol=1e-13)
+    np.testing.assert_allclose(got[1], 0.3 * want, rtol=1e-13)
+    assert np.asarray(got[0])[0, 4] == 0.0
+
+
+def test_defaults_are_the_pre_switch_paths():
+    lwp, iwp = _Q * _DP / _G, 0.3 * _Q * _DP / _G
+    a = sub.in_cloud_paths(_CF, lwp, iwp)
+    cc = CloudConfig(scheme="sundqvist")
+    b = sub.in_cloud_paths(_CF, lwp, iwp, cf_floor=float(cc.rad_incloud_cf_floor))
+    assert cc.rad_incloud_cf_floor == 1.0e-3
+    want = (lwp / jnp.maximum(_CF, 1.0e-3), iwp / jnp.maximum(_CF, 1.0e-3))
+    for x, y, w in zip(a, b, want):
+        assert np.array_equal(np.asarray(x), np.asarray(w))
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+
+
+def test_backend_applies_the_configured_floor(monkeypatch):
+    """The floor reaches the paths the solver is handed (fails with the
+    forwarding removed); without subcolumns it is refused, not ignored."""
+    q = jnp.asarray(_Q)
+    mk = lambda **kw: CloudConfig(scheme="sundqvist", cloud_vertical_overlap_optics="mcica",
+                                  cloud_subcolumn_mask_width=0.0, **kw)
+    base = _backend_paths(mk(), monkeypatch, q)
+    cam = _backend_paths(mk(rad_incloud_cf_floor=1.0e-4), monkeypatch, q)
+    lwp = np.asarray(base["cloud_path_liq"]) * np.maximum(np.asarray(_CF), 1.0e-3)   # the grid-mean path
+    np.testing.assert_allclose(cam["cloud_path_liq"], lwp / np.maximum(np.asarray(_CF), 1.0e-4), rtol=1e-12)
+    assert not np.allclose(np.asarray(cam["cloud_path_liq"]), np.asarray(base["cloud_path_liq"]))
+    with pytest.raises(ValueError, match="in-cloud"):
+        _backend_paths(CloudConfig(scheme="sundqvist", rad_incloud_cf_floor=1.0e-4), monkeypatch, q)
+
+
+def test_mpas_lane_forwards_the_incloud_floor():
+    from legoesm.driver.model_driver import _standalone_cloud_config
+
+    class _Cfg:
+        cloud_rad_incloud_cf_floor = 1.0e-4
+
+    assert _standalone_cloud_config(_Cfg(), "sundqvist").rad_incloud_cf_floor == 1.0e-4
+    assert build_cloud_config("sundqvist").rad_incloud_cf_floor == 1.0e-3
+
+
 
 
 def _default_reference_outputs():
@@ -434,6 +482,10 @@ def test_liquid_validation_and_cli():
         (dict(rrtmgp_liquid_optics="cam6_gammadist", rrtmgp_cam6_liquid_file="x"), "native MPAS column"),
         (dict(rrtmgp_ice_lw_cap_width=-1.0), "rrtmgp_ice_lw_cap_width"),
         (dict(rrtmgp_ice_lw_cap_width=11.0), "rrtmgp_ice_lw_cap_width"),
+        (dict(cloud_rad_incloud_cf_floor=0.0), "cloud_rad_incloud_cf_floor"),
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4), "native MPAS column"),      # default lane is not MPAS
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4, radiation="gray"), "rrtmg/rrtmgp"),
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4, cloud_scheme="none"), "needs clouds in radiation"),
     ):
         with pytest.raises(ValueError, match=msg):
             ExperimentConfig(**kw).validate_strict()
@@ -446,12 +498,14 @@ def test_liquid_validation_and_cli():
     cfg = build_config_from_args(_postprocess_args(p.parse_args(["--dataset", "analytical"]), p))
     assert (cfg.rrtmgp_liquid_optics, cfg.rrtmgp_cam6_liquid_file,
             cfg.cloud_cam6_rad_prognostic_nc, cfg.rrtmgp_ice_lw_cap_width) == ("rrtmgp", "", False, 0.25)
+    assert cfg.cloud_rad_incloud_cf_floor is None
     cfg = build_config_from_args(_postprocess_args(p.parse_args(
         ["--dataset", "analytical", "--rrtmgp-liquid-optics", "cam6_gammadist",
          "--rrtmgp-cam6-liquid-file", "/x/F.nc", "--rrtmgp-ice-optics", "cam6_mitchell",
          "--rrtmgp-mitchell-ice-file", "/x/ice.nc", "--rrtmgp-ice-lw-cap-width", "0.0",
-         "--cloud-cam6-rad-prognostic-nc"]), p))
+         "--cloud-cam6-rad-prognostic-nc", "--cloud-rad-incloud-cf-floor", "1e-4"]), p))
     r = rrtmgp_config_from_experiment(cfg)
     assert (r.liquid_optics, r.cam6_liquid_file, r.ice_optics, r.mitchell_ice_file, r.ice_lw_cap_width) == (
         "cam6_gammadist", "/x/F.nc", "cam6_mitchell", "/x/ice.nc", 0.0)
     assert cfg.cloud_cam6_rad_prognostic_nc
+    assert cfg.cloud_rad_incloud_cf_floor == 1.0e-4

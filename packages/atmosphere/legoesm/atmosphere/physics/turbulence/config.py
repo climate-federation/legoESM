@@ -141,6 +141,7 @@ __param_spec__ = {
             "large_yeager_cd_cutoff_width": "numerics: RULE 5 smoothing band of the Large-Yeager 33 m/s drag cutoff [m/s]",
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
+            "cam_dew_limiter_rel_width": "numerics: RULE 5 band of the CAM qneg4 dew limit, a fraction of |limit| (0 = CAM's hard max)",
             # gustiness_w_zi is no longer spec-eligible: annotated
             # ``float | None`` (None = scheme-native default), and a
             # scheme-enable / BL-depth convention was never trainable anyway.
@@ -384,6 +385,11 @@ class SurfaceLayerConfig(NamedTuple):
     # ice_most: candidate fixed-roughness MOST/SHEBA with ice saturation
     # and L_s(T). Awaiting observed-exchange validation before adoption.
     sea_ice_tile_law: str = "ocean"
+    # CAM6 qneg4 dew limiter (physics/turbulence/dew_limiter.py): a downward
+    # surface water flux may not take the lowest layer below qmin in one step.
+    # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
 
 
 class SmagorinskyConfig(NamedTuple):

@@ -87,10 +87,12 @@ logger = logging.getLogger(__name__)
 # Global attribute value on CMOR files whose lat-lon rows are sampled at their
 # labelled cell centres (MPAS/cube lanes since the registration fix).
 LAT_SAMPLING_CENTRES = "labelled_cell_centres"
+# MPAS lane: means over the labelled boxes instead of samples near their centres.
+LAT_SAMPLING_BOX_MEAN = "labelled_cell_area_mean"
 
 
 class LatSamplingMismatchError(RuntimeError):
-    """Resuming would mix pole-to-pole and centre-sampled lat-lon rows.
+    """Resuming would mix two samplings of the lat-lon grid in one series.
 
     A RuntimeError, not ValueError: the collector's write loop skips
     ValueError/KeyError per variable, which would silently drop months."""
@@ -1056,6 +1058,7 @@ class CFWriter:
         # labelled centres only since the regrid registration fix: stamps new
         # files and refuses to extend an unstamped (pole-to-pole) series.
         self.require_centre_sampling_on_append = False
+        self.lat_sampling = LAT_SAMPLING_CENTRES
         self.calendar = calendar
         self.ref_date = ref_date
         self.variant_label = variant_label
@@ -1137,7 +1140,7 @@ class CFWriter:
         )
         attrs["realm"] = table_realm(table_id)
         if self.require_centre_sampling_on_append:
-            attrs["legoesm_lat_sampling"] = LAT_SAMPLING_CENTRES
+            attrs["legoesm_lat_sampling"] = self.lat_sampling
         # ``frequency`` comes from the TABLE ENTRY, not from the writer's
         # own ``freq``.  One CFWriter serves several tables (the AMIP
         # driver constructs it with freq="mon" and then writes the ``day``
@@ -1587,12 +1590,11 @@ class CFWriter:
                 _sampling = _chk.attrs.get("legoesm_lat_sampling")
                 _chk.close()
                 if (self.require_centre_sampling_on_append
-                        and _sampling != LAT_SAMPLING_CENTRES):
+                        and _sampling != self.lat_sampling):
                     raise LatSamplingMismatchError(
-                        f"{out_path}: written before lat-lon output was "
-                        "sampled at its labelled cell centres (rows were "
-                        "pole-to-pole); appending would mix both grids in one "
-                        "series. Continue with the code that wrote it, or "
+                        f"{out_path}: lat-lon sampling {_sampling or 'pole-to-pole'!r}, "
+                        f"this code writes {self.lat_sampling!r}; appending would mix "
+                        "both in one series. Continue with the code that wrote it, or "
                         "write to a new output directory.")
             if _existing_t is not None and _existing_t.size:
                 _t = float(time)

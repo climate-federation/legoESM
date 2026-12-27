@@ -28,7 +28,7 @@ def _setup(ncol=3):
     from legoesm.land.soil_grid import SoilGridConfig
     from legoesm.land.surface_scheme import TwoLeafCanopyConfig
     cfg = MultiLayerLandConfig(soil_grid=SoilGridConfig(n_layers=10, total_depth=3.0),
-                               surface_scheme=TwoLeafCanopyConfig())
+                               surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False))
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=True))
     st = init_multilayer_land_state(ncol, cfg, T_init=constants.T_freeze - 2.0,
                                     theta_init=0.25)
@@ -126,20 +126,26 @@ def _budget_lines(out):
     return lin, sub, r
 
 
-def test_soil_budget_control_closes_and_freeze_thaw_does_not(tmp_path, capsys):
-    """Known answer: freeze/thaw off and no snow, the heat capacity is
-    constant, so the budget closes to rounding; with freeze/thaw on near
-    freezing it does not (the curtain linearisation), and the instrument's own
-    checks (discrete flux identity, hand sub-stepping) still hold."""
+def test_soil_budget_closes_and_sees_a_linear_solve(monkeypatch, tmp_path, capsys):
+    """The budget closes to the printed 0.001 W/m2 with freeze/thaw off and on; a
+    solve that keeps the linear temperatures across the curtain does not, while the
+    instrument's own checks (discrete flux identity, hand sub-stepping) hold."""
+    import functools
+
     from legoesm import constants
+    from legoesm.land import multilayer_land
     cfg, st, f = _setup()
     st = st._replace(T_soil=st.T_soil.at[:, :3].set(constants.T_freeze - 0.3))
     p = _capture_file(tmp_path, cfg, st, f)
-    rp.soil_budget(argparse.Namespace(capture=str(p), lat_band=(45.0, 70.0),
-                                      nq=200, control=True, substeps=0))
-    lin, sub, r = _budget_lines(capsys.readouterr().out)
-    assert lin < 1e-6 and sub < 1e-9 and abs(r) < 1e-6, (lin, sub, r)
-    rp.soil_budget(argparse.Namespace(capture=str(p), lat_band=(45.0, 70.0),
-                                      nq=200, control=False, substeps=0))
-    lin, sub, r = _budget_lines(capsys.readouterr().out)
-    assert lin < 1e-6 and sub < 1e-9 and abs(r) > 1e-3, (lin, sub, r)
+
+    def residual(control):
+        rp.soil_budget(argparse.Namespace(capture=str(p), lat_band=(45.0, 70.0),
+                                          nq=4000, control=control, substeps=0))
+        lin, sub, r = _budget_lines(capsys.readouterr().out)
+        assert lin < 1e-6 and sub < 1e-9, (lin, sub)
+        return abs(r)
+
+    assert residual(control=True) < 1e-3 and residual(control=False) < 1e-3
+    monkeypatch.setattr(multilayer_land, "solve_soil_thermal", functools.partial(
+        multilayer_land.solve_soil_thermal, linear=True))
+    assert residual(control=False) > 1e-2

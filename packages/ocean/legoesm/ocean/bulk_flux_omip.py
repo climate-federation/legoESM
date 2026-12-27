@@ -98,6 +98,7 @@ from legoesm.core.source_rounding import (
 )
 from legoesm.ocean.eos import nemo_eos_fzp_eos80
 from legoesm.core.seawater_freezing import nemo_eos_fzp
+from legoesm.ocean.freshwater import surface_water_heat_flux
 from legoesm.ocean.forcing.nemo_fld_read import nemo_fld_time_interp
 from legoesm.ocean.forcing.nemo_surface import (
     NemoFwbCase2Carry,
@@ -2546,12 +2547,11 @@ def blk_oce_2(
     # terms are reduced first, followed by sh + lh + lw + precip.  Flattening
     # the sum changes q_net by a few ulps even though it is algebraically
     # equivalent.
-    q_precip_evap = (
-        -snow_arr * float(precip_factor) * float(constants.L_fus_nemo)
-        - xp.asarray(evap) * float(constants.c_p_seawater) * tsk_c_arr
-        + liquid * float(precip_factor) * float(constants.c_p_seawater) * theta_air_c
-        + snow_arr * float(precip_factor) * float(constants.c_p_ice_nemo)
-        * xp.minimum(theta_air_c, 0.0)
+    q_precip_evap = surface_water_heat_flux(
+        liquid * float(precip_factor), snow_arr * float(precip_factor),
+        xp.asarray(evap), tsk_c_arr, theta_air_c,
+        c_sw=float(constants.c_p_seawater), L_f=float(constants.L_fus_nemo),
+        c_pi=float(constants.c_p_ice_nemo), array_namespace=xp,
     )
     qns = (
         xp.asarray(sensible) + xp.asarray(latent) + qlwn + q_precip_evap

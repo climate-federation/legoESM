@@ -123,6 +123,10 @@ class VoronoiMesh(NamedTuple):
     # rank whose part of a larger mesh this is; set by build_local_mesh, cleared
     # by the device-sharded lane, which needs no exchange layout (#3099)
     mpi_rank: int | None = None
+    # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
+    # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
+    # model driver from ``oro_ridge_path``
+    oro_ridges: jnp.ndarray | None = None            # (nCells, nrdg, 5)
 
     # ------------------------------------------------------------------
     # GridProtocol properties

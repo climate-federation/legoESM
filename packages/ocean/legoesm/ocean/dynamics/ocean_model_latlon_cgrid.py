@@ -19,6 +19,7 @@ Public API: state_new = model.step(state, dt)
 from __future__ import annotations
 
 import os
+import warnings
 from functools import partial
 from typing import NamedTuple
 
@@ -106,6 +107,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     interp_to_v_points,
     interp_to_v_points_multi,
     latlon_cgrid_ocean_baroclinic_tendencies,
+    latlon_cgrid_explicit_tracer_sources,
     nemo_bottom_drag_rate_faces,
     nemo_drg_residual_increment,
     nemo_dynzdf_drag_rhs,
@@ -3176,6 +3178,7 @@ def _coriolis_pair_operator(grid, h_u, h_v, dtype):
         raise ValueError(
             'coriolis_baroclinic_operator="energy_conserving" does not '
             "support a tripolar fold")
+    refuse_split_latitude('coriolis_baroclinic_operator="energy_conserving"')
     f_T = jnp.asarray(grid.f_T, dtype)
     A_T = jnp.asarray(grid.area_T, dtype)
     w_u = h_u * (jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype))[..., None]
@@ -3213,6 +3216,30 @@ def _coriolis_pair_operator(grid, h_u, h_v, dtype):
 # leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
 # round-off of the energy neutral rotation.
 _N_CORIOLIS_TRAPEZOIDAL_ITER = 12
+
+
+def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
+    """Refuse, or warn about, time steps the 12 fixed-point passes cannot solve.
+
+    A pass contracts the error by |f| dt / 2.  Below |f| dt = 2 the truncated solve only
+    damps inertial motion (amplitude lost per step: 1e-8 at 0.52, 2e-4 at 1.05, 2e-2 at
+    1.5); from 2 on it diverges, where "forward_backward" is unstable as well.  Does
+    nothing when ``dt_mom`` is traced or ``f_abs_max`` is None: a caller that traces the
+    time step itself (``jit``, ``vmap`` or ``grad`` over ``dt``) must check it beforehand.
+    """
+    if f_abs_max is None or isinstance(dt_mom, jax.core.Tracer):
+        return
+    fdt = f_abs_max * float(dt_mom)
+    if fdt >= 2.0:
+        raise ValueError(
+            f"max |f| dt = {fdt:.2f} at a momentum step of {float(dt_mom):.0f} s: the trapezoidal "
+            "Coriolis rotation diverges from 2 on (and coriolis_time_scheme='forward_backward' is "
+            "unstable there). Shorten the step or raise dt_mom_ratio.")
+    if fdt > 1.0:
+        warnings.warn(
+            f"max |f| dt = {fdt:.2f} at a momentum step of {float(dt_mom):.0f} s: the trapezoidal "
+            "Coriolis rotation is no longer solved to round-off and damps inertial motion "
+            "(2e-4 of the amplitude per step at 1.05, 2e-2 at 1.5).", stacklevel=3)
 
 
 def _forward_backward_coriolis_3d(
@@ -3329,7 +3356,7 @@ def _forward_backward_coriolis_3d(
             u_at_v = interp_u_to_vface_4pt(up, grid)
             return dt * f_v[:, :, jnp.newaxis] * u_at_v
 
-    time_scheme = getattr(config, "coriolis_time_scheme", "forward_backward")
+    time_scheme = config.coriolis_time_scheme
     if (time_scheme == "trapezoidal_step") != (u_old is not None and v_old is not None):
         raise ValueError(
             'u_old and v_old are required by, and only by, coriolis_time_scheme="trapezoidal_step" '
@@ -4025,6 +4052,10 @@ class LatLonCGridOceanModel:
             vface_zonal_metric_evaluation=(
                 self.config.vface_zonal_metric_evaluation),
             coriolis_placement=self.config.coriolis_placement)
+        # Once, here: |f| may be split over devices, and a step must not read it back.
+        with jax.ensure_compile_time_eval():
+            self._f_abs_max = (None if isinstance(self.grid.f, jax.core.Tracer)
+                               else float(jnp.max(jnp.abs(self.grid.f))))
         # Push the meridionally-FLAT (Oceananigans `Flat`-y) mode to the grid-
         # operators backend PROCESS-GLOBAL (same pattern as the halo backend).
         # CONSTRAINT: this is process-global, so it assumes ONE lat-lon ocean model
@@ -4371,6 +4402,11 @@ class LatLonCGridOceanModel:
             ) from e
         return self.rigid_lid_data
 
+    def _check_coriolis_dt(self, config, dt) -> None:
+        if (config.coriolis_scheme == "matsuno_split"
+                and config.coriolis_time_scheme != "forward_backward"):
+            check_trapezoidal_coriolis_dt(self._f_abs_max, dt / config.dt_mom_ratio)
+
     @staticmethod
     def _check_l3_krhs_route(config) -> None:
         # DECISION 147: L3's stage-3 bolus is certified only on G9's
@@ -4401,7 +4437,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "momentum_face_mask must be '2d' or '3d', got "
                 f"{config.momentum_face_mask!r}")
-        if getattr(config, "coriolis_time_scheme", "forward_backward") not in (
+        if config.coriolis_time_scheme not in (
                 "forward_backward", "trapezoidal", "trapezoidal_step"):
             raise ValueError(
                 "coriolis_time_scheme must be 'forward_backward', 'trapezoidal' or "
@@ -6814,6 +6850,7 @@ class LatLonCGridOceanModel:
                    _return_ldf_diagnostic_trace: bool = False,
                    _ldf_state=None, _tke_n2_bundle_override=None,
                    _return_raw_kaa_qco: bool = False,
+                   _return_fixer_columns: bool = False,
                    z_coord=None, config=None, iwm_fields=None):
         """Core step logic — no JIT wrapper.
 
@@ -6886,6 +6923,22 @@ class LatLonCGridOceanModel:
         """
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
+        _budget_forcing = (_cfg_b.use_conservation_fixer
+                           and (_cfg_b.fix_heat or _cfg_b.fix_salt))
+        if _budget_forcing:
+            if _cfg_b.fix_heat and _cfg_b.freeze_floor:
+                raise ValueError(
+                    "freeze_floor is applied after the heat fixer and has no "
+                    "heat-source budget. Disable fix_heat or freeze_floor.")
+            if _cfg_b.tracer_time_integrator == "rk3_ws":
+                raise ValueError(
+                    "Heat/salt conservation fixers do not support the rk3_ws "
+                    "stage tracer sources (EMP, runoff_tracer_content, shortwave, "
+                    "geothermal and stage-3 damping). Disable fix_heat/fix_salt.")
+            if getattr(sponge, "open_boundary", None) is not None:
+                raise ValueError(
+                    "Heat/salt conservation fixers do not support open-boundary "
+                    "tracer exchange. Disable fix_heat/fix_salt.")
         _fct_input_exposure = (
             self._nemo_ws_test_hooks.expose_stage3_fct_inputs)
         _l3_eiv_transport_exposure = (
@@ -6981,6 +7034,7 @@ class LatLonCGridOceanModel:
         # Validation requires barotropic_solver="rigid_lid" when ratio != 1.0 (fixed
         # column depth ⇒ exact tracer conservation; Veros's streamfunction rigid lid).
         dt_mom = dt / _cfg_b.dt_mom_ratio
+        self._check_coriolis_dt(_cfg_b, dt)
 
         u_mask_3d = state.u_mask.data[..., jnp.newaxis]
         v_mask_3d = state.v_mask.data[..., jnp.newaxis]
@@ -8202,7 +8256,7 @@ class LatLonCGridOceanModel:
         # Static Python branch on the config string ⇒ default is bit-identical.
         if getattr(_cfg_b, "coriolis_scheme", "matsuno_split") != "explicit_ab2":
             _old = ({"u_old": state.u.data, "v_old": state.v.data}
-                    if getattr(_cfg_b, "coriolis_time_scheme", "forward_backward") == "trapezoidal_step"
+                    if _cfg_b.coriolis_time_scheme == "trapezoidal_step"
                     else {})
             u_star, v_star = _forward_backward_coriolis_3d(
                 u_star, v_star, dt_mom, _grid, _zc, _cfg_b,
@@ -11908,6 +11962,20 @@ class LatLonCGridOceanModel:
             state_new = state_new._replace(salt_flux_u_int=_sfu_field,
                                            salt_flux_v_int=_sfv_field)
 
+        _fixer_columns = None
+        if _budget_forcing:
+            _src_T, _src_S = latlon_cgrid_explicit_tracer_sources(
+                state, _grid, _zc, _cfg_b, surface_forcing, sponge,
+                geometry=_geom_density[:2])
+            if _external_tracer_rate is not None:
+                _src_T = _src_T + _external_tracer_rate[0]
+                _src_S = _src_S + _external_tracer_rate[1]
+            if _shortwave_tendency_test_delta is not None:
+                _src_T = _src_T + _shortwave_tendency_test_delta
+            _fixer_columns = dt * jnp.stack([
+                jnp.sum(_src_T * h_k_old, axis=-1),
+                jnp.sum(_src_S * h_k_old, axis=-1)])
+        _fw_before = state_new if _budget_forcing and freshwater is not None else None
         # 8. Freshwater forcing (virtual salt flux only)
         #
         # The freshwater eta tendency (F_fw_eta) is now applied inside
@@ -12022,6 +12090,12 @@ class LatLonCGridOceanModel:
                         state_new.T.data.dtype)),
             )
 
+        if _fw_before is not None:
+            # The closures use post-advection tracers and the new geometry.
+            _fixer_columns = _fixer_columns + jnp.stack([
+                jnp.sum((state_new.T.data - _fw_before.T.data) * h_k_new, axis=-1),
+                jnp.sum((state_new.S.data - _fw_before.S.data) * h_k_new, axis=-1)])
+
         # 8a'. AB2 "advective" scope: apply the weight-1.0 DISSIPATIVE increment.
         # On the FORWARD-EULER ``step()`` path (``_apply_implicit_vmix=True``)
         # the dissipative increment (momentum lateral friction + bottom drag;
@@ -12124,6 +12198,10 @@ class LatLonCGridOceanModel:
             _u_mean_baro, _v_mean_baro = self._fixed_depth_means(state_new, z_coord=z_coord, config=config, grid=grid)
 
         tke_new = None
+        if _budget_forcing and _cfg_b.implicit_vertical_mixing and _apply_implicit_vmix:
+            _fixer_columns = _fixer_columns + self._fixer_implicit_columns(
+                state_new, dt, tend.surface_tracer_forcing, tend.tracer_source,
+                _zc, _cfg_b)
         if _cfg_b.implicit_vertical_mixing and _apply_implicit_vmix:
             if self._tke_prognostic_active():
                 # PROGNOSTIC TKE: seed from the carried state.tke, assemble the
@@ -12318,9 +12396,11 @@ class LatLonCGridOceanModel:
 
         # 9. Conservation fixers
         if _cfg_b.use_conservation_fixer and _apply_implicit_vmix:
+            _gains = self._fixer_global_gains(_fixer_columns, stored, _grid)
             # ``stored``: close in the dtype the last cast keeps
             state_new = ocean_conservation_fixer(
                 state_new, stored, _grid, _zc, _cfg_b,
+                expected_dHeat=_gains[0], expected_dSalt=_gains[1],
             )
 
         # Prescribed-flow lever: FINAL re-pin.  The implicit vertical-mixing
@@ -12677,6 +12757,8 @@ class LatLonCGridOceanModel:
                 # after dyn_spg_ts and before legoESM's global eta projection.
                 _aux = _aux + (
                     _eta_after_spg_literal, Hu_avg, Hv_avg)
+            if _return_fixer_columns:
+                _aux = _aux + (_fixer_columns,)
             return state_new, _aux
         if _tb is not None:
             _tb["T1"] = state_new.T.data
@@ -15865,6 +15947,8 @@ class LatLonCGridOceanModel:
         # Eager, every call: ``self`` is a static jit argument, so a config
         # edited after the first trace would reuse the cached executable.
         self._check_l3_krhs_route(self.config)
+        # Eager too: ``dt`` is traced inside ``_step_jitted``.
+        self._check_coriolis_dt(self.config, dt)
         if self.config.barotropic.barotropic_solver == "rigid_lid":
             # Eager fail-fast (host-side, before the jitted body): the rigid-lid
             # streamfunction solve is single-rank only.  The in-body guard runs
@@ -16637,6 +16721,48 @@ class LatLonCGridOceanModel:
             v=state.v.replace(data=_ovl_cell(state.v.data)),
         )
 
+    @staticmethod
+    def _fixer_global_gains(columns, state, grid):
+        """Reduce column increments once, including the sharded-domain reduction."""
+        if columns is None:
+            return 0.0, 0.0
+        wa = (_cast(grid.area, "ocean_diagnostics", "accumulate")
+              * _cast(state.land_mask.data, "ocean_diagnostics", "accumulate"))
+        return ocean_global_sum(jnp.sum(
+            _cast(columns, "ocean_diagnostics", "accumulate") * wa,
+            axis=tuple(range(1, columns.ndim))))
+
+    @staticmethod
+    def _fixer_implicit_columns(state, dt, surface_rate, column_rate, z_coord, config):
+        """Budget the RHS sources on the solve's receiving geometry."""
+        T, S = state.T.data, state.S.data
+        mask = state.land_mask.data[..., None]
+        if isinstance(z_coord, OceanPartialCellCoordinate):
+            mask = mask * z_coord.is_active.astype(mask.dtype)
+        T_in, S_in = T, S
+        for rate in (surface_rate, column_rate):
+            if rate is not None:
+                T_in = T_in + dt * rate.dT_dt.data.astype(T.dtype) * mask
+                S_in = S_in + dt * rate.dS_dt.data.astype(S.dtype) * mask
+        h = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, z_coord,
+            min_water_column_m=config.min_water_column_m)
+        return jnp.stack([jnp.sum((T_in - T) * h, axis=-1),
+                          jnp.sum((S_in - S) * h, axis=-1)])
+
+    @staticmethod
+    def _fixer_before_columns(state, z_coord, config):
+        """The leapfrog target starts at BEFORE rather than NOW."""
+        h_bb = compute_layer_thickness(
+            state.eta_before.data, state.H_bathy.data, z_coord,
+            min_water_column_m=config.min_water_column_m)
+        h_nn = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, z_coord,
+            min_water_column_m=config.min_water_column_m)
+        return jnp.stack([
+            jnp.sum(state.T_before.data * h_bb - state.T.data * h_nn, axis=-1),
+            jnp.sum(state.S_before.data * h_bb - state.S.data * h_nn, axis=-1)])
+
     def _ab2_step(self, state: LatLonCGridOceanState, dt: float,
                   freshwater=None, surface_forcing=None, sponge=None,
                   *, grid=None, vertex_mask=None,
@@ -16701,10 +16827,11 @@ class LatLonCGridOceanModel:
         # None ⇒ recomputed in _apply_implicit_vertical_mixing, as the FE path).
         state_expl, (K_v_phys, A_v_phys, k33_implicit,
                      surface_tracer_forcing, tke_source,
-                     diss_incr, tracer_source) = self._step_impl(
+                     diss_incr, tracer_source, fixer_columns) = self._step_impl(
             state, dt, freshwater=freshwater,
             surface_forcing=surface_forcing, sponge=sponge,
             _apply_implicit_vmix=False, grid=_grid, vertex_mask=vertex_mask,
+            _return_fixer_columns=True,
             t_seconds=t_seconds, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
         _tke_prog = self._tke_prognostic_active()
         _tke_old = (state.tke.data if (_tke_prog and state.tke is not None)
@@ -16846,6 +16973,10 @@ class LatLonCGridOceanModel:
         # kappaM from tke[tau] at step start) but never advances it.  Off ⇒
         # tke args are all None ⇒ bit-identical.
         tke_new_ab2 = None
+        _implicit_columns = 0.0
+        if fixer_columns is not None and _cfg_b.implicit_vertical_mixing:
+            _implicit_columns = self._fixer_implicit_columns(
+                state_ab2, dt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
         if _cfg_b.implicit_vertical_mixing:
             dt_mom = dt / _cfg_b.dt_mom_ratio
             if _cfg_b.momentum_friction_additive:
@@ -16956,9 +17087,27 @@ class LatLonCGridOceanModel:
 
         # --- Conservation fixer once, on the final state ---
         if _cfg_b.use_conservation_fixer:
+            _columns = None
+            if fixer_columns is not None:
+                if state.fixer_forcing_prev is not None:
+                    _prev = jnp.moveaxis(state.fixer_forcing_prev, -1, 0)
+                elif state.T_incr_prev is None:
+                    _prev = jnp.zeros_like(fixer_columns)
+                else:
+                    raise ValueError(
+                        "AB2 heat/salt fixer requires fixer_forcing_prev with "
+                        "T_incr_prev; the previous external forcing cannot be "
+                        "recovered from the total tracer increment.")
+                # Extrapolate physical content gains; concentration/geometry
+                # cross terms in the AB2 combine are drift, not extra forcing.
+                _columns = a_n * fixer_columns - a_p * _prev + _implicit_columns
+                state_ab2 = state_ab2._replace(
+                    fixer_forcing_prev=jnp.moveaxis(fixer_columns, 0, -1).astype(
+                        state.T.data.dtype))
+            _gains = self._fixer_global_gains(_columns, state, _grid)
             state_ab2 = ocean_conservation_fixer(
                 state_ab2, state, _grid, _zc, _cfg_b,
-            )
+                expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # Prescribed-flow lever: FINAL re-pin from state_expl (which carries
         # the pin from _step_impl).  The implicit vertical-mixing call above
@@ -17426,7 +17575,7 @@ class LatLonCGridOceanModel:
         # solve; the Nbb diss pass discards its barotropic result.
         state_expl, (K_v_phys, A_v_phys, k33_implicit, surface_tracer_forcing,
                      tke_source, _diss_incr_nn, tracer_source,
-                     kaa_eta_raw, kaa_hu_avg, kaa_hv_avg) = self._step_impl(
+                     kaa_eta_raw, kaa_hu_avg, kaa_hv_avg, fixer_columns) = self._step_impl(
             state, rdt, freshwater=freshwater, surface_forcing=surface_forcing,
             sponge=sponge, _apply_implicit_vmix=False, grid=_grid,
             vertex_mask=vertex_mask, t_seconds=t_seconds,
@@ -17457,6 +17606,7 @@ class LatLonCGridOceanModel:
             _external_tracer_rate=external_tracer_rate,
             _tke_n2_bundle_override=_tke_n2_bundle,
             _return_raw_kaa_qco=True,
+            _return_fixer_columns=True,
             z_coord=z_coord, config=config, iwm_fields=iwm_fields)
         # 1b. DISSIPATIVE Nbb pass — evaluate dyn_ldf(Kbb)/tra_ldf(Kbb) + the GM/eiv
         #     trend on the BEFORE state and keep ONLY its dissipative increment
@@ -17659,8 +17809,17 @@ class LatLonCGridOceanModel:
 
         # 4. Conservation fixer on the final after-state.
         if _cfg_b.use_conservation_fixer:
+            _columns = fixer_columns
+            if _columns is not None:
+                if not _euler_start:
+                    _columns = _columns + self._fixer_before_columns(state, _zc, _cfg_b)
+                if _cfg_b.implicit_vertical_mixing:
+                    _columns = _columns + self._fixer_implicit_columns(
+                        naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
+            _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b)
+                naa, state, _grid, _zc, _cfg_b,
+                expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter on the NOW fields (plain RA — DINO, not
         #    Williams); carried as the NEXT step's before-state Nbb.
@@ -17897,7 +18056,7 @@ class LatLonCGridOceanModel:
         _baro_scale = 1 if _euler_start else 2
         state_expl, (K_v_phys, A_v_phys, k33_implicit, surface_tracer_forcing,
                      tke_source, diss_incr, tracer_source,
-                     kaa_eta_raw, kaa_hu_avg, kaa_hv_avg) = self._step_impl(
+                     kaa_eta_raw, kaa_hu_avg, kaa_hv_avg, fixer_columns) = self._step_impl(
             state, rdt, freshwater=freshwater, surface_forcing=surface_forcing,
             sponge=sponge, _apply_implicit_vmix=False, grid=_grid,
             vertex_mask=vertex_mask, t_seconds=t_seconds,
@@ -17917,6 +18076,7 @@ class LatLonCGridOceanModel:
                 state.u_before.data, state.v_before.data),
             _tke_n2_bundle_override=_tke_n2_bundle,
             _return_raw_kaa_qco=True,
+            _return_fixer_columns=True,
         z_coord=z_coord, config=config, iwm_fields=iwm_fields)
 
         # 2. Explicit combine -- IDENTICAL algebra to ``_leapfrog_step`` (same
@@ -18033,8 +18193,17 @@ class LatLonCGridOceanModel:
 
         # 4. Conservation fixer on the final after-state.
         if _cfg_b.use_conservation_fixer:
+            _columns = fixer_columns
+            if _columns is not None:
+                if not _euler_start:
+                    _columns = _columns + self._fixer_before_columns(state, _zc, _cfg_b)
+                if _cfg_b.implicit_vertical_mixing:
+                    _columns = _columns + self._fixer_implicit_columns(
+                        naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
+            _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b)
+                naa, state, _grid, _zc, _cfg_b,
+                expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter -- identical to ``_leapfrog_step``. This IS
         #    row 31's finalize_lbc position relative to rows 32-34 (Asselin):
@@ -18550,6 +18719,7 @@ class LatLonCGridOceanModel:
         # AB2 outer integrator: seed the prior-increment carry to ZERO so the scan
         # keeps a constant pytree (None -> Field would crash lax.scan). The first
         # step then uses ΔX^{n-1}=0 (a 1.6× forward-Euler seed).
+        _ab2_cold = state.T_incr_prev is None
         if (getattr(self.config, "outer_integrator", "forward_euler") == "ab2"
                 and state.T_incr_prev is None):
             _z3 = jnp.zeros_like(state.T.data)
@@ -18566,6 +18736,20 @@ class LatLonCGridOceanModel:
                 v_incr_prev=Field(data=_zv, name="v_incr_prev",
                                   dims=state.v.dims, units=state.v.units),
             )
+        if (getattr(self.config, "outer_integrator", "forward_euler") == "ab2"
+                and self.config.use_conservation_fixer
+                and (self.config.fix_heat or self.config.fix_salt)
+                and state.fixer_forcing_prev is None):
+            if not _ab2_cold:
+                raise ValueError(
+                    "seed_scan_carry: AB2 with the conservation fixer resumes AB2 "
+                    "increment history (T_incr_prev) without 'fixer_forcing_prev', the "
+                    "previous step's forcing columns -- a restart written before that "
+                    "field existed.  Zero-seeding it would drop the -a_p E_{n-1} term from "
+                    "the fixer's budget; regenerate the restart with the current build.")
+            state = state._replace(
+                fixer_forcing_prev=jnp.zeros(state.eta.data.shape + (2,),
+                                             dtype=state.T.data.dtype))
 
         # Leapfrog-family outer integrator (NEMO stp_MLF: "leapfrog"
         # _leapfrog_step OR "nemo_mlf" _nemo_mlf_step, P2 -- both write the
