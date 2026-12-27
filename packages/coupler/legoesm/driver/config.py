@@ -5467,7 +5467,8 @@ class ExperimentConfig(NamedTuple):
                     "sea_ice_flux_split on "
                     f"({sea_ice_flux_split_eligibility(self)[1] or 'eligible here'}) "
                     "and sea_ice_tile_law='cice'.")
-            for _f in ("ice_thickness_m", "albedo_ice"):
+            for _f in ("ice_thickness_m", "albedo_ice",
+                       "sea_ice_melt_ramp_width_K"):
                 if getattr(self, _f) != ExperimentConfig._field_defaults[_f]:
                     errors.append(
                         f"{_f}={getattr(self, _f)!r} would be silently inert: "

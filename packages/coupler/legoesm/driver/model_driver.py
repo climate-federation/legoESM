@@ -1376,7 +1376,7 @@ def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity):
     ice, water and land add up to the solve's longwave, but for the solver's
     band tables against ``sigma T^4`` (at most 0.09 W/m2, see
     ``forcing.surface_utils.handback_tile_radiation``).  The gray scheme gets a
-    blended temperature instead: up to 4 W/m2 at half cover with 243 K ice."""
+    blended temperature instead: about 5 W/m2 at half cover with 243 K ice."""
     return (sw_down * (1.0 - albedo_ice),
             emissivity * (lw_down - constants.sigma_sb * T_skin ** 4))
 
