@@ -33,7 +33,7 @@ _AX = "device"
 # neighbour cells, so depth 3 misses by 9e-9 (without it, depth 2 by 3e-3..3e-2;
 # tests/parallel/test_icon_nh_spmd_parity.py).
 MIN_HALO_DEPTH = 4
-_CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
+_CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers", "heat_lo")
 
 
 def _put(a, sharding):
@@ -132,7 +132,7 @@ class ICONShardedStep:
                                   None if state.marchuk_even is None else P()))
 
     def step(self, state, dt):
-        key = (state.tracers is None, state.marchuk_even is None)
+        key = (state.tracers is None, state.marchuk_even is None, state.heat_lo is None)
         if key not in self._fns:
             spec = self._spec(state)
             prep_spec = ICONPrepAdv(P(_AX), P(_AX), P(_AX))

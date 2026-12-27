@@ -145,7 +145,9 @@ class ICONNHState(NamedTuple):
     extrapolation).  ``ddt_w_adv``: last corrector advective ``w`` tendency
     (reused by the next step's first predictor, ``itime_scheme = 4``).
     ``initial``: 1.0 before the first step (the first predictor then computes
-    its own ``w`` advection), 0.0 afterwards."""
+    its own ``w`` advection), 0.0 afterwards.  ``heat_lo``: heat that ``theta_v``
+    and ``exner`` could not hold yet, in single precision only: what the energy
+    closure returns is often below half their last digit and of one sign."""
 
     vn: jax.Array        # (nE, nlev)
     w: jax.Array         # (nC, nlev+1)
@@ -157,6 +159,7 @@ class ICONNHState(NamedTuple):
     initial: jax.Array   # scalar
     tracers: jax.Array | None = None      # (nC, nlev, ntr) mixing ratios [kg/kg]
     marchuk_even: jax.Array | None = None  # scalar 0/1: tracer splitting order
+    heat_lo: jax.Array | None = None      # (nC, nlev) [J/kg]
 
 
 class ICONPrepAdv(NamedTuple):
@@ -174,7 +177,8 @@ def make_state(vn, w, rho, exner, theta_v, metrics, tracers=None) -> ICONNHState
                        exner_pr=exner - metrics.exner_ref_mc,
                        ddt_w_adv=jnp.zeros_like(w), initial=jnp.asarray(1.0, rho.dtype),
                        tracers=tracers,
-                       marchuk_even=None if tracers is None else jnp.asarray(0.0, rho.dtype))
+                       marchuk_even=None if tracers is None else jnp.asarray(0.0, rho.dtype),
+                       heat_lo=jnp.zeros_like(rho) if rho.dtype == jnp.float32 else None)
 
 
 # =========================================================================== #
@@ -508,6 +512,7 @@ class _SubCarry(NamedTuple):
     vt: jax.Array
     ddt_vn_corr: jax.Array
     ddt_w_corr: jax.Array
+    owed: jax.Array         # ``ICONNHState.heat_lo``
 
 
 def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, first: bool,
@@ -586,13 +591,14 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
     w_c, rho_c, ex_c, th_c, contr = implicit_solve(
         c.w, c.rho, c.exner, c.theta_v, p["exner_pr"], w_expl, wcc_c, rho_ic, th_ic,
         mass_fl_c, theta_fl_c, grid, m, dt, rayl)
+    owed = c.owed
     mass_flx_ic = contr + rho_ic * (jnp.arange(nlev + 1) < nlev) * m.vwind_impl_wgt[:, None] * w_c
     if cfg.conserve_energy:
-        th_c, ex_c = close_energy(c, (vn_c, w_c, rho_c, ex_c, th_c), mass_fl_c, th_e,
-                                  mass_flx_ic, th_ic, grid, m, dt)
+        th_c, ex_c, owed = close_energy(c, (vn_c, w_c, rho_c, ex_c, th_c), mass_fl_c, th_e,
+                                        mass_flx_ic, th_ic, grid, m, dt)
 
     new = _SubCarry(vn=vn_c, w=w_c, rho=rho_c, exner=ex_c, theta_v=th_c, exner_pr=p["exner_pr"],
-                    vt=vt_p, ddt_vn_corr=ddt_vn_corr, ddt_w_corr=ddt_w_corr)
+                    vt=vt_p, ddt_vn_corr=ddt_vn_corr, ddt_w_corr=ddt_w_corr, owed=owed)
     return new, (vn_avg_c, mass_fl_c, mass_flx_ic)
 
 
@@ -666,9 +672,10 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
     return gain / (rho * m.ddqz_z_full)
 
 
-def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=None):
+def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=None, owed=0.0):
     """One ICON horizontal-diffusion call (regular step, global grid).
-    ``rho`` is needed by ``cfg.conserve_energy``."""
+    ``rho`` is needed by ``cfg.conserve_energy``; ``owed`` [J/kg] is heat to add
+    with it, and comes back last with what is still owed."""
     nlev = m.nlev
     co = diffusion_coefficients(cfg)
     diff_multfac_smag = m.enh_smag_fac * dt
@@ -714,7 +721,7 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
     if cfg.conserve_energy:
         if rho is None:
             raise ValueError("conserve_energy needs rho")
-        dE = (diffused_heat(theta_v, exner, rho, kh_t, grid, m, cfg)
+        dE = (owed + diffused_heat(theta_v, exner, rho, kh_t, grid, m, cfg)
               + cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_new, grid)
               + cell_kinetic_energy_w(w) - cell_kinetic_energy_w(w_new))
         return (vn_new, w_new, *add_heat_at_fixed_density(theta_v, exner, dE))
@@ -735,7 +742,7 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
         z_temp = jnp.where(m.zd_diffcoef != 0.0, z_temp + m.zd_diffcoef * tsum, z_temp)
     th_new = theta_v + area[:, :1] * z_temp
     ex_new = exner * (1.0 + constants.R_d / constants.c_vd * (th_new / theta_v - 1.0))
-    return vn_new, w_new, th_new, ex_new
+    return vn_new, w_new, th_new, ex_new, owed
 
 
 # =========================================================================== #
@@ -771,7 +778,8 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     c = _SubCarry(vn=state.vn, w=state.w, rho=state.rho, exner=state.exner,
                   theta_v=state.theta_v, exner_pr=state.exner_pr,
                   vt=jnp.zeros_like(state.vn), ddt_vn_corr=jnp.zeros_like(state.vn),
-                  ddt_w_corr=state.ddt_w_adv)
+                  ddt_w_corr=state.ddt_w_adv,
+                  owed=jnp.zeros_like(state.rho) if state.heat_lo is None else state.heat_lo)
     reuse = 1.0 - state.initial
     c, (vn_avg, mfl, mic) = solve_nonhydro_substep(c, grid=grid, m=m, cfg=cfg, dt=dts, first=True,
                                                    w_adv_from_carry=reuse)
@@ -789,15 +797,15 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if halo is not None:
         c, acc = _refresh_carry(halo, c, acc)
     prep = ICONPrepAdv(*(a / nsub for a in acc))
-    vn, w, th, ex = c.vn, c.w, c.theta_v, c.exner
+    vn, w, th, ex, owed = c.vn, c.w, c.theta_v, c.exner, c.owed
     if cfg.apply_diffusion:
-        vn, w, th, ex = apply_diffusion(vn, w, th, ex, grid, m, dt, cfg, c.rho)
+        vn, w, th, ex, owed = apply_diffusion(vn, w, th, ex, grid, m, dt, cfg, c.rho, owed)
     if cfg.conserve_momentum:
         if halo is not None and totals is None:
             raise ValueError("conserve_momentum on a device-local grid needs totals")
         vn_kept = close_momentum(state, c._replace(vn=vn, exner=ex), grid, m, dt, totals)
         if cfg.conserve_energy:
-            th, ex = add_heat_at_fixed_density(th, ex, cell_kinetic_energy_h(
+            th, ex, owed = add_heat_at_fixed_density(th, ex, owed + cell_kinetic_energy_h(
                 vn, grid) - cell_kinetic_energy_h(vn_kept, grid))
         vn = vn_kept
     tracers, even = state.tracers, state.marchuk_even
@@ -813,7 +821,8 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
         even = 1.0 - even
     new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
                       ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial),
-                      tracers=tracers, marchuk_even=even)
+                      tracers=tracers, marchuk_even=even,
+                      heat_lo=None if state.heat_lo is None else owed)
     if tracers is not None:
         # the WHOLE step fails, not only the tracers: a caller keeping only
         # the dynamics must not get an inadmissible step (codex 2026-12-13)
@@ -864,7 +873,7 @@ class ICONNonhydrostaticModel:
 
 
 def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
-    """``(theta_v, exner)`` of ``new`` for which every cell keeps its total
+    """``(theta_v, exner, heat still owed)`` of ``new`` for which every cell keeps its total
     energy budget in flux form over one substep::
 
         d(rho (c_v T + K + g z)) dz = -dt div(F H),
@@ -890,7 +899,7 @@ def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
               + (rho - old.rho) * constants.g * m.z_mc)
     due = -dt * m.inv_ddqz_z_full * (op.divergence(flux_e, grid)
                                      + flux_ic[:, :-1] - flux_ic[:, 1:])
-    return add_heat_at_fixed_density(th, ex, (due - gained) / rho)
+    return add_heat_at_fixed_density(th, ex, (due - gained) / rho + old.owed)
 
 
 def close_momentum(old, new, grid, m, dt, totals=None):
@@ -942,14 +951,17 @@ def cell_kinetic_energy_w(w):
 
 
 def add_heat_at_fixed_density(theta_v, exner, dE):
-    """Raise the internal energy ``c_v T`` (``T = theta_v exner``) by ``dE``
-    [J/kg] at fixed density: exact for the ICON equation of state
+    """``(theta_v, exner)`` with the internal energy ``c_v T`` (``T = theta_v
+    exner``) raised by ``dE`` [J/kg] at fixed density, and the part of ``dE``
+    that their precision could not hold: exact for the ICON equation of state
     (``exner ~ theta_v^(R/c_v)`` at fixed rho, so ``T ~ theta_v^(c_p/c_v)``).
-    The warming ratio is ``1 + dE / (c_v T)``, exactly 1 at ``dE = 0`` also
-    when XLA replaces a division by a constant ``T`` with ``* (1 / T)``."""
+    As increments: a power of ``1 + dE / (c_v T)`` is 1e-8 low on average in
+    fp32, at every call.  Exact at ``dE = 0``."""
     cvd, cpd, rd = constants.c_vd, constants.c_pd, constants.R_d
-    ratio = 1.0 + dE / (cvd * theta_v * exner)
-    return theta_v * ratio ** (cvd / cpd), exner * ratio ** (rd / cpd)
+    warming = jnp.log1p(dE / (cvd * theta_v * exner))
+    th = theta_v + theta_v * jnp.expm1(cvd / cpd * warming)
+    ex = exner + exner * jnp.expm1(rd / cpd * warming)
+    return th, ex, dE - cvd * (theta_v * (ex - exner) + ex * (th - theta_v))
 
 
 def total_mass(state, grid, m):
@@ -965,10 +977,13 @@ def tracer_mass(state, grid, m):
 def total_energy(state, grid, m):
     """sum(area dz rho (c_v T + K_h + w^2/2 + g z)); ``K_h`` the ICON edge kinetic
     energy ``0.5 (vn^2 + vt^2)`` bilinearly averaged to cells, ``w^2`` averaged
-    from the two bounding half levels, ``T = theta_v * exner``."""
+    from the two bounding half levels, ``T = theta_v * exner``; and the heat
+    still owed (``heat_lo``)."""
     vt = op.tangential_wind(state.vn, grid)
     kin = op.edge_to_cell(0.5 * (state.vn ** 2 + vt ** 2), grid)
     w2 = 0.25 * (state.w[:, :-1] ** 2 + state.w[:, 1:] ** 2)
     T = state.theta_v * state.exner
     e = constants.c_vd * T + kin + w2 + constants.g * m.z_mc
+    if state.heat_lo is not None:
+        e = e + state.heat_lo
     return jnp.sum(grid.cell_area[:, None] * m.ddqz_z_full * state.rho * e)

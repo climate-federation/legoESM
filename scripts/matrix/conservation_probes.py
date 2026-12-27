@@ -1755,6 +1755,7 @@ def probe_nh_icon(n_steps=20, dt=900.0, ic="mountain"):
                                              "flow": False}[ic])
     state, grid, metrics = to_run_precision((state, model.grid, model.metrics))
     if _run_dtypes != PRECISIONS["fp64"]:    # built in fp64, run on fp32 geometry
+        state = state._replace(heat_lo=jnp.zeros_like(state.rho))    # as make_state does
         model = type(model)(grid, metrics, model.config, model.tracer_config)
 
     def diags(st):

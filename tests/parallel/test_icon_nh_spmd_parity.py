@@ -92,6 +92,18 @@ CASE = textwrap.dedent('''
                                             and x.tobytes() == y.tobytes())
         return out
 
+    def run_case32(level, n_dev, depth):
+        """``run_case`` in fp32, with the heat that a cell still owes."""
+        global initial_case
+        wide = initial_case
+
+        def initial_case(level):
+            g, m, st = jax.tree.map(
+                lambda x: jnp.asarray(x, jnp.float32)
+                if getattr(x, "dtype", None) == jnp.float64 else x, wide(level))
+            return g, m, st._replace(heat_lo=jnp.zeros_like(st.rho))
+        return run_case(level, n_dev, depth)
+
     def run_grad(level, n_dev, depth, dt=900.0):
         """d/d(state) of sum(rho * (theta_v^2 + sum(q^2))) over terrain:
         sharded vs replicated global step on the same devices. The public
@@ -320,7 +332,7 @@ CASE = textwrap.dedent('''
         return {"runtime_guard_fired": False}
 
     if __name__ == "__main__":
-        fn = {"branches": run_branches, "diagnose": run_diagnose, "grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
+        fn = {"branches": run_branches, "diagnose": run_diagnose, "grad": run_grad, "fill": run_fill, "case": run_case, "case32": run_case32, "reject": run_reject}[sys.argv[1]]
         print("RESULT " + json.dumps(fn(*map(json.loads, sys.argv[2:]))))
 ''')
 
@@ -346,6 +358,11 @@ def test_sharded_step_matches_global(level, n_dev):
     r = _run(level, n_dev, HALO_DEPTH)
     assert r["rounds"] >= 1
     assert all(v for k, v in r.items() if k.startswith("bitwise_")), r
+
+
+def test_sharded_single_precision_step_matches_global():
+    r = _run(3, 4, HALO_DEPTH, kind="case32")
+    assert all(v for k, v in r.items() if k.startswith("bitwise_")) and "bitwise_heat_lo@2" in r, r
 
 
 def test_one_ring_less_breaks_parity():

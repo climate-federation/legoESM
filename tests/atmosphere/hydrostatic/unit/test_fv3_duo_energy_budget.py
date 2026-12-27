@@ -179,6 +179,11 @@ def test_the_oracle_deck_and_the_global_fixer_exclude_it(grid):
     model = FV3DuoDynamicsModel(grid, FV3DuoConfig(km=KM, n_split=2, consv_te=1.0))
     with pytest.raises(ValueError, match="exclude each other"):
         model.step(model.dcmip16_initial_state(), DT)
+    # the global fixer runs before the momentum return changes the wind
+    model = FV3DuoDynamicsModel(grid, FV3DuoConfig(
+        km=KM, n_split=2, consv_te=1.0, conserve_energy=False))
+    with pytest.raises(ValueError, match="conserve_momentum=False"):
+        model.step(model.dcmip16_initial_state(), DT)
 
 
 def test_gradient_through_the_budget(grid):

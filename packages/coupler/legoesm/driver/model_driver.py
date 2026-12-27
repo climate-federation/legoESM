@@ -13753,7 +13753,7 @@ class ModelDriver:
 
     #: ICONNHState fields an ICON-NH column checkpoint carries (all of them)
     _ICONCOL_FIELDS = ("vn", "w", "rho", "exner", "theta_v", "exner_pr",
-                       "ddt_w_adv", "initial", "tracers", "marchuk_even")
+                       "ddt_w_adv", "initial", "tracers", "marchuk_even", "heat_lo")
 
     def _spectral_column_model(self):
         """The SpectralColumnModel when the driver runs the spectral column

@@ -250,13 +250,13 @@ def test_cold_pool_hard_limit_and_neutral_when_inactive(setup):
                        m.rho_ref_mc, m.exner_ref_mc, m.theta_ref_mc, m)
     cfg = nh.ICONNHConfig(conserve_energy=False)
     # no cold pool: theta = reference -> diffusion leaves theta unchanged at rest
-    _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
+    _, _, th, *_ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
     np.testing.assert_array_equal(np.asarray(th), np.asarray(st.theta_v))
     # a 12 K cold cell: hard limit vs literal reference
     th_c = st.theta_v.at[7, -1].add(-12.0)
     hard = cfg._replace(upwind_width=0.0, cfl_width=0.0, smag_width=0.0, coldpool_width=0.0,
                         coldpool_max_width=0.0)
-    _, _, th_h, _ = nh.apply_diffusion(st.vn, st.w, th_c, st.exner, g, m, 900.0, hard)
+    _, _, th_h, *_ = nh.apply_diffusion(st.vn, st.w, th_c, st.exner, g, m, 900.0, hard)
     tc = np.asarray(th_c)
     tr = np.asarray(m.theta_ref_mc)
     c2e2c, e2c = np.asarray(g.c2e2c), np.asarray(g.e2c)
@@ -337,7 +337,7 @@ def test_every_step_conserves_total_energy(setup):
     assert dT.max() < 0.3 and np.sqrt((dT ** 2).mean()) < 0.03, (dT.max(), dT.std())
 
     def diffuse(cfg):
-        vn, w, th, ex = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+        vn, w, th, ex, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
                                            cfg, st.rho)
         out = st._replace(vn=vn, w=w, theta_v=th, exner=ex)
         return abs(float(nh.total_energy(out, g, m)) / float(nh.total_energy(st, g, m)) - 1.0)
@@ -345,6 +345,45 @@ def test_every_step_conserves_total_energy(setup):
     assert diffuse(ref) > 1e-10
     with pytest.raises(ValueError, match="rho"):
         nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, nh.ICONNHConfig())
+
+
+def test_heating_has_no_bias_in_single_precision():
+    """``ratio ** (cv/cp)`` is 1e-8 low on average, at every call; what the
+    result cannot hold comes back as the third value."""
+    rng, n = np.random.default_rng(0), 200000
+    th, ex, dE = (jnp.asarray(x, jnp.float32) for x in (
+        rng.uniform(280.0, 600.0, n), rng.uniform(0.3, 1.0, n), 0.01 * rng.standard_normal(n)))
+    out = nh.add_heat_at_fixed_density(th, ex, dE)
+    assert all(x.dtype == jnp.float32 for x in out)
+    th, ex, dE, th1, ex1, owed = (np.asarray(x, float) for x in (th, ex, dE, *out))
+    heat = constants.c_vd * th * ex
+    short = heat + dE - constants.c_vd * th1 * ex1
+    assert abs(np.mean(short / heat)) < 1e-9
+    assert np.max(np.abs(short)) > 1e-3 and np.max(np.abs(short - owed)) < 1e-6
+
+
+def test_single_precision_keeps_the_energy(setup):
+    """Without ``heat_lo`` 12 steps gain 4e-8 of the energy, and every later step
+    more: the returned heat is below half the last digit of the temperature."""
+    g, _, m = setup
+    single = lambda t: jax.tree.map(  # noqa: E731
+        lambda x: x.astype(jnp.float32) if getattr(x, "dtype", None) == jnp.float64 else x, t)
+    double = lambda t: jax.tree.map(  # noqa: E731
+        lambda x: x.astype(jnp.float64) if x.dtype == jnp.float32 else x, t)
+    st = single(ic.jablonowski_williamson(g, m, perturbed=True))
+    st = nh.make_state(st.vn, st.w, st.rho, st.exner, st.theta_v, single(m))
+    assert st.heat_lo is not None
+    model = nh.ICONNonhydrostaticModel(single(g), single(m))
+
+    def drift(s):
+        e0 = float(model.compute_total_energy(double(s)))
+        for _ in range(12):
+            s = model.step(s, 900.0)
+        assert s.theta_v.dtype == jnp.float32
+        return float(model.compute_total_energy(double(s))) / e0 - 1.0
+    kept, lost = drift(st), drift(st._replace(heat_lo=None))
+    print("ENERGY", kept, lost)
+    assert abs(kept) < 1e-8 < 2e-8 < abs(lost), (kept, lost)
 
 
 def test_momentum_changes_by_the_mountain_torque_alone(setup):
@@ -408,7 +447,7 @@ def test_diffusion_does_not_drain_a_thin_cell(setup):
     donor = int(g.c2e2c[c, 0])
     level = int(m.zd_vertidx[c, 0, k])
     rho = st.rho.at[donor, level].multiply(1e-6)
-    _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+    _, _, th, *_ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
                                      nh.ICONNHConfig(), rho)
     # what the donor exchanges with: its neighbours at its level, and those
     # whose z-level mixing reads the donor at this level

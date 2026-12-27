@@ -117,8 +117,8 @@ def test_physics_pressures_stay_one_ordered_column_under_local_heating(tmp_path)
     drv = _driver(tmp_path)
     col, nat = drv.model, drv.state.native
     k = NLEV // 2
-    th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner,
-                                       jnp.zeros_like(nat.rho).at[:, k].set(constants.c_vd * 20.0))
+    th, ex, _ = add_heat_at_fixed_density(nat.theta_v, nat.exner,
+                                          jnp.zeros_like(nat.rho).at[:, k].set(constants.c_vd * 20.0))
     hot = nat._replace(theta_v=th, exner=ex)
     view = col.column_view(hot)
     coord = col.pressure_coord(hot)

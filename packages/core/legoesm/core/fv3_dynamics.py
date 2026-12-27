@@ -827,6 +827,10 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 "consv_te != 0 needs ctx.gs6: the energy integrals are "
                 "area-weighted and use rsin2/cosa_s "
                 "(fv_mapz.F90:650-656).")
+        if rotation is not None and not conserve_energy:
+            raise ValueError(
+                "consv_te corrects the energy before the angular-momentum return "
+                "changes the wind: use conserve_energy, or conserve_momentum=False")
     if conserve_energy:
         if abs(consv_te) > _CONSV_MIN:
             raise ValueError("conserve_energy (each column's own budget) and "
@@ -971,6 +975,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         press["pkz"] = p_var_nonhydrostatic(
             state["delp"], state["delz"], state["pt"], ptop=ptop,
             akap=akap, n=n, ng=ng, km=km, dp1=dp1_theta)["pkz"]
+    t_v0 = state["pt"][:, ia:ia + n, ia:ia + n, :] * (
+        1.0 if dp1_theta is None else 1.0 + dp1_theta)
     state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng,
                                 dp1=dp1_theta)
 
@@ -1011,7 +1017,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
 
     # the energy each column must hold at the end: its own at the start and,
     # from here on, what its neighbours send
-    te_due = (_budget(_t_v(state, press["pkz"]), state)[0]
+    te_due = (_budget(t_v0, state)[0]
               if conserve_energy else None)
 
     def _n_map(carry, last_step: bool):
