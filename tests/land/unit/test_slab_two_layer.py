@@ -284,13 +284,16 @@ def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme, fie
     ncol = 1
     base = _cfg(scheme)
 
+    @jax.jit
+    def step(v, s, f):
+        return step_land(s, f, base._replace(**{field: v}), 1.0, DT, lat=jnp.zeros(ncol),
+                         doy=180.0, land_params=_lp(scheme, ncol))
+
     def loss(v):
-        cfg = base._replace(**{field: v})
         s = column_state(ncol, 301.0, T_low=297.0)
         for k in (18, 19, 20):
             _, f = diurnal_forcing(k, ncol)
-            s, resp, _ = step_land(s, f, cfg, 1.0, DT, lat=jnp.zeros(ncol), doy=180.0,
-                                   land_params=_lp(scheme, ncol))
+            s, resp, _ = step(v, s, f)
         return jnp.sum(s.T_soil.data) + jnp.sum(resp.shflx) / 10.0
 
     v0 = getattr(base, field)
