@@ -803,3 +803,25 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
 def test_fitted_carbon_parameters_need_prognostic_carbon(tmp_path):
     with pytest.raises(ValueError, match="carbon_parameters needs"):
         _write_smoke_config(tmp_path, "sd.nc", extra_overrides=["physics.carbon_parameters=fit.npz"])
+
+
+def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
+    """One hour without a valid air temperature in one column: the land step keeps that column's state, and the run says so."""
+    import jax.numpy as jnp
+    import xarray as xr
+    mod = _load_driver()
+    real = mod.stage_forcing
+
+    def spoiled(*a, **kw):
+        forcing = real(*a, **kw)
+        T = np.array(forcing.T_lowest)
+        if len(T) > 3:                                      # the run itself, not the start-up slice
+            T[3, 7] = np.nan
+        return forcing._replace(T_lowest=jnp.asarray(T))
+    monkeypatch.setattr(mod, "stage_forcing", spoiled)
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "out")
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.reverts.nc") as ds:
+        held, reverted = ds["step_held_count"].values.ravel(), ds["revert_count"].values.ravel()
+    assert held[7] == 1 and np.nansum(held) == 1 and np.nansum(reverted) == 0
+    assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out

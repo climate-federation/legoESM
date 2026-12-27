@@ -151,7 +151,7 @@ def test_conservative_regrid_keeps_land_integral_and_covers_coast():
     lat_r, lon_r = np.asarray(g.lat2d).ravel(), np.asarray(g.lon2d).ravel()
     w = cru_jra.build_forcing_weights(f, lat_r, lon_r, conservative=True)
     out = cru_jra._regrid_series(pr, w)                          # (3, ncol)
-    # source land integral vs columns weighted by their overlapped land area
+    # source land integral vs columns weighted by the SOURCE land they overlap (not the model's own land fraction)
     e = np.deg2rad(np.clip(np.r_[slat - 0.25, slat[-1] + 0.25], -90, 90))
     a_src = np.diff(np.sin(e))[:, None] * np.ones(slon.size)
     src = np.nansum(np.where(land, pr, 0.0) * a_src, axis=(1, 2))
@@ -176,3 +176,18 @@ def test_regrid_series_keeps_a_one_slice_tail_chunk():
     out = cru_jra._regrid_series(x, w)
     assert out.shape == (cru_jra._REGRID_TIME_CHUNK + 1, 2)
     np.testing.assert_array_equal(out[-1], out[0])
+
+
+@pytest.mark.parametrize("dt_h, start_h, tiles", [(1, 0, True), (6, 0, True), (3, 3, True), (4, 0, False), (3, 1, False), (7, 0, False)])
+def test_model_steps_must_tile_the_six_hour_means(dt_h, start_h, tiles):
+    """Rain 0 in the first six hours, 2 mm/h in the next: steps that straddle the change would lose part of it."""
+    one = np.ones((4, 1))
+    cols = cru_jra.LandForcingColumns(time_s=np.arange(4) * 21600.0, time_s_solar=np.arange(4) * 21600.0, fsds=one, flds=300.0 * one,
+                                      prectmms=np.array([[0.0], [2.0], [0.0], [0.0]]) / 3600.0, tbot=290.0 * one, psrf=1e5 * one,
+                                      qbot=0.01 * one, wind=one, interval_start_means=True)
+    run = lambda: cru_jra.disaggregate_forcing(cols, np.zeros(1), np.zeros(1), np.arange(start_h, 24, dt_h) * 3600.0)
+    if tiles:
+        np.testing.assert_allclose(np.asarray(run().precip_total).sum() * dt_h * 3600.0, 12.0, rtol=1e-12)
+    else:
+        with pytest.raises(ValueError, match="do not tile"):
+            run()

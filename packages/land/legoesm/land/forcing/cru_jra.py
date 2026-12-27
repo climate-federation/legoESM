@@ -473,8 +473,10 @@ def build_forcing_weights(
 
     ``conservative=True`` (the TRENDY v4 path) uses the first-order area-overlap
     remap instead, NaN-aware over LAND source cells, so each model column gets
-    the land-area mean of the 0.5 deg cells it overlaps and the land-area
-    integral of every channel is kept.  The model columns must be a regular
+    the land-area mean of the 0.5 deg cells it overlaps and the integral over the
+    SOURCE's land is kept.  The value is a rate per land area: a column whose own
+    land fraction differs from the source's takes it over its own land, so the
+    model's global totals differ by that area.  The model columns must be a regular
     lat-lon grid in row-major (lat, lon) order.  A column whose overlap holds no
     land source cell (a coastal mask mismatch) keeps the nearest-land
     inverse-distance weights below, and the count is printed (vote 2026-12-12,
@@ -758,6 +760,14 @@ def disaggregate_forcing(
     q_air = _linterp_series(cols.time_s, cols.qbot, tq)
     wind = _linterp_series(cols.time_s, cols.wind, tq)
 
+    if cols.interval_start_means and tq.size > 1:
+        # A mean held from the start of a step keeps its 6-h total only if the
+        # steps tile the intervals.
+        dt = tq[1] - tq[0]
+        tiles = np.array([step_s / dt, (tq[0] - cols.time_s[0]) / dt])
+        if np.abs(tiles - np.round(tiles)).max() > 1e-6:
+            raise ValueError(f"model steps of {dt:g} s from {tq[0]:g} s do not tile the "
+                             f"{freq_hours}-hour means of this forcing")
     # precip -> constant hold over the containing 6-h interval: round to the
     # nearest midpoint stamp (CLM), or floor to the interval-start stamp (v4.10)
     _k = (tq - cols.time_s[0]) / step_s

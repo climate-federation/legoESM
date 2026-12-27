@@ -349,7 +349,7 @@ def load_driver_month(path, month, weights, eligible, *, model_land_fraction, gr
         if len(pick) != 1:
             raise ValueError('driver needs exactly one record for requested month')
         def read(name):
-            return np.asarray(ds[name].isel(time=int(pick[0])).values, dtype=float).reshape(-1)
+            return np.asarray(ds[name].isel(time=int(pick[0])).transpose('lat', 'lon').values, dtype=float).reshape(-1)
         streams = {}
         for name in ('LAI', 'ET', 'LCSPP', 'gpp_fluxnet', 'et_fluxnet'):
             quality = read(name + '_weight') if name.endswith('_fluxnet') else None

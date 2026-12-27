@@ -335,6 +335,11 @@ def test_driver_targets_are_on_the_land_area_basis(tmp_path):
     assert not got['LAI'].valid[3] and not got['biomass'].valid[3]
     close(got['LCSPP'].value, np.full(8, 3.))
     close(np.asarray(got['ET'].value)[:2], [2., 2.])
+    ds.transpose('time', 'lon', 'lat').to_netcdf(tmp_path / 'turned.nc')       # same file, axes stored the other way round
+    turned, _ = op.load_driver_month(tmp_path / 'turned.nc', '2010-01', same_grid, np.tile(land, 2),
+                                     model_land_fraction=np.tile(land, 2),
+                                     groundwater_ok=np.ones(8, bool), glacier_columns=np.zeros(8, bool))
+    np.testing.assert_array_equal(turned['LAI'].value, got['LAI'].value)
     assert not got['ET'].valid[2] and not got['ET'].valid[3]
 
 

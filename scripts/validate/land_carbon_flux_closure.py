@@ -11,19 +11,21 @@ and compares them with the change in the eight carbon pools between two restarts
 
 ``unmet`` is the maintenance respiration no pool could supply, which the carbon
 step removes from the CO2 it charges (``carbon_cycle.step_carbon`` NEE).  The
-tape must cover exactly the span between the two restarts (one annual slot).
+tape must hold the means of one year, and the restarts must be of January 1 of
+that year and of the next.
 
 Usage::
 
     python scripts/validate/land_carbon_flux_closure.py \\
         --tape seg1901/lmip_biophys.annual.1902.nc \\
         --restart-start seg1901/restart_1902_d000h00.npz \\
-        --restart-end seg1901/restart_1903_d000h00.npz --days 365
+        --restart-end seg1901/restart_1903_d000h00.npz
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 
 import numpy as np
 
@@ -31,6 +33,7 @@ POOLS = ("C_lab", "C_fol", "C_root", "C_wood", "C_lit", "C_som_active",
          "C_som_slow", "C_som_passive")
 FLUXES = ("c_gpp", "c_r_auto", "c_r_het", "c_unmet_npp_deficit")
 DEFAULT_TOL = 1e-6
+DAYS = 365.0                                       # the driver's calendar has no leap years
 
 
 def flux_budget(gpp, r_auto, r_het, unmet, days):
@@ -56,28 +59,30 @@ def main(argv=None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--tape", required=True, help="tape file with ONE slot spanning the restarts")
+    ap.add_argument("--tape", required=True, help="yearly file of an annual-mean tape")
     ap.add_argument("--restart-start", required=True)
     ap.add_argument("--restart-end", required=True)
-    ap.add_argument("--days", type=float, required=True, help="length of the tape slot [days]")
     ap.add_argument("--tol", type=float, default=DEFAULT_TOL,
                     help="max |residual| / max(|GPP total|, 1 gC m-2) per column")
     args = ap.parse_args(argv)
 
     with xr.open_dataset(args.tape, decode_times=False) as ds:
-        if int(ds[FLUXES[0]].shape[0]) != 1:
-            raise SystemExit(f"{args.tape}: needs exactly one time slot")
+        kind = tuple(ds.attrs.get(k) for k in ("tape_freq", "tape_average"))
+        year = str(ds.attrs.get("year_label"))
+        if kind != ("annual", "mean") or not year.isdigit() or int(ds[FLUXES[0]].shape[0]) != 1:
+            raise SystemExit(f"{args.tape}: needs the means of one year")
         f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
     a, b = np.load(args.restart_start), np.load(args.restart_end)
-    span = (float(b["t_end_s"]) - float(a["t_end_s"])) / 86400.0
-    if abs(span - args.days) > 1e-9 * max(args.days, 1.0):
-        raise SystemExit(f"restarts span {span:.9g} days, --days says {args.days:g}")
+    dates = [tuple(json.loads(str(z["metadata_json"]))[k] for k in ("year_final", "doy_final", "hour_final"))
+             for z in (a, b)]
+    if dates != [(int(year), 0, 0), (int(year) + 1, 0, 0)]:
+        raise SystemExit(f"restarts of (year, day, hour) {dates} do not bound the tape's year {year}")
     d = sum(np.asarray(b[f"carbon_{p}"], float) - np.asarray(a[f"carbon_{p}"], float)
             for p in POOLS)
     budget = flux_budget(f["c_gpp"], f["c_r_auto"], f["c_r_het"], f["c_unmet_npp_deficit"],
-                         args.days)
-    resid, rel = closure(d[land], budget[land], f["c_gpp"][land] * args.days)
+                         DAYS)
+    resid, rel = closure(d[land], budget[land], f["c_gpp"][land] * DAYS)
     worst = int(np.argmax(rel))
     print(f"land columns {land.sum()} | max |dC - flux budget| {np.abs(resid).max():.3e} gC m-2 "
           f"| max relative {rel.max():.3e} (column {worst}) | tol {args.tol:g}")
