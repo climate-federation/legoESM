@@ -22295,18 +22295,13 @@ class ModelDriver:
                 "model fitted on it meets a distribution it never saw (GLM "
                 "review) -- this refusal is fail-loud, not a resting place.")
 
-        # Lat-lon C-grid runs carry their face winds between steps; a training
-        # segment never enters run(), so it would integrate the cell-centre
-        # (eddy-damped) path production no longer runs.  Refuse (approved hard
-        # error) rather than fit a model to a different discretisation.
-        from legoesm.driver.component_factory import driver_solver_name
-        if driver_solver_name(self.config) == "latlon_cgrid_primitive_equations":
+        if self._latlon_column_model() is not None:
             raise NotImplementedError(
-                "build_training_segment does not carry the lat-lon C-grid face "
-                "winds production runs carry between steps, so it would train "
-                "on the cell-centre path that re-projects the winds every step "
-                "(most of the eddy kinetic energy gone within a day). Wire the "
-                "face winds into the training carry first.")
+                "build_training_segment does not support the lat-lon column "
+                "lane, which steps its own native C-grid state.")
+        # Carry the lat-lon C-grid face winds as run() does; stepping the
+        # cell-centre winds would damp most of the eddies within a day.
+        self._enter_persistent_cgrid()
         ctx = self._prepare_run_context(0, day, restore_carry=False)
         cfg = self.config
         DT = ctx["DT"]
