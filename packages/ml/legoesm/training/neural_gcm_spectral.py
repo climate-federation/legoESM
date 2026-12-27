@@ -140,11 +140,6 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Number of PAST states fed alongside the current one (U-Cast / GraphCast
     # feed two inputs; we fed one). 0 = every existing arm, byte-identical.
     sfno_history_steps: int = 0
-    # Width [kg/kg] of the sfno_full emulator's smooth humidity clip
-    # (SFNOPrimitiveEquationConfig.clip_q_width_kg_kg; 0 = the old hard clip).
-    # Existing main trainers retain the hard clip by default. WB decks name
-    # their width explicitly; the WB builder also enables conservative clipping.
-    sfno_clip_q_width_kg_kg: float = 0.0
     crps_finetune_epochs: int = 0
     # Members drawn per optimizer step during stage 2.  U-Cast uses M=2 and
     # reports M=4 as "only marginal" — the cost is linear in M.
@@ -250,6 +245,11 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Logging
     log_every: int = 5
     checkpoint_dir: str = "checkpoints/neural_gcm_spectral"
+    # Width [kg/kg] of the sfno_full emulator's smooth humidity clip
+    # (SFNOPrimitiveEquationConfig.clip_q_width_kg_kg; 0 = the old hard clip).
+    # Existing main trainers retain the hard clip by default. WB decks name
+    # their width explicitly; the WB builder also enables conservative clipping.
+    sfno_clip_q_width_kg_kg: float = 0.0
 
 
 # =============================================================================

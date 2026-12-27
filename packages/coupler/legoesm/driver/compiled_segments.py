@@ -2360,7 +2360,6 @@ def build_segment_fn(
     lon,
     start_day: float,
     gradient_checkpoint: bool | None = None,
-    start_day_from_forcing: bool = False,
     hyperdiffusion_3d_fn=None,
     tau_equator=None,
     tau_pole=None,
@@ -2382,6 +2381,7 @@ def build_segment_fn(
     budget_ledger: bool = False,
     persistent_dgrid: bool = False,
     persistent_cgrid: bool = False,
+    start_day_from_forcing: bool = False,
 ):
     """Build a compiled segment function.
 

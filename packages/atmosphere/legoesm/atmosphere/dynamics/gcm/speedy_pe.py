@@ -179,14 +179,15 @@ class SpeedyDycoreConfig(NamedTuple):
     # None (default) = True unless speedy_mean_lnps_invariant (faithful
     # SPEEDY, kept bit-identical); True with it is refused (two invariants).
     mass_diagnostic_lnps_mean: bool | None = None
+    # Scheme-declared condensate mass (P3 q_s / q_g are auxiliary rime).
+    condensate_species: tuple = CONDENSATE_TRACERS
+
     # None = SPEEDY's own del^(2 npowhd) (``thd``, ``thdd``).  Otherwise
     # ``(step_s, hyperdiff_coeff, hyperdiff_order, filter_strength,
     # filter_order)`` of the spectral PE core: vor, T and div get the
     # per-second rate that removes what its exponential filter times
     # hyperdiffusion removes in one ``step_s``; ``thd`` / ``thdd`` are unused.
     pe_smoothing: tuple[float, float, int, float, int] | None = None
-    # Scheme-declared condensate mass (P3 q_s / q_g are auxiliary rime).
-    condensate_species: tuple = CONDENSATE_TRACERS
 
     @property
     def mass_diagnostic_n0(self) -> bool:
