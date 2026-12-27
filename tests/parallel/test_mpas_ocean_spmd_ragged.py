@@ -404,6 +404,24 @@ assert seen_T_dtypes == [jnp.float32, jnp.bfloat16]
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
+def test_ab_matrix_launcher_drift_gate_runs(tmp_path):
+    """The Python gate embedded in the A/B launcher accepts a clean record and rejects a drifting one."""
+    import json
+    import re
+
+    text = (REPO_ROOT / "scripts/cluster/scaling_levante/ocean_mpas_spmd_ab_matrix.sbatch").read_text()
+    (gate,) = re.findall(r'"\$PY" -c \'\n(.*?)\' "\$OUTDIR', text, flags=re.S)
+    rec = dict(steady_median_ms=1.5, halo_transport="ragged", finite_ok=True,
+               volume_drift_m=1e-9, heat_rel_drift=1e-9, salt_rel_drift=1e-9)
+    for salt, ok in ((1e-9, True), (1e-2, False), (float("nan"), False)):
+        path = tmp_path / "arm.jsonl"
+        path.write_text(json.dumps(rec | {"salt_rel_drift": salt}) + "\n")
+        run = subprocess.run([sys.executable, "-c", gate, str(path), "1e-3", "1e-3"],
+                             capture_output=True, text=True)
+        assert (run.returncode == 0) is ok, run.stderr
+        assert "gate: ms=1.5 transport=ragged" in run.stdout, run.stderr
+
+
 @pytest.mark.skipif(not _has_multi_cuda(), reason="requires >= 2 CUDA GPUs for ragged_all_to_all execution")
 def test_ocean_ragged_vs_ppermute_gpu_parity_and_grad():
     """On >= 2 CUDA GPUs, ragged and ppermute ocean steps on a spatially varying

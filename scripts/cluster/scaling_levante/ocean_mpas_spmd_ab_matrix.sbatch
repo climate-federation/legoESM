@@ -138,8 +138,8 @@ ok = bool(rec.get("finite_ok"))
 vd = float(rec["volume_drift_m"])
 hd = float(rec["heat_rel_drift"])
 sd = float(rec["salt_rel_drift"])
-print(f"    gate: ms={rec[\"steady_median_ms\"]} transport={rec[\"halo_transport\"]} "
-      f"vol_drift={vd:.2e} heat_drift={hd:.2e} salt_drift={sd:.2e}")
+print("    gate: ms={} transport={} vol_drift={:.2e} heat_drift={:.2e} salt_drift={:.2e}".format(
+    rec["steady_median_ms"], rec["halo_transport"], vd, hd, sd))
 if not (ok and vd <= vmax and hd <= tmax and sd <= tmax):
     sys.exit(f"GATE FAILED: finite={ok} vol={vd:.2e} (max {vmax:.1e}) "
              f"heat={hd:.2e} salt={sd:.2e} (max {tmax:.1e})")
