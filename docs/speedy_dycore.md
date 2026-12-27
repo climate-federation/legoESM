@@ -435,7 +435,8 @@ rescaled and nothing is spread over the column.
 | leapfrog, trapezoid, RAW filter | combine levels linearly, so products of p_s with T and wind are not kept (bounded, O(dt^2)) | the energy and the angular momentum travel beside the state like the mass above; the (0,0) coefficient of T and the (1,0) coefficient of vorticity are diagnosed from them (`with_integrals`) |
 | adiabatic heating of moist air | uses T where the pressure force uses T_rho | T_rho in both |
 
-Physics and the mountain torque enter the carried integrals as forcing.
+Physics and the mountain torque enter the carried integrals as forcing, at
+the mean of both ends of the leapfrog.
 Without the diagnosed mass (`speedy_mean_lnps_invariant=True`, or
 `mass_diagnostic_lnps_mean=False`) the closure is off, and
 `speedy_mean_lnps_invariant=True` stays bit-identical to SPEEDY.
@@ -443,6 +444,13 @@ Without the diagnosed mass (`speedy_mean_lnps_invariant=True`, or
 Measured (baroclinic wave, T30L8, dt 2400 s, 10 days, fp64): energy 1e-14,
 mean wind 2e-12 m/s, mass 5e-15. Tests:
 `tests/atmosphere/hydrostatic/unit/test_spectral_conserves_integrals.py`.
+
+Limits: over mountains the truncated tendency makes energy and momentum
+(-4e-6 of the energy per day at T21, -4e-7 at T42, 1e-3 m/s per day); its
+uniform-T and solid-body parts are corrected with global sums
+(`_without_sources`), a projection whose size is the truncation error. With
+`JAX_ENABLE_X64=0` the mean T coefficient rounds at 3e-8 per step: run the
+spectral cores with x64, as the project requires.
 
 The table below is from before this change.
 

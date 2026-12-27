@@ -1853,7 +1853,10 @@ def return_damping_loss(pre, post, grid, sigma_coord, c_p=constants.c_pd,
 
     The means are taken over the energy ``c_p T + K`` after the truncation of
     the heat, so each layer keeps its energy and angular momentum to
-    rounding."""
+    rounding.  Over a rough surface pressure a filter of the coefficients can
+    raise the mass-weighted kinetic energy of a layer: that heat is negative
+    and the budget still closes.  The 2/3 state truncation, applied after
+    this, keeps the global integrals, not those of each layer."""
     acc = conservation_accumulator(post.T_hat.data)
     n = post.T_hat.data.shape[-1]
     pair = [jnp.concatenate([getattr(s, f).data for s in (pre, post)], axis=-1)
@@ -2008,8 +2011,10 @@ def _without_sources(state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat,
     the mountain torque ``-int p_s dphi_s/dlon dA`` alone (:func:`integrals`).
     The products of the equations keep both, their truncation to the resolved
     modes does not: over a 2.5 km mountain at T42 it made 4e-7 of the energy
-    and 1e-3 m/s of mean wind per day.  The twin of
-    :func:`without_mass_source`."""
+    and 1e-3 m/s of mean wind per day.  This is a projection of the truncated
+    tendency with global sums, not a local identity: its size is the
+    truncation error, and falls with the resolution (-4e-6 of the energy per
+    day at T21, -4e-7 at T42).  The twin of :func:`without_mass_source`."""
     c_p, cos = constants.c_pd, grid.cos_lat[:, None, None]
     area, arm = grid.grid_area[..., None], grid.radius * cos
     w = area * sigma_coord.layer_thickness_dp(p_s)
