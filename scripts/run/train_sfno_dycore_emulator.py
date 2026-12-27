@@ -270,8 +270,12 @@ def cast_precision(tree, precision):
 def build(run, n_state, n_plev, const, grid, project=None):
     """``(model, optimizer)`` of the run recorded in ``run`` (run.json), the
     model in the run's precision; ``const`` = indices of the constant input
-    state channels.  ``grid`` must be in the same precision."""
+    state channels.  ``grid`` must be in the same precision.  With
+    ``grad_clip_norm`` in ``run``, the first element of the optimizer state is
+    the last gradient's global norm before the cap."""
     import jax
+    import jax.numpy as jnp
+    import optax
     from legoesm.ml.sfno import SFNO, SFNOConfig
     from legoesm.ml.training import TrainingConfig, create_optimizer
     drop = set(np.asarray(const).tolist())
@@ -284,13 +288,22 @@ def build(run, n_state, n_plev, const, grid, project=None):
     steps_per_epoch = -(-len(run["train"]) // run["batch_size"])
     tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
                            total_steps=run["epochs"] * steps_per_epoch)
+    cap = run.get("grad_clip_norm")
+    if cap is not None:
+        tconf = tconf._replace(grad_clip_norm=cap)
     print(f"[CONFIG] {config} {tconf} grid {grid.n_lat}x{grid.n_lon} "
           f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
     model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state,
                      project)
-    return cast_precision(model, run["precision"]), create_optimizer(tconf)
+    optimizer = create_optimizer(tconf)
+    if cap is not None:
+        optimizer = optax.chain(optax.GradientTransformation(
+            lambda params: jnp.zeros((), jnp.float32),
+            lambda grads, state, params=None: (
+                grads, optax.global_norm(grads).astype(jnp.float32))), optimizer)
+    return cast_precision(model, run["precision"]), optimizer
 
 
 def require_finite(tree, what):
@@ -379,6 +392,9 @@ def main(argv=None):
                     "instead of --data's; the statistics also weight the loss")
     ap.add_argument("--keep-checkpoints", type=int, default=0,
                     help="delete all but the newest N epoch files after each save; 0 = keep all")
+    ap.add_argument("--grad-clip-norm", type=float, default=None,
+                    help="cap on the gradient's global norm (absent: the optimizer's "
+                    "default); every update that reaches it is logged")
     ap.add_argument("--conserve-q-width", type=float, default=None,
                     help="model-level data only, required there and recorded for the scorer: "
                     "width [kg/kg] of the positivity of vapour in the conservation step")
@@ -391,6 +407,8 @@ def main(argv=None):
     if (min(args.checkpoint_every_steps, args.keep_checkpoints) < 0
             or args.batch_size <= 0 or args.epochs <= 0):
         ap.error("checkpoint cadence and count must be >=0; batch size and epochs must be >0")
+    if args.grad_clip_norm is not None and not 0.0 < args.grad_clip_norm < np.inf:
+        ap.error("--grad-clip-norm must be positive and finite")
 
     import jax
     import jax.numpy as jnp
@@ -448,7 +466,7 @@ def main(argv=None):
     run = {**{k: v for k, v in vars(args).items()
               if k not in ("resume", "keep_checkpoints") and (
                   k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
-                            "gradient_checkpoint", "full_truncation") or v)},
+                            "gradient_checkpoint", "full_truncation", "grad_clip_norm") or v)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -526,6 +544,7 @@ def main(argv=None):
         losses = (list(np.asarray(progress["losses"])[: -(-start // args.batch_size)])
                   if progress is not None else [])
         firsts = range(start, len(train), args.batch_size)
+        norms = []                          # since the last (re)start, logged only
         for s, pairs in zip(firsts, prefetch(
                 lambda s: [load_pair(train[i]) for i in order[s:s + args.batch_size]], firsts)):
             model, opt_state, loss = step(model, opt_state, *batch(pairs))
@@ -533,6 +552,12 @@ def main(argv=None):
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
             global_step = epoch * -(-len(train) // args.batch_size) + len(losses)
+            if args.grad_clip_norm is not None:
+                norms.append(float(opt_state[0]))
+                if norms[-1] >= args.grad_clip_norm:
+                    print(f"[CAP] update {global_step} gradient norm {norms[-1]:.4g} loss "
+                          f"{losses[-1]:.4g} {[p.name for p in (train[i] for i in order[s:s + args.batch_size])]}",
+                          flush=True)
             if args.checkpoint_every_steps and global_step % args.checkpoint_every_steps == 0:
                 require_finite((model, opt_state), f"state at step {global_step}")
                 p = progress_template(run)
@@ -558,6 +583,10 @@ def main(argv=None):
                 old.unlink()
         progress = None
         print(f"[EPOCH] {json.dumps(row)}", flush=True)
+        if norms:
+            print(f"[NORM] epoch {epoch}, last {len(norms)} updates: median {np.median(norms):.4g} "
+                  f"99% {np.quantile(norms, 0.99):.4g} largest {max(norms):.4g}, at the cap "
+                  f"{sum(n >= args.grad_clip_norm for n in norms)}", flush=True)
 
 
 if __name__ == "__main__":

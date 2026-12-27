@@ -201,6 +201,55 @@ def test_pruned_run_keeps_the_newest_checkpoint_and_the_same_result(data, tmp_pa
         trainer.main(_args(root, tmp_path / "neg", 1, "--keep-checkpoints", "-1"))
 
 
+def test_grad_clip_norm_caps_logs_and_is_part_of_the_run(data, tmp_path, capsys, monkeypatch):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, grid = data
+    import jax.numpy as jnp
+    plain, loose, tight, again = (tmp_path / k for k in ("plain", "loose", "tight", "again"))
+    trainer.main(_args(root, plain, 2))
+    assert "grad_clip_norm" not in json.loads((plain / "run.json").read_text())
+    assert "[CAP]" not in capsys.readouterr().out
+    trainer.main(_args(root, loose, 2, "--grad-clip-norm", "1.0"))      # the optimizer's default
+    log = capsys.readouterr().out
+    norms = [float(line.split("largest ")[1].split(",")[0]) for line in log.splitlines()
+             if line.startswith("[NORM]")]
+    assert len(norms) == 2 and min(norms) > 0.0
+    trainer.main(_args(root, tight, 2, "--grad-clip-norm", "1e-6"))
+    log = capsys.readouterr().out
+    assert min(norms) > 1e-6 and log.count("[CAP]") == 4                # 2 epochs x 2 batches, all capped
+    assert "grad_clip_norm=1e-06" in log
+    run = json.loads((tight / "run.json").read_text())
+    assert run["grad_clip_norm"] == 1e-6
+
+    def model_of(out):
+        r = json.loads((out / "run.json").read_text())
+        model, opt = trainer.build(r, N_STATE, N_PLEV, W, grid)
+        full = (model, opt.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0))
+        got = eqx.tree_deserialise_leaves(str(out / "epoch_0001.eqx"), full)
+        return [np.asarray(a) for a in jax.tree.leaves(eqx.filter(got[0], eqx.is_array))], got[1]
+
+    a, b, c = (model_of(out) for out in (plain, loose, tight))
+    for x, y in zip(a[0], b[0]):                                        # recording the norm changes nothing
+        np.testing.assert_array_equal(x, y)
+    assert any(not np.array_equal(x, y) for x, y in zip(a[0], c[0]))
+    # Adam's first moment saw the capped gradients: far below the uncapped run's
+    mu = [float(sum(np.sum(np.abs(np.asarray(v)) ** 2) for v in jax.tree.leaves(
+        s[1][1][0].mu)) ** 0.5) for s in (b[1], c[1])]
+    assert 0.0 < mu[1] <= 1e-6 * (1 + 1e-6) < mu[0]
+    # resume: exact, and refused with another cap or none
+    trainer.main(_args(root, again, 2, "--grad-clip-norm", "1e-6"))
+    (again / "epoch_0001.eqx").unlink()
+    for other in ((), ("--grad-clip-norm", "1e-5")):
+        with pytest.raises(SystemExit, match="differ"):
+            trainer.main(_args(root, again, 2, "--resume", *other))
+    trainer.main(_args(root, again, 2, "--resume", "--grad-clip-norm", "1e-6"))
+    assert (again / "epoch_0001.eqx").read_bytes() == (tight / "epoch_0001.eqx").read_bytes()
+    for bad in ("0", "-1", "inf", "nan"):
+        with pytest.raises(SystemExit):
+            trainer.main(_args(root, tmp_path / "bad", 1, "--grad-clip-norm", bad))
+
+
 def test_an_inert_leaf_stops_the_run_before_any_step(data, tmp_path, monkeypatch):
     root, _ = data
     import legoesm.training.inert_params as ip
