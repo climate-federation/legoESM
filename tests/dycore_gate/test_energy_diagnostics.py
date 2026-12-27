@@ -102,6 +102,8 @@ def test_compute_nh_energy_default_is_bitwise_the_base():
     base.__dict__["__name__"] = "_base_conservation"
     exec(compile(src, rel, "exec"), base.__dict__)
     st, grid, hc, tm = _nh_fixture(4)
+    # uneven terrain: a Jacobian of one would hide its use
+    tm.jacobian = jnp.asarray(np.random.default_rng(6).uniform(0.5, 2.0, tm.jacobian.shape))
     got = cons.compute_nh_energy(st, grid, hc, tm)
     want = base.compute_nh_energy(st, grid, hc, tm)
     for k in want:

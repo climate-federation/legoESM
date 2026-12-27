@@ -5,7 +5,7 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
 
 | tier | what | where | when |
 |---|---|---|---|
-| 1 | registry exhaustiveness, conservation probes vs budgets (fp64 and fp32), dycore swap through the driver, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate` job, ~7.5 min in two pytest processes) |
+| 1 | registry exhaustiveness, conservation probes vs budgets (fp64 and fp32), dycore swap through the driver, STRICT moist-buoyancy probes, factory products, budget ratchet vs base, gate self-tests | `tests/dycore_gate/` | every PR, merge queue, main, nightly (`dycore-gate`, the verdict over parallel parts; the longest takes 17 min on a GitHub runner) |
 | 2 | full `--quick` atmosphere matrix per grid, strictly validated | `scripts/matrix/dycore_gate.py` | nightly, manual, every merge group and push to main, PRs unless only docs prose/images changed |
 | 3 | protection | `.github/CODEOWNERS` | always |
 

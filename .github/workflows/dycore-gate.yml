@@ -2,8 +2,10 @@
 #
 # Tier 1 `dycore-gate`: ALWAYS runs (every PR, merge queue, push to main,
 #   nightly) -- registry exhaustiveness + fp64 conservation probes against
-#   committed budgets + the tier-2 validator's planted-failure tests.
-#   One always-present job so it can be a REQUIRED check.
+#   committed budgets + the tier-2 validator's planted-failure tests, in
+#   parallel parts, none of which accepts a skipped probe.  `dycore-gate`
+#   itself is the always-present verdict over them, so it can be a REQUIRED
+#   check.
 # Tier 2 `dycore-gate-matrix (<grid>)`: the full --quick atmosphere matrix per
 #   grid, strictly validated (scripts/matrix/dycore_gate.py).  Nightly,
 #   workflow_dispatch, EVERY merge group, push to main, and PRs whose
@@ -36,8 +38,104 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dycore-gate:
-    name: dycore-gate
+  # Parts, each in its own process and well below 60 minutes on a 4-vCPU runner
+  # (55 minutes in one, 2026-12-27; every probe AND factory build in one session
+  # peaks at ~6.5 GB).  `rest` runs whatever the others do not name.
+  dycore-gate-part:
+    name: dycore-gate-part (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # every part says itself that it passed: the result of a matrix job has been
+    # "success" although one leg never got a runner (github community 211624)
+    outputs:
+      conservation: ${{ steps.probes.outputs.conservation }}
+      momentum: ${{ steps.probes.outputs.momentum }}
+      moist: ${{ steps.probes.outputs.moist }}
+      sponge: ${{ steps.probes.outputs.sponge }}
+      rest: ${{ steps.probes.outputs.rest }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: conservation
+            files: test_conservation_budgets.py test_dycore_swap.py
+          - part: momentum
+            files: test_momentum_precision.py
+          - part: moist
+            files: test_moist_buoyancy.py
+          - part: sponge
+            files: test_sponge_energy.py test_factory_products.py
+          - part: rest
+            files: ""
+            ignore: >-
+              test_conservation_budgets.py test_dycore_swap.py
+              test_momentum_precision.py test_moist_buoyancy.py
+              test_sponge_energy.py test_factory_products.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
+      - name: Tier 1 (registry, fp64 conservation probes, gate self-tests)
+        id: probes
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: "cpu"
+          # the ratchet test compares budgets/manifest against this commit
+          # (nightly and manual runs have no base: themselves)
+          DYCORE_GATE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+          PART: ${{ matrix.part }}
+          FILES: ${{ matrix.files }}
+          IGNORE: ${{ matrix.ignore }}
+        run: |
+          # by name: a collection rule of the repository cannot leave one out
+          paths=(); for f in $FILES; do paths+=("tests/dycore_gate/$f"); done
+          if [ -z "$FILES" ]; then
+            for p in tests/dycore_gate/test_*.py; do
+              [[ " $IGNORE " == *" ${p##*/} "* ]] || paths+=("$p")
+            done
+          fi
+          # addopts: the repository's default leaves tests marked slow out
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" --timeout=1800 --tb=short -q \
+            --junitxml=results/dycore_gate/part.xml
+          # a probe that skips or is not there has not passed; a baseline file
+          # that the base does not hold yet has nothing to be compared with
+          .venv/bin/python - "${paths[@]}" <<'PY'
+          import os, sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("results/dycore_gate/part.xml").findall(".//testcase")
+          passed = [c.get("classname") + "." for c in cases if not len(c)]
+          for path in sys.argv[1:]:
+              module = path[:-len(".py")].replace("/", ".") + "."
+              assert any(p.startswith(module) for p in passed), f"nothing passed in {path}"
+          here = "tests.dycore_gate."
+          ratchets = {(here + "test_ratchet", f"test_no_loosening_against_base[{f}]"): f
+                      for f in ("budgets.json", "momentum_budgets.json", "matrix_manifest.json")}
+          ratchets[here + "test_moist_buoyancy",
+                   "test_moist_pending_only_shrinks_against_base"] = "moist_pending.json"
+          for case in cases:
+              module, name = case.get("classname"), case.get("name")
+              file = ratchets.get((module, name))
+              # moist_pending.json, which only shrinks, lists the expected failures
+              pending = module == here + "test_moist_buoyancy" and name.split("[")[0] in (
+                  "test_moist_probe", "test_driver_initialized_state_carries_and_keeps_moisture")
+              for skip in case.findall("skipped"):
+                  why = skip.get("type"), skip.get("message")
+                  assert pending and why[0] == "pytest.xfail" or file and why == (
+                      "pytest.skip", f"{file} not on {os.environ['DYCORE_GATE_BASE_REF']} "
+                      "yet (introducing commit)"), (case.attrib, why)
+          PY
+          echo "$PART=passed" >> "$GITHUB_OUTPUT"
+
+  dycore-gate-two-device:
+    name: dycore-gate-two-device
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -52,38 +150,47 @@ jobs:
       # the unpublished workspace members (legoesm-core~=1.0.0, ...)
       - run: python -m pip install uv
       - run: uv sync --extra dev --python 3.11
-      - name: Tier 1 (registry, fp64 conservation probes, gate self-tests)
-        env:
-          JAX_ENABLE_X64: "1"
-          JAX_PLATFORMS: "cpu"
-          # the ratchet test compares budgets/manifest against this commit
-          DYCORE_GATE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        # two processes: one session holding every probe AND factory build
-        # peaks at ~6.5 GB (2026-12-01); split, each stays well below
-        run: |
-          .venv/bin/python -m pytest tests/dycore_gate/ --timeout=1800 --tb=short -q \
-            --ignore=tests/dycore_gate/test_factory_products.py
-          .venv/bin/python -m pytest tests/dycore_gate/test_factory_products.py \
-            --timeout=1800 --tb=short -q
       - name: Two-device driver regressions (no skips)
         env:
           JAX_ENABLE_X64: "1"
           JAX_PLATFORMS: "cpu"
           XLA_FLAGS: "--xla_force_host_platform_device_count=2"
         run: |
-          .venv/bin/python -m pytest \
-            tests/parallel/test_latlon_spmd_moisture.py \
-            tests/parallel/test_latlon_dry_default_digests.py \
-            tests/parallel/test_icon_nh_spmd_parity.py \
+          paths=(tests/parallel/test_latlon_spmd_moisture.py
+                 tests/parallel/test_latlon_dry_default_digests.py
+                 tests/parallel/test_icon_nh_spmd_parity.py)
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" \
             --timeout=1800 --tb=short -q \
             --junitxml=results/dycore_gate/parallel.xml
-          .venv/bin/python - <<'PY'
+          .venv/bin/python - "${paths[@]}" <<'PY'
+          import sys
           from xml.etree import ElementTree
           report = ElementTree.parse("results/dycore_gate/parallel.xml")
-          cases = report.findall(".//testcase")
-          assert cases, "two-device driver regressions collected no tests"
+          ran = [c.get("classname") + "." for c in report.findall(".//testcase")]
+          for path in sys.argv[1:]:
+              module = path[:-len(".py")].replace("/", ".") + "."
+              assert any(c.startswith(module) for c in ran), f"{path} collected no tests"
           assert not report.findall(".//skipped"), "two-device driver regressions skipped tests"
           PY
+
+  # The one required check: always present, green only if every part is
+  dycore-gate:
+    name: dycore-gate
+    needs: [dycore-gate-part, dycore-gate-two-device]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verdict
+        shell: python
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          import json, os
+          needs = json.loads(os.environ["NEEDS"])
+          print(json.dumps(needs, indent=1))
+          assert {n["result"] for n in needs.values()} == {"success"}
+          assert needs["dycore-gate-part"]["outputs"] == dict.fromkeys(
+              ("conservation", "momentum", "moist", "sponge", "rest"), "passed")
 
   classify:
     name: dycore-gate tier-2 path classifier
@@ -129,6 +236,13 @@ jobs:
     if: needs.classify.outputs.run == 'true'
     runs-on: ${{ vars.DYCORE_GATE_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 350
+    outputs:      # as in dycore-gate-part
+      cubed_sphere: ${{ steps.grid.outputs.cubed_sphere }}
+      latlon: ${{ steps.grid.outputs.latlon }}
+      icosahedral: ${{ steps.grid.outputs.icosahedral }}
+      spectral: ${{ steps.grid.outputs.spectral }}
+      speedy: ${{ steps.grid.outputs.speedy }}
+      icon: ${{ steps.grid.outputs.icon }}
     strategy:
       fail-fast: false
       matrix:
@@ -144,6 +258,7 @@ jobs:
       - run: python -m pip install uv
       - run: uv sync --extra dev --python 3.11
       - name: Tier 2 quick matrix + strict validation
+        id: grid
         env:
           JAX_ENABLE_X64: "1"
           JAX_PLATFORMS: "cpu"
@@ -151,6 +266,7 @@ jobs:
         run: |
           .venv/bin/python -m scripts.matrix.dycore_gate --grid ${{ matrix.grid }} \
             --output results/dycore_gate/${{ matrix.grid }} --timeout-min 330
+          echo "${{ matrix.grid }}=passed" >> "$GITHUB_OUTPUT"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -168,6 +284,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - shell: bash
+        env:
+          GRIDS: ${{ toJSON(needs.dycore-gate-matrix.outputs) }}
         run: |
           set -u
           c="${{ needs.classify.result }}"; run="${{ needs.classify.outputs.run }}"
@@ -176,6 +294,9 @@ jobs:
           [ "$c" = "success" ] || { echo "classifier did not succeed"; exit 1; }
           case "$run" in
             false) [ "$m" = "skipped" ] || { echo "tier 2 not needed but matrix=$m"; exit 1; } ;;
-            true)  [ "$m" = "success" ] || { echo "tier 2 required, matrix=$m"; exit 1; } ;;
+            true)  [ "$m" = "success" ] || { echo "tier 2 required, matrix=$m"; exit 1; }
+                   for g in cubed_sphere latlon icosahedral spectral speedy icon; do
+                     grep -q "\"$g\": \"passed\"" <<< "$GRIDS" || { echo "$g did not run"; exit 1; }
+                   done ;;
             *)     echo "malformed classifier output '$run'"; exit 1 ;;
           esac
