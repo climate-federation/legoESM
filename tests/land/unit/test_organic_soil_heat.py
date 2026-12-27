@@ -58,6 +58,15 @@ def test_enthalpy_and_heat_capacity_agree_through_freezing():
     dE = jax.jvp(E, (T,), (jnp.ones_like(T),))[1]
     np.testing.assert_allclose(np.asarray(dE), np.asarray(
         st.compute_apparent_heat_capacity(T, theta, HYD, cfg) * GRID.dz), rtol=1e-10)
+    # and the organic solids add exactly their own storage, frozen or not
+    more = (1.0 - HYD.theta_sat) * OM * (2.5e6 - 2.0e6)
+    plain = cfg._replace(organic_fraction=None)
+    np.testing.assert_allclose(
+        np.asarray(E(T) - st.soil_layer_enthalpy(T, theta, GRID.dz, HYD, plain)),
+        np.asarray(more * (T - constants.T_freeze) * GRID.dz), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(
+        np.asarray(st.compute_apparent_heat_capacity(T, theta, HYD, cfg)
+                   - st.compute_apparent_heat_capacity(T, theta, HYD, plain)), np.asarray(more), rtol=1e-6, atol=1e-6)
     back = st.invert_soil_layer_enthalpy(E(T), T + 1.5, theta, GRID.dz, HYD, cfg)
     np.testing.assert_allclose(np.asarray(back), np.asarray(T), atol=1e-8)
 

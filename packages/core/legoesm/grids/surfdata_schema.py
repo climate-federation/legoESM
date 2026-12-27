@@ -77,11 +77,13 @@ def read_organic_matter(ds):
     Our files written before 2026-12-27 carry ``organic`` instead: organic CARBON in
     mass percent under a wrong ``kg m-3`` label.  It is converted here with the
     file's bulk density, a product of two cell means (about 1.5 times the observed
-    global carbon stock of the top metre: both vary against each other in a cell)."""
+    global carbon stock of the top metre: both vary against each other in a cell);
+    the ``method`` attribute says so and is kept by files written from it."""
     for name in ("ORGANIC", "organic_matter"):
         if name in ds:
             return ds[name]
-    return organic_matter_density(ds["organic"], ds["bulk_density"])
+    return organic_matter_density(ds["organic"], ds["bulk_density"]).assign_attrs(
+        method="product of cell-mean organic carbon and bulk density")
 
 
 def _da(dims, data, name):
@@ -89,7 +91,8 @@ def _da(dims, data, name):
     units, long_name = SURFDATA_VARS[name]
     return xr.DataArray(
         np.asarray(data), dims=dims, name=name,
-        attrs={"units": units, "long_name": long_name},
+        attrs={"units": units, "long_name": long_name,
+               **{k: v for k, v in getattr(data, "attrs", {}).items() if k == "method"}},
     )
 
 

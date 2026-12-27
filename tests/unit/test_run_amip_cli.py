@@ -933,10 +933,11 @@ def test_land_soil_organic_heat_round_trip_and_scope():
     assert cfg("--no-land-soil-organic-heat").land_soil_organic_heat is False
     on = cfg("--land-soil-organic-heat")
     assert on.land_soil_organic_heat is True
-    from legoesm.driver.run_config_yaml import load_yaml_config
-    for deck in ("amip/amip_production.yaml", "cmip/cmip_ocean_slab.yaml"):
-        rows = load_yaml_config(str(_repo_root() / "config" / deck), build_arg_parser())
-        assert rows["land_soil_organic_heat"] is True, deck
+    import yaml
+    for deck, want in (("amip/amip_production", True), ("cmip/cmip_ocean_slab", True),
+                       ("amip/amip_prescribed_land", False), ("esoteric/em2009_aquaplanet", False)):
+        rows = yaml.safe_load((_repo_root() / "config" / f"{deck}.yaml").read_text())
+        assert rows["land_soil_organic_heat"] is want, deck
     try:
         on.validate_strict()
     except ValueError as exc:                    # (this bare deck has no land mask)

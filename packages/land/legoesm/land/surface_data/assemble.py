@@ -64,7 +64,11 @@ def build_v1_surfdata(
             out = conservative_regrid_latlon(a, src_lat, src_lon, tgt_lat, tgt_lon)
             return np.moveaxis(out, -1, 0)
 
-        soil = {v: _regrid_soil((read_organic_matter(hs) if v == "organic" else hs[v]).values)
+        if "organic_matter" not in hs:
+            raise ValueError(
+                f"{hwsd_soil_nc}: no organic_matter; this soil file is older than "
+                "2026-12-27 (carbon in percent), rebuild it from HWSD2")
+        soil = {v: _regrid_soil(hs["organic_matter" if v == "organic" else v].values)
                 for v in _SOIL_VARS}
         soil_dz = np.asarray(hs["soil_dz"].values, dtype=np.float64)
     finally:
@@ -131,8 +135,9 @@ def _load_base_static(base_surfdata_nc: str) -> dict:
         f_land_pct = _static2d("f_land")             # percent [0-100]; None if absent
         return {
             "tgt_lat": tgt_lat, "tgt_lon": tgt_lon, "base_pft": base_pft,
-            "soil": {v: (np.asarray(read_organic_matter(base).values, dtype=np.float64)
-                         if v == "organic" else _get(v)) for v in _SOIL_VARS},
+            "soil": {v: _get(v) for v in _SOIL_VARS} | {
+                "organic": (read_organic_matter(base).astype(np.float64).load()
+                            if {"organic_matter", "organic"} & set(base.data_vars) else None)},
             "veg": {v: _get(v) for v in
                     ("monthly_lai", "monthly_sai", "monthly_height_top", "monthly_height_bot")},
             "soil_color": _get("soil_color"), "soil_dz": _get("soil_dz"),

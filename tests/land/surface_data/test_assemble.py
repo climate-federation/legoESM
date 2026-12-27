@@ -65,6 +65,36 @@ class _ToyGrid:
         self.ncol = nlat * nlon
 
 
+def _as_old_file(path, out):
+    """The same file as written before 2026-12-27: 2 % organic carbon as ``organic``."""
+    with xr.open_dataset(path) as ds:
+        ds.assign(organic=ds.organic_matter * 0.0 + 2.0).drop_vars("organic_matter").to_netcdf(out)
+    return out
+
+
+def test_an_old_soil_file_is_refused_and_an_old_base_stays_marked(tmp_path):
+    from legoesm.land.surface_data.assemble import _load_base_static, _write_transient
+    clm, soil, v1 = (str(tmp_path / f"{n}.nc") for n in ("clm", "soil", "v1"))
+    _write_clm(clm)
+    _write_hwsd_soil(soil, bulk=1300.0)
+    with pytest.raises(ValueError, match="rebuild it from HWSD2"):
+        build_v1_surfdata(clm, _as_old_file(soil, str(tmp_path / "old_soil.nc")), v1)
+    build_v1_surfdata(clm, soil, v1)
+    new, old = str(tmp_path / "new.nc"), _as_old_file(v1, str(tmp_path / "old.nc"))
+    for base_nc, density, marked in ((v1, 5.0, False), (old, 0.02 * 1300.0 / 0.58, True)):
+        base = _load_base_static(base_nc)
+        _write_transient(new, base, [2000.0], base["base_pft"][None] / 100.0, "test")
+        for _ in range(2):                   # and a file written from that file
+            with xr.open_dataset(new) as ds:
+                np.testing.assert_allclose(np.nanmax(ds.organic_matter), density, rtol=1e-5)
+                assert ("method" in ds.organic_matter.attrs) is marked
+            base = _load_base_static(new)
+            _write_transient(new, base, [2000.0], base["base_pft"][None] / 100.0, "test")
+    with xr.open_dataset(v1) as ds:          # cover without soil still loads
+        ds.drop_vars("organic_matter").to_netcdf(str(tmp_path / "bare.nc"))
+    assert _load_base_static(str(tmp_path / "bare.nc"))["soil"]["organic"] is None
+
+
 def test_build_v1_and_load(tmp_path):
     clm = str(tmp_path / "clm.nc"); soil = str(tmp_path / "soil.nc")
     out = str(tmp_path / "v1.nc")

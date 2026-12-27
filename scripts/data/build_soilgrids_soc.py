@@ -54,7 +54,7 @@ import os
 
 import numpy as np
 
-from legoesm.grids.surfdata_schema import OC_PER_OM, read_organic_matter
+from legoesm.grids.surfdata_schema import OC_PER_OM
 
 # --- SoilGrids 2.0 mapped-unit conventions (ISRIC; https://www.isric.org/
 #     explore/soilgrids/faq-soilgrids -> "Available soil properties") ----------
@@ -188,11 +188,11 @@ def read_surfdata_organic(surf_path):
 
     ds = xr.open_dataset(surf_path, decode_times=False)
     try:
-        if not {"ORGANIC", "organic_matter", "organic"} & set(ds.data_vars):
+        if "ORGANIC" not in ds:
             raise SystemExit(
-                f"surfdata {surf_path} has no organic matter variable "
+                f"surfdata {surf_path} is no CLM5 surfdata: no ORGANIC "
                 f"(available: {sorted(ds.data_vars)[:30]}...)")
-        org = np.asarray(read_organic_matter(ds).values, dtype=np.float64)  # (nlev, nlat, nlon)
+        org = np.asarray(ds["ORGANIC"].values, dtype=np.float64)  # (nlev, nlat, nlon)
         lat = np.asarray(ds["LATIXY"].values, dtype=np.float64)[:, 0]
         lon = np.asarray(ds["LONGXY"].values, dtype=np.float64)[0, :]
     finally:

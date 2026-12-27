@@ -105,6 +105,7 @@ class GlobalSurfaceDataConfig(NamedTuple):
     # --- soil (static) ---
     sand_var: str = "PCT_SAND"          # (nlevsoi, nlat, nlon) percent
     clay_var: str = "PCT_CLAY"          # (nlevsoi, nlat, nlon) percent
+    organic_var: str = "ORGANIC"        # (nlevsoi, nlat, nlon) organic matter, kg/m^3
     bulk_density_var: str = "BULK_DENSITY"
     color_var: str = "SOIL_COLOR"       # (nlat, nlon) int class
     soil_depth_var: str = "DZSOI"       # (nlevsoi,) source layer thicknesses [m]
@@ -233,7 +234,7 @@ def get_surfdata_preset(name: str) -> GlobalSurfaceDataConfig:
         # Clean 1-D lat/lon coords; cell_area already in m^2 (area_scale=1.0).
         return GlobalSurfaceDataConfig(
             dataset="legoesm_surfdata",
-            sand_var="sand_pct", clay_var="clay_pct",
+            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic_matter",
             bulk_density_var="bulk_density", color_var="soil_color",
             soil_depth_var="soil_dz",
             land_frac_var="f_land", lake_var="f_lake", glacier_var="f_glacier",
@@ -613,7 +614,9 @@ def load_global_surface_data(
             src_lat=src_lat, src_lon=src_lon, src_soil_depth=src_soil_depth,
             sand=_orient_latlon_last(sds[config.sand_var], lat_dim, lon_dim) * s,
             clay=_orient_latlon_last(sds[config.clay_var], lat_dim, lon_dim) * s,
-            organic=_orient_latlon_last(read_organic_matter(sds), lat_dim, lon_dim),
+            organic=_orient_latlon_last(
+                sds[config.organic_var] if config.organic_var in sds
+                else read_organic_matter(sds), lat_dim, lon_dim),
             bulk_density=_orient_latlon_last(sds[config.bulk_density_var], lat_dim, lon_dim),
             soil_color=_orient_latlon_last(sds[config.color_var], lat_dim, lon_dim),
             years=years,

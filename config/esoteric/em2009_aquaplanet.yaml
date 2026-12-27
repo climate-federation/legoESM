@@ -15,6 +15,7 @@ ocean_flux_on_ocean_surface: false # needs a land model; the handback anchors th
 mpas_land_beta: 1.0
 mpas_land_lapse_K_per_km: 0.0
 land_soil_freeze_thaw: false
+land_soil_organic_heat: false
 land_update_seconds: 0.0
 land_calibrated_physics: false
 land_canopy_rh_cap_smoothing_width: null

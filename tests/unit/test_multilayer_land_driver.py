@@ -119,8 +119,11 @@ def _patch_land_loaders(monkeypatch):
             params = bare_land_surface_params(n)._replace(albedo_veg=f(0.15))
         # Every column covered by one plant type, so the gap-filler keeps these
         # values instead of reverting them to bare soil.
-        gsd = SimpleNamespace(pft_frac=np.ones((n, 1), dtype=np.float32),
-                              organic=jnp.full((n, land_config.soil_grid.n_layers), 65.0))
+        gsd = SimpleNamespace(
+            pft_frac=np.ones((n, 1), dtype=np.float32),
+            f_land=np.ones((1, n)), f_lake=np.zeros((1, n)), f_glacier=np.zeros((1, n)),
+            organic=jnp.full((n, getattr(getattr(land_config, "soil_grid", None),
+                                         "n_layers", 1)), 65.0))
         return land_config, params, gsd
 
     monkeypatch.setattr(_bd, "init_land_surface_data", _fake_land_surface_data)
@@ -1148,16 +1151,17 @@ def test_soil_freeze_thaw_reaches_the_land_the_mpas_run_builds(monkeypatch, tmp_
         multilayer_soil_depth=cal["soil_grid"].total_depth,
     )
     got = {}
-    for on in (False, True):
-        cfg = base._replace(land_soil_freeze_thaw=on, land_soil_organic_heat=on)
+    for on, organic in ((False, True), (True, False)):
+        cfg = base._replace(land_soil_freeze_thaw=on, land_soil_organic_heat=organic)
         cfg.validate_strict()
         drv = ModelDriver(cfg, output_dir=tmp_path / f"ft{int(on)}")
         drv.setup()
         th = drv.physics.land_ml_cfg.thermal
         got[on] = th.enable_freeze_thaw
-        assert (th.organic_fraction is not None) is on
-        if on:
-            assert th.organic_fraction.shape == (len(th.C_soil), cfg.multilayer_n_layers)
+        assert (th.organic_fraction is not None) is organic
+        if organic:
+            np.testing.assert_allclose(th.organic_fraction,
+                                       np.full((len(th.C_soil), cfg.multilayer_n_layers), 0.5))
         # the per-column baked thermal inertia survives the override
         assert np.ndim(th.C_soil) == 2
     assert got == {False: False, True: True}

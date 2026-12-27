@@ -83,6 +83,9 @@ def test_organic_matter_reaches_the_soil_heat_only_on_request(tmp_path):
         om = with_organic_soil_heat(cfg, gsd).thermal.organic_fraction
         assert om.shape == cfg.hydraulics.theta_sat.shape
         np.testing.assert_allclose(np.asarray(om), density / 130.0, rtol=1e-5)
+        ice = gsd._replace(f_glacier=gsd.f_glacier.at[:, 0].set(2.0))   # one ice column
+        om = np.asarray(with_organic_soil_heat(cfg, ice).thermal.organic_fraction)
+        assert (om[0] == 0.0).all() and (om[1:] > 0.0).all()
 
 
 def test_init_land_surface_data_takes_a_pathlib_path(tmp_path):
