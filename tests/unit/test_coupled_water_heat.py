@@ -182,7 +182,8 @@ def test_the_water_heat_uses_the_heat_capacity_of_the_ocean_model():
     from legoesm.coupler.ocean_forcing import ocean_heat_capacity
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
     from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
-    physics = OceanPhysicsConfig(lateral_mixing=LateralMixingConfig(scheme="none"))
+    physics = OceanPhysicsConfig(lateral_mixing=LateralMixingConfig(scheme="none"),
+                                 shortwave_penetration=None)
     T = []
     for c in (constants.c_sw, 1.1 * constants.c_sw):
         d, *_ = _driver("owned", c_sw=c, physics=physics)
