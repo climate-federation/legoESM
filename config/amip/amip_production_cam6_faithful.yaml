@@ -255,6 +255,15 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # skin and gives half of the original's evaporation from Arctic sea ice in July
 # (4.5 against 9.5 W/m2 for the same air and skin).
 sea_ice_tile_law: cice
+# CESM's AMIP runs prescribe where the ice is and how thick (2 m north, 1 m south);
+# snow and melt ponds on it evolve and set its brightness.  Driven by the original's
+# own weather of 1979, the melt ramp of the other decks misses the sunlight the ice
+# reflects by -26 (June, Arctic) to +25 W/m2 (January, Antarctic), this rule by -5
+# (June) to +3.  The file holds the original's snow and ponds at each month's start
+# (scripts/data/build_sea_ice_snow_init.py); a checkpoint carries them.
+sea_ice_albedo_scheme: snow_ponds
+sea_ice_snow_init_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_icesnow_mpas6.npz
+emissivity_ice: 0.95                   # ice_constants.F90:44 (default 0.97)
 # ---- ice sheets (CLM5) --------------------------------------------------------
 # CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
 # and release heat like deep ice: under the original's skin temperature of 1979

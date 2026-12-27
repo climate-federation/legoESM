@@ -6895,6 +6895,18 @@ def test_cam6_h2o_ch4ox_file_round_trips():
     assert off.cam6_h2o_ch4ox_file is None
 
 
+def test_snow_on_prescribed_sea_ice_round_trips():
+    """--sea-ice-albedo-scheme snow_ponds and its start file reach ExperimentConfig."""
+    parser = build_arg_parser()
+    on = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--sea-ice-albedo-scheme", "snow_ponds",
+        "--sea-ice-snow-init-file", "/x/snow.npz"]), parser))
+    assert (on.sea_ice_albedo_scheme, on.sea_ice_snow_init_file) == ("snow_ponds", "/x/snow.npz")
+    off = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical"]), parser))
+    assert (off.sea_ice_albedo_scheme, off.sea_ice_snow_init_file) == ("auto", None)
+
+
 def test_ifs_ozone_chem_round_trips():
     """--ifs-ozone-chem reaches ExperimentConfig and the AMIP round-trip."""
     from legoesm.driver.config import ExperimentConfig

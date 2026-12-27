@@ -2627,6 +2627,11 @@ class ExperimentConfig(NamedTuple):
     #     prognostic ice skin, recomputed every step: albedo_ice when the skin
     #     is <= T_freeze - width, the scheme's melting bare-ice value at
     #     T_freeze, linear between.  Needs ice_skin_prognostic=True.
+    #   "snow_ponds"          -> ice.prescribed_cover: snow and melt ponds evolve on
+    #     the prescribed ice and set its brightness, as in CESM's prescribed-ice
+    #     mode (2 m thick north, 1 m south); lighter skin, charged with the ice's
+    #     own radiation.  Needs the ice tile's own fluxes and sea_ice_tile_law
+    #     "cice"; starts from sea_ice_snow_init_file.
     sea_ice_albedo_scheme: str = "auto"
     sea_ice_melt_ramp_width_K: float = _ICE_SFC_DEFAULTS[
         "sea_ice_melt_ramp_width_K"]   # melt-ramp width below T_freeze [K]
@@ -2924,6 +2929,11 @@ class ExperimentConfig(NamedTuple):
     # build_cam6_hetfrz_aerosol.py --optics-out): the radiation solver's aerosol,
     # in place of the bulk and stratospheric files above.  None = those files.
     cam6_radiation_aerosol_optics_file: str | None = None
+    # npz of snow and pond water per ice area on the run's cells at the first of
+    # each month of one CESM year (scripts/data/build_sea_ice_snow_init.py): the
+    # start of sea_ice_albedo_scheme="snow_ponds" where no checkpoint carries
+    # them.  None = the ice starts bare.
+    sea_ice_snow_init_file: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -5434,7 +5444,7 @@ class ExperimentConfig(NamedTuple):
                 "ice_skin_prognostic=True (the override would be "
                 "silently inert)."
             )
-        _sia = ("auto", "constant", "maykut_untersteiner")
+        _sia = ("auto", "constant", "maykut_untersteiner", "snow_ponds")
         if self.sea_ice_albedo_scheme not in _sia:
             errors.append(
                 f"sea_ice_albedo_scheme={self.sea_ice_albedo_scheme!r} "
@@ -5444,6 +5454,29 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "sea_ice_albedo_scheme='maykut_untersteiner' reads the "
                 "prognostic ice skin; it requires ice_skin_prognostic=True.")
+        if self.sea_ice_albedo_scheme == "snow_ponds":
+            if normalize_grid_type(self.grid.grid_type) != "mpas":
+                errors.append(
+                    "sea_ice_albedo_scheme='snow_ponds' runs only on the MPAS "
+                    "mesh.")
+            if not (resolve_sea_ice_flux_split(self)
+                    and self.sea_ice_tile_law == "cice"):
+                errors.append(
+                    "sea_ice_albedo_scheme='snow_ponds' charges the ice its own "
+                    "fluxes, latent heat = L_s x vapour: it needs "
+                    "sea_ice_flux_split on "
+                    f"({sea_ice_flux_split_eligibility(self)[1] or 'eligible here'}) "
+                    "and sea_ice_tile_law='cice'.")
+            for _f in ("ice_thickness_m", "albedo_ice",
+                       "sea_ice_melt_ramp_width_K"):
+                if getattr(self, _f) != ExperimentConfig._field_defaults[_f]:
+                    errors.append(
+                        f"{_f}={getattr(self, _f)!r} would be silently inert: "
+                        "sea_ice_albedo_scheme='snow_ponds' has its own.")
+        elif self.sea_ice_snow_init_file:
+            errors.append(
+                "sea_ice_snow_init_file is read only with "
+                "sea_ice_albedo_scheme='snow_ponds'.")
         if not (math.isfinite(self.ice_skin_melt_cap_width_K)
                 and self.ice_skin_melt_cap_width_K >= 0.0):
             errors.append(

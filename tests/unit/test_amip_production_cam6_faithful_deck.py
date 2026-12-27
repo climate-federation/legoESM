@@ -62,7 +62,8 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
             for c in (prod, f)] == [("advective", "form"), ("flux_fct3", "mpas3")]
     assert f.dycore.mpas_tracer_coef_3rd_order == 1.0
     for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
-              "cam6_radiation_aerosol_optics_file", "cirrus_aerosol_file", "cam6_activation_aerosol_file"):
+              "cam6_radiation_aerosol_optics_file", "cirrus_aerosol_file", "cam6_activation_aerosol_file",
+              "sea_ice_snow_init_file"):
         assert getattr(f, k) and not getattr(prod, k), k
 
 
