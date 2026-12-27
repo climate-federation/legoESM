@@ -16,9 +16,12 @@ Gibbs oscillations near coastlines controlled by spectral hyperdiffusion.
 Equations (Boussinesq hydrostatic, vorticity-divergence form):
     d(vor)/dt  = -div((vor+f)*v) + curl(vert_adv + mixing)
     d(div)/dt  = curl((vor+f)*v) - lap(K + p'/rho_0) + div(vert_adv + mixing)
-    d(T)/dt    = -div(T*v) + T*div(v) - w*dT/dz + K_h*lap(T) + vert_diff(T)
-    d(S)/dt    = -div(S*v) + S*div(v) - w*dS/dz + K_h*lap(S) + vert_diff(S)
-    d(eta)/dt  = -sum_k(div * h_k)
+    d(h q)/dt  = -div(M*q - h*grad(chi)) - d(w*q)/dz + h*vert_diff(q),  q = T, S
+    d(eta)/dt  = -sum_k(div(M))
+with the volume transport M = h*v - (free-surface damping flux) and
+lap(chi) = lateral diffusion of q; the pressure term includes the slope of the
+levels, -(rho'/rho_0)*g*grad_s(z).  Volume, heat and salt are exact on an
+aquaplanet; pressure work equals the potential energy released.
 """
 
 from __future__ import annotations
@@ -28,8 +31,6 @@ import warnings
 
 import jax
 import jax.numpy as jnp
-
-_TINY = float(jnp.finfo(jnp.float32).tiny)  # Smallest normal float32 (~1.18e-38)
 
 from legoesm.core.field import Field
 from legoesm.core.operators import is_distributed
@@ -44,6 +45,7 @@ from legoesm.grids.gaussian import (
     sh_analysis_dmu_3d,
     uv_from_vordiv_3d,
     spectral_hyperdiffusion,
+    spectral_gradient_3d,
     spectral_hyperdiffusion_3d,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -310,10 +312,14 @@ def spectral_ocean_tendencies(
     )
     rho_prime = rho - rho_0
 
-    # Baroclinic pressure perturbation (top-down cumsum)
-    dp_layer = rho_prime * g * h_k.real
-    p_prime = jnp.cumsum(dp_layer, axis=-1) - dp_layer
-    p_prime = p_prime + 0.5 * dp_layer  # at cell center
+    # Baroclinic pressure perturbation (top-down cumsum) at the cell centres;
+    # between cell centres the interface density is the two-cell mean, the value
+    # the vertical tracer flux carries: pressure work = potential energy released.
+    h_re = h_k.real
+    p_prime = 0.5 * g * jnp.cumsum(jnp.concatenate(
+        [(rho_prime * h_re)[..., :1],
+         0.5 * (rho_prime[..., 1:] + rho_prime[..., :-1]) * (h_re[..., 1:] + h_re[..., :-1])],
+        axis=-1), axis=-1)
 
     # --- 5. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
@@ -340,8 +346,22 @@ def spectral_ocean_tendencies(
 
     # Small pre-batch: just (hu_cos, hv_cos) → hu_oc2, hv_dmu.
     # Caches the result so the main batch below skips these.
-    hu_cos_pre = h_k.real * u_cos * mask_3d
-    hv_cos_pre = h_k.real * v_cos * mask_3d
+    # The unsplit SSP-RK3 steps the barotropic gravity wave: for T21 and dt ~ 3600 s
+    # its CFL number passes RK3's imaginary-axis limit (~1.73) at n > ~12, so the
+    # free surface needs scale-selective damping (negligible at n < 5).  It enters
+    # as a depth-uniform transport -grad(phi), div grad(phi) = its eta
+    # tendency, so the water it moves carries its heat and salt.
+    lap = grid.lap[:, jnp.newaxis]  # negative semi-definite eigenvalues
+    phi_hat = jnp.zeros_like(state.eta_hat.data)[:, jnp.newaxis]
+    if config.eta_hyperdiff_coeff > 0:
+        phi_hat = spectral_hyperdiffusion(
+            grid, state.eta_hat.data, config.eta_hyperdiff_coeff,
+            config.hyperdiff_order)[:, jnp.newaxis] / jnp.where(lap == 0.0, jnp.inf, lap)
+    grad_x, grad_y = spectral_gradient_3d(grid, jnp.concatenate([sh_analysis_3d(
+        grid, jnp.stack([eta_safe, H_bathy.real, mask], axis=-1)), phi_hat], axis=-1))
+    dsigma = z_coord.dz_ref / z_coord.H_max
+    hu_cos_pre = (h_k.real * u_cos - grad_x[..., 3:] * dsigma * cos_lat_3d) * mask_3d
+    hv_cos_pre = (h_k.real * v_cos - grad_y[..., 3:] * dsigma * cos_lat_3d) * mask_3d
     n_lat_pre, n_lon_pre, nlev_pre = hu_cos_pre.shape
     hu_oc2_pre = sh_analysis_oc2_3d(grid, hu_cos_pre)  # (n_sh, nlev)
     hv_dmu_pre = sh_analysis_dmu_3d(grid, hv_cos_pre)
@@ -386,10 +406,24 @@ def spectral_ocean_tendencies(
     B_vor = abs_vor * v_cos * mask_3d
 
     # Continuity-paired like the tracers: column h*u closes (#2662).
-    vert_adv_u = vertical_advection_ocean(u.real, w, z_coord, J.real)
-    vert_adv_v = vertical_advection_ocean(v.real, w, z_coord, J.real)
-    vert_u_cos = vert_adv_u * grid.cos_lat[:, jnp.newaxis, jnp.newaxis] * mask_3d
-    vert_v_cos = vert_adv_v * grid.cos_lat[:, jnp.newaxis, jnp.newaxis] * mask_3d
+    vert_adv_u = vertical_advection_ocean(u.real, w, z_coord, J.real, centered=True)
+    vert_adv_v = vertical_advection_ocean(v.real, w, z_coord, J.real, centered=True)
+
+    # Pressure over rho_0: baroclinic p' plus the depth-uniform g*eta (Boussinesq).
+    pressure_potential = p_prime / rho_0 + (g * eta_safe)[..., jnp.newaxis]
+
+    # Levels slope with the floor and the surface: grad_z p' = grad_s p'
+    # + g rho' grad_s z, z = eta - depth of the cell centre.
+    frac = 1.0 + (z_coord.z_half_ref[:-1] + z_coord.z_half_ref[1:]) / (2.0 * z_coord.H_max)
+    b_prime = g * rho_prime / rho_0
+    slope_u = -b_prime * (frac * grad_x[..., :1] + (frac - 1.0) * grad_x[..., 1:2])
+    slope_v = -b_prime * (frac * grad_y[..., :1] + (frac - 1.0) * grad_y[..., 1:2])
+    # Coast: mask grad(P) = grad(mask P) - P grad(mask); the first term is
+    # the spectral one of step 10, the second is added here.
+    vert_u_cos = ((vert_adv_u + slope_u) * mask_3d
+                  + pressure_potential * grad_x[..., 2:3]) * cos_lat_3d
+    vert_v_cos = ((vert_adv_v + slope_v) * mask_3d
+                  + pressure_potential * grad_y[..., 2:3]) * cos_lat_3d
 
     KE_cos2_masked = KE_cos2 * mask_3d
     # Free-surface mass-flux spectral coefficients ``hu_oc2`` and
@@ -424,30 +458,13 @@ def spectral_ocean_tendencies(
     flux_vor_curl = im_over_a[:, jnp.newaxis] * B_vor_oc2 + one_over_a * A_vor_dmu
 
     # --- 10. Energy variable: E = K + p'/rho_0 + g*eta ---
-    # Subtract the area-weighted mean pressure at each level to remove
-    # spurious horizontal gradients from bathymetry variations.  The
-    # global-mean pressure gradient is identically zero on a sphere,
-    # so this does not affect the physics — it only suppresses spectral
-    # ringing from the land-ocean boundary discontinuity.
-    #
     # The barotropic PGF g*eta is included here as a depth-uniform term.
     # At T21 with dt=300s and H<=5500m, the maximum barotropic gravity
     # wave eigenfrequency gives omega*dt ~ 0.2 << 1.73 (RK3 stability
     # limit), so explicit treatment is stable.  The eta_hyperdiff
     # provides additional damping of high-wavenumber barotropic modes
     # as a safety margin.
-    weights = grid.weights[:, jnp.newaxis, jnp.newaxis]  # (n_lat, 1, 1)
-    ocean_area = jnp.sum(mask[..., jnp.newaxis] * weights, axis=(0, 1), keepdims=True)
-    ocean_area = jnp.maximum(ocean_area, _TINY)
-    p_prime_mean = jnp.sum(
-        p_prime * mask_3d * weights, axis=(0, 1), keepdims=True,
-    ) / ocean_area
-    p_prime_anom = (p_prime - p_prime_mean) * mask_3d
-    # Barotropic PGF: g*eta broadcast to all levels (Boussinesq)
-    g_eta_3d = (g * eta_safe)[..., jnp.newaxis]  # (n_lat, n_lon, 1)
-    E_hat = KE_oc2 + sh_analysis_3d(
-        grid, (p_prime_anom / rho_0 + g_eta_3d) * mask_3d,
-    )
+    E_hat = KE_oc2 + sh_analysis_3d(grid, pressure_potential * mask_3d)
 
     # --- 11. Horizontal tendencies (combine flux + vert-advection) ---
     vert_vor = im_over_a[:, jnp.newaxis] * vert_v_oc2 + one_over_a * vert_u_dmu
@@ -471,34 +488,37 @@ def spectral_ocean_tendencies(
     # (XLA fuses the layout change with downstream ops).
     tracers_t = jnp.moveaxis(tracers, 0, -1)  # (n_lat, n_lon, nlev, n_tr)
 
-    _u_cos_flat = (
-        tracers_t * (u_cos * mask_3d)[..., jnp.newaxis]
-    ).reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
-    _v_cos_flat = (
-        tracers_t * (v_cos * mask_3d)[..., jnp.newaxis]
-    ).reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
+    _u_cos_t = tracers_t * hu_cos_pre[..., jnp.newaxis]
+    _v_cos_t = tracers_t * hv_cos_pre[..., jnp.newaxis]
+    if config.K_h > 0 or config.hyperdiff_coeff > 0:
+        # Lateral diffusion as thickness-weighted fluxes -h grad(chi),
+        # lap(chi) = K_h lap(q) + hyperdiffusion(q).
+        chi_hat = jnp.moveaxis(tracers_hat, 0, -1).reshape(-1, nlev_t * n_tr)
+        chi_hat = config.K_h * chi_hat + spectral_hyperdiffusion_3d(
+            grid, chi_hat, config.hyperdiff_coeff, config.hyperdiff_order,
+        ) / jnp.where(lap == 0.0, jnp.inf, lap)
+        h_cos = (h_k.real * cos_lat_3d * mask_3d)[..., jnp.newaxis]
+        chi_x, chi_y = spectral_gradient_3d(grid, chi_hat)
+        _u_cos_t = _u_cos_t - h_cos * chi_x.reshape(tracers_t.shape)
+        _v_cos_t = _v_cos_t - h_cos * chi_y.reshape(tracers_t.shape)
+    _u_cos_flat = _u_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
+    _v_cos_flat = _v_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
     _u_oc2_flat = sh_analysis_oc2_3d(grid, _u_cos_flat)   # (n_sh, nlev*n_tr)
     _v_dmu_flat = sh_analysis_dmu_3d(grid, _v_cos_flat)
     _flux_flat = (
         im_over_a[:, jnp.newaxis] * _u_oc2_flat
         - one_over_a * _v_dmu_flat
     )
-    _flux = _flux_flat.reshape(_flux_flat.shape[0], nlev_t, n_tr)
-    tracer_flux_div = jnp.moveaxis(_flux, -1, 0)  # (n_tr, n_sh, nlev)
-
-    # Combine the grid-space tendency contributions before the SH
-    # forward transform.  ``sh_analysis_3d`` is linear, so summing
-    # tracer_div + tracer_vert_adv (+ tracer_vdiff*mask if K_v > 0) on
-    # the grid first folds three separate vmap'd SH-analysis calls
-    # into a single trailing-axis-batched call (Loop 94 exploit) and
-    # the per-tracer dimension also folds into the same trailing axis
-    # (this commit) — saves another ``n_tr - 1 = 1`` SH analysis per
-    # RK substage on top of the prior fold.
+    # Flux form with the volume transport of the continuity equation: with the
+    # vertical part and dh/dt the content h*q changes by flux divergences alone.
+    tracer_flux_div_t = sh_synthesis_3d(grid, _flux_flat).real.reshape(
+        n_lat_t, n_lon_t, nlev_t, n_tr)
     tracer_div_t = (
-        tracers_t * (div.real * mask_3d)[..., jnp.newaxis]
+        (tracers_t * div_hv_pre[..., jnp.newaxis] - tracer_flux_div_t)
+        / jnp.maximum(h_k.real, 1.0e-10)[..., jnp.newaxis] * mask_3d[..., jnp.newaxis]
     )  # (n_lat, n_lon, nlev, n_tr)
     tracer_vert_adv = jax.vmap(
-        lambda q: vertical_advection_ocean(q, w, z_coord, J.real),
+        lambda q: vertical_advection_ocean(q, w, z_coord, J.real, centered=True),
         in_axes=-1,
         out_axes=-1,
     )(tracers_t) * mask_3d[..., jnp.newaxis]
@@ -515,20 +535,10 @@ def spectral_ocean_tendencies(
     _dtr_grid_flat = tracer_grid_sum_t.reshape(
         n_lat_t, n_lon_t, nlev_t * n_tr,
     )
-    # Defer the ``_dtr_sh`` analysis so it can be batched with
-    # ``deta_dt_grid`` below (Loop 185) — initialize ``dtr_hat`` with
-    # only the (already-spectral) flux-divergence contribution; the
-    # grid-tendency SH analysis is added after the merged batch.
-    dtr_hat = -tracer_flux_div
-
     # --- 15. Explicit viscosity/diffusion ---
-    if config.A_h > 0 or config.K_h > 0:
-        lap = grid.lap[:, jnp.newaxis]  # negative semi-definite eigenvalues
-        if config.A_h > 0:
-            dvor_hat = dvor_hat + config.A_h * lap * state.vor_hat.data
-            ddiv_hat = ddiv_hat + config.A_h * lap * state.div_hat.data
-        if config.K_h > 0:
-            dtr_hat = dtr_hat + config.K_h * lap[jnp.newaxis, ...] * tracers_hat
+    if config.A_h > 0:
+        dvor_hat = dvor_hat + config.A_h * lap * state.vor_hat.data
+        ddiv_hat = ddiv_hat + config.A_h * lap * state.div_hat.data
 
     # --- 15-16. Velocity vertical diffusion + free-surface tendency ---
     # ``hu_oc2`` and ``hv_dmu`` are now produced by the earlier batched
@@ -588,7 +598,7 @@ def spectral_ocean_tendencies(
     _dtr_sh_flat = _dtr_eta_hat[:, : nlev_t * n_tr]
     deta_hat = _dtr_eta_hat[:, nlev_t * n_tr]
     _dtr_sh = _dtr_sh_flat.reshape(_dtr_sh_flat.shape[0], nlev_t, n_tr)
-    dtr_hat = dtr_hat + jnp.moveaxis(_dtr_sh, -1, 0)
+    dtr_hat = jnp.moveaxis(_dtr_sh, -1, 0)
 
     # --- 17. Spectral hyperdiffusion ---
     if config.hyperdiff_coeff > 0:
@@ -597,29 +607,6 @@ def spectral_ocean_tendencies(
                 grid, c, config.hyperdiff_coeff, config.hyperdiff_order, **kw)
         dvor_hat = dvor_hat + _hd(state.vor_hat.data, wind=True)
         ddiv_hat = ddiv_hat + _hd(state.div_hat.data, wind=True)
-        # tracers_hat: (n_tracers, n_sh, nlev)
-        dtr_hat = dtr_hat + jnp.stack([_hd(c) for c in tracers_hat])
-
-    # --- 17b. Barotropic (eta) hyperdiffusion ---
-    # The spectral solver uses unsplit SSP-RK3 for the entire system,
-    # including the fast barotropic gravity-wave mode.  For T21 and
-    # typical ocean time steps (dt ~ 3600 s), the barotropic CFL
-    # (omega*dt = c*n/a*dt) exceeds the RK3 imaginary-axis stability
-    # limit (~1.73) at wavenumbers n > ~12.  Without explicit damping
-    # on eta, those modes amplify each step, producing SSH amplitudes
-    # ~12x larger than the split-explicit (forward-backward) solvers
-    # used on cubed-sphere/lat-lon/MPAS grids.
-    #
-    # Adding biharmonic hyperdiffusion on eta_hat compensates for the
-    # RK3 growth factor.  The damping is scale-selective: negligible at
-    # planetary scales (n < 5) and strong at small scales (n > 15),
-    # preserving the physical gravity-wave frequency and large-scale
-    # amplitude while stabilising the high-wavenumber tail.
-    if config.eta_hyperdiff_coeff > 0:
-        deta_hat = deta_hat + spectral_hyperdiffusion(
-            grid, state.eta_hat.data,
-            config.eta_hyperdiff_coeff, config.hyperdiff_order,
-        )
 
     dT_hat = dtr_hat[0]
     dS_hat = dtr_hat[1]
@@ -869,8 +856,8 @@ def rest_state_spectral_ocean(
         Uniform salinity [PSU].
     H_max : float or None
         Ocean depth [m]; ``None`` (default) = the coordinate's own
-        ``z_coord.H_max``.  Any other value stretches every layer against the
-        reference thicknesses the pressure force is integrated on.
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     land_lat_threshold : float
         Latitude threshold for land mask [degrees].
     """

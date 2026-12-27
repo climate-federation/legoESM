@@ -1367,27 +1367,22 @@ def _bc_geometry_and_density(
     # the cumsum integrates to each cell's actual centroid depth,
     # accounting for the partial bottom cell.  Cells below the
     # seafloor have h_partial=0 and contribute zero pressure increment.
-    # For pure z* coord (legacy), h_actual=None falls back to dz_ref.
     #
-    # z-star + smc03: integrate the hydrostatic pressure on the PHYSICAL
+    # z-star: integrate the hydrostatic pressure on the PHYSICAL
     # compressed thickness (η=0: dz_ref·H_bathy/H_max) so a pressure-dependent
     # EOS (Wright) sees the correct in-situ pressure — CONSISTENT with the
     # physical depths the smc03 density-Jacobian reconstructs against.  With
     # h_actual=None (dz_ref) the pressure is reference-coordinate; for a curved
     # ρ(p) that mismatch with smc03's compressed geometry produces a spurious
     # rest-state PGF that blows up a tall-seamount z-star column (the tier-1
-    # Wright seamount).  Linear EOS is pressure-independent ⇒ this is a no-op
-    # there.  The legacy adcroft z-star path keeps None (dz_ref) → BIT-IDENTICAL,
-    # and its raw same-level gradient is consistent with the dz_ref pressure.
+    # Wright seamount), and p' itself is wrong by H_max/H_bathy (the force of a
+    # 2000 m column on a 4000 m coordinate was twice too large).
     if isinstance(z_coord, OceanPartialCellCoordinate):
         _h_actual_pprime = z_coord.h_partial
-    elif (isinstance(z_coord, OceanZStarCoordinate)
-          and getattr(config, "pgf_scheme", "adcroft") == "smc03"):
+    else:
         _h_actual_pprime = compute_layer_thickness(
             jnp.zeros_like(eta_safe), H_bathy, z_coord,
         )
-    else:
-        _h_actual_pprime = None
     _eos_depth = getattr(config, "eos_depth", "insitu")
     # Geometric-depth NEMO-fidelity path: build the EOS with rho0=config.rho_0
     # so its zh depth term is consistent with p=rho_0·g·gdept (value cancels,
@@ -1432,11 +1427,10 @@ def _bc_geometry_and_density(
         # ≠ interface midpoint) — this makes e3w(1)=2·gdept(1),
         # e3w(k)=gdept(k)−gdept(k−1) reproduce NEMO ``hpg_zco`` to
         # roundoff.  Fall back to |z_full_ref| (midpoint) otherwise.
+        # A z* column shallower than the coordinate squeezes the ladder too.
         trapezoid_t_depth_1d=(
-            jnp.abs(z_coord.z_full_ref)
-            if getattr(z_coord, "t_depth_ref", None) is None
-            else jnp.asarray(z_coord.t_depth_ref)
-        ) if _pgf_quadrature == "nemo_trapezoid" else None,
+            _rest_t_depth(z_coord, H_bathy)
+            if _pgf_quadrature == "nemo_trapezoid" else None),
         eos_depth=_eos_depth,
         # Geometric gdept ladder for the "geometric" EOS depth (NEMO gdept_1d).
         # #1226 blocker 1: NEMO's eos_insitu/S-EOS (eosbn2.F90:1166) reads the
@@ -2368,21 +2362,21 @@ def _bc_ke_and_pressure_gradients(
                 centroid_depth, rho_prime, grid, g_val,
             )
     elif isinstance(z_coord, OceanZStarCoordinate):
-        # Pure z-star (terrain-following) PGF.  The legacy path applies NO
-        # correction: the raw ``gradient_*_cgrid(p')`` differences cells at the
-        # SAME reference level k but DIFFERENT physical depth wherever the
-        # coordinate compresses over sloping bathymetry (H_bathy < H_max), the
-        # classic terrain-following PGF error (≈1.8 m/s spurious flow from rest
-        # over a ridge in the seamount-at-rest check).  ``pgf_scheme="smc03"``
+        # Pure z-star (terrain-following) PGF.  The raw ``gradient_*_cgrid(p')``
+        # differences cells at the SAME reference level k but DIFFERENT physical
+        # depth wherever the coordinate compresses over sloping bathymetry
+        # (H_bathy < H_max).  Default ("adcroft"): the slope term
+        # ``-g rho'_face grad(depth)``, the partner of the cell-integral p' in
+        # the discrete energy exchange (0 on a flat floor).  Until 2026-12-27 it
+        # was missing (≈1.8 m/s spurious flow from rest over a ridge in the
+        # seamount-at-rest check).  ``pgf_scheme="smc03"``
         # generalizes the density-Jacobian PGF (proven exact at rest on partial
         # cells) to z-star: reconstruct ρ(z_physical) per column from the η=0
         # physical thickness ``dz_ref·H_bathy/H_max`` (= ``compute_layer_thickness``
         # at η=0, matching the η=0 reference the rest of the baroclinic path
         # uses) and difference at a common physical depth — which vanishes at
         # rest for a horizontally-uniform-in-z stratification.  All z-star cells
-        # are active (no below-seafloor cells).  Opt-in: the default
-        # ``pgf_scheme="adcroft"`` keeps the raw gradient → BIT-IDENTICAL
-        # (this branch is not entered).
+        # are active (no below-seafloor cells).
         if getattr(config, "pgf_scheme", "adcroft") == "nemo_sco":
             # The hpg_sco transcription is defined on the masked/partial-cell
             # staircase (r3t = η/ht_0 with ht_0 the staircase depth, gdept_z0
@@ -2393,6 +2387,12 @@ def _bc_ke_and_pressure_gradients(
                 'pgf_scheme="nemo_sco" requires a partial-cell/masked-zco '
                 "coordinate (OceanPartialCellCoordinate); got a pure z* "
                 "OceanZStarCoordinate.")
+        if getattr(config, "pgf_scheme", "adcroft") == "adcroft":
+            slope_x, slope_y = zstar_slope_pressure_gradient(
+                rho_prime, H_bathy, z_coord, mask, grid, g_val,
+                getattr(config, "pgf_quadrature", "cell_integral"))
+            dp_dx = dp_dx + slope_x.astype(dp_dx.dtype)
+            dp_dy = dp_dy + slope_y.astype(dp_dy.dtype)
         if getattr(config, "pgf_scheme", "adcroft") == "smc03":
             # ``min_water_column_m`` intentionally omitted (mirrors the partial-
             # cell smc03 branch, which uses the unfloored static ``h_partial``):
@@ -2425,6 +2425,31 @@ def _bc_ke_and_pressure_gradients(
             ).astype(dp_dy.dtype)
 
     return dKE_dx, dp_dx, dKE_dy, dp_dy, direct_hpg_u, direct_hpg_v
+
+
+def _rest_t_depth(z_coord, H_bathy):
+    """T-point depth ladder at eta = 0: the reference ladder on partial cells,
+    squeezed by ``H_bathy / H_max`` per column on z*."""
+    ladder = getattr(z_coord, "t_depth_ref", None)
+    ladder = jnp.abs(z_coord.z_full_ref) if ladder is None else jnp.asarray(ladder)
+    if isinstance(z_coord, OceanPartialCellCoordinate):
+        return ladder
+    return ladder * (H_bathy / z_coord.H_max)[..., None]
+
+
+def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, grid, g,
+                                  quadrature="cell_integral"):
+    """``-g rho'_face grad(depth)`` [Pa/m] on the (u, v) faces: turns the
+    along-level gradient of the ``p'`` of a z* column into the gradient at
+    constant height, and is the partner of the cell-integral ``p'`` in the
+    discrete energy exchange.  Depths at eta = 0, as ``p'``; 0 on a flat floor."""
+    depth = neumann_fill_cgrid(
+        _rest_t_depth(z_coord, H_bathy) if quadrature == "nemo_trapezoid"
+        else compute_centroid_depth(jnp.zeros_like(H_bathy), H_bathy, z_coord),
+        mask, grid=grid)
+    g_rho = g * neumann_fill_cgrid(rho_prime, mask, grid=grid)
+    return (-interp_cell_to_uface(g_rho) * gradient_x_cgrid(depth, grid),
+            -interp_to_v_points(g_rho, grid=grid) * gradient_y_cgrid(depth, grid))
 
 
 def _nemo_hpg_tendency_from_pressure_or_direct(
@@ -7202,6 +7227,11 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
             config.rho_0, config.g)
         return J, h_k, rho_prime, p_prime
 
+    def pgf_correction(grad, ctx):
+        slope = zstar_slope_pressure_gradient(
+            ctx.rho_prime, H_bathy, z_coord, mask, grid, config.g, config.pgf_quadrature)
+        return tuple(a + (b / config.rho_0).astype(a.dtype) for a, b in zip(grad, slope))
+
     def face_thickness(h_k, vel):
         h = (min_cell_to_uface(h_k), min_cell_to_vface(h_k, grid))
         return h, h
@@ -7270,7 +7300,7 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
         depth_mean_divisor=lambda h_sum: jnp.maximum(h_sum, 1e-10),
         cell_to_face=lambda f: (interp_cell_to_uface(f), interp_to_v_points(f, grid=grid)),
         kinetic_energy=kinetic_energy,
-        pgf_correction=lambda grad, ctx: grad,
+        pgf_correction=pgf_correction,
         momentum_terms=momentum_terms,
         finalize=lambda dvel, ctx: (dvel, None),
         sources=sources,

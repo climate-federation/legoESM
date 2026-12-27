@@ -476,12 +476,14 @@ def apply_balanced_init(state, grid, z_coord, config,
     from legoesm.ocean.dynamics.latlon_cgrid_operators import (
         gradient_x_cgrid, gradient_y_cgrid, cell_to_cgrid_winds,
     )
-    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import neumann_fill_cgrid
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        neumann_fill_cgrid, zstar_slope_pressure_gradient,
+    )
     from legoesm.ocean.dynamics.ocean_tendency_common import (
         iterate_eos_and_pressure_anomaly,
     )
     from legoesm.ocean.eos import make_eos_fn
-    from legoesm.ocean.vertical import OceanPartialCellCoordinate
+    from legoesm.ocean.vertical import OceanPartialCellCoordinate, compute_layer_thickness
     from legoesm import constants
 
     T = state.T.data
@@ -491,9 +493,10 @@ def apply_balanced_init(state, grid, z_coord, config,
     g_val = float(config.g)
     is_pc = isinstance(z_coord, OceanPartialCellCoordinate)
     eos_fn = make_eos_fn(config.eos, getattr(config, "eos_linear", None))
-    h_actual = z_coord.h_partial if is_pc else None
+    h_actual = (z_coord.h_partial if is_pc else compute_layer_thickness(
+        jnp.zeros_like(state.H_bathy.data), state.H_bathy.data, z_coord))
 
-    _, _, p_prime = iterate_eos_and_pressure_anomaly(
+    _, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T, S, mask,
         lambda fld: neumann_fill_cgrid(fld, mask, grid=grid),
         eos_fn, z_coord.dz_ref, rho_0, g_val,
@@ -518,6 +521,10 @@ def apply_balanced_init(state, grid, z_coord, config,
     p_ref_filled = neumann_fill_cgrid(p_ref, mask, grid=grid)
     gx_u = gradient_x_cgrid(p_ref_filled, grid)            # (n_lat, n_lon+1, nlev)
     gy_v = gradient_y_cgrid(p_ref_filled, grid)            # (n_lat+1, n_lon, nlev)
+    if not is_pc:   # z* levels slope with the floor: the force the dycore feels
+        slope_x, slope_y = zstar_slope_pressure_gradient(
+            rho_prime, state.H_bathy.data, z_coord, mask, grid, g_val)
+        gx_u, gy_v = gx_u + slope_x, gy_v + slope_y
     gx_T = 0.5 * (gx_u[:, :-1] + gx_u[:, 1:])              # (n_lat, n_lon, nlev)
     gy_T = 0.5 * (gy_v[:-1] + gy_v[1:])
 

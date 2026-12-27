@@ -474,8 +474,8 @@ class OceanConfig(NamedTuple):
     eos: str = "wright"    # "wright" or "linear"
     eos_linear: object = None  # LinearEOSConfig when eos="linear"
     # Partial-cell horizontal pressure-gradient scheme on the cd-grid AL
-    # corners (only active with an OceanPartialCellCoordinate; pure-z* runs
-    # ignore it and stay bit-exact).  ``"adcroft"``: Adcroft & Campin 2004
+    # corners (only active with an OceanPartialCellCoordinate; pure z* runs
+    # always use the along-level gradient + ``-g rho' grad(depth)``).  ``"adcroft"``: Adcroft & Campin 2004
     # LINEAR depth-shift correction added to the plain AL gradient of p'.
     # ``"smc03"``: full Shchepetkin & McWilliams 2003 density-Jacobian PGF
     # (harmonic-mean monotonized slope reconstruction).  The linear Adcroft
@@ -2446,8 +2446,8 @@ class LatLonCGridOceanConfig(NamedTuple):
     # reconstruction — closes the BH partial-cell gap by avoiding the
     # single-level z-spike that the Adcroft correction produces and that
     # drives the 2Δz computational mode.  See
-    # docs/ocean/experiments/density_jacobian_pgf_plan.md.  Pure-z*
-    # runs ignore this field (the existing path is identical).
+    # docs/ocean/experiments/density_jacobian_pgf_plan.md.  Pure z*:
+    # ``"adcroft"`` = gradient along the levels + ``-g rho' grad(depth)``.
     pgf_scheme: str = "adcroft"
     # Vertical quadrature of the baroclinic pressure anomaly p'.
     # "cell_integral" (default, bit-identical legacy): half-cell cumsum

@@ -942,9 +942,9 @@ diagnostics; see "Known debt"):
   600/300/150 s: a monotone interior-PE gain (KE + surface PE exchange
   as expected).  It is the upwind tracer advection's numerical
   diapycnal mixing: MPAS with `tracer_advection="tvd"` drops it to
-  9.4e-12 (the probe deck runs the default `"upwind"`); the cube and
-  spectral cores use the interface-upwind `vertical_advection_ocean`
-  (consistent, not switch-tested).  LIMITATION: the E limits' headroom
+  9.4e-12 (the probe deck runs the default `"upwind"`).  Since 2026-12-27 the
+  cube moves tracers with a limited flux and the spectral ocean with a centred
+  one.  LIMITATION: the E limits' headroom
   over the measured drift (~4.5e15 J) exceeds the 0.1 m bump's initial
   surface PE (~2.9e14 J), so a defect that dissipated the whole surface
   wave would pass: E gates the background-diffusion drift, not the
@@ -969,6 +969,19 @@ diagnostics; see "Known debt"):
     Off by default now; the option stays;
   - constant, Richardson, KPP, enhanced-diffusion mixing and the plume leaked
     heat into the rock below cut bottom cells (0.8 W/m2; plume 1100 W/m2).
+  Found and fixed 2026-12-27:
+  - on plain z* columns shallower than the coordinate the pressure force used
+    the coordinate's layer thickness (twice too large at half the depth) and
+    had no slope term: energy creation as large as the exchange itself, and
+    0.05-0.07 m/s from rest in 4 h over a 1200-2800 m floor, on the cube,
+    lat-lon and MPAS oceans.  Now 3-5 % of a six times smaller exchange (the
+    background vertical diffusion is 4 % of it) and 6e-4 m/s.  Cut-cell runs
+    are bit-identical, flat floors at the coordinate's depth change by
+    round-off;
+  - the spectral ocean lacked the slope term, its first-order upwind vertical
+    fluxes created 40 % of the exchanged energy (now 1e-5 inviscid), and its
+    free-surface damping and hyperdiffusion moved water without its heat
+    (1 W/m2; now 5e-14 of the content).
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own

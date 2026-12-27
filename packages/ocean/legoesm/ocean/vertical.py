@@ -2186,8 +2186,9 @@ def diagnose_w_from_flux_div(flux_div_k, z_coord=None,
     return w_euler - sigma * deta_dt
 
 
-def vertical_advection_ocean(field, w_half, z_coord, jacobian):
-    """Continuity-paired upwind vertical tracer tendency on z-star layers.
+def vertical_advection_ocean(field, w_half, z_coord, jacobian, centered=False):
+    """Continuity-paired vertical tracer tendency on z-star layers: upwind, or
+    the two-cell mean (``centered``: no numerical mixing, not monotone).
 
     Levels run surface to bottom; w is positive upward. The shared flux
     helper closes surface/bottom faces and gates partial-cell rock faces.
@@ -2203,8 +2204,10 @@ def vertical_advection_ocean(field, w_half, z_coord, jacobian):
         h_ref = z_coord.dz_ref
         active = None
     h = h_ref * jacobian[..., jnp.newaxis]
-    tracer_div = flux_form_vertical_tracer_advection(field, w_half, active)
-    volume_div = flux_form_vertical_tracer_advection(jnp.ones_like(field), w_half, active)
+    flux = (flux_form_vertical_tracer_advection_centered if centered
+            else flux_form_vertical_tracer_advection)
+    tracer_div = flux(field, w_half, active)
+    volume_div = flux(jnp.ones_like(field), w_half, active)
     return (-tracer_div + field * volume_div) / jnp.maximum(h, 1.0e-10)
 
 

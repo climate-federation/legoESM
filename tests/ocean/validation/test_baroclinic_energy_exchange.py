@@ -7,6 +7,11 @@ the flow and the budget is held against the energy EXCHANGED: what kinetic
 plus potential energy lose must appear as heat (the cube routes its friction
 heat; the other two have none), and heat and salt are exact.
 
+Each core also runs over a floor between 1200 and 2800 m on the same 4000 m
+coordinate.  Before 2026-12-27 the pressure force used the coordinate's layer
+thickness (twice too large at 2000 m) and no slope term: a resting ocean over
+that floor reached 0.05-0.07 m/s in 4 h, now 6e-4.
+
 What is left is the numerical mixing of the limited tracer transport.  Before
 2026-12-26 a start state deeper than its coordinate lost 20-35 % on every core
 (the pressure force is integrated on the coordinate's layers), the cube's
@@ -24,7 +29,11 @@ from legoesm import constants
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ocean.budgets import compute_boussinesq_total_energy
 from legoesm.ocean.eos import make_eos_fn
-from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+from legoesm.ocean.vertical import (
+    compute_centroid_depth,
+    compute_layer_thickness,
+    create_ocean_z_star,
+)
 
 pytestmark = pytest.mark.skipif(not jax.config.x64_enabled, reason="round-off budgets")
 
@@ -51,14 +60,14 @@ def _cube(z):
     return m, rest_state_ocean(g, z), g, "cubed_sphere", g.lat, g.lon, g.area
 
 
-def _latlon(z):
+def _latlon(z, **pressure):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     from legoesm.ocean.state import LatLonCGridOceanConfig
     g = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=constants.Omega)
     m = LatLonCGridOceanModel(g, z, LatLonCGridOceanConfig.from_flat(
-        eos="linear", fix_eta_drift=False, **FIXERS_OFF))
+        eos="linear", fix_eta_drift=False, **pressure, **FIXERS_OFF))
     lat, lon = jnp.meshgrid(g.lat, g.lon, indexing="ij")
     return m, rest_state_latlon_cgrid_ocean(g, z), g, "latlon", lat, lon, g.area
 
@@ -78,16 +87,34 @@ def _mpas_tvd(z):
     return _mpas(z, tracer_advection="tvd")
 
 
+def _latlon_trapezoid(z):
+    return _latlon(z, pgf_quadrature="nemo_trapezoid")
+
+
+def _over_floor(s, z, lat, lon):
+    """Stratification that depends on depth alone, floor 1200-2800 m."""
+    H = 2000.0 * (1.0 + 0.4 * jnp.sin(2.0 * lat) * jnp.cos(lon))
+    T = 2.0 + 18.0 * jnp.exp(-compute_centroid_depth(0.0 * H, H, z) / 1000.0)
+    return s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
+
+
 # Created (+) or lost energy over energy exchanged, measured -0.005, +0.009,
-# +0.006, +0.162.  KNOWN: the MPAS ocean's
+# +0.006, +0.162; over the floor +0.029, +0.053, +0.043 of a six times smaller
+# exchange (background vertical diffusion alone lifts 41 J/m2, 0.04 of it), was
+# +1.16 to +1.20.  KNOWN: the MPAS ocean's
 # default transport is first-order upwind, whose vertical mixing raises the
 # potential energy; its limit records the size, "tvd" is the closed form.
-@pytest.mark.parametrize("core,limit", [
-    (_cube, 0.01), (_latlon, 0.012), (_mpas_tvd, 0.01), (_mpas, 0.18)],
-    ids=["cube", "latlon", "mpas-tvd", "mpas-default"])
-def test_energy_exchange_heat_and_salt(core, limit):
+@pytest.mark.parametrize("core,limit,floor", [
+    (_cube, 0.01, False), (_latlon, 0.012, False), (_mpas_tvd, 0.01, False),
+    (_mpas, 0.18, False), (_cube, 0.035, True), (_latlon, 0.06, True),
+    (_mpas_tvd, 0.05, True)],
+    ids=["cube", "latlon", "mpas-tvd", "mpas-default", "cube-floor", "latlon-floor",
+         "mpas-tvd-floor"])
+def test_energy_exchange_heat_and_salt(core, limit, floor):
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s0, grid, kind, lat, lon, area = core(z)
+    if floor:
+        s0 = _over_floor(s0, z, lat, lon)
     wave_T = 3.0 * jnp.cos(3.0 * lat) * jnp.cos(2.0 * lon)
     wave_S = 0.6 * jnp.sin(2.0 * lon) * jnp.cos(lat)
     s0 = s0._replace(T=s0.T.replace(data=s0.T.data + wave_T[..., None]),
@@ -109,7 +136,89 @@ def test_energy_exchange_heat_and_salt(core, limit):
     e0, e1 = energy(s0), energy(s)
     exchanged = e0.PE_interior - e1.PE_interior
     heat = rho_0 * constants.c_sw * (content(s, s.T.data) - content(s0, s0.T.data))
-    assert exchanged / float(jnp.sum(area)) > 3e3                    # J/m2: it acts
+    assert exchanged / float(jnp.sum(area)) > (1e3 if floor else 3e3)  # J/m2: it acts
     assert abs(content(s, s.S.data) / content(s0, s0.S.data) - 1.0) < 1e-14
     assert heat > -1e-3 * exchanged
     assert abs(e1.total - e0.total + heat) < limit * exchanged
+
+
+@pytest.mark.parametrize("core", [_cube, _latlon, _latlon_trapezoid, _mpas_tvd],
+                         ids=["cube", "latlon", "latlon-trapezoid", "mpas"])
+def test_pressure_force_on_shallow_columns(core):
+    """Half the depth, half the force; density uniform in height, no force."""
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s0, _, _, lat, lon, _ = core(z)
+
+    def speed(s):
+        return float(jnp.max(jnp.abs(model.step(s, 60.0).u.data)))
+
+    wave = s0._replace(T=s0.T.replace(
+        data=s0.T.data + (3.0 * jnp.cos(3.0 * lat) * jnp.cos(2.0 * lon))[..., None]))
+    half = wave._replace(H_bathy=wave.H_bathy.replace(data=0.5 * wave.H_bathy.data))
+    full_speed = speed(wave)
+    assert abs(speed(half) / full_speed - 0.5) < 1e-4                 # was 1.0
+    assert speed(_over_floor(s0, z, lat, lon)) < 0.006 * full_speed   # was 0.25-0.32
+
+
+def test_spectral_ocean_budgets():
+    """Default model: heat and salt exact over a sloping floor (free-surface
+    damping and hyperdiffusion leaked 0.3 W/m2 of heat).  Inviscid spectral tendencies: pressure work equals the energy the tracer
+    fluxes release, and density uniform in height drives no flow (was 0.76 of
+    the release created, 0.30 of the wave's force at rest)."""
+    from legoesm.grids.gaussian import (
+        create_gaussian_grid, sh_analysis, sh_analysis_3d, sh_synthesis_3d,
+        uv_from_vordiv_3d)
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    from legoesm.ocean.state import SpectralOceanConfig
+    g = create_gaussian_grid(21)
+    z = create_ocean_z_star(8, H_max=4000.0)
+    c = SpectralOceanConfig(eos="linear", A_h=0.0, K_v=0.0, A_v=0.0,
+                            hyperdiff_coeff=0.0, eta_hyperdiff_coeff=0.0)
+    eos = make_eos_fn(c.eos, c.eos_linear)
+    w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
+    H = 2000.0 * (1.0 + 0.4 * jnp.sin(2.0 * g.lat2d) * jnp.cos(g.lon2d))
+    T = 2.0 + 18.0 * jnp.exp(-compute_centroid_depth(0.0 * H, H, z) / 1000.0)
+    wave = (2.0 * jnp.cos(3.0 * g.lat2d) * jnp.cos(2.0 * g.lon2d))[..., None]
+    rest = sp.rest_state_spectral_ocean(g, z, land_lat_threshold=90.0)
+    rest = rest._replace(H_bathy_hat=rest.H_bathy_hat.replace(data=sh_analysis(g, H)))
+
+    def start(T):
+        return rest._replace(T_hat=rest.T_hat.replace(data=sh_analysis_3d(g, T)))
+
+    def energy(s):
+        eta, depth = (sh_synthesis_3d(g, q.data[:, None]).real[..., 0]
+                      for q in (s.eta_hat, s.H_bathy_hat))
+        h = compute_layer_thickness(eta, depth, z)
+        u, v = (q.real / g.cos_lat[:, None, None]
+                for q in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
+        rho = eos(sh_synthesis_3d(g, s.T_hat.data).real,
+                  sh_synthesis_3d(g, s.S_hat.data).real, 0.0 * h) - c.rho_0
+        height = eta[..., None] - (jnp.cumsum(h, -1) - 0.5 * h)
+        return (c.rho_0 * jnp.sum(0.5 * w[..., None] * (u ** 2 + v ** 2) * h),
+                0.5 * c.rho_0 * c.g * jnp.sum(w * eta ** 2),
+                c.g * jnp.sum(w[..., None] * rho * h * height))
+
+    def content(s):
+        eta, depth = (sh_synthesis_3d(g, q.data[:, None]).real
+                      for q in (s.eta_hat, s.H_bathy_hat))
+        h = compute_layer_thickness(eta[..., 0], depth[..., 0], z) * w[..., None]
+        return [float(jnp.sum(h * sh_synthesis_3d(g, q.data).real))
+                for q in (s.T_hat, s.S_hat)]
+
+    s = start(T + wave)
+    s = s._replace(S_hat=s.S_hat.replace(
+        data=s.S_hat.data + 0.2 * sh_analysis_3d(g, wave * jnp.ones(8))))
+    before = content(s)
+    model = sp.SpectralOceanModel(g, z, SpectralOceanConfig(eos="linear"))
+    for _ in range(12):
+        s = model.step(s, DT)
+    assert max(abs(a / b - 1.0) for a, b in zip(content(s), before)) < 1e-12
+    rate = jax.jvp(energy, (s,), (sp.spectral_ocean_tendencies(s, g, z, c),))[1]
+    assert rate[2] < -0.02                                             # W/m2: it acts
+    assert abs(sum(rate)) < 0.006 * abs(rate[2])
+
+    def force(s):
+        return float(jnp.max(jnp.abs(
+            sp.spectral_ocean_tendencies(s, g, z, c).div_hat.data)))
+
+    assert force(start(T)) < 0.01 * force(start(T + wave))

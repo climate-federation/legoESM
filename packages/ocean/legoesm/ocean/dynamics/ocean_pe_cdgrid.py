@@ -377,12 +377,15 @@ def ocean_baroclinic_tendencies_cdgrid(
     # would reintroduce SSH into the baroclinic pressure and double-count the
     # barotropic forcing.  Matches the proven latlon C-grid backend
     # (ocean_pe_latlon_cgrid.py).  Below-seafloor cells carry ``h_partial = 0``
-    # and contribute nothing.  ``h_actual=None`` keeps the legacy z* path
-    # bit-exact.
+    # and contribute nothing.  A z* column shallower than the coordinate has
+    # its layers squeezed by H_bathy / H_max (reference pressure on ``dz_ref``
+    # made the force of a 2000 m column on a 4000 m coordinate twice too large).
+    h_rest = (z_coord.h_partial if is_partial
+              else compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord))
     rho, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T, S, mask, fill_TS, eos_fn, z_coord.dz_ref, rho_0, g,
         n_iter=2, hi_precision_pressure=True,
-        h_actual=(z_coord.h_partial if is_partial else None),
+        h_actual=h_rest,
         is_active_3d=(active_3d if is_partial else None),
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
@@ -610,6 +613,17 @@ def ocean_baroclinic_tendencies_cdgrid(
             corr_dy = (-_dgr_dy[..., 1] + z_ref_corner * _dgr_dy[..., 0]).astype(T.dtype)
             dp_dx = dp_dx + corr_dx
             dp_dy_perp = dp_dy_perp + corr_dy
+
+    else:
+        # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
+        # - g rho' grad_s(depth) with the corner-mean rho', the partner of the
+        # cell-integral p' in the discrete energy exchange; 0 on a flat floor.
+        depth = fill_land_cells(jnp.cumsum(h_rest, axis=-1) - 0.5 * h_rest, mask, grid)
+        dz_dx, dz_dy = arakawa_lamb_gradient(depth, cdgrid)
+        g_rho_c = g * interp_center_to_corner(
+            fill_land_cells(rho_prime, mask, grid), cdgrid)
+        dp_dx = dp_dx - (g_rho_c * dz_dx).astype(T.dtype)
+        dp_dy_perp = dp_dy_perp - (g_rho_c * dz_dy).astype(T.dtype)
 
     # --- 10c. PGF-ZERO falsification diagnostic (config.pgf_scheme == "zero") ---
     # Remove the horizontal pressure force ENTIRELY.  A rest state then has NO

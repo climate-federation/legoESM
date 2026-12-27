@@ -427,7 +427,13 @@ def _mpas_tendencies_outside_core(
     #                ``docs/ocean/experiments/density_jacobian_pgf_mpas.md``.
     #   "centered" : no correction; ``grad_B`` already contains the
     #                bare ``∇(KE + p'/rho_0)``.
-    if pgf_scheme == "adcroft" and isinstance(z_coord, OceanPartialCellCoordinate):
+    if not isinstance(z_coord, OceanPartialCellCoordinate) and not use_zero_pgf:
+        # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
+        # - g rho'_edge grad_s(depth), the partner of the cell-integral p' in
+        # the discrete energy exchange (0 on a flat floor), for every scheme.
+        grad_B = grad_B + (zstar_slope_pressure_gradient(
+            rho_prime, H_bathy, z_coord, mask, mesh, config) / rho_0).astype(grad_B.dtype)
+    elif pgf_scheme == "adcroft":
         centroid_depth = compute_centroid_depth(
             jnp.zeros_like(eta), H_bathy, z_coord,
         )
@@ -1023,6 +1029,22 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         dS_dt_3d = dS_dt_3d.at[:, 0].add(dS_salt * mask)
     return dT_dt_3d, dS_dt_3d
 
+def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, config):
+    """``-g rho'_edge grad(depth)`` [Pa/m]: turns the along-level gradient of
+    the cell-integral ``p'`` of a z* column into the gradient at constant
+    height, and is its partner in the discrete energy exchange.  Depths at
+    eta = 0, as ``p'``; 0 on a flat floor."""
+    c1, c2 = mesh.cellsOnEdge
+
+    def fill(q):
+        return fill_land_cells_mpas(q, mask, c1, c2, mesh.edgesOnCell, mesh.nEdgesOnCell,
+                                    band_capacity=config.land_fill_band_capacity)
+
+    rho_f = fill(rho_prime)
+    depth = fill(compute_centroid_depth(jnp.zeros_like(H_bathy), H_bathy, z_coord))
+    return -0.5 * config.g * (rho_f[c1] + rho_f[c2]) * gradient_edge_3d(depth, mesh)
+
+
 def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
     """Layer thickness, Jacobian, density anomaly and the land-filled
     baroclinic pressure anomaly of the MPAS ocean tendency (pure move from
@@ -1101,7 +1123,11 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         getattr(config, "use_h_actual_pgf", False)
         and getattr(config, "pgf_scheme", "centered") == "adcroft"
     )
-    if _use_h_actual_pgf and isinstance(z_coord, OceanPartialCellCoordinate):
+    if not isinstance(z_coord, OceanPartialCellCoordinate):
+        # z*: a column shallower than the coordinate has its layers squeezed
+        # by H_bathy / H_max; on dz_ref the force was too large by the inverse
+        _h_for_pgf = compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord)
+    elif _use_h_actual_pgf:
         _h_for_pgf = h_k
     else:
         _h_for_pgf = None
@@ -1453,7 +1479,9 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         depth_mean_divisor=depth_mean_divisor,
         cell_to_face=edge_mean,
         kinetic_energy=lambda vel: kinetic_energy_cell_3d(vel[0] * edge_mask[:, None], mesh),
-        pgf_correction=lambda grad, ctx: grad,
+        pgf_correction=lambda grad, ctx: (grad[0] + (zstar_slope_pressure_gradient(
+            ctx.rho_prime, state.H_bathy.data, z_coord, mask, mesh, config)
+            / config.rho_0).astype(grad[0].dtype),),
         momentum_terms=momentum_terms,
         finalize=finalize,
         sources=sources,

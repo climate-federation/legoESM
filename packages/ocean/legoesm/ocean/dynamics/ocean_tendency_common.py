@@ -318,8 +318,8 @@ def iterate_eos_and_pressure_anomaly(
             t_q = jnp.asarray(trapezoid_t_depth_1d,
                               dtype=jnp.float64 if hi_precision_pressure
                               else None)
-            e3w_int = t_q[1:] - t_q[:-1]                 # (nlev-1,)
-            e3w_1 = 2.0 * t_q[:1]                        # NEMO depth_to_e3
+            e3w_int = t_q[..., 1:] - t_q[..., :-1]       # (nlev-1,) or per column
+            e3w_1 = 2.0 * t_q[..., :1]                   # NEMO depth_to_e3
             inc = jnp.concatenate(
                 [e3w_1 * rho_q[..., :1],
                  jnp.broadcast_to(e3w_int, pair.shape) * pair], axis=-1)

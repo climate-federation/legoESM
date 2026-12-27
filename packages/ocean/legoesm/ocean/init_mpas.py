@@ -194,8 +194,8 @@ def rest_state_mpas_ocean(
         Uniform salinity [PSU].
     H_max : float or None
         Ocean depth [m]; ``None`` (default) = the coordinate's own
-        ``z_coord.H_max``.  Any other value stretches every layer against the
-        reference thicknesses the pressure force is integrated on.
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     land_lat_threshold : float
         Land above this latitude [deg]. Used by the idealized
         bathymetry path.
@@ -289,8 +289,8 @@ def wind_driven_gyre_mpas(
     z_coord : OceanZStarCoordinate
     H_max : float or None
         Ocean depth [m]; ``None`` (default) = the coordinate's own
-        ``z_coord.H_max``.  Any other value stretches every layer against the
-        reference thicknesses the pressure force is integrated on.
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     lon_west, lon_east : float
         Basin longitude bounds [degrees].
     lat_south, lat_north : float
