@@ -104,18 +104,15 @@ def _over_floor(s, z, lat, lon):
     return s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
 
 
-# Created (+) or lost energy over energy exchanged, measured -0.0167, -0.0051,
-# -0.0050, +0.15; over the floor -0.0149, +0.0009, 0.0000 (was +1.16 to +1.20).
-# Every core loses 1.6 % per 600 s of time step (a first-order time error: with
-# centred tracers exactly half at 300 s, at any time up to 48 h) and gains 1.1 %
-# from the tracer limiter's mixing.  The cube read -0.0116 while its forward
-# Coriolis step still added energy.
-# First-order upwind (the MPAS default until 2026-12-27) raises the potential
-# energy by its vertical mixing; its limit records the size.
+# Created (+) or lost energy over energy exchanged.  The lat-lon and MPAS steps
+# return as heat what they lose to the first-order time error of the exchange
+# (1.6 % per 600 s of time step) and take from it what the limiter's vertical
+# mixing lifts (1.1 %; 17 % with first-order upwind): 2e-4 to 6e-4 is left, was
+# -0.005 to +0.17.  The cube does neither: -0.0167, over the floor -0.0149.
 @pytest.mark.parametrize("core,limit,floor", [
-    (_cube, 0.019, False), (_latlon, 0.006, False), (_mpas_tvd, 0.006, False),
-    (_mpas_upwind, 0.17, False), (_cube, 0.017, True), (_latlon, 0.002, True),
-    (_mpas_tvd, 0.001, True)],
+    (_cube, 0.019, False), (_latlon, 1e-3, False), (_mpas_tvd, 1e-3, False),
+    (_mpas_upwind, 1e-3, False), (_cube, 0.017, True), (_latlon, 1e-3, True),
+    (_mpas_tvd, 1e-3, True)],
     ids=["cube", "latlon", "mpas-tvd", "mpas-upwind", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])
 def test_energy_exchange_heat_and_salt(core, limit, floor):
@@ -149,10 +146,8 @@ def test_energy_exchange_heat_and_salt(core, limit, floor):
         assert abs(content(s, q(s)) / content(s0, q(s0)) - 1.0) < 1e-14
     print(f"{kind} floor={floor} heat/exchanged {heat / exchanged:.3e} "
           f"created/exchanged {(e1.total - e0.total + heat) / exchanged:.4f}")
-    # default friction: 0.10-0.14 of the exchange on the cube; the others only
-    # have the upwind vertical momentum transport, tiny at these speeds
-    assert (0.05 < heat / exchanged < 0.2 if kind == "cubed_sphere"
-            else abs(heat) < 1e-3 * exchanged)
+    if kind == "cubed_sphere":      # default friction, 0.10-0.14 of the exchange
+        assert 0.05 < heat / exchanged < 0.2
     assert abs(e1.total - e0.total + heat) < limit * exchanged
 
 

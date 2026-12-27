@@ -151,6 +151,64 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
 
 
+def test_face_kinetic_energy_keeps_the_face_areas():
+    from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import face_kinetic_energy_on_cells
+    g = ensure_geometry(create_latlon_grid(n_lat=12))
+    u, v = _noise((g.n_lat, g.n_lon + 1, 2)), _noise((g.n_lat + 1, g.n_lon, 2))
+    u, v = u.at[:, -1].set(u[:, 0]), v.at[0].set(0.0).at[-1].set(0.0)
+    faces = 0.5 * (jnp.sum(((g.dx_u * g.dy_u)[..., None] * u**2)[:, :-1])
+                   + jnp.sum((g.dx_v * g.dy_v)[..., None] * v**2))
+    cells = jnp.sum(face_kinetic_energy_on_cells(u, v, g) * g.area_T[..., None])
+    np.testing.assert_allclose(cells, faces, rtol=1e-13)
+
+
+@pytest.mark.parametrize("eos", ["linear", "wright"])
+def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
+    """Heat and salt exchanged between two layers: the energy the mixing is
+    charged is the change of the diagnosed (Boussinesq) potential energy."""
+    from legoesm.ocean.frictional_heat import potential_energy_of_mixing
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s, grid, kind, _ = _mpas(z)
+    c, eos_fn = model.config, make_eos_fn(eos)
+    s = s._replace(T=s.T.replace(data=s.T.data + 5.0 * jnp.cos(z.z_full_ref / 1500.0)))
+    h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
+    dT, dS = (jnp.zeros_like(h).at[:, 1].set(-q).at[:, 4].set(q) for q in (1e-2, 1e-3))
+
+    def energy(a):
+        return compute_boussinesq_total_energy(
+            s._replace(T=s.T.replace(data=s.T.data + a * dT / h),
+                       S=s.S.replace(data=s.S.data + a * dS / h)),
+            z, grid_type=kind, grid=grid, eos_fn=eos_fn, rho_0=float(c.rho_0),
+            g_val=float(c.g), min_water_column_m=1.0).PE_interior
+    raised = 0.5 * (energy(1.0) - energy(-1.0))
+    got = c.rho_0 * float(jnp.sum(grid.areaCell * s.land_mask.data * potential_energy_of_mixing(
+        s.T.data, s.S.data, dT, dS, h, eos_fn, c.rho_0, c.g)))
+    assert raised > 0.0
+    np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 3e-3)
+
+
+@pytest.mark.parametrize("core,solver,close", [
+    (_mpas, "explicit_substep", 1e-5), (_mpas, "implicit_cn", 1e-5),
+    (_latlon, "explicit_substep", 5e-4), (_latlon, "implicit_cn", 5e-4)],
+    ids=["mpas-explicit", "mpas-implicit", "latlon-explicit", "latlon-implicit"])
+def test_surface_wave_damping_is_heat(core, solver, close):
+    """The free-surface solvers damp the waves they carry (time filter,
+    off-centring), 2 to 7 % a day of this global wave: that is heat too.  The
+    lat-lon remainder is its thinner-side face thickness changing in time."""
+    def wave(z, **kw):
+        model, s, grid, kind, area = core(z, **kw)
+        lat, lon = ((grid.latCell, grid.lonCell) if kind == "mpas" else
+                    jnp.meshgrid(grid.lat, grid.lon, indexing="ij"))
+        rest = {n: getattr(s, n).replace(data=0.0 * getattr(s, n).data)
+                for n in ("u", "v") if getattr(s, n, None) is not None}
+        eta = 0.5 * jnp.cos(2 * lon) * jnp.cos(lat) ** 2 * s.land_mask.data
+        return model, s._replace(eta=s.eta.replace(data=eta), **rest), grid, kind, area
+    lost, gained, start = _run(wave, dict(barotropic_solver=solver), n_steps=24)
+    assert lost > 3e-3 * start, "the solver damps too little to be tested"
+    assert abs(gained - lost) < close * lost, (gained / lost, lost / start)
+
+
 def _wind():
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
     from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
@@ -168,8 +226,8 @@ def _wind():
 @pytest.mark.parametrize("core", CORES, ids=IDS)
 def test_wind_work_is_no_friction_heat(core):
     """A wind changes the kinetic energy; none of that may warm the water.
-    What is left is real numerical friction: on the cube the remapping loss of
-    the barotropic solver (8e-4 of the wind work), elsewhere 1e-5."""
+    What is left is real numerical friction: the barotropic solver's loss (8e-4
+    of the wind work on the cube) and 1e-5 of upwind momentum transport."""
     lost, gained, start = _run(core, dict(physics=_wind()))
     assert abs(lost) > 1e-2 * start, "the wind does too little to be tested"
     assert abs(gained) < 2e-3 * abs(lost), gained / lost
@@ -189,8 +247,8 @@ def test_mixing_and_wind_close_the_energy_budget_latlon():
 def test_mixing_and_wind_close_the_energy_budget_mpas():
     """Here every force works at the step's mean velocity (its Coriolis force
     does no work there), so the wind's work depends on the mixing: energy
-    lost + work of the wind = heat.  The barotropic solver damps the surface
-    wave the wind starts, by the same with and without mixing."""
+    lost + work of the wind = heat, including what the barotropic solver
+    damps of the surface wave the wind starts."""
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
     from legoesm.ocean.frictional_heat import face_friction_loss, friction_heat_on_cells
     from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
@@ -207,7 +265,8 @@ def test_mixing_and_wind_close_the_energy_budget_mpas():
                          S=s0.S.replace(data=0.0 * s0.S.data + 35.0))
         h = compute_layer_thickness(s0.eta.data, s0.H_bathy.data, z, min_water_column_m=1.0)
         h = 0.5 * (h[mesh.cellsOnEdge[0]] + h[mesh.cellsOnEdge[1]])
-        wind = DT * make_mpas_ocean_physics(_wind())(s0, mesh, z).du_dt.data
+        wet = jnp.prod(s0.land_mask.data[mesh.cellsOnEdge], axis=0)[:, None]
+        wind = DT * make_mpas_ocean_physics(_wind())(s0, mesh, z).du_dt.data * wet
         work = -model.config.rho_0 * constants.c_sw * float(jnp.sum(area * friction_heat_on_cells(
             lambda u: kinetic_energy_cell_3d(u, mesh),
             face_friction_loss(s0.u.data, model.step(s0, DT).u.data, wind, h))))
@@ -215,8 +274,7 @@ def test_mixing_and_wind_close_the_energy_budget_mpas():
 
     calm, mixed = unexplained(0.0), unexplained(500.0)
     assert mixed[2] > 1e-2 * mixed[3] and abs(mixed[1] - calm[1]) > 1e-2 * abs(mixed[1])
-    assert abs(calm[0]) < 0.02 * abs(calm[1])
-    assert abs(mixed[0] - calm[0]) < 1e-9 * mixed[2], (mixed, calm)
+    assert max(abs(calm[0]), abs(mixed[0])) < 1e-8 * abs(calm[1]), (mixed, calm)
 
 
 @pytest.mark.parametrize("core", CORES[:2], ids=IDS[:2])

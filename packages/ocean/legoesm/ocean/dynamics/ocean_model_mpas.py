@@ -21,6 +21,7 @@ from legoesm.core.operators_voronoi import (
     coriolis_pair_weights,
     kinetic_energy_cell_3d,
     divergence_cell_3d,
+    gradient_edge,
 )
 from legoesm.core.precision import cast_pytree
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
@@ -53,6 +54,8 @@ from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
 from legoesm.ocean.frictional_heat import (
     add_heat_to_column,
     face_friction_loss,
+    free_surface_loss,
+    potential_energy_of_mixing,
     friction_heat_on_cells,
 )
 from legoesm.ocean.freshwater import (
@@ -90,6 +93,7 @@ from legoesm.ocean.vertical import (
     compute_ocean_jacobian,
     diagnose_w_from_flux_div,
     flux_form_vertical_tracer_advection,
+    flux_form_vertical_tracer_advection_centered,
     flux_form_vertical_tracer_advection_tvd,
 )
 from legoesm.parallel.reductions import (
@@ -1224,6 +1228,12 @@ class MPASOceanModel(IntegrationMixin):
         # the centred Coriolis force above does none at.
         edge_loss = (face_friction_loss(state.u.data, u_3d_new, du_friction, h_e_k)
                      * mask[c1] * mask[c2])
+        # Depth mean force of the step: the physics' share (wind) is already in
+        # u_baro, the rest is F_slow_u.
+        u_bar_start = jnp.sum(state.u.data * h_e_k, axis=1) / jnp.maximum(H_e, 1e-10)
+        force = (u_bar_old - u_bar_start) / dt
+        if F_slow_u_data is not None:
+            force = force + F_slow_u_data
         # [stage-halo R3] ONE packed refresh of the post-solve
         # prognostics before the transport/advection block: the
         # w-diagnosis divergence (1 hop on mass_flux), the TVD tracer
@@ -1232,8 +1242,16 @@ class MPASOceanModel(IntegrationMixin):
         # updated since the last refresh.  eta_new rides along so the
         # h_k_new-derived thicknesses agree at the ring.
         if halo_refresh is not None:
-            (u_3d_new, Hu_avg, edge_loss), (T_new, S_new, eta_new) = halo_refresh.both(
-                (u_3d_new, Hu_avg, edge_loss), (T_new, S_new, eta_new))
+            (u_3d_new, Hu_avg, edge_loss, force, u_bar_new), (T_new, S_new, eta_new) = (
+                halo_refresh.both((u_3d_new, Hu_avg, edge_loss, force, u_bar_new),
+                                  (T_new, S_new, eta_new)))
+        if config.frictional_heating:
+            rotation = apply_edge_weights(coriolis_pair_weights(
+                h_e_k, mesh, min_rule=partial_cells, depth_sum=True),
+                0.5 * (u_bar_start + u_bar_new), mesh)
+            edge_loss = edge_loss + mask[c1] * mask[c2] * free_surface_loss(
+                u_bar_start, u_bar_new, force + rotation, Hu_avg, H_e,
+                gradient_edge(0.5 * config.g * (state.eta.data + eta_new), mesh), dt)
 
         # 7. Barotropic correction for transport-consistent tracer advection
         #
@@ -1255,6 +1273,12 @@ class MPASOceanModel(IntegrationMixin):
         Hu_3d = _hu_pair[..., 1]    # (nEdges,)
         delta_u = (Hu_avg - Hu_3d) / jnp.maximum(H_e_old, 1e-10)
         u_transport = u_3d_new + delta_u[:, jnp.newaxis]  # (nEdges, nlev)
+        if config.frictional_heating:
+            # The tracers release potential energy at u_transport, the flow
+            # gains it at the step's mean velocity: a first-order time error.
+            edge_loss = edge_loss + dt * jnp.sum(
+                h_e_k * tend.du_dt_pressure.data
+                * (u_transport - 0.5 * (state.u.data + u_3d_new)), axis=1)
 
         # Per-layer mass fluxes with full 3D velocity structure.
         # Preserves baroclinic shear and produces non-zero w from
@@ -1295,6 +1319,7 @@ class MPASOceanModel(IntegrationMixin):
             mass_div = flux_div_3d + flux_form_vertical_tracer_advection(
                 jnp.ones_like(T_new), w)
 
+        limiter_mixing = []
         for tr_name in ['T', 'S']:
             tr = T_new if tr_name == 'T' else S_new
 
@@ -1323,6 +1348,11 @@ class MPASOceanModel(IntegrationMixin):
                 )
             else:
                 vert_flux_div = flux_form_vertical_tracer_advection(tr, w)
+
+            # What the limiter (or upwinding) moves beyond the centred flux, the
+            # one the pressure force pairs with: vertical mixing.
+            limiter_mixing.append(dt * (
+                flux_form_vertical_tracer_advection_centered(tr, w) - vert_flux_div))
 
             # Full flux-form tracer update:
             # h_new * T_new = h_old * T_mid - dt * vert - dt * horiz
@@ -1356,6 +1386,9 @@ class MPASOceanModel(IntegrationMixin):
                 T_corrected = tr_new
             else:
                 S_corrected = tr_new
+        if config.frictional_heating:
+            mixing_work = potential_energy_of_mixing(
+                T_new, S_new, *limiter_mixing, h_k_old, self._eos_fn, config.rho_0, config.g)
 
         if (freshwater is not None and F_slow_eta is not None
                 and config.freshwater_closure == "real_freshwater"):
@@ -1484,8 +1517,9 @@ class MPASOceanModel(IntegrationMixin):
 
         if config.frictional_heating:
             state_new = add_heat_to_column(
-                state_new, mask * friction_heat_on_cells(
-                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss),
+                state_new, mask * (friction_heat_on_cells(
+                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss)
+                    - mixing_work / _consts.c_sw),
                 z_coord, config, state_new.T.data.dtype)
 
         if config.freeze_floor:

@@ -1070,6 +1070,10 @@ class LatLonCGridOceanTendencies(NamedTuple):
     # off (LatLonCGridOceanConfig.frictional_heating).
     du_friction: object = None
     dv_friction: object = None
+    # Baroclinic pressure force: the step compares its work with the potential
+    # energy the tracer transport releases.  None with the friction parts.
+    du_pressure: object = None
+    dv_pressure: object = None
 
 
 

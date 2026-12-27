@@ -76,6 +76,7 @@ from legoesm.ocean.dynamics.eta_floor import (
     clamp_and_redistribute as _clamp_redistribute,
 )
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+    N_CORIOLIS_PASSES,
     biharmonic_scaling_factor,
     compute_face_masks,
     compute_face_masks_3d,
@@ -85,6 +86,9 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     coriolis_pair_coefficients,
     coriolis_pair_u,
     coriolis_pair_v,
+    face_kinetic_energy_on_cells,
+    gradient_x_cgrid,
+    gradient_y_cgrid,
     interp_u_to_vface_4pt,
     is_tripolar,
     min_cell_to_uface,
@@ -92,7 +96,6 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     vector_bilaplacian_cgrid,
 )
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-    nemo_c2_kinetic_energy,
     VALID_AB2_SCOPE,
     VALID_CORIOLIS_SCHEME,
     VALID_LATERAL_FRICTION_SCHEME,
@@ -159,6 +162,8 @@ from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.frictional_heat import (
     add_heat_to_column,
     face_friction_loss,
+    free_surface_loss,
+    potential_energy_of_mixing,
     friction_heat_on_cells,
     resolve_frictional_heating,
     warn_if_friction_is_lost,
@@ -3168,13 +3173,6 @@ def _nemo_ws_rk3_tracer_pair_step(
     return out_a, out_b
 
 
-# Fixed-point passes of the trapezoidal Coriolis rotation (coriolis_time_scheme
-# = "trapezoidal"): the error falls by about |f| dt / 2 per pass, so 12 passes
-# leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
-# round-off of the energy neutral rotation.
-_N_CORIOLIS_TRAPEZOIDAL_ITER = 12
-
-
 def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
     """Refuse, or warn about, time steps the 12 fixed-point passes cannot solve.
 
@@ -3197,6 +3195,42 @@ def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
             f"max |f| dt = {fdt:.2f} at a momentum step of {float(dt_mom):.0f} s: the trapezoidal "
             "Coriolis rotation is no longer solved to round-off and damps inertial motion "
             "(2e-4 of the amplitude per step at 1.05, 2e-2 at 1.5).", stacklevel=3)
+
+
+def _exchange_and_surface_loss(state, state_new, pressure, transport_vel, h, force,
+                               transport, dt, grid, config, open_boundary):
+    """Column loss [m^3/s^2 per rho_0] at the (u, v) faces, returned as heat, of
+
+    * the exchange of potential and kinetic energy: the tracers release it at
+      ``transport_vel``, the flow gains it at the mean velocity of the step (a
+      first-order time error);
+    * the surface-wave solver (:func:`free_surface_loss`).  Its rotation is
+      counted as the energy-conserving pair operator, so work another
+      ``barotropic_coriolis`` does counts as loss too.  A rigid lid damps no
+      wave; an open boundary exchanges energy with the outside, which this
+      cannot tell from damping: both return the first part only.
+    """
+    old = (state.u.data, state.v.data)
+    new = (state_new.u.data, state_new.v.data)
+    loss = tuple(dt * jnp.sum(hk * p * (w - 0.5 * (a + b)), axis=-1)
+                 for hk, p, w, a, b in zip(h, pressure, transport_vel, old, new))
+    if config.barotropic.barotropic_solver == "rigid_lid" or open_boundary:
+        return loss
+    H = tuple(jnp.sum(hk, axis=-1) for hk in h)
+    mean = [tuple(jnp.sum(q * hk, axis=-1) / jnp.maximum(Hk, 1e-10)
+                  for q, hk, Hk in zip(vel, h, H)) for vel in (old, new)]
+    masks = (state.u_mask.data, state.v_mask.data)
+    spin = (jnp.zeros_like(H[0]), jnp.zeros_like(H[1]))
+    if config.coriolis_scheme != "explicit_ab2" or config.barotropic_coriolis_split == "live":
+        pair = coriolis_pair_coefficients(
+            grid, *(hk * m[..., None] for hk, m in zip(h, masks)), H[0].dtype, depth_sum=True)
+        u_m, v_m = (0.5 * (a + b) for a, b in zip(*mean))
+        spin = (coriolis_pair_u(pair, v_m), coriolis_pair_v(pair, u_m, grid))
+    head = 0.5 * config.g * (state.eta.data + state_new.eta.data)
+    slope = (gradient_x_cgrid(head, grid), gradient_y_cgrid(head, grid))
+    return tuple(
+        q + free_surface_loss(a, b, f + c, Hu, Hk, s, dt)
+        for q, a, b, f, c, Hu, Hk, s in zip(loss, *mean, force, spin, transport, H, slope))
 
 
 def _forward_backward_coriolis_3d(
@@ -3340,7 +3374,7 @@ def _forward_backward_coriolis_3d(
                     (v_prime - dv(u_mid)) * v_mask_3d)
 
         u_prime_new, v_prime_new = jax.lax.fori_loop(
-            0, _N_CORIOLIS_TRAPEZOIDAL_ITER, _pass, (u_prime, v_prime))
+            0, N_CORIOLIS_PASSES, _pass, (u_prime, v_prime))
     else:
         # --- Forward step: update u' using old v' ---
         u_prime_new = (u_prime + du(v_prime)) * u_mask_3d
@@ -7898,6 +7932,7 @@ class LatLonCGridOceanModel:
         _heats = resolve_frictional_heating(_cfg_b)
         _stage_friction = []
         _implicit_loss = []
+        _mixing_work = 0.0
         _vel_after_explicit = None
         if _heats:
             _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
@@ -10464,6 +10499,13 @@ class LatLonCGridOceanModel:
             u_corrected = u_3d + delta_U[..., jnp.newaxis]
             v_corrected = v_3d + delta_V[..., jnp.newaxis]
 
+        if _heats:
+            _implicit_loss.append(_exchange_and_surface_loss(
+                state, state_new, (tend.du_pressure.data, tend.dv_pressure.data),
+                (u_corrected, v_corrected), (h_u_pre, h_v_pre), (F_slow_u, F_slow_v),
+                (Hu_avg, Hv_avg), dt_mom, _grid, _cfg_b,
+                getattr(sponge, "open_boundary", None) is not None))
+
         # Per-layer mass fluxes with full 3D velocity structure.
         # Unlike the previous barotropic-only distribution (which gave
         # uniform velocity at all depths and identically zero w),
@@ -11760,6 +11802,17 @@ class LatLonCGridOceanModel:
                         tr_a_before=_T_adv_before, tr_b_before=_S_adv_before,
                     )
 
+            if _heats and _tti == "euler" and not _linssh:
+                # What the limiter (or upwinding) moves beyond the centred flux,
+                # the one the pressure force pairs with: vertical mixing.
+                _mixing_work = potential_energy_of_mixing(
+                    T_mid, S_mid, *(dt * (flux_form_vertical_tracer_advection_centered(
+                        q, w_baro_tr) - d[1]) for q, d in zip((T_mid, S_mid), _pair_divs)),
+                    h_k_old, _make_eos_fn(
+                        eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
+                        eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0),
+                    _cfg_b.rho_0, _cfg_b.g)
+
             if _tb is not None:
                 if _tti in ("rk3", "rk3_ws", "ab2") or _pair_divs[0] is None:
                     raise ValueError("store_tracer_budget needs the euler "
@@ -12405,12 +12458,13 @@ class LatLonCGridOceanModel:
                 face_friction_loss(a, b, d, h) for a, b, d, h in zip(
                     (state.u.data, state.v.data), _vel_after_explicit or _vel_pre_zdf,
                     (_du_friction, _dv_friction), (h_u_pre, h_v_pre)))
-            _column_heat = friction_heat_on_cells(
-                nemo_c2_kinetic_energy,
+            _column_heat = (friction_heat_on_cells(
+                lambda u, v: face_kinetic_energy_on_cells(u, v, _grid),
                 *(sum(parts) * m for parts, m in zip(
                     zip(_explicit_loss, *_implicit_loss),
                     (state.u_mask.data, state.v_mask.data))),
-                c_sw=_cfg_b.constants.c_sw) * state.land_mask.data
+                c_sw=_cfg_b.constants.c_sw)
+                - _mixing_work / _cfg_b.constants.c_sw) * state.land_mask.data
 
         # 9. Conservation fixers
         if _cfg_b.use_conservation_fixer and _apply_implicit_vmix:

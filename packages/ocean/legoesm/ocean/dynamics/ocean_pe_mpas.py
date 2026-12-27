@@ -880,8 +880,9 @@ def _mpas_tendencies_outside_core(
                       dims=("nCells",), units="m/s"),
         F_slow_u=Field(data=F_slow_u, name="F_slow_u",
                        dims=("nEdges",), units="m/s²"),
-
         du_dt_friction=Field(data=friction, name="du_dt_friction",
+                             dims=("nEdges", "nlev"), units="m/s²"),
+        du_dt_pressure=Field(data=(gradient_edge_3d(ke, mesh) - grad_B) * edge_mask_3d, name="du_dt_pressure",
                              dims=("nEdges", "nlev"), units="m/s²"),
     )
 
@@ -1505,4 +1506,6 @@ def mpas_ocean_pe_tendencies(state, mesh, z_coord, config=MPASOceanConfig(), *,
         F_slow_u=Field(data=t.extra, name="F_slow_u", dims=("nEdges",), units="m/s²"),
         du_dt_friction=Field(data=friction, name="du_dt_friction", dims=("nEdges", "nlev"),
                              units="m/s²"),
+        du_dt_pressure=Field(data=t.pressure[0], name="du_dt_pressure",
+                             dims=("nEdges", "nlev"), units="m/s²"),
     )

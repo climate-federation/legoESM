@@ -692,6 +692,33 @@ class CoriolisPairCoefficients(NamedTuple):
     inv_v: jnp.ndarray
 
 
+def face_kinetic_energy_on_cells(u, v, grid):
+    """Kinetic energy per unit area of a cell: half of each of its four faces'
+    ``1/2 u^2 dx dy``, over the cell area (NEMO's ``nkeg_C2`` with the face
+    areas kept).  Velocities scaled by the square root of the face thickness
+    give ``h KE``.
+
+    ``dx dy`` of the face is the weight in which the work of the pressure
+    gradient and the divergence of the transport cancel, so the global sum is
+    the kinetic energy the C-grid conserves; the plain mean of the squares
+    weighs a v face with the mean area of its two cells, 1e-3 more at 5 degrees.
+    """
+    from legoesm.grids.latlon import ensure_geometry
+    with jax.ensure_compile_time_eval():      # a no-op but for a plain LatLonGrid
+        grid = ensure_geometry(grid)
+    a_u, a_v, a_T = (jnp.asarray(a, u.dtype)[..., None] for a in (
+        grid.dx_u * grid.dy_u, grid.dx_v * grid.dy_v, grid.area_T))
+    e_u, e_v = a_u * u**2, a_v * v**2
+    return 0.25 * (e_u[:, :-1] + e_u[:, 1:] + e_v[:-1] + e_v[1:]) / a_T
+
+
+# Fixed-point passes of the trapezoidal Coriolis rotation (coriolis_time_scheme
+# = "trapezoidal"): the error falls by about |f| dt / 2 per pass, so 12 passes
+# leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
+# round-off of the energy neutral rotation.
+N_CORIOLIS_PASSES = 12
+
+
 def coriolis_pair_coefficients(grid, h_u, h_v, dtype, *, depth_sum=False):
     """Energy-conserving C-grid Coriolis: every u face / v face pair of a cell
     exchanges energy with equal and opposite coefficients

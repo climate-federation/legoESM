@@ -6955,13 +6955,17 @@ def _latlon_tendencies_outside_core(
         dT_diss = None
         dS_diss = None
 
-    du_friction = dv_friction = None
+    du_friction = dv_friction = du_pressure = dv_pressure = None
     if _heats:
         if _phys_friction is not None:
             _friction = tuple(f + p for f, p in zip(_friction, _phys_friction))
         du_friction = Field(data=_friction[0] * u_mask_3d, name="du_friction",
                             dims=dims_u, units="m/s^2")
         dv_friction = Field(data=_friction[1] * v_mask_3d, name="dv_friction",
+                            dims=dims_v, units="m/s^2")
+        du_pressure = Field(data=hpg_tendency_u * u_mask_3d, name="du_pressure",
+                            dims=dims_u, units="m/s^2")
+        dv_pressure = Field(data=hpg_tendency_v * v_mask_3d, name="dv_pressure",
                             dims=dims_v, units="m/s^2")
 
     tendencies = LatLonCGridOceanTendencies(
@@ -6993,6 +6997,8 @@ def _latlon_tendencies_outside_core(
         dT_budget=dT_budget,
         du_friction=du_friction,
         dv_friction=dv_friction,
+        du_pressure=du_pressure,
+        dv_pressure=dv_pressure,
     )
 
     if not diagnose_momentum:
@@ -7442,6 +7448,10 @@ def latlon_ocean_pe_tendencies(state, grid, z_coord, config=None, sponge=None,
             data=friction[0], name="du_friction", dims=("lat", "lon_u", "level"), units="m/s^2"),
         dv_friction=None if not heats else Field(
             data=friction[1], name="dv_friction", dims=("lat_v", "lon", "level"), units="m/s^2"),
+        du_pressure=None if not heats else Field(
+            data=t.pressure[0], name="du_pressure", dims=("lat", "lon_u", "level"), units="m/s^2"),
+        dv_pressure=None if not heats else Field(
+            data=t.pressure[1], name="dv_pressure", dims=("lat_v", "lon", "level"), units="m/s^2"),
         K_v=K_v,
         A_v=A_v,
         Ah_kediss_cell=(None if kdiss is None else Field(

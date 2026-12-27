@@ -19,7 +19,8 @@ from legoesm import constants
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["add_heat_to_column", "face_friction_loss", "flush_heat_residual",
-           "friction_heat_on_cells", "resolve_frictional_heating",
+           "free_surface_loss", "friction_heat_on_cells",
+           "potential_energy_of_mixing", "resolve_frictional_heating",
            "warn_if_friction_is_lost"]
 
 
@@ -34,6 +35,39 @@ def face_friction_loss(vel_old, vel_new, dvel, h_face):
     transport work enters it.  Positive heats; a local gain cools.
     """
     return -jnp.sum(h_face * dvel * 0.5 * (vel_old + vel_new), axis=-1)
+
+
+def free_surface_loss(ubar_old, ubar_new, force, transport, depth,
+                      pressure_gradient, dt):
+    """Energy [m^3/s^2 per rho_0] a surface-wave solver damps, at each face.
+
+    The depth mean goes from ``ubar_old`` to ``ubar_new`` under ``force``
+    [m/s^2] (rotation, taken at the mean of the two, included) and moves
+    ``transport`` [m^2/s], which changes the surface height;
+    ``pressure_gradient`` is ``g grad(eta)`` at the mean of its old and new
+    height.  Energy gained is ``H u_m (u_new - u_old)`` in the flow and
+    ``-dt transport . g grad(eta)`` in the surface, energy supplied is
+    ``dt H u_m . force``.  What is missing the solver has damped, whatever its
+    time filter, off-centring or smoothing."""
+    u_m = 0.5 * (ubar_old + ubar_new)
+    return (depth * u_m * (dt * force - (ubar_new - ubar_old))
+            - dt * transport * pressure_gradient)
+
+
+def potential_energy_of_mixing(T, S, dT, dS, h, eos_fn, rho_0, g):
+    """Potential energy [m^3/s^2 per rho_0] a vertical exchange raises, by column.
+
+    ``dT``, ``dS`` [tracer m]: layer contents the exchange moved, adding up to
+    zero over the column.  A layer's centre lies ``z`` above the surface
+    (``z < 0``), and the energy of its water changes by ``g z drho``, at half
+    its pressure: the mean over the water above it, which the Boussinesq energy
+    integrates (exact for a density linear in pressure).
+    """
+    dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
+    T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
+    depth = jnp.cumsum(h, axis=-1) - 0.5 * h
+    _, drho = jax.jvp(lambda t, s: eos_fn(t, s, 0.5 * rho_0 * g * depth), (T, S), (dT, dS))
+    return -g / rho_0 * jnp.sum(depth * drho, axis=-1)
 
 
 def friction_heat_on_cells(kinetic_energy, *face_loss, c_sw=constants.c_sw):

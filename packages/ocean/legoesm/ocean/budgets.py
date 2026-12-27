@@ -172,19 +172,19 @@ def _native_layer_ke(state, grid_type: str, grid, h_k, cut_cells: bool) -> np.nd
 def _native_cell_ke(state, grid_type: str, grid) -> np.ndarray:
     """Kinetic energy per unit mass at cells in each core's NATIVE norm
     (positive definite on its staggering, so no grid-scale velocity mode
-    is invisible): lat-lon C-grid the C2 mean of the four squared face
-    velocities (``nemo_c2_kinetic_energy``, NEMO ``nkeg_C2``), MPAS the
+    is invisible): lat-lon C-grid the four squared face velocities
+    with their face areas (``face_kinetic_energy_on_cells``), MPAS the
     TRiSK edge norm (``kinetic_energy_cell_3d``: sum dc dv u^2 / 4 / area),
     collocated cores (cube, spectral) ``0.5 |u|^2``."""
     if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
-        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
-            nemo_c2_kinetic_energy,
+        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+            face_kinetic_energy_on_cells,
         )
         u = jnp.asarray(state.u.data, jnp.float64) \
             * jnp.asarray(state.u_mask.data, jnp.float64)[..., None]
         v = jnp.asarray(state.v.data, jnp.float64) \
             * jnp.asarray(state.v_mask.data, jnp.float64)[..., None]
-        return np.asarray(nemo_c2_kinetic_energy(u, v), dtype=np.float64)
+        return np.asarray(face_kinetic_energy_on_cells(u, v, grid), dtype=np.float64)
     if grid_type in ("mpas", "mpas_regional", "mpas_channel"):
         from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
         mask = np.asarray(state.land_mask.data, dtype=np.float64)

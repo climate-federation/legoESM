@@ -120,6 +120,7 @@ class OceanPETendencies(NamedTuple):
     extra: Any          # per-grid finalize output (MPAS: F_slow per edge)
     sources_info: Any = None   # what the sources plug-in returned
     friction: Faces | None = None   # full (not split) friction part of the momentum tendency
+    pressure: Faces | None = None   # -grad(p'/rho_0), corrections included
 
 
 def _as_tuple(x: Any) -> tuple:
@@ -201,7 +202,8 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
 
     # Momentum: -grad(KE + p'/rho_0), per-grid terms, drag, then the grid's
     # returned-tendency convention, then explicit A_v and the sponge.
-    grad = _as_tuple(gops.gradient(ops.kinetic_energy(vel) + p_prime / c.rho_0))
+    ke = ops.kinetic_energy(vel)
+    grad = _as_tuple(gops.gradient(ke + p_prime / c.rho_0))
     grad = ops.pgf_correction(grad, ctx)
     dvel, friction = ops.momentum_terms(tuple(-g for g in grad), ctx)
     j_face = ops.cell_to_face(jacobian)
@@ -265,5 +267,7 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
 
     dvel = tuple(d * m for d, m in zip(dvel, ops.face_masks))
     friction = tuple(f * m for f, m in zip(friction, ops.face_masks))
+    pressure = tuple((k - g) * m for k, g, m in zip(
+        _as_tuple(gops.gradient(ke)), grad, ops.face_masks))
     return OceanPETendencies(dvel, dT * cell_mask_3d, dS * cell_mask_3d, deta, extra, info,
-                             friction)
+                             friction, pressure)

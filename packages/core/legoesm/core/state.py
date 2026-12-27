@@ -837,6 +837,9 @@ class MPASOceanTendencies(NamedTuple):
     # vertical viscosity, bottom drag, the upwind part of the vertical
     # momentum transport): its work comes back as heat.
     du_dt_friction: Field | None = None
+    # -grad(p'/rho_0) of the full momentum tendency: the step compares its work
+    # with the potential energy the tracer transport releases.
+    du_dt_pressure: Field | None = None
 
 
 def with_dyn_tendencies(phys_state, state_before, state_after, dt):
