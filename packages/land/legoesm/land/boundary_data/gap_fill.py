@@ -77,7 +77,8 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
 
     ``canopy_structure`` fills ``SAI_dom``/``hbot_dom``/``pft_dom`` with the
     bare values (0); same structure-matching rule (set it when those carry
-    ``SAI_dom``).  ``plant_types`` the same for ``plant_types``: all bare ground.
+    ``SAI_dom``).  ``plant_types`` the same for ``plant_types`` and
+    ``ice_sheet``: all bare ground.
     """
     full = lambda v: jnp.full(ncol, v)
     _bounds_kw = {}
@@ -102,6 +103,7 @@ def bare_canopy_params(ncol: int, *, pft_root_params: dict | None = None,
         plant_types=(None if not plant_types else jnp.broadcast_to(
             jnp.zeros((N_PFT_CLM5, 5)).at[0, 0].set(1.0).at[:, 3].set(HC_MIN_M),
             (ncol, N_PFT_CLM5, 5))),
+        ice_sheet=full(0.0) if plant_types else None,
     )
 
 

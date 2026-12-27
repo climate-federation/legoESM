@@ -295,6 +295,11 @@ class MultiLayerLandConfig(NamedTuple):
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
+    # With canopy_two_stream_albedo: export the albedo for visible and near-infrared,
+    # beam and diffuse light too (``TileResponse.albedo_bands``), for a radiation
+    # that takes the four, and give ice sheets the snow albedo of CESM 2.1's
+    # (``surface_albedo.ice_sheet_band_albedo``).  Off = one albedo.  Appended.
+    albedo_by_band: bool = False
 
 
 def resolve_land_config(land_mode: str, land_config=None):

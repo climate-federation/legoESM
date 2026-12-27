@@ -80,6 +80,7 @@ from legoesm.atmosphere.physics.thermodynamics import (
 from legoesm.core.field import Field
 from legoesm.core.precision import get_policy
 from legoesm.core.state import (
+    SW_DOWN_SFC_BANDS,
     HydrostaticTendencies,
     MPASNonHydrostaticState,
     MPASNonHydrostaticTendencies,
@@ -788,7 +789,8 @@ def _pack_hydrostatic_tendencies(dT_dt, state, shape_3d, shape_2d,
                                  sw_down_toa=None,
                                  sw_down_sfc=None, lw_down_sfc=None,
                                  sw_up_toa_clr=None, lw_up_toa_clr=None,
-                                 rad_absorbed_above_top=None):
+                                 rad_absorbed_above_top=None,
+                                 sw_down_sfc_bands=None):
     """Pack column heating rate into a HydrostaticTendencies.
 
     Returns a HydrostaticTendencies with only dT_dt non-zero.
@@ -875,6 +877,9 @@ def _pack_hydrostatic_tendencies(dT_dt, state, shape_3d, shape_2d,
         # sink, CAM overhead layer); None when the backend does not compute it.
         rad_absorbed_above_top=_toa_field(rad_absorbed_above_top,
                                           "rad_absorbed_above_top"),
+        **({} if sw_down_sfc_bands is None else {
+            k: _toa_field(v, k + "_rad")
+            for k, v in zip(SW_DOWN_SFC_BANDS, sw_down_sfc_bands.T)}),
     )
 
 
@@ -1026,6 +1031,7 @@ def _call_radiation_backend(
     n_cloud_specified: float | None = None,
     gradient=None,
     icon_koe_clouds=None,
+    sfc_albedo_bands: jnp.ndarray | None = None,
 ):
     """Call configured radiation backend with a unified integration interface.
 
@@ -1041,6 +1047,11 @@ def _call_radiation_backend(
         replaces that ocean part with :func:`cesm_ocean_albedo_direct` at this
         call's ``cos_sza`` (CESM2.1 seq_flux_mct: direct albedo at the
         radiation time's cosine, diffuse 0.06).  RRTMGP only.
+    sfc_albedo_bands : jnp.ndarray or None
+        Surface albedo (ncol, 4) for visible beam, visible diffuse, near-infrared
+        beam and near-infrared diffuse light, in place of
+        ``sfc_albedo_override``; ``open_ocean_frac`` corrects both beams.
+        RRTMGP only.
     q_cloud : jnp.ndarray or None
         Cloud liquid water mixing ratio (ncol, nlev) [kg/kg].
     q_ice : jnp.ndarray or None
@@ -1099,6 +1110,10 @@ def _call_radiation_backend(
             "open_ocean_frac (direct/diffuse ocean albedo split) is wired for "
             f"the rrtmgp solver only; scheme {radiation_config.scheme!r} has a "
             "single surface albedo and would silently drop the direct beam.")
+    if sfc_albedo_bands is not None and radiation_config.scheme != "rrtmgp":
+        raise ValueError(
+            "sfc_albedo_bands (surface albedo by band) is wired for the rrtmgp "
+            f"solver only, not for scheme {radiation_config.scheme!r}.")
     if aerosol_sw_volc is not None and radiation_config.scheme != "rrtmgp":
         raise ValueError(
             "aerosol_sw_volc (volcanic SW per-band optics) is wired for the "
@@ -1181,6 +1196,10 @@ def _call_radiation_backend(
                     else radiation_config.rrtmgp.sfc_albedo)
         sfc_albedo_direct = cesm_direct_surface_albedo(
             _alb_dif, open_ocean_frac, cos_sza)
+        if sfc_albedo_bands is not None:
+            sfc_albedo_bands = jnp.stack([
+                cesm_direct_surface_albedo(a, open_ocean_frac, cos_sza) if beam else a
+                for a, beam in zip(sfc_albedo_bands.T, (1, 0, 1, 0))], axis=-1)
     q_v_safe = q_v if q_v is not None else jnp.zeros_like(T)
 
     # Compute ozone VMR based on config — unless the caller supplied a
@@ -1285,6 +1304,8 @@ def _call_radiation_backend(
         _rad_kwargs["cloud_rho_ice"] = cloud_config.rho_cloud_ice
     if clear_sky_toa:
         _rad_kwargs["clear_sky"] = True
+    if sfc_albedo_bands is not None:
+        _rad_kwargs["sfc_albedo_bands"] = sfc_albedo_bands
     if o3_top_vmr is not None and o3_vmr_override is not None:
         _rad_kwargs["o3_top_vmr"] = o3_top_vmr
     # Maximum-random-overlap SUBCOLUMNS (opt-in).  The default path hands
@@ -1452,6 +1473,8 @@ def _call_radiation_backend(
             sw_absorbed_above_top=(None if result.sw_absorbed_above_top is None
                                    else result.sw_absorbed_above_top * _sw_scale),
             lw_absorbed_above_top=result.lw_absorbed_above_top,
+            sw_flux_down_sfc_bands=(None if result.sw_flux_down_sfc_bands is None
+                                    else result.sw_flux_down_sfc_bands * s),
         )
 
     # Carry the prescribed TOA insolation (this scope's per-column
@@ -1970,6 +1993,16 @@ def _make_hydrostatic_radiation(
         # the diffuse blend.  Absent -> one albedo for both beams, as before.
         _ocn_frac_ext = (forcing.get("open_ocean_frac")
                          if forcing is not None else None)
+        # Surface albedo for visible and near-infrared, beam and diffuse light,
+        # in place of ``sfc_albedo`` (absent: one albedo).
+        _alb_bands_col = (forcing.get("sfc_albedo_bands")
+                          if forcing is not None else None)
+        if _alb_bands_col is not None:
+            if radiation_config.scheme != "rrtmgp" or forcing.get("sfc_sw_up") is not None:
+                raise ValueError(
+                    "forcing['sfc_albedo_bands'] (surface albedo by band) needs the "
+                    "rrtmgp solver and no prescribed surface shortwave.")
+            _alb_bands_col = jnp.asarray(_alb_bands_col).reshape(ncol, 4)
 
         # Calendar time: prefer per-step TRACED forcing values (the MPAS
         # AMIP loop) over the static ``set_time`` closure.  The closure
@@ -2277,6 +2310,7 @@ def _make_hydrostatic_radiation(
             insolation=insol_col,
             cos_sza=cos_sza_col,
             sfc_albedo_override=_alb_col,
+            sfc_albedo_bands=_alb_bands_col,
             open_ocean_frac=_ocn_frac_col,
             sfc_emissivity_override=_emis_col,
             q_cloud=q_cloud_col,
@@ -2345,6 +2379,7 @@ def _make_hydrostatic_radiation(
                 # SAME surface as the all-sky solve: CMIP6 clear-sky removes
                 # CLOUDS only, never the surface boundary condition.
                 sfc_albedo_override=_alb_col,
+                sfc_albedo_bands=_alb_bands_col,
                 open_ocean_frac=_ocn_frac_col,
                 sfc_emissivity_override=_emis_col,
                 q_cloud=None,
@@ -2404,7 +2439,8 @@ def _make_hydrostatic_radiation(
                 None if (rad_out.sw_absorbed_above_top is None
                          or rad_out.lw_absorbed_above_top is None)
                 else rad_out.sw_absorbed_above_top
-                + rad_out.lw_absorbed_above_top))
+                + rad_out.lw_absorbed_above_top),
+            sw_down_sfc_bands=rad_out.sw_flux_down_sfc_bands)
 
     physics_fn.set_time = set_time
     physics_fn.set_T_sfc_override = set_T_sfc_override

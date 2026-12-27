@@ -136,6 +136,21 @@ def test_brightness():
     assert float(share[2]) == pytest.approx(0.5, abs=0.02)          # sqrt(0.2 m / 0.8 m)
 
 
+def test_brightness_by_band():
+    """In the original's light over ice (visible beam and diffuse, near-infrared beam
+    and diffuse) the four values are the broadband brightness within the fits' error;
+    visible brighter than near infrared; all between 0 and 1."""
+    T, s, p = (jnp.asarray(v) for v in np.meshgrid(
+        [230.0, 272.5, TF], [0.0, 3.0, 60.0, 0.5 * constants.rho_snow], [0.0, 30.0, 900.0]))
+    a = C.prescribed_ice_albedo_by_band(T, s, p, 2.0)
+    assert a.shape == T.shape + (4,) and bool(((a > 0.0) & (a < 1.0)).all())
+    assert bool((a[..., :2] > a[..., 2:] + 0.2).all())
+    light = a @ jnp.asarray([0.133, 0.416, 0.192, 0.258])
+    assert float(jnp.abs(light - C.prescribed_ice_albedo(T, s, p, 2.0)).max()) < 0.06
+    one = C.prescribed_ice_albedo_by_band(jnp.asarray(250.0), jnp.asarray(1.0e4), jnp.asarray(0.0), 2.0)
+    np.testing.assert_allclose(one, [row[0] for row in C._BY_BAND], atol=2e-3)
+
+
 def test_dispatch():
     x = [jnp.asarray(v) for v in (272.0, 10.0, 20.0)]
     np.testing.assert_array_equal(sea_ice_albedo("snow_ponds", 0.8, T_skin=x[0], h_ice_m=2.0, snow=x[1], pond=x[2]),
