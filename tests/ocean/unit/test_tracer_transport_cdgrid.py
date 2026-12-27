@@ -148,3 +148,17 @@ def test_operator_gradient_matches_finite_difference(operator_case):
     ad, eps = float(jnp.vdot(jax.grad(f)(q), d)), 1e-7
     fd = float(f(q + eps * d) - f(q - eps * d)) / (2 * eps)
     assert ad == pytest.approx(fd, rel=1e-5) and abs(ad) > 1.0
+
+
+def test_operator_sees_only_differences(operator_case):
+    """A 1e-3 psu anomaly on 35 psu moves like the anomaly alone (limiter
+    bands relative to |q| flatten it), and the smooth limiter stays within
+    1e-3 of the hard one."""
+    _, cd, q, h, vx, vy, ox, oy, _ = operator_case
+
+    def step(x, **kw):
+        return np.asarray(cgrid_tracer_transport_step(x, h, vx, vy, ox, oy, cd, **kw)[0])
+    alone = step(1e-3 * q)
+    np.testing.assert_allclose(step(35.0 + 1e-3 * q) - 35.0, alone, atol=1e-13)
+    np.testing.assert_allclose(step(q), step(q, width=0.0), atol=1e-3)
+    assert np.any(step(q) != step(q, width=0.0))

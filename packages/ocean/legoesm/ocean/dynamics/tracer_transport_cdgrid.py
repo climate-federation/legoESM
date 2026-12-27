@@ -66,6 +66,9 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
     ``rk3``: three SSP-RK3 stages (Shu & Osher 1988) with the step's own
     volumes instead of one forward-Euler step.  Every stage's thickness is
     the same combination as its content, so both invariants hold per stage.
+    That is third order for GIVEN, constant volumes only: velocity, forcing
+    and mixing keep the splitting of the step around it, and each stage moves
+    horizontally, then vertically.
     """
     partial_cell = isinstance(z_coord, OceanPartialCellCoordinate)
     active = z_coord.is_active.astype(u.dtype) if partial_cell else None

@@ -74,13 +74,21 @@ def test_column_budget_closes(scheme, partial):
         assert float(jnp.max(jnp.abs(q))) > 0.0
         gross = jnp.sum(jnp.abs(q) * h, axis=-1)
         net = jnp.abs(jnp.sum(q * h, axis=-1))
-        assert float(jnp.max(net)) <= 1e-12 * float(jnp.max(gross))
+        # each column against its own exchange (floor: columns at rest)
+        assert float(jnp.max(net / jnp.maximum(gross, 1e-6 * jnp.max(gross)))) <= 1e-11
 
 
-def test_layer_thickness_from_jacobian_is_the_model_thickness():
+def test_layer_thickness_ends_at_the_sea_floor():
+    """Against the geometry itself: reference interfaces cut at H, stretched
+    with the free surface; the column is H + eta."""
     for partial in (False, True):
         _, z, s, _ = _columns(partial)
-        J = compute_ocean_jacobian(s.eta.data, s.H_bathy.data, z)
-        np.testing.assert_array_equal(
-            np.asarray(layer_thickness_from_jacobian(z, J)),
-            np.asarray(compute_layer_thickness(s.eta.data, s.H_bathy.data, z)))
+        eta, H = np.asarray(s.eta.data), np.asarray(s.H_bathy.data)
+        h = np.asarray(layer_thickness_from_jacobian(
+            z, compute_ocean_jacobian(s.eta.data, s.H_bathy.data, z)))
+        np.testing.assert_allclose(h.sum(-1), H + eta, rtol=1e-12)
+        if partial:
+            top = np.concatenate([[0.0], np.cumsum(np.asarray(z.dz_ref))])
+            cut = np.minimum(top[1:], H[..., None]) - np.minimum(top[:-1], H[..., None])
+            np.testing.assert_allclose(h, cut * (1 + eta / H)[..., None],
+                                       rtol=1e-9, atol=1e-9)

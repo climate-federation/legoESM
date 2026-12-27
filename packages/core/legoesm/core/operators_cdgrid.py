@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.flux_limiters import (
-    fct_cell_factors, fct_in_out_sums, fct_pair_factor,
+    fct_bound_toward, fct_cell_factors, fct_in_out_sums, fct_pair_factor,
 )
 from legoesm.core.operators import laplacian_compact
 from legoesm.core.operators_3d import laplacian_compact_3d
@@ -1046,7 +1046,7 @@ def cgrid_tracer_advection_fct(q, u_c, v_c, cdgrid):
 
 
 def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
-                                q_stencil=None):
+                                q_stencil=None, width=1.0e-4):
     """One forward-Euler step of flux-form tracer transport by GIVEN volumes.
 
     ``h1 q1 = h q - div(V q_face)`` with ``h1 = h - div(V)``: the content
@@ -1055,15 +1055,18 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
     inside the range of ``q`` over the cell and its open-face neighbours.
     Evaluated as the increment ``q1 - q`` (only differences of ``q`` enter),
     so fp32 loses nothing to ``h q`` and the limiter sees exactly zero
-    anti-diffusion on a uniform tracer (its open branch, hence the high-order
-    scheme's derivative there).
+    anti-diffusion on a uniform tracer.  Bounds need each cell's outflow to
+    stay below its content (the advective CFL limit).
 
     Donor-cell upwind plus the clipped PPM values of
     :func:`cgrid_tracer_advection_fct`, limited FACE by face (Zalesak 1979,
-    the hard limit of ``core.flux_limiters``; that operator scales each
-    cell's tendency instead, which is not a flux).  The hard limit is used
-    because the smooth forms' bands are relative to ``|q|`` and would flatten
-    anomalies of 1e-4 of the value (7e-3 psu).
+    ``core.flux_limiters``; that operator scales each cell's tendency
+    instead, which is not a flux).  ``width`` smooths the limiter's switches
+    (RULE 5; 0: the hard limiter).  Its bands scale with the local
+    DIFFERENCES of ``q``, not with ``|q|``: 1e-4 of 35 psu would flatten
+    anomalies of 7e-3 psu.  The limited scheme is homogeneous of degree one in
+    the anomaly, so on an exactly uniform tracer only the high-order scheme's
+    derivative is returned (one of its directional slopes).
 
     Parameters
     ----------
@@ -1108,25 +1111,27 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
         vol_x * (jnp.moveaxis(hi_x, 0, -1) - jnp.where(vol_x > 0, qw, qe)),
         vol_y * (jnp.moveaxis(hi_y, 0, -1) - jnp.where(vol_y > 0, qs, qn)), n)
 
-    lo, hi = jnp.minimum(q, q_td), jnp.maximum(q, q_td)
-    m = q.shape[-1]
-    ends = faces(jnp.concatenate([lo, hi], axis=-1))
-    q_min, q_max = lo, hi
+    # bounds as deviations from the cell's own value
+    m, d = q.shape[-1], q_td - q
+    d_min = fct_bound_toward(jnp.zeros_like(d), d, -1, width)
+    d_max = fct_bound_toward(jnp.zeros_like(d), d, 1, width)
+    ends = faces(jnp.concatenate([q + d_min, q + d_max], axis=-1))
     for k, gate in ((0, open_x[:, :-1]), (1, open_x[:, 1:]),
                     (2, open_y[:, :, :-1]), (3, open_y[:, :, 1:])):
         nb = (ends[k][:, :-1] if k == 0 else ends[k][:, 1:] if k == 1
               else ends[k][:, :, :-1] if k == 2 else ends[k][:, :, 1:])
-        q_min = jnp.where(gate > 0, jnp.minimum(q_min, nb[..., :m]), q_min)
-        q_max = jnp.where(gate > 0, jnp.maximum(q_max, nb[..., m:]), q_max)
+        d_min = jnp.where(gate > 0, fct_bound_toward(d_min, nb[..., :m] - q, -1, width), d_min)
+        d_max = jnp.where(gate > 0, fct_bound_toward(d_max, nb[..., m:] - q, 1, width), d_max)
     p_in, p_out = fct_in_out_sums(jnp.stack(
-        [-ad_x[:, :-1], ad_x[:, 1:], -ad_y[:, :, :-1], ad_y[:, :, 1:]]) / area, 0.0)
+        [-ad_x[:, :-1], ad_x[:, 1:], -ad_y[:, :, :-1], ad_y[:, :, 1:]]) / area, width)
     r_plus, r_minus = fct_cell_factors(
-        (q_max - q_td) * h1_safe, p_in, (q_td - q_min) * h1_safe, p_out, 0.0)
+        (d_max - d) * h1_safe, p_in, (d - d_min) * h1_safe, p_out, width)
     rw, re, rs, rn = faces(jnp.concatenate([r_plus, r_minus], axis=-1))
-    ad_x = ad_x * fct_pair_factor(ad_x, jnp.abs(vol_x), qw, qe, rw[..., :m],
-                                  rw[..., m:], re[..., :m], re[..., m:], 0.0)
-    ad_y = ad_y * fct_pair_factor(ad_y, jnp.abs(vol_y), qs, qn, rs[..., :m],
-                                  rs[..., m:], rn[..., :m], rn[..., m:], 0.0)
+    dq_x, dq_y = qe - qw, qn - qs
+    ad_x = ad_x * fct_pair_factor(ad_x, jnp.abs(vol_x), dq_x, dq_x, rw[..., :m],
+                                  rw[..., m:], re[..., :m], re[..., m:], width)
+    ad_y = ad_y * fct_pair_factor(ad_y, jnp.abs(vol_y), dq_y, dq_y, rs[..., :m],
+                                  rs[..., m:], rn[..., :m], rn[..., m:], width)
     return jnp.where(wet, q_td - div(ad_x, ad_y) / h1_safe, q), h1
 
 
