@@ -26,9 +26,9 @@ def make_figure(main, branch, title):
                                   (0.2, branch, BLUE, "after (this change)")):
         v = [run[f"ts_{k}"].mean() for k, _ in BARS]
         b = ax[0, 0].bar(x + off, v, 0.4, color=color, label=name)
-        ax[0, 0].bar_label(b, fmt="%.2f", fontsize=8)
+        ax[0, 0].bar_label(b, fmt="%.2f", fontsize=7)
     ax[0, 0].axhline(0, color=BLACK, lw=0.8)
-    ax[0, 0].set_xticks(x, [n for _, n in BARS], fontsize=8)
+    ax[0, 0].set_xticks(x, [n for _, n in BARS], fontsize=7)
     ax[0, 0].set(ylabel="W/m² (ocean mean)", title="Heat of the water: terms, both sides, balance")
     ax[0, 0].legend()
     wet = branch["wet"] > 0
@@ -48,7 +48,8 @@ def make_figure(main, branch, title):
                       label=f"created or lost, {name}")
     ax[1, 1].set(xlabel="day", ylabel="W/m² (ocean mean)", title="Every coupling window")
     ax[1, 1].legend(fontsize=8)
-    fig.suptitle(f"{title}, {len(branch['ts_day'])} coupling windows")
+    n = len(main["ts_day"]), len(branch["ts_day"])
+    fig.suptitle(f"{title}, {n[0]} / {n[1]} coupling windows before / after")
     return fig
 
 
