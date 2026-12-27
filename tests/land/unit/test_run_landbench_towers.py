@@ -188,6 +188,10 @@ def test_one_store_one_split_one_version(small, monkeypatch):
         mp.setattr(lt, "configuration", lambda d=lt.configuration(): {**d, "physics": {**d["physics"], "soil_depth_m": 4.0}})
         with pytest.raises(ValueError, match="another version"):
             lt.run(out, "0/1")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(lt, "FORCING", "elsewhere.zarr")
+        with pytest.raises(ValueError, match="another version.*forcing"):
+            lt.run(out, "0/1")
     monkeypatch.setattr(lt.bt, "_git_sha", lambda: "other")
     with pytest.raises(ValueError, match="another version"):
         lt.run(out, "0/1")
@@ -212,11 +216,11 @@ def test_a_few_held_steps_are_listed(small, monkeypatch):
     assert lt.check(out).rejected_steps.tolist() == [0, 34, 0]
 
 
-@pytest.mark.parametrize("reverted, held", [(False, False), (True, False), (False, True)])
-def test_every_output_goes_to_its_variable(monkeypatch, reverted, held):
+@pytest.mark.parametrize("reverted, held, unsolved", [(False, False, False), (True, False, False), (False, True, False), (False, False, True)])
+def test_every_output_goes_to_its_variable(monkeypatch, reverted, held, unsolved):
     """Exact mapping, units and signs, with a stand-in physics step whose outputs are all different."""
     out = {"lhflx": 100.0, "shflx": 50.0, "Rnet": -1.0, "GPP": 12.0 * 0.0864, "ET": 86.4, "runoff": 2e-3}
-    own = type("Own", (), {"Rn_ext": 170.0, "G_soil": 13.0, "held": held, "fallback": False})
+    own = type("Own", (), {"Rn_ext": 170.0, "G_soil": 13.0, "held": held, "fallback": unsolved})
     monkeypatch.setattr(lt, "physics_step", lambda *a, **k: ("new", None, reverted, out, own))
     m = lt.Towers.__new__(lt.Towers)
     m.step_fn = m.multilayer = m.cfg = m.lat = m.year = None
@@ -227,8 +231,8 @@ def test_every_output_goes_to_its_variable(monkeypatch, reverted, held):
         theta_soil = np.zeros((1, 2))
     new, o = m.step(Old("old"), (type("F", (), {"precip_total": 5e-3}), 1.0))
     net = -1 if held else 170  # a held step: the radiation of the surface it kept
-    expected = {"LE_F_MDS": 100, "H_F_MDS": 50, "NETRAD": net, "G_F_MDS": net - 150, "GPP_NT_VUT_REF": 0 if held else 1, "SWC_F_MDS_1": 25, "TS_F_MDS_1": 284 - constants.T_freeze,
-                "rejected": reverted or held, "unsolved": False, "G_corrected_by": net - 163, "water_in": (5e-3 - 1e-3 - 2e-3) * 1800}
+    expected = {"LE_F_MDS": 100, "H_F_MDS": 50, "NETRAD": net, "G_F_MDS": net - 150, "GPP_NT_VUT_REF": 0 if held or unsolved else 1, "SWC_F_MDS_1": 25, "TS_F_MDS_1": 284 - constants.T_freeze,
+                "rejected": reverted or held, "unsolved": unsolved, "G_corrected_by": net - 163, "water_in": (5e-3 - 1e-3 - 2e-3) * 1800}
     assert new == "new" and o == {k: pytest.approx(v) for k, v in expected.items()}
 
 

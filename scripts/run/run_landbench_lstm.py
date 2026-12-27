@@ -117,7 +117,7 @@ def st_years() -> range:
 
 def inputs(towers, forcing):
     """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data, and the
-    numbers that scaled the weather."""
+    numbers that scaled the weather, also as a site feature."""
     s, listed = st.load_split(st.SPLITS, st.SITES)
     train = np.isin(listed.site, s["train"])
     x = read(forcing, listed.site, list(WEATHER), LAST_DAY)
@@ -131,7 +131,7 @@ def inputs(towers, forcing):
     dm, dd = scale(daily[train][:, early], (0, 1))
     clock = 2 * np.pi * (np.arange(48) + 0.5) / 48
     now = np.concatenate([x, np.broadcast_to(np.stack([np.sin(clock), np.cos(clock)], 1).astype("f4"), (*x.shape[:3], 2))], -1)
-    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd]).tolist()
+    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd, scale(daily[train][:, early].mean(1), 0)[1]]).tolist()
 
 
 def validation_towers(names, clusters, rng) -> np.ndarray:
