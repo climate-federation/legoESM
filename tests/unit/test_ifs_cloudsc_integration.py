@@ -54,7 +54,7 @@ def test_registry_appends_the_cloud_fraction_only_for_ifs_cloudsc():
 
 def test_cloud_fraction_is_outside_the_water_ledgers():
     from legoesm.core.conservation import is_borrow_eligible_tracer
-    from legoesm.diagnostics.process_ledger import LEDGER_WATER_SPECIES
+    from legoesm.core.process_ledger import LEDGER_WATER_SPECIES
     assert "cloud_fraction_ifs" not in LEDGER_WATER_SPECIES
     assert not is_borrow_eligible_tracer("cloud_fraction_ifs")   # plain floor
 

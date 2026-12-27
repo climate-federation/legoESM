@@ -44,7 +44,7 @@ from legoesm.core.normalization import (
     normalize,
     denormalize,
 )
-from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
 from legoesm.grids.neural_conservation import (
     clip_humidity,
     correct_dry_air_mass,
@@ -119,7 +119,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         Whether to apply Z-score normalization.
 
     Note: channels are packed on the MODEL SIGMA LEVELS directly (see
-    ``legoesm.ml.channel_packing.pack_pe_state``); no sigma→pressure
+    ``legoesm.atmosphere.dynamics.neural.channel_packing.pack_pe_state``); no sigma→pressure
     interpolation is performed.  A former ``pressure_levels`` field
     advertised WeatherBench2 levels that were never used — removed.
     """

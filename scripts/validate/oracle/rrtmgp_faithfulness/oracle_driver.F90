@@ -29,13 +29,13 @@ program oracle_driver
   real(wp), allocatable :: vmr(:,:,:), emis(:), mu0(:), alb_dir(:), alb_dif(:), toa(:,:)
   real(wp), allocatable :: emis_b(:,:), adir_b(:,:), adif_b(:,:), toa_src(:,:)
   real(wp), allocatable, target :: fup(:,:), fdn(:,:), fdir(:,:)
-  real(wp), allocatable :: sp_up(:,:,:), sp_dn(:,:,:), emis_g(:,:), zinc(:,:)
+  real(wp), allocatable :: sp_up(:,:,:), sp_dn(:,:,:), emis_g(:,:), zinc(:,:), secant(:,:)
   real(wp), allocatable :: clwp(:,:), rel(:,:), ciwp(:,:), rei(:,:)
   type(ty_gas_concs) :: gas
   type(ty_gas_optics_rrtmgp) :: kd_lw, kd_sw
   type(ty_cloud_optics_rrtmgp) :: cop_lw, cop_sw
   type(ty_optical_props_2str) :: op_lw, op_sw, c2
-  type(ty_optical_props_1scl) :: c1
+  type(ty_optical_props_1scl) :: c1, o1
   type(ty_source_func_lw) :: src, src_own
   type(ty_fluxes_broadband) :: flx
 
@@ -101,6 +101,12 @@ program oracle_driver
   write(u) sum(sp_up, dim=3), sum(sp_dn, dim=3)
   ! (b) upstream default: no scattering, one angle; (c) three angles
   call stop_on_err(rte_lw(op_lw, src, emis_b, flx))
+  write(u) fup, fdn
+  ! (b2) the same solver at our diffusivity angle; it takes lw_Ds with absorption-only optics
+  allocate(secant(ncol, ngpt_lw)); secant = 1.66_wp
+  call stop_on_err(o1%alloc_1scl(ncol, nlay, kd_lw)); o1%tau = op_lw%tau
+  call o1%set_top_at_1(top_at_1)
+  call stop_on_err(rte_lw(o1, src, emis_b, flx, lw_Ds=secant))
   write(u) fup, fdn
   call stop_on_err(rte_lw(op_lw, src, emis_b, flx, n_gauss_angles=3))
   write(u) fup, fdn

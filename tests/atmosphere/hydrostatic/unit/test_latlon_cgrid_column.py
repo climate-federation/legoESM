@@ -115,7 +115,7 @@ def test_column_physics_is_the_native_operator_split_bitwise(setup):
 def test_column_step_publishes_the_physics_ledger_rows(setup):
     """The physics' per-process ledger rows (budget_ledger on) reach the
     driver through the step, as on the MPAS lane."""
-    from legoesm.diagnostics.process_ledger import N_LEDGER
+    from legoesm.core.process_ledger import N_LEDGER
     g, s, nat = setup
     n = g.n_lat * g.n_lon
     rows = jnp.arange(n * N_LEDGER * 2, dtype=jnp.float64).reshape(

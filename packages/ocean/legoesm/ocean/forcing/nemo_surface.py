@@ -122,7 +122,7 @@ def nemo_fwb_case2_step(
     :class:`NemoFwbCase2Carry` resumes all three restart variables directly.
     """
 
-    from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d
+    from legoesm.core.source_rounding import nemo_ddpdd_sum_2d
 
     rho0 = _sr(jnp.asarray(reference_density, dtype=jnp.float64))
     carry = NemoFwbCase2Carry(*(

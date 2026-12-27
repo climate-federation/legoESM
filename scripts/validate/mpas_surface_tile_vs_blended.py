@@ -99,10 +99,10 @@ from legoesm.atmosphere.physics.turbulence.config import (  # noqa: E402
 )
 from legoesm.atmosphere.physics.turbulence.surface_layer import (  # noqa: E402
     SurfaceTileSpec,
-    beta_limited_surface_humidity,
     compute_surface_fluxes,
     compute_tiled_surface_fluxes,
 )
+from legoesm.core.bulk_flux import beta_limited_surface_humidity  # noqa: E402
 from legoesm.thermo import saturation_mixing_ratio  # noqa: E402
 
 

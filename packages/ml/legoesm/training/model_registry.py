@@ -133,7 +133,7 @@ def sfno_arch_config(variant: str, *, nlev: int,
             f"sfno_arch_config is for the SFNO variants, got {variant!r}")
     kw = _resolve(variant, overrides)
 
-    from legoesm.ml.channel_packing import PE3DChannelSpec
+    from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
     from legoesm.ml.sfno import SFNOConfig
 
     spec = PE3DChannelSpec(nlev=nlev)

@@ -22,58 +22,58 @@ import pytest
 
 
 # =========================================================================
-# 1. Backend selection (runtime.backend)
+# 1. Backend selection (core.backend)
 # =========================================================================
 
 class TestBackendDetection:
-    """Tests for runtime.backend helpers."""
+    """Tests for core.backend helpers."""
 
     def test_get_backend_returns_lowercase(self):
-        from legoesm.runtime.backend import get_backend
+        from legoesm.core.backend import get_backend
         backend = get_backend()
         assert backend == backend.lower()
         assert backend in ("cpu", "gpu", "tpu", "mps")
 
     def test_supports_float64_cpu(self):
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         # CPU always supports f64.
         assert supports_float64("cpu") is True
 
     def test_supports_float64_mps(self):
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         assert supports_float64("mps") is False
 
     def test_supports_float64_gpu(self):
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         assert supports_float64("gpu") is True
 
     def test_supports_float64_default(self):
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         # Default uses current backend; should not raise.
         result = supports_float64()
         assert isinstance(result, bool)
 
     def test_configure_backend_returns_lowercase(self):
-        from legoesm.runtime.backend import configure_backend
+        from legoesm.core.backend import configure_backend
         backend = configure_backend()
         assert backend == backend.lower()
 
     def test_configure_backend_with_explicit(self):
-        from legoesm.runtime.backend import configure_backend
+        from legoesm.core.backend import configure_backend
         # Passing "CPU" should normalise to "cpu".
         result = configure_backend("CPU")
         assert result == "cpu"
 
 
 # =========================================================================
-# 2. X64 policy (runtime.backend)
+# 2. X64 policy (core.backend)
 # =========================================================================
 
 class TestX64Policy:
     """Tests for X64 enabling."""
 
     def test_enable_x64_idempotent(self):
-        from legoesm.runtime.backend import enable_x64, is_x64_enabled
+        from legoesm.core.backend import enable_x64, is_x64_enabled
         enable_x64(quiet=True)
         assert is_x64_enabled() is True
         # Calling again is fine.
@@ -81,7 +81,7 @@ class TestX64Policy:
         assert is_x64_enabled() is True
 
     def test_is_x64_enabled_returns_bool(self):
-        from legoesm.runtime.backend import is_x64_enabled
+        from legoesm.core.backend import is_x64_enabled
         result = is_x64_enabled()
         assert isinstance(result, bool)
 
@@ -189,7 +189,7 @@ class TestBootstrap:
     def test_bootstrap_explicit_x64_false_no_enable_call(self):
         """When x64=False, bootstrap must not call enable_x64."""
         from legoesm.runtime.config import bootstrap
-        with patch("legoesm.runtime.backend.enable_x64") as mock_enable:
+        with patch("legoesm.core.backend.enable_x64") as mock_enable:
             rc = bootstrap(precision="fp32", x64=False)
             mock_enable.assert_not_called()
 
@@ -444,8 +444,8 @@ class TestNoCircularImports:
         assert hasattr(legoesm.runtime, "PrecisionPolicy")
 
     def test_import_runtime_backend(self):
-        import legoesm.runtime.backend
-        assert callable(legoesm.runtime.backend.get_backend)
+        import legoesm.core.backend
+        assert callable(legoesm.core.backend.get_backend)
 
     def test_import_runtime_precision(self):
         import legoesm.runtime.precision
@@ -468,13 +468,13 @@ class TestSpectralBackendGuard:
     """Tests for check_spectral_backend via runtime."""
 
     def test_cpu_with_x64_passes(self):
-        from legoesm.runtime.backend import check_spectral_backend
+        from legoesm.core.backend import check_spectral_backend
         jax.config.update("jax_enable_x64", True)
         # Should not raise on CPU.
         check_spectral_backend()
 
     def test_no_x64_raises(self):
-        from legoesm.runtime.backend import check_spectral_backend
+        from legoesm.core.backend import check_spectral_backend
         # Temporarily disable x64 for this test.
         original = jax.config.jax_enable_x64
         try:
@@ -485,7 +485,7 @@ class TestSpectralBackendGuard:
             jax.config.update("jax_enable_x64", original)
 
     def test_no_x64_warn_mode(self):
-        from legoesm.runtime.backend import check_spectral_backend
+        from legoesm.core.backend import check_spectral_backend
         original = jax.config.jax_enable_x64
         try:
             jax.config.update("jax_enable_x64", False)

@@ -588,11 +588,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "decision 2026-08-16: conserving form always); "
                              "--no-mpas-conservative-tracer-clamp restores the "
                              "legacy clamp for bit-comparison runs.")
-    parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer"),
+    parser.add_argument("--tracer-vertical-scheme", choices=("sb", "van_leer", "ppm"),
                         default=_DYCORE_DEFAULTS.tracer_vertical_scheme,
                         help="Pressure-coordinate tracer scheme; omitted = lane default (lat-lon/spectral SB, MPAS van Leer). "
-                             "Height and FV3 lanes, and MPAS under --mpas-vert-advection-scheme ppm "
-                             "(PPM transports tracers), require omission.")
+                             "'ppm' = CAM-FV's parabolas, MPAS hybrid lane only.  "
+                             "Height and FV3 lanes require omission.  Under "
+                             "--mpas-vert-advection-scheme ppm tracers take 'ppm' too: omit it or say 'ppm'.")
     parser.add_argument("--tracer-van-leer-width", type=float,
                         default=_DYCORE_DEFAULTS.tracer_van_leer_width,
                         help="Tracer van Leer mixing-ratio increment width [kg/kg]; zero = hard faces.")
@@ -615,13 +616,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="sharpness of the PPM limiter's branch decisions "
                              "under --mpas-vert-advection-scheme ppm; inf = "
                              "CAM-FV's hard limiter exactly")
+    parser.add_argument("--mpas-wind-vertical-scheme", choices=("form", "ppm"),
+                        default=_DYCORE_DEFAULTS.mpas_wind_vertical_scheme,
+                        dest="mpas_wind_vertical_scheme",
+                        help="vertical transport of the MPAS winds: 'form' = the "
+                             "vertical form's own (as83: centred), 'ppm' = CAM-FV's "
+                             "parabolas for winds (hybrid; needs the energy fixer)")
     parser.add_argument("--mpas-tracer-horizontal-scheme",
-                        choices=("advective", "flux_fct"),
+                        choices=("advective", "flux_fct", "flux_fct3"),
                         default=_DYCORE_DEFAULTS.mpas_tracer_horizontal_scheme,
                         dest="mpas_tracer_horizontal_scheme",
                         help="MPAS horizontal tracer transport (shared PE core): "
-                             "'advective' (centred) or 'flux_fct' (flux form + "
-                             "Zalesak FCT)")
+                             "'advective' (centred), 'flux_fct' (flux form + "
+                             "Zalesak FCT) or 'flux_fct3' (the same with MPAS-A's "
+                             "third-order edge value, as CAM's MPAS core)")
+    parser.add_argument("--mpas-tracer-coef-3rd-order", type=float,
+                        default=_DYCORE_DEFAULTS.mpas_tracer_coef_3rd_order,
+                        dest="mpas_tracer_coef_3rd_order",
+                        help="weight in [0, 1] of the upwind third-order part under "
+                             "--mpas-tracer-horizontal-scheme flux_fct3 and "
+                             "--mpas-theta-horizontal-scheme mpas3 (CAM 1.0, "
+                             "MPAS-A 0.25, 0 = fourth order)")
+    parser.add_argument("--mpas-theta-horizontal-scheme", choices=("form", "mpas3"),
+                        default=_DYCORE_DEFAULTS.mpas_theta_horizontal_scheme,
+                        dest="mpas_theta_horizontal_scheme",
+                        help="sideways transport of the MPAS potential temperature: "
+                             "'form' = centred, paired with the pressure force; "
+                             "'mpas3' = MPAS-A's third-order edge value, as CAM's MPAS "
+                             "core (as83; needs the energy fixer)")
     parser.add_argument("--mpas-fct-smoothing-width", type=float,
                         default=_DYCORE_DEFAULTS.mpas_fct_smoothing_width,
                         dest="mpas_fct_smoothing_width",
@@ -705,8 +727,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "0.0642 on that run, 15.6x inside it; needs "
                              "nlev>=4; sigma only).  'ppm' is hybrid only.  "
                              "Under vertical_form as83/as83_logmean (the "
-                             "production deck) the selector is inert: that "
-                             "form's own conservative transport runs, and "
+                             "production deck) 'sb' is that form's own "
+                             "conservative transport, 'ppm' replaces its "
+                             "vertical theta flux by CAM-FV's parabolas, and "
                              "'upwind' is refused.")
     parser.add_argument("--spectral-sponge-nu-top-m2s", type=float, default=None,
                         dest="spectral_sponge_nu_top_m2s",
@@ -1581,6 +1604,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "soil conductivity x 10**(-e * ice fraction). Active "
                              "only with --land-soil-freeze-thaw. Default 6 (CLM5); "
                              "0 = no impedance; range 0..10.")
+    parser.add_argument("--land-ice-sheet-firn-density-kg-m3",
+                        dest="land_ice_sheet_firn_density_kg_m3", type=float,
+                        default=_EXPERIMENT_DEFAULTS.land_ice_sheet_firn_density_kg_m3,
+                        help="Ice sheets of the multilayer land take up heat like snow and "
+                             "firn of this density (CLM5; 300..600) instead of deep ice. "
+                             "Default: deep ice. Requires --use-multilayer-land.")
     parser.add_argument("--land-soil-vg-air-entry-m", dest="land_soil_vg_air_entry_m",
                         type=float, default=_EXPERIMENT_DEFAULTS.land_soil_vg_air_entry_m,
                         help="Air-entry head [m] of the modified van Genuchten soil "
@@ -2033,6 +2062,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
                              "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
                              "scheme's own (cam21).")
+    parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
+                        choices=("off", "cam21"),
+                        dest="clubb_rcm_supersat",
+                        help="CLUBBConfig.rcm_supersat: cam21 = vapour above "
+                             "liquid saturation left by the PDF closure "
+                             "becomes cloud water (CESM 2.1, always on there); "
+                             "off = it stays vapour (CESM 2.2). Default: the "
+                             "scheme's own (off).")
+    parser.add_argument("--clubb-rcm-supersat-rel-width", type=float, default=None,
+                        dest="clubb_rcm_supersat_rel_width",
+                        help="CLUBBConfig.rcm_supersat_rel_width: smoothing width "
+                             "of that step's test RH > 1, relative to the "
+                             "saturation mixing ratio; 0 = CESM's hard test. "
+                             "Needs --clubb-rcm-supersat cam21. Default: the "
+                             "scheme's own (1e-3).")
+    parser.add_argument("--clubb-hydrometeor-mixing", type=str, default=None,
+                        choices=("off", "cam6"),
+                        dest="clubb_hydrometeor_mixing",
+                        help="CLUBBConfig.hydrometeor_mixing: cam6 = CLUBB's "
+                             "eddy diffusivity also mixes cloud ice, rain, snow "
+                             "and their numbers (as in CAM6); off = only vapour "
+                             "and cloud liquid move. Default: the scheme's own "
+                             "(off).")
     parser.add_argument("--physics-height-form",
                         choices=("pressure_thickness", "cam_fv"),
                         default=_EXPERIMENT_DEFAULTS.physics_height_form,
@@ -2831,7 +2883,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--ocean-flux-on-ocean-surface and the prognostic "
                              "ice skin are on); --no-... = one blended "
                              "surface.")
-    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most"),
+    parser.add_argument("--sea-ice-tile-law", choices=("ocean", "tiled", "ice_most", "cice"),
                         default=None, dest="sea_ice_tile_law",
                         help="MPAS lane, --sea-ice-flux-split on: bulk law of "
                              "the ice tile (#1320). 'ocean' = the ocean law "
@@ -2839,7 +2891,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "tiled surface's ice law (constant-coefficient "
                              "scheme, fresh saturation); 'ice_most' = candidate fixed "
                              "ice roughness MOST/SHEBA with ice saturation and "
-                             "sublimation heat. Unset = the "
+                             "sublimation heat; 'cice' = CESM2's sea-ice law "
+                             "(CICE 5 atmo_boundary_layer). Unset = the "
                              "surface layer's own law (ocean).")
     parser.add_argument("--land-params-refresh", "--mpas-land-params-refresh",
                         action=_BoolOneSpelling, default=True,
@@ -3837,7 +3890,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         positivity_condensate_from_vapour=args.positivity_condensate_from_vapour,
         mpas_vert_advection_scheme=args.mpas_vert_advection_scheme,
         mpas_vert_ppm_limiter_sharpness=args.mpas_vert_ppm_limiter_sharpness,
+        mpas_wind_vertical_scheme=args.mpas_wind_vertical_scheme,
         mpas_tracer_horizontal_scheme=args.mpas_tracer_horizontal_scheme,
+        mpas_tracer_coef_3rd_order=args.mpas_tracer_coef_3rd_order,
+        mpas_theta_horizontal_scheme=args.mpas_theta_horizontal_scheme,
         mpas_fct_smoothing_width=args.mpas_fct_smoothing_width,
         mpas_fct_upwind_width_ms=args.mpas_fct_upwind_width_ms,
         mpas_kh_pressure_surfaces=args.mpas_kh_pressure_surfaces,
@@ -4113,6 +4169,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
+        land_ice_sheet_firn_density_kg_m3=args.land_ice_sheet_firn_density_kg_m3,
         land_canopy_stress_b0=args.land_canopy_stress_b0,
         land_canopy_interception=args.land_canopy_interception,
         land_canopy_snow_masking=args.land_canopy_snow_masking,
@@ -4150,6 +4207,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cam_saturation_curves=args.cam_saturation_curves,
         clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
         clubb_host_thetal_form=args.clubb_host_thetal_form,
+        clubb_rcm_supersat=args.clubb_rcm_supersat,
+        clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
+        clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
@@ -5191,7 +5251,7 @@ def main(argv: list[str] | None = None):
     # Persistent cross-process XLA compile cache (RRTMGP cold-compile ~2600 s,
     # otherwise re-paid every launch).  Idempotent; before any jit.  run_amip
     # does not go through bootstrap()/configure_backend(), so wire it directly.
-    from legoesm.runtime.backend import enable_persistent_compile_cache
+    from legoesm.core.backend import enable_persistent_compile_cache
     enable_persistent_compile_cache()
 
     parser = build_arg_parser()

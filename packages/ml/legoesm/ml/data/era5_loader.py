@@ -13,7 +13,7 @@ from typing import NamedTuple
 import numpy as np
 import jax.numpy as jnp
 
-from legoesm.ml.channel_packing import WB2_PRESSURE_LEVELS
+from legoesm.atmosphere.dynamics.neural.channel_packing import WB2_PRESSURE_LEVELS
 
 # Default WB2 GCS paths
 WB2_ERA5_ZARR = (

@@ -159,7 +159,7 @@ These are each a scoped project, not a quick edit; ranked by value:
   is possible, and the `_sendrecv_vjp` backward is a single blocking exchange
   with no interior compute to overlap (codex-confirmed). Route B (SPMD
   ppermute): `xla_gpu_enable_latency_hiding_scheduler=true` is ON by default
-  (`runtime/backend.py`), so ppermute collectives are overlapped by XLA in
+  (`core/backend.py`), so ppermute collectives are overlapped by XLA in
   BOTH the forward and backward passes automatically. Revisit only if a
   non-blocking mpi4jax (or a raw mpi4py Isend/Irecv) backend is added.
 

@@ -125,3 +125,8 @@ class TurbulenceOutput(NamedTuple):
     # ICON turbdiff saturation-deficit standard deviation [kg/kg] on half
     # levels, consumed by KOE cloud cover during the same physics call.
     sdss: jax.Array | None = None
+    # Tendencies {tracer name: (ncol, nlev)} [kg/kg/s, 1/kg/s] of cloud ice,
+    # rain, snow and their numbers from prognostic CLUBB with
+    # hydrometeor_mixing (column mass unchanged).  A lane that hands CLUBB its
+    # hydrometeors must apply them.
+    dq_hydrometeors_dt: dict[str, jax.Array] | None = None

@@ -1,8 +1,8 @@
 # Production deck with CAM-FV PPM vertical transport on the MPAS hybrid lane.
 #
-# PPM is wired into the MPAS LEGACY vertical form only (the shared PE core,
-# vertical_form as83 in production, refuses it), so this arm also sets
-# vertical_form: legacy.  Its matched baseline is therefore NOT
+# This arm runs PPM in the MPAS LEGACY vertical form (T_v over ln p, as
+# CAM-FV's te_map); the shared PE core's as83 form takes the same option as
+# theta over mass.  Its matched baseline is therefore NOT
 # amip_production.yaml but that deck run with --vertical-form legacy; the
 # A/B compares legacy+ppm against legacy+sb and says nothing about as83.
 # 'ppm' replaces 'sb' for temperature (CAM-FV te_map: T_v over ln p, kord 4)
