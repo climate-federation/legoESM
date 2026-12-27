@@ -200,17 +200,17 @@ def test_an_untreated_column_reaches_no_derivative(config):
 
 
 def test_an_untreated_column_reaches_no_derivative_of_the_step():
-    """Whatever ICON leaves undefined in a column it skips (pattern, old state, tendencies, density) enters no derivative by what the columns share: the taper and the time step"""
-    one, bad = jnp.ones((2, 1)), jnp.array([[1.0], [jnp.nan]])
-    old, tendencies = dict.fromkeys(cp.WATER[:5], bad), dict.fromkeys(("qv", "qc", "qi"), bad)
+    """A column that ICON skips may be undefined throughout: it enters no derivative of the others by what the columns share, the taper and the time step"""
+    bad = jnp.array([[1.0], [jnp.nan]])
+    old, new, conv = dict.fromkeys(cp.WATER[:5], bad), dict.fromkeys(cp.WATER[:5], 2.0 * bad), dict.fromkeys(("qv", "qc", "qi"), bad)
 
     def total(a, dt):
-        out = sp.icon_sppt_step(bad[:, 0], a * jnp.ones(1), bad, dt, bad, 2.0 * one, old, dict.fromkeys(cp.WATER[:5], 2.0 * one),
-                                dict.fromkeys("tuv", one), dict.fromkeys("uv", bad), tendencies, active=jnp.array([True, False]))
-        return sum(x.sum() for x in jax.tree.leaves(out))
-    # slow: t (1 + a) + a / dt, u and v 1 + 2 a, and 3 untreated; tracers 10 + 10; increments qv, qc, qi (1 + 1 / dt) a dt, qr and qs a: 5 a + 3 a dt
+        out = sp.icon_sppt_step(bad[:, 0], a * jnp.ones(1), bad, dt, bad, 2.0 * bad, old, new, dict.fromkeys("tuv", bad), dict.fromkeys("uv", bad), conv,
+                                active=jnp.array([True, False]))
+        return sum(x[0].sum() for x in jax.tree.leaves(out))
+    # slow: t (1 + a) + a / dt, u and v 1 + 2 a; tracers 10; increments qv, qc, qi (1 + 1 / dt) a dt, qr and qs a: 5 a + 3 a dt
     a, dt = 0.5, 2.0
-    want = (26.0 + 10.0 * a + a / dt + 3.0 * a * dt, 10.0 + 1.0 / dt + 3.0 * dt, 3.0 * a - a / dt**2)
+    want = (13.0 + 10.0 * a + a / dt + 3.0 * a * dt, 10.0 + 1.0 / dt + 3.0 * dt, 3.0 * a - a / dt**2)
     got = (total(a, dt), *jax.grad(total, argnums=(0, 1))(a, dt))
     np.testing.assert_allclose(got, want, rtol=1e-14)
     np.testing.assert_allclose([jax.jvp(total, (a, dt), t)[1] for t in ((1.0, 0.0), (0.0, 1.0))], want[1:], rtol=1e-14)

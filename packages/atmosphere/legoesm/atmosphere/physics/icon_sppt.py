@@ -124,7 +124,8 @@ ICON_SPPT_HARD_LIMIT = {"positive_part_rel_width": 0.0}         # config._replac
 
 
 def icon_sppt_taper(height_half) -> jax.Array:
-    """Factor of the pattern on each level, 0 to 1, from the heights [m] of the ``nlev + 1`` interfaces, model top first.
+    """Factor of the pattern on each level, 0 to 1, from the heights [m] of the ``nlev + 1`` interfaces, model top first: ICON's ``vct_a``,
+    the one table of the domain, which ends at 0 m, not the heights of a column over terrain.
 
     Set-up work on the host in double precision: the heights must be numbers, not traced values."""
     height = np.asarray(height_half, dtype=np.float64)
@@ -140,7 +141,7 @@ def icon_sppt_taper(height_half) -> jax.Array:
         found = np.flatnonzero((p_top <= pressure) & (pressure < p_bottom))
         if found.size != 1:
             raise ValueError(f"no level contains {pressure / 100.0:g} hPa of ICON's reference atmosphere (the interfaces reach "
-                             f"from {p_top[0] / 100.0:g} to {p_bottom[-1] / 100.0:g} hPa): ICON's taper is undefined there")
+                             f"from {p_top[0] / 100.0:g} to {p_bottom[-1] / 100.0:g} hPa): ICON reads a level index it never set there")
         return int(found[0])
 
     k_zero, k_full, _ = map(level_with, (_P_ZERO, _P_FULL, _P_LOW))
@@ -204,7 +205,7 @@ def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None, config: I
         treated = treated & active[..., None]
     water = {k: jnp.where(treated, w, 0.0) for k, w in water.items()}   # what is not treated must not reach a derivative either
     unclipped = {k: jnp.where(treated, water[k] * dt + q, q) if k in water else q for k, q in tracers.items()}  # :358-366
-    size = {k: jnp.abs(q) + (jnp.abs(water[k] * dt) if k in water else 0.0) for k, q in tracers.items()}
+    size = {k: jnp.abs(q) + (jnp.abs(jnp.where(treated, water[k] * dt, 0.0)) if k in water else 0.0) for k, q in tracers.items()}
     switches = Switches({"positive_part_rel_width": width})
     new = {k: clip_q(switches, (jnp.abs(q) + q) * 0.5, q, size[k]) for k, q in unclipped.items()}   # negative2zero: +0 for -0
     return new, {k: new[k] - unclipped[k] for k in new}
