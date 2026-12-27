@@ -174,9 +174,8 @@ def icon_sppt_perturb(r, rho, slow, fast, conv, *, active=None, config: IconSppt
     def where_active(perturbed, else_):
         return perturbed if active is None else jnp.where(active[..., None], perturbed, else_)
 
-    # what is not treated may be undefined and must not reach a derivative
+    # what is not treated may be undefined; it could reach a derivative only by the factors r and rho
     r, rho = where_active(r, 0.0), where_active(rho, 1.0)
-    fast, conv = ({k: where_active(v, 0.0) for k, v in x.items()} for x in (fast, conv))
     slow = {k: where_active((1.0 + r) * slow[k] + fast[k] * r, slow[k]) for k in ("t", "u", "v")}       # :228-236
     convective = _WITH_CONVECTION + (_CONVECTIVE_PRECIPITATION if config.detrain_conv_prec else ())
     species = _WATER if "qg" in fast else _WATER[:-1]
