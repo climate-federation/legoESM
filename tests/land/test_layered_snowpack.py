@@ -434,6 +434,22 @@ def test_moved_water_heat_conducts_and_closes():
             assert 0.0 < float(T1[0, 0] - T[0, 0]) < 0.3 * float(in_place[0, 0] - T[0, 0])
 
 
+def test_moved_water_reports_the_sensible_heat_it_carried():
+    """1 kg/m2 leaves a 290 K layer and enters the 300 K top one, each at its layer's
+    temperature: the column gains (C_water - C_air) x 1 mm x 10 K, no layer's
+    temperature changes; the way back loses the same."""
+    _, _, _, hc, tc = _column_inputs(True)
+    grid = make_soil_grid(_PROD_GRID)
+    T = jnp.full((1, 10), 290.0).at[0, 0].set(300.0)
+    wet = jnp.full_like(T, 0.2)
+    dry_below = wet.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
+    want = (tc.C_water_vol - tc.C_air) * 1e-3 * 10.0
+    for old, new, sign in ((wet, dry_below, 1.0), (dry_below, wet, -1.0)):
+        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), grid, hc, tc, 1800.0)
+        np.testing.assert_allclose(sensible, sign * want, rtol=1e-6)
+        np.testing.assert_allclose(T1, T, atol=1e-6)
+
+
 def test_canopy_flux_needs_its_conductance_and_returns_what_was_not_taken():
     grid, T, theta, hc, tc = _column_inputs(True)
     pack = seed_snow_state(jnp.zeros(4), T[:, 0])
