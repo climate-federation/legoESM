@@ -11,6 +11,9 @@ import sys
 import pytest
 import yaml
 
+#: no setting of the repository decides which tests count
+_ALL_TESTS = ["-o", "addopts=", "-o", "python_functions=test", "-o", "python_classes=Test"]
+
 
 def _jobs():
     return yaml.safe_load((Path(__file__).resolve().parents[2]
@@ -201,15 +204,16 @@ def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted)
     files = part["files"].split() or [n for n in here if n not in part["ignore"].split()]
     assert [a for a in ran if "tests/" in a] == [f"tests/dycore_gate/{f}" for f in files]
     # no selection, neither here nor from the repository's options
-    assert ran[:4] == ["-m", "pytest", "-o", "addopts="]
+    assert ran[:8] == ["-m", "pytest", *_ALL_TESTS]
     assert not [a for a in ran[1:] if a.startswith(("-k", "-m", "--deselect"))]
 
 
 def test_the_option_really_drops_the_repositorys_selection(tmp_path):
-    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -k 'not probe'\n")
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -k 'not probe'\npython_functions = test_o\n")
     (tmp_path / "test_planted.py").write_text(
         "def test_probe(): pass\ndef test_other(): pass\n")
-    for options, passed in (([], 1), (["-o", "addopts="], 2)):
+    for options, passed in (([], 1), (_ALL_TESTS, 2)):
         out = subprocess.run([sys.executable, "-m", "pytest", *options, str(tmp_path)],
                              cwd=tmp_path, capture_output=True, text=True, timeout=60).stdout
         assert f"{passed} passed" in out, out
@@ -253,7 +257,7 @@ def test_two_device_workflow_rejects_incomplete_runs(tmp_path, outcome, accepted
         "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu",
         "XLA_FLAGS": "--xla_force_host_platform_device_count=2", "PYTEST_ADDOPTS": "",
     }
-    assert invocation["args"][:4] == ["-m", "pytest", "-o", "addopts="]
+    assert invocation["args"][:8] == ["-m", "pytest", *_ALL_TESTS]
     assert {a for a in invocation["args"] if a.endswith(".py")} == {
         "tests/parallel/test_latlon_spmd_moisture.py",
         "tests/parallel/test_latlon_dry_default_digests.py",

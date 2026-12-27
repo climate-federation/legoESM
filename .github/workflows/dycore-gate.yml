@@ -102,9 +102,11 @@ jobs:
               [[ " $IGNORE " == *" ${p#tests/dycore_gate/} "* ]] || paths+=("$p")
             done
           fi
-          # addopts: the repository's default leaves tests marked slow out
+          # addopts: the repository's default leaves tests marked slow out;
+          # python_*: nor may a repository setting narrow what counts as a test
           mkdir -p results/dycore_gate; set -o pipefail
-          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" --timeout=1800 --tb=short -q \
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
+            -o python_functions=test -o python_classes=Test "${paths[@]}" --timeout=1800 --tb=short -q \
             --junitxml=results/dycore_gate/part.xml | tee results/dycore_gate/part.log
           # a probe that skips or is not there has not passed; a baseline file
           # that the base does not hold yet has nothing to be compared with
@@ -177,7 +179,8 @@ jobs:
                  tests/parallel/test_latlon_dry_default_digests.py
                  tests/parallel/test_icon_nh_spmd_parity.py)
           mkdir -p results/dycore_gate; set -o pipefail
-          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= "${paths[@]}" \
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
+            -o python_functions=test -o python_classes=Test "${paths[@]}" \
             --timeout=1800 --tb=short -q \
             --junitxml=results/dycore_gate/parallel.xml | tee results/dycore_gate/parallel.log
           .venv/bin/python - "${paths[@]}" <<'PY'
