@@ -92,7 +92,8 @@ def acoustic_substep_courant(
     up to 1: ``c_s (dt/n) sqrt(sum 1/d^2) sqrt(1 + 2 beta)`` over the
     directions taken explicitly.  A pressure off-centred by ``beta`` shortens
     the stable step: ``(c_s dt_s K)^2 <= 4 / (1 + 2 beta)``.  Uses the upper
-    bound of the sound speed, so it warns early, never late."""
+    bound of the sound speed of the REFERENCE column: early for a state near
+    it, blind to one much warmer."""
     inverse_square = 0.0
     if horizontal:
         inverse_square = 1.0 / grid.dx ** 2 + 1.0 / grid.dy ** 2

@@ -50,7 +50,7 @@ def test_mass_conserved_to_roundoff_over_terrain(setup):
         st = model.step(st, 900.0)
         drift.append(abs(float(model.compute_dry_mass(st)) / m0 - 1.0))
     assert np.all(np.isfinite(np.asarray(st.vn)))
-    assert max(drift) < 1e-13, drift
+    assert np.max(drift) < 1e-13, drift
     # the run is not trivially static
     assert float(jnp.max(jnp.abs(st.w))) > 1e-4
 
@@ -320,11 +320,11 @@ def test_every_step_conserves_total_energy(setup):
 
     def run(cfg, s):
         model = nh.ICONNonhydrostaticModel(g, m, cfg)
-        e0, worst = float(model.compute_total_energy(s)), 0.0
+        e0, drift = float(model.compute_total_energy(s)), []
         for _ in range(3):
             s = model.step(s, 900.0)
-            worst = max(worst, abs(float(model.compute_total_energy(s)) / e0 - 1.0))
-        return s, worst
+            drift.append(abs(float(model.compute_total_energy(s)) / e0 - 1.0))
+        return s, np.max(drift)                 # np.max: a NaN step fails
     (closed, drift), (icon, open_drift) = run(nh.ICONNHConfig(), st), run(ref, st)
     assert drift < 5e-15
     assert open_drift > 1e-8
@@ -356,7 +356,16 @@ def test_diffusion_does_not_drain_a_thin_cell(setup):
     rho = st.rho.at[donor, level].multiply(1e-6)
     _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
                                      nh.ICONNHConfig(), rho)
-    near = np.asarray(st.theta_v)[np.append(np.asarray(g.c2e2c[donor]), donor)]
+    # what the donor exchanges with: its neighbours at its level, and those
+    # whose z-level mixing reads the donor at this level
+    around = np.asarray(g.c2e2c[donor])
+    theta = np.asarray(st.theta_v)
+    lo = np.asarray(m.zd_vertidx)[around]                # (3, 3, nlev)
+    reads = ((np.asarray(g.c2e2c)[around] == donor)[..., None]
+             & ((lo == level) | (lo == level - 1))
+             & (np.asarray(m.zd_diffcoef)[around] > 0.0)[:, None]).any(axis=1)
+    assert reads.any()
+    near = np.concatenate([theta[around, level], theta[around][reads], theta[donor, [level]]])
     got = float(th[donor, level])
     assert near.min() < got < near.max(), (near.min(), got, near.max())
 

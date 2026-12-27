@@ -112,8 +112,8 @@ Gap (architecture, not primitives):
 implicit = vertical column); coupled block-tridiag (extend the `implicit_buoyancy`
 template); static horizontal-acoustic CFL dt picker (`column_sound_speed_upper_bound`
 already computes the number, `cfl_diagnostic.py:45`). Reuse the SSP stage machinery
-and the closest existing prototype `plane_acoustic_substeps_si_horizontal`
-(`compressible_euler_plane.py:2521`).
+and the closest existing prototype `plane_acoustic_substeps`
+(`compressible_euler_plane.py`).
 
 ### Blocker 3 — Radiation wiring + full-physics on the distributed path — flips: days; distributed: 2–3 mo; LOW–MED risk
 

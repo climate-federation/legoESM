@@ -1057,7 +1057,7 @@ def test_constant_uniform_lnps_source_is_time_consistent(setup, kx):
         np.testing.assert_allclose(mass(c.curr) - before, gain, rtol=0, atol=tol)
         errs.append(q_err(c, c0))
     # the source keeps q (the old in-leapfrog source drifted 1.2e-5 .. 3.1e-4)
-    assert max(errs) <= 1e-12, errs
+    assert np.max(errs) <= 1e-12, errs
     # the model's modelled-air diagnostic is the mass budgeted here
     mdl = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
     np.testing.assert_allclose(

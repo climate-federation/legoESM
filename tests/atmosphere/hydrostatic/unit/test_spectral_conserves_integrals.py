@@ -90,7 +90,7 @@ def test_model_keeps_angular_momentum_without_mountain(deck, name):
     for _ in range(12):
         s = model.step(s, 1200.0)
     mass, energy, wind = _drift(start, s, grid, sigma)
-    assert max(mass, energy) < 1e-13 and wind < 1e-10, (mass, energy, wind)
+    assert mass < 1e-13 and energy < 1e-13 and wind < 1e-10, (mass, energy, wind)
 
 
 @pytest.mark.parametrize("extra", [dict(), dict(dealiasing_fraction=2.0 / 3.0)])
@@ -138,6 +138,23 @@ def test_damping_loss_returns_to_its_own_layer(deck):
     assert (k1 < k0).all()
 
 
+@pytest.mark.parametrize("substeps", [1, 2])
+def test_semi_implicit_step_keeps_an_fp32_state_fp32(deck, substeps):
+    """The matrices are fp64 and must not promote the state.  Its mean ln p_s
+    coefficient, 41, rounds at 2e-6 in fp32: 5e-7 of the mass per step."""
+    grid, sigma, start = deck
+    model = pe.SpectralPrimitiveEquationModel(grid, sigma, pe.SpectralPEConfig(
+        hyperdiff_coeff=2e17, semi_implicit=True, si_substeps=substeps))
+    start = jax.tree.map(lambda x: x.astype(
+        jnp.complex64 if jnp.iscomplexobj(x) else jnp.float32), start)
+    s = start
+    for _ in range(3):
+        s = model.step(s, 1800.0)
+    assert [x.dtype for x in jax.tree.leaves(s)] == [x.dtype for x in jax.tree.leaves(start)]
+    mass, energy, _ = _drift(start, s, grid, sigma)
+    assert mass < 3 * 5.5e-7 and energy < 1e-7, (mass, energy)
+
+
 @pytest.mark.parametrize("implicit", [False, True])
 def test_without_frictional_heating_the_energy_is_lost(deck, implicit):
     """The flag means the same for the explicit and the implicit diffusion."""
@@ -180,7 +197,7 @@ def test_training_step_is_the_model_step(deck, name):
         a, b = np.asarray(getattr(got, f).data), np.asarray(getattr(want, f).data)
         np.testing.assert_allclose(a, b, atol=1e-11 * np.abs(b).max())
     mass, energy, _ = _drift(start, got, grid, sigma)
-    assert max(mass, energy) < 1e-14
+    assert mass < 1e-14 and energy < 1e-14, (mass, energy)
 
 
 def _speedy(**kw):
@@ -239,6 +256,9 @@ def test_speedy_friction_free_push_makes_wind_not_cold():
     arm2 = float(jnp.sum(grid.grid_area * grid.cos_lat[:, None] ** 2)) * 1e5
     want = 0.5 * (1e-5 * n * dt) ** 2 * arm2
     assert abs((e1 - e0) / want - 1.0) < 1e-3, (e1 - e0, want)
+    u = uv_from_vordiv_3d(grid, s.vor_hat.data, s.div_hat.data)[0] / grid.cos_lat[:, None, None]
+    air = pe.layer_mass(s, grid, model.sigma_coord) * grid.grid_area[..., None]
+    assert abs(0.5 * float(jnp.sum(air * u ** 2)) / want - 1.0) < 1e-3    # wind, not heat
 
 
 def test_faithful_speedy_ignores_the_closure():

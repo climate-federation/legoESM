@@ -1845,8 +1845,9 @@ def return_damping_loss(pre, post, grid, sigma_coord, c_p=constants.c_pd,
 
     - its kinetic energy, as heat ``-dK / c_p`` where the wind lost it
       (``heating``);
-    - its axial angular momentum, as a solid-body rotation: a damping acts on
-      shear, and a rotating atmosphere at rest has none;
+    - its axial angular momentum, the component the primitive equations keep
+      on a rotating planet, as a solid-body rotation: a damping acts on shear,
+      and a rotating atmosphere at rest has none;
     - its mass-weighted mean temperature: a damping acts on differences, but
       the coefficients that keep the plain mean do not keep the one weighted
       with the layer's mass.
@@ -1949,17 +1950,15 @@ def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,
     totals = integrals(state, grid, sigma_coord)
     if si_data is not None:
         def substep(pair, _):
-            return ssp_rk3_step_si(
+            new = ssp_rk3_step_si(
                 pair[0], lambda s: tendency_fn(s)[0], dt / si_substeps,
-                si_data, grid, mass=pair[1], mass_rate=rates), None
+                si_data, grid, mass=pair[1], mass_rate=rates)
+            # fp64 matrices must not promote an fp32 state
+            return jax.tree.map(lambda x, old: x.astype(old.dtype), new, pair), None
         # Without ``remat`` the backward pass holds every substep's tendency
         # intermediates at once: 202 GiB for 3 substeps at T63/L32.
-        pair = (state, totals)
-        if si_substeps == 1:    # no scan: fp64 matrices may promote an fp32 state
-            pair, _ = substep(pair, None)
-        else:
-            pair, _ = jax.lax.scan(jax.checkpoint(substep) if remat else substep,
-                                   pair, None, length=si_substeps)
+        body = jax.checkpoint(substep) if remat and si_substeps > 1 else substep
+        pair, _ = jax.lax.scan(body, (state, totals), None, length=si_substeps)
         return with_integrals(*pair, grid, sigma_coord), None
 
     def pair_fn(pair):

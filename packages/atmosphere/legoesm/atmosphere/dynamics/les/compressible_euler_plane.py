@@ -3463,7 +3463,8 @@ class PlaneCompressibleEulerModel:
                 _to_fp64(state) if self.config.mixed_precision else state)
 
     def _warn_unstable_sound_step(self, dt) -> None:
-        """Warn, once per ``dt``, when a sound substep is above its limit."""
+        """Warn, once per concrete ``dt``, when a sound substep is above its
+        limit for the reference column.  A traced ``dt`` is not checked."""
         if isinstance(dt, jax.core.Tracer) or dt == self._sound_dt_checked:
             return
         self._sound_dt_checked = dt
@@ -3479,8 +3480,8 @@ class PlaneCompressibleEulerModel:
             warnings.warn(
                 f"sound Courant number {float(courant):.2f} > 1 at dt={dt} s with "
                 f"n_acoustic_substeps={cfg.n_acoustic_substeps}: the step is "
-                f"unstable; take dt <= {float(dt) / float(courant):.3g} s or at "
-                f"least {math.ceil(cfg.n_acoustic_substeps * float(courant))} "
+                f"unstable; take dt <= {0.95 * float(dt) / float(courant):.3g} s or at "
+                f"least {math.ceil(cfg.n_acoustic_substeps * float(courant) / 0.95)} "
                 "substeps.", RuntimeWarning, stacklevel=3)
 
     def _cache_target_anomaly(self, state) -> None:

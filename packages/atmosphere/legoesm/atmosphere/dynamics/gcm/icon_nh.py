@@ -645,7 +645,7 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
 
         def exchange(level, share):
             other = (area * cap)[nb[:, :, None], level]
-            return share * rate * 2.0 * own * other / (own + other) * (
+            return share * rate * 2.0 * own * (other / (own + other)) * (
                 theta_v[nb[:, :, None], level] - theta_v[:, None])           # [J]
         from_lo, from_hi = exchange(lo, f_lo), exchange(hi, 1.0 - f_lo)
         given = jnp.zeros_like(from_lo).at[cell, side, lo].add(from_lo).at[
