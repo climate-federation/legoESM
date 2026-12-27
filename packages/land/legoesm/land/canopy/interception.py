@@ -248,19 +248,6 @@ def evaporate_wet_leaf(W_int: jnp.ndarray, le_pot_wet: jnp.ndarray,
     return W_new, wet_evap, fwet
 
 
-def draw_wet_leaf_water(W_int, wet_mass, transp_mass):
-    """Take the wet-leaf evaporation from the store: ``(W_new, drawn)`` [kg m-2].
-
-    ``wet_mass`` is what the canopy solve evaporated from the wet leaves, already
-    held to the store there; the two caps are guards (store, and the canopy
-    stream the draw re-sources).  Selects, not min/max: when store and demand
-    are both 0 they keep the demand's derivative, where a min would split it.
-    """
-    drawn = jnp.where(wet_mass <= W_int, wet_mass, W_int)
-    drawn = jnp.where(drawn <= transp_mass, drawn, transp_mass)
-    return W_int - drawn, drawn
-
-
 def update_canopy_water(W_canopy: jnp.ndarray, precip: jnp.ndarray,
                         le_pot_wet: jnp.ndarray, pai: jnp.ndarray, dt: float,
                         cfg: InterceptionConfig, L_v: float,

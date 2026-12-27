@@ -20,13 +20,14 @@ from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.canopy.config import CanopyConfig
 from legoesm.land.canopy.energy_balance import saturation_specific_humidity
 from legoesm.land.canopy.interception import (
-    InterceptionConfig, draw_wet_leaf_water, validate_interception_config,
-    wetted_fraction, wetted_fraction_per_water)
+    InterceptionConfig, validate_interception_config, wetted_fraction,
+    wetted_fraction_per_water)
 from legoesm.land.canopy.solver import (
     CanopyForcingBundle, canopy_forward, solve_canopy_closure)
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state, step_multilayer_land_with_diagnostics)
+from legoesm.land.richards import dry_floor
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.thermo import latent_heat_vaporization
@@ -156,8 +157,7 @@ def test_gradient_matches_differences_and_stays_bounded_when_dry():
     # or the adjoint of the store grows without bound over a dry spell.
     g0 = float(g(jnp.array([0.0]))[0])
     assert g0 == pytest.approx(float(_jsolve(jnp.array([1e-9]))[1][0]) / 1e-9, rel=1e-3)
-    left = float(jax.jit(jax.grad(lambda w: draw_wet_leaf_water(w, wet(w), 1.0)[0]))(0.0))
-    assert left == pytest.approx(1.0 - g0, abs=1e-12) and -1e-9 <= left <= 1.0
+    assert 0.0 <= g0 <= 1.0 + 1e-9
 
 
 def _mixed_sign_leaves():
@@ -182,8 +182,7 @@ def test_dew_on_one_leaf_does_not_let_the_other_overdraw(cap):
     assert np.all(np.asarray(le_sun) > 0.0) and np.all(np.asarray(le_sh) <= 0.0)
     assert np.all(np.asarray(w) <= np.asarray(_STORES) * (1 + 1e-12))
     assert float(w[1]) > 0.9 * float(_STORES[1])                  # and it is active
-    left = float(jax.grad(lambda W: draw_wet_leaf_water(W, wet(W)[0], 1.0)[0])(0.0))
-    assert -1e-9 <= left <= 1.0
+    assert 0.0 <= float(jax.grad(lambda W: wet(W)[0])(0.0)) <= 1.0 + 1e-9
 
 
 def test_wet_share_is_continuous_across_zero_humidity_gradient_in_pm():
@@ -219,7 +218,7 @@ def test_single_precision():
     assert np.all(np.isfinite(g)) and np.all((g >= -1e-3) & (g <= 1 + 1e-3)), g
 
 
-def _run(rain, n=30, W0=2.0e-4, T=295.0):
+def _run(rain, n=30, W0=2.0e-4, T=295.0, q=0.011, T_soil=290.0, theta=0.3):
     """Hourly steps, day/night sun, ``rain`` [kg m-2 s-1] every 12th hour."""
     cfg = MultiLayerLandConfig(
         soil_grid=SoilGridConfig(n_layers=8, total_depth=3.0),
@@ -232,7 +231,7 @@ def _run(rain, n=30, W0=2.0e-4, T=295.0):
         Vcmax25_C3_leaf=60.0, Vcmax25_C4_leaf=40.0, m_C3=9.0, m_C4=4.0,
         b0_C3=0.01, b0_C4=0.04, alf=0.3, TgC=20.0, ALB_VIS=0.1, ALB_NIR=0.2,
         emissivity=0.97, rz0m=0.055, rd=0.67).items()})
-    st = init_multilayer_land_state(1, cfg, T_init=290.0, theta_init=0.3)
+    st = init_multilayer_land_state(1, cfg, T_init=T_soil, theta_init=theta)
     st = st._replace(W_canopy=W0 * o)
     dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
 
@@ -245,7 +244,7 @@ def _run(rain, n=30, W0=2.0e-4, T=295.0):
         P = jnp.where(k % 12 == 0, rain, 0.0)
         f = AtmToSurface(
             sw_down=800 * mu * o, lw_down=360.0 * o, precip_total=P * o,
-            precip_snow=0 * o, T_lowest=T * o, q_lowest=0.011 * o,
+            precip_snow=0 * o, T_lowest=T * o, q_lowest=q * o,
             u_lowest=3.0 * o, v_lowest=0 * o, p_lowest=0.98e5 * o,
             p_surface=1e5 * o, rho_lowest=1.17 * o, cos_zenith=mu * o,
             co2_ppmv=412 * o, has_radiation=True, has_precipitation=True)
@@ -253,22 +252,30 @@ def _run(rain, n=30, W0=2.0e-4, T=295.0):
             s, f, cfg, 1.0, _DT, lat=0 * o, land_params=p)
         res = water(s2) - water(s) - (P - r.surface_mass_flux[0]) * _DT + (
             s2.runoff_surface[0] + s2.runoff_subsurface[0]) * _DT
-        wet = (jnp.maximum(so.LE_wet_canopy[0], 0.0)
+        # the store pays the wet leaves, up to the net vapour the column gives off
+        wet = (jnp.maximum(jnp.minimum(so.LE_wet_canopy[0], so.lhflx[0]), 0.0)
                / latent_heat_vaporization(s.T_soil[0, 0]) * _DT)
         held = jnp.minimum(s.W_canopy[0] + P * jnp.tanh(_LAI) * _DT
                            + so.condensation[0] * _DT, 0.1 * _LAI)
         return s2, (res, wet, held - s2.W_canopy[0], s2.W_canopy[0], so.converged[0])
 
     _, out = jax.jit(lambda s: jax.lax.scan(body, s, jnp.arange(n)))(st)
-    return [np.asarray(v) for v in out]
+    return out
 
 
-@pytest.mark.parametrize("rain", [1e-7, 1e-4], ids=["traces", "showers"])
-def test_land_step_draws_all_wet_evaporation_from_the_store(rain):
+@pytest.mark.parametrize("rain, start", [
+    (1e-7, {}), (1e-4, {}), (1e-7, dict(theta=dry_floor(MultiLayerLandConfig().hydraulics)[1])),
+    (1e-7, dict(T_soil=262.0, T=276.0, q=0.003))], ids=["traces", "showers", "dry soil", "frozen soil"])
+def test_land_step_draws_all_wet_evaporation_from_the_store(rain, start):
     """The latent heat reported as wet-leaf evaporation is water the store gave:
     none is charged to the root zone, and the column water closes."""
-    res, wet, drawn, store, conv = _run(rain)
+    res, wet, drawn, store, conv = map(np.asarray, _run(rain, **start))
     assert conv.all()
     assert np.abs(res).max() < 1e-10, np.abs(res).max()
     assert wet.sum() > 1e-4 and store.min() >= 0.0
     np.testing.assert_allclose(drawn, wet, rtol=0, atol=1e-12)
+
+
+def test_land_step_adjoint_of_an_empty_store_is_bounded():
+    g = float(jax.grad(lambda w: _run(0.0, n=8, W0=w)[3][-1])(0.0))
+    assert 0.0 <= g <= 1.0
