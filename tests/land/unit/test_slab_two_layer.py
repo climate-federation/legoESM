@@ -14,6 +14,7 @@ also the shift of G to the start-of-step top layer), added to the sensible heat.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -277,29 +278,32 @@ def test_jit_matches_eager_and_cubed_sphere_matches_columns(scheme):
     np.testing.assert_allclose(cs[0].T_soil.data.reshape(-1), eager[0].T_soil.data, rtol=1e-12)
 
 
+@functools.lru_cache(maxsize=None)
+def _step_of_parameters(scheme):
+    """One compiled step (and one compiled gradient) for both parameters."""
+    base = _cfg(scheme)
+    return jax.jit(lambda p, s, f: step_land(
+        s, f, base._replace(**p), 1.0, DT, lat=jnp.zeros(1), doy=180.0,
+        land_params=_lp(scheme, 1)))
+
+
 @x64
 @pytest.mark.parametrize("scheme", SCHEMES)
 @pytest.mark.parametrize("field", ["k_soil", "d_top"])
 def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme, field):
-    ncol = 1
-    base = _cfg(scheme)
+    p0 = {k: float(getattr(_cfg(scheme), k)) for k in ("k_soil", "d_top")}
 
-    @jax.jit
-    def step(v, s, f):
-        return step_land(s, f, base._replace(**{field: v}), 1.0, DT, lat=jnp.zeros(ncol),
-                         doy=180.0, land_params=_lp(scheme, ncol))
-
-    def loss(v):
-        s = column_state(ncol, 301.0, T_low=297.0)
+    def loss(p):
+        s = column_state(1, 301.0, T_low=297.0)
         for k in (18, 19, 20):
-            _, f = diurnal_forcing(k, ncol)
-            s, resp, _ = step(v, s, f)
+            _, f = diurnal_forcing(k, 1)
+            s, resp, _ = _step_of_parameters(scheme)(p, s, f)
         return jnp.sum(s.T_soil.data) + jnp.sum(resp.shflx) / 10.0
 
-    v0 = getattr(base, field)
-    g = float(jax.grad(loss)(v0))
-    h = 1e-5 * v0
-    fd = (float(loss(v0 + h)) - float(loss(v0 - h))) / (2 * h)
+    g = float(jax.grad(loss)(p0)[field])
+    h = 1e-5 * p0[field]
+    fd = (float(loss({**p0, field: p0[field] + h}))
+          - float(loss({**p0, field: p0[field] - h}))) / (2 * h)
     assert np.isfinite(g) and abs(g) > 1e-6
     np.testing.assert_allclose(g, fd, rtol=2e-3)
 
