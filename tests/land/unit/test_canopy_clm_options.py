@@ -1,0 +1,318 @@
+"""CLM options of the two-leaf canopy: leaf surface layer, photoperiod, light taken by stems, plant mixture.
+
+Reference: CLM4.5 technical note (NCAR/TN-503+STR), eqs. 8.1, 8.24-8.25 and 8.31-8.35.
+"""
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.solar import solar_declination
+from legoesm.land.boundary_data import (
+    apply_canopy_updater, make_step_land_params_updater, precompute_canopy_updater, slice_canopy_updater,
+    surface_data_to_land_params)
+from legoesm.land.boundary_data.builders import build_canopy_params
+from legoesm.land.boundary_data.gap_fill import bare_canopy_params, fill_land_param_gaps
+from legoesm.land.canopy import radiative_transfer, solver
+from legoesm.land.canopy.config import CanopyConfig
+from legoesm.land.canopy.energy_balance import _GS_MIN_MOL, _ball_berry_leaf_surface
+from legoesm.land.canopy.solver import canopy_forward, solve_canopy_closure_diag
+from legoesm.land.config import MultiLayerLandConfig
+from legoesm.land.multilayer_land import init_multilayer_land_state, step_multilayer_land_with_diagnostics
+from legoesm.land.stomata import ball_berry_gs
+from legoesm.land.surface_params import CLM5_PFT_NAMES
+from legoesm.land.surface_scheme import TwoLeafCanopyConfig, two_leaf_canopy
+from legoesm.thermo import saturation_vapor_pressure_aerk, vapor_pressure_from_specific_humidity
+from tests.land.unit.test_canopy_warm_start import _X0, _bundle
+
+CA, PS = 410.0, 1.0e5
+
+
+@pytest.fixture(autouse=True)
+def _x64():
+    """Double precision for these tests only."""
+    before = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", before)
+
+
+def _run(monkeypatch=None, lp_changes=None, w=1.0, **config):
+    """Six columns, humid to dry, C3 and C4; returns the fluxes and the light partition used."""
+    seen = []
+    if monkeypatch is not None:
+        for name in ("canopy_shortwave_rt", "canopy_shortwave_two_stream"):
+            real = getattr(radiative_transfer, name)
+            monkeypatch.setattr(two_leaf_canopy, name, lambda *a, real=real: seen.append(real(*a)) or seen[-1])
+    photoperiod = config.pop("photoperiod", None)
+    n = 6
+    full = lambda v: jnp.full(n, v)
+    lp = bare_canopy_params(n)._replace(
+        LAI=jnp.asarray([4.5, 4.5, 2.0, 2.0, 1.0, 1.0]), FNonVeg=full(0.0), hc=full(5.0), CI=full(0.75),
+        fC4=jnp.asarray([0.0, 0.0, 0.0, 0.0, 1.0, 1.0]), Vcmax25_C3_leaf=full(60.0), Vcmax25_C4_leaf=full(50.0),
+        m_C3=full(9.0), m_C4=full(4.0), b0_C3=full(0.01), b0_C4=full(0.04), TgC=full(22.0), SAI_dom=full(0.8),
+        **{k: full(v) for k, v in radiative_transfer.two_stream_leaf_optics("DBF").items()})
+    lp = lp._replace(**(lp_changes or {}))
+    forcing = AtmToSurface(
+        T_lowest=full(298.0), q_lowest=jnp.asarray([0.018, 0.006] * 3), u_lowest=full(3.0), v_lowest=full(0.0),
+        p_lowest=full(98000.0), p_surface=full(PS), rho_lowest=full(1.17), sw_down=full(700.0), lw_down=full(390.0),
+        cos_zenith=full(0.8), precip_total=full(0.0), precip_snow=full(0.0), co2_ppmv=full(CA), has_radiation=True,
+        has_precipitation=False)
+    out = two_leaf_canopy.compute_two_leaf_canopy_fluxes(
+        T_soil_top=full(297.0), forcing=forcing, canopy_config=TwoLeafCanopyConfig(max_iters=60, **config),
+        land_config=MultiLayerLandConfig(), canopy_params=lp, w_frac_rz=full(w), wind_speed=full(3.0),
+        wind_dir_x=full(1.0), wind_dir_y=full(0.0), soil_thermal_fn=lambda g, dt_: full(297.0), dt=1800.0,
+        photoperiod=photoperiod)
+    return out, (seen[0] if seen else None), lp
+
+
+# --- leaf surface layer ------------------------------------------------------------------------------------------
+
+def test_leaf_surface_closure_solves_clms_equations():
+    A, rh, gb, b0 = (v.ravel() for v in np.meshgrid(
+        [-2.0, 0.0, 2.0, 15.0, 40.0], [0.05, 0.3, 0.8, 1.0], [0.2, 1.0, 5.0], [0.0, 0.01, 0.04]))
+    m = 9.0
+    gs, ci = map(np.asarray, _ball_berry_leaf_surface(*map(jnp.asarray, (A, rh)), CA, jnp.asarray(gb), m, jnp.asarray(b0)))
+    A = np.maximum(A, 0.0)
+    cs = CA - 1.4 * A / gb                                   # eq. 8.31, CO2 at the leaf surface
+    hs = (gb * rh + gs) / (gb + gs)                          # eq. 8.32, humidity at the leaf surface
+    want = m * A * hs / cs + b0                              # eq. 8.1
+    free = gs > _GS_MIN_MOL
+    assert free.sum() > 150
+    np.testing.assert_allclose(gs[free], want[free], rtol=1e-10)
+    np.testing.assert_allclose(ci, cs - 1.6 * A / gs, rtol=1e-10, atol=1e-9)                 # everywhere, no clip
+    np.testing.assert_allclose(gs[(A == 0) & (b0 > 0)], b0[(A == 0) & (b0 > 0)], rtol=1e-12)
+    assert np.isfinite(gs).all() and (gs >= _GS_MIN_MOL).all() and (ci[A == 0] == CA).all()
+
+
+def test_leaf_surface_closure_without_boundary_layer_is_ball_berry():
+    A, rh = jnp.asarray([0.0, 5.0, 20.0]), jnp.asarray([0.9, 0.6, 0.3])
+    gs, _ = _ball_berry_leaf_surface(A, rh, CA, 1e9, 9.0, 0.01)
+    np.testing.assert_allclose(gs, ball_berry_gs(A, rh, CA, 9.0, 0.01), rtol=1e-6)
+
+
+@pytest.mark.parametrize("A, gb", [(5.0, 1.0), (30.0, 0.3), (0.5, 4.0)])
+def test_leaf_surface_closure_derivatives(A, gb):
+    check_grads(lambda a, r, g, m: _ball_berry_leaf_surface(a, r, CA, g, m, 0.01), (A, 0.6, gb, 9.0), order=2,
+                modes=("fwd", "rev"), rtol=1e-5)
+
+
+CLM = CanopyConfig(stomatal_model="ball_berry_clm", max_iters=300)
+DRY_C4 = dict(fC4=1.0, Vcmax25_Sun=0.0, Vcmax25_Sh=0.0, m=0.4, b0=0.004, Vcmax25_C4Sun=8.0, Vcmax25_C4Sh=5.0)
+LEAVES = {"humid C3": dict(q_atm=0.016, ASW_Sun=500.0), "dry air C3": dict(q_atm=0.004), "calm C3": dict(ur=0.3), "stressed C4": DRY_C4,
+          "C4": dict(DRY_C4, m=4.0, b0=0.04, Vcmax25_C4Sun=80.0, Vcmax25_C4Sh=50.0)}
+
+
+def _solve(cfg=CLM, **forcing):
+    b = _bundle(**{k: jnp.asarray(v) for k, v in forcing.items()})
+    x, _, ok, *_ = solve_canopy_closure_diag(_X0, b, cfg)
+    return b, x, ok, canopy_forward(x, b, cfg.LE_module, cfg.stomatal_model, cfg.le_cap_mode, cfg.use_ta_for_photosynthesis,
+                                    cfg.rh_cap_smoothing_width, cfg.zeta_cap_smoothing_width, cfg.most_n_iters)
+
+
+@pytest.mark.parametrize("LE_module", ["BT", "PM"])
+@pytest.mark.parametrize("name", LEAVES)
+def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
+    """Uptake and supply agree at the solution.  The boundary layer comes from the sensible heat, H = rho cp (Tf - Tc) / Rb,
+    not from the CO2; the humidity from the canopy air's vapour over saturation at each leaf's OWN temperature."""
+    b, x, ok, out = _solve(CLM._replace(LE_module=LE_module), **LEAVES[name])
+    assert bool(ok)
+    Tc, e_c, ci = float(x[4]), float(vapor_pressure_from_specific_humidity(x[5], b.Ps)), np.asarray(x[2:4])
+    for k, leaf in enumerate(("Sun", "Sh")):
+        Tf, An, H = float(x[k]), float(out[f"An_{leaf}"]), float(out[f"H_{leaf}"])
+        assert abs(Tf - Tc) > 1e-5 and An > 0
+        mol = float(b.Ps) / (8.314462 * Tf)                                                  # m s-1 -> mol m-2 s-1
+        gb = mol * H / (float(b.rhoa) * float(b.Cp) * (Tf - Tc))
+        gs = mol * float(out[f"gs_{leaf}"])
+        cs = float(b.Ca) - 1.4 * An / gb
+        np.testing.assert_allclose(cs - 1.6 * An / gs, ci[k], rtol=2e-3, atol=0.2)            # eq. 8.31
+        rh = e_c / float(saturation_vapor_pressure_aerk(Tf))
+        assert rh < 0.95                                                                     # clear of the smooth cap at 1
+        np.testing.assert_allclose(gs, float(b.m) * An * (gb * rh + gs) / (gb + gs) / cs + float(b.b0), rtol=2e-3)
+    if name == "stressed C4":
+        assert ci.max() < 0.1 * float(b.Ca)                   # a floor there would let uptake exceed the supply
+
+
+def test_leaf_surface_layer_at_night_and_in_full_drought():
+    night = dict(APAR_Sun=0.0, APAR_Sh=0.0, ASW_Sun=0.0, ASW_Sh=0.0, ASW_Soil=0.0, SZA=90.0, fSun=0.5)
+    drought = dict(m=0.0, b0=0.0, Vcmax25_Sun=0.0, Vcmax25_Sh=0.0)
+    for forcing, gs in ((night, 0.01), (drought, _GS_MIN_MOL), (dict(night, **drought), _GS_MIN_MOL)):
+        b, x, ok, out = _solve(**forcing)
+        assert bool(ok) and float(out["An_Sun"]) == float(out["An_Sh"]) == 0.0
+        np.testing.assert_allclose(x[2:4], b.Ca, rtol=1e-6)
+        np.testing.assert_allclose(float(out["gs_Sh"]) * float(b.Ps) / (8.314462 * float(x[1])), gs, rtol=2e-3)
+
+
+@pytest.mark.parametrize("name, value, step", [("cv", 0.01, 1e-5), ("m", 9.0, 1e-2), ("Vcmax25_Sun", 40.0, 0.05),
+                                               ("q_atm", 0.010, 1e-5)])
+def test_leaf_surface_layer_gradient_through_the_solve(monkeypatch, name, value, step):
+    # The default stop leaves ~1e-4 K in the root, which differences amplify and reverse mode does not see.
+    monkeypatch.setattr(solver, "_LM_RTOL", 1e-20)
+    monkeypatch.setattr(solver, "_LM_ATOL", 1e-20)
+    uptake = lambda v: _solve(**{name: v})[3]["Agross_Sun"]
+    ad, fd = float(jax.grad(uptake)(value)), float(uptake(value + step) - uptake(value - step)) / (2 * step)
+    assert fd != 0.0
+    np.testing.assert_allclose(ad, fd, rtol=1e-4)
+
+
+def test_leaf_surface_layer_is_off_by_default():
+    assert TwoLeafCanopyConfig().stomatal_model == "ball_berry"
+    assert (np.abs(np.asarray(_run(stomatal_model="ball_berry_clm")[0].gpp / _run()[0].gpp) - 1) > 1e-4).all()
+
+
+# --- photoperiod -------------------------------------------------------------------------------------------------
+
+def test_photoperiod_is_clms_day_length_squared():
+    lat, doy = (jnp.asarray(v.ravel()) for v in np.meshgrid(np.radians([-85.0, -60.0, -30.0, 0.0, 10.0, 45.0, 66.0, 80.0]),
+                                                            np.arange(0.0, 365.0, 7.0)))
+    def day_length(la, decl):                                 # eq. 8.25 [s]
+        x = -np.sin(la) * np.sin(decl) / (np.cos(la) * np.cos(decl))
+        return 2 * 13750.9871 * np.arccos(np.clip(x, -1, 1))
+    la, decl = np.asarray(lat), np.asarray(solar_declination(doy + 1.0))
+    want = np.clip((day_length(la, decl) / day_length(la, np.sign(la) * np.radians(23.45))) ** 2, 0.01, 1.0)
+    got = np.asarray(two_leaf_canopy.photoperiod_factor(lat, doy))
+    np.testing.assert_allclose(got, want, rtol=1e-9)
+    assert got[np.isclose(la, 0.0)].min() > 1 - 1e-9 and got.min() == 0.01             # equator; polar night
+    north = np.isclose(la, np.radians(45.0))
+    assert np.asarray(doy)[north][got[north].argmax()] == pytest.approx(171, abs=7)      # June
+    for dtype in (jnp.float32, jnp.float64):                                           # polar day 1, polar night 0.01
+        for day, both in ((172.0, [1.0, 0.01]), (355.0, [0.01, 1.0])):
+            poles = two_leaf_canopy.photoperiod_factor(jnp.asarray([np.pi / 2, -np.pi / 2], dtype), jnp.asarray(day, dtype))
+            np.testing.assert_allclose(poles, both, rtol=1e-6)
+
+
+def test_photoperiod_scales_the_capacity():
+    factor = jnp.asarray([1.0, 0.3, 0.3, 0.7, 0.7, 0.05])
+    on, *_ = _run(photoperiod_capacity=True, photoperiod=factor)
+    same, *_ = _run(lp_changes={"Vcmax25_C3_leaf": 60.0 * factor, "Vcmax25_C4_leaf": 50.0 * factor})
+    np.testing.assert_array_equal(on.gpp, same.gpp)
+    np.testing.assert_array_equal(_run(photoperiod=factor)[0].gpp, _run()[0].gpp)            # read only when switched on
+    with pytest.raises(ValueError, match="photoperiod"):
+        _run(photoperiod_capacity=True)
+
+
+# --- stems -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("scheme", ["ryu", "two_stream"])
+def test_stems_take_light_but_no_capacity(monkeypatch, scheme):
+    used = []                                                 # what the leaf solve is handed
+    real = two_leaf_canopy.CanopyForcingBundle
+    monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle", lambda **k: used.append(k) or real(**k))
+    out, rt, lp = _run(monkeypatch, stems_absorb_light=True, sw_scheme=scheme)
+    base, rt0, _ = _run(monkeypatch, sw_scheme=scheme)
+    shade, rt1, _ = _run(monkeypatch, sw_scheme=scheme, lp_changes={"LAI": lp.LAI + 0.8})
+    with_stems = used[0]
+    if scheme == "ryu":                                       # sunlit leaves by hand: leaves and stems evenly mixed
+        L, x = np.asarray(lp.LAI)[:, None], (np.arange(100_000) + 0.5) / 100_000
+        kb, CI = 0.5 / 0.8, 0.75
+        sunlit = (np.exp(-0.3 * L * x) * CI * np.exp(-kb * CI * (L + 0.8) * x)).mean(1) * L[:, 0]
+        np.testing.assert_allclose(rt.Vcmax25_C3Sun, 60.0 * sunlit, rtol=1e-6)
+    # the canopy holds the capacity of its leaves, whatever the stems
+    for c in ("C3", "C4"):
+        total = lambda r: getattr(r, f"Vcmax25_{c}Sun") + getattr(r, f"Vcmax25_{c}Sh")
+        np.testing.assert_allclose(total(rt), total(rt0), rtol=1e-9)
+    # it absorbs like leaf + stem area ...
+    for name in ("APAR_Sun", "APAR_Sh", "ASW_Sun", "ASW_Sh", "ASW_Soil", "fSun"):
+        np.testing.assert_allclose(getattr(rt, name), getattr(rt1, name), rtol=1e-12, err_msg=name)
+    np.testing.assert_allclose(out.sw_net, shade.sw_net, rtol=1e-12)
+    # ... all of that energy enters the energy balance, but the leaves use only their share of the light
+    share = np.asarray(lp.LAI / (lp.LAI + 0.8))
+    for name, part in (("ASW_Sun", 1.0), ("ASW_Sh", 1.0), ("APAR_Sun", share), ("APAR_Sh", share)):
+        np.testing.assert_allclose(with_stems[name], part * np.asarray(getattr(rt, name)), rtol=1e-12, err_msg=name)
+    assert (np.asarray(out.gpp) < np.asarray(base.gpp)).all()
+
+
+def test_canopy_without_stems_is_unchanged_and_missing_stem_area_raises():
+    zero = {"SAI_dom": jnp.zeros(6)}
+    np.testing.assert_allclose(_run(stems_absorb_light=True, lp_changes=zero)[0].gpp, _run()[0].gpp, rtol=1e-12)
+    with pytest.raises(ValueError, match="SAI_dom"):
+        _run(stems_absorb_light=True, lp_changes={"SAI_dom": None})
+
+
+# --- plant mixture ----------------------------------------------------------------------------------------------
+
+def _surface(years=(2015.0,)):
+    """Four columns: tree 0.6 + C4 grass 0.4; the same with cover changing over the years; pure C4 grass; bare."""
+    from tests.land.boundary_data.test_land_inputs import _gsd
+    tree, c4 = (CLM5_PFT_NAMES.index(k) for k in ("broadleaf_evergreen_tropical", "c4_grass"))
+    g = _gsd(ncol=4)
+    cover = np.zeros((len(years), 4, len(CLM5_PFT_NAMES)))
+    cover[:, 0, tree], cover[:, 0, c4] = 0.6, 0.4
+    cover[:, 1, tree] = np.linspace(0.7, 0.55, len(years)); cover[:, 1, c4] = 1 - cover[:, 1, tree]
+    cover[:, 2, c4], cover[:, 3, 0] = 1.0, 1.0
+    lai = np.zeros((12, 4, len(CLM5_PFT_NAMES)))
+    lai[:, :, tree], lai[:, :, c4] = 5.0, np.linspace(0.5, 1.5, 12)[:, None]           # annual mean 1.0
+    ones = np.ones((len(years), 4))
+    return g._replace(pft_frac=jnp.asarray(cover), lai_monthly=jnp.asarray(lai), years=jnp.asarray(years),
+                      soil_color=jnp.asarray([5, 18, 5, 18]),
+                      f_land=jnp.asarray(ones), f_lake=jnp.asarray(0 * ones), f_glacier=jnp.asarray(0 * ones)), tree, c4
+
+
+def test_mixture_weights_each_type_with_its_leaves():
+    g, *_ = _surface()
+    lp = build_canopy_params(g, 196.0, jnp.full(4, 0.2), plant_mixture=True)
+    c4_share = lambda f: (1 - f) * 1.0 / (f * 5.0 + (1 - f) * 1.0)
+    np.testing.assert_allclose(lp.fC4, [c4_share(0.6), c4_share(0.7), 1.0, 0.0], rtol=1e-12)
+    np.testing.assert_allclose(lp.Vcmax25_C3_leaf, [55.0, 55.0, 0.0, 0.0], rtol=1e-12)
+    np.testing.assert_allclose(lp.Vcmax25_C4_leaf, [51.6, 51.6, 51.6, 0.0], rtol=1e-12)
+    dominant = build_canopy_params(g, 196.0, jnp.full(4, 0.2))
+    np.testing.assert_array_equal(dominant.fC4, [0.0, 0.0, 1.0, 0.0])
+    np.testing.assert_array_equal(lp.LAI, dominant.LAI)                                  # leaf area stays the dominant type's
+
+
+@pytest.mark.parametrize("year", [2000.0, 2004.0, 2010.0])
+@pytest.mark.parametrize("transient", [False, True])
+def test_step_updater_gives_the_builders_mixture(year, transient):
+    """Also for a dominant type that changes, missing cover, a glacier and a column without surface data."""
+    g, tree, c4 = _surface((2000.0, 2010.0) if transient else (2010.0,))
+    cover, land, ice = (np.array(v) for v in (g.pft_frac, g.f_land, g.f_glacier))
+    cover[-1, 1, tree], cover[-1, 1, c4] = 0.2, 0.8                                    # tree in 2000, grass in 2010
+    cover[:, 3] = 0.0                                                                  # no cover given
+    land[:, 2], ice[:, 2] = 0.1, 0.9                                                   # glacier over the C4 grass
+    g = g._replace(pft_frac=jnp.asarray(cover), f_land=jnp.asarray(land), f_glacier=jnp.asarray(ice))
+    theta = jnp.full(4, 0.2)
+    want = fill_land_param_gaps(build_canopy_params(g, 196.0, theta, plant_mixture=True, year=year), g)
+    pre, idx = precompute_canopy_updater(g, plant_mixture=True), np.array([1, 3, 0, 2])
+    for inputs, take in ((pre, slice(None)), (slice_canopy_updater(pre, idx), idx)):
+        got, _ = apply_canopy_updater(inputs, theta[take], jnp.asarray(196.0), jnp.asarray(year))
+        for name in ("fC4", "Vcmax25_C3_leaf", "Vcmax25_C4_leaf", "LAI"):
+            np.testing.assert_allclose(getattr(got, name), np.asarray(getattr(want, name))[take], rtol=1e-12, atol=1e-14,
+                                       err_msg=name)
+    share = float(want.fC4[1])
+    assert share == pytest.approx({2000.0: 0.3 / 3.8, 2004.0: 0.5 / 3.0, 2010.0: 0.8 / 1.8}[year if transient else 2010.0])
+
+
+def test_the_canopy_setting_reaches_both_builders():
+    g, *_ = _surface()
+    for on in (False, True):
+        scheme = TwoLeafCanopyConfig(plant_mixture=on)
+        built = surface_data_to_land_params(g, scheme, day_of_year=196.0, theta_top=jnp.full(4, 0.2))
+        stepped, _ = make_step_land_params_updater(g, scheme)(jnp.full(4, 0.2), jnp.asarray(196.0), jnp.asarray(2015.0))
+        for lp in (built, stepped):
+            assert (float(lp.fC4[0]) > 0) is on
+
+
+def test_photoperiod_reaches_the_land_step():
+    from tests.land.unit.test_canopy_snow import _N, _forcing, _params
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(photoperiod_capacity=True))
+    state = init_multilayer_land_state(_N, cfg, T_init=288.0, TgC_init=15.0)
+    forcing = _forcing((288.0,) * _N)._replace(precip_snow=jnp.zeros(_N), q_lowest=jnp.full(_N, 0.008), sw_down=jnp.full(_N, 400.0))
+    lp = _params()._replace(Vcmax25_C3_leaf=jnp.full(_N, 60.0), FNonVeg=jnp.zeros(_N))
+    step = lambda doy, lat: step_multilayer_land_with_diagnostics(
+        state, forcing, cfg, 1.0, 1800.0, lat=lat, doy=doy, land_params=lp)[3].gpp
+    lat = jnp.full(_N, 1.0)
+    winter, summer = np.asarray(step(355.0, lat)), np.asarray(step(172.0, lat))
+    assert (winter[:2] < 0.5 * summer[:2]).all() and summer[0] > 0
+    with pytest.raises(ValueError, match="photoperiod"):
+        step(172.0, None)
+
+
+def test_switches_must_be_plain_booleans():
+    for name in ("photoperiod_capacity", "stems_absorb_light", "plant_mixture"):
+        assert getattr(TwoLeafCanopyConfig(), name) is False
+        with pytest.raises((TypeError, ValueError)):
+            TwoLeafCanopyConfig(**{name: "yes"}).validate()

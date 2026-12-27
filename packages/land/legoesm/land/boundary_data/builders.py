@@ -51,6 +51,8 @@ from legoesm.land.boundary_data._internals import (
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
     FALLBACK_SAND_PCT, FALLBACK_CLAY_PCT,
     THETA_TOP_DEFAULT,
+    annual_leaf_area,
+    leaf_mixture,
     pft_lookup_arrays,
     cover1d,
 )
@@ -104,6 +106,7 @@ def build_canopy_params(
     glacier_alb_nir: float = GLACIER_ALB_NIR,
     pft_root_params: dict | None = None,
     year=None,
+    plant_mixture: bool = False,
 ) -> CanopyLandParams:
     """Per-column :class:`CanopyLandParams` from surface data at ``day_of_year``.
 
@@ -127,6 +130,9 @@ def build_canopy_params(
     unset, so ``multilayer_land._get`` falls back to the scalar
     ``MultiLayerLandConfig`` values — bit-identical to the pre-existing
     behaviour.
+
+    ``plant_mixture`` (``CanopyConfig.plant_mixture``): C4 share and leaf capacity
+    of the leaves of all plant types instead of the dominant type's.
     """
     dom = dominant_pft_index(gsd, year)                     # (ncol,)
     ncol = dom.shape[0]
@@ -176,15 +182,19 @@ def build_canopy_params(
         _root_kw = {k: jnp.asarray(np.asarray(v, dtype=np.float64)[dom])
                     for k, v in pft_root_params.items()}
 
+    fC4, vc3, vc4 = (jnp.asarray(lut[k][dom]) for k in ("fc4", "vc3", "vc4"))
+    if plant_mixture:
+        fC4, vc3, vc4 = leaf_mixture(
+            jnp.asarray(cover_fracs(gsd, year)), annual_leaf_area(gsd)).T
+
     full = lambda v: jnp.full(ncol, v)
     return CanopyLandParams(
         LAI=jnp.asarray(LAI),
         hc=jnp.asarray(hc_col),
-        fC4=jnp.asarray(lut["fc4"][dom]),
+        fC4=fC4,
         FNonVeg=jnp.asarray(1.0 - is_veg),       # bare-dominant columns -> non-veg
         CI=full(CI_DEFAULT), kn=None,
-        Vcmax25_C3_leaf=jnp.asarray(lut["vc3"][dom]),
-        Vcmax25_C4_leaf=jnp.asarray(lut["vc4"][dom]),
+        Vcmax25_C3_leaf=vc3, Vcmax25_C4_leaf=vc4,
         m_C3=full(M_C3), m_C4=full(M_C4), b0_C3=full(B0_C3), b0_C4=full(B0_C4),
         alf=full(ALF_DEFAULT), TgC=full(float(tgc_C)),
         ALB_VIS=jnp.asarray(alb_vis), ALB_NIR=jnp.asarray(alb_nir),
@@ -400,7 +410,8 @@ def surface_data_to_land_params(gsd, surface_scheme, day_of_year, theta_top, *,
             "glacier_alb_vis": float(glacier_alb[0]),
             "glacier_alb_nir": float(glacier_alb[1])}
         return build_canopy_params(gsd, day_of_year, theta_top, year=year,
-                                   pft_root_params=pft_root_params, **_gk)
+                                   pft_root_params=pft_root_params,
+                                   plant_mixture=surface_scheme.plant_mixture, **_gk)
     # SEB / CLM-ML path: the provider takes a single BROADBAND ice albedo, which
     # is the 0.5/0.5 vis-NIR integral the canopy pair collapses to (see
     # GLACIER_ALBEDO_DEFAULT == 0.5*(GLACIER_ALB_VIS + GLACIER_ALB_NIR)).

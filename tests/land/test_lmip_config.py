@@ -165,6 +165,31 @@ def test_bad_stomatal_model_raises():
         validate_config(bad)
 
 
+@pytest.mark.parametrize("key, value", [("photoperiod_capacity", True), ("stems_absorb_light", True),
+                                        ("plant_mixture", True), ("growth_temperature", True),
+                                        ("stomatal_model", "ball_berry_clm")])
+def test_canopy_options_need_the_two_leaf_canopy(key, value):
+    cfg = _minimal()                                 # simple_seb: the option would do nothing there
+    cfg["physics"][key] = value
+    with pytest.raises(ValueError, match=key):
+        validate_config(cfg)
+    cfg["physics"]["surface_scheme"] = "two_leaf_canopy"
+    assert validate_config(cfg).physics[key] == value
+    if value is True:
+        cfg["physics"][key] = "yes"                  # must be a real bool
+        with pytest.raises(ValueError, match=key):
+            validate_config(cfg)
+        assert validate_config(_minimal()).physics[key] is False
+
+
+@pytest.mark.parametrize("key", ["photoperiod_capacity", "growth_temperature"])
+def test_options_the_slab_step_cannot_pass_on_are_refused(key):
+    cfg = _minimal()
+    cfg["physics"].update(surface_scheme="two_leaf_canopy", land_mode="slab", **{key: True})
+    with pytest.raises(ValueError, match=key):
+        validate_config(cfg)
+
+
 def test_stomatal_calibration_bounds():
     bad = _minimal()
     bad["physics"]["vc_max25"] = 1000.0              # absurd

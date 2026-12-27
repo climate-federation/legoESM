@@ -61,6 +61,7 @@ from legoesm.surface_albedo import LandAlbedoConfig
 from legoesm.land.soil_grid import SoilGridConfig
 from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.canopy import CanopyConfig
+from legoesm.land.lmip_config import CANOPY_SWITCHES
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.land.stomata import StomataConfig
 from legoesm import constants
@@ -142,6 +143,8 @@ def _args_from_config(cfg, cli_args) -> argparse.Namespace:
         # Composable physics knobs (defaults = the AMIP-consistent multilayer
         # canopy).  See lmip_config.validate_config for bounds/validation.
         stomatal_model=cfg.physics.get("stomatal_model", "ball_berry"),
+        **{k: cfg.physics[k] for k in CANOPY_SWITCHES},
+        growth_temperature=cfg.physics["growth_temperature"],
         stomata_enabled=bool(cfg.physics.get("stomata_enabled", False)),
         calibrated_land_physics=bool(
             cfg.physics.get("calibrated_land_physics", False)),
@@ -413,7 +416,8 @@ def run(args) -> int:
         # The two-leaf canopy carries its OWN mechanistic Ball-Berry/Medlyn
         # stomata (selected by CanopyConfig.stomatal_model); per-column Vcmax25
         # comes from the surfdata PFT map.
-        surf = CanopyConfig(max_iters=50, tol=1e-2, stomatal_model=args.stomatal_model)
+        surf = CanopyConfig(max_iters=50, tol=1e-2, stomatal_model=args.stomatal_model,
+                            **{k: getattr(args, k) for k in CANOPY_SWITCHES})
     elif args.surface_scheme == "simple_seb":
         surf = SimpleSEBConfig()
     else:
@@ -424,13 +428,14 @@ def run(args) -> int:
     # beta amip_sota disabled for over-transpiration, #730); the two-leaf canopy
     # ignores it (it has its own leaf conductance).  Only override a scalar the
     # user actually set (None -> land default / per-PFT surfdata value).
-    _stom = {"enabled": bool(args.stomata_enabled), "stomata_model": args.stomatal_model}
+    _stom = {"enabled": bool(args.stomata_enabled),
+             "stomata_model": args.stomatal_model.removesuffix("_clm")}
     if args.vc_max25 is not None:
         _stom["Vc_max25"] = float(args.vc_max25)
     if args.gs_max is not None:
         _stom["gs_max"] = float(args.gs_max)
     if args.g1 is not None:
-        _stom["g1_bb" if args.stomatal_model == "ball_berry" else "g1_med"] = float(args.g1)
+        _stom["g1_bb" if _stom["stomata_model"] == "ball_berry" else "g1_med"] = float(args.g1)
     stomata = StomataConfig(**_stom)
 
     # --- Surface albedo + root-zone parameters, straight from the config ------
@@ -735,6 +740,9 @@ def run(args) -> int:
         else:
             state = init_multilayer_land_state(ncol, config, T_init=288.0)
             state = state._replace(T_soil=jnp.broadcast_to(T0[:, None], state.T_soil.shape))
+        if args.growth_temperature and state.TgC is None:
+            # The 30-day mean forgets this start within a season.
+            state = state._replace(TgC=state.T_soil[:, 0] - constants.T_freeze)
 
     # ----- optional multi-device column sharding (--n-devices > 1) -----
     # Offline land columns are independent, so padding with repeat-column

@@ -133,6 +133,7 @@ from legoesm.land.surface_scheme import (
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
+    photoperiod_factor,
     static_canopy_roughness,
 )
 from legoesm.surface_albedo import (
@@ -1019,6 +1020,8 @@ def _step_multilayer_land_impl(
             TgC_override=TgC_override,
             LAI_override=LAI_override,
             fwet=_fwet_pre,
+            photoperiod=(photoperiod_factor(lat, doy) if lat is not None
+                         and config.surface_scheme.photoperiod_capacity else None),
             # Warm start: the previous step's last converged canopy solution
             # (None on a state that does not carry the cache -> cold start).
             canopy_seed=state.canopy_x,

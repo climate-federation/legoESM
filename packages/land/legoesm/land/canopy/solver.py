@@ -46,6 +46,7 @@ from legoesm.land.canopy.config import (
 from legoesm.land.canopy.energy_balance import (
     canopy_air_update,
     canopy_met_variables,
+    capped_relative_humidity,
     leaf_energy_balance_bt,
     leaf_energy_balance_pm,
     saturation_specific_humidity,
@@ -59,6 +60,7 @@ from legoesm.land.canopy.stability import (
     compute_boundary_layer_resistance,
     monin_obukhov_stability,
 )
+from legoesm.thermo import saturation_vapor_pressure_aerk
 
 # --- Sunlit-leaf degeneracy anchor smoother (numerics; see solver notes) ---
 # tanh blend Tf_Sun -> Tf_Sh as the sunlit fraction shrinks; centred at
@@ -227,6 +229,23 @@ def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
     return b.lam if b.lam_soil is None else b.lam_soil
 
 
+def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
+    """Relative humidity handed to the stomata: the canopy air's, or, for CLM's form,
+    the canopy air's vapour pressure over saturation at the leaf's temperature."""
+    if stomatal_model != "ball_berry_clm":
+        return RH_c
+    return capped_relative_humidity(e_c, saturation_vapor_pressure_aerk(Tf), rh_cap_width)
+
+
+def _reachable_leaf_co2(Ci, Ci_new, Ca):
+    """``Ci_new = Ca - drop`` rewritten as ``Ca Ci / (Ci + drop)``: the same solution
+    ``Ci = Ca - drop``, but between 0 and ``Ca`` for a trial uptake that asks for more
+    CO2 than the air holds.  The guard holds no solution: uptake ends at the
+    compensation point, above 1 umol mol-1 for C4 and far higher for C3 leaves."""
+    c = jnp.maximum(Ci, 1e-3)   # coeff-ok: photosynthesis' own guard on the leaf CO2
+    return Ca * c / (c + Ca - Ci_new)
+
+
 def _canopy_residual(
     x: jax.Array,
     bundle: CanopyForcingBundle,
@@ -296,29 +315,32 @@ def _canopy_residual(
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
         b.Ps, Tc, q_c, rh_cap_width)
 
+    RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
+                     for T in (Tf_Sun, Tf_Sh))
+
     # ---- Leaf energy balance ----
     if LE_module == "BT":
         q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
         q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
         _, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, Ci_Sun_new = leaf_energy_balance_bt(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, q_f_Sun, q_c, RH_c, VPD_c,
+            Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, q_f_Sh, q_c, RH_c, VPD_c,
+            Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
     else:  # PM
         _, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, Ci_Sun_new = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
 
@@ -348,6 +370,10 @@ def _canopy_residual(
         rah_below, raw_soil_evap,
         b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=b.fwet)
+
+    if stomatal_model == "ball_berry_clm":
+        Ci_Sun_new, Ci_Sh_new = (_reachable_leaf_co2(Ci, new, b.Ca) for Ci, new in
+                                 ((Ci_Sun, Ci_Sun_new), (Ci_Sh, Ci_Sh_new)))
 
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
     # When ``fSun`` is small, ``Rb_Sun = rb / (LAI · fSun)`` is large, the
@@ -479,29 +505,31 @@ def canopy_forward(
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
         b.Ps, Tc, q_c, rh_cap_width)
+    RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
+                     for T in (Tf_Sun, Tf_Sh))
 
     if LE_module == "BT":
         q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
         q_f_Sh  = saturation_specific_humidity(Tf_Sh,  b.Ps)
         Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_bt(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, q_f_Sun, q_c, RH_c, VPD_c,
+            Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh, _  = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, q_f_Sh, q_c, RH_c, VPD_c,
+            Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
     else:
         Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh,  _ = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
-            Tc, VPD_c, RH_c, desTc, ddesTc, gamma_c,
+            Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
             fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
 
