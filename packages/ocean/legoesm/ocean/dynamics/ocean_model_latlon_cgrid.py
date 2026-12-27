@@ -11924,9 +11924,11 @@ class LatLonCGridOceanModel:
                             _S_flux_div_cur = total_flux_div
 
                 if tr_name == 'T':
-                    T_corrected, T_lo = tracer_remainder.add(tr, change, T_lo)
+                    T_corrected, T_lo = tracer_remainder.add(
+                        tr, change, tracer_remainder.stretch(T_lo, h_k_old, h_k_new))
                 else:
-                    S_corrected, S_lo = tracer_remainder.add(tr, change, S_lo)
+                    S_corrected, S_lo = tracer_remainder.add(
+                        tr, change, tracer_remainder.stretch(S_lo, h_k_old, h_k_new))
 
             # Persist AB2 previous flux divergence on state.  Under the
             # prescribed-flow lever this stores the CURRENT pinned flux-div

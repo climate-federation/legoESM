@@ -19,7 +19,7 @@ import warnings
 
 import jax.numpy as jnp
 
-__all__ = ["TRACERS", "add", "empty", "remainders", "seeded", "settle", "step", "whole"]
+__all__ = ["TRACERS", "add", "remainders", "seeded", "settle", "step", "stretch", "whole"]
 
 TRACERS = ("T", "S")
 _SINGLE = (jnp.float32, jnp.complex64)
@@ -37,35 +37,38 @@ def seeded(state, tracers=TRACERS):
 
 
 def remainders(state):
-    """``(T_lo, S_lo)`` as arrays, ``None`` where there is no slot."""
-    return tuple(None if (f := getattr(state, f"{x}_lo")) is None else f.data
-                 for x in TRACERS)
+    """``(T_lo, S_lo)`` as arrays, or ``(None, None)``: a step takes both or none."""
+    if (state.T_lo is None) != (state.S_lo is None):
+        raise ValueError(f"the ocean steps T and S in one precision, got T {state.T.data.dtype} "
+                         f"and S {state.S.data.dtype} with one of T_lo, S_lo")
+    return tuple(None if f is None else f.data for f in (state.T_lo, state.S_lo))
 
 
-def add(q, change, lo):
-    """``q + change`` in the dtype of ``q``, and ``lo`` with what that dropped."""
-    new = (q + change).astype(q.dtype)
+def add(q, change, lo, dtype=None):
+    """``q + change`` in ``dtype`` (that of ``q``), and ``lo`` with what that dropped
+    (Knuth's two-sum: exact whichever of the two is larger, in the wider dtype)."""
+    new = (q + change).astype(dtype or q.dtype)
     if lo is None:
         return new, None
-    return new, lo + (change - (new - q)).astype(lo.dtype)
+    taken = new.astype(jnp.result_type(q, change)) - q
+    return new, lo + ((q - (new - taken)) + (change - taken)).astype(lo.dtype)
 
 
-def step(state, dT, dS, mask=1.0):
-    """``state`` after ``T + dT`` and ``S + dS``, times ``mask``."""
+def stretch(lo, h_old, h_new):
+    """``lo`` in layers that went from ``h_old`` to ``h_new`` with their content."""
+    return None if lo is None else (lo * h_old / jnp.maximum(h_new, 1e-10)).astype(lo.dtype)
+
+
+def step(state, dT, dS, mask=1.0, h=(1.0, 1.0)):
+    """``state`` after ``T + dT`` and ``S + dS``, times ``mask``, in layers that went
+    from ``h[0]`` to ``h[1]``."""
     out = {}
     for x, change, lo in zip(TRACERS, (dT, dS), remainders(state)):
-        new, lo = add(getattr(state, x).data, change, lo)
+        new, lo = add(getattr(state, x).data, change, stretch(lo, *h))
         out[x] = getattr(state, x).replace(data=new * mask)
         if lo is not None:
             out[f"{x}_lo"] = getattr(state, f"{x}_lo").replace(data=lo * mask)
     return state._replace(**out)
-
-
-def empty(state, like, tracers=TRACERS):
-    """``state`` with zeros in the slots that ``like`` has."""
-    return state._replace(**{
-        f"{x}_lo": None if (lo := getattr(like, f"{x}_lo")) is None
-        else lo.replace(data=jnp.zeros_like(lo.data)) for x in tracers})
 
 
 def whole(state, tracers=TRACERS):
@@ -75,9 +78,10 @@ def whole(state, tracers=TRACERS):
     for x in tracers:
         q, lo = getattr(state, x), getattr(state, f"{x}_lo")
         if lo is None or f64 != jnp.float64:
-            return state
+            continue
         out[x] = q.replace(data=q.data.astype(jnp.promote_types(q.data.dtype, f64)) + lo.data)
-    return empty(state._replace(**out), state, tracers)
+        out[f"{x}_lo"] = lo.replace(data=jnp.zeros_like(lo.data))
+    return state._replace(**out) if out else state
 
 
 def settle(state, dtype, tracers=TRACERS):
@@ -92,8 +96,7 @@ def settle(state, dtype, tracers=TRACERS):
                     f"single-precision {x} without its {x}_lo slot: the ocean loses the "
                     "heat and salt that rounding drops (0.25 W/m2); build the state with "
                     "legoesm.ocean.tracer_remainder.seeded", stacklevel=3)
-            return state
-        new = (q.data + lo.data).astype(dtype)
-        out[x] = q.replace(data=new)
-        out[f"{x}_lo"] = lo.replace(data=(lo.data - (new - q.data)).astype(lo.data.dtype))
+            continue
+        new, rest = add(q.data, lo.data, jnp.zeros_like(lo.data), dtype)
+        out[x], out[f"{x}_lo"] = q.replace(data=new), lo.replace(data=rest)
     return state._replace(**out)

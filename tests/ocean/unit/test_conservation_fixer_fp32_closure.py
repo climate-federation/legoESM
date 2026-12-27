@@ -20,6 +20,7 @@ from legoesm.ocean.conservation import ocean_conservation_fixer
 from legoesm.ocean.dynamics.ocean_model import OceanModel
 from legoesm.ocean.init import rest_state_ocean
 from legoesm.ocean.state import OceanConfig
+from legoesm.ocean.tracer_remainder import whole
 from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
 
 pytestmark = pytest.mark.skipif(
@@ -64,7 +65,8 @@ def _budget(grid, z, cfg, st, new, fx, tracer):
             z, min_water_column_m=cfg.min_water_column_m))
 
     def x(s):
-        return np.asarray(getattr(s, tracer).data, np.float64)
+        # the tracer is T + T_lo, S + S_lo: what fp32 dropped counts
+        return np.asarray(getattr(whole(s), tracer).data, np.float64)
 
     err = np.sum(W * h(fx) * x(fx)) - np.sum(W * h(st) * x(st))
     xf = np.asarray(getattr(fx, tracer).data)

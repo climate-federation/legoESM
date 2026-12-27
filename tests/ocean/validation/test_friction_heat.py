@@ -131,6 +131,8 @@ def _run(core, kw, T0=0.0, n_steps=N_STEPS):
         T, eta, depth, wet, a = (np.asarray(q, np.float64) for q in (
             s.T.data, s.eta.data, s.H_bathy.data, s.land_mask.data, area))
         h = np.asarray(compute_layer_thickness(eta, depth, z, min_water_column_m=1.0))
+        if getattr(s, "T_lo", None) is not None:      # what fp32 T could not hold
+            T = T + np.asarray(s.T_lo.data, np.float64)
         q = np.sum(h * (T - T0), axis=-1)
         if getattr(s, "heat_residual", None) is not None:
             q = q + np.asarray(s.heat_residual.data, np.float64)
@@ -296,11 +298,9 @@ def test_mixing_and_wind_close_the_energy_budget_mpas():
 @pytest.mark.parametrize("core", CORES[:2], ids=IDS[:2])
 def test_single_precision_keeps_heat_too_small_for_the_stored_temperature(core):
     """2e-11 K per step on 10 degC water is far below fp32 resolution: ``T``
-    cannot move, so the heat has to wait in ``heat_residual``."""
+    cannot move, so the heat has to wait in ``T_lo``."""
     set_policy(PrecisionPolicy.fp32())
     lost, gained, start = _run(core, CASES["lateral"], T0=10.0)
-    if core is _mpas:      # its transport rounds T by more than the heat
-        gained -= _run(core, dict(CASES["lateral"], frictional_heating=False), T0=10.0)[1]
     assert lost > 2e-3 * start
     assert gained == pytest.approx(lost, rel=0.05)
 
@@ -323,20 +323,21 @@ def test_heat_with_double_precision_switched_off(core):
 
 
 def test_single_precision_column_adds_up_small_heats():
-    """100 heats of 1/40 of what moves fp32 water at 10 degC (the lat-lon
-    transport rounds ``T`` by more than the friction of a whole step)."""
+    """100 heats of 1/40 of what moves fp32 water at 10 degC."""
     from legoesm.ocean.frictional_heat import add_heat_to_column
+    from legoesm.ocean.tracer_remainder import seeded, settle
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s0, *_ = _latlon(z)
-    s0 = s0._replace(T=s0.T.replace(data=jnp.full(s0.T.data.shape, 10.0, jnp.float32)))
+    s0 = seeded(s0._replace(T=s0.T.replace(data=jnp.full(s0.T.data.shape, 10.0, jnp.float32))))
     heat = 1e-4 * np.asarray(s0.land_mask.data, np.float64)
     h = np.asarray(compute_layer_thickness(s0.eta.data, s0.H_bathy.data, z, min_water_column_m=1.0))
     s = add_heat_to_column(s0, heat, z, model.config, jnp.float32)
     assert np.array_equal(np.asarray(s.T.data), np.asarray(s0.T.data))
     for _ in range(99):
-        s = add_heat_to_column(s, heat, z, model.config, jnp.float32)
+        s = settle(add_heat_to_column(s, heat, z, model.config, jnp.float32), jnp.float32)
     assert s.T.data.dtype == jnp.float32 and np.any(np.asarray(s.T.data) != 10.0)
-    got = np.sum(h * (np.asarray(s.T.data, np.float64) - 10.0), axis=-1) + np.asarray(s.heat_residual.data)
+    got = np.sum(h * (np.asarray(s.T.data, np.float64) - 10.0 + np.asarray(s.T_lo.data, np.float64)),
+                 axis=-1) + np.asarray(s.heat_residual.data)
     np.testing.assert_allclose(got, 100.0 * heat, rtol=1e-9, atol=0.0)
 
 

@@ -2049,24 +2049,23 @@ def _ocean_diags_fn(state0, z, area, energy, rho_0):
     and friction gives it back.  Its bound is for fp32, where rounding of the
     temperature hides in ``E`` a loss of the size of the whole surface bump."""
     from legoesm.ocean.vertical import compute_layer_thickness
+    from legoesm.ocean.tracer_remainder import whole
     a_col = jnp.asarray(area)[..., None] * state0.land_mask.data[..., None]
     rho_c = float(rho_0) * constants.c_sw
 
     def contents(state):
         cells = a_col * compute_layer_thickness(
             state.eta.data, state.H_bathy.data, z, min_water_column_m=1.0)
-        T, S = (getattr(state, x).data + (     # and what fp32 could not hold
-            0.0 if getattr(state, f"{x}_lo") is None
-            else getattr(state, f"{x}_lo").data.astype(jnp.float64)) for x in ("T", "S"))
-        heat = jnp.sum(T * cells)
+        heat = jnp.sum(state.T.data * cells)
         pending = getattr(state, "heat_residual", None)   # what fp32 T could not hold
         if pending is not None:
             heat = heat + jnp.sum(pending.data[..., None] * a_col)
-        return jnp.sum(cells), heat, jnp.sum(S * cells)
-    volume0, heat0, _ = contents(state0)
+        return jnp.sum(cells), heat, jnp.sum(state.S.data * cells)
+    volume0, heat0, _ = contents(whole(state0))
     T_mean = heat0 / volume0
 
     def diags(state):
+        state = whole(state)      # T and S with what fp32 could not hold
         volume, heat, salt = contents(state)
         flow = energy(state)
         return volume, (flow + rho_c * (heat - T_mean * volume),
@@ -2574,6 +2573,7 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
         rest_state_spectral_ocean,
     )
     from legoesm.ocean.state import SpectralOceanConfig
+    from legoesm.ocean.tracer_remainder import whole
     from legoesm.ocean.vertical import create_ocean_z_star
 
     grid = create_gaussian_grid(n_max, run_dtype=_run_dtypes[0])
@@ -2617,11 +2617,12 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
         # grid-space view of the spectral state for the shared _ocean_diags_fn
         def as_field(x):
             return Field(data=x, name="x", dims=(), units="")
+        s = whole(s, ("T_hat", "S_hat"))
         return SimpleNamespace(
             eta=as_field(sh_synthesis(g, s.eta_hat.data).real),
-            **{x: None if getattr(s, f"{x[0]}_hat{x[1:]}") is None else as_field(
-                sh_synthesis_3d(g, getattr(s, f"{x[0]}_hat{x[1:]}").data).real)
-               for x in ("T", "S", "T_lo", "S_lo")},
+            T=as_field(sh_synthesis_3d(g, s.T_hat.data).real),
+            S=as_field(sh_synthesis_3d(g, s.S_hat.data).real),
+            T_lo=None, S_lo=None,
             H_bathy=as_field(sh_synthesis(g, s.H_bathy_hat.data).real),
             land_mask=s.land_mask_grid,
             vor_hat=s.vor_hat.data, div_hat=s.div_hat.data)

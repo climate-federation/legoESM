@@ -807,16 +807,17 @@ class SpectralOceanModel(IntegrationMixin):
                 s, self.grid, self.z_coord, self.config,
             )
         # ... the sums of an fp32 run's tracers in double, with their remainders
-        start = tracer_remainder.whole(state, tracers)._replace(
-            T_hat_lo=None, S_hat_lo=None)
+        wide = tracer_remainder.whole(state, tracers)
+        start = wide._replace(T_hat_lo=None, S_hat_lo=None)
         result = dispatch_integrator(start, tendency_fn, dt, self.config.time_integrator)
         if self.config.use_conservation_fixer:
             result = _spectral_conservation_fixer(
                 result, start, self.grid, self.z_coord, self.config,
             )
         # fp64 coordinates promote an fp32 state inside the step
-        result = tracer_remainder.settle(tracer_remainder.empty(
-            result, state, tracers), state.T_hat.data.dtype, tracers)
+        result = tracer_remainder.settle(
+            result._replace(T_hat_lo=wide.T_hat_lo, S_hat_lo=wide.S_hat_lo),
+            state.T_hat.data.dtype, tracers)
         return match_leaf_dtypes(result, state)
 
     def integrate(

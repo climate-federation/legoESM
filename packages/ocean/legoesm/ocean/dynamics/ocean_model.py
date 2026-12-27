@@ -560,7 +560,11 @@ class OceanModel:
                 q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old, rest_depth,
                 make_eos_fn(self.config.eos, self.config.eos_linear),
                 self.config.rho_0, self.config.g)
-            moved = tracer_remainder.step(mid, change[..., 0], change[..., 1])
+            h_new = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
+            moved = tracer_remainder.step(
+                mid, change[..., 0], change[..., 1], h=(h_old, h_new))
             state_new = state_new._replace(
                 T=moved.T, S=moved.S, T_lo=moved.T_lo, S_lo=moved.S_lo,
                 heat_residual=state_new.heat_residual.replace(

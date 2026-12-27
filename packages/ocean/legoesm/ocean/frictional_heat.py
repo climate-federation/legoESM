@@ -144,17 +144,16 @@ def flush_heat_residual(state, z_coord, config, dtype):
         z_coord, min_water_column_m=config.min_water_column_m)
     col = jnp.sum(h, axis=-1)
     q = jnp.asarray(state.heat_residual.data, f64) * wet
-    T = jnp.asarray(state.T.data, f64)
+    # a state with ``T_lo`` takes the heat there: ``settle`` stores T
+    into = "T" if state.T_lo is None else "T_lo"
+    field = getattr(state, into)
+    dtype = dtype if state.T_lo is None else field.data.dtype
+    old = jnp.asarray(field.data, f64)
     dT = jnp.where(wet > 0.0, q / jnp.where(wet > 0.0, col, 1.0), 0.0)
-    T_st = (T + dT[..., None] * (h > 0.0)).astype(dtype)      # no water below the floor
-    q_left = (q - jnp.sum(h * (T_st.astype(f64) - T), axis=-1)) * wet
-    if state.T_lo is not None:      # per cell, not per column; ``settle`` stores T
-        return state._replace(
-            T_lo=state.T_lo.replace(data=(state.T_lo.data + dT[..., None] * (h > 0.0)
-                                          ).astype(state.T_lo.data.dtype)),
-            heat_residual=state.heat_residual.replace(data=jnp.zeros_like(q)))
+    warmed = (old + dT[..., None] * (h > 0.0)).astype(dtype)    # no water below the floor
+    q_left = (q - jnp.sum(h * (warmed.astype(f64) - old), axis=-1)) * wet
     return state._replace(
-        T=state.T.replace(data=T_st),
+        **{into: field.replace(data=warmed)},
         heat_residual=state.heat_residual.replace(data=q_left))
 
 

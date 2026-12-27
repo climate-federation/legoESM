@@ -246,6 +246,36 @@ def test_friction_heat_crosses_the_partition(cut):
     np.testing.assert_allclose(b, a, rtol=0.0, atol=1e-6 * a.max())
 
 
+def test_single_precision_keeps_the_salt_on_devices():
+    """The rounding of a cell (``S_lo``) stays with the device that owns it:
+    without the slots three steps change the global salt by 1e-10 of itself."""
+    _need_devices(N_DEV)
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
+    from legoesm.ocean.tracer_remainder import seeded, whole
+    from legoesm.ocean.vertical import compute_layer_thickness
+    set_policy(PrecisionPolicy.fp32())
+    mesh, n_real, model, state, forcing = _build(dict(use_conservation_fixer=False))
+    forcing = jax.tree.map(jnp.zeros_like, forcing)
+    state = seeded(jax.tree.map(
+        lambda x: x.astype(jnp.float32) if x.dtype == jnp.float64 else x, state))
+    try:
+        got, _ = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3)
+    finally:
+        set_halo_backend("local")
+        set_spmd_mesh(None)
+
+    def salt(s):
+        h = compute_layer_thickness(*(jnp.asarray(x.data, jnp.float64) for x in (s.eta, s.H_bathy)),
+                                    model.z_coord, min_water_column_m=model.config.min_water_column_m)
+        return float(jnp.sum(jnp.asarray(mesh.areaCell, jnp.float64)[:, None]
+                             * s.land_mask.data[:, None] * h * whole(s).S.data))
+
+    assert got.S.data.dtype == np.float32 and np.any(np.asarray(got.S_lo.data) != 0.0)
+    lost = salt(got._replace(S_lo=got.S_lo.replace(data=0 * got.S_lo.data))) / salt(state) - 1.0
+    assert abs(salt(got) / salt(state) - 1.0) < 1e-13 < 1e-11 < abs(lost), lost
+
+
 def test_spmd_matches_serial_3_devices_uneven_vertex_blocks():
     """3 devices: 162 cells split 54/54/54 (no cell pads) while the 320
     vertices do NOT divide — the vertex lane must follow the mesh's incident-

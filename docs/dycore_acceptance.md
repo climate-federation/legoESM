@@ -56,9 +56,14 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     (`fp64_share`, from the traces of the first and second step: a core may
     widen its fp32 state and round the result back; copies do not count, and
     a `while` loop in fp64 counts as all of it, since the trace does not know
-    its length).  An ocean's total energy, heat and salt have a limit each.  It is under 0.04 (mass and energy sums) in every core but two
+    its length).  It is under 0.04 (mass and energy sums) in every core but two
     oceans that solve in fp64 by design: the cube (0.91, the barotropic FV3
     solver) and lat-lon (0.16, flux divergences); their limits may only shrink.
+    An ocean's total energy (heat included), its energy of flow and position,
+    and its salt have a limit each.
+  - The cube, ICON and MPAS cores return the momentum their truncation loses.
+    `momentum_unreturned_max` bounds what one run loses BEFORE that return, in
+    fp64: a scheme that got worse cannot hide behind it.
   - `test_dycore_swap.py` picks every core by name in one deck, steps it
     directly, then through the driver's own time loop (`ModelDriver.run`),
     in fp64 and fp32: the loop must step the named core for the asked time,
@@ -126,10 +131,12 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
     moves. Their energy has three components, each with its own limit:
-    the Boussinesq total energy E (Young 2010: `rho_0 (|u|^2/2 + h_dagger)
-    dV + rho_0 g eta^2/2 dA`, `h_dagger` the dynamic enthalpy of the
-    core's own EOS; `legoesm.ocean.budgets.compute_boussinesq_total_energy`)
-    and the heat and salt contents, so their errors cannot cancel.
+    E, the sum of M and the heat; M, the energy of flow and position
+    (Boussinesq, Young 2010: `rho_0 (|u|^2/2 + h_dagger) dV + rho_0 g eta^2/2
+    dA`, `h_dagger` the dynamic enthalpy of the core's own EOS;
+    `legoesm.ocean.budgets.compute_boussinesq_total_energy`); and the salt.
+    E is conserved, M is not: mixing lifts water at the expense of the heat and
+    friction gives the heat back.
   - NH probes gate the exact dry total energy: spectral
     `compute_nh_energy` in its exact form (`T = theta (exner_ref + pi')`,
     pi' from the core's own `compute_exner_perturbation`; staggered-w KE
@@ -924,16 +931,29 @@ diagnostics; see "Known debt"):
   idea made grid-agnostic; off in the reference decks).  Before, ICON lost
   5.4e-3 m/s in 5 h (its spatial truncation) and SPEEDY 4.0e-3 m/s in 13 h
   (its leapfrog).  Where the lost rotation is returned is a choice: globally
-  uniform, not where the truncation lost it.
-- fp32 heat and salt of the oceans drift 1e-6 to 3e-6 in a day (160 steps of
-  600 s), from a rest state whose T and S are the same in every column: every
-  column rounds the same way.  With T varying by column the heat drift is
-  1.4e-7 (MPAS) and 2.9e-8 (lat-lon).  In fp64 it is round-off.
+  uniform, not where the truncation lost it.  Each core conserves the momentum of
+  its own kinetic energy norm, the one the probes sum: 1.9e-13 to 1.4e-12 m/s in
+  fp64 (cube, MPAS).  Lost before the return, per probe run: 1.3e-5 m/s (MPAS
+  non-hydrostatic), 2.7e-5 (MPAS hydrostatic, with wind), 8.3e-4 (cube), 2.4e-3
+  (ICON).  An atmosphere at rest over a mountain, 30 K warmer than the reference
+  profile, gains 1.5e-9 m/s per step from the return; its own truncation drives
+  winds of 3e-3 m/s there.
+- fp32 heat and salt of the oceans, FIXED 2026-12-27.  Slow mixing warms a thick
+  deep layer by less than half the last digit of its temperature in one step:
+  `T + dT` dropped that and kept the cooling of the thin layer above.  With `K_v`
+  = 1e-4 m2/s and 600 s every core lost 0.16 to 0.26 W/m2 of heat and gained 1e-3
+  to 4e-3 psu a year, and deep mixing did not act at all.  An fp32 state now
+  carries `T_lo` and `S_lo`, what each rounding dropped, cell by cell
+  (`legoesm.ocean.tracer_remainder`); an fp64 state has none.  In a day (160
+  steps) E drifts by 1.0e-10 to 1.3e-10 of |E0| (before: 2.2e-5 to 6.7e-4) and salt
+  by 8e-15 to 7e-14 (before: 1.1e-10 to 4.8e-6); heat and salt follow the fp64 run, on one device and
+  on four.  A state built
+  without the slots warns.  Lanes that reproduce another model's tracer step
+  (RK3, AB2, leapfrog, SOM, the NEMO vertical solve) still round.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and
-  heat, in both units (against the energy of flow and position, |E0| ~3.5e23 J, and
-  against the heat content).  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
+  heat, against the energy of flow and position, |E0| ~3.5e23 J.  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
   (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
   same runs show 4.4e-8 (1.6e16 J, ~4 mW/m2): the water that the `K_v` = 1e-4
   background diffusion lifts, which the heat pays for.  What is left on lat-lon is
@@ -942,9 +962,8 @@ diagnostics; see "Known debt"):
   points in pressure alone leave 2.6e13 J: the two errors cancel in part, so both
   would have to go (not done).  KE is each core's native norm
   (C-grid C2 mean of squared face velocities, MPAS TRiSK, collocated 0.5|u|^2); the
-  dynamic enthalpy is integrated exactly over each moving layer.  In fp32 the sum
-  drifts with the heat, 4e-7 of the heat content (lat-lon, MPAS) and 2e-8 (cube).
-  The 0.1 m bump's surface energy is 2.9e14 J, 8e-10 of |E0|: the limits see it.
+  dynamic enthalpy is integrated exactly over each moving layer.  The 0.1 m bump's surface energy is 2.9e14 J, 8e-10 of |E0|: the limits of
+  fp64 see its loss, those of fp32 (2e-9 in 20 steps) see a loss of a few times it.
 - Ocean energy EXCHANGE (`tests/ocean/validation/test_baroclinic_energy_exchange.py`):
   a 3 K wave adjusting for 4 h, budget held against the energy exchanged
   (this closes the adiabatic companion check left open above).  Cube, lat-lon

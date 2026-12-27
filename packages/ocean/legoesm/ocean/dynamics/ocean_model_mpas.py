@@ -1424,9 +1424,11 @@ class MPASOceanModel(IntegrationMixin):
             change = jnp.where(active_3d > 0.5, change, 0.0)
 
             if tr_name == 'T':
-                T_corrected, T_lo = tracer_remainder.add(tr, change, T_lo)
+                T_corrected, T_lo = tracer_remainder.add(
+                    tr, change, tracer_remainder.stretch(T_lo, h_k_old, h_k_new))
             else:
-                S_corrected, S_lo = tracer_remainder.add(tr, change, S_lo)
+                S_corrected, S_lo = tracer_remainder.add(
+                    tr, change, tracer_remainder.stretch(S_lo, h_k_old, h_k_new))
         if config.frictional_heating:
             mixing_work = mixing_work + potential_energy_of_mixing(
                 T_new, S_new, *limiter_mixing, h_k_old, rest_depth, self._eos_fn,

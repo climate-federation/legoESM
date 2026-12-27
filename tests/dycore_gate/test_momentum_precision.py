@@ -120,16 +120,17 @@ def test_momentum_before_the_return(key, monkeypatch):
     from legoesm.atmosphere.dynamics.gcm import icon_nh
     from legoesm.core import conservation, fv3_dynamics
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    reached = []
     for module in (conservation, fv3_dynamics, icon_nh):
         monkeypatch.setattr(module, "return_angular_momentum",
-                            lambda kinetic, wind, *a: wind)
+                            lambda kinetic, wind, *a: reached.append(1) or wind)
     name, precision, *ic = key.split(".")
     r = run_probe(name, precision, **({"ic": ic[0]} if ic else {}))
     lost, limit = r.momentum_drift_max, RUNS[key]["momentum_unreturned_max"]
     print(key, lost)
     assert r.status == "OK" and r.state_changed, r.notes
-    # far below the limit: the switch did not reach the step, or the limit is stale
-    assert 0.3 * limit < lost <= limit, (key, lost, limit)
+    assert reached, "the step never came to the return: the switch did nothing"
+    assert lost <= limit, (key, lost, limit)
 
 
 def test_fp64_share_sees_inside_the_step():

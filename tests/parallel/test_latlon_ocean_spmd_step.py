@@ -156,6 +156,50 @@ def test_latlon_ocean_spmd_matches_single_device():
                                    err_msg=f"SPMD {nm} mismatch")
 
 
+@pytest.mark.skipif(jax.device_count() < 4,
+                    reason="needs >=4 devices (XLA_FLAGS host device count)")
+def test_single_precision_keeps_the_salt_on_devices():
+    """The rounding of a cell (``S_lo``) stays with the device that owns it."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.tracer_remainder import seeded, whole
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+    from legoesm.parallel.mesh import create_latlon_mesh
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    try:
+        grid = create_latlon_grid(n_lat=48, n_lon=96)
+        z = create_ocean_z_star(n_levels=10, H_max=4000.0)
+        model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat())
+        s0 = _perturbed_state(grid, z)       # its salinity is uniform: nothing to round
+        s0 = s0._replace(S=s0.S.replace(data=s0.S.data + 0.1 * s0.T.data))
+        s0 = seeded(jax.tree.map(
+            lambda x: x.astype(jnp.float32) if x.dtype == jnp.float64 else x, s0))
+        model._ensure_vertex_mask(s0)
+        dev = create_latlon_mesh(n_devices=4)
+        step = make_sharded_ocean_step(model, dev.mesh)
+        s = shard_state_latlon(s0, dev.mesh)
+        for _ in range(3):
+            s = step(s, 600.0)
+        s = gather_state_latlon(s, dev.mesh)
+    finally:
+        set_policy(old)
+
+    def salt(s):
+        h = compute_layer_thickness(*(jnp.asarray(x.data, jnp.float64) for x in (s.eta, s.H_bathy)),
+                                    z, min_water_column_m=model.config.min_water_column_m)
+        return float(jnp.sum(jnp.asarray(grid.area, jnp.float64)[..., None]
+                             * s.land_mask.data[..., None] * h * whole(s).S.data))
+
+    assert s.S.data.dtype == np.float32 and np.any(np.asarray(s.S_lo.data) != 0.0)
+    lost = salt(s._replace(S_lo=s.S_lo.replace(data=0 * s.S_lo.data))) / salt(s0) - 1.0
+    assert abs(salt(s) / salt(s0) - 1.0) < 1e-13 < 1e-11 < abs(lost), lost
+
+
 def _omip_like_forcing(grid, z_coord):
     """Production-shaped forcing pytrees: the OMIP-populated fields of
     ``OceanSurfaceForcing`` (sw_down/q_net/tau_x/tau_y), a full
