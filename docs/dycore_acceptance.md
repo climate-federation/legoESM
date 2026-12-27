@@ -953,8 +953,9 @@ diagnostics; see "Known debt"):
 - Ocean energy EXCHANGE (`tests/ocean/validation/test_baroclinic_energy_exchange.py`):
   a 3 K wave adjusting for 4 h, budget held against the energy exchanged
   (this closes the adiabatic companion check left open above).  Cube, lat-lon
-  and MPAS close to better than 1 %; the rest is the numerical mixing of the
-  limited transport and shrinks with the layers.  Found and fixed 2026-12-26:
+  and MPAS (with `tracer_advection="tvd"`) close to 1 % of it.  That rest is
+  truncation of the exchange (split step, limited transport), not exact
+  closure; mass, salt and heat are exact.  Found and fixed 2026-12-26:
   - the start-state builders defaulted to 5500 m whatever the vertical
     coordinate said, so the pressure force and the transport saw different
     layers (20-35 % lost in every core; the probe decks ran like that);
@@ -973,8 +974,8 @@ diagnostics; see "Known debt"):
   C8 state).  They are parameterizations outside the core; the core's own
   tracer diffusion has closed coasts.
 - KNOWN, open: the MPAS ocean's tracer transport defaults to first-order
-  upwind; its numerical mixing raises the potential energy (9 % of the
-  exchanged energy at ico4 against 1 % with `tracer_advection="tvd"`).
+  upwind; its numerical mixing raises the potential energy (16 % of the
+  exchanged energy at ico3 against 0.6 % with `tracer_advection="tvd"`).
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
   grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five

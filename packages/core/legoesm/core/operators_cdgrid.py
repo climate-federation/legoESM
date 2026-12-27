@@ -1111,17 +1111,15 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
         vol_x * (jnp.moveaxis(hi_x, 0, -1) - jnp.where(vol_x > 0, qw, qe)),
         vol_y * (jnp.moveaxis(hi_y, 0, -1) - jnp.where(vol_y > 0, qs, qn)), n)
 
-    # bounds as deviations from the cell's own value
+    # bounds, as deviations from the cell's own value: the donor-cell result
+    # and the old values of the open-face neighbours (one hop)
     m, d = q.shape[-1], q_td - q
     d_min = fct_bound_toward(jnp.zeros_like(d), d, -1, width)
     d_max = fct_bound_toward(jnp.zeros_like(d), d, 1, width)
-    ends = faces(jnp.concatenate([q + d_min, q + d_max], axis=-1))
-    for k, gate in ((0, open_x[:, :-1]), (1, open_x[:, 1:]),
-                    (2, open_y[:, :, :-1]), (3, open_y[:, :, 1:])):
-        nb = (ends[k][:, :-1] if k == 0 else ends[k][:, 1:] if k == 1
-              else ends[k][:, :, :-1] if k == 2 else ends[k][:, :, 1:])
-        d_min = jnp.where(gate > 0, fct_bound_toward(d_min, nb[..., :m] - q, -1, width), d_min)
-        d_max = jnp.where(gate > 0, fct_bound_toward(d_max, nb[..., m:] - q, 1, width), d_max)
+    for nb, gate in ((qw[:, :-1], open_x[:, :-1]), (qe[:, 1:], open_x[:, 1:]),
+                     (qs[:, :, :-1], open_y[:, :, :-1]), (qn[:, :, 1:], open_y[:, :, 1:])):
+        d_min = jnp.where(gate > 0, fct_bound_toward(d_min, nb - q, -1, width), d_min)
+        d_max = jnp.where(gate > 0, fct_bound_toward(d_max, nb - q, 1, width), d_max)
     p_in, p_out = fct_in_out_sums(jnp.stack(
         [-ad_x[:, :-1], ad_x[:, 1:], -ad_y[:, :, :-1], ad_y[:, :, 1:]]) / area, width)
     r_plus, r_minus = fct_cell_factors(

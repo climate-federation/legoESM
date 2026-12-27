@@ -124,9 +124,12 @@ def test_operator_conserves_and_stays_in_bounds(operator_case):
     for new, old in ((h1, h), (h1 * q1, h * q)):
         assert abs(float(jnp.sum(a * new) / jnp.sum(a * old)) - 1.0) < 1e-14
     assert bool(jnp.all(h1 * wet >= 0.0)) and float(jnp.max(jnp.abs(q1 - q))) > 1e-3
-    wq = jnp.where(wet > 0, q, jnp.nan)
-    assert float(jnp.max(jnp.where(wet > 0, q1, -1.0))) <= float(jnp.nanmax(wq)) + 1e-15
-    assert float(jnp.min(jnp.where(wet > 0, q1, 2.0))) >= float(jnp.nanmin(wq)) - 1e-15
+    # every cell inside the old range of itself and its open-face neighbours
+    p = pad_halo_4d(q)
+    nb = jnp.stack([q] + [jnp.where(o > 0, x, q) for o, x in (
+        (ox[:, :-1], p[:, :-2, 1:-1]), (ox[:, 1:], p[:, 2:, 1:-1]),
+        (oy[:, :, :-1], p[:, 1:-1, :-2]), (oy[:, :, 1:], p[:, 1:-1, 2:]))])
+    assert bool(jnp.all(q1 <= nb.max(0) + 1e-14)) and bool(jnp.all(q1 >= nb.min(0) - 1e-14))
     np.testing.assert_array_equal(np.asarray(q1)[np.asarray(wet) == 0],
                                   np.asarray(q)[np.asarray(wet) == 0])
 
