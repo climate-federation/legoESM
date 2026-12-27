@@ -94,9 +94,9 @@ def scale(x, axis) -> tuple[np.ndarray, np.ndarray]:
     return np.nanmean(x, axis).astype("f4"), np.nanstd(x, axis).astype("f4")
 
 
-def static(listed, igbp, daily, train) -> np.ndarray:
+def static(listed, igbp, daily, train) -> tuple[np.ndarray, np.ndarray]:
     """(tower, feature): vegetation class (one-hot over the training towers' classes, else none), latitude, soil, mean weather;
-    scaled with the training towers (bool mask)."""
+    scaled with the training towers (bool mask); and the numbers that scaled them."""
     cls = np.array([str(k)[:3] for k in igbp])
     names = sorted(set(cls[train]) - {""})
     with xr.open_dataset(SURFDATA) as ds:
@@ -107,7 +107,7 @@ def static(listed, igbp, daily, train) -> np.ndarray:
     m, s = scale(x[train], 0)
     if not (s > 0).all():
         raise ValueError(f"a site feature that is the same at all training towers: standard deviations {s}")
-    return np.concatenate([np.nan_to_num((x - m) / s), cls[:, None] == np.array(names)], 1).astype("f4")  # no soil in the map: the mean
+    return np.concatenate([np.nan_to_num((x - m) / s), cls[:, None] == np.array(names)], 1).astype("f4"), np.concatenate([m, s])  # no soil in the map: the mean
 
 
 def st_years() -> range:
@@ -117,7 +117,7 @@ def st_years() -> range:
 
 def inputs(towers, forcing):
     """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data, and the
-    numbers that scaled the weather, also as a site feature."""
+    numbers that scaled them."""
     s, listed = st.load_split(st.SPLITS, st.SITES)
     train = np.isin(listed.site, s["train"])
     x = read(forcing, listed.site, list(WEATHER), LAST_DAY)
@@ -125,13 +125,13 @@ def inputs(towers, forcing):
         raise ValueError(f"{forcing}: missing weather")
     early = days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())
     daily = x.mean(2)
-    fixed = static(listed, xr.open_zarr(towers).igbp.sel(site=listed.site.values).values.astype(str), daily, train)
+    fixed, by = static(listed, xr.open_zarr(towers).igbp.sel(site=listed.site.values).values.astype(str), daily, train)
     m, d = scale(x[train][:, early], (0, 1, 2))
     x = (x - m) / d
     dm, dd = scale(daily[train][:, early], (0, 1))
     clock = 2 * np.pi * (np.arange(48) + 0.5) / 48
     now = np.concatenate([x, np.broadcast_to(np.stack([np.sin(clock), np.cos(clock)], 1).astype("f4"), (*x.shape[:3], 2))], -1)
-    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd, scale(daily[train][:, early].mean(1), 0)[1]]).tolist()
+    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd, by]).tolist()
 
 
 def validation_towers(names, clusters, rng) -> np.ndarray:
@@ -219,7 +219,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
             if sum(e) < best:
                 best = sum(e)
                 eqx.tree_serialise_leaves(ckpt, net)
-                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "weather_scaling": scaling, "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
+                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "input_scaling": scaling, "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
             running = []
     meta["history"] = history
     pathlib.Path(f"{ckpt}.json").write_text(json.dumps(meta))
@@ -232,8 +232,8 @@ def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
     if None in (on := [m.get("fitted_on") for m in metas]) or any(x != on[0] for x in on):
         raise ValueError("the runs do not say what they were fitted on, or were fitted on different tower stores or splits")
-    if not all(np.allclose(m.get("weather_scaling", np.nan), scaling, rtol=1e-5, atol=0) for m in metas):
-        raise ValueError(f"{forcing} is not the weather that the runs were trained on, or they do not say: train again")
+    if not all(np.allclose(m.get("input_scaling", np.nan), scaling, rtol=1e-5, atol=0) for m in metas):
+        raise ValueError("the weather or the site features are not those that the runs were trained on, or they do not say: train again")
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
     time = pd.date_range(FIRST_DAY, periods=48 * daily.shape[1], freq="30min")

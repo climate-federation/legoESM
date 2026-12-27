@@ -143,7 +143,7 @@ def test_static_inputs(world, monkeypatch):
     table, igbp = pd.read_csv(world[0] / "sites.csv"), ["GRA", "ENF", "", "CSHs"] * 3
     later = daily.copy()
     later[5, ~early] += 9  # the weather of the test year is not part of a tower's mean weather
-    np.testing.assert_array_equal(ls.static(table, igbp, later, train), ls.static(table, igbp, daily, train))
+    np.testing.assert_array_equal(ls.static(table, igbp, later, train)[0], ls.static(table, igbp, daily, train)[0])
     with xr.open_dataset(world[0] / "surf.nc") as d:
         d.assign(organic=0 * d.organic).to_netcdf(world[0] / "none.nc")
     monkeypatch.setattr(ls, "SURFDATA", world[0] / "none.nc")
@@ -176,8 +176,13 @@ def test_it_learns_without_reading_held_out_values(world):
     met = xr.open_zarr(path / "met.zarr").load()
     met["WS"][:, met.time.dt.year.values == 2000] += 0.1  # corrected weather would reach the net through another scaling
     met.to_zarr(path / "new.zarr")
-    with pytest.raises(ValueError, match="not the weather"):
+    with pytest.raises(ValueError, match="not those that the runs were trained on"):
         ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "new.zarr")
+    with xr.open_dataset(path / "surf.nc") as s:
+        s.assign(clay_pct=s.clay_pct * 1.1).to_netcdf(path / "soil.nc")
+    with pytest.MonkeyPatch.context() as mp, pytest.raises(ValueError, match="not those that the runs were trained on"):
+        mp.setattr(ls, "SURFDATA", path / "soil.nc")
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "met.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)
