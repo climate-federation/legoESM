@@ -14,7 +14,6 @@ also the shift of G to the start-of-step top layer), added to the sensible heat.
 
 from __future__ import annotations
 
-import functools
 from typing import NamedTuple
 
 import jax
@@ -278,34 +277,28 @@ def test_jit_matches_eager_and_cubed_sphere_matches_columns(scheme):
     np.testing.assert_allclose(cs[0].T_soil.data.reshape(-1), eager[0].T_soil.data, rtol=1e-12)
 
 
-@functools.lru_cache(maxsize=None)
-def _step_of_parameters(scheme):
-    """One compiled step (and one compiled gradient) for both parameters."""
-    base = _cfg(scheme)
-    return jax.jit(lambda p, s, f: step_land(
-        s, f, base._replace(**p), 1.0, DT, lat=jnp.zeros(1), doy=180.0,
-        land_params=_lp(scheme, 1)))
-
-
 @x64
 @pytest.mark.parametrize("scheme", SCHEMES)
-@pytest.mark.parametrize("field", ["k_soil", "d_top"])
-def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme, field):
-    p0 = {k: float(getattr(_cfg(scheme), k)) for k in ("k_soil", "d_top")}
+def test_gradient_wrt_two_layer_parameters_matches_finite_difference(scheme):
+    base = _cfg(scheme)
+    p0 = {k: float(getattr(base, k)) for k in ("k_soil", "d_top")}
+    step = jax.jit(lambda p, s, f: step_land(
+        s, f, base._replace(**p), 1.0, DT, lat=jnp.zeros(1), doy=180.0,
+        land_params=_lp(scheme, 1)))
 
     def loss(p):
         s = column_state(1, 301.0, T_low=297.0)
         for k in (18, 19, 20):
             _, f = diurnal_forcing(k, 1)
-            s, resp, _ = _step_of_parameters(scheme)(p, s, f)
+            s, resp, _ = step(p, s, f)
         return jnp.sum(s.T_soil.data) + jnp.sum(resp.shflx) / 10.0
 
-    g = float(jax.grad(loss)(p0)[field])
-    h = 1e-5 * p0[field]
-    fd = (float(loss({**p0, field: p0[field] + h}))
-          - float(loss({**p0, field: p0[field] - h}))) / (2 * h)
-    assert np.isfinite(g) and abs(g) > 1e-6
-    np.testing.assert_allclose(g, fd, rtol=2e-3)
+    grad = jax.grad(loss)(p0)
+    for field, v0 in p0.items():
+        g, h = float(grad[field]), 1e-5 * v0
+        fd = (float(loss({**p0, field: v0 + h})) - float(loss({**p0, field: v0 - h}))) / (2 * h)
+        assert np.isfinite(g) and abs(g) > 1e-6, field
+        np.testing.assert_allclose(g, fd, rtol=2e-3, err_msg=field)
 
 
 # ---------------------------------------------------------------------------
