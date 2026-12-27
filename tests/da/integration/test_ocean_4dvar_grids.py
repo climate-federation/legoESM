@@ -113,7 +113,7 @@ def ocean(request):
         # "+land": polar caps poleward of 60 degrees are land (the default is all ocean).
         model, background, fields = _make_model(grid, z, 60.0 if land else 90.0)
         spec = build_control_spec(background, fields=fields,
-                                  wet_masks=_wet_masks(model, background, fields) if land else None)
+                                  wet_masks=_wet_masks(model, background, fields))
         assert {e.field_name for e in spec.entries} == set(fields)
         sigma = jnp.concatenate([
             jnp.full(e.size, _SIGMA_B[e.field_name], dtype=jnp.float64)
@@ -294,7 +294,7 @@ def _weak_setup(o):
     return J, obs, q_true, sigma_q, s
 
 
-@pytest.mark.parametrize("field, copy", [("T", "T_before"), ("u", "uu_b"), ("eta", "bt_hist")])
+@pytest.mark.parametrize("field, copy", [("T", "T_before"), ("u", "uu_b"), ("eta", "eta_rk3_after")])
 def test_model_error_refuses_a_state_with_a_second_copy(field, copy):
     from collections import namedtuple
 
@@ -307,6 +307,23 @@ def test_model_error_refuses_a_state_with_a_second_copy(field, copy):
     assert apply_model_error(State(jnp.zeros(2), None), jnp.ones(2), spec)[0].tolist() == [1.0, 1.0]
     with pytest.raises(NotImplementedError, match=copy):
         apply_model_error(State(jnp.zeros(2), jnp.zeros(2)), jnp.ones(2), spec)
+
+
+def test_one_subwindow_has_no_increment_to_refuse():
+    """K = 1 is the strong-constraint cost, also for a state the increments are refused on."""
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    State = namedtuple("State", ("T", "T_before"))
+    x_b, state = jnp.zeros(2), State(jnp.zeros(2), jnp.zeros(2))
+    spec, B = build_control_spec(state, fields=("T",)), DiagonalB(sigma=jnp.ones(2))
+    model = SimpleNamespace(step=lambda s, dt: s._replace(T=2.0 * s.T))
+    obs = (Observation(values=jnp.ones(2), errors=jnp.ones(2), time_index=1,
+                       operator=DirectObsOperator("T", (Ellipsis,))),)
+    args = (spec, state, 1.0, 2)
+    J_w = build_weak_constraint_cost_fn(model, x_b, obs, B, B, *args, 1)
+    x = jnp.array([0.3, -0.2])
+    assert float(J_w(x)) == float(build_cost_fn(model, x_b, obs, B, *args)(x)) > 0.0
 
 
 def test_weak_constraint_rejects_uneven_subwindows():
@@ -478,7 +495,7 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
         return np.asarray(state_to_control(end, o["spec"])), inj.sum(0), np.asarray(inv(start)), np.asarray(inv(end))
 
     for wet_ in (None, (None,) + o["spec"].wet[1:]):
-        with pytest.raises(ValueError, match="has land"):
+        with pytest.raises(ValueError, match="land or closed faces"):
             model_error_injections(o["model"], jnp.tile(o["x_b"], K), o["spec"]._replace(wet=wet_),
                                    o["background"], _DT, K * n, K, inv)
     (x_dry, inj, s0, s1), (x_ref, *_) = run(1.0), run(0.0)

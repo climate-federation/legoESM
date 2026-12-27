@@ -342,7 +342,7 @@ _CARRIED_COPIES = {
     "v": ("v_before", "vv_b", "psi", "bt_hist"),
     "T": ("T_before", "T_som"),
     "S": ("S_before", "S_som"),
-    "eta": ("eta_before", "bt_hist"),
+    "eta": ("eta_before", "bt_hist", "eta_rk3_after"),
 }
 
 
@@ -365,14 +365,18 @@ def apply_model_error(state, q_k: jax.Array, control_spec):
 
 
 def _require_wet_masks(control_spec, template_state):
-    """Ocean states with land need a masked control: an increment on a closed face can reach the
-    neighbouring open faces through the viscosity and vorticity stencils."""
-    land_mask = getattr(template_state, "land_mask", None)
-    masked = control_spec.wet is not None and all(m is not None for m in control_spec.wet)
-    if not masked and land_mask is not None and hasattr(template_state, "H_bathy"):
-        if bool(jnp.any(jnp.asarray(getattr(land_mask, "data", land_mask)) < 0.5)):
-            raise ValueError("this ocean state has land: pass wet_masks for every controlled "
-                             "field to build_control_spec")
+    """An ocean state with land or closed faces needs a mask for every controlled field: an increment
+    on a closed face reaches open faces through the viscosity, vorticity and kinetic-energy stencils."""
+    if not hasattr(template_state, "H_bathy"):
+        return
+    if control_spec.wet is not None and all(m is not None for m in control_spec.wet):
+        return
+    controlled = {e.field_name for e in control_spec.entries}
+    names = ["land_mask"] + [f"{f}_mask" for f in ("u", "v") if f in controlled]
+    masks = [getattr(template_state, n, None) for n in names]
+    if any(m is not None and bool(jnp.any(jnp.asarray(getattr(m, "data", m)) < 0.5)) for m in masks):
+        raise ValueError("this ocean state has land or closed faces: pass wet_masks for every "
+                         "controlled field to build_control_spec")
 
 
 def _subwindow_length(n_steps, n_subwindows) -> int:
@@ -501,8 +505,9 @@ def build_weak_constraint_cost_fn(
         def indexed_step(i, s):
             # Only sub-window starts touch the state, so between them (and with
             # every q_k = 0 at i = 0) the rollout is exactly the strong-constraint one.
-            s = jax.lax.cond((i % sub_len == 0) & (i > 0), _add_increment,
-                             lambda args: args[1], (i, s))
+            if n_subwindows > 1:
+                s = jax.lax.cond((i % sub_len == 0) & (i > 0), _add_increment,
+                                 lambda args: args[1], (i, s))
             return model.step(s, dt)
 
         state_0 = control_to_state(x0, control_spec, template_state)
