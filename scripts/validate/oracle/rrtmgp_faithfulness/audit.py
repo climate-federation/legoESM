@@ -181,7 +181,7 @@ class Reader:
 class OracleOptics:
     """Hands our production solvers the oracle's optics, one g-point at a time."""
 
-    def __init__(self, dtype, lw=None, sw=None, lev=None, sfc=None):
+    def __init__(self, dtype, lw=None, sw=None, lev=None, lay=None, sfc=None):
         pad = lambda a: jnp.asarray(  # noqa: E731  (g, col, lay) -> (g, col, 1, lay+2)
             np.pad(a, ((0, 0), (0, 0), (1, 1)))[:, :, None, :], dtype)
         if lw is not None:
@@ -193,6 +193,7 @@ class OracleOptics:
             top = np.concatenate([lev[:, :, :1], lev[:, :, 1:], np.zeros_like(lev[:, :, :1])], axis=2)
             self.bottom = jnp.asarray(bottom[:, :, None, :], dtype)
             self.top = jnp.asarray(top[:, :, None, :], dtype)
+            self.lay = pad(lay)
             self.sfc = jnp.asarray(sfc[:, :, None], dtype)
         if sw is not None:
             self.sw = {k: pad(v) for k, v in sw.items()}
@@ -207,17 +208,17 @@ class OracleOptics:
     def compute_planck_sources(self, p, T, igpt, vmr=None, sfc_temperature=None,
                                level_temperature=None):
         return {"planck_src_top": self.top[igpt], "planck_src_bottom": self.bottom[igpt],
-                "planck_src_sfc": self.sfc[igpt]}
+                "planck_src": self.lay[igpt], "planck_src_sfc": self.sfc[igpt]}
 
     def compute_sw_optical_properties(self, p, T, mol, igpt, vmr=None, *a, **k):
         return {n: v[igpt] for n, v in self.sw.items()}
 
 
-def solve_with_oracle_optics(tau_lw, ssa_lw, g_lw, lev, sfc, tau_sw, ssa_sw, g_sw, toa, emis, alb_dir,
+def solve_with_oracle_optics(tau_lw, ssa_lw, g_lw, lev, lay, sfc, tau_sw, ssa_sw, g_sw, toa, emis, alb_dir,
                              alb_dif, mu0, dtype):
     """Run production solve_lw/solve_sw. Optics arrays are (g, col, lay)."""
     opt = OracleOptics(dtype, dict(optical_depth=tau_lw, ssa=ssa_lw, asymmetry_factor=g_lw),
-                       dict(optical_depth=tau_sw, ssa=ssa_sw, asymmetry_factor=g_sw), lev, sfc)
+                       dict(optical_depth=tau_sw, ssa=ssa_sw, asymmetry_factor=g_sw), lev, lay, sfc)
     ncol, nz = tau_lw.shape[1], tau_lw.shape[2] + 2
     z = jnp.zeros((ncol, 1, nz), dtype)
     col = lambda a: jnp.asarray(a, dtype).reshape(ncol, 1)  # noqa: E731
@@ -237,7 +238,8 @@ def synthetic(oracle, tag, args, n=4096, nlay=12, seed=0, tau_min=0.0):
 
     Quarters: random legal optics; thin layers (tau 1e-9..1e-3); conservative
     thick cloud over a bright surface (where 1 - R A is smallest); the direct-beam
-    resonance k mu0 = 1.
+    resonance k mu0 = 1.  LW reference: RTE's two-stream solver, whose source has no
+    layer value, so ours gets the mean of the two faces there.
     """
     r = np.random.default_rng(seed)
     q = n // 4
@@ -271,7 +273,7 @@ def synthetic(oracle, tag, args, n=4096, nlay=12, seed=0, tau_min=0.0):
         rd.done()
     e = lambda a: a[None]  # noqa: E731
     for dt, nm in ((jnp.float64, "f64"), (jnp.float32, "f32")):
-        o = solve_with_oracle_optics(e(tau), e(ssa), e(g), e(lev), sfc[None], e(tau), e(ssa), e(g),
+        o = solve_with_oracle_optics(e(tau), e(ssa), e(g), e(lev), e(0.5 * (lev[:, 1:] + lev[:, :-1])), sfc[None], e(tau), e(ssa), e(g),
                                      np.array([100.0]), emis, alb_dir, alb_dif, mu0, dt)
         for key, ours, ref in zip(("lw_up", "lw_dn", "sw_up", "sw_dn"), o, (lu, ld, su, sd)):
             cmp(f"solver/synth/{tag}/{nm}/{key}", ours, ref, 1e-6)
@@ -346,7 +348,7 @@ def audit_case(name, args, p_top, overhead, data):
         lev_shape, lay_shape = (ncol, nlay + 1, ngl), (ncol, nlay, ngl)
         tau, lay, lev, sfc = L.take(*lay_shape), L.take(*lay_shape), L.take(*lev_shape), L.take(ncol, ngl)
         flw = {}
-        for key in ("2str", "noscat1", "noscat3", "2str_own_tlev"):
+        for key in ("2str", "noscat1", "noscat1_our_angle", "noscat3", "2str_own_tlev"):
             flw[key] = (L.take(ncol, nlay + 1), L.take(ncol, nlay + 1))
         tau_own_coldry = L.take(*lay_shape)
         flw["2str_own_coldry"] = (L.take(ncol, nlay + 1), L.take(ncol, nlay + 1))
@@ -387,9 +389,9 @@ def audit_case(name, args, p_top, overhead, data):
     zl = np.zeros_like(tr(tau))
     for dt, nm in ((jnp.float64, "f64"), (jnp.float32, "f32")):
         lu, ld, su, sd = solve_with_oracle_optics(
-            tr(tau), zl, zl, tr(lev), tr(sfc), tr(tau_s), tr(ssa_s), tr(g_s), toa[0], emis, alb, alb, mu0, dt)
-        cmp(f"solver/{name}/{nm}/lw_up", lu, flw["2str"][0], 1e-6)
-        cmp(f"solver/{name}/{nm}/lw_dn", ld, flw["2str"][1], 1e-6)
+            tr(tau), zl, zl, tr(lev), tr(lay), tr(sfc), tr(tau_s), tr(ssa_s), tr(g_s), toa[0], emis, alb, alb, mu0, dt)
+        cmp(f"solver/{name}/{nm}/lw_up", lu, flw["noscat1_our_angle"][0], 1e-6)
+        cmp(f"solver/{name}/{nm}/lw_dn", ld, flw["noscat1_our_angle"][1], 1e-6)
         cmp(f"solver/{name}/{nm}/sw_up", su, fsw["ours_toa"][0], 1e-6)
         cmp(f"solver/{name}/{nm}/sw_dn", sd, fsw["ours_toa"][1], 1e-6)
 
@@ -399,7 +401,9 @@ def audit_case(name, args, p_top, overhead, data):
     hr_ph = plev
     sun = mu0 >= 0.01
     print(f"columns with mu0 >= 0.01: {sun.sum()} of {ncol}")
-    for sky, ref_lw, ref_sw in (("clear", flw["2str"], fsw["ours_toa"]), ("cloud", flw_c, fsw_c)):
+    # Clouds scatter, and RTE scatters longwave only in its two-stream solver, whose source has
+    # no layer value: the all-sky LW rows hold that known difference.
+    for sky, ref_lw, ref_sw in (("clear", flw["noscat1_our_angle"], fsw["ours_toa"]), ("cloud", flw_c, fsw_c)):
         hr_lw, hr_sw = heating(*ref_lw, hr_ph), heating(ref_sw[0], ref_sw[1], hr_ph)
         for nm in ("f64", "f32"):
             o = ours[(sky, nm)]
@@ -423,15 +427,15 @@ def audit_case(name, args, p_top, overhead, data):
             args.fixture, **{k: c[k][pick] for k in ("T", "p_full", "p_half", "tsfc", "q", "o3", "o3_top",
                                                      "mu0", "alb", "emis")},
             s0=s0, ghg=json.dumps(ghg),
-            lw_up=toa_first(flw["2str"][0])[pick], lw_dn=toa_first(flw["2str"][1])[pick],
+            lw_up=toa_first(flw["noscat1_our_angle"][0])[pick], lw_dn=toa_first(flw["noscat1_our_angle"][1])[pick],
             sw_up=toa_first(fsw["ours_toa"][0])[pick], sw_dn=toa_first(fsw["ours_toa"][1])[pick],
             meta=json.dumps(dict(oracle="rte-rrtmgp d4b3c51992a613d0c234026246705fdf68ffd7a3, unpatched kernels, "
-                                        "one g-point per two-stream call", data="rrtmgp-data 8ba21ca, RFMIP expt 0",
+                                        "LW: rte_lw standard solver, lw_Ds = 1.66", data="rrtmgp-data 8ba21ca, RFMIP expt 0",
                                  generator="scripts/validate/oracle/rrtmgp_faithfulness/audit.py --fixture")))
 
     # ---- what our choice of solver and inputs costs, all oracle runs ----
     top = -1
-    for key in ("noscat1", "noscat3", "2str_own_tlev", "2str_own_coldry"):
+    for key in ("noscat1", "noscat1_our_angle", "noscat3", "2str_own_tlev", "2str_own_coldry"):
         cmp(f"oracle_choice/{name}/{key}/olr_vs_2str", flw[key][0][:, top], flw["2str"][0][:, top])
         cmp(f"oracle_choice/{name}/{key}/sfc_dn_vs_2str", flw[key][1][:, 0], flw["2str"][1][:, 0])
         drop = 1 if overhead else 0  # the overhead layer's heating is discarded

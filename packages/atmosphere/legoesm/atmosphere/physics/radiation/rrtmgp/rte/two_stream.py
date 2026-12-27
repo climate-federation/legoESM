@@ -163,6 +163,7 @@ def _compute_local_properties_lw(
       combined_srcs['planck_src_top'],
       lw_optical_props['asymmetry_factor'],
       lw_diffusive_factor=lw_diffusive_factor,
+      layer_src=planck_srcs['planck_src'],
   )
   src_and_properties['sfc_src'] = sfc_src
 
