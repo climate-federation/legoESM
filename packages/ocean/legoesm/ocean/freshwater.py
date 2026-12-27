@@ -23,6 +23,7 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
+from legoesm import constants
 from legoesm.core.smooth import smooth_max
 from legoesm.core.source_rounding import nemo_source_round as _sr
 
@@ -199,6 +200,30 @@ def virtual_salt_flux(
     """
     return virtual_salt_flux_from_net(
         net_freshwater_flux(fw), S_ref, dz_0, rho_0)
+
+
+def surface_water_heat_flux(
+    rain, snow, evap, T_sfc_C, T_air_C, *,
+    c_sw=constants.c_sw, L_f=constants.L_f, c_pi=constants.c_pi,
+    array_namespace=jnp,
+):
+    """Heat that rain, snow and evaporation carry through the surface [W/m2, positive into ocean].
+
+    Relative to liquid water at 0 degC: rain [kg/m2/s] arrives at the air temperature,
+    evaporation (positive up) leaves at the surface temperature, snow arrives at the air
+    temperature (at most 0 degC) and takes its heat of fusion from the ocean.  These are the
+    four water terms of NEMO ``blk_oce_2``.  Both closures dilute temperature as if this water
+    came and went at 0 degC (:func:`virtual_closure_temperature_twin`,
+    :func:`real_freshwater_entry`), so every surface heat flux must contain them.  Water leaving
+    at the surface temperature then changes no temperature, provided ``c_sw`` is the heat
+    capacity the ocean core divides ``q_net`` by (the default).
+    """
+    return (
+        -snow * L_f
+        - evap * c_sw * T_sfc_C
+        + rain * c_sw * T_air_C
+        + snow * c_pi * array_namespace.minimum(T_air_C, 0.0)
+    )
 
 
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):

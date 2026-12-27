@@ -3104,7 +3104,8 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
       3. Build AtmToSurface from the slice + model lat/lon + day.
       4. Call ``ocean_tile_response`` with surface SST and zero ocean
          current (forced runs at 1° treat |u_o| << |u_a|).
-      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up.
+      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up; the
+         heat of rain, snow and evaporation is added after step 6.
       6. Build FreshwaterForcing with E from the latent heat flux.
       7. Step the ocean model with ``freshwater=``, ``surface_forcing=``,
          and (if enabled) ``sponge=``.
@@ -3115,6 +3116,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     flags in ``jra55_state`` gate each piece independently.
     """
     from legoesm.coupler.coupler import ocean_tile_response
+    from legoesm.coupler.ocean_forcing import add_surface_water_heat
     from legoesm.forcing.jra55_do import (
         jra55_to_atm_surface,
         jra55_to_freshwater,
@@ -3193,6 +3195,9 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
         # the sea-ice blend: P - E + R + ice_fw, SSS restoring excluded.
         freshwater=net_freshwater_flux(fw._replace(restoring=None)),
     )
+    sf = add_surface_water_heat(
+        sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+        T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
 
     if jra55_state.get("enable_sponge", False):
         sponge = _build_sponge_forcing(jra55_state)
@@ -3773,7 +3778,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4016,6 +4022,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                 # freshwater=fw only.
                 sf = sf._replace(freshwater=net_freshwater_flux(
                     fw._replace(restoring=None)))
+            sf = add_surface_water_heat(
+                sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
             if zero_fluxes:
                 fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                 sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -4095,7 +4104,8 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4397,6 +4407,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     # (#2234).
                     sf = sf._replace(freshwater=net_freshwater_flux(
                         fw._replace(restoring=None)))
+                sf = add_surface_water_heat(
+                    sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                    T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
                 if zero_fluxes:
                     fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                     sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
