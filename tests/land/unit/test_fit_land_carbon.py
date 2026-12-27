@@ -364,3 +364,21 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
     assert calls == [2001, 2002, 2001, 2001, 2001, 2001] and len(list((tmp_path / 'kept').iterdir())) == 6
     with pytest.raises(ValueError, match='vegetated'):
         ex.forcing(2001, np.array([0, 1]))
+
+
+def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
+    names = ('lmip.yaml', 'driver.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
+    for name in names:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(name)
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(T, 'load_config', lambda path: NS(
+        surfdata=dict(path=tmp_path / 'surface.nc'), forcing=dict(co2_file=tmp_path / 'co2.txt', data_dir=tmp_path / 'weather')))
+    cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), restart_dir=str(tmp_path),
+               first_year=2001, held_out_from=2002)
+    seen = [T.identity(cfg).tobytes()]
+    for name in names:
+        (tmp_path / name).write_text('another content')
+        seen.append(T.identity(cfg).tobytes())
+    assert len(set(seen)) == len(names) + 1
+    assert T.identity(cfg).tobytes() == seen[-1]

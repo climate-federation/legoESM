@@ -16,6 +16,7 @@ Physics and budgets are those of the LMIP driver's land step; nothing is added o
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -36,6 +37,7 @@ from run_lmip_biophys import U_MIN, args_from_config, build_land_model, grid_lat
 from legoesm import constants, thermo
 from legoesm.core import coupling_fields
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.nonlinear import ROOT
 from legoesm.grids import regridding
 from legoesm.land import observation_operators as observations
 from legoesm.land.observation_operators import DRIVER_PLANT_COVER, SECONDS_PER_DAY
@@ -129,6 +131,10 @@ def spread(values, is_first, series):
 
 # --- one year of the land model --------------------------------------------------------------
 
+# The way back runs every hour again from stored states, with the canopy solution of the way there.
+replay = functools.partial(jax.checkpoint, policy=jax.checkpoint_policies.save_only_these_names(ROOT))
+
+
 class Batch(NamedTuple):
     """Everything a year needs besides parameters and start; place-years are the columns."""
     forcing: Any                         # AtmToSurface, (hours, place-years)
@@ -161,7 +167,7 @@ def forward_year(values, batch, start):
     carbon = carbon._replace(**{n: getattr(carbon, n) * jnp.exp(v) for n, v in values['initial'].items()})
     n = len(batch.lat)
 
-    @jax.checkpoint
+    @replay
     def step(carry, xs):
         state, carbon, monthly, hours = carry
         forcing, k, month = xs
@@ -180,7 +186,7 @@ def forward_year(values, batch, start):
         hours = {name: hours[name] + v for name, v in dict(failed=failed, unsolved=unsolved, undone=undone).items()}
         return (new, carbon_new, monthly, hours), None
 
-    @jax.checkpoint
+    @replay
     def block(carry, xs):
         return jax.lax.scan(step, carry, xs)
 
@@ -322,7 +328,7 @@ def identity(cfg):
     """Hash of configuration, code and inputs: contents, but size and time stamp for the forcing files."""
     lmip = load_config(cfg['lmip_config'])
     files = [cfg['lmip_config'], cfg['driver_file'], lmip.surfdata['path'], lmip.forcing['co2_file'], __file__,
-             *(Path(__file__).with_name(n) for n in ('run_lmip_biophys.py', 'pretrain_sif.py')),
+             build_land_model.__code__.co_filename,
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
     total = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode())
