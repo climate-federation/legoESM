@@ -46,6 +46,7 @@ mpas_land_params_refresh: false
 land_calibrated_physics: false
 land_soil_freeze_thaw: false
 land_soil_organic_heat: false
+land_snow_scheme: bulk
 land_surface_scheme: simple_seb
 land_canopy_rh_cap_smoothing_width: null
 land_canopy_zeta_cap_smoothing_width: null

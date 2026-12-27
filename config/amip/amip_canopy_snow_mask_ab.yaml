@@ -6,7 +6,9 @@
 # CLM5 for evergreen forest (~0.14 vs CLM5 0.16-0.30, probe 2026-11-22).
 # Resolved-config diff vs config/amip/amip_production.yaml: these two switches
 # plus the three canopy-snow widths named below (equal to the code defaults,
-# recorded, inert without the switch).  Control = amip_production.yaml itself, same SHA, --days, machine.
+# recorded, inert without the switch) plus the bulk snow, the only snow the masking
+# supports.  Control = amip_production.yaml with --land-snow-scheme bulk (production
+# itself runs layered snow since 2026-12-27), same SHA, --days, machine.
 #
 # Pre-registered (1979-01-01 cold start, 151 days, score MAM vs ERA5 /
 # CERES-EBAF, land 45-70N, area-weighted):
@@ -16,6 +18,7 @@
 # fcansno ramp 1e-3; 0 = CLM5's hard switches), named here so the run records them.
 include: amip_production.yaml
 land_canopy_snow_masking: true
+land_snow_scheme: bulk
 land_canopy_snow: true
 land_canopy_snow_temperature_width_K: 0.5
 land_canopy_snow_relative_width: 0.05

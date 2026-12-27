@@ -6066,8 +6066,7 @@ def test_import_hook_hands_the_federation_decision_to_early_init(monkeypatch):
 
 def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
     """--land-snow-scheme / --land-snow-emissivity reach ExperimentConfig, and each
-    deck states its snowpack explicitly: both bulk (moving production to the
-    layered pack is an open user decision)."""
+    deck states its snowpack explicitly: production layered (user 2026-12-27)."""
     from legoesm.driver.run_config_yaml import load_yaml_config
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land"]
@@ -6078,7 +6077,8 @@ def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
         parser))
     assert cfg1.land_snow_scheme == "layered"
     assert cfg1.land_snow_emissivity == 0.975
-    for deck, want in (("amip_production.yaml", "bulk"),
+    for deck, want in (("amip_production.yaml", "layered"),
+                       ("amip_canopy_snow_mask_ab.yaml", "bulk"),
                        ("amip_sundqvist_l36.yaml", "bulk")):
         p = build_arg_parser()
         rows = load_yaml_config(str(_repo_root() / "config" / "amip" / deck), p)
@@ -6269,7 +6269,7 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
     cfg1 = build_config_from_args(_postprocess_args(parser.parse_args(
         base + ["--land-canopy-snow-masking"]), parser))
     assert cfg1.land_canopy_snow_masking is True
-    # the production deck does not set it, and with the switch on it validates
+    # the production deck does not set it; with the switch on it needs the bulk snow
     p = build_arg_parser()
     rows = load_yaml_config(
         str(_repo_root() / "config" / "amip" / "amip_production.yaml"), p)
@@ -6278,7 +6278,9 @@ def test_land_canopy_snow_masking_round_trip_and_refusal():
     prod_on = build_config_from_args(_postprocess_args(
         p.parse_args(_AMIP_DUMMY_PATHS + ["--land-canopy-snow-masking"]), p))
     assert prod_on.land_canopy_snow_masking is True
-    prod_on.validate_strict()
+    with pytest.raises(ValueError, match="not supported with land_snow_scheme='layered'"):
+        prod_on.validate_strict()
+    prod_on._replace(land_snow_scheme="bulk").validate_strict()
     bad = build_config_from_args(_postprocess_args(parser.parse_args(
         ["--dataset", "analytical", "--land-canopy-snow-masking"]), parser))
     with pytest.raises(ValueError, match="land_canopy_snow_masking"):
@@ -6312,7 +6314,7 @@ def test_land_canopy_snow_round_trip_widths_and_refusal():
 
     def prod(*flags):
         return build_config_from_args(_postprocess_args(
-            p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+            p.parse_args(_AMIP_DUMMY_PATHS + ["--land-snow-scheme", "bulk", *flags]), p))
 
     prod("--land-canopy-snow-masking", "--land-canopy-snow").validate_strict()
     with pytest.raises(ValueError, match="land_canopy_snow requires"):
