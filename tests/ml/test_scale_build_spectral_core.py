@@ -263,6 +263,7 @@ def test_spectral_core_raw_runs_finite_and_differentiable(mode):
     forcing = {
         "T_sfc": jnp.full((ncol,), 300.0),
         "sic": jnp.zeros((ncol,)),
+        "land_frac": jnp.zeros((int(grid.n_lat), int(grid.n_lon))),
         "day_of_year": jnp.asarray(80.0),
         "seconds_of_day": jnp.asarray(0.0),
     }
@@ -699,7 +700,7 @@ def test_segment_remat_keeps_forecast_and_gradient(mode):
             o = mk(eqx.combine(a, static)).raw_multi(ic, 1, 2, f)
             return sum(jnp.sum(c.T ** 2) for c in o)
 
-        val, g = jax.value_and_grad(loss)(arr)
+        val, g = jax.jit(jax.value_and_grad(loss))(arr)
         outs[remat] = (float(val), jax.tree.leaves(g))
     assert outs[True][0] == pytest.approx(outs[False][0], rel=1e-12)
     for a, b in zip(outs[True][1], outs[False][1]):
