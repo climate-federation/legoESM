@@ -28,10 +28,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.smooth import smoothstep_cubic
-from legoesm.ice.prescribed_cover import (
-    prescribed_ice_albedo,
-    prescribed_ice_albedo_by_band,
-)
+from legoesm.ice.prescribed_cover import prescribed_ice_albedo
 
 # AD-safety floor for the thickness inside the sqrt thickness-ramps.  sqrt'(0) is
 # infinite, so differentiating sqrt(h_ice) at the open-water limit h_ice == 0
@@ -195,7 +192,6 @@ def sea_ice_albedo(
     melt_width_K: float = _T_MELT_WIDTH_K,
     snow=None,
     pond=None,
-    by_band: bool = False,
 ):
     """Sea-ice albedo a lane's radiation sees, by resolved scheme.
 
@@ -204,12 +200,7 @@ def sea_ice_albedo(
     ``albedo_ice`` as the cold end; ``"snow_ponds"`` ->
     :func:`legoesm.ice.prescribed_cover.prescribed_ice_albedo` of the
     prescribed ice's skin, snow and pond water.  Unknown schemes raise.
-    ``by_band``: the mean of the visible and the near-infrared albedo
-    (:func:`legoesm.ice.prescribed_cover.prescribed_ice_albedo_by_band`).
     """
-    if by_band and scheme != "snow_ponds":
-        raise ValueError(
-            f"sea_ice_albedo by band needs scheme 'snow_ponds', got {scheme!r}.")
     if scheme == "constant":
         return albedo_ice
     if scheme == "maykut_untersteiner":
@@ -224,8 +215,6 @@ def sea_ice_albedo(
             raise ValueError(
                 "sea_ice_albedo('snow_ponds') needs the ice's skin "
                 "temperature, thickness, snow and pond water.")
-        if by_band:
-            return prescribed_ice_albedo_by_band(T_skin, snow, pond, h_ice_m)[0]
         return prescribed_ice_albedo(T_skin, snow, pond, h_ice_m)
     raise ValueError(
         f"sea_ice_albedo scheme={scheme!r} unknown; choose 'constant', "

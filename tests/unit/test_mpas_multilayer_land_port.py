@@ -655,16 +655,14 @@ def test_land_window_payload_roundtrip():
     import io
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.driver.model_driver import (
-        land_window_checkpoint_payload, land_window_from_checkpoint,
+        _LAND_HELD_NAMES, land_window_checkpoint_payload, land_window_from_checkpoint,
     )
     n_cells = 5
     rng = np.random.default_rng(3)
     a2s = AtmToSurface(*[jnp.asarray(rng.normal(size=n_cells))
                          for _ in AtmToSurface._fields])
-    # all eleven held outputs (T_skin, albedo, qsfc_last, qsfc, shflx, lhflx,
-    # evap, beta, T_rad, emis, albedo_split): a shorter tuple would zip-truncate
-    # the tail
-    held = tuple(jnp.asarray(rng.normal(size=n_cells)) for _ in range(11))
+    # all held outputs: a shorter tuple would zip-truncate the tail
+    held = tuple(jnp.asarray(rng.normal(size=n_cells)) for _ in _LAND_HELD_NAMES)
     cz, w = jnp.asarray(rng.normal(size=n_cells)), jnp.ones(n_cells)
     pay = land_window_checkpoint_payload(a2s, 2, cz, w, held)
     buf = io.BytesIO()
@@ -672,7 +670,7 @@ def test_land_window_payload_roundtrip():
     buf.seek(0)
     with np.load(buf) as z:
         back = {k: z[k] for k in z.files}
-    assert "land_held_beta" in back and "land_held_albedo_split" in back
+    assert "land_held_beta" in back and "land_held_albedo_nir_dif" in back
     a2s_b, n_b, cz_b, w_b, held_b = land_window_from_checkpoint(back, 3, n_cells)
     assert n_b == 2 and len(held_b) == len(held)
     for x, y in zip(a2s, a2s_b):
@@ -699,7 +697,8 @@ def test_land_window_payload_roundtrip():
     empty = {k: v for k, v in back.items() if not k.startswith("land_win_")}
     empty["land_win_n"] = np.asarray(0, dtype=np.int64)
     land_window_from_checkpoint(empty, 3, n_cells)
-    for drop in ("land_held_evap", "land_held_T_skin", "land_held_emis"):
+    for drop in ("land_held_evap", "land_held_T_skin", "land_held_emis",
+                 "land_held_albedo_vis_dif"):
         bad = {k: v for k, v in empty.items() if k != drop}
         with pytest.raises(ValueError, match="partial held land-output set"):
             land_window_from_checkpoint(bad, 3, n_cells)

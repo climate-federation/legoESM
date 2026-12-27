@@ -270,10 +270,11 @@ sea_ice_tile_law: cice
 sea_ice_albedo_scheme: snow_ponds
 sea_ice_snow_init_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_icesnow_mpas6.npz
 emissivity_ice: 0.95                   # ice_constants.F90:44 (default 0.97)
-# The radiation gets the visible and the near-infrared brightness of land and sea ice
-# apart, as CAM6's does (leaves 4 % and 25 %, snow on ice sheets 97 % and 67 %).  With
-# one value for all wavelengths, clear-sky sunlight reflected to space is 3 to 4 W/m2
-# too much over rain forest and 2 to 4 too little over deserts and ice sheets.
+# The radiation gets the brightness of land and sea ice for visible and near-infrared,
+# beam and diffuse light apart, as CAM6's does (leaves 4, 5, 23 and 28 %; snow on ice
+# sheets 97, 97, 63 and 71 %).  With one value for all light, clear-sky sunlight
+# reflected to space is 3 to 4 W/m2 too much over rain forest and 2 to 4 too little
+# over deserts and ice sheets (daytime means).
 surface_albedo_by_band: true
 # ---- ice sheets (CLM5) --------------------------------------------------------
 # CLM5 has a snow and firn pack there.  Without this line the ice sheets take up

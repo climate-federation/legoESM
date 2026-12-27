@@ -295,11 +295,10 @@ class MultiLayerLandConfig(NamedTuple):
     large_yeager_cd_cutoff_width: float = NCAR_CD_CUTOFF_WIDTH
     # MOST smooth cap on |zeta| (RULE 5; 0 = hard clip at +-10); bulk_flux constant.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH
-    # With canopy_two_stream_albedo: export the visible and the near-infrared albedo
-    # (``TileResponse.albedo`` their mean, ``albedo_split`` half their difference),
-    # for a radiation that takes both; the ultraviolet counts as visible (as in
-    # CLM5), and ice sheets take ``surface_albedo.ice_sheet_band_albedo``.  Off =
-    # one albedo, 0.02 of it a fixed ultraviolet reflectance.  Appended.
+    # With canopy_two_stream_albedo: export the albedo for visible and near-infrared,
+    # beam and diffuse light too (``TileResponse.albedo_bands``), for a radiation
+    # that takes the four, and give ice sheets the snow albedo of CESM 2.1's
+    # (``surface_albedo.ice_sheet_band_albedo``).  Off = one albedo.  Appended.
     albedo_by_band: bool = False
 
 

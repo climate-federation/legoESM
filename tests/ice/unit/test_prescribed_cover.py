@@ -137,23 +137,18 @@ def test_brightness():
 
 
 def test_brightness_by_band():
-    """Light with the fit's visible share meets the broadband brightness; the split
-    is that of the surface showing; both bands stay between 0 and 1."""
-    T, s, p, h = (jnp.asarray(v) for v in np.meshgrid(
-        [230.0, 272.5, TF], [0.0, 3.0, 60.0, 0.5 * constants.rho_snow], [0.0, 30.0, 900.0], [0.2, 1.0, 2.0]))
-    mean, split = C.prescribed_ice_albedo_by_band(T, s, p, h)
-    v = CFG.visible_share
-    np.testing.assert_allclose(v * (mean + split) + (1.0 - v) * (mean - split),
-                               C.prescribed_ice_albedo(T, s, p, h), rtol=1e-12)
-    assert bool((mean + split < 1.0).all() and (mean - split > 0.0).all() and (split > 0.0).all())
-    d = lambda T, s, p: float(C.prescribed_ice_albedo_by_band(*(jnp.asarray(v) for v in (T, s, p)), 2.0)[1])  # noqa: E731
-    slab = 1.0 - np.exp(-2.0 / CFG.bare_ice_depth_m)
-    assert d(250.0, 0.5 * constants.rho_snow, 0.0) == pytest.approx(CFG.split_snow_cold, abs=0.003)
-    assert d(TF, 0.0, 0.0) == pytest.approx(slab * CFG.split_bare)
-    assert d(TF, 0.0, 1.0e9) == pytest.approx(slab * CFG.split_pond, rel=1e-3)
-    np.testing.assert_array_equal(sea_ice_albedo("snow_ponds", 0.8, T_skin=T, h_ice_m=h, snow=s, pond=p, by_band=True), mean)
-    with pytest.raises(ValueError, match="by band"):
-        sea_ice_albedo("constant", 0.8, by_band=True)
+    """In the original's light over ice (visible beam and diffuse, near-infrared beam
+    and diffuse) the four values are the broadband brightness within the fits' error;
+    visible brighter than near infrared; all between 0 and 1."""
+    T, s, p = (jnp.asarray(v) for v in np.meshgrid(
+        [230.0, 272.5, TF], [0.0, 3.0, 60.0, 0.5 * constants.rho_snow], [0.0, 30.0, 900.0]))
+    a = C.prescribed_ice_albedo_by_band(T, s, p, 2.0)
+    assert a.shape == T.shape + (4,) and bool(((a > 0.0) & (a < 1.0)).all())
+    assert bool((a[..., :2] > a[..., 2:] + 0.2).all())
+    light = a @ jnp.asarray([0.133, 0.416, 0.192, 0.258])
+    assert float(jnp.abs(light - C.prescribed_ice_albedo(T, s, p, 2.0)).max()) < 0.06
+    one = C.prescribed_ice_albedo_by_band(jnp.asarray(250.0), jnp.asarray(1.0e4), jnp.asarray(0.0), 2.0)
+    np.testing.assert_allclose(one, [row[0] for row in C._BY_BAND], atol=2e-3)
 
 
 def test_dispatch():

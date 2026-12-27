@@ -49,7 +49,7 @@ class AtmosphericState:
   # set, the two-stream solver reflects the direct beam at this value and the
   # diffuse field at sfc_alb (SAM Briegleb-direct vs 0.07-diffuse split).
   sfc_alb_dir: float | jax.Array | None = None
-  # Half the visible minus near-infrared surface albedo, per-column (ncol, 1).
-  # None: one albedo in all bands.  Else both albedos above are the mean of the
-  # two and each band adds ``visible_sign * sfc_alb_split`` to them.
-  sfc_alb_split: jax.Array | None = None
+  # Surface albedo for (visible beam, visible diffuse, near-infrared beam,
+  # near-infrared diffuse) light, (ncol, 1, 4).  When set it replaces the two
+  # albedos above.
+  sfc_alb_bands: jax.Array | None = None

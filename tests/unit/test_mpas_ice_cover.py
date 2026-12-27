@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
+from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS, SW_DOWN_SFC_BANDS
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
 from legoesm.driver.model_driver import _ICE_CKPT_KEYS as ICE_KEYS
 from legoesm.driver.model_driver import (
@@ -223,11 +223,12 @@ def test_the_brightness_reaches_the_radiation(monkeypatch, tmp_path):
 def test_the_tiles_absorb_the_solves_sunlight_band_by_band(monkeypatch, tmp_path):
     """``surface_albedo_by_band`` through the loop, half land and ice of cover 0.8:
     what land, ice and water take of each radiation solve adds up to the solver's
-    net, with the visible and near-infrared albedo that solve was given.  Radiation
-    runs every second step, so the land's own albedo has moved on in between."""
+    net, with the four albedo values that solve was given.  Radiation runs every
+    second step, so the land's own albedo has moved on in between."""
     import jax
 
     import legoesm.driver.model_driver as md
+    import legoesm.forcing.analytical as an
     import legoesm.land.multilayer_land as mll
     from tests._land_surfdata import require_surfdata
     _patch(monkeypatch)
@@ -238,12 +239,12 @@ def test_the_tiles_absorb_the_solves_sunlight_band_by_band(monkeypatch, tmp_path
 
     def ice_rad(*a, _real=md.ice_tile_net_radiation):
         out = _real(*a)
-        jax.debug.callback(keep(ice_got), a[0], out[0], a[5], a[6], ordered=True)
+        jax.debug.callback(keep(ice_got), a[0], out[0], a[2], ordered=True)
         return out
 
     def land(state, forcing, *a, _real=mll.step_multilayer_land_with_diagnostics, **k):
         out = _real(state, forcing, *a, **k)
-        jax.debug.callback(keep(land_got), forcing.sw_net, out[3].sw_net, out[1].albedo_split, ordered=True)
+        jax.debug.callback(keep(land_got), forcing.sw_net, out[3].sw_net, out[1].albedo_bands, ordered=True)
         return out
 
     monkeypatch.setattr(md, "ice_tile_net_radiation", ice_rad)
@@ -258,15 +259,17 @@ def test_the_tiles_absorb_the_solves_sunlight_band_by_band(monkeypatch, tmp_path
     assert d.run() == "COMPLETED"
     flux = dict(zip(MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS,
                     (None if v is None else np.asarray(v.data).reshape(-1) for v in d.model._sfc_diag)))
-    polar = np.abs(np.asarray(d.grid.latCell)) >= np.radians(60.0)
-    sic, f = 0.8 * polar, np.asarray(d._f_land).reshape(-1)
+    sic = np.asarray(an.analytical_sst_sic(np.degrees(np.asarray(d.grid.latCell)), 172.9)[1])
+    f = np.asarray(d._f_land).reshape(-1)
     np.testing.assert_allclose(f, 0.5)
-    (down, ice, d_ice, x), (_, absorbed, d_land) = ice_got[-1], land_got[-1]
-    np.testing.assert_array_equal(down, flux["sw_down_sfc"])
-    np.testing.assert_array_equal(x, flux["sw_down_sfc_split"])
-    lit = down > 1.0
-    assert (lit & polar).any() and (np.abs(d_land * x)[lit].max() > 1.0) and (d_ice * x)[lit & polar].max() > 1.0
+    (parts, ice, a_ice), (given, absorbed, a_land) = ice_got[-1], land_got[-1]
+    np.testing.assert_array_equal(parts, np.stack([flux[k] for k in SW_DOWN_SFC_BANDS], axis=-1))
+    down = flux["sw_down_sfc"]
+    np.testing.assert_allclose(parts.sum(1), down, rtol=1e-6)
+    lit = (down > 1.0) & (sic > 0.5)
+    for a in (a_ice, a_land):                        # else one albedo would do
+        assert np.ptp(a, axis=1)[lit].min() > 0.02
     water = (1.0 - cfg.albedo_ocean) * down
     np.testing.assert_allclose(f * absorbed + (1.0 - f) * (sic * ice + (1.0 - sic) * water),
                                flux["sw_net_sfc"], rtol=2e-6, atol=1e-6)
-    np.testing.assert_allclose(land_got[-1][0], absorbed, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(given, absorbed, rtol=1e-9, atol=1e-9)

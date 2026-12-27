@@ -1647,9 +1647,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         dest="surface_albedo_by_band",
                         action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.surface_albedo_by_band,
-                        help="The radiation sees the visible and near-infrared "
-                             "albedo of land and sea ice apart. Default off = one "
-                             "albedo. Requires --radiation rrtmg, "
+                        help="The radiation gets the albedo of land and sea ice "
+                             "for visible and near-infrared, beam and diffuse light "
+                             "apart. Default off = one albedo. Requires --radiation "
+                             "rrtmg, "
                              "--land-canopy-two-stream-albedo and "
                              "--sea-ice-albedo-scheme snow_ponds.")
     parser.add_argument("--land-canopy-snow",

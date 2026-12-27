@@ -292,7 +292,7 @@ def _step(masking, sw=SW, two_stream=False, by_band=False, forcing=None, **param
         state, _forcing(sw) if forcing is None else forcing, cfg, 1.0, 600.0,
         lat=jnp.full(NCOL, 1.1), land_params=lp)
     _step.n_held, _step.new = int(np.asarray(sfc.n_held).sum()), new
-    _step.split = None if resp.albedo_split is None else np.asarray(resp.albedo_split)
+    _step.bands = None if resp.albedo_bands is None else np.asarray(resp.albedo_bands)
     return np.asarray(resp.albedo), np.asarray(sfc.sw_net)
 
 
@@ -348,49 +348,51 @@ def test_land_step_counts_every_plant_type():
 
 
 def test_land_step_exports_the_bands_apart():
-    """``albedo_by_band``: mean + split and mean - split are the visible and the
-    near-infrared two-stream albedo; an ice sheet takes its own snow's, at the soil
-    temperature 0.25 m down; a held column keeps both of the state it goes back to;
-    what the land absorbs of a given sunlight does not change."""
+    """``albedo_by_band``: the four are the two-stream albedo for visible and
+    near-infrared, beam and diffuse light; an ice sheet takes its own snow's, at the
+    soil temperature 0.25 m down; a held column keeps those of the state it goes back
+    to; the broadband albedo of the others and what the land absorbs of a given
+    sunlight do not change."""
     from legoesm.surface_albedo import ice_sheet_band_albedo
     ice = jnp.asarray([0.0, 0.0, 1.0, 0.0])
     kw = dict(two_stream=True, plant_types=_plant_mix(), ice_sheet=ice)
     got = _forcing()._replace(sw_net=jnp.full(NCOL, 0.7 * SW))
-    _, sw_off = _step(True, forcing=got, **kw)
-    assert _step.split is None
+    a_off, sw_off = _step(True, forcing=got, **kw)
+    assert _step.bands is None
     a, sw_on = _step(True, forcing=got, by_band=True, **kw)
+    np.testing.assert_allclose(a[[0, 1, 3]], a_off[[0, 1, 3]], rtol=1e-12)
     np.testing.assert_allclose(sw_on, sw_off, rtol=1e-12)
     np.testing.assert_allclose(sw_on, 0.7 * SW, rtol=1e-9)
-    pd, pf, nd, nf, _ = (float(x[0]) for x in rt.split_sw_components(jnp.full(1, SW), jnp.full(1, 0.5)))
     want = [sum(v[0] * (g if v[1] + v[2] == 0 else _two_stream(p, v[1], v[2], g, b, 0.5, f))
                 for p, v in MIX.items())
-            for b, g, f in ((0, 0.06, pf / (pd + pf)), (1, 0.12, nf / (nd + nf)))]
-    np.testing.assert_allclose([a[0] + _step.split[0], a[0] - _step.split[0]], want, rtol=1e-12)
+            for b, g in ((0, 0.06), (1, 0.12)) for f in (0.0, 1.0)]
+    np.testing.assert_allclose(_step.bands[0], want, rtol=1e-12)
     from legoesm.land.soil_grid import make_soil_grid
     z = np.asarray(make_soil_grid(MultiLayerLandConfig().soil_grid).z_interface)
     k = int(np.searchsorted(z, 0.25)) - 1
     assert z[k] < 0.25 < z[k + 1]
-    np.testing.assert_allclose(
-        [a[2] + _step.split[2], a[2] - _step.split[2]],
-        [float(ice_sheet_band_albedo(b, 0.5, _step.new.T_soil[2, k])) for b in (0, 1)], rtol=1e-6)
-    bad = got._replace(T_lowest=got.T_lowest.at[0].set(jnp.nan))
-    a, _ = _step(True, forcing=bad, by_band=True, **kw)
+    np.testing.assert_allclose(_step.bands[2], [
+        float(ice_sheet_band_albedo(b, 0.5, _step.new.T_soil[2, k], f))
+        for b in (0, 1) for f in (0.0, 1.0)], rtol=1e-6)
+    _step(True, forcing=got._replace(T_lowest=got.T_lowest.at[0].set(jnp.nan)), by_band=True, **kw)
     assert _step.n_held == 1
-    np.testing.assert_allclose([a[0] + _step.split[0], a[0] - _step.split[0]], want, rtol=1e-12)
+    np.testing.assert_allclose(_step.bands[0], want, rtol=1e-12)
     with pytest.raises(ValueError, match="albedo_by_band"):
         _step(True, by_band=True)
 
 
 def test_ice_sheet_brightness_is_the_originals():
-    """Antarctic means of CESM 2.1's 1979 land output by ground temperature [C] and
-    cosine of the sun's height: (visible, near infrared)."""
+    """Antarctic means of CESM 2.1's 1979 land output (beam and diffuse light together,
+    0.44 and 0.21 of it diffuse) by ground temperature [C] and cosine of the sun's
+    height: (visible, near infrared)."""
     from legoesm import constants
     from legoesm.surface_albedo import ice_sheet_band_albedo
     for T, mu, want in ((-45.0, 0.25, (0.981, 0.722)), (-26.0, 0.45, (0.977, 0.682)),
                         (-12.5, 0.45, (0.971, 0.653))):
         for band in (0, 1):
-            assert abs(float(ice_sheet_band_albedo(band, mu, constants.T_freeze + T)) - want[band]) < 0.01
-    g = jax.grad(lambda T: ice_sheet_band_albedo(1, 0.4, T))(260.0)
+            got = ice_sheet_band_albedo(band, mu, constants.T_freeze + T, (0.44, 0.21)[band])
+            assert abs(float(got) - want[band]) < 0.012
+    g = jax.grad(lambda T: ice_sheet_band_albedo(1, 0.4, T, 0.2))(260.0)
     assert -0.02 < float(g) < 0.0
 
 

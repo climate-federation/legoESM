@@ -16,8 +16,8 @@ the fit (May, August to November 1979, January 1980) and 5 too low in June; the
 0.80 -> 0.50 melt ramp of ``maykut_untersteiner`` is 26 too low in June and 25
 too high in January.  Run through May to September in one go, June is 9 too low.
 
-Known differences from CICE: one brightness for direct and diffuse light, and for
-all wavelengths unless the run asks for bands
+Known differences from CICE: one brightness for all wavelengths and for direct
+and diffuse light unless the run asks for them apart
 (:func:`prescribed_ice_albedo_by_band`); the inside of the ice has no temperature (sunlight absorbed
 there is a named loss); rain on the ice is not counted; pond water is a memory
 of the melt that only the brightness reads.
@@ -76,11 +76,6 @@ __param_spec__ = {
             "pond_share_onset": "numerics: finite slope at the first melt water",
             "pond_decay_days": "fitted to CESM 2.1's prescribed ice: refit, do not tune",
             "melt_point_width_K": "smoothing width of a fitted ramp",
-            "split_snow_cold": "fitted to CESM 2.1's prescribed ice: refit, do not tune",
-            "split_snow_melting": "fitted to CESM 2.1's prescribed ice: refit, do not tune",
-            "split_bare": "fitted to CESM 2.1's prescribed ice: refit, do not tune",
-            "split_pond": "fitted to CESM 2.1's prescribed ice: refit, do not tune",
-            "visible_share": "measured in CESM 2.1: refit, do not tune",
             "limit_sharpness": "numerics: sharpness of the smooth minimum",
             "flooding_width_kg_m2": "smoothing width",
         },
@@ -117,14 +112,6 @@ class PrescribedCoverConfig(NamedTuple):
     # --- smooth limits (RULE 5)
     limit_sharpness: float = 8.0          # p-norm minimum: no more snow lost than there is; inf = hard
     flooding_width_kg_m2: float = 1.0     # 0 = hard
-    # --- by band: half the visible minus near-infrared albedo, fitted to 41,000
-    #     points of CESM 2.1 (rms 0.022; one value 0.033), and the visible share of
-    #     the light over that ice, under which the broadband albedo above was fitted
-    split_snow_cold: float = 0.147
-    split_snow_melting: float = 0.208
-    split_bare: float = 0.157
-    split_pond: float = 0.226
-    visible_share: float = 0.55
 
 
 # CICE's prescribed slab (ice_prescribed_mod.F90:445-449) [m]
@@ -181,6 +168,17 @@ def pond_share(pond, cfg: PrescribedCoverConfig = PrescribedCoverConfig()):
     return x / jnp.sqrt(x + cfg.pond_share_onset) * (1.0 + x * x) ** -0.25
 
 
+# --- Albedo by band and beam (41,000 points of CESM 2.1's ice restarts, 1979) ---
+# Rows: visible beam, visible diffuse, near-infrared beam, near-infrared diffuse
+# light; columns: cold snow, melting snow, bare ice, ponds.  For all light together
+# 3.5 points rms, mean error 0.2 (the broadband albedo: 4.1, -0.3); a term in the
+# sun's height for the beam would make it 3.1.
+_BY_BAND = ((0.9881, 0.9054, 0.8494, 0.5634),
+            (0.9834, 0.8980, 0.8043, 0.5483),
+            (0.7134, 0.4949, 0.5420, 0.1294),
+            (0.6683, 0.4758, 0.4824, 0.0783))
+
+
 def _over_ice(T_skin, snow, pond, h_ice_m, cfg, bare, ponded, snow_cold, snow_melting):
     """Area mean of a property of bare ice, ponds, cold and melting snow."""
     below = T_skin - constants.T_freeze                       # [K], <= 0
@@ -205,13 +203,11 @@ def prescribed_ice_albedo(T_skin, snow, pond, h_ice_m,
 
 def prescribed_ice_albedo_by_band(T_skin, snow, pond, h_ice_m,
                                   cfg: PrescribedCoverConfig = PrescribedCoverConfig()):
-    """``(mean, split)`` of the ice's visible and near-infrared albedo: visible =
-    mean + split, near infrared = mean - split.  Light with the visible share
-    ``cfg.visible_share`` meets :func:`prescribed_ice_albedo`."""
-    split = _over_ice(T_skin, snow, pond, h_ice_m, cfg, cfg.split_bare, cfg.split_pond,
-                      cfg.split_snow_cold, cfg.split_snow_melting)
-    broadband = prescribed_ice_albedo(T_skin, snow, pond, h_ice_m, cfg)
-    return broadband - (2.0 * cfg.visible_share - 1.0) * split, split
+    """Albedo (..., 4) of the ice for visible beam, visible diffuse, near-infrared
+    beam and near-infrared diffuse light."""
+    return jnp.stack([
+        _over_ice(T_skin, snow, pond, h_ice_m, cfg, bare, ponded, cold, melting)
+        for cold, melting, bare, ponded in _BY_BAND], axis=-1)
 
 
 def advance_ice_cover(cover: IceCover, sw_net, lw_net, shflx, lhflx, snowfall, sic, *,
