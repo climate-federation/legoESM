@@ -12,7 +12,8 @@ import pytest
 import yaml
 
 #: no setting of the repository decides which tests count
-_ALL_TESTS = ["-o", "addopts=", "-o", "python_functions=test", "-o", "python_classes=Test"]
+_ALL_TESTS = ["-o", "addopts=", "-o", "python_functions=test", "-o", "python_classes=Test",
+              "-o", "empty_parameter_set_mark=fail_at_collect", "-o", "junit_logging=no"]
 
 
 def _jobs():
@@ -204,7 +205,7 @@ def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted)
     files = part["files"].split() or [n for n in here if n not in part["ignore"].split()]
     assert [a for a in ran if "tests/" in a] == [f"tests/dycore_gate/{f}" for f in files]
     # no selection, neither here nor from the repository's options
-    assert ran[:8] == ["-m", "pytest", *_ALL_TESTS]
+    assert ran[:12] == ["-m", "pytest", *_ALL_TESTS]
     assert not [a for a in ran[1:] if a.startswith(("-k", "-m", "--deselect"))]
 
 
@@ -217,6 +218,16 @@ def test_the_option_really_drops_the_repositorys_selection(tmp_path):
         out = subprocess.run([sys.executable, "-m", "pytest", *options, str(tmp_path)],
                              cwd=tmp_path, capture_output=True, text=True, timeout=60).stdout
         assert f"{passed} passed" in out, out
+
+
+def test_the_option_refuses_an_empty_list_of_cases(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\nempty_parameter_set_mark = xfail\n")
+    (tmp_path / "test_planted.py").write_text(
+        "import pytest\ndef test_other(): pass\n"
+        "@pytest.mark.parametrize('name', [])\ndef test_probe(name): pass\n")
+    for options, status in (([], 0), (_ALL_TESTS, 2)):
+        assert subprocess.run([sys.executable, "-m", "pytest", *options, str(tmp_path)],
+                              cwd=tmp_path, capture_output=True, timeout=60).returncode == status
 
 
 def test_the_last_line_counts_what_a_hook_left_out(tmp_path):
@@ -257,7 +268,7 @@ def test_two_device_workflow_rejects_incomplete_runs(tmp_path, outcome, accepted
         "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu",
         "XLA_FLAGS": "--xla_force_host_platform_device_count=2", "PYTEST_ADDOPTS": "",
     }
-    assert invocation["args"][:8] == ["-m", "pytest", *_ALL_TESTS]
+    assert invocation["args"][:12] == ["-m", "pytest", *_ALL_TESTS]
     assert {a for a in invocation["args"] if a.endswith(".py")} == {
         "tests/parallel/test_latlon_spmd_moisture.py",
         "tests/parallel/test_latlon_dry_default_digests.py",

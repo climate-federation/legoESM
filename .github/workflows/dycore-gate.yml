@@ -104,9 +104,11 @@ jobs:
           fi
           # addopts: the repository's default leaves tests marked slow out;
           # python_*: nor may a repository setting narrow what counts as a test
+          # nor turn an empty list of cases into an expected failure, or add to the report
           mkdir -p results/dycore_gate; set -o pipefail
           PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
-            -o python_functions=test -o python_classes=Test "${paths[@]}" --timeout=1800 --tb=short -q \
+            -o python_functions=test -o python_classes=Test \
+            -o empty_parameter_set_mark=fail_at_collect -o junit_logging=no "${paths[@]}" --timeout=1800 --tb=short -q \
             --junitxml=results/dycore_gate/part.xml | tee results/dycore_gate/part.log
           # a probe that skips or is not there has not passed; a baseline file
           # that the base does not hold yet has nothing to be compared with
@@ -180,7 +182,8 @@ jobs:
                  tests/parallel/test_icon_nh_spmd_parity.py)
           mkdir -p results/dycore_gate; set -o pipefail
           PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
-            -o python_functions=test -o python_classes=Test "${paths[@]}" \
+            -o python_functions=test -o python_classes=Test \
+            -o empty_parameter_set_mark=fail_at_collect -o junit_logging=no "${paths[@]}" \
             --timeout=1800 --tb=short -q \
             --junitxml=results/dycore_gate/parallel.xml | tee results/dycore_gate/parallel.log
           .venv/bin/python - "${paths[@]}" <<'PY'
