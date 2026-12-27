@@ -139,6 +139,17 @@ def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
         assert ci.max() < 0.1 * float(b.Ca)                   # a floor there would let uptake exceed the supply
 
 
+def test_reported_conductance_of_very_few_leaves_in_single_precision():
+    """Leaves of a millionth of the canopy: their own boundary layer dwarfs the stomata, which must still be reported."""
+    x = jnp.asarray([298.0, 297.5, 280.0, 285.0, 297.0, 0.012])
+    def gs(dtype):
+        b = jax.tree.map(lambda v: v.astype(dtype), _bundle(leaf_share=jnp.asarray(1e-6), Vcmax25_Sun=jnp.asarray(4e-5), Vcmax25_Sh=jnp.asarray(2e-5)))
+        out = canopy_forward(x.astype(dtype), b, CLM.LE_module, CLM.stomatal_model, CLM.le_cap_mode, CLM.use_ta_for_photosynthesis,
+                             CLM.rh_cap_smoothing_width, CLM.zeta_cap_smoothing_width, CLM.most_n_iters)
+        return np.asarray([out["gs_Sun"], out["gs_Sh"]], float)
+    np.testing.assert_allclose(gs(jnp.float32), gs(jnp.float64), rtol=2e-3)
+
+
 @pytest.mark.parametrize("fSun", [0.06, 0.08, 0.1])
 def test_few_sunlit_leaves_keep_the_blend_of_both_leaf_equations(fSun):
     """Where the solver leans the sunlit leaf on the shaded one, its CO2 row is a blend; the form that bounds trial

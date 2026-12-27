@@ -47,6 +47,7 @@ from legoesm.land.canopy.energy_balance import (
     canopy_air_update,
     canopy_met_variables,
     capped_relative_humidity,
+    compute_gs_and_ci,
     leaf_energy_balance_bt,
     leaf_energy_balance_pm,
     saturation_specific_humidity,
@@ -217,7 +218,8 @@ class CanopyForcingBundle(NamedTuple):
     # keep ``lam``.
     lam_soil: jax.Array | None = None
     # Leaves' share [-] of the canopy area ``LAI`` when that counts stems too
-    # (CanopyConfig.stems_in_canopy); None = the canopy is all leaves.
+    # (CanopyConfig.stems_in_canopy; ``Rb`` is then that of leaves and stems);
+    # None = the canopy is all leaves.
     leaf_share: jax.Array | None = None
 
 
@@ -582,9 +584,14 @@ def canopy_forward(
         fwet=b.fwet)
     condensation = b.rhoa * cond_mix
 
-    def _stomata(gs, Rb):
-        # the leaves' stomata alone, without what _leaf_conductance put in series
-        return gs if b.leaf_share is None else gs / (1.0 - gs * Rb * (1.0 / b.leaf_share - 1.0))
+    if b.leaf_share is not None:
+        # Report the leaves' stomata alone; the fluxes above used them with the rest
+        # of the leaves' boundary layer in series (_leaf_conductance).
+        gs_Sun, gs_Sh = (
+            compute_gs_and_ci(An, RH, VPD_c, b.Ca, Tf, b.Ps, b.m, b.b0,
+                               stomatal_model, Rb / b.leaf_share)[1]
+            for An, RH, Tf, Rb in ((An_Sun, RH_Sun, Tf_Sun, Rb_Sun),
+                                   (An_Sh, RH_Sh, Tf_Sh, Rb_Sh)))
 
     return dict(
         condensation=condensation, raw_above=raw_above,
@@ -596,7 +603,7 @@ def canopy_forward(
         Rn_Sun=Rn_Sun, Rn_Sh=Rn_Sh, Rn_Soil=Rn_Soil,
         G=G, Ls=Ls, Lcanopy_up=Lcanopy_up, gap_LW=gap_LW, LW_out=LW_out,
         eps_col=eps_col, LW_emit=LW_emit,
-        gs_Sun=_stomata(gs_Sun, Rb_Sun), gs_Sh=_stomata(gs_Sh, Rb_Sh),
+        gs_Sun=gs_Sun, gs_Sh=gs_Sh,
         ustar=ustar, zeta=zeta, obu=obu,
         rah_above=rah_above, rah_below=rah_below,
         Rb_Sun=Rb_Sun, Rb_Sh=Rb_Sh,

@@ -365,7 +365,7 @@ class CanopyConfig(NamedTuple):
         Called at the non-jitted two-leaf entry (``compute_two_leaf_canopy_
         fluxes``) so a typo'd ``stomatal_model`` aborts at land-component setup
         with a clear message, instead of dying deep inside the JAX leaf kernel
-        ``energy_balance._compute_gs_and_ci`` on the first solve/trace (which
+        ``energy_balance.compute_gs_and_ci`` on the first solve/trace (which
         keeps its own raise as a backstop).  Returns ``self`` for chaining.
         """
         if self.stomatal_model not in _VALID_STOMATAL_MODELS:

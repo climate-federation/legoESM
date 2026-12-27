@@ -245,7 +245,7 @@ def _ball_berry_leaf_surface(An, RH_leaf, Ca, gb, m, b0):
     return gs, Ca - A * (_GB_RATIO_H2O_CO2 / gb + DIFFUSIVITY_RATIO_H2O_CO2 / gs)
 
 
-def _compute_gs_and_ci(
+def compute_gs_and_ci(
     An: jax.Array,
     RH_c: jax.Array,
     VPD_c: jax.Array,
@@ -329,7 +329,7 @@ def _compute_gs_and_ci(
 
 
 def _leaf_conductance(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share):
-    """:func:`_compute_gs_and_ci` for a canopy whose boundary layer ``Rb`` counts
+    """:func:`compute_gs_and_ci` for a canopy whose boundary layer ``Rb`` counts
     stems too; the leaves are ``leaf_share`` of its area (``None`` = all of it).
 
     Only leaves transpire, through a boundary layer of their own, ``Rb/leaf_share``.
@@ -337,8 +337,8 @@ def _leaf_conductance(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, le
     and the returned conductance together give the leaves' vapour flux.
     """
     if leaf_share is None:
-        return _compute_gs_and_ci(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
-    rs, _, Ci = _compute_gs_and_ci(
+        return compute_gs_and_ci(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
+    rs, _, Ci = compute_gs_and_ci(
         An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb / leaf_share)
     rs = rs + Rb * (1.0 / leaf_share - 1.0)
     return rs, 1.0 / rs, Ci
@@ -405,7 +405,7 @@ def leaf_energy_balance_bt(
     rhoa   : air density [kg m-3]
     Rb     : boundary-layer resistance [s m-1]
     m, b0  : stomatal slope and intercept (Ball-Berry or Medlyn; see
-             ``_compute_gs_and_ci``)
+             ``compute_gs_and_ci``)
     stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` —
              static argument.
     leaf_share : leaves' share of the area ``Rb`` counts (stems do not
