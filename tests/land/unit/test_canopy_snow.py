@@ -509,6 +509,33 @@ def test_warm_leaves_draw_liquid_first_then_the_reserved_snow():
     np.testing.assert_allclose(np.asarray(residual), 0.0, rtol=0.0, atol=1e-9)
 
 
+@pytest.mark.parametrize("canopy_snow", [True, False])
+def test_water_on_leaves_evaporates_over_dry_soil(canopy_snow):
+    """Soil at its dry floor, no rain, no snow: the store on the leaves alone pays the
+    evaporation, in column water and in the reported vapour."""
+    from legoesm.land.canopy.interception import InterceptionConfig
+    cfg = _cfg(canopy_snow)._replace(
+        interception=InterceptionConfig(),
+        canopy_snow=CanopySnowConfig(relative_width=0.0) if canopy_snow else None)
+    st = init_multilayer_land_state(
+        _N, cfg, T_init=285.0, theta_init=dry_floor(cfg.hydraulics)[1])
+    st = st._replace(W_canopy=jnp.asarray([0.1, 0.02, 0.0]))
+    f, dt = _forcing((290.0,) * _N), 1800.0
+    f = f._replace(precip_total=jnp.zeros(_N), precip_snow=jnp.zeros(_N))
+    s2, r, _, so = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=_params())
+    L_v = np.asarray(latent_heat_vaporization(st.T_soil[:, 0]))
+    lost = np.asarray(st.W_canopy - s2.W_canopy)
+    want = np.minimum(np.minimum(np.asarray(so.LE_wet_canopy), np.asarray(so.lhflx)) / L_v * dt,
+                      np.asarray(st.W_canopy))
+    print("lost", lost, "want", want, "demand", np.asarray(so.lhflx) / L_v * dt)
+    assert want[0] > 0.01 and want[1] > 0.005
+    np.testing.assert_allclose(lost, want, rtol=1e-3, atol=1e-12)
+    np.testing.assert_allclose(np.asarray(r.surface_mass_flux) * dt, lost, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(r.shflx + r.lhflx),
+                               np.asarray(so.shflx + so.lhflx), rtol=1e-12, atol=1e-9)
+
+
 def test_reserved_snow_is_not_counted_in_the_root_partition(monkeypatch):
     """The reserved canopy sublimation is not transpiration: the bare-soil /
     root partition of the remaining soil stream must see the canopy latent
