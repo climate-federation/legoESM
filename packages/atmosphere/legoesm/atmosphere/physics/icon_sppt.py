@@ -205,7 +205,7 @@ def icon_sppt_apply(tracers, water, dt, *, start_level=1, active=None, config: I
         treated = treated & active[..., None]
     water = {k: jnp.where(treated, w, 0.0) for k, w in water.items()}   # what is not treated must not reach a derivative either
     unclipped = {k: jnp.where(treated, water[k] * dt + q, q) if k in water else q for k, q in tracers.items()}  # :358-366
-    size = {k: jnp.abs(q) + (jnp.abs(jnp.where(treated, water[k] * dt, 0.0)) if k in water else 0.0) for k, q in tracers.items()}
+    size = {k: jnp.abs(q) + (jnp.abs(water[k] * dt) if k in water else 0.0) for k, q in tracers.items()}
     switches = Switches({"positive_part_rel_width": width})
     new = {k: clip_q(switches, (jnp.abs(q) + q) * 0.5, q, size[k]) for k, q in unclipped.items()}   # negative2zero: +0 for -0
     return new, {k: new[k] - unclipped[k] for k in new}
