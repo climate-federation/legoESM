@@ -741,6 +741,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
     "frictional_heating", "segment_remat", "dycore", "speedy_match_smoothing_step_s",
+    "speedy_time_filter",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -1066,6 +1067,14 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     match_step = spec.get("speedy_match_smoothing_step_s")
     if match_step is not None and dycore != "speedy":
         raise ValueError("spectral.speedy_match_smoothing_step_s needs dycore: speedy")
+    # [rob, wil] of SPEEDY's time filter, required so that the deck and the run
+    # fingerprint name it.  [0.06, 1] is the plain Robert-Asselin filter of
+    # CAM's spectral core (eul_tfilt_eps); with wil < 1 SPEEDY's in-place form
+    # slows the dynamics, 4.4 % at [0.2, 0.53] (docs/speedy_dycore.md).
+    time_filter = spec.get("speedy_time_filter")
+    if (time_filter is not None) != (dycore == "speedy"):
+        raise ValueError("spectral.speedy_time_filter: [rob, wil] is required with "
+                         "dycore: speedy and has no meaning without it")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1075,16 +1084,16 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     if dycore == "speedy":
         from legoesm import constants
         from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+        rob, wil = (float(x) for x in time_filter)
+        if not (0.0 <= rob < 0.5 and 0.5 <= wil <= 1.0):
+            raise ValueError(f"spectral.speedy_time_filter out of range: {time_filter!r}")
         speedy_cfg = sp.SpeedyDycoreConfig(
             rgas=constants.R_d, akap=constants.kappa, grav=constants.g,
             # isothermal 300 K semi-implicit reference (max(1, sigma) = 1; gamma
             # still sets the orographic diffusion correction): with SPEEDY's own
             # profile and filter 900 s runs with CAM6 physics blew up
             tref_surface=300.0, tref_sigma_floor=1.0,
-            # plain Robert-Asselin with the 0.06 of CAM's spectral core
-            # (eul_tfilt_eps); SPEEDY's own form slows the dynamics (4.4 % at
-            # rob = 0.2, docs/speedy_dycore.md)
-            rob=0.06, wil=1.0,
+            rob=rob, wil=wil,
             pe_smoothing=None if match_step is None else (
                 float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
                 pe_config.spectral_filter_strength, pe_config.spectral_filter_order))

@@ -43,7 +43,8 @@ def run_control(mode, out, sigma_record=None):
 
     set_policy(PrecisionPolicy.fp64())
     yml = yaml.safe_load(Path('config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml').read_text())
-    yml['spectral'] = dict(yml['spectral'], n_max=3, dycore='speedy')
+    yml['spectral'] = dict(yml['spectral'], n_max=3, dycore='speedy',
+                           speedy_time_filter=[0.06, 1.0])
     yml['classical'] = dict(yml['classical'], rrtmgp_compute_fp32=False)
     cfg = SimpleNamespace(mode='physics', training_core='spectral', smoke=False,
                           multi_step_hours=(6, 12))
