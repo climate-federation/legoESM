@@ -331,11 +331,95 @@ def modes(a):
           f"unstable per n: {(rates > 1e-9).sum(1).tolist()}", flush=True)
 
 
+def energy(a):
+    """Which operator of the spectral core makes total energy, on saved states.
+
+    Terms [W/m^2], zero for an energy-conserving discretisation:
+    ``u_horizontal`` rho u.(du/dt) + K drho/dt of the horizontal rotational and
+    KE-gradient terms; ``u_vertical`` the same for vertical advection;
+    ``theta_*`` c_p Pi (rho dtheta/dt + theta drho/dt + div(rho theta v)).
+    ``step`` is the energy change of one model step, ``step_small`` the same
+    with dt / 50 (the space discretisation alone).
+    """
+    import jax.numpy as jnp
+    from legoesm import constants as c
+    from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
+    from legoesm.grids.gaussian import (
+        dealiasing_mask, sh_synthesis_3d, uv_from_vordiv_3d)
+    core = Spectral(a)
+    g, hc, cfg = core.grid, core.hc, core.config
+    model_advection, area = nh.vertical_advection_height, g.grid_area[..., None]
+    mask = dealiasing_mask(g, cfg.dealiasing_fraction)[:, None]
+    cos = g.cos_lat[:, None, None]
+    total = lambda f: float(jnp.sum(area * hc.dz * f) / jnp.sum(g.grid_area))  # noqa: E731
+    no_pgf = cfg._replace(substep_horizontal_acoustic=True)
+    saved, out = np.load(a.state), {}
+    for tag in ("before_last", "last"):
+        s = core.state0._replace(**{
+            k: getattr(core.state0, k).replace(data=jnp.asarray(saved[f"{tag}_{k}"]))
+            for k in core.state0._fields if f"{tag}_{k}" in saved.files})
+
+        def uv(x):
+            u, v = uv_from_vordiv_3d(g, x.vor_hat.data, x.div_hat.data)
+            return u / cos, v / cos
+
+        def flux_div(f):
+            return sh_synthesis_3d(g, mask * nh._flux_divergence_hat(
+                g, f * u * cos, f * v * cos))
+
+        def slow(advection):
+            nh.vertical_advection_height = advection
+            try:
+                return nh.spectral_nh_slow_tendencies(s, g, hc, core.tm, no_pgf)
+            finally:
+                nh.vertical_advection_height = model_advection
+
+        (u, v), w = uv(s), sh_synthesis_3d(g, s.w_hat.data)
+        theta = hc.theta_ref + sh_synthesis_3d(g, s.theta_prime_hat.data)
+        rho = hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data)
+        exner = (c.R_d * rho * theta / c.p_ref) ** (c.R_d / c.c_vd)
+        half = lambda f: jnp.pad(0.5 * (f[..., :-1] + f[..., 1:]),  # noqa: E731
+                                 ((0, 0), (0, 0), (1, 1)))
+        dz_flux = lambda f: (f[..., :-1] - f[..., 1:]) / hc.dz  # noqa: E731
+        drho_h, drho_v = -flux_div(rho), -dz_flux(half(rho) * w)
+        kin = 0.5 * (u ** 2 + v ** 2)
+        none = slow(lambda f, *_: jnp.zeros_like(f))
+        full = slow(model_advection)
+        du_h, dv_h = uv(none)
+        du_a, dv_a = uv(full)
+        inner = (theta[..., :-2] - theta[..., 2:]) / (hc.dz_half[:-1] + hc.dz_half[1:])
+        dtheta_v = -0.5 * (w[..., 1:] + w[..., :-1]) * jnp.pad(
+            inner, ((0, 0), (0, 0), (1, 1)))
+        dtheta_h = sh_synthesis_3d(g, none.theta_prime_hat.data)
+
+        def step_rate(dt):
+            e = [core.sample(x)["E"] for x in (s, core.model.step(s, dt))]
+            return float((e[1] - e[0]) / dt / jnp.sum(g.grid_area))
+
+        profile = area * hc.dz * (rho * (u * (du_a - du_h) + v * (dv_a - dv_h))
+                                  + kin * drho_v)
+        res = {
+            "u_horizontal": total(rho * (u * du_h + v * dv_h) + kin * drho_h),
+            "u_vertical": float(jnp.sum(profile) / jnp.sum(g.grid_area)),
+            "theta_horizontal": total(c.c_pd * exner * (
+                rho * dtheta_h + theta * drho_h + flux_div(rho * theta))),
+            "theta_vertical": total(c.c_pd * exner * (
+                rho * dtheta_v + theta * drho_v + dz_flux(half(rho) * half(theta) * w))),
+            "step": step_rate(a.dt), "step_small": step_rate(a.dt / 50)}
+        out.update({f"{tag}_{k}": v_ for k, v_ in res.items()})
+        out[f"{tag}_u_vertical_by_level"] = np.asarray(
+            jnp.sum(profile, (0, 1)) / jnp.sum(g.grid_area))
+        print(f"[ENERGY] {tag} " + " ".join(f"{k}={x:.3e}" for k, x in res.items()),
+              flush=True)
+    np.savez(a.out, meta=json.dumps(_meta(a, core)), **out)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("mode", choices=("march", "modes"))
+    p.add_argument("mode", choices=("march", "modes", "energy"))
     p.add_argument("--core", choices=sorted(CORES), default="spectral")
     p.add_argument("--out", required=True)
+    p.add_argument("--state", help="energy: *_state.npz of a march")
     p.add_argument("--ic", choices=("tc1", "balanced", "rest"), default="tc1")
     p.add_argument("--noise", type=float, default=1e-6, help="theta' noise [K], rest")
     p.add_argument("--u0", type=float, default=20.0)
@@ -354,7 +438,7 @@ def main(argv=None):
     jax.config.update("jax_enable_x64", True)
     from legoesm.core.precision import PrecisionPolicy, set_policy
     set_policy(PrecisionPolicy.fp64())
-    {"march": march, "modes": modes}[a.mode](a)
+    {"march": march, "modes": modes, "energy": energy}[a.mode](a)
 
 
 if __name__ == "__main__":
