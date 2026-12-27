@@ -240,7 +240,8 @@ class FV3DuoConfig(NamedTuple):
     #: FV3's ``consv_am`` (off there and in ``ORACLE_DAMPING``): the axial
     #: angular momentum the step lost or made beyond the mountain torque
     #: comes back as a uniform rotation (``conservation.
-    #: return_angular_momentum``); 5e-5 m/s a step at C36.
+    #: return_angular_momentum``); 1e-2 m/s in 4 days
+    #: at C36 on a baroclinic wave.
     conserve_momentum: bool = True
 
 

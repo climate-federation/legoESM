@@ -278,8 +278,8 @@ def energy_and_head(t_v, state, phis, gs, *, cp, ptop, hydrostatic, n, ng):
                       gs["rsin2"], gs["cosa_s"], n=n, ng=ng)
     ground = phis[:, w, w, None]
     if hydrostatic:
-        upper = ptop + jnp.cumsum(dp, axis=-1) - dp
-        upper = upper.at[..., 0].set(ptop)          # exact for a tiny ptop
+        upper = ptop + jnp.cumsum(      # of the layers above: exact for a tiny ptop
+            jnp.concatenate([0.0 * dp[..., :1], dp[..., :-1]], -1), axis=-1)
         rise = _FV3_RDGAS * t_v * jnp.log1p(dp / upper)
         to_mean = _FV3_RDGAS * t_v - rise * upper / dp      # bottom to mass mean
     else:

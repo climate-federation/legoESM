@@ -66,3 +66,10 @@ def test_order_free_sum():
     assert len({float(jnp.sum(jnp.asarray(rng.permutation(x)))) for _ in range(5)}) > 1
     np.testing.assert_array_equal(jax.grad(lambda y: order_free_sum(y, 4096))(x), jnp.ones(4096))
     assert float(order_free_sum(jnp.zeros(8), 8)) == 0.0
+    # fp32: the sum of the ROUNDED terms must still fit the mantissa
+    y = jnp.concatenate([jnp.full(99998, 167.75, jnp.float32), jnp.float32([1, 2])])
+    order = jax.vmap(lambda z: order_free_sum(z, 100000, "d"), axis_name="d")
+    n = jnp.arange(100000)
+    splits = [order(jnp.stack([jnp.where(n < k, y, 0), jnp.where(n < k, 0, y)]))[0]
+              for k in (99998, 99999)]
+    assert float(splits[0]) == float(splits[1]) == float(order_free_sum(y, 100000))

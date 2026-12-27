@@ -2610,13 +2610,13 @@ def order_free_sum(x, count: int, axis_name=None):
     over the devices of ``axis_name`` (where ``x`` is the device's own share
     and zero elsewhere).  The terms are rounded to a common power of two that
     ``count`` of them cannot overflow, so every partial sum is exact; what the
-    rounding costs is ``count / 2^53`` of the largest term each.  The gradient
+    rounding costs is ``count / 2^52`` (``2^23`` in fp32) of the largest term each.  The gradient
     is that of the plain sum."""
     top = jnp.max(jnp.abs(jax.lax.stop_gradient(x)))
     if axis_name is not None:
         top = jax.lax.pmax(top, axis_name)
     unit = jnp.ldexp(jnp.ones_like(top),
-                     jnp.frexp(top * count)[1] - jnp.finfo(x.dtype).nmant - 1)
+                     jnp.frexp(top * count)[1] - jnp.finfo(x.dtype).nmant)
     x = x + jax.lax.stop_gradient(jnp.round(x / unit) * unit - x)
     total = jnp.sum(x)
     return total if axis_name is None else jax.lax.psum(total, axis_name)

@@ -1914,16 +1914,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
                    else _duo_nh_energy_fn(duo))
 
     def energy(b):
-        # BOTH components, drift = the max of the two (they cannot cancel):
-        # H (te + the lid work p_top*Phi_top) is the energy a constant-p_top
-        # hydrostatic column conserves and the matrix's tier-2 energy;
-        # te is FV3's own te0_2d (compute_total_energy,
-        # fv_mapz.F90:1128-1151), the diagnostic FV3's consv_te closes
-        pair = energy_pair(b)
-        if not (isinstance(pair, tuple) and len(pair) == 2):
-            raise TypeError(f"{name}: the duo energy pair returned {pair!r}, "
-                            f"expected (H, te)")
-        return pair
+        # H alone: the energy a column under a constant-pressure lid keeps.
+        # FV3's te0_2d (te) leaves out the lid work p_top*Phi_top, so it
+        # moves by that work, 1.2e-8 here, whatever the scheme does.
+        return energy_pair(b)[0]
     area = duo.area
     sl = slice(duo.grid.ng, duo.grid.ng + duo.grid.n)
 
@@ -1943,10 +1937,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     note = note.replace(f"d_con={duo.model.config.d_con:g}",
                         f"d_con={FV3_PROBE_D_CON:g} (probe; matrix deck "
                         f"{duo.model.config.d_con:g})")
-    note += ("; energy = max drift of H (te + p_top*Phi_top, the "
-             "constant-lid conserved form) and FV3's te0_2d")
+    note += ("; energy = H (FV3's te0_2d + p_top*Phi_top, the "
+             "constant-lid conserved form)")
     if not hydrostatic:
-        note += ("; both in FV3's NONHYDROSTATIC form (compute_total_energy "
+        note += ("; in FV3's NONHYDROSTATIC form (compute_total_energy "
                  "NH branch: cv*T + gz from delz + w^2/2 + K_D)")
     return integrate(name, model=model, variant=variant,
                      # every prognostic: delp, pt, u, v, the tracer; NH adds

@@ -36,6 +36,11 @@ def _hill(mesh, height=2000.0):
     return height * jnp.exp(-r2 / 0.03)
 
 
+def _planet(mesh):
+    axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
+    return axis, omega * float(mesh.radius)
+
+
 def _momentum(mass, u, mesh, planet, turn):
     m = mass * mesh.areaCell[:, None]
     return [float(column_angular_momentum(
@@ -67,11 +72,11 @@ def test_hydrostatic(mesh, energy_fixer):
     def run(on):
         model = pe.MPASPrimitiveEquationModel(mesh, sigma, pe.MPASPrimitiveEquationConfig(
             fix_mass=False, energy_fixer=energy_fixer, conserve_momentum=on))
-        turn, s, left = voronoi_rotation_wind(mesh, model.planet[0]), _wave(mesh, sigma), []
+        turn, s, left = voronoi_rotation_wind(mesh, _planet(mesh)[0]), _wave(mesh, sigma), []
 
         def books(s):
             mass = s.p_s.data[:, None] * sigma.dsigma / constants.g
-            m, arm = _momentum(mass, s.u.data, mesh, model.planet, turn)
+            m, arm = _momentum(mass, s.u.data, mesh, _planet(mesh), turn)
             return m, arm, float(voronoi_mountain_push(
                 s.p_s.data, s.phis.data, mesh, turn).sum())
         old = books(s)
@@ -114,14 +119,14 @@ def test_nonhydrostatic():
     def run(on):
         model = nh.MPASCompressibleEulerModel(mesh, hc, tm, nh.MPASCompressibleEulerConfig(
             energy_fixer=False, conserve_momentum=on), base_state=base)
-        turn, s, left = voronoi_rotation_wind(mesh, model.planet[0]), start, []
+        turn, s, left = voronoi_rotation_wind(mesh, _planet(mesh)[0]), start, []
 
         def books(s):
             phi, load, rho, _, T_m = nh.mpas_nh_energy_terms(
                 (s.u.data, s.w.data, s.theta_prime.data, s.rho_prime.data, s.tracers.data),
                 model._hc_dyn, tm, mesh, model.config)  # noqa: SLF001
             dz = tm.jacobian[:, None] * hc.dz
-            m, arm = _momentum(rho * load * dz, s.u.data, mesh, model.planet, turn)
+            m, arm = _momentum(rho * load * dz, s.u.data, mesh, _planet(mesh), turn)
             p = constants.R_d * rho[:, -1] * T_m[:, -1]
             p_s = p * jnp.exp(0.5 * constants.g * rho[:, -1] * load[:, -1] * dz[:, -1] / p)
             energy = jnp.sum(mesh.areaCell[:, None] * dz * rho * (

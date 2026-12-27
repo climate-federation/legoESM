@@ -115,16 +115,16 @@ class ICONNHConfig(NamedTuple):
     # diffusion (:func:`diffused_heat`), so the total is conserved to rounding.
     # False is reference ICON, which loses 7e-6 of it per day (JW wave, level 3).
     conserve_energy: bool = True
-    # legoESM ADDITION: the axial angular momentum the step lost or made beyond
-    # the mountain torque returns as a uniform rotation (FV3's ``consv_am``;
-    # :func:`close_momentum`).  False is reference ICON.
-    conserve_momentum: bool = True
     # RULE 5 smoothing widths (0 = reference hard switch)
     upwind_width: float = 1e-3            # [m/s]  Miura upwind side
     cfl_width: float = 0.01               # [-]    vertical CFL clip / extra diffusion
     smag_width: float = 1e-5              # [-]    Smagorinsky limiter
     coldpool_width: float = 0.1           # [K]    cold-pool thresholds
     coldpool_max_width: float = 1e-5      # [-]    max(kh, enhanced)
+    # legoESM ADDITION: the axial angular momentum the step lost or made beyond
+    # the mountain torque returns as a uniform rotation (FV3's ``consv_am``;
+    # :func:`close_momentum`).  False is reference ICON.
+    conserve_momentum: bool = True
 
 
 def validate_icon_nh_config(cfg: ICONNHConfig) -> None:

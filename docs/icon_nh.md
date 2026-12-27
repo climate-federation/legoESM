@@ -631,11 +631,35 @@ Measured (JW wave, level 3, 20 levels, dt 900 s, fp64):
 | temperature difference after 24 h, flat | | 0.03 K rms, 0.15 K at most |
 | same, mountain | | 0.05 K rms, 1.2 K at most (steep slope, lowest level) |
 
-The difference does not grow after 6 h. Axial angular momentum is unaffected:
-ICON's vector-invariant wind equation does not conserve it (drift 5e-3 of the
-relative momentum in the gate's flow deck), a truncation error of the scheme.
+The difference does not grow after 6 h.
 This replaces `dissipative_heating` (2026-12-01, off by default), which returned
 only the damped kinetic energy and left the larger dynamics part open.
+
+## Angular momentum (legoESM addition, `ICONNHConfig.conserve_momentum`)
+
+Default True; False = reference ICON, whose vector-invariant wind equation
+does not conserve axial angular momentum (a truncation error of the scheme).
+After the step, what was lost or made beyond the mountain torque returns as a
+uniform rotation (`close_momentum`; FV3's `consv_am`), and the kinetic energy
+it costs comes out of the heat of the same cell. The momentum is the
+derivative of ICON's own cell kinetic energy along the wind of a unit
+rotation, so no second wind reconstruction enters. The torque is the push of
+the surface pressure on the edges of the terrain with the logarithmic mean
+pressure: none on level ground, none in total for an isothermal atmosphere at
+rest. The global sums are independent of the order of the cells
+(`order_free_sum`), so the sharded step stays bitwise equal to the global one.
+
+Mean zonal wind made or lost in two days (JW wave, level 3, 20 levels, dt
+900 s, fp64):
+
+| | reference ICON | `conserve_momentum` |
+|---|---|---|
+| flat | -2.4e-2 m/s | 8e-14 m/s |
+| 2 km mountain, torque taken out | -2.8e-2 m/s | 5e-8 m/s |
+| at rest over the mountain, torque taken out | -9e-6 m/s | 3e-14 m/s |
+
+Over the mountain the closure's own heat moves the surface pressure a little
+after the torque was read, hence 5e-8.
 
 ## Dynamics energy drift investigation (2026-12-01, time-boxed)
 
