@@ -47,7 +47,7 @@ from legoesm.ocean.dynamics.barotropic_duo import (
     DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
 from legoesm.ocean.frictional_heat import (
-    face_friction_loss, flush_heat_residual, potential_energy_of_mixing,
+    column_heat_capacity, face_friction_loss, flush_heat_residual, potential_energy_of_mixing,
 )
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer, ocean_global_sum,
@@ -499,7 +499,7 @@ class OceanModel:
             )
 
         # --- 3b. Friction's exact share of the kinetic energy change, as heat ---
-        # (viscosity and drag; the barotropic solver adds its own losses)
+        # (viscosity and drag; the barotropic solver adds its own losses),
         h_old = compute_layer_thickness(
             state.eta.data, state.H_bathy.data, self.z_coord,
             min_water_column_m=self.config.min_water_column_m)
@@ -507,6 +507,12 @@ class OceanModel:
             getattr(state, x).data, getattr(state_mid, x).data,
             dt * sum(b * getattr(k, f"d{x}_friction") for k, b in tends), h_old)
             for x in ("u", "v"))
+        # ... less the potential energy vertical mixing raised
+        loss = loss - potential_energy_of_mixing(
+            state.T.data, state.S.data, *(dt * h_old * sum(
+                b * getattr(k, f"d{x}_mixing") for k, b in tends) for x in ("T", "S")),
+            h_old, make_eos_fn(self.config.eos, self.config.eos_linear),
+            self.config.rho_0, self.config.g)
         slot = (state.heat_residual if state.heat_residual is not None
                 else state.eta.replace(data=jnp.zeros_like(state.eta.data),
                                        name="heat_residual", units="K m"))
@@ -594,6 +600,16 @@ class OceanModel:
                     data=jnp.clip(state_new.v.data, -vmax, vmax)),
             )
 
+        # The losses above were divided by c_sw; warmer water also stands higher
+        capacity = column_heat_capacity(
+            state_new.T.data, state_new.S.data, compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m),
+            make_eos_fn(self.config.eos, self.config.eos_linear),
+            self.config.rho_0, self.config.g)
+        state_new = state_new._replace(heat_residual=state_new.heat_residual.replace(
+            data=slot.data + (state_new.heat_residual.data - slot.data)
+            * constants.c_sw / capacity))
         # RULE 0: frictional heat the storage dtype cannot yet resolve stays
         # in heat_residual instead of being rounded away by the cast below
         state_new = flush_heat_residual(state_new, self.z_coord, self.config,

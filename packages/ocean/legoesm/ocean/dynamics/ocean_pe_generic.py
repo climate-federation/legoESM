@@ -121,10 +121,18 @@ class OceanPETendencies(NamedTuple):
     sources_info: Any = None   # what the sources plug-in returned
     friction: Faces | None = None   # full (not split) friction part of the momentum tendency
     pressure: Faces | None = None   # -grad(p'/rho_0), corrections included
+    mixing: tuple | None = None     # explicit vertical diffusion's share of (dT, dS)
 
 
 def _as_tuple(x: Any) -> tuple:
     return x if isinstance(x, tuple) else (x,)
+
+
+def add_shares(a: tuple | None, b: tuple | None) -> tuple | None:
+    """Sum of two tuples of tendency shares; None (or Nones) = no share."""
+    if b is None or b[0] is None:
+        return a
+    return b if a is None else tuple(x + y for x, y in zip(a, b))
 
 
 def continuity(vel: Faces, h_face: Faces, face_masks: Faces, grid_ops: Any,
@@ -242,11 +250,14 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
             inner = lap1 if ops.refresh_cells is None else ops.refresh_cells(lap1)
             dflat = dflat - c.K_bih * lap(inner)
     dtr = dflat.reshape(tr.shape)
+    mixing = None
     if tracers and not c.implicit_vertical_mixing:
-        dtr = dtr + jax.vmap(
+        vdiff_tr = jax.vmap(
             lambda q: vertical_diffusion(q, c.K_v, ops.dz_ref, ops.dz_half_ref,
                                          jacobian[..., None]),
             in_axes=-1, out_axes=-1)(tr)
+        dtr = dtr + vdiff_tr
+        mixing = (vdiff_tr[..., 0], vdiff_tr[..., 1])
     dT, dS = dtr[..., 0], dtr[..., 1]
 
     info = None
@@ -270,4 +281,4 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
     pressure = tuple((k - g) * m for k, g, m in zip(
         _as_tuple(gops.gradient(ke)), grad, ops.face_masks))
     return OceanPETendencies(dvel, dT * cell_mask_3d, dS * cell_mask_3d, deta, extra, info,
-                             friction, pressure)
+                             friction, pressure, mixing)

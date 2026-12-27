@@ -776,6 +776,15 @@ def _build_implicit_tridiag(
     return a, b, c, d
 
 
+def implicit_vertical_exchange(field_new, K, dz_half, dt):
+    """Content [field m] the backward-Euler solve that gave ``field_new`` moved
+    into each layer: its own interface fluxes, so the column sum is zero also
+    where ``field_new - field_old`` is lost in single precision."""
+    gap = jnp.where(dz_half > 0.0, dz_half, 1.0)        # no water below: K = 0
+    down = dt * jnp.maximum(K, 0.0) * (field_new[..., :-1] - field_new[..., 1:]) / gap
+    return -jnp.diff(down, axis=-1, prepend=0.0, append=0.0)
+
+
 def _diffusion_interface_coeffs(field, K, dz, dz_half):
     """``K/dz_half`` at the interior interfaces (..., nlev-1) and ``1/dz``
     (..., nlev), with K, dz, dz_half promoted to the field's leading shape.

@@ -237,6 +237,7 @@ def make_ocean_physics(
         )
 
     fns = []
+    mixers = []        # those that exchange water vertically within a column
     lateral_fn = None  # the one sub-physics that takes the run's dt
 
     if config.vertical_mixing.scheme != "none":
@@ -247,6 +248,7 @@ def make_ocean_physics(
             eos_fn=eos_fn,
             epbl_shortwave=epbl_shortwave,
         ))
+        mixers.append(fns[-1])
     if config.lateral_mixing.scheme != "none":
         lateral_fn = make_lateral_mixing_physics(
             config.lateral_mixing, constants_config=config.constants)
@@ -307,6 +309,7 @@ def make_ocean_physics(
                 constants_config=config.constants,
                 seos_cfg=seos_cfg,
             ))
+            mixers.append(fns[-1])
         # else: TKE/CATKE K profiles are computed INSIDE the implicit
         # solve's compute_vertical_K_profiles fallback (their pipeline
         # factory is a deliberate no-op with K_v=None), and that fallback
@@ -352,6 +355,7 @@ def make_ocean_physics(
         # step can use the profiles without re-running KPP.
         K_v_sum = None
         A_v_sum = None
+        mixed = []
         if fns:
             first = _call(fns[0])
             du_dt = first.du_dt.data
@@ -362,6 +366,8 @@ def make_ocean_physics(
             dT_dt = first.dT_dt.data
             dS_dt = first.dS_dt.data
             deta_dt = first.deta_dt.data
+            if fns[0] in mixers:
+                mixed.append(first)
             if first.K_v is not None:
                 K_v_sum = first.K_v
             if first.A_v is not None:
@@ -371,6 +377,8 @@ def make_ocean_physics(
                 t = _call(fn)
                 du_dt = du_dt + t.du_dt.data
                 dv_dt = dv_dt + t.dv_dt.data
+                if fn in mixers:
+                    mixed.append(t)
                 if fn is not surface_fn:
                     du_fr, dv_fr = du_fr + t.du_dt.data, dv_fr + t.dv_dt.data
                 dT_dt = dT_dt + t.dT_dt.data
@@ -488,6 +496,8 @@ def make_ocean_physics(
             A_v=A_v_sum,
             du_friction=Field(data=du_fr, name="du_friction", dims=dims_3d, units="m/s^2"),
             dv_friction=Field(data=dv_fr, name="dv_friction", dims=dims_3d, units="m/s^2"),
+            dT_mixing=sum(t.dT_dt.data for t in mixed) if mixed else None,
+            dS_mixing=sum(t.dS_dt.data for t in mixed) if mixed else None,
         )
 
     return physics_fn

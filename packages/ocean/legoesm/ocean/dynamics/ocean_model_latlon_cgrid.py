@@ -164,6 +164,7 @@ from legoesm.ocean.frictional_heat import (
     face_friction_loss,
     free_surface_loss,
     potential_energy_of_mixing,
+    column_heat_capacity,
     friction_heat_on_cells,
     resolve_frictional_heating,
     warn_if_friction_is_lost,
@@ -7932,7 +7933,18 @@ class LatLonCGridOceanModel:
         _heats = resolve_frictional_heating(_cfg_b)
         _stage_friction = []
         _implicit_loss = []
+        # Potential energy that vertical mixing raises, taken from the heat (8c)
+        _eos_mix = _make_eos_fn(eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
+                                eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0)
+        _implicit_mixing_work = [] if _heats else None
         _mixing_work = 0.0
+        if _heats and tend.dT_mixing is not None:
+            _h_mix = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, _zc,
+                min_water_column_m=_cfg_b.min_water_column_m)
+            _mixing_work = potential_energy_of_mixing(
+                state.T.data, state.S.data, dt * _h_mix * tend.dT_mixing,
+                dt * _h_mix * tend.dS_mixing, _h_mix, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
         _vel_after_explicit = None
         if _heats:
             _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
@@ -11805,13 +11817,10 @@ class LatLonCGridOceanModel:
             if _heats and _tti == "euler" and not _linssh:
                 # What the limiter (or upwinding) moves beyond the centred flux,
                 # the one the pressure force pairs with: vertical mixing.
-                _mixing_work = potential_energy_of_mixing(
+                _mixing_work = _mixing_work + potential_energy_of_mixing(
                     T_mid, S_mid, *(dt * (flux_form_vertical_tracer_advection_centered(
                         q, w_baro_tr) - d[1]) for q, d in zip((T_mid, S_mid), _pair_divs)),
-                    h_k_old, _make_eos_fn(
-                        eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
-                        eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0),
-                    _cfg_b.rho_0, _cfg_b.g)
+                    h_k_old, _eos_mix, _cfg_b.rho_0, _cfg_b.g)
 
             if _tb is not None:
                 if _tti in ("rk3", "rk3_ws", "ab2") or _pair_divs[0] is None:
@@ -12315,7 +12324,8 @@ class LatLonCGridOceanModel:
                     nemo_aimp_momentum_w_v=_nemo_ws_aimp_momentum_w_v,
                     z_coord=z_coord, config=config, iwm_fields=iwm_fields,
                     trd_callback=getattr(self, "_trd_callback", None),
-                    col_callback=getattr(self, "_col_callback", None))
+                    col_callback=getattr(self, "_col_callback", None),
+                    mixing_work=_implicit_mixing_work)
                 if _return_live_stage_operands:
                     (state_new, tke_new,
                      _nemo_ws_live_tke_entry,
@@ -12360,7 +12370,8 @@ class LatLonCGridOceanModel:
                     return_momentum_budget_split=(
                         _return_momentum_budget_trace),
                     return_tracer_solve_trace=_return_vertical_solve_trace,
-                    z_coord=z_coord, config=config, iwm_fields=iwm_fields)
+                    z_coord=z_coord, config=config, iwm_fields=iwm_fields,
+                    mixing_work=_implicit_mixing_work)
                 if _return_momentum_budget_trace:
                     (state_new,
                      _nemo_ws_budget_v_no_stress) = _zdf_result
@@ -12458,13 +12469,18 @@ class LatLonCGridOceanModel:
                 face_friction_loss(a, b, d, h) for a, b, d, h in zip(
                     (state.u.data, state.v.data), _vel_after_explicit or _vel_pre_zdf,
                     (_du_friction, _dv_friction), (h_u_pre, h_v_pre)))
+            _capacity = column_heat_capacity(
+                state_new.T.data, state_new.S.data, compute_layer_thickness(
+                    state_new.eta.data, state_new.H_bathy.data, _zc,
+                    min_water_column_m=_cfg_b.min_water_column_m),
+                _eos_mix, _cfg_b.rho_0, _cfg_b.g, _cfg_b.constants.c_sw)
             _column_heat = (friction_heat_on_cells(
                 lambda u, v: face_kinetic_energy_on_cells(u, v, _grid),
                 *(sum(parts) * m for parts, m in zip(
                     zip(_explicit_loss, *_implicit_loss),
                     (state.u_mask.data, state.v_mask.data))),
-                c_sw=_cfg_b.constants.c_sw)
-                - _mixing_work / _cfg_b.constants.c_sw) * state.land_mask.data
+                c_sw=_capacity)
+                - (_mixing_work + sum(_implicit_mixing_work)) / _capacity) * state.land_mask.data
 
         # 9. Conservation fixers
         if _cfg_b.use_conservation_fixer and _apply_implicit_vmix:
@@ -14212,6 +14228,7 @@ class LatLonCGridOceanModel:
         z_coord=None, config=None, iwm_fields=None,
         trd_callback=None,
         col_callback=None,
+        mixing_work: list | None = None,
     ) -> LatLonCGridOceanState:
         """Backward-Euler vertical diffusion for ``u, v, T, S``.
 
@@ -15458,6 +15475,7 @@ class LatLonCGridOceanModel:
         from legoesm.ocean.physics.vertical_mixing import (
             implicit_vertical_diffusion_ocean,
             implicit_vertical_diffusion_ocean_pair,
+            implicit_vertical_exchange,
         )
         # #1226: the batched entry point has no extra_diag slot (it shares
         # ONE coefficient-build code path across all 4 fields); the
@@ -15662,6 +15680,18 @@ class LatLonCGridOceanModel:
                                   else mask_3d > 0.5)
             T_new = jnp.where(_tracer_apply_mask, T_new, state.T.data)
             S_new = jnp.where(_tracer_apply_mask, S_new, state.S.data)
+            if mixing_work is not None and do_tracers:
+                # The solve's own fluxes K dq/dz.  K33 is left out: it is one half
+                # of an exchange along density surfaces, which lifts no water.
+                _k33 = 0.0 if K33_iso is None else K33_iso * (
+                    1.0 if _wet_if_vmix is None else _wet_if_vmix)
+                mixing_work.append(potential_energy_of_mixing(
+                    T_solve_in, S_solve_in, *(implicit_vertical_exchange(
+                        q, K - _k33, dz_half_cell, dt)
+                        for q, K in ((T_new, K_v_cell), (S_new, K_s_cell))), dz_cell,
+                    _make_eos_fn(eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
+                                 eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0),
+                    _cfg_b.rho_0, _cfg_b.g))
             if trd_callback is not None:
                 # Read-only diagnostic: this solve's own temperature change,
                 # NEMO's ttrd_zdf (implicit vertical diffusion incl. the K33

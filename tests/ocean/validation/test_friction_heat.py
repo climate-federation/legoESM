@@ -111,11 +111,20 @@ def _run(core, kw, T0=0.0, n_steps=N_STEPS):
     c = model.config
     eos = make_eos_fn(c.eos, c.eos_linear)
 
+    def lighter(T, S, p):      # by warming, 1e9 times: clear of a density's round-off
+        start = jnp.full_like(T, T0)
+        return float(c.rho_0) + 1e9 * jax.jvp(
+            lambda t: eos(t, jnp.full_like(S, 35.0), p), (start,), (T - start,))[1]
+
     def mechanical(s):
-        e = compute_boussinesq_total_energy(
-            s, z, grid_type=kind, grid=grid, eos_fn=eos, rho_0=float(c.rho_0),
+        flow, water = (compute_boussinesq_total_energy(
+            q, z, grid_type=kind, grid=grid, eos_fn=lighter, rho_0=float(c.rho_0),
             g_val=float(c.g), min_water_column_m=1.0)
-        return e.KE + e.PE_surface
+            for q in (s, s._replace(eta=s.eta.replace(data=0.0 * s.eta.data))))
+        # Warming lifts water, 1e-3 of the heat, at the resting sea level as the
+        # model's pressure pair (docs).  fp32 transport rounds T by more than that.
+        lift = 1e-9 * water.PE_interior if get_policy().storage == jnp.float64 else 0.0
+        return flow.KE + flow.PE_surface + lift
 
     def heat(s):      # above T0, summed in double precision for fp32 states too
         T, eta, depth, wet, a = (np.asarray(q, np.float64) for q in (
@@ -166,15 +175,18 @@ def test_face_kinetic_energy_keeps_the_face_areas():
 
 @pytest.mark.parametrize("eos", ["linear", "wright"])
 def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
-    """Heat and salt exchanged between two layers: the energy the mixing is
-    charged is the change of the diagnosed (Boussinesq) potential energy."""
+    """Heat and salt exchanged between two layers (0.2 K, 0.02 psu): the energy
+    the mixing is charged is the change of the diagnosed (Boussinesq) potential
+    energy.  For a curved density the two differ by the layer thickness squared
+    (2e-3 here, 4e-4 with 30 layers); linearised before the exchange instead of
+    halfway it was 2e-2."""
     from legoesm.ocean.frictional_heat import potential_energy_of_mixing
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s, grid, kind, _ = _mpas(z)
     c, eos_fn = model.config, make_eos_fn(eos)
     s = s._replace(T=s.T.replace(data=s.T.data + 5.0 * jnp.cos(z.z_full_ref / 1500.0)))
     h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
-    dT, dS = (jnp.zeros_like(h).at[:, 1].set(-q).at[:, 4].set(q) for q in (1e-2, 1e-3))
+    dT, dS = (jnp.zeros_like(h).at[:, 1].set(-q).at[:, 4].set(q) for q in (100.0, 10.0))
 
     def energy(a):
         return compute_boussinesq_total_energy(
@@ -182,7 +194,7 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
                        S=s.S.replace(data=s.S.data + a * dS / h)),
             z, grid_type=kind, grid=grid, eos_fn=eos_fn, rho_0=float(c.rho_0),
             g_val=float(c.g), min_water_column_m=1.0).PE_interior
-    raised = 0.5 * (energy(1.0) - energy(-1.0))
+    raised = energy(1.0) - energy(0.0)
     got = c.rho_0 * float(jnp.sum(grid.areaCell * s.land_mask.data * potential_energy_of_mixing(
         s.T.data, s.S.data, dT, dS, h, eos_fn, c.rho_0, c.g)))
     assert raised > 0.0
@@ -304,7 +316,7 @@ def test_heat_with_double_precision_switched_off(core):
     assert out.returncode == 0, out.stderr[-2000:]
     lost, gained, start = map(float, out.stdout.split("LOST")[1].split())
     assert lost > 2e-3 * start
-    assert gained == pytest.approx(lost, rel=1e-3)
+    assert gained == pytest.approx(lost, rel=2e-3)      # 1e-3 lifts the water
 
 
 def test_single_precision_column_adds_up_small_heats():
@@ -357,6 +369,89 @@ def test_heat_is_differentiable_in_the_flow(core):
         float((warming(1.0 + d) - warming(1.0 - d)) / (2 * d)), rel=1e-5)
 
 
+def _stratified(z):
+    return 15.0 * jnp.exp(z.z_full_ref / 800.0)
+
+
+@pytest.mark.parametrize("core,kw,convects", [
+    (_cube, {}, False), (_mpas, {}, False), (_latlon, {}, False),
+    (_mpas, dict(implicit_vertical_mixing=False), False),
+    (_latlon, dict(implicit_vertical_mixing=False), False),
+    (_cube, {}, True), (_mpas, {}, True), (_latlon, {}, True)],
+    ids=["cube", "mpas", "latlon", "mpas-explicit", "latlon-explicit",
+         "cube-convection", "mpas-convection", "latlon-convection"])
+def test_mixing_lifts_water_with_the_columns_heat(core, kw, convects):
+    """Water at rest, stratified and mixed vertically: the potential energy it
+    gains is the heat it loses.  Under a cold top layer convection drops water,
+    and warms it."""
+    if convects:
+        from legoesm.ocean.physics.combined import OceanPhysicsConfig
+        from legoesm.ocean.physics.convection.config import OceanConvectionConfig
+        from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
+        from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+        kw = dict(physics=OceanPhysicsConfig(
+            convection=OceanConvectionConfig(scheme="enhanced_diffusion"),
+            lateral_mixing=LateralMixingConfig(scheme="none"),
+            vertical_mixing=VerticalMixingConfig(scheme="none")))
+    else:
+        kw = {**kw, "K_v": 1e-2}
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s0, grid, kind, area = core(z, **kw)
+    c = model.config
+    T = 0.0 * s0.T.data + _stratified(z)
+    if convects:
+        T = T.at[..., 0].add(-5.0)
+    s0 = s0._replace(T=s0.T.replace(data=T), S=s0.S.replace(data=35.0 - 0.02 * T),
+                     **{x: getattr(s0, x).replace(data=0.0 * getattr(s0, x).data)
+                        for x in ("u", "v") if hasattr(s0, x)})
+
+    def potential_and_heat(s):
+        e = compute_boussinesq_total_energy(
+            s, z, grid_type=kind, grid=grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=1.0)
+        h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
+        q = jnp.sum(h * s.T.data, axis=-1) + s.heat_residual.data
+        return e.PE_interior, c.rho_0 * constants.c_sw * jnp.sum(q * s.land_mask.data * area)
+
+    s = s0
+    for _ in range(N_STEPS):
+        s = model.step(s, DT)
+    lifted, warmed = (float(b - a) for a, b in zip(potential_and_heat(s0), potential_and_heat(s)))
+    assert (-lifted if convects else lifted) > 1e17      # J
+    print("mixing: heat lost / energy gained - 1 =", -warmed / lifted - 1.0)
+    assert lifted == pytest.approx(-warmed, rel=1e-6)
+
+
+def test_spectral_mixing_lifts_water_with_the_columns_heat():
+    """As above, in the spectral ocean's tendencies."""
+    from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
+    from legoesm.ocean.dynamics import spectral_ocean_pe as sp
+    g, z, c, s, _ = _spectral()
+    T = 0.0 * sh_synthesis_3d(g, s.T_hat.data).real + _stratified(z)
+    s = s._replace(T_hat=s.T_hat.replace(data=sh_analysis_3d(g, T)),
+                   S_hat=s.S_hat.replace(data=sh_analysis_3d(g, 35.0 - 0.02 * T)))
+    eos = make_eos_fn(c.eos, c.eos_linear)
+    w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
+    depth = sh_synthesis_3d(g, s.H_bathy_hat.data[:, None]).real[..., 0]
+    h = compute_layer_thickness(0.0 * depth, depth, z)
+    height = 0.5 * h - jnp.cumsum(h, axis=-1)
+
+    def potential_and_heat(T_hat, S_hat):
+        T, S = (sh_synthesis_3d(g, q).real for q in (T_hat, S_hat))
+        return (c.g / c.rho_0 * jnp.sum(w[..., None] * h * height * eos(T, S, 0.0 * T)),
+                constants.c_sw * jnp.sum(w[..., None] * h * T))
+
+    def rate(config):
+        t = sp.spectral_ocean_tendencies(s, g, z, config)
+        return jax.jvp(potential_and_heat, (s.T_hat.data, s.S_hat.data),
+                       tuple(getattr(t, x).data for x in ("T_hat", "S_hat")))[1]
+
+    lifted, warmed = (float(a - b) for a, b in zip(rate(c._replace(K_v=1e-2)), rate(c)))
+    print("spectral mixing: heat lost / energy gained - 1 =", -warmed / lifted - 1.0)
+    assert lifted > 0.0
+    assert lifted == pytest.approx(-warmed, rel=1e-6)
+
+
 def _spectral():
     """Sheared flow and a sea-surface slope over a sloping floor."""
     from legoesm.grids.gaussian import (
@@ -380,17 +475,20 @@ def _spectral():
             g, (jnp.cos(2.0 * lon) * jnp.cos(lat) ** 2)[..., None] * 0.1 * shear)),
         T_hat=s.T_hat.replace(data=0.0 * s.T_hat.data))
     w = g.weights[:, None] / jnp.sum(g.weights) / g.n_lon
-    # the surface energy of this uniform water, 0.2 % denser than rho_0
-    g_eta = c.g * float(make_eos_fn(c.eos, c.eos_linear)(0.0, 35.0, 0.0)) / c.rho_0
+    eos = make_eos_fn(c.eos, c.eos_linear)
 
     def mechanical_and_heat(s):
         eta, depth = (sh_synthesis_3d(g, q.data[:, None]).real[..., 0]
                       for q in (s.eta_hat, s.H_bathy_hat))
-        h = compute_layer_thickness(eta, depth, z) * w[..., None]
+        h = compute_layer_thickness(eta, depth, z)
+        height = eta[..., None] - (jnp.cumsum(h, axis=-1) - 0.5 * h)
+        h = h * w[..., None]
         u, v = (q.real / g.cos_lat[:, None, None]
                 for q in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
-        return (jnp.sum(0.5 * h * (u ** 2 + v ** 2)) + 0.5 * g_eta * jnp.sum(w * eta ** 2),
-                constants.c_sw * jnp.sum(h * sh_synthesis_3d(g, s.T_hat.data).real))
+        T, S = (sh_synthesis_3d(g, q.data).real for q in (s.T_hat, s.S_hat))
+        # surface and interior together: warmer water stands higher
+        weight = c.g / c.rho_0 * (eos(T, S, 0.0 * T) * height)
+        return (jnp.sum(h * (0.5 * (u ** 2 + v ** 2) + weight)), constants.c_sw * jnp.sum(h * T))
 
     return g, z, c, s, mechanical_and_heat
 

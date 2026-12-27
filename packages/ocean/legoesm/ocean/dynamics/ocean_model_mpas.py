@@ -53,6 +53,7 @@ from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
 from legoesm.ocean.frictional_heat import (
     add_heat_to_column,
+    column_heat_capacity,
     face_friction_loss,
     free_surface_loss,
     potential_energy_of_mixing,
@@ -84,6 +85,7 @@ from legoesm.ocean.physics.vertical_mixing import (
     build_dz_half,
     implicit_vertical_diffusion_ocean,
     implicit_vertical_diffusion_ocean_pair,
+    implicit_vertical_exchange,
 )
 from legoesm.ocean.state import physics_with_constants
 from legoesm.ocean.vertical import (
@@ -719,6 +721,15 @@ class MPASOceanModel(IntegrationMixin):
         # 2. Update tracers (forward Euler)
         T_new = state.T.data + dt_tr * tend.dT_dt.data
         S_new = state.S.data + dt_tr * tend.dS_dt.data
+        # Potential energy that vertical mixing raises, taken from the heat (10)
+        mixing_work = 0.0
+        if config.frictional_heating and tend.dT_mixing is not None:
+            h_mix = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, z_coord,
+                min_water_column_m=config.min_water_column_m)
+            mixing_work = potential_energy_of_mixing(
+                state.T.data, state.S.data, dt_tr * h_mix * tend.dT_mixing,
+                dt_tr * h_mix * tend.dS_mixing, h_mix, self._eos_fn, config.rho_0, config.g)
 
         # 2a (coefficients). Vertical-mixing coefficients for the implicit
         # tracer solve (after the halo exchange below) and the momentum
@@ -1008,6 +1019,11 @@ class MPASOceanModel(IntegrationMixin):
                 # acceleration's own.
                 acc_T = acc_T + _extra(T_solved - T_solve, dz_cell)
                 acc_S = acc_S + _extra(S_solved - S_solve, dz_cell)
+            if config.frictional_heating:
+                mixing_work = mixing_work + potential_energy_of_mixing(
+                    T_solve, S_solve, *(implicit_vertical_exchange(
+                        q, K_v_cell, dz_half_cell, dt) for q in (T_solved, S_solved)),
+                    dz_cell, self._eos_fn, config.rho_0, config.g)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -1387,7 +1403,7 @@ class MPASOceanModel(IntegrationMixin):
             else:
                 S_corrected = tr_new
         if config.frictional_heating:
-            mixing_work = potential_energy_of_mixing(
+            mixing_work = mixing_work + potential_energy_of_mixing(
                 T_new, S_new, *limiter_mixing, h_k_old, self._eos_fn, config.rho_0, config.g)
 
         if (freshwater is not None and F_slow_eta is not None
@@ -1516,10 +1532,13 @@ class MPASOceanModel(IntegrationMixin):
             )
 
         if config.frictional_heating:
+            capacity = column_heat_capacity(
+                state_new.T.data, state_new.S.data, h_k_new, self._eos_fn,
+                config.rho_0, config.g)
             state_new = add_heat_to_column(
                 state_new, mask * (friction_heat_on_cells(
-                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss)
-                    - mixing_work / _consts.c_sw),
+                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss, c_sw=capacity)
+                    - mixing_work / capacity),
                 z_coord, config, state_new.T.data.dtype)
 
         if config.freeze_floor:

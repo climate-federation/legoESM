@@ -1049,8 +1049,19 @@ diagnostics; see "Known debt"):
   column (`potential_energy_of_mixing`).  Left: 2e-4 to 6e-4 of the exchange on
   lat-lon and MPAS after 40 minutes, 1e-3 after 48 hours, with and without a rough
   floor; 3e-3 on the cube, at any time step.  The exchange itself stays first order.
-- KNOWN: physical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water
-  too, and that energy is not taken from the heat.
+- Vertical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water, and
+  convection drops it.  Since 2026-12-27 that energy is taken from, or given to, the
+  column's heat, and the heat capacity counts the expansion of the warmed column
+  (`column_heat_capacity`, 1e-3 of the energy at 4 km).  Mixing in water at rest
+  closes to 4e-8 (5e-7 spectral).  Mixing along density surfaces (Redi) is not
+  charged: it lifts no water.  KNOWN, not returned: the potential energy the eddy
+  schemes (GM, MLE) release.
+- KNOWN, declared: the lat-lon, MPAS and cube oceans evaluate the baroclinic
+  pressure and the levels' slope at the resting sea level, and the free surface feels
+  `rho_0`.  The force `-g rho'/rho_0 grad(eta)` of surface water that is not `rho_0`
+  is absent, so that share of the surface energy exchange (0.2 % for water of
+  35 psu at 0 degC) is missing in the full potential energy.  It returns with the
+  wave: 2.5e14 J, 0.5 J/m2, in a 0.5 m global wave that turned 1.2e17 J into motion.
 - The MPAS barotropic substep turned the flow by Heun's method, which adds
   `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (4e-10 measured at
   60 s).  FIXED 2026-12-27: off-centred by `(f dt)^2 / 8`, it adds none and loses

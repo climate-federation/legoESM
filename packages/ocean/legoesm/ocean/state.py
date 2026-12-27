@@ -223,6 +223,10 @@ class OceanTendencies(NamedTuple):
     # energy the tracer transport releases.
     du_pressure: object = None
     dv_pressure: object = None
+    # vertical mixing's share of dT_dt / dS_dt [K/s, psu/s]; what it lifts is
+    # taken from the heat
+    dT_mixing: object = None
+    dS_mixing: object = None
 
 
 class OceanSurfaceForcing(NamedTuple):
@@ -1078,6 +1082,10 @@ class LatLonCGridOceanTendencies(NamedTuple):
     # energy the tracer transport releases.  None with the friction parts.
     du_pressure: object = None
     dv_pressure: object = None
+    # vertical mixing's share of dT_dt / dS_dt [K/s, psu/s]; what it lifts is
+    # taken from the heat
+    dT_mixing: object = None
+    dS_mixing: object = None
 
 
 

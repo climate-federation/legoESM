@@ -69,6 +69,7 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
+    add_shares,
     ocean_baroclinic_tendencies,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -751,6 +752,7 @@ def _mpas_tendencies_outside_core(
     # in ``step()`` (unconditionally stable).  The explicit tendency here
     # is skipped.  The legacy explicit path is kept for back-compat when
     # the flag is False.
+    mixing = None
     if not config.implicit_vertical_mixing:
         dz_half = z_coord.dz_half_ref  # (nlev-1,)
         dz = z_coord.dz_ref  # (nlev,)
@@ -780,6 +782,7 @@ def _mpas_tendencies_outside_core(
         vdiff_stack = vdiff_stack * mask[:, jnp.newaxis, jnp.newaxis]
         dT_dt_3d = dT_dt_3d + vdiff_stack[..., 0]
         dS_dt_3d = dS_dt_3d + vdiff_stack[..., 1]
+        mixing = (vdiff_stack[..., 0], vdiff_stack[..., 1])
 
     # ---- Physics (surface forcing, bottom drag, etc.) ----
     if physics_fn is not None:
@@ -800,6 +803,7 @@ def _mpas_tendencies_outside_core(
             friction = friction + phys.du_dt_friction.data * edge_mask_3d
         dT_dt_3d = dT_dt_3d + phys.dT_dt.data
         dS_dt_3d = dS_dt_3d + phys.dS_dt.data
+        mixing = add_shares(mixing, (phys.dT_mixing, phys.dS_mixing))
 
     # ---- Free surface tendency ----
     # deta/dt = -sum_k div(u_k * h_e_k)
@@ -884,6 +888,8 @@ def _mpas_tendencies_outside_core(
                              dims=("nEdges", "nlev"), units="m/s²"),
         du_dt_pressure=Field(data=(gradient_edge_3d(ke, mesh) - grad_B) * edge_mask_3d, name="du_dt_pressure",
                              dims=("nEdges", "nlev"), units="m/s²"),
+        dT_mixing=None if mixing is None else mixing[0],
+        dS_mixing=None if mixing is None else mixing[1],
     )
 
 
@@ -1447,9 +1453,10 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
 
     def sources(dvel, dT, dS, ctx):
         du = dvel[0]
-        phys_friction = None
+        phys_friction = phys_mixing = None
         if physics_fn is not None:
             phys = physics_fn(state, mesh, z_coord, surface_forcing)
+            phys_mixing = (phys.dT_mixing, phys.dS_mixing)
             du = du + phys.du_dt.data * edge_mask_3d
             if phys.du_dt_friction is not None:
                 phys_friction = phys.du_dt_friction.data * edge_mask_3d
@@ -1458,7 +1465,7 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         dT, dS = mpas_ocean_freshwater_salt_sources(
             dT, dS, state.T.data, state.S.data, ctx.h_k, mask, mesh, config,
             freshwater, surface_forcing, halo_refresh)
-        return (du,), dT, dS, phys_friction
+        return (du,), dT, dS, (phys_friction, phys_mixing)
 
     coeffs = OceanPECoeffs(config.rho_0, config.K_h, config.K_bih, config.K_v, config.A_v,
                            config.implicit_vertical_mixing, config.bottom_drag_r)
@@ -1497,7 +1504,9 @@ def mpas_ocean_pe_tendencies(state, mesh, z_coord, config=MPASOceanConfig(), *,
     vel_ref = None if sponge is None or sponge.u_ref is None else (sponge.u_ref,)
     t = ocean_baroclinic_tendencies((state.u.data,), state.T.data, state.S.data, ops,
                                     sponge=sponge, sponge_vel_ref=vel_ref)
-    friction = t.friction[0] if t.sources_info is None else t.friction[0] + t.sources_info
+    phys_friction, phys_mixing = t.sources_info
+    friction = t.friction[0] if phys_friction is None else t.friction[0] + phys_friction
+    mixing = add_shares(t.mixing, phys_mixing)
     return MPASOceanTendencies(
         du_dt=Field(data=t.dvel[0], name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=t.dT, name="dT_dt", dims=("nCells", "nlev"), units="degC/s"),
@@ -1508,4 +1517,6 @@ def mpas_ocean_pe_tendencies(state, mesh, z_coord, config=MPASOceanConfig(), *,
                              units="m/s²"),
         du_dt_pressure=Field(data=t.pressure[0], name="du_dt_pressure",
                              dims=("nEdges", "nlev"), units="m/s²"),
+        dT_mixing=None if mixing is None else mixing[0],
+        dS_mixing=None if mixing is None else mixing[1],
     )

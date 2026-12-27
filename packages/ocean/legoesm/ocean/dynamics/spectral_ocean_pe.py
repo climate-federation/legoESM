@@ -59,6 +59,7 @@ from legoesm.ocean.vertical import (
     compute_ocean_jacobian,
     vertical_advection_ocean,
 )
+from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
 from legoesm.ocean.state import SpectralOceanState, SpectralOceanConfig
 from legoesm.ocean.physics.mixing import vertical_diffusion
 
@@ -602,7 +603,13 @@ def spectral_ocean_tendencies(
             / cos_lat_safe[..., 0]
             + grad_x[..., 3] * (e_x[..., 0] - jnp.sum(slope_u * dsigma, axis=-1))
             + grad_y[..., 3] * (e_y[..., 0] - jnp.sum(slope_v * dsigma, axis=-1)))
-        dT_heat = column_loss / (constants.c_sw * jnp.sum(h_k.real, axis=-1))
+        if config.K_v > 0:      # what vertical mixing lifts is taken from the heat
+            column_loss = column_loss - potential_energy_of_mixing(
+                tracers_t[..., 0], tracers_t[..., 1],
+                *(h_k.real * tracer_vdiff[..., i] for i in (0, 1)), h_k.real,
+                eos_fn, config.rho_0, config.g)
+        dT_heat = column_loss / (jnp.sum(h_k.real, axis=-1) * column_heat_capacity(
+            tracers_t[..., 0], tracers_t[..., 1], h_k.real, eos_fn, config.rho_0, config.g))
         heat = jnp.broadcast_to(dT_heat[..., jnp.newaxis] * mask_3d, h_k.shape)
         _dtr_grid_flat = _dtr_grid_flat + jnp.stack(
             [heat, jnp.zeros_like(heat)], axis=-1).reshape(_dtr_grid_flat.shape)

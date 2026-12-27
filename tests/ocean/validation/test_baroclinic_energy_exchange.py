@@ -305,3 +305,27 @@ def test_spectral_ocean_budgets():
             sp.spectral_ocean_tendencies(s, g, z, c).div_hat.data)))
 
     assert force(start(T)) < 0.01 * force(start(T + wave))
+
+
+@pytest.mark.parametrize("precision,limit", [("fp64", 4e-13), ("fp32", 4e-5)])
+@pytest.mark.parametrize("core", [_latlon, _mpas_tvd], ids=["latlon", "mpas"])
+def test_uniform_salt_stays_uniform_on_cut_cells(core, precision, limit):
+    """Only if the volume change of every single cell is what its stored
+    transport brings.  A rough surface (1 m) over a rough floor for an hour;
+    measured 3.6e-14 psu in double, 1.1e-5 psu (3 units in the last place) in
+    single precision."""
+    set_policy(getattr(PrecisionPolicy, precision)())
+    m, s, _, kind, lat, z = _rough(core, cut=True)
+    dtype = jnp.dtype("float64" if precision == "fp64" else "float32")
+    s = jax.tree.map(lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x, s)
+    eta = jnp.asarray(np.random.default_rng(1).standard_normal(lat.shape), dtype)
+    if kind == "latlon":                                   # one level per polar row
+        eta = eta.at[0].set(eta[0, 0]).at[-1].set(eta[-1, 0])
+    s = s._replace(eta=s.eta.replace(data=eta * s.land_mask.data),
+                   T=s.T.replace(data=jnp.full_like(s.T.data, 10.0)),
+                   S=s.S.replace(data=jnp.full_like(s.S.data, 35.0)))
+    for _ in range(12):
+        s = m.step(s, 300.0)
+    wet = z.is_active * s.land_mask.data[..., None]
+    assert float(jnp.max(jnp.abs(s.u.data))) > 0.05        # the water does move
+    assert float(jnp.max(jnp.abs(s.S.data - 35.0) * wet)) < limit

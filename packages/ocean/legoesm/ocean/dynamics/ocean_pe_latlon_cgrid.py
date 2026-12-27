@@ -143,6 +143,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
+    add_shares,
     ocean_baroclinic_tendencies,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -2479,7 +2480,8 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
 def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
-    dS_dt)`` (advection + physics are added by the caller / step function)."""
+    dS_dt, mixing)`` (advection + physics are added by the caller / step
+    function); ``mixing``: the vertical part of both, None if there is none."""
     # --- 9. Tracer tendencies (diffusion + physics only) ---
     # Horizontal AND vertical tracer advection are handled in the step()
     # function using barotropic-averaged transport (Hallberg 1997, #102).
@@ -2544,12 +2546,14 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
 
         vdiff_stack = jax.vmap(_vdiff, in_axes=-1, out_axes=-1)(tracer_stack)
         tracer_tend_stack = horiz_stack + vdiff_stack
+        mixing = (vdiff_stack[..., 0], vdiff_stack[..., 1])
     else:
         tracer_tend_stack = horiz_stack
+        mixing = None
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
-    return dT_dt, dS_dt
+    return dT_dt, dS_dt, mixing
 
 
 def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
@@ -4892,6 +4896,7 @@ def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, 
     phys_K_v = None
     phys_A_v = None
     friction = None      # its part that is not surface stress, at faces
+    mixing = None        # vertical mixing's share of (dT_dt, dS_dt)
     if physics_fn is not None:
         u_cell = 0.5 * (u[:, :-1, :] + u[:, 1:, :])  # (n_lat, n_lon, nlev)
         v_cell = 0.5 * (v[:-1, :, :] + v[1:, :, :])   # (n_lat, n_lon, nlev)
@@ -4913,8 +4918,9 @@ def _bc_physics_tendencies(du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, 
         if getattr(phys, "du_friction", None) is not None:
             friction = (interp_cell_to_uface(phys.du_friction.data),
                         interp_to_v_points(phys.dv_friction.data, grid=grid))
+        mixing = (getattr(phys, "dT_mixing", None), getattr(phys, "dS_mixing", None))
     return (du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u, diag_phys_v,
-            friction)
+            friction, mixing)
 
 
 def surface_stress_faces(
@@ -6491,6 +6497,7 @@ def _latlon_tendencies_outside_core(
     )
 
     # --- Stage 9: tracer diffusion tendencies (dT_dt, dS_dt). ---
+    _mixing = None
     if momentum_only:
         # RK3 momentum sub-stages freeze T/S, so this tracer-diffusion
         # tendency is recomputed identically and DISCARDED by the caller
@@ -6509,7 +6516,7 @@ def _latlon_tendencies_outside_core(
         # -> T_ldf_local is T -> bit-identical.
         _T_ldf_local = T if ldf_state is None else ldf_state[0]
         _S_ldf_local = S if ldf_state is None else ldf_state[1]
-        dT_dt, dS_dt = _bc_tracer_tendencies(
+        dT_dt, dS_dt, _mixing = _bc_tracer_tendencies(
             _T_ldf_local, _S_ldf_local, config, grid, mask, J, z_coord)
     # AB2 "advective" scope: snapshot the LATERAL tracer-diffusion tendency
     # (computed from the pre-step tracer T^n/S^n, exactly Veros's
@@ -6748,7 +6755,7 @@ def _latlon_tendencies_outside_core(
     _tbud = bool(getattr(config, "store_tracer_budget", False))
     _tb_snap = [dT_dt] if _tbud else None
     (du_dt, dv_dt, dT_dt, dS_dt, phys_K_v, phys_A_v, diag_phys_u,
-     diag_phys_v, _phys_friction) = _bc_physics_tendencies(
+     diag_phys_v, _phys_friction, _phys_mixing) = _bc_physics_tendencies(
         du_dt, dv_dt, dT_dt, dS_dt, physics_fn, state, grid, z_coord,
         surface_forcing, u, v,
     )
@@ -6955,8 +6962,9 @@ def _latlon_tendencies_outside_core(
         dT_diss = None
         dS_diss = None
 
-    du_friction = dv_friction = du_pressure = dv_pressure = None
+    du_friction = dv_friction = du_pressure = dv_pressure = _mixing_out = None
     if _heats:
+        _mixing_out = add_shares(_mixing, _phys_mixing)
         if _phys_friction is not None:
             _friction = tuple(f + p for f, p in zip(_friction, _phys_friction))
         du_friction = Field(data=_friction[0] * u_mask_3d, name="du_friction",
@@ -6999,6 +7007,8 @@ def _latlon_tendencies_outside_core(
         dv_friction=dv_friction,
         du_pressure=du_pressure,
         dv_pressure=dv_pressure,
+        dT_mixing=None if _mixing_out is None else _mixing_out[0],
+        dS_mixing=None if _mixing_out is None else _mixing_out[1],
     )
 
     if not diagnose_momentum:
@@ -7378,12 +7388,13 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
 
     def sources(dvel, dT, dS, ctx):
         (u, v) = ctx.vel
-        du, dv, dT, dS, K_v, A_v, _, _, phys_friction = _bc_physics_tendencies(
+        du, dv, dT, dS, K_v, A_v, _, _, phys_friction, phys_mixing = _bc_physics_tendencies(
             dvel[0], dvel[1], dT, dS, physics_fn, state, grid, z_coord, surface_forcing, u, v)
         du, dv, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
             du, dv, dT, dS, surface_forcing, u, v, state.T.data, state.S.data, ctx.h_k,
             z_coord, ctx.jacobian, grid, config.rho_0, mask, mask_3d, config)
-        return (du, dv), dT, dS, (K_v, A_v, captured.get("kdiss_h_cell"), phys_friction)
+        return (du, dv), dT, dS, (K_v, A_v, captured.get("kdiss_h_cell"), phys_friction,
+                                  phys_mixing)
 
     bd = config.bottom_drag
     coeffs = OceanPECoeffs(config.rho_0, config.K_h, config.K_bih, config.K_v, config.A_v,
@@ -7424,7 +7435,8 @@ def latlon_ocean_pe_tendencies(state, grid, z_coord, config=None, sponge=None,
     t = ocean_baroclinic_tendencies((state.u.data, state.v.data), state.T.data,
                                     state.S.data, ops, sponge=sponge, sponge_vel_ref=vel_ref,
                                     tracers=not momentum_only)
-    K_v, A_v, kdiss, phys_friction = t.sources_info
+    K_v, A_v, kdiss, phys_friction, phys_mixing = t.sources_info
+    mixing = add_shares(t.mixing, phys_mixing)
     heats = resolve_frictional_heating(
         LatLonCGridOceanConfig.from_flat() if config is None else config)
     friction = t.friction
@@ -7452,6 +7464,8 @@ def latlon_ocean_pe_tendencies(state, grid, z_coord, config=None, sponge=None,
             data=t.pressure[0], name="du_pressure", dims=("lat", "lon_u", "level"), units="m/s^2"),
         dv_pressure=None if not heats else Field(
             data=t.pressure[1], name="dv_pressure", dims=("lat_v", "lon", "level"), units="m/s^2"),
+        dT_mixing=None if mixing is None or not heats else mixing[0],
+        dS_mixing=None if mixing is None or not heats else mixing[1],
         K_v=K_v,
         A_v=A_v,
         Ah_kediss_cell=(None if kdiss is None else Field(

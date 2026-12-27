@@ -4,7 +4,7 @@ A momentum operator that dissipates hands over the column kinetic energy it
 removed [m^3/s^2 per rho_0], and so do the surface-wave solver and the
 first-order time stepping (:func:`free_surface_loss`); numerical mixing takes
 what it lifts (:func:`potential_energy_of_mixing`).  Divided by the heat
-capacity the sum is added to the state's ``heat_residual`` [K m, positive
+capacity (:func:`column_heat_capacity`) the sum is added to the state's ``heat_residual`` [K m, positive
 warms the column].  At the end of the step :func:`flush_heat_residual` moves
 it into ``T`` as far as the storage precision resolves it.  Heat content plus
 mechanical energy is then unchanged by friction, to round-off, on every grid.
@@ -20,7 +20,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.ocean.vertical import compute_layer_thickness
 
-__all__ = ["add_heat_to_column", "face_friction_loss", "flush_heat_residual",
+__all__ = ["add_heat_to_column", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
            "free_surface_loss", "friction_heat_on_cells",
            "potential_energy_of_mixing", "resolve_frictional_heating",
            "warn_if_friction_is_lost"]
@@ -63,8 +63,28 @@ def potential_energy_of_mixing(T, S, dT, dS, h, eos_fn, rho_0, g):
     zero over the column.  A layer's centre lies ``z`` above the surface
     (``z < 0``), and the energy of its water changes by ``g z drho``, at half
     its pressure: the mean over the water above it, which the Boussinesq energy
-    integrates (exact for a density linear in pressure).
+    integrates (exact for a density linear in pressure).  ``T``, ``S`` are the
+    values before the exchange; the density is linearised halfway through it,
+    which is exact for a density quadratic in them.
     """
+    gap = jnp.where(h > 0.0, h, 1.0)
+    return _potential_energy_change(
+        T + 0.5 * dT / gap, S + 0.5 * dS / gap, dT, dS, h, eos_fn, rho_0, g)
+
+
+def column_heat_capacity(T, S, h, eos_fn, rho_0, g, c_sw=constants.c_sw):
+    """Energy [J/kg/K] that warms a whole water column by 1 K.
+
+    Warm water expands, which raises the column: about 1e-3 of ``c_sw`` at
+    4 km (``alpha g H / 2``).  Divided by ``c_sw`` alone, the energy friction
+    removes came back 0.1 % too large."""
+    raised = _potential_energy_change(T, S, h, jnp.zeros_like(h), h, eos_fn, rho_0, g)
+    depth = jnp.sum(h, axis=-1)
+    return c_sw + raised / jnp.where(depth > 0.0, depth, 1.0)
+
+
+def _potential_energy_change(T, S, dT, dS, h, eos_fn, rho_0, g):
+    """Energy [m^3/s^2 per rho_0] that small content changes ``dT``, ``dS`` add."""
     dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
     T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
     depth = jnp.cumsum(h, axis=-1) - 0.5 * h

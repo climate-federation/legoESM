@@ -803,6 +803,7 @@ def ocean_baroclinic_tendencies_cdgrid(
         vdiff_stack = 0.0
         tracer_tend_stack = horiz_stack + vert_adv_stack
     source_stack = source_flat.reshape(horiz_stack.shape) + vdiff_stack
+    mixing_stack = jnp.zeros_like(source_stack) + vdiff_stack
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
@@ -898,6 +899,8 @@ def ocean_baroclinic_tendencies_cdgrid(
         if phys.du_friction is not None:      # all but the surface stress
             du_friction = du_friction + phys.du_friction.data
             dv_friction = dv_friction + phys.dv_friction.data
+        if phys.dT_mixing is not None:
+            mixing_stack = mixing_stack + jnp.stack([phys.dT_mixing, phys.dS_mixing], axis=-1)
         dT_source = dT_source + phys.dT_dt.data
         dS_source = dS_source + phys.dS_dt.data
 
@@ -943,4 +946,6 @@ def ocean_baroclinic_tendencies_cdgrid(
         dv_friction=dv_friction * wet_3d,
         du_pressure=du_pressure * wet_3d,
         dv_pressure=dv_pressure * wet_3d,
+        dT_mixing=mixing_stack[..., 0] * wet_3d,
+        dS_mixing=mixing_stack[..., 1] * wet_3d,
     )
