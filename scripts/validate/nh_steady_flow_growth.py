@@ -195,12 +195,14 @@ CORES = {"spectral": Spectral, "mpas": MPAS}
 
 def _meta(a, core):
     import jax
+    import legoesm
     sha, dirty = (subprocess.check_output(
         ["git", "-c", "safe.directory=*", *cmd],
         cwd=Path(__file__).resolve().parent, text=True).strip()
         for cmd in (["rev-parse", "HEAD"], ["status", "--porcelain", "-uno"]))
     return {"argv": sys.argv, "git_sha": sha, "dirty": dirty,
-            "config": repr(core.config), "devices": [str(d) for d in jax.devices()]}
+            "config": repr(core.config), "legoesm": list(legoesm.__path__),
+            "devices": [str(d) for d in jax.devices()]}
 
 
 def march(a):
