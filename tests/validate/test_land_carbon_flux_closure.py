@@ -32,19 +32,24 @@ def test_closure_refuses_nan_column():
         v.closure(np.array([1.0, np.nan]), np.zeros(2), np.ones(2))
 
 
-@pytest.mark.parametrize("average, result", [("mean", 0), ("inst", None)])
-def test_only_window_means_are_accepted(tmp_path, average, result):
-    """One year, two columns, GPP 3 = +2 in wood and 1 respired; an instantaneous tape says nothing about a year."""
+@pytest.mark.parametrize("change, message", [
+    ({}, None), ({"tape_average": "inst"}, "one year"), ({"tape_freq": "monthly"}, "one year"), ({"year_label": "all"}, "one year"),
+    ({"year_label": "1903"}, "do not bound"), ({"start": (1902, 100, 0)}, "do not bound"), ({"end": (1902, 200, 0)}, "do not bound")])
+def test_tape_and_restarts_must_cover_the_same_whole_year(tmp_path, change, message):
+    """GPP 3, of which 1 respired and 2 into wood; the numbers alone would also pass for another year with the same growth."""
+    import json
     import xarray as xr
     flux = {"c_gpp": 3.0, "c_r_auto": 1.0, "c_r_het": 0.0, "c_unmet_npp_deficit": 0.0}
+    attrs = {k: change.get(k, d) for k, d in (("tape_freq", "annual"), ("tape_average", "mean"), ("year_label", "1902"))}
     xr.Dataset({**{k: (("time", "ncol"), np.full((1, 2), x)) for k, x in flux.items()}, "land_fraction": ("ncol", np.ones(2))},
-               attrs={"tape_average": average}).to_netcdf(tmp_path / "tape.nc")
-    for name, day, wood in (("a", 0.0, 0.0), ("b", 365.0, 730.0)):
-        np.savez(tmp_path / f"{name}.npz", t_end_s=day * 86400.0,
+               attrs=attrs).to_netcdf(tmp_path / "tape.nc")
+    for name, date, wood in (("start", (1902, 0, 0), 0.0), ("end", (1903, 0, 0), 730.0)):
+        stamp = dict(zip(("year_final", "doy_final", "hour_final"), change.get(name, date)))
+        np.savez(tmp_path / f"{name}.npz", metadata_json=json.dumps(stamp),
                  **{f"carbon_{q}": np.full(2, wood if q == "C_wood" else 1.0) for q in v.POOLS})
-    argv = ["--tape", str(tmp_path / "tape.nc"), "--restart-start", str(tmp_path / "a.npz"), "--restart-end", str(tmp_path / "b.npz"), "--days", "365"]
-    if result is None:
-        with pytest.raises(SystemExit, match="window means"):
-            v.main(argv)
+    argv = ["--tape", str(tmp_path / "tape.nc"), "--restart-start", str(tmp_path / "start.npz"), "--restart-end", str(tmp_path / "end.npz")]
+    if message is None:
+        assert v.main(argv) == 0
     else:
-        assert v.main(argv) == result
+        with pytest.raises(SystemExit, match=message):
+            v.main(argv)
