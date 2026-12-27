@@ -3,7 +3,8 @@
 Two sources.  ``--cam-h0 GLOB``: twelve monthly history files (h0) of one year of the original CAM6 with MAM4.
 The 14 constituents outside droplets are its monthly means; HETFRZ_IMMERSED_FIELDS, the soot, fine-dust and
 coarse-dust particles inside droplets per kg of CLOUDY air, are the monthly means of the numbers its own freezing
-routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean) over air density and cloud cover (CLOUD).
+routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean) over air density and stratiform cloud cover
+(CLOUD - CONCLD; CAM's AST, the cover the freezing routine and the microphysics see).
 
 ``--cesm2-dir DIR --ratio R``: HYBRID forcing (HANDOFF votes 20-22): the 14 MAM4 constituents hetfrz_classnuc_cam reads come from the CESM2.2 PPE
 member-000 climatology (the model's sha256-pinned cam6_aerosol_dir, 3-year mean per calendar month), except dust
@@ -33,7 +34,7 @@ from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
     HETFRZ_FIELDS, HETFRZ_IMMERSED_FIELDS, hetfrz_props)
 from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import PER_CM3
 
-CLOUD_MIN = 0.01      # [-] monthly cloud cover below which the number per cloudy air is not raised further
+COVER_MIN = 0.05      # [-] monthly cloud cover below which the number per cloudy air is not raised further
 IMMERSED_H0 = dict(zip(HETFRZ_IMMERSED_FIELDS, ("bc_c1_num", "dst_c1_num", "dst_c3_num")))   # [#/cm3], grid mean
 YEAR_OF_MONTH = (1980,) * 5 + (1979,) * 7     # vote 20 B3: the Jan-1980 and Jul-1979 arms see their own months
 PAIRS = {"dust": ("dst_a1", "dst_a3", "mmrdust"), "bc": ("bc_a1", "bc_a4", "mmrbc")}
@@ -64,10 +65,10 @@ def split_modes(total, ppe_a, ppe_b, ratio):
     return frac * inter, (1.0 - frac) * inter, n_fb
 
 
-def per_cloudy_kg(num_cm3, T, p, cloud):
+def per_cloudy_kg(num_cm3, T, p, cover):
     """Particles inside droplets per kg of CLOUDY air [1/kg] from their grid-mean number [#/cm3], temperature [K],
-    pressure [Pa] and cloud cover [-]."""
-    return num_cm3 * PER_CM3 * constants.R_d * T / p / np.maximum(cloud, CLOUD_MIN)
+    pressure [Pa] and stratiform cloud cover [-]."""
+    return num_cm3 * PER_CM3 * constants.R_d * T / p / np.maximum(cover, COVER_MIN)
 
 
 def read_cam_history(paths):
@@ -93,7 +94,7 @@ def read_cam_history(paths):
             for k, v in IMMERSED_H0.items():
                 if d[v].units.replace("^", "") != "#/cm3":
                     raise ValueError(f"{path}: {v} is in {d[v].units!r}, expected #/cm3")
-                fields[k].append(per_cloudy_kg(get(v), get("T"), p, get("CLOUD")))
+                fields[k].append(per_cloudy_kg(get(v), get("T"), p, get("CLOUD") - get("CONCLD")))
             ps.append(get("PS"))
     return ({k: np.stack(v) for k, v in fields.items()}, np.stack(ps), *grid)
 
@@ -138,7 +139,7 @@ def main():
 
     if a.cam_h0:
         paths = sorted(glob.glob(a.cam_h0))
-        out = write(*read_cam_history(paths), {"cam_h0": paths, "cloud_min": CLOUD_MIN}, {})
+        out = write(*read_cam_history(paths), {"cam_h0": paths, "cover_min": COVER_MIN}, {})
         for k in HETFRZ_IMMERSED_FIELDS:
             print(k, "per kg of cloudy air, median, global max", float(np.median(out[k])), float(out[k].max()))
         return

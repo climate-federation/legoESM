@@ -416,14 +416,15 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
             d.createVariable("hyam", "f8", ("lev",))[:], d.createVariable("hybm", "f8", ("lev",))[:] = [0.2, 0.0], [0.3, 1.0]
             d.createVariable("P0", "f8", ())[...] = 1.0e5
             d.createVariable("PS", "f4", ("time", "lat", "lon"))[:] = 1.0e5
-            for k in H.HETFRZ_FIELDS + ("T", "CLOUD") + tuple(BLD.IMMERSED_H0.values()):
-                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = {"T": 250.0, "CLOUD": 0.25}.get(k, m + 1.0)
+            for k in H.HETFRZ_FIELDS + ("T", "CLOUD", "CONCLD") + tuple(BLD.IMMERSED_H0.values()):
+                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = {
+                    "T": 250.0, "CLOUD": 0.35, "CONCLD": 0.1}.get(k, m + 1.0)
                 d[k].units = "#/cm3"
-            d["CLOUD"][0, 1, 0, 0] = 0.0
+            d["CLOUD"][0, 1, 0, 0] = 0.1
     f, ps, *_ = BLD.read_cam_history(paths)
     want = (np.arange(12) + 1.0) * 1.0e6 * C.R_d * 250.0 / 5.0e4 / 0.25
     np.testing.assert_allclose(f["n_imm_dst3"][:, 0, 1, 1], want, rtol=1e-12)
-    np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.CLOUD_MIN, rtol=1e-12)
+    np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.COVER_MIN, rtol=1e-12)
     assert ps.shape == (12, 2, 3) and f["num_a1"][3, 0, 0, 0] == 4.0
     with pytest.raises(ValueError, match="month 1"):
         BLD.read_cam_history(paths[1:] + paths[:1])
