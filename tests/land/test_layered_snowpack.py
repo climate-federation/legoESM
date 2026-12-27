@@ -401,14 +401,28 @@ def test_sublimation_clamped_to_top_layer_and_water_closes():
     st1, out = _run(cfg, st, f, 1, dt)
     _, resp, sfc = out[0]
     p = snow_remap_compact(snow_add_mass(_pack(st), 0.0, 271.0), dt, 12.0)
-    frac = float(snow_cover_fraction(total_water(p), cfg.land_albedo)[0])
-    demand = frac * float(sfc.lhflx[0]) / constants.L_s * dt
+    assert int(sfc.n_held) == 0
+    demand = float(sfc.LE_snow[0]) / constants.L_s * dt        # the pack's own share
     assert demand > float(p.swe_ice[0, 0]), (demand, float(p.swe_ice[0, 0]))  # clamp binds
     assert bool(jnp.all(st1.snow_ice_layers >= 0.0))
     assert float(resp.lhflx[0]) < float(sfc.lhflx[0])
     W1 = st1.snow_depth + _soil_water(cfg, st1)
     np.testing.assert_allclose(W1 - W0, -(resp.surface_mass_flux + resp.freshwater_flux)
                                * dt, atol=1e-6)
+
+
+def test_held_column_reports_the_heat_of_its_unchanged_state():
+    """A rejected step restores pack and soil, so the reported ledger must give zero."""
+    cfg = _cfg()
+    st = _state(cfg, 2, T_soil=268.0, swe=30.0)
+    f = _forcing(2, T_air=265.0, snow=1e-4)
+    f = f._replace(T_lowest=f.T_lowest.at[0].set(jnp.nan))
+    new, _, _, sfc = step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=jnp.full(2, 0.9))
+    assert np.asarray(sfc.held).tolist() == [True, False]
+    np.testing.assert_array_equal(new.T_soil[0], st.T_soil[0])
+    ledger = 1800.0 * (sfc.snow_ground_heat_applied + cfg.thermal.Q_geothermal) + sfc.snow_advected_heat
+    assert float(ledger[0]) == 0.0 and np.isfinite(float(ledger[1])) and float(ledger[1]) != 0.0
 
 
 @pytest.mark.parametrize("scheme, nstep", [("seb", 3), ("two_leaf", 1), ("two_leaf_implicit", 1)])
@@ -740,6 +754,9 @@ def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
         # what the air did not take, unmet demand included, went into the column
         want = sfc.Rn_ext - sfc.residual_ext - resp.shflx - resp.lhflx
         np.testing.assert_allclose(sfc.snow_ground_heat_applied, want, rtol=0, atol=1e-6)
+        # ... and all of the unmet demand (no canopy dew here) left as sensible heat
+        np.testing.assert_allclose(resp.shflx - sfc.shflx, sfc.lhflx - resp.lhflx,
+                                   rtol=0, atol=1e-9)
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
               + _soil_dE(s, s_new, grid, hc, tc))
         src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat

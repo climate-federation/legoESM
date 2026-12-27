@@ -1385,6 +1385,7 @@ def _step_multilayer_land_impl(
                        jnp.where(has_snow, lhflx_ground, 0.0)
                        + jnp.where(transp_to_snow, lhflx_transp, 0.0))
         sublim_demand = snow_latent / charged_latent_heat(_lsch, _T_charge, ice=True)
+        _dew_to_snow = jnp.zeros_like(lhflx)
     else:
         # The ground's vapour mass is LE_soil / L_soil; its snow weight w leaves
         # the pack as ice at the L_s(T_surface) it was charged, the rest is soil
@@ -1659,19 +1660,11 @@ def _step_multilayer_land_impl(
         # transpiration sink; wet_evap <= evap_transp keeps this >= 0.
         evap_transp = evap_transp - _wet_evap
 
-    # Sublimation cost of snow charged below L_s: the charge the scheme made for the
-    # mass that actually left the pack minus its L_s, the realised share of
-    # ``snow_latent`` (all of it unless the pack capped the demand) less
-    # sublim_actual * L_s.  Zero for SimpleSEB (charges L_s) and ~0 for ground
-    # snow; (L_leaf - L_s) * E for canopy dew over snow.  Both snow schemes keep
-    # it in the ground heat flux.  Sign: W/m^2, positive = INTO the column.
-    if scheme_is_seb:
-        _sublim_cost = jnp.zeros_like(sublim_actual)
-    else:
-        _nz = sublim_demand != 0.0
-        _realised = jnp.where(
-            _nz, sublim_actual / jnp.where(_nz, sublim_demand, 1.0), 1.0)
-        _sublim_cost = _realised * snow_latent - sublim_actual * _L_s_T
+    # Canopy dew frosts the pack (L_s) but was charged L_leaf: the ground heat flux
+    # pays the difference, whether or not the pack capped the sublimation beside
+    # it.  Ground snow is charged L_s inside the solve and SimpleSEB charges L_s,
+    # so they add nothing.  Sign: W/m^2, positive = INTO the column (frost warms).
+    _sublim_cost = _dew_to_snow * (1.0 - _L_s_T / _L_v_T)
 
     if layered:
         # FINAL combined pack+soil solve with the converged ground flux (plus the
@@ -2271,12 +2264,15 @@ def _step_multilayer_land_impl(
         n_fallback_rejected=_n_fb_rej,
         soil_unconverged=~richards_out.converged)
     if layered:
+        # A held column kept its state: nothing advected, no net heat from above.
         surface_out = surface_out._replace(
             snow_T_top_excess=snow_T_top_excess,
-            snow_advected_heat=(snow_advected_heat - snow_drainage_heat
-                                if snow_drain_sensible is None else
-                                snow_advected_heat - snow_drainage_heat + snow_drain_sensible),
-            snow_ground_heat_applied=snow_ground_heat_applied)
+            snow_advected_heat=jnp.where(_held_mask, 0.0, (
+                snow_advected_heat - snow_drainage_heat
+                if snow_drain_sensible is None else
+                snow_advected_heat - snow_drainage_heat + snow_drain_sensible)),
+            snow_ground_heat_applied=jnp.where(
+                _held_mask, -config.thermal.Q_geothermal, snow_ground_heat_applied))
 
     return new_state, response, carbon_state_new, surface_out
 
