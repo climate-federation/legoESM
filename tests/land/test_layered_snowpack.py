@@ -506,6 +506,22 @@ def test_top_layer_does_not_overshoot_across_freezing(T0, sw, T_air):
     assert abs(d["layered"]) > 5.0 and abs(d["layered"] - d["bulk"]) < 3.0, d
 
 
+def test_moist_cold_night_follows_the_short_step_solution():
+    """Six half hours of a cold night over moist soil at 0.2 C, freeze/thaw on: water
+    drawn into the frozen top layer frees fusion heat there.  Left in that layer it
+    kept it 2 K too warm; conducted, the 1800 s steps end where 300 s steps do."""
+    cfg = _cfg("layered", TwoLeafCanopyConfig(implicit_ground_flux=True))
+    cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=True))
+    st0 = seed_snow_layers(init_multilayer_land_state(1, cfg, T_init=273.35, theta_init=0.12), cfg)
+    f = _forcing(1, T_air=255.0, sw=0.0, lw=220.0, q=0.002, wind=1.0)
+    lp = bare_canopy_params(1)._replace(LAI=jnp.full(1, 0.5))
+    end = {}
+    for dt in (1800.0, 300.0):
+        st, _ = _run(cfg, st0, f, int(6 * 1800 / dt), dt, lp=lp)
+        end[dt] = float(st.T_soil[0, 0])
+    assert end[300.0] < TF - 8.0 and abs(end[1800.0] - end[300.0]) < 0.5, end
+
+
 def _consistent_flux(cfg, st, sfc, T_top):
     """G at the skin the step ended with: snow top ``T_top``, linear about T_ref."""
     f = snow_cover_fraction(st.snow_depth, cfg.land_albedo)
@@ -982,10 +998,10 @@ def test_freeze_thaw_closes_energy_in_both_directions(case):
     f = {"freeze_wet_soil": _forcing(1, T_air=250.0, lw=170.0, sw=0.0, q=0.0005),
          # Since #1815 (user 2026-10-06) only liquid water evaporates, so a hard-
          # frozen top delivers no vapour and the old 268 K / 400 W/m2 case thawed
-         # the top instead (273.98 K after 12 steps).  272 K / 250 W/m2 (measured
-         # 2026-10-16): top <= 273.04 K with ice >= 0.158, 1.3e-3 of top-layer
+         # the top instead (273.98 K after 12 steps).  272 K / 300 W/m2 (measured
+         # 2026-12-27): top <= 273.07 K with ice >= 0.153, 1.5e-3 of top-layer
          # water evaporated (Richards redistribution alone moves ~5e-6).
-         "evaporate_frozen_top": _forcing(1, T_air=271.0, sw=250.0, lw=230.0, q=0.0002,
+         "evaporate_frozen_top": _forcing(1, T_air=271.0, sw=300.0, lw=230.0, q=0.0002,
                                           wind=8.0),
          "rain_on_frozen": _forcing(1, T_air=276.0, rain=1e-3, sw=0.0, lw=300.0,
                                     q=0.005)}[case]
@@ -997,7 +1013,7 @@ def test_freeze_thaw_closes_energy_in_both_directions(case):
     elif case == "evaporate_frozen_top":
         assert float(s0.theta_soil[0, 0] - s1.theta_soil[0, 0]) > 5e-4
         # No rain or snow: the column's water loss is the delivered vapour
-        # (0.0044 kg/m2 measured; 0 at the sw 200 forcing that delivered none).
+        # (0.0055 kg/m2 measured; 0 at the sw 200 forcing that delivered none).
         assert float((_soil_water(cfg, s0) - _soil_water(cfg, s1))[0]) > 1e-3
         for _, b in pairs:                       # frozen at EVERY step
             assert float(b.T_soil[0, 0]) < TF
