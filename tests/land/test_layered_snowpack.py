@@ -976,9 +976,10 @@ def test_exported_humidity_implies_realised_vapour_flux_mixed_sign(frac, dry):
 
 
 def test_wet_leaves_over_dry_soil_and_a_trace_pack_close_water_and_energy():
-    """Leaf interception together with layered snow, freeze/thaw and the implicit canopy
-    flux: rain, then sun over soil at its dry floor.  The leaves' water is counted once:
-    column water, the ground's heat and the reported fluxes close every step."""
+    """Leaf interception together with layered snow, the freeze/thaw energy bookkeeping
+    (this warm soil never freezes) and the implicit canopy flux: rain, then sun over soil
+    at its dry floor.  Column water, the ground's heat and the reported fluxes close every
+    step; dropping the leaves' water from the rebuilt evaporation fails it."""
     from legoesm.land.canopy.interception import InterceptionConfig
     from legoesm.land.richards import dry_floor
     cfg = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))._replace(
