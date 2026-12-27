@@ -1370,7 +1370,13 @@ def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land,
 
 def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity):
     """Net sunlight and longwave [W/m2 of ice, + into it] of the ice in one
-    radiation solve: the ice's share of the boundary that solve was given."""
+    radiation solve: the ice's share of the boundary that solve was given.
+
+    The boundary sums the tiles' emission (:func:`land_radiating_surface`), so
+    ice, water and land add up to the solve's longwave, but for the solver's
+    band tables against ``sigma T^4`` (at most 0.09 W/m2, see
+    ``forcing.surface_utils.handback_tile_radiation``).  The gray scheme gets a
+    blended temperature instead: up to 4 W/m2 at half cover with 243 K ice."""
     return (sw_down * (1.0 - albedo_ice),
             emissivity * (lw_down - constants.sigma_sb * T_skin ** 4))
 
@@ -18836,8 +18842,7 @@ class ModelDriver:
                                         and _sd[1] is not None) else None)
                 if _ice_cover_on:
                     # The ice's own radiation, at the albedo and skin of the
-                    # solve and held with it: ice and atmosphere exchange the
-                    # same amount.
+                    # solve and held with it, as the atmosphere's is.
                     if _use_rad and _is_phys_step:
                         _ice_rad_held = _ice_rad_jit(
                             *(jnp.asarray(_sd[_sfc_diag_slot(_k)].data,

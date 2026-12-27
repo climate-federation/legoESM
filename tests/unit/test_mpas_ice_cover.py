@@ -14,7 +14,12 @@ from legoesm import constants
 from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
 from legoesm.driver.model_driver import _ICE_CKPT_KEYS as ICE_KEYS
-from legoesm.driver.model_driver import ModelDriver, ice_cover_step, ice_tile_net_radiation
+from legoesm.driver.model_driver import (
+    ModelDriver,
+    ice_cover_step,
+    ice_tile_net_radiation,
+    land_radiating_surface,
+)
 from legoesm.ice import prescribed_cover as C
 from scripts.validate.shared.mpas_land import DT, MPAS_NLEV, MPAS_RES, _patch_land_loaders
 
@@ -53,7 +58,7 @@ def test_the_option_needs_the_ice_tiles_own_fluxes():
     assert "sea_ice_flux_split" in elsewhere and "only on the MPAS mesh" in elsewhere
 
 
-@pytest.mark.parametrize("kw", [{"ice_thickness_m": 1.5}, {"albedo_ice": 0.7}])
+@pytest.mark.parametrize("kw", [{"ice_thickness_m": 1.5}, {"albedo_ice": 0.7}, {"sea_ice_melt_ramp_width_K": 2.0}])
 def test_settings_the_option_does_not_read_are_refused(kw):
     assert "silently inert" in _errors(_cfg(**kw))
 
@@ -64,6 +69,20 @@ def test_start_file_without_the_option_is_refused():
 
 
 # --- the pieces the loop compiles --------------------------------------------
+
+def test_ice_and_water_add_up_to_the_longwave_of_the_solve():
+    """The radiation boundary of a partly covered cell emits what its two tiles emit."""
+    sic, sst, skin, down = jnp.array([0.0, 0.5, 1.0]), 271.35, jnp.array([243.0, 243.0, 243.0]), 180.0
+    T, eps = land_radiating_surface(jnp.full(3, sst), sic, 1.0, skin, 0.95)
+    solve = eps * (down - constants.sigma_sb * T ** 4)
+    ice = ice_tile_net_radiation(0.0, down, 0.8, skin, 0.95)[1]
+    water = ice_tile_net_radiation(0.0, down, 0.06, sst, 1.0)[1]
+    np.testing.assert_allclose(solve, sic * ice + (1.0 - sic) * water, rtol=1e-12)
+    # a blended temperature, which only the gray scheme gets, does not
+    gray = down - constants.sigma_sb * (0.5 * (sst + 243.0)) ** 4
+    both = 0.5 * (2.0 * down - constants.sigma_sb * (sst ** 4 + 243.0 ** 4))
+    assert 4.0 < gray - both < 5.0
+
 
 def test_ice_takes_its_own_share_of_the_radiation():
     """With the ice at its share and the rest of the cell at its own, the
