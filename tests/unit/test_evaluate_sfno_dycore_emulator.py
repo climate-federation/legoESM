@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
     _args,
@@ -85,7 +86,6 @@ def test_scores_a_run_and_persistence_is_the_input(data, tmp_path):  # noqa: F81
 
 def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa: F811
     import shutil
-    import pytest
     root = tmp_path / "own"                     # a copy: the fixture is shared
     shutil.copytree(data[0], root)
     run = tmp_path / "run"
@@ -153,10 +153,11 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
         ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
 
 
-def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("wind", [(), ("--wind-scalars", "both")])
+def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path, wind):  # noqa: F811
     root, grid = native_data
     run = tmp_path / "run"
-    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--full-truncation"))
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--full-truncation", *wind))
     static = np.load(root / "grid_static.npz")
     fine, data_grid = (trainer.make_grid(static, "double", f) for f in (True, False))
     assert fine.n_max == fine.n_lat - 1 > data_grid.n_max == int(static["n_max"])

@@ -609,6 +609,69 @@ def test_native_training_runs_resumes_and_needs_its_flag(native_data, data, tmp_
             trainer.main(_args(root, tmp_path / "c", 1, f"--conserve-q-width={bad}"))
 
 
+@pytest.mark.parametrize("precision,tol", [("double", 1e-12), ("single", 1e-5)])
+def test_wind_scalars_of_known_winds_and_back(precision, tol):
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_analysis_3d, uv_from_vordiv_3d
+    dtype = {"double": jnp.float64, "single": jnp.float32}[precision]
+    grid = create_gaussian_grid(20, dealiasing="linear", run_dtype=dtype)
+    s, c = (np.asarray(a, np.float64)[:, None, None] for a in (grid.sin_lat, grid.cos_lat))
+    shape = (grid.n_lat, grid.n_lon, 1)
+    near = lambda a, b: np.testing.assert_allclose(  # noqa: E731
+        np.asarray(a, np.float64), np.broadcast_to(b, np.shape(a)), atol=30 * tol)
+    # solid-body rotation u = 10 cos(lat): vorticity 20 sin(lat) / a, one harmonic of
+    # degree 1; times sin(lat): (20 / a) P2(sin(lat)), one harmonic of degree 2
+    u = jnp.asarray(np.broadcast_to(10.0 * c, shape), dtype)
+    got = trainer.wind_scalars(grid, u, 0.0 * u)
+    assert got.dtype == dtype
+    want = (20.0 * s / np.sqrt(2.0), 0.0, 10.0 * (3.0 * s ** 2 - 1.0) / np.sqrt(6.0), 0.0)
+    for k, w in enumerate(want):
+        near(got[..., k], np.broadcast_to(w, shape)[..., 0])
+    # any band-limited wind: its two parts give it back, and in the right order
+    rng = np.random.default_rng(0)
+    hat = sh_analysis_3d(grid, jnp.asarray(rng.normal(size=(*shape[:2], 4)), dtype))
+    hat = hat * (np.asarray(grid.ls)[:, None] > 0) * 1e-6
+    vor, div = hat[:, :2], hat[:, 2:]
+    u, v = (a / c for a in uv_from_vordiv_3d(grid, vor, div))
+    scalars = trainer.wind_scalars(grid, u.astype(dtype), v.astype(dtype))
+    size = float(np.abs(np.asarray(u)).max())
+    for a, b in zip(trainer.wind_from_scalars(grid, scalars[..., :4]), (u, v)):
+        assert np.abs(np.asarray(a) - np.asarray(b)).max() < 100 * tol * size
+    turned, _ = (a / c for a in uv_from_vordiv_3d(grid, vor, 0.0 * div))
+    rotational = scalars[..., :4].at[..., 2:].set(0.0)
+    assert np.abs(np.asarray(trainer.wind_from_scalars(grid, rotational)[0])
+                  - np.asarray(turned)).max() < 100 * tol * size
+
+
+@pytest.mark.parametrize("mode", trainer.WIND_SCALARS)
+def test_wind_scalar_runs_resume_and_are_recorded(native_data, data, tmp_path, monkeypatch, mode):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = native_data
+    flag = ("--conserve-q-width", "1e-8", "--spectral-weights", "per_degree_complex")
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 2, *flag, "--wind-scalars", mode))
+    run, stats = json.loads((out / "run.json").read_text()), np.load(out / "stats.npz")
+    assert run["wind_scalars"] == mode and stats["wind_scalar_std"].shape == (4 * KM,)
+    assert np.all(stats["wind_scalar_std"] > 0)
+    n = np.load(root / "grid_static.npz")["channels"].size
+    model, _ = trainer.build(run, n, 0, np.flatnonzero(trainer.constant_inputs(stats)),
+                             trainer.make_grid(np.load(root / "grid_static.npz"), "double"),
+                             stats=stats)
+    assert len(model.keep) == n - KM + trainer.N_STATIC + 4 * KM
+    assert model.net.decoder.weight.shape[0] == n + (2 * KM if mode == "both" else 0)
+    whole = (out / "metrics.jsonl").read_text()
+    (out / "epoch_0001.eqx").unlink()
+    trainer.main(_args(root, out, 2, *flag, "--wind-scalars", mode, "--resume"))
+    keep = lambda text: [{k: v for k, v in json.loads(q).items() if "loss" in k}  # noqa: E731
+                         for q in text.splitlines()]
+    assert keep(whole) == keep((out / "metrics.jsonl").read_text())
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, out, 2, *flag, "--resume"))
+    with pytest.raises(SystemExit, match="model-level"):
+        trainer.main(_args(data[0], tmp_path / "b", 1, "--wind-scalars", mode))
+
+
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
     assert list(trainer.prefetch(lambda i: i * i, range(7))) == [i * i for i in range(7)]
     got = []

@@ -112,7 +112,7 @@ def main(argv=None):
     n_plev, n_state = plev.size, len(names)
     stats = dict(np.load(run_dir / "stats.npz"))
     mean, std = tr.normalisation(stats)
-    features = tr.make_features(stats, static, n_plev)
+    features = tr.make_features(stats, static, n_plev, grid if run.get("wind_scalars") else None)
     const = np.flatnonzero(tr.constant_inputs(stats))
     native = "ak_pa" in static.files
     project = None
@@ -125,7 +125,7 @@ def main(argv=None):
         project = tr.make_projection(static, stats, run["conserve_q_width"])
         budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
     model, optimizer = tr.build(run, n_state, n_plev, const,
-                                tr.make_grid(static, run["precision"], full), project)
+                                tr.make_grid(static, run["precision"], full), project, stats)
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)
