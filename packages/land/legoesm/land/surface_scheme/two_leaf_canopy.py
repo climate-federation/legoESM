@@ -29,6 +29,7 @@ import jax.numpy as jnp
 from legoesm.core.bulk_flux import surface_reference_state
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.solar import CIRCULAR_ORBIT_OBLIQUITY_DEG, solar_declination
 from legoesm.land.canopy.config import (
     CanopyConfig,
     VCMAX25_C3_DEFAULT,
@@ -221,6 +222,23 @@ def _get(lp, name: str, fallback):
     return fallback if got is None else got
 
 
+def photoperiod_factor(lat, doy):
+    """``(day length / longest day of the year)^2`` in [0.01, 1]: how leaf capacity
+    follows the season in CLM (CLM4.5 technical note eqs. 8.24-8.25).
+
+    ``lat`` [rad], ``doy`` days since January 1.  KNOWN DIFFERENCE vs CLM: the
+    declination is ``core.solar.solar_declination``'s single harmonic with its own
+    maximum (23.45 degrees), not CLM's orbit (at most 0.26 degrees apart).
+    """
+    lat = jnp.clip(lat, -0.5 * jnp.pi + 1e-6, 0.5 * jnp.pi - 1e-6)   # tan is finite at the poles
+    def half_day(declination):
+        x = -jnp.tan(lat) * jnp.tan(declination)
+        rises = jnp.abs(x) < 1.0                     # else polar night (0) or polar day (pi)
+        return jnp.where(rises, jnp.arccos(jnp.where(rises, x, 0.0)), jnp.where(x > 0.0, 0.0, jnp.pi))
+    longest = half_day(jnp.sign(lat) * CIRCULAR_ORBIT_OBLIQUITY_DEG * constants.DEG_TO_RAD)
+    return jnp.clip((half_day(solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
+
+
 def compute_two_leaf_canopy_fluxes(
     *,
     T_soil_top: jnp.ndarray,          # (ncol,) soil skin T start-of-step [K]
@@ -239,6 +257,7 @@ def compute_two_leaf_canopy_fluxes(
     w_frac_soil_evap: jnp.ndarray | None = None,
     soil_surface_relsat: jnp.ndarray | None = None,
     fwet: jnp.ndarray | None = None,
+    photoperiod: jnp.ndarray | None = None,  # (ncol,) factor on leaf capacity
     fwet_per_supply: jnp.ndarray | None = None,  # (ncol,) [m2 s/kg] store limit
     canopy_seed: jnp.ndarray | None = None,  # (ncol, 6) warm start; see below
     ground_emissivity: jnp.ndarray | None = None,  # (ncol,) overrides cc.epss
@@ -274,6 +293,8 @@ def compute_two_leaf_canopy_fluxes(
                     single-layer update; multilayer callers wrap
                     ``solve_soil_thermal``.
     dt          : time step [s].
+    photoperiod : ``photoperiod_factor(lat, doy)``, required by
+                    ``canopy_config.photoperiod_capacity`` and read only then.
     ground_emissivity : optional per-column emissivity of the ground under the
                     canopy (e.g. the snow-cover blend of snow and soil); ``None``
                     uses the configured soil emissivity ``epss``.
@@ -399,6 +420,10 @@ def compute_two_leaf_canopy_fluxes(
     fStress_soil  = (w_frac_rz if w_frac_soil_evap is None
                      else w_frac_soil_evap)   # soil evaporation stress
 
+    if cc.photoperiod_capacity:
+        if photoperiod is None:
+            raise ValueError("photoperiod_capacity needs the caller's photoperiod factor")
+        Vc3_leaf, Vc4_leaf = Vc3_leaf * photoperiod, Vc4_leaf * photoperiod
     Vc3_leaf_stressed = Vc3_leaf * fStress_vcmax
     Vc4_leaf_stressed = Vc4_leaf * fStress_vcmax
     m_eff  = m_C3  * fStress_vcmax
@@ -430,10 +455,28 @@ def compute_two_leaf_canopy_fluxes(
     PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV = split_sw_components(
         forcing.sw_down, cos_zenith)
 
+    # Stems and dead leaves shade like leaves and mix evenly with them, but hold no
+    # capacity: the partition runs on leaf + stem area with the capacity diluted by
+    # the leaf share, and the leaves use that share of the absorbed light.  The canopy
+    # solve then runs on the same area: all of it absorbs, emits longwave and gives
+    # off heat, only the leaves transpire.  KNOWN DIFFERENCE vs CLM
+    # (SurfaceAlbedoMod vcmaxcintsun): there the stems shade the leaves but not the
+    # capacity of the leaves, so sunlit leaves get more than the capacity at the
+    # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
+    canopy_area, leaf_share = LAI, None
+    if cc.stems_in_canopy:
+        stems = _get(lp, "SAI_dom", None)
+        if stems is None:
+            raise ValueError("stems_in_canopy needs CanopyLandParams.SAI_dom")
+        canopy_area = LAI + stems
+        # the floor keeps a leafless canopy finite; it holds no capacity then
+        leaf_share = jnp.maximum(LAI / jnp.maximum(canopy_area, 1e-6), 1e-6)
+        Vc3_leaf_stressed, Vc4_leaf_stressed = (
+            v * LAI / jnp.maximum(canopy_area, 1e-6) for v in (Vc3_leaf_stressed, Vc4_leaf_stressed))
     if cc.sw_scheme == "ryu":
         sw_rt = canopy_shortwave_rt(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, LAI, CI, ALB_VIS, ALB_NIR,
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
             Vc3_leaf_stressed, Vc4_leaf_stressed, kn)
     elif cc.sw_scheme == "two_stream":
         _optics = [_get(lp, f"leaf_{n}", None) for n in _TWO_STREAM_OPTICS_FIELDS]
@@ -444,12 +487,15 @@ def compute_two_leaf_canopy_fluxes(
                 "them (fill them with radiative_transfer.two_stream_leaf_optics(pft))")
         sw_rt = canopy_shortwave_two_stream(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, LAI, CI, ALB_VIS, ALB_NIR,
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
             Vc3_leaf_stressed, Vc4_leaf_stressed, kn,
             TwoStreamLeafOptics(*_optics), cc.two_stream_clip_width)
     else:
         raise ValueError(f"unknown sw_scheme {cc.sw_scheme!r}; must be one of "
                          "('ryu', 'two_stream')")
+    if cc.stems_in_canopy:
+        sw_rt = sw_rt._replace(APAR_Sun=sw_rt.APAR_Sun * leaf_share,
+                               APAR_Sh=sw_rt.APAR_Sh * leaf_share)
 
     # ---- Thermodynamic / atmosphere variables ----
     Ps    = forcing.p_surface
@@ -502,7 +548,7 @@ def compute_two_leaf_canopy_fluxes(
 
     def _build_bundle(Ts_bc):
         return CanopyForcingBundle(
-            LAI=LAI, SZA=SZA, La=forcing.lw_down,
+            LAI=canopy_area, SZA=SZA, La=forcing.lw_down,
             epsf=_bcast(cc.epsf if _epsf_col is None else _epsf_col),
             epss=_bcast(cc.epss if ground_emissivity is None else ground_emissivity),
             fSun=sw_rt.fSun,
@@ -523,6 +569,7 @@ def compute_two_leaf_canopy_fluxes(
             fwet_per_supply=(None if fwet_per_supply is None
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            leaf_share=leaf_share,
         )
 
     def _solve_one_col(x0, bun):

@@ -119,8 +119,12 @@ def test_widths_are_validated():
     _HARD_CC.validate()
 
 
-def test_evaporation_is_held_to_the_store():
-    conv, wet, _, asked = _jsolve(_STORES)
+@pytest.mark.parametrize("cc, b", [
+    (_CC, _DAY),
+    (_CC._replace(stomatal_model="ball_berry_clm"), _DAY._replace(leaf_share=jnp.asarray(0.6)))],
+    ids=["leaves", "leaves among stems"])
+def test_evaporation_is_held_to_the_store(cc, b):
+    conv, wet, _, asked = jax.jit(jax.vmap(lambda w: _solve(w, cc=cc, b=b)))(_STORES)
     assert np.all(conv)
     assert float(asked[1]) > 2.0 * float(_STORES[1])      # the limit is active
     assert np.all(np.asarray(wet) <= np.asarray(_STORES) * (1 + 1e-12))

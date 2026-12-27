@@ -436,6 +436,36 @@ def test_two_leaf_canopy_most_runs(tmp_path):
     assert finite.min() > 200.0 and finite.max() < 360.0     # physical surface T
 
 
+def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
+    """The settings arrive in the canopy, and the growth temperature starts at the soil's, follows
+    the air and is in the restart file; a chained run takes it from there."""
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    seen = []
+    real = mod.CanopyConfig
+    monkeypatch.setattr(mod, "CanopyConfig", lambda **k: seen.append(k) or real(**k))
+    names = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture", "growth_temperature")
+    base = ["physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most"]
+    cfg = _write_smoke_config(tmp_path, sd, base + ["physics.stomatal_model=ball_berry_clm", *(f"physics.{n}=true" for n in names)])
+    assert _run_config(mod, cfg, tmp_path / "on") == 0
+    assert seen[-1]["stomatal_model"] == "ball_berry_clm" and all(seen[-1][n] for n in names[:3])
+    first, = (tmp_path / "on").glob("restart_*.npz")
+    data = dict(np.load(first)); a = data["TgC"]
+    assert np.isfinite(a).all() and a.min() > -80 and a.max() < 50 and np.ptp(a) > 5
+    warm = tmp_path / "warm.npz"; np.savez(warm, **{**data, "TgC": a + 10.0})
+    assert _run_config(mod, cfg, tmp_path / "chained", str(warm)) == 0
+    second, = (tmp_path / "chained").glob("restart_*.npz")
+    left = np.load(second)["TgC"] - a                                       # 4 h of a 30-day mean, from the file's value
+    # A column whose canopy stays unsolved keeps its state.  The synthetic weather has full sunlight with the sun at the
+    # horizon, which gives the few sunlit leaves a nominal temperature of 400 K; real weather hardly does that.
+    solved = left != 10.0
+    assert solved.sum() >= 24
+    np.testing.assert_allclose(left[solved], 10.0 * (1 - 1 / 720) ** 4, atol=0.02)
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, base), tmp_path / "off") == 0
+    off, = (tmp_path / "off").glob("restart_*.npz")
+    assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in names[:3])
+
+
 def test_the_albedo_block_says_so_when_it_cannot_reach_absorbed_sunlight(tmp_path):
     """The two-leaf canopy does not read this calibration.
 

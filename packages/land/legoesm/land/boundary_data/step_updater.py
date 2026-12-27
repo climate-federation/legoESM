@@ -39,7 +39,7 @@ from legoesm.land.boundary_data._internals import (
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
     GLACIER_ALB_VIS, GLACIER_ALB_NIR, GLACIER_ALBEDO_DEFAULT,
-    pft_lookup_arrays,
+    annual_leaf_area, leaf_mixture, pft_lookup_arrays,
 )
 from legoesm.land.boundary_data.builders import dominant_pft_index, glacier_mask
 from legoesm.land.boundary_data.gap_fill import (
@@ -114,11 +114,19 @@ class CanopyUpdaterInputs(NamedTuple):
     lut_theta_wp: jnp.ndarray | None = None
     lut_theta_fc: jnp.ndarray | None = None
     dom_idx: jnp.ndarray | None = None          # (ncol,) precomputed when nyear == 1
+    # C4 share and leaf capacity of all plant types of a column, each weighted
+    # with its leaf area (None = the dominant type's values)
+    mixture: jnp.ndarray | None = None          # (ncol, 3) fC4, C3, C4 when stationary
+    leaf_area_pft: jnp.ndarray | None = None    # (ncol, npft) annual mean, transient cover
 
 
-def precompute_canopy_updater(gsd, *, glacier_alb=None,
-                              pft_root_params=None) -> CanopyUpdaterInputs:
-    """The setup-time, step-invariant half of the canopy per-step updater."""
+def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
+                              plant_mixture=False) -> CanopyUpdaterInputs:
+    """The setup-time, step-invariant half of the canopy per-step updater.
+
+    ``plant_mixture`` (``CanopyConfig.plant_mixture``): capacity and C4 share of
+    the leaves of all plant types of a column instead of the dominant type's.
+    """
     _glac_vis = GLACIER_ALB_VIS if glacier_alb is None else float(glacier_alb[0])
     _glac_nir = GLACIER_ALB_NIR if glacier_alb is None else float(glacier_alb[1])
     lut = pft_lookup_arrays()
@@ -127,6 +135,9 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None,
                   for k, v in pft_root_params.items()})
     pft_raw = jnp.asarray(gsd.pft_frac)
     nyear, ncol = int(pft_raw.shape[0]), int(pft_raw.shape[1])
+    mixture = leaf_area_pft = None
+    if plant_mixture:
+        leaf_area_pft = annual_leaf_area(gsd)
     if nyear == 1:
         # Use the step's JAX normalization: fp32 reduction order can decide a near tie.
         years = jnp.asarray(gsd.years)
@@ -136,6 +147,9 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None,
         htop_monthly = _select_dom_monthly(gsd.htop_monthly, dom_idx)
         sai_monthly = _select_dom_monthly(gsd.sai_monthly, dom_idx)
         hbot_monthly = _select_dom_monthly(gsd.hbot_monthly, dom_idx)
+        if plant_mixture:
+            mixture = leaf_mixture(fracs, leaf_area_pft)
+            leaf_area_pft = None
         pft_years = None
         years = None
     else:
@@ -166,7 +180,7 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None,
         lut_root_depth=None if _rta is None else _rta["root_depth"],
         lut_theta_wp=None if _rta is None else _rta["theta_wp"],
         lut_theta_fc=None if _rta is None else _rta["theta_fc"],
-        dom_idx=dom_idx,
+        dom_idx=dom_idx, mixture=mixture, leaf_area_pft=leaf_area_pft,
     )
 
 
@@ -200,6 +214,9 @@ def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
         pft_years=None if pre.pft_years is None else pre.pft_years[:, idx_jnp],
         bare_fb=bare_fb,
         dom_idx=None if pre.dom_idx is None else pre.dom_idx[idx_jnp],
+        mixture=None if pre.mixture is None else pre.mixture[idx_jnp],
+        leaf_area_pft=(None if pre.leaf_area_pft is None
+                       else pre.leaf_area_pft[idx_jnp]),
     )
 
 
@@ -216,9 +233,15 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         dom_idx = jnp.argmax(fracs, axis=-1)                          # (ncol,) traced
     is_veg_col = pre.lut_isveg[dom_idx]
     hc_default = pre.lut_hc[dom_idx]
-    fC4 = pre.lut_fc4[dom_idx]
-    Vcmax25_C3 = pre.lut_vc3[dom_idx]
-    Vcmax25_C4 = pre.lut_vc4[dom_idx]
+    mixture = pre.mixture
+    if pre.leaf_area_pft is not None:
+        mixture = leaf_mixture(fracs, pre.leaf_area_pft)
+    if mixture is None:
+        fC4 = pre.lut_fc4[dom_idx]
+        Vcmax25_C3 = pre.lut_vc3[dom_idx]
+        Vcmax25_C4 = pre.lut_vc4[dom_idx]
+    else:
+        fC4, Vcmax25_C3, Vcmax25_C4 = mixture[:, 0], mixture[:, 1], mixture[:, 2]
     rz0m = jnp.where(is_veg_col > 0.0, pre.lut_rz0m[dom_idx], RZ0M_BARE)
     rd = jnp.where(is_veg_col > 0.0, pre.lut_rd[dom_idx], 0.0)
 
@@ -326,7 +349,8 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
 
     if is_canopy:
         pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
-                                        pft_root_params=pft_root_params)
+                                        pft_root_params=pft_root_params,
+                                        plant_mixture=surface_scheme.plant_mixture)
 
         def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
             """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the

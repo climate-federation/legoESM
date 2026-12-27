@@ -168,7 +168,7 @@ PFT_CANOPY_HEIGHT: dict[str, float] = {
 # ---------------------------------------------------------------------------
 # Valid values for the static leaf-gas-exchange dispatch field.  Kept next to
 # the config so the fail-early validator and the config default cannot drift.
-_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn")
+_VALID_STOMATAL_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
 VALID_SW_SCHEMES = ("ryu", "two_stream")
 VALID_LE_MODULES = ("BT", "PM")
 
@@ -218,9 +218,11 @@ class CanopyConfig(NamedTuple):
     # Stomatal conductance model used inside the leaf energy balance
     # closure.  "ball_berry" interprets ``m``/``b0`` as Ball-Berry slope
     # and intercept; "medlyn" interprets ``m`` as the Medlyn g1 slope
-    # [kPa^0.5] and ``b0`` as g0 [mol/m2/s].  Captured as a static
-    # Python string via functools.partial — never traced.
-    stomatal_model: str = "ball_berry"      # "ball_berry" | "medlyn"
+    # [kPa^0.5] and ``b0`` as g0 [mol/m2/s]; "ball_berry_clm" is Ball-Berry
+    # with CO2 and humidity at the leaf SURFACE, behind the leaf boundary
+    # layer, as CLM solves it ("ball_berry" takes both from the canopy air).
+    # Captured as a static Python string via functools.partial — never traced.
+    stomatal_model: str = "ball_berry"      # "ball_berry" | "medlyn" | "ball_berry_clm"
     use_ta_for_photosynthesis: bool = False  # use Ta (True) or Tf (False) for photosynthesis
     # Energy-balance latent-heat cap that keeps the leaf-temperature Newton
     # solve from diverging (NaN leaf T -> NaN fluxes) under hot/dry/high-VPD
@@ -343,6 +345,19 @@ class CanopyConfig(NamedTuple):
     # adjoint. Explicit dependencies of the fallback fluxes still propagate.
     # Use False to differentiate fluxes evaluated at the cold fallback instead.
     fallback_from_last_iterate: bool = True
+    # Leaf capacity follows the photoperiod: Vcmax25, and with it every rate
+    # derived from it, times (day length / longest day of the year)^2, CLM4.5
+    # technical note eq. 8.24.  Needs the caller's latitude.  Appended.
+    photoperiod_capacity: bool = False
+    # Stems and dead leaves (``CanopyLandParams.SAI_dom``) belong to the canopy
+    # as in CLM: they take their share of the light, emit longwave and exchange
+    # heat; capacity and transpiration stay those of the leaves.  KNOWN
+    # DIFFERENCE vs CLM: roughness and displacement follow the leaves.  Appended.
+    stems_in_canopy: bool = False
+    # C4 share and leaf capacity are those of all plant types of a cell, each
+    # weighted with its leaf area, instead of the dominant type's.  Read where
+    # the gridded canopy parameters are built.  Appended.
+    plant_mixture: bool = False
     # Relative smoothing width [-] of the limit that holds wet-leaf evaporation
     # to the water stored on the leaves (0 = CLM5's hard min, <= 1).  Read only
     # when a canopy-water or canopy-snow store is on.  Appended.
@@ -354,7 +369,7 @@ class CanopyConfig(NamedTuple):
         Called at the non-jitted two-leaf entry (``compute_two_leaf_canopy_
         fluxes``) so a typo'd ``stomatal_model`` aborts at land-component setup
         with a clear message, instead of dying deep inside the JAX leaf kernel
-        ``energy_balance._compute_gs_and_ci`` on the first solve/trace (which
+        ``energy_balance.compute_gs_and_ci`` on the first solve/trace (which
         keeps its own raise as a backstop).  Returns ``self`` for chaining.
         """
         if self.stomatal_model not in _VALID_STOMATAL_MODELS:
@@ -398,7 +413,8 @@ class CanopyConfig(NamedTuple):
             raise ValueError(
                 "wet_supply_smoothing_width must be <= 1 (a wider band could turn the "
                 f"limit negative), got {self.wet_supply_smoothing_width!r}")
-        for _f in ("implicit_ground_flux", "fallback_from_last_iterate"):
+        for _f in ("implicit_ground_flux", "fallback_from_last_iterate",
+                   "photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
         return self
