@@ -358,7 +358,7 @@ class DycoreConfig(NamedTuple):
     # Vertical advection scheme of the MPAS lane for THETA and EDGE WINDS
     # ("sb" | "upwind" | "van_leer" | "ppm"); tracers select separately via
     # ``tracer_vertical_scheme`` (except "ppm", which also transports tracers
-    # and refuses an explicit tracer selection).  DEFAULT "sb" since
+    # and refuses another tracer selection).  DEFAULT "sb" since
     # 2026-11-28 (user approved): the conservative Simmons-Burridge flux-form
     # T transport, on sigma (run on the A = 0 hybrid view, ``sigma_as_hybrid``)
     # and hybrid alike; JW energy rate ~-0.002 W/m^2 vs +0.30 (sigma) /
@@ -492,8 +492,9 @@ class DycoreConfig(NamedTuple):
     spectral_sponge_nu_top_m2s: float = 0.0
     # Pressure-coordinate tracer selector (sigma and hybrid). None resolves
     # per lane: lat-lon/spectral SB, MPAS van Leer. Explicit selections on
-    # height, FV3 and other unsupported lanes remain refused (F2).
-    tracer_vertical_scheme: Literal["sb", "van_leer"] | None = None
+    # height, FV3 and other unsupported lanes remain refused (F2).  "ppm"
+    # (CAM-FV's parabolas) runs on the MPAS hybrid lane only.
+    tracer_vertical_scheme: Literal["sb", "van_leer", "ppm"] | None = None
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
     # Rate [1/s] of the MPAS vertical del4 filter on tracers.  None = follow
@@ -508,8 +509,9 @@ class DycoreConfig(NamedTuple):
     # shared PE core only: vertical_form != "legacy").  Threaded by
     # ``component_factory`` into MPASPrimitiveEquationConfig fields of the
     # same name without the ``mpas_`` prefix:
-    # horizontal tracer transport "advective" (centred) or "flux_fct" (flux
-    # form + Zalesak FCT); the FCT switches' RULE 5 widths (relative, and the
+    # horizontal tracer transport "advective" (centred), "flux_fct" (flux
+    # form + Zalesak FCT) or "flux_fct3" (the same with MPAS-A's third-order edge
+    # value, as CAM's MPAS core); the FCT switches' RULE 5 widths (relative, and the
     # upwind speed scale in m/s; 0 = hard);
     # K_h temperature diffusion on pressure surfaces (CAM3 eq. 3.84 leading
     # term); per-edge damping scaled by meshDensity with exponents for the
@@ -580,6 +582,20 @@ class DycoreConfig(NamedTuple):
     # Positive own bases require energy_fixer=True (damping KE returned as heat).
     # Appended at the tuple END: preserves POSITIONAL CONSTRUCTION.
     mpas_sponge_del2_base_scale: float = 0.0
+    # Vertical transport of the MPAS winds (shared PE core): "form" = the
+    # vertical form's own (as83: centred, damps nothing); "ppm" = CAM-FV's
+    # parabolas for winds (te_map.F90, kord 4), hybrid only.  They remove
+    # kinetic energy, which energy_fixer (required) returns as heat.
+    mpas_wind_vertical_scheme: Literal["form", "ppm"] = "form"
+    # Weight of the upwind third-order part under mpas_tracer_horizontal_scheme =
+    # "flux_fct3" and mpas_theta_horizontal_scheme = "mpas3", in [0, 1]: 1.0 = CAM's
+    # mpas_coef_3rd_order, 0.25 = MPAS-A's own.
+    mpas_tracer_coef_3rd_order: float = 1.0
+    # Sideways transport of the MPAS potential temperature (shared PE core, as83):
+    # "form" = centred, paired with the pressure force; "mpas3" = MPAS-A's third-order
+    # edge value, as CAM's MPAS core (mpas_theta_adv_order 3); energy_fixer (required)
+    # returns the energy the pair no longer closes.
+    mpas_theta_horizontal_scheme: Literal["form", "mpas3"] = "form"
 
 
 class EvaluationConfig(NamedTuple):
@@ -858,6 +874,8 @@ CAM_SATURATION_CURVES = {"legoesm": "flatau", "goff_gratch": "gfdl"}
 CLUBB_HOST_CHOICES = {
     "clubb_mixing_length_thvm": ("mixing_length_thvm", ("host", "clubb")),
     "clubb_host_thetal_form": ("host_thetal_form", ("cam21", "cam22")),
+    "clubb_rcm_supersat": ("rcm_supersat", ("off", "cam21")),
+    "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
 }
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
@@ -887,11 +905,13 @@ def resolve_tracer_vertical_scheme(value, solver_name, *, mpas_vert_advection_sc
     An explicit selection must be honored by the lane, including direct factory
     callers. Widths only affect van Leer; each can independently be zero.
     MPAS under ``vert_advection_scheme='ppm'`` transports tracers with PPM, so
-    an explicit selection there would be inert and is refused.
+    another selection there would be inert and is refused.
     """
-    if value not in (None, "sb", "van_leer"):
-        raise ValueError("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
-    if (value is not None and solver_name == "mpas_primitive_equations"
+    if value not in (None, "sb", "van_leer", "ppm"):
+        raise ValueError("dycore.tracer_vertical_scheme must be None, 'sb', 'van_leer' or 'ppm'")
+    if value == "ppm" and solver_name != "mpas_primitive_equations":
+        raise ValueError("dycore.tracer_vertical_scheme='ppm' runs on the MPAS lane only")
+    if (value in ("sb", "van_leer") and solver_name == "mpas_primitive_equations"
             and mpas_vert_advection_scheme == "ppm"):
         raise ValueError("dycore.tracer_vertical_scheme is inert under "
                          "mpas_vert_advection_scheme='ppm' (tracers take PPM); use None")
@@ -1768,6 +1788,11 @@ class ExperimentConfig(NamedTuple):
     # retention curve (Vogel et al. 2001; <= 0, 0 = the classic curve).  Default is
     # the land library's.
     land_soil_vg_air_entry_m: float = -0.02
+    # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
+    # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
+    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
+    # skin temperature the ground's heat flux then swings a third as much.
+    land_ice_sheet_firn_density_kg_m3: float | None = None
     # Two-leaf canopy (land_surface_scheme="two_leaf"): whether soil-moisture
     # stress also down-regulates the Ball-Berry intercept b0
     # (TwoLeafCanopyConfig.stress_b0). Library default True (both stressed);
@@ -2209,6 +2234,8 @@ class ExperimentConfig(NamedTuple):
     # surface layer's own value ("ocean") stands. "ice_most" = candidate
     # fixed ice roughness MOST/SHEBA, ice saturation and sublimation heat;
     # B2 approved developing/validating this before production adoption.
+    # "cice" = CESM2's own sea-ice law (CICE 5 atmo_boundary_layer), the
+    # CAM6-like deck's choice.
     sea_ice_tile_law: str | None = None
     # MPAS lane, interactive multilayer land: rebuild the two-leaf canopy's
     # surface parameters (LAI, canopy height, soil-colour albedo from the top
@@ -2835,6 +2862,18 @@ class ExperimentConfig(NamedTuple):
     # and liquid-water potential temperature).  None = the scheme default
     # ("cam21").  Prognostic CLUBB with the liquid partition only.
     clubb_host_thetal_form: str | None = None
+    # CLUBBConfig.rcm_supersat: "off" | "cam21" (vapour above saturation left
+    # by the PDF closure becomes cloud water, CESM 2.1).  None = the scheme
+    # default ("off").  Prognostic CLUBB with the liquid partition only.
+    clubb_rcm_supersat: str | None = None
+    # CLUBBConfig.rcm_supersat_rel_width: RULE 5 width of that step's test
+    # RH > 1, relative to the saturation mixing ratio [1]; 0 = CESM's hard
+    # test.  None = the scheme default (1e-3).  Needs clubb_rcm_supersat="cam21".
+    clubb_rcm_supersat_rel_width: float | None = None
+    # CLUBBConfig.hydrometeor_mixing: "off" | "cam6" (CLUBB's eddy diffusivity
+    # also mixes cloud ice, rain, snow and their numbers).  None = the scheme
+    # default ("off").  Prognostic CLUBB on the MPAS lane only.
+    clubb_hydrometeor_mixing: str | None = None
     # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
     # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
     oro_ridge_path: str = ""
@@ -3049,6 +3088,16 @@ class ExperimentConfig(NamedTuple):
                     + (" and a turbulence_override, which bypasses the "
                        "threading" if self.turbulence_override is not None else "")
                     + " (it would be inert)")
+        if self.clubb_rcm_supersat_rel_width is not None:
+            if self.clubb_rcm_supersat != "cam21":
+                errors.append("clubb_rcm_supersat_rel_width needs clubb_rcm_supersat='cam21'; "
+                              f"got {self.clubb_rcm_supersat!r} (it would be inert)")
+            from legoesm.core.smooth import validate_smoothing_width
+            try:
+                validate_smoothing_width("clubb_rcm_supersat_rel_width",
+                                         self.clubb_rcm_supersat_rel_width)
+            except ValueError as exc:
+                errors.append(str(exc))
         if self.physics_height_form not in ("pressure_thickness", "cam_fv"):
             errors.append(
                 "physics_height_form must be one of ('pressure_thickness', "
@@ -3780,6 +3829,14 @@ class ExperimentConfig(NamedTuple):
         if getattr(self, _f) != type(self)._field_defaults[_f] and not self.use_multilayer_land:
             errors.append(f"{_f} requires use_multilayer_land: only the multilayer "
                           "soil solves Richards — the knob would be silently inert.")
+        _rho = self.land_ice_sheet_firn_density_kg_m3
+        if _rho is not None and not (300.0 <= _rho <= 600.0):
+            errors.append("land_ice_sheet_firn_density_kg_m3 must be None or in [300, 600] kg/m3 "
+                          f"(snow and firn of the upper metres), got {_rho}")
+        if _rho is not None and not (self.use_multilayer_land and self.land_soil_freeze_thaw):
+            errors.append("land_ice_sheet_firn_density_kg_m3 requires use_multilayer_land (only the "
+                          "multilayer soil has ice-sheet columns) and land_soil_freeze_thaw (its heat "
+                          "capacity is set with the pore water frozen).")
         # One legal range per parameter: the land library's own check.
         from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, saturation_head
         try:
@@ -5751,9 +5808,11 @@ class ExperimentConfig(NamedTuple):
                     "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
                     "'as83'.")
         from legoesm.driver.component_factory import driver_solver_name
-        if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
-            errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
+        if d.tracer_vertical_scheme not in (None, "sb", "van_leer", "ppm"):
+            errors.append("dycore.tracer_vertical_scheme must be None, 'sb', 'van_leer' or 'ppm'")
         else:
+            if d.tracer_vertical_scheme == "ppm" and g.vertical_coord == "sigma":
+                errors.append("dycore.tracer_vertical_scheme='ppm' needs a hybrid vertical_coord")
             try:
                 resolve_tracer_vertical_scheme(
                     d.tracer_vertical_scheme, driver_solver_name(self),
@@ -5825,21 +5884,53 @@ class ExperimentConfig(NamedTuple):
                 f">= 0 [1/s]; got {_nu4t!r}.")
         from legoesm.driver.component_factory import resolve_vertical_form
         _run_vf = resolve_vertical_form(self)
-        if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
+        if d.mpas_vert_advection_scheme == "ppm" and _run_vf == "sb81_theta":
             errors.append(
                 "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "
-                "legacy vertical form only; with dycore.vertical_form="
-                f"{d.vertical_form!r} the shared PE core refuses it. Set "
-                "vertical_form: legacy.")
+                "as83, as83_logmean and legacy vertical forms; with "
+                f"dycore.vertical_form={d.vertical_form!r} the shared PE core "
+                "refuses it.")
+        if (d.mpas_vert_advection_scheme == "ppm" and not d.energy_fixer
+                and _run_vf.startswith("as83")):
+            errors.append("dycore.mpas_vert_advection_scheme='ppm' requires energy_fixer=True "
+                          "under the as83 vertical forms (its face theta is not the one of "
+                          "the hydrostatic relation).")
         _ppms = d.mpas_vert_ppm_limiter_sharpness
         if (isinstance(_ppms, bool) or not isinstance(_ppms, (int, float))
                 or not (_ppms > 0)):
             errors.append(
                 "dycore.mpas_vert_ppm_limiter_sharpness must be a number > 0 "
                 f"(inf = CAM-FV's hard limiter); got {_ppms!r}.")
-        if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct"):
-            errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective' "
-                          f"or 'flux_fct'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        if d.mpas_tracer_horizontal_scheme not in ("advective", "flux_fct", "flux_fct3"):
+            errors.append("dycore.mpas_tracer_horizontal_scheme must be 'advective', "
+                          f"'flux_fct' or 'flux_fct3'; got {d.mpas_tracer_horizontal_scheme!r}.")
+        _c3 = d.mpas_tracer_coef_3rd_order
+        if isinstance(_c3, bool) or not isinstance(_c3, (int, float)) or not 0.0 <= _c3 <= 1.0:
+            errors.append(f"dycore.mpas_tracer_coef_3rd_order must be in [0, 1]; got {_c3!r}.")
+        elif (_c3 != DycoreConfig._field_defaults["mpas_tracer_coef_3rd_order"]
+              and d.mpas_tracer_horizontal_scheme != "flux_fct3"
+              and d.mpas_theta_horizontal_scheme != "mpas3"):
+            errors.append("dycore.mpas_tracer_coef_3rd_order is read by "
+                          "mpas_tracer_horizontal_scheme='flux_fct3' and "
+                          "mpas_theta_horizontal_scheme='mpas3' only; here it would be "
+                          "silently inert.")
+        if d.mpas_theta_horizontal_scheme not in ("form", "mpas3"):
+            errors.append("dycore.mpas_theta_horizontal_scheme must be 'form' or 'mpas3'; "
+                          f"got {d.mpas_theta_horizontal_scheme!r}.")
+        elif d.mpas_theta_horizontal_scheme == "mpas3" and not d.energy_fixer:
+            errors.append("dycore.mpas_theta_horizontal_scheme='mpas3' requires "
+                          "energy_fixer=True (its edge theta is not the pressure force's)")
+        elif d.mpas_theta_horizontal_scheme == "mpas3" and not _run_vf.startswith("as83"):
+            errors.append("dycore.mpas_theta_horizontal_scheme='mpas3' is wired into the "
+                          f"as83 vertical forms; got {_run_vf!r}.")
+        if d.mpas_wind_vertical_scheme not in ("form", "ppm"):
+            errors.append("dycore.mpas_wind_vertical_scheme must be 'form' or 'ppm'; "
+                          f"got {d.mpas_wind_vertical_scheme!r}.")
+        elif d.mpas_wind_vertical_scheme == "ppm" and g.vertical_coord == "sigma":
+            errors.append("dycore.mpas_wind_vertical_scheme='ppm' needs a hybrid vertical_coord")
+        elif d.mpas_wind_vertical_scheme == "ppm" and not d.energy_fixer:
+            errors.append("dycore.mpas_wind_vertical_scheme='ppm' requires energy_fixer=True "
+                          "(it returns the kinetic energy the parabolas remove as heat)")
         _fw = d.mpas_fct_smoothing_width
         if (isinstance(_fw, (int, float)) and not isinstance(_fw, bool)
                 and math.isfinite(_fw) and _fw > 5.0 ** 0.5 - 1.0):
@@ -5853,10 +5944,12 @@ class ExperimentConfig(NamedTuple):
                     or not (math.isfinite(_ev) and _ev >= 0.0)):
                 errors.append(f"dycore.{_ek} must be a finite number >= 0; got {_ev!r}.")
         _terrain = [k for k, on in (
-            ("mpas_tracer_horizontal_scheme='flux_fct'",
-             d.mpas_tracer_horizontal_scheme == "flux_fct"),
+            (f"mpas_tracer_horizontal_scheme={d.mpas_tracer_horizontal_scheme!r}",
+             d.mpas_tracer_horizontal_scheme in ("flux_fct", "flux_fct3")),
             ("mpas_kh_pressure_surfaces", bool(d.mpas_kh_pressure_surfaces)),
             ("mpas_edge_scaled_damping", bool(d.mpas_edge_scaled_damping)),
+            ("mpas_wind_vertical_scheme='ppm'", d.mpas_wind_vertical_scheme == "ppm"),
+            ("mpas_theta_horizontal_scheme='mpas3'", d.mpas_theta_horizontal_scheme == "mpas3"),
             ("mpas_ps_del4_t_ref_K != default",
              d.mpas_ps_del4_t_ref_K != DycoreConfig._field_defaults["mpas_ps_del4_t_ref_K"]))
             if on]
@@ -6922,11 +7015,11 @@ class ExperimentConfig(NamedTuple):
                 self.turbulence_override,
                 getattr(self.turbulence_override, "scheme", ""), None),
                 "surface", None), "sea_ice_tile_law", None)
-        if _sitl not in (None, "ocean", "tiled", "ice_most"):
+        if _sitl not in (None, "ocean", "tiled", "ice_most", "cice"):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r}; expected "
-                "'ocean', 'tiled' or 'ice_most'.")
-        elif (_sitl in ("tiled", "ice_most")
+                "'ocean', 'tiled', 'ice_most' or 'cice'.")
+        elif (_sitl in ("tiled", "ice_most", "cice")
               and not resolve_sea_ice_flux_split(self)):
             errors.append(
                 f"sea_ice_tile_law={_sitl!r} selects the ice "

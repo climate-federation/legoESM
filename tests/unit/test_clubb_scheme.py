@@ -2337,7 +2337,7 @@ def test_clubb_prognostic_injected_dynamic_flux_conserved():
     from legoesm.atmosphere.physics.turbulence.surface_layer import (
         surface_moisture_flux,
     )
-    from legoesm.diagnostics.process_ledger import column_total_energy
+    from legoesm.core.process_ledger import column_total_energy
     kw = _scm_column(ncol=2, nlev=24, dtheta_dz=4e-3)
     cfg = CLUBBConfig(trop_cloud_top_press=0.0, prognostic=True, clubb_dt=300.0)
     # Spin up a stable moment state (same recipe as the moisture-conservation test).

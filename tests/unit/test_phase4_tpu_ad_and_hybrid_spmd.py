@@ -55,7 +55,7 @@ class TestTpuFp32PrecisionHardening:
 
         # Simulated Cloud TPU (supports_float64() == False) -> pure float32
         with mock.patch(
-            "legoesm.runtime.backend.supports_float64", return_value=False
+            "legoesm.core.backend.supports_float64", return_value=False
         ):
             assert conservation_accumulator() == jnp.float32
             # Use the simulated backend's fp32 coordinate inputs.

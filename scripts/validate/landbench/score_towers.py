@@ -391,6 +391,15 @@ def predict_site(args) -> None:
             pers[v][i] = persist(both_halves(window(t[v], y), native), p).ravel().astype(np.float32)
 
 
+def create_store(out, sites, time, variables, **attrs) -> None:
+    """An empty submission; fails if it exists."""
+    xr.Dataset(coords={"site": sites, "time": time}, attrs={"time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), **attrs}).to_zarr(out, mode="w-", consolidated=False)
+    g = zarr.open_group(out)
+    for v in variables:
+        g.create_array(v, shape=(len(sites), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan, dimension_names=("site", "time"), attributes={"units": UNITS[v]})
+    zarr.consolidate_metadata(out)
+
+
 def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
     (s, listed), t, out = load_split(splits, sites), xr.open_zarr(towers), pathlib.Path(out)  # latitudes: the store's have gaps
     names, lat = listed.site.values.astype(str), listed.lat.values
@@ -405,15 +414,7 @@ def baselines(out, towers=TOWERS, splits=SPLITS, sites=SITES) -> None:
             other = south(np.stack([c.get(k, c[""]) for k in igbp]), lat)
             coef[:, j] = np.where(np.isfinite(own[:, j]), own[:, j], other)
         for k in ("climatology", "persistence"):
-            time = pd.date_range(days[0], periods=48 * len(days), freq="30min")
-            ds = xr.Dataset(coords={"site": names, "time": time}, attrs={
-                "title": TITLE.format(k), "time_convention": bt.TIME_CONVENTION, "git_sha": bt._git_sha(), "fitted_on": fitted_on(towers, s)})
-            ds.to_zarr(out / f"{k}.zarr", mode="w-", consolidated=False)
-            g = zarr.open_group(out / f"{k}.zarr")
-            for v, u in UNITS.items():
-                g.create_array(v, shape=(len(names), len(time)), chunks=(1, bt.TIME_CHUNK), dtype="float32", fill_value=np.nan,
-                               dimension_names=("site", "time"), attributes={"units": u})
-            zarr.consolidate_metadata(out / f"{k}.zarr")
+            create_store(out / f"{k}.zarr", names, pd.date_range(days[0], periods=48 * len(days), freq="30min"), UNITS, title=TITLE.format(k), fitted_on=fitted_on(towers, s))
         list(ex.map(predict_site, [(towers, out, i, x, h, coef[i], days) for i, (x, h) in enumerate(zip(names, held))]))
 
 

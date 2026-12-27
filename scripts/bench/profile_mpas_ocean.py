@@ -253,7 +253,7 @@ def main() -> int:
         iterate_eos_and_pressure_anomaly,
     )
     from legoesm.ocean.eos import make_eos_fn
-    from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+    from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
     eos_fn = make_eos_fn(cfg.eos, getattr(cfg, "eos_linear", None))
     c1_m = mesh.cellsOnEdge[0]

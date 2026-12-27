@@ -37,7 +37,7 @@ from legoesm.atmosphere.physics.clouds.cloud_fraction import (
     xu_randall_cloud_fraction,
 )
 from legoesm import constants
-from legoesm.runtime.backend import get_backend
+from legoesm.core.backend import get_backend
 
 
 # Skip marker for tests that exercise jax.device_put with a shard Mesh.

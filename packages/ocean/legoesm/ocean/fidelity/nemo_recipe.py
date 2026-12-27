@@ -884,30 +884,10 @@ def nemo_gyre_wind(lat_deg, t_seconds: float = 0.0):
     return sr((-ztaun) * sine), sr(ztaun * sine)
 
 
-def nemo_ddpdd_sum_2d(values, mask):
-    """NEMO reproducible masked sum in Fortran ``ji``-inner order."""
-    import jax
-    import jax.numpy as jnp
-    from legoesm.core.source_rounding import nemo_source_round as sr
-
-    terms = sr(jnp.ravel(values) * jnp.ravel(mask).astype(values.dtype))
-    zero = jnp.asarray(0.0, dtype=values.dtype)
-
-    def add_doublet(carry, addend):
-        high, low = carry
-        zt1 = sr(addend + high)
-        zerr = sr(zt1 - addend)
-        zt2 = sr(sr(sr(high - zerr) + sr(addend - sr(zt1 - zerr))) + low)
-        normalized = sr(zt1 + zt2)
-        return (normalized, sr(zt2 - sr(normalized - zt1))), None
-
-    (high, _), _ = jax.lax.scan(add_doublet, (zero, zero), terms)
-    return high
-
-
 def nemo_gyre_zero_mean_emp(emp_raw, wet):
     """Apply GYRE's masked DDPDD ``glob_2Dsum`` mean subtraction literally."""
     import jax.numpy as jnp
+    from legoesm.core.source_rounding import nemo_ddpdd_sum_2d
     from legoesm.core.source_rounding import nemo_source_round as sr
 
     values = jnp.asarray(emp_raw, dtype=jnp.float64)

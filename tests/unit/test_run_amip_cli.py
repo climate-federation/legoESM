@@ -982,6 +982,20 @@ def test_land_soil_water_numerics_round_trip_deck_and_range():
         slab.validate_strict()
 
 
+def test_land_ice_sheet_firn_density_round_trip_and_range():
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--use-multilayer-land", "--land-soil-freeze-thaw"]
+    get = lambda *a: build_config_from_args(_postprocess_args(parser.parse_args([*a]), parser))
+    f, flag = "land_ice_sheet_firn_density_kg_m3", "--land-ice-sheet-firn-density-kg-m3"
+    assert getattr(get(*base), f) is None and getattr(get(*base, flag, "400"), f) == 400.0
+    for bad in ("250", "700", "nan"):
+        with pytest.raises(ValueError, match=f):
+            get(*base, f"{flag}={bad}").validate_strict()
+    for off in (["--dataset", "analytical"], base[:3]):             # no soil column; pore water never frozen
+        with pytest.raises(ValueError, match=f"{f} requires use_multilayer_land"):
+            get(*off, flag, "400").validate_strict()
+
+
 def test_land_soil_ice_impedance_exponent_round_trip_deck_and_range():
     """CLM5 e_ice reaches ExperimentConfig, production states it explicitly
     (user 2026-09-28), and a value outside [0, 10] is refused."""
@@ -1243,7 +1257,7 @@ def test_sea_ice_tile_law_flag_flows_to_config():
     cfg_default = build_config_from_args(_postprocess_args(
         parser.parse_args(["--dataset", "analytical"]), parser))
     assert cfg_default.sea_ice_tile_law == ExperimentConfig().sea_ice_tile_law
-    for want in ("ocean", "tiled", "ice_most"):
+    for want in ("ocean", "tiled", "ice_most", "cice"):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args([
             "--dataset", "analytical", "--sea-ice-tile-law", want]), parser))
         assert cfg.sea_ice_tile_law == want
@@ -7252,8 +7266,8 @@ def test_positivity_condensate_from_vapour_flag_flows_to_config():
 
 def test_mpas_vert_ppm_flags_flow_to_config():
     """--mpas-vert-advection-scheme ppm and --mpas-vert-ppm-limiter-sharpness
-    round-trip into DycoreConfig; ppm needs explicit legacy on hybrid and
-    the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
+    round-trip into DycoreConfig; ppm runs under legacy and as83 on hybrid, not
+    under sb81_theta, and the sharpness must be > 0 (inf = CAM-FV's hard limiter)."""
     parser = build_arg_parser()
     hyb = ["--dataset", "analytical", "--grid-type", "voronoi",
            "--discretization", "mpas", "--vertical-coord", "hybrid",
@@ -7263,10 +7277,9 @@ def test_mpas_vert_ppm_flags_flow_to_config():
     assert cfg.dycore.mpas_vert_advection_scheme == "ppm"
     assert cfg.dycore.mpas_vert_ppm_limiter_sharpness == 1.0e4
     cfg.validate_strict()
-    # Auto now resolves AS83; a legacy-only switch cannot silently override it.
-    auto = cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto"))
-    with pytest.raises(ValueError, match="wired into the MPAS legacy vertical form only"):
-        auto.validate_strict()
+    cfg._replace(dycore=cfg.dycore._replace(vertical_form="auto")).validate_strict()  # as83
+    with pytest.raises(ValueError, match="as83, as83_logmean and legacy vertical forms"):
+        cfg._replace(dycore=cfg.dycore._replace(vertical_form="sb81_theta")).validate_strict()
     cfg_inf = build_config_from_args(_postprocess_args(parser.parse_args(
         hyb + ["--mpas-vert-advection-scheme", "ppm",
                "--mpas-vert-ppm-limiter-sharpness", "inf"]), parser))
@@ -7283,6 +7296,104 @@ def test_mpas_vert_ppm_flags_flow_to_config():
          "--mpas-vert-advection-scheme", "ppm"]), parser))
     with pytest.raises(ValueError, match="HYBRID vertical transport"):
         cfg_sig.validate_strict()
+
+
+def test_tracer_vertical_scheme_ppm_flows_to_config():
+    """--tracer-vertical-scheme ppm reaches the MPAS dycore config on the hybrid
+    lane with the temperature scheme left alone; refused on sigma and off MPAS."""
+    from legoesm.driver.config import resolve_tracer_vertical_scheme
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--grid-type", "voronoi",
+            "--discretization", "mpas", "--tracer-vertical-scheme", "ppm"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "hybrid"]), parser))
+    assert (cfg.dycore.tracer_vertical_scheme, cfg.dycore.mpas_vert_advection_scheme) == ("ppm", "sb")
+    cfg.validate_strict()
+    assert resolve_tracer_vertical_scheme(
+        "ppm", "mpas_primitive_equations", mpas_vert_advection_scheme="sb") == "ppm"
+    with pytest.raises(ValueError, match="MPAS lane only"):
+        resolve_tracer_vertical_scheme(
+            "ppm", "latlon_cgrid_primitive_equations", mpas_vert_advection_scheme="sb")
+    sig = build_config_from_args(_postprocess_args(parser.parse_args(
+        base + ["--vertical-coord", "sigma"]), parser))
+    with pytest.raises(ValueError, match="needs a hybrid vertical_coord"):
+        sig.validate_strict()
+
+
+def test_mpas_third_order_tracer_transport_flows_to_config():
+    """--mpas-tracer-horizontal-scheme flux_fct3 and its coefficient reach the MPAS
+    dycore config; the coefficient is bounded and refused where nothing reads it."""
+    from legoesm.parallel.voronoi_mpi import required_halo_depth
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third, coef = ("--mpas-tracer-horizontal-scheme", "flux_fct3"), "--mpas-tracer-coef-3rd-order"
+    on = cfg(*third)
+    assert (on.dycore.mpas_tracer_horizontal_scheme, on.dycore.mpas_tracer_coef_3rd_order) == (
+        "flux_fct3", 1.0)
+    on.validate_strict()
+    quarter = cfg(*third, coef, "0.25")
+    assert quarter.dycore.mpas_tracer_coef_3rd_order == 0.25
+    quarter.validate_strict()
+    assert [required_halo_depth(s) for s in ("advective", "flux_fct", "flux_fct3")] == [2, 3, 3]
+    for match, bad in (
+            (r"in \[0, 1\]", cfg(*third, coef, "1.5")), (r"in \[0, 1\]", cfg(*third, coef, "nan")),
+            ("silently inert", cfg("--mpas-tracer-horizontal-scheme", "flux_fct", coef, "0.25")),
+            ("shared PE core only", cfg("--vertical-form", "legacy", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid")))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_mpas_third_order_theta_flows_to_config():
+    """--mpas-theta-horizontal-scheme mpas3 reaches the MPAS dycore config; refused off
+    the as83 forms, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, "--vertical-coord", "hybrid", *extra]), parser))
+
+    third = ("--mpas-theta-horizontal-scheme", "mpas3")
+    assert cfg().dycore.mpas_theta_horizontal_scheme == "form"
+    on = cfg(*third, "--mpas-tracer-coef-3rd-order", "0.25")
+    assert on.dycore.mpas_theta_horizontal_scheme == "mpas3"
+    on.validate_strict()
+    for match, bad in (
+            ("wired into the as83", cfg("--vertical-form", "sb81_theta", *third)),
+            ("shared PE core only", cfg(*third, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_mpas_wind_vertical_scheme_flows_to_config():
+    """--mpas-wind-vertical-scheme ppm reaches the MPAS dycore config; refused on
+    sigma, on the legacy form, off MPAS and without the energy fixer."""
+    parser = build_arg_parser()
+
+    def cfg(*extra, disc=("--grid-type", "voronoi", "--discretization", "mpas")):
+        return build_config_from_args(_postprocess_args(parser.parse_args(
+            ["--dataset", "analytical", *disc, *extra]), parser))
+
+    ppm = ("--mpas-wind-vertical-scheme", "ppm")
+    assert cfg("--vertical-coord", "hybrid").dycore.mpas_wind_vertical_scheme == "form"
+    on = cfg("--vertical-coord", "hybrid", *ppm)
+    assert on.dycore.mpas_wind_vertical_scheme == "ppm"
+    on.validate_strict()
+    for match, bad in (
+            ("needs a hybrid vertical_coord", cfg("--vertical-coord", "sigma", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", "--vertical-form", "legacy", *ppm)),
+            ("shared PE core only", cfg("--vertical-coord", "hybrid", *ppm, disc=(
+                "--grid-type", "latlon", "--discretization", "latlon_cgrid"))),
+            ("requires energy_fixer=True", on._replace(dycore=on.dycore._replace(energy_fixer=False)))):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
 
 
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf"])

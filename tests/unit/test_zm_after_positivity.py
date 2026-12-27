@@ -158,7 +158,7 @@ def test_ledger_rows_still_sum_to_the_applied_total():
     from test_physics_macmic import _cfg, _moist_setup
     from legoesm.atmosphere.physics.combined import make_physics
     from legoesm.atmosphere.physics.physics_state import init_physics_state
-    from legoesm.diagnostics.process_ledger import ledger_entry_column
+    from legoesm.core.process_ledger import ledger_entry_column
     mesh, sigma, state = _moist_setup()
     tr = dict(state.tracers)
     qc = tr["q_c"].data.at[3].set(-1.0e-6).at[5, 2].set(-5.0e-5)

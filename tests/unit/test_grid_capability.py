@@ -266,7 +266,7 @@ def test_fp64_without_named_architecture_checks_current_backend():
     # (e.g. Metal), an fp64-storage precision must still be rejected, not slip
     # through to a silent float32 truncation (codex review).
     from unittest import mock
-    import legoesm.runtime.backend as backend
+    import legoesm.core.backend as backend
 
     with mock.patch.object(backend, "supports_float64", return_value=False):
         with pytest.raises(ValueError, match="no native float64 support"):

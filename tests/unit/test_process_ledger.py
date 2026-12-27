@@ -1,4 +1,4 @@
-"""Tests for the per-process column budget ledger (diagnostics.process_ledger).
+"""Tests for the per-process column budget ledger (core.process_ledger).
 
 Covers:
 - analytic single-column ledger entries against hand-computed values (fp64,
@@ -23,7 +23,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
-from legoesm.diagnostics.process_ledger import (
+from legoesm.core.process_ledger import (
     LEDGER_COLUMNS,
     LEDGER_PROCESSES,
     N_LEDGER,

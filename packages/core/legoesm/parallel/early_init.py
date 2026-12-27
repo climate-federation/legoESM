@@ -426,8 +426,8 @@ def _pals_local_device_ids() -> list[int]:
 
 # GPU-masking sentinels: SLURM/NVIDIA set these on a CPU-only allocation.
 # Non-empty strings, so they must be rejected explicitly (mirrors the set in
-# ``runtime/backend.py``, kept local because ``core/`` must not import
-# ``runtime/`` at module scope).
+# ``core/backend.py``, kept local because this module runs before
+# JAX is imported and ``legoesm.core`` imports it).
 _CUDA_DISABLED = frozenset({"-1", "NoDevFiles", ""})
 
 
@@ -459,7 +459,7 @@ def _host_visible_gpus() -> list[str]:
             # SLURM/NVIDIA mask GPUs on a CPU-only allocation with values
             # that are non-empty STRINGS, so a truthiness check reads them
             # as one visible device and "pins" a rank to device "-1"
-            # (codex; same trap `runtime/backend.py` documents).
+            # (codex; same trap `core/backend.py` documents).
             return []
         return [x.strip() for x in cvd.split(",") if x.strip()]
     return [str(i) for i in range(len(openable_nvidia_nodes()))]

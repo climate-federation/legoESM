@@ -14,7 +14,7 @@ import numpy as np
 from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
 )
-from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+from legoesm.core.process_ledger import LEDGER_PROCESSES
 from legoesm.driver.model_driver import ModelDriver
 
 
