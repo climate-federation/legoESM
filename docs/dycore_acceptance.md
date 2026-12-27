@@ -931,29 +931,16 @@ diagnostics; see "Known debt"):
   1.4e-7 (MPAS) and 2.9e-8 (lat-lon).  In fp64 it is round-off.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
-- Ocean total energy (exact since 2026-12-23): E drift 1.97e-8 (lat-lon),
-  2.03e-8 (MPAS), 4.52e-8 (spectral), 2.02e-8 (cube, FV3 duo barotropic,
-  pending-improvement target) of |E0| ~8e23 J (3.5e23 spectral); limits
-  2.5e-8 / 2.6e-8 / 5.7e-8 / 2.6e-8.  KE is
-  each core's native norm (C-grid C2 mean of squared face velocities,
-  MPAS TRiSK, collocated 0.5|u|^2), the dynamic enthalpy is integrated
-  exactly over each moving layer.  About 1.6e16 J over 12000 s on every
-  grid (~4 mW/m^2): the K_v = 1e-4 background vertical diffusion raising
-  the potential energy of the stratification -- a parameterized source,
-  not a scheme error.  With K_v, A_h and barotropic diffusion off the
-  residual is 6.9e-10 (MPAS), 8.9e-10 (spectral, hyperdiffusion off too),
-  4.2e-10 (cube, K_v and A_h off; lat-lon K_v off alone 8.7e-11), the same at dt
-  600/300/150 s: a monotone interior-PE gain (KE + surface PE exchange
-  as expected).  It is the upwind tracer advection's numerical
-  diapycnal mixing: MPAS with `tracer_advection="tvd"` drops it to
-  9.4e-12 (the probe deck runs the default `"upwind"`).  Since 2026-12-27 the
-  cube moves tracers with a limited flux and the spectral ocean with a centred
-  one.  LIMITATION: the E limits' headroom
-  over the measured drift (~4.5e15 J) exceeds the 0.1 m bump's initial
-  surface PE (~2.9e14 J), so a defect that dissipated the whole surface
-  wave would pass: E gates the background-diffusion drift, not the
-  wave-energy exchange.  Open: an adiabatic companion probe (or a
-  separately bounded mechanical-energy balance) to gate that.
+- Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and
+  heat, in both units (against the energy of flow and position, |E0| ~3.5e23 J, and
+  against the heat content).  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
+  (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
+  same runs show 4.4e-8 (1.6e16 J, ~4 mW/m2): the water that the `K_v` = 1e-4
+  background diffusion lifts, which the heat pays for.  KE is each core's native norm
+  (C-grid C2 mean of squared face velocities, MPAS TRiSK, collocated 0.5|u|^2); the
+  dynamic enthalpy is integrated exactly over each moving layer.  In fp32 the sum
+  drifts with the heat, 4e-7 of the heat content (lat-lon, MPAS) and 2e-8 (cube).
+  The 0.1 m bump's surface energy is 2.9e14 J, 8e-10 of |E0|: the limits see it.
 - Ocean energy EXCHANGE (`tests/ocean/validation/test_baroclinic_energy_exchange.py`):
   a 3 K wave adjusting for 4 h, budget held against the energy exchanged
   (this closes the adiabatic companion check left open above).  Cube, lat-lon
@@ -1070,8 +1057,10 @@ diagnostics; see "Known debt"):
   1000 m2/s; heat itself is kept to round-off).
 - KNOWN, spectral ocean over a floor it does not resolve: products with the layer
   thickness lose their truncated part, so pressure work and the water it lifts
-  differ by 0.5 to 1 % (3e-6 and 1.4e-5 W/m2 over the same noise at T21; 2e-15 over
-  a smooth floor).  Smooth the floor to the truncation first.
+  differ by 0.5 to 1 % (3e-6 and 1.4e-5 W/m2 over the same noise at T21).  A floor
+  limited to half the truncation closes to 1e-12, with 50 % noise too.  No start
+  state of the package sets another one (they are flat); a state built by hand must
+  limit its `H_bathy_hat` itself.
 - FIXED 2026-12-27, lateral mixing leaked heat and salt.  Every scheme now exchanges
   layer contents through one flux per face (`content_diffusion_3d`,
   `content_divergence_cgrid`; the thinner side's thickness), closed at coasts and
