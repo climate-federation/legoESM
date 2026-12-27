@@ -48,6 +48,10 @@ def _config_kwargs(pairs):
     out = {}
     for pair in pairs:
         key, val = pair.split("=", 1)
+        if key in ("rotating", "use_coriolis", "small_earth_factor", "g"):
+            # the start states and the per-n decoupling are built for Earth
+            # values with rotation set by --ic
+            raise SystemExit(f"--set {key} is not supported")
         try:
             out[key] = ast.literal_eval(val)
         except (ValueError, SyntaxError):
