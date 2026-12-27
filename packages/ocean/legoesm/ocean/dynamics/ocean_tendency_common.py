@@ -114,7 +114,7 @@ def iterate_eos_and_pressure_anomaly(
        ``quadrature``):
 
        - ``"trapezoid"`` (default): trapezoid between the centres of the
-         actual cells.  With the mean-density slope term it is the exact
+         actual cells, the first two extended to the surface.  With the mean-density slope term it is the exact
          partner of centred tracer fluxes in the energy exchange, and leaves
          no force at rest for a density linear in depth on any floor.
        - ``"cell_integral"``:
@@ -337,6 +337,13 @@ def iterate_eos_and_pressure_anomaly(
             h_b = jnp.broadcast_to(h_q, rho_q.shape)
             e3w_1, e3w_int = h_b[..., :1], 0.5 * (h_b[..., 1:] + h_b[..., :-1])
         p_prime = trapezoid_pressure_anomaly(rho_q, e3w_1, e3w_int, g)
+        if quadrature == "trapezoid" and rho_q.shape[-1] > 1:
+            # Density linear, not uniform, above the first centre too: the
+            # same shift at every level, so no work on a non-divergent flow.
+            d_rho = rho_q[..., 1:2] - rho_q[..., :1]
+            if is_active_3d is not None:       # single-layer columns: no slope
+                d_rho = jnp.where(is_active_3d[..., 1:2], d_rho, 0.0)
+            p_prime = p_prime - 0.125 * g * e3w_1**2 * d_rho / e3w_int[..., :1]
         if return_density_anomaly_ratio:
             if ratio is None:
                 raise ValueError(

@@ -229,12 +229,12 @@ def test_pressure_work_equals_released_energy_over_a_rough_floor(core, cut, monk
 @pytest.mark.parametrize("cut", [False, True], ids=["zstar", "cut"])
 @pytest.mark.parametrize("core", [_latlon, _mpas_tvd], ids=["latlon", "mpas"])
 def test_no_force_at_rest_for_density_linear_in_depth(core, cut):
-    """Round-off on cut cells (was 7e-5 to 2e-4 m/s after one minute).  On z* the
-    top half layer, where p' takes the density as uniform, leaves 8e-7 m/s."""
+    """Round-off after one minute.  Cut cells had 7e-5 to 2e-4 m/s, z* 8e-7 from
+    a density taken as uniform over the sloping top half layer."""
     m, s, _, _, lat, z = _rough(core, cut)
     depth = compute_centroid_depth(0.0 * lat, s.H_bathy.data, z)
     s = s._replace(T=s.T.replace(data=20.0 - depth / 250.0))
-    assert float(jnp.max(jnp.abs(m.step(s, 60.0).u.data))) < (1e-10 if cut else 2e-6)
+    assert float(jnp.max(jnp.abs(m.step(s, 60.0).u.data))) < 1e-10
 
 
 def test_spectral_ocean_budgets():
