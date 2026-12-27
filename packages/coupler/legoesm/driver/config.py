@@ -2909,6 +2909,21 @@ class ExperimentConfig(NamedTuple):
     # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
     # None = off.
     cam6_h2o_ch4ox_file: str | None = None
+    # --- appended last (positional ABI) ---
+    # npz of the 19 interstitial MAM4 fields and PS on the run's cells, twelve
+    # months of one CAM6 year (scripts/data/build_cam6_hetfrz_aerosol.py
+    # --cam-h0): the modal activation reads its aerosol there; cam6_aerosol_dir
+    # still gives the mode properties.  None = the climatology in that directory.
+    cam6_activation_aerosol_file: str | None = None
+    # Particles inside droplets at the start of every modal activation call:
+    # "zero" (none) or "droplets" (as many as there are droplets, shared among
+    # the modes by the file's num_c1..num_c4; needs cam6_activation_aerosol_file).
+    cam6_activation_cloudborne: str = "zero"
+    # npz of the original CAM6's own monthly particle optics (14 shortwave, 16
+    # longwave bands, per Pa) on the run's cells (scripts/data/
+    # build_cam6_hetfrz_aerosol.py --optics-out): the radiation solver's aerosol,
+    # in place of the bulk and stratospheric files above.  None = those files.
+    cam6_radiation_aerosol_optics_file: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6425,6 +6440,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.cam6_activation_aerosol_file and not (
+                self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"):
+            errors.append("cam6_activation_aerosol_file is read only with "
+                          "morrison_prognostic_droplet_number=True and "
+                          "morrison_droplet_activation='cam6_modal'.")
+        if self.cam6_activation_cloudborne not in ("zero", "droplets"):
+            errors.append(f"cam6_activation_cloudborne={self.cam6_activation_cloudborne!r}; "
+                          "choose 'zero' or 'droplets'")
+        elif self.cam6_activation_cloudborne == "droplets" and not self.cam6_activation_aerosol_file:
+            errors.append("cam6_activation_cloudborne='droplets' needs "
+                          "cam6_activation_aerosol_file (its num_c1..num_c4)")
         for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
             _bw = getattr(self, _bn)
             if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
@@ -6479,14 +6505,17 @@ class ExperimentConfig(NamedTuple):
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")
         _cra = "cam6_radiation_aerosol_"
-        _cra_on = bool(self.cam6_radiation_aerosol_bulk_file
-                       or self.cam6_radiation_aerosol_strat_file)
+        _cra_mass = bool(self.cam6_radiation_aerosol_bulk_file
+                         or self.cam6_radiation_aerosol_strat_file)
+        _cra_on = _cra_mass or bool(self.cam6_radiation_aerosol_optics_file)
+        if _cra_mass and self.cam6_radiation_aerosol_optics_file:
+            errors.append(f"{_cra}optics_file replaces {_cra}bulk_file and {_cra}strat_file: set one or the other")
         if _cra_on:
             if self.grid.grid_type != "mpas" and not self.dycore.column_lane:
                 errors.append(f"{_cra}*_file is wired on the MPAS / column lane only")
             if self.radiation not in ("rrtmg", "rrtmgp"):
                 errors.append(f"{_cra}*_file needs radiation rrtmg/rrtmgp, got {self.radiation!r}")
-            if not self.cam6_radiation_aerosol_physprops_dir:
+            if _cra_mass and not self.cam6_radiation_aerosol_physprops_dir:
                 errors.append(f"{_cra}*_file needs {_cra}physprops_dir")
             if self.cam6_radiation_aerosol_delta_scale is None:
                 errors.append(f"{_cra}*_file needs {_cra}delta_scale set (true or false)")
@@ -6497,13 +6526,13 @@ class ExperimentConfig(NamedTuple):
         for _n in ("strat_cyclic", "strat_use_chemtrop", "physprops_dir", "delta_scale"):
             if (getattr(self, _cra + _n) is not None
                     and getattr(self, _cra + _n) != ExperimentConfig._field_defaults[_cra + _n]
-                    and not _cra_on):
+                    and not (_cra_on if _n == "delta_scale" else _cra_mass)):
                 errors.append(f"{_cra}{_n} is read only with a {_cra}*_file (it would be silently inert)")
         for _n in ("strat_cut_width_pa", "rh_cap_width"):
             _w = getattr(self, _cra + _n)
             if isinstance(_w, bool) or not isinstance(_w, (int, float)) or not math.isfinite(_w) or _w < 0.0:
                 errors.append(f"{_cra}{_n} must be a finite float >= 0 (0 = CAM's hard form), got {_w!r}")
-            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_on:
+            elif _w != ExperimentConfig._field_defaults[_cra + _n] and not _cra_mass:
                 errors.append(f"{_cra}{_n}={_w} is read only with a {_cra}*_file (it would be silently inert)")
         if (self.morrison_sed_cfl_substeps_strict is True
                 and self.morrison_sed_cfl_substeps is False):
