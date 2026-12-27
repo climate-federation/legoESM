@@ -260,7 +260,7 @@ This holds for production code, scripts, validators, plotters, tests, notebooks 
 - Atm column (h, ρ, virtual T): `atmosphere.physics._shared`.
 - Ocean EOS/pressure: `ocean.eos` (`compute_ocean_rho`, `compute_ocean_rho_and_pressure`).
 - SFNO: `ml/sfno.py`. No new neural op archs in training.
-- Channel packing: `ml/channel_packing.py` (`PE3DChannelSpec`, `pack_pe_state`, `unpack_pe_output`).
+- Channel packing: `atmosphere/dynamics/neural/channel_packing.py` (`PE3DChannelSpec`, `pack_pe_state`, `unpack_pe_output`).
 - Ocean baroclinic (#214): `ocean/dynamics/ocean_tendency_common.py` (`iterate_eos_and_pressure_anomaly`, `apply_sponge_tracer_relaxation`, `apply_freshwater_virtual_salt_top`, `implicit_bottom_drag_factor`) in new `ocean_pe_*.py`.
 - Ocean barotropic (#214): `ocean/dynamics/barotropic_common.py` (`compute_filter_weights`, `bebt_blend`, `maxvel_clip`) in new `barotropic_*.py`. `tests/ocean/unit/test_no_scheme_duplication.py` enforces.
 - Plotters NOT exempt. Use model helpers for q_sat, RH, ρ, virtual T, MSE.

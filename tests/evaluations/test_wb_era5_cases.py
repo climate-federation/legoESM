@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
-from legoesm.ml.channel_packing import WB2_PRESSURE_LEVELS
+from legoesm.atmosphere.dynamics.neural.channel_packing import WB2_PRESSURE_LEVELS
 from legoesm.training.era5_to_state import TrainingERA5Config
 
 from evaluations.wb_era5_cases import (

@@ -140,9 +140,10 @@ def world(tmp_path_factory):
         d / "targets/water_storage_grace.zarr", consolidated=False)
     # stations: two in the first cell of every patch, one in the next
     at = np.concatenate([i[[0, 0, 1]] for i in WHERE])
-    xr.Dataset({"swe": (("time", "cell"), t["swe"][1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
-                "area": ("cell", np.arange(len(at)) + 1.0), "lat": ("cell", LAT[at])},  # areas in the store do not matter
-               coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / "targets/swe_snotel.zarr", consolidated=False)
+    for name, v, x in (("swe_snotel", "swe", t["swe"]), ("soil_moisture_stations", "sm", t["soil_moisture"] + 0.07)):
+        xr.Dataset({v: (("time", "cell"), x[1:, at].astype("f4")), "land_cell": (("cell", "part"), CELL[at][:, None]), "weight": (("cell", "part"), np.ones((len(at), 1))),
+                    "area": ("cell", np.arange(len(at)) + 1.0), "lat": ("cell", LAT[at])},  # areas in the store do not matter
+                   coords={"time": day, "cell_index": ("cell", 300 + np.arange(len(at)))}, attrs={"created_utc": "2026-01-01"}).to_zarr(d / f"targets/{name}.zarr", consolidated=False)
     g = d / "clim"
     sg.main(["fit", "--out", str(g)])
     yield d, t, g
@@ -183,7 +184,7 @@ def test_climatology_scores_zero_and_soil_moisture_ignores_an_offset(world, tmp_
     assert s["soil_moisture", "both", "bias"] == pytest.approx(0.1, abs=1e-3) and s["snow_terra", "both", "bias"] == pytest.approx(10, abs=0.1)
     assert s["snow_terra", "both", "rmse"] == pytest.approx(10, abs=0.1)
     # absent variables count as 0: one of three units of water, a quarter-weighted unit of energy
-    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx((head.loc["soil_moisture", "both"] + 2 / 3 * head.loc["snow_aqua", "both"]) / 3, abs=1e-6)
+    assert head.loc["lai", "overall"] == 0 and head.loc["water", "both"] == pytest.approx(((head.loc["soil_moisture", "both"] + head.loc["soil_stations", "both"]) / 2 + 2 / 3 * head.loc["snow_aqua", "both"]) / 3, abs=1e-6)
     assert head.loc["all", "both"] == pytest.approx(head.loc["water", "both"] / 3, abs=1e-6)
 
 
@@ -436,6 +437,19 @@ def test_snow_stations(world, tmp_path):
         assert np.isfinite(sg.score_target(("swe_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
 
 
+def test_soil_stations(world, tmp_path):
+    d, t, clim = world
+    r = sg.score_target(("soil_stations", submit(tmp_path / "m.zarr", {"soil_moisture": last(t["soil_moisture"])}), clim))
+    use = np.isin(r["code"], (0, 1))
+    assert np.isfinite(r["skill"]).tolist() == use.tolist() and np.nanmin(r["skill"]) > 0.999  # the level does not count
+    assert np.allclose(r["bias"][use], -0.07, atol=1e-5) and r["area"][:3].tolist() == [0.5, 0.5, 1]
+    off = np.where(np.arange(15) == 0, 0.0099, 0.0101) * np.where(np.arange(len(TEST)) % 2, 1, -1)[:, None]  # scatter of the climatology's error
+    with pytest.MonkeyPatch.context() as mp:
+        o = sg.Obs("soil_stations")
+        mp.setattr(sg.Climatology, "__call__", lambda self, days: np.stack([o.read(k, None) for k in o.day.get_indexer(days)]) + off[TEST.get_indexer(days)])
+        assert np.isfinite(sg.score_target(("soil_stations", tmp_path / "m.zarr", clim))["skill"][:3]).tolist() == [False, True, True]
+
+
 def test_station_weights_in_a_class_fit(world, tmp_path, monkeypatch):
     """Stations in one cell share its weight; one without training values has no part in it, whatever it measures later."""
     d, t, clim = world
@@ -518,11 +532,11 @@ def test_who_gets_an_own_fit(world, monkeypatch, tmp_path):
 
 
 def test_headline_weights():
-    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(16)))
+    v = dict(zip(sg.TARGETS, 2.0 ** -np.arange(17)))
     rows = [(g, k, "skill", 5, 0, x * f, 0) for k, x in v.items() for g, f in (("new_time", 1), ("both", 3))]
     h = sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"]))["new_time"]
     snow, rad, lst = (v["snow_terra"] + v["snow_aqua"] + v["swe_stations"]) / 3, (v["sw_up"] + v["lw_up"] + v["net_radiation"]) / 3, sum(v[k] for k in v if k.startswith("lst")) / 4
-    water, energy, veg = (v["soil_moisture"] + snow + v["water_storage"]) / 3, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
+    water, energy, veg = ((v["soil_moisture"] + v["soil_stations"]) / 2 + snow + v["water_storage"]) / 3, (rad + v["albedo"] + lst) / 3, ((v["lai"] + v["fpar"]) / 2 + v["sif"]) / 2
     assert np.allclose(h[["water", "energy", "vegetation", "all"]], [water, energy, veg, (water + energy + veg) / 3])
     assert sg.headline(pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])).loc["all", "overall"] == pytest.approx(2 * h["all"])
 

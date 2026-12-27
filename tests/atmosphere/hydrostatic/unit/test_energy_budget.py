@@ -381,7 +381,7 @@ class TestEnergyBudgetTracker:
     def test_single_precision_state_is_summed_in_double(self):
         """1/128 Pa more air over 1 km of terrain, winds of 100 m/s: the change of
         the energy is resolved although the products round to 64 and 5e-4 in fp32."""
-        from legoesm.diagnostics.process_ledger import column_total_energy
+        from legoesm.core.process_ledger import column_total_energy
         p_s = jnp.asarray([1.0e5, 1.0e5 + 1.0 / 128.0], jnp.float32)
         phis, wind = jnp.full(2, 1.0e4, jnp.float32), jnp.full((2, 4), 100.0 + 1.0 / 1024.0, jnp.float32)
         cold, dsigma = jnp.zeros((2, 4), jnp.float32), jnp.full(4, 0.25, jnp.float32)

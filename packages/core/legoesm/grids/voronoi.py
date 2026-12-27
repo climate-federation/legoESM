@@ -2303,3 +2303,64 @@ def cell_vector_to_edge_normal(du_cell, dv_cell, mesh, dp_cell=None):
         dv_e_north = (w0 * dv_cell[c0] + w1 * dv_cell[c1]) * inv
     angle = mesh.angleEdge[:, None]
     return du_e_east * jnp.cos(angle) + dv_e_north * jnp.sin(angle)
+
+
+def compute_upup_cells(mesh: VoronoiMesh) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Precompute upwind-of-upwind cell indices for TVD on edges.
+
+    For each edge *e* with cells (c1, c2), computes:
+    - ``upup_pos[e]``: the cell "behind" c1 when flow goes c1 → c2
+    - ``upup_neg[e]``: the cell "behind" c2 when flow goes c2 → c1
+
+    Found by locating the edge in the donor cell's CCW edge list and
+    taking the neighbor at the opposite slot (half-way around the cell).
+
+    Invalid neighbors (padded -1, land) are replaced with the donor cell
+    index, producing ``r = 0`` and thus pure upwind (safe fallback).
+
+    Parameters
+    ----------
+    mesh : VoronoiMesh
+
+    Returns
+    -------
+    upup_pos : jnp.ndarray, shape (nEdges,)
+        Upwind-of-upwind cell index for positive (c1→c2) flow.
+    upup_neg : jnp.ndarray, shape (nEdges,)
+        Upwind-of-upwind cell index for negative (c2→c1) flow.
+    """
+    nEdges = mesh.nEdges
+    c1 = mesh.cellsOnEdge[0]  # (nEdges,)
+    c2 = mesh.cellsOnEdge[1]  # (nEdges,)
+
+    edge_ids = jnp.arange(nEdges)  # (nEdges,)
+
+    # --- Positive flow: donor = c1, find upup behind c1 ---
+    # edgesOnCell[:, c1] has shape (maxEdges, nEdges): each column is
+    # the edge list of c1[e].
+    edges_of_c1 = mesh.edgesOnCell[:, c1]           # (maxEdges, nEdges)
+    match_c1 = (edges_of_c1 == edge_ids[None, :])   # (maxEdges, nEdges)
+    pos_in_c1 = jnp.argmax(match_c1, axis=0)        # (nEdges,)
+
+    n1 = mesh.nEdgesOnCell[c1]                       # (nEdges,)
+    opposite_idx_c1 = (pos_in_c1 + n1 // 2) % n1    # (nEdges,)
+
+    neighbors_of_c1 = mesh.cellsOnCell[:, c1]        # (maxEdges, nEdges)
+    upup_pos = neighbors_of_c1[opposite_idx_c1, edge_ids]  # (nEdges,)
+
+    # Replace invalid (-1) with donor cell (gives r=0 → upwind)
+    upup_pos = jnp.where(upup_pos >= 0, upup_pos, c1)
+
+    # --- Negative flow: donor = c2, find upup behind c2 ---
+    edges_of_c2 = mesh.edgesOnCell[:, c2]
+    match_c2 = (edges_of_c2 == edge_ids[None, :])
+    pos_in_c2 = jnp.argmax(match_c2, axis=0)
+
+    n2 = mesh.nEdgesOnCell[c2]
+    opposite_idx_c2 = (pos_in_c2 + n2 // 2) % n2
+
+    neighbors_of_c2 = mesh.cellsOnCell[:, c2]
+    upup_neg = neighbors_of_c2[opposite_idx_c2, edge_ids]
+    upup_neg = jnp.where(upup_neg >= 0, upup_neg, c2)
+
+    return upup_pos, upup_neg

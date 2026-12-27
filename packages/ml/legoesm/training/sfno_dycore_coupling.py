@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from legoesm.grids.gaussian import GaussianGrid
 
 from legoesm.ml.sfno import SFNO
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.driver.physics_pipeline import PhysicsOutput
 
 

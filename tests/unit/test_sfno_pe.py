@@ -35,7 +35,7 @@ from legoesm.atmosphere.dynamics.neural.sfno_pe import (
     SFNOPrimitiveEquationConfig,
 )
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.atmosphere.physics._shared import zero_like_tracers
 from legoesm.core.field import Field
 
