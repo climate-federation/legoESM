@@ -44,7 +44,7 @@ def test_probe_within_budget(name):
 
 @pytest.mark.parametrize("name,switches", [
     ("fix_mass", True), ("use_conservation_fixer", True), ("mass_anchor", True),
-    ("_fixer_on", True), ("return_and_fix_mass", False),
+    ("_fixer_on", True), ("return_and_fix_mass", True),
     ("_return_fixer_columns", False), ("prefix", False), ("dt", False)])
 def test_which_names_switch_a_fixer_on(name, switches):
     """An argument that only asks a step to RETURN a diagnostic fixes nothing."""

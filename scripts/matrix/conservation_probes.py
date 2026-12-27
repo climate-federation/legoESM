@@ -335,7 +335,7 @@ def _state_fault(state) -> str:
 
 # ``_return_fixer_columns=True`` asks a step for a diagnostic; it fixes nothing.
 _FIXER_FIELD = re.compile(
-    r"^(?!_?return_).*((^|_)(fix|fixer|anchor)(_|$)|fixer)")
+    r"^(?!_return_fixer_columns$).*((^|_)(fix|fixer|anchor)(_|$)|fixer)")
 
 
 def _is_switch_on(v) -> bool:
