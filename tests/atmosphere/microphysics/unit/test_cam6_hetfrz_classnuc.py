@@ -393,10 +393,10 @@ def test_file_carries_one_form_of_particles_inside_droplets(tmp_path):
     np.savez(path, **z, **n, cloudborne_ratio=np.array(0.1))
     with pytest.raises(ValueError, match="both"):
         H.load_hetfrz_setup(path, top_lev=0)
-    n.pop("n_imm_dst3")
-    np.savez(path, **z, **n)
-    with pytest.raises(ValueError, match="n_imm_dst3"):
-        H.load_hetfrz_setup(path, top_lev=0)
+    for bad in (-n["n_imm_dst3"], n["n_imm_dst3"][:, :-1], np.where(n["n_imm_dst3"] > 0, np.nan, 0.0), None):
+        np.savez(path, **z, **{k: v for k, v in {**n, "n_imm_dst3": bad}.items() if v is not None})
+        with pytest.raises(ValueError, match="n_imm_dst3"):
+            H.load_hetfrz_setup(path, top_lev=0)
 
 
 def test_builder_reads_a_cam6_history_year(tmp_path):
@@ -426,8 +426,21 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
     np.testing.assert_allclose(f["n_imm_dst3"][:, 0, 1, 1], want, rtol=1e-12)
     np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.COVER_MIN, rtol=1e-12)
     assert ps.shape == (12, 2, 3) and f["num_a1"][3, 0, 0, 0] == 4.0
-    with pytest.raises(ValueError, match="month 1"):
-        BLD.read_cam_history(paths[1:] + paths[:1])
+    with pytest.raises(ValueError, match="month 2"):
+        BLD.read_cam_history(paths[:1] + paths[2:] + paths[1:2])
+
+    def refused(v, change, match):
+        with Dataset(paths[5], "a") as d:
+            keep = np.array(d[v][:])
+            d[v][:] = change(keep)
+        with pytest.raises(ValueError, match=match):
+            BLD.read_cam_history(paths)
+        with Dataset(paths[5], "a") as d:
+            d[v][:] = keep
+    refused("lon", lambda x: x[::-1], "grid")
+    refused("dst_c3_num", lambda x: np.ma.masked_equal(np.arange(x.size).reshape(x.shape), 0), "missing")
+    refused("time_bnds", lambda x: x + 365.0, "1979")
+    BLD.read_cam_history(paths)
 
 
 # ---------------------------------------------------------------- driver config and CLI

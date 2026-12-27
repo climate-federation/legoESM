@@ -3,8 +3,10 @@
 Two sources.  ``--cam-h0 GLOB``: twelve monthly history files (h0) of one year of the original CAM6 with MAM4.
 The 14 constituents outside droplets are its monthly means; HETFRZ_IMMERSED_FIELDS, the soot, fine-dust and
 coarse-dust particles inside droplets per kg of CLOUDY air, are the monthly means of the numbers its own freezing
-routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean) over air density and stratiform cloud cover
-(CLOUD - CONCLD; CAM's AST, the cover the freezing routine and the microphysics see).
+routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean) over air density and stratiform cloud cover.
+The history has no AST, the cover the freezing routine and the microphysics see; CLOUD - CONCLD equals it except where
+CAM cut stratiform + convective cloud at 1.  Limits of the monthly quotient: it misses that dust plumes and clouds
+coincide, and below COVER_MIN it falls short of the number in the rare cloud.
 
 ``--cesm2-dir DIR --ratio R``: HYBRID forcing (HANDOFF votes 20-22): the 14 MAM4 constituents hetfrz_classnuc_cam reads come from the CESM2.2 PPE
 member-000 climatology (the model's sha256-pinned cam6_aerosol_dir, 3-year mean per calendar month), except dust
@@ -73,21 +75,31 @@ def per_cloudy_kg(num_cm3, T, p, cover):
 
 def read_cam_history(paths):
     """``(fields, PS, lat, lon, hyam, hybm, P0)`` from the twelve monthly CAM6 history files of one year, January
-    first: HETFRZ_FIELDS and HETFRZ_IMMERSED_FIELDS ``(12, lev, lat, lon)``, PS ``(12, lat, lon)`` [Pa]."""
+    first: HETFRZ_FIELDS and HETFRZ_IMMERSED_FIELDS ``(12, lev, lat, lon)``, PS ``(12, lat, lon)`` [Pa].  Refuses
+    other months or years, a grid that changes, other units and missing values."""
     import cftime
     from netCDF4 import Dataset
     if len(paths) != 12:
         raise ValueError(f"expected 12 monthly files, found {len(paths)}: {paths}")
-    fields, ps = {k: [] for k in HETFRZ_FIELDS + HETFRZ_IMMERSED_FIELDS}, []
+    fields, ps, first, year = {k: [] for k in HETFRZ_FIELDS + HETFRZ_IMMERSED_FIELDS}, [], None, None
     for i, path in enumerate(paths):
         with Dataset(path) as d:
-            d.set_auto_mask(False)
             t = d["time"]
             mid = cftime.num2date(float(np.mean(d["time_bnds"][0])), t.units, t.calendar)
-            if d["time"].size != 1 or mid.month != i + 1:
-                raise ValueError(f"{path}: expected the mean of month {i + 1}, found {t.size} records around {mid}")
-            get = lambda v: np.asarray(d[v][0], np.float64)  # noqa: E731
+            year = mid.year if year is None else year
+            if t.size != 1 or (mid.year, mid.month) != (year, i + 1):
+                raise ValueError(f"{path}: expected the mean of month {i + 1} of {year}, found {t.size} records "
+                                 f"around {mid}")
+
+            def get(v):
+                x = d[v][0]
+                if np.ma.is_masked(x):
+                    raise ValueError(f"{path}: {v} has {np.ma.count_masked(x)} missing values")
+                return np.asarray(x, np.float64)
             grid = [np.asarray(d[v][:], np.float64) for v in ("lat", "lon", "hyam", "hybm")] + [float(d["P0"][...])]
+            first = grid if first is None else first
+            if not all(np.array_equal(x, y) for x, y in zip(grid, first)):
+                raise ValueError(f"{path}: grid or hybrid coefficients differ from {paths[0]}")
             p = grid[4] * grid[2][:, None, None] + grid[3][:, None, None] * get("PS")[None]
             for k in HETFRZ_FIELDS:
                 fields[k].append(get(k))

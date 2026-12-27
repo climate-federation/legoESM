@@ -13,8 +13,8 @@ Aerosol: legoESM has no MAM4, so the 14 constituents of :data:`HETFRZ_FIELDS` ar
 mixing ratios [kg/kg, 1/kg] at the model levels.  The particles inside droplets come from the same file, in one of
 two forms: :data:`HETFRZ_IMMERSED_FIELDS`, their numbers per kg of CLOUDY air from a CAM6 history, which the
 model multiplies with its own cloud fraction; or one ``cloudborne_ratio`` x interstitial (HANDOFF vote 20 B5, vote
-21 B14), which has no dependence on height, season or cloud and froze 18 (Southern Ocean) to 110 (northern oceans)
-times the droplet water of the original CAM6 in July 1979.
+21 B14), which knows no height, season or cloud: on the original CAM6's clouds of July 1979 the ratio 0.12 freezes 4
+(southern subtropics) to 200 times (northern subtropics) its droplet water, the numbers 0.9 to 1.5 times.
 
 KNOWN DIFFERENCES (RULE 5; ``T_width`` [K], ``rel_width`` [-], 0 = CAM's hard form, the oracle test):
 each switch on model state is a C1 ramp, exact on the side the condition holds:
@@ -214,6 +214,12 @@ def load_hetfrz_setup(npz_path, top_lev) -> HetfrzSetup:
         raise ValueError(f"{npz_path}: both cloudborne_ratio and {immersed}: which particles are inside droplets?")
     aerosol, props = load_setup(npz_path, top_lev), HetfrzProps(*(float(z[k]) for k in HetfrzProps._fields))
     if immersed:
+        shape = (z["date"].size, z["hyam"].size, z["PS"].shape[-1])
+        for k in HETFRZ_IMMERSED_FIELDS:
+            x = z[k]
+            if x.shape != shape or not (np.isfinite(x).all() and (x >= 0.0).all()):
+                raise ValueError(f"{npz_path}: {k} [1/kg of cloudy air] must be finite, >= 0 and of shape {shape}; "
+                                 f"found {x.shape}, {np.nanmin(x):.3g} to {np.nanmax(x):.3g}")
         return HetfrzSetup(aerosol, props, None, HETFRZ_FIELDS + HETFRZ_IMMERSED_FIELDS)
     r = float(z["cloudborne_ratio"])
     if not (math.isfinite(r) and r >= 0.0):
@@ -426,7 +432,7 @@ def cam6_hetfrz_rates(T, pmid, q_c, n_c, ast, aer, cloudborne_ratio, props: Hetf
     grid-mean droplet mass and number before the microphysics, ``ast`` the stratiform cloud fraction, ``aer``
     ``{field: (ncol, nlev)}`` interstitial mixing ratios of :data:`HETFRZ_FIELDS`, ``dt`` [s] the microphysics
     step.  ``cloudborne_ratio`` None: ``aer`` also holds :data:`HETFRZ_IMMERSED_FIELDS`, and the grid-mean number
-    inside droplets [#/cm3] is that number per kg of cloudy air x ``ast`` x air density.
+    inside droplets [#/cm3] is that number per kg of cloudy air x ``ast`` x air density / ``PER_CM3``.
     Double precision only: the germ-formation energies times k T are near 1e-40 and underflow in float32."""
     if T.dtype != jnp.float64:
         raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" needs double-precision microphysics (its rates '
