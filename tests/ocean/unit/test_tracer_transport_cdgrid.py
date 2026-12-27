@@ -119,7 +119,8 @@ def operator_case():
 
 def test_operator_conserves_and_stays_in_bounds(operator_case):
     grid, cd, q, h, vx, vy, ox, oy, wet = operator_case
-    q1, h1 = cgrid_tracer_transport_step(q, h, vx, vy, ox, oy, cd)
+    q1, h1, gain = cgrid_tracer_transport_step(q, h, vx, vy, ox, oy, cd)
+    np.testing.assert_allclose(h1 * q + gain, h1 * q1, rtol=1e-12)
     a = grid.area[..., None]
     for new, old in ((h1, h), (h1 * q1, h * q)):
         assert abs(float(jnp.sum(a * new) / jnp.sum(a * old)) - 1.0) < 1e-14
@@ -134,23 +135,38 @@ def test_operator_conserves_and_stays_in_bounds(operator_case):
                                   np.asarray(q)[np.asarray(wet) == 0])
 
 
-def test_operator_conserves_when_a_layer_empties(operator_case):
-    """Outflow beyond a layer's content, which an RK3 stage reaches at half the
-    step's limit: the content still adds up (the old value was kept, and the
-    content of those cells lost)."""
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_operator_when_layers_empty(operator_case, dtype):
+    """Cells with net outflow are emptied exactly (h1 = 0) or overdrawn: what
+    flowed in meanwhile is still there for the vertical transport that refills
+    them, and the value handed to it stays in the range of the tracer (it was
+    content / h1, here up to 1e18, or the content was lost)."""
     grid, cd, q, h, vx, vy, ox, oy, _ = operator_case
-    q1, h1 = cgrid_tracer_transport_step(q, h, 40.0 * vx, 40.0 * vy, ox, oy, cd)
-    a = grid.area[..., None]
-    assert bool(jnp.any(h1 < 0.0)) and bool(jnp.all(jnp.isfinite(q1)))
-    assert abs(float(jnp.sum(a * h1 * q1) / jnp.sum(a * h * q)) - 1.0) < 1e-13
+    area = grid.area[..., None].astype(dtype)
+    q, h, vx, vy, ox, oy = (x.astype(dtype) for x in (q, h, vx, vy, ox, oy))
+    cd = jax.tree.map(
+        lambda x: x.astype(dtype) if getattr(x, "dtype", None) == jnp.float64 else x, cd)
+    net = (vx[:, 1:] - vx[:, :-1] + vy[:, :, 1:] - vy[:, :, :-1]) / area
+    for share in (1.0, 0.8):
+        q1, h1, gain = cgrid_tracer_transport_step(
+            q, jnp.where(net > 0.0, share * net, h), vx, vy, ox, oy, cd)
+        a, c0, c1 = (np.asarray(x, np.float64) for x in (
+            area, q * jnp.where(net > 0.0, share * net, h), h1 * q + gain))
+        eps, total = float(jnp.finfo(dtype).eps), np.sum(a * c0)
+        empty = np.asarray(net) > 0.0
+        assert np.all(np.asarray(h1)[empty] <= eps * np.asarray(net)[empty])
+        assert np.sum(np.abs(a * np.asarray(gain))[empty]) > 1e-3 * total
+        assert abs(np.sum(a * c1) - total) < 20 * eps * total
+        assert -20 * eps <= float(jnp.min(q1)) and float(jnp.max(q1)) <= 1.0 + 20 * eps
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_operator_keeps_a_uniform_tracer_bitwise(operator_case, dtype):
     _, cd, q, h, vx, vy, ox, oy, _ = operator_case
-    q1, _ = cgrid_tracer_transport_step(
+    q1, _, gain = cgrid_tracer_transport_step(
         jnp.full_like(q, 34.7).astype(dtype), h, vx, vy, ox, oy, cd)
     assert bool(jnp.all(q1.astype(dtype) == jnp.asarray(34.7, dtype)))
+    assert bool(jnp.all(gain == 0.0))
 
 
 def test_operator_gradient_matches_finite_difference(operator_case):

@@ -1056,7 +1056,9 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
     Evaluated as the increment ``q1 - q`` (only differences of ``q`` enter),
     so fp32 loses nothing to ``h q`` and the limiter sees exactly zero
     anti-diffusion on a uniform tracer.  Bounds need each cell's outflow to
-    stay below its content (the advective CFL limit).
+    stay below its content (the advective CFL limit); beyond it, down to an
+    emptied or negative ``h1``, ``q1`` is what flowed in (for the vertical
+    transport that refills the cell to carry), and the content is in ``gain``.
 
     Donor-cell upwind plus the clipped PPM values of
     :func:`cgrid_tracer_advection_fct`, limited FACE by face (Zalesak 1979,
@@ -1078,7 +1080,8 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
     q_stencil : (6, n, n, m), optional
         ``q`` with dry cells filled, for the PPM stencil only.
 
-    Returns ``(q1, h1)``; ``q1 = q`` where ``h1 = 0``.
+    Returns ``(q1, h1, gain)``: the content after the step is ``h1 q + gain``,
+    equal to ``h1 q1`` below the CFL limit.
     """
     n, area = cdgrid.n, cdgrid.base.area[..., None]
 
@@ -1091,18 +1094,18 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
         return (p[:, :-1, 1:-1], p[:, 1:, 1:-1], p[:, 1:-1, :-1], p[:, 1:-1, 1:])
 
     h1 = h - div(vol_x, vol_y)
-    # A stage that empties a layer leaves h1 < 0: h1 q1 is still the content the
-    # fluxes leave, with no room for the high-order part.
-    wet = h1 != 0.0
-    h1_safe = jnp.where(wet, h1, 1.0)
-    room = jnp.maximum(h1, 0.0)
+    room = jnp.maximum(h1, 0.0)      # an emptied layer takes no high-order part
     qw, qe, qs, qn = faces(q)
     # donor cell: each inflow brings its neighbour's difference
-    inflow = (jnp.maximum(vol_x[:, :-1], 0.0) * (qw[:, :-1] - q)
-              + jnp.maximum(-vol_x[:, 1:], 0.0) * (qe[:, 1:] - q)
-              + jnp.maximum(vol_y[:, :, :-1], 0.0) * (qs[:, :, :-1] - q)
-              + jnp.maximum(-vol_y[:, :, 1:], 0.0) * (qn[:, :, 1:] - q))
-    q_td = jnp.where(wet, q + inflow / (area * h1_safe), q)
+    v_in = (jnp.maximum(vol_x[:, :-1], 0.0), jnp.maximum(-vol_x[:, 1:], 0.0),
+            jnp.maximum(vol_y[:, :, :-1], 0.0), jnp.maximum(-vol_y[:, :, 1:], 0.0))
+    inflow = (v_in[0] * (qw[:, :-1] - q) + v_in[1] * (qe[:, 1:] - q)
+              + v_in[2] * (qs[:, :, :-1] - q) + v_in[3] * (qn[:, :, 1:] - q))
+    # h1 is at least the inflow up to the CFL limit
+    h_mix = jnp.maximum(h1, sum(v_in) / area)
+    wet = h_mix > 0.0
+    h_mix = jnp.where(wet, h_mix, 1.0)
+    q_td = jnp.where(wet, q + inflow / (area * h_mix), q)
 
     qf = q if q_stencil is None else q_stencil
     hi_x, hi_y = _cgrid_clipped_ppm_faces(
@@ -1133,7 +1136,8 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
                                   rw[..., m:], re[..., :m], re[..., m:], width)
     ad_y = ad_y * fct_pair_factor(ad_y, jnp.abs(vol_y), dq_y, dq_y, rs[..., :m],
                                   rs[..., m:], rn[..., :m], rn[..., m:], width)
-    return jnp.where(wet, q_td - div(ad_x, ad_y) / h1_safe, q), h1
+    ad = div(ad_x, ad_y)
+    return jnp.where(wet, q_td - ad / h_mix, q), h1, inflow / area - ad
 
 
 # ==============================================================================

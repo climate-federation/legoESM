@@ -93,20 +93,19 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
         return fill_land_cells(q.reshape(*q.shape[:3], -1), mask, grid)
 
     def euler(q, h):
-        q1, h1 = cgrid_tracer_transport_step(
+        q1, h1, gain = cgrid_tracer_transport_step(
             q.reshape(*q.shape[:3], -1), per_tracer(h), per_tracer(vx),
             per_tracer(vy), per_tracer(open_x), per_tracer(open_y), cdgrid,
             q_stencil=stencil(q))
-        q1, h1 = q1.reshape(q.shape), h1[..., ::ntr]
+        q1, gain, h1 = q1.reshape(q.shape), gain.reshape(q.shape), h1[..., ::ntr]
         h2 = h + dh
         # upward volume through the top of each layer, summed from the bottom
         top = -jnp.cumsum((h2 - h1)[..., ::-1], axis=-1)[..., ::-1]
         w = jnp.concatenate([top, jnp.zeros_like(top[..., :1])], axis=-1) / dt_safe
         out = jax.vmap(lambda c: flux_form_vertical_tracer_advection_tvd(
             c, w, h1, dt_safe, active), in_axes=-1, out_axes=-1)(q1)
-        # h2 q2 = h1 q1 - dt out, with q1 (h1 - h2) = q1 dt d_k(W) taken out
-        dq = q1 * (h1 - h2)[..., None] - dt * out
-        return q1 + over(dq, h2), h2
+        # h2 q2 = (h1 q + gain) - dt out, as the change of q
+        return q + over(gain + q * (h1 - h2)[..., None] - dt * out, h2), h2
 
     def over(a, h):           # a / h on wet cells, 0 elsewhere
         ok = (h != 0.0)[..., None]
