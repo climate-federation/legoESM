@@ -1522,7 +1522,9 @@ def run(args) -> int:
                     forcing_year, ncol_real, n_devices, axis=1
                 )
             forcing_year = _shard_tree_axis(forcing_year, 1, ncol_step)
-        doy_year = jnp.asarray(tq_year / _SEC_PER_DAY)
+        # Day of THIS year: the leaf phenology repeats every 365.25 days, so a day count that
+        # runs on over the years would move the leaf flush by a quarter day per year.
+        doy_year = jnp.asarray(tq_local / _SEC_PER_DAY)
         # Transient cover: broadcast this chunk's calendar year across its steps as
         # a TRACED scan input (not a Python constant baked into the closure) so
         # interp_annual selects the right LUH2 slice WITHOUT recompiling the scan

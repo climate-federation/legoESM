@@ -25,21 +25,21 @@ def _write_gz(ds, path):
     raw.unlink()
 
 
-def _write_v4(root, year=1902, units=None, value=None):
+def _write_v4(root, year=1902, units=None, value=None, lat=(-0.25, 0.25), lon=(-179.75, 0.25, 179.75)):
     """Tiny v4.10-layout year: met on 'days since 1901', tswrf on 'hours since 1850'."""
-    lat = np.array([-0.25, 0.25])
-    lon = np.array([-179.75, 0.25, 179.75])
+    lat, lon = np.array(lat), np.array(lon)
+    shape = (_NT, lat.size, lon.size)
     rng = np.random.default_rng(1)
     days = (year - 1901) * 365 + np.arange(_NT) * 0.25
     for v, u in {**_UNITS, **(units or {})}.items():
-        vals = rng.uniform(1.0, 5.0, (_NT, _NLAT, _NLON)) if value is None else value[v]
+        vals = rng.uniform(1.0, 5.0, shape) if value is None else value[v]
         ds = xr.Dataset({v: (("time", "lat", "lon"), vals, {"units": u})},
                         coords={"time": ("time", days, {"units": "days since 1901-01-01 00:00:00",
                                                         "calendar": "365_day"}),
                                 "lat": lat, "lon": lon})
         _write_gz(ds, root / f"crujra3/crujra.v4.10.5d.{v}.{year}.365d.noc.nc.gz")
     hours = (year - 1850) * 8760 + np.arange(_NT) * 6.0
-    sw = xr.Dataset({"tswrf": (("time", "lat", "lon"), rng.uniform(0, 300, (_NT, _NLAT, _NLON)),
+    sw = xr.Dataset({"tswrf": (("time", "lat", "lon"), rng.uniform(0, 300, shape),
                                {"units": "W m-2"})},
                     coords={"time": ("time", hours, {"units": "hours since 1850-01-01",
                                                      "calendar": "365_day"}),
