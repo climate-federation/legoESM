@@ -151,7 +151,7 @@ class HydrostaticTendencies(NamedTuple):
     lw_down_sfc: Field | None = None
     # PER-COLUMN process ledger, shape (ncol, N_LEDGER, 2) — the last axis is
     # [water kg/m^2/s, dry-enthalpy W/m^2] and the middle axis indexes
-    # ``diagnostics.process_ledger.LEDGER_PROCESSES``.  Carried on the COMBINED
+    # ``core.process_ledger.LEDGER_PROCESSES``.  Carried on the COMBINED
     # tendency so the lean MPAS loop can attribute a column's heating/moistening
     # to a NAMED scheme (#1311: --budget-ledger is an FV compiled-segment
     # diagnostic and refuses on this lane, so MPAS had no per-process

@@ -168,10 +168,8 @@ class TestMPASTvdEdges:
 
     def test_tvd_tracer_to_edges_jvp_finite_f32(self):
         from legoesm.grids.voronoi import create_voronoi_mesh
-        from legoesm.ocean.dynamics.advection_mpas import (
-            compute_upup_cells,
-            tvd_tracer_to_edges,
-        )
+        from legoesm.grids.voronoi import compute_upup_cells
+        from legoesm.ocean.dynamics.advection_mpas import tvd_tracer_to_edges
 
         mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=5)
         upup_pos, upup_neg = compute_upup_cells(mesh)

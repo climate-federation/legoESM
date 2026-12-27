@@ -61,13 +61,17 @@ def test_model_records_the_resolved_bundle():
 
 
 def test_layout_halo_sizing_refuses_a_mixed_bundle():
-    """The SPMD halo depth is chosen from the resolved bundle, so a
-    preconditioner pinned without its count and recurrence fails at layout
-    time, not later inside the model build."""
+    """The SPMD halo depth is chosen from the resolved bundle, so an unset
+    field fails at layout time, not later inside the model build: a
+    preconditioner pinned without its count and recurrence, and the plain
+    default config, whose preconditioner the depth depends on."""
     import jax
 
     from legoesm.parallel.voronoi_spmd_ocean import halo_depth_for_config
 
     other = {"cpu": "gpoly", "gpu": "jacobi"}[jax.default_backend()]
-    with pytest.raises(ValueError, match="also pin"):
+    with pytest.raises(ValueError, match="pcg_variant, barotropic_implicit_pcg_fixed_iters unset"):
         halo_depth_for_config(MPASOceanConfig(barotropic_implicit_pcg_precond=other))
+    with pytest.raises(ValueError, match="needs a resolved config"):
+        halo_depth_for_config(MPASOceanConfig())
+    assert halo_depth_for_config(resolve_barotropic_pcg_defaults(MPASOceanConfig())) == 2

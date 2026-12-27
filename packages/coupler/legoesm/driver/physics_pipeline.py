@@ -361,7 +361,7 @@ class PhysicsPipeline:
         # pass to produce CMOR rsutcs/rlutcs; when False (default) every
         # clear-sky code path is a byte-identical no-op.
         self._clear_sky_diag = False  # set by build_physics_pipeline (#843)
-        # Per-process column budget ledger (diagnostics.process_ledger):
+        # Per-process column budget ledger (core.process_ledger):
         # static Python bool set by build_physics_pipeline from
         # config.output.budget_ledger.  When True, physics_step_no_rad
         # attributes its column water/dry-enthalpy tendency rates per
@@ -2069,7 +2069,7 @@ class PhysicsPipeline:
         # positive = the process adds water/dry enthalpy to the column
         # (process_ledger module docstring).
         if self.budget_ledger:
-            from legoesm.diagnostics.process_ledger import ledger_entry
+            from legoesm.core.process_ledger import ledger_entry
             _bl_dsigma = self.sigma_half[1:] - self.sigma_half[:-1]
             # left-to-right as before (bit-identical for non-P3 schemes)
             _bl_mq = dq_v_dt_micro + dq_c_dt + dq_r_dt + dq_i_dt
@@ -2736,7 +2736,7 @@ class PhysicsPipeline:
         # a no-turbulence (bulk-kick) config the surface exchange lands in
         # the other_physics residual instead (documented in process_ledger).
         if self.budget_ledger:
-            from legoesm.diagnostics.process_ledger import ledger_entry
+            from legoesm.core.process_ledger import ledger_entry
             if turb_out is not None:
                 # every water species this lane applied: mynn25 also moves
                 # condensate (routed above), no other kernel's is routed here
@@ -3020,7 +3020,7 @@ class PhysicsPipeline:
         # clips/dynamics rows stay zero here — the segment driver fills them.
         _bl_out = None
         if self.budget_ledger:
-            from legoesm.diagnostics.process_ledger import (
+            from legoesm.core.process_ledger import (
                 N_LEDGER, ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
                 ROW_RADIATION, ROW_TURBULENCE, ledger_entry,
             )
@@ -4206,7 +4206,7 @@ class PhysicsPipeline:
                     dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa, lw_up_toa, sw_down_toa = radiative
                     ledger = physics_out.budget_ledger
                     if ledger is not None:
-                        from legoesm.diagnostics.process_ledger import ROW_RADIATION, ledger_entry
+                        from legoesm.core.process_ledger import ROW_RADIATION, ledger_entry
 
                         dsigma = pipeline.sigma_half[1:] - pipeline.sigma_half[:-1]
                         ledger = ledger.at[ROW_RADIATION].set(ledger_entry(

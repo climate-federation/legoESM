@@ -1429,7 +1429,7 @@ def make_voronoi_mpi_step(
         _led_step = None
         if _led_phys_rows is not None:
             # The process ledger belongs to the optional legoesm-tools package.
-            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
+            from legoesm.core.process_ledger import step_ledger_from_stages
             _led_step = step_ledger_from_stages(
                 _led_phys_rows,
                 (state, _state_postdyn, _state_postphys, _state_postphys,

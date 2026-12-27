@@ -55,7 +55,8 @@ from jax.sharding import PartitionSpec as P
 
 from legoesm.core.field import Field
 from legoesm.core.state import MPASOceanState
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.mpas_fill import land_fill_band
+from legoesm.grids.voronoi import VoronoiMesh, compute_upup_cells
 from legoesm.parallel.mesh import (
     DeviceConfig,
     create_voronoi_device_mesh,
@@ -251,7 +252,6 @@ def build_mpas_ocean_spmd_layout(
 
     upup = None
     if tracer_advection in ("tvd", "superbee"):
-        from legoesm.ocean.dynamics.advection_mpas import compute_upup_cells
         pos, neg = [], []
         for d in range(n_dev):
             lm = jax.tree.map(lambda x, _d=d: x[_d], stacked)
@@ -298,9 +298,19 @@ def halo_depth_for_config(config) -> int:
     twice (``_close_halo_under_cellsOnEdge(n_passes=2)``), so the local block
     holds depth+2 rings and the sweeps need depth >= K-2 (measured exact at
     K=4/6/8 with depth 2/4/6, wrong one ring shallower). K=4 fits the
-    historical 2."""
-    from legoesm.ocean.mpas_config import resolve_barotropic_pcg_defaults
-    config = resolve_barotropic_pcg_defaults(config)
+    historical 2.
+
+    ``config`` must be resolved (``model.config`` is): an unset PCG field is
+    refused, because the depth cannot be known before the backend's
+    preconditioner is."""
+    unset = [k for k in ("barotropic_implicit_pcg_variant",
+                         "barotropic_implicit_pcg_precond",
+                         "barotropic_implicit_pcg_fixed_iters")
+             if getattr(config, k, "") is None]
+    if unset:
+        raise ValueError(
+            f"halo_depth_for_config needs a resolved config; {', '.join(unset)} "
+            "unset (apply resolve_barotropic_pcg_defaults first)")
     if str(getattr(config, "barotropic_implicit_pcg_precond", "")) == "gpoly":
         return max(_DEFAULT_HALO_DEPTH,
                    int(config.barotropic_implicit_pcg_poly_sweeps) - 2)
@@ -540,7 +550,6 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
     cells_per, edges_per = layout.cells_per, layout.edges_per
     local_config = model.config
     if land_mask is not None:
-        from legoesm.ocean.dynamics.mpas_fill import land_fill_band
         m = model.mesh
         band = np.asarray(land_fill_band(land_mask, m.cellsOnEdge[0], m.cellsOnEdge[1],
                                          m.edgesOnCell, m.nEdgesOnCell))
