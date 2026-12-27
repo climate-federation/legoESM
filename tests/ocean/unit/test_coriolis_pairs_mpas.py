@@ -119,6 +119,42 @@ def test_pure_rotation_keeps_its_energy(mesh):
     assert change(heun, polar) > 0.05
 
 
+@pytest.mark.parametrize("min_rule", [False, True])
+def test_operator_turns_no_faster_than_the_planet(mesh, min_rule):
+    """Largest rate of the weighted operator over max |f| (power iteration;
+    0.83-0.97 on levels 3 and 4): the centred solve converges for |f| dt < 2."""
+    h, u = _random(mesh, dry=min_rule)
+    h, u = h.sum(1, keepdims=True), u[:, :1]
+    c = coriolis_pair_weights(h, mesh, min_rule=min_rule)
+    weight = h * (mesh.dcEdge * mesh.dvEdge)[:, None]
+
+    def size(x):
+        return jnp.sqrt(jnp.sum(weight * x * x))
+
+    def twice(_, x):
+        x = apply_edge_weights(c, apply_edge_weights(c, x, mesh), mesh)
+        return x / size(x)
+
+    x = jax.lax.fori_loop(0, 1000, twice, u / size(u))
+    rate = float(size(apply_edge_weights(c, x, mesh)) / size(x) / jnp.abs(mesh.fEdge).max())
+    assert 0.7 < rate <= 1.0
+
+
+def test_pure_rotation_keeps_its_energy_in_single_precision(mesh):
+    """Same 200 steps: within the rounding of the sum over the steps."""
+    dt = 0.26 / float(jnp.abs(mesh.fEdge).max())
+    h, u = _random(mesh, dry=False)
+    c = coriolis_pair_weights(h, mesh, min_rule=False, depth_sum=True).astype(jnp.float32)
+    start, one = u[:, 0].astype(jnp.float32), jnp.ones(mesh.nEdges, jnp.float32)
+    weight = np.asarray(h.sum(1) * mesh.dcEdge * mesh.dvEdge, np.float64)
+    end = jax.lax.fori_loop(0, 200, lambda _, x: centred_coriolis(
+        x, x, jnp.float32(dt), lambda y: apply_edge_weights(c, y, mesh), one), start)
+    assert end.dtype == jnp.float32
+    before, after = (np.sum(weight * np.asarray(x, np.float64) ** 2) for x in (start, end))
+    print("fp32 rotation, 200 steps:", after / before - 1.0)
+    assert abs(after / before - 1.0) < 5e-6
+
+
 def test_centred_step_balances_a_steady_force(mesh):
     """A force balanced by the rotation of ``u`` leaves ``u`` as it was, for any
     time step: no energy enters a geostrophic flow."""
