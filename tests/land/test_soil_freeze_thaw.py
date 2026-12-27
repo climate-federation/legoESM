@@ -1,25 +1,36 @@
 """Soil freeze/thaw (apparent-heat-capacity) validation.
 
-Covers: default-off bit-identity, freezing-curve properties, discrete energy
-closure (an exact identity of the flux-form backward-Euler solver), true
-nonlinear enthalpy closure (O(dt) convergence, insulated column), the
-zero-curtain plateau, config validation, and differentiability.
+Covers: default-off bit-identity, freezing-curve properties, enthalpy closure to
+round-off (solver, one-node snow pack, whole land step), the zero-curtain
+plateau, config validation, and differentiability.
 """
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm import constants
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.land.boundary_data.gap_fill import bare_canopy_params
+from legoesm.land.multilayer_land import (
+    FINAL_THERMAL_SUBSTEPS,
+    MultiLayerLandConfig,
+    init_multilayer_land_state,
+    step_multilayer_land_with_diagnostics,
+)
+from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig,
     compute_apparent_heat_capacity,
     compute_heat_capacity,
     liquid_water_content,
+    soil_layer_enthalpy,
+    solve_snow_node_soil_thermal,
     solve_soil_thermal,
 )
+from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 
 jax.config.update("jax_enable_x64", True)
 
@@ -93,53 +104,68 @@ def test_latent_enthalpy_total():
         assert jnp.abs(integral - expected) / expected < 1e-3
 
 
-def test_discrete_energy_closes():
-    """Exact flux-form identity: sum C_app*dz*(T_new-T_old) == net boundary
-    flux * dt (machine precision) with freeze/thaw active."""
-    grid, T, theta, _ = _column(T0=constants.T_freeze + 0.2)
-    G = jnp.array([-30.0])
-    cfg = SoilThermalConfig(enable_freeze_thaw=True, Q_geothermal=0.0)
-    dt = 1800.0
-    C_app = compute_apparent_heat_capacity(T, theta, HYDRO, cfg)  # at T_old
-    T_new = solve_soil_thermal(T, theta, grid, HYDRO, cfg, G, dt=dt)
-    stored = jnp.sum(C_app * grid.dz[None, :] * (T_new - T), axis=1)
-    assert jnp.allclose(stored, (G + cfg.Q_geothermal) * dt, rtol=1e-9, atol=1e-6)
+def _held(T0, T1, theta, grid, cfg):
+    """Heat [J/m2, + = gained] the column holds more at T1 than at T0."""
+    E = lambda T: soil_layer_enthalpy(T, theta, grid.dz, HYDRO, cfg)
+    return jnp.sum(E(T1) - E(T0), axis=1)
 
 
-def _enthalpy_change_per_cell(T_i, T_f, theta, cfg, n=400):
-    """Per-cell true enthalpy change int_{T_i}^{T_f} C_app(T';theta) dT'
-    (trapezoid), the nonlinear enthalpy the scheme should conserve."""
-    s = jnp.linspace(0.0, 1.0, n)
-    ds = s[1] - s[0]
-    Tg = T_i[..., None] + (T_f - T_i)[..., None] * s          # (ncol, nlayers, n)
-    Capp = jax.vmap(
-        lambda k: compute_apparent_heat_capacity(Tg[..., k], theta, HYDRO, cfg),
-        in_axes=0, out_axes=-1,
-    )(jnp.arange(n))                                           # (ncol, nlayers, n)
-    trap = (jnp.sum(Capp, axis=-1) - 0.5 * Capp[..., 0] - 0.5 * Capp[..., -1]) * ds
-    return trap * (T_f - T_i)
+@pytest.mark.parametrize("lam", [None, 8.0])
+@pytest.mark.parametrize("n_substeps", [1, FINAL_THERMAL_SUBSTEPS])
+def test_solve_stores_exactly_the_heat_it_applies(n_substeps, lam):
+    """Net boundary flux (ground flux + into the soil, minus the Robin flux that
+    leaves upward, plus geothermal) x dt = change of the TRUE enthalpy, across the
+    curtain.  The plain linear solve closes only in its own metric."""
+    grid, T, theta, _ = _column(T0=constants.T_freeze + 0.8)
+    G, dt = jnp.array([-120.0]), 1800.0
+    cfg = SoilThermalConfig(enable_freeze_thaw=True)
+    kw = dict(dt=dt, n_substeps=n_substeps, return_robin_flux=True,
+              surface_conductance=None if lam is None else jnp.array([lam]))
+    T_new, robin = solve_soil_thermal(T, theta, grid, HYDRO, cfg, G, **kw)
+    got = _held(T, T_new, theta, grid, cfg) / dt
+    np.testing.assert_allclose(got, G - robin + cfg.Q_geothermal, rtol=0, atol=1e-7)
+    assert float(T[0, 0] - T_new[0, 0]) > 0.1                 # it cooled into the curtain
+    T_lin, robin = solve_soil_thermal(T, theta, grid, HYDRO, cfg, G, linear=True, **kw)
+    leak = _held(T, T_lin, theta, grid, cfg) / dt - (G - robin + cfg.Q_geothermal)
+    assert abs(float(leak[0])) > 1.0                          # W/m2: the old defect
+    if n_substeps == 1:
+        C = compute_apparent_heat_capacity(T, theta, HYDRO, cfg) * grid.dz
+        np.testing.assert_allclose(jnp.sum(C * (T_lin - T), axis=1) / dt,
+                                   G - robin + cfg.Q_geothermal, rtol=0, atol=1e-7)
 
 
-def test_enthalpy_convergence():
-    """Insulated column (zero flux) conserves TRUE enthalpy; the linearised
-    apparent-HC scheme drifts O(dt), so a 4x finer dt gives a smaller drift."""
+def test_insulated_column_keeps_its_enthalpy():
+    """No flux at either end: the enthalpy stays at any step while the plain
+    linear solve drifts."""
     grid, _, theta, n = _column(theta_frac=1.0)
     T0 = jnp.linspace(constants.T_freeze - 1.0, constants.T_freeze + 1.0, n)[None, :]
     cfg = SoilThermalConfig(enable_freeze_thaw=True, Q_geothermal=0.0)
-    G = jnp.zeros((1,))
-    t_end = 6.0 * 3600.0
-
-    def drift(dt):
-        nsteps = int(round(t_end / dt))
+    drift = {}
+    for linear in (False, True):
         T = T0
-        for _ in range(nsteps):
-            T = solve_soil_thermal(T, theta, grid, HYDRO, cfg, G, dt=dt)
-        dH = jnp.sum(grid.dz[None, :] * _enthalpy_change_per_cell(T0, T, theta, cfg))
-        return float(jnp.abs(dH))
+        for _ in range(12):
+            T = solve_soil_thermal(T, theta, grid, HYDRO, cfg, jnp.zeros(1), dt=1800.0,
+                                   linear=linear)
+        drift[linear] = abs(float(_held(T0, T, theta, grid, cfg)[0]))    # J/m2
+    assert drift[False] < 1e-4 and drift[True] > 100.0, drift
 
-    coarse = drift(t_end / 15)
-    fine = drift(t_end / 60)          # 4x finer
-    assert fine < coarse              # O(dt) convergence of true enthalpy
+
+@pytest.mark.parametrize("cover", [1.0, 0.4])
+def test_snow_node_solve_stores_exactly_the_heat_it_applies(cover):
+    """One-node snow pack over wet soil at the curtain, next to a bare column: node
+    + soil enthalpy changes by ground flux + geothermal + layer source (all + =
+    into the column)."""
+    grid, T, theta, n = _column(ncol=2, T0=constants.T_freeze + 0.3)
+    cfg = SoilThermalConfig(enable_freeze_thaw=True)
+    swe, T_node, G, dt = jnp.array([12.0, 0.0]), jnp.full(2, 258.0), jnp.full(2, -90.0), 1800.0
+    source = jnp.zeros((2, n)).at[:, 1].set(15.0)
+    T_s, T_g = solve_snow_node_soil_thermal(
+        T_node, swe, T, theta, grid, HYDRO, cfg, G, dt, layer_source=source,
+        n_substeps=FINAL_THERMAL_SUBSTEPS, snow_cover=jnp.array([cover, 0.0]),
+        empty_cover_swe=0.0)
+    got = (constants.c_pi * swe * (T_s - T_node) + _held(T, T_g, theta, grid, cfg)) / dt
+    np.testing.assert_allclose(got, G + cfg.Q_geothermal + 15.0, rtol=0, atol=1e-7)
+    assert float(jnp.min(jnp.max(jnp.abs(T_g - T), axis=1))) > 0.05
 
 
 def test_zero_curtain_plateau():
@@ -160,47 +186,78 @@ def test_zero_curtain_plateau():
     assert jnp.any(theta - liq > 1e-3)
 
 
-def _true_enthalpy_change(T0, T1, theta, cfg):
-    """Latent part exact, sensible part trapezoid (sensible C varies slowly)."""
-    def sens(T):
-        tl, _ = liquid_water_content(T, theta, cfg)
-        ti = jnp.maximum(theta - tl, 0.0)
-        return ((1 - HYDRO.theta_sat) * cfg.C_soil + tl * cfg.C_water_vol
-                + ti * cfg.C_ice_vol + (HYDRO.theta_sat - theta) * cfg.C_air)
-    l0, _ = liquid_water_content(T0, theta, cfg)
-    l1, _ = liquid_water_content(T1, theta, cfg)
-    return (0.5 * (sens(T0) + sens(T1)) * (T1 - T0)
-            + constants.rho_water * constants.L_f * (l1 - l0))
-
-
 @pytest.mark.parametrize("T0,G", [(275.0, -30.0), (275.0, -100.0),
                                   (275.0, -270.0), (262.0, 100.0)])
 def test_production_grid_curtain_crossing_energy(T0, G):
     """AMIP production soil (10 layers to 3 m, 2.9 mm top layer), land step
-    300 s, 10 days of one-signed forcing through the curtain (freeze and thaw).
-    The start-of-step apparent heat capacity lets a thin layer overshoot the
-    curtain in single steps (worst step measured 2 / 28 / 319 W/m2 at
-    |G| = 30 / 100 / 270), leaving a small one-signed episode error: measured
-    +0.003 / +0.07 / +0.35 W/m2, i.e. <= 0.13 % of the forcing.  Tolerance
-    0.3 % of |G|."""
-    from legoesm.land.soil_grid import SoilGridConfig
+    300 s, 10 days of one-signed forcing through the curtain (freeze and thaw):
+    every single step stores what it is given.  Kept at the linear temperature a
+    step missed up to 2 / 28 / 319 W/m2 at |G| = 30 / 100 / 270."""
     grid = make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0))
-    n = grid.dz.shape[0]
-    theta = jnp.full((1, n), 0.30)
+    theta = jnp.full((1, grid.dz.shape[0]), 0.30)
     cfg = SoilThermalConfig(enable_freeze_thaw=True)
     dt, nsteps = 300.0, 12 * 24 * 10
-    flux = (G + cfg.Q_geothermal) * dt
 
     def body(T, _):
         Tn = solve_soil_thermal(T, theta, grid, HYDRO, cfg, jnp.array([G]), dt=dt)
-        return Tn, jnp.sum(_true_enthalpy_change(T, Tn, theta, cfg) * grid.dz) - flux
+        return Tn, _held(T, Tn, theta, grid, cfg)[0] / dt - (G + cfg.Q_geothermal)
 
     T_end, errs = jax.jit(lambda T: jax.lax.scan(body, T, None, length=nsteps))(
-        jnp.full((1, n), T0))
-    assert jnp.all(jnp.isfinite(T_end))
+        jnp.full(theta.shape, T0))
     # the episode really crossed the curtain in the top layers
     assert (T_end[0, 0] - constants.T_freeze) * (T0 - constants.T_freeze) < 0
-    assert abs(float(errs.sum()) / (nsteps * dt)) < 3e-3 * abs(G)
+    assert float(jnp.max(jnp.abs(errs))) < 1e-6                       # W/m2
+
+
+@pytest.mark.parametrize("scheme", ["seb", "two_leaf"])
+def test_bulk_land_step_closes_energy_through_freezing(scheme):
+    """Whole land step, bulk-snow lane, no snow: a cold night freezes wet soil, a
+    mild wet day thaws it.  Rn - SH - LE + geothermal (W/m2, + = into the soil)
+    = change of the soil enthalpy, minus the L_f of the water Richards moved
+    (booked as liquid), minus the sensible heat moving water leaves behind (the
+    documented convention).  Without the enthalpy-exact step single steps miss
+    several W/m2."""
+    n, dt = 2, 1800.0
+    two = scheme == "two_leaf"
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig() if two else SimpleSEBConfig(),
+                               snow_scheme="bulk")
+    cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=True))
+    lp = bare_canopy_params(n)._replace(LAI=jnp.array([0.3, 2.0])) if two else None
+    grid, hc, tc = make_soil_grid(cfg.soil_grid), cfg.hydraulics, cfg.thermal
+    o = jnp.ones(n)
+
+    def forcing(T_air, sw, lw, q, rain):
+        return AtmToSurface(
+            sw_down=sw * o, lw_down=lw * o, precip_total=rain * o, precip_snow=0.0 * o,
+            T_lowest=T_air * o, q_lowest=q * o, u_lowest=4.0 * o, v_lowest=0.0 * o,
+            p_lowest=95000.0 * o, p_surface=1.0e5 * o,
+            rho_lowest=1.0e5 / (constants.R_d * T_air) * o, cos_zenith=0.4 * o,
+            co2_ppmv=400.0 * o, has_radiation=o, has_precipitation=o)
+
+    step = jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
+        s, f, cfg, 1.0, dt, lat=jnp.full(n, 0.9), land_params=lp))
+    E = lambda T, th: soil_layer_enthalpy(T, th, grid.dz, hc, tc)
+    liq = lambda T, th: constants.rho_water * constants.L_f * grid.dz * (
+        liquid_water_content(T, th, tc)[0])
+    s = init_multilayer_land_state(n, cfg, T_init=275.0, theta_init=0.35)
+    ice, moved = [], 0.0
+    for f, nstep in ((forcing(262.0, 0.0, 190.0, 0.001, 0.0), 24),
+                     (forcing(281.0, 350.0, 320.0, 0.005, 2e-4), 24)):
+        for _ in range(nstep):
+            s1, resp, _, sfc = step(s, f)
+            assert int(sfc.n_held) == 0 and float(s1.snow_depth.max()) == 0.0
+            T0, th0, T1, th1 = s.T_soil, s.theta_soil, s1.T_soil, s1.theta_soil
+            W = constants.rho_water * constants.L_f * grid.dz * (th1 - th0)
+            left_behind = E(T0, th1) - E(T0, th0) - (liq(T0, th1) - liq(T0, th0))
+            got = jnp.sum(E(T1, th1) - E(T0, th0) - W - left_behind, axis=1) / dt
+            Rn = sfc.Rn_ext if two else sfc.sw_net + sfc.lw_net
+            np.testing.assert_allclose(got, Rn - resp.shflx - resp.lhflx + tc.Q_geothermal,
+                                       rtol=0, atol=1e-6)
+            moved = max(moved, float(jnp.max(jnp.abs(th1 - th0))))
+            s = s1
+        ice.append(float(jnp.sum((s.theta_soil - liquid_water_content(
+            s.T_soil, s.theta_soil, tc)[0]) * grid.dz, axis=1).min()))
+    assert ice[0] > 1e-3 and ice[1] < 0.8 * ice[0] and moved > 1e-3, (ice, moved)
 
 
 def test_config_validation():
@@ -213,17 +270,22 @@ def test_config_validation():
         liquid_water_content(T, theta, SoilThermalConfig(freeze_curve_width_K=-1.0))
 
 
-def test_differentiable():
-    """jax.grad flows through the freeze/thaw solve (AD-safe)."""
-    grid, T, theta, _ = _column(T0=constants.T_freeze + 0.1)
+def test_gradient_through_the_curtain_matches_finite_difference():
+    """d(top temperature)/dG and /dT0 through the sub-stepped, enthalpy-exact solve."""
+    grid, T, theta, _ = _column(T0=constants.T_freeze + 0.6)
     cfg = SoilThermalConfig(enable_freeze_thaw=True)
 
-    def loss(G_scalar):
-        return jnp.mean(solve_soil_thermal(
-            T, theta, grid, HYDRO, cfg, jnp.array([G_scalar]), dt=1800.0))
+    def top(x):
+        return solve_soil_thermal(T + x[1], theta, grid, HYDRO, cfg, x[0][None], dt=1800.0,
+                                  n_substeps=FINAL_THERMAL_SUBSTEPS)[0, :3].sum()
 
-    g = jax.grad(loss)(-20.0)
-    assert jnp.isfinite(g) and g != 0.0
+    x = jnp.array([-90.0, 0.0])
+    g = jax.grad(top)(x)
+    for k, h in ((0, 1e-3), (1, 1e-5)):
+        e = jnp.zeros(2).at[k].set(h)
+        fd = (top(x + e) - top(x - e)) / (2 * h)
+        np.testing.assert_allclose(g[k], fd, rtol=1e-5)
+        assert abs(float(fd)) > 1e-4
 
 
 if __name__ == "__main__":

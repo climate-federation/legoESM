@@ -3,14 +3,12 @@
 With freeze/thaw on, the apparent heat capacity charges latent heat only for
 ice that changes with T.  Richards moves water at fixed T, which changes the
 diagnosed ice ``theta - theta_liq(T, theta)`` with no fusion heat.  These tests
-pin the explicit per-layer source that closes the solver's linearised identity
+pin the explicit per-layer source that closes
 
-    sum_k dz [C_app(T0, th1) (T1 - T0) - rho_w L_f (ice(T0, th1) - ice(T0, th0))]
-        = dt (G + Q_geo - lambda (T1_top - T0_top))
+    sum_k [E(T1, th1) - E(T0, th1) - rho_w L_f dz (ice(T0, th1) - ice(T0, th0))]
+        = dt (G + Q_geo)
 
-for one thermal step (the kernel tests).  The full multilayer land step
-sub-steps the final solve, so there the check is the true enthalpy residual,
-which the sub-steps shrink but do not zero.
+(E = layer enthalpy) for the solve and for the full multilayer land step.
 """
 
 from __future__ import annotations
@@ -32,6 +30,7 @@ from legoesm.land.soil_thermal import (
     compute_apparent_heat_capacity,
     liquid_water_content,
     moisture_fusion_heat_source,
+    soil_layer_enthalpy,
     solve_soil_thermal,
 )
 
@@ -46,13 +45,12 @@ def _ice(T, th, cfg=ON):
     return th - liquid_water_content(T, th, cfg)[0]
 
 
-def _residual(T0, T1, th0, th1, dz, G, lam, dt, cfg=ON):
-    """Linearised energy residual [J/m2] and the moisture fusion term [J/m2]."""
-    C = compute_apparent_heat_capacity(T0, th1, HYDRO, cfg)
-    stored = jnp.sum(C * dz * (T1 - T0), axis=1)
+def _residual(T0, T1, th0, th1, dz, G, dt, cfg=ON):
+    """Energy residual [J/m2] and the moisture fusion term [J/m2]."""
+    stored = jnp.sum(soil_layer_enthalpy(T1, th1, dz, HYDRO, cfg)
+                     - soil_layer_enthalpy(T0, th1, dz, HYDRO, cfg), axis=1)
     fusion = _RLF * jnp.sum(dz * (_ice(T0, th1, cfg) - _ice(T0, th0, cfg)), axis=1)
-    flux = (G + cfg.Q_geothermal - lam * (T1[:, 0] - T0[:, 0])) * dt
-    return stored - fusion - flux, fusion
+    return stored - fusion - (G + cfg.Q_geothermal) * dt, fusion
 
 
 def _kernel_case(T0_val, dtheta):
@@ -70,13 +68,13 @@ def test_kernel_closes_with_moisture_driven_ice_change(T0_val):
     G, dt = jnp.array([-15.0]), 1800.0
     src = moisture_fusion_heat_source(T0, th0, th1, grid.dz, ON, dt)
     T1 = solve_soil_thermal(T0, th1, grid, HYDRO, ON, G, dt, layer_source=src)
-    res, fusion = _residual(T0, T1, th0, th1, grid.dz, G, 0.0, dt)
+    res, fusion = _residual(T0, T1, th0, th1, grid.dz, G, dt)
     assert abs(float(fusion[0])) > 1.0e3            # the term is not a zero
-    assert abs(float(res[0])) < 1.0e-9 * abs(float(fusion[0])) + 1.0e-6
+    assert abs(float(res[0])) < 1.0e-4
     # Without the source the same step misses exactly the fusion term.
     T1_leak = solve_soil_thermal(T0, th1, grid, HYDRO, ON, G, dt)
-    res_leak, _ = _residual(T0, T1_leak, th0, th1, grid.dz, G, 0.0, dt)
-    assert jnp.allclose(res_leak, -fusion, rtol=1e-9)
+    res_leak, _ = _residual(T0, T1_leak, th0, th1, grid.dz, G, dt)
+    assert jnp.allclose(res_leak, -fusion, rtol=1e-7)
 
 
 def test_source_sign_freezing_new_water_warms():
@@ -194,12 +192,12 @@ def test_full_step_closes_soil_energy(monkeypatch, arm):
         T0, st.theta_soil, th1, dz, cfg.thermal, dt), rtol=1e-12)
     res, fusion = _exact_residual(T0, T1, st.theta_soil, th1, dz, G, dt, cfg.thermal)
     assert abs(float(fusion[0])) > 1.0e3, fusion       # water moved, ice changed
-    # The same solve as one 1800 s step overshoots the curtain: measured first-
-    # step residuals 44 / 44 / 0.3 W/m2 sub-stepped vs 998 / 389 / 4.4 in one
-    # step (rain / heavy / drain).
-    one = solve_soil_thermal(*args, **{**kwargs, "n_substeps": 1})
-    res1, _ = _exact_residual(T0, one, st.theta_soil, th1, dz, G, dt, cfg.thermal)
-    assert abs(float(res[0])) < 0.5 * abs(float(res1[0])), (res, res1)
+    # Kept at the linear temperatures the step misses 44 / 44 / 0.3 W/m2
+    # (rain / heavy / drain); 1e-4 W/m2 is the quadrature of _exact_residual.
+    lin = solve_soil_thermal(*args, **{**kwargs, "linear": True})
+    res_lin, _ = _exact_residual(T0, lin, st.theta_soil, th1, dz, G, dt, cfg.thermal)
+    assert abs(float(res[0])) / dt < 1.0e-4, res / dt
+    assert abs(float(res_lin[0])) / dt > 0.1, res_lin / dt
 
 
 def test_full_step_off_passes_no_source_and_one_step(monkeypatch):
