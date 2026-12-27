@@ -142,3 +142,14 @@ def test_composite_forwards_h_topo_col_to_orographic_member_only():
                 grid_sso=lambda g: 500.0 * jnp.ones_like(g.lat))
     assert float(jnp.max(jnp.abs(
         t_c.du_dt.data - t_c0.du_dt.data))) > 0.0
+
+
+def test_ridge_drag_is_reported_as_orographic_acceleration():
+    from types import SimpleNamespace
+
+    from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
+        orographic_acceleration,
+    )
+    out = SimpleNamespace(du_dt=1.0, dv_dt=2.0, sso=None)
+    assert orographic_acceleration("cam6_ridge", out) == (1.0, 2.0)
+    assert orographic_acceleration("hines", out) is None

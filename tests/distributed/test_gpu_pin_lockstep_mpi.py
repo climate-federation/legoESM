@@ -33,7 +33,9 @@ def fresh(monkeypatch):
                 "SLURM_LOCALID", "PALS_LOCAL_RANKID",
                 "OMPI_COMM_WORLD_LOCAL_RANK", "MV2_COMM_WORLD_LOCAL_RANK",
                 "SLURM_STEP_NUM_TASKS", "LEGOESM_ALLOW_SHARED_GPU",
-                "CUDA_DEVICE_ORDER"):
+                "CUDA_DEVICE_ORDER",
+                # an explicit CPU selection switches the duplicate check off
+                "JAX_PLATFORMS", "JAX_PLATFORM_NAME"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(ei, "_INITIALIZED", False)
     monkeypatch.setenv("SLURM_NTASKS", str(MPI.COMM_WORLD.Get_size()))

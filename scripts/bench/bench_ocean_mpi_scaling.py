@@ -1409,12 +1409,15 @@ def _make_coriolis_momint_spec(model, dt: float) -> "PhaseSpec":
         min_cell_to_uface, min_cell_to_vface,
     )
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
-        _forward_backward_coriolis_3d,
+        _N_CORIOLIS_TRAPEZOIDAL_ITER, _forward_backward_coriolis_3d,
     )
     from legoesm.ocean.vertical import compute_layer_thickness
 
     dt_static = float(dt)
     dt_mom = dt_static / model.config.dt_mom_ratio
+    time_scheme = model.config.coriolis_time_scheme
+    step_centred = time_scheme == "trapezoidal_step"
+    n_halo = 1 if time_scheme == "forward_backward" else _N_CORIOLIS_TRAPEZOIDAL_ITER
     grid = model.grid
     z_coord = model.z_coord
     config = model.config
@@ -1451,6 +1454,7 @@ def _make_coriolis_momint_spec(model, dt: float) -> "PhaseSpec":
             u_star, v_star, dt_mom, grid, z_coord, config,
             u_mask, v_mask, state.land_mask.data,
             state.eta.data, state.H_bathy.data,
+            **({"u_old": u, "v_old": v} if step_centred else {}),
         )
         u_star = u_star.at[:, -1].set(u_star[:, 0])
         return state._replace(
@@ -1459,10 +1463,11 @@ def _make_coriolis_momint_spec(model, dt: float) -> "PhaseSpec":
         )
 
     return PhaseSpec(
-        advance_fn=_coriolis_momint, halos=1, reductions=0, bound="latency",
-        note=("ocean_model_latlon_cgrid._forward_backward_coriolis_3d: 1 "
+        advance_fn=_coriolis_momint, halos=n_halo, reductions=0, bound="latency",
+        note=(f"ocean_model_latlon_cgrid._forward_backward_coriolis_3d: {n_halo} "
               "u'->v-face 4pt halo (interp_u_to_vface_4pt -> "
-              "pad_with_pole_bc_lat); depth-mean split is level-axis-local; "
+              "pad_with_pole_bc_lat), one per pass of the rotation; "
+              "depth-mean split is level-axis-local; "
               "no global reduction. RK3 stage re-evals attributed by "
               "baroclinic_insitu, not here"),
     )

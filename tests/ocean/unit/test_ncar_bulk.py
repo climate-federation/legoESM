@@ -336,6 +336,20 @@ def test_legacy_blk_oce_2_preserves_parent_reduction_order(backend):
     )
     np.testing.assert_array_equal(np.asarray(got.qns), parent_qns)
 
+    # A precipitation factor other than 1 multiplies rain and snow before their heat, as before.
+    pf = 0.937
+    scaled = sensible + latent + qlwn + (
+        -snow * pf * constants.L_fus_nemo
+        - evap * constants.c_p_seawater * tsk_c
+        + liquid * pf * constants.c_p_seawater * theta_c
+        + snow * pf * constants.c_p_ice_nemo * xp.minimum(theta_c, 0.0)
+    )
+    got_scaled = blk_oce_2(
+        theta, tsk_c, lw, precip, snow, evap, sensible, latent,
+        precip_factor=pf, array_namespace=xp,
+    )
+    np.testing.assert_array_equal(np.asarray(got_scaled.qns), np.asarray(scaled))
+
     flattened_plant = (
         qlwn + sensible + latent
         - snow * constants.L_fus_nemo

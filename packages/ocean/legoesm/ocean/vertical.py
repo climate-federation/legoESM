@@ -26,7 +26,7 @@ from legoesm.core.precision import get_policy
 from legoesm.core.smooth import smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.timestepping.tridiagonal import thomas_solve
-from legoesm.grids.halo_latlon import lat_faces_from_north, lat_north
+from legoesm.grids.halo_latlon import lat_faces_from_north, lat_north, refuse_split_latitude
 
 # Shchepetkin (2015) adaptive-implicit vertical-advection Courant
 # thresholds (NEMO ``ln_zad_Aimp`` PARAMETERs).  Below ``CU_MIN`` the
@@ -225,6 +225,7 @@ def nemo_qco_live_face_geometry_from_operands(
     thickness: round 49 measured that executing both sides changes the final
     few ULPs in ``mlf_baro_corr``.
     """
+    refuse_split_latitude("the literal NEMO qco face thickness")
     dtype = jnp.asarray(e3u_0).dtype
     # Source statements, not a scheduling hint: XLA strips
     # ``optimization_barrier`` before optimized HLO.  The IEEE identity in
