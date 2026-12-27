@@ -1,6 +1,6 @@
 """Sea-ice -> ocean surface-forcing mappers for forced (OMIP) and coupled runs.
 
-Four public entry points:
+Public entry points:
 
 * ``ice_ocean_forcing_from_ice_response(ice_resp, fracs)`` — the validated
   ICE-ONLY mapper (sign / conservation suite ``tests/unit/test_ice_ocean_two_way.py``)
@@ -430,28 +430,40 @@ def omip_sea_ice_surface_forcing(
     return new_ice, fw, sf
 
 
-def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, *,
-                           precip_total, precip_snow, T_air_K, ocean_sst_K):
-    """Add to ``sf.q_net`` the heat of the rain, snow and evaporation in ``fw``.
+def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
+                       T_air_K, ocean_sst_K):
+    """Heat of the rain, snow and evaporation in ``fw``: ``(q_water, q_dilution, snow)``.
 
-    Call once, AFTER any sea-ice blend: ``fw`` then holds the water the ocean really receives,
-    so the heat needs no open-water weight of its own (precipitation is full-cell under ice
-    without a snow reservoir).  For a ``q_net`` made of radiation, sensible and latent heat only;
-    the CORE-II / NEMO bulk (``blk_oce_2``) contains these terms already.  ``precip_total`` and
-    ``precip_snow`` [kg/m2/s] are the atmosphere's, and only set the snow share of ``fw.precip``.
-    ``sf.q_water_dilution`` tells vertical mixing which part of this heat changes no temperature.
+    ``q_water`` [W/m2, positive into ocean] is :func:`surface_water_heat_flux` of the water the
+    ocean really receives, ``q_dilution`` the part of it that changes no temperature
+    (``OceanSurfaceForcing.q_water_dilution``), ``snow`` [kg/m2/s] the frozen part of
+    ``fw.precip``.  ``precip_total`` and ``precip_snow`` [kg/m2/s] only set that part.
     """
     raining = precip_total > 0.0
     snow = fw.precip * jnp.where(raining, precip_snow / jnp.where(raining, precip_total, 1.0), 0.0)
     sst_C = ocean_sst_K - constants.T_freeze
-    return sf._replace(
-        q_net=sf.q_net + surface_water_heat_flux(
-            fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze),
-        q_water_dilution=(fw.precip - fw.evap) * constants.c_sw * sst_C)
+    q_water = surface_water_heat_flux(
+        fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze)
+    return q_water, (fw.precip - fw.evap) * constants.c_sw * sst_C, snow
+
+
+def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **water):
+    """Add the heat of the rain, snow and evaporation in ``fw`` to ``sf.q_net``
+    (``water``: the arguments of :func:`surface_water_heat`).
+
+    Call once, AFTER any sea-ice blend: ``fw`` then holds the water the ocean really receives,
+    so the heat needs no open-water weight of its own (precipitation is full-cell under ice
+    without a snow reservoir).  For a ``q_net`` made of radiation, sensible and latent heat only;
+    the CORE-II / NEMO bulk (``blk_oce_2``) contains these terms already.
+    ``sf.q_water_dilution`` tells vertical mixing which part of this heat changes no temperature.
+    """
+    q_water, q_dilution, _ = surface_water_heat(fw, **water)
+    return sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
 
 
 __all__ = [
     "add_surface_water_heat",
+    "surface_water_heat",
     "blend_ice_ocean_forcing",
     "ice_ocean_forcing_from_ice_response",
     "omip_sea_ice_surface_forcing",
