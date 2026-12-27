@@ -3,8 +3,9 @@
 1. Depth.  Every ice-free 1-degree ORAS5 column whose top ``--nlev`` levels are all wet, forced by
    ERA5 daily-mean stress, net heat and freshwater flux of the same day, goes through (a) the port at its
    default settings in both structures, (b) the port's cvmix structure at its hard limits (all smoothing
-   off, unrounded similarity constants) and (c) the original CVMix Fortran (``kpp_cvmix_driver.F90``).  The oracle inputs (surface-layer contrasts, N) are
-   built here from the MOM6 definition with an explicit overlap matrix, not with the port's code.
+   off, unrounded similarity constants) and (c) the original CVMix Fortran (``kpp_cvmix_driver.F90``).
+   The oracle inputs (surface-layer contrasts, N) are built here from the MOM6 definition with an explicit
+   overlap matrix, not with the port's code.
    Arm (b) is the instrument check: the script stops unless it reproduces CVMix (``HARD_*`` below).
 2. Column runs.  The same columns are integrated ``--days`` days with each structure and nothing else
    changed (KPP + penetrating shortwave + surface fluxes + implicit vertical diffusion; no advection, so
