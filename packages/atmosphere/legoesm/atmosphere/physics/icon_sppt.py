@@ -154,12 +154,13 @@ def icon_sppt_taper(height_half) -> jax.Array:
 
 
 def icon_sppt_tapered_pattern(pattern, taper):
-    """r on all levels from the random number of each column, ``pattern`` (...)."""
+    """r on all levels from the random number of each column, ``pattern`` (...), which must be a number in every column: there is no mask here."""
     return pattern[..., None] * taper
 
 
 def icon_sppt_fast_tendency(new, old, dt):
-    """Tendency of the fast physics from the states after and before it."""
+    """Tendency of the fast physics from the states after and before it, which must be numbers in every column: there is no mask here.
+    :func:`icon_sppt_step` replaces undefined ones of columns that are not treated before it calls this."""
     return (new - old) / dt
 
 
