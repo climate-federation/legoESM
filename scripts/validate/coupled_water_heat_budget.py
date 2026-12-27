@@ -8,7 +8,9 @@ Every coupling window books, per ocean cell [W/m2, + into the ocean]:
 
   evap, rain, snow_sensible, fusion   heat of the water the ocean received
   ocean   what the model added to the ocean's heat flux for that water
-  atm     what the model handed the atmosphere for it [+ up]
+  atm     what the model handed the atmosphere for it [+ up], on its own grid;
+          the column takes it up during the next window (that it does is
+          tests/unit/test_coupled_water_heat.py's to show, not this probe's)
 
 The atmosphere counts liquid water at zero enthalpy and snow at -L_f, so the
 fusion heat is the one part it has given up already and the interface balance is
@@ -24,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-TERMS = ("evap", "rain", "snow_sensible", "fusion", "ocean", "atm")
+TERMS = ("evap", "rain", "snow_sensible", "fusion", "ocean")
 
 
 def water_heat_terms(rain, snow, evap, sst_C, air_C):
@@ -91,13 +93,12 @@ def main(argv=None) -> int:
         t = water_heat_terms(P - S, S, np.asarray(fw.evap, np.float64),
                              seen["sst_C"], seen["air_C"])
         t["ocean"] = seen.get("ocean", np.zeros_like(P))
-        up = getattr(d._surface_handback, "water_heat", None)
-        t["atm"] = np.zeros_like(P) if up is None else np.asarray(up, np.float64).reshape(P.shape)
         for k in TERMS:
             maps[k] = maps[k] + t[k] * wet
-        row = {k: mean(t[k], area, wet) for k in TERMS[:-1]}
+        row = {k: mean(t[k], area, wet) for k in TERMS}
         # the charge lives on the atmosphere grid: its own areas, no ocean mask
-        row["atm"] = mean(t["atm"], np.asarray(d._atm.grid.grid_area).reshape(P.shape))
+        up = getattr(d._surface_handback, "water_heat", None)
+        row["atm"] = 0.0 if up is None else mean(up, np.asarray(d._atm.grid.grid_area))
         row["balance"] = row["ocean"] + row["atm"] - row["fusion"]
         row.update(day=day, sst_C=mean(d._ocean_surface_KuvC()[0] - constants.T_freeze, area, wet),
                    q_net=mean(seen["sf"].q_net, area, wet) + row["ocean"],
