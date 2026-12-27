@@ -53,7 +53,7 @@ from legoesm.core.coupling_fields import AtmToSurface, lowest_level_height
 from legoesm.coupler.config import CouplerConfig
 from legoesm.coupler.coupler import SurfaceState, ocean_tile_response
 from legoesm.coupler.grid_remap import remap_field, remap_surface_fields
-from legoesm.coupler.ocean_forcing import surface_water_heat
+from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
 from legoesm.grids.conservative_regrid import ConservativeRegridWeights
 from legoesm.ocean.freshwater import FreshwaterForcing
 from legoesm.ocean.simple_ocean import SimpleOceanConfig, SlabOceanState, make_ocean
@@ -515,7 +515,7 @@ def make_coupled_functional_step(
                 T_air_K=remap_field(
                     atm_forcing.T_lowest, a2o_weights).astype(_ocn_dt),
                 ocean_sst_K=sst_ocn,
-                c_sw=ocean_model.config.physics.constants.c_sw,
+                c_sw=ocean_heat_capacity(ocean_model.config),
             )
             sf = sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
             water_heat_atm = remap_field(q_water, o2a_weights).astype(shflx_atm.dtype)

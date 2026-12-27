@@ -36,7 +36,7 @@ def water_heat_terms(rain, snow, evap, sst_C, air_C):
     z = np.zeros_like(rain)
     q = lambda r, s, e: np.asarray(surface_water_heat_flux(  # noqa: E731
         r, s, e, sst_C, air_C, array_namespace=np))
-    fusion = -constants.L_f * snow
+    fusion = -constants.L_f * snow  # latent-ok: reference energy definition
     return {"evap": q(z, z, evap), "rain": q(rain, z, z),
             "snow_sensible": q(z, snow, z) - fusion, "fusion": fusion}
 

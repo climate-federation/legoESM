@@ -2518,7 +2518,7 @@ class CoupledESMDriver:
         There the ocean takes only the snow's fusion heat, which that
         atmosphere did give up; rain and evaporation stay at 0 degC for both.
         """
-        from legoesm.coupler.ocean_forcing import surface_water_heat
+        from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
         cfg = self.coupled_cfg
         total, frozen = atm_forcing.precip_total, atm_forcing.precip_snow
         if cfg.atm_owns_surface:
@@ -2532,8 +2532,8 @@ class CoupledESMDriver:
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
             ocean_sst_K=self._ocean_surface_KuvC()[0],
-            c_sw=self._ocean_model.config.physics.constants.c_sw)
-        q_fusion = -constants.L_f * snow
+            c_sw=ocean_heat_capacity(self._ocean_model.config))
+        q_fusion = -constants.L_f * snow  # latent-ok: reference energy definition
         if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
             return sf._replace(q_net=sf.q_net + q_fusion)
         up = q_fusion - q_water
