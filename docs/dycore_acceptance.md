@@ -936,7 +936,11 @@ diagnostics; see "Known debt"):
   against the heat content).  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
   (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
   same runs show 4.4e-8 (1.6e16 J, ~4 mW/m2): the water that the `K_v` = 1e-4
-  background diffusion lifts, which the heat pays for.  KE is each core's native norm
+  background diffusion lifts, which the heat pays for.  What is left on lat-lon is
+  5e12 J, 3e-4 of that lift (1 uW/m2; 2e11 J without mixing): the density at half the
+  pressure stands for its mean over the water above and over the layer.  Two Gauss
+  points in pressure alone leave 2.6e13 J: the two errors cancel in part, so both
+  would have to go (not done).  KE is each core's native norm
   (C-grid C2 mean of squared face velocities, MPAS TRiSK, collocated 0.5|u|^2); the
   dynamic enthalpy is integrated exactly over each moving layer.  In fp32 the sum
   drifts with the heat, 4e-7 of the heat content (lat-lon, MPAS) and 2e-8 (cube).
