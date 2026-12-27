@@ -1334,7 +1334,7 @@ def leftover_supersat_to_liquid(rcm, rtm, thlm, exner, p_in_Pa, config):
     width = config.rcm_supersat_rel_width
     validate_smoothing_width("CLUBBConfig rcm_supersat_rel_width", width)
     rsat = liquid_saturation(config)(
-        p_in_Pa, thlm * exner + constants.L_v / constants.c_pd * rcm)
+        p_in_Pa, thlm * exner + constants.L_v / constants.c_pd * rcm)  # latent-ok: CLUBB thlm2T_in_K reference constant
     return rcm + positive_part_rel(rtm - rcm - rsat, rsat, width)
 
 

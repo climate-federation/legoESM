@@ -171,6 +171,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': {
         'CAM6 clubb_intr energy-fix reference constant',
+        'CLUBB thlm2T_in_K reference constant',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb_mf.py': {
         'CLUBB MF oracle liquid potential temperature',
@@ -369,7 +370,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py': 8,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sundqvist.py': 11,
     'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 4,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb_mf.py': 2,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/ifs_vdf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/myj_wrf.py': 3,

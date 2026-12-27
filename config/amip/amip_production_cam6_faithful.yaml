@@ -62,8 +62,8 @@ mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried 
 # 4-10): variance of vapour at 300-570 km, 300 hPa, 2.0 -> 1.2 times CAM6's;
 # tropical cloud ice at -60 to -50 C 4.7 -> 3.7 mg/kg (CAM6, twelve states of
 # 1979: 4.3 +- 0.7); on day 10 the tropics at 200 hPa are 1.0 K colder and 14 %
-# drier.  KNOWN COST: the variance of temperature at these scales falls from 0.6
-# to 0.3 of CAM6's, whose finite-volume core damps less.
+# drier.  KNOWN COST: the variance of temperature at the same scales and level falls
+# from 0.6 to 0.3 times that of the CAM6 run (finite-volume core).
 mpas_tracer_horizontal_scheme: flux_fct3
 mpas_tracer_coef_3rd_order: 1.0        # the upwind part, for water and heat
 mpas_theta_horizontal_scheme: mpas3
