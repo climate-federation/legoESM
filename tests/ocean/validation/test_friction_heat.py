@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -331,6 +332,13 @@ def test_a_step_that_cannot_account_for_friction_says_so():
     with pytest.raises(ValueError, match="cannot account for a surface stress inside"):
         _latlon(z, surface_stress_implicit=True, frictional_heating=True)[0].step(
             _latlon(z)[1], DT)
+    with pytest.warns(UserWarning, match="different time steps for momentum"):
+        _latlon(z, barotropic_solver="rigid_lid", dt_mom_ratio=2.0)
+    with pytest.warns(UserWarning, match="mixing raises is only taken .* 'rk3'"):
+        _latlon(z, tracer_time_integrator="rk3")
+    with warnings.catch_warnings():      # the default has nothing to declare
+        warnings.simplefilter("error")
+        _latlon(z)
 
 
 @pytest.mark.parametrize("core", CORES, ids=IDS)

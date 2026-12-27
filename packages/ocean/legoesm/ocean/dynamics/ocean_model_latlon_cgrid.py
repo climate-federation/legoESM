@@ -3908,7 +3908,7 @@ class LatLonCGridOceanModel:
             if _oracle_endpoint_diagnostic_eos_bypass else _config_input
         )
         self.config = self._validate_config(_config_for_validation)
-        warn_if_friction_is_lost(self.config)
+        warn_if_friction_is_lost(self.config, z_coord)
         if _oracle_endpoint_diagnostic_eos_bypass:
             self.config = self.config._replace(eos_depth="geometric")
         if _budget_hook and (

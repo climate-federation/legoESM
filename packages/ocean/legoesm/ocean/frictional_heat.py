@@ -1,11 +1,13 @@
 """Kinetic energy removed by friction, returned to the water as heat.
 
 A momentum operator that dissipates hands over the column kinetic energy it
-removed [m^3/s^2 per rho_0]; divided by the heat capacity it is added to the
-state's ``heat_residual`` [K m, positive warms the column].  At the end of the
-step :func:`flush_heat_residual` moves it into ``T`` as far as the storage
-precision resolves it.  Heat content plus mechanical energy is then unchanged
-by friction, to round-off, on every grid.
+removed [m^3/s^2 per rho_0], and so do the surface-wave solver and the
+first-order time stepping (:func:`free_surface_loss`); numerical mixing takes
+what it lifts (:func:`potential_energy_of_mixing`).  Divided by the heat
+capacity the sum is added to the state's ``heat_residual`` [K m, positive
+warms the column].  At the end of the step :func:`flush_heat_residual` moves
+it into ``T`` as far as the storage precision resolves it.  Heat content plus
+mechanical energy is then unchanged by friction, to round-off, on every grid.
 """
 
 from __future__ import annotations
@@ -137,6 +139,10 @@ def _unaccounted(config) -> str | None:
         return "ab2_scope='advective'"
     if config.prescribed_flow is not None:
         return "a prescribed flow"
+    if config.dt_mom_ratio != 1.0:
+        return "different time steps for momentum and tracers (dt_mom_ratio)"
+    if config.barotropic.barotropic_slow_forcing_ab2:
+        return "friction extrapolated in time (barotropic_slow_forcing_ab2)"
     return None
 
 
@@ -151,10 +157,19 @@ def resolve_frictional_heating(config) -> bool:
     return reason is None if config.frictional_heating is None else bool(config.frictional_heating)
 
 
-def warn_if_friction_is_lost(config) -> None:
-    """Name the setting that switched the default heating off (RULE 0)."""
+def warn_if_friction_is_lost(config, z_coord) -> None:
+    """Name the setting that switched the default heating off, or the part of
+    the accounting it leaves out (RULE 0)."""
     if config.frictional_heating is None and not resolve_frictional_heating(config):
         warnings.warn(
             f"ocean friction is not returned as heat: {_unaccounted(config)}. The kinetic "
             "energy it removes leaves the budget; frictional_heating=False states "
             "that on purpose.", stacklevel=3)
+    elif resolve_frictional_heating(config) and config.tracer_advection != "centered" and (
+            config.tracer_time_integrator != "euler" or config.tracer_advection == "som"
+            or getattr(z_coord, "linear_free_surface", False)):
+        warnings.warn(
+            "the potential energy that the tracer limiter's vertical mixing raises is "
+            "only taken from the heat with tracer_time_integrator='euler' and a moving "
+            f"surface; here: {config.tracer_time_integrator!r}, tracer_advection="
+            f"{config.tracer_advection!r}.", stacklevel=3)

@@ -1446,6 +1446,7 @@ def test_store_mass_flux_is_the_last_config_field():
             "coriolis_time_scheme",
             "coriolis_baroclinic_operator",
             "open_boundary_smooth_width",
+            "frictional_heating",
             )
     assert fields[-len(tail):] == tail, (
         f"config tail is {fields[-len(tail):]}, expected {tail}; a new field "
