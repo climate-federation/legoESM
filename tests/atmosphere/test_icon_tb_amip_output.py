@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# The last commit that changed output files on purpose (box means on the MPAS writer).
-BASE = "8d056c34801bad24293a56c265ef2259c206c144"
+# The last commit that changed output files on purpose (lat-lon core: exact stage weights and thickness).
+BASE = "2911976ddf8720622384952ef153f7df9d739d70"
 DT = 120.0
 START = 31.0 - 2.5 * DT / 86400.0
 RUN_DAYS = 4.0 * DT / 86400.0
