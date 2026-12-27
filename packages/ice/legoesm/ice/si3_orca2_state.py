@@ -42,7 +42,7 @@ from legoesm.ice.constants_config import (
 )
 from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 from legoesm.core.seawater_freezing import nemo_eos_fzp
-from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d
+from legoesm.core.source_rounding import nemo_ddpdd_sum_2d
 
 if TYPE_CHECKING:
     from legoesm.ice.state import SI3ColumnState

@@ -1886,7 +1886,7 @@ def create_atmosphere_dycore(
             UCastPrimitiveEquationConfig,
             UCastPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         # The default UCastConfig is sized for the 13-level ERA5 pressure
         # set (4*13+2 = 54 channels).  The driver knows the experiment's

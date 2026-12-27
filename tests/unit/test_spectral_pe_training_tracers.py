@@ -35,7 +35,7 @@ from legoesm.grids.gaussian import (
 )
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.ml.sfno import SFNO, SFNOConfig
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
 
 
@@ -473,7 +473,7 @@ class TestChannelPackingTracers:
     def test_pack_pulls_q_v_from_state_tracers(self):
         """The q channel of the packed tensor matches state.tracers['q_v']
         instead of the previous hardcoded zero."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
         carry = _make_gaussian_carry(q_v_val=0.011)
         spec_state = carry_to_spectral_state(carry, _GRID)
@@ -490,7 +490,7 @@ class TestChannelPackingTracers:
     def test_pack_falls_back_to_zero_when_no_tracers(self):
         """Backward compat: ``state.tracers is None`` → q channel is
         zeros (matches the legacy dry pipeline)."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
         carry = _make_gaussian_carry()
         spec_state = carry_to_spectral_state(
@@ -506,7 +506,7 @@ class TestChannelPackingTracers:
         in the unpacked tendency, with the original container type
         preserved.  Critical for the dycore RHS to consume the SFNO's
         predicted dq_v/dt."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             unpack_pe_output, PE3DChannelSpec,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -535,7 +535,7 @@ class TestChannelPackingTracers:
         """``state.tracers is None`` (legacy dry path) → output also
         has tracers=None even though the q channel exists in the
         tensor.  No silent tracer promotion."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             unpack_pe_output, PE3DChannelSpec,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -556,7 +556,7 @@ class TestChannelPackingTracers:
         must be carried through from the INPUT state, not zeroed.
         Zeroing (the pre-fix behaviour, correct only for tendencies)
         silently ERASED cloud water on every state-update step."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -583,7 +583,7 @@ class TestChannelPackingTracers:
         """mode="tendencies": non-predicted tracers get a ZERO tendency
         (zero tendency = unchanged after integration — correct), never
         the input values (which would double them per unit time)."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -599,7 +599,7 @@ class TestChannelPackingTracers:
     def test_unpack_unknown_mode_raises(self):
         """Unknown mode must raise, never silently fall through to one of
         the two behaviours (dispatch hardening)."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -612,7 +612,7 @@ class TestChannelPackingTracers:
     def test_pack_unpack_q_round_trip_is_exact_for_band_limited(self):
         """A wave-3 q_v field round-trips through pack → unpack without
         loss (band-limited grid → tensor → grid is exact)."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output, PE3DChannelSpec,
         )
         from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
