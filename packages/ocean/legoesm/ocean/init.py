@@ -10,6 +10,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
 from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import OceanState
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def idealized_bathymetry(
@@ -124,7 +125,7 @@ def rest_state_ocean(
     dims_3d = ("face", "x", "y", "level")
     dims_2d = ("face", "x", "y")
 
-    return OceanState(
+    return seeded(OceanState(
         u=Field(data=zeros_3d, name="u", dims=dims_3d, units="m/s"),
         v=Field(data=zeros_3d, name="v", dims=dims_3d, units="m/s"),
         T=Field(data=T_3d, name="T", dims=dims_3d, units="degC"),
@@ -134,7 +135,7 @@ def rest_state_ocean(
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
         heat_residual=Field(data=zeros_2d, name="heat_residual",
                             dims=dims_2d, units="K m"),
-    )
+    ))
 
 
 def wind_driven_gyre_init(
@@ -205,7 +206,7 @@ def wind_driven_gyre_init(
     dims_3d = ("face", "x", "y", "level")
     dims_2d = ("face", "x", "y")
 
-    return OceanState(
+    return seeded(OceanState(
         u=Field(data=zeros_3d, name="u", dims=dims_3d, units="m/s"),
         v=Field(data=zeros_3d, name="v", dims=dims_3d, units="m/s"),
         T=Field(data=T_3d, name="T", dims=dims_3d, units="degC"),
@@ -215,4 +216,4 @@ def wind_driven_gyre_init(
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
         heat_residual=Field(data=zeros_2d, name="heat_residual",
                             dims=dims_2d, units="K m"),
-    )
+    ))

@@ -156,7 +156,13 @@ def to_run_precision(state):
     """Every real / complex floating leaf at the run's precision (fp64: the
     matrix's ``_state_run_precision``)."""
     require_x64()
-    return _cast(state, _run_dtypes)
+    state = _cast(state, _run_dtypes)
+    # an ocean cast to fp32 here gets the slots its builder gives an fp32 one
+    for tracers in (("T", "S"), ("T_hat", "S_hat")):
+        if hasattr(state, f"{tracers[0]}_lo"):
+            from legoesm.ocean.tracer_remainder import seeded
+            state = seeded(state, tracers)
+    return state
 
 
 def assert_run_precision(state, where: str) -> None:
@@ -335,7 +341,7 @@ def _state_fault(state) -> str:
 
 # ``_return_fixer_columns=True`` asks a step for a diagnostic; it fixes nothing.
 _FIXER_FIELD = re.compile(
-    r"^(?!_?return_).*((^|_)(fix|fixer|anchor)(_|$)|fixer)")
+    r"^(?!_return_fixer_columns$).*((^|_)(fix|fixer|anchor)(_|$)|fixer)")
 
 
 def _is_switch_on(v) -> bool:
@@ -2034,14 +2040,14 @@ def _run_policy(precision: str = "fp64"):
 
 
 def _ocean_diags_fn(state0, z, area, energy, rho_0):
-    """``state -> volume, (E, heat, salt)``: the volume (mass) and three
-    conserved amounts, each bounded on its own (``energy_component_rel_max``).
+    """``state -> volume, (E, M, salt)``: the volume (mass) and three amounts,
+    each bounded on its own (``energy_component_rel_max``).
 
-    A mixing or friction term moves energy between the flow and the heat, so
-    neither ``energy(state)`` (:func:`_ocean_total_energy_fn`, flow and
-    position) nor the heat content is conserved alone; their sum is.  It is
-    held twice: against the energy of flow and position (``E``, the heat
-    counted from ``state0``'s mean temperature) and against the heat content."""
+    ``M`` is the energy of flow and position (:func:`_ocean_total_energy_fn`),
+    ``E`` its sum with the heat, counted from ``state0``'s mean temperature.
+    ``E`` is conserved.  ``M`` is not: mixing takes from the heat what it lifts
+    and friction gives it back.  Its bound is for fp32, where rounding of the
+    temperature hides in ``E`` a loss of the size of the whole surface bump."""
     from legoesm.ocean.vertical import compute_layer_thickness
     a_col = jnp.asarray(area)[..., None] * state0.land_mask.data[..., None]
     rho_c = float(rho_0) * constants.c_sw
@@ -2049,11 +2055,14 @@ def _ocean_diags_fn(state0, z, area, energy, rho_0):
     def contents(state):
         cells = a_col * compute_layer_thickness(
             state.eta.data, state.H_bathy.data, z, min_water_column_m=1.0)
-        heat = jnp.sum(state.T.data * cells)
+        T, S = (getattr(state, x).data + (     # and what fp32 could not hold
+            0.0 if getattr(state, f"{x}_lo") is None
+            else getattr(state, f"{x}_lo").data.astype(jnp.float64)) for x in ("T", "S"))
+        heat = jnp.sum(T * cells)
         pending = getattr(state, "heat_residual", None)   # what fp32 T could not hold
         if pending is not None:
             heat = heat + jnp.sum(pending.data[..., None] * a_col)
-        return jnp.sum(cells), heat, jnp.sum(state.S.data * cells)
+        return jnp.sum(cells), heat, jnp.sum(S * cells)
     volume0, heat0, _ = contents(state0)
     T_mean = heat0 / volume0
 
@@ -2061,7 +2070,7 @@ def _ocean_diags_fn(state0, z, area, energy, rho_0):
         volume, heat, salt = contents(state)
         flow = energy(state)
         return volume, (flow + rho_c * (heat - T_mean * volume),
-                        heat + flow / rho_c, salt)
+                        flow, salt)
     return diags
 
 
@@ -2141,10 +2150,10 @@ def _ocean_evolving(st):
 
 
 _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
-               "mass = volume; components (E, heat, salt) bounded separately: "
-               "E = rho_0 (|u|^2/2 + dynamic enthalpy with the core's EOS) dV "
-               "+ rho_0 g eta^2/2 dA + rho_0 c_sw T dV, heat the same sum in "
-               "K m^3 (mixing and friction trade the parts), salt the content")
+               "mass = volume; components (E, M, salt) bounded separately: "
+               "M = rho_0 (|u|^2/2 + dynamic enthalpy with the core's EOS) dV "
+               "+ rho_0 g eta^2/2 dA, E = M + rho_0 c_sw T dV (mixing and "
+               "friction trade the parts), salt the content")
 
 
 def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
@@ -2610,8 +2619,9 @@ def probe_ocean_spectral(n_steps=20, dt=600.0, n_max=21):
             return Field(data=x, name="x", dims=(), units="")
         return SimpleNamespace(
             eta=as_field(sh_synthesis(g, s.eta_hat.data).real),
-            T=as_field(sh_synthesis_3d(g, s.T_hat.data).real),
-            S=as_field(sh_synthesis_3d(g, s.S_hat.data).real),
+            **{x: None if getattr(s, f"{x[0]}_hat{x[1:]}") is None else as_field(
+                sh_synthesis_3d(g, getattr(s, f"{x[0]}_hat{x[1:]}").data).real)
+               for x in ("T", "S", "T_lo", "S_lo")},
             H_bathy=as_field(sh_synthesis(g, s.H_bathy_hat.data).real),
             land_mask=s.land_mask_grid,
             vor_hat=s.vor_hat.data, div_hat=s.div_hat.data)

@@ -668,11 +668,15 @@ def centred_coriolis(u_star, u_old, dt, force, edge_mask, refresh_edges=None):
             x = (u_star + dt * force(0.5 * (u_old + x))) * edge_mask
         return x
 
-    def body(_, x):
-        return two_passes(x if refresh_edges is None else refresh_edges(x)[0])
-
     pairs = 6 if u_star.dtype == jnp.float64 else 4
-    return jax.lax.fori_loop(1, pairs, body, two_passes(u_star))
+    if refresh_edges is None:
+        return jax.lax.fori_loop(1, pairs, lambda _, x: two_passes(x), two_passes(u_star))
+    # unrolled: XLA's CPU runtime (jax 0.10) may run an exchange inside a loop at
+    # the same time as one beside it; both use one channel and mix their messages
+    x = two_passes(u_star)
+    for _ in range(1, pairs):
+        x = two_passes(refresh_edges(x)[0])
+    return x
 
 
 def cell_to_edge_avg_3d(phi_cell_3d, mesh):

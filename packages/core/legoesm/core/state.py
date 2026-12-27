@@ -819,6 +819,10 @@ class MPASOceanState(NamedTuple):
     # the storage precision cannot resolve waits here (RULE 0; same slot as
     # the cube ocean).  None: the heat is rounded with ``T`` instead.
     heat_residual: Field | None = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: Field | None = None
+    S_lo: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):

@@ -752,7 +752,7 @@ def make_sharded_mpas_ocean_step(model, layout: MPASOceanSPMDLayout, *,
         aux_meshes, aux_halo, aux_vhalo, aux_upup, aux_z = aux
         model_state_template = state
         # cell carries that a run may or may not have
-        optional = tuple(k for k in ("tke", "heat_residual")
+        optional = tuple(k for k in ("tke", "heat_residual", "T_lo", "S_lo")
                          if getattr(state, k) is not None)
         cells = [state.T.data, state.S.data, state.eta.data, state.w.data,
                  state.H_bathy.data, state.land_mask.data]

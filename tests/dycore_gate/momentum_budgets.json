@@ -1,5 +1,5 @@
 {
- "_doc": "limits of tests/dycore_gate/test_momentum_precision.py: max drift over the run, fixers off, measured with 2 pythons on the CPU and once on the GPU, times 1.25 (fp64) or 2 (fp32: its rounding differs between machines); mass and energy relative, momentum as a uniform wind change [m/s].  fp64_share_max: part of a step's floating-point work an fp32 run may do in fp64 (0.04: mass and energy sums; the cube and lat-lon oceans solve more in fp64 by design, a debt to shrink).  May only decrease.",
+ "_doc": "limits of tests/dycore_gate/test_momentum_precision.py: max drift over the run, fixers off, measured with 2 pythons on the CPU and once on the GPU, times 1.25 (fp64) or 2 (fp32: its rounding differs between machines); mass and energy relative, momentum as a uniform wind change [m/s].  fp64_share_max: part of a step's floating-point work an fp32 run may do in fp64 (0.04: mass and energy sums; the cube and lat-lon oceans solve more in fp64 by design, a debt to shrink).  momentum_unreturned_max: the same run with the loss not returned (return_angular_momentum switched off): what the scheme itself loses.  May only decrease.",
  "runs": {
   "sw_spectral.fp64": {
    "momentum_max": 2.9e-06
@@ -201,7 +201,8 @@
    "fp64_share_max": 0.04
   },
   "pe_cubed_sphere.fp64": {
-   "momentum_max": 0.00083
+   "momentum_max": 0.00083,
+   "momentum_unreturned_max": 0.00105
   },
   "pe_cubed_sphere.fp32": {
    "deck": {
@@ -350,7 +351,8 @@
    },
    "mass_rel_max": 1e-13,
    "energy_rel_max": 1.2e-07,
-   "momentum_max": 0.00014
+   "momentum_max": 0.00014,
+   "momentum_unreturned_max": 3.4e-05
   },
   "pe_mpas.fp32.flow": {
    "deck": {
@@ -383,7 +385,8 @@
    "fp64_share_max": 0.04
   },
   "nh_cubed_sphere.fp64": {
-   "momentum_max": 0.00083
+   "momentum_max": 0.00083,
+   "momentum_unreturned_max": 0.00104
   },
   "nh_cubed_sphere.fp32": {
    "deck": {
@@ -629,7 +632,8 @@
    "fp64_share_max": 0.04
   },
   "nh_mpas.fp64": {
-   "momentum_max": 1.4e-05
+   "momentum_max": 1.4e-05,
+   "momentum_unreturned_max": 1.6e-05
   },
   "nh_mpas.fp32": {
    "deck": {
@@ -1027,7 +1031,8 @@
    },
    "mass_rel_max": 1e-13,
    "energy_rel_max": 1.9e-06,
-   "momentum_max": 0.0068
+   "momentum_max": 0.0068,
+   "momentum_unreturned_max": 0.003
   },
   "nh_icon.fp32.flow": {
    "deck": {

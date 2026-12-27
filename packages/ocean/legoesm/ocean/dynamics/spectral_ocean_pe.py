@@ -60,6 +60,7 @@ from legoesm.ocean.vertical import (
     vertical_advection_ocean,
     rest_cell_depth,
 )
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
 from legoesm.ocean.state import SpectralOceanState, SpectralOceanConfig
 from legoesm.ocean.physics.mixing import vertical_diffusion
@@ -783,43 +784,40 @@ class SpectralOceanModel(IntegrationMixin):
         self, state: SpectralOceanState, dt: float,
     ) -> SpectralOceanState:
         """Advance one time step using SSP-RK3."""
-        def tendency_fn(s):
-            return spectral_ocean_tendencies(
-                s, self.grid, self.z_coord, self.config,
-            )
-
         if self._use_cpu_for_spectral:
-            state_cpu = jax.device_put(state, self._cpu_device)
-            result_cpu = dispatch_integrator(state_cpu, tendency_fn, dt, self.config.time_integrator)
-            if self.config.use_conservation_fixer:
-                result_cpu = _spectral_conservation_fixer(
-                    result_cpu, state_cpu, self.grid, self.z_coord, self.config,
-                )
+            result_cpu = self._advance(jax.device_put(state, self._cpu_device), dt)
             return jax.device_put(result_cpu, self._default_device)
-
-        result = dispatch_integrator(state, tendency_fn, dt, self.config.time_integrator)
-        if self.config.use_conservation_fixer:
-            result = _spectral_conservation_fixer(
-                result, state, self.grid, self.z_coord, self.config,
-            )
-        # fp64 coordinates promote an fp32 state inside the step
-        return match_leaf_dtypes(result, state)
+        return self._advance(state, dt)
 
     @partial(jax.jit, static_argnums=(0,))
     def _step_on_cpu(
         self, state: SpectralOceanState, dt: float,
     ) -> SpectralOceanState:
         """Step without device transfers (for batched CPU integration on Metal)."""
+        return self._advance(state, dt)
+
+    def _advance(self, state: SpectralOceanState, dt: float) -> SpectralOceanState:
+        tracers = ("T_hat", "S_hat")
+
         def tendency_fn(s):
+            # the tendencies in the stored precision ...
+            s = s._replace(**{x: getattr(s, x).astype(getattr(state, x).data.dtype)
+                              for x in tracers})
             return spectral_ocean_tendencies(
                 s, self.grid, self.z_coord, self.config,
             )
-        result = dispatch_integrator(state, tendency_fn, dt, self.config.time_integrator)
+        # ... the sums of an fp32 run's tracers in double, with their remainders
+        start = tracer_remainder.whole(state, tracers)._replace(
+            T_hat_lo=None, S_hat_lo=None)
+        result = dispatch_integrator(start, tendency_fn, dt, self.config.time_integrator)
         if self.config.use_conservation_fixer:
             result = _spectral_conservation_fixer(
-                result, state, self.grid, self.z_coord, self.config,
+                result, start, self.grid, self.z_coord, self.config,
             )
-        return result
+        # fp64 coordinates promote an fp32 state inside the step
+        result = tracer_remainder.settle(tracer_remainder.empty(
+            result, state, tracers), state.T_hat.data.dtype, tracers)
+        return match_leaf_dtypes(result, state)
 
     def integrate(
         self,
@@ -963,7 +961,7 @@ def rest_state_spectral_ocean(
     eta_hat = jnp.zeros(n_sh, dtype=jnp.complex128)
     H_bathy_hat = sh_analysis(grid, H_bathy_grid.astype(jnp.float64))
 
-    return SpectralOceanState(
+    return tracer_remainder.seeded(SpectralOceanState(
         vor_hat=Field(data=vor_hat, name="vor_hat", dims=dims_3d, units="1/s"),
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),
         T_hat=Field(data=T_hat, name="T_hat", dims=dims_3d, units="degC"),
@@ -971,4 +969,4 @@ def rest_state_spectral_ocean(
         eta_hat=Field(data=eta_hat, name="eta_hat", dims=dims_2d, units="m"),
         H_bathy_hat=Field(data=H_bathy_hat, name="H_bathy_hat", dims=dims_2d, units="m"),
         land_mask_grid=Field(data=mask, name="land_mask", dims=("lat", "lon"), units=""),
-    )
+    ), ("T_hat", "S_hat"))

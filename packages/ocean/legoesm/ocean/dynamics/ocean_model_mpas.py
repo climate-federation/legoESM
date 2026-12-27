@@ -23,9 +23,10 @@ from legoesm.core.operators_voronoi import (
     divergence_cell_3d,
     gradient_edge,
 )
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
 from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
@@ -48,6 +49,7 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
 from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     masked_background_vmix_coefficient,
+    tracer_change_by_transport,
 )
 from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
@@ -84,6 +86,7 @@ from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
 from legoesm.ocean.physics.vertical_mixing import (
     build_dz_half,
     implicit_vertical_diffusion_ocean,
+    implicit_vertical_change,
     implicit_vertical_diffusion_ocean_pair,
     implicit_vertical_exchange,
 )
@@ -721,8 +724,10 @@ class MPASOceanModel(IntegrationMixin):
             acc_S = _extra((dt_tr - dt) * tend.dS_dt.data, _h0)
 
         # 2. Update tracers (forward Euler)
-        T_new = state.T.data + dt_tr * tend.dT_dt.data
-        S_new = state.S.data + dt_tr * tend.dS_dt.data
+        # (T_lo, S_lo: what fp32 drops here and below, see tracer_remainder)
+        T_lo, S_lo = tracer_remainder.remainders(state)
+        T_new, T_lo = tracer_remainder.add(state.T.data, dt_tr * tend.dT_dt.data, T_lo)
+        S_new, S_lo = tracer_remainder.add(state.S.data, dt_tr * tend.dS_dt.data, S_lo)
         # Potential energy that vertical mixing raises, taken from the heat (10)
         mixing_work = 0.0
         rest_depth = rest_cell_depth(state.H_bathy.data, z_coord)
@@ -1012,9 +1017,13 @@ class MPASOceanModel(IntegrationMixin):
             # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
             # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
             dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
-            T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
-                T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
-            )
+            if T_lo is None:
+                T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
+                    T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt)
+            else:
+                (T_solved, T_lo), (S_solved, S_lo) = (tracer_remainder.add(
+                    q, implicit_vertical_change(q, K_v_cell, dz_cell_tr, dz_half_cell, dt),
+                    lo) for q, lo in ((T_solve, T_lo), (S_solve, S_lo)))
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
             if r_tr is not None:
@@ -1049,8 +1058,8 @@ class MPASOceanModel(IntegrationMixin):
                     T_new, S_new, *(
                         dt_tr * dz_cell * q * active_3d for q in (dT_gm, dS_gm)), dz_cell,
                     rest_depth, self._eos_fn, config.rho_0, config.g)
-            T_new = T_new + dt_tr * dT_gm * active_3d
-            S_new = S_new + dt_tr * dS_gm * active_3d
+            T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_gm * active_3d, T_lo)
+            S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_gm * active_3d, S_lo)
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
@@ -1074,8 +1083,8 @@ class MPASOceanModel(IntegrationMixin):
                     T_new, S_new, *(
                         dt_tr * dz_cell * q * active_3d for q in (dT_mle, dS_mle)), dz_cell,
                     rest_depth, self._eos_fn, config.rho_0, config.g)
-            T_new = T_new + dt_tr * dT_mle * active_3d
-            S_new = S_new + dt_tr * dS_mle * active_3d
+            T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_mle * active_3d, T_lo)
+            S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_mle * active_3d, S_lo)
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_mle, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_mle, _h0)
@@ -1387,8 +1396,9 @@ class MPASOceanModel(IntegrationMixin):
 
             # Full flux-form tracer update:
             # h_new * T_new = h_old * T_mid - dt * vert - dt * horiz
-            hT_new = h_k_old * tr - dt * vert_flux_div - dt * div_hut
-            tr_new = hT_new / jnp.maximum(h_k_new, 1e-10)
+            change = tracer_change_by_transport(
+                tr, -dt * vert_flux_div - dt * div_hut, state.eta.data, eta_new * mask,
+                state.H_bathy.data, z_coord, config.min_water_column_m)
             if r_tr is not None:
                 # Accelerate only the transport part, -dt*(F - T*D)/h_new.
                 # The freshwater share of h_new (z-star spreads it over every
@@ -1397,7 +1407,7 @@ class MPASOceanModel(IntegrationMixin):
                 adv_extra = -(r_tr - 1.0) * dt * (
                     vert_flux_div + div_hut - tr * mass_div
                 ) / jnp.maximum(h_k_new, 1e-10)
-                tr_new = tr_new + adv_extra
+                change = change + adv_extra
                 if tr_name == 'T':
                     acc_T = acc_T + _extra(adv_extra, h_k_new)
                 else:
@@ -1411,12 +1421,12 @@ class MPASOceanModel(IntegrationMixin):
             # On partial-cell coordinates ``active_3d`` is per-level
             # and additionally preserves pre-step values in below-
             # seafloor cells (audit 2026-05-04).
-            tr_new = jnp.where(active_3d > 0.5, tr_new, tr)
+            change = jnp.where(active_3d > 0.5, change, 0.0)
 
             if tr_name == 'T':
-                T_corrected = tr_new
+                T_corrected, T_lo = tracer_remainder.add(tr, change, T_lo)
             else:
-                S_corrected = tr_new
+                S_corrected, S_lo = tracer_remainder.add(tr, change, S_lo)
         if config.frictional_heating:
             mixing_work = mixing_work + potential_energy_of_mixing(
                 T_new, S_new, *limiter_mixing, h_k_old, rest_depth, self._eos_fn,
@@ -1437,8 +1447,8 @@ class MPASOceanModel(IntegrationMixin):
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 F_slow_eta, S_corrected, T_corrected, h_k_new, mask,
                 F_entry=_F_entry, entry_heat=_entry_heat)
-            S_corrected = S_corrected + (dt * _dS_dil).astype(S_corrected.dtype)
-            T_corrected = T_corrected + (dt * _dT_dil).astype(T_corrected.dtype)
+            S_corrected, S_lo = tracer_remainder.add(S_corrected, dt * _dS_dil, S_lo)
+            T_corrected, T_lo = tracer_remainder.add(T_corrected, dt * _dT_dil, T_lo)
 
         # Final state construction with explicit land masking
         T_final = T_corrected
@@ -1476,6 +1486,8 @@ class MPASOceanModel(IntegrationMixin):
             accel_salt=(state.accel_salt if r_tr is None else
                         state.accel_salt.replace(data=state.accel_salt.data + acc_S)),
             heat_residual=state.heat_residual,
+            T_lo=None if T_lo is None else state.T_lo.replace(data=T_lo * active_3d),
+            S_lo=None if S_lo is None else state.S_lo.replace(data=S_lo * active_3d),
         )
 
         # 10. Conservation fixers (#166: pass expected forcing so fixer
@@ -1540,7 +1552,8 @@ class MPASOceanModel(IntegrationMixin):
                 expected_dHeat = expected_dHeat_local
                 expected_dSalt = expected_dSalt_local
             state_new = mpas_ocean_conservation_fixer(
-                state_new, state, mesh, z_coord, config,
+                tracer_remainder.whole(state_new), tracer_remainder.whole(state),
+                mesh, z_coord, config,
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
                 owned_mask=owned_mask,
@@ -1599,6 +1612,7 @@ class MPASOceanModel(IntegrationMixin):
                 tke=state.tke.replace(
                     data=_tke_new.astype(_tke_in_dtype)))
 
+        state_new = tracer_remainder.settle(state_new, resolve_dtype(None, "storage"))
         return cast_pytree(state_new, None, "storage")
 
     def seed_accel_sink(self, state: MPASOceanState) -> MPASOceanState:

@@ -1475,8 +1475,7 @@ class TestLongRunConservation:
                     isinstance(x, jax.Array)
                     and jnp.issubdtype(x.dtype, jnp.floating)) else x, state)
             for fixer in (False, True):
-                config = OceanConfig(physics=physics,
-                                     use_conservation_fixer=fixer)
+                config = OceanConfig(physics=physics, use_conservation_fixer=fixer)
                 model = OceanModel(grid, z_coord, config)
                 _, h0, _, _ = self._ocean_invariants(
                     state, grid, z_coord, config)
@@ -1489,8 +1488,9 @@ class TestLongRunConservation:
         from legoesm.ocean.eos import c_sw, rho_0
         forced = float(1800.0 * jnp.sum(grid.area * 100.0 * wet)
                        / (rho_0 * c_sw))
-        assert abs(gains[False] - forced) < 1e-6 * forced
-        assert abs(gains[True] - forced) < 1e-6 * forced
+        # the heat also pays for the water that its expansion lifts: 2.5e-5
+        assert 1e-5 * forced < forced - gains[False] < 4e-5 * forced
+        assert abs(gains[True] - gains[False]) < 1e-6 * forced
 
     @pytest.mark.parametrize("rk3", [False, True])
     def test_heat_fixer_keeps_surface_heat_and_removes_transport_drift(

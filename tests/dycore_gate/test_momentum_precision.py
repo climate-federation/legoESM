@@ -112,6 +112,26 @@ def test_drift_within_limits(key):
     assert not errs, "\n".join(errs)
 
 
+@pytest.mark.parametrize("key", [k for k in RUNS
+                                 if "momentum_unreturned_max" in RUNS[k]])
+def test_momentum_before_the_return(key, monkeypatch):
+    """What the scheme itself loses, with the return switched off: the drift
+    above is that of the closure, and a worse scheme would hide behind it."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh
+    from legoesm.core import conservation, fv3_dynamics
+    assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
+    for module in (conservation, fv3_dynamics, icon_nh):
+        monkeypatch.setattr(module, "return_angular_momentum",
+                            lambda kinetic, wind, *a: wind)
+    name, precision, *ic = key.split(".")
+    r = run_probe(name, precision, **({"ic": ic[0]} if ic else {}))
+    lost, limit = r.momentum_drift_max, RUNS[key]["momentum_unreturned_max"]
+    print(key, lost)
+    assert r.status == "OK" and r.state_changed, r.notes
+    # far below the limit: the switch did not reach the step, or the limit is stale
+    assert 0.3 * limit < lost <= limit, (key, lost, limit)
+
+
 def test_fp64_share_sees_inside_the_step():
     """A step that widens its state, computes in fp64 and rounds back."""
     def step(x, dtype):

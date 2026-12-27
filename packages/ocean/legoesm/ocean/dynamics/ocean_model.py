@@ -41,6 +41,7 @@ from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.field import Field
 from legoesm.core.precision import cast, cast_pytree, resolve_dtype
 from legoesm.timestepping.pytree_ops import pytree_increment
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.dynamics.tracer_transport_cdgrid import transport_tracers_cdgrid
 from legoesm.ocean.eos import make_eos_fn
@@ -482,8 +483,8 @@ class OceanModel:
             tend = self._compute_tendencies(state, surface_forcing, dt, diffusion_dt)
 
             # --- 2. Update tracers (forward Euler) ---
-            T_new = state.T.data + dt * tend.dT_dt.data
-            S_new = state.S.data + dt * tend.dS_dt.data
+            state_mid = tracer_remainder.step(
+                state, dt * tend.dT_dt.data, dt * tend.dS_dt.data)
 
             # --- 3. Update 3D velocity with slow tendency ---
             u_new, v_new = self._centre_shear_rotation(
@@ -492,11 +493,9 @@ class OceanModel:
 
             rk3_stages = ((state, 1.0),)
             tends = ((tend, 1.0),)
-            state_mid = state._replace(
+            state_mid = state_mid._replace(
                 u=state.u.replace(data=u_new),
                 v=state.v.replace(data=v_new),
-                T=state.T.replace(data=T_new),
-                S=state.S.replace(data=S_new),
             )
 
         # --- 3b. Friction's exact share of the kinetic energy change, as heat ---
@@ -537,16 +536,16 @@ class OceanModel:
         # replaces the transport part of the update above, which knows
         # neither the new thickness nor the volumes (RULE 0)
         if self.config.tracer_advection_constant_preserving:
-            q_mid = jnp.stack([
-                x.data + dt * sum(b * getattr(k, nm) for k, b in tends)
-                for x, nm in ((state.T, "dT_source"), (state.S, "dS_source"))],
-                axis=-1)
-            q_new, mixing = transport_tracers_cdgrid(
+            mid = tracer_remainder.step(state, *(
+                dt * sum(b * getattr(k, nm) for k, b in tends)
+                for nm in ("dT_source", "dS_source")))
+            q_mid = jnp.stack([mid.T.data, mid.S.data], axis=-1)
+            change, mixing = transport_tracers_cdgrid(
                 q_mid, state_new.u.data, state_new.v.data, state.eta.data,
                 state_new.eta.data, state.H_bathy.data, state.land_mask.data,
                 vol_bt, dt, self.grid, self.z_coord, self._cdgrid,
                 self.config.min_water_column_m,
-                rk3=getattr(self.config, "baroclinic_rk3", False), return_mixing=True)
+                rk3=getattr(self.config, "baroclinic_rk3", False), return_change=True)
             # Two exchanges with potential energy the flow has no part in, as
             # heat.  The tracers release it at the mean of the velocities before
             # and after the barotropic solve, the pressure force worked at the
@@ -561,9 +560,9 @@ class OceanModel:
                 q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old, rest_depth,
                 make_eos_fn(self.config.eos, self.config.eos_linear),
                 self.config.rho_0, self.config.g)
+            moved = tracer_remainder.step(mid, change[..., 0], change[..., 1])
             state_new = state_new._replace(
-                T=state_new.T.replace(data=q_new[..., 0]),
-                S=state_new.S.replace(data=q_new[..., 1]),
+                T=moved.T, S=moved.S, T_lo=moved.T_lo, S_lo=moved.S_lo,
                 heat_residual=state_new.heat_residual.replace(
                     data=state_new.heat_residual.data
                     + (missed - lifted) * state.land_mask.data / constants.c_sw))
@@ -579,7 +578,8 @@ class OceanModel:
             # ``stored``: same values as ``state`` in the dtype that is kept, so
             # the budgets close in that dtype and the last cast is exact.
             state_new = ocean_conservation_fixer(
-                state_new, stored, self.grid, self.z_coord, self.config,
+                tracer_remainder.whole(state_new), tracer_remainder.whole(stored),
+                self.grid, self.z_coord, self.config,
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
             )
@@ -616,6 +616,7 @@ class OceanModel:
         # in heat_residual instead of being rounded away by the cast below
         state_new = flush_heat_residual(state_new, self.z_coord, self.config,
                                         resolve_dtype(None, "storage"))
+        state_new = tracer_remainder.settle(state_new, resolve_dtype(None, "storage"))
 
         # ``allow_downcast=True`` is required here so the output state
         # matches the user-provided input dtype.  Without it the

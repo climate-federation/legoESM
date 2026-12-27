@@ -49,6 +49,7 @@ from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     create_levy_stretched_z_star,
 )
+from legoesm.ocean.tracer_remainder import seeded
 
 
 @dataclass
@@ -4159,7 +4160,7 @@ def dino_mpas_state(
     nEdges = mesh.nEdges
     dtype = T.dtype
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(jnp.zeros((nEdges, nlev), dtype=dtype),
                 "u", ("nEdges", "nlev"), "m/s"),
         T=Field(T, "T", ("nCells", "nlev"), "degC"),
@@ -4172,7 +4173,7 @@ def dino_mpas_state(
         land_mask=Field(land_mask, "land_mask", ("nCells",), "1"),
         heat_residual=Field(jnp.zeros(nCells, dtype=dtype),
                             "heat_residual", ("nCells",), "K m"),
-    )
+    ))
 
 
 _MPAS_TRACER_ADVECTION = ("upwind", "tvd", "superbee")

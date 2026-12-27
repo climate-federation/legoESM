@@ -227,8 +227,9 @@ _RUN_METADATA_REQUIRED: tuple[str, ...] = (
 #    fixer that resumes AB2 history from it is refused by name at its first step
 #    (the step cannot recover the previous forcing), every other run is unaffected.
 # 7: heat_residual on the lat-lon and MPAS oceans too (the cube had it): friction
-#    heat T's storage precision cannot resolve yet.  An older archive has none
-#    pending, so it loads with the fresh state's zero.
+#    heat T's storage precision cannot resolve yet; and T_lo, S_lo, what fp32
+#    rounding dropped per cell.  An older archive has none pending, so it loads
+#    with the fresh state's zero.
 _RUN_RESTART_FORMAT: int = 7
 _READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6, 7))
 # Upper bound on a tuple-valued carry's element count.  The manifest's `n`
@@ -288,6 +289,9 @@ _SLOT_POLICY: dict[str, str] = {
     "T": _SLOT_PROGNOSTIC, "S": _SLOT_PROGNOSTIC, "eta": _SLOT_PROGNOSTIC,
     # Frictional heat not yet resolved by T's storage dtype [K m].
     "heat_residual": _SLOT_PROGNOSTIC,
+    # What fp32 rounding dropped from T [K] and S [psu], cell by cell.
+    "T_lo": _SLOT_PROGNOSTIC, "S_lo": _SLOT_PROGNOSTIC,
+    "T_hat_lo": _SLOT_PROGNOSTIC, "S_hat_lo": _SLOT_PROGNOSTIC,
     # NEMO key_RK3's separately prognostic depth-mean velocity (restart.F90:
     # 175-182 writes Kbb uu_n/vv_n; :304-314 reads it).  This is live input to
     # the next external-mode window and S-21 transport, never diagnostic.
@@ -1524,7 +1528,7 @@ def _validate_run_layout(template, kinds: dict, inventory, saved_class,
     # A slot this build declares that the writing build did not have.  The
     # loader keeps the fresh state's value: absent, which for eta_rk3_after is
     # NEMO's own documented no-previous-step value (restart.F90:370), and zero
-    # pending heat for heat_residual.  So an older archive keeps loading.
+    # pending heat for heat_residual, T_lo and S_lo.  So an older archive keeps loading.
     declared -= set(migrate_absent) - set(inventory)
     if set(inventory) != declared:
         raise ValueError(
@@ -1767,7 +1771,8 @@ def load_run_restart(path: str | Path, template_state, *,
                                  (("eta_rk3_after",) if meta["format"] < 5 else ())
                                  + (("fixer_forcing_prev",)
                                     if meta["format"] < 6 else ())
-                                 + (("heat_residual",)
+                                 + (("heat_residual", "T_lo", "S_lo",
+                                     "T_hat_lo", "S_hat_lo")
                                     if meta["format"] < 7 else ())))
         ice_kinds = meta["ice_slots"]
         if ice_kinds and ice_template is None:

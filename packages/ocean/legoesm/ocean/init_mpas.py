@@ -20,6 +20,7 @@ from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     profile_at_rest,
 )
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def partial_periodic_seam_wall_mpas(
@@ -251,7 +252,7 @@ def rest_state_mpas_ocean(
 
     w_data = jnp.zeros((nCells, nlev + 1), dtype=dtype)
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(data=u_data, name="u", dims=("nEdges", "nlev"), units="m/s",
                 staggering="edge"),
         T=Field(data=T_data, name="T", dims=("nCells", "nlev"), units="degC"),
@@ -262,7 +263,7 @@ def rest_state_mpas_ocean(
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
         heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
                             dims=("nCells",), units="K m"),
-    )
+    ))
 
 
 def wind_driven_gyre_mpas(
@@ -336,7 +337,7 @@ def wind_driven_gyre_mpas(
 
     w_data = jnp.zeros((nCells, nlev + 1), dtype=dtype)
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(data=u_data, name="u", dims=("nEdges", "nlev"), units="m/s",
                 staggering="edge"),
         T=Field(data=T_data, name="T", dims=("nCells", "nlev"), units="degC"),
@@ -347,7 +348,7 @@ def wind_driven_gyre_mpas(
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
         heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
                             dims=("nCells",), units="K m"),
-    )
+    ))
 
 
 def attach_static_rho_ref_z(

@@ -35,6 +35,7 @@ import numpy as np
 from legoesm import constants
 from legoesm.core.precision import get_policy
 from legoesm.ocean.vertical import profile_at_rest
+from legoesm.ocean.tracer_remainder import seeded
 
 
 # ============================================================================
@@ -1532,7 +1533,7 @@ def _rest_state_cubed(grid, z_coord, H_bathy, ocean_mask,
     dims_3d = ("face", "x", "y", "level")
     dims_2d = ("face", "x", "y")
 
-    return OceanState(
+    return seeded(OceanState(
         u=Field(data=zeros_3d, name="u", dims=dims_3d, units="m/s"),
         v=Field(data=zeros_3d, name="v", dims=dims_3d, units="m/s"),
         T=Field(data=T_3d, name="T", dims=dims_3d, units="degC"),
@@ -1542,7 +1543,7 @@ def _rest_state_cubed(grid, z_coord, H_bathy, ocean_mask,
         land_mask=Field(data=ocean_mask, name="land_mask", dims=dims_2d, units=""),
         heat_residual=Field(data=zeros_2d, name="heat_residual",
                             dims=dims_2d, units="K m"),
-    )
+    ))
 
 
 def _rest_state_mpas(mesh, z_coord, H_bathy, ocean_mask,
@@ -1566,7 +1567,7 @@ def _rest_state_mpas(mesh, z_coord, H_bathy, ocean_mask,
 
     w_data = jnp.zeros((nCells, nlev + 1))
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(data=u_data, name="u", dims=("nEdges", "nlev"), units="m/s",
                 staggering="edge"),
         T=Field(data=T_data, name="T", dims=("nCells", "nlev"), units="degC"),
@@ -1577,7 +1578,7 @@ def _rest_state_mpas(mesh, z_coord, H_bathy, ocean_mask,
         land_mask=Field(data=ocean_mask, name="land_mask", dims=("nCells",), units="1"),
         heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
                             dims=("nCells",), units="K m"),
-    )
+    ))
 
 
 def _rest_state_spectral(grid, z_coord, H_bathy, ocean_mask,

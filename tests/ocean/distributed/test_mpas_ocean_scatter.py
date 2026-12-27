@@ -78,8 +78,8 @@ def test_scatter_gather_roundtrip_identity():
 
 def test_scatter_gather_roundtrip_carries_the_accel_sink():
     """The depth-dependent tracer step's per-column sink (accel_heat /
-    accel_salt) rides the scatter/gather pair like the other cell fields;
-    None stays None."""
+    accel_salt) and what fp32 rounding dropped from the tracers (T_lo / S_lo)
+    ride the scatter/gather pair like the other cell fields; None stays None."""
     from legoesm.core.field import Field
     from legoesm.parallel.voronoi_mpi import (
         gather_state_mpas_ocean,
@@ -97,10 +97,12 @@ def test_scatter_gather_roundtrip_carries_the_accel_sink():
     rng = np.random.default_rng(5)
     state = state._replace(
         accel_heat=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells))),
-        accel_salt=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells))))
+        accel_salt=Field(data=jnp.asarray(rng.standard_normal(mesh.nCells))),
+        T_lo=Field(data=jnp.asarray(rng.standard_normal((mesh.nCells, 4)))),
+        S_lo=Field(data=jnp.asarray(rng.standard_normal((mesh.nCells, 4)))))
     local = scatter_state_mpas_ocean(state, layout.partition)
     assert local.accel_heat.data.shape[0] == layout.partition.n_local_cells
     gathered = gather_state_mpas_ocean(local, layout.partition)
-    for name in ("accel_heat", "accel_salt"):
+    for name in ("accel_heat", "accel_salt", "T_lo", "S_lo"):
         np.testing.assert_array_equal(np.asarray(getattr(gathered, name).data),
                                       np.asarray(getattr(state, name).data))

@@ -189,6 +189,10 @@ class OceanState(NamedTuple):
     H_bathy: Field
     land_mask: Field
     heat_residual: Field | None = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: Field | None = None
+    S_lo: Field | None = None
 
 
 class OceanTendencies(NamedTuple):
@@ -568,6 +572,10 @@ class SpectralOceanState(NamedTuple):
     eta_hat: Field
     H_bathy_hat: Field
     land_mask_grid: Field
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): T_hat + T_hat_lo.
+    T_hat_lo: Field | None = None
+    S_hat_lo: Field | None = None
 
 
 class SpectralOceanConfig(NamedTuple):
@@ -948,6 +956,10 @@ class LatLonCGridOceanState(NamedTuple):
     # what the storage precision cannot resolve waits here (RULE 0; same slot
     # as the cube ocean).  None: the heat is rounded with ``T`` instead.
     heat_residual: object = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: object = None
+    S_lo: object = None
 
 
 class SurfaceTracerForcing(NamedTuple):

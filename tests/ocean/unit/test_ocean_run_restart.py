@@ -48,6 +48,7 @@ from legoesm.ocean.restart import (
     save_run_restart,
 )
 from legoesm.ocean.state import LatLonCGridOceanState
+from legoesm.ocean.tracer_remainder import seeded
 from legoesm.ocean.vertical import create_ocean_z_star
 
 
@@ -119,6 +120,8 @@ _SLOT_KIND = {
     "uu_b": "field", "vv_b": "field",
     # friction heat T's storage precision cannot resolve yet
     "heat_residual": "field",
+    # what fp32 rounding dropped from T and S, cell by cell
+    "T_lo": "field", "S_lo": "field",
     "F_slow_u_prev": "field", "F_slow_v_prev": "field",
     # NOT Fields: raw arrays / tuple-of-arrays that save_restart drops silently.
     # The centred-forcing trio mirrors OceanSurfaceForcing.tau_x/tau_y and the
@@ -1447,12 +1450,14 @@ def _format_4_copy(path, tmp_path):
 
 
 def _drop_heat_slot(payload, inventory):
-    """An archive older than format 7 has no pending friction heat."""
-    inventory.pop("heat_residual")
+    """An archive older than format 7 has no pending friction heat, and none of
+    the tracers that fp32 dropped."""
     kinds = json.loads(str(payload["_slot_kinds"]))
-    kinds.pop("heat_residual")
+    for name in ("heat_residual", "T_lo", "S_lo"):
+        inventory.pop(name)
+        kinds.pop(name, None)          # the last two are absent in fp64
+        payload.pop(name, None)
     payload["_slot_kinds"] = np.asarray(json.dumps(kinds))
-    payload.pop("heat_residual")
 
 
 @pytest.mark.parametrize("ocean", ["latlon", "mpas"])
@@ -1466,13 +1471,21 @@ def test_pending_friction_heat_round_trips_and_an_older_archive_has_none(
         fresh = rest_state_mpas_ocean(
             create_voronoi_mesh(subdivision_level=2),
             create_ocean_z_star(n_levels=NLEV, H_max=H_MAX))
+    fresh = seeded(jax.tree.map(
+        lambda x: x.astype(jnp.float32) if x.dtype == jnp.float64 else x, fresh))
     pending = 1e-7 * jnp.arange(1.0, fresh.eta.data.size + 1).reshape(fresh.eta.data.shape)
-    state = fresh._replace(heat_residual=fresh.heat_residual.replace(data=pending))
+    dropped = jnp.asarray(1e-8 * jnp.arange(1.0, fresh.T.data.size + 1), jnp.float32
+                          ).reshape(fresh.T.data.shape)
+    state = fresh._replace(heat_residual=fresh.heat_residual.replace(data=pending),
+                           T_lo=fresh.T_lo.replace(data=dropped),
+                           S_lo=fresh.S_lo.replace(data=-dropped))
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=1, time_days=0.0, grid_type=ocean)
     got, _, meta = load_run_restart(path, fresh, grid_type=ocean)
     assert meta["format"] == 7
     np.testing.assert_array_equal(np.asarray(got.heat_residual.data), np.asarray(pending))
+    np.testing.assert_array_equal(np.asarray(got.T_lo.data), np.asarray(dropped))
+    np.testing.assert_array_equal(np.asarray(got.S_lo.data), -np.asarray(dropped))
 
     with np.load(path, allow_pickle=False) as f:
         payload = {k: f[k] for k in f.files}
@@ -1487,6 +1500,7 @@ def test_pending_friction_heat_round_trips_and_an_older_archive_has_none(
     np.savez(old, **{**payload, "_format": np.asarray(6)})
     got, _, meta = load_run_restart(old, fresh, grid_type=ocean)
     assert meta["format"] == 6 and not np.any(np.asarray(got.heat_residual.data))
+    assert not np.any(np.asarray(got.T_lo.data)) and not np.any(np.asarray(got.S_lo.data))
 
 
 def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):

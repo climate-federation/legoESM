@@ -13,6 +13,7 @@ from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
 from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import LatLonCGridOceanState
 from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def partial_periodic_seam_wall_latlon(
@@ -274,7 +275,7 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
     dims_u2d = ("lat", "lon_u")
     dims_v2d = ("lat_v", "lon")
 
-    return LatLonCGridOceanState(
+    return seeded(LatLonCGridOceanState(
         u=Field(data=u_zeros, name="u", dims=dims_u, units="m/s",
                 staggering="edge"),
         v=Field(data=v_zeros, name="v", dims=dims_v, units="m/s",
@@ -297,7 +298,7 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
                     name="vv_b", dims=dims_v2d, units="m/s",
                     staggering="edge")
               if nemo_prognostic_barotropic_velocity else None),
-    )
+    ))
 
 
 def wind_driven_gyre_latlon_cgrid(
@@ -350,7 +351,7 @@ def wind_driven_gyre_latlon_cgrid(
     dims_u2d = ("lat", "lon_u")
     dims_v2d = ("lat_v", "lon")
 
-    return LatLonCGridOceanState(
+    return seeded(LatLonCGridOceanState(
         u=Field(data=u_zeros, name="u", dims=dims_u, units="m/s",
                 staggering="edge"),
         v=Field(data=v_zeros, name="v", dims=dims_v, units="m/s",
@@ -365,7 +366,7 @@ def wind_driven_gyre_latlon_cgrid(
         w=Field(data=w_zeros, name="w", dims=dims_3d, units="m/s"),
         heat_residual=Field(data=jnp.zeros((n_lat, n_lon), dtype=dtype),
                             name="heat_residual", dims=dims_2d, units="K m"),
-    )
+    ))
 
 
 def replace_land_mask(

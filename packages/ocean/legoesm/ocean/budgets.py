@@ -307,8 +307,9 @@ def compute_tracer_budget(state, z_coord, *, grid_type: str, grid,
     mask = np.asarray(state.land_mask.data, dtype=np.float64)
     area = _grid_area(grid_type, grid)
     h_k = _layer_thickness(state, z_coord)
-    T = np.asarray(state.T.data, dtype=np.float64)
-    S = np.asarray(state.S.data, dtype=np.float64)
+    T, S = (np.asarray(getattr(state, x).data, dtype=np.float64) + (
+        0.0 if (lo := getattr(state, f"{x}_lo", None)) is None    # fp32 only
+        else np.asarray(lo.data, dtype=np.float64)) for x in ("T", "S"))
     eta = np.asarray(state.eta.data, dtype=np.float64)
     vol = (area * mask)[..., None] * h_k
     # frictional heat carried until T's storage dtype resolves it

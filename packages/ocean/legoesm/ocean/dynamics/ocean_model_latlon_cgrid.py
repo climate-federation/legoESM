@@ -47,6 +47,7 @@ from legoesm.grids.polar_filter import (
     fourier_filter,
     fourier_filter_3d,
 )
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.advection_som import som_advect_tracers
 from legoesm.ocean.conservation import ocean_conservation_fixer, ocean_global_sum
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
@@ -139,6 +140,7 @@ from legoesm.ocean.dynamics.ocean_tendency_common import (
     depth_average_to_faces,
     depth_mean,
     nemo_effective_bottom_drag_r,
+    tracer_change_by_transport,
     validate_bottom_drag_scheme,
 )
 from legoesm.ocean.dynamics.swe_rk3 import swe_rk3_stage, swe_rk3_step
@@ -3282,7 +3284,8 @@ def _forward_backward_coriolis_3d(
     -------
     u_new, v_new : updated velocities with Coriolis applied
     """
-    u.shape[-1]
+    # an fp64 dt or tendency must not carry the passes below into fp64
+    u, v, dt = (jnp.asarray(x, eta.dtype) for x in (u, v, dt))
 
     u_mask_3d = u_mask[..., jnp.newaxis]
     v_mask_3d = v_mask[..., jnp.newaxis]
@@ -7311,8 +7314,8 @@ class LatLonCGridOceanModel:
             _diss_dv_incr = dt_mom * tend.dv_diss.data
 
         # 2. Update tracers
-        T_new = state.T.data + dt * tend.dT_dt.data
-        S_new = state.S.data + dt * tend.dS_dt.data
+        state_mid = tracer_remainder.step(
+            state, dt * tend.dT_dt.data, dt * tend.dS_dt.data, mask_3d)
 
         # 3. Slow-forcing coupling (#205): split baroclinic tendency into
         # depth-averaged (slow forcing for barotropic solver) and
@@ -8300,11 +8303,9 @@ class LatLonCGridOceanModel:
         # Enforce periodic wrap column: u[:,n_lon] must equal u[:,0].
         u_star = u_star.at[:, -1].set(u_star[:, 0])
 
-        state_mid = state._replace(
+        state_mid = state_mid._replace(
             u=state.u.replace(data=u_star * u_mask_3d),
             v=state.v.replace(data=v_star * v_mask_3d),
-            T=state.T.replace(data=T_new * mask_3d),
-            S=state.S.replace(data=S_new * mask_3d),
         )
 
         # 5. Save pre-barotropic layer thickness
@@ -10783,6 +10784,7 @@ class LatLonCGridOceanModel:
 
         T_mid = state_new.T.data  # tracer after diffusion+physics Euler step
         S_mid = state_new.S.data
+        T_lo, S_lo = tracer_remainder.remainders(state_new)
         # ``_ldf_state`` (nemo_mlf P1): GM/Redi's isoneutral-Redi tendency is
         # row 28's lego home (``tra_ldf -> traldf_iso_lap``, ``stpmlf.F90:437
         # pts(:,:,:,:,Kbb)``) -- so under the single-pass transcription it
@@ -11317,8 +11319,8 @@ class LatLonCGridOceanModel:
             else:
                 # active_3d for the same sub-seafloor reason as the diss bucket
                 # above (bit-identical on pure z-star where active_3d==mask_3d).
-                T_mid = T_mid + dt * dT_gm * active_3d
-                S_mid = S_mid + dt * dS_gm * active_3d
+                T_mid, T_lo = tracer_remainder.add(T_mid, dt * dT_gm * active_3d, T_lo)
+                S_mid, S_lo = tracer_remainder.add(S_mid, dt * dS_gm * active_3d, S_lo)
                 if _tb is not None:
                     # store_tracer_budget: T's GM-Redi rate, applied on h0 before advection like the
                     # explicit stages; in R and R_total so that step_terms books it (stream A's hmix)
@@ -11905,13 +11907,14 @@ class LatLonCGridOceanModel:
                         else:
                             # First step: fall back to Euler
                             effective_fd = total_flux_div
-                        hT_new = h_k_old * tr - dt * effective_fd
+                        gain = -dt * effective_fd
                     else:
                         # Forward Euler (default)
-                        hT_new = h_k_old * tr - dt * total_flux_div
+                        gain = -dt * total_flux_div
 
-                    tr_new = hT_new / jnp.maximum(h_k_new, 1e-10)
-                    tr_new = jnp.where(active_3d > 0.5, tr_new, tr)
+                    change = jnp.where(active_3d > 0.5, tracer_change_by_transport(
+                        tr, gain, state.eta.data, state_new.eta.data,
+                        state.H_bathy.data, _zc, _cfg_b.min_water_column_m), 0.0)
 
                     # Store current flux divergence for AB2 carry
                     if _tti == "ab2":
@@ -11921,9 +11924,9 @@ class LatLonCGridOceanModel:
                             _S_flux_div_cur = total_flux_div
 
                 if tr_name == 'T':
-                    T_corrected = tr_new
+                    T_corrected, T_lo = tracer_remainder.add(tr, change, T_lo)
                 else:
-                    S_corrected = tr_new
+                    S_corrected, S_lo = tracer_remainder.add(tr, change, S_lo)
 
             # Persist AB2 previous flux divergence on state.  Under the
             # prescribed-flow lever this stores the CURRENT pinned flux-div
@@ -11977,6 +11980,8 @@ class LatLonCGridOceanModel:
             T=state_new.T.replace(data=T_corrected),
             S=state_new.S.replace(data=S_corrected),
             w=w_field,
+            T_lo=None if T_lo is None else state_new.T_lo.replace(data=T_lo),
+            S_lo=None if S_lo is None else state_new.S_lo.replace(data=S_lo),
         )
         if _tb is not None:
             _tb["T_adv"] = T_corrected
@@ -12071,6 +12076,9 @@ class LatLonCGridOceanModel:
                 not in ("none", "real_freshwater")):
             dz_0 = h_k_new[..., 0]
             _S_dtype = state_new.S.data.dtype
+
+            def top_only(change):
+                return jnp.zeros(h_k_new.shape, change.dtype).at[..., 0].set(change)
             # Salinity entering the virtual-salt closure: the fixed scalar
             # S_ref (legacy, bit-identical) or the LOCAL top-cell salinity —
             # NEMO's tra_sbc convention (sfx = emp * sss).  Static config
@@ -12100,8 +12108,7 @@ class LatLonCGridOceanModel:
                     normalize=bool(getattr(_cfg_b,
                                            "normalize_freshwater", False)),
                 )
-                S_fw = state_new.S.data + (
-                    dt * dS_fw_3d * mask[..., None]).astype(_S_dtype)
+                _dS_fw = dt * dS_fw_3d * mask[..., None]
             elif getattr(_cfg_b, "normalize_freshwater", False):
                 # Global-salt-conserving virtual salt: remove the area-mean of the
                 # net freshwater (the OMIP correction) so an unbalanced ∮(P-E+R)
@@ -12110,31 +12117,18 @@ class LatLonCGridOceanModel:
                     freshwater, _S_fw, dz_0, _cfg_b.rho_0,
                     _grid.area, mask,
                 )
-                S_fw = state_new.S.data.at[..., 0].add(
-                    (dt * dS_fw * mask).astype(_S_dtype),
-                )
+                _dS_fw = top_only(dt * dS_fw * mask)
             else:
                 dS_fw = virtual_salt_flux(
                     freshwater, S_ref=_S_fw, dz_0=dz_0, rho_0=_cfg_b.rho_0,
                 )
-                # Cast the freshwater contribution to S's dtype so the
-                # scatter add does not silently widen on x64 mode (the
-                # freshwater struct is built at JAX-default precision in
-                # init helpers, which can be f64 while S runs at the
-                # storage policy's f32).
-                S_fw = state_new.S.data.at[..., 0].add(
-                    (dt * dS_fw * mask).astype(_S_dtype),
-                )
+                _dS_fw = top_only(dt * dS_fw * mask)
             # Temperature twin (2026-09-05): the surface heat flux already
             # carries the rain/evap/restoring heat content, so dilute T by
             # the same water (NEMO linear-free-surface trasbc emp*sst term).
             _dT_twin = virtual_closure_temperature_twin(
                 freshwater, state_new.T.data[..., 0], dz_0, _cfg_b.rho_0, mask)
-            state_new = state_new._replace(
-                S=state_new.S.replace(data=S_fw),
-                T=state_new.T.replace(data=state_new.T.data.at[..., 0].add(
-                    (dt * _dT_twin).astype(state_new.T.data.dtype))),
-            )
+            state_new = tracer_remainder.step(state_new, top_only(dt * _dT_twin), _dS_fw)
         elif (freshwater is not None
                 and _cfg_b.freshwater_closure == "real_freshwater"
                 and _F_fw_rate_now is not None):
@@ -12146,7 +12140,6 @@ class LatLonCGridOceanModel:
             # emp*sss salt term).  Same NOW rate as the eta channel
             # (normalised, restoring included); the ice SALT flux stays on
             # surface_forcing.salt_flux.  Shared helper (MPAS core too).
-            _S_dtype = state_new.S.data.dtype
             # NEMO sbc_rnf_div: river water enters every level down to
             # h_rnf (same depth map the virtual closure spreads over); the
             # remaining channels enter at the surface.  Static config gate.
@@ -12158,19 +12151,14 @@ class LatLonCGridOceanModel:
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 _F_fw_rate_now, state_new.S.data, state_new.T.data,
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)
-            state_new = state_new._replace(
-                S=state_new.S.replace(
-                    data=state_new.S.data + (dt * _dS_dil).astype(_S_dtype)),
-                T=state_new.T.replace(
-                    data=state_new.T.data + (dt * _dT_dil).astype(
-                        state_new.T.data.dtype)),
-            )
+            state_new = tracer_remainder.step(state_new, dt * _dT_dil, dt * _dS_dil)
 
         if _fw_before is not None:
             # The closures use post-advection tracers and the new geometry.
+            _fw_after, _fw_before = map(tracer_remainder.whole, (state_new, _fw_before))
             _fixer_columns = _fixer_columns + jnp.stack([
-                jnp.sum((state_new.T.data - _fw_before.T.data) * h_k_new, axis=-1),
-                jnp.sum((state_new.S.data - _fw_before.S.data) * h_k_new, axis=-1)])
+                jnp.sum((_fw_after.T.data - _fw_before.T.data) * h_k_new, axis=-1),
+                jnp.sum((_fw_after.S.data - _fw_before.S.data) * h_k_new, axis=-1)])
 
         # 8a'. AB2 "advective" scope: apply the weight-1.0 DISSIPATIVE increment.
         # On the FORWARD-EULER ``step()`` path (``_apply_implicit_vmix=True``)
@@ -12199,11 +12187,8 @@ class LatLonCGridOceanModel:
                 / jnp.maximum(jnp.sum(h_v_pre, axis=-1, keepdims=True), 1e-10))
             u_diss_new = (state_new.u.data + _du_bc) * u_mask_3d
             u_diss_new = u_diss_new.at[:, -1].set(u_diss_new[:, 0])
-            state_new = state_new._replace(
-                T=state_new.T.replace(
-                    data=(state_new.T.data + _diss_dT_incr) * mask_3d),
-                S=state_new.S.replace(
-                    data=(state_new.S.data + _diss_dS_incr) * mask_3d),
+            state_new = tracer_remainder.step(
+                state_new, _diss_dT_incr, _diss_dS_incr, mask_3d)._replace(
                 u=state_new.u.replace(data=u_diss_new),
                 v=state_new.v.replace(
                     data=(state_new.v.data + _dv_bc) * v_mask_3d),
@@ -12502,7 +12487,8 @@ class LatLonCGridOceanModel:
             _gains = self._fixer_global_gains(_fixer_columns, stored, _grid)
             # ``stored``: close in the dtype the last cast keeps
             state_new = ocean_conservation_fixer(
-                state_new, stored, _grid, _zc, _cfg_b,
+                tracer_remainder.whole(state_new), tracer_remainder.whole(stored),
+                _grid, _zc, _cfg_b,
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1],
             )
 
@@ -12680,6 +12666,7 @@ class LatLonCGridOceanModel:
         if _heats:
             state_new = add_heat_to_column(state_new, _column_heat, _zc, _cfg_b,
                                            resolve_dtype(None, "storage"))
+        state_new = tracer_remainder.settle(state_new, resolve_dtype(None, "storage"))
         state_new = cast_pytree(state_new, None, "storage", allow_downcast=True)
         if _return_momentum_budget_trace:
             if (getattr(_cfg_b, "momentum_time_integrator", "euler")
@@ -14962,11 +14949,14 @@ class LatLonCGridOceanModel:
             # solve input, matching Veros's dt_tracer·forc/dz[surface] RHS.
             T_solve_in = state.T.data
             S_solve_in = state.S.data
+            T_lo, S_lo = tracer_remainder.remainders(state)
             if surface_tracer_forcing is not None:
                 _dT_surf = surface_tracer_forcing.dT_dt.data.astype(state.T.data.dtype)
                 _dS_surf = surface_tracer_forcing.dS_dt.data.astype(state.S.data.dtype)
-                T_solve_in = state.T.data + dt * _dT_surf * mask_3d
-                S_solve_in = state.S.data + dt * _dS_surf * mask_3d
+                T_solve_in, T_lo = tracer_remainder.add(
+                    T_solve_in, dt * _dT_surf * mask_3d, T_lo)
+                S_solve_in, S_lo = tracer_remainder.add(
+                    S_solve_in, dt * _dS_surf * mask_3d, S_lo)
             # IMPLICIT COLUMN tracer source (sponge, EXT-N2): same weight-1.0
             # RHS-source seam as the surface forcing — Veros applies
             # tempsalt_sources to temp[taup1] BEFORE the vmix solve
@@ -14978,8 +14968,10 @@ class LatLonCGridOceanModel:
             if tracer_source is not None:
                 _dT_src = tracer_source.dT_dt.data.astype(state.T.data.dtype)
                 _dS_src = tracer_source.dS_dt.data.astype(state.S.data.dtype)
-                T_solve_in = T_solve_in + dt * _dT_src * mask_3d
-                S_solve_in = S_solve_in + dt * _dS_src * mask_3d
+                T_solve_in, T_lo = tracer_remainder.add(
+                    T_solve_in, dt * _dT_src * mask_3d, T_lo)
+                S_solve_in, S_lo = tracer_remainder.add(
+                    S_solve_in, dt * _dS_src * mask_3d, S_lo)
 
         # ---- Momentum coefficient inputs (u at u-faces, v at v-faces) ----
         # Interpolate A_v and dz from cell centers to face centers.  The
@@ -15490,6 +15482,7 @@ class LatLonCGridOceanModel:
         from legoesm.ocean.physics.vertical_mixing import (
             implicit_vertical_diffusion_ocean,
             implicit_vertical_diffusion_ocean_pair,
+            implicit_vertical_change,
             implicit_vertical_exchange,
         )
         # #1226: the batched entry point has no extra_diag slot (it shares
@@ -15508,7 +15501,8 @@ class LatLonCGridOceanModel:
         # The source-ordered path is intentionally not routed through the
         # performance-only batched solver: doing so would replace its three
         # separate recurrences with the shared generic lowering.
-        _vmix_batched = _vmix_batched and not _zdf_literal
+        # Nor are tracers with remainders: that solver returns the rounded sum.
+        _vmix_batched = _vmix_batched and not _zdf_literal and state.T_lo is None
         if return_momentum_budget_split and _vmix_batched:
             raise ValueError(
                 "momentum budget split requires the source-ordered per-field "
@@ -15616,6 +15610,11 @@ class LatLonCGridOceanModel:
                         )
                     else:
                         T_new, S_new = _tracer_result
+                elif T_lo is not None:
+                    (T_new, T_lo), (S_new, S_lo) = (tracer_remainder.add(
+                        q, implicit_vertical_change(q, K, dz_cell, dz_half_cell, dt), lo)
+                        for q, K, lo in ((T_solve_in, K_v_cell, T_lo),
+                                         (S_solve_in, K_s_cell, S_lo)))
                 # T and S share the IDENTICAL tridiagonal matrix (same
                 # K_v_cell incl. any K33_iso fold + partial-cell wet
                 # mask, same dz/dz_half/dt), so the pair solve factors
@@ -15869,6 +15868,10 @@ class LatLonCGridOceanModel:
             T=state.T.replace(data=T_new),
             S=state.S.replace(data=S_new),
         )
+        if do_tracers and T_lo is not None:
+            state_out = state_out._replace(
+                T_lo=state.T_lo.replace(data=T_lo * _tracer_apply_mask),
+                S_lo=state.S_lo.replace(data=S_lo * _tracer_apply_mask))
         if _tke_coeff_new is not None:
             state_out = state_out._replace(
                 tke_avm=Field(data=_tke_coeff_new.K_M, name="tke_avm",
