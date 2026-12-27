@@ -224,6 +224,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # Kain-Fritsch implementation selector ("smooth" | "wrf_kfeta", PR
         # #2249): a typo must raise, not silently run the surrogate.
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch.py", "kain_fritsch_convection"),
+        # its WRF port's column energy closure ("exact" | "off", #3102)
+        ("packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch_wrf.py", "check_wrf_kfeta_config"),
         # ZM land-fraction policy ("required" | "none"): a typo must raise, not
         # silently run every column with ocean coefficients.
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py", "zhang_mcfarlane_convection"),
