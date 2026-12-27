@@ -119,9 +119,9 @@ jobs:
           # (class, name) of every passed case; a property or output is no verdict
           names = {(c.get("classname"), c.get("name")) for c in cases
                    if not {e.tag for e in c} & {"failure", "error", "skipped"}}
-          # the report does not know what a hook left out; the last line counts it
-          last = open("results/dycore_gate/part.log").read().splitlines()[-1]
-          assert " passed" in last and " deselected" not in last, last
+          # the report does not know what a hook left out; pytest's summary counts it
+          said = open("results/dycore_gate/part.log").read()
+          assert " passed" in said and " deselected" not in said, said[-2000:]
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any((c + ".").startswith(module) for c, _ in names), f"nothing passed in {path}"
@@ -192,8 +192,8 @@ jobs:
           from xml.etree import ElementTree
           report = ElementTree.parse("results/dycore_gate/parallel.xml")
           ran = [c.get("classname") + "." for c in report.findall(".//testcase")]
-          last = open("results/dycore_gate/parallel.log").read().splitlines()[-1]
-          assert " passed" in last and " deselected" not in last, last
+          said = open("results/dycore_gate/parallel.log").read()
+          assert " passed" in said and " deselected" not in said, said[-2000:]
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
               assert any(c.startswith(module) for c in ran), f"{path} collected no tests"

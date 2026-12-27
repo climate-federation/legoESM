@@ -142,6 +142,7 @@ if outcome != "missing":
     report.write_text('<testsuites><testsuite>' + case
                       + '</testsuite></testsuites>')
 print("7 passed" + ", 1 deselected" * (outcome == "deselected") + " in 0.01s")
+print("Cleanup checks passed")     # something may print after the summary
 ''')
     python.chmod(0o755)
     return subprocess.run(
