@@ -336,6 +336,16 @@ def build_cost_and_grad_fn(
     return jax.value_and_grad(cost_fn)
 
 
+# Ocean state fields holding a second copy of a prognostic field that a step may start from.
+_CARRIED_COPIES = {
+    "u": ("u_before", "uu_b", "psi", "bt_hist"),
+    "v": ("v_before", "vv_b", "psi", "bt_hist"),
+    "T": ("T_before", "T_som"),
+    "S": ("S_before", "S_som"),
+    "eta": ("eta_before", "bt_hist"),
+}
+
+
 def apply_model_error(state, q_k: jax.Array, control_spec):
     """Add one weak-constraint model-error increment ``q_k`` (control space) to ``state``.
 
@@ -343,14 +353,14 @@ def apply_model_error(state, q_k: jax.Array, control_spec):
     budget diagnostic :func:`model_error_injections` both call it, so what is
     optimised and what is reported as injected cannot drift apart.
 
-    A state that carries a before level of a controlled field (leapfrog) is refused: the next step
-    starts from the before level, so an increment on the now level alone would vanish unreported."""
-    before = [e.field_name for e in control_spec.entries
-              if getattr(state, f"{e.field_name}_before", None) is not None]
-    if before:
+    A state that carries a second copy of a controlled field (leapfrog before level, separately
+    stepped barotropic mode, second-order moments) is refused: the next step would start from that
+    copy, so part of the increment would vanish unreported."""
+    carried = [c for e in control_spec.entries for c in _CARRIED_COPIES.get(e.field_name, ())
+               if getattr(state, c, None) is not None]
+    if carried:
         raise NotImplementedError(
-            f"model-error increments on a state with before levels ({', '.join(before)}) are not "
-            "supported; use a two-level time scheme")
+            f"model-error increments are not supported on a state that also carries {', '.join(carried)}")
     return control_to_state(state_to_control(state, control_spec) + q_k, control_spec, state)
 
 
@@ -358,9 +368,11 @@ def _require_wet_masks(control_spec, template_state):
     """Ocean states with land need a masked control: an increment on a closed face can reach the
     neighbouring open faces through the viscosity and vorticity stencils."""
     land_mask = getattr(template_state, "land_mask", None)
-    if control_spec.wet is None and land_mask is not None and hasattr(template_state, "H_bathy"):
+    masked = control_spec.wet is not None and all(m is not None for m in control_spec.wet)
+    if not masked and land_mask is not None and hasattr(template_state, "H_bathy"):
         if bool(jnp.any(jnp.asarray(getattr(land_mask, "data", land_mask)) < 0.5)):
-            raise ValueError("this ocean state has land: pass wet_masks to build_control_spec")
+            raise ValueError("this ocean state has land: pass wet_masks for every controlled "
+                             "field to build_control_spec")
 
 
 def _subwindow_length(n_steps, n_subwindows) -> int:

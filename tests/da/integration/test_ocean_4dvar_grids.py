@@ -294,19 +294,19 @@ def _weak_setup(o):
     return J, obs, q_true, sigma_q, s
 
 
-def test_model_error_refuses_a_state_with_before_levels():
-    from typing import NamedTuple
+@pytest.mark.parametrize("field, copy", [("T", "T_before"), ("u", "uu_b"), ("eta", "bt_hist")])
+def test_model_error_refuses_a_state_with_a_second_copy(field, copy):
+    from collections import namedtuple
 
     from legoesm.da.cost_function import apply_model_error
+    from legoesm.ocean.state import LatLonCGridOceanState
 
-    class S(NamedTuple):
-        T: jax.Array
-        T_before: jax.Array | None = None
-
-    spec = build_control_spec(S(jnp.zeros(2)), fields=("T",))
-    assert apply_model_error(S(jnp.zeros(2)), jnp.ones(2), spec).T.tolist() == [1.0, 1.0]
-    with pytest.raises(NotImplementedError, match="before levels"):
-        apply_model_error(S(jnp.zeros(2), jnp.zeros(2)), jnp.ones(2), spec)
+    assert {field, copy} <= set(LatLonCGridOceanState._fields)
+    State = namedtuple("State", (field, copy))
+    spec = build_control_spec(State(jnp.zeros(2), None), fields=(field,))
+    assert apply_model_error(State(jnp.zeros(2), None), jnp.ones(2), spec)[0].tolist() == [1.0, 1.0]
+    with pytest.raises(NotImplementedError, match=copy):
+        apply_model_error(State(jnp.zeros(2), jnp.zeros(2)), jnp.ones(2), spec)
 
 
 def test_weak_constraint_rejects_uneven_subwindows():
@@ -477,9 +477,10 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
         start = control_to_state(x[:wet.size], o["spec"], o["background"])
         return np.asarray(state_to_control(end, o["spec"])), inj.sum(0), np.asarray(inv(start)), np.asarray(inv(end))
 
-    with pytest.raises(ValueError, match="has land"):
-        model_error_injections(o["model"], jnp.tile(o["x_b"], K), o["spec"]._replace(wet=None),
-                               o["background"], _DT, K * n, K, inv)
+    for wet_ in (None, (None,) + o["spec"].wet[1:]):
+        with pytest.raises(ValueError, match="has land"):
+            model_error_injections(o["model"], jnp.tile(o["x_b"], K), o["spec"]._replace(wet=wet_),
+                                   o["background"], _DT, K * n, K, inv)
     (x_dry, inj, s0, s1), (x_ref, *_) = run(1.0), run(0.0)
     w = np.asarray(wet) > 0
     np.testing.assert_array_equal(x_dry[w], x_ref[w])
