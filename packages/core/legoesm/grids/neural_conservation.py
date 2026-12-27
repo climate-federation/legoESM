@@ -135,7 +135,7 @@ def clip_humidity(q: jnp.ndarray, *, width_kg_kg: float = 0.0) -> jnp.ndarray:
     and leaves everything else unchanged, and its derivative is a 0/1 step.
     Inside the band ``0 < q < w`` the smooth clip returns slightly LESS than
     ``max(q, 0)``. The shortfall is at most ``4 w / 27`` (at ``q = w/3``), so
-    at the default ``w = 1e-7 kg/kg`` it is at most 1.48e-8 kg/kg; the
+    at the WB deck width ``w = 1e-7 kg/kg`` it is at most 1.48e-8 kg/kg; the
     per-case values are pinned in tests/unit/test_clip_humidity_smooth.py.
     Invariant broken: the output is not ``max(q, 0)`` inside the band. It is
     never negative and never above ``max(q, 0)``: relative to the hard clip it
