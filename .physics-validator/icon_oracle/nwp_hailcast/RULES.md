@@ -463,7 +463,7 @@ Fixed: such widths are refused, as in `icon_tmx.py`, `icon_les_metric.py` and `i
 Second round: at width 1 a fraction of 0.5 still becomes 0.625. This is the C1 bridge of the clip itself, at most 4/27 of the width (0.0015 at the default, only above a fraction of 0.99);
 it cannot be 0 for a smooth clip. Recorded as a known difference in the docstring, with its size tested.
 Third round: in a full stone (900 kg/m3) the repair of round 11 also caught NEGATIVE cloud water, which ICON takes out of the pores: density stayed 900 and the diameter shrank (0.056 mm in one step of
-the example). Fixed, the rule holds for collected water >= 0 only; test `test_negative_cloud_water_acts_as_in_icon`. Fourth round: off a dry stone such water is a layer of 500 kg/m3 in ICON, 100 in the default; fixed, same test. The hard form now also keeps a stored NaN, with ICON's own comparison.
+the example). Fixed, the rule holds for collected water >= 0 only; test `test_negative_cloud_water_acts_as_in_icon`. Fourth round: off a dry stone such water is a layer of 500 kg/m3 in ICON, 100 in the default; fixed over the `presence_width` below 0, so that the density of the layer is C1; same test. The hard form now also keeps a stored NaN, with ICON's own comparison.
 
 ## HANDOFF
 

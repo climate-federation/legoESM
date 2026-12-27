@@ -45,7 +45,8 @@ Largest gap of one width alone, the others 0 [mm]: ``comparison_rel_width`` 0.39
 * A new diameter takes over from the stored one while it exceeds it by 0 to 2 %: the result never decreases, never exceeds the larger of the
   two, and lacks at most 0.53 % of it, however often it is applied.  A stone is discarded in part from 254 to 259 mm.
 * Density of the new ice.  ICON's fit is NaN for a stone below -5 degC whose fitted impact velocity is negative (5 of 600 banked points of
-  ``MASSAGR``); the default is a C1 function between ICON's limits 100 and 900 kg/m3 there.
+  ``MASSAGR``); the default is a C1 function between ICON's limits 100 and 900 kg/m3 there.  It is NaN too for a dry stone that collects vapour where the
+  cloud water is negative: the default takes ICON's 500 kg/m3 for that water and 100 for the vapour.
 
 ICON AS IT IS (RULES.md has the full list).  The height of the stone is above ground and that of the cloud base above sea level, and they are
 compared; the heat budget mixes units and its melting term has no time step; the liquid fraction is negative between 235.155 and 237.155 K, so a
@@ -437,11 +438,12 @@ def mass_growth(*, d, tc, ts, p, dense, densa, fw, vt, xw, xi, dt, wet, delrw, c
     outer = if_(wet, dgmw - soaked, dgmw)
 
     rime = _rime_density(sw, xw, vt, anu, d, re, ts)
-    if sw.diff:                                 # without water nothing is divided by it: the derivative at 0 is the one for added water, not that of the 500
-        rime = jnp.where(dgmw >= 0.0, rime, if_(sw.gt("positive_part_rel_width", dgmv > 0.0, dgmv, size), rime, _RHO_NONE))     # water below 0, as ICON's can be
+    if sw.diff:                                 # ICON's cloud water can be negative: such a layer has its 500, and the number of drops no cube root
+        negative = sw.pres(dgmw < 0.0, -xw, 0.0)
+        from_water = outer / if_(wet, _RHO_MAX, if_(negative, _RHO_NONE, rime)) + dgmv / if_(wet, _RHO_MAX, rime)
     else:
         rime = jnp.where((dgmw > 0.0) | (dgmv > 0.0), rime, _RHO_NONE)
-    from_water = (outer + dgmv) / if_(wet, _RHO_MAX, rime)
+        from_water = (outer + dgmv) / if_(wet, _RHO_MAX, rime)
     from_ice = dgmi / if_(wet, _RHO_MAX, _RHO_CLOUD_ICE)
     water, ice = sw.pres(dgmw > 0.0, xw, 0.0), sw.pres(dgmi > 0.0, xi * ei, 0.0)
     layer = if_(ice, if_(water, from_ice + from_water, from_ice), from_water)    # with ice but no water ICON forgets the vapour's volume
