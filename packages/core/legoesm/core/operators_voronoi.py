@@ -1657,7 +1657,7 @@ def mpas_deriv_two(mesh):
     return deriv_two
 
 
-def mpas_advection_coefficients(mesh) -> MPASAdvectionCoefs:
+def mpas_advection_coefficients(mesh, *, partial: bool = False) -> MPASAdvectionCoefs:
     """Port of MPAS-A ``atm_adv_coef_compression`` (``mpas_atm_core.F``) on
     top of :func:`mpas_deriv_two`: edge stencil = cell1, cell2, cell1's other
     neighbours, then cell2's neighbours not yet listed;
@@ -1666,7 +1666,11 @@ def mpas_advection_coefficients(mesh) -> MPASAdvectionCoefs:
         adv_coefs_3rd = -dcEdge^2/12 (d2_cell1 - d2_cell2)
 
     (Skamarock & Gassmann 2011 eqs. 10-11).  Unlike MPAS the ``dvEdge`` factor
-    and ``config_coef_3rd_order`` are left to the caller.  Host-side numpy."""
+    and ``config_coef_3rd_order`` are left to the caller.  Host-side numpy.
+
+    An edge whose stencil leaves the mesh is an error; ``partial=True`` (a rank's
+    partition, whose outermost edges reach no owned cell) drops the missing cells,
+    whose neighbours :func:`mpas_deriv_two` has left without weights."""
     d2 = mpas_deriv_two(mesh)
     neoc = np.asarray(mesh.nEdgesOnCell)
     coc = np.asarray(mesh.cellsOnCell)
@@ -1680,20 +1684,28 @@ def mpas_advection_coefficients(mesh) -> MPASAdvectionCoefs:
     for ie in range(n_edges):
         c1, c2 = int(coe[0, ie]), int(coe[1, ie])
         lst = [c1, c2]
-        lst += [int(c) for c in coc[:neoc[c1], c1] if c != c2]
-        lst += [int(c) for c in coc[:neoc[c2], c2] if c not in lst]
+        for cell in (c1, c2):
+            if cell >= 0:
+                lst += [int(c) for c in coc[:neoc[cell], cell] if c not in lst]
         if any(c < 0 for c in lst):
-            raise ValueError(f"mpas_advection_coefficients: edge {ie} stencil leaves the mesh")
+            if not partial:
+                raise ValueError(f"mpas_advection_coefficients: edge {ie} stencil leaves the mesh")
+            lst = [c for c in lst if c >= 0]
         idx = {c: j for j, c in enumerate(lst)}
         for slot, cell, sgn in ((0, c1, 1.0), (1, c2, -1.0)):
+            if cell < 0:
+                continue
             stencil = [cell] + [int(c) for c in coc[:neoc[cell], cell]]
             for k, c in enumerate(stencil):
+                if c < 0:
+                    continue
                 c4[idx[c], ie] += d2[k, slot, ie]
                 c3[idx[c], ie] += sgn * d2[k, slot, ie]
         c4[:len(lst), ie] *= -dc[ie] ** 2 / 12.0
         c3[:len(lst), ie] *= -dc[ie] ** 2 / 12.0
-        c4[idx[c1], ie] += 0.5
-        c4[idx[c2], ie] += 0.5
+        ends = [c for c in (c1, c2) if c >= 0]
+        for c in ends:
+            c4[idx[c], ie] += 1.0 / len(ends)
         cells[:len(lst), ie] = lst
     return MPASAdvectionCoefs(jnp.asarray(cells), jnp.asarray(c4), jnp.asarray(c3))
 
