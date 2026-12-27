@@ -437,7 +437,9 @@ def mass_growth(*, d, tc, ts, p, dense, densa, fw, vt, xw, xi, dt, wet, delrw, c
     outer = if_(wet, dgmw - soaked, dgmw)
 
     rime = _rime_density(sw, xw, vt, anu, d, re, ts)
-    if not sw.diff:                             # without water and vapour nothing is divided by it: only the derivative at 0 sees the 500
+    if sw.diff:                                 # without water nothing is divided by it: the derivative at 0 is the one for added water, not that of the 500
+        rime = jnp.where(dgmw >= 0.0, rime, if_(sw.gt("positive_part_rel_width", dgmv > 0.0, dgmv, size), rime, _RHO_NONE))     # water below 0, as ICON's can be
+    else:
         rime = jnp.where((dgmw > 0.0) | (dgmv > 0.0), rime, _RHO_NONE)
     from_water = (outer + dgmv) / if_(wet, _RHO_MAX, rime)
     from_ice = dgmi / if_(wet, _RHO_MAX, _RHO_CLOUD_ICE)

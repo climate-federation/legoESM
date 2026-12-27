@@ -210,13 +210,20 @@ def test_full_stone_takes_no_water_in(dtype):
         assert (np.abs(jax.jvp(grown, at, (still, jnp.ones_like(d)))[1][0]) <= 16.0 * eps).all()      # filled up again to 900 kg/m3
 
 
-def test_negative_cloud_water_leaves_a_full_stone_as_in_icon():
-    """ICON's cloud water is negative over a cloud base between 235.155 and 237.155 K: it comes out of the pores, density falls and the size stays"""
-    a = dict(d=0.02, dense=900.0, tc=260.0, ts=265.0, p=5.0e4, densa=0.7, fw=0.1, vt=20.0, xw=-1.0e-3, xi=0.0, dt=5.0, delrw=0.0)
-    soft, icon = (hc.mass_growth(**{k: jnp.array([v]) for k, v in a.items()}, wet=wet, config=c) for wet, c in ((jnp.ones(1), DEFAULT), (jnp.ones(1, bool), HARD)))
-    assert icon.dense[0] < 893.0 and abs(icon.d[0] / 0.02 - 1.0) < 1.0e-7
-    for k in ("d", "dense", "gm"):
-        np.testing.assert_allclose(getattr(soft, k), getattr(icon, k), rtol=1.0e-14, err_msg=k)
+@pytest.mark.parametrize("wet", [True, False], ids=["wet", "dry"])
+@pytest.mark.parametrize("delrw", [0.0, 1.0e-3], ids=["no_vapour", "vapour"])
+def test_negative_cloud_water_acts_as_in_icon(wet, delrw):
+    """ICON's cloud water is negative over a cloud base between 235.155 and 237.155 K: it comes out of the pores of a wet stone, whose density falls and
+    whose size stays, and off a dry one as a layer of 500 kg/m3, or of the density of rime if vapour is collected"""
+    a = dict(d=0.02, dense=900.0, tc=260.0, ts=265.0, p=5.0e4, densa=0.7, fw=0.1, vt=20.0, xw=-1.0e-3, xi=0.0, dt=5.0, delrw=delrw)
+    soft, icon = (hc.mass_growth(**{k: jnp.array([v]) for k, v in a.items()}, wet=w, config=c) for w, c in ((jnp.full(1, float(wet)), DEFAULT), (jnp.full(1, wet), HARD)))
+    assert icon.dgmw[0] < 0.0 and (icon.dgmv[0] > 0.0) == (delrw > 0.0)
+    if wet and delrw == 0.0:
+        assert icon.dense[0] < 893.0 and abs(icon.d[0] / 0.02 - 1.0) < 1.0e-7
+    if wet or delrw == 0.0:                             # with rime ICON's density of it is NaN here: the number of drops has no cube root
+        for k in ("d", "dense", "gm"):
+            np.testing.assert_allclose(getattr(soft, k), getattr(icon, k), rtol=1.0e-14, err_msg=k)
+    assert np.isfinite(soft.dense).all()
 
 
 def test_hard_form_keeps_a_stored_nan_as_icon():
