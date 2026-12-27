@@ -175,11 +175,13 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "McFarlaneConfig": {"gravity_wave_drag": "mcfarlane"},
         "ZhangMcFarlaneConfig": {"convection": "zhang_mcfarlane"},
         "CLUBBParams": {"turbulence": "clubb", "clubb_prognostic": True},
+        "CAM6RidgeConfig": {"gravity_wave_drag": "cam6_ridge"},
     }
     resolved_attr = {
         "ZhangMcFarlaneConfig": "convection_config",
         "HinesConfig": "gwd_config",
         "McFarlaneConfig": "gwd_config",
+        "CAM6RidgeConfig": "gwd_config",
         "SBMConfig": "convection_config",
         "BechtoldConfig": "convection_config",
         "MorrisonConfig": "micro_config",
@@ -188,9 +190,10 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "SeifertBehengConfig": "micro_config",
         "ThompsonConfig": "micro_config",
     }
-    sentinel = 0.123456789
     for qname, ec_field in build_atm_scalar_param_map().items():
         m = reg[qname]
+        # the crystal radius has a physical range, checked where it is threaded
+        sentinel = 1.0e-6 if ec_field == "morrison_ice_nuc_radius" else 0.123456789
         base = {
             "grid": GridConfig(grid_type="cubed_sphere", resolution=4, nlev=10),
             "dycore": DycoreConfig(model_type="hydrostatic",
@@ -293,6 +296,8 @@ def test_atm_scalar_map_has_no_under_claim():
         ("CLUBBParams", "clubb_", {"turbulence": "clubb",
                                    "clubb_prognostic": True},
          lambda pipe, field: getattr(pipe.turbulence_config.params, field)),
+        ("CAM6RidgeConfig", "cam6_ridge_", {"gravity_wave_drag": "cam6_ridge"},
+         lambda pipe, field: getattr(pipe.gwd_config, field, None)),
         # Prescribed-ice surface: the flat scalar and the spec field share one
         # name, read back from the pipeline attribute of that name.
         ("PrescribedIceSurfaceConfig", "", {},

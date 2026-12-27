@@ -695,12 +695,14 @@ class TestTier4:
     # energy-conserving NEMO stencil.  Pin the measured post-change CPU/fp64
     # values rather than widening a ceiling around them: rtol=1e-4 is 0.01%,
     # or 2.5e-3 m/s at the larger value.
+    # Re-measured when the baroclinic Coriolis step became centred on the whole
+    # step (coriolis_time_scheme="trapezoidal_step"): -0.9 %, -0.8 % and -0.1 %.
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 25.217152071275,
-        "smc03": 21.796509983933,
+        "adcroft": 24.988190758074,
+        "smc03": 21.619640888372,
     }
-    FLAT_BOTTOM_REGRESSION_MS = 2.467487967708
+    FLAT_BOTTOM_REGRESSION_MS = 2.464499879403
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier4_seamount_cosine_wind(self, grid, z_coord, pgf_scheme):

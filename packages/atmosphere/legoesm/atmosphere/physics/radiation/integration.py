@@ -50,6 +50,7 @@ from legoesm.atmosphere.physics.physics_state import (
     SFC_T_OVERRIDE_VALID_MIN,
 )
 from legoesm.atmosphere.physics.radiation import gray as _gray
+from legoesm.atmosphere.physics.radiation.cam_ghg_profile import apply_cam_trcmix
 from legoesm.atmosphere.physics.radiation.config import (
     OzoneProfileConfig,
     RadiationConfig,
@@ -1254,6 +1255,10 @@ def _call_radiation_backend(
         from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
         rrtmgp_solver = RRTMGP.from_legoesm_config(radiation_config.rrtmgp)
 
+    if (ghg_vmr_override is not None
+            and radiation_config.rrtmgp.ghg_profile == "cam_trcmix"):
+        ghg_vmr_override = apply_cam_trcmix(
+            ghg_vmr_override, lat, p_full, radiation_config.rrtmgp.ghg_trcmix_width)
     _rad_kwargs = dict(
         T=T,
         p_full=p_full,
@@ -1297,6 +1302,17 @@ def _call_radiation_backend(
     _ov = ("none" if cloud_props is None else
            getattr(cloud_config, "cloud_vertical_overlap_optics", "none"))
     _n_sub = 1
+    # CAM's floor on the cloud fraction dividing the water path radiation sees
+    # (CloudConfig.rad_incloud_cf_floor); acts where in-cloud paths are formed.
+    _ic_kw = {}
+    if cloud_props is not None:
+        _ic_kw["cf_floor"] = float(cloud_config.rad_incloud_cf_floor)
+        if _ov == "none" and _ic_kw["cf_floor"] != float(
+                type(cloud_config)._field_defaults["rad_incloud_cf_floor"]):
+            raise ValueError(
+                "rad_incloud_cf_floor acts on the in-cloud water paths of "
+                "cloud_vertical_overlap_optics 'mcica' or 'max_random'; with "
+                "'none' radiation takes grid-mean paths and would ignore it.")
     if radiation_config.rrtmgp.liquid_optics == "cam6_gammadist" and cloud_props is not None:
         if cloud_props.liq_mu is None:
             raise ValueError(
@@ -1327,10 +1343,12 @@ def _call_radiation_backend(
             _lwp, _iwp = (
                 jnp.reshape(_od * ic[None], (_n_sub * T.shape[0], T.shape[1]))
                 for ic in _sub.in_cloud_paths(
-                    cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp))
+                    cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp,
+                    **_ic_kw))
         else:
             _lwp, _iwp = _sub.subcolumn_paths(
-                _mask, cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp)
+                _mask, cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp,
+                **_ic_kw)
         _rad_kwargs = _sub.expand_kwargs(_rad_kwargs, _n_sub, _ncol)
         _rad_kwargs["cloud_path_liq"] = _lwp
         _rad_kwargs["cloud_path_ice"] = _iwp
@@ -1347,7 +1365,8 @@ def _call_radiation_backend(
         # solver takes IN-CLOUD paths (same floor as subcolumn_paths).
         (_rad_kwargs["cloud_path_liq"],
          _rad_kwargs["cloud_path_ice"]) = _sub.in_cloud_paths(
-            cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp)
+            cloud_props.cloud_fraction, cloud_props.lwp, cloud_props.iwp,
+            **_ic_kw)
         _rad_kwargs["mcica_cloud_fraction"] = cloud_props.cloud_fraction
         _rad_kwargs["mcica_mask_width"] = float(cloud_config.cloud_subcolumn_mask_width)
         if cloud_props.cldfsnow is not None:

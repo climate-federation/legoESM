@@ -830,20 +830,30 @@ class TestConservationFixerMPIGrad:
     """Gradient through conservation fixers with MPI reductions."""
 
     def test_fix_mass_mpi_grad(self, topology):
-        """jax.grad flows through fix_mass_hydrostatic with MPI backend."""
+        """The fixer's gradient on a sphere replicated on every rank.
+
+        ``owned_mask`` makes each face count once.  Without it the mass was
+        n_ranks times the target, the fixer removed the whole pressure and the
+        gradient was zero.  Each rank differentiates its own copy of the loss,
+        so the mean over the ranks is the serial gradient
+        ``2 p - (a / A) sum(2 p)`` of the fixed pressure ``p``."""
         set_halo_backend("mpi", topology)
         grid = create_cubed_sphere(8)
 
         from legoesm.core.conservation import fix_ps_mass_target
 
         target_mass = jnp.float64(1e5) * grid.total_area
+        owned = jnp.zeros(6).at[jnp.array(topology.local_face_ids)].set(1.0)
 
-        def loss(p_s):
-            p_s_fixed = fix_ps_mass_target(p_s, target_mass, grid)
-            return jnp.sum(p_s_fixed ** 2)
+        def fixed(p_s):
+            return fix_ps_mass_target(p_s, target_mass, grid, owned_mask=owned)
 
-        p_s = jnp.ones((6, 8, 8), dtype=jnp.float64) * 1e5
-        g = jax.grad(loss)(p_s)
-        assert g.shape == (6, 8, 8)
-        assert jnp.all(jnp.isfinite(g))
-        assert not jnp.allclose(g, 0.0)
+        p_s = 1e5 + 100.0 * jnp.sin(jnp.arange(6 * 8 * 8, dtype=jnp.float64)).reshape(6, 8, 8)
+        p = fixed(p_s)
+        area = jnp.asarray(grid.area, jnp.float64)
+        np.testing.assert_allclose(jnp.sum(p * area), target_mass, rtol=1e-12)
+        g = jax.grad(lambda x: jnp.sum(fixed(x) ** 2))(p_s)
+        mean_g = MPI.COMM_WORLD.allreduce(np.asarray(g)) / MPI.COMM_WORLD.Get_size()
+        expected = 2.0 * p - area / jnp.sum(area) * jnp.sum(2.0 * p)
+        assert float(jnp.max(jnp.abs(expected))) > 1e3
+        np.testing.assert_allclose(mean_g, expected, rtol=0, atol=1e-6)

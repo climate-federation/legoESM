@@ -191,6 +191,13 @@ def make_ocean_physics(
     Callable : physics_fn(state, grid, z_coord, surface_forcing=None, dt=None)
         -> OceanTendencies.  ``dt`` [s] reaches lateral mixing only.
     """
+    if surface_only:
+        # Do not construct or validate interior closures for a surface budget.
+        config = config._replace(
+            vertical_mixing=VerticalMixingConfig(scheme="none"),
+            lateral_mixing=LateralMixingConfig(scheme="none"),
+            bottom_drag=BottomDragConfig(scheme="none"),
+            convection=OceanConvectionConfig(scheme="none"), mle=None)
     # Tidal mixing rides on VerticalMixingConfig but is a SEPARATE caller-applied
     # additive step (ocean.coupler.tidal_mixing_apply.apply_tidal_mixing_step),
     # not part of this composition. Reject it here — before the scheme dispatch —
@@ -320,10 +327,6 @@ def make_ocean_physics(
     # default ``through_fct=False`` and therefore the exact former program.
     if config.mle is not None and not config.mle.through_fct:
         fns.append(_make_mle(config.mle, eos_fn=eos_fn))
-
-    if surface_only:
-        fns = [] if surface_fn is None else [surface_fn]
-        lateral_fn = None
 
     sw_config = config.shortwave_penetration
 
