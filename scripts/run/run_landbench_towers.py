@@ -12,7 +12,7 @@ Lake and glacier shares of the cell are dropped: a tower stands on land.
 Spin-up: the years SPINUP repeated from the mean air temperature and half-saturated soil until no layer changes by more than
 TOL_THETA and TOL_T, nor the water above the soil (snow, ponds, canopy) by more than TOL_ABOVE, from one cycle to the next; a
 tower goes on from its own first settled cycle, or from cycle MAX_CYCLES.  Unsettled towers are listed (attribute "unsettled").
-Submitted: fluxes as step means; NETRAD = the radiation the step absorbed; G = what the ground took up at the surface, snow melt
+Submitted: fluxes as step means; NETRAD = the radiation the step absorbed (of a held step: that of the surface it kept, without photosynthesis); G = what the ground took up at the surface, snow melt
 included, = NETRAD - LE - H, which is how the land step hands its corrections of the canopy's ground flux to the air; soil
 temperature and LIQUID soil water at SENSOR_DEPTH, mean of the values at the start and the end of the step.  Net carbon exchange
 and respiration are not modelled (carbon pools off).
@@ -61,7 +61,7 @@ TEMPLATE = _REPO / "templates/land/biophysics/lmip_biophys_2deg.yaml"
 TUNED = ("albedo", "glacier_albedo_vis", "glacier_albedo_nir", "root_depth_per_pft", "theta_wp_per_pft", "theta_fc_per_pft")
 YEARS, SPINUP, MAX_CYCLES = (2000, 2020), (2000, 2004), 20
 TOL_THETA, TOL_T, TOL_ABOVE = 1e-3, 1e-2, 1.0  # m3/m3, K, kg/m2
-MAX_REJECTED = 1e-3            # share of a tower's steps that the land model may hold (no canopy solution: LE = H = 0, state kept)
+MAX_REJECTED = 1e-3            # share of a tower's steps that the land model may hold (no usable solution: state kept, LE = 0, H gives back what it received)
 SENSOR_DEPTH = 0.05            # m; the store does not say how deep the shallowest sensor is
 IGBP_CODE = {"ENF": 0, "EBF": 1, "DNF": 2, "DBF": 3, "MF": 4, "CSH": 5, "OSH": 6, "WSA": 7, "SAV": 8, "GRA": 9, "CRO": 10, "CNM": 12}
 BOREAL = ("Dfc", "Dfd", "Dsc", "Dsd", "Dwc", "Dwd", "ET", "EF")
@@ -89,6 +89,11 @@ def configuration() -> dict:
         del d["physics"][k]
     d["surfdata"]["path"] = SURFDATA
     return d
+
+
+def recorded() -> str:
+    """The parts of the configuration that the towers use; weather, years and time step are this file's."""
+    return json.dumps({k: v for k, v in configuration().items() if k in ("physics", "surfdata")})
 
 
 class Towers:
@@ -140,9 +145,10 @@ class Towers:
         land, lai = self.params(state.theta_soil[:, 0], doy, self.year)
         new, _, rejected, v, own = physics_step(self.step_fn, self.multilayer, state, forcing, self.cfg, STEP_S, self.lat, land, lai, doy, None)
         (w0, t0), (w1, t1) = self.sensor(state), self.sensor(new)
-        g = own.Rn_ext - v["lhflx"] - v["shflx"]
+        net = jnp.where(own.held, v["Rnet"], own.Rn_ext)  # LE and H of a held step belong to the surface it kept, not to the solution it refused
+        g = net - v["lhflx"] - v["shflx"]
         return new, {
-            "LE_F_MDS": v["lhflx"], "H_F_MDS": v["shflx"], "NETRAD": own.Rn_ext, "G_F_MDS": g, "GPP_NT_VUT_REF": v["GPP"] * UMOL_S,
+            "LE_F_MDS": v["lhflx"], "H_F_MDS": v["shflx"], "NETRAD": net, "G_F_MDS": g, "GPP_NT_VUT_REF": jnp.where(own.held, 0.0, v["GPP"]) * UMOL_S,
             "SWC_F_MDS_1": 50 * (w0 + w1), "TS_F_MDS_1": (t0 + t1) / 2 - constants.T_freeze,
             "rejected": rejected | own.held, "unsolved": own.fallback, "G_corrected_by": g - own.G_soil, "water_in": (forcing.precip_total - v["ET"] / 86400 - v["runoff"]) * STEP_S}
 
@@ -177,8 +183,8 @@ def spin_up(m: Towers, xs, max_cycles=MAX_CYCLES) -> tuple:
 def init(out) -> None:
     listed = st.load_split(st.SPLITS, st.SITES)[1]
     time = pd.date_range(f"{YEARS[0]}-01-01", f"{YEARS[1] + 1}-01-01", freq="30min", inclusive="left")
-    st.create_store(out, listed.site.values.astype(str), time, SUBMITTED, title="LandBench tower submission: legoESM land model, untuned", configuration=json.dumps(configuration()),
-                 forcing=FORCING, spinup_years=list(SPINUP), sensor_depth_m=SENSOR_DEPTH)
+    st.create_store(out, listed.site.values.astype(str), time, SUBMITTED, title="LandBench tower submission: legoESM land model, untuned", configuration=recorded(),
+                 forcing=FORCING, timestep_s=STEP_S, spinup_years=list(SPINUP), sensor_depth_m=SENSOR_DEPTH)
     (pathlib.Path(out) / "parts").mkdir()
 
 
@@ -190,8 +196,8 @@ def run(out, part: str, sites=None) -> pd.DataFrame:
     todo, done = sites or names[i::n], pathlib.Path(out) / "parts" / f"{i}_of_{n}.csv"
     if other := [f.name for f in done.parent.glob("*.csv") if not f.stem.endswith(f"_of_{n}")]:
         raise ValueError(f"{out} was written in another number of parts ({other[0]}): start a new store")
-    if g.attrs["git_sha"] != bt._git_sha():
-        raise ValueError(f"{out} was started by another version of the code ({g.attrs['git_sha']}): start a new store")
+    if g.attrs["git_sha"] != bt._git_sha() or g.attrs["configuration"] != recorded():
+        raise ValueError(f"{out} was started by another version of the code or its configuration ({g.attrs['git_sha']}): start a new store")
     done.unlink(missing_ok=True)  # an interrupted rerun must not pass for the earlier one
     c, t = pd.read_csv(st.SITES).set_index("site").loc[todo], t[["igbp", "koppen"]].sel(site=todo).load()
     m = Towers(todo, c.lat.values, c.lon.values, t.igbp.values.astype(str), t.koppen.values.astype(str))

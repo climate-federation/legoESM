@@ -105,6 +105,8 @@ def static(listed, igbp, daily, train) -> np.ndarray:
     x = np.array([[a, abs(a), p.sand_pct, p.clay_pct, p.organic] for a, p in zip(listed.lat, soil)])
     x = np.concatenate([x, daily[:, days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())].mean(1)], 1)
     m, s = scale(x[train], 0)
+    if not (s > 0).all():
+        raise ValueError(f"a site feature that is the same at all training towers: standard deviations {s}")
     return np.concatenate([np.nan_to_num((x - m) / s), cls[:, None] == np.array(names)], 1).astype("f4")  # no soil in the map: the mean
 
 
@@ -114,7 +116,8 @@ def st_years() -> range:
 
 
 def inputs(towers, forcing):
-    """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data."""
+    """(tower table, mask of the training towers, daily (tower, day, 7), now (tower, day, 48, 9), static) scaled on training data, and the
+    numbers that scaled the weather."""
     s, listed = st.load_split(st.SPLITS, st.SITES)
     train = np.isin(listed.site, s["train"])
     x = read(forcing, listed.site, list(WEATHER), LAST_DAY)
@@ -128,7 +131,7 @@ def inputs(towers, forcing):
     dm, dd = scale(daily[train][:, early], (0, 1))
     clock = 2 * np.pi * (np.arange(48) + 0.5) / 48
     now = np.concatenate([x, np.broadcast_to(np.stack([np.sin(clock), np.cos(clock)], 1).astype("f4"), (*x.shape[:3], 2))], -1)
-    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed
+    return listed, train, ((daily - dm) / dd).astype("f4"), now, fixed, np.concatenate([m, d, dm, dd]).tolist()
 
 
 def validation_towers(names, clusters, rng) -> np.ndarray:
@@ -170,7 +173,7 @@ def loss(net, daily, now, site, y, hourly):
 
 def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> dict:
     rng = np.random.default_rng(seed)
-    listed, is_train, daily, now, fixed = inputs(towers, forcing)
+    listed, is_train, daily, now, fixed, scaling = inputs(towers, forcing)
     names, years = listed.site.values[is_train], st_years()
     daily, now, fixed = daily[is_train], now[is_train], fixed[is_train]
     y = read(towers, names, TARGETS, f"{max(years)}-12-31")  # training towers and years, nothing else
@@ -216,7 +219,7 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
             if sum(e) < best:
                 best = sum(e)
                 eqx.tree_serialise_leaves(ckpt, net)
-                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
+                meta = {"seed": seed, "step": step, "new_towers": e[0], "new_years": e[1], "mean": m.tolist(), "std": d.tolist(), "weather_scaling": scaling, "n_static": int(fixed.shape[1]), "validation_towers": names[val].tolist(), "fitted_towers": names[ids].tolist(), "git_sha": bt._git_sha(), "fitted_on": st.fitted_on(towers, st.load_split(st.SPLITS, st.SITES)[0])}
             running = []
     meta["history"] = history
     pathlib.Path(f"{ckpt}.json").write_text(json.dumps(meta))
@@ -225,10 +228,12 @@ def train(ckpt, seed: int, steps=STEPS, towers=st.TOWERS, forcing=FORCING) -> di
 
 # --- prediction ------------------------------------------------------------------------------------------------------
 def predict(out, ckpts, towers=st.TOWERS, forcing=FORCING) -> None:
-    listed, _, daily, now, fixed = inputs(towers, forcing)
+    listed, _, daily, now, fixed, scaling = inputs(towers, forcing)
     metas = [json.loads(pathlib.Path(f"{c}.json").read_text()) for c in ckpts]
     if None in (on := [m.get("fitted_on") for m in metas]) or any(x != on[0] for x in on):
         raise ValueError("the runs do not say what they were fitted on, or were fitted on different tower stores or splits")
+    if not all(np.allclose(m.get("weather_scaling", np.nan), scaling, rtol=1e-5, atol=0) for m in metas):
+        raise ValueError(f"{forcing} is not the weather that the runs were trained on, or they do not say: train again")
     nets = [eqx.tree_deserialise_leaves(c, Net(a["n_static"], jax.random.PRNGKey(0))) for c, a in zip(ckpts, metas)]
     run = eqx.filter_jit(lambda net, *x: jax.vmap(net)(*x))
     time = pd.date_range(FIRST_DAY, periods=48 * daily.shape[1], freq="30min")

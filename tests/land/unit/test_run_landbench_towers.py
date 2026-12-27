@@ -1,4 +1,5 @@
 """LandBench tower driver: plant types, configuration, spin-up, submission layout (stand-in model), and the real model over some hours."""
+import json
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -14,6 +15,7 @@ sys.path.insert(0, str(_ROOT))
 from legoesm import constants  # noqa: E402
 from legoesm.core.coupling_fields import AtmToSurface  # noqa: E402
 from legoesm.grids.surfdata_schema import write_surfdata  # noqa: E402
+from legoesm.land import multilayer_land as ml  # noqa: E402
 from legoesm.land.soil_thermal import soil_layer_enthalpy  # noqa: E402
 from legoesm.land.surface_params import CLM5_PFT_NAMES as NAMES  # noqa: E402
 from scripts.run import run_landbench_towers as lt  # noqa: E402
@@ -160,6 +162,7 @@ def test_parts_fill_the_submission(small):
     for i, v in enumerate(lt.SUBMITTED):
         assert d[v].attrs["units"] == lt.st.UNITS[v]
         np.testing.assert_array_equal(d[v].values, (np.arange(3)[:, None] * 1e6 + 1e5 * i + np.arange(n) % 9e4).astype("f4"))
+    assert set(json.loads(d.attrs["configuration"])) == {"physics", "surfdata"} and d.attrs["timestep_s"] == 1800  # not the template's own weather and time step
     assert d.attrs["unsettled"] == ["CC-Tri"] and r.index.tolist() == SITES and (r.cycles == 7).all()
 
 
@@ -181,6 +184,10 @@ def test_one_store_one_split_one_version(small, monkeypatch):
     with pytest.raises(ValueError, match="another number of parts"):
         lt.run(out, "0/2")
     lt.check(out)
+    with pytest.MonkeyPatch.context() as mp:  # the template changed, nothing committed
+        mp.setattr(lt, "configuration", lambda d=lt.configuration(): {**d, "physics": {**d["physics"], "soil_depth_m": 4.0}})
+        with pytest.raises(ValueError, match="another version"):
+            lt.run(out, "0/1")
     monkeypatch.setattr(lt.bt, "_git_sha", lambda: "other")
     with pytest.raises(ValueError, match="another version"):
         lt.run(out, "0/1")
@@ -219,12 +226,13 @@ def test_every_output_goes_to_its_variable(monkeypatch, reverted, held):
     class Old(str):
         theta_soil = np.zeros((1, 2))
     new, o = m.step(Old("old"), (type("F", (), {"precip_total": 5e-3}), 1.0))
-    expected = {"LE_F_MDS": 100, "H_F_MDS": 50, "NETRAD": 170, "G_F_MDS": 20, "GPP_NT_VUT_REF": 1, "SWC_F_MDS_1": 25, "TS_F_MDS_1": 284 - constants.T_freeze,
-                "rejected": reverted or held, "unsolved": False, "G_corrected_by": 7, "water_in": (5e-3 - 1e-3 - 2e-3) * 1800}
+    net = -1 if held else 170  # a held step: the radiation of the surface it kept
+    expected = {"LE_F_MDS": 100, "H_F_MDS": 50, "NETRAD": net, "G_F_MDS": net - 150, "GPP_NT_VUT_REF": 0 if held else 1, "SWC_F_MDS_1": 25, "TS_F_MDS_1": 284 - constants.T_freeze,
+                "rejected": reverted or held, "unsolved": False, "G_corrected_by": net - 163, "water_in": (5e-3 - 1e-3 - 2e-3) * 1800}
     assert new == "new" and o == {k: pytest.approx(v) for k, v in expected.items()}
 
 
-def test_real_model_closes_its_budgets(tmp_path):
+def test_real_model_closes_its_budgets(tmp_path, monkeypatch):
     """Column A: warm grass.  Column B: cold needleleaf forest whose map cell is an ice sheet with a lake."""
     lat, lon, soil = np.linspace(-85, 85, 8), np.linspace(0, 337.5, 16), lambda v: np.full((7, 8, 16), v)
     pft, lai = np.zeros((1, 17, 8, 16)), np.full((12, 17, 8, 16), 2.0)
@@ -273,3 +281,11 @@ def test_real_model_closes_its_budgets(tmp_path):
     assert last(s1.T_soil[0]) - constants.T_freeze == pytest.approx(o["TS_F_MDS_1"][-1, 0], abs=0.3)
     assert o["SWC_F_MDS_1"][-1, 0] == pytest.approx(100 * last(s1.theta_soil[0]), abs=0.5)
     assert o["SWC_F_MDS_1"][-1, 1] < 0.5 * 100 * last(s1.theta_soil[1])  # frozen
+    # a step the land model holds stores nothing: G of the snow-free column gives back only the heat from below, at noon too
+    hold = ml._hold_unsolved_columns
+    monkeypatch.setattr(ml, "_hold_unsolved_columns", lambda *a, **k: hold(*a[:3], a[3]._replace(converged=jnp.zeros(2, bool)), *a[4:], **{**k, "fallback_ok": False}))
+    s2, o = m.step(s1, (lt.jax.tree.map(lambda x: x[24], f), 180.5))
+    assert np.asarray(o["rejected"]).all() and np.array_equal(s2.T_soil, s1.T_soil) and np.array_equal(s2.theta_soil, s1.theta_soil)
+    assert float(o["NETRAD"][0]) > 200 and float(o["G_F_MDS"][0]) == pytest.approx(-m.cfg.thermal.Q_geothermal, abs=1e-9)
+    np.testing.assert_allclose(o["water_in"], 0, atol=1e-12)
+    assert (np.asarray(o["LE_F_MDS"]) == 0).all() and (np.asarray(o["GPP_NT_VUT_REF"]) == 0).all()

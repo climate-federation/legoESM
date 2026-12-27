@@ -132,8 +132,8 @@ def test_validation_towers_come_in_whole_clusters(monkeypatch):
         assert 5 <= v.sum() <= 9 and all(v[k:k + 5].sum() in (0, 5) for k in range(0, 25, 5))
 
 
-def test_static_inputs(world):
-    _, train, daily, now, fixed = ls.inputs(world[0] / "towers.zarr", world[0] / "met.zarr")
+def test_static_inputs(world, monkeypatch):
+    _, train, daily, now, fixed, _ = ls.inputs(world[0] / "towers.zarr", world[0] / "met.zarr")
     assert train.tolist() == [True] * 10 + [False] * 2 and daily.shape == (12, 1096, 7) and now.shape == (12, 1096, 48, 9)
     classes = fixed[:, -3:]  # CSH, ENF, GRA; "" has none
     assert classes[:4].tolist() == [[0, 0, 1], [0, 1, 0], [0, 0, 0], [1, 0, 0]] and np.allclose(fixed[train, :-3].mean(0), 0, atol=1e-5) and np.allclose(fixed[train, :-3].std(0), 1, atol=1e-4)
@@ -144,6 +144,11 @@ def test_static_inputs(world):
     later = daily.copy()
     later[5, ~early] += 9  # the weather of the test year is not part of a tower's mean weather
     np.testing.assert_array_equal(ls.static(table, igbp, later, train), ls.static(table, igbp, daily, train))
+    with xr.open_dataset(world[0] / "surf.nc") as d:
+        d.assign(organic=0 * d.organic).to_netcdf(world[0] / "none.nc")
+    monkeypatch.setattr(ls, "SURFDATA", world[0] / "none.nc")
+    with pytest.raises(ValueError, match="same at all training towers"):
+        ls.static(table, igbp, daily, train)
 
 
 def test_it_learns_without_reading_held_out_values(world):
@@ -168,6 +173,11 @@ def test_it_learns_without_reading_held_out_values(world):
     (path / "2.eqx.json").write_text(json.dumps(other))
     with pytest.raises(ValueError, match="do not say what they were fitted on"):
         ls.predict(path / "q.zarr", [path / "2.eqx"], path / "towers.zarr", path / "met.zarr")
+    met = xr.open_zarr(path / "met.zarr").load()
+    met["WS"][:, met.time.dt.year.values == 2000] += 0.1  # corrected weather would reach the net through another scaling
+    met.to_zarr(path / "new.zarr")
+    with pytest.raises(ValueError, match="not the weather"):
+        ls.predict(path / "q.zarr", [path / "0.eqx"], path / "towers.zarr", path / "new.zarr")
     np.testing.assert_allclose(d.LE_F_MDS.values, (one.LE_F_MDS.values + two.LE_F_MDS.values) / 2, atol=1e-3)
     assert np.abs(one.LE_F_MDS.values - two.LE_F_MDS.values).max() > 1
     assert d.sizes == {"site": 12, "time": len(T)} and set(d.data_vars) == set(ls.TARGETS) and all(np.isfinite(d[v].values).all() for v in ls.TARGETS)

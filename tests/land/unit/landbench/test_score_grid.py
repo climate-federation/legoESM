@@ -586,6 +586,18 @@ def test_melt_dates_reach_the_summary(world, tmp_path, monkeypatch):
     assert ("melt_out_mae", "both") not in s.index
 
 
+def test_a_station_without_a_score_leaves_its_share_to_the_others(world, tmp_path, monkeypatch):
+    """Two stations in the first land cell; one has no melt date: the other then counts as much as the station alone in the second cell."""
+    d, t, clim = world
+    n = 15
+    monkeypatch.setattr(sg, "melt_scores", lambda *_: {"half_melt_mae": np.where(np.arange(n) == 0, np.nan, 5.0)})
+    r = sg.score_target(("swe_stations", submit(tmp_path / "m.zarr", {"swe": last(t["swe"])}), clim))
+    assert r["area"][:3].tolist() == [0.5, 0.5, 1] and r["area_half_melt_mae"][1:3].tolist() == [1, 1] and "area_rmse" not in r
+    r["half_melt_mae"][:] = np.where(np.arange(n) == 1, 5.0, np.where(np.arange(n) == 2, 9.0, np.nan))
+    s = sg.summary({"swe_stations": r}).set_index(["score", "group"])
+    assert s.loc["half_melt_mae"]["50%"].tolist() == [5.0]  # half of the weight; with 0.5 against 1 it would be 9
+
+
 def test_late_test(world, tmp_path, monkeypatch):
     """The stations alone, in the late years (here 2013-2014), from a submission of those years; no headline."""
     d, t, clim = world

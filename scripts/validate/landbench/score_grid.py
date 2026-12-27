@@ -493,7 +493,9 @@ def score_target(args) -> dict:
         f |= {"kge": kge(y, x), "kge_clim": kge(y, c)}
     if name == "swe_stations":
         f |= melt_scores(o, m, clim, scored, test)
-    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **{a: np.where(scored, b, np.nan) for a, b in f.items()}}
+    f = {a: np.where(scored, b, np.nan) for a, b in f.items()}
+    fewer = {f"area_{a}": weights(o.cells, np.isfinite(b)) for a, b in f.items() if not np.isfinite(b[scored]).all()}  # a score that some stations lack: the others share the cell
+    return {"n": total, "code": o.cells["code"], "lat": o.cells["lat"], "area": weights(o.cells, scored), **fewer, **f}
 
 
 def quantiles(x, w, q=(0.25, 0.5, 0.75)) -> np.ndarray:
@@ -510,7 +512,7 @@ def summary(cells: dict) -> pd.DataFrame:
             for s in (x for x in ("skill", "rmse", "rmse_clim", "bias", "anom_corr", "ceiling", "skill_detrended", "kge", "kge_clim", *(x for x in r if x.startswith(tuple(MELT)))) if x in r):
                 ok = (r["code"] == code) & np.isfinite(r[s])
                 if ok.any():
-                    rows.append((g, name, s, int(ok.sum()), *quantiles(r[s][ok], r["area"][ok])))
+                    rows.append((g, name, s, int(ok.sum()), *quantiles(r[s][ok], r.get(f"area_{s}", r["area"])[ok])))
     return pd.DataFrame(rows, columns=["group", "target", "score", "cells", "25%", "50%", "75%"])
 
 
