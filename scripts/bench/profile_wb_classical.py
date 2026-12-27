@@ -113,7 +113,7 @@ def main(argv=None):
     if a.dycore is not None:
         yml.setdefault("spectral", {})["dycore"] = a.dycore
         if a.dycore == "speedy":
-            yml["spectral"].setdefault("speedy_time_filter", [0.06, 1.0])
+            yml["spectral"].setdefault("speedy_time_filter", 0.06)
     if a.scene_cache_root:
         yml["state_cache_dir"] = str(Path(a.scene_cache_root).resolve())
     if a.fp64:
