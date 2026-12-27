@@ -6514,17 +6514,28 @@ class ModelDriver:
     def _aerosol_file_cells(self, name):
         """Index of this process's cells in the npz named by config field
         ``name``, which holds the GLOBAL mesh: None = all of them (serial), else
-        the Voronoi MPI partition's local cells (owned then halo).  Refuses a
-        file made for another mesh."""
+        the Voronoi MPI partition's local cells (owned then halo).  Refuses
+        another number of cells and, where the file holds ``lat_cell`` /
+        ``lon_cell`` [rad], cells in another place or order."""
         vl = getattr(self, "_voronoi_layout", None)
         cells = None if vl is None else np.asarray(vl.partition.local_cells)
-        ncol = int(np.prod(np.shape(self._owned_p_s_and_lat()[0])))
+        p_s, lat = self._owned_p_s_and_lat()
+        ncol = int(np.prod(np.shape(p_s)))
         want = ncol if vl is None else int(vl.partition.nCells_global)
-        have = int(np.load(getattr(self.config, name))["PS"].shape[-1])
+        z = np.load(getattr(self.config, name))
+        have = int(z["PS"].shape[-1])
         if have != want or (cells is not None and cells.size != ncol):
             raise ValueError(
                 f"{name} has {have} cells, the run's "
                 f"{'columns' if vl is None else 'global mesh'} {want} ({ncol} here)")
+        if "lat_cell" in z.files:
+            def xyz(la, lo):
+                la, lo = (np.asarray(a, np.float64).reshape(-1) for a in (la, lo))
+                return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+            there = xyz(z["lat_cell"], z["lon_cell"])
+            far = float(np.abs(xyz(lat, self._owned_lon()) - (there if cells is None else there[:, cells])).max())
+            if not far < 1.0e-5:  # rad, 60 m: single-precision grids differ by 1e-7
+                raise ValueError(f"{name}: its cells lie up to {far:.1e} rad from the run's: another mesh or order")
         return cells
 
     def _cam6_activation_setup(self, phys_cfg, dt_micro):
@@ -15418,6 +15429,16 @@ class ModelDriver:
                 f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
                 f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
                 f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        if cfg.cam6_radiation_aerosol_optics_file:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                load_prescribed_optics)
+            _cam6_rad_aer = load_prescribed_optics(
+                cfg.cam6_radiation_aerosol_optics_file, cfg.cam6_radiation_aerosol_delta_scale)
+            _cam6_optics_cells = self._aerosol_file_cells("cam6_radiation_aerosol_optics_file")
+            logger.info(
+                "  CAM6's own particle optics REPLACE the external aerosol in radiation: "
+                f"{cfg.cam6_radiation_aerosol_optics_file}, delta_scale "
+                f"{cfg.cam6_radiation_aerosol_delta_scale}")
         if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_bulk":
             from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
                 trop_cloud_top_lev)
@@ -18234,7 +18255,19 @@ class ModelDriver:
                         cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
                         _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
                         fields=_hetfrz_setup.fields, suffix="")
-                if _cam6_rad_aer is not None:
+                if cfg.cam6_radiation_aerosol_optics_file:
+                    # The original's own layer optics: same record handling and clock.
+                    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (  # noqa: E501
+                        NOLEAP_ONE_YR)
+                    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (  # noqa: E501
+                        cirrus_aerosol_forcing)
+                    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (  # noqa: E501
+                        OPTICS_FIELDS)
+                    _cam6_rad_held[0], _forcing["cam6_aerosol_optics"] = cirrus_aerosol_forcing(
+                        cfg.cam6_radiation_aerosol_optics_file, _cam6_rad_aer.file,
+                        _force_day % NOLEAP_ONE_YR, held=_cam6_rad_held[0], cells=_cam6_optics_cells,
+                        fields=OPTICS_FIELDS, suffix="")
+                elif _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
                     # noleap calendar (serial axis = 365 * year + day of year).

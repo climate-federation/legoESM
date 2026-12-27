@@ -406,7 +406,7 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
     for m in range(12):
         paths.append(str(tmp_path / f"x.cam.h0.1979-{m + 1:02d}.nc"))
         with Dataset(paths[-1], "w") as d:
-            for k, n in (("time", 1), ("nbnd", 2), ("lev", 2), ("lat", 2), ("lon", 3)):
+            for k, n in (("time", 1), ("nbnd", 2), ("lev", 2), ("ilev", 3), ("lat", 2), ("lon", 3)):
                 d.createDimension(k, n)
             d.createVariable("time", "f8", ("time",))[:] = 30.4 * (m + 1)
             d["time"].units, d["time"].calendar = "days since 1979-01-01 00:00:00", "noleap"
@@ -414,8 +414,15 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
             for k, v in (("lat", [-45.0, 45.0]), ("lon", [0.0, 120.0, 240.0])):
                 d.createVariable(k, "f8", (k,))[:] = v
             d.createVariable("hyam", "f8", ("lev",))[:], d.createVariable("hybm", "f8", ("lev",))[:] = [0.2, 0.0], [0.3, 1.0]
+            d.createVariable("hyai", "f8", ("ilev",))[:], d.createVariable("hybi", "f8", ("ilev",))[:] = [0.1, 0.2, 0.0], [0.0, 0.3, 1.0]
             d.createVariable("P0", "f8", ())[...] = 1.0e5
             d.createVariable("PS", "f4", ("time", "lat", "lon"))[:] = 1.0e5
+            # no sun in months 6 to 8 at the first latitude; optical depth = month number, moments and longwave 2
+            sun = np.array([0.0 if m in (5, 6, 7) else 0.25, 0.5])[None, :, None] * np.ones((1, 2, 3))
+            d.createVariable("AERMU", "f8", ("time", "lat", "lon"))[:] = sun
+            for k in BLD.OPTICS_FIELDS:
+                x = 2.0 if k.startswith("AERL") else sun[:, None] * (m + 1.0 if k.startswith("AERT") else 2.0)
+                d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = x
             inside = tuple(f"num_c{i}_LW" for i in range(1, 5))
             log = tuple(p + k for p in ("EV", "LN") for k in BLD.CIRRUS_FIELDS)
             for k in (BLD.ACTIVATION_FIELDS + tuple(f"{k}_LW" for k in BLD.ACTIVATION_FIELDS) + inside + log
@@ -442,6 +449,14 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
     np.testing.assert_allclose(f["num_a1_logm"][0, 1, 1, 1], np.log(1.0), atol=1e-15)
     assert set(f) == set(BLD.ACTIVATION_FIELDS + BLD.CLOUDBORNE_NUMBER_FIELDS + H.HETFRZ_IMMERSED_FIELDS
                          + tuple(f"{k}_logm" for k in BLD.CIRRUS_FIELDS)) > set(H.HETFRZ_FIELDS)
+    o, ps, *_ = BLD.read_cam_optics(paths)
+    dp = np.array([4.0e4, 5.0e4])                                      # [Pa] of the two layers
+    assert set(o) == set(BLD.OPTICS_FIELDS) and o["AERT01"].dtype == np.float32 and ps.shape == (12, 2, 3)
+    np.testing.assert_allclose(o["AERL16"][3, :, 1, 1], 2.0 / dp, rtol=1e-6)
+    np.testing.assert_allclose(o["AERG14"][3, :, 1, 1], 2.0 / dp, rtol=1e-6)            # sunlit mean, not 2 x sun
+    np.testing.assert_allclose(o["AERT07"][2, :, 0, 0], 3.0 / dp, rtol=1e-6)            # month 3 between 2 and 4
+    np.testing.assert_allclose(o["AERT07"][[5, 7], 0, 0, 0] * dp[0], [5.0, 9.0], rtol=1e-6)      # dark: the lit neighbour
+    np.testing.assert_allclose(o["AERT07"][[4, 6], 0, 0, 0] * dp[0], [(5.0 + e * 4.0) / (1.0 + e), 0.0], rtol=1e-6)
     with pytest.raises(ValueError, match="month 2"):
         BLD.read_cam_history(paths[:1] + paths[2:] + paths[1:2])
 

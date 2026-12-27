@@ -15,6 +15,8 @@ bit).  Clouds wash the air clean, so the particles met by a cloud are far fewer 
   microphysics see; CLOUD - CONCLD equals it except where CAM cut stratiform + convective cloud at 1.  Limits of the
   monthly quotient: it misses that dust plumes and clouds coincide, and below COVER_MIN it falls short of the number
   in the rare cloud;
+- ``--optics-out``: the optics of all particles as the radiation used them (``cam6_radiation_aerosol_optics_file``),
+  14 shortwave (sunlit means) and 16 longwave bands, per pascal;
 - ``--cirrus-out``: means of the logarithm over the calls in which the cirrus scheme makes crystals, EV<x> / EVWGT
   (earlier crystals have used up most of the dust there).
 Where the month has almost no such cloud (weight below WEIGHT_MIN) every mean goes over smoothly to the mean of all
@@ -30,7 +32,8 @@ fraction, counted and printed, B2).  Mode numbers and the other species are the 
 r and the MAM4 properties (HetfrzProps) are stored in the file; record dates are the PPE climatology's (B16).
 Mapped onto the MPAS cells with CAM tracer_data horizontal weights, as the cirrus aerosol file.
 
-    python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cam-h0 'RUN/case.cam.h0.1979-*.nc' --resolution 6 --out OUT.npz --cirrus-out CIRRUS.npz
+    python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cam-h0 'RUN/case.cam.h0.1979-*.nc' --resolution 6 --out OUT.npz --cirrus-out CIRRUS.npz \\
+        --optics-out OPTICS.npz
     python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cesm2-dir DIR --ratio 1.0 --resolution 6 --out OUT.npz
 """
 from __future__ import annotations
@@ -49,6 +52,7 @@ from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import ACTIVATI
 from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
     HETFRZ_FIELDS, HETFRZ_IMMERSED_FIELDS, hetfrz_props)
 from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import PER_CM3
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import OPTICS_FIELDS
 
 COVER_MIN = 0.05      # [-] monthly cloud cover below which the number per cloudy air is not raised further
 WEIGHT_MIN = 1.0e-3   # [-] monthly weight at which an in-cloud mean and the mean it falls back to count the same
@@ -94,18 +98,24 @@ def weighted_mean(total, weight, fallback):
     return (total + WEIGHT_MIN * fallback) / (weight + WEIGHT_MIN)
 
 
-def read_cam_history(paths):
-    """``(fields, PS, lat, lon, hyam, hybm, P0)`` from the twelve monthly CAM6 history files of one year, January
-    first: ACTIVATION_FIELDS (HETFRZ_FIELDS among them), CLOUDBORNE_NUMBER_FIELDS, HETFRZ_IMMERSED_FIELDS and
-    ``<CIRRUS_FIELDS>_logm`` ``(12, lev, lat, lon)``, PS ``(12, lat, lon)`` [Pa].  Refuses other months or years, a
-    grid that changes, other units, missing values and files without the patch's output."""
+def daylight_mean(total, mu):
+    """Sunlit mean ``<x mu> / <mu>`` for twelve months (time first), ``mu`` the cosine of the solar zenith angle, 0 at
+    night.  The two neighbouring months count with WEIGHT_MIN, so that a month without sun takes their value; 0 where
+    they have none either."""
+    near = lambda a: np.roll(a, 1, 0) + np.roll(a, -1, 0)  # noqa: E731
+    w = mu + WEIGHT_MIN * near(mu)
+    return np.where(w > 0.0, (total + WEIGHT_MIN * near(total)) / np.where(w > 0.0, w, 1.0), 0.0)
+
+
+def monthly_files(paths):
+    """Yield ``(get, unit, grid)`` for the twelve monthly CAM6 history files of one year, January first: ``get(name)``
+    the field, ``unit(name)`` its units, ``grid`` = [lat, lon, hyam, hybm, P0].  Refuses other months or years, a grid
+    that changes, missing values and files without the output of cam6_particle_output.patch."""
     import cftime
     from netCDF4 import Dataset
     if len(paths) != 12:
         raise ValueError(f"expected 12 monthly files, found {len(paths)}: {paths}")
-    logs = tuple(f"{k}_logm" for k in CIRRUS_FIELDS)
-    fields = {k: [] for k in ACTIVATION_FIELDS + CLOUDBORNE_NUMBER_FIELDS + HETFRZ_IMMERSED_FIELDS + logs}
-    ps, first, year = [], None, None
+    first, year = None, None
     for i, path in enumerate(paths):
         with Dataset(path) as d:
             t = d["time"]
@@ -126,20 +136,46 @@ def read_cam_history(paths):
             first = grid if first is None else first
             if not all(np.array_equal(x, y) for x, y in zip(grid, first)):
                 raise ValueError(f"{path}: grid or hybrid coefficients differ from {paths[0]}")
-            p = grid[4] * grid[2][:, None, None] + grid[3][:, None, None] * get("PS")[None]
-            for k in ACTIVATION_FIELDS:
-                fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), get(k)))
-            for k in CLOUDBORNE_NUMBER_FIELDS:
-                fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), 0.0))
-            for k in CIRRUS_FIELDS:
-                every = weighted_mean(get(f"LN{k}"), get("LNWGT"), np.log(np.maximum(get(k), LOG_MIN)))
-                fields[f"{k}_logm"].append(weighted_mean(get(f"EV{k}"), get("EVWGT"), every))
-            for k, v in IMMERSED_H0.items():
-                if d[v].units.replace("^", "") != "#/cm3":
-                    raise ValueError(f"{path}: {v} is in {d[v].units!r}, expected #/cm3")
-                fields[k].append(per_cloudy_kg(get(v), get("T"), p, get("CLOUD") - get("CONCLD")))
-            ps.append(get("PS"))
+            yield get, lambda v: d[v].units, grid
+
+
+def read_cam_history(paths):
+    """``(fields, PS, lat, lon, hyam, hybm, P0)`` from :func:`monthly_files`: ACTIVATION_FIELDS (HETFRZ_FIELDS among
+    them), CLOUDBORNE_NUMBER_FIELDS, HETFRZ_IMMERSED_FIELDS and ``<CIRRUS_FIELDS>_logm`` ``(12, lev, lat, lon)``, PS
+    ``(12, lat, lon)`` [Pa]."""
+    logs = tuple(f"{k}_logm" for k in CIRRUS_FIELDS)
+    fields = {k: [] for k in ACTIVATION_FIELDS + CLOUDBORNE_NUMBER_FIELDS + HETFRZ_IMMERSED_FIELDS + logs}
+    ps = []
+    for get, unit, grid in monthly_files(paths):
+        p = grid[4] * grid[2][:, None, None] + grid[3][:, None, None] * get("PS")[None]
+        for k in ACTIVATION_FIELDS:
+            fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), get(k)))
+        for k in CLOUDBORNE_NUMBER_FIELDS:
+            fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), 0.0))
+        for k in CIRRUS_FIELDS:
+            every = weighted_mean(get(f"LN{k}"), get("LNWGT"), np.log(np.maximum(get(k), LOG_MIN)))
+            fields[f"{k}_logm"].append(weighted_mean(get(f"EV{k}"), get("EVWGT"), every))
+        for k, v in IMMERSED_H0.items():
+            if unit(v).replace("^", "") != "#/cm3":
+                raise ValueError(f"{v} is in {unit(v)!r}, expected #/cm3")
+            fields[k].append(per_cloudy_kg(get(v), get("T"), p, get("CLOUD") - get("CONCLD")))
+        ps.append(get("PS"))
     return ({k: np.stack(v) for k, v in fields.items()}, np.stack(ps), *grid)
+
+
+def read_cam_optics(paths):
+    """The same for the radiation's particle optics: OPTICS_FIELDS ``(12, lev, lat, lon)`` [1/Pa], the monthly layer
+    optical depths and moments (sunlit means in the shortwave) over the layer's mean pressure thickness."""
+    total, mu, dp, ps = {k: [] for k in OPTICS_FIELDS}, [], [], []
+    for get, _, grid in monthly_files(paths):
+        ps.append(get("PS"))
+        dp.append(np.diff(grid[4] * get("hyai", ...)[:, None, None] + get("hybi", ...)[:, None, None] * ps[-1], axis=0))
+        mu.append(get("AERMU"))
+        for k in OPTICS_FIELDS:
+            total[k].append(get(k).astype(np.float32))
+    mu, dp = np.stack(mu)[:, None], np.stack(dp)
+    return ({k: ((np.stack(v) if k.startswith("AERL") else daylight_mean(np.stack(v), mu)) / dp).astype(np.float32)
+             for k, v in total.items()}, np.stack(ps), *grid)
 
 
 def main():
@@ -152,9 +188,10 @@ def main():
     ap.add_argument("--ratio", type=float, help="cloud-borne / interstitial (vote 20 B5), with --cesm2-dir")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cirrus-out", help="also write the cirrus nucleation npz here, with --cam-h0")
+    ap.add_argument("--optics-out", help="also write the radiation's particle optics npz here, with --cam-h0")
     a = ap.parse_args()
-    if a.cirrus_out and not a.cam_h0:
-        ap.error("--cirrus-out goes with --cam-h0")
+    if (a.cirrus_out or a.optics_out) and not a.cam_h0:
+        ap.error("--cirrus-out and --optics-out go with --cam-h0")
     if (a.ratio is None) != (a.cesm2_dir is None):
         ap.error("--ratio goes with --cesm2-dir, and only with it")
     import cftime
@@ -168,11 +205,12 @@ def main():
     def write(path, fields, ps, lat, lon, hyam, hybm, p0, meta, extra):
         mesh = create_voronoi_mesh(a.resolution)
         lon_w, lat_w = C.horizontal_weights(lat, lon, np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
-        out = {k: lininterp_2d(v, lon_w, lat_w) for k, v in {**fields, "PS": ps}.items()}
+        out = {k: lininterp_2d(v, lon_w, lat_w).astype(v.dtype) for k, v in {**fields, "PS": ps}.items()}
         for k, v in out.items():
             if not (np.isfinite(v).all() and (k.endswith("_logm") or (v >= 0.0).all())):
                 raise ValueError(f"{k}: non-finite or negative after mapping")
-        out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64), **extra)
+        out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64),
+                   lat_cell=np.asarray(mesh.latCell), lon_cell=np.asarray(mesh.lonCell), **extra)
         repo = Path(__file__).resolve().parents[2]
         meta["git"] = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), "rev-parse", "HEAD"],
                                      capture_output=True, text=True).stdout.strip()
@@ -189,6 +227,8 @@ def main():
         meta = {"cam_h0": paths, "cover_min": COVER_MIN, "weight_min": WEIGHT_MIN}
         if a.cirrus_out:
             write(a.cirrus_out, logs, *grid, dict(meta), {})
+        if a.optics_out:
+            write(a.optics_out, *read_cam_optics(paths), dict(meta), {})
         out = write(a.out, fields, *grid, meta, props)
         for k in HETFRZ_IMMERSED_FIELDS:
             print(k, "per kg of cloudy air, median, global max", float(np.median(out[k])), float(out[k].max()))

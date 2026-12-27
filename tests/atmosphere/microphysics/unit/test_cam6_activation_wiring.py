@@ -136,16 +136,25 @@ def test_aerosol_file_cells_serial_partition_and_wrong_mesh(tmp_path):
     from legoesm.driver.model_driver import ModelDriver
     path, _ = _year_file(tmp_path, ncol=6)
 
-    def go(ncol, vl=None):
+    def go(ncol, vl=None, path=path, order=slice(None)):
         me = NS(config=NS(cam6_activation_aerosol_file=path), _voronoi_layout=vl,
-                _owned_p_s_and_lat=lambda: (np.zeros(ncol), None))
+                _owned_p_s_and_lat=lambda: (np.zeros(ncol), lat[order].astype(np.float32)),
+                _owned_lon=lambda: lon[order].astype(np.float32))
         return ModelDriver._aerosol_file_cells(me, "cam6_activation_aerosol_file")
+    lat, lon = np.linspace(-1.2, 1.2, 6), np.linspace(0.0, 6.0, 6)
     part = lambda n: NS(partition=NS(local_cells=[4, 5, 0], nCells_global=n))  # noqa: E731
     assert go(6) is None
     np.testing.assert_array_equal(go(3, part(6)), [4, 5, 0])
     for bad in ((5, None), (3, part(7)), (2, part(6))):
         with pytest.raises(ValueError, match="cam6_activation_aerosol_file has 6 cells"):
             go(*bad)
+    there = str(tmp_path / "there.npz")
+    np.savez(there, **dict(np.load(path)), lat_cell=lat, lon_cell=lon)
+    assert go(6, path=there) is None
+    np.testing.assert_array_equal(go(3, part(6), there, [4, 5, 0]), [4, 5, 0])
+    for args in ((6, None, there, [1, 0, 2, 3, 4, 5]), (3, part(6), there, [5, 4, 0])):  # the right number, another order
+        with pytest.raises(ValueError, match="another mesh or order"):
+            go(*args)
 
 
 def test_activation_file_config_and_cli():

@@ -3283,6 +3283,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                  "(rrtmgp, MPAS lane; replaces the external aerosol there): ")
     for _n, _kw in (
             ("bulk_file", dict(type=str, help=_cra_help + "CAM bulk aerosol climatology file (13 species).")),
+            ("optics_file", dict(type=str, help=_cra_help + "npz of the original CAM6's own monthly particle optics "
+                                 "(scripts/data/build_cam6_hetfrz_aerosol.py --optics-out), instead of the bulk and "
+                                 "stratospheric files.")),
             ("strat_file", dict(type=str, help=_cra_help + "CAM zonal-mean three-mode stratospheric sulfate file.")),
             ("strat_cyclic", dict(action=argparse.BooleanOptionalAction,
                                   help=_cra_help + "read the stratospheric file as a cyclic year (else serial).")),
