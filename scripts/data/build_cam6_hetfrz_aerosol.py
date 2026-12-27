@@ -164,8 +164,9 @@ def read_cam_history(paths):
 
 
 def read_cam_optics(paths):
-    """The same for the radiation's particle optics: OPTICS_FIELDS ``(12, lev, lat, lon)`` [1/Pa], the monthly layer
-    optical depths and moments (sunlit means in the shortwave) over the layer's mean pressure thickness."""
+    """The same for the radiation's particle optics: OPTICS_FIELDS ``(12, lev, lat, lon)`` [1/Pa], the monthly means of
+    the layer optical depths and moments (sunlit means in the shortwave) over the layer's mean pressure thickness.  The
+    history file already divides by the number of radiation calls."""
     total, mu, dp, ps = {k: [] for k in OPTICS_FIELDS}, [], [], []
     for get, _, grid in monthly_files(paths):
         ps.append(get("PS"))
@@ -207,10 +208,12 @@ def main():
         lon_w, lat_w = C.horizontal_weights(lat, lon, np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
         out = {k: lininterp_2d(v, lon_w, lat_w).astype(v.dtype) for k, v in {**fields, "PS": ps}.items()}
         for k, v in out.items():
-            # The asymmetry moment is signed: |g| <= 1 (band 14, where almost nothing is scattered).
-            low = -out[k.replace("AERG", "AERW")] if k.startswith("AERG") else 0.0
-            if not (np.isfinite(v).all() and (k.endswith("_logm") or (v >= low).all())):
-                raise ValueError(f"{k}: non-finite or negative after mapping")
+            if k.startswith("AERG"):     # signed (slightly negative in band 14, where almost nothing is scattered)
+                good = (np.abs(v) <= out[k.replace("AERG", "AERW")]).all()
+            else:
+                good = k.endswith("_logm") or (v >= 0.0).all()
+            if not (good and np.isfinite(v).all()):
+                raise ValueError(f"{k}: non-finite or out of range after mapping")
         out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64),
                    lat_cell=np.asarray(mesh.latCell), lon_cell=np.asarray(mesh.lonCell), **extra)
         repo = Path(__file__).resolve().parents[2]
