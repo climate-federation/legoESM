@@ -214,7 +214,7 @@ def test_driver_loops_step_through_the_forcing(script, argv, tmp_path,
     monkeypatch.setattr(m, "step_with_omip2_forcing", counted)
     driver = m if script == "run_omip2.py" else _load(
         f"_{script[:-3]}_1820", _REPO / "scripts/run/ocean_long_runs" / script)
-    monkeypatch.setattr(sys, "argv", [script, "--smoke", "--dt", "86400",
+    monkeypatch.setattr(sys, "argv", [script, "--smoke", "--dt", "3600",
                                       "--output", str(tmp_path), *argv]
                         + ([] if script == "run_bryan_thc.py"
                            else ["--allow-synthetic"]))
@@ -294,7 +294,7 @@ def test_centennial_driver_orders_flux_edits_then_step(tmp_path, monkeypatch):
                    _REPO / "scripts/run/ocean_long_runs/run_centennial_spinup.py")
     monkeypatch.setattr(sys, "argv", [
         "run_centennial_spinup.py", "--smoke", "--allow-synthetic",
-        "--dt", "43200", "--grid", "latlon", "--resolution", "18x36",
+        "--dt", "3600", "--grid", "latlon", "--resolution", "18x36",
         "--years", "1", "--output", str(tmp_path / "out"),
         "--runoff", "--sss-restoring", "--ice-shelf",
         "--ice-shelf-mask", str(tmp_path / "mask.npy"),

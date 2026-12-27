@@ -219,6 +219,7 @@ def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     np.testing.assert_array_equal(stubs['frictionvel'].forc_hgt_u_patch[1:], heights[1:])
 
 
+@pytest.mark.usefixtures("float64")  # the canopy radiation closure check needs it
 def test_clm_warm_step_uses_new_height_and_one_temperature_correction():
     from tests.land.integration.test_clm_ml_jit_forward import _warm_start, _forcing as clm_forcing
     from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
