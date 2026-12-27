@@ -233,6 +233,7 @@ land_canopy_snow: true                 # snow held on leaves and branches bright
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
 # ---- ice sheets (CLM5) --------------------------------------------------------
 # CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
-# heat like deep ice, about three times too much over the year (measured 1979:
-# Antarctic plateau 12 against 4 W/m2).
+# and release heat like deep ice: under the original's skin temperature of 1979
+# the ground's heat flux swings by +-12 instead of +-4 W/m2 over the year on the
+# Antarctic plateau.
 land_ice_sheet_firn_density_kg_m3: 400.0

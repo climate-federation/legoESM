@@ -1790,8 +1790,8 @@ class ExperimentConfig(NamedTuple):
     land_soil_vg_air_entry_m: float = -0.02
     # Ice sheets of the multilayer land: None = deep ice with the heat capacity the
     # offline fit raised 3.45 times; a density [kg/m3] = snow and firn as in CLM5
-    # (land.clm_surface_map.firn_glacier_thermal), which exchanges a third of the
-    # heat over the year.
+    # (land.clm_surface_map.firn_glacier_thermal).  Under the same yearly cycle of
+    # skin temperature the ground's heat flux then swings a third as much.
     land_ice_sheet_firn_density_kg_m3: float | None = None
     # Two-leaf canopy (land_surface_scheme="two_leaf"): whether soil-moisture
     # stress also down-regulates the Ball-Berry intercept b0
@@ -3820,9 +3820,10 @@ class ExperimentConfig(NamedTuple):
         if _rho is not None and not (300.0 <= _rho <= 600.0):
             errors.append("land_ice_sheet_firn_density_kg_m3 must be None or in [300, 600] kg/m3 "
                           f"(snow and firn of the upper metres), got {_rho}")
-        if _rho is not None and not self.use_multilayer_land:
-            errors.append("land_ice_sheet_firn_density_kg_m3 requires use_multilayer_land: only the "
-                          "multilayer soil has ice-sheet columns — the knob would be silently inert.")
+        if _rho is not None and not (self.use_multilayer_land and self.land_soil_freeze_thaw):
+            errors.append("land_ice_sheet_firn_density_kg_m3 requires use_multilayer_land (only the "
+                          "multilayer soil has ice-sheet columns) and land_soil_freeze_thaw (its heat "
+                          "capacity is set with the pore water frozen).")
         # One legal range per parameter: the land library's own check.
         from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, saturation_head
         try:

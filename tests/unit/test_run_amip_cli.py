@@ -955,15 +955,16 @@ def test_land_soil_water_numerics_round_trip_deck_and_range():
 
 def test_land_ice_sheet_firn_density_round_trip_and_range():
     parser = build_arg_parser()
-    base = ["--dataset", "analytical", "--use-multilayer-land"]
+    base = ["--dataset", "analytical", "--use-multilayer-land", "--land-soil-freeze-thaw"]
     get = lambda *a: build_config_from_args(_postprocess_args(parser.parse_args([*a]), parser))
     f, flag = "land_ice_sheet_firn_density_kg_m3", "--land-ice-sheet-firn-density-kg-m3"
     assert getattr(get(*base), f) is None and getattr(get(*base, flag, "400"), f) == 400.0
     for bad in ("250", "700", "nan"):
         with pytest.raises(ValueError, match=f):
             get(*base, f"{flag}={bad}").validate_strict()
-    with pytest.raises(ValueError, match="requires use_multilayer_land"):
-        get("--dataset", "analytical", flag, "400").validate_strict()
+    for off in (["--dataset", "analytical"], base[:3]):             # no soil column; pore water never frozen
+        with pytest.raises(ValueError, match=f"{f} requires use_multilayer_land"):
+            get(*off, flag, "400").validate_strict()
 
 
 def test_land_soil_ice_impedance_exponent_round_trip_deck_and_range():

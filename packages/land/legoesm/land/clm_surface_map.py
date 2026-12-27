@@ -616,13 +616,14 @@ def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: 
     """``thermal`` of :func:`clm_multilayer_thermal_config` with the glacier share of each cell taking up heat
     like snow and firn of ``density_kg_m3`` instead of deep ice.
 
-    CLM5 has a snow and firn pack on its ice sheets; the deep-ice endpoint (conductivity of ice, heat capacity of
-    ice x ``TUNED_GLACIER_CBOOST_MULTILAYER``, fitted offline to skin temperature) exchanges about three times its
-    heat over the year.  Targets: conductivity of Jordan (1991) and ``density x c_ice``.  The solver knows only the
-    soil mixture, so the solid part of each cell is set to give these EFFECTIVE values in its own pore space with
-    ``_GLACIER_PORE_WATER`` frozen in it; other water contents shift them by the water's own share.  The glacier
-    endpoints are exchanged after the bake: soil part, area weights and the offline default stay as they are.
-    Constant in time, so the soil's energy budget is untouched."""
+    CLM5 has a snow and firn pack on its ice sheets.  With the deep-ice endpoint (conductivity of ice, heat capacity
+    of ice x ``TUNED_GLACIER_CBOOST_MULTILAYER``, fitted offline to skin temperature) the ground's heat flux swings
+    2 to 3 times as much over the year as CLM5's under the same skin temperature.  Targets: conductivity of Jordan
+    (1991) and ``density x c_ice``.  The solver knows only the soil mixture, so the solid part of each cell is set to
+    give these EFFECTIVE values in its own pore space with ``_GLACIER_PORE_WATER`` frozen in it (``thermal`` must have
+    freeze/thaw on); other water contents shift them by the water's own share.  The glacier endpoints are exchanged
+    after the bake: soil part, area weights and the offline default stay as they are.  Constant in time: the soil's
+    energy budget closes as before while the setting stays the same."""
     from legoesm.land.soil_thermal import (
         compute_apparent_heat_capacity, compute_thermal_conductivity, snow_thermal_conductivity)
     solid = 1.0 - hydraulics.theta_sat

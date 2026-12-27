@@ -3312,6 +3312,11 @@ class ModelDriver:
             # depth.  Not a state field, so it gets its own namespace and the
             # restore's exact-field-set check ignores it.
             base["land_soil_dz"] = self._land_soil_dz()
+            # Ice sheets with other heat values store other heat at the same
+            # temperature (absent = deep ice, the only setting before).
+            _firn = getattr(self.config, "land_ice_sheet_firn_density_kg_m3", None)
+            if _firn is not None:
+                base["land_ice_sheet_firn"] = np.float64(_firn)
             for _f, _v in self._land_ml_state._asdict().items():
                 # Optional fields (TgC, surface_water) may be None — np.asarray
                 # would pickle a 0-d object array into the npz and crash the
@@ -3438,10 +3443,20 @@ class ModelDriver:
         # it is not mistaken for a state field below).  Popped unconditionally
         # so it never leaks into the next re-save.
         _ckpt_dz = self._carry_aux.pop("land_soil_dz", None)
+        _ckpt_firn = self._carry_aux.pop("land_ice_sheet_firn", None)
         keys = [k for k in self._carry_aux if k.startswith("land_ml_")]
         if not keys:
             return
         self._check_land_soil_dz(_ckpt_dz)
+        _firn = self.config.land_ice_sheet_firn_density_kg_m3
+        if self._land_ml_state is not None and _firn != (
+                None if _ckpt_firn is None else float(_ckpt_firn)):
+            logger.warning(
+                "The checkpoint's land ran with ice sheets as %s, this run has %s. "
+                "Ground temperatures are kept, so the heat stored in the ice "
+                "sheets changes at this restart; budgets start here.",
+                *("deep ice" if v is None else f"snow and firn of {float(v):g} kg/m3"
+                  for v in (_ckpt_firn, _firn)))
         # Pop the namespaced keys regardless of land type so a stray land_ml_*
         # (e.g. a slab run chained off a multilayer checkpoint) is never left to
         # leak forward into the next _checkpoint_carry_aux() re-save.
@@ -9275,6 +9290,9 @@ class ModelDriver:
                 _lm_dz = self._land_soil_dz()
                 if _lm_dz is not None:
                     _save["land_soil_dz"] = _lm_dz
+                if self.config.land_ice_sheet_firn_density_kg_m3 is not None:
+                    _save["land_ice_sheet_firn"] = np.float64(
+                        self.config.land_ice_sheet_firn_density_kg_m3)
                 for _f, _v in _lm_out._asdict().items():
                     if _v is not None:
                         _save[f"land_ml_{_f}"] = np.asarray(_v)
@@ -10646,8 +10664,9 @@ class ModelDriver:
                     self._carry_aux[_k] = jnp.asarray(d[_k])
                 # Stage the soil column too (own namespace, not a state field)
                 # so the shared restore refuses a state from another column.
-                if "land_soil_dz" in d.files:
-                    self._carry_aux["land_soil_dz"] = np.asarray(d["land_soil_dz"])
+                for _k in ("land_soil_dz", "land_ice_sheet_firn"):
+                    if _k in d.files:
+                        self._carry_aux[_k] = np.asarray(d[_k])
                 self._restore_land_ml_from_carry_aux()
             # Restore the stateful-physics carry (#413): stash the
             # ``physstate_<field>`` arrays into carry_aux for the
@@ -11171,6 +11190,7 @@ class ModelDriver:
             # and label THAT state with a column it did not come from.
             if isinstance(self._carry_aux, dict):
                 self._carry_aux.pop("land_soil_dz", None)
+                self._carry_aux.pop("land_ice_sheet_firn", None)
             # Double-moment tracers cannot be band-scattered here: carry_aux is
             # broadcast whole to every rank, so any persisted dmtr_* would give
             # every rank GLOBAL-shape DM state instead of its band. Fail fast
