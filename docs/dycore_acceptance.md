@@ -995,9 +995,22 @@ diagnostics; see "Known debt"):
   `barotropic_coriolis` = `energy_conserving`, the defaults; work 1e-17, also
   across the tripolar fold and latitude bands): bounded at 0.54 m/s for 20 days.
   What is left is a loss of 6 % of the kinetic energy in 4 days at 1.4 m/s
-  (0.6 % at a tenth of that front): the upwind vertical momentum transport. The
-  lat-lon and MPAS oceans do not return dissipated kinetic energy as heat; the
-  cube does.
+  (0.6 % at a tenth of that front): the upwind vertical momentum transport,
+  which now warms the water (next item).
+- Ocean friction is returned as heat, 2026-12-27, in all four oceans: lateral,
+  biharmonic and vertical viscosity, bottom drag, the drag and mixing schemes, and
+  the part of the vertical momentum transport that upwind adds to centred.  The
+  kinetic energy each column loses to them, `-sum h du_friction (u_old + u_new)/2`,
+  warms that column evenly (`ocean/frictional_heat.py`); what single precision
+  cannot store in the temperature waits in `heat_residual`.  Heat gained over
+  energy lost, minus one, after 4 steps: MPAS 3e-8 (drag 3e-6), lat-lon 1e-5 to
+  7e-5, cube 1e-8 (drag 3e-6), spectral 2e-8 (surface damping 3e-7).  Not
+  returned: steppers that reproduce NEMO, Veros or MITgcm, dissipation inside the
+  WENO, UP3 and flux-form horizontal momentum transport, the polar filter, the
+  velocity ceiling, and the loss of the implicit and time-filtered surface solvers.
+- The cube ocean's forward step turned the sheared flow by an explicit Coriolis
+  step, which multiplies its energy by `1 + (f dt)^2`: 0.5 % in 40 minutes at
+  600 s.  FIXED 2026-12-27: rotated at the cell centre and centred in time (4e-7).
 - The MPAS ocean had the same defect, FIXED 2026-12-27: TRiSK's tangential
   velocity times f at the edge. The same front had 13 times the kinetic energy of
   the potential energy it released after 4 days. The 3-D rotation and both
@@ -1019,13 +1032,16 @@ diagnostics; see "Known debt"):
   depth, cells down to 0.3 of a layer) with centred tracers the energy stays within
   -7 to +3 % of the kinetic energy for 4 days, the same at half the time step: the
   momentum transport does not conserve energy exactly beside steps.
+- KNOWN: the time stepping of the cube, lat-lon and MPAS oceans is first order in
+  the exchange between potential and kinetic energy: 1.2 to 1.9 % of what a 3 K
+  wave exchanges is lost at 600 s, half of that at 300 s, the same share from 8 to
+  48 hours (centred tracers, so no limiter mixing).
 - KNOWN: the MPAS barotropic substep turns the flow by Heun's method, which adds
   `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (1e-9 at 60 s).
-- KNOWN sinks of ocean energy, not returned as heat: the spectral ocean's
-  free-surface damping, which its unsplit RK3 needs beyond T21 at 3600 s (2.3 % of
-  the energy a 2 K wave exchanges in 10 days; without it and without friction the
-  stepped budget closes to 4e-5 over 24 steps of 600 s), and the friction and
-  upwind momentum transport of the lat-lon, MPAS and spectral oceans.
+- The spectral ocean's free-surface damping, which its unsplit RK3 needs beyond
+  T21 at 3600 s, takes 2.3 % of the energy a 2 K wave exchanges in 10 days, as heat.
+  Without it and without friction the stepped budget closes to 4e-5 over 24 steps
+  of 600 s.
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own

@@ -98,7 +98,8 @@ class TestOneColumnExactStep:
             freshwater_closure=closure, normalize_freshwater=False,
             use_conservation_fixer=False, fix_salt=False, fix_volume=False,
             fix_eta_drift=True, enable_runtime_checks=False,
-            n_barotropic_substeps=20)
+            n_barotropic_substeps=20,
+            K_v=0.0)      # background mixing would move the layers below
         model = LatLonCGridOceanModel(g, z, cfg)
         shp = st.eta.data.shape
         fw = FreshwaterForcing(precip=jnp.full(shp, F_kg), evap=jnp.zeros(shp),

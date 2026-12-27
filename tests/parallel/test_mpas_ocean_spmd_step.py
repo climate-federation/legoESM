@@ -127,8 +127,8 @@ def _run_serial(model, state, forcing, dt, n):
     return state
 
 
-def _run_spmd(model, mesh, n_real, state, forcing, dt, n, tracer_advection,
-              n_dev=N_DEV, halo_depth=None, relabel_depth=None, **step_kw):
+def _run_spmd(model, mesh, n_real, state, forcing, dt, n, n_dev=N_DEV,
+              halo_depth=None, relabel_depth=None, **step_kw):
     from legoesm.parallel.voronoi_spmd_ocean import (
         build_mpas_ocean_spmd_layout,
         gather_state_mpas_ocean_spmd,
@@ -138,7 +138,8 @@ def _run_spmd(model, mesh, n_real, state, forcing, dt, n, tracer_advection,
     fw, sf, sp = forcing
     kw = {} if halo_depth is None else {"halo_depth": halo_depth}
     layout = build_mpas_ocean_spmd_layout(
-        mesh, n_dev, n_cells_real=n_real, tracer_advection=tracer_advection,
+        mesh, n_dev, n_cells_real=n_real,
+        tracer_advection=model.config.tracer_advection,
         nlev=state.T.data.shape[1], **kw)
     if relabel_depth is not None:   # mutation: claim rings the layout lacks
         layout = layout._replace(halo_depth=relabel_depth)
@@ -209,8 +210,7 @@ def test_spmd_matches_serial(case):
     dt = 300.0
     ref = _run_serial(model, state, forcing, dt, 3)
     try:
-        got, layout = _run_spmd(model, mesh, n_real, state, forcing, dt, 3,
-                                kw.get("tracer_advection", "upwind"))
+        got, layout = _run_spmd(model, mesh, n_real, state, forcing, dt, 3)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -233,8 +233,7 @@ def test_spmd_matches_serial_3_devices_uneven_vertex_blocks():
     dt = 300.0
     ref = _run_serial(model, state, forcing, dt, 3)
     try:
-        got, layout = _run_spmd(model, mesh, n_real, state, forcing, dt, 3,
-                                "superbee", n_dev=3)
+        got, layout = _run_spmd(model, mesh, n_real, state, forcing, dt, 3, n_dev=3)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -288,7 +287,7 @@ def test_halo_nostage_breaks_parity(monkeypatch):
     ref = _run_serial(model, state, forcing, dt, 3)
     monkeypatch.setenv("LEGOESM_MPAS_HALO_NOSTAGE", "1")
     try:
-        got, _ = _run_spmd(model, mesh, n_real, state, forcing, dt, 3, "upwind")
+        got, _ = _run_spmd(model, mesh, n_real, state, forcing, dt, 3)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -314,7 +313,7 @@ def test_spmd_matches_serial_ico4_eight_steps():
     dt = 300.0
     ref = _run_serial(model, state, forcing, dt, 8)
     try:
-        got, _ = _run_spmd(model, mesh, n_real, state, forcing, dt, 8, "superbee")
+        got, _ = _run_spmd(model, mesh, n_real, state, forcing, dt, 8)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -390,11 +389,9 @@ def _gpoly_pair(n_dev, sweeps=4, variant="standard", **spmd_kw):
         level=4)
     spmd_kw.setdefault("halo_depth", halo_depth_for_config(model.config))
     try:
-        ref, _ = _run_spmd(model, mesh, n_real, state, forcing, _GPOLY_DT, 3,
-                           "superbee", n_dev=2,
+        ref, _ = _run_spmd(model, mesh, n_real, state, forcing, _GPOLY_DT, 3, n_dev=2,
                            halo_depth=halo_depth_for_config(model.config))
-        got, layout = _run_spmd(model, mesh, n_real, state, forcing, _GPOLY_DT, 3,
-                                "superbee", n_dev=n_dev, **spmd_kw)
+        got, layout = _run_spmd(model, mesh, n_real, state, forcing, _GPOLY_DT, 3, n_dev=n_dev, **spmd_kw)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -441,8 +438,7 @@ def test_gpoly_refuses_shallow_halo():
     mesh, n_real, model, state, forcing = _build(dict(_GPOLY))
     with pytest.raises(ValueError, match="needs a layout halo_depth of >= 2"):
         try:
-            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1,
-                      "superbee", halo_depth=1)
+            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1, halo_depth=1)
         finally:
             set_halo_backend("local")
             set_spmd_mesh(None)
@@ -460,8 +456,7 @@ def test_poly_unchanged_by_deeper_halo():
     mesh, n_real, model, state, forcing = _build(kw)
     ref = _run_serial(model, state, forcing, 300.0, 3)
     try:
-        got, layout = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3,
-                                "superbee", halo_depth=4)
+        got, layout = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3, halo_depth=4)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -544,7 +539,7 @@ def _spmd_pair(variant, *, level=4, n=3, rings=None, monkeypatch=None):
     mesh, n_real, model, state, forcing = _build(
         dict(_DEEP_BASE, barotropic_implicit_pcg_variant=variant), level=level)
     try:
-        got, layout = _run_spmd(model, mesh, n_real, state, forcing, _DEEP_DT, n, "upwind")
+        got, layout = _run_spmd(model, mesh, n_real, state, forcing, _DEEP_DT, n)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -600,7 +595,8 @@ def test_deep_halo_pcg_gradient_matches():
             dict(_DEEP_BASE, barotropic_implicit_pcg_variant=variant), level=4)
         try:
             layout = build_mpas_ocean_spmd_layout(
-                mesh, N_DEV, n_cells_real=n_real, nlev=state.T.data.shape[1])
+                mesh, N_DEV, n_cells_real=n_real, nlev=state.T.data.shape[1],
+                tracer_advection=model.config.tracer_advection)
             step = make_sharded_mpas_ocean_step(model, layout)
             st = shard_state_mpas_ocean_spmd(state, layout)
             put = lambda x: jax.device_put(x, layout.cell_sharding)  # noqa: E731
@@ -675,7 +671,7 @@ def _spmd_pair_iters(variant, iters):
         dict(_DEEP_BASE, barotropic_implicit_pcg_variant=variant,
              barotropic_implicit_pcg_fixed_iters=iters), level=4)
     try:
-        got, _ = _run_spmd(model, mesh, n_real, state, forcing, _DEEP_DT, 2, "upwind")
+        got, _ = _run_spmd(model, mesh, n_real, state, forcing, _DEEP_DT, 2)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -698,7 +694,8 @@ def test_chebyshev_deep_gradient_finite_and_matches_exchange_every_matvec(monkey
             dict(_DEEP_BASE, barotropic_implicit_pcg_variant="chebyshev_deep"), level=4)
         try:
             layout = vso.build_mpas_ocean_spmd_layout(
-                mesh, N_DEV, n_cells_real=n_real, nlev=state.T.data.shape[1])
+                mesh, N_DEV, n_cells_real=n_real, nlev=state.T.data.shape[1],
+                tracer_advection=model.config.tracer_advection)
             step = vso.make_sharded_mpas_ocean_step(model, layout)
             st = vso.shard_state_mpas_ocean_spmd(state, layout)
             put = lambda x: jax.device_put(x, layout.cell_sharding)  # noqa: E731
@@ -742,7 +739,7 @@ def test_chebyshev_deep_refuses_poly_preconditioner():
         barotropic_implicit_pcg_variant="chebyshev_deep"))
     try:
         with pytest.raises(NotImplementedError, match="pointwise"):
-            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1, "upwind")
+            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
@@ -807,16 +804,19 @@ def test_deep_halo_pcg_refuses_poly_preconditioner():
         barotropic_implicit_pcg_variant="single_reduce_deep"))
     try:
         with pytest.raises(NotImplementedError, match="pointwise"):
-            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1, "upwind")
+            _run_spmd(model, mesh, n_real, state, forcing, 300.0, 1)
     finally:
         set_halo_backend("local")
         set_spmd_mesh(None)
 
 
-def test_land_fill_band_capacity_is_bit_identical():
+def test_land_fill_band_capacity_matches_the_full_fill():
     """The sharded step with the run's land mask (land fill swept over the
-    coastal band only, capacity from the mask) equals the all-cells fill bit
-    for bit, and the capacity is a real restriction (0 < K < local cells)."""
+    coastal band only, capacity from the mask) equals the all-cells fill, and
+    the capacity is a real restriction (0 < K < local cells).  To rounding: the
+    two programs are compiled apart and XLA fuses the velocity update
+    differently (8 of 2320 edges off by at most 7e-18 m/s; bit for bit with
+    ``--xla_disable_hlo_passes=fusion``).  A missed cell is off by O(1)."""
     _need_devices(N_DEV)
     from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
     from legoesm.parallel.voronoi_spmd_ocean import (
@@ -828,12 +828,12 @@ def test_land_fill_band_capacity_is_bit_identical():
     mask = jnp.asarray(np.asarray(state.land_mask.data) * (lat < 45.0))
     state = state._replace(land_mask=state.land_mask.replace(data=mask))
     try:
-        full, layout = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3, "upwind")
-        band, _ = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3, "upwind",
+        full, layout = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3)
+        band, _ = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3,
                             land_mask=mask)
         cap = make_sharded_mpas_ocean_step(
             model, build_mpas_ocean_spmd_layout(mesh, N_DEV, n_cells_real=n_real,
-                                                tracer_advection="upwind", nlev=4),
+                                                tracer_advection=model.config.tracer_advection, nlev=4),
             land_mask=mask).land_fill_band_capacity
     finally:
         set_halo_backend("local")
@@ -841,7 +841,7 @@ def test_land_fill_band_capacity_is_bit_identical():
     assert 0 < cap < layout.max_lc, (cap, layout.max_lc)
     for f in ("u", "T", "S", "eta", "w"):
         a, b = np.asarray(getattr(full, f).data), np.asarray(getattr(band, f).data)
-        assert np.array_equal(a.view(np.uint64), b.view(np.uint64)), f
+        np.testing.assert_allclose(b, a, rtol=0.0, atol=1e-14 * np.abs(a).max(), err_msg=f)
 
 
 def test_spmd_step_accepts_traced_dt_without_recompiling():
@@ -859,7 +859,7 @@ def test_spmd_step_accepts_traced_dt_without_recompiling():
     fw, sf, sp = forcing
     try:
         layout = build_mpas_ocean_spmd_layout(
-            mesh, N_DEV, n_cells_real=n_real, tracer_advection="upwind",
+            mesh, N_DEV, n_cells_real=n_real, tracer_advection=model.config.tracer_advection,
             nlev=state.T.data.shape[1],
         )
         step = make_sharded_mpas_ocean_step(model, layout)

@@ -97,10 +97,10 @@ CASES = {
 }
 
 
-def _run(core, kw):
+def _run(core, kw, T0=0.0):
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s0, grid, kind, area = core(z, **kw)
-    s0 = s0._replace(T=s0.T.replace(data=0.0 * s0.T.data),
+    s0 = s0._replace(T=s0.T.replace(data=0.0 * s0.T.data + T0),
                      S=s0.S.replace(data=0.0 * s0.S.data + 35.0))
     c = model.config
     eos = make_eos_fn(c.eos, c.eos_linear)
@@ -111,12 +111,14 @@ def _run(core, kw):
             g_val=float(c.g), min_water_column_m=1.0)
         return e.KE + e.PE_surface
 
-    def heat(s):
-        h = compute_layer_thickness(s.eta.data, s.H_bathy.data, z, min_water_column_m=1.0)
-        q = jnp.sum(h * s.T.data, axis=-1)
+    def heat(s):      # above T0, summed in double precision for fp32 states too
+        T, eta, depth, wet, a = (np.asarray(q, np.float64) for q in (
+            s.T.data, s.eta.data, s.H_bathy.data, s.land_mask.data, area))
+        h = np.asarray(compute_layer_thickness(eta, depth, z, min_water_column_m=1.0))
+        q = np.sum(h * (T - T0), axis=-1)
         if getattr(s, "heat_residual", None) is not None:
-            q = q + s.heat_residual.data
-        return float(c.rho_0) * constants.c_sw * float(jnp.sum(q * s.land_mask.data * area))
+            q = q + np.asarray(s.heat_residual.data, np.float64)
+        return float(c.rho_0) * constants.c_sw * float(np.sum(q * wet * a))
 
     s = s0
     for _ in range(N_STEPS):
@@ -141,6 +143,73 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     lost, gained, start = _run(core, CASES[friction])
     assert lost > 2e-3 * start, "the friction term does too little to be tested"
     assert abs(gained - lost) < 1e-3 * lost, (gained / lost, lost / start)
+
+
+@pytest.mark.parametrize("core", CORES, ids=IDS)
+def test_wind_work_is_no_friction_heat(core):
+    """A wind changes the kinetic energy; none of that may warm the water.
+    What is left is real numerical friction: on the cube the remapping loss of
+    the barotropic solver (8e-4 of the wind work), elsewhere 1e-5."""
+    from legoesm.ocean.physics.combined import OceanPhysicsConfig
+    from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
+    from legoesm.ocean.physics.surface_forcing.config import (
+        PrescribedForcingConfig, SurfaceForcingConfig)
+    from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+    wind = OceanPhysicsConfig(
+        vertical_mixing=VerticalMixingConfig(scheme="none"),
+        lateral_mixing=LateralMixingConfig(scheme="none"),
+        surface_forcing=SurfaceForcingConfig(
+            scheme="prescribed", prescribed=PrescribedForcingConfig(
+                wind_profile="cosine_latitude", tau_max=0.1)))
+    lost, gained, start = _run(core, dict(physics=wind))
+    assert abs(lost) > 1e-2 * start, "the wind does too little to be tested"
+    assert abs(gained) < 2e-3 * abs(lost), gained / lost
+
+
+@pytest.mark.parametrize("core", CORES[:2], ids=IDS[:2])
+def test_single_precision_keeps_heat_too_small_for_the_stored_temperature(core):
+    """2e-11 K per step on 10 degC water is far below fp32 resolution: ``T``
+    cannot move, so the heat has to wait in ``heat_residual``."""
+    set_policy(PrecisionPolicy.fp32())
+    lost, gained, start = _run(core, CASES["lateral"], T0=10.0)
+    if core is _mpas:      # its transport rounds T by more than the heat
+        gained -= _run(core, dict(CASES["lateral"], frictional_heating=False), T0=10.0)[1]
+    assert lost > 2e-3 * start
+    assert gained == pytest.approx(lost, rel=0.05)
+
+
+def test_single_precision_column_adds_up_small_heats():
+    """100 heats of 1/40 of what moves fp32 water at 10 degC (the lat-lon
+    transport rounds ``T`` by more than the friction of a whole step)."""
+    from legoesm.ocean.frictional_heat import add_heat_to_column
+    z = create_ocean_z_star(8, H_max=4000.0)
+    model, s0, *_ = _latlon(z)
+    s0 = s0._replace(T=s0.T.replace(data=jnp.full(s0.T.data.shape, 10.0, jnp.float32)))
+    heat = 1e-4 * np.asarray(s0.land_mask.data, np.float64)
+    h = np.asarray(compute_layer_thickness(s0.eta.data, s0.H_bathy.data, z, min_water_column_m=1.0))
+    s = add_heat_to_column(s0, heat, z, model.config, jnp.float32)
+    assert np.array_equal(np.asarray(s.T.data), np.asarray(s0.T.data))
+    for _ in range(99):
+        s = add_heat_to_column(s, heat, z, model.config, jnp.float32)
+    assert s.T.data.dtype == jnp.float32 and np.any(np.asarray(s.T.data) != 10.0)
+    got = np.sum(h * (np.asarray(s.T.data, np.float64) - 10.0), axis=-1) + np.asarray(s.heat_residual.data)
+    np.testing.assert_allclose(got, 100.0 * heat, rtol=1e-9, atol=0.0)
+
+
+@pytest.mark.parametrize("core", CORES, ids=IDS)
+def test_heat_is_differentiable_in_the_flow(core):
+    z = create_ocean_z_star(4, H_max=4000.0)
+    model, s0, _, _, area = core(z, A_h=5e6)
+    s0 = s0._replace(T=s0.T.replace(data=0.0 * s0.T.data))
+
+    def warming(a):
+        s = model.step(s0._replace(u=s0.u.replace(data=a * s0.u.data)), DT)
+        return jnp.sum(jnp.sum(s.T.data, axis=-1) * area)
+
+    slope, d = jax.grad(warming)(1.0), 1e-3
+    assert slope > 0.0
+    assert float(slope) == pytest.approx(
+        float((warming(1.0 + d) - warming(1.0 - d)) / (2 * d)), rel=1e-5)
 
 
 @pytest.mark.parametrize("friction", [

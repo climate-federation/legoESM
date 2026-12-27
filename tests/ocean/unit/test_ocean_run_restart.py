@@ -117,6 +117,8 @@ _SLOT_KIND = {
     # (stprk3.F90:225) and read by the next step's first wzv (stp2d.F90:149).
     "eta_rk3_after": "field",
     "uu_b": "field", "vv_b": "field",
+    # friction heat T's storage precision cannot resolve yet
+    "heat_residual": "field",
     "F_slow_u_prev": "field", "F_slow_v_prev": "field",
     # NOT Fields: raw arrays / tuple-of-arrays that save_restart drops silently.
     # The centred-forcing trio mirrors OceanSurfaceForcing.tau_x/tau_y and the
@@ -1422,7 +1424,7 @@ def test_the_rk3_after_ssh_slot_round_trips(tmp_path):
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=7, time_days=2.0, grid_type="latlon")
     got, _, meta = load_run_restart(path, _base_state()[2], grid_type="latlon")
-    assert meta["format"] == 6
+    assert meta["format"] == 7
     np.testing.assert_array_equal(np.asarray(got.eta_rk3_after.data),
                                   np.asarray(carried))
 
@@ -1437,10 +1439,54 @@ def _format_4_copy(path, tmp_path):
     inventory = json.loads(str(payload["_inventory"]))
     inventory.pop("eta_rk3_after")
     inventory.pop("fixer_forcing_prev")
+    _drop_heat_slot(payload, inventory)
     payload["_inventory"] = _np.asarray(json.dumps(inventory))
     out = tmp_path / "old.npz"
     _np.savez(out, **payload)
     return out
+
+
+def _drop_heat_slot(payload, inventory):
+    """An archive older than format 7 has no pending friction heat."""
+    inventory.pop("heat_residual")
+    kinds = json.loads(str(payload["_slot_kinds"]))
+    kinds.pop("heat_residual")
+    payload["_slot_kinds"] = np.asarray(json.dumps(kinds))
+    payload.pop("heat_residual")
+
+
+@pytest.mark.parametrize("ocean", ["latlon", "mpas"])
+def test_pending_friction_heat_round_trips_and_an_older_archive_has_none(
+        tmp_path, ocean):
+    if ocean == "latlon":
+        fresh = _base_state()[2]
+    else:
+        from legoesm.grids.voronoi import create_voronoi_mesh
+        from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+        fresh = rest_state_mpas_ocean(
+            create_voronoi_mesh(subdivision_level=2),
+            create_ocean_z_star(n_levels=NLEV, H_max=H_MAX))
+    pending = 1e-7 * jnp.arange(1.0, fresh.eta.data.size + 1).reshape(fresh.eta.data.shape)
+    state = fresh._replace(heat_residual=fresh.heat_residual.replace(data=pending))
+    path = tmp_path / "r.npz"
+    save_run_restart(path, state, step=1, time_days=0.0, grid_type=ocean)
+    got, _, meta = load_run_restart(path, fresh, grid_type=ocean)
+    assert meta["format"] == 7
+    np.testing.assert_array_equal(np.asarray(got.heat_residual.data), np.asarray(pending))
+
+    with np.load(path, allow_pickle=False) as f:
+        payload = {k: f[k] for k in f.files}
+    inventory = json.loads(str(payload["_inventory"]))
+    _drop_heat_slot(payload, inventory)
+    payload["_inventory"] = np.asarray(json.dumps(inventory))
+    current = tmp_path / "current_without.npz"
+    np.savez(current, **payload)
+    with pytest.raises(ValueError, match="heat_residual"):
+        load_run_restart(current, fresh, grid_type=ocean)
+    old = tmp_path / "v6.npz"
+    np.savez(old, **{**payload, "_format": np.asarray(6)})
+    got, _, meta = load_run_restart(old, fresh, grid_type=ocean)
+    assert meta["format"] == 6 and not np.any(np.asarray(got.heat_residual.data))
 
 
 def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
@@ -1457,6 +1503,7 @@ def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
     payload["_format"] = _np.asarray(5)
     inventory = json.loads(str(payload["_inventory"]))
     inventory.pop("fixer_forcing_prev")
+    _drop_heat_slot(payload, inventory)
     payload["_inventory"] = _np.asarray(json.dumps(inventory))
     old = tmp_path / "v5.npz"
     _np.savez(old, **payload)

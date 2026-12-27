@@ -1918,8 +1918,10 @@ def integral_rates(state, tend, grid, sigma_coord, c_p=constants.c_pd):
     def of(parts):
         return integrals(state._replace(**dict(zip(fields, parts))), grid,
                          sigma_coord, c_p)
-    return jax.jvp(of, (tuple(getattr(state, f) for f in fields),),
-                   (tuple(getattr(tend, f) for f in fields),))[1]
+    at = tuple(getattr(state, f) for f in fields)
+    # a coupled run hands over fp32 states with fp64 tendencies
+    along = match_leaf_dtypes(tuple(getattr(tend, f) for f in fields), at)
+    return jax.jvp(of, (at,), (along,))[1]
 
 
 def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,

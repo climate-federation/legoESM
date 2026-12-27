@@ -545,6 +545,7 @@ def test_redi_flux_geometry_stage_changes_live_flux_result():
                 coriolis_baroclinic_operator="four_point",   # as pinned
                 barotropic_coriolis="avg",
                 barotropic_diffusion_alpha=0.01,
+                pgf_quadrature="cell_integral",
                 enable_runtime_checks=False,
                 gm_redi=gm_base._replace(redi_flux_geometry_stage=stage),
                 physics=OceanPhysicsConfig(

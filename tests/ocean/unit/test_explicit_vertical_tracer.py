@@ -128,7 +128,8 @@ def test_paired_column_momentum_conservation(operator, profile):
 
 
 @pytest.mark.parametrize("module,fn,op,n_calls", [
-    (cd, cd.ocean_baroclinic_tendencies_cdgrid, "_vertical_advection_ocean", 2),
+    # momentum, its centred part (upwind minus centred is friction heat), tracers
+    (cd, cd.ocean_baroclinic_tendencies_cdgrid, "_vertical_advection_ocean", 3),
     (so, so.spectral_ocean_tendencies, "vertical_advection_ocean", 3),
 ])
 def test_production_wiring(module, fn, op, n_calls):

@@ -4,8 +4,8 @@ The gate's ocean probes start from horizontally uniform columns and bound the
 energy drift of a small surface bump against the whole ocean's energy, which a
 core that dissipated all of the wave would pass.  Here the density field drives
 the flow and the budget is held against the energy EXCHANGED: what kinetic
-plus potential energy lose must appear as heat (the cube routes its friction
-heat; the other two have none), and heat and salt are exact.
+plus potential energy lose must appear as heat (friction and the upwind part of
+the vertical momentum transport warm the water), and heat and salt are exact.
 
 Each core also runs over a floor between 1200 and 2800 m on the same 4000 m
 coordinate.  Before 2026-12-27 the pressure force used the coordinate's layer
@@ -104,16 +104,18 @@ def _over_floor(s, z, lat, lon):
     return s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
 
 
-# Created (+) or lost energy over energy exchanged, measured -0.0116, -0.0051,
-# -0.0050, +0.15; over the floor -0.0098, +0.0100, +0.0023 (was +1.16 to +1.20).
-# Lat-lon and MPAS lose 1.6 % per 600 s of time step and gain 1.1 % from the
-# tracer limiter's mixing.
+# Created (+) or lost energy over energy exchanged, measured -0.0167, -0.0051,
+# -0.0050, +0.15; over the floor -0.0149, +0.0009, 0.0000 (was +1.16 to +1.20).
+# Every core loses 1.6 % per 600 s of time step (a first-order time error: with
+# centred tracers exactly half at 300 s, at any time up to 48 h) and gains 1.1 %
+# from the tracer limiter's mixing.  The cube read -0.0116 while its forward
+# Coriolis step still added energy.
 # First-order upwind (the MPAS default until 2026-12-27) raises the potential
 # energy by its vertical mixing; its limit records the size.
 @pytest.mark.parametrize("core,limit,floor", [
-    (_cube, 0.014, False), (_latlon, 0.006, False), (_mpas_tvd, 0.006, False),
-    (_mpas_upwind, 0.17, False), (_cube, 0.012, True), (_latlon, 0.012, True),
-    (_mpas_tvd, 0.003, True)],
+    (_cube, 0.019, False), (_latlon, 0.006, False), (_mpas_tvd, 0.006, False),
+    (_mpas_upwind, 0.17, False), (_cube, 0.017, True), (_latlon, 0.002, True),
+    (_mpas_tvd, 0.001, True)],
     ids=["cube", "latlon", "mpas-tvd", "mpas-upwind", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])
 def test_energy_exchange_heat_and_salt(core, limit, floor):
@@ -145,7 +147,10 @@ def test_energy_exchange_heat_and_salt(core, limit, floor):
     assert exchanged / float(jnp.sum(area)) > (1e3 if floor else 3e3)  # J/m2: it acts
     for q in (lambda x: x.S.data, lambda x: jnp.ones_like(x.S.data)):  # salt, volume
         assert abs(content(s, q(s)) / content(s0, q(s0)) - 1.0) < 1e-14
-    # the cube returns its friction as heat (0.10-0.14 of the exchange), the others have none
+    print(f"{kind} floor={floor} heat/exchanged {heat / exchanged:.3e} "
+          f"created/exchanged {(e1.total - e0.total + heat) / exchanged:.4f}")
+    # default friction: 0.10-0.14 of the exchange on the cube; the others only
+    # have the upwind vertical momentum transport, tiny at these speeds
     assert (0.05 < heat / exchanged < 0.2 if kind == "cubed_sphere"
             else abs(heat) < 1e-3 * exchanged)
     assert abs(e1.total - e0.total + heat) < limit * exchanged
