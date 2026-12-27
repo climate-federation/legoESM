@@ -92,17 +92,17 @@ Two things about that table that are easy to get wrong:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import jax.numpy as jnp
 
+from legoesm.core.jra55_schema import JRA55DoConfig, RECORDS_PER_DAY
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+from legoesm.core.solar import cos_zenith_angle
 from legoesm.core.coupling_fields import AtmToSurface
-from legoesm.forcing.time_utils import (
+from legoesm.core.time_utils import (
     NOLEAP_DAYS_PER_YEAR,
     date_to_day,
     day_to_date,
@@ -123,7 +123,6 @@ from legoesm.ocean.freshwater import FreshwaterForcing
 # ---------------------------------------------------------------------------
 
 #: Records per noleap day on the cache time axis (3-hourly).
-RECORDS_PER_DAY: int = 8
 
 #: Normalisation for the forcing remap, matching the OMIP2 applicator (kept as a
 #: named constant in both places rather than a bare literal, since it is a physics
@@ -177,51 +176,6 @@ _PLAUSIBLE_RANGE: dict[str, tuple[float, float]] = {
 # Data classes
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class JRA55DoConfig:
-    """Configuration for building / consuming a JRA55-do cache.
-
-    Attributes
-    ----------
-    source_path : str
-        Local path or remote URL to the source JRA55-do Zarr / NetCDF
-        store.  Must contain all variables in :data:`JRA55_VARIABLES`
-        on a regular lat-lon grid.
-    years : tuple[int, int]
-        Inclusive ``(year_start, year_end)`` window. OMIP-2 is
-        ``(1958, 2018)``.
-    target_lat_edges : np.ndarray
-        Model-grid latitude cell edges, radians, ascending.
-    target_lon_edges : np.ndarray
-        Model-grid longitude cell edges, radians, ascending.
-    cache_dir : Path
-        Directory in which to write the consolidated Zarr cache.
-    ref_year : int
-        Reference year for noleap day numbering. Default 1958.
-    cache_filename : str
-        Output filename inside ``cache_dir``. Default
-        ``"jra55_do_v14_omip2_1deg_noleap.zarr"``.
-    """
-    source_path: str
-    years: tuple[int, int]
-    target_lat_edges: np.ndarray
-    target_lon_edges: np.ndarray
-    cache_dir: Path
-    ref_year: int = 1958
-    cache_filename: str = "jra55_do_v14_omip2_1deg_noleap.zarr"
-
-    @property
-    def cache_path(self) -> Path:
-        return Path(self.cache_dir) / self.cache_filename
-
-    @property
-    def n_years(self) -> int:
-        return self.years[1] - self.years[0] + 1
-
-    @property
-    def n_records(self) -> int:
-        """Total number of 3-hourly records on the cache time axis."""
-        return self.n_years * NOLEAP_DAYS_PER_YEAR * RECORDS_PER_DAY
 
 
 class JRA55Slice(NamedTuple):
@@ -959,7 +913,7 @@ def load_jra55_block(
 #     slice = load_jra55_slice(cache, day)
 #     atm   = jra55_to_atm_surface(slice, lat_rad, lon_rad, day)
 #     resp  = ocean_tile_response(atm, sst, u_o, v_o, coupler_cfg)
-#     fw    = jra55_to_freshwater(slice, resp.lhflx)
+#     fw    = jra55_to_freshwater(slice, evap=resp.surface_mass_flux)
 #     state = model.step(state, dt, freshwater=fw, surface_forcing=...)
 #
 # Both functions are pure JAX and AD-clean.  Neither accesses disk —
@@ -977,7 +931,7 @@ def _jra55_cos_zenith(
     Maps the noleap simulation day back to a Gregorian calendar
     (year, month, day_of_month, hour) and feeds the noleap day-of-year
     + hour into the canonical
-    :func:`legoesm.atmosphere.physics.radiation.solar.cos_zenith_angle`.
+    :func:`legoesm.core.solar.cos_zenith_angle`.
     The day-of-year is **noleap** (1..365); the diurnal phase tracks
     the simulation hour.
 
@@ -1085,12 +1039,10 @@ def jra55_to_atm_surface(
 
 def jra55_to_freshwater(
     slice: JRA55Slice,
-    lhflx,
     *,
-    evap=None,
-    L_v: float | None = None,
+    evap,
 ) -> FreshwaterForcing:
-    """Bridge a JRA55Slice + computed latent heat flux into
+    """Bridge a JRA55Slice + the computed evaporation into
     :class:`FreshwaterForcing`.
 
     Constructs the four-field freshwater struct that
@@ -1098,8 +1050,7 @@ def jra55_to_freshwater(
     convention follows ``ocean.freshwater``:
 
     - ``precip``: rainfall + snowfall, positive into ocean.
-    - ``evap``: derived from latent heat flux via ``E = L_h / L_v``.
-      Positive **upward** (out of ocean), matching the
+    - ``evap``: positive **upward** (out of ocean), matching the
       :class:`FreshwaterForcing` contract.
     - ``runoff``: pass-through ``slice.friver``.  This is the *raw*
       conservative regrid output, i.e., it lives on the source land
@@ -1114,22 +1065,16 @@ def jra55_to_freshwater(
     Parameters
     ----------
     slice : JRA55Slice
-    lhflx : jax.Array, shape matching slice fields
-        Latent heat flux from the bulk-flux solver, **W/m², positive
-        upward** (as returned by :func:`ocean_tile_response`).
-    L_v : float, optional
-        Latent heat of vaporisation [J/kg]. Defaults to
-        ``constants.L_v``.
+    evap : jax.Array, shape matching slice fields
+        Water flux of the bulk-flux solver, **kg/m²/s, positive upward**
+        (``surface_mass_flux`` of :func:`ocean_tile_response`).  Not the
+        latent heat flux: dividing it by a constant latent heat would not
+        give the water the solver evaporated.
 
     Returns
     -------
     FreshwaterForcing
     """
-    if evap is None:
-        # Legacy heat-only entry: the caller has no water flux.  The tile
-        # path (run_omip) passes ``evap=tile.surface_mass_flux`` instead.
-        L = constants.L_v if L_v is None else L_v   # latent-ok: heat-only legacy entry, no surface temperature in scope
-        evap = lhflx / L
     return FreshwaterForcing(
         precip=slice.prra + slice.prsn,
         evap=evap,

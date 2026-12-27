@@ -216,7 +216,7 @@ def test_ambiguous_year_is_refused(wd, tmp_path, monkeypatch):
 def test_bucket_key_matches_the_accumulator(wd):
     """The window's month must be binned by the driver's own helpers."""
     from legoesm.diagnostics.monthly_means import MonthlyAccumulator
-    from legoesm.forcing.time_utils import day_to_calendar
+    from legoesm.core.time_utils import day_to_calendar
     for day in (0, 30, 59, 60, 89, 90, 100, 110, 364, 365, 400):
         doy, _ = day_to_calendar(float(day))
         assert wd.bucket_key(day) == (day // 365, MonthlyAccumulator.day_to_month(doy))

@@ -7,11 +7,13 @@ does not bind is a probe that measures itself.
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SRC = _ROOT / "scripts" / "validate" / "quantify_blended_vs_tiled_surface_1320.py"
@@ -19,7 +21,6 @@ _SRC = _ROOT / "scripts" / "validate" / "quantify_blended_vs_tiled_surface_1320.
 
 @pytest.fixture(scope="module")
 def mod():
-    os.environ.setdefault("JAX_ENABLE_X64", "1")
     spec = importlib.util.spec_from_file_location("q1320", _SRC)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)

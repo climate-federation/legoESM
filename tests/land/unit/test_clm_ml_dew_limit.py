@@ -79,11 +79,15 @@ def test_canopy_air_layers_never_supersaturate_at_the_hard_limit(u, monkeypatch)
     assert cond_min >= -1e-15, cond_min        # never evaporates air water (round-off)
 
 
-# The smoothed default (dew_limit_smoothing_mol = 1e-6 mol/mol): worst e/e_sat
-# and summed condensation [mol m-2 s-1] over the night, measured 2026-11-11.
-# A change to the smoothing or its default width re-measures these.
-GAP = {0.5: dict(worst=9.9999996218e-01, cond_sum=2.7497314819e-03),   # hard: 1.0, 2.7496951122e-03
-       3.0: dict(worst=9.9999982101e-01, cond_sum=1.6221905582e-02)}   # hard: 1.0, 1.6221406365e-02
+# Default dew width stays 1e-6 mol/mol. The 0.5 m/s night is renewed
+# 2026-12-25 for reviewed a286a879d1: SL14 replaces fixed soil resistance,
+# changing the humidity supply, not the dew smoothing. Hard: worst=1.0,
+# condensation=0.0027685380103581155 mol m-2 s-1 (same six-step night).
+# The 3 m/s entry is the unrenewed 2026-11-11 record: even the 8750d0005d
+# canopy-source replay misses it on this runtime. Keep it red until its
+# provenance is resolved (#2969), rather than guessing a new recorded gap.
+GAP = {0.5: dict(worst=0.99999996216832254, cond_sum=0.0027685604393377057),
+       3.0: dict(worst=9.9999982101e-01, cond_sum=1.6221905582e-02)}
 
 
 @pytest.mark.parametrize("u", [0.5, 3.0])

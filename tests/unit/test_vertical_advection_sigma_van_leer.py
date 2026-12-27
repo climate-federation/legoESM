@@ -805,9 +805,8 @@ def test_mpas_tendencies_default_unchanged_and_van_leer_moves_all_three_paths():
 
     Pins that (a) the DEFAULT config is bit-identical to an explicit "sb"
     config (the default since 2026-11-28) through the whole tendency, and (b)
-    selecting "van_leer" changes, relative to "upwind", ALL THREE transported
-    quantities the one selector is documented to cover — theta (dT_dt), the
-    tracers, and the edge winds (du_dt).
+    van Leer changes theta and edge winds relative to upwind, and tracer
+    transport relative to SB through its independent selector.
     """
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
@@ -827,20 +826,24 @@ def test_mpas_tendencies_default_unchanged_and_van_leer_moves_all_three_paths():
     assert jnp.array_equal(t_def.du_dt.data, t_sb.du_dt.data)
     assert jnp.array_equal(t_def.tracer_tendencies["q_v"].data,
                            t_sb.tracer_tendencies["q_v"].data)
-    # van_leer is measured against the first-order upwind option
-    t_def = mpas_pe_tendencies(
+    t_upwind = mpas_pe_tendencies(
         state, mesh, coord, base._replace(vert_advection_scheme="upwind"), vertical_form="legacy")
+    assert base.tracer_vertical_scheme == "van_leer"
+    assert jnp.array_equal(t_upwind.tracer_tendencies["q_v"].data,
+                           t_vl.tracer_tendencies["q_v"].data)
+    t_tracer_sb = mpas_pe_tendencies(
+        state, mesh, coord, base._replace(tracer_vertical_scheme="sb"), vertical_form="legacy")
 
     for name, a, b in (
-            ("dT_dt (theta path)", t_def.dT_dt.data, t_vl.dT_dt.data),
-            ("du_dt (edge winds)", t_def.du_dt.data, t_vl.du_dt.data),
-            ("q_v (tracers)", t_def.tracer_tendencies["q_v"].data,
-             t_vl.tracer_tendencies["q_v"].data)):
+            ("dT_dt (theta path)", t_upwind.dT_dt.data, t_vl.dT_dt.data),
+            ("du_dt (edge winds)", t_upwind.du_dt.data, t_vl.du_dt.data),
+            ("q_v (tracers)", t_tracer_sb.tracer_tendencies["q_v"].data,
+             t_def.tracer_tendencies["q_v"].data)):
         assert bool(jnp.all(jnp.isfinite(b))), f"{name}: non-finite"
         d = float(jnp.max(jnp.abs(a - b)))
         assert d > 0.0, f"{name}: van_leer did not reach this transport path"
     # the surface-pressure tendency does NOT go through vertical advection
-    assert jnp.array_equal(t_def.dp_s_dt.data, t_vl.dp_s_dt.data)
+    assert jnp.array_equal(t_upwind.dp_s_dt.data, t_vl.dp_s_dt.data)
 
 
 def test_convergence_at_a_fixed_physical_pressure_and_on_a_refined_grid():

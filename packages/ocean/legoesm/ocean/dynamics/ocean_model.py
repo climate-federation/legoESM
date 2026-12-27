@@ -32,17 +32,20 @@ import numpy as np
 
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import (
+    OceanZStarCoordinate, compute_layer_thickness,
+)
 from legoesm.ocean.state import OceanState, OceanConfig
-from legoesm.core.precision import cast_pytree
-from legoesm.ocean.dynamics.barotropic import barotropic_substeps
+from legoesm.core.field import Field
+from legoesm.core.precision import cast, cast_pytree, resolve_dtype
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.eos import make_eos_fn
-from legoesm.ocean.dynamics.barotropic_cgrid import (
-    barotropic_substeps_cgrid, barotropic_substeps_fv3sw,
-    barotropic_substeps_fv3edge,
+from legoesm.ocean.dynamics.barotropic_duo import (
+    DuoBarotropicCore, barotropic_substeps_fv3duo, flush_heat_residual,
 )
-from legoesm.ocean.conservation import ocean_conservation_fixer
+from legoesm.ocean.conservation import (
+    ocean_conservation_fixer, ocean_global_sum,
+)
 from legoesm.ocean.physics.combined import make_ocean_physics
 
 OCEAN_DISCRETIZATIONS = ["cdgrid"]
@@ -86,7 +89,7 @@ class OceanModel:
 
     Example
     -------
-    >>> grid = create_cubed_sphere(48)
+    >>> grid = create_cubed_sphere(48, gnomonic="ed")
     >>> z_coord = create_ocean_z_star(50)
     >>> model = OceanModel(grid, z_coord)
     >>> state = rest_state_ocean(grid, z_coord)
@@ -133,38 +136,10 @@ class OceanModel:
         else:
             self._cdgrid = create_cubed_sphere_cdgrid(grid)
 
-        # FV3-faithful barotropic: route the free-surface mode through the
-        # validated cube shallow-water core (vector-invariant absolute-vorticity
-        # flux + SSP-RK3 + divergence damping/hyperdiffusion).  Built once (the
-        # SW model's step is jitted on a static ``self``).  See
-        # ``barotropic_substeps_fv3sw`` and ``fv3_faithful.md``.
-        self._sw_baro_model = None
-        if self.config.barotropic_staggering in ("fv3sw", "fv3edge"):
-            # Resolve the SHARED shallow-water barotropic core by name from the
-            # foundational registry.  The atmosphere SW dycore registers its
-            # "fv3sw" (corner-staggered C-D grid) and "fv3edge" (FV3 edge-
-            # staggered, algorithmically faithful) builders on import, so the
-            # ocean reuses the validated SW dycore WITHOUT importing the
-            # atmosphere component — the SW-core sharing flows through the
-            # registry (mass-fixer disabled in the builder: the ocean's masked
-            # conservation fixer handles the wet domain).
-            from legoesm.registry import (
-                SW_BAROTROPIC_REGISTRY,
-                UnknownRegistryEntryError,
-            )
-            try:
-                _build_sw = SW_BAROTROPIC_REGISTRY.get(
-                    self.config.barotropic_staggering
-                )
-            except UnknownRegistryEntryError as exc:
-                raise UnknownRegistryEntryError(
-                    f"No {self.config.barotropic_staggering!r} shallow-water "
-                    "barotropic-core provider is registered.  Import the FV3 SW "
-                    "core provider before building a cube ocean with this "
-                    "barotropic_staggering, e.g. `import "
-                    "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid`."
-                ) from exc
-            self._sw_baro_model = _build_sw(grid, self._cdgrid, self.config)
+        # Cube barotropic on the FV3 duo core (the only cube SW core): the
+        # free-surface mode runs on the certified duo km=1 acoustic stepper.
+        # Built once (duo context + cell map); see ``barotropic_duo``.
+        self._duo_baro = DuoBarotropicCore(grid, self.config)
 
         # Build physics function if configured
         if self.config.physics is not None:
@@ -173,8 +148,40 @@ class OceanModel:
             self._physics_fn = make_ocean_physics(
                 self.config.physics,
                 eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear))
+            self._surface_tracer_fn = make_ocean_physics(
+                self.config.physics,
+                eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear),
+                surface_only=True)
         else:
             self._physics_fn = None
+            self._surface_tracer_fn = None
+
+    def _surface_tracer_gains(self, state, surface_forcing, dt, stages):
+        """External heat [K m^3] and salt [PSU m^3] at the update's stages.
+
+        Integrate each surface tracer rate against the fixed baroclinic
+        geometry, excluding interior transport/mixing drift. Salt includes
+        virtual freshwater dilution, real salt and restoring as implemented
+        by the selected surface scheme; the cube has no freshwater eta source.
+        """
+        if self._surface_tracer_fn is None:
+            return 0.0, 0.0
+        _M = "ocean_diagnostics"
+        h_old = cast(compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m),
+            _M, "accumulate")
+        wa = cast(self.grid.area * state.land_mask.data, _M, "accumulate")
+        heat_gain = 0.0
+        salt_gain = 0.0
+        for st, w in stages:
+            tend = self._surface_tracer_fn(
+                st, self.grid, self.z_coord, surface_forcing, dt=dt)
+            heat_gain = heat_gain + w * jnp.sum(
+                wa[..., None] * h_old * cast(tend.dT_dt.data, _M, "accumulate"))
+            salt_gain = salt_gain + w * jnp.sum(
+                wa[..., None] * h_old * cast(tend.dS_dt.data, _M, "accumulate"))
+        return ocean_global_sum(dt * jnp.stack([heat_gain, salt_gain]))
 
     @staticmethod
     def _validate_config(config: OceanConfig) -> None:
@@ -218,12 +225,25 @@ class OceanModel:
                 "salinity_min_psu must be <= salinity_max_psu, got "
                 f"{config.salinity_min_psu!r} > {config.salinity_max_psu!r}",
             )
-        if config.barotropic_staggering not in (
-            "a_grid", "c_grid", "fv3sw", "fv3edge",
-        ):
+        if config.barotropic_staggering in ("fv3sw", "fv3edge"):
             raise ValueError(
-                "barotropic_staggering must be 'a_grid', 'c_grid', 'fv3sw' or "
-                f"'fv3edge', got {config.barotropic_staggering!r}",
+                f"barotropic_staggering={config.barotropic_staggering!r} (the "
+                "legacy FV3 C-D grid shallow-water core) is retired for the "
+                "ocean; use 'fv3_duo' (the FV3 duo core) on a gnomonic_ed "
+                "cube: create_cubed_sphere(n, gnomonic='ed')",
+            )
+        if config.barotropic_staggering in ("a_grid", "c_grid"):
+            raise ValueError(
+                f"barotropic_staggering={config.barotropic_staggering!r} is a "
+                "non-duo cubed-sphere barotropic solver; on the cubed sphere "
+                "only the FV3 duo core is used: barotropic_staggering="
+                "'fv3_duo' (the default) on a gnomonic_ed cube, "
+                "create_cubed_sphere(n, gnomonic='ed')",
+            )
+        if config.barotropic_staggering != "fv3_duo":
+            raise ValueError(
+                "barotropic_staggering must be 'fv3_duo', got "
+                f"{config.barotropic_staggering!r}",
             )
 
     def _assert_runtime_invariants(self, state: OceanState) -> None:
@@ -386,6 +406,7 @@ class OceanModel:
         -------
         OceanState : State after one time step.
         """
+        stored = state
         state = cast_pytree(state, None, "compute")
 
         if getattr(self.config, "baroclinic_rk3", False):
@@ -416,6 +437,9 @@ class OceanModel:
 
             s1 = _upd(state, _bc(state), 1.0)
             s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.75, 0.25)
+            # state_mid = state + dt*(k1/6 + k2/6 + 2*k3/3)
+            rk3_stages = ((state, 1.0 / 6.0), (s1, 1.0 / 6.0),
+                          (s2, 2.0 / 3.0))
             state_mid = _comb(state, _upd(s2, _bc(s2), 1.0),
                               1.0 / 3.0, 2.0 / 3.0)
         else:
@@ -430,6 +454,7 @@ class OceanModel:
             u_new = state.u.data + dt * tend.du_dt.data
             v_new = state.v.data + dt * tend.dv_dt.data
 
+            rk3_stages = ((state, 1.0),)
             state_mid = state._replace(
                 u=state.u.replace(data=u_new),
                 v=state.v.replace(data=v_new),
@@ -443,38 +468,25 @@ class OceanModel:
         # the same depth-integrated flux divergence, so pre-applying would
         # double-count the eta tendency.
         # Slow u/v tendency is already included in state_mid.
-        dt_s = dt / self.config.n_barotropic_substeps
-        if self.config.barotropic_staggering == "fv3edge":
-            state_new = barotropic_substeps_fv3edge(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-                self._sw_baro_model,
-            )
-        elif self.config.barotropic_staggering == "fv3sw":
-            state_new = barotropic_substeps_fv3sw(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-                self._sw_baro_model,
-            )
-        elif self.config.barotropic_staggering == "c_grid":
-            state_new = barotropic_substeps_cgrid(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self._cdgrid, self.z_coord, self.config,
-            )
-        else:
-            state_new = barotropic_substeps(
-                state_mid,
-                dt_s, self.config.n_barotropic_substeps,
-                self.grid, self.z_coord, self.config,
-            )
+        state_new = barotropic_substeps_fv3duo(
+            state_mid, dt, self.config.n_barotropic_substeps,
+            self.grid, self.z_coord, self.config, self._duo_baro,
+        )
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
+            # The fixer keeps the heat the ocean takes from outside (surface
+            # forcing + penetrating shortwave, as the step applied it) and
+            # removes transport drift. Salt uses the same stage quadrature
+            # with the selected scheme's actual freshwater/salt/restoring rate.
+            expected_dHeat, expected_dSalt = self._surface_tracer_gains(
+                state, surface_forcing, dt, rk3_stages)
+            # ``stored``: same values as ``state`` in the dtype that is kept, so
+            # the budgets close in that dtype and the last cast is exact.
             state_new = ocean_conservation_fixer(
-                state_new, state, self.grid, self.z_coord, self.config,
+                state_new, stored, self.grid, self.z_coord, self.config,
+                expected_dHeat=expected_dHeat,
+                expected_dSalt=expected_dSalt,
             )
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---
@@ -494,6 +506,11 @@ class OceanModel:
                 v=state_new.v.replace(
                     data=jnp.clip(state_new.v.data, -vmax, vmax)),
             )
+
+        # RULE 0: frictional heat the storage dtype cannot yet resolve stays
+        # in heat_residual instead of being rounded away by the cast below
+        state_new = flush_heat_residual(state_new, self.z_coord, self.config,
+                                        resolve_dtype(None, "storage"))
 
         # ``allow_downcast=True`` is required here so the output state
         # matches the user-provided input dtype.  Without it the
@@ -591,6 +608,13 @@ class OceanModel:
             raise ValueError(f"n_steps must be >= 0, got {n_steps!r}")
         if dt <= 0.0:
             raise ValueError(f"dt must be > 0, got {dt!r}")
+
+        if state.heat_residual is None:
+            # the step returns a heat_residual Field; seed it so the scan
+            # carry keeps one pytree structure
+            state = state._replace(heat_residual=Field(
+                data=jnp.zeros_like(state.eta.data), name="heat_residual",
+                dims=state.eta.dims, units="K m"))
 
         def scan_fn(state, _):
             new_state = self.step(state, dt)

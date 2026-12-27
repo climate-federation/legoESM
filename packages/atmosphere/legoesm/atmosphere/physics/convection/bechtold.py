@@ -71,7 +71,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import positive_part_c1, validate_smoothing_width
+from legoesm.core.smooth import positive_part_c1, stable_div, validate_smoothing_width
 from legoesm.thermo import saturation_mixing_ratio, saturation_specific_humidity
 from legoesm.atmosphere.physics._shared import (
     compute_rho,
@@ -371,12 +371,14 @@ def _penetrative_downdraft_transport(
     # negative ratio here would flip and amplify the whole column's transport
     # (r << 0), so the limiter reads max(q_v, 0) and clips r to [0, 1]; such a
     # level shuts the column's transport off, conservatively.
+    # Both ratios can reach the tiny denominator on inactive levels.
+    # Keep their zero cotangents finite without forming tiny**-2.
     r_q = jnp.where(
         drying > 0.0,
-        _DD_CFL_FRAC * jnp.maximum(q_v, 0.0) / (drying * dt + tiny),
+        stable_div(_DD_CFL_FRAC * jnp.maximum(q_v, 0.0), drying * dt + tiny),
         1.0e30,
     )
-    r_t = _BECHTOLD_DTDT_MAX / (jnp.abs(dt_dd) + tiny)
+    r_t = stable_div(_BECHTOLD_DTDT_MAX, jnp.abs(dt_dd) + tiny)
     r = jnp.clip(
         jnp.min(jnp.minimum(r_q, r_t), axis=1, keepdims=True), 0.0, 1.0
     )
@@ -2080,7 +2082,7 @@ def distribute_rain_vapor_sink(dq_r_formation, q_v, dq_v_dt, dp_full, dt, scheme
     if scheme != "formation":
         raise ValueError(
             f"unknown rain_vapor_sink {scheme!r}; expected 'formation' or 'vapour_mass'")
-    if not dt > 0.0:
+    if jax.core.is_concrete(dt) and not dt > 0.0:
         raise ValueError(f"rain_vapor_sink='formation' needs dt > 0, got {dt!r}")
     want = jnp.maximum(dq_r_formation, 0.0)
     capacity = _RAIN_SINK_CAPACITY_FRAC * jnp.maximum(q_v + dt * dq_v_dt, 0.0) / dt
@@ -2132,6 +2134,13 @@ def bechtold_convection(
     dT_dt_dyn: jax.Array | None = None,
     dq_dt_dyn: jax.Array | None = None,
     omega: jax.Array | None = None,
+    *,
+    latitude_deg: jax.Array | None = None,
+    mtnmask: jax.Array | None = None,
+    q_c: jax.Array | None = None,
+    q_i: jax.Array | None = None,
+    icon_koe=False,
+    koe_config=None,
 ) -> tuple[ConvectionOutput, jax.Array, jax.Array]:
     """Bechtold/IFS convection (smooth, differentiable).
 
@@ -2157,6 +2166,12 @@ def bechtold_convection(
         with module id ``0xBEC4``) when stochasticity is enabled.
     dt : float
         Time step [s].
+    latitude_deg, mtnmask : jax.Array, shape (ncol,)
+        Required by the ICON variant. Column latitude in degrees and the
+        precomputed ICON mountain mask.
+    q_c, q_i : jax.Array or None, shape (ncol, nlev)
+        Environmental cloud liquid and ice supplied to the ICON variant.
+        An absent phase contributes zero.
     config : BechtoldConfig
     col_index : jax.Array or None, shape (ncol,) int32
         GLOBAL column ids for the decomposition-invariant per-column
@@ -2188,19 +2203,26 @@ def bechtold_convection(
     conv_stoch_state_new : jax.Array, shape (ncol,)
         Updated AR1 noise state.
     """
-    # Faithful IFS chain (user decision 2026-09-17): CUMASTRN as OpenIFS
-    # 8f6f722 runs it, oracle-matched (tests/atmosphere/
-    # test_bechtold_ifs_oracle.py).  Static python bool, so the legacy path
-    # below is not traced when this is on (and vice versa).
+    if config.ifs_variant not in ("openifs", "icon"):
+        raise ValueError(f"Unknown Bechtold ifs_variant {config.ifs_variant!r}")
+    if config.ifs_variant == "icon" and not config.use_ifs_ascent:
+        raise ValueError("Bechtold ifs_variant='icon' requires use_ifs_ascent=True")
     if config.use_ifs_ascent:
-        from legoesm.atmosphere.physics.convection._ifs_faithful import (
-            ifs_faithful_convection,
-        )
+        if config.ifs_variant == "icon":
+            from ._icon_faithful import icon_faithful_convection as faithful_convection
+
+            if icon_koe:
+                raise ValueError("ICON Bechtold requires a KOE plume mapping")
+            variant_inputs = dict(latitude_deg=latitude_deg, mtnmask=mtnmask, q_c=q_c, q_i=q_i)
+        else:
+            from ._ifs_faithful import ifs_faithful_convection as faithful_convection
+
+            variant_inputs = dict(icon_koe=icon_koe, koe_config=koe_config)
         if shf_w_m2 is None or lhf_w_m2 is None:
             raise ValueError(
                 "use_ifs_ascent needs the surface heat fluxes shf_w_m2 and "
                 "lhf_w_m2 (the IFS trigger reads PAHFS/PQHFL).")
-        out, M_u_new = ifs_faithful_convection(
+        out, M_u_new = faithful_convection(
             T, q_v, p_full, p_half, u, v, dt, config,
             shf_w_m2=shf_w_m2, lhf_w_m2=lhf_w_m2, land_frac=land_frac,
             dT_dt_adv=dT_dt_dyn, dq_dt_adv=dq_dt_dyn,
@@ -2218,6 +2240,7 @@ def bechtold_convection(
             dq_dt_other=dq_dt_dyn,
             omega=omega,
             out_ctor=ConvectionOutput,
+            **variant_inputs,
         )
         return out, M_u_new, conv_stoch_state
 
@@ -3154,7 +3177,8 @@ def bechtold_convection(
         dT_dt = dT_dt - (constants.L_v / constants.c_pd) * e_dd
         _e_tot = jnp.sum(jnp.maximum(-dd_pdmfdp, 0.0), axis=-1, keepdims=True)
         _dd_scale = jnp.clip(
-            1.0 - _e_tot / jnp.maximum(_rain_tot_dd[:, None], 1e-30), 0.0, 1.0)
+            1.0 - stable_div(_e_tot, jnp.maximum(_rain_tot_dd[:, None], 1e-30)),
+            0.0, 1.0)
         dq_r_conv_dt = dq_r_conv_dt * _dd_scale
 
     # -- IFS Kessler sub-cloud rain evaporation (cuflxn.F90:436-475, default ON) --
@@ -3316,6 +3340,16 @@ def bechtold_convection(
     convective_mask = jnp.nan_to_num(convective_mask)
     conv_stoch_state_new = jnp.nan_to_num(conv_stoch_state_new)
 
+    koe_convection = None
+    if icon_koe:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeConvection
+
+        classes = jnp.stack((deep_weight, shallow_weight, midlevel_weight))
+        active_weights = classes * (cape_weight / jnp.sum(classes, axis=0))
+        weights = jnp.concatenate(((1. - cape_weight)[None, :], active_weights), axis=0)
+        koe_convection = KoeConvection(
+            None, weights, dlt_profile * M_u_new * p_gate_qc, plume.q_c_u)
+
     out = ConvectionOutput(
         dT_dt=dT_dt,
         dq_v_dt=dq_v_dt,
@@ -3326,5 +3360,6 @@ def bechtold_convection(
         dv_dt_conv=dv_dt_conv,
         dq_r_conv_dt=dq_r_conv_dt,
         precip_frozen_sfc=jnp.zeros_like(cape_pbl),  # L_v-only: liquid at sfc (F29)
+        icon_koe_convection=koe_convection,
     )
     return out, M_u_new, conv_stoch_state_new

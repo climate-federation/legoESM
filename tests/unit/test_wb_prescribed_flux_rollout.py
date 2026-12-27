@@ -8,6 +8,7 @@ a partial flux set.  T10 / 4 levels / gray radiation so it runs in seconds.
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -24,6 +25,8 @@ from legoesm.training.neural_gcm_spectral import (
 
 from tests.unit.test_learned_column import _mini_spectral_state
 
+jax.config.update("jax_enable_x64", True)
+
 NLEV = 4
 DT = 600.0
 N_STEPS = 2
@@ -36,19 +39,21 @@ def setup():
     state = carry_to_spectral_state(carry, grid)
     non_rad, rad = make_aimip_classical_spectral_physics(
         AIMIPClassicalParams.from_defaults(), grid, dt=DT, radiation="gray",
-        split_rad=True, turbulence_scheme="louis")
+        split_rad=True, turbulence_scheme="louis", convection_scheme="sbm")
     ncol = len(grid.lat) * len(grid.lon)
     base = {
         "T_sfc": jnp.full((ncol,), 300.0),
         "sic": jnp.zeros((ncol,)),
+        "land_frac": jnp.ones((ncol,)),
         "day_of_year": jnp.asarray(180.0),
         "seconds_of_day": jnp.asarray(43200.0),
     }
     pe = SpectralPEConfig(time_integrator="ssp_rk3")
 
     def run(forcing):
+        physics_grid = grid._replace(land_frac=forcing["land_frac"])
         return spectral_rollout(
-            state, non_rad, grid, sigma, pe, DT, N_STEPS, None, None,
+            state, non_rad, physics_grid, sigma, pe, DT, N_STEPS, None, None,
             forcing_base=forcing, rad_physics_fn=rad, rad_update_interval=1)
 
     def lowest_T_mean(out):

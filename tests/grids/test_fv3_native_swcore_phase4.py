@@ -64,6 +64,29 @@ def _compute_slices(res, ng, shape):
 
 # ---- input-side regeneration determinism (exporter is oracle-critical) ----
 
+def _check_regenerated(got, want, key):
+    from legoesm.grids.fv3_native_gridstruct import BIG_NUMBER, TINY_NUMBER
+
+    # Last-bit libm differences propagate through the geometry. Keep ghost
+    # fills exact and out of the scale, especially for cosines near zero.
+    fill = np.isin(np.abs(want), (BIG_NUMBER, TINY_NUMBER))
+    np.testing.assert_array_equal(got[fill], want[fill], err_msg=key)
+    scale = np.max(np.abs(want[~fill]))
+    # Reciprocal areas amplify roundoff in the spherical area calculation.
+    factor = 1024 if key in ("rarea", "rarea_c") else 32
+    np.testing.assert_allclose(got[~fill], want[~fill], rtol=0,
+                               atol=factor * np.finfo(float).eps * scale,
+                               equal_nan=False, err_msg=key)
+
+
+def test_regeneration_rejects_drift_despite_corner_fill():
+    from legoesm.grids.fv3_native_gridstruct import BIG_NUMBER
+
+    with pytest.raises(AssertionError):
+        _check_regenerated(np.array([BIG_NUMBER, 0.5 + 1e-10]),
+                           np.array([BIG_NUMBER, 0.5]), "cos_sg")
+
+
 def test_gridstruct_regeneration_matches_fixture(inputs):
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_OMEGA, FV3_RADIUS_M, analytic_swcore_state,
@@ -76,9 +99,9 @@ def test_gridstruct_regeneration_matches_fixture(inputs):
                 "rarea", "rarea_c", "cosa_u", "sina_u", "rsin_u",
                 "cosa_v", "sina_v", "rsin_v", "cosa_s", "rsin2",
                 "sin_sg", "cos_sg", "fC"):
-        assert np.array_equal(gs[key], inputs[key]), key
+        _check_regenerated(gs[key], inputs[key], key)
     for key in ("delp", "pt", "u", "v"):
-        assert np.array_equal(st[key], inputs[key]), key
+        _check_regenerated(st[key], inputs[key], key)
 
 
 def test_gridstruct_halo_strips_are_real(inputs):
@@ -233,27 +256,79 @@ def test_c_sw_matches_fortran_full_arrays(csw_result, oracle,
     assert err < 1e-12, f"{field}: rel err {err:.3e} over defined slots"
 
 
-def test_fortran_oracle_rebuild_matches_fixture(tmp_path, oracle):
+def test_fortran_oracle_rebuild_matches_fixture(tmp_path, inputs, oracle):
     """Rebuild + rerun the VERBATIM Fortran oracle and compare against the
     committed fixture (codex r1 P1-3: CI otherwise never executes the
     extraction).  Skipped where no gfortran toolchain is available."""
     import shutil
     import subprocess
+    from pathlib import Path
 
     if shutil.which("gfortran") is None:
         pytest.skip("no gfortran")
-    import sys
 
-    repo = os.path.join(os.path.dirname(__file__), "..", "..")
-    script = os.path.join(repo, "scripts", "validate", "fv3_native",
-                          "gen_swcore_oracle.sh")
-    env = dict(os.environ, PYTHON=sys.executable)
-    subprocess.run(["bash", script, str(tmp_path), "12", "3"],
-                   check=True, env=env, capture_output=True, text=True)
-    fresh = np.load(tmp_path / "swcore_oracle_c12.npz")
-    for key in ("delpc", "ptc", "uc", "vc", "ut", "vt",
-                "ua", "va", "divg_d"):
-        assert np.array_equal(fresh[key], oracle[key], equal_nan=True), key
+    # gen_swcore_oracle.sh always regenerates the grid. Feed the same
+    # committed bytes as csw_result through the driver's text interface.
+    lo = 1 - int(inputs["ng"])
+    with (tmp_path / "swcore_input.txt").open("w") as stream:
+        for key in ("res", "ng", "nord", "dt2"):
+            print("#", key, inputs[key].item(), file=stream)
+        for key, field in inputs.items():
+            if field.ndim == 0:
+                continue
+            for (i, j, *k), value in np.ndenumerate(field):
+                print(key.upper(), i + lo, j + lo, *(n + 1 for n in k),
+                      f"{value:.17e}", file=stream)
+
+    src = Path(__file__).resolve().parents[2] / "scripts/validate/fv3_native"
+    sources = [src / f"fv3_swcore_{name}.F90" for name in ("shim", "extract", "oracle_driver")]
+    # Same flags as gen_swcore_oracle.sh. Fused multiply-add changes the last bits.
+    subprocess.run(["gfortran", "-O2", "-ffp-contract=off", "-fdefault-real-8",
+                    "-fdefault-double-8", "-cpp", "-ffree-line-length-none", *sources, "-o", "oracle"],
+                   cwd=tmp_path, check=True)
+    subprocess.run(["./oracle"], cwd=tmp_path, check=True)
+
+    keys = ("delpc", "ptc", "uc", "vc", "ut", "vt", "ua", "va", "divg_d")
+    fresh = {key: np.full_like(oracle[key], np.nan) for key in keys}
+    for line in (tmp_path / "swcore_output.txt").read_text().splitlines():
+        if not line.startswith("#"):
+            name, i, j, value = line.split()
+            fresh[name.lower()][int(i) - lo, int(j) - lo] = float(value)
+    _check_oracle_fields(fresh, oracle)
+
+
+def _check_oracle_fields(fresh, oracle):
+    def rank(x):
+        # Signed distance in representable float64 steps from either zero.
+        magnitude = int(np.abs(np.float64(x)).view(np.uint64))
+        return -magnitude if x < 0 else magnitude
+
+    report = []
+    total = 0
+    for key, got in fresh.items():
+        want = oracle[key]
+        different = (got != want) & ~(np.isnan(got) & np.isnan(want))
+        count = np.count_nonzero(different)
+        total += count
+        # Count misplaced NaNs as differences. Distances only exist for
+        # pairs of numbers, so report mask errors separately as well.
+        comparable = different & ~np.isnan(got) & ~np.isnan(want)
+        a, b = got[comparable], want[comparable]
+        ulp = max((abs(rank(x) - rank(y)) for x, y in zip(a, b)), default=0)
+        error = np.max(np.abs(a - b), initial=0.)
+        peak = np.max(np.abs(want[~np.isnan(want)]), initial=0.)
+        ratio = error / peak if peak else (np.inf if error else 0.)
+        report.append(f"{key}: differing={count}, max ULP={ulp}, max abs/peak={ratio:.6e}, "
+                      f"NaN mismatches={count - a.size}")
+    assert total == 0, "\n".join(report)
+
+
+def test_oracle_report_rejects_one_ulp_in_ptc_and_lists_unchanged_fields():
+    oracle = {"ptc": np.array([1.]), "uc": np.array([0.])}
+    with pytest.raises(AssertionError) as exc:
+        _check_oracle_fields(dict(oracle, ptc=np.nextafter(oracle["ptc"], 2.)), oracle)
+    assert "ptc: differing=1, max ULP=1, max abs/peak=2.220446e-16" in str(exc.value)
+    assert "uc: differing=0, max ULP=0, max abs/peak=0" in str(exc.value)
 
 
 def test_rsin_override_sign_transfer_semantics():

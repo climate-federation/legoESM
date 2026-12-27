@@ -17,6 +17,7 @@ import warnings
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 jax.config.update("jax_enable_x64", True)
 
@@ -211,6 +212,37 @@ def test_thomas_shared_matches_single_rhs_bitwise():
             y1, y2 = wrap(lambda b, d1, d2: thomas_solve_shared(0 * b, b, 0 * b, (d1, d2)))(b[:, :1], d1[:, :1], d2[:, :1])
             np.testing.assert_array_equal(np.asarray(y1), np.asarray(single(0 * b[:, :1], b[:, :1], 0 * b[:, :1], d1[:, :1])))
 
+
+@pytest.mark.parametrize("active", [0, 1])
+def test_thomas_shared_one_active_rhs(active):
+    """Close over the fixed RHS so its tangent is a symbolic zero."""
+    from jax.test_util import check_grads
+
+    rng = np.random.default_rng(0)
+    a, b, c, _ = map(jnp.asarray, _random_dd_system(6, rng))
+    # Keep a column batch distinct from both the vmap and RHS axes.
+    b = b + jnp.arange(12).reshape(4, 3, 1)
+    d, fixed = jnp.asarray(rng.normal(size=(2, 4, 3, 6)))
+
+    def rhs(r):
+        return (r, fixed) if active == 0 else (fixed, r)
+
+    def shared(r):
+        return thomas_solve_shared(a, b, c, rhs(r))
+
+    def independent(r):
+        return tuple(thomas_solve(a, b, c, x) for x in rhs(r))
+
+    def derivatives(solve):
+        x, dx = jax.jvp(solve, (d,), (fixed,))
+        return x, dx, jax.vjp(solve, d)[1]((d, fixed))[0]
+
+    mapped = jax.jit(jax.vmap(thomas_solve_shared, in_axes=(None, 0, None, 0)))
+    reference = derivatives(independent)
+    for solve in (shared, lambda r: mapped(a, b, c, rhs(r))):
+        for got, expected in zip(derivatives(solve), reference):
+            np.testing.assert_array_equal(got, expected)
+    check_grads(shared, (d,), order=2)
 
 
 _NEMO_ORDERS = ("nemo_unnormalised", "nemo_unnormalised_unrounded")

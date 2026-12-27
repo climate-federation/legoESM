@@ -171,8 +171,8 @@ def _load_from_builder_cache(store: Path, year: int,
     forcing to the model.
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
-    from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
+    from legoesm.core.time_utils import NOLEAP_DAYS_PER_YEAR
 
     ds = xr.open_zarr(store)
     a = ds.attrs
@@ -258,7 +258,7 @@ def load_jra55_do(year: int, *, cache_dir: Optional[Path] = None,
     root = Path(cache_dir) if cache_dir is not None else _cache_dir()
     zarr_path = root / f"{year}.zarr"
     if not zarr_path.exists():
-        from legoesm.forcing.jra55_do import JRA55DoConfig
+        from legoesm.core.jra55_schema import JRA55DoConfig
         store = root if root.suffix == ".zarr" else (
             root / JRA55DoConfig.cache_filename)
         if store.exists():

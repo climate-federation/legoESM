@@ -66,7 +66,7 @@ def _rel_mass_steps(model, state, mass, dt, n):
 def latlon(M):
     from legoesm import constants
     from legoesm.grids.latlon import create_latlon_grid
-    from tests.test_cases.colliding_modons import _MODON_H0
+    from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
     grid = create_latlon_grid(72, 144, omega=0.0)
     dx_pole = float(grid.radius) * grid.dlon * math.cos(
         math.pi / 2 - grid.dlat / 2)
@@ -210,7 +210,7 @@ def test_latlon_lane_mass_drift_without_fixer_below_1e12_per_day(M, x64, test_nu
     from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
         CGridLatLonShallowWaterModel)
     from legoesm.grids.latlon import create_latlon_grid
-    from tests.test_cases.colliding_modons import _MODON_H0
+    from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
     grid = (create_latlon_grid(72, 144, omega=0.0) if test_num == 8
             else create_latlon_grid(72, 144))
     dx_pole = float(grid.radius) * grid.dlon * math.cos(math.pi / 2 - grid.dlat / 2)

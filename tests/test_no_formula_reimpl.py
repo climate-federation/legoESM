@@ -322,13 +322,6 @@ CANONICAL_FORMULAS = {
             # (entries removed).
             "packages/atmosphere/legoesm/atmosphere/forcing/sam_case_forcing.py": 2,
             "packages/atmosphere/legoesm/atmosphere/forcing/scm/scm_forcing.py": 1,
-            # 4 -> 5: #930/#962 (θ-form MPAS vertical thermo transport, commit
-            # c1b3a9099) added a 5th inline (max(p,1)/P_0)^κ site (L2332). core/
-            # grids/ sits below the atmosphere layer, so it cannot import
-            # physics._shared.exner_function without an inverted core->atmosphere
-            # dependency — these sites are accepted, un-migratable debt (the four
-            # siblings predate it). Baseline re-seed, not new avoidable debt.
-            "packages/core/legoesm/grids/vertical.py": 5,
         },
     },
     "virtual_temperature": {

@@ -108,6 +108,24 @@ def make_soil_grid(config: SoilGridConfig = SoilGridConfig()) -> SoilGrid:
     )
 
 
+def exponential_root_fraction(z_interface, root_depth):
+    """Layer root fractions of the density ``exp(-z / root_depth)``, integrated
+    over each layer ``[z_k, z_{k+1}]`` and normalised over the column (#2808).
+
+        w_k = exp(-z_k/r) * (1 - exp(-dz_k/r)) / sum_j(...)
+
+    Exact cell integral, so the weights are invariant under vertical grid
+    refinement (sampling the density at layer midpoints without ``dz``
+    overweighted the thin top layers ~40x on the stretched 10-layer grid).
+    ``z_interface`` is ``(n_layers+1,)``; ``root_depth`` is a scalar or
+    ``(ncol,)``; returns ``(n_layers,)`` or ``(ncol, n_layers)``, summing to 1.
+    """
+    z_interface = jnp.asarray(z_interface)
+    rd = jnp.asarray(root_depth)[..., None]
+    raw = -jnp.expm1(-jnp.diff(z_interface) / rd) * jnp.exp(-z_interface[..., :-1] / rd)
+    return raw / jnp.sum(raw, axis=-1, keepdims=True)
+
+
 def _solve_growth_factor(dz_top: float, n: int, total_depth: float) -> float:
     """Growth factor r in (1, _GROWTH_FACTOR_MAX] with
     ``dz_top * (r**n - 1) / (r - 1) == total_depth``, by bisection (static

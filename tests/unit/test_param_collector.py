@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -57,6 +59,31 @@ def test_spec_modules_matches_gate_annotated_set() -> None:
     assert set(SPEC_MODULES) == annotated, (
         f"SPEC_MODULES drift: registry={set(SPEC_MODULES)} vs annotated={annotated}"
     )
+
+
+@pytest.mark.parametrize("field,start", [("CLUBBConfig.mf_alphturb", 3.0), ("IFSTOFDConfig.tofd_alpha", 24.0)])
+def test_parameters_no_setup_gains_by_default(field, start) -> None:
+    """mf_alphturb: 0 means off and sits on its bound.  tofd_alpha: registering
+    its module must not add a parameter to every unfiltered training setup."""
+    [name] = [m.qualified_name for m in build_registry() if m.qualified_name.endswith(field)]
+    assert name not in {c.name for c in build_trainable_params(tier="aggressive").constraints}
+    with pytest.raises(ValueError, match="explicit_only"):
+        build_trainable_params(tier="core", include=(name,))
+    p = build_trainable_params(tier="core", include=(name,), init_values={name: start})
+    np.testing.assert_allclose(float(p.as_dict()[name]), start, rtol=1e-5)
+
+
+@pytest.mark.parametrize("module", [
+    "atmosphere.physics.clouds.icon_cloud_cover", "atmosphere.physics.five",
+    "atmosphere.physics.microphysics.icon_effective_radius", "atmosphere.physics.tofd",
+    "atmosphere.physics.turbulence.clubb_mf", "atmosphere.physics.turbulence.ifs_vdf",
+    "ocean.physics.frazil"])
+def test_modules_registered_late_add_nothing_to_any_tier(module) -> None:
+    """Registering them (#3009) must not grow an existing setup's tier selection."""
+    spec = importlib.import_module(f"legoesm.{module}").__param_spec__
+    for cls in spec.values():
+        for name, p in cls.get("params", {}).items():
+            assert p["tunable_tier"] == 0 or p.get("explicit_only"), name
 
 
 # --- tier continuum --------------------------------------------------------

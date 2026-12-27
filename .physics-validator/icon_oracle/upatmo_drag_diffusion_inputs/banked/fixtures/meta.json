@@ -1,0 +1,703 @@
+{
+ "constants": {
+  "entry": "info",
+  "ids": [
+   "norm",
+   "low",
+   "high",
+   "transient",
+   "o3",
+   "o2",
+   "o",
+   "co2",
+   "no",
+   "n2",
+   "diag",
+   "ngas",
+   "success",
+   "ncoupling"
+  ],
+  "c": [
+   "argas",
+   "avo",
+   "tmelt",
+   "rd",
+   "rv",
+   "cpd",
+   "cpv",
+   "cvd",
+   "vtmpc1",
+   "vtmpc2",
+   "rd_o_cpd",
+   "grav",
+   "amd",
+   "dbl_eps",
+   "cvdifts",
+   "zeroz",
+   "onez",
+   "effrswmin",
+   "inv_vtmpc1",
+   "cvd_o_cpd",
+   "eps_update"
+  ],
+  "factors": [
+   "vmr2mmr",
+   "mmr2vmr",
+   "mass2mol"
+  ],
+  "gases": [
+   "o3",
+   "o2",
+   "o",
+   "co2",
+   "no",
+   "n2"
+  ],
+  "coupling": [
+   "isobaric",
+   "isochoric",
+   "entropic"
+  ]
+ },
+ "iondrag_columns": {
+  "entry": "iondrag",
+  "calls": {
+   "norm": {
+    "solvar_type": 1
+   },
+   "low": {
+    "solvar_type": 2
+   },
+   "high": {
+    "solvar_type": 3
+   },
+   "norm_1800s": {
+    "solvar_type": 1,
+    "psteplen": 1800.0
+   },
+   "low_1800s": {
+    "solvar_type": 2,
+    "psteplen": 1800.0
+   },
+   "high_1800s": {
+    "solvar_type": 3,
+    "psteplen": 1800.0
+   }
+  }
+ },
+ "iondrag_edges": {
+  "entry": "iondrag",
+  "calls": {
+   "norm": {
+    "solvar_type": 1
+   },
+   "low": {
+    "solvar_type": 2
+   },
+   "high": {
+    "solvar_type": 3
+   },
+   "norm_1e-3s": {
+    "psteplen": 0.001
+   },
+   "norm_1e5s": {
+    "psteplen": 100000.0
+   }
+  }
+ },
+ "iondrag_options": {
+  "entry": "iondrag",
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_two": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_one": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 6
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_start_above_model_top": {
+    "has_start": 1,
+    "istart": 1,
+    "has_end": 1,
+    "iend": 0
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "error_transient": {
+    "solvar_type": 4
+   },
+   "error_zero": {
+    "solvar_type": 0
+   },
+   "invalid_without_error_code": {
+    "solvar_type": 4,
+    "has_err": 0
+   },
+   "no_error_code": {
+    "has_err": 0
+   },
+   "levels_empty_with_invalid_activity": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3,
+    "solvar_type": 0
+   }
+  }
+ },
+ "iondrag_55km": {
+  "entry": "iondrag",
+  "calls": {
+   "norm": {
+    "solvar_type": 1
+   },
+   "low": {
+    "solvar_type": 2
+   },
+   "high": {
+    "solvar_type": 3
+   }
+  }
+ },
+ "vdfmol_columns": {
+  "entry": "vdfmol",
+  "calls": {
+   "300s": {},
+   "60s": {
+    "psteplen": 60.0
+   },
+   "1800s": {
+    "psteplen": 1800.0
+   }
+  }
+ },
+ "vdfmol_options": {
+  "entry": "vdfmol",
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_two": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_one": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 6
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_start_above_model_top": {
+    "has_start": 1,
+    "istart": 1,
+    "has_end": 1,
+    "iend": 0
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "no_error_code": {
+    "has_err": 0
+   }
+  }
+ },
+ "vdfmol_edges": {
+  "entry": "vdfmol",
+  "calls": {
+   "300s": {},
+   "1e-3s": {
+    "psteplen": 0.001
+   },
+   "1e5s": {
+    "psteplen": 100000.0
+   }
+  }
+ },
+ "vdfmol_one_tracer": {
+  "entry": "vdfmol",
+  "calls": null
+ },
+ "vdfmol_no_tracer": {
+  "entry": "vdfmol",
+  "calls": null
+ },
+ "vdfmol_klev2": {
+  "entry": "vdfmol",
+  "calls": null
+ },
+ "vdfmol_klev1": {
+  "entry": "vdfmol",
+  "calls": null
+ },
+ "vdfmol_small_pivot": {
+  "entry": "vdfmol",
+  "calls": {
+   "t_first": {
+    "psteplen": 19570.42869934816
+   },
+   "t_later": {
+    "psteplen": 11351.955385261079
+   },
+   "u_first": {
+    "psteplen": 27181.15097131689
+   },
+   "u_later": {
+    "psteplen": 15766.6047017515
+   },
+   "t_first_without_code": {
+    "psteplen": 19570.42869934816,
+    "has_err": 0
+   },
+   "t_later_without_code": {
+    "psteplen": 11351.955385261079,
+    "has_err": 0
+   },
+   "u_first_without_code": {
+    "psteplen": 27181.15097131689,
+    "has_err": 0
+   },
+   "u_later_without_code": {
+    "psteplen": 15766.6047017515,
+    "has_err": 0
+   },
+   "columns_1_1": {
+    "psteplen": 19570.42869934816,
+    "jce": 1
+   },
+   "no_error": {
+    "psteplen": 40771.72645697533
+   }
+  }
+ },
+ "fric_columns": {
+  "entry": "fric",
+  "calls": {
+   "heatdiff_absent": {},
+   "heatdiff_off": {
+    "has_heatdiff": 1,
+    "heatdiff": 0
+   },
+   "heatdiff_on": {
+    "has_heatdiff": 1,
+    "heatdiff": 1
+   }
+  }
+ },
+ "fric_options": {
+  "entry": "fric",
+  "calls": {
+   "all_absent": {},
+   "levels_3_7": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_from_4": {
+    "has_start": 1,
+    "istart": 4
+   },
+   "levels_to_5": {
+    "has_end": 1,
+    "iend": 5
+   },
+   "levels_two": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 7
+   },
+   "levels_one": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 6
+   },
+   "levels_clamped": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_above_klev": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99
+   },
+   "levels_start_above_model_top": {
+    "has_start": 1,
+    "istart": 1,
+    "has_end": 1,
+    "iend": 0
+   },
+   "levels_empty": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   },
+   "levels_3_7_no_heatdiff": {
+    "has_start": 1,
+    "istart": 3,
+    "has_end": 1,
+    "iend": 7,
+    "has_heatdiff": 0
+   },
+   "levels_from_4_no_heatdiff": {
+    "has_start": 1,
+    "istart": 4,
+    "has_heatdiff": 0
+   },
+   "levels_to_5_no_heatdiff": {
+    "has_end": 1,
+    "iend": 5,
+    "has_heatdiff": 0
+   },
+   "levels_two_no_heatdiff": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 7,
+    "has_heatdiff": 0
+   },
+   "levels_one_no_heatdiff": {
+    "has_start": 1,
+    "istart": 6,
+    "has_end": 1,
+    "iend": 6,
+    "has_heatdiff": 0
+   },
+   "levels_clamped_no_heatdiff": {
+    "has_start": 1,
+    "istart": -4,
+    "has_end": 1,
+    "iend": 99,
+    "has_heatdiff": 0
+   },
+   "levels_above_klev_no_heatdiff": {
+    "has_start": 1,
+    "istart": 99,
+    "has_end": 1,
+    "iend": 99,
+    "has_heatdiff": 0
+   },
+   "levels_start_above_model_top_no_heatdiff": {
+    "has_start": 1,
+    "istart": 1,
+    "has_end": 1,
+    "iend": 0,
+    "has_heatdiff": 0
+   },
+   "levels_empty_no_heatdiff": {
+    "has_start": 1,
+    "istart": 7,
+    "has_end": 1,
+    "iend": 3,
+    "has_heatdiff": 0
+   },
+   "columns_3_6_no_heatdiff": {
+    "jcs": 3,
+    "jce": 6,
+    "has_heatdiff": 0
+   }
+  }
+ },
+ "fric_edges": {
+  "entry": "fric",
+  "calls": {
+   "heatdiff_absent": {},
+   "heatdiff_off": {
+    "has_heatdiff": 1,
+    "heatdiff": 0
+   },
+   "heatdiff_on": {
+    "has_heatdiff": 1,
+    "heatdiff": 1
+   }
+  }
+ },
+ "fric_klev2": {
+  "entry": "fric",
+  "calls": {
+   "heatdiff_absent": {},
+   "heatdiff_off": {
+    "has_heatdiff": 1,
+    "heatdiff": 0
+   },
+   "heatdiff_on": {
+    "has_heatdiff": 1,
+    "heatdiff": 1
+   }
+  }
+ },
+ "fric_klev1": {
+  "entry": "fric",
+  "calls": {
+   "heatdiff_absent": {},
+   "heatdiff_off": {
+    "has_heatdiff": 1,
+    "heatdiff": 0
+   },
+   "heatdiff_on": {
+    "has_heatdiff": 1,
+    "heatdiff": 1
+   }
+  }
+ },
+ "air_columns": {
+  "entry": "air",
+  "calls": {
+   "kstart_absent": {},
+   "kstart_-3": {
+    "has_kstart": 1,
+    "kstart": -3
+   },
+   "kstart_0": {
+    "has_kstart": 1,
+    "kstart": 0
+   },
+   "kstart_1": {
+    "has_kstart": 1,
+    "kstart": 1
+   },
+   "kstart_20": {
+    "has_kstart": 1,
+    "kstart": 20
+   },
+   "kstart_44": {
+    "has_kstart": 1,
+    "kstart": 44
+   },
+   "kstart_45": {
+    "has_kstart": 1,
+    "kstart": 45
+   },
+   "kstart_99": {
+    "has_kstart": 1,
+    "kstart": 99
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   }
+  }
+ },
+ "gas_columns": {
+  "entry": "gas",
+  "calls": {
+   "all": {},
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   }
+  }
+ },
+ "gas_klev1": {
+  "entry": "gas",
+  "calls": null
+ },
+ "gas_signed_zero": {
+  "entry": "gas",
+  "calls": null
+ },
+ "setup_ramp": {
+  "entry": "setup",
+  "calls": {
+   "chemheat_on": {},
+   "chemheat_off": {
+    "chemheat": 0
+   },
+   "columns_2_3": {
+    "jcs": 2,
+    "jce": 3
+   }
+  }
+ },
+ "merge": {
+  "entry": "merge",
+  "calls": {
+   "both": {},
+   "imf_only": {
+    "on_rad": 0
+   },
+   "rad_only": {
+    "on_imf": 0
+   },
+   "none": {
+    "on_imf": 0,
+    "on_rad": 0
+   },
+   "ranges": {
+    "end_imf": 8,
+    "end_rad": 13
+   },
+   "imf_above_top": {
+    "end_imf": 0
+   },
+   "ranges_inside": {
+    "start_imf": 4,
+    "end_imf": 9,
+    "start_rad": 7,
+    "end_rad": 19
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   }
+  }
+ },
+ "exner": {
+  "entry": "exner",
+  "calls": {
+   "isochoric": {},
+   "isobaric": {
+    "icoupling": 1
+   },
+   "entropic": {
+    "icoupling": 3
+   },
+   "temp_only": {
+    "use_qx": 0
+   },
+   "temp_only_isobaric": {
+    "use_qx": 0,
+    "icoupling": 1
+   },
+   "qx_only": {
+    "use_temp": 0
+   },
+   "none": {
+    "use_temp": 0,
+    "use_qx": 0
+   },
+   "levels_1_12": {
+    "iend": 12
+   },
+   "levels_4_9": {
+    "istart": 4,
+    "iend": 9
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   }
+  }
+ },
+ "qv_update": {
+  "entry": "qv_update",
+  "calls": {
+   "all": {},
+   "levels_1_9": {
+    "iend": 9
+   },
+   "levels_3_9": {
+    "istart": 3,
+    "iend": 9
+   },
+   "dt_10s": {
+    "dt_loc": 10.0
+   },
+   "levels_none": {
+    "iend": 0
+   },
+   "row_7_alone": {
+    "jcs": 8,
+    "jce": 8
+   },
+   "row_1_alone": {
+    "jcs": 2,
+    "jce": 2
+   },
+   "columns_3_6": {
+    "jcs": 3,
+    "jce": 6
+   }
+  }
+ },
+ "qv_update_signed_zero": {
+  "entry": "qv_update",
+  "calls": null
+ },
+ "chain": {
+  "entry": "run_oracle.py run_chain",
+  "calls": null
+ }
+}

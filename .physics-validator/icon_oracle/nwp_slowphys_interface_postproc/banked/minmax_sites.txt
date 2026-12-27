@@ -1,0 +1,223 @@
+# MIN / MAX sites of the banked oracle library (gfortran 10.2.0 -O0 -ffp-contract=off; job 11922733, lib_oracle sha256 d08dd5cd1b40...,
+# objdump -d of build_oracle/obj/{oracle_wrapper,slowphys_icon_x}.o; 10 instructions before each minsd / maxsd).
+# AT&T operand order: minsd S,D gives D = (D < S) ? D : S; maxsd S,D gives D = (D > S) ? D : S; on a tie (incl. +0 / -0) or a NaN the result is S.
+# Sites in code order: oracle_gwd_post (u, v), oracle_sso_post (u, v), oracle_conv_post (:680 MIN(1,.), :681 MIN(0,.), :680 MAX(0,.),
+# :764 MAX(0,T-tmelt), :765 MAX(0,t_2m-..), :764 MIN(1,.), :787 MIN(1,.), :798, :800, :809 running MAX), nwp_cldcov_sanity_check (:554, :555, :556), nwp_con_gust.
+## oracle_wrapper.o
+--- <oracle_gwd_post>:
+    23dc:	mov    -0x1f0(%rbp),%rsi
+    23e3:	imul   %rdi,%rsi
+    23e7:	lea    (%r8,%rsi,1),%rdi
+    23eb:	mov    -0x34(%rbp),%esi
+    23ee:	movslq %esi,%rsi
+    23f1:	add    %rdi,%rsi
+    23f4:	movsd  (%rdx,%rsi,8),%xmm0
+    23f9:	movq   0x0(%rip),%xmm2        # 2401 <oracle_gwd_post+0x899>
+    2400:
+    2401:	andpd  %xmm2,%xmm0
+    2405:	minsd  %xmm1,%xmm0
+--- <oracle_gwd_post>:
+    24e3:	mov    -0x110(%rbp),%rsi
+    24ea:	imul   %rdi,%rsi
+    24ee:	lea    (%r8,%rsi,1),%rdi
+    24f2:	mov    -0x34(%rbp),%esi
+    24f5:	movslq %esi,%rsi
+    24f8:	add    %rdi,%rsi
+    24fb:	movsd  (%rdx,%rsi,8),%xmm0
+    2500:	movq   0x0(%rip),%xmm2        # 2508 <oracle_gwd_post+0x9a0>
+    2507:
+    2508:	andpd  %xmm2,%xmm0
+    250c:	minsd  %xmm1,%xmm0
+--- <oracle_sso_post>:
+    373b:	mov    -0x1b0(%rbp),%rsi
+    3742:	imul   %rdi,%rsi
+    3746:	lea    (%r8,%rsi,1),%rdi
+    374a:	mov    -0x34(%rbp),%esi
+    374d:	movslq %esi,%rsi
+    3750:	add    %rdi,%rsi
+    3753:	movsd  (%rdx,%rsi,8),%xmm0
+    3758:	movq   0x0(%rip),%xmm2        # 3760 <oracle_sso_post+0xed2>
+    375f:
+    3760:	andpd  %xmm2,%xmm0
+    3764:	minsd  %xmm1,%xmm0
+--- <oracle_sso_post>:
+    384d:	mov    -0xd0(%rbp),%rsi
+    3854:	imul   %rdi,%rsi
+    3858:	lea    (%r8,%rsi,1),%rdi
+    385c:	mov    -0x34(%rbp),%esi
+    385f:	movslq %esi,%rsi
+    3862:	add    %rdi,%rsi
+    3865:	movsd  (%rdx,%rsi,8),%xmm0
+    386a:	movq   0x0(%rip),%xmm2        # 3872 <oracle_sso_post+0xfe4>
+    3871:
+    3872:	andpd  %xmm2,%xmm0
+    3876:	minsd  %xmm1,%xmm0
+--- <oracle_conv_post>:
+    7a90:	movslq %esi,%rsi
+    7a93:	add    %rdi,%rsi
+    7a96:	movsd  (%rax,%rsi,8),%xmm0
+    7a9b:	subsd  -0x198(%rbp),%xmm0
+    7aa2:
+    7aa3:	movapd %xmm0,%xmm2
+    7aa7:	movsd  0x0(%rip),%xmm0        # 7aaf <oracle_conv_post+0x3e80>
+    7aae:
+    7aaf:	mulsd  %xmm2,%xmm0
+    7ab3:	movapd %xmm0,%xmm2
+    7ab7:	minsd  %xmm1,%xmm2
+--- <oracle_conv_post>:
+    7b1a:	mov    -0x2e0(%rbp),%rsi
+    7b21:	imul   %rdi,%rsi
+    7b25:	lea    (%r10,%rsi,1),%rdi
+    7b29:	mov    -0x34(%rbp),%esi
+    7b2c:	movslq %esi,%rsi
+    7b2f:	add    %rdi,%rsi
+    7b32:	movsd  (%rax,%rsi,8),%xmm0
+    7b37:	subsd  -0x198(%rbp),%xmm0
+    7b3e:
+    7b3f:	movapd %xmm0,%xmm3
+    7b43:	minsd  %xmm1,%xmm3
+--- <oracle_conv_post>:
+    7b32:	movsd  (%rax,%rsi,8),%xmm0
+    7b37:	subsd  -0x198(%rbp),%xmm0
+    7b3e:
+    7b3f:	movapd %xmm0,%xmm3
+    7b43:	minsd  %xmm1,%xmm3
+    7b47:	pxor   %xmm0,%xmm0
+    7b4b:	movsd  0x0(%rip),%xmm1        # 7b53 <oracle_conv_post+0x3f24>
+    7b52:
+    7b53:	mulsd  %xmm3,%xmm1
+    7b57:	addsd  %xmm2,%xmm1
+    7b5b:	maxsd  %xmm1,%xmm0
+--- <oracle_conv_post>:
+    8a1b:	imul   %rsi,%rcx
+    8a1f:	lea    (%rdi,%rcx,1),%rsi
+    8a23:	mov    -0x34(%rbp),%ecx
+    8a26:	movslq %ecx,%rcx
+    8a29:	add    %rsi,%rcx
+    8a2c:	movsd  (%rax,%rcx,8),%xmm0
+    8a31:	movsd  0x0(%rip),%xmm2        # 8a39 <oracle_conv_post+0x4e0a>
+    8a38:
+    8a39:	subsd  %xmm2,%xmm0
+    8a3d:	movapd %xmm0,%xmm2
+    8a41:	maxsd  %xmm1,%xmm2
+--- <oracle_conv_post>:
+    8a60:	mov    -0xb88(%rbp),%rcx
+    8a67:	imul   %rsi,%rcx
+    8a6b:	lea    (%rdi,%rcx,1),%rsi
+    8a6f:	mov    -0x34(%rbp),%ecx
+    8a72:	movslq %ecx,%rcx
+    8a75:	add    %rsi,%rcx
+    8a78:	movsd  (%rax,%rcx,8),%xmm0
+    8a7d:	movsd  0x0(%rip),%xmm3        # 8a85 <oracle_conv_post+0x4e56>
+    8a84:
+    8a85:	subsd  %xmm3,%xmm0
+    8a89:	maxsd  %xmm0,%xmm1
+--- <oracle_conv_post>:
+    8a72:	movslq %ecx,%rcx
+    8a75:	add    %rsi,%rcx
+    8a78:	movsd  (%rax,%rcx,8),%xmm0
+    8a7d:	movsd  0x0(%rip),%xmm3        # 8a85 <oracle_conv_post+0x4e56>
+    8a84:
+    8a85:	subsd  %xmm3,%xmm0
+    8a89:	maxsd  %xmm0,%xmm1
+    8a8d:	movsd  0x0(%rip),%xmm0        # 8a95 <oracle_conv_post+0x4e66>
+    8a94:
+    8a95:	mulsd  %xmm2,%xmm1
+    8a99:	minsd  %xmm1,%xmm0
+--- <oracle_conv_post>:
+    8fbb:	movsd  0x0(%rip),%xmm0        # 8fc3 <oracle_conv_post+0x5394>
+    8fc2:
+    8fc3:	mov    -0x34(%rbp),%eax
+    8fc6:	cltq   
+    8fc8:	lea    -0x1(%rax),%rdx
+    8fcc:	mov    0x80(%rbp),%rax
+    8fd3:	movsd  (%rax,%rdx,8),%xmm2
+    8fd8:	movsd  0x0(%rip),%xmm1        # 8fe0 <oracle_conv_post+0x53b1>
+    8fdf:
+    8fe0:	mulsd  %xmm2,%xmm1
+    8fe4:	minsd  %xmm0,%xmm1
+--- <oracle_conv_post>:
+    90fc:	mov    -0x9d8(%rbp),%rdi
+    9103:	mov    -0x154(%rbp),%ecx
+    9109:	movslq %ecx,%rsi
+    910c:	mov    -0x9a0(%rbp),%rcx
+    9113:	imul   %rsi,%rcx
+    9117:	lea    (%rdi,%rcx,1),%rsi
+    911b:	mov    -0x34(%rbp),%ecx
+    911e:	movslq %ecx,%rcx
+    9121:	add    %rsi,%rcx
+    9124:	movsd  (%rax,%rcx,8),%xmm1
+    9129:	maxsd  %xmm1,%xmm0
+--- <oracle_conv_post>:
+    919c:	mov    -0x980(%rbp),%rdi
+    91a3:	mov    -0x154(%rbp),%ecx
+    91a9:	movslq %ecx,%rsi
+    91ac:	mov    -0x948(%rbp),%rcx
+    91b3:	imul   %rsi,%rcx
+    91b7:	lea    (%rdi,%rcx,1),%rsi
+    91bb:	mov    -0x34(%rbp),%ecx
+    91be:	movslq %ecx,%rcx
+    91c1:	add    %rsi,%rcx
+    91c4:	movsd  (%rax,%rcx,8),%xmm1
+    91c9:	maxsd  %xmm1,%xmm0
+--- <oracle_conv_post>:
+    9273:	mov    -0x928(%rbp),%rdi
+    927a:	mov    -0x154(%rbp),%ecx
+    9280:	movslq %ecx,%rsi
+    9283:	mov    -0x8f0(%rbp),%rcx
+    928a:	imul   %rsi,%rcx
+    928e:	lea    (%rdi,%rcx,1),%rsi
+    9292:	mov    -0x34(%rbp),%ecx
+    9295:	movslq %ecx,%rcx
+    9298:	add    %rsi,%rcx
+    929b:	movsd  (%rax,%rcx,8),%xmm1
+    92a0:	maxsd  %xmm1,%xmm0
+## slowphys_icon_x.o
+--- <__slowphys_icon_x_MOD_nwp_cldcov_sanity_check>:
+ 6f9:	cltq   
+ 6fb:	imul   %r12,%rax
+ 6ff:	lea    (%r9,%rax,1),%rdx
+ 703:	mov    -0x38(%rbp),%eax
+ 706:	cltq   
+ 708:	imul   %rbx,%rax
+ 70c:	add    %rax,%rdx
+ 70f:	mov    -0xb8(%rbp),%rax
+ 716:	movsd  (%rax,%rdx,8),%xmm1
+ 71b:	addsd  %xmm2,%xmm1
+ 71f:	maxsd  %xmm0,%xmm1
+--- <__slowphys_icon_x_MOD_nwp_cldcov_sanity_check>:
+ 7d4:
+ 7d5:	mulsd  %xmm4,%xmm3
+ 7d9:	subsd  %xmm3,%xmm0
+ 7dd:	movapd %xmm0,%xmm3
+ 7e1:	movsd  0x0(%rip),%xmm0        # 7e9 <__slowphys_icon_x_MOD_nwp_cldcov_sanity_check+0x7e9>
+ 7e8:
+ 7e9:	subsd  -0xe8(%rbp),%xmm0
+ 7f0:
+ 7f1:	mulsd  %xmm3,%xmm0
+ 7f5:	addsd  %xmm2,%xmm0
+ 7f9:	maxsd  %xmm1,%xmm0
+--- <__slowphys_icon_x_MOD_nwp_cldcov_sanity_check>:
+ 88f:	add    %rax,%rdx
+ 892:	mov    -0x58(%rbp),%rax
+ 896:	movsd  (%rax,%rdx,8),%xmm4
+ 89b:	movsd  0x0(%rip),%xmm3        # 8a3 <__slowphys_icon_x_MOD_nwp_cldcov_sanity_check+0x8a3>
+ 8a2:
+ 8a3:	mulsd  %xmm4,%xmm3
+ 8a7:	subsd  %xmm3,%xmm0
+ 8ab:	mulsd  -0xe8(%rbp),%xmm0
+ 8b2:
+ 8b3:	addsd  %xmm2,%xmm0
+ 8b7:	maxsd  %xmm1,%xmm0
+--- <__slowphys_icon_x_MOD_nwp_con_gust>:
+ b41:	movsd  (%rax),%xmm0
+ b45:	movapd %xmm0,%xmm2
+ b49:	mulsd  %xmm0,%xmm2
+ b4d:	pxor   %xmm1,%xmm1
+ b51:	addsd  %xmm4,%xmm5
+ b55:	movapd %xmm5,%xmm0
+ b59:	sqrtsd %xmm0,%xmm0
+ b5d:	addsd  %xmm3,%xmm2
+ b61:	sqrtsd %xmm2,%xmm2
+ b65:	subsd  %xmm2,%xmm0
+ b69:	maxsd  %xmm0,%xmm1

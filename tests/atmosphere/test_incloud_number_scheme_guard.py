@@ -128,6 +128,7 @@ def test_pipeline_cam6_ice_radius_gets_the_runs_mg2_params(monkeypatch):
     want = mg2_rel_ice_params(MorrisonConfig())
     assert None not in want
     assert (seen["mg2_ice_dcs_m"], seen["mg2_ice_slope_log_width"]) == want
+    assert seen["mg2_slope_floor_rel_width"] == MorrisonConfig().mg2_slope_floor_rel_width
 
 
 def test_pipeline_rrtmgp_refuses_ccn_number_without_oracle(monkeypatch):

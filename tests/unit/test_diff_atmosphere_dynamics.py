@@ -19,6 +19,8 @@ import pytest
 from legoesm import constants
 from legoesm.core.field import Field
 
+jax.config.update("jax_enable_x64", True)
+
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------

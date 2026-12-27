@@ -1,0 +1,17 @@
+  UNCOVERED never executed, lines [416, 419, 420, 421, 424, 426, 431, 433, 436, 437, 440, 445, 447, 450, 454, 528, 747]: land-surface block or field, not applicable (user decision: atmosphere only)
+  UNCOVERED never executed, lines [1565, 1566, 1567, 1569, 1570, 1795, 1796, 1797, 1798, 1800, 1801, 1802, 1803, 1822, 1825, 1826, 1846, 1849, 1850, 1851, 1852, 1853]: weather code and precipitation type: calls, dates and copies for the next call (vote Q4, inwp_gscp = 0)
+  UNCOVERED never executed, lines [1735, 1739]: sea-ice / lake ice temperature filled from soil temperature: surface model, not applicable (vote Q6)
+  UNCOVERED never executed, lines [1877, 1892, 1902, 1903, 1912, 1929, 1939]: call of a routine of another port unit, no arithmetic here (vote Q4)
+  UNCOVERED never executed, lines [93, 95]: arms of nwp_dyn_gust for itune_gust_diag /= 4: calc_filtered_gusts runs only with 4; all arms are banked by scheme nwp_util_phys
+  UNCOVERED untaken branch, lines [111, 931]: compiler branch on the routine header (assumed-shape dummies), not a source branch
+  UNCOVERED untaken branch, lines [160, 922, 1526, 1954]: ICON timer switched off in the oracle
+  UNCOVERED untaken branch, lines [406, 523, 525, 741, 744]: land-surface block or field, not applicable (user decision: atmosphere only)
+  UNCOVERED untaken branch, lines [698]: ELSEIF (.NOT. lflux_avg) after IF (lflux_avg): the false arm cannot occur
+  UNCOVERED untaken branch, lines [1564, 1793, 1945]: weather code and precipitation type: calls, dates and copies for the next call (vote Q4, inwp_gscp = 0)
+  UNCOVERED untaken branch, lines [1733]: sea-ice / lake ice temperature filled from soil temperature: surface model, not applicable (vote Q6)
+  UNCOVERED untaken branch, lines [1865, 1890, 1915, 1932]: call of a routine of another port unit, no arithmetic here (vote Q4)
+  UNCOVERED untaken branch, lines [97, 99]: arms of nwp_dyn_gust for itune_gust_diag /= 4: calc_filtered_gusts runs only with 4; all arms are banked by scheme nwp_util_phys
+RESULT coverage diagnosis_icon_x.f90: 490 lines executed, 50 never executed, 22 with an untaken branch
+  UNCOVERED untaken branch, lines [1141, 1144, 1158]: outside CASE (1): covered by the main module
+RESULT coverage diagnosis_overlap1_x.f90: 68 lines executed, 0 never executed, 3 with an untaken branch
+RESULT coverage total: 0 gaps without a recorded reason

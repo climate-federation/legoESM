@@ -268,6 +268,11 @@ __param_spec__ = {
             "wrf_closure_ainc_tol_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_closure_dfda_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "wrf_closure_dabe_width_jkg": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_omg_upwind_width_pas": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_pef_clip_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
+            "wrf_shear_sign_width_ms": "numerics: RULE 5 D5 speed-sign blend width (#2280)",
+            "wrf_cbh_splice_width_kft": "numerics: RULE 5 D6 cloud-base splice width (#2280)",
+            "wrf_pefcbh_cap_width": "numerics: RULE 5 smoothing width of the wrf_kfeta port (#2280)",
             "cloud_depth_min": "trigger: fixed shallow/deep cloud-depth split (not sigmoid-tunable, fix via config)",
             "cloud_depth_sharpness": "numerics: sigmoid sharpness on the deep/shallow blend",
             "cloud_top_detrainment_fraction": "fixed KF-Eta cloud-top detrainment-level fraction (structural detrainment profile, not a tunable closure rate)",
@@ -813,6 +818,10 @@ class ZhangMcFarlaneConfig(NamedTuple):
     # (core.conservation.after_convection_positivity), a documented
     # departure.  False (default) = no positivity stage after ZM.
     positivity_after_zm: bool = False
+    # Liquid-water / vapour heat capacities of the parcel entropy
+    # (zhang_mcfarlane.PARCEL_HEAT_CAPACITIES): "legoesm" = constants.c_pw /
+    # c_pv (4218 / 1846), "cam6" = CAM's cpliq / cpwv (4188 / 1810).
+    parcel_heat_capacities: str = "legoesm"
 
 
 class KainFritschConfig(NamedTuple):
@@ -1028,6 +1037,10 @@ class KainFritschConfig(NamedTuple):
     # = the smooth surrogate above; "wrf_kfeta" = the faithful WRF v4.8.0
     # KF-Eta port (kain_fritsch_wrf.py), OPT-IN and NOT RULE 5 compliant (its
     # traced-state switches are hard; #2280).  Any other value raises.
+    # KNOWN NON-CONSERVING PATH: wrf_kfeta host frozen-MSE residual reaches
+    # -2441.528904155 W/m2 (warm-rain fixture col 10, trigger 1, default widths,
+    # dt=300 s; hard max magnitude 2422.030210102). Signed per-column regression
+    # records in kf_eta_rule5_gaps.json (energy section) are defect tracking, not closure.
     variant: str = "smooth"
     # RULE 5 widths of the variant="wrf_kfeta" port (#2280; forms and values
     # voted author/GLM/codex); 0 = the oracle's hard switch.  Read only by that
@@ -1070,6 +1083,11 @@ class KainFritschConfig(NamedTuple):
     wrf_closure_ainc_tol_width: float = 1.0e-5
     wrf_closure_dfda_width: float = 0.01
     wrf_closure_dabe_width_jkg: float = 1.0
+    wrf_omg_upwind_width_pas: float = 1.0e-3
+    wrf_pef_clip_width: float = 0.02
+    wrf_pefcbh_cap_width: float = 0.02
+    wrf_shear_sign_width_ms: float = 0.1  # full C2 band in speed difference
+    wrf_cbh_splice_width_kft: float = 0.1  # full C2 band at 3 and 25 kft; <= 2
 
 
 class EmanuelConfig(NamedTuple):
@@ -1589,14 +1607,9 @@ class BechtoldConfig(NamedTuple):
     # 10 days, r16); RCE-inert (no trigger data).  Flip needs a skill-gated
     # longer run.  False is byte-identical legacy.
     use_ifs_shallow_closure: bool = False
-    # Faithful IFS convection (2026-09-17, user decision): runs CUMASTRN as
-    # OpenIFS 8f6f722 does (trigger, ascent, downdraught, closures,
-    # precipitation/melting/evaporation, implicit T/q/u/v tendencies), matched
-    # to the compiled oracle at 1e-10 (tests/atmosphere/
-    # test_bechtold_ifs_oracle.py).  Static python bool, so only one branch is
-    # ever traced.  On this path only dx_m is read; any other non-default
-    # BechtoldConfig field raises.  Default False keeps the legacy smooth
-    # reduction below, which is NOT the oracle.
+    # Static switch to the CUMASTRN port selected by ifs_variant. OpenIFS
+    # accepts its run-set levers (see _ifs_faithful). ICON uses its default
+    # tuning (see _icon_faithful). False selects the legacy smooth reduction.
     use_ifs_ascent: bool = False
     # Faithful chain only: shallow closure with no sub-cloud supply.
     # "zero" (default) = flux max(supply, 0)/ZDH, smoothed over
@@ -1605,11 +1618,9 @@ class BechtoldConfig(NamedTuple):
     # _ifs_cumastrn.cumastrn_column (shallow closure).
     ifs_shallow_nosupply: str = "zero"
     ifs_shallow_supply_width_w_m2: float = 1.0  # W/m2, 0 = hard max
-    # Faithful chain only (RULE 5, #2281): False (default) = the elementwise
-    # switches (so far the closure; ascent and fluxes follow) take their C1 smooth
-    # forms (_ifs_smooth.IfsSmooth, width 0.01 x a scale of the switched
-    # quantity); True = OpenIFS's exact switches.  The level/flag structure is
-    # hard either way (KNOWN DIFFERENCE in _ifs_cumastrn).
+    # Faithful chain only (RULE 5, #2281). False selects the C1 elementwise
+    # switches (_ifs_smooth.IfsSmooth). True selects the chosen oracle's
+    # exact switches. Structural level and flag selections are always hard.
     ifs_hard_switches: bool = False
     # Faithful chain only (#2594, owner decision 2026-11-24): cloud-top
     # negative-humidity fixer.  False (default) = corrected: the deficit is
@@ -1761,6 +1772,9 @@ class BechtoldConfig(NamedTuple):
     # APPENDED AT THE TUPLE END to preserve the positional ABI.
     rprcon: float = 1.4e-3    # IFS RPRCON conversion rate [1/m]
     dnoprc: float = 3.0e-4    # IFS ZDNOPRC precip-onset condensate [kg/kg]
+    ifs_variant: str = "openifs"  # openifs | icon
+    icon_lpi: bool = False  # LPI, MLPI and KOI diagnostics
+    icon_lfd: bool = False  # lightning flash density diagnostic
 
 
 class ConvectiveEDMFConfig(NamedTuple):

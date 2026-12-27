@@ -90,3 +90,12 @@ def test_pseudo_incompressible_theta_rho_is_shared_dry_form(monkeypatch, ntr, dt
     assert seen == ["dry"]
     dry = cfg._replace(moist=False)
     assert pip._theta_rho(th, tr, dry) is th
+
+
+def test_pseudo_incompressible_theta_rho_refuses_low_rank_tracers():
+    """#2900: the shared moist_theta_factors needs >= 3-D tracers; a moist
+    (nz,) theta with (nz, 1) tracers is refused with a clear ValueError
+    (it used to fail with an opaque TypeError on ``None[1]``)."""
+    cfg = pip.PseudoIncompressibleConfig(nx=4, ny=4, nz=6, Lx=1., Ly=1., Lz=1., n_tracers=1)
+    with pytest.raises(ValueError, match=">= 3 dims"):
+        pip._theta_rho(jnp.full((6,), 300.0), jnp.full((6, 1), 1e-3), cfg)

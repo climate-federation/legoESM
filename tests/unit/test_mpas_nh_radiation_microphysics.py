@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics.microphysics.config import (
-    KesslerConfig, MicrophysicsConfig, MorrisonConfig,
+    KesslerConfig, MicrophysicsConfig, MorrisonConfig, SeifertBehengConfig,
 )
 from legoesm.atmosphere.physics.microphysics.integration import (
     make_microphysics_physics,
@@ -30,6 +31,7 @@ from legoesm.core.field import Field
 from legoesm.core.state import (
     MPASNonHydrostaticState, MPASNonHydrostaticTendencies,
 )
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.grids.vertical import (
     compute_terrain_metric, create_height_coordinate,
 )
@@ -69,6 +71,153 @@ def mpas_setup():
         "mesh": mesh, "hc": hc, "tm": tm, "state": state,
         "nlev": nlev, "ncol": mesh.nCells,
     }
+
+
+@pytest.mark.parametrize("scheme,slots", [
+    ("icon_graupel", 6), ("icon_cloudice", 5), ("icon_cloudice2mom", 10), ("kessler", 3),
+])
+def test_mpas_nh_icon_stage5(mpas_setup, scheme, slots):
+    setup = mpas_setup
+    original = setup["state"]
+    q = original.tracers.data
+    q = jnp.pad(q, [(0, 0)] * (q.ndim - 1) + [(0, slots - q.shape[-1])])
+    options = MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant="icon"))
+    bridge = make_microphysics_physics(options, model_type="mpas_nh", dt=1.0)
+    if scheme == "icon_cloudice2mom":
+        with pytest.raises(ValueError, match="n_inact"):
+            bridge(original, setup["mesh"], setup["hc"], setup["tm"])
+        q = q.at[..., 9].set(100.0)
+    else:
+        q = q.at[..., -1, 2].set(1.0e-4)
+    state = original._replace(tracers=original.tracers.replace(data=q))
+    out = jax.jit(lambda st: bridge(st, setup["mesh"], setup["hc"], setup["tm"]))(state)
+    assert jnp.all(jnp.isfinite(out.dtheta_prime_dt.data))
+    assert jnp.all(jnp.isfinite(out.dtracers_dt.data))
+    assert jnp.any(out.dtracers_dt.data[..., 9 if slots == 10 else 2] != 0)
+
+
+@pytest.mark.parametrize("scheme,variant,slots,lwf", [
+    ("seifert_beheng", "gsam_m2005", 9, False),
+    ("seifert_beheng", "icon_2mom", 14, False),
+    ("seifert_beheng", "icon_2mom", 16, True),
+    ("icon_cloudice2mom", "gsam_m2005", 10, False),
+])
+def test_mpas_nh_rcemip_public_dispatch_and_transport(
+        scheme, variant, slots, lwf, mpas_setup, monkeypatch, tmp_path):
+    import sys
+    from scripts.run import run_rcemip_long
+
+    monkeypatch.setattr(run_rcemip_long, "NLEV", mpas_setup["nlev"])
+    monkeypatch.setattr(run_rcemip_long, "H_TOP", mpas_setup["hc"].z_half[0])
+    ran = []
+
+    def run(model, state, diag, days, dt, print_every, output, label, physics_fn):
+        assert state.tracers.data.shape[-1] == slots
+        options = getattr(physics_fn, "option_tracer_slots", {})
+        cfg = MicrophysicsConfig(scheme=scheme,
+                                 seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
+        assert options == option_tracer_slots(cfg)
+        if options:
+            # A sharp number spike on the existing lowest-resolution mesh produces
+            # negative downwind values under the centered transport.
+            tracers = state.tracers.data.at[0, :, options["n_inact"]].set(100.0)
+            if lwf:
+                tracers = tracers.at[..., -1, 5].set(1e-3).at[..., -1, options["N_g"]].set(1e5)
+                tracers = tracers.at[..., -1, options["q_h"]].set(1e-3).at[..., -1, options["N_h"]].set(1e5)
+                tracers = tracers.at[..., -1, options["qgl"]].set(2.5e-4)
+                tracers = tracers.at[..., -1, options["qhl"]].set(5e-4)
+            state = state._replace(tracers=state.tracers.replace(data=tracers),
+                                   u=state.u.replace(data=jnp.ones_like(state.u.data)))
+        for _ in range(2):
+            state = model.step(state, dt, physics_fn)
+            assert all(np.isfinite(x).all() for x in jax.tree.leaves(state))
+            assert np.all(np.asarray(state.tracers.data[..., 9:]) >= 0)
+        if lwf:
+            for liquid, parent in (("qgl", 5), ("qhl", options["q_h"])):
+                assert jnp.any(state.tracers.data[..., options[liquid]] > 0.0)
+                assert jnp.all(state.tracers.data[..., options[liquid]] <= state.tracers.data[..., parent])
+        ran.append(True)
+
+    monkeypatch.setattr(run_rcemip_long, "_run_loop", run)
+    monkeypatch.setattr(sys, "argv", ["run_rcemip_long", "--grid", "mpas",
+        "--moist", "--dt", "1", "--output", str(tmp_path / "rce.json"),
+        "--microphysics", scheme, "--seifert-beheng-variant", variant,
+        *(["--icon-2mom-lprogmelt"] if lwf else [])])
+    run_rcemip_long.main()
+    assert ran == [True]
+
+
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
+])
+def test_mpas_nh_option_microphysics_column_water(mpas_setup, scheme, variant, lwf, monkeypatch):
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+    from legoesm.atmosphere.physics.microphysics import integration
+
+    cfg = MicrophysicsConfig(scheme=scheme,
+                             seifert_beheng=SeifertBehengConfig(
+                                 variant=variant, icon_2mom_lprogmelt=lwf))
+    options = option_tracer_slots(cfg)
+    dt = 1.0
+    state = mpas_setup["state"]
+    mesh, hc, tm = (mpas_setup[k] for k in ("mesh", "hc", "tm"))
+    q = jnp.pad(state.tracers.data, ((0, 0), (0, 0), (0, max(options.values()) - 2)))
+    q = q.at[..., -1, 2].set(1e-3).at[..., -1, 7].set(1e5)
+    q = q.at[..., options["n_inact"]].set(100.0)
+    water_slots = tuple(range(6))
+    if "q_h" in options:
+        water_slots += (options["q_h"],)
+        widths = icon.icon_2mom_widths(cfg.seifert_beheng.icon_2mom)
+        q = q.at[..., -1, options["q_h"]].set(1e-3)
+        q = q.at[..., -2, options["q_h"]].set(widths["presence_width"] / 3)
+        q = q.at[..., -1, options["N_h"]].set(1e5)
+    if lwf:
+        q = q.at[..., -1, 5].set(1e-3).at[..., -1, options["N_g"]].set(1e5)
+        q = q.at[..., -1, options["qgl"]].set(2.5e-4)
+        q = q.at[..., -1, options["qhl"]].set(5e-4)
+    state = state._replace(tracers=state.tracers.replace(data=q),
+                           w=state.w.replace(data=state.w.data.at[..., 1:-1].set(0.01)))
+
+    name, kernel, kernel_cfg = integration.get_microphysics_fn(cfg)
+    captured = []
+
+    def record(T, q_v, hyd, p_full, p_half, rho, dz, dt, config, **kwargs):
+        if "q_h" in options:
+            np.testing.assert_array_equal(kwargs["w_half"], state.w.data)
+            np.testing.assert_array_equal(kwargs["z_half"], tm.z_half_3d)
+        else:
+            np.testing.assert_array_equal(kwargs["w"], integration.half_level_w_to_full(
+                state.w.data, mesh.nCells, hc.n_levels))
+        out = kernel(T, q_v, hyd, p_full, p_half, rho, dz, dt, config, **kwargs)
+        captured.append((rho * dz, out.precipitation))
+        return out
+
+    monkeypatch.setattr(integration, "_get_microphysics_fn",
+                        lambda config: (name, record, kernel_cfg))
+    bridge = make_microphysics_physics(cfg, model_type="mpas_nh", dt=dt)
+    dtr = bridge(state, mesh, hc, tm).dtracers_dt.data
+    (mass, precip), = captured
+    assert np.all(precip > 0)
+    before = jnp.sum(sum(q[..., n] for n in water_slots) * mass, axis=-1)
+    entry_delta = jnp.zeros_like(before)
+    if "q_h" in options and not lwf:
+        entry_delta = jnp.sum(sum(
+            icon._entry_clip(icon.Switches(widths), q[..., n]) - q[..., n]
+            for n in water_slots[2:]
+        ) * mass, axis=-1)
+        assert np.all(jnp.abs(entry_delta) > 1e-12 * before)
+    change = dt * jnp.sum(sum(dtr[..., n] for n in water_slots) * mass, axis=-1)
+    assert np.all(jnp.abs(change + dt * precip - entry_delta) <= 1e-12 * (before + entry_delta))
+    if lwf:
+        updated = q + dt * dtr
+        assert np.isfinite(updated).all()
+        for liquid, parent in (("qgl", 5), ("qhl", options["q_h"])):
+            liquid_slot = options[liquid]
+            assert np.any(dtr[..., liquid_slot] != 0.0)
+            np.testing.assert_array_less(-1e-18, updated[..., liquid_slot])
+            np.testing.assert_array_less(updated[..., liquid_slot] - updated[..., parent], 1e-18)
 
 
 class TestMPASNHRadiation:

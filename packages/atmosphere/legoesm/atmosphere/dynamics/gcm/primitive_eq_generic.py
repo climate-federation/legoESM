@@ -76,11 +76,14 @@ from legoesm.grids.vertical import (
     compute_geopotential,
     compute_geopotential_hybrid,
     compute_mass_flux_from_cumsum,
+    compute_omega_hybrid,
+    compute_pressure_velocity,
     compute_sigma_dot_from_cumsum,
     dp_from_hybrid,
     pressure_from_hybrid,
     pressure_from_sigma,
     sb81_full_level_ln_p,
+    sb81_omega_over_p_dyn,
     sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
@@ -308,7 +311,7 @@ def primitive_equation_tendencies(
     dp_face = ops.to_face(dp)
     ctx: Ctx = dict(T=T, vel=vel, p_s=p_s, p_full=p_full, dp=dp, dp_face=dp_face,
                     L=L, dL=dL, T_face=T_face, pgf_coef=pgf_coef, hybrid=hybrid, sigma_coord=sigma_coord,
-                    Phi=Phi)
+                    Phi=Phi, phis=phis)
     # Each additive term, for budget attribution (unused outputs are dead code under jit).
     terms: Ctx = {"pgf": dvel}
     dvel_in = dvel
@@ -330,7 +333,7 @@ def primitive_equation_tendencies(
         vv = compute_sigma_dot_from_cumsum(cumsum, D, p_s, sigma_coord)
         vert_T = vertical_advection_theta(T, vv, p_s, sigma_coord, scheme=vert_scheme)
         omega_ps = sigma_coord.sigma_full * dps[..., None]
-    ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps)
+    ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps, cumsum_dp=cumsum)
 
     ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
     mom_coord, mom_hybrid = sigma_coord, hybrid
@@ -726,8 +729,12 @@ def resolve_latlon_vert_scheme(scheme: str, vertical_form: str,
 
 def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                                config: Any = None, *, vertical_form: str | None = None,
-                               geom_pads: Any = None, dt: Any = None):
+                               geom_pads: Any = None, dt: Any = None,
+                               include_host_omega: bool = False):
     """Lat-lon C-grid PE tendencies ``(du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends)``.
+
+    With ``include_host_omega``, append the native pressure velocity in Pa/s.
+    KNOWN DIFFERENCE: continuity-derived w, not resolved.
 
     ``"legacy"`` runs the lane's pre-core body (geometry pads and the packed
     exchange included), unchanged except for the hybrid vertical T transport,
@@ -773,7 +780,8 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
         config = config._replace(vert_advection_scheme=_scheme)
     if vertical_form == "legacy":
         return latlon_legacy_pe_tendencies(state, grid, sigma_coord, config,
-                                           geom_pads=geom_pads, dt=dt)
+                                           geom_pads=geom_pads, dt=dt,
+                                           include_host_omega=include_host_omega)
     from legoesm.parallel.latlon_spmd import packed_exchange_mesh
     if packed_exchange_mesh() is not None:
         raise ValueError(f"vertical_form={vertical_form!r} does not run the packed "
@@ -782,10 +790,21 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                          "(DycoreConfig / --vertical-form) or unset the variable")
     ops = latlon_pe_operators(grid, config, state.tracers, dt, vertical_form=vertical_form,
                               sigma_lane=sigma_lane)
-    (du, dv), dT, dps, tt, _ = primitive_equation_tendencies(
+    (du, dv), dT, dps, tt, ctx = primitive_equation_tendencies(
         state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
         tracers=state.tracers, condensate=config.condensate_species)
-    return du, dv, dT, dps, tt
+    result = du, dv, dT, dps, tt
+    if not include_host_omega:
+        return result
+    if ctx["hybrid"]:
+        if vertical_form == "sb81_theta" and config.sb81_omega_conversion:
+            omega = ctx["p_full"] * sb81_omega_over_p_dyn(
+                ctx["cumsum_dp"], sigma_coord, state.p_s, dp_s_dt=ctx["dps_raw"])
+        else:
+            omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+    else:
+        omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+    return (*result, omega)
 
 
 # ============================================================================
@@ -890,11 +909,23 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             dT = dT + vertical_del4_T_tendency(T, config.nu_vert4_T, w)
         return (du,), dT
 
+    if config.nu_del4_ps > 0 and not (config.ps_del4_t_ref_K == 0.0
+                                      or 100.0 <= config.ps_del4_t_ref_K < float("inf")):
+        raise ValueError("ps_del4_t_ref_K must be 0 (raw p_s) or >= 100 K; "
+                         f"got {config.ps_del4_t_ref_K!r}")
+
     def ps_del4(ctx):
         if config.nu_del4_ps <= 0:
             return None
         if "dps_del4" not in ctx:
-            del2 = gops.divergence(gops.gradient(ctx["p_s"]))
+            # Diffuse the departure from the terrain-balanced state: p_s exp(phis/(R_d T_ref))
+            # is uniform for an isothermal atmosphere at T_ref at rest, so the del4 leaves
+            # that state alone; raw p_s diffusion drives a spurious flow over steep terrain.
+            # Divergence form keeps the global mass; T_ref = 0 selects raw p_s.
+            ps = ctx["p_s"]
+            if config.ps_del4_t_ref_K > 0.0:
+                ps = ps * jnp.exp(ctx["phis"] / (constants.R_d * config.ps_del4_t_ref_K))
+            del2 = gops.divergence(gops.gradient(ps))
             ctx["dps_del4"] = -config.nu_del4_ps * gops.divergence(s4(gops.gradient(del2)))
         return ctx["dps_del4"]
 

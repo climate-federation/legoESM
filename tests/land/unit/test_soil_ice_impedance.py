@@ -23,8 +23,8 @@ from legoesm.land.multilayer_land import (
     soil_ice_log_impedance,
     step_multilayer_land,
 )
-from legoesm.land.richards import RichardsConfig, solve_richards
-from legoesm.land.soil_grid import make_soil_grid
+from legoesm.land.richards import RichardsConfig, dry_floor, solve_richards
+from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig,
     interblock_K,
@@ -308,14 +308,16 @@ def test_gradient_partially_frozen_matches_fd():
         assert float(gi) == pytest.approx(float(fd), rel=1e-4), i
 
 
-def test_float32_frozen_dry_column_under_jit_scan():
+@pytest.mark.parametrize("at_dry_floor", [False, True])
+def test_float32_frozen_dry_column_under_jit_scan(at_dry_floor):
     hyd = SoilHydraulicsConfig()
     g64 = make_soil_grid()
     grid = g64._replace(**{k: jnp.asarray(getattr(g64, k), jnp.float32)
                            for k in ("dz", "dz_interface", "z_node", "z_interface")})
     nl = grid.n_layers
     cfg = _cfg(True)
-    th0 = jnp.full((2, nl), 0.05, dtype=jnp.float32)  # dry
+    theta_dry = float(dry_floor(hyd)[1]) if at_dry_floor else 0.05
+    th0 = jnp.full((2, nl), theta_dry, dtype=jnp.float32)  # dry
     th0 = th0.at[1].set(float(hyd.theta_sat))          # saturated, fully frozen
     T = jnp.full((2, nl), constants.T_freeze - 20.0, dtype=jnp.float32)
 
@@ -363,3 +365,36 @@ def test_exponent_carries_gradient_through_a_land_step():
 def test_inactive_names_track_freeze_thaw():
     assert inactive_land_param_names(_cfg(False)) == {"land.richards.ice_impedance_exponent"}
     assert inactive_land_param_names(_cfg(True)) == frozenset()
+
+
+def test_interblock_gradient_of_two_dry_layers_in_float32():
+    """Both conductivities sit on the 1e-20 floor; their product is 0 in float32."""
+    K = jnp.asarray([0.0, 1e-21, 1e-12], jnp.float32)
+    got = interblock_K(K, K)
+    np.testing.assert_allclose(got, [1e-20, 1e-20, 1e-12], rtol=1e-6)
+    g = jax.grad(lambda k: jnp.sum(interblock_K(k, k)))(K)
+    np.testing.assert_allclose(g, [0.0, 0.0, 1.0], rtol=1e-6)
+
+
+def test_dry_column_gradient_in_float32_matches_float64():
+    """Water gained by a bone-dry column per unit rain, without the ice impedance."""
+    hyd = SoilHydraulicsConfig()
+
+    def slope(dtype):
+        grid = jax.tree_util.tree_map(
+            lambda a: a.astype(dtype) if isinstance(a, jax.Array) else a,
+            make_soil_grid(SoilGridConfig(n_layers=8, total_depth=3.0)))
+        theta = jnp.full((1, 8), 0.0785, dtype)       # theta_r = 0.078
+        psi = psi_from_theta(theta, hyd)
+
+        def water(flux):
+            out = solve_richards(psi, theta, grid, hyd, RichardsConfig(), flux[None],
+                                 jnp.zeros((1, 8), dtype), 1800.0,
+                                 surface_water=jnp.zeros(1, dtype))
+            return jnp.sum(out.theta_new * grid.dz)
+        g = jax.grad(water)(jnp.asarray(1e-7, dtype))
+        assert g.dtype == dtype
+        return float(g)
+
+    np.testing.assert_allclose(slope(jnp.float32), slope(jnp.float64), rtol=1e-3)
+

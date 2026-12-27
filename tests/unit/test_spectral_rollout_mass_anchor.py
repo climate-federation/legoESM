@@ -198,7 +198,8 @@ def test_anchor_also_acts_in_the_prescribed_sst_amip_rollout(setup):
         return jax.tree.map(jnp.zeros_like, s)
 
     class _PhysStub:
-        """Minimal stand-in: the rollout only ``_replace``s one field on it."""
+        """No prognostic WRF surface-layer carry on this rollout."""
+        sfclay = None
 
         def _replace(self, **_kw):
             return self

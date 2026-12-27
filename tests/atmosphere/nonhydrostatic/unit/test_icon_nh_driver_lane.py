@@ -19,6 +19,7 @@ import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (  # noqa: E402
     ICONColumnModel, ICONColumnState, ICONPressureCoord, cell_wind, edge_normal_tendency,
 )
+from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS  # noqa: E402
 
 RES, NLEV, DT = 2, 8, 1800.0
 
@@ -26,11 +27,12 @@ RES, NLEV, DT = 2, 8, 1800.0
 def _cfg(out, **over):
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
-    dycore = DycoreConfig(model_type="nonhydrostatic", discretization="icon", dt=DT,
+    dt = over.pop("dt", DT)
+    dycore = DycoreConfig(model_type="nonhydrostatic", discretization="icon", dt=dt,
                           column_lane=over.pop("column", True), fix_mass=False,
                           energy_fixer=False)
     base = dict(grid=GridConfig(grid_type="mpas", resolution=RES, nlev=NLEV),
-                dycore=dycore, days=over.pop("days", 3 * DT / 86400.0),
+                dycore=dycore, days=over.pop("days", 3 * dt / 86400.0),
                 radiation=over.pop("radiation", "gray"), convection="none",
                 microphysics="none", turbulence="none", gravity_wave_drag="none",
                 precision="fp64",
@@ -166,12 +168,14 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
 
 @pytest.mark.parametrize("over, frag", [
     (dict(microphysics="morrison"), "sedimentation fluxes"),
-    (dict(topography="gaussian"), "topography"),
     (dict(column=False), "column_lane=True"),
     (dict(ic="standard"), "ic='standard'"),
     # the moist lane needs reported sedimentation fluxes (owner decision)
     (dict(microphysics="kessler", convection="sbm"), "sedimentation fluxes"),
     (dict(microphysics="kessler", turbulence="louis"), "sedimentation fluxes"),
+    # icon_tmx is exempt itself (user decision 2026-12-22), what runs next to it is not
+    (dict(microphysics="kessler", turbulence="icon_tmx", convection="sbm"), "sedimentation fluxes"),
+    (dict(turbulence="icon_tmx"), "sedimentation fluxes"),
     (dict(microphysics="sundqvist"), "sedimentation fluxes"),
     (dict(microphysics="kessler", physics_update_steps=2, rad_update_steps=2),
      "no longer match the water moved"),
@@ -181,6 +185,162 @@ def test_refusals(tmp_path, over, frag):
     drv = ModelDriver(_cfg(tmp_path, **over), output_dir=tmp_path)
     with pytest.raises((ValueError, NotImplementedError), match=frag):
         drv.setup()
+
+
+@pytest.mark.parametrize("source", ["gaussian", "file"])
+def test_terrain_reaches_the_dynamics(tmp_path, source):
+    """The driver's terrain product is the SLEVE surface (was refused): the
+    metrics' terrain is ``_phis_data / g``, the view's phis is it, and the
+    isothermal rest state over it runs with the air mass exact.  ``file``:
+    an elevation file binned onto the triangles (exact triangle ownership)."""
+    from legoesm import constants
+    topography = source
+    if source == "file":
+        from tests.atmosphere.hydrostatic.unit.test_fv3_duo_column import (
+            _write_elevation_file)
+        topography = str(tmp_path / "elev.nc")
+        _write_elevation_file(topography)
+    drv = _driver(tmp_path, topography=topography)
+    z_s = np.asarray(drv._phis_data) / constants.g
+    assert z_s.max() > 1000.0
+    m = drv.model.dyn.metrics
+    np.testing.assert_allclose(np.asarray(m.topography), z_s, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(m.z_ifc)[:, -1], z_s, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(drv.state.phis.data),
+                               np.asarray(drv._phis_data), rtol=1e-14)
+    m0 = float(drv.model.compute_dry_mass(drv.state))
+    assert drv.run() == "COMPLETED"
+    for k in ("vn", "w", "rho", "exner", "theta_v"):
+        assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
+    assert abs(float(drv.model.compute_dry_mass(drv.state)) / m0 - 1.0) < 1e-13
+
+
+@pytest.mark.parametrize("moist", [False, True])
+def test_era5_ic_through_the_driver(tmp_path, monkeypatch, caplog, moist):
+    """ic='era5' (was refused) over terrain: an isothermal ERA5 store lands
+    as the isothermal rest state's mass field on the triangles' heights, its
+    winds through ICON's physics-wind map (exact, see
+    tests/unit/test_era5_icon_height_columns.py); moist: ERA5's vapour is the
+    q_v tracer and the view's T is the store's."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    from legoesm.training import era5_to_state as e2s
+    from legoesm.thermo import virtual_temperature
+    # B30: approved synthetic humidity and both geographic wind components.
+    T0, P0, q = 230.0, 1.0e5, (4e-5 if moist else 0.0)   # ~50 % RH at 230 K: no rain
+    Tv = float(virtual_temperature(T0, q))
+    plev = 100.0 * np.array([50, 100, 200, 300, 500, 700, 850, 1000.0])
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 61)
+    lon = np.linspace(0.0, 2 * np.pi * (1 - 1 / 120), 120)
+    shp = (61, 120, plev.size)
+    phis = 300.0 * constants.g
+    la, lo = lat[:, None, None], lon[None, :, None]
+    slab = e2s.ERA5Slice(
+        T=np.full(shp, T0), u=np.broadcast_to(10.0 * np.cos(la), shp).copy(),
+        v=np.broadcast_to(5.0 * np.cos(la) * np.sin(lo), shp).copy(), q=np.full(shp, q),
+        p_s=np.full(shp[:2], P0 * np.exp(-phis / (constants.R_d * Tv))),
+        sst=np.full(shp[:2], T0), phis=np.full(shp[:2], phis), lat=lat, lon=lon,
+        plev_Pa=plev)
+    seen = {}
+
+    def fake_load(path, year, **kw):
+        seen["args"] = (path, year)
+        return slab
+
+    monkeypatch.setattr(e2s, "load_era5_ic", fake_load)
+    # dt 1800 s, above the surface exchange's relaxation time on ICON's 50 m
+    # bottom layer (tau ~ 740 s): the explicit kick overshot T_sfc to 408 K here;
+    # the lane's implicit bulk exchange must not (docs/icon_nh.md).  The ~70 K
+    # air-sea gap is the fixture's design (230 K slab vs analytical SST)
+    over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
+    if moist:
+        over["microphysics"] = "kessler"
+    import logging
+    import json
+    caplog.set_level(logging.INFO)
+    drv = _driver(tmp_path, **over)
+    records = [r.message.removeprefix("ERA5_START_INVENTORY ") for r in caplog.records
+               if r.message.startswith("ERA5_START_INVENTORY ")]
+    assert len(records) == 1
+    inventory = json.loads(records[0])
+    np.testing.assert_allclose(inventory["stages"]["model"]["dry_air_kg"],
+                               float(drv.model.compute_dry_mass(drv.state)), rtol=1e-12)
+    assert inventory["nlev"] == NLEV
+    assert seen["args"] == ("stub.zarr", drv.config.start_year)
+    col = drv.model
+    m = col.dyn.metrics
+    p_s = P0 * np.exp(-constants.g * np.asarray(m.topography) / (constants.R_d * Tv))
+
+    def p_of_z(z):
+        return p_s[:, None] * np.exp(-constants.g * (z - np.asarray(m.topography)[:, None])
+                                     / (constants.R_d * Tv))
+
+    ref = ic.rest_state(col.grid, m, p_of_z=p_of_z, T_of_z=lambda z: np.full_like(z, Tv))
+    nat = drv.state.native
+    # Finite-lid IC audit (not a conservation claim): compare the actual
+    # rho*dz inventory and physics p_s with the independent analytic column.
+    # The hydrostatic adjustment/point sampling defects remain open (#2806).
+    import json
+    area = np.asarray(col.grid.cell_area)
+    mass = np.asarray(nat.rho * m.ddqz_z_full).sum(axis=1)
+    p_top = p_of_z(np.asarray(m.z_ifc)[:, :1])[:, 0]
+    target_mass = (p_s - p_top) / constants.g
+    q_native = np.asarray(nat.tracers[:, :, 0]) if moist else np.zeros_like(nat.rho)
+    water = (np.asarray(nat.rho * m.ddqz_z_full) * q_native).sum(axis=1)
+    target_water = q * target_mass
+    residuals = {"total_mass_kg_m2": mass - target_mass,
+                 "water_kg_m2": water - target_water,
+                 "dry_mass_kg_m2": mass - water - (target_mass - target_water),
+                 "surface_pressure_Pa": np.asarray(drv.state.p_s.data) - p_s}
+    audit = {"moist": moist, "n_columns": int(mass.size),
+             "target_mass_kg_m2": float(np.sum(area * target_mass) / area.sum()),
+             "fixture": f"isothermal-{T0}K-P0-{P0}Pa-q-{q}-RES-{RES}-NLEV-{NLEV}"}
+    for key, value in residuals.items():
+        audit[key] = float(np.sum(area * value) / area.sum())
+        audit[key + "_max_abs"] = float(np.max(np.abs(value)))
+    print("\nIC_BUDGET " + json.dumps(audit, sort_keys=True))
+    for k in ("rho", "exner"):
+        np.testing.assert_allclose(np.asarray(getattr(nat, k)),
+                                   np.asarray(getattr(ref, k)), rtol=1e-12, err_msg=k)
+    np.testing.assert_allclose(np.asarray(drv.state.T.data), T0, rtol=1e-12)
+    # winds: ICON's physics-wind map of the columns' (east, north) wind
+    col_uv = drv._era5_height_columns(col.grid.cell_lat, col.grid.cell_lon, m.topography,
+                                      m.z_mc, moist=moist)
+    np.testing.assert_allclose(
+        np.asarray(nat.vn),
+        np.asarray(edge_normal_tendency(col_uv["u"], col_uv["v"], col.grid)),
+        rtol=1e-12, atol=1e-12)
+    assert float(np.abs(np.asarray(nat.vn)).max()) > 1.0
+    # Each nonzero component must arrive independently; a shared regrid
+    # accidentally dropping v cannot pass by supplying the same wrong answer.
+    from legoesm.grids.regridding import compute_latlon_to_voronoi_weights, regrid_scalar
+    weights = compute_latlon_to_voronoi_weights(lat, lon, col.grid.cell_lat, col.grid.cell_lon)
+    for key in ("u", "v"):
+        expected = np.asarray(regrid_scalar(jnp.asarray(getattr(slab, key)), weights))[:, :1]
+        np.testing.assert_allclose(col_uv[key], np.broadcast_to(expected, col_uv[key].shape),
+                                   rtol=1e-12, atol=1e-12)
+        component = edge_normal_tendency(col_uv[key] if key == "u" else np.zeros_like(col_uv[key]),
+                                        col_uv[key] if key == "v" else np.zeros_like(col_uv[key]),
+                                        col.grid)
+        assert float(np.abs(np.asarray(component)).max()) > 1.0
+    if moist:
+        assert col.moist
+        np.testing.assert_allclose(np.asarray(drv.state.tracers["q_v"].data), q, rtol=1e-12)
+        for nm in col.tracer_names:
+            if nm != "q_v":
+                assert float(np.abs(np.asarray(drv.state.tracers[nm].data)).max()) == 0.0
+    assert drv.run() == "COMPLETED"
+    for k in ("vn", "w", "rho", "exner", "theta_v"):
+        assert np.isfinite(np.asarray(getattr(drv.state.native, k))).all(), k
+    if not moist:
+        # the surface exchange ran: same run without it (radiation and dynamics
+        # alone also warm the layer) leaves the bottom layer clearly colder
+        (tmp_path / "off").mkdir()
+        off = _driver(tmp_path / "off", surface_bulk_scheme="none", **over)
+        assert off.run() == "COMPLETED"
+        gap = (np.asarray(drv.state.T.data)[:, -1]
+               - np.asarray(off.state.T.data)[:, -1])
+        assert float(gap.max()) > 1.0, float(gap.max())
 
 
 def test_restart_is_bitwise(tmp_path):
@@ -277,6 +437,17 @@ def test_init_uses_the_configured_temperature(tmp_path):
     drv = _driver(tmp_path, T_init=250.0)
     T = np.asarray(drv.state.T.data)
     assert np.abs(T - 250.0).max() < 2.0, (T.min(), T.max())
+
+
+def test_default_ic_placeholder_is_announced_2853(tmp_path, caplog):
+    """#2853: the column lane's isothermal rest start is announced too (it
+    returns before the gridpoint branches that warn)."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+        _driver(tmp_path, T_init=250.0)
+    hit = [r.getMessage() for r in caplog.records
+           if r.getMessage().startswith("ic='default':")]
+    assert len(hit) == 1 and "isothermal at 250.0 K" in hit[0], hit
 
 
 def test_dry_heating_moves_the_exner_perturbation_memory(tmp_path):
@@ -412,7 +583,8 @@ def test_passive_tracers_keep_the_dry_thermodynamics(tmp_path):
                                   np.asarray(st.native.theta_v * st.native.exner))
 
 
-def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
+@pytest.mark.parametrize("turbulence", ["none", "icon_tmx"])
+def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path, turbulence):
     """Kessler + gray radiation, 2 days straight vs 1 + checkpoint + 1:
     dry air mass exact to round-off over the run (water comes and goes with
     the surface fluxes and rain), native state and tracers bitwise."""
@@ -420,7 +592,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
     for name, days in (("c", 2.0), ("a", 1.0)):
         d = tmp_path / name
         d.mkdir()
-        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler")
+        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
         dm0, dry0 = _masses(drv.model, drv.state.native)
         assert drv.run() == "COMPLETED"
         runs[name] = drv
@@ -434,7 +606,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
             assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
     b = tmp_path / "b"
     b.mkdir()
-    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler")
+    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
     step, day = drv_b.load_checkpoint(tmp_path / "a" / "checkpoint_day_0001.npz")
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     nc, nb = runs["c"].state.native, drv_b.state.native
@@ -652,11 +824,12 @@ def test_rainy_next_to_dry_columns_keeps_the_ke_heat_bounded(tmp_path):
     assert np.isfinite(np.asarray(new.theta_v)).all()
 
 
-def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path):
+@pytest.mark.parametrize("variant", ["escomp", "icon"])
+def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path, variant):
     """Production path: a rainy moist driver state stepped through the
     driver's physics; the Kessler face fluxes arrive at the lane's
     sedimentation coupling (non-zero, through combined physics)."""
-    drv = _driver(tmp_path, microphysics="kessler", days=2 * DT / 86400.0)
+    drv = _driver(tmp_path, microphysics="kessler", kessler_variant=variant, days=2 * DT / 86400.0)
     col = drv.model
     seen = []
     orig = col.apply_with_sedimentation
@@ -672,6 +845,23 @@ def test_rainy_driver_step_reaches_the_sedimentation_coupling(tmp_path):
                                        "q_r": view.tracers["q_r"].replace(data=q_r)})
     assert drv.run() == "COMPLETED"
     assert seen and max(seen) > 1e-5, seen
+
+
+@pytest.mark.parametrize("scheme", ["icon_cloudice", "icon_cloudice2mom"])
+def test_icon_nh_refuses_cloudice_without_sedimentation_flux(tmp_path, scheme):
+    with pytest.raises((ValueError, NotImplementedError), match="sedimentation flux"):
+        _driver(tmp_path, microphysics=scheme)
+
+
+@pytest.mark.parametrize("selection", [
+    dict(microphysics="seifert_beheng", seifert_beheng_variant="icon_2mom"),
+    dict(microphysics="seifert_beheng", seifert_beheng_variant="icon_2mom",
+         icon_2mom_lprogmelt=True),
+    dict(microphysics="icon_cloudice2mom"),
+])
+def test_icon_nh_refuses_bottom_only_sedimentation_fluxes(tmp_path, selection):
+    with pytest.raises(ValueError, match="only bottom fluxes.*per-interface sedimentation fluxes"):
+        _driver(tmp_path, **selection)
 
 
 def test_dropped_sedimentation_flux_is_caught(tmp_path):
@@ -704,3 +894,75 @@ def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
                         lambda T, d, *a, **k: seen.append(sorted(d)) or real(T, d, *a, **k))
     icol.tv_factor(tr_, names)
     assert seen and "q_v" in seen[0]
+
+
+def test_icon_tmx_step_applies_the_published_surface_fluxes(tmp_path, monkeypatch):
+    """One windy driver step against the same step with the handed fluxes set to zero: dry air is
+    kept, the water gained is the published evaporation minus the rain, the lowest wind slows and
+    the lowest air warms where the published heat flux is upward."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_tmx
+    orig, new, water, flux = icon_nh_tmx.tmx_step, {}, {}, {}
+    for name, factor in (("on", 1.0), ("zero", 0.0)):
+        monkeypatch.setattr(icon_nh_tmx, "tmx_step", lambda *a, surface, factor=factor, **k: orig(
+            *a, surface=jax.tree.map(lambda x: factor * x, surface), **k))
+        (tmp_path / name).mkdir()
+        drv = _driver(tmp_path / name, microphysics="kessler", turbulence="icon_tmx", days=DT / 86400.0)
+        col, g = drv.model, drv.model.grid
+        nat = drv.state.native
+        east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))       # 10 m/s solid rotation
+        nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+        drv.state = col._view(nat)
+        dm0, dry0 = _masses(col, nat)
+        assert drv.run() == "COMPLETED"
+        new[name] = drv.state
+        dm1, dry1 = _masses(col, drv.state.native)
+        assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+        d = dict(zip(("precip", *MPAS_SFC_DIAG_EXTRA_KEYS), col._sfc_diag[2:]))
+        flux[name] = {k: np.asarray(getattr(d[k], "data", d[k])) for k in ("precip", "evap_sfc", "shflx_sfc")}
+        water[name] = float(dm1.sum() - dm0.sum())
+    on, area = flux["on"], np.asarray(g.cell_area)
+    np.testing.assert_allclose(water["on"], DT * float((area * (on["evap_sfc"] - on["precip"])).sum()), rtol=1e-6)
+    assert water["on"] > 100.0 * abs(water["zero"])
+    ke = {k: float((np.asarray(n.native.vn[:, -1]) ** 2).mean()) for k, n in new.items()}
+    assert ke["on"] < 0.95 * ke["zero"], ke
+    warming = np.asarray(new["on"].T.data - new["zero"].T.data)[:, -1]
+    strong = np.abs(on["shflx_sfc"]) > 5.0
+    assert strong.sum() > 0.5 * strong.size and (warming[strong] * on["shflx_sfc"][strong] > 0).all()
+
+
+@pytest.mark.parametrize("lane", [dict(), dict(discretization="icon", model_type="nonhydrostatic")])
+def test_icon_tmx_needs_the_icon_column_lane(lane):
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig
+    assert ExperimentConfig().turbulence != "icon_tmx" and not ExperimentConfig().icon_tmx_exact
+    with pytest.raises(ValueError, match="icon_tmx"):
+        ExperimentConfig(turbulence="icon_tmx", dycore=DycoreConfig(**lane)).validate_strict()
+
+
+def test_icon_tmx_surface_exchange_uses_one_column_with_and_without_land(tmp_path):
+    """Handing over land fluxes leaves the ocean cells' own exchange unchanged, and the land cells
+    get exactly the land's fluxes. The boundary-layer height does not include the terrain height."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import _make_mpas_turbulence
+    drv = _driver(tmp_path, microphysics="kessler", turbulence="icon_tmx", topography="gaussian")
+    col, g = drv.model, drv.model.grid
+    nat = drv.state.native
+    east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))
+    nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+    view, n = col._view(nat), g.n_cells
+    land = np.arange(n) % 2 == 0
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="icon_tmx"), DT, f_land=jnp.asarray(land, jnp.float64))
+    keys = ("shflx_sfc", "lhflx_sfc", "evap_sfc", "taux_sfc", "tauy_sfc")
+    given = dict(shflx_land=jnp.full(n, 40.0), lhflx_land=jnp.full(n, 90.0), evap_land=jnp.full(n, 3.0e-5))
+
+    def fluxes(**extra):
+        tend, updates = fn(view, col.mesh, col.pressure_coord(nat),
+                           forcing={"T_sfc": view.T.data[:, -1] + 3.0, **extra})
+        return {k: np.asarray(getattr(tend, k).data) for k in keys}, np.asarray(updates["pblh"])
+    (ocean, pblh), (both, _) = fluxes(), fluxes(**given)
+    for k in keys:
+        assert np.abs(ocean[k][~land]).max() > 0.0
+        np.testing.assert_allclose(both[k][~land], ocean[k][~land], rtol=1e-12, err_msg=k)
+    for k, v in zip(keys, (40.0, 90.0, 3.0e-5)):
+        np.testing.assert_allclose(both[k][land], v, rtol=1e-12, err_msg=k)
+    z_s = np.asarray(col.dyn.metrics.topography)
+    assert z_s.max() > 1000.0 and pblh[z_s.argmax()] < z_s.max(), (pblh[z_s.argmax()], z_s.max())

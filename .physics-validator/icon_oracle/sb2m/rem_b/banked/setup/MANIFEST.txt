@@ -1,0 +1,51 @@
+ICON setup oracle, Slurm job 11902673, node g165
+Fresh build from the shared recipe (build_libraries and generate_fixtures).
+The worktree SHA below is the base. The setup files were uncommitted as requested.
+worktree_sha f0ed885b7634ed27742a9952d3d273bbdcd7b747
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+ldd (GNU libc) 2.28
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+flags -O0 -ffp-contract=off
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+ff0066276ec7029ac1000c2798937961e2a88038f30fe80b95c7ad704e388fb5  libaccess.so
+
+Harness and fixture SHA256 (paths relative to rem_b):
+0db1f6481efe8337996bc1b0b4b8758a7837de93053847621b21ce0244b606f2  wrapper_setup.f90
+b3ed71ed160b8bd17dfc23bc647cb309940964c51607f7ff36c96fbd9e1f1f2e  wrapper_setup_acc.f90
+9488069aa428abbb6a0142502196047134b9915a288fd2c8930ebea845a92174  run_setup.py
+e48bcbacfa8ccff18d1db3126f92062f5e57a453c97be02e0ae39e4629d3a5ce  banked/setup/setup_host.npz
+842ae951bd86abf3d63628c6669a75a5abededa8e17ed0df7249cf6efee14c3a  banked/setup/setup_state.npz
+
+Access copy recipe:
+sed -e '0,/^\s*PRIVATE\s*$/s//  PUBLIC/' -e 's/\bMODULE \(mo_2mom_mcrph_[a-z_]*\)\b/MODULE \1_acc/I'
+ab8c544d71b8bc624e9c5c24a55e9872c27be7b32b8bbdcd37227b1425358fdc  mo_2mom_mcrph_setup_acc.f90
+--- mo_2mom_mcrph_setup.f90
++++ mo_2mom_mcrph_setup_acc.f90
+@@ -11,7 +11,7 @@
+ ! Provides various modules and subroutines for two-moment bulk microphysics
+ !
+ 
+-MODULE mo_2mom_mcrph_setup
++MODULE mo_2mom_mcrph_setup_acc
+ 
+   USE mo_kind,               ONLY: wp
+   USE mo_exception,          ONLY: finish, message, txt => message_text
+@@ -48,7 +48,7 @@
+ 
+   IMPLICIT NONE
+ 
+-  PRIVATE
++  PUBLIC
+ 
+   CHARACTER(len=*), PARAMETER :: routine = 'mo_2mom_mcrph_setup'
+ 
+@@ -1015,4 +1015,4 @@
+ 
+   END SUBROUTINE setup_diag_coeffs
+ 
+-END MODULE mo_2mom_mcrph_setup
++END MODULE mo_2mom_mcrph_setup_acc
+
+Two fixture-generation passes reproduced both NPZ files byte-identically (28/28 arrays).

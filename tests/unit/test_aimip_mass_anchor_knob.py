@@ -71,19 +71,24 @@ def test_anchor_requires_fix_mass_to_do_anything(run_aimip):
     assert pe.fix_mass is False
     assert pe.anchor_mass_to_initial is True
 
-    import inspect
-
+    from unittest.mock import Mock
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPrimitiveEquationModel,
     )
 
-    # The function that RUNS, not a delegating wrapper: the anchor is applied
-    # in ``_do_step`` (the compiled step body), gated on both flags together.
-    src = inspect.getsource(SpectralPrimitiveEquationModel._do_step)
-    assert "self.config.fix_mass" in src
-    assert "self.config.anchor_mass_to_initial" in src
-    assert "_apply_mass_fixer" in src
-
+    # _do_step delegates the anchor to the tracer/mass post-step. Isolate
+    # the gate from the spectral transforms and check both missing flags.
+    for fix, anchor in ((False, True), (True, False), (True, True)):
+        model = Mock(config=pe._replace(fix_mass=fix, anchor_mass_to_initial=anchor))
+        filtered = model._apply_tracer_filter.return_value
+        result = SpectralPrimitiveEquationModel._post_step_tracers_and_mass(
+            model, object(), target_mass=1.0)
+        if fix and anchor:
+            model._apply_mass_fixer.assert_called_once_with(filtered, 1.0)
+            assert result is model._apply_mass_fixer.return_value
+        else:
+            model._apply_mass_fixer.assert_not_called()
+            assert result is filtered
 
 def test_the_ab_suite_pair_differs_only_in_the_anchor(run_aimip):
     """suite_curriculum_v2_massfix is the A/B partner of suite_curriculum_v2.

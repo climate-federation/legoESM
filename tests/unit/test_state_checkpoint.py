@@ -26,6 +26,8 @@ from legoesm.io.state_checkpoint import (
     _meta_path,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # Minimal state types for testing (mirrors real legoESM states)

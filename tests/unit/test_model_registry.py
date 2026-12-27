@@ -5,28 +5,26 @@ constructed their own models and the architecture defaults drifted apart
 (``sfno_physics`` at embed 256 / 8 blocks on one side, 128 / 4 on the other),
 so "the same variant" silently meant two different networks. The decisive test
 is :func:`test_wb_and_aimip_build_the_same_pytree`, which builds each variant
-through the WeatherBench entry point and through the registry the AIMIP
-trainers call, and compares tree structure and every leaf shape.
+through the WeatherBench entry point and the corresponding AIMIP builder,
+and compares tree structure and every leaf shape.
 """
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
+import equinox as eqx
+import jax
+import numpy as np
 import pytest
 
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
-import equinox as eqx  # noqa: E402
-import jax  # noqa: E402
-import numpy as np  # noqa: E402
-
-from legoesm.training.model_registry import (  # noqa: E402
+from legoesm.training.model_registry import (
     VALID_VARIANTS,
     VARIANT_DEFAULTS,
     build_variant,
     sfno_arch_config,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 _NLEV = 4
 _N_MAX = 8
@@ -36,6 +34,19 @@ _N_MAX = 8
 def grid():
     from legoesm.grids.gaussian import create_gaussian_grid
     return create_gaussian_grid(_N_MAX, dealiasing="quadratic")
+
+
+def _aimip_params(variant, grid, overrides=None):
+    if variant != "classical":
+        return build_variant(variant, nlev=_NLEV, grid=grid, overrides=overrides)
+
+    # WB selects the extended scheme bundle by default. Capture AIMIP's
+    # actual training tree at that tier, with both lanes' default schemes.
+    from tests.unit.test_aimip_lane_inactive_fields import _run_aimip_bundle
+    with pytest.MonkeyPatch.context() as patch:
+        seen, _, _ = _run_aimip_bundle(
+            patch, overrides={"n_max": _N_MAX, "n_levels": _NLEV, **(overrides or {})})
+    return seen["params"]
 
 
 def _shapes(tree):
@@ -83,7 +94,7 @@ def test_sfno_arch_config_rejects_non_sfno_variants():
     ("sfno", "sfno_physics", {"sfno_embed_dim": 16, "sfno_n_blocks": 2}),
 ])
 def test_wb_and_aimip_build_the_same_pytree(mode, variant, over, grid):
-    """The WB builder and the registry (what the AIMIP trainers call) agree.
+    """The WB and AIMIP builders agree for matching training selections.
 
     Compared on tree structure and every leaf shape — the properties that make
     a checkpoint interchangeable — not on weight values, which legitimately
@@ -104,8 +115,7 @@ def test_wb_and_aimip_build_the_same_pytree(mode, variant, over, grid):
     _model, _grid, _sigma, wb_params, _seg, _loss, _dt = (
         _build_mode_components_spectral(cfg, yml))
 
-    aimip_params = build_variant(variant, nlev=_NLEV, grid=grid,
-                                 overrides=over)
+    aimip_params = _aimip_params(variant, grid, over)
 
     assert (jax.tree_util.tree_structure(wb_params)
             == jax.tree_util.tree_structure(aimip_params))
@@ -134,7 +144,7 @@ def test_the_two_lanes_agree_when_NEITHER_pins_the_architecture(mode, variant,
     cfg = SimpleNamespace(mode=mode, training_core="spectral", smoke=False,
                           multi_step_hours=(6,))
     *_, wb_params, _seg, _loss, _dt = _build_mode_components_spectral(cfg, yml)
-    registry_params = build_variant(variant, nlev=_NLEV, grid=grid)
+    registry_params = _aimip_params(variant, grid)
 
     assert _shapes(wb_params) == _shapes(registry_params)
     assert _dtypes(wb_params) == _dtypes(registry_params)

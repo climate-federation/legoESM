@@ -19,7 +19,7 @@ from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.thermo import latent_heat_vaporization
 from legoesm.land.config import MultiLayerLandConfig, RichardsConfig
 from legoesm.land.multilayer_land import init_multilayer_land_state, step_multilayer_land
-from legoesm.land.richards import psi_dry_floor, solve_richards
+from legoesm.land.richards import dry_floor, psi_dry_floor, psi_on_curve, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta, theta_from_psi
 from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
@@ -72,9 +72,9 @@ def test_richards_returns_the_floor_refill(where):
 def test_returned_psi_theta_consistent_on_wet_columns(theta0, flux, pond, curve):
     """The non-draw debit touches only unsaturated layers, so saturated / ponded
     columns keep (psi, theta) on the retention curve (incl. positive pressure),
-    and the debit conserves water on every curve.  On the debit path (psi from
-    theta) consistency is exact only where the inverse is (van Genuchten); PDI /
-    Lu invert approximately, a pre-existing limitation."""
+    and the debit conserves water on every curve.  On the dry column psi is
+    checked for van Genuchten only: PDI / Lu invert approximately, so their layers
+    START off the curve there and the untouched ones stay so."""
     hyd = SoilHydraulicsConfig(retention_curve=curve)
     grid = make_soil_grid(SoilGridConfig(n_layers=8, total_depth=3.0))
     theta = jnp.full((1, 8), _theta_floor(hyd) + 1.0e-4 if theta0 is None
@@ -88,11 +88,10 @@ def test_returned_psi_theta_consistent_on_wet_columns(theta0, flux, pond, curve)
     if theta0 is None and curve != "lu":
         assert abs(float(out.water_created[0])) < 1e-15, float(out.water_created[0])
     if theta0 is not None or curve == "van_genuchten":
-        # Lu: the unconverged wetting front gets a real give-back, whose psi
-        # shift goes through Lu's approximate inverse, so it is not exact.
+        # An unconverged wetting front gets a real give-back (1e-4 for PDI): psi
+        # follows it by Newton steps, the PDI / Lu inverse being approximate.
         np.testing.assert_allclose(np.asarray(theta_from_psi(out.psi_new, hyd)),
-                                   np.asarray(out.theta_new), rtol=0,
-                                   atol=1e-8 if curve == "lu" else 1e-10)
+                                   np.asarray(out.theta_new), rtol=0, atol=1e-10)
 
     def total_psi(f):
         o = solve_richards(psi, theta, grid, hyd, RichardsConfig(), jnp.array([f]),
@@ -100,6 +99,73 @@ def test_returned_psi_theta_consistent_on_wet_columns(theta0, flux, pond, curve)
         return jnp.sum(o.psi_new) + jnp.sum(o.theta_new)
 
     assert np.isfinite(float(jax.grad(total_psi)(flux)))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("curve", ["pdi", "lu"])
+def test_psi_on_curve_reaches_the_water_content(curve, dtype):
+    """From any head to any water content between the dry floor and saturation.
+    Newton in psi alone stalls from -1000 m to theta = 0.02 (PDI), and with a
+    finite-difference slope it does not move at all in float32 at -8192 m."""
+    hyd = SoilHydraulicsConfig(retention_curve=curve)
+    floor = dry_floor(hyd)[0]
+    start = -jnp.logspace(-1.0, 4.9, 60)
+    start = jnp.concatenate([start, jnp.asarray([-1000.0, -8192.0])]).astype(dtype)
+    lo, hi = (float(jnp.max(theta_from_psi(jnp.asarray(h), hyd))) for h in (floor, -0.05))
+    dry = theta_from_psi(jnp.asarray([-1000.0, -8192.0, -3.0e4, -2.0e5]), hyd)   # Lu: C < 1e-20 1/m
+    target = jnp.concatenate([jnp.linspace(lo, hi, 80)[1:], jnp.asarray([0.02]), dry]).astype(dtype)
+    psi0, theta = (x.ravel() for x in jnp.meshgrid(start, target))
+    on = jnp.ones(theta.shape, bool)
+    psi = psi_on_curve(psi0, theta, on, hyd, jnp.asarray(floor, dtype))
+    assert psi.dtype == dtype
+    miss = np.abs(np.asarray(theta_from_psi(psi, hyd) - theta))
+    worst = int(miss.argmax())
+    assert miss.max() < (1e-10 if dtype == jnp.float64 else 1e-6), (
+        miss.max(), float(psi0[worst]), float(theta[worst]), (miss > 1e-6).sum(), miss.size)
+    np.testing.assert_array_equal(psi_on_curve(psi0, theta, ~on, hyd, floor), psi0)
+    # the gradient is that of the solved equation: d psi / d theta = 1 / C
+    slope = jax.grad(lambda t: jnp.sum(psi_on_curve(psi0, t, on, hyd, jnp.asarray(floor, dtype))))(theta)
+    _, cap = jax.jvp(lambda h: theta_from_psi(h, hyd), (psi,), (jnp.ones_like(psi),))
+    normal = np.asarray(cap) >= np.finfo(dtype).tiny
+    assert normal.mean() > 0.95
+    np.testing.assert_allclose(np.asarray(slope * cap)[normal], 1.0, rtol=1e-5)
+
+
+@pytest.mark.parametrize("curve", ["pdi", "lu"])
+def test_psi_on_curve_second_derivative(curve):
+    """d2 psi / d theta2 = -theta'' / C^3 of the forward curve."""
+    hyd = SoilHydraulicsConfig(retention_curve=curve)
+    floor = dry_floor(hyd)[0]
+
+    def wet(h):
+        return jnp.sum(theta_from_psi(h, hyd))
+
+    def head(theta):
+        return psi_on_curve(jnp.asarray(-1.0), theta, jnp.asarray(True), hyd, floor)
+
+    for theta in (0.1, 0.2, 0.35):
+        psi = head(jnp.asarray(theta))
+        c, c2 = jax.grad(wet)(psi), jax.grad(jax.grad(wet))(psi)
+        np.testing.assert_allclose(jax.grad(jax.grad(head))(jnp.asarray(theta)),
+                                   -c2 / c**3, rtol=1e-8)
+
+
+@pytest.mark.parametrize("curve", ["pdi", "lu"])
+def test_give_back_to_a_dry_fine_soil_in_float32(curve):
+    """n_vg = 1.09, drier than theta_r: the approximate inverse is -inf in float32,
+    and the psi built from its difference was NaN."""
+    with jax.enable_x64(False):
+        hyd = SoilHydraulicsConfig(retention_curve=curve, n_vg=1.09)
+        grid = make_soil_grid(SoilGridConfig(n_layers=8, total_depth=3.0))
+        psi = -jnp.logspace(4.0, 4.7, 8)[None, :]
+        theta = theta_from_psi(psi, hyd)
+        assert float(theta.max()) < hyd.theta_r
+        assert not np.isfinite(psi_from_theta(theta, hyd)).any()
+        # one iteration cannot converge, so water goes back to the soil
+        out = solve_richards(psi, theta, grid, hyd, RichardsConfig(max_iter=1), jnp.asarray([1.0e-8]),
+                             jnp.zeros((1, 8)), 1800.0, surface_water=jnp.zeros(1))
+        assert not bool(out.converged[0]) and out.psi_new.dtype == jnp.float32
+        np.testing.assert_allclose(theta_from_psi(out.psi_new, hyd), out.theta_new, rtol=0, atol=1e-7)
 
 
 def test_solve_richards_raises_on_unknown_retention_curve():
@@ -219,8 +285,12 @@ def test_moist_subsoil_keeps_capillary_supply():
     # convergence stopping (3ca6d56ce) moved it to 0.9571858994891569; the soil-
     # water change (bc2f61141d: air-entry van Genuchten, dry-layer theta step,
     # Clapp-Hornberger saturation head; its parent gives 0.9571858994891569)
-    # moved it to 1.0022837659687864.
-    assert abs(et - 1.0022837659687864) < 1e-6 * et, et
+    # moved it to 1.0022837659687864.  Then, by running each merge:
+    # the dry-end Richards solver (#2404) 1.0041397507277703, the canopy merges
+    # #2600..#2623 1.0037625236539696, the layer-integrated root fractions (#2929)
+    # 1.1902491546432858: midpoint weights gave the dry top layer too many roots,
+    # and putting them back gives 1.0037625236539696 again.
+    assert abs(et - 1.1902491546432858) < 1e-6 * et, et
     assert np.abs(res).max() < 1e-10
 
 

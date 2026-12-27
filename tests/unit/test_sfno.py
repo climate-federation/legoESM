@@ -7,7 +7,7 @@ import pytest
 import equinox as eqx
 
 from legoesm.grids.gaussian import create_gaussian_grid
-from legoesm.ml.normalization import (
+from legoesm.core.normalization import (
     NormalizationStats,
     normalize,
     denormalize,

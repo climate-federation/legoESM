@@ -909,6 +909,26 @@ class TestIntegrationNonhydrostatic:
         )
         return state, grid, height_coord, terrain_metric
 
+    @pytest.mark.parametrize("scheme,slots", [
+        ("icon_graupel", 6), ("icon_cloudice", 5), ("icon_cloudice2mom", 10), ("kessler", 3),
+    ])
+    def test_nonhydrostatic_icon_stage5(self, setup, scheme, slots):
+        state, grid, hc, tm = setup
+        cfg = MicrophysicsConfig(
+            scheme=scheme, kessler=KesslerConfig(variant="icon"))
+        bridge = make_microphysics_physics(cfg, "nonhydrostatic", dt=1.0)
+        if scheme == "icon_cloudice2mom":
+            with pytest.raises(ValueError, match="n_inact"):
+                bridge(state, grid, hc, tm)
+        q = jnp.pad(state.tracers.data, [(0, 0)] * 4 + [(0, slots - 3)])
+        q = q.at[..., -1, 2].set(1.0e-4)
+        if slots == 10:
+            q = q.at[..., 9].set(100.0)
+        state = state._replace(tracers=state.tracers.replace(data=q))
+        tend = bridge(state, grid, hc, tm)
+        assert jnp.all(jnp.isfinite(tend.dtheta_prime_dt.data))
+        assert jnp.any(tend.dtracers_dt.data[..., 9 if slots == 10 else 2] != 0)
+
     def test_nonhydrostatic_shapes(self, setup):
         state, grid, hc, tm = setup
         config = MicrophysicsConfig(scheme="kessler")

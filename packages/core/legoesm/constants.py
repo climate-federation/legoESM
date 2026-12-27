@@ -26,6 +26,13 @@ c_vd = c_pd - R_d               # Specific heat at constant volume [J/(kg*K)] = 
 kappa = R_d / c_pd              # Poisson constant R_d/c_pd (~0.2857)
 p_ref = 1.0e5                   # Reference pressure [Pa] (1000 hPa)
 p_atm_std = 101325.0            # Standard atmosphere [Pa] (1013.25 hPa)
+# ICON 2026.10 mo_physical_constants (gscp_ice).
+k_B_icon = 1.3806504e-23        # [J/K]
+# ICON gscp_ice homogeneous-nucleation inputs, noflag REAL(4) promoted to wp.
+rho_ice_icon_nucleation = 900.0  # [kg/m^3]
+M_water_icon_nucleation = float.fromhex("0x1.2729900000000p-6")  # [kg/mol]
+M_dry_icon_nucleation = float.fromhex("0x1.da7b0c0000000p-6")    # [kg/mol]
+
 # ICON reference atmosphere (mo_vertical_grid / icon4py constants.py):
 # T(z) = (T0 - dT) + dT exp(-z/H), surface pressure p_atm_std.
 icon_ref_t0sl_bg = 288.15       # Sea-level temperature of the ICON reference state [K]
@@ -37,6 +44,7 @@ icon_ref_h_scal_bg = 10000.0    # Height scale of the ICON reference state [m]
 # ==============================================================================
 R_v = 461.51                    # Gas constant for water vapor [J/(kg*K)]
 c_pv = 1846.0                   # Specific heat of water vapor [J/(kg*K)]
+c_pv_icon = 1869.46             # [J/(kg*K)] ICON 2026.10 mo_physical_constants.f90:116 (cpv)
 c_pw = 4218.0                   # Specific heat of liquid water [J/(kg*K)]
 c_pi = 2106.0                   # Specific heat of ice [J/(kg*K)]
 L_v = 2.501e6                   # Latent heat of vaporization at 0C [J/kg]
@@ -48,6 +56,10 @@ L_f = 3.337e5                   # Latent heat of fusion at 0C [J/kg]
 L_s = L_v + L_f                 # Latent heat of sublimation at 0C [J/kg] (2.8347e6)
 rho_water = 1000.0              # Density of liquid water [kg/m^3]
 rho_ice = 917.0                 # Density of ice [kg/m^3]
+# ICON 2026.10 mo_physical_constants.f90:124, :172, :173 (used by the radar reflectivity port)
+rho_ice_icon = 916.7            # rhoice [kg/m^3]
+K_w_icon = 0.93                 # K_w_0, dielectric factor |K|^2 of liquid water [-]
+K_ice_icon = 0.176              # K_i_0, dielectric factor |K|^2 of ice [-]
 rho_snow = 330.0                # Density of dry snow on sea ice [kg/m^3] (CICE default)
 rho_snow_land = 250.0           # Bulk density of seasonal LAND snow [kg/m^3]: SWE -> depth for
                                 # the CLM5 burial of short plants (user-chosen 2026-10-03)
@@ -113,6 +125,13 @@ M_gas_ecrad = {
     "o3": 47.9982, "co2": 44.011, "ch4": 16.043, "n2o": 44.013,
     "cfc11": 137.3686, "cfc12": 120.914, "hcfc22": 86.469, "ccl4": 153.823,
 }
+# ICON release-2026.10-public mo_physical_constants.f90:54, :58 [g/mol].  ICON's dry air, CO2, CH4, N2O, O3
+# and CFC masses (:51-57, :67) equal the ecRad ones above.
+M_o2_icon = 31.9988             # amo2
+M_h2o_icon = 18.0154            # amw
+M_o_icon = 15.9994              # amo, atomic oxygen (:59)
+M_no_icon = 30.0061398          # amno (:60)
+M_n2_icon = 28.0134             # amn2 (:61)
 
 # ==============================================================================
 # Moisture Parameters
@@ -123,6 +142,13 @@ epsilon = R_d / R_v              # Molecular weight ratio (~0.622)
 # cam_cesm2_1_rel_60, used by thermo.saturation_*_goff_gratch).
 T_triple_cam = 273.16           # [K] h2otrip = shr_const_mod.F90:37 SHR_CONST_TKTRIP
 T_boil_cam = 373.16             # [K] tboil, wv_saturation.F90:71
+# CAM6 water heat capacities (shr_const_mod.F90; physconst cpliq / cpwv).  In
+# CAM6's ZM/CLUBB/MG2/cldfrc2m/drag physics only zm_conv.F90's parcel entropy
+# reads them (:4507, :4576, :4583); selected there by
+# ZhangMcFarlaneConfig.parcel_heat_capacities = "cam6".  Ours: c_pw 4218,
+# c_pv 1846.  CAM's cpice (2117.27; ours c_pi 2106) has no reader in that suite.
+c_pw_cam = 4188.0               # [J/(kg*K)] cpliq = SHR_CONST_CPFW (:50)
+c_pv_cam = 1810.0               # [J/(kg*K)] cpwv = SHR_CONST_CPWV (:48)
 
 # ==============================================================================
 # Cloud-microphysics material properties
@@ -152,6 +178,8 @@ T_ref_cam6_activation = 273.0       # [K]  CAM6 ndrop t0 (ndrop.F90:120); NOT T_
 # ports (CESM, CAM, COARE, KPP, NEMO, CLM5) use 0.4; a change needs fixtures
 # regenerated or per-port config.
 kappa_von_karman = 0.4
+# Shared ice momentum roughness (existing SeaIceConfig default); candidate MOST.
+z0_ice_default = 5e-4  # [m]
 lmd94_c_star = 10.0             # C*, KPP nonlocal-flux constant (Large, McWilliams &
                                 # Doney 1994, Rev. Geophys.: value with eq. 19, used in eq. 20)
 nemo_mxl0_z0_m = 0.1            # z0 [m] in the factorisation rn_mxl0 = kappa*z0 of NEMO's
@@ -257,6 +285,20 @@ ice_landfast_speed_stop_nemo = 5.0e-3  # [m/s] icesbc.F90:421
 ice_full_cover_margin_nemo = 1.0e-3
 ice_landfast_margin_nemo501 = 1.0e-2  # [-] NEMO 5.0.1 icesbc.F90:412 rn_amax - 0.01
 ice_growth_thickness_stop_nemo = 3.0  # [m]
+
+# ICON release-2026.10-public physics granules (mo_granules_phys.f90:15-22): rd differs
+# from R_d; cpd, rv and tmelt equal c_pd, R_v and T_freeze.
+R_d_icon = 287.04               # [J/(kg*K)] rd
+p0ref_icon = 1.0e5              # [Pa] mo_physical_constants.f90:156 p0ref (Exner reference)
+g_icon = 9.80665                # [m/s^2] grav
+L_v_icon = 2.5008e6             # [J/kg] alv
+kappa_h_icon = 2.2e-5           # [m^2/s] mo_physical_constants.f90:109 con_h (scalar conductivity of dry air)
+rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/cp_l - 1
+
+L_s_icon = 2.8345e6             # [J/kg] mo_granules_phys.f90:21 als
+Omega_icon = 7.29212e-5          # [rad/s] mo_physical_constants.f90:93 earth_angular_velocity
+dtdz_standardatm_icon = -6.5e-3  # [K/m] mo_physical_constants.f90:163 dtdz_standardatm
+sigma_sb_icon = 5.6704e-8        # [W/(m^2*K^4)] mo_physical_constants.f90:44 stbo (sigma_sb differs)
 
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c) carries its OWN thermodynamic
@@ -421,6 +463,8 @@ M_ch4 = 0.01604246              # [kg/mol] methane (NIST, 16.04246 g/mol)
 
 # Avogadro's number (CODATA 2019 SI redefinition — exact value).
 N_A = 6.02214076e23             # [1/mol] particles per mole
+N_A_icon = 6.02214179e23        # [1/mol] ICON 2026.10 mo_physical_constants.f90:41 (avo)
+R_gas_icon = 8.314472           # [J/(mol*K)] ICON 2026.10 mo_physical_constants.f90:43 (argas)
 
 # Dobson unit: molecules per m2 in a 10 um layer at 273.15 K / 101325 Pa
 # (Loschmidt 2.6867811e25 m-3 x 1e-5 m, WMO); kg/m2 per DU of ozone is

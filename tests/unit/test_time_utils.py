@@ -1,4 +1,4 @@
-"""Tests for ``legoesm.forcing.time_utils``.
+"""Tests for ``legoesm.core.time_utils``.
 
 Covers:
 - Backward compatibility of the existing ``day_to_calendar`` API.
@@ -11,7 +11,7 @@ Covers:
 from __future__ import annotations
 
 import pytest
-from legoesm.forcing.time_utils import (
+from legoesm.core.time_utils import (
     NOLEAP_DAYS_PER_MONTH,
     NOLEAP_DAYS_PER_YEAR,
     NOLEAP_MONTH_STARTS,

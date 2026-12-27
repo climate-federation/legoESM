@@ -70,8 +70,9 @@ aerosol_forcing: external         # 2005-2014 monthly climatology (U2; VOTED W1 
 aerosol_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim2005-2014.nc
 aerosol_ccn_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/clim/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg_clim2005-2014.nc
 # volcanic aerosol: OFF, no file (VOTED S1 a/a/a: E&M had none)
-# minor halogens: radiation always carries HCFC-22 240 / CCl4 75 / CF4 85 pptv
-#   (rrtmgp.py global means), independent of ghg_forcing (VOTED S2 a/a/a: keep them)
+# minor halogens: HCFC-22 240 / CCl4 75 / CF4 85 / CFC-11 220 / CFC-12 500 pptv
+#   (hcfc22/ccl4/cf4/cfc11/cfc12_pptv defaults),
+#   independent of ghg_forcing (VOTED S2 a/a/a: keep them)
 # ocean freshwater normalization stays on (MPAS ocean recipe; VOTED S3 a/a/b).
 #   KNOWN GAP (pre-existing): the owned-surface exchange diagnostics compare
 #   fluxes before the global-mean subtraction, so they do not show it

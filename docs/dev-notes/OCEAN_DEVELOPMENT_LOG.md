@@ -1161,7 +1161,7 @@ The reported -2.87e-3 "remaining drift" turned out to be a **diagnostic artifact
 | latlon_regional | 1.83e-17 |
 | mpas_regional | 1.86e-17 |
 
-**Same issue exists on cubed-sphere** (`barotropic.py` line 231) but is deferred until the face-boundary instability (#100) is resolved.
+**Same issue exists on cubed-sphere** (the former A-grid `barotropic.py` solver, retired in #3031) but was deferred until the face-boundary instability (#100) is resolved.
 
 ---
 

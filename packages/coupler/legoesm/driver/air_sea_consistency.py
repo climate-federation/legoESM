@@ -155,6 +155,10 @@ def validate_air_sea_consistency(atm_config, coupler_config) -> None:
     """
     from legoesm.coupler.config import CouplerConfig
 
+    if getattr(atm_config, "turbulence", None) == "icon_vdiff":
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
+
     if getattr(atm_config, "surface_bulk_scheme", None) == "none":
         # The coupler ocean tile always runs its own bulk law, so an
         # atmosphere with no surface exchange cannot share an interface with it.

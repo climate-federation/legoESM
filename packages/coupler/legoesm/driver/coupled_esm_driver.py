@@ -44,7 +44,7 @@ def _insolation_weighted_cosine(lat, lon, doy, hour, orbit):
     intervals at sunrise and sunset. Equal endpoints also cover a zero-duration
     diagnostic call (instantaneous geometry).
     """
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
 
     mu = jax.vmap(lambda d, h: cos_zenith_angle(lat, lon, d, h, orbit=orbit))(doy, hour)
     low = jnp.minimum(mu[:-1], mu[1:])
@@ -1154,7 +1154,10 @@ class CoupledESMDriver:
         from legoesm.ocean.fidelity.nemo_match_recipe import (
             nemo_match_mpas_model_config,
         )
-        from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
+        from legoesm.core.field import Field
+        from legoesm.ocean.init_mpas import (
+            DEEPMIP_EOCENE_S_PSU, REST_T_DEEP_C, deepmip_eocene_temperature_C,
+            rest_state_mpas_ocean)
         from legoesm.ocean.vertical import create_ocean_z_star
         from legoesm import constants
 
@@ -1225,16 +1228,25 @@ class CoupledESMDriver:
             # cold-over-warm is unstable at 35 psu: deep water no warmer than
             # the surface (VOTED a/a/c), so polar columns start neutral
             T_deep_C = np.minimum(REST_T_DEEP_C, T_surf_C)
-        elif cfg.ocean_ic == "rest":
+        elif cfg.ocean_ic in ("rest", "deepmip_eocene"):
             T_surf_C = float(T_sfc_mean) - float(constants.T_freeze)
             T_deep_C = REST_T_DEEP_C
         else:
             raise ValueError(
-                f"MPAS ocean: ocean_ic must be 'rest' or 'qobs', got {cfg.ocean_ic!r}.")
+                "MPAS ocean: ocean_ic must be 'rest', 'qobs' or 'deepmip_eocene', "
+                f"got {cfg.ocean_ic!r}.")
         self._ocean_state = rest_state_mpas_ocean(
             mesh, z_coord, T_water_init_C=T_surf_C, T_deep=T_deep_C, H_max=cfg.ocean_H_max_m,
             land_lat_threshold=90.0,
+            **({"S_uniform": DEEPMIP_EOCENE_S_PSU} if cfg.ocean_ic == "deepmip_eocene" else {}),
         )
+        if cfg.ocean_ic == "deepmip_eocene":
+            _T = self._ocean_state.T
+            self._ocean_state = self._ocean_state._replace(T=Field(
+                data=jnp.asarray(deepmip_eocene_temperature_C(
+                    np.asarray(mesh.latCell), -np.asarray(z_coord.z_full_ref)),
+                    dtype=_T.data.dtype),
+                name=_T.name, dims=_T.dims, units=_T.units))
         geo = self._atm.config.geography
         if geo:
             # depth from the geography, wet = atm f_land < 1 on the shared mesh
@@ -1843,7 +1855,7 @@ class CoupledESMDriver:
             surface_temperature_for_lw_boundary,
         )
 
-        # Only correlated-k schemes (RRTMGP/RRTMG) honour the PAIRED dynamic
+        # Correlated-k schemes (RRTMGP/RRTMG/ecRad) honour the PAIRED dynamic
         # (T_rad, eps_grid) surface boundary, so they get the flux-conserving
         # radiative-equivalent temperature + dynamic emissivity.  Gray/none use
         # an idealized black surface (eps=1) and ignore the dynamic emissivity;
@@ -1852,7 +1864,7 @@ class CoupledESMDriver:
         # over-emit by 1/eps_grid, so they keep the area-weighted skin
         # temperature instead.  See physics_pipeline gray radiation_fn.
         _conservative_lw = getattr(
-            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg")
+            self.atm_config, "radiation", "gray") in ("rrtmgp", "rrtmg", "ecrad_ifs")
 
         def _seed_blend(day):
             # Same static blend the atmosphere radiation would use, as
@@ -2275,7 +2287,7 @@ class CoupledESMDriver:
         doy, _ = self._atm._calendar_for_radiation(day)
         lat = self._atm._grid_lat
         if lat is not None:
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 daily_mean_insolation, earth_sun_distance_factor,
             )
             # Solar constant from legoesm.constants per CLAUDE.md.
@@ -3398,7 +3410,7 @@ class CoupledESMDriver:
         if (self._last_sfc_response is not None
                 and self._last_atm_precip is not None
                 and dt_segment > 0.0):
-            from legoesm.diagnostics.column_integrals import column_water_vapor
+            from legoesm.core.column_integrals import column_water_vapor
             from legoesm.diagnostics.water_budget import atm_moisture_residual
             atm_area = getattr(self._atm.grid, "grid_area", None)
             _st = self._atm.state
@@ -3468,7 +3480,7 @@ class CoupledESMDriver:
                 and _foa is not None
                 and dt_segment > 0.0):
             try:
-                from legoesm.diagnostics.column_integrals import (
+                from legoesm.core.column_integrals import (
                     column_water_vapor,
                 )
                 from legoesm.diagnostics.water_budget import (
@@ -3485,7 +3497,9 @@ class CoupledESMDriver:
                     # (same (1/g) INT q dp mass weighting); each accessor is
                     # None when that species is not carried (dry/kessler).
                     w_atm = column_water_vapor(self._atm.current_tracer("q_v"), p_s, dsig)
-                    for _qn in ("q_c", "q_r", "q_i", "q_s", "q_g"):
+                    # condensate MASS only (the microphysics declaration;
+                    # P3's q_s/q_g hold rime mass inside q_i / rime volume)
+                    for _qn in self._atm._water_mass_names()[1:]:
                         _qx = self._atm.current_tracer(_qn)
                         if _qx is not None:
                             w_atm = w_atm + column_water_vapor(_qx, p_s, dsig)

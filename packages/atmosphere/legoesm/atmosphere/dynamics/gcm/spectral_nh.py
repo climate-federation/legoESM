@@ -60,35 +60,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
-from legoesm.parallel.metal import place_spectral_grid
-from legoesm.core.operators_3d import (
-    vertical_advection_height,
-)
-from legoesm.grids.gaussian import (
-    GaussianGrid,
-    create_gaussian_grid,
-    sh_analysis,
-    sh_synthesis,
-    sh_analysis_3d,
-    sh_synthesis_3d,
-    sh_analysis_oc2_3d,
-    sh_analysis_dmu_3d,
-    uv_from_vordiv_3d,
-    spectral_hyperdiffusion_3d,
-    sh_synthesis_H_3d,
-    dealiasing_mask,
-    exponential_spectral_filter,
-    spectral_gradient_3d,
-)
-from legoesm.grids.vertical import (
-    HeightCoordinate,
-    TerrainMetric,
-    create_height_coordinate,
-    compute_terrain_metric,
-)
-from legoesm.thermo import saturation_mixing_ratio
-from legoesm.timestepping.tridiagonal import thomas_solve_batched
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     NH_CONDENSATE_SLOTS,
     NH_VAPOUR_SLOT,
@@ -96,13 +67,61 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     moist_theta_factors,
     precompute_si_tridiag_bands,
 )
-from legoesm.core.sponge import sponge_profile, validate_sponge_shape
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    TC1_PARAMS,
+    TC2_PARAMS,
+    TC3_PARAMS,
+    isothermal_theta_ref,
+    piecewise_lapse_theta_ref,
+    tc3_balanced_perturbations,
+)
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_sounding as _squall_line_sounding,
+)
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_theta_fn as _squall_line_theta_fn,
+)
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
+from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_full
+from legoesm.core.field import Field
+from legoesm.core.operators_3d import (
+    vertical_advection_height,
+)
+from legoesm.core.sponge import sponge_profile
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    create_gaussian_grid,
+    dealiasing_mask,
+    sh_analysis,
+    sh_analysis_3d,
+    sh_analysis_dmu_3d,
+    sh_analysis_oc2_3d,
+    sh_synthesis,
+    sh_synthesis_3d,
+    sh_synthesis_H_3d,
+    spectral_gradient_3d,
+    spectral_hyperdiffusion_3d,
+    uv_from_vordiv_3d,
+)
+from legoesm.grids.vertical import (
+    HeightCoordinate,
+    TerrainMetric,
+    compute_base_state_3d,
+    compute_terrain_metric,
+    create_height_coordinate,
+    has_terrain,
+    height_interface_interpolation,
+    height_surface_extrapolation,
+)
+from legoesm.parallel.metal import place_spectral_grid
+from legoesm.thermo import saturation_mixing_ratio
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
-    split_explicit_step,
     SplitExplicitConfig,
+    split_explicit_step,
 )
+from legoesm.timestepping.tridiagonal import thomas_solve_batched
+
 from legoesm import constants
 
 _COS_LAT_MIN = 1.0e-6
@@ -188,22 +207,6 @@ class SpectralNHConfig(NamedTuple):
     # default; a run whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
-    # unchanged) or "sam_rational" (SAM damping.f90) -- same name and meaning
-    # as CompressibleEulerConfig.sponge_profile_shape.
-    sponge_profile_shape: str = "sin2"
-    # Opt-in post-step exponential spectral filter (OFF by default =
-    # bit-identical): exp(-alpha (n/n_max)^order) with the value
-    # ``spectral_filter_strength`` at n_max -- the shared
-    # grids.gaussian.exponential_spectral_filter, same names and meaning as
-    # SpectralPEConfig.spectral_filter_{order,strength}.  Applied to vor, div,
-    # theta' and w; NOT to J*rho' or the tracer densities (the mass
-    # prognostics, cf. spectral PE leaving lnps unfiltered), so dry mass and
-    # tracer mass are untouched.  The filter is 1 at n = 0, so the unweighted
-    # global means of vor/div/theta'/w are preserved; the mass-weighted
-    # integral of J rho theta is not (theta' is filtered, J rho' is not).
-    spectral_filter_order: int = 8
-    spectral_filter_strength: float = 0.0
 
 
 
@@ -219,6 +222,45 @@ class SpectralNHConfig(NamedTuple):
 # =============================================================================
 # Slow tendency computation
 # =============================================================================
+
+def _terrain_terms(u, v, grid, height_coord, terrain_metric):
+    """Level slopes and u.grad(z) at interfaces, using spectral derivatives.
+
+    Physical z, zstar and w are positive UPWARD; array indices run downward.
+    z = h + J*zstar, so s = (1-zstar/H)*grad(h) has a POSITIVE sign.
+    MPAS-A interface interpolation and ground extrapolation are shared.
+    """
+    dhdx, dhdy = spectral_gradient_3d(
+        grid, sh_analysis_3d(grid, terrain_metric.z_s[..., None]))
+    full_factor = 1.0 - height_coord.z_full / height_coord.H
+    half_factor = 1.0 - height_coord.z_half / height_coord.H
+    sx, sy = dhdx * full_factor, dhdy * full_factor
+    u_half = jnp.concatenate([
+        jnp.zeros_like(u[..., :1]), height_interface_interpolation(u, height_coord.dz),
+        height_surface_extrapolation(u, height_coord.dz)[..., None]], axis=-1)
+    v_half = jnp.concatenate([
+        jnp.zeros_like(v[..., :1]), height_interface_interpolation(v, height_coord.dz),
+        height_surface_extrapolation(v, height_coord.dz)[..., None]], axis=-1)
+    projection = half_factor * (dhdx * u_half + dhdy * v_half)
+    return sx, sy, projection
+
+
+def _with_ground_w(state, grid, height_coord, terrain_metric, mask=None):
+    """Diagnose the representable kinematic boundary after an RK blend."""
+    if not has_terrain(terrain_metric):
+        return state
+    uc, vc = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
+    cos_lat = jnp.clip(grid.cos_lat[:, None, None], _COS_LAT_MIN, None)
+    _, _, projection = _terrain_terms(
+        uc / cos_lat, vc / cos_lat, grid, height_coord, terrain_metric)
+    # z,w positive UPWARD: ground w = +u.grad(h). Only its active-band
+    # projection is representable; the acoustic MASS flux has Omega=0 exactly.
+    ground_hat = sh_analysis(grid, projection[..., -1])
+    if mask is not None:
+        ground_hat = ground_hat * mask
+    return state._replace(w_hat=state.w_hat.replace(
+        data=state.w_hat.data.at[:, 0].set(0.0).at[:, -1].set(ground_hat)))
+
 
 def spectral_nh_slow_tendencies(
     state: SpectralNHState,
@@ -329,6 +371,24 @@ def spectral_nh_slow_tendencies(
     pgf_x = c_p * theta_pgf * dpi_dx
     pgf_y = c_p * theta_pgf * dpi_dy
 
+    omega = w
+    if has_terrain(terrain_metric):
+        sx, sy, projection = _terrain_terms(u, v, grid, height_coord, terrain_metric)
+        # z and w positive UPWARD, top-to-bottom indices. The reference is
+        # pi0(zstar), NOT pi0(z): cp*theta0*d_star(pi0) = -g. Thus the
+        # acceleration gains +s*cp*theta/J*d_star(pi') - s*g*theta/(J*theta0).
+        # pgf is SUBTRACTED below, hence the opposite signs here. Retain the
+        # nonhydrostatic derivative; replacing it by buoyancy loses -s*a_w.
+        dpi_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_half
+        dpi_full = half_to_full(dpi_inner.reshape(-1, dpi_inner.shape[-1])).reshape(pi_p.shape)
+        pressure_z = (c_p * theta_pgf * dpi_full
+                      - buoyancy_coefficient(theta_0, gravity=config.g) * theta_pgf) / J[..., None]
+        pgf_x = pgf_x - sx * pressure_z
+        pgf_y = pgf_y - sy * pressure_z
+        # Omega = w - u.grad(z), positive UPWARD through zstar surfaces.
+        # Rigid boundaries carry ZERO cross-surface flux, even where ground w != 0.
+        omega = (w - projection).at[..., (0, -1)].set(0.0)
+
     # --- 6. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
     # is absorbed by sh_analysis_oc2_3d below.
@@ -395,8 +455,8 @@ def spectral_nh_slow_tendencies(
     # eight grid-space inputs first, then run a single batched oc2
     # call and a single batched dmu call instead of 4+4 = 8 sequential
     # SH analyses.
-    vert_adv_u = vertical_advection_height(u, w, dz, dz_half, J)
-    vert_adv_v = vertical_advection_height(v, w, dz, dz_half, J)
+    vert_adv_u = vertical_advection_height(u, omega, dz, dz_half, J)
+    vert_adv_v = vertical_advection_height(v, omega, dz, dz_half, J)
     vu_cos = vert_adv_u * grid.cos_lat[:, None, None]
     vv_cos = vert_adv_v * grid.cos_lat[:, None, None]
     theta_u_cos = theta_total * u_cos
@@ -492,11 +552,9 @@ def spectral_nh_slow_tendencies(
     dtheta_p_hat = -flux_theta_div + theta_div_hat
 
     # --- 16. Sponge layer damping ---
-    validate_sponge_shape(config.sponge_profile_shape)   # static: typo raises even when off
     if config.sponge_coeff > 0:
         sponge = sponge_profile(
             height_coord.z_full, H, config.sponge_width, config.sponge_coeff,
-            shape=config.sponge_profile_shape,
         )  # (nlev,)
         # Damp vorticity, divergence, theta toward reference
         dvor_hat = dvor_hat - sponge * state.vor_hat.data
@@ -505,7 +563,6 @@ def spectral_nh_slow_tendencies(
         # Damp w at half-levels (matching cubed-sphere and MPAS dycores)
         sponge_half = sponge_profile(
             height_coord.z_half, H, config.sponge_width, config.sponge_coeff,
-            shape=config.sponge_profile_shape,
         )  # (nlev+1,)
         dw_hat = dw_hat - sponge_half * state.w_hat.data
 
@@ -608,7 +665,7 @@ def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False, water=None,
+    *, return_mass_flux=False, water=None, terrain_projection=None,
 ):
     """Run acoustic substeps in grid space.
 
@@ -618,8 +675,9 @@ def _acoustic_substeps_grid(
     Returns ``(w, theta', rho')``; with ``return_mass_flux=True``
     ``((w, theta', rho'), mass_flux)`` where ``mass_flux`` (half levels,
     positive upward, zero at top and bottom) is the substep-integrated
-    vertical mass flux ``sum_s dt_s * rho_half * w`` [kg/m^2] that moved
-    rho'.  The model advances J*rho' and the tracer densities with its
+    vertical mass flux ``sum_s dt_s * rho_half * Omega`` [kg/m^2] that moved
+    rho'. Here Omega=w on flat terrain and Omega=w-u.grad(z) over terrain.
+    The model advances J*rho' and the tracer densities with its
     divergence (:func:`_tracer_vertical_flux_divergence`).
     """
     g = config.g
@@ -628,6 +686,7 @@ def _acoustic_substeps_grid(
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
     J = terrain_metric.jacobian  # (n_lat, n_lon)
+    terrain = has_terrain(terrain_metric)
 
     def substep_body(i, carry):
         w_c, theta_p_c, rho_p_c = carry[:3]
@@ -647,6 +706,10 @@ def _acoustic_substeps_grid(
         theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
+        if terrain:
+            # z,w positive UPWARD. The 1-D reference is defined on zstar:
+            # -cp*theta/J*d_star(pi0)-g = g*theta_b/(J*theta0)+g*(1/J-1).
+            buoyancy = buoyancy / J[..., None] + g * (1.0 / J[..., None] - 1.0)
 
         dw_dt_inner = (
             -c_p * theta_half_inner * dpi_dz_inner / J[..., None]
@@ -663,13 +726,17 @@ def _acoustic_substeps_grid(
         # the interior; one Pad HLO op vs alloc + scatter inside
         # the per-substep ``fori_loop`` body.
         pad_axes = ((0, 0),) * (w_new.ndim - 1)
-        rho_w = jnp.pad(rho_half * w_new[..., 1:-1], (*pad_axes, (1, 1)))
+        omega = w_new
+        if terrain_projection is not None:
+            # SUBTRACT u.grad(z): Omega is positive UPWARD across zstar.
+            omega = (w_new - terrain_projection).at[..., (0, -1)].set(0.0)
+        rho_w = jnp.pad(rho_half * omega[..., 1:-1], (*pad_axes, (1, 1)))
         vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
         vert_div = vert_div / J[..., None]
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (w_new[..., :-1] + w_new[..., 1:])
+        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
         nlev_local = theta_total.shape[-1]
         if nlev_local > 2:
             dz_half_val = height_coord.dz_half
@@ -702,7 +769,7 @@ def _acoustic_substeps_grid_semi_implicit(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
     height_coord, terrain_metric, config,
-    *, return_mass_flux=False, water=None,
+    *, return_mass_flux=False, water=None, terrain_projection=None,
 ):
     """Semi-implicit acoustic substeps in grid space (tridiagonal w solve).
 
@@ -722,6 +789,7 @@ def _acoustic_substeps_grid_semi_implicit(
     theta_0 = height_coord.theta_ref
     rho_0 = height_coord.rho_ref
     J = terrain_metric.jacobian
+    terrain = has_terrain(terrain_metric)
 
     dz_inner = 0.5 * (dz[:-1] + dz[1:])
     nlev = theta_p_grid.shape[-1]
@@ -745,6 +813,10 @@ def _acoustic_substeps_grid_semi_implicit(
         theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
+        if terrain:
+            # z,w positive UPWARD; same reference-metric force as the
+            # explicit kernel: +g*theta_b/(J*theta0) + g*(1/J-1).
+            buoyancy = buoyancy / J[..., None] + g * (1.0 / J[..., None] - 1.0)
 
         dw_dt_inner = (
             -c_p * theta_half_inner * dpi_dz_inner / J[..., None]
@@ -752,20 +824,31 @@ def _acoustic_substeps_grid_semi_implicit(
         )
 
         rhs = w_c[..., 1:-1] + dt_s * dw_dt_inner
+        if terrain_projection is not None:
+            # Solve for Omega = w - u.grad(z), whose rigid-boundary values
+            # are zero. The stage-held projection is an affine source;
+            # the shared column tridiagonal matrix is unchanged.
+            rhs = rhs - terrain_projection[..., 1:-1]
 
         w_inner_new = thomas_solve_batched(a_tri, b_tri, c_tri, rhs)
+        if terrain_projection is not None:
+            w_inner_new = w_inner_new + terrain_projection[..., 1:-1]
         w_new = w_c.at[..., 1:-1].set(w_inner_new)
 
         # --- Backward: update rho' ---
         rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
         pad_axes = ((0, 0),) * (w_new.ndim - 1)
-        rho_w = jnp.pad(rho_half * w_new[..., 1:-1], (*pad_axes, (1, 1)))
+        omega = w_new
+        if terrain_projection is not None:
+            # SUBTRACT u.grad(z): Omega is positive UPWARD across zstar.
+            omega = (w_new - terrain_projection).at[..., (0, -1)].set(0.0)
+        rho_w = jnp.pad(rho_half * omega[..., 1:-1], (*pad_axes, (1, 1)))
         vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
         vert_div = vert_div / J[..., None]
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (w_new[..., :-1] + w_new[..., 1:])
+        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
         if nlev > 2:
             dz_centered = dz_half[:-1] + dz_half[1:]
             inner_grad = (theta_total[..., :-2] - theta_total[..., 2:]) / dz_centered
@@ -1127,6 +1210,9 @@ class SpectralCompressibleEulerModel:
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or SpectralNHConfig()
+        if has_terrain(terrain_metric) and height_coord.n_levels < 3:
+            raise ValueError(
+                "spectral NH terrain needs >= 3 levels (shared MPAS-A ground extrapolation)")
         if self.config.small_earth_factor != 1.0:
             factor = self.config.small_earth_factor
             grid = grid._replace(
@@ -1170,31 +1256,6 @@ class SpectralCompressibleEulerModel:
         # enforces the band-limit at every stage;
         # exact no-op for band-limited states, and the n=0 row (global
         # mass / tracer integrals) is never touched.
-        self._spectral_filter = None
-        _sfs = self.config.spectral_filter_strength
-        if isinstance(_sfs, (bool, np.bool_)) or _sfs != 0.0:
-            if isinstance(_sfs, (bool, np.bool_)) or not (0.0 < _sfs <= 1.0):
-                raise ValueError(
-                    "spectral_filter_strength is the filter value at n_max: "
-                    f"0 (off) or in (0, 1], got {_sfs!r}")
-            _sfo = self.config.spectral_filter_order
-            if (isinstance(_sfo, (bool, np.bool_)) or not isinstance(_sfo, int)
-                    or _sfo <= 0):
-                raise ValueError(
-                    "spectral_filter_order must be a positive int, got "
-                    f"{self.config.spectral_filter_order!r}")
-            # Host float64 build, stored at the grid's runtime dtype (the
-            # spectral-SW recipe: no device float64 op on TPU/MPS) and on the
-            # grid's device, like the dealias mask (CPU when Metal places
-            # the spectral grid there).
-            self._spectral_filter = jax.device_put(
-                exponential_spectral_filter(
-                    np.asarray(self.grid.ls, dtype=np.float64),
-                    float(self.grid.n_max),
-                    order=self.config.spectral_filter_order,
-                    cutoff_fraction=float(_sfs), xp=np,
-                ).astype(np.dtype(self.grid.Pnm.dtype)),
-                self.grid.ls.sharding)   # same (n_sh,) layout as ls
         self._dealias_state = None
         if self.config.dealiasing_fraction > 0.0:
             self._dealias_state = dealiasing_mask(
@@ -1318,21 +1379,6 @@ class SpectralCompressibleEulerModel:
             tracers_hat=_cut(state.tracers_hat),
         )
 
-    def _apply_spectral_filter(self, state):
-        """Opt-in post-step exponential filter on vor/div/theta'/w (see
-        ``SpectralNHConfig.spectral_filter_strength``); identity when off."""
-        if self._spectral_filter is None:
-            return state
-        sf = self._spectral_filter
-
-        def _f(f):
-            return f.replace(data=f.data * sf.reshape(
-                (-1,) + (1,) * (f.data.ndim - 1)).astype(f.data.real.dtype))
-
-        return state._replace(
-            vor_hat=_f(state.vor_hat), div_hat=_f(state.div_hat),
-            theta_prime_hat=_f(state.theta_prime_hat), w_hat=_f(state.w_hat))
-
     def _apply_mass_fixer(self, state, target_mass=None):
         """Anchor ``∫ (J · rho_ref + J rho') · dz · dA`` to ``target_mass``
         (falls back to ``self._target_mass`` for the eager call sites).
@@ -1427,6 +1473,17 @@ class SpectralCompressibleEulerModel:
             # Prognostic is J*rho'; the acoustic solver works on rho'.
             rho_p_grid = theta_rho_w_grid[..., nlev_a:2 * nlev_a] / J[..., None]
             w_grid = theta_rho_w_grid[..., 2 * nlev_a:]
+            terrain_projection = None
+            if has_terrain(self.terrain_metric):
+                uc, vc = uv_from_vordiv_3d(self.grid, s.vor_hat.data, s.div_hat.data)
+                cos_lat = jnp.clip(self.grid.cos_lat[:, None, None], _COS_LAT_MIN, None)
+                _, _, terrain_projection = _terrain_terms(
+                    uc / cos_lat, vc / cos_lat, self.grid,
+                    self.height_coord, self.terrain_metric)
+                # z,w positive UPWARD; kinematic ground w = +u.grad(h).
+                # Omega = 0 at top and ground; mass/tracers use that SAME flux.
+                w_grid = w_grid.at[..., 0].set(0.0).at[..., -1].set(
+                    terrain_projection[..., -1])
 
             # Run acoustic substeps in grid space
             acoustic_fn = (
@@ -1454,6 +1511,7 @@ class SpectralCompressibleEulerModel:
                 self.height_coord, self.terrain_metric, self.config,
                 return_mass_flux=True,
                 water=(rq / rho_stage[..., None]) if n_tr > 0 else None,
+                terrain_projection=terrain_projection,
             )
             # J*rho' increment from the stage-integrated vertical mass flux
             # (positive upward, top-to-bottom index): bottom minus top over
@@ -1553,16 +1611,20 @@ class SpectralCompressibleEulerModel:
                 jax.device_put(state, self._cpu_device))
             # static terrain (#2704): the SSP-RK stage combinations move
             # phis_hat by ULPs; the step returns the input bytes
-            result_cpu = self._apply_spectral_filter(split_explicit_step(
+            result_cpu = split_explicit_step(
                 state_cpu, slow_tendency_fn, acoustic_update_fn,
                 dt, se_config,
-            )._replace(phis_hat=state_cpu.phis_hat))
+            )._replace(phis_hat=state_cpu.phis_hat)
+            result_cpu = _with_ground_w(result_cpu, self.grid, self.height_coord,
+                                         self.terrain_metric, self._dealias_state)
             state_new = jax.device_put(result_cpu, self._default_device)
         else:
-            state_new = self._apply_spectral_filter(split_explicit_step(
+            state_new = split_explicit_step(
                 self._apply_state_truncation(state), slow_tendency_fn,
                 acoustic_update_fn, dt, se_config,
-            )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
+            )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
+            state_new = _with_ground_w(state_new, self.grid, self.height_coord,
+                                       self.terrain_metric, self._dealias_state)
 
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot
@@ -1593,15 +1655,16 @@ class SpectralCompressibleEulerModel:
         )
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions()
         slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
-        state_new = self._apply_spectral_filter(split_explicit_step(
+        state_new = split_explicit_step(
             self._apply_state_truncation(state), slow_tendency_fn,
             acoustic_update_fn, dt, se_config,
-        )._replace(phis_hat=state.phis_hat))  # static terrain (#2704)
+        )._replace(phis_hat=state.phis_hat)  # static terrain (#2704)
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
                 and target_mass is not None):
             state_new = self._apply_mass_fixer(state_new, target_mass)
-        return state_new
+        return _with_ground_w(state_new, self.grid, self.height_coord,
+                              self.terrain_metric, self._dealias_state)
 
     def integrate(
         self,
@@ -1717,10 +1780,6 @@ def dcmip25_tc1_init_spectral(
     terrain_metric : TerrainMetric
         Terrain metric on Gaussian grid.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        piecewise_lapse_theta_ref,
-        TC1_PARAMS,
-    )
 
     p = {**TC1_PARAMS, **(params or {})}
 
@@ -1790,11 +1849,14 @@ def dcmip25_tc1_init_spectral(
         - one_over_a * sh_analysis_dmu_3d(grid, v_cos)
     )
 
-    # w = 0, perturbations = 0
+    # Physical-height resting atmosphere, encoded against the SAME 1-D
+    # reference as every model state. Shared MPAS base-state integration.
     n_sh = grid.n_sh
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
-    theta_p_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
-    rho_p_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
+    rest = nh_rest_state_spectral(
+        grid, height_coord, terrain_metric=terrain_metric, theta_ref_fn=theta_fn)
+    theta_p_hat = rest.theta_prime_hat.data
+    rho_p_hat = rest.jrho_prime_hat.data
 
     # Surface geopotential
     phis_grid = constants.g * z_s
@@ -1824,6 +1886,8 @@ def dcmip25_tc1_init_spectral(
         ),
     )
 
+    state = _with_ground_w(state, grid, height_coord, terrain_metric,
+                           dealiasing_mask(grid, dealiasing_fraction))
     return state, height_coord, terrain_metric
 
 
@@ -1831,10 +1895,14 @@ def nh_rest_state_spectral(
     grid: GaussianGrid,
     height_coord: HeightCoordinate,
     n_tracers: int = 0,
+    *, terrain_metric: TerrainMetric | None = None, theta_ref_fn=None,
 ) -> SpectralNHState:
     """Create a rest-state initial condition in spectral space.
 
-    All perturbations are zero, wind is zero.
+    Wind is zero. With terrain, use the shared MPAS physical-height base
+    state, encoded as theta-theta0 and J*(rho-rho0) against the existing
+    one-dimensional reference. theta_ref_fn must be the coordinate's profile.
+    Flat terrain retains the original exactly-zero perturbations.
     """
     nlev = len(height_coord.z_full)
     n_sh = grid.n_sh
@@ -1851,8 +1919,14 @@ def nh_rest_state_spectral(
     rho_p_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
     phis_hat = jnp.zeros(n_sh, dtype=jnp.complex128)
     tracers_hat = jnp.zeros((n_sh, nlev, max(n_tracers, 1)), dtype=jnp.complex128)
+    if terrain_metric is not None and has_terrain(terrain_metric):
+        base = compute_base_state_3d(height_coord, terrain_metric, theta_ref_fn)
+        theta_p_hat = sh_analysis_3d(grid, base.theta - height_coord.theta_ref)
+        rho_p_hat = sh_analysis_3d(
+            grid, terrain_metric.jacobian[..., None] * (base.rho - height_coord.rho_ref))
+        phis_hat = sh_analysis(grid, constants.g * terrain_metric.z_s)
 
-    return SpectralNHState(
+    state = SpectralNHState(
         vor_hat=Field(data=vor_hat, name="vor_hat", dims=dims_3d, units="1/s"),
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),
         w_hat=Field(data=w_hat, name="w_hat", dims=dims_w, units="m/s"),
@@ -1867,6 +1941,7 @@ def nh_rest_state_spectral(
             data=tracers_hat, name=_JRQ_NAME, dims=dims_tr, units="kg/m^3",
         ),
     )
+    return state
 
 
 def dcmip25_tc2_init_spectral(
@@ -1896,10 +1971,6 @@ def dcmip25_tc2_init_spectral(
         orography is truncated to it (:func:`band_limited_orography`).
         Must equal the model's ``SpectralNHConfig.dealiasing_fraction``.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        isothermal_theta_ref,
-        TC2_PARAMS,
-    )
 
     p = {**TC2_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
@@ -1965,8 +2036,10 @@ def dcmip25_tc2_init_spectral(
 
     n_sh = small_grid.n_sh
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
-    theta_p_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
-    rho_p_hat = jnp.zeros((n_sh, nlev), dtype=jnp.complex128)
+    rest = nh_rest_state_spectral(
+        small_grid, height_coord, terrain_metric=terrain_metric, theta_ref_fn=theta_fn)
+    theta_p_hat = rest.theta_prime_hat.data
+    rho_p_hat = rest.jrho_prime_hat.data
     phis_hat = sh_analysis(small_grid, (constants.g * z_s).astype(jnp.float64))
     tracers_hat = jnp.zeros((n_sh, nlev, 1), dtype=jnp.complex128)
 
@@ -1975,7 +2048,7 @@ def dcmip25_tc2_init_spectral(
     dims_2d = ("spectral",)
     dims_tr = ("spectral", "level", "tracer")
 
-    return SpectralNHState(
+    state = SpectralNHState(
         vor_hat=Field(data=vor_hat, name="vor_hat", dims=dims_3d, units="1/s"),
         div_hat=Field(data=div_hat, name="div_hat", dims=dims_3d, units="1/s"),
         w_hat=Field(data=w_hat, name="w_hat", dims=dims_w, units="m/s"),
@@ -1983,7 +2056,10 @@ def dcmip25_tc2_init_spectral(
         jrho_prime_hat=Field(data=rho_p_hat, name=_JRHO_NAME, dims=dims_3d, units="kg/m^3"),
         phis_hat=Field(data=phis_hat, name="phis_hat", dims=dims_2d, units="m^2/s^2"),
         tracers_hat=Field(data=tracers_hat, name=_JRQ_NAME, dims=dims_tr, units="kg/m^3"),
-    ), height_coord, terrain_metric
+    )
+    state = _with_ground_w(state, small_grid, height_coord, terrain_metric,
+                           dealiasing_mask(small_grid, dealiasing_fraction))
+    return state, height_coord, terrain_metric
 
 
 def dcmip25_tc3_init_spectral(
@@ -2027,11 +2103,6 @@ def dcmip25_tc3_init_spectral(
     params : dict, optional
         Override default parameters.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        TC3_PARAMS,
-        squall_line_sounding as _squall_line_sounding,
-        squall_line_theta_fn as _squall_line_theta_fn,
-    )
 
     p = {**TC3_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
@@ -2074,9 +2145,6 @@ def dcmip25_tc3_init_spectral(
     n_sh = small_grid.n_sh
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
     if balanced:
-        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-            tc3_balanced_perturbations,
-        )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(   # (n_lat, nlev)
             small_grid.lat, height_coord, u_profile)
         ones = jnp.ones((1, n_lon, 1))

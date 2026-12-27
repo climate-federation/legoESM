@@ -88,6 +88,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
+from legoesm.parallel.mesh import multiprocess_safe_device_put
 
 
 # ============================================================================
@@ -490,7 +491,6 @@ def shard_ensemble(
     pytree
         State with arrays sharded across devices.
     """
-    from legoesm.parallel.mesh import multiprocess_safe_device_put
     sharding = NamedSharding(mesh, PartitionSpec('ensemble'))
     replicated = NamedSharding(mesh, PartitionSpec())
 

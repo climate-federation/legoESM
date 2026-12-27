@@ -319,7 +319,7 @@ def _load_sfno_full_norm_stats(checkpoint_path):
     """
     import os
 
-    from legoesm.ml.normalization import load_normalization_stats
+    from legoesm.core.normalization import load_normalization_stats
 
     path = sfno_full_norm_stats_path(checkpoint_path)
     if not os.path.exists(path):
@@ -557,6 +557,8 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             gwd_scheme=str(cfg.get("aimip_gwd", "mcfarlane")),
             microphysics_scheme=str(cfg.get(
                 "aimip_microphysics", _default_schemes()["microphysics"])),
+            seifert_beheng_variant=str(cfg.get(
+                "aimip_seifert_beheng_variant", "gsam_m2005")),
             allow_unfilled_families=parse_bool_flag(
     cfg.get("aimip_allow_unfilled_families", False)),
             cloud_scheme=str(cfg.get("aimip_cloud", "xu_randall")),

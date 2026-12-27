@@ -8,6 +8,7 @@
 # Radiation reads CLOUDSC's advected cloud fraction (cloud_fraction_ifs) over
 # the whole column, with CLOUDSC's grid-mean condensate (VC3a, VC24).
 include: amip_production.yaml
+rrtmgp_aerosol_delta_scaling: true  # default preference; ecRad uses its own optics
 
 microphysics: ifs_cloudsc          # OpenIFS 49r1 CLOUDSC (ifs_cloudsc.py)
 convection: bechtold               # the IFS convection ...

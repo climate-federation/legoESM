@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from legoesm import constants
-from legoesm.diagnostics.column_integrals import column_mass_integral
+from legoesm.core.column_integrals import column_mass_integral
 
 #: Prognostic water species as the checkpoint writer names them.
 DEFAULT_SPECIES = ("trc_q_c", "trc_q_i", "trc_q_r", "trc_q_s", "trc_q_g", "trc_q_v")

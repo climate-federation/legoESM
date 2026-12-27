@@ -340,11 +340,14 @@ class TestRemapIndependence:
 
 
 class TestFV3NativeGuards:
-    def test_fp32_grid_construction_fails_closed(self):
-        # codex P1: without x64 the ED grid is generated in fp32 — seam
-        # nodes stop being bit-equal and 'exact' metrics would be a lie.
-        # Must raise, never fall back to chord metrics.  Run in a clean
-        # subprocess so this file's module-scope x64 enable can't mask it.
+    def test_fp32_grid_construction_is_float64_or_refused(self):
+        # With x64 off a concrete base is built in float64 and cast to 32-bit
+        # (b18a71e16f), so its geometry must equal the x64 build cast to 32-bit,
+        # bit for bit.  The f_* and grad_* coefficients also read 32-bit base
+        # fields: one float32 epsilon of the field maximum (measured 8.6e-8;
+        # float32-rounded positions give 1.9e-6).  A traced base cannot take
+        # that route: it must raise, never fall back to chord metrics.  Run in
+        # a clean subprocess so this file's module-scope x64 enable can't mask it.
         import subprocess
         import sys
 
@@ -354,14 +357,30 @@ class TestFV3NativeGuards:
             "from legoesm.grids.cubed_sphere import create_cubed_sphere\n"
             "from legoesm.grids.cubed_sphere_cdgrid import "
             "create_cubed_sphere_cdgrid\n"
+            "assert not jax.config.jax_enable_x64\n"
             "g = create_cubed_sphere(4, gnomonic='ed')\n"
+            "cd = create_cubed_sphere_cdgrid(g)\n"
+            "with jax.enable_x64(True):\n"
+            "    ref = create_cubed_sphere_cdgrid(\n"
+            "        create_cubed_sphere(4, gnomonic='ed', dtype=np.float64))\n"
+            "for k in set(cd._fields) - {'base'}:\n"
+            "    a, b = np.asarray(getattr(cd, k)), np.asarray(getattr(ref, k))\n"
+            "    assert a.dtype == np.float32, (k, a.dtype)\n"
+            "    if k.startswith(('f_', 'grad_')):\n"
+            "        np.testing.assert_allclose(\n"
+            "            a, b, rtol=0.0, equal_nan=False, err_msg=k,\n"
+            "            atol=np.finfo(np.float32).eps * np.abs(b).max())\n"
+            "    else:\n"
+            "        assert a.tobytes() == b.astype(np.float32).tobytes(), k\n"
+            "print('FP32_MATCHES_X64')\n"
             "try:\n"
-            "    create_cubed_sphere_cdgrid(g)\n"
+            "    jax.jit(lambda x: create_cubed_sphere_cdgrid(\n"
+            "        g._replace(lon=x)).area_corner)(g.lon)\n"
             "except ValueError as e:\n"
             "    assert 'float64' in str(e), e\n"
             "    print('FAILED_CLOSED_OK')\n"
             "else:\n"
-            "    raise SystemExit('fp32 ED cdgrid did NOT fail closed')\n"
+            "    raise SystemExit('traced fp32 ED cdgrid did NOT fail closed')\n"
         )
         env = dict(os.environ)
         env.pop("JAX_ENABLE_X64", None)
@@ -369,6 +388,7 @@ class TestFV3NativeGuards:
         out = subprocess.run(
             [sys.executable, "-c", code], env=env,
             capture_output=True, text=True, timeout=600)
+        assert "FP32_MATCHES_X64" in out.stdout, (out.stdout, out.stderr)
         assert "FAILED_CLOSED_OK" in out.stdout, (out.stdout, out.stderr)
 
     def test_ed_panel_cdgrid_fails_closed(self):

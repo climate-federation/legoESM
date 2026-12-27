@@ -1,0 +1,963 @@
+{
+ "chains": {
+  "2": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 406,
+   "cell_indexed": false,
+   "arms": [
+    "406: l_cv",
+    "ELSE"
+   ]
+  },
+  "1": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 405,
+   "cell_indexed": false,
+   "arms": [
+    "405: PRESENT(l_cv)",
+    "ELSE"
+   ]
+  },
+  "3": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 415,
+   "cell_indexed": false,
+   "arms": [
+    "415: PRESENT(ithermo_water)",
+    "ELSE"
+   ]
+  },
+  "4": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 435,
+   "cell_indexed": false,
+   "arms": [
+    "435: lsuper_coolw",
+    "438: lorig_icon",
+    "ELSE"
+   ]
+  },
+  "5": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 456,
+   "cell_indexed": false,
+   "arms": [
+    "456: PRESENT(ivstart)",
+    "ELSE"
+   ]
+  },
+  "6": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 461,
+   "cell_indexed": false,
+   "arms": [
+    "461: PRESENT(ivend)",
+    "ELSE"
+   ]
+  },
+  "7": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 466,
+   "cell_indexed": false,
+   "arms": [
+    "466: PRESENT(kstart)",
+    "ELSE"
+   ]
+  },
+  "8": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 471,
+   "cell_indexed": false,
+   "arms": [
+    "471: PRESENT(idbg)",
+    "ELSE"
+   ]
+  },
+  "9": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 476,
+   "cell_indexed": false,
+   "arms": [
+    "476: PRESENT(ldiag_ttend)",
+    "ELSE"
+   ]
+  },
+  "10": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 481,
+   "cell_indexed": false,
+   "arms": [
+    "481: PRESENT(ldiag_qtend)",
+    "ELSE"
+   ]
+  },
+  "11": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 491,
+   "cell_indexed": false,
+   "arms": [
+    "491: lldiag_ttend",
+    "(no arm taken)"
+   ]
+  },
+  "12": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 496,
+   "cell_indexed": false,
+   "arms": [
+    "496: lldiag_qtend",
+    "(no arm taken)"
+   ]
+  },
+  "13": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 510,
+   "cell_indexed": false,
+   "arms": [
+    "510: izdebug > 15",
+    "(no arm taken)"
+   ]
+  },
+  "14": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 515,
+   "cell_indexed": false,
+   "arms": [
+    "515: izdebug > 20",
+    "(no arm taken)"
+   ]
+  },
+  "15": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 521,
+   "cell_indexed": false,
+   "arms": [
+    "521: izdebug > 50",
+    "(no arm taken)"
+   ]
+  },
+  "16": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 603,
+   "cell_indexed": false,
+   "arms": [
+    "603: lvariable_lh",
+    "(no arm taken)"
+   ]
+  },
+  "17": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 637,
+   "cell_indexed": true,
+   "arms": [
+    "637: ldass_lhn",
+    "(no arm taken)"
+   ]
+  },
+  "19": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 694,
+   "cell_indexed": true,
+   "arms": [
+    "694: isnow_n0temp == 1",
+    "702: isnow_n0temp == 2",
+    "ELSE"
+   ]
+  },
+  "20": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 737,
+   "cell_indexed": true,
+   "arms": [
+    "737: k == ke",
+    "(no arm taken)"
+   ]
+  },
+  "21": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 739,
+   "cell_indexed": true,
+   "arms": [
+    "739: zvzs(iv) == 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "18": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 693,
+   "cell_indexed": true,
+   "arms": [
+    "693: llqs",
+    "(no arm taken)"
+   ]
+  },
+  "23": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 753,
+   "cell_indexed": true,
+   "arms": [
+    "753: k == ke",
+    "(no arm taken)"
+   ]
+  },
+  "24": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 755,
+   "cell_indexed": true,
+   "arms": [
+    "755: zvzr(iv) == 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "22": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 750,
+   "cell_indexed": true,
+   "arms": [
+    "750: llqr",
+    "(no arm taken)"
+   ]
+  },
+  "26": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 767,
+   "cell_indexed": true,
+   "arms": [
+    "767: zvzi(iv) == 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "25": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 764,
+   "cell_indexed": true,
+   "arms": [
+    "764: llqi",
+    "(no arm taken)"
+   ]
+  },
+  "27": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 773,
+   "cell_indexed": true,
+   "arms": [
+    "773: k == ke",
+    "(no arm taken)"
+   ]
+  },
+  "29": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 846,
+   "cell_indexed": true,
+   "arms": [
+    "846: qig+qcg > zqmin",
+    "(no arm taken)"
+   ]
+  },
+  "30": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 849,
+   "cell_indexed": true,
+   "arms": [
+    "849: tg < ztrfrz",
+    "(no arm taken)"
+   ]
+  },
+  "31": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 853,
+   "cell_indexed": true,
+   "arms": [
+    "853: llqi",
+    "(no arm taken)"
+   ]
+  },
+  "28": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 844,
+   "cell_indexed": true,
+   "arms": [
+    "844: llqr",
+    "(no arm taken)"
+   ]
+  },
+  "32": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 862,
+   "cell_indexed": true,
+   "arms": [
+    "862: llqs",
+    "(no arm taken)"
+   ]
+  },
+  "34": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 884,
+   "cell_indexed": true,
+   "arms": [
+    "884: llqs",
+    "(no arm taken)"
+   ]
+  },
+  "33": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 878,
+   "cell_indexed": true,
+   "arms": [
+    "878: llqi .OR. llqs",
+    "(no arm taken)"
+   ]
+  },
+  "37": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 898,
+   "cell_indexed": true,
+   "arms": [
+    "898: lsuper_coolw .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "36": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 897,
+   "cell_indexed": true,
+   "arms": [
+    "897: qvg > zqvsi",
+    "(no arm taken)"
+   ]
+  },
+  "35": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 895,
+   "cell_indexed": true,
+   "arms": [
+    "895: ( tg < zthet .AND. qvg >  8.E-6_wp .AND. qig <= 0.0_wp )",
+    "(no arm taken)"
+   ]
+  },
+  "41": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 923,
+   "cell_indexed": true,
+   "arms": [
+    "923: qcg > 1.0E-6_wp",
+    "ELSE"
+   ]
+  },
+  "40": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 916,
+   "cell_indexed": true,
+   "arms": [
+    "916: iautocon == 0",
+    "920: iautocon == 1",
+    "(no arm taken)"
+   ]
+  },
+  "42": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 937,
+   "cell_indexed": true,
+   "arms": [
+    "937: llqs",
+    "(no arm taken)"
+   ]
+  },
+  "43": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 941,
+   "cell_indexed": true,
+   "arms": [
+    "941: tg >= t0",
+    "(no arm taken)"
+   ]
+  },
+  "39": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 915,
+   "cell_indexed": true,
+   "arms": [
+    "915: tg > zthn",
+    "ELSE"
+   ]
+  },
+  "45": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 964,
+   "cell_indexed": true,
+   "arms": [
+    "964: lsuper_coolw .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "44": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 963,
+   "cell_indexed": true,
+   "arms": [
+    "963: tg <= 267.15_wp .AND. qig <= 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "47": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 975,
+   "cell_indexed": true,
+   "arms": [
+    "975: lsuper_coolw",
+    "ELSE"
+   ]
+  },
+  "46": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 974,
+   "cell_indexed": true,
+   "arms": [
+    "974: tg < ztrfrz .AND. qrg > 0.1_wp*qcg",
+    "(no arm taken)"
+   ]
+  },
+  "49": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 989,
+   "cell_indexed": true,
+   "arms": [
+    "989: qv(iv,k-1) + qc(iv,k-1) < zqvsw_up(iv) .AND. qi(iv,k-1) + qs(iv,k-1) < zqmin",
+    "ELSE"
+   ]
+  },
+  "48": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 984,
+   "cell_indexed": true,
+   "arms": [
+    "984: k>k_start .AND. k<ke .AND. lred_depgrowth",
+    "(no arm taken)"
+   ]
+  },
+  "38": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 912,
+   "cell_indexed": true,
+   "arms": [
+    "912: llqc",
+    "(no arm taken)"
+   ]
+  },
+  "52": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1022,
+   "cell_indexed": true,
+   "arms": [
+    "1022: lsuper_coolw .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "53": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1029,
+   "cell_indexed": true,
+   "arms": [
+    "1029: lstickeff .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "54": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1041,
+   "cell_indexed": true,
+   "arms": [
+    "1041: llqi",
+    "ELSE"
+   ]
+  },
+  "55": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1051,
+   "cell_indexed": true,
+   "arms": [
+    "1051: lsedi_ice .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "57": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1057,
+   "cell_indexed": true,
+   "arms": [
+    "1057: lred_depgrowth",
+    "(no arm taken)"
+   ]
+  },
+  "59": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1067,
+   "cell_indexed": true,
+   "arms": [
+    "1067: zsvisub > zsimax",
+    "(no arm taken)"
+   ]
+  },
+  "58": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1062,
+   "cell_indexed": true,
+   "arms": [
+    "1062: .NOT. (lsedi_ice .OR. lorig_icon) .OR. k < ke",
+    "ELSE"
+   ]
+  },
+  "56": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1056,
+   "cell_indexed": true,
+   "arms": [
+    "1056: sidep > 0.0_wp",
+    "1061: sidep < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "60": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1082,
+   "cell_indexed": true,
+   "arms": [
+    "1082: llqi",
+    "ELSE"
+   ]
+  },
+  "61": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1093,
+   "cell_indexed": true,
+   "arms": [
+    "1093: qsg > 1.e-7_wp",
+    "(no arm taken)"
+   ]
+  },
+  "63": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1100,
+   "cell_indexed": true,
+   "arms": [
+    "1100: lred_depgrowth",
+    "(no arm taken)"
+   ]
+  },
+  "62": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1098,
+   "cell_indexed": true,
+   "arms": [
+    "1098: ssdep > 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "64": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1110,
+   "cell_indexed": true,
+   "arms": [
+    "1110: qsg <= 1.e-7_wp",
+    "(no arm taken)"
+   ]
+  },
+  "65": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1115,
+   "cell_indexed": true,
+   "arms": [
+    "1115: zsimax > 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "66": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1130,
+   "cell_indexed": true,
+   "arms": [
+    "1130: lsedi_ice .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "51": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1017,
+   "cell_indexed": true,
+   "arms": [
+    "1017: tg<=t0",
+    "ELSE"
+   ]
+  },
+  "50": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1013,
+   "cell_indexed": true,
+   "arms": [
+    "1013: llqi .OR. llqs",
+    "(no arm taken)"
+   ]
+  },
+  "69": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1163,
+   "cell_indexed": true,
+   "arms": [
+    "1163: lsuper_coolw",
+    "ELSE"
+   ]
+  },
+  "68": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1162,
+   "cell_indexed": true,
+   "arms": [
+    "1162: tg < ztrfrz",
+    "(no arm taken)"
+   ]
+  },
+  "67": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1151,
+   "cell_indexed": true,
+   "arms": [
+    "1151: (llqr) .AND. (qvg+qcg <= zqvsw)",
+    "(no arm taken)"
+   ]
+  },
+  "70": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1184,
+   "cell_indexed": true,
+   "arms": [
+    "1184: zsrsum > 0._wp",
+    "(no arm taken)"
+   ]
+  },
+  "71": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1192,
+   "cell_indexed": true,
+   "arms": [
+    "1192: ssdep < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "72": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1209,
+   "cell_indexed": true,
+   "arms": [
+    "1209: lsedi_ice .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "75": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1236,
+   "cell_indexed": true,
+   "arms": [
+    "1236: lsedi_ice .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "74": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1235,
+   "cell_indexed": true,
+   "arms": [
+    "1235: ldass_lhn",
+    "(no arm taken)"
+   ]
+  },
+  "76": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1245,
+   "cell_indexed": true,
+   "arms": [
+    "1245: qrg+qr(iv,k+1) <= zqmin",
+    "ELSE"
+   ]
+  },
+  "77": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1250,
+   "cell_indexed": true,
+   "arms": [
+    "1250: qsg+qs(iv,k+1) <= zqmin",
+    "ELSE"
+   ]
+  },
+  "78": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1255,
+   "cell_indexed": true,
+   "arms": [
+    "1255: qig+qi(iv,k+1) <= zqmin",
+    "ELSE"
+   ]
+  },
+  "79": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1264,
+   "cell_indexed": true,
+   "arms": [
+    "1264: lsedi_ice .OR. lorig_icon",
+    "ELSE"
+   ]
+  },
+  "80": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1272,
+   "cell_indexed": true,
+   "arms": [
+    "1272: ldass_lhn",
+    "(no arm taken)"
+   ]
+  },
+  "73": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1227,
+   "cell_indexed": true,
+   "arms": [
+    "1227: k /= ke",
+    "ELSE"
+   ]
+  },
+  "82": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1290,
+   "cell_indexed": true,
+   "arms": [
+    "1290: qr(iv,k) < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "83": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1294,
+   "cell_indexed": true,
+   "arms": [
+    "1294: qc(iv,k) < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "84": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1298,
+   "cell_indexed": true,
+   "arms": [
+    "1298: qi(iv,k) < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "85": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1302,
+   "cell_indexed": true,
+   "arms": [
+    "1302: qs(iv,k) < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "86": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1306,
+   "cell_indexed": true,
+   "arms": [
+    "1306: qv(iv,k) < 0.0_wp",
+    "(no arm taken)"
+   ]
+  },
+  "81": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1288,
+   "cell_indexed": true,
+   "arms": [
+    "1288: izdebug > 15",
+    "(no arm taken)"
+   ]
+  },
+  "87": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1329,
+   "cell_indexed": false,
+   "arms": [
+    "1329: lldiag_ttend",
+    "(no arm taken)"
+   ]
+  },
+  "88": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1345,
+   "cell_indexed": false,
+   "arms": [
+    "1345: lldiag_qtend",
+    "(no arm taken)"
+   ]
+  },
+  "89": {
+   "file": "physics_granules/microphys_1mom/gscp_cloudice.f90",
+   "line": 1368,
+   "cell_indexed": false,
+   "arms": [
+    "1368: izdebug > 15",
+    "(no arm taken)"
+   ]
+  },
+  "90": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 302,
+   "cell_indexed": false,
+   "arms": [
+    "302: igscp == 2",
+    "ELSE"
+   ]
+  },
+  "91": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 310,
+   "cell_indexed": false,
+   "arms": [
+    "310: PRESENT(tune_zceff_min)",
+    "ELSE"
+   ]
+  },
+  "94": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 318,
+   "cell_indexed": false,
+   "arms": [
+    "318: igscp == 2",
+    "ELSE"
+   ]
+  },
+  "93": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 317,
+   "cell_indexed": false,
+   "arms": [
+    "317: tune_v0snow <= 0._wp",
+    "ELSE"
+   ]
+  },
+  "92": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 316,
+   "cell_indexed": false,
+   "arms": [
+    "316: PRESENT(tune_v0snow)",
+    "ELSE"
+   ]
+  },
+  "95": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 330,
+   "cell_indexed": false,
+   "arms": [
+    "330: PRESENT(tune_zvz0i)",
+    "ELSE"
+   ]
+  },
+  "96": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 336,
+   "cell_indexed": false,
+   "arms": [
+    "336: PRESENT(tune_icesedi_exp)",
+    "ELSE"
+   ]
+  },
+  "97": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 342,
+   "cell_indexed": false,
+   "arms": [
+    "342: PRESENT(tune_mu_rain)",
+    "ELSE"
+   ]
+  },
+  "98": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 348,
+   "cell_indexed": false,
+   "arms": [
+    "348: PRESENT(tune_rain_n0_factor)",
+    "ELSE"
+   ]
+  },
+  "99": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 354,
+   "cell_indexed": false,
+   "arms": [
+    "354: PRESENT(tune_zcsg)",
+    "ELSE"
+   ]
+  },
+  "100": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 360,
+   "cell_indexed": false,
+   "arms": [
+    "360: PRESENT(tune_dice_conv)",
+    "ELSE"
+   ]
+  },
+  "101": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 366,
+   "cell_indexed": false,
+   "arms": [
+    "366: igscp == 2 .AND. PRESENT(lvar_rain_n0)",
+    "ELSE"
+   ]
+  },
+  "102": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 389,
+   "cell_indexed": false,
+   "arms": [
+    "389: .NOT. lvariable_rain_n0",
+    "(no arm taken)"
+   ]
+  },
+  "105": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 424,
+   "cell_indexed": false,
+   "arms": [
+    "424: lvariable_rain_n0",
+    "ELSE"
+   ]
+  },
+  "104": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 404,
+   "cell_indexed": false,
+   "arms": [
+    "404: idbg > 10",
+    "(no arm taken)"
+   ]
+  },
+  "103": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 403,
+   "cell_indexed": false,
+   "arms": [
+    "403: PRESENT(idbg)",
+    "(no arm taken)"
+   ]
+  },
+  "106": {
+   "file": "physics_granules/microphys_1mom/gscp_data.f90",
+   "line": 434,
+   "cell_indexed": false,
+   "arms": [
+    "434: igscp == 3",
+    "ELSE"
+   ]
+  }
+ },
+ "snaps": {}
+}

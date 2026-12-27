@@ -54,6 +54,7 @@ __param_spec__ = {
             "cam6_deepcu_frac_limit": "numerics: threshold below which the deep-convective fraction is zeroed (clubb_intr frac_limit)",
             "cam6_deepcu_ic_limit": "numerics: in-cloud water floor below which the deep-convective fraction is zeroed (clubb_intr ic_limit)",
             "cam6_conv_water_frac_limit": "numerics: conv_water_frac_limit, the fraction below which conv_water_4rad drops a cloud part (CAM6 namelist 0.01)",
+            "rad_incloud_cf_floor": "numerics: smallest cloud fraction dividing the grid-mean water path handed to radiation (CAM 1e-4); a floor, not a tunable",
             "cam6_rad_gate_log_width": "numerics: RULE 5 smoothing width (ln space) of the CAM6 convective-water and snow-in-radiation thresholds; 0 = CAM6's hard switches",
             "cloud_inhomogeneity_factor": "Cahalan plane-parallel-bias reduction, default 1.0 (homogeneous, no reduction) = the physical ceiling; not a well-posed sigmoid tunable (default on the bound)",
         },
@@ -386,6 +387,14 @@ class CloudConfig(NamedTuple):
     # RH_liquid 0.662 against an rh_crit of 0.85.  "liquid" is retained for
     # byte-identical reproduction of earlier runs.
     saturation_scheme: str = "mixed_phase"
+    # Radiative droplet / ice effective radii (compute_cloud_properties):
+    # "repo" = the radii computed below (default, unchanged); "icon_nwp" = ICON's
+    # mo_reff_main for icalc_reff 1/2 (microphysics/icon_effective_radius.py
+    # icon_nwp_cloud_reff), including ICON's 30 / 99 um cap on the radiative water.
+    # Unknown => raise.  icon_reff_hard_limit selects ICON's hard switches (oracle
+    # form) instead of the RULE 5 smooth default.
+    r_eff_scheme: str = "repo"
+    icon_reff_hard_limit: bool = False
     # --- CAM6 cloud macrophysics (scheme="cam6_clubb"; CESM2.1
     # cam_cesm2_1_rel_60): cloud_frac = min(max(alst, aist) + deepcu, 1) with
     # alst = the CLUBB PDF liquid fraction (``cloud_fraction_override``),
@@ -458,6 +467,13 @@ class CloudConfig(NamedTuple):
     # REL sees ncnst/rho * max(alst, mincld)/max(ast, mincld) per kg.
     # Scheme "cam6_clubb" only; ncnst is the microphysics Nc_0.
     cam6_rad_specified_nc: bool = False
+    # Radiation droplet radius under the PROGNOSTIC grid-mean droplet number
+    # (legoESM prognostic_droplet_number True, no aerosol-CCN field), as CAM6:
+    # REL from ncic = NUMLIQ / max(ast, mincld) on the MG2 droplet PSD
+    # (micro_mg_cam.F90:2534-2554; cesm-jax micro_mg_cam.py ncic), and MG2's ice
+    # radius effi.  False (default) = the older M2005/Martin radius from the
+    # grid-mean tracer, as before.  Scheme "cam6_clubb" only.  Opt-in: vote A/A/A.
+    cam6_rad_prognostic_nc: bool = False
     # RULE 5 width, in ln space, of every threshold in the CAM6 convective
     # water (conv_water_4rad) and snow-in-radiation (cldfsnow, icswp, des)
     # ports: a quantity within a factor exp(width) above its CAM6 threshold
@@ -480,6 +496,15 @@ class CloudConfig(NamedTuple):
     mf_deepcu_cap_sharpness: float = 1000.0
     mf_deepcu_frac_gate_sharpness: float = 1000.0
     mf_deepcu_ic_gate_sharpness: float = 1.0e13
+    # Floor on the cloud fraction that divides the grid-mean water path handed
+    # to the radiation solver (McICA / subcolumn lanes).  CAM
+    # cloud_diagnostics.F90:388-398 uses 1e-4; 1e-3 = this model's value before
+    # the switch existed.  A hard max, as in CAM.
+    rad_incloud_cf_floor: float = 1.0e-3
+    # Saturation curves of the cldfrc2m ice-stratus fraction: "legoesm" (shared
+    # Goff liquid + Flatau ice) or "goff_gratch" (CAM's qsat_water, svp_water,
+    # svp_ice; cloud_fraction.cam6_ice_stratus_fraction).
+    cam6_saturation_curves: str = "legoesm"
 
 
 def build_cloud_config(
@@ -505,6 +530,8 @@ def build_cloud_config(
     clubb_cf_override_strength: float | None = None,
     clubb_cf_override_floor: float | None = None,
     saturation_scheme: str | None = None,
+    r_eff_scheme: str | None = None,
+    icon_reff_hard_limit: bool | None = None,
     cover_condensate_q_ref: float | None = None,
     cap_floor_on: bool | None = None,
     cap_floor_lat_deg: float | None = None,
@@ -521,9 +548,12 @@ def build_cloud_config(
     cam6_snow_in_rad: bool | None = None,
     cam6_snow_optics_file: str | None = None,
     cam6_rad_specified_nc: bool | None = None,
+    cam6_rad_prognostic_nc: bool | None = None,
     cam6_rad_gate_log_width: float | None = None,
     clubb_mf_cloud: bool | None = None,
     mf_cldfrac_fac: float | None = None,
+    rad_incloud_cf_floor: float | None = None,
+    cam6_saturation_curves: str | None = None,
 ) -> "CloudConfig":
     """Assemble a ``CloudConfig`` from the ``ExperimentConfig``-level cloud
     fields (``cloud_scheme`` + the optional ``cloud_rh_crit`` /
@@ -574,6 +604,10 @@ def build_cloud_config(
         overrides["clubb_cf_override_floor"] = clubb_cf_override_floor
     if saturation_scheme is not None:
         overrides["saturation_scheme"] = saturation_scheme
+    if r_eff_scheme is not None:
+        overrides["r_eff_scheme"] = r_eff_scheme
+    if icon_reff_hard_limit is not None:
+        overrides["icon_reff_hard_limit"] = icon_reff_hard_limit
     if cover_condensate_q_ref is not None:
         overrides["cover_condensate_q_ref"] = cover_condensate_q_ref
     for _name, _val in (("cam6_rhmini", cam6_rhmini), ("cam6_rhmaxi", cam6_rhmaxi),
@@ -584,9 +618,12 @@ def build_cloud_config(
                         ("cam6_snow_in_rad", cam6_snow_in_rad),
                         ("cam6_snow_optics_file", cam6_snow_optics_file),
                         ("cam6_rad_specified_nc", cam6_rad_specified_nc),
+                        ("cam6_rad_prognostic_nc", cam6_rad_prognostic_nc),
                         ("cam6_rad_gate_log_width", cam6_rad_gate_log_width),
                         ("clubb_mf_cloud", clubb_mf_cloud),
-                        ("mf_cldfrac_fac", mf_cldfrac_fac)):
+                        ("mf_cldfrac_fac", mf_cldfrac_fac),
+                        ("rad_incloud_cf_floor", rad_incloud_cf_floor),
+                        ("cam6_saturation_curves", cam6_saturation_curves)):
         if _val is not None:
             overrides[_name] = _val
     for _name, _val in (("cap_floor_on", cap_floor_on), ("cap_floor_lat_deg", cap_floor_lat_deg),

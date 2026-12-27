@@ -94,6 +94,10 @@ def _latlon_band_backend():
     set_halo_backend("local")
 
 
+@pytest.mark.xfail(
+    MPI.COMM_WORLD.Get_size() > 1, raises=SystemExit, strict=True,
+    reason="the driver refuses lat-lon band MPI: it cannot carry the face "
+           "winds between steps (ModelDriver._enter_persistent_cgrid)")
 def test_latlon_mpi_amip_runs_and_gathers_global(_latlon_band_backend):
     comm = MPI.COMM_WORLD
     n_ranks = comm.Get_size()

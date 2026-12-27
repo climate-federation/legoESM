@@ -454,14 +454,14 @@ def test_anchored_step_supports_jax_grad_mpas_nh():
     try:
         set_policy(PrecisionPolicy.fp64())
         mesh = create_voronoi_mesh(4)
-        state0, hcoord, tmetric = dcmip25_tc1_init_mpas(
+        state0, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
             mesh, n_levels=8)
         cfg = MPASCompressibleEulerConfig(
             n_acoustic_substeps=10,
             fix_mass=True, anchor_mass_to_initial=True,
         )
         model = MPASCompressibleEulerModel(
-            mesh, hcoord, tmetric, cfg)
+            mesh, hcoord, tmetric, cfg, base_state=base_state)
 
         def loss(rho_prime_data):
             state = state0._replace(

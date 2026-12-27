@@ -1,0 +1,296 @@
+{
+ "gaps": {
+  "all_default": {
+   "bands_external/clouds": {
+    "0": 0.0022568734378905246,
+    "1": 0.00014105458986815779,
+    "2": 0.002256873437890561,
+    "3": 0.00011398350696417432,
+    "4": 0.0014787499999999731
+   },
+   "bands_general/clouds": {
+    "0": 0.9787922294236081,
+    "1": 0.9787922294236081,
+    "2": 0.9787922294236081
+   },
+   "bands_own/add_3d": {
+    "0": 2.0050247777958185e-07,
+    "10": 3.3451562617402227e-05,
+    "11": 0.001256281407035149,
+    "12": 0.0012562814070351807,
+    "7": 0.025576573869058896,
+    "8": 0.00012689692534455853,
+    "9": 1.2811750037878632e-24
+   },
+   "bands_own/clouds": {
+    "0": 0.36244534411227364,
+    "1": 0.0022568734378905246,
+    "2": 0.00014105458986814453,
+    "3": 0.002256873437890561,
+    "4": 9.118680557132577e-05
+   },
+   "bands_own/store_fluxes": {
+    "5": 0.0012562814070352028,
+    "6": 0.0008023358461221281
+   },
+   "default/add_3d": {
+    "0": 0.00885718258709245,
+    "1": 0.0026014591035159462
+   },
+   "default/clouds": {
+    "11": 5.8289689918870125e-05,
+    "2": 8.551027913849797e-05
+   },
+   "default/store_fluxes": {},
+   "general_reff0/clouds": {
+    "0": 8.958986601760782e-05
+   },
+   "general_reff2/clouds": {
+    "0": 0.002499999999999976,
+    "1": 0.9999999999999998,
+    "2": 0.1292563014543838,
+    "3": 0.42536620603027464,
+    "4": 7.05710712987932e-05,
+    "7": 0.01818297643787647,
+    "8": 0.00038597708224402417,
+    "9": 0.04910939729007935
+   },
+   "general_reff2_nograupel/clouds": {},
+   "reff_coupled/add_3d": {
+    "7": 2.6956735914018815e-05,
+    "9": 0.002204529776469122
+   },
+   "reff_coupled/clouds": {
+    "0": 0.002499999999999976,
+    "10": 1.0914270784725271e-05,
+    "6": 2.5858053315632666e-06,
+    "8": 9.013329071580657e-06
+   },
+   "reff_coupled/store_fluxes": {},
+   "scm/clouds": {
+    "0": 0.00010355717340221786
+   },
+   "thresholds/add_3d": {
+    "10": 4.608915814774406e-06,
+    "6": 2.9936250810377698e-09,
+    "7": 3.081135329097151e-07,
+    "8": 0.0016313130265641733
+   },
+   "thresholds/clouds": {
+    "1": 0.9595959595959596
+   },
+   "thresholds/store_fluxes": {}
+  },
+  "comparison_rel_width": {
+   "bands_external/clouds": {},
+   "bands_general/clouds": {
+    "0": 0.9787922294236081,
+    "1": 0.9787922294236081,
+    "2": 0.9787922294236081
+   },
+   "bands_own/add_3d": {
+    "7": 0.025576573869058896
+   },
+   "bands_own/clouds": {
+    "0": 0.36244534411227364
+   },
+   "bands_own/store_fluxes": {},
+   "default/add_3d": {
+    "0": 0.00885718258709245,
+    "1": 0.0026014591035159462
+   },
+   "default/clouds": {},
+   "default/store_fluxes": {},
+   "general_reff0/clouds": {},
+   "general_reff2/clouds": {
+    "1": 0.9999999999999998,
+    "2": 0.1292563014543838,
+    "3": 0.42536620603027464,
+    "7": 0.01818297643787647,
+    "9": 0.04910939729007935
+   },
+   "general_reff2_nograupel/clouds": {},
+   "reff_coupled/add_3d": {
+    "7": 2.6956735914018815e-05,
+    "9": 0.002204529776469122
+   },
+   "reff_coupled/clouds": {},
+   "reff_coupled/store_fluxes": {},
+   "scm/clouds": {},
+   "thresholds/add_3d": {
+    "7": 3.081135329097151e-07,
+    "8": 0.0016313130265641733
+   },
+   "thresholds/clouds": {
+    "1": 0.9595959595959596
+   },
+   "thresholds/store_fluxes": {}
+  },
+  "limiter_rel_width": {
+   "bands_external/clouds": {
+    "0": 0.0022568734378905246,
+    "1": 0.00014105458986815779,
+    "2": 0.002256873437890561,
+    "3": 0.00011398350696417432
+   },
+   "bands_general/clouds": {},
+   "bands_own/add_3d": {
+    "10": 3.3451562617402227e-05,
+    "9": 1.2811750037878632e-24
+   },
+   "bands_own/clouds": {
+    "1": 0.0022568734378905246,
+    "2": 0.00014105458986814453,
+    "3": 0.002256873437890561,
+    "4": 9.118680557132577e-05
+   },
+   "bands_own/store_fluxes": {
+    "6": 0.0008023358461221281
+   },
+   "default/add_3d": {},
+   "default/clouds": {
+    "11": 5.8289689918870125e-05,
+    "2": 8.551027913849797e-05
+   },
+   "default/store_fluxes": {},
+   "general_reff0/clouds": {
+    "0": 8.958986601760782e-05
+   },
+   "general_reff2/clouds": {
+    "0": 0.002499999999999976,
+    "4": 7.05710712987932e-05,
+    "8": 0.00038597708224402417
+   },
+   "general_reff2_nograupel/clouds": {},
+   "reff_coupled/add_3d": {},
+   "reff_coupled/clouds": {
+    "0": 0.002499999999999976,
+    "10": 1.0914270784725271e-05,
+    "6": 2.5858053315632666e-06,
+    "8": 9.013329071580657e-06
+   },
+   "reff_coupled/store_fluxes": {},
+   "scm/clouds": {
+    "0": 0.00010355717340221786
+   },
+   "thresholds/add_3d": {
+    "6": 2.9936250810377698e-09
+   },
+   "thresholds/clouds": {},
+   "thresholds/store_fluxes": {}
+  },
+  "positive_part_rel_width": {
+   "bands_external/clouds": {
+    "4": 0.0014787499999999731
+   },
+   "bands_general/clouds": {},
+   "bands_own/add_3d": {
+    "0": 2.0050247777958185e-07,
+    "11": 0.001256281407035149,
+    "12": 0.0012562814070351807,
+    "8": 0.00012689692534455853
+   },
+   "bands_own/clouds": {},
+   "bands_own/store_fluxes": {
+    "5": 0.0012562814070352028
+   },
+   "default/add_3d": {},
+   "default/clouds": {},
+   "default/store_fluxes": {},
+   "general_reff0/clouds": {},
+   "general_reff2/clouds": {},
+   "general_reff2_nograupel/clouds": {},
+   "reff_coupled/add_3d": {},
+   "reff_coupled/clouds": {},
+   "reff_coupled/store_fluxes": {},
+   "scm/clouds": {},
+   "thresholds/add_3d": {
+    "10": 4.608915814774406e-06
+   },
+   "thresholds/clouds": {},
+   "thresholds/store_fluxes": {}
+  }
+ },
+ "sites": {
+  "external/check_input": {
+   "fraction": 0.0014839438033115637
+  },
+  "external/ice_max": {
+   "effective_radius[1]": 0.002256873437890561
+  },
+  "external/ice_min": {
+   "effective_radius[1]": 0.0022557455651080974
+  },
+  "external/liq_max": {
+   "effective_radius[0]": 0.0022568734378905246
+  },
+  "external/liq_min": {
+   "effective_radius[0]": 0.0022557455651079704
+  },
+  "general/graupel_qcrit": {
+   "fraction": 0.49856656033413627,
+   "mixing_ratio[4]": 0.9971331206682725
+  },
+  "general/rain_qcrit": {
+   "fraction": 0.49856656033413627,
+   "mixing_ratio[3]": 0.9971331206682725
+  },
+  "general/snow_qcrit": {
+   "fraction": 0.49856656033413627,
+   "mixing_ratio[2]": 0.9971331206682725
+  },
+  "own/alpha": {
+   "fr_nir_sfc_diff": 0.0010276243212950517,
+   "fr_par_sfc_diff": 0.0010276243212950517,
+   "fr_vis_sfc_diff": 0.0010276243212950517
+  },
+  "own/cap_one": {
+   "fr_nir_sfc_diff": 0.001256281407035149,
+   "fr_par_sfc_diff": 0.001256281407035149,
+   "fr_vis_sfc_diff": 0.001256281407035149
+  },
+  "own/cap_total": {
+   "trsol_dn_sfc_diff": 0.0012562814070351807
+  },
+  "own/ccmax": {
+   "fr_nir_sfc_diff": 0.004624061813219797,
+   "fr_par_sfc_diff": 0.004624061813219797,
+   "fr_vis_sfc_diff": 0.004624061813219797
+  },
+  "own/clc_floor": {
+   "fr_nir_sfc_diff": 0.0002052240621055944,
+   "fr_par_sfc_diff": 0.0002052240621055944,
+   "fr_vis_sfc_diff": 0.0002052240621055944
+  },
+  "own/clc_min": {
+   "effective_radius[0]": 0.8000000000000002,
+   "effective_radius[1]": 0.7176417813423017,
+   "fraction": 0.9971331206682723
+  },
+  "own/direct_total": {
+   "fr_nir_sfc_diff": 0.25000000000001066,
+   "fr_par_sfc_diff": 0.24999999999999956,
+   "fr_vis_sfc_diff": 0.24999999999998845
+  },
+  "own/eps_floor": {
+   "fr_nir_sfc_diff": 0.001596648333783035
+  },
+  "own/ice_max": {
+   "effective_radius[1]": 0.002256873437890561
+  },
+  "own/ice_min": {
+   "effective_radius[1]": 0.0022557455651077587
+  },
+  "own/liq_max": {
+   "effective_radius[0]": 0.0022568734378905246
+  },
+  "own/liq_min": {
+   "effective_radius[0]": 0.0022557455651077583
+  },
+  "own/pres_frac": {
+   "fr_nir_sfc_diff": 1.11553248580653,
+   "fr_par_sfc_diff": 1.11553248580653,
+   "fr_vis_sfc_diff": 1.11553248580653
+  }
+ }
+}

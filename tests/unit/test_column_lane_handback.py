@@ -41,6 +41,7 @@ def _bnd_inputs():
     )
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_emits_and_reflects_the_tile_sum():
     a = _bnd_inputs()
     b = handback_surface_boundary(**a)
@@ -69,6 +70,7 @@ def test_boundary_emits_and_reflects_the_tile_sum():
     np.testing.assert_allclose(b["sfc_albedo"], alb, rtol=1e-15)
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_gradients_finite_including_zero_emission():
     a = _bnd_inputs()
 
@@ -252,6 +254,7 @@ def test_handback_without_land_is_the_land_channel_with_zero_land():
             np.asarray(getattr(via_land, name).data), err_msg=name)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_closes_and_keeps_its_sign():
     """Closure: atmosphere flux = f_ow x open-water bulk + handback, so the
     handback moves the total by exactly itself (positive UP, surface -> air,
@@ -282,6 +285,7 @@ def test_handback_without_land_closes_and_keeps_its_sign():
                                rtol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_runs_under_jit():
     """The zero-land guard reads the factory's concrete mask on the host, so
     the kernel traces under jit (a staged reduction there would raise)."""
@@ -396,7 +400,8 @@ def test_radiation_refuses_an_incomplete_or_unusable_boundary(
 # --------------------------------------------------------------------------
 
 def _driver(tmp_path, monkeypatch, radiation="rrtmgp", days=None, **extra):
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.validate.shared import mpas_land as lp
+    from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
     )
@@ -407,7 +412,7 @@ def _driver(tmp_path, monkeypatch, radiation="rrtmgp", days=None, **extra):
                         nlev=lp.MPAS_NLEV, vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=lp.DT),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=1),
-        days=lp.TWO_STEPS_DAYS if days is None else days, dataset="analytical",
+        days=TWO_STEPS_DAYS if days is None else days, dataset="analytical",
         radiation=radiation,
         convection="none", turbulence="louis", precision="fp64",
         land_mask_path="synthetic.nc", use_multilayer_land=True,
@@ -426,7 +431,7 @@ def _couple(d, H, window_s=None):
     """What the coupled driver installs: a window callback, the window
     length, and the handback hook."""
     import math
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.validate.shared import mpas_land as lp
     if window_s is None:
         k = math.lcm(int(1800 / lp.DT), max(1, d.config.rad_update_steps),
                      max(1, d.config.physics_update_steps))
@@ -463,11 +468,32 @@ def test_driver_feeds_the_handback_from_the_first_step(tmp_path, monkeypatch):
                          - np.asarray(off.state.T.data))) > 0.0
 
 
+def test_cold_start_handback_emits_land_at_the_configured_emissivity(
+        tmp_path, monkeypatch):
+    """Before the first land call the land tile radiates with the run's land
+    emissivity, not the open-water one."""
+    import legoesm.forcing.surface_utils as su
+    seen, real = [], su.handback_surface_boundary
+
+    def spy(f_land, f_ice, f_lake, T_land, sst, eps, eps_land, *a):
+        seen.append((float(eps), np.asarray(eps_land)))
+        return real(f_land, f_ice, f_lake, T_land, sst, eps, eps_land, *a)
+
+    monkeypatch.setattr(su, "handback_surface_boundary", spy)
+    d = _driver(tmp_path, monkeypatch, sfc_emissivity=0.93,
+                emissivity_land=0.81)
+    cb = _couple(d, _H(int(np.asarray(d.state.p_s.data).size)))
+    assert d.run(segment_callback=cb) == "COMPLETED"
+    assert seen[0][0] == 0.93
+    np.testing.assert_array_equal(seen[0][1], 0.81)
+
+
 def _ocean_driver(tmp_path, monkeypatch, **extra):
     """An all-ocean MPAS column loop with no land model, as the aquaplanet
     geography runs: the land-fraction loader returns zeros."""
     import legoesm.grids.topography as topo
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.validate.shared import mpas_land as lp
+    from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
     )
@@ -482,7 +508,7 @@ def _ocean_driver(tmp_path, monkeypatch, **extra):
                         nlev=lp.MPAS_NLEV, vertical_coord="hybrid"),
         dycore=DycoreConfig(discretization="mpas", dt=lp.DT),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=1),
-        days=extra.pop("days", lp.TWO_STEPS_DAYS), dataset="analytical",
+        days=extra.pop("days", TWO_STEPS_DAYS), dataset="analytical",
         radiation="rrtmgp", convection="none", turbulence="louis",
         precision="fp64", land_mask_path="synthetic.nc",
         use_multilayer_land=False, **extra)
@@ -579,6 +605,7 @@ def _split(a, S, L, sw_net, lw_net):
         a["emissivity_lake"], b["sfc_emissivity"], b["T_sfc_rad"])
 
 
+@pytest.mark.usefixtures("float64")
 def test_land_books_its_share_of_the_solve_emission_excess():
     """The solver emits delta more than the boundary's broadband emission.
     A pure-land cell leaves the open water exactly nothing and the land
@@ -616,6 +643,7 @@ def test_land_books_its_share_of_the_solve_emission_excess():
     np.testing.assert_allclose(t0["land_lw_down_corr"], 0.0, atol=1e-10)
 
 
+@pytest.mark.usefixtures("float64")
 def test_land_share_of_the_emission_excess_is_differentiable():
     """Finite, non-zero first derivatives of the land correction through the
     emission-weight guard (skin T and the solved net LW)."""
@@ -660,6 +688,7 @@ def test_land_call_takes_the_longwave_correction(tmp_path, monkeypatch):
     assert np.max(np.abs(skins["big"] - skins["one"])[land]) > 0.1
 
 
+@pytest.mark.usefixtures("float64")
 def test_tile_radiation_split_is_the_open_water_share_of_the_net():
     """Fed the net a solver given ``handback_surface_boundary`` computes (SW:
     down x (1 - albedo); LW: eps x down - eps sigma T_rad^4), the open-water
@@ -806,26 +835,25 @@ def test_land_runoff_is_booked_in_the_window_the_land_debits_it(
                                rtol=1e-12, atol=0)
 
 
-def test_a_held_land_column_discharges_no_runoff(tmp_path, monkeypatch):
-    """A land column whose surface solve the land model rejects (held) keeps
-    its old state and discharges nothing (K3-V11); its neighbours do.  The
-    hold is forced on column 0 so the test does not wait for a real one."""
+def test_a_held_land_column_discharges_its_precipitation(tmp_path, monkeypatch):
+    """A land column whose step the land model rejects (held) keeps its old
+    state, so the window's runoff holds the precipitation it received in the two
+    land calls (one and three samples of six).  The hold is forced on column 0 so
+    the test does not wait for a real one."""
     import legoesm.land.multilayer_land as ml
     probe = _driver(tmp_path / "p", monkeypatch)
     ncol = int(np.asarray(probe.state.p_s.data).size)
     orig = ml._hold_unsolved_columns
 
-    def hold_col0(*a, **k):
-        out = list(orig(*a, **k))
-        held = jnp.asarray(out[3])
-        out[3] = held | (jnp.arange(held.shape[0]) == 0)
-        return tuple(out)
+    def hold_col0(state, new_state, *a, **k):
+        new_state = new_state._replace(T_soil=new_state.T_soil.at[0].set(jnp.nan))
+        return orig(state, new_state, *a, **k)
     monkeypatch.setattr(ml, "_hold_unsolved_columns", hold_col0)
     d, cb = _k3_run(tmp_path / "r", monkeypatch, 6, _H(ncol))
     _rain(d, ncol, rate=(0.2, 0.3))             # ponds past pond_max
     assert d.run(segment_callback=cb) == "COMPLETED"
     ro = _exports(d)["seg_runoff_land"].reshape(-1)
-    assert ro[0] == 0.0
+    np.testing.assert_allclose(ro[0], 0.5 * 0.2 * (1 + 3) / 6, rtol=1e-6)
     assert np.min(ro[1:]) > 0.0
 
 

@@ -1,0 +1,31 @@
+ESCOMP regression suite
+FAILED tests/atmosphere/microphysics/unit/test_kessler_conserving_sedimentation.py::test_oracle_form_keeps_the_recorded_per_column_excess[1200.0]
+FAILED tests/atmosphere/microphysics/unit/test_kessler_conserving_sedimentation.py::test_oracle_form_keeps_the_recorded_per_column_excess[300.0]
+======================== 2 failed, 30 passed in 41.22s =========================
+
+ESCOMP output bytes against branch HEAD
+ESCOMP HEAD vs candidate dt=300.0: 6/6 outputs bitwise
+ESCOMP HEAD vs candidate dt=300.0: 6/6 outputs bitwise
+ESCOMP HEAD vs candidate dt=1200.0: 6/6 outputs bitwise
+ESCOMP HEAD vs candidate dt=1200.0: 6/6 outputs bitwise
+================== 2 failed, 7 deselected, 1 warning in 7.78s ==================
+
+Repository gates
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[packages/core/legoesm/grids/vertical.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/atmosphere/test_matrix_cube_duo_dcmip_transport.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/matrix/test_modon_energy_enstrophy.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/unit/test_track1_coupled_spmd_and_ad.py]
+FAILED tests/test_no_inline_physics_coeffs.py::test_no_inline_physics_coefficients[packages/ice/legoesm/ice/si3_orca2_state.py]
+FAILED tests/unit/test_param_collector.py::test_spec_modules_matches_gate_annotated_set
+FAILED tests/unit/test_param_collector.py::test_seeded_values_recover_defaults
+FAILED tests/unit/test_param_collector.py::test_as_dict_respects_declared_finite_bounds
+====== 8 failed, 15539 passed, 6 skipped, 3 warnings in 576.52s (0:09:36) ======
+
+Same eight gate nodes on base main 8cd2c279d2
+======================== 8 failed, 1 warning in 44.66s =========================
+
+Kessler and AMIP CLI tests
+======================== 33 passed in 234.81s (0:03:54) ========================
+
+Full ICON microphysics unit suite (three workers on four CPU cores)
+======================= 419 passed in 3104.00s (0:51:44) =======================

@@ -1,0 +1,80 @@
+COVERAGE mo_math_legendre.f90: 81 of 89 executable lines executed
+UNCOVERED lines (8):
+  :139  CALL finish(routine,'P must be dimensioned as (LMAX+1)*(LMAX+2)/2')
+  :146  CALL finish(routine,"LMAX must be greater than or equal to 0.")
+  :153  CALL finish(routine,"ABS(Z) must be less than or equal to 1.")
+  :166  CALL finish(routine,"CSPHASE must be 1 (exclude) or -1 (include).")
+  :170  phase = 1
+  :242  pmm = sqr(2)*scalef / sqr4pi
+  :301  CALL finish(routine,"L must be greater of equal to 0.")
+  :303  CALL finish("M must be greater than or equal to zero and less than or equal to L.")
+lines with gcov branches never taken (10; includes compiler-generated loop/descriptor branches):
+  :48 [1]  SUBROUTINE PlmON(p, lmax, z, csphase, cnorm, errstatus)
+  :132 [1]  IF (PRESENT(errstatus)) errstatus = 0
+  :135 [1]  IF (PRESENT(errstatus)) THEN
+  :142 [1]  IF (PRESENT(errstatus)) THEN
+  :149 [1]  IF (PRESENT(errstatus)) THEN
+  :156 [1]  IF (PRESENT(csphase)) THEN
+  :162 [1]  IF (PRESENT(errstatus)) THEN
+  :235 [1]  IF (PRESENT(cnorm)) THEN
+  :300 [1]  IF (l < 0) THEN
+  :302 [1]  ELSE IF (m < 0 .OR.  m > l) THEN
+COVERAGE mo_stoch_pattern_generator.f90: 240 of 255 executable lines executed
+UNCOVERED lines (15):
+  :134  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero length and time scales has to be the same')
+  :137  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero variances has to match length scales')
+  :140  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero modes has to match length scales')
+  :143  IF(istat /= SUCCESS) CALL finish(modname, 'number of length scales is larger than smax=6')
+  :147  itype_random_normals = 1     ! use NEC's ASL
+  :148  itype_legendre_polys = 1     ! use NEC's ASL
+  :485  IF (msg_level > 15 .or. ntime < 2) &
+  :486  CALL message(modname,'spectral pattern with winplg')
+  :598  IF (msg_level > 0) CALL message(modname,'Initalize ASL random number generator')
+  :632  s = 713105
+  :708  SUBROUTINE stochastic_pattern_destruct
+  :710  IF (ALLOCATED(rcoeff)) DEALLOCATE(rcoeff)
+  :711  IF (ALLOCATED(gcoeff)) DEALLOCATE(gcoeff)
+  :712  IF (ALLOCATED(sigma)) DEALLOCATE(sigma)
+  :714  END SUBROUTINE stochastic_pattern_destruct
+lines with gcov branches never taken (41; includes compiler-generated loop/descriptor branches):
+  :103 [4]  SUBROUTINE stochastic_pattern_init(dtime,mtime_current,pspg,plam,plength,ptime,pvar,pasl,pmodes)
+  :133 [1]  IF (nscales /= COUNT(ptime > 0.0_wp)) THEN
+  :134 [2]  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero length and time scales has to be the same')
+  :136 [1]  IF (nscales /= COUNT(pvar > 0.0_wp)) THEN
+  :137 [2]  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero variances has to match length scales')
+  :139 [1]  IF (nscales /= COUNT(pmodes > 0.0_wp)) THEN
+  :140 [2]  IF(istat /= SUCCESS) CALL finish(modname, 'number of non-zero modes has to match length scales')
+  :142 [1]  IF (nscales > smax) THEN
+  :143 [2]  IF(istat /= SUCCESS) CALL finish(modname, 'number of length scales is larger than smax=6')
+  :146 [1]  IF (pasl) THEN
+  :176 [4]  nstep = MAX(MIN(INT(MINVAL(ptime)/(4.0_wp*dtime)),10),1)
+  :271 [12]  ALLOCATE(rcoeff(0:nend0,nstart0:nend0,ndim), STAT=istat)
+  :272 [1]  IF(istat /= SUCCESS) CALL finish(modname, 'Allocation of rcoeff failed')
+  :273 [12]  ALLOCATE(gcoeff(nstart0:nend0,nstart0:nend0,ndim), STAT=istat)
+  :274 [1]  IF(istat /= SUCCESS) CALL finish(modname, 'Allocation of gcoeff failed')
+  :278 [12]  ALLOCATE(rcoeff(0:nend0,nstart0:nend0,ndim), STAT=istat)
+  :279 [1]  IF(istat /= SUCCESS) CALL finish(modname, 'Allocation of rcoeff failed')
+  :280 [10]  ALLOCATE(sigma(nstart0:nend0,nscales), STAT=istat)
+  :281 [1]  IF(istat /= SUCCESS) CALL finish(modname, 'Allocation of gcoeff failed')
+  :285 [1]  IF (msg_level > 0) CALL message(modname,'spectral coefficients allocated')
+  :333 [1]  IF (msg_level > 5) THEN
+  :421 [1]  clat,                       & ! latitude
+  :422 [2]  clon)                         ! longitude
+  :484 [1]  IF ( itype_legendre_polys == 1 ) THEN
+  :485 [2]  IF (msg_level > 15 .or. ntime < 2) &
+  :552 [1]  IF (itype_random_normals == 0) THEN  ! Box-Muller algorithm
+  :569 [1]  SUBROUTINE random_normal_bm(rnd)
+  :576 [1]  DO m=1,SIZE(rnd)-1,2
+  :596 [1]  IF (itype_random_normals == 1) THEN
+  :598 [2]  IF (msg_level > 0) CALL message(modname,'Initalize ASL random number generator')
+  :631 [1]  IF (seed == 0) THEN
+  :649 [1]  REAL(wp), DIMENSION(p_patch%nblks_c) :: clatmax,  clonmax,  clatmin,  clonmin
+  :658 [1]  IF (msg_level > 0) CALL message(modname,'domain boundaries')
+  :663 [1]  IF ( jg > 1 ) RETURN
+  :693 [5]  clatmaxi = MAXVAL(clatmax(i_startblock:i_endblock))
+  :694 [5]  clatmini = MINVAL(clatmin(i_startblock:i_endblock))
+  :695 [5]  clonmaxi = MAXVAL(clonmax(i_startblock:i_endblock))
+  :696 [5]  clonmini = MINVAL(clonmin(i_startblock:i_endblock))
+  :710 [4]  IF (ALLOCATED(rcoeff)) DEALLOCATE(rcoeff)
+  :711 [4]  IF (ALLOCATED(gcoeff)) DEALLOCATE(gcoeff)
+  :712 [4]  IF (ALLOCATED(sigma)) DEALLOCATE(sigma)

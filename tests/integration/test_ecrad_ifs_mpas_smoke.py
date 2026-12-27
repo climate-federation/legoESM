@@ -135,7 +135,7 @@ def _run(tmp, n_steps, monkeypatch):
     assert np.isfinite(c).all() and np.max(np.abs(c)) > 0.0
     # exact loader values (M1/M4): the file's TSI x the orbit's distance
     # factor on full AND held calls; the file's 1979 CO2 and HCFC-22 (cfc22)
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         earth_orbit, earth_sun_distance_factor)
     from legoesm.forcing.external import (
         get_ghg_at_time, get_solar_forcing_at_time, ghg_concentrations_to_vmr)

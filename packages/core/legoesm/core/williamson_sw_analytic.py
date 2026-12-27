@@ -12,7 +12,7 @@ fields were written out separately in
 ``tests/atmosphere/shallow_water/test_cases/williamson.py``,
 ``.../williamson_latlon.py``, ``.../williamson_mpas.py``,
 ``tests/test_cases/williamson_extended.py`` and
-``tests/test_cases/dcmip2008/rossby_haurwitz_6_0.py``, and the
+``packages/atmosphere/legoesm/atmosphere/idealized/dcmip2008/rossby_haurwitz_6_0.py``, and the
 FV3-native duo lane was about to add another copy.
 
 ★ TWO OF THE COPIES DISAGREED WITH THE OTHERS, so consolidating them

@@ -375,8 +375,7 @@ class TestGWDLeafGrad:
         #    N ~ 0.0105 s^-1 the cap sits at ``h_disp^2 = 9.9e5`` m^2, i.e.
         #    ``h ~ 497 m`` once the E3SM ``h_disp = 2*sgh`` doubling activates
         #    (which it does as soon as a per-column ``h_topo_col`` is wired).
-        #    Above the cap ``tau_0`` is h-INDEPENDENT — see
-        #    ``test_mcfarlane_froude_capped_h_topo_grad_is_exactly_zero``.
+        #    Above the cap the smooth launch sensitivity decays rapidly.
         h_topo = jnp.linspace(250.0, 450.0, ncol)
 
         def loss(h):
@@ -387,23 +386,8 @@ class TestGWDLeafGrad:
         assert_gradient_ok(grad, f"GWD({scheme}) du_dt w.r.t. h_topo_col",
                            min_nonzero_frac=0.5)
 
-    def test_mcfarlane_froude_capped_h_topo_grad_is_exactly_zero(self):
-        """MEASURED ZERO — the Froude cap, working as specified.
-
-        ``tau_0 = G_0 rho N k min(h_disp^2, fcrit2 (U/N)^2) U``.  Once the
-        streamline displacement exceeds the marginal-instability limit the
-        ``min`` selects the Froude branch, ``tau_0`` no longer contains ``h``
-        at all, and ``d(tau_0)/dh`` is identically 0: a taller mountain
-        launches NO extra stress.
-
-        This is physically correct (McFarlane 1987 / E3SM gw_oro.F90:166) but
-        it has a concrete consequence for calibration that is worth having
-        pinned: over genuinely mountainous columns the orographic amplitude
-        parameter is UNIDENTIFIABLE from the drag — the gradient a tuner would
-        follow is exactly zero, not merely small.  An earlier version of the
-        test above spanned 400-900 m and measured 25% non-zero for exactly this
-        reason (the 6 columns above 497 m were all Froude-limited).
-        """
+    def test_mcfarlane_froude_capped_h_topo_grad_decays(self):
+        """The smooth p-norm cap retains a decreasing sensitivity above the cap."""
         fn, cfg = _gwd_leaf("mcfarlane")
         col = _gwd_column()
         ncol = col["u"].shape[0]
@@ -415,11 +399,9 @@ class TestGWDLeafGrad:
             return jnp.sum(out.du_dt ** 2)
 
         grad = jax.grad(loss)(h_topo)
-        assert_exactly_zero(
-            grad, "GWD(mcfarlane) du_dt w.r.t. h_topo_col (Froude-capped)",
-            reason="h_eff^2 = min(h_disp^2, fcrit2*(U/N)^2) selects the "
-                   "Froude branch, which contains no h",
-        )
+        taller = jax.grad(loss)(2 * h_topo)
+        assert_gradient_ok(grad, "McFarlane capped drag w.r.t. height")
+        assert jnp.all((0 < jnp.abs(taller)) & (jnp.abs(taller) < jnp.abs(grad)))
 
 
 class TestGWDPrognosticSpectralGrad:
@@ -1132,7 +1114,7 @@ class TestGWDHydrostaticBridgeGrad:
 # LEAF level against the inputs the factory test never varies: the wind, the
 # moisture, the prognostic TKE/qke carry, and the surface temperature.
 
-def _turb_column(ncol=8, nlev=12, seed=1):
+def _turb_column(ncol=8, nlev=12, seed=1, *, strong_shear=False):
     """Sheared, convectively active column (index 0 = top, -1 = surface).
 
     Turbulence closures are gated on stability: an isothermal/stable column
@@ -1169,6 +1151,13 @@ def _turb_column(ncol=8, nlev=12, seed=1):
     v = 2.0 + 0.5 * jax.random.normal(kv, (ncol, nlev))
     q_v = (2.0e-3 + 6.0e-3 * sigma_full[None, :] ** 2
            + 2.0e-4 * jax.random.uniform(kq, (ncol, nlev)))
+
+    if strong_shear:
+        # MYJ PRODQ2 resets the carry in stable, weakly sheared layers.
+        # Use constant theta and shear from test_tke_increases_with_shear,
+        # retaining the moisture gradient so virtual theta varies with height.
+        T = 300.0 * (p_full / constants.p_ref) ** (constants.R_d / constants.c_pd)
+        u = jnp.broadcast_to(jnp.linspace(60.0, 0.0, nlev), T.shape)
 
     z_full, z_half = compute_heights_from_sigma(T, p_half, q_v=q_v)
     rho = compute_rho(T, p_full, q_v=q_v)
@@ -1298,10 +1287,12 @@ class TestTurbulenceLeafGrad:
         closure to a diagnostic one across a training window without changing
         any single-step forward result.
         """
-        col = _turb_column()
+        col = _turb_column(strong_shear=scheme == "tke")
 
         def loss(tke):
             out, carry_new = _run_turb(scheme, col, tke=tke)
+            if scheme == "tke":
+                return jnp.sum(carry_new ** 2)
             return jnp.sum(carry_new ** 2) + jnp.sum(out.dT_dt ** 2)
 
         grad = jax.grad(loss)(col["tke"])
@@ -1309,21 +1300,19 @@ class TestTurbulenceLeafGrad:
                            min_nonzero_frac=0.05)
 
     # Schemes whose diffusivity is a DIRECT function of the thermal state
-    # (a Richardson number / buoyancy-flux stability function evaluated this
-    # step) vs schemes that diagnose K purely from the carried TKE and a
-    # geometric length scale.  Measured, not assumed — see the two tests below.
-    TURB_K_STABILITY = ["ysu", "holtslag_boville"]
-    TURB_K_FROM_CARRY = ["tke", "clubb_lite", "edmf"]
+    # vs schemes that diagnose K from the carry and a geometric length scale.
+    TURB_K_STABILITY = ["tke", "ysu", "holtslag_boville"]
+    TURB_K_FROM_CARRY = ["clubb_lite", "edmf"]
 
     @pytest.mark.parametrize("scheme", TURB_K_STABILITY)
     def test_grad_diffusivity_wrt_T(self, scheme):
         """d(K_h)/dT — the stability dependence of the eddy diffusivity itself.
 
-        These schemes gate K on a Richardson number or a surface buoyancy flux
+        These schemes use stratification, a Richardson number or a surface buoyancy flux
         evaluated from THIS step's temperature; a zero gradient would mean the
         stability function has latched (the failure mode a faithful Lilly /
         MOST cutoff can produce)."""
-        col = _turb_column()
+        col = _turb_column(strong_shear=scheme == "tke")
 
         def loss(T):
             out, _c = _run_turb(scheme, col, T=T)
@@ -1337,17 +1326,8 @@ class TestTurbulenceLeafGrad:
     def test_grad_diffusivity_wrt_T_is_exactly_zero_carry_diagnosed(self, scheme):
         """MEASURED ZERO — K is diagnosed from the CARRIED TKE, not from T.
 
-        ``tke.py`` states the closure explicitly::
-
-            Km = Ck * l * sqrt(max(TKE, tke_min))
-            Kh = Km / Pr_t          # CONSTANT Pr_t = 0.33
-
-        Both factors read the INPUT carry and a geometric mixing length; the
-        temperature never appears, and the Prandtl number is a constant rather
-        than a stability function.  So ``d(K)/dT`` is identically 0 (measured
-        max|g| = 0.0 for all of tke / clubb_lite / edmf) — stratification
-        reaches the diffusivity only INDIRECTLY, one step later, through the
-        buoyancy production term that evolves the carry.
+        CLUBB-lite and EDMF use a geometric mixing length and constant
+        Prandtl number.
 
         That is a legitimate structural property of a prognostic k-l closure,
         not a bug.  It is worth pinning because it is easy to mistake for one:
@@ -1826,7 +1806,7 @@ class TestLESSubgridClosureGrad:
 # ===========================================================================
 
 class TestSolarGeometryGrad:
-    """``radiation/solar.py`` — insolation, zenith angle, orbital declination.
+    """``core/solar.py`` — insolation, zenith angle, orbital declination.
 
     Solar geometry is the boundary condition every radiation scheme is driven
     by, so its gradients are what an insolation- or orbit-perturbation
@@ -1838,7 +1818,7 @@ class TestSolarGeometryGrad:
     """
 
     def test_grad_daily_mean_insolation_wrt_lat(self):
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 
@@ -1854,7 +1834,7 @@ class TestSolarGeometryGrad:
     def test_grad_daily_mean_insolation_wrt_day_of_year(self):
         """The seasonal cycle must be differentiable in time — this is the
         knob an orbital / paleo sensitivity study perturbs."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 
@@ -1879,7 +1859,7 @@ class TestSolarGeometryGrad:
         NaN.  Solstice (day 172) is the worst case because ``sin(delta) != 0``
         there, so the numerator does not vanish with the denominator.
         """
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
             daylight_fraction,
         )
@@ -1907,7 +1887,7 @@ class TestSolarGeometryGrad:
         )
 
     def test_grad_cos_zenith_wrt_lat_lon_and_hour(self):
-        from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+        from legoesm.core.solar import cos_zenith_angle
 
         lat = jnp.linspace(-1.2, 1.2, 12)
         lon = jnp.linspace(0.0, 2.0 * jnp.pi, 12, endpoint=False)
@@ -1934,7 +1914,7 @@ class TestSolarGeometryGrad:
 
     def test_grad_earth_sun_distance_and_declination_wrt_day(self):
         """Berger (1978) orbital declination + (a/r)^2 eccentricity factor."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             earth_orbit,
             earth_sun_distance_factor,
             solar_declination,
@@ -1960,7 +1940,7 @@ class TestSolarGeometryGrad:
 
     def test_grad_daily_mean_insolation_wrt_S_0(self):
         """The total-solar-irradiance scaling — the natural forcing knob."""
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
 

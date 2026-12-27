@@ -249,13 +249,13 @@ class TestRootZoneDelegation(unittest.TestCase):
         )
         ncol, nlay = 4, 6
         theta = jnp.linspace(0.1, 0.4, ncol * nlay).reshape(ncol, nlay)
-        z_centers = jnp.linspace(0.05, 2.0, nlay)
+        z_interface = jnp.linspace(0.0, 2.0, nlay + 1)
         root_depth = jnp.full(ncol, 0.5)
         theta_wp = jnp.full(ncol, 0.12)
         theta_fc = jnp.full(ncol, 0.35)
         beta_min = 0.01
         beta_soil, root_frac, beta_root, w_frac_rz = root_zone_moisture_stress(
-            theta, beta_min, root_depth, theta_wp, theta_fc, z_centers, ncol)
+            theta, beta_min, root_depth, theta_wp, theta_fc, z_interface, ncol)
         beta_soil2, beta_root2 = root_zone_beta_soil(
             theta, root_frac, theta_wp, theta_fc, beta_min, spatial=True)
         npt.assert_allclose(np.asarray(beta_soil), np.asarray(beta_soil2), rtol=1e-12)

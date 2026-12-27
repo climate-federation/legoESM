@@ -31,8 +31,8 @@ import land_layered_snow_demo as demo  # noqa: E402
 jax.config.update("jax_enable_x64", True)
 
 def run_layered(days=demo.DAYS):
-    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(), snow_scheme="layered",
-                               snow_albedo_feedback=True)
+    cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
+                               snow_scheme="layered", snow_albedo_feedback=True)
     # Freeze/thaw off, as the demo runs it.
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=False))
     st = init_multilayer_land_state(1, cfg, T_init=278.0, theta_init=0.25)

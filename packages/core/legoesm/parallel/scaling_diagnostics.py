@@ -44,6 +44,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from legoesm.parallel.reductions import global_sum_mpi
 
 
 # ======================================================================
@@ -704,7 +705,6 @@ def profile_reductions(
         mpi_mean_us = None
         if world_size > 1:
             try:
-                from legoesm.parallel.reductions import global_sum_mpi
                 # Warmup
                 for _ in range(5):
                     _ = global_sum_mpi(data)

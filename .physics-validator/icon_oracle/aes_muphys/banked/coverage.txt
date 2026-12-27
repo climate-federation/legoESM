@@ -1,0 +1,49 @@
+RESULT coverage mo_aes_graupel.f90.gcov: 7 source lines never executed, 11 lines with an untaken branch
+  untaken-branch mo_aes_graupel:100: dt, cia, dz, t, p, rho, qv, qc, qi, qr, qs, qg, qnc,  & !! prognostic variables
+  untaken-branch mo_aes_graupel:101: prr_gsp, pri_gsp, prs_gsp, prg_gsp, pflx, pre_gsp)       !  total precipitation flux
+  untaken-branch mo_aes_graupel:293: IF (sink(iqx) > stot .AND. q(iqx)%x(iv,k)>qmin) THEN
+  untaken-branch mo_aes_graupel:377: PURE FUNCTION precip(iqx,zeta,t,flx,vt,q,q_kp1,rho)
+  untaken-branch mo_aes_graupel:444: vm = 0.0_wp
+  untaken-branch mo_aes_graupel:491: n0smn = MAX(n0s4*y,n0s5)
+  untaken-branch mo_aes_graupel:567: ice_sticking = MAX(MIN(EXP(a*(t-tmelt)),b), eff_min, eff_fac*(t-tcrit))*cia
+  untaken-branch mo_aes_graupel:634: x = LOG(MIN(rho_mx,MAX(rho_mn,rho*qr)))
+  untaken-branch mo_aes_graupel:731: x             = LOG(MIN(rho_mx, MAX(rho_mn, qr*rho)))
+  untaken-branch mo_aes_graupel:733: rain_to_vapor = MIN(evap, evap_max)
+  untaken-branch mo_aes_graupel:823: ice_to_snow = sticking_eff  * (c_iau*MAX(0.0_wp,(qi-qi0)) + qi*(c_agg*ns)*(lambda)**b_agg)
+  never-executed mo_aes_graupel:89: SUBROUTINE graupel_init()
+  never-executed mo_aes_graupel:91: WRITE(*, "(a)") "Graupel now initialized"
+  never-executed mo_aes_graupel:92: END SUBROUTINE graupel_init
+  never-executed mo_aes_graupel:94: SUBROUTINE graupel_finalize()
+  never-executed mo_aes_graupel:96: WRITE(*, "(a)") "Graupel now finalized"
+  never-executed mo_aes_graupel:97: END SUBROUTINE graupel_finalize
+  never-executed mo_aes_graupel:1067: END MODULE mo_aes_graupel
+RESULT coverage mo_aes_thermo.f90.gcov: 0 source lines never executed, 2 lines with an untaken branch
+  untaken-branch mo_aes_thermo:64: te,  qve,  qce,  qre,  qti,  rho  )
+  untaken-branch mo_aes_thermo:146: qce(i,k) = MAX( qve(i,k) + qce(i,k) - qx, 0.0_wp)
+RESULT coverage mo_cloud_mig.f90.gcov: 0 source lines never executed, 26 lines with an untaken branch
+  untaken-branch mo_cloud_mig:28: &                     dz         ,&
+  untaken-branch mo_cloud_mig:30: &                     pf         ,&
+  untaken-branch mo_cloud_mig:31: &                     ta         ,&
+  untaken-branch mo_cloud_mig:32: &                     qv         ,&
+  untaken-branch mo_cloud_mig:33: &                     qc         ,&
+  untaken-branch mo_cloud_mig:34: &                     qi         ,&
+  untaken-branch mo_cloud_mig:35: &                     qr         ,&
+  untaken-branch mo_cloud_mig:36: &                     qs         ,&
+  untaken-branch mo_cloud_mig:37: &                     qg         ,&
+  untaken-branch mo_cloud_mig:39: &                     tend_qv    ,&
+  untaken-branch mo_cloud_mig:40: &                     tend_qc    ,&
+  untaken-branch mo_cloud_mig:41: &                     tend_qi    ,&
+  untaken-branch mo_cloud_mig:42: &                     tend_qr    ,&
+  untaken-branch mo_cloud_mig:43: &                     tend_qs    ,&
+  untaken-branch mo_cloud_mig:44: &                     tend_qg    ,&
+  untaken-branch mo_cloud_mig:45: &                     pr_rain    ,&
+  untaken-branch mo_cloud_mig:46: &                     pr_ice     ,&
+  untaken-branch mo_cloud_mig:47: &                     pr_snow    ,&
+  untaken-branch mo_cloud_mig:48: &                     pr_grpl    ,&
+  untaken-branch mo_cloud_mig:49: &                     pr_eflx    )
+  untaken-branch mo_cloud_mig:227: tend_qv(jc,jk) = MAX((zqv(jc,jk)-qv(jc,jk))*zdtr,-qv(jc,jk)*zdtr)
+  untaken-branch mo_cloud_mig:228: tend_qc(jc,jk) = MAX((zqc(jc,jk)-qc(jc,jk))*zdtr,-qc(jc,jk)*zdtr)
+  untaken-branch mo_cloud_mig:229: tend_qi(jc,jk) = MAX((zqi(jc,jk)-qi(jc,jk))*zdtr,-qi(jc,jk)*zdtr)
+  untaken-branch mo_cloud_mig:230: tend_qr(jc,jk) = MAX((zqr(jc,jk)-qr(jc,jk))*zdtr,-qr(jc,jk)*zdtr)
+  untaken-branch mo_cloud_mig:231: tend_qs(jc,jk) = MAX((zqs(jc,jk)-qs(jc,jk))*zdtr,-qs(jc,jk)*zdtr)
+  untaken-branch mo_cloud_mig:232: tend_qg(jc,jk) = MAX((zqg(jc,jk)-qg(jc,jk))*zdtr,-qg(jc,jk)*zdtr)

@@ -21,6 +21,8 @@ from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.sea_ice import slab_surface_albedo, step_sea_ice
 from legoesm.land.config import LandConfig
 
+jax.config.update("jax_enable_x64", True)
+
 SHAPE = (6, 2, 2)
 DT = 1800.0
 DIMS = ("face", "x", "y")

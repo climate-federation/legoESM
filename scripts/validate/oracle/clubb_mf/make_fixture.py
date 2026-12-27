@@ -257,8 +257,8 @@ def main():
                         DT,
                         C.c_pd,
                         C.g,
-                        C.L_v,
-                        C.L_f,
+                        C.L_v,  # latent-ok: clubb_mf oracle fixture constants
+                        C.L_f,  # latent-ok: clubb_mf oracle fixture constants
                         C.R_v / C.R_d - 1.0,
                         C.T_triple_cam,
                         np.pi,

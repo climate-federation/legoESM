@@ -121,28 +121,29 @@ def test_mesh_cache_round_trip_with_none_optionals(tmp_path):
 def test_subgrid_orography_on_an_unsupported_grid_raises_a_CLEAR_error():
     """The guard must actually fire.
 
-    `NamedTuple._replace` raises TypeError ("Got unexpected field names"), but
-    the guard caught only (ValueError, AttributeError) -- so a lat-lon run with
-    --subgrid-orography-file died with a raw collections traceback instead of
-    the message naming the supported grids. The guard existing is not the same
-    as the guard working.
+    NamedTuple._replace raises ValueError on Python 3.11 and TypeError on
+    newer Python versions. Both must reach the supported-grid diagnostic.
     """
+    import ast
     import inspect
     import pytest as _pytest
 
     from legoesm.driver import model_driver
 
-    src = inspect.getsource(model_driver._ModelDriverTopographyProbe) \
-        if hasattr(model_driver, "_ModelDriverTopographyProbe") else \
-        inspect.getsource(model_driver)
-    i = src.index("subgrid_topo_stddev=sso")
-    seg = src[i:i + 400]
-    assert "TypeError" in seg, (
-        "the _replace guard must catch TypeError -- that is what "
-        "NamedTuple._replace actually raises")
+    tree = ast.parse(inspect.getsource(model_driver))
+    guards = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Try)
+        and any("self.grid._replace(subgrid_topo_stddev=sso)" in ast.unparse(stmt)
+                for stmt in node.body if isinstance(stmt, ast.Assign))
+    ]
+    assert len(guards) == 1
+    handler, = guards[0].handlers
+    caught = {n.id for n in ast.walk(handler.type) if isinstance(n, ast.Name)}
+    assert {"TypeError", "ValueError"} <= caught
+    assert "supported:" in ast.unparse(handler)
 
-    # and prove the premise: _replace on a tuple lacking the field is TypeError
     from collections import namedtuple
     NT = namedtuple("NT", "a")
-    with _pytest.raises(TypeError):
+    with _pytest.raises((TypeError, ValueError), match="subgrid_topo_stddev"):
         NT(a=1)._replace(subgrid_topo_stddev=0.0)

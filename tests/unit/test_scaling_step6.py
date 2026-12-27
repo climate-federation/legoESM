@@ -140,6 +140,7 @@ def test_coupled_save_checkpoint_root_gated(monkeypatch, tmp_path):
     assert (tmp_path / "coupled_day_0001.npz").exists()
 
 
+@pytest.mark.usefixtures("float64")
 def test_make_sharded_operator_split_segment_matches_per_step():
     """``make_sharded_operator_split_segment`` runs ``n_steps`` inside a single
     compiled ``lax.scan`` and matches ``make_sharded_operator_split_step``."""

@@ -26,6 +26,8 @@ from legoesm.training.neural_gcm_spectral import (
 
 from tests.unit.test_learned_column import _mini_spectral_state
 
+jax.config.update("jax_enable_x64", True)
+
 NLEV = 4
 HIDDEN = 6
 LAYERS = 1

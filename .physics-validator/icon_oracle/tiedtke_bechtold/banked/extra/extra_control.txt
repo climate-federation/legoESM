@@ -1,0 +1,16 @@
+srun: job 11794056 queued and waiting for resources
+srun: job 11794056 has been allocated resources
+pin 3fcbf3f9eb118d08a55b8bd0f7e24d90936cdb1b lib 9308a515da699052
+N13 L32: alone-vs-block differing columns []; deep [0]; LLO3 cases (col, K) []
+N13 L137: alone-vs-block differing columns []; deep []; LLO3 cases (col, K) []
+N13 STRESS: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+N40 L32: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+N40 L137: alone-vs-block differing columns []; deep []; LLO3 cases (col, K) []
+N40 STRESS: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+L13 L32: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+L13 L137: alone-vs-block differing columns []; deep []; LLO3 cases (col, K) []
+L13 STRESS: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+L40 L32: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+L40 L137: alone-vs-block differing columns []; deep []; LLO3 cases (col, K) []
+L40 STRESS: alone-vs-block differing columns []; deep [1]; LLO3 cases (col, K) []
+RESULT extra fixtures banked: 24 files in /burg/glab/users/pg2328/_icon_tb_oracle_build/extra_out

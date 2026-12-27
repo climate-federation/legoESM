@@ -43,6 +43,8 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     saturation_adjustment as _saturation_adjustment,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 # constant-L host (the legacy liquid convention these tests were written for)
 saturation_adjustment = functools.partial(_saturation_adjustment, l_v=constants.L_v)
 

@@ -105,7 +105,7 @@ import xarray as xr
 import yaml
 
 from legoesm.land.lmip_config import apply_overrides, validate_config
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import N_PFT_CLM5
 
 spec = importlib.util.spec_from_file_location("run_lmip_biophys", {str(script)!r})
@@ -209,7 +209,7 @@ import xarray as xr
 import yaml
 
 from legoesm.land.lmip_config import apply_overrides, validate_config
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import N_PFT_CLM5
 
 spec = importlib.util.spec_from_file_location("run_lmip_biophys", {str(script)!r})

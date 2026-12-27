@@ -143,7 +143,7 @@ class TestParallelRuntimeSerial:
         import jax.numpy as jnp
         rt = ParallelRuntime.create(n_devices=1)
         x = jnp.array(3.14)
-        assert float(rt.global_min(x)) == 3.14
+        assert float(rt.global_min(x)) == float(x)
 
     def test_grid_type_preserved(self):
         rt = ParallelRuntime.create(n_devices=1, grid_type="latlon")

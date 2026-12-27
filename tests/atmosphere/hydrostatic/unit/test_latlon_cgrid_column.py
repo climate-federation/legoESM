@@ -193,6 +193,25 @@ def _driver(tmp_path, **over):
     return drv
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"), ("kessler", "icon"),
+])
+def test_latlon_cgrid_column_icon_stage5(tmp_path, scheme, variant):
+    drv = _driver(tmp_path, microphysics=scheme, kessler_variant=variant,
+                   days=DT / 86400.0)
+    assert drv.run() == "COMPLETED"
+    assert np.isfinite(drv.state.T.data).all()
+    assert "n_inact" not in drv.state.tracers
+
+
+def test_latlon_cgrid_column_cloudice2mom_uses_native_omega(tmp_path):
+    drv = _driver(tmp_path, microphysics="icon_cloudice2mom", days=DT / 86400.0)
+    assert drv.run() == "COMPLETED"
+    assert drv.state.tracers["n_inact"].units == "1/kg"
+    assert np.all(np.isfinite(drv.state.tracers["n_inact"].data))
+
+
+
 def test_driver_column_lane_steps_the_native_dycore(tmp_path):
     """``run()`` goes through the column loop with the lat-lon column model;
     its native state equals the bare dycore stepped from the same IC.  The
@@ -326,7 +345,7 @@ def test_driver_calibrated_land_and_prognostic_clubb_run(tmp_path, monkeypatch):
     moments in the physics state."""
     from legoesm.land.config import biophysics_lmip_two_leaf_setup
     from tests._land_surfdata import require_surfdata
-    from tests.unit.test_mpas_multilayer_land_port import _patch_land_loaders
+    from scripts.validate.shared.mpas_land import _patch_land_loaders
     _patch_land_loaders(monkeypatch)
     cal = biophysics_lmip_two_leaf_setup()["soil_grid"]
     over = dict(
@@ -396,7 +415,7 @@ def test_driver_restart_carries_clubb_moments_and_land(tmp_path, monkeypatch):
     from legoesm.driver.model_driver import ModelDriver
     from legoesm.land.config import biophysics_lmip_two_leaf_setup
     from tests._land_surfdata import require_surfdata
-    from tests.unit.test_mpas_multilayer_land_port import _patch_land_loaders
+    from scripts.validate.shared.mpas_land import _patch_land_loaders
     _patch_land_loaders(monkeypatch)
     cal = biophysics_lmip_two_leaf_setup()["soil_grid"]
     over = dict(

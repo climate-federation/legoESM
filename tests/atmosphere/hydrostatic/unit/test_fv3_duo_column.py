@@ -487,6 +487,23 @@ def _run_driver(tmp_path, **over):
     return drv
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"), ("kessler", "icon"),
+])
+def test_fv3_duo_column_icon_stage5(tmp_path, scheme, variant):
+    drv = _run_driver(tmp_path, microphysics=scheme, kessler_variant=variant,
+                   days=600.0 / 86400.0, dt=600.0)
+    assert np.isfinite(drv.state.T.data).all()
+    assert "n_inact" not in drv.state.tracers
+
+
+def test_fv3_duo_column_cloudice2mom_uses_native_omega(tmp_path):
+    drv = _run_driver(tmp_path, microphysics="icon_cloudice2mom", days=600.0 / 86400.0, dt=600.0)
+    assert drv.state.tracers["n_inact"].units == "1/kg"
+    assert np.all(np.isfinite(drv.state.tracers["n_inact"].data))
+
+
+
 def test_driver_column_lane_is_the_closed_lane_bitwise(tmp_path):
     """Rung 1 at the driver level: ``run()`` through the MPAS lane with the
     duo column model and no physics reproduces the closed duo lane's
@@ -536,6 +553,39 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path):
                       rtol=1e-12)
     for k in ("u", "v", "pt", "delp"):
         assert np.isfinite(np.asarray(col.state.native["state"][k])).all(), k
+
+
+def test_closed_fv3_icon_kessler_stage5(tmp_path, monkeypatch):
+    from legoesm.atmosphere.forcing.idealized import kessler_forcing
+
+    seen = []
+    apply = kessler_forcing.apply_kessler_step_sixface_jax
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs["config"].variant)
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(kessler_forcing, "apply_kessler_step_sixface_jax", capture)
+    drv = _run_driver(tmp_path, column=False, days=600.0 / 86400.0, dt=600.0,
+                      microphysics="kessler", kessler_variant="icon")
+    assert seen and set(seen) == {"icon"}
+    assert len(drv.state["q"]) == 3
+
+
+def test_closed_fv3_refuses_cloudice_without_ice_slots(tmp_path):
+    with pytest.raises(ValueError, match=r"microphysics='icon_cloudice'.*closed FV3-duo"):
+        _run_driver(tmp_path, column=False, microphysics="icon_cloudice")
+
+
+def test_closed_fv3_runs_cloudice2mom_with_option_tracers(tmp_path):
+    drv = _run_driver(tmp_path, column=False, microphysics="icon_cloudice2mom",
+                      days=600.0 / 86400.0, dt=600.0)
+    bundle = drv.state
+    assert len(bundle["q"]) == drv.tracer_registry.n_tracers
+    for field in jax.tree.leaves((bundle["state"], bundle["press"], bundle["q"])):
+        assert np.isfinite(field).all()
+    n_inact_slot = drv.tracer_registry.names.index("n_inact")
+    assert np.all(np.asarray(bundle["q"][n_inact_slot]) >= 0)
 
 
 def test_driver_column_lane_refusals(tmp_path):
@@ -1286,6 +1336,34 @@ def test_column_positivity_stage_is_the_mpas_borrow(moist):
     # state and pressure windows bitwise the raw step's (the stage touches
     # tracers only); halos are not part of the contract
     _assert_bundle_equal({**out, "q": raw["q"]}, raw)
+
+
+def test_column_positivity_bounds_nonnegative_particle_liquid(moist):
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
+    from legoesm.core.tracers import (
+        PARTICLE_LIQUID_PARENTS, make_full_moisture_registry, option_tracers,
+    )
+
+    dyn, _, ic = moist
+    micro = MicrophysicsConfig(scheme="seifert_beheng", seifert_beheng=SeifertBehengConfig(
+        variant="icon_2mom", icon_2mom_lprogmelt=True))
+    names = make_full_moisture_registry().names + tuple(t.name for t in option_tracers(micro))
+    col = FV3DuoColumnModel(dyn, tracer_names=names, microphysics_config=micro)
+    q = [jnp.zeros_like(ic["q"][0]) for _ in names]
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        q[names.index(parent)] = jnp.full_like(q[0], 1e-4)
+        q[names.index(liquid)] = jnp.full_like(q[0], 2e-4)
+
+    corrected = col._positivity(ic["state"], q)
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        total = names.index(parent)
+        np.testing.assert_array_equal(corrected[total], q[total])
+        cap = q[total][:, CI, CI]
+        expected = cap + (micro.seifert_beheng.icon_2mom_lwf_bound_width_rel / 2) * cap
+        np.testing.assert_array_equal(corrected[names.index(liquid)][:, CI, CI], expected)
 
 
 def test_column_positivity_global_residual_is_area_weighted(moist):

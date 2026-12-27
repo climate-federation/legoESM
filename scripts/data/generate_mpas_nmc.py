@@ -75,6 +75,10 @@ def _state_from_carry(carry) -> HydrostaticState:
 
 
 def _make_model(config: dict):
+    if config.get("mpas_ps_hyperdiff_scale", 1.0) != 1.0:
+        raise ValueError(
+            "mpas_ps_hyperdiff_scale != 1 is unsupported by this standalone "
+            "builder; use the shared AMIP factory for scaled pressure diffusion")
     mesh = create_grid(
         "mpas",
         int(config["resolution"]),

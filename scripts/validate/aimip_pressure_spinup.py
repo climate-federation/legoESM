@@ -264,6 +264,8 @@ def main(argv=None):
                     cfg.get("aimip_surface_bulk_scheme", "constant")),
                 gwd_scheme=str(cfg.get("aimip_gwd", "mcfarlane")),
                 microphysics_scheme=str(cfg.get("aimip_microphysics", "none")),
+                seifert_beheng_variant=str(cfg.get(
+                    "aimip_seifert_beheng_variant", "gsam_m2005")),
                 # A pressure-spinup diagnostic, not a model claim: it runs
                 # whatever the config names, including an unfilled family.
                 allow_unfilled_families=True,

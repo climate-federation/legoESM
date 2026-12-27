@@ -23,7 +23,7 @@ from legoesm.atmosphere.physics.radiation import ozone_cariolle as oc  # noqa: E
 DT = 300.0
 
 
-def _driver(tmp, n_steps, ckpt_days=0):
+def _driver(tmp, n_steps, ckpt_days=0, variant="ifs"):
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
     from legoesm.driver.model_driver import ModelDriver
@@ -37,7 +37,7 @@ def _driver(tmp, n_steps, ckpt_days=0):
         dataset="analytical", distributed=False, n_devices=1,
         turbulence="louis", radiation="none", convection="none",
         microphysics="kessler", gravity_wave_drag="none", cloud_scheme="none",
-        ifs_ozone_chem=True, precision="fp64")
+        ifs_ozone_chem=True, ozone_chem_variant=variant, precision="fp64")
     d = ModelDriver(cfg, output_dir=str(tmp))
     d.setup()
     return d
@@ -58,8 +58,19 @@ def _ozone_mass(d, state):
 
 
 @pytest.mark.slow
-def test_tracer_cold_start_transport_and_run(tmp_path):
-    d = _driver(tmp_path / "a", 2)
+@pytest.mark.parametrize("variant", ["ifs", "icon"])
+def test_tracer_cold_start_transport_and_run(tmp_path, monkeypatch, variant):
+    from legoesm.atmosphere.physics import combined
+
+    built = []
+    original = combined.make_cariolle_physics
+
+    def record_build(cfg, *args, **kwargs):
+        built.append(cfg.variant)
+        return original(cfg, *args, **kwargs)
+
+    monkeypatch.setattr(combined, "make_cariolle_physics", record_build)
+    d = _driver(tmp_path / "a", 2, variant=variant)
     assert oc.CARIOLLE_TRACER in d.state.tracers
     k1 = _k1(d, float(d.config.start_day))
     # dynamics alone (chemistry off) conserves the global ozone mass
@@ -74,6 +85,7 @@ def test_tracer_cold_start_transport_and_run(tmp_path):
     # no segment callback, radiation off, no external forcing: the daily
     # coefficient refresh must still run (codex review 4, P1)
     assert d.run() == "COMPLETED"
+    assert built and set(built) == {variant}
     o3 = np.asarray(d.state.tracers[oc.CARIOLLE_TRACER].data)
     assert np.isfinite(o3).all() and o3.min() > 0.0
     assert np.abs(o3 - k1).max() < 0.05 * k1.max()      # 600 s from k1

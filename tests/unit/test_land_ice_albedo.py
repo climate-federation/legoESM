@@ -151,7 +151,6 @@ def test_snow_never_darkens_a_brighter_base():
     base = jnp.asarray([0.10, 0.82, 0.62])
     out = land_albedo(lat, deep, old, cfg, base_albedo=base)
     assert float(out[0]) == pytest.approx(aged, rel=1e-6)    # dark base: aged snow (fp32 age decay)
-    assert float(out[1]) == pytest.approx(0.82, rel=1e-12)   # ice-sheet VIS: floored
-    assert float(out[2]) == pytest.approx(0.62, rel=1e-12)   # ice-sheet NIR: floored
+    assert jnp.array_equal(out[1:], base[1:])              # ice-sheet bands: floored
     fresh = land_albedo(lat, deep, jnp.zeros(3), cfg, base_albedo=base)
     assert bool(jnp.all(fresh >= out))                   # fresh snow still brighter

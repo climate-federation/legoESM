@@ -99,6 +99,14 @@ class RRTMOptics(optics_base.OpticsScheme):
         rrtm_params.shortwave_nc_filepath
     )
     self._gas_all_gpts = None
+    # CAM6 Mitchell cloud-ice table, set by the RRTMGP builder when the run
+    # selects ``ice_optics="cam6_mitchell"``; None = the RRTMGP ice table.
+    self.mitchell_ice = None
+    # smoothing width of its LW absorption-depth cap (0 = CAM's hard min)
+    self.mitchell_lw_cap_width = 0.0
+    # CAM6 gamma-distribution liquid table, set by the RRTMGP builder when the
+    # run selects ``liquid_optics="cam6_gammadist"``; None = the RRTMGP table.
+    self.cam6_liquid = None
     self._sharpness = math.inf   # set by with_all_gpts; inf = hard clips
     # Type narrowing
     assert self.gas_optics_lw is not None
@@ -122,22 +130,26 @@ class RRTMOptics(optics_base.OpticsScheme):
     the bound copy's Planck sources use the same value.
     """
     lookup = self.gas_optics_lw if is_lw else self.gas_optics_sw
+    # Local reuse only: never store state-dependent tracers on the cached solver.
+    cells = (gas_optics.prepare_interpolation(
+        lookup, self.vmr_lib, temperature, pressure, vmr_fields)
+        if sharpness == math.inf else None)
     if is_lw:
       gas = {
           'tau_lw': gas_optics.optical_depth_all_gpts(
               lookup, self.vmr_lib, molecules, temperature, pressure, vmr_fields,
-              sharpness),
+              sharpness, shared_cells=cells),
           'planck_fraction': gas_optics.planck_fraction_all_gpts(
-              lookup, self.vmr_lib, pressure, temperature, vmr_fields, sharpness),
+              lookup, self.vmr_lib, pressure, temperature, vmr_fields, sharpness, shared_cells=cells),
       }
     else:
       gas = {
           'tau_sw': gas_optics.optical_depth_all_gpts(
               lookup, self.vmr_lib, molecules, temperature, pressure, vmr_fields,
-              sharpness),
+              sharpness, shared_cells=cells),
           'rayleigh': gas_optics.rayleigh_optical_depth_all_gpts(
               lookup, self.vmr_lib, molecules, temperature, pressure, vmr_fields,
-              sharpness),
+              sharpness, shared_cells=cells),
       }
     bound = copy.copy(self)
     bound._gas_all_gpts = gas
@@ -207,6 +219,9 @@ class RRTMOptics(optics_base.OpticsScheme):
         # LW clouds are absorption-only (RTE-RRTMGP 1scl / CAM6 RRTMG LW).
         absorption_only=is_lw,
         cloud_snow=cloud_snow,
+        mitchell_ice=self.mitchell_ice,
+        cam6_liquid=self.cam6_liquid,
+        mitchell_lw_cap_width=self.mitchell_lw_cap_width,
     )
 
   def cloud_properties_fn(

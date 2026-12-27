@@ -57,6 +57,18 @@ TETENS_A = 17.67       # satcurve-ok: definition site
 TETENS_B_K = 243.5     # satcurve-ok: definition site
 
 
+def poisson_power(value):
+    """Dry Poisson power without changing the caller's pressure units or floor."""
+    exponent = constants.kappa
+    return value ** exponent
+
+
+def inverse_poisson_power(value, *, reciprocal=False):
+    """Raise to ±1/κ. SBM uses the negative exponent directly in its LCL table."""
+    exponent = (-1.0 if reciprocal else 1.0) / constants.kappa
+    return value ** exponent
+
+
 def saturation_vapor_pressure(T: jax.Array) -> jax.Array:
     """Compute saturation vapor pressure using Tetens formula.
 
@@ -1212,10 +1224,11 @@ def relative_humidity(
 def latent_heat_vaporization(
     T: jax.Array,
     c_liquid: float = constants.c_pw,
+    c_vapour: float = constants.c_pv,
 ) -> jax.Array:
     """Latent heat of vaporization at ``T`` [J/kg], Kirchhoff form.
 
-    ``L_v(T) = L_v - (c_liquid - c_pv) (T - T_freeze)``: equals ``constants.L_v``
+    ``L_v(T) = L_v - (c_liquid - c_vapour) (T - T_freeze)``: equals ``constants.L_v``
     at 0 degC and falls by ``c_pw - c_pv`` = 2372 J/kg per kelvin (about 3 %
     lower at 30 degC).  The one latent-heat family of the codebase
     (``latent_heat_sublimation``, ``latent_heat_fusion``, ``surface_latent_heat``):
@@ -1225,9 +1238,11 @@ def latent_heat_vaporization(
     ``tests/test_no_bare_latent_heat.py`` for migration; the DifferBESS canopy
     slope (2361) was retired for this formula too.
     ``c_liquid`` exists for Emanuel's CONVECT port, which carries its own tunable
-    liquid heat capacity.  Dtype-preserving.
+    liquid heat capacity; ``c_vapour`` for the CAM6 Zhang-McFarlane parcel
+    entropy, which can take CAM's pair (``c_pw_cam``, ``c_pv_cam``).
+    Dtype-preserving.
     """
-    return constants.L_v - (c_liquid - constants.c_pv) * (T - constants.T_freeze)
+    return constants.L_v - (c_liquid - c_vapour) * (T - constants.T_freeze)
 
 
 def latent_heat_sublimation(T: jax.Array) -> jax.Array:
@@ -1312,3 +1327,23 @@ def moist_air_cp(q_air: jax.Array) -> jax.Array:
     dry ``c_pd`` in the humid tropics.  Dtype-preserving.
     """
     return constants.c_p_dry_air_nemo + constants.c_p_vapor_nemo * q_air
+
+
+def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
+    """Phase-consistent prescribed heat/water conversion [J/kg].
+
+    KNOWN DIFFERENCE: the hard phase convention uses L_s below freezing
+    and L_v otherwise. Default uses a 1 K tanh frozen fraction; width=0
+    recovers that switch. For fixture temperatures [240 K, T_freeze-0.5 K,
+    T_freeze+0.5 K, 300 K], relative water differences from the hard convention
+    are [0, +0.03258642995, -0.03476262006, 0] at width=1 K (pinned in tests).
+    No water
+    or energy is lost: the same effective latent heat charges the external
+    reservoir and converts the atmosphere's water flux.
+    """
+    T = jnp.asarray(T_sfc)
+    width = jnp.asarray(phase_width_K, dtype=T.dtype)
+    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
+                                  / jnp.where(width > 0, width, 1.0)))
+    frozen = jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
+    return surface_latent_heat(T, frozen)

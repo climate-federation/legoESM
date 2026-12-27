@@ -101,12 +101,13 @@ def test_ridge_is_closed_at_elevation_zero_and_unbroken(mesh, tmp_path):
     assert np.array_equal(closed, geo.closed_barrier_cells(mesh, owners, 1))
 
 
-def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path):
+@pytest.mark.parametrize("mode", ["binned", "binned_max"])
+def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path, mode):
     ds = mg.idealized("ridge", barrier_lon=0.0)
     lon = ds["lon"].values
     near = (np.abs(((lon + 180.0) % 360.0) - 180.0) < 20.0)[None, :]
     ds["elevation"] = ds["elevation"].where(~near, 3000.0)   # mountains around it
-    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"))
+    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"), mode)
     closed = geo.closed_barrier_cells(mesh, geo.barrier_owners(mesh, _ridge_lines()), 1)
     assert np.all(phis[closed] == 0.0) and np.all(f[closed] == 1.0)
     assert phis[~closed].max() > 0.0
@@ -173,7 +174,7 @@ def test_binned_refuses_descending_longitude(mesh, tmp_path):
         _terrain(mesh, _write(ds, tmp_path, "box_desc.nc"), "binned")
 
 
-def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
+def test_binned_box_land_fraction_is_the_area_binned_source(x64, mesh, tmp_path):
     ds = mg.idealized("box", box=(10.0, 50.0, 20.0, 80.0))
     _, f = _terrain(mesh, _write(ds, tmp_path, "box.nc"), "binned")
     want = bin_latlon_to_cells(ds["lat"].values, ds["lon"].values,
@@ -183,7 +184,7 @@ def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
     assert np.array_equal(f, want) and f.max() == 1.0
 
 
-def test_grassland_where_the_file_has_no_land_map(tmp_path):
+def test_grassland_where_the_file_has_no_land_map(x64, tmp_path):
     from legoesm.land.clm_surface_map import load_clm_surface, soil_color_albedo
     src = geo.geography_clm_surface(_gen(tmp_path, "aquaplanet"))
     m = load_clm_surface(src, np.array([0.0, 45.0]), np.array([10.0, 200.0]),
@@ -493,7 +494,8 @@ def test_snap_partial_cells_is_the_omip_inline_recipe():
 
 
 def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
-    import jax.numpy as jnp
+    from legoesm.core import precision
+    precision.set_policy(precision.PrecisionPolicy.fp64())  # reference levels match the driver's
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.ocean.vertical import OceanPartialCellCoordinate, create_ocean_z_star
@@ -504,7 +506,8 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     D = top + 0.1 * float(np.asarray(z.dz_ref)[-1])          # 10% into the last level
     ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
     ds["elevation"] = ds["elevation"].where(ds["elevation"] >= 0.0, -D)
-    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc")), cc,
+    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc"),
+                                  precision="fp64"), cc,
                          output_dir=str(tmp_path / "run"))
     d._atm.setup()     # atmosphere + ocean only: this box has land and no
     d._init_ocean()    # land model, which the coupler refuses
@@ -676,7 +679,7 @@ def test_coupled_mpas_ocean_refuses_an_unwired_start(tmp_path):
     d = CoupledESMDriver(_mpas_cfg(_gen(tmp_path, "aquaplanet")), CoupledConfig(
         f_land_mode="analytical", land_mode="none", ocean_mode="dynamic",
         ocean_ic="woa"), output_dir=str(tmp_path / "run"))
-    with pytest.raises(ValueError, match="must be 'rest' or 'qobs'"):
+    with pytest.raises(ValueError, match="must be 'rest', 'qobs' or 'deepmip_eocene'"):
         d.setup()
 
 
@@ -880,3 +883,148 @@ def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
                     geo.geography_terrain(grid, gp, "legacy", smoothing_passes=4)):
             assert (sha(out[0]), sha(out[1])) == (_MAIN_TERRAIN_SHA[(name, "phis")],
                                                   _MAIN_TERRAIN_SHA[(name, "fland")])
+
+
+_DEEPMIP = Path("/burg-archive/glab/users/pg2328/data/deepmip_eocene/"
+                "deepmip2-eocene-paleogeography_20260624.nc")
+
+
+def _src_elev(lat, lon):
+    """Distinct per row and column: land where -90 <= lon < 0."""
+    return np.where((lon[None, :] >= -90.0) & (lon[None, :] < 0.0), 500.0 + lat[:, None],
+                    -1000.0 + lon[None, :] + 3.0 * lat[:, None])
+
+
+def _fake_deepmip(tmp_path, seam_equal=True, listed=True):
+    """A 1-deg node grid in the DeepMIP layout (-180..180, duplicated seam),
+    latitudes DESCENDING so the row reorder is exercised."""
+    import hashlib
+
+    import xarray as xr
+    lat = np.arange(90.0, -91.0, -1.0)
+    lon = np.arange(-180.0, 181.0, 1.0)
+    t = _src_elev(lat, lon).astype(np.float32)
+    t[:, -1] = t[:, 0] if seam_equal else t[:, 0] + 1.0
+    p = tmp_path / "topo.nc"
+    xr.Dataset({"topo": (("lat", "lon"), t, {"units": "m"})},
+               coords={"lat": lat, "lon": lon}).to_netcdf(p)
+    h = hashlib.sha256(p.read_bytes()).hexdigest() if listed else "0" * 64
+    (tmp_path / "MANIFEST.txt").write_text(f"Source: test\nsha256:\n{h}  topo.nc\n")
+    return p
+
+
+def _sha(p):
+    import hashlib
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def test_deepmip_eocene_moves_the_seam_and_keeps_every_value(tmp_path):
+    p = _fake_deepmip(tmp_path)
+    ds = mg.deepmip_eocene(p, expected_sha256=_sha(p))
+    lat, lon = ds["lat"].values, ds["lon"].values
+    assert lon.size == 360 and lon[0] == 0.0 and lon[-1] == 359.0
+    assert lat[0] == -90.0 and lat[-1] == 90.0
+    el = ds["elevation"].values
+    assert el.dtype == np.float64 and ds["elevation"].attrs["units"] == "m"
+    src_lon = np.where(lon >= 180.0, lon - 360.0, lon)
+    np.testing.assert_array_equal(el, _src_elev(lat, src_lon).astype(np.float32))
+    assert "land_fraction" not in ds and ds.attrs["shape"] == "deepmip_eocene"
+    out = _write(ds, tmp_path, "g.nc")
+    geo.open_geography(out).close()
+    assert geo.geography_has_land(out)
+
+
+@pytest.mark.parametrize("kw, msg", [({"listed": False}, "sha256"),
+                                     ({"seam_equal": False}, "identical")])
+def test_deepmip_eocene_refuses(tmp_path, kw, msg):
+    p = _fake_deepmip(tmp_path, **kw)
+    with pytest.raises(ValueError, match=msg):
+        mg.deepmip_eocene(p, expected_sha256=_sha(p))
+
+
+def test_deepmip_eocene_refuses_another_listed_file(tmp_path):
+    with pytest.raises(ValueError, match="51 Ma"):
+        mg.deepmip_eocene(_fake_deepmip(tmp_path))      # listed, but not the pinned file
+
+
+def test_deepmip_eocene_refuses_without_manifest(tmp_path):
+    p = _fake_deepmip(tmp_path)
+    (tmp_path / "MANIFEST.txt").unlink()
+    with pytest.raises(ValueError, match="MANIFEST"):
+        mg.deepmip_eocene(p, expected_sha256=_sha(p))
+
+
+@pytest.mark.skipif(not _DEEPMIP.is_file(), reason="DeepMIP file not staged here")
+def test_deepmip_eocene_real_file_on_the_mesh(mesh, tmp_path):
+    out = str(tmp_path / "eocene.nc")
+    assert mg.main(["deepmip_eocene", "--elevation-file", str(_DEEPMIP), "-o", out]) == 0
+    _, f = _terrain(mesh, out)
+    area = np.asarray(mesh.areaCell, dtype=np.float64).ravel()
+    land = float(np.sum(f * area) / area.sum())
+    assert 0.25 < land < 0.32           # source: 28.7 % of the sphere is elevation > 0
+    d = geo.geography_ocean_depth(mesh, out, H_min=10.0, H_max=6100.0)
+    assert d[f < 1.0].max() > 5200.0    # real bathymetry, deeper than the E&M flat floor
+
+
+def _peaks_geography(tmp_path):
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    ds["elevation"] = ds["elevation"].where(ds["land_fraction"] == 0.0, z)
+    return _write(ds, tmp_path, "peaks.nc"), float(np.max(np.where(ds["land_fraction"] > 0, z, 0.0)))
+
+
+# geography_terrain(mesh 3, 'binned', 4 passes) on _peaks_geography, hashed at
+# 320a71ec53 (before binned_max) under the same fp32 policy and x64
+_BINNED_PIN = {"phis": "35db4983a0edc5945430c18adec0d257850a4804334920dda23142e183b8f52c",
+               "f_land": "1d119dd34bd9c3ea6e6623b62c494fc6abee1689c2d013d4b76eb8a92faa65d9"}
+
+
+def test_binned_terrain_is_bitwise_unchanged(x64, tmp_path):
+    import hashlib
+    from legoesm.core import precision
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    precision.set_policy(precision.PrecisionPolicy.fp32())
+    precision.clear_module_overrides()
+    p, _ = _peaks_geography(tmp_path)
+    phis, f = geo.geography_terrain(create_voronoi_mesh(3), p, "binned", smoothing_passes=4)
+    got = {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
+           for k, v in (("phis", phis), ("f_land", f))}
+    assert got == _BINNED_PIN
+
+
+def test_binned_max_keeps_the_source_peak(mesh, tmp_path):
+    from legoesm import constants
+    p, peak = _peaks_geography(tmp_path)
+    z_mean, f_mean = (np.asarray(a).ravel() for a in
+                      geo.geography_terrain(mesh, p, "binned", smoothing_passes=0))
+    z_max, f_max = (np.asarray(a).ravel() for a in
+                    geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    np.testing.assert_array_equal(f_max, f_mean)        # land fraction stays the mean
+    assert np.max(z_max) / constants.g == pytest.approx(peak, rel=1e-6)
+    assert np.max(z_mean) / constants.g < 0.9 * peak
+    land = f_mean > 0.0
+    assert np.all(z_max[land] >= z_mean[land]) and np.all(z_max[~land] == 0.0)
+
+
+def test_binned_max_is_the_cell_max_of_every_cell(mesh, tmp_path):
+    from legoesm import constants
+    from legoesm.grids import topography as T
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    z = np.where((la < -20.0) & (lo < 90.0), -500.0, z)          # land below sea level
+    off = (la > 40.0) & (la < 50.0) & (lo > 200.0) & (lo < 220.0)  # high ground marked ocean
+    ds["elevation"] = (("lat", "lon"), np.where(ds["land_fraction"].values > 0.0, z,
+                                                np.where(off, 2000.0, -4000.0)), {"units": "m"})
+    p = _write(ds, tmp_path, "cells.nc")
+    phis, f = (np.asarray(a).ravel() for a in
+               geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    la2, lo2 = np.deg2rad(np.meshgrid(ds["lat"].values, ds["lon"].values, indexing="ij"))
+    owner = T.point_owner(la2.ravel(), lo2.ravel(), np.asarray(mesh.grid_lat),
+                          np.asarray(mesh.grid_lon), **T.grid_ownership(mesh))
+    e = ds["elevation"].values.ravel()
+    raw = np.array([e[owner == c].max() for c in range(f.size)])
+    want = np.where(f > 0.0, np.maximum(raw, 0.0), 0.0)
+    assert np.any((f > 0.0) & (raw < 0.0)) and np.any((f == 0.0) & (raw > 0.0))  # both edges hit
+    np.testing.assert_allclose(phis / constants.g, want, rtol=1e-6, atol=1e-3)

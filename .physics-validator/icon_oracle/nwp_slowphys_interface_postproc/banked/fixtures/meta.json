@@ -1,0 +1,220 @@
+{
+ "constants": {
+  "grav": 9.80665,
+  "alf": 333700.0,
+  "alv": 2500800.0,
+  "als": 2834500.0,
+  "cvd": 717.5999999999999,
+  "cpd": 1004.64,
+  "tmelt": 273.15,
+  "rd": 287.04,
+  "zcldlim": 1e-08,
+  "lfocvd": 465.0222965440357,
+  "lvocvd": 3484.94983277592,
+  "lsocvd": 3949.972129319956,
+  "cpdocvd": 1.4000000000000001,
+  "ticeini": 256.15
+ },
+ "conv_pre_tb_l32": {
+  "entry": "conv_pre",
+  "kstart_moist": 6,
+  "inwp_turb": 1
+ },
+ "conv_pre_tb_l137_turb0": {
+  "entry": "conv_pre",
+  "kstart_moist": 44,
+  "inwp_turb": 0
+ },
+ "conv_pre_synth": {
+  "entry": "conv_pre",
+  "kstart_moist": 1,
+  "inwp_turb": 1
+ },
+ "conv_post_tb_l32": {
+  "entry": "conv_post",
+  "kstart_moist": 6,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": false,
+  "lcompute_lfd": false
+ },
+ "conv_post_tb_l137": {
+  "entry": "conv_post",
+  "kstart_moist": 44,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": false,
+  "lcompute_lfd": false
+ },
+ "conv_post_tb_stress": {
+  "entry": "conv_post",
+  "kstart_moist": 6,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": true,
+  "lcompute_lfd": true
+ },
+ "conv_post_synth": {
+  "entry": "conv_post",
+  "kstart_moist": 4,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": true,
+  "lcompute_lfd": true
+ },
+ "conv_post_synth_sbm": {
+  "entry": "conv_post",
+  "kstart_moist": 1,
+  "inwp_gscp": 8,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": false,
+  "lcompute_lfd": false
+ },
+ "conv_post_synth_sbm_detrain": {
+  "entry": "conv_post",
+  "kstart_moist": 1,
+  "inwp_gscp": 8,
+  "ldetrain_conv_prec": true,
+  "lcompute_lpi": true,
+  "lcompute_lfd": false
+ },
+ "conv_post_band": {
+  "entry": "conv_post",
+  "kstart_moist": 1,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": true,
+  "lcompute_lfd": true
+ },
+ "sso_l90_default_x1": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 1.0,
+  "source": "sso_cosmo/banked/fixtures/l90_default.npz"
+ },
+ "sso_l90_default_x8": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 8.0,
+  "source": "sso_cosmo/banked/fixtures/l90_default.npz"
+ },
+ "sso_l90_strong_x1": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 1.0,
+  "source": "sso_cosmo/banked/fixtures/l90_strong.npz"
+ },
+ "sso_l90_strong_x8": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 8.0,
+  "source": "sso_cosmo/banked/fixtures/l90_strong.npz"
+ },
+ "sso_l60_enhanced_x1": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 1.0,
+  "source": "sso_cosmo/banked/fixtures/l60_enhanced.npz"
+ },
+ "sso_l60_enhanced_x8": {
+  "entry": "sso",
+  "nshift_total": 0,
+  "factor": 8.0,
+  "source": "sso_cosmo/banked/fixtures/l60_enhanced.npz"
+ },
+ "sso_synth_nest": {
+  "entry": "sso",
+  "nshift_total": 3
+ },
+ "sso_synth_low": {
+  "entry": "sso",
+  "nshift_total": 0
+ },
+ "gwd_band_l137c3_dt86400": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/band_l137c3_dt86400.npz"
+ },
+ "gwd_l137_dt1200_f2.5em02": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l137_dt1200_f2.5em02.npz"
+ },
+ "gwd_l137_dt1200_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l137_dt1200_f2.5em03.npz"
+ },
+ "gwd_l137_dt3600_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l137_dt3600_f2.5em03.npz"
+ },
+ "gwd_l137_dt86400_f4.0e+00": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l137_dt86400_f4.0e+00.npz"
+ },
+ "gwd_l32_dt1200_f2.5em02": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l32_dt1200_f2.5em02.npz"
+ },
+ "gwd_l32_dt1200_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l32_dt1200_f2.5em03.npz"
+ },
+ "gwd_l32_dt3600_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l32_dt3600_f2.5em03.npz"
+ },
+ "gwd_l32_dt86400_f4.0e+00": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/l32_dt86400_f4.0e+00.npz"
+ },
+ "gwd_stress_dt1200_f2.5em02": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/stress_dt1200_f2.5em02.npz"
+ },
+ "gwd_stress_dt1200_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/stress_dt1200_f2.5em03.npz"
+ },
+ "gwd_stress_dt3600_f2.5em03": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/stress_dt3600_f2.5em03.npz"
+ },
+ "gwd_stress_dt86400_f4.0e+00": {
+  "entry": "gwd",
+  "source": "gwd_wms/banked/fixtures/stress_dt86400_f4.0e+00.npz"
+ },
+ "gwd_synth": {
+  "entry": "gwd"
+ },
+ "cldcov_koe_base": {
+  "entry": "cldcov",
+  "kstart_moist": 1,
+  "source": "cloud_cover/banked/fixtures/koe_base.npz"
+ },
+ "cldcov_koe_base_k5": {
+  "entry": "cldcov",
+  "kstart_moist": 5,
+  "source": "cloud_cover/banked/fixtures/koe_base.npz"
+ },
+ "cldcov_cosmo_base": {
+  "entry": "cldcov",
+  "kstart_moist": 3,
+  "source": "cloud_cover/banked/fixtures/cosmo_base.npz"
+ },
+ "cldcov_simple_gridscale": {
+  "entry": "cldcov",
+  "kstart_moist": 1,
+  "source": "cloud_cover/banked/fixtures/simple_gridscale.npz"
+ },
+ "cldcov_synth": {
+  "entry": "cldcov",
+  "kstart_moist": 4
+ },
+ "cldcov_band": {
+  "entry": "cldcov",
+  "kstart_moist": 1
+ },
+ "cldcov_band_eps": {
+  "entry": "cldcov",
+  "kstart_moist": 1
+ }
+}

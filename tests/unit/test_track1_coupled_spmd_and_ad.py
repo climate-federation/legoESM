@@ -528,7 +528,7 @@ class TestFunctionalDifferentiableCoupledRollout:
         atm_state0 = HydrostaticState(
             u=Field(jnp.full((6, 12, 3), 3.0), name="u"),
             v=Field(jnp.full((6, 12, 3), 1.0), name="v"),
-            T=Field(jnp.full((6, 12, 3), 287.0), name="T"),
+            T=Field(jnp.full((6, 12, 3), 287.0), name="T"),  # const-ok: test temperature in K
             p_s=Field(jnp.full((6, 12), 100500.0), name="p_s"),
             phis=Field(jnp.zeros((6, 12)), name="phis"),
         )

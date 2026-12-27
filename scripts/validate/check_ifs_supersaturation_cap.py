@@ -262,7 +262,7 @@ def section_2_load_bearing() -> list[str]:
     failures: list[str] = []
 
     # --- ICE half ------------------------------------------------------------
-    q_sat_i = float(thermo.saturation_mixing_ratio_ice(
+    q_sat_i = float(thermo.saturation_specific_humidity_ice(
         jnp.asarray(COLD_T_K), jnp.asarray(COLD_P_PA)))
     ramp = float(thermo.homogeneous_freezing_rh_factor(jnp.asarray(COLD_T_K)))
     q_v_cold = COLD_RH_ICE * q_sat_i
@@ -298,7 +298,7 @@ def section_2_load_bearing() -> list[str]:
                 f"{GSAM_QCI_GATE:.0e} withdrawal gate (delta={on2 - off2:+.3e})")
 
         # CONTROL 2 — warm: the ramp is 1.0 above 235 K, so likewise a no-op.
-        q_sat_i_warm = float(thermo.saturation_mixing_ratio_ice(
+        q_sat_i_warm = float(thermo.saturation_specific_humidity_ice(
             jnp.asarray(ICE_NOOP_T_K), jnp.asarray(COLD_P_PA)))
         q_v3, rest3 = _column(ICE_NOOP_T_K, COLD_P_PA,
                               COLD_RH_ICE * q_sat_i_warm, q_i=COLD_Q_ICE)
@@ -311,7 +311,7 @@ def section_2_load_bearing() -> list[str]:
                 f"(delta={on3 - off3:+.3e})")
 
     # --- LIQUID half ---------------------------------------------------------
-    q_sat_l = float(thermo.saturation_mixing_ratio(
+    q_sat_l = float(thermo.saturation_specific_humidity(
         jnp.asarray(WARM_T_K), jnp.asarray(WARM_P_PA)))
     print(f"  warm cell: T={WARM_T_K} K, p={WARM_P_PA / 100:.0f} hPa, "
           f"q_sat_liq={q_sat_l:.3e} kg/kg, RH_liq={WARM_RH_LIQ:.2f}; "
@@ -386,6 +386,12 @@ def section_2b_target_isolation() -> list[str]:
     whole extra nucleation sink.  Holding "everything else identical" requires
     silencing that source, not just holding T and p.
 
+    The SAM flavor also runs subsaturation removal before and after the
+    process tendencies (5041fb18b5). Its smooth RH tail differs between the
+    two supersaturated cells, so disable that nuisance tail at its existing
+    hard limit in THIS isolation arm. Both cells are above its RH cutoff;
+    production defaults and the allowance's own gates remain unchanged.
+
     MEASURED 2026-08-10 (job 9356775), with nucleation silenced:
 
         morrison  0.000 %      thompson  0.000 %      p3  35.415 %
@@ -408,12 +414,13 @@ def section_2b_target_isolation() -> list[str]:
     the cause is UNKNOWN, not "small", and p3 is held only to the gross bound.
     """
     failures: list[str] = []
-    q_sat_i = float(thermo.saturation_mixing_ratio_ice(
+    q_sat_i = float(thermo.saturation_specific_humidity_ice(
         jnp.asarray(COLD_T_K), jnp.asarray(COLD_P_PA)))
     ramp = float(thermo.homogeneous_freezing_rh_factor(jnp.asarray(COLD_T_K)))
     s_on = COLD_RH_ICE
     s_off = COLD_RH_ICE - ramp + 1.0
-    print(f"  nucleation silenced (N_i0 = 0) so the only q_v sink is deposition")
+    print("  nucleation silenced (N_i0 = 0); subsaturation-removal RH tail "
+          "disabled in the deposition-isolation arm")
     print(f"  equivalence: ON at RH_ice={s_on:.4f} vs OFF at "
           f"RH_ice={s_off:.4f} (both carry the same deposition driving "
           f"supersaturation {(s_on - ramp) * q_sat_i:.4e} kg/kg)")
@@ -426,10 +433,12 @@ def section_2b_target_isolation() -> list[str]:
         # N_i0 = 0 => Cooper target = 0 => no nucleation source; the only
         # remaining q_v sink at this cold, liquid-free, snow-free cell is
         # deposition onto the pre-existing crystals.
+        isolation = {"N_i0": 0.0,
+                     "gsam_small_removal_rh_sharpness": float("inf")}
         a = float(fn(*(rest_on[0], q_v_on, *rest_on[1:]), DT_S,
-                     cfg(**{ICE_FIELD: True, "N_i0": 0.0})).dq_v_dt[0, 0])
+                     cfg(**{ICE_FIELD: True, **isolation})).dq_v_dt[0, 0])
         b = float(fn(*(rest_off[0], q_v_off, *rest_off[1:]), DT_S,
-                     cfg(**{ICE_FIELD: False, "N_i0": 0.0})).dq_v_dt[0, 0])
+                     cfg(**{ICE_FIELD: False, **isolation})).dq_v_dt[0, 0])
         resid = abs(a - b) / max(abs(b), 1.0e-30)
         # SCIENTIFIC notation, not %8.3f: the bound below is 1e-9 relative and
         # a fixed-point "0.000 %" only resolves 5e-6, so the printout has to be

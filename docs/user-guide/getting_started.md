@@ -130,10 +130,10 @@ column physics needs its column lane (`dycore.column_lane`). A bare lat-lon run
 JAX_ENABLE_X64=1 .venv/bin/python scripts/run/run_coupled.py --preset slab_simple --days 365
 ```
 
-Fully coupled atmosphere + slab ocean + bucket land. **Currently refused on
-`main`** for the same reason as 3c: `run_coupled.py` defaults to the cubed
-sphere (FV3 duo-grid core). `--grid` selects `latlon`, `voronoi` or `gaussian`
-instead (not re-run for this guide). Other presets:
+Fully coupled atmosphere + slab ocean + bucket land. `run_coupled.py`
+defaults to the lat-lon grid (a bare 1-day run completed on 2026-12-07; this
+preset was not re-run for this guide); `--grid` selects `voronoi` or
+`gaussian`, while `cubed_sphere` is refused for the same reason as 3c. Other presets:
 `aquaplanet`, `slab_pft`, `slab_richards`, `slab_carbon`,
 `full_coupled`.
 
@@ -296,7 +296,7 @@ dynamics, transport, ITD and integration cases; `--list` prints them).
   Use the `.raw` variant (non-donating) inside `jax.grad`.
 - **A new function that already exists.** Search before writing.
   Constants in `constants.py`, thermo in `thermo.py`, column
-  integrals in `diagnostics/column_integrals.py`, losses in
+  integrals in `core/column_integrals.py`, losses in
   `ml/loss.py`, atmosphere column helpers in
   `atmosphere/physics/_shared.py`.
 - **NumPy in source.** Use `jax.numpy` everywhere. NumPy breaks

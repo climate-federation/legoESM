@@ -670,10 +670,7 @@ def _bench_atm_mpas(args: argparse.Namespace) -> dict[str, Any]:
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.parallel.mesh import create_voronoi_device_mesh
 
-    _repo_root = str(_BENCH_DIR.parents[1])
-    if _repo_root not in sys.path:
-        sys.path.insert(0, _repo_root)
-    from tests.test_cases.baroclinic_wave import (
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
         build_sharded_baroclinic_wave_state_mpas,
     )
 

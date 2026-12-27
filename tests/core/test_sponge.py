@@ -4,9 +4,9 @@
    before consolidation (the literal pre-PR formulas are written out here).
 2. Every consumer dycore uses the shared symbol (identity / spy tests), so a
    local re-derivation cannot creep back in.
-3. The new opt-in ``sponge_profile_shape`` on spectral NH and MPAS
-   compressible Euler: default "sin2" unchanged, "sam_rational" applies the
-   SAM taper, typos raise.
+3. Spectral NH and MPAS compressible Euler use the sin2 taper only (the
+   unselected ``sponge_profile_shape`` opt-in from #2879 was withdrawn in
+   #2888).
 """
 
 from __future__ import annotations
@@ -143,84 +143,11 @@ def test_latlon_pe_sponge_calls_the_shared_profile(monkeypatch):
     assert calls == ["sin2"]
 
 
-# --- 3. opt-in sponge shape on spectral NH and MPAS compressible Euler ---------
+# --- 3. spectral NH / MPAS CE carry no sponge-shape knob (#2888) -------------
 
-def _spectral_nh_case():
-    from legoesm.grids.gaussian import create_gaussian_grid
-    from legoesm.grids.vertical import compute_terrain_metric, create_height_coordinate
-    from legoesm.atmosphere.dynamics.gcm.spectral_nh import nh_rest_state_spectral
-    g = create_gaussian_grid(n_max=10)
-    hc = create_height_coordinate(10, 30000.0)
-    tm = compute_terrain_metric(jnp.zeros((g.n_lat, g.n_lon)), hc)
-    st = nh_rest_state_spectral(g, hc, n_tracers=0)
-    rng = np.random.default_rng(0)
-    ls = np.asarray(g.ls)
-    keep = ((ls > 0) & (ls <= int(0.6 * g.n_max)))[:, None]   # inside the 2/3 mask
-    bump = lambda x, a: x.replace(
-        data=x.data + a * keep * rng.standard_normal(x.data.shape))
-    st = st._replace(vor_hat=bump(st.vor_hat, 1e-6), w_hat=bump(st.w_hat, 1e-3),
-                     theta_prime_hat=bump(st.theta_prime_hat, 1e-2))
-    return g, hc, tm, st
-
-
-def test_spectral_nh_sponge_shape_option():
-    from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-        SpectralNHConfig, spectral_nh_slow_tendencies)
-    g, hc, tm, st = _spectral_nh_case()
-    assert SpectralNHConfig().sponge_profile_shape == "sin2"
-    kw = dict(sponge_coeff=0.05, sponge_width=12000.0)
-    t_sin = spectral_nh_slow_tendencies(st, g, hc, tm, SpectralNHConfig(**kw))
-    t_sam = spectral_nh_slow_tendencies(
-        st, g, hc, tm, SpectralNHConfig(sponge_profile_shape="sam_rational", **kw))
-    H = hc.H
-    for zc, name in ((hc.z_full, "vor_hat"), (hc.z_half, "w_hat")):
-        d = (sponge.sponge_profile(zc, H, 12000.0, 0.05, "sin2")
-             - sponge.sponge_profile(zc, H, 12000.0, 0.05, "sam_rational"))
-        want = d * getattr(st, name).data              # -sam*f - (-sin*f)
-        got = getattr(t_sam, name).data - getattr(t_sin, name).data
-        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=0, atol=1e-15)
-        assert float(jnp.max(jnp.abs(want))) > 0.0
-    with pytest.raises(ValueError, match="sponge profile shape"):
-        spectral_nh_slow_tendencies(st, g, hc, tm,
-                                    SpectralNHConfig(sponge_profile_shape="x", **kw))
-    with pytest.raises(ValueError, match="sponge profile shape"):   # sponge off too
-        spectral_nh_slow_tendencies(st, g, hc, tm, SpectralNHConfig(
-            sponge_profile_shape="x", sponge_coeff=0.0))
-
-
-def test_mpas_ce_sponge_shape_option():
-    from legoesm.core.field import Field
-    from legoesm.core.state import MPASNonHydrostaticState
-    from legoesm.grids.vertical import compute_terrain_metric, create_height_coordinate
-    from legoesm.grids.voronoi import create_voronoi_mesh
+def test_nh_mpas_have_no_sponge_shape_knob():
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
-        MPASCompressibleEulerConfig, mpas_compressible_euler_slow_tendencies)
-    mesh = create_voronoi_mesh(1, lloyd_iterations=2)
-    hc = create_height_coordinate(8, 12000.0)
-    tm = compute_terrain_metric(jnp.zeros(mesh.nCells), hc)
-    r = np.random.RandomState(1)
-    nC, nE, L = mesh.nCells, mesh.nEdges, 8
-    f = lambda a, n, d: Field(data=jnp.asarray(a), name=n, dims=d, units="")
-    st = MPASNonHydrostaticState(
-        u=f(2.0 * r.randn(nE, L), "u", ("nEdges", "nlev")),
-        w=f(np.pad(0.1 * r.randn(nC, L - 1), ((0, 0), (1, 1))), "w", ("nCells", "nlev_half")),
-        theta_prime=f(0.5 * r.randn(nC, L), "theta_prime", ("nCells", "nlev")),
-        rho_prime=f(np.zeros((nC, L)), "rho_prime", ("nCells", "nlev")),
-        phis=f(np.zeros(nC), "phis", ("nCells",)),
-        tracers=f(np.zeros((nC, L, 0)), "tracers", ("nCells", "nlev", "tracer")))
-    assert MPASCompressibleEulerConfig().sponge_profile_shape == "sin2"
-    kw = dict(sponge_coeff=0.05, sponge_width=5000.0)
-    a = mpas_compressible_euler_slow_tendencies(st, mesh, hc, tm, MPASCompressibleEulerConfig(**kw))
-    b = mpas_compressible_euler_slow_tendencies(
-        st, mesh, hc, tm, MPASCompressibleEulerConfig(sponge_profile_shape="sam_rational", **kw))
-    d = (sponge.sponge_profile(hc.z_full, hc.H, 5000.0, 0.05, "sin2")
-         - sponge.sponge_profile(hc.z_full, hc.H, 5000.0, 0.05, "sam_rational"))
-    np.testing.assert_allclose(np.asarray(b.du_dt.data - a.du_dt.data),
-                               np.asarray(d * st.u.data), rtol=0, atol=1e-14)
-    assert float(jnp.max(jnp.abs(d))) > 0.0
-    # half levels (w): the second sponge_profile call must also take the shape
-    dh = (sponge.sponge_profile(hc.z_half, hc.H, 5000.0, 0.05, "sin2")
-          - sponge.sponge_profile(hc.z_half, hc.H, 5000.0, 0.05, "sam_rational"))
-    np.testing.assert_allclose(np.asarray(b.dw_dt.data - a.dw_dt.data),
-                               np.asarray(dh * st.w.data), rtol=0, atol=1e-14)
-    assert float(jnp.max(jnp.abs(dh * st.w.data))) > 0.0
+        MPASCompressibleEulerConfig)
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import SpectralNHConfig
+    assert "sponge_profile_shape" not in SpectralNHConfig._fields
+    assert "sponge_profile_shape" not in MPASCompressibleEulerConfig._fields

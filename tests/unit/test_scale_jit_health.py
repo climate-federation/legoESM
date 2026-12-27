@@ -172,6 +172,7 @@ class TestSegmentCarryJIT:
         shape = (6, n, n, nlev)
         shape2d = (6, n, n)
         return SegmentCarry(
+            icon_turb_state=None, qc_sgs=None,
             u=jnp.zeros(shape, dtype=jnp.float32),
             v=jnp.zeros(shape, dtype=jnp.float32),
             T=jnp.zeros(shape, dtype=jnp.float32),
@@ -206,6 +207,9 @@ class TestSegmentCarryJIT:
             lw_net_sfc_accum=jnp.zeros(shape2d, dtype=jnp.float32),
             t_low_accum=jnp.zeros(shape2d, dtype=jnp.float32),
             T_land=jnp.zeros(shape2d, dtype=jnp.float32),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
         )
 
     def test_carry_through_scan(self):

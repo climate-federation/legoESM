@@ -182,6 +182,11 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     Returns ``(pe, w2, dz2)`` -- the three arrays the NumPy lane writes
     in place: ``pe`` is (ni, km+1), ``w2``/``dz2`` are (ni, km).
     Requires ``km >= 2`` (km=1 divides by zero in the oracle recurrence).
+    Nonpositive unlimited reconstructed pressure has no EOS/work reference:
+    its thickness is NaN, routed to the driver's existing nonfinite path.
+    With the floor inactive, this guard leaves valid outputs bit-identical.
+    No local floor-energy correction is applied: the optional global
+    consv_te fixer covers the net C/D step error (see the floor-energy design).
     """
     require_uniform_float_jax("sim1_solver", {
         "dm2": dm2, "pm2": pm2, "pem": pem, "w2": w2, "dz2": dz2,
@@ -303,11 +308,16 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         capa1 * jnp.log(jnp.maximum(p_fac * pm2[:, km - 1],
                                     p1_bot + pm2[:, km - 1])))
 
+    # A finite floored result must not hide an undefined unlimited EOS.
+    # NaN thickness reaches ModelDriver's existing nonfinite/blowup path.
+    dz_bot = jnp.where(p1_bot + pm2[:, km - 1] > 0.0, dz_bot, jnp.nan)
+
     def _dz_bwd(p1_c, x):
         pe_k, pe_kp1, pe_kp2, bb_k, g_k, dm_k, pt_k, pm_k = x
         p1_new = (pe_k + bb_k * pe_kp1 + g_k * pe_kp2) * _R3 - g_k * p1_c
         dz_k = -dm_k * rgas * pt_k * jnp.exp(
             capa1 * jnp.log(jnp.maximum(p_fac * pm_k, p1_new + pm_k)))
+        dz_k = jnp.where(p1_new + pm_k > 0.0, dz_k, jnp.nan)
         return p1_new, dz_k
 
     xs_dz = (pe[:, 0:km - 1].T, pe[:, 1:km].T, pe[:, 2:km + 1].T,

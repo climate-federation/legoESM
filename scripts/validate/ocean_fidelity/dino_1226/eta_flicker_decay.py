@@ -644,8 +644,8 @@ def _self_check(eta: np.ndarray, wet: np.ndarray, regions: dict,
                 # not bleed into the interior statistic.  Named for what it
                 # is.
                 "interior_untouched_partition_disjoint": bool(
-                    abs(int_after - int_before)
-                    <= 1e-12 * max(int_before, 1e-30)),
+                    int_after == 0 if int_before == 0 else
+                    abs(int_after - int_before) <= 1e-12 * int_before),
                 # The quadrature excess assumes the plant is INCOHERENT with
                 # whatever alternating field is already there.  Against a
                 # sign-coherent wall mode of the same amplitude -- exactly the

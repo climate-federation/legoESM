@@ -12,7 +12,7 @@ import pytest
 xr = pytest.importorskip("xarray")
 
 from legoesm.land.surface_data.assemble import build_v1_surfdata
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 from legoesm.land.global_surface_data import get_surfdata_preset, load_global_surface_data
 from legoesm.land.soil_grid import make_soil_grid, SoilGridConfig

@@ -13,8 +13,11 @@ import shutil
 import subprocess
 import sys
 
+import jax
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "validate" / "esoteric"
 # Tolerances from a measurement on the level-3 mesh (2026-11-28), with the
@@ -225,6 +228,8 @@ def test_ocean_heat_refuses_unrebuildable_runs():
     oh.check_supported("qobs", np.full(4, 5200.0), 5200.0)
     with pytest.raises(ValueError, match="qobs"):
         oh.check_supported("rest", np.full(4, 5200.0), 5200.0)
+    with pytest.raises(ValueError, match="geography"):
+        oh.check_supported("qobs", np.full(4, 5200.0), 5200.0, geography="unused.nc")
     with pytest.raises(ValueError, match="partial-cell"):
         oh.check_supported("qobs", np.array([5200.0, 3000.0]), 5200.0)
 
@@ -342,6 +347,54 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     r = subprocess.run(cmd[:-1], capture_output=True, text=True)
     assert r.returncode != 0 and "ocean_ic='qobs' only" in r.stderr
+
+
+def test_ocean_heat_cli_partial_cell_checkpoints(tmp_path, mesh):
+    """60 m columns (cutting the 10/105/200 m ladder) south of 20N, full 315 m north of it, land north of 60N."""
+    import json
+    from legoesm import constants
+
+    out = tmp_path / "out"
+    (out / "coupled").mkdir(parents=True)
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64", "atmosphere": {"geography": "unused.nc"},
+                    "coupled": {"ocean_nlev": 3, "ocean_H_max_m": 315.0,
+                                "ocean_ic": "deepmip_eocene"},
+                    "resolved_physics": {"ocean": {"min_water_column_m": 0.5}}}}))
+    lat = np.degrees(np.asarray(mesh.latCell))
+    shallow, land, shoal = lat < 20.0, lat >= 60.0, lat < -60.0
+    H = np.where(shallow, 60.0, 315.0)
+    full = np.where(shallow[:, None], [10.0, 50.0, 0.0], [10.0, 105.0, 200.0])
+    k = lambda name: f"ocean3d_.{name}.[<flat index 0>]"
+    T, h = {}, {}
+    # The shoal's SSH leaves 0.2 m of water on day 2, below the 0.5 m minimum column.
+    for day, eta0, t in ((2, -6.0, [10.0, 4.0, 70.0]), (6, 12.0, [14.0, 8.0, 90.0])):
+        eta = np.where(shoal & (day == 2), -59.8, eta0)
+        T[day] = np.tile(t, (lat.size, 1))
+        T[day][shallow, 2] = 1000.0 * day      # below the seabed: must not reach any number
+        T[day][land] = -500.0 * day            # land: likewise
+        h[day] = full * (np.maximum(H + eta, 0.5) / H)[:, None]
+        np.savez(out / f"coupled_day_{day:04d}.npz", _atm_step=day, **{
+            k("T"): T[day], k("S"): np.full((lat.size, 3), 35.0), k("eta"): eta,
+            k("H_bathy"): H, k("land_mask"): (~land).astype(float),
+        })
+        np.savez(out / f"checkpoint_day_{day:04d}.npz", step=day, day=float(day))
+
+    cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "3", "6", "2"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    area = np.asarray(mesh.areaCell) * ~land
+    scale = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
+    rate = lambda h1: scale * np.sum((h1 * T[6] - h[2] * T[2]).sum(1) * area) / area.sum()
+    line = next(l for l in r.stdout.splitlines() if l.startswith("global ocean heat-storage"))
+    got = [float(x.split()[0]) for x in line.split("thickness ")[1:]]
+    assert got == pytest.approx([rate(h[2]), rate(h[6])], abs=0.006)
+
+    bands = {l.split("|")[0].strip(): l.split("|")[-1].split()
+             for l in r.stdout.splitlines() if ".." in l.split("|")[0] and "no wet cells" not in l}
+    deep = {name: levels[2] for name, levels in bands.items()}
+    assert set(deep.values()) == {"dry", "+20.00"}      # never the 1000 K/day set below the seabed
+    assert all(levels[:2] == ["+4.00", "+4.00"] for levels in bands.values())
 
 
 def test_far_from_ridge_wraps_longitude():
@@ -536,3 +589,131 @@ def test_polar_table_floor_read_from_active_lookup(tmp_path, monkeypatch):
     xr.Dataset({"temp_ref": ("temperature", np.array([170.0, 150.0, 300.0]))}).to_netcdf(f)
     monkeypatch.setattr(rrtmgp, "gas_table_files", lambda tables: (str(f), ""))
     assert pb.table_floor_k("any") == 150.0
+
+
+# --- sponge_ke -------------------------------------------------------------------
+# Ridge ctrl run log (2026-12-07): "MPAS top sponge ON: coeff=0.20/day above
+# sigma=0.047 (top-level decay 0.99949/step)" at dt 225 s on CAM6 L32.
+SPONGE_LOGGED_TOP_DECAY = 0.99949
+
+
+def test_sponge_rate_reproduces_the_run_log_and_stops_at_sigma_top():
+    from legoesm.grids.vertical import make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord = make_cam6_l32_levels()
+    k = sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471)
+    assert abs(np.exp(-k[0] * 225.0) - SPONGE_LOGGED_TOP_DECAY) < 5e-6
+    sig = np.asarray(coord.sigma_full)
+    assert np.all(k[sig >= 0.0471] == 0.0) and np.all(k[sig < 0.0471] > 0.0)
+
+
+def test_sponge_ke_loss_equals_energy_removed_by_one_decay_step(mesh):
+    """Per level, instrument x dt == (1 - d_k^2) E_k(u): the model multiplies u by d_k =
+    exp(-k dt) and the TRiSK KE is quadratic in u, so E_k(d u) = d_k^2 E_k(u)."""
+    import jax.numpy as jnp
+    from legoesm import constants
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    from legoesm.grids.vertical import make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord, dt, rng = make_cam6_l32_levels(), 225.0, np.random.default_rng(0)
+    u = rng.normal(0.0, 30.0, (mesh.nEdges, coord.n_levels))
+    ps = 1.0e5 + rng.normal(0.0, 1500.0, mesh.nCells)
+    d = np.exp(-sk.sponge_rate_per_s(coord.sigma_full, 0.2, 0.0471) * dt)
+    area = np.asarray(mesh.areaCell); dp = np.asarray(coord.layer_thickness_dp(jnp.asarray(ps)))
+    ke = np.asarray(kinetic_energy_cell_3d(jnp.asarray(u), mesh))
+    e_lev = np.sum(area[:, None] * ke * dp, axis=0) / constants.g / area.sum()
+    got = sk.sponge_ke_loss(u, ps, mesh, coord, 0.2, 0.0471, dt) * dt
+    np.testing.assert_allclose(got, (1.0 - d**2) * e_lev, rtol=1e-9, atol=1e-12)
+    assert got[0] > 0 and got[-1] == 0.0
+
+
+def test_sponge_ke_loss_uniform_normal_wind_matches_hand_profile(mesh):
+    """u_e = U everywhere gives TRiSK K = U^2 (sum_e dc*dv/4 = cell area), so level k loses
+    U^2 (1 - exp(-2 k_k dt))/dt dp_k/g, with the sin^2 taper written out here and dp from the
+    raw A/B table at p_s != p_ref. sigma_top 0.3 reaches hybrid layers with dB != 0."""
+    from legoesm import constants
+    from legoesm.grids.vertical import CAM6_L32_HYAI, CAM6_L32_HYBI, CAM6_L32_P0, make_cam6_l32_levels
+
+    sk = _load("sponge_ke")
+    coord, dt, U, ps, top, kmax = make_cam6_l32_levels(), 225.0, 40.0, 9.0e4, 0.3, 0.2
+    sig = np.asarray(coord.sigma_full, np.float64)
+    k = kmax / 86400.0 * np.sin(0.5 * np.pi * np.clip((top - sig) / top, 0.0, 1.0)) ** 2
+    dB = np.diff(CAM6_L32_HYBI)
+    assert np.any((k > 0) & (dB > 0))
+    dp = np.diff(CAM6_L32_HYAI) * CAM6_L32_P0 + dB * ps
+    hand = (1.0 - np.exp(-2.0 * k * dt)) / dt * U**2 * dp / constants.g
+    got = sk.sponge_ke_loss(np.full((mesh.nEdges, coord.n_levels), U), np.full(mesh.nCells, ps),
+                            mesh, coord, kmax, top, dt)
+    on = hand > 0
+    assert np.array_equal(got > 0, on)
+    np.testing.assert_allclose(got[on], hand[on], rtol=1e-3)   # measured 6.4e-4 on level 3 (planar edge kites)
+
+
+@pytest.mark.parametrize("cfg, msg", [
+    ({"sponge_enabled": False, "grid": {"grid_type": "mpas", "resolution": 3}, "dycore": {"dt": 225.0}}, "sponge_enabled"),
+    ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+      "grid": {"grid_type": "latlon", "resolution": 3}, "dycore": {"dt": 225.0}}, "grid_type"),
+    ({"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+      "grid": {"grid_type": "mpas", "resolution": 3}, "dycore": {"dt": 225.0}},
+     "regenerated its mesh"),   # #2900: a regenerated mesh's cell order is not portable
+])
+def test_sponge_ke_cli_refuses_unmeasurable_runs(tmp_path, cfg, msg):
+    import json
+
+    sk = _load("sponge_ke")
+    (tmp_path / "experiment_config.json").write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit, match=msg):
+        sk.main([str(tmp_path), "390"])
+
+
+def _sponge_run(tmp_path, sha_override=None):
+    """A level-2 run directory on a SAVED, hash-pinned mesh, one checkpoint."""
+    import json
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    from legoesm.grids.voronoi_mesh_file import save_voronoi_mesh
+
+    from legoesm.runtime.precision import apply_precision
+
+    with _precision_restored():   # the mesh in the dtypes the fp64 run loads it with
+        apply_precision("fp64")
+        mesh = create_voronoi_mesh(2)
+        sha = save_voronoi_mesh(mesh, tmp_path / "mesh.npz", resolution=2)
+    out = tmp_path / "out"; (out / "coupled").mkdir(parents=True)
+    (out / "experiment_config.json").write_text(json.dumps(
+        {"sponge_enabled": True, "sponge_coeff_per_day": 0.2, "sponge_sigma_top": 0.0471,
+         "vertical_coord": "cam_l32", "dycore": {"dt": 225.0},
+         "grid": {"grid_type": "mpas", "resolution": 2, "mpas_mesh_file": str(tmp_path / "mesh.npz"),
+                  "mpas_mesh_sha256": sha_override or sha}}))
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64"}, "legoESM": {"commit": "abc123runcommit"}}))
+    coord = make_cam6_l32_levels()
+    np.savez(out / "checkpoint_day_0010.npz", day=np.array(10.0),
+             u=np.full((mesh.nEdges, coord.n_levels), 20.0), p_s=np.full(mesh.nCells, 1.0e5),
+             meta_vgrid=np.stack([np.asarray(coord.A_half, np.float64),
+                                  np.asarray(coord.B_half, np.float64)]))
+    return out
+
+
+def test_sponge_ke_cli_reads_pinned_mesh_and_stamps_provenance(tmp_path):
+    """#2900: the KE is computed on the run's own hash-pinned mesh, and the output carries
+    the probe SHA, the run commit and the sha256 of the config and every checkpoint read."""
+    import hashlib
+    out = _sponge_run(tmp_path)
+    r = subprocess.run([sys.executable, str(_DIR / "sponge_ke.py"), str(out), "10"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    ck_sha = hashlib.sha256((out / "checkpoint_day_0010.npz").read_bytes()).hexdigest()
+    cfg_sha = hashlib.sha256((out / "experiment_config.json").read_bytes()).hexdigest()
+    assert "provenance: probe " in r.stdout and "abc123runcommit" in r.stdout
+    assert ck_sha in r.stdout and cfg_sha in r.stdout
+    assert "KE loss" in r.stdout
+
+
+def test_sponge_ke_cli_refuses_a_mesh_file_of_another_hash(tmp_path):
+    out = _sponge_run(tmp_path, sha_override="0" * 64)
+    r = subprocess.run([sys.executable, str(_DIR / "sponge_ke.py"), str(out), "10"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "sha" in r.stderr.lower()

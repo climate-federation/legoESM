@@ -22,14 +22,8 @@ import jax.numpy as jnp
 # We import it unconditionally; if fesom_jax is missing, only the
 # function-scope calls inside it will fail.
 # ---------------------------------------------------------------------------
-from legoesm.ocean.dynamics.ocean_model_fesom import (
-    FesomOceanConfig,
-    FesomOceanGrid,
-    FesomOceanState,
-    FesomOceanModel,
-    build_flat_bottom_mesh,
-    create_lock_exchange_state,
-)
+from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanConfig, FesomOceanState, FesomOceanModel, create_lock_exchange_state
+from legoesm.grids.fesom import FesomOceanGrid, build_flat_bottom_mesh
 from legoesm.core.field import Field
 
 # Real lock-exchange config — its defaults are the production values
@@ -179,7 +173,7 @@ class TestDeferredImports:
 
         monkeypatch.setattr(builtins, "__import__", fake_import)
         try:
-            from legoesm.ocean.dynamics.ocean_model_fesom import require_fesom_jax
+            from legoesm.grids.fesom import require_fesom_jax
             with pytest.raises(ImportError) as excinfo:
                 require_fesom_jax()
             msg = str(excinfo.value)

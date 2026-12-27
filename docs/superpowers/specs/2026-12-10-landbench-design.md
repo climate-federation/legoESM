@@ -43,7 +43,7 @@ Anti-goals (failure even if it "works")
 | Gridded targets | 0.25°, daily, global land, 2000–2023 |
 | ERA5 storage | Land points only (~2 TB), user 2026-12-12 |
 | Forcing | ERA5 hourly 0.25° (native grid), precip bias-corrected to MSWEP; AI models get same forcing (hourly or daily mean) |
-| Split | Space+time blocks: test years 2018–2023; ~20% sites/regions held out, stratified by Köppen climate × PFT; scored separately as new-time / new-place / both |
+| Split | Space+time blocks: train 2000–2014, main test years 2015–2020, late test 2021–2023 scored only on the US point networks that keep reporting (NWIS CAMELS, SNOTEL, SCAN, USCRN) (user 2026-12-17; measured station counts: Caravan ends 2018, towers 212→73 over 2019–2023); ~20% sites/regions held out, stratified by Köppen climate × PFT; scored separately as new-time / new-place / both |
 | MSWEP gap | Download 2021–2023 (cluster copy ends 2020) |
 | Precip reference | MSWEP kept (prefer V3 hourly 0.1°, one version 2000–2023). PARDIG-LR rejected: fails ≤10% annual-total agreement vs MSWEP outside gauge-dense regions (tropics, Alps, Rockies); probe `scripts/validate/landbench/compare_pardig_mswep.py` on branch feat/landbench-pardig-check, magnitudes HOLD per codex+GLM (user 2026-12-12) |
 | Missing datasets | Download all listed gaps in v1 |
@@ -68,7 +68,7 @@ and year coverage NOT yet verified** — first build step.
 | Dataset | Variables | Source |
 |---|---|---|
 | FLUXNET2015 | LE, H, Rn, G, NEE, GPP, Reco, half-hourly | `users/jf3423/data/FLUXNET2015`, `projects/canopy_scale_Vcmax25/data` |
-| AmeriFlux / ICOS / OzFlux 2025-04 releases | same, newer years (enable 2018–2023 test) | `users/jf3423/data/{AMERIFLUX,ICOS,OZ}_20250415*` |
+| AmeriFlux / ICOS / OzFlux 2025-04 releases | same, newer years (enable 2015–2020 test) | `users/jf3423/data/{AMERIFLUX,ICOS,OZ}_20250415*` |
 | SAPFLUXNET | sap flow (transpiration) | `projects/SAPFLUXNET` |
 | ISMN | in-situ soil moisture | `users/wz2481/*/ismn` |
 | CAMELS / Caravan / GRDC | catchment streamflow | **download** |
@@ -108,7 +108,7 @@ from repo `data/legoesm_surfdata_c260716.nc`.
    inter-product spread.
 3. **Sub-daily** (sites): mean diurnal cycle per season.
 4. **Extremes**: drought-event response (2003 Europe, 2012 US, 2018 Europe — 2003/2012
-   are training years, used for evaluation diagnostics only).
+   are training years, used for evaluation diagnostics only; 2018 is a test year).
 5. **Process / functional**: evaporative fraction vs soil moisture, GPP vs VPD,
    Budyko curve, snowmelt timing.
 
@@ -154,7 +154,7 @@ No gap-filled values in any target product. Consequences:
 
 - MSWEP: whole 2000–2023 at ONE version (re-download), not old copy + new tail;
   bias-correct ERA5 hourly precip by daily ratio scaling.
-- Variables whose record starts inside the test window (TROPOMI SIF from 2018) are
+- Variables whose record starts inside the test window (SMAP from 2015, TROPOMI SIF from 2018) are
   evaluation-only; split is not moved for them.
 - Gridded spatial hold-out: contiguous blocks, block size set from measured error
   decorrelation length (not guessed); held-out blocks hidden for ALL years.

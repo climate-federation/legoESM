@@ -36,7 +36,7 @@ from typing import Callable
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
 from legoesm.ocean.physics.vertical_mixing.mpas_integration import (
     EOS_SAFE_SALINITY_PSU,

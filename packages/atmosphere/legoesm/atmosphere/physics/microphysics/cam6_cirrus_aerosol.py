@@ -81,9 +81,11 @@ def load_setup(npz_path, top_lev):
     return CirrusAerosolSetup(z["hyam"], z["hybm"], float(z["P0"]), times, int(top_lev))
 
 
-def cirrus_aerosol_forcing(npz_path, setup, t, held=None, cells=None):
+def cirrus_aerosol_forcing(npz_path, setup, t, held=None, cells=None, fields=CIRRUS_FIELDS, suffix="_logm"):
     """Host side, as cam6_aerosol_forcing: the two records bracketing model time ``t`` [noleap days since
-    Jan 1], reloaded when the bracket moves, and this step's fact1.
+    Jan 1], reloaded when the bracket moves, and this step's fact1.  ``fields``/``suffix``: the npz keys
+    ``<field><suffix>`` read (default: this module's MAM3 log-medians; the CNT freezing aerosol of
+    :mod:`cam6_hetfrz_classnuc` stores linear mixing ratios under the bare names).
 
     ``cells``: global indices of this process's cells (the Voronoi MPI partition's ``local_cells``, owned
     then halo); the file holds the global mesh, so each record is cut to those cells along its last axis.
@@ -92,20 +94,23 @@ def cirrus_aerosol_forcing(npz_path, setup, t, held=None, cells=None):
     if held is None or held[0] != months:
         z = np.load(npz_path)
         cut = (lambda a: a) if cells is None else (lambda a: a[..., np.asarray(cells)])
-        rec = {k: jnp.asarray(cut(z[f"{k}_logm"][list(months)])) for k in CIRRUS_FIELDS}
+        rec = {k: jnp.asarray(cut(z[f"{k}{suffix}"][list(months)])) for k in fields}
         held = (months, {"rec": rec, "PS": jnp.asarray(cut(z["PS"][list(months)]))})
     n, np1 = months
     fact1 = time_fact1(setup.record_times[n], setup.record_times[np1], t, NOLEAP_ONE_YR)
     return held, {**held[1], "fact1": jnp.asarray(fact1)}
 
 
-def cirrus_aerosol_at_model_levels(aer, setup, pmid):
-    """Traced: ``{field: (ncol, nlev)}`` = exp of the time- and vertically interpolated logm."""
+def cirrus_aerosol_at_model_levels(aer, setup, pmid, log=True):
+    """Traced: ``{field: (ncol, nlev)}`` for every field held in ``aer``, time- and vertically interpolated
+    (linear, CAM tracer_data); ``log=True`` interpolates the logm and exponentiates (this module's MAM3
+    file), ``log=False`` interpolates the values themselves."""
     def one(v):
         r = aer["rec"][v]
-        return jnp.exp(interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
-                                            setup.hyam, setup.hybm, setup.p0, pmid))
-    return {v: one(v) for v in CIRRUS_FIELDS}
+        x = interpolate_to_model(r[0].T, r[1].T, aer["PS"][0], aer["PS"][1], aer["fact1"],
+                                 setup.hyam, setup.hybm, setup.p0, pmid)
+        return jnp.exp(x) if log else x
+    return {v: one(v) for v in aer["rec"]}
 
 
 __all__ = ["CIRRUS_FIELDS", "CirrusAerosolSetup", "map_to_cells", "load_setup", "cirrus_aerosol_forcing",

@@ -84,7 +84,7 @@ def test_conservation_energy_and_moisture_fixers_grad_finite_at_zero():
                 jnp.asarray(0.0),
                 p_s,
                 dsigma,
-                grid,
+                grid, width_rel=0.0,
             )["q_v"]
         )
     )(q_zero)

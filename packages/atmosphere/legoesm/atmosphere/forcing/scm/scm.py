@@ -49,7 +49,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.tracers import make_full_moisture_registry
+from legoesm.core.conservation import apply_water_positivity
+from legoesm.core.tracers import N_INACT_INFO, make_full_moisture_registry, option_tracers
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState, HydrostaticTendencies
 from legoesm.core.column_stepping import (
@@ -107,6 +108,10 @@ class SCMGrid(NamedTuple):
     def lat(self) -> jax.Array:
         """Column latitude [rad], the name the turbulence lane reads."""
         return self.grid_lat
+
+    @property
+    def grid_coriolis(self) -> jax.Array:
+        return 2.0 * constants.Omega * jnp.sin(self.grid_lat)
 
     @property
     def grid_n_columns(self) -> int:
@@ -329,7 +334,7 @@ def _microphysics_substepped_forward_euler(
         # sees: WRF Thompson reads it (vote U13a)
         kw = {}
         if getattr(microphysics_fn, "_wants_phys_state_ro", False):
-            kw["phys_state"] = _with_prescribed_w(phys_state, forcing, t, state)
+            kw["phys_state"] = with_prescribed_w(phys_state, forcing, t, state)
 
         def substep(carry, _i):
             sub_state, base_tend = carry
@@ -348,10 +353,12 @@ def _microphysics_substepped_forward_euler(
     return step
 
 
-def _with_prescribed_w(phys_state, forcing, t, state):
-    """``phys_state`` carrying the SCM's prescribed large-scale w (WRF
-    Tiedtke's omega / Thompson's w source: the column has no divergence
-    operator); ``None`` stays ``None``."""
+def with_prescribed_w(phys_state, forcing, t, state):
+    """KNOWN DIFFERENCE: the SCM uses prescribed large-scale w in dyn_w_ls.
+
+    ICON and Thompson share this input with the SCM forcing. The SCM has no
+    divergence operator. A missing physics state stays None.
+    """
     if phys_state is None:
         return None
     _w = subsidence_w_profile(forcing, t, state.T.data.shape[-1],
@@ -359,7 +366,8 @@ def _with_prescribed_w(phys_state, forcing, t, state):
     return phys_state._replace(dyn_w_ls=jnp.broadcast_to(_w, state.T.data.shape))
 
 
-def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None):
+def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = None,
+                 *, icon_turb=False, sea_ice_frac=None, options=()):
     """Return a closure ``(state, phys_state, t) -> (tend, phys_state_out)``.
 
     Used by the time-integrator strategies so they all share the same
@@ -430,7 +438,8 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
         # is left out of that hand-off.
         _dT_dyn = _dq_dyn = jnp.zeros_like(state.T.data)
         if forcing is not None:
-            ftend = compute_forcing_tendencies(state, sigma_coord, forcing, t)
+            ftend = compute_forcing_tendencies(
+                state, sigma_coord, forcing, t, option_tracers=options)
             _dyn = ftend
             if forcing.prescribe == "fluxes" and not forcing.flux_to_closure:
                 _dyn = compute_forcing_tendencies(
@@ -443,14 +452,27 @@ def _tendency_fn(physics_fn, grid, sigma_coord, forcing: SCMForcing | None = Non
             if _ftr is not None and "q_v" in _ftr:
                 _dq_dyn = _ftr["q_v"].data
         if phys_state is not None:
-            phys_state = _with_prescribed_w(
+            phys_state = with_prescribed_w(
                 phys_state._replace(dyn_tendency_T=_dT_dyn,
                                     dyn_tendency_qv=_dq_dyn),
                 forcing, t, state)
 
         try:
+            icon_kwargs = {}
+            if icon_turb:
+                from legoesm.atmosphere.physics.turbulence.icon_turb import ICON_TURB_KINEMATICS
+
+                # The SCM prescribes horizontal homogeneity. Its two
+                # horizontal wind derivative fields are identically zero.
+                zero = jnp.zeros_like(state.T.data)
+                icon_kwargs = {"forcing": {
+                    ICON_TURB_KINEMATICS: (zero, zero),
+                    "T_sfc": jnp.broadcast_to(jnp.asarray(forcing.T_s(t)).reshape(-1),
+                                              (state.p_s.data.size,)),
+                    "sea_ice_frac": sea_ice_frac,
+                }}
             tend, phys_out = physics_fn(
-                state, grid, sigma_coord, phys_state=phys_state,
+                state, grid, sigma_coord, phys_state=phys_state, **icon_kwargs,
             )
         finally:
             if hook_armed:
@@ -586,6 +608,7 @@ class SingleColumnModel:
         microphysics_fn: Callable | None = None,
         physics_fn_init: Callable | None = None,
         _built_by_create: bool = False,
+        _icon_sea_ice_frac: float | None = None,
     ):
         # Private marker set ONLY by :meth:`create`.  Direct callers
         # leave it ``False``; used below by the
@@ -715,12 +738,17 @@ class SingleColumnModel:
         # (second-order linear multistep).  Per-instance so multiple
         # SCMs sharing a physics_fn cannot cross-contaminate.
         self._ab2_prev_tend: HydrostaticTendencies | None = None
+        self._option_tracers = option_tracers(physics_config.microphysics)
+        self._icon_2mom_lwf_bound_width_rel = physics_config.microphysics.seifert_beheng.icon_2mom_lwf_bound_width_rel
         # Pass the *original* forcing arg (not the default sentinel) so
         # _tendency_fn skips the forcing branch entirely when no forcing
         # was supplied — preserves bit-exact behaviour for callers that
         # never use forcing.
         self._tend_fn = _tendency_fn(
             physics_fn, grid, sigma_coord, forcing=forcing,
+            icon_turb=(physics_config is not None and physics_config.turbulence.scheme == "icon_turb"),
+            sea_ice_frac=_icon_sea_ice_frac,
+            options=self._option_tracers,
         )
         # WRF MYNN-EDMF cold start (votes M3/N4): the FIRST step runs the
         # physics built with initflag=True, every later step ``physics_fn``
@@ -747,7 +775,7 @@ class SingleColumnModel:
         self.physics_fn_init = physics_fn_init
         self._tend_fn_init = (None if physics_fn_init is None else
                               _tendency_fn(physics_fn_init, grid, sigma_coord,
-                                           forcing=forcing))
+                                           forcing=forcing, options=self._option_tracers))
         self._mynn_initialized = physics_fn_init is None
 
     @staticmethod
@@ -774,6 +802,11 @@ class SingleColumnModel:
         if forcing is None or forcing.prescribe != "fluxes":
             return
         turb = physics_config.turbulence
+        if turb.scheme == "icon_turb":
+            if not forcing.flux_to_closure:
+                raise ValueError("SCM prescribed fluxes with ICON turbulence require "
+                                 "flux_to_closure=True")
+            return
         if turb.scheme == "none":
             # No closure, so nothing can double-count the column injection --
             # UNLESS the flux was routed to the closure, in which case there
@@ -792,6 +825,9 @@ class SingleColumnModel:
                     "keep the flux on the column-tendency channel."
                 )
             return
+        if turb.scheme == "icon_vdiff" and not forcing.flux_to_closure:
+            raise ValueError("SCM icon_vdiff prescribed fluxes need flux_to_closure=True "
+                             "to enter the implicit lower boundary exactly once")
         if turb.scheme == "ysu" and not forcing.flux_to_closure:
             raise ValueError(
                 "SCMForcing.prescribe='fluxes' with turbulence='ysu' needs "
@@ -882,7 +918,7 @@ class SingleColumnModel:
         # the same combinations as the RK paths until a proper coupled
         # AB2 lands (Phase D codex iter-1 medium finding).
         stateful_turb = physics_config.turbulence.scheme in (
-            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu"
+            "tke", "mynn25", "clubb_lite", "clubb", "edmf", "ysu", "icon_turb", "icon_vdiff"
         )
         # Schemes that *read* the previous ``conv_prog_profile`` or
         # ``conv_stoch_state`` — and therefore must not be advanced
@@ -946,6 +982,7 @@ class SingleColumnModel:
         longitude_deg: float = 0.0,
         cell_area_m2: float | None = None,
         land_frac: float | None = None,
+        sea_ice_frac: float | None = None,
         sigma_top: float = 0.01,
         prng_seed: int = 0,
         dtype=None,
@@ -1014,6 +1051,11 @@ class SingleColumnModel:
             ``time_integrator="forward_euler"`` and does not affect the
             plane/CRM path.
         """
+        options = option_tracers(physics_config.microphysics)
+        if options == (N_INACT_INFO,) and (forcing is None or forcing.subsidence_w is None):
+            raise ValueError(
+                f"{physics_config.microphysics.scheme!r} on the SCM requires "
+                "a resolved w profile via SCMForcing.subsidence_w.")
         microphysics_substeps = _validate_microphysics_substeps(
             microphysics_substeps,
         )
@@ -1032,6 +1074,9 @@ class SingleColumnModel:
                              cell_area_m2=cell_area_m2, land_frac=land_frac)
         sigma_coord = create_sigma_coordinate(nlev, sigma_top=sigma_top, dtype=dtype)
 
+        icon_turb = physics_config.turbulence.scheme == "icon_turb"
+        if icon_turb and (q_v_profile is None or q_c_profile is None):
+            raise ValueError("ICON turbulence requires explicit SCM q_v and q_c profiles")
         needs_moist = (
             physics_config.convection.scheme != "none"
             or physics_config.microphysics.scheme != "none"
@@ -1064,6 +1109,8 @@ class SingleColumnModel:
         if physics_config.microphysics.scheme != "none":
             scheme_name = physics_config.microphysics.scheme
             registry = make_full_moisture_registry()
+            if options:
+                registry = registry._replace(tracers=registry.tracers + options)
             units = {t.name: t.units for t in registry.tracers}
             mass_names = tuple(t.name for t in registry.tracers
                                if t.units == "kg/kg")
@@ -1122,10 +1169,18 @@ class SingleColumnModel:
         # prescribed skin (prescribe="T_s").  Prescribed fluxes are the
         # surface exchange already, and a case with no surface forcing has
         # none.
-        _sfc_bulk = ("default" if (forcing is not None
+        _sfc_bulk = ("default" if (not icon_turb and forcing is not None
                                    and forcing.prescribe == "T_s") else None)
         microphysics_fn = None
         _mynn = physics_config.turbulence.scheme == "mynn25"
+        if icon_turb:
+            from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+            from legoesm.grids.protocol import mean_grid_spacing_m
+
+            turbulence = materialize_sub_config(physics_config.turbulence)
+            icon_config = turbulence.icon_turb._replace(l_hori=mean_grid_spacing_m(grid))
+            physics_config = physics_config._replace(
+                turbulence=turbulence._replace(icon_turb=icon_config))
 
         def _build(cfg):
             # mynn25: the every-step build (initflag False) and the
@@ -1151,9 +1206,18 @@ class SingleColumnModel:
             )
         else:
             physics_fn, physics_fn_init = _build(physics_config)
+        icon_turb_initial = None
+        if icon_turb:
+            from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+            T_sfc = (forcing.T_s(t0_seconds)
+                     if forcing is not None and forcing.T_s is not None else None)
+            icon_turb_initial = icon_hydrostatic_initial_inputs(
+                physics_config.turbulence, state, grid, sigma_coord, dt, T_sfc=T_sfc,
+                forcing={"sea_ice_frac": sea_ice_frac})
         phys_state = init_physics_state(
             ncol=1, nlev=nlev, physics_config=physics_config,
-            dtype=dtype, prng_seed=prng_seed,
+            dtype=dtype, prng_seed=prng_seed, icon_turb_initial=icon_turb_initial,
         )
         return cls(
             physics_fn=physics_fn, state=state, phys_state=phys_state,
@@ -1164,7 +1228,7 @@ class SingleColumnModel:
             microphysics_substeps=microphysics_substeps,
             microphysics_fn=microphysics_fn,
             physics_fn_init=physics_fn_init,
-            _built_by_create=True,
+            _built_by_create=True, _icon_sea_ice_frac=sea_ice_frac,
         )
 
     def set_time(self, day_of_year: float, seconds_of_day: float) -> None:
@@ -1212,7 +1276,7 @@ class SingleColumnModel:
             )
         self._mynn_initialized = True
         self.t_seconds += self.dt
-        self.state = new_state
+        self.state = self._borrow_option_tracers(new_state)
         if new_phys is not None:
             self.phys_state = new_phys
         # NB: No end-of-step ``forcing.T_s`` re-stamp.  The inject
@@ -1233,6 +1297,18 @@ class SingleColumnModel:
         """The cold-start (mynn25 initflag) tendency on the first step of an
         uninitialised run, else the every-step one."""
         return self._tend_fn if self._mynn_initialized else self._tend_fn_init
+
+    def _borrow_option_tracers(self, state):
+        if not self._option_tracers:
+            return state
+        dp = self.sigma_coord.layer_thickness_dp(state.p_s.data)
+        active = {t.name: state.tracers[t.name] for t in self._option_tracers}
+        if "qgl" in active:
+            active["q_g"] = state.tracers["q_g"]
+        fixed, _ = apply_water_positivity(
+            active, None, dp, conservative=True, energy_consistent=False, area=None,
+            width_rel=self._icon_2mom_lwf_bound_width_rel)
+        return state._replace(tracers={**state.tracers, **fixed})
 
     def pure_step(self, state, phys_state, t_seconds):
         """One integration step returning ``(new_state, new_phys_or_None)`` — exactly what
@@ -1258,7 +1334,9 @@ class SingleColumnModel:
             raise ValueError(
                 "turbulence='mynn25': the cold-start (initflag) step has not "
                 "run; call step() once before a pure_step/scan rollout")
-        return self._step_fn(state, phys_state, self._tend_fn, self.dt, t_seconds)
+        new_state, new_phys = self._step_fn(
+            state, phys_state, self._tend_fn, self.dt, t_seconds)
+        return self._borrow_option_tracers(new_state), new_phys
 
     def run(
         self,

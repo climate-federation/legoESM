@@ -79,13 +79,13 @@ class TestSurfaceEmissivityForLwInversion:
 
     def test_rrtmgp_dynamic_returns_eps_col(self):
         eps_col = jnp.array([0.985, 0.97])
-        for scheme in ("rrtmgp", "rrtmg"):
+        for scheme in ("rrtmgp", "rrtmg", "ecrad_ifs"):
             eps = surface_emissivity_for_lw_inversion(
                 scheme, dynamic_emissivity=eps_col, static_sfc_emissivity=0.97)
             assert eps is eps_col
 
     def test_rrtmgp_static_returns_config(self):
-        for scheme in ("rrtmgp", "rrtmg"):
+        for scheme in ("rrtmgp", "rrtmg", "ecrad_ifs"):
             eps = surface_emissivity_for_lw_inversion(
                 scheme, dynamic_emissivity=None, static_sfc_emissivity=0.97)
             assert eps == 0.97
@@ -99,6 +99,9 @@ class TestSurfaceEmissivityForLwInversion:
             ("none", 1.0, None, 0.97),
             ("rrtmgp", jnp.array([0.985, 0.97]),
              jnp.array([0.985, 0.97]), 0.97),         # dynamic feedback
+            ("ecrad_ifs", jnp.array([0.985, 0.97]),
+             jnp.array([0.985, 0.97]), 0.97),
+            ("ecrad_ifs", 0.97, None, 0.97),
             ("rrtmgp", 0.97, None, 0.97),             # static / pre-first-response
         ]
         for radiation, emit_eps, dyn, static in cases:
@@ -111,7 +114,7 @@ class TestSurfaceEmissivityForLwInversion:
 class TestSurfaceTemperatureForLwBoundary:
     def test_rrtmgp_returns_t_rad(self):
         T_rad = jnp.array([248.0, 262.0])
-        for scheme in ("rrtmgp", "rrtmg"):
+        for scheme in ("rrtmgp", "rrtmg", "ecrad_ifs"):
             T = surface_temperature_for_lw_boundary(
                 scheme, T_rad=T_rad, lw_up=jnp.array([390.0, 300.0]))
             assert jnp.array_equal(T, T_rad)

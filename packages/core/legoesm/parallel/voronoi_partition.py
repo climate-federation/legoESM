@@ -35,9 +35,10 @@ import importlib.util
 import logging
 
 import numpy as np
+import jax
 import jax.numpy as jnp
 
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 
 logger = logging.getLogger("legoesm.parallel.voronoi_partition")
 
@@ -816,6 +817,7 @@ def build_local_mesh(
         return jnp.where(valid, g2l_map[safe], -1).astype(jnp.int32)
 
     return VoronoiMesh(
+        mpi_rank=partition.rank if partition.n_ranks > 1 else None,
         nCells=partition.n_local_cells,
         nEdges=partition.n_local_edges,
         nVertices=partition.n_local_vertices,
@@ -872,8 +874,11 @@ def build_local_mesh(
                              else mesh.subgrid_topo_stddev[lc]),
         land_frac=(None if mesh.land_frac is None
                    else mesh.land_frac[lc]),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else mesh.tofd_sgh30[lc]),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else mesh.subgrid_topo_filt_stddev[lc]),
+        sso=jax.tree_util.tree_map(lambda a: a[lc], mesh.sso),
+        oro_ridges=(None if mesh.oro_ridges is None else mesh.oro_ridges[lc]),
     )
 
 
@@ -1005,9 +1010,15 @@ def _pad_voronoi_for_sharding(mesh: VoronoiMesh, n_devices: int) -> VoronoiMesh:
                                          pad_cells, fill=0.0)),
         land_frac=(None if mesh.land_frac is None
                    else pad_1d(mesh.land_frac, pad_cells, fill=0.0)),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else pad_1d(mesh.tofd_sgh30, pad_cells, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad_1d(mesh.subgrid_topo_filt_stddev, pad_cells,
                                               fill=0.0)),
+        sso=(None if mesh.sso is None else type(mesh.sso)(
+            *(pad_1d(a, pad_cells, fill=f) for a, f in zip(mesh.sso, SSO_PAD_FILL)))),
+        # zero rows = no ridge (mxdis 0)
+        oro_ridges=(None if mesh.oro_ridges is None else jnp.pad(
+            mesh.oro_ridges, ((0, pad_cells), (0, 0), (0, 0)))),
     )
 
 
@@ -1241,8 +1252,12 @@ def reorder_voronoi_for_sharding(
                                              cell_perm)),
         land_frac=(None if mesh.land_frac is None
                    else reorder_1d(mesh.land_frac, cell_perm)),
+        tofd_sgh30=(None if mesh.tofd_sgh30 is None else reorder_1d(mesh.tofd_sgh30, cell_perm)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else reorder_1d(mesh.subgrid_topo_filt_stddev, cell_perm)),
+        sso=jax.tree_util.tree_map(lambda a: reorder_1d(a, cell_perm), mesh.sso),
+        oro_ridges=(None if mesh.oro_ridges is None
+                    else reorder_1d(mesh.oro_ridges, cell_perm)),
     )
 
     if edge_order == "block":

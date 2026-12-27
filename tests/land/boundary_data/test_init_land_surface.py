@@ -11,7 +11,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.boundary_data import init_land_surface_data
 from legoesm.land.surface_params import N_PFT_CLM5, LandSurfaceParams
 from legoesm.land.canopy.config import CanopyLandParams

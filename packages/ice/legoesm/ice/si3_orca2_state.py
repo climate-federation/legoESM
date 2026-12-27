@@ -40,8 +40,8 @@ from legoesm.ice.constants_config import (
     NEMO_SI3_CONSTANTS_CONFIG,
     IceConstantsConfig,
 )
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
-from legoesm.ocean.eos import nemo_eos_fzp
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
+from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.fidelity.nemo_recipe import nemo_ddpdd_sum_2d
 
 if TYPE_CHECKING:
@@ -643,7 +643,7 @@ def _hfn_bisection_primal(
     """Execute NEMO's exact `ice_itd_init` category-bound computation (`src/ICE/iceitd.F90:721-764`)."""
     sr = nemo_source_round
     _dt = _si3_default_dtype()
-    _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5
+    _bisect_tol = 1.0e-10 if _dt == jnp.float64 else 1.0e-5  # coeff-ok: numerical bisection tolerance
     rn_himean_f64 = jnp.asarray(rn_himean_val, dtype=_dt)
     if opt_hips == 1:
         hi_max_list = [jnp.asarray(0.0, dtype=_dt)]

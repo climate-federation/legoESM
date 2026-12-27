@@ -55,7 +55,8 @@ resolution: 6               # 40962 cells (~1.1 deg) ~ CAM6 f09 (0.9x1.25)
 nlev: 32                    # CAM6: the L32 hybrid table (cam_vcoords_L32_c180105)
 vertical_coord: cam_l32     # CAM6: hyai/hybi verbatim, p_top 2.255 hPa
 discretization: mpas
-vertical_form: as83          # Arakawa-Suarez; production MPAS switch approved 2026-11-11.
+vertical_form: as83          # Explicit production pin; MPAS auto also selects AS83 (#2977).
+                             # Production switch approved 2026-11-11.
                              # 30-day A/B: no detectable global-mean difference;
                              # energy fixer masks the energy-gain comparison. Evidence:
                              # /glade/derecho/scratch/pg2328/ab_vertical_form/README.md
@@ -64,6 +65,8 @@ precision: fp64
 corner_fill: avg                     # cube-vertex halo fill; inert on MPAS,
                                      # pinned so the run records it
 a_h_scale: 0.375
+mpas_ps_hyperdiff_scale: 1.0  # B20/B21 retained; #2977 measures AS83 work at this coefficient.
+                            # energy_fixer (on below) closes that work globally, as uniform dT.
 mpas_sponge_del2_top_layers: 2       # index-based sponge: 2 layers on L32 span
                                      # 2.3-10.2 hPa (the Sundqvist/L36 deck: 3 layers on
                                      # sigma-36 = 2.0-7.6 hPa).  CAM6 f09 FV has
@@ -98,6 +101,11 @@ mpas_vert4_log_form_tracers: [q_v]   # vertical del4 filter on ln(q_v + 1e-7), w
                                      # PLAUSIBLE): Feb ClimateEval median RMSE ratio 0.97, 200 hPa
                                      # T RMSE -26..-32 %.  USER-APPROVED 2026-10-15; the CODE
                                      # default moved to this too (same day).
+mpas_ps_del4_t_ref_K: 300.0          # p_s del4 acts on p_s*exp(phis/(R_d*T_ref)), not raw
+                                     # p_s: raw-p_s diffusion drove 33 m/s at rest over 4 km
+                                     # terrain (L5) and 5.7 m/s over present-day terrain at
+                                     # L6. T_ref 300 measured best of 300/288/275 (DCMIP
+                                     # lapse rest probe). USER-APPROVED 2026-12-17.
 mpas_div_damp4_scale: 1.0            # CAM6: fv_div24del2flag=4 selects ldiv4,
                                      # 4th-order DIVERGENCE damping at every
                                      # level (cd_core.F90 tau4 = 0.01/dt times
@@ -138,7 +146,12 @@ cld_macmic_num_steps: 3     # CAM6 namelist_defaults_cam.xml:1254 (mg2 + clubb_s
                             # at 600 s inside each physics step (tphysbc macmic)
 
 # ---- radiation / clouds / microphysics --------------------------------------
+rrtmgp_aerosol_delta_scaling: true  # owner 2026-12-18: on everywhere; absorption invariant
 radiation: rrtmg            # rrtmgp builder (CAM6 uses RRTMG; same k-lineage)
+# Approved B8/B9: matched per-surface LW emission and coupling boundary.
+sfc_emissivity: 0.98        # open water; retain the production value
+emissivity_ice: 0.97        # constants.emissivity_ice
+emissivity_land: 0.95       # constants.emissivity_land; solved land pair thereafter
 rrtmgp_gas_tables: full     # reference RRTMGP tables (LW g256 / SW g224): RFMIP
                             # forcing error <=0.04 W/m2 vs up to 0.24 with the
                             # reduced g128/g112 set (user approval 2026-11-12)
@@ -206,6 +219,10 @@ morrison_warm_rain_incloud: true   # CAM6 MG2 in-cloud warm rain (user decision
                                    # self-aggregation, melt above +2 C, fall
                                    # speeds, snow sedimenting the post-source
                                    # state.
+# Owner-approved B25/B26 (2026-12-16): CAM6 ice-to-snow collection on;
+# retain the shared smooth 2 K cold ramp (melt_sharpness default).
+morrison_mg2_snow_accretes_ice: true
+morrison_mg2_slope_floor_rel_width: 0.1 # RULE 5 compact smooth argument floor
 morrison_ice_snow_d_auto: 500.0e-6 # CAM6 MG2 micro_mg_dcs = 500 um ice->snow
                                    # size (namelist_defaults_cam.xml:1244;
                                    # user decision 2026-10-19, was 250 um).
@@ -532,6 +549,7 @@ orbit_eccentricity: null
 orbit_obliquity_deg: null
 orbit_long_perihelion_deg: null
 orbit_solver: berger_series
+# AMIP requires explicit IC selection; production starts from reanalysis.
 ic: era5
 dataset: custom
 sst_var: tosbcs
@@ -553,6 +571,14 @@ aerosol_reference_aod: 0.03  # 550 nm background AOD of the built-in reference
 # A date outside a multi-year forcing file's years raises (explicit: the
 # end-record hold is an opt-in for deliberate experiments only; F37).
 forcing_hold_outside_file_years: false
+# Gradient memory: each physics module call under jax.checkpoint (reverse mode
+# recomputes the module instead of storing its intermediates).  Forward values
+# are identical either way; written out so it rests on no default (user
+# decision 2026-11-18).
+physics_module_checkpoint: true
+# MPAS RRTMGP solve in fp32 (forward production speed); gradient runs pass
+# --no-mpas-rrtmgp-fp32 for fp64 radiation (user decision 2026-11-18).
+mpas_rrtmgp_fp32: true
 start_year: 1979
 diag_days: 1
 checkpoint_days: 30         # run control, carried from the outgoing production
@@ -560,3 +586,6 @@ checkpoint_days: 30         # run control, carried from the outgoing production
 monthly_means: true
 cmip_output: true
 clear_sky_diag: true
+
+# B27 (owner-approved 2026-12-16): retain off pending review and production evaluation.
+tofd_beljaars: false

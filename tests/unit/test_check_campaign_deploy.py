@@ -193,27 +193,10 @@ def test_build_deployed_config_carries_the_override_and_validates(tmp_path):
 
 
 def test_build_deployed_config_on_a_cubed_sphere_grid(tmp_path):
-    """REGRESSION (iter 498): the same-grid deploy works on a CUBED-SPHERE base config — the
-    per-column field is `(6*n*n,)` flat, but the grid_shape is the 3-D `(6,n,n)` (NOT lat-lon's
-    `(nlat,nlon)`), so the deploy + the deploy-check must handle a 3-D grid_shape (the iter-484
-    flat-vs-grid bug class, here in the deploy). The campaign RE-RUN applies the field on
-    cubed-sphere (iter 496); this locks the deploy-check an operator runs on the OUTPUT."""
-    from scripts.experiment.check_campaign_deploy import build_deployed_config, check_deploy
-    from scripts.run.run_correction_campaign import load_base_config_and_grid
-
-    cfg = _base_config(tmp_path, resolution=4, grid_type="cubed_sphere")
-    base_cfg, grid, _ = load_base_config_and_grid(cfg)
-    ncol = int(np.prod(grid.grid_shape_2d))                  # 6*4*4 = 96 columns
-    out = _campaign_output(tmp_path, base_cfg, grid, lo=0.31, hi=0.59)
-
-    deployed, dgrid = build_deployed_config(cfg, out)
-    ck = np.asarray(deployed.turbulence_override.clubb_lite.C_K)
-    assert ck.shape == (ncol,)                              # the flat (6*n*n,) per-column field
-    assert ck.min() == pytest.approx(0.31) and ck.max() == pytest.approx(0.59)
-    assert tuple(dgrid.grid_shape_2d) == (6, 4, 4)          # the 3-D cubed-sphere grid shape
-    # the deploy-check reports the 3-D grid_shape + the column count (no 2-D assumption)
-    stats = check_deploy(cfg, out)
-    assert stats["grid_shape"] == (6, 4, 4) and stats["n_columns"] == ncol
+    with pytest.raises(SystemExit) as exc:
+        _base_config(tmp_path, resolution=4, grid_type="cubed_sphere")
+    assert exc.value.code == 2
+    assert not (tmp_path / "base.json").exists()
 
 
 def test_build_env_kernel_deployed_override_cross_grid(tmp_path):
@@ -373,7 +356,8 @@ def test_allow_unverified_grid_is_the_escape_hatch_but_keeps_the_length_check(tm
         check_deploy(cfg, str(bad_len), allow_unverified_grid=True)
 
 
-def test_deployed_config_drives_a_real_driver_with_the_per_column_correction(tmp_path):
+def test_deployed_config_drives_a_real_driver_with_the_per_column_correction(
+        tmp_path, monkeypatch):
     """The runbook's step-5 deploy snippet must COMPOSE end-to-end: build_deployed_config
     → make_base_driver_builder → a REAL ModelDriver whose turbulence config carries the
     per-column LES-corrected C_K.
@@ -397,6 +381,7 @@ def test_deployed_config_drives_a_real_driver_with_the_per_column_correction(tmp
 
     deployed, _ = build_deployed_config(cfg, out)
     build_driver, _ = make_base_driver_builder("amip")
+    monkeypatch.chdir(tmp_path)  # the default output directory is relative
     driver = build_driver(deployed)                      # constructs + setup()s the real driver
     drv_ck = np.asarray(driver.physics.turbulence_config.C_K)
     # The per-column correction reached the RUNNING driver's turbulence kernel config.
@@ -404,7 +389,8 @@ def test_deployed_config_drives_a_real_driver_with_the_per_column_correction(tmp
     assert drv_ck.min() == pytest.approx(ck_lo) and drv_ck.max() == pytest.approx(ck_hi)
 
 
-def test_cmip_deployed_config_drives_the_coupled_driver_with_the_correction(tmp_path):
+def test_cmip_deployed_config_drives_the_coupled_driver_with_the_correction(
+        tmp_path, monkeypatch):
     """The CMIP deploy path through the operator's documented composition: the runbook's
     ``make_base_driver_builder("cmip", coupled_preset=PRESETS[...]())`` must build a
     CoupledESMDriver carrying the per-column LES-corrected C_K.
@@ -429,6 +415,7 @@ def test_cmip_deployed_config_drives_the_coupled_driver_with_the_correction(tmp_
     deployed, _ = build_deployed_config(cfg, out)
     build_driver, _ = make_base_driver_builder(
         "cmip", coupled_preset=PRESETS["aquaplanet"]())
+    monkeypatch.chdir(tmp_path)  # the default output directory is relative
     driver = build_driver(deployed)                      # constructs + setup()s the coupled driver
     drv_ck = np.asarray(driver._atm.physics.turbulence_config.C_K)  # coupled-driver attribute
     assert drv_ck.shape == (128,)

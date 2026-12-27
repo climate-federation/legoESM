@@ -59,7 +59,7 @@ def model(out):
     import jax.numpy as jnp
 
     from legoesm import constants
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         daily_mean_insolation, earth_sun_distance_factor, solar_declination,
     )
     from legoesm.driver.orbit import experiment_orbit

@@ -131,20 +131,20 @@ class TestBootstrapFromYamlConfig:
         )
         # Clear the lazy cache so the mock is picked up by _resolve_lazy.
         import legoesm.atmosphere.dynamics as _dyn_mod
-        _dyn_mod._LAZY_CACHE.pop("CDGridShallowWaterModel", None)
+        _dyn_mod._LAZY_CACHE.pop("FV3DuoDynamicsModel", None)
         try:
             with patch(
                 "legoesm.runtime.config.bootstrap_from_yaml_config"
             ) as bootstrap_fn, patch(
-                "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid.CDGridShallowWaterModel",
+                "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
                 return_value=object(),
             ):
                 bootstrap_fn.return_value = None  # prevent actual bootstrap
-                create_model("shallow_water", legoesm_config=cfg, grid=object())
+                create_model("fv3_duo_primitive_equations", legoesm_config=cfg, grid=object())
             bootstrap_fn.assert_called_once_with(cfg)
         finally:
             # Clear cache again so the mock doesn't leak into subsequent tests
-            _dyn_mod._LAZY_CACHE.pop("CDGridShallowWaterModel", None)
+            _dyn_mod._LAZY_CACHE.pop("FV3DuoDynamicsModel", None)
 
 
 class TestConservationPrecisionHook:

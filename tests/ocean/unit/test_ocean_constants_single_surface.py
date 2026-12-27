@@ -46,7 +46,7 @@ import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
-from legoesm.ocean.constants_config import (
+from legoesm.core.ocean_constants import (
     ConstantsConfig, NEMO_CONSTANTS_CONFIG, VEROS_CONSTANTS_CONFIG,
 )
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel

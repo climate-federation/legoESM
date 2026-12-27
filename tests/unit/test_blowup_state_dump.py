@@ -96,3 +96,13 @@ def test_healthy_checkpoint_restored_even_when_save_raises(tmp_path):
     _stub(tmp_path, boom)._write_blowup_state(100, 20.0)
     assert healthy.exists() and healthy.read_bytes() == b"HEALTHY"
     assert not (tmp_path / "checkpoint_day_0020.npz.pre_blowup").exists()
+
+
+def test_healthy_same_day_cmor_sidecar_survives(tmp_path):
+    """The writer's CMOR sidecar is not renamed with the dump, so it must not
+    be written at all: it would replace the healthy checkpoint's sidecar."""
+    seen = []
+    s = _stub(tmp_path, lambda step, day: seen.append(s._suppress_cmor_sidecar))
+    s._suppress_cmor_sidecar = False
+    s._write_blowup_state(100, 20.3)
+    assert seen == [True] and s._suppress_cmor_sidecar is False

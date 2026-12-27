@@ -57,7 +57,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.diagnostics.column_integrals import column_mass_integral
+from legoesm.core.column_integrals import column_mass_integral
+from legoesm.core.conservation import conservation_accumulator
 
 # Fixed row order — the (n_process, 2) ledger arrays index rows by this
 # tuple and columns by ``LEDGER_COLUMNS``.
@@ -338,7 +339,8 @@ def column_total_energy(p_s, dsigma, T, *, u=None, v=None, phis=None,
     adjustment.  Omitting it over flat ground costs nothing; omitting it over
     topography does not.
     """
-    ref = jnp.asarray(p_s)
+    acc = conservation_accumulator()      # promote before the products below round
+    ref = jnp.asarray(p_s, acc)
     if phis is not None and level_weight is not None:
         # The surface term is the boundary term of the WHOLE-column
         # integration by parts. A band integral has its own geopotential
@@ -365,6 +367,7 @@ def column_total_energy(p_s, dsigma, T, *, u=None, v=None, phis=None,
         for w in (u, v):
             if w is None:
                 continue
+            w = jnp.asarray(w, acc)
             ke = w * w if ke is None else ke + w * w
         total = total + _col(ke, 0.5)
     total = total + _col(q_v, constants.L_v) - _col(q_ice, constants.L_f)  # latent-ok: atmosphere moist-enthalpy reference L (constant by convention)
@@ -456,7 +459,8 @@ def total_energy_entry_column(p_s, dsigma, *, dT_dt=None, du_dt=None,
 
 
 def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
-                            level_weight=None, layer_dp=None):
+                            level_weight=None, layer_dp=None,
+                            water_species=LEDGER_WATER_SPECIES):
     """One MPAS step's per-column ledger ``(nCells, N_LEDGER, 2)``.
 
     ``stages`` = ``(pre, post_dynamics, post_physics, pre_mass_fix,
@@ -466,6 +470,8 @@ def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
     it; the physics closure discrepancy is booked to ``other_physics`` so
     ``sum(rows) == (snap(end) - snap(pre)) / dt`` exactly.  Shared by the
     serial and the cell-partition MPI step so the two cannot drift.
+    ``water_species``: the water-MASS tracers (``("q_v",)`` + the scheme's
+    declared condensate; P3's rime slots are not mass).
     ``layer_dp(p_s)`` gives the true layer masses on a hybrid grid, where
     ``p_s*dsigma`` is off over terrain; p_s is widened to the conservation
     accumulator first so a float32 dp does not leak rounding into the budget.
@@ -473,7 +479,7 @@ def step_ledger_from_stages(phys_rows, stages, dsigma, dt, *,
     from legoesm.core.conservation import conservation_accumulator
 
     def _snap(s):
-        water = [s.tracers[k].data for k in LEDGER_WATER_SPECIES
+        water = [s.tracers[k].data for k in water_species
                  if s.tracers is not None and k in s.tracers]
         dp = (None if layer_dp is None else
               layer_dp(s.p_s.data.astype(conservation_accumulator())))

@@ -1,0 +1,9 @@
+# Arm deck: production + ICON 2026.10 NWP non-orographic gravity-wave drag
+# (mo_gwd_wms gwdrag_wms with ICON's settings: 20 phase speeds, constant
+# 2.5e-3 Pa launch flux, top-layer x0.125, 0.05 m/s2 cap; ICON's dt_gwd 1200 s
+# rounds up to a multiple of the physics step: 1800 s on this deck's 112.5 s x 16;
+# votes G1-G14, .physics-validator/icon_oracle/gwd_wms/port/RULES.md). Composed with
+# production's CAM6 orographic member as amip_ifs49r1.yaml does for ifs_wms.
+include: amip_production.yaml
+
+gravity_wave_drag: mcfarlane+icon_wms

@@ -33,7 +33,7 @@ def _pole_to_interior_du_ratio(alpha):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel,
         hydrostatic_to_cgrid)
-    from tests.test_cases.dcmip2008.jablonowski_rotated import (
+    from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
         rotated_baroclinic_init_latlon)
     grid = create_latlon_grid(36, 72, coriolis_alpha=alpha)
     sigma = create_sigma_coordinate(8)
@@ -270,7 +270,7 @@ def test_every_latlon_ke_path_uses_shared_pole_ke(monkeypatch, path):
             CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
             cgrid_latlon_pe_tendencies)
-        from tests.test_cases.dcmip2008.jablonowski_rotated import (
+        from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
             rotated_baroclinic_init_latlon)
         sig = create_sigma_coordinate(4)
         st = hydrostatic_to_cgrid(rotated_baroclinic_init_latlon(

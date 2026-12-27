@@ -48,8 +48,8 @@ class TestReconstructCarbonDiagnostics(unittest.TestCase):
         carbon = init_carbon_state((1,), cfg.carbon)
         lat_jnp = jnp.asarray([45.0 * jnp.pi / 180.0])
         grid = make_soil_grid(cfg.soil_grid)
-        root_frac = jnp.exp(-grid.z_node / cfg.root_depth)
-        root_frac = root_frac / jnp.sum(root_frac)
+        from legoesm.land.soil_grid import exponential_root_fraction
+        root_frac = exponential_root_fraction(grid.z_interface, cfg.root_depth)
         dt = 3600.0
         forcing = make_synthetic_lmip_forcing(
             45.0 * jnp.pi / 180.0, 0.0, jnp.asarray(180.0), jnp.asarray(12.0))

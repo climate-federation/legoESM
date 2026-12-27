@@ -233,7 +233,7 @@ class TestCloudRadiationCoupling:
         import inspect
 
         ec = ExperimentConfig(radiation="rrtmgp", cloud_scheme="sundqvist")
-        rad_fn = _build_rrtmgp_radiation_fn(ec)
+        rad_fn, _ = _build_rrtmgp_radiation_fn(ec)
 
         # Check signature includes cloud parameters
         sig = inspect.signature(rad_fn)
@@ -475,9 +475,11 @@ class TestMixedPrecisionSemantics:
 
     @pytest.mark.parametrize("mode", ["fp32", "fp64", "mixed"])  # #1675: mixed re-enabled
     def test_apply_precision_activates_policy(self, mode):
-        """apply_precision must set global policy and enable x64 when needed."""
+        """Mixed needs x64 at entry. The fp64 mode enables it itself."""
         from legoesm.runtime.precision import apply_precision
 
+        if mode == "mixed":
+            jax.config.update("jax_enable_x64", True)
         policy = apply_precision(mode)
         active = get_policy()
         assert active.storage == policy.storage
@@ -528,6 +530,8 @@ class TestMixedPrecisionSemantics:
         """
         from legoesm.runtime.precision import apply_precision
 
+        if mode == "mixed":
+            jax.config.update("jax_enable_x64", True)
         apply_precision(mode)
         policy = get_policy()
         if mode == "fp64":

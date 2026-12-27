@@ -8,7 +8,9 @@ changes the number depends on the 0 degC reference). FIXED day-0 thickness
 MEASURED on the day-30 ridge TKE run: atmosphere net surface flux 30.4 W/m2
 (global, 1 % land), live 31.0, fixed 25.6. A band's rate is STORAGE change: it
 includes lateral ocean transport, not only the surface flux. Usage: ocean_heat.py run_out_dir mesh_level day [day_from]
-With day_from (0 < day_from < day) the reference is that day's checkpoint; omitted = the rebuilt IC.
+With day_from (0 < day_from < day) the reference is that day's checkpoint.
+For runs with geography, the model rebuilds partial cells from checkpoint
+bathymetry. Omit day_from to rebuild the flat-bottom Qobs IC.
 """
 import sys
 
@@ -27,14 +29,20 @@ def storage_rate(T0, h0, T1, h1, area, days):
     return float(np.sum(dQ * area) / area.sum() / (days * 86400.0))
 
 
-def check_supported(ocean_ic, H_wet, H_max):
-    """Layer thicknesses are rebuilt as pure z* (flat full-depth ocean only); the day-0 rebuild
-    also needs the Qobs IC (ocean_ic None = no IC rebuild, checkpoint reference)."""
-    if ocean_ic is not None and ocean_ic != "qobs":
-        raise ValueError(f"day-0 rebuild supports ocean_ic='qobs' only, run used {ocean_ic!r}")
+def check_flat_bottom(H_wet, H_max):
+    """Require full-depth columns for the pure z-star diagnostic."""
     if not np.allclose(H_wet, H_max):
         raise ValueError(f"wet depths span {H_wet.min():.0f}-{H_wet.max():.0f} m, not flat {H_max:.0f} m "
                          "(partial-cell geometry is not rebuilt here)")
+
+
+def check_supported(ocean_ic, H_wet, H_max, *, geography=None):
+    """The day-0 rebuild supports only flat, idealized Qobs runs."""
+    if ocean_ic != "qobs":
+        raise ValueError(f"day-0 rebuild supports ocean_ic='qobs' only, run used {ocean_ic!r}")
+    if geography:
+        raise ValueError("day-0 rebuild does not support geography (partial-cell geometry)")
+    check_flat_bottom(H_wet, H_max)
 
 
 def check_ocean_day(ocean_ck, atm_ck, day):
@@ -66,13 +74,16 @@ def main(argv):
     from legoesm.forcing.analytical import qobs_sst_C
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.ocean.init_mpas import REST_T_DEEP_C, rest_state_mpas_ocean
-    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+    from legoesm.ocean.vertical import (
+        compute_layer_thickness, create_ocean_z_star, create_partial_cell_coordinate,
+    )
 
     out, lev, day = argv[0], int(argv[1]), int(argv[2])
     day_from = int(argv[3]) if len(argv) > 3 else 0
     if len(argv) > 3 and not 0 < day_from < day:
         raise ValueError(f"day_from {day_from} must lie in (0, {day}); omit it for the rebuilt IC")
     man = load_manifest(out)
+    geography = find_key(man, "geography")
     prec = apply_run_precision(man)
     nlev, Hmax = int(find_key(man, "ocean_nlev")), float(find_key(man, "ocean_H_max_m"))
     mesh = create_voronoi_mesh(lev)
@@ -81,8 +92,9 @@ def main(argv):
     ck = np.load(f"{out}/coupled_day_{day:04d}.npz", allow_pickle=True)
     check_ocean_day(ck, np.load(f"{out}/checkpoint_day_{day:04d}.npz"), day)
     T1, S1, eta1, H, wet = ocean_fields(ck, day, area.size, nlev)
-    check_supported(None if day_from else find_key(man, "ocean_ic"), H[wet], Hmax)
+    min_water_column_m = None
     if not day_from:
+        check_supported(find_key(man, "ocean_ic"), H[wet], Hmax, geography=geography)
         Ts = qobs_sst_C(lat)
         s0 = rest_state_mpas_ocean(mesh, z, T_water_init_C=Ts, T_deep=np.minimum(REST_T_DEEP_C, Ts),
                                    H_max=Hmax, land_lat_threshold=90.0)
@@ -93,6 +105,16 @@ def main(argv):
         T0, S0, eta0, H0, wet0 = ocean_fields(ck0, day_from, area.size, nlev)
         if not (np.array_equal(H0, H) and np.array_equal(wet0, wet)):
             raise ValueError(f"bathymetry or wet mask differs between day {day_from} and day {day}")
+        if geography:
+            # The coupled MPAS driver selects partial cells for geography
+            # and stores the already-snapped bathymetry in H_bathy.
+            if not np.all(np.isfinite(H[wet]) & (H[wet] > 0)):
+                raise ValueError("partial-cell bathymetry must be finite and positive in wet cells")
+            z = create_partial_cell_coordinate(z, H)
+            # VOTED raise (GLM, Claude) vs default fallback (codex): an unrecorded value cannot be mirrored
+            min_water_column_m = man["config"]["resolved_physics"]["ocean"]["min_water_column_m"]
+        else:
+            check_flat_bottom(H[wet], Hmax)
     if T0.shape != T1.shape or S0.shape != S1.shape or eta0.shape != eta1.shape:
         raise ValueError(f"bad ocean shapes: rebuilt IC T {T0.shape} S {S0.shape} eta {eta0.shape}, "
                          f"day{day} {T1.shape} {S1.shape} {eta1.shape}")
@@ -100,8 +122,8 @@ def main(argv):
     if not all(finite):
         raise ValueError(f"bad ocean state: all wet values finite (T, S, eta) day{day_from} {finite[:3]} "
                          f"day{day} {finite[3:]}")
-    h0 = np.asarray(compute_layer_thickness(eta0, H, z))
-    h1 = np.asarray(compute_layer_thickness(eta1, H, z))
+    h0 = np.asarray(compute_layer_thickness(eta0, H, z, min_water_column_m=min_water_column_m))
+    h1 = np.asarray(compute_layer_thickness(eta1, H, z, min_water_column_m=min_water_column_m))
     aw = area[wet]
     wmean = lambda x: np.sum(x[wet] * aw) / aw.sum()   # wet cells only: dry-cell values never enter
     levels = [k for k in LEVELS_SHOWN if k < nlev]
@@ -119,9 +141,11 @@ def main(argv):
         if not m.any():
             print(f"{a:4d}..{b:3d} | no wet cells")
             continue
-        lv = [np.sum((T1[m, k] - T0[m, k]) * w) / w.sum() for k in levels]
+        lw = area[m, None] * (h0[m] > 0)   # partial cells: levels below the seabed hold no water
+        lv = [f"{np.sum((T1[m, k] - T0[m, k]) * lw[:, k]) / lw[:, k].sum():+6.2f}" if lw[:, k].any() else "   dry"
+              for k in levels]
         rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, span) for hh in (h0, h1))
-        print(f"{a:4d}..{b:3d} | {lv[0]:+6.2f} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(f"{v:+6.2f}" for v in lv))
+        print(f"{a:4d}..{b:3d} | {lv[0]} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(lv))
     vmean = lambda S, h: np.sum(S[wet] * h[wet] * aw[:, None]) / np.sum(h[wet] * aw[:, None])
     print(f"SSS area mean day{day} {wmean(S1[:, 0]):.4f}; volume-mean S day{day_from} "
           f"{vmean(S0, h0):.5f} day{day} {vmean(S1, h1):.5f}")

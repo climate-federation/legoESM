@@ -50,6 +50,11 @@ WIDTH = 0.01
 # icelim columns 8-9 0.457 -> 0.049 and 0.358 -> 0.017, melt column 0
 # 1.10 -> 0.45 (column 1 in the 7th digit); the readjust-only GAP of icelim
 # columns 8-9 fell from 6.8e-6 / 1.3e-7 to round-off.
+# Re-measured 2026-12-18 for B25: snow collecting ice is now on by default.
+# Only icelim columns 8-9 change beyond the existing tolerances:
+# 0.048893868118185795 -> 0.036568248744541794 and
+# 0.016768653388051457 -> 0.015972619611964597. These are whole-call
+# droplet-tendency gaps to the fixed MG2 fixture, not climate-skill scores.
 ARM_GAP = {
     "mg2_prognostic_nc": [2.837937896417557e-16, 6.502802590835931e-14, 1.546676106662368e-16,
                          2.877001770591271e-16, 1.1553350560029991e-10, 0.0],
@@ -67,7 +72,7 @@ ARM_GAP = {
                                 5.437369304914632e-07, 7.014162717927606e-07,
                                 0.0004168671711452365, 2.6768813002128014e-08,
                                 3.259730304140352e-08, 4.331625567139087e-08,
-                                0.048893868118185795, 0.016768653388051457, 0.0, 0.0],
+                                0.036568248744541794, 0.015972619611964597, 0.0, 0.0],
     "mg2_prognostic_nc_frz": [0.0008640828714004535, 0.0033183731458311513,
                              0.00040413815305175943, 1.4759385063413541e-06,
                              5.860854300625975e-05, 5.755777299422316e-05],

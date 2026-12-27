@@ -37,6 +37,11 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.core.precision import PrecisionPolicy, set_policy
+
+# Here, not left to conftest: the serial reference runs this file as a script.
+set_policy(PrecisionPolicy.fp64())
+
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.ocean.init_mpas import rest_state_mpas_ocean
 from legoesm.ocean.vertical import create_ocean_z_star

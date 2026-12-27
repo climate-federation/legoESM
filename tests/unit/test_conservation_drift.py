@@ -1,4 +1,4 @@
-"""Unit tests for ``legoesm.diagnostics.conservation_drift``.
+"""Unit tests for ``legoesm.core.conservation_drift``.
 
 Pins the iter-78/80/83/87 baseline-zero floor convention shared by the
 atmosphere, ocean, and HS+RRTMGP cross-grid drivers.  See the module
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from legoesm.diagnostics.conservation_drift import (
+from legoesm.core.conservation_drift import (
     DEFAULT_MIN_BASELINE,
     compute_relative_drift,
     relative_drift_series,
@@ -480,7 +480,7 @@ class TestIter92AuditFollowupDelegation:
             "iter-92: ``precision_health_report``'s energy-drift "
             "computation must delegate to "
             "``compute_relative_drift`` from "
-            "``legoesm.diagnostics.conservation_drift``."
+            "``legoesm.core.conservation_drift``."
         )
         assert "1e-30" not in code_only, (
             "iter-92: legacy 1e-30 floor must not appear in the "
@@ -501,7 +501,7 @@ class TestIter92AuditFollowupDelegation:
             if not line.lstrip().startswith("#")
         )
         # 1) Helper IS imported and called.
-        assert "from legoesm.diagnostics.conservation_drift import compute_relative_drift" in code_only, (
+        assert "from legoesm.core.conservation_drift import compute_relative_drift" in code_only, (
             "iter-92: ``run_sea_ice_test_matrix.py`` must import "
             "``compute_relative_drift``."
         )
@@ -779,7 +779,7 @@ class TestStructuralRegressionNoNewIter78Pathology:
             "``max(abs(X[0]), 1e-XX)`` patterns (the iter-78 "
             "baseline-zero pathology) in active code.  Use "
             "``compute_relative_drift`` from "
-            "``legoesm.diagnostics.conservation_drift`` instead "
+            "``legoesm.core.conservation_drift`` instead "
             "of inlining the floor:\n"
             + "\n".join(f"  - {o}" for o in offenders)
         )

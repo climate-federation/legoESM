@@ -78,7 +78,7 @@ regressions vs the prior summary, and **exits non-zero** on any FAIL/ERROR/empty
 selection (so CI gates on it directly).
 
 **Conservation gates** (`legoesm.experiments.matrix.gates`) all wrap the single
-centralized drift convention in `legoesm.diagnostics.conservation_drift`
+centralized drift convention in `legoesm.core.conservation_drift`
 (`compute_relative_drift` + `apply_drift_tolerance`), with per-component
 tolerances in one `CONS_THRESH`:
 
@@ -151,7 +151,7 @@ python scripts/experiment/init_experiment.py 2d/williamson2_sw --name w2long --o
 
 # higher resolution + longer (a `legoesm run` template: any config field is overridable)
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez --name hshi --output-dir ./runs/hshi \
-    -o grid.resolution=96 -o time.duration_hours=240
+    -o grid.resolution=6 -o time.duration_hours=240
 
 # data-gated template (the one template with a data list; the run itself is
 # idealized — for AMIP use config/amip/amip_production.yaml via run_amip.py)

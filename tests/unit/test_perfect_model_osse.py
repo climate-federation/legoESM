@@ -32,6 +32,8 @@ from legoesm.training.perfect_model_osse import (
     run_perfect_model_osse,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 NLAT, NLON = 2, 2
 TRUE_CK = 0.9
 BIASED_CK = float(CLUBBLiteConfig().C_K)  # 0.4 — the biased start
