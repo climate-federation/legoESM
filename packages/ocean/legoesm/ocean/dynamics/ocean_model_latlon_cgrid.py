@@ -5735,7 +5735,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 f"pgf_scheme must be one of {_valid_pgf}, got {pgf_scheme!r}")
         if (pgf_scheme == "nemo_sco"
-                and getattr(config, "pgf_quadrature", "cell_integral")
+                and getattr(config, "pgf_quadrature", "trapezoid")
                 != "nemo_trapezoid"):
             # NEMO hpg_sco's zuap/stretch terms telescope against the dynhpg
             # trapezoid p' on the SAME gdept ladder; pairing them with the
@@ -5765,7 +5765,7 @@ class LatLonCGridOceanModel:
         # requires the same: the oracle line showing it takes the e3w
         # trapezoid, and a receipt measuring it.
         _trapezoid_certified_pgf = {"nemo_sco", "adcroft"}
-        if (getattr(config, "pgf_quadrature", "cell_integral")
+        if (getattr(config, "pgf_quadrature", "trapezoid")
                 == "nemo_trapezoid"
                 and pgf_scheme not in _trapezoid_certified_pgf):
             raise ValueError(
@@ -5822,8 +5822,8 @@ class LatLonCGridOceanModel:
                 raise ValueError(
                     "runoff_depth_spread_levels must be an integer map >= 1 "
                     "(build it with nemo_runoff_level_count).")
-        _valid_pgf_quad = {"cell_integral", "nemo_trapezoid"}
-        _pgf_quad = getattr(config, "pgf_quadrature", "cell_integral")
+        _valid_pgf_quad = {"trapezoid", "cell_integral", "nemo_trapezoid"}
+        _pgf_quad = getattr(config, "pgf_quadrature", "trapezoid")
         if _pgf_quad not in _valid_pgf_quad:
             raise ValueError(
                 f"pgf_quadrature must be one of {_valid_pgf_quad}, "

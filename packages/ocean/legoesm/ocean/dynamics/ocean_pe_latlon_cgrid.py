@@ -1392,7 +1392,7 @@ def _bc_geometry_and_density(
     eos_fn = make_eos_fn(config.eos, getattr(config, 'eos_linear', None),
                          eos_nemo_seos=getattr(config, 'eos_nemo_seos', None),
                          **_eos_mk_kw)
-    _pgf_quadrature = getattr(config, "pgf_quadrature", "cell_integral")
+    _pgf_quadrature = getattr(config, "pgf_quadrature", "trapezoid")
     _eos_geometric_depth = (
         (jnp.abs(z_coord.z_full_ref)
          if getattr(z_coord, "t_depth_ref", None) is None
@@ -1420,7 +1420,7 @@ def _bc_geometry_and_density(
         quadrature=_pgf_quadrature,
         is_active_3d=(z_coord.is_active
                       if (isinstance(z_coord, OceanPartialCellCoordinate)
-                          and _pgf_quadrature == "nemo_trapezoid")
+                          and _pgf_quadrature != "cell_integral")
                       else None),
         # NEMO depth_to_e3 w-spacings from the coordinate's own t-depth
         # ladder.  Prefer the EXACT external-model T-depths when the
@@ -2263,7 +2263,7 @@ def _bc_ke_and_pressure_gradients(
             # to the exact −g·(ρ'/ρ0)·∂η/∂x at EVERY wet face of a step of any
             # depth — the discrete topographic form stress the η=0 gradient
             # alone cannot transmit (issue #1226 wall-face sign flip).
-            if getattr(config, "pgf_quadrature", "cell_integral") != \
+            if getattr(config, "pgf_quadrature", "trapezoid") != \
                     "nemo_trapezoid":
                 raise ValueError(
                     'pgf_scheme="nemo_sco" requires pgf_quadrature='
@@ -2347,6 +2347,11 @@ def _bc_ke_and_pressure_gradients(
                 dp_dy_sco = jnp.zeros_like(hpg_v)
             dp_dx = dp_dx_sco.astype(dp_dx.dtype)
             dp_dy = dp_dy_sco.astype(dp_dy.dtype)
+        elif getattr(config, "pgf_quadrature", "trapezoid") == "trapezoid":
+            slope_x, slope_y = slope_pressure_gradient(
+                rho_prime, H_bathy, z_coord, mask, grid, g_val)
+            dp_dx = dp_dx + slope_x.astype(dp_dx.dtype)
+            dp_dy = dp_dy + slope_y.astype(dp_dy.dtype)
         else:
             # Use eta=0 reference for centroid: rho_prime / p_prime above
             # are computed at the J=1, eta=0 reference (line 802 comment).
@@ -2367,7 +2372,7 @@ def _bc_ke_and_pressure_gradients(
         # differences cells at the SAME reference level k but DIFFERENT physical
         # depth wherever the coordinate compresses over sloping bathymetry
         # (H_bathy < H_max).  Default ("adcroft"): the slope term
-        # ``-g rho'_face grad(depth)``, the partner of the cell-integral p' in
+        # ``-g rho'_face grad(depth)``, the partner of p' in
         # the discrete energy exchange (0 on a flat floor).  Until 2026-12-27 it
         # was missing (≈1.8 m/s spurious flow from rest over a ridge in the
         # seamount-at-rest check).  ``pgf_scheme="smc03"``
@@ -2389,9 +2394,9 @@ def _bc_ke_and_pressure_gradients(
                 "coordinate (OceanPartialCellCoordinate); got a pure z* "
                 "OceanZStarCoordinate.")
         if getattr(config, "pgf_scheme", "adcroft") == "adcroft":
-            slope_x, slope_y = zstar_slope_pressure_gradient(
+            slope_x, slope_y = slope_pressure_gradient(
                 rho_prime, H_bathy, z_coord, mask, grid, g_val,
-                getattr(config, "pgf_quadrature", "cell_integral"))
+                getattr(config, "pgf_quadrature", "trapezoid"))
             dp_dx = dp_dx + slope_x.astype(dp_dx.dtype)
             dp_dy = dp_dy + slope_y.astype(dp_dy.dtype)
         if getattr(config, "pgf_scheme", "adcroft") == "smc03":
@@ -2438,12 +2443,13 @@ def _rest_t_depth(z_coord, H_bathy):
     return ladder * (H_bathy / z_coord.H_max)[..., None]
 
 
-def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, grid, g,
-                                  quadrature="cell_integral"):
-    """``-g rho'_face grad(depth)`` [Pa/m] on the (u, v) faces: turns the
-    along-level gradient of the ``p'`` of a z* column into the gradient at
-    constant height, and is the partner of the cell-integral ``p'`` in the
-    discrete energy exchange.  Depths at eta = 0, as ``p'``; 0 on a flat floor."""
+def slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, grid, g,
+                            quadrature="trapezoid"):
+    """``-g rho'_face grad(depth)`` [Pa/m] on the (u, v) faces: turns the gradient
+    of ``p'`` along a level into the gradient at constant height, where z* levels
+    follow the floor or cells are cut.  The two-cell mean density makes it the
+    partner of centred tracer fluxes in the discrete energy exchange.  Depths at
+    eta = 0, as ``p'``; 0 on a flat floor."""
     depth = neumann_fill_cgrid(
         _rest_t_depth(z_coord, H_bathy - z_coord.H_max) if quadrature == "nemo_trapezoid"
         else rest_depth_anomaly(H_bathy, z_coord),
@@ -7269,7 +7275,7 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
         return J, h_k, rho_prime, p_prime
 
     def pgf_correction(grad, ctx):
-        slope = zstar_slope_pressure_gradient(
+        slope = slope_pressure_gradient(
             ctx.rho_prime, H_bathy, z_coord, mask, grid, config.g, config.pgf_quadrature)
         return tuple(a + (b / config.rho_0).astype(a.dtype) for a, b in zip(grad, slope))
 

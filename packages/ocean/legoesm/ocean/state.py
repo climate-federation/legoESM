@@ -2465,13 +2465,15 @@ class LatLonCGridOceanConfig(NamedTuple):
     # ``"adcroft"`` = gradient along the levels + ``-g rho' grad(depth)``.
     pgf_scheme: str = "adcroft"
     # Vertical quadrature of the baroclinic pressure anomaly p'.
-    # "cell_integral" (default, bit-identical legacy): half-cell cumsum
-    # using the cell-centre ρ' over each cell.  "nemo_trapezoid": the
-    # NEMO dynhpg recurrence — trapezoid between cell centres on the
-    # w-spacing e3w(k) = (dz(k)+dz(k-1))/2 with surface e3w(1)=dz(1)
-    # (DINO L1 exactness; the two agree on uniform grids and differ by
-    # (g/4)·Δdz·Δρ' per interface on stretched levels).
-    pgf_quadrature: str = "cell_integral"
+    # "trapezoid" (default): between the centres of the actual (squeezed or
+    # cut) cells; with pgf_scheme="adcroft" the exact partner of centred tracer
+    # fluxes in the energy exchange, and no force at rest for a density linear
+    # in depth.  "nemo_trapezoid": the same recurrence (NEMO dynhpg) on the
+    # coordinate's own T-depth ladder.  "cell_integral": half-cell cumsum of
+    # the cell value, with the Adcroft & Campin (2004) one-sided shift on cut
+    # cells; differs by (g/4)·Δdz·Δρ' per interface, and creates or destroys
+    # energy (1.5-3 % of the exchange over an uneven floor).
+    pgf_quadrature: str = "trapezoid"
     # Depth the EOS pressure term sees.  "insitu" (default, bit-identical):
     # the in-situ hydrostatic pressure integral p=g·Σρ·dz — recovers depth
     # ~(ρ̄/ρ0)·gdept (a ~0.5% stretch).  "geometric": feed p=ρ0·g·gdept from

@@ -845,9 +845,9 @@ class DINOConfig:
     # ------------------------------------------------------------------
     pgf_scheme: str = "adcroft"
     # Vertical p' quadrature (LatLonCGridOceanConfig.pgf_quadrature):
-    # "cell_integral" (legacy) or "nemo_trapezoid" (dynhpg recurrence —
+    # "trapezoid" (conserves energy), "cell_integral" or "nemo_trapezoid" (dynhpg recurrence —
     # the DINO oracle; on DINO's stretched levels the two differ).
-    pgf_quadrature: str = "cell_integral"
+    pgf_quadrature: str = "trapezoid"
     # Vertical coordinate for the lat-lon path: "zstar" (legacy — all 36
     # levels compressed to the local bowl depth, terrain-following) or
     # "masked_zco" (NEMO DINO_R1 ln_zco: FLAT geopotential levels with

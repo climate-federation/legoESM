@@ -1095,7 +1095,7 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
     # fluxes leave, with no room for the high-order part.
     wet = h1 != 0.0
     h1_safe = jnp.where(wet, h1, 1.0)
-    room = jnp.maximum(h1_safe, 0.0)
+    room = jnp.maximum(h1, 0.0)
     qw, qe, qs, qn = faces(q)
     # donor cell: each inflow brings its neighbour's difference
     inflow = (jnp.maximum(vol_x[:, :-1], 0.0) * (qw[:, :-1] - q)

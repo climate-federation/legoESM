@@ -439,7 +439,7 @@ def attach_static_rho_ref_z(
         # dz_ref, so its static profile does too).
         if (
             getattr(config, "use_h_actual_pgf", False)
-            and getattr(config, "pgf_scheme", "centered") == "adcroft"
+            and getattr(config, "pgf_scheme", "adcroft") == "adcroft"
         ):
             h_actual = compute_layer_thickness(
                 eta_2d, H_bathy, z_coord,

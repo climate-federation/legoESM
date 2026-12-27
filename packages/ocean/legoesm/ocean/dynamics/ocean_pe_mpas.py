@@ -64,7 +64,6 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     density_jacobian_pgf_smc03_mpas,
     donor_cell_to_edge,
     min_cell_to_edge,
-    partial_cell_pgf_correction_edge,
     vertex_thickness_hybrid,
 )
 from legoesm.ocean.dynamics.ocean_pe_generic import (
@@ -327,7 +326,7 @@ def _mpas_tendencies_outside_core(
     #                Machine-zero rest state on partial cells regardless
     #                of step structure (the property SMC03 only achieves
     #                on linear ρ).
-    pgf_scheme = getattr(config, "pgf_scheme", "centered")
+    pgf_scheme = getattr(config, "pgf_scheme", "adcroft")
     use_smc03 = (
         pgf_scheme == "smc03"
         and isinstance(z_coord, OceanPartialCellCoordinate)
@@ -410,13 +409,9 @@ def _mpas_tendencies_outside_core(
     # branches (matching that resolution; ``use_smc03`` already encodes
     # the partial-cell precondition):
     #
-    #   "adcroft"  : add Adcroft & Campin (2004) face correction to
-    #                ``grad_B = ∇(KE + p'/rho_0)``.  Bit-exact zero on
-    #                full cells, so flat-bottom z-star is unaffected.
-    #                Centroid_depth uses the eta=0 reference (matching
-    #                the rho_prime / p_prime reference; using live eta
-    #                breaks the rest-state machine-zero claim once eta
-    #                evolves — see ``ocean_pe_latlon_cgrid.py:961``).
+    #   "adcroft"  : add ``-g rho'_edge grad(depth)`` of the cut cells: with the
+    #                trapezoid p' the exact partner of centred tracer fluxes,
+    #                and no force at rest for a density linear in depth.
     #   "smc03"    : ``grad_B`` currently holds only ``∇KE`` (Bernoulli
     #                was rebuilt without p'/rho_0); add the SMC03
     #                column-aware density-Jacobian PGF acceleration
@@ -430,18 +425,13 @@ def _mpas_tendencies_outside_core(
     #                bare ``∇(KE + p'/rho_0)``.
     if not isinstance(z_coord, OceanPartialCellCoordinate) and not use_zero_pgf:
         # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
-        # - g rho'_edge grad_s(depth), the partner of the cell-integral p' in
+        # - g rho'_edge grad_s(depth), the partner of p' in
         # the discrete energy exchange (0 on a flat floor), for every scheme.
-        grad_B = grad_B + (zstar_slope_pressure_gradient(
+        grad_B = grad_B + (slope_pressure_gradient(
             rho_prime, H_bathy, z_coord, mask, mesh, config) / rho_0).astype(grad_B.dtype)
     elif pgf_scheme == "adcroft":
-        centroid_depth = compute_centroid_depth(
-            jnp.zeros_like(eta), H_bathy, z_coord,
-        )
-        ac_correction = partial_cell_pgf_correction_edge(
-            centroid_depth, rho_prime, mesh, g, rho_0,
-        )
-        grad_B = grad_B + ac_correction
+        grad_B = grad_B + (slope_pressure_gradient(
+            rho_prime, H_bathy, z_coord, mask, mesh, config) / rho_0).astype(grad_B.dtype)
     elif use_smc03:
         pgf_smc03 = density_jacobian_pgf_smc03_mpas(
             rho_prime, z_coord.h_partial, z_coord.is_active, mesh, g,
@@ -1030,11 +1020,11 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         dS_dt_3d = dS_dt_3d.at[:, 0].add(dS_salt * mask)
     return dT_dt_3d, dS_dt_3d
 
-def zstar_slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, config):
-    """``-g rho'_edge grad(depth)`` [Pa/m]: turns the along-level gradient of
-    the cell-integral ``p'`` of a z* column into the gradient at constant
-    height, and is its partner in the discrete energy exchange.  Depths at
-    eta = 0, as ``p'``; 0 on a flat floor."""
+def slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, config):
+    """``-g rho'_edge grad(depth)`` [Pa/m]: turns the gradient of ``p'`` along a
+    level into the gradient at constant height, where z* levels follow the floor
+    or cells are cut.  The two-cell mean density makes it the partner of centred
+    tracer fluxes in the energy exchange.  Depths at eta = 0, as ``p'``."""
     c1, c2 = mesh.cellsOnEdge
 
     def fill(q):
@@ -1100,38 +1090,17 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         _is_active_3d = z_coord.is_active.astype(T_3d.dtype)
     else:
         _is_active_3d = None
-    # Integrate the baroclinic pressure anomaly p' against the actual
-    # partial-cell thickness h_k (NEMO ``ln_hpg_zps`` / MITgcm) ONLY for
-    # the Adcroft scheme.  This is the matched partner of the
-    # ``pgf_scheme == "adcroft"`` Adcroft–Campin face-correction branch
-    # below and MUST fire under the same guard: the AC correction reads
-    # centroid depths from h_partial, so p' has to be on the h_partial
-    # grid too (commit 62913cbe6 fixed that mismatch by enabling
-    # ``use_h_actual_pgf`` for the adcroft comparison runs).
-    #
-    # The bare "centered" scheme carries NO such correction.  Integrating
-    # p' on h_partial places p'[k] at each cell's *actual* centroid
-    # depth, which differs across a bottom-level step; the centered
-    # ``gradient_edge(p')`` then differences pressures at mismatched
-    # depths, injecting an uncompensated spurious ∇p' that blows up the
-    # rest state on a seamount step (max|u| 5.5e-4 → 1.2e-1 over 1 h).
-    # Centered therefore always integrates p' on the dz_ref reference-
-    # depth grid (its stable, common-depth treatment) regardless of
-    # ``use_h_actual_pgf``.  smc03/ahh08/zero drop p' from the Bernoulli
-    # scalar entirely, so the choice is moot for them and they too keep
-    # the dz_ref default.  When unset, falls back to dz_ref (legacy z*).
-    _use_h_actual_pgf = (
-        getattr(config, "use_h_actual_pgf", False)
-        and getattr(config, "pgf_scheme", "centered") == "adcroft"
-    )
-    if not isinstance(z_coord, OceanPartialCellCoordinate):
-        # z*: a column shallower than the coordinate has its layers squeezed
-        # by H_bathy / H_max; on dz_ref the force was too large by the inverse
+    # p' on the cells the energy is counted on: squeezed z* layers or cut cells.
+    # "centered" has no slope term, so on cut cells it keeps p' at the common
+    # reference depths (dz_ref) and is not the energy partner of the transport.
+    is_partial = isinstance(z_coord, OceanPartialCellCoordinate)
+    cut = is_partial and config.use_h_actual_pgf and config.pgf_scheme == "adcroft"
+    if not is_partial:
         _h_for_pgf = compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord)
-    elif _use_h_actual_pgf:
-        _h_for_pgf = h_k
     else:
-        _h_for_pgf = None
+        _h_for_pgf = z_coord.h_partial if cut else None
+    if cut:
+        _is_active_3d = z_coord.is_active.astype(T_3d.dtype)
     rho, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T_3d, S_3d, mask,
         lambda field: _fill_land_cells_mpas(field, mask),
@@ -1140,6 +1109,7 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         use_depth_dependent_ref=_use_dd_rho_ref,
         is_active_3d=_is_active_3d,
         h_actual=_h_for_pgf,
+        quadrature="trapezoid" if cut or not is_partial else "cell_integral",
         rho_ref_z_static=_rho_ref_z_static,
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
@@ -1480,7 +1450,7 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         depth_mean_divisor=depth_mean_divisor,
         cell_to_face=edge_mean,
         kinetic_energy=lambda vel: kinetic_energy_cell_3d(vel[0] * edge_mask[:, None], mesh),
-        pgf_correction=lambda grad, ctx: (grad[0] + (zstar_slope_pressure_gradient(
+        pgf_correction=lambda grad, ctx: (grad[0] + (slope_pressure_gradient(
             ctx.rho_prime, state.H_bathy.data, z_coord, mask, mesh, config)
             / config.rho_0).astype(grad[0].dtype),),
         momentum_terms=momentum_terms,

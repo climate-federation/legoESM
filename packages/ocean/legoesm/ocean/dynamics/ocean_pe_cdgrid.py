@@ -388,6 +388,9 @@ def ocean_baroclinic_tendencies_cdgrid(
         n_iter=2, hi_precision_pressure=True,
         h_actual=h_rest,
         is_active_3d=(active_3d if is_partial else None),
+        # the corner-averaged force is no exact partner of the face fluxes with
+        # either rule; this one leaves 0.3 % of the exchange, the trapezoid 0.9 %
+        quadrature="cell_integral",
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
 

@@ -510,14 +510,12 @@ class MPASOceanConfig(NamedTuple):
     C_leith_modified: bool = False
     # Pressure-gradient scheme (P3 of MPAS realistic-geometry plan;
     # see ``docs/ocean/experiments/realistic_geometry_mpas_plan.md``).
-    # ``"centered"`` (default) is the legacy bare-gradient
-    # ``gradient_edge(p'/rho_0)`` — correct for flat-bottom z-star but
-    # produces O(1 cm/s) spurious shelf-break currents on partial cells.
-    # ``"adcroft"`` adds the Adcroft & Campin (2004) face correction
-    # that shifts each cell's pressure to the shallower of the two
-    # cell centroids before differencing — bit-exact zero on full
-    # cells, eliminates the partial-cell PGF cancellation error.
-    # CVT mesh required for ``"adcroft"`` (see helper docstring).
+    # ``"adcroft"`` (default): along-level gradient of the trapezoid p' plus
+    # ``-g rho' grad(depth)`` with the two-cell mean density.  The exact
+    # partner of centred tracer fluxes in the energy exchange; no force at
+    # rest for a density linear in depth over any cut cells.
+    # ``"centered"``: the bare gradient; on cut cells it leaves O(1 cm/s)
+    # spurious shelf-break currents and does not conserve energy.
     # ``"smc03"`` enables the Shchepetkin & McWilliams (2003)
     # density-Jacobian PGF (per-column harmonic-slope ρ(z)
     # reconstruction evaluated at a face-reference depth) — required
@@ -537,7 +535,7 @@ class MPASOceanConfig(NamedTuple):
     # — diagnostic only (per §8f / §8j PGF=0 tests).  Should never run
     # in production: removes the PGF entirely.
     # Allowed values: ``"centered" | "adcroft" | "smc03" | "ahh08" | "zero"``.
-    pgf_scheme: str = "centered"
+    pgf_scheme: str = "adcroft"
     # Threshold for the ``vertex_thickness_hybrid`` min-rule fallback in
     # the TRiSK PV term ``q = ζ/h_v``.  At each (vertex, level), if
     # ``min_wet_h < alpha * max_wet_h`` the function returns the min-

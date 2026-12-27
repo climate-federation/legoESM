@@ -76,6 +76,7 @@ from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.core.operators_voronoi import (
+    apply_edge_weights,
     centred_coriolis,
     coriolis_pair_weights,
     divergence_cell,
@@ -557,8 +558,8 @@ def barotropic_implicit_mpas(
     coriolis_weights = coriolis_pair_weights(
         h_e_k, mesh, min_rule=partial_cells, depth_sum=True).astype(eta_dtype)
     u_pred = centred_coriolis(
-        (u_bar_old + dt_t * (-g * grad_eta_old + F_slow_u)) * edge_mask,
-        u_bar_old, dt_t, lambda: coriolis_weights, edge_mask, mesh,
+        (u_bar_old + dt_t * (-g * grad_eta_for_div + F_slow_u)) * edge_mask,
+        u_bar_old, dt_t, lambda u: apply_edge_weights(coriolis_weights, u, mesh), edge_mask,
         None if halo_refresh is None else halo_refresh.edges)
 
     # ----- Step 3: Helmholtz RHS ----------------------------------------

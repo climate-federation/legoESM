@@ -104,7 +104,8 @@ def test_pure_rotation_keeps_its_energy(mesh):
         return float(jnp.sum(weight * end ** 2) / jnp.sum(weight * u[:, 0] ** 2) - 1.0)
 
     assert -1e-6 < change(
-        lambda x: centred_coriolis(x, x, dt, lambda: c, one, mesh)) < 1e-12
+        lambda x: centred_coriolis(
+            x, x, dt, lambda y: apply_edge_weights(c, y, mesh), one)) < 1e-12
     assert change(heun) > 1e-4
 
 
@@ -115,7 +116,8 @@ def test_centred_step_balances_a_steady_force(mesh):
     h, u = _random(mesh, dry=False)
     c = coriolis_pair_weights(h, mesh, min_rule=False)
     force = -apply_edge_weights(c, u, mesh)
-    after = centred_coriolis(u + dt * force, u, dt, lambda: c, 1.0, mesh)
+    after = centred_coriolis(
+        u + dt * force, u, dt, lambda y: apply_edge_weights(c, y, mesh), 1.0)
     np.testing.assert_allclose(after, u, rtol=0, atol=1e-7 * float(jnp.abs(u).max()))
 
 
@@ -124,7 +126,8 @@ def test_rotation_is_differentiable(mesh):
 
     def loss(h, u):
         c = coriolis_pair_weights(h, mesh, min_rule=False)
-        return jnp.sum(centred_coriolis(u, u, 1800.0, lambda: c, 1.0, mesh) ** 3)
+        return jnp.sum(centred_coriolis(
+            u, u, 1800.0, lambda y: apply_edge_weights(c, y, mesh), 1.0) ** 3)
 
     g_h, g_u = jax.grad(loss, argnums=(0, 1))(h, u)
     assert np.all(np.isfinite(np.asarray(g_h))) and np.all(np.isfinite(np.asarray(g_u)))

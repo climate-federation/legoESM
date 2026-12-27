@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm import constants
@@ -163,6 +164,69 @@ def test_pressure_force_on_shallow_columns(core):
     full_speed = speed(wave)
     assert abs(speed(half) / full_speed - 0.5) < 1e-4                 # was 1.0
     assert speed(_over_floor(s0, z, lat, lon)) < 0.006 * full_speed   # was 0.25-0.32
+
+
+def _rough(core, cut):
+    """Core over a random floor (2000-4000 m), on z* or on cut cells."""
+    from legoesm.ocean.bathymetry import snap_partial_cells
+    from legoesm.ocean.vertical import create_partial_cell_coordinate
+    z = create_ocean_z_star(8, H_max=4000.0)
+    m, s, g, kind, lat, lon, area = core(z)
+    H = 4000.0 * (1.0 - 0.5 * np.random.default_rng(0).random(lat.shape))
+    H = jnp.asarray(np.asarray(snap_partial_cells(H.ravel(), z)).reshape(H.shape))
+    if kind == "latlon":                                   # one depth per polar row
+        H = H.at[0].set(H[0, 0]).at[-1].set(H[-1, 0])
+    if cut:
+        z = create_partial_cell_coordinate(z, H)
+    m = type(m)(g, z, m.config)
+    return m, s._replace(H_bathy=s.H_bathy.replace(data=H)), g, kind, lat, z
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["zstar", "cut"])
+@pytest.mark.parametrize("core", [_latlon, _mpas_tvd], ids=["latlon", "mpas"])
+def test_pressure_work_equals_released_energy_over_a_rough_floor(core, cut, monkeypatch):
+    """The part of dE/dt odd in the velocity (pressure work minus released
+    potential energy) after 4 h of an 8 K front, over the release.  Measured
+    0.0008 at most; the cell-integral pressure gave 0.004 (lat-lon z*), -0.006
+    (lat-lon, cut) and the bare gradient 0.013 (MPAS, cut).  Energy counted with
+    the cell thickness instead of the one that carries the flow read 0.18-0.31.
+    Centred tracer fluxes: the limiter's mixing is not part of the exchange."""
+    from legoesm.ocean.dynamics import ocean_model_mpas
+    monkeypatch.setattr(ocean_model_mpas, "resolve_tvd_limiter",
+                        lambda name: jnp.ones_like)
+    m, s, g, kind, lat, z = _rough(core, cut)
+    if kind == "latlon":
+        m = type(m)(g, z, m.config._replace(tracer_advection="centered"))
+    c = m.config
+    depth = compute_centroid_depth(0.0 * lat, s.H_bathy.data, z)
+    s = s._replace(T=s.T.replace(data=2.0 + 18.0 * jnp.exp(-depth / 1000.0)
+                                 + 4.0 * jnp.tanh(jnp.degrees(lat) / 15.0)[..., None]))
+    for _ in range(24):
+        s = m.step(s, DT)
+
+    def change(sign):
+        x = s._replace(u=s.u.replace(data=sign * s.u.data))
+        if kind == "latlon":
+            x = x._replace(v=s.v.replace(data=sign * s.v.data))
+        a, b = (compute_boussinesq_total_energy(
+            y, z, grid_type=kind, grid=g, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=1.0)
+            for y in (x, m.step(x, 1.0)))
+        return np.array([b.total - a.total, a.PE_interior - b.PE_interior])
+    created, released = change(1.0) - change(-1.0)
+    assert released > 0.0
+    assert abs(created) < 0.0015 * released
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["zstar", "cut"])
+@pytest.mark.parametrize("core", [_latlon, _mpas_tvd], ids=["latlon", "mpas"])
+def test_no_force_at_rest_for_density_linear_in_depth(core, cut):
+    """Round-off on cut cells (was 7e-5 to 2e-4 m/s after one minute).  On z* the
+    top half layer, where p' takes the density as uniform, leaves 8e-7 m/s."""
+    m, s, _, _, lat, z = _rough(core, cut)
+    depth = compute_centroid_depth(0.0 * lat, s.H_bathy.data, z)
+    s = s._replace(T=s.T.replace(data=20.0 - depth / 250.0))
+    assert float(jnp.max(jnp.abs(m.step(s, 60.0).u.data))) < (1e-10 if cut else 2e-6)
 
 
 def test_spectral_ocean_budgets():

@@ -149,6 +149,26 @@ class BoussinesqTotalEnergy:
     total: float       # KE + PE_surface + PE_interior [J]
 
 
+def _native_layer_ke(state, grid_type: str, grid, h_k, cut_cells: bool) -> np.ndarray:
+    """``h`` times kinetic energy per unit mass at cells [m^3/s^2], with the
+    thickness that carries the core's face velocities (the lat-lon C-grid and
+    cut MPAS cells move volume through the thinner side): the work of the
+    pressure force on the transport changes this energy, not ``h_cell KE``."""
+    if grid_type in ("latlon", "latlon_regional", "latlon_channel"):
+        from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+            min_cell_to_uface, min_cell_to_vface)
+        h_u, h_v = min_cell_to_uface(jnp.asarray(h_k)), min_cell_to_vface(jnp.asarray(h_k), grid)
+        state = state._replace(
+            u=state.u.replace(data=jnp.asarray(state.u.data, jnp.float64) * jnp.sqrt(h_u)),
+            v=state.v.replace(data=jnp.asarray(state.v.data, jnp.float64) * jnp.sqrt(h_v)))
+        return _native_cell_ke(state, grid_type, grid)
+    if cut_cells and grid_type in ("mpas", "mpas_regional", "mpas_channel"):
+        h_e = jnp.min(jnp.asarray(h_k)[jnp.asarray(grid.cellsOnEdge)], axis=0)
+        return _native_cell_ke(state._replace(u=state.u.replace(
+            data=jnp.asarray(state.u.data, jnp.float64) * jnp.sqrt(h_e))), grid_type, grid)
+    return _native_cell_ke(state, grid_type, grid) * h_k
+
+
 def _native_cell_ke(state, grid_type: str, grid) -> np.ndarray:
     """Kinetic energy per unit mass at cells in each core's NATIVE norm
     (positive definite on its staggering, so no grid-scale velocity mode
@@ -207,7 +227,7 @@ def compute_boussinesq_total_energy(state, z_coord, *, grid_type: str, grid,
     quadrature (``n_quad``-point Gauss-Legendre in ``z`` over the layer and
     in ``z'`` over ``[z, 0]``; no midpoint rule, so stretching layers
     carry no O(h^3) term).  KE is the core's native norm
-    (:func:`_native_cell_ke`) unless the caller passes collocated
+    (:func:`_native_layer_ke`) unless the caller passes collocated
     ``u_cell, v_cell`` (a spectral core's grid-space winds).  The EOS is
     evaluated under the fp64 precision policy.  Diagnostic only; floats.
     """
@@ -219,12 +239,13 @@ def compute_boussinesq_total_energy(state, z_coord, *, grid_type: str, grid,
         jnp.asarray(state.eta.data), jnp.asarray(state.H_bathy.data),
         z_coord, min_water_column_m=min_water_column_m), dtype=np.float64)
     if u_cell is None:
-        ke_cell = _native_cell_ke(state, grid_type, grid)
+        ke_layer = _native_layer_ke(state, grid_type, grid, h_k,
+                                    hasattr(z_coord, "h_partial"))
     else:
-        ke_cell = 0.5 * (np.asarray(u_cell, dtype=np.float64) ** 2
-                         + np.asarray(v_cell, dtype=np.float64) ** 2)
+        ke_layer = 0.5 * (np.asarray(u_cell, dtype=np.float64) ** 2
+                          + np.asarray(v_cell, dtype=np.float64) ** 2) * h_k
     vol = (area * mask)[..., None] * h_k
-    ke = float(rho_0 * (ke_cell * vol).sum())
+    ke = float(rho_0 * (ke_layer * (area * mask)[..., None]).sum())
     pe_s = float(0.5 * rho_0 * g_val * ((eta ** 2) * area * mask).sum())
 
     # layer interfaces of the moving column (k = 0 at the surface)

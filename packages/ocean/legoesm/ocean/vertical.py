@@ -1939,7 +1939,12 @@ def compute_centroid_depth(
 def rest_depth_anomaly(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
     """Cell-centre depth [m] at eta = 0 minus that of a full-depth column,
     ``(..., nlev)``: same horizontal gradient as the depth, exactly 0 where
-    ``H_bathy = z_coord.H_max``."""
+    ``H_bathy = z_coord.H_max`` and in full cells above a cut one."""
+    if isinstance(z_coord, OceanPartialCellCoordinate):
+        def centre(h):
+            return jnp.cumsum(h, axis=-1) - 0.5 * h
+        return centre(z_coord.h_partial) - centre(z_coord.dz_ref)
+
     def depth(H):
         return compute_centroid_depth(jnp.zeros_like(H), H, z_coord)
 

@@ -64,6 +64,16 @@ def _baroclinic_f32_enabled(dtype) -> bool:
             and os.environ.get("LEGOESM_BAROCLINIC_F32", "0") == "1")
 
 
+def trapezoid_pressure_anomaly(rho_prime, e3w_1, e3w_int, g):
+    """``p'(1) = g/2 e3w_1 rho'(1)``, ``p'(k) = p'(k-1) + g/2 e3w(k) (rho'(k) +
+    rho'(k-1))`` at the cell centres: the work of its gradient is the potential
+    energy released by vertical fluxes that carry the two-cell mean density."""
+    pair = rho_prime[..., 1:] + rho_prime[..., :-1]
+    inc = jnp.concatenate([e3w_1 * rho_prime[..., :1],
+                           jnp.broadcast_to(e3w_int, pair.shape) * pair], axis=-1)
+    return (0.5 * g) * jnp.cumsum(inc, axis=-1)
+
+
 def iterate_eos_and_pressure_anomaly(
     T: jnp.ndarray,
     S: jnp.ndarray,
@@ -81,7 +91,7 @@ def iterate_eos_and_pressure_anomaly(
     is_active_3d: jnp.ndarray | None = None,
     rho_ref_z_static: jnp.ndarray | None = None,
     allow_baroclinic_f32: bool = False,
-    quadrature: str = "cell_integral",
+    quadrature: str = "trapezoid",
     trapezoid_t_depth_1d: jnp.ndarray | None = None,
     eos_depth: str = "insitu",
     eos_geometric_depth_1d: jnp.ndarray | None = None,
@@ -103,7 +113,11 @@ def iterate_eos_and_pressure_anomaly(
     3. Build the layer-centred baroclinic pressure anomaly (see
        ``quadrature``):
 
-       - ``"cell_integral"`` (legacy default, bit-identical):
+       - ``"trapezoid"`` (default): trapezoid between the centres of the
+         actual cells.  With the mean-density slope term it is the exact
+         partner of centred tracer fluxes in the energy exchange, and leaves
+         no force at rest for a density linear in depth on any floor.
+       - ``"cell_integral"``:
          ``p'(k) = g · Σ_{j<k} ρ'(j) · dz(j) + 0.5 · g · ρ'(k) · dz(k)``
          — the half-cell cumulative integral of ``g·ρ'`` to the layer
          mid-point using the CELL value over each cell.
@@ -295,12 +309,12 @@ def iterate_eos_and_pressure_anomaly(
     else:
         h_for_cumsum = h_actual
 
-    if quadrature not in ("cell_integral", "nemo_trapezoid"):
+    if quadrature not in ("trapezoid", "cell_integral", "nemo_trapezoid"):
         raise ValueError(
             f"Unknown p' quadrature {quadrature!r}; expected "
-            "'cell_integral' or 'nemo_trapezoid'")
+            "'trapezoid', 'cell_integral' or 'nemo_trapezoid'")
 
-    if quadrature == "nemo_trapezoid":
+    if quadrature != "cell_integral":
         # NEMO dynhpg recurrence (see docstring).  Mask ρ' below the
         # seafloor first — NEMO's rhd is masked, so a column's cumsum
         # stays constant past its own bottom (h may still be the full
@@ -313,22 +327,16 @@ def iterate_eos_and_pressure_anomaly(
             h_q = jnp.asarray(h_for_cumsum)
         if is_active_3d is not None:
             rho_q = jnp.where(is_active_3d, rho_q, jnp.zeros_like(rho_q))
-        pair = rho_q[..., 1:] + rho_q[..., :-1]          # (..., nlev-1)
         if trapezoid_t_depth_1d is not None:
             t_q = jnp.asarray(trapezoid_t_depth_1d,
                               dtype=jnp.float64 if hi_precision_pressure
                               else None)
-            e3w_int = t_q[..., 1:] - t_q[..., :-1]       # (nlev-1,) or per column
-            e3w_1 = 2.0 * t_q[..., :1]                   # NEMO depth_to_e3
-            inc = jnp.concatenate(
-                [e3w_1 * rho_q[..., :1],
-                 jnp.broadcast_to(e3w_int, pair.shape) * pair], axis=-1)
+            # NEMO depth_to_e3: e3w(1) = 2 gdept(1), e3w(k) = gdept(k) - gdept(k-1)
+            e3w_1, e3w_int = 2.0 * t_q[..., :1], t_q[..., 1:] - t_q[..., :-1]
         else:
             h_b = jnp.broadcast_to(h_q, rho_q.shape)
-            e3w_int = 0.5 * (h_b[..., 1:] + h_b[..., :-1])
-            inc = jnp.concatenate(
-                [h_b[..., :1] * rho_q[..., :1], e3w_int * pair], axis=-1)
-        p_prime = (0.5 * g) * jnp.cumsum(inc, axis=-1)
+            e3w_1, e3w_int = h_b[..., :1], 0.5 * (h_b[..., 1:] + h_b[..., :-1])
+        p_prime = trapezoid_pressure_anomaly(rho_q, e3w_1, e3w_int, g)
         if return_density_anomaly_ratio:
             if ratio is None:
                 raise ValueError(

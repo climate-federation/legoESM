@@ -634,35 +634,32 @@ def apply_edge_weights(weights, u_edge, mesh):
     return jnp.sum(weights * u_edge[jnp.maximum(mesh.edgesOnEdge, 0)], axis=0)
 
 
-# Pairs of fixed-point passes of :func:`centred_coriolis`.  After n passes a pure
-# rotation changes its energy by 4 (f dt/2)^(n+2) per step, a loss where n is a
-# multiple of 4: 6e-9 for n = 8 at |f| dt = 0.26 (the pole, dt = 1800 s), below
-# single-precision round-off.  Two passes are what a two-ring halo feeds.
-_N_CORIOLIS_PASS_PAIRS = 4
+def centred_coriolis(u_star, u_old, dt, force, edge_mask, refresh_edges=None):
+    """Solve ``x = u_star + dt force((u_old + x)/2)`` for the velocity ``x`` after
+    a Coriolis force centred on the step, by fixed-point iteration (it converges
+    for |f| dt < 2).
 
+    ``u_star - u_old`` is dt times every other tendency.  With a linear ``force``
+    that does no work (:func:`coriolis_pair_weights`) the kinetic energy changes
+    by exactly the work of the other tendencies on ``(u_old + x)/2``.
 
-def centred_coriolis(u_star, u_old, dt, weights, edge_mask, mesh, refresh_edges=None):
-    """Solve ``x = u_star + dt C (u_old + x)/2`` for the velocity ``x`` after a
-    Coriolis force centred on the step, by fixed-point iteration.
-
-    ``u_star - u_old`` is dt times every other tendency.  With ``C`` from
-    :func:`coriolis_pair_weights` the kinetic energy changes by exactly the work
-    of the other tendencies on ``(u_old + x)/2``, for any dt.
-
-    ``weights``: callable returning them, so weights that vary with the level
-    are rebuilt in the loop instead of stored.  ``refresh_edges``: halo refresh of
-    edge fields; ``u_star`` and ``u_old`` arrive with two valid rings.
+    Each pass cuts the error by about |f| dt / 2.  After n passes a pure rotation
+    changes its energy by 4 (f dt/2)^(n+2) per step, a loss where n is a multiple
+    of 4.  At |f| dt = 0.26 (the pole, dt = 1800 s) that is 6e-9 for the 8 passes
+    of single precision and 2e-12 for the 12 of double.  Two passes are what a
+    two-ring halo feeds: ``refresh_edges`` is the halo refresh of edge fields
+    between them; ``u_star`` and ``u_old`` arrive with two valid rings.
     """
     def two_passes(x):
-        c = weights()
         for _ in range(2):
-            x = (u_star + dt * apply_edge_weights(c, 0.5 * (u_old + x), mesh)) * edge_mask
+            x = (u_star + dt * force(0.5 * (u_old + x))) * edge_mask
         return x
 
     def body(_, x):
         return two_passes(x if refresh_edges is None else refresh_edges(x)[0])
 
-    return jax.lax.fori_loop(1, _N_CORIOLIS_PASS_PAIRS, body, two_passes(u_star))
+    pairs = 6 if u_star.dtype == jnp.float64 else 4
+    return jax.lax.fori_loop(1, pairs, body, two_passes(u_star))
 
 
 def cell_to_edge_avg_3d(phi_cell_3d, mesh):

@@ -16,6 +16,7 @@ import numpy as np
 from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import (
+    apply_edge_weights,
     centred_coriolis,
     coriolis_pair_weights,
     divergence_cell_3d,
@@ -107,11 +108,11 @@ def _centred_coriolis_mpas_3d(
     H_bathy: jnp.ndarray,
     halo_refresh=None,
 ) -> jnp.ndarray:
-    """Coriolis force on the baroclinic velocity, centred over the whole step.
+    """Coriolis force of the baroclinic step, centred over the whole step.
 
-    Rotates ``u' = u - u_bar`` (the barotropic solver rotates the depth mean)
-    with :func:`centred_coriolis` and :func:`coriolis_pair_weights`: the lat-lon
-    ``coriolis_time_scheme="trapezoidal_step"``.
+    Every part of the force but the depth mean's on itself, which the barotropic
+    solver applies; :func:`centred_coriolis` with :func:`coriolis_pair_weights`,
+    the lat-lon ``coriolis_time_scheme="trapezoidal_step"``.
 
     Parameters
     ----------
@@ -123,7 +124,7 @@ def _centred_coriolis_mpas_3d(
 
     Returns
     -------
-    (nEdges, nlev) full velocity with Coriolis applied to the perturbation
+    (nEdges, nlev) velocity
     """
     c1 = mesh.cellsOnEdge[0]
     c2 = mesh.cellsOnEdge[1]
@@ -144,24 +145,27 @@ def _centred_coriolis_mpas_3d(
         h_e = min_cell_to_edge(h_k, mesh)
     else:
         h_e = 0.5 * (h_k[c1] + h_k[c2])  # (nEdges, nlev)
-    H_e, Hu, Hu_old = jnp.sum(
-        jnp.stack([h_e, u_3d * h_e, u_old_3d * h_e]), axis=2, keepdims=True)
-    H_e = jnp.maximum(H_e, config.min_water_column_m)
-    u_bar = Hu / H_e * edge_mask  # (nEdges, 1)
-    u_prime = (u_3d - u_bar) * edge_mask
-    u_old = (u_old_3d - Hu_old / H_e) * edge_mask
+    H_e = jnp.maximum(jnp.sum(h_e, axis=1, keepdims=True), config.min_water_column_m)
+    to_mean = h_e / H_e * edge_mask
+    depth_sum = coriolis_pair_weights(h_e, mesh, min_rule=partial_cells, depth_sum=True)
 
-    def weights():
-        # Stretched layers have the thickness ratio of their column, so one
-        # weight per edge pair serves every level.
-        c = coriolis_pair_weights(h_e, mesh, min_rule=partial_cells,
-                                  depth_sum=not partial_cells)
-        return c if partial_cells else c[..., jnp.newaxis]
+    if partial_cells:
+        # All of C u but the depth mean's force on the depth mean: shear moves the
+        # depth mean over a step, with the opposite reaction on the shear.
+        def force(u):
+            mean = jnp.sum(u * to_mean, axis=1)
+            return (apply_edge_weights(coriolis_pair_weights(h_e, mesh, min_rule=True), u, mesh)
+                    - apply_edge_weights(depth_sum, mean, mesh)[:, jnp.newaxis])
+    else:
+        # Stretched layers have the thickness ratio of their column, so one weight
+        # per edge pair serves every level and the depth mean decouples.
+        def force(u):
+            u = u - jnp.sum(u * to_mean, axis=1, keepdims=True)
+            return apply_edge_weights(depth_sum[..., jnp.newaxis], u, mesh)
 
-    u_new = centred_coriolis(
-        u_prime, u_old, dt, weights, edge_mask, mesh,
+    return centred_coriolis(
+        u_3d * edge_mask, u_old_3d * edge_mask, dt, force, edge_mask,
         None if halo_refresh is None else halo_refresh.edges)
-    return u_new + u_bar
 
 
 class MPASOceanModel(IntegrationMixin):

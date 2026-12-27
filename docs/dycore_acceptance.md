@@ -1007,6 +1007,20 @@ diagnostics; see "Known debt"):
   1800 s steps. The excess is stratification mixed by the tracer limiter; with
   centred tracers both cores only lose energy, 1-5 % of the kinetic energy.
   Cost: about 2 ms on a 7-8 ms bare step (122880 edges, 40 levels, laptop GPU).
+- Ocean pressure force over an uneven floor (lat-lon, MPAS): the pressure anomaly
+  is integrated by the trapezoid rule between the centres of the actual cells and
+  the slope term `-g rho' grad(depth)` uses the two-cell mean density, on z* and on
+  cut cells (`pgf_quadrature="trapezoid"`, `pgf_scheme="adcroft"`, both defaults).
+  Its work equals the potential energy that centred tracer fluxes release to 1e-3
+  (before: 0.4-1.3 %), and a density linear in depth is at rest to round-off on cut
+  cells (before: 1e-4 m/s after one minute).  The energy diagnostic counts kinetic
+  energy with the thickness that carries the flow; with the cell thickness it read
+  20-30 % of false creation over steps.  Over a floor of random steps (half the
+  depth, cells down to 0.3 of a layer) with centred tracers the energy stays within
+  -7 to +3 % of the kinetic energy for 4 days, the same at half the time step: the
+  momentum transport does not conserve energy exactly beside steps.
+- KNOWN: the MPAS barotropic substep turns the flow by Heun's method, which adds
+  `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (1e-9 at 60 s).
 - KNOWN sinks of ocean energy, not returned as heat: the spectral ocean's
   free-surface damping, which its unsplit RK3 needs beyond T21 at 3600 s (2.3 % of
   the energy a 2 K wave exchanges in 10 days; without it and without friction the
