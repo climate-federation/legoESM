@@ -199,6 +199,19 @@ def test_an_untreated_column_reaches_no_derivative(config):
     assert (float(f(1.0)), float(jax.grad(f)(1.0)), float(jax.jvp(f, (1.0,), (1.0,))[1])) == (1.125, 0.125, 0.125)
 
 
+def test_an_undefined_tendency_of_an_untreated_column_reaches_no_derivative_by_the_pattern():
+    """The pattern can share an amplitude over the columns: 0 x NaN of the untreated one must not enter its derivative"""
+    one, bad = jnp.ones((2, 1)), jnp.array([[1.0], [jnp.nan]])
+    fast, conv = dict.fromkeys(("t", "u", "v", *cp.WATER[:5]), bad), dict.fromkeys(("qv", "qc", "qi"), bad)
+
+    def total(a):
+        out = sp.icon_sppt_perturb(a * one, one, dict.fromkeys("tuv", one), fast, conv, active=jnp.array([True, False]))
+        return sum(x.sum() for x in jax.tree.leaves(out))
+    # 3 slow tendencies: (1 + a) 1 + a 1, and 1 in the untreated column; qv, qc, qi: 2 a; qr, qs: a
+    for got, want in ((total(0.5), 13.0), (jax.grad(total)(0.5), 14.0), (jax.jvp(total, (0.5,), (1.0,))[1], 14.0)):
+        assert float(got) == want
+
+
 def test_perturbation_by_hand():
     """(1 + r) slow + r fast and r (conv / rho + fast); r = 0 changes nothing"""
     def column(*x):
