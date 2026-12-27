@@ -1,10 +1,13 @@
-"""Spectral NH core with the horizontal acoustics in the substeps (#2823).
+"""Spectral NH core: the two defects behind the undamped blow-up of #2823.
 
 ``substep_horizontal_acoustic=False`` holds the horizontal pressure force and
 mass divergence over each RK stage while the vertical terms are substepped;
 one linearised step then amplifies a resting atmosphere.  With the switch on
 the same step is neutral or damped, and dry mass, tracer mass and a uniform
 tracer keep the budgets of the stage-held form.
+
+``vertical_momentum_form="upwind"`` transports the wind vertically in an
+advective form that creates kinetic energy; "mass_flux" uses continuity's flux.
 """
 import argparse
 import importlib.util
@@ -18,7 +21,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.atmosphere.dynamics.gcm.spectral_nh import SpectralCompressibleEulerModel
+from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
+    SpectralCompressibleEulerModel, spectral_nh_slow_tendencies)
+from legoesm.core.operators_3d import vertical_transport_mass_flux
+from legoesm.grids.gaussian import sh_synthesis_3d, uv_from_vordiv_3d
 from tests.atmosphere.nonhydrostatic.integration.test_spectral_nh_terrain_balance_2821 import (
     fp64_policy, measure, physical_fields, terrain_case)  # noqa: F401
 from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh import (
@@ -31,10 +37,12 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _with_split(model, on=True):
+def _with_split(model):
+    """Both corrections on."""
     return SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=on))
+        model.config._replace(substep_horizontal_acoustic=True,
+                              vertical_momentum_form="mass_flux"))
 
 
 def _max_rate(on, semi_implicit):
@@ -81,7 +89,9 @@ def test_both_splits_have_the_same_tendency(semi_implicit):
     """They differ only in how the step is split: O(dt^2) per step.  A term
     missing, doubled or of the wrong sign would leave an O(dt) difference."""
     model, state = terrain_case(semi_implicit=semi_implicit, moving=True)
-    split = _with_split(model)
+    split = SpectralCompressibleEulerModel(
+        model.grid, model.height_coord, model.terrain_metric,
+        model.config._replace(substep_horizontal_acoustic=True))
 
     def gap(dt):
         a, b = model.step(state, dt), split.step(state, dt)
@@ -116,3 +126,53 @@ def test_gradient_through_the_full_split(semi_implicit):
     fd = (loss(1.0 + eps) - loss(1.0 - eps)) / (2 * eps)
     assert jnp.abs(grad) > 0
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
+
+
+def _vertical_ke_source(form):
+    """``(source, exchange)`` [W/m^2]: rho v.(vertical transport of v) + KE
+    drho/dt of the vertical mass flux, and the size of its first part."""
+    model, state = t29_spectral_fixture(True)
+    cfg, grid, hc = model.config._replace(vertical_momentum_form=form), model.grid, model.height_coord
+    still = state._replace(w_hat=state.w_hat.replace(data=0.0 * state.w_hat.data))
+
+    def wind(x):
+        uc, vc = uv_from_vordiv_3d(grid, x.vor_hat.data, x.div_hat.data)
+        return jnp.stack([uc, vc]) / grid.cos_lat[:, None, None]
+
+    with_w, without = (wind(spectral_nh_slow_tendencies(
+        x, grid, hc, model.terrain_metric, cfg)) for x in (state, still))
+    v = wind(state)
+    rho = hc.rho_ref + sh_synthesis_3d(grid, state.jrho_prime_hat.data)
+    flux = jnp.pad(0.5 * (rho[..., :-1] + rho[..., 1:])
+                   * sh_synthesis_3d(grid, state.w_hat.data)[..., 1:-1],
+                   ((0, 0), (0, 0), (1, 1)))
+    drho_dz = flux[..., 1:] - flux[..., :-1]              # drho/dt * dz
+    work = jnp.sum(rho * hc.dz * v * (with_w - without), axis=(0, -1))
+    source = work + jnp.sum(0.5 * v ** 2 * drho_dz, axis=(0, -1))
+    mean = lambda f: float(jnp.sum(grid.grid_area * f) / jnp.sum(grid.grid_area))  # noqa: E731
+    return mean(source), mean(jnp.abs(work))
+
+
+def test_vertical_momentum_form_conserves_kinetic_energy():
+    (upwind, scale), (flux_form, _) = (_vertical_ke_source(f) for f in ("upwind", "mass_flux"))
+    print("KE source [W/m2] upwind / mass flux:", upwind, flux_form, "exchange", scale)
+    assert abs(flux_form) < 1e-2 * abs(upwind)
+
+
+def test_column_kernel_conserves_momentum_and_kinetic_energy():
+    key = jax.random.split(jax.random.PRNGKey(3), 3)
+    u, flux = jax.random.normal(key[0], (5, 12)), jax.random.normal(key[1], (5, 11))
+    mass = 1.0 + jax.random.uniform(key[2], (5, 12))
+    dmass = jnp.diff(jnp.pad(flux, ((0, 0), (1, 1))), axis=-1)
+    dudt = vertical_transport_mass_flux(u, flux, mass)
+    np.testing.assert_allclose(jnp.sum(mass * dudt + u * dmass, -1), 0.0, atol=1e-13)
+    np.testing.assert_allclose(
+        jnp.sum(mass * u * dudt + 0.5 * u ** 2 * dmass, -1), 0.0, atol=1e-13)
+
+
+def test_unknown_vertical_momentum_form_is_refused():
+    model, state = t29_spectral_fixture(True)
+    with pytest.raises(ValueError, match="vertical_momentum_form"):
+        spectral_nh_slow_tendencies(
+            state, model.grid, model.height_coord, model.terrain_metric,
+            model.config._replace(vertical_momentum_form="upwnd"))
