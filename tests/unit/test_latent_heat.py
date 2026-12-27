@@ -98,6 +98,8 @@ def test_charged_latent_heat_dispatch():
         np.asarray(charged_latent_heat("large_yeager_cesm", T)), constants.L_v)
     np.testing.assert_array_equal(
         np.asarray(charged_latent_heat("large_yeager_cesm", T, ice=True)), constants.L_s)
+    # The sea-ice tile's CICE law: the constant heat of sublimation, no liquid stream.
+    np.testing.assert_array_equal(np.asarray(charged_latent_heat("cice", T)), constants.L_s)
     # CLM-ML: hsub at/below freezing reference air, hvap above, either stream.
     for ice in (False, True):
         np.testing.assert_array_equal(

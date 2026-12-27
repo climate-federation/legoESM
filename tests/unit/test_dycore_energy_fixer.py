@@ -126,6 +126,51 @@ def test_mpas_step_conserves_total_energy_with_the_fixer(mpas):
     np.testing.assert_array_equal(np.asarray(on.u.data), np.asarray(off.u.data))
 
 
+@pytest.mark.parametrize("option", ["vert_advection_scheme", "wind_vertical_scheme",
+                                    "theta_horizontal_scheme"])
+def test_mpas_transport_options_close_with_the_fixer(mpas, option):
+    """as83 with CAM-FV's parabolas for theta or for the wind, or with MPAS-A's
+    third-order theta sideways (over uneven surface pressure): the face
+    value is not the energy-conserving one, so without damping the two schemes
+    end at different total energies (the wind's parabolas lose the energy of
+    layer-to-layer noise); the fixer returns the parabola's change to round-off."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
+        MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    mesh, coord = mpas[0], make_cam6_l32_levels()
+    s0 = jax.tree_util.tree_map(
+        lambda x: x.astype(jnp.float64)
+        if isinstance(x, jax.Array) and jnp.issubdtype(x.dtype, jnp.floating) else x,
+        baroclinic_wave_init_mpas(mesh, coord, perturbed=True))
+    # vertical motion (a divergent wind) and a wind that zigzags from layer to layer
+    lev = jnp.arange(32)
+    s0 = s0._replace(u=s0.u.replace(data=s0.u.data + 2.0 * (-1.0) ** lev + 10.0 * jnp.sin(
+        3.0 * mesh.lonEdge)[:, None] * jnp.cos(0.2 * lev)))
+    if option == "theta_horizontal_scheme":   # layers that are no pressure surfaces
+        s0 = s0._replace(p_s=s0.p_s.replace(data=s0.p_s.data * (
+            1.0 + 0.1 * jnp.sin(2.0 * mesh.lonCell) * jnp.cos(mesh.latCell))))
+    e0 = _mpas_energy(s0, mesh, coord)
+
+    def rel(parabolas, fixer):
+        s = s0
+        model = MPASPrimitiveEquationModel(mesh, coord, MPASPrimitiveEquationConfig(
+            vertical_form="as83", fix_mass=False, energy_fixer=True,
+            **({option: "mpas3" if option == "theta_horizontal_scheme" else "ppm"}
+               if parabolas else {})))
+        # the model refuses two of the options without the fixer: take it out here
+        model.config = model.config._replace(energy_fixer=fixer)
+        for _ in range(4):
+            s = model.step(s, DT)
+        return (_mpas_energy(s, mesh, coord) - e0) / e0
+
+    centred, parabola, fixed = rel(False, False), rel(True, False), rel(True, True)
+    assert abs(parabola - centred) > 1e-10, (centred, parabola)
+    if option == "wind_vertical_scheme":
+        assert parabola < centred
+    assert abs(fixed) < 1e-13, fixed
+
+
 def test_mpas_mass_fixer_is_energy_neutral_with_the_fixer(mpas):
     """The dry-mass fixer runs after physics, OUTSIDE the energy window (F15
     V8): with the fixer on, the energy its p_s shift changes comes back as

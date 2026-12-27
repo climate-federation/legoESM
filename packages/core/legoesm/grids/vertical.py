@@ -3383,6 +3383,9 @@ def _face_minus_cell_tendency(field, mass_flux, q_face, dp):
 
 
 PPM_KORDS = (4, 7)
+# Size the smooth limiter judges a difference by (blend width 4 / sharpness of it)
+_PPM_SCALAR_REF = 0.01     # of the column's root mean square
+_PPM_WIND_REF = 1.0        # m/s
 
 
 def _ppm_shift(x, n):
@@ -3411,37 +3414,46 @@ class _PPMSwitch:
     bulk's branches and its transport is linear in the twin (proposal
     section 3).  ``sharpness = inf`` gives Fortran's comparisons exactly,
     strict or not as in the source.  A finite sharpness replaces each
-    comparison ``lhs < rhs`` by the weight ``sigmoid(sharpness * z)`` with
-    ``z = (rhs - lhs) / (|lhs| + |rhs|)``, a relative difference in
-    [-1, 1] (``legoesm.core.smooth.sigmoid_switch``), and an equality test
-    ``x == 0`` by ``exp(-(sharpness * x / |x|)^2)``; the branches are then
-    blended with that weight.  The relative form keeps the limiter
-    positively homogeneous (scaling the field scales its transport), so a
-    tracer with a uniform ratio to its bulk keeps that ratio under its own
-    limiter too.  A comparison against zero gives z = +-1 and stays sharp
-    at any sharpness above about 40 in float64.
+    decision ``d > 0`` (``lhs < rhs``: ``d = rhs - lhs``) by the weight
+    ``sigmoid(sharpness x / sqrt(1 + x^2))``, ``x = d / ref`` (``legoesm.core.
+    smooth.sigmoid_switch``), and blends the branches with it.  ``ref`` is the
+    size a difference is judged by.  It is the same for every decision in a
+    column, also those against zero, so each blends within ``4 ref / sharpness``
+    and the profile has a continuous derivative for every input.
     """
 
-    def __init__(self, sharpness):
+    def __init__(self, sharpness, ref):
         self.hard = sharpness == math.inf
         self.sharpness = sharpness
+        self.ref = ref
+
+    def quotient(self, x, den):
+        """``x / den`` for ``den >= 0``, 0 at ``den = 0``; the smooth form keeps
+        ``den`` above ``ref / sharpness``."""
+        if self.hard:
+            return jnp.where(den > 0, x / jnp.where(den > 0, den, 1.0), 0.0)
+        least = self.ref / self.sharpness
+        return x / (den + least * (least / (den + least)))
+
+    def positive(self, d):
+        """The decision ``d > 0``."""
+        if self.hard:
+            return d > 0
+        from legoesm.core.smooth import sigmoid_switch
+        x = d / self.ref
+        return sigmoid_switch(x / jnp.sqrt(1.0 + x * x), self.sharpness)
 
     def lt(self, lhs, rhs, strict=True):
         if self.hard:
             return lhs < rhs if strict else lhs <= rhs
-        from legoesm.core.smooth import sigmoid_switch
-        lhs = jnp.broadcast_to(lhs, jnp.shape(rhs)) if jnp.ndim(lhs) == 0 else lhs
-        d = rhs - lhs
-        den = jnp.abs(lhs) + jnp.abs(rhs)
-        z = jnp.where(den > 0, d / jnp.where(den > 0, den, 1.0), 0.0)
-        return sigmoid_switch(z, self.sharpness)
+        return self.positive(rhs - lhs)
 
-    def eq0(self, x):
+    def opposite(self, x, y):
+        """The decision ``x y < 0``."""
         if self.hard:
-            return x == 0
-        den = jnp.abs(x)
-        z = jnp.where(den > 0, x / jnp.where(den > 0, den, 1.0), 0.0)
-        return jnp.exp(-(self.sharpness * z) ** 2)
+            return jnp.sign(x) * jnp.sign(y) < 0
+        x, y = self.positive(x), self.positive(y)
+        return x + y - 2.0 * x * y
 
     @staticmethod
     def both(w1, w2):
@@ -3470,24 +3482,23 @@ class _PPMSwitch:
         return self.pick(self.lt(jnp.zeros_like(b[0]), b[0], strict=False), aa, -aa)
 
 
-def _kmppm(sw, dm, a, al, ar, a6, lmt):
+def _kmppm(sw, dm, a, al, ar, a6, lmt, flat=None):
     """mapz_module.F90 kmppm (:1092-1198) on stacked cells; returns
     ``(al, ar, a6)``.  ``lmt`` 0: standard PPM constraint; 1: Lin's full
-    monotonicity constraint; 2: positive definite constraint."""
+    monotonicity constraint; 2: positive definite constraint.  ``flat`` (lmt 0):
+    the decision ``dm == 0``."""
     if lmt == 0:
-        da1 = ar - al
-        da2 = da1 * da1
-        a6da = a6 * da1
-        lo = sw.lt(a6da[0], -da2[0])            # a6da < -da2
-        hi = sw.lt(da2[0], a6da[0])             # a6da >  da2
+        # without products, which underflow for vanishing tracers
+        da1 = ar[0] - al[0]
+        lo = sw.opposite(a6[0] + da1, da1)      # a6 da1 < -da1^2
+        hi = sw.opposite(da1 - a6[0], da1)      # a6 da1 >  da1^2
         a6_lo = 3.0 * (al - a)
         a6_hi = 3.0 * (ar - a)
         al_n = sw.pick(lo, al, sw.pick(hi, ar - a6_hi, al))
         ar_n = sw.pick(lo, al - a6_lo, ar)
         a6_n = sw.pick(lo, a6_lo, sw.pick(hi, a6_hi, a6))
-        z = sw.eq0(dm[0])                       # dm == 0: flat cell
-        return (sw.pick(z, a, al_n), sw.pick(z, a, ar_n),
-                sw.pick(z, jnp.zeros_like(a6), a6_n))
+        return (sw.pick(flat, a, al_n), sw.pick(flat, a, ar_n),
+                sw.pick(flat, jnp.zeros_like(a6), a6_n))
     if lmt == 1:
         qmp = 2.0 * dm
         al = a - sw.sign(sw.min2(sw.abs(qmp), sw.abs(al - a)), qmp)
@@ -3495,11 +3506,12 @@ def _kmppm(sw, dm, a, al, ar, a6, lmt):
         return al, ar, 3.0 * (2.0 * a - (al + ar))
     if lmt == 2:
         dlr = ar - al
-        out = sw.lt(sw.abs(dlr)[0], -a6[0])     # |ar - al| < -a6
-        # a6 < 0 wherever ``out`` holds; elsewhere fmin's value is discarded,
-        # so the divisor there only has to be finite and non-zero.
-        a6s = jnp.where(a6[0] < 0, a6[0], -1.0)
-        fmin = a[0] + 0.25 * dlr[0] ** 2 / a6s + a6[0] / 12.0
+        size, bend = sw.abs(dlr)[0], sw.abs(a6)[0]
+        out = sw.lt(size, -a6[0])                # |ar - al| < -a6
+        # The parabola's minimum a + dlr^2 / (4 a6) + a6 / 12 counts only where ``out``
+        # holds; elsewhere |dlr| keeps the discarded quotient small.
+        fmin = (a[0] - 0.25 * dlr[0] * sw.quotient(dlr[0], sw.pick(out, bend, size))
+                + a6[0] / 12.0)
         act = sw.both(out, sw.lt(fmin, jnp.zeros_like(fmin)))
         flat = sw.both(sw.lt(a[0], ar[0]), sw.lt(a[0], al[0]))
         rgt = sw.lt(al[0], ar[0])                # ar > al
@@ -3526,24 +3538,30 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
         field (index 0) and, in twin mode, a twin (index 1) that takes every
         branch decision from the bulk.
     dp : (..., km) layer thickness [Pa], the ``delp`` of ppm2m.
-    iv : 0 (positive definite scalar) or 1 (other fields).  Winds (iv = -1)
-        are not ported.
+    iv : 0 (positive definite scalar), 1 (other scalars) or -1 (winds: the
+        outer edge values of the top and the bottom layer stay between 0 and
+        the layer mean; with more than 32 levels the top one is the mean).
     kord : 4 (Lin's full monotonicity constraint, CAM-FV's T_v) or 7
         (Huynh's constraint, quasi monotone, plus the positive definite
         constraint for iv = 0: CAM-FV's constituents).
     sharpness : ``inf`` = the Fortran branches exactly; finite = the smooth
-        decisions of :class:`_PPMSwitch` (RULE 5).
+        decisions of :class:`_PPMSwitch` (RULE 5).  They blend within
+        ``4 / sharpness`` of 1 % of the column's root mean square (scalars) or
+        of 1 m/s (winds).  The scalar form scales with the field, like CAM's: a
+        tracer with a uniform ratio to another keeps it.  Such a form has no
+        derivative at zero, so columns below 1e-77 (float32 3e-10) get the
+        blended, linear one.
 
     Notes
     -----
     Every Fortran k loop here reads only arrays written by earlier loops, so
     each is vectorised over k with static level masks.  The tie-breaking of
-    Fortran ``max``/``min`` never changes a value.  The two divisions whose
-    value can be discarded (by ``df2`` in steepz and by ``a6`` in kmppm
-    lmt 2) get a finite stand-in divisor where the quotient is not used.
+    Fortran ``max``/``min`` never changes a value.  The divisions by ``df2``
+    (steepz) and by ``a6`` (kmppm lmt 2) are written so that neither they nor
+    their derivatives overflow (:meth:`_PPMSwitch.quotient`).
     """
-    if iv not in (0, 1):
-        raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (0 or 1)")
+    if iv not in (-1, 0, 1):
+        raise ValueError(f"ppm2m_profile: iv={iv!r} not ported (-1, 0 or 1)")
     if kord not in PPM_KORDS:
         raise ValueError(f"ppm2m_profile: kord={kord!r} not ported; one of {PPM_KORDS}")
     if not (sharpness > 0):
@@ -3551,11 +3569,20 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     km = a.shape[-1]
     if km < 4:
         raise ValueError(f"ppm2m_profile needs at least 4 levels; got {km}")
-    sw = _PPMSwitch(sharpness)
     S = _ppm_shift
+    unit, ref = 1.0, jnp.full((1,), _PPM_WIND_REF, a.dtype)
+    if iv != -1 and sharpness < math.inf:
+        # In units of the column's largest value: tracers fall to 1e-140, where squares
+        # underflow.  All below scales with the field, so ``unit`` cancels.
+        least = float(jnp.finfo(a.dtype).tiny) ** 0.25
+        unit = jax.lax.stop_gradient(jnp.max(jnp.abs(a[0]), -1, keepdims=True)) + least
+        a = a / unit
+        ref = _PPM_SCALAR_REF * jnp.sqrt(
+            jnp.mean(a[0] * a[0], -1, keepdims=True) + (least / unit) ** 2)
+    sw, end = _PPMSwitch(sharpness, ref), _PPMSwitch(sharpness, ref[..., 0])
+    am1, ap1 = S(a, -1), S(a, 1)
     lev = lambda lo, hi: _ppm_levels(km, lo, hi)  # noqa: E731
     zero = jnp.zeros_like(a)
-    am1, ap1 = S(a, -1), S(a, 1)
     dpm1, dpp1 = S(dp, -1), S(dp, 1)
     delq = ap1 - a                     # Fortran delq(k) = a(k+1) - a(k)
     delqm1 = S(delq, -1)               # delq(k-1)
@@ -3585,17 +3612,39 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     # steepz: decisions and the steepening weight alfa from the bulk
     rat = delqm1[0] / d4                                   # k = 2..km
     f = (S(rat, 1) - rat) / (dpm1 + dp + dpp1)             # k = 2..km-1
-    fp, fm = S(f, 1), S(f, -1)
-    dg2 = (fp - fm) * ((dpp1 - dpm1) ** 2 + d4 * d4p1)
-    df2b = df2[0]
-    ratio = (-0.1875 * dg2 / jnp.where(df2b != 0, df2b, 1.0))[None]
-    alfa_v = sw.max2(jnp.zeros_like(ratio), sw.min2(ratio, jnp.full_like(ratio, 0.5)))[0]
-    nonzero = (df2b != 0) if sw.hard else 1.0 - sw.eq0(df2b)
-    cond = sw.both(sw.lt(fp * fm, jnp.zeros_like(fm)), nonzero)
+    dz2 = (dpp1 - dpm1) ** 2 + d4 * d4p1
+    fp, fm = S(f, 1) * dz2, S(f, -1) * dz2                 # in the field's unit
+    dg2 = fp - fm
+    # alfa_v = min(0.5, max(0, -0.1875 dg2 / df2)) without its pole at df2 = 0:
+    # up / max(|df2|, 2 up), up = 0.1875 |dg2| where dg2 and df2 differ in sign
+    size, bend = sw.abs(df2)[0], 0.1875 * sw.abs(dg2[None])[0]
+
+    def steep(differ):
+        up = bend * differ
+        return sw.quotient(up, sw.pick(sw.lt(size, 2.0 * up), 2.0 * up, size))
+
+    alfa_v = sw.pick(sw.positive(df2[0]), steep(sw.positive(-dg2)), steep(sw.positive(dg2)))
+    cond = sw.opposite(fp, fm)
+    if sw.hard:
+        cond = cond & (df2[0] != 0)
     alfa = jnp.where(lev(3, km - 2), sw.pick(cond, alfa_v, jnp.zeros_like(alfa_v)), 0.0)
     alm1 = S(alfa, -1)
     al_st = (1.0 - alm1 - alfa) * al + alm1 * (a - dc) + alfa * (am1 + dcm1)
     al = jnp.where(lev(4, km - 2), al_st, al)
+
+    def wind_edge(mean, edge):
+        """0 where the edge value and the layer mean differ in sign, else the
+        one of smaller magnitude (mapz_module.F90, iv = -1)."""
+        if end.hard:
+            z = jnp.zeros_like(mean)
+            return end.max2(end.min2(mean, z), end.min2(end.max2(mean, z), edge))
+        # as a share of the way from the mean to the edge value: a uniform wind stays
+        # uniform however weak it is
+        size, way = end.abs(mean)[0], end.abs(edge - mean)[0]
+        cross = end.opposite(mean[0], edge[0])
+        share = end.pick(cross, end.quotient(size, end.pick(cross, way, size)),
+                         1.0 - end.lt(size, end.abs(edge)[0]))
+        return mean + share * (edge - mean)
 
     # top: area-preserving cubic with zero second derivative at the top
     d1, d2 = dp[..., 0], dp[..., 1]
@@ -3607,11 +3656,13 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     al2 = qm - 0.25 * ct1 * d1 * d2 * (d2 + 3.0 * d1)
     al1 = d1 * (2.0 * ct1 * d1 ** 2 - ct3) + al2
     dc1 = 0.5 * (a_1 - al1)
-    al2 = sw.max2(sw.min2(a_1, a_2), al2)
-    al2 = sw.min2(sw.max2(a_1, a_2), al2)
+    al2 = end.max2(end.min2(a_1, a_2), al2)
+    al2 = end.min2(end.max2(a_1, a_2), al2)
     if iv == 0:
-        al1 = sw.max2(jnp.zeros_like(al1), al1)
-        al2 = sw.max2(jnp.zeros_like(al2), al2)
+        al1 = end.max2(jnp.zeros_like(al1), al1)
+        al2 = end.max2(jnp.zeros_like(al2), al2)
+    elif iv == -1:
+        al1 = a_1 if km > 32 else wind_edge(a_1, al1)
 
     # bottom: area-preserving cubic with zero second derivative at the surface
     d1, d2 = dp[..., -1], dp[..., -2]
@@ -3623,10 +3674,12 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     alk = qm - cb1 * d1 * d2 * (d2 + 3.0 * d1)
     ark = d1 * (8.0 * cb1 * d1 ** 2 - cb3) + alk
     dck = 0.5 * (ark - a_k)
-    alk = sw.max2(sw.min2(a_k, a_km1), alk)
-    alk = sw.min2(sw.max2(a_k, a_km1), alk)
+    alk = end.max2(end.min2(a_k, a_km1), alk)
+    alk = end.min2(end.max2(a_k, a_km1), alk)
     if iv == 0:
-        ark = sw.max2(jnp.zeros_like(ark), ark)
+        ark = end.max2(jnp.zeros_like(ark), ark)
+    elif iv == -1:
+        ark = wind_edge(a_k, ark)
 
     al = al.at[..., 0].set(al1).at[..., 1].set(al2).at[..., -1].set(alk)
     dc = dc.at[..., 0].set(dc1).at[..., -1].set(dck)
@@ -3636,8 +3689,13 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
     def _apply(mask, new):
         return tuple(jnp.where(mask, n, o) for n, o in zip(new, (al, ar, a6)))
 
+    # dc == 0, a local extreme.  Smooth form: from the signs of the differences to
+    # the neighbours, since the blended dc is small there but not zero.  The first and
+    # last layer have one neighbour; the constraint itself makes them flat at dc = 0.
+    flat = (dc[0] == 0) if sw.hard else jnp.where(
+        lev(2, km - 1), sw.opposite(delqm1[0], delq[0]), 0.0)
     # top two layers: standard PPM constraint
-    al, ar, a6 = _apply(lev(1, 2), _kmppm(sw, dc, a, al, ar, a6, 0))
+    al, ar, a6 = _apply(lev(1, 2), _kmppm(sw, dc, a, al, ar, a6, 0, flat))
     m_mid = lev(3, km - 2)
     if kord >= 7:
         h2 = S(dc, 1) - S(dc, -1)                 # k = 2..km-1
@@ -3662,11 +3720,12 @@ def ppm2m_profile(a, dp, *, iv, kord, sharpness=math.inf):
         al, ar, a6 = _apply(m_mid, _kmppm(sw, dc, a, al, ar, a6, 1))
     # bottom two layers: A6 recomputed, standard PPM constraint
     a6_b = 3.0 * (2.0 * a - (al + ar))
-    al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0))
-    return al, ar, a6
+    al, ar, a6 = _apply(lev(km - 1, km), _kmppm(sw, dc, a, al, ar, a6_b, 0, flat))
+    return al * unit, ar * unit, a6 * unit
 
 
-def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None):
+def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None,
+                          flux_smoothing_width=0.0):
     """Mean of the donor cell's parabola over the mass each interface sweeps
     in ``dt``, at every interface (..., km+1); the two boundary faces carry
     zero flux and return 0.
@@ -3681,7 +3740,10 @@ def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None):
     ``c <= 1``; a larger ``c`` would integrate the parabola beyond its cell
     (the proposal measured about 0.01 at L32, dt 300 s).  ``upwind``
     (..., km+1), when given, decides the donor by its sign instead of
-    ``mass_flux`` (same sign, but defined where ``mass_flux * dt`` is 0)."""
+    ``mass_flux`` (same sign, but defined where ``mass_flux * dt`` is 0).
+    ``flux_smoothing_width`` > 0 (unit of the deciding flux) blends the two
+    donors where that flux crosses zero: ``F face`` is then the smooth upwind
+    flux of the van Leer operator."""
     Fi = mass_flux[..., 1:-1]
     r3 = 1.0 / 3.0
     s0 = 1.0 - Fi * dt / dp[..., :-1]
@@ -3691,7 +3753,13 @@ def ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt, *, upwind=None):
     al_d, ar_d, a6_d = al[..., 1:], ar[..., 1:], a6[..., 1:]
     up = al_d + 0.5 * (ar_d - al_d + a6_d) * c - a6_d * r3 * c * c
     sel = Fi if upwind is None else upwind[..., 1:-1]
-    face = jnp.where(sel > 0, down, up)
+    if flux_smoothing_width > 0.0:
+        from legoesm.core.smooth import smooth_abs
+        above = 0.5 * (1.0 + sel / (smooth_abs(sel, flux_smoothing_width**2)
+                                    + flux_smoothing_width))
+        face = up + above * (down - up)
+    else:
+        face = jnp.where(sel > 0, down, up)
     pad = ((0, 0),) * (face.ndim - 1)
     return jnp.pad(face, (*pad, (1, 1)))
 
@@ -3706,47 +3774,50 @@ def vertical_advection_hybrid_ppm(
     kord: int,
     iv: int,
     sharpness: float,
+    flux_smoothing_width: float = 1e-6,
 ) -> jax.Array:
     """Eulerian flux-form PPM vertical transport on the hybrid lane.
 
     The face value of :func:`vertical_advection_hybrid_van_leer`'s
     face-minus-cell form is replaced by the donor cell's limited CAM-FV
-    parabola (:func:`ppm2m_profile`) integrated over the mass the face sweeps
-    in ``dt`` (:func:`ppm_swept_face_values`).  Continuity, the mass flux and
-    the update are unchanged, so the column sum of ``dp * field`` telescopes
-    and a constant field keeps zero tendency.  Proposal option (b1):
-    results/legoesm/scm/ppm_remap_proposal.md.
+    parabola (:func:`ppm2m_profile`), averaged over the mass the face sweeps
+    in ``dt`` (:func:`ppm_swept_face_values`).  ``dt`` is the length of a single
+    FORWARD step; inside a Runge-Kutta stage pass 0 (the parabola's edge value):
+    the stages already carry the change in time, and the average would count it
+    twice (first order in time, tests/grids/test_vertical_ppm.py).  Continuity,
+    the mass flux and the update are unchanged, so the column sum of
+    ``dp * field`` telescopes and a constant field keeps zero tendency.
+    Proposal option (b1): results/legoesm/scm/ppm_remap_proposal.md.
 
 
     KNOWN DIFFERENCES (RULE 5): at ``sharpness = inf`` the parabolas are
     CAM-FV's (tests: tests/grids/test_vertical_ppm.py, fixture
     tests/grids/oracle_fixtures/cam_fv_ppm2m.npz).  At a finite sharpness the
     limiter and the twin fallback blend their branches where the compared
-    quantities differ by less than about 4/sharpness relative; the gaps
+    quantities differ by less than about 4/sharpness of 1 % of the field (of
+    1 m/s for a wind, :func:`ppm2m_profile`); the gaps
     measured on the fixture columns are stored in that test.  The smoothing
     can leave small negative face values where kord 7's positive definite
-    constraint would have clipped exactly.  The upwind choice of donor by
-    the sign of the mass flux stays a hard switch, as in the van Leer
-    operator: the flux ``F (q_face - q)`` is continuous across it.
-    The limiter's comparisons against ZERO (``abs``, ``sign``, the flat-cell
-    ``dm == 0`` test) see a relative difference of exactly +-1 and so stay
-    hard at any finite sharpness; ``abs`` is continuous and ``sign`` multiplies
-    a magnitude that vanishes with ``dm``, so AD is exact almost everywhere,
-    but these are not smoothed (follow-up: an absolute-width form).  Valid for
+    constraint would have clipped exactly.  The choice of donor by the sign
+    of the mass flux blends within ``flux_smoothing_width`` [Pa/s] of zero, as
+    in the van Leer operator (0 = CAM's hard choice).  Valid for
     a vertical Courant number ``c <= 1`` (measured about 0.01 at L32, dt
     300 s); larger ``c`` is not guarded.
     """
     return ppm_flux_tendency(field, mass_flux, dp_from_hybrid(coord, p_s), dt,
-                             kord=kord, iv=iv, sharpness=sharpness)
+                             kord=kord, iv=iv, sharpness=sharpness,
+                             flux_smoothing_width=flux_smoothing_width)
 
 
 
 
-def ppm_flux_tendency(field, mass_flux, dp, dt, *, kord, iv, sharpness):
+def ppm_flux_tendency(field, mass_flux, dp, dt, *, kord, iv, sharpness,
+                      flux_smoothing_width=1e-6):
     """:func:`vertical_advection_hybrid_ppm` on given layer thicknesses ``dp``
     (..., km) [Pa]; see there."""
     al, ar, a6 = ppm2m_profile(field[None], dp, iv=iv, kord=kord, sharpness=sharpness)
-    face = ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt)
+    face = ppm_swept_face_values(al, ar, a6, mass_flux, dp, dt,
+                                 flux_smoothing_width=flux_smoothing_width)
     return _face_minus_cell_tendency(field, mass_flux, face[0], dp)
 
 
@@ -3780,7 +3851,8 @@ def ppm_tv_lnp_start(T, q_v, p_half, mass_flux, step):
     return tv_star, x, w
 
 
-def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness):
+def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness,
+                        flux_smoothing_width=1e-6):
     """Temperature tendency of CAM-FV's vertical step on the Eulerian grid:
     the F part of the adiabatic term plus the vertical transport, as te_map
     does it (te_map.F90:476-569, cam_cesm2_1_rel_60).
@@ -3794,7 +3866,9 @@ def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness):
     with the vapour after its own vertical step, ``q_v + dt dq_v``, as
     te_map divides by the remapped vapour.  The tendency is
     ``(T_new - T) / dt``; for a Python ``dt == 0`` it is the limit, the
-    derivative in the step length at zero.
+    derivative in the step length at zero, which is what a Runge-Kutta stage
+    needs (see :func:`vertical_advection_hybrid_ppm`, also for
+    ``flux_smoothing_width`` [Pa/s]).
 
     ``dq_v`` is the vapour's vertical (PPM) tendency; pass zeros for a dry
     state (``q_v`` zero too).  ``p_half`` (..., km+1) must be positive
@@ -3806,7 +3880,8 @@ def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness):
         al, ar, a6 = ppm2m_profile(tv_star[None], dx, iv=1, kord=4, sharpness=sharpness)
         # donor by the sign of F: at step 0 the swept interval w is exactly
         # zero and would not say which side the donor is on
-        face = ppm_swept_face_values(al, ar, a6, w, dx, 1.0, upwind=mass_flux)[0]
+        face = ppm_swept_face_values(al, ar, a6, w, dx, 1.0, upwind=mass_flux,
+                                     flux_smoothing_width=flux_smoothing_width)[0]
         incr = _face_minus_cell_tendency(tv_star, w, face, dx)
         from legoesm.thermo import virtual_temperature
         return (tv_star + incr) / virtual_temperature(jnp.ones_like(q_v), q_v + step * dq_v)
@@ -3817,7 +3892,8 @@ def ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, *, sharpness):
     return (new_T(dt) - T) / dt
 
 
-def vertical_advection_tv_hybrid_ppm(T, q_v, dq_v, mass_flux, p_s, coord, dt, *, sharpness):
+def vertical_advection_tv_hybrid_ppm(T, q_v, dq_v, mass_flux, p_s, coord, dt, *, sharpness,
+                                     flux_smoothing_width=1e-6):
     """:func:`ppm_tv_lnp_tendency` on the hybrid lane's interface pressures.
 
     Replaces :func:`vertical_advection_theta_hybrid` under the ``ppm`` scheme:
@@ -3836,7 +3912,8 @@ def vertical_advection_tv_hybrid_ppm(T, q_v, dq_v, mass_flux, p_s, coord, dt, *,
             "needs a model top above zero pressure (pure-pressure top "
             f"A_half[0] * p_ref > 0, B_half[0] = 0); got {a0!r} Pa, B {b0!r}")
     p_half = pressure_from_hybrid(coord, p_s, full=False)
-    return ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, sharpness=sharpness)
+    return ppm_tv_lnp_tendency(T, q_v, dq_v, mass_flux, p_half, dt, sharpness=sharpness,
+                               flux_smoothing_width=flux_smoothing_width)
 
 
 
