@@ -269,8 +269,7 @@ def kain_fritsch_wrf_convection(
     # convective precipitation over the levels of its production (see module docstring)
     ems = o["ems"]
     has_mass = ems > 0.0
-    rain_prod = (o["pptliq"] + o["pptice"]) * (o["ainc"] * (1.0 - o["fbfrc"]) * o["frc2"])[:, None]
-    rain = jnp.where(has_mass, rain_prod / jnp.where(has_mass, ems, 1.0), 0.0)
+    rain = jnp.where(has_mass, o["rain_prod"] / jnp.where(has_mass, ems, 1.0), 0.0)
     rain = jnp.where(o["fired"][:, None], rain, 0.0)
     dq_r = flip(rain + o["dqrdt"]) * dry
     dq_v = flip(o["dqdt"]) * dry

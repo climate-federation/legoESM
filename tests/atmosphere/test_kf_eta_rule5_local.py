@@ -209,7 +209,11 @@ _UNEXERCISED = {"condload_sqrt_width_m2s2", "wtw_floor_width_m2s2", "q0_clip_wid
                 # saturation (AINC/AINCMX > 0.999), same-AINC or dfda > 0 bands
                 # (gaps at the hard gap to 2e-15); covered by the branch-weight
                 # unit tests and the width -> 0 convergence of the soft closure
-                "closure_ainc_rel_width", "closure_ainc_tol_width", "closure_dfda_width"}
+                "closure_ainc_rel_width", "closure_ainc_tol_width", "closure_dfda_width",
+                # counts: no fixture DX / VCONV lies in the TIMEC clip's bands and
+                # no two faces tie in the substep limit (gaps at the hard gap);
+                # covered in test_kf_eta_counts.py
+                "timec_clip_width_s", "substep_limit_width"}
 
 
 def _moved(stored, case):
