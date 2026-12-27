@@ -2,8 +2,8 @@
 
 1. Depth.  Every ice-free 1-degree ORAS5 column whose top ``--nlev`` levels are all wet, forced by
    ERA5 daily-mean stress, net heat and freshwater flux of the same day, goes through (a) the port at its
-   default settings in both structures, (b) the port's cvmix structure at its hard limits and (c) the
-   original CVMix Fortran (``kpp_cvmix_driver.F90``).  The oracle inputs (surface-layer contrasts, N) are
+   default settings in both structures, (b) the port's cvmix structure at its hard limits (all smoothing
+   off, unrounded similarity constants) and (c) the original CVMix Fortran (``kpp_cvmix_driver.F90``).  The oracle inputs (surface-layer contrasts, N) are
    built here from the MOM6 definition with an explicit overlap matrix, not with the port's code.
    Arm (b) is the instrument check: the script stops unless it reproduces CVMix (``HARD_*`` below).
 2. Column runs.  The same columns are integrated ``--days`` days with each structure and nothing else
@@ -44,13 +44,14 @@ from legoesm.ocean.vertical import create_z_star_from_thicknesses
 
 LEGACY = KPPConfig(bld_structure="legacy")
 CVMIX = KPPConfig(bld_structure="cvmix")
-HARD = CVMIX._replace(crossing_sharpness=1e12, bl_min_depth_width_frac=0.0, min_vt2_width=0.0,
+# CVMix derives the LMD94 similarity constants from zeta_m = -0.2 and zeta_s = -1; the port stores them rounded.
+_EXACT = dict(c_m=12.0 * 4.2**-0.25, a_m=1.8 * 4.2**-0.25, c_s=24.0 * 17.0**0.5, a_s=-7.0 * 17.0**0.5)
+HARD = CVMIX._replace(**_EXACT, crossing_sharpness=1e12, bl_min_depth_width_frac=0.0, min_vt2_width=0.0,
                       mo_limit_width_m=0.0, mo_stable_width_bf=0.0)
 ARMS = {"legacy": LEGACY, "cvmix": CVMIX, "cvmix_hard": HARD}
 BANDS = {"Southern Ocean (<35S)": (-90, -35), "tropics (20S-20N)": (-20, 20), "all": (-90, 90)}
-# Instrument gates.  The port's rounded LMD94 constants (c_s = 98.96, not 24 sqrt(17)) change V_t^2 by 3e-5, so
-# the hard limit is not exact to round-off, and a column whose Ri sits that close to Ri_c can cross one level apart.
-HARD_REL, HARD_SHARE = 1e-4, 0.999
+# Instrument gate: the port computes its own contrasts, N and w_s, so agreement tests those as well.
+HARD_REL, HARD_SHARE = 1e-8, 1.0
 HEAT_TOL_W_M2, SALT_TOL_REL = 1e-6, 1e-12
 RHO0, G, CP = constants.rho_ocean, constants.g, constants.c_sw
 SECONDS_PER_DAY = 86400.0
@@ -98,7 +99,8 @@ def hard_limit_share(h_port, h_cvmix):
     """Share of columns where the port's hard limit gives the CVMix depth; stops below the gate."""
     share = float(np.mean(np.abs(h_port / h_cvmix - 1) <= HARD_REL))
     if share < HARD_SHARE:
-        raise SystemExit(f"only {share:.4%} of the hard-limit depths match CVMix to {HARD_REL}")
+        raise SystemExit(f"only {share:.4%} of the hard-limit depths match CVMix to {HARD_REL}; largest "
+                         f"relative difference {np.abs(h_port / h_cvmix - 1).max():.2e}")
     return share
 
 
@@ -251,7 +253,7 @@ def main(argv=None):
 
     k = {n: np.concatenate(v) for n, v in keep.items()}
     lat, ho = k["lat"], k["h_oracle"]
-    res["depth"]["hard_limit_share_within_1e-4"] = hard_limit_share(k["h_cvmix_hard"], ho)
+    res["depth"]["hard_limit_share_within_tolerance"] = hard_limit_share(k["h_cvmix_hard"], ho)
     for name in ARMS:
         res["depth"][name] = {"rel_percent": by_band(100 * (k[f"h_{name}"] / ho - 1), lat),
                               "abs_m": by_band(k[f"h_{name}"] - ho, lat)}
