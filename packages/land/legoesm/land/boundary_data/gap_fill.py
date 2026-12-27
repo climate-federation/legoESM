@@ -153,6 +153,8 @@ def fill_land_param_gaps(land_params, gsd, f_land=None):
                              canopy_structure=land_params.SAI_dom is not None)
           if isinstance(land_params, CanopyLandParams)
           else bare_land_surface_params(ncol))
+    if getattr(land_params, "kn", None) is not None:
+        fb = fb._replace(kn=jnp.zeros(ncol))                # bare soil has no leaves to decay over
 
     def _fill(v, f):
         v = jnp.asarray(v)

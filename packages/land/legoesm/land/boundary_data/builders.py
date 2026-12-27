@@ -22,9 +22,9 @@ hydraulics to a multilayer config, and returns the per-scheme land_params.
 
 The canopy PFT tables (:data:`PFT_VCMAX25_C3` etc.) are keyed by biome type
 (ENF/EBF/.../GRA/CRO) with three climate-zone columns ordered
-``[boreal, temperate, tropical]``; CLM5's 17 PFTs carry the climate zone in the
+``[tropical, temperate, boreal]``; CLM5's 17 PFTs carry the climate zone in the
 name, so ``_CLM5_TO_BIOME`` in :mod:`._internals` maps each CLM5 PFT to
-``(biome, zone_index, is_c4)``.  Host-side; not traced.
+``(biome, zone, is_c4)``.  Host-side; not traced.
 """
 
 from __future__ import annotations

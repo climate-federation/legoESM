@@ -5,6 +5,7 @@ eq. 8.19-8.21: Vcmax25(x) = Vcmax25(0) exp(-Kn x), x = leaf area above the leaf,
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -28,11 +29,30 @@ TABLE_8_1 = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _x64():
+    """Double precision for these tests only."""
+    before = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", before)
+
+
 def test_every_plant_type_gets_its_own_climate_zone():
     lut = pft_lookup_arrays()
     capacity = np.maximum(lut["vc3"], lut["vc4"])
     got = {name: float(capacity[CLM5_PFT_NAMES.index(name)]) for name in TABLE_8_1}
     assert got == TABLE_8_1
+
+
+@pytest.mark.parametrize("dtype, tol", [(jnp.float64, 1e-9), (jnp.float32, 5e-3)])
+def test_mean_decay_and_its_two_derivatives(dtype, tol):
+    y = np.array([-0.3, -0.0201, -0.0199, -1e-7, 0.0, 1e-7, 0.0199, 0.0201, 0.3, 5.0])
+    s = (np.arange(100_000) + 0.5) / 100_000
+    f = rt._decay_mean
+    for order, g in enumerate((f, jax.grad(f), jax.grad(jax.grad(f)))):
+        want = [np.mean((-s) ** order * np.exp(-v * s)) for v in y]
+        np.testing.assert_allclose(jax.vmap(g)(jnp.asarray(y, dtype)), want, rtol=tol, err_msg=f"order {order}")
 
 
 @pytest.mark.parametrize("scheme", ["ryu", "two_stream"])

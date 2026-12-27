@@ -270,9 +270,12 @@ def split_sw_components(
 
 def _decay_mean(y):
     """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
-    near_zero = jnp.abs(y) < 1e-6
+    near_zero = jnp.abs(y) < 0.02   # coeff-ok: Taylor series there; the quotient's derivatives lose digits
+    series = 1.0
+    for k in range(6, 1, -1):
+        series = 1.0 - y / k * series
     y_safe = jnp.where(near_zero, 1.0, y)
-    return jnp.where(near_zero, 1.0 - y * (0.5 - y / 6.0), -jnp.expm1(-y_safe) / y_safe)
+    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
 
 
 def _vcmax_sun_shade(LAI, CI, kn, kb, Vcmax25_C3_leaf, Vcmax25_C4_leaf):
