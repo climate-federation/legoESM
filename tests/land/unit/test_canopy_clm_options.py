@@ -104,7 +104,7 @@ def test_leaf_surface_closure_derivatives(A, gb):
 
 CLM = CanopyConfig(stomatal_model="ball_berry_clm", max_iters=300)
 DRY_C4 = dict(fC4=1.0, Vcmax25_Sun=0.0, Vcmax25_Sh=0.0, m=0.4, b0=0.004, Vcmax25_C4Sun=8.0, Vcmax25_C4Sh=5.0)
-LEAVES = {"humid C3": dict(q_atm=0.016, ASW_Sun=500.0), "dry air C3": dict(q_atm=0.004), "calm C3": dict(ur=0.3), "stressed C4": DRY_C4,
+LEAVES = {"humid C3": dict(q_atm=0.016, ASW_Sun=500.0), "30 % leaves, C3": dict(leaf_share=0.3), "dry air C3": dict(q_atm=0.004), "calm C3": dict(ur=0.3), "stressed C4": DRY_C4,
           "C4": dict(DRY_C4, m=4.0, b0=0.04, Vcmax25_C4Sun=80.0, Vcmax25_C4Sh=50.0)}
 
 
@@ -119,7 +119,8 @@ def _solve(cfg=CLM, **forcing):
 @pytest.mark.parametrize("name", LEAVES)
 def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
     """Uptake and supply agree at the solution.  The boundary layer comes from the sensible heat, H = rho cp (Tf - Tc) / Rb,
-    not from the CO2; the humidity from the canopy air's vapour over saturation at each leaf's OWN temperature."""
+    not from the CO2; the humidity from the canopy air's vapour over saturation at each leaf's OWN temperature.  Among
+    stems the leaves have their share of that boundary layer, and the reported conductance is that of the stomata alone."""
     b, x, ok, out = _solve(CLM._replace(LE_module=LE_module), **LEAVES[name])
     assert bool(ok)
     Tc, e_c, ci = float(x[4]), float(vapor_pressure_from_specific_humidity(x[5], b.Ps)), np.asarray(x[2:4])
@@ -127,7 +128,7 @@ def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
         Tf, An, H = float(x[k]), float(out[f"An_{leaf}"]), float(out[f"H_{leaf}"])
         assert abs(Tf - Tc) > 1e-5 and An > 0
         mol = float(b.Ps) / (constants.R_universal * Tf)                                                  # m s-1 -> mol m-2 s-1
-        gb = mol * H / (float(b.rhoa) * float(b.Cp) * (Tf - Tc))
+        gb = mol * H / (float(b.rhoa) * float(b.Cp) * (Tf - Tc)) * LEAVES[name].get("leaf_share", 1.0)
         gs = mol * float(out[f"gs_{leaf}"])
         cs = float(b.Ca) - 1.4 * An / gb
         np.testing.assert_allclose(cs - 1.6 * An / gs, ci[k], rtol=2e-3, atol=0.2)            # eq. 8.31

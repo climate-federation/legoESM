@@ -582,6 +582,10 @@ def canopy_forward(
         fwet=b.fwet)
     condensation = b.rhoa * cond_mix
 
+    def _stomata(gs, Rb):
+        # the leaves' stomata alone, without what _leaf_conductance put in series
+        return gs if b.leaf_share is None else gs / (1.0 - gs * Rb * (1.0 / b.leaf_share - 1.0))
+
     return dict(
         condensation=condensation, raw_above=raw_above,
         An_Sun=An_Sun, An_Sh=An_Sh,
@@ -592,7 +596,7 @@ def canopy_forward(
         Rn_Sun=Rn_Sun, Rn_Sh=Rn_Sh, Rn_Soil=Rn_Soil,
         G=G, Ls=Ls, Lcanopy_up=Lcanopy_up, gap_LW=gap_LW, LW_out=LW_out,
         eps_col=eps_col, LW_emit=LW_emit,
-        gs_Sun=gs_Sun, gs_Sh=gs_Sh,
+        gs_Sun=_stomata(gs_Sun, Rb_Sun), gs_Sh=_stomata(gs_Sh, Rb_Sh),
         ustar=ustar, zeta=zeta, obu=obu,
         rah_above=rah_above, rah_below=rah_below,
         Rb_Sun=Rb_Sun, Rb_Sh=Rb_Sh,
