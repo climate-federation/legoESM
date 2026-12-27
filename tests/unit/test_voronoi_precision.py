@@ -101,14 +101,14 @@ class TestRequireX64Utility:
         """No error when x64 is already on."""
         import jax
         jax.config.update("jax_enable_x64", True)
-        from legoesm.runtime.backend import require_x64
+        from legoesm.core.backend import require_x64
         # Should not raise
         require_x64("test component")
 
     def test_error_message_includes_component_name(self):
         """Error message should include the component name."""
         code = """\
-        from legoesm.runtime.backend import require_x64
+        from legoesm.core.backend import require_x64
         try:
             require_x64("MyComponent")
         except RuntimeError as e:
