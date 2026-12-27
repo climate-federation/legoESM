@@ -1820,7 +1820,7 @@ def test_ice_tile_law_closure_and_exchanged_flux(mpas_mesh, sigma_coord,
     assert not np.allclose(np.asarray(t_oc.lhflx_ice.data), lh_i, rtol=1e-6)
 
 
-@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most", "cice"])
 def test_ice_tile_law_gradient(mpas_mesh, sigma_coord, state64, law):
     ncell = state64.T.data.shape[0]
     f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
@@ -1844,13 +1844,13 @@ def test_ice_tile_law_gradient(mpas_mesh, sigma_coord, state64, law):
     assert np.isfinite(g).all() and np.abs(g).max() > 0
 
 
-@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most", "cice"])
 def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64, law):
     ncell = state64.T.data.shape[0]
     f_land = jnp.asarray(np.linspace(0.1, 0.9, ncell))
     sic = jnp.asarray(np.linspace(0.8, 0.2, ncell))
     with pytest.raises(ValueError, match="sea_ice_tile_law"):
-        _tiled_law_fn(f_land, law="cice")
+        _tiled_law_fn(f_land, law="cise")
     fn = _tiled_law_fn(f_land, law=law)
     with pytest.raises(ValueError, match="silently inert"):
         fn(state64, mpas_mesh, sigma_coord,
@@ -1862,8 +1862,8 @@ def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64, law):
     with pytest.raises(ValueError, match="sea_ice_tile_law"):
         cfg._replace(sea_ice_flux_split=False).validate_strict()
     with pytest.raises(ValueError, match="sea_ice_tile_law"):
-        _eligible_cfg(sea_ice_tile_law="cice").validate_strict()
-    if law == "ice_most":
+        _eligible_cfg(sea_ice_tile_law="cise").validate_strict()
+    if law in ("ice_most", "cice"):
         for field in ("prescribed_lhflx_w_m2", "prescribed_evap_kg_m2_s"):
             tc = _louis_surface(sea_ice_tile_law=law, **{field: 10.0})
             prescribed_fn = _make_mpas_turbulence(tc, 300.0, f_land=f_land)
@@ -1879,7 +1879,7 @@ def test_ice_tile_law_refusals(mpas_mesh, sigma_coord, state64, law):
 
 
 @pytest.mark.parametrize("mode", ["ts", "ts_lh"])
-@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most", "cice"])
 def test_ice_tile_law_runs_with_prescribed_land(mpas_mesh, sigma_coord,
                                                 state64, law, mode):
     """Prescribed land without a file sensible heat also evaluates the ice
@@ -1903,7 +1903,7 @@ def test_ice_tile_law_runs_with_prescribed_land(mpas_mesh, sigma_coord,
     assert not np.allclose(sh[law], sh["ocean"], rtol=1e-3)
 
 
-@pytest.mark.parametrize("law", ["tiled", "ice_most"])
+@pytest.mark.parametrize("law", ["tiled", "ice_most", "cice"])
 def test_ice_tile_law_reaches_the_mpas_surface_config(law):
     """ExperimentConfig.sea_ice_tile_law -> the surface layer the MPAS bridge
     reads; the default leaves the resolved config untouched."""
@@ -2325,14 +2325,16 @@ def test_land_canopy_stress_plus_tofd_once(mpas_mesh,sigma_coord,mpas_state):
 
 @pytest.mark.parametrize("ocean_scheme", ["constant", "large_yeager_cesm"])
 @pytest.mark.parametrize("T_ice", [240.0, 259.0, 271.0])
-def test_ice_most_reference_and_exchange_closure(
-        mpas_mesh, sigma_coord, state64, ocean_scheme, T_ice):
+@pytest.mark.parametrize("law", ["ice_most", "cice"])
+def test_ice_law_reference_and_exchange_closure(
+        mpas_mesh, sigma_coord, state64, law, ocean_scheme, T_ice):
     """Independent core-law reference plus per-cell heat/water/stress closure.
 
     Synthetic stable and unstable cells use a nonzero 8 m/s wind. Reverting
     candidate dispatch, ice humidity, L_s charge, or mass inverse must fail.
     """
-    from legoesm.core.bulk_flux import compute_most_fluxes, surface_reference_state
+    from legoesm.core.bulk_flux import (
+        compute_most_fluxes, compute_sam_oceflx_fluxes, surface_reference_state)
     from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
     from legoesm.thermo import (
         latent_heat_sublimation, latent_heat_vaporization,
@@ -2349,7 +2351,7 @@ def test_ice_most_reference_and_exchange_closure(
     sic = jnp.linspace(0.8, 0.2, nc)
     cfg = _louis_surface(bulk_scheme=ocean_scheme).louis.surface
     forcing = _split_forcing(nc, fl, sic, T_ice=T_ice)
-    fn = _tiled_law_fn(fl, law="ice_most", ocean_scheme=ocean_scheme)
+    fn = _tiled_law_fn(fl, law=law, ocean_scheme=ocean_scheme)
     actual, tend = _fluxes(fn(state, mpas_mesh, sigma_coord, forcing=forcing))
     p = sigma_coord.pressure_at_full(state.p_s.data)[:, -1]
     rho = compute_rho(T[:, -1], p, q_v=q[:, -1])
@@ -2368,6 +2370,10 @@ def test_ice_most_reference_and_exchange_closure(
         z0h_z0_ratio=cfg.z0h_z0_ratio)
     ev = lh_v / latent_heat_vaporization(Ti)
     lh = latent_heat_sublimation(Ti) * ev
+    if law == "cice":
+        tx, ty, sh, lh, _ = compute_sam_oceflx_fluxes(
+            u[:, -1], v[:, -1], T_ref, q[:, -1], Ti, qi, rho, z_bot=z_ref, variant="cice")
+        ev = lh / constants.L_s
     np.testing.assert_allclose(tend.shflx_ice.data, sh, rtol=1e-12)
     np.testing.assert_allclose(tend.lhflx_ice.data, lh, rtol=1e-12)
     water_fn = _make_mpas_turbulence(

@@ -541,7 +541,7 @@ def prepare_sharded_regrid_weights(
         )
     from jax.sharding import NamedSharding, PartitionSpec as P
     from legoesm.parallel.geometry_consistency import addressable_shard_put
-    from legoesm.runtime.backend import supports_float64
+    from legoesm.core.backend import supports_float64
 
     axis = mesh.axis_names[0]
     n_bands = int(mesh.devices.size)

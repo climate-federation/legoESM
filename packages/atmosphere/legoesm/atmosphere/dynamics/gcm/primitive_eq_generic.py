@@ -87,6 +87,7 @@ from legoesm.grids.vertical import (
     sigma_as_hybrid,
     vertical_advection,
     vertical_advection_hybrid,
+    vertical_advection_hybrid_ppm,
     vertical_advection_hybrid_sb,
     vertical_advection_theta,
     vertical_advection_theta_hybrid,
@@ -120,6 +121,15 @@ class PEOperators(NamedTuple):
     p_ceil: float
     vertical_form: str
     face_pairs: Callable[[jax.Array], tuple]      # cell -> ((f1, f2) per face family)
+    # as83: d theta/dt [K/s] by vertical transport, (theta, mass_flux, p_s, coord);
+    # None = the form's own centred, energy-conserving face theta.
+    vertical_theta: Callable[..., jax.Array] | None = None
+    # hybrid: dv/dt [m/s2] of one face family by vertical transport, (vel, face mass
+    # flux, face p_s, coord); None = vertical_momentum_advection.
+    vertical_wind: Callable[..., jax.Array] | None = None
+    # as83: face theta of the sideways transport, (theta, vel) -> Edge; None = the
+    # face theta of the pressure force, which closes the column energy.
+    transport_theta: Callable[..., Edge] | None = None
 
 
 VERTICAL_FORMS = ("as83", "as83_logmean", "sb81_theta", "legacy")
@@ -345,18 +355,25 @@ def primitive_equation_tendencies(
         vv_face = ops.to_face(p_s[..., None] * vv)
     else:
         vv_face = ops.to_face(vv)
+    if ops.vertical_wind is not None and not hybrid:
+        raise ValueError("wind_vertical_scheme='ppm' is hybrid-only")
     terms["vert_mom"] = tuple(
         vertical_momentum_advection(v, vf, pf, mom_coord, mom_hybrid, vert_scheme,
                                     centred=as83)
+        if ops.vertical_wind is None else ops.vertical_wind(v, vf, pf, mom_coord)
         for v, vf, pf in zip(vel, vv_face, ps_face))
     dvel = tuple(d + a for d, a in zip(dvel, terms["vert_mom"]))
 
     div_u = gops.divergence(*vel)
     ctx["div_u"] = div_u
-    if as83:   # mass-weighted theta transport, same face theta as the PGF
-        flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_f)))
+    if as83:   # mass-weighted theta transport, same face theta as the PGF (unless ops.transport_theta / vertical_theta)
+        theta_x = theta_f if ops.transport_theta is None else ops.transport_theta(theta, vel)
+        flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_x)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
-        vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
+        if ops.vertical_theta is None:
+            vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
+        else:   # limited face theta: column sum of dp * theta still telescopes
+            vert_T = pi * ops.vertical_theta(theta, vv, p_s, sigma_coord)
         conv_ps = theta * dpi_dps * dps[..., None]
         conv_vgl = jnp.zeros_like(T)
         if moist:
@@ -813,10 +830,12 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
 
 def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0.0, *,
                       vertical_form: str | None = None,
-                      fence_pv_flux: bool = False) -> PEOperators:
+                      fence_pv_flux: bool = False, adv_coefs: Any = None) -> PEOperators:
     """MPAS / TRiSK plug-ins (fields ``(nCells|nEdges, nlev)``).  ``fence_pv_flux``
     puts the value-neutral optimization barrier of the sharded step on the
-    energy-conserving PV flux, as the legacy body does."""
+    energy-conserving PV flux, as the legacy body does.  ``adv_coefs``: the mesh's
+    third-order edge stencil for ``tracer_horizontal_scheme = "flux_fct3"`` and
+    ``theta_horizontal_scheme = "mpas3"``."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         edge_damping_scales,
         mpas_momentum_dissipation,
@@ -828,6 +847,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         apvm_correction_3d,
         cell_to_edge_avg_3d,
         kinetic_energy_cell_3d,
+        mpas_advection_coefficients,
+        mpas_edge_reconstruction,
         potential_vorticity_vertex_3d,
         pv_flux_energy_conserving_3d,
         pv_flux_enstrophy_conserving_3d,
@@ -839,10 +860,68 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     if scheme not in VERTICAL_ADVECTION_SCHEMES:
         raise ValueError(f"unknown vert_advection_scheme {scheme!r}; "
                          f"expected one of {VERTICAL_ADVECTION_SCHEMES}")
+    vertical_form = _resolve_form(vertical_form, config)
+    vertical_theta = None
     if scheme == "ppm":
-        raise ValueError("vert_advection_scheme='ppm' is wired into the MPAS "
-                         "legacy vertical form only; the shared PE core would "
-                         "run it silently inert")
+        if vertical_form == "sb81_theta":
+            raise ValueError("vert_advection_scheme='ppm' is wired into the as83, "
+                             "as83_logmean and legacy vertical forms only; "
+                             "'sb81_theta' would run it silently inert")
+
+        def vertical_theta(theta, flux, p_s, coord):
+            """CAM-FV parabolas (kord 4, iv 1) for theta; edge values (step 0), as
+            this runs inside the time integrator's stages.  KNOWN DIFFERENCES to
+            CAM-FV: theta over mass instead of T_v over ln p; the moist part
+            theta_v - theta keeps the centred face.  The face theta is no longer
+            the one of the hydrostatic relation: column theta mass stays exact,
+            column energy changes at the rate c_p F (theta_ppm - theta_as83)
+            (pi_below - pi_above) / g summed over the interfaces (theta_ppm the
+            donor parabola's edge value), which ``energy_fixer`` (required by the
+            model under the as83 forms) returns."""
+            return vertical_advection_hybrid_ppm(
+                theta, flux, p_s, coord, 0.0, kord=4, iv=1,
+                sharpness=config.vert_ppm_limiter_sharpness,
+                flux_smoothing_width=config.tracer_van_leer_flux_width)
+    vertical_wind = None
+    if config.wind_vertical_scheme == "ppm":
+        def vertical_wind(u, flux, p_s, coord):
+            """CAM-FV's parabolas for winds (te_map.F90 maps u and v with map1_ppm,
+            kord 4, iv -1).  KNOWN DIFFERENCES to CAM-FV: the edge-normal wind
+            instead of the D-grid u and v; a flux form in every dynamics step
+            instead of a remap of the Lagrangian layers once per vertical
+            sub-cycle (same damping over a day: tests/grids/test_vertical_ppm.py).
+            Column momentum is that of the centred form; the kinetic energy the
+            parabolas take out is returned as uniform heating by ``energy_fixer``,
+            as CAM's global energy fixer does."""
+            return vertical_advection_hybrid_ppm(
+                u, flux, p_s, coord, 0.0, kord=4, iv=-1,
+                sharpness=config.vert_ppm_limiter_sharpness,
+                flux_smoothing_width=config.tracer_van_leer_flux_width)
+    elif config.wind_vertical_scheme != "form":
+        raise ValueError(f"unknown wind_vertical_scheme {config.wind_vertical_scheme!r}; "
+                         "expected 'form' or 'ppm'")
+    transport_theta = None
+    if config.theta_horizontal_scheme == "mpas3":
+        if not vertical_form.startswith("as83"):
+            raise ValueError("theta_horizontal_scheme='mpas3' is wired into the as83 forms; "
+                             f"got vertical_form={vertical_form!r}")
+        coefs = mpas_advection_coefficients(mesh, partial=True) if adv_coefs is None else adv_coefs
+
+        def transport_theta(theta, vel):
+            """MPAS-A's third-order edge theta (Skamarock & Gassmann 2011) with CAM's
+            coefficient (``tracer_coef_3rd_order``), no limiter, as mpas_theta_adv_order =
+            3.  The mass of theta per layer stays exact.  KNOWN DIFFERENCE to the as83
+            pair: the pressure force keeps the centred theta, so column energy changes at
+            c_p F (theta_3 - theta_centred) (pi_2 - pi_1) / g per edge (zero where layers
+            are pressure surfaces), which ``energy_fixer`` (required) returns.  The sign of
+            the wind is smooth on ``fct_upwind_width_ms`` (0 = hard)."""
+            q4, q3 = mpas_edge_reconstruction(theta, coefs)
+            w = config.fct_upwind_width_ms
+            sgn = jnp.sign(vel[0]) if w == 0 else jnp.tanh(vel[0] / w)
+            return (q4 + config.tracer_coef_3rd_order * sgn * q3,)
+    elif config.theta_horizontal_scheme != "form":
+        raise ValueError(f"unknown theta_horizontal_scheme {config.theta_horizontal_scheme!r}; "
+                         "expected 'form' or 'mpas3'")
     if config.pv_scheme == "energy":
         pv_flux = pv_flux_energy_conserving_3d
     elif config.pv_scheme == "enstrophy":
@@ -853,9 +932,9 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     gops = mpas_neighbour_operators(mesh)
 
     def check_scheme(hybrid):
-        if hybrid and scheme not in ("upwind", "sb"):
+        if hybrid and scheme not in ("upwind", "sb", "ppm"):
             raise ValueError(f"vert_advection_scheme={scheme!r} is sigma-only; "
-                             "the hybrid lane takes 'upwind' or 'sb'.")
+                             "the hybrid lane takes 'upwind', 'sb' or 'ppm'.")
 
     def vorticity_term(ctx, dvel):
         check_scheme(ctx["hybrid"])
@@ -883,9 +962,10 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     if config.K_h_pressure_surfaces and not config.K_h > 0:
         raise ValueError("K_h_pressure_surfaces needs K_h > 0 (it corrects the K_h "
                          "temperature diffusion; inert otherwise)")
-    if (config.tracer_horizontal_scheme == "flux_fct" and isinstance(dt, (int, float))
-            and not dt > 0):
-        raise ValueError(f"tracer_horizontal_scheme='flux_fct' needs dt > 0 (got {dt!r})")
+    if (config.tracer_horizontal_scheme in ("flux_fct", "flux_fct3")
+            and isinstance(dt, (int, float)) and not dt > 0):
+        raise ValueError(f"tracer_horizontal_scheme={config.tracer_horizontal_scheme!r} "
+                         f"needs dt > 0 (got {dt!r})")
 
     def dissipation(ctx, dvel, dT):
         du = mpas_momentum_dissipation(dvel[0], ctx["vel"][0], mesh, config, scales)
@@ -935,26 +1015,28 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
         return mpas_tracer_tendencies(
             tracers, ctx["vel"][0], mesh, ctx["sigma_coord"], config, hybrid,
             ctx["vert_vel"] if hybrid else None, None if hybrid else ctx["vert_vel"],
-            ctx["p_s"], ps_del4(ctx), w, dt=dt, dp=ctx["dp"], dp_edge=ctx["dp_face"][0])
+            ctx["p_s"], ps_del4(ctx), w, dt=dt, dp=ctx["dp"], dp_edge=ctx["dp_face"][0],
+            adv_coefs=adv_coefs)
 
     def ps_post(ctx, dps):
         d4 = ps_del4(ctx)
         return dps if d4 is None else dps + d4
 
-    vertical_form = _resolve_form(vertical_form, config)
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     return PEOperators(
         gops, lambda f: (cell_to_edge_avg_3d(f, mesh),),
         lambda vel: kinetic_energy_cell_3d(vel[0], mesh),
         vorticity_term, v_dot_grad_L, None, dissipation, tracer_fn, ps_post,
         lambda dvel: dvel, scheme, config.p_floor, config.p_ceil,
-        vertical_form, lambda f: ((f[c1], f[c2]),))
+        vertical_form, lambda f: ((f[c1], f[c2]),), vertical_theta, vertical_wind,
+        transport_theta)
 
 
 def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = None,
                        physics_tendency: Any = None, dt: float = 0.0, *,
                        vertical_form: str | None = None,
-                       return_thermo_terms: bool = False, fence_pv_flux: bool = False):
+                       return_thermo_terms: bool = False, fence_pv_flux: bool = False,
+                       adv_coefs: Any = None):
     """MPAS PE tendencies.  ``"legacy"`` runs the lane's pre-core body unchanged
     (physics tendency, thermo-term diagnostics and the PV-flux fence included);
     the other forms refuse a physics tendency and the thermo-term diagnostics."""
@@ -978,7 +1060,7 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
         raise ValueError(f"vertical_form={vertical_form!r} has no thermo-term "
                          "diagnostics (legacy only)")
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
-                            fence_pv_flux=fence_pv_flux)
+                            fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
         tracers=state.tracers, condensate=config.condensate_species)

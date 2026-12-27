@@ -184,7 +184,7 @@ NVIDIA_GPU_XLA_FLAGS = {
     # data-parallel workloads with no interleaved compute (the one
     # regime where capture can win) via
     # LEGOESM_XLA_CMDBUF_COLLECTIVES=1 — set BEFORE the first
-    # ``legoesm.runtime`` import: the value freezes when this module
+    # import of this module (``legoesm.runtime`` loads it): the value freezes when it
     # loads (XLA_FLAGS must be set before JAX initialises anyway, so
     # later mutation could never take effect).
     "xla_gpu_enable_command_buffer": (

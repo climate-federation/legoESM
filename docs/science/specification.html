@@ -2656,7 +2656,7 @@ ml_dtype = jnp.bfloat16
 # Conservation fixer: float64 for global sums
 conservation_dtype = jnp.float64
 </code></pre>
-<h3 id="64-apple-silicon-support-parallelmetalpy-runtimebackendpy">6.4 Apple Silicon Support (<code>parallel/metal.py</code>, <code>runtime/backend.py</code>)</h3>
+<h3 id="64-apple-silicon-support-parallelmetalpy-runtimebackendpy">6.4 Apple Silicon Support (<code>parallel/metal.py</code>, <code>core/backend.py</code>)</h3>
 <p><strong>Backend detection</strong>: <code>legoesm.runtime.detect_hardware()</code> returns a <code>HardwareConfig</code> (backend, device count, float64 support, hosts).
 Backend priority: METAL → GPU → TPU → CPU.</p>
 <p><strong>Metal limitations</strong>:
