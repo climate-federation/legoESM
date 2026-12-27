@@ -797,24 +797,35 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
 
 
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
-    """Two days in one go, or one day, a restart file and the second day: the same land, bit for bit
-    (leaf area from the carbon pools, growth temperature, small solver batches)."""
+    """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
+    year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches)."""
+    import json
+    from tests.land.forcing.test_cru_jra_v4 import _NLAT, _NLON, _NT, _write_v4
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    rng = np.random.default_rng(3)
+    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
+              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    for year in (1902, 1903):
+        _write_v4(tmp_path / "weather", year, value={k: rng.uniform(*v, (_NT, _NLAT, _NLON)) for k, v in limits.items()})
 
-    def run(name, start_doy, hours, restart_from=""):
+    def run(name, years, start_doy, hours, restart_from=""):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2",
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
             "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
         _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
-        return next((folder / "out").glob("restart_*.npz"))
+        return max((folder / "out").glob("restart_*.npz"))                      # the last date
 
-    whole = np.load(run("whole", 180.0, 48))
-    first = run("first", 180.0, 24)
-    second = np.load(run("second", 181.0, 24, restart_from=first))
+    whole = np.load(run("whole", (1902, 1903), 364.0, 48))
+    first = run("first", (1902, 1902), 364.0, 24)
+    second = np.load(run("second", (1903, 1903), 0.0, 24, restart_from=first))
+    date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
+    assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol"} <= set(fields)
     assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
