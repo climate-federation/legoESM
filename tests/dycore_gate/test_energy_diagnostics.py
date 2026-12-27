@@ -132,7 +132,7 @@ def test_compute_nh_energy_uses_the_supplied_arrays():
             ("temperature", "internal_energy", C.c_vd, 100.0),
             ("physical_height", "potential_energy", C.g, 1e4),
             ("horizontal_kinetic_energy", "kinetic_energy", 1.0, 50.0)):
-        change = size * rng.uniform(0.0, 1.0, mass.shape)
+        change = size * rng.uniform(-1.0, 1.0, mass.shape)
         kw = {k: jnp.asarray(a + change if k == name else a) for k, a in own.items()}
         got = cons.compute_nh_energy(st, grid, hc, tm, **kw)
         more = coef * float(np.sum(mass * change))
