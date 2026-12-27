@@ -122,7 +122,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # icon_tmx turbulence; here the FV3 cube accepts fp32 (and refuses mixed), the
 # plane sub-steps the horizontal acoustic terms, and the NH MPAS / spectral
 # cores are refused by name. Solver selection is unchanged.
-FROZEN_DRIVER_FACTORY_SOURCE = "8dfc791e955125d5"
+# 2026-12-27: main forwards three MPAS transport options and moved two helpers;
+# the spectral core's inert p_floor is gone. Solver selection is unchanged.
+FROZEN_DRIVER_FACTORY_SOURCE = "0efb4d88965b8380"
 
 
 def driver_factory_source_hash() -> str:

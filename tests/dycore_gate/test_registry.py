@@ -171,11 +171,11 @@ FROZEN_WRAPPER_SOURCE = {
     # Main 1f9b8c0ce9 (2026-12-26): a log line with the ERA5 start inventory
     # and icon_tmx turbulence after the column physics; delegation unchanged.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "c78f92328fce60a9",
+        "46ae18973a715513",
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":
-        "eb7fe7ec706dee52",
+        "78fb0c9278e4cee7",
 }
 
 
@@ -215,7 +215,7 @@ FROZEN_TRACER_SOURCE: dict[str, str] = {
     "legoesm.atmosphere.dynamics.gcm.tracer_transport_latlon.TracerTransportLatLonModel":
         "2ef2543607a0d77f",
     "legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas.TracerTransportMPASModel":
-        "35b32f823700af64",
+        "cbb052f292ac769b",
 }
 
 

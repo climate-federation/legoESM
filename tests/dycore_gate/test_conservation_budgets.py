@@ -216,22 +216,22 @@ def test_planted_budget_table_failures(override, expect):
     assert any(expect in e for e in errs), errs
 
 
-_PS = BUDGETS["pe_speedy"]
+_CO = BUDGETS["ocean_cubed_sphere"]
 
 
 @pytest.mark.parametrize("override,expect", [
     # a new core self-declaring pending improvement
-    ({"new_core": {**_PS}}, "new pending-improvement target"),
+    ({"new_core": {**_CO}}, "new pending-improvement target"),
     # the frozen pending limit raised
-    ({"pe_speedy": {**_PS, "mass_rel_max": 2 * _PS["mass_rel_max"]}},
+    ({"ocean_cubed_sphere": {**_CO, "mass_rel_max": 2 * _CO["mass_rel_max"]}},
      "pending-improvement limit raised"),
     # the frozen pending entry re-bound to another core / variant
-    ({"pe_speedy": {**_PS, "measured": {**_PS["measured"],
-                                        "variant": "T42L8 cfg=0"}}},
+    ({"ocean_cubed_sphere": {**_CO, "measured": {
+        **_CO["measured"], "variant": "C24L8 cfg=0"}}},
      "pending-improvement identity"),
-    ({"pe_speedy": {**_PS, "source_sink": ""}}, "attribution statement"),
+    ({"ocean_cubed_sphere": {**_CO, "source_sink": ""}}, "attribution statement"),
     # the flag only as true on a target
-    ({"pe_speedy": {**_PS, "pending_improvement": "yes"}},
+    ({"ocean_cubed_sphere": {**_CO, "pending_improvement": "yes"}},
      "pending_improvement only"),
     ({"pe_latlon": {**BUDGETS["pe_latlon"], "pending_improvement": True}},
      "pending_improvement only"),
@@ -249,7 +249,7 @@ def test_pending_target_needs_the_frozen_list():
     assert check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES),
                               FROZEN_PENDING_TARGET) == []
     errs = check_budget_table(BUDGETS, FROZEN_LEGACY, set(PROBES))
-    assert any("pe_speedy: new pending-improvement" in e for e in errs), errs
+    assert any("ocean_cubed_sphere: new pending-improvement" in e for e in errs), errs
 
 
 # ---- the integration loop itself (driven with a toy core) -----------------

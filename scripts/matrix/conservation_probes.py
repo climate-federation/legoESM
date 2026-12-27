@@ -1684,7 +1684,8 @@ def probe_pe_speedy(n_steps=20, dt=2400.0, ic="rest"):
     """SPEEDY (``speedy_pe``) on its own T30 96x48 grid and L8 sigma: the
     SPEEDY rest atmosphere + 0.1 K noise, legoESM default config (no fixer
     exists on this core).  Mass ``speedy_global_mass``; energy the core's
-    dry ``speedy_total_energy`` (c_p T + K + phis: a proxy)."""
+    dry ``speedy_total_energy`` (c_p T + K + phis under a top at zero
+    pressure: exact)."""
     from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         isothermal_rest_state_spectral,
@@ -1721,7 +1722,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0, ic="rest"):
                      evolving=lambda st: (st.vor_hat, st.div_hat, st.T_hat,
                                           st.lnps_hat),
                      model=model, variant="T30L8", state=state, diags=diags,
-                     n_steps=n_steps, dt=dt, energy_diagnostic="proxy",
+                     n_steps=n_steps, dt=dt, energy_diagnostic="exact",
                      notes=f"T30L8 96x48, {_pe_note(ic)}, "
                            "legoESM default (n = 0 ln p_s tendency kept)")
 

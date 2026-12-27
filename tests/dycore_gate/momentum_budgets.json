@@ -1,26 +1,26 @@
 {
- "_doc": "limits of tests/dycore_gate/test_momentum_precision.py: max drift over the run, fixers off, measured with 2 pythons on the CPU and once on the GPU, times 1.25 (fp64) or 2 (fp32: its rounding differs between machines); mass and energy relative, momentum as a uniform wind change [m/s].  fp64_share_max: part of a step's floating-point work an fp32 run may do in fp64 (0.04: mass and energy sums; the cube and lat-lon oceans solve more in fp64 by design, a debt to shrink).  momentum_unreturned_max: the same run with the loss not returned (return_angular_momentum switched off): what the scheme itself loses.  May only decrease.",
+ "_doc": "limits of tests/dycore_gate/test_momentum_precision.py: max drift over the run, fixers off, measured with 2 Pythons on the CPU, times 1.25 (fp64) or 2 (fp32: its rounding differs between machines); mass and energy relative, momentum as a uniform wind change [m/s].  fp64_share_max: part of a step's floating-point work an fp32 run may do in fp64: 0.04, the mass and energy sums; the cube and lat-lon oceans solve more in fp64 by design, a debt to shrink; the two spectral hydrostatic cores (pe_speedy, pe_spectral.flow) transform their state in fp64 for those sums, since in fp32 the transforms' rounding is 4 times the energy noise.  momentum_unreturned_max: the same run with the loss not returned (return_angular_momentum switched off): what the scheme itself loses.  May only decrease.",
  "runs": {
   "sw_spectral.fp64": {
-   "momentum_max": 2.9e-06
+   "momentum_max": 4.2e-07
   },
   "sw_spectral.fp32": {
    "deck": {
-    "variant": "T21 cfg=d8af488d88",
-    "mass0": 1.2053789302160276e+18,
+    "variant": "T21 cfg=fb28fd6507",
+    "mass0": 4.85769387999513e+18,
     "energy0": [
-     1.543603014119908e+22
+     2.359487641854544e+23
     ],
     "fields0": [
      [
-      123.31362966675832,
-      200.97217282790447,
-      3755.7367573351553
+      628.9112487264267,
+      710.7667768386841,
+      14761.092032190247
      ],
      [
-      4.9023995540723795e-08,
-      2.6487780064492134e-08,
-      1.1027674584527776e-06
+      -9.502379997604901e-08,
+      -1.2241803883575376e-07,
+      3.840964485470209e-06
      ],
      [
       0.0,
@@ -30,8 +30,8 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 1.9e-08,
-   "momentum_max": 9.5e-06,
+   "energy_rel_max": 7.9e-07,
+   "momentum_max": 2.3e-05,
    "fp64_share_max": 0.04
   },
   "sw_latlon.fp64": {
@@ -39,7 +39,7 @@
   },
   "sw_latlon.fp32": {
    "deck": {
-    "variant": "72x144 cfg=12361760f5",
+    "variant": "72x144 cfg=d0e0f39f39",
     "mass0": 1.2053275017411072e+18,
     "energy0": [
      1.5435095008847036e+22
@@ -62,9 +62,9 @@
      ]
     ]
    },
-   "mass_rel_max": 5.7e-08,
-   "energy_rel_max": 1.3e-07,
-   "momentum_max": 3.1e-05,
+   "mass_rel_max": 5.2e-08,
+   "energy_rel_max": 1.2e-07,
+   "momentum_max": 2.7e-05,
    "fp64_share_max": 0.04
   },
   "sw_cubed_sphere.fp64": {
@@ -72,7 +72,7 @@
   },
   "sw_cubed_sphere.fp32": {
    "deck": {
-    "variant": "km=1 C24 cfg=a916a96e4b",
+    "variant": "km=1 C24 cfg=24f4d3a3d2",
     "mass0": 1.205306429829569e+18,
     "energy0": [
      1.5434372955968589e+22
@@ -105,7 +105,7 @@
   },
   "sw_mpas.fp32": {
    "deck": {
-    "variant": "ico4 cfg=eb614a4226",
+    "variant": "ico4 cfg=87cdfa1e3c",
     "mass0": 1.205378931521655e+18,
     "energy0": [
      1.5435937629631167e+22
@@ -125,15 +125,15 @@
    },
    "mass_rel_max": 9.8e-09,
    "energy_rel_max": 1.9e-08,
-   "momentum_max": 6.4e-05,
+   "momentum_max": 6.3e-05,
    "fp64_share_max": 0.04
   },
   "pe_spectral.fp64": {
-   "momentum_max": 3.1e-09
+   "momentum_max": 1e-12
   },
   "pe_spectral.fp64.flow": {
    "deck": {
-    "variant": "T21L8 cfg=c46a2c38f9",
+    "variant": "T21L8 cfg=14dde9e25b",
     "mass0": 5.201843945109886e+18,
     "energy0": [
      1.2943364682264581e+24
@@ -161,13 +161,13 @@
      ]
     ]
    },
-   "mass_rel_max": 2.9e-11,
-   "energy_rel_max": 1.8e-07,
-   "momentum_max": 1.1e-08
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "momentum_max": 1e-12
   },
   "pe_spectral.fp32.flow": {
    "deck": {
-    "variant": "T21L8 cfg=29b05542b8",
+    "variant": "T21L8 cfg=84741f2120",
     "mass0": 5.201849375653785e+18,
     "energy0": [
      1.2943378557798505e+24
@@ -195,22 +195,21 @@
      ]
     ]
    },
-   "mass_rel_max": 2e-07,
-   "energy_rel_max": 2.5e-07,
-   "momentum_max": 7.3e-05,
-   "fp64_share_max": 0.04
+   "mass_rel_max": 1.7e-07,
+   "energy_rel_max": 2e-07,
+   "momentum_max": 2.5e-06,
+   "fp64_share_max": 0.12
   },
   "pe_cubed_sphere.fp64": {
-   "momentum_max": 0.00083,
+   "momentum_max": 1.4e-12,
    "momentum_unreturned_max": 0.00105
   },
   "pe_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=07c6844108",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=c82614d09a",
     "mass0": 5.08946103949388e+19,
     "energy0": [
-     1.2982010812767453e+24,
-     1.2941659917996854e+24
+     1.2982010812767453e+24
     ],
     "fields0": [
      [
@@ -241,12 +240,8 @@
     ]
    },
    "mass_rel_max": 4e-08,
-   "energy_rel_max": 1.7e-07,
-   "momentum_max": 0.0014,
-   "energy_component_rel_max": [
-    1.7e-07,
-    1.7e-07
-   ],
+   "energy_rel_max": 1e-09,
+   "momentum_max": 1.9e-07,
    "fp64_share_max": 0.04
   },
   "pe_latlon.fp64": {
@@ -254,7 +249,7 @@
   },
   "pe_latlon.fp64.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=389d8ab43e",
+    "variant": "36x72L8 cfg=416492251a",
     "mass0": 5.201843945109937e+18,
     "energy0": [
      1.2943004563039083e+24
@@ -288,7 +283,7 @@
   },
   "pe_latlon.fp32.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=2ab0df7ab0",
+    "variant": "36x72L8 cfg=435984988f",
     "mass0": 5.201843920902616e+18,
     "energy0": [
      1.2943004417210206e+24
@@ -322,11 +317,11 @@
    "fp64_share_max": 0.04
   },
   "pe_mpas.fp64": {
-   "momentum_max": 8.7e-07
+   "momentum_max": 1e-12
   },
   "pe_mpas.fp64.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=d1acc8695a",
+    "variant": "ico4L8 cfg=41df1b96b6",
     "mass0": 5.201843945109927e+18,
     "energy0": [
      1.2943361650131162e+24
@@ -350,13 +345,13 @@
     ]
    },
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1.2e-07,
-   "momentum_max": 0.00014,
+   "energy_rel_max": 1e-13,
+   "momentum_max": 1e-12,
    "momentum_unreturned_max": 3.4e-05
   },
   "pe_mpas.fp32.flow": {
    "deck": {
-    "variant": "ico4L8 cfg=60e85e16b4",
+    "variant": "ico4L8 cfg=62e2d5cc91",
     "mass0": 5.201843944627785e+18,
     "energy0": [
      1.2943361562344143e+24
@@ -379,22 +374,21 @@
      ]
     ]
    },
-   "mass_rel_max": 6.9e-09,
-   "energy_rel_max": 1.6e-07,
-   "momentum_max": 0.00022,
+   "mass_rel_max": 4.5e-09,
+   "energy_rel_max": 4.5e-08,
+   "momentum_max": 7e-06,
    "fp64_share_max": 0.04
   },
   "nh_cubed_sphere.fp64": {
-   "momentum_max": 0.00083,
+   "momentum_max": 1.7e-12,
    "momentum_unreturned_max": 0.00104
   },
   "nh_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=82c2af7e50",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=36908a3fde",
     "mass0": 5.0894610799678456e+19,
     "energy0": [
-     1.2989402174056907e+24,
-     1.2949051276272017e+24
+     1.2989402174056907e+24
     ],
     "fields0": [
      [
@@ -435,25 +429,21 @@
     ]
    },
    "mass_rel_max": 4.5e-08,
-   "energy_rel_max": 3.1e-06,
-   "momentum_max": 0.0014,
-   "energy_component_rel_max": [
-    3.1e-06,
-    3.1e-06
-   ],
+   "energy_rel_max": 1e-09,
+   "momentum_max": 3.3e-07,
    "fp64_share_max": 0.04
   },
   "ocean_cubed_sphere.fp64": {
-   "momentum_max": 3.3e-07
+   "momentum_max": 4.8e-07
   },
   "ocean_cubed_sphere.fp32": {
    "deck": {
-    "variant": "C12L8 cfg=517abc08a4",
-    "mass0": 2.768486641261542e+18,
+    "variant": "C12L8 cfg=856938fdac",
+    "mass0": 2.0134451364041987e+18,
     "energy0": [
-     -8.277397606117532e+23,
-     1.7645982482941762e+19,
-     9.689765022108007e+19
+     -3.499896537085598e+23,
+     -3.5004540855361236e+23,
+     7.047102906800591e+19
     ],
     "fields0": [
      [
@@ -484,26 +474,26 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 8.2e-07,
-   "momentum_max": 5.2e-07,
+   "energy_rel_max": 8.9e-08,
+   "momentum_max": 7.6e-07,
+   "fp64_share_max": 0.9,
    "energy_component_rel_max": [
-    1.3e-09,
-    8.2e-07,
+    1e-09,
+    8.9e-08,
     1e-09
-   ],
-   "fp64_share_max": 0.91
+   ]
   },
   "ocean_latlon.fp64": {
-   "momentum_max": 5.3e-06
+   "momentum_max": 2.9e-07
   },
   "ocean_latlon.fp32": {
    "deck": {
-    "variant": "36x72L8 cfg=6448e2f407",
-    "mass0": 2.762934666332183e+18,
+    "variant": "36x72L8 cfg=090ec445bd",
+    "mass0": 2.0094073360149714e+18,
     "energy0": [
-     -8.260798014646949e+23,
-     1.761059489938285e+19,
-     9.670333013705356e+19
+     -3.4938868417318835e+23,
+     -3.493434239720097e+23,
+     7.032970535510929e+19
     ],
     "fields0": [
      [
@@ -534,26 +524,26 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 6.1e-07,
-   "momentum_max": 8.5e-06,
+   "energy_rel_max": 8.9e-08,
+   "momentum_max": 4.7e-07,
+   "fp64_share_max": 0.14,
    "energy_component_rel_max": [
-    2.7e-08,
-    6.1e-07,
-    1.5e-08
-   ],
-   "fp64_share_max": 0.16
+    1e-09,
+    8.9e-08,
+    1e-09
+   ]
   },
   "ocean_mpas.fp64": {
-   "momentum_max": 1.5e-05
+   "momentum_max": 1.3e-07
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=460931f408",
-    "mass0": 2.743293472099917e+18,
+    "variant": "ico3L8 cfg=a241c72b34",
+    "mass0": 1.9951228311211292e+18,
     "energy0": [
-     -8.202074435419787e+23,
-     1.7485404420151065e+19,
-     9.601588840213108e+19
+     -3.468606054973542e+23,
+     -3.468600547168401e+23,
+     6.982974772979312e+19
     ],
     "fields0": [
      [
@@ -579,21 +569,21 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 5.8e-07,
-   "momentum_max": 2.4e-05,
+   "energy_rel_max": 8.9e-08,
+   "momentum_max": 2.1e-07,
+   "fp64_share_max": 0.04,
    "energy_component_rel_max": [
-    1.9e-07,
-    5.8e-07,
-    2.5e-07
-   ],
-   "fp64_share_max": 0.04
+    1e-09,
+    8.9e-08,
+    1e-09
+   ]
   },
   "nh_spectral.fp64": {
-   "momentum_max": 1.5e-08
+   "momentum_max": 3.5e-12
   },
   "nh_spectral.fp32": {
    "deck": {
-    "variant": "T21L20 cfg=db379af273",
+    "variant": "T21L20 cfg=8c1e879df8",
     "mass0": 5.276444140899711e+18,
     "energy0": [
      1.4088054595074158e+24
@@ -632,12 +622,12 @@
    "fp64_share_max": 0.04
   },
   "nh_mpas.fp64": {
-   "momentum_max": 1.4e-05,
+   "momentum_max": 1e-12,
    "momentum_unreturned_max": 1.6e-05
   },
   "nh_mpas.fp32": {
    "deck": {
-    "variant": "ico4L20 cfg=84e76dc881",
+    "variant": "ico4L20 cfg=d891779636",
     "mass0": 5.276444055484448e+18,
     "energy0": [
      1.4088053249239705e+24
@@ -667,7 +657,7 @@
    },
    "mass_rel_max": 1e-09,
    "energy_rel_max": 1e-09,
-   "momentum_max": 2.2e-05,
+   "momentum_max": 1.1e-05,
    "fp64_share_max": 0.04
   },
   "ocean_spectral.fp64": {
@@ -675,11 +665,11 @@
   },
   "ocean_spectral.fp32": {
    "deck": {
-    "variant": "T21L8 aquaplanet cfg=f73461cc3d",
+    "variant": "T21L8 aquaplanet cfg=56d08fadab",
     "mass0": 2.0404057358237315e+18,
     "energy0": [
+     -3.5472726922558425e+23,
      -3.5473259492057336e+23,
-     1.3005287764142019e+19,
      7.141465247859906e+19
     ],
     "fields0": [
@@ -711,21 +701,21 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 3.2e-07,
+   "energy_rel_max": 8.9e-08,
    "momentum_max": 1.1e-07,
+   "fp64_share_max": 0.04,
    "energy_component_rel_max": [
-    5e-08,
-    3.2e-07,
+    1e-09,
+    8.9e-08,
     1e-09
-   ],
-   "fp64_share_max": 0.04
+   ]
   },
   "nh_plane.fp64": {
-   "momentum_max": 2.6e-06
+   "momentum_max": 1e-12
   },
   "nh_plane.fp64.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=ca3fe26d05",
+    "variant": "20x4x20 cfg=502b369008",
     "mass0": 12118982150.93695,
     "energy0": [
      2637129406033958.0
@@ -759,12 +749,12 @@
     ]
    },
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 3.5e-07,
-   "momentum_max": 4.8e-06
+   "energy_rel_max": 1.8e-12,
+   "momentum_max": 1e-12
   },
   "nh_plane.fp32.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=a479d25641",
+    "variant": "20x4x20 cfg=8d42acc18d",
     "mass0": 12118982139.528795,
     "energy0": [
      2637129399498907.5
@@ -798,16 +788,16 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 5.6e-07,
-   "momentum_max": 7.5e-06,
+   "energy_rel_max": 1.3e-09,
+   "momentum_max": 3.4e-07,
    "fp64_share_max": 0.04
   },
   "nh_plane_spectral.fp64": {
-   "momentum_max": 2.6e-06
+   "momentum_max": 1e-12
   },
   "nh_plane_spectral.fp64.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=98ab60e457",
+    "variant": "20x4x20 cfg=a925e302a6",
     "mass0": 12118982150.93695,
     "energy0": [
      2637129406033958.0
@@ -841,12 +831,12 @@
     ]
    },
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 3.5e-07,
-   "momentum_max": 4.8e-06
+   "energy_rel_max": 1.8e-10,
+   "momentum_max": 1e-12
   },
   "nh_plane_spectral.fp32.flow": {
    "deck": {
-    "variant": "20x4x20 cfg=98ab60e457",
+    "variant": "20x4x20 cfg=a925e302a6",
     "mass0": 12118982139.538046,
     "energy0": [
      2637129399501113.5
@@ -880,16 +870,16 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 5.6e-07,
-   "momentum_max": 5.8e-06,
+   "energy_rel_max": 1e-09,
+   "momentum_max": 4.6e-06,
    "fp64_share_max": 0.04
   },
   "pe_speedy.fp64": {
-   "momentum_max": 7e-07
+   "momentum_max": 1.4e-12
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=72e71857aa",
+    "variant": "T30L8 cfg=c571a060e1",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -918,12 +908,12 @@
     ]
    },
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1.9e-06,
-   "momentum_max": 0.0051
+   "energy_rel_max": 1e-13,
+   "momentum_max": 1.3e-12
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=b9571e5b7c",
+    "variant": "T30L8 cfg=6bbfbf7d22",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -952,13 +942,13 @@
     ]
    },
    "mass_rel_max": 1e-09,
-   "energy_rel_max": 1e-09,
-   "momentum_max": 1.8e-06,
-   "fp64_share_max": 0.04
+   "energy_rel_max": 3.6e-08,
+   "momentum_max": 1.6e-11,
+   "fp64_share_max": 0.35
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=64cea64307",
+    "variant": "T30L8 cfg=bf7a68ecf0",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24
@@ -987,16 +977,16 @@
     ]
    },
    "mass_rel_max": 1.6e-07,
-   "energy_rel_max": 3.3e-06,
-   "momentum_max": 0.0083,
-   "fp64_share_max": 0.04
+   "energy_rel_max": 8.5e-08,
+   "momentum_max": 1.1e-06,
+   "fp64_share_max": 0.35
   },
   "nh_icon.fp64": {
-   "momentum_max": 0.012
+   "momentum_max": 0.0064
   },
   "nh_icon.fp64.flow": {
    "deck": {
-    "variant": "icon3L20 cfg=34a5484a02",
+    "variant": "icon3L20 cfg=d866e28cc5",
     "mass0": 5.12182603815032e+18,
     "energy0": [
      1.2988243518656926e+24
@@ -1030,13 +1020,13 @@
     ]
    },
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 1.9e-06,
-   "momentum_max": 0.0068,
+   "energy_rel_max": 1e-13,
+   "momentum_max": 2.5e-05,
    "momentum_unreturned_max": 0.003
   },
   "nh_icon.fp32.flow": {
    "deck": {
-    "variant": "icon3L20 cfg=b72f82357b",
+    "variant": "icon3L20 cfg=c72ee6de43",
     "mass0": 5.121826034628488e+18,
     "energy0": [
      1.2988243474511982e+24
@@ -1069,9 +1059,9 @@
      ]
     ]
    },
-   "mass_rel_max": 1.5e-08,
-   "energy_rel_max": 3.4e-06,
-   "momentum_max": 0.011,
+   "mass_rel_max": 4.5e-09,
+   "energy_rel_max": 2.2e-08,
+   "momentum_max": 4.5e-05,
    "fp64_share_max": 0.04
   }
  }

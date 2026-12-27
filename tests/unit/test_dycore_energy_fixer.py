@@ -123,7 +123,7 @@ def test_mpas_step_conserves_total_energy_with_the_fixer(mpas):
     # the fix is a uniform warming, nothing else moves
     dT = np.asarray(on.T.data - off.T.data)
     assert np.all(dT > 0.0) and np.ptp(dT) < 1e-12   # K: T round-off only
-    np.testing.assert_allclose(on.u.data, off.u.data, atol=1e-13)   # wind closure round-off
+    np.testing.assert_allclose(on.u.data, off.u.data, rtol=0, atol=1e-13)   # wind closure round-off
 
 
 @pytest.mark.parametrize("option", ["vert_advection_scheme", "wind_vertical_scheme",
@@ -787,7 +787,7 @@ def test_own_base_sponge_step_closes_energy_and_mass(mpas, monkeypatch, vertical
     assert abs(rel_off) > 1e-10, rel_off
     dT = np.asarray(on.T.data - off.T.data)
     assert np.ptp(dT) < 1e-12 and dT.flat[0] != 0.0
-    np.testing.assert_allclose(on.u.data, off.u.data, atol=1e-13)   # wind closure round-off
+    np.testing.assert_allclose(on.u.data, off.u.data, rtol=0, atol=1e-13)   # wind closure round-off
     m0 = float(model.compute_mass(s0))
     mass_residual = (float(model.compute_mass(on)) - m0) / m0
     assert abs(mass_residual) < 1e-13, mass_residual

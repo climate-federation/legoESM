@@ -57,8 +57,11 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     widen its fp32 state and round the result back; copies do not count, and
     a `while` loop in fp64 counts as all of it, since the trace does not know
     its length).  It is under 0.04 (mass and energy sums) in every core but two
-    oceans that solve in fp64 by design: the cube (0.91, the barotropic FV3
-    solver) and lat-lon (0.16, flux divergences); their limits may only shrink.
+    oceans that solve in fp64 by design, the cube (0.91, the barotropic FV3
+    solver) and lat-lon (0.16, flux divergences), and the two spectral
+    hydrostatic cores, which transform their state in fp64 for those sums
+    (SPEEDY 0.35, T21 with wind 0.12: with fp32 transforms the energy noise is
+    4 times larger); their limits may only shrink.
     An ocean's total energy (heat included), its energy of flow and position,
     and its salt have a limit each.
   - The cube, ICON and MPAS cores return the momentum their truncation loses.
@@ -161,12 +164,11 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     limit ≤ 1e-8 with an `exact` diagnostic and needs a `source_sink`
     statement accounting for any dissipation or forcing.
   - `target` + `pending_improvement: true`: a new core whose scheme cannot
-    reach those values, admitted by a user decision per core (SPEEDY,
-    2026-12-01: energy proxy 5.0e-10, limit 6.3e-10; its mass is round-off
-    since #2823 and meets the target; `docs/speedy_dycore.md`; ICON-NH, #2754,
-    2026-12-14: mass 2.0e-16, but not designed to conserve energy,
-    2.15e-6 over the 20-step nh_icon deck, limit 2.7e-6, attribution in
-    `docs/icon_nh.md` "Dynamics energy drift"). Exempt from the target
+    reach those values, admitted by a decision per core with a measured
+    attribution.  One is left, the cube ocean: its total energy is round-off,
+    the part of flow and position moves by the mixing it pays for in heat.
+    SPEEDY (5.0e-10) and ICON-NH (2.1e-6) left the list on 2026-12-27: both
+    close their energy to 1e-15.  Exempt from the target
     values and the exact-diagnostic rule ONLY while listed in the frozen
     `FROZEN_PENDING_TARGET` (`test_budget_freeze.py`), bound to its
     solver and variant, limits measured x1.25 and shrink-only, with a
@@ -174,7 +176,7 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     plain target) is a tightening; re-adding it is refused.
   - A budget may also bound each component of a multi-component energy
     (`energy_component_rel_max`, in the order of the deck's `energy0`):
-    the FV3 duo pair (H, te0_2d), each with its own frozen limit.
+    the oceans' (E, M, salt), each with its own frozen limit.
   - No budget may exceed 1e-5.
   - **Ratchet:** in CI, no limit in `budgets.json` or the manifest may loosen
     against the base commit. It catches:
@@ -855,7 +857,7 @@ diagnostics; see "Known debt"):
 - DECLARED, shallow-water cores: they have no temperature, so the energy that
   hyperdiffusion, divergence damping and upwinding take from the flow leaves the
   budget.  Mass is exact (1e-13).  Energy lost over the probe run, relative: cube
-  7.1e-7, spectral 5.9e-9, lat-lon 2.4e-10, MPAS 2.2e-13 (`budgets.json`).
+  7.1e-7, spectral 3.9e-7 (Rossby-Haurwitz wave), lat-lon 2.4e-10, MPAS 2.2e-13 (`budgets.json`).
 - STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
   spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
   pass and left `MOIST_PENDING`. Still held:
@@ -882,15 +884,8 @@ diagnostics; see "Known debt"):
   (FV3DuoConfig's default, the driver factory's product). #2748 made the
   matrix's hydrostatic cube rows run FV3's dissipative heating
   (`d_con = 1`, hydrostatic arm only) and report H = te + p_top*Phi_top.
-  The probes gate BOTH H (the energy a constant-p_top column conserves)
-  and FV3's own `te0_2d` (what FV3's `consv_te` closes), each against
-  its own limit: hydrostatic H frozen 2026-12-13 at measured x1.25
-  (2.50e-8 -> 3.2e-8), te0_2d kept at its previous limit (1.7e-8;
-  measured 1.29e-8).  The NH probe re-froze 2026-12-23 on FV3's NH
-  energy pair (NH te_2d: cv*T + gz from delz + w^2/2 + K_D; H = te +
-  p_top*Phi_top with the NH lid height): measured H 2.64e-8 -> 3.3e-8,
-  te 1.41e-8 -> 1.8e-8 (the hydrostatic-form proxy read 2.46e-8 /
-  1.28e-8). The
+  The probes gate H, the energy a constant-p_top column conserves; FV3's own
+  `te0_2d` (what its `consv_te` closes) still moves by the work on the lid. The
   `d_con = 1` deck is gated by tier 2 (cube matrix rows).
   Since 2026-12-26 `conserve_energy=True` (FV3DuoConfig's default; FV3 has
   none, the oracle deck pins it off) closes H to round-off, C36 L32, 12 steps
@@ -918,8 +913,9 @@ diagnostics; see "Known debt"):
   main #3040's default-on `energy_fixer` off (fixers off).
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
-- The plane NH cores conserve mass to round-off and the exact energy to
-  2.5e-8 (10 s, warm bubble at rest), 2.8e-7 with wind.  Until 2026-12-26 the
+- The plane NH cores conserve mass to round-off and the exact energy to 3e-15
+  (10 s, warm bubble at rest) and 1.4e-12 with wind; the spectral one to 1.5e-10.
+  Until 2026-12-26 it was 2.5e-8 / 2.8e-7, and the
   defaults were the all-field sponge (mass 2.9e-6) and a split that steps the
   horizontal acoustic terms at the long step, which is linearly unstable
   (#3060); `substep_horizontal_acoustic=True` is now the default, as in every
@@ -972,7 +968,7 @@ diagnostics; see "Known debt"):
 - Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and
   heat, against the energy of flow and position, |E0| ~3.5e23 J.  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
   (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
-  same runs show 4.4e-8 (1.6e16 J, ~4 mW/m2): the water that the `K_v` = 1e-4
+  same runs show 4.4e-8 (1.6e16 J, 2.5 mW/m2; 5e-11 with `K_v` = 0): the water that the `K_v` = 1e-4
   background diffusion lifts, which the heat pays for.  What is left on lat-lon is
   5e12 J, 3e-4 of that lift (1 uW/m2; 2e11 J without mixing): the density at half the
   pressure stands for its mean over the water above and over the layer.  Two Gauss
