@@ -216,7 +216,11 @@ def icon_sppt_step(pattern, taper, rho, dt, t_old, t_new, tracers_old, tracers_n
 
     ``_old`` and ``_new`` are the states before and after the fast physics; ``fast_wind`` holds the turbulence tendencies "u" and "v";
     the other arguments are those of :func:`icon_sppt_tapered_pattern`, :func:`icon_sppt_perturb` and :func:`icon_sppt_apply`."""
-    def tendency(new, old):                     # what is not treated may be undefined and must not reach the derivative by ``dt``
+    # what is not treated may be undefined and must not reach the derivative by what the columns share, ``dt`` and ``taper``
+    if active is not None:
+        pattern = jnp.where(active, pattern, 0.0)
+
+    def tendency(new, old):
         if active is not None:
             new, old = (jnp.where(active[..., None], x, 0.0) for x in (new, old))
         return icon_sppt_fast_tendency(new, old, dt)

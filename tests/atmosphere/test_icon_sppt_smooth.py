@@ -200,12 +200,12 @@ def test_an_untreated_column_reaches_no_derivative(config):
 
 
 def test_an_untreated_column_reaches_no_derivative_of_the_step():
-    """Whatever ICON leaves undefined in a column it skips (old state, tendencies, density) enters no derivative, by the pattern's amplitude or by the time step"""
+    """Whatever ICON leaves undefined in a column it skips (pattern, old state, tendencies, density) enters no derivative by what the columns share: the taper and the time step"""
     one, bad = jnp.ones((2, 1)), jnp.array([[1.0], [jnp.nan]])
     old, tendencies = dict.fromkeys(cp.WATER[:5], bad), dict.fromkeys(("qv", "qc", "qi"), bad)
 
     def total(a, dt):
-        out = sp.icon_sppt_step(a * one[:, 0], jnp.ones(1), bad, dt, bad, 2.0 * one, old, dict.fromkeys(cp.WATER[:5], 2.0 * one),
+        out = sp.icon_sppt_step(bad[:, 0], a * jnp.ones(1), bad, dt, bad, 2.0 * one, old, dict.fromkeys(cp.WATER[:5], 2.0 * one),
                                 dict.fromkeys("tuv", one), dict.fromkeys("uv", bad), tendencies, active=jnp.array([True, False]))
         return sum(x.sum() for x in jax.tree.leaves(out))
     # slow: t (1 + a) + a / dt, u and v 1 + 2 a, and 3 untreated; tracers 10 + 10; increments qv, qc, qi (1 + 1 / dt) a dt, qr and qs a: 5 a + 3 a dt
