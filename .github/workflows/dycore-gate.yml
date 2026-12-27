@@ -116,15 +116,16 @@ jobs:
           import json, os, sys
           from xml.etree import ElementTree
           cases = ElementTree.parse("results/dycore_gate/part.xml").findall(".//testcase")
-          passed = [c.get("classname") + "." for c in cases if not len(c)]
+          # (class, name) of every passed case; a property or output is no verdict
+          names = {(c.get("classname"), c.get("name")) for c in cases
+                   if not {e.tag for e in c} & {"failure", "error", "skipped"}}
           # the report does not know what a hook left out; the last line counts it
           last = open("results/dycore_gate/part.log").read().splitlines()[-1]
           assert " passed" in last and " deselected" not in last, last
           for path in sys.argv[1:]:
               module = path[:-len(".py")].replace("/", ".") + "."
-              assert any(p.startswith(module) for p in passed), f"nothing passed in {path}"
+              assert any((c + ".").startswith(module) for c, _ in names), f"nothing passed in {path}"
           # a renamed test is neither skipped nor deselected: every committed run by name
-          names = {(c.get("classname"), c.get("name")) for c in cases if not len(c)}
           def committed(file, key):
               return json.load(open(f"tests/dycore_gate/{file}"))[key]
           probes = {"test_conservation_budgets": [

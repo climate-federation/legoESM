@@ -128,6 +128,8 @@ if outcome != "missing":
             case += "".join(
                 f'<testcase classname="tests.dycore_gate.{module}" name="{test}[{n}]"/>'
                 for n in runs[outcome == "renamed":])
+    # what a passed case may carry besides its verdict
+    case = case.replace('"/>', '"><properties/><system-out/></testcase>')
     if outcome.startswith(("skip", "xfail")):
         kind, _, outcome = outcome.partition(" ")
         name, _, message = outcome.partition("|")
