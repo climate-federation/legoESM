@@ -2469,6 +2469,12 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     "(overrides the calibration)", float(_tau_d))
     # Soil freeze/thaw, same placement: the bake rebuilds ``thermal`` with
     # the switch at its library default, so it must be set after it.
+    if config.land_soil_heat_scheme == "clm5":
+        from legoesm.land.clm_surface_map import clm5_soil_thermal_config
+        from legoesm.land.soil_grid import make_soil_grid
+        cfg = cfg._replace(thermal=clm5_soil_thermal_config(
+            surface_map, make_soil_grid(cfg.soil_grid).z_node))
+    logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")

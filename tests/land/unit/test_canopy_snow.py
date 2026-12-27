@@ -219,7 +219,11 @@ from legoesm.land.multilayer_land import (  # noqa: E402
     MultiLayerLandConfig, init_multilayer_land_state,
     step_multilayer_land_with_diagnostics)
 from legoesm.land.soil_grid import make_soil_grid  # noqa: E402
+from legoesm.land.multilayer_land import land_skin_temperature  # noqa: E402
+from legoesm.land.soil_thermal import (  # noqa: E402
+    SoilThermalConfig, compute_heat_capacity, snow_skin_cap, solve_snow_node_soil_thermal)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig  # noqa: E402
+from legoesm.surface_albedo import snow_cover_fraction  # noqa: E402
 from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization  # noqa: E402
 
 _N = 3   # spruce (cold, snowing) / spruce (warm, unloading) / bare ground
@@ -237,10 +241,12 @@ def _forcing(T_air):
         has_precipitation=o)
 
 
-def _cfg(on=True):
+def _cfg(on=True, node=False):
+    """``node``: one snow thermal layer over the soil and the implicit ground flux."""
     return MultiLayerLandConfig(
         snow_albedo_feedback=True, canopy_snow_masking=True,
-        surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
+        thermal=SoilThermalConfig(snow_insulation=node),
+        surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=node),
         canopy_snow=CanopySnowConfig() if on else None)
 
 
@@ -252,10 +258,11 @@ def _params():
         ALB_VIS=jnp.full(_N, 0.05), ALB_NIR=jnp.full(_N, 0.22))
 
 
-def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0)):
-    cfg = _cfg(on)
+def _run(n_steps, T_air=(258.0, 274.0, 258.0), on=True, s_can0=(5.0, 12.0, 0.0),
+         node=False, ground=60.0):
+    cfg = _cfg(on, node)
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)
-    st = st._replace(snow_depth=jnp.full(_N, 60.0))
+    st = st._replace(snow_depth=jnp.full(_N, ground))
     if on:
         st = st._replace(W_canopy_snow=jnp.asarray(s_can0))
     lp, f, dt = _params(), _forcing(T_air), 1800.0
@@ -287,6 +294,107 @@ def test_land_column_water_closes_with_canopy_snow():
     assert float(s_end[0]) > 5.0          # cold snowing spruce accumulates
     assert float(s_end[1]) < 12.0         # warm spruce unloads
     assert float(s_end[2]) == 0.0         # no plant area: nothing intercepted
+
+
+def _node_step_terms(s, s2, r, so, f, dt):
+    """One step of ``_run(node=True)`` rebuilt from its outputs: heat sent down
+    [W/m2], start temperature of the snow layer, snow that slid off the leaves and
+    snow that reached the ground [kg/m2]."""
+    cfg = _cfg(node=True)
+    vai = _params().LAI + _params().SAI_dom          # 17 m trees: never buried
+    wind = jnp.hypot(f.u_lowest, f.v_lowest)
+    _, ground = canopy_snow_step(s.W_canopy_snow, f.precip_snow, f.T_lowest, wind, vai,
+                                 dt, canopy_snow_water_params(cfg.canopy_snow), cfg.canopy_snow)
+    slid = (ground - f.precip_snow * jnp.exp(-0.5 * vai)) * dt
+    T0 = jnp.minimum(jnp.where(s.snow_depth > 0.0, s.T_snow, s.T_soil[:, 0]), constants.T_freeze)
+    # what the scheme sent down plus every flux the step took back from the air
+    down = so.G_soil + (so.lhflx + so.shflx) - (r.lhflx + r.shflx)
+    return down, T0, slid, ground * dt
+
+
+@pytest.mark.parametrize("ground", [60.0, 0.0])
+def test_snow_layer_energy_closes_with_snow_on_leaves_and_implicit_ground(ground):
+    """RULE 0.  Soil and snow layer gain exactly what the surface sends down plus the
+    geothermal heat.  The one term beside it is the recorded cold content of mass that
+    crosses the land's border at the layer's temperature (the atmosphere's snowfall,
+    frost, sublimation).  Snow sliding off the leaves brings none, also where it makes
+    a new pack on bare ground."""
+    f, dt, _, out = _run(6, node=True, ground=ground)
+    cfg = _cfg(node=True)
+    dz, tf, ci = make_soil_grid(cfg.soil_grid).dz, constants.T_freeze, constants.c_pi
+    moved = 0.0
+    for s, s2, r, so in out:
+        assert int(np.asarray(so.n_held).sum()) == 0
+        down, T0, slid, _ = _node_step_terms(s, s2, r, so, f, dt)
+        assert (np.asarray(T0) < tf).all()                      # no stored-heat melt here
+        C = compute_heat_capacity(s2.theta_soil, cfg.hydraulics, cfg.thermal)
+        gain = (jnp.sum(C * dz * (s2.T_soil - s.T_soil), -1)
+                + ci * (s2.snow_depth * (s2.T_snow - tf) - s.snow_depth * (T0 - tf)))
+        border = ci * (s2.snow_depth - s.snow_depth - slid) * (T0 - tf)
+        np.testing.assert_allclose(np.asarray(gain - border),
+                                   np.asarray((down + cfg.thermal.Q_geothermal) * dt), atol=1e-3)
+        moved = max(moved, float(jnp.max(ci * slid * (tf - T0))))
+    assert moved > 1.0e4        # J/m2 in one step that a missing term would lose
+
+
+def test_implicit_ground_flux_over_the_snow_layer_is_the_consistent_one():
+    """The heat the ground takes is the canopy's own G at its last ground temperature,
+    moved along its slope to the skin that this very flux gives:
+    ``G = G0 - lambda (skin(G) - T_ref)``, the skin covered by the snow that reached
+    the ground.  Checked against an independent solve."""
+    f, dt, _, out = _run(3, node=True, ground=4.0)
+    cfg = _cfg(node=True)
+    grid = make_soil_grid(cfg.soil_grid)
+    for s, s2, r, so in out:
+        down, T0, _, fell = _node_step_terms(s, s2, r, so, f, dt)
+        cover = snow_cover_fraction(s.snow_depth + fell, cfg.land_albedo)
+        Ts, Tg = solve_snow_node_soil_thermal(
+            T0, s.snow_depth, s.T_soil, s.theta_soil, grid, cfg.hydraulics, cfg.thermal,
+            down, dt, snow_cover=cover, empty_cover_swe=cfg.land_albedo.snow_depth_crit, linear=True)
+        skin = (cover * snow_skin_cap(Ts, cfg.thermal.snow_skin_cap_width_K)
+                + (1.0 - cover) * Tg[:, 0])
+        lam, T_ref = so.surface_conductance, so.surface_conductance_T_ref
+        np.testing.assert_allclose(np.asarray(down), np.asarray(so.G_soil - lam * (skin - T_ref)),
+                                   atol=1e-6)
+        start = land_skin_temperature(s, cfg)
+        assert float(jnp.max(jnp.abs(lam * (T_ref - start)))) > 1.0   # T_ref is not the old skin
+
+
+def test_snow_free_land_does_not_feel_the_snow_layer():
+    """No snow anywhere: the layer on or off gives the same soil to round-off."""
+    lp, dt = _params(), 1800.0
+    f = _forcing((285.0, 290.0, 280.0))._replace(precip_snow=jnp.zeros(_N))
+    end = {}
+    for node in (False, True):
+        cfg = _cfg(node=True)
+        cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=node))
+        s = init_multilayer_land_state(_N, cfg, T_init=283.0)
+        for _ in range(4):
+            s = step_multilayer_land_with_diagnostics(
+                s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp)[0]
+        end[node] = np.asarray(s.T_soil)
+    assert np.abs(end[True][:, 0] - 283.0).max() > 0.1
+    np.testing.assert_allclose(end[True], end[False], atol=1e-7)
+
+
+def test_gradient_through_leaf_snow_the_snow_layer_and_the_implicit_ground():
+    """d(snow surface temperature)/d(snow on the leaves) and /d(snow on the ground)
+    of one full step: finite, not zero, equal to a central difference."""
+    cfg, lp = _cfg(node=True), _params()
+    f = _forcing((258.0, 274.0, 258.0))
+    st = init_multilayer_land_state(_N, cfg, T_init=262.0)
+
+    def T_new(x):
+        s = st._replace(W_canopy_snow=jnp.asarray([5.0, 12.0, 0.0]) + jnp.asarray([x[0], x[0], 0.0]),
+                        snow_depth=jnp.full(_N, 20.0) + x[1])
+        return step_multilayer_land_with_diagnostics(
+            s, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=lp)[0].T_snow[1]
+
+    g = np.asarray(jax.grad(T_new)(jnp.zeros(2)))
+    h = 1.0e-3
+    fd = np.asarray([(T_new(h * e) - T_new(-h * e)) / (2 * h) for e in jnp.eye(2)])
+    assert np.isfinite(g).all() and (np.abs(g) > 1e-6).all()
+    np.testing.assert_allclose(g, fd, rtol=1e-3)
 
 
 def test_canopy_sublimation_pays_ls_and_leaves_sh_plus_le():
