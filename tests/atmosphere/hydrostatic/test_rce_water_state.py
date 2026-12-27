@@ -69,3 +69,59 @@ def test_physics_keeps_transported_water_and_dry_mass(
         "--microphysics", microphysics, "--output", str(tmp_path)])
     with pytest.raises(_Done):
         runpy.run_path(str(RUN_RCE), run_name="__main__")
+
+
+def test_droplet_numbers_are_transported_per_mass(tmp_path, monkeypatch, float64):
+    """The Morrison numbers ride the dynamics as counts per kg, and the
+    scheme's per-volume rates change the count, not the ratio (#3101)."""
+    from legoesm.atmosphere.physics.microphysics import morrison
+    from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+
+    numbers, rate, dt = ("N_c", "N_r", "N_i"), 1.0e-3, 75
+    scheme = morrison.morrison_microphysics
+
+    def losing_numbers(T, q_v, hydro, *args, **kwargs):
+        # Only the number budget is under test: every count decays at `rate`.
+        assert isinstance(hydro, HydrometeorState)
+        return scheme(T, q_v, hydro, *args, **kwargs)._replace(
+            **{f"d{n}_dt": -rate * getattr(hydro, n) for n in numbers})
+
+    monkeypatch.setattr(morrison, "morrison_microphysics", losing_numbers)
+    build = component_factory.create_atmosphere_dycore
+
+    def watched(config, grid, sigma):
+        model = build(config, grid, sigma)
+        shape = (*grid.grid_area.shape, sigma.sigma_full.size)
+        profile = jnp.broadcast_to(1.0e8 * (1.0 + sigma.sigma_full), shape)
+
+        def counts(state):
+            """Area-integrated column count of each number tracer."""
+            mass = sigma.layer_thickness_dp(state.p_s.data) * grid.grid_area[..., None]
+            return [float(jnp.sum(mass * state.tracers[n].data)) for n in numbers]
+
+        class Watch:
+            after = None
+
+            def __getattr__(self, name):
+                return getattr(model, name)
+
+            def step(self, state, dt_):
+                if self.after:
+                    assert counts(state) == pytest.approx(
+                        [(1.0 - rate * dt) * c for c in self.after], rel=1e-12)
+                    raise _Done
+                state = model.step(state, dt_)
+                # stands for transport: the script must keep what the core hands it
+                state = state._replace(tracers={**state.tracers, **{
+                    n: state.tracers[n].replace(data=profile) for n in numbers}})
+                self.after = counts(state)
+                return state
+
+        return Watch()
+
+    monkeypatch.setattr(component_factory, "create_atmosphere_dycore", watched)
+    monkeypatch.setattr(sys, "argv", [
+        str(RUN_RCE), "--resolution", "8", "--dt", str(dt), "--days", "1",
+        "--microphysics", "morrison", "--output", str(tmp_path)])
+    with pytest.raises(_Done):
+        runpy.run_path(str(RUN_RCE), run_name="__main__")
