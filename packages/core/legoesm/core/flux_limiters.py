@@ -170,9 +170,12 @@ def fct_in_out_sums(out, width):
     leaves the cell) as a C1 positive part from ABOVE: ``(x + W)^2 / 4W`` on
     ``|x| < W``, exact ``max(x, 0)`` outside, ``W = width`` times the L2 norm of
     the cell's ``out`` (smooth away from all-zero, where an L1 sum ``|out|``
-    kinks as one flux reverses).  ``width = 0`` is the hard sum."""
+    kinks as one flux reverses).  ``width = 0`` is the hard sum, and so is a
+    cell whose ``W^2`` underflows (fp32: norm below 1e-19 / width), where the
+    gradient of the quadratic was 0/0."""
     s2 = jnp.sum(out * out, axis=0)
-    band = width * jnp.where(s2 > 0, jnp.sqrt(jnp.where(s2 > 0, s2, 1.0)), 0.0)
+    wide = width * width * s2 > jnp.finfo(s2.dtype).tiny
+    band = width * jnp.where(wide, jnp.sqrt(jnp.where(wide, s2, 1.0)), 0.0)
 
     def part_up(x):
         inside = jnp.abs(x) < band

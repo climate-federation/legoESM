@@ -271,3 +271,21 @@ class TestDispatchRaisesOnUnknown:
                 dt=300.0,
                 tracer_advection="not_a_real_scheme",
             )
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-12, 1e-17, 1e-19, 1e-21, 0.0])
+def test_fct_sums_at_trace_amounts_fp32(scale):
+    """fp32 sums and gradients stay right when the band's square underflows
+    (cells with a norm below 1e-15 gave NaN or wrong gradients)."""
+    from legoesm.core.flux_limiters import fct_in_out_sums
+    out = jnp.asarray([-2.0, 3e-5, 0.7, 0.0], jnp.float32)[:, None] * jnp.float32(scale)
+    p_in, p_out = fct_in_out_sums(out, 1e-4)
+    assert p_in.dtype == jnp.float32
+    ref_in, ref_out = 2.0 * scale, (0.7 + 3e-5) * scale
+    band = 1e-4 * 2.2 * scale
+    assert ref_in * (1 - 1e-6) <= float(p_in[0]) <= ref_in * (1 + 1e-6) + band
+    assert ref_out * (1 - 1e-6) <= float(p_out[0]) <= ref_out * (1 + 1e-6) + band
+    grad = jax.grad(lambda x: fct_in_out_sums(x, 1e-4)[1].sum())(out)
+    assert bool(jnp.all(jnp.isfinite(grad)))
+    if scale > 0.0:
+        assert abs(float(grad[2, 0]) - 1.0) < 1e-3

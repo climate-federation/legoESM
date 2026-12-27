@@ -138,7 +138,9 @@ def test_energy_exchange_heat_and_salt(core, limit, floor):
     heat = rho_0 * constants.c_sw * (content(s, s.T.data) - content(s0, s0.T.data))
     assert exchanged / float(jnp.sum(area)) > (1e3 if floor else 3e3)  # J/m2: it acts
     assert abs(content(s, s.S.data) / content(s0, s0.S.data) - 1.0) < 1e-14
-    assert heat > -1e-3 * exchanged
+    # the cube returns its friction as heat (0.10-0.14 of the exchange), the others have none
+    assert (0.05 < heat / exchanged < 0.2 if kind == "cubed_sphere"
+            else abs(heat) < 1e-3 * exchanged)
     assert abs(e1.total - e0.total + heat) < limit * exchanged
 
 
