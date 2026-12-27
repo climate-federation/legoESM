@@ -142,9 +142,9 @@ class NeuralGCMSpectralConfig(NamedTuple):
     sfno_history_steps: int = 0
     # Width [kg/kg] of the sfno_full emulator's smooth humidity clip
     # (SFNOPrimitiveEquationConfig.clip_q_width_kg_kg; 0 = the old hard clip).
-    # Suite key ``sfno_clip_q_width_kg_kg``. Default 1e-7 (user 2026-11-09);
-    # runs before that used the hard clip and are not comparable.
-    sfno_clip_q_width_kg_kg: float = 1.0e-7
+    # Existing main trainers retain the hard clip by default. WB decks name
+    # their width explicitly; the WB builder also enables conservative clipping.
+    sfno_clip_q_width_kg_kg: float = 0.0
     crps_finetune_epochs: int = 0
     # Members drawn per optimizer step during stage 2.  U-Cast uses M=2 and
     # reports M=4 as "only marginal" — the cost is linear in M.
@@ -5022,7 +5022,7 @@ def train_sfno_full_spectral(
         # width sfno_clip_q_width_kg_kg (0 = the hard clamp).
         clip_q=True,
         clip_q_width_kg_kg=float(config.sfno_clip_q_width_kg_kg),
-        conserve_water_clip=True,
+        conserve_water_clip=config.sfno_clip_q_width_kg_kg > 0.0,
         # Post-step damping of the vor/div cascade that spectral
         # differentiation of the network's u,v feeds each macro step. Read
         # from the SAME pe_config the dycore rollout uses (never a private

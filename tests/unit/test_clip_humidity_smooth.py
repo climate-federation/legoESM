@@ -10,6 +10,8 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import numpy as np
+import yaml
+from pathlib import Path
 from jax.test_util import check_grads
 
 from legoesm.atmosphere.dynamics.neural.sfno_pe import (
@@ -17,7 +19,9 @@ from legoesm.atmosphere.dynamics.neural.sfno_pe import (
 )
 from legoesm.grids.neural_conservation import clip_humidity
 
-W_DEFAULT = SFNOPrimitiveEquationConfig._field_defaults["clip_q_width_kg_kg"]
+# WB requires a deck width; the general wrapper keeps main's hard default.
+_DECK = Path(__file__).resolve().parents[2] / "config/wb/campaign/spectral_t63_sfno_full.yaml"
+W_DEFAULT = yaml.safe_load(_DECK.read_text())["sfno_full"]["clip_q_width_kg_kg"]
 
 # (q [kg/kg], measured gap max(q, 0) - clip(q) at w = 1e-7), per fixture case:
 # negative, zero, inside the band (incl. the worst case q = w/3, gap 4w/27)
@@ -40,6 +44,7 @@ GAP_CASES = (
 
 def test_default_width_is_1e_minus_7():
     assert W_DEFAULT == 1.0e-7
+    assert SFNOPrimitiveEquationConfig._field_defaults["clip_q_width_kg_kg"] == 0.0
 
 
 def test_width_zero_is_the_hard_clip_bitwise():
