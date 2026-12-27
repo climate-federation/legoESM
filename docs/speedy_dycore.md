@@ -548,8 +548,8 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 Measured with the #2750 harness (`integrate` from the branch), with the
 then-default integrated n = 0 tendency. These numbers are superseded: the
 default's mass on this deck is now 2.9e-15. Since the energy
-and momentum closure (2026-12-26) the gate holds both to the plain target: mass
-2e-15, energy 1e-15 (exact: `c_p T + K + phi_s p_s` under a top at zero
+and momentum closure (2026-12-26) the gate holds both to the plain target, mass
+1e-12 and energy 1e-13, and measures 1.4e-15 and 1.0e-15 (exact: `c_p T + K + phi_s p_s` under a top at zero
 pressure). The earlier measurement and its budget, for the record:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
 - variant: `T30L8 cfg=7db0ab6f33` (measured at 074f1e6f42+; the digest moves with any code change)

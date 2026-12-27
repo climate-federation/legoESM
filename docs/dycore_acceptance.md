@@ -57,8 +57,8 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     widen its fp32 state and round the result back; copies do not count, and
     a `while` loop in fp64 counts as all of it, since the trace does not know
     its length).  It is under 0.04 (mass and energy sums) in every core but two
-    oceans that solve in fp64 by design, the cube (0.91, the barotropic FV3
-    solver) and lat-lon (0.16, flux divergences), and the two spectral
+    oceans that solve in fp64 by design, the cube (0.90, the barotropic FV3
+    solver) and lat-lon (0.14, flux divergences), and the two spectral
     hydrostatic cores, which transform their state in fp64 for those sums
     (SPEEDY 0.35, T21 with wind 0.12: with fp32 transforms the energy noise is
     4 times larger); their limits may only shrink.
@@ -857,7 +857,8 @@ diagnostics; see "Known debt"):
 - DECLARED, shallow-water cores: they have no temperature, so the energy that
   hyperdiffusion, divergence damping and upwinding take from the flow leaves the
   budget.  Mass is exact (1e-13).  Energy lost over the probe run, relative: cube
-  7.1e-7, spectral 3.9e-7 (Rossby-Haurwitz wave), lat-lon 2.4e-10, MPAS 2.2e-13 (`budgets.json`).
+  7.1e-7, spectral 3.9e-7 (Rossby-Haurwitz wave), lat-lon 2.4e-10, MPAS 2.2e-13 (`budgets.json`); the gate
+  refuses a gain.
 - STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
   spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
   pass and left `MOIST_PENDING`. Still held:
@@ -969,7 +970,10 @@ diagnostics; see "Known debt"):
   heat, against the energy of flow and position, |E0| ~3.5e23 J.  It drifts by 1.5e-11 (lat-lon), 1.6e-11 (MPAS), 2.4e-11
   (spectral) and 3e-12 (cube) of |E0| in 20 steps of 600 s.  Without the heat the
   same runs show 4.4e-8 (1.6e16 J, 2.5 mW/m2; 5e-11 with `K_v` = 0): the water that the `K_v` = 1e-4
-  background diffusion lifts, which the heat pays for.  What is left on lat-lon is
+  background diffusion lifts, which the heat pays for.  The start states are 4000 m
+  deep since 2026-12-27, as their coordinate, not 5500 m: |E0| fell from 8.4e23 J and
+  the same lift was 1.9e-8 of it; the cube's momentum drift, per unit of its smaller
+  mass, rose from 2.7e-7 to 3.8e-7 m/s.  What is left on lat-lon is
   5e12 J, 3e-4 of that lift (1 uW/m2; 2e11 J without mixing): the density at half the
   pressure stands for its mean over the water above and over the layer.  Two Gauss
   points in pressure alone leave 2.6e13 J: the two errors cancel in part, so both

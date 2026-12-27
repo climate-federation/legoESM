@@ -39,7 +39,27 @@ def test_probe_within_budget(name):
     if not result.momentum_drift_max <= MOMENTUM_LIMITS[name]:
         errs.append(f"{name}: momentum drift {result.momentum_drift_max:.3e} "
                     f"m/s over the limit {MOMENTUM_LIMITS[name]:.3e}")
+    errs += gain_failures(result)
     assert not errs, "\n".join(errs)
+
+
+def gain_failures(r) -> list[str]:
+    """A shallow-water core has no heat to hold what its damping takes: its
+    energy limit is the size of a declared loss, never of a gain."""
+    if r.name.startswith("sw_") and not r.energy_rel_end <= 1e-14:
+        return [f"{r.name}: gained energy, {r.energy_rel_end:.3e} of it"]
+    return []
+
+
+def test_planted_shallow_water_energy_gain_fails():
+    lost = _ok("sw_spectral", energy_rel_end=-3.9e-7, energy_rel_max=3.9e-7,
+               solver=BUDGETS["sw_spectral"]["measured"]["solver"])
+    assert gain_failures(lost) == []
+    gained = dataclasses.replace(lost, energy_rel_end=3.9e-7)
+    assert check_probe_result(gained, BUDGETS["sw_spectral"], REGISTRY,
+                              FROZEN_LEGACY) == []      # its size alone passes
+    assert "gained energy" in gain_failures(gained)[0]
+    assert gain_failures(dataclasses.replace(lost, energy_rel_end=math.nan))
 
 
 @pytest.mark.parametrize("name,switches", [

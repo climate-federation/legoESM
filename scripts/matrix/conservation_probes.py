@@ -72,6 +72,7 @@ class ProbeResult:
     mass_rel_max: float
     energy_rel_max: float
     mass_rel_end: float
+    #: signed, of the energy component that changed most: < 0 a loss
     energy_rel_end: float
     n_steps: int
     wall: float
@@ -1341,10 +1342,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         for j, (a, b) in enumerate(zip(e0, _components(e_d), strict=True)):
             raw_max = _latch_max(raw_max, rel_drift(a, b))
             d = rel_drift(a, b - work)
-            e_rel = _latch_max(e_rel, d)
+            if not d <= abs(e_rel):
+                e_rel = math.copysign(d, b - work - a)
+            e_max = _latch_max(e_max, d)
             e_comp[j] = _latch_max(e_comp[j], d)
         m_max = _latch_max(m_max, m_rel)
-        e_max = _latch_max(e_max, e_rel)
     jax.block_until_ready(jax.tree.leaves(state))
     wall = time.time() - t0
     if fault:                          # non-finite / off-precision: fails
