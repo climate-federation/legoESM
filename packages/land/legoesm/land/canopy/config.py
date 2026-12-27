@@ -751,6 +751,10 @@ class CanopyLandParams(NamedTuple):
     SAI_dom: jax.Array | None = None
     hbot_dom: jax.Array | None = None
     pft_dom: jax.Array | None = None
+    # Every plant type of the column, shape (ncol, 17, 5): area share (sums to 1,
+    # type 0 = bare ground), leaf area, stem area, height of the canopy's top and
+    # bottom [m].  Read ONLY by ``MultiLayerLandConfig.canopy_two_stream_albedo``.
+    plant_types: jax.Array | None = None
 
     # ---- Canopy band albedo and leaf emissivity (per-column; optional) ----
     # Snow-free band albedo of the vegetation itself.  When set (with the

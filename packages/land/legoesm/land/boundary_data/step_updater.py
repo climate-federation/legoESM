@@ -118,16 +118,24 @@ class CanopyUpdaterInputs(NamedTuple):
     # with its leaf area (None = the dominant type's values)
     mixture: jnp.ndarray | None = None          # (ncol, 3) fC4, C3, C4 when stationary
     leaf_area_pft: jnp.ndarray | None = None    # (ncol, npft) annual mean, transient cover
+    # For CanopyLandParams.plant_types (None = not built): leaf area, stem area, top
+    # and bottom height of every type, (12, ncol, npft, 4), and the cover shares
+    # (ncol, npft), None when they follow the year.
+    types_monthly: jnp.ndarray | None = None
+    types_frac: jnp.ndarray | None = None
 
 
 def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
-                              plant_mixture=False, vcmax25_scale=None) -> CanopyUpdaterInputs:
+                              plant_mixture=False, vcmax25_scale=None,
+                              plant_types=False) -> CanopyUpdaterInputs:
     """The setup-time, step-invariant half of the canopy per-step updater.
 
     ``plant_mixture`` (``CanopyConfig.plant_mixture``): capacity and C4 share of
     the leaves of all plant types of a column instead of the dominant type's.
     ``vcmax25_scale`` (``CanopyConfig.vcmax25_scale_per_pft``): factor on each
     plant type's leaf capacity.
+    ``plant_types``: also carry area share, leaves, stems and heights of every
+    type (``CanopyLandParams.plant_types``).
     """
     _glac_vis = GLACIER_ALB_VIS if glacier_alb is None else float(glacier_alb[0])
     _glac_nir = GLACIER_ALB_NIR if glacier_alb is None else float(glacier_alb[1])
@@ -162,7 +170,7 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         hbot_monthly = jnp.asarray(gsd.hbot_monthly)
         pft_years = pft_raw
         years = jnp.asarray(np.asarray(gsd.years, dtype=np.float64))
-        dom_idx = None
+        dom_idx = fracs = None
     return CanopyUpdaterInputs(
         lai_monthly=lai_monthly,
         htop_monthly=htop_monthly,
@@ -179,11 +187,16 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         lut_isveg=jnp.asarray(lut["is_veg"]),
         glac_vis=jnp.asarray(_glac_vis), glac_nir=jnp.asarray(_glac_nir),
         bare_fb=bare_canopy_params(ncol, pft_root_params=pft_root_params,
-                                   soil_bounds=True, canopy_structure=True),
+                                   soil_bounds=True, canopy_structure=True,
+                                   plant_types=plant_types),
         lut_root_depth=None if _rta is None else _rta["root_depth"],
         lut_theta_wp=None if _rta is None else _rta["theta_wp"],
         lut_theta_fc=None if _rta is None else _rta["theta_fc"],
         dom_idx=dom_idx, mixture=mixture, leaf_area_pft=leaf_area_pft,
+        types_monthly=None if not plant_types else jnp.stack(
+            [jnp.asarray(getattr(gsd, f"{k}_monthly"))
+             for k in ("lai", "sai", "htop", "hbot")], axis=-1),
+        types_frac=fracs if plant_types else None,
     )
 
 
@@ -220,6 +233,9 @@ def slice_canopy_updater(pre: CanopyUpdaterInputs, idx) -> CanopyUpdaterInputs:
         mixture=None if pre.mixture is None else pre.mixture[idx_jnp],
         leaf_area_pft=(None if pre.leaf_area_pft is None
                        else pre.leaf_area_pft[idx_jnp]),
+        types_monthly=(None if pre.types_monthly is None
+                       else pre.types_monthly[:, idx_jnp]),
+        types_frac=None if pre.types_frac is None else pre.types_frac[idx_jnp],
     )
 
 
@@ -270,6 +286,16 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     LAI = jnp.where(ice, 0.0, LAI)
     SAI = jnp.where(ice, 0.0, SAI)
     hbot = jnp.clip(jnp.where(jnp.isfinite(hbot_surf), hbot_surf, 0.0), 0.0, hc)
+    plant_types = None
+    if pre.types_monthly is not None:
+        m = interp_monthly(pre.types_monthly, doy)             # (ncol, npft, 4)
+        lai_p, sai_p, top_p, bot_p = jnp.moveaxis(
+            jnp.where(jnp.isfinite(m), m, 0.0), -1, 0)
+        veg_p = jnp.where(ice[:, None], 0.0, pre.lut_isveg)
+        top_p = jnp.maximum(jnp.where(top_p > 0.0, top_p, pre.lut_hc), HC_MIN_M)
+        plant_types = jnp.stack(
+            [fracs if pre.types_frac is None else pre.types_frac, lai_p * veg_p,
+             sai_p * veg_p, top_p, jnp.clip(bot_p, 0.0, top_p)], axis=-1)
     # Same bounds as build_canopy_params (glacier: dry == sat == ice albedo).
     dry_vis, dry_nir, sat_vis, sat_nir = (
         jnp.where(ice, g, b) for g, b in zip(
@@ -289,6 +315,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         ALB_VIS_DRY=dry_vis, ALB_VIS_SAT=sat_vis,
         ALB_NIR_DRY=dry_nir, ALB_NIR_SAT=sat_nir,
         SAI_dom=SAI, hbot_dom=hbot, pft_dom=dom_idx.astype(LAI.dtype),
+        plant_types=plant_types,
         # None when not selected -> multilayer_land._get falls back to the
         # scalar MultiLayerLandConfig values (behaviour-preserving).
         root_depth=(None if pre.lut_root_depth is None
@@ -303,7 +330,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
 
 
 def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
-                                  pft_root_params=None):
+                                  pft_root_params=None, plant_types=False):
     """Build a JAX-pure ``(theta_top, doy, year) -> (land_params, lai_col)``
     closure for use inside a ``lax.scan`` time loop.
 
@@ -320,6 +347,8 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     per-column root-zone fields at the (traced) dominant PFT.  Like
     ``glacier_alb`` it MUST match what was passed to ``init_land_surface_data``,
     since this updater rebuilds the params every step.
+
+    ``plant_types`` (canopy schemes only) also fills ``CanopyLandParams.plant_types``.
 
     Splits :func:`~legoesm.land.boundary_data.surface_data_to_land_params` +
     :func:`~legoesm.land.boundary_data.fill_land_param_gaps` into a static
@@ -354,7 +383,8 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
         pre = precompute_canopy_updater(gsd, glacier_alb=glacier_alb,
                                         pft_root_params=pft_root_params,
                                         plant_mixture=surface_scheme.plant_mixture,
-                                        vcmax25_scale=surface_scheme.vcmax25_scale_per_pft)
+                                        vcmax25_scale=surface_scheme.vcmax25_scale_per_pft,
+                                        plant_types=plant_types)
 
         def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
             """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the

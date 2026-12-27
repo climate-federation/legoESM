@@ -112,7 +112,9 @@ from legoesm.land.canopy.interception import (
 )
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.radiative_transfer import (
+    bands_absorbing,
     broadband_albedo,
+    canopy_column_albedo,
     canopy_masked_snow_albedo,
     clm5_exposed_area,
     split_sw_components,
@@ -545,6 +547,25 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
     fcansno = (0.0 if snocan is None else canopy_snow_fraction(
         snocan, _canopy_exposed_vai(lp, lai, swe, config),
         _canopy_snow_params(config), config.canopy_snow))
+    if config.canopy_two_stream_albedo:
+        if lp.plant_types is None or LAI_override is not None:
+            raise ValueError(
+                "canopy_two_stream_albedo needs every plant type of the column "
+                "(CanopyLandParams.plant_types, make_step_land_params_updater("
+                "plant_types=True)) with prescribed leaf area")
+        share, lai_p, sai_p, top_p, bot_p = jnp.moveaxis(lp.plant_types, -1, 0)
+        kinds = jnp.arange(share.shape[1])
+        col = lambda x: jnp.broadcast_to(x, swe.shape)[:, None]
+
+        def mixed(a):
+            # Area mean of the types over one ground; written around the ground so
+            # that it is exact where no plant shows.
+            ground = snowy_fn(a)
+            return ground + jnp.sum(share * (canopy_column_albedo(
+                col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(f_snow),
+                col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
+                - col(ground)), axis=1)
+        return mixed
     return lambda a: canopy_masked_snow_albedo(
         a, snowy_fn(a), band, jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc,
         lp.hbot_dom, lp.pft_dom, f_snow, depth, forcing.cos_zenith, f_dif,
@@ -678,6 +699,13 @@ def _step_multilayer_land_impl(
     # area-weighted band aggregates; ``band_net_radiation`` (below) replaces the
     # cell-mean radiation in ``G_surface`` with the banded per-band balance.
     bands = config.elev_bands
+    if forcing.sw_net is not None and (
+            land_params is None
+            or not isinstance(config.surface_scheme, TwoLeafCanopyConfig)):
+        raise ValueError(
+            "forcing.sw_net (the sunlight the radiation solve delivered) is taken "
+            "only by the two-leaf canopy with land_params; elsewhere it would be "
+            "silently ignored")
     if config.canopy_snow_masking and (
             bands is not None
             or not isinstance(config.surface_scheme, TwoLeafCanopyConfig)
@@ -687,6 +715,10 @@ def _step_multilayer_land_impl(
             "canopy_snow_masking is implemented only for the two-leaf canopy with "
             "snow_albedo_feedback on, a latitude field, canopy land_params and no "
             "elevation bands; anywhere else it would be silently inert")
+    if config.canopy_two_stream_albedo and not config.canopy_snow_masking:
+        raise ValueError(
+            "canopy_two_stream_albedo is the whole-column form of "
+            "canopy_snow_masking and needs it on; alone it would be silently inert")
     _canopy_snow_on = config.canopy_snow is not None
     if _canopy_snow_on and (
             not config.canopy_snow_masking or config.snow_scheme != "bulk"
@@ -1019,6 +1051,13 @@ def _step_multilayer_land_impl(
                               for ib in (0, 1))
             lp = lp._replace(ALB_VIS=_vis(lp.ALB_VIS), ALB_NIR=_nir(lp.ALB_NIR))
             _alpha_applied = broadband_albedo(lp.ALB_VIS, lp.ALB_NIR)
+        if forcing.sw_net is not None:
+            # The solve reflected with the albedo of an earlier export (other sun,
+            # snow and soil water): absorb what it delivered, not what today's
+            # bands would.
+            _v, _n = bands_absorbing(lp.ALB_VIS, lp.ALB_NIR, forcing.sw_down,
+                                     forcing.sw_net)
+            lp = lp._replace(ALB_VIS=_v, ALB_NIR=_n)
         surface_out = compute_two_leaf_canopy_fluxes(
             T_soil_top=T_surface,
             forcing=forcing,
@@ -2542,7 +2581,9 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_fall, 0.0)
     # W/m2, positive up: what the surface absorbed and what the soil column gets from
     # below, less that melt
-    sensible = ((1.0 - albedo) * sw_down + lw_down - lw_up
+    absorbed = ((1.0 - albedo) * sw_down if forcing.sw_net is None else
+                _of_step(forcing.sw_net, 0.0))
+    sensible = (absorbed + lw_down - lw_up
                 + config.thermal.Q_geothermal - melt * snowfall)
     inert = dict(
         T_sfc=T_prev, T_rad=T_prev,

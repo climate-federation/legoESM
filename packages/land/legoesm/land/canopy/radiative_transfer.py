@@ -109,6 +109,25 @@ def broadband_albedo(ALB_VIS: jax.Array, ALB_NIR: jax.Array) -> jax.Array:
             + _UV_FRACTION * _RHO_UV)
 
 
+def bands_absorbing(ALB_VIS, ALB_NIR, sw_down, sw_net):
+    """The band albedos with which the two-leaf RT absorbs exactly ``sw_net`` of
+    ``sw_down`` [W/m2] (the UV band keeps ``_RHO_UV``; no light: unchanged).
+
+    Less than these bands would absorb: one factor on both absorptances; more:
+    one factor on both reflectances.  Each band so stays between 0 and 1.  The
+    two forms meet where nothing changes, with a kink in the slope there."""
+    lit = sw_down > 0.0
+    own = _PAR_FRACTION * ALB_VIS + _NIR_FRACTION * ALB_NIR
+    both = _PAR_FRACTION + _NIR_FRACTION
+    refl = jnp.where(lit, 1.0 - sw_net / jnp.where(lit, sw_down, 1.0)
+                     - _UV_FRACTION * _RHO_UV, own)
+    less = refl >= own
+    absorb = (both - refl) / jnp.where(less, both - own, 1.0)
+    reflect = refl / jnp.where(less, 1.0, own)
+    return tuple(jnp.where(less, 1.0 - absorb * (1.0 - a), reflect * a)
+                 for a in (ALB_VIS, ALB_NIR))
+
+
 def _floor_soil_absorption(total: jax.Array, q_sun: jax.Array, q_sh: jax.Array):
     """Return ``(I_soil, q_sun, q_sh)`` with the ground's share of ``total``
     floored at zero and the leaf shares scaled to keep the sum exact.
@@ -906,29 +925,47 @@ def canopy_masked_snow_albedo(alb_snowfree, alb_snowy, band, LAI, SAI, htop,
     SurfaceAlbedoMod.F90 1327-1331), applied to the snowy term only (the
     snow-free reference has no canopy snow by construction); 0 = bare
     branches."""
-    xl_t, rhol_t, taul_t, rhos_t, taus_t = (jnp.asarray(t) for t in _clm5_pft_optics())
-    ip = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
+    column = canopy_column_albedo(alb_snowy, band, LAI, SAI, htop, hbot, pft_index,
+                                  f_snow, snow_depth, cosz, f_diffuse, fcansno)
     elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
                                    snow_depth)
-
-    def _ts(lai, sai, ground, fcs=0.0):
-        vai = lai + sai
-        f_leaf = lai / jnp.maximum(vai, _CLM_MPE)
-        albd, albi = clm5_two_stream_albedo(
-            vai, f_leaf, rhol_t[ip, band], taul_t[ip, band], rhos_t[ip, band],
-            taus_t[ip, band], xl_t[ip], cosz, ground,
-            fcansno=fcs, omega_snow=_CLM_OMEGA_SNOW[band])
-        return f_diffuse * albi + (1.0 - f_diffuse) * albd
-
     tlai = jnp.where(LAI < _CLM_VAI_CUT, 0.0, LAI)
     tsai = jnp.where(SAI < _CLM_VAI_CUT, 0.0, SAI)
     # Parenthesised so a zero increment returns alb_snowfree bit-exactly.  No
     # EXPOSED plant area (none at all, or all buried) returns alb_snowy
     # bit-exactly, the unmasked model value: CTSM puts elai + esai = 0 in its
     # non-vegetated albedo filter (SurfaceAlbedoMod 805-814).
-    masked = alb_snowfree + (_ts(elai, esai, alb_snowy, fcansno)
-                             - _ts(tlai, tsai, alb_snowfree))
+    masked = alb_snowfree + (column - _light_mean_two_stream(
+        tlai, tsai, alb_snowfree, band, pft_index, cosz, f_diffuse))
     return jnp.where(elai + esai > 0.0, masked, alb_snowy)
+
+
+def _light_mean_two_stream(lai, sai, ground, band, pft_index, cosz, f_diffuse,
+                           fcansno=0.0):
+    """CLM5 two-stream column albedo of one band for the step's mix of beam and
+    diffuse light, with the leaf and stem optics of the plant type."""
+    xl_t, rhol_t, taul_t, rhos_t, taus_t = (jnp.asarray(t) for t in _clm5_pft_optics())
+    ip = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
+    vai = lai + sai
+    albd, albi = clm5_two_stream_albedo(
+        vai, lai / jnp.maximum(vai, _CLM_MPE), rhol_t[ip, band], taul_t[ip, band],
+        rhos_t[ip, band], taus_t[ip, band], xl_t[ip], cosz, ground,
+        fcansno=fcansno, omega_snow=_CLM_OMEGA_SNOW[band])
+    return f_diffuse * albi + (1.0 - f_diffuse) * albd
+
+
+def canopy_column_albedo(ground, band, LAI, SAI, htop, hbot, pft_index, f_snow,
+                         snow_depth, cosz, f_diffuse, fcansno=0.0):
+    """CLM5's column albedo of one band: the two-stream of the leaves and stems
+    that show above the snow over ``ground`` (soil and snow); ``ground`` itself,
+    bit for bit, where none does.  Arguments as in
+    :func:`canopy_masked_snow_albedo`.  Known difference: ``cosz`` and
+    ``f_diffuse`` are those of the step that exports the albedo, CLM's those of
+    the coming radiation call."""
+    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
+                                   snow_depth)
+    return jnp.where(elai + esai > 0.0, _light_mean_two_stream(
+        elai, esai, ground, band, pft_index, cosz, f_diffuse, fcansno), ground)
 
 
 # ---------------------------------------------------------------------------

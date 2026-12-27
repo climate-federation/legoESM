@@ -340,6 +340,7 @@
   "land_canopy_snow_temperature_width_K": null,
   "land_canopy_solve_group": null,
   "land_canopy_stress_b0": true,
+  "land_canopy_two_stream_albedo": false,
   "land_canopy_zeta_cap_smoothing_width": null,
   "land_compute_precision": "policy",
   "land_cover_surfdata": "",
