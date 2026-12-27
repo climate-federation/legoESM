@@ -74,7 +74,7 @@ from legoesm.parallel.voronoi_partition import complete_cell_rings
 logger = logging.getLogger(__name__)
 
 SPMD_AXIS = "device"
-_DEFAULT_HALO_DEPTH = 2
+DEFAULT_HALO_DEPTH = 2
 
 
 class MPASOceanSPMDLayout(NamedTuple):
@@ -102,7 +102,7 @@ class MPASOceanSPMDLayout(NamedTuple):
     vertex_owner: np.ndarray    # (nVertices,) owning device (smallest incident cell)
     upup: tuple | None      # stacked (upup_pos, upup_neg) per device, or None
     mesh_statics: dict      # Python ints/floats re-applied to the local mesh in-body
-    halo_depth: int = _DEFAULT_HALO_DEPTH   # cell rings every refresh fills
+    halo_depth: int = DEFAULT_HALO_DEPTH   # cell rings every refresh fills
     complete_cell_rings: int = 0  # voronoi_partition.complete_cell_rings
 
     @property
@@ -190,7 +190,7 @@ def build_mpas_ocean_spmd_layout(
     mesh: VoronoiMesh,
     n_devices: int,
     *,
-    halo_depth: int = _DEFAULT_HALO_DEPTH,
+    halo_depth: int = DEFAULT_HALO_DEPTH,
     n_cells_real: int | None = None,
     tracer_advection: str = "upwind",
     nlev: int = 1,
@@ -287,34 +287,6 @@ def build_mpas_ocean_spmd_layout(
         halo_depth=int(halo_depth),
         complete_cell_rings=complete_cell_rings(mesh, partitions),
     )
-
-
-def halo_depth_for_config(config) -> int:
-    """Cell-halo depth the MPAS ocean SPMD layout needs for ``config``.
-
-    The global-polynomial barotropic preconditioner ("gpoly", K terms)
-    evaluates K-1 sweeps of the one-ring Helmholtz redundantly on the halo.
-    The partition closes the nominal ``halo_depth`` rings under cellsOnEdge
-    twice (``_close_halo_under_cellsOnEdge(n_passes=2)``), so the local block
-    holds depth+2 rings and the sweeps need depth >= K-2 (measured exact at
-    K=4/6/8 with depth 2/4/6, wrong one ring shallower). K=4 fits the
-    historical 2.
-
-    ``config`` must be resolved (``model.config`` is): an unset PCG field is
-    refused, because the depth cannot be known before the backend's
-    preconditioner is."""
-    unset = [k for k in ("barotropic_implicit_pcg_variant",
-                         "barotropic_implicit_pcg_precond",
-                         "barotropic_implicit_pcg_fixed_iters")
-             if getattr(config, k, "") is None]
-    if unset:
-        raise ValueError(
-            f"halo_depth_for_config needs a resolved config; {', '.join(unset)} "
-            "unset (apply resolve_barotropic_pcg_defaults first)")
-    if str(getattr(config, "barotropic_implicit_pcg_precond", "")) == "gpoly":
-        return max(_DEFAULT_HALO_DEPTH,
-                   int(config.barotropic_implicit_pcg_poly_sweeps) - 2)
-    return _DEFAULT_HALO_DEPTH
 
 
 def _mesh_statics(mesh: VoronoiMesh, max_lc: int, max_le: int, max_lv: int) -> dict:

@@ -126,7 +126,7 @@ def test_the_timed_blocks_are_not_gated_on_the_rank():
 def test_gpoly_flag_and_halo_depth_default():
     """--pcg-precond gpoly reaches the config; --halo-depth is unset by
     default so the layout depth comes from the config's own requirement."""
-    from legoesm.parallel.voronoi_spmd_ocean import halo_depth_for_config
+    from legoesm.ocean.mpas_config import halo_depth_for_config
     assert _resolved(["--pcg-precond", "gpoly", "--pcg-variant", "standard",
                       "--pcg-fixed-iters", "15"])[
         "barotropic_implicit_pcg_precond"] == "gpoly"
@@ -134,7 +134,7 @@ def test_gpoly_flag_and_halo_depth_default():
     assert args.halo_depth is None
     assert mod.build_parser().parse_args(
         ["--n-devices", "1", "--halo-depth", "4"]).halo_depth == 4
-    cfg = _bundle()
+    cfg = MPASOceanConfig()
     assert halo_depth_for_config(cfg) == 2
     for k, need in ((2, 2), (4, 2), (6, 4), (8, 6)):
         g = cfg._replace(barotropic_implicit_pcg_precond="gpoly",
