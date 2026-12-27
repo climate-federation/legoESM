@@ -247,6 +247,12 @@ cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 
 
 # ---- snow and trees (CLM5) ----------------------------------------------------
 land_canopy_snow_masking: true         # trees hide the snow on the ground
+# Leaves count in the land's brightness (CLM5 two-stream, all plant types of a cell).
+# Without this line snow-free land is as bright as its wet soil (on the original's
+# own July land 8 W/m2 too much reflected at 30-45 N, 3.5 too little at 60-80 N; with
+# it -0.6 and -0.2), and a snowy cell as dark as its dominant tree (January, plant
+# area 1.5 to 3: 26 % reflected against the original's 35; with it 37).
+land_canopy_two_stream_albedo: true
 land_canopy_snow: true                 # snow held on leaves and branches brightens them
 land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
 # ---- sea ice (CICE 5) ---------------------------------------------------------

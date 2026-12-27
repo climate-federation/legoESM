@@ -200,6 +200,28 @@ def test_delta_form_limits_are_exact():
     assert 0.3 < h < 0.74, h
 
 
+def _two_stream(pft, lai, sai, ground, band, cz, f_dif):
+    xl, rhol, taul, rhos, taus = rt._clm5_pft_optics()
+    d, i = clm5_two_stream_albedo(lai + sai, lai / (lai + sai), rhol[pft, band], taul[pft, band],
+                                  rhos[pft, band], taus[pft, band], xl[pft], cz, ground)
+    return f_dif * float(i) + (1.0 - f_dif) * float(d)
+
+
+def test_column_albedo_is_the_two_stream_over_the_ground():
+    """The value of the function checked above against CTSM's Fortran, for the
+    step's mix of light; no plants, or plants under the snow: the ground bit for
+    bit; finite at night."""
+    def col(ground, band=0, lai=1.51, sai=0.44, top=16.4, bot=8.2, pft=2, f_snow=0.0, depth=0.0, cz=0.3):
+        return float(rt.canopy_column_albedo(*(np.array([v]) for v in (ground,)), band, *(
+            np.array([float(v)]) for v in (lai, sai, top, bot, pft, f_snow, depth, cz, 0.25)))[0])
+    for band, soil in ((0, 0.11), (1, 0.22)):
+        np.testing.assert_allclose(col(soil, band), _two_stream(2, 1.51, 0.44, soil, band, 0.3, 0.25),
+                                   rtol=1e-13)
+    assert col(0.17, lai=0.0, sai=0.0) == 0.17
+    assert col(0.74, lai=0.3, sai=0.4, top=0.5, bot=0.0, pft=13, f_snow=1.0, depth=0.5) == 0.74
+    assert np.isfinite(col(0.11, cz=0.0))
+
+
 def test_boreal_forest_hides_snow():
     """Needleleaf evergreen boreal in December over deep snow: the unmasked
     0.74 drops to the dark canopy (bare-branch bound, no canopy snow)."""
@@ -239,10 +261,23 @@ def _forcing(sw=SW):
         has_precipitation=jnp.ones(n))
 
 
-def _step(masking, sw=SW):
+# shares of the columns' types: forest (2) with a third of grass (13), or bare
+MIX = {2: (0.6, 1.5, 0.44, 16.0, 8.0), 13: (0.3, 0.8, 0.2, 0.5, 0.0), 0: (0.1, 0.0, 0.0, 0.1, 0.0)}
+
+
+def _plant_mix():
+    m = np.zeros((NCOL, 17, 5))
+    for p, v in MIX.items():
+        m[[0, 1, 3], p] = v
+    m[2, 0, 0] = 1.0
+    return jnp.asarray(m)
+
+
+def _step(masking, sw=SW, two_stream=False, **params):
     cfg = MultiLayerLandConfig(snow_albedo_feedback=True,
                                surface_scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
-                               canopy_snow_masking=masking)
+                               canopy_snow_masking=masking,
+                               canopy_two_stream_albedo=two_stream)
     state = init_multilayer_land_state(NCOL, cfg, T_init=265.0)
     # forest no snow / forest deep snow / bare deep snow / forest thin snow
     state = state._replace(snow_depth=jnp.asarray([0.0, 200.0, 200.0, 5.0]),
@@ -251,7 +286,7 @@ def _step(masking, sw=SW):
         LAI=jnp.asarray([1.5, 1.5, 0.0, 1.5]), SAI_dom=jnp.asarray([0.44, 0.44, 0.0, 0.44]),
         hc=jnp.full(NCOL, 16.0), hbot_dom=jnp.full(NCOL, 8.0),
         pft_dom=jnp.asarray([2.0, 2.0, 0.0, 2.0]),
-        ALB_VIS=jnp.full(NCOL, 0.06), ALB_NIR=jnp.full(NCOL, 0.12))
+        ALB_VIS=jnp.full(NCOL, 0.06), ALB_NIR=jnp.full(NCOL, 0.12), **params)
     new, resp, _, sfc = step_multilayer_land_with_diagnostics(
         state, _forcing(sw), cfg, 1.0, 600.0, lat=jnp.full(NCOL, 1.1),
         land_params=lp)
@@ -283,6 +318,31 @@ def test_land_step_switch_on_masks_forest_snow_only():
     # absorbed SW = (1 - masked broadband on the PRE-step state) * SW: the canopy
     # RT absorbed with exactly the masked bands
     np.testing.assert_allclose(sw_on, (1.0 - _pre_step_masked()) * SW, rtol=1e-9)
+
+
+def test_land_step_counts_every_plant_type():
+    """The switch: absorption and export are the area mean of the types' two-stream
+    over the same soil (snow-free column, built here type by type); snow between
+    the trees shows (brighter than the dominant tree alone); the bare column stays
+    bit for bit; refused without the masking or without the types."""
+    a_off, sw_off = _step(True)
+    a_on, sw_on = _step(True, two_stream=True, plant_types=_plant_mix())
+    assert a_on[2] == a_off[2] and sw_on[2] == sw_off[2]
+    assert a_on[1] > a_off[1] + 0.05, (a_on[1], a_off[1])
+    cz = jnp.full(1, 0.5)
+    pd, pf, nd, nf, _ = (float(x[0]) for x in rt.split_sw_components(jnp.full(1, SW), cz))
+    want = [sum(v[0] * (g if v[1] + v[2] == 0 else _two_stream(p, v[1], v[2], g, b, 0.5, f))
+                for p, v in MIX.items())
+            for b, g, f in ((0, 0.06, pf / (pd + pf)), (1, 0.12, nf / (nd + nf)))]
+    want = float(rt.broadband_albedo(*want))
+    np.testing.assert_allclose(a_on[0], want, rtol=1e-12)
+    np.testing.assert_allclose(sw_on[0], (1.0 - want) * SW, rtol=1e-9)
+    night, _ = _step(True, sw=0.0, two_stream=True, plant_types=_plant_mix())
+    assert _step.n_held == 0 and np.all(np.isfinite(night)) and 0.02 < night[0] < 0.3, night
+    with pytest.raises(ValueError, match="canopy_two_stream_albedo"):
+        _step(False, two_stream=True, plant_types=_plant_mix())
+    with pytest.raises(ValueError, match="plant_types"):
+        _step(True, two_stream=True)
 
 
 def _pre_step_masked():
@@ -344,14 +404,16 @@ def test_beam_blend_and_night_are_finite():
     assert np.isfinite(night) and night == diff
 
 
-def test_gradients_finite_including_no_canopy_and_night():
+@pytest.mark.parametrize("column", [False, True])
+def test_gradients_finite_including_no_canopy_and_night(column):
     """Reverse-mode gradients stay finite on the masked branch, at VAI = 0
     (where() branch) and at night (cosz = 0, diffuse only)."""
     def f(lai, sai, snowy, depth, cz):
-        return jnp.sum(canopy_masked_snow_albedo(
-            jnp.full(4, 0.06), snowy, 0, lai, sai, jnp.full(4, 16.0),
-            jnp.full(4, 8.0), jnp.asarray([2.0, 2.0, 13.0, 3.0]),
-            jnp.full(4, 0.9), depth, cz, jnp.asarray([0.3, 1.0, 0.5, 0.0])))
+        rest = (0, lai, sai, jnp.full(4, 16.0), jnp.full(4, 8.0),
+                jnp.asarray([2.0, 2.0, 13.0, 3.0]), jnp.full(4, 0.9), depth, cz,
+                jnp.asarray([0.3, 1.0, 0.5, 0.0]))
+        return jnp.sum(rt.canopy_column_albedo(snowy, *rest) if column else
+                       canopy_masked_snow_albedo(jnp.full(4, 0.06), snowy, *rest))
     args = (jnp.asarray([1.5, 0.0, 0.3, 0.0]), jnp.asarray([0.44, 0.0, 0.4, 0.06]),
             jnp.full(4, 0.74), jnp.asarray([0.3, 0.3, 0.2, 0.1]),
             jnp.asarray([0.3, 0.0, 0.5, 0.2]))
@@ -408,6 +470,32 @@ def test_builders_carry_dominant_pft_structure():
         assert float(np.asarray(lp.pft_dom)[0]) == float(nb)
         # uncovered column: bare (no stems, so the snow is never masked)
         assert float(np.asarray(lp.SAI_dom)[1]) == 0.0
+
+
+def test_updater_carries_every_plant_type():
+    """Shares, areas and heights of all types on request (no cover given, or a
+    column the surface file misses: bare ground only), the same after slicing; not
+    built otherwise."""
+    from legoesm.land.boundary_data.step_updater import (
+        apply_canopy_updater, make_step_land_params_updater, precompute_canopy_updater,
+        slice_canopy_updater)
+    from legoesm.land.canopy import CanopyConfig
+    nb, gsd = _boreal_gsd()
+    at = (jnp.asarray([0.28, 0.28]), jnp.asarray(350.0), jnp.asarray(2000.0))
+    assert make_step_land_params_updater(gsd, CanopyConfig())(*at)[0].plant_types is None
+    m = np.asarray(make_step_land_params_updater(gsd, CanopyConfig(), plant_types=True)(*at)[0].plant_types)
+    assert m.shape == (2, 17, 5)
+    np.testing.assert_allclose(m[..., 0].sum(1), 1.0, rtol=1e-12)
+    np.testing.assert_allclose(m[0, nb], [0.7, 1.5, 0.44, 16.0, 8.0], rtol=1e-12)
+    np.testing.assert_allclose(m[0, 12], [0.3, 0.1, 0.3, 0.5, 0.0], rtol=1e-12)
+    assert m[1, 0, 0] == 1.0 and not m[1, 1:, 0].any()
+    hole = gsd._replace(pft_frac=gsd.pft_frac.at[:, 1].set(jnp.nan))
+    h = np.asarray(make_step_land_params_updater(hole, CanopyConfig(), plant_types=True)(*at)[0].plant_types)
+    np.testing.assert_array_equal(h[0], m[0])
+    assert h[1, 0, 0] == 1.0 and not h[1, 1:, 0].any() and not h[1, :, 1:3].any()
+    one = apply_canopy_updater(slice_canopy_updater(
+        precompute_canopy_updater(gsd, plant_types=True), np.array([0])), at[0][:1], *at[1:])[0]
+    np.testing.assert_array_equal(np.asarray(one.plant_types), m[:1])
 
 
 def test_optics_cache_is_safe_under_jit():
