@@ -845,6 +845,10 @@ diagnostics; see "Known debt"):
 
 ## Known debt (open)
 
+- DECLARED, shallow-water cores: they have no temperature, so the energy that
+  hyperdiffusion, divergence damping and upwinding take from the flow leaves the
+  budget.  Mass is exact (1e-13).  Energy lost over the probe run, relative: cube
+  7.1e-7, spectral 5.9e-9, lat-lon 2.4e-10, MPAS 2.2e-13 (`budgets.json`).
 - STRICT moist-buoyancy rule: since #2756 (merged 2026-12-13) the
   spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
   pass and left `MOIST_PENDING`. Still held:

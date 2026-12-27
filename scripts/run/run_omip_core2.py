@@ -7132,8 +7132,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "
                         "barotropic Coriolis in the implicit_cn solver. Raises on the "
                         "tripolar fold, so lat-lon only in practice. Inert on "
-                        "explicit_substep (its knob is barotropic_coriolis=een_metric; "
-                        "--barotropic-coriolis reaches --grid tripole only); True is "
+                        "explicit_substep (its knob is barotropic_coriolis, by default "
+                        "energy_conserving; --barotropic-coriolis reaches --grid "
+                        "tripole only); True is "
                         "refused under explicit_ab2 Coriolis. Default (None) keeps "
                         "the config.")
     p.add_argument("--frictional-heating",

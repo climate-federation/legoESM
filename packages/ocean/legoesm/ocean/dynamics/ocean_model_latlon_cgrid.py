@@ -3328,8 +3328,7 @@ def _forward_backward_coriolis_3d(
 
     # dt times the Coriolis acceleration of u' (from v') and minus that of v'
     # (from u'), so that u' + du(v') and v' - dv(u') are the updates.
-    if getattr(config, "coriolis_baroclinic_operator",
-               "four_point") == "energy_conserving":
+    if config.coriolis_baroclinic_operator == "energy_conserving":
         pre = coriolis_pair_coefficients(
             grid, h_u * u_mask_3d, h_v * v_mask_3d, u.dtype)
 
@@ -4437,8 +4436,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "coriolis_time_scheme must be 'forward_backward', 'trapezoidal' or "
                 f"'trapezoidal_step', got {config.coriolis_time_scheme!r}")
-        if getattr(config, "coriolis_baroclinic_operator", "four_point") not in (
-                "four_point", "energy_conserving"):
+        if config.coriolis_baroclinic_operator not in ("four_point", "energy_conserving"):
             raise ValueError(
                 "coriolis_baroclinic_operator must be 'four_point' or "
                 f"'energy_conserving', got {config.coriolis_baroclinic_operator!r}")
