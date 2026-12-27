@@ -709,6 +709,7 @@ _WB_CONSUMED_TOP_KEYS = frozenset({
     "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
+    "era5_drag_map",
     "era5_sea_ice_climatology",
     "era5_zarr", "eval_years", "learned_position_embedding",
     "near_surface_head",
@@ -2628,8 +2629,16 @@ _ERA5_FLUX_PLANE_KEYS = ("sfc_shf", "sfc_lhf", "sfc_tau_x", "sfc_tau_y",
 
 def wb_flux_climatology(cfg, yml, grid):
     """The CAM6 arm's ERA5 flux climatology (``era5_flux_climatology: true``,
-    owner 2026-11-03), stored next to the state cache; None when unselected."""
+    owner 2026-11-03), stored next to the state cache; None when unselected.
+
+    The CAM6 arm's deck must say how its surface stress acts: ``era5_drag_map:
+    true`` (it follows the model's wind) or ``false`` (the climatology's vector
+    as it is; the runs before 2026-12-27)."""
+    drag = yml.get("era5_drag_map")
     if not yml.get("era5_flux_climatology", False):
+        if drag is not None:
+            raise ValueError("era5_drag_map replaces the stress of the ERA5 flux "
+                             "climatology; it needs era5_flux_climatology: true.")
         return None
     if getattr(cfg, "mode", None) not in ("physics", "sfno_full"):
         raise ValueError("era5_flux_climatology is the CAM6 (physics) arm's "
@@ -2642,9 +2651,25 @@ def wb_flux_climatology(cfg, yml, grid):
     if root is None:
         raise ValueError("era5_flux_climatology needs state_cache_dir (the "
                          "climatology is stored next to the state cache).")
+    if cfg.mode == "physics" and not isinstance(drag, bool):
+        raise ValueError(
+            "the CAM6 arm needs era5_drag_map: true (the surface stress follows "
+            "the model's own wind) or false (the climatology's fixed stress, "
+            "which gives the model's own weather no friction; only to repeat "
+            f"runs from before 2026-12-27), got {drag!r}.")
+    if cfg.mode != "physics" and drag is not None:
+        raise ValueError("era5_drag_map is the CAM6 (physics) arm's surface "
+                         f"stress; mode {cfg.mode} does not read it.")
     from legoesm.training import wb_flux_climatology as wfc
+    drag_cd = None
+    if drag:
+        from legoesm.grids.vertical import create_sigma_coordinate
+        sigma_low = float(create_sigma_coordinate(int(yml["nlev"])).sigma_full[-1])
+        drag_cd = wfc.read_drag_map(wfc.drag_map_path(root, grid, sigma_low),
+                                    int(grid.n_lat) * int(grid.n_lon))
     return wfc.FluxClimatology(wfc.store_path(root, grid),
-                               wb_state_cache_configs(cfg, yml)[1].flux_zarr)
+                               wb_state_cache_configs(cfg, yml)[1].flux_zarr,
+                               drag_cd)
 
 
 def wb_sea_ice_climatology(cfg, yml, grid):
@@ -2696,11 +2721,14 @@ def with_sea_ice_climatology(forcing, clim, t0):
 
 def with_flux_climatology(forcing, clim, t0, n_hours):
     """``forcing`` with the sample's own ERA5 flux planes removed and the
-    climatology's hourly frames from ``t0`` over ``n_hours`` added."""
+    climatology's hourly frames from ``t0`` over ``n_hours`` added, plus the
+    drag map when the climatology carries one."""
     import jax.numpy as jnp
 
     out = {k: v for k, v in forcing.items() if k not in _ERA5_FLUX_PLANE_KEYS}
     out["sfc_flux_frames"] = jnp.asarray(clim.frames(t0, n_hours))
+    if clim.drag_cd is not None:
+        out["sfc_drag_coeff"] = jnp.asarray(clim.drag_cd)
     return out
 
 
