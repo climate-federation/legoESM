@@ -110,6 +110,8 @@ def _resolved_era5_zarr(args):
 
 def build_latlon_config(args):
     """Build an ExperimentConfig for a lat-lon C-grid AMIP run."""
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     ra = _load_run_amip()
     # MPAS reuses this whole driver: the trainers (train_physics_params /
     # train_neural_gcm) take ``model`` and ``grid`` as ARGUMENTS and never
@@ -162,6 +164,9 @@ def build_latlon_config(args):
         "--convection", args.convection,
         "--turbulence", args.turbulence,
         "--microphysics", args.microphysics,
+        "--seifert-beheng-variant", args.seifert_beheng_variant,
+        *(["--icon-2mom-lprogmelt"] if args.icon_2mom_lprogmelt else []),
+        *(["--icon-2mom-luse-mu-dm-rain"] if args.icon_2mom_luse_mu_Dm_rain else []),
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         *(["--morrison-warm-rain-scheme", "kk2000"]
           if args.microphysics == "morrison" else []),
@@ -186,6 +191,14 @@ def build_latlon_config(args):
     if args.ice_skin_prognostic is not None:
         argv.append("--ice-skin-prognostic" if args.ice_skin_prognostic
                     else "--no-ice-skin-prognostic")
+    # Pressure-surface A_h T diffusion: run_amip's flag, forwarded only when
+    # on (off leaves the argv unchanged).  Recorded by the driver manifest.
+    _ah_p = getattr(args, "latlon_ah_pressure_surfaces", False)
+    if not isinstance(_ah_p, bool):
+        raise ValueError(
+            f"latlon_ah_pressure_surfaces must be a bool, got {_ah_p!r}")
+    if _ah_p:
+        argv.append("--latlon-ah-pressure-surfaces")
     parsed = ra.build_arg_parser().parse_args(argv)
     # Land surface model.  This lane builds its ExperimentConfig from a FIXED
     # argv that passes no land flags and no --topography, so until now it
@@ -261,7 +274,7 @@ def _parse_windows(spec: str):
 def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
                       era5_zarr=None, microphysics="none", turbulence="none",
                       convection="none", multi_step_hours=(), grid_kind="latlon",
-                      ice_skin_prognostic=False):
+                      ice_skin_prognostic=False, microphysics_config=None):
     """Build (initial_carries, target_carries, forcings) on the model grid.
 
     Mirrors ``neural_gcm_spectral.load_training_data`` window->time-index
@@ -319,6 +332,7 @@ def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
             microphysics=microphysics_, turbulence=turbulence_,
             convection=convection_,
             ice_skin_prognostic=ice_skin_prognostic,
+            microphysics_config=microphysics_config,
         )
 
     era5_cfg = TrainingERA5Config(dt_hours=6, load_radiation_fluxes=True)
@@ -582,6 +596,12 @@ def train_variant(variant, model, grid, sigma, physics_pipeline, config,
             **trained.to_segment_kwargs(),
         )
     elif variant == "column_nn":
+        from legoesm.core.tracers import option_tracers
+        if option_tracers(config):
+            ics = [carry._replace(option_moisture=None) for carry in ics]
+            eval_data = (
+                [carry._replace(option_moisture=None) for carry in eval_data[0]],
+                *eval_data[1:])
         from legoesm.atmosphere.physics.neural_physics import (
             NeuralPhysics, make_neural_step_unified,
         )
@@ -614,9 +634,22 @@ def train_variant(variant, model, grid, sigma, physics_pipeline, config,
     vdir = outdir / variant
     vdir.mkdir(parents=True, exist_ok=True)
     ckpt = vdir / "params.eqx"
-    eqx.tree_serialise_leaves(str(ckpt), trained)
-    from legoesm.ml.checkpoint_io import write_knob_record
+    import os
+    from legoesm.ml.checkpoint_io import (
+        DYCORE_OPTION_KEYS, write_dycore_record, write_knob_record,
+    )
+    # payload via temp + rename under the two-phase dycore-record protocol
+    # (checkpoint_io.write_dycore_record): an interrupted save is refused
+    _tmp = ckpt.with_name(f"{ckpt.name}.tmp-{os.getpid()}")
+    _dyo = {k: getattr(config.dycore, k) for k in DYCORE_OPTION_KEYS}
+    try:
+        eqx.tree_serialise_leaves(str(_tmp), trained)
+        _stamp = write_dycore_record(ckpt, _dyo, payload=_tmp, committed=False)
+        os.replace(_tmp, ckpt)
+    finally:
+        _tmp.unlink(missing_ok=True)   # consumed by os.replace on success
     write_knob_record(trained, ckpt)
+    write_dycore_record(ckpt, _dyo, stamp=_stamp)   # commit
 
     return {
         "variant": variant,
@@ -663,6 +696,13 @@ def build_parser():
     # would be inert here).  Applied to the CLASSICAL physics variant; the
     # NN-replacement variants subsume these into the learned tendencies.
     p.add_argument("--microphysics", default="kessler")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--clouds", default="xu_randall")
     p.add_argument("--gravity-wave-drag", default="hines")
     p.add_argument("--allow-unfilled-families", action="store_true",
@@ -675,6 +715,12 @@ def build_parser():
     # default sub-cycles (N=6 -> ~hourly at dt~600s, ~15 min at the T106
     # CFL dt~155s) — never every step.  Moot for the NN-replacement variants.
     p.add_argument("--rad-update-steps", type=int, default=6)
+    p.add_argument("--latlon-ah-pressure-surfaces",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   dest="latlon_ah_pressure_surfaces",
+                   help="lat-lon PE: A_h T diffusion partially corrected to "
+                        "pressure surfaces (CAM3 eq. 3.80); default off "
+                        "(run_amip's flag)")
     p.add_argument("--ice-skin-prognostic",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Prognostic sea-ice skin (#2106); unset = auto (on "
@@ -888,6 +934,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
         multi_step_hours=tuple(args.multi_step_hours),
     )
     logger.info("Loading eval data ...")
@@ -899,6 +946,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
     )
 
     scorecard = {}

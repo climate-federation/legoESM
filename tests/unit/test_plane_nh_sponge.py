@@ -21,8 +21,8 @@ import pytest
 
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
-    sponge_profile,
 )
+from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     PlaneCompressibleEulerModel,
     make_flat_plane_terrain_metric,

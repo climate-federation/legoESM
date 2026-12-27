@@ -61,6 +61,7 @@ def make_implicit_newton_solver(
     n_sq_max: float | None = None,
     admissible: Callable | None = None,
     adjoint_unconverged: bool = False,
+    float32_rounding_floor: bool = False,
 ):
     """Build a scaled Levenberg--Marquardt root solver with an IFT VJP.
 
@@ -83,6 +84,14 @@ def make_implicit_newton_solver(
     last iterate) gets the implicit-function adjoint at that iterate,
     ``-(df/dx)^-1 df/dp``, which approaches the root's as the residual left
     there shrinks.
+
+    ``float32_rounding_floor`` lets a float32 solve also accept a residual that
+    float32 cannot reduce further: storing ``x`` moves each component by up to
+    half an ulp, which changes the residual by up to ``eps/2 * |J| |x|``.
+    Because one stiff row can hide an error in a weak direction, the
+    undamped Newton correction must also be below ``sqrt(rtol)`` of ``|x|``
+    (both scaled).  This is a first-order estimate, not a rigorous bound; the
+    absolute ceiling and ``admissible`` still apply.  Float64 solves ignore it.
 
     The working dtype is ``jnp.result_type(x0.dtype, residual.dtype)``:
     ``x_scale``, ``f_scale``, and the ``while_loop`` carry are aligned to that
@@ -166,6 +175,18 @@ def make_implicit_newton_solver(
         residual_0, jacobian_z_0 = residual_jacobian(x_init)
         n_sq_0 = jnp.sum(residual_0 * residual_0)
 
+        def small(x, residual, jacobian_z, n_sq):
+            ok = n_sq <= atol + rtol * n_sq_0
+            if float32_rounding_floor and work_dtype == jnp.float32:
+                z = x / x_scale_w
+                noise = 0.5 * jnp.finfo(work_dtype).eps * (jnp.abs(jacobian_z) @ jnp.abs(z))
+                correction, _ = step(jacobian_z, residual, lam_zero)
+                ok = ok | (
+                    (n_sq <= jnp.sum(noise * noise))
+                    & (jnp.sum(correction * correction) <= rtol * jnp.sum(z * z))
+                )
+            return ok
+
         def cond(state):
             return ~state[-1]
 
@@ -201,7 +222,7 @@ def make_implicit_newton_solver(
                 lam_max,
             )
             iteration_new = iteration + 1
-            converged = (n_sq_new <= atol + rtol * n_sq_0) & accepted(x_new, n_sq_new)
+            converged = small(x_new, residual_new, jacobian_new, n_sq_new) & accepted(x_new, n_sq_new)
             done = (
                 converged
                 | (damping_new >= lam_max)
@@ -218,7 +239,7 @@ def make_implicit_newton_solver(
             )
 
         initial_converged = (n_sq_0 <= atol) & accepted(x_init, n_sq_0)
-        x_final, _, _, n_sq_final, damping, n_iters, _ = jax.lax.while_loop(
+        x_final, r_cert, jacobian_final, n_sq_final, damping, n_iters, _ = jax.lax.while_loop(
             cond,
             body,
             (
@@ -241,14 +262,14 @@ def make_implicit_newton_solver(
         x_out = x_final.astype(x_dtype)
         if work_dtype != x_dtype:
             x_cert = x_out.astype(work_dtype)
-            r_out = fun(x_cert)
-            n_sq_cert = jnp.sum(r_out * r_out)
+            r_cert = fun(x_cert)
+            n_sq_cert = jnp.sum(r_cert * r_cert)
             admissible_ok = accepted(x_cert, n_sq_cert)
         else:
             x_cert = x_final
             n_sq_cert = n_sq_final
             admissible_ok = accepted(x_final, n_sq_final)
-        converged = (n_sq_cert <= atol + rtol * n_sq_0) & admissible_ok
+        converged = small(x_cert, r_cert, jacobian_final, n_sq_cert) & admissible_ok
         tiny = jnp.finfo(n_sq_cert.dtype).tiny
         result = (
             x_out,

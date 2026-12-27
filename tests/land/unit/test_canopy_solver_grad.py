@@ -14,9 +14,8 @@ implicit-function-theorem adjoint.  These tests verify it is *consistent*:
   the finite gradients of the other inputs (La, Vcmax25, ...).
 - The cotangent w.r.t. the initial guess ``x0`` is zero (a fixed point does
   not depend on where the iteration started).
-- A non-converged solve (max_iters = 1) returns a zero gradient when the
-  column falls back to the cold state (``fallback_from_last_iterate=False``),
-  and the implicit-function gradient at its last iterate otherwise.
+- A non-converged solve contributes zero solver cotangent for either
+  physical fallback policy.
 
 Run under JAX_ENABLE_X64=1 for a clean FD comparison.
 """
@@ -25,9 +24,10 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from legoesm.land.canopy.config import CanopyConfig
-from legoesm.land.canopy.solver import CanopyForcingBundle, solve_canopy_closure
+from legoesm.land.canopy.solver import CanopyForcingBundle, solve_canopy_closure, solve_canopy_closure_diag
 
 _a = jnp.asarray
 
@@ -124,15 +124,19 @@ def test_nonconverged_returns_zero_gradient():
     assert float(g) == 0.0
 
 
-def test_nonconverged_last_iterate_carries_a_gradient():
-    cfg_bad = CanopyConfig(tol=1e-12, max_iters=1)   # fallback_from_last_iterate
-    assert not bool(solve_canopy_closure(_X0, _bundle(La=_a(350.0)), cfg_bad)[2])
+@pytest.mark.parametrize("solver", [solve_canopy_closure, solve_canopy_closure_diag])
+def test_retained_last_iterate_never_gets_a_root_adjoint(solver):
+    cfg = CanopyConfig(max_iters=1, fallback_from_last_iterate=True)
+    forcing = _a(350.0)
+    x, _, converged, *_ = solver(_X0, _bundle(La=forcing), cfg)
+    assert not bool(converged)
+    assert jnp.all(jnp.isfinite(x))
+    assert not jnp.array_equal(x, _X0)
 
-    def tf_bad(La):
-        return solve_canopy_closure(_X0, _bundle(La=La), cfg_bad)[0][0]
+    def leaf_temperature(La):
+        return solver(_X0, _bundle(La=La), cfg)[0][0]
 
-    g = float(jax.grad(tf_bad)(_a(350.0)))
-    assert jnp.isfinite(g) and g != 0.0
+    assert float(jax.grad(leaf_temperature)(forcing)) == 0.0
 
 
 def test_cold_calm_forcing_stays_finite():
@@ -344,7 +348,6 @@ def test_two_leaf_public_export_gpp_is_gross():
 # branch with no error.  Guard it at both the config validator and the solver
 # entry (CLAUDE.md dispatch rules).
 # ---------------------------------------------------------------------------
-import pytest
 
 
 def test_config_validate_rejects_unknown_le_module():

@@ -6,8 +6,8 @@ drop-in alternative to the spectral :class:`~legoesm.atmosphere.dynamics.neural.
 
 It shares the SFNO emulator's plumbing verbatim — channel packing
 (:mod:`legoesm.ml.channel_packing`), Z-score normalisation
-(:mod:`legoesm.ml.normalization`), post-hoc dry-air-mass conservation
-(:mod:`legoesm.ml.conservation`) and the SSP-RK time integrator dispatch —
+(:mod:`legoesm.core.normalization`), post-hoc dry-air-mass conservation
+(:mod:`legoesm.grids.neural_conservation`) and the SSP-RK time integrator dispatch —
 so the only thing that changes between the two emulators is the learned
 network.  This is the "modular" contract: the dynamical-core wrapper is
 network-agnostic; SFNO and U-Cast differ only in the ``ml`` model they hold.
@@ -44,7 +44,7 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import SigmaCoordinate
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
 from legoesm.ml.ucast import UCast, UCastConfig
-from legoesm.ml.normalization import (
+from legoesm.core.normalization import (
     NormalizationStats,
     normalize,
     denormalize,
@@ -54,7 +54,7 @@ from legoesm.ml.channel_packing import (
     unpack_pe_output,
     PE3DChannelSpec,
 )
-from legoesm.ml.conservation import (
+from legoesm.grids.neural_conservation import (
     correct_dry_air_mass,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -79,7 +79,7 @@ class UCastPrimitiveEquationConfig(NamedTuple):
         Apply post-hoc dry-air-mass conservation correction.
     correct_moisture_budget : bool
         Moisture-budget correction.  NOT YET WIRED — like the SFNO wrapper,
-        ``correct_moisture`` exists in :mod:`legoesm.ml.conservation` but is
+        ``correct_moisture`` exists in :mod:`legoesm.grids.neural_conservation` but is
         not called here (moisture is a spectral tracer needing synthesis,
         correction and re-analysis).  Defaults to ``False`` so the config does
         not advertise a correction it does not perform.

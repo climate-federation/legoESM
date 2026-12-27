@@ -42,7 +42,7 @@ their drivers in `scripts/run/`.
 ```bash
 python scripts/experiment/validate_templates.py --write-status      # validate all + regen project_status.md
 python scripts/experiment/init_experiment.py 3d_idealized/held_suarez --name hs --output-dir ./runs/hs \
-    -o grid.resolution=96                                            # resolve + override
+    -o grid.resolution=6                                             # resolve + override
 ```
 
 The canonical per-template run-status table is `project_status.md` (repo root),

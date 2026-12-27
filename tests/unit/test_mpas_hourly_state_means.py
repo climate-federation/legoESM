@@ -58,19 +58,30 @@ def hourly_case(tmp_path):
     tree = ast.parse(inspect.getsource(inspect.getmodule(ModelDriver)))
     run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
                and n.name == '_run_column')
-    loop = next(n for n in ast.walk(run) if isinstance(n, ast.For)
-                and any(isinstance(s, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id == '_sample_day'
-                    for t in s.targets) for s in n.body))
-    i = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.Assign)
-             and any(isinstance(t, ast.Name) and t.id == '_sample_day' for t in n.targets))
-    hourly = compile(ast.Module(body=loop.body[i:i+3], type_ignores=[]), '<hourly>', 'exec')
+    hourly = _hourly_hook(run)
     daily_call = next(n for n in ast.walk(run) if isinstance(n, ast.Call)
                       and isinstance(n.func, ast.Attribute)
                       and n.func.attr == '_feed_mpas_cmip_accumulators'
                       and isinstance(n.args[0], ast.BinOp))
     daily = compile(ast.Expression(body=daily_call), '<daily>', 'eval')
     return dc, driver, hourly, daily
+
+
+def _hourly_hook(run):
+    """Compile the live scheduler through the state feed, excluding later GC."""
+    loop = next(n for n in ast.walk(run) if isinstance(n, ast.For)
+                and any(isinstance(s, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == '_sample_day'
+                    for t in s.targets) for s in n.body))
+    i = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == '_sample_day' for t in n.targets))
+    end = next(j for j, stmt in enumerate(loop.body[i:], start=i)
+               if isinstance(stmt, ast.If) and any(
+                   isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                   and call.func.attr == "_feed_mpas_cmip_accumulators"
+                   and isinstance(call.args[0], ast.Name) and call.args[0].id == "_sample_day"
+                   for call in ast.walk(stmt)))
+    return compile(ast.Module(body=loop.body[i:end + 1], type_ignores=[]), "<hourly>", "exec")
 
 
 def test_published_hourly_diurnal_mean_not_midnight(hourly_case, tmp_path):

@@ -67,4 +67,5 @@ packages = ["legoesm"]
 # hatch drops them unless listed as artifacts; set for every target because the
 # wheel is built from the sdist.
 [tool.hatch.build]
-artifacts = ["legoesm/atmosphere/physics/radiation/rrtmgp/optics/rrtmgp_data/*.nc"]
+artifacts = ["legoesm/atmosphere/physics/radiation/rrtmgp/optics/rrtmgp_data/*.nc",
+             "legoesm/atmosphere/physics/microphysics/data/*.nc"]

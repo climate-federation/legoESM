@@ -47,6 +47,8 @@ class GWDOutput(NamedTuple):
     dT_dt: jax.Array
     eps_gwd: jax.Array
     dq_dt: dict | None = None
+    # Isolated orographic acceleration before projection or summing sources.
+    sso: tuple[jax.Array, jax.Array] | None = None
 
 
 def make_zero_output(ncol: int, nlev: int, dtype=None) -> GWDOutput:

@@ -1025,7 +1025,7 @@ def compute_mixing_lengths(
             # lever, not a global one.  ORCA1's namelist runs nn_mxl=2.
             l_eps = l_k
         else:
-            l_eps = jnp.maximum(jnp.sqrt(lup * ldn), mxl_min)
+            l_eps = jnp.sqrt(jnp.maximum(lup * ldn, mxl_min ** 2))
     elif cfg.tke_mxl_choice == 1:
         # Veros buoyancy length, ``tke_mxl_choice=1`` (veros/core/tke.py:30-47):
         #   sqrttke = sqrt(max(0, e));  mxl = sqrt(2)·sqrttke / sqrt(max(1e-12, N²))

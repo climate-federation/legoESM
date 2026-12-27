@@ -125,7 +125,7 @@ def main():
             analytic_swcore_state,
         )
         sys.path.insert(0, str(REPO))
-        from tests.test_cases.colliding_modons import (
+        from legoesm.atmosphere.idealized.colliding_modons import (
             _MODON_H0,
             _MODON_SIZE,
             _MODON_UMAX,

@@ -97,7 +97,8 @@ C2a. **The FACE loop has an OPT-IN vmapped arm** (face-batching ladder
     and the equivalence gate C2 asked for is
     ``test_*_batched_matches_loop`` (rtol 1e-13 / atol 1e-12; the
     few-ulp slack is XLA reassociating across the added batch axis).
-    The LEVEL loop stays a Python loop on both arms.
+    The ``batched=False`` arm keeps the Python level loop; ``batched=True``
+    ``jax.vmap``s over both faces and ``km`` levels.
 
 C3. **Static/dynamic split.**  ``ctx``, ``km`` and every deck constant
     or Python-branch selector are STATIC; the field data and ``dt2`` are

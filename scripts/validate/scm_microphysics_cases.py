@@ -43,6 +43,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
     make_anelastic_reference,
 )
 from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
     min_tracer_slots,
@@ -243,10 +244,13 @@ def run_case(scheme, case, dtype, n_steps=None, verbose=False):
                 f"({scheme}/{case}) — the float32 run is not genuine")
 
     _QWATER = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    # water MASS the budget sums: the scheme's declaration (P3's q_s/q_g hold
+    # rime mass inside q_i / rime volume)
+    _QMASS = ("q_v",) + condensate_mass_species(scheme)
     _QNUM = ("N_c", "N_r", "N_i")
     col_int = lambda q: float(jnp.sum(q * rho * dz_col))   # kg/m² (×area=1)
     lwp0 = (col_int(state["q_c"]) + col_int(state["q_r"])) * 1000.0  # g/m²
-    water0 = sum(col_int(state[k]) for k in _QWATER)
+    water0 = sum(col_int(state[k]) for k in _QMASS)
     accum_precip = 0.0
     nan_step = -1
     clamp_fired = False        # did any scheme drive a WATER field negative?
@@ -313,7 +317,7 @@ def run_case(scheme, case, dtype, n_steps=None, verbose=False):
             break
 
     lwp1 = (col_int(state["q_c"]) + col_int(state["q_r"])) * 1000.0
-    water1 = sum(col_int(state[k]) for k in _QWATER)
+    water1 = sum(col_int(state[k]) for k in _QMASS)
     water_resid = abs((water1 + accum_precip) - water0) / max(water0, 1e-12)
     Tmin = float(jnp.min(state["T"])) if nan_step < 0 else float("nan")
     Tmax = float(jnp.max(state["T"])) if nan_step < 0 else float("nan")

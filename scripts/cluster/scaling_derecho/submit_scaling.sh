@@ -156,6 +156,8 @@ emit_noncube() {
 }
 
 if [ "$GRID" = "cubed-sphere" ]; then
+    echo "REFUSED: cubed-sphere was removed from run_levante_gpu_scaling.py (#2777): the legacy cube core it drove is retired; benchmark FV3 duo with scripts/bench/bench_fv3_duo_spmd_scaling.py." >&2
+    exit 1
     # Cube keeps its existing single-precision strong-only pair (Phase 2 will
     # add precision/mode via the face-scatter driver).
     for R in "${RES[@]}"; do

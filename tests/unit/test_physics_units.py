@@ -92,7 +92,7 @@ def test_radiation_flux_heating_rate_consistency():
     """Heating rate from flux divergence matches the scheme's reported value."""
     from legoesm.atmosphere.physics.radiation.gray import gray_radiation
     from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
-    from legoesm.atmosphere.physics.radiation.solar import perpetual_equinox_insolation
+    from legoesm.core.solar import perpetual_equinox_insolation
     from legoesm.thermo import saturation_mixing_ratio
 
     config = GrayRadiationConfig()

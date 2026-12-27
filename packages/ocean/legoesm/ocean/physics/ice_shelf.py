@@ -276,7 +276,7 @@ def isf_prescribed_melt_tendencies(
     Returns ``(dT_dt [°C/s], dS_dt [PSU/s], eta_dot [m/s])``; all zero
     where ``fwf <= 0`` or the column is dry.
     """
-    from legoesm.ocean.eos import nemo_eos_fzp
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
 
     S = jnp.asarray(S)
     dz = jnp.asarray(dz_live) * jnp.asarray(wet_cell)

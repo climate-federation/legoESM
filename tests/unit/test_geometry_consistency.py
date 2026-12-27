@@ -821,6 +821,9 @@ _ATM_UNGATED = {
 }
 
 _OCEAN_GATED = {
+    "shard_cell_pytree_latlon": "_agree_ocean_mesh_entry",
+    "gather_cell_pytree_latlon": "_agree_ocean_mesh_entry",
+    "make_sharded_ocean_segment": "_agree_ocean_spmd_entry",
     "make_sharded_ocean_step": "_agree_ocean_spmd_entry",
     "make_sharded_ocean_step_global": "_agree_ocean_spmd_entry",
     "gather_state_latlon": "_agree_ocean_mesh_entry",
@@ -839,6 +842,7 @@ _OCEAN_UNGATED = {
 
 _OPSPLIT_GATED = {
     "make_sharded_operator_split_step": "_agree_opsplit_spmd_entry",
+    "make_sharded_operator_split_segment": "_agree_opsplit_spmd_entry",
     "shard_operator_split_carry": "_agree_opsplit_mesh_entry",
     "shard_operator_split_forcing": "_agree_opsplit_mesh_entry",
 }
@@ -1017,10 +1021,14 @@ class TestReturnedClosuresAreGated:
          "_agree_spmd_call"),
         ("ocean", "make_sharded_ocean_step", "sharded_step",
          "_agree_ocean_spmd_call"),
+        ("ocean", "make_sharded_ocean_segment", "segment",
+         "_agree_ocean_spmd_call"),
         ("ocean", "make_sharded_ocean_step_global", "sharded_step_global",
          "_agree_ocean_spmd_call"),
         ("opsplit", "make_sharded_operator_split_step", "sharded_split_step",
          "_agree_opsplit_mesh_entry"),
+        ("opsplit", "make_sharded_operator_split_segment",
+         "sharded_split_segment", "_agree_opsplit_mesh_entry"),
     ]
 
     _MODULES = {"atm": _atm_module, "ocean": _ocean_module,

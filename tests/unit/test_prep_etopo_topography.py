@@ -5,9 +5,12 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 import xarray as xr
+
+jax.config.update("jax_enable_x64", True)
 
 _SCRIPT = (Path(__file__).resolve().parents[2]
            / "scripts" / "data" / "prep_etopo_topography.py")

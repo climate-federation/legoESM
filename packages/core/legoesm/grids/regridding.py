@@ -584,20 +584,18 @@ def apply_cubedsphere_to_latlon_3d(
 
 
 class VoronoiToLatLonWeights(NamedTuple):
-    """Inverse-distance k-nearest weights for SCVT/Voronoi cell → lat-lon.
+    """Area-mean (first-order conservative) weights, SCVT/Voronoi cell → lat-lon box.
 
-    For each target lat-lon point, ``idx`` holds the ``k`` nearest source
-    cell indices and ``w`` the normalised inverse-(chord-)distance weights
-    (rows sum to 1).  k-nearest IDW (not conservative) — adequate for CMIP
-    diagnostic output on an unstructured mesh, where the alternatives
-    (nearest = blocky; conservative = needs cell polygons) trade simplicity
-    for marginal accuracy.  KD-tree + IDW (as in
-    :func:`compute_latlon_to_cs_weights`), specialised to a regular lat-lon target.
+    ``idx`` lists the cells that overlap each target box and ``w`` the share of the
+    box each one covers.  Observations and other models are compared with this output
+    as box means, so a sample of the cells nearest to the box centre is not enough: a
+    5 degree box holds about 25 cells of a 120 km mesh.
 
     Fields
     ------
-    idx : int64 array, shape (n_target, k) — source cell indices.
-    w : float64 array, shape (n_target, k) — IDW weights, rows sum to 1.
+    idx : int64 array, shape (n_target, k) — source cell indices; a box with fewer
+        than ``k`` cells repeats its first one with weight 0.
+    w : float64 array, shape (n_target, k) — share of the box, rows sum to 1.
     n_lat, n_lon : int — target grid shape (row-major ``(n_lat, n_lon)``).
     lat_cent, lon_cent : 1-D arrays [deg] — target cell centres.
     """
@@ -615,10 +613,17 @@ def compute_voronoi_to_latlon_weights(
     lon_cell: np.ndarray,
     n_lon: int = 360,
     n_lat: int = 181,
-    k: int = 3,
     lat_cent: np.ndarray | None = None,
 ) -> VoronoiToLatLonWeights:
-    """Precompute IDW k-nearest weights from Voronoi cell centres to lat-lon.
+    """Precompute the area-mean weights from Voronoi cells to lat-lon boxes.
+
+    A Voronoi cell is the set of points nearest to its centre, so the share of a box
+    that a cell covers is the area of the points nearest to it, on ``m x m`` points
+    per box, at least four per distance between the closest neighbours (every cell is
+    seen, whatever the size of the box).  The column adapters of the cube and ICON
+    cores pass centres of quadrilaterals and triangles: there a point close to a shared
+    edge can count for the neighbour (5 % of the area on the C48 cube, 0.7 % on ICON;
+    box means of cell noise are then 5 to 9 % of their rms off).
 
     Parameters
     ----------
@@ -627,33 +632,47 @@ def compute_voronoi_to_latlon_weights(
         ``VoronoiMesh.latCell`` / ``lonCell`` convention).
     n_lon, n_lat : int
         Output regular lat-lon grid dimensions.
-    k : int
-        Number of nearest source cells per target point (clamped to nCells).
     lat_cent : 1-D array, optional
-        Row latitudes [deg] to sample at (default pole-to-pole linspace).
+        Row centres [deg] (default pole-to-pole linspace); the box edges lie midway.
     """
     from scipy.spatial import cKDTree
 
     lon_cent = np.linspace(-180.0, 180.0, n_lon, endpoint=False) + 180.0 / n_lon
     lat_cent = _target_lat(n_lat, lat_cent)
-    lon2d, lat2d = np.meshgrid(lon_cent, lat_cent)
-
     src_xyz = latlon_to_xyz(np.asarray(lat_cell, dtype=np.float64),
                              np.asarray(lon_cell, dtype=np.float64))
-    tgt_xyz = latlon_to_xyz(np.deg2rad(lat2d.ravel()),
-                             np.deg2rad(lon2d.ravel()))
-
-    k = int(min(k, src_xyz.shape[0]))
+    n_src = src_xyz.shape[0]
     tree = cKDTree(src_xyz)
-    dist, idx = tree.query(tgt_xyz, k=k)
-    if k == 1:  # cKDTree drops the trailing axis for k==1
-        dist = dist[:, None]
-        idx = idx[:, None]
-    # Inverse-(chord-)distance weights; eps guards an exact hit.
-    w = 1.0 / (dist + 1e-12)
-    w /= w.sum(axis=1, keepdims=True)
+
+    # ponytail: sampled shares; exact polygon overlap if output budgets must close.
+    if n_lat < 2:
+        raise ValueError(f"box means need at least 2 output rows (<= 90 degrees), got {n_lat}")
+    edges = np.clip(cell_edges_from_centers(lat_cent), -90.0, 90.0)
+    box_size = np.deg2rad(max(360.0 / n_lon, np.diff(edges).max()))
+    m = max(4, int(np.ceil(4.0 * box_size / tree.query(src_xyz, k=2)[0][:, 1].min())))
+    lon = np.deg2rad(lon_cent[:, None]
+                     + ((np.arange(m) + 0.5) / m - 0.5) * 360.0 / n_lon)     # (n_lon, m)
+    keys, shares = [], []
+    for j in range(n_lat):
+        sub = np.deg2rad(np.linspace(edges[j], edges[j + 1], m + 1))
+        area = np.diff(np.sin(sub))
+        points = latlon_to_xyz(*np.broadcast_arrays(
+            0.5 * (sub[1:] + sub[:-1]), lon[..., None]))                     # (n_lon, m, m, 3)
+        cell = tree.query(points.reshape(n_lon, m * m, 3))[1]
+        key, point = np.unique(
+            (j * n_lon + np.arange(n_lon))[:, None] * n_src + cell, return_inverse=True)
+        keys.append(key)
+        shares.append(np.bincount(point.ravel(), weights=np.tile(area, n_lon * m))
+                      / (m * area.sum()))
+    box, cell = np.divmod(np.concatenate(keys), n_src)       # sorted by box
+    first = np.searchsorted(box, np.arange(n_lat * n_lon))
+    column = np.arange(box.size) - first[box]
+    idx = np.repeat(cell[first][:, None], column.max() + 1, axis=1)
+    w = np.zeros(idx.shape)
+    idx[box, column] = cell
+    w[box, column] = np.concatenate(shares)
     return VoronoiToLatLonWeights(
-        idx=idx.astype(np.int64), w=w.astype(np.float64),
+        idx=idx.astype(np.int64), w=w,
         n_lat=n_lat, n_lon=n_lon, lat_cent=lat_cent, lon_cent=lon_cent,
     )
 
@@ -661,7 +680,7 @@ def compute_voronoi_to_latlon_weights(
 def apply_voronoi_to_latlon(
     field_cells: np.ndarray, weights: VoronoiToLatLonWeights,
 ) -> np.ndarray:
-    """Regrid a cell field ``(nCells,)`` → ``(n_lat, n_lon)`` via IDW."""
+    """Box means ``(n_lat, n_lon)`` of a cell field ``(nCells,)``."""
     f = np.asarray(field_cells, dtype=np.float64)
     if f.ndim != 1:
         raise ValueError(f"Expected (nCells,) field, got shape {f.shape}")
@@ -673,7 +692,7 @@ def apply_voronoi_to_latlon(
 def apply_voronoi_to_latlon_3d(
     field_cells: np.ndarray, weights: VoronoiToLatLonWeights,
 ) -> np.ndarray:
-    """Regrid a cell field ``(nCells, nlev)`` → ``(n_lat, n_lon, nlev)``."""
+    """Box means ``(n_lat, n_lon, nlev)`` of a cell field ``(nCells, nlev)``."""
     f = np.asarray(field_cells, dtype=np.float64)
     if f.ndim != 2:
         raise ValueError(f"Expected (nCells, nlev) field, got shape {f.shape}")
@@ -800,7 +819,7 @@ def fill_missing_nearest_valid(
     return filled
 
 
-def _cell_edges(centers):
+def cell_edges_from_centers(centers):
     """Cell edges (n+1) from 1-D cell centres (works for ascending or descending)."""
     c = np.asarray(centers, dtype=np.float64)
     mid = 0.5 * (c[:-1] + c[1:])
@@ -837,9 +856,9 @@ def _latlon_overlap_weights(src_lat, src_lon, tgt_lat, tgt_lon):
     :func:`conservative_latlon_regrid_weights`.
     """
     def _sin_lat_edges(lat):
-        return np.sin(np.deg2rad(np.clip(_cell_edges(lat), -90.0, 90.0)))
+        return np.sin(np.deg2rad(np.clip(cell_edges_from_centers(lat), -90.0, 90.0)))
     w_lat = _overlap_matrix(_sin_lat_edges(src_lat), _sin_lat_edges(tgt_lat))
-    w_lon = _overlap_matrix(_cell_edges(src_lon), _cell_edges(tgt_lon), periodic_span=360.0)
+    w_lon = _overlap_matrix(cell_edges_from_centers(src_lon), cell_edges_from_centers(tgt_lon), periodic_span=360.0)
     return w_lat, w_lon
 
 
@@ -907,3 +926,52 @@ def conservative_regrid_latlon(field, src_lat, src_lon, tgt_lat, tgt_lon):
     with np.errstate(invalid="ignore", divide="ignore"):
         out = np.where(den > 0.0, num / np.maximum(den, 1e-300), np.nan)
     return out if has_layers else out[:, :, 0]
+
+
+def regrid_monthly_latlon_to_grid(field, lat_src_deg, lon_src_deg, grid):
+    """Bilinearly regrid a ``(ntime, nlat, nlon)`` regular-lat-lon field to the
+    model grid's ``grid_shape_2d``.
+
+    Shared by the AMIP SST/SIC loader and the slab q-flux loader (one owner for
+    the lon-wrap + RegularGridInterpolator target construction — no duplicated
+    regrid).  ``lat_src_deg``/``lon_src_deg`` are the source axes in degrees;
+    ``grid`` exposes ``grid_lat``/``grid_lon`` in radians (2-D for lat-lon /
+    cubed-sphere, or ``grid.lat``/``grid.lon`` for Gaussian).  Returns a
+    float64 array of shape ``(ntime, *target_shape)``; out-of-range target
+    points extrapolate (``fill_value=None``) as in the AMIP path.
+    """
+    from scipy.interpolate import RegularGridInterpolator
+
+    field = np.asarray(field, dtype=np.float64)
+    lat_src = np.asarray(lat_src_deg, dtype=np.float64)
+    lon_src = np.asarray(lon_src_deg, dtype=np.float64)
+    # Wrap longitude for interpolation continuity (pad one column each end).
+    lon_wrapped = np.concatenate(
+        [lon_src[-1:] - 360.0, lon_src, lon_src[:1] + 360.0])
+    field_wrapped = np.concatenate(
+        [field[:, :, -1:], field, field[:, :, :1]], axis=2)
+
+    grid_lat = np.asarray(grid.grid_lat)
+    grid_lon = np.asarray(grid.grid_lon)
+    is_gaussian = grid_lat.ndim == 2 and not hasattr(grid, 'n')
+    if is_gaussian:
+        target_lat_1d = np.asarray(grid.lat) * 180.0 / np.pi
+        target_lon_1d = (np.asarray(grid.lon) * 180.0 / np.pi) % 360.0
+        target_lon_2d, target_lat_2d = np.meshgrid(target_lon_1d, target_lat_1d)
+        target_shape = grid_lat.shape
+    else:
+        target_lat_2d = grid_lat * 180.0 / np.pi
+        target_lon_2d = (grid_lon * 180.0 / np.pi) % 360.0
+        target_shape = grid_lat.shape
+
+    target_points = np.stack(
+        [target_lat_2d.ravel(), target_lon_2d.ravel()], axis=-1)
+    ntime = field.shape[0]
+    out = np.zeros((ntime, *target_shape), dtype=np.float64)
+    for t in range(ntime):
+        interp = RegularGridInterpolator(
+            (lat_src, lon_wrapped), field_wrapped[t],
+            method="linear", bounds_error=False, fill_value=None,
+        )
+        out[t] = interp(target_points).reshape(target_shape)
+    return out

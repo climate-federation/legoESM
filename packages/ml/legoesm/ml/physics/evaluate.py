@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.ml.normalization import denormalize, normalize
+from legoesm.core.normalization import denormalize, normalize
 from legoesm.ml.physics.model import (
     pack_physics_parameterization_features,
     unpack_physics_parameterization_targets,

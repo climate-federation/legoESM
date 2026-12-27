@@ -50,10 +50,13 @@ _CONFIG_REL = "packages/coupler/legoesm/driver/config.py"
 EXPECTED_VALIDATED: frozenset[str] = frozenset(
     {
         "radiation",
+        "kessler_variant",
+        "seifert_beheng_variant",
         # grid.vertical_coord: 'sigma' | 'hybrid' | 'cam_l32' (the CAM6 L32
         # table); membership-checked in validate_strict since the cam_l32 lane.
         "vertical_coord",
         "cloud_scheme",
+        "cloud_r_eff_scheme",  # repo / icon_nwp radii (ICON effective radius port)
         "cloud_diagnostic_condensate_scheme",
         # Cloud-fraction RH saturation curve ("liquid" | "mixed_phase"), the
         # #1521 ice-saturation fix; membership-checked in validate_strict.
@@ -63,8 +66,11 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "morrison_warm_rain_scheme",
         # MG2 relvar source (cam6_clubb | boutle2014).
         "morrison_relvar_scheme",
+        # Morrison prognostic-number droplet activation (cam6_modal | cam6_bulk).
+        "morrison_droplet_activation",
         "sea_ice_albedo_scheme",
         "convection",
+        "bechtold_ifs_variant",
         "turbulence",
         "surface_bulk_scheme",
         "surface_thermo_convention",
@@ -78,6 +84,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "ic",
         "precision",
         "aimip_variant",
+        "ozone_chem_variant",
         "model_type",  # nested dycore.model_type
         "discretization",  # nested dycore.discretization
         "bechtold_subsidence_solve",  # Bechtold vertical solve (day-65 bisect)
@@ -86,6 +93,9 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "mpas_vert_advection_scheme",
         "mpas_tracer_horizontal_scheme",
         "tracer_vertical_scheme",
+        # nested dycore.latlon_vert_advection_scheme — lat-lon vertical T
+        # transport ("auto" | "upwind" | "sb"); membership + inert refusal.
+        "latlon_vert_advection_scheme",
         # External-forcing source selectors (2026-07-21 AMIP/CMIP audit):
         # the driver gates each channel with an equality test, so a typo
         # silently deactivated the channel before these membership checks.
@@ -309,7 +319,8 @@ def _bogus_is_rejected(field: str) -> bool:
         "dycore": (DycoreConfig, ("model_type", "discretization",
                                   "time_integrator", "mpas_vert_advection_scheme",
                                   "mpas_tracer_horizontal_scheme",
-                                  "tracer_vertical_scheme")),
+                                  "tracer_vertical_scheme",
+                                  "latlon_vert_advection_scheme")),
         "output": (OutputConfig, ("checkpoint_format",)),
     }
     for kw, (cls, fields) in _NESTED.items():
@@ -340,7 +351,8 @@ def test_default_config_is_valid() -> None:
         EXPECTED_VALIDATED
         # nested DycoreConfig / GridConfig fields; tested separately below
         - {"model_type", "discretization", "mpas_vert_advection_scheme",
-           "mpas_tracer_horizontal_scheme", "tracer_vertical_scheme", "vertical_coord"}
+           "mpas_tracer_horizontal_scheme", "tracer_vertical_scheme", "vertical_coord",
+           "latlon_vert_advection_scheme"}
         | EQUALITY_VALIDATED
     ),
 )
@@ -358,6 +370,7 @@ def test_validate_strict_rejects_bogus_nested_dycore() -> None:
     assert _bogus_raises(dycore=DycoreConfig(mpas_vert_advection_scheme=_BOGUS))
     assert _bogus_raises(dycore=DycoreConfig(mpas_tracer_horizontal_scheme=_BOGUS))
     assert _bogus_raises(dycore=DycoreConfig(tracer_vertical_scheme=_BOGUS))
+    assert _bogus_raises(dycore=DycoreConfig(latlon_vert_advection_scheme=_BOGUS))
 
 
 def test_ocean_validate_strict_rejects_bogus_shortwave_selector() -> None:

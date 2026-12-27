@@ -59,6 +59,7 @@ def test_rejects_bad_decay(bad):
         ema_update(m, m, decay=bad)
 
 
+@pytest.mark.usefixtures("float64")
 def test_many_updates_converge_toward_model():
     ema = _TinyModel([0.0], [0.0])
     m = _TinyModel([1.0], [1.0])

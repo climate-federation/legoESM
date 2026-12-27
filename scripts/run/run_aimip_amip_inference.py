@@ -75,14 +75,37 @@ def _merged_cfg(suite_path: Path, variant: str = "classical") -> dict:
     return base
 
 
+def _check_restart_dycore_options(meta: dict, dyo: dict, restart) -> None:
+    """Refuse to resume a restart written under other dycore options.  A
+    restart without the field predates the options (= all off); a present
+    field must be a valid options record."""
+    from legoesm.ml.checkpoint_io import (
+        DYCORE_OPTION_KEYS, validate_dycore_options,
+    )
+    have = (validate_dycore_options(meta["dycore_options"])
+            if "dycore_options" in meta
+            else {k: False for k in DYCORE_OPTION_KEYS})
+    if have != validate_dycore_options(dyo):
+        raise SystemExit(
+            f"Restart {restart} was written with dycore options {have} but "
+            f"this run has {dyo}. Refusing to resume a trajectory run under "
+            "different dynamics — delete the restart (and its CSV) to start "
+            "fresh, or pass --restart-path elsewhere.")
+
+
 def _build_spec_cfg(cfg: dict):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+    from legoesm.training.campaign_driver import pressure_surface_flags
     from legoesm.training.losses import LossConfig
     from legoesm.training.neural_gcm_spectral import NeuralGCMSpectralConfig
 
     return NeuralGCMSpectralConfig(
         n_max=int(cfg["n_max"]), n_levels=int(cfg["nlev"]), dt=float(cfg["dt"]),
         pe_config=SpectralPEConfig(
+            # Trained-model dynamics: the Orszag 2/3 cut these checkpoints were
+            # trained with, pinned (vote 2026-11-27) so the library default flip to
+            # 1.0 (CAM-EUL full band) does not silently change them.
+            dealiasing_fraction=0.667,
             hyperdiff_coeff=2.5e15, hyperdiff_order=2,
             time_integrator="ssp_rk3",
             spectral_filter_strength=0.01, spectral_filter_order=8,
@@ -100,6 +123,11 @@ def _build_spec_cfg(cfg: dict):
             vertical_advection_scheme=str(
                 cfg.get("vertical_advection_scheme", "sb_centered")),
             frictional_heating=bool(cfg.get("frictional_heating", True)),
+            # Same suite key as run_aimip (default off): a checkpoint trained
+            # with the pressure-surface T damping keeps it here.
+            T_damping_pressure_surfaces=pressure_surface_flags(
+                cfg, "spectral", where="AIMIP suite (AMIP inference)")[
+                    "spectral_t_damping_pressure_surfaces"],
         ),
         n_epochs=1, lr=float(cfg.get("aimip_lr", 3.0e-4)),
         weight_decay=float(cfg.get("aimip_weight_decay", 1.0e-5)),
@@ -195,7 +223,9 @@ def main():
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
     )
-    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
     from legoesm.atmosphere.physics.physics_state import init_physics_state
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -222,6 +252,14 @@ def main():
     )
 
     cfg = _merged_cfg(args.suite, args.variant)
+    if cfg.get("aimip_icon_2mom_lprogmelt", False) or cfg.get("aimip_icon_2mom_luse_mu_Dm_rain", False):
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers, including qgl/qhl for lprogmelt.")
+    seifert_beheng_variant = str(cfg.get("aimip_seifert_beheng_variant", "gsam_m2005"))
+    if (seifert_beheng_variant != "gsam_m2005"
+            and str(cfg.get("aimip_microphysics")) != "seifert_beheng"):
+        raise ValueError(
+            "aimip_seifert_beheng_variant requires aimip_microphysics='seifert_beheng'")
     if args.convection_scheme:
         if args.variant != "classical":
             raise SystemExit(
@@ -233,6 +271,12 @@ def main():
         cfg["aimip_convection"] = args.convection_scheme
         logger.info(f"convection override: {cfg['aimip_convection']}")
     spec_cfg = _build_spec_cfg(cfg)
+    # The trained checkpoint must have been trained with this run's dycore
+    # options (legacy checkpoint without a record = all off).
+    from legoesm.ml.checkpoint_io import check_dycore_record
+    from legoesm.training.neural_gcm_spectral import spectral_dycore_options
+    _dyo = spectral_dycore_options(spec_cfg.pe_config)
+    check_dycore_record(args.ckpt, _dyo, what="--ckpt")
     grid = create_gaussian_grid(spec_cfg.n_max, dealiasing="quadratic")
     sigma = create_sigma_coordinate(spec_cfg.n_levels, sigma_top=spec_cfg.sigma_top)
     lat_w = np.asarray(grid.weights)
@@ -296,6 +340,7 @@ def main():
                 cfg.get("aimip_surface_bulk_scheme", "constant")),
             gwd_scheme=str(cfg["aimip_gwd"]),
             microphysics_scheme=str(cfg["aimip_microphysics"]),
+            seifert_beheng_variant=seifert_beheng_variant,
             cloud_scheme=str(cfg.get("aimip_cloud", "xu_randall")),
             # Honour the suite's ablation waiver: this driver only
             # REPLAYS a trained checkpoint, so a suite that trained
@@ -310,7 +355,10 @@ def main():
                 radiation=RadiationConfig(scheme="none"),
                 convection=ConvectionConfig(scheme=str(cfg["aimip_convection"])),
                 turbulence=TurbulenceConfig(scheme=str(cfg["aimip_turbulence"])),
-                microphysics=MicrophysicsConfig(scheme=str(cfg["aimip_microphysics"])),
+                microphysics=MicrophysicsConfig(
+                    scheme=str(cfg["aimip_microphysics"]),
+                    seifert_beheng=SeifertBehengConfig(variant=seifert_beheng_variant),
+                ),
                 gravity_wave_drag=GravityWaveDragConfig(scheme=str(cfg["aimip_gwd"])),
             ),
         )
@@ -433,6 +481,7 @@ def main():
             # OLD — possibly runaway — trajectory burned the first sfno
             # stable-sanity run).
             "ckpt": str(args.ckpt),
+            "dycore_options": _dyo,
         }
         tmp_j = restart_json.with_suffix(".json.tmp")
         tmp_j.write_text(json.dumps(meta))
@@ -458,6 +507,7 @@ def main():
                 f"different model's trajectory — delete the restart (and its "
                 f"CSV) to start fresh, or pass --restart-path elsewhere."
             )
+        _check_restart_dycore_options(meta, _dyo, restart_eqx)
         # ``state`` currently holds the IC -> identical pytree structure, so it
         # is the deserialisation template.
         from legoesm.ml.checkpoint_io import load_checkpoint_or_fail

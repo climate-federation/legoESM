@@ -15,9 +15,9 @@ _spec.loader.exec_module(mod)
 
 def test_combo_count_and_structure():
     combos = mod.build_combos()
-    # baseline + 4 conv + 7 turb + 3 gwd + 5 micro + 1 cloud — every CLI-valid
-    # scheme per category, NO 'none' anywhere (all 5 categories always active).
-    assert len(combos) == 1 + 4 + 7 + 3 + 5 + 1 == 21
+    # CLUBB-lite is restricted to the LES-correction campaign.
+    assert len(combos) == 1 + 4 + 6 + 3 + 5 + 1 == 20
+    assert all(c["turbulence"] != "clubb_lite" for c in combos)
     assert combos[0]["name"] == "combo_baseline"
     assert combos[0]["convection"] == mod.BASELINE["convection"]
     for c in combos:
@@ -49,15 +49,12 @@ def test_sweep_schemes_are_run_amip_choices():
     flag = {"convection": "--convection", "turbulence": "--turbulence",
             "gravity_wave_drag": "--gravity-wave-drag",
             "microphysics": "--microphysics", "clouds": "--clouds"}
-    choices = {}
-    for action in parser._actions:
-        for axis, f in flag.items():
-            if f in action.option_strings:
-                choices[axis] = set(action.choices or [])
+    # GWD uses parse_gwd_spec for composite schemes (#834). Exercise the
+    # actual CLI for both typed validators and argparse choices.
     for axis, alts in mod.SWEEP_SPACE.items():
-        valid = choices[axis]
-        bad = [s for s in [mod.BASELINE[axis], *alts] if s not in valid]
-        assert not bad, f"{axis} schemes {bad} not in run_amip choices {valid}"
+        for scheme in [mod.BASELINE[axis], *alts]:
+            parsed = parser.parse_args([flag[axis], scheme])
+            assert getattr(parsed, axis) == scheme
 
 
 def test_oat_changes_exactly_one_axis():

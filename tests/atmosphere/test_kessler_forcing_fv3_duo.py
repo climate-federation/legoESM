@@ -245,10 +245,11 @@ def test_bridge_refuses_fewer_than_three_tracers(duo_bundle):
     assert KESSLER_TRACER_SLOTS == ("q_v", "q_c", "q_r")
 
 
-# RULE 5 record (x64 SLURM 2026-11-11): max |q| per species (q_v, q_c, q_r)
-# after one default step on all-zero water; the bounded smooth switch's
-# round-off residual.  Exactly zero at the hard limit.
-DEFAULT_GAP_DRY_Q = (3.4496277765e-20, 3.707203646e-20, 0.0)
+# RULE 5 record (x64 SLURM 2026-12-21, job 11903416): max |q| per species
+# (q_v, q_c, q_r) after one default step on all-zero water. The C2 taper is
+# exactly zero in clear air; the softplus form left (3.45e-20, 3.71e-20, 0.0)
+# (2026-11-11). Exactly zero at the hard limit.
+DEFAULT_GAP_DRY_Q = (0.0, 0.0, 0.0)
 
 
 @pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])

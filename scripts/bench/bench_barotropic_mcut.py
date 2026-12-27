@@ -36,10 +36,10 @@ from mpi4py import MPI
 from legoesm.grids.halo import set_halo_backend
 from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
 from legoesm.parallel.latlon_mpi import (
-    make_latlon_band_layout, slice_latlon_grid_to_band,
+    make_latlon_band_layout, slice_cgrid_geometry_to_band,
 )
 from legoesm.ocean.dynamics.barotropic_implicit_latlon_cgrid import (
-    _make_helmholtz, _helmholtz_inv_diag, _faces_from_cell_depth,
+    _make_helmholtz, _helmholtz_inv_diag, _faces_from_cell_depth_banded,
     _select_preconditioner,
 )
 from legoesm.ocean.dynamics.barotropic_common import solve_helmholtz_implicit
@@ -92,11 +92,10 @@ def main():
     s, e = layout.lat_start, layout.lat_end
     set_halo_backend("mpi", layout)
 
-    grid_l = ensure_geometry(slice_latlon_grid_to_band(grid_raw, layout))
+    grid_l = slice_cgrid_geometry_to_band(ensure_geometry(grid_raw), layout)
     Hc_l, m_l = H_cell[s:e], mask[s:e]
     rhs_l = rhs_g[s:e]
-    H_u, H_v, u_mask, v_mask = _faces_from_cell_depth(Hc_l, m_l,
-                                                      layout.n_lat_local, n_lon)
+    H_u, H_v, u_mask, v_mask = _faces_from_cell_depth_banded(Hc_l, m_l, layout)
     A_op = _make_helmholtz(H_u, H_v, coeff, grid_l, m_l, u_mask, v_mask)
     inv_diag = _helmholtz_inv_diag(H_u, H_v, coeff, grid_l, m_l)
     w = grid_l.area * m_l

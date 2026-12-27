@@ -1,0 +1,5 @@
+# ICON Tiedtke-Bechtold convection with lightning diagnostics enabled.
+include: amip_icon_tb.yaml
+
+bechtold_icon_lpi: true
+bechtold_icon_lfd: true

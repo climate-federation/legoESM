@@ -11,11 +11,14 @@ Hybrid is the DRIVER DEFAULT (``GridConfig.vertical_coord = "hybrid"``,
 ``run_amip.py --vertical-coord`` default), so this affected every run that did
 not explicitly ask for sigma.
 """
+import jax
 import numpy as np
 import pytest
 
 from legoesm.driver.diagnostics import DiagnosticCollector
 from legoesm.grids.vertical import create_sigma_coordinate, make_hybrid_levels
+
+jax.config.update("jax_enable_x64", True)
 
 NLEV = 20
 
@@ -168,7 +171,7 @@ def test_column_integrals_accept_a_hybrid_dp():
     import jax.numpy as jnp
 
     from legoesm import constants
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
 
     coord = make_hybrid_levels(30)
     p_s = jnp.array([7.0e4])                  # elevated terrain, valid range

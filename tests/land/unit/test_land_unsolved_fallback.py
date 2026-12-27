@@ -27,6 +27,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.land import multilayer_land as ml
+from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import (
     FALLBACK_MAX_FLUX_W_M2,
@@ -34,10 +35,12 @@ from legoesm.land.multilayer_land import (
     _hold_unsolved_columns,
 )
 from legoesm.land.richards import psi_dry_floor
+from legoesm.land.snow_bands import ElevationSnowBandConfig, band_elevation_anomalies
 from legoesm.land.soil_grid import SoilGridConfig
 from legoesm.land.soil_hydraulics import theta_from_psi
+from legoesm.land.soil_thermal import SoilThermalConfig
 from legoesm.land.state import MultiLayerLandState
-from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.land.surface_scheme.base import SurfaceFluxOutput
 import legoesm.land.surface_scheme.two_leaf_canopy as tl
 
@@ -121,10 +124,14 @@ def test_a_finite_unsolved_column_is_accepted_and_the_guards_revert_the_rest():
     # accepted column advanced, kept its fluxes
     assert float(st.T_soil[1, 0]) == 290.0
     assert float(resp.shflx[1]) == -150.0 and float(resp.lhflx[1]) == 20.0
-    # reverted columns: old state, no exchange
+    # reverted columns: old state, net radiation and geothermal heat leave as sensible heat
+    f = _forcing()
     for c in (2, 3):
         assert float(st.T_soil[c, 0]) == 300.0
-        assert float(resp.shflx[c]) == 0.0 and float(resp.lhflx[c]) == 0.0
+        Rn = (1.0 - resp.albedo[c]) * f.sw_down[c] + f.lw_down[c] - resp.lw_up[c]
+        assert float(resp.shflx[c]) == pytest.approx(
+            float(Rn) + _CFG.thermal.Q_geothermal, abs=1e-10)
+        assert float(resp.lhflx[c]) == 0.0
     # converged column untouched
     assert float(st.T_soil[0, 0]) == 301.0 and float(resp.shflx[0]) == 40.0
     assert abs(FALLBACK_MAX_FLUX_W_M2 - 1000.0) < 1e-12
@@ -220,16 +227,14 @@ def _setup(T_init, n_layers=4, depth=2.0):
     return cfg, st
 
 
-def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
+def test_a_fallback_with_large_ground_flux_is_energy_closed_and_advances(
         forced_unsolved, monkeypatch):
-    """Hot soil (340 K) under 301 K air at night: the cold-state ground flux is
-    clipped to -500 W/m2, so the fallback fluxes do not close by themselves.
-    The fold must put the clipped remainder into sensible heat so Rn_ext =
-    SH + LE + G for the column (measured: the unclipped cold-state SH is ~4.2e3
-    W/m2 and the fold, ~-3.9e3, brings the EXPORTED SH to ~270 W/m2, inside the
-    1000 W/m2 guard), and the column must ADVANCE over four steps.  Reverted
-    (old hold): T_soil frozen, n_held = 1 per step."""
-    cfg, st = _setup(340.0)
+    """Hot soil (330 K) under 301 K air at night: the cold-state ground flux is
+    beyond the [-500, 700] W/m2 clip that used to discard the rest of it.  The
+    soil must receive all of it, Rn_ext = SH + LE + G must hold, and the column
+    must ADVANCE over four steps.  (From 340 K the sensible heat, ~1.2e3 W/m2,
+    is over the 1000 W/m2 guard and the column is held.)"""
+    cfg, st = _setup(330.0)
     f = _forcing2(sw=0.0)
     calls = []
     real = ml.solve_soil_thermal
@@ -237,8 +242,11 @@ def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
     sig = inspect.signature(real)
 
     def spy(*a, **k):
-        calls.append(sig.bind(*a, **k).arguments["G_surface"])
-        return real(*a, **k)
+        out = real(*a, **k)
+        G = sig.bind(*a, **k).arguments["G_surface"]
+        # the soil receives the explicit flux less the semi-implicit correction
+        calls.append(G - out[1] if k.get("return_robin_flux") else G)
+        return out
 
     monkeypatch.setattr(ml, "solve_soil_thermal", spy)
 
@@ -246,27 +254,85 @@ def test_a_clipped_fallback_is_energy_closed_and_the_column_advances(
         calls.clear()
         new, r, _c, so = ml.step_multilayer_land_with_diagnostics(
             s, f, cfg, 1.0, 1800.0, lat=jnp.full(2, 0.3))
-        X = so.lhflx - r.lhflx
-        fold = r.shflx - so.shflx - X
         E = so.Rn_ext - r.shflx - r.lhflx - calls[-1]
-        return new, (new.T_soil[:, 0], so.n_held, so.n_fallback, fold, E,
+        return new, (new.T_soil[:, 0], so.n_held, so.n_fallback, calls[-1], E,
                      so.converged)
 
-    _, (T_top, n_held, n_fb, fold, E, conv) = jax.jit(
+    _, (T_top, n_held, n_fb, G, E, conv) = jax.jit(
         lambda s: jax.lax.scan(body, s, None, length=4))(st)
     assert not bool(jnp.any(conv[:, 1])) and bool(jnp.all(conv[:, 0]))
     assert int(jnp.sum(n_held)) == 0, "the unsolved column was reverted"
     assert int(jnp.sum(n_fb)) == 4
-    assert float(jnp.abs(fold[0, 1])) > 5.0, fold        # non-vacuity: clip active
+    assert float(G[0, 1]) < -500.0, G                   # non-vacuity: the old clip would bind
     assert float(jnp.max(jnp.abs(E[:, 1]))) < 1e-9, E
-    T1 = np.concatenate([[340.0], np.asarray(T_top[:, 1])])
+    T1 = np.concatenate([[330.0], np.asarray(T_top[:, 1])])
     assert np.all(np.abs(np.diff(T1)) > 1e-3), T1          # it advances every step
     assert np.all(np.abs(np.diff(T1)) < FALLBACK_MAX_TOP_SOIL_CHANGE_K)
 
 
+def test_a_held_column_closes_its_step(forced_unsolved):
+    """From 340 K the fallback flux is over the guard and the column is held: its
+    store does not change, its rain runs off and its net radiation leaves as
+    sensible heat."""
+    cfg, st = _setup(340.0)
+    f = _forcing2(sw=400.0)._replace(precip_total=jnp.full(2, 2e-4))
+    new, r, _c, so = ml.step_multilayer_land_with_diagnostics(
+        st, f, cfg, 1.0, 1800.0, lat=jnp.full(2, 0.3))
+    assert bool(so.held[1]) and not bool(so.held[0])
+    np.testing.assert_array_equal(new.theta_soil[1], st.theta_soil[1])
+    np.testing.assert_array_equal(new.T_soil[1], st.T_soil[1])
+    assert float(r.freshwater_flux[1]) == 2e-4 and float(r.surface_mass_flux[1]) == 0.0
+    Rn = (1.0 - r.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r.lw_up[1]
+    assert abs(float(Rn + cfg.thermal.Q_geothermal - r.shflx[1] - r.lhflx[1])) < 1e-9
+
+
+@pytest.mark.parametrize("scheme", ["simple", "bands", "layered", "node", "canopy",
+                                    "canopy at night"])
+def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
+    """Step 1 is solved.  In step 2 snow falls on both columns and a NaN humidity
+    holds column 1.  It exports the albedo of step 1 again, which the radiation of
+    step 2 used: not one with the snow it returned, nor the canopy's constant night
+    value.  Its sensible heat is the radiation it got with that albedo, less the heat
+    that melts its snowfall, cold content included where the snow scheme counts it."""
+    n, canopy, rate = 2, scheme.startswith("canopy"), 1e-3       # snowfall [kg/m2/s]
+    cfg = MultiLayerLandConfig(
+        soil_grid=SoilGridConfig(n_layers=4, total_depth=2.0), snow_albedo_feedback=True,
+        surface_scheme=TwoLeafCanopyConfig() if canopy else SimpleSEBConfig(),
+        snow_scheme="layered" if scheme == "layered" else "bulk",
+        thermal=SoilThermalConfig(snow_insulation=scheme == "node"),
+        elev_bands=(ElevationSnowBandConfig(band_elevation_anomalies(jnp.full(n, 200.0)))
+                    if scheme == "bands" else None))
+    st = ml.init_multilayer_land_state(n, cfg, T_init=263.0, theta_init=0.2)
+    if canopy or scheme == "node":
+        st = st._replace(snow_depth=jnp.full(n, 5.0))
+
+    def step(s, f):
+        return ml.step_multilayer_land_with_diagnostics(
+            s, f, cfg, 1.0, 1800.0, lat=jnp.full(n, 1.1),
+            land_params=bare_canopy_params(n) if canopy else None)
+
+    f = _forcing2(sw=200.0, lw=200.0)._replace(
+        T_lowest=jnp.full(n, 263.0), q_lowest=jnp.full(n, 1e-3))
+    st1, r1, _c, so1 = step(st, f)
+    f = f._replace(precip_total=jnp.full(n, rate), precip_snow=jnp.full(n, rate),
+                   q_lowest=f.q_lowest.at[1].set(jnp.nan))
+    if scheme == "canopy at night":
+        f = f._replace(sw_down=jnp.zeros(n), cos_zenith=jnp.zeros(n))
+    _st2, r2, _c, so2 = step(st1, f)
+    assert not bool(so1.held.any()) and np.asarray(so2.held).tolist() == [False, True]
+    assert float(r2.albedo[0] - r1.albedo[0]) > 1e-2         # snowfall does brighten
+    np.testing.assert_allclose(r2.albedo[1], r1.albedo[1], rtol=0, atol=1e-15)
+    T_fall = {"layered": 263.0, "node": st1.T_snow[1] if scheme == "node" else None}.get(
+        scheme, constants.T_freeze)
+    assert scheme != "node" or float(T_fall) < constants.T_freeze - 5.0
+    melt = constants.L_f + constants.c_pi * (constants.T_freeze - T_fall)
+    left = ((1.0 - r1.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r2.lw_up[1]
+            + cfg.thermal.Q_geothermal - r2.shflx[1] - r2.lhflx[1] - melt * rate)
+    assert abs(float(left)) < 1e-10, left
+
+
 def test_the_fallback_flux_carries_a_gradient(forced_unsolved):
-    """A held column exports zero flux, so its gradient is exactly zero; an
-    accepted fallback column's sensible heat responds to the forcing."""
+    """An accepted fallback column's sensible heat responds to the forcing."""
     cfg, st = _setup(305.0, n_layers=8, depth=3.0)
 
     def sh(lw):

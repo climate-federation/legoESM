@@ -157,7 +157,7 @@ def test_recipe_resolution_and_constants():
     recipe = build_acc_basic_recipe()
     assert recipe.z_coord.n_levels == NZ
     assert recipe.initial_state.T.data.shape == (recipe.grid.n_lat, recipe.grid.n_lon, NZ)
-    from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
     assert recipe.model_config.g == VEROS_CONSTANTS_CONFIG.g
     assert recipe.model_config.rho_0 == VEROS_CONSTANTS_CONFIG.rho_0
     assert recipe.model_config.constants is VEROS_CONSTANTS_CONFIG

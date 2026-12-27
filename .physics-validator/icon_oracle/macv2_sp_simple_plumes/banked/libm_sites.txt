@@ -1,0 +1,16 @@
+__mo_bc_aeropt_splumes_MOD_cloud_num_scaling_factor: maxsd maxsd minsd
+    lea -0x1(%rax),%rcx | mov -0xd8(%rbp),%rax | movsd (%rax,%rcx,8),%xmm1 | maxsd %xmm0,%xmm1
+    lea -0x1(%rax),%rcx | mov 0x38(%rbp),%rax | movsd (%rax,%rcx,8),%xmm1 | maxsd %xmm0,%xmm1
+    movsd (%rax,%rcx,8),%xmm1 | maxsd %xmm0,%xmm1 | movsd 0x0(%rip),%xmm0 <.rodata+0x29c> | minsd %xmm1,%xmm0
+__mo_bc_aeropt_splumes_MOD_sp_aop_profile_wavelength: minsd __powidf2 __powidf2 sqrtsd log exp
+    movsd (%rax),%xmm2 | movsd 0x0(%rip),%xmm0 <.rodata+0x2c4> | divsd %xmm2,%xmm0 | minsd %xmm1,%xmm0
+    add %rcx,%rdx | movsd (%rax,%rdx,8),%xmm1 | movsd -0x88(%rbp),%xmm0 | sqrtsd %xmm0,%xmm0
+__mo_bc_aeropt_splumes_MOD_sp_plume_profile_550: maxsd minsd pow pow cos sin cos sin cos sin cos sin exp exp exp exp log log
+    movsd (%rax,%rdx,8),%xmm0 | movsd 0x0(%rip),%xmm2 <.rodata+0x2f4> | divsd %xmm2,%xmm0 | maxsd %xmm0,%xmm1
+    divsd %xmm2,%xmm0 | maxsd %xmm0,%xmm1 | movsd 0x0(%rip),%xmm0 <.rodata+0x2bc> | minsd %xmm1,%xmm0
+__mo_bc_aeropt_splumes_opt_MOD_precalc_sp_aop_profile: cos sin cos sin cos sin cos sin exp exp exp exp
+__mo_bc_aeropt_splumes_opt_MOD_sp_aop_profile: minsd maxsd pow pow minsd __powidf2 __powidf2 sqrtsd log exp log log
+    movsd (%rax,%rdx,8),%xmm0 | movsd 0x0(%rip),%xmm2 <.rodata+0x2c4> | divsd %xmm2,%xmm0 | minsd %xmm0,%xmm1
+    divsd %xmm2,%xmm0 | minsd %xmm0,%xmm1 | pxor %xmm0,%xmm0 | maxsd %xmm1,%xmm0
+    movsd (%rax),%xmm2 | movsd 0x0(%rip),%xmm0 <.rodata+0x2d4> | divsd %xmm2,%xmm0 | minsd %xmm1,%xmm0
+    add %rcx,%rax | movsd (%rdx,%rax,8),%xmm1 | movsd -0x1a0(%rbp),%xmm0 | sqrtsd %xmm0,%xmm0

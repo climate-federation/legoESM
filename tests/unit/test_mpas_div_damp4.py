@@ -250,7 +250,8 @@ def test_conservative_hybrid_transport_is_selectable_and_conserves():
     assert product_rule_residual(vertical_advection_hybrid) > 1e-3   # non-vacuous
 
     # Reachable from the MPAS hybrid lane, and it changes the temperature
-    # tendency there; sigma refuses it rather than running it inert.
+    # tendency there.  Sigma takes it too (user decision 2026-11-28), on the
+    # A = 0 hybrid twin: see test_sigma_sb_is_the_hybrid_twin below.
     h = _helpers()
     mesh = h._make_mesh(level=2)
     state = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev), mesh, nlev)
@@ -261,34 +262,195 @@ def test_conservative_hybrid_transport_is_selectable_and_conserves():
         return np.asarray(mpas_pe_tendencies(state, mesh, crd, cfg, vertical_form="legacy").dT_dt.data)
 
     assert not np.array_equal(dT("upwind", coord), dT("sb", coord))
-    assert MPASPrimitiveEquationConfig().vert_advection_scheme == "upwind"
-    with pytest.raises(ValueError, match="sb"):
-        s8 = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, 8), mesh, 8)
-        mpas_pe_tendencies(
-            s8, mesh, create_sigma_coordinate(8, dtype=jnp.float64),
-            base._replace(vert_advection_scheme="sb"), vertical_form="legacy")
+    # Production default since 2026-11-28 (user approved).
+    assert MPASPrimitiveEquationConfig().vert_advection_scheme == "sb"
 
 
-def test_production_deck_selects_both_levers_and_no_other_deck_does():
-    """The user approved both levers on 2026-09-23 after the three-arm
-    physics-off A/B, and on the same day made the CAM6 suite the production
-    default, so the levers now live in amip_production.yaml.  This pins that
-    decision: the production deck carries both, every other committed deck
-    carries neither (except the lat-lon production deck, which carries the
-    same div-4 scale on its own per-row operator, 2026-10-13), and the CODE
-    defaults stay off -- the deck selects them, a default is not a record.  It goes red if a lever leaks into another deck
-    or into a default.
+def test_sigma_sb_is_the_hybrid_twin():
+    """Sigma IS the hybrid coordinate with A = 0, B = sigma, so 'sb' on the
+    sigma lane (user decision 2026-11-28; refused before as 'hybrid-only')
+    runs the hybrid lane's vertical numerics on that twin: every tendency
+    (T, edge u, p_s, tracer) matches the twin's 'sb' tendency to round-off
+    (measured 1e-15 relative; upwind sigma vs its twin likewise), and T
+    differs from sigma 'upwind' (the tracer follows tracer_vertical_scheme).  'ppm' stays hybrid-only."""
+    with jax.enable_x64(True):
+        from legoesm.core.field import Field
+        from legoesm.grids.vertical import create_hybrid_coordinate
+        h = _helpers()
+        mesh = h._make_mesh(level=2)
+        nlev = 8
+        st = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev),
+                                       mesh, nlev)
+        nc = st.T.data.shape[0]
+        # unequal neighbouring surface pressures: the edge-wind operator must
+        # average the mass flux, as the hybrid lane does, not sigma_dot
+        st = st._replace(p_s=st.p_s.replace(
+            data=st.p_s.data * (1.0 + 0.03 * jnp.sin(1.7 * jnp.arange(nc)))))
+        qd = (1e-3 * jnp.exp(-jnp.arange(nlev)[None, ::-1] / 3.0)
+              * (1.0 + 0.1 * jnp.cos(jnp.arange(nc))[:, None]))
+        st = st._replace(tracers={"q_v": Field(data=qd, name="q_v",
+                                               dims=("nCells", "nlev"),
+                                               units="kg/kg")})
+        sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
+        # hybrid_from_sigma's A = 0, B = sigma table, built independently
+        twin = create_hybrid_coordinate(nlev, np.zeros(nlev + 1),
+                                        np.asarray(sig.sigma_half),
+                                        dtype=jnp.float64)
+        base = MPASPrimitiveEquationConfig(nu_del2=1.0e5)
 
-    The outgoing Sundqvist/L36 deck is named explicitly rather than matched by
-    exclusion, because it is the paired baseline of the run-1 comparison and
-    the whole point of keeping it is that it carries NEITHER lever."""
+        def tend(crd, scheme):
+            t = mpas_pe_tendencies(st, mesh, crd,
+                                   base._replace(vert_advection_scheme=scheme),
+                                   vertical_form="legacy")
+            return {"T": t.dT_dt.data, "u": t.du_dt.data, "ps": t.dp_s_dt.data,
+                    "q": t.tracer_tendencies["q_v"].data}
+
+        s_sb, h_sb, s_up = tend(sig, "sb"), tend(twin, "sb"), tend(sig, "upwind")
+        for k in s_sb:
+            ref = np.asarray(h_sb[k])
+            np.testing.assert_allclose(np.asarray(s_sb[k]), ref, rtol=0,
+                                       atol=1e-12 * np.abs(ref).max())
+        assert np.abs(np.asarray(s_sb["T"] - s_up["T"])).max() > 1e-3 * np.abs(
+            np.asarray(s_up["T"])).max()
+        # tracers take tracer_vertical_scheme on both coordinates (unified
+        # dispatch, upstream T24a), independent of vert_advection_scheme
+        np.testing.assert_array_equal(np.asarray(s_sb["q"]), np.asarray(s_up["q"]))
+        with pytest.raises(ValueError, match="ppm"):
+            mpas_pe_tendencies(st, mesh, sig,
+                               base._replace(vert_advection_scheme="ppm"),
+                               vertical_form="legacy", dt=60.0)
+
+
+def test_shared_core_sigma_sb_is_the_hybrid_twin():
+    """The shared PE core (``vertical_form="sb81_theta"``, the shared-core form
+    that takes sigma) runs sigma + 'sb' as the legacy lane does: the hybrid
+    vertical numerics on the A = 0 view, face-averaged mass flux p_s*sigma_dot
+    for the edge winds.  Every tendency equals the independently built A = 0
+    hybrid twin's to round-off; refused as 'hybrid-only' before 2026-11-28,
+    which the 'sb' default would otherwise have turned into a hard error."""
+    with jax.enable_x64(True):
+        from legoesm.core.field import Field
+        from legoesm.grids.vertical import create_hybrid_coordinate
+        h = _helpers()
+        mesh = h._make_mesh(level=2)
+        nlev = 8
+        st = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev),
+                                       mesh, nlev)
+        nc = st.T.data.shape[0]
+        st = st._replace(p_s=st.p_s.replace(
+            data=st.p_s.data * (1.0 + 0.03 * jnp.sin(1.7 * jnp.arange(nc)))))
+        qd = (1e-3 * jnp.exp(-jnp.arange(nlev)[None, ::-1] / 3.0)
+              * (1.0 + 0.1 * jnp.cos(jnp.arange(nc))[:, None]))
+        st = st._replace(tracers={"q_v": Field(data=qd, name="q_v",
+                                               dims=("nCells", "nlev"),
+                                               units="kg/kg")})
+        sig = create_sigma_coordinate(nlev, dtype=jnp.float64)
+        twin = create_hybrid_coordinate(nlev, np.zeros(nlev + 1),
+                                        np.asarray(sig.sigma_half),
+                                        dtype=jnp.float64)
+        base = MPASPrimitiveEquationConfig(nu_del2=1.0e5)
+
+        def tend(crd, scheme):
+            t = mpas_pe_tendencies(st, mesh, crd,
+                                   base._replace(vert_advection_scheme=scheme),
+                                   vertical_form="sb81_theta")
+            return {"T": t.dT_dt.data, "u": t.du_dt.data, "ps": t.dp_s_dt.data,
+                    "q": t.tracer_tendencies["q_v"].data}
+
+        s_sb, h_sb, s_up = tend(sig, "sb"), tend(twin, "sb"), tend(sig, "upwind")
+        for k in s_sb:
+            ref = np.asarray(h_sb[k])
+            np.testing.assert_allclose(np.asarray(s_sb[k]), ref, rtol=0,
+                                       atol=1e-12 * np.abs(ref).max())
+        for k in ("T", "u"):
+            assert np.abs(np.asarray(s_sb[k] - s_up[k])).max() > 1e-6 * np.abs(
+                np.asarray(s_up[k])).max(), k
+        # tracers: tracer_vertical_scheme, independent of vert_advection_scheme
+        np.testing.assert_array_equal(np.asarray(s_sb["q"]), np.asarray(s_up["q"]))
+
+
+def test_sb_is_the_production_default_on_both_coordinates():
+    """User decision 2026-11-28: the conservative Simmons-Burridge transport
+    is the MPAS production default on sigma AND hybrid.  Red if either code
+    default or the production deck reverts to 'upwind', or if strict
+    validation refuses the default on either coordinate (or off the MPAS
+    lane, where the field is ignored)."""
+    assert MPASPrimitiveEquationConfig().vert_advection_scheme == "sb"
+    assert DycoreConfig().mpas_vert_advection_scheme == "sb"
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    deck = pathlib.Path(__file__).parents[2] / "config" / "amip" / "amip_production.yaml"
+    parser = build_arg_parser()
+    parser.set_defaults(**load_yaml_config(str(deck), parser))
+    cfg = build_config_from_args(parser.parse_args([]))     # deck -> config
+    assert cfg.dycore.mpas_vert_advection_scheme == "sb"
+    assert build_config_from_args(build_arg_parser().parse_args(
+        [])).dycore.mpas_vert_advection_scheme == "sb"      # CLI default
+    assert build_config_from_args(build_arg_parser().parse_args(
+        ["--mpas-vert-advection-scheme", "upwind"])
+    ).dycore.mpas_vert_advection_scheme == "upwind"         # still selectable
+
+    _grid_of = {"mpas": "voronoi", "latlon_cgrid": "latlon", "spectral": "gaussian"}
+
+    def errs(disc, coord, nlev=8, form="legacy", scheme="sb"):
+        """ALL strict-validation errors: a config refused for any other reason
+        would let the selector check pass vacuously, so none is tolerated."""
+        try:
+            ExperimentConfig(
+                grid=GridConfig(grid_type=_grid_of[disc], nlev=nlev,
+                                vertical_coord=coord),
+                dycore=DycoreConfig(discretization=disc, vertical_form=form,
+                                    mpas_vert_advection_scheme=scheme)
+            ).validate_strict()
+        except ValueError as exc:
+            lines = str(exc).splitlines()
+            return [ln for ln in lines if ln != "Invalid ExperimentConfig:"]
+        return []
+    for disc, coord, form, n in (("mpas", "sigma", "legacy", 8),
+                                 ("mpas", "sigma", "sb81_theta", 8),
+                                 ("mpas", "hybrid", "legacy", 8),
+                                 ("mpas", "cam_l32", "as83", 32),
+                                 ("latlon_cgrid", "sigma", "legacy", 8),
+                                 ("spectral", "sigma", "legacy", 8)):
+        assert errs(disc, coord, nlev=n, form=form) == [], (disc, coord, form)
+    assert errs("mpas", "sigma", nlev=3) == []     # SB has no 4-cell stencil
+    # The production deck's vertical_form as83 owns its vertical transport, so
+    # the selector is inert there: 'upwind' is refused rather than claimed.
+    bad = errs("mpas", "cam_l32", nlev=32, form="as83", scheme="upwind")
+    assert len(bad) == 1 and "inert under dycore.vertical_form='as83'" in bad[0]
+    # every other non-'sb' selector is refused under as83 too (pre-existing
+    # guards: ppm off the legacy form, van_leer off sigma)
+    for sch in ("ppm", "van_leer"):
+        assert any("mpas_vert_advection_scheme" in ln for ln in errs(
+            "mpas", "cam_l32", nlev=32, form="as83", scheme=sch)), sch
+
+
+def test_as83_vertical_transport_ignores_the_selector():
+    """Why 'upwind' is refused under as83: the tendencies are identical."""
+    h = _helpers()
+    mesh = h._make_mesh(level=2)
+    coord = create_cam6_l32()
+    nlev = 32
+    state = h._add_perturbation_hydro(h._make_hydrostatic_state(mesh, nlev), mesh, nlev)
+    base = MPASPrimitiveEquationConfig(nu_del2=1.0e5)
+    t = {s_: mpas_pe_tendencies(state, mesh, coord,
+                                base._replace(vert_advection_scheme=s_),
+                                vertical_form="as83") for s_ in ("sb", "upwind")}
+    for f in ("dT_dt", "du_dt", "dp_s_dt"):
+        np.testing.assert_array_equal(np.asarray(getattr(t["sb"], f).data),
+                                      np.asarray(getattr(t["upwind"], f).data))
+
+
+def test_only_production_and_named_variants_select_div4():
+    """Pin production, the paired Sundqvist baseline and the code defaults."""
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
     cfgdir = pathlib.Path(__file__).parents[2] / "config"
     doc = read_yaml_with_includes(cfgdir / "amip" / "amip_production.yaml")
     assert doc["mpas_div_damp4_scale"] == 1.0
     assert doc["mpas_vert_advection_scheme"] == "sb"
     assert DycoreConfig().mpas_div_damp4_scale == 0.0
-    assert DycoreConfig().mpas_vert_advection_scheme == "upwind"
+    # 'sb' is the CODE default since 2026-11-28 (user approved), so it is no
+    # longer a deck-selected lever; the div-4 lever still is.
+    assert DycoreConfig().mpas_vert_advection_scheme == "sb"
     base = read_yaml_with_includes(cfgdir / "amip" / "amip_sundqvist_l36.yaml")
     assert base.get("mpas_div_damp4_scale", 0.0) == 0.0   # silent -> code default
     assert base["mpas_vert_advection_scheme"] == "van_leer"
@@ -307,31 +469,71 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
     spuriously under pytest-xdist and would survive a crash (GLM round 3).
     """
     from legoesm.driver.run_config_yaml import read_yaml_with_includes
-    production = (cfgdir / "amip" / "amip_production.yaml").resolve()
-    # The lat-lon production deck carries the SAME div-4 scale as MPAS (lat-lon
-    # ldiv4 design, 2026-10-13: one meaning, one value on every grid; its
-    # dycore builds a per-row coefficient).  Exempted by canonical path, div-4
-    # only; it must carry exactly the production value.
-    latlon48 = (cfgdir / "amip" / "amip_production_latlon48.yaml").resolve()
+    # Production and its comparison arms share the same scale. Pin exact
+    # paths, including indirect includes, so a new inheritor still fails.
+    expected = set("""
+        amip/amip_production.yaml
+        amip/amip_cam6_bulk_aerosol.yaml
+        amip/amip_canopy_snow_mask_ab.yaml
+        amip/amip_icon_tb.yaml
+        amip/amip_icon_tb_lightning.yaml
+        amip/amip_ifs49r1.yaml
+        amip/amip_ifs49r1_enthcons.yaml
+        amip/amip_ifs49r1_icon_cariolle.yaml
+        amip/amip_prescribed_land.yaml
+        amip/amip_production_boutle_relvar.yaml
+        amip/amip_production_cam6_cirrus.yaml
+        amip/amip_production_cam6_control.yaml
+        amip/amip_production_cam6_conv_water_rad.yaml
+        amip/amip_production_cam6_faithful.yaml
+        amip/amip_production_cam6_rad_specified_nc.yaml
+        amip/amip_production_cam6_snow_rad.yaml
+        amip/amip_production_cam6_subgrid_growth.yaml
+        amip/amip_production_clubb_host_omega.yaml
+        amip/amip_production_clubb_mf.yaml
+        amip/amip_production_dynamics_only_gradient.yaml
+        amip/amip_production_edge_damping.yaml
+        amip/amip_production_emanuel.yaml
+        amip/amip_production_flux_fct.yaml
+        amip/amip_production_fp32_land64_micro64.yaml
+        amip/amip_production_icon_reff.yaml
+        amip/amip_production_icon_wms.yaml
+        amip/amip_production_kh_pressure.yaml
+        amip/amip_production_latlon48.yaml
+        amip/amip_production_mg2_specified_nc_sed.yaml
+        amip/amip_production_positivity_after_zm.yaml
+        amip/amip_production_ppm.yaml
+        amip/amip_production_prognostic_nc.yaml
+        amip/amip_production_saved_mesh.yaml
+        amip/amip_production_seaice_melt_albedo.yaml
+        amip/amip_production_sponge_own_base.yaml
+        amip/amip_production_vert4_tracer.yaml
+        amip/amip_tofd_beljaars.yaml
+        cmip/cmip_ocean_3D.yaml
+        cmip/cmip_ocean_slab.yaml
+        esoteric/deepmip_eocene_1x.yaml
+        esoteric/deepmip_eocene_5x.yaml
+        esoteric/em2009_aquaplanet.yaml
+        esoteric/em2009_base.yaml
+        esoteric/em2009_drake.yaml
+        esoteric/em2009_eqpas.yaml
+        esoteric/em2009_ridge.yaml
+        icon_port/amip_icon_cloudice.yaml
+        icon_port/amip_icon_cloudice2mom.yaml
+        icon_port/amip_icon_kessler.yaml
+    """.split())
+    selected = set()
     for deck in sorted(cfgdir.rglob("*.yaml")):
-        # Exempt the canonical PATH, not the basename: a file named
-        # amip_production.yaml anywhere else under config/ would otherwise be
-        # skipped, and codex proved that bypass runnable -- an in-memory
-        # config/review/amip_production.yaml inheriting production passed both
-        # this walk and strict validation carrying 1.0/sb (round-2 review).
-        if deck.resolve() == production:
-            continue
         # No catch: measured 2026-09-23, all 313 config/**/*.yaml resolve
         # without raising, so a swallowed error here would only be an escape
         # hatch for a deck that stopped resolving (GLM round-2 review).
         other = read_yaml_with_includes(deck) or {}
         if not isinstance(other, dict):
             continue
-        if deck.resolve() == latlon48:
+        if other.get("mpas_div_damp4_scale", 0.0) != 0.0:
             assert other["mpas_div_damp4_scale"] == 1.0, deck
-        else:
-            assert other.get("mpas_div_damp4_scale", 0.0) == 0.0, deck
-        assert other.get("mpas_vert_advection_scheme", "upwind") != "sb", deck
+            selected.add(deck.relative_to(cfgdir).as_posix())
+    assert selected == expected
 
 
 def test_the_lever_walk_exempts_a_path_not_a_basename(tmp_path):

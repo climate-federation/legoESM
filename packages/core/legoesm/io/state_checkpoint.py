@@ -325,6 +325,22 @@ def load_state_checkpoint(
                 f"{type(state_template).__name__}: "
                 + "; ".join(f"{k}: {legacy[k]}" for k in stale)
             )
+        # A state class may also declare the Field.name that marks the
+        # encoding of a field whose array alone is ambiguous (same key, shape
+        # and dtype in another encoding): the saved name must match, so the
+        # companion metadata is required -- the template's own name would
+        # otherwise vouch for any array.
+        encodings = getattr(type(state_template), "checkpoint_field_encodings", {})
+        for k in sorted(set(encodings) & set(npz.files)):
+            saved = (metadata or {}).get("field_metadata", {}).get(k, {}).get("name")
+            if saved != encodings[k]:
+                raise ValueError(
+                    f"Checkpoint {path} field {k!r} of "
+                    f"{type(state_template).__name__} must carry encoding "
+                    f"Field.name {encodings[k]!r}; got "
+                    + (repr(saved) if metadata is not None
+                       else "no companion metadata")
+                )
         for name in state_template._fields:
             template_val = getattr(state_template, name)
 

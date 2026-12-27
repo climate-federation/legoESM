@@ -138,7 +138,7 @@ def load_and_prepare(verify_against: str | None = None):
         veros_mit_tau_shift_1deg,
         veros_xy_to_legoesm_1deg,
     )
-    from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
     from legoesm.ocean.fidelity.veros_state_bridge import (
         veros_u_centered_z_centres,
     )

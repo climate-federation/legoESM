@@ -53,6 +53,40 @@ def test_static_topography_phis_gaussian_is_nonzero(tmp_path):
     assert bool(jnp.any(phis != 0))            # gaussian mountain → real terrain
 
 
+@pytest.mark.parametrize(("variant", "faithful"), [
+    ("openifs", False), ("openifs", True), ("icon", True),
+])
+def test_driver_builds_static_mask_only_for_icon(tmp_path, monkeypatch, variant, faithful):
+    from legoesm.atmosphere.physics.convection import _icon_faithful
+
+    cfg = _cfg("gaussian")._replace(
+        convection="bechtold", microphysics="morrison",
+        morrison_warm_rain_scheme="kk2000",
+        bechtold_ifs_variant=variant, bechtold_use_ifs_ascent=faithful,
+    )
+    driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
+    phis = driver.static_topography_phis()
+    real = _icon_faithful.build_icon_mountain_mask
+    calls = []
+
+    def record(grid, surface_geopotential, dx):
+        calls.append((grid, surface_geopotential, dx))
+        return real(grid, surface_geopotential, dx)
+
+    monkeypatch.setattr(_icon_faithful, "build_icon_mountain_mask", record)
+    driver._create_physics()
+    if variant == "icon":
+        [(grid, supplied_phis, dx)] = calls
+        assert grid is driver.grid
+        assert supplied_phis is phis
+        assert dx == driver.physics.convection_config.dx_m
+        assert np.any(driver.physics.icon_mtnmask > 0.0)
+        np.testing.assert_array_equal(driver.physics.icon_mtnmask, real(grid, phis, dx))
+    else:
+        assert calls == []
+        assert driver.physics.icon_mtnmask is None
+
+
 def test_static_topography_phis_idempotent(tmp_path):
     """Repeated calls return the SAME cached field (the build runs once); a driver
     that already ran setup() would likewise return its built _phis_data."""

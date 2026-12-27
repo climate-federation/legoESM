@@ -72,6 +72,7 @@ import warnings
 
 import numpy as np
 
+from legoesm.core.physics_output import CONVECTIVE_DIAGNOSTIC_UNITS
 from legoesm.io.cmor_table_loader import (
     build_all_tables,
     conventions_string,
@@ -86,10 +87,12 @@ logger = logging.getLogger(__name__)
 # Global attribute value on CMOR files whose lat-lon rows are sampled at their
 # labelled cell centres (MPAS/cube lanes since the registration fix).
 LAT_SAMPLING_CENTRES = "labelled_cell_centres"
+# MPAS lane: means over the labelled boxes instead of samples near their centres.
+LAT_SAMPLING_BOX_MEAN = "labelled_cell_area_mean"
 
 
 class LatSamplingMismatchError(RuntimeError):
-    """Resuming would mix pole-to-pole and centre-sampled lat-lon rows.
+    """Resuming would mix two samplings of the lat-lon grid in one series.
 
     A RuntimeError, not ValueError: the collector's write loop skips
     ValueError/KeyError per variable, which would silently drop months."""
@@ -258,12 +261,16 @@ def _variable_attrs(entry: Dict[str, Any]) -> Dict[str, str]:
     declares them -- an empty string in the table means "this variable
     has none", and writing ``positive=""`` is itself invalid.
     """
-    attrs: Dict[str, str] = {
-        "standard_name": entry["standard_name"],
+    attrs: Dict[str, str] = {}
+    if "standard_name" in entry:
+        attrs["standard_name"] = entry["standard_name"]
+    attrs.update({
         "long_name": entry["long_name"],
         "units": entry["units"],
         "cell_methods": entry["cell_methods"],
-    }
+    })
+    if "diagnostic_comment" in entry:
+        attrs["comment"] = entry["diagnostic_comment"]
     positive = entry.get("positive", "")
     if positive:
         # Sign convention comes from the TABLE, never from a guess:
@@ -334,6 +341,37 @@ def merged_variable_attrs(
 # adding a dict here.
 CMOR_TABLES: Dict[str, Dict[str, Dict[str, Any]]] = build_all_tables()
 
+# Local CF tables for the opt-in ICON convection-scheme diagnostics.
+# Keep their entries out of the official, vendored CMIP6 tables.
+CONVECTIVE_MONTHLY_TABLE = "Convmon"
+CONVECTIVE_DAILY_TABLE = "Convday"
+_CUSTOM_CF_TABLES: Dict[str, Dict[str, Dict[str, Any]]] = {}
+_CONVECTIVE_LONG_NAMES = {
+    "lpi": "ICON Lightning Potential Index",
+    "mlpi": "ICON Modified Lightning Potential Index",
+    "koi": "ICON Equivalent Potential Temperature Index (KOI)",
+    "lfd": "Lightning Flash Density",
+    "cape": "ICON Convection-Scheme CAPE",
+}
+for _table_id, _frequency in ((CONVECTIVE_MONTHLY_TABLE, "mon"),
+                              (CONVECTIVE_DAILY_TABLE, "day")):
+    _table = {
+        _name: {
+            "units": _units,
+            "long_name": _CONVECTIVE_LONG_NAMES[_name],
+            "cell_methods": "time: mean",
+            "frequency": _frequency,
+            "dimensions": ("longitude", "latitude", "time"),
+            "type": "real",
+        }
+        for _name, _units in CONVECTIVE_DIAGNOSTIC_UNITS.items()
+    }
+    _table["cape"]["standard_name"] = (
+        "atmosphere_convective_available_potential_energy_wrt_surface"
+    )
+    _table["lfd"]["diagnostic_comment"] = "Number of flashes per day per square kilometre."
+    _CUSTOM_CF_TABLES[_table_id] = _table
+
 # Standard CMIP6 pressure levels [Pa], read from the official
 # ``plev19`` coordinate axis rather than retyped.
 CMIP6_PLEV19 = np.array(
@@ -369,6 +407,8 @@ def lookup_cmor_entry(
     """
     if table is not None:
         tbl = CMOR_TABLES.get(table)
+        if tbl is None:
+            tbl = _CUSTOM_CF_TABLES.get(table)
         if tbl is None:
             raise KeyError(f"Unknown CMOR table: {table!r}")
         if var_name not in tbl:
@@ -888,7 +928,10 @@ def _global_attrs(
         # REQUIRED by the CV and previously missing entirely.  Taken from
         # the CMOR table Header so it always describes the tables the
         # metadata actually came from.
-        "data_specs_version": table_header(table_id)["data_specs_version"],
+        "data_specs_version": (
+            "local-1" if table_id in (CONVECTIVE_MONTHLY_TABLE, CONVECTIVE_DAILY_TABLE)
+            else table_header(table_id)["data_specs_version"]
+        ),
         "mip_era": "CMIP6",
         "activity_id": "CMIP",
         "experiment_id": experiment_id,
@@ -1015,6 +1058,7 @@ class CFWriter:
         # labelled centres only since the regrid registration fix: stamps new
         # files and refuses to extend an unstamped (pole-to-pole) series.
         self.require_centre_sampling_on_append = False
+        self.lat_sampling = LAT_SAMPLING_CENTRES
         self.calendar = calendar
         self.ref_date = ref_date
         self.variant_label = variant_label
@@ -1096,7 +1140,7 @@ class CFWriter:
         )
         attrs["realm"] = table_realm(table_id)
         if self.require_centre_sampling_on_append:
-            attrs["legoesm_lat_sampling"] = LAT_SAMPLING_CENTRES
+            attrs["legoesm_lat_sampling"] = self.lat_sampling
         # ``frequency`` comes from the TABLE ENTRY, not from the writer's
         # own ``freq``.  One CFWriter serves several tables (the AMIP
         # driver constructs it with freq="mon" and then writes the ``day``
@@ -1213,6 +1257,8 @@ class CFWriter:
         entries), which carry no ``frequency`` field.
         """
         entry = CMOR_TABLES.get(table_id, {}).get(var_name, {})
+        if table_id in _CUSTOM_CF_TABLES:
+            entry = _CUSTOM_CF_TABLES[table_id][var_name]
         return entry.get("frequency") or self.freq
 
     def _resolve_series_path(
@@ -1544,12 +1590,11 @@ class CFWriter:
                 _sampling = _chk.attrs.get("legoesm_lat_sampling")
                 _chk.close()
                 if (self.require_centre_sampling_on_append
-                        and _sampling != LAT_SAMPLING_CENTRES):
+                        and _sampling != self.lat_sampling):
                     raise LatSamplingMismatchError(
-                        f"{out_path}: written before lat-lon output was "
-                        "sampled at its labelled cell centres (rows were "
-                        "pole-to-pole); appending would mix both grids in one "
-                        "series. Continue with the code that wrote it, or "
+                        f"{out_path}: lat-lon sampling {_sampling or 'pole-to-pole'!r}, "
+                        f"this code writes {self.lat_sampling!r}; appending would mix "
+                        "both in one series. Continue with the code that wrote it, or "
                         "write to a new output directory.")
             if _existing_t is not None and _existing_t.size:
                 _t = float(time)
@@ -1993,7 +2038,10 @@ class CFWriter:
             # target table does not define.
             remap = _DAILY_VARIABLE_REMAP.get(var_name)
             out_var = remap.out_name if remap else var_name
-            out_table = remap.table if remap else "day"
+            if var_name in CONVECTIVE_DIAGNOSTIC_UNITS:
+                out_table = CONVECTIVE_DAILY_TABLE
+            else:
+                out_table = remap.table if remap else "day"
             out_plev = remap.plev_pa if remap else None
             try:
                 lookup_cmor_entry(out_var, table=out_table)
@@ -2013,6 +2061,8 @@ class CFWriter:
                 # A remapped single-level field arrives as (nlat, nlon)
                 # and must be written on a length-1 vertical axis.
                 slab = field[i]
+                if out_table == CONVECTIVE_DAILY_TABLE and np.all(np.isnan(slab)):
+                    continue
                 if out_plev is not None:
                     slab = slab[np.newaxis, ...]
                 out_path = self.write_field(

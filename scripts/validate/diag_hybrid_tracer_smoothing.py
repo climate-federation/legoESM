@@ -737,8 +737,9 @@ def height_vertical_paths(out, rows, provenance, record):
     rho = jnp.broadcast_to(hc.rho_ref, (mesh.nCells, 10))
     from legoesm.timestepping.split_explicit import SplitExplicitConfig
     nhcfg = nh.MPASCompressibleEulerConfig()
+    theta_coefs = nh.mpas_advection_coefficients(mesh)
     def native_acoustic_mp(dt):
-        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg)
+        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg, mesh, theta_coefs)
     drho = jax.jvp(lambda dt: native_acoustic_mp(dt).rho_prime.data,
                    (jnp.array(0.0),), (jnp.array(1.0),))[1]
     dm_nh = drho * hc.dz * metric.jacobian[..., None]
@@ -773,30 +774,31 @@ def height_vertical_paths(out, rows, provenance, record):
     ss = sn.nh_rest_state_spectral(gg, hcg, n_tracers=1)
     qh = jnp.broadcast_to(profile, (gg.n_lat, gg.n_lon, 10))
     wh = jnp.broadcast_to(ww, (gg.n_lat, gg.n_lon, 11))
+    # tracers_hat is the J-weighted density J*rho*q (flat, rho' = 0 here).
     ss = ss._replace(w_hat=ss.w_hat.replace(data=sh_analysis_3d(gg, wh)),
-                     tracers_hat=ss.tracers_hat.replace(data=sh_analysis_3d(gg, qh)[..., None]))
+                     tracers_hat=ss.tracers_hat.replace(data=sh_analysis_3d(
+                         gg, gm.jacobian[..., None] * hcg.rho_ref * qh)[..., None]))
     objects.update(spectral_grid=gg, spectral_hc=hcg, spectral_metric=gm, spectral_initial=ss)
     rh = jnp.broadcast_to(hcg.rho_ref, qh.shape)
     def native_acoustic_sp(dt):
         return sn._acoustic_substeps_grid(wh, jnp.zeros_like(qh), jnp.zeros_like(qh),
                                          dt, 1, hcg, gm, sn.SpectralNHConfig())
-    drho = jax.jvp(lambda dt: native_acoustic_sp(dt)[2],
-                   (jnp.array(0.0),), (jnp.array(1.0),))[1]
-    dm_sn = drho * hcg.dz * gm.jacobian[..., None]
-    with observe(sn, "vertical_advection_height", "spectral NH/height", "height", rh, dm_sn, True):
-        sn.spectral_nh_slow_tendencies(ss, gg, hcg, gm, sn.SpectralNHConfig())
+    # No slow-tendency tracer vertical-advection route to census: the J*rho*q
+    # tracers ride the acoustic mass flux (covered by the full split step).
     record("spectral NH/height", "acoustic-only step; tracers unchanged", 1.0, qh,
            native_acoustic_sp(jnp.array(1.0))[2] * hcg.dz * gm.jacobian[..., None] * qh, 0.0, "finite product increment")
     nsn = sn.SpectralCompressibleEulerModel(gg, hcg, gm, sn.SpectralNHConfig()).step(ss, 1.0)
-    qn = sh_synthesis_3d(gg, nsn.tracers_hat.data[..., 0]).real
     rn = hcg.rho_ref + sh_synthesis_3d(gg, nsn.jrho_prime_hat.data).real / gm.jacobian[..., None]
+    qn = (sh_synthesis_3d(gg, nsn.tracers_hat.data[..., 0]).real
+          / (gm.jacobian[..., None] * rn))
     record("spectral NH/height", "full split step", 1.0, qh,
            (rn * hcg.dz * qn - rh * hcg.dz * qh) * gm.jacobian[..., None], 0.0, "finite product increment")
 
     objects["spectral_final"] = nsn
     configs["spectral"] = sn.SpectralNHConfig()
-    initial_q = sh_synthesis_3d(gg, ss.tracers_hat.data[..., 0]).real[..., None]
     initial_rho = hcg.rho_ref + sh_synthesis_3d(gg, ss.jrho_prime_hat.data).real / gm.jacobian[..., None]
+    initial_q = (sh_synthesis_3d(gg, ss.tracers_hat.data[..., 0]).real
+                 / (gm.jacobian[..., None] * initial_rho))[..., None]
     record_height_inventory(rows, "spectral NH/height", gg.grid_area, hcg, gm,
                             initial_rho, initial_q, rn, qn[..., None], datasets)
 
@@ -827,9 +829,9 @@ def height_vertical_paths(out, rows, provenance, record):
                        "bench_spectral_nh TC1 mountain (existing flat fallback on initialization error)",
                        "factory with supplied nonflat terrain metric"],
         inactive_lane="matrix spectral TC3 skipped before initialization",
-        dispatch="nonempty tracers: paired; empty axes: legacy; exact J == 1 selects unchanged flat recovery, otherwise projected J*rho denominator",
+        dispatch="tracers_hat is the J-weighted density J*rho*q, advanced by the same operators as J*rho' (no recovery step)",
         acceptance_scope="flat and nonflat global inventory conservation required",
-        known_difference="historical, not measured by this probe: with rho' prognostic a uniform tracer drifted 9.59e-7 explicit / 9.55e-7 semi-implicit per dt=1 s step on this metric; J*rho' prognostic (#2682) removes the drift (asserted to 1e-12 by test_full_step_inventory_and_constant); recovery denominator positivity is still not guaranteed",
+        known_difference="historical, not measured by this probe: with rho' prognostic a uniform tracer drifted 9.59e-7 explicit / 9.55e-7 semi-implicit per dt=1 s step on this metric; J*rho' prognostic (#2682) removes the drift (asserted to 1e-12 by test_full_step_inventory_and_constant)",
     )
     for nonflat in (False, True):
         for semi_implicit in (False, True):
@@ -847,7 +849,7 @@ def height_vertical_paths(out, rows, provenance, record):
             rows[budget_index].update(
                 acceptance_scope=("required_nonflat_conservation" if nonflat
                                   else "required_flat_conservation"),
-                method="paired_projected_density" if nonflat else "paired",
+                method="j_weighted_density",
             )
             objects[label + "/initial"] = supplemental_state
             objects[label + "/final"] = supplemental_final
@@ -911,7 +913,8 @@ def height_vertical_paths(out, rows, provenance, record):
     expected = {
         ("MPAS NH/height", "_vertical_advection_height_1d"): 2.6e-2,
         ("MPAS NH/height", "acoustic-only step; tracers unchanged"): 4.5e-1,
-        ("spectral NH/height", "vertical_advection_height"): 4.9e-2,
+        # (spectral NH "vertical_advection_height" 4.9e-2 retired: the
+        # J*rho*q tracers have no slow advective vertical route.)
         ("spectral NH/height", "acoustic-only step; tracers unchanged"): 4.5e-1,
         ("LES serial", "_vertical_advection_plane"): 2.9e-2,
         ("LES serial", "vertical_advection_van_leer_plane"): 1.7e-3,
@@ -1113,21 +1116,50 @@ def pressure_vertical_paths(out, rows, provenance, record):
             tc.tracer_tendencies(state_q(qc), cg, c, cwind, tc.TracerTransportConfig(tracer_vertical_scheme=scheme))
 
 
+def _budget_recorder(rows, out=None):
+    import jax
+    import numpy as np
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp64())
+    assert jax.config.x64_enabled and all(d.platform == "cpu" for d in jax.devices())
+
+    def record(path, scheme, m, q, dq, dm, statistic="instantaneous"):
+        for value in (m, q, dq, dm):
+            if np.ndim(value):
+                assert np.asarray(value).dtype == np.float64, "fp64 arrays required"
+        r = paired_column_budget(m, q, dq, dm)
+        assert np.any(np.asarray(r["denominator"]) > 0), f"vacuous route {path}"
+        r.update(path=path, scheme=scheme, statistic=statistic,
+                 boundary_budget=0.0, scope="vertical subsystem; per column")
+        rows.append(r)
+        print(path, scheme, statistic, r["max_relative"], r["verdict"], flush=True)
+        if out is not None:
+            (out / "vertical_paths.json").write_text(json.dumps(rows, indent=2))
+        return r
+
+    return record
+
+
+def pressure_budgets():
+    """Run the native pressure callbacks in memory without measuring a PBS run."""
+    rows = []
+    record = _budget_recorder(rows)
+    pressure_vertical_paths(None, rows, {"module_sources": {}, "source_sha256": {}}, record)
+    return rows
+
 
 def all_vertical_paths(out, *, pressure_only=False):
     """Pressure-coordinate atmosphere rows first, then the ocean census and
     the T29 height-core measurements; ``pressure_only`` stops after the first."""
-    import jax
     import jax.numpy as jnp
     import numpy as np
-    from legoesm.core.precision import PrecisionPolicy, set_policy
-    set_policy(PrecisionPolicy.fp64())
+    assert os.environ.get("PBS_JOBID"), "PBS required"
+    rows = []
+    record = _budget_recorder(rows, out)
     from legoesm.ocean import vertical as ov
     from legoesm.ocean.dynamics import ocean_pe_cdgrid as cd
     from legoesm.ocean.dynamics import spectral_ocean_pe as so
 
-    assert os.environ.get("PBS_JOBID"), "PBS required"
-    assert jax.config.x64_enabled and all(d.platform == "cpu" for d in jax.devices())
     out.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[2]
     sources = {mod.__name__: str(Path(mod.__file__).resolve()) for mod in (ov, cd, so)}
@@ -1143,21 +1175,6 @@ def all_vertical_paths(out, *, pressure_only=False):
     }
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2))
     (out / "measured_source.patch").write_text(subprocess.check_output(["git", "diff", "HEAD"], cwd=root, text=True))
-    rows = []
-
-    def record(path, scheme, m, q, dq, dm, statistic="instantaneous"):
-        for value in (m, q, dq, dm):
-            if np.ndim(value):
-                assert np.asarray(value).dtype == np.float64, "fp64 arrays required"
-        r = paired_column_budget(m, q, dq, dm)
-        assert np.any(np.asarray(r["denominator"]) > 0), f"vacuous route {path}"
-        r.update(path=path, scheme=scheme, statistic=statistic,
-                 boundary_budget=0.0, scope="vertical subsystem; per column")
-        rows.append(r)
-        print(path, scheme, statistic, r["max_relative"], r["verdict"], flush=True)
-        (out / "vertical_paths.json").write_text(json.dumps(rows, indent=2))
-        return r
-
     pressure_vertical_paths(out, rows, provenance, record)
     if pressure_only:
         provenance["pressure_complete"] = True

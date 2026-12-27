@@ -56,6 +56,10 @@ class ColumnMesh(NamedTuple):
     #: and orographic GWD, attached by the driver like the Voronoi mesh's;
     #: None = no land field (ZM land_fraction="required" then refuses)
     land_frac: Any = None
+    #: ``(K, nCells)`` neighbour cell ids (-1 unused), the Voronoi mesh's
+    #: layout, for meshes that have them (the ICON triangles: across each
+    #: edge); the terrain filter reads it.  None = no neighbour relation
+    cellsOnCell: Any = None
 
     # the rest of GridProtocol, as the Voronoi mesh defines them
     @property

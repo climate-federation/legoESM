@@ -102,6 +102,7 @@ import numpy as np
 from jax.scipy.special import gamma as _gamma
 from jax.scipy.special import gammaln as _gammaln
 
+from legoesm.core.environment import cache_root
 from legoesm import constants
 from legoesm.thermo import latent_heat_vaporization
 from legoesm.thermo import saturation_specific_humidity as _qsat_liq
@@ -358,13 +359,12 @@ def p3_lookup_table_path() -> Path:
     sha256-checked every call; a mismatch or a failed download raises.
     """
     import hashlib
-    import os
     import shutil
     import tempfile
     import urllib.request
 
-    root = os.environ.get("LEGOESM_CACHE_DIR") or str(Path.home() / ".cache" / "legoesm")
-    path = Path(root).expanduser() / "p3" / P3_LOOKUP_TABLE_NAME
+
+    path = cache_root() / "p3" / P3_LOOKUP_TABLE_NAME
 
     def sha(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()

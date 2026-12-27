@@ -1174,7 +1174,7 @@ def _mini_raw_stack(day_f, n_lat=4, n_lon=8):
     Forcing values are irrelevant (the tile is faked) — only the record
     days matter for the block's interpolation window.
     """
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
     i0 = int(np.floor(day_f * RECORDS_PER_DAY))
     record_days = jnp.asarray(
         [(i0 + k) / RECORDS_PER_DAY for k in range(3)], dtype=jnp.float64)
@@ -1207,7 +1207,7 @@ def _run_zenith_block(js, block_start_day, block_start_day_forcing,
 def _expected_cos_zenith(js, day):
     """Reference cos_zenith from a given clock day (same helper the block
     uses internally)."""
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
     doy = np.mod(day, 365.0) + 1.0
     hour = np.mod(day, 1.0) * 24.0
     return np.asarray(cos_zenith_angle(js["lat_2d"], js["lon_2d"], doy, hour))

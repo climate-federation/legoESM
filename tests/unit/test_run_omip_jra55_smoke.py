@@ -210,7 +210,7 @@ def test_one_step_flux_magnitudes_are_realistic(tmp_path):
     assert float(np.max(np.abs(tau_x)) + np.max(np.abs(tau_y))) > 1e-4
 
     # Freshwater fluxes:
-    fw = jra55_to_freshwater(slc, tile.lhflx)
+    fw = jra55_to_freshwater(slc, evap=tile.surface_mass_flux)
     evap = np.asarray(fw.evap)
     precip = np.asarray(fw.precip)
     assert float(np.max(np.abs(evap))) < 1e-3, "|evap| > 1e-3 kg/m²/s unphysical"

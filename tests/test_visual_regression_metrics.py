@@ -1,7 +1,8 @@
 """Unit tests for the pure metrics behind the cube-artifact visual-regression gate
 (``scripts/validate/visual_regression.py``).
 
-The full Williamson-2 cube sim is too heavy for unit CI and runs in a nightly job;
+The full Williamson-2 cube sim is too heavy for unit CI (and currently refuses:
+no FV3-duo shallow-water adapter is ported, #2776);
 these tests pin the *metrics* (SSIM / perceptual hash / Hamming) on synthetic
 fields so the gate is provably non-vacuous — identical fields score perfectly,
 and a deliberately injected cube-edge imprint is detected (SSIM drops and the

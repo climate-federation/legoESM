@@ -204,3 +204,94 @@ def test_unmodified_kernel_closes_column_water_absolutely(kind):
         0.0, atol=1e-9 * scale)
     np.testing.assert_allclose(
         col(out[True], "q_v") + col(out[True], "q_c") + precip, 0.0, atol=1e-9 * scale)
+
+
+@pytest.mark.parametrize("scheme", ["sbm", "dca", "kuo"])
+@pytest.mark.parametrize("kind", ["sigma", "hybrid"])
+def test_adjustment_scheme_drying_leaves_as_surface_precip(scheme, kind, monkeypatch):
+    """#2855: an adjustment scheme's column drying is convective PRECIPITATION
+    (PhysicsPipeline convention).  The MPAS bridge booked it into q_c, where
+    with microphysics='none' nothing removed it (~18 kg/m2 of condensate by
+    day 20 on the ico5 gray deck).  Budget, applied the way the MPAS step does
+    (water carries its mass, p_s moves):
+        dW_column + dt*precip = 0   and   dp_s/g = -dt*precip,
+    with q_c untouched.  Reverted, ``precip`` is None and q_c gains the water.
+
+    The kernel output is the real one with a PRESCRIBED drying (dq_v < 0 below
+    mid-column, matched by the scheme's dq_c_conv_dt booking, one column
+    net-moistening as Kuo can): the defect is the bridge's routing, and a
+    prescribed drying makes the fixture convect by construction (no hand-made
+    sounding reliably triggers sbm/dca's deep branch)."""
+    from legoesm.core.conservation import apply_physics_water_mass
+
+    from legoesm.grids.vertical import create_hybrid_coordinate
+
+    nlev = 30
+    if kind == "sigma":
+        coord, p_s_val = create_sigma_coordinate(nlev, dtype=jnp.float64), 1.0e5
+    else:  # the codex-P1 hybrid of the test above, built in float64
+        s = np.linspace(0.02, 1.0, nlev + 1)
+        a = 0.4 * s * (1.0 - s)
+        coord = create_hybrid_coordinate(nlev, jnp.asarray(a), jnp.asarray(s - a),
+                                         dtype=jnp.float64)
+        p_s_val = 9.0e4
+    p_s = jnp.full((NCOL,), p_s_val, dtype=jnp.float64)
+    T = jnp.broadcast_to(jnp.linspace(215.0, 300.0, nlev)[None, :], (NCOL, nlev))
+    q = jnp.broadcast_to(jnp.linspace(1e-5, 0.017, nlev)[None, :], (NCOL, nlev))
+    # prescribed drying [kg/kg/s]: lower half of every column; last column
+    # net-moistens (sign flipped) to exercise the unfloored closure.
+    dq = jnp.where(jnp.arange(nlev)[None, :] >= nlev // 2, -2.0e-7, 0.0)
+    dq = jnp.broadcast_to(dq, (NCOL, nlev)).at[-1].multiply(-1.0)
+    name = {"sbm": "sbm_convection", "dca": "dca_convection",
+            "kuo": "kuo_convection"}[scheme]
+    real = getattr(ci, name)
+    monkeypatch.setattr(ci, name, lambda *a, **k: real(*a, **k)._replace(
+        dq_v_dt=dq, dq_c_conv_dt=-dq))
+    zeros = jnp.zeros_like(q)
+    state = HydrostaticState(
+        u=Field(zeros), T=Field(T), p_s=Field(p_s), phis=Field(jnp.zeros((NCOL,))),
+        v=Field(zeros),
+        tracers={"q_v": Field(q), "q_c": Field(zeros), "q_r": Field(zeros)})
+    grid = types.SimpleNamespace(grid_shape_2d=(NCOL,), land_frac=np.zeros(NCOL))
+    fn = ci.make_convection_physics(ConvectionConfig(scheme=scheme),
+                                    model_type="mpas", dt=DT)
+    t, _ = fn(state, grid, coord)
+    assert t.precip is not None, "adjustment-scheme drying must leave as precip"
+    precip = np.asarray(t.precip.data).reshape(NCOL)
+    assert precip[:-1].min() > 1e-6 and precip[-1] < -1e-6, precip
+    np.testing.assert_array_equal(np.asarray(t.tracer_tendencies["q_c"].data), 0.0)
+
+    water = ("q_v", "q_c", "q_r")
+    tr_new, ps_new = apply_physics_water_mass(
+        state.tracers, t.tracer_tendencies, p_s, coord, DT, water_names=water)
+
+    def column_water(tr, ps):
+        dp = coord.layer_thickness_dp(ps)
+        return sum((np.asarray(tr[k].data) * np.asarray(dp)).sum(-1)
+                   for k in water) / constants.g
+
+    w0 = column_water(state.tracers, p_s)
+    dw = column_water(tr_new, ps_new) - w0
+    np.testing.assert_allclose(dw + DT * precip, 0.0, atol=1e-12 * w0.max())
+    np.testing.assert_allclose(np.asarray(ps_new - p_s) / constants.g, -DT * precip,
+                               atol=1e-12 * w0.max())
+    np.testing.assert_array_equal(np.asarray(tr_new["q_c"].data), 0.0)
+
+
+def test_adjustment_scheme_with_a_rain_split_is_refused(monkeypatch):
+    """Planted violation: an adjustment scheme emitting dq_r_conv_dt would have
+    its rain overwritten by the vapour-sink precip; the bridge must refuse."""
+    sigma = create_sigma_coordinate(NLEV, dtype=jnp.float64)
+    zeros = jnp.zeros((NCOL, NLEV))
+    state = HydrostaticState(
+        u=Field(zeros), T=Field(jnp.full((NCOL, NLEV), 280.0)),
+        p_s=Field(jnp.full((NCOL,), 1.0e5)), phis=Field(jnp.zeros((NCOL,))),
+        v=Field(zeros), tracers={"q_v": Field(zeros + 1e-3), "q_c": Field(zeros)})
+    grid = types.SimpleNamespace(grid_shape_2d=(NCOL,), land_frac=np.zeros(NCOL))
+    real = ci.sbm_convection
+    monkeypatch.setattr(ci, "sbm_convection", lambda *a, **k: real(*a, **k)._replace(
+        dq_r_conv_dt=jnp.ones((NCOL, NLEV))))
+    fn = ci.make_convection_physics(ConvectionConfig(scheme="sbm"),
+                                    model_type="mpas", dt=DT)
+    with pytest.raises(ValueError, match="rain split"):
+        fn(state, grid, sigma)

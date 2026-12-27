@@ -43,6 +43,7 @@ def test_default_config_passes() -> None:
 # carries all three model types.
 _LANE_FOR_DISCRETIZATION = {
     "spectral": ("gaussian", "hydrostatic"),
+    "speedy": ("gaussian", "hydrostatic"),
     "sfno": ("gaussian", "hydrostatic"),
     "u_cast": ("gaussian", "hydrostatic"),
     "mpas": ("mpas", "hydrostatic"),
@@ -51,6 +52,7 @@ _LANE_FOR_DISCRETIZATION = {
     "centered": ("latlon", "hydrostatic"),
     "plane": ("plane", "nonhydrostatic"),
     "fv3_duo": ("cubed_sphere", "hydrostatic"),
+    "icon": ("mpas", "nonhydrostatic"),
 }
 
 
@@ -69,8 +71,11 @@ def test_every_canonical_model_type_accepted(model_type: str) -> None:
 @pytest.mark.parametrize("discretization", DISCRETIZATION_OPTIONS)
 def test_every_canonical_discretization_accepted(discretization: str) -> None:
     grid_type, model_type = _LANE_FOR_DISCRETIZATION[discretization]
+    grid = GridConfig(grid_type=grid_type)
+    if discretization == "speedy":
+        grid = grid._replace(vertical_coord="speedy", nlev=8)
     ExperimentConfig(
-        grid=GridConfig(grid_type=grid_type),
+        grid=grid,
         dycore=DycoreConfig(model_type=model_type, discretization=discretization),
     ).validate_strict()
 
@@ -86,27 +91,18 @@ def test_cubed_sphere_refuses_every_lane_but_fv3_duo(discretization: str) -> Non
         ).validate_strict()
 
 
-# ---- corpus guard: no shipped config that translates is newly rejected ----
+# AIMIP has its own loader and data_catalog.yaml is a dataset index.
 def _all_config_yamls() -> list[Path]:
-    files = sorted((REPO_ROOT / "config").glob("*.yaml"))
-    files += sorted((REPO_ROOT / "config" / "aimip").glob("*.yaml"))
-    return files
+    root = REPO_ROOT / "config"
+    files = sorted(p for p in root.glob("*.yaml") if p.name != "data_catalog.yaml")
+    return files + sorted((root / "templates/3d_idealized").glob("*.yaml"))
 
 
 @pytest.mark.parametrize("config_path", _all_config_yamls(), ids=lambda p: p.name)
 def test_translatable_configs_pass_validate_strict(config_path: Path) -> None:
-    """Every config the basic loader can translate must still validate_strict.
-
-    Configs that do not flow through this loader (config/aimip/ variants whose
-    ``radiation:`` is a bare string the basic translator does not accept) raise
-    during translation and are skipped — they use run_aimip.py's own loader and
-    fold into this surface at Stage C1.
-    """
-    try:
-        ec = Config.from_yaml(str(config_path)).to_experiment_config()
-    except (AttributeError, TypeError, ValueError) as exc:
-        pytest.skip(f"{config_path.name} not consumed by the basic loader: {exc}")
-    ec.validate_strict()
+    # Config routes Williamson setup templates to the matrix selector and
+    # translates standalone recipes to ExperimentConfig for strict validation.
+    Config.from_yaml(str(config_path)).validate_strict()
 
 
 # ---- rejection of typos ----
@@ -154,7 +150,7 @@ def test_cloud_tuning_override_bounds(field: str, bad: float, good: float) -> No
     ExperimentConfig(**{field: None}).validate_strict()
 
 
-@pytest.mark.parametrize("value", [1.0e-5, 5.0e-6, 1.0e-6])
+@pytest.mark.parametrize("value", [1.0e-5, 5.0e-6, 1.0e-6, 0.0])
 def test_q_c_diagnostic_accepts_sub_production_floor(value: float) -> None:
     """The condensate floor must reach BELOW the running campaign's value.
 
@@ -170,8 +166,8 @@ def test_q_c_diagnostic_accepts_sub_production_floor(value: float) -> None:
 
 
 def test_q_c_diagnostic_below_bound_still_rejected() -> None:
-    """Widening is not removal: under 1e-6 (and <= 0) still fails early."""
-    for bad in (9.9e-7, 0.0, -1.0e-5):
+    """Only zero (floor off, b72894428c) is allowed below 1e-6."""
+    for bad in (9.9e-7, -1.0e-5):
         with pytest.raises(ValueError, match="cloud_q_c_diagnostic"):
             ExperimentConfig(cloud_q_c_diagnostic=bad).validate_strict()
 

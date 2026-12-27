@@ -1,0 +1,60 @@
+RESULT coverage mo_upatmo_phy_iondrag.f90: 70 lines executed, 0 never executed, 0 unreachable, 2 executed lines with an untaken branch
+  UNCOVERED untaken-branch :154: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :160: iendlev = MIN(MAX(1, opt_iendlev), klev)
+RESULT coverage mo_upatmo_phy_vdfmol.f90: 160 lines executed, 0 never executed, 16 unreachable, 19 executed lines with an untaken branch
+  UNCOVERED unreachable :383: lerror = .TRUE.   <- v equation: first pivot, the same number as in the u equation
+  UNCOVERED unreachable :384: EXIT   <- v equation: first pivot, the same number as in the u equation
+  UNCOVERED unreachable :391: IF (l_present_error) opt_error = IERR_SOLVER   <- v equation: error return
+  UNCOVERED unreachable :392: RETURN   <- v equation: error return
+  UNCOVERED unreachable :403: lerror = .TRUE.   <- v equation: later pivot, the same numbers as in the u equation
+  UNCOVERED unreachable :404: EXIT OUT_V   <- v equation: later pivot, the same numbers as in the u equation
+  UNCOVERED unreachable :411: IF (l_present_error) opt_error = IERR_SOLVER   <- v equation: error return
+  UNCOVERED unreachable :412: RETURN   <- v equation: error return
+  UNCOVERED unreachable :452: lerror = .TRUE.   <- tracers: first pivot, the same number as in the u equation
+  UNCOVERED unreachable :453: EXIT   <- tracers: first pivot, the same number as in the u equation
+  UNCOVERED unreachable :460: IF (l_present_error) opt_error = IERR_SOLVER   <- tracers: error return
+  UNCOVERED unreachable :461: RETURN   <- tracers: error return
+  UNCOVERED unreachable :472: lerror = .TRUE.   <- tracers: later pivot, the same numbers as in the u equation
+  UNCOVERED unreachable :473: EXIT OUT_Q   <- tracers: later pivot, the same numbers as in the u equation
+  UNCOVERED unreachable :480: IF (l_present_error) opt_error = IERR_SOLVER   <- tracers: error return
+  UNCOVERED unreachable :481: RETURN   <- tracers: error return
+  UNCOVERED untaken-branch :135: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :141: iendlev = MIN(MAX(1, opt_iendlev), klev)
+  UNCOVERED untaken-branch :151: ALLOCATE(zgmurhoh(kbdim,istartlev:iendlev), zgam(kbdim,istartlev:iendlev), &
+  UNCOVERED untaken-branch :152: &      zhh(kbdim,istartlev:iendlev), zrwp(kbdim,istartlev:iendlev),      &
+  UNCOVERED untaken-branch :153: &      zr(kbdim,istartlev:iendlev), za(kbdim,istartlev:iendlev),         &
+  UNCOVERED untaken-branch :154: &      zb(kbdim,istartlev:iendlev), zc(kbdim,istartlev:iendlev),         &
+  UNCOVERED untaken-branch :155: &      zla(kbdim,istartlev:iendlev), zlb(kbdim,istartlev:iendlev),       &
+  UNCOVERED untaken-branch :156: &      zlc(kbdim,istartlev:iendlev), zut(kbdim,istartlev:iendlev))
+  UNCOVERED untaken-branch :215: DEALLOCATE(zgmurhoh, zhh, zrwp)
+  UNCOVERED untaken-branch :382: IF (ABS(zb(jl,istartlev)) < eps) THEN
+  UNCOVERED untaken-branch :390: IF (lerror) THEN
+  UNCOVERED untaken-branch :402: IF (ABS(zbet(jl)) < eps) THEN
+  UNCOVERED untaken-branch :410: IF (lerror) THEN
+  UNCOVERED untaken-branch :451: IF (ABS(zb(jl,istartlev)) < eps) THEN
+  UNCOVERED untaken-branch :459: IF (lerror) THEN
+  UNCOVERED untaken-branch :471: IF (ABS(zbet(jl)) < eps) THEN
+  UNCOVERED untaken-branch :479: IF (lerror) THEN
+  UNCOVERED untaken-branch :497: DEALLOCATE(zgam, zr, za, zb, zc, zla, zlb, zlc, zut)
+  UNCOVERED untaken-branch :499: END SUBROUTINE vdf_mol
+RESULT coverage mo_upatmo_phy_fric.f90: 58 lines executed, 0 never executed, 0 unreachable, 5 executed lines with an untaken branch
+  UNCOVERED untaken-branch :65: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :71: iendlev = MIN(MAX(1, opt_iendlev), klev)
+  UNCOVERED untaken-branch :89: ALLOCATE(zgmurhoh(kbdim,istartlevp1:iendlev))
+  UNCOVERED untaken-branch :154: IF (ALLOCATED(zgmurhoh)) DEALLOCATE(zgmurhoh)
+  UNCOVERED untaken-branch :156: END SUBROUTINE fric_heat
+RESULT coverage config_gas.inc (mo_upatmo_phy_config.f90:1397-1453): 47 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage config_cpl.inc (mo_upatmo_phy_config.f90:1057-1138): 5 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage air_prepare.inc (mo_upatmo_phy_diag.f90:288-297): 6 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage air.inc (mo_upatmo_phy_diag.f90:318-338): 8 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage gas_start.inc (mo_upatmo_phy_diag.f90:349-353): 3 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage gas_minus.inc (mo_upatmo_phy_diag.f90:457-469): 3 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage gas_factors.inc (mo_upatmo_phy_diag.f90:518-520): 2 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage gas_derive.inc (mo_upatmo_phy_diag.f90:537-562): 9 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage setup_factors.inc (mo_upatmo_phy_setup.f90:187-194): 5 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage setup_grav.inc (mo_upatmo_phy_setup.f90:208-220): 4 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage setup_effrsw.inc (mo_upatmo_phy_setup.f90:227-240): 4 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage merge.inc (mo_nwp_upatmo_interface.f90:963-1035): 11 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage exner_factor.inc (mo_nwp_upatmo_interface.f90:1153-1153): 1 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage exner.inc (mo_nwp_upatmo_interface.f90:1161-1198): 11 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch
+RESULT coverage update.inc (mo_nwp_upatmo_interface.f90:1817-1851): 19 lines executed, 0 never executed, 0 unreachable, 0 executed lines with an untaken branch

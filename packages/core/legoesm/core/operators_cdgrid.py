@@ -494,7 +494,7 @@ def cgrid_divergence(u_c, v_c, cdgrid):
         u_c, v_c, cdgrid.dy_edge_x, cdgrid.dx_edge_y, cdgrid.base.area)
 
 
-def cgrid_wet_face_masks(wet_cc, cdgrid):
+def cgrid_wet_face_masks(wet_cc, cdgrid, exact_halo: bool = False):
     """C-grid face wet/dry masks from a cell-centre wet mask.
 
     A C-grid face is wet iff BOTH adjacent cell centres are wet, so the
@@ -519,13 +519,23 @@ def cgrid_wet_face_masks(wet_cc, cdgrid):
         pass ``land_mask * is_active`` so both coastline and below-seafloor
         cells are dry.
     cdgrid : cubed-sphere C-D grid.
+    exact_halo : bool
+        Build the seam masks from the true neighbour cells (nearest-index halo
+        copy) instead of the interpolated halo, so both panels agree exactly.
 
     Returns
     -------
     mask_u : array, shape (6, n+1, n[, nlev])  -- x-face (u-point) wet mask
     mask_v : array, shape (6, n, n+1[, nlev])  -- y-face (v-point) wet mask
     """
-    wet_pad = pad_halo_auto(wet_cc, cdgrid)  # halo=1, duogrid-synced
+    if exact_halo:
+        # Nearest-index copy of the true neighbour cell: on duogrid the
+        # interpolated halo gives fractional seam masks that differ between
+        # the two panels, so synchronised fluxes still leak into dry cells.
+        pad = pad_halo if wet_cc.ndim == 3 else pad_halo_4d
+        wet_pad = pad(wet_cc)
+    else:
+        wet_pad = pad_halo_auto(wet_cc, cdgrid)  # halo=1, duogrid-synced
     # x-faces between padded cells (i-1, i); y-faces between (j-1, j).
     # Same index convention as ``cgrid_gradient_2d``.
     mask_u = wet_pad[:, 1:, 1:-1] * wet_pad[:, :-1, 1:-1]
@@ -558,13 +568,21 @@ def cgrid_gradient_2d_local(eta_pad, rdxc, rdyc):
     return deta_dx, deta_dy
 
 
-def cgrid_gradient_2d(eta, cdgrid):
-    """Compact C-grid gradient cc → edge midpoints (FV3 Bernoulli stencil using dxc/dyc).
+def cgrid_gradient_2d(eta, cdgrid, exact_halo: bool = False):
+    """Compact C-grid gradient cc → edge midpoints (FV3 Bernoulli stencil using dxc/dyc). 2D and 3D.
+
+    ``exact_halo``: seam faces difference the true face-adjacent cell
+    (nearest-index halo copy, a two-point flux) instead of the interpolated
+    halo, which reaches cells along the neighbouring panel's edge.
 
     Thin wrapper over :func:`cgrid_gradient_2d_local` (one shared body —
     the tiled stage calls the local core with per-tile metrics)."""
-    eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2)
-    return cgrid_gradient_2d_local(eta_pad, cdgrid.rdxc, cdgrid.rdyc)
+    if exact_halo:
+        eta_pad = (pad_halo if eta.ndim == 3 else pad_halo_4d)(eta)
+    else:
+        eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2[, nlev])
+    return cgrid_gradient_2d_local(eta_pad, _broadcast_metric(cdgrid.rdxc, eta),
+                                   _broadcast_metric(cdgrid.rdyc, eta))
 
 
 def cgrid_flux_divergence_sync(h_u, h_v, u_c, v_c, cdgrid):
@@ -813,6 +831,29 @@ def cgrid_mass_flux_divergence(h, u_c, v_c, cdgrid,
 # Flux-corrected transport (FCT) for monotone tracer advection
 # ==============================================================================
 
+@jax.custom_jvp
+def _fct_limiter_ratio(room, ad):
+    """Zalesak limiter ratio ``room / ad`` with an overflow-free derivative.
+
+    The forward value is the plain quotient (bit-identical).  JAX's default
+    quotient rule forms ``room * ad**-2``, which overflows to inf in fp32 for
+    ``|ad| < ~1.8e-19`` even though the exact derivative is finite on the
+    binding branch (``0 < room < |ad|``); this rule uses the algebraically
+    identical ``(d room - (room/ad) d ad) / ad`` instead.  The guarantee is
+    first-order: differentiating this rule again (second-order AD) uses the
+    default quotient rule and can still overflow for such tiny fp32 ``ad``.
+    """
+    return room / ad
+
+
+@_fct_limiter_ratio.defjvp
+def _fct_limiter_ratio_jvp(primals, tangents):
+    room, ad = primals
+    d_room, d_ad = tangents
+    r = room / ad
+    return r, (d_room - r * d_ad) / ad
+
+
 def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     """FCT-limited tracer fluxes on C-D grid (2-stage monotone transport).
 
@@ -941,15 +982,37 @@ def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     # Double-where safe denominators: jnp.where evaluates both branches, and a
     # discarded room/eps with eps=1e-30 can overflow the reverse pass in fp32
     # (y**-2 -> inf, 0*inf = NaN).  Selected-branch values are unchanged.
+    #
+    # The ratio room/|ad| is evaluated ONLY where the limiter genuinely binds
+    # (0 < room < |ad|); room <= 0 gives alpha = 0 and room >= |ad| gives
+    # alpha = 1 as constants.  The forward value is bit-identical to
+    # clip(min(1, room/|ad|), 0, 1), but the derivative no longer runs through
+    # the ratio at its kinks.  Formerly, on a locally uniform tracer, room
+    # rounds to exactly 0 (q + dq_low == q in fp32 because the "dt=1"
+    # tendency is far below ulp(q)), ``ad`` is O(roundoff), and the
+    # clip/min tie at alpha = 0 sent 0.5 * d(room)/ad * ad = 0.5 * d(room)
+    # -- an O(1) cotangent through the q_max/q_min ties -- into the
+    # gradient (300-400x the finite-difference derivative after * dt, and
+    # NaN under jit via room * ad**-2 overflow).  With alpha a constant on
+    # the clamped sides the derivative is the one-sided derivative of the
+    # limited operator (dq_low where it clamps to 0, dq_hi where it is
+    # inactive), and the binding branch keeps the exact a.e. derivative
+    # (via _fct_limiter_ratio, whose rule avoids the fp32 ad**-2 overflow).
     eps = 1.0e-30
-    safe_ad_pos = jnp.where(ad > eps, ad, 1.0)
-    safe_ad_neg = jnp.where(ad < -eps, ad, -1.0)
+    up = ad > eps
+    dn = ad < -eps
+    bind_up = up & (room_up > 0.0) & (room_up < ad)
+    bind_dn = dn & (room_dn > 0.0) & (room_dn < -ad)
+    safe_ad_pos = jnp.where(bind_up, ad, 1.0)
+    safe_ad_neg = jnp.where(bind_dn, -ad, 1.0)
     alpha = jnp.where(
-        ad > eps,
-        jnp.minimum(1.0, room_up / safe_ad_pos),
+        up,
+        jnp.where(bind_up, _fct_limiter_ratio(room_up, safe_ad_pos),
+                  jnp.where(room_up > 0.0, 1.0, 0.0)),
         jnp.where(
-            ad < -eps,
-            jnp.minimum(1.0, room_dn / (-safe_ad_neg)),
+            dn,
+            jnp.where(bind_dn, _fct_limiter_ratio(room_dn, safe_ad_neg),
+                      jnp.where(room_dn > 0.0, 1.0, 0.0)),
             1.0,
         ),
     )

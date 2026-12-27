@@ -37,7 +37,7 @@ if TYPE_CHECKING:  # annotation-only: keeps the core import out of the runtime p
     from legoesm.core.state import PlaneNonHydrostaticState
 
 
-def _validate_water_slot_indices(
+def validate_water_slot_indices(
     water_slot_indices: Sequence[int], n_tracers: int,
 ) -> None:
     """Reject duplicates, negatives, and out-of-range slot indices
@@ -132,7 +132,7 @@ def compute_total_water_mass_plane(
     jax.Array (scalar)
     """
     _validate_plane_shapes(state, height_coord, grid)
-    _validate_water_slot_indices(
+    validate_water_slot_indices(
         water_slot_indices, state.tracers.data.shape[-1],
     )
     rho_total = height_coord.rho_ref + state.rho_prime.data    # (ny, nx, nlev)
@@ -151,6 +151,8 @@ def fix_moist_mass_plane(
     grid,
     target_total_water: jax.Array,
     water_slot_indices: Sequence[int] = (0, 1, 2),
+    *,
+    liquid_subset_slots: Sequence[int] = (),
 ) -> "PlaneNonHydrostaticState":
     """Rescale all moist tracer slots so the total moist mass equals
     ``target_total_water``.
@@ -196,14 +198,18 @@ def fix_moist_mass_plane(
     target_total_water : jax.Array
         Scalar target moist mass; typically snapshotted at IC time.
     water_slot_indices : tuple of int
+    liquid_subset_slots : tuple of int
+        Particle liquid slots scaled with their parents and excluded from
+        the water integral.
 
     Returns
     -------
     PlaneNonHydrostaticState
     """
     _validate_plane_shapes(state, height_coord, grid)
-    _validate_water_slot_indices(
-        water_slot_indices, state.tracers.data.shape[-1],
+    scaled_slots = (*water_slot_indices, *liquid_subset_slots)
+    validate_water_slot_indices(
+        scaled_slots, state.tracers.data.shape[-1],
     )
     current = compute_total_water_mass_plane(
         state, height_coord, grid, water_slot_indices=water_slot_indices,
@@ -230,7 +236,7 @@ def fix_moist_mass_plane(
         current > 0.0, target_total_water / safe_current, 1.0,
     )
     new_tracers = state.tracers.data
-    for idx in water_slot_indices:
+    for idx in scaled_slots:
         new_tracers = new_tracers.at[..., idx].set(
             new_tracers[..., idx] * factor,
         )

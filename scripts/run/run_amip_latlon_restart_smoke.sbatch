@@ -102,7 +102,7 @@ echo "--- Reference: 4-day continuous run ---"
     --diag-days 1 \
     --checkpoint-days 2 \
     --output "${REF_DIR}" \
-    --dataset analytical \
+    --ic default --dataset analytical \
     --use-polar-filter --time-integrator ssp_rk3_scan
 
 REF_DAY4="${REF_DIR}/checkpoint_day_0004.npz"
@@ -128,7 +128,7 @@ echo "--- Chain leg 1: 0 → 2 days, writes day-2 checkpoint ---"
     --diag-days 1 \
     --checkpoint-days 2 \
     --output "${CHAIN_DIR}" \
-    --dataset analytical \
+    --ic default --dataset analytical \
     --use-polar-filter --time-integrator ssp_rk3_scan
 
 CHAIN_DAY2="${CHAIN_DIR}/checkpoint_day_0002.npz"
@@ -158,7 +158,7 @@ echo "--- Chain leg 2: restart day-2 → day-4 ---"
     --diag-days 1 \
     --checkpoint-days 2 \
     --output "${CHAIN_DIR}" \
-    --dataset analytical \
+    --ic default --dataset analytical \
     --use-polar-filter --time-integrator ssp_rk3_scan \
     --restart-from "${CHAIN_DAY2}"
 

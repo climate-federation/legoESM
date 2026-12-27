@@ -35,16 +35,14 @@ All tests run under ``JAX_ENABLE_X64=1``.  Grids are 8x16 / 6x12 with
 
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
 import numpy as np
 import jax
 import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
+
+jax.config.update("jax_enable_x64", True)
 
 
 # ============================================================================
@@ -496,15 +494,7 @@ class TestNeumannFillVertexAdjoint:
         "land_col",
         [
             7,
-            pytest.param(0, marks=pytest.mark.xfail(
-                strict=True,
-                reason="BUG #1418: neumann_fill_vertex rolls the ALREADY-WRAPPED "
-                       "(n_lat+1, n_lon+1) array, so the seam column takes ITSELF "
-                       "as its west neighbour. Measured adjoint 0.000/1.000 at the "
-                       "seam vs 0.500/0.500 interior. Same index-ordering family as "
-                       "#1382/#1226, in a function #1382 did not touch. Strict-xfail "
-                       "so it flips to a failure the moment the roll ordering is "
-                       "fixed.")),
+            0,
         ],
         ids=["interior-column", "seam-column"],
     )
@@ -519,30 +509,7 @@ class TestNeumannFillVertexAdjoint:
         at column 0, i.e. the vertex's OWN value instead of its true west
         neighbour ``A[:, n_lon-1]``.
 
-        # BUG: MEASURED 2026-07-31 on branch test/diff-oli, n_lat=8,
-        # n_lon=16, one all-land vertex column, interior row j=4:
-        #   land_col = 7 (interior): dfill/dq_W = 0.500, dfill/dq_E = 0.500
-        #   land_col = 0 (SEAM):     dfill/dq_W = 0.000, dfill/dq_E = 1.000
-        # ``neumann_fill_vertex`` builds its zonal neighbours with
-        # ``jnp.roll(filled, +/-1, axis=1)`` on the ALREADY-WRAPPED
-        # ``(n_lat+1, n_lon+1)`` array, where column ``n_lon`` duplicates
-        # column 0.  For ``A = [a_0 ... a_{n-1}, a_0]``,
-        # ``roll(A, 1)[:, 0] = A[:, n_lon] = a_0`` — the seam vertex gets
-        # ITSELF as its west neighbour instead of ``a_{n-1}``; the paired
-        # mask roll makes ``m_w[:, 0] = m[:, 0] = 0`` at a land vertex, so
-        # the true west neighbour is not even counted.  (Symmetrically
-        # ``roll(A, -1)[:, n_lon] = a_0`` instead of ``a_1``.)  The final
-        # ``filled.at[:, -1].set(filled[:, 0])`` re-sync then propagates
-        # the one-sided column-0 value onto column ``n_lon``, OVERWRITING
-        # the value column ``n_lon`` computed with the correct west
-        # neighbour.
-        # Consequence: PV ``q`` at a coastline touching the model's
-        # longitude origin is a ONE-SIDED extrapolation, and the PV flux's
-        # sensitivity to the true west-neighbour vorticity is DEAD.  The
-        # seam stays CLOSED (col 0 == col n_lon), which is why the #1382
-        # seam-mismatch adjoint test above passes and does not see this.
-        # Same index-ordering family as #1226/PR #1382 ("roll the (n_lon)
-        # array first, THEN wrap"), in a function that fix did not touch.
+        Regression for #1418, fixed in 2cbbd837ee by rolling before wrapping.
         """
         n_lat, n_lon = 8, 16
         rng = np.random.default_rng(3)
@@ -960,29 +927,36 @@ class TestAuxiliaryMixingSchemes:
         assert float(jnp.max(jnp.abs(gs[1]))) > 0.0, "ddm d/dalpha_dTdz dead"
         assert float(jnp.max(jnp.abs(gs[2]))) > 0.0, "ddm d/dbeta_dSdz dead"
 
-    @pytest.mark.parametrize("with_unstable", [False, True])
-    def test_grad_internal_wave_mixing(self, with_unstable):
+    @staticmethod
+    def _iwm_inputs(with_unstable, dtype=jnp.float64):
         from legoesm.ocean.physics.vertical_mixing.internal_wave_mixing import (
-            compute_iwm_diffusivity, uniform_iwm_forcing, IWMConfig,
+            uniform_iwm_forcing, IWMConfig,
         )
         n_lat, n_lon, nlev = 4, 6, 5
         cfg = IWMConfig(enabled=True)
-        forcing = uniform_iwm_forcing(cfg, (n_lat, n_lon), dtype=jnp.float64)
+        forcing = uniform_iwm_forcing(cfg, (n_lat, n_lon), dtype=dtype)
         rng = np.random.default_rng(8)
         # depth_cell is (..., nlev) at cell centres; dz_w and N2 live at the
         # (nlev-1) INTERIOR interfaces (NEMO zdfiwm e3w / rn2).
         depth_cell = jnp.asarray(
             np.broadcast_to(np.linspace(10.0, 400.0, nlev),
                             (n_lat, n_lon, nlev)).copy())
-        dz_w = jnp.full((n_lat, n_lon, nlev - 1), 80.0, dtype=jnp.float64)
-        H = jnp.full((n_lat, n_lon), 400.0, dtype=jnp.float64)
+        dz_w = jnp.full((n_lat, n_lon, nlev - 1), 80.0, dtype=dtype)
+        H = jnp.full((n_lat, n_lon), 400.0, dtype=dtype)
         N2 = 1e-5 + 1e-6 * rng.random((n_lat, n_lon, nlev - 1))
         if with_unstable:
             # zero and statically unstable interfaces, clipped to 0 inside the
             # scheme: sqrt(0) there once made the whole gradient NaN
             N2[:, :, 1] = 0.0
             N2[0, :, 2] = -3e-6
-        N2 = jnp.asarray(N2)
+        return forcing, depth_cell, dz_w, H, jnp.asarray(N2), cfg
+
+    @pytest.mark.parametrize("with_unstable", [False, True])
+    def test_grad_internal_wave_mixing(self, with_unstable):
+        from legoesm.ocean.physics.vertical_mixing.internal_wave_mixing import (
+            compute_iwm_diffusivity,
+        )
+        forcing, depth_cell, dz_w, H, N2, cfg = self._iwm_inputs(with_unstable)
 
         def loss(N2_in):
             out = compute_iwm_diffusivity(

@@ -16,6 +16,8 @@ from legoesm.atmosphere.physics.radiation.mc3d import (
     solve_sw_monochromatic,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _geom(nx=8, ny=8, nz=20, dx=50.0, H=1000.0):
   z_faces = jnp.linspace(0.0, H, nz + 1)

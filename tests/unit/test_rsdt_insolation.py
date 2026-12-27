@@ -33,7 +33,7 @@ from legoesm.atmosphere.physics.radiation.config import (
 from legoesm.atmosphere.physics.radiation.gray import gray_radiation
 from legoesm.atmosphere.physics.radiation.integration import _compute_insolation
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
-from legoesm.atmosphere.physics.radiation.solar import solar_declination
+from legoesm.core.solar import solar_declination
 
 _S0 = constants.S_0
 _NOON_SECONDS = 43200.0  # local solar noon at lon=0 -> hour angle h = 0

@@ -1,0 +1,30 @@
+File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_schemes/mo_aerosol_sources.f90'
+Lines executed:75.91% of 137
+Branches executed:37.14% of 70
+Taken at least once:31.43% of 70
+Calls executed:20.00% of 50
+File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_schemes/mo_aerosol_sources_types.f90'
+Lines executed:50.98% of 51
+Branches executed:69.70% of 66
+Taken at least once:39.39% of 66
+Calls executed:6.67% of 15
+File '/burg/glab/users/pg2328/icon-model-2026.10/src/atm_phy_schemes/mo_aerosol_util.f90'
+Lines executed:84.30% of 172
+Branches executed:70.71% of 239
+Taken at least once:47.28% of 239
+Calls executed:62.50% of 32
+File '/burg-archive/glab/users/pg2328/_icon2_build/nwp_2d_aerosol_sources/out/2daero_11942259/extract/mo_util_phys.f90'
+Lines executed:100.00% of 9
+No branches
+No calls
+Creating 'mo_util_phys.f90.gcov'
+File '/burg-archive/glab/users/pg2328/_icon2_build/nwp_2d_aerosol_sources/out/2daero_11942259/extract/mo_math_laplace.f90'
+Lines executed:100.00% of 11
+Branches executed:100.00% of 4
+Taken at least once:50.00% of 4
+Calls executed:100.00% of 1
+File '/burg/glab/users/pg2328/_icon_oracle_build/ext/iconmath/src/horizontal/mo_lib_laplace.F90'
+Lines executed:19.05% of 84
+Branches executed:28.97% of 107
+Taken at least once:16.82% of 107
+Calls executed:13.33% of 15

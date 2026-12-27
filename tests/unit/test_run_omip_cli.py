@@ -258,6 +258,57 @@ def test_apply_run_precision_applies_global_policy():
         set_policy(PrecisionPolicy.fp64())
 
 
+@pytest.fixture
+def precision_state():
+    """Restore x64, the global policy and the module overrides."""
+    import jax
+    from legoesm.core.precision import (
+        clear_module_overrides, get_policy, set_policy)
+
+    x64, policy = jax.config.jax_enable_x64, get_policy()
+    yield
+    jax.config.update("jax_enable_x64", x64)
+    clear_module_overrides()
+    set_policy(policy)
+
+
+def test_fp32_run_sums_fixer_budgets_in_fp64(precision_state):
+    """#2985: only the fixer's budget sums widen; state and kernels stay fp32,
+    and the other modes get no extra override."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.core.precision import get_module_overrides, resolve_dtype
+    from scripts.run.run_omip import apply_run_precision
+
+    jax.config.update("jax_enable_x64", True)
+    apply_run_precision(parse_args(["--grid", "latlon", "--precision", "fp32"]))
+    assert resolve_dtype("ocean_diagnostics", "accumulate") == jnp.float64
+    assert list(get_module_overrides()) == ["ocean_diagnostics"]
+    for role in ("storage", "compute", "accumulate", "control"):
+        assert resolve_dtype(None, role) == jnp.float32
+
+    apply_run_precision(parse_args(
+        ["--grid", "latlon", "--precision", "fp32", "--no-conservation-fixer"]))
+    assert get_module_overrides() == {}
+    apply_run_precision(parse_args(["--grid", "latlon"]))
+    assert get_module_overrides() == {}
+
+
+def test_fp32_run_with_fixer_refuses_without_x64(precision_state):
+    """The resolver turns fp64 into fp32 when x64 is off; the run must stop and
+    say what to do, not leak."""
+    import jax
+    from scripts.run.run_omip import apply_run_precision
+
+    jax.config.update("jax_enable_x64", False)
+    with pytest.raises(SystemExit) as err:
+        apply_run_precision(parse_args(["--grid", "latlon", "--precision", "fp32"]))
+    for remedy in ("JAX_ENABLE_X64=1", "--precision", "--no-conservation-fixer"):
+        assert remedy in str(err.value)
+    apply_run_precision(parse_args(
+        ["--grid", "latlon", "--precision", "fp32", "--no-conservation-fixer"]))
+
+
 # --- issue #691: --config / --require-config -------------------------------
 
 def _omip_example_config():

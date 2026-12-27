@@ -1,0 +1,124 @@
+== init_aerosol_props_tegen_rrtm (atm_phy_schemes/mo_aerosol_util.f90:105): 0 of 5 executable lines not executed; 0 of 0 branch outcomes never taken
+== init_aerosol_props_tegen_ecrad (atm_phy_schemes/mo_aerosol_util.f90:193): 0 of 45 executable lines not executed; 44 of 144 branch outcomes never taken
+  BRANCH 239#1: taken 0 |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#2: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#4: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#6: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#8: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#10: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#12: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 239#14: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_sw,jpsw))
+  BRANCH 245#1: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 245#3: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 245#5: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 245#6: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 245#7: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 245#8: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 245#9: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 245#10: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 245#11: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 256#1: taken 0 |        IF ( ALLOCATED(mapping        ) ) DEALLOCATE (mapping)
+  BRANCH 256#2: taken 0 (fallthrough) |        IF ( ALLOCATED(mapping        ) ) DEALLOCATE (mapping)
+  BRANCH 257#1: taken 0 |        IF ( ALLOCATED(mapping_transp ) ) DEALLOCATE (mapping_transp)
+  BRANCH 257#2: taken 0 (fallthrough) |        IF ( ALLOCATED(mapping_transp ) ) DEALLOCATE (mapping_transp)
+  BRANCH 261#1: taken 0 |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#2: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#4: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#6: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#8: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#10: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#12: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 261#14: taken 0 (fallthrough) |        ALLOCATE(mapping(n_bands_lw,jpband))
+  BRANCH 267#1: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 267#3: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 267#5: taken 0 |        mapping = transpose(mapping_transp)
+  BRANCH 267#6: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 267#7: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 267#8: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 267#9: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 267#10: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 267#11: never executed |        mapping = transpose(mapping_transp)
+  BRANCH 278#1: taken 0 |        IF ( ALLOCATED(mapping        ) ) DEALLOCATE (mapping)
+  BRANCH 278#2: taken 0 (fallthrough) |        IF ( ALLOCATED(mapping        ) ) DEALLOCATE (mapping)
+  BRANCH 279#1: taken 0 |        IF ( ALLOCATED(mapping_transp ) ) DEALLOCATE (mapping_transp)
+  BRANCH 279#2: taken 0 (fallthrough) |        IF ( ALLOCATED(mapping_transp ) ) DEALLOCATE (mapping_transp)
+  BRANCH 297#0: taken 0 (fallthrough) |  END SUBROUTINE init_aerosol_props_tegen_ecrad
+  BRANCH 297#2: taken 0 (fallthrough) |  END SUBROUTINE init_aerosol_props_tegen_ecrad
+== init_tegen_scal_factors (atm_phy_schemes/mo_aerosol_util.f90:307): 0 of 6 executable lines not executed; 24 of 48 branch outcomes never taken
+  BRANCH 315#1: taken 0 |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#2: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#4: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#6: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#8: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#10: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#12: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 315#14: taken 0 (fallthrough) |    ALLOCATE(this%absorption(this%n_bands,5))
+  BRANCH 316#1: taken 0 |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#2: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#4: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#6: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#8: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#10: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#12: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 316#14: taken 0 (fallthrough) |    ALLOCATE(this%scattering(this%n_bands,5))
+  BRANCH 317#1: taken 0 |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#2: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#4: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#6: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#8: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#10: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#12: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+  BRANCH 317#14: taken 0 (fallthrough) |    ALLOCATE(this%asymmetry (this%n_bands,5))
+== finalize_tegen_scal_factors (atm_phy_schemes/mo_aerosol_util.f90:328): 0 of 9 executable lines not executed; 6 of 12 branch outcomes never taken
+  BRANCH 336#1: taken 0 |    IF (ALLOCATED(this%absorption)) &
+  BRANCH 337#0: taken 0 (fallthrough) |      DEALLOCATE(this%absorption)
+  BRANCH 339#1: taken 0 |    IF (ALLOCATED(this%scattering)) &
+  BRANCH 340#0: taken 0 (fallthrough) |      DEALLOCATE(this%scattering)
+  BRANCH 342#1: taken 0 |    IF (ALLOCATED(this%asymmetry)) &
+  BRANCH 343#0: taken 0 (fallthrough) |      DEALLOCATE(this%asymmetry)
+== get_nbands_lw_aerosol (atm_phy_schemes/mo_aerosol_util.f90:350): 0 of 7 executable lines not executed; 0 of 4 branch outcomes never taken
+== get_nbands_sw_aerosol (atm_phy_schemes/mo_aerosol_util.f90:368): 0 of 7 executable lines not executed; 0 of 4 branch outcomes never taken
+== tune_dust (atm_phy_schemes/mo_aerosol_util.f90:717): 0 of 6 executable lines not executed; 3 of 10 branch outcomes never taken
+  BRANCH 717#1: taken 0 |  SUBROUTINE tune_dust (lat,lon,iend,tunefac)
+  BRANCH 717#3: taken 0 |  SUBROUTINE tune_dust (lat,lon,iend,tunefac)
+  BRANCH 717#5: taken 0 |  SUBROUTINE tune_dust (lat,lon,iend,tunefac)
+== calc_aod550_kinne (atm_phy_nwp/mo_nwp_aerosol.f90:607): 0 of 8 executable lines not executed; 2 of 10 branch outcomes never taken
+  BRANCH 607#1: taken 0 |  SUBROUTINE calc_aod550_kinne(i_startidx, i_endidx, nlev, od_sw_band10, aod_550nm, lacc)
+  BRANCH 607#3: taken 0 |  SUBROUTINE calc_aod550_kinne(i_startidx, i_endidx, nlev, od_sw_band10, aod_550nm, lacc)
+== vinterp_cams (atm_phy_nwp/mo_nwp_aerosol.f90:858): 0 of 21 executable lines not executed; 5 of 28 branch outcomes never taken
+  BRANCH 858#1: taken 0 |  SUBROUTINE vinterp_cams(i_startidx, i_endidx, pres,sfcpres, cams_pres_in, cams, nlev, camsaermr)
+  BRANCH 858#3: taken 0 |  SUBROUTINE vinterp_cams(i_startidx, i_endidx, pres,sfcpres, cams_pres_in, cams, nlev, camsaermr)
+  BRANCH 858#5: taken 0 |  SUBROUTINE vinterp_cams(i_startidx, i_endidx, pres,sfcpres, cams_pres_in, cams, nlev, camsaermr)
+  BRANCH 858#7: taken 0 |  SUBROUTINE vinterp_cams(i_startidx, i_endidx, pres,sfcpres, cams_pres_in, cams, nlev, camsaermr)
+  BRANCH 858#9: taken 0 |  SUBROUTINE vinterp_cams(i_startidx, i_endidx, pres,sfcpres, cams_pres_in, cams, nlev, camsaermr)
+== nwp_aerosol_tegen (atm_phy_nwp/mo_nwp_aerosol.f90:933): 0 of 76 executable lines not executed; 29 of 82 branch outcomes never taken
+  BRANCH 933#1: taken 0 |  SUBROUTINE nwp_aerosol_tegen(istart, iend, nlev, nlevp1, k850, temp, pres, pres_ifc, qv,             &
+  BRANCH 933#3: taken 0 |  SUBROUTINE nwp_aerosol_tegen(istart, iend, nlev, nlevp1, k850, temp, pres, pres_ifc, qv,             &
+  BRANCH 935#1: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#3: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#5: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#7: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#9: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#11: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#13: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#15: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#17: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 935#19: taken 0 |      &                            aer_ss_mo2, aer_org_mo2, aer_bc_mo2, aer_so4_mo2, aer_dust_mo2,         &
+  BRANCH 936#1: taken 0 |      &                            pref_aerdis,latitude, dpres_mc, time_weight,                            &
+  BRANCH 936#3: taken 0 |      &                            pref_aerdis,latitude, dpres_mc, time_weight,                            &
+  BRANCH 936#5: taken 0 |      &                            pref_aerdis,latitude, dpres_mc, time_weight,                            &
+  BRANCH 936#7: taken 0 |      &                            pref_aerdis,latitude, dpres_mc, time_weight,                            &
+  BRANCH 937#1: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#3: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#5: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#7: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#9: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#11: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 937#13: taken 0 |      &                            aerosol, aercl_ss, aercl_or, aercl_bc, aercl_su, aercl_du, &
+  BRANCH 938#1: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+  BRANCH 938#3: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+  BRANCH 938#5: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+  BRANCH 938#7: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+  BRANCH 938#9: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+  BRANCH 938#11: taken 0 |      &                            zaeq1,zaeq2,zaeq3,zaeq4,zaeq5,lacc)
+RESULT uncovered: 113 entries in 10 routines

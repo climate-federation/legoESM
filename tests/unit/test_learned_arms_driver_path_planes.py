@@ -29,6 +29,8 @@ from legoesm.training.trainable_params import TrainablePhysicsParams
 
 from tests.unit.test_sfno_latlon_coupling import N_LAT_LL, N_LON_LL, _weights
 
+jax.config.update("jax_enable_x64", True)
+
 NLEV = 3
 
 

@@ -35,7 +35,9 @@ Expects a **canonical** ``grid_type`` (legacy aliases like ``voronoi`` /
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any
+
+from legoesm.grids.cubed_sphere import FV3DuoGridBundle
 
 #: Global grids ocean and atmosphere share, instantiable via :func:`create_grid`.
 GLOBAL_GRID_TYPES: tuple[str, ...] = (
@@ -117,11 +119,7 @@ def create_grid(grid_type: str, resolution: int | None = None, **kwargs: Any):
             )
         # Function-scope imports: the core grids package must not import the
         # ocean package or fesom_jax at module scope.
-        from legoesm.ocean.dynamics.ocean_model_fesom import (
-            FesomOceanGrid,
-            require_fesom_jax,
-            build_flat_bottom_mesh,
-        )
+        from legoesm.grids.fesom import FesomOceanGrid, require_fesom_jax, build_flat_bottom_mesh
 
         # Raise a clear ImportError naming the package + install command
         # rather than a raw ModuleNotFoundError from the line below.
@@ -151,31 +149,12 @@ def create_grid(grid_type: str, resolution: int | None = None, **kwargs: Any):
     )
 
 
-class FV3DuoGridBundle(NamedTuple):
-    """The FV3 six-face duo-cube grid pair the ``fv3_duo`` dycore steps on.
-
-    Deliberately NOT a ``GLOBAL_GRID_TYPES`` entry: the driver keeps its
-    standard ``cubed_sphere`` grid for metadata (lat/lon accessors,
-    topography), and the ``fv3_duo`` DISCRETIZATION selects this bundle
-    through the component factory — discretization-keyed wiring, no new
-    driver grid dispatch (L1).
-
-    ``ctx_np`` is the NumPy ``build_six_face_duo_context`` dict (IC
-    assembly, gridstruct metadata); ``ctx_jax`` the frozen
-    ``DuoStepperContext`` the jitted ``fv_dynamics`` step consumes.  Both
-    describe the SAME grid; build once per resolution and reuse (the jax
-    context hashes by identity, so a rebuilt bundle recompiles).
-    """
-    ctx_np: dict
-    ctx_jax: Any
-    n: int
-    ng: int
-
-
 def create_fv3_duo_grid(resolution: int, ng: int = 3, *, phis_fn=None,
                         phis_filter_iter: int = 0,
                         phis6=None,
-                        rotation_alpha: float = 0.0) -> FV3DuoGridBundle:
+                        rotation_alpha: float = 0.0,
+                        omega: float | None = None,
+                        radius: float | None = None) -> FV3DuoGridBundle:
     """Build the certified six-face duo-cube context pair for C``resolution``.
 
     Wraps ``build_six_face_duo_context`` (ext-bundle + oracle
@@ -197,6 +176,16 @@ def create_fv3_duo_grid(resolution: int, ng: int = 3, *, phis_fn=None,
     straight to ``build_six_face_duo_context``; 0.0 (default) is the
     standard planet, byte-identical to omitting it.  Used by the DCMIP
     2008 rotated Jablonowski-Williamson tests.
+
+    ``omega`` [rad/s]: the planet's rotation rate for the Coriolis terms,
+    passed straight to ``build_six_face_duo_context``; ``None`` (default)
+    is its FMS ``FV3_OMEGA``, byte-identical to omitting it.  ``0.0`` is
+    the non-rotating planet of DCMIP 2008 test 3-1.
+
+    ``radius`` [m]: the sphere radius of every grid metric, passed
+    straight to ``build_six_face_duo_context``; ``None`` (default) is its
+    FMS ``FV3_RADIUS_M``, byte-identical to omitting it.  The DCMIP 2012
+    test 3-1 small planet passes ``a_ref / 125``.
     """
     if phis6 is not None and phis_fn is not None:
         raise ValueError("create_fv3_duo_grid: phis6 (a ready terrain "
@@ -218,7 +207,8 @@ def create_fv3_duo_grid(resolution: int, ng: int = 3, *, phis_fn=None,
                                         use_ext_bundle=True,
                                         oracle_conventions=True,
                                         topo_fn=phis_fn,
-                                        rotation_alpha=float(rotation_alpha))
+                                        rotation_alpha=float(rotation_alpha),
+                                        omega=omega, radius=radius)
     ctx_jax = build_jax_duo_stepper_context(ctx_np)
     if phis_fn is not None and phis_filter_iter > 0:
         # orography (route A, M4): phis_fn(lon, lat) evaluated on the

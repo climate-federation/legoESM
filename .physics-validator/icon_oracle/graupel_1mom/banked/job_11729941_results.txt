@@ -1,0 +1,106 @@
+node g007  wt 84871591ec0f3af30b0523c5dd05f188177ea113  icon 7de853356c97db40d9f57105c58e72c3bf822cb0  GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+built oracle: 00a10c80c3a5dc3d  flags='-O0 -ffp-contract=off -fdefault-real-8' traced=0
+built traced: 5821d958ad8f9255  flags='-O0 -ffp-contract=off -fdefault-real-8' traced=1
+built noflag: 40a2ef832a4b0b66  flags='-O0 -ffp-contract=off' traced=0
+RESULT probtest ICON-driver[oracle] cloudice_1: PASS
+RESULT probtest ICON-driver[oracle] cloudice2mom_1: FAIL
+RESULT probtest ICON-driver[oracle] cloudice2mom_2: FAIL
+RESULT probtest ICON-driver[oracle] cloudice2mom_3: FAIL
+RESULT probtest ICON-driver[oracle] cloudice_2: PASS
+RESULT probtest ICON-driver[oracle] cloudice_3: PASS
+RESULT probtest ICON-driver[oracle] graupel_1: PASS
+RESULT probtest ICON-driver[oracle] graupel_2: PASS
+RESULT probtest ICON-driver[oracle] graupel_3: PASS
+RESULT probtest ICON-driver[oracle] kessler_1: PASS
+RESULT probtest ICON-driver[noflag] cloudice_1: PASS
+RESULT probtest ICON-driver[noflag] cloudice2mom_1: PASS
+RESULT probtest ICON-driver[noflag] cloudice2mom_2: PASS
+RESULT probtest ICON-driver[noflag] cloudice2mom_3: PASS
+RESULT probtest ICON-driver[noflag] cloudice_2: PASS
+RESULT probtest ICON-driver[noflag] cloudice_3: PASS
+RESULT probtest ICON-driver[noflag] graupel_1: PASS
+RESULT probtest ICON-driver[noflag] graupel_2: PASS
+RESULT probtest ICON-driver[noflag] graupel_3: PASS
+RESULT probtest ICON-driver[noflag] kessler_1: PASS
+RESULT selfcheck graupel_1.nc: 12 driver variables, all bitwise equal
+RESULT selfcheck graupel_2.nc: 18 driver variables, all bitwise equal
+RESULT selfcheck graupel_3.nc: 18 driver variables, all bitwise equal
+RESULT selfcheck graupel_4.nc: 12 driver variables, all bitwise equal
+RESULT selfcheck harness-vs-ICON-driver: BITWISE_EQUAL
+RESULT probtest harness graupel_1: PASS
+RESULT probtest harness graupel_2: PASS
+RESULT probtest harness graupel_3: PASS
+RESULT compare fix_oracle vs fix_traced: 306/306 output arrays bitwise equal
+RESULT compare fix_oracle vs fix_noflag: 306/306 output arrays bitwise equal
+RESULT coverage: 205/248 arms taken at least once (union of all variants); 43 UNCOVERED
+  variant base: 171/248 arms
+  variant dt180: 171/248 arms
+  variant icon_input_graupel_2: 153/248 arms
+  variant ithermo_water_0: 171/248 arms
+  variant l_cv_off: 171/248 arms
+  variant ldass_lhn: 172/248 arms
+  variant no_diag: 171/248 arms
+  variant qc0_qi0: 172/248 arms
+  variant satad_all_subsat: 3/248 arms
+  variant satad_icon: 6/248 arms
+  variant satad_maxiter1: 5/248 arms
+  variant satad_supsat: 6/248 arms
+  variant satpres_ifs: 171/248 arms
+  variant subdomain: 171/248 arms
+  variant tunes: 170/248 arms
+  variant use3dcdnc: 171/248 arms
+  variant var_rain_n0: 171/248 arms
+  variant verbose: 177/248 arms
+RESULT threshold-equality cells (base variant):
+  chain 27 'tg < ztrfrz': 99 cells exactly at ztrfrz, 84 reached the test, arms taken [2]
+  chain 35 '( tg < zthet .AND. qvg >  8.E-6_wp .AND. qig <= 0.0_wp )': 84 cells exactly at zthet, 84 reached the test, arms taken [2]
+  chain 39 'tg > zthn': 87 cells exactly at zthn, 58 reached the test, arms taken [2]
+  chain 44 'tg < ztrfrz .AND. qrg > 0.1_wp*qcg': 99 cells exactly at ztrfrz, 54 reached the test, arms taken [2]
+  chain 47 'tg >= t0': 88 cells exactly at t0, 58 reached the test, arms taken [1]
+  chain 49 'tg <= 267.15_wp .AND. .NOT.llqi': 86 cells exactly at 267.15_wp, 51 reached the test, arms taken [1, 2]
+  chain 54 'tg<=t0': 88 cells exactly at t0, 88 reached the test, arms taken [1]
+  chain 71 'tg > zthn': 87 cells exactly at zthn, 43 reached the test, arms taken [2]
+  chain 72 'tg < ztrfrz': 99 cells exactly at ztrfrz, 75 reached the test, arms taken [2]
+  UNCOVERED chain 2 physics_granules/microphys_1mom/gscp_graupel.f90:469 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 8 physics_granules/microphys_1mom/gscp_graupel.f90:576 arm '(no arm taken)' [compile-time constant]
+  UNCOVERED chain 13 physics_granules/microphys_1mom/gscp_graupel.f90:754 arm '754: isnow_n0temp == 1' [compile-time constant]
+  UNCOVERED chain 13 physics_granules/microphys_1mom/gscp_graupel.f90:754 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 37 physics_granules/microphys_1mom/gscp_graupel.f90:997 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 40 physics_granules/microphys_1mom/gscp_graupel.f90:1016 arm '1016: iautocon == 0' [compile-time constant]
+  UNCOVERED chain 40 physics_granules/microphys_1mom/gscp_graupel.f90:1016 arm '(no arm taken)' [compile-time constant]
+  UNCOVERED chain 45 physics_granules/microphys_1mom/gscp_graupel.f90:1048 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 50 physics_granules/microphys_1mom/gscp_graupel.f90:1091 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 56 physics_granules/microphys_1mom/gscp_graupel.f90:1141 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 57 physics_granules/microphys_1mom/gscp_graupel.f90:1148 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 58 physics_granules/microphys_1mom/gscp_graupel.f90:1167 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 59 physics_granules/microphys_1mom/gscp_graupel.f90:1172 arm '(no arm taken)'
+  UNCOVERED chain 60 physics_granules/microphys_1mom/gscp_graupel.f90:1173 arm '(no arm taken)' [compile-time constant]
+  UNCOVERED chain 67 physics_granules/microphys_1mom/gscp_graupel.f90:1233 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 73 physics_granules/microphys_1mom/gscp_graupel.f90:1310 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 78 physics_granules/microphys_1mom/gscp_graupel.f90:1369 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 85 physics_granules/microphys_1mom/gscp_graupel.f90:1398 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 90 physics_granules/microphys_1mom/gscp_graupel.f90:1431 arm '1434: lsedi_ice' [compile-time constant]
+  UNCOVERED chain 90 physics_granules/microphys_1mom/gscp_graupel.f90:1431 arm 'ELSE' [compile-time constant]
+  UNCOVERED chain 93 physics_granules/microphys_1mom/gscp_graupel.f90:1460 arm '1460: qr(iv,k) < 0.0_wp'
+  UNCOVERED chain 94 physics_granules/microphys_1mom/gscp_graupel.f90:1464 arm '1464: qc(iv,k) < 0.0_wp'
+  UNCOVERED chain 95 physics_granules/microphys_1mom/gscp_graupel.f90:1468 arm '1468: qi(iv,k) < 0.0_wp'
+  UNCOVERED chain 96 physics_granules/microphys_1mom/gscp_graupel.f90:1472 arm '1472: qs(iv,k) < 0.0_wp'
+  UNCOVERED chain 97 physics_granules/microphys_1mom/gscp_graupel.f90:1476 arm '1476: qv(iv,k) < 0.0_wp'
+  UNCOVERED chain 98 physics_granules/microphys_1mom/gscp_graupel.f90:1480 arm '1480: qg(iv,k) < 0.0_wp'
+  UNCOVERED chain 106 physics_granules/microphys_1mom/gscp_data.f90:302 arm 'ELSE'
+  UNCOVERED chain 107 physics_granules/microphys_1mom/gscp_data.f90:310 arm 'ELSE'
+  UNCOVERED chain 108 physics_granules/microphys_1mom/gscp_data.f90:316 arm 'ELSE'
+  UNCOVERED chain 110 physics_granules/microphys_1mom/gscp_data.f90:318 arm 'ELSE'
+  UNCOVERED chain 111 physics_granules/microphys_1mom/gscp_data.f90:330 arm 'ELSE'
+  UNCOVERED chain 112 physics_granules/microphys_1mom/gscp_data.f90:336 arm 'ELSE'
+  UNCOVERED chain 113 physics_granules/microphys_1mom/gscp_data.f90:342 arm 'ELSE'
+  UNCOVERED chain 114 physics_granules/microphys_1mom/gscp_data.f90:348 arm 'ELSE'
+  UNCOVERED chain 115 physics_granules/microphys_1mom/gscp_data.f90:354 arm 'ELSE'
+  UNCOVERED chain 116 physics_granules/microphys_1mom/gscp_data.f90:360 arm 'ELSE'
+  UNCOVERED chain 117 physics_granules/microphys_1mom/gscp_data.f90:366 arm 'ELSE'
+  UNCOVERED chain 119 physics_granules/microphys_1mom/gscp_data.f90:403 arm '403: PRESENT(idbg)'
+  UNCOVERED chain 120 physics_granules/microphys_1mom/gscp_data.f90:404 arm '404: idbg > 10'
+  UNCOVERED chain 120 physics_granules/microphys_1mom/gscp_data.f90:404 arm '(no arm taken)'
+  UNCOVERED chain 121 physics_granules/microphys_1mom/gscp_data.f90:424 arm '424: lvariable_rain_n0'
+  UNCOVERED chain 121 physics_granules/microphys_1mom/gscp_data.f90:424 arm 'ELSE'
+  UNCOVERED chain 122 physics_granules/microphys_1mom/gscp_data.f90:434 arm '434: igscp == 3'

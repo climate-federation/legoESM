@@ -20,26 +20,14 @@ import pytest
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice import si3_thd_pnd as pnd_mod
-from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
-from tests.ice.unit import test_si3_o10_salinity as o10_fixture
-from tests.ice.unit.test_si3_o12_pnd import (
-    DECK_PND_NML,
-    GRAVITY,
-    R1_NLAY_I,
-    R1_NLAY_S,
-    R1_RDT,
-    RDT,
-    RHO_I,
-    RHO_S,
-    RHO_W,
-)
+from scripts.validate.shared.si3_loops import _fixture
+
+jax.config.update("jax_enable_x64", True)
 
 # sha256 over (path, dtype, shape, bytes) of every output leaf of ``_fixture``'s
 # O12 composition with the NEMO DH->DA flux carry, measured under jax.jit and
 # jax.disable_jit -- both runs gave this digest.
 EXPECTED_DIGEST = "96e36c79fb959b1563fcf3bd712752bdb586cb1324cb433ff3020eb320c5b0f0"
-JPJ = JPI = 6
 
 
 @pytest.fixture(autouse=True)
@@ -49,38 +37,6 @@ def _libm_cpu():
     with jax.default_device(jax.devices("cpu")[0]):
         yield
     set_policy(previous)
-
-
-def _fixture():
-    namelist = {**o9_fixture._deck(), **o10_fixture.NML, **DECK_PND_NML,
-                "ln_icedA": True, "rn_beta": 0.5, "rn_dmin": 8.0}
-    categories = o9_fixture._categories(seed=19)
-    rng = np.random.default_rng(20261205)
-    entries, flux0 = [], None
-    for jl in range(5):
-        cells = [categories[jl][i % len(categories[jl])] for i in range(JPJ * JPI)]
-        e1, f1 = o9_fixture._entry(cells)
-        entry = {k: v.reshape((JPJ, JPI) + v.shape[1:]) for k, v in e1.items()}
-        entry.update(at_i=jnp.full((JPJ, JPI), 0.75), sst=jnp.full((JPJ, JPI), 0.2),
-                     o_i=jnp.full((JPJ, JPI), 10.0), hfx_err_dif=jnp.zeros((JPJ, JPI)),
-                     hfx_dif=jnp.zeros((JPJ, JPI)))
-        if flux0 is None:
-            flux0 = bl.SI3DHFluxes(**{f: getattr(f1, f).reshape(JPJ, JPI) for f in f1._fields})
-        entries.append(entry)
-    a_ip = jnp.asarray(rng.uniform(0.02, 0.08, (JPJ, JPI, 5)))
-    h_ip = jnp.asarray(rng.uniform(0.05, 0.14, (JPJ, JPI, 5)))
-    h_il = jnp.asarray(rng.uniform(0.0, 0.02, (JPJ, JPI, 5)))
-    a_i = np.stack([np.asarray(e["a_i"]) for e in entries], axis=-1)
-    zero = jnp.zeros((JPJ, JPI))
-    arrays = dict(
-        category_entries=tuple(entries), category_fluxes=flux0, sfx_bri=zero, sfx_lam=zero,
-        hfx_thd=zero, wfx_lam=zero, a_ip=a_ip, v_ip=h_ip * a_ip, h_ip=h_ip, v_il=h_il * a_ip,
-        h_il=h_il, a_ip_frac=jnp.asarray(np.asarray(a_ip) / np.maximum(a_i, 1.0e-10)), wfx_pnd=zero,
-    )
-    static = dict(namelist=namelist, rDt_ice=RDT, r1_Dt_ice=R1_RDT, r1_nlay_i=R1_NLAY_I,
-                  r1_nlay_s=R1_NLAY_S, rho_i=RHO_I, rho_s=RHO_S, rho_w=RHO_W, gravity=GRAVITY,
-                  nn_hls=2, constants=NEMO_SI3_CONSTANTS_CONFIG)
-    return arrays, static
 
 
 def _digest(tree) -> str:

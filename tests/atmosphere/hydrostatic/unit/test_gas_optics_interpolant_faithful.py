@@ -118,14 +118,18 @@ def test_pressure_interpolant_on_node():
     np.testing.assert_allclose(w, [0.0, 1.0], atol=1e-9)
 
 
-def test_pressure_interpolant_beyond_table_edge_clamps_index():
-    # p well below the smallest reference pressure (p_ref[-1] ~ 1 Pa): the floor
-    # index must CLAMP to the last valid index (5), not run past the table.  With
-    # n=6, an unclamped floor would give index 6 (out of bounds); the clamp keeps
-    # both endpoints at 5.  (The stratosphere suite exercises p < p_ref[-1].)
+def test_pressure_interpolant_beyond_table_edge_extrapolates():
+    # p far below the smallest reference pressure (p_ref[-1] ~ 1 Pa): as in the
+    # Fortran (mo_gas_optics_rrtmgp_kernels.F90:115-117) the index stays in the
+    # table's last interval (4, 5) and the weight is not clamped.
+    lpr = np.log(np.asarray(_P_REF))
     interp = gas_optics._pressure_interpolant(_a(0.01), _P_REF)   # 0.01 Pa << 1 Pa
-    assert _f(interp.interp_low.idx) == 5
+    assert _f(interp.interp_low.idx) == 4
     assert _f(interp.interp_high.idx) == 5
+    w = (np.log(0.01) - (lpr[0] + 4 * (lpr[1] - lpr[0]))) / (lpr[1] - lpr[0])
+    assert w > 1.0
+    np.testing.assert_allclose(_f(interp.interp_high.weight), w, rtol=1e-12)
+    np.testing.assert_allclose(_f(interp.interp_low.weight), 1.0 - w, rtol=1e-12)
 
 
 def test_pressure_interpolant_troposphere_offset_shifts_index():

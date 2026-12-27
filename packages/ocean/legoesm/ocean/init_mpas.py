@@ -7,6 +7,7 @@ and velocity reconstruction utilities.
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.core.field import Field
@@ -105,6 +106,25 @@ def partial_periodic_seam_wall_mpas(
 
 
 REST_T_DEEP_C = 2.0   # rest-state deep ocean temperature [degC]
+
+# --- DeepMIP Eocene warm ocean start (Lunt et al. 2026, GMD 19, Sect. 2.4) ---
+DEEPMIP_EOCENE_T_DEEP_C = 17.0         # below DEEPMIP_EOCENE_DEEP_M [degC]
+DEEPMIP_EOCENE_DEEP_M = 3000.0         # depth the linear blend reaches T_DEEP [m]
+DEEPMIP_EOCENE_T_SFC_BASE_C = 15.0     # surface T = AMP*cos(lat) + BASE [degC]
+DEEPMIP_EOCENE_T_SFC_AMP_C = 25.0
+DEEPMIP_EOCENE_S_PSU = 34.7            # uniform salinity [PSU]
+
+
+def deepmip_eocene_temperature_C(lat_rad, depth_m):
+    """DeepMIP Eocene start temperature [degC], ``(n_cells, n_depth)``:
+    ``25 cos(lat) + 15`` at the surface, linear in depth to 17 degC at
+    3000 m, 17 degC below.  Poleward of ~85.4 deg the surface (< 17 degC)
+    sits on warmer deep water, as the protocol prescribes."""
+    t_sfc = (DEEPMIP_EOCENE_T_SFC_AMP_C * np.cos(np.asarray(lat_rad, dtype=np.float64))
+             + DEEPMIP_EOCENE_T_SFC_BASE_C)[:, None]
+    frac = np.clip(np.asarray(depth_m, dtype=np.float64) / DEEPMIP_EOCENE_DEEP_M,
+                   0.0, 1.0)[None, :]
+    return t_sfc + (DEEPMIP_EOCENE_T_DEEP_C - t_sfc) * frac
 
 
 def idealized_bathymetry_mpas(

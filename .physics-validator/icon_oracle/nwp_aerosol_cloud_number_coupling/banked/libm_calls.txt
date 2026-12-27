@@ -1,0 +1,46 @@
+# gfortran 10.2 -O0 oracle object: external call SITES emitted per routine (count of sites, not of
+# executed calls), without the gfortran run-time and module procedures. An EXP, LOG, LOG10 or real power
+# that is not listed for a routine is no library call there (folded at compile time, or an integer power
+# expanded inline). MIN, MAX and FLOOR are inline instructions, never calls (see minmax_sites.txt).
+<height_profile_simple.1>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: free 1
+<__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: malloc 1
+<__mo_cpl_aerosol_microphys_MOD___copy_mo_cpl_aerosol_microphys_Lookupt_2d>: malloc 3
+<__mo_cpl_aerosol_microphys_MOD___copy_mo_cpl_aerosol_microphys_Lookupt_2d>: memcpy 3
+<__mo_cpl_aerosol_microphys_MOD___copy_mo_cpl_aerosol_microphys_Lookupt_4d>: malloc 5
+<__mo_cpl_aerosol_microphys_MOD___copy_mo_cpl_aerosol_microphys_Lookupt_4d>: memcpy 5
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_2d>: free 5
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_2d>: malloc 2
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_2d>: memcpy 1
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_4d>: free 7
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_4d>: malloc 2
+<__mo_cpl_aerosol_microphys_MOD___final_mo_cpl_aerosol_microphys_Lookupt_4d>: memcpy 1
+<__mo_cpl_aerosol_microphys_MOD_ice_nucleation_cooper>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott>: pow 1
+<__mo_cpl_aerosol_microphys_MOD_init_cloud_num_cdnc>: free 1
+<__mo_cpl_aerosol_microphys_MOD_init_cloud_num_cdnc>: malloc 1
+<__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>: log 3
+<__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>: log 3
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_2d>: exp 1
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_2d>: free 3
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_2d>: malloc 5
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_2d>: realloc 2
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_4d>: free 5
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_4d>: log 1
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_4d>: malloc 9
+<__mo_cpl_aerosol_microphys_MOD_nccn_lookupcreate_segalkhain_4d>: realloc 4
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol>: exp 2
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol>: free 2
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol>: malloc 2
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust>: exp 5
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst>: exp 5
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst>: free 3
+<__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst>: malloc 3
+<__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>: free 4
+<__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>: malloc 4
+<__mo_cpl_aerosol_microphys_MOD_update_cloud_num>: free 1
+<__mo_cpl_aerosol_microphys_MOD_update_cloud_num>: malloc 1

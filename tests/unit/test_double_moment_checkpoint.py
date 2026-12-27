@@ -27,11 +27,14 @@ class _Stub:
     touch, with the helpers bound from ModelDriver."""
     _DOUBLE_MOMENT_TRACERS = ModelDriver._DOUBLE_MOMENT_TRACERS
     _double_moment_step_inputs = ModelDriver._double_moment_step_inputs
+    _option_moisture = ModelDriver._option_moisture
+    _checkpoint_missing_option_tracers = ModelDriver._checkpoint_missing_option_tracers
     _checkpoint_carry_aux = ModelDriver._checkpoint_carry_aux
     _restore_dm_tracers_from_carry_aux = ModelDriver._restore_dm_tracers_from_carry_aux
 
     def __init__(self, tracers, carry_aux):
         self.tracers = tracers
+        self.config = SimpleNamespace(microphysics="morrison" if "q_i" in tracers else "kessler")
         self._carry_aux = carry_aux
         # Cell-centre state: no staggered-wind fields for the carry to stage.
         self.state = SimpleNamespace()

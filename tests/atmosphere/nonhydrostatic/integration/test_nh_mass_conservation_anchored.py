@@ -40,12 +40,13 @@ def test_nh_mass_conservation_mpas():
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
 
     mesh = create_voronoi_mesh(4)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(mesh, n_levels=10)
+    state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
         n_acoustic_substeps=10,
         fix_mass=True, anchor_mass_to_initial=True,
     )
-    model = MPASCompressibleEulerModel(mesh, hcoord, tmetric, cfg)
+    model = MPASCompressibleEulerModel(
+        mesh, hcoord, tmetric, cfg, base_state=base_state)
 
     def _mass(s):
         return float(compute_nh_dry_mass_mpas(
@@ -105,12 +106,13 @@ def test_long_run_nh_mass_conservation_mpas():
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
 
     mesh = create_voronoi_mesh(4)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(mesh, n_levels=10)
+    state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(mesh, n_levels=10)
     cfg = MPASCompressibleEulerConfig(
         n_acoustic_substeps=10,
         fix_mass=True, anchor_mass_to_initial=True,
     )
-    model = MPASCompressibleEulerModel(mesh, hcoord, tmetric, cfg)
+    model = MPASCompressibleEulerModel(
+        mesh, hcoord, tmetric, cfg, base_state=base_state)
 
     def _mass(s):
         return float(compute_nh_dry_mass_mpas(

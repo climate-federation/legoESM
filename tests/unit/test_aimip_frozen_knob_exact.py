@@ -79,7 +79,8 @@ def test_every_sundqvist_aimip_deck_declares_the_rain_rate():
         if d.get("aimip_microphysics") == "sundqvist":
             hits += 1
             assert aimip_declared_knobs(d) == {"sundqvist_auto_rate": 1.5e-4}, p
-    assert hits == 57
+    # ed53560ed0 retired the combo_turb_clubb_lite classical deck.
+    assert hits == 56
 
 
 def test_generators_name_the_rain_rate_only_for_sundqvist():

@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import N_PFT_CLM5
 
 pytest.importorskip("xarray")

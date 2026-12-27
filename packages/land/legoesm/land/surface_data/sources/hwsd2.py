@@ -16,7 +16,7 @@ Pipeline (host-side, run once):
      the lookup, and ``cos(lat)`` area-weight to the coarse grid (per-layer,
      per-property validity so data gaps don't bias a layer's mean).
   3. :func:`build_hwsd2_surfdata` — write the coarse soil fields into a
-     :func:`legoesm.land.surface_data.schema.write_surfdata` NetCDF.
+     :func:`legoesm.grids.surfdata_schema.write_surfdata` NetCDF.
 
 Units harmonized to the schema: sand/clay as percent (loader applies
 ``pct_scale``); organic carbon as mass percent; bulk density converted
@@ -39,7 +39,7 @@ import numpy as np
 
 from legoesm.land.surface_data.raster import open_bil_memmap
 from legoesm.land.surface_data.aggregate import aggregate_raster_streaming
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 
 # FAO HWSD v2.0 fixed depth layers D1..D7 thicknesses [m] (0-20-40-60-80-100-150-200 cm).
 HWSD2_LAYER_DZ = np.array([0.20, 0.20, 0.20, 0.20, 0.20, 0.50, 0.50], dtype=np.float64)

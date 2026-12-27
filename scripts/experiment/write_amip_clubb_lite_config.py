@@ -47,9 +47,7 @@ def build_amip_clubb_lite_config(
     """A runnable AMIP :class:`ExperimentConfig` with ``turbulence="clubb_lite"``.
 
     ``turbulence`` is fixed to ``"clubb_lite"`` (the campaign's requirement); the
-    grid (``grid_type``, default ``latlon``; also ``cubed_sphere`` so the realistic
-    comparison + ocean-only ranking work on a STRUCTURED non-lat-lon grid — the iter-484
-    flat-mask bug was grid-shape-specific), vertical resolution, timestep, radiation, and
+    lat-lon grid resolution, vertical resolution, timestep, radiation, and
     run length are exposed so the starter can be scaled toward a production run.  ``days``
     is the run length, i.e. the CLIMATOLOGY WINDOW the model time-mean is computed over and
     compared to the (matched) ERA5 mean — keep it long enough for a stable mean (the
@@ -57,7 +55,7 @@ def build_amip_clubb_lite_config(
     ERA5 window (runbook §6). Hydrostatic finite-volume dycore — the AMIP default the
     comparison + LES spin-off were built against.
 
-    ``grid_type`` MUST be ``latlon`` or ``cubed_sphere``: ``clubb_lite`` carries prognostic
+    ``grid_type`` MUST be ``latlon``: ``clubb_lite`` carries prognostic
     physics state that only the per-step / finite-volume run loop threads between steps
     (issue #405), so a ``gaussian`` grid (which forces the SPECTRAL loop) cannot run the
     clubb_lite campaign — a config that VALIDATES + dry-runs but FAILS at the model build
@@ -69,12 +67,13 @@ def build_amip_clubb_lite_config(
     prescribed-SST ocean, so over CONTINENTS the comparison to ERA5 (which has land) is
     apples-to-oranges and would dominate the worst-column ranking — see ``main``'s NOTE.
     """
-    if grid_type not in ("latlon", "cubed_sphere"):
+    if grid_type == "cubed_sphere":
+        raise ValueError("The cubed_sphere finite_volume dycore is retired. Use 'latlon'.")
+    if grid_type != "latlon":
         raise ValueError(
             f"grid_type {grid_type!r} is unsupported for a clubb_lite campaign: clubb_lite "
             "carries prognostic physics state the spectral run loop (which 'gaussian' "
-            "requires) does not thread (issue #405), so the model build fails. Use 'latlon' "
-            "or 'cubed_sphere'.")
+            "requires) does not thread (issue #405), so the model build fails. Use 'latlon'.")
     # diag_days is the campaign time-mean's diagnostic CADENCE: it samples at each diag_days
     # boundary, so a run needs days > diag_days for ≥1 sample. None ⇒ the OutputConfig default
     # (5 → ~40 samples over the 200-day default); lower it (e.g. 1) for a fast full-loop TEST
@@ -104,10 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", help="output path for the JSON config")
     p.add_argument("--grid-type", default="latlon",
-                   choices=("latlon", "cubed_sphere"),
-                   help="model grid family (default latlon; cubed_sphere lets the "
-                        "realistic comparison + ocean-only ranking be smoked on a structured "
-                        "non-lat-lon grid)")
+                   choices=("latlon",),
+                   help="the cubed_sphere finite_volume dycore is retired")
     p.add_argument("--resolution", type=int, default=8, help="grid resolution (default 8)")
     p.add_argument("--nlev", type=int, default=10, help="vertical levels (default 10)")
     p.add_argument("--dt", type=float, default=600.0, help="dycore timestep [s] (default 600)")

@@ -236,9 +236,43 @@ def test_gate_passes_with_frozen_families_and_aborts_without(tmp_path):
     assert model.raw_values["sbm_tau_c"] == p0.raw_values["sbm_tau_c"]
 
 
-def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch):
+@pytest.mark.parametrize("scheme,variant,overrides", [
+    ("seifert_beheng", "icon_2mom", None),
+    ("icon_cloudice2mom", "gsam_m2005", None),
+    ("seifert_beheng", "gsam_m2005",
+     {"atm.micro.SeifertBehengConfig": {"variant": "icon_2mom"}}),
+    ("seifert_beheng", "icon_2mom",
+     {"atm.micro.SeifertBehengConfig": {"icon_2mom_lprogmelt": True}}),
+])
+def test_aimip_spectral_rejects_option_tracers(scheme, variant, overrides):
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.training.aimip_params import make_aimip_classical_spectral_physics
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    params = AIMIPClassicalParams.from_defaults()
+    with pytest.raises(ValueError, match="warm tracers only.*n_inact"):
+        make_aimip_classical_spectral_physics(
+            params, grid, 300.0, param_overrides=overrides, radiation="gray",
+            convection_scheme="sbm", microphysics_scheme=scheme,
+            seifert_beheng_variant=variant)
+
+
+def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch, tmp_path):
+    import sys
+    monkeypatch.setitem(sys.modules, "gcsfs", None)
     import legoesm.training.aimip_params as ap
     import legoesm.training.neural_gcm_spectral as ngs
+    import legoesm.training.era5_to_state as era5
+    from scripts.data.make_synthetic_era5 import build_synthetic_era5_dataset
+
+    # Training pairs are stubbed below, but even a non-spatial run loads
+    # the ERA5 mask separately. Exercise the real local Zarr reader.
+    store = tmp_path / "era5.zarr"
+    ds = build_synthetic_era5_dataset(nlat=8, nlon=12, ntime=2)
+    ds["land_sea_mask"] = (("lat", "lon"), np.full((8, 12), 0.25))
+    ds.to_zarr(store)
+    local = era5.TrainingERA5Config(zarr_store=str(store))
+    monkeypatch.setattr(era5, "TrainingERA5Config", lambda: local)
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location(
         "run_aimip_inert_probe", root / "scripts" / "run" / "run_aimip.py")
@@ -256,10 +290,11 @@ def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch):
     seen = {}
     monkeypatch.setattr(ngs, "load_training_data", fake_data)
     monkeypatch.setattr(ngs, "_train_spectral_loop",
-                        lambda params, *a, **k: seen.update(params=params, kw=k))
+                        lambda params, *a, **k: seen.update(params=params, kw=k, grid=a[1]))
     monkeypatch.setattr(ap, "make_aimip_classical_spectral_physics",
                         lambda *a, **k: (lambda *a2, **k2: None))
     mod._train_aimip_classical(spec_cfg, "unused", cfg=cfg)
+    np.testing.assert_allclose(seen["grid"].land_frac, 0.25)
     assert seen["kw"].get("assert_no_inert_params") is True
     arrays = {k for k, v in seen["params"].raw_values.items()
               if isinstance(v, jax.Array)}

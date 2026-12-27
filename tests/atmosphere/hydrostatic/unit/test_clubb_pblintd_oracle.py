@@ -165,7 +165,8 @@ def test_mpas_clubb_lane_publishes_cam_pblintd_on_the_post_clubb_state(
         mpas_case, monkeypatch):
     """Fails if the lane publishes CLUBB's own bulk-Ri height, or feeds
     pblintd the pre-CLUBB state / heights / a different surface flux."""
-    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma
+    from legoesm.atmosphere.physics._shared import (
+        compute_heights_from_sigma, ke_dissipation_heating, mpas_midpoint_work_heating)
     from legoesm.atmosphere.physics.turbulence import integration as TI
     from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -194,12 +195,19 @@ def test_mpas_clubb_lane_publishes_cam_pblintd_on_the_post_clubb_state(
     # CAM-SE exner reference (follow-up row 20): the column's own surface
     np.testing.assert_array_equal(np.asarray(cap["kw"]["p_sfc"]),
                                   np.asarray(p_half)[:, -1])
-    T_post = state.T.data + dt * tend.dT_dt.data
+    # The bridge adds the edge-minus-cell wind work after CLUBB; pblintd sees
+    # CLUBB's own state (u, v are the post-CLUBB cell winds).
+    u0, v0 = reconstruct_cell_velocity(state.u.data, mesh)
+    du, dv = (u - u0) / dt, (v - v0) / dt
+    edge_heat = (mpas_midpoint_work_heating(
+        state.u.data, du, dv, tend.du_dt.data, mesh, dt)
+        - ke_dissipation_heating(u0, v0, du, dv, dt))
+    assert float(jnp.max(jnp.abs(edge_heat))) > 0.0
+    T_post = state.T.data + dt * (tend.dT_dt.data - edge_heat)
     q_post = state.tracers["q_v"] + dt * tend.tracer_tendencies["q_v"]
     np.testing.assert_allclose(np.asarray(T), np.asarray(T_post), rtol=1e-14)
     np.testing.assert_allclose(np.asarray(q), np.asarray(q_post), rtol=1e-14)
     assert float(jnp.max(jnp.abs(T - state.T.data))) > 0.0, "CLUBB moved nothing"
-    u0, v0 = reconstruct_cell_velocity(state.u.data, mesh)
     assert float(jnp.max(jnp.abs(u - u0))) > 0.0 or float(
         jnp.max(jnp.abs(v - v0))) > 0.0, "winds are not the post-CLUBB winds"
     zf_ref, zh_ref = compute_heights_from_sigma(T, p_half, q_v=q)

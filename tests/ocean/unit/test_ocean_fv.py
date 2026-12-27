@@ -20,7 +20,7 @@ from legoesm.core.operators_fv_cubed import default_div_damp_coeffs
 
 @pytest.fixture
 def grid():
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture

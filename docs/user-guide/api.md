@@ -56,7 +56,7 @@ Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 |--------|----------|
 | `legoesm.constants` | physical constants (`T_freeze`, `R_d`, `c_pd`, `L_v`, `g`, `p_ref`, …) |
 | `legoesm.thermo` | `saturation_vapor_pressure`, `saturation_mixing_ratio`, `saturation_mixing_ratio_ice` |
-| `legoesm.diagnostics.column_integrals` | `column_water_vapor` and other column integrals |
+| `legoesm.core.column_integrals` | `column_water_vapor` and other column integrals |
 | `legoesm.ocean.eos` | `compute_ocean_rho`, `compute_ocean_rho_and_pressure` |
 
 ## Command-line interface
@@ -66,6 +66,10 @@ Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 | Command | Purpose |
 |---------|---------|
 | `legoesm run <config.yaml>` | run a simulation from a config |
-| `legoesm test` | run standard validation test cases |
-| `legoesm benchmark` | run performance benchmarks |
 | `legoesm reproduce <manifest> --check` | re-run a manifest and assert a bit-identical result |
+| `legoesm wizard` | interactive configuration wizard (needs the `wizard` extra); see [Configuration wizard](wizard.md) |
+
+The former `test` and `benchmark` subcommands were removed: they drove the
+retired legacy cubed-sphere shallow-water core, and the FV3 duo-grid core that
+replaced it has no adapter for them. For shallow-water test cases use
+`scripts/matrix/run_atmosphere_test_matrix.py --only sw`.

@@ -29,7 +29,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import (
     compute_ocean_rho as _compute_rho,
 )
@@ -39,6 +39,7 @@ from legoesm.ocean.vertical import (
 from legoesm.ocean.physics.convection.config import OceanConvectionConfig
 from legoesm.ocean.physics.vertical_mixing._shared import (
     eos_salinity,
+    mixing_heat_flux,
     surface_buoyancy_flux,
     compute_N2,
     latitude_background_diffusivity,
@@ -664,7 +665,7 @@ def _surface_buoyancy_flux(surface_forcing, state, constants_config,
     freshwater/salt are absent).
     """
     sf = surface_forcing
-    q_net = getattr(sf, "q_net", None) if sf else None
+    q_net = mixing_heat_flux(sf)
     fw = getattr(sf, "freshwater", None) if sf else None
     salt = getattr(sf, "salt_flux", None) if sf else None
     # Grid-agnostic kernel (#518 item 1).  Lat-lon convention: the real
@@ -1313,8 +1314,16 @@ def _vmix_K_profiles(state, z_coord, surface_forcing, vmix_cfg,
         else:
             tx = tau_x if tau_x is not None else jnp.zeros_like(T_data[..., 0])
             ty = tau_y if tau_y is not None else jnp.zeros_like(T_data[..., 0])
-            u_star = jnp.sqrt(
-                jnp.sqrt(tx * tx + ty * ty) / constants_config.rho_0)
+            _tau_sq = tx * tx + ty * ty
+            _has_tau = _tau_sq > 0.0
+            _tau_mag = jnp.where(
+                _has_tau, jnp.sqrt(jnp.where(_has_tau, _tau_sq, 1.0)), 0.0
+            )
+            u_star = jnp.where(
+                _has_tau,
+                jnp.sqrt(jnp.where(_has_tau, _tau_mag / constants_config.rho_0, 1.0)),
+                0.0,
+            )
         _seed = tke_old
         if _seed is None:
             _seed = jnp.full(

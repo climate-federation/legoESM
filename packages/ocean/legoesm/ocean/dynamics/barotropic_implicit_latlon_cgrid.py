@@ -957,8 +957,8 @@ def _make_multigrid_preconditioner_banded(
     allreduce — the multinode weak-scaling reduction-latency wall.
 
     Per level: a 2x-coarsened band layout (:func:`_coarse_band_hierarchy`); the
-    coarse geometry is the GLOBAL coarse ``create_latlon_grid`` SLICED to the
-    band (:func:`slice_latlon_grid_to_band`); band-aware faces
+    coarse geometry is that of the GLOBAL coarse ``create_latlon_grid`` SLICED to
+    the band (:func:`slice_cgrid_geometry_to_band`); band-aware faces
     (:func:`_faces_from_cell_depth_banded`, edge v-faces span the rank cut, only
     true poles walled); the production Helmholtz ``A_op`` (halo-exchanges
     internally) + a comm-free zonal-line smoother.  The 2x2 cell-depth/mask
@@ -973,7 +973,7 @@ def _make_multigrid_preconditioner_banded(
     correct — so it is allowed (degraded, not wrong), as in the serial case.
     """
     from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
-    from legoesm.parallel.latlon_mpi import slice_latlon_grid_to_band
+    from legoesm.parallel.latlon_mpi import slice_cgrid_geometry_to_band
 
     if is_tripolar(grid):
         raise ValueError(
@@ -1012,16 +1012,11 @@ def _make_multigrid_preconditioner_banded(
         if lvl == 0:
             g = grid
         else:
-            # Global coarse grid sliced to THIS band, THEN ensure_geometry (the
-            # production order; slice_latlon_grid_to_band needs the LatLonGrid's
-            # lat_v, which ensure_geometry drops, and is regular-grid-safe —
-            # unlike slice_cgrid_geometry_to_band, which assumes a tripolar
-            # fold).  Uniform dlat => the band-edge metrics are consistent
-            # across ranks.
-            g = ensure_geometry(slice_latlon_grid_to_band(
-                create_latlon_grid(
-                    n_lat=blay.n_lat_global, n_lon=blay.n_lon_global),
-                blay, skip_total_area_reduce=True))
+            # Metrics of the GLOBAL coarse grid first, THEN the slice:
+            # ensure_geometry gives the first and last v-face of whatever it is
+            # handed zero width (a pole), so on a band it would wall the cut.
+            g = slice_cgrid_geometry_to_band(ensure_geometry(create_latlon_grid(
+                n_lat=blay.n_lat_global, n_lon=blay.n_lon_global)), blay)
         H_u, H_v, u_mask, v_mask = _faces_from_cell_depth_banded(Hc, m, blay)
         A_op = _make_helmholtz(H_u, H_v, coeff, g, m, u_mask, v_mask)
         smoother = _make_zonal_line_preconditioner(H_u, H_v, coeff, g, m)
@@ -1284,6 +1279,206 @@ def solve_helmholtz_freesurface(
     return _cg_area_adjoint(rhs, x0, H_u, H_v, coeff,
                             mask, u_mask, v_mask, inv_diag,
                             jnp.asarray(tol))
+
+
+def _global_max_stopgrad(local_max: jnp.ndarray) -> jnp.ndarray:
+    """Global scalar maximum across SPMD shards or MPI ranks, under ``stop_gradient``."""
+    val = jax.lax.stop_gradient(local_max)
+    from legoesm.parallel.reductions import is_multi_process, spmd_reduce_axis
+    _ax = spmd_reduce_axis()
+    if _ax is not None:
+        return jax.lax.stop_gradient(jax.lax.pmax(val, _ax))
+    if is_multi_process():
+        from legoesm.parallel.reductions import global_max_mpi
+        return jax.lax.stop_gradient(global_max_mpi(val))
+    return val
+
+
+def solve_helmholtz_freesurface_pcg(
+    rhs: jnp.ndarray,
+    x0: jnp.ndarray,
+    H_u: jnp.ndarray,
+    H_v: jnp.ndarray,
+    H_cell: jnp.ndarray,
+    coeff: jnp.ndarray,
+    mask: jnp.ndarray,
+    u_mask: jnp.ndarray,
+    v_mask: jnp.ndarray,
+    inv_diag: jnp.ndarray,
+    area_eta: jnp.ndarray,
+    grid: LatLonGrid,
+    *,
+    preconditioner: str,
+    cheby_degree: int,
+    pc_layout,
+    fixed_iters: int,
+    residual_tol: float,
+    stock_cg_tol: float,
+    stock_cg_maxiter: int,
+    pcg_variant: str,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Fixed-iteration distributed/SPMD PCG with exact area-weighted IFT adjoint.
+
+    Forward is bit-identical to ``solve_helmholtz_implicit(..., distributed=True)``.
+    Reverse mode solves ``Aᵀ λ = η̄`` via ``λ = w̃ · pcg(A, η̄·mask/w̃) · mask``
+    with ``w̃ = area / global_max(area)`` from ``x0 = 0``, cutting reverse-mode
+    saved state from ``O(fixed_iters)`` full-grid buffers to ``O(1)``, supporting
+    forward-over-reverse HVP, and eliminating the ``r0 = 0`` rest-state zero-grad
+    degeneracy.  All array leaves of ``grid`` are passed explicitly through
+    residuals so no ``DynamicJaxprTracer`` is ever closure-captured under
+    ``shard_map`` + ``lax.scan``.
+    """
+    import numpy as _np
+    from legoesm.ocean.dynamics.barotropic_common import solve_helmholtz_implicit
+
+    grid_leaves, grid_treedef = jax.tree.flatten(grid)
+    float_idx: list[int] = []
+    other_arr_idx: list[int] = []
+    static_slots: dict[int, object] = {}
+    for idx, leaf in enumerate(grid_leaves):
+        if isinstance(leaf, (jax.Array, jnp.ndarray)):
+            if jnp.issubdtype(leaf.dtype, jnp.floating):
+                float_idx.append(idx)
+            else:
+                other_arr_idx.append(idx)
+        else:
+            static_slots[idx] = leaf
+
+    grid_floats = tuple(grid_leaves[i] for i in float_idx)
+    grid_others = tuple(grid_leaves[i] for i in other_arr_idx)
+    n_leaves = len(grid_leaves)
+
+    def _rebuild_grid(g_floats, g_others) -> LatLonGrid:
+        slots = [None] * n_leaves
+        for k, val in static_slots.items():
+            slots[k] = val
+        for k, val in zip(float_idx, g_floats):
+            slots[k] = val
+        for k, val in zip(other_arr_idx, g_others):
+            slots[k] = val
+        return jax.tree.unflatten(grid_treedef, slots)
+
+    def _forward_pcg(
+        rhs_in, x0_in, H_u_in, H_v_in, H_cell_in, coeff_in,
+        mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+        res_tol_in, cg_tol_in, g_floats, g_others,
+    ):
+        g_in = _rebuild_grid(g_floats, g_others)
+        A_in = _make_helmholtz(
+            H_u_in, H_v_in, coeff_in, g_in, mask_in, u_mask_in, v_mask_in,
+        )
+        M_in = _select_preconditioner(
+            preconditioner, inv_diag_in, H_u_in, H_v_in, coeff_in, g_in, mask_in,
+            A_op=A_in, cheby_degree=cheby_degree, H_cell=H_cell_in, layout=pc_layout,
+        )
+        eta_sol, diag = solve_helmholtz_implicit(
+            A_in, rhs_in, M_in, x0_in,
+            distributed=True,
+            fixed_iters=fixed_iters,
+            residual_tol=res_tol_in,
+            stock_cg_tol=cg_tol_in,
+            stock_cg_maxiter=stock_cg_maxiter,
+            pcg_variant=pcg_variant,
+            dot_weight=area_in * mask_in,
+        )
+        return eta_sol, jax.lax.stop_gradient(diag.rel_residual)
+
+    @jax.custom_vjp
+    def _pcg_area_adjoint(
+        rhs_in, x0_in, H_u_in, H_v_in, H_cell_in, coeff_in,
+        mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+        res_tol_in, cg_tol_in, g_floats, g_others,
+    ):
+        return _forward_pcg(
+            rhs_in, x0_in, H_u_in, H_v_in, H_cell_in, coeff_in,
+            mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+            res_tol_in, cg_tol_in, g_floats, g_others,
+        )
+
+    def _pcg_fwd(
+        rhs_in, x0_in, H_u_in, H_v_in, H_cell_in, coeff_in,
+        mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+        res_tol_in, cg_tol_in, g_floats, g_others,
+    ):
+        eta_sol, rel_out = _forward_pcg(
+            rhs_in, x0_in, H_u_in, H_v_in, H_cell_in, coeff_in,
+            mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+            res_tol_in, cg_tol_in, g_floats, g_others,
+        )
+        res = (
+            eta_sol, H_u_in, H_v_in, H_cell_in, coeff_in,
+            mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+            res_tol_in, cg_tol_in, g_floats, g_others,
+        )
+        return (eta_sol, rel_out), res
+
+    def _pcg_bwd(res, cotangents):
+        eta_bar, _rel_bar = cotangents
+        (
+            eta_sol, H_u_in, H_v_in, H_cell_in, coeff_in,
+            mask_in, u_mask_in, v_mask_in, inv_diag_in, area_in,
+            res_tol_in, cg_tol_in, g_floats, g_others,
+        ) = res
+        g_in = _rebuild_grid(g_floats, g_others)
+        A_in = _make_helmholtz(
+            H_u_in, H_v_in, coeff_in, g_in, mask_in, u_mask_in, v_mask_in,
+        )
+        M_in = _select_preconditioner(
+            preconditioner, inv_diag_in, H_u_in, H_v_in, coeff_in, g_in, mask_in,
+            A_op=A_in, cheby_degree=cheby_degree, H_cell=H_cell_in, layout=pc_layout,
+        )
+        area_w = area_in.astype(eta_bar.dtype)
+        w_max = _global_max_stopgrad(jnp.max(area_w))
+        w_rel = area_w / w_max
+        eta_bar_m = eta_bar * mask_in
+        adj_rhs = jnp.where(mask_in > 0, eta_bar_m / jnp.where(w_rel > 0, w_rel, 1.0), 0.0)
+        lam_hat, _ = solve_helmholtz_implicit(
+            A_in, adj_rhs, M_in, jnp.zeros_like(eta_bar_m),
+            distributed=True,
+            fixed_iters=fixed_iters,
+            residual_tol=res_tol_in,
+            stock_cg_tol=cg_tol_in,
+            stock_cg_maxiter=stock_cg_maxiter,
+            pcg_variant=pcg_variant,
+            dot_weight=area_in * mask_in,
+        )
+        lam = w_rel * lam_hat * mask_in
+
+        _, vjp_params = jax.vjp(
+            lambda Hu, Hv, c, m, um, vm: _helmholtz_apply(
+                eta_sol, Hu, Hv, c, g_in, m, um, vm,
+            ),
+            H_u_in, H_v_in, coeff_in, mask_in, u_mask_in, v_mask_in,
+        )
+        dH_u, dH_v, dcoeff, dmask, du_mask, dv_mask = vjp_params(lam)
+
+        return (
+            lam,
+            jnp.zeros_like(lam),
+            -dH_u,
+            -dH_v,
+            jnp.zeros_like(H_cell_in),
+            -dcoeff,
+            -dmask,
+            -du_mask,
+            -dv_mask,
+            jnp.zeros_like(inv_diag_in),
+            jnp.zeros_like(area_in),
+            jnp.zeros_like(res_tol_in),
+            jnp.zeros_like(cg_tol_in),
+            tuple(jnp.zeros_like(x) for x in g_floats),
+            tuple(_np.zeros(x.shape, dtype=jax.dtypes.float0) for x in g_others),
+        )
+
+    _pcg_area_adjoint.defvjp(_pcg_fwd, _pcg_bwd)
+
+    return _pcg_area_adjoint(
+        rhs, x0, H_u, H_v, H_cell, coeff,
+        mask, u_mask, v_mask, inv_diag, area_eta,
+        jnp.asarray(residual_tol, dtype=rhs.dtype),
+        jnp.asarray(stock_cg_tol, dtype=rhs.dtype),
+        grid_floats, grid_others,
+    )
 
 
 def barotropic_implicit_latlon_cgrid(
@@ -1599,18 +1794,22 @@ def barotropic_implicit_latlon_cgrid(
             rel_residual=_rel, converged=_rel <= _residual_tol,
         )
     else:
-        eta_new, _solve_diag = solve_helmholtz_implicit(
-            A_op, rhs, M_inv, eta_old,
-            distributed=True,
+        eta_new, _rel_pcg = solve_helmholtz_freesurface_pcg(
+            rhs, eta_old, H_u_old, H_v_old, _H_cell, coeff,
+            mask, u_mask, v_mask, inv_diag, _area_eta, grid,
+            preconditioner=str(getattr(
+                config.barotropic, "barotropic_implicit_preconditioner", "jacobi",
+            )),
+            cheby_degree=int(config.barotropic.barotropic_chebyshev_degree),
+            pc_layout=_pc_layout,
             fixed_iters=int(config.barotropic.barotropic_implicit_pcg_fixed_iters),
             residual_tol=_residual_tol,
             stock_cg_tol=config.barotropic.barotropic_implicit_pcg_tol,
             stock_cg_maxiter=int(config.barotropic.barotropic_implicit_pcg_maxiter),
             pcg_variant=str(config.barotropic.barotropic_implicit_pcg_variant),
-            # W-inner-product weight for the single_reduce recurrences
-            # (masked cell area — the dot in which this FV Helmholtz is
-            # self-adjoint; ignored by the standard body).
-            dot_weight=_area_eta * mask,
+        )
+        _solve_diag = HelmholtzSolveDiagnostics(
+            rel_residual=_rel_pcg, converged=_rel_pcg <= _residual_tol,
         )
     # Debug-gated consumer for the solve diagnostic (codex 2026-06-11
     # MAJOR: ``_solve_diag`` was computed and silently discarded on the

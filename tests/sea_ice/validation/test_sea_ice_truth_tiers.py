@@ -22,6 +22,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.ice import dynamics as D
 from legoesm.ice import itd as I
@@ -229,13 +230,13 @@ def test_strain_rates_uniform_field_zero_interior():
     """Solid-body translation -> zero interior strain on lat-lon + cubed-sphere."""
     grid = create_latlon_grid(n_lat=20, n_lon=40)
     shp = (grid.lat.shape[0], 40)
-    e11, e22, e12 = R.strain_rates(jnp.full(shp, 0.5), jnp.zeros(shp), grid)
+    e11, e22, e12 = strain_rates(jnp.full(shp, 0.5), jnp.zeros(shp), grid)
     mid = slice(8, 12)
     assert np.max(np.abs(np.asarray(e11)[mid])) < 1e-9
     assert np.max(np.abs(np.asarray(e22)[mid])) < 1e-9
 
     cs = create_cubed_sphere(n=8)
-    e11c, e22c, e12c = R.strain_rates(
+    e11c, e22c, e12c = strain_rates(
         jnp.full((6, 8, 8), 0.3), jnp.full((6, 8, 8), -0.2), cs)
     assert np.all(np.isfinite(np.asarray(e11c)))
     assert np.all(np.isfinite(np.asarray(e12c)))

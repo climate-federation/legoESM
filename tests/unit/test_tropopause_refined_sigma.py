@@ -16,6 +16,7 @@ biharmonic filter still conserves column enthalpy and water on the
 non-uniform grid (it did not; see test_del4_filter_conserves_column).
 """
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -29,6 +30,8 @@ from legoesm.grids.vertical import (
     make_hybrid_levels,
     tropopause_refined_sigma_half,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 P_S = 985.0  # hPa, the campaign's typical surface pressure
 

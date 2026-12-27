@@ -62,7 +62,7 @@ def test_dcmip2008_excludes_canonical_jw(matrix_module):
     # M1.a + M1.b DCMIP 2008 cases.
     assert cases == {
         "rotated_baroclinic", "rotated_steady",
-        "gravity_wave_3_1", "inertio_gravity_3_2",
+        "inertio_gravity_3_2",
         "mountain_rossby_5_0", "rossby_haurwitz_6_0",
     }
 
@@ -77,6 +77,7 @@ def test_dcmip2012_includes_only_2012_cases(matrix_module):
     cases = _names_for(matrix_module, family="dcmip2012")
     assert cases == {
         "rest_state_topo",
+        "gravity_wave_3_1",   # DCMIP 2012 test 3-1
         "dcmip_transport_11",
         "dcmip_transport_12",
         "dcmip_transport_13",
@@ -127,7 +128,10 @@ def test_hughes_includes_full_canonical_set(matrix_module):
 def test_all_returns_full_matrix(matrix_module):
     args = SimpleNamespace(only="all", family="all", grid="all", test=None)
     filtered = matrix_module.filter_tests(matrix_module.TEST_MATRIX, args)
-    assert len(filtered) == len(matrix_module.TEST_MATRIX)
+    # every case except the ICON-NH lane, which only ``--grid icon`` selects
+    expected = [t for t in matrix_module.TEST_MATRIX
+                if t.grid_type != matrix_module.ICON_GRID_TYPE]
+    assert len(filtered) == len(expected)
 
 
 # ---------------------------------------------------------------------------

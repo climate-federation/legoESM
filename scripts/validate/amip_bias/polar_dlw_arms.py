@@ -53,6 +53,22 @@ rb = cl.rb
 CAPS = (("75-90N", 75.0), ("70-90N", 70.0), ("60-90N", 60.0))
 
 
+def _apply_cap_floors(props, cfg, lat_deg, p_full, dp, args, cap_qc):
+    """Replay the run's floor before adding any experimental arm floor."""
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import apply_cap_cloud_floor
+
+    if not cfg.cap_floor_on and cap_qc is None:
+        return props
+    lat_rad = np.deg2rad(lat_deg)
+    props = apply_cap_cloud_floor(props, lat_rad, p_full, dp, cfg)
+    if cap_qc is not None:
+        arm = cfg._replace(cap_floor_on=True, cap_floor_lat_deg=args.cap_floor_lat,
+                           cap_floor_p_max_pa=args.cap_floor_p, cap_floor_cf=args.cap_floor_cf,
+                           cap_floor_q_c=cap_qc)
+        props = apply_cap_cloud_floor(props, lat_rad, p_full, dp, arm)
+    return props
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
@@ -138,13 +154,7 @@ def main(argv=None) -> int:
                                          q_cloud=q_c, q_ice=q_i,
                                          n_cloud=col("trc_N_c"), n_ice=col("trc_N_i"),
                                          conv_precip=conv)
-        if cap_qc is not None:
-            capm = (lat_deg >= args.cap_floor_lat)[:, None] & (p_full > args.cap_floor_p)
-            cf_new = jnp.where(capm, jnp.maximum(props.cloud_fraction, args.cap_floor_cf), props.cloud_fraction)
-            lwp_floor = cf_new * cap_qc * jnp.asarray(dp) / constants.g
-            lwp_new = jnp.where(capm, jnp.maximum(props.lwp, lwp_floor), props.lwp)
-            props = props._replace(cloud_fraction=cf_new, lwp=lwp_new,
-                                   lwp_lw=None if props.lwp_lw is None else jnp.where(capm, jnp.maximum(props.lwp_lw, lwp_floor), props.lwp_lw))
+        props = _apply_cap_floors(props, cfg, lat_deg, p_full, dp, args, cap_qc)
         kw = props.to_rrtmg_kwargs()
         lwp, iwp = cl.radiation_paths(props, cfg)          # grid-mean, for the table
         n_sub = 1

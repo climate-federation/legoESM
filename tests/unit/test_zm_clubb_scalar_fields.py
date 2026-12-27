@@ -320,6 +320,37 @@ def test_trigger_width_cli_reaches_the_zm_config():
             == ZhangMcFarlaneConfig().trigger_width_J_kg)
 
 
+def test_parcel_heat_capacities_cli_reaches_the_zm_config():
+    cfg = _mpas(_parse(["--convection", "zhang_mcfarlane",
+                        "--zm-parcel-heat-capacities", "cam6"]))
+    assert cfg.zm_parcel_heat_capacities == "cam6"
+    cfg.validate_strict()
+    assert convection_config_for(cfg).zhang_mcfarlane.parcel_heat_capacities == "cam6"
+    unset = _mpas(_parse(["--convection", "zhang_mcfarlane"]))
+    assert unset.zm_parcel_heat_capacities is None
+    assert convection_config_for(unset).zhang_mcfarlane.parcel_heat_capacities == "legoesm"
+    with pytest.raises(SystemExit):
+        _parse(["--convection", "zhang_mcfarlane", "--zm-parcel-heat-capacities", "cam"])
+
+
+@pytest.mark.parametrize("value", ["cam", "CAM6", "", 4188.0, True])
+def test_parcel_heat_capacities_unknown_name_refused(value):
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 zm_parcel_heat_capacities=value))
+    with pytest.raises(ValueError, match="zm_parcel_heat_capacities"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="parcel_heat_capacities"):
+        convection_config_for(cfg)
+
+
+def test_parcel_heat_capacities_refused_off_zhang_mcfarlane():
+    cfg = _mpas(ExperimentConfig(convection="bechtold", zm_parcel_heat_capacities="cam6"))
+    with pytest.raises(ValueError, match="zm_parcel_heat_capacities"):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match="Zhang-McFarlane"):
+        convection_config_for(cfg)
+
+
 def test_production_deck_names_the_trigger_width_at_its_default():
     import yaml
     deck = yaml.safe_load(_DECK.read_text())
@@ -355,3 +386,31 @@ def test_trigger_width_refused_without_zm_and_zero_accepted():
 def test_trigger_width_has_no_params_route():
     from legoesm.driver.run_config_yaml import build_atm_scalar_param_map
     assert not set(ZM_TRIGGER_FIELDS) & set(build_atm_scalar_param_map().values())
+
+
+@pytest.mark.parametrize("field", sorted({**_ZM, **_CLUBB}))
+@pytest.mark.parametrize("value", [False, True])
+def test_scalar_bool_refused(field, value):
+    """#2708: a YAML true/false is a bool (an int subclass); it must not pass
+    the __param_spec__ bounds check as 1.0/0.0 (e.g. clubb_c11 bounds
+    (0.1, 1.0) contain True)."""
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 **{field: value}))
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
+        cfg.validate_strict()
+    # The resolvers refuse it too (a caller that skips validate_strict).
+    resolve = convection_config_for if field in _ZM else turbulence_config_for
+    with pytest.raises(ValueError, match=f"{field}.*must be numbers"):
+        resolve(cfg)
+
+
+def test_scalar_int_still_accepted():
+    _mpas(ExperimentConfig(convection="zhang_mcfarlane", turbulence="clubb",
+                           clubb_prognostic=True, clubb_beta=2,
+                           zm_tau=5400)).validate_strict()
+    cfg = _mpas(ExperimentConfig(convection="zhang_mcfarlane",
+                                 turbulence="clubb", clubb_prognostic=True,
+                                 clubb_beta=2, zm_tau=5400))
+    assert convection_config_for(cfg).zhang_mcfarlane.tau == 5400.0
+    assert turbulence_config_for(cfg).clubb.params.beta == 2.0

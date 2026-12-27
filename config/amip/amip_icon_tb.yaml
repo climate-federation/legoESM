@@ -1,0 +1,19 @@
+# ICON Tiedtke-Bechtold convection with the production Morrison microphysics.
+# Supply the machine-specific input paths used by amip_production.sh.
+include: amip_production.yaml
+
+convection: bechtold
+bechtold_use_ifs_ascent: true
+bechtold_ifs_variant: icon
+# ICON grid_mean_resolution = sqrt(4*pi*legoesm.constants.R_earth**2/40962) for MPAS res6.
+bechtold_dx_m: 111593.15866171815
+
+zm_c0_lnd: null                     # Land rain conversion requires Zhang-McFarlane.
+zm_c0_ocn: null                     # Ocean rain conversion requires Zhang-McFarlane.
+zm_ke: null                         # Rain evaporation override requires Zhang-McFarlane.
+zm_dmpdz: null                      # Entrainment override requires Zhang-McFarlane.
+zm_tau: null                        # CAPE timescale override requires Zhang-McFarlane.
+zm_capelmt: null                    # CAPE threshold override requires Zhang-McFarlane.
+zm_detrain_phase_width_K: null       # Detrainment phase ramp requires Zhang-McFarlane.
+zm_detrain_number_width_kgkg_s: null # Detrainment number ramp requires Zhang-McFarlane.
+zm_trigger_width_J_kg: null          # Trigger ramp requires Zhang-McFarlane.

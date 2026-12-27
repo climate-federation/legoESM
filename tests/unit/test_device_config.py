@@ -120,7 +120,8 @@ class TestDetectDevices:
                                return_value=1):
                         config = detect_devices()
         assert config.backend == "tpu"
-        assert config.supports_float64 is True
+        assert config.supports_float64 is False
+        assert config.supports_complex128 is False
 
     def test_metal_detection_mock(self):
         """Simulated Apple GPU (mps) detection reports no float64."""
@@ -577,6 +578,26 @@ class TestGPUVendorDetection:
         """NVIDIA XLA flags contain cuDNN; AMD flags do not."""
         assert "xla_gpu_cudnn_gemm_fusion_level" in NVIDIA_GPU_XLA_FLAGS
         assert "xla_gpu_cudnn_gemm_fusion_level" not in AMD_GPU_XLA_FLAGS
+
+    def test_fusion_autotuner_off_for_repeatable_launches(self):
+        """#2867: the fusion autotuner picks a reduction emitter by timing,
+        so identical fresh launches on one GPU split in the last bit."""
+        from legoesm.runtime.backend import (
+            installed_jaxlib_version, repeatable_reduction_flags)
+        if not repeatable_reduction_flags(installed_jaxlib_version()):
+            pytest.skip("installed jaxlib older than the verified minimum")
+        assert NVIDIA_GPU_XLA_FLAGS[
+            "xla_gpu_experimental_enable_fusion_autotuner"] == "false"
+
+    @pytest.mark.parametrize("ver,on", [
+        ("0.9.2", True), ("0.10.0", True), ("0.9.1", False),
+        ("0.7.2", False), ("0.10.0.dev20261201", True), ("0.9.2rc1", False),
+        ("0.9.2.dev20260101", False), ("0.9.2.post1", True), ("0.9.3rc1", True),
+        ("garbage", False), (None, False)])
+    def test_fusion_autotuner_flag_only_for_verified_jaxlib(self, ver, on):
+        """XLA aborts on an unknown flag: older jaxlib must not get it."""
+        from legoesm.runtime.backend import repeatable_reduction_flags
+        assert bool(repeatable_reduction_flags(ver)) is on
 
     @pytest.mark.parametrize("env_val,expect_collectives", [
         (None, False),   # default: COLLECTIVES excluded

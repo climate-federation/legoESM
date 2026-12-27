@@ -1,0 +1,2 @@
+no_graupel: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_reflectivity: compute_field_dbz_1mom: optional argument q_graupel needed for inwp_gscp = 2 but is not present!
+igscp_4: exit 7; ICON message: FINISH PE:     0 mo_opt_nwp_reflectivity: compute_field_dbz_1mom: inwp_gscp = 4 not implemented for DBZ calculation!

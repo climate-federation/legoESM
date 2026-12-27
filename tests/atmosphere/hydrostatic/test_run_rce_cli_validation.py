@@ -163,3 +163,31 @@ def test_rrtmgp_morrison_clouds_are_radiatively_active():
     assert d_lw > 1.0, (
         f"clouds had ~no LW radiative effect ({d_lw:.3f} W/m^2): the "
         f"include_clouds gate is off or the diagnosed cloud is empty")
+
+
+def test_cube_is_refused(tmp_path):
+    """The bare FV3 core has no energy fixer; the message names the driver that has one."""
+    r = subprocess.run(
+        [sys.executable, str(DRIVER), "--grid-type", "cubed_sphere", "--output", str(tmp_path)],
+        capture_output=True, text=True, timeout=300)
+    assert r.returncode == 2
+    assert "run_amip.py" in r.stderr
+
+
+def test_default_grid_runs(tmp_path):
+    """No grid type or discretization given: lat-lon with its own one."""
+    r = subprocess.run(
+        [sys.executable, str(DRIVER), "--resolution", "32", "--dt", "75",
+         "--days", "1", "--diag-days", "1", "--output", str(tmp_path)],
+        capture_output=True, text=True, timeout=1500)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert "grid: latlon" in (tmp_path / "results.txt").read_text()
+
+
+def test_default_grid_asks_for_a_timestep(tmp_path):
+    """Lat-lon has no measured automatic timestep: a clean message, no traceback."""
+    r = subprocess.run(
+        [sys.executable, str(DRIVER), "--output", str(tmp_path)],
+        capture_output=True, text=True, timeout=300)
+    assert r.returncode == 1
+    assert "Pass an explicit --dt" in r.stderr and "Traceback" not in r.stderr

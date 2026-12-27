@@ -64,6 +64,7 @@ def test_qci_gate_withdraws_the_allowance(checker):
     assert got[4] == 1.0
 
 
+@pytest.mark.usefixtures("float64")
 def test_section_1_passes_on_the_shipped_helper(checker):
     assert checker.section_1_formula() == []
 
@@ -81,6 +82,7 @@ def test_section_1_fails_when_the_shipped_helper_is_wrong(checker, monkeypatch):
     assert failures, "section 1 accepted a wrong ramp"
 
 
+@pytest.mark.usefixtures("float64")
 def test_column_helper_builds_the_backend_shapes(checker):
     q_v, (T, hyd, p_full, p_half, rho, dz) = checker._column(215.0, 20_000.0, 1e-4)
     assert q_v.shape == T.shape == p_full.shape == rho.shape == dz.shape == (1, 1)
@@ -237,12 +239,10 @@ def test_section_3_fails_when_a_lane_turns_the_ice_allowance_off(checker):
     assert not any("/p3:" in f for f in failures), failures
 
 
+@pytest.mark.usefixtures("float64")
 def test_section_2b_reports_the_target_isolation_residual(checker, capsys):
-    """Runs, prints a residual per scheme, and fails only on gross
-    disagreement.  The tolerance is deliberately loose: it bounds "acts on
-    something else entirely", not "acts on the deposition target to within
-    x %", because the size of the other q_v-dependent terms at this cell has
-    not been measured."""
+    """The isolated deposition targets agree at the instrument's double bound;
+    nuisance nucleation and subsaturation-removal tails are excluded."""
     failures = checker.section_2b_target_isolation()
     out = capsys.readouterr().out
     for scheme in checker.ICE_SCHEMES:

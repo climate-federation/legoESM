@@ -20,6 +20,8 @@ from legoesm.grids.halo import (
     pad_halo, pad_halo_local,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 @pytest.fixture(params=[4, 8, 16])
 def grid_n(request):

@@ -59,6 +59,11 @@ def _assemble(stub, prev, ocean_shape):
     cur = jnp.zeros(ocean_shape)
     stub._coupler_cfg = None
     stub._ocean_surface_KuvC = lambda: (sst, cur, cur)
+    # the real sea-ice-fraction channel (no ice state on the stub -> 0)
+    stub._ocean_ice_concentration = (
+        CoupledESMDriver._ocean_ice_concentration.__get__(stub))
+    stub._slab_open_water_frac = (
+        CoupledESMDriver._slab_open_water_frac.__get__(stub))
     atm_forcing = types.SimpleNamespace(
         sw_down=jnp.full(ocean_shape, 300.0),
         lw_down=jnp.full(ocean_shape, 350.0),

@@ -1,0 +1,9 @@
+Lines executed:87.89% of 644
+Branches executed:51.83% of 984
+Taken at least once:43.80% of 984
+Calls executed:5.73% of 157
+     7216: 1090:          zinas = het_icenuc_inas_depo(tg,zssi)
+     5998: 1145:          IF (wcr > w_pre) THEN   ! homogenous nucleation event
+     3961: 1173:            shomn = MIN(MAX(z1orhog*ni_hom, ni_hom_min),ni_hom_max) * zdtr
+      194: 1388:                zpki(iv) = zpki(iv) - 2._wp * (zsvisub - zsimax)*rhog*dz(iv,k)
+    33043: 1619:            zvzin(iv) = zvi * zvnvq

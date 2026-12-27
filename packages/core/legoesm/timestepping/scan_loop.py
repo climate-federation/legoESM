@@ -78,8 +78,37 @@ def integrate_scan_generic(
         )
 
     if checkpoint_interval > 0:
-        if storage == "host":
-            policy = _cp.offload_dot_with_no_batch_dims("device", "pinned_host")
+        policy = (
+            _cp.offload_dot_with_no_batch_dims("device", "pinned_host")
+            if storage == "host"
+            else None
+        )
+        if not return_trajectory and checkpoint_interval > 1 and n_steps > 1:
+            k = min(int(checkpoint_interval), int(n_steps))
+            n_outer = int(n_steps) // k
+            rem = int(n_steps) - n_outer * k
+            inner_step = jax.checkpoint(
+                scan_fn, policy=policy, prevent_cse=False,
+            )
+
+            def chunk_fn(carry, _):
+                carry, _ = jax.lax.scan(inner_step, carry, xs=None, length=k)
+                return carry, None
+
+            chunk_fn = jax.checkpoint(
+                chunk_fn, policy=policy, prevent_cse=False,
+            )
+            if n_outer > 0:
+                state, _ = jax.lax.scan(
+                    chunk_fn, state, xs=None, length=n_outer,
+                )
+            if rem > 0:
+                state, _ = jax.lax.scan(
+                    inner_step, state, xs=None, length=rem,
+                )
+            return state, None
+
+        if policy is not None:
             scan_fn = jax.checkpoint(scan_fn, policy=policy)
         else:  # recompute
             scan_fn = jax.checkpoint(scan_fn)

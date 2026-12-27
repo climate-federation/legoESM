@@ -90,7 +90,7 @@ class TestFVFloat32:
 
     @pytest.fixture(scope="class")
     def grid(self):
-        return create_cubed_sphere(8)
+        return create_cubed_sphere(8, dtype=jnp.float32)
 
     def test_flux_divergence(self, grid):
         q, u, v = _make_fields(grid, jnp.float32)
@@ -257,7 +257,7 @@ class TestFVFloat16:
 
     @pytest.fixture(scope="class")
     def grid(self):
-        return create_cubed_sphere(8)
+        return create_cubed_sphere(8, dtype=jnp.float32)
 
     def test_flux_divergence_float16(self, grid):
         """FV flux divergence should produce finite results in float16."""
@@ -352,7 +352,6 @@ class TestSpectralFloat64:
         phi_data = getattr(state.phi_hat, 'data', state.phi_hat)
 
         def loss(phi_hat_data):
-            from legoesm.core.field import Field
             phi_field = state.phi_hat
             if hasattr(phi_field, 'replace'):
                 s = state._replace(phi_hat=phi_field.replace(data=phi_hat_data))
@@ -400,8 +399,8 @@ class TestMetalBackend:
             assert config.is_metal is False
 
     def test_fv_would_work_on_metal(self):
-        """FV operators use float32 by default, compatible with mps."""
-        grid = create_cubed_sphere(8)
+        """Explicit float32 geometry keeps FV operators compatible with mps."""
+        grid = create_cubed_sphere(8, dtype=jnp.float32)
         q, u, v = _make_fields(grid, jnp.float32)
         # Verify inputs are float32
         assert q.dtype == jnp.float32

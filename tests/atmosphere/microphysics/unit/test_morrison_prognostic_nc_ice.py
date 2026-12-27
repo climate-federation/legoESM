@@ -270,7 +270,10 @@ def test_no_ice_number_lost_to_sublimation(monkeypatch):
     s_sed = _spy(monkeypatch, "mg2_ice_sedimentation")
     zero_ac = _spy(monkeypatch, "ice_autoconversion_mg2",
                    lambda o: (jnp.zeros_like(o[0]), jnp.zeros_like(o[1])))
-    A._run(fx, cfg=_cfg(do_snow_to_graupel=False), T=T, hyd_kw=hyd)
+    # Isolate sublimation: suppress the independent collection number sink,
+    # just as the autoconversion number sink is suppressed above.
+    A._run(fx, cfg=_cfg(do_snow_to_graupel=False, mg2_snow_accretes_ice=False),
+           T=T, hyd_kw=hyd)
     assert zero_ac and (np.asarray(s_dep["out"][1])[np.asarray(c)] < 0).all()
     # MG2 (nsubi = 0): the ice number MG2 transports, the post-process
     # number (micro_mg2_0.F90:2207), has lost nothing to the sublimation

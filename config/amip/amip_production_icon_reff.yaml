@@ -1,0 +1,11 @@
+# Production deck + ICON NWP effective radii in the radiation, non-default arm.
+#
+# ICON 2026.10 mo_reff_main (icalc_reff 1/2) through
+# atmosphere/physics/microphysics/icon_effective_radius.py: spherical droplets
+# (gamma nu=5, mu=3; the run's droplet number, else ICON's constant 200 cm-3),
+# Fu hexagonal ice with the Cooper number, ICON's 30 / 99 um cap on the
+# radiative water.  Differentiable default (RULE 5 widths); ICON's hard form via
+# cloud_icon_reff_hard_limit.  Everything else is amip_production.yaml.
+include: amip_production.yaml
+cloud_r_eff_scheme: icon_nwp
+cloud_icon_reff_hard_limit: false     # NAMED, equals the code default

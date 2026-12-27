@@ -20,6 +20,8 @@ from legoesm.driver.physics_pipeline import PhysicsOutput
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.vertical import create_sigma_coordinate
 
+jax.config.update("jax_enable_x64", True)
+
 N = 4
 NLEV = 3
 _GRID = create_cubed_sphere(N)
@@ -546,7 +548,7 @@ class TestNeuralPhysics:
         from legoesm.atmosphere.physics.neural_physics import NeuralPhysics
         for seed in (0, 7):
             nn = NeuralPhysics(nlev=NLEV, key=jax.random.PRNGKey(seed))
-            x = jnp.linspace(-1.0, 1.0, NLEV * 4 + 2)   # O(1) packed features
+            x = jnp.linspace(-1.0, 1.0, nn.n_input)   # O(1) packed features
             assert bool(jnp.all(nn(x) == 0.0))
 
     def test_untrained_network_final_layer_is_trainable(self):
@@ -557,7 +559,7 @@ class TestNeuralPhysics:
         import equinox as eqx
         from legoesm.atmosphere.physics.neural_physics import NeuralPhysics
         nn = NeuralPhysics(nlev=NLEV, key=jax.random.PRNGKey(0))
-        x = jnp.linspace(-1.0, 1.0, NLEV * 4 + 2)
+        x = jnp.linspace(-1.0, 1.0, nn.n_input)
         grads = eqx.filter_grad(lambda m: jnp.mean(m(x)))(nn)
         assert bool(jnp.any(grads.layers[-1].weight != 0.0))
 

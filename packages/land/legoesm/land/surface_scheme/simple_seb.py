@@ -202,7 +202,7 @@ def compute_simple_seb_fluxes(
 
     def _bulk(T_s, q_s, L):
         if land_config.bulk_scheme in ("most", "coare3", "large_yeager"):
-            tx, ty, sh, lh, ustar = compute_most_fluxes(
+            tx, ty, sh, lh, ustar, km, kh, _ = compute_most_fluxes(
                 forcing.u_lowest, forcing.v_lowest,
                 T_ref, forcing.q_lowest,
                 T_s, q_s, rho,
@@ -212,10 +212,12 @@ def compute_simple_seb_fluxes(
                 n_iter=land_config.bulk_n_iter,
                 L_latent=L,
                 max_exchange_coeff=LAND_MAX_EXCHANGE_COEFF,
+                return_exchange=True,
                 **surface_flux_widths(land_config),
             )
         else:
             ustar = None   # constant-coefficient law: no friction velocity
+            km, kh = land_config.Cd_land * wind_speed, land_config.Ch_land * wind_speed
             tx, ty, sh, lh = simple_bulk_fluxes(
                 forcing.u_lowest, forcing.v_lowest,
                 forcing.T_lowest, forcing.q_lowest,
@@ -231,7 +233,7 @@ def compute_simple_seb_fluxes(
         lh_raw = lh
         if LAND_CONDENSATION_FLOOR_W is not None:
             lh = jnp.maximum(lh, LAND_CONDENSATION_FLOOR_W)
-        return tx, ty, sh, lh, lh_raw, ustar
+        return tx, ty, sh, lh, lh_raw, ustar, km, kh
 
     def _layered_q(T_s):
         # Layered pack (fractional cover f): the snow is an ice-saturated, freely
@@ -245,7 +247,7 @@ def compute_simple_seb_fluxes(
     LE_snow = None
     vapour_conductance = None
     if snow_cover is None:
-        tau_x, tau_y, shflx, lhflx, _, _ustar = _bulk(T_surface, q_sfc, L_eff)
+        tau_x, tau_y, shflx, lhflx, _, _ustar, km, kh = _bulk(T_surface, q_sfc, L_eff)
         tau_mag = None if _ustar is None else rho * _ustar ** 2
     else:
         # Snow and soil exchange computed SEPARATELY, then area-weighted by f and
@@ -261,6 +263,7 @@ def compute_simple_seb_fluxes(
         _soil = _bulk(T_surface, q_sfc_soil, _L_v)
         tau_x, tau_y, shflx, lhflx = (
             f * a + (1.0 - f) * b for a, b in zip(_snow[:4], _soil[:4]))
+        km, kh = (f * a + (1.0 - f) * b for a, b in zip(_snow[6:], _soil[6:]))
         LE_snow = f * _snow[3]
         # Solved stress magnitude rho*u*^2, area-weighted like (tau_x, tau_y).
         tau_mag = (None if _snow[5] is None
@@ -371,5 +374,6 @@ def compute_simple_seb_fluxes(
         LE_snow=LE_snow,
         vapour_conductance=vapour_conductance,
         tau_mag=tau_mag,
+        exchange=(rho * km, rho * kh),
         # Canopy-specific diagnostics left as None
     )

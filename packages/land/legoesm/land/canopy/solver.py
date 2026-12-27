@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
 from legoesm.land.canopy.config import (
     RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
@@ -105,8 +106,11 @@ _LM_RTOL, _LM_ATOL = 1.0e-8, 1.0e-12     # [-] on the SQUARED residual norm
 # +/-5 cap on the step.  The step is instead bounded by the adaptive damping and
 # the accept-only-if-the-residual-drops rule; a component's move is
 # xscale[i]*dz[i], which the damping shrinks whenever a trial is rejected.
-_LM_XSCALE = jnp.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0e-3])
-_LM_FSCALE = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0e-3])
+# Preserve import-time rounding on the host. The solver materializes these
+# scales in its working dtype inside the solve (core/nonlinear.py).
+_LM_DTYPE = jax.dtypes.canonicalize_dtype(np.float64)
+_LM_XSCALE = np.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0e-3], dtype=_LM_DTYPE)
+_LM_FSCALE = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0e-3], dtype=_LM_DTYPE)
 
 # --- Root certificate (numerics; containment thresholds, not tunable physics) --
 # The relative gate above (residual reduced 1e8x from the SEED) cannot certify a
@@ -640,7 +644,8 @@ def solve_canopy_closure(
     x_final : shape (6,)  — the final Newton iterate
     n_iters : scalar int  — iteration count when the loop stopped
     converged : scalar bool — whether ``x_final`` is a certified root: the
-        residual fell 1e8x below the seed's, below an absolute ceiling, and the
+        squared residual fell 1e8x below the seed's (in float32: or to
+        what rounding ``x_final`` allows), is below an absolute ceiling, and the
         state lies in the physical box (:func:`canopy_state_admissible`).  A
         False here means ``x_final`` is NOT a usable root, so the fluxes derived
         from it are not physics; callers must not consume them as if they were.
@@ -672,7 +677,6 @@ def solve_canopy_closure(
         most_n_iters=config.most_n_iters,
         max_iters=config.max_iters,
         tol=config.tol,
-        adjoint_unconverged=config.fallback_from_last_iterate,
     )
     return solver(initial_state, bundle)[:3]
 
@@ -717,7 +721,6 @@ def solve_canopy_closure_diag(
         most_n_iters=config.most_n_iters,
         max_iters=config.max_iters,
         tol=config.tol,
-        adjoint_unconverged=config.fallback_from_last_iterate,
     )
     return solver(initial_state, bundle)
 
@@ -738,7 +741,11 @@ def _make_implicit_newton_solver(
     tol: float,
     adjoint_unconverged: bool = False,
 ):
-    """Bind the shared implicit root solver to the canopy residual."""
+    """Bind the shared implicit root solver to the canopy residual.
+
+    The physical fallback may use a finite last iterate. That iterate has no
+    root adjoint. The optional override is for diagnostic comparisons only.
+    """
     del tol  # Legacy step tolerance; convergence is the residual contract.
 
     def residual(x, bundle):
@@ -763,4 +770,5 @@ def _make_implicit_newton_solver(
         n_sq_max=_ROOT_NSQ_MAX,
         admissible=canopy_state_admissible,
         adjoint_unconverged=adjoint_unconverged,
+        float32_rounding_floor=True,
     )

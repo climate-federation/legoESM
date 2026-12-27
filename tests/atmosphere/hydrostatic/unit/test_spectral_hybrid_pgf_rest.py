@@ -21,7 +21,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralPEConfig, spectral_pe_tendencies, spectral_pe_to_grid)
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import make_cam6_l32_levels
-from tests.test_cases.dcmip2012.rest_state_topography import (
+from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
     rest_state_topography_init_spectral)
 
 _DAY = 86400.0

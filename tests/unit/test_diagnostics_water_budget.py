@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 from legoesm.diagnostics.water_budget import (
     area_integral,
@@ -12,6 +13,8 @@ from legoesm.diagnostics.water_budget import (
 )
 
 from legoesm import constants as _const
+
+jax.config.update("jax_enable_x64", True)
 
 _DT = 3600.0
 _E0 = 4.0e-5   # evap [kg/m^2/s], +up

@@ -122,21 +122,21 @@ Evidence: superseded scratch `round16/objaudit/`; committed audit `scripts/valid
 `tests/ice/unit/test_si3_o9_zdf_dh_temp.py`: `14 passed` (the final run is in the controls below).
 
 - Bitwise against the independent transcription, five categories x (10 + 5) layers, every ZDF/DH/TEMP leaf
-  (`tests/ice/unit/test_si3_o9_zdf_dh_temp.py:670`), with these classes all present: melting surface,
+  (`tests/ice/unit/test_si3_o9_zdf_dh_temp.py:542`), with these classes all present: melting surface,
   snow and snow-free, internal ice melt, basal growth and melt, flooding, ice melted away, deposition,
   warm snow layers. The oracle's constants are the build's literals, not the model's.
-- Eager (`jax.disable_jit`) == `jit`, every bit (`:693`).
+- Eager (`jax.disable_jit`) == `jit`, every bit (`:565`).
 - Inexact pins: `rn_cnd_s` `0x1.3d70a3d70a3d7p-2`, `r1_nlay_i` `0x1.999999999999ap-4`, `r1_nlay_s`,
-  `rn_snwblow`, plus a digest of every output leaf (`:706`).
-- Production-path plants, all fire (`:721`): `rn_cnd_s` +1 ULP, `rn_sinew` +1 ULP, `rn_kappa_i` +1 ULP,
+  `rn_snwblow`, plus a digest of every output leaf (`:578`).
+- Production-path plants, all fire (`:593`): `rn_cnd_s` +1 ULP, `rn_sinew` +1 ULP, `rn_kappa_i` +1 ULP,
   native transcendentals (on 64 sunlit snow-free columns; it is inert on the main batch, because a 1-ULP
   `exp` change in absorbed shortwave is below one ULP of ~260 K), reversed MIN/MAX tie roles,
   `sst := t_bo - rt0`.
-- Signed-zero site `MAX(0, -qprec)` pinned through `hfx_spr` (`:751`).
-- The C1D card's DH calls the shared core (`:766`), and on the D5 year a 1-ULP plant in the core's `h_i`
+- Signed-zero site `MAX(0, -qprec)` pinned through `hfx_spr` (`:623`).
+- The C1D card's DH calls the shared core (`:638`), and on the D5 year a 1-ULP plant in the core's `h_i`
   changes exactly the shipped arm (`b7a7329b...` -> `0843195e...`), reverted after.
-- Gradients finite; central difference on `qns_ice` within 1e-5 (`:783`).
-- No defaults: every missing scalar or array and every non-production selector is refused (`:802`).
+- Gradients finite; central difference on `qns_ice` within 1e-5 (`:655`).
+- No defaults: every missing scalar or array and every non-production selector is refused (`:674`).
 
 ## Controls (parent `abd7262c11` vs current)
 

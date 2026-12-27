@@ -1,0 +1,272 @@
+163,164c163,164
+<        &        1.000000, & !..nu.........1st shape parameter of the distribution
+<        &        0.333333, & !..mu.........2nd shape parameter of the distribution
+---
+>        &        1.000000_4, & !..nu.........1st shape parameter of the distribution
+>        &        0.333333_4, & !..mu.........2nd shape parameter of the distribution
+168,175c168,175
+<        &        0.314000, & !..b_geo......particle geometry exponent = 1/3.10
+<        &        100.0,    & !..a_vel......terminal fall velocity prefactor
+<        &        0.34,     & !..b_vel......terminal fall velocity exponent
+<        &        0.780000, & !..a_ven......1st ventilation coefficient (PK, S.541)
+<        &        0.308000, & !..b_ven......2nd ventilation coefficient (PK, S.541)
+<        &        2.00,     & !..cap........capacity coefficient
+<        &        80.0,     & !..vsedi_max..maximum bulk sedimentation velocity
+<        &        0.10,     & !..vsedi_min..minimum bulk sedimentation velocity
+---
+>        &        0.314000_4, & !..b_geo......particle geometry exponent = 1/3.10
+>        &        100.0_4,    & !..a_vel......terminal fall velocity prefactor
+>        &        0.34_4,     & !..b_vel......terminal fall velocity exponent
+>        &        0.780000_4, & !..a_ven......1st ventilation coefficient (PK, S.541)
+>        &        0.308000_4, & !..b_ven......2nd ventilation coefficient (PK, S.541)
+>        &        2.00_4,     & !..cap........capacity coefficient
+>        &        80.0_4,     & !..vsedi_max..maximum bulk sedimentation velocity
+>        &        0.10_4,     & !..vsedi_min..minimum bulk sedimentation velocity
+179c179
+<        &        1.0,      & !..ecoll_c....maximum collision efficiency with cloud droplets
+---
+>        &        1.0_4,      & !..ecoll_c....maximum collision efficiency with cloud droplets
+182c182
+<        &        0.0,      & !..sigma_vel..dispersion of fall velocity for collection kernel
+---
+>        &        0.0_4,      & !..sigma_vel..dispersion of fall velocity for collection kernel
+193,194c193,194
+<        &        1.000000, & !..nu.....Breiteparameter der Verteil.
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        1.000000_4, & !..nu.....Breiteparameter der Verteil.
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+198,205c198,205
+<        &        0.314000, & !..b_geo..Koeff. Geometrie = 1/3.10
+<        &        100.0,    & !..a_vel..Koeff. Fallgesetz
+<        &        0.34,     & !..b_vel..Koeff. Fallgesetz
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        2.00,     & !..cap....Koeff. Kapazitaet
+<        &        80.0,     & !..vsedi_max
+<        &        0.10,     & !..vsedi_min
+---
+>        &        0.314000_4, & !..b_geo..Koeff. Geometrie = 1/3.10
+>        &        100.0_4,    & !..a_vel..Koeff. Fallgesetz
+>        &        0.34_4,     & !..b_vel..Koeff. Fallgesetz
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        2.00_4,     & !..cap....Koeff. Kapazitaet
+>        &        80.0_4,     & !..vsedi_max
+>        &        0.10_4,     & !..vsedi_min
+209c209
+<        &        1.0,      & !..ecoll_c
+---
+>        &        1.0_4,      & !..ecoll_c
+212,217c212,217
+<        &        0.0,      & !..sigma_vel
+<        &        0.5,      & !..cnorm1 (normalized diameter)
+<        &        4.0,      & !..cnorm2 (normalized diameter)
+<        &        0.5,      & !..cnorm3 (normalized diameter)
+<        &        7.246261, & !..cmelt1 (melting intgral)   !!NEEDS TO BE ADJUSTED
+<        &        0.666666, & !..cmelt2 (melting intgral)   !!NEEDS TO BE ADJUSTED
+---
+>        &        0.0_4,      & !..sigma_vel
+>        &        0.5_4,      & !..cnorm1 (normalized diameter)
+>        &        4.0_4,      & !..cnorm2 (normalized diameter)
+>        &        0.5_4,      & !..cnorm3 (normalized diameter)
+>        &        7.246261_4, & !..cmelt1 (melting intgral)   !!NEEDS TO BE ADJUSTED
+>        &        0.666666_4, & !..cmelt2 (melting intgral)   !!NEEDS TO BE ADJUSTED
+224,225c224,225
+<        &        1.000000, & !..nu.....Breiteparameter der Verteil.
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        1.000000_4, & !..nu.....Breiteparameter der Verteil.
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+228,236c228,236
+<        &        0.1366 ,  & !..a_geo..Koeff. Geometrie
+<        &        0.333333, & !..b_geo..Koeff. Geometrie = 1/3
+<        &        39.3    , & !..a_vel..Koeff. Fallgesetz
+<        &        0.166667, & !..b_vel..Koeff. Fallgesetz
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        2.00,     & !..cap....Koeff. Kapazitaet
+<        &        30.0,     & !..vsedi_max
+<        &        0.1,      & !..vsedi_min
+---
+>        &        0.1366_4 ,  & !..a_geo..Koeff. Geometrie
+>        &        0.333333_4, & !..b_geo..Koeff. Geometrie = 1/3
+>        &        39.3_4    , & !..a_vel..Koeff. Fallgesetz
+>        &        0.166667_4, & !..b_vel..Koeff. Fallgesetz
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        2.00_4,     & !..cap....Koeff. Kapazitaet
+>        &        30.0_4,     & !..vsedi_max
+>        &        0.1_4,      & !..vsedi_min
+240c240
+<        &        1.0,      & !..ecoll_c
+---
+>        &        1.0_4,      & !..ecoll_c
+243c243
+<        &        0.0,      & !..sigma_vel
+---
+>        &        0.0_4,      & !..sigma_vel
+254,255c254,255
+<        &        1.000000, & !..nu.....Breiteparameter der Verteil.
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        1.000000_4, & !..nu.....Breiteparameter der Verteil.
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+259,266c259,266
+<        &        0.333333, & !..b_geo..Koeff. Geometrie = 1/3
+<        &        39.3,     & !..a_vel..Koeff. Fallgesetz
+<        &        0.166667, & !..b_vel..Koeff. Fallgesetz
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        2.00,     & !..cap....Koeff. Kapazitaet
+<        &        30.0,     & !..vsedi_max
+<        &        0.1,      & !..vsedi_min
+---
+>        &        0.333333_4, & !..b_geo..Koeff. Geometrie = 1/3
+>        &        39.3_4,     & !..a_vel..Koeff. Fallgesetz
+>        &        0.166667_4, & !..b_vel..Koeff. Fallgesetz
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        2.00_4,     & !..cap....Koeff. Kapazitaet
+>        &        30.0_4,     & !..vsedi_max
+>        &        0.1_4,      & !..vsedi_min
+270c270
+<        &        1.0,      & !..ecoll_c
+---
+>        &        1.0_4,      & !..ecoll_c
+273,278c273,278
+<        &        0.0,      & !..sigma_vel
+<        &        0.5,      & !..cnorm1 (normalized diameter)
+<        &        4.0,      & !..cnorm2 (normalized diameter)
+<        &        0.5,      & !..cnorm3 (normalized diameter)
+<        &        7.246261, & !..cmelt1 (melting intgral)   !!NEEDS TO BE ADJUSTED
+<        &        0.666666, & !..cmelt2 (melting intgral)   !!NEEDS TO BE ADJUSTED
+---
+>        &        0.0_4,      & !..sigma_vel
+>        &        0.5_4,      & !..cnorm1 (normalized diameter)
+>        &        4.0_4,      & !..cnorm2 (normalized diameter)
+>        &        0.5_4,      & !..cnorm3 (normalized diameter)
+>        &        7.246261_4, & !..cmelt1 (melting intgral)   !!NEEDS TO BE ADJUSTED
+>        &        0.666666_4, & !..cmelt2 (melting intgral)   !!NEEDS TO BE ADJUSTED
+283,284c283,284
+<        &        1.000000, & !..nu.....Breiteparameter der Verteil.
+<        &        1.000000, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        1.000000_4, & !..nu.....Breiteparameter der Verteil.
+>        &        1.000000_4, & !..mu.....Exp.-parameter der Verteil.
+288c288
+<        &        0.333333, & !..b_geo..Koeff. Geometrie = 1/3
+---
+>        &        0.333333_4, & !..b_geo..Koeff. Geometrie = 1/3
+290,295c290,295
+<        &        0.666667, & !..b_vel..Koeff. Fallgesetz
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        2.00,     & !..cap....Koeff. Kapazitaet
+<        &        1.0,      & !..vsedi_max
+<        &        0.0,      & !..vsedi_min
+---
+>        &        0.666667_4, & !..b_vel..Koeff. Fallgesetz
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        2.00_4,     & !..cap....Koeff. Kapazitaet
+>        &        1.0_4,      & !..vsedi_max
+>        &        0.0_4,      & !..vsedi_min
+313,314c313,314
+<        &        0.000000, & !..nu...e..Breiteparameter der Verteil.
+<        &        0.333333, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.000000_4, & !..nu...e..Breiteparameter der Verteil.
+>        &        0.333333_4, & !..mu.....Exp.-parameter der Verteil.
+317,318c317,318
+<        &        0.835000, & !..a_geo..Koeff. Geometrie
+<        &        0.390000, & !..b_geo..Koeff. Geometrie
+---
+>        &        0.835000_4, & !..a_geo..Koeff. Geometrie
+>        &        0.390000_4, & !..b_geo..Koeff. Geometrie
+320,325c320,325
+<        &        0.215790, & !..b_vel..Koeff. Fallgesetz = 0.41/1.9
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        3.0,      & !..cap....Koeff. Kapazitaet
+<        &        3.0,      & !..vsedi_max
+<        &        0.0,      & !..vsedi_min
+---
+>        &        0.215790_4, & !..b_vel..Koeff. Fallgesetz = 0.41/1.9
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        3.0_4,      & !..cap....Koeff. Kapazitaet
+>        &        3.0_4,      & !..vsedi_max
+>        &        0.0_4,      & !..vsedi_min
+329c329
+<        &        0.80,     & !..ecoll_c
+---
+>        &        0.80_4,     & !..ecoll_c
+332c332
+<        &        0.25,     & !..sigma_vel
+---
+>        &        0.25_4,     & !..sigma_vel
+344,345c344,345
+<        &        0.000000, & !..nu.....Breiteparameter der Verteil.
+<        &        0.500000, & !..mu.....Exp.-parameter der Verteil.
+---
+>        &        0.000000_4, & !..nu.....Breiteparameter der Verteil.
+>        &        0.500000_4, & !..mu.....Exp.-parameter der Verteil.
+348,356c348,356
+<        &        5.130000, & !..a_geo..Koeff. Geometrie, x = 0.038*D**2
+<        &        0.500000, & !..b_geo..Koeff. Geometrie = 1/2
+<        &        400.0000, & !..a_vel..Koeff. Fallgesetz  8.294000 standard
+<        &        0.350000, & !..b_vel..Koeff. Fallgesetz  0.125 standard
+<        &        0.780000, & !..a_ven..Koeff. Ventilation (PK, S.541)
+<        &        0.308000, & !..b_ven..Koeff. Ventilation (PK, S.541)
+<        &        3.00,     & !..cap....Koeff. Kapazitaet
+<        &        3.0,      & !..vsedi_max
+<        &        0.1,      & !..vsedi_min
+---
+>        &        5.130000_4, & !..a_geo..Koeff. Geometrie, x = 0.038*D**2
+>        &        0.500000_4, & !..b_geo..Koeff. Geometrie = 1/2
+>        &        400.0000_4, & !..a_vel..Koeff. Fallgesetz  8.294000 standard
+>        &        0.350000_4, & !..b_vel..Koeff. Fallgesetz  0.125 standard
+>        &        0.780000_4, & !..a_ven..Koeff. Ventilation (PK, S.541)
+>        &        0.308000_4, & !..b_ven..Koeff. Ventilation (PK, S.541)
+>        &        3.00_4,     & !..cap....Koeff. Kapazitaet
+>        &        3.0_4,      & !..vsedi_max
+>        &        0.1_4,      & !..vsedi_min
+360c360
+<        &        0.80,     & !..ecoll_c
+---
+>        &        0.80_4,     & !..ecoll_c
+363c363
+<        &        0.25,     & !..sigma_vel
+---
+>        &        0.25_4,     & !..sigma_vel
+374,375c374,375
+<        &        1.000000,  & !..nu
+<        &        0.333333,  & !..mu
+---
+>        &        1.000000_4,  & !..nu
+>        &        0.333333_4,  & !..mu
+379,384c379,384
+<        &        0.333333,  & !..b_geo
+<        &        114.0137,  & !..a_vel
+<        &        0.234370,  & !..b_vel
+<        &        0.780000,  & !..a_ven
+<        &        0.308000,  & !..b_ven
+<        &        2.000000,  & !..cap
+---
+>        &        0.333333_4,  & !..b_geo
+>        &        114.0137_4,  & !..a_vel
+>        &        0.234370_4,  & !..b_vel
+>        &        0.780000_4,  & !..a_ven
+>        &        0.308000_4,  & !..b_ven
+>        &        2.000000_4,  & !..cap
+386c386
+<        &        0.1,       & !..vsedi_min
+---
+>        &        0.1_4,       & !..vsedi_min
+404,405c404,405
+<        &        9.292000,  & !..alfa
+<        &        9.623000,  & !..beta
+---
+>        &        9.292000_4,  & !..alfa
+>        &        9.623000_4,  & !..beta

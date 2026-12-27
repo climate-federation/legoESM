@@ -774,8 +774,7 @@ def test_prognostic_clubb_couples_to_microphysics_total_water_budget():
     from legoesm.atmosphere.physics._shared import virtual_temperature
     from legoesm.atmosphere.physics.microphysics.config import SundqvistConfig
     from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
-    from legoesm.atmosphere.physics.microphysics.sundqvist import (
-        diagnose_sundqvist_process_rates, sundqvist_microphysics)
+    from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
     from legoesm.atmosphere.physics.turbulence.clubb import integrate_clubb_column
     from legoesm.atmosphere.physics.turbulence.clubb import pack_clubb_moments
 
@@ -820,23 +819,12 @@ def test_prognostic_clubb_couples_to_microphysics_total_water_budget():
     # (a) Non-vacuous: real condensation (vapour removed; the cloud's net
     # change also carries the release, so q_v is the witness).
     assert float(np.min(dqv_m)) < -1e-7
-    # (b) Enthalpy: liquid condensation and rain evaporation conserve
-    # c_pd*T + L_v*q_v; the residuals are Zhao-Carr's fusion terms: gscond
-    # deposition where its ice-water id is ice heats with L_v+L_f (bounded by
-    # L_f times the condensation); its ice-cloud evaporation, snow sublimation
-    # (L_v+L_f) and melting (L_f) cool.
-    resid_h = constants.c_pd * dTm + constants.L_v * dqv_m
-    rates = diagnose_sundqvist_process_rates(
-        T_f, q_f, hyd, kw["p_full"], kw["p_half"], rho, dz, dt,
-        SundqvistConfig(**_SUNDQVIST_ZC), cell_area=1.0e10, prev_state=prev)
-    dep_cap = constants.L_f * np.maximum(np.asarray(rates.condensation), 0.0)
-    assert float(np.max(resid_h - dep_cap * (1.0 + 1e-12))) < 1e-10
-    # cooling: snow sublimation/melting (<= L_f x converted condensate) and
-    # gscond's evaporation of ice-id cloud (<= L_f x the evaporated cloud)
-    fusion_cap = constants.L_f * np.sum(mass_mu * (
-        np.asarray(rates.autoconversion)
-        + np.maximum(-np.asarray(rates.condensation), 0.0)), axis=1)
-    assert np.all(-np.sum(mass_mu * resid_h, axis=1) <= fusion_cap * (1.0 + 1e-12))
+    # (b) Enthalpy: this lane stores all condensate as liquid, so the column
+    # keeps c_pd*T + L_v*q_v except for the L_f of the snow that leaves it.
+    resid_h = np.sum(mass_mu * (constants.c_pd * dTm + constants.L_v * dqv_m), axis=1)
+    np.testing.assert_allclose(
+        resid_h, constants.L_f * np.asarray(mp.precip_frozen), rtol=0,
+        atol=1e-12 * float(np.max(np.sum(mass_mu * constants.L_v * np.abs(dqv_m), axis=1))))
     # (c) Headline: on the same state, CLUBB conserves column water and
     # Sundqvist closes its budget to the surface precip sink, EACH in its own
     # layer mass (CLUBB rho*dz, Sundqvist dp/g since R9).  This is NOT a check

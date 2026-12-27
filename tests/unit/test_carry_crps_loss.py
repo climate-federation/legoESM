@@ -7,11 +7,14 @@ scale^2), mirroring the spectral lane's deterministic CRPS.
 """
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from legoesm.training.losses import LossConfig, carry_mse, level_weights
+
+jax.config.update("jax_enable_x64", True)
 
 
 class _Carry(NamedTuple):

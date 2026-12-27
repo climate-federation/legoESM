@@ -50,7 +50,7 @@ def test_cubed_sphere_grid_shared_by_atmosphere_and_ocean() -> None:
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
-    grid = create_grid("cubed_sphere", 8)  # built ONCE
+    grid = create_grid("cubed_sphere", 8, gnomonic="ed")  # built ONCE
 
     atm = CDGridShallowWaterModel(grid, CDGridShallowWaterConfig())
     ocn = OceanModel(grid=grid, z_coord=create_ocean_z_star(n_levels=4),

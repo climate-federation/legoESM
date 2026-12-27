@@ -89,7 +89,7 @@ def test_column_water_through_the_carry_matches_the_reanalysis_integral():
     q profile between the same pressures.  Restoring the loader's old
     r = q/(1-q) conversion makes this fail by > 0.5 % (codex 2026-09-28:
     the first draft called neither path)."""
-    from legoesm.diagnostics.column_integrals import column_water_vapor
+    from legoesm.core.column_integrals import column_water_vapor
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.training.era5_to_state import ERA5Slice, era5_to_spectral_carry

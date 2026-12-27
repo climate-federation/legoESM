@@ -74,3 +74,30 @@ def test_host_storage_requires_active_checkpoint():
     with pytest.raises(ValueError, match="requires checkpoint_interval"):
         integrate_scan_generic(x0, _decay_step, 3, checkpoint_interval=0,
                                storage="host")
+
+
+def test_chunked_checkpoint_interval_gt1_matches_plain_and_grad():
+    """checkpoint_interval > 1 with return_trajectory=False runs a 2-level
+    chunked nested scan (including non-divisible remainder) with bit-identical
+    forward state and matching reverse-mode gradient."""
+    x0 = jnp.asarray(np.linspace(1.0, 3.0, 5))
+    f_plain, traj_plain = integrate_scan_generic(
+        x0, _decay_step, 11, checkpoint_interval=0, return_trajectory=False,
+    )
+    f_chunk, traj_chunk = integrate_scan_generic(
+        x0, _decay_step, 11, checkpoint_interval=4, return_trajectory=False,
+    )
+    assert traj_plain is None and traj_chunk is None
+    np.testing.assert_array_equal(f_plain, f_chunk)
+
+    g_plain = jax.grad(
+        lambda x: integrate_scan_generic(
+            x, _decay_step, 11, checkpoint_interval=0, return_trajectory=False,
+        )[0].sum()
+    )(x0)
+    g_chunk = jax.grad(
+        lambda x: integrate_scan_generic(
+            x, _decay_step, 11, checkpoint_interval=4, return_trajectory=False,
+        )[0].sum()
+    )(x0)
+    np.testing.assert_allclose(g_chunk, g_plain, rtol=1e-12, atol=1e-12)

@@ -1,0 +1,20 @@
+RESULT base: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT l_cv_off: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT ithermo_water_0: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT ldass_lhn: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT no_diag: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT qc0_qi0: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT satpres_ifs: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT subdomain: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT dt180: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT tunes: 20/20 arrays, 58800/58800 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT icon_input_cloudice2mom_2: 20/20 arrays, 179840/179840 values bitwise, 0 normal differences, coefficient mismatches []
+RESULT FTZ control icon_input_cloudice2mom_2: IEEE oracle vs bank 0 differing values, changing oracle FP mode changes 124 values, FTZ oracle vs XLA 20/20 arrays bitwise
+RESULT base: 4/20 arrays, 38779/58800 values bitwise, 20021 normal differences, coefficient mismatches []
+Mutant comparator exit 1
+RESULT unchanged: 13 registries/minima and 7 MPAS state arrays bitwise
+RESULT probtest cloudice2mom_1 PASS
+RESULT probtest cloudice2mom_2 PASS
+RESULT probtest cloudice2mom_3 PASS
+ICON driver replay 19/19 fields bitwise
+RESULT unchanged one-moment hard and default: 76/76 arrays bitwise

@@ -24,7 +24,7 @@ from legoesm.ocean.vertical import OceanZStarCoordinate
 
 
 def zero_ocean_tendencies(state: OceanState) -> OceanTendencies:
-    """Return zero tendencies matching *state* shapes."""
+    """Return zero tendencies matching *state* shapes (tracers: their own, a C-grid u is wider)."""
     z3 = jnp.zeros_like(state.u.data)
     z2 = jnp.zeros_like(state.eta.data)
     dims_3d = state.u.dims if hasattr(state.u, 'dims') else ("face", "x", "y", "level")
@@ -32,8 +32,8 @@ def zero_ocean_tendencies(state: OceanState) -> OceanTendencies:
     return OceanTendencies(
         du_dt=Field(data=z3, name="du_dt", dims=dims_3d, units="m/s^2"),
         dv_dt=Field(data=z3, name="dv_dt", dims=dims_3d, units="m/s^2"),
-        dT_dt=Field(data=z3, name="dT_dt", dims=dims_3d, units="degC/s"),
-        dS_dt=Field(data=z3, name="dS_dt", dims=dims_3d, units="PSU/s"),
+        dT_dt=Field(data=jnp.zeros_like(state.T.data), name="dT_dt", dims=dims_3d, units="degC/s"),
+        dS_dt=Field(data=jnp.zeros_like(state.S.data), name="dS_dt", dims=dims_3d, units="PSU/s"),
         deta_dt=Field(data=z2, name="deta_dt", dims=dims_2d, units="m/s"),
         dH_bathy_dt=Field(data=z2, name="dH_bathy_dt", dims=dims_2d, units="m/s"),
         dland_mask_dt=Field(data=z2, name="dland_mask_dt", dims=dims_2d, units="1/s"),

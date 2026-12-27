@@ -23,17 +23,11 @@ module to a ``_future/`` sibling per the CLAUDE.md staged-not-integrated
 rule.  Do not extend the untested-leaf footprint of this subtree.
 
 The publicly re-exported names below (``SFNO``, ``SFNOBlock``,
-``SpectralConv``, channel-packing helpers, conservation correctors) ARE
+``SpectralConv``, channel-packing helpers) ARE
 covered by direct tests in ``tests/`` and are safe to import from
 production callers.
 """
 
-from legoesm.ml.normalization import (
-    NormalizationStats,
-    normalize,
-    denormalize,
-    compute_normalization_stats,
-)
 from legoesm.ml.spectral_conv import SpectralConv
 from legoesm.ml.sfno_block import SFNOBlock
 from legoesm.ml.sfno import SFNO, SFNOConfig
@@ -49,13 +43,6 @@ from legoesm.ml.channel_packing import (
     unpack_sw_output,
     pack_pe_state,
     unpack_pe_output,
-)
-from legoesm.ml.conservation import (
-    correct_dry_air_mass,
-    correct_moisture,
-    clip_humidity,
-    correct_ocean_volume,
-    correct_ocean_tracer,
 )
 
 

@@ -28,7 +28,7 @@ from legoesm.core.precision import (  # noqa: E402
     PrecisionPolicy, get_policy, set_policy,
 )
 from legoesm.core.source_rounding import nemo_source_round  # noqa: E402
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG  # noqa: E402
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG  # noqa: E402
 from legoesm.ocean.fidelity.nemo_testcase_recipe import (  # noqa: E402
     build_orca2_zps_card,
 )

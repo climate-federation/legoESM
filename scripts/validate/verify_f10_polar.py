@@ -28,7 +28,7 @@ from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.state import init_dynamic_ice_state
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.ice.sea_ice import step_sea_ice
-from legoesm.ice.rheology import _strain_rates_latlon
+from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm import constants
 
 
@@ -39,7 +39,7 @@ def part_a_solid_body(n_lat=80, n_lon=160):
     U0 = 10.0
     u = U0 * jnp.cos(lat) * jnp.ones((n_lat, n_lon))
     v = jnp.zeros((n_lat, n_lon))
-    e11, e22, e12 = _strain_rates_latlon(u, v, grid)
+    e11, e22, e12 = strain_rates(u, v, grid)
     e12_row = jnp.abs(e12[:, 0])                     # zonally uniform
     metric_free = jnp.abs(0.5 * U0 * jnp.sin(lat[:, 0]) / grid.radius)
     ii = slice(4, n_lat - 4)

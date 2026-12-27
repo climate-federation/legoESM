@@ -9,6 +9,8 @@ import textwrap
 from types import SimpleNamespace
 
 import jax
+
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -16,7 +18,8 @@ import pytest
 from legoesm import constants as canonical_constants
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
-from tests.ice.unit import test_si3_o9_zdf_dh_temp as o9_fixture
+from scripts.validate.shared.si3_columns import NML
+from scripts.validate.shared import si3_columns as o9_fixture
 
 
 RDT = 10800.0
@@ -26,23 +29,6 @@ RHO_I = 917.0
 RHO_S = 330.0
 RHO_W = 1000.0
 GRAVITY = canonical_constants.g_nemo
-NML = {
-    "nn_icesal": 4,
-    "ln_drainage": True,
-    "ln_flushing": True,
-    "rn_simin": 0.1,
-    "rn_sinew": 0.75,
-    "rn_sal_himin": 0.1,
-    "nn_liquidus": 2,
-    "nn_drainage": 50,
-    "nn_flushing": 5,
-    "rn_flushrate": 0.3,
-    "rn_vbrc": 0.05,
-    "nn_sal_scheme": 1,
-    "rn_alpha_RJW": 0.03,
-    "rn_Rc_RJW": 8.0,
-    "ln_sal_chk": False,
-}
 
 
 def _fmax(dst, src):
@@ -962,3 +948,21 @@ def test_o10_production_composer_calls_salinity_then_second_temperature(monkeypa
     )
     assert calls == ["sal", "temp2"]
     np.testing.assert_array_equal(result.t_i, sal_token + 1.0)
+
+
+def test_drainage_loop_stops_after_the_last_draining_cell(monkeypatch):
+    kwargs = _model_kwargs()
+    for name in _ARRAY_NAMES:
+        kwargs[name] = kwargs[name][:8]
+    calls, velocity = [], bl._sal4_rjw_velocity
+
+    def counted(*args, **kw):
+        jax.debug.callback(lambda: calls.append(1))
+        return velocity(*args, **kw)
+
+    monkeypatch.setattr(bl, "_sal4_rjw_velocity", counted)
+    passes = int(jnp.max(jax.jit(lambda: bl.si3_ice_thd_sal(**kwargs).ndrainage)()))
+    jax.effects_barrier()
+    assert 1 < passes < NML["nn_drainage"]
+    # One velocity before the loop, then one per pass after the first.
+    assert len(calls) == passes

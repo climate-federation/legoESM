@@ -43,22 +43,23 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core import transcendentals
-from legoesm.core.field import Field
-from legoesm.core.operators import gradient_x, gradient_y
 from legoesm.core.smooth import max_c1, positive_part_c1, smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo_latlon import pad_halo_latlon
+from legoesm.grids.horizontal_kinematics import (
+    cell_gradient_voronoi,
+    cubed_sphere_tensor_divergence,
+    strain_rates,
+)
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.operators_latlon_cgrid import fold_row
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.rheology import (
-    cell_gradient_voronoi,
     evp_stress_update,
     ice_strength,
     mevp_stress_update,
-    strain_rates,
 )
 
 from legoesm import constants
@@ -82,6 +83,40 @@ _MEVP_BETA_DEFAULT = 500.0
 # Ice-area presence threshold [-]: cells with concentration below this carry no
 # dynamics (distinct from the h_ice_min thickness floor).
 _ICE_PRESENCE_THRESHOLD = 0.01
+
+
+def _sqrt_checkpointed_subcycle(substep_fn, init_carry, n_steps: int):
+    """Run ``n_steps`` subcycles with 2-level ``sqrt(N)`` nested ``jax.checkpoint``.
+
+    Forward values are bit-identical to a flat ``jax.lax.scan``, while reverse-mode
+    AD saves ``O(sqrt(N))`` subcycle states (~22 at ``N=120``) instead of ``O(N)``.
+    """
+    import math as _math
+
+    def _scan_body(carry, _):
+        return substep_fn(0, carry), None
+
+    n_int = int(n_steps)
+    if n_int <= 3:
+        out, _ = jax.lax.scan(_scan_body, init_carry, xs=None, length=n_int)
+        return out
+
+    k = max(2, int(_math.isqrt(n_int)))
+    n_outer = n_int // k
+    rem = n_int - n_outer * k
+    inner_step = jax.checkpoint(_scan_body, prevent_cse=False)
+
+    def _chunk_fn(carry, _):
+        carry, _ = jax.lax.scan(inner_step, carry, xs=None, length=k)
+        return carry, None
+
+    chunk_fn = jax.checkpoint(_chunk_fn, prevent_cse=False)
+    carry = init_carry
+    if n_outer > 0:
+        carry, _ = jax.lax.scan(chunk_fn, carry, xs=None, length=n_outer)
+    if rem > 0:
+        carry, _ = jax.lax.scan(inner_step, carry, xs=None, length=rem)
+    return carry
 
 # NEMO 5.0.2 SI3 C-grid aEVP coefficients.  These are named here because the
 # coefficient ratchet forbids burying published/source values in expressions.
@@ -350,35 +385,8 @@ def _grid_coriolis(grid) -> jnp.ndarray:
 
 
 # ==============================================================================
-# Raw-array operator wrappers (avoid Field allocation in fori_loop)
-# ==============================================================================
-
-
-def _gradient_x_raw(data: jnp.ndarray, grid: CubedSphereGrid) -> jnp.ndarray:
-    f = Field(data=data, name="f", dims=("face", "x", "y"), units="")
-    return gradient_x(f, grid).data
-
-
-def _gradient_y_raw(data: jnp.ndarray, grid: CubedSphereGrid) -> jnp.ndarray:
-    f = Field(data=data, name="f", dims=("face", "x", "y"), units="")
-    return gradient_y(f, grid).data
-
-
-# ==============================================================================
 # Stress divergence
 # ==============================================================================
-
-
-def _stress_divergence_cubed_sphere(
-    sigma_11: jnp.ndarray,
-    sigma_22: jnp.ndarray,
-    sigma_12: jnp.ndarray,
-    grid: CubedSphereGrid,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Stress divergence on the cubed sphere."""
-    Fx = _gradient_x_raw(sigma_11, grid) + _gradient_y_raw(sigma_12, grid)
-    Fy = _gradient_x_raw(sigma_12, grid) + _gradient_y_raw(sigma_22, grid)
-    return Fx, Fy
 
 
 def _stress_divergence_latlon(
@@ -471,9 +479,8 @@ def stress_divergence(
     r"""Compute the divergence of the internal stress tensor.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → cubed-sphere FD gradients (treats σ
-          as local scalar; cross-face rotation incurs O(dx) error
-          at coarse resolution, damped by EVP elastic relaxation).
+        * ``CubedSphereGrid`` → centered FD of the Cartesian tensor
+          components with the oblique grid-line Jacobian.
         * ``LatLonGrid`` → A-grid centered FD with periodic-lon +
           pole-fold halo.
         * ``VoronoiMesh`` → Green-Gauss cell-centered gradient.
@@ -485,7 +492,7 @@ def stress_divergence(
     if _is_latlon_grid(grid):
         return _stress_divergence_latlon(sigma_11, sigma_22, sigma_12, grid)
     if isinstance(grid, CubedSphereGrid):
-        return _stress_divergence_cubed_sphere(sigma_11, sigma_22, sigma_12, grid)
+        return cubed_sphere_tensor_divergence(sigma_11, sigma_22, sigma_12, grid)
     raise TypeError(f"unsupported grid {type(grid).__name__} for stress_divergence")
 
 
@@ -851,16 +858,8 @@ def evp_solver(
     init_carry = (u_ice, v_ice, sigma_11, sigma_22, sigma_12)
 
     if differentiable:
-
-        def scan_body(carry, _):
-            new_carry = substep_body(0, carry)
-            return new_carry, None
-
-        (u_f, v_f, s11_f, s22_f, s12_f), _ = jax.lax.scan(
-            scan_body,
-            init_carry,
-            xs=None,
-            length=N_evp,
+        u_f, v_f, s11_f, s22_f, s12_f = _sqrt_checkpointed_subcycle(
+            substep_body, init_carry, N_evp,
         )
     else:
         u_f, v_f, s11_f, s22_f, s12_f = jax.lax.fori_loop(
@@ -3526,16 +3525,8 @@ def mevp_solver(
     init_carry = (u_ice, v_ice, sigma_11, sigma_22, sigma_12)
 
     if differentiable:
-
-        def scan_body(carry, _):
-            new_carry = substep_body(0, carry)
-            return new_carry, None
-
-        (u_f, v_f, s11_f, s22_f, s12_f), _ = jax.lax.scan(
-            scan_body,
-            init_carry,
-            xs=None,
-            length=N_mevp,
+        u_f, v_f, s11_f, s22_f, s12_f = _sqrt_checkpointed_subcycle(
+            substep_body, init_carry, N_mevp,
         )
     else:
         u_f, v_f, s11_f, s22_f, s12_f = jax.lax.fori_loop(

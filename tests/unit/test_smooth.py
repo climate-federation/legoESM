@@ -264,6 +264,17 @@ def test_relative_switches_hard_limit_band_and_c1():
     assert float(g(0.0)) == 0.0 and abs(float(g(1e-7))) < 1e-4        # C1 at the one-sided join
 
 
+def test_min_rel_of_positive_operands_is_not_negative_and_wider_bands_raise():
+    """Width 2 is the largest band whose minimum of two positive operands stays >= 0 for every ratio."""
+    ratio = jnp.logspace(0, 6, 20001)
+    for a, b in ((1.0, ratio), (ratio, 1.0)):
+        assert float(jnp.min(min_rel(a, b, 2.0))) >= 0.0
+    for width in (2.0 + 1e-6, -1e-6, float("nan"), float("inf")):
+        for fn in (max_rel, min_rel):
+            with pytest.raises(ValueError, match=r"width must be in \[0, 2\]"):
+                fn(1.0, 1e6, width)
+
+
 def test_max_rel_gradient_is_finite_at_zero_operands():
     for w in (0.01, 0.1):
         g = jax.grad(lambda x: max_rel(x, 0.0, w))(0.0)
@@ -290,3 +301,193 @@ def test_relative_helpers_float32_gradient_inside_a_tiny_band():
     a = jnp.float32(1e-18)
     for f in (lambda t: max_rel(t, a, 0.01), lambda t: step_rel(t - a, a, 0.01)):
         assert np.isfinite(float(jax.grad(f)(a * jnp.float32(1.002))))
+
+
+def test_smooth_max_large_sharpness_is_finite_in_fp32_batched_jit():
+    """2026-11-28: the logsumexp form fed s*a ~ 1e10 to exp, and the batched
+    fp32 XLA-CPU kernel returned +inf for smooth_max(0.6826, 1.3652, 1e10)
+    (eager and small batches were fine).  This NaN'd the van Leer tracer
+    limiter on number concentrations.  The rewritten form must stay finite
+    and equal to the logsumexp definition, with its derivatives."""
+    a = np.zeros((2, 642, 21), np.float32)
+    b = np.zeros((642, 21), np.float32)
+    a[0, 579, 19], b[579, 19] = 0.682601, 1.365202
+    r = np.asarray(jax.jit(lambda a, b: smooth_max(a, b, 1e10))(a, b))
+    assert np.isfinite(r).all()
+    assert r[0, 579, 19] == np.float32(1.365202)
+    r = np.asarray(jax.jit(lambda a, b: smooth_min(-a, -b, 1e10))(a, b))
+    assert np.isfinite(r).all()
+
+
+@pytest.mark.parametrize("s", [1.0, 100.0, 1.0e4, -1.0, -100.0])  # s < 0: soft min
+def test_smooth_max_equals_logsumexp_with_its_derivatives(s):
+    from jax.test_util import check_grads
+    with jax.enable_x64(True):
+        ref = lambda a, b: jax.nn.logsumexp(jnp.stack([a * s, b * s]), axis=0) / s
+        rng = np.random.default_rng(0)
+        x = jnp.asarray(rng.normal(size=64)) / np.sqrt(abs(s))
+        y = jnp.asarray(rng.normal(size=64)) / np.sqrt(abs(s))
+        x = x.at[:4].set(y[:4])                    # exact ties
+        np.testing.assert_allclose(smooth_max(x, y, s), ref(x, y), rtol=1e-14, atol=1e-15)
+        g = jax.grad(lambda a: smooth_max(a, y, s).sum())(x)
+        np.testing.assert_allclose(g, jax.grad(lambda a: ref(a, y).sum())(x), rtol=1e-12)
+        np.testing.assert_allclose(g[:4], 0.5)
+        h = jax.vmap(jax.grad(jax.grad(lambda a, b: smooth_max(a, b, s))))(x, y)
+        h_ref = jax.vmap(jax.grad(jax.grad(lambda a, b: ref(a, b))))(x, y)
+        np.testing.assert_allclose(h, h_ref, rtol=1e-8, atol=1e-12 * abs(s))
+        gs = jax.grad(lambda s_: smooth_max(x, y, s_).sum())(s)
+        gs_ref = jax.grad(lambda s_: (jax.nn.logsumexp(jnp.stack([x * s_, y * s_]), axis=0) / s_).sum())(s)
+        np.testing.assert_allclose(gs, gs_ref, rtol=1e-9)
+        check_grads(lambda a, b: smooth_max(a, b, s), (x[:6], y[:6]), order=2,
+                    modes=["fwd", "rev"], eps=1e-4 / abs(s))
+    assert float(smooth_max(jnp.inf, jnp.inf, 10.0)) == np.inf
+    assert float(smooth_max(-jnp.inf, -jnp.inf, 10.0)) == -np.inf
+
+
+def test_smooth_max_dtype_sharpness_derivative_and_infinite_operands():
+    """codex 2026-11-28: one inexact dtype (fp32 stays fp32 with a Python
+    sharpness), a cancellation-free d/ds (fp32 tie at s = 1e10:
+    -ln 2 / s**2), and finite derivatives against an infinite operand."""
+    assert smooth_max(jnp.ones(3, jnp.float32), 0.0, 1e10).dtype == jnp.float32
+    assert jnp.issubdtype(smooth_max(jnp.arange(3), 1, 10.0).dtype, jnp.floating)
+    g = jax.grad(lambda s: smooth_max(jnp.float32(1), jnp.float32(1), s))(jnp.float32(1e10))
+    np.testing.assert_allclose(float(g), -np.log(2.0) / 1e20, rtol=1e-5)
+    _, t = jax.jvp(lambda a: smooth_max(a, -jnp.inf, 10.0), (0.0,), (1.0,))
+    assert float(t) == 1.0
+    assert float(jax.grad(lambda a: smooth_max(a, -jnp.inf, 10.0))(0.0)) == 1.0
+    assert float(jax.grad(lambda b: smooth_max(0.0, b, 10.0))(-jnp.inf)) == 0.0
+    mixed = jax.grad(lambda s: jax.grad(lambda a: smooth_max(a, -jnp.inf, s))(0.0))(10.0)
+    assert float(mixed) == 0.0
+    with jax.enable_x64(True):
+        assert smooth_max(jnp.float32(1), jnp.float32(0), jnp.float64(10)).dtype == jnp.float64
+
+
+def test_smooth_max_tail_symmetry_and_overflowed_gap():
+    """codex round 3: mixed partials symmetric in the fp32 tail, an
+    overflowed difference of finite operands still weighted, and a finite
+    fp16 mixed derivative where s|a - b| overflows."""
+    s32 = jnp.float32(1e10)
+    ab = jax.grad(lambda b: jax.grad(lambda a: smooth_max(a, b, s32))(jnp.float32(2e-9)))(jnp.float32(0))
+    ba = jax.grad(lambda a: jax.grad(lambda b: smooth_max(a, b, s32))(jnp.float32(0)))(jnp.float32(2e-9))
+    np.testing.assert_allclose(float(ab), float(ba), rtol=1e-5)
+    assert float(ab) < -20.0
+    f16 = jnp.float16
+    wb = jax.grad(lambda b: smooth_max(f16(40000), b, f16(6.25e-5)))(f16(-40000))
+    np.testing.assert_allclose(float(wb), 0.00669, rtol=1e-2)
+    m = jax.grad(lambda a: jax.grad(lambda s: smooth_max(a, f16(0), s))(f16(1000)))(f16(100))
+    assert np.isfinite(float(m))
+
+
+def test_smooth_max_negative_sharpness_saturates_to_min():
+    """s < 0 is a soft min; a saturated gap gives min and full weight to it."""
+    a, b = jnp.float32(3.0e38), jnp.float32(-3.0e38)   # a - b overflows
+    assert float(smooth_max(a, b, -1.0)) == float(b)
+    ga, gb = jax.grad(lambda x, y: smooth_max(x, y, -1.0), argnums=(0, 1))(a, b)
+    assert (float(ga), float(gb)) == (0.0, 1.0)
+    assert float(smooth_max(2.0, 1.0, -1e6)) == 1.0
+
+
+def test_sqrt_positive_part_rel_hard_limit_joins_and_finite_gradient():
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    x = jnp.linspace(-1.0, 3.0, 401)
+    s = jnp.full_like(x, 100.0)                                   # band w = 0.01*100 = 1
+    hard = jnp.sqrt(jnp.maximum(x, 0.0))
+    np.testing.assert_array_equal(np.asarray(sqrt_positive_part_rel(x, s, 0.0)), np.asarray(hard))
+    y = sqrt_positive_part_rel(x, s, 0.01)
+    np.testing.assert_array_equal(np.asarray(y[x <= 0.0]), 0.0)
+    np.testing.assert_array_equal(np.asarray(y[x >= 1.0]), np.asarray(hard[x >= 1.0]))
+    g = jax.vmap(jax.grad(lambda t: sqrt_positive_part_rel(t, 100.0, 0.01)))
+    for j in (0.0, 1.0):                                          # slope continuous at both joins
+        lo, hi = g(jnp.array([j - 1e-4, j + 1e-4]))
+        assert abs(float(lo) - float(hi)) < 2e-3
+    for args in ((0.0, 0.0), (1e-30, 0.0), (0.0, 5.0), (0.5, 100.0)):
+        gx, gs = jax.grad(lambda a, b: sqrt_positive_part_rel(a, b, 0.01), argnums=(0, 1))(*map(jnp.asarray, args))
+        assert np.isfinite(float(gx)) and np.isfinite(float(gs))
+
+
+def test_sqrt_positive_part_rel_propagates_nan():
+    """codex TMX rounds 3-4, vote V28: a NaN argument (or NaN scale) surfaces as NaN, never
+    as a silent 0 that switches the mixing off; an infinite scale at x = 0 is 0, not NaN."""
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    x = jnp.asarray([jnp.nan, 0.5, -1.0])
+    for width in (0.0, 0.01):
+        y = np.asarray(sqrt_positive_part_rel(x, jnp.asarray([1.0, 100.0, 1.0]), width))
+        assert np.isnan(y[0]) and np.isfinite(y[1:]).all(), (width, y)
+    y = np.asarray(sqrt_positive_part_rel(jnp.asarray([0.5, 0.0]), jnp.asarray([jnp.nan, jnp.inf]), 0.01))
+    assert np.isnan(y[0]) and y[1] == 0.0, y
+
+
+def test_sqrt_positive_part_rel_float32_tangent_window():
+    """V34 (documented float32 limitation): forward mode is correct down to scale 1e-27 with a
+    tangent of 100 (finite side of the dx / w overflow window); reverse mode stays finite and
+    correct inside the window (scale 1e-35)."""
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    f = lambda x, s: sqrt_positive_part_rel(x, s, 0.01)  # noqa: E731
+
+    def true(x, s, dx):
+        t = x / (0.01 * s)
+        return (5.0 * t - 4.5 * t * t) / np.sqrt(0.01 * s) * dx
+
+    _, t = jax.jvp(f, (jnp.float32(5e-30), jnp.float32(1e-27)), (jnp.float32(100.0), jnp.float32(0.0)))
+    np.testing.assert_allclose(float(t), true(5e-30, 1e-27, 100.0), rtol=1e-5)
+    g = jax.grad(f)(jnp.float32(5e-38), jnp.float32(1e-35))
+    np.testing.assert_allclose(float(g), true(5e-38, 1e-35, 1.0), rtol=1e-5)
+
+
+def test_abs_tanh_float32_forward_mode_saturated():
+    """V37 (codex round 14): at a tiny accepted width, dx/width overflows float32 where
+    sech**2(x/width) = 0; the forward-mode tangent must stay finite (|x|' = sign(x))."""
+    from legoesm.core.smooth import abs_tanh
+    f = lambda x: abs_tanh(x, 2e-19)  # noqa: E731
+    for x in (jnp.float32(0.4), jnp.float32(-0.4)):
+        _, t = jax.jvp(f, (x,), (jnp.float32(1e21),))
+        assert t.dtype == jnp.float32 and t == jnp.sign(x) * jnp.float32(1e21)
+        assert float(jax.grad(f)(x)) == float(jnp.sign(x))
+    assert float(f(jnp.float32(0.4))) == np.float32(0.4)
+    np.testing.assert_allclose(np.asarray(abs_tanh(jnp.asarray(0.3, jnp.float32), 0.01)),
+                               np.float32(0.3) * np.tanh(np.float32(30.0)), rtol=0, atol=0)
+
+
+def test_abs_and_sign_tanh_float32_forward_mode_no_nan():
+    """V40: float32 forward mode where dx / width overflows: abs_tanh at x = 0 (true slope 0)
+    and sign_tanh where tanh rounds to +-1 (|x/w| = 15, true tangent finite).  Old forms gave
+    0 * inf = NaN."""
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    w, dx = 2e-19, jnp.float32(1e21)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (jnp.float32(0.0),), (dx,))
+    assert t == 0.0
+    big = jnp.float32(1e20)                       # x / w itself overflows to inf (GLM review)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (big,), (jnp.float32(1.0),))
+    assert t == 1.0 and jax.grad(lambda x: abs_tanh(x, w))(big) == 1.0
+    x = jnp.float32(15.0 * w)
+    _, t = jax.jvp(lambda v: sign_tanh(v, w), (x,), (dx,))
+    np.testing.assert_allclose(float(t), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+    _, vjp = jax.vjp(lambda v: sign_tanh(v, w), x)        # codex: cotangent / width overflowed
+    np.testing.assert_allclose(float(vjp(dx)[0]), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+
+
+def test_abs_and_sign_tanh_custom_jvp_check_grads():
+    """V40: the custom tangents are the exact derivatives, order 2, fwd and rev (x64)."""
+    from jax.test_util import check_grads
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    with jax.enable_x64(True):
+        x = jnp.asarray([-0.3, -0.004, 0.0, 0.002, 0.05, 0.25])
+        # eps 1e-6: the default step is too coarse for the 0.01 width (plain AD of
+        # x*tanh(x/0.01) fails the default check the same way)
+        check_grads(lambda v: abs_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+        check_grads(lambda v: sign_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+
+
+def test_sqrt_rel_is_c1_sqrt_of_max_with_a_relative_band():
+    from legoesm.core.smooth import sqrt_rel
+    x = jnp.linspace(-1.0, 3.0, 4001)
+    s, w = 2.0, 0.5                              # band 0 < x < 1
+    y = sqrt_rel(x, s, w)
+    assert jnp.all(y[x <= 0.0] == 0.0)
+    assert jnp.array_equal(y[x >= 1.0], jnp.sqrt(x[x >= 1.0]))
+    assert jnp.array_equal(sqrt_rel(x, s, 0.0), jnp.sqrt(jnp.maximum(x, 0.0)))
+    g = jax.grad(lambda t: sqrt_rel(t, s, w))
+    for x0 in (0.0, 1.0):                        # slope continuous at both joins
+        assert abs(float(g(x0 - 1e-7)) - float(g(x0 + 1e-7))) < 1e-5
+    assert float(g(0.0)) == 0.0 and float(g(0.5)) > 0.0
+    assert np.isfinite(float(jax.grad(lambda t: sqrt_rel(t, 0.0, w))(0.0)))

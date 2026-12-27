@@ -114,7 +114,7 @@ class TestStructuredGridCMIP:
         assert np.all(np.isfinite(result))
 
     def test_voronoi_cmip_regrids(self):
-        """Voronoi/MPAS grid with CMIP output is regridded to lat-lon (IDW),
+        """Voronoi/MPAS grid with CMIP output is regridded to lat-lon (box means),
         not rejected — the unstructured CMIP path the diagnostics collector
         wires up via ``compute_voronoi_to_latlon_weights``."""
         from legoesm.grids.regridding import (

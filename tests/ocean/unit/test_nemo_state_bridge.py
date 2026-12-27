@@ -140,7 +140,7 @@ LON0, DLON_D = 0.0, 5.0
 
 
 def _synthetic_topo():
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
     from legoesm import constants
     lat_deg = LAT0 + DLAT_D * np.arange(TNY)         # (TNY,)
@@ -262,7 +262,7 @@ def test_topo_bridge_carries_raw_een_coefficient_operands_without_rebuilding():
 
 def test_topo_bridge_omega_reference_default_is_bit_identical():
     """Omitting the counterfactual reference mode is byte-identical to NEMO."""
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
     grid, state, _ = _synthetic_topo()
     default = bridge_nemo_to_legoesm_topo(grid, state, periodic_i=True)
@@ -279,7 +279,7 @@ def test_topo_bridge_omega_reference_default_is_bit_identical():
 def test_topo_bridge_legacy_omega_changes_only_registered_geometry_fields():
     """The old-Earth selector moves only Ω and its three Coriolis arrays."""
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
     from legoesm import constants
 
@@ -405,7 +405,7 @@ def _synthetic_topo_mercator():
     drives ``dy_T`` — the whole reason gphiv was added.  Uniform-dlat grids ignore
     lat_face (latlon.py:1319), so this is the case that catches a face sign-flip /
     off-by-one / N-S swap in the ``2*lat_1d[0]-gphiv[0]`` reflection."""
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 
     from legoesm import constants
     # A stand-in for a NEMO mesh_mask must carry NEMO'S OWN rotation rate: the

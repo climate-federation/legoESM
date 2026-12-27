@@ -497,7 +497,7 @@ class SeaIceConfig(NamedTuple):
     albedo_ice: float = 0.65        # Fallback constant albedo
     albedo_ocean: float = 0.06      # Ocean albedo for open-water freezing calc
     emissivity_ice: float = constants.emissivity_ice
-    z0_ice: float = 5e-4            # Ice roughness length [m]
+    z0_ice: float = constants.z0_ice_default            # Ice roughness length [m]
     Cd_ice: float = constants.bulk_transfer_ice_default  # Ice-atmosphere drag coefficient
     Ch_ice: float = constants.bulk_transfer_ice_default  # Ice-atmosphere heat transfer coefficient
     # Transport
