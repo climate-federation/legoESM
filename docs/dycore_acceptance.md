@@ -950,6 +950,14 @@ diagnostics; see "Known debt"):
   on four.  A state built
   without the slots warns.  Lanes that reproduce another model's tracer step
   (RK3, AB2, leapfrog, SOM, the NEMO vertical solve) still round.
+- fp32 energy of the atmospheres, 160 steps, fixers off, measured 2026-12-27.  Mass
+  is the noise of the last digit in every core (1e-13 to 3e-8, no trend).  Two cores
+  had a trend in energy, both FIXED: ICON 4.4e-6 (0.08 W/m2) to 1.9e-8, by a heat
+  formula without bias and the slot `heat_lo` for heat that theta_v and exner cannot
+  hold; the cube's non-hydrostatic core 1.7e-7 (1.4 mW/m2) to below 1e-9, by taking
+  the starting energy from the stored temperature.  SPEEDY flickers by 2e-8 per step,
+  the last digit of its global mean temperature, and stands at 1e-7 after 160 steps:
+  no trend found, declared.  The others: 7e-11 to 1.3e-8.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and
