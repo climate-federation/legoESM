@@ -2073,6 +2073,7 @@ def _make_spectral_pe_microphysics(
         "N_c": "dN_c_dt",
         "N_r": "dN_r_dt",
         "N_i": "dN_i_dt",
+        "N_s": "dN_s_dt",
     }
 
     _TRACER_TEND_MAP.update({
@@ -2172,6 +2173,8 @@ def _make_spectral_pe_microphysics(
             N_c=number_per_mass_to_per_volume(_get_tracer("N_c"), rho),
             N_r=number_per_mass_to_per_volume(_get_tracer("N_r"), rho),
             N_i=_get_tracer("N_i"),
+            N_s=(_get_tracer("N_s") if state.tracers is not None
+                 and "N_s" in state.tracers else None),
         )
 
         if is_ml:
@@ -2244,6 +2247,8 @@ def _make_spectral_pe_microphysics(
                     continue
                 template = state.tracers[name]
                 _tend_col = getattr(micro_out, attr)
+                if name == "N_s" and _tend_col is None:
+                    continue
                 if name in _PER_MASS_NUMBER_SPECIES:
                     # Back to the per-MASS storage the dycore transports.
                     _tend_col = number_per_volume_to_per_mass(_tend_col, rho)

@@ -112,6 +112,8 @@ def toa_incoming_sw(lat, lon, day_of_year, seconds_of_day, s_0=constants.S_0):
 # their ``LearnedPositionalFeatures``, then trained).
 N_COLUMN_STATIC_FEATURES = 4
 N_COLUMN_POS_EMBED = 8
+# Main's SFNO physics arm keeps its optional land-fraction input plane.
+N_SFNO_LAND_FRAC_CHANNELS = 1
 # Prescribed ERA5 surface fluxes as extra inputs: stress x/y, sensible, latent,
 # upwelling SW, upwelling LW — the order of ``SFC_FLUX_FORCING_KEYS``.
 N_SFC_FLUX_INPUT_CHANNELS = 6
