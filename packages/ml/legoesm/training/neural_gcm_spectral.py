@@ -1659,6 +1659,23 @@ def spectral_rollout(
             raise ValueError(
                 f"spectral_rollout: the forecast runs to {_end_s / 3600.0} h but "
                 f"sfc_flux_frames cover {_flux_frames.shape[0] - 1} h.")
+    # ERA5's drag coefficient per column (the CAM6 arm's era5_drag_map): the
+    # surface stress follows the model's own wind, and the frames' two stress
+    # planes are not applied.
+    _drag_cd = None if forcing_base is None else forcing_base.get("sfc_drag_coeff")
+    if _drag_cd is not None:
+        if _flux_frames is None:
+            raise ValueError(
+                "spectral_rollout: sfc_drag_coeff replaces the stress planes of "
+                "sfc_flux_frames, which forcing_base does not carry.")
+        _drag_cd = jnp.asarray(_drag_cd)
+        if _drag_cd.shape != (_ncol_grid,):
+            raise ValueError(
+                "spectral_rollout: sfc_drag_coeff has shape "
+                f"{_drag_cd.shape}, expected ({_ncol_grid},).")
+    _flux_slots = ("surface_shflx_override_w_m2", "surface_lhflx_override_w_m2",
+                   *(("surface_tau_x_override_pa", "surface_tau_y_override_pa")
+                     if _drag_cd is None else ("surface_cd_override",)))
 
     def _frames_at_step(step_idx):
         from legoesm.training.wb_flux_climatology import frames_at
@@ -2124,12 +2141,8 @@ def spectral_rollout(
             ps = ps._replace(
                 surface_T_sfc_override=_sfc_override.astype(_cur.dtype))
         if _flux_override is not None:
-            _slots = ("surface_shflx_override_w_m2",
-                      "surface_lhflx_override_w_m2",
-                      "surface_tau_x_override_pa",
-                      "surface_tau_y_override_pa")
             _fields = getattr(ps, "_fields", ())
-            for _slot in _slots:
+            for _slot in _flux_slots:
                 if _slot not in _fields:
                     raise TypeError(
                         "spectral_rollout: forcing_base carries prescribed "
@@ -2144,10 +2157,9 @@ def spectral_rollout(
         # fall back to the planes' own dtype when no T_sfc anchor exists.
         _cur = getattr(ps, "surface_T_sfc_override", None)
         _dt = _cur.dtype if _cur is not None else vals[0].dtype
-        for _slot, _val in zip(("surface_shflx_override_w_m2",
-                                "surface_lhflx_override_w_m2",
-                                "surface_tau_x_override_pa",
-                                "surface_tau_y_override_pa"), vals):
+        if _drag_cd is not None:
+            vals = (*vals[:2], _drag_cd)
+        for _slot, _val in zip(_flux_slots, vals):
             ps = ps._replace(**{_slot: _val.astype(_dt)})
         return ps
 

@@ -28,6 +28,20 @@ as 28 February), then a centred 31-day running mean that wraps at the year
 end.  A sample reads ONE plane, at its initial time's day.  Store:
 ``<state_cache_dir>/era5_sic_clim_<tag>.zarr``, array ``clim`` of shape
 (365, n_columns) float32.
+
+DRAG MAP of the CAM6 arm (user 2026-12-27, deck key ``era5_drag_map``).  A
+prescribed stress vector does not react to the wind: it takes a third of the
+energy real friction takes from ERA5's winds, and the forecast's weather
+systems grow 31 % too strong by day 5.  With the map the stress follows the
+model's own lowest-level wind, ``tau = -rho Cd |U| U`` (the scheme's constant
+bulk law), with ERA5's own coefficient per column,
+
+    Cd = -sum(tau . U) / sum(rho |U|^3),
+
+over ``DRAG_DAYS`` (6-hourly, one training year; no validation or test data),
+limited to ``DRAG_CD_LIMITS``.  Heat and radiation fluxes stay the climatology.
+Store: ``<state_cache_dir>/era5_drag_map_<tag>.npz``; the coefficient belongs
+to one height of the wind, so the lowest sigma level is part of the tag.
 """
 from __future__ import annotations
 
@@ -117,6 +131,48 @@ def sic_store_path(root, grid, source) -> Path:
     return Path(root) / f"era5_sic_clim_{sic_store_tag(grid, source)}.zarr"
 
 
+DRAG_DAYS = tuple(f"2017-{m:02d}-{d:02d}" for m in range(1, 13) for d in (5, 20))
+DRAG_HOURS = (0, 6, 12, 18)
+DRAG_CD_LIMITS = (5.0e-4, 5.0e-2)
+
+
+def drag_coefficient(u, v, rho, tau_x, tau_y):
+    """ERA5's drag coefficient [-] per column from ``(n_times, ...)`` winds
+    [m/s], density [kg/m3] and stress ON THE ATMOSPHERE [Pa]: the constant
+    that takes the same energy from the wind, ``sum(tau.U) = -Cd sum(rho
+    |U|^3)``, limited to ``DRAG_CD_LIMITS`` (terrain drag against the wind
+    gives a few columns a negative or a huge ratio)."""
+    speed = np.hypot(u, v)
+    cd = -np.sum(tau_x * u + tau_y * v, axis=0) / np.sum(rho * speed ** 3, axis=0)
+    return np.clip(cd, *DRAG_CD_LIMITS)
+
+
+def drag_map_path(root, grid, sigma_low) -> Path:
+    tag = hashlib.sha256(json.dumps([
+        STORE_FORMAT, "drag_map", list(DRAG_DAYS), list(DRAG_HOURS),
+        list(DRAG_CD_LIMITS), round(float(sigma_low), 6),
+        int(grid.n_lat), int(grid.n_lon),
+        np.asarray(grid.lat).tolist(), np.asarray(grid.lon).tolist()]).encode()
+    ).hexdigest()[:16]
+    return Path(root) / f"era5_drag_map_{tag}.npz"
+
+
+def read_drag_map(path, n_columns):
+    """``(n_columns,)`` float32 drag coefficient of the store ``path``."""
+    if not Path(path).exists():
+        raise FileNotFoundError(
+            f"drag map {path} does not exist; build it with "
+            "scripts/data/build_wb_drag_map.py (SLURM).")
+    with np.load(path) as f:
+        cd = np.asarray(f["cd"], np.float32).reshape(-1)
+    lo, hi = np.float32(DRAG_CD_LIMITS)
+    if cd.shape != (n_columns,) or not np.all((cd >= lo) & (cd <= hi)):
+        raise ValueError(f"drag map {path}: {cd.shape} values in "
+                         f"[{cd.min()}, {cd.max()}], expected ({n_columns},) in "
+                         f"{DRAG_CD_LIMITS}")
+    return cd
+
+
 class SeaIceClimatology:
     """Read side; ``plane(t0)`` = the (n_columns,) sea-ice fraction of the
     noleap day of ``t0``."""
@@ -179,11 +235,14 @@ def frames_at(frames, elapsed_s):
 
 
 class FluxClimatology:
-    """Read side; ``frames(t0, n_hours)`` for one sample."""
+    """Read side; ``frames(t0, n_hours)`` for one sample.  ``drag_cd`` is the
+    drag map's (n_columns,) coefficient, or None: the climatology's own stress
+    vector is applied."""
 
-    def __init__(self, path, flux_zarr):
+    def __init__(self, path, flux_zarr, drag_cd=None):
         import zarr
 
+        self.drag_cd = drag_cd
         self.path = Path(path)
         if not self.path.exists():
             raise FileNotFoundError(

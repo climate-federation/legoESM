@@ -177,6 +177,45 @@ def test_climatology_frames_guards(setup):
         run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0])}, n_steps=7)
 
 
+def _wind(grid, sigma, state):
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_pe_to_grid
+    f = spectral_pe_to_grid(state, grid, sigma)
+    return np.asarray(f["u"])[..., -1], np.asarray(f["v"])[..., -1]
+
+
+def test_drag_map_replaces_the_climatological_stress(setup):
+    """With ``sfc_drag_coeff`` the frames' stress planes are not applied, the
+    heat flux still is, and a larger coefficient slows the lowest wind more."""
+    from legoesm.grids.vertical import create_sigma_coordinate
+    grid, ncol, base, run, lowest_T = setup
+    sigma = create_sigma_coordinate(NLEV)
+    calm = _frames(ncol, [150.0, 150.0])
+    pushed = calm.at[:, 2].set(5.0).at[:, 3].set(-5.0)
+
+    def drag(cd, frames=calm):
+        return run({**base, "sfc_flux_frames": frames,
+                    "sfc_drag_coeff": jnp.full((ncol,), cd)})
+    a, b = drag(2e-3), drag(2e-3, pushed)
+    for x, y in ((a.vor_hat, b.vor_hat), (a.T_hat, b.T_hat)):
+        np.testing.assert_array_equal(np.asarray(x.data), np.asarray(y.data))
+    fixed = run({**base, "sfc_flux_frames": pushed})
+    assert float(jnp.max(jnp.abs(fixed.vor_hat.data - a.vor_hat.data))) > 0.0
+    w = np.cos(np.asarray(grid.lat))[:, None]
+    energy = [float((w * (u ** 2 + v ** 2)).sum()) for u, v in
+              (_wind(grid, sigma, drag(cd)) for cd in (5e-4, 5e-3, 5e-2))]
+    assert energy[0] > energy[1] > energy[2], energy
+    assert lowest_T(a) > lowest_T(drag(2e-3, _frames(ncol, [0.0, 0.0])))
+
+
+def test_drag_map_guards(setup):
+    grid, ncol, base, run, _ = setup
+    with pytest.raises(ValueError, match="does not carry"):
+        run({**base, "sfc_drag_coeff": jnp.full((ncol,), 1e-3)})
+    with pytest.raises(ValueError, match="sfc_drag_coeff has shape"):
+        run({**base, "sfc_flux_frames": _frames(ncol, [0.0, 0.0]),
+             "sfc_drag_coeff": jnp.full((ncol - 1,), 1e-3)})
+
+
 def test_climatology_frames_follow_the_step_offset(setup):
     """Two chained 1 h segments (the second at step_offset 6) under a ramped
     climatology equal one 2 h rollout: the continued segment reads the

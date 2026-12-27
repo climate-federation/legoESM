@@ -458,3 +458,6 @@ near_surface_head:
     u10_gap_std: 1.3372505211073216
     v10_gap_std: 1.3050784968468192
 era5_flux_climatology: true
+# the climatology's stress vector as it is: no friction on the model's own
+# weather; kept to repeat the runs from before 2026-12-27 (v11 follows the wind)
+era5_drag_map: false
