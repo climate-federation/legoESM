@@ -190,6 +190,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if not jax.config.jax_enable_x64:
         raise SystemExit("needs JAX_ENABLE_X64=1")
+    if (0.5 * SECONDS_PER_DAY) % a.dt:
+        raise SystemExit("--dt must divide 43200 s")
     set_policy(PrecisionPolicy.fp64())
     a.out.mkdir(parents=True, exist_ok=True)
     DZ = tuple(np.loadtxt(a.dz_file)[:a.nlev])

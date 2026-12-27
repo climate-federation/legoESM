@@ -74,3 +74,9 @@ def test_load_day_channel_order(mod, tmp_path):
     q, fl = mod.load_day(SimpleNamespace(oras5=tmp_path, era5=tmp_path, nlev=46), "2019-01-15")
     assert [q[k][0, 0, 0] for k in "TSuv"] == [0, 75, 150, 225]
     assert q["ice"][0, 0] == 302 and q["mlotst"][0, 0] == 301 and fl["ssr"][0, 0] == 12
+
+
+def test_time_step_must_divide_the_forcing_interval(mod, tmp_path):
+    args = [f"--{k}={tmp_path}" for k in ("driver", "oras5", "era5", "dz-file", "out")]
+    with pytest.raises(SystemExit, match="divide"):
+        mod.main([*args, "--dt=1000"])
