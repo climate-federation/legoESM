@@ -118,8 +118,8 @@ class TestIsMetalBackend:
         assert isinstance(result, bool)
 
     def test_matches_get_backend(self):
-        # Both use runtime.backend.get_backend() (lowercase) under the hood.
-        from legoesm.runtime.backend import get_backend as rt_get_backend
+        # Both use core.backend.get_backend() (lowercase) under the hood.
+        from legoesm.core.backend import get_backend as rt_get_backend
         assert is_metal_backend() == (rt_get_backend() == "mps")
 
 

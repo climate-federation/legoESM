@@ -1,4 +1,4 @@
-"""Tests for TPU 128-lane minor-axis alignment helpers in ``runtime/backend.py``.
+"""Tests for TPU 128-lane minor-axis alignment helpers in ``core/backend.py``.
 
 Verifies:
 1. Zero-overhead no-op on CPU/GPU/MPS when ``force=False``.
@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.runtime.backend import (
+from legoesm.core.backend import (
     TPU_MINOR_ALIGN,
     tpu_pad_minor,
     tpu_unpad_minor,
@@ -30,7 +30,7 @@ def test_tpu_pad_minor_noop_on_cpu_and_active_on_tpu():
     x = jnp.arange(4 * 32, dtype=jnp.float32).reshape(4, 32)
 
     # On CPU (explicitly mocked so test is host-backend independent), pad is a no-op.
-    with mock.patch("legoesm.runtime.backend.get_backend", return_value="cpu"):
+    with mock.patch("legoesm.core.backend.get_backend", return_value="cpu"):
         xp_cpu, orig = tpu_pad_minor(x)
         assert orig == 32
         assert xp_cpu.shape == (4, 32)
@@ -43,7 +43,7 @@ def test_tpu_pad_minor_noop_on_cpu_and_active_on_tpu():
     assert orig_te == 32 and xp_tpu_explicit.shape == (4, TPU_MINOR_ALIGN)
 
     # On mocked TPU, minor axis rounds up to TPU_MINOR_ALIGN (128).
-    with mock.patch("legoesm.runtime.backend.get_backend", return_value="tpu"):
+    with mock.patch("legoesm.core.backend.get_backend", return_value="tpu"):
         xp_tpu, orig_tpu = tpu_pad_minor(x)
         assert orig_tpu == 32
         assert xp_tpu.shape == (4, TPU_MINOR_ALIGN)
