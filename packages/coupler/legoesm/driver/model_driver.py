@@ -22268,7 +22268,8 @@ class ModelDriver:
         seeds as ``_run_compiled``) so the training forward takes the steps of a
         production segment, except that radiation is computed in every step: a
         production run with ``rad_update_steps > 1`` holds it in between (only
-        ``cloud_scheme="icon_koe"`` follows that cadence here).  Single-rank / single-device only (the carry has no
+        ``cloud_scheme="icon_koe"`` follows that cadence here).  Like ``run()``,
+        it leaves the driver's state on the lat-lon C-grid faces.  Single-rank / single-device only (the carry has no
         SPMD/MPI partition spec)."""
         from legoesm.driver.compiled_segments import (
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
