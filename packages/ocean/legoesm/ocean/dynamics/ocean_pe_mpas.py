@@ -708,7 +708,7 @@ def _mpas_tendencies_outside_core(
         # Fluxes between layers of the step's thickness: what leaves one cell
         # enters the next, also where one is cut (0.05 W/m2 leaked before).
         h_tr = jnp.repeat(h_k, n_tracers, axis=1)
-        _tracer_edge_mask = _tracer_edge_mask * min_cell_to_edge(h_tr, mesh)
+        _tracer_edge_mask = _tracer_edge_mask * jnp.repeat(h_e_3d, n_tracers, axis=1)
         grad_flat = _tracer_grad_flat_pre * _tracer_edge_mask
         _inner_lap_div = divergence_cell_3d(grad_flat, mesh) / jnp.where(h_tr > 0.0, h_tr, 1.0)
     if config.K_h > 0:

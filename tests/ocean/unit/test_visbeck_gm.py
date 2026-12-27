@@ -433,7 +433,7 @@ class TestSurfaceComplementInherent:
         equals the UNTAPERED diagonal kappa_Redi*nabla^2(q) — i.e. the BL still
         gets kappa_Redi horizontal mixing. This is what the lat-lon path needs an
         explicit surface complement for; on the cube it is inherent."""
-        from legoesm.ocean.physics.mixing import laplacian_viscosity_3d
+        from legoesm.core.operators_3d import content_diffusion_3d
 
         grid, z_coord, jacobian, shape = _make_setup(n=4, nlev=10)
         q = jax.random.normal(jax.random.PRNGKey(0), shape)  # horizontal gradient
@@ -443,7 +443,8 @@ class TestSurfaceComplementInherent:
         tend = _tracer_tendency_gm_redi(
             q, S_zero, S_zero, z_coord, jacobian, grid, kappa_Redi, kappa_Redi,
         )
-        expected = laplacian_viscosity_3d(q, grid, kappa_Redi)
+        expected = content_diffusion_3d(
+            q, kappa_Redi, z_coord.dz_ref * jacobian[..., None], grid)
 
         np.testing.assert_allclose(
             np.asarray(tend), np.asarray(expected), rtol=1e-10, atol=1e-12,
