@@ -6532,6 +6532,21 @@ def unpack_clubb_moments(arr: jax.Array) -> CLUBBMomentState:
     return CLUBBMomentState(**fields)
 
 
+def seed_velocity_variances(clubb_moments: jax.Array, wp2_half: jax.Array) -> jax.Array:
+    """Raise ``wp2``, ``up2`` and ``vp2`` of a packed moment state to a seed.
+
+    ``wp2_half``: vertical-velocity variance [m^2/s^2] on the HOST's interfaces,
+    top down, ``(ncol, nlev+1)``.  The horizontal variances get the same value
+    (isotropic guess).  Covariances, scalar variances and ``wp3`` stay as they
+    are: zero covariances are realizable with any positive variance.
+    """
+    m = unpack_clubb_moments(clubb_moments)
+    seed = flip_vertical(wp2_half).astype(clubb_moments.dtype)
+    return pack_clubb_moments(m._replace(
+        wp2=jnp.maximum(m.wp2, seed), up2=jnp.maximum(m.up2, seed),
+        vp2=jnp.maximum(m.vp2, seed)))
+
+
 # ===========================================================================
 # 19. Scheme entries
 # ===========================================================================

@@ -25,12 +25,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+    CLOUDBORNE_NUMBER_FIELDS,
     bracket,
     horizontal_weights,
     interpolate_to_model,
     noleap_days_since_jan1,
     time_fact1,
     NOLEAP_ONE_YR,
+    PPE_NUMBER_FIELDS,
+    PPE_SPECIES_FIELDS,
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam_lininterp import lininterp_2d
 
@@ -46,6 +49,13 @@ __physics_contract__ = {
 }
 
 CIRRUS_FIELDS = ("num_a1", "num_a2", "num_a3", "dst_a3", "ncl_a3", "so4_a3")
+# interstitial MAM4 fields of the modal droplet activation (loadaer phase 1, ndrop.F90:697,780)
+ACTIVATION_FIELDS = PPE_SPECIES_FIELDS + PPE_NUMBER_FIELDS
+
+
+def activation_fields(cloudborne):
+    """Fields the activation reads from its file for ``cam6_activation_cloudborne`` = ``cloudborne``."""
+    return ACTIVATION_FIELDS + (CLOUDBORNE_NUMBER_FIELDS if cloudborne == "droplets" else ())
 
 
 class CirrusAerosolSetup(NamedTuple):
@@ -81,6 +91,14 @@ def load_setup(npz_path, top_lev):
     return CirrusAerosolSetup(z["hyam"], z["hybm"], float(z["P0"]), times, int(top_lev))
 
 
+def load_activation_setup(npz_path, top_lev, fields=ACTIVATION_FIELDS):
+    """:func:`load_setup` of a file that must hold every one of ``fields`` (``cam6_activation_aerosol_file``)."""
+    missing = [k for k in fields if k not in np.load(npz_path).files]
+    if missing:
+        raise ValueError(f"{npz_path}: activation aerosol file lacks {missing}")
+    return load_setup(npz_path, top_lev)
+
+
 def cirrus_aerosol_forcing(npz_path, setup, t, held=None, cells=None, fields=CIRRUS_FIELDS, suffix="_logm"):
     """Host side, as cam6_aerosol_forcing: the two records bracketing model time ``t`` [noleap days since
     Jan 1], reloaded when the bracket moves, and this step's fact1.  ``fields``/``suffix``: the npz keys
@@ -113,5 +131,5 @@ def cirrus_aerosol_at_model_levels(aer, setup, pmid, log=True):
     return {v: one(v) for v in aer["rec"]}
 
 
-__all__ = ["CIRRUS_FIELDS", "CirrusAerosolSetup", "map_to_cells", "load_setup", "cirrus_aerosol_forcing",
-           "cirrus_aerosol_at_model_levels"]
+__all__ = ["ACTIVATION_FIELDS", "activation_fields", "CIRRUS_FIELDS", "CirrusAerosolSetup", "map_to_cells", "load_setup",
+           "load_activation_setup", "cirrus_aerosol_forcing", "cirrus_aerosol_at_model_levels"]

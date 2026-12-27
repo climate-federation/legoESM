@@ -1,10 +1,12 @@
 ! CAM6 dropmixnuc oracle for tests/atmosphere/hydrostatic/unit/test_cam6_dropmixnuc_oracle.py.
 ! Contents: (1) stub modules (B7 shim: physconst = legoesm.constants read from input; qsat = legoesm.thermo
-! saturation_specific_humidity; erf = intrinsic; prescribed aerosol: prog_modal_aero = .false., cloud-borne = 0);
+! saturation_specific_humidity; erf = intrinsic; prescribed aerosol: prog_modal_aero = .false.; cloud-borne = 0,
+! or with any command-line argument cw_share of (droplets + 2e7 per kg), so that cloud-free layers hold some too);
 ! (2) the CAM6 reference ndrop.F90 VERBATIM except history I/O statements (addfld / add_default / outfld),
 ! which are commented out with the prefix !ORACLE-REMOVED; (3) a driver.
 ! Build: gfortran -O0 -ffree-line-length-none -fno-fast-math -J /tmp cam6_ndrop_dropmixnuc_oracle.F90 -o o
-!        ./o < cam6_ndrop_dropmixnuc_oracle_cases.txt
+!        ./o < cam6_ndrop_dropmixnuc_oracle_cases.txt > cam6_ndrop_dropmixnuc_oracle_expected.txt
+!        ./o cw < cam6_ndrop_dropmixnuc_oracle_cases.txt > cam6_ndrop_dropmixnuc_oracle_expected_cw.txt
 ! ---- Stub modules for the CAM6 ndrop.F90 dropmixnuc oracle (B7 shim) ----------------
 module shr_kind_mod
   implicit none
@@ -161,7 +163,7 @@ contains
   subroutine outfld()
   end subroutine outfld
 end module cam_history
-module rad_constituents   ! MAM4 layout and aerosol fields of the case; cloud-borne = 0
+module rad_constituents   ! MAM4 layout and aerosol fields of the case
   use shr_kind_mod, only: r8 => shr_kind_r8
   use ppgrid, only: pcols, pver
   use physics_types, only: physics_state
@@ -172,7 +174,7 @@ module rad_constituents   ! MAM4 layout and aerosol fields of the case; cloud-bo
   real(r8) :: sigmag_c(nmode_c), dgnumlo_c(nmode_c), dgnumhi_c(nmode_c)
   real(r8) :: dens_c(nmode_c, maxspec), hyg_c(nmode_c, maxspec)
   real(r8), target :: num_a(pcols,pver,nmode_c), mass_a(pcols,pver,nmode_c,maxspec)
-  real(r8), target :: zero_c(pcols,pver,nmode_c,0:maxspec)
+  real(r8), target :: cloudborne_c(pcols,pver,nmode_c,0:maxspec)
 contains
   subroutine rad_cnst_get_info(list_idx, m, l, nmodes, nspec, num_name, num_name_cw, spec_name, spec_name_cw)
     integer, intent(in) :: list_idx
@@ -208,7 +210,7 @@ contains
     if (phase == 'a') then
       num => num_a(:,:,m)
     else
-      num => zero_c(:,:,m,0)
+      num => cloudborne_c(:,:,m,0)
     end if
   end subroutine rad_cnst_get_mode_num
   subroutine rad_cnst_get_aer_mmr(list_idx, m, l, phase, state, pbuf, mmr)
@@ -220,7 +222,7 @@ contains
     if (phase == 'a') then
       mmr => mass_a(:,:,m,l)
     else
-      mmr => zero_c(:,:,m,l)
+      mmr => cloudborne_c(:,:,m,l)
     end if
   end subroutine rad_cnst_get_aer_mmr
   subroutine rad_cnst_get_mam_mmr_idx(m, l, idx)
@@ -2223,6 +2225,7 @@ program dropmixnuc_oracle
   type(physics_buffer_desc), pointer :: pbuf(:) => null()
   real(r8) :: dtmicro, wsub(pcols,pver), cldn(pcols,pver), cldo(pcols,pver), cldliqf(pcols,pver)
   real(r8) :: tendnd(pcols,pver), factnum(pcols,pver,nmode_c)
+  real(r8), parameter :: cw_share(nmode_c) = (/0.90_r8, 0.06_r8, 0.03_r8, 0.01_r8/)
   integer :: i, k, m, l, ncase, ic
   read(*,*) pi, rhoh2o, mwh2o, r_universal, rh2o, gravit, latvap, cpair, epsilo, rair, tmelt
   read(*,*) trop_cloud_top_lev
@@ -2233,7 +2236,7 @@ program dropmixnuc_oracle
     read(*,*) (dens_c(m,l), l=1,nspec_c(m))
     read(*,*) (hyg_c(m,l), l=1,nspec_c(m))
   end do
-  zero_c = 0._r8
+  cloudborne_c = 0._r8
   call ndrop_init()
   read(*,*) ncase
   do ic = 1, ncase
@@ -2258,6 +2261,11 @@ program dropmixnuc_oracle
       end do
       state%rpdel(i,:) = 1._r8/state%pdel(i,:)
       state%omega(i,:) = 0._r8
+      if (command_argument_count() > 0) then
+        do m = 1, nmode_c
+          cloudborne_c(i,:,m,0) = cw_share(m)*(state%q(i,:,1) + 2.e7_r8)
+        end do
+      end if
     end do
     call dropmixnuc(state, ptend, dtmicro, pbuf, wsub, cldn, cldo, cldliqf, tendnd, factnum)
     do i = 1, pcols
