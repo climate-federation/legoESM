@@ -119,7 +119,8 @@ def _patch_land_loaders(monkeypatch):
             params = bare_land_surface_params(n)._replace(albedo_veg=f(0.15))
         # Every column covered by one plant type, so the gap-filler keeps these
         # values instead of reverting them to bare soil.
-        gsd = SimpleNamespace(pft_frac=np.ones((n, 1), dtype=np.float32))
+        gsd = SimpleNamespace(pft_frac=np.ones((n, 1), dtype=np.float32),
+                              organic=jnp.full((n, land_config.soil_grid.n_layers), 65.0))
         return land_config, params, gsd
 
     monkeypatch.setattr(_bd, "init_land_surface_data", _fake_land_surface_data)

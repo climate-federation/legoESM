@@ -43,6 +43,7 @@ def test_point_extract_nearest_and_fields(tmp_path):
     assert pp.dominant_pft == "broadleaf_evergreen_tropical"
     assert np.isclose(pp.lai_monthly.max(), 5.0)
     assert np.isclose(pp.sand_pct, 40.0) and np.isclose(pp.clay_pct, 20.0)
+    assert np.isclose(pp.organic, 5.0)
     assert pp.soil_color == 7
 
 
