@@ -8,8 +8,8 @@ OBSERVED per-archetype SOC derived from the surfdata organic-carbon field:
 
 * column SOC [kgC/m2] of a grid cell = the vertical integral of the per-layer
   organic-carbon density over the soil column, ``sum_layer organic * dz`` (from
-  ``global_surface_data.GlobalSurfaceData.organic`` [kg/m3] and the soil-layer
-  thicknesses ``DZSOI`` [m]);
+  0.58 times the organic MATTER of ``global_surface_data.GlobalSurfaceData.organic``
+  [kg/m3] and the soil-layer thicknesses ``DZSOI`` [m]);
 * the per-archetype target = the COVER-WEIGHTED mean of that column SOC over the
   grid cells assigned to the archetype (via ``cell_archetype_id`` /
   ``cell_archetype_weight`` from
