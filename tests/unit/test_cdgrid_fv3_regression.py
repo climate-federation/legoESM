@@ -10294,29 +10294,17 @@ class TestCosineBellGoldFileIter712(unittest.TestCase):
         # (2) Per-face max — catches face-specific drift that a global
         # max wouldn't detect.
         f_max = np.array([float(h_np[f].max()) for f in range(6)])
-        # Iter-914 rebaseline: drift caused by iter-878's monotonicity-
-        # overshoot limiter LHS-factor fix (also affecting `_ppm_1d` in
-        # `fv_tp_2d.py`).  Pre-iter-878 the limiter condition missed a
-        # `dq` factor on the LHS; iter-878 added it to match CW84 /
-        # Fortran pert_ppm.  Cosine bell (non-monotone at peak)
-        # responds to this fix: face-3 max drifted -0.046, face-4 tail
-        # +1.91 (the iter-878 limiter is less aggressive on the
-        # advection tail), face-0 leakage +0.026.
+        # Renewed 2026-12-27 (#2969): face 0 moved in steps with fixes of the grid
+        # geometry (0.48249 July, 0.48274 #1483, 0.48275 #2483), last to 0.48287
+        # when the geometry of a float32 grid was built in float64 (#2760).
         # Face 3 holds the bell peak.
-        self.assertAlmostEqual(f_max[3], 896.2488403320312, places=2,
+        self.assertAlmostEqual(f_max[3], 896.2476, places=2,
             msg=f"Face-3 max (bell peak) fingerprint changed: {f_max[3]:.3f}")
-        # Face 4 has a tail from the advection path.  Iter-914
-        # relaxed the precision from places=4 to places=2 because the
-        # iter-878 limiter fix produces a 26 % drift in this tail
-        # (7.25 → 9.16 m).  This is a structural change, not a small
-        # numerical drift, so the looser pin reflects that the tail
-        # value is sensitive to limiter implementation choice.
-        self.assertAlmostEqual(f_max[4], 9.162005424499512, places=2,
+        # Face 4 has a tail from the advection path.
+        self.assertAlmostEqual(f_max[4], 9.1627, places=2,
             msg=f"Face-4 max (tail) fingerprint changed: {f_max[4]:.4f}")
-        # Face 0 has minor leakage; bound it tightly.  Iter-914
-        # relaxed places=5 → places=4 because the iter-878 fix
-        # produces a +5.6 % drift here.
-        self.assertAlmostEqual(f_max[0], 0.48261451721191406, places=4,
+        # Face 0 has minor leakage; bound it tightly.
+        self.assertAlmostEqual(f_max[0], 0.482871, places=4,
             msg=f"Face-0 max (leakage) fingerprint changed: {f_max[0]:.5f}")
         # Faces 1, 2, 5: the bell never advects here within 1 day — should
         # be EXACTLY zero (after transport_step's mass clip + rescale).

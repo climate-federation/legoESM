@@ -10,6 +10,8 @@ Run with ``XLA_FLAGS=--xla_force_host_platform_device_count=4``.
 """
 from __future__ import annotations
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -44,8 +46,8 @@ def _state(mesh, nl):
                    units="m2/s2"))
 
 
-@pytest.fixture(scope="module")
-def mesh_sigma():
+@functools.lru_cache(maxsize=None)
+def _mesh_sigma(prec):
     if len(jax.devices("cpu")) < N_DEV:
         pytest.skip(f"needs XLA_FLAGS=--xla_force_host_platform_device_count={N_DEV}")
     from legoesm.grids.vertical import create_sigma_coordinate
@@ -61,8 +63,6 @@ def _run(mesh, sigma, wide, integ, prec, monkeypatch):
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pem
     from legoesm.parallel.mesh import create_voronoi_device_mesh, replicate_pytree
     from legoesm.parallel.sharded_dynamics import make_voronoi_sharded_step
-    if prec == "fp32":   # an x64 session starts in the fp64 policy
-        set_policy(PrecisionPolicy.fp32())
     monkeypatch.setenv("LEGOESM_MPAS_WIDE_HALO", "1" if wide else "0")
     dev = create_voronoi_device_mesh(nCells=mesh.nCells, nEdges=mesh.nEdges,
                                      nVertices=mesh.nVertices, n_devices=N_DEV)
@@ -90,11 +90,12 @@ def _run(mesh, sigma, wide, integ, prec, monkeypatch):
 @pytest.mark.parametrize("prec", ["fp64", "fp32"])
 @pytest.mark.parametrize("integ", INTEGS)
 @pytest.mark.parametrize("wide", [False, True], ids=["default_halo", "wide_halo"])
-def test_sharded_step_keeps_terrain_bitwise(mesh_sigma, wide, integ, prec,
-                                            monkeypatch):
+def test_sharded_step_keeps_terrain_bitwise(wide, integ, prec, monkeypatch):
     if prec == "fp64" and not jax.config.jax_enable_x64:
         pytest.skip("fp64 arm needs JAX_ENABLE_X64=1")
-    mesh, sigma = mesh_sigma
+    if prec == "fp32":   # an x64 session starts in the fp64 policy
+        set_policy(PrecisionPolicy.fp32())
+    mesh, sigma = _mesh_sigma(prec)
     s0, s1, seen = _run(mesh, sigma, wide, integ, prec, monkeypatch)
     t0, t1 = np.asarray(s0.phis.data), np.asarray(s1.phis.data)
     assert t0.dtype == np.dtype(np.float64 if prec == "fp64" else np.float32)

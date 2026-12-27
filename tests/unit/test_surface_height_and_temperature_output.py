@@ -187,6 +187,8 @@ def test_skin_temperature_blend_reaches_native_accumulator():
         dc._spatial_monthly.finalize(min_sample_fraction=0)['field_2d_ts'][0], actual)
 
 
+# The first CLM call fixes the precision of the lookup tables for the whole process.
+@pytest.mark.usefixtures("float64")
 def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     from legoesm.land.canopy.clm_ml_interface import (
         refresh_reference_height, _build_stubs, _ensure_clm_initialized)
