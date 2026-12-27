@@ -57,7 +57,9 @@ from legoesm.atmosphere.physics.thermodynamics import (
 )
 from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
 from legoesm.atmosphere.physics.turbulence.clubb import (
+    MIXED_HYDROMETEORS,
     CLUBBConfig,
+    hydrometeor_mixing_form,
     init_clubb_moments,
     pack_clubb_moments,
 )
@@ -547,6 +549,17 @@ def _clubb_mf_kwargs(turbulence_config, phys_state, ncol):
         return {}
     pblh = getattr(phys_state, "pblh", None) if phys_state is not None else None
     return {"mf_pblh": None if pblh is None else jnp.reshape(pblh, (ncol,))}
+
+
+def _hydrometeor_mixing_kwargs(carry_field, config, tracers, shape):
+    """``{"hydrometeors": {name: (ncol, nlev)}}`` for prognostic CLUBB with
+    ``hydrometeor_mixing`` on (whatever of MIXED_HYDROMETEORS the host carries),
+    else ``{}``.  Static on the config."""
+    if carry_field != "clubb_moments" or hydrometeor_mixing_form(config) == "off":
+        return {}
+    return {"hydrometeors": {
+        n: jnp.asarray(getattr(tracers[n], "data", tracers[n])).reshape(shape)
+        for n in MIXED_HYDROMETEORS if n in (tracers or {})}}
 
 
 def _prognostic_clubb_lat_kwargs(carry_field, lat_fn):
@@ -1438,11 +1451,11 @@ def _make_mpas_turbulence(
     # static selector validated here on the static config.
     _ice_tile_law = getattr(getattr(scheme_config, "surface", None),
                             "sea_ice_tile_law", "ocean")
-    if _ice_tile_law not in ("ocean", "tiled", "ice_most"):
+    if _ice_tile_law not in ("ocean", "tiled", "ice_most", "cice"):
         raise ValueError(
             "Unknown ice-tile bulk-law scheme "
             f"SurfaceLayerConfig.sea_ice_tile_law={_ice_tile_law!r}; "
-            "expected one of ('ocean', 'tiled', 'ice_most').")
+            "expected one of ('ocean', 'tiled', 'ice_most', 'cice').")
     # Static feature gate (build-time closure constant, not traced): with it off
     # the liquid exchange below is absent from the trace entirely.
     _liquid_partition = (bool(turbulence_config.liquid_partition)
@@ -1745,11 +1758,12 @@ def _make_mpas_turbulence(
             # scheme -- the same one-sided contrast the helper exists to
             # prevent, surviving in the one place that did not call it
             # (codex).  Height measured from the LOCAL surface.
-            def _bulk(_T_s, _q_s, _cfg=step_config.surface):
+            def _bulk(_T_s, _q_s, _cfg=step_config.surface, ice_tile=False):
                 return surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
                     _T_s, _q_s, rho[:, -1], _cfg,
                     z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff,
+                    ice_tile=ice_tile,
                 )
 
             def _evap_of(_lh_t, _T_s, _scheme=step_config.surface.bulk_scheme):
@@ -1802,30 +1816,33 @@ def _make_mpas_turbulence(
                         bulk_scheme="constant")
                     _q_ice_t = saturation_specific_humidity(
                         _T_ice_t, p_s.reshape(nCells))
-                elif _ice_tile_law == "ice_most":
-                    # Candidate, not a production recommendation (#2933 B2).
+                elif _ice_tile_law in ("ice_most", "cice"):
+                    # ice_most: candidate, not a production recommendation (#2933 B2).
                     # Reuse the fixed-roughness solver and SHEBA stable fit;
                     # ocean roughness/Charnock and saline humidity do not
                     # describe an ice surface. The shared ice default is the
                     # existing SeaIceConfig roughness, not a new calibration.
+                    # cice: CESM2's sea-ice law; charges the constant L_s.
                     if (step_config.surface.prescribed_lhflx_w_m2 is not None
                             or step_config.surface.prescribed_evap_kg_m2_s is not None):
                         raise ValueError(
-                            "ice_most requires computed ice heat/water fluxes; "
+                            f"{_ice_tile_law} requires computed ice heat/water fluxes; "
                             "a prescribed latent or water flux has no ice phase "
                             "contract for the sublimation conversion")
-                    _ice_cfg = step_config.surface._replace(
-                        bulk_scheme="most", z0=constants.z0_ice_default,
-                        stability_scheme="grachev2007_sheba",
-                        unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
-                        thermo_convention="legoesm")
+                    _ice_cfg = step_config.surface._replace(bulk_scheme="cice")
+                    if _ice_tile_law == "ice_most":
+                        _ice_cfg = step_config.surface._replace(
+                            bulk_scheme="most", z0=constants.z0_ice_default,
+                            stability_scheme="grachev2007_sheba",
+                            unstable_scheme="businger_dyer", gustiness_w_zi=0.0,
+                            thermo_convention="legoesm")
                     _q_ice_t = saturation_specific_humidity_ice(
                         _T_ice_t, p_s.reshape(nCells))
                 else:
                     _ice_cfg = step_config.surface
                     _q_ice_t = _q_non_land(_T_ice_t)
                 _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i, *ice_exchange = _bulk(
-                    _T_ice_t, _q_ice_t, _ice_cfg)
+                    _T_ice_t, _q_ice_t, _ice_cfg, ice_tile=True)
                 if _ice_tile_law == "ice_most":
                     # The MOST call charged L_v(T); retain its exact water
                     # flux, charging the ice reservoir L_s(T) instead. The
@@ -2249,6 +2266,8 @@ def _make_mpas_turbulence(
                 **_sfc_kw,
                 **_prognostic_clubb_lat_kwargs(carry_field, _mesh_lat),
                 **_clubb_mf_kwargs(turbulence_config, phys_state, nCells),
+                **_hydrometeor_mixing_kwargs(carry_field, step_config,
+                                             state.tracers, (nCells, nlev)),
                 **_mynn_kw,
                 **_ysu_lane_kwargs(carry_field, nCells, land_fraction=f_land,
                                    cell_area=mesh.grid_area),
@@ -2359,19 +2378,21 @@ def _make_mpas_turbulence(
                 )
             else:
                 tracer_tends["q_c"] = turb_out.dq_c_dt.reshape(_qc_raw.shape)
+        # CLUBB's mixing of ice, rain, snow and their numbers
+        _exchange = dict(turb_out.dq_hydrometeors_dt or {})
         if scheme_name in ("mynn25", "ifs_vdf", "icon_turb", "icon_vdiff"):
             # These schemes publish condensate exchange once. ICON publishes
             # liquid diffusion only. MYNN (N6), IFS VDF (REPQMI) and ICON TTE can
             # also publish ice exchange.
-            for _nm, _dq in (("q_c", turb_out.dq_c_dt),
-                             ("q_i", turb_out.dq_i_dt)):
-                if _dq is None:
-                    continue
-                _raw = state.tracers[_nm]
-                tracer_tends[_nm] = (
-                    _raw.replace(data=_dq.reshape(_raw.data.shape),
-                                 name=f"d{_nm}_dt_turb")
-                    if hasattr(_raw, "replace") else _dq.reshape(_raw.shape))
+            _exchange = {"q_c": turb_out.dq_c_dt, "q_i": turb_out.dq_i_dt}
+        for _nm, _dq in _exchange.items():
+            if _dq is None:
+                continue
+            _raw = state.tracers[_nm]
+            tracer_tends[_nm] = (
+                _raw.replace(data=_dq.reshape(_raw.data.shape),
+                             name=f"d{_nm}_dt_turb")
+                if hasattr(_raw, "replace") else _dq.reshape(_raw.shape))
         if _det is not None:
             for _nm, _d, _u in zip(("q_c", "q_i", "N_c", "N_i"), _det[1:],
                                    ("kg/kg/s", "kg/kg/s", "1/kg/s", "1/kg/s")):

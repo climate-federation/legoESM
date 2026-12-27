@@ -80,7 +80,7 @@ EXTRA+=(${PROBE_FLAGS})
 # PYTHONPATH to a worktree's packages/*:src to run another commit on the same venv.
 # FORCE_CPU=1: run the JAX CPU backend on whatever node this lands on (e.g. a
 # GPU-partition node billed to the GPU account): hide the GPU from CUDA and
-# pin JAX to cpu, so neither JAX nor legoesm.runtime.backend sees a device.
+# pin JAX to cpu, so neither JAX nor legoesm.core.backend sees a device.
 : "${FORCE_CPU:=0}"
 if [[ "${FORCE_CPU}" == "1" ]]; then
   export JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES=-1

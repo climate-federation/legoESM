@@ -14,7 +14,7 @@ import inspect
 import jax
 import pytest
 
-from legoesm.runtime import backend as bk
+from legoesm.core import backend as bk
 
 
 def test_enable_persistent_compile_cache_sets_dir(tmp_path, monkeypatch):

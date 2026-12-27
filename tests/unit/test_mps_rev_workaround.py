@@ -37,7 +37,7 @@ def test_reverse_fusion_correct_on_default_backend():
     configure_backend workaround, on CPU/GPU it is a trivial pass that
     pins the semantics the workaround must reproduce.
     """
-    from legoesm.runtime.backend import configure_backend
+    from legoesm.core.backend import configure_backend
 
     configure_backend()
     u = jnp.arange(13.0, dtype=jnp.float32)
@@ -86,7 +86,7 @@ def test_cdgrid_al_gradient_determinant_positive():
 @pytest.mark.skipif(not _has_mps(), reason="mps backend not available")
 def test_mps_probe_and_workaround_idempotent():
     """The probe detects the platform truthfully and re-applying is safe."""
-    from legoesm.runtime.backend import (
+    from legoesm.core.backend import (
         _apply_mps_rev_workaround, configure_backend,
     )
 

@@ -20,9 +20,9 @@ from legoesm.parallel.device_config import (
     _estimate_device_memory,
     _recommended_batch_size,
 )
-# The XLA-flag helpers live in runtime.backend (device_config imports them from
+# The XLA-flag helpers live in core.backend (device_config imports them from
 # there); import from their actual home, not the module they moved out of.
-from legoesm.runtime.backend import (
+from legoesm.core.backend import (
     set_xla_flags,
     TPU_XLA_FLAGS,
     NVIDIA_GPU_XLA_FLAGS,
@@ -304,18 +304,18 @@ class TestXLAFlags:
               Unknown flag in XLA_FLAGS:
               --intra_op_parallelism_threads=N
 
-        `runtime.backend.configure_backend('cpu')` previously wrote
+        `core.backend.configure_backend('cpu')` previously wrote
         this flag unconditionally (when XLA_FLAGS was unset), making
         the canonical CPU bootstrap crash at first `jnp.zeros(...)`.
 
-        This test line-scans `runtime/backend.py` and the sibling
+        This test line-scans `core/backend.py` and the sibling
         `parallel/device_config.py` for executable (non-comment)
         emission of the `intra_op_parallelism_threads` XLA flag so
         a future refactor can't silently re-introduce the crash.
         """
         from tests.legoesm_paths import legoesm_source_path
         for rel_path in (
-            "runtime/backend.py",
+            "core/backend.py",
             "parallel/device_config.py",
         ):
             src = legoesm_source_path(rel_path).read_text()
@@ -346,14 +346,14 @@ class TestXLAFlags:
         Historical state had two separate call sites that made this
         update in multi-host mode:
           1. `parallel.device_config._configure_tpu` (iter-149)
-          2. `runtime.backend.configure_backend('tpu')` (iter-150)
+          2. `core.backend.configure_backend('tpu')` (iter-150)
 
         The device_config path was deleted (ponytail #12); this test
         mocks `jax.process_count() → 2` (simulating a 2-host TPU pod)
         and asserts the runtime entry point does not raise
         AttributeError on the removed config option.
         """
-        from legoesm.runtime.backend import configure_backend
+        from legoesm.core.backend import configure_backend
 
         # Path 1: configure_backend('tpu') — canonical runtime entry
         # point.  It queries `jax.process_count()` internally to decide
@@ -380,7 +380,7 @@ class TestXLAFlags:
         from tests.legoesm_paths import legoesm_source_path
         for rel_path in (
             "parallel/device_config.py",
-            "runtime/backend.py",
+            "core/backend.py",
         ):
             src = legoesm_source_path(rel_path).read_text()
             docstring_lines = _docstring_line_numbers(src)
@@ -551,7 +551,7 @@ class TestGPUVendorDetection:
 
     def test_nvidia_detected_from_device_kind(self):
         """NVIDIA GPU detected from device_kind string."""
-        from legoesm.runtime.backend import _is_nvidia_gpu, _is_amd_gpu, gpu_vendor
+        from legoesm.core.backend import _is_nvidia_gpu, _is_amd_gpu, gpu_vendor
         with patch("jax.devices",
                    return_value=[MagicMock(device_kind="NVIDIA A100-SXM4-40GB")]):
             assert _is_nvidia_gpu()
@@ -560,7 +560,7 @@ class TestGPUVendorDetection:
 
     def test_amd_detected_from_device_kind(self):
         """AMD GPU detected from device_kind string."""
-        from legoesm.runtime.backend import _is_nvidia_gpu, _is_amd_gpu, gpu_vendor
+        from legoesm.core.backend import _is_nvidia_gpu, _is_amd_gpu, gpu_vendor
         with patch("jax.devices",
                    return_value=[MagicMock(device_kind="AMD Instinct MI250X OAM")]):
             assert not _is_nvidia_gpu()
@@ -569,7 +569,7 @@ class TestGPUVendorDetection:
 
     def test_unknown_vendor_on_cpu(self):
         """CPU backend returns 'unknown' vendor."""
-        from legoesm.runtime.backend import gpu_vendor
+        from legoesm.core.backend import gpu_vendor
         with patch("jax.devices",
                    return_value=[MagicMock(device_kind="cpu")]):
             assert gpu_vendor() == "unknown"
@@ -582,7 +582,7 @@ class TestGPUVendorDetection:
     def test_fusion_autotuner_off_for_repeatable_launches(self):
         """#2867: the fusion autotuner picks a reduction emitter by timing,
         so identical fresh launches on one GPU split in the last bit."""
-        from legoesm.runtime.backend import (
+        from legoesm.core.backend import (
             installed_jaxlib_version, repeatable_reduction_flags)
         if not repeatable_reduction_flags(installed_jaxlib_version()):
             pytest.skip("installed jaxlib older than the verified minimum")
@@ -596,7 +596,7 @@ class TestGPUVendorDetection:
         ("garbage", False), (None, False)])
     def test_fusion_autotuner_flag_only_for_verified_jaxlib(self, ver, on):
         """XLA aborts on an unknown flag: older jaxlib must not get it."""
-        from legoesm.runtime.backend import repeatable_reduction_flags
+        from legoesm.core.backend import repeatable_reduction_flags
         assert bool(repeatable_reduction_flags(ver)) is on
 
     @pytest.mark.parametrize("env_val,expect_collectives", [
@@ -623,7 +623,7 @@ class TestGPUVendorDetection:
                  else "'COLLECTIVES' not in v and 'FUSION' in v "
                       "and 'CUSTOM_CALL' in v")
         code = (setup +
-                "from legoesm.runtime.backend import NVIDIA_GPU_XLA_FLAGS; "
+                "from legoesm.core.backend import NVIDIA_GPU_XLA_FLAGS; "
                 "v=NVIDIA_GPU_XLA_FLAGS['xla_gpu_enable_command_buffer']; "
                 f"assert {check}, v; print('OK')")
         env = {k: v for k, v in os.environ.items()

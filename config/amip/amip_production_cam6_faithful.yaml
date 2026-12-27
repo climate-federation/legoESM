@@ -34,10 +34,64 @@ physics_height_form: cam_fv            # CAM finite-volume geopotential heights
 cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
 zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
 
+# ---- terrain ----------------------------------------------------------------
+# The cam6 launcher names CESM2's own surface height (ETOPO); CAM's tool has
+# already smoothed it, so it is not smoothed again.
+topo_smoothing: 0
+
+# ---- smoothing of the resolved fields ---------------------------------------
+# Production's explicit smoothers of heat, wind and water are off.  Chosen
+# 2026-12-25 from 30-day January and July pairs on 120 km (mean map error over
+# eight fields, CESM2 = 1): 1.43 / 1.19 with them, 1.27 / 1.18 with these rows.
+# The up-down filter on temperature stays: without it the two top layers drift
+# apart by about 12 K in 30 days.  CAM has no such filter; a tenth of production's
+# strength is enough, because the parabolic transport below damps layer-to-layer
+# noise itself.
+k_h_scale: 0.0                         # no sideways temperature diffusion (the transport damps, below)
+a_h_scale: 0.0                         # no background wind viscosity ...
+mpas_sponge_del2_base_scale: 0.375     # ... but the top sponge keeps its strength
+mpas_qv_smooth_del4_m4s: 0.0           # no vapour smoother ...
+mpas_nu_vert4_t: 2.0e-7                # up-down filter on temperature, a tenth of production's
+mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried condensate into the stratosphere
+
+# ---- sideways transport by the resolved flow: CAM's setting for its MPAS core --
+# Third-order edge values with the full upwind part for heat and water (CAM's
+# namelist defaults: mpas_scalar_adv_order and mpas_theta_adv_order 3,
+# mpas_coef_3rd_order 1.0, mpas_monotonic), water limited by flux-corrected
+# transport.  Against second order (1-10 January 1979, 120 km, states of days
+# 4-10): variance of vapour at 300-570 km, 300 hPa, 2.0 -> 1.2 times CAM6's;
+# tropical cloud ice at -60 to -50 C 4.7 -> 3.7 mg/kg (CAM6, twelve states of
+# 1979: 4.3 +- 0.7); on day 10 the tropics at 200 hPa are 1.0 K colder and 14 %
+# drier.  KNOWN COST: the variance of temperature at the same scales and level falls
+# from 0.6 to 0.3 times that of the CAM6 run (finite-volume core).
+mpas_tracer_horizontal_scheme: flux_fct3
+mpas_tracer_coef_3rd_order: 1.0        # the upwind part, for water and heat
+mpas_theta_horizontal_scheme: mpas3
+
+# ---- vertical transport by the resolved flow: CAM-FV's parabolas --------------
+# Limited parabolas as in CAM-FV (te_map.F90), in place of the centred form for
+# heat and van Leer's limiter for water, which wear down the humidity step on top
+# of low cloud.  30-day pairs, January 1979 / July 1979, 120 km: the three
+# subtropical low-cloud decks reflect 12.5 / 16.5 W/m2 more sunlight and reach
+# CESM2's range.  KNOWN COST: the mean map error rises by 0.02 / 0.05 (CESM2 = 1),
+# from more cold cloud over the tropical seas.
+mpas_vert_advection_scheme: ppm        # heat; the energy fixer closes the global budget
+tracer_vertical_scheme: ppm            # water, ice, rain, snow and their numbers
+# The centred vertical transport damps nothing: the wind over tropical seas
+# zigzags from layer to layer 3 to 4 times as much as in CAM6 (-75 to -45 C).
+mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F90, kord 4)
+
 # ---- CLUBB host interface ---------------------------------------------------
 clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
-clubb_host_thetal_form: cam22          # CESM 2.2 liquid-water potential temperature
+clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation by the closure becomes cloud water
+# CESM 2.2 liquid-water potential temperature: a layer keeps the heat of its own
+# condensation.  KNOWN DIFFERENCE: the CESM 2.1 form (cam21) reproduces the 2.1
+# run's first CLUBB call to 1 %, this one makes 3 to 15 % more cloud water; but
+# cam21 leaves up to 19 W/m2 of latent heat to the column energy fixer in winter
+# storms, against 0.4 here (124 ocean columns, 1 January 1979).
+clubb_host_thetal_form: cam22
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
+clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3
@@ -148,7 +202,13 @@ morrison_cirrus_number_cap: mg2_nimax
 # dcnt/dcntmod, branch fix/cam6-fm-hetfrz); was the bulk-aerosol freezing
 # (cam6_bulk, ADDED 2026-12-09).  Widths: RULE 5 smooth defaults (0 = CAM).
 morrison_cirrus_mixed_phase_standin: cam6_hetfrz
-hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_cam6bias_2026-11/cam6_parity/inputdata/hetfrz_cesm2dust_r1_mpas6.npz
+# The file takes dust and soot inside droplets as 0.12 times the amount outside
+# (cloudborne_ratio).  INTERIM: that value gives the mean freezing rate of an
+# unchanged CESM 2.1 run on 1 January 1979 (124 ocean columns: 0.10 in the
+# Southern Ocean, 0.13 in the northern oceans); its own shares are 0.16 to 0.20.
+# The December file took 1 and froze about four times as much.  To be replaced by
+# the fields of a full reference year.
+hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/hetfrz_cesm2dust_r012_mpas6.npz
 morrison_hetfrz_T_width_K: 0.1
 morrison_hetfrz_rel_width: 0.01
 # New-crystal seed radius: CAM6 MG2 mi0 = 4/3 pi rhoi (1 um)^3 (micro_mg_utils.F90:126,150),
@@ -166,3 +226,20 @@ cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 
 # share only).  Measured: binds in 0 of 4096 July columns.
 cam_dew_limiter: true
 cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)
+
+# ---- snow and trees (CLM5) ----------------------------------------------------
+land_canopy_snow_masking: true         # trees hide the snow on the ground
+land_canopy_snow: true                 # snow held on leaves and branches brightens them
+land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
+# ---- sea ice (CICE 5) ---------------------------------------------------------
+# Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
+# ice, heat of sublimation.  Without this line the open-sea law runs on the ice
+# skin and gives half of the original's evaporation from Arctic sea ice in July
+# (4.5 against 9.5 W/m2 for the same air and skin).
+sea_ice_tile_law: cice
+# ---- ice sheets (CLM5) --------------------------------------------------------
+# CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
+# and release heat like deep ice: under the original's skin temperature of 1979
+# the ground's heat flux swings by +-12 instead of +-4 W/m2 over the year on the
+# Antarctic plateau.
+land_ice_sheet_firn_density_kg_m3: 400.0
