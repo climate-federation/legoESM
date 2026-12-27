@@ -924,7 +924,7 @@ def _checked_toy(bad_draws, extra):
     def vg(q, x):
         keys.append(tuple(np.asarray(x["key"])))
         g = g0 + 0.1 * q.raw + (jnp.asarray(extra) if len(keys) <= bad_draws else 0.0)
-        return (loss(q, x), {}), T_params(g)
+        return (loss(q, x), {"finite": {}}), T_params(g)
     return p, g0, loss, vg, keys, {"key": jax.random.PRNGKey(3)}
 
 
@@ -952,6 +952,18 @@ def test_checked_gradient_step_is_short_enough_for_a_bending_loss():
     # exact at the point, but the slope changes 1e-5 away: a step of 1e-4 would reject it
     bent = lambda q, x: loss(q, x) + 0.01 * jnp.maximum(jnp.max(jnp.abs(q.raw)) - 1e-5, 0.0)
     assert T.checked_gradient(vg, bent, p, x)[1] is not None
+    assert len(keys) == 1
+
+
+def test_checked_gradient_stops_on_a_day_that_is_not_finite():
+    """Also when the draw would be refused: a finite loss does not show a broken unscored field."""
+    p, _, loss, vg, keys, x = _checked_toy(99, [1.0] * 8)
+
+    def broken(q, y):
+        (l, _), g = vg(q, y)
+        return (l, {"finite": {"['memory']": np.array([True, False])}}), g
+    with pytest.raises(SystemExit, match="memory"):
+        T.checked_gradient(broken, loss, p, x)
     assert len(keys) == 1
 
 
@@ -1242,6 +1254,39 @@ def test_actual_epoch_callback_saves_full_energy_resume_metadata(tmp_path):
     assert ck['energy_scales_sha256']==T.energy_digest((tmp_path/'energy_scales.json').read_bytes())
     (tmp_path/'energy_scales.json').write_text('planted change')
     assert ck['energy_scales_sha256']!=T.energy_digest((tmp_path/'energy_scales.json').read_bytes())
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_actual_samples_closure_checks_the_start_once_and_never_on_resume(tmp_path, resumed):
+    import ast, inspect
+    from types import SimpleNamespace
+    main = ast.parse(inspect.getsource(T.main)).body[0].body
+    outer = ast.parse("def outer(stat_scale):\n    return samples_for").body[0]
+    outer.body[:0] = [n for n in main if isinstance(n, ast.FunctionDef) and n.name == "samples_for"
+                      or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "statistical_gate_done"]
+    assert len(outer.body) == 3
+    calls, scales = [], dict(mean=2., var=4., spec=8.)
+
+    def check(vg, params, samples, names, epoch, seed):
+        calls.append((epoch, [int(x["key"][1]) for x in samples]))
+        return "first update", {"A_h": 1.}
+    env = dict(vars(T), energy_access_gate=check, build_stat_sample=lambda O, store, d, *a: {"date": d},
+               scale_terms=lambda xs: scales, samples=[{"std": 1.}] * 4, dates=list("abcd"), cache={}, gate_cache=[],
+               a=SimpleNamespace(curriculum=False, stat_epochs=8, energy_stage2=True, seed=0, out=tmp_path, store=None,
+                                 stat_spinup_days=0, stat_window_days=10, forcing="none",
+                                 resume_checkpoint="ck" if resumed else None),
+               first_epoch=35, det_epochs=0, energy_start={"A_h": 3.}, energy_source={}, label="bulk",
+               **dict.fromkeys(("O", "wet3", "um", "vm", "base", "place", "kn", "params", "stat_vg")))
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[outer], type_ignores=[])), "<samples_for>", "exec"), env)
+    samples_for = env["outer"](scales if resumed else None)
+    keys = [[tuple(np.asarray(x["key"])) for x in samples_for(ep)] for ep in (36, 37)]
+    assert keys[0] != keys[1] and samples_for(37)[0]["scale"]["var"] == 4.
+    record = tmp_path / "energy_scales.json"
+    if resumed:
+        assert calls == [] and env["gate_cache"] == [] and not record.exists()
+    else:
+        assert len(calls) == 1 and env["gate_cache"] == ["first update"]
+        assert json.loads(record.read_text())["scales"] == scales
 
 
 def test_actual_energy_deterministic_eval_checks_unscored_memory_every_day():

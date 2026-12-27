@@ -647,6 +647,9 @@ def checked_gradient(vg, loss_fn, params, sample, label=""):
     for draw in range(draws):
         x = sample if draw == 0 else dict(sample, key=jax.random.fold_in(sample["key"], 1000 + draw))
         (loss, aux), g = vg(params, x)
+        lost = [k for k, v in aux["finite"].items() if not np.all(np.asarray(v))]
+        if lost:   # the loss does not see every field on every day
+            raise SystemExit(f"[{label}] not finite on some day: {lost}")
         if not np.isfinite(float(loss)):
             return (loss, aux), g                    # the callers stop on a non-finite loss
         raw = np.asarray(g.raw)
