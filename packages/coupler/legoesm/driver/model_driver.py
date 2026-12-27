@@ -2647,7 +2647,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     make_step_land_params_updater)
                 return make_step_land_params_updater(
                     _gsd, _scheme, glacier_alb=_alb, pft_root_params=_roots,
-                    plant_mix=_mix)
+                    plant_types=_mix)
 
             # Built lazily by the lane that consumes it (the MPAS land step).
             params_update_factory = _build_params_update

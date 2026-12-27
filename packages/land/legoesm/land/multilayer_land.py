@@ -136,6 +136,7 @@ from legoesm.land.surface_scheme import (
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
+    photoperiod_factor,
     static_canopy_roughness,
 )
 from legoesm.surface_albedo import (
@@ -547,12 +548,12 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
         snocan, _canopy_exposed_vai(lp, lai, swe, config),
         _canopy_snow_params(config), config.canopy_snow))
     if config.canopy_two_stream_albedo:
-        if lp.plant_mix is None or LAI_override is not None:
+        if lp.plant_types is None or LAI_override is not None:
             raise ValueError(
                 "canopy_two_stream_albedo needs every plant type of the column "
-                "(CanopyLandParams.plant_mix, make_step_land_params_updater("
-                "plant_mix=True)) with prescribed leaf area")
-        share, lai_p, sai_p, top_p, bot_p = jnp.moveaxis(lp.plant_mix, -1, 0)
+                "(CanopyLandParams.plant_types, make_step_land_params_updater("
+                "plant_types=True)) with prescribed leaf area")
+        share, lai_p, sai_p, top_p, bot_p = jnp.moveaxis(lp.plant_types, -1, 0)
         kinds = jnp.arange(share.shape[1])
         col = lambda x: jnp.broadcast_to(x, swe.shape)[:, None]
 
@@ -1071,6 +1072,8 @@ def _step_multilayer_land_impl(
             TgC_override=TgC_override,
             LAI_override=LAI_override,
             fwet=_fwet_pre,
+            photoperiod=(photoperiod_factor(lat, doy) if lat is not None
+                         and config.surface_scheme.photoperiod_capacity else None),
             fwet_per_supply=_wet_per_supply,
             # Warm start: the previous step's last converged canopy solution
             # (None on a state that does not carry the cache -> cold start).

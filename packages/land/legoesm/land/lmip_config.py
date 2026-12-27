@@ -77,7 +77,12 @@ _GRID_TYPES = ("latlon", "gaussian", "cubed_sphere",
 _LAND_MODES = ("multilayer", "slab")
 _SURFACE_SCHEMES = ("two_leaf_canopy", "simple_seb")
 _BULK_SCHEMES = ("most", "constant")
-_STOMATA_MODELS = ("ball_berry", "medlyn")
+_STOMATA_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
+# Switches of the two-leaf canopy (CanopyConfig fields of the same name).
+CANOPY_SWITCHES = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture")
+# Option of the land state, not of the canopy: leaf capacity acclimates to the
+# running 30-day mean air temperature (state.TgC); off = 25 degC everywhere.
+_GROWTH_TEMPERATURE = "growth_temperature"
 # Snow thermal scheme.  Only the single-node bulk SWE budget exists on this
 # lane today; the key is validated so a config naming the (future) multilayer
 # snow column fails loudly here instead of silently running different physics.
@@ -174,6 +179,18 @@ def validate_config(data: dict) -> LMIPConfig:
     if physics["stomatal_model"] not in _STOMATA_MODELS:
         raise ValueError(
             f"physics.stomatal_model={physics['stomatal_model']!r} not in {_STOMATA_MODELS}")
+    _switches = (*CANOPY_SWITCHES, _GROWTH_TEMPERATURE)
+    for _k in _switches:
+        if not isinstance(physics.setdefault(_k, False), bool):
+            raise ValueError(f"physics.{_k} must be a bool (got {physics[_k]!r})")
+    _canopy_only = [k for k in _switches if physics[k]]
+    if physics["stomatal_model"] == "ball_berry_clm":
+        _canopy_only.append("stomatal_model")
+    if _canopy_only and physics["surface_scheme"] != "two_leaf_canopy":
+        raise ValueError(f"physics.{'/'.join(_canopy_only)}: surface_scheme two_leaf_canopy only")
+    for _k in ("photoperiod_capacity", _GROWTH_TEMPERATURE):
+        if physics[_k] and physics["land_mode"] != "multilayer":
+            raise ValueError(f"physics.{_k}: land_mode multilayer only")
     physics.setdefault("stomata_enabled", False)
     physics.setdefault("snow_albedo_feedback", True)
     # Soil-water freeze/thaw (apparent-heat-capacity zero-curtain, off by

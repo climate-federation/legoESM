@@ -7,6 +7,7 @@ top-level re-exports.
 
 from __future__ import annotations
 
+import jax.numpy as jnp
 import numpy as np
 
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
@@ -89,6 +90,29 @@ def pft_lookup_arrays() -> dict[str, np.ndarray]:
         hc[i] = PFT_CANOPY_HEIGHT[biome]
     return {"vc3": vc3, "vc4": vc4, "rz0m": rz0m, "rd": rd,
             "hc": hc, "fc4": fc4, "is_veg": is_veg}
+
+
+def annual_leaf_area(gsd):
+    """``(ncol, npft)`` annual-mean leaf area index of every plant type (missing = 0)."""
+    lai = jnp.asarray(gsd.lai_monthly)
+    return jnp.mean(jnp.where(jnp.isfinite(lai), lai, 0.0), axis=0)
+
+
+def leaf_mixture(fracs, leaf_area_pft):
+    """``(ncol, 3)``: C4 share of a column's leaf area and the mean C3 and C4 leaf
+    capacity [umol m-2 s-1] of its plant types (``CanopyConfig.plant_mixture``).
+
+    A canopy's capacity is the sum over its leaves, so a type counts with its
+    cover ``fracs`` (ncol, npft) times its leaf area.  A pathway without leaves
+    gets capacity 0; its weight in the canopy is 0 as well.
+    """
+    lut = pft_lookup_arrays()
+    fc4, vc3, vc4 = (jnp.asarray(lut[k]) for k in ("fc4", "vc3", "vc4"))
+    leaves = fracs * leaf_area_pft
+    c3, c4 = jnp.sum(leaves * (1.0 - fc4), -1), jnp.sum(leaves * fc4, -1)
+    part = lambda a, whole: a / jnp.where(whole > 0.0, whole, 1.0)
+    return jnp.stack([part(c4, c3 + c4), part(jnp.sum(leaves * vc3, -1), c3),
+                      part(jnp.sum(leaves * vc4, -1), c4)], axis=-1)
 
 
 def cover1d(a):

@@ -326,7 +326,7 @@ def test_land_step_counts_every_plant_type():
     the trees shows (brighter than the dominant tree alone); the bare column stays
     bit for bit; refused without the masking or without the types."""
     a_off, sw_off = _step(True)
-    a_on, sw_on = _step(True, two_stream=True, plant_mix=_plant_mix())
+    a_on, sw_on = _step(True, two_stream=True, plant_types=_plant_mix())
     assert a_on[2] == a_off[2] and sw_on[2] == sw_off[2]
     assert a_on[1] > a_off[1] + 0.05, (a_on[1], a_off[1])
     cz = jnp.full(1, 0.5)
@@ -337,11 +337,11 @@ def test_land_step_counts_every_plant_type():
     want = float(rt.broadband_albedo(*want))
     np.testing.assert_allclose(a_on[0], want, rtol=1e-12)
     np.testing.assert_allclose(sw_on[0], (1.0 - want) * SW, rtol=1e-9)
-    night, _ = _step(True, sw=0.0, two_stream=True, plant_mix=_plant_mix())
+    night, _ = _step(True, sw=0.0, two_stream=True, plant_types=_plant_mix())
     assert _step.n_held == 0 and np.all(np.isfinite(night)) and 0.02 < night[0] < 0.3, night
     with pytest.raises(ValueError, match="canopy_two_stream_albedo"):
-        _step(False, two_stream=True, plant_mix=_plant_mix())
-    with pytest.raises(ValueError, match="plant_mix"):
+        _step(False, two_stream=True, plant_types=_plant_mix())
+    with pytest.raises(ValueError, match="plant_types"):
         _step(True, two_stream=True)
 
 
@@ -482,20 +482,20 @@ def test_updater_carries_every_plant_type():
     from legoesm.land.canopy import CanopyConfig
     nb, gsd = _boreal_gsd()
     at = (jnp.asarray([0.28, 0.28]), jnp.asarray(350.0), jnp.asarray(2000.0))
-    assert make_step_land_params_updater(gsd, CanopyConfig())(*at)[0].plant_mix is None
-    m = np.asarray(make_step_land_params_updater(gsd, CanopyConfig(), plant_mix=True)(*at)[0].plant_mix)
+    assert make_step_land_params_updater(gsd, CanopyConfig())(*at)[0].plant_types is None
+    m = np.asarray(make_step_land_params_updater(gsd, CanopyConfig(), plant_types=True)(*at)[0].plant_types)
     assert m.shape == (2, 17, 5)
     np.testing.assert_allclose(m[..., 0].sum(1), 1.0, rtol=1e-12)
     np.testing.assert_allclose(m[0, nb], [0.7, 1.5, 0.44, 16.0, 8.0], rtol=1e-12)
     np.testing.assert_allclose(m[0, 12], [0.3, 0.1, 0.3, 0.5, 0.0], rtol=1e-12)
     assert m[1, 0, 0] == 1.0 and not m[1, 1:, 0].any()
     hole = gsd._replace(pft_frac=gsd.pft_frac.at[:, 1].set(jnp.nan))
-    h = np.asarray(make_step_land_params_updater(hole, CanopyConfig(), plant_mix=True)(*at)[0].plant_mix)
+    h = np.asarray(make_step_land_params_updater(hole, CanopyConfig(), plant_types=True)(*at)[0].plant_types)
     np.testing.assert_array_equal(h[0], m[0])
     assert h[1, 0, 0] == 1.0 and not h[1, 1:, 0].any() and not h[1, :, 1:3].any()
     one = apply_canopy_updater(slice_canopy_updater(
-        precompute_canopy_updater(gsd, plant_mix=True), np.array([0])), at[0][:1], *at[1:])[0]
-    np.testing.assert_array_equal(np.asarray(one.plant_mix), m[:1])
+        precompute_canopy_updater(gsd, plant_types=True), np.array([0])), at[0][:1], *at[1:])[0]
+    np.testing.assert_array_equal(np.asarray(one.plant_types), m[:1])
 
 
 def test_optics_cache_is_safe_under_jit():
