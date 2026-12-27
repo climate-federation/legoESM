@@ -628,6 +628,19 @@ def coriolis_pair_weights(h_edge_3d, mesh, *, min_rule, depth_sum=False):
     return wf * jnp.where(h > 0, pair / jnp.where(h > 0, h, 1.0), 0.0)
 
 
+def coriolis_predictor_corrector(u, force, dt, coriolis, f_edge, mask):
+    """One step of ``du/dt = force + coriolis(u)``: predict with the old
+    rotation, turn the flow a fraction ``1/2 + (f dt)^2/8`` of the way there.
+
+    Heun's fraction 1/2 multiplies the energy of a rotating flow by
+    ``1 + (f dt)^4/4`` every step; the added part cancels that to
+    ``O((f dt)^6)`` where the flow turns at f and damps slower turning (short
+    waves on the edges) by less than ``(f dt)^4/4``.  Same cost and stencil."""
+    u_star = (u + dt * (force + coriolis(u))) * mask
+    theta = 0.5 + 0.125 * (f_edge * dt) ** 2
+    return (u + dt * (force + coriolis(u + theta * (u_star - u)))) * mask
+
+
 def apply_edge_weights(weights, u_edge, mesh):
     """``sum_e' weights(e, e') u_e'`` over ``edgesOnEdge``, for ``(nEdges,)`` or
     ``(nEdges, nlev)``; unused slots must carry weight zero."""

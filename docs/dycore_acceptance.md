@@ -1036,8 +1036,10 @@ diagnostics; see "Known debt"):
   the exchange between potential and kinetic energy: 1.2 to 1.9 % of what a 3 K
   wave exchanges is lost at 600 s, half of that at 300 s, the same share from 8 to
   48 hours (centred tracers, so no limiter mixing).
-- KNOWN: the MPAS barotropic substep turns the flow by Heun's method, which adds
-  `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (1e-9 at 60 s).
+- The MPAS barotropic substep turned the flow by Heun's method, which adds
+  `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (4e-10 measured at
+  60 s).  FIXED 2026-12-27: off-centred by `(f dt)^2 / 8`, it adds none and loses
+  2e-10 (`coriolis_predictor_corrector`; same cost and stencil).
 - The spectral ocean's free-surface damping, which its unsplit RK3 needs beyond
   T21 at 3600 s, takes 2.3 % of the energy a 2 K wave exchanges in 10 days, as heat.
   Without it and without friction the stepped budget closes to 4e-5 over 24 steps

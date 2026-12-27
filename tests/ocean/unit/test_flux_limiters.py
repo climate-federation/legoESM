@@ -289,3 +289,8 @@ def test_fct_sums_at_trace_amounts_fp32(scale):
     assert bool(jnp.all(jnp.isfinite(grad)))
     if scale > 0.0:
         assert abs(float(grad[2, 0]) - 1.0) < 1e-3
+        # the same derivative at any amount, inside the band too (rows 1 and 3)
+        unit = jnp.asarray([-2.0, 3e-5, 0.7, 0.0], jnp.float64)[:, None]
+        sums = jax.jit(jax.grad(lambda x: fct_in_out_sums(x, 1e-4)[1].sum()))
+        assert jnp.allclose(sums(out), sums(unit), rtol=0.0, atol=1e-5)
+        assert abs(float(sums(unit)[3, 0]) - 0.5) < 1e-3

@@ -10,6 +10,7 @@ from legoesm.core.operators_voronoi import (
     apply_edge_weights,
     centred_coriolis,
     coriolis_pair_weights,
+    coriolis_predictor_corrector,
     tangential_velocity,
     tangential_velocity_3d,
 )
@@ -99,14 +100,23 @@ def test_pure_rotation_keeps_its_energy(mesh):
         a = apply_edge_weights(c, u, mesh)
         return u + 0.5 * dt * (a + apply_edge_weights(c, u + dt * a, mesh))
 
-    def change(step):
-        end = jax.lax.fori_loop(0, 200, lambda _, x: step(x), u[:, 0])
-        return float(jnp.sum(weight * end ** 2) / jnp.sum(weight * u[:, 0] ** 2) - 1.0)
+    def change(step, start=u[:, 0]):
+        end = jax.lax.fori_loop(0, 200, lambda _, x: step(x), start)
+        return float(jnp.sum(weight * end ** 2) / jnp.sum(weight * start ** 2) - 1.0)
 
     assert -1e-6 < change(
         lambda x: centred_coriolis(
             x, x, dt, lambda y: apply_edge_weights(c, y, mesh), one)) < 1e-12
     assert change(heun) > 1e-4
+
+    def substep(u):      # the barotropic solver's: may lose a little, never gain
+        return coriolis_predictor_corrector(
+            u, 0.0, dt, lambda y: apply_edge_weights(c, y, mesh), mesh.fEdge, 1.0)
+
+    polar = (jnp.sin(mesh.latEdge) ** 2 * jnp.cos(mesh.lonEdge + mesh.angleEdge)).astype(u.dtype)
+    for start in (u[:, 0], polar):
+        assert -0.5 * change(heun, start) - 5e-3 < change(substep, start) < 0.0
+    assert change(heun, polar) > 0.05
 
 
 def test_centred_step_balances_a_steady_force(mesh):

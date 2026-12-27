@@ -5,7 +5,7 @@ Updates sea surface height (eta) and depth-averaged normal velocity
 (u_bar) using the fast gravity-wave CFL.
 
 Coriolis treatment: ``f·v_t(u_bar)`` is applied at every substep with
-the *current-substep* ``u_bar`` (evolving, semi-implicit Heun option).
+the *current-substep* ``u_bar`` (evolving, predictor-corrector option).
 ``F_slow_u`` passed in by the caller is the depth-mean of the full 3D
 baroclinic tendency with the planetary-Coriolis part subtracted (see
 ``ocean_pe_mpas.py``), so the barotropic substep can add online
@@ -28,6 +28,7 @@ import jax.numpy as jnp
 from legoesm.core.operators_voronoi import (
     apply_edge_weights,
     coriolis_pair_weights,
+    coriolis_predictor_corrector,
     divergence_cell,
     gradient_edge,
     vector_laplacian_del2,
@@ -230,10 +231,9 @@ def barotropic_substeps_mpas(
 
     # --- Fix 3: Semi-implicit Coriolis (trapezoidal predictor-corrector) ---
     # On Voronoi meshes, the (u, v_tangential) decomposition doesn't
-    # allow a direct Crank-Nicolson solve. Instead, use a trapezoidal
-    # predictor-corrector: predict u_star with old v_t, recompute v_t
-    # from u_star, and average. This is second-order and avoids the
-    # explicit f*dt instability at high latitudes.
+    # allow a direct Crank-Nicolson solve. Instead, a predictor-corrector
+    # with the off-centring that keeps the energy of a rotating flow
+    # (coriolis_predictor_corrector); second-order, no explicit f*dt instability.
     use_semi_implicit = config.semi_implicit_coriolis
     # f times the tangential velocity in energy-conserving pairs, at the
     # thickness of the start of the window.
@@ -343,20 +343,15 @@ def barotropic_substeps_mpas(
         # tendency: ``u_bar_c + dt * (...) * mask`` parses as
         # ``u_bar_c + (dt * (...) * mask)``, which masks the tendency
         # but leaves u_bar_c untouched at land edges.  Iter-61 audit fix.
-        cor_old = apply_edge_weights(coriolis_weights, u_bar_c, mesh)
+        force = -g * grad_eta + F_slow_u
         if use_semi_implicit:
-            # Heun predictor-corrector for Coriolis (#172 docs fix)
-            u_star = (u_bar_c + dt_baro * (
-                -g * grad_eta + cor_old + F_slow_u
-            )) * edge_mask
-            cor_star = apply_edge_weights(coriolis_weights, u_star, mesh)
-            u_bar_next = (u_bar_c + dt_baro * (
-                -g * grad_eta + 0.5 * (cor_old + cor_star)
-                + F_slow_u
-            )) * edge_mask
+            u_bar_next = coriolis_predictor_corrector(
+                u_bar_c, force, dt_baro,
+                lambda q: apply_edge_weights(coriolis_weights, q, mesh),
+                mesh.fEdge.astype(u_bar_c.dtype), edge_mask)
         else:
             u_bar_next = (u_bar_c + dt_baro * (
-                -g * grad_eta + cor_old + F_slow_u
+                force + apply_edge_weights(coriolis_weights, u_bar_c, mesh)
             )) * edge_mask
 
         # Divergence damping: add nu * grad(div(u_bar)) (#205).
