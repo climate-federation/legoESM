@@ -369,9 +369,10 @@ def test_snow_free_land_does_not_feel_the_snow_layer():
         cfg = _cfg(node=True)
         cfg = cfg._replace(thermal=cfg.thermal._replace(snow_insulation=node))
         s = init_multilayer_land_state(_N, cfg, T_init=283.0)
+        step = jax.jit(lambda s, cfg=cfg: step_multilayer_land_with_diagnostics(
+            s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp)[0])
         for _ in range(4):
-            s = step_multilayer_land_with_diagnostics(
-                s, f, cfg, 1.0, dt, lat=jnp.full(_N, 1.1), land_params=lp)[0]
+            s = step(s)
         end[node] = np.asarray(s.T_soil)
     assert np.abs(end[True][:, 0] - 283.0).max() > 0.1
     np.testing.assert_allclose(end[True], end[False], atol=1e-7)
@@ -384,13 +385,14 @@ def test_gradient_through_leaf_snow_the_snow_layer_and_the_implicit_ground():
     f = _forcing((258.0, 274.0, 258.0))
     st = init_multilayer_land_state(_N, cfg, T_init=262.0)
 
+    @jax.jit
     def T_new(x):
         s = st._replace(W_canopy_snow=jnp.asarray([5.0, 12.0, 0.0]) + jnp.asarray([x[0], x[0], 0.0]),
                         snow_depth=jnp.full(_N, 20.0) + x[1])
         return step_multilayer_land_with_diagnostics(
             s, f, cfg, 1.0, 1800.0, lat=jnp.full(_N, 1.1), land_params=lp)[0].T_snow[1]
 
-    g = np.asarray(jax.grad(T_new)(jnp.zeros(2)))
+    g = np.asarray(jax.jit(jax.grad(T_new))(jnp.zeros(2)))
     h = 1.0e-3
     fd = np.asarray([(T_new(h * e) - T_new(-h * e)) / (2 * h) for e in jnp.eye(2)])
     assert np.isfinite(g).all() and (np.abs(g) > 1e-6).all()
