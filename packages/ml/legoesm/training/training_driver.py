@@ -158,7 +158,7 @@ def build_mpas_training_segment(exp, physics_fn):
     reset them."""
     from legoesm.core.state import MPASHydrostaticState
     from legoesm.driver.mpas_diff_step import mpas_segment
-    from legoesm.forcing.time_utils import day_to_calendar
+    from legoesm.core.time_utils import day_to_calendar
     from legoesm.training.era5_to_state import MPASCarry
 
     if exp["hold_phys"] or exp["subcycle_rad"]:

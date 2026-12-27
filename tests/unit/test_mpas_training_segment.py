@@ -17,7 +17,7 @@ jax.config.update("jax_enable_x64", True)
 from legoesm.driver.config import (  # noqa: E402
     DycoreConfig, ExperimentConfig, GridConfig, OutputConfig)
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
-from legoesm.forcing.time_utils import day_to_calendar  # noqa: E402
+from legoesm.core.time_utils import day_to_calendar  # noqa: E402
 from legoesm.training.era5_to_state import MPASCarry  # noqa: E402
 from legoesm.training.training_driver import (  # noqa: E402
     build_mpas_training_segment)

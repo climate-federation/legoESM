@@ -109,5 +109,8 @@ def test_registry_builds_the_pruned_layouts():
     cn = build_variant("column_nn", nlev=8, grid=grid,
                        overrides={"kept_outputs": ("T", "q_v", "u", "v")})
     assert cn.n_output == 4 * 8
-    # Off by default: AIMIP's layout is unchanged.
-    assert build_variant("column_nn", nlev=8, grid=grid).n_output == 6 * 8 + 6
+    from legoesm.atmosphere.physics.neural_physics import COLUMN_OUTPUT_GROUPS
+    assert build_variant("column_nn", nlev=8, grid=grid,
+                         overrides={"kept_outputs": COLUMN_OUTPUT_GROUPS}).n_output == 6 * 8 + 6
+    # Off by default: main's AIMIP layout is unchanged.
+    assert build_variant("column_nn", nlev=8, grid=grid).n_output == 4 * 8 + 6

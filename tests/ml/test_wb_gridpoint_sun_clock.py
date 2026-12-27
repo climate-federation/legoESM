@@ -20,7 +20,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 import legoesm.core.solar as solar  # noqa: E402
-from legoesm.forcing.time_utils import day_to_calendar  # noqa: E402
+from legoesm.core.time_utils import day_to_calendar  # noqa: E402
 from tests.ml.test_wb_dycore_swap import _YML, _carry, _forcing, _mod  # noqa: E402
 
 N_STEPS = 2
