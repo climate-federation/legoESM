@@ -313,6 +313,12 @@ class OceanSurfaceForcing(NamedTuple):
         raises at trace time — never a silent fallback.  The ice mask zeroes
         this rate exactly like the scalar form (Veros zeroes
         forc_salt_surface, ``north_atlantic.py:342-344``).
+    q_water_dilution : array or None
+        The part of ``q_net`` [W/m², positive into ocean] that only pays for the
+        temperature dilution by rain and evaporation: ``(P - E) c_sw SST``, for a
+        ``q_net`` that holds the heat of that water.  Vertical mixing subtracts it
+        (evaporation at SST changes no temperature, so it is no cooling); the heat
+        budget does not.  ``None``: nothing is subtracted.
     """
     sw_down: object = None       # jnp.ndarray | None
     q_net: object = None         # jnp.ndarray | None
@@ -328,6 +334,7 @@ class OceanSurfaceForcing(NamedTuple):
     S_restore_target: object = None    # jnp.ndarray | None  [PSU]
     q_solar: object = None             # jnp.ndarray | None  [W/m²] (penetrative)
     S_restore_piston: object = None    # jnp.ndarray | None  [m/s] (per-cell SSS piston)
+    q_water_dilution: object = None    # jnp.ndarray | None  [W/m²] (see docstring)
     taum: object = None                # jnp.ndarray | None  [Pa] surface stress
                                        # MODULUS override for the TKE surface
                                        # input (NEMO taum channel — e.g. the
