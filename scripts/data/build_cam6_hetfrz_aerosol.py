@@ -1,12 +1,24 @@
-"""Build the CNT freezing aerosol npz (``hetfrz_aerosol_file``) for ``cirrus_mixed_phase_standin="cam6_hetfrz"``.
+"""Build the prescribed CAM6 particles: the CNT freezing npz (``hetfrz_aerosol_file``, with
+``cirrus_mixed_phase_standin="cam6_hetfrz"``), the same file for the droplet activation
+(``cam6_activation_aerosol_file``), and the cirrus nucleation npz (``cirrus_aerosol_file``).
 
-Two sources.  ``--cam-h0 GLOB``: twelve monthly history files (h0) of one year of the original CAM6 with MAM4.
-The 14 constituents outside droplets are its monthly means; HETFRZ_IMMERSED_FIELDS, the soot, fine-dust and
-coarse-dust particles inside droplets per kg of CLOUDY air, are the monthly means of the numbers its own freezing
-routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean) over air density and stratiform cloud cover.
-The history has no AST, the cover the freezing routine and the microphysics see; CLOUD - CONCLD equals it except where
-CAM cut stratiform + convective cloud at 1.  Limits of the monthly quotient: it misses that dust plumes and clouds
-coincide, and below COVER_MIN it falls short of the number in the rare cloud.
+Two sources.  ``--cam-h0 GLOB``: twelve monthly history files (h0) of one year of the original CAM6 with MAM4 that
+also holds the passive output of ``cam6_particle_output.patch`` (243 of 243 other monthly fields unchanged bit for
+bit).  Clouds wash the air clean, so the particles met by a cloud are far fewer than the monthly mean of the air:
+- the 19 MAM4 constituents outside droplets (all the droplet activation reads, 14 of them the freezing) are means
+  weighted with the liquid cloud cover of the layer at every droplet-formation call: <x>_LW / LWGT;
+- num_c1..num_c4, the numbers inside droplets with the same weight, give the modes' shares
+  (``cam6_activation_cloudborne="droplets"``);
+- HETFRZ_IMMERSED_FIELDS, the soot, fine-dust and coarse-dust particles inside droplets per kg of CLOUDY air, are the
+  monthly means of the numbers its own freezing routine used (bc_c1_num, dst_c1_num, dst_c3_num [#/cm3], grid mean)
+  over air density and stratiform cloud cover.  The history has no AST, the cover the freezing routine and the
+  microphysics see; CLOUD - CONCLD equals it except where CAM cut stratiform + convective cloud at 1.  Limits of the
+  monthly quotient: it misses that dust plumes and clouds coincide, and below COVER_MIN it falls short of the number
+  in the rare cloud;
+- ``--cirrus-out``: means of the logarithm over the calls in which the cirrus scheme makes crystals, EV<x> / EVWGT
+  (earlier crystals have used up most of the dust there).
+Where the month has almost no such cloud (weight below WEIGHT_MIN) every mean goes over smoothly to the mean of all
+calls (cirrus) and to the plain monthly mean.
 
 ``--cesm2-dir DIR --ratio R``: HYBRID forcing (HANDOFF votes 20-22): the 14 MAM4 constituents hetfrz_classnuc_cam reads come from the CESM2.2 PPE
 member-000 climatology (the model's sha256-pinned cam6_aerosol_dir, 3-year mean per calendar month), except dust
@@ -18,7 +30,7 @@ fraction, counted and printed, B2).  Mode numbers and the other species are the 
 r and the MAM4 properties (HetfrzProps) are stored in the file; record dates are the PPE climatology's (B16).
 Mapped onto the MPAS cells with CAM tracer_data horizontal weights, as the cirrus aerosol file.
 
-    python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cam-h0 'RUN/case.cam.h0.1979-*.nc' --resolution 6 --out OUT.npz
+    python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cam-h0 'RUN/case.cam.h0.1979-*.nc' --resolution 6 --out OUT.npz --cirrus-out CIRRUS.npz
     python build_cam6_hetfrz_aerosol.py --ppe-dir DIR --cesm2-dir DIR --ratio 1.0 --resolution 6 --out OUT.npz
 """
 from __future__ import annotations
@@ -32,11 +44,15 @@ from pathlib import Path
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import CLOUDBORNE_NUMBER_FIELDS
+from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import ACTIVATION_FIELDS, CIRRUS_FIELDS
 from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
     HETFRZ_FIELDS, HETFRZ_IMMERSED_FIELDS, hetfrz_props)
 from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import PER_CM3
 
 COVER_MIN = 0.05      # [-] monthly cloud cover below which the number per cloudy air is not raised further
+WEIGHT_MIN = 1.0e-3   # [-] monthly weight at which an in-cloud mean and the mean it falls back to count the same
+LOG_MIN = 1.0e-30     # floor inside the logarithms, as in cam6_particle_output.patch
 IMMERSED_H0 = dict(zip(HETFRZ_IMMERSED_FIELDS, ("bc_c1_num", "dst_c1_num", "dst_c3_num")))   # [#/cm3], grid mean
 YEAR_OF_MONTH = (1980,) * 5 + (1979,) * 7     # vote 20 B3: the Jan-1980 and Jul-1979 arms see their own months
 PAIRS = {"dust": ("dst_a1", "dst_a3", "mmrdust"), "bc": ("bc_a1", "bc_a4", "mmrbc")}
@@ -73,15 +89,23 @@ def per_cloudy_kg(num_cm3, T, p, cover):
     return num_cm3 * PER_CM3 * constants.R_d * T / p / np.maximum(cover, COVER_MIN)
 
 
+def weighted_mean(total, weight, fallback):
+    """Mean from ``total`` = <x w> and ``weight`` = <w>, going over to ``fallback`` where <w> is below WEIGHT_MIN."""
+    return (total + WEIGHT_MIN * fallback) / (weight + WEIGHT_MIN)
+
+
 def read_cam_history(paths):
     """``(fields, PS, lat, lon, hyam, hybm, P0)`` from the twelve monthly CAM6 history files of one year, January
-    first: HETFRZ_FIELDS and HETFRZ_IMMERSED_FIELDS ``(12, lev, lat, lon)``, PS ``(12, lat, lon)`` [Pa].  Refuses
-    other months or years, a grid that changes, other units and missing values."""
+    first: ACTIVATION_FIELDS (HETFRZ_FIELDS among them), CLOUDBORNE_NUMBER_FIELDS, HETFRZ_IMMERSED_FIELDS and
+    ``<CIRRUS_FIELDS>_logm`` ``(12, lev, lat, lon)``, PS ``(12, lat, lon)`` [Pa].  Refuses other months or years, a
+    grid that changes, other units, missing values and files without the patch's output."""
     import cftime
     from netCDF4 import Dataset
     if len(paths) != 12:
         raise ValueError(f"expected 12 monthly files, found {len(paths)}: {paths}")
-    fields, ps, first, year = {k: [] for k in HETFRZ_FIELDS + HETFRZ_IMMERSED_FIELDS}, [], None, None
+    logs = tuple(f"{k}_logm" for k in CIRRUS_FIELDS)
+    fields = {k: [] for k in ACTIVATION_FIELDS + CLOUDBORNE_NUMBER_FIELDS + HETFRZ_IMMERSED_FIELDS + logs}
+    ps, first, year = [], None, None
     for i, path in enumerate(paths):
         with Dataset(path) as d:
             t = d["time"]
@@ -90,6 +114,8 @@ def read_cam_history(paths):
             if t.size != 1 or (mid.year, mid.month) != (year, i + 1):
                 raise ValueError(f"{path}: expected the mean of month {i + 1} of {year}, found {t.size} records "
                                  f"around {mid}")
+            if "LWGT" not in d.variables:
+                raise ValueError(f"{path}: no LWGT: not a run with the output of cam6_particle_output.patch")
 
             def get(v, at=0):
                 x = d[v][at]
@@ -101,8 +127,13 @@ def read_cam_history(paths):
             if not all(np.array_equal(x, y) for x, y in zip(grid, first)):
                 raise ValueError(f"{path}: grid or hybrid coefficients differ from {paths[0]}")
             p = grid[4] * grid[2][:, None, None] + grid[3][:, None, None] * get("PS")[None]
-            for k in HETFRZ_FIELDS:
-                fields[k].append(get(k))
+            for k in ACTIVATION_FIELDS:
+                fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), get(k)))
+            for k in CLOUDBORNE_NUMBER_FIELDS:
+                fields[k].append(weighted_mean(get(f"{k}_LW"), get("LWGT"), 0.0))
+            for k in CIRRUS_FIELDS:
+                every = weighted_mean(get(f"LN{k}"), get("LNWGT"), np.log(np.maximum(get(k), LOG_MIN)))
+                fields[f"{k}_logm"].append(weighted_mean(get(f"EV{k}"), get("EVWGT"), every))
             for k, v in IMMERSED_H0.items():
                 if d[v].units.replace("^", "") != "#/cm3":
                     raise ValueError(f"{path}: {v} is in {d[v].units!r}, expected #/cm3")
@@ -120,7 +151,10 @@ def main():
     ap.add_argument("--resolution", type=int, required=True)
     ap.add_argument("--ratio", type=float, help="cloud-borne / interstitial (vote 20 B5), with --cesm2-dir")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--cirrus-out", help="also write the cirrus nucleation npz here, with --cam-h0")
     a = ap.parse_args()
+    if a.cirrus_out and not a.cam_h0:
+        ap.error("--cirrus-out goes with --cam-h0")
     if (a.ratio is None) != (a.cesm2_dir is None):
         ap.error("--ratio goes with --cesm2-dir, and only with it")
     import cftime
@@ -131,27 +165,31 @@ def main():
     from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam_lininterp import lininterp_2d
     from legoesm.grids.voronoi import create_voronoi_mesh
 
-    def write(fields, ps, lat, lon, hyam, hybm, p0, meta, extra):
+    def write(path, fields, ps, lat, lon, hyam, hybm, p0, meta, extra):
         mesh = create_voronoi_mesh(a.resolution)
         lon_w, lat_w = C.horizontal_weights(lat, lon, np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
         out = {k: lininterp_2d(v, lon_w, lat_w) for k, v in {**fields, "PS": ps}.items()}
         for k, v in out.items():
-            if not (np.isfinite(v).all() and (v >= 0.0).all()):
+            if not (np.isfinite(v).all() and (k.endswith("_logm") or (v >= 0.0).all())):
                 raise ValueError(f"{k}: non-finite or negative after mapping")
-        props = hetfrz_props(load_cam6_mode_props(a.ppe_dir))
-        out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64), **extra,
-                   **{k: np.asarray(v) for k, v in props._asdict().items()})
+        out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64), **extra)
         repo = Path(__file__).resolve().parents[2]
         meta["git"] = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), "rev-parse", "HEAD"],
                                      capture_output=True, text=True).stdout.strip()
         meta["ppe_dir"] = str(a.ppe_dir)
-        np.savez(a.out, meta=json.dumps(meta), **out)
+        np.savez(path, meta=json.dumps(meta), **out)
         print({k: np.shape(v) for k, v in out.items()})
         return out
 
+    props = {k: np.asarray(v) for k, v in hetfrz_props(load_cam6_mode_props(a.ppe_dir))._asdict().items()}
     if a.cam_h0:
         paths = sorted(glob.glob(a.cam_h0))
-        out = write(*read_cam_history(paths), {"cam_h0": paths, "cover_min": COVER_MIN}, {})
+        fields, *grid = read_cam_history(paths)
+        logs = {k: fields.pop(k) for k in tuple(fields) if k.endswith("_logm")}
+        meta = {"cam_h0": paths, "cover_min": COVER_MIN, "weight_min": WEIGHT_MIN}
+        if a.cirrus_out:
+            write(a.cirrus_out, logs, *grid, dict(meta), {})
+        out = write(a.out, fields, *grid, meta, props)
         for k in HETFRZ_IMMERSED_FIELDS:
             print(k, "per kg of cloudy air, median, global max", float(np.median(out[k])), float(out[k].max()))
         return
@@ -188,7 +226,8 @@ def main():
         meta["cesm2"][var] = {"file": path[0], "records": [str(dates[i]) for i in idx]}
         meta["fallback_cells"][name] = n_fb
         print(f"{var}: {n_fb} cell-levels with a zero PPE pair (level-mean fraction used)")
-    out = write(fields, ppe["PS"][0], plat, plon, hyam, hybm, p0, meta, {"cloudborne_ratio": np.asarray(a.ratio)})
+    out = write(a.out, fields, ppe["PS"][0], plat, plon, hyam, hybm, p0, meta,
+                {"cloudborne_ratio": np.asarray(a.ratio), **props})
     for k in ("dst_a1", "dst_a3", "bc_a1", "bc_a4"):
         print(k, "global max", float(out[k].max()), "PPE max", float(ppe[k][0].max()))
 

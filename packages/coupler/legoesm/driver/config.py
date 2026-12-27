@@ -2610,6 +2610,15 @@ class ExperimentConfig(NamedTuple):
     # Directory of the sha256-pinned CAM6 PPE member-000 aerosol climatology +
     # MAM4 property files read by that activation; None = unset.
     cam6_aerosol_dir: str | None = None
+    # npz of the 19 interstitial MAM4 fields and PS on the run's cells, twelve
+    # months of one CAM6 year (scripts/data/build_cam6_hetfrz_aerosol.py
+    # --cam-h0): the modal activation reads its aerosol there; cam6_aerosol_dir
+    # still gives the mode properties.  None = the climatology in that directory.
+    cam6_activation_aerosol_file: str | None = None
+    # Particles inside droplets at the start of every modal activation call:
+    # "zero" (none) or "droplets" (as many as there are droplets, shared among
+    # the modes by the file's num_c1..num_c4; needs cam6_activation_aerosol_file).
+    cam6_activation_cloudborne: str = "zero"
     # MorrisonConfig.cirrus_nucleation: "fixed" (Koop threshold, fixed number)
     # or "cam6_liu_penner" (CAM6 nucleate_ice with pre-existing ice; MPAS lane;
     # needs cirrus_aerosol_file).
@@ -6425,6 +6434,17 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        if self.cam6_activation_aerosol_file and not (
+                self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"):
+            errors.append("cam6_activation_aerosol_file is read only with "
+                          "morrison_prognostic_droplet_number=True and "
+                          "morrison_droplet_activation='cam6_modal'.")
+        if self.cam6_activation_cloudborne not in ("zero", "droplets"):
+            errors.append(f"cam6_activation_cloudborne={self.cam6_activation_cloudborne!r}; "
+                          "choose 'zero' or 'droplets'")
+        elif self.cam6_activation_cloudborne == "droplets" and not self.cam6_activation_aerosol_file:
+            errors.append("cam6_activation_cloudborne='droplets' needs "
+                          "cam6_activation_aerosol_file (its num_c1..num_c4)")
         for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
             _bw = getattr(self, _bn)
             if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))

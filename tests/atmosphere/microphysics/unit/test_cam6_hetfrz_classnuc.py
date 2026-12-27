@@ -416,16 +416,32 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
             d.createVariable("hyam", "f8", ("lev",))[:], d.createVariable("hybm", "f8", ("lev",))[:] = [0.2, 0.0], [0.3, 1.0]
             d.createVariable("P0", "f8", ())[...] = 1.0e5
             d.createVariable("PS", "f4", ("time", "lat", "lon"))[:] = 1.0e5
-            for k in H.HETFRZ_FIELDS + ("T", "CLOUD", "CONCLD") + tuple(BLD.IMMERSED_H0.values()):
+            inside = tuple(f"num_c{i}_LW" for i in range(1, 5))
+            log = tuple(p + k for p in ("EV", "LN") for k in BLD.CIRRUS_FIELDS)
+            for k in (BLD.ACTIVATION_FIELDS + tuple(f"{k}_LW" for k in BLD.ACTIVATION_FIELDS) + inside + log
+                      + ("T", "CLOUD", "CONCLD", "LWGT", "EVWGT", "LNWGT") + tuple(BLD.IMMERSED_H0.values())):
                 d.createVariable(k, "f8", ("time", "lev", "lat", "lon"))[:] = {
-                    "T": 250.0, "CLOUD": 0.35, "CONCLD": 0.1}.get(k, m + 1.0)
+                    "T": 250.0, "CLOUD": 0.35, "CONCLD": 0.1, "LWGT": 0.2, "EVWGT": 0.1, "LNWGT": 0.5}.get(
+                        k, 0.2 * 3.0 if k.endswith("_LW") else -0.1 * 7.0 if k.startswith("EV") else
+                        -0.5 * 5.0 if k.startswith("LN") else m + 1.0)
                 d[k].units = "#/cm3"
             d["CLOUD"][0, 1, 0, 0] = 0.1
+            for k in ("LWGT", "EVWGT", "LNWGT") + tuple(v for v in d.variables if v.endswith("_LW")) + log:
+                d[k][0, 1, 1, 1] = 0.0                                 # neither cloud nor cirrus all month
     f, ps, *_ = BLD.read_cam_history(paths)
     want = (np.arange(12) + 1.0) * 1.0e6 * C.R_d * 250.0 / 5.0e4 / 0.25
     np.testing.assert_allclose(f["n_imm_dst3"][:, 0, 1, 1], want, rtol=1e-12)
     np.testing.assert_allclose(f["n_imm_bc"][:, 1, 0, 0], want * 0.5 * 0.25 / BLD.COVER_MIN, rtol=1e-12)
-    assert ps.shape == (12, 2, 3) and f["num_a1"][3, 0, 0, 0] == 4.0
+    assert ps.shape == (12, 2, 3)
+    e = BLD.WEIGHT_MIN
+    np.testing.assert_allclose(f["num_a1"][3, 0, 0, 0], (0.6 + e * 4.0) / (0.2 + e), rtol=1e-12)    # in cloud: 3
+    np.testing.assert_allclose(f["num_c2"][3, 0, 0, 0], 0.6 / (0.2 + e), rtol=1e-12)
+    every = (-2.5 + e * np.log(4.0)) / (0.5 + e)
+    np.testing.assert_allclose(f["dst_a3_logm"][3, 0, 0, 0], (-0.7 + e * every) / (0.1 + e), rtol=1e-12)     # -7
+    assert f["num_a1"][0, 1, 1, 1] == 1.0 and f["num_c2"][0, 1, 1, 1] == 0.0      # no cloud: the plain mean
+    np.testing.assert_allclose(f["num_a1_logm"][0, 1, 1, 1], np.log(1.0), atol=1e-15)
+    assert set(f) == set(BLD.ACTIVATION_FIELDS + BLD.CLOUDBORNE_NUMBER_FIELDS + H.HETFRZ_IMMERSED_FIELDS
+                         + tuple(f"{k}_logm" for k in BLD.CIRRUS_FIELDS)) > set(H.HETFRZ_FIELDS)
     with pytest.raises(ValueError, match="month 2"):
         BLD.read_cam_history(paths[:1] + paths[2:] + paths[1:2])
 
@@ -442,6 +458,10 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
     refused("hybm", lambda x: np.ma.masked_equal(x, x[0]), "missing")
     refused("time_bnds", lambda x: x + 365.0, "1979")
     BLD.read_cam_history(paths)
+    with Dataset(paths[5], "a") as d:
+        d.renameVariable("LWGT", "other")
+    with pytest.raises(ValueError, match="cam6_particle_output.patch"):
+        BLD.read_cam_history(paths)
 
 
 # ---------------------------------------------------------------- driver config and CLI

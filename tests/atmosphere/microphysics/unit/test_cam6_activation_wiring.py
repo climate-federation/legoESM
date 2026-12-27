@@ -16,6 +16,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.atmosphere.physics.microphysics import cam6_aerosol_climatology as C  # noqa: E402
+from legoesm.atmosphere.physics.microphysics import cam6_cirrus_aerosol as CA  # noqa: E402
 from legoesm.atmosphere.physics.microphysics import cam6_dropmixnuc as D  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import MAM4_SPECIES  # noqa: E402
 
@@ -79,6 +80,94 @@ def test_aerosol_at_model_levels_is_interpolate_to_model_per_field():
     np.testing.assert_array_equal(np.asarray(num[1]), np.asarray(want))
 
 
+def _year_file(tmp_path, drop=None, ncol=3, nlevf=4):
+    r = np.random.default_rng(0)
+    z = {k: r.uniform(1.0, 9.0, (12, nlevf, ncol)) for k in CA.activation_fields("droplets") if k != drop}
+    z.update(PS=r.uniform(9.0e4, 1.0e5, (12, ncol)), hyam=np.zeros(nlevf), hybm=np.linspace(0.1, 0.9, nlevf),
+             P0=np.array(1.0e5), date=np.array(C.CAM_CLIM_DATES))
+    np.savez(tmp_path / "year.npz", **z)
+    return str(tmp_path / "year.npz"), z
+
+
+@pytest.mark.parametrize("day", [3.0, 100.0, 181.0, 364.0])
+def test_one_cam6_year_on_the_cells_equals_the_climatology_route(tmp_path, monkeypatch, day):
+    """cam6_activation_aerosol_file against cam6_aerosol_dir holding the same numbers: the same aerosol, bit for bit."""
+    path, z = _year_file(tmp_path)
+    monkeypatch.setattr(C, "load_bracket_records", lambda data_dir, months, lon_w, lat_w, fields=None: {
+        k: z[k][list(months)] for k in ("PS",) + CA.ACTIVATION_FIELDS})
+    f = CA.load_activation_setup(path, 1)
+    setup = C.Cam6AerosolActivation(None, f.hyam, f.hybm, f.p0, f.top_lev, 1)
+    pmid = jnp.linspace(5.0e3, 9.5e4, 5)[None, :] * jnp.ones((3, 1))
+    _, want = C.cam6_aerosol_forcing("d", day, None, None)
+    held, got = CA.cirrus_aerosol_forcing(path, f, day, fields=CA.ACTIVATION_FIELDS, suffix="")
+    for a, b in zip(jax.tree.leaves(C.aerosol_at_model_levels(got, setup, pmid)),
+                    jax.tree.leaves(C.aerosol_at_model_levels(want, setup, pmid))):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    _, part = CA.cirrus_aerosol_forcing(path, f, day, cells=np.array([2, 0]), fields=CA.ACTIVATION_FIELDS, suffix="")
+    np.testing.assert_array_equal(np.asarray(part["rec"]["num_a2"]), np.asarray(got["rec"]["num_a2"])[..., [2, 0]])
+
+
+def test_activation_file_must_hold_every_field(tmp_path):
+    path, _ = _year_file(tmp_path, drop="num_a2")
+    with pytest.raises(ValueError, match="num_a2"):
+        CA.load_activation_setup(path, 1)
+    path, _ = _year_file(tmp_path, drop="num_c3")
+    CA.load_activation_setup(path, 1)                                  # not read with cloudborne "zero"
+    with pytest.raises(ValueError, match="num_c3"):
+        CA.load_activation_setup(path, 1, CA.activation_fields("droplets"))
+
+
+def test_share_of_the_modes_in_the_particles_inside_droplets():
+    """Sum 1; the file's own proportions where it has droplets; accumulation mode alone where it has none."""
+    nlevf, ncol = 4, 2
+    c = np.array([8.0e6, 1.0e6, 0.6e6, 0.4e6])[:, None, None, None] * np.ones((4, 2, nlevf, ncol))
+    c[..., 1] = 0.0                                                    # second column: no droplets on file
+    aer = {"rec": {k: jnp.asarray(c[m]) for m, k in enumerate(C.CLOUDBORNE_NUMBER_FIELDS)},
+           "PS": jnp.full((2, ncol), 1.0e5), "fact1": jnp.asarray(0.3)}
+    setup = C.Cam6AerosolActivation(None, np.zeros(nlevf), np.linspace(0.1, 0.9, nlevf), 1.0e5, 0, 1, True)
+    s = np.asarray(C.cloudborne_mode_share(aer, setup, jnp.linspace(5.0e3, 9.5e4, 5)[None, :] * jnp.ones((ncol, 1))))
+    np.testing.assert_allclose(s.sum(0), 1.0, rtol=1e-14)
+    np.testing.assert_allclose(s[:, 0], np.array([0.8, 0.1, 0.06, 0.04])[:, None] * np.ones(5), rtol=1e-6)
+    np.testing.assert_array_equal(s[:, 1], np.array([1.0, 0.0, 0.0, 0.0])[:, None] * np.ones(5))
+
+
+def test_aerosol_file_cells_serial_partition_and_wrong_mesh(tmp_path):
+    from types import SimpleNamespace as NS
+    from legoesm.driver.model_driver import ModelDriver
+    path, _ = _year_file(tmp_path, ncol=6)
+
+    def go(ncol, vl=None):
+        me = NS(config=NS(cam6_activation_aerosol_file=path), _voronoi_layout=vl,
+                _owned_p_s_and_lat=lambda: (np.zeros(ncol), None))
+        return ModelDriver._aerosol_file_cells(me, "cam6_activation_aerosol_file")
+    part = lambda n: NS(partition=NS(local_cells=[4, 5, 0], nCells_global=n))  # noqa: E731
+    assert go(6) is None
+    np.testing.assert_array_equal(go(3, part(6)), [4, 5, 0])
+    for bad in ((5, None), (3, part(7)), (2, part(6))):
+        with pytest.raises(ValueError, match="cam6_activation_aerosol_file has 6 cells"):
+            go(*bad)
+
+
+def test_activation_file_config_and_cli():
+    from legoesm.driver.config import ExperimentConfig
+    from scripts.run.run_amip import _postprocess_args, build_arg_parser, build_config_from_args
+    assert ExperimentConfig._field_defaults["cam6_activation_aerosol_file"] is None
+    assert ExperimentConfig._field_defaults["cam6_activation_cloudborne"] == "zero"
+    parser = build_arg_parser()
+    c = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--microphysics", "morrison", "--morrison-prognostic-droplet-number",
+        "--cam6-aerosol-dir", "/x", "--cam6-activation-aerosol-file", "y.npz",
+        "--cam6-activation-cloudborne", "droplets"]), parser))
+    assert c.cam6_activation_aerosol_file == "y.npz" and c.cam6_activation_cloudborne == "droplets"
+    with pytest.raises(ValueError, match="needs cam6_activation_aerosol_file"):
+        c._replace(cam6_activation_aerosol_file=None).validate_strict()
+    with pytest.raises(ValueError, match="cam6_activation_cloudborne='some'"):
+        c._replace(cam6_activation_cloudborne="some").validate_strict()
+    for kw in ({"morrison_prognostic_droplet_number": False}, {"morrison_droplet_activation": "cam6_bulk"}):
+        with pytest.raises(ValueError, match="cam6_activation_aerosol_file is read only with"):
+            c._replace(**kw).validate_strict()
+
+
 def test_turbulence_publishes_the_activation_inputs():
     from legoesm.atmosphere.physics.turbulence import integration as ti
     from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
@@ -121,12 +210,12 @@ def test_production_deck_selects_droplet_numbers():
     # the prognostic number is the non-default arm deck.
     keys = load_yaml_config("config/amip/amip_production.yaml", build_arg_parser())
     assert keys["morrison_prognostic_droplet_number"] is False
-    assert keys["cam6_aerosol_dir"] == "/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_optics"
+    assert keys["cam6_aerosol_dir"] == "/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6_optics"
     assert keys["aerosol_ccn"] is True
     keys = load_yaml_config("config/amip/amip_production_prognostic_nc.yaml",
                             build_arg_parser())
     assert keys["morrison_prognostic_droplet_number"] is True
-    assert keys["cam6_aerosol_dir"] == "/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_optics"
+    assert keys["cam6_aerosol_dir"] == "/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6_optics"
     assert keys["aerosol_ccn"] is False
 
 
@@ -262,9 +351,12 @@ def test_activation_runs_before_microphysics_with_carried_inputs(monkeypatch):
         np.testing.assert_array_equal(np.sign(m["npccn"]), np.sign(a["npccn"]))
 
 
-def test_gradient_through_the_aerosol_is_finite_and_nonzero():
+@pytest.mark.parametrize("hold", [False, True])
+def test_gradient_through_the_aerosol_is_finite_and_nonzero(hold, monkeypatch):
     """Growing cloud (cldn > cldo): activation, not decay, sets npccn, so the
-    droplet source carries the aerosol's gradient."""
+    droplet source carries the aerosol's gradient.  With ``hold`` the activation
+    gets as many particles inside droplets as there are droplets."""
+    from legoesm.atmosphere.physics.microphysics import integration as mi
     from legoesm.atmosphere.physics.microphysics.integration import cam6_activation_npccn
     from legoesm.atmosphere.physics.physics_state import init_physics_state
     from tests.atmosphere.hydrostatic.unit.test_cam6_dropmixnuc_oracle import _parse
@@ -272,7 +364,7 @@ def test_gradient_through_the_aerosol_is_finite_and_nonzero():
     _, sigma, state = _moist_mg2_state()
     ncol, nlev = state.T.data.shape
     setup = C.Cam6AerosolActivation(_parse()[2], np.zeros(nlevf), np.linspace(0.05, 1.0, nlevf),
-                                    1.0e5, 0, 40)
+                                    1.0e5, 0, 40, hold)
     ps = init_physics_state(ncol, nlev, cfg)._replace(
         clubb_wp2_iface=jnp.full((ncol, nlev + 1), 0.5), clubb_kh_iface=jnp.full((ncol, nlev + 1), 10.0))
     p_s = state.p_s.data
@@ -280,10 +372,22 @@ def test_gradient_through_the_aerosol_is_finite_and_nonzero():
     q = {k: state.tracers[k].data for k in ("q_v", "q_c", "q_i", "N_c")}
     pf, ph = sigma.pressure_at_full(p_s), sigma.pressure_at_half(p_s)
 
-    def f(s):
-        n = cam6_activation_npccn(T, q["q_v"], pf, ph, q["N_c"], q["q_c"], q["q_i"],
-                                  jnp.full_like(T, 0.5), ps, _forcing(ncol, nlevf, s), setup, 300.0)
-        return jnp.sum(n)
+    def f(s, nc=q["N_c"]):
+        forcing = _forcing(ncol, nlevf, s)
+        if hold:
+            rec = forcing["cam6_aerosol"]["rec"]
+            rec.update({c: rec[a] for c, a in zip(C.CLOUDBORNE_NUMBER_FIELDS, C.PPE_NUMBER_FIELDS)})
+        return jnp.sum(cam6_activation_npccn(T, q["q_v"], pf, ph, nc, q["q_c"], q["q_i"],
+                                             jnp.full_like(T, 0.5), ps, forcing, setup, 300.0))
 
     g = float(jax.grad(f)(1.0))
     assert np.isfinite(g) and g > 0.0          # more aerosol activates more droplets
+    g = np.asarray(jax.grad(f, argnums=1)(1.0, q["N_c"]))
+    assert np.isfinite(g).all() and (g != 0.0).any()
+    seen, real = [], D.cam6_microp_aero_npccn
+    monkeypatch.setattr(mi, "cam6_microp_aero_npccn", lambda *a: (seen.append(a[-1]), real(*a))[1])
+    f(1.0)
+    if hold:
+        np.testing.assert_allclose(np.asarray(seen[0].sum(0)), np.asarray(q["N_c"]), rtol=1e-14)
+    else:
+        assert seen == [None]

@@ -55,6 +55,8 @@
   "bechtold_use_ifs_shallow_closure": false,
   "bechtold_use_ifs_snow_melt": true,
   "bechtold_use_ifs_subcloud_evap": true,
+  "cam6_activation_aerosol_file": null,
+  "cam6_activation_cloudborne": "zero",
   "cam6_aerosol_dir": null,
   "cam6_h2o_ch4ox_file": null,
   "cam6_radiation_aerosol_bulk_file": null,
