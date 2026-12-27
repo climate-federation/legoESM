@@ -4,14 +4,12 @@ legoESM ships today as one installable package (`legoesm`), but its internal
 layering is already a clean, acyclic dependency DAG: the four import-linter
 contracts in `pyproject.toml` hold (`tests/test_import_boundaries.py` gates them),
 which *proves* the boundaries below hold, up to the baselined edges listed next —
-including deferred / function-scope imports (grimp sees those too). Only the
-component-independence contract (#2) is zero-ignore; the other three carry exact
-`ignore_imports` baselines (a stale entry fails:
-`unmatched_ignore_imports_alerting = "error"`). In #1/#4 the baselined edges stay
-inside the legoesm-core member (deferred `core -> runtime.backend` imports and
-`core.operators_*latlon* -> grids.halo_latlon`); in #3 they are the
-component -> `ml` / `diagnostics` / `forcing` edges declared as the optional
-`legoesm-atmosphere[ml]`, `legoesm-ocean[ml]` and `legoesm-ocean[tools]` extras.
+including deferred / function-scope imports (grimp sees those too). The core
+contract (#1) has no exceptions; the other three carry exact `ignore_imports`
+baselines in `pyproject.toml` (a stale entry fails:
+`unmatched_ignore_imports_alerting = "error"`), being burned down in #2957. Some
+edges in #3 are optional features declared as the `legoesm-atmosphere[ml]` and
+`legoesm-ocean[ml]` extras.
 So the carve into a
 [uv workspace](https://docs.astral.sh/uv/concepts/workspaces/) of independently
 installable members is **mechanical, not architectural**: no import has to move,

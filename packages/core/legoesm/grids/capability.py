@@ -46,7 +46,7 @@ COMPONENTS: tuple[str, ...] = ("atmosphere", "ocean", "land", "ice")
 
 #: Hardware architectures legoESM can target (JAX platforms).  Validation only
 #: checks the *name*; whether a given device is actually present is decided at
-#: configure time by :func:`legoesm.runtime.backend.configure_backend`.
+#: configure time by :func:`legoesm.core.backend.configure_backend`.
 ARCHITECTURES: tuple[str, ...] = ("cpu", "gpu", "tpu", "mps")
 
 #: User-facing grid aliases -> canonical factory grid_type.  The MPAS Voronoi mesh
@@ -150,7 +150,7 @@ def validate_runtime(
         from legoesm.runtime.precision import precision_requires_fp64
 
         if precision_requires_fp64(precision):
-            from legoesm.runtime.backend import supports_float64
+            from legoesm.core.backend import supports_float64
 
             arch = architecture.strip().lower() if architecture is not None else None
             if not supports_float64(arch):
@@ -364,7 +364,7 @@ def instantiate(
         ``"rk4"``), or ``None``.  Validated against :func:`available_integrators`.
     configure
         If true, actually APPLY the runtime choices now — call
-        ``runtime.backend.configure_backend(architecture)`` and
+        ``core.backend.configure_backend(architecture)`` and
         ``runtime.precision.apply_precision(precision)`` (global side effects).
         Default false: validate only.
 
@@ -442,7 +442,7 @@ def instantiate(
         # do them first so the nest is built under the requested precision.
         if configure:
             if architecture is not None:
-                from legoesm.runtime.backend import configure_backend
+                from legoesm.core.backend import configure_backend
 
                 configure_backend(architecture)
             if precision is not None:
@@ -454,7 +454,7 @@ def instantiate(
     # --- optionally APPLY the validated runtime (global side effects) ---
     if configure:
         if architecture is not None:
-            from legoesm.runtime.backend import configure_backend
+            from legoesm.core.backend import configure_backend
 
             configure_backend(architecture)
         if precision is not None:
