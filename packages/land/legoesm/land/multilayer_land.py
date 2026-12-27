@@ -997,6 +997,7 @@ def _step_multilayer_land_impl(
         _wet_args = None
         if config.interception is not None and state.W_canopy is not None:
             _lai_i = jnp.broadcast_to(
+                LAI_override if LAI_override is not None else
                 _get(lp, "LAI", jnp.zeros_like(T_surface)), T_surface.shape)
             _sai_i = _get(lp, "SAI", None)
             _pai_i = _lai_i + (0.0 if _sai_i is None
@@ -1531,8 +1532,12 @@ def _step_multilayer_land_impl(
     _W_int = None
     _pai = None
     if _do_intercept:
-        _lai = jnp.broadcast_to(_get(lp, "LAI", jnp.zeros_like(precip_rain)),
-                                precip_rain.shape)
+        # Live foliage must match the LAI seen by the energy balance above.
+        # intercept_rain routes any loss of capacity into explicit drip, even
+        # without rain; SAI remains prescribed structural stem area.
+        _lai = jnp.broadcast_to(
+            LAI_override if LAI_override is not None else
+            _get(lp, "LAI", jnp.zeros_like(precip_rain)), precip_rain.shape)
         _sai = _get(lp, "SAI", None)
         _pai = _lai + (0.0 if _sai is None
                        else jnp.broadcast_to(_sai, precip_rain.shape))

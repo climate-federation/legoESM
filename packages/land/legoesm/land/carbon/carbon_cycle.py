@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.land.carbon.config import (
@@ -297,7 +298,7 @@ def _freeze_modifier(
     (a bare Python branch is safe — feature-gating exception).
     """
     w = config.som_freeze_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(f"som_freeze_width_K must be > 0, got {w!r}.")
     floor = config.som_freeze_floor
     # ``floor`` may be a sigmoid-CONSTRAINED JAX leaf in the offline
@@ -306,7 +307,9 @@ def _freeze_modifier(
     # the transform and a Python bool on it -- even a concrete array lifted inside
     # the scan -- raises, so the fail-early check enforces on concretely-knowable
     # values only (host scalars AND concrete arrays; see is_concrete).
-    if is_concrete(floor) and not 0.0 <= floor < 1.0:
+    if is_concrete(floor) and not np.all(
+        (0.0 <= floor) & (floor < 1.0)
+    ):
         raise ValueError(
             f"som_freeze_floor must be in [0, 1), got {floor!r}.")
     # Floored sigmoid: f_freeze = floor + (1 - floor) * sigmoid(...), ranging
@@ -351,10 +354,12 @@ def _nsc_respiration_factor(
     # __param_spec__ bounds only constrain training).  ``is_concrete`` so a
     # sigmoid-constrained TRACED leaf in the calibration path is skipped.
     floor = config.r_maint_floor_frac
-    if is_concrete(floor) and not 0.0 <= floor <= 1.0:
+    if is_concrete(floor) and not np.all(
+        (0.0 <= floor) & (floor <= 1.0)
+    ):
         raise ValueError(f"r_maint_floor_frac must be in [0, 1], got {floor!r}.")
     days = config.nsc_reserve_days
-    if is_concrete(days) and not days > 0.0:
+    if is_concrete(days) and not np.all(days > 0.0):
         raise ValueError(f"nsc_reserve_days must be > 0, got {days!r}.")
     r_maint_demand = (config.r_maint_fol * C_fol
                       + config.r_maint_root * C_root
@@ -381,7 +386,7 @@ def _cold_deciduous_dormancy_factor(
     gating), so this returns the smooth factor unconditionally.
     """
     w = config.dormancy_transition_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(
             f"dormancy_transition_width_K must be > 0, got {w!r}.")
     z = (T - config.freeze_dormancy_threshold_K) / w
@@ -441,13 +446,17 @@ def perennial_frost_protection(
     p_min = config.permafrost_protection_min
     thr = config.permafrost_frozen_fraction_threshold
     w = config.permafrost_frozen_fraction_width
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(
             f"permafrost_frozen_fraction_width must be > 0, got {w!r}.")
-    if is_concrete(p_min) and not 0.0 < p_min <= 1.0:
+    if is_concrete(p_min) and not np.all(
+        (0.0 < p_min) & (p_min <= 1.0)
+    ):
         raise ValueError(
             f"permafrost_protection_min must be in (0, 1], got {p_min!r}.")
-    if is_concrete(thr) and not 0.0 < thr < 1.0:
+    if is_concrete(thr) and not np.all(
+        (0.0 < thr) & (thr < 1.0)
+    ):
         raise ValueError(
             f"permafrost_frozen_fraction_threshold must be in (0, 1), "
             f"got {thr!r}.")
@@ -498,7 +507,7 @@ def annual_frozen_fraction(
     :func:`perennial_frost_protection`.
     """
     w = config.som_freeze_width_K
-    if not w > 0.0:
+    if not np.all(w > 0.0):
         raise ValueError(f"som_freeze_width_K must be > 0, got {w!r}.")
     mat = jnp.asarray(mat_k)[..., None]
     amp = jnp.asarray(t_seasonal_amp_k)[..., None]
@@ -825,7 +834,9 @@ def step_carbon_differland(
     # zero that loss while the sibling pool still gained -> CREATED carbon with no
     # NEE change.  is_concrete so a sigmoid-constrained traced value still flows.
     _f_resorb = config.leaf_c_resorption_frac
-    if is_concrete(_f_resorb) and not 0.0 <= _f_resorb <= 1.0:
+    if is_concrete(_f_resorb) and not np.all(
+        (0.0 <= _f_resorb) & (_f_resorb <= 1.0)
+    ):
         raise ValueError(
             f"leaf_c_resorption_frac must be in [0, 1], got {_f_resorb!r}.")
     leaf_resorb = config.leaf_c_resorption_frac * leaf_litter  # gC/m2/day -> C_lab
@@ -850,10 +861,10 @@ def step_carbon_differland(
         # make the transfer negative and drive C_fol below 0 (clipped by
         # _soft_pos -> CREATED carbon).
         frac = config.leaf_bootstrap_frac
-        if is_concrete(frac) and not frac >= 0.0:
+        if is_concrete(frac) and not np.all(frac >= 0.0):
             raise ValueError(f"leaf_bootstrap_frac must be >= 0, got {frac!r}.")
         lai_min = config.leaf_bootstrap_lai
-        if is_concrete(lai_min) and not lai_min >= 0.0:
+        if is_concrete(lai_min) and not np.all(lai_min >= 0.0):
             raise ValueError(f"leaf_bootstrap_lai must be >= 0, got {lai_min!r}.")
         d_boot = _cold_deciduous_dormancy_factor(T, config)     # ~1 active, ~0 dormant
         fol_target = lai_min * config.LCMA                      # min leaf mass [gC/m2]

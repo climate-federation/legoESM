@@ -29,7 +29,10 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from legoesm.land.carbon.carbon_cycle import step_carbon_differland
-from legoesm.land.multilayer_land import liquid_soil_water, root_zone_beta_soil
+from legoesm.land.multilayer_land import (
+    liquid_soil_water, resolve_plant_wilting_point, root_zone_beta_soil,
+    root_zone_moisture_stress)
+from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.stomata_utils import compute_effective_beta
 
 
@@ -112,3 +115,29 @@ def reconstruct_carbon_diagnostics(
         gpp_override=gpp_override, return_diagnostics=True,
         soil_frozen_fraction=soil_frozen_fraction)
     return diag
+
+
+def multilayer_step_carbon_diagnostics(
+    new_state, forcing, carbon_state, config, land_params, lat, doy, dt,
+    *, soil_frozen_fraction=None, gpp_override=None,
+):
+    """:func:`reconstruct_carbon_diagnostics` for one multilayer-land step, with
+    the root profile, PLANT wilting point and field capacity resolved exactly as
+    the step resolves them (per-column ``land_params`` first, config fallback;
+    a field present but ``None`` counts as absent).  ``carbon_state`` is the
+    START-of-step pool state; ``gpp_override`` should be the step's own
+    ``SurfaceFluxOutput.gpp``."""
+    def _lp(name, fallback):
+        v = getattr(land_params, name, None)
+        return fallback if v is None else v
+
+    ncol = new_state.theta_soil.shape[0]
+    theta_wp = jnp.broadcast_to(resolve_plant_wilting_point(land_params, config), (ncol,))
+    theta_fc = jnp.broadcast_to(jnp.asarray(_lp("theta_fc", config.theta_fc)), (ncol,))
+    _, root_frac, _, _ = root_zone_moisture_stress(
+        new_state.theta_soil, config.beta_min, _lp("root_depth", config.root_depth),
+        theta_wp, theta_fc, make_soil_grid(config.soil_grid).z_interface, ncol)
+    return reconstruct_carbon_diagnostics(
+        new_state, forcing, carbon_state, config, root_frac, theta_wp, theta_fc,
+        config.beta_min, lat, doy, dt, spatial=True, land_params=land_params,
+        soil_frozen_fraction=soil_frozen_fraction, gpp_override=gpp_override)

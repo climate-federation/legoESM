@@ -378,9 +378,11 @@ def canopy_shortwave_rt(
 
     # ---- Sunlit fraction (integrated Beer's law, Eq. 1 in Ryu 2011) ----
     L_CI = LAI * CI
+    # The unselected branch is differentiated too: LAI = 0 must not divide by zero.
+    LAI_safe = jnp.where(LAI > 0, LAI, 1.0)
     fSun = jnp.where(
         LAI > 0,
-        jnp.clip((1.0 / kb) * (1.0 - jnp.exp(-kb * L_CI)) / LAI, 0.0, 1.0),
+        jnp.clip((1.0 / kb) * (1.0 - jnp.exp(-kb * L_CI)) / LAI_safe, 0.0, 1.0),
         0.0,
     )
 

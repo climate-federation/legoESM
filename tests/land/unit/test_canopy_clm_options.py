@@ -360,6 +360,43 @@ def test_the_canopy_setting_reaches_both_builders():
             assert (float(lp.fC4[0]) > 0) is on
 
 
+@pytest.mark.parametrize("years", [(2015.0,), (2000.0, 2015.0)])
+@pytest.mark.parametrize("mixture", [False, True])
+def test_capacity_factors_act_on_each_plant_type(mixture, years):
+    """Both builders, constant and changing cover: a cell's capacity is that of its scaled types."""
+    g, tree, c4 = _surface(years)
+    crop = CLM5_PFT_NAMES.index("crop_c3")
+    cover, lai = np.array(g.pft_frac), np.array(g.lai_monthly)
+    cover[:, 3] = 0.0; cover[:, 3, tree], cover[:, 3, crop] = 0.6, 0.4                 # two C3 types
+    lai[:, :, crop] = 2.0
+    g = g._replace(pft_frac=jnp.asarray(cover), lai_monthly=jnp.asarray(lai))
+    scale = [1.0] * len(CLM5_PFT_NAMES)
+    scale[tree], scale[crop], scale[c4] = 1.1, 0.7, 0.6
+    both = (0.6 * 5.0 * 55.0 * 1.1 + 0.4 * 2.0 * 100.7 * 0.7) / (0.6 * 5.0 + 0.4 * 2.0)
+    want_c3 = [60.5, 60.5, 0.0, both if mixture else 60.5]
+    want_c4 = [30.96, 30.96, 30.96, 0.0] if mixture else [0.0, 0.0, 30.96, 0.0]
+
+    def params(**k):
+        scheme = TwoLeafCanopyConfig(plant_mixture=mixture, **k).validate()
+        yield surface_data_to_land_params(g, scheme, day_of_year=196.0, theta_top=jnp.full(4, 0.2), year=2015.0)
+        yield make_step_land_params_updater(g, scheme)(jnp.full(4, 0.2), jnp.asarray(196.0), jnp.asarray(2015.0))[0]
+
+    for lp, plain in zip(params(vcmax25_scale_per_pft=tuple(scale)), params()):
+        np.testing.assert_allclose(lp.Vcmax25_C3_leaf, want_c3, rtol=1e-12)
+        np.testing.assert_allclose(lp.Vcmax25_C4_leaf, want_c4, rtol=1e-12)
+        for name in set(lp._fields) - {"Vcmax25_C3_leaf", "Vcmax25_C4_leaf"}:
+            if getattr(plain, name) is not None:
+                np.testing.assert_array_equal(getattr(lp, name), getattr(plain, name), err_msg=name)
+
+
+@pytest.mark.parametrize("bad", [(1.0,) * 16, *((1.0,) * 16 + (x,) for x in (0.0, True, np.bool_(True), float("nan"), 6.0, "1")),
+                                 [1.0] * 17, 0.7])                                     # a list would make the config unhashable
+def test_capacity_factors_are_checked(bad):
+    hash(TwoLeafCanopyConfig(vcmax25_scale_per_pft=(1.0,) * 15 + (2, np.float32(0.7))).validate())
+    with pytest.raises(ValueError, match="vcmax25_scale_per_pft"):
+        TwoLeafCanopyConfig(vcmax25_scale_per_pft=bad).validate()
+
+
 def test_photoperiod_reaches_the_land_step():
     from tests.land.unit.test_canopy_snow import _N, _forcing, _params
     cfg = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig(photoperiod_capacity=True))
