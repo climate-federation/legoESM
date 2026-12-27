@@ -1,8 +1,5 @@
-"""TASK 1: live LAI, shrinking water capacity, closure and 48-hour AD.
-
-No canopy heat reservoir exists in the two-leaf scheme; no heat storage is
-invented here. Water/carbon closure are pass-both-ways regression guards.
-"""
+"""Leaf area from the leaf-carbon pool: interception capacity, drip, closure of water
+and carbon, the gradient over 48 hours, and exact continuation from a restart file."""
 from __future__ import annotations
 
 import jax
@@ -108,7 +105,7 @@ def test_lai_drop_water_and_carbon_closure(rain):
 
 
 def test_48_hour_latent_heat_gradient_and_interception_path(monkeypatch):
-    """V-T1a: accumulated LE, two central differences, active unsaturated path."""
+    """Accumulated latent heat, two central differences, active unsaturated path."""
     import legoesm.land.multilayer_land as ml
     cfg, state, carbon, params = _case()
     state = state._replace(W_canopy=jnp.array([0.0002]))
@@ -207,3 +204,34 @@ def test_prognostic_lai_keeps_prescribed_litter(enabled):
     assert np.all(explicit[3].converged) and np.all(implicit[3].converged)
     for a, b in zip(jax.tree.leaves(explicit), jax.tree.leaves(implicit)):
         np.testing.assert_array_equal(a, b)
+
+
+def test_a_stopped_and_continued_run_equals_the_uninterrupted_one(tmp_path):
+    """Three hours, a restart file, three more hours: every field bit for bit, with a column whose
+    canopy solve has converged and one whose warm start is still empty (NaN)."""
+    from legoesm.land.restart import load_land_restart, merge_land_restart_into_template, save_land_restart
+    cfg = _case()[0]
+    params = _canopy_params(2)._replace(litter_LAI=jnp.full(2, 3.0))
+    fresh = init_multilayer_land_state(2, cfg, T_init=290.0, TgC_init=20.0)
+    advance = jax.jit(lambda s, c, sun: step_multilayer_land_with_diagnostics(
+        s, _make_forcing(2, sun, 0.8)._replace(has_precipitation=True, precip_total=jnp.full(2, 1e-5)),
+        cfg, 1.0, 3600.0, lat=jnp.zeros(2), carbon_state=c, doy=180.0, land_params=params))
+
+    def three_hours(state, carbon):
+        for sun in (300.0, 500.0, 700.0):
+            state, _, carbon, _ = advance(state, carbon, sun)
+        return state, carbon
+
+    middle, carbon = three_hours(fresh, init_carbon_state((2,), cfg.carbon))
+    assert np.isfinite(np.asarray(middle.canopy_x)).all()
+    middle = middle._replace(canopy_x=middle.canopy_x.at[1].set(jnp.nan))
+    save_land_restart(tmp_path / 'r.npz', middle, land_mode='multilayer', t_end_s=10800.0,
+                      n_steps_completed=3, carbon_state=carbon)
+    loaded, meta = load_land_restart(tmp_path / 'r.npz', expected_land_mode='multilayer', expected_ncol=2)
+    continued = three_hours(merge_land_restart_into_template(loaded, fresh), meta['carbon_state'])
+    unbroken = three_hours(middle, carbon)
+    for a, b in zip(jax.tree.leaves(continued), jax.tree.leaves(unbroken), strict=True):
+        np.testing.assert_array_equal(a, b)
+    cold = three_hours(middle._replace(canopy_x=jnp.full_like(middle.canopy_x, jnp.nan)), carbon)
+    assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in
+               zip(jax.tree.leaves(cold[0]._replace(canopy_x=None)), jax.tree.leaves(unbroken[0]._replace(canopy_x=None))))
