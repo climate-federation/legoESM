@@ -22,7 +22,9 @@ cd "${REPO}"
 echo "[spinup] config=${CONFIG} out=${OUTDIR} $(date -u)"
 # --restart-from lets a walltime kill resume from the last finished YEAR: the
 # driver flushes a restart per year, so a killed run loses at most one.
-srun "${PY}" -u scripts/run/run_lmip_biophys.py \
+# srun refuses when the allocation CPU count differs from --cpus-per-task.
+unset SLURM_CPUS_PER_TASK
+srun --ntasks=1 "${PY}" -u scripts/run/run_lmip_biophys.py \
      --config "${CONFIG}" --output "${OUTDIR}" ${EXTRA:-}
 echo "[spinup] done $(date -u)"
 ls -la "${OUTDIR}" | tail -5

@@ -379,7 +379,7 @@ def test_freeze_thaw_wires_into_soil_thermal(tmp_path):
     """physics.enable_freeze_thaw must reach the constructed
     MultiLayerLandConfig.thermal and be recorded in the run's restart metadata
     (sourced from that config, not the raw args) — proving the
-    YAML -> _args_from_config -> MultiLayerLandConfig.thermal wiring
+    YAML -> args_from_config -> MultiLayerLandConfig.thermal wiring
     end-to-end.  Default is off; the override turns it on."""
     from legoesm.land.restart import load_land_restart
     mod = _load_driver()
@@ -446,9 +446,12 @@ def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "CanopyConfig", lambda **k: seen.append(k) or real(**k))
     names = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture", "growth_temperature")
     base = ["physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most"]
-    cfg = _write_smoke_config(tmp_path, sd, base + ["physics.stomatal_model=ball_berry_clm", *(f"physics.{n}=true" for n in names)])
+    factors = [1.0] * 14 + [0.6, 0.7, 1.0]
+    cfg = _write_smoke_config(tmp_path, sd, base + ["physics.stomatal_model=ball_berry_clm", *(f"physics.{n}=true" for n in names),
+                                                    f"physics.vcmax25_scale_per_pft={factors}"])
     assert _run_config(mod, cfg, tmp_path / "on") == 0
     assert seen[-1]["stomatal_model"] == "ball_berry_clm" and all(seen[-1][n] for n in names[:3])
+    assert seen[-1]["vcmax25_scale_per_pft"] == tuple(factors)
     first, = (tmp_path / "on").glob("restart_*.npz")
     data = dict(np.load(first)); a = data["TgC"]
     assert np.isfinite(a).all() and a.min() > -80 and a.max() < 50 and np.ptp(a) > 5
@@ -463,7 +466,7 @@ def test_canopy_options_reach_the_run(tmp_path, monkeypatch):
     np.testing.assert_allclose(left[solved], 10.0 * (1 - 1 / 720) ** 4, atol=0.02)
     assert _run_config(mod, _write_smoke_config(tmp_path, sd, base), tmp_path / "off") == 0
     off, = (tmp_path / "off").glob("restart_*.npz")
-    assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in names[:3])
+    assert "TgC" not in np.load(off).files and not any(seen[-1][n] for n in (*names[:3], "vcmax25_scale_per_pft"))
 
 
 def test_the_albedo_block_says_so_when_it_cannot_reach_absorbed_sunlight(tmp_path):
@@ -562,3 +565,271 @@ def test_calibrated_land_rejects_a_contradicting_config(tmp_path):
         broken["physics"][key] = bad
         with pytest.raises(ValueError, match="calibrated_land_physics"):
             validate_config(broken)
+
+
+def _record_staging(mod, monkeypatch):
+    calls = []
+    real = mod.stage_forcing
+
+    def spy(*a, **kw):
+        calls.append((kw["year"], kw.get("co2_ppmv")))
+        return real(*a, **kw)
+    monkeypatch.setattr(mod, "stage_forcing", spy)
+    return calls
+
+
+def test_co2_file_sets_each_years_co2(tmp_path, monkeypatch):
+    """forcing.co2_file feeds that calendar year's value into the staged forcing."""
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    co2 = tmp_path / "co2.txt"; co2.write_text("1999 360.0\n2000 369.5\n2001 371.1\n")
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "forcing.year_end=2001", "time.dt=3600.0", "time.n_steps=8764",
+        f"forcing.co2_file={co2}"])
+    calls = _record_staging(mod, monkeypatch)
+    assert _run_config(mod, cfg_path, tmp_path / "out") in (0, 1)
+    assert calls[0] == (2000, 369.5)                     # cold-start seed slice
+    assert set(calls[1:]) == {(2000, 369.5), (2001, 371.1)}
+
+
+def test_co2_file_missing_year_fails_before_staging(tmp_path, monkeypatch):
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    co2 = tmp_path / "co2.txt"; co2.write_text("2000 369.5\n")
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "forcing.year_end=2001", f"forcing.co2_file={co2}"])
+    calls = _record_staging(mod, monkeypatch)
+    with pytest.raises(ValueError, match=r"\[2001\]"):
+        _run_config(mod, cfg_path, tmp_path / "out")
+    assert calls == []
+
+
+def test_no_co2_file_keeps_loader_default(tmp_path, monkeypatch):
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    cfg_path = _write_smoke_config(tmp_path, sd)
+    calls = _record_staging(mod, monkeypatch)
+    assert _run_config(mod, cfg_path, tmp_path / "out") in (0, 1)
+    assert calls and all(c is None for _, c in calls)
+
+
+def test_carbon_only_failure_is_taped_as_reverted_carbon(tmp_path, monkeypatch):
+    """A non-finite CARBON update with finite physics holds that column's pools
+    (NBP = 0) without tripping the physics ``reverted`` flag, so the hold must
+    show on ``reverted_carbon``, and only in that column."""
+    import jax.numpy as jnp
+    import xarray as xr
+    mod = _load_driver()
+    real = mod.step_multilayer_land_with_diagnostics
+
+    def poisoned(*a, **kw):
+        new_state, resp, carbon_new, surf = real(*a, **kw)
+        bad = carbon_new.C_lab.at[0].set(jnp.nan)
+        return new_state, resp, carbon_new._replace(C_lab=bad), surf
+    monkeypatch.setattr(mod, "step_multilayer_land_with_diagnostics", poisoned)
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    cfg_path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "output.tapes=[{name: step, freq: step, average: inst, "
+        "vars: [reverted, reverted_carbon, NBP, C_total]}]"])
+    out = tmp_path / "out"
+    _run_config(mod, cfg_path, out)
+    ds = xr.open_dataset(out / "lmip_biophys.step.nc")
+    flat = lambda v: ds[v].values.reshape(ds.sizes["time"], -1)
+    land = np.isfinite(flat("C_total")[0])
+    rev, rc = flat("reverted")[:, land], flat("reverted_carbon")[:, land]
+    assert land.sum() > 1 and np.all(rev == 0.0)
+    held = np.all(rc == 1.0, axis=0)
+    assert held.sum() == 1, f"expected one held column, got {held.sum()}"
+    assert np.all(rc[:, ~held] == 0.0)
+    assert np.all(flat("NBP")[:, land][:, held] == 0.0)
+
+
+def _carbon_run(tmp_path, name, co2_ppm, vars_):
+    import yaml
+    from legoesm.land.lmip_config import validate_config
+    sd = tmp_path / "sd.nc"
+    if not sd.exists():
+        _write_surfdata(str(sd))
+    cfg = validate_config({
+        "grid": {"type": "latlon", "resolution": 4},
+        "physics": {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy",
+                    "bulk_scheme": "most", "stomata_enabled": True,
+                    "carbon_prognostic": True},
+        "forcing": {"source": "synthetic", "data_dir": "", "year_start": 2000,
+                    "year_end": 2000, "co2_fixed_ppm": co2_ppm},
+        "surfdata": {"path": str(sd)},
+        "time": {"dt": 3600.0, "n_steps": 48, "start_doy": 0.0},
+        "output": {"tapes": [{"name": "run", "freq": "annual", "average": "mean",
+                              "vars": vars_}]},
+    }).raw
+    cfg_path = tmp_path / f"{name}.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    assert _run_config(_load_driver(), cfg_path, tmp_path / name) == 0
+    import xarray as xr
+    return xr.open_dataset(tmp_path / name / "lmip_biophys.run.nc")
+
+
+def test_fixed_co2_and_slow_pool_tapes(tmp_path):
+    """co2_fixed_ppm reaches photosynthesis, and the slow-pool tapes the spin-up
+    reset reads are written, finite and non-negative."""
+    pools = ["a_wood", "wood_litter", "lit_to_som", "som_active_loss", "som_slow_loss",
+             "som_passive_loss", "wood_deficit_draw", "C_wood", "C_som_active",
+             "C_som_slow", "C_som_passive"]
+    lo = _carbon_run(tmp_path, "lo", 200.0, ["GPP"] + pools)
+    hi = _carbon_run(tmp_path, "hi", 800.0, ["GPP"])
+    for v in pools:
+        a = np.asarray(lo[v].values)
+        assert np.all(np.isfinite(a)) and (a >= -1e-9).all(), v   # draw: budget residual
+    assert float(np.asarray(lo["som_active_loss"].values).max()) > 0.0
+    assert lo["n_steps"].values.tolist() == [48.0]                       # two days of the year, not a year
+    assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
+
+
+def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
+    """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
+    from argparse import Namespace
+    from legoesm.land.lmip_config import load_config
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+
+    def built(*extra):
+        path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", *extra])
+        args = mod.args_from_config(load_config(path), Namespace(output_dir="", restart_from=""))
+        surf = mod.build_land_model(args, mod.make_grid(args.grid_type, args.resolution))[0].surface_scheme
+        return surf.compact_batch_size, surf.compact_initial_passes
+
+    assert built() == (0, 0)
+    assert built("physics.compact_batch_size=1024", "physics.compact_initial_passes=3") == (1024, 3)
+
+
+def test_prognostic_lai_reaches_the_canopy_config(tmp_path):
+    """YAML -> args_from_config -> real model builder; absent remains off."""
+    from argparse import Namespace
+    from legoesm.land.lmip_config import load_config
+    mod = _load_driver()
+    sd = tmp_path / 'sd.nc'
+    _write_surfdata(str(sd))
+    for enabled in (False, True):
+        path = _write_smoke_config(tmp_path, sd, extra_overrides=[
+            'physics.surface_scheme=two_leaf_canopy', 'physics.bulk_scheme=most',
+            'physics.carbon_prognostic=true', 'physics.stomata_enabled=true',
+            *(['physics.use_prognostic_lai=true'] if enabled else [])])
+        args = mod.args_from_config(load_config(path), Namespace(output_dir='', restart_from=''))
+        cfg = mod.build_land_model(args, mod.make_grid(args.grid_type, args.resolution))[0]
+        assert cfg.surface_scheme.use_prognostic_lai is enabled
+        assert cfg.carbon.scheme == 'differland'
+
+
+def test_prognostic_lai_tape_is_the_leaf_carbon_pool(tmp_path):
+    """The LAI tape records C_fol / LCMA when that drives the canopy, not the map."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    lai = {}
+    for name in ("false", "true"):
+        out = tmp_path / name
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+            "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            f"physics.use_prognostic_lai={name}",
+            "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI]}]"]), out)
+        with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+            lai[name] = ds["LAI"].values[-1].ravel()
+    restart = np.load(next(out.glob("restart_*.npz")))
+    pool = restart["carbon_C_fol"] / CarbonConfig().LCMA
+    veg = np.nan_to_num(lai["true"]) > 0
+    assert veg.any()
+    np.testing.assert_allclose(lai["true"][veg], pool[veg], rtol=1e-6)
+    # Cold pool / LCMA equals the synthetic map (4.0), so only the carbon steps separate them.
+    assert np.abs(lai["true"][veg] - lai["false"][veg]).min() > 1e-4
+
+
+def test_lai_tape_ignores_a_rejected_carbon_step(tmp_path, monkeypatch):
+    """A step whose carbon is thrown away must not leave its leaf area on the tape."""
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    step = mod.step_multilayer_land_with_diagnostics
+
+    def bad_litter(*a, **k):
+        new, resp, carbon, surf = step(*a, **k)
+        return new, resp, carbon._replace(C_lit=carbon.C_lit * np.nan), surf
+
+    monkeypatch.setattr(mod, "step_multilayer_land_with_diagnostics", bad_litter)
+    out = tmp_path / "out"
+    _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+        "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+        "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+        "physics.use_prognostic_lai=true",
+        "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI]}]"]), out)
+    with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+        lai = ds["LAI"].values[-1].ravel()
+    start = CarbonConfig().C_fol_init / CarbonConfig().LCMA
+    veg = np.nan_to_num(lai) > 0
+    assert veg.any()
+    np.testing.assert_allclose(lai[veg], start, rtol=1e-12)
+
+
+def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
+    """One hour without a valid air temperature in one column: the land step keeps that column's state, and the run says so."""
+    import jax.numpy as jnp
+    import xarray as xr
+    mod = _load_driver()
+    real = mod.stage_forcing
+
+    def spoiled(*a, **kw):
+        forcing = real(*a, **kw)
+        T = np.array(forcing.T_lowest)
+        if len(T) > 3:                                      # the run itself, not the start-up slice
+            T[3, 7] = np.nan
+        return forcing._replace(T_lowest=jnp.asarray(T))
+    monkeypatch.setattr(mod, "stage_forcing", spoiled)
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "out")
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.reverts.nc") as ds:
+        held, reverted = ds["step_held_count"].values.ravel(), ds["revert_count"].values.ravel()
+    assert held[7] == 1 and np.nansum(held) == 1 and np.nansum(reverted) == 0
+    assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
+
+
+def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
+    """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
+    year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches)."""
+    import json
+    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    rng = np.random.default_rng(3)
+    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
+    limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
+              "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
+    for year in (1902, 1903):
+        _write_v4(tmp_path / "weather", year, lat=lat, lon=lon,
+                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
+
+    def run(name, years, start_doy, hours, restart_from=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
+            "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
+            "physics.compact_batch_size=8", "physics.compact_initial_passes=2",
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
+            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
+        _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
+        return max((folder / "out").glob("restart_*.npz"))                      # the last date
+
+    whole = np.load(run("whole", (1902, 1903), 364.0, 48))
+    first = run("first", (1902, 1902), 364.0, 24)
+    second = np.load(run("second", (1903, 1903), 0.0, 24, restart_from=first))
+    date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
+    assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
+    fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
+    assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol"} <= set(fields)
+    assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
+    for k in fields:
+        np.testing.assert_array_equal(second[k], whole[k], err_msg=k)

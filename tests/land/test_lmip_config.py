@@ -167,7 +167,8 @@ def test_bad_stomatal_model_raises():
 
 @pytest.mark.parametrize("key, value", [("photoperiod_capacity", True), ("stems_in_canopy", True),
                                         ("plant_mixture", True), ("growth_temperature", True),
-                                        ("stomatal_model", "ball_berry_clm")])
+                                        ("stomatal_model", "ball_berry_clm"),
+                                        ("vcmax25_scale_per_pft", [1.0] * 16 + [0.7])])
 def test_canopy_options_need_the_two_leaf_canopy(key, value):
     cfg = _minimal()                                 # simple_seb: the option would do nothing there
     cfg["physics"][key] = value
@@ -187,6 +188,14 @@ def test_options_the_slab_step_cannot_pass_on_are_refused(key):
     cfg = _minimal()
     cfg["physics"].update(surface_scheme="two_leaf_canopy", land_mode="slab", **{key: True})
     with pytest.raises(ValueError, match=key):
+        validate_config(cfg)
+
+
+def test_capacity_factors_default_to_the_table_and_are_checked():
+    assert validate_config(_minimal()).physics["vcmax25_scale_per_pft"] is None
+    cfg = _minimal()
+    cfg["physics"].update(surface_scheme="two_leaf_canopy", vcmax25_scale_per_pft=[1.0] * 16)
+    with pytest.raises(ValueError, match="vcmax25_scale_per_pft"):
         validate_config(cfg)
 
 
@@ -464,3 +473,119 @@ def test_carbon_prognostic_rejects_slab():
     with pytest.raises(ValueError, match="requires land_mode 'multilayer'"):
         validate_config(_carbon_cfg(carbon_prognostic=True, stomata_enabled=True,
                                     land_mode="slab"))
+
+
+def _v4(**forcing):
+    cfg = _minimal()
+    cfg["forcing"] = {"source": "crujra_v4_trendy", "year_start": 1901, "year_end": 1905,
+                      "data_dir": "/gcb/forcing", "cache_dir": "/scratch/cache", **forcing}
+    return cfg
+
+
+def test_crujra_v4_trendy_source_accepted():
+    cfg = validate_config(_v4(co2_fixed_ppm=277.58))
+    assert cfg.forcing["cache_dir"] == "/scratch/cache"
+    assert cfg.forcing["co2_fixed_ppm"] == 277.58
+
+
+def test_co2_fixed_ppm_and_co2_file_are_exclusive():
+    with pytest.raises(ValueError, match="exclusive"):
+        validate_config(_v4(co2_fixed_ppm=277.58, co2_file="/x/co2.txt"))
+
+
+def test_co2_fixed_ppm_must_be_positive():
+    with pytest.raises(ValueError, match="> 0"):
+        validate_config(_v4(co2_fixed_ppm=0.0))
+
+
+def test_cache_dir_only_for_crujra_v4():
+    bad = _v4()
+    del bad["forcing"]["cache_dir"]
+    with pytest.raises(ValueError, match="cache_dir"):
+        validate_config(bad)
+    bad = _minimal()
+    bad["forcing"]["cache_dir"] = "/scratch/cache"
+    with pytest.raises(ValueError, match="cache_dir"):
+        validate_config(bad)
+
+
+def test_committed_trendy_spinup_config_validates():
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "config/lmip/gcb2026_trendy_spinup.yaml"
+    cfg = validate_config(yaml.safe_load(path.read_text()))
+    assert cfg.forcing["source"] == "crujra_v4_trendy"
+    assert cfg.forcing["co2_fixed_ppm"] == 277.58 and cfg.forcing["co2_file"] == ""
+    assert (cfg.forcing["year_start"], cfg.forcing["year_end"]) == (1901, 1905)
+    assert cfg.time["n_steps"] * cfg.time["dt"] == 5 * 365 * 86400
+    assert (cfg.physics["compact_batch_size"], cfg.physics["compact_initial_passes"]) == (1024, 3)
+
+
+def test_gcb2026_spinup_and_start_states_share_one_physics():
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[2] / "config/lmip"
+    spinup, starts = (dict(validate_config(yaml.safe_load((folder / f"gcb2026_{n}.yaml").read_text())).physics)
+                      for n in ("trendy_spinup", "lai_restart_library"))
+    assert (spinup.pop("use_prognostic_lai"), starts.pop("use_prognostic_lai")) == (False, True)
+    assert spinup == starts
+    assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
+    assert len(spinup["vcmax25_scale_per_pft"]) == 17
+    # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.
+    assert max(spinup["root_depth_per_pft"][k] for k in (2, 3, 8, 11, 12)) < 0.45
+
+
+def _canopy(**physics):
+    cfg = _minimal()
+    cfg["physics"].update(surface_scheme="two_leaf_canopy", bulk_scheme="most", **physics)
+    return cfg
+
+
+@pytest.mark.parametrize("size,passes", [(1024, 3), (1024, 0), (0, 0)])
+def test_canopy_compaction_accepted(size, passes):
+    p = validate_config(_canopy(compact_batch_size=size, compact_initial_passes=passes)).physics
+    assert (p["compact_batch_size"], p["compact_initial_passes"]) == (size, passes)
+
+
+@pytest.mark.parametrize("physics", [
+    dict(compact_batch_size=1024),
+    dict(compact_initial_passes=3),
+    dict(compact_batch_size=0, compact_initial_passes=3),
+    dict(compact_batch_size=-1, compact_initial_passes=3),
+    dict(compact_batch_size=True, compact_initial_passes=3),
+    dict(compact_batch_size=1e3, compact_initial_passes=3),
+    dict(compact_batch_size=1024, compact_initial_passes=3, surface_scheme="simple_seb"),
+    dict(compact_batch_size=1024, compact_initial_passes=3, land_mode="slab"),
+])
+def test_canopy_compaction_rejects_bad_or_inert_settings(physics):
+    cfg = _canopy()
+    cfg["physics"].update(physics)
+    with pytest.raises(ValueError, match="compact_"):
+        validate_config(cfg)
+
+
+def test_prognostic_lai_defaults_off_and_test_config():
+    from pathlib import Path
+    from legoesm.land.lmip_config import load_config
+    assert validate_config(_minimal()).physics['use_prognostic_lai'] is False
+    cfg = load_config(Path(__file__).resolve().parents[2] /
+                      'config/lmip/test_prognostic_lai.yaml')
+    assert cfg.physics['use_prognostic_lai'] is True
+
+
+@pytest.mark.parametrize('value', [0, 1, 'true', None, [], {}])
+def test_prognostic_lai_boolean_only(value):
+    cfg = _canopy(use_prognostic_lai=value)
+    with pytest.raises(ValueError, match='use_prognostic_lai must be a bool'):
+        validate_config(cfg)
+
+
+@pytest.mark.parametrize('change,missing', [
+    ({'carbon_prognostic': False}, 'carbon_prognostic'),
+    ({'stomata_enabled': False}, 'stomata_enabled'),
+    ({'land_mode': 'slab'}, 'land_mode'),
+    ({'surface_scheme': 'simple_seb'}, 'surface_scheme'),
+])
+def test_prognostic_lai_requires_real_driver_dependencies(change, missing):
+    cfg = _canopy(use_prognostic_lai=True, carbon_prognostic=True, stomata_enabled=True)
+    cfg['physics'].update(change)
+    with pytest.raises(ValueError, match='needs physics.' + missing):
+        validate_config(cfg)
