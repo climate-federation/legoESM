@@ -47,7 +47,7 @@ from legoesm.ocean.freshwater import (
     virtual_salt_flux,
     normalized_virtual_salt_flux,
 )
-from legoesm.ocean.vertical import compute_layer_thickness
+from legoesm.ocean.vertical import compute_layer_thickness, layer_thickness_change
 
 
 def _baroclinic_f32_enabled(dtype) -> bool:
@@ -79,15 +79,14 @@ def trapezoid_pressure_anomaly(rho_prime, e3w_1, e3w_int, g):
 def tracer_change_by_transport(tracer, gain, eta_old, eta_new, H_bathy, z_coord,
                                min_water_column_m):
     """``(h_old tracer + gain) / h_new - tracer`` of the flux-form update, ``gain``
-    [tracer m] the content each layer received.  Contents and layers in the budget's
-    precision, the layers from the sea level as it is stored: rounded in fp32,
-    ``h tracer`` errs alike in every column of a uniform tracer and the global
-    content drifts."""
+    [tracer m] the content each layer received.  In the budget's precision and from
+    the sea level as it is stored; the change of the layer from the change of the
+    sea level, or fp32 without 64 bits loses 0.06 W/m2."""
     acc = conservation_accumulator(tracer)
-    h_old, h_new = (compute_layer_thickness(
-        eta.astype(eta_old.dtype).astype(acc), H_bathy.astype(acc), z_coord,
-        min_water_column_m=min_water_column_m) for eta in (eta_old, eta_new))
-    return (gain + (h_old - h_new) * tracer) / jnp.maximum(h_new, 1e-10)
+    old, new, H = (x.astype(acc) for x in (eta_old, eta_new.astype(eta_old.dtype), H_bathy))
+    h_new = compute_layer_thickness(new, H, z_coord, min_water_column_m=min_water_column_m)
+    dh = layer_thickness_change(old, new, H, z_coord, min_water_column_m)
+    return (gain - dh * tracer) / jnp.maximum(h_new, 1e-10)
 
 
 def iterate_eos_and_pressure_anomaly(

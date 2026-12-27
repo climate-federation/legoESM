@@ -387,6 +387,31 @@ def test_restart_is_bitwise(tmp_path):
         drv_x.load_checkpoint(other)
 
 
+def test_restart_without_64_bits(tmp_path):
+    """The heat that fp32 cannot store yet (``heat_lo``) is in the checkpoint;
+    one written before the slot existed starts it at zero."""
+    with jax.enable_x64(False):
+        runs = {}
+        for name, days in (("c", 2.0), ("a", 1.0)):
+            runs[name] = _driver(tmp_path / name, days=days, checkpoint_days=1, precision="fp32")
+            assert runs[name].run() == "COMPLETED"
+        ck = tmp_path / "a" / "checkpoint_day_0001.npz"
+        b = _driver(tmp_path / "b", days=1.0, checkpoint_days=1, precision="fp32")
+        step, day = b.load_checkpoint(ck)
+        assert b.run(start_step=step, start_day=day) == "COMPLETED"
+        for k in ("vn", "w", "rho", "exner", "theta_v", "heat_lo"):
+            x, y = (np.asarray(getattr(r.state.native, k)) for r in (b, runs["c"]))
+            assert x.dtype == np.float32 and np.abs(x).max() > 0.0
+            np.testing.assert_array_equal(x, y, err_msg=k)
+        import shutil
+        shutil.copy(tmp_path / "a" / "run_manifest.json", tmp_path / "run_manifest.json")
+        with np.load(ck) as f:
+            np.savez(tmp_path / "old.npz", **{k: f[k] for k in f.files if k != "iconcol_heat_lo"})
+        old = _driver(tmp_path / "o", days=1.0, precision="fp32")
+        old.load_checkpoint(tmp_path / "old.npz")
+        assert not np.any(np.asarray(old.state.native.heat_lo))
+
+
 # --------------------------------------------------------------------------- #
 # moist lane
 # --------------------------------------------------------------------------- #

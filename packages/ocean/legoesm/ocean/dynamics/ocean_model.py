@@ -136,6 +136,12 @@ class OceanModel:
         self.config = config or OceanConfig()
         self.discretization = "cdgrid"  # Only C-D grid supported
         self._validate_config(self.config)
+        if not jax.config.jax_enable_x64:
+            import warnings
+            warnings.warn(
+                "the cubed-sphere ocean without 64-bit sums (JAX_ENABLE_X64=1) loses "
+                "3e-7 of its volume and 1.7 W/m2 of its energy in 40 steps, by rounding: "
+                "single precision needs x64 on here", RuntimeWarning, stacklevel=2)
 
         # Build C-D grid.  For single-face panels, pass a pre-built cdgrid
         # via create_cubed_sphere_panel(return_cdgrid=True).

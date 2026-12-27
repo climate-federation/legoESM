@@ -439,12 +439,13 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     A = np.asarray(grid.area, np.float64)
 
     def heat(s):
+        T = np.asarray(s.T.data, np.float64) + (
+            0.0 if s.T_lo is None else np.asarray(s.T_lo.data, np.float64))
         hk = np.asarray(compute_layer_thickness(
             jnp.asarray(s.eta.data, jnp.float64),
             jnp.asarray(s.H_bathy.data, jnp.float64), z,
             min_water_column_m=_CFG.min_water_column_m))
-        return (float(np.sum(A[..., None] * hk
-                             * np.asarray(s.T.data, np.float64)))
+        return (float(np.sum(A[..., None] * hk * T))
                 + float(np.sum(A * np.asarray(s.heat_residual.data,
                                               np.float64))))
 

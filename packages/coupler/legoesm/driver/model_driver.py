@@ -10445,6 +10445,10 @@ class ModelDriver:
                 for _k in self._ICONCOL_FIELDS:
                     _c = getattr(_cur, _k)
                     _key = f"iconcol_{_k}"
+                    # heat_lo exists in fp32 only, since 2026-12-27: from an older
+                    # or an fp64 run it starts at zero, in an fp64 run it is not needed
+                    if _k == "heat_lo" and (_c is None or _key not in d.files):
+                        continue
                     if (_c is None) != (_key not in d.files):
                         raise ValueError(
                             f"MPAS checkpoint {path.name}: ICON field {_k} "

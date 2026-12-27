@@ -958,6 +958,15 @@ diagnostics; see "Known debt"):
   the starting energy from the stored temperature.  SPEEDY flickers by 2e-8 per step,
   the last digit of its global mean temperature, and stands at 1e-7 after 160 steps:
   no trend found, declared.  The others: 7e-11 to 1.3e-8.
+- fp32 with `JAX_ENABLE_X64=0`, no double-precision sum anywhere, 40 steps, measured
+  2026-12-27 (`run_omip_core2.py --fp32` runs so).  Lat-lon and MPAS oceans: energy
+  1.4e-6 (0.06 W/m2) to 1e-11 and salt 9e-9 to 1.4e-14, by taking the change of a layer
+  from the change of the sea level instead of from two rounded thicknesses.  ICON 2.4e-8
+  after 160 steps; MPAS, lat-lon, plane and hydrostatic cube atmospheres 1e-10 to 7e-9;
+  non-hydrostatic cube 4e-8 (1 mW/m2).  NOT conserving in this mode, declared: the cube
+  ocean (volume 3e-7, 1.7 W/m2; its constructor warns), SPEEDY and the spectral
+  hydrostatic core (mass moves by whole digits of the mean ln p_s, 1e-6 each).  The
+  spectral ocean refuses it.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
 - Ocean total energy: since 2026-12-27 the probes hold the sum of flow, position and

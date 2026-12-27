@@ -362,18 +362,21 @@ def test_heating_has_no_bias_in_single_precision():
     assert np.max(np.abs(short)) > 1e-3 and np.max(np.abs(short - owed)) < 1e-6
 
 
+def _single(tree):
+    return jax.tree.map(
+        lambda x: x.astype(jnp.float32) if getattr(x, "dtype", None) == jnp.float64 else x, tree)
+
+
 def test_single_precision_keeps_the_energy(setup):
     """Without ``heat_lo`` 12 steps gain 4e-8 of the energy, and every later step
     more: the returned heat is below half the last digit of the temperature."""
     g, _, m = setup
-    single = lambda t: jax.tree.map(  # noqa: E731
-        lambda x: x.astype(jnp.float32) if getattr(x, "dtype", None) == jnp.float64 else x, t)
     double = lambda t: jax.tree.map(  # noqa: E731
         lambda x: x.astype(jnp.float64) if x.dtype == jnp.float32 else x, t)
-    st = single(ic.jablonowski_williamson(g, m, perturbed=True))
-    st = nh.make_state(st.vn, st.w, st.rho, st.exner, st.theta_v, single(m))
+    st = _single(ic.jablonowski_williamson(g, m, perturbed=True))
+    st = nh.make_state(st.vn, st.w, st.rho, st.exner, st.theta_v, _single(m))
     assert st.heat_lo is not None
-    model = nh.ICONNonhydrostaticModel(single(g), single(m))
+    model = nh.ICONNonhydrostaticModel(_single(g), _single(m))
 
     def drift(s):
         e0 = float(model.compute_total_energy(double(s)))
@@ -384,6 +387,38 @@ def test_single_precision_keeps_the_energy(setup):
     kept, lost = drift(st), drift(st._replace(heat_lo=None))
     print("ENERGY", kept, lost)
     assert abs(kept) < 1e-8 < 2e-8 < abs(lost), (kept, lost)
+
+
+def test_owed_heat_follows_its_mass(setup):
+    """``heat_lo`` is per kg: a cell whose density changes in the substep still
+    returns ``rho heat_lo`` of the old density (an unscaled 1 kJ/kg: 1e-9)."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    owed = 1e3 * jnp.asarray(np.random.default_rng(3).standard_normal(st.rho.shape))
+    st = st._replace(heat_lo=owed)
+    model = nh.ICONNonhydrostaticModel(g, m)
+    out = model.step(st, 900.0)
+    assert float(jnp.max(jnp.abs(out.heat_lo))) < 1e-6      # fp64 holds all of it
+    e0, e1 = (float(model.compute_total_energy(s)) for s in (st, out))
+    assert abs(e1 / e0 - 1.0) < 2e-15, e1 / e0 - 1.0
+
+
+def test_diffusion_does_not_round_away_what_is_owed(setup):
+    """1e-5 J/kg beside a kinetic energy of hundreds, in fp32."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    vn, w, th, ex, rho = _single((st.vn, st.w, st.theta_v, st.exner, st.rho))
+
+    def heat(owed):
+        _, _, th1, ex1, left = nh.apply_diffusion(
+            vn, w, th, ex, _single(g), _single(m), 900.0, nh.ICONNHConfig(), rho,
+            jnp.full_like(rho, owed))
+        assert left.dtype == jnp.float32
+        th1, ex1, left = (np.asarray(x, float) for x in (th1, ex1, left))
+        return constants.c_vd * th1 * ex1 + left
+    windy = np.asarray(nh.cell_kinetic_energy_h(st.vn, g)) > 100.0
+    gained = (heat(1e-5) - heat(0.0))[windy]
+    assert windy.sum() > 1000 and abs(gained.mean() / 1e-5 - 1.0) < 0.05, gained.mean()
 
 
 def test_momentum_changes_by_the_mountain_torque_alone(setup):

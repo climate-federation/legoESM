@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+import jax
 from jax import lax
 import jax.numpy as jnp
 import numpy as np
@@ -2037,6 +2038,19 @@ def compute_layer_thickness(
     # through _bc_geometry_and_density.  Dry columns are unchanged: the
     # helper returns J = 1 there and h_partial is already 0.
     return layer_thickness_from_jacobian(z_coord, J)
+
+
+def layer_thickness_change(eta_old, eta_new, H_bathy, z_coord,
+                           min_water_column_m=None) -> jnp.ndarray:
+    """:func:`compute_layer_thickness` at ``eta_new`` minus that at ``eta_old`` [m],
+    to the last digits of the difference itself: the thickness is linear in the
+    (floored) sea level, whereas two fp32 thicknesses differ by up to 1e-7 of a
+    layer that did not change."""
+    if min_water_column_m is not None:
+        eta_old, eta_new = (jnp.maximum(e, min_water_column_m - H_bathy)
+                            for e in (eta_old, eta_new))
+    return jax.jvp(lambda eta: compute_layer_thickness(eta, H_bathy, z_coord),
+                   (eta_new,), (eta_new - eta_old,))[1]
 
 
 def compute_ocean_jacobian(

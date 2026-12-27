@@ -43,3 +43,35 @@ def test_a_uniform_tracer_stays_uniform_and_content_adds_up(dtype):
     want = jnp.sum(h0 * T + gain)
     off = abs(float((jnp.sum(h1 * out.astype(jnp.float64)) - want) / want))
     assert off < (2e-9 if dtype == jnp.float32 else 1e-15), off
+
+
+@pytest.mark.parametrize("core", ["_mpas", "_latlon"])
+def test_a_step_keeps_the_salt_without_64_bits(core):
+    """``jax_enable_x64`` off: no sum can fall back on double precision.  The layers
+    follow a 1 m wave; from two rounded thicknesses 1e-9 of the salt went in 5 steps."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from tests.ocean.validation import test_friction_heat as cores
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    try:
+        with jax.enable_x64(False):
+            z = create_ocean_z_star(8, H_max=4000.0)
+            model, s, _, _, area = getattr(cores, core)(z)
+            wave = jnp.cos(jnp.arange(s.eta.data.size) * 0.01).reshape(s.eta.data.shape)
+            s = s._replace(
+                eta=s.eta.replace(data=wave * s.land_mask.data),
+                S=s.S.replace(data=s.S.data + jnp.linspace(-1.0, 1.0, 8)))
+            states = [s]
+            for _ in range(5):
+                states.append(model.step(states[-1], 300.0))
+    finally:
+        set_policy(old)
+    assert states[-1].S.data.dtype == jnp.float32
+
+    def salt(s):
+        S = np.asarray(s.S.data, np.float64) + np.asarray(s.S_lo.data, np.float64)
+        h = _layers(jnp.asarray(s.eta.data), jnp.asarray(s.H_bathy.data), z)
+        wet = np.asarray(s.land_mask.data * area, np.float64)
+        return float(np.sum(wet[..., None] * np.asarray(h) * S))
+    start, end = salt(states[0]), salt(states[-1])
+    assert abs(end / start - 1.0) < 2e-13, end / start - 1.0

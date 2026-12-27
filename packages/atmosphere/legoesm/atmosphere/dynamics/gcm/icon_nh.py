@@ -722,8 +722,8 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
         if rho is None:
             raise ValueError("conserve_energy needs rho")
         dE = (owed + diffused_heat(theta_v, exner, rho, kh_t, grid, m, cfg)
-              + cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_new, grid)
-              + cell_kinetic_energy_w(w) - cell_kinetic_energy_w(w_new))
+              + (cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_new, grid))
+              + (cell_kinetic_energy_w(w) - cell_kinetic_energy_w(w_new)))
         return (vn_new, w_new, *add_heat_at_fixed_density(theta_v, exner, dE))
     z_temp = op.divergence(kh_t * op.normal_gradient(theta_v, grid), grid)
     if cfg.apply_zdiffusion_t:
@@ -805,8 +805,8 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
             raise ValueError("conserve_momentum on a device-local grid needs totals")
         vn_kept = close_momentum(state, c._replace(vn=vn, exner=ex), grid, m, dt, totals)
         if cfg.conserve_energy:
-            th, ex, owed = add_heat_at_fixed_density(th, ex, owed + cell_kinetic_energy_h(
-                vn, grid) - cell_kinetic_energy_h(vn_kept, grid))
+            th, ex, owed = add_heat_at_fixed_density(th, ex, owed + (
+                cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_kept, grid)))
         vn = vn_kept
     tracers, even = state.tracers, state.marchuk_even
     if tracers is not None:
@@ -899,7 +899,7 @@ def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
               + (rho - old.rho) * constants.g * m.z_mc)
     due = -dt * m.inv_ddqz_z_full * (op.divergence(flux_e, grid)
                                      + flux_ic[:, :-1] - flux_ic[:, 1:])
-    return add_heat_at_fixed_density(th, ex, (due - gained) / rho + old.owed)
+    return add_heat_at_fixed_density(th, ex, (due - gained + old.rho * old.owed) / rho)
 
 
 def close_momentum(old, new, grid, m, dt, totals=None):
