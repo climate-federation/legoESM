@@ -35,6 +35,7 @@ from legoesm.core.bulk_flux import (
     psi_m_coare,
     validate_unstable_scheme,
 )
+from tests._code_at_commit import arrays_at, assert_same_bits
 
 jax.config.update("jax_enable_x64", True)
 
@@ -68,35 +69,35 @@ def test_native_aliases_are_bit_identical(stable):
                 base, np.asarray(f(ZETA, stable, unstable_scheme="coare3")))
 
 
-# --- default == frozen PRE-CHANGE outputs (base branch, scripts/tmp/
-#     gen_unstable_golden.py): values, derivatives and full flux solves --------
-_GOLDEN = REPO / "tests" / "core" / "oracle_fixtures" / "unstable_scheme_native_golden.npz"
-
-
-def test_default_matches_frozen_pre_change_outputs():
-    g = np.load(_GOLDEN)
-    zeta = jnp.asarray(g["zeta"])
-    # psi_m/psi_h at the hard |zeta| clip (the smooth cap is a later,
-    # user-approved change; its hard limit must reproduce the old outputs).
+# --- default == the code of the change that added the selector: values,
+#     derivatives and full flux solves ----------------------------------------
+def _default_outputs():
+    zeta = jnp.asarray(np.unique(np.concatenate(
+        [np.linspace(-60.0, 60.0, 119), (-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2)])))
+    # psi_m/psi_h at the hard |zeta| clip, the form before the smooth cap.
     hard = dict(zeta_cap_width=0.0)
     fns = dict(psi_m=lambda z, s: psi_m(z, s, **hard), psi_h=lambda z, s: psi_h(z, s, **hard),
                psi_m_coare=psi_m_coare, psi_h_coare=psi_h_coare)
+    out = {}
     for s in STABLE:
         for name, fn in fns.items():
-            np.testing.assert_array_equal(fn(zeta, s), g[f"{name}/{s}"])
-            d = jax.vmap(jax.grad(lambda z: fn(z, s)))(zeta)
-            np.testing.assert_array_equal(d, g[f"d{name}/{s}"])
-    st = {k: g[f"in/{k}"] for k in ("u", "v", "Ta", "dT", "qa", "dq")}
-    n = len(st["u"])
+            out[f"{name}/{s}"] = np.asarray(fn(zeta, s))
+            out[f"d{name}/{s}"] = np.asarray(jax.vmap(jax.grad(lambda z: fn(z, s)))(zeta))
+    rng, n = np.random.default_rng(0), 64
+    u, v, Ta, dT, qa, dq = (rng.uniform(lo, hi, n) for lo, hi in (
+        (0.4, 20.0), (-4.0, 4.0), (250.0, 303.0), (-12.0, 12.0), (8e-4, 1.8e-2), (-1e-3, 4e-3)))
     for scheme in ("most", "coare3", "large_yeager"):
         for s in STABLE:
-            r = compute_most_fluxes(st["u"], st["v"], st["Ta"], st["qa"], st["Ta"] + st["dT"],
-                                    np.maximum(st["qa"] + st["dq"], 1e-5), np.full(n, 1.2),
-                                    scheme=scheme, stability_scheme=s, return_2m=True,
-                                    z0_init=1e-3, most_zeta_cap_width=0.0)
-            for i, x in enumerate(r):
-                np.testing.assert_array_equal(x, g[f"flux/{scheme}/{s}/{i}"],
-                                              err_msg=f"{scheme}/{s}/{i}")
+            r = compute_most_fluxes(u, v, Ta, qa, Ta + dT, np.maximum(qa + dq, 1e-5),
+                                    np.full(n, 1.2), scheme=scheme, stability_scheme=s,
+                                    return_2m=True, z0_init=1e-3, most_zeta_cap_width=0.0)
+            out.update({f"flux/{scheme}/{s}/{i}": np.asarray(x) for i, x in enumerate(r)})
+    return out
+
+
+def test_default_matches_frozen_pre_change_outputs(tmp_path):
+    assert_same_bits(_default_outputs(),
+                     arrays_at("e599749150", __file__, "_default_outputs", tmp_path))
 
 
 # --- the swap: unstable side changes to the other family, stable side intact ---

@@ -14,6 +14,7 @@ from legoesm.grids.topography import (
     grid_ownership,
     load_real_topography,
 )
+from tests._code_at_commit import arrays_at, assert_same_bits
 
 _GEN = Path(__file__).resolve().parents[2] / "scripts" / "data" / "make_geography.py"
 _spec = importlib.util.spec_from_file_location("make_geography", _GEN)
@@ -828,15 +829,6 @@ def test_coupled_ocean_forcing_carries_the_ice_concentration(tmp_path):
                                    np.asarray(want).ravel(), rtol=0, atol=1e-6)
 
 
-# sha256[:16] of the float64 terrain from cf/main acd8798d83 (before this PR),
-# same fixture, so the no-geography production path and legacy mode stay
-# bitwise to the pre-geography loader (measured cross-worktree, then pinned)
-_MAIN_TERRAIN_SHA = {
-    ("mpas3", "phis"): "406f5c36c722acd9", ("mpas3", "fland"): "b8aea3c7274f5c12",
-    ("latlon", "phis"): "15b40b1c9560a04d", ("latlon", "fland"): "28472ccd0cbd7f13",
-}
-
-
 @pytest.fixture
 def x64():
     import jax
@@ -846,18 +838,27 @@ def x64():
     jax.config.update("jax_enable_x64", orig)
 
 
-def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
-    import hashlib
+# The last commit whose terrain was checked to be the one before the geography
+# file existed (acd8798d83), and the one before "binned_max".
+_TERRAIN_BASE = "320a71ec53"
 
+
+def _loader_terrain(tmp_path=None):
+    """Terrain and land fraction of the topography loader and of the legacy
+    geography mode, on two grids: fp32 policy with x64 on."""
+    import tempfile
+
+    import jax
     import xarray as xr
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.core import precision
-    # the pinned run's state: default fp32 policy, no module overrides (other
-    # test modules change both at import; the autouse fixture restores them)
+    tmp_path = Path(tempfile.mkdtemp(dir=tmp_path))
+    jax.config.update("jax_enable_x64", True)
+    # other test modules change both at import; the autouse fixture restores them
     precision.set_policy(precision.PrecisionPolicy.fp32())
     precision.clear_module_overrides()
-    mesh = create_voronoi_mesh(3)   # built under x64, as the pinned run was
+    mesh = create_voronoi_mesh(3)
     rng = np.random.default_rng(0)
     lat_e, lon_e = np.arange(89.5, -90.0, -1.0), np.arange(-179.5, 180.0, 1.0)
     z = rng.normal(0.0, 2000.0, (lat_e.size, lon_e.size))
@@ -876,13 +877,22 @@ def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
     cfg = TopographyConfig(source="file", path=ep, elev_var="z", lat_var="latitude",
                            lon_var="longitude", smoothing_passes=4,
                            land_mask_path=mp, land_mask_var="sftlf")
-    def sha(x):
-        return hashlib.sha256(np.ascontiguousarray(x, dtype=np.float64).tobytes()).hexdigest()[:16]
+    out = {}
     for name, grid in (("mpas3", mesh), ("latlon", create_latlon_grid(45, 90))):
-        for out in (load_real_topography(grid, config=cfg),
-                    geo.geography_terrain(grid, gp, "legacy", smoothing_passes=4)):
-            assert (sha(out[0]), sha(out[1])) == (_MAIN_TERRAIN_SHA[(name, "phis")],
-                                                  _MAIN_TERRAIN_SHA[(name, "fland")])
+        for lane, terrain in (("loader", load_real_topography(grid, config=cfg)),
+                              ("legacy", geo.geography_terrain(grid, gp, "legacy",
+                                                               smoothing_passes=4))):
+            for field, x in zip(("phis", "f_land"), terrain, strict=True):
+                out[f"{name}/{lane}/{field}"] = np.asarray(x)
+    return out
+
+
+def test_terrain_is_bitwise_the_pre_geography_loader(x64, tmp_path):
+    got = _loader_terrain(tmp_path)
+    assert_same_bits(got, arrays_at(_TERRAIN_BASE, __file__, "_loader_terrain", tmp_path,
+                                    paths=("scripts/data",)))
+    for key in got:
+        np.testing.assert_array_equal(got[key], got[key.replace("legacy", "loader")])
 
 
 _DEEPMIP = Path("/burg-archive/glab/users/pg2328/data/deepmip_eocene/"
@@ -974,23 +984,25 @@ def _peaks_geography(tmp_path):
     return _write(ds, tmp_path, "peaks.nc"), float(np.max(np.where(ds["land_fraction"] > 0, z, 0.0)))
 
 
-# geography_terrain(mesh 3, 'binned', 4 passes) on _peaks_geography, hashed at
-# 320a71ec53 (before binned_max) under the same fp32 policy and x64
-_BINNED_PIN = {"phis": "35db4983a0edc5945430c18adec0d257850a4804334920dda23142e183b8f52c",
-               "f_land": "1d119dd34bd9c3ea6e6623b62c494fc6abee1689c2d013d4b76eb8a92faa65d9"}
+def _binned_terrain(tmp_path=None):
+    """Mode "binned" on _peaks_geography: fp32 policy with x64 on."""
+    import tempfile
+
+    import jax
+    from legoesm.core import precision
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    jax.config.update("jax_enable_x64", True)
+    precision.set_policy(precision.PrecisionPolicy.fp32())
+    precision.clear_module_overrides()
+    p, _ = _peaks_geography(Path(tempfile.mkdtemp(dir=tmp_path)))
+    phis, f = geo.geography_terrain(create_voronoi_mesh(3), p, "binned", smoothing_passes=4)
+    return {"phis": np.asarray(phis), "f_land": np.asarray(f)}
 
 
 def test_binned_terrain_is_bitwise_unchanged(x64, tmp_path):
-    import hashlib
-    from legoesm.core import precision
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    precision.set_policy(precision.PrecisionPolicy.fp32())
-    precision.clear_module_overrides()
-    p, _ = _peaks_geography(tmp_path)
-    phis, f = geo.geography_terrain(create_voronoi_mesh(3), p, "binned", smoothing_passes=4)
-    got = {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
-           for k, v in (("phis", phis), ("f_land", f))}
-    assert got == _BINNED_PIN
+    assert_same_bits(_binned_terrain(tmp_path),
+                     arrays_at(_TERRAIN_BASE, __file__, "_binned_terrain", tmp_path,
+                               paths=("scripts/data",)))
 
 
 def test_binned_max_keeps_the_source_peak(mesh, tmp_path):

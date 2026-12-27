@@ -17,6 +17,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.field import Field
+from legoesm.core.precision import PrecisionPolicy, set_policy
 
 N_DEV = 4
 # rk4 is the control: its ``x + c*0`` updates were already exact.
@@ -60,6 +61,8 @@ def _run(mesh, sigma, wide, integ, prec, monkeypatch):
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as pem
     from legoesm.parallel.mesh import create_voronoi_device_mesh, replicate_pytree
     from legoesm.parallel.sharded_dynamics import make_voronoi_sharded_step
+    if prec == "fp32":   # an x64 session starts in the fp64 policy
+        set_policy(PrecisionPolicy.fp32())
     monkeypatch.setenv("LEGOESM_MPAS_WIDE_HALO", "1" if wide else "0")
     dev = create_voronoi_device_mesh(nCells=mesh.nCells, nEdges=mesh.nEdges,
                                      nVertices=mesh.nVertices, n_devices=N_DEV)

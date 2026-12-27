@@ -33,13 +33,14 @@ from legoesm.land.slab_land import (
 from legoesm.land.surface_scheme import SimpleSEBConfig
 from legoesm.thermo import surface_latent_heat
 
+from tests._code_at_commit import arrays_at, assert_same_bits
+from tests.land.unit import _slab_two_layer_cases
 from tests.land.unit._slab_two_layer_cases import (
     DT,
-    FIXTURE,
     canopy_params,
     column_state,
     diurnal_forcing,
-    run_baseline_case,
+    single_layer_default,
 )
 
 x64 = pytest.mark.skipif(not jax.config.read("jax_enable_x64"),
@@ -61,13 +62,11 @@ def _lp(scheme, ncol):
 # ---------------------------------------------------------------------------
 
 @x64
-@pytest.mark.parametrize("scheme", SCHEMES)
-def test_single_layer_default_is_bitwise_main(scheme):
+def test_single_layer_default_is_bitwise_main(tmp_path):
     assert LandConfig().two_layer_soil is False
-    ref = np.load(FIXTURE)
-    got = run_baseline_case(scheme)
-    for key, arr in got.items():
-        np.testing.assert_array_equal(arr, ref[key], err_msg=key)
+    assert_same_bits(single_layer_default(),
+                     arrays_at("dd4449c69d", _slab_two_layer_cases.__file__,
+                               "single_layer_default", tmp_path))
 
 
 # ---------------------------------------------------------------------------
