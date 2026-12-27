@@ -37,7 +37,7 @@ SURFDATA_VARS: dict[str, tuple[str, str]] = {
     # soil (static)
     "sand_pct": ("percent", "sand mass fraction per soil layer"),
     "clay_pct": ("percent", "clay mass fraction per soil layer"),
-    "organic": ("kg m-3", "soil organic matter density per layer"),
+    "organic_matter": ("kg m-3", "soil organic matter density per layer"),
     "bulk_density": ("kg m-3", "soil bulk density per layer"),
     "soil_color": ("1", "soil colour class (integer)"),
     "soil_dz": ("m", "soil layer thickness"),
@@ -60,6 +60,30 @@ SURFDATA_VARS: dict[str, tuple[str, str]] = {
 }
 
 
+# Organic carbon per organic matter [kg/kg] (van Bemmelen 1/1.724), as CLM5's ORGANIC states.
+OC_PER_OM = 0.58
+
+
+def organic_matter_density(organic_carbon_pct, bulk_density):
+    """Organic matter density [kg m-3] from organic carbon [mass percent] and bulk
+    density [kg m-3]."""
+    return organic_carbon_pct / 100.0 * bulk_density / OC_PER_OM
+
+
+def read_organic_matter(ds):
+    """Soil organic MATTER density [kg m-3] of a CLM5 surfdata (``ORGANIC``) or of
+    ours (``organic_matter``).
+
+    Our files written before 2026-12-27 carry ``organic`` instead: organic CARBON in
+    mass percent under a wrong ``kg m-3`` label.  It is converted here with the
+    file's bulk density, a product of two cell means (about 1.5 times the observed
+    global carbon stock of the top metre: both vary against each other in a cell)."""
+    for name in ("ORGANIC", "organic_matter"):
+        if name in ds:
+            return ds[name]
+    return organic_matter_density(ds["organic"], ds["bulk_density"])
+
+
 def _da(dims, data, name):
     import xarray as xr
     units, long_name = SURFDATA_VARS[name]
@@ -77,7 +101,7 @@ def surfdata_dataset(
     # soil group
     sand_pct: np.ndarray | None = None,        # (soil_layer, lat, lon)
     clay_pct: np.ndarray | None = None,
-    organic: np.ndarray | None = None,
+    organic: np.ndarray | None = None,         # organic MATTER [kg m-3]
     bulk_density: np.ndarray | None = None,
     soil_color: np.ndarray | None = None,      # (lat, lon)
     cell_area: np.ndarray | None = None,       # (lat, lon)
@@ -108,7 +132,7 @@ def surfdata_dataset(
 
     SY = ("soil_layer", "lat", "lon")
     for nm, arr in (("sand_pct", sand_pct), ("clay_pct", clay_pct),
-                    ("organic", organic), ("bulk_density", bulk_density)):
+                    ("organic_matter", organic), ("bulk_density", bulk_density)):
         if arr is not None:
             data_vars[nm] = _da(SY, arr, nm)
     if soil_color is not None:

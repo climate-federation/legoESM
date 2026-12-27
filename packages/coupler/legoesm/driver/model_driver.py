@@ -2571,6 +2571,12 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             year=(None if getattr(config, "start_year", None) is None
                   else float(config.start_year)),
             pft_root_params=_pft_root, glacier_alb=_glacier_alb)
+        if config.land_soil_organic_heat:
+            from legoesm.land.boundary_data import with_organic_soil_heat
+            cfg = with_organic_soil_heat(cfg, _gsd)
+            logger.info("  land soil heat: organic matter ON, mean organic share "
+                        "of the top layer %.2f",
+                        float(jnp.mean(cfg.thermal.organic_fraction[:, 0])))
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater

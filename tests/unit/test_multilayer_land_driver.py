@@ -1127,8 +1127,8 @@ def test_snow_ageing_override_survives_the_calibration_reapply(monkeypatch, tmp_
 
 
 def test_soil_freeze_thaw_reaches_the_land_the_mpas_run_builds(monkeypatch, tmp_path):
-    """``land_soil_freeze_thaw`` must survive the bake, which rebuilds the soil
-    thermal config with the switch at its library default (off). Same MPAS
+    """``land_soil_freeze_thaw`` and ``land_soil_organic_heat`` must survive the
+    bake, which rebuilds the soil thermal config at its library defaults. Same MPAS
     production-lane build as the snow-clock test above."""
     from legoesm.driver.config import DycoreConfig, GridConfig
     from legoesm.land.config import biophysics_lmip_two_leaf_setup
@@ -1148,12 +1148,15 @@ def test_soil_freeze_thaw_reaches_the_land_the_mpas_run_builds(monkeypatch, tmp_
     )
     got = {}
     for on in (False, True):
-        cfg = base._replace(land_soil_freeze_thaw=on)
+        cfg = base._replace(land_soil_freeze_thaw=on, land_soil_organic_heat=on)
         cfg.validate_strict()
         drv = ModelDriver(cfg, output_dir=tmp_path / f"ft{int(on)}")
         drv.setup()
         th = drv.physics.land_ml_cfg.thermal
         got[on] = th.enable_freeze_thaw
+        assert (th.organic_fraction is not None) is on
+        if on:
+            assert th.organic_fraction.shape == (len(th.C_soil), cfg.multilayer_n_layers)
         # the per-column baked thermal inertia survives the override
         assert np.ndim(th.C_soil) == 2
     assert got == {False: False, True: True}

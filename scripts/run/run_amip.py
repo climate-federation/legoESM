@@ -1555,6 +1555,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Soil-water freeze/thaw (latent zero-curtain) in "
                              "the multilayer land, as in CLM5. Default off "
                              "(sensible-only). Requires --use-multilayer-land.")
+    parser.add_argument("--land-soil-organic-heat", dest="land_soil_organic_heat",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_soil_organic_heat,
+                        help="Organic matter of the --surfdata map changes how "
+                             "the multilayer soil conducts and stores heat, as in "
+                             "CLM5. Default off (mineral soil). Requires "
+                             "--use-multilayer-land and the two-leaf canopy.")
     parser.add_argument("--land-snow-scheme", dest="land_snow_scheme",
                         choices=("bulk", "layered"),
                         default=_EXPERIMENT_DEFAULTS.land_snow_scheme,
@@ -4101,6 +4108,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
         land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
+        land_soil_organic_heat=args.land_soil_organic_heat,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,

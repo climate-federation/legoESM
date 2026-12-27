@@ -516,17 +516,19 @@ def test_chunked_grad_equals_single_batch_slow():
         jax.clear_caches()
 
 
-def test_resolve_om_to_oc_is_preset_aware():
-    """Default om_to_oc: 0.58 (van Bemmelen) for CLM5 organic MATTER, 1.0 for the
-    HWSD-carbon legoesm_surfdata; an explicit --om-to-oc overrides either."""
-    import argparse
-
-    clm5 = argparse.Namespace(om_to_oc=None, surfdata_preset="clm5_surfdata")
-    lego = argparse.Namespace(om_to_oc=None, surfdata_preset="legoesm_surfdata")
-    explicit = argparse.Namespace(om_to_oc=0.7, surfdata_preset="clm5_surfdata")
-    assert tcp._resolve_om_to_oc(clm5) == tcp._VAN_BEMMELEN_OC_PER_OM == 0.58
-    assert tcp._resolve_om_to_oc(lego) == 1.0
-    assert tcp._resolve_om_to_oc(explicit) == 0.7
+def test_observed_soc_is_carbon_in_clm5_and_in_our_files(tmp_path):
+    """The trainer reads organic MATTER from either kind of file and turns it into
+    carbon once."""
+    import xarray as xr
+    from legoesm.grids.surfdata_schema import OC_PER_OM
+    dims, x = ("lev", "lat", "lon"), np.full((2, 1, 1), 50.0)
+    clm, old = str(tmp_path / "clm.nc"), str(tmp_path / "old.nc")
+    xr.Dataset({"ORGANIC": (dims, x)}).to_netcdf(clm)
+    xr.Dataset({"organic": (dims, x / 25.0), "bulk_density": (dims, 0 * x + 1000.0)}).to_netcdf(old)
+    a, _ = tcp._load_surfdata_organic(clm, om_to_oc=OC_PER_OM, soil_depth=3.0)
+    b, _ = tcp._load_surfdata_organic(old, om_to_oc=OC_PER_OM, soil_depth=3.0)
+    np.testing.assert_allclose(a, 29.0)      # 50 kg/m3 of matter
+    np.testing.assert_allclose(b, 20.0)      # 2 % carbon of 1000 kg/m3
 
 
 def test_input_mode_required():

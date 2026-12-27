@@ -2870,6 +2870,11 @@ class ExperimentConfig(NamedTuple):
     # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
     # None = off.
     cam6_h2o_ch4ox_file: str | None = None
+    # APPENDED LAST.  Organic matter of the surface map changes how the
+    # multilayer soil conducts and stores heat, as in CLM5
+    # (SoilThermalConfig.organic_fraction).  False = mineral soil; decks set it
+    # explicitly.
+    land_soil_organic_heat: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3754,6 +3759,12 @@ class ExperimentConfig(NamedTuple):
                 "land_soil_freeze_thaw requires use_multilayer_land: only the "
                 "multilayer soil has a freeze/thaw scheme — the knob would be "
                 "silently inert.")
+        if self.land_soil_organic_heat and not (
+                self.use_multilayer_land and self.land_surface_scheme == "two_leaf"):
+            errors.append(
+                "land_soil_organic_heat requires use_multilayer_land and "
+                "land_surface_scheme='two_leaf': only that land reads the organic "
+                "matter of the surface map — the knob would be silently inert.")
         if (self.land_soil_ice_impedance_exponent
                 != type(self)._field_defaults["land_soil_ice_impedance_exponent"]
                 and not self.use_multilayer_land):

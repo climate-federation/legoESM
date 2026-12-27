@@ -413,6 +413,14 @@ def surface_data_to_land_params(gsd, surface_scheme, day_of_year, theta_top, *,
     return lp
 
 
+def with_organic_soil_heat(land_config, gsd):
+    """``land_config`` whose soil conducts and stores heat with the organic matter of
+    the surface map (:func:`legoesm.land.soil_thermal.organic_soil_fraction`)."""
+    from legoesm.land.soil_thermal import organic_soil_fraction
+    return land_config._replace(thermal=land_config.thermal._replace(
+        organic_fraction=organic_soil_fraction(gsd.organic)))
+
+
 def init_land_surface_data(surfdata_path, grid, land_config, day_of_year, *,
                            theta_top=None, year=None, glacier_alb=None,
                            pft_root_params=None):

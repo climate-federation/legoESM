@@ -921,6 +921,27 @@ def test_land_soil_freeze_thaw_round_trip_and_decks():
         assert cfg.land_soil_freeze_thaw is want, deck
 
 
+def test_land_soil_organic_heat_round_trip_and_scope():
+    """The flag reaches ExperimentConfig both ways and is refused where no land
+    would read it."""
+    parser = build_arg_parser()
+    base = ["--dataset", "analytical", "--use-multilayer-land",
+            "--land-surface-scheme", "two_leaf"]
+    def cfg(*extra, b=base):
+        return build_config_from_args(_postprocess_args(parser.parse_args([*b, *extra]), parser))
+    assert cfg().land_soil_organic_heat is False
+    assert cfg("--no-land-soil-organic-heat").land_soil_organic_heat is False
+    on = cfg("--land-soil-organic-heat")
+    assert on.land_soil_organic_heat is True
+    try:
+        on.validate_strict()
+    except ValueError as exc:                    # (this bare deck has no land mask)
+        assert "land_soil_organic_heat" not in str(exc), exc
+    for b in (base[:2], base[:3] + ["--land-surface-scheme", "simple_seb"]):
+        with pytest.raises(ValueError, match="land_soil_organic_heat"):
+            cfg("--land-soil-organic-heat", b=b).validate_strict()
+
+
 def test_land_soil_water_numerics_round_trip_deck_and_range():
     """The air-entry head reaches ExperimentConfig, production states it
     explicitly (user 2026-10-14), and illegal values are refused before the run."""

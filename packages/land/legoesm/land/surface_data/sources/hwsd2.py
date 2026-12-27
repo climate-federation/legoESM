@@ -19,7 +19,8 @@ Pipeline (host-side, run once):
      :func:`legoesm.grids.surfdata_schema.write_surfdata` NetCDF.
 
 Units harmonized to the schema: sand/clay as percent (loader applies
-``pct_scale``); organic carbon as mass percent; bulk density converted
+``pct_scale``); organic carbon as organic matter density [kg/m^3], percent x bulk
+density taken per soil component BEFORE averaging; bulk density converted
 g/cm^3 -> kg/m^3.
 
 References
@@ -39,7 +40,7 @@ import numpy as np
 
 from legoesm.land.surface_data.raster import open_bil_memmap
 from legoesm.land.surface_data.aggregate import aggregate_raster_streaming
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import organic_matter_density, write_surfdata
 
 # FAO HWSD v2.0 fixed depth layers D1..D7 thicknesses [m] (0-20-40-60-80-100-150-200 cm).
 HWSD2_LAYER_DZ = np.array([0.20, 0.20, 0.20, 0.20, 0.20, 0.50, 0.50], dtype=np.float64)
@@ -136,16 +137,23 @@ def build_smu_lookup(df) -> SmuLookup:
     key = smu * _N_LAYER + lay                         # unique per (smu, layer)
 
     table = np.full((max_smu + 1, _N_LAYER, len(_PROP_SPEC)), np.nan, dtype=np.float32)
-    for p, (_field, col, scale) in enumerate(_PROP_SPEC):
-        v = df[col].to_numpy(dtype=np.float64)[keep]
+
+    def _filled(col):
         # Fill negative special-unit codes for soil-bearing WRB groups with a
         # representative texture; other negatives stay missing.
+        v = df[col].to_numpy(dtype=np.float64)[keep]
         neg = v < 0.0
         if neg.any():
             fill = np.full(v.shape, np.nan)
             for grp, props in _WRB_TEXTURE_FILL.items():
                 fill[wrb == grp] = props[col]
             v = np.where(neg, fill, v)
+        return v
+
+    for p, (field, col, scale) in enumerate(_PROP_SPEC):
+        v = _filled(col)
+        if field == "organic":
+            v = organic_matter_density(v, _filled("BULK") * _GCM3_TO_KGM3)
         present = np.isfinite(v) & (v >= HWSD2_NONSOIL_MAX)
         wv = np.where(present, share * v, 0.0)
         wm = np.where(present, share, 0.0)

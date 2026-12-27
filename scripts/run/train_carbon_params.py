@@ -69,6 +69,7 @@ import numpy as np
 import optax
 
 from legoesm import constants
+from legoesm.grids.surfdata_schema import OC_PER_OM, read_organic_matter
 from legoesm.ml.loss import area_weighted_mse
 from legoesm.ml.training import (
     TrainingConfig,
@@ -85,11 +86,6 @@ CARBON_SCHEME_KEY = "land.carbon"  # param_collector scheme_key for CarbonConfig
 SIF_SCHEME_KEY = "land.canopy.sif"  # param_collector scheme_key for SIFConfig (--with-sif)
 STOMATA_SCHEME_KEY = "land.stomata"  # param_collector scheme_key for StomataConfig (--with-d13c)
 D13C_SCHEME_KEY = "land.d13c"        # param_collector scheme_key for D13CConfig (--with-d13c; C4 phi)
-# Organic-CARBON per organic-MATTER fraction (van Bemmelen 1/1.724 = 0.58): the
-# raw CLM5 surfdata ORGANIC field is organic MATTER density (its units attribute
-# declares 0.58 gC/gOM). The harmonized legoesm_surfdata "organic" derives from
-# HWSD ORG_CARBON (already carbon) -> factor 1.0. --om-to-oc overrides either.
-_VAN_BEMMELEN_OC_PER_OM = 0.58
 
 # The SOM fields Stage-B v1 calibrates (traced through the spin-up); the same set
 # B1's gradient smoke proved a finite, non-zero jax.grad for.
@@ -929,19 +925,6 @@ def _scale_updates(updates, scale: float):
 # ===========================================================================
 # Observed-SOC target assembly (fixed, built once, non-diff)
 # ===========================================================================
-def _resolve_om_to_oc(args) -> float:
-    """Preset-aware organic-matter->carbon factor (``--om-to-oc`` overrides).
-
-    Default depends on the surfdata source: raw CLM5 ``ORGANIC`` is organic MATTER
-    -> ``_VAN_BEMMELEN_OC_PER_OM`` (0.58); harmonized ``legoesm_surfdata``
-    ``organic`` derives from HWSD ORG_CARBON (already carbon) -> 1.0.  An explicit
-    ``--om-to-oc`` wins for a source whose convention differs.
-    """
-    if args.om_to_oc is not None:
-        return float(args.om_to_oc)
-    return _VAN_BEMMELEN_OC_PER_OM if args.surfdata_preset == "clm5_surfdata" else 1.0
-
-
 def _load_surfdata_organic(surf_path: str, *, om_to_oc: float,
                            soil_depth: float) -> tuple[np.ndarray, np.ndarray]:
     """Per-cell organic-carbon column ``(ncell, n_layer)`` [kgC/m3] + layer
@@ -951,8 +934,7 @@ def _load_surfdata_organic(surf_path: str, *, om_to_oc: float,
     ``(ncell = nlat*nlon, n_layer)`` order the cover loader
     (:func:`build_global_carbon_ic._load_clm5_cover_soil`) uses, so cell indices
     align with the archetype membership.  ``om_to_oc`` scales organic MATTER ->
-    organic CARBON (van Bemmelen ~ 0.58 = 1/1.724); default ``1.0`` treats
-    ``ORGANIC`` as already carbon (the ``soc_observations`` convention).  Layer
+    organic CARBON (van Bemmelen ~ 0.58 = 1/1.724).  Layer
     thicknesses reuse the MODEL soil grid (``make_soil_grid``) at ``n_layer``
     levels over ``soil_depth`` -- so the observed column integrates over the SAME
     depth the modelled ``som_total`` represents (no re-derived geometry); the raw
@@ -964,15 +946,12 @@ def _load_surfdata_organic(surf_path: str, *, om_to_oc: float,
 
     ds = xr.open_dataset(surf_path, decode_times=False)
     try:
-        # Raw CLM5 surfdata names the field "ORGANIC"; the harmonized
-        # legoesm_surfdata schema uses lowercase "organic" -- accept either.
-        var = next((v for v in ("ORGANIC", "organic") if v in ds), None)
-        if var is None:
+        if not {"ORGANIC", "organic_matter", "organic"} & set(ds.data_vars):
             raise SystemExit(
-                f"surfdata {surf_path} has no ORGANIC/organic variable; available "
+                f"surfdata {surf_path} has no organic matter variable; available "
                 f"soil vars: {sorted(v for v in ds.data_vars if 'ORG' in v.upper() or 'SOIL' in v.upper())}"
                 f" (full: {sorted(ds.data_vars)[:40]}...)")
-        org = np.asarray(ds[var].values, dtype=float)   # (nlev, nlat, nlon)
+        org = np.asarray(read_organic_matter(ds).values, dtype=float)   # (nlev, nlat, nlon)
     finally:
         ds.close()
     if org.ndim != 3:
@@ -1216,7 +1195,7 @@ def build_target(args) -> dict[str, Any]:
                 f"cover to --resolution-deg and the organic column is not yet "
                 f"regridded to match (follow-up). Use --surfdata-preset "
                 f"clm5_surfdata for Stage-B calibration.")
-        om_to_oc = _resolve_om_to_oc(args)
+        om_to_oc = args.om_to_oc
         print(f"[target] organic-matter->carbon factor om_to_oc={om_to_oc:.4g} "
               f"(preset={args.surfdata_preset})")
         organic, dz = _load_surfdata_organic(
@@ -2139,11 +2118,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-archetypes", type=int, default=DEFAULT_MAX_ARCHETYPES,
                    help="cap on trained archetypes (representative subset; 0=all)")
     # --- observed-SOC target ---
-    p.add_argument("--om-to-oc", type=float, default=None,
-                   help="organic-matter -> organic-carbon factor for ORGANIC "
-                        "(default: preset-aware -- 0.58 van Bemmelen for "
-                        "clm5_surfdata organic MATTER, 1.0 for legoesm_surfdata "
-                        "HWSD carbon)")
+    p.add_argument("--om-to-oc", type=float, default=OC_PER_OM,
+                   help="organic-matter -> organic-carbon factor (default 0.58, "
+                        "van Bemmelen; every surfdata is read as organic MATTER)")
     # --- observed-SIF target (--with-sif) ---
     p.add_argument("--with-sif", dest="with_sif", action="store_true",
                    help="add the SIF (solar-induced fluorescence) observation stream: a "

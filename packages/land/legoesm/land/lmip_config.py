@@ -11,6 +11,8 @@ An experiment is fully described by a YAML file with this schema::
       surface_scheme: two_leaf_canopy | simple_seb
       bulk_scheme: most | constant
       enable_freeze_thaw: bool         # soil-water latent zero-curtain (default false)
+      soil_organic_heat: bool          # organic matter in the soil heat properties, CLM5
+                                       #   (default false)
       soil_ice_impedance_exponent: float  # CLM5 e_ice in [0, 10], active with freeze/thaw
                                        #   (absent = RichardsConfig default 6)
       albedo: {field: value}           # LandAlbedoConfig field values (absent = default)
@@ -186,6 +188,14 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(
             f"physics.enable_freeze_thaw must be a bool "
             f"(got {physics['enable_freeze_thaw']!r})")
+    # Organic matter of the surfdata in the soil heat properties (CLM5).
+    physics.setdefault("soil_organic_heat", False)
+    if not isinstance(physics["soil_organic_heat"], bool):
+        raise ValueError(
+            f"physics.soil_organic_heat must be a bool "
+            f"(got {physics['soil_organic_heat']!r})")
+    if physics["soil_organic_heat"] and physics.get("land_mode") == "slab":
+        raise ValueError("physics.soil_organic_heat needs land_mode: multilayer")
     # Frozen-soil ice impedance exponent (CLM5 e_ice); absent = library default.
     _e = physics.get("soil_ice_impedance_exponent")
     if _e is not None and (isinstance(_e, bool) or not isinstance(_e, (int, float))
@@ -447,6 +457,7 @@ def validate_config(data: dict) -> LMIPConfig:
                 ("stomatal_model", _cal["stomata"].stomata_model),
                 ("snow_albedo_feedback", _cal["snow_albedo_feedback"]),
                 ("enable_freeze_thaw", False),
+                ("soil_organic_heat", False),
         ):
             if physics[_key] != _exp:
                 raise ValueError(

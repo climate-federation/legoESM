@@ -48,8 +48,8 @@ def test_share_weighted_join_and_missing():
     assert np.isclose(lut.table[5, 0, c], 16.0)
     # BULK: comp 2 missing (-9) -> only comp 1 counts -> 1.40 g/cm3 -> 1400 kg/m3
     assert np.isclose(lut.table[5, 0, b], 1400.0)
-    # organic = (70*1 + 30*2)/100 = 1.3 %
-    assert np.isclose(lut.table[5, 0, o], 1.3, atol=1e-5)
+    # organic matter needs both measurements: comp 1 alone, 1 % of 1400 kg/m3 / 0.58
+    assert np.isclose(lut.table[5, 0, o], 0.01 * 1400.0 / 0.58, rtol=1e-6)
     # SMU 7 D1 single comp
     assert np.isclose(lut.table[7, 0, s], 20.0)
     # SMU 5 D2 present, D3.. absent -> NaN
@@ -62,6 +62,17 @@ def test_share_weighted_join_and_missing():
     assert np.isnan(lut.table[11, 0, b])
     # index 0 forced NaN (out-of-range gather sentinel)
     assert np.isnan(lut.table[0, 0, s])
+
+
+def test_organic_matter_is_averaged_after_the_product():
+    """A light peat and a heavy mineral soil: the mean of the densities, not the
+    product of the mean carbon and the mean bulk density."""
+    df = pd.DataFrame([(3, 1, 40, "D1", 50, 20, 40.0, 0.2), (3, 2, 60, "D1", 50, 20, 1.0, 1.5)],
+                      columns=["HWSD2_SMU_ID", "SEQUENCE", "SHARE", "LAYER",
+                               "SAND", "CLAY", "ORG_CARBON", "BULK"])
+    got = build_smu_lookup(df).table[3, 0, 2]
+    assert np.isclose(got, (0.4 * 0.40 * 200.0 + 0.6 * 0.01 * 1500.0) / 0.58, rtol=1e-6)
+    assert not np.isclose(got, 0.166 * 980.0 / 0.58, rtol=0.1)
 
 
 def test_wrb_negative_codes_filled_or_masked():

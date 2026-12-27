@@ -65,6 +65,26 @@ def test_init_land_surface_data_per_scheme(tmp_path, land_cfg, param_type, is_mu
     assert gsd.pft_frac.shape[1] == grid.ncol             # regridded to the grid
 
 
+def test_organic_matter_reaches_the_soil_heat_only_on_request(tmp_path):
+    """The map's organic matter [kg/m3], old files (percent carbon) included, gives
+    the organic share of every soil layer; without the call the soil is mineral."""
+    from legoesm.land.boundary_data import with_organic_soil_heat
+    new, old = str(tmp_path / "new.nc"), str(tmp_path / "old.nc")
+    _write_surfdata(new)
+    with xr.open_dataset(new) as ds:
+        assert float(ds.organic_matter.max()) == 5.0
+        pct = ds.organic_matter * 0.0 + 2.0
+        ds.drop_vars("organic_matter").assign(organic=pct).to_netcdf(old)
+    land = MultiLayerLandConfig(surface_scheme=TwoLeafCanopyConfig())
+    for path, density in ((new, 5.0), (old, 0.02 * 1300.0 / 0.58)):
+        cfg, _, gsd = init_land_surface_data(path, _ToyGrid(), land, day_of_year=196.0)
+        assert cfg.thermal.organic_fraction is None
+        np.testing.assert_allclose(np.asarray(gsd.organic), density, rtol=1e-5)
+        om = with_organic_soil_heat(cfg, gsd).thermal.organic_fraction
+        assert om.shape == cfg.hydraulics.theta_sat.shape
+        np.testing.assert_allclose(np.asarray(om), density / 130.0, rtol=1e-5)
+
+
 def test_init_land_surface_data_takes_a_pathlib_path(tmp_path):
     """A pathlib.Path is a file, not an in-memory dataset."""
     p = tmp_path / "sd.nc"; _write_surfdata(str(p))

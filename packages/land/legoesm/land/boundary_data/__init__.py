@@ -42,6 +42,7 @@ from legoesm.land.boundary_data.builders import (
     surface_data_to_land_params,
     prescribed_canopy_structure,
     init_land_surface_data,
+    with_organic_soil_heat,
 )
 from legoesm.land.boundary_data.gap_fill import (
     surfdata_covered,
@@ -64,6 +65,7 @@ __all__ = [
     "SurfaceDataParamProvider", "surface_data_param_provider",
     "surface_data_to_land_params", "prescribed_canopy_structure",
     "init_land_surface_data",
+    "with_organic_soil_heat",
     # gap fill
     "surfdata_covered", "fill_land_param_gaps",
     # step updater (lax.scan)

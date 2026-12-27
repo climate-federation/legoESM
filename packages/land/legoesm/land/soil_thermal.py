@@ -132,6 +132,21 @@ _JORDAN_LIN_M3_KG = 7.75e-5
 _JORDAN_QUAD_M6_KG2 = 1.105e-6
 
 
+# --- heat properties of organic soil solids (CLM5: SoilStateInitTimeConstMod.F90
+# with clm5_params om_tkm, om_tkd, om_csol, organic_max; Lawrence & Slater 2008) ---
+_OM_K_SOLID_W_M_K = 0.25
+_OM_K_DRY_W_M_K = 0.05
+_OM_C_SOLID_J_M3_K = 2.5e6
+_OM_DENSITY_PEAT_KG_M3 = 130.0
+
+
+def organic_soil_fraction(organic_matter):
+    """Organic share of the soil solids [0-1] from organic matter density [kg m-3]:
+    1 at the density of peat, 0 where the map has no soil (NaN)."""
+    return jnp.nan_to_num(jnp.clip(
+        jnp.asarray(organic_matter) / _OM_DENSITY_PEAT_KG_M3, 0.0, 1.0))
+
+
 class SoilThermalConfig(NamedTuple):
     """Configuration for soil thermal properties.
 
@@ -176,6 +191,21 @@ class SoilThermalConfig(NamedTuple):
     # T_freeze (``core.smooth.min_c1``: exact at and above freezing and more
     # than this below it); 0 = the hard ``min(T_snow, T_freeze)``.
     snow_skin_cap_width_K: float = 0.1
+    # Organic share of the soil solids, (ncol, n_layers) from
+    # ``organic_soil_fraction``; None = mineral soil.  It changes conduction and
+    # heat storage as in CLM5; porosity and hydraulics stay mineral (CLM5 changes
+    # those too).
+    organic_fraction: jnp.ndarray | None = None
+
+
+def _with_organic(mineral, organic, thermal_config):
+    """Property of the soil solids mixed linearly by the organic share."""
+    om = thermal_config.organic_fraction
+    return mineral if om is None else (1.0 - om) * mineral + om * organic
+
+
+def _solids_heat_capacity(thermal_config):
+    return _with_organic(thermal_config.C_soil, _OM_C_SOLID_J_M3_K, thermal_config)
 
 
 def compute_heat_capacity(
@@ -188,7 +218,7 @@ def compute_heat_capacity(
     C_eff = (1 - θ_sat)·C_soil + θ·C_water_vol + (θ_sat - θ)·C_air
     """
     theta_sat = hydro_config.theta_sat
-    return ((1.0 - theta_sat) * thermal_config.C_soil
+    return ((1.0 - theta_sat) * _solids_heat_capacity(thermal_config)
             + theta * thermal_config.C_water_vol
             + (theta_sat - theta) * thermal_config.C_air)
 
@@ -290,7 +320,7 @@ def _sensible_base_and_split(theta, hydro_config, thermal_config):
     liquid-minus-ice capacity ``dC`` [J/m3/K] and the residual film ``theta_min``
     (the same clip as :func:`liquid_water_content`)."""
     theta_sat = hydro_config.theta_sat
-    A = ((1.0 - theta_sat) * thermal_config.C_soil
+    A = ((1.0 - theta_sat) * _solids_heat_capacity(thermal_config)
          + theta * thermal_config.C_ice_vol
          + (theta_sat - theta) * thermal_config.C_air)
     dC = thermal_config.C_water_vol - thermal_config.C_ice_vol
@@ -392,7 +422,7 @@ def compute_apparent_heat_capacity(
     theta_sat = hydro_config.theta_sat
     theta_liq, dtheta_liq_dT = liquid_water_content(T_soil, theta, thermal_config)
     theta_ice = jnp.maximum(theta - theta_liq, 0.0)
-    C_sensible = ((1.0 - theta_sat) * thermal_config.C_soil
+    C_sensible = ((1.0 - theta_sat) * _solids_heat_capacity(thermal_config)
                   + theta_liq * thermal_config.C_water_vol
                   + theta_ice * thermal_config.C_ice_vol
                   + (theta_sat - theta) * thermal_config.C_air)
@@ -427,9 +457,11 @@ def compute_thermal_conductivity(
     k_dry = (
         thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k
     ) / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
+    k_dry = _with_organic(k_dry, _OM_K_DRY_W_M_K, thermal_config)
 
     # Saturated conductivity (geometric mean)
-    k_sat = (thermal_config.k_solid ** (1.0 - theta_sat)
+    k_solid = _with_organic(thermal_config.k_solid, _OM_K_SOLID_W_M_K, thermal_config)
+    k_sat = (k_solid ** (1.0 - theta_sat)
              * thermal_config.k_water ** theta_sat)
 
     # Kersten number (Johansen 1975).  Validate the texture selector on the

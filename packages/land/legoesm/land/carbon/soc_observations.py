@@ -25,8 +25,8 @@ calling.  In particular the raw CLM5 surfdata ``ORGANIC`` [kg/m3] is organic
 MATTER (its own units attribute states an assumed carbon content 0.58 gC/gOM = the
 van Bemmelen 1/1.724 factor; ORGANIC saturates at 130 kg/m3 = pure-peat OM
 density), so the Stage-B trainer's ``_load_surfdata_organic`` multiplies it by
-``om_to_oc`` (0.58 for CLM5; 1.0 for a source already in carbon such as HWSD
-``ORG_CARBON``) -- the archetype SOC target must be carbon-consistent with the
+``om_to_oc`` (0.58; every surfdata, ours included, is read as organic matter by
+:func:`legoesm.grids.surfdata_schema.read_organic_matter`) -- the archetype SOC target must be carbon-consistent with the
 model's ``som_total`` [gC/m2 -> kgC/m2].
 """
 

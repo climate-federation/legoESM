@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 
 from legoesm.grids.regridding import conservative_regrid_latlon
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import read_organic_matter, write_surfdata
 from legoesm.land.surface_data.sources.clm5_surfdata import (
     read_clm5_cover_veg,
     CLM5SurfdataConfig,
@@ -64,7 +64,8 @@ def build_v1_surfdata(
             out = conservative_regrid_latlon(a, src_lat, src_lon, tgt_lat, tgt_lon)
             return np.moveaxis(out, -1, 0)
 
-        soil = {v: _regrid_soil(hs[v].values) for v in _SOIL_VARS}
+        soil = {v: _regrid_soil((read_organic_matter(hs) if v == "organic" else hs[v]).values)
+                for v in _SOIL_VARS}
         soil_dz = np.asarray(hs["soil_dz"].values, dtype=np.float64)
     finally:
         hs.close()
@@ -130,7 +131,8 @@ def _load_base_static(base_surfdata_nc: str) -> dict:
         f_land_pct = _static2d("f_land")             # percent [0-100]; None if absent
         return {
             "tgt_lat": tgt_lat, "tgt_lon": tgt_lon, "base_pft": base_pft,
-            "soil": {v: _get(v) for v in _SOIL_VARS},
+            "soil": {v: (np.asarray(read_organic_matter(base).values, dtype=np.float64)
+                         if v == "organic" else _get(v)) for v in _SOIL_VARS},
             "veg": {v: _get(v) for v in
                     ("monthly_lai", "monthly_sai", "monthly_height_top", "monthly_height_bot")},
             "soil_color": _get("soil_color"), "soil_dz": _get("soil_dz"),

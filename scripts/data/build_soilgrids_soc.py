@@ -54,6 +54,8 @@ import os
 
 import numpy as np
 
+from legoesm.grids.surfdata_schema import OC_PER_OM, read_organic_matter
+
 # --- SoilGrids 2.0 mapped-unit conventions (ISRIC; https://www.isric.org/
 #     explore/soilgrids/faq-soilgrids -> "Available soil properties") ----------
 # soc  mapped in dg/kg     -> g/kg          (x 0.1)
@@ -72,12 +74,6 @@ _SOILGRIDS_DEPTHS: tuple[tuple[str, float], ...] = (
     ("30-60cm", 0.30),
     ("60-100cm", 0.40),
 )
-
-# Organic-CARBON per organic-MATTER mass fraction (van Bemmelen 1/1.724 = 0.58); the
-# raw CLM5 surfdata ORGANIC field is organic MATTER (its units attribute declares
-# 0.58 gC/gOM).  Matches scripts/run/train_carbon_params.py::_VAN_BEMMELEN_OC_PER_OM
-# so the obs here is carbon-consistent with the Stage-B SOC calibration target.
-_VAN_BEMMELEN_OC_PER_OM = 0.58
 
 _OUT_VAR = "soc"
 
@@ -192,12 +188,11 @@ def read_surfdata_organic(surf_path):
 
     ds = xr.open_dataset(surf_path, decode_times=False)
     try:
-        var = next((v for v in ("ORGANIC", "organic") if v in ds), None)
-        if var is None:
+        if not {"ORGANIC", "organic_matter", "organic"} & set(ds.data_vars):
             raise SystemExit(
-                f"surfdata {surf_path} has no ORGANIC/organic variable "
+                f"surfdata {surf_path} has no organic matter variable "
                 f"(available: {sorted(ds.data_vars)[:30]}...)")
-        org = np.asarray(ds[var].values, dtype=np.float64)          # (nlev, nlat, nlon)
+        org = np.asarray(read_organic_matter(ds).values, dtype=np.float64)  # (nlev, nlat, nlon)
         lat = np.asarray(ds["LATIXY"].values, dtype=np.float64)[:, 0]
         lon = np.asarray(ds["LONGXY"].values, dtype=np.float64)[0, :]
     finally:
@@ -364,7 +359,7 @@ def build_arg_parser():
                    default="/burg-archive/glab/users/pg2328/legoESM/data/clm/"
                            "surfdata_1.9x2.5_16pfts_CMIP6_simyr2000.nc",
                    help="CLM5 surfdata NetCDF with ORGANIC (surfdata_organic product)")
-    p.add_argument("--om-to-oc", type=float, default=_VAN_BEMMELEN_OC_PER_OM,
+    p.add_argument("--om-to-oc", type=float, default=OC_PER_OM,
                    help="organic-matter -> organic-carbon mass fraction (van Bemmelen 0.58)")
     p.add_argument("--out", default="results/soc_obs/soc_obs.nc",
                    help="output obs NetCDF (dims lat,lon; var 'soc' [kgC/m2])")

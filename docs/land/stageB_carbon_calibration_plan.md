@@ -20,7 +20,7 @@ registry so LAI / biomass / SIF / δ¹³C plug in later.
   `run_semi_analytic_spinup` is JAX (`lax.scan` + analytic solve) → differentiable
   w.r.t. the CarbonConfig SOM leaves.
 - **Observation (no external fetch):** the surfdata carries per-layer organic
-  carbon (`global_surface_data.organic_var="ORGANIC"` [kg/m³]; HWSD `ORG_CARBON`);
+  carbon (organic matter `ORGANIC` [kg/m³], times 0.58);
   observed column SOC [kgC/m²] = ∫ organic·dz over the soil column, per cell.
 - **Optimizer + loop + output:** mirror `scripts/run/run_scm_rce_campaign.py` —
   `ml.training.create_optimizer` (MUON, warmup+cosine+clip), `filter_value_and_grad`,

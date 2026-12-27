@@ -70,7 +70,8 @@ from legoesm.land.multilayer_land import (
     init_multilayer_land_state,
 )
 from legoesm.land.slab_land import step_land
-from legoesm.land.boundary_data import init_land_surface_data, make_step_land_params_updater
+from legoesm.land.boundary_data import (
+    init_land_surface_data, make_step_land_params_updater, with_organic_soil_heat)
 from legoesm.land.forcing import stage_forcing, stage_forcing_years
 from legoesm.land.output_tapes import (
     accumulate_tape_step, build_slot_indices, finalize_tape,
@@ -151,6 +152,7 @@ def _args_from_config(cfg, cli_args) -> argparse.Namespace:
         gs_max=cfg.physics.get("gs_max", None),
         snow_albedo=bool(cfg.physics.get("snow_albedo_feedback", True)),
         enable_freeze_thaw=bool(cfg.physics.get("enable_freeze_thaw", False)),
+        soil_organic_heat=bool(cfg.physics.get("soil_organic_heat", False)),
         soil_ice_impedance_exponent=cfg.physics.get("soil_ice_impedance_exponent"),
         albedo=cfg.physics.get("albedo") or {},
         glacier_albedo_vis=cfg.physics.get("glacier_albedo_vis", None),
@@ -531,6 +533,8 @@ def run(args) -> int:
     config, _params_nominal, gsd = init_land_surface_data(
         args.surfdata, grid, base_cfg, args.start_doy, glacier_alb=_glacier_alb,
         pft_root_params=_pft_root)
+    if args.soil_organic_heat:
+        config = with_organic_soil_heat(config, gsd)
 
     # --- CRU-JRA forcing: load -> regrid -> disaggregate to the model steps. ---
     # Year range: --year-end defaults to --year (single-year, backward-compat).
@@ -1206,6 +1210,7 @@ def run(args) -> int:
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.
                 "enable_freeze_thaw": bool(config.thermal.enable_freeze_thaw),
+                "soil_organic_heat": config.thermal.organic_fraction is not None,
                 "soil_ice_impedance_exponent": float(
                     config.richards.ice_impedance_exponent),
                 "year": year_start, "year_end": year_end, "dt": dt,
