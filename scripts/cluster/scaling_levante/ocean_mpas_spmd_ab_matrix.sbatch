@@ -1,5 +1,8 @@
 #!/bin/bash -l
 #SBATCH --account=bb1596_gpu
+#SBATCH --partition=gpu
+#SBATCH --gpus-per-node=4
+#SBATCH --constraint=a100_80
 #SBATCH --exclusive
 #SBATCH --mem=0
 #SBATCH --nodes=8
@@ -153,7 +156,7 @@ if not (ok and vd <= vmax and hd <= tmax and sd <= tmax):
 }
 
 for label in $ARMS; do
-  run_arm "$label"
+  run_arm "$label" || rc=1   # an unknown label fails the job too
 done
 
 echo "=== DONE rc=$rc $(date '+%F %T') ==="
