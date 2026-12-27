@@ -109,7 +109,7 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
         return q1 + over(dq, h2), h2
 
     def over(a, h):           # a / h on wet cells, 0 elsewhere
-        ok = (h > 0.0)[..., None]
+        ok = (h != 0.0)[..., None]
         return jnp.where(ok, a / jnp.where(ok, h[..., None], 1.0), 0.0)
 
     q, h = euler(tracers, h_old)

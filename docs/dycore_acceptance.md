@@ -1007,6 +1007,11 @@ diagnostics; see "Known debt"):
   1800 s steps. The excess is stratification mixed by the tracer limiter; with
   centred tracers both cores only lose energy, 1-5 % of the kinetic energy.
   Cost: about 2 ms on a 7-8 ms bare step (122880 edges, 40 levels, laptop GPU).
+- KNOWN sinks of ocean energy, not returned as heat: the spectral ocean's
+  free-surface damping, which its unsplit RK3 needs beyond T21 at 3600 s (2.3 % of
+  the energy a 2 K wave exchanges in 10 days; without it and without friction the
+  stepped budget closes to 4e-5 over 24 steps of 600 s), and the friction and
+  upwind momentum transport of the lat-lon, MPAS and spectral oceans.
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own

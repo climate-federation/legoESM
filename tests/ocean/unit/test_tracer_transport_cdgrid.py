@@ -134,6 +134,17 @@ def test_operator_conserves_and_stays_in_bounds(operator_case):
                                   np.asarray(q)[np.asarray(wet) == 0])
 
 
+def test_operator_conserves_when_a_layer_empties(operator_case):
+    """Outflow beyond a layer's content, which an RK3 stage reaches at half the
+    step's limit: the content still adds up (the old value was kept, and the
+    content of those cells lost)."""
+    grid, cd, q, h, vx, vy, ox, oy, _ = operator_case
+    q1, h1 = cgrid_tracer_transport_step(q, h, 40.0 * vx, 40.0 * vy, ox, oy, cd)
+    a = grid.area[..., None]
+    assert bool(jnp.any(h1 < 0.0)) and bool(jnp.all(jnp.isfinite(q1)))
+    assert abs(float(jnp.sum(a * h1 * q1) / jnp.sum(a * h * q)) - 1.0) < 1e-13
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_operator_keeps_a_uniform_tracer_bitwise(operator_case, dtype):
     _, cd, q, h, vx, vy, ox, oy, _ = operator_case

@@ -139,7 +139,8 @@ def test_energy_exchange_heat_and_salt(core, limit, floor):
     exchanged = e0.PE_interior - e1.PE_interior
     heat = rho_0 * constants.c_sw * (content(s, s.T.data) - content(s0, s0.T.data))
     assert exchanged / float(jnp.sum(area)) > (1e3 if floor else 3e3)  # J/m2: it acts
-    assert abs(content(s, s.S.data) / content(s0, s0.S.data) - 1.0) < 1e-14
+    for q in (lambda x: x.S.data, lambda x: jnp.ones_like(x.S.data)):  # salt, volume
+        assert abs(content(s, q(s)) / content(s0, q(s0)) - 1.0) < 1e-14
     # the cube returns its friction as heat (0.10-0.14 of the exchange), the others have none
     assert (0.05 < heat / exchanged < 0.2 if kind == "cubed_sphere"
             else abs(heat) < 1e-3 * exchanged)
@@ -166,9 +167,11 @@ def test_pressure_force_on_shallow_columns(core):
 
 def test_spectral_ocean_budgets():
     """Default model: heat and salt exact over a sloping floor (free-surface
-    damping and hyperdiffusion leaked 0.3 W/m2 of heat).  Inviscid spectral tendencies: pressure work equals the energy the tracer
-    fluxes release, and density uniform in height drives no flow (was 0.76 of
-    the release created, 0.30 of the wave's force at rest)."""
+    damping and hyperdiffusion leaked 0.3 W/m2 of heat).  Inviscid: pressure work
+    equals the energy the tracer fluxes release, in the tendencies (2e-6) and
+    over 24 steps (4e-5, falling 11 times at half the step), and density uniform
+    in height drives no flow (was 0.76 of the release created, 0.30 of the
+    wave's force at rest)."""
     from legoesm.grids.gaussian import (
         create_gaussian_grid, sh_analysis, sh_analysis_3d, sh_synthesis_3d,
         uv_from_vordiv_3d)
@@ -220,6 +223,13 @@ def test_spectral_ocean_budgets():
     rate = jax.jvp(energy, (s,), (sp.spectral_ocean_tendencies(s, g, z, c),))[1]
     assert rate[2] < -0.02                                             # W/m2: it acts
     assert abs(sum(rate)) < 1e-5 * abs(rate[2])
+
+    inviscid = sp.SpectralOceanModel(g, z, c)
+    first = start(T + wave)
+    last = jax.lax.fori_loop(0, N_STEPS, lambda _, x: inviscid.step(x, DT), first)
+    e0, e1 = energy(first), energy(last)
+    assert e0[2] - e1[2] > 300.0                                       # J/m2
+    assert abs(sum(e1) - sum(e0)) < 1e-4 * (e0[2] - e1[2])
 
     def force(s):
         return float(jnp.max(jnp.abs(
