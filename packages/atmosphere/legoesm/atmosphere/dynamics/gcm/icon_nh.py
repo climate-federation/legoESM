@@ -944,11 +944,12 @@ def cell_kinetic_energy_w(w):
 def add_heat_at_fixed_density(theta_v, exner, dE):
     """Raise the internal energy ``c_v T`` (``T = theta_v exner``) by ``dE``
     [J/kg] at fixed density: exact for the ICON equation of state
-    (``exner ~ theta_v^(R/c_v)`` at fixed rho, so ``T ~ theta_v^(c_p/c_v)``)."""
+    (``exner ~ theta_v^(R/c_v)`` at fixed rho, so ``T ~ theta_v^(c_p/c_v)``).
+    The warming ratio is ``1 + dE / (c_v T)``, exactly 1 at ``dE = 0`` also
+    when XLA replaces a division by a constant ``T`` with ``* (1 / T)``."""
     cvd, cpd, rd = constants.c_vd, constants.c_pd, constants.R_d
-    T = theta_v * exner
-    th_new = theta_v * ((T + dE / cvd) / T) ** (cvd / cpd)
-    return th_new, exner * (th_new / theta_v) ** (rd / cvd)
+    ratio = 1.0 + dE / (cvd * theta_v * exner)
+    return theta_v * ratio ** (cvd / cpd), exner * ratio ** (rd / cpd)
 
 
 def total_mass(state, grid, m):
