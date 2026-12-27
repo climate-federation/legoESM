@@ -459,6 +459,17 @@ def test_builder_reads_a_cam6_history_year(tmp_path):
     np.testing.assert_allclose(o["AERT07"][[4, 6], 0, 0, 0] * dp[0], [(5.0 + e * 4.0) / (1.0 + e), 0.0], rtol=1e-6)
     with pytest.raises(ValueError, match="month 2"):
         BLD.read_cam_history(paths[:1] + paths[2:] + paths[1:2])
+    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import aerosol_layer_optics
+    w = np.full((1, 300_000), 0.5, np.float32)
+    m = {"AERW02": w, "AERG02": w * np.float32(0.7), "AERF02": w * np.float32(0.5)}
+    m["AERG02"][0, 0], m["AERF02"][0, 0], m["AERG02"][0, 1] = 0.5004, 0.5, -0.01     # g > 1, f = 1; g < 0 stays
+    assert not np.isfinite(aerosol_layer_optics(w + 0.5, *(m[f"AER{k}02"] for k in "WGF"))[2]).all()
+    BLD.bound_moments(m)
+    assert (np.abs(m["AERG02"]) < w).all() and (m["AERF02"] < w).all() and m["AERG02"][0, 1] == np.float32(-0.01)
+    assert np.isfinite(aerosol_layer_optics(w + 0.5, *(m[f"AER{k}02"] for k in "WGF"))).all()
+    m["AERF02"][0, :10] = 0.6
+    with pytest.raises(ValueError, match="too many"):
+        BLD.bound_moments(m)
 
     def refused(v, change, match):
         with Dataset(paths[5], "a") as d:

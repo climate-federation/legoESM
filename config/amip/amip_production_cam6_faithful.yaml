@@ -171,7 +171,7 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # scripts/data/build_cam6_hetfrz_aerosol.py.  They repeat every year: a run that
 # reaches a large eruption (El Chichon 1982, Pinatubo 1991) needs its own optics.
 # Built 2026-12-27; sha256: particles 6bc9e103...16b5d, cirrus ca3aad41...e9299,
-# optics 4fb46b2b...21968 (column optical depth within 3 % of the original's in
+# optics c0007106...6f9bd (column optical depth within 3 % of the original's in
 # every belt).
 # ---- radiation aerosol: CAM6's own particle optics replace the external one --
 # Optical depth, scattering, asymmetry and forward scattering in RRTMG's 14
@@ -181,7 +181,7 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # below, so nothing else reads the external aerosol.  Replaces CAM's bulk
 # climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
 # 2 to 6 times CAM6's optical depth over polar seas.
-cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_mpas6.npz
+cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
 cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
 
 # ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------

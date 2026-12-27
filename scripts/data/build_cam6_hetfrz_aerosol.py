@@ -57,6 +57,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics
 COVER_MIN = 0.05      # [-] monthly cloud cover below which the number per cloudy air is not raised further
 WEIGHT_MIN = 1.0e-3   # [-] monthly weight at which an in-cloud mean and the mean it falls back to count the same
 LOG_MIN = 1.0e-30     # floor inside the logarithms, as in cam6_particle_output.patch
+MOMENT_MAX = 0.999    # [-] bound of |g| and f: the delta scaling divides by 1 - f, and MAM4's fits overshoot 1
 IMMERSED_H0 = dict(zip(HETFRZ_IMMERSED_FIELDS, ("bc_c1_num", "dst_c1_num", "dst_c3_num")))   # [#/cm3], grid mean
 YEAR_OF_MONTH = (1980,) * 5 + (1979,) * 7     # vote 20 B3: the Jan-1980 and Jul-1979 arms see their own months
 PAIRS = {"dust": ("dst_a1", "dst_a3", "mmrdust"), "bc": ("bc_a1", "bc_a4", "mmrbc")}
@@ -179,6 +180,18 @@ def read_cam_optics(paths):
              for k, v in total.items()}, np.stack(ps), *grid)
 
 
+def bound_moments(out):
+    """Hold the asymmetry and forward moments of every shortwave band within MOMENT_MAX times the scattering, in place.
+    The bound is linear, so it survives the interpolation in time and pressure.  Refuses a file in which it acts often:
+    1979 has 2 such values in 1.6e7, both in band 2 at 82 N."""
+    for k in [k for k in out if k[:4] in ("AERG", "AERF")]:
+        top = MOMENT_MAX * out["AERW" + k[4:]]
+        held = np.clip(out[k], -top, top)
+        if np.mean(held != out[k]) > 1.0e-5:
+            raise ValueError(f"{k}: larger than the scattering in too many values")
+        out[k] = held
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ppe-dir", required=True, help="cam6_aerosol_dir (MAM4 property files; PPE climatology)")
@@ -207,13 +220,11 @@ def main():
         mesh = create_voronoi_mesh(a.resolution)
         lon_w, lat_w = C.horizontal_weights(lat, lon, np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
         out = {k: lininterp_2d(v, lon_w, lat_w).astype(v.dtype) for k, v in {**fields, "PS": ps}.items()}
-        for k, v in out.items():
-            if k.startswith("AERG"):     # signed (slightly negative in band 14, where almost nothing is scattered)
-                good = (np.abs(v) <= out[k.replace("AERG", "AERW")]).all()
-            else:
-                good = k.endswith("_logm") or (v >= 0.0).all()
-            if not (good and np.isfinite(v).all()):
-                raise ValueError(f"{k}: non-finite or out of range after mapping")
+        bound_moments(out)
+        for k, v in out.items():     # g is slightly negative in band 14, where almost nothing is scattered
+            signed = k.endswith("_logm") or k.startswith("AERG")
+            if not (np.isfinite(v).all() and (signed or (v >= 0.0).all())):
+                raise ValueError(f"{k}: non-finite or negative after mapping")
         out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64),
                    lat_cell=np.asarray(mesh.latCell), lon_cell=np.asarray(mesh.lonCell), **extra)
         repo = Path(__file__).resolve().parents[2]
