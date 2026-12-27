@@ -30,8 +30,8 @@ from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_heat_capacity,
-    invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy,
-    solve_snow_soil_thermal, solve_soil_thermal)
+    invert_soil_layer_enthalpy, liquid_water_content, robin_ground_flux,
+    soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
 
@@ -264,14 +264,16 @@ def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze():
     ("two_leaf", False),
     ("seb", False),
     ("two_leaf", True),
+    ("two_leaf_implicit", False),
+    ("two_leaf_implicit", True),
     ("seb", True)])
 def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     """Full land step, both surface schemes, through cold snowfall, rain on snow
     and a warm melt: pack enthalpy + soil energy change by exactly
     dt*(applied ground flux + geothermal) + the enthalpy carried by mass
     (snowfall, frost, rain in; sublimated ice, drainage out)."""
-    two = scheme == "two_leaf"
-    cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=False) if two else None)
+    two, implicit = scheme != "seb", scheme == "two_leaf_implicit"
+    cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=implicit) if two else None)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft))
     n = 2
     lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([0.3, 2.0])) if two else None
@@ -290,6 +292,11 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
                 s, s_new, grid, hc, tc)
             src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat
             np.testing.assert_allclose(dE, src, rtol=1e-9, atol=1e-3)
+            if implicit:
+                # the same with the canopy's own net radiation and residual
+                np.testing.assert_allclose(
+                    sfc.Rn_ext - resp.shflx - resp.lhflx - sfc.residual_ext,
+                    sfc.snow_ground_heat_applied, rtol=0, atol=1e-8)
             if not two:
                 # ... and that applied ground flux is what the atmosphere was
                 # NOT handed: Rn - SH_atm - LE_atm (#2542; SimpleSEB's Robin
@@ -404,14 +411,15 @@ def test_sublimation_clamped_to_top_layer_and_water_closes():
                                * dt, atol=1e-6)
 
 
-@pytest.mark.parametrize("scheme, nstep", [("seb", 3), ("two_leaf", 1)])
+@pytest.mark.parametrize("scheme, nstep", [("seb", 3), ("two_leaf", 1), ("two_leaf_implicit", 1)])
 def test_grad_through_snow_active_step_matches_finite_difference(scheme, nstep):
     """d(pack-top T after n steps)/d(snow emissivity) is finite, nonzero and
     agrees with a central difference, through both surface schemes.  Jitted:
     the EAGER two-leaf gradient's compile exhausts the node's memory-map limit
     (vm.max_map_count 65530) on Levante, not RAM."""
-    two = scheme == "two_leaf"
-    cfg0 = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=False) if two else None)
+    two = scheme != "seb"
+    cfg0 = _cfg(scheme=TwoLeafCanopyConfig(
+        implicit_ground_flux=scheme == "two_leaf_implicit") if two else None)
     lp = bare_canopy_params(1)._replace(LAI=jnp.asarray([0.5])) if two else None
     st0 = _state(cfg0, 1, T_soil=268.0, swe=30.0)
     f = _forcing(1, T_air=258.0, lw=200.0, sw=0.0)
@@ -430,6 +438,100 @@ def test_grad_through_snow_active_step_matches_finite_difference(scheme, nstep):
     fd = float((loss(0.97 + h) - loss(0.97 - h)) / (2 * h))
     assert np.isfinite(g) and abs(g) > 1e-3, g
     assert g == pytest.approx(fd, rel=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# two-leaf canopy with the semi-implicit ground flux
+# ---------------------------------------------------------------------------
+
+def _canopy_step(scheme, implicit, *, swe, T_soil, forcing, theta=None, **thermal):
+    n = 1
+    cfg = _cfg(scheme, TwoLeafCanopyConfig(implicit_ground_flux=implicit),
+               soil_grid=SoilGridConfig(n_layers=10, dz_top=0.025, growth_factor=2.0,
+                                        total_depth=3.0))
+    cfg = cfg._replace(thermal=cfg.thermal._replace(**thermal))
+    st = init_multilayer_land_state(n, cfg, T_init=T_soil, theta_init=theta)
+    st = st._replace(snow_depth=jnp.full(n, float(swe)))
+    st = seed_snow_layers(st, cfg) if scheme == "layered" else st
+    lp = bare_canopy_params(n)._replace(LAI=jnp.full(n, 0.5))
+    new, resp, _, sfc = jax.jit(lambda s: step_multilayer_land_with_diagnostics(
+        s, forcing, cfg, 1.0, 1800.0, lat=jnp.full(n, 0.9), land_params=lp))(st)
+    assert int(sfc.n_held) == 0 and bool(jnp.all(sfc.converged))
+    return cfg, st, new, resp, sfc
+
+
+def test_snow_free_layered_land_warms_as_the_bulk_one():
+    """Hot, dry, poorly conducting soil under a sparse canopy (60 W/m2 of the latent
+    demand unmet): without snow both snow schemes book the same fluxes, so the 3 mm top layer
+    warms alike.  It did not while the layered one kept the unmet demand in that layer."""
+    f = _forcing(1, T_air=300.0, sw=900.0, lw=400.0, q=0.008, wind=0.7)._replace(
+        cos_zenith=jnp.full(1, 0.85))
+    rise = {}
+    for k in (("bulk", True), ("layered", True), ("layered", False)):
+        _, st, new, resp, sfc = _canopy_step(*k, swe=0.0, T_soil=307.0, theta=0.08, forcing=f,
+                                             k_solid=0.5, C_soil=1.0e6)
+        assert float((sfc.lhflx - resp.lhflx)[0]) > 30.0
+        rise[k] = float((new.T_soil - st.T_soil)[0, 0])
+    assert abs(rise["layered", True] - rise["bulk", True]) < 0.03, rise
+    assert rise["layered", False] > rise["layered", True] + 0.1, rise   # the flux is the implicit one
+
+
+def _consistent_flux(cfg, st, sfc, T_top):
+    """G at the skin the step ended with: snow top ``T_top``, linear about T_ref."""
+    f = snow_cover_fraction(st.snow_depth, cfg.land_albedo)
+    lam, ref = sfc.surface_conductance, sfc.surface_conductance_T_ref
+    return f, lam, ref, lambda G0, T_g: G0 - lam * (f * T_top + (1.0 - f) * T_g - ref)
+
+
+def test_cold_pack_takes_the_flux_of_its_own_final_skin():
+    f = _forcing(1, T_air=258.0, lw=200.0, sw=0.0)
+    out = {}
+    for implicit in (True, False):
+        cfg, st, new, resp, sfc = _canopy_step("layered", implicit, swe=30.0, T_soil=268.0, forcing=f)
+        out[implicit] = float(sfc.snow_ground_heat_applied[0])
+        if implicit:
+            assert float(new.snow_T_layers[0, 0]) < TF - 1.0       # nothing melted
+            _, lam, _, flux = _consistent_flux(cfg, st, sfc, new.snow_T_layers[:, 0])
+            assert float(lam[0]) > 1.0
+            np.testing.assert_allclose(sfc.snow_ground_heat_applied, flux(
+                sfc.Rn_ext - sfc.residual_ext - sfc.shflx - resp.lhflx, new.T_soil[:, 0]), atol=1e-6)
+    assert abs(out[True] - out[False]) > 1e-3
+
+
+# Ground flux [W/m2] at the default cap width minus at the hard cap, uncapped snow top
+# this many cap widths from freezing (linear pack: 1 K per 100 W/m2, 20 W/m2/K, cover 0.8).
+_CAP_GAP_W_M2 = {-2.0: 0.0, -0.75: -0.06199649216216585, -0.5: -0.1664880312457342, -0.25: -0.19842921917987155, 0.5: 0.0}
+
+
+@pytest.mark.parametrize("widths", sorted(_CAP_GAP_W_M2))
+def test_smooth_cap_gap_of_the_ground_flux(widths):
+    """KNOWN DIFFERENCE of the smooth skin cap (width 0 is the hard one)."""
+    w = _cfg().thermal.snow_skin_cap_width_K
+    tops = lambda G: (TF - 1.0 + 0.01 * G, 270.0 + 0.0 * G)      # noqa: E731
+    G_free = 100.0 * (1.0 + widths * w)                           # snow top at TF + widths*w
+    G0 = jnp.asarray([G_free + 20.0 * 0.8 * (TF - 1.0 + 0.01 * G_free - 270.0)])
+    lam, ref, cover = jnp.asarray([20.0]), jnp.asarray([270.0]), jnp.asarray([0.8])
+    smooth, res = robin_ground_flux(G0, lam, ref, tops, cover, w)
+    hard, _ = robin_ground_flux(G0, lam, ref, tops, cover, 0.0)
+    assert abs(float(res[0])) < 1e-9
+    assert float((smooth - hard)[0]) == pytest.approx(_CAP_GAP_W_M2[widths], rel=1e-6, abs=1e-12)
+
+
+def test_melting_pack_keeps_the_flux_of_a_surface_at_freezing():
+    """Heat that would lift the pack above 0 C is melt: the flux is the one of a
+    skin AT freezing (hard cap), not of the warmer uncapped solve."""
+    f = _forcing(1, T_air=283.0, sw=600.0, lw=330.0, q=0.004)
+    cfg, st, new, resp, sfc = _canopy_step("layered", True, swe=200.0, T_soil=272.0, forcing=f,
+                                          snow_skin_cap_width_K=0.0)
+    assert float(sfc.snow_T_top_excess[0]) > 1.0 and float(new.snow_liq_layers.sum()) > 1.0
+    cover, lam, _, flux = _consistent_flux(cfg, st, sfc, TF)
+    G0 = sfc.Rn_ext - sfc.residual_ext - sfc.shflx - resp.lhflx
+    np.testing.assert_allclose(sfc.snow_ground_heat_applied, flux(G0, new.T_soil[:, 0]), atol=1e-6)
+    lost = lam * cover * sfc.snow_T_top_excess
+    assert float(lost[0]) > 10.0, lost                 # what an uncapped term would withhold
+    smooth = _canopy_step("layered", True, swe=200.0, T_soil=272.0, forcing=f)[-1]
+    np.testing.assert_allclose(            # 10 K past the switch both caps agree
+        smooth.snow_ground_heat_applied, sfc.snow_ground_heat_applied, rtol=0, atol=1e-9)
 
 
 def test_jit_matches_eager():
@@ -598,16 +700,13 @@ def test_exported_humidity_agrees_with_latent_flux_sign(scheme, q_air):
 def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
     """Trace pack (0.05 kg/m2) on a hot soil at its dry floor (two-leaf, no
     Robin term): the latent demand the soil cannot supply is only known after hydrology (the Richards
-    refill).  Every step, the energy the column receives equals the scheme's
-    ground flux plus the latent demand minus the latent flux REPORTED to the
-    atmosphere, and pack + soil energy closes against it.  Merge of main's
-    realised-evaporation fix crashed this branch (energy read before hydrology);
-    dropping the post-hydrology remainder leaves the first identity open."""
+    refill).  Every step, the energy the column receives equals net radiation
+    minus the sensible and latent heat REPORTED to the atmosphere (the unmet
+    demand leaves as sensible heat), and pack + soil energy closes against it."""
     from legoesm.land.richards import psi_dry_floor
     from legoesm.land.soil_hydraulics import psi_from_theta, theta_from_psi
     cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=False),
                soil_grid=SoilGridConfig(n_layers=8, total_depth=3.0))
-    # Freeze/thaw on: the remainder goes into the top layer's enthalpy target.
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft))
     hc, tc = cfg.hydraulics, cfg.thermal
     n = 1
@@ -624,7 +723,8 @@ def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
     unmet = 0.0
     for s_new, resp, sfc in out:
         assert int(sfc.n_held) == 0
-        want = sfc.G_soil + sfc.lhflx - resp.lhflx
+        # what the air did not take, unmet demand included, went into the column
+        want = sfc.Rn_ext - sfc.residual_ext - resp.shflx - resp.lhflx
         np.testing.assert_allclose(sfc.snow_ground_heat_applied, want, rtol=0, atol=1e-6)
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
               + _soil_dE(s, s_new, grid, hc, tc))
@@ -634,9 +734,7 @@ def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
         s = s_new
     # the soil really fell short of the demand (peak 4.8 W/m2 measured, on step 1;
     # 25 W/m2 under the former fixed-count solve, whose top layer cycled on and off
-    # the dry floor every other step).  Dropping the post-hydrology remainder breaks
-    # the first identity (by 0.58 W/m2 already on step 1), and the merge as first
-    # resolved raised UnboundLocalError.
+    # the dry floor every other step).
     assert unmet > 1.0, unmet
 
 

@@ -898,43 +898,51 @@ def snow_node_robin_ground_flux(
     thermal_config: SoilThermalConfig, dt: float, *,
     snow_cover, empty_cover_swe: float, n_newton: int = 3,
 ):
-    """Ground heat flux [W/m2, + into the ground] of a semi-implicit surface
-    (SimpleSEB) over the snow node, with the skin cap INSIDE the solve.
+    """:func:`robin_ground_flux` of a SimpleSEB surface over the snow node: the
+    tentative solve is :func:`solve_snow_node_soil_thermal` on the start-of-step
+    state, as the two-leaf canopy's Picard callback."""
+    def _tops(G):
+        T_node, T_g = solve_snow_node_soil_thermal(
+            T_snow, snow_swe, T_soil, theta, grid, hydro_config,
+            thermal_config, G, dt, snow_cover=snow_cover,
+            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
+        return T_node, T_g[:, 0]
+
+    return robin_ground_flux(G0, surface_conductance, skin_ref, _tops, snow_cover,
+                             thermal_config.snow_skin_cap_width_K, n_newton)
+
+
+def robin_ground_flux(G0, surface_conductance, skin_ref, tops, snow_cover,
+                      cap_width_K: float, n_newton: int = 3):
+    """Ground heat flux [W/m2, + into the ground] of a semi-implicit surface over
+    snow and soil, with the skin cap INSIDE the solve.
 
     The surface gives ``G(skin) = G0 - lambda * (skin - skin_ref)``, linearised
     about the skin it was evaluated at.  The skin is the cover blend of the
-    capped node and the top soil of the tentative node + soil solve
-    (:func:`solve_snow_node_soil_thermal` on the start-of-step state, as the
-    two-leaf canopy's Picard callback).  That solve is affine in its explicit
-    ground flux, ``T_node = a + b G`` and ``T_soil0 = c + d G`` (one backward-
+    capped snow top and the top soil.  ``tops(G) -> (T_snow_top, T_soil_top)`` is
+    one snow + soil step under the explicit flux ``G`` and must be affine in it,
+    ``T_snow_top = a + b G`` and ``T_soil_top = c + d G`` (one backward-
     Euler step whose coefficients, the apparent heat capacity with freeze/thaw
     included, are evaluated at the start-of-step temperatures; two solves, at
     ``G = 0`` and ``G = 1``, give all four), so the consistent flux is the
     root of the scalar,
     ``F(G) = G - G0 + lambda * (skin(G) - skin_ref)``.  Start: the
-    exact root of the hard cap (piecewise linear: unclamped, else the node
+    exact root of the hard cap (piecewise linear: unclamped, else the snow top
     pinned at ``T_freeze``); then ``n_newton`` Newton steps on the smooth cap.
-    ``lambda >= 0`` (SimpleSEB clamps each slope) and ``b, d >= 0`` give
-    ``F' >= 1``: one root, and both hard-cap pieces meet at the node reaching
+    ``lambda >= 0`` (both surface schemes clamp it) and ``b, d >= 0`` give
+    ``F' >= 1``: one root, and both hard-cap pieces meet at the snow top reaching
     ``T_freeze``.  The caller applies the returned flux EXPLICITLY in its
-    final node solve.
+    final solve.
 
     Returns ``(G, residual)``, ``residual = F(G)`` [W/m2] (diagnostic).
     """
     f = snow_cover
     lam = surface_conductance
-    width = thermal_config.snow_skin_cap_width_K
-
-    def _tent(G):
-        return solve_snow_node_soil_thermal(
-            T_snow, snow_swe, T_soil, theta, grid, hydro_config,
-            thermal_config, G, dt, snow_cover=f,
-            empty_cover_swe=empty_cover_swe, linear=True)   # affine in G
 
     # (two solves, not a forward tangent: the tridiagonal solver is custom_vjp)
-    Ts0, Tg0 = _tent(jnp.zeros_like(G0))
-    Ts1, Tg1 = _tent(jnp.ones_like(G0))
-    a, b, c, d = Ts0, Ts1 - Ts0, Tg0[:, 0], Tg1[:, 0] - Tg0[:, 0]
+    a, c = tops(jnp.zeros_like(G0))
+    a1, c1 = tops(jnp.ones_like(G0))
+    b, d = a1 - a, c1 - c
     tf = constants.T_freeze
     G_free = (G0 + lam * (skin_ref - f * a - (1.0 - f) * c)) / (
         1.0 + lam * (f * b + (1.0 - f) * d))
@@ -943,7 +951,7 @@ def snow_node_robin_ground_flux(
     G = jnp.where(a + b * G_free <= tf, G_free, G_pin)
 
     def _F(G):
-        return G - G0 + lam * (f * snow_skin_cap(a + b * G, width)
+        return G - G0 + lam * (f * snow_skin_cap(a + b * G, cap_width_K)
                                + (1.0 - f) * (c + d * G) - skin_ref)
 
     for _ in range(n_newton):
