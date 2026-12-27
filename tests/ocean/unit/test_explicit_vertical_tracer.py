@@ -144,3 +144,29 @@ def test_production_wiring(module, fn, op, n_calls):
     assert module_calls.count(op) == n_calls
     assert getattr(module, op) is ov.vertical_advection_ocean
     assert not hasattr(ov, "advective_vertical_momentum_ocean")
+
+
+def test_interface_value_options():
+    """``mean`` conserves column h*u^2, ``thickness_mean`` is the energy partner of
+    the cell-integral pressure, on uneven layers with a moving surface."""
+    rng = np.random.default_rng(3)
+    zc = ov.create_z_star_from_thicknesses([10.0, 35.0, 60.0, 400.0, 900.0])
+    J = jnp.asarray([1.01, 0.98])
+    h = zc.dz_ref * J[:, None]
+    q = jnp.asarray(rng.normal(size=(2, 5)))
+    w = jnp.asarray(np.pad(rng.normal(size=(2, 4)), ((0, 0), (1, 1)))) * 1e-4
+    dh = w[:, 1:] - w[:, :-1]          # dh/dt = w_bottom - w_top (w up)
+    for face in ("mean", "thickness_mean"):
+        dq = ov.vertical_advection_ocean(q, w, zc, J, face=face)
+        np.testing.assert_allclose(jnp.sum(h * dq + q * dh, -1), 0.0, atol=1e-17)
+    du = ov.vertical_advection_ocean(q, w, zc, J, face="mean")
+    np.testing.assert_allclose(jnp.sum(h * q * du + 0.5 * q ** 2 * dh, -1), 0.0, atol=1e-17)
+    drho = ov.vertical_advection_ocean(q, w, zc, J, face="thickness_mean")
+    p = jnp.cumsum(q * h, -1) - 0.5 * q * h
+    z = -(jnp.cumsum(h, -1) - 0.5 * h)
+    released = jnp.sum(z * (h * drho + q * dh), -1)
+    work = jnp.sum(w[:, 1:-1] * (p[:, 1:] - p[:, :-1]), -1)
+    assert float(jnp.min(jnp.abs(work))) > 1e-4
+    np.testing.assert_allclose(released, work, rtol=1e-12)
+    with pytest.raises(ValueError, match="face must be"):
+        ov.vertical_advection_ocean(q, w, zc, J, face="centred")

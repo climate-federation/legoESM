@@ -2186,9 +2186,13 @@ def diagnose_w_from_flux_div(flux_div_k, z_coord=None,
     return w_euler - sigma * deta_dt
 
 
-def vertical_advection_ocean(field, w_half, z_coord, jacobian, centered=False):
-    """Continuity-paired vertical tracer tendency on z-star layers: upwind, or
-    the two-cell mean (``centered``: no numerical mixing, not monotone).
+def vertical_advection_ocean(field, w_half, z_coord, jacobian, face="upwind"):
+    """Continuity-paired vertical tendency on z-star layers.
+
+    ``face`` is the interface value: ``"upwind"``; ``"mean"``, the two-cell mean
+    (conserves ``h u^2``); ``"thickness_mean"``, the thickness-weighted two-cell
+    mean (for density: the energy partner of the cell-integral pressure).  The
+    last two do not mix numerically and are not monotone.
 
     Levels run surface to bottom; w is positive upward. The shared flux
     helper closes surface/bottom faces and gates partial-cell rock faces.
@@ -2204,10 +2208,17 @@ def vertical_advection_ocean(field, w_half, z_coord, jacobian, centered=False):
         h_ref = z_coord.dz_ref
         active = None
     h = h_ref * jacobian[..., jnp.newaxis]
-    flux = (flux_form_vertical_tracer_advection_centered if centered
-            else flux_form_vertical_tracer_advection)
-    tracer_div = flux(field, w_half, active)
-    volume_div = flux(jnp.ones_like(field), w_half, active)
+    if face not in ("upwind", "mean", "thickness_mean"):
+        raise ValueError(f"face must be 'upwind', 'mean' or 'thickness_mean', got {face!r}")
+    flux = (flux_form_vertical_tracer_advection if face == "upwind"
+            else flux_form_vertical_tracer_advection_centered)
+    weight = jnp.ones_like(field)
+    if face == "thickness_mean":    # w (h q)_mean / h_mean; the Jacobian cancels
+        weight = weight * h_ref
+        h_mean = jnp.maximum(0.5 * (h_ref[..., 1:] + h_ref[..., :-1]), 1.0e-10)
+        w_half = w_half.at[..., 1:-1].divide(h_mean)
+    tracer_div = flux(field * weight, w_half, active)
+    volume_div = flux(weight, w_half, active)
     return (-tracer_div + field * volume_div) / jnp.maximum(h, 1.0e-10)
 
 

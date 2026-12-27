@@ -953,7 +953,8 @@ diagnostics; see "Known debt"):
 - Ocean energy EXCHANGE (`tests/ocean/validation/test_baroclinic_energy_exchange.py`):
   a 3 K wave adjusting for 4 h, budget held against the energy exchanged
   (this closes the adiabatic companion check left open above).  Cube, lat-lon
-  and MPAS (with `tracer_advection="tvd"`) close to 1 % of it.  That rest is
+  and MPAS (with `tracer_advection="tvd"`) close to 0.04-1.2 % of it on a flat
+  floor (background vertical diffusion off).  That rest is
   truncation of the exchange (split step, limited transport), not exact
   closure; mass, salt and heat are exact.  Found and fixed 2026-12-26:
   - the start-state builders defaulted to 5500 m whatever the vertical
@@ -974,12 +975,14 @@ diagnostics; see "Known debt"):
     the coordinate's layer thickness (twice too large at half the depth) and
     had no slope term: energy creation as large as the exchange itself, and
     0.05-0.07 m/s from rest in 4 h over a 1200-2800 m floor, on the cube,
-    lat-lon and MPAS oceans.  Now 3-5 % of a six times smaller exchange (the
-    background vertical diffusion is 4 % of it) and 6e-4 m/s.  Cut-cell runs
+    lat-lon and MPAS oceans.  Now 0.7-1.8 % of a six times smaller exchange
+    and 6e-4 m/s.  Cut-cell runs
     are bit-identical, flat floors at the coordinate's depth change by
     round-off;
   - the spectral ocean lacked the slope term, its first-order upwind vertical
-    fluxes created 40 % of the exchanged energy (now 1e-5 inviscid), and its
+    fluxes created 40 % of the exchanged energy (inviscid energy now closes by
+    construction: 3e-11 of the exchange on a flat floor, 2e-6 over a 40 %
+    slope), and its
     free-surface damping and hyperdiffusion moved water without its heat
     (1 W/m2; now 5e-14 of the content).
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
@@ -987,8 +990,8 @@ diagnostics; see "Known debt"):
   C8 state).  They are parameterizations outside the core; the core's own
   tracer diffusion has closed coasts.
 - KNOWN, open: the MPAS ocean's tracer transport defaults to first-order
-  upwind; its numerical mixing raises the potential energy (16 % of the
-  exchanged energy at ico3 against 0.6 % with `tracer_advection="tvd"`).
+  upwind; its numerical mixing raises the potential energy (15 % of the
+  exchanged energy at ico3 against 0.04 % with `tracer_advection="tvd"`).
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
   grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five

@@ -37,7 +37,8 @@ from legoesm.ocean.vertical import (
 
 pytestmark = pytest.mark.skipif(not jax.config.x64_enabled, reason="round-off budgets")
 
-FIXERS_OFF = dict(use_conservation_fixer=False, fix_volume=False, fix_heat=False,
+# background vertical diffusion (1e-4 m2/s by default) really lifts 41 J/m2: off
+FIXERS_OFF = dict(K_v=0.0, use_conservation_fixer=False, fix_volume=False, fix_heat=False,
                   fix_salt=False)
 N_STEPS, DT = 24, 600.0
 
@@ -98,16 +99,15 @@ def _over_floor(s, z, lat, lon):
     return s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
 
 
-# Created (+) or lost energy over energy exchanged, measured -0.005, +0.009,
-# +0.006, +0.162; over the floor +0.029, +0.053, +0.043 of a six times smaller
-# exchange (background vertical diffusion alone lifts 41 J/m2, 0.04 of it), was
-# +1.16 to +1.20.  KNOWN: the MPAS ocean's
-# default transport is first-order upwind, whose vertical mixing raises the
-# potential energy; its limit records the size, "tvd" is the closed form.
+# Created (+) or lost energy over energy exchanged, measured -0.0116, +0.0030,
+# -0.0004, +0.154; over the floor -0.0098, +0.0176, +0.0069 (was +1.16 to +1.20).
+# KNOWN: the MPAS ocean's default transport is first-order upwind, whose vertical
+# mixing raises the potential energy; its limit records the size, "tvd" is the
+# closed form.
 @pytest.mark.parametrize("core,limit,floor", [
-    (_cube, 0.01, False), (_latlon, 0.012, False), (_mpas_tvd, 0.01, False),
-    (_mpas, 0.18, False), (_cube, 0.035, True), (_latlon, 0.06, True),
-    (_mpas_tvd, 0.05, True)],
+    (_cube, 0.014, False), (_latlon, 0.004, False), (_mpas_tvd, 0.001, False),
+    (_mpas, 0.17, False), (_cube, 0.012, True), (_latlon, 0.021, True),
+    (_mpas_tvd, 0.008, True)],
     ids=["cube", "latlon", "mpas-tvd", "mpas-default", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])
 def test_energy_exchange_heat_and_salt(core, limit, floor):
@@ -217,7 +217,7 @@ def test_spectral_ocean_budgets():
     assert max(abs(a / b - 1.0) for a, b in zip(content(s), before)) < 1e-12
     rate = jax.jvp(energy, (s,), (sp.spectral_ocean_tendencies(s, g, z, c),))[1]
     assert rate[2] < -0.02                                             # W/m2: it acts
-    assert abs(sum(rate)) < 0.006 * abs(rate[2])
+    assert abs(sum(rate)) < 1e-5 * abs(rate[2])
 
     def force(s):
         return float(jnp.max(jnp.abs(

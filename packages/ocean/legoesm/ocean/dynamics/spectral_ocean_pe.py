@@ -312,14 +312,11 @@ def spectral_ocean_tendencies(
     )
     rho_prime = rho - rho_0
 
-    # Baroclinic pressure perturbation (top-down cumsum) at the cell centres;
-    # between cell centres the interface density is the two-cell mean, the value
-    # the vertical tracer flux carries: pressure work = potential energy released.
-    h_re = h_k.real
-    p_prime = 0.5 * g * jnp.cumsum(jnp.concatenate(
-        [(rho_prime * h_re)[..., :1],
-         0.5 * (rho_prime[..., 1:] + rho_prime[..., :-1]) * (h_re[..., 1:] + h_re[..., :-1])],
-        axis=-1), axis=-1)
+    # Baroclinic pressure perturbation (top-down cumsum) at the cell centres.
+    # Its work equals the potential energy released by vertical fluxes that
+    # carry the thickness-weighted interface density (step 13).
+    dp_layer = rho_prime * g * h_k.real
+    p_prime = jnp.cumsum(dp_layer, axis=-1) - 0.5 * dp_layer
 
     # --- 5. Kinetic energy (pole-safe via oc2 transform) ---
     # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
@@ -406,8 +403,8 @@ def spectral_ocean_tendencies(
     B_vor = abs_vor * v_cos * mask_3d
 
     # Continuity-paired like the tracers: column h*u closes (#2662).
-    vert_adv_u = vertical_advection_ocean(u.real, w, z_coord, J.real, centered=True)
-    vert_adv_v = vertical_advection_ocean(v.real, w, z_coord, J.real, centered=True)
+    vert_adv_u = vertical_advection_ocean(u.real, w, z_coord, J.real, face="mean")
+    vert_adv_v = vertical_advection_ocean(v.real, w, z_coord, J.real, face="mean")
 
     # Pressure over rho_0: baroclinic p' plus the depth-uniform g*eta (Boussinesq).
     pressure_potential = p_prime / rho_0 + (g * eta_safe)[..., jnp.newaxis]
@@ -518,7 +515,8 @@ def spectral_ocean_tendencies(
         / jnp.maximum(h_k.real, 1.0e-10)[..., jnp.newaxis] * mask_3d[..., jnp.newaxis]
     )  # (n_lat, n_lon, nlev, n_tr)
     tracer_vert_adv = jax.vmap(
-        lambda q: vertical_advection_ocean(q, w, z_coord, J.real, centered=True),
+        lambda q: vertical_advection_ocean(
+            q, w, z_coord, J.real, face="thickness_mean"),
         in_axes=-1,
         out_axes=-1,
     )(tracers_t) * mask_3d[..., jnp.newaxis]
