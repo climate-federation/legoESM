@@ -162,6 +162,7 @@ from legoesm.ocean.eos import (
 )
 from legoesm.ocean.freshwater import salt_flux_salinity_tendency
 from legoesm.ocean.frictional_heat import add_shares, resolve_frictional_heating
+from legoesm.ocean.physics.combined import make_ocean_physics
 from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
     nemo_e3w0_reference,
 )
@@ -5422,8 +5423,6 @@ def latlon_cgrid_explicit_tracer_sources(state, grid, z_coord, config,
     Interior mixing is excluded; shortwave includes only the deposited light.
     Withheld surface and sponge rates belong to the implicit solve instead.
     """
-    from legoesm.ocean.physics.combined import make_ocean_physics
-
     T, S = state.T.data, state.S.data
     mask = state.land_mask.data
     if geometry is None:

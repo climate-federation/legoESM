@@ -35,6 +35,7 @@ from legoesm.grids.latlon import create_beta_plane_cgrid_geometry
 from legoesm.ocean.eos import LinearEOSConfig
 from legoesm.ocean.fidelity.oceananigans_recipe import oceananigans_canonical_ocean_config
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+from legoesm.ocean.state import LatLonCGridOceanConfig
 from legoesm.ocean.vertical import (
     create_ocean_z_star, create_partial_cell_coordinate, compute_centroid_depth,
 )
@@ -77,7 +78,9 @@ def _build(partial: bool, pgf_scheme: str, orient: str = "x"):
         coriolis_scheme="explicit_ab2", bottom_drag_r=0.0,
         tracer_advection="weno5", weno_smoothness="split")
     cfg = cfg._replace(barotropic=cfg.barotropic._replace(barotropic_implicit_theta_eta=1.0,
-                       barotropic_implicit_theta_pgf=1.0), pgf_scheme=pgf_scheme)
+                       barotropic_implicit_theta_pgf=1.0), pgf_scheme=pgf_scheme,
+                       # the model's own, not the one the recipe was matched with
+                       pgf_quadrature=LatLonCGridOceanConfig().pgf_quadrature)
     wall = jnp.ones((NY, NX), dtype=jnp.asarray(grid.cos_lat).dtype)
     state = rest_state_latlon_cgrid_ocean(
         grid, z, land_mask_override=wall, H_bathy_override=jnp.asarray(Hb),

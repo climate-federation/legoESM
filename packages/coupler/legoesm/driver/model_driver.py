@@ -10448,6 +10448,7 @@ class ModelDriver:
                     # heat_lo exists in fp32 only, since 2026-12-27: from an older
                     # or an fp64 run it starts at zero, in an fp64 run it is not needed
                     if _k == "heat_lo" and (_c is None or _key not in d.files):
+                        _upd[_k] = None if _c is None else jnp.zeros_like(_c)
                         continue
                     if (_c is None) != (_key not in d.files):
                         raise ValueError(

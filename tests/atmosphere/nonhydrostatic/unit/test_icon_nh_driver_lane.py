@@ -407,9 +407,8 @@ def test_restart_without_64_bits(tmp_path):
         shutil.copy(tmp_path / "a" / "run_manifest.json", tmp_path / "run_manifest.json")
         with np.load(ck) as f:
             np.savez(tmp_path / "old.npz", **{k: f[k] for k in f.files if k != "iconcol_heat_lo"})
-        old = _driver(tmp_path / "o", days=1.0, precision="fp32")
-        old.load_checkpoint(tmp_path / "old.npz")
-        assert not np.any(np.asarray(old.state.native.heat_lo))
+        b.load_checkpoint(tmp_path / "old.npz")      # b has run: its own is not zero
+        assert not np.any(np.asarray(b.state.native.heat_lo))
 
 
 # --------------------------------------------------------------------------- #

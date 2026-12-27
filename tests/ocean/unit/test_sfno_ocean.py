@@ -302,6 +302,9 @@ class TestSFNOOceanModel:
         )
         new_state = model.step(ocean_state, dt=3600.0)
         for old_field, new_field in zip(ocean_state, new_state):
+            assert (old_field is None) == (new_field is None)
+            if old_field is None:       # T_hat_lo, S_hat_lo: single precision only
+                continue
             assert old_field.data.shape == new_field.data.shape
             assert old_field.data.dtype == new_field.data.dtype
 
