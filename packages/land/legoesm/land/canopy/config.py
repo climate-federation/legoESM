@@ -614,7 +614,7 @@ class CanopyLandParams(NamedTuple):
     fC4: jax.Array              # C4 fraction [0–1] — from land-cover map
     FNonVeg: jax.Array          # Non-vegetated fraction [0–1]
     CI: jax.Array               # Clumping index [-] — gridded or PFT default
-    kn: jax.Array               # Nitrogen extinction coefficient [-] (typically 0.3–0.6)
+    kn: jax.Array               # Decay of leaf nitrogen per unit of leaf area above [-] (CLM4.5: 0.30)
 
     # ---- Vcmax25 at leaf scale [μmol m-2 s-1] from lookup table ----
     Vcmax25_C3_leaf: jax.Array  # C3 maximum carboxylation rate at 25°C

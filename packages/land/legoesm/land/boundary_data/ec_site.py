@@ -422,7 +422,9 @@ def read_ec_site_driver(
 
     canopy_params = CanopyLandParams(
         LAI=col(LAI), hc=colf(hc), litter_LAI=col(litter_LAI),
-        fC4=colf(fC4), FNonVeg=col(FNonVeg), CI=col(CI), kn=colf(kn_site),
+        fC4=colf(fC4), FNonVeg=col(FNonVeg), CI=col(CI),
+        # DifferBESS fits the decay over the whole canopy; the model takes it per unit of leaf area.
+        kn=col(kn_site * CI / np.maximum(LAI, _LAI_MEAN_FLOOR)),
         Vcmax25_C3_leaf=col(vc3), Vcmax25_C4_leaf=col(vc4),
         m_C3=colf(M_C3), m_C4=colf(M_C4), b0_C3=colf(B0_C3), b0_C4=colf(B0_C4),
         alf=colf(ALF_DEFAULT), TgC=col(fil["T_GROWTH"]),

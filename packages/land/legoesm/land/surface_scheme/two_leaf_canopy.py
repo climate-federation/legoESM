@@ -112,7 +112,8 @@ _G_C_PER_UMOL_CO2 = 12.0e-6
 _DEFAULT_LAI = 1.5          # [m2/m2] leaf area index
 _DEFAULT_HC = 5.0           # [m] canopy height
 _DEFAULT_CI = 0.75          # [-] clumping index
-_DEFAULT_KN = 0.3           # [-] nitrogen extinction coefficient
+_DEFAULT_KN = 0.3           # [-] nitrogen decay per unit of leaf area above (CLM4.5 sec. 8.3)
+_KN_LAI_FLOOR = 1.0e-3      # [m2/m2] keeps capacity per leaf area (and its gradient) finite at LAI 0
 _DEFAULT_M_C3 = 9.0         # [-] Ball-Berry slope C3
 _DEFAULT_M_C4 = 4.0         # [-] Ball-Berry slope C4
 _DEFAULT_B0_C3 = 0.01       # [mol m-2 s-1] Ball-Berry intercept C3
@@ -312,7 +313,10 @@ def compute_two_leaf_canopy_fluxes(
     hc         = _get(lp, "hc",       jnp.full(ncol, _DEFAULT_HC))
     fC4        = _get(lp, "fC4",      jnp.zeros(ncol))
     CI         = _get(lp, "CI",       jnp.full(ncol, _DEFAULT_CI))
-    kn         = _get(lp, "kn",       jnp.full(ncol, _DEFAULT_KN))
+    # ``kn`` is per unit of leaf area above a leaf: Vcmax25(x) = Vcmax25(0) exp(-kn x)
+    # (CLM4.5 eq. 8.19).  The radiative transfer takes the decay over the whole
+    # canopy, relative to its clumping depth CI.  Smooth floor: 1.5e-4 of the capacity at most.
+    kn         = _get(lp, "kn",       jnp.full(ncol, _DEFAULT_KN)) * jnp.hypot(LAI, _KN_LAI_FLOOR) / CI
 
     # ---- Below-canopy soil-surface evaporation resistance [s/m] ----
     # Sellers (1992) r_ss + Sakaguchi-Zeng (2009) litter, added in SERIES with the

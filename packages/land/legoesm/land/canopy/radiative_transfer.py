@@ -323,7 +323,7 @@ def canopy_shortwave_rt(
     ALB_VIS, ALB_NIR  : (ncol,) visible and NIR albedo [-]
     Vcmax25_C3_leaf,
     Vcmax25_C4_leaf   : (ncol,) per-leaf Vcmax25 [μmol m-2 s-1]
-    kn                : (ncol,) nitrogen extinction coefficient [-]
+    kn                : (ncol,) nitrogen decay over the whole canopy [-]
 
     Returns
     -------
