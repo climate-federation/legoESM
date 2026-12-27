@@ -318,14 +318,19 @@ def test_every_step_conserves_total_energy(setup):
     st = nh.make_state(*(getattr(ic.jablonowski_williamson(g, m, perturbed=True), f)
                          for f in ("vn", "w", "rho", "exner", "theta_v")), m)
 
-    def drift(cfg, s):
+    def run(cfg, s):
         model = nh.ICONNonhydrostaticModel(g, m, cfg)
         e0 = float(model.compute_total_energy(s))
         for _ in range(3):
             s = model.step(s, 900.0)
-        return abs(float(model.compute_total_energy(s)) / e0 - 1.0)
-    assert drift(nh.ICONNHConfig(), st) < 5e-15
-    assert drift(ref, st) > 1e-8
+        return s, abs(float(model.compute_total_energy(s)) / e0 - 1.0)
+    (closed, drift), (icon, open_drift) = run(nh.ICONNHConfig(), st), run(ref, st)
+    assert drift < 5e-15
+    assert open_drift > 1e-8
+    # the heat is the truncation error of the wind equations, cell by cell: a
+    # flux of the wrong sign would also cancel in the sum, and blow up here
+    dT = np.abs(np.asarray(closed.theta_v * closed.exner - icon.theta_v * icon.exner))
+    assert dT.max() < 0.3 and np.sqrt((dT ** 2).mean()) < 0.03, (dT.max(), dT.std())
 
     def diffuse(cfg):
         vn, w, th, ex = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,

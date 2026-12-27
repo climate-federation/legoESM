@@ -107,7 +107,7 @@ class ICONNHConfig(NamedTuple):
     # legoESM ADDITION (not in ICON): every cell keeps a flux-form budget of
     # total energy, in each dynamics substep (:func:`close_energy`) and in the
     # diffusion (:func:`diffused_heat`), so the total is conserved to rounding.
-    # False is reference ICON, which gains 7e-6 of it per day.
+    # False is reference ICON, which loses 7e-6 of it per day (JW wave, level 3).
     conserve_energy: bool = True
     # RULE 5 smoothing widths (0 = reference hard switch)
     upwind_width: float = 1e-3            # [m/s]  Miura upwind side
@@ -625,8 +625,10 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
     on steep slopes) carry no mass weight, so theirs do not cancel."""
     area = _col(grid.cell_area, theta_v)
     cap = rho * m.ddqz_z_full * constants.c_pd * exner       # [J/m^2/K]
-    gain = op.divergence(kh_e * op.cell_to_edge(area * cap, grid)
-                         * op.normal_gradient(theta_v, grid), grid)
+    # harmonic mean over the edge: a cell gives at most twice its own capacity,
+    # however heavy its neighbour
+    face = 1.0 / op.cell_to_edge(1.0 / (area * cap), grid)
+    gain = op.divergence(kh_e * face * op.normal_gradient(theta_v, grid), grid)
     if cfg.apply_zdiffusion_t:
         # Cell c mixes with neighbour j at its own height, between the levels
         # lo and lo + 1; half of it, for the neighbour does the same with c.

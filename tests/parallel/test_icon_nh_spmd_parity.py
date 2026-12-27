@@ -16,8 +16,8 @@ import textwrap
 import numpy as np
 import pytest
 
-GRAD_RTOL = 1e-10  # measured 2.2e-12 (n=1..8, = compile floor); depth 2: >=1e-4
-HALO_DEPTH = 3   # measured: depth 2 misses by 3e-3..3e-2, depth 3..9 bitwise
+GRAD_RTOL = 1e-10  # measured 3.4e-13 (n=3, = compile floor); depth 3: 1.1e-7
+HALO_DEPTH = 4   # measured: depth 3 misses by 8.7e-9, depth 4 and 5 bitwise
 
 CASE = textwrap.dedent('''
     import json, math, sys
@@ -97,6 +97,12 @@ CASE = textwrap.dedent('''
         sharded vs replicated global step on the same devices. The public
         single-device compilation is reported separately. Max relative errors."""
         g, m, st = initial_case(level)
+        # The second tracer varies here: a constant one sits on the kink of the
+        # slope limiter, where one ulp of compilation picks the derivative (the
+        # single-device and the replicated program differ by 1.7e-4).
+        lat, lon = g.cell_lat[:, None], g.cell_lon[:, None]
+        q = 1.0 + 0.2 * jnp.cos(lat) * jnp.sin(lon) + 0.3 * m.z_mc / jnp.max(m.z_mc)
+        st = st._replace(tracers=jnp.stack([st.tracers[..., 0], q], axis=-1))
         model = nh.ICONNonhydrostaticModel(g, m)
         mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
         sh = ICONShardedStep(model, mesh, depth, allow_shallow=True)
@@ -360,11 +366,11 @@ def test_shallow_halo_and_mpas_debug_switches_refused(monkeypatch):
 
     from legoesm.atmosphere.dynamics.gcm.icon_nh_spmd import ICONShardedStep
     mesh = Mesh(np.array(jax.devices()[:1]), ("device",))
-    with pytest.raises(ValueError, match="halo depth 2"):
-        ICONShardedStep(None, mesh, 2)
+    with pytest.raises(ValueError, match="halo depth 3"):
+        ICONShardedStep(None, mesh, 3)
     monkeypatch.setenv("LEGOESM_MPAS_HALO_NOCOMM", "1")
     with pytest.raises(ValueError, match="NOCOMM"):
-        ICONShardedStep(None, mesh, 3)
+        ICONShardedStep(None, mesh, HALO_DEPTH)
 
 
 def test_tuple_and_array_halo_fill_match():

@@ -28,8 +28,10 @@ from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
 
 _AX = "device"
 # Measured minimum halo depth (vertex rings) for bitwise parity with the
-# global step: depth 2 misses by 3e-3..3e-2 (tests/parallel/test_icon_nh_spmd_parity.py).
-MIN_HALO_DEPTH = 3
+# global step: the energy closure (icon_nh.close_energy) reads the new wind of the
+# neighbour cells, so depth 3 misses by 9e-9 (without it, depth 2 by 3e-3..3e-2;
+# tests/parallel/test_icon_nh_spmd_parity.py).
+MIN_HALO_DEPTH = 4
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
 
 
