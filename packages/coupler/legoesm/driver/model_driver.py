@@ -1352,7 +1352,8 @@ def mpas_surface_anchors(sst, sic, skin, *, f_land, lapse_z, lapse_K_m):
     return ts, ts_o
 
 
-def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land, *,
+def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land,
+                                snow=None, pond=None, *,
                                 scheme, albedo_ice, h_ice_m, melt_width_K):
     """(ice albedo, ice/ocean blend, full surface albedo) of the current ice
     skin.  Pure; the loop jits it with the run's static scheme settings bound
@@ -1361,10 +1362,29 @@ def mpas_sea_ice_albedo_refresh(skin, sic, alb_ocean, f_land_alb, alb_land, *,
         blend_surface_property, blended_surface_albedo)
     from legoesm.ice.shortwave import sea_ice_albedo
     alb_ice = sea_ice_albedo(scheme, albedo_ice, T_skin=skin, h_ice_m=h_ice_m,
-                             melt_width_K=melt_width_K)
+                             melt_width_K=melt_width_K, snow=snow, pond=pond)
     sea = blend_surface_property(sic, alb_ice, alb_ocean)
     return alb_ice, sea, blended_surface_albedo(
         sic, f_land_alb, alb_ice, alb_ocean, alb_land)
+
+
+def ice_tile_net_radiation(sw_down, lw_down, albedo_ice, T_skin, emissivity):
+    """Net sunlight and longwave [W/m2 of ice, + into it] of the ice in one
+    radiation solve: the ice's share of the boundary that solve was given."""
+    return (sw_down * (1.0 - albedo_ice),
+            emissivity * (lw_down - constants.sigma_sb * T_skin ** 4))
+
+
+def ice_cover_step(cover, budget, sw_net, lw_net, shflx, lhflx, snowfall,
+                   share, h_ice_m, *, dt_s, melt_cap_width_K):
+    """Advance the prescribed ice's skin, snow and ponds one step and add the
+    step's exchange, per CELL area (``share``: the ice's part of the cell), to
+    ``budget``."""
+    from legoesm.ice.prescribed_cover import advance_ice_cover
+    cover, ex = advance_ice_cover(
+        cover, sw_net, lw_net, shflx, lhflx, snowfall, share, dt_s=dt_s,
+        h_ice_m=h_ice_m, melt_cap_width_K=melt_cap_width_K)
+    return cover, budget.at[:len(ex)].add(share * jnp.stack(ex))
 
 
 def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
@@ -1876,6 +1896,8 @@ _ICE_SEED_RHO_FLOOR = 0.1        # [kg/m^3]
 # MPAS checkpoint keys of the land surface stress handed to the boundary
 # layer (last valid magnitude, valid mask, value-from-latest-solve mask).
 _LAND_STRESS_CKPT_KEYS = ("land_taumag", "land_taumag_valid", "land_taumag_fresh")
+# Prognostic fields of the prescribed sea ice; the driver holds each as "_" + key.
+_ICE_CKPT_KEYS = ("ice_T_skin", "ice_snow", "ice_pond")
 _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # Prognostic fields a checkpoint written WITHOUT them may lack: the restore
 # initialises them from the restored state instead of refusing.  ``T_snow``
@@ -6511,6 +6533,68 @@ class ModelDriver:
             return temp[self._owned_face_ids]
         return self._gather_spmd_tree_to_host(temp)
 
+    def _ice_for_checkpoint(self) -> dict:
+        """The sea ice's prognostic fields by checkpoint key: the live field,
+        or the one ``load_checkpoint`` staged and no run has adopted yet (a
+        save before the first step must not strip it)."""
+        staged = self._carry_aux if isinstance(self._carry_aux, dict) else {}
+        out = {}
+        for k in _ICE_CKPT_KEYS:
+            v = getattr(self, "_" + k, None)
+            v = staged.get(k) if v is None else v
+            if v is not None:
+                out[k] = v
+        return out
+
+    def _ice_cover_start(self, day, ncell, dtype):
+        """``(snow, pond water)`` [kg/m^2 of ice] at the start of a run with
+        ``sea_ice_albedo_scheme="snow_ponds"``: the checkpoint's, else
+        ``sea_ice_snow_init_file`` (month starts) at model day ``day``, else
+        bare ice."""
+        from legoesm.ice.prescribed_cover import snow_pond_at_day
+        staged = self._carry_aux if isinstance(self._carry_aux, dict) else {}
+        path = self.config.sea_ice_snow_init_file
+        out = [staged.pop(k, None) for k in _ICE_CKPT_KEYS[1:]]
+        source = "checkpoint"
+        if any(v is None for v in out) and path:
+            source = path
+            cells = self._aerosol_file_cells("sea_ice_snow_init_file")
+            out = snow_pond_at_day(path, day)
+            out = out if cells is None else [v[cells] for v in out]
+        elif any(v is None for v in out):
+            source = "none given: the ice starts BARE"
+            out = [np.zeros(ncell)] * 2
+        out = [jnp.asarray(v, dtype=dtype).reshape(-1) for v in out]
+        if any(v.shape != (ncell,) or not bool(jnp.all(jnp.isfinite(v) & (v >= 0.0)))
+               for v in out):
+            raise ValueError(
+                f"snow and pond water on the sea ice ({source}) must be finite, "
+                f"non-negative and hold {ncell} cells")
+        logger.info("  Snow and melt ponds on the prescribed sea ice: ON (start: %s)",
+                    source)
+        return out
+
+    def _write_ice_budget(self, start_step, names, budget, snow_start,
+                          snow_end) -> None:
+        """What the prescribed sea ice exchanged over this job, per cell area
+        (``IceCoverExchange`` and the snow that came or went with the
+        prescribed cover), in ``prescribed_ice_budget_<start step>.npz``; logs
+        how well its snow closes."""
+        vl = getattr(self, "_voronoi_layout", None)
+        own = slice(None if vl is None else vl.partition.n_owned_cells)
+        b, s0, s1 = (np.asarray(a)[..., own]
+                     for a in (budget, snow_start, snow_end))
+        t = dict(zip(names, b))
+        left = s1 - s0 - (t["snowfall"] + t["cover_change"] - t["snow_to_air"]
+                          - t["snow_melted"] - t["snow_flooded"])
+        logger.info("  Prescribed sea ice: the snow budget of this job closes "
+                    "to %.1e kg/m2 (largest cell)", np.abs(left).max())
+        np.savez(self.output_dir / (
+            f"prescribed_ice_budget_{start_step:09d}"
+            f"{'' if vl is None else f'_rank{vl.rank}'}.npz"),
+            names=np.asarray(names), entries=b, snow_start=s0, snow_end=s1,
+            cell_area=np.asarray(self.grid.areaCell)[own])
+
     def _aerosol_file_cells(self, name):
         """Index of this process's cells in the npz named by config field
         ``name``, which holds the GLOBAL mesh: None = all of them (serial), else
@@ -6523,7 +6607,7 @@ class ModelDriver:
         ncol = int(np.prod(np.shape(p_s)))
         want = ncol if vl is None else int(vl.partition.nCells_global)
         z = np.load(getattr(self.config, name))
-        have = int(z["PS"].shape[-1])
+        have = int(z["PS" if "PS" in z.files else "lat_cell"].shape[-1])
         if have != want or (cells is not None and cells.size != ncol):
             raise ValueError(
                 f"{name} has {have} cells, the run's "
@@ -9080,7 +9164,7 @@ class ModelDriver:
             # (mirrors the lat-lon band gather).  All ranks must participate in
             # each gather (collective); non-root ranks then bail before I/O.
             _land_ml_save = None      # set to the GLOBAL gather under MPI
-            _skin_save = None         # ditto for the prognostic ice skin
+            _ice_save = {}            # ditto for the prognostic sea ice
             _facc_save = None         # ditto for the CMOR flux interval sums
             if self._voronoi_layout is not None:
                 from legoesm.parallel.voronoi_mpi import gather_voronoi_field
@@ -9167,12 +9251,10 @@ class ModelDriver:
                 # that makes either one conditional on a rank's own cells would
                 # reintroduce the hang.
                 if getattr(self.config, "ice_skin_prognostic", False):
-                    _skin_local = getattr(self, "_ice_T_skin", None)
-                    if _skin_local is None and isinstance(self._carry_aux, dict):
-                        _skin_local = self._carry_aux.get("ice_T_skin")
-                    if _skin_local is not None:
-                        _skin_save = gather_voronoi_field(
-                            jnp.asarray(_skin_local).reshape(-1), part, "cell")
+                    _ice_save = {
+                        _k: gather_voronoi_field(
+                            jnp.asarray(_v).reshape(-1), part, "cell")
+                        for _k, _v in self._ice_for_checkpoint().items()}
                 _ls_save = self._land_stress_for_checkpoint()
                 if _ls_save is not None:
                     _ls_save = tuple(
@@ -9343,21 +9425,13 @@ class ModelDriver:
             # checkpoint (codex-1 finding 6).  Absent on runs without the
             # feature (byte-identical restart).
             if getattr(self.config, "ice_skin_prognostic", False):
-                _skin = getattr(self, "_ice_T_skin", None)
-                if _skin is None and isinstance(self._carry_aux, dict):
-                    # Loaded-but-not-yet-adopted: load_checkpoint stages the
-                    # skin into _carry_aux and clears the live field until
-                    # _run_column overlays it.  A save BEFORE that run (load ->
-                    # save with no step) must persist the staged value, not
-                    # strip it (codex-2 finding 3).
-                    _skin = self._carry_aux.get("ice_T_skin")
-                if self._voronoi_layout is not None:
-                    # Under MPI the live field is this rank's owned+halo band;
-                    # persist the GLOBAL gather taken above so the chain reads
-                    # one canonical checkpoint at any rank count.
-                    _skin = _skin_save
-                if _skin is not None:
-                    _save["ice_T_skin"] = np.asarray(_skin)
+                # Under MPI the live fields are this rank's owned+halo band;
+                # persist the GLOBAL gather taken above so the chain reads
+                # one canonical checkpoint at any rank count.
+                if self._voronoi_layout is None:
+                    _ice_save = self._ice_for_checkpoint()
+                for _k, _v in _ice_save.items():
+                    _save[_k] = np.asarray(_v)
             # Land surface stress handed to the boundary layer (last valid
             # solve per column + whether one exists): persisted so a restart
             # hands the atmosphere the same drag an unbroken run would,
@@ -10729,20 +10803,22 @@ class ModelDriver:
             # cell-partition MPI scatter it to this rank's band first (mirror
             # of the save-side gather); _run_column then shape-checks it against
             # the LOCAL cell count like every other staged field.
-            self._carry_aux.pop("ice_T_skin", None)
-            self._ice_T_skin = None
-            if "ice_T_skin" in d.files:
-                _skin_ck = np.asarray(d["ice_T_skin"]).reshape(-1)
+            for _k in _ICE_CKPT_KEYS:
+                self._carry_aux.pop(_k, None)
+                setattr(self, "_" + _k, None)
+                if _k not in d.files:
+                    continue
+                _ice_ck = np.asarray(d[_k]).reshape(-1)
                 if _mpi:
-                    if _skin_ck.shape[0] != part.nCells_global:
+                    if _ice_ck.shape[0] != part.nCells_global:
                         raise ValueError(
-                            f"MPAS checkpoint {path.name} ice_T_skin length "
-                            f"{_skin_ck.shape[0]} != global mesh "
+                            f"MPAS checkpoint {path.name} {_k} length "
+                            f"{_ice_ck.shape[0]} != global mesh "
                             f"({part.nCells_global},); rebuild with the same "
                             f"--resolution.")
-                    _skin_ck = scatter_to_local(
-                        jnp.asarray(_skin_ck), part, "cell")
-                self._carry_aux["ice_T_skin"] = np.asarray(_skin_ck)
+                    _ice_ck = scatter_to_local(
+                        jnp.asarray(_ice_ck), part, "cell")
+                self._carry_aux[_k] = np.asarray(_ice_ck)
             # Land surface stress: same stale-persistence rule.  A checkpoint
             # without it (written before it was persisted, or by a run with the
             # land stress off) is recorded so _run_column re-seeds LOUDLY.
@@ -15845,6 +15921,10 @@ class ModelDriver:
         _sst_day = None            # (nCells,) SST [K] of the last forcing day
         _sic_day = None            # (nCells,) ice fraction of the last forcing day
         _ice_skin_on = bool(getattr(cfg, "ice_skin_prognostic", False))
+        from legoesm.driver.config import resolve_sea_ice_albedo_scheme
+        _sia_scheme = resolve_sea_ice_albedo_scheme(cfg)
+        _ice_cover_on = _sia_scheme == "snow_ponds"
+        _ice_rad_held = _ice_budget = None
         if _ice_skin_on and not _sst_forcing:
             raise ValueError(
                 "ice_skin_prognostic needs the prescribed SST/SIC "
@@ -15915,6 +15995,24 @@ class ModelDriver:
                         "seeded at T_freeze_ocean; conductive relaxation "
                         "C/g ~ 3 weeks (fresh-run spin-up ~2 months)",
                         _h_ice)
+                self._ice_snow = self._ice_pond = None
+                if _ice_cover_on:
+                    from legoesm.ice.prescribed_cover import (
+                        IceCover, IceCoverExchange, prescribed_thickness)
+                    _h_ice = prescribed_thickness(jnp.asarray(
+                        self._owned_p_s_and_lat()[1],
+                        dtype=_skin_dtype).reshape(-1))
+                    self._ice_snow, self._ice_pond = self._ice_cover_start(
+                        _DAY_ORIGIN + start_step * DT / 86400.0, _ncell,
+                        _skin_dtype)
+                    _ice_share = None    # the ice's part of each cell, daily
+                    _ice_rad_jit = jax.jit(ice_tile_net_radiation)
+                    _ice_cover_jit = jax.jit(
+                        ice_cover_step,
+                        static_argnames=("dt_s", "melt_cap_width_K"))
+                elif isinstance(self._carry_aux, dict):
+                    for _k in _ICE_CKPT_KEYS[1:]:
+                        self._carry_aux.pop(_k, None)
             # Land anchor lapse correction: the AMIP loader fills land cells
             # with the NEAREST-OCEAN SST (sea-level temperature); anchoring
             # elevated land at that value overheats its surface by lapse*z.
@@ -16083,19 +16181,19 @@ class ModelDriver:
             _alb_lat = jnp.asarray(_alb_lat_np).reshape(-1)
         _albedo_ocean = float(cfg.albedo_ocean)
         _albedo_ice = float(cfg.albedo_ice)
-        from legoesm.driver.config import resolve_sea_ice_albedo_scheme
         from legoesm.ice.shortwave import sea_ice_albedo
-        _sia_scheme = resolve_sea_ice_albedo_scheme(cfg)
-        if _sia_scheme not in ("constant", "maykut_untersteiner"):
+        if _sia_scheme not in ("constant", "maykut_untersteiner", "snow_ponds"):
             raise ValueError(
                 f"sea_ice_albedo_scheme={_sia_scheme!r} unknown; choose "
-                "'auto', 'constant' or 'maykut_untersteiner'.")
-        _ice_alb_melt = _sia_scheme == "maykut_untersteiner"
+                "'auto', 'constant', 'maykut_untersteiner' or 'snow_ponds'.")
+        _ice_alb_melt = _sia_scheme != "constant"
         if _ice_alb_melt and not bool(getattr(cfg, "ice_skin_prognostic",
                                                False)):
             raise ValueError(
-                "sea_ice_albedo_scheme='maykut_untersteiner' needs "
+                f"sea_ice_albedo_scheme={_sia_scheme!r} needs "
                 "ice_skin_prognostic=True (it reads the ice skin).")
+
+        _h_ice_alb = _h_ice if _ice_cover_on else float(cfg.ice_thickness_m)
 
         def _ice_albedo_now():
             # Sea-ice albedo seen by radiation, refreshed every step with the
@@ -16103,14 +16201,16 @@ class ModelDriver:
             return sea_ice_albedo(
                 _sia_scheme, _albedo_ice,
                 T_skin=getattr(self, "_ice_T_skin", None),
-                h_ice_m=float(cfg.ice_thickness_m),
-                melt_width_K=float(cfg.sea_ice_melt_ramp_width_K))
+                h_ice_m=_h_ice_alb,
+                melt_width_K=float(cfg.sea_ice_melt_ramp_width_K),
+                snow=getattr(self, "_ice_snow", None),
+                pond=getattr(self, "_ice_pond", None))
 
         from functools import partial as _partial
         # One compiled call per per-step refresh (eagerly ~10 dispatches).
         _sea_albedo_core = jax.jit(_partial(
             mpas_sea_ice_albedo_refresh, scheme=_sia_scheme,
-            albedo_ice=_albedo_ice, h_ice_m=float(cfg.ice_thickness_m),
+            albedo_ice=_albedo_ice, h_ice_m=_h_ice_alb,
             melt_width_K=float(cfg.sea_ice_melt_ramp_width_K)))
 
         _alb_ocean_cur = None    # open-ocean albedo of the current forcing day
@@ -18102,6 +18202,20 @@ class ModelDriver:
                             _force_day_canonical)
                         _sst_day = jnp.asarray(_sst_now).reshape(-1)
                         _sic_day = jnp.asarray(_sic_now).reshape(-1)
+                        if _ice_cover_on:
+                            # Snow keeps its depth when the prescribed cover
+                            # changes: it comes and goes with the ice.
+                            _share = _sic_day if _f_land_cells is None else (
+                                (1.0 - _f_land_cells) * _sic_day)
+                            if _ice_budget is None:
+                                _ice_budget = jnp.zeros(
+                                    (len(IceCoverExchange._fields) + 1, _ncell),
+                                    dtype=_skin_dtype)
+                                _ice_snow_start = _share * self._ice_snow
+                            else:
+                                _ice_budget = _ice_budget.at[-1].add(
+                                    (_share - _ice_share) * self._ice_snow)
+                            _ice_share = _share
                         if _ice_skin_on:
                             _ice_sst_cur = _sst_day
                             _ice_sic_cur = _sic_day
@@ -18720,7 +18834,30 @@ class ModelDriver:
                                         and _sd[0] is not None) else None)
                 _lwn = (_sd[1].data if (_sd is not None and len(_sd) > 1
                                         and _sd[1] is not None) else None)
-                if _swn is not None and _lwn is not None:
+                if _ice_cover_on:
+                    # The ice's own radiation, at the albedo and skin of the
+                    # solve and held with it: ice and atmosphere exchange the
+                    # same amount.
+                    if _use_rad and _is_phys_step:
+                        _ice_rad_held = _ice_rad_jit(
+                            *(jnp.asarray(_sd[_sfc_diag_slot(_k)].data,
+                                          dtype=_skin_dtype).reshape(-1)
+                              for _k in ("sw_down_sfc", "lw_down_sfc")),
+                            _alb_ice_day, self._ice_T_skin, cfg.emissivity_ice)
+                    _cover, _ice_budget = _ice_cover_jit(
+                        IceCover(self._ice_T_skin, self._ice_snow,
+                                 self._ice_pond),
+                        _ice_budget, *_ice_rad_held,
+                        *(_f.reshape(-1) for _f in ice_skin_turbulent_fluxes(
+                            _sd, _ice_split_on)),
+                        land_snowfall_from_sfc_diag(
+                            _sd, jnp.zeros_like(_ice_sic_cur) if _sd[2] is None
+                            else jnp.asarray(_sd[2].data).reshape(-1)
+                            ).reshape(-1),
+                        _ice_share, _h_ice, dt_s=DT,
+                        melt_cap_width_K=float(cfg.ice_skin_melt_cap_width_K))
+                    self._ice_T_skin, self._ice_snow, self._ice_pond = _cover
+                elif _swn is not None and _lwn is not None:
                     _sh_sk, _lh_sk = ice_skin_turbulent_fluxes(
                         _sd, _ice_split_on)
                     # Radiation stays the cell mean (only the turbulent
@@ -18748,7 +18885,9 @@ class ModelDriver:
                     (_alb_ice_day, _sea_albedo_day,
                      _forcing_daily["sfc_albedo"]) = _sea_albedo_core(
                         getattr(self, "_ice_T_skin", None), _ice_sic_cur,
-                        _alb_ocean_cur, _alb_f_land, _albedo_land_static)
+                        _alb_ocean_cur, _alb_f_land, _albedo_land_static,
+                        *(() if not _ice_cover_on
+                          else (self._ice_snow, self._ice_pond)))
             # Coupler handback (P5c K3): split this step's radiation solve
             # with the boundary it was fed, BEFORE the land call, so the land
             # takes its longwave correction from the same solve the window
@@ -19598,7 +19737,8 @@ class ModelDriver:
                         "_land_w_sum",
                         *(("_cpl_sums", "_cpl_n") if _CPL_K is not None
                           else ()))],
-                    ice=getattr(self, "_ice_T_skin", None),
+                    ice=(tuple(_v for _k, _v in
+                               self._ice_for_checkpoint().items())),
                     sfc=getattr(self.model, "_sfc_diag", None),
                     forcing=_lv.get("_forcing"), carry=self._carry_aux,
                     cmor=(_facc.dump() if _facc is not None else None)))
@@ -19741,6 +19881,10 @@ class ModelDriver:
             # with the checkpoint day, not this job's 0 days (#2900)
             self._save_lightweight_timeseries(_ts, run_status, t_start, final_day=(
                 START_DAY if n_steps_total == 0 else None))
+        if _ice_budget is not None:
+            self._write_ice_budget(
+                start_step, IceCoverExchange._fields + ("cover_change",),
+                _ice_budget, _ice_snow_start, _ice_share * self._ice_snow)
         if _land_presc_on and self._prescribed_land_budget is not None:
             from legoesm.io.git_provenance import git_provenance
             _budget_git = git_provenance(Path(__file__))

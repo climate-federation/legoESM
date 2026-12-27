@@ -3396,7 +3396,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "prognostic ice skin (default 2.0; bounds "
                              "[0.1, 10]). Requires --mpas-ice-skin-prognostic.")
     parser.add_argument("--sea-ice-albedo-scheme",
-                        choices=("auto", "constant", "maykut_untersteiner"),
+                        choices=("auto", "constant", "maykut_untersteiner",
+                                 "snow_ponds"),
                         default=None, action=_StoreOneSpelling,
                         dest="sea_ice_albedo_scheme",
                         help="Sea-ice shortwave albedo. 'auto' (default) = "
@@ -3406,7 +3407,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "everywhere; 'maykut_untersteiner' = melt ramp on "
                              "the prognostic ice skin, recomputed every step "
                              "(albedo-ice when cold, 0.50 at 0 C). Requires "
-                             "--mpas-ice-skin-prognostic.")
+                             "--mpas-ice-skin-prognostic; 'snow_ponds' = snow "
+                             "and melt ponds on the prescribed ice, as in "
+                             "CESM's prescribed-ice mode (MPAS lane, "
+                             "--sea-ice-tile-law cice).")
+    parser.add_argument("--sea-ice-snow-init-file", type=str,
+                        default=_EXPERIMENT_DEFAULTS.sea_ice_snow_init_file,
+                        dest="sea_ice_snow_init_file",
+                        help="npz of snow and pond water on the sea ice at each "
+                             "month's start (scripts/data/"
+                             "build_sea_ice_snow_init.py): the start of "
+                             "--sea-ice-albedo-scheme snow_ponds; unset = bare "
+                             "ice.")
     parser.add_argument("--ice-skin-melt-cap-width-K", type=float,
                         default=None, action=_StoreOneSpelling,
                         dest="ice_skin_melt_cap_width_K",
@@ -4397,6 +4409,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
             args.sea_ice_melt_ramp_width_K
             if args.sea_ice_melt_ramp_width_K is not None
             else _EXPERIMENT_DEFAULTS.sea_ice_melt_ramp_width_K),
+        sea_ice_snow_init_file=args.sea_ice_snow_init_file,
         ice_skin_melt_cap_width_K=(
             args.ice_skin_melt_cap_width_K
             if args.ice_skin_melt_cap_width_K is not None

@@ -524,6 +524,7 @@
   "sea_ice_albedo_scheme": "auto",
   "sea_ice_flux_split": null,
   "sea_ice_melt_ramp_width_K": 1.0,
+  "sea_ice_snow_init_file": null,
   "sea_ice_tile_law": null,
   "seed": 0,
   "seifert_beheng_variant": "gsam_m2005",
