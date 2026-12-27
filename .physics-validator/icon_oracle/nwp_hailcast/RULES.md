@@ -462,7 +462,8 @@ Codex, on the merge with main: `positive_part_rel_width` above 1 lets the clip o
 Fixed: such widths are refused, as in `icon_tmx.py`, `icon_les_metric.py` and `icon_sppt.py`; test `test_widest_clip_leaves_a_frozen_stone_frozen`.
 Second round: at width 1 a fraction of 0.5 still becomes 0.625. This is the C1 bridge of the clip itself, at most 4/27 of the width (0.0015 at the default, only above a fraction of 0.99);
 it cannot be 0 for a smooth clip. Recorded as a known difference in the docstring, with its size tested.
-Left (low): for a stored diameter that is NaN the hard form returns the new diameter, ICON keeps the NaN; a stored number never becomes NaN in either.
+Third round: in a full stone (900 kg/m3) the repair of round 11 also caught NEGATIVE cloud water, which ICON takes out of the pores: density stayed 900 and the diameter shrank (0.056 mm in one step of
+the example). Fixed, the rule holds for collected water >= 0 only; test `test_negative_cloud_water_leaves_a_full_stone_as_in_icon`. The hard form now also keeps a stored NaN, with ICON's own comparison.
 
 ## HANDOFF
 

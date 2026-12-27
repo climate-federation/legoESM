@@ -54,7 +54,8 @@ cloud base there can have negative cloud water.  The default keeps all of this.
 MASS.  The stone's mass is the old mass plus the water, ice and vapour it collected; shedding removes surface water only, the ice stays, and
 at most 0.3 % more than ICON's 0.2 g of water stays on the surface.  The smoothing adds and removes nothing.  The air loses nothing: a diagnostic.
 HEAT is not conserved exactly by the smoothing: with w = ``positive_part_rel_width`` the clip of the water fraction at 1 raises a fraction above 1 - w
-by at most 4/27 w per step (0.0015 at the default), ice that turns to water without heat; below 1 - w the fraction is that of the heat budget.
+by at most 4/27 w per step (0.0015 at the default), ice that turns to water without heat; the clip at 0
+lowers one below w times the size of its terms by at most 4/27 of that.  Between the clips the fraction is that of the heat budget.
 
 NOT SMOOTH.  The start level, which jumps when a level pair starts or stops to enclose the embryo's temperature (also for a level at exactly that
 temperature); a stone that comes to rest exactly at the cloud base; the loss through the model top; the end of the flight one step after a
@@ -429,7 +430,8 @@ def mass_growth(*, d, tc, ts, p, dense, densa, fw, vt, xw, xi, dt, wet, delrw, c
     room = _RHO_MAX * volume - gm1
     soaked = sw.min(dgmw, room)
     if sw.diff:     # no room in a stone of 900 kg/m3: the sign of a rounding error must not decide whether the derivative lets water in
-        soaked = jnp.where(jnp.abs(room) <= _ROUNDINGS * jnp.finfo(room.dtype).eps * gm1, room, soaked)
+        full = jnp.abs(room) <= _ROUNDINGS * jnp.finfo(room.dtype).eps * gm1
+        soaked = jnp.where(full & (dgmw >= 0.0), room, soaked)     # ICON's cloud water can be negative: that leaves the pores, as in ICON
     gm = if_(wet, gm1 + soaked, gm1)
     dense = if_(wet, (gm1 + soaked) / volume, dense)
     outer = if_(wet, dgmw - soaked, dgmw)
@@ -760,7 +762,7 @@ def _larger(sw, d, dhail, counts):
     form never decreases and never passes the true maximum, call after call (as ``icon_hail_radar_diagnostics``)."""
     d_mm = if_(sw.cgt(d > _D_MAX, d, _D_MAX), 0.0, d) * _MM_PER_M
     if sw.w["limiter_rel_width"] == 0:
-        return if_(counts, sw.max(d_mm, dhail), dhail)
+        return if_(counts, jnp.where(d_mm > dhail, d_mm, dhail), dhail)
     return if_(and_(counts, sw.gt("limiter_rel_width", None, d_mm - dhail, d_mm + jnp.abs(dhail))), d_mm, dhail)
 
 
