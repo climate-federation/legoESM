@@ -975,6 +975,42 @@ def test_exported_humidity_implies_realised_vapour_flux_mixed_sign(frac, dry):
     np.testing.assert_allclose(g * dq, E, rtol=1e-9)
 
 
+def test_wet_leaves_over_dry_soil_and_a_trace_pack_close_water_and_energy():
+    """Leaf interception together with layered snow, freeze/thaw and the implicit canopy
+    flux: rain, then sun over soil at its dry floor.  The leaves' water is counted once:
+    column water, the ground's heat and the reported fluxes close every step."""
+    from legoesm.land.canopy.interception import InterceptionConfig
+    from legoesm.land.richards import dry_floor
+    cfg = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))._replace(
+        interception=InterceptionConfig())
+    n, dt, grid = 2, 1800.0, make_soil_grid(cfg.soil_grid)
+    lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([1.0, 4.0]))
+    s = init_multilayer_land_state(n, cfg, T_init=290.0,
+                                   theta_init=dry_floor(cfg.hydraulics)[1])
+    s = seed_snow_layers(s._replace(snow_depth=jnp.full(n, 0.05)), cfg)
+    water = lambda s: s.snow_depth + s.W_canopy + _soil_water(cfg, s)
+    wetted = dried = 0.0
+    for f, k in ((_forcing(n, T_air=288.0, rain=1e-4, sw=0.0, lw=340.0, q=0.009), 4),
+                 (_forcing(n, T_air=295.0, sw=500.0, lw=340.0, q=0.004), 12)):
+        _, out = _run(cfg, s, f, k, dt, lp=lp)
+        for s1, r, o in out:
+            assert int(o.n_held) == 0
+            np.testing.assert_allclose(
+                water(s1) - water(s),
+                (f.precip_total - r.surface_mass_flux - r.freshwater_flux) * dt, atol=1e-6)
+            np.testing.assert_allclose(o.Rn_ext - o.residual_ext - r.shflx - r.lhflx,
+                                       o.snow_ground_heat_applied, rtol=0, atol=1e-8)
+            dE = (column_enthalpy(_pack(s1)) - column_enthalpy(_pack(s))
+                  + _soil_dE(s, s1, grid, cfg.hydraulics, cfg.thermal))
+            np.testing.assert_allclose(
+                dE, dt * (o.snow_ground_heat_applied + cfg.thermal.Q_geothermal)
+                + o.snow_advected_heat, rtol=1e-9, atol=1e-3)
+            dW = np.asarray(s1.W_canopy - s.W_canopy)
+            wetted, dried = np.maximum(wetted, dW), np.maximum(dried, -dW)
+            s = s1
+    assert (wetted > 0.01).all() and (dried > 0.01).all(), (wetted, dried)
+
+
 @pytest.mark.parametrize("cover, q_air", [(0.0, 0.001), (1.0, 0.0005), (0.0, 0.009)])
 def test_vapour_conductance_reproduces_the_scheme_flux_under_most(cover, q_air):
     """The layered SimpleSEB's exported conductance is the exchange coefficient AT
