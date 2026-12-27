@@ -210,13 +210,16 @@ def march(a):
     every = int(round(a.sample_s / a.dt))
     n_samples = int(round(a.days * 86400.0 / a.sample_s))
 
-    @jax.jit
-    def chunk(s):
-        s, _ = jax.lax.scan(lambda c, _: (core.model.step(c, a.dt), None),
-                            s, None, length=every)
-        return s, core.sample(s)
+    sample = jax.jit(core.sample)
 
-    s, rec, t = core.state0, [jax.device_get(jax.jit(core.sample)(core.state0))], [0.0]
+    # A Python loop over the core's jitted step: a scan over the spectral step
+    # did not get through compilation on the GPU in 10 minutes.
+    def chunk(s):
+        for _ in range(every):
+            s = core.model.step(s, a.dt)
+        return s, sample(s)
+
+    s, rec, t = core.state0, [jax.device_get(sample(core.state0))], [0.0]
     snaps, status, tic = {}, "ok", time.perf_counter()
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
