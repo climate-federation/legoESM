@@ -65,11 +65,11 @@ def test_capacity_falls_with_the_leaf_area_above(monkeypatch, scheme):
         seen.append(real(*args))
         return seen[-1]
     monkeypatch.setattr(two_leaf_canopy, name, spy)
-    LAI = np.array([0.0, 1e-7, 0.5, 2.0, 4.3, 7.0])
-    n, cosz, CI = len(LAI), 0.8, 0.75
+    LAI, CI = np.array([0.0, 1e-7, 0.5, 2.0, 4.3, 7.0, 2.0]), np.array([0.75] * 6 + [0.0])
+    n, cosz = len(LAI), 0.8
     full = lambda v: jnp.full(n, v)
     lp = bare_canopy_params(n)._replace(
-        LAI=jnp.asarray(LAI), FNonVeg=full(0.0), hc=full(5.0), fC4=full(0.0), CI=full(CI), Vcmax25_C3_leaf=full(60.0),
+        LAI=jnp.asarray(LAI), FNonVeg=full(0.0), hc=full(5.0), fC4=full(0.0), CI=jnp.asarray(CI), Vcmax25_C3_leaf=full(60.0),
         Vcmax25_C4_leaf=full(40.0), m_C3=full(9.0), TgC=full(20.0),
         **{k: full(v) for k, v in rt.two_stream_leaf_optics("DBF").items()})
     assert lp.kn is None                                 # the gridded lanes leave the decay to the scheme
@@ -84,10 +84,11 @@ def test_capacity_falls_with_the_leaf_area_above(monkeypatch, scheme):
             wind_dir_x=full(1.0), wind_dir_y=full(0.0), soil_thermal_fn=lambda g, dt_: full(294.0), dt=1800.0,
             LAI_override=override)
     assert len(seen) == 2
+    assert all(np.isfinite(v).all() for out in seen for v in (out.Vcmax25_C3Sun, out.Vcmax25_C3Sh))     # also at CI 0
     kb = 0.5 / np.cos(np.arccos(cosz))
-    for i, L in enumerate(LAI):
+    for i, L in enumerate(LAI[:-1]):
         x = (np.arange(200_000) + 0.5) * L / 200_000
-        leaf, sunlit = np.exp(-0.3 * x), CI * np.exp(-kb * CI * x)
+        leaf, sunlit = np.exp(-0.3 * x), CI[i] * np.exp(-kb * CI[i] * x)
         dx = L / 200_000
         for out in seen:
             for top, sun, shade in ((60.0, out.Vcmax25_C3Sun, out.Vcmax25_C3Sh), (40.0, out.Vcmax25_C4Sun, out.Vcmax25_C4Sh)):

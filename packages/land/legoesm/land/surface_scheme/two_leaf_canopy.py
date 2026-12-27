@@ -312,7 +312,7 @@ def compute_two_leaf_canopy_fluxes(
     hc         = _get(lp, "hc",       jnp.full(ncol, _DEFAULT_HC))
     fC4        = _get(lp, "fC4",      jnp.zeros(ncol))
     CI         = _get(lp, "CI",       jnp.full(ncol, _DEFAULT_CI))
-    kn         = _get(lp, "kn",       _KN_PER_LEAF_AREA * LAI / CI)
+    kn         = _get(lp, "kn",       _KN_PER_LEAF_AREA * LAI / jnp.maximum(CI, 1e-6))
 
     # ---- Below-canopy soil-surface evaporation resistance [s/m] ----
     # Sellers (1992) r_ss + Sakaguchi-Zeng (2009) litter, added in SERIES with the
