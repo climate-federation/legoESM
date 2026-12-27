@@ -471,7 +471,8 @@ class TestPPMStepMPI:
             data=qv, name="q_v", dims=("nCells", "nlev"), units="kg/kg")})
         config = MPASPrimitiveEquationConfig(
             nu_del2=1.0e5, nu_del4=0.0, nu_del4_ps=0.0, fix_mass=False,
-            time_integrator="ssp_rk3", vert_advection_scheme="ppm")
+            time_integrator="ssp_rk3", vert_advection_scheme="ppm",
+            vertical_form="legacy")
         model = MPASPrimitiveEquationModel(mesh, coord, config)
         serial = model.step(state, DT)
         layout = make_voronoi_partition_layout(
