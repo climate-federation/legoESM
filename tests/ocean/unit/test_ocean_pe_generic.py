@@ -274,7 +274,9 @@ def test_gradients_and_jit_parity(kind, grid, mesh, z_coord):
     def f(*a):
         return sum(jnp.sum(w * x) for w, x in zip(wts, jax.tree.leaves(tend(*a))))
 
-    check_grads(f, args, order=1, modes=("rev",))
+    # eps: the default 1e-4 m/s steps across the upwind switch of the vertical
+    # momentum transport (error 4e-3 in its friction part, 2e-11 at 1e-5)
+    check_grads(f, args, order=1, modes=("rev",), eps=1e-5)
     jitted = jax.jit(tend)(*args)
     for a, b in zip(jax.tree.leaves(eager), jax.tree.leaves(jitted)):
         _close(b, a, "jit", JIT_RTOL)
