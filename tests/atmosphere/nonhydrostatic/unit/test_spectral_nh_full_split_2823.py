@@ -39,7 +39,7 @@ def _with_split(model, on=True):
 
 def _max_rate(on, semi_implicit):
     core = probe.Spectral(argparse.Namespace(
-        size=21, nlev=10, u0=20.0, ic="rest", noise=0.0, vertical_advection="model",
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, vertical_advection="model",
         set=[f"substep_horizontal_acoustic={on}",
              f"semi_implicit_acoustic={semi_implicit}"]))
     _, mats = probe.step_matrices(core, 20.0)
@@ -50,8 +50,8 @@ def _max_rate(on, semi_implicit):
 def test_rest_state_is_amplified_only_by_the_stage_held_split(semi_implicit):
     held, split = _max_rate(False, semi_implicit), _max_rate(True, semi_implicit)
     print("max growth rate [1/s] held / split:", semi_implicit, held, split)
-    assert held > 1e-6
-    assert split < 1e-3 * held
+    assert held > 1e-7
+    assert split < 1e-5 * held
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
@@ -78,21 +78,19 @@ def test_mass_and_tracer_budgets(semi_implicit, nonflat):
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
 def test_both_splits_have_the_same_tendency(semi_implicit):
-    """They differ only in how the step is split: O(dt^2) per step."""
+    """They differ only in how the step is split: O(dt^2) per step.  A term
+    missing, doubled or of the wrong sign would leave an O(dt) difference."""
     model, state = terrain_case(semi_implicit=semi_implicit, moving=True)
     split = _with_split(model)
 
     def gap(dt):
         a, b = model.step(state, dt), split.step(state, dt)
-        change = [jnp.max(jnp.abs(getattr(a, f).data - getattr(state, f).data))
-                  for f in ("vor_hat", "div_hat", "jrho_prime_hat")]
-        diff = [jnp.max(jnp.abs(getattr(a, f).data - getattr(b, f).data))
-                for f in ("vor_hat", "div_hat", "jrho_prime_hat")]
-        return np.array(diff) / np.array(change)
+        return np.array([jnp.max(jnp.abs(getattr(a, f).data - getattr(b, f).data))
+                         for f in ("vor_hat", "div_hat", "jrho_prime_hat")])
 
     coarse, fine = gap(0.2), gap(0.1)
-    print("relative gap of one step", semi_implicit, coarse, fine)
-    assert np.all(coarse < 0.1) and np.all(fine < 0.7 * coarse)
+    print("difference of one step, dt 0.2 / 0.1 s:", semi_implicit, coarse, fine)
+    assert np.all(fine > 0) and np.all(fine < 0.3 * coarse)
 
 
 def test_rest_over_a_hill_stays_at_rest():

@@ -45,9 +45,9 @@ Time integration: split-explicit RK3.
     diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s; linearised step
     at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at n = 28).
     ``SpectralNHConfig.substep_horizontal_acoustic=True`` steps both terms in
-    the acoustic loop: 350 times slower growth with the implicit vertical
-    solve.  It costs spherical-harmonic transforms in every substep, and the
-    vertical solve is implicit, so a few substeps are enough.
+    the acoustic loop and the same linearised step is neutral.  It costs
+    spherical-harmonic transforms in every substep; with the implicit vertical
+    solve only horizontal sound waves limit the substep.
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -922,9 +922,12 @@ def _acoustic_substeps_full_split(
     """Acoustic substeps with the horizontal pressure force and mass
     divergence inside the loop (``substep_horizontal_acoustic``).
 
-    One substep, in the order of Klemp, Skamarock & Dudhia (2007): wind from
-    the current pressure, density from the new wind's mass-flux divergence,
-    then the vertical kernel of the config on that density.  Returns
+    One substep, in the order of the MPAS core: v and w from the pressure of
+    the SAME old state, then density and theta' from the new v and w.  The
+    order matters: w from a density that already holds the new horizontal
+    divergence leaves a stationary mode growing like n(n+1) (rest state, T10,
+    10 levels, dt 20 s: 5e-9 n(n+1) 1/s explicit, 5e-10 implicit; with this
+    order < 1e-12).  Returns
     ``(vor_hat, div_hat, w, theta'), (Fu cos, Fv cos, Fw)`` with the
     substep-integrated mass fluxes: horizontal ``J rho v`` [kg/m^2/s * s] and
     upward ``rho Omega``.  Their divergences are the whole change of J*rho'.
@@ -963,11 +966,6 @@ def _acoustic_substeps_full_split(
         div_n = div_c - dt_s * mask * _flux_divergence_hat(grid, px, py)
         u_cos, v_cos = uv_from_vordiv_3d(grid, vor_n, div_n)
 
-        # Density: d(J rho)/dt = -div_h(J rho v)
-        fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
-        rho_p_h = rho_p_c - dt_s * sh_synthesis_3d(
-            grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
-
         projection = None
         if grad_h is not None:
             _, _, projection = _terrain_terms(
@@ -975,9 +973,13 @@ def _acoustic_substeps_full_split(
                 terrain_metric, grad_h)
             w_c = w_c.at[..., 0].set(0.0).at[..., -1].set(projection[..., -1])
         (w_n, theta_p_n, rho_p_n), fw_i = vertical(
-            w_c, theta_p_c, rho_p_h, dt_s, 1, height_coord, terrain_metric,
+            w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
             config, return_mass_flux=True, water=water,
             terrain_projection=projection)
+        # Density, horizontal part: d(J rho)/dt = -div_h(J rho v)
+        fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
+        rho_p_n = rho_p_n - dt_s * sh_synthesis_3d(
+            grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
         return (vor_n, div_n, w_n, theta_p_n, rho_p_n,
                 fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
 
