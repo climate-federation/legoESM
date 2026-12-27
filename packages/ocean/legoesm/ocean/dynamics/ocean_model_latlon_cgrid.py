@@ -19,6 +19,7 @@ Public API: state_new = model.step(state, dt)
 from __future__ import annotations
 
 import os
+import warnings
 from functools import partial
 from typing import NamedTuple
 
@@ -3176,6 +3177,7 @@ def _coriolis_pair_operator(grid, h_u, h_v, dtype):
         raise ValueError(
             'coriolis_baroclinic_operator="energy_conserving" does not '
             "support a tripolar fold")
+    refuse_split_latitude('coriolis_baroclinic_operator="energy_conserving"')
     f_T = jnp.asarray(grid.f_T, dtype)
     A_T = jnp.asarray(grid.area_T, dtype)
     w_u = h_u * (jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype))[..., None]
@@ -3213,6 +3215,30 @@ def _coriolis_pair_operator(grid, h_u, h_v, dtype):
 # leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
 # round-off of the energy neutral rotation.
 _N_CORIOLIS_TRAPEZOIDAL_ITER = 12
+
+
+def check_trapezoidal_coriolis_dt(f_abs_max, dt_mom) -> None:
+    """Refuse, or warn about, time steps the 12 fixed-point passes cannot solve.
+
+    A pass contracts the error by |f| dt / 2.  Below |f| dt = 2 the truncated solve only
+    damps inertial motion (amplitude lost per step: 1e-8 at 0.52, 2e-4 at 1.05, 2e-2 at
+    1.5); from 2 on it diverges, where "forward_backward" is unstable as well.  Does
+    nothing when ``dt_mom`` is traced or ``f_abs_max`` is None: a caller that traces the
+    time step itself (``jit``, ``vmap`` or ``grad`` over ``dt``) must check it beforehand.
+    """
+    if f_abs_max is None or isinstance(dt_mom, jax.core.Tracer):
+        return
+    fdt = f_abs_max * float(dt_mom)
+    if fdt >= 2.0:
+        raise ValueError(
+            f"max |f| dt = {fdt:.2f} at a momentum step of {float(dt_mom):.0f} s: the trapezoidal "
+            "Coriolis rotation diverges from 2 on (and coriolis_time_scheme='forward_backward' is "
+            "unstable there). Shorten the step or raise dt_mom_ratio.")
+    if fdt > 1.0:
+        warnings.warn(
+            f"max |f| dt = {fdt:.2f} at a momentum step of {float(dt_mom):.0f} s: the trapezoidal "
+            "Coriolis rotation is no longer solved to round-off and damps inertial motion "
+            "(2e-4 of the amplitude per step at 1.05, 2e-2 at 1.5).", stacklevel=3)
 
 
 def _forward_backward_coriolis_3d(
@@ -3329,7 +3355,7 @@ def _forward_backward_coriolis_3d(
             u_at_v = interp_u_to_vface_4pt(up, grid)
             return dt * f_v[:, :, jnp.newaxis] * u_at_v
 
-    time_scheme = getattr(config, "coriolis_time_scheme", "forward_backward")
+    time_scheme = config.coriolis_time_scheme
     if (time_scheme == "trapezoidal_step") != (u_old is not None and v_old is not None):
         raise ValueError(
             'u_old and v_old are required by, and only by, coriolis_time_scheme="trapezoidal_step" '
@@ -4025,6 +4051,10 @@ class LatLonCGridOceanModel:
             vface_zonal_metric_evaluation=(
                 self.config.vface_zonal_metric_evaluation),
             coriolis_placement=self.config.coriolis_placement)
+        # Once, here: |f| may be split over devices, and a step must not read it back.
+        with jax.ensure_compile_time_eval():
+            self._f_abs_max = (None if isinstance(self.grid.f, jax.core.Tracer)
+                               else float(jnp.max(jnp.abs(self.grid.f))))
         # Push the meridionally-FLAT (Oceananigans `Flat`-y) mode to the grid-
         # operators backend PROCESS-GLOBAL (same pattern as the halo backend).
         # CONSTRAINT: this is process-global, so it assumes ONE lat-lon ocean model
@@ -4371,6 +4401,11 @@ class LatLonCGridOceanModel:
             ) from e
         return self.rigid_lid_data
 
+    def _check_coriolis_dt(self, config, dt) -> None:
+        if (config.coriolis_scheme == "matsuno_split"
+                and config.coriolis_time_scheme != "forward_backward"):
+            check_trapezoidal_coriolis_dt(self._f_abs_max, dt / config.dt_mom_ratio)
+
     @staticmethod
     def _check_l3_krhs_route(config) -> None:
         # DECISION 147: L3's stage-3 bolus is certified only on G9's
@@ -4401,7 +4436,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "momentum_face_mask must be '2d' or '3d', got "
                 f"{config.momentum_face_mask!r}")
-        if getattr(config, "coriolis_time_scheme", "forward_backward") not in (
+        if config.coriolis_time_scheme not in (
                 "forward_backward", "trapezoidal", "trapezoidal_step"):
             raise ValueError(
                 "coriolis_time_scheme must be 'forward_backward', 'trapezoidal' or "
@@ -6981,6 +7016,7 @@ class LatLonCGridOceanModel:
         # Validation requires barotropic_solver="rigid_lid" when ratio != 1.0 (fixed
         # column depth ⇒ exact tracer conservation; Veros's streamfunction rigid lid).
         dt_mom = dt / _cfg_b.dt_mom_ratio
+        self._check_coriolis_dt(_cfg_b, dt)
 
         u_mask_3d = state.u_mask.data[..., jnp.newaxis]
         v_mask_3d = state.v_mask.data[..., jnp.newaxis]
@@ -8202,7 +8238,7 @@ class LatLonCGridOceanModel:
         # Static Python branch on the config string ⇒ default is bit-identical.
         if getattr(_cfg_b, "coriolis_scheme", "matsuno_split") != "explicit_ab2":
             _old = ({"u_old": state.u.data, "v_old": state.v.data}
-                    if getattr(_cfg_b, "coriolis_time_scheme", "forward_backward") == "trapezoidal_step"
+                    if _cfg_b.coriolis_time_scheme == "trapezoidal_step"
                     else {})
             u_star, v_star = _forward_backward_coriolis_3d(
                 u_star, v_star, dt_mom, _grid, _zc, _cfg_b,
@@ -15865,6 +15901,8 @@ class LatLonCGridOceanModel:
         # Eager, every call: ``self`` is a static jit argument, so a config
         # edited after the first trace would reuse the cached executable.
         self._check_l3_krhs_route(self.config)
+        # Eager too: ``dt`` is traced inside ``_step_jitted``.
+        self._check_coriolis_dt(self.config, dt)
         if self.config.barotropic.barotropic_solver == "rigid_lid":
             # Eager fail-fast (host-side, before the jitted body): the rigid-lid
             # streamfunction solve is single-rank only.  The in-body guard runs
