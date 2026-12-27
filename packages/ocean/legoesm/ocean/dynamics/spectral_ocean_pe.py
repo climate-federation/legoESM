@@ -852,7 +852,7 @@ def rest_state_spectral_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = 2.0,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
 ) -> SpectralOceanState:
     """Create a rest-state spectral ocean initial condition.
@@ -867,11 +867,15 @@ def rest_state_spectral_ocean(
         Surface and deep temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     land_lat_threshold : float
         Latitude threshold for land mask [degrees].
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     if H_max <= 0.0:
         raise ValueError(f"H_max must be > 0, got {H_max!r}")
     if land_lat_threshold < 0.0 or land_lat_threshold > 90.0:

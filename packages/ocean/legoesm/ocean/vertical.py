@@ -1936,6 +1936,16 @@ def compute_centroid_depth(
     return cum - 0.5 * h
 
 
+def layer_thickness_from_jacobian(z_coord, jacobian: jnp.ndarray) -> jnp.ndarray:
+    """Layer thickness [m], ``(..., nlev)``, from :func:`compute_ocean_jacobian`:
+    ``h_partial J`` on partial cells (the cut bottom cell; 0 below the sea
+    floor), ``dz_ref J`` otherwise.  A column scheme that takes ``dz_ref J`` on
+    partial cells does not conserve: its fluxes enter the rock."""
+    ref = (z_coord.h_partial if isinstance(z_coord, OceanPartialCellCoordinate)
+           else z_coord.dz_ref)
+    return ref * jacobian[..., jnp.newaxis]
+
+
 def compute_layer_thickness(
     eta: jnp.ndarray,
     H_bathy: jnp.ndarray,
@@ -1981,16 +1991,13 @@ def compute_layer_thickness(
     J = compute_ocean_jacobian(
         eta, H_bathy, z_coord, min_water_column_m=min_water_column_m,
     )
-    if isinstance(z_coord, OceanPartialCellCoordinate):
-        # ONE implementation of NEMO's stretch, not two.  This branch used to
-        # form ``(eta + H_bathy)/H_bathy`` inline, so after the round-40 fix
-        # to compute_ocean_jacobian the model carried TWO different roundings
-        # of the SAME NEMO statement -- and this one feeds the momentum RHS
-        # through _bc_geometry_and_density.  Dry columns are unchanged: the
-        # helper returns J = 1 there and h_partial is already 0.
-        return z_coord.h_partial * J[..., jnp.newaxis]
-    # Pure z\\* path (legacy, unchanged).
-    return z_coord.dz_ref * J[..., jnp.newaxis]
+    # ONE implementation of NEMO's stretch, not two.  The partial-cell branch
+    # used to form ``(eta + H_bathy)/H_bathy`` inline, so after the round-40 fix
+    # to compute_ocean_jacobian the model carried TWO different roundings
+    # of the SAME NEMO statement -- and this one feeds the momentum RHS
+    # through _bc_geometry_and_density.  Dry columns are unchanged: the
+    # helper returns J = 1 there and h_partial is already 0.
+    return layer_thickness_from_jacobian(z_coord, J)
 
 
 def compute_ocean_jacobian(

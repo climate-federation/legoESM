@@ -1051,8 +1051,12 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
 
     ``h1 q1 = h q - div(V q_face)`` with ``h1 = h - div(V)``: the content
     ``sum(area h q)`` is conserved to round-off (one flux per face, panel
-    seams included), a uniform ``q`` stays uniform, and ``q1`` stays inside
-    the range of ``q`` over the cell and its open-face neighbours.
+    seams included), a uniform ``q`` stays bitwise uniform, and ``q1`` stays
+    inside the range of ``q`` over the cell and its open-face neighbours.
+    Evaluated as the increment ``q1 - q`` (only differences of ``q`` enter),
+    so fp32 loses nothing to ``h q`` and the limiter sees exactly zero
+    anti-diffusion on a uniform tracer (its open branch, hence the high-order
+    scheme's derivative there).
 
     Donor-cell upwind plus the clipped PPM values of
     :func:`cgrid_tracer_advection_fct`, limited FACE by face (Zalesak 1979,
@@ -1087,10 +1091,12 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
     wet = h1 > 0.0
     h1_safe = jnp.where(wet, h1, 1.0)
     qw, qe, qs, qn = faces(q)
-    lo_x = vol_x * jnp.where(vol_x > 0, qw, qe)
-    lo_y = vol_y * jnp.where(vol_y > 0, qs, qn)
-    content = h * q - div(lo_x, lo_y)
-    q_td = jnp.where(wet, content / h1_safe, q)
+    # donor cell: each inflow brings its neighbour's difference
+    inflow = (jnp.maximum(vol_x[:, :-1], 0.0) * (qw[:, :-1] - q)
+              + jnp.maximum(-vol_x[:, 1:], 0.0) * (qe[:, 1:] - q)
+              + jnp.maximum(vol_y[:, :, :-1], 0.0) * (qs[:, :, :-1] - q)
+              + jnp.maximum(-vol_y[:, :, 1:], 0.0) * (qn[:, :, 1:] - q))
+    q_td = jnp.where(wet, q + inflow / (area * h1_safe), q)
 
     qf = q if q_stencil is None else q_stencil
     hi_x, hi_y = _cgrid_clipped_ppm_faces(
@@ -1099,8 +1105,8 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
         jnp.moveaxis(vol_x, -1, 0), jnp.moveaxis(vol_y, -1, 0), n)
     # the panels' halo interpolations differ at a seam: one flux for both
     ad_x, ad_y = synchronize_cgrid_fluxes(
-        vol_x * jnp.moveaxis(hi_x, 0, -1) - lo_x,
-        vol_y * jnp.moveaxis(hi_y, 0, -1) - lo_y, n)
+        vol_x * (jnp.moveaxis(hi_x, 0, -1) - jnp.where(vol_x > 0, qw, qe)),
+        vol_y * (jnp.moveaxis(hi_y, 0, -1) - jnp.where(vol_y > 0, qs, qn)), n)
 
     lo, hi = jnp.minimum(q, q_td), jnp.maximum(q, q_td)
     m = q.shape[-1]
@@ -1121,7 +1127,7 @@ def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
                                   rw[..., m:], re[..., :m], re[..., m:], 0.0)
     ad_y = ad_y * fct_pair_factor(ad_y, jnp.abs(vol_y), qs, qn, rs[..., :m],
                                   rs[..., m:], rn[..., :m], rn[..., m:], 0.0)
-    return jnp.where(wet, (content - div(ad_x, ad_y)) / h1_safe, q), h1
+    return jnp.where(wet, q_td - div(ad_x, ad_y) / h1_safe, q), h1
 
 
 # ==============================================================================

@@ -6829,10 +6829,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "marginal-sea jet spikes (caveated open-ocean run).")
     p.add_argument("--cube-tracer-constant-preserving",
                    action=argparse.BooleanOptionalAction, default=None,
-                   help="cube: add q*div_h(u) to the FCT tracer tendency so a uniform "
-                        "tracer stays uniform (config default True). --no-... selects the "
-                        "pre-2026-11-26 operator, where uniform salinity drifts wherever "
-                        "the flow is divergent.")
+                   help="cube: move heat and salt in flux form with the free-surface "
+                        "solver's own volumes: content conserved, a uniform tracer stays "
+                        "uniform (config default True). --no-... selects the "
+                        "pre-2026-11-26 operator, which does neither.")
     p.add_argument("--cube-tracer-diffusion-no-flux",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="cube: horizontal tracer diffusion with land/seafloor faces closed "

@@ -64,7 +64,7 @@ def rest_state_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = 2.0,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
 ) -> OceanState:
     """Create a rest-state initial condition with stratification.
@@ -86,8 +86,10 @@ def rest_state_ocean(
         Deep ocean temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     land_lat_threshold : float
         Latitude threshold for land mask [degrees].
 
@@ -95,6 +97,8 @@ def rest_state_ocean(
     -------
     OceanState : Rest state with stratification.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n = grid.n
     nlev = z_coord.n_levels
 
@@ -139,7 +143,7 @@ def rest_state_ocean(
 def wind_driven_gyre_init(
     grid: CubedSphereGrid,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -160,8 +164,10 @@ def wind_driven_gyre_init(
         Horizontal grid.
     z_coord : OceanZStarCoordinate
         Vertical coordinate.
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     lon_west, lon_east : float
         Basin longitude bounds [degrees].
     lat_south, lat_north : float
@@ -175,6 +181,8 @@ def wind_driven_gyre_init(
     -------
     OceanState : Initial condition for barotropic gyre experiment.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n = grid.n
     nlev = z_coord.n_levels
     dtype = get_policy().storage

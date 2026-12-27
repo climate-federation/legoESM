@@ -10,7 +10,9 @@ import jax.numpy as jnp
 from legoesm.ocean.eos import wright_eos
 from legoesm.ocean.physics.convection.config import PlumeConfig
 from legoesm.ocean.physics.convection.output import OceanConvectionOutput
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import (
+    OceanZStarCoordinate, layer_thickness_from_jacobian,
+)
 
 __physics_contract__ = {
     "summary": (
@@ -102,7 +104,7 @@ def plume_convection(
     # *control* policy and can be float64 while the state is float32, which
     # would otherwise reintroduce a mixed-dtype scatter at the k=0
     # column-integral correction below (codex review).
-    dz_actual = (z_coord.dz_ref * jacobian[..., jnp.newaxis]).astype(dtype)
+    dz_actual = layer_thickness_from_jacobian(z_coord, jacobian).astype(dtype)
 
     # Detect unstable surface at a CONSISTENT pressure.  Comparing the raw
     # in-situ densities ``rho[...,0]`` (at p_hydro[...,0]) vs ``rho[...,1]``

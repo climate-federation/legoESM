@@ -173,7 +173,7 @@ def rest_state_mpas_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = REST_T_DEEP_C,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
     bathymetry=None,
 ) -> MPASOceanState:
@@ -192,8 +192,10 @@ def rest_state_mpas_ocean(
         Deep temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Ocean depth [m]. Used by the idealized bathymetry path.
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     land_lat_threshold : float
         Land above this latitude [deg]. Used by the idealized
         bathymetry path.
@@ -210,6 +212,8 @@ def rest_state_mpas_ocean(
     -------
     MPASOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     nCells = mesh.nCells
     nEdges = mesh.nEdges
     nlev = z_coord.n_levels
@@ -266,7 +270,7 @@ def rest_state_mpas_ocean(
 def wind_driven_gyre_mpas(
     mesh: VoronoiMesh,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -283,8 +287,10 @@ def wind_driven_gyre_mpas(
     ----------
     mesh : VoronoiMesh
     z_coord : OceanZStarCoordinate
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     lon_west, lon_east : float
         Basin longitude bounds [degrees].
     lat_south, lat_north : float
@@ -298,6 +304,8 @@ def wind_driven_gyre_mpas(
     -------
     MPASOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     nCells = mesh.nCells
     nEdges = mesh.nEdges
     nlev = z_coord.n_levels

@@ -1,13 +1,12 @@
 """A uniform tracer stays uniform on the cubed-sphere ``OceanModel``.
 
-The horizontal tracer operator is the FCT flux form ``-div_h(u q)`` on the
-C-grid velocity, while the vertical one is advective ``-w dq/dz``.  Without the
-``+ q div_h(u)`` term a uniform salinity picks up ``-q div_h(u)`` wherever the
-flow is divergent: 35 psu drifted ~3e-2 psu in 10 steps of 300 s on this setup.
-On z*, open coastal C-faces also carried land tracer into wet cells.
-``OceanConfig.tracer_advection_constant_preserving`` (default True) adds the
-term and closes coastal faces for the tracer fluxes; False keeps the old
-operator.
+The old tracer operator is ``-div_h(u q)`` on the C-grid velocity plus an
+advective ``-w dq/dz``: a uniform salinity picks up ``-q div_h(u)`` wherever the
+flow is divergent (35 psu drifted ~3e-2 psu in 10 steps of 300 s on this setup),
+and open coastal C-faces carried land tracer into wet cells.  With
+``OceanConfig.tracer_advection_constant_preserving`` (default True) the step
+moves heat and salt in flux form with the free-surface solver's volumes
+(``tracer_transport_cdgrid``); False keeps the old operator.
 """
 
 from __future__ import annotations
@@ -26,6 +25,10 @@ jax.config.update("jax_enable_x64", True)
 S0 = 35.0
 N_STEPS = 10
 DT = 300.0
+# round-off of the volume handed over by the free-surface solve: 2 ulp of the
+# 1000 m column per step (2.3e-13 m), as salt in the 47 m top layer (1.6e-12
+# measured; the content is what is kept exact)
+UNIFORM_TOL = 5e-12
 
 
 def _igw(land=False):
@@ -78,19 +81,19 @@ def test_default_on():
 
 
 def test_uniform_salinity_stays_uniform(staggering="fv3_duo"):
-    assert _uniform_drift(True, staggering) < 1e-12
+    assert _uniform_drift(True, staggering) < UNIFORM_TOL
 
 
 def test_uniform_salinity_stays_uniform_rk3():
-    assert _uniform_drift(True, rk3=True) < 1e-12
+    assert _uniform_drift(True, rk3=True) < UNIFORM_TOL
 
 
 def test_uniform_salinity_stays_uniform_next_to_land():
-    assert _uniform_drift(True, land=True) < 1e-12
+    assert _uniform_drift(True, land=True) < UNIFORM_TOL
 
 
 def test_uniform_salinity_stays_uniform_next_to_land_with_diffusion():
-    assert _uniform_drift(True, land=True, K_h=1e3) < 1e-12
+    assert _uniform_drift(True, land=True, K_h=1e3) < UNIFORM_TOL
 
 
 def test_old_operator_still_drifts():

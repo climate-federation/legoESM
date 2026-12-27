@@ -108,7 +108,7 @@ def rest_state_latlon_cgrid_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = 2.0,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
     land_mask_override: jnp.ndarray | None = None,
     H_bathy_override: jnp.ndarray | None = None,
@@ -131,8 +131,10 @@ def rest_state_latlon_cgrid_ocean(
         Surface and deep temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value stretches every layer against the
+        reference thicknesses the pressure force is integrated on.
     land_lat_threshold : float
         Latitude threshold for land [degrees].  Ignored when
         *land_mask_override* is provided.
@@ -174,6 +176,8 @@ def rest_state_latlon_cgrid_ocean(
     -------
     LatLonCGridOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     from legoesm.grids.halo_latlon import meridional_periodicity
     with meridional_periodicity(meridionally_periodic):
         return _rest_state_body(
@@ -297,7 +301,7 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
 def wind_driven_gyre_latlon_cgrid(
     grid: LatLonGrid,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -309,6 +313,8 @@ def wind_driven_gyre_latlon_cgrid(
 
     Uniform T and S inside a rectangular basin. Purely barotropic setup.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     nlev = z_coord.n_levels

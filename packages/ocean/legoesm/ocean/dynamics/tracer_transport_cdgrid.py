@@ -14,8 +14,10 @@ that solve really moved (the lat-lon ocean's scheme, on the cube's faces)::
 
 Global heat ``sum(area h T)`` and salt are conserved to round-off, a uniform
 tracer stays uniform, and no new extrema appear (face-limited horizontal
-fluxes, donor-cell vertical ones).  ``T_mid`` carries every other tendency
-(forcing, mixing, physics) on the old thickness.
+fluxes, van Leer limited vertical ones -- the vertical default of the
+lat-lon ocean; first-order upwind there mixed a 3 K wave's stratification and
+created 16 % of the exchanged energy at 8 levels).  ``T_mid`` carries every
+other tendency (forcing, mixing, physics) on the old thickness.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, compute_layer_thickness,
-    extrapolate_below_seafloor, flux_form_vertical_tracer_advection,
+    extrapolate_below_seafloor, flux_form_vertical_tracer_advection_tvd,
 )
 
 
@@ -69,9 +71,11 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
     active = z_coord.is_active.astype(u.dtype) if partial_cell else None
     wet = jnp.broadcast_to(mask[..., None], u.shape)
     wet = wet * active if partial_cell else wet
+    # double precision like the free-surface solve: H + eta in fp32 rounds a
+    # 1 km layer by 6e-5 m, which would enter below as a source of water
     h_old, h_new = (compute_layer_thickness(
-        e, H, z_coord, min_water_column_m=min_water_column_m) * wet
-        for e in (eta_old, eta_new))
+        jnp.asarray(e, jnp.float64), jnp.asarray(H, jnp.float64), z_coord,
+        min_water_column_m=min_water_column_m) * wet for e in (eta_old, eta_new))
     dh = h_new - h_old
     vx, vy, open_x, open_y = layer_volumes(u, v, h_old, wet, vol_bt, dt, cdgrid)
     nlev, ntr = tracers.shape[-2:]
@@ -96,18 +100,22 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
         # upward volume through the top of each layer, summed from the bottom
         top = -jnp.cumsum((h2 - h1)[..., ::-1], axis=-1)[..., ::-1]
         w = jnp.concatenate([top, jnp.zeros_like(top[..., :1])], axis=-1) / dt_safe
-        out = jax.vmap(lambda c: flux_form_vertical_tracer_advection(c, w, active),
-                       in_axes=-1, out_axes=-1)(q1)
-        return h1[..., None] * q1 - dt * out, h2
+        out = jax.vmap(lambda c: flux_form_vertical_tracer_advection_tvd(
+            c, w, h1, dt_safe, active), in_axes=-1, out_axes=-1)(q1)
+        # h2 q2 = h1 q1 - dt out, with q1 (h1 - h2) = q1 dt d_k(W) taken out
+        dq = q1 * (h1 - h2)[..., None] - dt * out
+        return q1 + over(dq, h2), h2
 
-    def concentration(content, h, q):
+    def over(a, h):           # a / h on wet cells, 0 elsewhere
         ok = (h > 0.0)[..., None]
-        return jnp.where(ok, content / jnp.where(ok, h[..., None], 1.0), q)
+        return jnp.where(ok, a / jnp.where(ok, h[..., None], 1.0), 0.0)
 
-    q0, h0, content0 = tracers, h_old, h_old[..., None] * tracers
-    content, h = euler(q0, h0)
+    q, h = euler(tracers, h_old)
     if rk3:
+        # each stage: content (1 - b) h_old q_old + b h q on the same blend of h
         for b in (0.25, 2.0 / 3.0):
-            content, h = euler(concentration(content, h, q0), h)
-            content, h = content0 + b * (content - content0), h0 + b * (h - h0)
-    return concentration(content, h_new, q0)
+            q, h = euler(q, h)
+            blend = h_old + b * (h - h_old)
+            q = tracers + over(b * h[..., None] * (q - tracers), blend)
+            h = blend
+    return q
