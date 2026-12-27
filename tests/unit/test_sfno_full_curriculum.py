@@ -210,7 +210,7 @@ def test_norm_stats_streamed_matches_stacked_and_bounds_memory():
     )
     from legoesm.training.neural_gcm_spectral import compute_sfno_full_norm_stats
     from legoesm.core.normalization import compute_normalization_stats
-    from legoesm.ml.channel_packing import pack_pe_state
+    from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state
 
     grid = create_gaussian_grid(21)
     sigma = create_sigma_coordinate(8)

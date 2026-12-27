@@ -1665,7 +1665,7 @@ Spherical Fourier Neural Operator for learned dynamics:
 - `spectral_conv.py` — Spherical spectral convolution layer
 - `normalization.py` — Channel normalization
 
-#### 4.7.2 State Packing (`ml/channel_packing.py`)
+#### 4.7.2 State Packing (`atmosphere/dynamics/neural/channel_packing.py`)
 
 Converts model state (SW/PE/Ocean) to/from ML channel format for SFNO input/output.
 
@@ -2538,7 +2538,6 @@ legoESM/
 │   │   ├── sfno_block.py                   # SFNO block architecture
 │   │   ├── spectral_conv.py                # Spherical spectral convolution
 │   │   ├── normalization.py                # Channel normalization
-│   │   ├── channel_packing.py              # State ↔ ML channels
 │   │   ├── conservation.py                 # Conservation correction filters
 │   │   ├── loss.py                         # Training loss functions
 │   │   ├── training.py                     # Training utilities

@@ -19,9 +19,7 @@ import pytest
 
 jnp = pytest.importorskip("jax.numpy")
 
-from legoesm.atmosphere.physics.turbulence.surface_layer import (  # noqa: E402
-    beta_limited_surface_humidity,
-)
+from legoesm.core.bulk_flux import beta_limited_surface_humidity  # noqa: E402
 
 _LAND = jnp.ones(())
 
