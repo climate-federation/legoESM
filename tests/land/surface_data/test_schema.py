@@ -12,7 +12,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import read_organic_matter, write_surfdata
 from legoesm.land.surface_data.sources.hwsd2 import HWSD2_LAYER_DZ
 from legoesm.land.global_surface_data import (
     get_surfdata_preset,
@@ -90,6 +90,19 @@ def test_producer_to_consumer_roundtrip(tmp_path):
     assert jnp.all(gsd.f_land + gsd.f_lake + gsd.f_glacier <= 1.0 + 1e-5)
     # cell_area must NOT be km^2->m^2 rescaled (area_scale=1.0): stays ~area_value
     assert jnp.allclose(gsd.cell_area, area_value, rtol=1e-3)
+
+
+@pytest.mark.parametrize("name", ["organic_matter", "ORGANIC", "organic"])
+def test_percent_carbon_is_never_read_as_a_density(name):
+    """Whatever variable the reader is told to use, the old percent field is converted;
+    a custom name wins over the standard ones."""
+    dims = ("soil_layer", "lat", "lon")
+    ds = xr.Dataset({"organic": (dims, np.full((2, 1, 1), 2.0)),
+                     "bulk_density": (dims, np.full((2, 1, 1), 1300.0))})
+    np.testing.assert_allclose(read_organic_matter(ds, name), 0.02 * 1300.0 / 0.58)
+    ds["organic_matter"], ds["OM"] = (dims, np.full((2, 1, 1), 5.0)), (dims, np.full((2, 1, 1), 7.0))
+    np.testing.assert_allclose(read_organic_matter(ds, name), 5.0)
+    np.testing.assert_allclose(read_organic_matter(ds, "OM"), 7.0)
 
 
 def test_legoesm_preset_names():

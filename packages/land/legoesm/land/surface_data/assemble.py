@@ -64,10 +64,10 @@ def build_v1_surfdata(
             out = conservative_regrid_latlon(a, src_lat, src_lon, tgt_lat, tgt_lon)
             return np.moveaxis(out, -1, 0)
 
-        if "organic_matter" not in hs:
+        if "organic_matter" not in hs or "method" in hs["organic_matter"].attrs:
             raise ValueError(
-                f"{hwsd_soil_nc}: no organic_matter; this soil file is older than "
-                "2026-12-27 (carbon in percent), rebuild it from HWSD2")
+                f"{hwsd_soil_nc}: organic matter missing or converted from cell means; "
+                "a soil file older than 2026-12-27, rebuild it from HWSD2")
         soil = {v: _regrid_soil(hs["organic_matter" if v == "organic" else v].values)
                 for v in _SOIL_VARS}
         soil_dz = np.asarray(hs["soil_dz"].values, dtype=np.float64)

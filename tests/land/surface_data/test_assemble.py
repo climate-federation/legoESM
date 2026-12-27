@@ -79,6 +79,11 @@ def test_an_old_soil_file_is_refused_and_an_old_base_stays_marked(tmp_path):
     _write_hwsd_soil(soil, bulk=1300.0)
     with pytest.raises(ValueError, match="rebuild it from HWSD2"):
         build_v1_surfdata(clm, _as_old_file(soil, str(tmp_path / "old_soil.nc")), v1)
+    with xr.open_dataset(soil) as ds:        # converted before, and marked so
+        ds.organic_matter.attrs["method"] = "product of cell means"
+        ds.to_netcdf(str(tmp_path / "marked.nc"))
+    with pytest.raises(ValueError, match="rebuild it from HWSD2"):
+        build_v1_surfdata(clm, str(tmp_path / "marked.nc"), v1)
     build_v1_surfdata(clm, soil, v1)
     new, old = str(tmp_path / "new.nc"), _as_old_file(v1, str(tmp_path / "old.nc"))
     for base_nc, density, marked in ((v1, 5.0, False), (old, 0.02 * 1300.0 / 0.58, True)):

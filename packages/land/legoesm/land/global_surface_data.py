@@ -615,8 +615,7 @@ def load_global_surface_data(
             sand=_orient_latlon_last(sds[config.sand_var], lat_dim, lon_dim) * s,
             clay=_orient_latlon_last(sds[config.clay_var], lat_dim, lon_dim) * s,
             organic=_orient_latlon_last(
-                sds[config.organic_var] if config.organic_var in sds
-                else read_organic_matter(sds), lat_dim, lon_dim),
+                read_organic_matter(sds, config.organic_var), lat_dim, lon_dim),
             bulk_density=_orient_latlon_last(sds[config.bulk_density_var], lat_dim, lon_dim),
             soil_color=_orient_latlon_last(sds[config.color_var], lat_dim, lon_dim),
             years=years,

@@ -12,6 +12,8 @@ is offline + portable (no NetCDF, no network, no /tmp dependence).
 
 from __future__ import annotations
 
+import itertools
+
 import jax
 import numpy as np
 import jax.numpy as jnp
@@ -1151,20 +1153,20 @@ def test_soil_freeze_thaw_reaches_the_land_the_mpas_run_builds(monkeypatch, tmp_
         multilayer_soil_depth=cal["soil_grid"].total_depth,
     )
     got = {}
-    for on, organic in ((False, True), (True, False)):
+    for on, organic in itertools.product((False, True), repeat=2):
         cfg = base._replace(land_soil_freeze_thaw=on, land_soil_organic_heat=organic)
         cfg.validate_strict()
-        drv = ModelDriver(cfg, output_dir=tmp_path / f"ft{int(on)}")
+        drv = ModelDriver(cfg, output_dir=tmp_path / f"ft{int(on)}{int(organic)}")
         drv.setup()
         th = drv.physics.land_ml_cfg.thermal
-        got[on] = th.enable_freeze_thaw
+        got[on, organic] = th.enable_freeze_thaw
         assert (th.organic_fraction is not None) is organic
         if organic:
             np.testing.assert_allclose(th.organic_fraction,
                                        np.full((len(th.C_soil), cfg.multilayer_n_layers), 0.5))
         # the per-column baked thermal inertia survives the override
         assert np.ndim(th.C_soil) == 2
-    assert got == {False: False, True: True}
+    assert got == {(on, o): on for on in (False, True) for o in (False, True)}
 
 
 def test_soil_water_numerics_reach_the_mpas_land_and_the_run_record(monkeypatch, tmp_path):

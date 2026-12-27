@@ -70,18 +70,18 @@ def organic_matter_density(organic_carbon_pct, bulk_density):
     return organic_carbon_pct / 100.0 * bulk_density / OC_PER_OM
 
 
-def read_organic_matter(ds):
-    """Soil organic MATTER density [kg m-3] of a CLM5 surfdata (``ORGANIC``) or of
-    ours (``organic_matter``).
+def read_organic_matter(ds, name="organic_matter"):
+    """Soil organic MATTER density [kg m-3] of a CLM5 surfdata (``ORGANIC``), of ours
+    (``organic_matter``) or of a custom file (``name``).
 
     Our files written before 2026-12-27 carry ``organic`` instead: organic CARBON in
     mass percent under a wrong ``kg m-3`` label.  It is converted here with the
     file's bulk density, a product of two cell means (about 1.5 times the observed
     global carbon stock of the top metre: both vary against each other in a cell);
     the ``method`` attribute says so and is kept by files written from it."""
-    for name in ("ORGANIC", "organic_matter"):
-        if name in ds:
-            return ds[name]
+    for n in (name, "ORGANIC", "organic_matter"):
+        if n != "organic" and n in ds:
+            return ds[n]
     return organic_matter_density(ds["organic"], ds["bulk_density"]).assign_attrs(
         method="product of cell-mean organic carbon and bulk density")
 
