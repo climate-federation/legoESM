@@ -31,12 +31,11 @@ TERMS = ("evap", "rain", "snow_sensible", "fusion", "ocean")
 
 def water_heat_terms(rain, snow, evap, sst_C, air_C):
     """The four parts of ``surface_water_heat_flux`` [W/m2, + into ocean].  Pure."""
-    from legoesm import constants
     from legoesm.ocean.freshwater import surface_water_heat_flux
     z = np.zeros_like(rain)
     q = lambda r, s, e: np.asarray(surface_water_heat_flux(  # noqa: E731
         r, s, e, sst_C, air_C, array_namespace=np))
-    fusion = -constants.L_f * snow  # latent-ok: reference energy definition
+    fusion = np.asarray(surface_water_heat_flux(z, snow, z, z, z, array_namespace=np))
     return {"evap": q(z, z, evap), "rain": q(rain, z, z),
             "snow_sensible": q(z, snow, z) - fusion, "fusion": fusion}
 

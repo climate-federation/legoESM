@@ -179,9 +179,12 @@ def test_window_closes_between_ocean_heat_atmosphere_and_snow(lane, cross, fixer
 def test_the_water_heat_uses_the_heat_capacity_of_the_ocean_model():
     """Heat of liquid water in, dilution out, both proportional to c_sw: an
     ocean configured with another c_sw must end at the same temperature."""
+    from legoesm.coupler.ocean_forcing import ocean_heat_capacity
+    from legoesm.ocean.physics.combined import OceanPhysicsConfig
     T = []
-    for flat in ({}, {"c_sw": 1.1 * constants.c_sw}):
-        d, *_ = _driver("owned", **flat)
+    for c in (constants.c_sw, 1.1 * constants.c_sw):
+        d, *_ = _driver("owned", c_sw=c, physics=OceanPhysicsConfig())
+        assert ocean_heat_capacity(d._ocean_model.config) == c
         forcing, _ = _weather(d)
         for k in ("seg_precip_frozen_ow", "seg_precip_frozen_ice"):
             d._atm._carry_aux[k] = 0.0 * d._atm._carry_aux[k]

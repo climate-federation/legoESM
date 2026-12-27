@@ -204,7 +204,7 @@ def virtual_salt_flux(
 
 def surface_water_heat_flux(
     rain, snow, evap, T_sfc_C, T_air_C, *,
-    c_sw=constants.c_sw, L_f=constants.L_f, c_pi=constants.c_pi,  # latent-ok: fusion at 0 degC
+    c_sw=constants.c_sw, L_f=constants.L_f, c_pi=constants.c_pi,
     array_namespace=jnp,
 ):
     """Heat that rain, snow and evaporation carry through the surface [W/m2, positive into ocean].

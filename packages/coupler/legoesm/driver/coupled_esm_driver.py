@@ -2532,12 +2532,11 @@ class CoupledESMDriver:
             frozen = (self._owned_exports_to_ocean(
                 aux["seg_precip_frozen_ow"] + aux["seg_precip_frozen_ice"])
                 if "seg_precip_frozen_ow" in aux else jnp.zeros_like(total))
-        q_water, q_dilution, snow = surface_water_heat(
+        q_water, q_dilution, q_fusion = surface_water_heat(
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
             ocean_sst_K=self._ocean_surface_KuvC()[0],
             c_sw=ocean_heat_capacity(self._ocean_model.config))
-        q_fusion = -constants.L_f * snow  # latent-ok: reference energy definition
         if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
             return sf._replace(q_net=sf.q_net + q_fusion)
         up = q_fusion - q_water

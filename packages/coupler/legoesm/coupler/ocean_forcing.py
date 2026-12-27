@@ -440,12 +440,13 @@ def ocean_heat_capacity(config):
 
 def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
                        T_air_K, ocean_sst_K, c_sw=constants.c_sw):
-    """Heat of the rain, snow and evaporation in ``fw``: ``(q_water, q_dilution, snow)``.
+    """Heat of the rain, snow and evaporation in ``fw``: ``(q_water, q_dilution, q_fusion)``.
 
     ``q_water`` [W/m2, positive into ocean] is :func:`surface_water_heat_flux` of the water the
     ocean really receives, ``q_dilution`` the part of it that changes no temperature
-    (``OceanSurfaceForcing.q_water_dilution``), ``snow`` [kg/m2/s] the frozen part of
-    ``fw.precip``.  ``precip_total`` and ``precip_snow`` [kg/m2/s] only set that part.
+    (``OceanSurfaceForcing.q_water_dilution``), ``q_fusion`` the part
+    that melts the snow (``-L_f`` times it).  ``precip_total`` and ``precip_snow`` [kg/m2/s]
+    only set the snow share of ``fw.precip``.
     ``c_sw``: the ocean model's own (:func:`ocean_heat_capacity`).
     """
     raining = precip_total > 0.0
@@ -454,7 +455,8 @@ def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
     q_water = surface_water_heat_flux(
         fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze,
         c_sw=c_sw)
-    return q_water, (fw.precip - fw.evap) * c_sw * sst_C, snow
+    q_fusion = surface_water_heat_flux(0.0, snow, 0.0, 0.0, 0.0)
+    return q_water, (fw.precip - fw.evap) * c_sw * sst_C, q_fusion
 
 
 def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **water):
