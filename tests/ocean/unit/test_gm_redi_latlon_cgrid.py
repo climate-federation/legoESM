@@ -542,6 +542,9 @@ def test_redi_flux_geometry_stage_changes_live_flux_result():
                 rk3_stage3_tracer_nemo_stored_thickness=stored_thickness,
                 eos="nemo_eos80",   # ORCA2's own EOS (slope_n2='nemo_bn2')
                 n_barotropic_substeps=2,
+                coriolis_baroclinic_operator="four_point",   # as pinned
+                barotropic_coriolis="avg",
+                barotropic_diffusion_alpha=0.01,
                 enable_runtime_checks=False,
                 gm_redi=gm_base._replace(redi_flux_geometry_stage=stage),
                 physics=OceanPhysicsConfig(

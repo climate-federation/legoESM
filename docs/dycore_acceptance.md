@@ -998,6 +998,15 @@ diagnostics; see "Known debt"):
   (0.6 % at a tenth of that front): the upwind vertical momentum transport. The
   lat-lon and MPAS oceans do not return dissipated kinetic energy as heat; the
   cube does.
+- The MPAS ocean had the same defect, FIXED 2026-12-27: TRiSK's tangential
+  velocity times f at the edge. The same front had 13 times the kinetic energy of
+  the potential energy it released after 4 days. The 3-D rotation and both
+  barotropic solvers now average f over each edge pair with one pair thickness
+  (`coriolis_pair_weights`), and the 3-D rotation is centred on the whole step
+  (`centred_coriolis`, 8 passes): 1.14 times, with either solver and with 600 or
+  1800 s steps. The excess is stratification mixed by the tracer limiter; with
+  centred tracers both cores only lose energy, 1-5 % of the kinetic energy.
+  Cost: about 2 ms on a 7-8 ms bare step (122880 edges, 40 levels, laptop GPU).
 - KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own

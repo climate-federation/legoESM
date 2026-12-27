@@ -15,7 +15,11 @@ import numpy as np
 
 from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.field import Field
-from legoesm.core.operators_voronoi import divergence_cell_3d, tangential_velocity_3d
+from legoesm.core.operators_voronoi import (
+    centred_coriolis,
+    coriolis_pair_weights,
+    divergence_cell_3d,
+)
 from legoesm.core.precision import cast_pytree
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.voronoi import VoronoiMesh
@@ -91,8 +95,9 @@ from legoesm.timestepping.integration import IntegrationMixin
 from legoesm import constants as _consts
 
 
-def _forward_backward_coriolis_mpas_3d(
+def _centred_coriolis_mpas_3d(
     u_3d: jnp.ndarray,
+    u_old_3d: jnp.ndarray,
     dt: float,
     mesh,
     z_coord: OceanZStarCoordinate,
@@ -100,30 +105,25 @@ def _forward_backward_coriolis_mpas_3d(
     mask: jnp.ndarray,
     eta: jnp.ndarray,
     H_bathy: jnp.ndarray,
+    halo_refresh=None,
 ) -> jnp.ndarray:
-    """Apply semi-implicit Coriolis to baroclinic perturbation velocity.
+    """Coriolis force on the baroclinic velocity, centred over the whole step.
 
-    Uses the same trapezoidal predictor-corrector scheme as the barotropic
-    solver (barotropic_mpas.py), but operates on the perturbation velocity
-    u' = u - u_bar only.  This avoids double-counting with the barotropic
-    solver's Coriolis treatment of the depth-mean flow.
-
-    Matches the latlon C-grid pattern in _forward_backward_coriolis_3d
-    (ocean_model_latlon_cgrid.py).
+    Rotates ``u' = u - u_bar`` (the barotropic solver rotates the depth mean)
+    with :func:`centred_coriolis` and :func:`coriolis_pair_weights`: the lat-lon
+    ``coriolis_time_scheme="trapezoidal_step"``.
 
     Parameters
     ----------
-    u_3d : (nEdges, nlev) full 3D velocity
-    dt : time step [s]
-    mesh : VoronoiMesh
-    z_coord : OceanZStarCoordinate
-    config : MPASOceanConfig
-    mask : (nCells,) land mask
-    eta, H_bathy : (nCells,) for layer thickness computation
+    u_3d : (nEdges, nlev) velocity after the other tendencies
+    u_old_3d : (nEdges, nlev) velocity at the start of the step
+    eta, H_bathy : (nCells,) for the layer thickness
+    halo_refresh : MPASOceanHaloRefresh, optional; both velocities arrive with
+        two valid edge rings, refreshed again after every two passes
 
     Returns
     -------
-    u_3d_new : (nEdges, nlev) full velocity with Coriolis applied to perturbation
+    (nEdges, nlev) full velocity with Coriolis applied to the perturbation
     """
     c1 = mesh.cellsOnEdge[0]
     c2 = mesh.cellsOnEdge[1]
@@ -139,36 +139,29 @@ def _forward_backward_coriolis_mpas_3d(
         eta, H_bathy, z_coord,
         min_water_column_m=config.min_water_column_m,
     )
-    if isinstance(z_coord, OceanPartialCellCoordinate):
+    partial_cells = isinstance(z_coord, OceanPartialCellCoordinate)
+    if partial_cells:
         h_e = min_cell_to_edge(h_k, mesh)
     else:
         h_e = 0.5 * (h_k[c1] + h_k[c2])  # (nEdges, nlev)
-    # ``H_e = sum(h_e)`` and ``u_bar`` numerator ``sum(u_3d * h_e)``
-    # share the level axis and h_e weight — fuse into one stacked sum.
-    _u_pair = jnp.sum(
-        jnp.stack([h_e, u_3d * h_e], axis=-1), axis=1, keepdims=True,
-    )
-    H_e = jnp.maximum(_u_pair[..., 0], config.min_water_column_m)
-    u_bar = _u_pair[..., 1] / H_e  # (nEdges, 1)
-    u_bar = u_bar * edge_mask
+    H_e, Hu, Hu_old = jnp.sum(
+        jnp.stack([h_e, u_3d * h_e, u_old_3d * h_e]), axis=2, keepdims=True)
+    H_e = jnp.maximum(H_e, config.min_water_column_m)
+    u_bar = Hu / H_e * edge_mask  # (nEdges, 1)
+    u_prime = (u_3d - u_bar) * edge_mask
+    u_old = (u_old_3d - Hu_old / H_e) * edge_mask
 
-    # Perturbation velocity
-    u_prime = (u_3d - u_bar) * edge_mask  # (nEdges, nlev)
+    def weights():
+        # Stretched layers have the thickness ratio of their column, so one
+        # weight per edge pair serves every level.
+        c = coriolis_pair_weights(h_e, mesh, min_rule=partial_cells,
+                                  depth_sum=not partial_cells)
+        return c if partial_cells else c[..., jnp.newaxis]
 
-    # Coriolis parameter at edges
-    f_e = mesh.fEdge[:, jnp.newaxis]  # (nEdges, 1)
-
-    # Semi-implicit (trapezoidal predictor-corrector):
-    # 1. Predict with old tangential velocity
-    v_t_old = tangential_velocity_3d(u_prime, mesh)
-    u_prime_star = (u_prime + dt * f_e * v_t_old) * edge_mask
-
-    # 2. Correct with averaged tangential velocity
-    v_t_star = tangential_velocity_3d(u_prime_star, mesh)
-    u_prime_new = (u_prime + dt * f_e * 0.5 * (v_t_old + v_t_star)) * edge_mask
-
-    # Reconstruct full velocity
-    return u_prime_new + u_bar
+    u_new = centred_coriolis(
+        u_prime, u_old, dt, weights, edge_mask, mesh,
+        None if halo_refresh is None else halo_refresh.edges)
+    return u_new + u_bar
 
 
 class MPASOceanModel(IntegrationMixin):
@@ -1037,13 +1030,11 @@ class MPASOceanModel(IntegrationMixin):
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_mle, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_mle, _h0)
 
-        # 3b. Forward-backward (trapezoidal predictor-corrector) Coriolis
-        # on the 3D perturbation velocity. Unconditionally stable for
-        # inertial oscillations; mirrors the lat-lon
-        # _forward_backward_coriolis_3d call in ocean_model_latlon_cgrid.py.
-        u_baro = _forward_backward_coriolis_mpas_3d(
-            u_star, dt, mesh, z_coord, config,
+        # 3b. Coriolis on the 3D perturbation velocity, centred on the step.
+        u_baro = _centred_coriolis_mpas_3d(
+            u_star, state.u.data, dt, mesh, z_coord, config,
             mask, state.eta.data, state.H_bathy.data,
+            halo_refresh=halo_refresh,
         )
 
         # 4. Barotropic substeps

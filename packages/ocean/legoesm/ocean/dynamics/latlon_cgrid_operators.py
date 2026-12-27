@@ -717,6 +717,9 @@ def coriolis_pair_coefficients(grid, h_u, h_v, dtype, *, depth_sum=False):
     and so is the seam row of ``h_v`` where the pivot row is stored.
     """
     from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    from legoesm.grids.latlon import ensure_geometry
+    with jax.ensure_compile_time_eval():      # a no-op but for a plain LatLonGrid
+        grid = ensure_geometry(grid)
     f_T, A_T = jnp.asarray(grid.f_T, dtype), jnp.asarray(grid.area_T, dtype)
     A_u = jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype)
     A_v = jnp.asarray(grid.dx_v, dtype) * jnp.asarray(grid.dy_v, dtype)

@@ -26,9 +26,10 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.operators_voronoi import (
+    apply_edge_weights,
+    coriolis_pair_weights,
     divergence_cell,
     gradient_edge,
-    tangential_velocity,
     vector_laplacian_del2,
     edge_thickness as _edge_avg,
 )
@@ -234,6 +235,10 @@ def barotropic_substeps_mpas(
     # from u_star, and average. This is second-order and avoids the
     # explicit f*dt instability at high latitudes.
     use_semi_implicit = config.semi_implicit_coriolis
+    # f times the tangential velocity in energy-conserving pairs, at the
+    # thickness of the start of the window.
+    coriolis_weights = coriolis_pair_weights(
+        h_e_k, mesh, min_rule=partial_cells, depth_sum=True).astype(u_bar.dtype)
 
     # Eta floor: prevent water column from going below minimum depth.
     # Matches cubed-sphere and lat-lon barotropic solvers.
@@ -338,21 +343,20 @@ def barotropic_substeps_mpas(
         # tendency: ``u_bar_c + dt * (...) * mask`` parses as
         # ``u_bar_c + (dt * (...) * mask)``, which masks the tendency
         # but leaves u_bar_c untouched at land edges.  Iter-61 audit fix.
+        cor_old = apply_edge_weights(coriolis_weights, u_bar_c, mesh)
         if use_semi_implicit:
             # Heun predictor-corrector for Coriolis (#172 docs fix)
-            v_t_old = tangential_velocity(u_bar_c, mesh)
             u_star = (u_bar_c + dt_baro * (
-                -g * grad_eta + mesh.fEdge * v_t_old + F_slow_u
+                -g * grad_eta + cor_old + F_slow_u
             )) * edge_mask
-            v_t_star = tangential_velocity(u_star, mesh)
+            cor_star = apply_edge_weights(coriolis_weights, u_star, mesh)
             u_bar_next = (u_bar_c + dt_baro * (
-                -g * grad_eta + mesh.fEdge * 0.5 * (v_t_old + v_t_star)
+                -g * grad_eta + 0.5 * (cor_old + cor_star)
                 + F_slow_u
             )) * edge_mask
         else:
-            v_t_old = tangential_velocity(u_bar_c, mesh)
             u_bar_next = (u_bar_c + dt_baro * (
-                -g * grad_eta + mesh.fEdge * v_t_old + F_slow_u
+                -g * grad_eta + cor_old + F_slow_u
             )) * edge_mask
 
         # Divergence damping: add nu * grad(div(u_bar)) (#205).

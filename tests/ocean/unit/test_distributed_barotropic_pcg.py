@@ -459,8 +459,10 @@ class TestLatLonSolverMassAndResidual:
         mask = state.land_mask.data
         m_old = float(jnp.sum(state.eta.data * area * mask))
         m_new = float(jnp.sum(state_new.eta.data * area * mask))
-        rel_mass = abs(m_new - m_old) / max(abs(m_old), 1.0)
-        assert rel_mass <= 1.0e-8, (
+        # The wave has zero mean: scale by the volume it moves, not by m_old.
+        moved = float(jnp.sum(jnp.abs(state.eta.data) * area * mask))
+        rel_mass = abs(m_new - m_old) / moved
+        assert rel_mass <= 1.0e-14, (
             f"global eta mass drifted {rel_mass:.3e} over one implicit step"
         )
 
