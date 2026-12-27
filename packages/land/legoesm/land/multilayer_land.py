@@ -55,8 +55,7 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
-    compute_apparent_heat_capacity,
-    compute_heat_capacity,
+    compute_sensible_heat_capacity,
     invert_soil_layer_enthalpy,
     liquid_water_content,
     melt_snow_node_excess,
@@ -903,7 +902,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_snow, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, linear=True)
+                    config.hydraulics, config.thermal, G, dt_, phase_after=True)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_snow)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -1685,7 +1684,7 @@ def _step_multilayer_land_impl(
             return solve_snow_soil_thermal(
                 pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
                 config.hydraulics, config.thermal, G, dt,
-                linear=True,   # re-equilibrated below, with the water Richards moves
+                phase_after=True,   # below, with the water Richards moves
                 **robin)
 
         _G0 = G_surface + _sublim_cost
@@ -1815,8 +1814,8 @@ def _step_multilayer_land_impl(
             # Every soil layer is re-equilibrated on its freezing curve at the
             # post-Richards water: its enthalpy (ice at T_freeze = 0) is the
             # start-of-step value plus the energy the linear solve deposited in
-            # it (row identity, C_app at start-of-step T and water, as the solve
-            # used), plus the water Richards moved, booked as LIQUID AT T_freeze
+            # it (row identity, sensible capacity at start-of-step T and water, as
+            # the solve used), plus the water Richards moved, booked as LIQUID AT T_freeze
             # (rho_w*L_f per m3; meltwater from the pack arrives so; water
             # leaving a frozen layer melts its ice there).  The solve's overshoot
             # across the 0 C curtain becomes phase change, so pack + soil energy
@@ -1824,9 +1823,9 @@ def _step_multilayer_land_impl(
             # stays the one booked by the solve.  The bulk lane instead charges
             # moisture_fusion_heat_source in a sub-stepped solve (water at the
             # layer temperature): the two lanes book moving water differently.
-            # Row identity of ONE backward-Euler step at C_app(T0, theta0): valid
+            # Row identity of ONE backward-Euler step at C(T0, theta0): valid
             # only while the combined solve above is not sub-stepped.
-            Q_solve = compute_apparent_heat_capacity(
+            Q_solve = compute_sensible_heat_capacity(
                 T_soil, theta, config.hydraulics, config.thermal) * dz * (
                     T_soil_new - T_soil)                               # J/m2
             # T_freeze reference
