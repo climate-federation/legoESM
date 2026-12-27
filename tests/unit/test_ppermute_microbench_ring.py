@@ -70,17 +70,19 @@ def test_requested_stride_reaches_the_receipt(tmp_path):
 
     out = tmp_path / "r.jsonl"
     proc = subprocess.run(
-        [sys.executable, str(_PATH), "--n-devices", "8", "--n-iters", "1",
-         "--n-warmup", "1", "--n-reps", "8", "--ring-stride", "3",
+        [sys.executable, str(_PATH), "--n-devices", "8", "--n-iters", "5",
+         "--n-warmup", "1", "--n-reps", "64", "--ring-stride", "3",
          "--out", str(out)],
         env=_cpu_env(), capture_output=True, text=True, timeout=900)
     assert proc.returncode == 0, proc.stderr[-2000:]
     rec = json.loads(out.read_text().splitlines()[-1])
     assert rec["ring_stride"] == 3
     assert rec["verified"] == "ppermute"
+    # The bench refuses a row whose repetitions are not slower than one; a single
+    # sample of 8 lost that comparison to noise on two-core runners (#2969).
     # Provenance: without these a 1-iteration debug row and a real measurement
     # row are indistinguishable once they are globbed together.
-    assert rec["n_iters"] == 1 and rec["n_reps"] == 8
+    assert rec["n_iters"] == 5 and rec["n_reps"] == 64
 
 
 def test_the_delivery_check_can_fail(tmp_path):
