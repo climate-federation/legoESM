@@ -11101,6 +11101,7 @@ class LatLonCGridOceanModel:
                 _ldf_hook["msc_e3w"]
                 if isinstance(_ldf_hook, dict) and "msc_e3w" in _ldf_hook
                 else _nemo_ws_redi_msc_e3w)
+            _gm_moved = []
             _gm_out = gm_redi_tracer_tendency_latlon(
                 _T_gm_in, _S_gm_in, _eta_gm_in, state_new.H_bathy.data,
                 _grid, _zc, gm_cfg,
@@ -11187,7 +11188,16 @@ class LatLonCGridOceanModel:
                 redi_rhs_accumulator_override=(self._nemo_ws_test_hooks.tracer_ldf_diagnostics.get("rhs_accumulator") if isinstance(self._nemo_ws_test_hooks.tracer_ldf_diagnostics, dict) else None),
                 dt=dt,
                 eos_depth=getattr(_cfg_b, "eos_depth", "insitu"),
+                vertical_out=_gm_moved,
+                min_water_column_m=_cfg_b.min_water_column_m,
             )
+            if _heats and _gm_moved:            # what flattening fronts releases
+                _mixing_work = _mixing_work + potential_energy_of_mixing(
+                    _T_gm_in, _S_gm_in, *(dt * q for q in _gm_moved),
+                    compute_layer_thickness(
+                        _eta_gm_in, state_new.H_bathy.data, _zc,
+                        min_water_column_m=_cfg_b.min_water_column_m),
+                    _eos_mix, _cfg_b.rho_0, _cfg_b.g)
             if _want_bolus:
                 dT_gm, dS_gm, _bolus = _gm_out
                 if _bolus is not None:
@@ -15681,10 +15691,12 @@ class LatLonCGridOceanModel:
             T_new = jnp.where(_tracer_apply_mask, T_new, state.T.data)
             S_new = jnp.where(_tracer_apply_mask, S_new, state.S.data)
             if mixing_work is not None and do_tracers:
-                # The solve's own fluxes K dq/dz.  K33 is left out: it is one half
-                # of an exchange along density surfaces, which lifts no water.
-                _k33 = 0.0 if K33_iso is None else K33_iso * (
-                    1.0 if _wet_if_vmix is None else _wet_if_vmix)
+                # The solve's own fluxes K dq/dz.  K33 is one half of an exchange
+                # along density surfaces, which lifts no water: alone it would be
+                # a false charge, so it counts only with its explicit other half.
+                _k33 = 0.0
+                if K33_iso is not None and _cfg_b.gm_redi.slope_scheme == "nemo_iso_lap":
+                    _k33 = K33_iso * (1.0 if _wet_if_vmix is None else _wet_if_vmix)
                 mixing_work.append(potential_energy_of_mixing(
                     T_solve_in, S_solve_in, *(implicit_vertical_exchange(
                         q, K - _k33, dz_half_cell, dt)

@@ -1053,9 +1053,25 @@ diagnostics; see "Known debt"):
   convection drops it.  Since 2026-12-27 that energy is taken from, or given to, the
   column's heat, and the heat capacity counts the expansion of the warmed column
   (`column_heat_capacity`, 1e-3 of the energy at 4 km).  Mixing in water at rest
-  closes to 4e-8 (5e-7 spectral).  Mixing along density surfaces (Redi) is not
-  charged: it lifts no water.  KNOWN, not returned: the potential energy the eddy
-  schemes (GM, MLE) release.
+  closes to 4e-8 (5e-7 spectral).
+- The eddy schemes (GM/Redi, mixed-layer eddies) move water up and down too.  Since
+  2026-12-27 the potential energy the vertical part of their fluxes releases warms
+  the column, on the cube, lat-lon and MPAS oceans: 1e-6 to 2e-3 of it is left over
+  two steps.  Not returned: `slope_scheme="nemo_iso_lap"` and a GM or MLE transport
+  added to the tracer advection.
+- FIXED 2026-12-27, lateral mixing leaked heat and salt.  Every scheme now exchanges
+  layer contents through one flux per face (`content_diffusion_3d`,
+  `content_divergence_cgrid`; the thinner side's thickness), closed at coasts and
+  rock; test limit 1e-13 of the gross exchange.  Before: 46 W/m2 global mean in the
+  lat-lon GM/Redi over a random 2000-4000 m floor on z*, 0.3 W/m2 on cut cells;
+  0.6 W/m2 across the coast in the cube's `harmonic`, `biharmonic` and `gm_redi`;
+  0.05 W/m2 in the MPAS `K_h` on cut cells and 57-67 % of the exchange in the
+  lat-lon `K_h` / `K_bih` there (both 0 by default).  On even layers the fluxes are
+  the old ones to round-off, except at the cube's panel seams.
+- KNOWN, declared: lateral mixing ALONG levels that slope (z* over a rough floor)
+  raises or lowers water, and that energy is not charged.  At 1000 m2/s: 1.8e-4 W/m2
+  for `K_h` and GM/Redi over a smooth 1200-2800 m floor, 0.03 W/m2 over random
+  2000-4000 m steps, 1e-5 W/m2 on cut cells.
 - KNOWN, declared: the lat-lon, MPAS and cube oceans evaluate the baroclinic
   pressure and the levels' slope at the resting sea level, and the free surface feels
   `rho_0`.  The force `-g rho'/rho_0 grad(eta)` of surface water that is not `rho_0`
@@ -1070,10 +1086,13 @@ diagnostics; see "Known debt"):
   T21 at 3600 s, takes 2.3 % of the energy a 2 K wave exchanges in 10 days, as heat.
   Without it and without friction the stepped budget closes to 4e-5 over 24 steps
   of 600 s.
-- KNOWN, open: the cube ocean's `harmonic` and `gm_redi` LATERAL MIXING
-  schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
-  C8 state).  They are parameterizations outside the core; the core's own
-  tracer diffusion has closed coasts.
+- Start states over an uneven floor (all grids) and observed start / restoring
+  fields on z*: temperature is taken at the cells' real depth since 2026-12-27.  The
+  profile of the reference levels on squeezed columns is a tilted ocean, which the
+  old pressure force, blind to the levels' slope, held at rest.  Water linear in
+  depth now rests over a 3000 m step to 6e-19 m/s2 (7e-6 m/s after a day); an
+  exponential profile on five levels leaves 0.17 m/s there of truncation error,
+  6e-3 m/s over a smooth floor.
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
   grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five

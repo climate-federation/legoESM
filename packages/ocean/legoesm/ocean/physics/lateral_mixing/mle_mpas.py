@@ -159,12 +159,16 @@ def mle_tracer_tendency_mpas(
     eos: str = "wright",
     eos_linear=None,
     mask: jnp.ndarray | None = None,
+    vertical_out: list | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Fox-Kemper MLE bolus tracer tendency on the MPAS Voronoi mesh.
 
     Signature mirrors :func:`gm_redi_mpas.gm_redi_tracer_tendency_mpas` so the
     dycore hook in ``ocean_model_mpas.py`` is mechanical (it is added right after
     the GM/Redi block, same additive forward-Euler pattern).
+
+    ``vertical_out`` gets, for T then S, the content [tracer m/s] the vertical
+    part of the fluxes moves into each layer.
 
     Parameters
     ----------
@@ -362,6 +366,9 @@ def mle_tracer_tendency_mpas(
     FzT = W_w * T_w                                            # (nCells, nlev+1)
     FzS = W_w * S_w
 
+    if vertical_out is not None:
+        vertical_out.extend(jnp.diff(q, axis=1) / mesh.areaCell[:, jnp.newaxis]
+                            for q in (FzT, FzS))
     dT_dt = -(_bolus_divergence_cell(FxT, mesh)
               + FzT[:, :-1] - FzT[:, 1:]) * inv_vol            # (nCells, nlev)
     dS_dt = -(_bolus_divergence_cell(FxS, mesh)

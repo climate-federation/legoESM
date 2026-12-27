@@ -23,7 +23,11 @@ from legoesm.core.operators_fv import (
     fv_scalar_advection as _fv_scalar_advection_2d,
 )
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.grids.halo import pad_halo_4d, pad_halo_vector_4d
+from legoesm.grids.halo import (
+    pad_halo_4d,
+    pad_halo_vector_4d,
+    synchronize_cgrid_fluxes,
+)
 
 
 def vorticity_3d(
@@ -167,6 +171,70 @@ def divergence_3d(
     d_flux_y = flux_y_pad[:, 1:-1, 2:, :] - flux_y_pad[:, 1:-1, :-2, :]
 
     return (d_flux_x + d_flux_y) / (2.0 * grid.area[..., None])
+
+
+def wet_face_thickness_3d(h: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Thickness of the panels' x- and y-faces: harmonic mean of the two cells,
+    at most twice the thinner one and zero (a closed face) beside a dry cell.
+
+    ``h`` is ``(6, n, n, K)``, zero where there is no water.  The seam reads the
+    true neighbour cell (nearest-index halo): the interpolated halo reaches cells
+    along the neighbouring panel's edge, so the panels would not agree."""
+    hp = pad_halo_4d(h)
+
+    def mean(a, b):
+        return jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
+    return (mean(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]),
+            mean(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]))
+
+
+def _content_tendency(fx, fy, h, grid):
+    """Net inflow per volume of the face fluxes per thickness ``fx``, ``fy``."""
+    h_u, h_v = wet_face_thickness_3d(h)
+    fx, fy = synchronize_cgrid_fluxes(fx * h_u, fy * h_v, h.shape[1])
+    div = (fx[:, 1:] - fx[:, :-1] + fy[:, :, 1:] - fy[:, :, :-1]) / grid.area[..., None]
+    return div / jnp.where(h > 0.0, h, 1.0)
+
+
+def content_divergence_3d(u_3d: jax.Array, v_3d: jax.Array, h: jax.Array,
+                          grid: CubedSphereGrid) -> jax.Array:
+    """``div(h_face F) / h`` of a tracer flux density ``F = (u_3d, v_3d)`` at the
+    cell centres, ``(6, n, n, K)``; no flux into dry cells (``h`` zero).
+
+    What leaves a layer enters its neighbour, so ``sum(area h div)`` is zero to
+    round-off.  :func:`divergence_3d`, the same stencil on one panel of even
+    layers, does not give that beside land, across seams or for uneven layers.
+    """
+    dg = getattr(grid, 'duogrid', None)
+    u_pad, v_pad = pad_halo_vector_4d(
+        u_3d, v_3d, grid.cos_angle, grid.sin_angle,
+        grid.cos_angle_padded, grid.sin_angle_padded,
+        interp_offsets=None if dg is not None else grid.halo_interp_offsets, duogrid=dg)
+    fx, fy = u_pad * grid.hy_ext[..., None], v_pad * grid.hx_ext[..., None]
+    return _content_tendency(0.5 * (fx[:, 1:, 1:-1] + fx[:, :-1, 1:-1]),
+                             0.5 * (fy[:, 1:-1, 1:] + fy[:, 1:-1, :-1]), h, grid)
+
+
+def content_diffusion_3d(q: jax.Array, coeff: float, h: jax.Array,
+                         grid: CubedSphereGrid, compact: bool = False) -> jax.Array:
+    """``div(h_face coeff grad q) / h``, conserving as :func:`content_divergence_3d`.
+
+    ``compact`` differences face neighbours, which damps the 2-cell wave; the
+    default averages centred gradients, the stencil of ``divergence_3d`` on
+    ``gradient_x_3d`` / ``gradient_y_3d``, four times laxer on the time step."""
+    if not compact:
+        dg = getattr(grid, 'duogrid', None)
+        pad = pad_halo_4d(q, interp_offsets=None if dg is not None else grid.halo_interp_offsets,
+                          duogrid=dg)
+        return content_divergence_3d(coeff * gradient_x_3d(q, grid, padded=pad),
+                                     coeff * gradient_y_3d(q, grid, padded=pad), h, grid)
+    pad = pad_halo_4d(q)
+    hx, hy = grid.hx_ext[..., None], grid.hy_ext[..., None]
+    return _content_tendency(
+        coeff * (pad[:, 1:, 1:-1] - pad[:, :-1, 1:-1])
+        * (hy[:, 1:, 1:-1] + hy[:, :-1, 1:-1]) / (hx[:, 1:, 1:-1] + hx[:, :-1, 1:-1]),
+        coeff * (pad[:, 1:-1, 1:] - pad[:, 1:-1, :-1])
+        * (hx[:, 1:-1, 1:] + hx[:, 1:-1, :-1]) / (hy[:, 1:-1, 1:] + hy[:, 1:-1, :-1]), h, grid)
 
 
 def hyperdiffusion_3d(

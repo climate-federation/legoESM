@@ -1034,12 +1034,18 @@ class MPASOceanModel(IntegrationMixin):
         # at docs/ocean/experiments/gm_redi_mpas_plan.md); the triad
         # branch raises NotImplementedError.
         if config.gm_redi is not None:
+            moved = []
             dT_gm, dS_gm = gm_redi_tracer_tendency_mpas(
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, min_water_column_m=config.min_water_column_m,
+                vertical_out=moved,
             )
+            if config.frictional_heating:       # what flattening fronts releases
+                mixing_work = mixing_work + potential_energy_of_mixing(
+                    T_new, S_new, *(dt_tr * q * active_3d for q in moved), dz_cell,
+                    self._eos_fn, config.rho_0, config.g)
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
             if r_tr is not None:
@@ -1053,12 +1059,17 @@ class MPASOceanModel(IntegrationMixin):
             from legoesm.ocean.physics.lateral_mixing.mle_mpas import (
                 mle_tracer_tendency_mpas,
             )
+            moved = []
             dT_mle, dS_mle = mle_tracer_tendency_mpas(
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.mle,
                 eos=config.eos, eos_linear=config.eos_linear,
-                mask=mask,
+                mask=mask, vertical_out=moved,
             )
+            if config.frictional_heating:
+                mixing_work = mixing_work + potential_energy_of_mixing(
+                    T_new, S_new, *(dt_tr * q * active_3d for q in moved), dz_cell,
+                    self._eos_fn, config.rho_0, config.g)
             T_new = T_new + dt_tr * dT_mle * active_3d
             S_new = S_new + dt_tr * dS_mle * active_3d
             if r_tr is not None:

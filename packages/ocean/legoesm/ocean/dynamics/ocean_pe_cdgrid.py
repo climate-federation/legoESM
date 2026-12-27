@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
-from legoesm.core.operators_3d import hyperdiffusion_3d
+from legoesm.core.operators_3d import hyperdiffusion_3d, wet_face_thickness_3d
 from legoesm.core.operators_cdgrid import (
     center_to_dgrid_vector,
     dgrid_to_center_vector,
@@ -139,11 +139,7 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     ``q``/``h_k``/``wet`` are ``(6, n, n, nlev*n_tracers)`` / ``(6, n, n, nlev)``.
     """
     rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
-    m_u, m_v = cgrid_wet_face_masks(wet, cdgrid, exact_halo=True)
-    hp = pad_halo_4d(h_k)
-    hm = lambda a, b: jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
-    t_u = rep(hm(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]) * m_u)
-    t_v = rep(hm(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]) * m_v)
+    t_u, t_v = (rep(a) for a in wet_face_thickness_3d(jnp.where(wet > 0.5, h_k, 0.0)))
     scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
 
     len_u = cdgrid.dy_edge_x[..., None]

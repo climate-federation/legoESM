@@ -15,6 +15,7 @@ from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.state import OceanState, OceanSurfaceForcing, OceanTendencies
+from legoesm.ocean.frictional_heat import add_shares
 from legoesm.ocean.vertical import OceanZStarCoordinate
 from legoesm.ocean.physics.tendencies import zero_ocean_tendencies
 
@@ -59,6 +60,14 @@ class OceanPhysicsConfig(NamedTuple):
     # access to recipe-pinned constants so the inline `constants.g` buoyancy
     # reads (KPP/TKE/k_profiles) can be de-mirrored to read config.constants.g.
     constants: ConstantsConfig = ConstantsConfig()
+
+
+def _vertical_share(t: OceanTendencies, all_of_it: bool) -> tuple | None:
+    """Vertical exchange within ``(dT_dt, dS_dt)``: all of a mixing scheme's,
+    of any other what it states."""
+    if all_of_it:
+        return t.dT_dt.data, t.dS_dt.data
+    return None if t.dT_mixing is None else (t.dT_mixing, t.dS_mixing)
 
 
 def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
@@ -141,11 +150,14 @@ def _make_mle(cfg: MLEConfig, eos_fn: Callable | None = None) -> Callable:
         h_k = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord)
         mask = state.land_mask.data
         u_mask, v_mask = compute_face_masks(mask, grid)
+        moved = []
         dT_dt, dS_dt = mle_tracer_tendency_latlon_cgrid(
             state.T.data, state.S.data, rho_pot, N2,
-            mask, u_mask, v_mask, z_coord, J, grid, cfg, h_k=h_k,
+            mask, u_mask, v_mask, z_coord, J, grid, cfg, h_k=h_k, vertical_out=moved,
         )
-        return wrap_ocean_tendencies(None, None, dT_dt, dS_dt, state)
+        gap = jnp.where(h_k > 0.0, h_k, 1.0)
+        return wrap_ocean_tendencies(None, None, dT_dt, dS_dt, state)._replace(
+            dT_mixing=moved[0] / gap, dS_mixing=moved[1] / gap)
 
     return physics_fn
 
@@ -237,7 +249,7 @@ def make_ocean_physics(
         )
 
     fns = []
-    mixers = []        # those that exchange water vertically within a column
+    mixers = []        # those that do nothing but exchange water vertically
     lateral_fn = None  # the one sub-physics that takes the run's dt
 
     if config.vertical_mixing.scheme != "none":
@@ -355,7 +367,7 @@ def make_ocean_physics(
         # step can use the profiles without re-running KPP.
         K_v_sum = None
         A_v_sum = None
-        mixed = []
+        mixed = None
         if fns:
             first = _call(fns[0])
             du_dt = first.du_dt.data
@@ -366,8 +378,7 @@ def make_ocean_physics(
             dT_dt = first.dT_dt.data
             dS_dt = first.dS_dt.data
             deta_dt = first.deta_dt.data
-            if fns[0] in mixers:
-                mixed.append(first)
+            mixed = _vertical_share(first, fns[0] in mixers)
             if first.K_v is not None:
                 K_v_sum = first.K_v
             if first.A_v is not None:
@@ -377,8 +388,7 @@ def make_ocean_physics(
                 t = _call(fn)
                 du_dt = du_dt + t.du_dt.data
                 dv_dt = dv_dt + t.dv_dt.data
-                if fn in mixers:
-                    mixed.append(t)
+                mixed = add_shares(mixed, _vertical_share(t, fn in mixers))
                 if fn is not surface_fn:
                     du_fr, dv_fr = du_fr + t.du_dt.data, dv_fr + t.dv_dt.data
                 dT_dt = dT_dt + t.dT_dt.data
@@ -496,8 +506,8 @@ def make_ocean_physics(
             A_v=A_v_sum,
             du_friction=Field(data=du_fr, name="du_friction", dims=dims_3d, units="m/s^2"),
             dv_friction=Field(data=dv_fr, name="dv_friction", dims=dims_3d, units="m/s^2"),
-            dT_mixing=sum(t.dT_dt.data for t in mixed) if mixed else None,
-            dS_mixing=sum(t.dS_dt.data for t in mixed) if mixed else None,
+            dT_mixing=None if mixed is None else mixed[0],
+            dS_mixing=None if mixed is None else mixed[1],
         )
 
     return physics_fn

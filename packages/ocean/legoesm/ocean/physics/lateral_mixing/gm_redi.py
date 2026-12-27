@@ -36,7 +36,11 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from legoesm.core.operators_3d import gradient_x_3d, gradient_y_3d, divergence_3d
+from legoesm.core.operators_3d import (
+    content_divergence_3d,
+    gradient_x_3d,
+    gradient_y_3d,
+)
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo import pad_halo_4d as _pad_halo_4d
 
@@ -91,7 +95,6 @@ def _pad_for_gradient(field, grid):
     dg = getattr(grid, 'duogrid', None)
     offsets = None if dg is not None else grid.halo_interp_offsets
     return _pad_halo_4d(field, interp_offsets=offsets, duogrid=dg)
-from legoesm.ocean.physics.mixing import laplacian_viscosity_3d
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
 from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.physics.lateral_mixing._gm_redi_common import (
@@ -141,8 +144,8 @@ def validate_cubed_sphere_gm_redi_config(cfg: GMRediConfig) -> None:
     absent.  The lat-lon tapered tensor multiplies the Redi DIAGONAL by the DM95
     taper, which vanishes in the mixed layer, so it needs the explicit
     depth-masked complement to restore ``kappa_Redi`` horizontal mixing there.
-    The cubed-sphere diagonal (``laplacian_viscosity_3d(q, grid, kappa_Redi)``
-    in ``_tracer_tendency_gm_redi``) is NEVER tapered — it applies
+    The cubed-sphere diagonal (``kappa_Redi`` times the gradient, in
+    ``_tracer_tendency_gm_redi``) is NEVER tapered — it applies
     ``kappa_Redi * nabla^2 q`` at every level, mixed layer included — so the
     total boundary-layer horizontal diffusivity is already ``kappa_Redi`` by
     construction.  The default ``surface_complement=True`` is therefore honored;
@@ -240,8 +243,15 @@ def _tracer_tendency_gm_redi(
     grid: CubedSphereGrid,
     kappa_GM,
     kappa_Redi: float,
+    vertical_out: list | None = None,
+    h: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Compute GM+Redi tendency for a single tracer.
+
+    ``h`` (6, n, n, nlev): layer thickness [m], zero in dry cells, whose faces
+    are closed; default ``dz_ref`` times the Jacobian, all wet.
+
+    ``vertical_out`` gets the vertical flux's part of the tendency.
 
     Uses the full small-slope tensor formulation:
 
@@ -260,6 +270,7 @@ def _tracer_tendency_gm_redi(
     """
     eps = EPS
     dz_actual = z_coord.dz_ref * jacobian[..., jnp.newaxis]
+    h = dz_actual if h is None else h
 
     # Accept ``kappa_GM`` as either a scalar or an array.  When it is a
     # per-column field (shape matching ``jacobian``) add a trailing
@@ -315,10 +326,10 @@ def _tracer_tendency_gm_redi(
     # level) — this is the Ferrari (2008) surface complement made inherent: the
     # mixed-layer horizontal diffusivity is always kappa_Redi, so no separate
     # depth-masked complement term is needed (unlike the lat-lon tapered tensor).
-    dq_h = laplacian_viscosity_3d(q, grid, kappa_Redi)
-
-    # Off-diagonal: div[(kR-kG) * S * dq/dz]
-    dq_h = dq_h + divergence_3d(off_diag_x_full, off_diag_y_full, grid)
+    # Off-diagonal: div[(kR-kG) * S * dq/dz].  Both as one flux between layers.
+    dq_h = content_divergence_3d(
+        kappa_Redi * dq_dx + off_diag_x_full,
+        kappa_Redi * dq_dy + off_diag_y_full, h, grid)
 
     # === Vertical flux ===
     # F_z at interfaces = (kR + kG) * (Sx*dq/dx + Sy*dq/dy) + kR * S^2 * dq/dz
@@ -328,8 +339,11 @@ def _tracer_tendency_gm_redi(
 
     # Vertical flux divergence at full levels (uses jnp.pad inside the
     # shared helper for a single Pad HLO op vs alloc-zeros + concatenate).
-    dq_vert = vertical_flux_divergence(F_z, dz_actual, eps)
+    F_z = jnp.where(jnp.minimum(h[..., :-1], h[..., 1:]) > 0.0, F_z, 0.0)
+    dq_vert = vertical_flux_divergence(F_z, jnp.where(h > 0.0, h, 1.0), eps)
 
+    if vertical_out is not None:
+        vertical_out.append(dq_vert)
     return dq_h + dq_vert
 
 
@@ -343,6 +357,7 @@ def gm_redi_lateral_mixing(
     jacobian: jnp.ndarray,
     grid: CubedSphereGrid,
     cfg: GMRediConfig,
+    h: jnp.ndarray | None = None,
 ) -> LateralMixingOutput:
     """Apply GM-Redi lateral mixing with full small-slope tensor.
 
@@ -355,6 +370,9 @@ def gm_redi_lateral_mixing(
     jacobian : array (6, n, n)
     grid : CubedSphereGrid
     cfg : GMRediConfig
+    h : array (6, n, n, nlev), optional
+        Layer thickness [m], zero in dry cells; default ``dz_ref`` times the
+        Jacobian, no land.
 
     Returns
     -------
@@ -394,15 +412,17 @@ def gm_redi_lateral_mixing(
         )
 
     # Tracer tendencies with full GM+Redi tensor
+    vertical = []
     dT_dt = _tracer_tendency_gm_redi(
-        T, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi
+        T, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, vertical, h
     )
     dS_dt = _tracer_tendency_gm_redi(
-        S, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi
+        S, S_x, S_y, z_coord, jacobian, grid, kappa_GM, cfg.kappa_Redi, vertical, h
     )
 
     # GM/Redi does not produce momentum tendencies
     du_dt = jnp.zeros_like(u)
     dv_dt = jnp.zeros_like(v)
 
-    return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt)
+    return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt,
+                               dT_vertical=vertical[0], dS_vertical=vertical[1])

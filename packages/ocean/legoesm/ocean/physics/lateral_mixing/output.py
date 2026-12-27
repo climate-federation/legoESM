@@ -13,3 +13,6 @@ class LateralMixingOutput(NamedTuple):
     dv_dt: jnp.ndarray
     dT_dt: jnp.ndarray
     dS_dt: jnp.ndarray
+    # share of dT_dt, dS_dt from the vertical part of the fluxes
+    dT_vertical: jnp.ndarray | None = None
+    dS_vertical: jnp.ndarray | None = None

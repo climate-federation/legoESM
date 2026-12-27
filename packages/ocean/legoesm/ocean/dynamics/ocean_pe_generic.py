@@ -128,13 +128,6 @@ def _as_tuple(x: Any) -> tuple:
     return x if isinstance(x, tuple) else (x,)
 
 
-def add_shares(a: tuple | None, b: tuple | None) -> tuple | None:
-    """Sum of two tuples of tendency shares; None (or Nones) = no share."""
-    if b is None or b[0] is None:
-        return a
-    return b if a is None else tuple(x + y for x, y in zip(a, b))
-
-
 def continuity(vel: Faces, h_face: Faces, face_masks: Faces, grid_ops: Any,
                z_coord: Any) -> tuple[jax.Array, jax.Array]:
     """Per-level thickness-flux divergence and the diagnosed ``w``."""

@@ -20,7 +20,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.ocean.vertical import compute_layer_thickness
 
-__all__ = ["add_heat_to_column", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
+__all__ = ["add_heat_to_column", "add_shares", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
            "free_surface_loss", "friction_heat_on_cells",
            "potential_energy_of_mixing", "resolve_frictional_heating",
            "warn_if_friction_is_lost"]
@@ -92,6 +92,13 @@ def _potential_energy_change(T, S, dT, dS, h, eos_fn, rho_0, g):
     return -g / rho_0 * jnp.sum(depth * drho, axis=-1)
 
 
+def add_shares(a: tuple | None, b: tuple | None) -> tuple | None:
+    """Sum of two tuples of tendency shares; None (or Nones) = no share."""
+    if b is None or b[0] is None:
+        return a
+    return b if a is None else tuple(x + y for x, y in zip(a, b))
+
+
 def friction_heat_on_cells(kinetic_energy, *face_loss, c_sw=constants.c_sw):
     """Heat [K m] of each water column from the losses at its faces.
 
@@ -136,7 +143,7 @@ def flush_heat_residual(state, z_coord, config, dtype):
     q = jnp.asarray(state.heat_residual.data, f64) * wet
     T = jnp.asarray(state.T.data, f64)
     dT = jnp.where(wet > 0.0, q / jnp.where(wet > 0.0, col, 1.0), 0.0)
-    T_st = (T + dT[..., None]).astype(dtype)
+    T_st = (T + dT[..., None] * (h > 0.0)).astype(dtype)      # no water below the floor
     q_left = (q - jnp.sum(h * (T_st.astype(f64) - T), axis=-1)) * wet
     return state._replace(
         T=state.T.replace(data=T_st),

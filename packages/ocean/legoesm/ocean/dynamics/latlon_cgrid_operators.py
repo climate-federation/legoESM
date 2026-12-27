@@ -365,6 +365,22 @@ def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
 # Divergence operator (face velocities -> cell center)
 # =============================================================================
 
+def content_divergence_cgrid(F_u: jnp.ndarray, F_v: jnp.ndarray, h: jnp.ndarray,
+                             grid) -> jnp.ndarray:
+    """``div(h_face F) / h`` of a tracer flux density at the faces.
+
+    What leaves a layer enters its neighbour: ``sum(area h div) = 0`` to
+    round-off.  ``h`` (zero in dry cells, whose faces close) is the thickness
+    of the content it is applied to; faces take the thinner side."""
+    return (divergence_cgrid(F_u * min_cell_to_uface(h), F_v * min_cell_to_vface(h, grid), grid)
+            / jnp.where(h > 0.0, h, 1.0))
+
+
+def content_diffusion_cgrid(q: jnp.ndarray, h: jnp.ndarray, grid) -> jnp.ndarray:
+    """``div(h_face grad q) / h``, conserving as :func:`content_divergence_cgrid`."""
+    return content_divergence_cgrid(gradient_x_cgrid(q, grid), gradient_y_cgrid(q, grid), h, grid)
+
+
 def bilaplacian_cgrid(
     f: jnp.ndarray,
     grid: LatLonGrid,

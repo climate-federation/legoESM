@@ -1,14 +1,18 @@
 """Biharmonic lateral mixing.
 
-Wraps hyperdiffusion_3d from core/operators_3d.py.
-Velocity is masked (no-slip), tracers unmasked.
+Velocity: ``hyperdiffusion_3d``, zero on land (no slip).  Tracers:
+``content_diffusion_3d`` twice, closed at coasts.
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
-from legoesm.core.operators_3d import hyperdiffusion_3d
+from legoesm.core.operators_3d import (
+    content_diffusion_3d,
+    hyperdiffusion_3d,
+    laplacian_compact_3d,
+)
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.lateral_mixing.config import BiharmonicConfig
@@ -77,6 +81,7 @@ def biharmonic_lateral_mixing(
     grid: CubedSphereGrid,
     cfg: BiharmonicConfig,
     dt: float | None = None,
+    h: jnp.ndarray | None = None,
 ) -> LateralMixingOutput:
     """Apply biharmonic lateral mixing.
 
@@ -89,6 +94,8 @@ def biharmonic_lateral_mixing(
     cfg : BiharmonicConfig
     dt : float, optional
         The run's timestep [s]; required when ``cfg.enforce_cfl``.
+    h : array (6, n, n, nlev), optional
+        Layer thickness [m], zero below the sea floor; default: equal layers.
 
     Returns
     -------
@@ -171,11 +178,13 @@ def biharmonic_lateral_mixing(
         tr_stack = jnp.stack([T_filled, S_filled], axis=-1)  # (6, n, n, nlev, 2)
         n_face, n_i, n_j, nlev_t, n_pair = tr_stack.shape
         tr_flat = tr_stack.reshape(n_face, n_i, n_j, nlev_t * n_pair)
-        tr_hyper = hyperdiffusion_3d(
-            tr_flat, grid, B_tr_eff, compact_outer=cfg.compact_outer,
-        )
-        tr_hyper = tr_hyper.reshape(n_face, n_i, n_j, nlev_t, n_pair)
-        dT_dt = tr_hyper[..., 0] * mask_3d
-        dS_dt = tr_hyper[..., 1] * mask_3d
+        # The outer step moves content between layers, none into land, so
+        # heat and salt are conserved whatever the inner one returns.
+        h_wet = jnp.where(mask_3d > 0.5, jnp.ones_like(T) if h is None else h, 0.0)
+        tr_hyper = content_diffusion_3d(
+            laplacian_compact_3d(tr_flat, grid), -B_tr_eff,
+            jnp.repeat(h_wet, n_pair, axis=-1), grid, compact=cfg.compact_outer,
+        ).reshape(n_face, n_i, n_j, nlev_t, n_pair)
+        dT_dt, dS_dt = tr_hyper[..., 0], tr_hyper[..., 1]
 
     return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt)

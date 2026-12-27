@@ -66,10 +66,10 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     min_cell_to_edge,
     vertex_thickness_hybrid,
 )
+from legoesm.ocean.frictional_heat import add_shares
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
-    add_shares,
     ocean_baroclinic_tendencies,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -674,7 +674,6 @@ def _mpas_tendencies_outside_core(
     # field instead of being called twice per timestep — eliminates the
     # per-tracer kernel duplication.  Vertical diffusion stays per-tracer
     # because ``_vertical_diffusion`` hard-codes the vertical axis at -1.
-    h_safe = jnp.maximum(h_k, 1e-10)  # (nCells, nlev)
     tracer_stack = jnp.stack([T_3d, S_3d], axis=-1)  # (nCells, nlev, 2)
     nCells_t, nlev_t, n_tracers = tracer_stack.shape
 
@@ -705,12 +704,15 @@ def _mpas_tendencies_outside_core(
         # interleaved layout [gradT_0, gradS_0, gradT_1, gradS_1, ...].
         # Repeat mask per-level to match: [mask_0, mask_0, mask_1, mask_1, ...].
         _tracer_edge_mask = jnp.repeat(edge_mask_3d, n_tracers, axis=1)  # (nEdges, nlev*2)
+        # Fluxes between layers of the step's thickness: what leaves one cell
+        # enters the next, also where one is cut (0.05 W/m2 leaked before).
+        h_tr = jnp.repeat(h_k, n_tracers, axis=1)
+        _tracer_edge_mask = _tracer_edge_mask * min_cell_to_edge(h_tr, mesh)
         grad_flat = _tracer_grad_flat_pre * _tracer_edge_mask
-        _inner_lap_div = divergence_cell_3d(grad_flat, mesh)
+        _inner_lap_div = divergence_cell_3d(grad_flat, mesh) / jnp.where(h_tr > 0.0, h_tr, 1.0)
     if config.K_h > 0:
-        # Reshape to (nCells, nlev, 2) so h_safe and h_k broadcast via [:, :, None].
         div_stack = _inner_lap_div.reshape(nCells_t, nlev_t, n_tracers)
-        diff_stack = config.K_h * div_stack / h_safe[..., None] * h_k[..., None]
+        diff_stack = config.K_h * div_stack
     else:
         diff_stack = jnp.zeros_like(tracer_stack)
 
@@ -718,9 +720,7 @@ def _mpas_tendencies_outside_core(
     # as the latlon ``bilaplacian_cgrid`` wiring: ``bilaplacian_cell_3d``
     # returns ∇²(∇²f), so the physical dissipation sign is applied at the
     # call site.  The ``mask`` kwarg zeros gradients at coastlines and the
-    # intermediate Laplacian on land on both passes; the trailing
-    # ``/ h_safe * h_k`` factor is ≈1 on wet cells and a dry-cell safety
-    # guard where h_k → 0.
+    # intermediate Laplacian on land on both passes.
     if config.K_bih > 0:
         # Inline the bilaplacian: inner = ``div(grad*edge_mask_3d) *
         # cell_mask`` (already partially computed above as
@@ -734,12 +734,8 @@ def _mpas_tendencies_outside_core(
         if halo_refresh is not None:
             (inner_lap_masked,) = halo_refresh.cells(inner_lap_masked)
         outer_grad = gradient_edge_3d(inner_lap_masked, mesh) * _tracer_edge_mask
-        outer_div = divergence_cell_3d(outer_grad, mesh)
-        bilap_flat = outer_div * mask[:, jnp.newaxis]
-        bilap_stack = bilap_flat.reshape(nCells_t, nlev_t, n_tracers)
-        diff_stack = diff_stack - (
-            config.K_bih * bilap_stack / h_safe[..., None] * h_k[..., None]
-        )
+        outer_div = divergence_cell_3d(outer_grad, mesh) / jnp.where(h_tr > 0.0, h_tr, 1.0)
+        diff_stack = diff_stack - config.K_bih * outer_div.reshape(nCells_t, nlev_t, n_tracers)
 
     # Mask land cells (mask broadcasts via [..., None, None] over level + tracer)
     diff_stack = diff_stack * mask[:, jnp.newaxis, jnp.newaxis]
