@@ -34,7 +34,7 @@ from legoesm.land.soil_albedo import (
 from legoesm.land.global_surface_data import interp_annual, interp_monthly
 
 from legoesm.land.boundary_data._internals import (
-    CI_DEFAULT, KN_DEFAULT, ALF_DEFAULT,
+    CI_DEFAULT, ALF_DEFAULT,
     M_C3, M_C4, B0_C3, B0_C4,
     TGC_DEFAULT_C, HC_MIN_M,
     EMISS_VEG, RZ0M_BARE,
@@ -253,7 +253,7 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     an = wet_soil_albedo(dry_nir, sat_nir, theta_top)
     lp = CanopyLandParams(
         LAI=LAI, hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
-        CI=full(CI_DEFAULT), kn=full(KN_DEFAULT),
+        CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=Vcmax25_C3, Vcmax25_C4_leaf=Vcmax25_C4,
         m_C3=full(M_C3), m_C4=full(M_C4),
         b0_C3=full(B0_C3), b0_C4=full(B0_C4),

@@ -44,8 +44,7 @@ S_0 is the shared ``legoesm.constants`` value.  DEPARTURES / numeric guards
 stays exact): the cos Z <= 0.01 low-sun branch of the split (all of sw_down
 handed on as diffuse), the SZA > 89 deg night guard with the
 kb = kk_Pb = 50 night sentinel, the fSun clip to [0, 1] and LAI > 0 zeroing,
-the max(., 0) floors on the scattered-sunlit and shaded down-fluxes, the
-max(kn CI, 1e-6) / max(kn + kb LAI, 1e-6) profile-integral guards, and the
+the max(., 0) floors on the scattered-sunlit and shaded down-fluxes, and the
 tanh day-weight ramp (centre 30, half-width 20 W m-2 in beam SW) that fades
 fSun TOWARD zero at dusk (weight ~0.047 at zero beam SW — never exactly zero).
 The SZA > 89 deg sentinel only swaps in the sentinel extinction; it does NOT
@@ -269,20 +268,25 @@ def split_sw_components(
 # Shortwave radiative transfer
 # ---------------------------------------------------------------------------
 
+def _decay_mean(y):
+    """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
+    near_zero = jnp.abs(y) < 0.02   # coeff-ok: Taylor series there; the quotient's derivatives lose digits
+    series = 1.0
+    for k in range(7, 1, -1):
+        series = 1.0 - y / k * series
+    y_safe = jnp.where(near_zero, 1.0, y)
+    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
+
+
 def _vcmax_sun_shade(LAI, CI, kn, kb, Vcmax25_C3_leaf, Vcmax25_C4_leaf):
     """Canopy Vcmax25 sunlit/shaded split on the exponential nitrogen profile
-    (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked."""
-    kn_kb_Lc = kn + kb * LAI
-    LAI_Vc3  = LAI * Vcmax25_C3_leaf
-    # Guard against kn*CI → 0
-    kn_CI_safe = jnp.maximum(kn * CI, 1e-6)
-    Vcmax25_C3Tot = LAI_Vc3 * (1.0 - jnp.exp(-kn * CI)) / kn_CI_safe
-    Vcmax25_C3Sun = LAI_Vc3 * (1.0 - jnp.exp(-CI * kn_kb_Lc)) / jnp.maximum(kn_kb_Lc, 1e-6)
-    LAI_Vc4  = LAI * Vcmax25_C4_leaf
-    Vcmax25_C4Tot = LAI_Vc4 * (1.0 - jnp.exp(-kn * CI)) / kn_CI_safe
-    Vcmax25_C4Sun = LAI_Vc4 * (1.0 - jnp.exp(-CI * kn_kb_Lc)) / jnp.maximum(kn_kb_Lc, 1e-6)
-    return (Vcmax25_C3Sun, Vcmax25_C3Tot - Vcmax25_C3Sun,
-            Vcmax25_C4Sun, Vcmax25_C4Tot - Vcmax25_C4Sun)
+    (Sellers 1985 / DifferBESS): (C3 sun, C3 shade, C4 sun, C4 shade), unmasked.
+    ``kn * CI`` is the decay exponent over the whole canopy."""
+    total = LAI * _decay_mean(kn * CI)
+    sunlit = LAI * CI * _decay_mean(CI * (kn + kb * LAI))
+    Vcmax25_C3Sun, Vcmax25_C4Sun = Vcmax25_C3_leaf * sunlit, Vcmax25_C4_leaf * sunlit
+    return (Vcmax25_C3Sun, Vcmax25_C3_leaf * total - Vcmax25_C3Sun,
+            Vcmax25_C4Sun, Vcmax25_C4_leaf * total - Vcmax25_C4Sun)
 
 
 def _day_weight(PAR_dir, NIR_dir):
@@ -323,7 +327,7 @@ def canopy_shortwave_rt(
     ALB_VIS, ALB_NIR  : (ncol,) visible and NIR albedo [-]
     Vcmax25_C3_leaf,
     Vcmax25_C4_leaf   : (ncol,) per-leaf Vcmax25 [μmol m-2 s-1]
-    kn                : (ncol,) nitrogen extinction coefficient [-]
+    kn                : (ncol,) nitrogen decay over the whole canopy, divided by CI [-]
 
     Returns
     -------
