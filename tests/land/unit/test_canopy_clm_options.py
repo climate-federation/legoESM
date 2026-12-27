@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
+from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.solar import solar_declination
 from legoesm.land.boundary_data import (
@@ -125,7 +126,7 @@ def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
     for k, leaf in enumerate(("Sun", "Sh")):
         Tf, An, H = float(x[k]), float(out[f"An_{leaf}"]), float(out[f"H_{leaf}"])
         assert abs(Tf - Tc) > 1e-5 and An > 0
-        mol = float(b.Ps) / (8.314462 * Tf)                                                  # m s-1 -> mol m-2 s-1
+        mol = float(b.Ps) / (constants.R_universal * Tf)                                                  # m s-1 -> mol m-2 s-1
         gb = mol * H / (float(b.rhoa) * float(b.Cp) * (Tf - Tc))
         gs = mol * float(out[f"gs_{leaf}"])
         cs = float(b.Ca) - 1.4 * An / gb
@@ -137,6 +138,21 @@ def test_solved_canopy_satisfies_clms_leaf_surface_equations(name, LE_module):
         assert ci.max() < 0.1 * float(b.Ca)                   # a floor there would let uptake exceed the supply
 
 
+@pytest.mark.parametrize("fSun", [0.06, 0.08, 0.1])
+def test_few_sunlit_leaves_keep_the_blend_of_both_leaf_equations(fSun):
+    """Where the solver leans the sunlit leaf on the shaded one, its CO2 row is a blend; the form that bounds trial
+    states must not shift that blend."""
+    b, x, ok, out = _solve(**dict(DRY_C4, fSun=fSun, Vcmax25_C4Sun=2.0, ASW_Sun=60.0, APAR_Sun=80.0))
+    assert bool(ok)
+    # the sunlit temperature is a blend too, so the boundary layer comes from the shaded leaves, by area
+    Rb_Sh = float(b.rhoa) * float(b.Cp) * float(x[1] - x[4]) / float(out["H_Sh"])
+    mol = float(b.Ps) / (constants.R_universal * float(x[0]))
+    gb = mol / Rb_Sh * fSun / (1 - fSun)
+    supply = float(b.Ca) - float(out["An_Sun"]) * (1.4 / gb + 1.6 / (mol * float(out["gs_Sun"])))
+    w = 0.5 * (1 - np.tanh((fSun - 0.08) / 0.03))
+    np.testing.assert_allclose(w * float(x[2] - x[3]) + (1 - w) * (float(x[2]) - supply), 0.0, atol=0.3)
+
+
 def test_leaf_surface_layer_at_night_and_in_full_drought():
     night = dict(APAR_Sun=0.0, APAR_Sh=0.0, ASW_Sun=0.0, ASW_Sh=0.0, ASW_Soil=0.0, SZA=90.0, fSun=0.5)
     drought = dict(m=0.0, b0=0.0, Vcmax25_Sun=0.0, Vcmax25_Sh=0.0)
@@ -144,7 +160,7 @@ def test_leaf_surface_layer_at_night_and_in_full_drought():
         b, x, ok, out = _solve(**forcing)
         assert bool(ok) and float(out["An_Sun"]) == float(out["An_Sh"]) == 0.0
         np.testing.assert_allclose(x[2:4], b.Ca, rtol=1e-6)
-        np.testing.assert_allclose(float(out["gs_Sh"]) * float(b.Ps) / (8.314462 * float(x[1])), gs, rtol=2e-3)
+        np.testing.assert_allclose(float(out["gs_Sh"]) * float(b.Ps) / (constants.R_universal * float(x[1])), gs, rtol=2e-3)
 
 
 @pytest.mark.parametrize("name, value, step", [("cv", 0.01, 1e-5), ("m", 9.0, 1e-2), ("Vcmax25_Sun", 40.0, 0.05),
@@ -202,7 +218,7 @@ def test_stems_take_light_but_no_capacity(monkeypatch, scheme):
     used = []                                                 # what the leaf solve is handed
     real = two_leaf_canopy.CanopyForcingBundle
     monkeypatch.setattr(two_leaf_canopy, "CanopyForcingBundle", lambda **k: used.append(k) or real(**k))
-    out, rt, lp = _run(monkeypatch, stems_absorb_light=True, sw_scheme=scheme)
+    out, rt, lp = _run(monkeypatch, stems_in_canopy=True, sw_scheme=scheme)
     base, rt0, _ = _run(monkeypatch, sw_scheme=scheme)
     shade, rt1, _ = _run(monkeypatch, sw_scheme=scheme, lp_changes={"LAI": lp.LAI + 0.8})
     with_stems = used[0]
@@ -226,11 +242,47 @@ def test_stems_take_light_but_no_capacity(monkeypatch, scheme):
     assert (np.asarray(out.gpp) < np.asarray(base.gpp)).all()
 
 
+@pytest.mark.parametrize("stomata", ["ball_berry", "ball_berry_clm"])
+def test_stems_give_off_the_heat_they_absorb(stomata):
+    """Sensible heat of the canopy = temperature excess over the boundary layer of leaf + stem area, for leafy, nearly
+    leafless and leafless plants; the leafless one takes up no carbon and hardly loses water."""
+    LAI = jnp.asarray([4.5, 1.0, 0.1, 1e-3, 1e-7, 0.0])
+    out, _, lp = _run(stems_in_canopy=True, stomatal_model=stomata, lp_changes={"LAI": LAI, "fC4": jnp.zeros(6)})
+    assert np.asarray(out.converged).all()
+    wind = np.sqrt(np.asarray(out.tau_mag) / 1.17)                                       # friction velocity
+    rb = 1.0 / (TwoLeafCanopyConfig().cv * np.sqrt(wind / 0.025))
+    excess = np.asarray(out.fSun * (out.Tf_Sun - out.T_canopy_air) + (1 - out.fSun) * (out.Tf_Sh - out.T_canopy_air))
+    np.testing.assert_allclose(out.H_canopy, 1.17 * constants.c_pd * np.asarray(LAI + 0.8) * excess / rb, rtol=0.02, atol=1.0)
+    assert np.abs(np.asarray(out.Tf_Sun - out.T_canopy_air)).max() < 15                  # nothing overheats
+    assert abs(float(out.gpp[-1])) < 1e-9 * float(out.gpp[0]) + 1e-10                    # gC m-2 s-1
+    assert abs(float(out.LE_canopy[-1])) < 1.0 and float(out.H_canopy[-1]) > 5
+
+
+@pytest.mark.parametrize("module", ["leaf_energy_balance_bt", "leaf_energy_balance_pm"])
+def test_only_the_leaves_transpire(module):
+    """A canopy of which the leaves are 30 %: vapour flux of leaves with a boundary layer of their own, heat of all."""
+    from legoesm.land.canopy import energy_balance as eb
+    Tf, Tc, qc, Rb, share = 303.0, 300.0, 0.012, 12.0, 0.3
+    e, es, vpd, rh, d1, d2, gamma = eb.canopy_met_variables(PS, Tc, qc, 0.05)
+    common = dict(An=15.0, ASW=200.0, ALW=-20.0, Tf=Tf, Ps=PS, Ca=CA, Tc=Tc, VPD_c=vpd, RH_c=rh, Cp=constants.c_pd, rhoa=1.17,
+                  m=9.0, b0=0.01, stomatal_model="ball_berry_clm", le_cap_mode="off")
+    common |= (dict(q_f=eb.saturation_specific_humidity(Tf, PS), q_c=qc, lam=constants.L_v) if module.endswith("bt")
+               else dict(desTc=d1, ddesTc=d2, gamma_c=gamma))
+    f = getattr(eb, module)
+    Rn, LE, H, Tnew, gs, ci = f(**common, Rb=Rb, leaf_share=share)
+    np.testing.assert_allclose(Tnew, Tc + Rb * H / (1.17 * constants.c_pd), rtol=1e-12)          # heat: the whole canopy
+    own = f(**common, Rb=Rb / share)
+    np.testing.assert_allclose(ci, own[5], rtol=1e-12)
+    np.testing.assert_allclose(1 / (Rb + 1 / gs), 1 / (Rb / share + 1 / own[4]), rtol=1e-12)
+    if module.endswith("bt"):
+        np.testing.assert_allclose(LE, own[1], rtol=1e-12)
+
+
 def test_canopy_without_stems_is_unchanged_and_missing_stem_area_raises():
     zero = {"SAI_dom": jnp.zeros(6)}
-    np.testing.assert_allclose(_run(stems_absorb_light=True, lp_changes=zero)[0].gpp, _run()[0].gpp, rtol=1e-12)
+    np.testing.assert_allclose(_run(stems_in_canopy=True, lp_changes=zero)[0].gpp, _run()[0].gpp, rtol=1e-12)
     with pytest.raises(ValueError, match="SAI_dom"):
-        _run(stems_absorb_light=True, lp_changes={"SAI_dom": None})
+        _run(stems_in_canopy=True, lp_changes={"SAI_dom": None})
 
 
 # --- plant mixture ----------------------------------------------------------------------------------------------
@@ -312,7 +364,7 @@ def test_photoperiod_reaches_the_land_step():
 
 
 def test_switches_must_be_plain_booleans():
-    for name in ("photoperiod_capacity", "stems_absorb_light", "plant_mixture"):
+    for name in ("photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
         assert getattr(TwoLeafCanopyConfig(), name) is False
         with pytest.raises((TypeError, ValueError)):
             TwoLeafCanopyConfig(**{name: "yes"}).validate()

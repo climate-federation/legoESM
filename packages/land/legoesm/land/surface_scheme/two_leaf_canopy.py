@@ -456,23 +456,27 @@ def compute_two_leaf_canopy_fluxes(
 
     # Stems and dead leaves shade like leaves and mix evenly with them, but hold no
     # capacity: the partition runs on leaf + stem area with the capacity diluted by
-    # the leaf share, and the leaves use that share of the absorbed light.  All of
-    # the absorbed energy stays in the leaf energy balance.  KNOWN DIFFERENCE vs CLM
+    # the leaf share, and the leaves use that share of the absorbed light.  The canopy
+    # solve then runs on the same area: all of it absorbs, emits longwave and gives
+    # off heat, only the leaves transpire.  KNOWN DIFFERENCE vs CLM
     # (SurfaceAlbedoMod vcmaxcintsun): there the stems shade the leaves but not the
     # capacity of the leaves, so sunlit leaves get more than the capacity at the
     # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
-    shading, leaf_share = LAI, 1.0
-    if cc.stems_absorb_light:
+    canopy_area, leaf_share = LAI, None
+    if cc.stems_in_canopy:
         stems = _get(lp, "SAI_dom", None)
         if stems is None:
-            raise ValueError("stems_absorb_light needs CanopyLandParams.SAI_dom")
-        shading = LAI + stems
-        leaf_share = LAI / jnp.maximum(shading, 1e-6)
+            raise ValueError("stems_in_canopy needs CanopyLandParams.SAI_dom")
+        canopy_area = LAI + stems
+        # the floor keeps a leafless canopy finite; it holds no capacity then
+        leaf_share = jnp.maximum(LAI / jnp.maximum(canopy_area, 1e-6), 1e-6)
+        Vc3_leaf_stressed, Vc4_leaf_stressed = (
+            v * LAI / jnp.maximum(canopy_area, 1e-6) for v in (Vc3_leaf_stressed, Vc4_leaf_stressed))
     if cc.sw_scheme == "ryu":
         sw_rt = canopy_shortwave_rt(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, shading, CI, ALB_VIS, ALB_NIR,
-            Vc3_leaf_stressed * leaf_share, Vc4_leaf_stressed * leaf_share, kn)
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
+            Vc3_leaf_stressed, Vc4_leaf_stressed, kn)
     elif cc.sw_scheme == "two_stream":
         _optics = [_get(lp, f"leaf_{n}", None) for n in _TWO_STREAM_OPTICS_FIELDS]
         if any(o is None for o in _optics):
@@ -482,13 +486,13 @@ def compute_two_leaf_canopy_fluxes(
                 "them (fill them with radiative_transfer.two_stream_leaf_optics(pft))")
         sw_rt = canopy_shortwave_two_stream(
             PAR_dir, PAR_diff, NIR_dir, NIR_diff, UV,
-            SZA, shading, CI, ALB_VIS, ALB_NIR,
-            Vc3_leaf_stressed * leaf_share, Vc4_leaf_stressed * leaf_share, kn,
+            SZA, canopy_area, CI, ALB_VIS, ALB_NIR,
+            Vc3_leaf_stressed, Vc4_leaf_stressed, kn,
             TwoStreamLeafOptics(*_optics), cc.two_stream_clip_width)
     else:
         raise ValueError(f"unknown sw_scheme {cc.sw_scheme!r}; must be one of "
                          "('ryu', 'two_stream')")
-    if cc.stems_absorb_light:
+    if cc.stems_in_canopy:
         sw_rt = sw_rt._replace(APAR_Sun=sw_rt.APAR_Sun * leaf_share,
                                APAR_Sh=sw_rt.APAR_Sh * leaf_share)
 
@@ -543,7 +547,7 @@ def compute_two_leaf_canopy_fluxes(
 
     def _build_bundle(Ts_bc):
         return CanopyForcingBundle(
-            LAI=LAI, SZA=SZA, La=forcing.lw_down,
+            LAI=canopy_area, SZA=SZA, La=forcing.lw_down,
             epsf=_bcast(cc.epsf if _epsf_col is None else _epsf_col),
             epss=_bcast(cc.epss if ground_emissivity is None else ground_emissivity),
             fSun=sw_rt.fSun,
@@ -562,6 +566,7 @@ def compute_two_leaf_canopy_fluxes(
             fwet=(jnp.zeros_like(w_frac_rz) if fwet is None
                   else jnp.broadcast_to(fwet, w_frac_rz.shape)),
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            leaf_share=leaf_share,
         )
 
     def _solve_one_col(x0, bun):

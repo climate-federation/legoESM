@@ -740,7 +740,9 @@ def run(args) -> int:
         else:
             state = init_multilayer_land_state(ncol, config, T_init=288.0)
             state = state._replace(T_soil=jnp.broadcast_to(T0[:, None], state.T_soil.shape))
-        if args.growth_temperature and state.TgC is None:
+        if not args.growth_temperature:
+            state = state._replace(TgC=None)       # also when a restart carries one
+        elif state.TgC is None:
             # The 30-day mean forgets this start within a season.
             state = state._replace(TgC=state.T_soil[:, 0] - constants.T_freeze)
 

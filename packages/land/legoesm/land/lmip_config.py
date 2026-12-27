@@ -79,7 +79,7 @@ _SURFACE_SCHEMES = ("two_leaf_canopy", "simple_seb")
 _BULK_SCHEMES = ("most", "constant")
 _STOMATA_MODELS = ("ball_berry", "medlyn", "ball_berry_clm")
 # Switches of the two-leaf canopy (CanopyConfig fields of the same name).
-CANOPY_SWITCHES = ("photoperiod_capacity", "stems_absorb_light", "plant_mixture")
+CANOPY_SWITCHES = ("photoperiod_capacity", "stems_in_canopy", "plant_mixture")
 # Option of the land state, not of the canopy: leaf capacity acclimates to the
 # running 30-day mean air temperature (state.TgC); off = 25 degC everywhere.
 _GROWTH_TEMPERATURE = "growth_temperature"

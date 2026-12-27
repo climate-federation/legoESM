@@ -349,10 +349,11 @@ class CanopyConfig(NamedTuple):
     # derived from it, times (day length / longest day of the year)^2, CLM4.5
     # technical note eq. 8.24.  Needs the caller's latitude.  Appended.
     photoperiod_capacity: bool = False
-    # Stems and dead leaves (``CanopyLandParams.SAI_dom``) take their share of
-    # the light the canopy absorbs, as in CLM (absorbed PAR per unit of leaf +
-    # stem area); leaf capacity stays that of the leaves.  Appended.
-    stems_absorb_light: bool = False
+    # Stems and dead leaves (``CanopyLandParams.SAI_dom``) belong to the canopy
+    # as in CLM: they take their share of the light, emit longwave and exchange
+    # heat; capacity and transpiration stay those of the leaves.  KNOWN
+    # DIFFERENCE vs CLM: roughness and displacement follow the leaves.  Appended.
+    stems_in_canopy: bool = False
     # C4 share and leaf capacity are those of all plant types of a cell, each
     # weighted with its leaf area, instead of the dominant type's.  Read where
     # the gridded canopy parameters are built.  Appended.
@@ -403,7 +404,7 @@ class CanopyConfig(NamedTuple):
                 "two_stream_clip_width must be <= 1 (the smoothing bands at 0 and 1 of "
                 f"the sunlit share would overlap), got {self.two_stream_clip_width!r}")
         for _f in ("implicit_ground_flux", "fallback_from_last_iterate",
-                   "photoperiod_capacity", "stems_absorb_light", "plant_mixture"):
+                   "photoperiod_capacity", "stems_in_canopy", "plant_mixture"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
         return self

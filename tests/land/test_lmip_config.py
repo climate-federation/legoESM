@@ -165,7 +165,7 @@ def test_bad_stomatal_model_raises():
         validate_config(bad)
 
 
-@pytest.mark.parametrize("key, value", [("photoperiod_capacity", True), ("stems_absorb_light", True),
+@pytest.mark.parametrize("key, value", [("photoperiod_capacity", True), ("stems_in_canopy", True),
                                         ("plant_mixture", True), ("growth_temperature", True),
                                         ("stomatal_model", "ball_berry_clm")])
 def test_canopy_options_need_the_two_leaf_canopy(key, value):

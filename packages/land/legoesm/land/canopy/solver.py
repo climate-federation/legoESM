@@ -216,6 +216,9 @@ class CanopyForcingBundle(NamedTuple):
     # snow the driver passes the snow-weighted (1-w) L_v + w L_s (#1875); leaves
     # keep ``lam``.
     lam_soil: jax.Array | None = None
+    # Leaves' share [-] of the canopy area ``LAI`` when that counts stems too
+    # (CanopyConfig.stems_in_canopy); None = the canopy is all leaves.
+    leaf_share: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -237,13 +240,13 @@ def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
     return capped_relative_humidity(e_c, saturation_vapor_pressure_aerk(Tf), rh_cap_width)
 
 
-def _reachable_leaf_co2(Ci, Ci_new, Ca):
-    """``Ci_new = Ca - drop`` rewritten as ``Ca Ci / (Ci + drop)``: the same solution
-    ``Ci = Ca - drop``, but between 0 and ``Ca`` for a trial uptake that asks for more
-    CO2 than the air holds.  The guard holds no solution: uptake ends at the
-    compensation point, above 1 umol mol-1 for C4 and far higher for C3 leaves."""
+def _co2_row_factor(Ci, Ci_new, Ca):
+    """Factor of the leaf-CO2 rows for ``"ball_berry_clm"``.  A trial uptake can ask
+    for more CO2 than the air holds and send ``Ci_new = Ca - drop`` far below zero;
+    times ``Ci / (Ci + drop)`` the row stays within ``Ca``.  The factor is positive,
+    so every root is that of the row itself."""
     c = jnp.maximum(Ci, 1e-3)   # coeff-ok: photosynthesis' own guard on the leaf CO2
-    return Ca * c / (c + Ca - Ci_new)
+    return c / (c + Ca - Ci_new)
 
 
 def _canopy_residual(
@@ -326,23 +329,27 @@ def _canopy_residual(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
     else:  # PM
         _, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, Ci_Sun_new = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         _, LE_Sh, H_Sh, Tf_Sh_new, gs_Sh, Ci_Sh_new = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
 
     # ---- Soil energy balance (prescribed Ts; G diagnosed as residual) ----
     q_s = saturation_specific_humidity(Ts, b.Ps)
@@ -371,10 +378,6 @@ def _canopy_residual(
         b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=b.fwet)
 
-    if stomatal_model == "ball_berry_clm":
-        Ci_Sun_new, Ci_Sh_new = (_reachable_leaf_co2(Ci, new, b.Ca) for Ci, new in
-                                 ((Ci_Sun, Ci_Sun_new), (Ci_Sh, Ci_Sh_new)))
-
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
     # When ``fSun`` is small, ``Rb_Sun = rb / (LAI · fSun)`` is large, the
     # sunlit-leaf equation is ill-conditioned and Newton has no attractor
@@ -401,12 +404,16 @@ def _canopy_residual(
                   + (1.0 - anchor_weight) * (Tf_Sun - Tf_Sun_new))
     res_Ci_Sun = (anchor_weight * (Ci_Sun - Ci_Sh)
                   + (1.0 - anchor_weight) * (Ci_Sun - Ci_Sun_new))
+    res_Ci_Sh = Ci_Sh - Ci_Sh_new
+    if stomatal_model == "ball_berry_clm":
+        res_Ci_Sun = res_Ci_Sun * _co2_row_factor(Ci_Sun, Ci_Sun_new, b.Ca)
+        res_Ci_Sh = res_Ci_Sh * _co2_row_factor(Ci_Sh, Ci_Sh_new, b.Ca)
 
     diff = jnp.array([
         res_Tf_Sun,
         Tf_Sh  - Tf_Sh_new,
         res_Ci_Sun,
-        Ci_Sh  - Ci_Sh_new,
+        res_Ci_Sh,
         Tc     - Tc_new,
         q_c   - q_c_new,
     ])
@@ -515,23 +522,27 @@ def canopy_forward(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, q_f_Sun, q_c, RH_Sun, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh, _  = leaf_energy_balance_bt(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, q_f_Sh, q_c, RH_Sh, VPD_c,
             b.lam, b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
     else:
         Rn_Sun, LE_Sun, H_Sun, Tf_Sun_new, gs_Sun, _ = leaf_energy_balance_pm(
             An_Sun, b.ASW_Sun, ALW_Sun, Tf_Sun, b.Ps, b.Ca,
             Tc, VPD_c, RH_Sun, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sun, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
         Rn_Sh,  LE_Sh,  H_Sh,  Tf_Sh_new, gs_Sh,  _ = leaf_energy_balance_pm(
             An_Sh, b.ASW_Sh, ALW_Sh, Tf_Sh, b.Ps, b.Ca,
             Tc, VPD_c, RH_Sh, desTc, ddesTc, gamma_c,
             b.Cp, b.rhoa, Rb_Sh, b.m, b.b0,
-            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode)
+            fwet=b.fwet, stomatal_model=stomatal_model, le_cap_mode=le_cap_mode,
+            leaf_share=b.leaf_share)
 
     # Wet-leaf evaporation (interception loss): the fwet share of each leaf's
     # latent flux, which is sourced from the canopy-water store rather than

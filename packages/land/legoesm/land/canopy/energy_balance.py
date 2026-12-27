@@ -328,6 +328,22 @@ def _compute_gs_and_ci(
     return rs, gs, Ci
 
 
+def _leaf_conductance(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share):
+    """:func:`_compute_gs_and_ci` for a canopy whose boundary layer ``Rb`` counts
+    stems too; the leaves are ``leaf_share`` of its area (``None`` = all of it).
+
+    Only leaves transpire, through a boundary layer of their own, ``Rb/leaf_share``.
+    What this adds to ``Rb`` is returned with the stomata, in series, so that ``Rb``
+    and the returned conductance together give the leaves' vapour flux.
+    """
+    if leaf_share is None:
+        return _compute_gs_and_ci(An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
+    rs, _, Ci = _compute_gs_and_ci(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb / leaf_share)
+    rs = rs + Rb * (1.0 / leaf_share - 1.0)
+    return rs, 1.0 / rs, Ci
+
+
 # ---------------------------------------------------------------------------
 # Leaf energy balance — BT (Bulk Transfer)
 # ---------------------------------------------------------------------------
@@ -354,6 +370,7 @@ def leaf_energy_balance_bt(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    leaf_share: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via direct bulk transfer (BT).
 
@@ -389,14 +406,17 @@ def leaf_energy_balance_bt(
     Rb     : boundary-layer resistance [s m-1]
     m, b0  : stomatal slope and intercept (Ball-Berry or Medlyn; see
              ``_compute_gs_and_ci``)
-    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` — static argument.
+    stomatal_model : ``"ball_berry"`` | ``"medlyn"`` | ``"ball_berry_clm"`` —
+             static argument.
+    leaf_share : leaves' share of the area ``Rb`` counts (stems do not
+             transpire; :func:`_leaf_conductance`); None = all leaves.
 
     Returns
     -------
     Rn, LE, H, Tf_new, gs, Ci
     """
-    _rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
+    _rs, gs, Ci = _leaf_conductance(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share)
 
     Rn = ASW + ALW
     # Series leaf latent-heat conductance written directly in gs (= 1/rs):
@@ -460,6 +480,7 @@ def leaf_energy_balance_pm(
     fwet: jax.Array = 0.0,
     stomatal_model: str = "ball_berry",
     le_cap_mode: str = "soft",
+    leaf_share: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Leaf energy balance via second-order Penman-Monteith (Paw & Gao 1988).
 
@@ -474,8 +495,8 @@ def leaf_energy_balance_pm(
     -------
     Rn, LE, H, Tf_new, gs, Ci
     """
-    rs, gs, Ci = _compute_gs_and_ci(
-        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb)
+    rs, gs, Ci = _leaf_conductance(
+        An, RH_c, VPD_c, Ca, Tf, Ps, m, b0, stomatal_model, Rb, leaf_share)
 
     Rn = ASW + ALW
     # Wet/dry vapour-conductance blend -> effective canopy resistance.  The
