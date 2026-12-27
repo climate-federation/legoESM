@@ -252,6 +252,11 @@ def _store_limited_fwet(b, q_f_Sun, q_f_Sh, q_c, Rb_Sun, Rb_Sh, width):
     ``width``, at most ``width/4`` of the store lower at ``asked = 1``, and the
     demand is up to ``width/4`` high while one leaf class passes through zero
     flux; ``width = 0`` is CLM5's hard min.
+
+    The bound is exact for ``LE_module="BT"`` at any state.  Penman-Monteith's
+    flux is a second-order expansion of the same demand, so there it holds to
+    that expansion's error at a converged state only; the caller's draw is
+    capped and leaves the excess with the root zone.
     """
     if b.fwet_per_supply is None:
         return b.fwet

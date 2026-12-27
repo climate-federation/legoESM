@@ -433,15 +433,6 @@ def test_held_column_reports_no_canopy_sublimation():
     assert float(s2.W_canopy_snow[0]) == 10.0
 
 
-def test_split_derivative_at_empty_stores_is_the_demand_s():
-    """Demand = half the store: what is left is half the store, at 0 too."""
-    for d_cold, d_warm, snow, liq in ((0.5, 0.0, 1.0, 0.0), (0.0, 0.5, 0.0, 1.0)):
-        left = lambda s: snow * s + liq * s - sum(
-            split_wet_evap(d_cold * s, d_warm * s, snow * s, liq * s, 0.05))
-        assert float(jax.grad(left)(0.0)) == pytest.approx(0.5)
-        assert float(jax.grad(left)(1e-3)) == pytest.approx(0.5)
-
-
 @pytest.mark.parametrize("rw", [0.05, 1.0])
 def test_split_draws_stay_within_each_store(rw):
     """The chained smooth mins never exceed their smaller operand, so every

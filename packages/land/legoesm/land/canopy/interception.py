@@ -481,14 +481,9 @@ def split_wet_evap(demand_cold, demand_warm, snow_avail, liq_avail,
     are masses per step [kg m-2] (>= 0).  Returns ``(from_snow, from_liq)``;
     their sum is the demand capped by the two stores together.
     """
-    def draw(demand, store):
-        # Both 0 (empty store): keep the demand's derivative, as in
-        # draw_wet_leaf_water; min_rel would return the store's.
-        return jnp.where((demand == 0.0) & (store == 0.0), demand,
-                         min_rel(demand, store, relative_width))
-
-    s_cold = draw(demand_cold, snow_avail)
-    l_cold = draw(demand_cold - s_cold, liq_avail)
-    l_warm = draw(demand_warm, liq_avail - l_cold)
-    s_warm = draw(demand_warm - l_warm, snow_avail - s_cold)
+    rw = relative_width
+    s_cold = min_rel(demand_cold, snow_avail, rw)
+    l_cold = min_rel(demand_cold - s_cold, liq_avail, rw)
+    l_warm = min_rel(demand_warm, liq_avail - l_cold, rw)
+    s_warm = min_rel(demand_warm - l_warm, snow_avail - s_cold, rw)
     return s_cold + s_warm, l_cold + l_warm

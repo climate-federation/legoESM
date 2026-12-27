@@ -32,6 +32,7 @@ from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.thermo import latent_heat_vaporization
 
 _DT, _LAI = 3600.0, 3.0
+_PM_EXCESS = 0.02        # allowed excess with Penman-Monteith (this column: 2 % below the store)
 _CC = CanopyConfig(max_iters=50)
 _HARD_IC = InterceptionConfig(fwet_ramp=0.0, relative_width=0.0)
 _HARD_CC = _CC._replace(wet_supply_smoothing_width=0.0)
@@ -198,6 +199,13 @@ def test_wet_share_is_continuous_across_zero_humidity_gradient_in_pm():
 
     lo, hi = float(wet(-1e-7)), float(wet(1e-7))
     assert lo > 0.0 and hi == pytest.approx(lo, rel=1e-4)
+
+
+def test_penman_monteith_holds_the_store_to_its_expansion_error():
+    conv, wet, _, _ = jax.jit(jax.vmap(
+        lambda w: _solve(w, cc=_CC._replace(LE_module="PM"))))(_STORES)
+    over = np.asarray(wet) / np.asarray(_STORES) - 1.0
+    assert np.all(conv) and over.max() < _PM_EXCESS
 
 
 def test_single_precision():
