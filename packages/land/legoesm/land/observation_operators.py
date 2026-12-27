@@ -21,6 +21,8 @@ SECONDS_PER_DAY = 24 * 60 * 60
 GRAMS_PER_KG = 1000
 HALFHOURS_PER_DAY = 48
 HOURS_PER_DAY = 24
+# Plant-cover fractions in the DifferLand driver file; finite where the file has land.
+DRIVER_PLANT_COVER = ('NF', 'DBF', 'EBF', 'MF', 'SH', 'SAV', 'GRA', 'WET', 'CRO', 'NVG')
 # Local towers: smallest valid share of half-hours in a daily mean (vote V6, 2026-12-21).
 TOWER_MIN_VALID_FRACTION = 0.8
 # Native cells (vote 2026-12-25): whole-cell-mean products need at least this land
