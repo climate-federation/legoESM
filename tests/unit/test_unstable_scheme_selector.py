@@ -95,9 +95,12 @@ def _default_outputs():
     return out
 
 
-def test_default_matches_frozen_pre_change_outputs(tmp_path):
+def test_default_matches_pre_change_outputs(tmp_path):
+    """The outputs are those of e599749150, before the selector existed, except for
+    one rounding step in one point of four derivatives of the COARE neutral blend:
+    9a03b2561b (#2789) bounded ``smoothstep_quintic`` to [0, 1]."""
     assert_same_bits(_default_outputs(),
-                     arrays_at("e599749150", __file__, "_default_outputs", tmp_path))
+                     arrays_at("9a03b2561b", __file__, "_default_outputs", tmp_path))
 
 
 # --- the swap: unstable side changes to the other family, stable side intact ---
