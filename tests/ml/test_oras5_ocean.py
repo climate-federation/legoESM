@@ -972,12 +972,15 @@ def test_no_update_from_a_sample_without_a_confirmed_gradient():
     np.testing.assert_array_equal(np.asarray(both.raw), np.asarray(one.raw))    # one update, not two
     with pytest.raises(SystemExit, match="no sample gave a confirmed gradient"):
         step([none, none])
-    gate = lambda **k: T.energy_access_gate(
-        lambda a, b: ((1.0, {"finite": {}}), good if b["i"] else none), p, [{"i": 0, "key": x["key"]},
-        {"i": 1, "key": x["key"]}], list("abcdefgh"), 35, 0, **k)
-    with pytest.raises(SystemExit, match="finite difference confirms"):
-        gate()
-    assert gate(resumed=True)[1] == dict.fromkeys("abcdefgh", 1.0)    # a resumed run goes on
+    # start-up: a sample without a confirmed gradient is left out, its first update skipped; all four refused: stop
+    gate = lambda refused: T.energy_access_gate(
+        lambda a, b: ((1.0, {"finite": {}}), none if b["i"] in refused else good), p,
+        [{"i": i, "key": x["key"]} for i in range(4)], list("abcdefgh"), 35, 0)
+    first_up = int(np.random.default_rng(36).permutation(4)[0])
+    first, maxima = gate({first_up})
+    assert maxima == dict.fromkeys("abcdefgh", 1.0) and first[1]["i"] == first_up and first[-1][1] is None
+    with pytest.raises(SystemExit, match="no sample gave a gradient that a finite difference confirms"):
+        gate({0, 1, 2, 3})
 
 
 def test_energy_access_gate_all_samples_nonzero_and_first_update_cache():
