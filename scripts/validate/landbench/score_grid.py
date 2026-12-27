@@ -15,7 +15,8 @@ days D-1 and D (a file holds noon to noon UTC).  Leaf area, FPAR: the days of th
 14-day value, equally weighted (the product pools their good pixels, whose number differs).  Albedo: reflected over incoming
 shortwave of the 16-day retrieval window, against the mean of white-sky and black-sky albedo.  SIF (day-length corrected):
 the 8-day period.  Radiation: the model's land cells averaged to the 1-degree cells of CERES.  Water storage: averaged
-over the days of a GRACE solution and the land of a mascon.  Snow water: the cell that holds a SNOTEL station, on the station's local date.
+over the days of a GRACE solution and the land of a mascon.  Snow water and soil moisture stations: the cell that
+holds the station, on its local date; the stations report soil moisture at 5 cm in unfrozen soil only.
 Groups: new_time = cells trained on, both = held-out cells, test years only.  Buffer, ice and, outside the held-out
 regions, cells beside held-out towers are not scored; a 1-degree cell counts if all its land cells have one code and land
 covers at least MIN_LAND of it; a mascon likewise with MIN_MASCON, and at most MAX_GLACIER of its land under glaciers.
@@ -79,7 +80,8 @@ class Target(NamedTuple):
 
 
 _LST, _SNOW = ("raw/modis_cmg/{}11C1.zarr", "LST_{}_CMG"), ("raw/modis_cmg/{}10C1.zarr", ("Day_CMG_Snow_Cover",), ("snow_cover",))
-_CERES, _LAI, _GRACE, _SNOTEL = "raw/ceres_syn1deg_day.zarr", "raw/modis_lai/MOD15A2H.zarr", "targets/water_storage_grace.zarr", "targets/swe_snotel.zarr"
+_CERES, _LAI = "raw/ceres_syn1deg_day.zarr", "raw/modis_lai/MOD15A2H.zarr"
+_GRACE, _SNOTEL, _SOIL = "targets/water_storage_grace.zarr", "targets/swe_snotel.zarr", "targets/soil_moisture_stations.zarr"
 NET = ("adj_all_sw_dn", "adj_all_sw_up", "adj_all_lw_dn", "adj_all_lw_up")
 TARGETS = {
     "soil_moisture": Target("targets/soil_moisture_cci.zarr", ("sm",), ("soil_moisture",), (-1, 0), demean=True),
@@ -95,8 +97,9 @@ TARGETS = {
     "sif": Target("raw/tropomi_sif/TROPOMI_SIF_caltech.zarr", ("dcSIF",), ("sif",), min_n=30, count=6),
     "water_storage": Target(_GRACE, ("tws",), ("water_storage",), min_n=48, demean=True),
     "swe_stations": Target(_SNOTEL, ("swe",), ("swe",), min_n=730, floor=10.0),
+    "soil_stations": Target(_SOIL, ("sm",), ("soil_moisture",), min_n=730, floor=0.01, demean=True),
 }
-HEADLINE = {"water": {"soil_moisture": ("soil_moisture",), "snow": ("snow_terra", "snow_aqua", "swe_stations"), "storage": ("water_storage",)},
+HEADLINE = {"water": {"soil_moisture": ("soil_moisture", "soil_stations"), "snow": ("snow_terra", "snow_aqua", "swe_stations"), "storage": ("water_storage",)},
             "energy": {"radiation": ("sw_up", "lw_up", "net_radiation"), "albedo": ("albedo",),
                        "surface_temperature": ("lst_1030", "lst_1330", "lst_2230", "lst_0130")},
             "vegetation": {"canopy": ("lai", "fpar"), "sif": ("sif",)}}
@@ -147,9 +150,9 @@ def one_degree(cell_1deg: tuple) -> dict:
     return coarse(src, w, lat, np.cos(np.deg2rad(lat)), MIN_LAND)
 
 
-@functools.lru_cache(2)
+@functools.lru_cache(3)
 def listed(store) -> dict:
-    """The mascons of GRACE or the SNOTEL stations, whose stores list their ERA5 cells; as one_degree()."""
+    """The mascons of GRACE, the snow or the soil stations, whose stores list their ERA5 cells; as one_degree()."""
     g = zarr.open_group(f"{ROOT}/{store}", mode="r")
     m = coarse(g["land_cell"][:], g["weight"][:], g["lat"][:], g["area"][:] if store == _GRACE else 1.0, MIN_MASCON, by_land=False)
     if store == _GRACE:
@@ -183,7 +186,7 @@ def weights(c, use) -> np.ndarray:
 
 
 def cells_of(store, cell_index) -> dict:
-    return one_degree(tuple(cell_index.tolist())) if store == _CERES else listed(store) if store in (_GRACE, _SNOTEL) else land()
+    return one_degree(tuple(cell_index.tolist())) if store == _CERES else listed(store) if store in (_GRACE, _SNOTEL, _SOIL) else land()
 
 
 def composites(times) -> tuple[pd.DatetimeIndex, pd.DatetimeIndex]:
