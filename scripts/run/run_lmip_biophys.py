@@ -1437,7 +1437,7 @@ def main(argv=None) -> int:
     cfg = load_config(cli_args.config)
     # Persistent cross-process XLA compile cache (GPU/TPU; CPU-gated off unless
     # LEGOESM_ALLOW_CPU_COMPILE_CACHE=1; opt-out via LEGOESM_JIT_CACHE_DIR="").
-    from legoesm.runtime.backend import enable_persistent_compile_cache
+    from legoesm.core.backend import enable_persistent_compile_cache
     enable_persistent_compile_cache()
     return run(_args_from_config(cfg, cli_args))
 

@@ -330,7 +330,7 @@ exactly what lets `pip install legoesm-ocean` run the ocean standalone.
 
 | Package | Owns |
 |---------|------|
-| **legoesm-core** | the shared substrate: physical `constants`, `thermo`, grids + operators, state containers, time-stepping, runtime/backend, MPI `parallel` (halo exchange + AD-safe reductions), I/O, and the component protocol. Imports nothing above it. |
+| **legoesm-core** | the shared substrate: physical `constants`, `thermo`, grids + operators, state containers, time-stepping, runtime + backend queries, MPI `parallel` (halo exchange + AD-safe reductions), I/O, and the component protocol. Imports nothing above it. |
 | **legoesm-atmosphere** | dynamical cores (FV3 cubed-sphere C-D, lat-lon C, spectral, SFNO, MPAS) across shallow-water / hydrostatic / nonhydrostatic, plus the physics suite (radiation, convection, turbulence, microphysics, clouds, GWD) and the SCM. |
 | **legoesm-ocean** | Boussinesq primitive-equation + barotropic solvers on multiple grids, EOS, vertical/lateral mixing (KPP, GM–Redi), tracer transport, biogeochemistry, and the slab ocean. |
 | **legoesm-land** | soil thermal + hydrology (Richards), snow budget, stomatal conductance / photosynthesis, the carbon cycle, and slab/lake surface models. |
