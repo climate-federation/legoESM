@@ -343,6 +343,10 @@ class CanopyConfig(NamedTuple):
     # adjoint. Explicit dependencies of the fallback fluxes still propagate.
     # Use False to differentiate fluxes evaluated at the cold fallback instead.
     fallback_from_last_iterate: bool = True
+    # Relative smoothing width [-] of the limit that holds wet-leaf evaporation
+    # to the water stored on the leaves (0 = CLM5's hard min, <= 1).  Read only
+    # when a canopy-water or canopy-snow store is on.  Appended.
+    wet_supply_smoothing_width: float = 0.05
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -388,6 +392,12 @@ class CanopyConfig(NamedTuple):
             raise ValueError(
                 "two_stream_clip_width must be <= 1 (the smoothing bands at 0 and 1 of "
                 f"the sunlit share would overlap), got {self.two_stream_clip_width!r}")
+        validate_smoothing_width("wet_supply_smoothing_width",
+                                 self.wet_supply_smoothing_width)
+        if self.wet_supply_smoothing_width > 1.0:
+            raise ValueError(
+                "wet_supply_smoothing_width must be <= 1 (a wider band could turn the "
+                f"limit negative), got {self.wet_supply_smoothing_width!r}")
         for _f in ("implicit_ground_flux", "fallback_from_last_iterate"):
             if not isinstance(getattr(self, _f), bool):
                 raise ValueError(f"{_f} must be a bool, got {getattr(self, _f)!r}")
@@ -411,6 +421,10 @@ __param_spec__ = {
             "zeta_cap_smoothing_width": "numerics: smoothing width of the "
                                         "stable zeta <= 0.5 cap (keeps the "
                                         "canopy Newton residual differentiable)",
+            "wet_supply_smoothing_width": "numerics: smoothing width of the "
+                                          "limit of wet-leaf evaporation to "
+                                          "the stored water (RULE 5; 0 = "
+                                          "CLM5's hard min)",
         },
         "params": {
             "epsf": {
