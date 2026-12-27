@@ -493,15 +493,17 @@ def test_snow_free_layered_land_warms_as_the_bulk_one():
 @pytest.mark.parametrize("T0, sw, T_air", [(272.95, 900.0, 278.0), (273.35, 0.0, 255.0)])
 def test_top_layer_does_not_overshoot_across_freezing(T0, sw, T_air):
     """Snow-free moist soil near 0 C, midday sun or a cold night, soil freeze/thaw on:
-    the 3 mm top layer crosses 0 C as the sub-stepped bulk solve does.  With the
-    apparent heat capacity of the start of the step it jumped by 20-40 K."""
+    the 3 mm top layer crosses 0 C as the bulk solve does (to 288.3 and 264.0 K with
+    60 s steps).  One whole step at its starting apparent heat capacity jumped by
+    20-40 K; one with the phase change booked afterwards (CLM5's order) stayed
+    12 and 9 K short."""
     f = _forcing(1, T_air=T_air, sw=sw, lw=220.0, q=0.002, wind=1.0)
     d = {}
     for scheme in ("bulk", "layered"):
         _, st, new, _, _ = _canopy_step(scheme, True, swe=0.0, T_soil=T0, theta=0.12, forcing=f,
                                         enable_freeze_thaw=True)
         d[scheme] = float((new.T_soil - st.T_soil)[0, 0])
-    assert abs(d["layered"]) < 10.0 and abs(d["layered"] - d["bulk"]) < 3.0, d
+    assert abs(d["layered"]) > 5.0 and abs(d["layered"] - d["bulk"]) < 3.0, d
 
 
 def _consistent_flux(cfg, st, sfc, T_top):

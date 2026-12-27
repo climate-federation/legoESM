@@ -397,24 +397,6 @@ def invert_soil_layer_enthalpy(
                   - E_target) / C
 
 
-def compute_sensible_heat_capacity(
-    T_soil: jnp.ndarray,
-    theta: jnp.ndarray,
-    hydro_config: SoilHydraulicsConfig,
-    thermal_config: SoilThermalConfig,
-) -> jnp.ndarray:
-    """Volumetric heat capacity [J/m3/K] WITHOUT the heat of fusion: the
-    ``C_sensible`` of :func:`compute_apparent_heat_capacity` at the water/ice split
-    of ``T_soil``."""
-    theta_liq, _ = liquid_water_content(T_soil, theta, thermal_config)
-    theta_ice = jnp.maximum(theta - theta_liq, 0.0)
-    theta_sat = hydro_config.theta_sat
-    return ((1.0 - theta_sat) * _solids_heat_capacity(thermal_config)
-            + theta_liq * thermal_config.C_water_vol
-            + theta_ice * thermal_config.C_ice_vol
-            + (theta_sat - theta) * thermal_config.C_air)
-
-
 def compute_apparent_heat_capacity(
     T_soil: jnp.ndarray,
     theta: jnp.ndarray,
@@ -437,9 +419,15 @@ def compute_apparent_heat_capacity(
     ``enable_freeze_thaw`` is set); the sensible split uses ``C_ice_vol`` for
     the frozen fraction.
     """
-    _, dtheta_liq_dT = liquid_water_content(T_soil, theta, thermal_config)
-    return (compute_sensible_heat_capacity(T_soil, theta, hydro_config, thermal_config)
-            + constants.rho_water * _L_F_FREEZE * dtheta_liq_dT)
+    theta_sat = hydro_config.theta_sat
+    theta_liq, dtheta_liq_dT = liquid_water_content(T_soil, theta, thermal_config)
+    theta_ice = jnp.maximum(theta - theta_liq, 0.0)
+    C_sensible = ((1.0 - theta_sat) * _solids_heat_capacity(thermal_config)
+                  + theta_liq * thermal_config.C_water_vol
+                  + theta_ice * thermal_config.C_ice_vol
+                  + (theta_sat - theta) * thermal_config.C_air)
+    C_latent = constants.rho_water * _L_F_FREEZE * dtheta_liq_dT
+    return C_sensible + C_latent
 
 
 def compute_thermal_conductivity(
@@ -516,8 +504,7 @@ def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config
         E_target, T_lin, theta, grid.dz, hydro_config, thermal_config)
 
 
-def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt,
-                      phase_after=False):
+def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt):
     """Backward-Euler soil heat system WITHOUT boundary terms.
 
     Returns ``(diag, coeff, rhs, k_eff)``: the diagonal ``C_eff*dz/dt`` plus the
@@ -532,8 +519,7 @@ def _soil_heat_system(T_soil, theta, grid, hydro_config, thermal_config, dt,
     # zero-curtain), evaluated at the current T_soil; disabled (default) reduces
     # EXACTLY to the sensible-only C_eff (bit-identical for every prior caller).
     if thermal_config.enable_freeze_thaw:
-        C_eff = (compute_sensible_heat_capacity if phase_after
-                 else compute_apparent_heat_capacity)(
+        C_eff = compute_apparent_heat_capacity(
             T_soil, theta, hydro_config, thermal_config)      # (ncol, nlayers)
     else:
         C_eff = compute_heat_capacity(theta, hydro_config, thermal_config)  # (ncol, nlayers)
@@ -693,8 +679,8 @@ def solve_snow_soil_thermal(
     layer_source: jnp.ndarray | None = None,
     n_substeps: int = 1,
     linear: bool = False,
-    phase_after: bool = False,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
+    return_robin_flux: bool = False,
+) -> tuple[jnp.ndarray, ...]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
     Rows ``0..ns-1`` are the pack layers (top first) with sensible heat capacity
@@ -724,34 +710,21 @@ def solve_snow_soil_thermal(
     capacity is re-evaluated at each sub-step's start; fluxes are rates held
     over the step; the Robin terms stay linearised about the step's original
     temperatures).  Defaults (``None``, 1) leave the single solve unchanged.
-    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows; required with
-    a Robin surface under freeze/thaw, whose flux the caller can only rebuild
-    from the linear temperatures.
+    ``linear`` as in :func:`solve_soil_thermal`, for the soil rows.
 
-    ``phase_after`` (implies ``linear``) is CLM5's order (SoilTemperatureMod): the
-    soil rows carry no heat of fusion (:func:`compute_sensible_heat_capacity`) and
-    the caller converts the heat they took, ``C_sensible dz dT``, into temperature
-    and phase change through :func:`invert_soil_layer_enthalpy`.  Enthalpy rises at
-    least as fast as the sensible heat, so that step can only shrink ``dT``; with
-    the apparent capacity of the start of the step a 3 mm layer near 0 C takes up
-    to a whole step of heat and overshoots by 40 K once its little ice has melted.
-
-    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``.
+    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, and with
+    ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
+    received ``G_surface`` minus it (zero without ``surface_conductance``).
     """
-    linear = linear or phase_after
-    if (surface_conductance is not None and not linear
-            and thermal_config.enable_freeze_thaw):
-        raise ValueError(
-            "solve_snow_soil_thermal: surface_conductance with freeze/thaw needs "
-            "linear=True (the applied surface flux is not returned).")
     ns = T_snow.shape[-1]
     dt_sub = dt / n_substeps
     T_ref = T_snow[:, 0] if T_snow_top_ref is None else T_snow_top_ref
     T_g_ref = T_soil[:, 0]
     T_s, T_g = T_snow, T_soil
+    robin = jnp.zeros_like(G_surface)
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
-            T_g, theta, grid, hydro_config, thermal_config, dt_sub, phase_after)
+            T_g, theta, grid, hydro_config, thermal_config, dt_sub)
         # Pack base -> top soil node over the snow-covered area only (CLM5: the
         # soil receives frac_sno * fn); f_snow = 1 is a pack over the whole cell.
         c_if = f_snow / (r_snow_base + grid.z_node[0] / k_soil[:, 0])  # (ncol,)
@@ -775,10 +748,13 @@ def solve_snow_soil_thermal(
         a = jnp.pad(-coeff, ((0, 0), (1, 0)))
         c = jnp.pad(-coeff, ((0, 0), (0, 1)))
         T_new = thomas_solve(a, diag, c, rhs)
+        if surface_conductance is not None:
+            robin = robin + (lam_s * (T_new[:, 0] - T_ref)
+                             + lam_g * (T_new[:, ns] - T_g_ref)) / n_substeps
         T_s = T_new[:, :ns]
         T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
             T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)
-    return T_s, T_g
+    return (T_s, T_g, robin) if return_robin_flux else (T_s, T_g)
 
 
 def snow_thermal_conductivity(rho_snow):

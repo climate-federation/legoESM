@@ -55,7 +55,6 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
-    compute_sensible_heat_capacity,
     invert_soil_layer_enthalpy,
     liquid_water_content,
     melt_snow_node_excess,
@@ -902,7 +901,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_snow, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, phase_after=True)
+                    config.hydraulics, config.thermal, G, dt_, linear=True)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_snow)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -1673,49 +1672,46 @@ def _step_multilayer_land_impl(
         # because the pack's drainage feeds the Richards top flux; the bulk branch
         # keeps its post-hydrology solve below.
         C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_snow, config.land_albedo.snow_depth_crit)
-        def _solve_column(G, **robin):
+        def _solve_column(G, **kw):
             return solve_snow_soil_thermal(
                 pack.T, C_s, coeff_s, rb_s, f_snow, T_soil, theta, grid,
-                config.hydraulics, config.thermal, G, dt,
-                phase_after=True,   # below, with the water Richards moves
-                **robin)
+                config.hydraulics, config.thermal, G, dt, **kw)
 
         _G0 = G_surface + _sublim_cost
         _lam = surface_out.surface_conductance
         if surface_out.surface_conductance_T_ref is not None:
             # Two-leaf canopy with implicit_ground_flux: one flux evaluated at
             # its cover-blended ground T_ref, so the flux consistent with the
-            # skin this very solve ends at (snow capped at freezing: melting
-            # snow keeps the flux of a surface at 0 C) enters explicitly.  What
-            # the column did not take goes to the air as sensible heat, as for
-            # bulk snow.  Sign: G into the column, SH up.
+            # skin one linear whole-step solve ends at (snow capped at freezing:
+            # melting snow keeps the flux of a surface at 0 C; the final solve
+            # sub-steps through freeze/thaw) enters explicitly, as for the
+            # one-node snow.  What the column did not take goes to the air as
+            # sensible heat, as for bulk snow.  Sign: G into the column, SH up.
             def _tops(G):
-                T_p, T_g = _solve_column(G)
+                T_p, T_g = _solve_column(G, linear=True)      # affine in G
                 return T_p[:, 0], T_g[:, 0]
             _G_in, _ = robin_ground_flux(
                 _G0, _lam, surface_out.surface_conductance_T_ref, _tops, f_snow,
                 config.thermal.snow_skin_cap_width_K)
             shflx = shflx + (_G0 - _G_in)
             _G0, _lam = _G_in, None
-        T_pack_solved, T_soil_new = _solve_column(
-            _G0, surface_conductance=_lam, T_snow_top_ref=T_pack_top_ref)
+        # Sub-stepped with freeze/thaw like the bulk solve: in one 1800 s step at the
+        # apparent heat capacity of its start, a 3 mm layer near 0 C takes up far
+        # more heat than its ice can use and overshoots by 20-40 K.
+        T_pack_solved, T_soil_new, _robin_flux = _solve_column(
+            _G0, surface_conductance=_lam, T_snow_top_ref=T_pack_top_ref,
+            n_substeps=(FINAL_THERMAL_SUBSTEPS
+                        if config.thermal.enable_freeze_thaw else 1),
+            return_robin_flux=True)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
-        # Ground heat flux the column actually received [W/m^2]: the Robin term
-        # evaluated at the solved temperatures (the canopy's is already in _G0).
-        snow_ground_heat_applied = _G0
-        if _lam is not None:
-            _robin_flux = (
-                _lam
-                * (f_snow * (T_pack_solved[:, 0] - T_pack_top_ref)
-                   + (1.0 - f_snow) * (T_soil_new[:, 0] - T_soil[:, 0])))
-            snow_ground_heat_applied = snow_ground_heat_applied - _robin_flux
-            # The same flux leaves to the atmosphere as sensible heat (#2542; see
-            # the bulk branch's final solve).  Sign: _robin_flux > 0 = the
-            # surface lost more than the explicit balance (less INTO the column,
-            # more UP); SH positive up.  Exact for the single combined solve
-            # above; a sub-stepped one would need the solver's step mean.
-            shflx = shflx + _robin_flux
+        # Ground heat flux the column actually received [W/m^2]; the canopy's
+        # semi-implicit term is already in _G0.  The Robin flux leaves to the
+        # atmosphere as sensible heat (#2542; see the bulk branch's final solve).
+        # Sign: _robin_flux > 0 = the surface lost more than the explicit balance
+        # (less INTO the column, more UP); SH positive up.
+        snow_ground_heat_applied = _G0 - _robin_flux
+        shflx = shflx + _robin_flux
         pack, snow_drainage, snow_drainage_heat = snow_phase_and_percolate(
             pack._replace(T=T_pack_solved), scc)
         snow_drain_sensible = None   # handed to the soil only with freeze/thaw (below)
@@ -1802,25 +1798,16 @@ def _step_multilayer_land_impl(
 
     if layered:
         if config.thermal.enable_freeze_thaw:
-            # Soil freeze/thaw (CLM5 order: one combined solve, then an
-            # energy-exact phase correction, SoilTemperatureMod Phasechange_beta).
-            # Every soil layer is re-equilibrated on its freezing curve at the
-            # post-Richards water: its enthalpy (ice at T_freeze = 0) is the
-            # start-of-step value plus the energy the linear solve deposited in
-            # it (row identity, sensible capacity at start-of-step T and water, as
-            # the solve used), plus the water Richards moved, booked as LIQUID AT T_freeze
-            # (rho_w*L_f per m3; meltwater from the pack arrives so; water
-            # leaving a frozen layer melts its ice there).  The solve's overshoot
-            # across the 0 C curtain becomes phase change, so pack + soil energy
-            # closes exactly (to float64 roundoff in tests); the surface flux
-            # stays the one booked by the solve.  The bulk lane instead charges
-            # moisture_fusion_heat_source in a sub-stepped solve (water at the
-            # layer temperature): the two lanes book moving water differently.
-            # Row identity of ONE backward-Euler step at C(T0, theta0): valid
-            # only while the combined solve above is not sub-stepped.
-            Q_solve = compute_sensible_heat_capacity(
-                T_soil, theta, config.hydraulics, config.thermal) * dz * (
-                    T_soil_new - T_soil)                               # J/m2
+            # Soil freeze/thaw: the solve left every layer on its freezing curve at
+            # the start-of-step water.  Re-equilibrate it at the post-Richards
+            # water: enthalpy (ice at T_freeze = 0) after the solve plus the water
+            # Richards moved, booked as LIQUID AT T_freeze (rho_w*L_f per m3;
+            # meltwater from the pack arrives so; water leaving a frozen layer
+            # melts its ice there).  Pack + soil energy closes exactly (to float64
+            # roundoff in tests); the surface flux stays the one booked by the
+            # solve.  The bulk lane instead charges moisture_fusion_heat_source in
+            # its solve (water at the layer temperature): the two lanes book moving
+            # water differently.
             # T_freeze reference
             W_moved = (constants.rho_water * constants.L_f  # latent-ok: reference energy definition
                        * dz * (richards_out.theta_new - theta))        # J/m2
@@ -1833,9 +1820,8 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            E_target = (soil_layer_enthalpy(T_soil, theta, dz, config.hydraulics,
-                                            config.thermal)
-                        + Q_solve + W_moved)
+            E_target = (soil_layer_enthalpy(T_soil_new, theta, dz, config.hydraulics,
+                                            config.thermal) + W_moved)
             E_target = E_target.at[:, 0].add(snow_drain_sensible)
             T_soil_new = invert_soil_layer_enthalpy(
                 E_target, T_soil_new, richards_out.theta_new, dz,
