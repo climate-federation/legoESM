@@ -12,7 +12,7 @@ import pytest
 
 
 def test_tpu_xla_flags_valid_boolean_and_float32_matmul(monkeypatch):
-    from legoesm.runtime.backend import (
+    from legoesm.core.backend import (
         TPU_XLA_FLAGS,
         configure_backend,
         detect_backend_pre_init,
@@ -59,7 +59,7 @@ def test_tpu_rejects_mixed_and_keeps_conservation_regrid_fp32():
     w = make_latlon_remapper(g_src, g_dst)
     f32_field = jnp.ones((4, 8), dtype=jnp.float32)
 
-    with patch("legoesm.runtime.backend.get_backend", return_value="tpu"):
+    with patch("legoesm.core.backend.get_backend", return_value="tpu"):
         assert conservation_accumulator() == jnp.float32
         remapped = apply_conservative_regrid(f32_field, w)
         assert remapped.dtype == jnp.float32

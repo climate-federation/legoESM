@@ -161,7 +161,7 @@ def bootstrap(
                 _nproc = int(_val)
                 break
         if _nproc <= 1:
-            from legoesm.runtime.backend import tpu_pod_process_count
+            from legoesm.core.backend import tpu_pod_process_count
             _nproc = tpu_pod_process_count()
         if _nproc > 1:
             # Idempotent: an OUTER bootstrap (parallel.early_init /
@@ -189,7 +189,7 @@ def bootstrap(
                 )
 
     # 1. Backend XLA flags ---------------------------------------------------
-    from legoesm.runtime.backend import (
+    from legoesm.core.backend import (
         configure_backend,
         enable_x64,
         is_x64_enabled,

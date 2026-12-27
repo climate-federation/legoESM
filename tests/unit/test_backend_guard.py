@@ -1,6 +1,6 @@
 """Tests for backend compatibility guards (Apple GPU mps / float64).
 
-Mock-based tests patch ``legoesm.runtime.backend.get_backend`` directly
+Mock-based tests patch ``legoesm.core.backend.get_backend`` directly
 to simulate the float32-only Apple GPU (``mps``) backend.
 """
 
@@ -10,13 +10,13 @@ from unittest.mock import patch
 import jax
 import pytest
 
-from legoesm.runtime.backend import (
+from legoesm.core.backend import (
     check_spectral_backend as rt_check_spectral,
 )
 
 
-# Patch target: runtime.backend.get_backend is the single source of truth.
-_RT_GET_BACKEND = "legoesm.runtime.backend.get_backend"
+# Patch target: core.backend.get_backend is the single source of truth.
+_RT_GET_BACKEND = "legoesm.core.backend.get_backend"
 
 
 @pytest.fixture
@@ -153,7 +153,7 @@ class TestSpectralSWModelGuard:
         dummy_grid = _dummy_spectral_grid()
         # ``place_spectral_grid`` binds ``get_backend`` at import time, so the
         # mps route only triggers when the name in ``parallel.metal`` is also
-        # patched (patching ``runtime.backend.get_backend`` alone leaves the
+        # patched (patching ``core.backend.get_backend`` alone leaves the
         # bound reference pointing at the real CPU backend).
         with patch(_RT_GET_BACKEND, return_value="mps"), \
                 patch("legoesm.parallel.metal.get_backend", return_value="mps"):
