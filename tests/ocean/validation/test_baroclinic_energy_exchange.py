@@ -207,7 +207,7 @@ def test_spectral_ocean_budgets():
 
     s = start(T + wave)
     s = s._replace(S_hat=s.S_hat.replace(
-        data=s.S_hat.data + 0.2 * sh_analysis_3d(g, wave * jnp.ones(8))))
+        data=s.S_hat.data - 0.1 * sh_analysis_3d(g, wave * jnp.ones(8))))
     before = content(s)
     model = sp.SpectralOceanModel(g, z, SpectralOceanConfig(eos="linear"))
     for _ in range(12):
