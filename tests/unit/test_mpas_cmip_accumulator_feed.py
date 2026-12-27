@@ -486,7 +486,9 @@ def test_sea_level_pressure_is_cams(mesh):
     b = constants.g * z / (constants.R_d * t)
     cam = p_s * np.exp(b * (1.0 - a * b / 2.0 + (a * b) ** 2 / 3.0))
     psl = dc._sea_level_pressure(p_s, T, constants.g * z)
-    np.testing.assert_allclose(psl, cam, atol=10.0, rtol=0.0)     # Pa; the reduction's 0.1 K ramps
+    # Pa: the reduction's 0.1 K ramps and ICON's g and R_d.  (Its other order of the 255 K and 290.5 K limits
+    # matters only for ground below 255 K under more than 5.5 km of terrain.)
+    np.testing.assert_allclose(psl, cam, atol=10.0, rtol=0.0)
     isothermal = p_s * np.exp(constants.g * z / (constants.R_d * T))
     assert np.all((isothermal - cam)[:2] > 1500.0), "the isothermal reduction is what this replaces"
 
