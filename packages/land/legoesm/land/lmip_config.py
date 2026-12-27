@@ -17,6 +17,8 @@ An experiment is fully described by a YAML file with this schema::
       compact_initial_passes: int      #   and full-grid passes before it (both or neither;
                                        #   absent = one full-grid batch)
       use_prognostic_lai: bool         # C_fol / LCMA; requires prognostic carbon
+      carbon_parameters: <path or "">  # .npz of carbon parameters fitted at single places of this
+                                       #   grid; requires prognostic carbon ("" = the defaults everywhere)
       vcmax25_scale_per_pft: [17 floats]  # factor on each plant type's leaf capacity, two_leaf_canopy
                                        #   only (absent = the table's values), CLM5 PFT order
       albedo: {field: value}           # LandAlbedoConfig field values (absent = default)
@@ -381,6 +383,10 @@ def validate_config(data: dict) -> LMIPConfig:
             "physics.carbon_prognostic requires stomata_enabled=true: the carbon "
             "pools are only stepped on the interactive-stomata path, so with "
             "stomata off there is nothing to evolve.")
+    if not isinstance(physics.setdefault("carbon_parameters", ""), str):
+        raise ValueError("physics.carbon_parameters must be a path string")
+    if physics["carbon_parameters"] and not _cp:
+        raise ValueError("physics.carbon_parameters needs physics.carbon_prognostic=true")
     physics.setdefault("soil_growth_factor", _SOIL_GROWTH_FACTOR_DEFAULT)
     _gf = physics["soil_growth_factor"]
     if not isinstance(_gf, (int, float)) or isinstance(_gf, bool) or not (1.0 <= _gf <= 4.0):  # coeff-ok: schema sanity bound on a layer-thickness RATIO

@@ -9,7 +9,7 @@ from jax.test_util import check_grads
 import numpy as np
 import pytest
 
-from legoesm.land.carbon.config import CarbonConfig, __param_spec__
+from legoesm.land.carbon.config import PER_COLUMN_FIELDS, CarbonConfig, __param_spec__
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from tests.land.unit.test_carbon_cycle import _make_carbon_state
 from tests.land.integration.test_prognostic_lai_interception import fp64_policy
@@ -22,6 +22,10 @@ FIELDS = (
 )
 NCOL = 3
 DT = 3600.0
+
+
+def test_every_field_offered_per_column_is_tested_here():
+    assert set(PER_COLUMN_FIELDS) == set(FIELDS)
 
 
 def column_values(name):

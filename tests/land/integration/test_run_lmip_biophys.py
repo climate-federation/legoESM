@@ -774,6 +774,42 @@ def test_lai_tape_ignores_a_rejected_carbon_step(tmp_path, monkeypatch):
     np.testing.assert_allclose(lai[veg], start, rtol=1e-12)
 
 
+def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
+    """Two columns get their own leaf mass per area; the others stay the same to round-off."""
+    import json
+    import xarray as xr
+    from legoesm.land.carbon.config import CarbonConfig
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    lai = {}
+    for name in ("default", "fitted"):
+        extra = [] if name == "default" else [f"physics.carbon_parameters={tmp_path / 'fit.npz'}"]
+        _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most",
+            "physics.stomata_enabled=true", "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true",
+            "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI, GPP]}]", *extra]), tmp_path / name)
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            lai[name], lat, lon = ds["LAI"].values, ds["lat"].values, ds["lon"].values
+            used = ds.attrs["carbon_parameters"]
+        assert used.split(" md5 ")[0] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
+        restart = np.load(next((tmp_path / name).glob("restart_*.npz")))
+        assert json.loads(str(restart["metadata_json"]))["carbon_parameters"] == used
+        if name == "default":
+            lat, lon = (v.ravel() for v in np.meshgrid(lat, lon, indexing="ij"))
+            place = np.flatnonzero(np.nan_to_num(lai[name][0].ravel()) > 0)[[2, 9]]
+            np.savez(tmp_path / "fit.npz", place=place, lat=lat[place], lon=lon[place], LCMA=np.array([0.5, 2.0]) * CarbonConfig().LCMA)
+    ratio = (lai["fitted"][0] / lai["default"][0]).ravel()
+    np.testing.assert_allclose(ratio[place], [2.0, 0.5], rtol=0.02)            # same leaf carbon, half and double the mass per area
+    others = np.setdiff1d(np.arange(ratio.size), place)
+    np.testing.assert_allclose(lai["fitted"].reshape(len(lai["fitted"]), -1)[:, others],
+                               lai["default"].reshape(len(lai["default"]), -1)[:, others], rtol=1e-13)
+
+
+def test_fitted_carbon_parameters_need_prognostic_carbon(tmp_path):
+    with pytest.raises(ValueError, match="carbon_parameters needs"):
+        _write_smoke_config(tmp_path, "sd.nc", extra_overrides=["physics.carbon_parameters=fit.npz"])
+
+
 def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
     """One hour without a valid air temperature in one column: the land step keeps that column's state, and the run says so."""
     import jax.numpy as jnp

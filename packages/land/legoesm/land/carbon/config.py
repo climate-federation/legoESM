@@ -95,14 +95,20 @@ __param_spec__ = {
 }
 
 
+# CarbonConfig fields that may differ between columns.
+PER_COLUMN_FIELDS = (
+    "f_fol", "f_root", "f_lab", "leaf_lifespan", "tor_wood", "tor_root",
+    "tor_litter", "decomp_rate", "tor_som_active", "tor_som_slow",
+    "tor_som_passive", "Q10_het_exp", "moisture_factor", "LCMA", "Bday",
+    "Fday", "clab_release_period", "leaf_fall_period",
+)
+
+
 class CarbonConfig(NamedTuple):
     """Carbon cycle configuration.
 
-    The following float fields accept a scalar or an ``(ncol,)`` array,
-    concrete or traced: f_fol, f_root, f_lab, leaf_lifespan, tor_wood,
-    tor_root, tor_litter, decomp_rate, tor_som_active, tor_som_slow,
-    tor_som_passive, Q10_het_exp, moisture_factor, LCMA, Bday, Fday,
-    clab_release_period, leaf_fall_period. Boolean flags remain static scalars.
+    The fields of ``PER_COLUMN_FIELDS`` accept a scalar or an ``(ncol,)`` array,
+    concrete or traced. Boolean flags remain static scalars.
     These 18 fields have no runtime range checks, as in the scalar model.
     Per-column training values must be bounded by the upstream sigmoid using
     the ``__param_spec__`` contract; the trainer must assert that contract.
