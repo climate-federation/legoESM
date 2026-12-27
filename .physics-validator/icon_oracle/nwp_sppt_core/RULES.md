@@ -309,7 +309,7 @@ Review of stage D:
 | 6, codex | RISK: the gap script writes a report of the probe alone if the folder is wrong | left: the test compares the keys and fails |
 | 7, codex (**SHIP**, the final code) | RISK: an undefined FAST tendency of an inactive column still reaches the derivative for the pattern, through `icon_sppt_perturb` | left: the host must hand over defined numbers there; ICON does not compute in such columns |
 | 7, Inkling (**SHIP**) | NIT: the masked tendency is masked a second time in the sum; the new test does not look at `start_level` | left: the second mask keeps ICON's bits of an untreated tracer; both masks are one array |
-| 8, codex (NOT CLEAN, on the merge with main of 2026-12-27) | the same finding, medium | fixed: undefined fast and convective tendencies of untreated columns are replaced by 0 before use, as `icon_sppt_apply` does; `test_an_undefined_tendency_of_an_untreated_column_reaches_no_derivative_by_the_pattern` |
+| 8 and 9, codex (NOT CLEAN, on the merge with main of 2026-12-27) | the same finding, medium, and the same path to the derivative by the time step through the old state in `icon_sppt_step` | fixed: undefined pattern, density, states and tendencies of untreated columns are replaced before use, as `icon_sppt_apply` does; `test_an_untreated_column_reaches_no_derivative_of_the_step` |
 
 ## HANDOFF
 

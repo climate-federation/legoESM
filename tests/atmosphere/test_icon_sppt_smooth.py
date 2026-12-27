@@ -199,17 +199,21 @@ def test_an_untreated_column_reaches_no_derivative(config):
     assert (float(f(1.0)), float(jax.grad(f)(1.0)), float(jax.jvp(f, (1.0,), (1.0,))[1])) == (1.125, 0.125, 0.125)
 
 
-def test_an_undefined_tendency_of_an_untreated_column_reaches_no_derivative_by_the_pattern():
-    """The pattern can share an amplitude over the columns: 0 x NaN of the untreated one must not enter its derivative"""
+def test_an_untreated_column_reaches_no_derivative_of_the_step():
+    """Whatever ICON leaves undefined in a column it skips (old state, tendencies, density) enters no derivative, by the pattern's amplitude or by the time step"""
     one, bad = jnp.ones((2, 1)), jnp.array([[1.0], [jnp.nan]])
-    fast, conv = dict.fromkeys(("t", "u", "v", *cp.WATER[:5]), bad), dict.fromkeys(("qv", "qc", "qi"), bad)
+    old, tendencies = dict.fromkeys(cp.WATER[:5], bad), dict.fromkeys(("qv", "qc", "qi"), bad)
 
-    def total(a):
-        out = sp.icon_sppt_perturb(a * one, one, dict.fromkeys("tuv", one), fast, conv, active=jnp.array([True, False]))
+    def total(a, dt):
+        out = sp.icon_sppt_step(a * one[:, 0], jnp.ones(1), bad, dt, bad, 2.0 * one, old, dict.fromkeys(cp.WATER[:5], 2.0 * one),
+                                dict.fromkeys("tuv", one), dict.fromkeys("uv", bad), tendencies, active=jnp.array([True, False]))
         return sum(x.sum() for x in jax.tree.leaves(out))
-    # 3 slow tendencies: (1 + a) 1 + a 1, and 1 in the untreated column; qv, qc, qi: 2 a; qr, qs: a
-    for got, want in ((total(0.5), 13.0), (jax.grad(total)(0.5), 14.0), (jax.jvp(total, (0.5,), (1.0,))[1], 14.0)):
-        assert float(got) == want
+    # slow: t (1 + a) + a / dt, u and v 1 + 2 a, and 3 untreated; tracers 10 + 10; increments qv, qc, qi (1 + 1 / dt) a dt, qr and qs a: 5 a + 3 a dt
+    a, dt = 0.5, 2.0
+    want = (26.0 + 10.0 * a + a / dt + 3.0 * a * dt, 10.0 + 1.0 / dt + 3.0 * dt, 3.0 * a - a / dt**2)
+    got = (total(a, dt), *jax.grad(total, argnums=(0, 1))(a, dt))
+    np.testing.assert_allclose(got, want, rtol=1e-14)
+    np.testing.assert_allclose([jax.jvp(total, (a, dt), t)[1] for t in ((1.0, 0.0), (0.0, 1.0))], want[1:], rtol=1e-14)
 
 
 def test_perturbation_by_hand():

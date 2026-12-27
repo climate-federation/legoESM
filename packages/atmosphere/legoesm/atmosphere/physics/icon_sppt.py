@@ -166,14 +166,16 @@ def icon_sppt_fast_tendency(new, old, dt):
 def icon_sppt_perturb(r, rho, slow, fast, conv, *, active=None, config: IconSpptConfig = IconSpptConfig()):
     """ICON ``pert_tend``: ``(slow tendencies with perturbation, perturbation of the water tendencies)``, two dicts.
 
-    ``r`` from :func:`icon_sppt_tapered_pattern`; ``rho`` [kg/m3] > 0 in every column, active or not.  ``slow`` holds "t" [K/s], "u" and "v" [m/s2]; ``fast`` the
+    ``r`` from :func:`icon_sppt_tapered_pattern`; ``rho`` [kg/m3] > 0 where ``active``.  ``slow`` holds "t" [K/s], "u" and "v" [m/s2]; ``fast`` the
     same and "qv", "qc", "qi", "qr", "qs" [1/s], with graupel also "qg"; ``conv`` the convective tendencies of "qv", "qc", "qi"
     [kg/(m3 s)], with ``config.detrain_conv_prec`` also of "qr" and "qs".  Where the mask ``active`` (...) is false (ICON's lateral
     boundary zone) nothing is perturbed.  ``config`` is static under ``jax.jit``."""
     def where_active(perturbed, else_):
         return perturbed if active is None else jnp.where(active[..., None], perturbed, else_)
 
-    fast, conv = ({k: where_active(v, 0.0) for k, v in x.items()} for x in (fast, conv))    # what is not treated must not reach a derivative
+    # what is not treated may be undefined and must not reach a derivative
+    r, rho = where_active(r, 0.0), where_active(rho, 1.0)
+    fast, conv = ({k: where_active(v, 0.0) for k, v in x.items()} for x in (fast, conv))
     slow = {k: where_active((1.0 + r) * slow[k] + fast[k] * r, slow[k]) for k in ("t", "u", "v")}       # :228-236
     convective = _WITH_CONVECTION + (_CONVECTIVE_PRECIPITATION if config.detrain_conv_prec else ())
     species = _WATER if "qg" in fast else _WATER[:-1]
@@ -214,8 +216,13 @@ def icon_sppt_step(pattern, taper, rho, dt, t_old, t_new, tracers_old, tracers_n
 
     ``_old`` and ``_new`` are the states before and after the fast physics; ``fast_wind`` holds the turbulence tendencies "u" and "v";
     the other arguments are those of :func:`icon_sppt_tapered_pattern`, :func:`icon_sppt_perturb` and :func:`icon_sppt_apply`."""
+    def tendency(new, old):                     # what is not treated may be undefined and must not reach the derivative by ``dt``
+        if active is not None:
+            new, old = (jnp.where(active[..., None], x, 0.0) for x in (new, old))
+        return icon_sppt_fast_tendency(new, old, dt)
+
     r = icon_sppt_tapered_pattern(pattern, taper)
-    fast = {"t": icon_sppt_fast_tendency(t_new, t_old, dt), **fast_wind,
-            **{k: icon_sppt_fast_tendency(tracers_new[k], tracers_old[k], dt) for k in _WATER if k in tracers_new}}
+    fast = {"t": tendency(t_new, t_old), **fast_wind,
+            **{k: tendency(tracers_new[k], tracers_old[k]) for k in _WATER if k in tracers_new}}
     slow, perturbation = icon_sppt_perturb(r, rho, slow, fast, conv, active=active, config=config)
     return slow, *icon_sppt_apply(tracers_new, perturbation, dt, start_level=start_level, active=active, config=config)
