@@ -94,6 +94,7 @@ from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_ful
 from legoesm.core.field import Field
 from legoesm.core.operators_3d import (
     vertical_advection_height,
+    vertical_transport_mass_flux,
 )
 from legoesm.core.sponge import sponge_profile
 from legoesm.grids.gaussian import (
@@ -220,6 +221,11 @@ class SpectralNHConfig(NamedTuple):
     # plane core's switch of the same name).  False holds them over each RK
     # stage, which AMPLIFIES a resting atmosphere (#2823).
     substep_horizontal_acoustic: bool = False
+    # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
+    # of continuity, which conserves column momentum and kinetic energy (the
+    # MPAS core's form).  "upwind": first-order advective form, which conserves
+    # neither and CREATES energy: it ends the undamped #2823 run at day 3.2.
+    vertical_momentum_form: str = "upwind"
 
 
 # =============================================================================
@@ -487,8 +493,19 @@ def spectral_nh_slow_tendencies(
     # eight grid-space inputs first, then run a single batched oc2
     # call and a single batched dmu call instead of 4+4 = 8 sequential
     # SH analyses.
-    vert_adv_u = vertical_advection_height(u, omega, dz, dz_half, J)
-    vert_adv_v = vertical_advection_height(v, omega, dz, dz_half, J)
+    if config.vertical_momentum_form == "mass_flux":
+        # Upward flux rho_half * Omega: the one the acoustic loop moves rho with.
+        flux = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]) * omega[..., 1:-1]
+        layer_mass = J[..., None] * rho_total * dz
+        vert_adv_u = vertical_transport_mass_flux(u, flux, layer_mass)
+        vert_adv_v = vertical_transport_mass_flux(v, flux, layer_mass)
+    elif config.vertical_momentum_form == "upwind":
+        vert_adv_u = vertical_advection_height(u, omega, dz, dz_half, J)
+        vert_adv_v = vertical_advection_height(v, omega, dz, dz_half, J)
+    else:
+        raise ValueError(
+            f"Unknown vertical_momentum_form {config.vertical_momentum_form!r}; "
+            "expected one of: 'upwind', 'mass_flux'.")
     vu_cos = vert_adv_u * grid.cos_lat[:, None, None]
     vv_cos = vert_adv_v * grid.cos_lat[:, None, None]
     theta_u_cos = theta_total * u_cos

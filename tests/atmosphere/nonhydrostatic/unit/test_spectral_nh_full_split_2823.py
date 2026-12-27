@@ -39,7 +39,7 @@ def _with_split(model, on=True):
 
 def _max_rate(on, semi_implicit):
     core = probe.Spectral(argparse.Namespace(
-        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, vertical_advection="model",
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0,
         set=[f"substep_horizontal_acoustic={on}",
              f"semi_implicit_acoustic={semi_implicit}"]))
     _, mats = probe.step_matrices(core, 20.0)

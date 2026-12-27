@@ -70,22 +70,6 @@ def _balanced(hc, tm, sin_lat, u0, radius):
     return base.theta - hc.theta_ref, base.rho - hc.rho_ref
 
 
-def conserving_vertical_advection(rho_ref):
-    """Test-arm replacement of the spectral core's upwind momentum advection:
-    ``-(F (u_above - u_below)) / (rho dz)`` averaged over the two interfaces,
-    ``F = rho w``, which conserves column momentum and kinetic energy under
-    continuity (the MPAS core's form, here with the reference density)."""
-    import jax.numpy as jnp
-    rho_half = 0.5 * (rho_ref[:-1] + rho_ref[1:])
-
-    def tendency(field, w, dz, dz_half, jacobian):
-        work = rho_half * w[..., 1:-1] * (field[..., :-1] - field[..., 1:])
-        work = jnp.pad(work, ((0, 0),) * (work.ndim - 1) + ((1, 1),))
-        return -0.5 * (work[..., :-1] + work[..., 1:]) / (
-            rho_ref * dz * jacobian[..., None])
-    return tendency
-
-
 def _energy(mass, theta, rho, ke, z):
     """Total energy ``sum m (c_v theta Pi + KE + g z)`` [J]."""
     import jax.numpy as jnp
@@ -111,10 +95,6 @@ class Spectral:
             s = s._replace(
                 theta_prime_hat=s.theta_prime_hat.replace(data=sh_analysis_3d(g, th)),
                 jrho_prime_hat=s.jrho_prime_hat.replace(data=sh_analysis_3d(g, rho)))
-        if a.vertical_advection != "model":
-            nh.vertical_advection_height = {
-                "conserving": conserving_vertical_advection(self.hc.rho_ref),
-                "none": lambda f, *_: jnp.zeros_like(f)}[a.vertical_advection]
         if a.ic == "rest":
             cfg.setdefault("rotating", False)
             s = nh.nh_rest_state_spectral(g, self.hc)
@@ -348,7 +328,7 @@ def energy(a):
         dealiasing_mask, sh_synthesis_3d, uv_from_vordiv_3d)
     core = Spectral(a)
     g, hc, cfg = core.grid, core.hc, core.config
-    model_advection, area = nh.vertical_advection_height, g.grid_area[..., None]
+    area = g.grid_area[..., None]
     mask = dealiasing_mask(g, cfg.dealiasing_fraction)[:, None]
     cos = g.cos_lat[:, None, None]
     total = lambda f: float(jnp.sum(area * hc.dz * f) / jnp.sum(g.grid_area))  # noqa: E731
@@ -367,12 +347,10 @@ def energy(a):
             return sh_synthesis_3d(g, mask * nh._flux_divergence_hat(
                 g, f * u * cos, f * v * cos))
 
-        def slow(advection):
-            nh.vertical_advection_height = advection
-            try:
-                return nh.spectral_nh_slow_tendencies(s, g, hc, core.tm, no_pgf)
-            finally:
-                nh.vertical_advection_height = model_advection
+        def slow(vertical=True):
+            still = s if vertical else s._replace(
+                w_hat=s.w_hat.replace(data=0.0 * s.w_hat.data))
+            return nh.spectral_nh_slow_tendencies(still, g, hc, core.tm, no_pgf)
 
         (u, v), w = uv(s), sh_synthesis_3d(g, s.w_hat.data)
         theta = hc.theta_ref + sh_synthesis_3d(g, s.theta_prime_hat.data)
@@ -383,8 +361,7 @@ def energy(a):
         dz_flux = lambda f: (f[..., :-1] - f[..., 1:]) / hc.dz  # noqa: E731
         drho_h, drho_v = -flux_div(rho), -dz_flux(half(rho) * w)
         kin = 0.5 * (u ** 2 + v ** 2)
-        none = slow(lambda f, *_: jnp.zeros_like(f))
-        full = slow(model_advection)
+        none, full = slow(vertical=False), slow()
         du_h, dv_h = uv(none)
         du_a, dv_a = uv(full)
         inner = (theta[..., :-2] - theta[..., 2:]) / (hc.dz_half[:-1] + hc.dz_half[1:])
@@ -429,9 +406,6 @@ def main(argv=None):
     p.add_argument("--days", type=float, default=5.0)
     p.add_argument("--sample-s", type=float, default=3600.0)
     p.add_argument("--save-every", type=int, default=6)
-    p.add_argument("--vertical-advection", default="model",
-                   choices=("model", "conserving", "none"),
-                   help="spectral core, momentum: test arms, not model options")
     p.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE")
     a = p.parse_args(argv)
     import jax
