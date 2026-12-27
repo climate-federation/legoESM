@@ -61,7 +61,7 @@ def test_stats_weighted_quantile(mod):
 
 def test_hard_limit_gate(mod):
     h = np.linspace(5.0, 100.0, 2000)
-    assert mod.hard_limit_share(h * (1 + 1e-9), h) == 1.0
+    assert mod.hard_limit_share(h * (1 + 1e-6), h) == 1.0
     with pytest.raises(SystemExit, match="hard-limit"):
         mod.hard_limit_share(np.where(h == h[7], 2 * h, h), h)     # one wrong column is enough
 
