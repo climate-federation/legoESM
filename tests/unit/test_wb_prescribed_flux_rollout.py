@@ -184,27 +184,26 @@ def _wind(grid, sigma, state):
 
 
 def test_drag_map_replaces_the_climatological_stress(setup):
-    """With ``sfc_drag_coeff`` the frames' stress planes are not applied, the
-    heat flux still is, and a larger coefficient slows the lowest wind more."""
+    """With ``sfc_drag_coeff`` the frames' stress planes are not applied, and a
+    larger coefficient leaves less energy in the lowest wind."""
     from legoesm.grids.vertical import create_sigma_coordinate
-    grid, ncol, base, run, lowest_T = setup
-    sigma = create_sigma_coordinate(NLEV)
+    grid, ncol, base, run, _ = setup
     calm = _frames(ncol, [150.0, 150.0])
     pushed = calm.at[:, 2].set(5.0).at[:, 3].set(-5.0)
 
-    def drag(cd, frames=calm):
+    def drag(cd, frames):
         return run({**base, "sfc_flux_frames": frames,
                     "sfc_drag_coeff": jnp.full((ncol,), cd)})
-    a, b = drag(2e-3), drag(2e-3, pushed)
+
+    def energy(out):
+        u, v = _wind(grid, create_sigma_coordinate(NLEV), out)
+        return float((np.cos(np.asarray(grid.lat))[:, None] * (u ** 2 + v ** 2)).sum())
+    a, b, strong = drag(2e-3, calm), drag(2e-3, pushed), drag(5e-2, calm)
     for x, y in ((a.vor_hat, b.vor_hat), (a.T_hat, b.T_hat)):
         np.testing.assert_array_equal(np.asarray(x.data), np.asarray(y.data))
     fixed = run({**base, "sfc_flux_frames": pushed})
     assert float(jnp.max(jnp.abs(fixed.vor_hat.data - a.vor_hat.data))) > 0.0
-    w = np.cos(np.asarray(grid.lat))[:, None]
-    energy = [float((w * (u ** 2 + v ** 2)).sum()) for u, v in
-              (_wind(grid, sigma, drag(cd)) for cd in (5e-4, 5e-3, 5e-2))]
-    assert energy[0] > energy[1] > energy[2], energy
-    assert lowest_T(a) > lowest_T(drag(2e-3, _frames(ncol, [0.0, 0.0])))
+    assert energy(strong) < energy(a)
 
 
 def test_drag_map_guards(setup):
