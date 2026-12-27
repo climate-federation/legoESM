@@ -10296,9 +10296,9 @@ class TestCosineBellGoldFileIter712(unittest.TestCase):
         # (2) Per-face max — catches face-specific drift that a global
         # max wouldn't detect.
         f_max = np.array([float(h_np[f].max()) for f in range(6)])
-        # Values of 2026-12-27 (#2969).  The float32 run approaches them since the
-        # geometry of a float32 grid is built in float64 (#2760): face 0 went
-        # from 0.48275 to 0.48287, against 0.48288 here.
+        # Values of 2026-12-27 (#2969).  Two intended fixes moved them from the
+        # earlier ones (face 0 was 0.48262): FV3's exact wind averaging in
+        # d2a2c (#1483, 0.48287) and the cell angle near the poles (#2483).
         # Face 3 holds the bell peak.
         self.assertAlmostEqual(f_max[3], 896.2479249825354, places=2,
             msg=f"Face-3 max (bell peak) fingerprint changed: {f_max[3]:.3f}")
