@@ -18,3 +18,7 @@
 /tests/test_cases/                            @gentine
 /scripts/matrix/_gate_matrix_shim.py          @gentine
 /tests/atmosphere/shallow_water/test_cases/      @gentine
+# the driver regressions the gate runs on two devices
+/tests/parallel/test_latlon_spmd_moisture.py          @gentine
+/tests/parallel/test_latlon_dry_default_digests.py    @gentine
+/tests/parallel/test_icon_nh_spmd_parity.py           @gentine
