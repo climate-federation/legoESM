@@ -193,7 +193,8 @@ def ocean_inventory(state, z_coord, *, grid_type: str, grid, rho_0: float,
     The same integrals as :func:`compute_tracer_budget` (heat = rho_0 c_p int T dV,
     volume = int dV over the free-surface layer thicknesses), with salt in kg:
     1e-3 rho_0 int S dV for S in g/kg.  ``rho_0`` and ``c_p`` are required so the
-    caller passes the run's own constants.  Used as the ``inventory_fn`` of
+    caller passes the run's own constants.  ``state`` must be the whole domain (gathered from
+    all ranks): local halo cells would be counted twice.  Used as the ``inventory_fn`` of
     :func:`legoesm.da.cost_function.model_error_injections`.
     """
     b = compute_tracer_budget(state, z_coord, grid_type=grid_type, grid=grid,

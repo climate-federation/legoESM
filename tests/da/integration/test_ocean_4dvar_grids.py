@@ -87,6 +87,16 @@ def _make_model(name, z, land_lat=90.0):
     raise ValueError(f"unknown grid {name!r}")
 
 
+def _wet_masks(model, state, fields):
+    cell = state.land_mask.data
+    if hasattr(state, "u_mask"):
+        face = {"u": state.u_mask.data, "v": state.v_mask.data}
+    else:
+        from legoesm.ocean.dynamics.mpas_partial_cell_helpers import compute_edge_mask
+        face = {"u": compute_edge_mask(cell, model.mesh)}
+    return {f: face.get(f, cell) for f in fields}
+
+
 @pytest.fixture(scope="module")
 def ocean(request):
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
@@ -102,7 +112,8 @@ def ocean(request):
         grid, land, _ = request.param.partition("+land")
         # "+land": polar caps poleward of 60 degrees are land (the default is all ocean).
         model, background, fields = _make_model(grid, z, 60.0 if land else 90.0)
-        spec = build_control_spec(background, fields=fields)
+        spec = build_control_spec(background, fields=fields,
+                                  wet_masks=_wet_masks(model, background, fields) if land else None)
         assert {e.field_name for e in spec.entries} == set(fields)
         sigma = jnp.concatenate([
             jnp.full(e.size, _SIGMA_B[e.field_name], dtype=jnp.float64)
@@ -283,6 +294,21 @@ def _weak_setup(o):
     return J, obs, q_true, sigma_q, s
 
 
+def test_model_error_refuses_a_state_with_before_levels():
+    from typing import NamedTuple
+
+    from legoesm.da.cost_function import apply_model_error
+
+    class S(NamedTuple):
+        T: jax.Array
+        T_before: jax.Array | None = None
+
+    spec = build_control_spec(S(jnp.zeros(2)), fields=("T",))
+    assert apply_model_error(S(jnp.zeros(2)), jnp.ones(2), spec).T.tolist() == [1.0, 1.0]
+    with pytest.raises(NotImplementedError, match="before levels"):
+        apply_model_error(S(jnp.zeros(2), jnp.zeros(2)), jnp.ones(2), spec)
+
+
 def test_weak_constraint_rejects_uneven_subwindows():
     with pytest.raises(ValueError, match="multiple of n_subwindows"):
         # Rejected before the model, covariances or spec are touched.
@@ -432,32 +458,14 @@ def test_weak_constraint_budget_closes_with_injection_as_source(ocean):
     assert np.all(np.abs(without) > tol), without
 
 
-def _wet_control(o):
-    """1 where a control entry is an ocean cell or an open face, 0 on land and closed faces."""
-    import numpy as np
-
-    b = o["background"]
-    cell = np.asarray(b.land_mask.data)
-    if o["grid"] == "mpas":
-        c1, c2 = (np.asarray(c) for c in o["model"].mesh.cellsOnEdge)
-        face = {"u": np.where((c1 >= 0) & (c2 >= 0), cell[c1] * cell[c2], 0.0)}
-    else:
-        face = {"u": np.asarray(b.u_mask.data), "v": np.asarray(b.v_mask.data)}
-    parts = []
-    for e in o["spec"].entries:
-        m = face.get(e.field_name, cell)
-        parts.append(np.broadcast_to(m.reshape(m.shape + (1,) * (len(e.shape) - m.ndim)), e.shape).ravel())
-    return jnp.asarray(np.concatenate(parts))
-
-
 @pytest.mark.parametrize("ocean", ["latlon+land", "tripole+land", "mpas+land"], indirect=True)
 def test_increments_on_land_never_reach_the_ocean(ocean):
-    """The control vector covers land cells and closed faces too.  Increments there must not change
-    any ocean value, get a zero gradient, and leave the budget closed (0.5 h windows, K = 2)."""
+    """The control vector covers land cells and closed faces too.  Through ``wet_masks``, increments there
+    change nothing, get a zero gradient, and leave the budget closed (0.5 h windows, K = 2)."""
     import numpy as np
 
     o, n, K = ocean, 6, 2
-    wet = _wet_control(o)
+    wet = jnp.concatenate([m.ravel() for m in o["spec"].wet]).astype(jnp.float64)
     assert 0 < int(wet.sum()) < wet.size
     noise = o["sigma"] * jax.random.normal(jax.random.PRNGKey(5), (K, wet.size), jnp.float64)
     inv = _inventory_fn(o)
@@ -469,6 +477,9 @@ def test_increments_on_land_never_reach_the_ocean(ocean):
         start = control_to_state(x[:wet.size], o["spec"], o["background"])
         return np.asarray(state_to_control(end, o["spec"])), inj.sum(0), np.asarray(inv(start)), np.asarray(inv(end))
 
+    with pytest.raises(ValueError, match="has land"):
+        model_error_injections(o["model"], jnp.tile(o["x_b"], K), o["spec"]._replace(wet=None),
+                               o["background"], _DT, K * n, K, inv)
     (x_dry, inj, s0, s1), (x_ref, *_) = run(1.0), run(0.0)
     w = np.asarray(wet) > 0
     np.testing.assert_array_equal(x_dry[w], x_ref[w])

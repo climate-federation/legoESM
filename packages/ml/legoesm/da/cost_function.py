@@ -341,8 +341,26 @@ def apply_model_error(state, q_k: jax.Array, control_spec):
 
     The ONE place the increment is applied: the weak-constraint cost and the
     budget diagnostic :func:`model_error_injections` both call it, so what is
-    optimised and what is reported as injected cannot drift apart."""
+    optimised and what is reported as injected cannot drift apart.
+
+    A state that carries a before level of a controlled field (leapfrog) is refused: the next step
+    starts from the before level, so an increment on the now level alone would vanish unreported."""
+    before = [e.field_name for e in control_spec.entries
+              if getattr(state, f"{e.field_name}_before", None) is not None]
+    if before:
+        raise NotImplementedError(
+            f"model-error increments on a state with before levels ({', '.join(before)}) are not "
+            "supported; use a two-level time scheme")
     return control_to_state(state_to_control(state, control_spec) + q_k, control_spec, state)
+
+
+def _require_wet_masks(control_spec, template_state):
+    """Ocean states with land need a masked control: an increment on a closed face can reach the
+    neighbouring open faces through the viscosity and vorticity stencils."""
+    land_mask = getattr(template_state, "land_mask", None)
+    if control_spec.wet is None and land_mask is not None and hasattr(template_state, "H_bathy"):
+        if bool(jnp.any(jnp.asarray(getattr(land_mask, "data", land_mask)) < 0.5)):
+            raise ValueError("this ocean state has land: pass wet_masks to build_control_spec")
 
 
 def _subwindow_length(n_steps, n_subwindows) -> int:
@@ -374,11 +392,13 @@ def model_error_injections(model, x: jax.Array, control_spec, template_state, dt
     Returns ``(per_subwindow, final_state)``: ``per_subwindow`` is a float64
     array of shape ``(n_subwindows - 1, n_quantities)``, row k - 1 for q_k; the
     per-cycle (window) total is ``per_subwindow.sum(axis=0)``.  Forward only,
-    not differentiable (host-side inventories).
+    not differentiable (host-side inventories), and for one process holding the whole domain:
+    the inventories have no halo mask and no cross-rank sum.
     """
     import numpy as np
 
     sub_len = _subwindow_length(n_steps, n_subwindows)
+    _require_wet_masks(control_spec, template_state)
     n_state = control_spec.total_size
     if x.ndim != 1 or x.shape[0] != n_subwindows * n_state:
         raise ValueError(
@@ -438,6 +458,7 @@ def build_weak_constraint_cost_fn(
     :func:`build_cost_fn`; ``n_steps`` must be a positive multiple of K.
     """
     sub_len = _subwindow_length(n_steps, n_subwindows)
+    _require_wet_masks(control_spec, template_state)
     n_state = control_spec.total_size
     background = jnp.asarray(background)
     if background.ndim != 1 or background.shape[0] != n_state:

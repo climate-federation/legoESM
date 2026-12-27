@@ -27,7 +27,7 @@ _SOFTPLUS_INV_CROSSOVER = 20.0
 # Fields that are never included in the control vector (boundary conditions).
 _STATIC_FIELDS = frozenset({
     "phis", "h_s", "H_bathy", "land_mask",
-    "H_bathy_hat", "land_mask_grid", "phis_hat",
+    "H_bathy_hat", "land_mask_grid", "phis_hat", "u_mask", "v_mask",
 })
 
 
@@ -41,9 +41,15 @@ class ControlEntry(NamedTuple):
 
 
 class ControlVectorSpec(NamedTuple):
-    """Specification mapping state fields to control vector slices."""
+    """Specification mapping state fields to control vector slices.
+
+    ``wet`` (optional): one boolean array per entry, or None for an unmasked entry.  Where it is
+    False (land cells, closed faces) :func:`control_to_state` keeps the template's value and
+    :func:`control_to_increment` gives 0, so the control there has no effect and no gradient.
+    """
     entries: tuple[ControlEntry, ...]
     total_size: int
+    wet: tuple | None = None
 
 
 def _field_names(state) -> tuple[str, ...]:
@@ -61,6 +67,7 @@ def build_control_spec(
     grid=None,
     fields: tuple[str, ...] | None = None,
     transforms: dict[str, str] | None = None,
+    wet_masks: dict | None = None,
 ) -> ControlVectorSpec:
     """Build control vector specification from a template state.
 
@@ -75,6 +82,9 @@ def build_control_spec(
     transforms : dict, optional
         Per-field transforms. Keys are field names, values are
         "identity", "log", or "softplus".
+    wet_masks : dict, optional
+        Per-field mask (> 0.5 = ocean cell / open face), of the field's shape or of its leading
+        (horizontal) axes.  See :class:`ControlVectorSpec`.
 
     Returns
     -------
@@ -127,7 +137,27 @@ def build_control_spec(
             ))
             offset += size
 
-    return ControlVectorSpec(entries=tuple(entries), total_size=offset)
+    wet = None
+    if wet_masks is not None:
+        unknown = set(wet_masks) - {e.field_name for e in entries}
+        if unknown:
+            raise ValueError(f"wet_masks given for {sorted(unknown)}, not in the control vector")
+        wet = tuple(_expand_mask(wet_masks.get(e.field_name), e) for e in entries)
+    return ControlVectorSpec(entries=tuple(entries), total_size=offset, wet=wet)
+
+
+def _expand_mask(mask, entry: ControlEntry):
+    if mask is None:
+        return None
+    mask = jnp.asarray(mask.data if isinstance(mask, Field) else mask) > 0.5
+    if mask.shape != entry.shape[:mask.ndim]:
+        raise ValueError(f"wet mask of {entry.field_name} has shape {mask.shape}; expected the "
+                         f"leading axes of {entry.shape}")
+    return jnp.broadcast_to(mask.reshape(mask.shape + (1,) * (len(entry.shape) - mask.ndim)), entry.shape)
+
+
+def _entry_masks(spec: ControlVectorSpec) -> tuple:
+    return spec.wet if spec.wet is not None else (None,) * len(spec.entries)
 
 
 def _forward_transform(x: jax.Array, transform: str) -> jax.Array:
@@ -188,6 +218,12 @@ def state_to_control(state, spec: ControlVectorSpec) -> jax.Array:
     return jnp.concatenate(parts)
 
 
+def _keep_dry(arr, wet, template_val):
+    if wet is None:
+        return arr
+    return jnp.where(wet, arr, template_val.data if isinstance(template_val, Field) else template_val)
+
+
 def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
     """Unflatten 1D control vector to state NamedTuple. Differentiable.
 
@@ -204,7 +240,7 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
     replacements = {}
     tracer_replacements = {}
 
-    for entry in spec.entries:
+    for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(x, (entry.offset,), (entry.size,))
         arr = _inverse_transform(raw.reshape(entry.shape), entry.transform)
 
@@ -216,12 +252,14 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
             # Reconstruct Field with metadata from template
             template_container = getattr(template_state, parent)
             template_val = template_container[child]
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 tracer_replacements[parent][child] = template_val.replace(data=arr)
             else:
                 tracer_replacements[parent][child] = arr
         else:
             template_val = getattr(template_state, name)
+            arr = _keep_dry(arr, wet, template_val)
             if isinstance(template_val, Field):
                 replacements[name] = template_val.replace(data=arr)
             else:
@@ -257,9 +295,11 @@ def control_to_increment(dx: jax.Array, spec: ControlVectorSpec, template_state)
     replacements = {}
     tracer_replacements = {}
 
-    for entry in spec.entries:
+    for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(dx, (entry.offset,), (entry.size,))
         arr = raw.reshape(entry.shape)
+        if wet is not None:
+            arr = jnp.where(wet, arr, jnp.zeros((), arr.dtype))
 
         name = entry.field_name
         if "." in name:
