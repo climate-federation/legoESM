@@ -2662,6 +2662,10 @@ _CICE_WINDLESS_SH = 1.0    # windless sensible-heat coefficient [W/m^2/K], same 
 # RULE 5 half-width in zeta of the blend across neutral, where the stable form
 # starts at +0.025 and the unstable one at 0; 0.0 = the source's hard switch.
 CICE_NEUTRAL_WIDTH = 1.0e-2
+# RULE 5 width [K] of the outbreak onset: sqrt(x) of the excess x below -10 K is
+# ramped on by a quintic smoothstep (exact for x >= width); 0.0 = the source,
+# whose slope is infinite at the onset.
+CICE_OUTBREAK_WIDTH = 0.1
 
 
 def _cice_stable_psi(zeta):
@@ -2708,6 +2712,7 @@ def compute_sam_oceflx_fluxes(
     return_exchange: bool = False,
     zeta_cap_width: float | None = None,
     neutral_width: float = CICE_NEUTRAL_WIDTH,
+    outbreak_width: float = CICE_OUTBREAK_WIDTH,
 ) -> tuple[jnp.ndarray, ...]:
     """SAM ocean surface fluxes — faithful port of ``oceflx.f90`` (CESM1).
 
@@ -2822,13 +2827,15 @@ def compute_sam_oceflx_fluxes(
     the fixture: tests/core/oracle_fixtures/shr_flux_atmocn_hol_cap_gap.npz.
     The SAM lane keeps the source clamp unless a width is passed.
 
-    KNOWN DIFFERENCE (RULE 5), ``variant="cice"``: that same cap, and the
-    source's hard switch between the stable and the unstable psi, which jumps by
-    0.025 at neutral, is a C2 blend over ``|hol| < neutral_width`` (0 = the
-    source).  On the 1009 polar states of
-    tests/core/test_cice_atmo_boundary_layer_oracle.py the cap moves 33 (winds
-    <= 6.2 m/s) by at most 0.7 % in the heat fluxes and 0.5 % in stress, the
-    blend 29 by at most 0.2 %; the gaps are pinned there state by state.
+    KNOWN DIFFERENCE (RULE 5), ``variant="cice"``: that same cap; the source's
+    hard switch between the stable and the unstable psi, which jumps by 0.025 at
+    neutral, is a C2 blend over ``|hol| < neutral_width``; the outbreak's square
+    root starts over ``outbreak_width`` kelvin instead of with an infinite slope
+    (0 = the source for each).  On 1010 polar states the cap moves 33 (winds
+    <= 6.2 m/s) by at most 0.7 % in the heat fluxes, the blend 29 by at most
+    0.2 %, the onset 3 (air 10.0-10.1 K colder than the skin) by at most 1.9 %;
+    stress by at most 0.8 %.  The gaps are pinned state by state in
+    tests/core/test_cice_atmo_boundary_layer_oracle.py.
     """
     if variant not in ("sam", "cesm", "cice"):
         raise ValueError(
@@ -2838,6 +2845,16 @@ def compute_sam_oceflx_fluxes(
         raise ValueError(
             "variant='cice' returns no 2 m temperature and no exchange "
             "conductances (its windless heat term has no conductance form).")
+    if cice and not (isinstance(exner_sfc, float) and exner_sfc == 1.0
+                     and isinstance(wd, float) and wd == 0.0):
+        raise ValueError(
+            "variant='cice' reads potT - Tskin and the actual wind; it takes no "
+            "exner_sfc and no wd.")
+    if cice and not (0.0 <= neutral_width < 1.0 / 16.0 and outbreak_width >= 0.0):
+        raise ValueError(
+            "variant='cice' needs 0 <= neutral_width < 1/16 (its unstable psi "
+            "reads (1 - 16 zeta)**0.25 up to that zeta) and outbreak_width >= 0; "
+            f"got {neutral_width!r} and {outbreak_width!r}.")
     karman = KAPPA
     eps_v = 1.0 / constants.epsilon - 1.0
     z_ref = 10.0
@@ -2881,8 +2898,11 @@ def compute_sam_oceflx_fluxes(
         tdiff = delt if cice else t_bot - T_sfc
         coa_on = tdiff < _CESM_COA_TD0
         radicand = jnp.where(coa_on, jnp.abs(tdiff - _CESM_COA_TD0), 1.0)
+        onset = radicand ** 0.5
+        if cice and outbreak_width > 0.0:
+            onset = onset * smoothstep_quintic(radicand / outbreak_width)
         vscl = jnp.minimum(
-            1.0 + _CESM_COA_ALPHA * (radicand ** 0.5 / jnp.abs(vmag)),
+            1.0 + _CESM_COA_ALPHA * (onset / jnp.abs(vmag)),
             _CESM_COA_MAXSCL)
         vmag = jnp.where(coa_on, vmag * vscl, vmag)
     delq = q_atm - q_sfc                      # spec-humidity diff

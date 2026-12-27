@@ -1758,11 +1758,12 @@ def _make_mpas_turbulence(
             # scheme -- the same one-sided contrast the helper exists to
             # prevent, surviving in the one place that did not call it
             # (codex).  Height measured from the LOCAL surface.
-            def _bulk(_T_s, _q_s, _cfg=step_config.surface):
+            def _bulk(_T_s, _q_s, _cfg=step_config.surface, ice_tile=False):
                 return surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1],
                     _T_s, _q_s, rho[:, -1], _cfg,
                     z_full[:, -1] - z_half[:, -1], return_exchange=icon_vdiff,
+                    ice_tile=ice_tile,
                 )
 
             def _evap_of(_lh_t, _T_s, _scheme=step_config.surface.bulk_scheme):
@@ -1841,7 +1842,7 @@ def _make_mpas_turbulence(
                     _ice_cfg = step_config.surface
                     _q_ice_t = _q_non_land(_T_ice_t)
                 _tx_i, _ty_i, _sh_ice, _lh_ice, _us_i, *ice_exchange = _bulk(
-                    _T_ice_t, _q_ice_t, _ice_cfg)
+                    _T_ice_t, _q_ice_t, _ice_cfg, ice_tile=True)
                 if _ice_tile_law == "ice_most":
                     # The MOST call charged L_v(T); retain its exact water
                     # flux, charging the ice reservoir L_s(T) instead. The

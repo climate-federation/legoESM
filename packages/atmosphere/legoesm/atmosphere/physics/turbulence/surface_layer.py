@@ -32,7 +32,8 @@ from legoesm.core.bulk_flux import (
 # Bulk schemes that solve a stability-dependent surface layer (and therefore
 # honour the ``z_ref_model_level`` height correction); the constant-coefficient
 # path ignores z_ref.  "cice" is the sea-ice tile's law only: not one of the
-# shared ``_VALID_BULK_SCHEMES``, so every other dispatcher refuses it.
+# shared ``_VALID_BULK_SCHEMES``, so it is refused unless the caller is that tile
+# (``ice_tile=True``).
 _STABILITY_SCHEMES = ("most", "coare3", "large_yeager", "large_yeager_cesm", "cice")
 
 
@@ -94,7 +95,8 @@ def land_tile_surface_cfg(ocean_cfg, z0_land):
 
 
 def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
-                                   z_low, *, return_wind_speed=False, return_exchange=False):
+                                   z_low, *, return_wind_speed=False, return_exchange=False,
+                                   ice_tile=False):
     """``compute_surface_fluxes`` told how high its own input actually is.
 
     Every turbulence kernel feeds the surface solver the LOWEST FULL LEVEL's
@@ -139,11 +141,13 @@ def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
         return compute_surface_fluxes(u, v, T, q_v, T_sfc, q_sfc, rho, config,
                                       t_bot=T,
                                       return_wind_speed=return_wind_speed,
-                                      return_exchange=return_exchange)
+                                      return_exchange=return_exchange,
+                                      ice_tile=ice_tile)
     T_ref, z_ref = surface_reference_state(T, config.z_ref, z_low)
     return compute_surface_fluxes(
         u, v, T_ref, q_v, T_sfc, q_sfc, rho, config, z_ref=z_ref, t_bot=T,
-        return_wind_speed=return_wind_speed, return_exchange=return_exchange)
+        return_wind_speed=return_wind_speed, return_exchange=return_exchange,
+        ice_tile=ice_tile)
 
 
 def compute_surface_fluxes(
@@ -159,6 +163,7 @@ def compute_surface_fluxes(
     t_bot=None,
     return_wind_speed=False,
     return_exchange=False,
+    ice_tile=False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute bulk aerodynamic surface fluxes.
 
@@ -214,7 +219,7 @@ def compute_surface_fluxes(
         velocities [m/s] and momentum roughness [m] from the surface solve.
         Prescribed fluxes leave these native exchange velocities intact.
     """
-    if config.bulk_scheme != "cice":
+    if not (ice_tile and config.bulk_scheme == "cice"):
         validate_bulk_scheme(config.bulk_scheme)
     if return_wind_speed and (config.prescribed_tau_x_pa is not None
                               or config.prescribed_tau_y_pa is not None):
@@ -244,6 +249,7 @@ def compute_surface_fluxes(
             t_bot=t_bot, **_ws,
             zeta_cap_width=config.most_zeta_cap_width,
             neutral_width=config.cice_neutral_width,
+            outbreak_width=config.cice_outbreak_width,
         )
         return _apply_prescribed_scalar_fluxes(
             config, tau_x, tau_y, shflx, lhflx, ustar, rho) + tuple(_w)

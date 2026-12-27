@@ -1,7 +1,7 @@
 """``compute_sam_oceflx_fluxes(variant="cice")`` against the COMPILED sea-ice flux
 routine of CESM2: CICE 5 ``ice_atmo.F90::atmo_boundary_layer``
 (CESM_CICE5 cice5_cesm2_1_1_20231220), unmodified, with the settings of the
-CESM2.1 reference run.  1009 synthetic polar states: weak and strong winds, air
+CESM2.1 reference run.  1010 synthetic polar states: weak and strong winds, air
 25 K colder to 15 K warmer than the skin, deposition, the cold-air outbreak, the
 wind floor and the |hol| <= 10 clamp.  Regenerate with
 ``scripts/validate/oracle/cice_atmo_boundary_layer/{build.sh,make_fixture.py}``.
@@ -19,7 +19,11 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from jax.test_util import check_grads  # noqa: E402
 
-from legoesm.core.bulk_flux import CICE_NEUTRAL_WIDTH, compute_sam_oceflx_fluxes  # noqa: E402
+from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig  # noqa: E402
+from legoesm.atmosphere.physics.turbulence.surface_layer import (  # noqa: E402
+    compute_surface_fluxes, surface_fluxes_at_lowest_level)
+from legoesm.core.bulk_flux import (  # noqa: E402
+    CICE_NEUTRAL_WIDTH, CICE_OUTBREAK_WIDTH, compute_sam_oceflx_fluxes)
 from legoesm.thermo import saturation_specific_humidity_ice  # noqa: E402
 from scripts.validate.oracle.cice_atmo_boundary_layer.make_fixture import HARD, ours  # noqa: E402
 
@@ -54,23 +58,24 @@ def test_default_gap_per_state(d):
     assert sorted(soft) == sorted(stored.files)
     for k in soft:
         np.testing.assert_allclose(soft[k] - hard[k], stored[k], rtol=1e-6, atol=1e-12, err_msg=k)
-    cap, join = ours(d, neutral_width=0.0), ours(d, zeta_cap_width=0.0)
-    n_cap, n_join = (int((x["sen"] != hard["sen"]).sum()) for x in (cap, join))
-    assert n_cap > 0 and n_join > 0      # both switches are exercised
+    moved = [int((ours(d, **{**HARD, k: w})["sen"] != hard["sen"]).sum()) for k, w in (
+        ("zeta_cap_width", None), ("neutral_width", CICE_NEUTRAL_WIDTH), ("outbreak_width", CICE_OUTBREAK_WIDTH))]
+    assert min(moved) > 0, moved      # every smoothed switch is exercised
 
 
-def _loss(d, i):
+def _loss(d, i, **widths):
     x = {k: jnp.asarray(v[i:i + 1]) for k, v in d.items() if k.startswith(("in_", "oracle_"))}
 
     def f(ts, u, q):
         out = compute_sam_oceflx_fluxes(
             u, x["in_vatm"], x["in_potT"], q, ts, x["oracle_ssq"], x["in_rhoa"],
-            z_bot=x["in_zlvl"], variant="cice")
+            z_bot=x["in_zlvl"], variant="cice", **widths)
         return jnp.sum(100.0 * out[0] + out[2] + out[3])
     return f, (x["in_Tskin"], x["in_uatm"], x["in_Qa"])
 
 
-@pytest.mark.parametrize("state", ["neutral_zero", "cap_stable", "deposition", "outbreak_strong"])
+@pytest.mark.parametrize("state", ["neutral_zero", "cap_stable", "deposition", "outbreak_strong",
+                                   "outbreak_onset", "outbreak_ramp"])
 def test_gradients_match_finite_differences_at_the_defaults(d, state):
     f, x = _loss(d, int(np.where(d["labels"] == state)[0][0]))
     check_grads(f, x, order=2, modes=("fwd", "rev"), eps=1e-6, rtol=1e-3)
@@ -84,6 +89,17 @@ def test_neutral_blend_is_continuous_and_the_source_is_not(d):
         "in_rhoa": np.array([1.3]), "in_zlvl": np.array([60.0])}.items()}, neutral_width=w)["strx"][0]
     assert abs(f(1e-9, CICE_NEUTRAL_WIDTH) - f(-1e-9, CICE_NEUTRAL_WIDTH)) < 1e-9
     assert abs(f(1e-9, 0.0) - f(-1e-9, 0.0)) > 1e-5
+
+
+def test_outbreak_slope_is_bounded_and_the_source_is_not(d):
+    i = int(np.where(d["labels"] == "outbreak_onset")[0][0])
+    x = _loss(d, i)[1]
+    skins = float(d["in_potT"][i]) + 10.0 + np.logspace(-9, 0, 40)   # just past the onset to 1 K past it
+
+    def steepest(**widths):
+        g = jax.grad(_loss(d, i, **widths)[0])
+        return max(abs(float(g(jnp.asarray([t]), *x[1:])[0])) for t in skins)
+    assert steepest(outbreak_width=0.0) > 100.0 * steepest()
 
 
 def test_gradients_finite_on_every_state_and_jit_agrees(d):
@@ -117,5 +133,21 @@ def test_refusals(d):
         f(variant="cice", return_exchange=True)
     with pytest.raises(ValueError, match="Unknown oceflx variant"):
         f(variant="cise")
-    with pytest.raises(ValueError, match="neutral_width"):
-        f(variant="cice", neutral_width=-1.0)
+    for k in (dict(neutral_width=-1.0), dict(neutral_width=1.0 / 16.0), dict(outbreak_width=-0.1)):
+        with pytest.raises(ValueError, match="neutral_width < 1/16"):
+            f(variant="cice", **k)
+    f(variant="cice", neutral_width=0.06)
+    for k in (dict(exner_sfc=0.99), dict(wd=0.5)):
+        with pytest.raises(ValueError, match="takes no exner_sfc"):
+            f(variant="cice", **k)
+
+
+def test_only_the_ice_tile_may_ask_for_it():
+    cfg = SurfaceLayerConfig(bulk_scheme="cice", z_ref_model_level=True)
+    a = (jnp.ones(1) * 5.0, jnp.ones(1), jnp.ones(1) * 258.0, jnp.ones(1) * 1e-3,
+         jnp.ones(1) * 260.0, jnp.ones(1) * 1.5e-3, jnp.ones(1) * 1.3)
+    with pytest.raises(ValueError, match="cice"):
+        compute_surface_fluxes(*a, cfg)
+    with pytest.raises(ValueError, match="cice"):
+        surface_fluxes_at_lowest_level(*a, cfg, jnp.ones(1) * 60.0)
+    assert float(surface_fluxes_at_lowest_level(*a, cfg, jnp.ones(1) * 60.0, ice_tile=True)[3][0]) > 0.0

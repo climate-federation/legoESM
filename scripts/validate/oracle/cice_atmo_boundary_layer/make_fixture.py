@@ -31,6 +31,7 @@ def states(n=1000, seed=20261227):
     edge = [("calm", 0.0, 0.0, 250.0, -2.0, 0.8), ("below_floor", 0.2, 0.1, 250.0, -2.0, 0.8),
             ("below_floor_outbreak", 0.3, 0.0, 268.0, -18.0, 0.7),
             ("outbreak_onset", 6.0, 0.0, 263.0, -10.0, 0.8),
+            ("outbreak_ramp", 6.0, 0.0, 263.0, -10.05, 0.8),
             ("outbreak_strong", 12.0, -6.0, 271.0, -24.0, 0.7),
             ("cap_stable", 0.6, 0.0, 240.0, 14.0, 0.9), ("cap_unstable", 0.6, 0.0, 268.0, -9.0, 0.7),
             ("neutral_zero", 5.0, 1.0, 260.0, 0.0, 1.0), ("deposition", 7.0, 2.0, 240.0, 6.0, 1.3)]
@@ -58,7 +59,7 @@ def ours(d, **widths):
     return {"sen": -np.asarray(sh), "lat": -np.asarray(lh), "strx": -np.asarray(tx), "stry": -np.asarray(ty)}
 
 
-HARD = dict(zeta_cap_width=0.0, neutral_width=0.0)
+HARD = dict(zeta_cap_width=0.0, neutral_width=0.0, outbreak_width=0.0)
 
 
 def main():

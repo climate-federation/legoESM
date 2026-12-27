@@ -34,7 +34,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from legoesm.atmosphere.physics.turbulence.myj_wrf import MYJConfig
 
-from legoesm.core.bulk_flux import (CICE_NEUTRAL_WIDTH, GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
+from legoesm.core.bulk_flux import (CICE_NEUTRAL_WIDTH, CICE_OUTBREAK_WIDTH,
+                                      GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH)
 
@@ -143,6 +144,7 @@ __param_spec__ = {
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
             "cam_dew_limiter_rel_width": "numerics: RULE 5 band of the CAM qneg4 dew limit, a fraction of |limit| (0 = CAM's hard max)",
             "cice_neutral_width": "numerics: RULE 5 half-width in zeta of CICE's stable/unstable switch at neutral (0 = the source's hard switch)",
+            "cice_outbreak_width": "numerics: RULE 5 onset width [K] of CICE's cold-air-outbreak wind enhancement (0 = the source's square root)",
             # gustiness_w_zi is no longer spec-eligible: annotated
             # ``float | None`` (None = scheme-native default), and a
             # scheme-enable / BL-depth convention was never trainable anyway.
@@ -394,9 +396,11 @@ class SurfaceLayerConfig(NamedTuple):
     # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
     cam_dew_limiter: bool = False
     cam_dew_limiter_rel_width: float = 0.01
-    # sea_ice_tile_law="cice": half-width in zeta of the blend across neutral
-    # (RULE 5; 0 = CICE's hard switch, a 0.025 jump in psi).
+    # sea_ice_tile_law="cice" (RULE 5; 0 = CICE's own form): half-width in zeta of
+    # the blend across neutral, where CICE's psi jumps by 0.025, and width [K] of
+    # the outbreak onset at -10 K, where its slope is infinite.
     cice_neutral_width: float = CICE_NEUTRAL_WIDTH
+    cice_outbreak_width: float = CICE_OUTBREAK_WIDTH
 
 
 class SmagorinskyConfig(NamedTuple):
