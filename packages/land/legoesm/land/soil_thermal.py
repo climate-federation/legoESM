@@ -546,24 +546,27 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, heat_top, grid, hydro_con
                          thermal_config, dt):
     """Soil temperature [K] after water moved ``theta_old -> theta_new`` at ``T_soil``.
 
-    The water arrives and leaves as liquid at ``T_freeze`` (``rho_w L_f`` per m3 above
-    ice at ``T_freeze``); ``heat_top`` [J/m2] enters the top layer besides.  The heat
-    this frees in a layer at fixed temperature, mostly fusion of water drawn into a
-    frozen layer, is conducted through the soil in one backward-Euler step without
-    boundary fluxes: left in the 3 mm top layer it held cold nights 2 K too warm.
-    Column enthalpy changes by exactly the water's and ``heat_top``.
+    Water arrives and leaves at the temperature of its layer, the convention of
+    :func:`moisture_fusion_heat_source` (CLM5's too), whose fusion heat and
+    ``heat_top`` [J/m2, into the top layer] are conducted through the soil in one
+    backward-Euler step without boundary fluxes: left in the 3 mm top layer, the
+    heat of water drawn into it as it freezes held cold nights 2 K too warm.
+
+    Returns ``(T_new, sensible)``; ``sensible`` [J/m2 per column, + = in] is the heat
+    above liquid at ``T_freeze`` that the moved water carried, so column enthalpy
+    changes by ``rho_w L_f`` times the water gained plus ``sensible + heat_top``.
     """
     dz = grid.dz
-    freed = (soil_layer_enthalpy(T_soil, theta_old, dz, hydro_config, thermal_config)
-             + constants.rho_water * _L_F_FREEZE * dz * (theta_new - theta_old)
-             - soil_layer_enthalpy(T_soil, theta_new, dz, hydro_config, thermal_config))
-    freed = freed.at[:, 0].add(heat_top)
+    fusion = moisture_fusion_heat_source(T_soil, theta_old, theta_new, dz, thermal_config, dt)
     diag, coeff, _, _ = _soil_heat_system(
         T_soil, theta_new, grid, hydro_config, thermal_config, dt)
     dT = thomas_solve(jnp.pad(-coeff, ((0, 0), (1, 0))), diag,
-                      jnp.pad(-coeff, ((0, 0), (0, 1))), freed / dt)
-    return _hold_delivered_heat(
-        T_soil, T_soil + dT, theta_new, grid, hydro_config, thermal_config)
+                      jnp.pad(-coeff, ((0, 0), (0, 1))), fusion.at[:, 0].add(heat_top / dt))
+    E = lambda th: soil_layer_enthalpy(T_soil, th, dz, hydro_config, thermal_config)  # noqa: E731
+    sensible = jnp.sum(E(theta_new) - E(theta_old) + fusion * dt
+                       - constants.rho_water * _L_F_FREEZE * dz * (theta_new - theta_old), axis=-1)
+    return _hold_delivered_heat(T_soil, T_soil + dT, theta_new, grid, hydro_config,
+                                thermal_config), sensible
 
 
 def solve_soil_thermal(

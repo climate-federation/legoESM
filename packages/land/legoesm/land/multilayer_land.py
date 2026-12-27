@@ -1781,13 +1781,10 @@ def _step_multilayer_land_impl(
     if layered:
         if config.thermal.enable_freeze_thaw:
             # Soil freeze/thaw: the solve left every layer on its freezing curve at
-            # the start-of-step water; the water Richards moved, booked as liquid at
-            # T_freeze (meltwater from the pack arrives so; water leaving a frozen
-            # layer melts its ice there), adds its heat now.  Pack + soil energy
-            # closes exactly (to float64 roundoff in tests); the surface flux stays
-            # the one booked by the solve.  The bulk lane instead charges
-            # moisture_fusion_heat_source in its solve (water at the layer
-            # temperature): the two lanes book moving water differently.
+            # the start-of-step water; the water Richards moved adds its fusion heat
+            # now, the source the bulk lane charges in its solve.  Pack + soil energy
+            # closes exactly (to float64 roundoff in tests) with the sensible heat
+            # that water carried; the surface flux stays the one booked by the solve.
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
             # kg; the L_f of what the soil takes in is booked with the moved water.
             # The sensible part (nonzero only from an all-liquid layer above
@@ -1797,7 +1794,7 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            T_soil_new = add_moved_water_heat(
+            T_soil_new, _moved_sensible = add_moved_water_heat(
                 T_soil_new, theta, richards_out.theta_new, snow_drain_sensible, grid,
                 config.hydraulics, config.thermal, dt)
 
@@ -2230,7 +2227,8 @@ def _step_multilayer_land_impl(
             snow_advected_heat=jnp.where(_held_mask, 0.0, (
                 snow_advected_heat - snow_drainage_heat
                 if snow_drain_sensible is None else
-                snow_advected_heat - snow_drainage_heat + snow_drain_sensible)),
+                snow_advected_heat - snow_drainage_heat + snow_drain_sensible
+                + _moved_sensible)),
             snow_ground_heat_applied=jnp.where(
                 _held_mask, -config.thermal.Q_geothermal, snow_ground_heat_applied))
 

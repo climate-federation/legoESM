@@ -31,7 +31,7 @@ from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_heat_capacity,
     invert_soil_layer_enthalpy, liquid_water_content, robin_ground_flux,
-    soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
+    snow_skin_cap, soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
 from legoesm.land.surface_scheme import SimpleSEBConfig, TwoLeafCanopyConfig
 from legoesm.surface_albedo import snow_cover_fraction
 
@@ -520,6 +520,71 @@ def test_moist_cold_night_follows_the_short_step_solution():
         st, _ = _run(cfg, st0, f, int(6 * 1800 / dt), dt, lp=lp)
         end[dt] = float(st.T_soil[0, 0])
     assert end[300.0] < TF - 8.0 and abs(end[1800.0] - end[300.0]) < 0.5, end
+
+
+def test_rain_on_hot_soil_does_not_chill_it_to_freezing_water():
+    """Rain enters at the temperature of its layer, as with bulk snow and in CLM5.
+    Booked as water at 0 C it cooled a 317 K top layer by 11 K instead of 3."""
+    f = _forcing(1, T_air=303.0, rain=2e-3, sw=0.0, lw=400.0, q=0.015)
+    d = {}
+    for scheme in ("bulk", "layered"):
+        _, st, new, _, _ = _canopy_step(scheme, True, swe=0.0, T_soil=317.0, theta=0.12, forcing=f,
+                                        enable_freeze_thaw=True)
+        assert float((new.theta_soil - st.theta_soil)[0, 0]) > 0.05          # it soaked in
+        d[scheme] = float((new.T_soil - st.T_soil)[0, 0])
+    assert abs(d["layered"] - d["bulk"]) < 0.5, d
+
+
+def test_gradient_through_the_sub_stepped_canopy_flux_matches_fd():
+    """Production's combination: canopy flux implicit, freeze/thaw on, thin melting pack,
+    water moving; d(top soil and pack temperature)/d(snow emissivity)."""
+    cfg0 = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))
+    st = _state(cfg0, 1, T_soil=TF - 0.3, swe=8.0)
+    f = _forcing(1, T_air=278.0, rain=3e-4, sw=300.0, lw=300.0, q=0.004)
+    lp = bare_canopy_params(1)._replace(LAI=jnp.asarray([0.5]))
+
+    @jax.jit
+    def loss(eps):
+        cfg = cfg0._replace(snow_column=cfg0.snow_column._replace(emissivity_snow=eps))
+        new, _, _, _ = step_multilayer_land_with_diagnostics(
+            st, f, cfg, 1.0, 1800.0, lat=jnp.full(1, 0.9), land_params=lp)
+        return jnp.sum(new.T_soil[:, :3]) + jnp.sum(new.snow_T_layers[:, 0])
+
+    g, h = float(jax.jit(jax.grad(loss))(0.97)), 1e-4
+    fd = float((loss(0.97 + h) - loss(0.97 - h)) / (2 * h))
+    assert np.isfinite(g) and abs(g) > 1e-3, g
+    assert g == pytest.approx(fd, rel=1e-3)
+
+
+@pytest.mark.parametrize("ft", [False, True])
+def test_sub_stepped_canopy_flux_is_the_mean_of_its_sub_steps(ft):
+    """No pack, partial and full cover, the snow top crossing 0 C: energy closes with
+    the returned flux, which is the mean over sub-steps, each the root of
+    G = G0 - lambda (cover-blended capped skin - reference)."""
+    grid, T, theta, hc, tc = _column_inputs(ft)
+    swe = jnp.array([0.0, 3.0, 40.0, 400.0])
+    pack = seed_snow_state(swe, jnp.full(4, TF - 0.5))
+    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo).at[3].set(1.0)
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    G0, lam, ref = jnp.full(4, 400.0), jnp.array([20.0, 12.0, 25.0, 15.0]), jnp.full(4, 272.0)
+    call = lambda Ts, Tg, dt, **kw: solve_snow_soil_thermal(              # noqa: E731
+        Ts, C, coeff, rb, f, Tg, theta, grid, hc, tc, G0, dt, surface_conductance=lam,
+        skin_ref=ref, return_robin_flux=True, **kw)
+    Ts, Tg, robin = call(pack.T, T, 1800.0, n_substeps=6)
+    E = (lambda t: soil_layer_enthalpy(t, theta, grid.dz, hc, tc)) if ft else (
+        lambda t: compute_heat_capacity(theta, hc, tc) * grid.dz * t)
+    dE = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(E(Tg) - E(T), -1)
+    np.testing.assert_allclose(dE, 1800.0 * (G0 - robin + tc.Q_geothermal), rtol=1e-9, atol=1e-3)
+    s, g, mean, w = pack.T, T, 0.0, tc.snow_skin_cap_width_K
+    for _ in range(6):
+        s_lin, g_lin, r = call(s, g, 300.0, linear=True)
+        skin = f * snow_skin_cap(s_lin[:, 0], w) + (1.0 - f) * g_lin[:, 0]
+        np.testing.assert_allclose(r, lam * (skin - ref), rtol=1e-9, atol=1e-8)
+        s, g, r2 = call(s, g, 300.0)
+        np.testing.assert_allclose(r2, r, rtol=1e-12)
+        mean = mean + r / 6.0
+    np.testing.assert_allclose(robin, mean, rtol=1e-12)
+    assert float(Ts[3, 0]) > TF + 0.5 and float(jnp.max(jnp.abs(robin))) > 5.0
 
 
 def _consistent_flux(cfg, st, sfc, T_top):
