@@ -116,6 +116,8 @@ def test_compute_nh_energy_uses_the_supplied_arrays():
     from legoesm import constants as C
     from legoesm.core import conservation as cons
     st, grid, hc, tm = _nh_fixture(4)
+    rng = np.random.default_rng(5)
+    tm.jacobian = jnp.asarray(rng.uniform(0.5, 2.0, tm.jacobian.shape))
     f = {k: np.asarray(getattr(st, k).data, np.float64)
          for k in ("u", "v", "rho_prime", "theta_prime")}
     own = dict(
@@ -123,8 +125,7 @@ def test_compute_nh_energy_uses_the_supplied_arrays():
         physical_height=np.broadcast_to(np.asarray(hc.z_full), f["u"].shape),
         horizontal_kinetic_energy=0.5 * (f["u"] ** 2 + f["v"] ** 2))
     mass = ((np.asarray(hc.rho_ref) + f["rho_prime"]) * np.asarray(hc.dz)
-            * np.asarray(tm.jacobian * grid.area)[..., None])
-    rng = np.random.default_rng(5)
+            * (np.asarray(tm.jacobian) * np.asarray(grid.area))[..., None])
     want = cons.compute_nh_energy(st, grid, hc, tm)
     for name, term, coef, size in (
             (None, "kinetic_energy", 0.0, 0.0),
