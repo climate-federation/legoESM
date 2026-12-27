@@ -311,8 +311,10 @@ def test_mass_diagnostic_n0_changes_only_the_mean_lnps(setup):
     """The n = 0 mode has no gradient: from the same carry, one step with and
     without the mass-diagnosed n = 0 differs ONLY in lnps_hat[0] (vor, div,
     T and every n > 0 ln p_s mode bit-identical), on both stored levels; and
-    each stored level then carries level n's mass."""
+    each stored level then carries level n's mass.  The energy and momentum
+    closure is off: it reads the mass."""
     grid, sigma, cfg, ops = setup
+    cfg = cfg._replace(conserve_energy_and_momentum=False)
     rng = np.random.default_rng(3)
     lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))
     s0 = sp.speedy_rest_state(grid, sigma)
@@ -468,7 +470,8 @@ def test_explicit_alph0_runs_linear_terms_at_level_n(setup):
     lowl = ((np.asarray(grid.ls) > 0) & (np.asarray(grid.ls) < 8))[:, None]
     s1 = s0._replace(T_hat=s0.T_hat.replace(
         data=s0.T_hat.data + jnp.asarray(rng.standard_normal((grid.n_sh, 8)) * lowl)))
-    c0 = cfg._replace(alph=0.0)
+    # the closure is off: it returns what the diffusion below takes
+    c0 = cfg._replace(alph=0.0, conserve_energy_and_momentum=False)
     a = sp.speedy_step_tendency(s1, s0, grid, ops, c0, 600.0)
     at_n = sp.speedy_diffuse(sp.speedy_explicit_tendencies(s1, s1, grid, ops, c0),
                              s0, ops, c0, 600.0)
@@ -633,9 +636,12 @@ def test_moist_buoyancy_geopotential_matches_density_temperature(setup):
 
 
 def test_moist_buoyancy_pressure_gradient(setup):
-    """At level n the moist anomaly changes ONLY the pressure-gradient term:
-    the vor/div tendency difference is curl/div of -R (T_rho - T) grad ln p_s."""
-    from legoesm.grids.gaussian import spectral_gradient_3d, vordiv_from_uv_3d
+    """At level n the moist anomaly changes ONLY the pressure force and its
+    work: the vor/div tendency difference is curl/div of -R (T_rho - T) grad
+    ln p_s, the T one kappa (T_rho - T) omega/p.  SPEEDY's own dry T in the
+    work term (closure off) leaves T alone, and is not energy-consistent."""
+    from legoesm.grids.gaussian import (
+        sh_analysis_3d, spectral_gradient_3d, uv_from_vordiv_3d, vordiv_from_uv_3d)
     grid, sigma, cfg, ops = setup
     s, tr = _moist_pair(grid, sigma, np.random.default_rng(12))
     moist = s._replace(tracers=tr)
@@ -649,8 +655,24 @@ def test_moist_buoyancy_pressure_gradient(setup):
         sc = np.max(np.abs(np.asarray(exp)))
         assert sc > 0
         np.testing.assert_allclose(np.asarray(got), np.asarray(exp), rtol=0, atol=1e-8 * sc)
-    np.testing.assert_array_equal(np.asarray(a.T), np.asarray(d.T))
     np.testing.assert_array_equal(np.asarray(a.lnps), np.asarray(d.lnps))
+    dry_work = cfg._replace(conserve_energy_and_momentum=False)
+    np.testing.assert_array_equal(
+        *(np.asarray(sp.speedy_explicit_tendencies(x, s, grid, ops, dry_work).T)
+          for x in (moist, s)))
+    # omega / p = d ln p_s/dt + V . grad ln p_s + sigma_dot / sigma
+    u, v = uv_from_vordiv_3d(grid, s.vor_hat.data, s.div_hat.data)
+    u, v = (x / grid.cos_lat[:, None, None] for x in (u, v))
+    div = sh_synthesis_3d_(grid, s.div_hat.data)
+    adv = u * px + v * py
+    mean = jnp.sum(adv * ops.dhs, -1, keepdims=True)
+    dmean = jnp.sum(div * ops.dhs, -1)
+    sdot, _ = sp.speedy_sigma_dot(ops.dhs, adv - mean, div, dmean)
+    omega_p = (adv - mean - dmean[..., None]
+               + 0.5 * (sdot[..., 1:] + sdot[..., :-1]) / ops.fsg)
+    exp = sh_analysis_3d(grid, cfg.akap * dT * omega_p)
+    np.testing.assert_allclose(np.asarray(a.T - d.T), np.asarray(exp), rtol=0,
+                               atol=1e-8 * np.max(np.abs(np.asarray(exp))))
 
 
 def test_moist_buoyancy_reuses_the_shared_density_temperature(setup, monkeypatch):
@@ -835,9 +857,13 @@ def test_tracer_transport_free_stream_positive_conservative(setup):
     assert np.max(np.abs(np.asarray(s.tracers["q_v"]) - q0)) > 1e-6   # it moves
 
 
-def test_zero_water_run_is_bitwise_dry(setup):
-    """A run carrying q_v = 0 evolves the dynamics bit for bit as a dry run."""
+@pytest.mark.parametrize("closure", [False, True])
+def test_zero_water_run_is_bitwise_dry(setup, closure):
+    """A run carrying q_v = 0 evolves the dynamics as a dry run: bit for bit
+    without the budget closure, whose sums compile differently, and to
+    rounding with it."""
     grid, sigma, cfg, _ = setup
+    cfg = cfg._replace(conserve_energy_and_momentum=closure)
     s_dry = _wet_state(grid, sigma)._replace(tracers=None)
     s_wet = s_dry._replace(tracers={"q_v": jnp.zeros((48, 96, 8))})
     md = sp.SpeedyPrimitiveEquationModel(grid, sigma, cfg)
@@ -846,7 +872,10 @@ def test_zero_water_run_is_bitwise_dry(setup):
         s_dry, s_wet = md.step(s_dry, 2400.0), mw.step(s_wet, 2400.0)
     for f in ("vor_hat", "div_hat", "T_hat", "lnps_hat"):
         x, y = np.asarray(getattr(s_dry, f).data), np.asarray(getattr(s_wet, f).data)
-        np.testing.assert_array_equal(x.view(np.uint64), y.view(np.uint64))
+        if closure:
+            np.testing.assert_allclose(x, y, rtol=0, atol=1e-13 * np.abs(x).max())
+        else:
+            np.testing.assert_array_equal(x.view(np.uint64), y.view(np.uint64))
     assert np.all(np.asarray(s_wet.tracers["q_v"]) == 0)
 
 

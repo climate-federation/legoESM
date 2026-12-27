@@ -48,6 +48,9 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     compute_spectral_filter,
     compute_sponge_factor,
     advance_with_integrals,
+    apply_implicit_hyperdiff,
+    implicit_hyperdiff_filters,
+    truncate_state,
     apply_sponge_filter,
     apply_spectral_filter_to_state,
     apply_filter_to_tracers,
@@ -71,6 +74,7 @@ from legoesm.core.tracers import (
 from legoesm.grids.gaussian import (
     GaussianGrid,
     create_gaussian_grid,
+    dealiasing_mask,
     sh_analysis,
     sh_analysis_3d,
     vordiv_from_uv_exact_3d,
@@ -1193,12 +1197,17 @@ def _add_phys_tendencies(a, b):
     )
 
 
-def _make_damping(pe_config, grid, sigma_coord, sponge_factor, spectral_filter):
-    """Post-step sponge and spectral filter of the functional rollouts, with
-    what they take from each layer returned to it, as in the model class
-    (``return_damping_loss``)."""
-    if sponge_factor is None and spectral_filter is None:
-        return lambda s: s
+def _make_damping(pe_config, grid, sigma_coord, dt, sponge_factor,
+                  spectral_filter):
+    """Post-step operators of the functional rollouts on vor / div / T, those
+    of the model class (``_post_step_dynamics``): sponge, spectral filter,
+    implicit hyperdiffusion, what they take returned to its layer
+    (``return_damping_loss``), then the 2/3 truncation."""
+    hyperdiff = (implicit_hyperdiff_filters(grid, pe_config, dt)
+                 if pe_config.implicit_hyperdiff and pe_config.hyperdiff_coeff > 0
+                 else None)
+    mask = (dealiasing_mask(grid, pe_config.dealiasing_fraction)
+            if 0.0 < pe_config.dealiasing_fraction < 1.0 else None)
     _filter_state = _make_state_filter(
         pe_config, grid, sigma_coord, spectral_filter)
 
@@ -1209,8 +1218,15 @@ def _make_damping(pe_config, grid, sigma_coord, sponge_factor, spectral_filter):
                 out, sponge_factor, sponge_factor_for_T(sponge_factor, grid))
         if spectral_filter is not None:
             out = _filter_state(out)
-        return return_damping_loss(state, out, grid, sigma_coord,
-                                   heating=pe_config.frictional_heating)
+        if hyperdiff is not None:
+            pre, out = out, apply_implicit_hyperdiff(out, hyperdiff)
+            if pe_config.T_damping_pressure_surfaces:
+                out = correct_T_damping_pressure_surfaces(
+                    grid, sigma_coord, pre, out, hyperdiff[0], mask)
+        if out is not state:
+            out = return_damping_loss(state, out, grid, sigma_coord,
+                                      heating=pe_config.frictional_heating)
+        return out if mask is None else truncate_state(out, mask, grid, sigma_coord)
     return _damp
 
 
@@ -1223,7 +1239,6 @@ def _make_state_filter(pe_config, grid, sigma_coord, spectral_filter):
     ``apply_spectral_filter_to_state`` (bit-identical to before)."""
     if not pe_config.T_damping_pressure_surfaces or spectral_filter is None:
         return lambda s: apply_spectral_filter_to_state(s, spectral_filter)
-    from legoesm.grids.gaussian import dealiasing_mask
     mask = (dealiasing_mask(grid, pe_config.dealiasing_fraction)
             if pe_config.dealiasing_fraction > 0.0 else None)
 
@@ -1490,7 +1505,7 @@ def spectral_rollout(
         pe_config, grid, sigma_coord, dt, integrator_name,
     )
     _damp = _make_damping(
-        pe_config, grid, sigma_coord, sponge_factor, spectral_filter)
+        pe_config, grid, sigma_coord, dt, sponge_factor, spectral_filter)
 
     # Precompute the tracer filter (mirrors the precomputation done by
     # the model class for ordinary stepping).  ``None`` when neither
@@ -1650,7 +1665,7 @@ def spectral_rollout(
         def step_post(new_state):
             """Post-integration chain, shared by the stateless and stateful
             ungated bodies (expressions unchanged — extracted verbatim)."""
-            # Implicit sponge at the model top and exponential spectral filter
+            # Sponge, spectral filter, implicit hyperdiffusion, truncation
             new_state = _damp(new_state)
 
             # Combined spectral + implicit hyperdiff applied to grid-space
@@ -2180,7 +2195,7 @@ def spectral_amip_rollout(
         pe_config, grid, sigma_coord, dt, integrator_name,
     )
     _damp = _make_damping(
-        pe_config, grid, sigma_coord, sponge_factor, spectral_filter)
+        pe_config, grid, sigma_coord, dt, sponge_factor, spectral_filter)
     tracer_filter = _compute_tracer_filter(grid, pe_config, spectral_filter, dt)
 
     # Dry-mass anchor target for THIS rollout, captured from its own initial

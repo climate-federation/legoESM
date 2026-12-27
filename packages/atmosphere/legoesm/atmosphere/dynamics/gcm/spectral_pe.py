@@ -1141,6 +1141,14 @@ def spectral_pe_tendencies(
     # it instead of issuing a standalone 2D ``sh_analysis``.
     dlnps_hat = _dlnps_hat_pre
 
+    # --- The kept modes make no energy and no momentum ---
+    if _dealias_3d is not None:
+        dvor_hat, ddiv_hat, dT_hat = (
+            x * _dealias_3d for x in (dvor_hat, ddiv_hat, dT_hat))
+    dvor_hat, dT_hat = _without_sources(
+        state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat, u_cos, v_cos, T, p_s,
+        grid, sigma_coord)
+
     # --- 16. Spectral hyperdiffusion ---
     hyperdiff_coeff = config.hyperdiff_coeff
     if config.semi_implicit and config.si_hyperdiff_boost != 1.0:
@@ -1223,14 +1231,6 @@ def spectral_pe_tendencies(
         ddiv_hat = ddiv_hat + _hd_div
         dT_hat = dT_hat + _hd_T.at[0].add(
             (_mean * math.sqrt(4.0 * math.pi)).astype(_hd_T.dtype))
-
-    # --- The kept modes make no energy and no momentum ---
-    if _dealias_3d is not None:
-        dvor_hat, ddiv_hat, dT_hat = (
-            x * _dealias_3d for x in (dvor_hat, ddiv_hat, dT_hat))
-    dvor_hat, dT_hat = _without_sources(
-        state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat, u_cos, v_cos, T, p_s,
-        grid, sigma_coord)
 
     # --- 17. Add physics tendencies if provided ---
     if physics_tendency is not None:
@@ -1418,6 +1418,42 @@ def compute_sponge_factor(sigma_full, sponge_sigma, sponge_tau, dt):
     """
     damping_rate = sigma_sponge_taper(sigma_full, sponge_sigma) / sponge_tau
     return jnp.exp(-damping_rate * dt)
+
+
+def implicit_hyperdiff_filters(grid, config, dt):
+    """``(T, vor, div)`` factors ``exp(-nu eig dt)`` of the implicit
+    hyperdiffusion over one step (2 dt for a leapfrog).  The winds take the
+    vector Laplacian (solid-body rotation undamped); divergence gets twice
+    the damping, against the gravity-wave noise of baroclinic breakdown
+    (standard practice in operational GCMs)."""
+    nu, order = config.hyperdiff_coeff, config.hyperdiff_order
+    eig = (grid.ls * (grid.ls + 1) / grid.radius ** 2) ** order
+    dt_eff = 2.0 * dt if 'leapfrog' in config.time_integrator.lower() else dt
+    f_T = jnp.exp(-nu * eig * dt_eff)
+    f_vor = jnp.exp(-nu * sh_wind_laplacian_eigenvalue(grid) ** order * dt_eff
+                    ).astype(f_T.dtype)
+    return f_T, f_vor, f_vor ** 2
+
+
+def apply_implicit_hyperdiff(state, filters):
+    """``state`` times :func:`implicit_hyperdiff_filters`; ln p_s and phi_s
+    are not diffused."""
+    f_T, f_vor, f_div = (f[:, None] for f in filters)
+    return state._replace(
+        vor_hat=state.vor_hat.replace(data=state.vor_hat.data * f_vor),
+        div_hat=state.div_hat.replace(data=state.div_hat.data * f_div),
+        T_hat=state.T_hat.replace(data=state.T_hat.data * f_T))
+
+
+def truncate_state(state, mask, grid, sigma_coord):
+    """vor, div, T and ln p_s times the 0/1 band ``mask``; mass, energy and
+    angular momentum are kept (:func:`with_integrals`)."""
+    out = state._replace(**{
+        f: getattr(state, f).replace(data=getattr(state, f).data * m)
+        for f, m in (("vor_hat", mask[:, None]), ("div_hat", mask[:, None]),
+                     ("T_hat", mask[:, None]), ("lnps_hat", mask))})
+    return with_integrals(out, integrals(state, grid, sigma_coord), grid,
+                          sigma_coord)
 
 
 def sponge_factor_for_T(sponge_factor, grid):
@@ -1890,7 +1926,8 @@ def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,
 
     ``tendency_fn(state)`` returns ``(tendency, extra)``; the result is
     ``(state, extra integrated over dt)``, the latter ``None`` with
-    ``si_data``.  ``forced=False`` says the tendency is the dynamics' alone.
+    ``si_data``.  ``forced=False`` says the tendency is the dynamics' alone,
+    its friction returned as heat.
     ``remat`` checkpoints each semi-implicit substep.
 
     Mass, energy and angular momentum are integrated beside the state with
@@ -1914,8 +1951,12 @@ def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,
                 si_data, grid, mass=pair[1], mass_rate=rates), None
         # Without ``remat`` the backward pass holds every substep's tendency
         # intermediates at once: 202 GiB for 3 substeps at T63/L32.
-        body = jax.checkpoint(substep) if remat and si_substeps > 1 else substep
-        pair, _ = jax.lax.scan(body, (state, totals), None, length=si_substeps)
+        pair = (state, totals)
+        if si_substeps == 1:    # no scan: fp64 matrices may promote an fp32 state
+            pair, _ = substep(pair, None)
+        else:
+            pair, _ = jax.lax.scan(jax.checkpoint(substep) if remat else substep,
+                                   pair, None, length=si_substeps)
         return with_integrals(*pair, grid, sigma_coord), None
 
     def pair_fn(pair):
@@ -2391,42 +2432,19 @@ class SpectralPrimitiveEquationModel:
             return
         if self._hyperdiff_filter is not None and self._hyperdiff_filter_dt == dt:
             return
-        nu = self.config.hyperdiff_coeff
-        order = self.config.hyperdiff_order
-        # Eigenvalue: -[n(n+1)/a^2]^order
-        eig = (self.grid.ls * (self.grid.ls + 1) / self.grid.radius ** 2) ** order
-        # For leapfrog, effective dt is 2*dt
-        integrator = self.config.time_integrator.lower()
-        dt_eff = 2.0 * dt if 'leapfrog' in integrator else dt
-        # Multiplicative filter: exp(-nu * eig * dt_eff)
-        self._hyperdiff_filter = jnp.exp(-nu * eig * dt_eff)
-        # winds: vector Laplacian, solid-body rotation undamped
-        self._hyperdiff_filter_vor = jnp.exp(
-            -nu * sh_wind_laplacian_eigenvalue(self.grid) ** order * dt_eff
-        ).astype(self._hyperdiff_filter.dtype)
-        # Iter-69: precompute the squared variant used for divergence
-        # (``div`` gets 2× stronger damping than ``vor``).
-        self._hyperdiff_filter_div = self._hyperdiff_filter_vor ** 2
+        (self._hyperdiff_filter, self._hyperdiff_filter_vor,
+         self._hyperdiff_filter_div) = implicit_hyperdiff_filters(
+            self.grid, self.config, dt)
         self._hyperdiff_filter_dt = dt
 
     def _apply_implicit_hyperdiff(self, state):
-        """Apply implicit (multiplicative) hyperdiffusion filter.
-
-        Divergence gets 2x stronger damping than vorticity and temperature
-        to preferentially suppress gravity wave noise from nonlinear
-        baroclinic eddy breakdown (standard practice in operational GCMs).
-        """
+        """Implicit (multiplicative) hyperdiffusion, with the optional
+        pressure-surface term for T."""
         if self._hyperdiff_filter is None:
             return state
-        hf_3d = self._hyperdiff_filter[:, None]  # (n_sh, 1) for 3D fields
-        hf_vor_3d = self._hyperdiff_filter_vor[:, None]
-        hf_div_3d = self._hyperdiff_filter_div[:, None]
-        out = state._replace(
-            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * hf_vor_3d),
-            div_hat=state.div_hat.replace(data=state.div_hat.data * hf_div_3d),
-            T_hat=state.T_hat.replace(data=state.T_hat.data * hf_3d),
-            # lnps and phis are NOT diffused (mass conservation)
-        )
+        out = apply_implicit_hyperdiff(state, (
+            self._hyperdiff_filter, self._hyperdiff_filter_vor,
+            self._hyperdiff_filter_div))
         return self._correct_T_damping(state, out, self._hyperdiff_filter)
 
     def _correct_T_damping(self, pre, post, factor):
@@ -2624,7 +2642,8 @@ class SpectralPrimitiveEquationModel:
             state, pair_fn, dt, self.grid, self.sigma_coord,
             self.config.time_integrator, si_data=si_data if si else None,
             si_substeps=int(self.config.si_substeps),
-            forced=getattr(tendency_fn, "forced", True))
+            forced=(getattr(tendency_fn, "forced", True)
+                    or not self.config.frictional_heating))
         sfc_rate = (jax.tree.map(lambda a: a / dt, acc)
                     if sfc and not si else None)
         return result._replace(phis_hat=phis_in), sfc_rate
@@ -2703,17 +2722,8 @@ class SpectralPrimitiveEquationModel:
         """
         if self._dealias_state is None or self.config.dealiasing_fraction >= 1.0:
             return state
-        m2 = self._dealias_state
-        m3 = m2[:, None]
-        out = state._replace(
-            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * m3),
-            div_hat=state.div_hat.replace(data=state.div_hat.data * m3),
-            T_hat=state.T_hat.replace(data=state.T_hat.data * m3),
-            lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data * m2),
-        )
-        return with_integrals(
-            out, integrals(state, self.grid, self.sigma_coord), self.grid,
-            self.sigma_coord)
+        return truncate_state(
+            state, self._dealias_state, self.grid, self.sigma_coord)
 
     def _apply_mass_fixer(self, state, target_mass=None):
         """Rescale ``lnps_hat[0]`` so the global integral matches ``_target_mass``.

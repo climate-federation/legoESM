@@ -31,10 +31,11 @@ DT = 600.0
 NU_TOP = 2.0e6
 
 
-def _model(nu_top=0.0, tau=0.0, integrator="ssp_rk3"):
+def _model(nu_top=0.0, tau=0.0, integrator="ssp_rk3", heating=True):
     grid = create_gaussian_grid(21)
     cfg = SpectralPEConfig(time_integrator=integrator, spectral_filter_strength=0.0,
-                           sponge_tau=tau, sponge_del2_nu_top_m2s=nu_top)
+                           sponge_tau=tau, sponge_del2_nu_top_m2s=nu_top,
+                           frictional_heating=heating)
     return SpectralPrimitiveEquationModel(
         grid=grid, sigma_coord=create_sigma_coordinate(NLEV), config=cfg)
 
@@ -104,8 +105,8 @@ def test_step_damps_only_the_top_three_levels():
     for f in ("vor_hat", "div_hat", "T_hat"):
         x, y = np.asarray(getattr(a, f).data), np.asarray(getattr(b, f).data)
         assert np.array_equal(x[:, 3:], y[:, 3:]), f
-        for k in range(3):
-            assert np.sum(np.abs(x[:, k]) ** 2) < np.sum(np.abs(y[:, k]) ** 2), (f, k)
+        for k in range(3):      # n = 0 of T holds the heat of the damped wind
+            assert np.sum(np.abs(x[1:, k]) ** 2) < np.sum(np.abs(y[1:, k]) ** 2), (f, k)
     assert np.array_equal(np.asarray(a.lnps_hat.data), np.asarray(b.lnps_hat.data))
 
 
@@ -124,8 +125,13 @@ def test_column_lane_step_applies_the_sponge():
 @pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk54"])
 def test_applied_decay_per_mode_is_the_factor(integrator):
     """End to end: the operators after the sponge are per-mode diagonal, so
-    step(on)/step(off) at a top level is exactly the sponge factor per mode."""
-    on, off = _model(NU_TOP, integrator=integrator), _model(0.0, integrator=integrator)
+    step(on)/step(off) at a top level is exactly the sponge factor per mode.
+    The rotation that returns the layer's angular momentum, mode (1, 0) of
+    the vorticity, is the one exception; the heat of the lost wind is off."""
+    on = _model(NU_TOP, integrator=integrator, heating=False)
+    off = _model(0.0, integrator=integrator, heating=False)
+    spin = int(np.flatnonzero((np.asarray(on.grid.ls) == 1)
+                              & (np.asarray(on.grid.ms) == 0))[0])
     s = _seeded_state(on)
     a, b = on.step(s, DT), off.step(s, DT)
     on._ensure_sponge_factor(DT)
@@ -135,6 +141,12 @@ def test_applied_decay_per_mode_is_the_factor(integrator):
         x, y = np.asarray(getattr(a, f).data), np.asarray(getattr(b, f).data)
         for k in range(3):
             live = np.abs(y[:, k]) > 1e-12 * np.abs(y[:, k]).max()
+            if f == "vor_hat":
+                np.testing.assert_allclose(x[spin, k], y[spin, k], rtol=1e-6)
+                live[spin] = False
+            if f == "T_hat":            # mass-weighted mean kept, not this one
+                np.testing.assert_allclose(x[0, k], y[0, k], rtol=1e-9)
+                live[0] = False
             np.testing.assert_allclose(x[live, k] / y[live, k],
                                        np.asarray(fk)[live, k], rtol=1e-9, err_msg=f)
 

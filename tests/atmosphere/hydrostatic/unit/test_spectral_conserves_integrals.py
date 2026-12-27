@@ -57,11 +57,12 @@ def _drift(state, new, grid, sigma, c_p=constants.c_pd):
 
 CONFIGS = {
     "explicit": dict(),
-    "explicit_no_heat_mask": dict(dealiasing_fraction=2.0 / 3.0),
     "semi_implicit": dict(semi_implicit=True),
     "leapfrog_si": dict(semi_implicit=True, time_integrator="leapfrog_si",
                         implicit_hyperdiff=True),
     "filter_sponge": dict(spectral_filter_strength=0.01, sponge_tau=3600.0),
+    "implicit_diffusion": dict(implicit_hyperdiff=True),
+    "two_thirds": dict(dealiasing_fraction=2.0 / 3.0),
 }
 
 
@@ -137,7 +138,26 @@ def test_damping_loss_returns_to_its_own_layer(deck):
     assert (k1 < k0).all()
 
 
-@pytest.mark.parametrize("name", ["explicit", "semi_implicit", "filter_sponge"])
+@pytest.mark.parametrize("implicit", [False, True])
+def test_without_frictional_heating_the_energy_is_lost(deck, implicit):
+    """The flag means the same for the explicit and the implicit diffusion."""
+    grid, sigma, _ = deck
+    start = baroclinic_wave_init_spectral(grid, sigma)
+    lost = []
+    for heating in (True, False):
+        model = pe.SpectralPrimitiveEquationModel(grid, sigma, pe.SpectralPEConfig(
+            hyperdiff_coeff=2e17, implicit_hyperdiff=implicit,
+            frictional_heating=heating))
+        s = start
+        for _ in range(3):
+            s = model.step(s, 1200.0)
+        e0, e1 = (float(pe.integrals(x, grid, sigma)[1]) for x in (start, s))
+        lost.append(1.0 - e1 / e0)
+    assert abs(lost[0]) < 1e-14 and lost[1] > 1e-9, lost
+
+
+@pytest.mark.parametrize("name", ["explicit", "semi_implicit", "filter_sponge",
+                                  "implicit_diffusion", "two_thirds"])
 def test_training_step_is_the_model_step(deck, name):
     """The functional rollout steps and damps as the class: same state, and
     the sponge works (it once got the wavenumbers for its T factor)."""
@@ -154,7 +174,7 @@ def test_training_step_is_the_model_step(deck, name):
         cutoff_fraction=cfg.spectral_filter_strength)
         if cfg.spectral_filter_strength > 0 else None)
     step = ng._make_spectral_integrator(cfg, grid, sigma, dt, cfg.time_integrator)
-    damp = ng._make_damping(cfg, grid, sigma, sponge, filt)
+    damp = ng._make_damping(cfg, grid, sigma, dt, sponge, filt)
     got = damp(step(start, lambda s: pe.spectral_pe_tendencies(s, grid, sigma, cfg)))
     for f in ("vor_hat", "div_hat", "T_hat", "lnps_hat"):
         a, b = np.asarray(getattr(got, f).data), np.asarray(getattr(want, f).data)
@@ -192,6 +212,33 @@ def test_speedy_conserves_with_a_mountain():
     mass, energy, _ = _drift(start, s, model.grid, model.sigma_coord,
                              constants.R_d / constants.kappa)
     assert mass < 1e-13 and energy < 1e-13, (mass, energy)
+
+
+def test_speedy_friction_free_push_makes_wind_not_cold():
+    """A constant solid-body acceleration of a resting isothermal atmosphere
+    on a planet that does not turn: the energy gain is the kinetic energy of
+    the wind it makes, not a first-order quadrature of it."""
+    base = _speedy()
+    grid = speedy.create_speedy_grid(30, radius=constants.R_earth, omega=0.0)
+    model = speedy.SpeedyPrimitiveEquationModel(grid, base.sigma_coord, base.config)
+    rest = baroclinic_wave_init_spectral(grid, base.sigma_coord)
+    zero = jax.tree.map(jnp.zeros_like, rest)
+    start = zero._replace(
+        T_hat=zero.T_hat.replace(data=zero.T_hat.data.at[0].set(
+            280.0 * np.sqrt(4 * np.pi))),
+        lnps_hat=zero.lnps_hat.replace(data=zero.lnps_hat.data.at[0].set(
+            np.log(1e5) * np.sqrt(4 * np.pi))))
+    rate = 1e-5 / constants.R_earth                       # rad/s2, 1e-5 m/s2
+    push = zero._replace(vor_hat=zero.vor_hat.replace(data=pe._with_rotation(
+        zero.vor_hat.data, jnp.full(8, rate), grid)))
+    s, n, dt = start, 12, 2400.0
+    for _ in range(n):
+        s = model.step(s, dt, lambda *_: push)
+    c_p = constants.R_d / constants.kappa
+    e0, e1 = (float(pe.integrals(x, grid, model.sigma_coord, c_p)[1]) for x in (start, s))
+    arm2 = float(jnp.sum(grid.grid_area * grid.cos_lat[:, None] ** 2)) * 1e5
+    want = 0.5 * (1e-5 * n * dt) ** 2 * arm2
+    assert abs((e1 - e0) / want - 1.0) < 1e-3, (e1 - e0, want)
 
 
 def test_faithful_speedy_ignores_the_closure():

@@ -473,19 +473,24 @@ def _with_mass(mass, grid, *states):
         for st in states)
 
 
-def _forced_integrals(state, ph, grid, ops, cfg, dt):
-    """The :func:`integrals` of ``state`` after ``dt`` of the physics ``ph``
-    (its air source apart, :func:`speedy_physics_lnps_increment`) and of the
-    mountain torque ``-int p_s dphi_s/dlon dA``."""
+def _forced_integrals(state, new, ph, grid, ops, cfg, dt):
+    """The :func:`integrals` one ``dt`` after ``state``, where the integrator
+    arrived at ``new`` (before the time filter, whose second half pulls a
+    steadily growing wind back): what the physics ``ph`` (its air source apart, which
+    enters with the air it joins: :func:`speedy_physics_lnps_increment`) and
+    the mountain torque ``-int p_s dphi_s/dlon dA`` brought.  The mean of
+    their rates at both ends: a constant acceleration does its work on the
+    mean of the two winds."""
     c_p = cfg.rgas / cfg.akap
     mass, energy, spin = integrals(state, grid, ops.sigma, c_p)
-    spin = spin + dt * mountain_torque(
-        state.phis_hat.data, _surface_pressure(state, grid), grid)
-    if ph is not None:
-        still = ph._replace(lnps_hat=ph.lnps_hat.replace(
-            data=jnp.zeros_like(state.lnps_hat.data)))
-        _, heat, push = integral_rates(state, still, grid, ops.sigma, c_p)
-        energy, spin = energy + dt * heat, spin + dt * push
+    for s in (state, new):
+        spin = spin + 0.5 * dt * mountain_torque(
+            s.phis_hat.data, _surface_pressure(s, grid), grid)
+        if ph is not None:
+            still = ph._replace(lnps_hat=ph.lnps_hat.replace(
+                data=jnp.zeros_like(s.lnps_hat.data)))
+            _, heat, push = integral_rates(s, still, grid, ops.sigma, c_p)
+            energy, spin = energy + 0.5 * dt * heat, spin + 0.5 * dt * push
     return mass, energy, spin
 
 
@@ -933,7 +938,7 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
     if cfg.closes_budgets:
-        x1 = with_integrals(x1, _forced_integrals(state0, ph0, grid, ops, cfg, dt),
+        x1 = with_integrals(x1, _forced_integrals(state0, x1, ph0, grid, ops, cfg, dt),
                             grid, ops.sigma, cfg.rgas / cfg.akap)
     elif diag:
         (x1,) = _with_mass(m0, grid, x1)
@@ -970,7 +975,7 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
           else _physics(physics_fn, prev, grid, sigma_coord))
     new = _advance(prev, speedy_step_tendency(
         curr, prev, grid, ops, cfg, 2.0 * dt, ph), 2.0 * dt)
-    curr_f = curr
+    curr_f, arrived = curr, new
     if cfg.rob > 0:
         f_n, f_np1 = raw_filter_sequential(
             _prognostic(prev), _prognostic(curr), _prognostic(new),
@@ -986,8 +991,9 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
             c_p = cfg.rgas / cfg.akap
             curr_f = with_integrals(curr_f, integrals(curr, grid, ops.sigma, c_p),
                                     grid, ops.sigma, c_p)
-            new = with_integrals(new, _forced_integrals(curr, ph, grid, ops, cfg, dt),
-                                 grid, ops.sigma, c_p)
+            new = with_integrals(
+                new, _forced_integrals(curr, arrived, ph, grid, ops, cfg, dt),
+                grid, ops.sigma, c_p)
         else:
             curr_f, new = _with_mass(m_n, grid, curr_f, new)
     air_def = jnp.zeros(())
