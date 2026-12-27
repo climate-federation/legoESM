@@ -242,7 +242,11 @@ def control_to_state(x: jax.Array, spec: ControlVectorSpec, template_state):
 
     for entry, wet in zip(spec.entries, _entry_masks(spec)):
         raw = jax.lax.dynamic_slice(x, (entry.offset,), (entry.size,))
-        arr = _inverse_transform(raw.reshape(entry.shape), entry.transform)
+        raw = raw.reshape(entry.shape)
+        if wet is not None:
+            # Dry controls are discarded below; without this an overflow in exp() there gives a NaN gradient.
+            raw = jnp.where(wet, raw, jnp.zeros((), raw.dtype))
+        arr = _inverse_transform(raw, entry.transform)
 
         name = entry.field_name
         if "." in name:

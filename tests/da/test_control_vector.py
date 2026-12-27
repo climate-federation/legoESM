@@ -233,3 +233,24 @@ class TestTracers:
         recovered = control_to_state(x, spec, state)
         assert jnp.allclose(recovered.tracers["q_v"].data, 0.01, atol=1e-6)
         assert jnp.allclose(recovered.tracers["q_c"].data, 0.001, atol=1e-6)
+
+
+@pytest.mark.parametrize("transform", ["identity", "log", "softplus"])
+def test_wet_masks_keep_dry_values_and_gradients_clean(transform):
+    """Dry entries keep the template value and get a zero, finite gradient even where the control overflows
+    exp(); a mask over the leading axis covers all levels; the increment is zero there."""
+    from collections import namedtuple
+
+    State = namedtuple("State", ("q",))
+    template = State(jnp.full((2, 3), 7.0, jnp.float32))
+    spec = build_control_spec(template, transforms={"q": transform}, wet_masks={"q": jnp.array([1.0, 0.0])})
+    x = jnp.concatenate([jnp.zeros(3), jnp.full(3, 200.0)]).astype(jnp.float32)
+    out = control_to_state(x, spec, template).q
+    assert jnp.all(out[1] == 7.0) and jnp.all(out[0] != 7.0)
+    g = jax.grad(lambda x: jnp.sum(control_to_state(x, spec, template).q))(x)
+    assert jnp.all(g[:3] > 0.0) and jnp.all(g[3:] == 0.0)
+    assert jnp.all(control_to_increment(x + 1.0, spec, template).q == jnp.array([[1.0] * 3, [0.0] * 3]))
+    with pytest.raises(ValueError, match="not in the control"):
+        build_control_spec(template, wet_masks={"T": jnp.ones(2)})
+    with pytest.raises(ValueError, match="leading axes"):
+        build_control_spec(template, wet_masks={"q": jnp.ones(3)})
