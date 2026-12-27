@@ -2538,7 +2538,6 @@ legoESM/
 │   │   ├── sfno_block.py                   # SFNO block architecture
 │   │   ├── spectral_conv.py                # Spherical spectral convolution
 │   │   ├── normalization.py                # Channel normalization
-│   │   ├── channel_packing.py              # State ↔ ML channels
 │   │   ├── conservation.py                 # Conservation correction filters
 │   │   ├── loss.py                         # Training loss functions
 │   │   ├── training.py                     # Training utilities
