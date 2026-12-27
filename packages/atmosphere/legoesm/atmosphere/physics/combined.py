@@ -1438,7 +1438,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # part of the other_physics residual.
     _ledger_row_of = []
     if _budget_ledger or _mom_rows:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER, ROW_RADIATION,
             ROW_TURBULENCE,
         )
@@ -1492,7 +1492,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         tendencies — no per-scheme special-casing, and the module rows sum to
         the combined total by construction (pinned by a test).
         """
-        from legoesm.diagnostics.process_ledger import ledger_entry_column
+        from legoesm.core.process_ledger import ledger_entry_column
         dq = None
         tt = t.tracer_tendencies
         if tt is not None:
@@ -1594,7 +1594,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
         _mom = None
         if _mom_rows and ledger_rows is not None:
-            from legoesm.diagnostics.process_ledger import N_LEDGER
+            from legoesm.core.process_ledger import N_LEDGER
 
             def _uv(t):
                 if t.dv_dt is None:
@@ -1613,7 +1613,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         # parallel row-index list; None (default) keeps this out of the graph.
         _led = None
         if _budget_ledger and ledger_rows is not None:
-            from legoesm.diagnostics.process_ledger import zero_ledger_column
+            from legoesm.core.process_ledger import zero_ledger_column
             _bl_dsigma = sigma_coord.dsigma
             _bl_ps = state.p_s.data
             # The column's true layer masses: on a hybrid grid p_s*dsigma is
@@ -1761,7 +1761,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             raise ValueError(
                 "momentum_rows needs cell winds (u, v); this state carries "
                 "edge-normal winds (native MPAS)")
-        from legoesm.diagnostics.process_ledger import N_LEDGER
+        from legoesm.core.process_ledger import N_LEDGER
         du = t.du_dt.data
         z = jnp.zeros(du.shape[:-1] + (N_LEDGER, 2, du.shape[-1]), du.dtype)
         return t._replace(momentum_rows=Field(
@@ -1898,7 +1898,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             ledger = sources[10]
             if ledger is not None:
                 from legoesm.core.conservation import conservation_accumulator
-                from legoesm.diagnostics.process_ledger import ledger_entry_column
+                from legoesm.core.process_ledger import ledger_entry_column
 
                 pressure = state.p_s.data.astype(conservation_accumulator())
                 entry = ledger_entry_column(
@@ -2010,7 +2010,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     # book the correction (incl. any created water) in the
                     # convection's ledger row, so the rows still sum to the
                     # applied total
-                    from legoesm.diagnostics.process_ledger import ledger_entry_column
+                    from legoesm.core.process_ledger import ledger_entry_column
                     _dq_fix = sum((_tr_out[k] - _tr_in[k]) / dt
                                   for k in _LEDGER_WATER if k in _tr_out)
                     from legoesm.core.conservation import conservation_accumulator
@@ -2140,7 +2140,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     # held step and the ledger would not sum to the applied
                     # total.  Pinned by a held-step closure test.
                     from legoesm.core.conservation import conservation_accumulator
-                    from legoesm.diagnostics.process_ledger import (
+                    from legoesm.core.process_ledger import (
                         ROW_RADIATION, ledger_entry_column,
                     )
                     _led = _led.at[:, ROW_RADIATION, :].add(
@@ -2501,7 +2501,7 @@ def _make_spectral_pe_combined(
 
     if budget_ledger:
         from legoesm.core.conservation import conservation_accumulator
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
             ROW_RADIATION, ROW_TURBULENCE, ledger_entry_column, zero_ledger_column,
         )

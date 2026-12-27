@@ -381,7 +381,7 @@ _GPOLY_DT = 3600.0
 
 def _gpoly_pair(n_dev, sweeps=4, variant="standard", **spmd_kw):
     from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
-    from legoesm.parallel.voronoi_spmd_ocean import halo_depth_for_config
+    from legoesm.ocean.mpas_config import halo_depth_for_config
     # level 4 (2562 cells): on the ico2 fixture two rings already reach ~85%
     # of the mesh, so a missing ring could not show.
     mesh, n_real, model, state, forcing = _build(
@@ -478,9 +478,9 @@ def test_gpoly_sharded_gradient_matches_finite_difference():
     del2 divisor guard."""
     _need_devices(N_DEV)
     from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
+    from legoesm.ocean.mpas_config import halo_depth_for_config
     from legoesm.parallel.voronoi_spmd_ocean import (
-        build_mpas_ocean_spmd_layout, halo_depth_for_config,
-        make_sharded_mpas_ocean_step, shard_state_mpas_ocean_spmd)
+        build_mpas_ocean_spmd_layout, make_sharded_mpas_ocean_step, shard_state_mpas_ocean_spmd)
     mesh, n_real, model, state, (fw, sf, sp) = _build(dict(_GPOLY), level=3)
     try:
         layout = build_mpas_ocean_spmd_layout(

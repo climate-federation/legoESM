@@ -490,9 +490,6 @@ ignore_imports = [
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.io",
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.model",
     "legoesm.ocean.dynamics.sfno_ocean -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas -> legoesm.diagnostics.process_ledger",
-    "legoesm.atmosphere.physics.combined -> legoesm.diagnostics.process_ledger",
-    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
 ]
 
 [[tool.importlinter.contracts]]
@@ -557,8 +554,4 @@ ignore_imports = [
     # state_checkpoint) + the pure state-digest (io.state_digest), and the
     # config codec now lives canonically in driver.config.  io imports nothing
     # above it.
-    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.advection_mpas",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.mpas_fill",
-    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.mpas_config",
 ]
