@@ -682,6 +682,7 @@ def test_fixed_co2_and_slow_pool_tapes(tmp_path):
         a = np.asarray(lo[v].values)
         assert np.all(np.isfinite(a)) and (a >= -1e-9).all(), v   # draw: budget residual
     assert float(np.asarray(lo["som_active_loss"].values).max()) > 0.0
+    assert lo["n_steps"].values.tolist() == [48.0]                       # two days of the year, not a year
     assert float(np.nansum(hi["GPP"].values)) > float(np.nansum(lo["GPP"].values))
 
 
@@ -793,3 +794,29 @@ def test_a_step_the_land_held_itself_is_counted(tmp_path, monkeypatch, capsys):
         held, reverted = ds["step_held_count"].values.ravel(), ds["revert_count"].values.ravel()
     assert held[7] == 1 and np.nansum(held) == 1 and np.nansum(reverted) == 0
     assert "1 land cells kept their state for 1 cell-steps" in capsys.readouterr().out
+
+
+def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
+    """Two days in one go, or one day, a restart file and the second day: the same land, bit for bit
+    (leaf area from the carbon pools, growth temperature, small solver batches)."""
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+
+    def run(name, start_doy, hours, restart_from=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
+            "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
+            "physics.compact_batch_size=8", "physics.compact_initial_passes=2",
+            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
+        _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
+        return next((folder / "out").glob("restart_*.npz"))
+
+    whole = np.load(run("whole", 180.0, 48))
+    first = run("first", 180.0, 24)
+    second = np.load(run("second", 181.0, 24, restart_from=first))
+    fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
+    assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol"} <= set(fields)
+    assert not np.array_equal(whole["T_soil"], np.load(first)["T_soil"])
+    for k in fields:
+        np.testing.assert_array_equal(second[k], whole[k], err_msg=k)

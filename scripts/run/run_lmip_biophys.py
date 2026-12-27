@@ -275,6 +275,8 @@ _VAR_META = {
                                      "column's carbon pools were held, dC = 0, from a "
                                      "non-finite carbon OR physics update; >= reverted)",
                         "units": "1"},
+    "n_steps":        {"long_name": "number of model steps in this slot (a run may cover a year or month in part)",
+                       "units": "1"},
     "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier)", "units": "1",
                        "standard_name": "land_area_fraction"},
     "revert_count":   {"long_name": "count of steps the NaN-revert guard fired for this cell",
@@ -1346,6 +1348,7 @@ def run(args) -> int:
                 return arr2.reshape(ids.size, nlat, nlon) if is_latlon else arr2
 
             data_vars = {v: (dims, pack(finalized[v])) for v in tape.vars}
+            data_vars["n_steps"] = (("time",), np.asarray(acc_sel["count"]))
             # Emit the per-cell land fraction so analysis can area-weight / mask
             # without relying on a hard threshold at run time.
             _lf = np.asarray(land_fraction, np.float64)

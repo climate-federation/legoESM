@@ -33,7 +33,8 @@ def test_closure_refuses_nan_column():
 
 
 @pytest.mark.parametrize("change, message", [
-    ({}, None), ({"tape_average": "inst"}, "one year"), ({"tape_freq": "monthly"}, "one year"), ({"year_label": "all"}, "one year"),
+    ({}, None), ({"tape_average": "inst"}, "whole year"), ({"tape_freq": "monthly"}, "whole year"), ({"year_label": "all"}, "whole year"),
+    ({"n_steps": 4380.0}, "whole year"),                                                    # the run covered half of the year
     ({"year_label": "1903"}, "do not bound"), ({"start": 465.0}, "do not bound"), ({"end": 565.0}, "do not bound"),
     ({"end": 730.0 + 10.0 / 1440.0}, "do not bound")])                                       # ten minutes into the next year
 def test_tape_and_restarts_must_cover_the_same_whole_year(tmp_path, change, message):
@@ -41,9 +42,9 @@ def test_tape_and_restarts_must_cover_the_same_whole_year(tmp_path, change, mess
     import json
     import xarray as xr
     flux = {"c_gpp": 3.0, "c_r_auto": 1.0, "c_r_het": 0.0, "c_unmet_npp_deficit": 0.0}
-    attrs = {k: change.get(k, d) for k, d in (("tape_freq", "annual"), ("tape_average", "mean"), ("year_label", "1902"))}
-    xr.Dataset({**{k: (("time", "ncol"), np.full((1, 2), x)) for k, x in flux.items()}, "land_fraction": ("ncol", np.ones(2))},
-               attrs=attrs).to_netcdf(tmp_path / "tape.nc")
+    attrs = {k: change.get(k, d) for k, d in (("tape_freq", "annual"), ("tape_average", "mean"), ("year_label", "1902"), ("dt", 3600.0))}
+    xr.Dataset({**{k: (("time", "ncol"), np.full((1, 2), x)) for k, x in flux.items()}, "land_fraction": ("ncol", np.ones(2)),
+                "n_steps": ("time", [change.get("n_steps", 8760.0)])}, attrs=attrs).to_netcdf(tmp_path / "tape.nc")
     for name, day, wood in (("start", 365.0, 0.0), ("end", 730.0, 730.0)):                   # days since January 1, 1901
         np.savez(tmp_path / f"{name}.npz", metadata_json=json.dumps({"year": 1901}), t_end_s=change.get(name, day) * 86400.0,
                  **{f"carbon_{q}": np.full(2, wood if q == "C_wood" else 1.0) for q in v.POOLS})

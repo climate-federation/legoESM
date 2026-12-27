@@ -69,8 +69,9 @@ def main(argv=None) -> int:
     with xr.open_dataset(args.tape, decode_times=False) as ds:
         kind = tuple(ds.attrs.get(k) for k in ("tape_freq", "tape_average"))
         year = str(ds.attrs.get("year_label"))
-        if kind != ("annual", "mean") or not year.isdigit() or int(ds[FLUXES[0]].shape[0]) != 1:
-            raise SystemExit(f"{args.tape}: needs the means of one year")
+        if (kind != ("annual", "mean") or not year.isdigit() or "n_steps" not in ds
+                or (ds["n_steps"].values * ds.attrs["dt"]).tolist() != [DAYS * 86400.0]):
+            raise SystemExit(f"{args.tape}: needs the means of one whole year")
         f = {k: np.asarray(ds[k].values, dtype=np.float64).reshape(-1) for k in FLUXES}
         land = np.asarray(ds.land_fraction.values).reshape(-1) > 0
     a, b = np.load(args.restart_start), np.load(args.restart_end)
