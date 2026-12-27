@@ -1340,6 +1340,10 @@ class CoupledESMDriver:
                 f"geography needs f_land_mode='analytical' (the coupler's land "
                 f"fraction is the geography's, read from the atmosphere); got "
                 f"{cfg.f_land_mode!r}")
+        if cfg.land_mode == "multilayer" and self._atm.config.land_ice_sheet_firn_density_kg_m3 is not None:
+            raise ValueError(
+                "land_ice_sheet_firn_density_kg_m3 acts on the atmosphere's own multilayer "
+                "land; the coupler's land tile (land_mode='multilayer') keeps deep ice")
         if self._atm.config.geography and cfg.land_mode != "none":
             # VOTED b/b/b: the coupler's land tile cannot close water/energy
             # with the atmosphere on the MPAS column lane (no flux handback;
