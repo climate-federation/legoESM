@@ -832,12 +832,11 @@ def run(args) -> int:
     carbon_parameters = "default"
     if args.carbon_parameters:
         from legoesm.land.carbon.global_init import with_fitted_parameters
-        from legoesm.land.restart import file_md5
-        config = config._replace(carbon=with_fitted_parameters(
+        _carbon, _md5 = with_fitted_parameters(
             config.carbon, args.carbon_parameters, np.rad2deg(np.asarray(lat_rad, dtype=np.float64)),
-            np.rad2deg(np.asarray(lon_rad, dtype=np.float64))))
-        # a fit rewrites its file after every update: the path alone does not say which values ran
-        carbon_parameters = f"{args.carbon_parameters} md5 {file_md5(args.carbon_parameters)}"
+            np.rad2deg(np.asarray(lon_rad, dtype=np.float64)))
+        config = config._replace(carbon=_carbon)
+        carbon_parameters = f"{args.carbon_parameters} md5 {_md5}"
         fitted = [k for k in config.carbon._fields if getattr(getattr(config.carbon, k), "ndim", 0)]
         print(f"carbon parameters per place: {', '.join(fitted)} from {carbon_parameters}")
     is_multilayer = args.land_mode == "multilayer"
@@ -1032,6 +1031,9 @@ def run(args) -> int:
             print(f"restart: loaded state from {args.restart_from} "
                   f"(t_end_s={restart_meta['t_end_s']:.1f}, "
                   f"steps_completed={restart_meta['n_steps_completed']})")
+            _before = (restart_meta.get("metadata") or {}).get("carbon_parameters", carbon_parameters)
+            if _before != carbon_parameters:
+                print(f"restart: written with carbon parameters {_before}; this run uses {carbon_parameters}")
             # Carbon pools + permafrost phi if the writer had them (None for a
             # biophysics-only restart).  Consumed by the seeding block below,
             # where a RESUMED state takes precedence over a fresh finidat seed.
@@ -1433,7 +1435,7 @@ def run(args) -> int:
                 "n_devices": n_devices,
                 "forcing": ("synthetic" if synthetic else "CRU-JRA"),
                 "carbon_prognostic": _carbon_prognostic,
-                "carbon": config.carbon.scheme,
+                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
                 "year_final": year_final, "doy_final": doy_int, "hour_final": hour_of_day,
             }
             from legoesm.land.soil_grid import make_soil_grid as _msg

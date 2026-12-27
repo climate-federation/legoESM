@@ -1383,7 +1383,8 @@ def load_finidat_carbon_ic_at_point(path, lat_deg, lon_deg, *,
 
 
 def with_fitted_parameters(config, path, lat_deg, lon_deg):
-    """``config`` (:class:`CarbonConfig`) with the parameters fitted at single places.
+    """``config`` (:class:`CarbonConfig`) with the parameters fitted at single places,
+    and the md5 of the file they came from.
 
     ``path``: ``.npz`` of a fit on the run's own grid.  ``place`` holds the column
     numbers, ``lat``/``lon`` [deg] their centres, every other entry named after a
@@ -1391,13 +1392,19 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg):
     ``initial_*`` (the fit's own start states), ``update`` and ``identity`` are not
     used.  Refused: another grid, a field that cannot differ between columns, and a
     value outside its ``__param_spec__`` range, which the carbon step does not check.
+    A subset of the fields is allowed.
     """
+    import hashlib
+    import io
+    from pathlib import Path
+
     import jax.numpy as jnp
 
     from legoesm.land.carbon.config import PER_COLUMN_FIELDS, __param_spec__
 
     lat_deg, lon_deg = (np.asarray(v, dtype=np.float64).reshape(-1) for v in (lat_deg, lon_deg))
-    with np.load(path) as z:
+    raw = Path(path).read_bytes()                  # once: a running fit replaces its file after every update
+    with np.load(io.BytesIO(raw)) as z:
         entries = {k: z[k] for k in z.files if not k.startswith("initial_") and k not in ("update", "identity")}
     place, lat, lon = (entries.pop(k) for k in ("place", "lat", "lon"))
     if (not place.size or len(np.unique(place)) != place.size or place.min() < 0 or place.max() >= lat_deg.size
@@ -1409,12 +1416,12 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg):
     columns = {}
     for name, value in entries.items():
         low, high = __param_spec__["CarbonConfig"]["params"][name]["bounds"]
-        if value.shape != place.shape or not np.all((low <= value) & (value <= high)):
+        if value.shape != place.shape or value.dtype.kind != "f" or not np.all((low <= value) & (value <= high)):
             raise ValueError(f"{path}: {name} must be one value in [{low}, {high}] per place")
         column = np.full(lat_deg.size, getattr(config, name), dtype=np.float64)
         column[place] = value
         columns[name] = jnp.asarray(column)
-    return config._replace(**columns)
+    return config._replace(**columns), hashlib.md5(raw).hexdigest()
 
 
 def load_finidat_carbon_ic(path, *, expect_ncol=None, target_lat_deg=None,

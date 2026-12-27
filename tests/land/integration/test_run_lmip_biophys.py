@@ -776,6 +776,7 @@ def test_lai_tape_ignores_a_rejected_carbon_step(tmp_path, monkeypatch):
 
 def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
     """Two columns get their own leaf mass per area; the others stay the same to round-off."""
+    import json
     import xarray as xr
     from legoesm.land.carbon.config import CarbonConfig
     mod = _load_driver()
@@ -789,7 +790,10 @@ def test_fitted_carbon_parameters_change_only_their_places(tmp_path):
             "output.tapes=[{name: step, freq: step, average: inst, vars: [LAI, GPP]}]", *extra]), tmp_path / name)
         with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
             lai[name], lat, lon = ds["LAI"].values, ds["lat"].values, ds["lon"].values
-            assert ds.attrs["carbon_parameters"].split(" md5 ")[0] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
+            used = ds.attrs["carbon_parameters"]
+        assert used.split(" md5 ")[0] == ("default" if name == "default" else str(tmp_path / "fit.npz"))
+        restart = np.load(next((tmp_path / name).glob("restart_*.npz")))
+        assert json.loads(str(restart["metadata_json"]))["carbon_parameters"] == used
         if name == "default":
             lat, lon = (v.ravel() for v in np.meshgrid(lat, lon, indexing="ij"))
             place = np.flatnonzero(np.nan_to_num(lai[name][0].ravel()) > 0)[[2, 9]]
