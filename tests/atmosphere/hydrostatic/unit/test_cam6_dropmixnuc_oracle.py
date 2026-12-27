@@ -3,7 +3,8 @@
 Cases: ``scripts/validate/cam6_ndrop_dropmixnuc_oracle_cases.txt`` (3 columns x 12
 levels, top_lev = 2, dtmicro 600 s and 112.5 s; growing, shrinking, partly-ice and
 surface-based clouds; diffusivities above the 100 m^2/s cap).  Expected
-``tendnd``: ``..._expected.txt``.  Tolerance fp64 rtol 1e-12 / atol 1e-30.
+``tendnd``: ``..._expected.txt``, and with particles inside droplets in every
+layer ``..._expected_cw.txt``.  Tolerance fp64 rtol 1e-12 / atol 1e-30.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import (  # noqa
 
 _DIR = Path(__file__).resolve().parents[4] / "scripts" / "validate"
 NL, NC = 12, 3
+CW_SHARE = np.array([0.90, 0.06, 0.03, 0.01])[:, None, None]       # cw_share of the oracle driver
 
 
 def _parse():
@@ -72,19 +74,29 @@ def test_oracle_constants_are_ours():
     assert list(consts) == [float(c) for c in ours]
 
 
+@pytest.mark.parametrize("cloudborne", [False, True])
 @pytest.mark.parametrize("k", [0, 1])
-def test_matches_gfortran_oracle(k):
+def test_matches_gfortran_oracle(k, cloudborne):
     _, top_lev, props, cases = _parse()
     dt, cols = cases[k]
     T, pmid, pdel, zm, pint, nc, wsub, cldn, cldo, liq, kvh, aer_num, aer_mass = _arrays(cols)
     n_max = nsubmix_upper_bound(T, pmid, pint, 1.0 / pdel, zm, dt, top_lev - 1)
-    got = cam6_dropmixnuc(nc, T, pmid, pint, 1.0 / pdel, zm, kvh, wsub, cldn, cldo, liq, dt,
-                          aer_num, aer_mass, props, top_lev - 1, n_max)
-    exp = np.array([[float(x) for x in l.split()]
-                    for l in (_DIR / "cam6_ndrop_dropmixnuc_oracle_expected.txt").read_text().splitlines()
+    run = lambda cw: np.asarray(cam6_dropmixnuc(  # noqa: E731
+        nc, T, pmid, pint, 1.0 / pdel, zm, kvh, wsub, cldn, cldo, liq, dt, aer_num, aer_mass, props,
+        top_lev - 1, n_max, cw))
+    got = run(CW_SHARE * (nc + 2.0e7) if cloudborne else None)
+    name = f"cam6_ndrop_dropmixnuc_oracle_expected{'_cw' if cloudborne else ''}.txt"
+    exp = np.array([[float(x) for x in l.split()] for l in (_DIR / name).read_text().splitlines()
                     if l.strip()])[3 * k:3 * k + 3]
-    np.testing.assert_allclose(np.asarray(got)[:, top_lev - 1:], exp, rtol=1e-12, atol=1e-30)
-    np.testing.assert_array_equal(np.asarray(got)[:, :top_lev - 1], 0.0)
+    np.testing.assert_allclose(got[:, top_lev - 1:], exp, rtol=1e-12, atol=1e-30)
+    np.testing.assert_array_equal(got[:, :top_lev - 1], 0.0)
+    if cloudborne:
+        ice_o, ice_n = cldo * (1 - liq), cldn * (1 - liq)
+        # shrinking ice cloud, shrinking liquid cloud, and no cloud at all below a cloud base
+        assert (ice_n < ice_o).any() and (cldn * liq < cldo * liq).any() and (cldn[0, 10:] == 0).all()
+        assert np.abs(got - run(None)).max() > 1e-3 * np.abs(got).max()
+    else:
+        np.testing.assert_array_equal(run(jnp.zeros_like(aer_num)), got)     # None = nothing inside
 
 
 def test_raises_beyond_static_substep_bound_and_grad_finite():

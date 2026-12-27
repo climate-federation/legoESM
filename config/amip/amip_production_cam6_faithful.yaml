@@ -23,11 +23,23 @@
 #   emissivity, smooth MG2 slope floor, balanced surface-pressure filter,
 #   aerosol delta scaling.
 #
+# CHANGED 2026-12-27 (user: "as close as possible to CAM6"): every particle input
+#   (droplet activation, droplet freezing, cirrus, radiation) comes from the year
+#   1979 of our own unchanged CESM 2.1 run instead of climatologies, and the sea
+#   surface from CAM6's own file (see the launcher).  Measured gains: commit
+#   messages of the pull request that added these rows.
+#
 # LAUNCHER: source config/amip/amip_production_cam6_faithful.sh (NOT
 # amip_production.sh): it names CAM6's own greenhouse-gas set (CFC-11
-# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero) and CAM6's WACCM ozone.  File
-# paths are launcher flags, which override deck keys.
+# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero), CAM6's WACCM ozone and CAM6's
+# sea surface temperature and sea ice.  File paths are launcher flags, which
+# override deck keys.
 include: amip_production_cam6_control.yaml
+
+# ---- sea surface: variables of CAM6's own file (path in the launcher) --------
+sst_var: SST_cpl
+sic_var: ice_cov
+sic_scale: 1.0                         # a fraction already
 
 # ---- heights, saturation curves, parcel heat capacities ---------------------
 physics_height_form: cam_fv            # CAM finite-volume geopotential heights
@@ -153,29 +165,39 @@ cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
 cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 
 # ==== AEROSOL AND CLOUD NUMBER (fix/cam6-fm-aer) =============================
-# ---- radiation aerosol: CAM's prescribed aerosol replaces the external one --
-# Bulk tropospheric climatology + three-mode stratospheric sulfate (which
-# carries CAM's volcanic aerosol: the external aerosol AND the external
-# volcanic file are dropped from radiation; votes A/C/A).  The droplet-number
-# proxy is off below, so nothing else reads the external aerosol.
-cam6_radiation_aerosol_bulk_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/chem/trop_mozart_aero/aero/aero_1.9x2.5_L26_2000clim_c091112.nc
-cam6_radiation_aerosol_strat_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/ozone_strataero/ozone_strataero_WACCM_L70_zm5day_18500101-20150103_CMIP6ensAvg_c180923.nc
-cam6_radiation_aerosol_strat_cyclic: false       # serial 1850-2015 record
-cam6_radiation_aerosol_strat_use_chemtrop: true  # CAM6 tropopause for the cut
-cam6_radiation_aerosol_strat_cut_width_pa: 1000.0  # RULE 5 ramp (0 = CAM's step; votes A/A/B)
-cam6_radiation_aerosol_physprops_dir: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/physprops
+# All four particle inputs are monthly fields of the year 1979 of our unchanged
+# CESM 2.1 run (0.9 x 1.25 degrees, MAM4; twelve one-month reruns with the passive
+# output of scripts/data/cam6_particle_output.patch), mapped to the 40962 cells by
+# scripts/data/build_cam6_hetfrz_aerosol.py.  They repeat every year: a run that
+# reaches a large eruption (El Chichon 1982, Pinatubo 1991) needs its own optics.
+# Built 2026-12-27; sha256: particles 6bc9e103...16b5d, cirrus ca3aad41...e9299,
+# optics c0007106...6f9bd (column optical depth within 3 % of the original's in
+# every belt).
+# ---- radiation aerosol: CAM6's own particle optics replace the external one --
+# Optical depth, scattering, asymmetry and forward scattering in RRTMG's 14
+# shortwave and absorption in its 16 longwave bands, with the humidity growth and
+# the volcanic aerosol already in them: the external aerosol AND the external
+# volcanic file are dropped from radiation.  The droplet-number proxy is off
+# below, so nothing else reads the external aerosol.  Replaces CAM's bulk
+# climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
+# 2 to 6 times CAM6's optical depth over polar seas.
+cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
 cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
-cam6_radiation_aerosol_rh_cap_width: 0.01        # RULE 5 width (0 = CAM's min(rh, 1))
 
 # ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------
-# on the pinned CAM6 PPE MAM4 climatology (cam6_aerosol_dir), as CAM6 runs with
-# modal aerosol.  User decision 2026-12-15 (arm dcntmod); was BULK activation
-# (ndrop_bam, user ruling 2026-12-05).  Replaces the specified-number droplet
+# as CAM6 runs with modal aerosol.  User decision 2026-12-15 (arm dcntmod); was
+# BULK activation (ndrop_bam, user ruling 2026-12-05).  The particles are means
+# over the cloudy part of each layer (clouds wash the air clean), and the droplets
+# present count as particles already used; cam6_aerosol_dir gives the size
+# distributions only.  Replaces the PPE climatology with nothing inside droplets
+# (decision of 2026-10-16).  Replaces the specified-number droplet
 # sedimentation switch of the microphysics block (MG2 nccons).  The two bulk
 # activation widths below are kept (read only by the bulk branch).
 aerosol_ccn: false
 morrison_prognostic_droplet_number: true
 morrison_droplet_activation: cam6_modal
+cam6_activation_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
+cam6_activation_cloudborne: droplets
 cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539)
 morrison_bulk_activation_qc_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
 morrison_bulk_activation_cf_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
@@ -184,12 +206,11 @@ morrison_mg2_drop_early_reset_log_width: 0.01  # NAMED, code default (RULE 5)
 morrison_mg2_drop_sed_reset_log_width: 0.01    # NAMED, code default (RULE 5)
 
 # ---- cirrus ice nucleation: CAM6 Liu-Penner with pre-existing ice -----------
-# Aerosol = CAM's MAM3 climatology mam3_1.9x2.5_L30_2000clim_c130319.nc
-# (sha256 04c170b4...9384bd5afbd) mapped to the 40962 cells by
-# cam6_cirrus_aerosol.map_to_cells (job 29507365); npz sha256
-# c0cc1c222d1789d5381153f2a3299b6f67f295dc039dee81438bffa4d896bc8c.
+# Aerosol = means of the logarithm over the calls in which crystals form: earlier
+# crystals have used up most of the dust there.  CAM's MAM3 climatology of 2000
+# (until 2026-12-27) made 7 times CAM6's crystals over the northern seas in July.
 morrison_cirrus_nucleation: cam6_liu_penner
-cirrus_aerosol_file: /work/bb1596/b381103/diffESM/amip_cam6bias_2026-11/cam6_parity/inputdata/mam3_2000clim_mpas6.npz
+cirrus_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_cirrus_mpas6.npz
 morrison_cirrus_T_width_K: 0.1    # NAMED, code default (RULE 5)
 morrison_cirrus_rel_width: 0.01   # NAMED, code default (RULE 5)
 # MG2's cap of the ice-number process tendency at the CAM6 nuclei limit
@@ -197,18 +218,15 @@ morrison_cirrus_rel_width: 0.01   # NAMED, code default (RULE 5)
 # Joined 2026-12-08 with the gas rows (vote: author A, GLM A).
 morrison_cirrus_number_cap: mg2_nimax
 # CAM6 CMIP6 mixed-phase freezing: classical-nucleation droplet freezing
-# (hetfrz_classnuc, use_hetfrz_classnuc true) on CESM2 AMIP dust/BC mapped to the
-# cells, in place of Meyers + MG2 Bigg/contact.  User decision 2026-12-15 (arm
+# (hetfrz_classnuc, use_hetfrz_classnuc true), in place of Meyers + MG2
+# Bigg/contact.  User decision 2026-12-15 (arm
 # dcnt/dcntmod, branch fix/cam6-fm-hetfrz); was the bulk-aerosol freezing
 # (cam6_bulk, ADDED 2026-12-09).  Widths: RULE 5 smooth defaults (0 = CAM).
 morrison_cirrus_mixed_phase_standin: cam6_hetfrz
-# The file takes dust and soot inside droplets as 0.12 times the amount outside
-# (cloudborne_ratio).  INTERIM: that value gives the mean freezing rate of an
-# unchanged CESM 2.1 run on 1 January 1979 (124 ocean columns: 0.10 in the
-# Southern Ocean, 0.13 in the northern oceans); its own shares are 0.16 to 0.20.
-# The December file took 1 and froze about four times as much.  To be replaced by
-# the fields of a full reference year.
-hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/hetfrz_cesm2dust_r012_mpas6.npz
+# Dust and soot inside droplets are CAM6's own numbers per cloudy air.  The CESM2
+# AMIP dust with 0.12 of it inside droplets (until 2026-12-27) froze 2 to 48 times
+# CAM6's droplet water on particles.
+hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
 morrison_hetfrz_T_width_K: 0.1
 morrison_hetfrz_rel_width: 0.01
 # New-crystal seed radius: CAM6 MG2 mi0 = 4/3 pi rhoi (1 um)^3 (micro_mg_utils.F90:126,150),

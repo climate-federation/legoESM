@@ -471,6 +471,28 @@ def test_feed_psl_exceeds_ps_over_mountains(mesh):
         out0["field_2d_psl"][0], out0["field_2d_ps"][0], rtol=1e-9)
 
 
+def test_sea_level_pressure_is_cams(mesh):
+    """CAM's cpslec.F90 written out for an ice sheet, a winter plateau, a warm and a hot plain, and the sea."""
+    dc, _, _ = _make_collector(mesh)
+    lapse, alpha = 6.5e-3, constants.R_d * 6.5e-3 / constants.g
+    z = np.array([3200.0, 4600.0, 900.0, 500.0, 0.0])
+    p_s = np.array([6.6e4, 5.7e4, 9.1e4, 9.5e4, 1.01e5])
+    T = np.array([215.0, 262.0, 286.0, 304.0, 300.0])
+    t = T * (1.0 + alpha * (p_s / np.asarray(dc._p_full(p_s))[:, -1] - 1.0))
+    warm = t + lapse * z > 290.5
+    assert list(warm) == [False, True, True, True, True] and list(t > 290.5) == [False, False, False, True, True]
+    a = np.array([alpha, *(constants.R_d * (290.5 - t[1:3]) / (constants.g * z[1:3])), 0.0, 0.0])
+    t = np.where(t < 255.0, 0.5 * (255.0 + t), np.where(t > 290.5, 0.5 * (290.5 + t), t))
+    b = constants.g * z / (constants.R_d * t)
+    cam = p_s * np.exp(b * (1.0 - a * b / 2.0 + (a * b) ** 2 / 3.0))
+    psl = dc._sea_level_pressure(p_s, T, constants.g * z)
+    # Pa: the reduction's 0.1 K ramps and ICON's g and R_d.  (Its other order of the 255 K and 290.5 K limits
+    # matters only for ground below 255 K under more than 5.5 km of terrain.)
+    np.testing.assert_allclose(psl, cam, atol=10.0, rtol=0.0)
+    isothermal = p_s * np.exp(constants.g * z / (constants.R_d * T))
+    assert np.all((isothermal - cam)[:2] > 1500.0), "the isothermal reduction is what this replaces"
+
+
 def test_feed_level_varying_winds_850(mesh):
     """A vertically-sheared zonal jet: ua850 recovers the 850 hPa level value
     and differs from the surface — a non-vacuous 850-slice / plev check."""
