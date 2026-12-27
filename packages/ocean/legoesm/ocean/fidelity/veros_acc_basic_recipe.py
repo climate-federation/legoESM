@@ -58,6 +58,7 @@ from legoesm.ocean.physics.surface_forcing.config import SurfaceForcingConfig
 from legoesm.ocean.physics.vertical_mixing.config import (
     TKEConfig, VerticalMixingConfig,
 )
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import OceanZStarCoordinate
 
@@ -200,7 +201,7 @@ def build_acc_basic_model_config(grid: LatLonGrid | None = None, *,
     viscosity with cos(lat), nonlin2 EOS, implicit vmix, K_v=0, faithful bottom
     drag, implicit surface forcing) are SHARED with acc verbatim -- which is the
     whole point of the transfer test."""
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         g=VEROS_CONSTANTS_CONFIG.g,
         rho_0=VEROS_CONSTANTS_CONFIG.rho_0,
         constants=VEROS_CONSTANTS_CONFIG,

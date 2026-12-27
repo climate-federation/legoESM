@@ -101,6 +101,7 @@ from legoesm.ocean.physics.surface_forcing.config import (
     FluxFeedbackConfig, SurfaceForcingConfig,
 )
 from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
@@ -513,7 +514,7 @@ def build_global_4deg_model_config() -> LatLonCGridOceanConfig:
     (same Veros core ⇒ same options; see the module docstring 'DOCUMENTED
     CHOICE') with the global_4deg parameter deltas (A_h, GM/Redi, dt ratio,
     gsw EOS, zero bottom drag)."""
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         g=VEROS_CONSTANTS_CONFIG.g,
         rho_0=VEROS_CONSTANTS_CONFIG.rho_0,
         constants=VEROS_CONSTANTS_CONFIG,

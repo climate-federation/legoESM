@@ -40,6 +40,7 @@ viscosity, bottom drag, side BC) as arguments.
 
 from __future__ import annotations
 
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 # Oceananigans defaults for the validation gyre / jet cases (Boussinesq).
@@ -166,7 +167,7 @@ def oceananigans_canonical_ocean_config(
           and bundle["barotropic_solver"] == "implicit_cn"
           and bundle.get("outer_integrator") == "ab2"):
         bundle["barotropic_slow_forcing_ab2"] = True
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         **bundle,
         barotropic_time_filter=barotropic_time_filter,
         eos_linear=eos_linear,

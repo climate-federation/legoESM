@@ -154,6 +154,7 @@ from legoesm.ocean.physics.surface_forcing.config import (
     SurfaceForcingConfig,
 )
 from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
@@ -495,7 +496,7 @@ def build_global_1deg_model_config() -> LatLonCGridOceanConfig:
     """global_1deg dynamics config — the matched-4deg faithful dycore stack
     (same Veros core ⇒ same options) with the setup's parameter deltas
     (A_h literal, GM/Redi block, STOCK synchronous dt)."""
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         g=VEROS_CONSTANTS_CONFIG.g,
         rho_0=VEROS_CONSTANTS_CONFIG.rho_0,
         constants=VEROS_CONSTANTS_CONFIG,

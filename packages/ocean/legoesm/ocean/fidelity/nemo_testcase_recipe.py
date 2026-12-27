@@ -36,6 +36,7 @@ from legoesm.ocean.physics.convection.config import (
     OceanConvectionConfig,
 )
 from legoesm.ocean.physics.shortwave_penetration import ShortwavePenetrationConfig
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import ENSVorticityConfig, LatLonCGridOceanConfig
 from legoesm.ocean.sponge import SpongeForcing
 from legoesm.ocean.vertical import (
@@ -808,7 +809,7 @@ def _model_config(
             ),
         )
 
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         constants=NEMO_CONSTANTS_CONFIG,
         # Certified cards keep the masks their records were made with; moving
         # them to NEMO's 3-D masks is a re-certification, not done here.

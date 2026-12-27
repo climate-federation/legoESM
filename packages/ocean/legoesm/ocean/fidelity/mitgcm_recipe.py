@@ -27,6 +27,7 @@ viscosity) as arguments with MITgcm-faithful defaults.
 
 from __future__ import annotations
 
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 # MITgcm tutorial defaults (Boussinesq): gravity=9.81, rhoNil~999.8-1035 (per setup).
@@ -145,7 +146,7 @@ def mitgcm_canonical_ocean_config(
     # fully-backward-Euler free surface, component flux_divergence friction, the
     # differentiable / no-fixer runtime flags). Per-deck axes stay factory args.
     bundle = get_recipe("mitgcm_v1")
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         **bundle,
         # --- per-deck dimensional knobs ---
         eos_linear=eos_linear,
