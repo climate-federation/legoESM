@@ -800,14 +800,16 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches)."""
     import json
-    from tests.land.forcing.test_cru_jra_v4 import _NLAT, _NLON, _NT, _write_v4
+    from tests.land.forcing.test_cru_jra_v4 import _NT, _write_v4
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
     rng = np.random.default_rng(3)
+    lat, lon = np.arange(-75.0, 90.0, 30.0), np.arange(-165.0, 180.0, 30.0)
     limits = {"tmp": (285.0, 300.0), "spfh": (0.006, 0.01), "pres": (9.9e4, 1.01e5), "pre": (0.0, 1.0),
               "dlwrf": (300.0, 380.0), "ugrd": (1.0, 4.0), "vgrd": (1.0, 4.0)}
     for year in (1902, 1903):
-        _write_v4(tmp_path / "weather", year, value={k: rng.uniform(*v, (_NT, _NLAT, _NLON)) for k, v in limits.items()})
+        _write_v4(tmp_path / "weather", year, lat=lat, lon=lon,
+                  value={k: rng.uniform(*v, (_NT, lat.size, lon.size)) for k, v in limits.items()})
 
     def run(name, years, start_doy, hours, restart_from=""):
         folder = tmp_path / name; folder.mkdir()
