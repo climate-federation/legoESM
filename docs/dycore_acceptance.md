@@ -1003,11 +1003,19 @@ diagnostics; see "Known debt"):
   kinetic energy each column loses to them, `-sum h du_friction (u_old + u_new)/2`,
   warms that column evenly (`ocean/frictional_heat.py`); what single precision
   cannot store in the temperature waits in `heat_residual`.  Heat gained over
-  energy lost, minus one, after 4 steps: MPAS 3e-8 (drag 3e-6), lat-lon 1e-5 to
-  7e-5, cube 1e-8 (drag 3e-6), spectral 2e-8 (surface damping 3e-7).  Not
-  returned: steppers that reproduce NEMO, Veros or MITgcm, dissipation inside the
-  WENO, UP3 and flux-form horizontal momentum transport, the polar filter, the
-  velocity ceiling, and the loss of the implicit and time-filtered surface solvers.
+  energy lost, minus one, after 4 steps: MPAS 3e-8 (drag 3e-6), lat-lon 2e-8 to
+  7e-7, cube 1e-8 (drag 3e-6), spectral 5e-7 over whole steps.  Wind, mixing and
+  heat close to 2e-9 of the wind's work on MPAS.  Not returned: steppers that
+  reproduce NEMO, Veros or MITgcm (the lat-lon model warns and names the setting),
+  dissipation inside the WENO, UP3 and flux-form horizontal momentum transport,
+  the polar filter and the velocity ceiling.
+- The free-surface solvers damp the waves they carry (time filter, off-centring):
+  7 % a day of a global wave at 1200 s substepped, 4.5 % implicit, half that at
+  600 s.  Returned as heat since 2026-12-27 on lat-lon and MPAS, where it is lost:
+  energy plus heat stays within 2e-7 (MPAS) and 3e-6 (lat-lon) over the day, also
+  in single precision (1e-6, 3e-6).  The cube solver returned its loss before
+  (closes to 1e-3; 40 % a day at C12).  With an open boundary the loss is not
+  returned: it cannot be told from energy leaving the domain.
 - The cube ocean's forward step turned the sheared flow by an explicit Coriolis
   step, which multiplies its energy by `1 + (f dt)^2`: 0.5 % in 40 minutes at
   600 s.  FIXED 2026-12-27: rotated at the cell centre and centred in time (4e-7).
@@ -1032,10 +1040,17 @@ diagnostics; see "Known debt"):
   depth, cells down to 0.3 of a layer) with centred tracers the energy stays within
   -7 to +3 % of the kinetic energy for 4 days, the same at half the time step: the
   momentum transport does not conserve energy exactly beside steps.
-- KNOWN: the time stepping of the cube, lat-lon and MPAS oceans is first order in
-  the exchange between potential and kinetic energy: 1.2 to 1.9 % of what a 3 K
-  wave exchanges is lost at 600 s, half of that at 300 s, the same share from 8 to
-  48 hours (centred tracers, so no limiter mixing).
+- The time stepping of the cube, lat-lon and MPAS oceans is first order in the
+  exchange between potential and kinetic energy: the tracers release it at the new
+  velocity, the flow gains it at the mean one.  1.2 to 1.9 % of what a 3 K wave
+  exchanges was lost at 600 s, half of that at 300 s.  And the vertical mixing of
+  the tracer limiter lifts water at no cost (1.1 %; 17 % with first-order upwind).
+  Since 2026-12-27 the first returns as heat and the second is taken from it, per
+  column (`potential_energy_of_mixing`).  Left: 2e-4 to 6e-4 of the exchange on
+  lat-lon and MPAS after 40 minutes, 1e-3 after 48 hours, with and without a rough
+  floor; 3e-3 on the cube, at any time step.  The exchange itself stays first order.
+- KNOWN: physical mixing of heat and salt (`K_v`, KPP, TKE, convection) lifts water
+  too, and that energy is not taken from the heat.
 - The MPAS barotropic substep turned the flow by Heun's method, which adds
   `(f dt)^4 / 4` of the depth-mean kinetic energy per substep (4e-10 measured at
   60 s).  FIXED 2026-12-27: off-centred by `(f dt)^2 / 8`, it adds none and loses
@@ -1048,9 +1063,6 @@ diagnostics; see "Known debt"):
   schemes diffuse across the coast (0.1-0.7 W/m2 global mean on a synthetic
   C8 state).  They are parameterizations outside the core; the core's own
   tracer diffusion has closed coasts.
-- KNOWN, open: the MPAS ocean's tracer transport defaults to first-order
-  upwind; its numerical mixing raises the potential energy (15 % of the
-  exchanged energy at ico3 against 0.04 % with `tracer_advection="tvd"`).
 - The matrix baselines did not stamp a commit SHA.
 - Tier-2 identities were first frozen from full shim runs of the four GCM
   grids (2026-12-01, efea1ade4d).  Reference errors are frozen for all five
