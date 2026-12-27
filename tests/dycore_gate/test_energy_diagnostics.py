@@ -108,6 +108,28 @@ def test_compute_nh_energy_default_is_bitwise_the_base():
         assert np.asarray(got[k]).tobytes() == np.asarray(want[k]).tobytes(), k
 
 
+def test_compute_nh_energy_uses_the_supplied_arrays():
+    """temperature, physical_height and horizontal_kinetic_energy enter their
+    own term, linearly, and no other."""
+    from legoesm.core import conservation as cons
+    st, grid, hc, tm = _nh_fixture(4)
+    rng = np.random.default_rng(5)
+    kw = {k: jnp.asarray(rng.uniform(1.0, hi, st.theta_prime.data.shape))
+          for k, hi in (("temperature", 300.0), ("physical_height", 2e4),
+                        ("horizontal_kinetic_energy", 50.0))}
+    one = cons.compute_nh_energy(st, grid, hc, tm, **kw)
+    for name, term in (("temperature", "internal_energy"),
+                       ("physical_height", "potential_energy"),
+                       ("horizontal_kinetic_energy", "kinetic_energy")):
+        by = [cons.compute_nh_energy(st, grid, hc, tm, **{**kw, name: c * kw[name]})
+              for c in (2.0, 3.0)]
+        first, second = (float(b[term] - a[term]) for a, b in ((one, by[0]), by))
+        assert first > 0.0
+        np.testing.assert_allclose(second, first, rtol=1e-9)
+        for other in set(one) - {term, "total_energy"}:
+            assert float(by[0][other]) == float(one[other]), (name, other)
+
+
 def test_fv3_nh_total_energy_matches_the_fortran_loop():
     """main's total_energy_2d_nonhydrostatic_jax (#2978) == compute_total_
     energy's NH branch (fv_mapz.F90:1154-1183) written as its literal
