@@ -101,6 +101,7 @@ def static(listed, igbp, daily, train) -> np.ndarray:
     names = sorted(set(cls[train]) - {""})
     with xr.open_dataset(SURFDATA) as ds:
         ds = ds[["pft_frac", "monthly_lai", "sand_pct", "clay_pct", "organic", "soil_color"]].load()
+        ds = ds.assign(organic_matter=ds["organic"])  # percent carbon, as the nets were trained: keep the reader from converting it
         soil = [surface_params_at_point("", a, b, dataset=ds) for a, b in zip(listed.lat, listed.lon)]
     x = np.array([[a, abs(a), p.sand_pct, p.clay_pct, p.organic] for a, p in zip(listed.lat, soil)])
     x = np.concatenate([x, daily[:, days_of(FIRST_DAY, LAST_DAY).year <= max(st_years())].mean(1)], 1)
