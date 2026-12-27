@@ -1393,8 +1393,16 @@ def ice_cover_step(cover, budget, sw_net, lw_net, shflx, lhflx, snowfall,
     return cover, budget.at[:len(ex)].add(share * jnp.stack(ex))
 
 
+def land_sunlight_of_solve(sw_down, sw_net, f_land, albedo_land):
+    """What one radiation solve let the land absorb [W/m2 of land]: the solver's
+    own (float32) net where the cell is all land; in a mixed cell the land's
+    share at the albedo that solve was given, the sea taking the remainder."""
+    return jnp.where(f_land >= 1.0, sw_net, sw_down * (1.0 - albedo_land))
+
+
 def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
-                      u_edge_last, u_c, v_c, doy, sod, co2, lw_corr, *,
+                      u_edge_last, u_c, v_c, doy, sod, co2, lw_corr,
+                      sw_net=None, *,
                       precip_published, sigma, cos_zen_fn, recon_fn):
     """The AtmToSurface of one MPAS step from bare arrays.  Every value that
     changes during the run is an argument; ``sigma``, ``cos_zen_fn`` and
@@ -1441,6 +1449,7 @@ def mpas_land_forcing(sw_down, lw_down, precip, frozen, t_air, q_air, p_s,
         co2_ppmv=jnp.full_like(T_air, co2),
         has_radiation=jnp.ones_like(T_air),
         has_precipitation=jnp.ones_like(T_air),
+        sw_net=None if sw_net is None else jnp.asarray(sw_net).reshape(-1),
     )
 
 
@@ -2073,14 +2082,15 @@ def land_window_checkpoint_payload(a2s_sum, n, cz_wsum, w_sum, held):
     return out
 
 
-def land_window_from_checkpoint(payload, land_k, n_cells):
+def land_window_from_checkpoint(payload, land_k, n_cells, land_sw_net=False):
     """Inverse of :func:`land_window_checkpoint_payload`.
 
     Returns ``(a2s_sum, n, cz_wsum, w_sum, held)``.  Refuses a window that
     the current cadence cannot close (``n >= land_k``: the land interval
     changed across the restart, so the pending samples would be meaned over
     the wrong span), pending samples without the held ``T_skin``/``albedo``,
-    and any per-cell array not shaped ``(n_cells,)``.
+    and any per-cell array not shaped ``(n_cells,)``.  ``land_sw_net``: this run
+    hands the land the solve's own sunlight (``AtmToSurface.sw_net``).
     """
     from legoesm.core.coupling_fields import AtmToSurface
     for k, v in payload.items():
@@ -2118,6 +2128,11 @@ def land_window_from_checkpoint(payload, land_k, n_cells):
             raise ValueError(
                 f"checkpoint land window holds {n} pending samples but no "
                 f"held land outputs {absent}: incomplete land cadence state.")
+        if land_sw_net and a2s_sum.sw_net is None:
+            # A file from before the solve's own share was kept: the pending
+            # sunlight at the albedo the land last exported.
+            a2s_sum = a2s_sum._replace(sw_net=a2s_sum.sw_down * (
+                1.0 - jnp.asarray(payload["land_held_albedo"])))
     # R-ex: a partial held set would silently cold-start the missing
     # entries; the flux quartet comes all or none, and any held output
     # needs the skin T and albedo it was solved with.
@@ -2440,9 +2455,11 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     logger.info("  land ice sheets: %s", "deep ice" if _rho_firn is None
                 else f"snow and firn of {_rho_firn:g} kg/m3")
     _csm = bool(config.land_canopy_snow_masking)
-    cfg = cfg._replace(canopy_snow_masking=_csm)
-    logger.info("  land canopy snow masking (trees hide snow): %s",
-                "ON" if _csm else "off")
+    _cts = bool(config.land_canopy_two_stream_albedo)
+    cfg = cfg._replace(canopy_snow_masking=_csm, canopy_two_stream_albedo=_cts)
+    logger.info("  land canopy snow masking (trees hide snow): %s; leaves of all "
+                "plant types in the albedo: %s", "ON" if _csm else "off",
+                "ON" if _cts else "off")
     if getattr(config, "land_canopy_snow", False):
         from legoesm.land.canopy.interception import CanopySnowConfig
         _cs = CanopySnowConfig()._replace(**{k: float(v) for k, v in (
@@ -2619,7 +2636,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
 
             def _build_params_update(_gsd=_gsd, _scheme=_upd_scheme,
                                      _alb=_glacier_alb, _roots=_pft_root,
-                                     _y0=_upd_start_year):
+                                     _y0=_upd_start_year, _mix=_cts):
                 if _y0 is None and int(np.asarray(_gsd.years).size) > 1:
                     raise ValueError(
                         "land_params_refresh needs start_year with a "
@@ -2629,7 +2646,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                 from legoesm.land.boundary_data import (
                     make_step_land_params_updater)
                 return make_step_land_params_updater(
-                    _gsd, _scheme, glacier_alb=_alb, pft_root_params=_roots)
+                    _gsd, _scheme, glacier_alb=_alb, pft_root_params=_roots,
+                    plant_types=_mix)
 
             # Built lazily by the lane that consumes it (the MPAS land step).
             params_update_factory = _build_params_update
@@ -17036,7 +17054,8 @@ class ModelDriver:
                     jnp.asarray(_doy, dtype=jnp.float64),
                     jnp.asarray(_sod, dtype=jnp.float64),
                     land_co2_ppmv(_forcing_daily.get("ghg_vmr"), cfg.co2_ppmv),
-                    _hb_lw_corr, precip_published=_sd[2] is not None)
+                    _hb_lw_corr, _land_sw_net,
+                    precip_published=_sd[2] is not None)
 
             def _frozen_precip_slot():
                 from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
@@ -17759,6 +17778,11 @@ class ModelDriver:
         # broadband one, as a downward-LW correction the land call adds
         # (held between solves like the split it comes from).
         _hb_lw_corr = None
+        # The sunlight each radiation solve let the land absorb (two-leaf land):
+        # its albedo moves on (sun, snow, soil water) while the solve is held.
+        _land_sw_exact = (_land_ml_on and cfg.radiation != "none"
+                          and cfg.land_surface_scheme == "two_leaf")
+        _land_sw_net = None
         # Not persisted: a resumed link's first step re-samples SST/SIC from
         # the restored ocean anyway (_last_force_day starts None).
         _cpl_sst_due = False
@@ -17821,7 +17845,8 @@ class ModelDriver:
             (_land_a2s_sum, _land_a2s_n, _land_cz_wsum, _land_w_sum,
              _lw_held) = land_window_from_checkpoint(
                 _lw_ck, _LAND_K,
-                int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]))
+                int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]),
+                land_sw_net=_land_sw_exact)
             (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
              _lw_ev, _lw_beta, _lw_Trad, _lw_emis) = cast_pytree(
                 _lw_held, None, "storage", allow_downcast=True)
@@ -18792,11 +18817,9 @@ class ModelDriver:
                     _alb_p = (_land_albedo_cells if _land_albedo_cells is not None
                               else _albedo_land_static if _albedo_land_static is not None
                               else _forcing.get("sfc_albedo", phys_cfg.radiation.gray.sfc_albedo))
-                    # All-land cells take the (float32) solver's own net; in
-                    # mixed cells the prescribed sea absorbs the remainder.
-                    _sw_p = jnp.where(
-                        _f_land_cells >= 1.0, _presc_diag("sw_net_sfc"),
-                        _presc_diag("sw_down_sfc") * (1.0 - _alb_p))
+                    _sw_p = land_sunlight_of_solve(
+                        _presc_diag("sw_down_sfc"), _presc_diag("sw_net_sfc"),
+                        _f_land_cells, _alb_p)
                     # The solver's surface emission (band Planck tables, not
                     # exactly sigma T^4), shared by the tiles in proportion to
                     # eps T^4: their net longwave sums to the solver's own.
@@ -18926,6 +18949,17 @@ class ModelDriver:
             # Skipped (state held) only until the first radiation solve
             # populates the downwelling export.
             if _land_ml_on:
+                if _land_sw_exact and _use_rad and _is_phys_step:
+                    # Held with the solve's other fluxes.  The land albedo is
+                    # still the one this solve was given (the land step below
+                    # replaces it); none only where this rank has no land.
+                    _alb_solve = (_albedo_land_static if _land_albedo_cells is None
+                                  else _land_albedo_cells)
+                    _land_sw_net = land_sunlight_of_solve(
+                        *(jnp.asarray(self.model._sfc_diag[
+                            _sfc_diag_slot(_k)].data).reshape(-1)
+                          for _k in ("sw_down_sfc", "sw_net_sfc")),
+                        _f_land_cells, 0.0 if _alb_solve is None else _alb_solve)
                 _a2s = _marshal_land_forcing()
                 if _a2s is not None:
                     # Cadence accumulator: sum the forcing on-device; the

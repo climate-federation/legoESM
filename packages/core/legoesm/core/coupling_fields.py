@@ -122,6 +122,10 @@ class AtmToSurface(NamedTuple):
     # Appended for positional compatibility. None denotes observed forcing
     # at the land config reference height; model-level producers supply metres.
     z_lowest: jax.Array | None = None
+    # Sunlight the radiation solve let this surface absorb [W/m2 of the surface].
+    # The surface then absorbs exactly that, whatever its own albedo has become
+    # since the solve.  None: it absorbs (1 - its albedo) * sw_down.
+    sw_net: jax.Array | None = None
 
 
 class TileResponse(NamedTuple):

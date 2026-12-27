@@ -1633,6 +1633,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "increment only, no canopy snow). Default off. "
                              "Requires the two-leaf multilayer land with snow "
                              "albedo feedback.")
+    parser.add_argument("--land-canopy-two-stream-albedo",
+                        dest="land_canopy_two_stream_albedo",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_two_stream_albedo,
+                        help="Leaves and stems count in the land albedo also "
+                             "without snow (CLM5 two-stream over the soil and "
+                             "its snow, area mean over all plant types). "
+                             "Default off = the soil's albedo plus the snow "
+                             "increment. Requires --land-canopy-snow-masking "
+                             "and the refresh of the land parameters.")
     parser.add_argument("--land-canopy-snow",
                         dest="land_canopy_snow",
                         action=argparse.BooleanOptionalAction,
@@ -4193,6 +4203,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_stress_b0=args.land_canopy_stress_b0,
         land_canopy_interception=args.land_canopy_interception,
         land_canopy_snow_masking=args.land_canopy_snow_masking,
+        land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         land_canopy_snow=args.land_canopy_snow,
         land_canopy_snow_temperature_width_K=args.land_canopy_snow_temperature_width_K,
         land_canopy_snow_relative_width=args.land_canopy_snow_relative_width,
