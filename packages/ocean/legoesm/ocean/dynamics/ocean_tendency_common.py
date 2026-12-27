@@ -343,7 +343,8 @@ def iterate_eos_and_pressure_anomaly(
             d_rho = rho_q[..., 1:2] - rho_q[..., :1]
             if is_active_3d is not None:       # single-layer columns: no slope
                 d_rho = jnp.where(is_active_3d[..., 1:2], d_rho, 0.0)
-            p_prime = p_prime - 0.125 * g * e3w_1**2 * d_rho / e3w_int[..., :1]
+            gap = e3w_int[..., :1]             # 0 in columns without water
+            p_prime = p_prime - 0.125 * g * e3w_1**2 * d_rho / jnp.where(gap > 0.0, gap, 1.0)
         if return_density_anomaly_ratio:
             if ratio is None:
                 raise ValueError(
