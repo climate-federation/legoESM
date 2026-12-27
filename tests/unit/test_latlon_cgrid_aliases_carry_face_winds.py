@@ -64,6 +64,14 @@ def test_training_segment_takes_the_production_steps(tmp_path, disc):
                                    atol=1e-10 * np.abs(want).max(), err_msg=name)
 
 
+def test_training_segment_refuses_the_column_lane(tmp_path, monkeypatch):
+    d = ModelDriver(_cfg(tmp_path, "latlon_cgrid"))
+    d.setup()
+    monkeypatch.setattr(d, "_latlon_column_model", lambda: object())
+    with pytest.raises(NotImplementedError, match="column"):
+        d.build_training_segment(1)
+
+
 def test_alias_restart_resumes_the_saved_face_winds(tmp_path):
     import glob
     c1 = _cfg(tmp_path / "a", "finite_volume")
