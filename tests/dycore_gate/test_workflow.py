@@ -22,8 +22,9 @@ def test_the_parts_run_every_file_of_the_gate_once():
     parts = _jobs()["dycore-gate-part"]["strategy"]["matrix"]["include"]
     named = [f for p in parts for f in p["files"].split()]
     rest, = (p for p in parts if not p["files"])
-    folder = {p.name for p in Path(__file__).parent.glob("test_*.py")}
-    assert not list(Path(__file__).parent.glob("*_test.py")), "`rest` lists test_*.py"
+    here = Path(__file__).parent
+    folder = {str(p.relative_to(here)) for p in here.rglob("test_*.py")}
+    assert not list(here.rglob("*_test.py")), "`rest` lists test_*.py"
     assert len(named) == len(set(named)) and set(named) < folder
     assert sorted(rest["ignore"].split()) == sorted(named)
 
@@ -178,6 +179,9 @@ def test_a_gate_part_accepts_no_skipped_probe(tmp_path, part, outcome, accepted)
     folder = tmp_path / "tests/dycore_gate"
     folder.mkdir(parents=True)
     here = sorted(p.name for p in Path(__file__).parent.glob("test_*.py"))
+    if not part["files"]:       # `rest` finds a file in a new sub-folder
+        (folder / "new").mkdir()
+        here = sorted([*here, "new/test_planted.py"])
     for name in here:
         (folder / name).touch()
     for name in ("budgets.json", "momentum_budgets.json"):

@@ -98,8 +98,8 @@ jobs:
           # by name: a collection rule of the repository cannot leave one out
           paths=(); for f in $FILES; do paths+=("tests/dycore_gate/$f"); done
           if [ -z "$FILES" ]; then
-            for p in tests/dycore_gate/test_*.py; do
-              [[ " $IGNORE " == *" ${p##*/} "* ]] || paths+=("$p")
+            for p in $(find tests/dycore_gate -name 'test_*.py' | sort); do
+              [[ " $IGNORE " == *" ${p#tests/dycore_gate/} "* ]] || paths+=("$p")
             done
           fi
           # addopts: the repository's default leaves tests marked slow out
