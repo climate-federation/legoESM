@@ -207,7 +207,9 @@ def main():
         lon_w, lat_w = C.horizontal_weights(lat, lon, np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
         out = {k: lininterp_2d(v, lon_w, lat_w).astype(v.dtype) for k, v in {**fields, "PS": ps}.items()}
         for k, v in out.items():
-            if not (np.isfinite(v).all() and (k.endswith("_logm") or (v >= 0.0).all())):
+            # The asymmetry moment is signed: |g| <= 1 (band 14, where almost nothing is scattered).
+            low = -out[k.replace("AERG", "AERW")] if k.startswith("AERG") else 0.0
+            if not (np.isfinite(v).all() and (k.endswith("_logm") or (v >= low).all())):
                 raise ValueError(f"{k}: non-finite or negative after mapping")
         out.update(hyam=hyam, hybm=hybm, P0=np.asarray(p0), date=np.asarray(C.CAM_CLIM_DATES, np.int64),
                    lat_cell=np.asarray(mesh.latCell), lon_cell=np.asarray(mesh.lonCell), **extra)
