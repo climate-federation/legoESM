@@ -589,18 +589,14 @@ def test_mpas_land_forcing_uses_moist_lowest_level_density(monkeypatch,
     assert float(np.max(q)) > 0.0
 
 
-#: land stepped every 3 atmosphere steps: a 2-step link ends with ONE
-#: pending sample (step 0 is the bootstrap call), which a restart used to drop
-_WIN_KW = dict(_LS_KW, land_update_seconds=3 * DT)
-
-
 def _land_leaves(d):
     return [np.asarray(x) for x in jax.tree_util.tree_leaves(d._land_ml_state)]
 
 
 @pytest.mark.usefixtures("allow_version_drift")
+@pytest.mark.parametrize("scheme", ["simple_seb", "two_leaf"])
 def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
-                                                     caplog):
+                                                     caplog, scheme):
     """F31: the pending land-cadence window and the held land outputs ride
     the checkpoint, so 2 steps + checkpoint + 2 resumed steps leave the land
     BIT-identical to 4 unbroken steps.  Non-vacuous: the same checkpoint with
@@ -608,7 +604,12 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
     the pending sample dropped and a bootstrap call, and the land differs."""
     import logging
     _patch_land_loaders(monkeypatch)
-    dA = _build_driver(str(tmp_path / "a"), TWO_STEPS_DAYS, **_WIN_KW)
+    # Land stepped every 3 atmosphere steps: a 2-step link ends with ONE pending
+    # sample (step 0 is the bootstrap call), which a restart used to drop.
+    win_kw = dict(_LS_KW, land_update_seconds=3 * DT, land_surface_scheme=scheme)
+    if scheme == "two_leaf":        # hands the land the solve's own sunlight too
+        win_kw["surfdata_path"] = require_surfdata()
+    dA = _build_driver(str(tmp_path / "a"), TWO_STEPS_DAYS, **win_kw)
     assert dA.run() == "COMPLETED"
     ckpt = sorted(glob.glob(os.path.join(str(tmp_path / "a"),
                                          "checkpoint_day_*.npz")))[-1]
@@ -616,15 +617,16 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
         assert int(z["land_win_n"]) == 1, "one sample pending at the checkpoint"
         assert "land_win_sum_precip_total" in z.files
         assert "land_held_T_skin" in z.files
+        assert ("land_win_sum_sw_net" in z.files) is (scheme == "two_leaf")
         stripped = {k: z[k] for k in z.files
                     if not k.startswith(("land_win_", "land_held_"))}
     old = str(tmp_path / "old_checkpoint_day_0000.npz")
     np.savez(old, **stripped)
 
-    dC = _build_driver(str(tmp_path / "c"), FOUR_STEPS_DAYS, **_WIN_KW)
+    dC = _build_driver(str(tmp_path / "c"), FOUR_STEPS_DAYS, **win_kw)
     assert dC.run() == "COMPLETED"
 
-    dB = _build_driver(str(tmp_path / "b"), TWO_STEPS_DAYS, **_WIN_KW)
+    dB = _build_driver(str(tmp_path / "b"), TWO_STEPS_DAYS, **win_kw)
     step, day = dB.load_checkpoint(ckpt)
     assert step == 2
     with caplog.at_level(logging.INFO):
@@ -634,7 +636,7 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
     for a, b in zip(_land_leaves(dB), _land_leaves(dC)):
         np.testing.assert_array_equal(a, b)
 
-    dO = _build_driver(str(tmp_path / "o"), TWO_STEPS_DAYS, **_WIN_KW)
+    dO = _build_driver(str(tmp_path / "o"), TWO_STEPS_DAYS, **win_kw)
     step, day = dO.load_checkpoint(old)
     caplog.clear()
     with caplog.at_level(logging.WARNING):
@@ -681,6 +683,12 @@ def test_land_window_payload_roundtrip():
         land_window_from_checkpoint(back, 2, n_cells)
     with pytest.raises(ValueError, match="mesh mismatch"):
         land_window_from_checkpoint(back, 3, n_cells + 1)
+    # a file from before the solve's own sunlight was handed over
+    old = {k: v for k, v in back.items() if k != "land_win_sum_sw_net"}
+    assert land_window_from_checkpoint(old, 3, n_cells)[0].sw_net is None
+    got = land_window_from_checkpoint(old, 3, n_cells, land_sw_net=True)[0].sw_net
+    np.testing.assert_array_equal(
+        np.asarray(got), np.asarray(a2s.sw_down) * (1.0 - np.asarray(held[1])))
     partial = {k: v for k, v in back.items() if k != "land_held_T_skin"}
     with pytest.raises(ValueError, match="incomplete land cadence state"):
         land_window_from_checkpoint(partial, 3, n_cells)
@@ -1078,3 +1086,43 @@ def test_mpas_multilayer_land_fp32_storage_dtype_no_recompile(
     assert _miss_count("_land_step") == 1, combined[-3000:]
     assert _miss_count("mpas_surface_anchors") == 1, combined[-3000:]
     assert _miss_count("advance_ice_skin") == 1, combined[-3000:]
+
+
+def test_the_land_absorbs_the_sunlight_each_solve_delivered(monkeypatch, tmp_path):
+    """Sunlight is booked once: at every land call the land absorbs what the held
+    radiation solve let it absorb, at the albedo THAT solve was given.  Radiation
+    runs every second step and the land's export is replaced by 0.4, so its own
+    albedo is never the solve's; absorbing with it fails.  All-land cells take
+    the solver's net, half-land cells the land's share of it."""
+    import legoesm.grids.topography as topo
+    import legoesm.land.multilayer_land as _mll
+    _patch_land_loaders(monkeypatch)
+    monkeypatch.setattr(topo, "load_land_fraction", lambda grid, path, *a, **k: (
+        1.0 - 0.5 * (jnp.arange(jnp.asarray(grid.grid_lat).size) % 2)).reshape(
+            jnp.asarray(grid.grid_lat).shape))
+    calls = []
+    real = _mll.step_multilayer_land_with_diagnostics
+
+    def _land(state, forcing, *a, **k):
+        new, resp, carbon, sfc = real(state, forcing, *a, **k)
+        jax.debug.callback(
+            lambda *xs: calls.append([np.asarray(x) for x in xs]),
+            forcing.sw_down, forcing.sw_net, sfc.sw_net, resp.albedo, ordered=True)
+        return new, resp._replace(albedo=jnp.full_like(resp.albedo, 0.4)), carbon, sfc
+
+    monkeypatch.setattr(_mll, "step_multilayer_land_with_diagnostics", _land)
+    d = _build_driver(str(tmp_path), FOUR_STEPS_DAYS, rad_update_steps=2,
+                      **{k: v for k, v in _LS_KW.items() if k != "land_surface_scheme"})
+    assert d.run() == "COMPLETED"
+    assert len(calls) == 4
+    first = np.broadcast_to(np.asarray(d.physics.albedo_land).reshape(-1), calls[0][0].shape)
+    whole = np.arange(first.size) % 2 == 0
+    for i, (down, delivered, absorbed, own) in enumerate(calls):
+        solve = first if i < 2 else np.full_like(first, 0.4)
+        lit = down > 1.0
+        assert lit[whole].any() and lit[~whole].any()
+        assert np.abs(own - solve)[lit].max() > 0.02      # else it proves nothing
+        np.testing.assert_allclose(delivered, down * (1.0 - solve), rtol=2e-6, atol=1e-9)
+        np.testing.assert_allclose(absorbed, delivered, rtol=1e-9, atol=1e-9)
+    net = np.asarray(d.model._sfc_diag[0].data).reshape(-1)
+    np.testing.assert_array_equal(calls[-1][1][whole], net[whole])
