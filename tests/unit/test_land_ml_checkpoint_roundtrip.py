@@ -254,7 +254,8 @@ def test_canopy_snow_store_starts_empty_when_checkpoint_lacks_it(tmp_path):
 
 
 @pytest.mark.parametrize("wrote, runs, warns", [(None, None, False), (400.0, 400.0, False), (None, 400.0, True),
-                                                (400.0, None, True), (350.0, 400.0, True)])
+                                                (400.0, None, True), (350.0, 400.0, True),
+                                                (np.float32(400.1), 400.1, False), (400.1, 400.2, True)])
 def test_restart_with_other_ice_sheets_is_announced(wrote, runs, warns, caplog):
     """The state stores temperatures; other heat values of the ice sheets change the stored heat at the restart."""
     src = SimpleNamespace(

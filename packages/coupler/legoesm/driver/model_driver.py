@@ -3449,8 +3449,10 @@ class ModelDriver:
             return
         self._check_land_soil_dz(_ckpt_dz)
         _firn = self.config.land_ice_sheet_firn_density_kg_m3
-        if self._land_ml_state is not None and _firn != (
-                None if _ckpt_firn is None else float(_ckpt_firn)):
+        # the shared loader rounds the entry to the storage precision
+        _same = (_firn is None if _ckpt_firn is None else _firn is not None
+                 and np.isclose(float(_ckpt_firn), _firn, rtol=1e-6, atol=0.0))
+        if self._land_ml_state is not None and not _same:
             logger.warning(
                 "The checkpoint's land ran with ice sheets as %s, this run has %s. "
                 "Ground temperatures are kept, so the heat stored in the ice "
