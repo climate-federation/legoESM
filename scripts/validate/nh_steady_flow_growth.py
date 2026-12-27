@@ -70,6 +70,22 @@ def _balanced(hc, tm, sin_lat, u0, radius):
     return base.theta - hc.theta_ref, base.rho - hc.rho_ref
 
 
+def conserving_vertical_advection(rho_ref):
+    """Test-arm replacement of the spectral core's upwind momentum advection:
+    ``-(F (u_above - u_below)) / (rho dz)`` averaged over the two interfaces,
+    ``F = rho w``, which conserves column momentum and kinetic energy under
+    continuity (the MPAS core's form, here with the reference density)."""
+    import jax.numpy as jnp
+    rho_half = 0.5 * (rho_ref[:-1] + rho_ref[1:])
+
+    def tendency(field, w, dz, dz_half, jacobian):
+        work = rho_half * w[..., 1:-1] * (field[..., :-1] - field[..., 1:])
+        work = jnp.pad(work, ((0, 0),) * (work.ndim - 1) + ((1, 1),))
+        return -0.5 * (work[..., :-1] + work[..., 1:]) / (
+            rho_ref * dz * jacobian[..., None])
+    return tendency
+
+
 def _energy(mass, theta, rho, ke, z):
     """Total energy ``sum m (c_v theta Pi + KE + g z)`` [J]."""
     import jax.numpy as jnp
@@ -95,6 +111,10 @@ class Spectral:
             s = s._replace(
                 theta_prime_hat=s.theta_prime_hat.replace(data=sh_analysis_3d(g, th)),
                 jrho_prime_hat=s.jrho_prime_hat.replace(data=sh_analysis_3d(g, rho)))
+        if a.vertical_advection != "model":
+            nh.vertical_advection_height = {
+                "conserving": conserving_vertical_advection(self.hc.rho_ref),
+                "none": lambda f, *_: jnp.zeros_like(f)}[a.vertical_advection]
         if a.ic == "rest":
             cfg.setdefault("rotating", False)
             s = nh.nh_rest_state_spectral(g, self.hc)
@@ -325,6 +345,9 @@ def main(argv=None):
     p.add_argument("--days", type=float, default=5.0)
     p.add_argument("--sample-s", type=float, default=3600.0)
     p.add_argument("--save-every", type=int, default=6)
+    p.add_argument("--vertical-advection", default="model",
+                   choices=("model", "conserving", "none"),
+                   help="spectral core, momentum: test arms, not model options")
     p.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE")
     a = p.parse_args(argv)
     import jax

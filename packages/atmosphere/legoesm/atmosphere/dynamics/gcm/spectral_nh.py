@@ -40,6 +40,14 @@ Time integration: split-explicit RK3.
     Slow mode  : spectral horizontal operators (SSP-RK3 outer)
     Fast mode  : forward-backward acoustic substeps in grid space
                  (purely vertical -- no horizontal derivatives)
+    KNOWN DEFECT of this default split (#2823): the horizontal pressure force
+    and mass divergence held over an RK stage act as NEGATIVE horizontal
+    diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s; linearised step
+    at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at n = 28).
+    ``SpectralNHConfig.substep_horizontal_acoustic=True`` steps both terms in
+    the acoustic loop: 350 times slower growth with the implicit vertical
+    solve.  It costs spherical-harmonic transforms in every substep, and the
+    vertical solve is implicit, so a few substeps are enough.
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
