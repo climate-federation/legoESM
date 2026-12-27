@@ -273,6 +273,13 @@ class TestDispatchRaisesOnUnknown:
             )
 
 
+def test_fct_sums_near_the_largest_fp32_number():
+    from legoesm.core.flux_limiters import fct_in_out_sums
+    out = jnp.asarray([2.0 ** 127, 0.0, -1e37, 0.0], jnp.float32)[:, None]
+    p_in, p_out = fct_in_out_sums(out, 0.0)
+    assert float(p_out[0]) == 2.0 ** 127 and float(p_in[0]) == float(jnp.float32(1e37))
+
+
 @pytest.mark.parametrize("scale", [1.0, 1e-12, 1e-17, 1e-19, 1e-21, 0.0])
 def test_fct_sums_at_trace_amounts_fp32(scale):
     """fp32 sums and gradients stay right when the band's square underflows

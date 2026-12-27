@@ -222,6 +222,30 @@ def test_spmd_matches_serial(case):
     assert np.all(np.asarray(got.land_mask.data)[n_real:] == 0)
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["zstar", "cut"])
+def test_friction_heat_crosses_the_partition(cut):
+    """Water at 0 degC without forcing warms by friction alone: the heat of a
+    face between two devices lands on both its cells, the same as serially."""
+    _need_devices(N_DEV)
+    from legoesm.grids.halo import set_halo_backend, set_spmd_mesh
+    mesh, n_real, model, state, forcing = _build(
+        dict(eos="linear", A_h=5e6, A_v=1.0, bottom_drag_r=0.05, K_v=0.0,
+             use_conservation_fixer=False), partial_cells=cut)
+    forcing = jax.tree.map(jnp.zeros_like, forcing)
+    state = state._replace(
+        T=state.T.replace(data=jnp.zeros_like(state.T.data)),
+        S=state.S.replace(data=jnp.full_like(state.S.data, 35.0)))
+    ref = _run_serial(model, state, forcing, 300.0, 3)
+    try:
+        got, _ = _run_spmd(model, mesh, n_real, state, forcing, 300.0, 3)
+    finally:
+        set_halo_backend("local")
+        set_spmd_mesh(None)
+    a, b = np.asarray(ref.T.data)[:n_real], np.asarray(got.T.data)[:n_real]
+    assert a.max() > 1e-9                     # K: friction did warm the water
+    np.testing.assert_allclose(b, a, rtol=0.0, atol=1e-6 * a.max())
+
+
 def test_spmd_matches_serial_3_devices_uneven_vertex_blocks():
     """3 devices: 162 cells split 54/54/54 (no cell pads) while the 320
     vertices do NOT divide — the vertex lane must follow the mesh's incident-

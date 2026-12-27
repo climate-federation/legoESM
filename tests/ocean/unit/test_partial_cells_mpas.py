@@ -484,6 +484,16 @@ def test_pgf_adcroft_zero_correction_on_full_cells(mesh, z_coord):
     )
 
 
+def test_adcroft_refuses_pressure_of_the_reference_layers(mesh, z_coord):
+    from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
+    H = jnp.full(mesh.nCells, 3000.0)
+    state = _build_state_with_H(mesh, z_coord, H)
+    pc_coord = create_partial_cell_coordinate(z_coord, H)
+    with pytest.raises(ValueError, match="use_h_actual_pgf=True"):
+        mpas_ocean_baroclinic_tendencies(state, mesh, pc_coord, MPASOceanConfig(
+            pgf_scheme="adcroft", use_h_actual_pgf=False))
+
+
 def test_pgf_adcroft_bounded_at_rest_over_step(mesh, z_coord):
     """**The canonical AC gate** for partial cells, mirroring the
     lat-lon Phase 3b headline test (``test_partial_cells_phase3b.py``).

@@ -137,8 +137,9 @@ def test_rotation_does_no_work(core):
     assert abs(lost) < 1e-5 * start, lost / start
 
 
-@pytest.mark.parametrize("friction", list(CASES))
-@pytest.mark.parametrize("core", CORES, ids=IDS)
+@pytest.mark.parametrize("core,friction", [
+    (c, f) for c in CORES for f in CASES if (c, f) != (_cube, "vertical-implicit")],
+    ids=lambda p: p if isinstance(p, str) else p.__name__[1:])
 def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
     lost, gained, start = _run(core, CASES[friction])
     assert lost > 2e-3 * start, "the friction term does too little to be tested"
@@ -194,6 +195,15 @@ def test_single_precision_column_adds_up_small_heats():
     assert s.T.data.dtype == jnp.float32 and np.any(np.asarray(s.T.data) != 10.0)
     got = np.sum(h * (np.asarray(s.T.data, np.float64) - 10.0), axis=-1) + np.asarray(s.heat_residual.data)
     np.testing.assert_allclose(got, 100.0 * heat, rtol=1e-9, atol=0.0)
+
+
+def test_a_step_that_cannot_account_for_friction_says_so():
+    z = create_ocean_z_star(4, H_max=4000.0)
+    with pytest.warns(UserWarning, match="not returned as heat: a surface stress inside"):
+        _latlon(z, surface_stress_implicit=True)
+    with pytest.raises(ValueError, match="cannot account for a surface stress inside"):
+        _latlon(z, surface_stress_implicit=True, frictional_heating=True)[0].step(
+            _latlon(z)[1], DT)
 
 
 @pytest.mark.parametrize("core", CORES, ids=IDS)

@@ -10,6 +10,8 @@ by friction, to round-off, on every grid.
 
 from __future__ import annotations
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 
@@ -17,7 +19,8 @@ from legoesm import constants
 from legoesm.ocean.vertical import compute_layer_thickness
 
 __all__ = ["add_heat_to_column", "face_friction_loss", "flush_heat_residual",
-           "friction_heat_on_cells", "resolve_frictional_heating"]
+           "friction_heat_on_cells", "resolve_frictional_heating",
+           "warn_if_friction_is_lost"]
 
 
 def face_friction_loss(vel_old, vel_new, dvel, h_face):
@@ -83,26 +86,40 @@ def flush_heat_residual(state, z_coord, config, dtype):
         heat_residual=state.heat_residual.replace(data=q_left))
 
 
+def _unaccounted(config) -> str | None:
+    """What keeps a lat-lon C-grid step from accounting for its friction."""
+    if config.outer_integrator != "forward_euler":
+        return f"outer_integrator={config.outer_integrator!r}"
+    if config.momentum_time_integrator not in ("euler", "rk3"):
+        return f"momentum_time_integrator={config.momentum_time_integrator!r}"
+    if config.surface_stress_implicit or config.implicit_ice_ocean_top_drag:
+        return "a surface stress inside the implicit vertical solve"
+    if config.adaptive_implicit_vertadv and config.vertical_momentum_scheme != "upwind_perturbation":
+        return f"adaptive_implicit_vertadv with {config.vertical_momentum_scheme!r}"
+    if config.barotropic_drag_substep or config.zdf_drag_in_matrix:
+        return "bottom drag inside the barotropic substeps or the implicit solve"
+    if config.ab2_scope == "advective":
+        return "ab2_scope='advective'"
+    if config.prescribed_flow is not None:
+        return "a prescribed flow"
+    return None
+
+
 def resolve_frictional_heating(config) -> bool:
     """Whether a lat-lon C-grid configuration returns friction as heat
     (``LatLonCGridOceanConfig.frictional_heating``: None = wherever the step
     can account for it)."""
-    reason = None
-    if config.outer_integrator != "forward_euler":
-        reason = f"outer_integrator={config.outer_integrator!r}"
-    elif config.momentum_time_integrator not in ("euler", "rk3"):
-        reason = f"momentum_time_integrator={config.momentum_time_integrator!r}"
-    elif config.surface_stress_implicit or config.implicit_ice_ocean_top_drag:
-        reason = "a surface stress inside the implicit vertical solve"
-    elif config.adaptive_implicit_vertadv and config.vertical_momentum_scheme != "upwind_perturbation":
-        reason = f"adaptive_implicit_vertadv with {config.vertical_momentum_scheme!r}"
-    elif config.barotropic_drag_substep or config.zdf_drag_in_matrix:
-        reason = "bottom drag inside the barotropic substeps or the implicit solve"
-    elif config.ab2_scope == "advective":
-        reason = "ab2_scope='advective'"
-    elif config.prescribed_flow is not None:
-        reason = "a prescribed flow"
+    reason = _unaccounted(config)
     if config.frictional_heating and reason is not None:
         raise ValueError(f"frictional_heating=True cannot account for {reason}; "
                          "leave it None (off there) or False")
     return reason is None if config.frictional_heating is None else bool(config.frictional_heating)
+
+
+def warn_if_friction_is_lost(config) -> None:
+    """Name the setting that switched the default heating off (RULE 0)."""
+    if config.frictional_heating is None and not resolve_frictional_heating(config):
+        warnings.warn(
+            f"ocean friction is not returned as heat: {_unaccounted(config)}. The kinetic "
+            "energy it removes leaves the budget; frictional_heating=False states "
+            "that on purpose.", stacklevel=3)

@@ -175,7 +175,7 @@ def fct_in_out_sums(out, width):
     square underflows at trace amounts (fp32: below 1e-19 / width)."""
     top = jax.lax.stop_gradient(jnp.max(jnp.abs(out), axis=0))
     some = top > 0.0
-    unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1]), 1.0)
+    unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1), 1.0)
     out = out / unit
     band = width * jnp.sqrt(jnp.where(some, jnp.sum(out * out, axis=0), 1.0))
 

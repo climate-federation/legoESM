@@ -1108,7 +1108,13 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
     # "centered" has no slope term, so on cut cells it keeps p' at the common
     # reference depths (dz_ref) and is not the energy partner of the transport.
     is_partial = isinstance(z_coord, OceanPartialCellCoordinate)
-    cut = is_partial and config.use_h_actual_pgf and config.pgf_scheme == "adcroft"
+    cut = is_partial and config.pgf_scheme == "adcroft"
+    if cut and not config.use_h_actual_pgf:
+        raise ValueError(
+            "pgf_scheme='adcroft' on cut cells turns p' of the actual cells to "
+            "constant height; use_h_actual_pgf=False integrates p' over the "
+            "reference layers, where that term is a force without a density "
+            "gradient. Use use_h_actual_pgf=True, or pgf_scheme='centered'.")
     if not is_partial:
         _h_for_pgf = compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord)
     else:
