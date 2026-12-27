@@ -73,8 +73,10 @@ FV3_DUO_STATE_KEYS = ("state", "press", "q", "omga", "nh")
 #: NOT the production FV3-rule value ``d4_bg / 3`` (see ``duo_sw_deck``).
 #: ``beta`` is pinned to 0.0: the oracle decks set no ``beta`` (fv_arrays
 #: default 0, one_grad_p), NOT the production 0.4 (``resolve_pgrad_beta``).
+#: ``conserve_energy`` is a legoESM addition, off in every oracle deck.
 ORACLE_DAMPING = {"nord": 2, "d4_bg": 0.12, "vtdm4": 0.12,
-                  "sponge_del2_top_layers": 0, "beta": 0.0}
+                  "sponge_del2_top_layers": 0, "beta": 0.0,
+                  "conserve_energy": False}
 
 
 class FV3DuoConfig(NamedTuple):
@@ -226,6 +228,13 @@ class FV3DuoConfig(NamedTuple):
     consv_te_adiabatic: bool = False
     #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
     consv_te_include_lid: bool = True
+    #: legoESM addition (FV3 has none; ``ORACLE_DAMPING`` pins False): every
+    #: column keeps an exact total-energy budget over the step.  It ends
+    #: with its own energy plus what the shared mass fluxes carried in; what
+    #: the wind equations, the damping and the remap lost or made comes back
+    #: as heat in that column (``fv3_dynamics.energy_and_head``).  No global
+    #: sum, so it is not ``consv_te``; the two exclude each other.
+    conserve_energy: bool = True
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -637,6 +646,7 @@ class FV3DuoDynamicsModel:
             consv_te=config.consv_te,
             consv_te_adiabatic=config.consv_te_adiabatic,
             consv_te_include_lid=config.consv_te_include_lid,
+            conserve_energy=config.conserve_energy,
             fill=config.fill, omega_diag=config.omega_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),

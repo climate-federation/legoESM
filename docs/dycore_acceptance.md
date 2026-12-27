@@ -880,9 +880,14 @@ diagnostics; see "Known debt"):
   p_top*Phi_top with the NH lid height): measured H 2.64e-8 -> 3.3e-8,
   te 1.41e-8 -> 1.8e-8 (the hydrostatic-form proxy read 2.46e-8 /
   1.28e-8). The
-  `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
-  the dissipated kinetic energy is not returned as heat, so neither form
-  closes exactly: legacy debt.
+  `d_con = 1` deck is gated by tier 2 (cube matrix rows).
+  Since 2026-12-26 `conserve_energy=True` (FV3DuoConfig's default; FV3 has
+  none, the oracle deck pins it off) closes H to round-off, C36 L32, 12 steps
+  of 1920 s: hydrostatic 2.50e-8 -> 2.2e-16, NH 2.64e-8 -> 0. Each column
+  ends with its own energy plus what the shared mass fluxes carried in; what
+  the wind equations, the damping and the remap lost or made comes back as
+  heat in that column (at most 0.014 K, rms 0.0006 K, in the 12 steps). FV3's
+  own te0_2d still moves by the work on the lid.
 - NH total energy (exact since 2026-12-23), spectral (T21L20) and MPAS
   (ico4L20) DCMIP25 TC1: drift 6.3e-13 / 1.7e-11.  Until 2026-12-26 it was
   3.71e-6 / 3.12e-6, and momentum 1.1e-1 / 8.3e-2 m/s, because the top sponge

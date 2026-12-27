@@ -62,7 +62,11 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 from jax.core import Tracer as _Tracer
-from legoesm.core.fv3_acoustic_3d import acoustic_loop_3d, build_nh_carry
+from legoesm.core.fv3_acoustic_3d import (
+    acoustic_loop_3d,
+    build_nh_carry,
+    exchange_scalar_stack,
+)
 from legoesm.core.fv3_mapz import (
     CONSV_MIN as _CONSV_MIN,
     close_out_pt,
@@ -81,6 +85,8 @@ from legoesm.core.fv3_tracer2d import (
     require_tracer_2d_1l_lane,
     tracer_2d_1l_sixface,
 )
+from legoesm.core.conservation import conservation_accumulator
+from legoesm.grids.fv3_duo_halos import average_shared_edge_cgrid
 from legoesm.grids.fv3_native_gridstruct import (
     FV3_GRAV as _FV3_GRAV,
 )
@@ -215,9 +221,8 @@ def p_var_hydrostatic(delp, *, ptop, akap, n: int, ng: int, km: int,
 # reduce together anyway.
 
 
-def ke_column_jax(delpw, u, v, rsin2, cosa_s, *, cp_times, n, ng):
-    """``sum_k delp*(<cp term> + 0.25*rsin2*KE)``, the term both
-    integrals share (fv_mapz.F90:650-656 and :1145-1150).
+def ke_layer_jax(u, v, rsin2, cosa_s, *, n, ng):
+    """The layer kinetic energy ``0.25*rsin2*KE`` of the D-grid winds.
 
     ``u`` is (6, m_a, m_a+1) and ``v`` is (6, m_a+1, m_a), so the j+1
     and i+1 neighbours slice DIFFERENT axes.
@@ -229,9 +234,86 @@ def ke_column_jax(delpw, u, v, rsin2, cosa_s, *, cp_times, n, ng):
     u1 = u[:, ia:ia + n, ia + 1:ia + 1 + n, :]
     v0 = v[:, ia:ia + n, ia:ia + n, :]
     v1 = v[:, ia + 1:ia + 1 + n, ia:ia + n, :]
-    ke = 0.25 * r * (u0 ** 2 + u1 ** 2 + v0 ** 2 + v1 ** 2
-                     - (u0 + u1) * (v0 + v1) * c)
-    return jnp.sum(delpw * (cp_times + ke), axis=3)
+    return 0.25 * r * (u0 ** 2 + u1 ** 2 + v0 ** 2 + v1 ** 2
+                       - (u0 + u1) * (v0 + v1) * c)
+
+
+def ke_column_jax(delpw, u, v, rsin2, cosa_s, *, cp_times, n, ng):
+    """``sum_k delp*(<cp term> + 0.25*rsin2*KE)``, the term both
+    integrals share (fv_mapz.F90:650-656 and :1145-1150)."""
+    return jnp.sum(delpw * (cp_times + ke_layer_jax(
+        u, v, rsin2, cosa_s, n=n, ng=ng)), axis=3)
+
+
+# --------------------------------------------------------------------
+# The local energy budget (legoESM addition, ``conserve_energy``)
+# --------------------------------------------------------------------
+
+def energy_and_head(t_v, state, phis, gs, *, cp, ptop, hydrostatic, n, ng):
+    """``(column energy, energy head of each layer)``, delp-weighted units
+    [Pa J/kg] and [J/kg], on the compute window.
+
+    The column energy is the one a constant-``ptop`` lid conserves:
+    hydrostatic ``sum dp (cp T_v + K + phis)``, nonhydrostatic ``sum dp
+    (cv T_v + K + w^2/2 + phi) + ptop phi_top``.  The head is what the mass
+    flux of a layer carries sideways, ``cp T_v + K (+ w^2/2) + phi`` with the
+    mass mean of ``phi``: ``dE/dt = -div(sum mass flux * head)``.
+
+    Limits: the energy is the one FV3's equations keep, dry ``cp``/``cv`` with
+    the virtual temperature, not that of the mixture; and one flux of the
+    whole remap step times the mean head leaves out what waves faster than
+    that step carry, a second-order error in WHERE the heat returns.
+    """
+    acc = conservation_accumulator(t_v)
+    w = slice(ng, ng + n)
+    dp = state["delp"][:, w, w, :].astype(acc)
+    t_v = t_v.astype(acc)
+    ke = ke_layer_jax(state["u"].astype(acc), state["v"].astype(acc),
+                      gs["rsin2"], gs["cosa_s"], n=n, ng=ng)
+    ground = phis[:, w, w, None]
+    if hydrostatic:
+        upper = ptop + jnp.cumsum(dp, axis=-1) - dp
+        upper = upper.at[..., 0].set(ptop)          # exact for a tiny ptop
+        rise = _FV3_RDGAS * t_v * jnp.log1p(dp / upper)
+        to_mean = _FV3_RDGAS * t_v - rise * upper / dp      # bottom to mass mean
+    else:
+        rise = -_FV3_GRAV * state["delz"].astype(acc)
+        to_mean = 0.5 * rise
+        ke = ke + 0.5 * state["w"][:, w, w, :].astype(acc) ** 2
+    top = ground + jnp.cumsum(rise[..., ::-1], axis=-1)[..., ::-1]
+    phi = top - rise + to_mean
+    head = cp * t_v + ke + phi
+    if hydrostatic:
+        energy = jnp.sum(dp * (cp * t_v + ke + ground), axis=-1)
+    else:
+        energy = (jnp.sum(dp * (head - _FV3_RDGAS * t_v), axis=-1)
+                  + ptop * top[..., 0])
+    return energy, head
+
+
+def energy_flux_convergence(ctx, head, flux_cap, rarea, *, n, ng, km):
+    """Energy each column gains sideways over the step [Pa J/kg]: the
+    accumulated mass fluxes times the energy head at the faces (4th order),
+    blended across the cube seams like the mass fluxes, so that what leaves
+    one column enters its neighbour."""
+    w = slice(ng, ng + n)
+    full = jnp.zeros((head.shape[0], n + 2 * ng, n + 2 * ng, km), head.dtype)
+    full = full.at[:, w, w, :].set(head)
+    comm = getattr(ctx.tab, "window_comm", None)
+    if comm is not None:
+        full = comm.refresh({"head": full})["head"]
+    full = exchange_scalar_stack(full, ctx.tab, km)
+
+    def at_faces(x):                # faces 0..n of axis 1
+        near = x[:, ng - 1:ng + n] + x[:, ng:ng + n + 1]
+        far = x[:, ng - 2:ng + n - 1] + x[:, ng + 1:ng + n + 2]
+        return (7.0 * near - far) / 12.0
+    fx = flux_cap["mfx"][:, :, 0:n, :] * at_faces(full[:, :, w, :])
+    fy = flux_cap["mfy"][:, 0:n, :, :] * jnp.swapaxes(
+        at_faces(jnp.swapaxes(full[:, w, :, :], 1, 2)), 1, 2)
+    fx, fy = average_shared_edge_cgrid(fx, fy, ctx.tab)
+    return rarea[:, w, w] * jnp.sum(
+        fx[:, :-1] - fx[:, 1:] + fy[:, :, :-1] - fy[:, :, 1:], axis=-1)
 
 
 def total_energy_2d_hydrostatic_jax(pt, delp, u, v, pe, peln, hs, rsin2,
@@ -468,6 +550,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                      zvir: float = 0.0, consv_te: float = 0.0,
                      consv_te_adiabatic: bool = False,
                      consv_te_include_lid: bool = True,
+                     conserve_energy: bool = False,
                      batched: bool = False,
                      sphum_index: int | None = None,
                      n_sponge: int = -1, tau: float = -1.0,
@@ -660,6 +743,14 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 "consv_te != 0 needs ctx.gs6: the energy integrals are "
                 "area-weighted and use rsin2/cosa_s "
                 "(fv_mapz.F90:650-656).")
+    if conserve_energy:
+        if abs(consv_te) > _CONSV_MIN:
+            raise ValueError("conserve_energy (each column's own budget) and "
+                             "consv_te (one global correction) exclude each other")
+        if km <= REMAP_MIN_NPZ:
+            raise ValueError(f"conserve_energy needs the remap (km > {REMAP_MIN_NPZ})")
+        if getattr(ctx, "gs6", None) is None:
+            raise ValueError("conserve_energy needs ctx.gs6 (area, rsin2, cosa_s)")
     n, ng = ctx.n, ctx.ng
     nb = batch_size(ctx)          # 6 faces, or the window ctx's 6*kt*kt
     want_delp = (nb,) + tuple(field_shape("delp", n, ng, km))
@@ -748,7 +839,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     # :355-365  te0_2d, BEFORE the theta conversion below, because
     # compute_total_energy runs at :359 while pt is still TEMPERATURE.
     te0_2d = None
-    if abs(consv_te) > _CONSV_MIN:
+    if conserve_energy or abs(consv_te) > _CONSV_MIN:
         _gs = ctx.gs6
         # jnp, not np: on the jitted production ctx the gridstruct and
         # hs6 leaves can be TRACED (a dynamic ctx), and np.asarray of a
@@ -759,6 +850,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         _area = _stack("area")
         _hs = jnp.stack([_hs_face_jax(ctx, t, n, ng)
                          for t in range(nb)])
+    if abs(consv_te) > _CONSV_MIN:
         qc = (zvir * q[sphum_index][:, ia:ia + n, ia:ia + n, :]
               if zvir != 0.0 else None)
         if hydrostatic:
@@ -798,8 +890,23 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
     state["pt"] = pt_to_theta_v(state["pt"], press["pkz"], n=n, ng=ng,
                                 dp1=dp1_theta)
 
+    budget_gs = ({"rsin2": _rsin2, "cosa_s": _cosa_s} if conserve_energy else None)
+
+    def _budget(t_v, st):
+        return energy_and_head(t_v, st, _hs, budget_gs, cp=cp_air, ptop=ptop,
+                               hydrostatic=hydrostatic, n=n, ng=ng)
+
+    def _t_v(st, pkz):
+        return st["pt"][:, ia:ia + n, ia:ia + n, :] * pkz
+
+    # the energy each column must hold at the end: its own at the start and,
+    # from here on, what its neighbours send
+    te_due = (_budget(_t_v(state, press["pkz"]), state)[0]
+              if conserve_energy else None)
+
     def _n_map(carry, last_step: bool):
-        st, pr, qq, om, nhc, nspl, nexc = carry
+        st, pr, qq, om, nhc, nspl, nexc, due = carry
+        head = _budget(_t_v(st, pr["pkz"]), st)[1] if conserve_energy else None
         # :472-478 dp1 = delp, full padded box, BEFORE dyn_core; arrays are
         # immutable here so the spec's anti-alias copy is a plain binding.
         # NAMED dp1_delp, not dp1: the Fortran reuses the name `dp1` for
@@ -816,7 +923,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         # fv_dynamics_step.  This module owns the zeroing (D3).
         fc = (alloc_flux_capacitors(n, ng, km, dtype=st["delp"].dtype,
                                     nb=nb)
-              if nq > 0 else None)
+              if nq > 0 or conserve_energy else None)
         # :502 dyn_core; press_out's role is taken by ac["press"] (the
         # callee contract supplies it, replacing the spec's length check)
         ac = acoustic_loop_3d(ctx, st, mdt, km, batched=batched,
@@ -832,6 +939,15 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
         st = ac["state"]
         nhc = ac["nh"]
         g = ac["press"]
+        if conserve_energy:
+            pkz = g["pkz"] if hydrostatic else jnp.exp(
+                akap / (1.0 - akap) * jnp.log(nh_pkz_log_arg(
+                    -_FV3_RDGAS / _FV3_GRAV,
+                    st["delp"][:, ia:ia + n, ia:ia + n, :],
+                    st["pt"][:, ia:ia + n, ia:ia + n, :], st["delz"])))
+            head = 0.5 * (head + _budget(_t_v(st, pkz), st)[1])
+            due = due + energy_flux_convergence(
+                ctx, head, ac["flux_cap"], _stack("rarea"), n=n, ng=ng, km=km)
         if nq > 0:
             # :517/:528-540 tracer_2d_1L on the accumulated capacitors
             # (inline_q is refused above, so the gate is just nq)
@@ -899,9 +1015,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                 # the NH tail carries no pkz (mapz owns it)
                 newpr["pk"] = pr["pk"].at[:, ia:ia + n, ia:ia + n, :] \
                     .set(g["pk"])
-            # SEVEN elements, like the other return: the carry gained
-            # nsplt/nsplt_exceeded and this early branch was missed.
-            return (st, newpr, qq, om, nhc, nspl, nexc), (ac["stages"], None)
+            # EIGHT elements, like the other return
+            return (st, newpr, qq, om, nhc, nspl, nexc, due), (ac["stages"], None)
 
         # press refresh hoisted out of the spec's per-face loop: each
         # face's update touches only that face's slices and no face reads
@@ -954,7 +1069,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             # bools per k_split iteration).  The callee Python-branches
             # only on those statics, never on a per-face VALUE (read,
             # fv3_mapz.py:1319-1720), so the six faces are one program.
-            _defer = bool(last_step) and abs(consv_te) > _CONSV_MIN
+            _defer = bool(last_step) and (
+                conserve_energy or abs(consv_te) > _CONSV_MIN)
 
             def _remap_face(pe_t, peln_t, pk_t, pkz_t, delp_t, pt_t,
                             u_t, v_t, ps_t, q_t, om_t, *nh_t):
@@ -1025,7 +1141,8 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                     grav=(None if hydrostatic else _FV3_GRAV),
                     fill=fill, do_sat_adj=False, do_inline_mp=False,
                     do_adiabatic_init=False,
-                    defer_close=(bool(last_step) and abs(consv_te) > _CONSV_MIN)))
+                    defer_close=bool(last_step) and (
+                        conserve_energy or abs(consv_te) > _CONSV_MIN)))
             # PYTREE STRUCTURE IS PART OF THE CARRY CONTRACT. The remap owns
             # delp/pt/u/v always and w/delz only on the NH arm, so rebuilding
             # from scratch DROPS a hydrostatic run's `w` -- which the state
@@ -1122,13 +1239,27 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
                                  fixer_on=apply_heat)
                     for t in range(nb)])
 
-        return (st, pr, qq, om, nhc, nspl, nexc), (ac["stages"], pre_remap)
+        if last_step and conserve_energy:
+            # what the wind equations, the damping and the remap lost or made
+            # goes back into the column as heat, at one theta_v increment
+            missing = due - _budget(st["pt"][:, ia:ia + n, ia:ia + n, :], st)[0]
+            capacity = cp_air if hydrostatic else cp_air - _FV3_RDGAS
+            heat = missing / jnp.sum(
+                pr["pkz"].astype(missing.dtype)
+                * st["delp"][:, ia:ia + n, ia:ia + n, :].astype(missing.dtype), axis=-1)
+            st = {**st, "pt": jax.vmap(
+                lambda pt_t, pkz_t, q_t, dt_t: close_out_pt(
+                    pt_t, pkz_t, q_t, sphum_index=sphum_index, r_vir=zvir,
+                    dtmp=dt_t[..., None], cp=capacity, n=n, ng=ng, fixer_on=True))(
+                        st["pt"], pr["pkz"], list(qq), heat.astype(st["pt"].dtype))}
+
+        return (st, pr, qq, om, nhc, nspl, nexc, due), (ac["stages"], pre_remap)
 
     # nsplt seeds at 1 (a schedule of all-ones is "no sub-cycling", the
     # correct answer when nq == 0 and the tracer routine never runs) and
     # the exceeded flag at False.
     carry0 = (state, press, q, omga, nh,
-              jnp.ones((km,), dtype=jnp.int32), jnp.asarray(False))
+              jnp.ones((km,), dtype=jnp.int32), jnp.asarray(False), te_due)
     # D1: with the NH carry prebuilt at entry, iterations 1..k_split-1 are
     # ONE program (dp1_delp and the capacitors are re-derived identically each
     # time); only the LAST differs -- last_step=True reaches the remap
@@ -1143,7 +1274,7 @@ def fv_dynamics_step(ctx: dict, state: dict, press: dict, *,
             return c2, None
         carry, _ = lax.scan(_mid, carry0, None, length=k_split - 1)
         carry, (stages, pre_remap) = _n_map(carry, True)
-    state, press, q, omga, nh, nsplt, nsplt_exceeded = carry
+    state, press, q, omga, nh, nsplt, nsplt_exceeded, _ = carry
     extra = {"pre_remap": pre_remap} if omega_diag else {}
     return {**extra, "state": state, "press": press, "q": q, "omga": omga, "nh": nh,
             # C5, propagated: check_nsplt_schedule(out) is the caller's
@@ -1169,7 +1300,8 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
                               inline_q: bool = False, zvir: float = 0.0,
                               consv_te: float = 0.0,
                               consv_te_adiabatic: bool = False,
-                              consv_te_include_lid: bool = True, out_shardings=None,
+                              consv_te_include_lid: bool = True,
+                              conserve_energy: bool = False, out_shardings=None,
                               batched: bool = False,
                               dp2_seam_blend: bool = True,
                               hydrostatic_logp: bool = False,
@@ -1192,6 +1324,7 @@ def make_fv_dynamics_step_jit(ctx: dict, km: int, *, k_split: int,
             kord_tr=kord_tr, q=q, omga=omga, nh=nh, zvir=zvir,
             consv_te=consv_te, consv_te_adiabatic=consv_te_adiabatic,
             consv_te_include_lid=consv_te_include_lid,
+            conserve_energy=conserve_energy,
             sphum_index=sphum_index, n_sponge=n_sponge,
             tau=tau, hydrostatic=hydrostatic, p_fac=p_fac, a_imp=a_imp,
             use_logp=use_logp, kord_wz=kord_wz, w_limiter=w_limiter,

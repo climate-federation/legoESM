@@ -634,6 +634,7 @@ def main(argv=None):
                 consv_te=args.consv_te,
                 consv_te_adiabatic=args.consv_te_adiabatic,
                 consv_te_include_lid=args.consv_te_include_lid,
+                conserve_energy=not args.consv_te,      # one or the other
                 **common,
             ),
         )
