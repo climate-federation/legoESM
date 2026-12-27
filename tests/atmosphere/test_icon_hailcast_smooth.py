@@ -59,6 +59,10 @@ def test_widest_clip_leaves_a_frozen_stone_frozen():
     def left(width):
         return hc._fraction(hc._switches(DEFAULT._replace(positive_part_rel_width=width)), jnp.zeros(1), jnp.full(1, 1.0e-3))
     assert left(1.0)[0] == 0.0
+    x = jnp.linspace(0.0, 1.0, 10001)                     # what the clip melts without heat: nothing below 1 - w, at most 4/27 w above
+    gain = np.asarray(hc._fraction(hc._switches(DEFAULT), x, jnp.full(x.shape, 1.0e-3)) - x)[x >= 1.0e-3]
+    assert (np.abs(gain[: -101]) == 0.0).all() and gain.min() >= -4.0e-16
+    np.testing.assert_allclose(gain.max(), 4.0 / 27.0 * 0.01, rtol=1.0e-3)
     with pytest.raises(ValueError, match="positive_part_rel_width must be <= 1"):
         left(1.01)
 

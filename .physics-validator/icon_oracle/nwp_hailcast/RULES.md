@@ -460,6 +460,8 @@ Single precision costs less than a change of the inputs by 1e-5: the bands cross
 
 Codex, on the merge with main: `positive_part_rel_width` above 1 lets the clip of the water fraction at 1 reach a fraction of 0, so that a frozen stone gets water without heat (0.25 at width 2).
 Fixed: such widths are refused, as in `icon_tmx.py`, `icon_les_metric.py` and `icon_sppt.py`; test `test_widest_clip_leaves_a_frozen_stone_frozen`.
+Second round: at width 1 a fraction of 0.5 still becomes 0.625. This is the C1 bridge of the clip itself, at most 4/27 of the width (0.0015 at the default, only above a fraction of 0.99);
+it cannot be 0 for a smooth clip. Recorded as a known difference in the docstring, with its size tested.
 Left (low): for a stored diameter that is NaN the hard form returns the new diameter, ICON keeps the NaN; a stored number never becomes NaN in either.
 
 ## HANDOFF

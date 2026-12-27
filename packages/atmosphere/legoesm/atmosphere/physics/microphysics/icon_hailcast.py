@@ -53,6 +53,8 @@ cloud base there can have negative cloud water.  The default keeps all of this.
 
 MASS.  The stone's mass is the old mass plus the water, ice and vapour it collected; shedding removes surface water only, the ice stays, and
 at most 0.3 % more than ICON's 0.2 g of water stays on the surface.  The smoothing adds and removes nothing.  The air loses nothing: a diagnostic.
+HEAT is not conserved exactly by the smoothing: with w = ``positive_part_rel_width`` the clip of the water fraction at 1 raises a fraction above 1 - w
+by at most 4/27 w per step (0.0015 at the default), ice that turns to water without heat; below 1 - w the fraction is that of the heat budget.
 
 NOT SMOOTH.  The start level, which jumps when a level pair starts or stops to enclose the embryo's temperature (also for a level at exactly that
 temperature); a stone that comes to rest exactly at the cloud base; the loss through the model top; the end of the flight one step after a
