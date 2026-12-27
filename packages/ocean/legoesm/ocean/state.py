@@ -219,6 +219,10 @@ class OceanTendencies(NamedTuple):
     # work comes back as heat.
     du_friction: object = None
     dv_friction: object = None
+    # Baroclinic pressure force: the step compares its work with the potential
+    # energy the tracer transport releases.
+    du_pressure: object = None
+    dv_pressure: object = None
 
 
 class OceanSurfaceForcing(NamedTuple):

@@ -285,6 +285,7 @@ def test_boussinesq_energy_wright_dynamic_enthalpy_converges():
 def test_native_ke_sees_opposing_face_velocities():
     """The C-grid and TRiSK KE norms are positive definite: opposite face
     velocities that cancel in a cell-centre average still carry energy."""
+    from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
     from legoesm.ocean.budgets import _native_cell_ke
     nlat, nlon, nlev = 3, 4, 2
     u = np.zeros((nlat, nlon + 1, nlev))
@@ -293,8 +294,11 @@ def test_native_ke_sees_opposing_face_velocities():
     st = SimpleNamespace(u=_f(u), v=_f(np.zeros((nlat + 1, nlon, nlev))),
                          u_mask=_f(np.ones((nlat, nlon + 1))),
                          v_mask=_f(np.ones((nlat + 1, nlon))))
-    ke = _native_cell_ke(st, "latlon", None)
-    np.testing.assert_allclose(ke, 0.5)       # 0.25 * (1 + 1)
+    g = ensure_geometry(create_latlon_grid(n_lat=nlat, n_lon=nlon))
+    ke = _native_cell_ke(st, "latlon", g)
+    # 0.25 * (1 + 1), each face with its own area
+    np.testing.assert_allclose(ke, np.broadcast_to(
+        0.5 * (g.dx_u * g.dy_u)[:, 1:, None] / g.area_T[..., None], ke.shape), rtol=1e-12)
     from legoesm.ocean.budgets import _cell_velocity
     uc, vc = _cell_velocity(st, "latlon", None)
     assert np.allclose(uc, 0.0) and np.allclose(vc, 0.0)   # the blind spot

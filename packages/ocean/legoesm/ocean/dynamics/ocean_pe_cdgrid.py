@@ -692,6 +692,8 @@ def ocean_baroclinic_tendencies_cdgrid(
 
     # --- 14. Convert D-grid tendencies back to cell-centre ---
     du_dt, dv_dt = dgrid_to_center_vector(du_d_dt, dv_d_dt)
+    du_pressure, dv_pressure = dgrid_to_center_vector(*extrapolate_boundary_corners(
+        -dp_dx / rho_0, -dp_dy_perp / rho_0, cdgrid.n))
     du_dt = du_dt + f_cell * v_prime_a
     dv_dt = dv_dt - f_cell * u_prime_a
 
@@ -939,4 +941,6 @@ def ocean_baroclinic_tendencies_cdgrid(
         dS_source=dS_source * wet_3d,
         du_friction=du_friction * wet_3d,
         dv_friction=dv_friction * wet_3d,
+        du_pressure=du_pressure * wet_3d,
+        dv_pressure=dv_pressure * wet_3d,
     )

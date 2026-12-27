@@ -104,14 +104,15 @@ def _over_floor(s, z, lat, lon):
     return s._replace(H_bathy=s.H_bathy.replace(data=H), T=s.T.replace(data=T))
 
 
-# Created (+) or lost energy over energy exchanged.  The lat-lon and MPAS steps
-# return as heat what they lose to the first-order time error of the exchange
-# (1.6 % per 600 s of time step) and take from it what the limiter's vertical
-# mixing lifts (1.1 %; 17 % with first-order upwind): 2e-4 to 6e-4 is left, was
-# -0.005 to +0.17.  The cube does neither: -0.0167, over the floor -0.0149.
+# Created (+) or lost energy over energy exchanged.  Every step returns as heat
+# what it loses to the first-order time error of the exchange (1.6 % per 600 s
+# of time step) and takes from it what the limiter's vertical mixing lifts
+# (1.1 %; 17 % with first-order upwind).  Left on lat-lon and MPAS: 2e-4 to
+# 6e-4, was -0.005 to +0.17; on the cube -0.0029 and -0.0014 (floor) at any time
+# step, was -0.0167: its pressure force and its transport pair only to that.
 @pytest.mark.parametrize("core,limit,floor", [
-    (_cube, 0.019, False), (_latlon, 1e-3, False), (_mpas_tvd, 1e-3, False),
-    (_mpas_upwind, 1e-3, False), (_cube, 0.017, True), (_latlon, 1e-3, True),
+    (_cube, 5e-3, False), (_latlon, 1e-3, False), (_mpas_tvd, 1e-3, False),
+    (_mpas_upwind, 1e-3, False), (_cube, 3e-3, True), (_latlon, 1e-3, True),
     (_mpas_tvd, 1e-3, True)],
     ids=["cube", "latlon", "mpas-tvd", "mpas-upwind", "cube-floor", "latlon-floor",
          "mpas-tvd-floor"])

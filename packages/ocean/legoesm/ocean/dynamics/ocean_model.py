@@ -46,7 +46,9 @@ from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
     DuoBarotropicCore, barotropic_substeps_fv3duo,
 )
-from legoesm.ocean.frictional_heat import face_friction_loss, flush_heat_residual
+from legoesm.ocean.frictional_heat import (
+    face_friction_loss, flush_heat_residual, potential_energy_of_mixing,
+)
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer, ocean_global_sum,
 )
@@ -531,15 +533,32 @@ class OceanModel:
                 x.data + dt * sum(b * getattr(k, nm) for k, b in tends)
                 for x, nm in ((state.T, "dT_source"), (state.S, "dS_source"))],
                 axis=-1)
-            q_new = transport_tracers_cdgrid(
+            q_new, mixing = transport_tracers_cdgrid(
                 q_mid, state_new.u.data, state_new.v.data, state.eta.data,
                 state_new.eta.data, state.H_bathy.data, state.land_mask.data,
                 vol_bt, dt, self.grid, self.z_coord, self._cdgrid,
                 self.config.min_water_column_m,
-                rk3=getattr(self.config, "baroclinic_rk3", False))
+                rk3=getattr(self.config, "baroclinic_rk3", False), return_mixing=True)
+            # Two exchanges with potential energy the flow has no part in, as
+            # heat.  The tracers release it at the mean of the velocities before
+            # and after the barotropic solve, the pressure force worked at the
+            # mean of the old one and the former: half the step's change apart,
+            # a first-order time error.  And the vertical limiter's mixing lifts
+            # water at the expense of heat.
+            missed = 0.5 * dt * sum(jnp.sum(
+                h_old * sum(b * getattr(k, f"d{x}_pressure") for k, b in tends)
+                * (getattr(state_new, x).data - getattr(state, x).data), axis=-1)
+                for x in ("u", "v"))
+            lifted = potential_energy_of_mixing(
+                q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old,
+                make_eos_fn(self.config.eos, self.config.eos_linear),
+                self.config.rho_0, self.config.g)
             state_new = state_new._replace(
                 T=state_new.T.replace(data=q_new[..., 0]),
-                S=state_new.S.replace(data=q_new[..., 1]))
+                S=state_new.S.replace(data=q_new[..., 1]),
+                heat_residual=state_new.heat_residual.replace(
+                    data=state_new.heat_residual.data
+                    + (missed - lifted) * state.land_mask.data / constants.c_sw))
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:

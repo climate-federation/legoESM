@@ -33,7 +33,8 @@ from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, compute_layer_thickness,
-    extrapolate_below_seafloor, flux_form_vertical_tracer_advection_tvd,
+    extrapolate_below_seafloor, flux_form_vertical_tracer_advection_centered,
+    flux_form_vertical_tracer_advection_tvd,
 )
 
 
@@ -60,7 +61,7 @@ def layer_volumes(u, v, h, wet, vol_bt, dt, cdgrid):
 
 def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
                              dt, grid, z_coord, cdgrid, min_water_column_m,
-                             rk3=False):
+                             rk3=False, return_mixing=False):
     """Transport ``tracers`` ``(6, n, n, nlev, ntr)`` over one ocean step.
 
     ``rk3``: three SSP-RK3 stages (Shu & Osher 1988) with the step's own
@@ -68,6 +69,10 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
     the same combination as its content, so both invariants hold per stage.
     The stages buy stability, not order: each one moves horizontally, then
     vertically (a first-order split), with volumes fixed over the step.
+
+    ``return_mixing``: also the layer contents [tracer m] the vertical limiter
+    moved beyond the centred flux, the one the pressure force pairs with; they
+    add up to zero over a column.
     """
     partial_cell = isinstance(z_coord, OceanPartialCellCoordinate)
     active = z_coord.is_active.astype(u.dtype) if partial_cell else None
@@ -104,19 +109,22 @@ def transport_tracers_cdgrid(tracers, u, v, eta_old, eta_new, H, mask, vol_bt,
         w = jnp.concatenate([top, jnp.zeros_like(top[..., :1])], axis=-1) / dt_safe
         out = jax.vmap(lambda c: flux_form_vertical_tracer_advection_tvd(
             c, w, h1, dt_safe, active), in_axes=-1, out_axes=-1)(q1)
+        extra = dt * (jax.vmap(lambda c: flux_form_vertical_tracer_advection_centered(
+            c, w), in_axes=-1, out_axes=-1)(q1) - out) if return_mixing else 0.0
         # h2 q2 = (h1 q + gain) - dt out, as the change of q
-        return q + over(gain + q * (h1 - h2)[..., None] - dt * out, h2), h2
+        return q + over(gain + q * (h1 - h2)[..., None] - dt * out, h2), h2, extra
 
     def over(a, h):           # a / h on wet cells, 0 elsewhere
         ok = (h != 0.0)[..., None]
         return jnp.where(ok, a / jnp.where(ok, h[..., None], 1.0), 0.0)
 
-    q, h = euler(tracers, h_old)
+    q, h, mixing = euler(tracers, h_old)
     if rk3:
         # each stage: content (1 - b) h_old q_old + b h q on the same blend of h
         for b in (0.25, 2.0 / 3.0):
-            q, h = euler(q, h)
+            q, h, extra = euler(q, h)
+            mixing = b * (mixing + extra)
             blend = h_old + b * (h - h_old)
             q = tracers + over(b * h[..., None] * (q - tracers), blend)
             h = blend
-    return q
+    return (q, mixing) if return_mixing else q
